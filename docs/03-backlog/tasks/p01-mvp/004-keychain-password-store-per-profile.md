@@ -49,14 +49,13 @@ anywhere else.
 - Platform code: `security-framework` (`SecItemAdd`/`CopyMatching`/`Update`/`Delete` on
   `kSecClassGenericPassword`) in the Agent's `platform/keychain`; `ocui-core` gets the
   `CredentialStore` trait and never links the Security framework.
-- Threads: Keychain calls can block (and can show a macOS access prompt); callers run them on a
+- Threads: Keychain calls can block (and can show a macOS access or unlock prompt); callers run them on a
   worker thread, never the UI thread.
 - Stored data: Keychain generic-password item, service `dev.ofsazib.openconnect-ui`, account
   `<profile-id>:<username>`, label `OpenConnect UI — <profile id>` (no username or server in the
   label), data = the password bytes. Nothing in files, argv, env or logs.
 - Processes and IPC: [N/A — no Helper call]
-- OS states: login keychain locked → typed `Locked` error; user denies the access prompt →
-  `AccessDenied`; item deleted outside the app → `NotFound`.
+- OS states: keychain locked and no prompt possible (`errSecInteractionNotAllowed`) → typed `Locked` error; login keychain locked with the prompt possible → macOS's unlock prompt once per call, Cancel → `AccessDenied` (§8 Known limit 4); user denies the access prompt → `AccessDenied`; item deleted outside the app → `NotFound`.
 - Accessibility: [N/A]
 
 ## 5. Functional Requirements
@@ -69,7 +68,7 @@ anywhere else.
 - `set` stores the password as a generic-password item with exactly service
   `dev.ofsazib.openconnect-ui` and account `<profile-id>:<username>`; a second `set` for the same
   account replaces it (one item, not two) (FR-CRED-001).
-- `get` returns a `SecretString` equal to what was set; `NotFound` when absent (FR-CRED-001).
+- `get` returns a `Password` (the validated `SecretString`; `into_secret()` hands it on) equal to what was set; `NotFound` when absent (FR-CRED-001).
 - `delete` removes that one item; `delete_all_for_profile` removes every item whose account
   starts with `<profile-id>:` and no other item (FR-CRED-001).
 - `Password` refuses empty, > 1024 bytes, CR, LF, NUL and invalid UTF-8 with a typed error that
@@ -87,7 +86,7 @@ anywhere else.
   first and has a fixed length; `delete_all_for_profile` matches `<uuid>:` exactly.
 - Two Profiles with the same username → two separate items.
 - Password exactly 1024 bytes multi-byte UTF-8 → accepted; 1025 bytes → refused.
-- Keychain locked during `get` → `Locked`, no prompt loop.
+- Keychain locked during `get` with no prompt possible (`errSecInteractionNotAllowed`) → `Locked`; with the prompt possible, macOS's unlock prompt shows once per call (Known limit 4); no retry, no prompt loop.
 - Known limits:
   1. Development builds are not code-signed, so macOS asks "allow access" after each rebuild
      (the item's access list is tied to the binary). Signing (P3) removes this.
@@ -95,6 +94,8 @@ anywhere else.
      an access group).
   3. Any process running as the user that the user allows through the macOS prompt can read
      the item; that is the Keychain's own model.
+  4. With Keychain user interaction on, a locked login keychain makes macOS show its unlock prompt once per call; Cancel is reported as `AccessDenied`. `Locked` is reported when the OS cannot prompt (`errSecInteractionNotAllowed`).
+  5. The adapter calls the OS once per operation and never retries; a caller that retries on `AccessDenied` or `Locked` re-shows the macOS prompt each time. The connect flow and Reconnect policy (009) treat both as needing user action (no automatic retry).
 
 ## 8b. Hostile shapes
 
@@ -132,7 +133,7 @@ delete_generic_password}` cover set/get/delete; `delete_all_for_profile` needs a
 
 - No UI yet: after 011 ships, set a password, check Keychain Access shows an item "OpenConnect
   UI — <profile id>" with account `<id>:<username>`, and no username or server in the label.
-- Lock the login keychain, trigger a read → a clear "Keychain locked" state, not a crash.
+- Lock the login keychain, trigger a read → macOS's unlock prompt appears once; Cancel → `AccessDenied` ("Keychain access denied"), not a crash and no second prompt.
 
 ## 12. Story Points / Estimate
 
