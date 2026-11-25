@@ -1,0 +1,343 @@
+//! The openconnect argument builder.
+//!
+//! [`build`] turns a Profile's validated fields into openconnect's argv, in this order, and with
+//! no other token (closed list):
+//!
+//! ```text
+//! --protocol=<p>  --user=<username>  [--authgroup=<g>]  --passwd-on-stdin | --cookie-on-stdin
+//! --non-inter  [--servercert=<pin-sha256:…>]  [--reconnect-timeout=<n>]
+//! --script=<pinned vpnc-script>  --  <server URL>
+//! ```
+//!
+//! Each value is joined to its flag in one token (`--user=<v>`), so a value can't become a
+//! separate option; `--` keeps the URL positional. The inputs are 001's validated types only, and
+//! [`AuthInput`] has no field, so the password or Session cookie can't reach argv: it goes to
+//! openconnect's stdin (task 006).
+
+use std::ffi::OsString;
+
+use super::paths::VPNC_SCRIPT;
+use crate::profile::ProfileFields;
+
+/// Which secret openconnect reads on stdin. Carries no value: the secret itself never passes
+/// through the builder.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum AuthInput {
+    /// `--passwd-on-stdin`: the VPN password.
+    Password,
+    /// `--cookie-on-stdin`: a Session cookie.
+    Cookie,
+}
+
+impl AuthInput {
+    /// Every variant.
+    pub const ALL: [Self; 2] = [Self::Password, Self::Cookie];
+}
+
+/// The flags `build` can emit (closed list).
+#[derive(Debug, Clone, Copy)]
+enum Flag {
+    Protocol,
+    User,
+    AuthGroup,
+    PasswdOnStdin,
+    CookieOnStdin,
+    NonInter,
+    ServerCert,
+    ReconnectTimeout,
+    Script,
+}
+
+impl Flag {
+    const fn name(self) -> &'static str {
+        match self {
+            Self::Protocol => "--protocol",
+            Self::User => "--user",
+            Self::AuthGroup => "--authgroup",
+            Self::PasswdOnStdin => "--passwd-on-stdin",
+            Self::CookieOnStdin => "--cookie-on-stdin",
+            Self::NonInter => "--non-inter",
+            Self::ServerCert => "--servercert",
+            Self::ReconnectTimeout => "--reconnect-timeout",
+            Self::Script => "--script",
+        }
+    }
+}
+
+/// One token: `<flag>=<value>`.
+fn valued(flag: Flag, value: &str) -> OsString {
+    let mut t = OsString::from(flag.name());
+    t.push("=");
+    t.push(value);
+    t
+}
+
+fn bare(flag: Flag) -> OsString {
+    OsString::from(flag.name())
+}
+
+/// openconnect's argv (without the program name) for `profile`, reading its secret per `auth`.
+/// See the module docs for the closed token list and its order.
+#[must_use]
+pub fn build(profile: &ProfileFields, auth: AuthInput) -> Vec<OsString> {
+    let mut argv = vec![
+        valued(Flag::Protocol, profile.protocol().as_str()),
+        valued(Flag::User, profile.username().as_str()),
+    ];
+    if let Some(g) = profile.auth_group() {
+        argv.push(valued(Flag::AuthGroup, g.as_str()));
+    }
+    argv.push(bare(match auth {
+        AuthInput::Password => Flag::PasswdOnStdin,
+        AuthInput::Cookie => Flag::CookieOnStdin,
+    }));
+    argv.push(bare(Flag::NonInter));
+    if let Some(pin) = profile.server_fingerprint() {
+        argv.push(valued(Flag::ServerCert, pin.as_str()));
+    }
+    if let Some(t) = profile.options().reconnect_timeout_secs {
+        argv.push(valued(Flag::ReconnectTimeout, &t.secs().to_string()));
+    }
+    argv.push(valued(Flag::Script, VPNC_SCRIPT));
+    argv.push(OsString::from("--"));
+    argv.push(OsString::from(profile.server_url().as_str()));
+    argv
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::profile::{Field, FieldError, ProfileInput, Protocol, Reason, ServerUrl, Username};
+
+    const PIN: &str = "pin-sha256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
+    const SCRIPT: &str = "/Library/PrivilegedHelperTools/dev.ofsazib.openconnect-ui.vpnc-script";
+
+    /// The allow-list, written here and not imported from `args.rs`.
+    const VALUED: [&str; 6] = [
+        "--protocol=",
+        "--user=",
+        "--authgroup=",
+        "--servercert=",
+        "--reconnect-timeout=",
+        "--script=",
+    ];
+    const BARE: [&str; 3] = ["--passwd-on-stdin", "--cookie-on-stdin", "--non-inter"];
+
+    fn fields(
+        protocol: Protocol,
+        username: &str,
+        group: Option<&str>,
+        pin: Option<&str>,
+        timeout: Option<i64>,
+        url: &str,
+    ) -> ProfileFields {
+        ProfileFields::parse(&ProfileInput {
+            name: "n".into(),
+            server_url: url.into(),
+            protocol: Some(protocol.as_str().into()),
+            username: username.into(),
+            auth_group: group.map(Into::into),
+            reconnect_timeout_secs: timeout,
+            server_fingerprint: pin.map(Into::into),
+        })
+        .unwrap()
+    }
+
+    fn strings(argv: &[OsString]) -> Vec<String> {
+        argv.iter()
+            .map(|t| t.to_str().unwrap().to_owned())
+            .collect()
+    }
+
+    fn assert_closed_list(argv: &[String], url: &str) {
+        let n = argv.len();
+        assert_eq!(argv[n - 2], "--");
+        assert_eq!(argv[n - 1], url);
+        assert_eq!(argv.iter().filter(|t| *t == "--").count(), 1);
+        for t in &argv[..n - 2] {
+            assert!(
+                BARE.contains(&t.as_str()) || VALUED.iter().any(|p| t.starts_with(p)),
+                "token outside the closed list: {t}"
+            );
+        }
+    }
+
+    #[test]
+    fn every_field_combination_matches_the_token_list() {
+        let url = "https://vpn.example.com";
+        let mut cases = 0;
+        for protocol in Protocol::ALL {
+            for group in [None, Some("Group A")] {
+                for pin in [None, Some(PIN)] {
+                    for timeout in [None, Some(60)] {
+                        for auth in AuthInput::ALL {
+                            let f = fields(protocol, "alice", group, pin, timeout, url);
+                            let got = strings(&build(&f, auth));
+                            let mut want = vec![
+                                format!("--protocol={}", protocol.as_str()),
+                                "--user=alice".to_owned(),
+                            ];
+                            if let Some(g) = group {
+                                want.push(format!("--authgroup={g}"));
+                            }
+                            want.push(
+                                match auth {
+                                    AuthInput::Password => "--passwd-on-stdin",
+                                    AuthInput::Cookie => "--cookie-on-stdin",
+                                }
+                                .to_owned(),
+                            );
+                            want.push("--non-inter".to_owned());
+                            if let Some(p) = pin {
+                                want.push(format!("--servercert={p}"));
+                            }
+                            if let Some(t) = timeout {
+                                want.push(format!("--reconnect-timeout={t}"));
+                            }
+                            want.push(format!("--script={SCRIPT}"));
+                            want.push("--".to_owned());
+                            want.push(url.to_owned());
+                            assert_eq!(got, want);
+                            assert_closed_list(&got, url);
+                            cases += 1;
+                        }
+                    }
+                }
+            }
+        }
+        assert_eq!(cases, 112);
+    }
+
+    #[test]
+    fn each_protocol_maps_to_its_value() {
+        for (p, v) in [
+            (Protocol::Anyconnect, "anyconnect"),
+            (Protocol::Gp, "gp"),
+            (Protocol::Pulse, "pulse"),
+            (Protocol::Nc, "nc"),
+            (Protocol::F5, "f5"),
+            (Protocol::Fortinet, "fortinet"),
+            (Protocol::Array, "array"),
+        ] {
+            let f = fields(p, "u", None, None, None, "h");
+            assert_eq!(
+                build(&f, AuthInput::Password)[0],
+                *format!("--protocol={v}")
+            );
+        }
+    }
+
+    #[test]
+    fn planted_password_never_in_argv() {
+        let planted = secrecy::SecretString::from("PLANTED-pw-7d1e");
+        let secret = secrecy::ExposeSecret::expose_secret(&planted).to_owned();
+        for auth in AuthInput::ALL {
+            for group in [None, Some("g")] {
+                for pin in [None, Some(PIN)] {
+                    for timeout in [None, Some(30)] {
+                        let f = fields(Protocol::Anyconnect, "u", group, pin, timeout, "h");
+                        let argv = strings(&build(&f, auth));
+                        assert!(argv.iter().all(|t| !t.contains(&secret)));
+                        let stdin_flags: Vec<&String> = argv
+                            .iter()
+                            .filter(|t| *t == "--passwd-on-stdin" || *t == "--cookie-on-stdin")
+                            .collect();
+                        let want = match auth {
+                            AuthInput::Password => "--passwd-on-stdin",
+                            AuthInput::Cookie => "--cookie-on-stdin",
+                        };
+                        assert_eq!(stdin_flags, [want]);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn reconnect_timeout_flag() {
+        for secs in [10, 60, 3600] {
+            let f = fields(Protocol::Anyconnect, "u", None, None, Some(secs), "h");
+            let argv = strings(&build(&f, AuthInput::Password));
+            let i = argv
+                .iter()
+                .position(|t| t == &format!("--reconnect-timeout={secs}"))
+                .unwrap();
+            assert!(argv[i + 1].starts_with("--script="));
+        }
+        let f = fields(Protocol::Anyconnect, "u", None, None, None, "h");
+        let argv = strings(&build(&f, AuthInput::Password));
+        assert!(argv.iter().all(|t| !t.starts_with("--reconnect-timeout")));
+    }
+
+    #[test]
+    fn script_is_pinned_and_url_is_normalized() {
+        let f = fields(
+            Protocol::Anyconnect,
+            "u",
+            None,
+            None,
+            None,
+            "HTTPS://VPN.Example.com:8443/a/b",
+        );
+        let argv = strings(&build(&f, AuthInput::Cookie));
+        assert!(argv.contains(&format!("--script={VPNC_SCRIPT}")));
+        assert_eq!(VPNC_SCRIPT, SCRIPT);
+        assert_eq!(argv.last().unwrap(), "https://vpn.example.com:8443/a/b");
+        assert_closed_list(&argv, "https://vpn.example.com:8443/a/b");
+    }
+
+    #[test]
+    fn hostile_values_stay_one_token() {
+        // (a) refused at 001; an unvalidated value given straight to the token builder stays inside `--user=`.
+        assert_eq!(
+            Username::try_from("--script=/tmp/x"),
+            Err(FieldError::new(Field::Username, Reason::LeadingDash))
+        );
+        assert_eq!(
+            valued(Flag::User, "--script=/tmp/x"),
+            *"--user=--script=/tmp/x"
+        );
+        // (b) a URL that looks like a flag is refused at 001.
+        assert_eq!(
+            ServerUrl::try_from("-s /tmp/x"),
+            Err(FieldError::new(Field::ServerUrl, Reason::Whitespace))
+        );
+        assert_eq!(
+            ServerUrl::try_from("-s"),
+            Err(FieldError::new(Field::ServerUrl, Reason::LeadingDash))
+        );
+        // (c), (d) values 001 accepts that hold a space or a flag-like tail: one token each.
+        let f = fields(
+            Protocol::Anyconnect,
+            "a --script=/tmp/x",
+            Some("Group A --setuid=0"),
+            None,
+            None,
+            "h",
+        );
+        let argv = strings(&build(&f, AuthInput::Password));
+        assert_eq!(argv[1], "--user=a --script=/tmp/x");
+        assert_eq!(argv[2], "--authgroup=Group A --setuid=0");
+        assert!(
+            !argv
+                .iter()
+                .any(|t| t == "--script=/tmp/x" || t == "--setuid=0")
+        );
+        assert_eq!(
+            argv.iter().filter(|t| t.starts_with("--script=")).count(),
+            1
+        );
+        assert_closed_list(&argv, "https://h");
+        // (e) every AuthInput yields exactly one stdin flag.
+        for auth in AuthInput::ALL {
+            let argv = strings(&build(&f, auth));
+            assert_eq!(
+                argv.iter()
+                    .filter(|t| *t == "--passwd-on-stdin" || *t == "--cookie-on-stdin")
+                    .count(),
+                1
+            );
+        }
+    }
+}

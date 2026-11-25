@@ -79,6 +79,36 @@ impl<'a> MakeWriter<'a> for SharedBuf {
     }
 }
 
+/// `openconnect --version` outputs and the minor version the v9 rule accepts (`None` = refused),
+/// shared by `ocui_core::openconnect::version` and the install-script test so the Rust rule and
+/// the script's regex run the same rows.
+pub const OPENCONNECT_VERSION_SHAPES: &[(&[u8], Option<u16>)] = &[
+    (b"OpenConnect version v9.21", Some(21)),
+    (b"OpenConnect version v9.21\n", Some(21)),
+    (b"OpenConnect version v9.12-3-gabc", Some(12)),
+    (b"OpenConnect version v9.0", Some(0)),
+    (b"OpenConnect version v9.9999", Some(9999)),
+    (b"OpenConnect version v9.21\r", Some(21)),
+    (
+        b"OpenConnect version v9.21\nUsing GnuTLS 3.8.14. Features present: PKCS#11\n",
+        Some(21),
+    ),
+    (b"OpenConnect version v8.20", None),
+    (b"OpenConnect version v10.0", None),
+    (b"OpenConnect version v9.", None),
+    (b"OpenConnect version v9", None),
+    (b"OpenConnect version v90.1", None),
+    (b"OpenConnect version v9.12345", None),
+    (b"OpenConnect version v9 21", None),
+    (b"", None),
+    (b"\n", None),
+    (b"openconnect version v9.21", None),
+    (b"OpenConnect-Version v9.21", None),
+    (b" OpenConnect version v9.21", None),
+    (b"garbage\nOpenConnect version v9.21", None),
+    (b"\xff OpenConnect version v9.21", None),
+];
+
 #[cfg(test)]
 mod tests {
     use super::*;

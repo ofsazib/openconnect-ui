@@ -139,13 +139,13 @@ sign: ## codesign the bundle with the Developer ID identity, hardened runtime an
 notarize: ## Submit the signed bundle with xcrun notarytool (keychain profile), wait, then staple; human or release job (not part of check)
 	@bash packaging/notarize.sh
 
-helper-install: ## Build the Helper (release) as you, then install it as a root LaunchDaemon with sudo (asks for your password; human-run, not part of check; packaging/helper-install.sh)
+helper-install: ## Build the Helper (release) as you, then, with sudo, copy Homebrew's openconnect (v9.x) and vpnc-script to their pinned paths and install the Helper as a root LaunchDaemon (asks for your password; human-run, not part of check; packaging/helper-install.sh)
 	@$(TOOLS) rust node
 	cargo build --release --locked -p helper
 	@id=$$(bash packaging/bundle-id.sh) && \
 		sudo bash packaging/helper-install.sh install --bundle-id "$$id" --helper-bin "$(CURDIR)/target/release/helper"
 
-helper-uninstall: ## Boot out the Helper's LaunchDaemon and remove its binary, plist and socket directory with sudo (human-run, not part of check)
+helper-uninstall: ## Boot out the Helper's LaunchDaemon and remove its binary, plist, openconnect and vpnc-script copies and socket directory with sudo (human-run, not part of check)
 	@$(TOOLS) rust node
 	@id=$$(bash packaging/bundle-id.sh) && \
 		sudo bash packaging/helper-install.sh uninstall --bundle-id "$$id"
