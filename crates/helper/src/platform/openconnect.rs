@@ -2,9 +2,10 @@
 //! `--version`, and returns the [`Verified`] handle — the only way to get one.
 //!
 //! Checks, in order, before anything runs: for the openconnect copy, then the vpnc-script copy,
-//! `lstat` of the file and of its parent directory through the pure rule
-//! [`ocui_core::openconnect::check_pinned`] (regular file, owner root, no group/world write bit;
-//! parent a directory, owner root, no group/world write bit). Then the openconnect copy runs with
+//! `lstat` and the extended ACL (`acl_get_link_np`, through `exacl`) of the file and of its parent
+//! directory, through the pure rule [`ocui_core::openconnect::check_pinned`] (regular file, owner
+//! root, no group/world write bit, no ACL entry; parent a directory, owner root, no group/world
+//! write bit, no ACL entry; an ACL that can't be read counts as one). Then the openconnect copy runs with
 //! `--version`: no shell, an empty environment plus `PATH=/usr/bin:/bin`, stdin and stderr null,
 //! its own process group, a 5 s deadline; it must exit 0 and print `OpenConnect version v9.N` as
 //! its first line (`ocui_core::openconnect::version`). Each refusal logs one `warn` line with the
@@ -182,16 +183,26 @@ fn check_file(path: &Path, file: PinnedFile, root_uid: u32) -> Result<(), Verify
     check_pinned(meta, parent, root_uid).map_err(pin)
 }
 
-/// `lstat`: `Ok(None)` when nothing is there, `Err(())` on any other error.
+/// `lstat` plus the extended ACL: `Ok(None)` when nothing is there, `Err(())` on any other
+/// `lstat` error.
 fn lstat(path: &Path) -> Result<Option<FileMeta>, ()> {
     match fs::symlink_metadata(path) {
-        Ok(m) => Ok(Some(to_meta(&m))),
+        Ok(m) => Ok(Some(to_meta(&m, has_acl(path)))),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(_) => Err(()),
     }
 }
 
-fn to_meta(m: &Metadata) -> FileMeta {
+/// `false` only when the path's own extended ACL (a symlink's own, never its target's) was read
+/// and has no entry; any entry, or any read error, is `true`.
+fn has_acl(path: &Path) -> bool {
+    !matches!(
+        exacl::getfacl(path, exacl::AclOption::SYMLINK_ACL),
+        Ok(entries) if entries.is_empty()
+    )
+}
+
+fn to_meta(m: &Metadata, acl: bool) -> FileMeta {
     let t = m.file_type();
     let kind = if t.is_symlink() {
         FileKind::Symlink
@@ -206,6 +217,7 @@ fn to_meta(m: &Metadata) -> FileMeta {
         kind,
         uid: m.uid(),
         mode: m.mode(),
+        acl,
     }
 }
 

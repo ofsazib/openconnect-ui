@@ -289,3 +289,120 @@ unchanged; KL4 still holds: a `secure_path` without Homebrew's `bin` refuses), 6
 sibling: the allow-list is in the one install script), 7 (README/header rows updated; task doc
 already carries F6/F7 text matching the allow-list), 8 (all checks still before any write or
 run) and 9 (no stale text) — pass.
+
+## Fix Round 2
+
+run: quick · mode: fix · size: full · approach: change · review logs `005-log-rev-r1.md` (F1 blocking; F2 wording applied in 8038fd6), `005-log-rev-r1-sec.md` (N4, claims line).
+
+### Pick (approach: change)
+
+**Closed list plus stated limits.** The pin rule's pass list gains one dimension: the file and the
+parent each carry **no extended ACL entry**. `FileMeta.acl: bool` is `false` only when the path's
+own ACL (`exacl::getfacl(path, SYMLINK_ACL)` → `acl_get_link_np(ACL_TYPE_EXTENDED)`) was read and
+is empty; any entry (allow or deny, any qualifier, inherited or not) and any read error is `true`.
+No ACL entry is judged, so there is no detector to extend. Default branch that refuses: the
+`!matches!(…, Ok(entries) if entries.is_empty())` in `helper/src/platform/openconnect.rs::has_acl`
+and `if file.acl` / `if parent.acl` in `core/src/openconnect/pin.rs::check_pinned`; tested with
+constructs defined in the test that grant nothing (`everyone deny write`, `everyone allow read`,
+`everyone deny add_file`) and a read error (missing path). Stated limit (in the `pin.rs` module
+docs and KL 5): the directories above the parent. Why not by construction: no safe std API reads
+ACLs and the workspace forbids `unsafe`; `exacl` (MIT, crates.io; deps bitflags, log, scopeguard,
+uuid — all MIT/Apache) wraps the libc call. New dependency, reason for the PR: read the extended
+ACL in `verify()`.
+
+Install side (G3), **by construction**: every file install writes and every dir it sets the mode
+of gets `chmod -N` (all entries removed) before the move, so an inheritable ACL on a parent never
+reaches a path install writes. Existing parents are left as they are (system dirs); `verify()`
+refuses a pinned copy whose parent has an ACL.
+
+### Class
+
+`finding | class | siblings` — F1 | "writable by a non-root user, encoded outside the mode bits"
+(macOS DAC = owner + mode bits + extended ACL) | the sibling table below.
+
+| sibling shape (reviewer's five + found)                           | before                         | after                                     | test                                                         |
+| ----------------------------------------------------------------- | ------------------------------ | ----------------------------------------- | ------------------------------------------------------------ |
+| file ACL `everyone allow write` (openconnect, vpnc-script)        | accepted                       | `Acl` against that file, nothing runs     | T29 rows 1, 6                                                |
+| file ACL allow append / `group:staff allow write`                 | accepted                       | `Acl`                                     | T29 rows 2, 3                                                |
+| file ACL deny-only / allow read (grants no write: default branch) | accepted                       | `Acl`                                     | T29 rows 4, 5, 7                                             |
+| parent ACL `everyone allow add_file,delete_child`, deny-only      | accepted                       | `ParentAcl`                               | T29 rows 8, 9                                                |
+| inheritable parent ACL, files written after it                    | accepted                       | `Acl` (file first)                        | T29 row 10                                                   |
+| mode 0775 / 0757 / parent 0775                                    | refused                        | unchanged                                 | T29 rows 11–13                                               |
+| parent reached through a symlinked dir (each file)                | refused                        | unchanged `ParentNotDirectory`            | T29 rows 14, 15                                              |
+| inheritable ACL on `HELPER_DIR` / `DAEMON_DIR` / `LOGS_DIR` → install | copies inherit, exit 0     | every written path has no entry; parents kept | T31 row 1                                                |
+| inheritable ACL above dirs install creates                        | created dirs and files inherit | stripped                                  | T31 row 2                                                    |
+| ACL on the Homebrew source, then install                          | `cp` drops it                  | no entry (and `chmod -N`)                 | T31 row 3                                                    |
+| sibling found: ACL on the Helper binary and the plist (root exec via launchd), the log dir | inherited, kept | stripped                    | T31 rows 1, 4                                                |
+| sibling found: ACL on pinned copies of an earlier install         | not kept (a new `.new` file)   | no entry                                  | T31 row 4                                                    |
+| sibling checked, not changed: socket dir `/var/run/<id>` (002)    | made by the Helper under root-owned `/var/run`; an inherited ACL needs root on `/var/run` | Known limit 9 | —                                  |
+
+### Test table (round 2 rows)
+
+| #   | source                       | test                                                                                    | red → green assertion                                                                                                                                                                                       | status |
+| --- | ---------------------------- | --------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------ |
+| T9  | F1, G2 pure rule             | `core::openconnect::pin::tests::check_pinned_table` (8 rows added), `labels`            | `acl: true` on the file → `Acl`; on the parent → `ParentAcl`; file first; mode and kind before ACL; labels `acl`, `parent_acl`                                                                              | pass   |
+| T29 | F1 needs permanent test, §8b G2 | `helper::platform::openconnect::tests::acl_and_sibling_shapes_refused_without_running` | 15 rows (table above): each fixture first verifies `Ok`, then the planted shape → exact `Pin{file, reason}`, marker absent. Pass side: entries added then `chmod -N` → `Ok(21)`. Red: `has_acl` forced `false` → row 1 `Ok(())` (run) | pass   |
+| T30 | F1 default branch            | `platform::openconnect::tests::has_acl_reads_the_paths_own_acl`                         | no entry → `false` (file, dir); deny-only entry → `true`; missing path (read error) → `true`; a symlink to an ACL'd file → its own empty ACL `false`                                                          | pass   |
+| T31 | F1 needs permanent test, G3  | `install_script::install_leaves_no_acl_on_any_path_it_writes`                           | 4 rows: install exit 0, installed tree as T18, 0 ACL entries on the Helper, both copies, plist, log dir; existing parents keep theirs (row 1) or were created without (rows 2–4). Red: `chmod -N` lines removed → row 1 fails on the Helper binary | pass   |
+| T24 | dry run                      | `install_script::dry_run_changes_nothing_and_prints_every_write`                        | adds `+ chmod -N <path>.new` for both copies, the Helper and the plist                                                                                                                                      | pass   |
+| T32 | N4 (security notes)          | `platform::openconnect::tests::version_child_gets_a_cleared_environment`                | fake dumps `env`: only `PATH=/usr/bin:/bin` plus names `/bin/sh` sets (`PWD`, `SHLVL`, `OLDPWD`, `_`); any other name fails; parent has `CARGO_MANIFEST_DIR`. Red: `env_clear()` removed → fails          | pass   |
+
+### Guards (changed)
+
+| Guard | Mechanism | Invariant | Threat line | Closed allow-list |
+| ----- | --------- | --------- | ----------- | ----------------- |
+| G2 pinned files | parsed check: `lstat` + extended ACL read → `FileMeta` → `check_pinned` | a pinned file a non-root user can write, or whose dir entries a non-root user can add or remove, never runs | protects against a user-writable or user-swappable copy run as root through mode bits or an ACL; does not protect against a writable dir above the parent (KL 5) or Homebrew dylibs (KL 1) | file: regular, root uid, `mode & 0o022 == 0`, no ACL entry; parent: directory, root uid, `mode & 0o022 == 0`, no ACL entry |
+| G3 install writes | by construction: `chmod -N` on each written file / set-mode dir before the move | no path install writes carries an ACL entry | protects against an inherited ACL making the Helper, a copy, the plist or the log dir user-writable; does not change existing parents | n/a (removes all entries) |
+
+### Threat & Probe Matrix (round 2)
+
+| probe | expected | test |
+| ----- | -------- | ---- |
+| ACL that grants nothing (deny / allow read) | refused (no judging) | T29 rows 4, 5, 7, 9 |
+| ACL read fails | refused | T30 |
+| symlink pinned path with an ACL | `Symlink` first | T9 row |
+| inherited ACL through install | none on written paths | T31 |
+| `plutil` rewrites the plist after `chmod -N` | `chmod -N` runs after the last `plutil` write | T31 row 1 (plist checked) |
+
+### Known limits (added)
+
+9. The socket dir `/var/run/<id>` (002) is made by the Helper and not checked for ACLs; an inherited one needs an ACL on root-owned `/var/run`.
+10. Install leaves existing parent dirs (`/Library/PrivilegedHelperTools`, `LaunchDaemons`, `Logs`) as they are; an ACL there is refused by `verify()` (PrivilegedHelperTools) or not checked (LaunchDaemons, Logs: need root to set).
+
+### Doc fixes (round 2)
+
+| file:line | old | new |
+| --------- | --- | --- |
+| `crates/core/src/openconnect/pin.rs:1-13` | pass list without ACL | adds "no extended ACL"; DAC paragraph; stated limit (done) |
+| `crates/helper/src/platform/openconnect.rs:4-8` | `lstat … (regular file, owner root, no group/world write bit; parent …)` | adds the ACL read and "no ACL entry; an ACL that can't be read counts as one" (done) |
+| `packaging/helper-install.sh` header | — | `# ACLs: …` paragraph (done) |
+| `README.md:77-81` | — | install removes ACL entries; Helper refuses an ACL'd copy or parent (done) |
+| `docs/01-technical-specs/07-coding-standards/app.md:111` | — | `verify()` pass list incl. no ACL entry (done) |
+| task doc §2 line 40-41 (orchestrator) | `owner root, not group- or world-writable, parent directory root-owned and not group/world-writable;` | `owner root, not group- or world-writable, no extended ACL entry, parent directory root-owned, not group/world-writable and without an ACL entry;` |
+| task doc AC6 line 99-100 (orchestrator) | `group- or world-writable file, parent directory not root-owned or writable by others;` | `group- or world-writable file, a file or parent directory carrying any extended ACL entry, parent directory not root-owned or writable by others;` |
+| task doc §8b Guard 2 line 148-151 (orchestrator) | `…parent directory mode 0777; a --version script…` | `…parent directory mode 0777; a file ACL `everyone allow write`; a parent ACL `everyone allow add_file,delete_child`; a --version script…` |
+| task doc §8 Known limits (orchestrator) | items 1–7 | add 9, 10 above |
+
+### Step-by-step (done)
+
+1. `Cargo.toml` `exacl = "0.13.0"`; `crates/helper/Cargo.toml` `exacl.workspace = true`.
+2. `pin.rs`: `FileMeta.acl`, `PinReason::{Acl, ParentAcl}`, checks after each mode check, table rows, labels.
+3. `platform/openconnect.rs`: `has_acl`, `to_meta(&m, acl)`.
+4. `openconnect_tests.rs`: T29, T30, T32.
+5. `helper-install.sh`: `chmod -N` in `ensure_dir` (created), `install_pinned`, log dir, Helper `.new`, plist `.new`; header.
+6. `install_script.rs`: T31, T24 additions.
+7. README, app.md.
+
+### Self-review (round 2)
+
+| item | result | evidence |
+| ---- | ------ | -------- |
+| 1 guards and refusals | pass | G2/G3 rows above; refusals `Pin{file, Acl / ParentAcl}`; default branch `has_acl` `!matches!` + T30 |
+| 2 kinds | pass | ACL: closed by refusing every entry; kinds the reviewer named (allow write, add_file/delete_child, inherited) are T29/T31 rows |
+| 3 locks | N/A — no locks | — |
+| 4 tests | pass | T29–T32 rows, both §8b shapes from F1 |
+| 5 known limits | pass | KL 9, 10; `grep -rn "/var/run" crates/helper/src` → `server/socket_dir.rs` only |
+| 6 siblings | pass | `grep -n "run cp\|run mkdir\|plutil -create" packaging/helper-install.sh` → copies, Helper, plist, mkdir (ensure_dir, LOG_DIR): all stripped; `grep -rn "symlink_metadata" crates/*/src` → `platform/openconnect.rs`, `server/socket_dir.rs` (KL 9) |
+| 7 doc fixes | pass | `grep -rn -i "world-writable\|world write\|group/world" docs crates README.md packaging` → pin.rs, openconnect.rs, task doc lines 40, 99 (orchestrator rows), task 025 doc line 87 (future task, its own pin rule: not changed) |
+| 8 outbound | N/A — no outbound calls | — |
+| 9 stale text | pass | round 2 heading; no open decision |

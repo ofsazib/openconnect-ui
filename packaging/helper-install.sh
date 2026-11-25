@@ -13,6 +13,12 @@
 #   <prefix>/Library/LaunchDaemons/<id>.helper.plist          the job, root:wheel 0644
 #   <prefix>/Library/Logs/<id>/helper.log                     the job's stdout and stderr (dir 0755)
 #   <prefix>/var/run/<id>/                                    the socket directory (the Helper makes it)
+# ACLs: every extended ACL entry (an inherited one too) is removed with `chmod -N` from each file
+# install writes (the Helper, both copies, the plist: on the .new file, before the move) and from
+# the directories it sets the mode of (the log dir, and a missing PrivilegedHelperTools,
+# LaunchDaemons or Logs dir it creates; not the dirs `mkdir -p` makes above those, which exist on
+# macOS). A parent directory that already exists is left as it is; the Helper's verify() refuses
+# a pinned copy whose parent carries an ACL.
 # The job label is <id>.helper; its ProgramArguments are exactly the Helper path, --allowed-uid
 # and the installing user's uid (SUDO_UID under sudo; the caller's own uid when not root).
 #
@@ -207,6 +213,7 @@ ensure_dir() {
 	fi
 	if [ ! -d "$d" ]; then
 		run mkdir -p "$d"
+		run chmod -N "$d"
 		run chmod 0755 "$d"
 		own_root_wheel "$d"
 	fi
@@ -234,11 +241,12 @@ replace() {
 	run mv -f "$src" "$dest"
 }
 
-# A staged openconnect or vpnc-script onto its pinned path: root:wheel 0755.
+# A staged openconnect or vpnc-script onto its pinned path: root:wheel 0755, no ACL entry.
 install_pinned() {
 	local src=$1 dest=$2
 	clear_tmp "$dest.new"
 	run cp "$src" "$dest.new"
+	run chmod -N "$dest.new"
 	run chmod 0755 "$dest.new"
 	own_root_wheel "$dest.new"
 	replace "$dest.new" "$dest"
@@ -269,6 +277,7 @@ do_install() {
 		fail "$LOG_DIR is not a directory (or is a symlink); nothing changed there"
 	fi
 	[ -d "$LOG_DIR" ] || run mkdir "$LOG_DIR"
+	run chmod -N "$LOG_DIR"
 	run chmod 0755 "$LOG_DIR"
 	own_root_wheel "$LOG_DIR"
 
@@ -279,6 +288,7 @@ do_install() {
 
 	clear_tmp "$BIN.new"
 	run cp "$HELPER_BIN" "$BIN.new"
+	run chmod -N "$BIN.new"
 	run chmod 0755 "$BIN.new"
 	own_root_wheel "$BIN.new"
 	replace "$BIN.new" "$BIN"
@@ -301,6 +311,7 @@ do_install() {
 		rm -f "$new"
 		fail "the plist failed plutil -lint"
 	fi
+	run chmod -N "$new"
 	run chmod 0644 "$new"
 	own_root_wheel "$new"
 	replace "$new" "$PLIST"

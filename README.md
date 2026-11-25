@@ -74,8 +74,11 @@ make helper-uninstall   # boots the job out, removes the binary, the openconnect
 | `/Library/Logs/dev.ofsazib.openconnect-ui/` (the Helper's stdout and stderr go to `helper.log` here) | root:wheel 0755 |
 
 The Helper creates `/var/run/dev.ofsazib.openconnect-ui/` (root:wheel 0755) at start and refuses to
-start when that path is a symlink, not a directory, or a directory owned by another user. Running
-it again replaces the files and restarts the job. Install refuses (exit 2, before any install path changes) when
+start when that path is a symlink, not a directory, or a directory owned by another user. Install
+removes every ACL entry (`chmod -N`) from each file in the table and from the log directory; the
+Helper refuses to run a pinned copy that carries an ACL entry, or one whose
+`/Library/PrivilegedHelperTools` does. Running
+`make helper-install` again replaces the files and restarts the job. Install refuses (exit 2, before any install path changes) when
 openconnect is not on your `PATH`, is not that Homebrew install, its `--version` fails, takes over
 5 s or isn't v9.x, or its vpnc-script is missing. After `brew upgrade openconnect`, run
 `make helper-install` again: the Helper runs only the pinned copy. The allowed uid is the one that ran

@@ -108,7 +108,9 @@ binary, never the UI app:
 - The Helper runs openconnect only from the root-owned copies
   `/Library/PrivilegedHelperTools/<bundle id>.{openconnect,vpnc-script}` (`make helper-install`
   makes them), through the `helper::Verified` handle `helper::verify()` returns, with argv from
-  `ocui_core::openconnect::args::build`.
+  `ocui_core::openconnect::args::build`. `verify()` passes a copy only when it is a regular file
+  and it and its parent directory are root-owned, have no group or world write bit and carry no
+  extended ACL entry.
 - Each side survives the other restarting: the app reconnects with backoff and asks for the
   current state; the helper keeps running when the app quits.
 - Wire format: each frame is a 4-byte big-endian length (1..=`ocui_core::ipc::frame::MAX_FRAME_LEN`,

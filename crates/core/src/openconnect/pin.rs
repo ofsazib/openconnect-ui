@@ -2,9 +2,15 @@
 //! directory must be before the root Helper runs anything.
 //!
 //! Passes only (closed list): the file is [`FileKind::Regular`], owned by the root uid, with no
-//! group or world write bit (`mode & 0o022 == 0`); its parent is [`FileKind::Directory`], owned
-//! by the root uid, with no group or world write bit. Every other shape is refused with the first
-//! [`PinReason`] in the order of [`check_pinned`].
+//! group or world write bit (`mode & 0o022 == 0`) and no extended ACL ([`FileMeta::acl`] is
+//! `false`); its parent is [`FileKind::Directory`], owned by the root uid, with no group or world
+//! write bit and no extended ACL. Every other shape is refused with the first [`PinReason`] in the
+//! order of [`check_pinned`].
+//!
+//! On macOS a non-root user gets write access to a file, or to a directory's entries, through its
+//! owner, its mode bits or its extended ACL; the rule pins all three. It refuses every ACL entry,
+//! whatever it allows or denies, so no ACL entry is judged. Not covered (stated limit): the
+//! directories above the parent.
 
 use std::fmt;
 
@@ -30,6 +36,9 @@ pub struct FileMeta {
     pub uid: u32,
     /// `st_mode` (only the permission bits are read).
     pub mode: u32,
+    /// `true` unless the path's extended ACL was read and has no entry: an ACL with any entry,
+    /// or one that could not be read, is `true`.
+    pub acl: bool,
 }
 
 /// Which pinned file a refusal is about.
@@ -79,6 +88,10 @@ pub enum PinReason {
     ParentNotRootOwned,
     /// The parent directory is group- or world-writable.
     ParentWritable,
+    /// The file carries an extended ACL (any entry), or its ACL could not be read.
+    Acl,
+    /// The parent directory carries an extended ACL (any entry), or its ACL could not be read.
+    ParentAcl,
 }
 
 impl PinReason {
@@ -95,6 +108,8 @@ impl PinReason {
             Self::ParentNotDirectory => "parent_not_directory",
             Self::ParentNotRootOwned => "parent_not_root_owned",
             Self::ParentWritable => "parent_writable",
+            Self::Acl => "acl",
+            Self::ParentAcl => "parent_acl",
         }
     }
 }
@@ -109,8 +124,8 @@ const WRITE_BY_OTHERS: u32 = 0o022;
 
 /// Checks a pinned file (`None` = nothing there) and its parent directory (`None` = nothing
 /// there) against the rule in the module docs, with `root_uid` as the required owner (0 in
-/// production). Order: file missing, file kind, file owner, file mode, parent kind, parent owner,
-/// parent mode.
+/// production). Order: file missing, file kind, file owner, file mode, file ACL, parent kind,
+/// parent owner, parent mode, parent ACL.
 ///
 /// # Errors
 ///
@@ -132,6 +147,9 @@ pub fn check_pinned(
     if file.mode & WRITE_BY_OTHERS != 0 {
         return Err(PinReason::Writable);
     }
+    if file.acl {
+        return Err(PinReason::Acl);
+    }
     let parent = match parent {
         Some(p) if p.kind == FileKind::Directory => p,
         _ => return Err(PinReason::ParentNotDirectory),
@@ -141,6 +159,9 @@ pub fn check_pinned(
     }
     if parent.mode & WRITE_BY_OTHERS != 0 {
         return Err(PinReason::ParentWritable);
+    }
+    if parent.acl {
+        return Err(PinReason::ParentAcl);
     }
     Ok(())
 }
@@ -154,7 +175,25 @@ mod tests {
         reason = "the table's rows hold Option<FileMeta>"
     )]
     const fn meta(kind: FileKind, uid: u32, mode: u32) -> Option<FileMeta> {
-        Some(FileMeta { kind, uid, mode })
+        Some(FileMeta {
+            kind,
+            uid,
+            mode,
+            acl: false,
+        })
+    }
+
+    #[allow(
+        clippy::unnecessary_wraps,
+        reason = "the table's rows hold Option<FileMeta>"
+    )]
+    const fn with_acl(kind: FileKind, uid: u32, mode: u32) -> Option<FileMeta> {
+        Some(FileMeta {
+            kind,
+            uid,
+            mode,
+            acl: true,
+        })
     }
 
     const FILE_OK: Option<FileMeta> = meta(FileKind::Regular, 0, 0o100_755);
@@ -266,6 +305,54 @@ mod tests {
                 Err(ParentWritable),
             ),
             (
+                "file ACL, mode 0755",
+                with_acl(Regular, 0, 0o755),
+                DIR_OK,
+                Err(Acl),
+            ),
+            (
+                "file ACL, mode 0555",
+                with_acl(Regular, 0, 0o555),
+                DIR_OK,
+                Err(Acl),
+            ),
+            (
+                "parent ACL, mode 0755",
+                FILE_OK,
+                with_acl(Directory, 0, 0o755),
+                Err(ParentAcl),
+            ),
+            (
+                "parent ACL, mode 0700",
+                FILE_OK,
+                with_acl(Directory, 0, 0o700),
+                Err(ParentAcl),
+            ),
+            (
+                "file and parent ACL: file first",
+                with_acl(Regular, 0, 0o755),
+                with_acl(Directory, 0, 0o755),
+                Err(Acl),
+            ),
+            (
+                "writable file with an ACL: mode first",
+                with_acl(Regular, 0, 0o777),
+                DIR_OK,
+                Err(Writable),
+            ),
+            (
+                "writable parent with an ACL: mode first",
+                FILE_OK,
+                with_acl(Directory, 0, 0o777),
+                Err(ParentWritable),
+            ),
+            (
+                "symlink with an ACL: kind first",
+                with_acl(FileKind::Symlink, 0, 0o755),
+                DIR_OK,
+                Err(Symlink),
+            ),
+            (
                 "symlink in a writable parent: file first",
                 meta(FileKind::Symlink, 501, 0o777),
                 meta(Directory, 501, 0o777),
@@ -303,6 +390,8 @@ mod tests {
             (PinReason::ParentNotDirectory, "parent_not_directory"),
             (PinReason::ParentNotRootOwned, "parent_not_root_owned"),
             (PinReason::ParentWritable, "parent_writable"),
+            (PinReason::Acl, "acl"),
+            (PinReason::ParentAcl, "parent_acl"),
         ];
         for (r, s) in all {
             assert_eq!(r.to_string(), s);

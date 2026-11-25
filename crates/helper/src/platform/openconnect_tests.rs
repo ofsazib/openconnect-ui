@@ -459,3 +459,262 @@ fn production_verify_reads_the_pinned_paths() {
         assert_eq!(refused(r), pin(PinnedFile::Openconnect, PinReason::Missing));
     }
 }
+
+/// Adds one ACL entry (`chmod +a`) to `path`; the test user owns it, so no root is needed.
+fn add_acl(path: &Path, entry: &str) {
+    let ok = std::process::Command::new("/bin/chmod")
+        .args(["+a", entry])
+        .arg(path)
+        .status()
+        .unwrap()
+        .success();
+    assert!(ok, "chmod +a {entry:?} {}", path.display());
+}
+
+/// Plants a shape in a fresh fixture and returns the openconnect and vpnc-script paths to check.
+type Shape = fn(&Fixture) -> (PathBuf, PathBuf);
+
+/// F1 (round 2): "writable by a non-root user, encoded outside the mode bits". Every extended ACL
+/// entry on either pinned file or on the parent is refused, whatever it allows or denies; the
+/// sibling shapes of the class (mode bits, a symlinked parent) stay refused; none of them runs.
+#[test]
+#[allow(
+    clippy::too_many_lines,
+    reason = "one table row per shape of the class"
+)]
+fn acl_and_sibling_shapes_refused_without_running() {
+    use PinReason::{Acl, ParentAcl, ParentNotDirectory, ParentWritable, Writable};
+    use PinnedFile::{Openconnect, VpncScript};
+    let both = |f: &Fixture| (f.oc(), f.script());
+    let rows: [(&str, Shape, PinnedFile, PinReason); 15] = [
+        (
+            "openconnect: everyone allow write",
+            |f| {
+                add_acl(&f.oc(), "everyone allow write");
+                (f.oc(), f.script())
+            },
+            Openconnect,
+            Acl,
+        ),
+        (
+            "openconnect: everyone allow append",
+            |f| {
+                add_acl(&f.oc(), "everyone allow append");
+                (f.oc(), f.script())
+            },
+            Openconnect,
+            Acl,
+        ),
+        (
+            "openconnect: group staff allow write",
+            |f| {
+                add_acl(&f.oc(), "group:staff allow write");
+                (f.oc(), f.script())
+            },
+            Openconnect,
+            Acl,
+        ),
+        (
+            "openconnect: a deny-only entry (grants nothing)",
+            |f| {
+                add_acl(&f.oc(), "everyone deny write");
+                (f.oc(), f.script())
+            },
+            Openconnect,
+            Acl,
+        ),
+        (
+            "openconnect: an allow read entry (grants no write)",
+            |f| {
+                add_acl(&f.oc(), "everyone allow read");
+                (f.oc(), f.script())
+            },
+            Openconnect,
+            Acl,
+        ),
+        (
+            "vpnc-script: everyone allow write",
+            |f| {
+                add_acl(&f.script(), "everyone allow write");
+                (f.oc(), f.script())
+            },
+            VpncScript,
+            Acl,
+        ),
+        (
+            "vpnc-script: a deny-only entry",
+            |f| {
+                add_acl(&f.script(), "everyone deny write");
+                (f.oc(), f.script())
+            },
+            VpncScript,
+            Acl,
+        ),
+        (
+            "parent: everyone allow add_file,delete_child",
+            |f| {
+                add_acl(&f.dir, "everyone allow add_file,delete_child");
+                (f.oc(), f.script())
+            },
+            Openconnect,
+            ParentAcl,
+        ),
+        (
+            "parent: a deny-only entry",
+            |f| {
+                add_acl(&f.dir, "everyone deny add_file");
+                (f.oc(), f.script())
+            },
+            Openconnect,
+            ParentAcl,
+        ),
+        (
+            "inherited: parent file_inherit, files written after it",
+            |f| {
+                add_acl(&f.dir, "everyone allow write,append,file_inherit");
+                f.write_fake("echo 'OpenConnect version v9.21'");
+                Fixture::write_file(&f.script(), "#!/bin/sh\nexit 0\n", 0o755);
+                (f.oc(), f.script())
+            },
+            Openconnect,
+            Acl,
+        ),
+        (
+            "mode 0775",
+            |f| {
+                fs::set_permissions(f.oc(), fs::Permissions::from_mode(0o775)).unwrap();
+                (f.oc(), f.script())
+            },
+            Openconnect,
+            Writable,
+        ),
+        (
+            "mode 0757",
+            |f| {
+                fs::set_permissions(f.script(), fs::Permissions::from_mode(0o757)).unwrap();
+                (f.oc(), f.script())
+            },
+            VpncScript,
+            Writable,
+        ),
+        (
+            "parent 0775",
+            |f| {
+                fs::set_permissions(&f.dir, fs::Permissions::from_mode(0o775)).unwrap();
+                (f.oc(), f.script())
+            },
+            Openconnect,
+            ParentWritable,
+        ),
+        (
+            "parent reached through a symlinked dir",
+            |f| {
+                let link = f.tmp.path().join("link");
+                symlink(&f.dir, &link).unwrap();
+                (link.join("openconnect"), link.join("vpnc-script"))
+            },
+            Openconnect,
+            ParentNotDirectory,
+        ),
+        (
+            "vpnc-script parent through a symlinked dir",
+            |f| {
+                let link = f.tmp.path().join("link");
+                symlink(&f.dir, &link).unwrap();
+                (f.oc(), link.join("vpnc-script"))
+            },
+            VpncScript,
+            ParentNotDirectory,
+        ),
+    ];
+    for (name, shape, file, reason) in rows {
+        let f = Fixture::new();
+        assert_eq!(
+            refused(f.verify()),
+            Ok(()),
+            "{name}: the fixture passes before the shape"
+        );
+        fs::remove_file(f.marker()).unwrap();
+        let (oc, script) = shape(&f);
+        let pins = Pins {
+            openconnect: &oc,
+            vpnc_script: &script,
+        };
+        assert_eq!(
+            refused(verify_with(&pins, me(), VERSION_DEADLINE)),
+            pin(file, reason),
+            "{name}"
+        );
+        assert!(!f.ran(), "{name}: the fake ran");
+    }
+    // The pass side of the ACL boundary: the same entries removed (`chmod -N`) → verified.
+    let f = Fixture::new();
+    for p in [f.oc(), f.script(), f.dir.clone()] {
+        add_acl(&p, "everyone allow write");
+        let ok = std::process::Command::new("/bin/chmod")
+            .arg("-N")
+            .arg(&p)
+            .status()
+            .unwrap()
+            .success();
+        assert!(ok);
+    }
+    let (oc, script) = both(&f);
+    let pins = Pins {
+        openconnect: &oc,
+        vpnc_script: &script,
+    };
+    assert_eq!(
+        verify_with(&pins, me(), VERSION_DEADLINE).map(|v| v.version().minor()),
+        Ok(21)
+    );
+}
+
+/// The ACL read behind `FileMeta::acl`: `false` only for a path read with no entry; an entry,
+/// a missing path (the read fails) and a symlink's own (empty) ACL are told apart.
+#[test]
+fn has_acl_reads_the_paths_own_acl() {
+    let f = Fixture::new();
+    assert!(!has_acl(&f.oc()));
+    assert!(!has_acl(&f.dir));
+    add_acl(&f.oc(), "everyone deny write");
+    assert!(has_acl(&f.oc()));
+    assert!(
+        has_acl(&f.tmp.path().join("nothing-here")),
+        "a read error counts as an ACL"
+    );
+    // A symlink to a file with an ACL: its own ACL is read, not the target's.
+    let link = f.tmp.path().join("link");
+    symlink(f.oc(), &link).unwrap();
+    assert!(!has_acl(&link));
+}
+
+/// N4 (round 2): the `--version` child gets an empty environment plus `PATH=/usr/bin:/bin`. The
+/// fake dumps its environment; the names `/bin/sh` itself sets (`PWD`, `SHLVL`, `OLDPWD`, `_`) are
+/// the only others allowed, and a variable the test process has (`CARGO_MANIFEST_DIR`, set by
+/// the test runner) is absent.
+#[test]
+fn version_child_gets_a_cleared_environment() {
+    assert!(
+        std::env::var_os("CARGO_MANIFEST_DIR").is_some(),
+        "the parent has a variable to leak"
+    );
+    let f = Fixture::new();
+    let dump = f.tmp.path().join("env");
+    f.write_fake(&format!(
+        "/usr/bin/env > '{}'; echo 'OpenConnect version v9.21'",
+        dump.display()
+    ));
+    assert_eq!(f.verify().map(|v| v.version().minor()), Ok(21));
+    let text = fs::read_to_string(&dump).unwrap();
+    let mut path = None;
+    for line in text.lines() {
+        let (name, value) = line.split_once('=').unwrap_or((line, ""));
+        match name {
+            "PATH" => path = Some(value.to_owned()),
+            "PWD" | "SHLVL" | "OLDPWD" | "_" => {}
+            other => panic!("unexpected variable {other} in {text}"),
+        }
+    }
+    assert_eq!(path.as_deref(), Some("/usr/bin:/bin"), "{text}");
+}

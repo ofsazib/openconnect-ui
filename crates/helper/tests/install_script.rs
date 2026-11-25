@@ -793,6 +793,13 @@ fn dry_run_changes_nothing_and_prints_every_write() {
     let staged = format!("+ cp {}/ocui-install.", env.stage_root().display());
     assert!(text.contains(&staged), "{staged}: {text}");
     assert_eq!(env.stage_dirs(), 0, "the staging dir is removed");
+    for path in [env.oc_bin(), env.oc_script(), env.bin(), env.plist()] {
+        assert!(
+            text.contains(&format!("+ chmod -N {}.new\n", path.display())),
+            "{}: {text}",
+            path.display()
+        );
+    }
     for path in [env.oc_bin(), env.oc_script()] {
         assert!(
             text.contains(&format!(
@@ -811,6 +818,7 @@ fn dry_run_changes_nothing_and_prints_every_write() {
         "+ plutil -lint ",
         "+ chmod 0755 ",
         "+ chmod 0644 ",
+        "+ chmod -N ",
         "+ mv -f ",
         "+ launchctl bootstrap system ",
     ] {
@@ -1546,4 +1554,114 @@ fn bundle_id_script_prints_the_compiled_bundle_id() {
         .unwrap();
     assert!(out.status.success(), "{}", stderr(&out));
     assert_eq!(stdout(&out), format!("{ID}\n"));
+}
+
+/// Adds one ACL entry (`chmod +a`) to `path` (owned by the test user).
+fn add_acl(path: &Path, entry: &str) {
+    let ok = Command::new("/bin/chmod")
+        .args(["+a", entry])
+        .arg(path)
+        .status()
+        .unwrap()
+        .success();
+    assert!(ok, "chmod +a {entry:?} {}", path.display());
+}
+
+fn acl_entries(path: &Path) -> usize {
+    exacl::getfacl(path, exacl::AclOption::SYMLINK_ACL)
+        .unwrap()
+        .len()
+}
+
+/// Inheritable on files and directories, granting a non-owner write and add/remove.
+const INHERITED_WRITE: &str =
+    "everyone allow write,append,add_file,delete_child,file_inherit,directory_inherit";
+
+type AclPlant = fn(&Env);
+
+/// F1 (round 2): no path install writes carries an ACL entry, whichever ACL the tree had before:
+/// inheritable ACLs on the existing parents, on the dir above a parent install creates, on the
+/// Homebrew sources, or on the pinned copies of an earlier install. Existing parents are left as
+/// they were.
+#[test]
+fn install_leaves_no_acl_on_any_path_it_writes() {
+    let parents = |env: &Env| {
+        [
+            "Library/PrivilegedHelperTools",
+            "Library/LaunchDaemons",
+            "Library/Logs",
+        ]
+        .map(|rel| env.path(rel))
+    };
+    let rows: [(&str, AclPlant, bool); 4] = [
+        (
+            "inheritable ACL on the three existing parents",
+            |env| {
+                for rel in [
+                    "Library/PrivilegedHelperTools",
+                    "Library/LaunchDaemons",
+                    "Library/Logs",
+                ] {
+                    let d = env.path(rel);
+                    fs::create_dir_all(&d).unwrap();
+                    add_acl(&d, INHERITED_WRITE);
+                }
+            },
+            true,
+        ),
+        (
+            "inheritable ACL on <P>/Library; install creates the parents",
+            |env| {
+                let d = env.path("Library");
+                fs::create_dir(&d).unwrap();
+                add_acl(&d, INHERITED_WRITE);
+            },
+            false,
+        ),
+        (
+            "ACL on the Homebrew sources",
+            |env| {
+                add_acl(&env.brew_oc(), "everyone allow write");
+                add_acl(
+                    &env.brew().join("etc/vpnc/vpnc-script"),
+                    "everyone allow write",
+                );
+            },
+            false,
+        ),
+        (
+            "ACL on the pinned copies of an earlier install",
+            |env| {
+                assert_exit(&env.install(As::User), 0);
+                for p in [env.bin(), env.oc_bin(), env.oc_script(), env.plist()] {
+                    add_acl(&p, "everyone allow write");
+                }
+                add_acl(&env.path(&format!("Library/Logs/{ID}")), INHERITED_WRITE);
+            },
+            false,
+        ),
+    ];
+    for (name, plant, parents_keep_acl) in rows {
+        let env = Env::new();
+        plant(&env);
+        assert_exit(&env.install(As::User), 0);
+        assert_installed_tree(&env);
+        for p in [
+            env.bin(),
+            env.oc_bin(),
+            env.oc_script(),
+            env.plist(),
+            env.path(&format!("Library/Logs/{ID}")),
+        ] {
+            assert_eq!(acl_entries(&p), 0, "{name}: {}", p.display());
+        }
+        for d in parents(&env) {
+            assert_eq!(
+                acl_entries(&d) > 0,
+                parents_keep_acl,
+                "{name}: {}",
+                d.display()
+            );
+        }
+    }
 }
