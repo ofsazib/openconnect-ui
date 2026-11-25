@@ -19,6 +19,9 @@ task: 003 · branch: task/003-rolling-log-files-with-secrets-redacted-by-type ·
 | 2026-11-25 22:04 | 4    | task-reviewer (Opus, security)          | FAIL                                              | 4m       | 003-log-rev-r1-sec.md   | e4f426c | F1 [wording] README:46 claims a warning for an unwritable dir                          |
 | 2026-11-25 22:05 | 5    | orchestrator                            | sec F1 wording applied; status: Changes Requested |          |                         |         | README:46; task doc Known limits 15, 16                                                |
 | 2026-11-25 22:06 | 2    | orchestrator                            | round 2 (small), status: In Progress              |          |                         |         | pre-review: continue                                                                   |
+| 2026-11-25 22:07 | 2    | task-implementer (Opus, fix, resumed)   | green                                             | 2m       | 003-log-imp-r2.md       | ec697db | fix d768a0e: retry open on next write; 4 permanent tests; pre-review: continue         |
+| 2026-11-25 22:10 | 4    | task-reviewer (Opus, scoped, resumed)   | FAIL ([process] only)                             | 1m       | 003-log-rev-r2.md       | ec697db | r1 F1 and sec F1 closed; F1 [process] Test table rows for r1 F1                        |
+| 2026-11-25 22:11 | 5    | orchestrator                            | PASS (with edits)                                 |          | 003-log-proc-r2.md      |         | process item 5: 4 Test table rows added; pass_sha ec697db                              |
 
 ## Decisions
 
@@ -39,6 +42,10 @@ task: 003 · branch: task/003-rolling-log-files-with-secrets-redacted-by-type ·
 - 2026-11-25 22:05 — note sec N3 (`%` fields don't escape `\n`, log-line forging from server text) defer: 007 (the parser decides what of openconnect output is logged).
 - 2026-11-25 22:05 — notes normal N2 (dir mode set exactly, can widen), N3 (fallback warning own WARN subscriber), N4 (hostile.rs polls stderr) accept: justified deviations; positive controls unchanged.
 
+- 2026-11-25 22:11 — round 2 scoped review: only finding is [process] item 5 → PASS with edits, closed by the orchestrator (003-log-proc-r2.md); the scoped PASS closes the small round, pass_sha ec697db.
+- 2026-11-25 22:11 — note r2 (no back-off on retrying a failed open; one lstat + open per line on the writer thread) accept: the logging thread never waits (lossy queue); a writer-thread cost only while the dir is broken.
+- 2026-11-25 22:11 — note r2 (`unwritable_dir_fixed_before_the_next_line_gets_that_line` fails as root) accept: the suite never runs as root.
+
 ## Related logs
 
 - 003-log-usage.md
@@ -48,3 +55,6 @@ task: 003 · branch: task/003-rolling-log-files-with-secrets-redacted-by-type ·
 - 003-log-imp-r1.md
 - 003-log-rev-r1.md
 - 003-log-rev-r1-sec.md
+- 003-log-imp-r2.md
+- 003-log-rev-r2.md
+- 003-log-proc-r2.md
