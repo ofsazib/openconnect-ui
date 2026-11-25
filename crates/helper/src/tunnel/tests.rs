@@ -107,6 +107,15 @@ impl H {
         }
     }
 
+    /// Ends the test: shuts the actor down (which tears down a running child through its own
+    /// handle) and checks that no child this test spawned is still alive, so none outlives it.
+    async fn finish(self) {
+        self.tunnel.shutdown().await;
+        for pid in self.fake.spawned() {
+            assert!(!alive(pid), "child {pid} outlived its test");
+        }
+    }
+
     /// Connects and waits until the fake has read stdin (its signal handlers are set by then).
     async fn running(&self) -> u32 {
         assert_eq!(self.connect().await, Reply::Connecting { profile_id: id() });
@@ -155,6 +164,7 @@ async fn valid_connect_spawns_pinned_binary_with_005_argv() {
             how: Teardown::Clean
         }
     );
+    h.finish().await;
 }
 
 /// T21: the planted password reaches only the fake's stdin.
@@ -181,6 +191,7 @@ async fn planted_password_reaches_only_stdin() {
     assert_eq!(h.fake.record(pid).stdin, format!("{PW}\n").into_bytes());
     let others = String::from_utf8_lossy(&h.fake.all_recorded_except_stdin()).into_owned();
     assert!(!others.contains("PLANTED"), "{others}");
+    h.finish().await;
 }
 
 /// T22: a second `Connect` while running is refused; one spawn, one verify.
@@ -196,6 +207,7 @@ async fn connect_while_running_is_already_connected() {
     );
     assert_eq!(h.fake.spawned().len(), 1);
     assert_eq!(h.fake.version_runs(), 1);
+    h.finish().await;
 }
 
 /// T23: the default fake dies on SIGINT → `Clean`.
@@ -211,6 +223,7 @@ async fn disconnect_clean_on_sigint() {
     );
     assert!(!alive(pid));
     assert_eq!(h.status().await, TunnelState::Idle {});
+    h.finish().await;
 }
 
 /// T24: SIGINT ignored → SIGTERM after the SIGINT wait → `Terminated`.
@@ -227,6 +240,7 @@ async fn disconnect_terminated_after_sigint_wait() {
     );
     assert!(t.elapsed() >= FAST.sigint_wait);
     assert_eq!(h.fake.record(pid).signals, "INT\n");
+    h.finish().await;
 }
 
 /// T25: both ignored → SIGKILL after both waits → `Killed` and a warning.
@@ -250,6 +264,7 @@ async fn disconnect_killed_after_both_waits() {
             .any(|l| l.contains("WARN") && l.contains("teardown_killed")),
         "{text}"
     );
+    h.finish().await;
 }
 
 /// T26: the child exits during the SIGINT wait → `Clean`, no SIGTERM.
@@ -270,6 +285,7 @@ async fn child_exiting_during_sigint_wait_is_clean() {
     );
     assert!(t.elapsed() < slow.sigint_wait);
     assert_eq!(h.fake.record(pid).signals, "INT\n");
+    h.finish().await;
 }
 
 /// T27: the child exits during the SIGTERM wait → `Terminated`, no SIGKILL.
@@ -292,6 +308,7 @@ async fn child_exiting_during_sigterm_wait_is_terminated() {
     let text = logs.text();
     assert!(text.contains("code_or_signal=Code(0)"), "{text}");
     assert!(!text.contains("teardown_killed"), "{text}");
+    h.finish().await;
 }
 
 /// T28: `Disconnect` with nothing running.
@@ -312,6 +329,7 @@ async fn disconnect_when_idle_or_exited_is_not_connected() {
             code_or_signal: ExitKind::Code(2)
         }
     );
+    h.finish().await;
 }
 
 /// Waits until the machine has seen the child's exit (`Status` would consume `Exited`, so this
@@ -348,6 +366,7 @@ async fn unexpected_exit_is_reported_once() {
         assert_eq!(h.status().await, TunnelState::Idle {}, "{mode}");
         assert_eq!(h.connect().await, Reply::Connecting { profile_id: id() });
         assert_eq!(h.fake.version_runs(), 2, "{mode}");
+        h.finish().await;
     }
 }
 
@@ -367,6 +386,7 @@ async fn verify_failure_is_unavailable_and_spawns_nothing() {
     assert_eq!(h.fake.version_runs(), 0);
     assert_eq!(h.fake.spawned(), Vec::<u32>::new());
     assert_eq!(h.status().await, TunnelState::Idle {});
+    h.finish().await;
 }
 
 /// T32: the child exits before the stdin write → `SpawnFailed`, then `Exited { Code(7) }`.
@@ -415,6 +435,7 @@ async fn stdin_write_failure_is_spawn_failed_then_exited() {
             code_or_signal: ExitKind::Code(7)
         }
     );
+    h.finish().await;
 }
 
 /// T33: a child writing 1 MiB to stdout and stderr before reading stdin is not blocked.
@@ -424,6 +445,7 @@ async fn chatty_child_does_not_block() {
     let pid = h.running().await;
     assert_eq!(h.fake.record(pid).stdin, format!("{PW}\n").into_bytes());
     assert!(matches!(h.status().await, TunnelState::Running { .. }));
+    h.finish().await;
 }
 
 /// T34: shutdown tears the Tunnel down first; with nothing running it returns at once.
@@ -439,6 +461,8 @@ async fn shutdown_tears_down_then_finishes() {
     tokio::time::timeout(Duration::from_secs(1), idle.tunnel.shutdown())
         .await
         .unwrap();
+    idle.finish().await;
+    h.finish().await;
 }
 
 /// T35: the spawn fails after verify passed → `SpawnFailed`, `Idle`, no run recorded.
@@ -464,4 +488,5 @@ async fn spawn_failure_is_spawn_failed_and_idle() {
     );
     assert_eq!(h.fake.spawned(), Vec::<u32>::new());
     assert_eq!(h.status().await, TunnelState::Idle {});
+    h.finish().await;
 }

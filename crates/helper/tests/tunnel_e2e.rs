@@ -58,6 +58,16 @@ fn alive(pid: u32) -> bool {
     .is_ok()
 }
 
+/// Ends a test that spawned a child: SIGTERM to the Helper (which tears its Tunnel down), exit 0,
+/// and no child this test spawned is still alive, so none outlives it.
+fn stop(mut helper: Helper, fake: &FakeDir) {
+    helper.signal(nix::sys::signal::Signal::SIGTERM);
+    assert_eq!(helper.wait().code(), Some(0));
+    for pid in fake.spawned() {
+        assert!(!alive(pid), "child {pid} outlived its test");
+    }
+}
+
 /// The §8b Guard 1 shapes (the same names as `ocui-core`'s T04 list) as raw bodies.
 fn refused_shapes() -> Vec<(&'static str, String)> {
     let p = profile_json();
@@ -194,6 +204,7 @@ fn valid_connect_through_the_socket() {
     );
     assert!(r.argv.iter().all(|a| !a.to_string_lossy().contains(PW)));
     assert!(matches!(status(&mut s), TunnelState::Running { .. }));
+    stop(helper, &fake);
 }
 
 /// T43: 10 overlapping `Connect`s: 9 refused while verify is held, then one `Connecting`.
@@ -245,6 +256,7 @@ fn ten_concurrent_connects_spawn_once() {
     for t in threads {
         t.join().unwrap();
     }
+    stop(Arc::try_unwrap(helper).ok().unwrap(), &fake);
 }
 
 /// T44: `Disconnect` from B while A's `Connect` is pending.
@@ -272,6 +284,7 @@ fn disconnect_while_connect_pending() {
         })
     );
     assert_eq!(status(&mut a), TunnelState::Idle {});
+    stop(helper, &fake);
 }
 
 /// Reads one reply frame from any reader.
@@ -298,6 +311,7 @@ fn client_close_leaves_tunnel_running() {
     assert_eq!(profile_id, id());
     assert!(alive(pid));
     assert_eq!(fake.record(pid).signals, "");
+    stop(helper, &fake);
 }
 
 /// T45 (b): a client process killed with SIGKILL right after `Connecting` leaves the child running.
@@ -343,6 +357,7 @@ fn killed_client_after_connecting_leaves_tunnel_running() {
         panic!("not running after the client was killed")
     };
     assert_eq!(profile_id, id());
+    stop(helper, &fake);
 }
 
 /// T46, T47: SIGTERM / SIGINT to the Helper tears the Tunnel down before exit 0; the planted
@@ -408,6 +423,7 @@ fn connect_frame_at_64k_is_accepted() {
     assert_eq!(read_reply(&mut s), Some(connecting()));
     let pid = fake.wait_for("ready");
     assert_eq!(fake.record(pid).stdin.len(), 1025);
+    stop(helper, &fake);
 }
 
 /// T49: a peer of another uid is refused for each new command, before anything is read.

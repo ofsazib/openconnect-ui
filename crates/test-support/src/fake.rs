@@ -51,6 +51,8 @@ pub fn check_fake(bin: &Path, source: &Path) -> Result<(), String> {
 /// When none is found, or it is stale ([`check_fake`]).
 #[must_use]
 pub fn fake_bin() -> PathBuf {
+    // Finds the cargo profile dir of the running test binary (test-only), not a security decision.
+    // nosemgrep: rust.lang.security.current-exe.current-exe
     let exe = std::env::current_exe().unwrap_or_default();
     let found = exe
         .ancestors()

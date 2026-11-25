@@ -24,6 +24,8 @@ use std::time::{Duration, Instant};
 use tokio::signal::unix::{SignalKind, signal};
 
 fn tmp_root() -> PathBuf {
+    // Locates the fake's own temp dir (test-only binary), not a security decision.
+    // nosemgrep: rust.lang.security.current-exe.current-exe
     let exe = std::env::current_exe().unwrap();
     exe.parent().unwrap().parent().unwrap().to_path_buf()
 }
@@ -67,6 +69,8 @@ fn main() {
         .collect();
     let has = |m: &str| modes.iter().any(|x| x == m);
     let pid = std::process::id();
+    // Recorded for the test to compare with 005's argv (test-only binary), not a security decision.
+    // nosemgrep: rust.lang.security.args-os.args-os
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
 
     if args.first().map(OsString::as_os_str) == Some("--version".as_ref()) {
@@ -94,10 +98,10 @@ fn main() {
 
     let dir = records.join(pid.to_string());
     fs::create_dir_all(&dir).unwrap();
-    write_atomic(
-        &dir.join("exe"),
-        std::env::current_exe().unwrap().as_os_str().as_bytes(),
-    );
+    // Recorded for the test to check which program ran (test-only binary), not a security decision.
+    // nosemgrep: rust.lang.security.current-exe.current-exe
+    let exe = std::env::current_exe().unwrap();
+    write_atomic(&dir.join("exe"), exe.as_os_str().as_bytes());
     write_atomic(&dir.join("argv"), &join_nul(args));
     write_atomic(
         &dir.join("env"),
