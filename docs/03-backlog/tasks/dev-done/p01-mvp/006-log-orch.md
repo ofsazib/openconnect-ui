@@ -1,6 +1,6 @@
 # 006 — orchestration log
 
-task: 006 · branch: task/006-helper-connect-disconnect-and-status-commands · security_sensitive: true · started: 2026-11-25 23:35 · pr:
+task: 006 · branch: task/006-helper-connect-disconnect-and-status-commands · security_sensitive: true · started: 2026-11-25 23:35 · pr: https://github.com/ofsazib/openconnect-ui/pull/11
 
 ## Timeline
 
@@ -26,6 +26,8 @@ task: 006 · branch: task/006-helper-connect-disconnect-and-status-commands · s
 | 2026-11-26 01:01 | 4    | task-reviewer (Opus, scoped, resumed)       | PASS (scoped)                                   | 2m       | 006-log-rev-r2.md       | f115aa7 | r1 F1 / r1-sec F1 closed (`make security` exit 0); no child outlives its test; fake_bin.rs OK; r1 F2 confirmed; pass_sha f115aa7                                                                                       |
 | 2026-11-26 01:01 | 5    | orchestrator                                | wording applied                                 |          |                         |         | r2 N3: plan T58 `fake.rs:249`; KF-002 row added to known-failures.md                                                                                                                                                   |
 | 2026-11-26 01:02 | 6    | orchestrator                                | status: In Review; archived to dev-done/p01-mvp |          |                         |         | PR next                                                                                                                                                                                                                |
+| 2026-11-26 01:01 | 6    | orchestrator                                | PR opened                                       |          |                         | d942ec8 | https://github.com/ofsazib/openconnect-ui/pull/11                                                                                                                                                                      |
+| 2026-11-26 01:02 | 6b   | orchestrator                                | pre-mr: merge-as-is; status: Merged to dev      |          |                         |         | register unchanged: FR-CONN-001 (009), NFR-SEC-001 (008), NFR-SEC-003 (031), NFR-REL-001 (009) still wait on other tasks; process-metrics row added; auto-merge next (one try, --match-head-commit)                    |
 
 ## Decisions
 
