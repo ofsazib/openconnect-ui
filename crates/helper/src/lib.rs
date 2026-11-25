@@ -9,8 +9,8 @@ pub mod server;
 
 use std::io;
 
-use anyhow::{Context, Result, anyhow};
-use ocui_core::ipc::Version;
+use anyhow::{Context, Result, anyhow, bail};
+use ocui_core::ipc::{SocketPath, Version};
 use ocui_core::logging::{FileSpec, LogLevel, Sink};
 
 /// The Helper's version, sent in `Pong`.
@@ -24,39 +24,78 @@ pub fn helper_version() -> Result<Version> {
 }
 
 /// The UID allowed to connect: the `--allowed-uid` flag, else the console user from
-/// `console_uid`.
+/// `console_uid`. Uid 4294967295 is refused from either source: it is `(uid_t)-1`, which
+/// `chown` reads as "leave the owner unchanged".
 ///
 /// # Errors
-/// When the flag is absent and the console user can't be read.
+/// When the flag is absent and the console user can't be read, or the uid is 4294967295.
 pub fn resolve_allowed_uid(
     flag: Option<u32>,
     console_uid: impl FnOnce() -> io::Result<u32>,
 ) -> Result<u32> {
-    match flag {
-        Some(uid) => Ok(uid),
+    let uid = match flag {
+        Some(uid) => uid,
         None => console_uid().map_err(|e| {
             anyhow!(
                 "cannot read the console user (/dev/console): {:?}; pass --allowed-uid",
                 e.kind()
             )
-        }),
+        })?,
+    };
+    if uid == u32::MAX {
+        bail!("the allowed uid 4294967295 is (uid_t)-1, which chown ignores");
     }
+    Ok(uid)
 }
 
-/// Starts the Helper from parsed flags: resolves the allowed UID first, then prepares and binds
-/// the socket, so a refusal at either step leaves nothing bound.
+/// Starts the Helper from parsed flags: resolves the allowed UID first; then, on the default
+/// socket path only (no `--socket`), creates or checks its directory
+/// ([`server::socket_dir::ensure`]); then prepares, binds and chowns the socket; then, on the
+/// default path, checks the directory is unchanged. A refusal at any step leaves nothing bound.
 ///
 /// # Errors
-/// An unreadable console user, or a socket path the stale-socket rule refuses.
+/// An unreadable console user, a refused allowed uid, a refused socket directory, or a socket
+/// path the stale-socket rule refuses.
 pub fn start(
     cli: &cli::Cli,
     console_uid: impl FnOnce() -> io::Result<u32>,
 ) -> Result<server::Bound> {
+    start_with(
+        cli,
+        console_uid,
+        platform::euid(),
+        &SocketPath::production(),
+    )
+}
+
+/// [`start`] with the effective uid and the default socket path passed in (tests use a temp path
+/// and a stand-in euid).
+fn start_with(
+    cli: &cli::Cli,
+    console_uid: impl FnOnce() -> io::Result<u32>,
+    euid: u32,
+    default_socket: &SocketPath,
+) -> Result<server::Bound> {
     let allowed_uid = resolve_allowed_uid(cli.allowed_uid, console_uid)?;
     let version = helper_version()?;
-    let socket = cli.socket();
-    server::listener::bind(&socket, allowed_uid, version, cli.read_timeout())
-        .with_context(|| format!("cannot listen on {socket}"))
+    let bind = |socket: &SocketPath| {
+        server::listener::bind(socket, allowed_uid, euid, version, cli.read_timeout())
+            .with_context(|| format!("cannot listen on {socket}"))
+    };
+    if let Some(socket) = &cli.socket {
+        return bind(socket);
+    }
+    let dir = default_socket
+        .as_path()
+        .parent()
+        .ok_or_else(|| anyhow!("the socket path {default_socket} has no directory"))?;
+    let guard = server::socket_dir::ensure(dir, euid)?;
+    let bound = bind(default_socket)?;
+    if let Err(e) = guard.verify_unchanged(dir) {
+        bound.discard();
+        return Err(e.into());
+    }
+    Ok(bound)
 }
 
 /// The real console-user lookup (macOS: owner of `/dev/console`).
@@ -96,8 +135,219 @@ pub fn log_startup(level: LogLevel) {
 
 #[cfg(test)]
 mod tests {
+    #![allow(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::panic,
+        reason = "test code: a failed unwrap is a failed test"
+    )]
+
     use super::*;
     use clap::Parser;
+    use std::fs;
+    use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt, symlink};
+    use std::path::{Path, PathBuf};
+
+    fn me() -> u32 {
+        nix::unistd::getuid().as_raw()
+    }
+
+    fn cli_without_socket() -> cli::Cli {
+        cli::Cli::try_parse_from(["helper", "--allowed-uid", &me().to_string()]).unwrap()
+    }
+
+    /// `<tmp>/ocui/helper.sock`: `<tmp>` stands in for `/var/run`.
+    fn managed(tmp: &tempfile::TempDir) -> (PathBuf, SocketPath) {
+        let dir = tmp.path().join("ocui");
+        let socket = dir.join("helper.sock").as_os_str().try_into().unwrap();
+        (dir, socket)
+    }
+
+    fn sockets_under(root: &Path) -> usize {
+        let mut n = 0;
+        for entry in fs::read_dir(root).unwrap() {
+            let entry = entry.unwrap();
+            let meta = fs::symlink_metadata(entry.path()).unwrap();
+            if meta.file_type().is_socket() {
+                n += 1;
+            } else if meta.is_dir() {
+                n += sockets_under(&entry.path());
+            }
+        }
+        n
+    }
+
+    #[test]
+    fn allowed_uid_u32_max_is_refused() {
+        let want = "the allowed uid 4294967295 is (uid_t)-1, which chown ignores";
+        let err = resolve_allowed_uid(Some(u32::MAX), || panic!("not read")).unwrap_err();
+        assert_eq!(err.to_string(), want);
+        let err = resolve_allowed_uid(None, || Ok(u32::MAX)).unwrap_err();
+        assert_eq!(err.to_string(), want);
+        assert_eq!(
+            resolve_allowed_uid(Some(u32::MAX - 1), || panic!("not read")).unwrap(),
+            u32::MAX - 1
+        );
+        assert_eq!(
+            resolve_allowed_uid(Some(0), || panic!("not read")).unwrap(),
+            0
+        );
+    }
+
+    #[test]
+    fn start_managed_creates_dir_and_serves() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (dir, socket) = managed(&tmp);
+        let bound =
+            start_with(&cli_without_socket(), || panic!("not read"), me(), &socket).unwrap();
+        let dir_meta = fs::symlink_metadata(&dir).unwrap();
+        assert!(dir_meta.is_dir());
+        assert_eq!(dir_meta.mode() & 0o7777, 0o755);
+        assert_eq!(dir_meta.uid(), me());
+        let meta = fs::symlink_metadata(socket.as_path()).unwrap();
+        assert!(meta.file_type().is_socket());
+        assert_eq!(meta.uid(), me());
+        assert_eq!(meta.mode() & 0o777, 0o600);
+        std::os::unix::net::UnixStream::connect(socket.as_path()).unwrap();
+        bound.discard();
+        assert!(!socket.as_path().exists(), "discard removes the socket");
+    }
+
+    #[test]
+    fn start_fixes_mode_of_own_dir() {
+        for mode in [0o700, 0o777, 0o1755] {
+            let tmp = tempfile::tempdir().unwrap();
+            let (dir, socket) = managed(&tmp);
+            fs::create_dir(&dir).unwrap();
+            fs::set_permissions(&dir, fs::Permissions::from_mode(mode)).unwrap();
+            let bound =
+                start_with(&cli_without_socket(), || panic!("not read"), me(), &socket).unwrap();
+            assert_eq!(
+                fs::metadata(&dir).unwrap().mode() & 0o7777,
+                0o755,
+                "{mode:o}"
+            );
+            bound.discard();
+        }
+    }
+
+    /// Each refused directory shape: `Err` with its exact message, no socket anywhere under the
+    /// temp root, the shape unchanged.
+    #[test]
+    fn start_refuses_each_socket_dir_shape() {
+        type Plant = fn(&Path, &Path);
+        let other = me() + 1;
+        let tmp_before = Path::new("/tmp/helper.sock").exists();
+        let shapes: [(&str, Plant, u32, &str); 6] = [
+            (
+                "symlink to a dir",
+                |root, dir| {
+                    fs::create_dir(root.join("target")).unwrap();
+                    symlink(root.join("target"), dir).unwrap();
+                },
+                me(),
+                "is a symlink",
+            ),
+            (
+                "symlink to /tmp",
+                |_, dir| symlink("/tmp", dir).unwrap(),
+                me(),
+                "is a symlink",
+            ),
+            (
+                "regular file",
+                |_, dir| fs::write(dir, b"keep").unwrap(),
+                me(),
+                "is not a directory",
+            ),
+            (
+                "fifo",
+                |_, dir| {
+                    nix::unistd::mkfifo(dir, nix::sys::stat::Mode::from_bits_truncate(0o600))
+                        .unwrap();
+                },
+                me(),
+                "is not a directory",
+            ),
+            (
+                "dir owned by another uid",
+                |_, dir| {
+                    fs::create_dir(dir).unwrap();
+                    fs::set_permissions(dir, fs::Permissions::from_mode(0o700)).unwrap();
+                },
+                other,
+                "is owned by uid",
+            ),
+            (
+                "0777 dir owned by another uid",
+                |_, dir| {
+                    fs::create_dir(dir).unwrap();
+                    fs::set_permissions(dir, fs::Permissions::from_mode(0o777)).unwrap();
+                },
+                other,
+                "is owned by uid",
+            ),
+        ];
+        for (name, plant, euid, want) in shapes {
+            let tmp = tempfile::tempdir().unwrap();
+            let (dir, socket) = managed(&tmp);
+            plant(tmp.path(), &dir);
+            let before = fs::symlink_metadata(&dir).unwrap();
+            let err = start_with(&cli_without_socket(), || panic!("not read"), euid, &socket)
+                .unwrap_err();
+            let msg = err.to_string();
+            assert!(
+                msg.starts_with(&format!("socket directory {} {want}", dir.display())),
+                "{name}: {msg}"
+            );
+            if euid == other {
+                assert_eq!(
+                    msg,
+                    format!(
+                        "socket directory {} is owned by uid {}, not {other}",
+                        dir.display(),
+                        me()
+                    )
+                );
+            }
+            assert_eq!(sockets_under(tmp.path()), 0, "{name}: a socket was bound");
+            let after = fs::symlink_metadata(&dir).unwrap();
+            assert_eq!(
+                (after.mode(), after.ino(), after.uid(), after.gid()),
+                (before.mode(), before.ino(), before.uid(), before.gid()),
+                "{name}: the shape changed"
+            );
+        }
+        assert_eq!(
+            Path::new("/tmp/helper.sock").exists(),
+            tmp_before,
+            "nothing bound in /tmp"
+        );
+    }
+
+    #[test]
+    fn given_socket_leaves_parent_dir_alone() {
+        let tmp = tempfile::tempdir().unwrap();
+        fs::set_permissions(tmp.path(), fs::Permissions::from_mode(0o700)).unwrap();
+        let given = tmp.path().join("h.sock");
+        let unused = tempfile::tempdir().unwrap();
+        let (managed_dir, managed_socket) = managed(&unused);
+        let cli = cli::Cli::try_parse_from([
+            "helper",
+            "--socket",
+            given.to_str().unwrap(),
+            "--allowed-uid",
+            &me().to_string(),
+        ])
+        .unwrap();
+        let bound = start_with(&cli, || panic!("not read"), me(), &managed_socket).unwrap();
+        assert_eq!(fs::metadata(tmp.path()).unwrap().mode() & 0o7777, 0o700);
+        assert!(
+            !managed_dir.exists(),
+            "the default directory is not created"
+        );
+        bound.discard();
+    }
 
     #[test]
     fn helper_version_is_the_crate_version() {

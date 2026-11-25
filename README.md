@@ -30,7 +30,7 @@ make dev                       # the same, restarted on every change (bacon)
 ```
 
 The Helper, on a socket you choose (the production path `/var/run/dev.ofsazib.openconnect-ui/helper.sock`
-needs the install step a later task adds):
+is what `make helper-install` sets up; see _Install the Helper_ below):
 
 ```sh
 cargo run -p helper -- --socket /tmp/ocui-test.sock     # prints "ready"; Ctrl-C removes the socket
@@ -47,6 +47,36 @@ stderr with one `log_dir_unusable` warning when that directory is a symlink or n
 empty or relative; a directory that exists but can't be written drops lines silently). The Helper logs to `/Library/Logs/dev.ofsazib.openconnect-ui/helper.log.<YYYY-MM-DD, UTC>`
 when it runs as root (dir `0755`, files `0644`), and to stderr otherwise. Each binary keeps its 7
 newest dated files, each capped at 10 MiB.
+
+## Install the Helper (development)
+
+The Helper runs as a root LaunchDaemon (job `dev.ofsazib.openconnect-ui.helper`). On a development
+Mac, before Developer ID signing exists, install it by hand; both targets ask for your password
+(`sudo`):
+
+```sh
+make helper-install     # builds the Helper (release) as you, then installs and starts it
+launchctl print system/dev.ofsazib.openconnect-ui.helper   # state = running
+ls -ld /var/run/dev.ofsazib.openconnect-ui                 # drwxr-xr-x root wheel
+ls -l /var/run/dev.ofsazib.openconnect-ui/                 # helper.sock, owned by you, srw-------
+cargo run -p agent -- --ping-helper                        # no --socket: the installed Helper
+make helper-uninstall   # boots the job out, removes the binary, the plist and the socket directory
+```
+
+`make helper-install` writes:
+
+| Path | Owner, mode |
+| --- | --- |
+| `/Library/PrivilegedHelperTools/dev.ofsazib.openconnect-ui.helper` | root:wheel 0755 |
+| `/Library/LaunchDaemons/dev.ofsazib.openconnect-ui.helper.plist` (ProgramArguments: the Helper path, `--allowed-uid`, your uid; RunAtLoad, KeepAlive) | root:wheel 0644 |
+| `/Library/Logs/dev.ofsazib.openconnect-ui/` (the Helper's stdout and stderr go to `helper.log` here) | root:wheel 0755 |
+
+The Helper creates `/var/run/dev.ofsazib.openconnect-ui/` (root:wheel 0755) at start and refuses to
+start when that path is a symlink, not a directory, or a directory owned by another user. Running
+it again replaces the files and restarts the job. The allowed uid is the one that ran
+`make helper-install`; another user on the same Mac needs a reinstall. Uninstall leaves the log
+directory. `packaging/helper-install.sh --prefix <dir> --dry-run` shows what it would do without
+root.
 
 ## Bundle, sign, notarize
 

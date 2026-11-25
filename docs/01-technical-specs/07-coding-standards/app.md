@@ -96,8 +96,8 @@ binary, never the UI app:
 - The helper is a LaunchDaemon installed through `SMAppService` (or an installer that asks for
   admin rights in development builds); it never shows UI and never reads the Keychain — the app
   sends it only what one operation needs.
-- They talk over a Unix domain socket in a root-owned directory, mode `0600`/`0660` with a
-  dedicated group; on every connection the helper checks the peer with `getpeereid` /
+- They talk over a Unix domain socket owned by the allowed user with mode `0600`, in a
+  root:wheel `0755` directory the helper creates and checks at start; on every connection the helper checks the peer with `getpeereid` /
   `LOCAL_PEERCRED` (uid) and, for release builds, the peer's code signature (team id and
   bundle id through the Security framework's code-signing APIs).
 - Messages are serde types in `core`, length-prefixed, with a protocol version in the first
