@@ -3,7 +3,7 @@ task: 003
 title: [Desktop] Rolling log files with secrets redacted by type
 type: Story
 priority: P1
-status: In Review
+status: Merged to dev
 epic: MVP: menu bar, Profiles, Keychain, connect and auto-reconnect
 parent:
 depends_on: [000.01]
