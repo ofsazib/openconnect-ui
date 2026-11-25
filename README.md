@@ -106,6 +106,14 @@ Makefile or the environment.
 `bundle`, `sign`, `notarize`. `make check` (fmt check, clippy, cargo check, tests with coverage,
 security) must pass before every push.
 
+The Keychain adapter tests (`crates/agent/tests/keychain_*.rs`) create a throwaway keychain file in
+a temp dir through `SecKeychainCreate` and pass it to every call; they never open the login
+keychain, and `keychain_store::throwaway_keychain_stays_off_the_search_list` checks that the user's
+keychain search list is unchanged. `KeychainStore::in_file` refuses a path that is not a regular
+file or that the OS can't open and unlock as a keychain
+(`keychain_store::in_file_refuses_a_keychain_that_does_not_resolve`), so a wrong test path can't
+make an add fall back to the default keychain.
+
 `TEST_WORKERS` is `0` (serial) or a whole number up to this host's cap (cores minus the reserve in
 `.claude/PARALLEL.md`); in a parallel worktree a value that is not a whole number stops make; `make x`
 needs `CMD`.

@@ -2,14 +2,16 @@
 //!
 //! Holds what the Agent and the Helper share: the bundle id, the Agent ⇄ Helper IPC protocol
 //! ([`ipc`]), log setup ([`logging`], Unix only), the redaction types ([`redact`]), the Profile
-//! model with its `profiles.toml` store ([`profile`], the store on Unix) and the openconnect
-//! argument builder, pinned paths, version rule and pin rule ([`openconnect`]), and the Helper's
-//! Tunnel state machine ([`tunnel`]). It depends on no OS
+//! model with its `profiles.toml` store ([`profile`], the store on Unix), the Keychain port
+//! with the `Password` type ([`credentials`]), the openconnect argument builder, pinned paths,
+//! version rule and pin rule ([`openconnect`]), and the Helper's Tunnel state machine
+//! ([`tunnel`]). It depends on no OS
 //! crate and no async runtime, so its tests run on any Unix machine.
 
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
 
+pub mod credentials;
 pub mod ipc;
 #[cfg(unix)]
 pub mod logging;

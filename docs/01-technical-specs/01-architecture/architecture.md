@@ -22,7 +22,8 @@ crates/core     ← no OS crates, #![forbid(unsafe_code)]
   ipc/          versioned, length-prefixed serde messages (Agent ⇄ Helper)
   tunnel        the Helper's Tunnel state machine (Idle → Starting → Running → Stopping → Exited/Idle), pure
   openconnect/  argument builder (never takes a secret) and output/log parser
-  ports/        traits: Keychain, Notifier, NetworkEvents, PowerEvents, TunnelRunner, Clock
+  credentials/  the Keychain port (`CredentialStore`), `Password`, the account-name rule, an in-memory fake
+  ports/        traits: Notifier, NetworkEvents, PowerEvents, TunnelRunner, Clock
 crates/agent    → core          (user process, main-thread event loop)
   ui/           tray + muda menu, egui windows, rendered from one state value
   runtime/      tokio tasks: Helper client, Reconnect policy driver, event fan-in

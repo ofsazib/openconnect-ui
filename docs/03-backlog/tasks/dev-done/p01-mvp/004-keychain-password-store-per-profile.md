@@ -3,7 +3,7 @@ task: 004
 title: [Desktop] Keychain password store per Profile
 type: Story
 priority: P1
-status: Ready
+status: Merged to dev
 epic: MVP: menu bar, Profiles, Keychain, connect and auto-reconnect
 parent:
 depends_on: [001, 003]
@@ -49,14 +49,13 @@ anywhere else.
 - Platform code: `security-framework` (`SecItemAdd`/`CopyMatching`/`Update`/`Delete` on
   `kSecClassGenericPassword`) in the Agent's `platform/keychain`; `ocui-core` gets the
   `CredentialStore` trait and never links the Security framework.
-- Threads: Keychain calls can block (and can show a macOS access prompt); callers run them on a
+- Threads: Keychain calls can block (and can show a macOS access or unlock prompt); callers run them on a
   worker thread, never the UI thread.
 - Stored data: Keychain generic-password item, service `dev.ofsazib.openconnect-ui`, account
   `<profile-id>:<username>`, label `OpenConnect UI — <profile id>` (no username or server in the
   label), data = the password bytes. Nothing in files, argv, env or logs.
 - Processes and IPC: [N/A — no Helper call]
-- OS states: login keychain locked → typed `Locked` error; user denies the access prompt →
-  `AccessDenied`; item deleted outside the app → `NotFound`.
+- OS states: login keychain locked with the prompt possible → macOS's unlock prompt once per call, Cancel (`errSecUserCanceled`) → `AccessDenied`; keychain locked and no prompt possible → `AccessDenied` when the OS answers `errSecAuthFailed` (as a locked keychain file does), typed `Locked` error when it answers `errSecInteractionNotAllowed` (§8 Known limit 4); `delete` and `delete_all_for_profile` on a locked keychain succeed (the OS removes items without unlocking); user denies the access prompt → `AccessDenied`; item deleted outside the app → `NotFound`.
 - Accessibility: [N/A]
 
 ## 5. Functional Requirements
@@ -69,7 +68,7 @@ anywhere else.
 - `set` stores the password as a generic-password item with exactly service
   `dev.ofsazib.openconnect-ui` and account `<profile-id>:<username>`; a second `set` for the same
   account replaces it (one item, not two) (FR-CRED-001).
-- `get` returns a `SecretString` equal to what was set; `NotFound` when absent (FR-CRED-001).
+- `get` returns a `Password` (the validated `SecretString`; `into_secret()` hands it on) equal to what was set; `NotFound` when absent (FR-CRED-001).
 - `delete` removes that one item; `delete_all_for_profile` removes every item whose account
   starts with `<profile-id>:` and no other item (FR-CRED-001).
 - `Password` refuses empty, > 1024 bytes, CR, LF, NUL and invalid UTF-8 with a typed error that
@@ -87,7 +86,7 @@ anywhere else.
   first and has a fixed length; `delete_all_for_profile` matches `<uuid>:` exactly.
 - Two Profiles with the same username → two separate items.
 - Password exactly 1024 bytes multi-byte UTF-8 → accepted; 1025 bytes → refused.
-- Keychain locked during `get` → `Locked`, no prompt loop.
+- Keychain locked during `get` or `set`: with the prompt possible, macOS's unlock prompt shows once per call and Cancel → `AccessDenied`; with no prompt possible → `AccessDenied` (`errSecAuthFailed`) or `Locked` (`errSecInteractionNotAllowed`) (Known limit 4); no retry, no prompt loop. `delete` / `delete_all_for_profile` on a locked keychain remove the items without unlocking.
 - Known limits:
   1. Development builds are not code-signed, so macOS asks "allow access" after each rebuild
      (the item's access list is tied to the binary). Signing (P3) removes this.
@@ -95,6 +94,13 @@ anywhere else.
      an access group).
   3. Any process running as the user that the user allows through the macOS prompt can read
      the item; that is the Keychain's own model.
+  4. A locked keychain is usually reported as `AccessDenied`, not `Locked`. With Keychain user interaction on, macOS shows its unlock prompt once per call and Cancel is reported as `AccessDenied`. With no prompt possible, a locked keychain file answers `errSecAuthFailed` (-25293), the same code macOS can give when the user clicks Deny on the access prompt; the status code can't tell the two apart, so both are reported as `AccessDenied` (the debug log keeps the code). `Locked` is reported only for `errSecInteractionNotAllowed` (-25308), which no automated test produces. Deleting needs no unlock: with no prompt possible, `delete` and `delete_all_for_profile` remove the items from a locked keychain file (the password data is never read); whether macOS prompts for a delete with interaction on is not tested. Callers (009–012) treat `Locked` and `AccessDenied` alike: user action needed, no automatic retry.
+  5. The adapter makes a fixed, bounded number of SecItem calls per operation (get and delete: one; set: at most four, each chosen by the last one's status — a duplicate leads to an update, an item removed by another process to an add; delete_all_for_profile: one search plus one delete per matching item), plus one SecKeychainCopyDefault per call in the login() store, and never retries on any other status; all calls of the process run one at a time (one lock), so a call waiting on a prompt holds the others; a caller that retries on `AccessDenied` or `Locked` re-shows the macOS prompt each time. The connect flow and Reconnect policy (009) treat both as needing user action (no automatic retry).
+  6. The main-thread debug check covers the four store methods only, not the `login()` / `in_file()` constructors (neither shows a prompt: `in_file()` unlocks with the given password).
+  7. Copies of the password outside this code's buffers are not zeroized: the CoreFoundation `CFData` the Keychain call needs, and the bytes of an unexpected `get` result shape dropped on the `Other(0)` path.
+  8. On a locked keychain, whether an item exists is still visible to the same user (file-keychain attributes are not encrypted; the OS model, see Known limit 3).
+  9. A KeychainStore exists only over the current default keychain (login(), fetched on each call) or a keychain file the OS opened and unlocked (in_file(); anything else is refused with KeychainOpenError), because the OS adds an item whose target keychain doesn't resolve to the default keychain. login() follows a change of the default keychain: items in the old default then read NotFound. A file removed, replaced or made unreadable after in_file() makes set answer Other(<OS status>) (probed: removed or renamed 100002, garbage or truncated -25295, a directory 100021, chmod 000 -61); a file replaced by another keychain can keep working through the OS's open handle; in every probed case nothing reached the default keychain (not a permanent test). login() fetching the default keychain on each call holds by construction and has no test (AC 7 forbids opening the login keychain in tests).
+  10. errSecInvalidRecord (-67701, an item removed during the call) is reported as NotFound; set returns NotFound only when other processes removed the item during each of its four calls.
 
 ## 8b. Hostile shapes
 
@@ -132,7 +138,9 @@ delete_generic_password}` cover set/get/delete; `delete_all_for_profile` needs a
 
 - No UI yet: after 011 ships, set a password, check Keychain Access shows an item "OpenConnect
   UI — <profile id>" with account `<id>:<username>`, and no username or server in the label.
-- Lock the login keychain, trigger a read → a clear "Keychain locked" state, not a crash.
+- Lock the login keychain, trigger a read → macOS's unlock prompt appears once; Cancel → `AccessDenied` ("Keychain access denied"), not a crash and no second prompt.
+- With an unsigned dev build, click Deny on the "allow access" prompt → `AccessDenied` ("Keychain access denied"), no second prompt; note the `code=` of the `event="keychain"` debug line (-25293 or -128) in the QA log.
+- Lock the login keychain, use "Forget password" (after 011) → the item is removed; note whether macOS showed a prompt.
 
 ## 12. Story Points / Estimate
 
@@ -151,7 +159,7 @@ delete_generic_password}` cover set/get/delete; `delete_all_for_profile` needs a
 - [ ] Given each refused password shape in §8b, then `InvalidInput` and the error text does not
       contain the value.
 - [ ] Given 1024-byte and space-padded passwords, then stored and returned exactly.
-- [ ] Given a locked throwaway keychain, when `get`, then `Locked`.
+- [ ] Given a locked throwaway keychain with Keychain user interaction off, when `get` and `set`, then `AccessDenied` (the OS answers `errSecAuthFailed`; Known limit 4); when `delete` and `delete_all_for_profile`, then they succeed and remove only the matching items (the OS deletes without unlocking; Known limit 4); no retry, no prompt.
 - [ ] Given every code path above, when run under `capture_logs()`, then no password appears.
 - [ ] UI thread: the adapter is only called from workers (asserted by a debug check that
       panics in tests if called on the main thread).
