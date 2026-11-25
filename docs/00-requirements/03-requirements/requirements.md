@@ -104,9 +104,9 @@ item n of its _Features_ list.
 | --- | --- | --- | --- | --- | --- |
 | NFR-PLAT-001 | Runs on macOS 13+, Apple Silicon and Intel; single user on their own Mac | §Users and scope | p01-mvp | 017 | Planned |
 | NFR-PLAT-002 | Wraps the installed `openconnect` (Homebrew, v9.x), never reimplements protocols; supports `anyconnect`, `gp`, `pulse`, `nc`, `f5`, `fortinet`, `array` (AnyConnect/ocserv primary) | §Users and scope | p01-mvp | 005 | Planned |
-| NFR-ARCH-001 | Two binaries plus a shared crate: `agent` (user, menu bar, no Dock icon), `helper` (root LaunchDaemon, the only thing that runs openconnect, never touches the Keychain), `core` (OS-neutral lib) | §Architecture | p01-mvp | 002 | Planned |
+| NFR-ARCH-001 | Two binaries plus a shared crate: `agent` (user, menu bar, no Dock icon), `helper` (root LaunchDaemon, the only thing that runs openconnect, never touches the Keychain), `core` (OS-neutral lib) | §Architecture | p01-mvp | 002 | Implemented |
 | NFR-SEC-001 | Secrets flow Keychain → Agent → socket → Helper → openconnect stdin (`--passwd-on-stdin` / `--cookie-on-stdin`); never in argv, env, logs or files | §Architecture | p01-mvp | 006, 008 | Planned |
-| NFR-SEC-002 | Helper socket owned by the allowed user with mode 0600, in a root-owned 0755 directory; peer UID (and code signature in release builds) checked on every connection | §Non-functional | p01-mvp | 002 | Planned |
+| NFR-SEC-002 | Helper socket owned by the allowed user with mode 0600, in a root-owned 0755 directory; peer UID (and code signature in release builds) checked on every connection | §Non-functional | p01-mvp | 002 | Implemented |
 | NFR-SEC-003 | Helper accepts only its fixed command set with validated Profile fields (no arbitrary args or paths); openconnect path pinned and verified | §Non-functional | p01-mvp | 005, 006 | Planned |
 | NFR-REL-001 | Helper survives Agent crashes; Agent reattaches to a running Tunnel on restart | §Non-functional | p01-mvp | 006, 009 | Planned |
 | NFR-PERF-001 | Idle Agent under 30 MB RSS and ~0 % CPU | §Non-functional | p01-mvp | 017 | Planned |

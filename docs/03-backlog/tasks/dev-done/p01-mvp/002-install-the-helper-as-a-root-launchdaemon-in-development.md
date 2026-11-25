@@ -3,7 +3,7 @@ task: 002
 title: [Desktop] Install the Helper as a root LaunchDaemon in development
 type: Story
 priority: P1
-status: In Progress
+status: Merged to dev
 epic: MVP: menu bar, Profiles, Keychain, connect and auto-reconnect
 parent:
 depends_on: [000.01]
