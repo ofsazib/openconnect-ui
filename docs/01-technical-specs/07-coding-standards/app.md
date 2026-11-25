@@ -12,7 +12,7 @@ windows need a declarative UI or a designer workflow; a webview UI such as Tauri
 stack and needs its own pack), the `objc2` crates (`objc2-app-kit`, `objc2-foundation`, …) for
 AppKit and Foundation calls the cross-platform crates don't cover, `security-framework` for the
 Keychain, tokio for async work, `tracing` for logs, serde for config and messages. Packaging:
-a `.app` bundle (cargo-bundle or a script), `codesign` with the hardened runtime, `notarytool`.
+a `.app` bundle (`packaging/bundle.sh`), `codesign` with the hardened runtime, `notarytool`.
 The toolchain runs on macOS itself (`process.docker_toolchain: false`): AppKit, codesign and
 notarytool don't exist in a Linux container.
 
@@ -24,11 +24,34 @@ notarytool don't exist in a Linux container.
   rust-toolchain.toml        pinned stable toolchain
   deny.toml                  licence allow-list, bans, advisory and source policy
   crates/core/               OS-neutral library: domain types, state machines, config, IPC messages, parsers
-  crates/<app>/              the binary: main.rs (event loop on the main thread), ui/ (tray, menus, windows),
-                             platform/ (the only place with OS-specific code), runtime/ (tokio tasks, workers)
-  crates/<helper>/           optional privileged helper or background agent: its own binary, same core crate
-  packaging/                 Info.plist template, entitlements, icons, launchd plists, bundle/sign/notarize scripts
+                             (package `ocui-core`, imported as `ocui_core`: a crate named `core` would shadow Rust's own)
+  crates/agent/              the menu-bar binary + lib: main.rs (event loop on the main thread), cli.rs, ui/ (tray, menus, windows),
+                             platform/ (the only place with OS-specific code), runtime/ (tokio tasks, Helper client)
+  crates/helper/             the Helper binary + lib: main.rs, cli.rs, server/ (listener, connection), platform/
+  packaging/                 bundle.sh, check-bundle.sh, sign.sh, notarize.sh, entitlements, icon-1024.png
+  scripts/                   check-tools.sh, check-workers.sh, app-test.sh, app-related.mjs, app-security.sh,
+                             tests/ (node --test) (plus the workflow scripts)
+  tools.versions             pinned host-tool versions, read by the Makefile and scripts/check-tools.sh
+  .config/nextest.toml       nextest profile (JUnit output)
+  bacon.toml                 the make dev job
+  clippy.toml                test code may unwrap/expect/panic; doc idents
+  .cargo/audit.toml, osv-scanner.toml   the scanners' advisory exceptions (closed lists, each with its reason)
 ```
+
+## Ignore rules
+
+`.gitignore`: `/target/`, `/.security-db/`, `/.test-evidence*`, `*.profraw`, `.DS_Store`.
+
+## Heavy-run lock
+
+The targets that take `scripts/heavy-lock.sh`: `check`, `test`, `test-related` (closed list); `test` and
+`test-related` skip it when `HEAVY_LOCK_HELD` is set (inside `check`).
+`test-related` selects the workspace members the diff touches plus every member that depends on them
+through a cargo dependency or a `[package.metadata.app] test-uses-bins` entry (a member whose tests run
+another member's binary).
+`TEST_WORKERS` is `0` (serial) or a whole number up to this host's cap (cores minus the reserve in
+`.claude/PARALLEL.md`); in a parallel worktree a value that is not a whole number stops make
+(`scripts/check-workers.sh`).
 
 ## Rules
 
@@ -76,19 +99,29 @@ binary, never the UI app:
   `LOCAL_PEERCRED` (uid) and, for release builds, the peer's code signature (team id and
   bundle id through the Security framework's code-signing APIs).
 - Messages are serde types in `core`, length-prefixed, with a protocol version in the first
-  message; an unknown version, an oversize frame or an unknown command closes the connection.
+  message; an unknown version, an oversize frame or an unknown command gets its typed `IpcError`
+  reply and closes the connection; a peer of another UID gets `PeerRejected` before anything is read.
   The helper accepts only its fixed command set with validated fields — never a path, a program
   or free-form arguments from the app.
 - Each side survives the other restarting: the app reconnects with backoff and asks for the
   current state; the helper keeps running when the app quits.
+- Wire format: each frame is a 4-byte big-endian length (1..=`ocui_core::ipc::frame::MAX_FRAME_LEN`,
+  64 KiB) followed by one serde JSON object, internally tagged by `type`, with `deny_unknown_fields`;
+  field-less commands are empty struct variants (`Ping {}`) so extra fields are refused. Production
+  socket path: `/var/run/<bundle id>/helper.sock` (`ocui_core::ipc::SocketPath::production()`);
+  `--socket` overrides it in development and tests.
+- The Helper and Agent flags are parsed by clap into typed values (`SocketPath`, `u32`, bounded
+  ranges); a bad value exits 2 before any socket is bound or connected, and a Helper that can't read
+  the console user without `--allowed-uid` exits 1.
 
 ## Packaging and release
 
 `make bundle` builds a launchable `.app` (ad-hoc signed) from the release build; `make sign`
 signs it inside-out with the Developer ID certificate, `--options runtime` and the entitlements in
 `packaging/`; `make notarize` submits it with `xcrun notarytool submit --wait` and staples
-the ticket. Bundle id, version and build number come from one place (the workspace version plus
-a build number). `sign` and `notarize` need release credentials (a keychain profile, never a
+the ticket. Bundle id, version and build number come from one place (`[workspace.metadata.app] bundle-id` in
+the root `Cargo.toml`, read by `core/build.rs` and `packaging/bundle.sh`; the workspace version plus
+a build number, `BUILD_NUMBER`). `sign` and `notarize` need release credentials (a keychain profile, never a
 password in the Makefile or env) and run only by a human or the release job; none of them is
 part of `check`.
 
@@ -112,7 +145,11 @@ the app's logic is tested through fakes of the platform traits; `platform/` has 
 `#[cfg(target_os = "macos")]` tests that touch the real OS where it is safe (a Keychain item under
 a test-only service name, removed after). Coverage 80 % lines, with `platform/` and `main.rs`
 excluded from the gate (`--ignore-filename-regex`) and kept thin enough that review can check
-them by reading.
+them by reading. Doctests run in `make test` but outside the coverage count (`cargo llvm-cov
+--doctests` needs nightly). Test-only hidden flags (closed list): `agent --self-test-quit`,
+`agent --timeout-ms <50..=60000>`, `helper --read-timeout-ms <50..=60000>`; each only shortens a
+deadline or triggers the existing Quit path, and the Agent cannot set the Helper's flags.
+Integration tests that start the Helper stop it with SIGTERM, so its coverage data is written.
 
 ## Rust baseline (all Rust components)
 
