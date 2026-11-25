@@ -11,4 +11,4 @@ pr: https://github.com/ofsazib/openconnect-ui/pull/7
 | 2     | task-implementer | Sonnet | final-runs  | blocked                               | 18,744    | 7         | 46s      |
 | 2     | task-implementer | Opus   | fix (small) | green                                 | 263,522   | 8         | 57s      |
 | 2     | task-reviewer    | Opus   | scoped      | PASS (scoped)                         | 210,961   | 16        | 2m 24s   |
-| Total |                  |        |             | slowest: 1 task-reviewer security 16m | 1,459,072 | 233       | 54m 08s  |
+| Total |                  |        |             | slowest: 1 task-reviewer security 16m | 1,459,072 | 227       | 54m 08s  |
