@@ -127,7 +127,7 @@ item n of its _Features_ list.
 | FR-MENU-001 | Menu-bar icon reflects the Connection state: disconnected, connecting, connected, reconnecting, error | §F1 | p01-mvp | 007, 009 | Planned |
 | FR-MENU-002 | Menu: connect/disconnect per Profile, status line (Profile, assigned IP, uptime), "Settings…", "View logs", "Quit" | §F1 | p01-mvp | 009, 011 | Planned |
 | FR-PROF-001 | Add, edit, delete and duplicate Profiles (name, server URL, protocol, username, auth group, options) | §F2, §Vocabulary | p01-mvp | 001, 011 | Planned |
-| FR-PROF-002 | Profiles stored as TOML in `~/Library/Application Support/<app>/profiles.toml`, with no secrets in it | §F2 | p01-mvp | 001 | Planned |
+| FR-PROF-002 | Profiles stored as TOML in `~/Library/Application Support/<app>/profiles.toml`, with no secrets in it | §F2 | p01-mvp | 001 | Implemented |
 | FR-CRED-001 | Password stored per Profile as a Keychain generic-password item (service = bundle id, account = `profile-id:username`) | §F3 | p01-mvp | 004 | Planned |
 | FR-CRED-002 | "Remember password" toggle and "Forget password" action per Profile | §F3 | p01-mvp | 011 | Planned |
 | FR-CRED-003 | Password prompt dialog when none is stored or authentication fails | §F3 | p01-mvp | 012 | Planned |
