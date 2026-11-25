@@ -39,7 +39,8 @@ pub(crate) type Opener = fn(&Path, u32) -> io::Result<Opened>;
 
 struct Day {
     date: Date,
-    /// `None`: the day's file can't be used (planted non-file, open error); its lines are dropped.
+    /// `None` with `full` false: the last open failed and the next write tries again. `None` with
+    /// `full` true: a non-file is planted at the day's name, so the day's lines are dropped.
     writer: Option<Box<dyn Write + Send>>,
     size: u64,
     full: bool,
@@ -48,8 +49,10 @@ struct Day {
 /// Writes each line to `<dir>/<binary>.log.<UTC date>`, opening the date's file when the date
 /// changes (forward or backward), keeping the file within the cap and pruning old files.
 ///
-/// `write` always returns `Ok(buf.len())`: a line that can't be written (open or write error, a
-/// full day, an unusable file name) is dropped, so a failing disk can't stop the app.
+/// `write` always returns `Ok(buf.len())`, so a failing disk can't stop the app. What is dropped:
+/// a line whose open or write fails (the next line opens or writes again); every line after the
+/// day's `log file full` line; every line of a day whose file name holds a symlink, directory or
+/// other non-file.
 pub struct RollingFile<C: Clock> {
     dir: PathBuf,
     binary: Binary,
@@ -82,43 +85,58 @@ impl<C: Clock> RollingFile<C> {
     }
 
     fn open_day(&mut self, date: Date) -> Day {
-        let path = self.dir.join(file_name(self.binary, date));
-        let usable = match fs::symlink_metadata(&path) {
-            Ok(meta) => meta.file_type().is_file(),
-            Err(e) => e.kind() == io::ErrorKind::NotFound,
+        let mut day = Day {
+            date,
+            writer: None,
+            size: 0,
+            full: false,
         };
-        let marker = FULL_LINE.len() as u64;
-        let day = match usable.then(|| (self.opener)(&path, self.file_mode)) {
-            Some(Ok(opened)) => Day {
-                date,
-                full: opened.ends_full || opened.size + marker > self.cap,
-                size: opened.size,
-                writer: Some(opened.writer),
-            },
-            _ => Day {
-                date,
-                writer: None,
-                size: 0,
-                full: true,
-            },
-        };
+        self.try_open(&mut day);
         prune(&self.dir, self.binary, date);
         day
+    }
+
+    /// Opens `day`'s file. A planted non-file at its name marks the day full (its lines are
+    /// dropped, G5); a failed `lstat` or open leaves `writer` empty and the day not full, so the
+    /// next write tries again.
+    fn try_open(&self, day: &mut Day) {
+        let path = self.dir.join(file_name(self.binary, day.date));
+        match fs::symlink_metadata(&path) {
+            Ok(meta) if !meta.file_type().is_file() => {
+                day.full = true;
+                return;
+            }
+            Ok(_) => {}
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(_) => return,
+        }
+        if let Ok(opened) = (self.opener)(&path, self.file_mode) {
+            let marker = FULL_LINE.len() as u64;
+            day.full = opened.ends_full || opened.size + marker > self.cap;
+            day.size = opened.size;
+            day.writer = Some(opened.writer);
+        }
     }
 }
 
 impl<C: Clock> Write for RollingFile<C> {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         let date = Date::from_system_time(self.clock.now());
-        if self.day.as_ref().is_none_or(|d| d.date != date) {
+        let new_day = self.day.as_ref().is_none_or(|d| d.date != date);
+        if new_day {
             // Close the previous day's file before opening the next.
             self.day = None;
             self.day = Some(self.open_day(date));
         }
         let cap = self.cap;
-        let Some(day) = self.day.as_mut() else {
+        let Some(mut day) = self.day.take() else {
             return Ok(buf.len());
         };
+        if !new_day && day.writer.is_none() && !day.full {
+            // The last open failed: try again for this line.
+            self.try_open(&mut day);
+        }
+        let day = self.day.insert(day);
         if day.full {
             return Ok(buf.len());
         }
@@ -530,6 +548,117 @@ pub(crate) mod tests {
 
     fn refusing_opener(_: &Path, _: u32) -> io::Result<Opened> {
         Err(io::Error::from(io::ErrorKind::PermissionDenied))
+    }
+
+    /// Fails the first open in the test process, then opens the real file.
+    fn fails_once_opener(path: &Path, mode: u32) -> io::Result<Opened> {
+        static CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        if CALLS.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
+            return Err(io::Error::from(io::ErrorKind::StorageFull));
+        }
+        open_log_file(path, mode)
+    }
+
+    #[test]
+    fn failed_open_drops_only_that_line_and_the_next_write_opens_again() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut w = RollingFile::new(
+            &spec(tmp.path(), MAX_FILE_BYTES),
+            FakeClock::at("2026-11-25"),
+        )
+        .with_opener(fails_once_opener);
+        w.write_all(b"first\n").unwrap();
+        assert!(!tmp.path().join("agent.log.2026-11-25").exists());
+        w.write_all(b"second\n").unwrap();
+        w.write_all(b"third\n").unwrap();
+        w.flush().unwrap();
+        assert_eq!(read(tmp.path(), "agent.log.2026-11-25"), "second\nthird\n");
+    }
+
+    #[test]
+    fn failed_open_at_the_utc_roll_drops_only_that_line() {
+        static CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        fn fails_second_open(path: &Path, mode: u32) -> io::Result<Opened> {
+            if CALLS.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 1 {
+                return Err(io::Error::from(io::ErrorKind::StorageFull));
+            }
+            open_log_file(path, mode)
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let clock = FakeClock::at("2026-11-24");
+        let mut w = RollingFile::new(&spec(tmp.path(), MAX_FILE_BYTES), clock.clone())
+            .with_opener(fails_second_open);
+        w.write_all(b"d1\n").unwrap();
+        clock.set("2026-11-25");
+        w.write_all(b"lost\n").unwrap();
+        w.write_all(b"d2\n").unwrap();
+        w.flush().unwrap();
+        assert_eq!(read(tmp.path(), "agent.log.2026-11-24"), "d1\n");
+        assert_eq!(read(tmp.path(), "agent.log.2026-11-25"), "d2\n");
+    }
+
+    #[test]
+    fn unwritable_dir_fixed_before_the_next_line_gets_that_line() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("logs");
+        fs::create_dir(&dir).unwrap();
+        fs::set_permissions(&dir, Permissions::from_mode(0o500)).unwrap();
+        let mut w = RollingFile::new(&spec(&dir, MAX_FILE_BYTES), FakeClock::at("2026-11-25"));
+        w.write_all(b"first\n").unwrap();
+        fs::set_permissions(&dir, Permissions::from_mode(0o700)).unwrap();
+        w.write_all(b"second\n").unwrap();
+        w.flush().unwrap();
+        let text = read(&dir, "agent.log.2026-11-25");
+        assert!(text.ends_with("second\n"), "{text:?}");
+    }
+
+    /// Fails its first write, then appends to the real file.
+    struct FailsFirstWrite {
+        file: fs::File,
+        failed: bool,
+    }
+
+    impl Write for FailsFirstWrite {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            if !self.failed {
+                self.failed = true;
+                return Err(io::Error::from(io::ErrorKind::StorageFull));
+            }
+            self.file.write(buf)
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            self.file.flush()
+        }
+    }
+
+    fn fails_first_write_opener(path: &Path, mode: u32) -> io::Result<Opened> {
+        let file = OpenOptions::new()
+            .append(true)
+            .create(true)
+            .mode(mode)
+            .open(path)?;
+        Ok(Opened {
+            writer: Box::new(FailsFirstWrite {
+                file,
+                failed: false,
+            }),
+            size: 0,
+            ends_full: false,
+        })
+    }
+
+    #[test]
+    fn write_error_mid_day_drops_only_that_line() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut w = RollingFile::new(
+            &spec(tmp.path(), MAX_FILE_BYTES),
+            FakeClock::at("2026-11-25"),
+        )
+        .with_opener(fails_first_write_opener);
+        w.write_all(b"lost\n").unwrap();
+        w.write_all(b"kept\n").unwrap();
+        w.flush().unwrap();
+        assert_eq!(read(tmp.path(), "agent.log.2026-11-25"), "kept\n");
     }
 
     #[test]
