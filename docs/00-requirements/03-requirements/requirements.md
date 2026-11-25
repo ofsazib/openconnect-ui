@@ -102,7 +102,7 @@ item n of its _Features_ list.
 
 | ID | Requirement | Spec | Epic | Tasks | Status |
 | --- | --- | --- | --- | --- | --- |
-| NFR-PLAT-001 | Runs on macOS 13+, Apple Silicon and Intel; single user on their own Mac | §Users and scope | p01-mvp | 017 | Planned |
+| NFR-PLAT-001 | Runs on macOS 13+, Apple Silicon and Intel; single user on their own Mac | §Users and scope | p01-mvp | 017, 034 | Planned |
 | NFR-PLAT-002 | Wraps the installed `openconnect` (Homebrew, v9.x), never reimplements protocols; supports `anyconnect`, `gp`, `pulse`, `nc`, `f5`, `fortinet`, `array` (AnyConnect/ocserv primary) | §Users and scope | p01-mvp | 005, 020, 031 | Planned |
 | NFR-ARCH-001 | Two binaries plus a shared crate: `agent` (user, menu bar, no Dock icon), `helper` (root LaunchDaemon, the only thing that runs openconnect, never touches the Keychain), `core` (OS-neutral lib) | §Architecture | p01-mvp | 002, 029 | Planned |
 | NFR-SEC-001 | Secrets flow Keychain → Agent → socket → Helper → openconnect stdin (`--passwd-on-stdin` / `--cookie-on-stdin`); never in argv, env, logs or files | §Architecture | p01-mvp | 006, 008 | Planned |
@@ -160,7 +160,7 @@ item n of its _Features_ list.
 | --- | --- | --- | --- | --- | --- |
 | FR-NET-003 | Kill switch: pf rules block non-Tunnel traffic while "connected" is the desired state | §F16 | p03-hardening-release | 032 | Planned |
 | FR-IMP-001 | Import Profiles from AnyConnect XML and from openconnect command lines | §F17 | p03-hardening-release | 033 | Planned |
-| FR-UPD-001 | Auto-update from a Sparkle-compatible appcast; signed and notarized DMG built by CI | §F18 | p03-hardening-release | | Open |
+| FR-UPD-001 | Auto-update from a Sparkle-compatible appcast; signed and notarized DMG built by CI | §F18 | p03-hardening-release | 034 | Planned |
 | FR-CLI-001 | CLI companion (`ocui connect work`) talking to the same Helper | §F19 | p03-hardening-release | | Open |
 
 ## Spec gaps and conflicts found while building this register
