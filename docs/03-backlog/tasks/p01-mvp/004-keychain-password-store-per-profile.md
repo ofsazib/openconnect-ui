@@ -3,7 +3,7 @@ task: 004
 title: [Desktop] Keychain password store per Profile
 type: Story
 priority: P1
-status: Changes Requested
+status: In Progress
 epic: MVP: menu bar, Profiles, Keychain, connect and auto-reconnect
 parent:
 depends_on: [001, 003]
