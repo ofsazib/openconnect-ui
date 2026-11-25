@@ -102,17 +102,17 @@ item n of its _Features_ list.
 
 | ID | Requirement | Spec | Epic | Tasks | Status |
 | --- | --- | --- | --- | --- | --- |
-| NFR-PLAT-001 | Runs on macOS 13+, Apple Silicon and Intel; single user on their own Mac | §Users and scope | p01-mvp | | Open |
-| NFR-PLAT-002 | Wraps the installed `openconnect` (Homebrew, v9.x), never reimplements protocols; supports `anyconnect`, `gp`, `pulse`, `nc`, `f5`, `fortinet`, `array` (AnyConnect/ocserv primary) | §Users and scope | p01-mvp | | Open |
-| NFR-ARCH-001 | Two binaries plus a shared crate: `agent` (user, menu bar, no Dock icon), `helper` (root LaunchDaemon, the only thing that runs openconnect, never touches the Keychain), `core` (OS-neutral lib) | §Architecture | p00-foundation | | Open |
-| NFR-SEC-001 | Secrets flow Keychain → Agent → socket → Helper → openconnect stdin (`--passwd-on-stdin` / `--cookie-on-stdin`); never in argv, env, logs or files | §Architecture | p01-mvp | | Open |
-| NFR-SEC-002 | Helper socket root-owned with restricted mode/group; peer UID (and code signature in release builds) checked on every connection | §Non-functional | p01-mvp | | Open |
-| NFR-SEC-003 | Helper accepts only its fixed command set with validated Profile fields (no arbitrary args or paths); openconnect path pinned and verified | §Non-functional | p01-mvp | | Open |
-| NFR-REL-001 | Helper survives Agent crashes; Agent reattaches to a running Tunnel on restart | §Non-functional | p01-mvp | | Open |
-| NFR-PERF-001 | Idle Agent under 30 MB RSS and ~0 % CPU | §Non-functional | p01-mvp | | Open |
+| NFR-PLAT-001 | Runs on macOS 13+, Apple Silicon and Intel; single user on their own Mac | §Users and scope | p01-mvp | 017 | Planned |
+| NFR-PLAT-002 | Wraps the installed `openconnect` (Homebrew, v9.x), never reimplements protocols; supports `anyconnect`, `gp`, `pulse`, `nc`, `f5`, `fortinet`, `array` (AnyConnect/ocserv primary) | §Users and scope | p01-mvp | 005 | Planned |
+| NFR-ARCH-001 | Two binaries plus a shared crate: `agent` (user, menu bar, no Dock icon), `helper` (root LaunchDaemon, the only thing that runs openconnect, never touches the Keychain), `core` (OS-neutral lib) | §Architecture | p01-mvp | 002 | Planned |
+| NFR-SEC-001 | Secrets flow Keychain → Agent → socket → Helper → openconnect stdin (`--passwd-on-stdin` / `--cookie-on-stdin`); never in argv, env, logs or files | §Architecture | p01-mvp | 006, 008 | Planned |
+| NFR-SEC-002 | Helper socket root-owned with restricted mode/group; peer UID (and code signature in release builds) checked on every connection | §Non-functional | p01-mvp | 002 | Planned |
+| NFR-SEC-003 | Helper accepts only its fixed command set with validated Profile fields (no arbitrary args or paths); openconnect path pinned and verified | §Non-functional | p01-mvp | 005, 006 | Planned |
+| NFR-REL-001 | Helper survives Agent crashes; Agent reattaches to a running Tunnel on restart | §Non-functional | p01-mvp | 006, 009 | Planned |
+| NFR-PERF-001 | Idle Agent under 30 MB RSS and ~0 % CPU | §Non-functional | p01-mvp | 017 | Planned |
 | NFR-PKG-001 | `.app` bundle with the embedded Helper and its LaunchDaemon plist; Developer ID signing and notarization for release builds | §Non-functional | p03-hardening-release | | Open |
 | NFR-TEST-001 | Gate: `cargo fmt`, `cargo clippy -D warnings`, `cargo test`, `cargo deny`, run natively on macOS; `core` stays platform-neutral so most logic is tested off macOS | §Build and test | p00-foundation | 000.01, 000.01.01 | Implemented |
-| NFR-TEST-002 | Integration test against a local `ocserv` (Docker) for connect, reconnect and Session cookie reuse, as a separate `make` target outside `check` | §Build and test | p01-mvp | | Open |
+| NFR-TEST-002 | Integration test against a local `ocserv` (Docker) for connect, reconnect and Session cookie reuse, as a separate `make` target outside `check` | §Build and test | p01-mvp | 016 | Planned |
 
 ## Foundation
 
@@ -124,21 +124,21 @@ item n of its _Features_ list.
 
 | ID | Requirement | Spec | Epic | Tasks | Status |
 | --- | --- | --- | --- | --- | --- |
-| FR-MENU-001 | Menu-bar icon reflects the Connection state: disconnected, connecting, connected, reconnecting, error | §F1 | p01-mvp | | Open |
-| FR-MENU-002 | Menu: connect/disconnect per Profile, status line (Profile, assigned IP, uptime), "Settings…", "View logs", "Quit" | §F1 | p01-mvp | | Open |
-| FR-PROF-001 | Add, edit, delete and duplicate Profiles (name, server URL, protocol, username, auth group, options) | §F2, §Vocabulary | p01-mvp | | Open |
-| FR-PROF-002 | Profiles stored as TOML in `~/Library/Application Support/<app>/profiles.toml`, with no secrets in it | §F2 | p01-mvp | | Open |
-| FR-CRED-001 | Password stored per Profile as a Keychain generic-password item (service = bundle id, account = `profile-id:username`) | §F3 | p01-mvp | | Open |
-| FR-CRED-002 | "Remember password" toggle and "Forget password" action per Profile | §F3 | p01-mvp | | Open |
-| FR-CRED-003 | Password prompt dialog when none is stored or authentication fails | §F3 | p01-mvp | | Open |
-| FR-CONN-001 | Connect and disconnect through the Helper, with clean teardown (SIGINT → wait → SIGTERM) so routes and DNS are restored | §F4 | p01-mvp | | Open |
-| FR-RECON-001 | Short drops handled by openconnect's own `--reconnect-timeout` | §F5 | p01-mvp | | Open |
-| FR-RECON-002 | On unexpected Tunnel exit, retry with exponential backoff and jitter (e.g. 2 s → 60 s cap), reusing the Session cookie first, then full authentication | §F5 | p01-mvp | | Open |
-| FR-RECON-003 | Re-check on network change and on wake; disconnect cleanly before sleep | §F5 | p01-mvp | | Open |
-| FR-RECON-004 | Give up after N failures or on authentication rejection, and notify | §F5 | p01-mvp | | Open |
-| FR-CERT-001 | First connect shows the Server fingerprint, stores it in the Profile and passes `--servercert`; a mismatch warns loudly | §F6 | p01-mvp | | Open |
-| FR-NOTIF-001 | Notifications for connected, disconnected, reconnecting and failed (with reason) | §F7 | p01-mvp | | Open |
-| FR-LOG-001 | Rolling log file with secrets redacted, `tracing` levels; "View logs" opens it | §F8 | p01-mvp | | Open |
+| FR-MENU-001 | Menu-bar icon reflects the Connection state: disconnected, connecting, connected, reconnecting, error | §F1 | p01-mvp | 007, 009 | Planned |
+| FR-MENU-002 | Menu: connect/disconnect per Profile, status line (Profile, assigned IP, uptime), "Settings…", "View logs", "Quit" | §F1 | p01-mvp | 009, 011 | Planned |
+| FR-PROF-001 | Add, edit, delete and duplicate Profiles (name, server URL, protocol, username, auth group, options) | §F2, §Vocabulary | p01-mvp | 001, 011 | Planned |
+| FR-PROF-002 | Profiles stored as TOML in `~/Library/Application Support/<app>/profiles.toml`, with no secrets in it | §F2 | p01-mvp | 001 | Planned |
+| FR-CRED-001 | Password stored per Profile as a Keychain generic-password item (service = bundle id, account = `profile-id:username`) | §F3 | p01-mvp | 004 | Planned |
+| FR-CRED-002 | "Remember password" toggle and "Forget password" action per Profile | §F3 | p01-mvp | 011 | Planned |
+| FR-CRED-003 | Password prompt dialog when none is stored or authentication fails | §F3 | p01-mvp | 012 | Planned |
+| FR-CONN-001 | Connect and disconnect through the Helper, with clean teardown (SIGINT → wait → SIGTERM) so routes and DNS are restored | §F4 | p01-mvp | 006, 009 | Planned |
+| FR-RECON-001 | Short drops handled by openconnect's own `--reconnect-timeout` | §F5 | p01-mvp | 005 | Planned |
+| FR-RECON-002 | On unexpected Tunnel exit, retry with exponential backoff and jitter (e.g. 2 s → 60 s cap), reusing the Session cookie first, then full authentication | §F5 | p01-mvp | 008, 010 | Planned |
+| FR-RECON-003 | Re-check on network change and on wake; disconnect cleanly before sleep | §F5 | p01-mvp | 014 | Planned |
+| FR-RECON-004 | Give up after N failures or on authentication rejection, and notify | §F5 | p01-mvp | 010, 015 | Planned |
+| FR-CERT-001 | First connect shows the Server fingerprint, stores it in the Profile and passes `--servercert`; a mismatch warns loudly | §F6 | p01-mvp | 007, 013 | Planned |
+| FR-NOTIF-001 | Notifications for connected, disconnected, reconnecting and failed (with reason) | §F7 | p01-mvp | 015 | Planned |
+| FR-LOG-001 | Rolling log file with secrets redacted, `tracing` levels; "View logs" opens it | §F8 | p01-mvp | 003, 009 | Planned |
 
 ## MFA, SSO, launch at login, Trusted networks, split tunnel
 
@@ -173,11 +173,11 @@ is marked **Resolved** here with the task id.
 | --- | --- | --- | --- |
 | 1 | The spec's walking skeleton includes the Helper answering `ping`; the seeded task 000.01 covers `core` plus one binary. Either widen 000.01 or add a follow-up task for the Helper skeleton. | FR-FND-001 | **Resolved** (000.01 widened to the Helper skeleton) |
 | 2 | Bundle id is not chosen (needed for Keychain service, log path, Application Support path). | FR-CRED-001, FR-PROF-002, FR-LOG-001 | **Resolved** (000.01: `dev.ofsazib.openconnect-ui`) |
-| 3 | Helper install in development: `SMAppService` needs a signed bundle; the spec allows an admin-prompt installer for dev builds. Which one the MVP uses, and how an agent tests it without root. | NFR-ARCH-001, NFR-SEC-002 | First Helper task in p01-mvp |
-| 4 | Session cookie storage: the project rule says Keychain; the spec only says "reuse". Is it persisted across Agent restarts, and how is expiry detected? | FR-RECON-002, NFR-SEC-001 | Reconnect policy task |
-| 5 | "Give up after N failures": N and the total time budget are not given. | FR-RECON-004 | Reconnect policy task |
-| 6 | Reconnect runs in the Agent, but the Helper keeps the Tunnel when the Agent quits (NFR-REL-001). Who reconnects when the Agent is not running? | FR-RECON-002, NFR-REL-001 | Reconnect policy task |
-| 7 | openconnect path differs on Apple Silicon (`/opt/homebrew/bin`) and Intel (`/usr/local/bin`); the pinned-path rule needs the allowed list. | NFR-SEC-003, NFR-PLAT-001 | First Helper task in p01-mvp |
+| 3 | Helper install in development: `SMAppService` needs a signed bundle; the spec allows an admin-prompt installer for dev builds. Which one the MVP uses, and how an agent tests it without root. | NFR-ARCH-001, NFR-SEC-002 | **Resolved** (task 002: `make helper-install` with sudo in dev; SMAppService in P3) |
+| 4 | Session cookie storage: the project rule says Keychain; the spec only says "reuse". Is it persisted across Agent restarts, and how is expiry detected? | FR-RECON-002, NFR-SEC-001 | **Resolved** (task 008: captured with `--printcookie`, kept in the Keychain until rejected or the user disconnects, tried first on reconnect) |
+| 5 | "Give up after N failures": N and the total time budget are not given. | FR-RECON-004 | **Resolved** (task 010: 8 failed attempts or 10 minutes; at once on auth or certificate failures) |
+| 6 | Reconnect runs in the Agent, but the Helper keeps the Tunnel when the Agent quits (NFR-REL-001). Who reconnects when the Agent is not running? | FR-RECON-002, NFR-REL-001 | **Resolved** (task 010: only the Agent reconnects; it resumes on start within the 10-minute budget) |
+| 7 | openconnect path differs on Apple Silicon (`/opt/homebrew/bin`) and Intel (`/usr/local/bin`); the pinned-path rule needs the allowed list. | NFR-SEC-003, NFR-PLAT-001 | **Resolved** (task 005: one root-owned copy under `/Library/PrivilegedHelperTools/`, made at install from Homebrew on either architecture) |
 | 8 | "Default Profile" for the hotkey is not defined anywhere else. | FR-AUTO-004 | Hotkey task |
 | 9 | `--external-browser` support varies by protocol and openconnect version; which protocols the SSO flow promises. | FR-AUTH-002, NFR-PLAT-002 | SSO task |
 | 10 | Kill switch and DNS override need new Helper commands; each widens the fixed command set (project rule "Helper command set"). | FR-NET-002, FR-NET-003 | Those tasks |

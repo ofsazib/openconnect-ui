@@ -1,0 +1,171 @@
+---
+task: 004
+title: [Desktop] Keychain password store per Profile
+type: Story
+priority: P1
+status: Ready
+epic: MVP: menu bar, Profiles, Keychain, connect and auto-reconnect
+parent:
+depends_on: [001, 003]
+spec_refs: [docs/00-requirements/01-interface-specs/openconnect-ui-requirements-v1.md, docs/01-technical-specs/01-architecture/openconnect-ui-technical-specification-v01.md] # spec §F3, §Architecture (secrets path); tech §4 Data, §6 Invariants; architecture.md _Data_; app.md _Secrets_
+adr_refs: [0001]
+fr_refs: [FR-CRED-001]
+security_sensitive: true # credentials: stores and reads the VPN password in the Keychain
+data_loss: false
+estimate: 3
+created: 2026-11-25
+---
+
+# 004 — [Desktop] Keychain password store per Profile
+
+## 1. Objective
+
+Store each Profile's VPN password in the macOS Keychain and read it back just in time as a
+`SecretString`, so the connect flow (009) and the Settings window (011) never hold a password
+anywhere else.
+
+## 2. Scope
+
+- `ocui-core::credentials`: a `CredentialStore` trait — `get(profile_id, username)`,
+  `set(profile_id, username, password)`, `delete(profile_id, username)`,
+  `delete_all_for_profile(profile_id)` — the `Password` type (validated `SecretString`), the
+  account-name rule, typed errors, and an in-memory fake for tests.
+- Agent `platform/keychain`: the macOS adapter over `security-framework` generic-password items
+  in the login keychain: service = `dev.ofsazib.openconnect-ui`, account =
+  `<profile-id>:<username>`.
+- `Password`: non-empty UTF-8, ≤ 1024 bytes, no CR, LF or NUL; leading/trailing spaces kept.
+
+## 3. Out of Scope
+
+- "Remember password" toggle, "Forget password" action, deleting items on Profile delete or
+  username change (UI and wiring in 011; this task provides the calls).
+- Password prompt dialog (012). Session cookie storage (008).
+- The data-protection keychain and access groups (need signing, P3).
+
+## 4c. Technical Requirements — Desktop
+
+- Design reference: none; no window or menu.
+- Menus / windows: [N/A]
+- Platform code: `security-framework` (`SecItemAdd`/`CopyMatching`/`Update`/`Delete` on
+  `kSecClassGenericPassword`) in the Agent's `platform/keychain`; `ocui-core` gets the
+  `CredentialStore` trait and never links the Security framework.
+- Threads: Keychain calls can block (and can show a macOS access prompt); callers run them on a
+  worker thread, never the UI thread.
+- Stored data: Keychain generic-password item, service `dev.ofsazib.openconnect-ui`, account
+  `<profile-id>:<username>`, label `OpenConnect UI — <profile id>` (no username or server in the
+  label), data = the password bytes. Nothing in files, argv, env or logs.
+- Processes and IPC: [N/A — no Helper call]
+- OS states: login keychain locked → typed `Locked` error; user denies the access prompt →
+  `AccessDenied`; item deleted outside the app → `NotFound`.
+- Accessibility: [N/A]
+
+## 5. Functional Requirements
+
+- FR-CRED-001 — full: the password is stored per Profile as a Keychain generic-password item with
+  service = bundle id and account = `profile-id:username`.
+
+## 6. Acceptance Criteria
+
+- `set` stores the password as a generic-password item with exactly service
+  `dev.ofsazib.openconnect-ui` and account `<profile-id>:<username>`; a second `set` for the same
+  account replaces it (one item, not two) (FR-CRED-001).
+- `get` returns a `SecretString` equal to what was set; `NotFound` when absent (FR-CRED-001).
+- `delete` removes that one item; `delete_all_for_profile` removes every item whose account
+  starts with `<profile-id>:` and no other item (FR-CRED-001).
+- `Password` refuses empty, > 1024 bytes, CR, LF, NUL and invalid UTF-8 with a typed error that
+  does not contain the value; 1024 bytes and leading/trailing spaces are accepted (FR-CRED-001).
+- Keychain errors map to a closed set: `NotFound`, `Locked`, `AccessDenied`, `InvalidInput`,
+  `Other(code)`; none carries the password, username or server (FR-CRED-001).
+- No password ever appears in a log line, error, panic or `Debug` output (checked with
+  `capture_logs()` from 003) (FR-CRED-001).
+- The adapter's tests run against a throwaway keychain created and deleted by the test, never
+  the user's login keychain.
+
+## 8. Edge Cases
+
+- Username containing `:` → account is still unambiguous because the profile id (UUID) comes
+  first and has a fixed length; `delete_all_for_profile` matches `<uuid>:` exactly.
+- Two Profiles with the same username → two separate items.
+- Password exactly 1024 bytes multi-byte UTF-8 → accepted; 1025 bytes → refused.
+- Keychain locked during `get` → `Locked`, no prompt loop.
+- Known limits:
+  1. Development builds are not code-signed, so macOS asks "allow access" after each rebuild
+     (the item's access list is tied to the binary). Signing (P3) removes this.
+  2. Items live in the login keychain, not the data-protection keychain (needs P3 signing and
+     an access group).
+  3. Any process running as the user that the user allows through the macOS prompt can read
+     the item; that is the Keychain's own model.
+
+## 8b. Hostile shapes
+
+- Guard: `Password` validation and the account-name rule. Threat model: a password that would
+  break or inject into openconnect's stdin line; a username that makes one Profile's account
+  name match another Profile's items; a secret leaking through errors. It does not protect
+  against another app the user lets through the Keychain prompt.
+- Refused / safe shapes, each a §13 test: password with `\n`, `\r\n`, `\0`, only a newline,
+  1025 bytes, invalid UTF-8; username `other-uuid:x` (can't collide — the account always starts
+  with this Profile's own id); `delete_all_for_profile` with a Profile id that is a prefix of
+  another (impossible with fixed-length UUIDs; tested with two UUIDs sharing a long prefix).
+- Errors: an OS error message from Security framework is mapped to a code, never passed through
+  as text (it can contain the account name).
+
+## 9. Dependencies
+
+- 001 (Profile id type, username type), 003 (`SecretString`, `capture_logs()`).
+
+## 9b. Interactions with merged work
+
+- 001's `ProfileId` and `Username` types form the account name; a test checks the format.
+- 003's redaction types: `Password` wraps `SecretString`; `capture_logs()` checks no leak.
+- New crate `security-framework` (already in the stack) must pass `make security`.
+
+## 10. Implementation Notes (optional)
+
+- Non-binding: the implementer may choose another shape that meets the ACs.
+- `security_framework::passwords::{set_generic_password, get_generic_password,
+delete_generic_password}` cover set/get/delete; `delete_all_for_profile` needs a
+  `SecItemCopyMatching` search on service and an account prefix filter done in Rust.
+- For tests, a temporary keychain file (`SecKeychain::create`) added to the search list only
+  for the test.
+
+## 11. QA Notes
+
+- No UI yet: after 011 ships, set a password, check Keychain Access shows an item "OpenConnect
+  UI — <profile id>" with account `<id>:<username>`, and no username or server in the label.
+- Lock the login keychain, trigger a read → a clear "Keychain locked" state, not a crash.
+
+## 12. Story Points / Estimate
+
+- 3
+
+## 13. Testing Requirements
+
+### Desktop
+
+- [ ] Given the fake store, when set → get → delete, then the values and `NotFound` are as stated
+      (core tests, no macOS API).
+- [ ] Given a throwaway keychain, when the adapter sets twice and reads, then one item exists with
+      the exact service and account, and the second value is returned.
+- [ ] Given items for two Profiles, when `delete_all_for_profile(A)`, then only A's items are
+      gone (including a username with `:` and UUIDs sharing a long prefix).
+- [ ] Given each refused password shape in §8b, then `InvalidInput` and the error text does not
+      contain the value.
+- [ ] Given 1024-byte and space-padded passwords, then stored and returned exactly.
+- [ ] Given a locked throwaway keychain, when `get`, then `Locked`.
+- [ ] Given every code path above, when run under `capture_logs()`, then no password appears.
+- [ ] UI thread: the adapter is only called from workers (asserted by a debug check that
+      panics in tests if called on the main thread).
+- [ ] IPC, OS states beyond lock/deny: N/A — no Helper call.
+
+## 14. Spec Reference Summaries (Pre-fetched)
+
+- §F3: password stored per Profile as a generic-password item (service = app bundle id, account
+  = `profile-id:username`); "Remember password" toggle; "Forget password"; prompt when none is
+  stored or auth fails.
+- §Architecture: secrets path Keychain → Agent → socket → Helper → openconnect stdin; never in
+  argv, env, logs or files.
+- architecture.md _Data_: Keychain items (service = bundle id) owned by the Agent; removed by
+  "Forget password" or Profile deletion.
+- AGENTS.md _VPN credentials only in the Keychain_: password, TOTP secret and Session cookie are
+  the only reversibly stored secrets, only in the Keychain; read just in time, held as
+  SecretString.
