@@ -1,4 +1,4 @@
-PR:
+PR: https://github.com/ofsazib/openconnect-ui/pull/10
 
 | Round | Agent                 | Model  | Mode              | Result                                   | Tokens    | Tool uses | Duration |
 | ----- | --------------------- | ------ | ----------------- | ---------------------------------------- | --------- | --------- | -------- |

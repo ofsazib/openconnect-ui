@@ -1,6 +1,6 @@
 # 004 — orchestration log
 
-task: 004 · branch: task/004-keychain-password-store-per-profile · security_sensitive: true · started: 2026-11-25 22:37 · pr:
+task: 004 · branch: task/004-keychain-password-store-per-profile · security_sensitive: true · started: 2026-11-25 22:37 · pr: https://github.com/ofsazib/openconnect-ui/pull/10
 
 ## Timeline
 
@@ -34,6 +34,8 @@ task: 004 · branch: task/004-keychain-password-store-per-profile · security_se
 | 2026-11-25 23:45 | 4    | task-reviewer (Opus, normal)                   | FAIL ([wording] only)                                 | 3m       | 004-log-rev-r2.md       | 611a45b | sec F1, F2 closed (approach held); F1 [wording] task §8 KL9 stated results after a file swap                                                                                   |
 | 2026-11-25 23:45 | 5    | orchestrator                                   | PASS (with edits)                                     |          |                         |         | F1 replacement applied to §8 KL9; claims-scan run, KL9 line cleared by the r2 probe table; pass_sha 611a45b                                                                    |
 | 2026-11-25 23:45 | 6    | orchestrator                                   | status: In Review; archived to dev-done/p01-mvp       |          |                         |         | pre-mr: merge-as-is; PR next                                                                                                                                                   |
+| 2026-11-25 23:45 | 6    | orchestrator                                   | PR opened                                             |          |                         |         | https://github.com/ofsazib/openconnect-ui/pull/10                                                                                                                              |
+| 2026-11-25 23:45 | 6b   | orchestrator                                   | pre-mr: merge-as-is; status: Merged to dev            |          |                         |         | FR-CRED-001 → Implemented; process-metrics row added; auto-merged next                                                                                                         |
 
 ## Decisions
 
