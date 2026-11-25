@@ -30,6 +30,7 @@ task: 004 · branch: task/004-keychain-password-store-per-profile · security_se
 | 2026-11-25 23:40 | 2    | task-implementer (Opus, fix, fresh)            | partial (origin/dev moved)                            | 25m      | 004-log-imp-r2.md       | f4dea2c | fix cd04090: in_file opens+unlocks (T35, 10 shapes); KEYCHAIN_CALLS lock + bounded set state machine, -67701 → NotFound (T36–T38); stress 120/120                              |
 | 2026-11-25 23:40 | 3    | orchestrator                                   | merged origin/dev                                     |          |                         | cbaabee | conflicts Cargo.toml, crates/core/Cargo.toml, core lib.rs doc: kept both sides (task 005 openconnect); no doubled rows in union files                                          |
 | 2026-11-25 23:40 | 3    | orchestrator                                   | task-doc round-2 doc fixes applied                    |          |                         |         | §8 Known limits 5, 6 reworded; new 9, 10                                                                                                                                       |
+| 2026-11-25 23:41 | 4    | task-implementer (Sonnet, final-runs)          | green                                                 | 1m       |                         | 0c9dd35 | fmt, clippy -D warnings clean on merged tree; core credentials 16/16 (orchestrator reread), agent keychain 16/16; pre-review: continue                                         |
 
 ## Decisions
 
@@ -51,6 +52,7 @@ task: 004 · branch: task/004-keychain-password-store-per-profile · security_se
 - 2026-11-25 23:14 — round 2 approach: change — sec F1 is the first bypass of the keychain-isolation guard (every call names its one keychain); pick safe by construction: a `KeychainStore` can only be built from a keychain that resolves (constructor refuses otherwise, typed error), table test over the 6 shapes.
 - 2026-11-25 23:14 — round 2 implementer: fresh (Opus, fix) — previous implementer context passed ~150k tokens (257,831).
 - 2026-11-25 23:40 — round-2 known limits KL-R2-1..5 (plan): the guard/lock/secret ones are in task §8 Known limits 5 (lock holds others during a prompt), 9 (store target, default-keychain change, replaced file), 10 (-67701); KL-R2-5 (unlock doesn't check the password of an already-unlocked keychain) is test-only (in_file) — accept, PR human-review section.
+- 2026-11-25 23:41 — final-runs `partial` read as green: its only unrun command is `make test`, which the quick run-level guard blocks by design; every other final run passed.
 
 ## Related logs
 
