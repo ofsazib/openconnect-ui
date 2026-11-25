@@ -149,7 +149,7 @@ item n of its _Features_ list.
 | FR-AUTO-001 | Launch at login (`SMAppService.mainApp`) | §F11 | p02-auth-automation | 021 | Planned |
 | FR-AUTO-002 | Connect on launch, per Profile | §F11 | p02-auth-automation | 022 | Planned |
 | FR-AUTO-003 | Trusted networks: no auto-connect (or disconnect) on listed SSIDs | §F12 | p02-auth-automation | 023 | Planned |
-| FR-AUTO-004 | Global hotkey toggles the default Profile | §F15 | p02-auth-automation | 022 | Planned |
+| FR-AUTO-004 | Global hotkey toggles the default Profile | §F15 | p02-auth-automation | 022, 024 | Planned |
 | FR-NET-001 | Per-Profile vpnc-script path (e.g. `vpn-slice`) and extra routes | §F13 | p02-auth-automation | | Open |
 | FR-NET-002 | Per-Profile DNS override | §F13 | p02-auth-automation | | Open |
 | FR-STAT-001 | Statistics: bytes in/out and connection history | §F14 | p02-auth-automation | | Open |
