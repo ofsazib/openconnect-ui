@@ -1,69 +1,40 @@
 //! The secret a `Connect` carries to the Helper.
 //!
 //! [`Secret`] is a closed enum (externally tagged on the wire: `{"Password":"…"}`); task 008 adds
-//! the Session cookie. [`WirePassword`] holds the VPN password as a [`SecretString`] that passed
-//! the password rule: valid UTF-8 (a JSON string is UTF-8 by construction), 1..=1024 bytes, no
-//! CR, LF or NUL byte; leading and trailing spaces are kept. The rule and its refusal order copy
-//! task 004's `Password` rule (task 006 Known limit 6: one of the two is replaced by the other).
+//! the Session cookie. [`WirePassword`] holds a [`Password`] (task 004): it passes exactly
+//! [`Password::parse`]'s rule (non-empty, at most 1024 UTF-8 bytes, no CR, LF or NUL; spaces
+//! kept), which this module calls instead of keeping a rule of its own.
 
 use std::fmt;
 
-use secrecy::zeroize::Zeroize;
 use secrecy::{ExposeSecret, SecretString};
 use serde::de::{self, Deserializer, Visitor};
 use serde::{Deserialize, Serialize, Serializer};
 
-/// The most bytes a password holds (UTF-8 encoded).
-pub const MAX_WIRE_PASSWORD_BYTES: usize = 1024;
-
-/// Why a password was refused (closed list). It names the rule, never the value.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum PasswordRule {
-    /// Zero bytes.
-    Empty,
-    /// More than [`MAX_WIRE_PASSWORD_BYTES`] bytes.
-    TooLong,
-    /// Holds a CR (0x0D) or LF (0x0A) byte.
-    LineBreak,
-    /// Holds a NUL (0x00) byte.
-    Nul,
-}
-
-/// Checks `bytes` against the password rule; the first rule broken, in this order: `Empty`,
-/// `TooLong`, then `LineBreak` / `Nul` for the first such byte.
-fn check(bytes: &[u8]) -> Result<(), PasswordRule> {
-    if bytes.is_empty() {
-        return Err(PasswordRule::Empty);
-    }
-    if bytes.len() > MAX_WIRE_PASSWORD_BYTES {
-        return Err(PasswordRule::TooLong);
-    }
-    for &b in bytes {
-        match b {
-            b'\r' | b'\n' => return Err(PasswordRule::LineBreak),
-            0 => return Err(PasswordRule::Nul),
-            _ => {}
-        }
-    }
-    Ok(())
-}
+use crate::credentials::{CredentialError, Password};
 
 /// The VPN password as it travels from the Agent to the Helper.
 ///
 /// [`WirePassword::parse`] and its `Deserialize` are its only constructors. `Debug` prints
 /// `WirePassword([REDACTED])`; it has no `Display` and no `Clone`. `Serialize` writes the value
 /// (the Agent's `Connect` frame needs it).
-pub struct WirePassword(SecretString);
+pub struct WirePassword(Password);
 
 impl WirePassword {
-    /// Checks `value` against the password rule.
+    /// Checks `value` with [`Password::parse`].
     ///
     /// # Errors
     ///
-    /// The first [`PasswordRule`] broken; the refused value is dropped (zeroized).
-    pub fn parse(value: SecretString) -> Result<Self, PasswordRule> {
-        check(value.expose_secret().as_bytes())?;
-        Ok(Self(value))
+    /// [`Password::parse`]'s error (`InvalidInput` with the first rule broken); the refused value
+    /// is dropped (zeroized).
+    pub fn parse(value: SecretString) -> Result<Self, CredentialError> {
+        Password::parse(value).map(Self)
+    }
+}
+
+impl From<Password> for WirePassword {
+    fn from(p: Password) -> Self {
+        Self(p)
     }
 }
 
@@ -84,8 +55,8 @@ impl fmt::Debug for WirePassword {
 impl PartialEq for WirePassword {
     fn eq(&self, other: &Self) -> bool {
         let (a, b) = (
-            self.0.expose_secret().as_bytes(),
-            other.0.expose_secret().as_bytes(),
+            self.expose_secret().as_bytes(),
+            other.expose_secret().as_bytes(),
         );
         a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
     }
@@ -95,7 +66,7 @@ impl Eq for WirePassword {}
 
 impl Serialize for WirePassword {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.serialize_str(self.0.expose_secret())
+        serializer.serialize_str(self.expose_secret())
     }
 }
 
@@ -108,23 +79,15 @@ impl Visitor<'_> for PasswordVisitor {
         f.write_str("a password string")
     }
 
-    /// Copies the string once into an exactly-sized `String`; on a refusal that copy is zeroized
-    /// before the error returns, and the error holds no part of it.
-    #[allow(
-        clippy::unnecessary_to_owned,
-        reason = "the one owned copy that becomes the secret"
-    )]
+    /// Copies the string once into an exactly-sized `String`, then as [`Self::visit_string`].
     fn visit_str<E: de::Error>(self, v: &str) -> Result<WirePassword, E> {
         self.visit_string(v.to_owned())
     }
 
-    /// Takes the deserializer's own `String` (no copy); zeroized on a refusal.
-    fn visit_string<E: de::Error>(self, mut owned: String) -> Result<WirePassword, E> {
-        if check(owned.as_bytes()).is_err() {
-            owned.zeroize();
-            return Err(E::custom("password refused"));
-        }
-        Ok(WirePassword(SecretString::from(owned)))
+    /// Takes the deserializer's own `String` (no copy) into a [`SecretString`]; a refusal drops
+    /// (zeroizes) it, and the error holds no part of it.
+    fn visit_string<E: de::Error>(self, owned: String) -> Result<WirePassword, E> {
+        WirePassword::parse(SecretString::from(owned)).map_err(|_| E::custom("password refused"))
     }
 }
 
@@ -145,46 +108,71 @@ pub enum Secret {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::credentials::PasswordRule;
 
-    fn parse(s: &str) -> Result<WirePassword, PasswordRule> {
-        WirePassword::parse(SecretString::from(s))
-    }
-
-    /// T05: the password rule, row for row with task 004's.
-    #[test]
-    fn password_rule_table() {
-        let four_byte = "😀".repeat(256);
-        assert_eq!(four_byte.len(), 1024);
-        let accepted = [
+    fn rows() -> Vec<String> {
+        let mut long_lf = "a".repeat(2048);
+        long_lf.replace_range(1000..1001, "\n");
+        vec![
             "a".to_owned(),
             "a".repeat(1024),
-            four_byte,
+            "😀".repeat(256),
             " pw ".to_owned(),
             "tab\there".to_owned(),
-        ];
-        for v in &accepted {
-            let p = parse(v).unwrap();
-            assert_eq!(p.expose_secret(), v.as_str());
+            String::new(),
+            "a".repeat(1025),
+            format!("{}é", "a".repeat(1023)),
+            long_lf,
+            "\rab".into(),
+            "a\rb".into(),
+            "ab\r".into(),
+            "\nab".into(),
+            "a\nb".into(),
+            "ab\n".into(),
+            "\n".into(),
+            "a\r\nb".into(),
+            "\0ab".into(),
+            "a\0b".into(),
+            "ab\0".into(),
+        ]
+    }
+
+    /// T05: the IPC refusal is `Password::parse`'s refusal, row for row (task 004's rule), both
+    /// for `WirePassword::parse` and through the JSON decoder.
+    #[test]
+    fn wire_password_matches_password_rule() {
+        let mut refused = 0;
+        for v in rows() {
+            let want = Password::parse(SecretString::from(v.clone()))
+                .map(|p| p.expose_secret().to_owned());
+            let got = WirePassword::parse(SecretString::from(v.clone()))
+                .map(|p| p.expose_secret().to_owned());
+            assert_eq!(got, want, "len {}", v.len());
+            let json = serde_json::to_string(&v).unwrap();
+            let decoded = serde_json::from_str::<WirePassword>(&json)
+                .map(|p| p.expose_secret().to_owned())
+                .ok();
+            assert_eq!(decoded, want.as_ref().ok().cloned(), "len {}", v.len());
+            refused += usize::from(want.is_err());
         }
-        let refused: Vec<(String, PasswordRule)> = vec![
-            (String::new(), PasswordRule::Empty),
-            ("a".repeat(1025), PasswordRule::TooLong),
-            (format!("{}é", "a".repeat(1023)), PasswordRule::TooLong),
-            (format!("{}\n", "a".repeat(2047)), PasswordRule::TooLong),
-            ("\rab".into(), PasswordRule::LineBreak),
-            ("a\rb".into(), PasswordRule::LineBreak),
-            ("ab\r".into(), PasswordRule::LineBreak),
-            ("\nab".into(), PasswordRule::LineBreak),
-            ("a\nb".into(), PasswordRule::LineBreak),
-            ("ab\n".into(), PasswordRule::LineBreak),
-            ("\n".into(), PasswordRule::LineBreak),
-            ("\0ab".into(), PasswordRule::Nul),
-            ("a\0b".into(), PasswordRule::Nul),
-            ("ab\0".into(), PasswordRule::Nul),
-        ];
-        for (v, rule) in refused {
-            assert_eq!(parse(&v).err(), Some(rule), "{:?}", v.len());
-        }
+        assert_eq!(refused, 15);
+        let rule = |v: &str| WirePassword::parse(SecretString::from(v)).err();
+        assert_eq!(
+            rule(""),
+            Some(CredentialError::InvalidInput(PasswordRule::Empty))
+        );
+        assert_eq!(
+            rule(&"a".repeat(1025)),
+            Some(CredentialError::InvalidInput(PasswordRule::TooLong))
+        );
+        assert_eq!(
+            rule("a\nb"),
+            Some(CredentialError::InvalidInput(PasswordRule::LineBreak))
+        );
+        assert_eq!(
+            rule("a\0b"),
+            Some(CredentialError::InvalidInput(PasswordRule::Nul))
+        );
     }
 
     #[test]
@@ -201,20 +189,19 @@ mod tests {
         ] {
             assert!(serde_json::from_str::<WirePassword>(bad).is_err(), "{bad}");
         }
-        let long = format!("\"{}\"", "a".repeat(1025));
-        assert!(serde_json::from_str::<WirePassword>(&long).is_err());
-        let s = Secret::Password(parse("x").unwrap());
+        let s = Secret::Password(WirePassword::parse("x".into()).unwrap());
         assert_eq!(serde_json::to_string(&s).unwrap(), r#"{"Password":"x"}"#);
     }
 
     #[test]
     fn debug_redacts_and_eq_compares_values() {
-        let p = parse("PLANTED-pw-006").unwrap();
+        let parse = |v: &str| WirePassword::parse(v.into()).unwrap();
+        let p = parse("PLANTED-pw-006");
         assert_eq!(format!("{p:?}"), "WirePassword([REDACTED])");
-        let s = Secret::Password(parse("PLANTED-pw-006").unwrap());
+        let s = Secret::Password(parse("PLANTED-pw-006"));
         assert_eq!(format!("{s:?}"), "Password(WirePassword([REDACTED]))");
-        assert_eq!(p, parse("PLANTED-pw-006").unwrap());
-        assert_ne!(p, parse("PLANTED-pw-007").unwrap());
-        assert_ne!(p, parse("PLANTED-pw-0066").unwrap());
+        assert_eq!(p, parse("PLANTED-pw-006"));
+        assert_ne!(p, parse("PLANTED-pw-007"));
+        assert_ne!(p, parse("PLANTED-pw-0066"));
     }
 }

@@ -25,7 +25,7 @@ pub mod wire;
 pub use frame::{FrameLen, MAX_FRAME_LEN, encode};
 pub use message::{KNOWN_REQUESTS, Reply, Request, Version, decode_reply, decode_request};
 pub use peer::PeerPolicy;
-pub use secret::{MAX_WIRE_PASSWORD_BYTES, PasswordRule, Secret, WirePassword};
+pub use secret::{Secret, WirePassword};
 pub use session::{ClientSession, ClientStep, ServerSession, SessionFailure, Step, TunnelCommand};
 pub use socket_path::{MAX_SOCKET_PATH_BYTES, SocketPath, SocketPathError};
 pub use tunnel::{ExitKind, Teardown, TunnelError, TunnelState, UnavailableReason};
