@@ -12,6 +12,8 @@ task: 007 · branch: task/007-parse-openconnect-output-into-connection-state-eve
 | 2026-11-26 02:51 | 2    | task-reviewer (Opus, plan)            | plan review: FAIL                        | 4m       | 007-log-rev-r1-plan.md |         | F1 (per-stream shape table, normal), F2 wording applied by orchestrator; R1 accepted |
 | 2026-11-26 02:53 | 2 | task-implementer (Opus, build, resumed) | plan | 2m | 007-log-plan.md | a718d08 | F1 fixed as R14 (per-stream tables) |
 | 2026-11-26 02:54 | 2 | task-reviewer (Opus, plan, resumed) | plan review: PASS (with edits) | 1m | 007-log-rev-r1-plan2.md | | F1, F2 closed; F3 wording applied |
+| 2026-11-26 03:50 | 3 | task-implementer (Opus, build, resumed) | partial: origin/dev moved | 56m | 007-log-imp-r1.md | 4892e17 | build done; final runs skipped (merge-dev) |
+| 2026-11-26 03:50 | 3 | orchestrator | merged origin/dev | | | | no doubled union rows |
 
 ## Decisions
 
@@ -25,3 +27,4 @@ task: 007 · branch: task/007-parse-openconnect-output-into-connection-state-eve
 
 - 2026-11-26 02:54 — plan review r2 PASS with edits: F3 wording (3 replacements in the plan) applied as written. Task-doc Doc fixes rows (plan step 13) applied by the orchestrator, incl. §8 Known limits 3–8. Notes accepted: T28/T34/T38 stream implied by R14 and their own assertions.
 - 2026-11-26 02:54 — lesson: Prettier on the plan reflowed literal strings with significant spaces (bd62c08); the plan is no longer run through Prettier by the orchestrator.
+- 2026-11-26 03:50 — merged origin/dev (brings 000.01.02: run level per checkout); wrote `quick 007` to this worktree's `.run-level` so the guard keeps applying.
