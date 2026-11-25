@@ -14,8 +14,11 @@ use std::time::{Duration, Instant};
 
 #[test]
 fn agent_quits_from_its_tray_menu_with_status_0() {
+    // The Agent opens its Profile store under HOME at start-up: keep it off the real home.
+    let home = tempfile::tempdir().unwrap();
     let mut child = Command::new(env!("CARGO_BIN_EXE_agent"))
         .arg("--self-test-quit")
+        .env("HOME", home.path())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()

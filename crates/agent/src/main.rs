@@ -20,6 +20,8 @@ fn main() -> ExitCode {
         );
         return ExitCode::from(code);
     }
+    // Start-up, before the event loop: the outcome is logged; 009/011 use the store.
+    let _profiles = agent::profiles::open_at_startup();
     match agent::ui::tray::run(cli.self_test_quit) {
         Ok(code) => ExitCode::from(code),
         Err(e) => {
