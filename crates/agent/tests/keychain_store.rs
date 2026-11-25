@@ -235,6 +235,10 @@ fn no_secret_or_username_in_logs_or_errors() {
         assert!(line.contains(&format!("profile_id={a}")), "{line}");
     }
     assert!(lines[7].contains("removed=1"), "{}", lines[7]);
+    for i in [3, 5] {
+        assert!(lines[i].contains("code=-25300"), "{}", lines[i]);
+    }
+    assert!(lines[0].contains("code=0"), "{}", lines[0]);
     assert!(text.contains("control-line"), "positive control: {text}");
     let mut all = text.replace(SERVER, "");
     for e in &errors {

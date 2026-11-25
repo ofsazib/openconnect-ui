@@ -78,14 +78,16 @@ impl KeychainStore {
         add.add()
     }
 
-    fn get_inner(&self, account: &AccountName) -> Result<Password, CredentialError> {
+    fn get_inner(&self, account: &AccountName) -> Result<Password, Fail> {
         let mut q = self.query(Some(account));
         q.load_data(true).limit(Limit::Max(1));
-        let mut found = q.search().map_err(to_error)?;
+        let mut found = q.search().map_err(Fail::os)?;
         match (found.pop(), found.is_empty()) {
-            (Some(SearchResult::Data(bytes)), true) => Password::from_utf8(bytes),
+            (Some(SearchResult::Data(bytes)), true) => {
+                Password::from_utf8(bytes).map_err(Fail::from)
+            }
             // Any other result shape: refused as an unknown OS answer.
-            _ => Err(CredentialError::Other(0)),
+            _ => Err(Fail::from(CredentialError::Other(0))),
         }
     }
 
@@ -94,12 +96,12 @@ impl KeychainStore {
         id: ProfileId,
         account: &AccountName,
         password: &Password,
-    ) -> Result<(), CredentialError> {
+    ) -> Result<(), Fail> {
         let data = password.expose_secret().as_bytes();
         match self.add(id, account, data) {
             Ok(()) => return Ok(()),
             Err(e) if e.code() == status::DUPLICATE_ITEM => {}
-            Err(e) => return Err(to_error(e)),
+            Err(e) => return Err(Fail::os(e)),
         }
         let mut update = ItemUpdateOptions::new();
         update
@@ -109,19 +111,19 @@ impl KeychainStore {
             Ok(()) => Ok(()),
             // Deleted between the add and the update: add once more, never loop.
             Err(e) if e.code() == status::ITEM_NOT_FOUND => {
-                self.add(id, account, data).map_err(to_error)
+                self.add(id, account, data).map_err(Fail::os)
             }
-            Err(e) => Err(to_error(e)),
+            Err(e) => Err(Fail::os(e)),
         }
     }
 
-    fn delete_all_inner(&self, id: ProfileId) -> Result<usize, CredentialError> {
+    fn delete_all_inner(&self, id: ProfileId) -> Result<usize, Fail> {
         let mut q = self.query(None);
         q.load_attributes(true).limit(Limit::All);
         let found = match q.search() {
             Ok(found) => found,
             Err(e) if e.code() == status::ITEM_NOT_FOUND => return Ok(0),
-            Err(e) => return Err(to_error(e)),
+            Err(e) => return Err(Fail::os(e)),
         };
         let mut removed = 0;
         for item in &found {
@@ -136,7 +138,7 @@ impl KeychainStore {
             match one.delete() {
                 Ok(()) => removed += 1,
                 Err(e) if e.code() == status::ITEM_NOT_FOUND => {}
-                Err(e) => return Err(to_error(e)),
+                Err(e) => return Err(Fail::os(e)),
             }
         }
         Ok(removed)
@@ -153,6 +155,28 @@ fn to_error(e: SecError) -> CredentialError {
     map_status(e.code())
 }
 
+/// A failed call: the [`CredentialError`] the caller gets and the OS status code the debug log
+/// keeps (`0` when the failure is not an OS status).
+struct Fail {
+    error: CredentialError,
+    code: i32,
+}
+
+impl Fail {
+    fn os(e: SecError) -> Self {
+        Self {
+            error: map_status(e.code()),
+            code: e.code(),
+        }
+    }
+}
+
+impl From<CredentialError> for Fail {
+    fn from(error: CredentialError) -> Self {
+        Self { error, code: 0 }
+    }
+}
+
 /// In debug builds, panics when called on the main thread (Keychain calls block and can prompt).
 fn off_main_thread() {
     debug_assert!(
@@ -161,29 +185,38 @@ fn off_main_thread() {
     );
 }
 
-/// The log outcome tag of a result (closed list).
-fn outcome<T>(r: &Result<T, CredentialError>) -> (&'static str, i32) {
-    match r {
-        Ok(_) => ("ok", 0),
-        Err(CredentialError::NotFound) => ("not_found", status::ITEM_NOT_FOUND),
-        Err(CredentialError::Locked) => ("locked", status::INTERACTION_NOT_ALLOWED),
-        Err(CredentialError::AccessDenied) => ("access_denied", 0),
-        Err(CredentialError::InvalidInput(_)) => ("invalid_input", 0),
-        Err(CredentialError::Other(code)) => ("other", *code),
+/// The log outcome tag of an error (closed list).
+const fn outcome(e: CredentialError) -> &'static str {
+    match e {
+        CredentialError::NotFound => "not_found",
+        CredentialError::Locked => "locked",
+        CredentialError::AccessDenied => "access_denied",
+        CredentialError::InvalidInput(_) => "invalid_input",
+        CredentialError::Other(_) => "other",
     }
 }
 
-fn log<T>(op: &'static str, id: ProfileId, r: &Result<T, CredentialError>) {
-    let (outcome, code) = outcome(r);
-    tracing::debug!(event = "keychain", op, profile_id = %id, outcome, code);
+/// Logs one call: `op`, the Profile id, the outcome tag and the OS status code (and `removed`
+/// for `delete_all`). No username, account name, label or password is a field.
+fn log_call(op: &'static str, id: ProfileId, r: Result<Option<usize>, &Fail>) {
+    let (outcome, code, removed) = match r {
+        Ok(removed) => ("ok", 0, removed),
+        Err(f) => (outcome(f.error), f.code, None),
+    };
+    match removed {
+        Some(removed) => {
+            tracing::debug!(event = "keychain", op, profile_id = %id, outcome, code, removed);
+        }
+        None => tracing::debug!(event = "keychain", op, profile_id = %id, outcome, code),
+    }
 }
 
 impl CredentialStore for KeychainStore {
     fn get(&self, id: ProfileId, username: &Username) -> Result<Password, CredentialError> {
         off_main_thread();
         let r = self.get_inner(&AccountName::new(id, username));
-        log("get", id, &r);
-        r
+        log_call("get", id, r.as_ref().map(|_| None));
+        r.map_err(|f| f.error)
     }
 
     fn set(
@@ -194,32 +227,23 @@ impl CredentialStore for KeychainStore {
     ) -> Result<(), CredentialError> {
         off_main_thread();
         let r = self.set_inner(id, &AccountName::new(id, username), password);
-        log("set", id, &r);
-        r
+        log_call("set", id, r.as_ref().map(|()| None));
+        r.map_err(|f| f.error)
     }
 
     fn delete(&self, id: ProfileId, username: &Username) -> Result<(), CredentialError> {
         off_main_thread();
         let account = AccountName::new(id, username);
-        let r = self.query(Some(&account)).delete().map_err(to_error);
-        log("delete", id, &r);
-        r
+        let r = self.query(Some(&account)).delete().map_err(Fail::os);
+        log_call("delete", id, r.as_ref().map(|()| None));
+        r.map_err(|f| f.error)
     }
 
     fn delete_all_for_profile(&self, id: ProfileId) -> Result<usize, CredentialError> {
         off_main_thread();
         let r = self.delete_all_inner(id);
-        let (outcome, code) = outcome(&r);
-        let removed = *r.as_ref().unwrap_or(&0);
-        tracing::debug!(
-            event = "keychain",
-            op = "delete_all",
-            profile_id = %id,
-            outcome,
-            code,
-            removed
-        );
-        r
+        log_call("delete_all", id, r.as_ref().map(|n| Some(*n)));
+        r.map_err(|f| f.error)
     }
 }
 
