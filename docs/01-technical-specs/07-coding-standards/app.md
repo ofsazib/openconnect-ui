@@ -147,8 +147,7 @@ a test-only service name, removed after). Coverage 80 % lines, with `platform/` 
 excluded from the gate (`--ignore-filename-regex`) and kept thin enough that review can check
 them by reading. Doctests run in `make test` but outside the coverage count (`cargo llvm-cov
 --doctests` needs nightly). Test-only hidden flags (closed list): `agent --self-test-quit`,
-`agent --timeout-ms <50..=60000>`, `helper --read-timeout-ms <50..=60000>`; each only shortens a
-deadline or triggers the existing Quit path, and the Agent cannot set the Helper's flags.
+`agent --timeout-ms <50..=60000>`, `helper --read-timeout-ms <50..=60000>`; each sets a deadline within that range (default 5000 ms; tests use them to shorten it) or triggers the existing Quit path, and the Agent cannot set the Helper's flags.
 Integration tests that start the Helper stop it with SIGTERM, so its coverage data is written.
 
 ## Rust baseline (all Rust components)

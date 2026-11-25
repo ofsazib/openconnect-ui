@@ -26,7 +26,7 @@ pub struct Cli {
     #[arg(long, requires = "ping_helper")]
     pub socket: Option<SocketPath>,
 
-    /// Deadline for --ping-helper in milliseconds (test-only: it shortens the deadline).
+    /// Deadline for --ping-helper in milliseconds, 50..=60000 (test-only: tests use it to shorten the deadline).
     #[arg(long, hide = true, requires = "ping_helper", default_value_t = DEFAULT_TIMEOUT_MS, value_parser = clap::value_parser!(u64).range(50..=60_000))]
     pub timeout_ms: u64,
 

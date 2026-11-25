@@ -25,7 +25,7 @@ pub struct Cli {
     #[arg(long)]
     pub allowed_uid: Option<u32>,
 
-    /// Per-frame read deadline in milliseconds (test-only: it shortens the deadline).
+    /// Per-frame read deadline in milliseconds, 50..=60000 (test-only: tests use it to shorten the deadline).
     #[arg(long, hide = true, default_value_t = DEFAULT_READ_TIMEOUT_MS, value_parser = clap::value_parser!(u64).range(50..=60_000))]
     pub read_timeout_ms: u64,
 }
