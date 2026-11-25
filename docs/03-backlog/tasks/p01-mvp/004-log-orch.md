@@ -27,6 +27,9 @@ task: 004 · branch: task/004-keychain-password-store-per-profile · security_se
 | 2026-11-25 23:14 | 4    | task-reviewer (Opus, security)                 | FAIL                                                  | 5m       | 004-log-rev-r1-sec.md   | bb67f1e | F1 in_file accepts unresolvable path → set writes into login keychain (needs permanent test); F2 racing set → Other(-67701)/(-25299), T24 flaky 5/20; F3 [wording] = normal F1 |
 | 2026-11-25 23:14 | 5    | orchestrator                                   | wording applied; status: Changes Requested            |          |                         |         | normal F1/sec F3 (task §8 KL5, plan KL10), normal F2 (credentials/mod.rs doc comments); Known limits 6–8                                                                       |
 | 2026-11-25 23:14 | 2    | orchestrator                                   | round 2 (full, approach: change), status: In Progress |          |                         |         | pre-review: continue (warning: stale branch, docs-only paths)                                                                                                                  |
+| 2026-11-25 23:40 | 2    | task-implementer (Opus, fix, fresh)            | partial (origin/dev moved)                            | 25m      | 004-log-imp-r2.md       | f4dea2c | fix cd04090: in_file opens+unlocks (T35, 10 shapes); KEYCHAIN_CALLS lock + bounded set state machine, -67701 → NotFound (T36–T38); stress 120/120                              |
+| 2026-11-25 23:40 | 3    | orchestrator                                   | merged origin/dev                                     |          |                         | cbaabee | conflicts Cargo.toml, crates/core/Cargo.toml, core lib.rs doc: kept both sides (task 005 openconnect); no doubled rows in union files                                          |
+| 2026-11-25 23:40 | 3    | orchestrator                                   | task-doc round-2 doc fixes applied                    |          |                         |         | §8 Known limits 5, 6 reworded; new 9, 10                                                                                                                                       |
 
 ## Decisions
 
@@ -47,6 +50,7 @@ task: 004 · branch: task/004-keychain-password-store-per-profile · security_se
 - 2026-11-25 23:14 — round 2 size: full — sec F2 is a concurrency finding (racing set/delete).
 - 2026-11-25 23:14 — round 2 approach: change — sec F1 is the first bypass of the keychain-isolation guard (every call names its one keychain); pick safe by construction: a `KeychainStore` can only be built from a keychain that resolves (constructor refuses otherwise, typed error), table test over the 6 shapes.
 - 2026-11-25 23:14 — round 2 implementer: fresh (Opus, fix) — previous implementer context passed ~150k tokens (257,831).
+- 2026-11-25 23:40 — round-2 known limits KL-R2-1..5 (plan): the guard/lock/secret ones are in task §8 Known limits 5 (lock holds others during a prompt), 9 (store target, default-keychain change, replaced file), 10 (-67701); KL-R2-5 (unlock doesn't check the password of an already-unlocked keychain) is test-only (in_file) — accept, PR human-review section.
 
 ## Related logs
 
@@ -57,3 +61,4 @@ task: 004 · branch: task/004-keychain-password-store-per-profile · security_se
 - [004-log-imp-r1.md](004-log-imp-r1.md)
 - [004-log-rev-r1.md](004-log-rev-r1.md)
 - [004-log-rev-r1-sec.md](004-log-rev-r1-sec.md)
+- [004-log-imp-r2.md](004-log-imp-r2.md)
