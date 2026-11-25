@@ -4,10 +4,11 @@ task: 002 · branch: task/002-install-the-helper-as-a-root-launchdaemon-in-devel
 
 ## Timeline
 
-| When             | Step | Agent (model, mode) | Result              | Duration | Log | Commit | Note                                                                            |
-| ---------------- | ---- | ------------------- | ------------------- | -------- | --- | ------ | ------------------------------------------------------------------------------- |
-| 2026-11-25 21:32 | 0    | orchestrator        | pre-flight PASS     |          |     |        | doc Ready on origin/dev; depends_on 000.01 Merged to dev; no task branch, no PR |
-| 2026-11-25 21:32 | 1    | orchestrator        | status: In Progress |          |     |        | branch cut from origin/dev (worktree); `make tools-up` ran (no-op)              |
+| When             | Step | Agent (model, mode)                   | Result              | Duration | Log             | Commit  | Note                                                                            |
+| ---------------- | ---- | ------------------------------------- | ------------------- | -------- | --------------- | ------- | ------------------------------------------------------------------------------- |
+| 2026-11-25 21:32 | 0    | orchestrator                          | pre-flight PASS     |          |                 |         | doc Ready on origin/dev; depends_on 000.01 Merged to dev; no task branch, no PR |
+| 2026-11-25 21:32 | 1    | orchestrator                          | status: In Progress |          |                 |         | branch cut from origin/dev (worktree); `make tools-up` ran (no-op)              |
+| 2026-11-25 21:39 | 2    | task-implementer (Opus, build, fresh) | plan                | 7m       | 002-log-plan.md | ab5eef1 | pre-review: continue; plan stop; 3 decisions + doc fixes flagged for review     |
 
 ## Decisions
 
