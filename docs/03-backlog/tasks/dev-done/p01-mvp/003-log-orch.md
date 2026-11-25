@@ -22,6 +22,7 @@ task: 003 · branch: task/003-rolling-log-files-with-secrets-redacted-by-type ·
 | 2026-11-25 22:07 | 2    | task-implementer (Opus, fix, resumed)   | green                                             | 2m       | 003-log-imp-r2.md       | ec697db | fix d768a0e: retry open on next write; 4 permanent tests; pre-review: continue         |
 | 2026-11-25 22:10 | 4    | task-reviewer (Opus, scoped, resumed)   | FAIL ([process] only)                             | 1m       | 003-log-rev-r2.md       | ec697db | r1 F1 and sec F1 closed; F1 [process] Test table rows for r1 F1                        |
 | 2026-11-25 22:11 | 5    | orchestrator                            | PASS (with edits)                                 |          | 003-log-proc-r2.md      |         | process item 5: 4 Test table rows added; pass_sha ec697db                              |
+| 2026-11-25 22:12 | 6    | orchestrator                            | status: In Review; archived to dev-done/p01-mvp   |          |                         |         | PR next                                                                                |
 
 ## Decisions
 
