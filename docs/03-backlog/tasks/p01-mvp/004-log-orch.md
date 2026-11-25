@@ -20,6 +20,8 @@ task: 004 · branch: task/004-keychain-password-store-per-profile · security_se
 | 2026-11-25 23:02 | 2    | orchestrator                                   | task-doc ruling text applied    |          |                         |         | §4c OS states, §8 edge case 4, Known limit 4, §11 Deny QA line, §13 locked line                                   |
 | 2026-11-25 23:05 | 2    | task-implementer (Opus, build, resumed)        | partial (question)              | 15m      | 004-log-imp-r1.md       | 42c6c3b | code 12029c0; all tests green; asks: delete and delete_all_for_profile succeed on a locked keychain — acceptable? |
 | 2026-11-25 23:05 | 2    | openconnect-ui-domain (Opus, clarify, resumed) | spawned                         |          |                         |         | follow-up: locked-keychain delete behaviour                                                                       |
+| 2026-11-25 23:06 | 2    | openconnect-ui-domain (Opus, clarify, resumed) | answered: acceptable            | 1m       |                         |         | delete works on a locked keychain (no secret read); T20 renamed, asserts deletes + still-locked get               |
+| 2026-11-25 23:06 | 2    | orchestrator                                   | task-doc follow-up text applied |          |                         |         | §4c, §8 edge case 4, Known limit 4, §11 Forget-password line, §13 locked line                                     |
 
 ## Decisions
 
@@ -29,6 +31,7 @@ task: 004 · branch: task/004-keychain-password-store-per-profile · security_se
 - 2026-11-25 22:50 — plan re-check note (T25 exits 1 under `--release`): accept — `make test` builds debug; implementer may add a skip line when `!cfg!(debug_assertions)`.
 - 2026-11-25 23:00 — implementer partial is a mid-run clarification (not an escalation): routed to openconnect-ui-domain per step 2 _Mid-run questions_.
 - 2026-11-25 23:02 — status map ruling (b): -25293 stays AccessDenied; a locked keychain with no prompt reads "access denied"; residual risk in task §8 Known limit 4 (and the PR human-review section). Follow-up idea for 009 copy ("unlock or allow access") goes in the hand-off as a note.
+- 2026-11-25 23:06 — delete/delete_all_for_profile succeed on a locked keychain: accept (domain ruling) — OS behaviour, no secret read; recorded in task §8 Known limit 4 and the PR human-review section.
 
 ## Related logs
 

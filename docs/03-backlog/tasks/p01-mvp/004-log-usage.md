@@ -1,11 +1,12 @@
 PR:
 
-| Round | Agent                 | Model | Mode             | Result            | Tokens  | Tool uses | Duration |
-| ----- | --------------------- | ----- | ---------------- | ----------------- | ------- | --------- | -------- |
-| 1     | task-implementer      | Opus  | build (plan)     | plan              | 133,809 | 28        | 6m 58s   |
-| 1     | task-reviewer         | Opus  | plan             | plan review: FAIL | 65,531  | 16        | 2m 45s   |
-| 1     | task-implementer      | Opus  | build (plan fix) | plan              | 147,108 | 6         | 56s      |
-| 1     | task-reviewer         | Opus  | plan (re-check)  | plan review: PASS | 75,049  | 6         | 35s      |
-| 1     | task-implementer      | Opus  | build            | partial           | 222,276 | 74        | 9m 10s   |
-| 1     | openconnect-ui-domain | Opus  | clarify          | answered          | 55,795  | 7         | 1m 40s   |
-| 1     | task-implementer      | Opus  | build (resumed)  | partial           | 246,505 | 91        | 14m 36s  |
+| Round | Agent                 | Model | Mode              | Result            | Tokens  | Tool uses | Duration |
+| ----- | --------------------- | ----- | ----------------- | ----------------- | ------- | --------- | -------- |
+| 1     | task-implementer      | Opus  | build (plan)      | plan              | 133,809 | 28        | 6m 58s   |
+| 1     | task-reviewer         | Opus  | plan              | plan review: FAIL | 65,531  | 16        | 2m 45s   |
+| 1     | task-implementer      | Opus  | build (plan fix)  | plan              | 147,108 | 6         | 56s      |
+| 1     | task-reviewer         | Opus  | plan (re-check)   | plan review: PASS | 75,049  | 6         | 35s      |
+| 1     | task-implementer      | Opus  | build             | partial           | 222,276 | 74        | 9m 10s   |
+| 1     | openconnect-ui-domain | Opus  | clarify           | answered          | 55,795  | 7         | 1m 40s   |
+| 1     | task-implementer      | Opus  | build (resumed)   | partial           | 246,505 | 91        | 14m 36s  |
+| 1     | openconnect-ui-domain | Opus  | clarify (resumed) | answered          | pending | pending   | pending  |
