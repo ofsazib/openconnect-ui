@@ -15,3 +15,4 @@ PR:
 | 1     | task-reviewer         | Opus   | security          | FAIL                                     | 84,588  | 35        | 5m 23s   |
 | 2     | task-implementer      | Opus   | fix               | partial                                  | 162,506 | 82        | 24m 36s  |
 | 2     | task-implementer      | Sonnet | final-runs        | green (make test blocked by quick guard) | 19,031  | 5         | 32s      |
+| 2     | task-reviewer         | Opus   | normal            | FAIL ([wording] only)                    | 80,110  | 29        | 3m 28s   |

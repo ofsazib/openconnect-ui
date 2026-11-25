@@ -31,6 +31,8 @@ task: 004 · branch: task/004-keychain-password-store-per-profile · security_se
 | 2026-11-25 23:40 | 3    | orchestrator                                   | merged origin/dev                                     |          |                         | cbaabee | conflicts Cargo.toml, crates/core/Cargo.toml, core lib.rs doc: kept both sides (task 005 openconnect); no doubled rows in union files                                          |
 | 2026-11-25 23:40 | 3    | orchestrator                                   | task-doc round-2 doc fixes applied                    |          |                         |         | §8 Known limits 5, 6 reworded; new 9, 10                                                                                                                                       |
 | 2026-11-25 23:41 | 4    | task-implementer (Sonnet, final-runs)          | green                                                 | 1m       |                         | 0c9dd35 | fmt, clippy -D warnings clean on merged tree; core credentials 16/16 (orchestrator reread), agent keychain 16/16; pre-review: continue                                         |
+| 2026-11-25 23:45 | 4    | task-reviewer (Opus, normal)                   | FAIL ([wording] only)                                 | 3m       | 004-log-rev-r2.md       | 611a45b | sec F1, F2 closed (approach held); F1 [wording] task §8 KL9 stated results after a file swap                                                                                   |
+| 2026-11-25 23:45 | 5    | orchestrator                                   | PASS (with edits)                                     |          |                         |         | F1 replacement applied to §8 KL9; claims-scan run, KL9 line cleared by the r2 probe table; pass_sha 611a45b                                                                    |
 
 ## Decisions
 
@@ -53,6 +55,10 @@ task: 004 · branch: task/004-keychain-password-store-per-profile · security_se
 - 2026-11-25 23:14 — round 2 implementer: fresh (Opus, fix) — previous implementer context passed ~150k tokens (257,831).
 - 2026-11-25 23:40 — round-2 known limits KL-R2-1..5 (plan): the guard/lock/secret ones are in task §8 Known limits 5 (lock holds others during a prompt), 9 (store target, default-keychain change, replaced file), 10 (-67701); KL-R2-5 (unlock doesn't check the password of an already-unlocked keychain) is test-only (in_file) — accept, PR human-review section.
 - 2026-11-25 23:41 — final-runs `partial` read as green: its only unrun command is `make test`, which the quick run-level guard blocks by design; every other final run passed.
+- 2026-11-25 23:45 — round 2 PASS with edits: the only blocking finding is [wording]; applied as written; pass_sha 611a45b (reviewed HEAD).
+- 2026-11-25 23:45 — note: duplicate "Task 004 round 2 F2." in keychain_store.rs:340 doc comment — accept (cosmetic, test file).
+- 2026-11-25 23:45 — note (lock): KEYCHAIN_CALLS holds every Keychain call while one waits on a prompt — accept — task §8 Known limit 5, PR human-review section.
+- 2026-11-25 23:45 — note (guard): login() default-keychain-per-call has no test (AC 7) — accept — appended to task §8 Known limit 9, PR human-review section.
 
 ## Related logs
 
@@ -64,3 +70,4 @@ task: 004 · branch: task/004-keychain-password-store-per-profile · security_se
 - [004-log-rev-r1.md](004-log-rev-r1.md)
 - [004-log-rev-r1-sec.md](004-log-rev-r1-sec.md)
 - [004-log-imp-r2.md](004-log-imp-r2.md)
+- [004-log-rev-r2.md](004-log-rev-r2.md)
