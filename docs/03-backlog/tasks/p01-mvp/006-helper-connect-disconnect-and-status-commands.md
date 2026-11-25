@@ -3,7 +3,7 @@ task: 006
 title: [Desktop] Helper Connect, Disconnect and Status commands
 type: Story
 priority: P1
-status: Ready
+status: In Progress
 epic: MVP: menu bar, Profiles, Keychain, connect and auto-reconnect
 parent:
 depends_on: [003, 005]
