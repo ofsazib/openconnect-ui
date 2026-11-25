@@ -111,14 +111,14 @@ item n of its _Features_ list.
 | NFR-REL-001 | Helper survives Agent crashes; Agent reattaches to a running Tunnel on restart | §Non-functional | p01-mvp | | Open |
 | NFR-PERF-001 | Idle Agent under 30 MB RSS and ~0 % CPU | §Non-functional | p01-mvp | | Open |
 | NFR-PKG-001 | `.app` bundle with the embedded Helper and its LaunchDaemon plist; Developer ID signing and notarization for release builds | §Non-functional | p03-hardening-release | | Open |
-| NFR-TEST-001 | Gate: `cargo fmt`, `cargo clippy -D warnings`, `cargo test`, `cargo deny`, run natively on macOS; `core` stays platform-neutral so most logic is tested off macOS | §Build and test | p00-foundation | 000.01 | Planned |
+| NFR-TEST-001 | Gate: `cargo fmt`, `cargo clippy -D warnings`, `cargo test`, `cargo deny`, run natively on macOS; `core` stays platform-neutral so most logic is tested off macOS | §Build and test | p00-foundation | 000.01 | Implemented |
 | NFR-TEST-002 | Integration test against a local `ocserv` (Docker) for connect, reconnect and Session cookie reuse, as a separate `make` target outside `check` | §Build and test | p01-mvp | | Open |
 
 ## Foundation
 
 | ID | Requirement | Spec | Epic | Tasks | Status |
 | --- | --- | --- | --- | --- | --- |
-| FR-FND-001 | Walking skeleton: workspace with `core`, `agent`, `helper`; Agent shows a tray icon with "Quit"; Helper starts, listens on its socket and answers `ping`; `core` has the IPC types with a round-trip test; `make check` passes on macOS | §Walking skeleton | p00-foundation | 000.01 | Planned |
+| FR-FND-001 | Walking skeleton: workspace with `core`, `agent`, `helper`; Agent shows a tray icon with "Quit"; Helper starts, listens on its socket and answers `ping`; `core` has the IPC types with a round-trip test; `make check` passes on macOS | §Walking skeleton | p00-foundation | 000.01 | Implemented |
 
 ## MVP: menu bar, Profiles, Keychain, connect and auto-reconnect
 

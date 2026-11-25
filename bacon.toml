@@ -1,0 +1,7 @@
+# `make dev`: run the Agent and restart it on change.
+[jobs.agent]
+command = ["cargo", "run", "-p", "agent"]
+need_stdout = true
+allow_warnings = true
+background = false
+on_change_strategy = "kill_then_restart"

@@ -28,7 +28,7 @@ crates/helper   → core          (root LaunchDaemon)
   platform/     TunnelRunner adapter: spawns pinned openconnect, writes secrets to stdin, signals
 ```
 
-- `agent` and `helper` never depend on each other; they share only `core::ipc`.
+- `agent` and `helper` never depend on each other; they share only `ocui_core::ipc` (the `crates/core` package `ocui-core`).
 - Only `platform/` modules touch the OS; everything else is tested against fakes of `core::ports`.
 - The Helper never reads the Keychain or a config file the Agent writes; it gets one validated
   command at a time.

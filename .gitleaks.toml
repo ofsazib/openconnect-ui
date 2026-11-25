@@ -1,0 +1,8 @@
+# gitleaks with its default rules. Paths skipped (closed list): build output and the security
+# databases `make security-db` fetches; both are git-ignored.
+[extend]
+useDefault = true
+
+[allowlist]
+description = "build output and fetched databases"
+paths = ['''^target/''', '''^\.security-db/''']

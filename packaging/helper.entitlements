@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Entitlements of the helper binary under the hardened runtime (make sign). None are needed yet:
+     each one added here gets a comment saying why (app.md → Security). -->
+<plist version="1.0">
+<dict/>
+</plist>

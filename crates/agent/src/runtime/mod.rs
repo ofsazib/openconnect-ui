@@ -1,0 +1,79 @@
+//! Work that runs on the tokio runtime, off the main thread.
+
+pub mod helper_client;
+
+use std::io::Write;
+use std::time::Duration;
+
+use anyhow::{Context, Result};
+use ocui_core::ipc::SocketPath;
+
+/// Runs `fut` as a task on a fresh multi-thread runtime (a worker thread, never the calling
+/// thread) and waits for its output.
+///
+/// # Errors
+/// When the runtime can't start or the task panics.
+pub fn run_off_main<F>(fut: F) -> Result<F::Output>
+where
+    F: Future + Send + 'static,
+    F::Output: Send + 'static,
+{
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .context("cannot start the tokio runtime")?;
+    let task = runtime.spawn(fut);
+    runtime.block_on(task).context("the runtime task failed")
+}
+
+/// `agent --ping-helper`: prints `helper <version>` to `out` and returns 0, or prints
+/// `agent: cannot reach the Helper at <socket>: <reason>` to `err` and returns 1.
+pub fn ping_cli(
+    socket: &SocketPath,
+    deadline: Duration,
+    out: &mut impl Write,
+    err: &mut impl Write,
+) -> u8 {
+    let target = socket.clone();
+    let result = run_off_main(async move { helper_client::ping(&target, deadline).await });
+    let reason = match result {
+        Ok(Ok(version)) => match writeln!(out, "helper {version}") {
+            Ok(()) => return 0,
+            Err(e) => format!("cannot write the version ({:?})", e.kind()),
+        },
+        Ok(Err(e)) => e.to_string(),
+        Err(e) => format!("{e:#}"),
+    };
+    let _ = writeln!(err, "agent: cannot reach the Helper at {socket}: {reason}");
+    1
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ping_runs_on_a_runtime_worker_thread() {
+        let caller = std::thread::current().id();
+        let worker = run_off_main(async { std::thread::current().id() }).unwrap();
+        assert_ne!(worker, caller);
+    }
+
+    #[test]
+    fn ping_cli_names_the_socket_when_no_helper_runs() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("none.sock");
+        let socket: SocketPath = path.to_str().unwrap().parse().unwrap();
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let code = ping_cli(&socket, Duration::from_secs(5), &mut out, &mut err);
+        assert_eq!(code, 1);
+        assert_eq!(out, b"");
+        assert_eq!(
+            String::from_utf8(err).unwrap(),
+            format!(
+                "agent: cannot reach the Helper at {}: the Helper is not running\n",
+                path.display()
+            )
+        );
+    }
+}
