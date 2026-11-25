@@ -3,7 +3,7 @@ task: 005
 title: [Desktop] openconnect argument builder and pinned root-owned openconnect
 type: Story
 priority: P1
-status: Ready
+status: In Progress
 epic: MVP: menu bar, Profiles, Keychain, connect and auto-reconnect
 parent:
 depends_on: [001, 002]
