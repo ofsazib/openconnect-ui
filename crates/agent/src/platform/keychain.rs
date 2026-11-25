@@ -203,11 +203,10 @@ fn log_call(op: &'static str, id: ProfileId, r: Result<Option<usize>, &Fail>) {
         Ok(removed) => ("ok", 0, removed),
         Err(f) => (outcome(f.error), f.code, None),
     };
-    match removed {
-        Some(removed) => {
-            tracing::debug!(event = "keychain", op, profile_id = %id, outcome, code, removed);
-        }
-        None => tracing::debug!(event = "keychain", op, profile_id = %id, outcome, code),
+    if let Some(removed) = removed {
+        tracing::debug!(event = "keychain", op, profile_id = %id, outcome, code, removed);
+    } else {
+        tracing::debug!(event = "keychain", op, profile_id = %id, outcome, code);
     }
 }
 
