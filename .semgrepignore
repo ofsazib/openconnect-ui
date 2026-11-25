@@ -1,0 +1,5 @@
+# Skipped by semgrep (closed list): build output and fetched databases.
+target/
+.security-db/
+# keel's pristine copy of the seeded files, kept only for /keel-upgrade merges; never built or run.
+.keel/

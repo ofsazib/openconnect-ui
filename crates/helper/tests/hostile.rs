@@ -1,0 +1,269 @@
+//! Hostile peers (task §8, §8b): each gets exactly its `IpcError` (or a clean close), and the
+//! Helper keeps serving the next connection.
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    reason = "test code: a failed unwrap is a failed test"
+)]
+
+mod common;
+
+use common::{Helper, assert_eof, frame, helper_version, my_uid, read_reply, send, send_raw};
+use ocui_core::ipc::{IpcError, MAX_FRAME_LEN, PROTOCOL_VERSION, Reply, Request, encode};
+
+fn hello_frame() -> Vec<u8> {
+    encode(&Request::Hello {
+        protocol_version: PROTOCOL_VERSION,
+    })
+    .unwrap()
+}
+
+fn hello_v(v: u32) -> Vec<u8> {
+    frame(format!(r#"{{"type":"Hello","protocol_version":{v}}}"#).as_bytes())
+}
+
+#[test]
+fn each_hostile_shape_gets_its_error_and_helper_keeps_serving() {
+    let helper = Helper::start(&[]);
+    let max_plus_one = (MAX_FRAME_LEN + 1).to_be_bytes().to_vec();
+    let mut truncated = frame(br#"{"type":"Hello","protocol_version":1}"#);
+    truncated.truncate(truncated.len() - 1);
+    truncated.splice(
+        0..4,
+        (u32::try_from(truncated.len() - 4).unwrap()).to_be_bytes(),
+    );
+    let cases: Vec<(&str, Vec<u8>, IpcError)> = vec![
+        ("length 0", 0u32.to_be_bytes().to_vec(), IpcError::Malformed),
+        ("length max+1", max_plus_one, IpcError::FrameTooLarge),
+        (
+            "length u32::MAX",
+            u32::MAX.to_be_bytes().to_vec(),
+            IpcError::FrameTooLarge,
+        ),
+        (
+            "garbage bytes",
+            frame(b"\xff\xfe\x00garbage"),
+            IpcError::Malformed,
+        ),
+        ("truncated JSON", truncated, IpcError::Malformed),
+        (
+            "Hello extra field",
+            frame(br#"{"type":"Hello","protocol_version":1,"x":1}"#),
+            IpcError::Malformed,
+        ),
+        (
+            "Hello missing field",
+            frame(br#"{"type":"Hello"}"#),
+            IpcError::Malformed,
+        ),
+        (
+            "Hello duplicate field",
+            frame(br#"{"type":"Hello","protocol_version":1,"protocol_version":2}"#),
+            IpcError::Malformed,
+        ),
+        (
+            "unknown command",
+            frame(br#"{"type":"Connect"}"#),
+            IpcError::UnknownCommand,
+        ),
+        (
+            "test-defined command",
+            frame(br#"{"type":"TestOnlyCommandXyz"}"#),
+            IpcError::UnknownCommand,
+        ),
+        (
+            "Ping before Hello",
+            frame(br#"{"type":"Ping"}"#),
+            IpcError::OutOfOrder,
+        ),
+        ("Hello v0", hello_v(0), IpcError::UnsupportedVersion),
+        ("Hello v2", hello_v(2), IpcError::UnsupportedVersion),
+        (
+            "Hello u32::MAX",
+            hello_v(u32::MAX),
+            IpcError::UnsupportedVersion,
+        ),
+    ];
+    for (name, bytes, want) in cases {
+        let mut s = helper.connect();
+        send_raw(&mut s, &bytes);
+        assert_eq!(
+            read_reply(&mut s),
+            Some(Reply::Error { code: want }),
+            "{name}"
+        );
+        assert_eof(&mut s);
+        helper.assert_serves();
+    }
+}
+
+#[test]
+fn hostile_shapes_after_a_valid_hello_get_their_error() {
+    let helper = Helper::start(&[]);
+    let cases: Vec<(&str, Vec<u8>, IpcError)> = vec![
+        ("Hello twice", hello_frame(), IpcError::OutOfOrder),
+        (
+            "Ping extra field",
+            frame(br#"{"type":"Ping","x":1}"#),
+            IpcError::Malformed,
+        ),
+        (
+            "Ping with Hello's field",
+            frame(br#"{"type":"Ping","protocol_version":1}"#),
+            IpcError::Malformed,
+        ),
+        (
+            "duplicate type",
+            frame(br#"{"type":"Ping","type":"Hello"}"#),
+            IpcError::Malformed,
+        ),
+        (
+            "unknown command",
+            frame(br#"{"type":"TestOnlyCommandXyz"}"#),
+            IpcError::UnknownCommand,
+        ),
+        (
+            "length max+1",
+            (MAX_FRAME_LEN + 1).to_be_bytes().to_vec(),
+            IpcError::FrameTooLarge,
+        ),
+    ];
+    for (name, bytes, want) in cases {
+        let mut s = helper.connect();
+        send_raw(&mut s, &hello_frame());
+        assert_eq!(
+            read_reply(&mut s),
+            Some(Reply::Hello {
+                protocol_version: PROTOCOL_VERSION
+            }),
+            "{name}"
+        );
+        send_raw(&mut s, &bytes);
+        assert_eq!(
+            read_reply(&mut s),
+            Some(Reply::Error { code: want }),
+            "{name}"
+        );
+        assert_eof(&mut s);
+        helper.assert_serves();
+    }
+}
+
+#[test]
+fn frame_of_exactly_max_len_is_served() {
+    let helper = Helper::start(&[]);
+    let mut s = helper.connect();
+    send_raw(&mut s, &hello_frame());
+    assert_eq!(
+        read_reply(&mut s),
+        Some(Reply::Hello {
+            protocol_version: PROTOCOL_VERSION
+        })
+    );
+    let mut body = br#"{"type":"Ping"}"#.to_vec();
+    body.resize(usize::try_from(MAX_FRAME_LEN).unwrap(), b' ');
+    send_raw(&mut s, &frame(&body));
+    assert_eq!(
+        read_reply(&mut s),
+        Some(Reply::Pong {
+            helper_version: helper_version()
+        })
+    );
+}
+
+#[test]
+fn other_uid_gets_peer_rejected_before_any_read() {
+    let other = (my_uid() + 1).to_string();
+    let helper = Helper::start_raw(&["--allowed-uid", &other]);
+    let mut s = helper.connect();
+    assert_eq!(
+        read_reply(&mut s),
+        Some(Reply::Error {
+            code: IpcError::PeerRejected
+        })
+    );
+    assert_eof(&mut s);
+}
+
+#[test]
+fn other_uid_with_valid_hello_still_rejected() {
+    let other = (my_uid() + 1).to_string();
+    let helper = Helper::start_raw(&["--allowed-uid", &other]);
+    let mut s = helper.connect();
+    send(
+        &mut s,
+        &Request::Hello {
+            protocol_version: PROTOCOL_VERSION,
+        },
+    );
+    send(&mut s, &Request::Ping {});
+    assert_eq!(
+        read_reply(&mut s),
+        Some(Reply::Error {
+            code: IpcError::PeerRejected
+        })
+    );
+    assert_eof(&mut s);
+    assert!(helper.stderr().contains("peer_rejected"));
+}
+
+#[test]
+fn silent_and_partial_clients_time_out_while_others_are_served() {
+    let helper = Helper::start(&["--read-timeout-ms", "300"]);
+    let full = hello_frame();
+    let cases: Vec<(&str, Vec<u8>)> = vec![
+        ("nothing", vec![]),
+        ("2 header bytes", full[..2].to_vec()),
+        (
+            "header + half body",
+            full[..4 + (full.len() - 4) / 2].to_vec(),
+        ),
+    ];
+    for (name, bytes) in cases {
+        let mut hostile = helper.connect();
+        send_raw(&mut hostile, &bytes);
+        // While the hostile connection is open, another client is served in full.
+        helper.assert_serves();
+        assert_eq!(
+            read_reply(&mut hostile),
+            None,
+            "{name}: expected a close without a reply"
+        );
+    }
+}
+
+#[test]
+fn client_closing_mid_body_leaves_the_helper_serving() {
+    let helper = Helper::start(&[]);
+    let full = hello_frame();
+    let mut s = helper.connect();
+    send_raw(&mut s, &full[..6]);
+    drop(s);
+    helper.assert_serves();
+}
+
+#[test]
+fn helper_logs_carry_only_ids_and_codes() {
+    let helper = Helper::start(&[]);
+    let mut s = helper.connect();
+    send_raw(
+        &mut s,
+        &frame(br#"{"type":"SECRET-MARKER-123","password":"hunter2"}"#),
+    );
+    assert_eq!(
+        read_reply(&mut s),
+        Some(Reply::Error {
+            code: IpcError::UnknownCommand
+        })
+    );
+    assert_eof(&mut s);
+    helper.assert_serves();
+    let log = helper.stderr();
+    assert!(log.contains("UnknownCommand"), "{log}");
+    assert!(
+        !log.contains("SECRET-MARKER-123") && !log.contains("hunter2"),
+        "{log}"
+    );
+}

@@ -1,0 +1,15 @@
+# osv-scanner reads the whole Cargo.lock, including dependencies only the Linux targets build.
+# Each ignored entry (closed list) is only in the Linux dependency tree, never built for macOS;
+# `cargo deny check` (deny.toml: targets = the two macOS triples) still checks the macOS graph.
+
+[[IgnoredVulns]]
+id = "GHSA-wrw7-89jp-8q8g"
+reason = "RUSTSEC-2024-0429, glib (unsound VariantStrIter): tray-icon/muda -> gtk, Linux only"
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2024-0370"
+reason = "proc-macro-error (unmaintained): gtk build macros, Linux only"
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0192"
+reason = "ttf-parser (unmaintained): winit -> sctk-adwaita -> ab_glyph, Linux only"

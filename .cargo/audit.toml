@@ -1,0 +1,10 @@
+# cargo audit reads the whole Cargo.lock, including dependencies only the Linux targets build.
+# Each ignored advisory below (closed list) is only in the Linux dependency tree and is never
+# built for the macOS targets; `cargo deny check` (deny.toml: targets = the two macOS triples)
+# still checks the macOS graph against every advisory.
+[advisories]
+ignore = [
+    "RUSTSEC-2024-0429", # glib (unsound VariantStrIter): tray-icon/muda → gtk, Linux only
+    "RUSTSEC-2024-0370", # proc-macro-error (unmaintained): gtk build macros, Linux only
+    "RUSTSEC-2026-0192", # ttf-parser (unmaintained): winit → sctk-adwaita → ab_glyph, Linux only
+]

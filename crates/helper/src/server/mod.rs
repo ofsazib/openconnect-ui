@@ -1,0 +1,79 @@
+//! The socket server: listener setup, the accept loop, and one task per connection.
+
+pub mod connection;
+pub mod listener;
+
+use std::time::Duration;
+
+use anyhow::{Context, Result};
+use ocui_core::ipc::{PeerPolicy, SocketPath, Version};
+use tokio::signal::unix::{SignalKind, signal};
+
+/// What every connection task needs.
+#[derive(Debug, Clone, Copy)]
+pub struct Settings {
+    /// The peer check.
+    pub policy: PeerPolicy,
+    /// The version `Pong` carries.
+    pub version: Version,
+    /// Deadline for each frame read (header, then body).
+    pub read_timeout: Duration,
+}
+
+/// A bound, listening socket, before the runtime starts.
+#[derive(Debug)]
+pub struct Bound {
+    listener: std::os::unix::net::UnixListener,
+    path: SocketPath,
+    file_id: (u64, u64),
+    settings: Settings,
+}
+
+/// Runs the Helper on a multi-thread tokio runtime until SIGINT or SIGTERM, then removes the
+/// socket file if it is still the one this process bound.
+///
+/// # Errors
+/// When the runtime, the signal handlers or the async listener can't be set up.
+pub fn run(bound: Bound) -> Result<()> {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .context("cannot start the tokio runtime")?;
+    runtime.block_on(serve(bound))
+}
+
+async fn serve(bound: Bound) -> Result<()> {
+    let mut sigint = signal(SignalKind::interrupt()).context("cannot handle SIGINT")?;
+    let mut sigterm = signal(SignalKind::terminate()).context("cannot handle SIGTERM")?;
+    let listener = tokio::net::UnixListener::from_std(bound.listener)
+        .context("cannot register the listener")?;
+    announce_ready()?;
+    tracing::info!(event = "listening", "helper listening");
+    loop {
+        tokio::select! {
+            accepted = listener.accept() => match accepted {
+                Ok((stream, _)) => {
+                    tokio::spawn(connection::handle(stream, bound.settings));
+                }
+                Err(e) => tracing::warn!(event = "accept_failed", kind = ?e.kind()),
+            },
+            _ = sigint.recv() => break,
+            _ = sigterm.recv() => break,
+        }
+    }
+    drop(listener);
+    listener::remove_if_ours(&bound.path, bound.file_id);
+    tracing::info!(event = "stopped", "helper stopped");
+    Ok(())
+}
+
+/// Prints the readiness line tests and scripts wait for.
+#[expect(
+    clippy::print_stdout,
+    reason = "the readiness line is the binary's own stdout output"
+)]
+fn announce_ready() -> Result<()> {
+    use std::io::Write as _;
+    println!("ready");
+    std::io::stdout().flush().context("cannot flush stdout")
+}

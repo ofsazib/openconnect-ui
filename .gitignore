@@ -12,3 +12,10 @@
 # file an interrupted run leaves next to it
 .worktree.local
 .worktree.local.*
+
+# app: build output, fetched security databases, test evidence (untracked by design), coverage
+/target/
+/.security-db/
+/.test-evidence*
+*.profraw
+.DS_Store
