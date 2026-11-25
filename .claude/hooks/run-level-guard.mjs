@@ -1,11 +1,13 @@
 // PreToolUse hook for Bash and PowerShell: enforces the quick run level (.claude/ORCHESTRATION.md → Run level).
 //
-// While .claude/state/run-level starts with "quick", Claude may not run the heavy make targets:
+// While <checkout root>/.run-level starts with "quick", Claude may not run the heavy make targets:
 // the full suites (check, check-test, test, test-unit, test-integration, e2e), `preflight FULL=1`,
 // and the testmon baseline publish or fetch. `test-baseline` is allowed: a refresh when the data
 // file exists, a build when it doesn't.
 // Scoped checks stay allowed: scoped `preflight`, test-related, e2e-related, x, lint, typecheck, ...
-// No file (or "full") → nothing is blocked. The file is per checkout (gitignored .claude/state).
+// Any other content (no file, empty, "full", another word, a directory) → nothing is blocked.
+// The file is per checkout (git-ignored), never in .claude/state: that folder is shared by every
+// task worktree (scripts/worktree-env.sh), so one task's run level would leak into another's.
 //
 // Humans are not affected: this only runs on commands Claude Code executes.
 // Exit 2 blocks the command and shows stderr to the agent.
@@ -29,7 +31,7 @@ const BLOCKED = new Set([
 
 function runLevel(dir) {
   try {
-    return readFileSync(join(dir, ".claude", "state", "run-level"), "utf8").trim().split(/\s+/)[0];
+    return readFileSync(join(dir, ".run-level"), "utf8").trim().split(/\s+/)[0];
   } catch {
     return "full";
   }

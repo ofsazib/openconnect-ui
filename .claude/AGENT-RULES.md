@@ -32,7 +32,7 @@ finding, the task doc or a topic map points at.
 
 Every implementer and reviewer spawn prompt gives `run: quick | full` (`quick` is the default).
 A missing `run:` → `result: blocked` / `verdict: FAIL`. `full` is everything below. Never edit
-or delete `.claude/state/run-level`; only the orchestrator writes it. `quick` is a **closed list**; it
+or delete `.run-level` (at the checkout root); only the orchestrator writes it. `quick` is a **closed list**; it
 wins over every other run rule in the briefs, rare files and this file:
 
 - **Runs (implementer, after the build):** lint and type check on every touched file, the test

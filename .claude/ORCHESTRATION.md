@@ -88,8 +88,9 @@ orchestrator follows them too: a spawn prompt must never ask the implementer to 
 **Run level.** `quick` is the default for every task. It is `full` only when the human writes
 `full` in the launch message; never pick `full` yourself. On `quick`:
 
-1. Before the first spawn, write `quick <id>` to `.claude/state/run-level` in the checkout the
-   agents run in (the task's worktree, or the main checkout). The `run-level-guard` hook then
+1. Before the first spawn, write `quick <id>` to `.run-level` at the root of the checkout the
+   agents run in (the task's worktree, or the main checkout); each checkout has its own, never
+   `.claude/state` (shared by every worktree). The `run-level-guard` hook then
    blocks the full-suite targets for every agent in that checkout. It does
    not block `test-related`: at quick those are skipped by
    the agent rules in `AGENT-RULES.md` → _Run level_ only.
@@ -100,7 +101,7 @@ orchestrator follows them too: a spawn prompt must never ask the implementer to 
 3. Merge re-check (step 6b): no `test-related`, no preflight. Run the lint and type check and the
    test cases for the files the merged-in commits changed (the _Runs_ list in `AGENT-RULES.md`), and the
    claims list; log "merge re-check: targeted tests, run level quick".
-4. When the task ends (merged, STOP or handed back), delete `.claude/state/run-level`, and tell
+4. When the task ends (merged, STOP or handed back), delete that checkout's `.run-level`, and tell
    the human: "run level quick: run `/run-full-gate` on `dev` soon".
 
 `full` writes no file (delete a stale one) and puts `run: full` in the prompts. With no task
