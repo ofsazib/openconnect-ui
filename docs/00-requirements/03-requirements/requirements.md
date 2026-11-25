@@ -144,7 +144,7 @@ item n of its _Features_ list.
 
 | ID | Requirement | Spec | Epic | Tasks | Status |
 | --- | --- | --- | --- | --- | --- |
-| FR-AUTH-001 | Prompt for an OTP; optionally store a TOTP secret in the Keychain and use `--token-mode=totp` | §F9 | p02-auth-automation | | Open |
+| FR-AUTH-001 | Prompt for an OTP; optionally store a TOTP secret in the Keychain and use `--token-mode=totp` | §F9 | p02-auth-automation | 018 | Planned |
 | FR-AUTH-002 | SAML/SSO login through `--external-browser` for gateways that need web login | §F10 | p02-auth-automation | | Open |
 | FR-AUTO-001 | Launch at login (`SMAppService.mainApp`) | §F11 | p02-auth-automation | | Open |
 | FR-AUTO-002 | Connect on launch, per Profile | §F11 | p02-auth-automation | | Open |
