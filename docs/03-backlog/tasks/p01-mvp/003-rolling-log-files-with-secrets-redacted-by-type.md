@@ -26,12 +26,11 @@ logs through one sink that can't print a secret by accident.
 
 ## 2. Scope
 
-- `ocui-core::logging`: one setup function used by both binaries — `tracing-subscriber` with a
-  daily-rolling file appender (`tracing-appender`), keep the last 7 files, 10 MiB cap per file
-  (past it, the day's further lines are dropped after one `log file full` line), plain text,
+- `ocui-core::logging`: one setup function used by both binaries — `tracing-subscriber` with `tracing-appender`'s non-blocking worker and the crate's own daily (UTC) rolling file writer, keep the last 7 files, 10 MiB cap per file
+  (lines stop once one more line plus the 14-byte `log file full` line would pass it; that line is written once, then the day's further lines are dropped), plain text,
   structured fields.
-- Locations: Agent → `~/Library/Logs/dev.ofsazib.openconnect-ui/agent.log.<date>` (dir 0700,
-  files 0600). Helper as root → `/Library/Logs/dev.ofsazib.openconnect-ui/helper.log.<date>`
+- Locations: Agent → `~/Library/Logs/dev.ofsazib.openconnect-ui/agent.log.<YYYY-MM-DD, UTC>` (dir 0700,
+  files 0600). Helper as root → `/Library/Logs/dev.ofsazib.openconnect-ui/helper.log.<YYYY-MM-DD, UTC>`
   (dir root:wheel 0755, files 0644); Helper not root (dev, tests) → stderr only.
 - `--log-level <trace|debug|info|warn|error>` on both binaries (clap, default `info`); no
   environment-variable override (`RUST_LOG` is ignored).
@@ -39,7 +38,7 @@ logs through one sink that can't print a secret by accident.
   `Debug` and `Display` print `[redacted]` (for personal data in log fields).
 - A shared test helper `capture_logs()` (dev-dependency of every crate) that records events at
   every level, so a test can assert a planted value never appears.
-- `ocui-core::logging::agent_log_dir()` — the path "View logs" opens (the menu item is 009).
+- `ocui-core::logging::agent_log_dir(home)` — the path "View logs" opens (the Agent's `platform::home_var()` classified by `classify_home` supplies `home`: `$HOME` when absolute) (the menu item is 009).
 
 ## 3. Out of Scope
 
@@ -72,11 +71,11 @@ logs through one sink that can't print a secret by accident.
 ## 6. Acceptance Criteria
 
 - Agent events at or above the level go to
-  `~/Library/Logs/dev.ofsazib.openconnect-ui/agent.log.<YYYY-MM-DD>`, dir 0700, file 0600
+  `~/Library/Logs/dev.ofsazib.openconnect-ui/agent.log.<YYYY-MM-DD, UTC>`, dir 0700, file 0600
   (FR-LOG-001).
-- The Helper running as root writes to `/Library/Logs/dev.ofsazib.openconnect-ui/helper.log.<date>`
+- The Helper running as root writes to `/Library/Logs/dev.ofsazib.openconnect-ui/helper.log.<YYYY-MM-DD, UTC>`
   (dir root:wheel 0755, file 0644); not as root, it writes to stderr only (FR-LOG-001).
-- Files roll daily; at most 7 files per binary remain; a file never grows past 10 MiB, and the
+- Files roll daily at 00:00 UTC; at most 7 files per binary remain; a file never grows past 10 MiB, and the
   first dropped line of a day is replaced by one `log file full` line (FR-LOG-001).
 - `--log-level` accepts exactly trace, debug, info, warn, error (default info); any other value
   exits 2 before anything starts; `RUST_LOG` has no effect (FR-LOG-001).
@@ -87,7 +86,7 @@ logs through one sink that can't print a secret by accident.
   username at every level finds neither string in the captured output or in the written file
   (FR-LOG-001).
 - Both binaries set up logging once, in `main`; a second setup call returns an error, not a panic.
-- `agent_log_dir()` returns the Agent's log directory (tested).
+- `agent_log_dir(home)` returns `<home>/Library/Logs/dev.ofsazib.openconnect-ui` (tested).
 
 ## 8. Edge Cases
 
@@ -96,8 +95,7 @@ logs through one sink that can't print a secret by accident.
   warning, the app keeps running.
 - 8 days of files present → the oldest is removed on roll, only files matching
   `<binary>.log.<date>` are ever removed.
-- Exactly 10 MiB written → the next line is the `log file full` line, then nothing until the
-  next day.
+- Lines are written while the file stays at or under 10 MiB minus the 14-byte `log file full` line; the first line that doesn't fit is replaced by that line (the file then ends at or under 10 MiB), then nothing until the next UTC day.
 - Clock set backwards → appends to the existing file for that date.
 - Known limits:
   1. Redaction is by type: a secret held in a plain `String` by mistake is not redacted. The
@@ -105,6 +103,17 @@ logs through one sink that can't print a secret by accident.
      `capture_logs()` tests cover the paths that exist.
   2. Lines buffered when the process is killed with SIGKILL can be lost.
   3. Helper logs are world-readable (0644) by design: they carry no secrets or personal data.
+  4. The `<date>` in file names is the UTC date; files roll at 00:00 UTC, not local midnight.
+  5. The queue is lossy: with the worker stalled, lines past `LINE_BUFFER` (10 000) queued lines are dropped without a marker.
+  6. Only the last component of the log dir is checked for a symlink; parent components (`~/Library/Logs`) are followed. The dated file is checked with `lstat` then opened: a same-user swap between the two is not covered (the Agent dir is `0700`, the Helper dir root-owned `0755`).
+  7. The byte cap is counted by the writing process; two processes appending to the same day's file can together pass it.
+  8. `log`-crate records (from `winit`, `tray-icon`) are not forwarded to the file.
+  9. A failed open or write (disk full, permissions) drops that line silently, by design (§4c).
+  10. `ocui_core::logging` is `#[cfg(unix)]` (modes through `std::os::unix`).
+  11. The Agent's log dir comes from `$HOME` (not the passwd entry); unset, empty or relative → `Sink::Unusable(NoHome)`: stderr with one `log_dir_unusable reason=NoHome` warning (T34–T36, I7).
+  12. The claim that `tracing-appender`'s own `max_log_files` prunes by prefix is from reading 0.2.x and is unverified; the custom writer is needed for the `0600` mode and the cap regardless.
+  13. Panic text goes to stderr through the default hook, not to the log file; only the types keep secrets out of it.
+  14. `capture_logs()` records only events emitted on the calling thread while its guard lives; a test asserting absence must also assert a positive control line from the same code path is present.
 
 ## 8b. Hostile shapes
 
@@ -115,7 +124,7 @@ logs through one sink that can't print a secret by accident.
   `SecretString` prints `[REDACTED]`.
 - Refused shapes, each a §13 test: `tracing::info!(password = ?secret)`, `%secret` (doesn't
   compile — `SecretString` has no `Display`), `{:?}` of a struct with a secret field, an error
-  whose message is built from a secret, `Redacted(username)` with `?`, `%` and `{:#?}`, a panic
+  whose message is built from a secret, `Redacted::new(username)` with `?`, `%` and `{:#?}`, a panic
   message formatting a struct with a secret.
 - Log rotation delete list: removes only `agent.log.<date>` / `helper.log.<date>` files in its
   own dir; a planted `important.txt` or `agent.log.notadate` survives.
@@ -132,6 +141,7 @@ logs through one sink that can't print a secret by accident.
   stderr).
 - Hidden-flag list in app.md is unchanged: `--log-level` is a normal flag, documented in README.
 - New crates (`tracing-appender`, `secrecy`) must pass `make security` (MIT/Apache).
+- Existing tests that spawn the Agent (agent `tests/ping_helper_cli.rs`, `tests/tray_quit.rs`, helper `tests/agent_e2e.rs`) set `HOME` to a temp dir, so no test writes to the real `~/Library/Logs`; their stderr assertions are unchanged.
 
 ## 10. Implementation Notes (optional)
 
@@ -141,9 +151,9 @@ logs through one sink that can't print a secret by accident.
 
 ## 11. QA Notes
 
-- Run the Agent, check `~/Library/Logs/dev.ofsazib.openconnect-ui/` has today's file with mode
+- Run the Agent, check `~/Library/Logs/dev.ofsazib.openconnect-ui/` has the file for today's UTC date with mode
   0600; run with `--log-level debug` and see more lines.
-- After 002 is installed: `/Library/Logs/dev.ofsazib.openconnect-ui/helper.log.<date>` exists,
+- After 002 is installed: `/Library/Logs/dev.ofsazib.openconnect-ui/helper.log.<YYYY-MM-DD, UTC>` exists,
   root-owned.
 - Search today's logs for your VPN username and server: no hits.
 
@@ -162,7 +172,7 @@ logs through one sink that can't print a secret by accident.
 - [ ] Given `--log-level` values `INFO`, `verbose`, empty → exit 2.
 - [ ] Given 9 dated files and a planted `important.txt` and `agent.log.notadate`, when rolling,
       then 7 dated files remain and the planted files survive.
-- [ ] Given a writer at 10 MiB, then the next line is `log file full` and later lines that day are
+- [ ] Given a writer whose next line would take the file past 10 MiB minus 14 bytes, then that line is replaced by `log file full` and later lines that day are
       dropped (test with a small cap injected).
 - [ ] Given each refused shape in §8b, then the captured output and the file contain neither
       the planted secret nor the planted username (`capture_logs()` table test).
@@ -171,8 +181,7 @@ logs through one sink that can't print a secret by accident.
 - [ ] Given the Helper not running as root, then it logs to stderr and creates no file.
 - [ ] Given setup called twice, then the second returns an error.
 - [ ] Core logic tested in `ocui-core` with temp dirs; Helper root path is a QA step.
-- [ ] UI thread never writes to disk directly: the appender is non-blocking (test that a stalled
-      writer doesn't block the logging call beyond the channel bound).
+- [ ] UI thread never writes to disk directly: the appender is non-blocking (test that a stalled writer doesn't block the logging call; past the 10 000-line bound, lines are dropped).
 
 ## 14. Spec Reference Summaries (Pre-fetched)
 
