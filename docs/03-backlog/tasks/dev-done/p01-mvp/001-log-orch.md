@@ -19,6 +19,12 @@ task: 001 · branch: task/001-profile-model-and-profiles-toml-store · security_
 | 2026-11-25 22:21 | 2    | orchestrator                                | stale check: continue; status: In Progress      |          |                        |         | round 2 (small)                                                                                                                 |
 | 2026-11-25 22:23 | 3    | task-implementer (Opus, fix small, resumed) | partial (origin/dev moved)                      | 2m       | 001-log-imp-r2.md      | a401222 | F1 fixed: T33 drives shared shape tables (100 rows)                                                                             |
 | 2026-11-25 22:23 | 3    | orchestrator                                | merged origin/dev (task 003)                    |          |                        | a75d996 | conflicts resolved keeping both sides; tracing-subscriber added as agent dev-dep (dev moved it out); cargo check + clippy clean |
+| 2026-11-25 22:26 | 4    | task-implementer (Sonnet, final-runs)       | blocked                                         | 1m       |                        | 43c5d47 | nextest 188/190: 2 profiles_startup tests (logs moved to file by 003)                                                           |
+| 2026-11-25 22:26 | 4    | task-implementer (Opus, fix small, resumed) | green                                           | 1m       | 001-log-imp-r2.md      | 6a25c81 | tests read the Agent log file; final runs 190 passed                                                                            |
+| 2026-11-25 22:26 | 4    | orchestrator                                | stale check: continue                           |          |                        | fb53563 | scoped reviewer resumed (F1 + merge + test fix)                                                                                 |
+| 2026-11-25 22:28 | 4    | task-reviewer (Opus, scoped, resumed)       | PASS (scoped)                                   | 2m       | 001-log-rev-r2.md      | fb53563 | closes small round 2; pass_sha fb53563                                                                                          |
+| 2026-11-25 22:28 | 5    | orchestrator                                | PASS; N2 wording applied to plan T65            |          |                        |         |                                                                                                                                 |
+| 2026-11-25 22:28 | 6    | orchestrator                                | status: In Review; archived to dev-done/p01-mvp |          |                        |         |                                                                                                                                 |
 
 ## Decisions
 
@@ -33,6 +39,9 @@ task: 001 · branch: task/001-profile-model-and-profiles-toml-store · security_
 
 - 2026-11-25 22:23 — merge conflict resolution (task-scope): union of both sides in core Cargo.toml deps, core lib.rs modules, boundaries allow-list, platform exports, architecture.md module map; Cargo.lock = origin/dev's + this task's crates at the same versions.
 
+- 2026-11-25 22:28 — round 2 scoped PASS closes the small round → step 6 (PR body: "Last round: scoped review of a small fix").
+- 2026-11-25 22:28 — notes r2: N1 (two HOME readers: `platform::app_support_dir` and 003's `home_var`/`classify_home`) defer to task 009 (it opens the store from the UI path) — needs a line in 009 when it starts; N2 [wording] applied to plan T65 as given.
+
 ## Related logs
 
 - [001-log-usage.md](001-log-usage.md)
@@ -42,3 +51,4 @@ task: 001 · branch: task/001-profile-model-and-profiles-toml-store · security_
 - [001-log-rev-r1.md](001-log-rev-r1.md)
 - [001-log-rev-r1-sec.md](001-log-rev-r1-sec.md)
 - [001-log-imp-r2.md](001-log-imp-r2.md)
+- [001-log-rev-r2.md](001-log-rev-r2.md)
