@@ -18,6 +18,7 @@ task: 003 · branch: task/003-rolling-log-files-with-secrets-redacted-by-type ·
 | 2026-11-25 22:04 | 4    | task-reviewer (Opus, normal)            | FAIL                                              | 4m       | 003-log-rev-r1.md       | e4f426c | F1 failed open drops the rest of the UTC day (KL9 says one line); needs permanent test |
 | 2026-11-25 22:04 | 4    | task-reviewer (Opus, security)          | FAIL                                              | 4m       | 003-log-rev-r1-sec.md   | e4f426c | F1 [wording] README:46 claims a warning for an unwritable dir                          |
 | 2026-11-25 22:05 | 5    | orchestrator                            | sec F1 wording applied; status: Changes Requested |          |                         |         | README:46; task doc Known limits 15, 16                                                |
+| 2026-11-25 22:06 | 2    | orchestrator                            | round 2 (small), status: In Progress              |          |                         |         | pre-review: continue                                                                   |
 
 ## Decisions
 
