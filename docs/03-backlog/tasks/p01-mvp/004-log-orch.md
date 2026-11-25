@@ -16,6 +16,8 @@ task: 004 · branch: task/004-keychain-password-store-per-profile · security_se
 | 2026-11-25 22:50 | 2    | orchestrator                            | task-doc Doc fixes rows applied |          |                         |         | DF1, DF2, DF2b–DF2e, DF3: §4c, AC 2, §8 edge case + Known limits 4–5, §11                                       |
 | 2026-11-25 23:00 | 2    | task-implementer (Opus, build, resumed) | partial (question)              | 9m       | 004-log-imp-r1.md       | 866f07e | code cbdb713; T20 red: locked keychain returns -25293, D2 maps it to AccessDenied; asks for a status-map ruling |
 | 2026-11-25 23:00 | 2    | openconnect-ui-domain (Opus, clarify)   | spawned                         |          |                         |         | question: status map for -25293 / -25308 / -128                                                                 |
+| 2026-11-25 23:02 | 2    | openconnect-ui-domain (Opus, clarify)   | answered: option (b)            | 2m       |                         |         | keep map; T20 expects AccessDenied for all four ops; doc text given                                             |
+| 2026-11-25 23:02 | 2    | orchestrator                            | task-doc ruling text applied    |          |                         |         | §4c OS states, §8 edge case 4, Known limit 4, §11 Deny QA line, §13 locked line                                 |
 
 ## Decisions
 
@@ -24,6 +26,7 @@ task: 004 · branch: task/004-keychain-password-store-per-profile · security_se
 - 2026-11-25 22:48 — plan review notes (T26 search list, AC 7 by reading, DF4 no ADR): accept — build review checks them; T26 red → helper saves/restores the search list.
 - 2026-11-25 22:50 — plan re-check note (T25 exits 1 under `--release`): accept — `make test` builds debug; implementer may add a skip line when `!cfg!(debug_assertions)`.
 - 2026-11-25 23:00 — implementer partial is a mid-run clarification (not an escalation): routed to openconnect-ui-domain per step 2 _Mid-run questions_.
+- 2026-11-25 23:02 — status map ruling (b): -25293 stays AccessDenied; a locked keychain with no prompt reads "access denied"; residual risk in task §8 Known limit 4 (and the PR human-review section). Follow-up idea for 009 copy ("unlock or allow access") goes in the hand-off as a note.
 
 ## Related logs
 
