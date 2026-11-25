@@ -1,6 +1,6 @@
 [package]
 name = "ocui-test-support"
-description = "Test-only helpers for OpenConnect UI: capture_logs() for log assertions"
+description = "Test-only helpers for OpenConnect UI: capture_logs() for log assertions and shared test tables"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

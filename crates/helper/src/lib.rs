@@ -1,11 +1,14 @@
 //! The OpenConnect UI Helper.
 //!
 //! Listens on a Unix domain socket, checks each peer's UID, and answers the fixed command set of
-//! `ocui_core::ipc` (`Hello`, then `Ping`). It never spawns a process.
+//! `ocui_core::ipc` (`Hello`, then `Ping`). It spawns one program: the pinned openconnect copy
+//! with `--version`, inside [`verify`], after its file checks pass.
 
 pub mod cli;
 mod platform;
 pub mod server;
+
+pub use platform::openconnect::{Verified, VerifyError, verify};
 
 use std::io;
 

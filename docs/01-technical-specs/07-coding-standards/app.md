@@ -105,6 +105,10 @@ binary, never the UI app:
   reply and closes the connection; a peer of another UID gets `PeerRejected` before anything is read.
   The helper accepts only its fixed command set with validated fields — never a path, a program
   or free-form arguments from the app.
+- The Helper runs openconnect only from the root-owned copies
+  `/Library/PrivilegedHelperTools/<bundle id>.{openconnect,vpnc-script}` (`make helper-install`
+  makes them), through the `helper::Verified` handle `helper::verify()` returns, with argv from
+  `ocui_core::openconnect::args::build`.
 - Each side survives the other restarting: the app reconnects with backoff and asks for the
   current state; the helper keeps running when the app quits.
 - Wire format: each frame is a 4-byte big-endian length (1..=`ocui_core::ipc::frame::MAX_FRAME_LEN`,

@@ -8,11 +8,23 @@
 #
 # Paths (one function, paths(), of the validated --prefix and --bundle-id):
 #   <prefix>/Library/PrivilegedHelperTools/<id>.helper        the Helper, root:wheel 0755
+#   <prefix>/Library/PrivilegedHelperTools/<id>.openconnect   Homebrew's openconnect (copy), root:wheel 0755
+#   <prefix>/Library/PrivilegedHelperTools/<id>.vpnc-script   Homebrew's vpnc-script (copy), root:wheel 0755
 #   <prefix>/Library/LaunchDaemons/<id>.helper.plist          the job, root:wheel 0644
 #   <prefix>/Library/Logs/<id>/helper.log                     the job's stdout and stderr (dir 0755)
 #   <prefix>/var/run/<id>/                                    the socket directory (the Helper makes it)
 # The job label is <id>.helper; its ProgramArguments are exactly the Helper path, --allowed-uid
 # and the installing user's uid (SUDO_UID under sudo; the caller's own uid when not root).
+#
+# openconnect source (install): `command -v openconnect` must print exactly
+# <prefix>/opt/homebrew/bin/openconnect or <prefix>/usr/local/bin/openconnect (no other PATH hit
+# is used; <prefix> is empty without --prefix); its realpath must be a regular executable file
+# under <brew>/Cellar/openconnect/, and <brew>/etc/vpnc/vpnc-script's realpath a regular file under
+# <brew>/. Both are copied into a private temp dir; the copy runs `--version` there (empty
+# environment plus PATH=/usr/bin:/bin, 5 s limit) and must exit 0 with the first line
+# `OpenConnect version v9.N` (N = 1-4 digits, then the end of the line or a non-digit; the line
+# must end within the first 4096 bytes unless the whole output is at most 4096 bytes). The
+# installed copies are those checked bytes.
 #
 # --prefix <dir>  installs under <dir> instead of / (tests; with a stub launchctl on PATH).
 # --dry-run       prints each changing command as "+ <command>" and runs none of them; the
@@ -20,7 +32,10 @@
 #
 # Exit: 0 done; 2 refused input (checked before any change or launchctl call: unknown option or
 # subcommand, a repeated or missing option, a bad --bundle-id, --prefix or --helper-bin, a run as
-# root without a valid SUDO_UID (install), a run as another user without --prefix or --dry-run);
+# root without a valid SUDO_UID (install), a run as another user without --prefix or --dry-run;
+# install: openconnect not on PATH, not one of the two Homebrew paths, not resolving to a regular
+# executable under <brew>/Cellar/openconnect/, a --version that fails, takes over 5 s or isn't
+# v9.x, a vpnc-script missing or not a regular file under <brew>/; under --dry-run too);
 # 1 a failed step (a path in the way, bootout or bootstrap failure, uninstall leaving a path).
 # chown runs only when the effective uid (`id -u`) is 0.
 set -euo pipefail
@@ -162,6 +177,8 @@ paths() {
 	LOG_DIR=$LOGS_DIR/$BUNDLE_ID
 	LOG=$LOG_DIR/helper.log
 	SOCK_DIR=$PREFIX/var/run/$BUNDLE_ID
+	OC_BIN=$HELPER_DIR/$BUNDLE_ID.openconnect
+	OC_SCRIPT=$HELPER_DIR/$BUNDLE_ID.vpnc-script
 }
 paths
 
@@ -217,6 +234,16 @@ replace() {
 	run mv -f "$src" "$dest"
 }
 
+# A staged openconnect or vpnc-script onto its pinned path: root:wheel 0755.
+install_pinned() {
+	local src=$1 dest=$2
+	clear_tmp "$dest.new"
+	run cp "$src" "$dest.new"
+	run chmod 0755 "$dest.new"
+	own_root_wheel "$dest.new"
+	replace "$dest.new" "$dest"
+}
+
 is_loaded() {
 	launchctl print "system/$LABEL" >/dev/null 2>&1
 }
@@ -246,6 +273,9 @@ do_install() {
 	own_root_wheel "$LOG_DIR"
 
 	unload
+
+	install_pinned "$STAGE/openconnect" "$OC_BIN"
+	install_pinned "$STAGE/vpnc-script" "$OC_SCRIPT"
 
 	clear_tmp "$BIN.new"
 	run cp "$HELPER_BIN" "$BIN.new"
@@ -281,7 +311,7 @@ do_install() {
 
 LEFT=0
 
-# BIN or PLIST: a file or symlink is unlinked (a symlink's target is untouched); anything else is
+# BIN, OC_BIN, OC_SCRIPT or PLIST: a file or symlink is unlinked (a symlink's target is untouched); anything else is
 # left in place.
 remove_file() {
 	local p=$1
@@ -328,10 +358,94 @@ remove_sock_dir() {
 do_uninstall() {
 	unload
 	remove_file "$BIN"
+	remove_file "$OC_BIN"
+	remove_file "$OC_SCRIPT"
 	remove_file "$PLIST"
 	remove_sock_dir
 	[ $LEFT = 0 ] || exit 1
 	echo "helper-install: uninstalled $LABEL"
 }
+
+STAGE=
+cleanup_stage() {
+	if [ -n "$STAGE" ]; then
+		/bin/rm -rf "$STAGE"
+	fi
+}
+trap cleanup_stage EXIT
+
+# The first line of a --version output file passes the v9 rule (ocui_core::openconnect::version):
+# within the first 4096 bytes, or the whole output when it is at most 4096 bytes.
+version_ok() {
+	local out=$1 size line re='^OpenConnect version v9\.[0-9]{1,4}([^0-9].*)?$'
+	size=$(/usr/bin/wc -c <"$out")
+	size=${size//[[:space:]]/}
+	if ! line=$(/usr/bin/head -c 4096 "$out" | {
+		IFS= read -r l
+		rc=$?
+		printf '%s' "$l"
+		exit $rc
+	}); then
+		[ "$size" -le 4096 ] || return 1
+	fi
+	[[ $line =~ $re ]]
+}
+
+# Finds Homebrew's openconnect and vpnc-script (closed list above), stages them in $STAGE and
+# checks the staged openconnect's --version. Every refusal exits 2 before any change.
+stage_openconnect() {
+	local hit brew brew_real real script_src script_real pid i status
+	hit=$(command -v openconnect || true)
+	[ -n "$hit" ] || refuse "openconnect not found on PATH (brew install openconnect)"
+	case $hit in
+	"$PREFIX/opt/homebrew/bin/openconnect") brew=$PREFIX/opt/homebrew ;;
+	"$PREFIX/usr/local/bin/openconnect") brew=$PREFIX/usr/local ;;
+	*) refuse "openconnect at $hit is not a Homebrew install (/opt/homebrew or /usr/local)" ;;
+	esac
+	local not_cellar="openconnect at $hit does not resolve into $brew/Cellar/openconnect/ (a regular executable file)"
+	brew_real=$(/bin/realpath "$brew" 2>/dev/null) || refuse "$not_cellar"
+	real=$(/bin/realpath "$hit" 2>/dev/null) || refuse "$not_cellar"
+	case $real in
+	"$brew_real/Cellar/openconnect/"*) ;;
+	*) refuse "$not_cellar" ;;
+	esac
+	if ! valid_abs_path "$real" || [ -L "$real" ] || [ ! -f "$real" ] || [ ! -x "$real" ]; then
+		refuse "$not_cellar"
+	fi
+	script_src=$brew/etc/vpnc/vpnc-script
+	local no_script="vpnc-script missing or not a regular file under $brew ($script_src)"
+	script_real=$(/bin/realpath "$script_src" 2>/dev/null) || refuse "$no_script"
+	case $script_real in
+	"$brew_real/"*) ;;
+	*) refuse "$no_script" ;;
+	esac
+	if ! valid_abs_path "$script_real" || [ -L "$script_real" ] || [ ! -f "$script_real" ]; then
+		refuse "$no_script"
+	fi
+
+	STAGE=$(/usr/bin/mktemp -d "${TMPDIR:-/tmp}/ocui-install.XXXXXX") || fail "cannot create a temp dir"
+	/bin/cp "$real" "$STAGE/openconnect" || fail "cannot copy $real"
+	/bin/cp "$script_real" "$STAGE/vpnc-script" || fail "cannot copy $script_real"
+	/usr/bin/env -i PATH=/usr/bin:/bin "$STAGE/openconnect" --version </dev/null >"$STAGE/version.out" 2>/dev/null &
+	pid=$!
+	for ((i = 0; i < 50; i++)); do
+		kill -0 "$pid" 2>/dev/null || break
+		/bin/sleep 0.1
+	done
+	if kill -0 "$pid" 2>/dev/null; then
+		kill -9 "$pid" 2>/dev/null || true
+		wait "$pid" 2>/dev/null || true
+		refuse "openconnect --version did not finish within 5 s ($hit)"
+	fi
+	status=0
+	wait "$pid" || status=$?
+	if [ "$status" != 0 ] || ! version_ok "$STAGE/version.out"; then
+		refuse "openconnect at $hit is not v9.x (OpenConnect version v9.N required)"
+	fi
+}
+
+if [ "$CMD" = install ]; then
+	stage_openconnect
+fi
 
 "do_$CMD"
