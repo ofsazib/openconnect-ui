@@ -4,13 +4,14 @@ task: 002 · branch: task/002-install-the-helper-as-a-root-launchdaemon-in-devel
 
 ## Timeline
 
-| When             | Step | Agent (model, mode)                   | Result              | Duration | Log                    | Commit  | Note                                                                                                                  |
-| ---------------- | ---- | ------------------------------------- | ------------------- | -------- | ---------------------- | ------- | --------------------------------------------------------------------------------------------------------------------- |
-| 2026-11-25 21:32 | 0    | orchestrator                          | pre-flight PASS     |          |                        |         | doc Ready on origin/dev; depends_on 000.01 Merged to dev; no task branch, no PR                                       |
-| 2026-11-25 21:32 | 1    | orchestrator                          | status: In Progress |          |                        |         | branch cut from origin/dev (worktree); `make tools-up` ran (no-op)                                                    |
-| 2026-11-25 21:39 | 2    | task-implementer (Opus, build, fresh) | plan                | 7m       | 002-log-plan.md        | ab5eef1 | pre-review: continue; plan stop; 3 decisions + doc fixes flagged for review                                           |
-| 2026-11-25 21:44 | 2    | task-reviewer (Opus, plan)            | plan review: FAIL   | 3m       | 002-log-rev-r1-plan.md | b809788 | F1 socket dir gid (root:daemon), F2 uid 4294967295 = (uid_t)-1, F3 chown-failure cleanup untested; F4 wording applied |
-| 2026-11-25 21:44 | 2    | orchestrator                          | wording applied     |          |                        |         | F4 → task doc §2, AC4, AC7, §8 KL4–12, §8b Guard 2; register NFR-SEC-002                                              |
+| When             | Step | Agent (model, mode)                     | Result              | Duration | Log                    | Commit  | Note                                                                                                                  |
+| ---------------- | ---- | --------------------------------------- | ------------------- | -------- | ---------------------- | ------- | --------------------------------------------------------------------------------------------------------------------- |
+| 2026-11-25 21:32 | 0    | orchestrator                            | pre-flight PASS     |          |                        |         | doc Ready on origin/dev; depends_on 000.01 Merged to dev; no task branch, no PR                                       |
+| 2026-11-25 21:32 | 1    | orchestrator                            | status: In Progress |          |                        |         | branch cut from origin/dev (worktree); `make tools-up` ran (no-op)                                                    |
+| 2026-11-25 21:39 | 2    | task-implementer (Opus, build, fresh)   | plan                | 7m       | 002-log-plan.md        | ab5eef1 | pre-review: continue; plan stop; 3 decisions + doc fixes flagged for review                                           |
+| 2026-11-25 21:44 | 2    | task-reviewer (Opus, plan)              | plan review: FAIL   | 3m       | 002-log-rev-r1-plan.md | b809788 | F1 socket dir gid (root:daemon), F2 uid 4294967295 = (uid_t)-1, F3 chown-failure cleanup untested; F4 wording applied |
+| 2026-11-25 21:44 | 2    | orchestrator                            | wording applied     |          |                        |         | F4 → task doc §2, AC4, AC7, §8 KL4–12, §8b Guard 2; register NFR-SEC-002                                              |
+| 2026-11-25 21:46 | 2    | task-implementer (Opus, build, resumed) | plan                | 2m       | 002-log-plan.md        | d7f4542 | plan fix F1–F3 + N3 row; orchestrator applied its 2 task-doc rows (§11 `ls -ld`, §8b Guard 4 uid 4294967295)          |
 
 ## Decisions
 

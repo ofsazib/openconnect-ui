@@ -158,8 +158,9 @@ the Agent quits — on a development Mac, before Developer ID signing exists. Th
   vendor's plist; a path built from an empty or `/`-containing variable. Attacks tried:
   `BUNDLE_ID` empty, `--prefix /`, `--prefix ../x`, a symlink at the binary path pointing at
   `/usr/bin/true` (unlinked, not followed).
-- Guard 4, install inputs. Refused: run as plain root (`SUDO_UID` unset), `SUDO_UID=0`, a
-  non-numeric `SUDO_UID`, an unknown option.
+- Guard 4, install inputs. Refused: run as plain root (`SUDO_UID` unset), `SUDO_UID=0`,
+  `SUDO_UID=4294967295` (`(uid_t)-1`, which chown ignores), a non-numeric `SUDO_UID`, an unknown
+  option. The Helper also refuses `--allowed-uid 4294967295` (exit 1).
 
 ## 9. Dependencies
 
@@ -185,7 +186,7 @@ the Agent quits — on a development Mac, before Developer ID signing exists. Th
 ## 11. QA Notes
 
 - On a dev Mac: `make helper-install` (enter your password), `launchctl print
-system/dev.ofsazib.openconnect-ui.helper`, `ls -l /var/run/dev.ofsazib.openconnect-ui/`,
+system/dev.ofsazib.openconnect-ui.helper`, `ls -ld /var/run/dev.ofsazib.openconnect-ui` (→ `drwxr-xr-x root wheel`), `ls -l /var/run/dev.ofsazib.openconnect-ui/` (→ `helper.sock` owned by you, `srw-------`),
   `agent --ping-helper` → Pong.
 - `sudo -u nobody …` (or a second user) connecting → refused.
 - `sudo kill <helper pid>` → restarted, Ping works. Reboot → running, Ping works.
