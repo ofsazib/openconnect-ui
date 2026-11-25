@@ -20,6 +20,8 @@ task: 002 · branch: task/002-install-the-helper-as-a-root-launchdaemon-in-devel
 | 2026-11-25 22:07 | 6    | orchestrator                            | status: In Review; archived to dev-done/p01-mvp                                     |          |                         |         | PR next                                                                                                                |
 | 2026-11-25 22:09 | 6    | orchestrator                            | PR opened                                                                           |          |                         | e97d517 | https://github.com/ofsazib/openconnect-ui/pull/5 (GitHub returned 500 on create for ~2 min; retried)                   |
 | 2026-11-25 22:09 | 6b   | orchestrator                            | pre-mr: merge-as-is; status: Merged to dev; NFR-ARCH-001, NFR-SEC-002 → Implemented |          |                         |         | process-metrics row added; auto-merge next (one try, --match-head-commit)                                              |
+| 2026-11-25 22:10 | 6b   | orchestrator                            | auto-merge refused (GitHub 500 on `gh pr merge`) — human merge                      |          |                         | 9942d87 | status back to In Review; NFR-ARCH-001, NFR-SEC-002 back to Planned; PR #5 still OPEN, mergeable                       |
+| 2026-11-25 22:10 | 7    | orchestrator                            | hand-off                                                                            | 40m      |                         |         | run-level file removed; tools-down skipped (worktree); slowest: r1 task-implementer build 12m                          |
 
 ## Decisions
 
@@ -44,6 +46,7 @@ task: 002 · branch: task/002-install-the-helper-as-a-root-launchdaemon-in-devel
 - 2026-11-25 22:07 — review N1 (allowed user owns the socket and could widen its mode) accept, guard — peer UID check still refuses others; Known limit 16; PR human-review section.
 - 2026-11-25 22:07 — review N3 (plan says ELOOP, macOS returns ENOTDIR) accept — behaviour correct; code tells the cases apart by lstat.
 - 2026-11-25 22:07 — review N4 (socket left in a swapped-away directory) accept — same case as Known limit 5.
+- 2026-11-25 22:10 — `gh pr merge 5 --merge --match-head-commit 9942d87` returned a GitHub GraphQL 500 (request 836C:341466:2077F59:302FFB5:6B07084B); PR stayed OPEN. One try only (step 6b): no retry; a human merges.
 
 ## Related logs
 
