@@ -3,7 +3,7 @@ task: 006
 title: [Desktop] Helper Connect, Disconnect and Status commands
 type: Story
 priority: P1
-status: In Progress
+status: Changes Requested
 epic: MVP: menu bar, Profiles, Keychain, connect and auto-reconnect
 parent:
 depends_on: [003, 005]
@@ -153,6 +153,11 @@ how: Clean }`; one that ignores SIGINT gets SIGTERM after 10 s → `Terminated`;
      `Starting`, the rest of `verify()` (005's `--version` deadline) and the stdin write;
      launchd's default `ExitTimeOut` is 20 s (the plist from 002 does not set one), so a shutdown
      that overruns it is Known limit 2.
+  10. SIGTERM to the Helper during `Starting` still lets the spawn and stdin write finish, so
+      openconnect gets the password and is SIGINTed at once (review r1 N1, accepted; a later task may
+      skip the spawn when shutdown is already pending).
+  11. A panic in the Helper's start task after the spawn would leave the child unsupervised
+      (guard G3); no panic path exists today (review r1 N3, accepted).
 
 ## 8b. Hostile shapes
 

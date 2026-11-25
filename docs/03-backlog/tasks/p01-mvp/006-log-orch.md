@@ -18,6 +18,9 @@ task: 006 · branch: task/006-helper-connect-disconnect-and-status-commands · s
 | 2026-11-26 00:39 | 3    | orchestrator                            | merged origin/dev          |          |                         | ea19f76 | 004 merged on dev; conflict in crates/core/src/lib.rs module doc resolved; union files checked, no doubled rows                                                                    |
 | 2026-11-26 00:43 | 3    | task-implementer (Opus, build, resumed) | green                      | 4m       | 006-log-imp-r1.md       | 789a87d | code dc67438: WirePassword calls 004's Password::parse (KL6 closed, T05 rewritten); final runs on merged HEAD: fmt, clippy clean, 291/292 (1 = KF-001 flaky); pre-review: continue |
 | 2026-11-26 00:43 | 3    | orchestrator                            | task doc edits             |          |                         |         | §8 KL6 closed, §8b Guard 1 wording (implementer's text)                                                                                                                            |
+| 2026-11-26 00:52 | 4    | task-reviewer (Opus, security, fresh)   | FAIL                       | 7m       | 006-log-rev-r1-sec.md   | 0d624b9 | F1 `make security` exits 2: 4 semgrep hits (current_exe, args_os) in test-support fake; 23 live probes all held                                                                    |
+| 2026-11-26 00:52 | 4    | task-reviewer (Opus, normal, fresh)     | FAIL                       | 8m       | 006-log-rev-r1.md       | 0d624b9 | F1 same semgrep failure; F2 [process] four Test table names (applied, 006-log-proc-r1.md)                                                                                          |
+| 2026-11-26 00:52 | 5    | orchestrator                            | status: Changes Requested  |          |                         |         | round 2 next: small                                                                                                                                                                |
 
 ## Decisions
 
@@ -29,5 +32,13 @@ task: 006 · branch: task/006-helper-connect-disconnect-and-status-commands · s
 - 2026-11-26 00:39 — after the merge, resume the build implementer (Opus) instead of a Sonnet final-runs spawn: it closes Known limit 6 (WirePassword calls 004's `Password` rule, as the plan's KL6 says the second to merge does) and then does its final runs on the merged HEAD. Removes a follow-up task.
 - 2026-11-26 00:43 — security pass: yes (task changes a guard — Helper command decode — and carries a secret); round-1 normal + security reviewers spawned together.
 - 2026-11-26 00:43 — usage figures for resumed agents are the cumulative totals Claude Code reports for that agent.
+- 2026-11-26 00:52 — round 2 size: small — one blocking code finding (F1 semgrep suppressions in test-only code, the same finding in both reviews); no route, contract, concurrency, lock or guard change. F2 [process] applied by the orchestrator (006-log-proc-r1.md). Resume the build implementer; close with a scoped re-review.
+- 2026-11-26 00:52 — sec note (unit tests leave fake-openconnect children running: `connect_while_running_is_already_connected`, `chatty_child_does_not_block`; 12 orphans seen on the host) — fix in round 2 (end each test with a shutdown/Disconnect), cheap and test-only.
+- 2026-11-26 00:52 — sec note (`exit-early` fake gets `Connecting` not `SpawnFailed` against the live Helper: pipe-buffer race, no leak; deterministic case is T32) — accept.
+- 2026-11-26 00:52 — N1 (SIGTERM during Starting still spawns openconnect with the password, then SIGINTs it) — accept, touches the secret: approved design; noted in task doc Known limits and the PR human-review section.
+- 2026-11-26 00:52 — N2 (idle connection closes after 5 s read timeout; 009 reconnects for Status) — accept: 000.01 behaviour.
+- 2026-11-26 00:52 — N3 (a panic in the start task after spawn would leave the child unsupervised; no panic path today) — accept, touches guard G3: noted in task doc Known limits and the PR human-review section.
+- 2026-11-26 00:52 — N4 (deadline/exit tie can report `Terminated`) — accept: harmless.
+- 2026-11-26 00:52 — N5 (KF-001 needs a tracking task) — needs a task (hand-off, step 7).
 
 ## Related logs
