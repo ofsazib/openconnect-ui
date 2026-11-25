@@ -1,14 +1,31 @@
 //! The macOS Keychain adapter of [`CredentialStore`]: generic-password items through the
 //! Security framework's `SecItem*` calls (the safe API of `security-framework`).
 //!
-//! Every call names the one keychain the store holds (search, update and delete through
-//! `kSecMatchSearchList`, add through `kSecUseKeychain`), so production ([`KeychainStore::login`])
-//! and tests ([`KeychainStore::in_file`]) run the same code. OS errors become a
-//! [`CredentialError`] through [`map_status`] on the status code; the OS's message text is never
-//! read.
+//! Every call names one keychain (search, update and delete through `kSecMatchSearchList`, add
+//! through `kSecUseKeychain`), so production ([`KeychainStore::login`]) and tests
+//! ([`KeychainStore::in_file`]) run the same code. An add whose `kSecUseKeychain` does not resolve
+//! lands in the default keychain (the OS's fallback), so a store only names a keychain that is the
+//! default or that resolved when it was built:
+//!
+//! - [`KeychainStore::login`] names the current default keychain, fetched again on each call (the
+//!   fallback and the named keychain are then the same keychain, unless the user changes the
+//!   default between the fetch and the add);
+//! - [`KeychainStore::in_file`] unlocks the file with its password before it returns, which makes
+//!   the OS open the keychain's database; a path that is not a regular file, or a file the OS can't
+//!   open as a keychain, is refused with a [`KeychainOpenError`].
+//!
+//! The four store calls of the whole process run one at a time (one process-wide lock held for
+//! the whole call): the Security framework's file-keychain code deadlocked when four threads of
+//! one process deleted, added and updated one item of one keychain at once (task 004 round 2, 3
+//! of 51 runs). Overlapping calls from other processes are handled in
+//! `set` (see `set_inner`): a bounded number of calls, chosen by the conflict statuses.
+//!
+//! OS errors become a [`CredentialError`] through [`map_status`] on the status code; the OS's
+//! message text is never read.
 
 use std::fmt;
 use std::path::Path;
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use core_foundation::data::CFData;
 use objc2::MainThreadMarker;
@@ -17,7 +34,7 @@ use ocui_core::credentials::{
     item_label, map_status, status,
 };
 use ocui_core::profile::{ProfileId, Username};
-use ocui_core::redact::ExposeSecret;
+use ocui_core::redact::{ExposeSecret, SecretString};
 use security_framework::base::Error as SecError;
 use security_framework::item::{
     ItemAddOptions, ItemAddValue, ItemClass, ItemSearchOptions, ItemUpdateOptions, ItemUpdateValue,
@@ -26,60 +43,86 @@ use security_framework::item::{
 use security_framework::os::macos::keychain::SecKeychain;
 
 /// A [`CredentialStore`] over one macOS keychain. Calls block and can show a macOS prompt: run
-/// them on a worker thread. In debug builds each call panics on the main thread.
+/// them on a worker thread. In debug builds each call panics on the main thread. The calls of all
+/// stores in the process run one at a time, so a call that waits on a prompt holds the others.
 pub struct KeychainStore {
-    keychain: SecKeychain,
+    target: Target,
+}
+
+/// The keychain a store names (closed set; each variant is built only by its constructor).
+enum Target {
+    /// The user's default keychain, fetched with `SecKeychainCopyDefault` on each call.
+    Default,
+    /// A keychain file that [`KeychainStore::in_file`] opened and unlocked.
+    File(SecKeychain),
+}
+
+/// Why [`KeychainStore::in_file`] refused a keychain file. Holds no path and no password.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum KeychainOpenError {
+    /// The path does not resolve (`canonicalize` fails: missing, empty, a dangling link) or names
+    /// something other than a regular file (a directory, a device).
+    #[error("keychain path is not an existing regular file")]
+    NotAFile,
+    /// The OS refused to open or unlock the file as a keychain (its status code; e.g.
+    /// `errSecInvalidKeychain` -25295 for a file that is not a keychain).
+    #[error("keychain file refused by the OS: {0}")]
+    Os(i32),
 }
 
 impl KeychainStore {
     /// The store over the user's default keychain (the login keychain unless the user changed the
-    /// default).
+    /// default). Each call fetches the default again, so an add can only land in the keychain the
+    /// call names.
     ///
     /// # Errors
     ///
-    /// The OS status of `SecKeychainCopyDefault`, mapped by [`map_status`].
+    /// The OS status of `SecKeychainCopyDefault` (for example no default keychain), mapped by
+    /// [`map_status`].
     pub fn login() -> Result<Self, CredentialError> {
-        let keychain = SecKeychain::default().map_err(to_error)?;
-        Ok(Self { keychain })
+        SecKeychain::default().map_err(to_error)?;
+        Ok(Self {
+            target: Target::Default,
+        })
     }
 
-    /// The store over the keychain file at `path` (which must exist); tests use it with a
-    /// throwaway keychain so they never touch the login keychain.
+    /// The store over the keychain file at `path`; tests use it with a throwaway keychain so they
+    /// never touch the login keychain. The path is made absolute (`canonicalize`), must name a
+    /// regular file, and is opened and unlocked with `password` before the store exists: the
+    /// unlock makes the OS open the keychain's database, so a file the OS can't use as a keychain
+    /// is refused here, before any write. (On a keychain that is already unlocked the OS does not
+    /// check `password`.)
     ///
     /// # Errors
     ///
-    /// The OS status of `SecKeychainOpen`, mapped by [`map_status`].
-    pub fn in_file(path: &Path) -> Result<Self, CredentialError> {
-        let keychain = SecKeychain::open(path).map_err(to_error)?;
-        Ok(Self { keychain })
-    }
-
-    /// The query of one generic-password item of our service in our keychain.
-    fn query(&self, account: Option<&AccountName>) -> ItemSearchOptions {
-        let mut q = ItemSearchOptions::new();
-        q.class(ItemClass::generic_password())
-            .service(KEYCHAIN_SERVICE)
-            .keychains(std::slice::from_ref(&self.keychain));
-        if let Some(account) = account {
-            q.account(account.as_str());
+    /// [`KeychainOpenError::NotAFile`] when `path` does not resolve to a regular file;
+    /// [`KeychainOpenError::Os`] with the status of `SecKeychainOpen` or `SecKeychainUnlock`.
+    pub fn in_file(path: &Path, password: &SecretString) -> Result<Self, KeychainOpenError> {
+        let path = std::fs::canonicalize(path).map_err(|_| KeychainOpenError::NotAFile)?;
+        let is_file = std::fs::metadata(&path).is_ok_and(|m| m.is_file());
+        if !is_file {
+            return Err(KeychainOpenError::NotAFile);
         }
-        q
+        let mut keychain = SecKeychain::open(&path).map_err(|e| KeychainOpenError::Os(e.code()))?;
+        keychain
+            .unlock(Some(password.expose_secret()))
+            .map_err(|e| KeychainOpenError::Os(e.code()))?;
+        Ok(Self {
+            target: Target::File(keychain),
+        })
     }
 
-    fn add(&self, id: ProfileId, account: &AccountName, data: &[u8]) -> Result<(), SecError> {
-        let mut add = ItemAddOptions::new(ItemAddValue::Data {
-            class: ItemClass::generic_password(),
-            data: CFData::from_buffer(data),
-        });
-        add.set_service(KEYCHAIN_SERVICE)
-            .set_account_name(account.as_str())
-            .set_label(item_label(id))
-            .set_location(Location::FileKeychain(self.keychain.clone()));
-        add.add()
+    /// The keychain this call names.
+    fn keychain(&self) -> Result<SecKeychain, Fail> {
+        match &self.target {
+            Target::Default => SecKeychain::default().map_err(Fail::os),
+            Target::File(keychain) => Ok(keychain.clone()),
+        }
     }
 
     fn get_inner(&self, account: &AccountName) -> Result<Password, Fail> {
-        let mut q = self.query(Some(account));
+        let kc = self.keychain()?;
+        let mut q = query(&kc, Some(account));
         q.load_data(true).limit(Limit::Max(1));
         let mut found = q.search().map_err(Fail::os)?;
         match (found.pop(), found.is_empty()) {
@@ -91,38 +134,57 @@ impl KeychainStore {
         }
     }
 
+    /// Up to [`SET_CALLS`] `SecItem` calls, each picked by the last one's status (closed list):
+    /// an add that finds a duplicate is followed by an update; an add or update that finds the
+    /// item gone (a delete by another process during the call; [`is_gone`]) is followed by an
+    /// add. Any other status ends `set` with that status; so does the last call's conflict.
     fn set_inner(
         &self,
         id: ProfileId,
         account: &AccountName,
         password: &Password,
     ) -> Result<(), Fail> {
+        let kc = self.keychain()?;
         let data = password.expose_secret().as_bytes();
-        match self.add(id, account, data) {
-            Ok(()) => return Ok(()),
-            Err(e) if e.code() == status::DUPLICATE_ITEM => {}
-            Err(e) => return Err(Fail::os(e)),
-        }
-        let mut update = ItemUpdateOptions::new();
-        update
-            .set_value(ItemUpdateValue::Data(CFData::from_buffer(data)))
-            .set_label(item_label(id));
-        match update_item(&self.query(Some(account)), &update) {
-            Ok(()) => Ok(()),
-            // Deleted between the add and the update: add once more, never loop.
-            Err(e) if e.code() == status::ITEM_NOT_FOUND => {
-                self.add(id, account, data).map_err(Fail::os)
+        let call = |step: Step| match step {
+            Step::Add => add_item(&kc, id, account, data),
+            Step::Update => {
+                let mut update = ItemUpdateOptions::new();
+                update
+                    .set_value(ItemUpdateValue::Data(CFData::from_buffer(data)))
+                    .set_label(item_label(id));
+                update_item(&query(&kc, Some(account)), &update)
             }
-            Err(e) => Err(Fail::os(e)),
+        };
+        let mut step = Step::Add;
+        // Replaced by a real OS status in the first pass (SET_CALLS > 0).
+        let mut last = Fail::from(CredentialError::Other(0));
+        for _ in 0..SET_CALLS {
+            let e = match call(step) {
+                Ok(()) => return Ok(()),
+                Err(e) => e,
+            };
+            let Some(next) = next_step(step, e.code()) else {
+                return Err(Fail::os(e));
+            };
+            step = next;
+            last = Fail::os(e);
         }
+        Err(last)
+    }
+
+    fn delete_inner(&self, account: &AccountName) -> Result<(), Fail> {
+        let kc = self.keychain()?;
+        query(&kc, Some(account)).delete().map_err(Fail::os)
     }
 
     fn delete_all_inner(&self, id: ProfileId) -> Result<usize, Fail> {
-        let mut q = self.query(None);
+        let kc = self.keychain()?;
+        let mut q = query(&kc, None);
         q.load_attributes(true).limit(Limit::All);
         let found = match q.search() {
             Ok(found) => found,
-            Err(e) if e.code() == status::ITEM_NOT_FOUND => return Ok(0),
+            Err(e) if is_gone(e.code()) => return Ok(0),
             Err(e) => return Err(Fail::os(e)),
         };
         let mut removed = 0;
@@ -133,16 +195,71 @@ impl KeychainStore {
             if !belongs_to(&account, id) {
                 continue;
             }
-            let mut one = self.query(None);
+            let mut one = query(&kc, None);
             one.account(&account);
             match one.delete() {
                 Ok(()) => removed += 1,
-                Err(e) if e.code() == status::ITEM_NOT_FOUND => {}
+                Err(e) if is_gone(e.code()) => {}
                 Err(e) => return Err(Fail::os(e)),
             }
         }
         Ok(removed)
     }
+}
+
+/// The most `SecItem` calls one `set` makes.
+const SET_CALLS: usize = 4;
+
+/// The `SecItem` call a `set` makes next.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Step {
+    Add,
+    Update,
+}
+
+/// The call `set` makes after `step` failed with `code` (closed list): an add's duplicate → update;
+/// gone ([`is_gone`]) after either → add; every other code → `None` (`set` ends with it).
+fn next_step(step: Step, code: i32) -> Option<Step> {
+    match step {
+        Step::Add if code == status::DUPLICATE_ITEM => Some(Step::Update),
+        _ if is_gone(code) => Some(Step::Add),
+        _ => None,
+    }
+}
+
+/// The query of one generic-password item of our service in `keychain` only.
+fn query(keychain: &SecKeychain, account: Option<&AccountName>) -> ItemSearchOptions {
+    let mut q = ItemSearchOptions::new();
+    q.class(ItemClass::generic_password())
+        .service(KEYCHAIN_SERVICE)
+        .keychains(std::slice::from_ref(keychain));
+    if let Some(account) = account {
+        q.account(account.as_str());
+    }
+    q
+}
+
+fn add_item(
+    keychain: &SecKeychain,
+    id: ProfileId,
+    account: &AccountName,
+    data: &[u8],
+) -> Result<(), SecError> {
+    let mut add = ItemAddOptions::new(ItemAddValue::Data {
+        class: ItemClass::generic_password(),
+        data: CFData::from_buffer(data),
+    });
+    add.set_service(KEYCHAIN_SERVICE)
+        .set_account_name(account.as_str())
+        .set_label(item_label(id))
+        .set_location(Location::FileKeychain(keychain.clone()));
+    add.add()
+}
+
+/// The item is not there (never was, or an overlapping delete removed it during the call): the
+/// statuses [`map_status`] maps to [`CredentialError::NotFound`].
+fn is_gone(code: i32) -> bool {
+    map_status(code) == CredentialError::NotFound
 }
 
 /// The `acct` attribute of an attributes result; `None` for every other shape. The result is
@@ -185,6 +302,18 @@ fn off_main_thread() {
     );
 }
 
+/// The process-wide lock every store call holds for its whole run, across all stores (the only
+/// lock of this module; nothing else is locked while it is held).
+static KEYCHAIN_CALLS: Mutex<()> = Mutex::new(());
+
+/// Waits for and takes [`KEYCHAIN_CALLS`]. The lock guards no data, so a poisoned lock (a call
+/// that panicked) is taken as is.
+fn one_call_at_a_time() -> MutexGuard<'static, ()> {
+    KEYCHAIN_CALLS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+}
+
 /// The log outcome tag of an error (closed list).
 const fn outcome(e: CredentialError) -> &'static str {
     match e {
@@ -213,6 +342,7 @@ fn log_call(op: &'static str, id: ProfileId, r: Result<Option<usize>, &Fail>) {
 impl CredentialStore for KeychainStore {
     fn get(&self, id: ProfileId, username: &Username) -> Result<Password, CredentialError> {
         off_main_thread();
+        let _one = one_call_at_a_time();
         let r = self.get_inner(&AccountName::new(id, username));
         log_call("get", id, r.as_ref().map(|_| None));
         r.map_err(|f| f.error)
@@ -225,6 +355,7 @@ impl CredentialStore for KeychainStore {
         password: &Password,
     ) -> Result<(), CredentialError> {
         off_main_thread();
+        let _one = one_call_at_a_time();
         let r = self.set_inner(id, &AccountName::new(id, username), password);
         log_call("set", id, r.as_ref().map(|()| None));
         r.map_err(|f| f.error)
@@ -232,14 +363,15 @@ impl CredentialStore for KeychainStore {
 
     fn delete(&self, id: ProfileId, username: &Username) -> Result<(), CredentialError> {
         off_main_thread();
-        let account = AccountName::new(id, username);
-        let r = self.query(Some(&account)).delete().map_err(Fail::os);
+        let _one = one_call_at_a_time();
+        let r = self.delete_inner(&AccountName::new(id, username));
         log_call("delete", id, r.as_ref().map(|()| None));
         r.map_err(|f| f.error)
     }
 
     fn delete_all_for_profile(&self, id: ProfileId) -> Result<usize, CredentialError> {
         off_main_thread();
+        let _one = one_call_at_a_time();
         let r = self.delete_all_inner(id);
         log_call("delete_all", id, r.as_ref().map(|n| Some(*n)));
         r.map_err(|f| f.error)
@@ -249,5 +381,43 @@ impl CredentialStore for KeychainStore {
 impl fmt::Debug for KeychainStore {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("KeychainStore")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// G6: the `set` transitions are the closed list; any other code ends `set`.
+    #[test]
+    fn set_transitions_closed_list() {
+        const TEST_ONLY: i32 = -4242;
+        let dup = status::DUPLICATE_ITEM;
+        let rows = [
+            (Step::Add, dup, Some(Step::Update)),
+            (Step::Add, status::ITEM_NOT_FOUND, Some(Step::Add)),
+            (Step::Add, status::INVALID_RECORD, Some(Step::Add)),
+            (Step::Update, status::ITEM_NOT_FOUND, Some(Step::Add)),
+            (Step::Update, status::INVALID_RECORD, Some(Step::Add)),
+            (Step::Update, dup, None),
+        ];
+        for (step, code, want) in rows {
+            assert_eq!(next_step(step, code), want, "{step:?} {code}");
+        }
+        for step in [Step::Add, Step::Update] {
+            for code in [
+                TEST_ONLY,
+                0,
+                status::AUTH_FAILED,
+                status::USER_CANCELED,
+                status::INTERACTION_NOT_ALLOWED,
+                -25294,
+                -25295,
+                100_002,
+            ] {
+                assert_eq!(next_step(step, code), None, "{step:?} {code}");
+            }
+        }
+        const { assert!(SET_CALLS == 4) };
     }
 }

@@ -42,7 +42,8 @@ pub trait CredentialStore: Send + Sync {
     ///
     /// # Errors
     ///
-    /// The store's error.
+    /// `NotFound` only when other writers removed the item during each of the bounded attempts the
+    /// store makes (the item may then be absent). Otherwise the store's error.
     fn set(
         &self,
         id: ProfileId,
@@ -103,15 +104,17 @@ pub mod status {
     pub const AUTH_FAILED: i32 = -25293;
     /// `errSecDuplicateItem` (handled inside the adapter's `set`).
     pub const DUPLICATE_ITEM: i32 = -25299;
+    /// `errSecInvalidRecord`: the record was removed while the call ran (an overlapping delete).
+    pub const INVALID_RECORD: i32 = -67701;
 }
 
-/// Maps an OS status code to a [`CredentialError`], by this closed table: `ITEM_NOT_FOUND` →
-/// `NotFound`; `INTERACTION_NOT_ALLOWED` → `Locked`; `USER_CANCELED` and `AUTH_FAILED` →
+/// Maps an OS status code to a [`CredentialError`], by this closed table: `ITEM_NOT_FOUND` and
+/// `INVALID_RECORD` → `NotFound`; `INTERACTION_NOT_ALLOWED` → `Locked`; `USER_CANCELED` and `AUTH_FAILED` →
 /// `AccessDenied`; every other code → `Other(code)`.
 #[must_use]
 pub const fn map_status(code: i32) -> CredentialError {
     match code {
-        status::ITEM_NOT_FOUND => CredentialError::NotFound,
+        status::ITEM_NOT_FOUND | status::INVALID_RECORD => CredentialError::NotFound,
         status::INTERACTION_NOT_ALLOWED => CredentialError::Locked,
         status::USER_CANCELED | status::AUTH_FAILED => CredentialError::AccessDenied,
         _ => CredentialError::Other(code),
@@ -126,10 +129,24 @@ mod tests {
     fn map_status_closed_table() {
         const TEST_ONLY: i32 = -4242;
         assert_eq!(map_status(-25300), CredentialError::NotFound);
+        assert_eq!(map_status(-67701), CredentialError::NotFound);
         assert_eq!(map_status(-25308), CredentialError::Locked);
         assert_eq!(map_status(-128), CredentialError::AccessDenied);
         assert_eq!(map_status(-25293), CredentialError::AccessDenied);
-        for code in [-25299, -34018, -50, 0, 1, i32::MIN, i32::MAX, TEST_ONLY] {
+        for code in [
+            -25299,
+            -67700,
+            -67702,
+            -25294,
+            -25295,
+            -34018,
+            -50,
+            0,
+            1,
+            i32::MIN,
+            i32::MAX,
+            TEST_ONLY,
+        ] {
             assert_eq!(map_status(code), CredentialError::Other(code), "{code}");
             assert_eq!(
                 map_status(code).to_string(),

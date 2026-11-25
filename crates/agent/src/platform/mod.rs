@@ -5,7 +5,7 @@ mod keychain;
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(target_os = "macos")]
-pub use keychain::KeychainStore;
+pub use keychain::{KeychainOpenError, KeychainStore};
 #[cfg(target_os = "macos")]
 pub use macos::{HomeError, app_support_dir, event_loop, home_var};
 

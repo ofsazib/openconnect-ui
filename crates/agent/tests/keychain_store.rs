@@ -7,9 +7,10 @@
 mod throwaway;
 
 use std::fmt::Write as _;
+use std::path::PathBuf;
 use std::sync::Barrier;
 
-use agent::KeychainStore;
+use agent::{KeychainOpenError, KeychainStore};
 use ocui_core::credentials::{
     CredentialError, CredentialStore, KEYCHAIN_SERVICE, PasswordRule, status,
 };
@@ -297,6 +298,155 @@ fn overlapping_sets_leave_one_item() {
         .filter(|i| i["acct"] == format!("{a}:bob"))
         .count();
     assert!(bobs <= 1, "{bobs}");
+}
+
+/// Four stores over one keychain, each `set` × 25 on one account with a `delete` after every
+/// fifth, all at once: every `set` returns `Ok`, every `delete` `Ok` or `NotFound`, at most one
+/// item is left, and the run ends (before the process-wide lock, the Security framework
+/// deadlocked here in 3 of 51 runs). Task 004 round 2 F2.
+#[test]
+fn racing_stores_end_in_a_defined_state() {
+    let kc = Throwaway::new();
+    let a = id();
+    let values = ["v0", "v1", "v2", "v3"];
+    let stores: Vec<KeychainStore> = values.iter().map(|_| kc.store()).collect();
+    let gate = Barrier::new(values.len());
+    std::thread::scope(|s| {
+        for (store, v) in stores.iter().zip(values) {
+            let gate = &gate;
+            s.spawn(move || {
+                gate.wait();
+                for i in 1..=25 {
+                    assert_eq!(store.set(a, &user("carol"), &pw(v)), Ok(()), "set {i}");
+                    if i % 5 == 0 {
+                        match store.delete(a, &user("carol")) {
+                            Ok(()) | Err(CredentialError::NotFound) => {}
+                            Err(e) => panic!("delete: {e:?}"),
+                        }
+                    }
+                }
+            });
+        }
+    });
+    assert!(kc.items(KEYCHAIN_SERVICE).len() <= 1);
+    match on_worker(|| read(&stores[0], a, "carol")) {
+        Ok(got) => assert!(values.contains(&got.as_str()), "{got}"),
+        Err(e) => assert_eq!(e, CredentialError::NotFound),
+    }
+}
+
+/// `set` while another process (`/usr/bin/security delete-generic-password`) deletes the same
+/// item: every `set` returns `Ok` (an add or update that finds the item gone is followed by an
+/// add), at most one item is left. Task 004 round 2 F2. Task 004 round 2 F2.
+#[test]
+fn set_while_another_process_deletes_returns_ok() {
+    let kc = Throwaway::new();
+    let store = kc.store();
+    let a = id();
+    let account = format!("{a}:dave");
+    let deleting = std::sync::atomic::AtomicBool::new(true);
+    std::thread::scope(|s| {
+        let (kc, account, deleting) = (&kc, &account, &deleting);
+        s.spawn(move || {
+            for _ in 0..40 {
+                std::process::Command::new("/usr/bin/security")
+                    .args([
+                        "delete-generic-password",
+                        "-s",
+                        KEYCHAIN_SERVICE,
+                        "-a",
+                        account,
+                    ])
+                    .arg(kc.path())
+                    .output()
+                    .unwrap();
+            }
+            deleting.store(false, std::sync::atomic::Ordering::SeqCst);
+        });
+        let store = &store;
+        s.spawn(move || {
+            let mut sets = 0;
+            while deleting.load(std::sync::atomic::Ordering::SeqCst) || sets < 20 {
+                assert_eq!(store.set(a, &user("dave"), &pw("v")), Ok(()), "set {sets}");
+                sets += 1;
+            }
+        });
+    });
+    let left = kc
+        .items(KEYCHAIN_SERVICE)
+        .iter()
+        .filter(|i| i["acct"] == account)
+        .count();
+    assert!(left <= 1, "{left}");
+}
+
+/// `in_file` builds a store only over a keychain the OS opened: every other shape is refused
+/// before a store exists, so no `set` can reach the OS's fallback (the default keychain). Task
+/// 004 round 2 sec F1.
+#[test]
+fn in_file_refuses_a_keychain_that_does_not_resolve() {
+    let kc = Throwaway::new();
+    let dir = tempfile::tempdir().unwrap();
+    let not_kc = dir.path().join("not-a.keychain");
+    std::fs::write(&not_kc, b"not a keychain").unwrap();
+    let magic_only = dir.path().join("magic-only.keychain");
+    std::fs::write(&magic_only, b"kych\0\x01\0\0garbage-after-the-magic").unwrap();
+    let truncated = dir.path().join("truncated.keychain");
+    let mut bytes = std::fs::read(kc.path()).unwrap();
+    bytes.truncate(200);
+    std::fs::write(&truncated, bytes).unwrap();
+    let dangling = dir.path().join("dangling.keychain");
+    std::os::unix::fs::symlink(dir.path().join("gone.keychain"), &dangling).unwrap();
+    let not_a_file = KeychainOpenError::NotAFile;
+    let invalid = KeychainOpenError::Os(-25295);
+    let shapes: [(&str, PathBuf, KeychainOpenError); 10] = [
+        ("missing", dir.path().join("missing.keychain"), not_a_file),
+        ("directory", dir.path().to_path_buf(), not_a_file),
+        (
+            "relative missing",
+            PathBuf::from("nope-ocui.keychain"),
+            not_a_file,
+        ),
+        ("empty", PathBuf::new(), not_a_file),
+        (
+            "missing parent",
+            PathBuf::from("/nonexistent/x.keychain"),
+            not_a_file,
+        ),
+        ("dangling link", dangling, not_a_file),
+        ("device file", PathBuf::from("/dev/null"), not_a_file),
+        ("not a keychain", not_kc, invalid),
+        ("magic only", magic_only, invalid),
+        ("truncated keychain", truncated, invalid),
+    ];
+    for (name, path, want) in shapes {
+        let got = KeychainStore::in_file(&path, kc.password()).map(|_| ());
+        assert_eq!(got, Err(want), "{name}");
+        let text = format!("{want} {want:?}");
+        assert!(
+            !text.contains(dir.path().to_str().unwrap()),
+            "{name}: {text}"
+        );
+    }
+    // Controls: the throwaway itself, and a link to it, resolve.
+    let link = dir.path().join("link.keychain");
+    std::os::unix::fs::symlink(kc.path(), &link).unwrap();
+    for path in [kc.path().to_path_buf(), link] {
+        let store = KeychainStore::in_file(&path, kc.password()).unwrap();
+        on_worker(|| store.set(id(), &user("alice"), &pw("pw")).unwrap());
+    }
+    assert_eq!(kc.items(KEYCHAIN_SERVICE).len(), 2);
+    // A locked keychain with the wrong password is refused with the OS status.
+    kc.lock();
+    let wrong = ocui_core::redact::SecretString::from("wrong-password".to_owned());
+    assert_eq!(
+        KeychainStore::in_file(kc.path(), &wrong).map(|_| ()),
+        Err(KeychainOpenError::Os(-25293))
+    );
+    assert_eq!(
+        KeychainStore::in_file(kc.path(), kc.password()).map(|_| ()),
+        Ok(())
+    );
 }
 
 #[test]

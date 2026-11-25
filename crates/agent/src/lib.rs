@@ -8,7 +8,7 @@ pub mod profiles;
 pub mod runtime;
 pub mod ui;
 
-pub use platform::KeychainStore;
+pub use platform::{KeychainOpenError, KeychainStore};
 
 use std::ffi::OsString;
 use std::path::PathBuf;

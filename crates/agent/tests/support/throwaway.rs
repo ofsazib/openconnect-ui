@@ -30,6 +30,7 @@ use tempfile::TempDir;
 pub struct Throwaway {
     _dir: TempDir,
     path: PathBuf,
+    password: SecretString,
     keychain: SecKeychain,
     _no_ui: KeychainUserInteractionLock,
 }
@@ -49,6 +50,7 @@ impl Throwaway {
         Self {
             _dir: dir,
             path,
+            password: SecretString::from(password),
             keychain,
             _no_ui: no_ui,
         }
@@ -58,8 +60,13 @@ impl Throwaway {
         &self.path
     }
 
+    /// The keychain's password.
+    pub fn password(&self) -> &SecretString {
+        &self.password
+    }
+
     pub fn store(&self) -> KeychainStore {
-        KeychainStore::in_file(&self.path).unwrap()
+        KeychainStore::in_file(&self.path, &self.password).unwrap()
     }
 
     /// Adds an item straight through the Security framework (outside the adapter).

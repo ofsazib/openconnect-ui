@@ -297,3 +297,77 @@ Self-review redone in full after the fix: rows 1, 4 and 5 updated (above table);
 | T20 `-25293` on a locked keychain                        | domain clarify, round 1: option (b) — `map_status` unchanged; T20 expects `AccessDenied` for `get`/`set`; D2, T20, T31, P7, state matrix, KL1, KL3 edited as instructed                                                                         |
 | `delete` / `delete_all_for_profile` on a locked keychain | observed `Ok` (items removed; deleting needs no unlock); domain ruling: acceptable (OS behaviour, no secret read), no map arm; T20 renamed `locked_keychain_without_prompt_refuses_read_and_write_allows_delete`, state matrix, P7, KL1 updated |
 | debug log code                                           | the adapter now logs the real OS status code on every failure (`Fail { error, code }`), as task §8 Known limit 4 says ("the debug log keeps the code"); T20 and T22 assert it                                                                   |
+
+## Fix Round 2
+
+Inputs: `004-log-rev-r1.md` (F1, F2 wording: applied by the orchestrator in db4cd04), `004-log-rev-r1-sec.md` (F3 wording: applied in db4cd04; F1, F2 below). `approach: change`.
+
+### Approach (picked before the fix)
+
+| finding | pick | why |
+| ------- | ---- | --- |
+| sec F1 (a store over a keychain that doesn't resolve; `set` falls back to the default keychain) | **safe by construction**: a `KeychainStore` exists only over a keychain that is the current default or that the OS opened. `Target` is a private closed enum (`Default`, `File(SecKeychain)`); `login()` builds `Default` (the keychain is fetched with `SecKeychainCopyDefault` on every call, so the OS's fallback and the named keychain are the same keychain); `in_file(path, password)` builds `File` only after `canonicalize` → `metadata().is_file()` → `SecKeychainOpen` → `SecKeychainUnlock(password)` all succeed, else `KeychainOpenError` (`NotAFile` / `Os(code)`). | `SecKeychainGetStatus` isn't wrapped (and `unsafe_code = "forbid"`). Probes (round 2, read-only, then add with clean-up) showed: every read call (`SecItemCopyMatching`, `SecKeychainFindGenericPassword`) answers `-25300` for a valid and an unresolvable keychain alike; a `kych` magic header check isn't enough (a 200-byte truncated copy of a real keychain and a magic-only file both fell back on add); `SecKeychainUnlock` with a password is the one safe call that opens the database: missing → `-25294`, directory/empty → `100021`, non-keychain / magic-only / truncated → `-25295`, valid → `Ok` (no prompt: the password is given). After the open, a keychain removed or truncated under the store answers `100002` / `-25295` on add, with nothing in the default keychain (probe). |
+| sec F2 (racing `set` → `Other(-67701)` / `Other(-25299)`; T24 flaky) | **closed list plus stated limits**: (a) every `KeychainStore` call holds one process-wide `Mutex<()>` (`KEYCHAIN_CALLS`) for its whole run, so in-process calls never overlap; (b) `set` is a bounded state machine over the closed conflict list — `Add` + `DUPLICATE_ITEM` → `Update`; `Add`/`Update` + gone (`ITEM_NOT_FOUND`, `INVALID_RECORD`) → `Add`; any other status → returned (default branch refuses); at most `SET_CALLS = 4` calls, the last call's status returned; (c) `map_status` maps `INVALID_RECORD` (-67701) to `NotFound`. | The 4-store probe (reviewer's sibling row) **deadlocked inside the Security framework** in 3 of 51 runs with the conflict chain alone (sample: two threads in `SecItemDelete` waiting on `KCCursorImpl::next` / `ItemImpl::dbUniqueRecord` mutexes, one in `SecItemAdd` → `KeychainImpl::exists`, one in `SecItemUpdate`): in-process overlap must not reach the OS. Cross-process overlap (another process deleting) can't be locked: `SecItemAdd` itself answered `-25300` when the item vanished during its duplicate check (1 of 60 runs before the add→add transition). |
+
+### Test table (round 2 rows)
+
+| ID | source | test | red / green | status |
+| -- | ------ | ---- | ----------- | ------ |
+| T35 | sec F1 (needs permanent test), P13 | `keychain_store.rs` :: `in_file_refuses_a_keychain_that_does_not_resolve` | table of 10 shapes built by the test: missing file, directory, relative missing `nope-ocui.keychain`, empty path, `/nonexistent/x.keychain`, dangling symlink, `/dev/null` → `Err(NotAFile)`; `b"not a keychain"`, `kych` magic + garbage, 200-byte truncated copy of a real keychain → `Err(Os(-25295))`; error Display/Debug hold no path. Controls: the throwaway and a symlink to it → `Ok`, a `set` through each lands in the throwaway (2 items); locked throwaway + wrong password → `Err(Os(-25293))`, right password → `Ok`. Red: round-1 `in_file` returned `Ok` for every refused row (reviewer table); with the `unlock` line removed the three `Os(-25295)` rows return `Ok` | pass |
+| T36 | sec F2 (4-store sibling row), deadlock | `keychain_store.rs` :: `racing_stores_end_in_a_defined_state` | 4 stores, 4 threads behind `Barrier(4)`, `set` × 25 with `delete` after every 5th: every `set` == `Ok`, every `delete` ∈ {`Ok`, `NotFound`}, ≤ 1 item, value one of the 4. Red: without `KEYCHAIN_CALLS`, 3 of 51 runs hung (nextest TIMEOUT 120 s) | pass, 60 + 60 stress runs |
+| T24 | sec F2 | `keychain_store.rs` :: `overlapping_sets_leave_one_item` (unchanged; `set` still `.unwrap()`) | ≥ 50 back-to-back runs green. Red: round 1, 5 of 20 runs `Other(-67701)` | pass, 60 + 60 stress runs |
+| T37 | sec F2 (cross-process overlap) | `keychain_store.rs` :: `set_while_another_process_deletes_returns_ok` | `/usr/bin/security delete-generic-password -s <service> -a <account> <throwaway>` × 40 in a thread while `set` loops: every `set` == `Ok`, ≤ 1 item. Red: with the round-1 transitions (add gone → returned) 3 of 60 runs got `Err(NotFound)` from the first add (`-25300`) | pass, 60 + 60 stress runs |
+| T38 | G6 default branch | `agent` lib :: `platform::keychain::tests::set_transitions_closed_list` | `next_step`: (Add, -25299) → Update; (Add\|Update, -25300\|-67701) → Add; (Update, -25299) → `None`; codes `TEST_ONLY = -4242` (defined in the test), 0, -25293, -128, -25308, -25294, -25295, 100002 → `None` for both steps; `SET_CALLS == 4` (const assert) | pass |
+| T9 | `INVALID_RECORD` arm | `core credentials::tests::map_status_closed_table` | `-67701` → `NotFound`; `-67700`, `-67702`, `-25294`, `-25295` → `Other(code)` | pass |
+
+### Guards (round 2)
+
+| guard | mechanism | invariant | threat line | closed allow-list / default branch |
+| ----- | --------- | --------- | ----------- | ---------------------------------- |
+| G5 keychain target | by construction: `Target` is private; `login()` and `in_file()` are the only constructors of `KeychainStore` | every add names a keychain that is the current default or one the OS opened before the store existed | a secret written into a keychain the store doesn't own (the OS's default fallback), out of reach of `delete` | `in_file`: `canonicalize` Ok **and** `is_file` **and** `SecKeychainOpen` Ok **and** `SecKeychainUnlock` Ok; every `?` / `return Err` is the refusal (`keychain.rs` `in_file`); T35 rows built by the test |
+| G6 set transitions | closed `match` in `set_inner` | at most 4 `SecItem` calls; only the conflict statuses continue | a racing `set` spinning, or reporting an internal conflict as `Other` | `next_step`: `(Add, DUPLICATE_ITEM)` → Update; `(_, gone)` → Add; `_ => None` → `set_inner` returns `Err(Fail::os(e))` (default refuses); T38 (test-defined code), T24, T36, T37 |
+
+### Siblings (class: "every operation of a store targets the one keychain it names"; "status codes of racing writes")
+
+| sibling | same effect | covered? | test / known limit |
+| ------- | ----------- | -------- | ------------------ |
+| `KeychainStore::login` | add falls back to the default | yes: the keychain is the current default, fetched per call | by construction; no test may open the login keychain (AC 7) → KL-R2-1 |
+| `KeychainStore::in_file` | same | yes | T35 |
+| `Throwaway::store` (tests) | same | through `in_file` | T35 controls |
+| `Throwaway::add_raw` (tests) | add with `kSecUseKeychain` | its keychain comes from `CreateOptions::create` (the OS created and opened it) | all adapter tests |
+| `get` racing a delete | `-67701` | `map_status` → `NotFound` | T9 |
+| `delete` racing a delete | `-67701` | `map_status` → `NotFound` | T9, T36 |
+| `delete_all_for_profile` per-item delete | gone mid-loop | `is_gone` (both codes) skips | T19, T36 lock |
+| `set` add / update | `-25299`, `-25300`, `-67701` | G6 | T24, T36, T37 |
+| other processes writing the same item | can't be locked | G6 | T37; KL-R2-3 |
+| `grep -rn "SecKeychain::open\|SecKeychain::default\|set_location\|ItemAddOptions" crates/` | — | hits: `keychain.rs` (`in_file`, `keychain`, `login`, `add_item`), `tests/support/throwaway.rs` (`add_raw`) only | — |
+
+### Known limits (round 2; task doc §8 rows for the orchestrator below)
+
+1. KL-R2-1 — `login()` fetches the default keychain on every call; if the user changes the default keychain while the Agent runs, new items go to the new default and items in the old one read `NotFound`. Between the fetch and the add the default could change; the OS fallback would then still be the (new) default. Not tested (no test opens the login keychain).
+2. KL-R2-2 — every `KeychainStore` call in the process is serialized by one lock; a call waiting on a macOS prompt holds every other Keychain call of the Agent until the prompt is answered.
+3. KL-R2-3 — against other processes writing the same item, `set` makes at most 4 calls; if the item is removed during each of them `set` returns `NotFound` (the item may be absent); `-67701` (`errSecInvalidRecord`) is reported as `NotFound`, so a record the OS calls invalid for another reason also reads `NotFound`.
+4. KL-R2-4 — a keychain file removed or replaced after `in_file` succeeded: add answers `Other(100002)` / `Other(-25295)` with nothing in the default keychain (round-2 probe); no permanent test, since a regression would write the test literal into the developer's default keychain.
+5. KL-R2-5 — `in_file` unlocks the keychain with the given password; on a keychain that is already unlocked the OS does not check the password (probe: wrong and empty passwords → `Ok`).
+
+### Doc fixes (task doc: the orchestrator applies; others: in the fix commit)
+
+| file:line | old | new |
+| --------- | --- | --- |
+| `docs/03-backlog/tasks/p01-mvp/004-keychain-password-store-per-profile.md:98` (KL5) | `The adapter makes a fixed, bounded number of OS calls per operation (get and delete: one; set: at most three, add → update → add; delete_all_for_profile: one search plus one delete per matching item) and never retries;` | `The adapter makes a fixed, bounded number of SecItem calls per operation (get and delete: one; set: at most four, each chosen by the last one's status — a duplicate leads to an update, an item removed by another process to an add; delete_all_for_profile: one search plus one delete per matching item), plus one SecKeychainCopyDefault per call in the login() store, and never retries on any other status; all calls of the process run one at a time (one lock), so a call waiting on a prompt holds the others;` |
+| same file, §8 Known limits, new 9 | — | `9. A KeychainStore exists only over the current default keychain (login(), fetched on each call) or a keychain file the OS opened and unlocked (in_file(); anything else is refused with KeychainOpenError), because the OS adds an item whose target keychain doesn't resolve to the default keychain. login() follows a change of the default keychain: items in the old default then read NotFound. A file removed or replaced after in_file() answers Other(100002) / Other(-25295) (not a permanent test).` |
+| same file, §8 Known limits, new 10 | — | `10. errSecInvalidRecord (-67701, an item removed during the call) is reported as NotFound; set returns NotFound only when other processes removed the item during each of its four calls.` |
+| same file KL6 (line 99) | `not the login() / in_file() constructors (neither shows a prompt).` | `not the login() / in_file() constructors (neither shows a prompt: in_file() unlocks with the given password).` |
+| this plan D7, _Operations_ `set` row, KL10, P6 | add → update → add once | superseded by G6 above (at most 4 calls, closed transitions) |
+| this plan _Self-review_ row 3 (Locks) | one `Mutex` in `MemoryCredentialStore` … no other lock | plus `KEYCHAIN_CALLS` (process-wide, held for each `KeychainStore` call; nothing else locked while held; the two locks never nest) |
+| `README.md:101-104` | (sentence ends at "unchanged.") | adds: `KeychainStore::in_file` refuses a path that is not a regular file or that the OS can't open and unlock as a keychain (T35), so a wrong test path can't make an add fall back to the default keychain. (done) |
+| `crates/core/src/credentials/mod.rs` `set` doc, `status`, `map_status` doc | — | `NotFound` case of `set`; `INVALID_RECORD`; table names it (done) |
+
+### Step-by-step (done in the fix commit)
+
+1. `core/credentials/mod.rs`: `status::INVALID_RECORD = -67701`; `map_status` arm `ITEM_NOT_FOUND | INVALID_RECORD → NotFound`; T9 rows; `set` errors doc.
+2. `agent/platform/keychain.rs`: `Target`, `KeychainOpenError`, `login()` (probe default, store `Default`), `in_file(path, &SecretString)` (canonicalize, is_file, open, unlock), `keychain()` per call, free `query` / `add_item`, `is_gone(code)`, `Step` + `next_step` + `SET_CALLS` state machine (T38 unit test), `KEYCHAIN_CALLS` + `one_call_at_a_time()` taken after `off_main_thread()` in the 4 trait methods; module docs.
+3. `agent/lib.rs`, `platform/mod.rs`: export `KeychainOpenError`.
+4. `tests/support/throwaway.rs`: keeps the password (`SecretString`), `password()`, `store()` passes it.
+5. `tests/keychain_store.rs`: T35, T36, T37.
+6. Stress: `cargo nextest run -p agent --test keychain_store -E '<T24|T36|T37>' --stress-count 60`, twice.
