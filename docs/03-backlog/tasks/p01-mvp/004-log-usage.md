@@ -9,4 +9,4 @@ PR:
 | 1     | task-implementer      | Opus  | build             | partial           | 222,276 | 74        | 9m 10s   |
 | 1     | openconnect-ui-domain | Opus  | clarify           | answered          | 55,795  | 7         | 1m 40s   |
 | 1     | task-implementer      | Opus  | build (resumed)   | partial           | 246,505 | 91        | 14m 36s  |
-| 1     | openconnect-ui-domain | Opus  | clarify (resumed) | answered          | pending | pending   | pending  |
+| 1     | openconnect-ui-domain | Opus  | clarify (resumed) | answered          | 60,111  | 3         | 30s      |
