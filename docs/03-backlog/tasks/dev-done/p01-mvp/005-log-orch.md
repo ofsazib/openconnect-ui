@@ -51,7 +51,12 @@ task: 005 · branch: task/005-openconnect-argument-builder-and-pinned-root-owned
 - 2026-11-25 23:30 — task doc Known limit 8 (plan item, install `--version` as root) added so §8 and the plan share one numbering; Known limit 11 records the deferred killpg-after-reap note (006).
 - 2026-11-25 23:46 — r2 note 1 (Helper binary in /Library/PrivilegedHelperTools not ACL-checked; inheritable ACL window between cp and chmod -N on helper.new) defer, guard — needs a task (with Known limit 7, "helper-install.sh: pin tool paths under sudo"); KL 10 widened with the reviewer's text (doc-only, after pass_sha); PR human-review section.
 - 2026-11-25 23:46 — r2 note 2 (exacl logs via `log`, no tracing-log bridge, nothing reaches the Helper log) accept — no output, no data leak.
+- 2026-11-25 23:31 — correction: the timeline rows stamped 23:30, 23:45 and 23:46 were written with estimated times, not `date`; the real time of the In Review / archive commit (3c6c363) is 23:31. Rows left as written (append-only).
 
 ## Related logs
 
 - [005-log-usage.md](005-log-usage.md)
+- [005-log-plan.md](005-log-plan.md)
+- [005-log-rev-r1-plan.md](005-log-rev-r1-plan.md), [005-log-rev-r1-plan2.md](005-log-rev-r1-plan2.md)
+- [005-log-imp-r1.md](005-log-imp-r1.md), [005-log-rev-r1.md](005-log-rev-r1.md), [005-log-rev-r1-sec.md](005-log-rev-r1-sec.md)
+- [005-log-imp-r2.md](005-log-imp-r2.md), [005-log-rev-r2.md](005-log-rev-r2.md)
