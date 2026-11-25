@@ -1,0 +1,138 @@
+# Agent rules (shared by the spawned roles)
+
+The short set of loop rules that `task-implementer` and `task-reviewer` need. The orchestrator's
+full loop is in `ORCHESTRATION.md`; spawned agents don't read it.
+
+## Read budget (what to read per task type)
+
+Read what your row names, nothing more by default; open another file only for a section a
+finding, the task doc or a topic map points at.
+
+| What | Who | Read |
+| --- | --- | --- |
+| Your role file (brief) + this file | every spawn | always |
+| The task doc, `<id>-log-plan.md` | every spawn | always (a fix round: the parts the findings cite) |
+| `requirements.md` rows | every spawn | only the `fr_refs` rows, by `grep -n -E 'FR-A\|FR-B'`; never the whole file |
+| `docs/01-technical-specs/07-coding-standards/general.md` | every spawn | always |
+| `docs/01-technical-specs/07-coding-standards/app.md` core | every spawn | always |
+| `docs/01-technical-specs/07-coding-standards/app/<topic>.md` | every spawn | each row of its _Topic map_ that matches the diff or the scope |
+| `implementer-rare.md`, `reviewer-rare.md` | that role | only the section a step points to or whose trigger fired |
+| `stack-checks.md` | the reviewer | only the section of each app the diff touches |
+| `.claude/rationale/<role>.md` | that role | optional: only a section a step or finding points to; no step needs it |
+| `spec_refs` sections | every spawn | only the cited sections (Section 14 summarizes them) |
+| The review log(s), the impl log | fix rounds, the reviewer | the latest |
+
+## App commands
+
+| App | Path | Full gate | Lint + types + tests on files | Related tests | Tools up / down |
+| --- | --- | --- | --- | --- | --- |
+| app | `.` | `make check` | `make x CMD="<lint, format check, type check and cargo nextest on the files>"` | `make test-related` | `make tools-up` / `tools-down` |
+
+## Run level
+
+Every implementer and reviewer spawn prompt gives `run: quick | full` (`quick` is the default).
+A missing `run:` → `result: blocked` / `verdict: FAIL`. `full` is everything below. Never edit
+or delete `.claude/state/run-level`; only the orchestrator writes it. `quick` is a **closed list**; it
+wins over every other run rule in the briefs, rare files and this file:
+
+- **Runs (implementer, after the build):** lint and type check on every touched file, the test
+  cases for the changed files (path or name filter, through `make ... x`), and the probes for the
+  changed files.
+- **Never runs (quick, any role):** `preflight` (scoped or `FULL=1`), `test-related` (any app),
+  `check`, `test`, a whole-suite
+  test run with no path. The `run-level-guard` hook blocks the make targets; never route around it
+  (a raw test runner, another wrapper). A blocked command is a mistake to drop, not a step to retry.
+- **Implementer:** its final run is the _Runs_ list above on a clean tree at the last code commit
+  (exit 0, that SHA, in _Commands run_), then the claims list `node scripts/claims-scan.mjs`
+  (`task-implementer.md` step 6).
+  Preflight is not run; no `green` needs it at quick.
+- **Reviewer:** runs no tests and no `make` test or check target. It reads the implementer's
+  _Commands run_ rows as evidence, and runs the claims list (`node scripts/claims-scan.mjs`). A test it needs and cannot find in
+  that evidence is logged as "not run (quick)", never run.
+- **Both:** the log's first lines say `run: quick`, and _Not run_ lists "preflight,
+  test-related: run level quick". Nothing else goes under _Not run_ for this reason.
+- **Overlap:** while another task's preflight run is in progress, your own test runs wait
+  for it to end; plan and doc steps do not. A single-task run uses the main checkout and creates
+  no worktree; a parallel run (`parallel-tasks`) uses its own worktree. Never share a checkout
+  between two tasks.
+
+## Who runs what
+
+- **Implementer:** only the tests it wrote or changed (plus lint and types on touched files).
+  Prefer the `test-related` target over hand-picking paths. It never runs the full gate, never
+  makes a clean copy, and an orchestrator spawn prompt must never ask it to — not even to
+  demonstrate a gate-stability AC (chase that with the smallest tool that proves it, e.g.
+  `test-related`, or escalate to the orchestrator for a reviewer-led check, rather than looping
+  the implementer through full gate runs).
+- **Reviewer:** the new tests first; then, only if they pass and nothing blocks, `test-related`
+  per app it reviews (`make test-related`), scoped to the diff, on the
+  task branch's own working tree — **no clean copy, no full `make check`** (a deliberate trade of
+  the full-suite, isolated check for speed). A test that fails here is rerun alone once: passes
+  alone → recorded as a flake; fails alone → FAIL. **Concurrency and race tests are never
+  flakes:** one that fails here is a FAIL even if it passes alone. No full gate, no clean copy,
+  no third run. The reviewer's log always says "full gate not run, by policy" — full-suite
+  coverage rests on the developer's own manual `/run-full-gate` and, later, workflow runs; treat
+  closing that gap as overdue.
+  - **The reviewer doesn't repeat green runs:** the tests the diff adds or changes, then
+    `test-related`. It reruns the implementer's set only when a test it ran fails.
+  - **Reuse of the implementer's run.** The implementer's final writing run per app
+    (app: `test`) goes through `scripts/write-test-evidence.mjs` and writes an
+    untracked evidence report (`.test-evidence.json` and the runner's raw report, in the app's
+    folder). The
+    reviewer's step 4.0 runs `node scripts/test-evidence.mjs check --app <app> --task-doc <task doc>`
+    per app and skips rerunning the implementer's tests only on `reuse: yes`: the run was on the
+    same commit, or on an earlier one that HEAD changes only by the task's own log files
+    (`<phase>/<id>-log-<name>.md` under `docs/03-backlog/tasks` or `docs/03-backlog/tasks/dev-done`), on a clean tree, with 0 failures in
+    the raw report, over a selection that covers the diff (or the whole suite). A `security_sensitive` or `data_loss`
+    task gets no reuse.
+- **Full-suite-only failures are Bug tasks, not review FAILs.** A reviewer never runs, and never
+  waits on, a root or clean-copy full gate (`make check` from the repo root, a fresh checkout, a
+  gate another session holds). A failure seen only in a developer's `/run-full-gate` (it does not
+  reproduce in the task's new tests or its `test-related` run) becomes a `Bug` task through
+  `create-task`; it never FAILs, reopens or holds a task's review.
+- **Long commands in the background.** A command expected to take over 4 minutes (a full suite,
+  a 20-run loop) runs in the background and is polled, so the prompt cache doesn't expire while
+  the agent waits. Anything shorter runs in the foreground: prefer the foreground.
+- **Background-poll guard.** Before each wait on a background command, first check whether it
+  is still running (its completion or kill notice, its exit status, or its process gone). Never
+  wait on, or sleep for, a background command that has ended: read its result and go on. An
+  abnormal end counts as ended too: a signal (`Terminated`, `Killed`, a host sleep that stopped
+  it), a non-zero exit or a time-limit stop. Then don't wait: rerun it in the foreground (Bash
+  timeout 600000), or report it under _Not run_ if it can't finish there.
+- **Heavy-run lock.** Heavy runs (large `test-related` runs; the list is in
+  `.claude/PARALLEL.md` → _Heavy-run lock_) wait for the host's heavy-run lock. A run that gives up at the deadline exits 75 (make:
+  `Error 75`) with `heavy-run lock deadline passed (held by …)` and ran nothing: report
+  `result: partial` with that line as the reason (the step is under _Not run_), never a test
+  failure, and never retry in a loop.
+- **Worker counts.** In a parallel worktree, `.worktree.local` sets each app's test worker count
+  to its share of the host's cores, with 2–3 cores kept free; the test targets use it. Set a
+  worker count only through the app's make variable, which the Makefile checks against the cap.
+  Never a runner worker flag inside `make x CMD=…`. (The cap: `.claude/PARALLEL.md` → _Worker
+  counts_.)
+- **Known flakes.** A load-sensitive test (not a race test) that fails in the gate and passes
+  alone is a flake, not a finding. Fix it in its own follow-up task (`create-task`). A test made
+  deterministic is no longer a flake: a failure of it is a finding.
+- **Known failures.** A test or check that fails on something the task's diff doesn't touch:
+  look it up in `docs/03-backlog/known-failures.md`. Listed → record `known (<Id>)` in _Not run_ or the
+  review log and go on; it is never a finding and never triaged again. Not listed → run it once at
+  `origin/dev` (`git stash` or a scratch worktree, never a commit); fails there too → add a
+  row (tracking task `needed`) in the task's commit and go on; passes there → the task broke it,
+  treat it as the task's failure. A concurrency or race test is never "known".
+- **Scope of effort.** Section 13, the ACs, Section 8 and Section 8b define "done". Extras
+  (mutation testing, a real external service stack where fakes cover it, more e2e than the task
+  names) only when the spawn prompt asks for them; otherwise the agent says in its log that it
+  scoped to the checklist.
+- **The state matrix applies** when the task is `security_sensitive: true` **or** the diff
+  re-checks a state, proof or lock under a row lock (account lock, replaced MFA seed, revoked
+  session, changed password, consumed code). Then the implementer tests, and the reviewer probes,
+  every route × proof type × state × allowed role (see both agent files).
+- **One tool call per step.** Tools run on the host. Every test, lint and type run goes through
+  `make ... x CMD="..."`, combined into one call where possible (lint, format check, type check
+  and the tests in one `CMD`). `make tools-up` is still the first call of a run (kept for the
+  make contract; with tools on the host it does nothing).
+- **No repeated test runs.** The reviewer reuses the implementer's test run only through the
+  checker (`scripts/test-evidence.mjs`, reviewer step 4.0): same commit, or a later commit that
+  changes only the task's own log files; never for a `security_sensitive` or `data_loss` task. Even then
+  it reruns race and concurrency tests the diff adds or changes. The implementer's _Commands run_ still
+  records each command, its exit code and SHA; outside `run: quick` the reviewer does not take a
+  result from those rows as proof.

@@ -1,0 +1,60 @@
+{
+  "attribution": { "commit": "", "pr": "" },
+  "permissions": {
+    "allow": [
+      "Bash(make help:*)",
+      "Bash(make lint:*)",
+      "Bash(make typecheck:*)",
+      "Bash(make test:*)",
+      "Bash(make test-related:*)",
+      "Bash(make security:*)",
+      "Bash(make check:*)",
+      "Bash(make preflight:*)",
+      "Bash(make tools-up:*)",
+      "Bash(make tools-down:*)",
+      "Bash(make build:*)",
+      "Bash(node scripts/claims-scan.mjs:*)",
+      "Bash(node scripts/merge-recheck.mjs:*)",
+      "Bash(node scripts/stale-paths.mjs:*)",
+      "Bash(node scripts/test-evidence.mjs:*)",
+      "Bash(node scripts/write-test-evidence.mjs:*)",
+      "Bash(bash scripts/task-status.sh:*)",
+      "Bash(scripts/task-status.sh:*)",
+      "Bash(bash scripts/heavy-lock.sh:*)",
+      "Bash(scripts/heavy-lock.sh:*)",
+      "Bash(bash scripts/worktree-env.sh:*)",
+      "Bash(scripts/worktree-env.sh:*)"
+    ]
+  },
+  "statusLine": {
+    "type": "command",
+    "command": "node \"$CLAUDE_PROJECT_DIR/.claude/hooks/usage-status.mjs\"",
+    "refreshInterval": 60
+  },
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Agent|SendMessage",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"$CLAUDE_PROJECT_DIR/.claude/hooks/usage-gate.mjs\""
+          }
+        ]
+      },
+      {
+        "matcher": "Bash|PowerShell",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"$CLAUDE_PROJECT_DIR/.claude/hooks/git-guardrails.mjs\""
+          },
+          {
+            "type": "command",
+            "command": "node \"$CLAUDE_PROJECT_DIR/.claude/hooks/run-level-guard.mjs\""
+          }
+        ]
+      }
+    ]
+  }
+}

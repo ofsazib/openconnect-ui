@@ -1,0 +1,113 @@
+# OpenConnect UI — requirements
+
+A native macOS menu-bar app, written in Rust, that manages VPN connections made with the
+`openconnect` CLI (Homebrew, v9.x). Credentials live in the macOS Keychain, connections recover
+on their own, and day-to-day use never needs a terminal.
+
+## Users and scope
+
+- Single user on their own Mac (Apple Silicon and Intel, macOS 13+).
+- Wraps the installed `openconnect` binary; does not reimplement VPN protocols.
+- Supported protocols: everything openconnect supports (`anyconnect`, `gp`, `pulse`, `nc`,
+  `f5`, `fortinet`, `array`). AnyConnect/ocserv is the primary target.
+
+## Vocabulary
+
+| Term | Meaning |
+|---|---|
+| Profile | One saved VPN endpoint: name, server URL, protocol, username, auth group, options |
+| Agent | The menu-bar app, runs as the logged-in user |
+| Helper | Privileged daemon (root) that starts and stops `openconnect` |
+| Session cookie | Token from `openconnect --authenticate`, reused to reconnect without re-entering MFA |
+| Trusted network | A Wi-Fi SSID / network on which the app auto-disconnects or never auto-connects |
+
+## Architecture
+
+Two Rust binaries in one Cargo workspace, plus a shared crate:
+
+- **`agent`** (user, menu bar): tray icon and menu, settings window, Keychain access,
+  notifications, reconnect policy, network/sleep monitoring. No Dock icon
+  (`LSUIElement` / accessory activation policy).
+- **`helper`** (root, LaunchDaemon): the only component that runs `openconnect`. Accepts
+  commands over a Unix domain socket, verifies the peer's UID/code signature, never touches the
+  Keychain. Installed once via `SMAppService` (or an admin-prompt installer in dev builds).
+- **`core`** (lib): profile model, IPC protocol (serde, versioned), openconnect argument
+  builder, log parser, reconnect state machine. All pure Rust, unit-tested on any OS.
+
+Secrets path: Keychain → agent → socket → helper → `openconnect` **stdin**
+(`--passwd-on-stdin` / `--cookie-on-stdin`). Secrets never appear in argv, env, logs or files.
+
+Candidate crates (to confirm in an ADR): `tray-icon` + `muda` (menu bar), `egui`/`eframe` or
+`slint` (settings window), `security-framework` (Keychain), `objc2` family (NSWorkspace sleep/wake,
+SMAppService, UserNotifications), `system-configuration` (network change), `tokio`, `serde`,
+`toml`, `tracing`.
+
+## Features
+
+### MVP (phase 1)
+
+1. **Menu-bar control** — icon reflects state (disconnected / connecting / connected /
+   reconnecting / error). Menu: connect/disconnect per profile, current status line (profile,
+   assigned IP, uptime), "Settings…", "View logs", "Quit".
+2. **Profiles** — add, edit, delete, duplicate. Stored as TOML in
+   `~/Library/Application Support/<app>/profiles.toml` (no secrets in it).
+3. **Keychain passwords** — password stored per profile as a generic-password item
+   (service = app bundle ID, account = `profile-id:username`). "Remember password" toggle;
+   "Forget password" action. Prompt dialog when no password is stored or auth fails.
+4. **Connect / disconnect** via the helper, with clean teardown (SIGINT → wait → SIGTERM) so
+   routes and DNS are restored.
+5. **Auto-reconnect**
+   - openconnect's own `--reconnect-timeout` handles short drops.
+   - When the process exits unexpectedly: retry with exponential backoff + jitter
+     (e.g. 2s → 60s cap), reusing the session cookie first, falling back to full auth.
+   - Re-check on network change and on wake from sleep; disconnect cleanly before sleep.
+   - Give up after N failures or on auth rejection, and notify.
+6. **Server certificate pinning** — on first connect show the fingerprint, store it in the
+   profile, pass `--servercert`; warn loudly on mismatch.
+7. **Notifications** — connected, disconnected, reconnecting, failed (with reason).
+8. **Logs** — rolling log file (secrets redacted), "View logs" opens it; `tracing` levels.
+
+### Phase 2
+
+9. **MFA / TOTP** — prompt for OTP; optionally store a TOTP secret in Keychain and use
+   `--token-mode=totp`.
+10. **SAML / SSO** — `--external-browser` flow for gateways that require web login.
+11. **Launch at login** (`SMAppService.mainApp`) and **connect on launch** per profile.
+12. **Trusted networks** — don't auto-connect (or disconnect) on listed SSIDs.
+13. **Split tunnel / custom routing** — per-profile vpnc-script path (e.g. `vpn-slice`)
+    and extra routes; per-profile DNS override.
+14. **Statistics** — bytes in/out, connection history.
+15. **Global hotkey** to toggle the default profile.
+
+### Phase 3 (nice to have)
+
+16. Kill switch (pf rules blocking non-tunnel traffic while "connected" is desired).
+17. Import profiles from AnyConnect XML / openconnect command lines.
+18. Auto-update (Sparkle-compatible appcast), signed + notarized DMG via CI.
+19. CLI companion (`ocui connect work`) talking to the same helper.
+
+## Non-functional
+
+- **Security:** helper socket `0600`/root-owned group, peer check on every connection;
+  helper only accepts the fixed command set (no arbitrary args/paths from the agent beyond
+  validated profile fields); openconnect path pinned and verified.
+- **Reliability:** helper survives agent crashes; agent reattaches to a running session on
+  restart.
+- **Performance:** idle agent < 30 MB RSS, ~0% CPU.
+- **Packaging:** `.app` bundle with embedded helper and LaunchDaemon plist; Developer ID
+  signing + notarization for release builds.
+
+## Build and test
+
+- Rust stable via rustup; `cargo fmt`, `cargo clippy -D warnings`, `cargo test`,
+  `cargo deny` (licences/advisories) as the gate.
+- **Native toolchain, not Docker:** the agent and helper use macOS-only APIs, so `make check`
+  must run on the host (keel `docker_toolchain: false`). `core` stays platform-neutral so most
+  logic is tested without macOS.
+- Integration test against a local `ocserv` (Docker) for connect / reconnect / cookie reuse.
+
+## Walking skeleton
+
+Workspace with the three crates; agent shows a tray icon with a "Quit" item; helper starts,
+listens on its socket and answers `ping`; `core` has the IPC types with a round-trip test;
+`make check` runs fmt + clippy + tests on macOS.

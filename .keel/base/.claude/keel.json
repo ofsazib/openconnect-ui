@@ -1,0 +1,80 @@
+{
+  "keel": "0.10.1",
+  "project": {
+    "name": "OpenConnect UI",
+    "slug": "openconnect-ui",
+    "summary": "A native macOS menu-bar app, written in Rust, that manages OpenConnect VPN connections for a single user: Profiles, Keychain-stored credentials, auto-reconnect and a privileged Helper that runs openconnect.",
+    "terms": [
+      "Profile",
+      "Agent",
+      "Helper",
+      "Session cookie",
+      "Tunnel",
+      "Connection state",
+      "Reconnect policy",
+      "Trusted network",
+      "Server fingerprint"
+    ]
+  },
+  "vcs": {
+    "host": "github",
+    "remote": "github.com/ofsazib/openconnect-ui",
+    "base": "dev",
+    "release": "main"
+  },
+  "components": [
+    {
+      "name": "app",
+      "path": ".",
+      "pack": "rust-desktop"
+    }
+  ],
+  "architecture": {
+    "style": "hexagonal",
+    "patterns": [
+      "ports and adapters",
+      "state machine",
+      "message passing"
+    ],
+    "notes": "One Cargo workspace: crates/core (OS-neutral domain: Profile, Connection state machine, Reconnect policy, IPC messages, openconnect argument builder and log parser), crates/agent (menu-bar app: tray-icon + muda, eframe/egui windows, macOS adapters in platform/), crates/helper (root LaunchDaemon that owns the Tunnel). OS services (Keychain, launchd/SMAppService, notifications, network change, sleep/wake, the openconnect process) are ports owned by core/agent and implemented in platform/; logic is tested against fakes. Logs stay local (rolling tracing file, secrets redacted); no telemetry."
+  },
+  "custom_invariants": [
+    {
+      "title": "Helper command set",
+      "rule": "The privileged Helper accepts only its fixed, versioned command set over its Unix socket, checks the peer (uid, and code signature in release builds) on every connection, and never takes a path, program or free-form argument from the Agent; the openconnect binary path is pinned and checked before use.",
+      "review": "Each new or changed command has tests for a malformed frame, an oversize frame, an unknown version and a wrong peer, each refused with nothing started."
+    },
+    {
+      "title": "VPN credentials only in the Keychain",
+      "rule": "The VPN password, TOTP secret and Session cookie are the only secrets stored reversibly, and only in the macOS Keychain (service = bundle id); the Agent reads them just in time, holds them as SecretString, and they reach openconnect only on its stdin (--passwd-on-stdin / --cookie-on-stdin) — never in argv, env, profiles.toml, logs, IPC error messages or crash output. Any other stored secret follows the hashing rule.",
+      "review": "No credential appears in a Command argument list, environment, config file, log line or Debug output in the diff; a test asserts the built openconnect argv contains no secret and the redacted Debug output of every secret-holding type."
+    }
+  ],
+  "process": {
+    "auto_merge": true,
+    "security_sensitive": true,
+    "plan_review": true,
+    "usage_gate": true,
+    "parallel": true,
+    "agents_md": true,
+    "docker_toolchain": false
+  },
+  "phases": [
+    {
+      "id": "p00-foundation",
+      "title": "Foundation"
+    },
+    {
+      "id": "p01-mvp",
+      "title": "MVP: menu bar, Profiles, Keychain, connect and auto-reconnect"
+    },
+    {
+      "id": "p02-auth-automation",
+      "title": "MFA, SSO, launch at login, Trusted networks, split tunnel"
+    },
+    {
+      "id": "p03-hardening-release",
+      "title": "Kill switch, import, signed and notarized releases"
+    }
+  ]
+}

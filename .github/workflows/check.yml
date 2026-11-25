@@ -1,0 +1,23 @@
+# Seeded by keel: the same gates the task loop runs, so they hold outside Claude too.
+name: check
+on:
+  pull_request:
+  push:
+    branches: [dev, main]
+permissions:
+  contents: read
+concurrency:
+  group: check-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  app:
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: install the pinned host tools
+        run: make host-tools
+      - name: make check (includes security)
+        run: make check

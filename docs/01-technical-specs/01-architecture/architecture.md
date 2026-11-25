@@ -1,0 +1,61 @@
+# Architecture — OpenConnect UI
+
+Style: **hexagonal**. Patterns: ports and adapters, state machine, message passing.
+
+One Cargo workspace: crates/core (OS-neutral domain: Profile, Connection state machine, Reconnect policy, IPC messages, openconnect argument builder and log parser), crates/agent (menu-bar app: tray-icon + muda, eframe/egui windows, macOS adapters in platform/), crates/helper (root LaunchDaemon that owns the Tunnel). OS services (Keychain, launchd/SMAppService, notifications, network change, sleep/wake, the openconnect process) are ports owned by core/agent and implemented in platform/; logic is tested against fakes. Logs stay local (rolling tracing file, secrets redacted); no telemetry.
+
+This file is the map every task follows. `/keel-init` fills the sections below from the interview;
+keep it short and change it only with an ADR in `docs/01-technical-specs/01-architecture/decisions/`.
+
+## Components
+
+- `app` (`.`, desktop) — Rust native desktop / menu-bar app (macOS first): tray-icon + muda, eframe/egui windows, objc2 AppKit interop, security-framework Keychain, tokio; .app bundle, codesign + notarytool. Layout and layering: `docs/01-technical-specs/07-coding-standards/app.md`.
+
+## Boundaries and dependencies
+
+```text
+crates/core     ← no OS crates, #![forbid(unsafe_code)]
+  domain/       Profile, Connection state, Reconnect policy, Server fingerprint
+  ipc/          versioned, length-prefixed serde messages (Agent ⇄ Helper)
+  openconnect/  argument builder (never takes a secret) and output/log parser
+  ports/        traits: Keychain, Notifier, NetworkEvents, PowerEvents, TunnelRunner, Clock
+crates/agent    → core          (user process, main-thread event loop)
+  ui/           tray + muda menu, egui windows, rendered from one state value
+  runtime/      tokio tasks: Helper client, Reconnect policy driver, event fan-in
+  platform/     macOS adapters for the ports (security-framework, objc2, SystemConfiguration)
+crates/helper   → core          (root LaunchDaemon)
+  server/       socket listener, peer check, command dispatch
+  platform/     TunnelRunner adapter: spawns pinned openconnect, writes secrets to stdin, signals
+```
+
+- `agent` and `helper` never depend on each other; they share only `core::ipc`.
+- Only `platform/` modules touch the OS; everything else is tested against fakes of `core::ports`.
+- The Helper never reads the Keychain or a config file the Agent writes; it gets one validated
+  command at a time.
+
+## Data
+
+- `profiles.toml` in `~/Library/Application Support/<bundle id>/` — owned by the Agent; versioned
+  serde with a migration per old version; written atomically; no secrets.
+- Keychain generic-password items (service = bundle id): VPN password, TOTP secret, Session cookie
+  — owned by the Agent; removed by "Forget password" or Profile deletion.
+- Logs in `~/Library/Logs/<bundle id>/` (Agent) and a root-owned log for the Helper; rolling, a few
+  days kept; secrets redacted by type.
+- No database, no sync, no telemetry.
+
+## Cross-cutting
+
+- **Auth:** none of its own; the VPN gateway authenticates. The Helper authorizes the Agent by
+  peer UID (and code signature in release builds).
+- **Errors:** `thiserror` enums in `core`, `anyhow` at binary edges; IPC replies carry a typed
+  error code, never a secret or raw openconnect output containing one.
+- **Logging:** `tracing`, structured fields, local files only.
+- **Config and secrets:** see _Data_; secrets as `SecretString`, reach openconnect only on stdin.
+- **Background work:** tokio runtime owned by each binary's `main`; nothing blocks the Agent's
+  main thread.
+- **OS events:** network change and sleep/wake arrive through `NetworkEvents` / `PowerEvents`
+  and feed the Reconnect policy as messages.
+
+## Security
+
+Threat model: `docs/01-technical-specs/05-security/threat-model.md`. Invariants: `AGENTS.md` → _Non-negotiable invariants_.

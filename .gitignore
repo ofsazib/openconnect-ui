@@ -1,0 +1,14 @@
+# Personal Claude Code settings (shared ones live in .claude/settings.json)
+.claude/settings.local.json
+
+# Workflow state (run level, usage hold), local only. No trailing slash: in a task worktree it is
+# a symlink to the main checkout's (scripts/worktree-env.sh).
+.claude/state
+
+# Task worktrees made by the parallel-tasks skill (.claude/PARALLEL.md)
+.claude/worktrees/
+
+# Each component's per-worktree names and worker counts (scripts/worktree-env.sh), and the temp
+# file an interrupted run leaves next to it
+.worktree.local
+.worktree.local.*
