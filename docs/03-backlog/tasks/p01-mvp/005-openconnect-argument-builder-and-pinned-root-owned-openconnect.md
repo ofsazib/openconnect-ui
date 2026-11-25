@@ -27,8 +27,8 @@ process running as the user could swap the binary the root Helper runs.
 
 ## 2. Scope
 
-- `ocui-core::openconnect::args`: `build(profile, auth: AuthInput) -> Vec<OsString>` with the
-  closed flag list:
+- `ocui-core::openconnect::args`: `build(profile: &ProfileFields, auth: AuthInput) -> Vec<OsString>`
+  (001's validated fields; a `Profile` passes `profile.fields()`) with the closed flag list:
   `--protocol=<p>`, `--user=<username>`, `--authgroup=<g>` (if set), `--passwd-on-stdin` or
   `--cookie-on-stdin` (by `AuthInput::Password | Cookie`), `--non-inter`,
   `--servercert=<pin-sha256:…>` (if set), `--reconnect-timeout=<n>` (if set),
@@ -41,9 +41,11 @@ process running as the user could swap the binary the root Helper runs.
   root-owned and not group/world-writable; then runs the binary with `--version` (no shell, 5 s
   deadline) and requires `OpenConnect version v9.x`. Returns a typed `Verified` handle; the only
   way to spawn openconnect (006) is through that handle.
-- `packaging/helper-install.sh` (from 002) extended: resolve `command -v openconnect` (Homebrew,
-  `/opt/homebrew` or `/usr/local`) to its real file, copy it and `etc/vpnc/vpnc-script` to the
-  pinned paths (root:wheel 0755), refuse if openconnect is missing or not v9.x; uninstall removes
+- `packaging/helper-install.sh` (from 002) extended: resolve `command -v openconnect`, which must be
+  `/opt/homebrew/bin/openconnect` or `/usr/local/bin/openconnect` (Homebrew), to its real file
+  under `<prefix>/Cellar/openconnect/`, copy it and `<prefix>/etc/vpnc/vpnc-script` (prefix =
+  `/opt/homebrew` or `/usr/local`, the one the hit is in), staged in a private temp dir and
+  version-checked there, to the pinned paths (root:wheel 0755), refuse if openconnect is missing or not v9.x; uninstall removes
   both (added to its closed list).
 
 ## 3. Out of Scope
@@ -65,8 +67,9 @@ process running as the user could swap the binary the root Helper runs.
   never an argument (it goes on stdin in 006).
 - Processes and IPC: none spawned for real yet except `openconnect --version` during `verify()`;
   no new IPC message.
-- OS states: `brew upgrade openconnect` doesn't change the pinned copy (re-run
-  `make helper-install`); the pinned copy deleted → `verify()` returns `Missing`.
+- OS states: `brew upgrade openconnect` doesn't change the pinned copy, but once the old keg is
+  removed the copy fails `verify()` (`VersionExit`) until `make helper-install` is re-run (Known
+  limit 3); the pinned copy deleted → `verify()` returns `Missing`.
 - Accessibility: [N/A]
 
 ## 5. Functional Requirements
@@ -97,8 +100,11 @@ process running as the user could swap the binary the root Helper runs.
   others; refuses a `--version` that isn't `v9.x` or exceeds 5 s (NFR-SEC-003).
 - The only constructor of the spawn handle is `verify()` (by construction; 006 can't spawn an
   unverified path) (NFR-SEC-003).
-- `helper-install` copies both files to the pinned paths with root:wheel 0755, refuses (exit 2)
-  when openconnect is missing or not v9.x, and `helper-uninstall` removes both (NFR-PLAT-002).
+- `helper-install` copies both files to the pinned paths with root:wheel 0755, refuses (exit 2),
+  changing nothing, when openconnect is not found on `PATH`, is not
+  `/opt/homebrew/bin/openconnect` or `/usr/local/bin/openconnect`, its real file is not a regular
+  executable under `<prefix>/Cellar/openconnect/`, its `--version` fails, takes over 5 s or isn't
+  v9.x, or `<prefix>/etc/vpnc/vpnc-script` is missing or not a regular file, and `helper-uninstall` removes both (NFR-PLAT-002).
 
 ## 8. Edge Cases
 
@@ -107,15 +113,27 @@ process running as the user could swap the binary the root Helper runs.
   the builder still passes them as `--user=<v>` (one token), never as two tokens.
 - Server URL with a path and port → passed as one token after `--`.
 - openconnect v10.0 → refused until the version rule is widened (Known limit 2).
-- `--version` prints extra lines or a localized prefix → only the first line is parsed.
+- `--version` prints extra lines → only the first line is parsed; it runs with a cleared
+  environment (C locale), and a first line that isn't `OpenConnect version v9.N` (localized or
+  otherwise) is refused.
 - Intel Mac: install resolves `/usr/local/bin/openconnect` the same way.
 - Known limits:
-  1. The pinned binary still loads Homebrew's dylibs (GnuTLS etc.) from user-writable paths; a
+  1. The pinned binary still loads Homebrew's dylibs (libopenconnect from its versioned
+     `Cellar/openconnect/<v>/lib`, GnuTLS etc.) from user-writable paths; a
      process running as the user could swap one. Closing that (bundling or signing the
      libraries) is P3.
   2. Only openconnect v9.x is accepted.
-  3. After `brew upgrade openconnect`, the Helper keeps running the old copy until
-     `make helper-install` is re-run.
+  3. After `brew upgrade openconnect`, the pinned copy is unchanged; once Homebrew removes the
+     old keg (its default cleanup) or after `brew uninstall openconnect`, the copy can't load its
+     libopenconnect and `verify()` refuses (`VersionExit`) until `make helper-install` is re-run.
+  4. Install finds openconnect through the `PATH` that `sudo` passes; a sudoers `secure_path`
+     without the Homebrew `bin` makes install refuse (exit 2, "not found on PATH").
+  5. `verify()` checks each pinned file and its parent directory only, not `/Library` or `/`
+     above it (both root-owned on a stock macOS).
+  6. Task 025 will swap `--script=` for its wrapper; this builder pins the vpnc-script only.
+  7. `helper-install.sh` runs `cp`, `chmod`, `mv`, `plutil`, `launchctl` and the other tools it
+     calls through the caller's `PATH` while root (002 behaviour); a user-writable `PATH` entry
+     before `/bin` could shadow them. Follow-up Bug.
 
 ## 8b. Hostile shapes
 
