@@ -27,8 +27,9 @@ the Agent quits — on a development Mac, before Developer ID signing exists. Th
 ## 2. Scope
 
 - `make helper-install` / `make helper-uninstall` (human-run; they use `sudo`), backed by
-  `packaging/helper-install.sh`. Install:
-  - builds the Helper (release) and copies it to
+  `packaging/helper-install.sh`. `make helper-install` builds the Helper (release) as the
+  invoking user, then runs the script under `sudo`, which:
+  - copies it to
     `/Library/PrivilegedHelperTools/dev.ofsazib.openconnect-ui.helper` (root:wheel 0755);
   - writes `/Library/LaunchDaemons/dev.ofsazib.openconnect-ui.helper.plist` (root:wheel 0644):
     Label `dev.ofsazib.openconnect-ui.helper`, ProgramArguments = the Helper path plus
@@ -38,10 +39,14 @@ the Agent quits — on a development Mac, before Developer ID signing exists. Th
   - is idempotent: a reinstall boots out the old job first and replaces the files.
 - Uninstall: `launchctl bootout system/dev.ofsazib.openconnect-ui.helper`, then removes exactly
   the binary, the plist and the socket directory (closed list), and nothing else.
-- Helper changes: at start, create `/var/run/dev.ofsazib.openconnect-ui/` (root:wheel 0755,
-  refusing an existing path that isn't a root-owned directory), bind the socket, then `chown` it
+- Helper changes: at start, when no `--socket` is given, create
+  `/var/run/dev.ofsazib.openconnect-ui/` (root:wheel 0755, refusing an existing path that isn't a
+  directory owned by the Helper's effective uid, which is root under launchd), bind the socket, then `chown` it
   to the allowed UID with mode 0600. The peer UID check is unchanged.
-- The script's `--prefix <dir>` and `--dry-run` options, so the logic is tested without root.
+- The script's options: `--bundle-id <id>` (both subcommands; `make` passes
+  `[workspace.metadata.app] bundle-id`), `--helper-bin <absolute path>` (install; `make` passes
+  `target/release/helper`), and `--prefix <dir>` and `--dry-run`, so the logic is tested without
+  root.
 - README: install, uninstall, how to check it's running (`launchctl print`), where the log is.
 - Doc fix: `docs/01-technical-specs/07-coding-standards/app.md` _Privileged helper and IPC_ says
   the socket is owned by the allowed user with mode 0600 in a root:wheel 0755 directory (in place
@@ -92,14 +97,15 @@ the Agent quits — on a development Mac, before Developer ID signing exists. Th
   installing user's uid (NFR-ARCH-001).
 - The socket is owned by the allowed UID, mode 0600, in a root:wheel 0755 directory; a peer with
   another UID gets PeerRejected before anything is read (NFR-SEC-002).
-- The Helper refuses to start (exit 1, nothing bound) when the socket directory path exists as a
-  symlink, a file, or a directory not owned by root (NFR-SEC-002).
+- On the default socket path (no `--socket`), the Helper refuses to start (exit 1, nothing bound)
+  when the socket directory path exists as a symlink, a file, or a directory not owned by root
+  (the Helper's effective uid; root under launchd) (NFR-SEC-002).
 - Quitting or killing the Agent leaves the Helper running; killing the Helper makes launchd
   restart it, and Ping works again (NFR-ARCH-001).
 - `make helper-install` twice in a row ends in the same state as once (idempotent).
 - `make helper-uninstall` boots out the job and removes exactly the binary, the plist and the
-  socket directory; it removes nothing else (closed list in the script, each path a literal
-  built from the bundle id); running it when nothing is installed exits 0 (NFR-ARCH-001).
+  socket directory; it removes nothing else (closed list in the script, each path built by one
+  function from the validated `--bundle-id` and `--prefix`); running it when nothing is installed exits 0 (NFR-ARCH-001).
 - The script refuses (exit 2, nothing changed) an unknown option, a `--prefix` that is relative
   or contains `..`, and a run as root without `SUDO_UID` (it can't tell whose uid to allow).
 - With `--prefix <tmp>` and a stub `launchctl` on `PATH`, install and uninstall produce and remove
@@ -119,6 +125,21 @@ the Agent quits — on a development Mac, before Developer ID signing exists. Th
      `--prefix`/`--dry-run` and a stub `launchctl`. The root end-to-end checks are QA steps.
   2. The allowed UID is fixed at install; another user on the same Mac needs a reinstall.
   3. The Helper binary is not code-signed and the peer check is UID-only until P3.
+  4. Guard 2 covers the default socket path only; with an explicit `--socket` the directory is
+     neither created, checked nor chmod'ed (000.01 rules).
+  5. `/var/run` is `root:daemon 0775`: a `daemon`-group process could rename `/var/run/<id>` after
+     the post-bind check; not covered.
+  6. The bootout wait is bounded at 20 × 0.25 s; a job slower to exit makes install exit 1
+     (rerun).
+  7. Two installs running at once are not serialized.
+  8. The bundle id is read by both `bundle.sh` and `bundle-id.sh` (same `cargo metadata` query).
+  9. `make helper-install` copies `target/release/helper`; a `CARGO_TARGET_DIR` override is not
+     followed.
+  10. Uninstall leaves the log directory and file; the log is not rotated (task 003).
+  11. Guard 2 does not inspect ACLs or file flags on the socket directory (setting them needs
+      root). (plan review N1, accepted)
+  12. A root run with `--prefix` calls the real `launchctl` against the real job label, so it
+      boots out an installed Helper; a sudoer's choice. (plan review N2, accepted)
 
 ## 8b. Hostile shapes
 
@@ -127,8 +148,10 @@ the Agent quits — on a development Mac, before Developer ID signing exists. Th
   the allowed user (that is the P3 code-signature check). Allow-list: a peer whose UID equals
   `--allowed-uid`. Refused: another UID (PeerRejected before read); root connecting is also not
   the allowed UID → refused (install refuses allowed uid 0).
-- Guard 2, socket directory. Threat model: a pre-planted path under `/var/run` redirecting the
-  socket. Refused: a symlink at the directory path, a symlink to `/tmp`, a regular file, a
+- Guard 2, socket directory (default socket path only; an explicit `--socket` keeps the 000.01
+  rules, Known limit 4). Threat model: a pre-planted path under `/var/run` redirecting the socket.
+  Allow-list: absent (then created 0755) or a directory owned by the Helper's effective uid (root
+  under launchd; its mode is set to 0755). Refused: a symlink at the directory path, a symlink to `/tmp`, a regular file, a
   directory owned by a non-root user, a directory with mode 0777 owned by another user.
 - Guard 3, uninstall's delete list (data_loss). Must never remove: anything outside the three
   paths; `/Library/LaunchDaemons` or `/Library/PrivilegedHelperTools` themselves; another
