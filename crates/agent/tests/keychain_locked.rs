@@ -11,49 +11,80 @@ use ocui_core::profile::ProfileId;
 use ocui_test_support::capture_logs;
 use throwaway::{Throwaway, on_worker, pw, user};
 
-/// Ruling (domain clarify, round 1): with no prompt possible a locked keychain file answers
-/// `errSecAuthFailed` (-25293) to a read or a write, mapped to `AccessDenied`; `Locked` comes only
-/// from -25308. Observed in round 1: deleting needs no unlock, so `delete` and
-/// `delete_all_for_profile` succeed on the locked keychain (pending a ruling, see the round log).
+/// Rulings (domain clarify, round 1): with no prompt possible a locked keychain file answers
+/// `errSecAuthFailed` (-25293) to a read or a write, mapped to `AccessDenied` (`Locked` comes only
+/// from -25308); deleting needs no unlock, so `delete` and `delete_all_for_profile` remove the
+/// items (the password data is never read).
 #[test]
-fn locked_keychain_without_prompt_is_access_denied() {
+fn locked_keychain_without_prompt_refuses_read_and_write_allows_delete() {
     let kc = Throwaway::new();
     let store = kc.store();
-    let a = ProfileId::new_v4();
-    let (alice, bob) = (user("alice"), user("bob"));
+    let (a, b) = (ProfileId::new_v4(), ProfileId::new_v4());
+    let (alice, bob, carol) = (user("alice"), user("bob"), user("carol"));
     let pw = pw("pw");
     on_worker(|| {
         store.set(a, &alice, &pw).unwrap();
         store.set(a, &bob, &pw).unwrap();
+        store.set(a, &carol, &pw).unwrap();
+        store.set(b, &alice, &pw).unwrap();
     });
+    kc.add_raw("other.service", &format!("{a}:alice"), b"other");
     kc.lock();
+    let accounts = |kc: &Throwaway| -> Vec<String> {
+        let mut v: Vec<String> = kc
+            .items(KEYCHAIN_SERVICE)
+            .into_iter()
+            .map(|i| i["acct"].clone())
+            .collect();
+        v.sort();
+        v
+    };
     let text = on_worker(|| {
         let logs = capture_logs();
-        assert_eq!(
-            store.get(a, &alice).map(drop),
-            Err(CredentialError::AccessDenied)
-        );
-        assert_eq!(
-            store.set(a, &alice, &pw),
-            Err(CredentialError::AccessDenied)
-        );
+        let denied = Err(CredentialError::AccessDenied);
+        assert_eq!(store.get(a, &alice).map(drop), denied);
+        assert_eq!(store.set(a, &alice, &pw), denied);
+        assert_eq!(store.get(a, &alice).map(drop), denied, "still locked");
         assert_eq!(store.delete(a, &alice), Ok(()));
-        assert_eq!(store.delete_all_for_profile(a), Ok(1));
+        logs.text()
+    });
+    let mut expected = vec![
+        format!("{a}:bob"),
+        format!("{a}:carol"),
+        format!("{b}:alice"),
+    ];
+    expected.sort();
+    assert_eq!(accounts(&kc), expected, "only a/alice gone after delete");
+    let text2 = on_worker(|| {
+        let logs = capture_logs();
+        assert_eq!(store.delete_all_for_profile(a), Ok(2));
         logs.text()
     });
     assert_eq!(
-        kc.items(KEYCHAIN_SERVICE).len(),
-        0,
-        "both items removed while locked"
+        accounts(&kc),
+        vec![format!("{b}:alice")],
+        "a's remaining items gone"
     );
-    let lines: Vec<&str> = text
+    let other: Vec<String> = kc
+        .items("other.service")
+        .into_iter()
+        .map(|i| i["acct"].clone())
+        .collect();
+    assert_eq!(
+        other,
+        vec![format!("{a}:alice")],
+        "other-service item kept (attributes; data is locked)"
+    );
+    let all = format!("{text}{text2}");
+    let lines: Vec<&str> = all
         .lines()
         .filter(|l| l.contains("event=\"keychain\""))
         .collect();
-    assert_eq!(lines.len(), 4, "one log event per op: {text}");
+    assert_eq!(lines.len(), 5, "one log event per op, no retry: {all}");
     for (line, (op, outcome, code)) in lines.iter().zip([
         ("get", "access_denied", "-25293"),
         ("set", "access_denied", "-25293"),
+        ("get", "access_denied", "-25293"),
         ("delete", "ok", "0"),
         ("delete_all", "ok", "0"),
     ]) {
@@ -64,4 +95,5 @@ fn locked_keychain_without_prompt_is_access_denied() {
             "the debug log keeps the code: {line}"
         );
     }
+    assert!(lines[4].contains("removed=2"), "{}", lines[4]);
 }
