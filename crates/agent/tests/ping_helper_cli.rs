@@ -175,7 +175,7 @@ fn ping_refuses_bad_replies() {
                 write_reply(
                     s,
                     &Reply::Hello {
-                        protocol_version: 2,
+                        protocol_version: PROTOCOL_VERSION - 1,
                     },
                 );
             },
