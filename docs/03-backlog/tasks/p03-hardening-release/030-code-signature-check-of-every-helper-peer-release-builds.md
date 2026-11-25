@@ -1,0 +1,150 @@
+---
+task: 030
+title: [Desktop] Code-signature check of every Helper peer (release builds)
+type: Story
+priority: P3
+status: Ready
+epic: Kill switch, import, signed and notarized releases
+parent:
+depends_on: [028]
+spec_refs: [docs/00-requirements/01-interface-specs/openconnect-ui-requirements-v1.md, docs/01-technical-specs/01-architecture/openconnect-ui-technical-specification-v01.md] # spec §Architecture (Helper verifies the peer's UID/code signature), §Non-functional (Security); app.md _Privileged helper and IPC_; AGENTS.md _Helper command set_
+adr_refs: [0001]
+fr_refs: [NFR-SEC-002]
+security_sensitive: true # guard: the Helper's peer authentication
+data_loss: false
+estimate: 5
+created: 2026-11-25
+---
+
+# 030 — [Desktop] Code-signature check of every Helper peer (release builds)
+
+## 1. Objective
+
+Close the gap every earlier Helper task left open ("UID-only until P3"): in release builds, the
+Helper serves a connection only if the process on the other end is our own signed Agent or CLI,
+checked on every connection, before anything is read.
+
+## 2. Scope
+
+- Build setting `[workspace.metadata.app] team-id` (empty now); `ocui-core/build.rs` exposes it
+  (as the bundle id). A Helper built with a non-empty team id **always** enforces the check; one
+  built without logs `signature check disabled: dev build` once and keeps only the uid check.
+  No flag or environment variable changes this.
+- Helper `platform/codesign`: on accept, read the peer's audit token (`getsockopt(LOCAL_PEERTOKEN)`),
+  get its `SecCode` (`SecCodeCopyGuestWithAttributes` with `kSecGuestAttributeAudit`), and check
+  it with `SecCodeCheckValidity` against the requirement
+  `anchor apple generic and certificate leaf[subject.OU] = "<team id>" and
+(identifier "dev.ofsazib.openconnect-ui" or identifier "dev.ofsazib.openconnect-ui.cli")`
+  (closed list of identifiers; 036 adds the CLI binary with that identifier).
+- Order on every connection: uid check (000.01 / 029 claim) → signature check → read. Any failure
+  → `PeerRejected`, close, a log line with the failure kind (no path, no pid).
+- `check-release.sh` (028): refuses a release whose Helper was built without a team id, and checks
+  the Agent's and CLI's signing identifiers match the list.
+- Verifier behind a `PeerVerifier` trait so the decision logic is tested with fakes; the real
+  verifier is exercised in QA with a Developer ID.
+
+## 3. Out of Scope
+
+- The claim (029) and bundling openconnect (031); the Agent verifying the Helper (the socket's
+  root-owned directory already authenticates it).
+
+## 4c. Technical Requirements — Desktop
+
+- Design reference: none.
+- Menus / windows: [N/A]
+- Platform code: Security framework (`SecCode*`) via objc2/`security-framework` in the Helper's
+  `platform/codesign`.
+- Threads: the check runs in the connection task before the first read; it's bounded by a 2 s
+  timeout (a hung check → `PeerRejected`).
+- Stored data: none.
+- Processes and IPC: no new message; `PeerRejected` now also covers signature failures.
+- OS states: Agent updated (new signature, same team/id) → passes; an old unsigned Agent after
+  updating the Helper → refused (README).
+- Accessibility: [N/A]
+
+## 5. Functional Requirements
+
+- NFR-SEC-002 — code-signature part: the peer's code signature is checked on every connection
+  in release builds.
+
+## 6. Acceptance Criteria
+
+- A Helper built with a team id refuses (before any read) a peer whose verifier result is: not
+  signed, ad-hoc signed, signed by another team, signed by our team with an identifier not in the
+  list, or a check that errors or times out (fake verifier table) (NFR-SEC-002).
+- It serves a peer whose result is "valid for the requirement" (NFR-SEC-002).
+- The check uses the audit token, never the pid (code review + a test that the verifier is called
+  with the token from `LOCAL_PEERTOKEN`) (NFR-SEC-002).
+- A Helper built without a team id logs `signature check disabled: dev build` once and applies
+  only the uid check; there is no runtime way to disable the check in a team-id build (no flag,
+  env var or file — tested by trying each) (NFR-SEC-002).
+- `check-release.sh` fails a release built without a team id (NFR-SEC-002).
+- The requirement string is built from the build-time constants only (no input from the peer)
+  (NFR-SEC-002).
+
+## 8. Edge Cases
+
+- Peer exits between accept and check → the check fails → `PeerRejected`.
+- Agent running from a translocated path (Gatekeeper App Translocation) → its signature is still
+  valid → served.
+- Known limits:
+  1. Without a Developer ID (none yet), the real verifier can only be QA'd later; until then all
+     builds are dev builds (uid check only).
+  2. A process running as the allowed user that injects into the signed Agent (if the hardened
+     runtime allowed it) would pass; the hardened runtime (028) without the
+     `get-task-allow`/library-validation exceptions blocks that.
+
+## 8b. Hostile shapes
+
+- Guard: peer authentication. Threat model: a process running as the allowed user (malware,
+  another app) talking to the root Helper; pid-reuse races. Allow-list: a peer valid for the
+  requirement in §2. Refused, each a §13 test (fake verifier + real calls where possible): an
+  unsigned binary, an ad-hoc signed copy of the Agent, our Agent re-signed by another team, a
+  binary with our identifier but another team, `dev.ofsazib.openconnect-ui.helper` (not in the
+  list), a verifier timeout, a peer that exits mid-check, a runtime attempt to disable the check
+  (`OCUI_NO_CODESIGN=1`, `--no-codesign`) in a team-id build.
+
+## 9. Dependencies
+
+- 028 (release signing; the identifiers and team id it signs with).
+
+## 9b. Interactions with merged work
+
+- 000.01's peer uid check and its hostile table: the signature check is added after it; the table
+  gains rows.
+- 029's claim uses this check for the first claim.
+- 036's CLI must be signed with `dev.ofsazib.openconnect-ui.cli`.
+- Every earlier task's "UID-only until P3" known limit is closed by this task for release builds.
+
+## 10. Implementation Notes (optional)
+
+- Non-binding: the implementer may choose another shape that meets the ACs.
+- `LOCAL_PEERTOKEN` (`SOL_LOCAL`, value 6) gives the 32-byte `audit_token_t`.
+
+## 11. QA Notes
+
+- With a Developer ID build: the signed Agent connects; an ad-hoc signed copy of the same Agent →
+  refused; `ocui` CLI (036) signed → works.
+
+## 12. Story Points / Estimate
+
+- 5
+
+## 13. Testing Requirements
+
+### Desktop
+
+- [ ] Fake verifier table: each refused result → `PeerRejected` before read; valid → served.
+- [ ] Audit token passed to the verifier (not the pid).
+- [ ] Team-id build: each runtime-disable attempt has no effect.
+- [ ] No-team-id build: one log line, uid check only.
+- [ ] `check-release.sh` refuses a no-team-id release.
+- [ ] Real verifier with real signatures: QA (Known limit 1); a local test with an ad-hoc signed
+      peer confirms it is refused by the real verifier when a test team id is compiled in.
+
+## 14. Spec Reference Summaries (Pre-fetched)
+
+- §Architecture: the Helper verifies the peer's UID/code signature.
+- §Non-functional: peer check on every connection.
+- AGENTS.md _Helper command set_: checks the peer (uid, and code signature in release builds) on
+  every connection.

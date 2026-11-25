@@ -102,15 +102,16 @@ item n of its _Features_ list.
 
 | ID | Requirement | Spec | Epic | Tasks | Status |
 | --- | --- | --- | --- | --- | --- |
-| NFR-PLAT-001 | Runs on macOS 13+, Apple Silicon and Intel; single user on their own Mac | §Users and scope | p01-mvp | 017 | Planned |
-| NFR-PLAT-002 | Wraps the installed `openconnect` (Homebrew, v9.x), never reimplements protocols; supports `anyconnect`, `gp`, `pulse`, `nc`, `f5`, `fortinet`, `array` (AnyConnect/ocserv primary) | §Users and scope | p01-mvp | 005, 020 | Planned |
-| NFR-ARCH-001 | Two binaries plus a shared crate: `agent` (user, menu bar, no Dock icon), `helper` (root LaunchDaemon, the only thing that runs openconnect, never touches the Keychain), `core` (OS-neutral lib) | §Architecture | p01-mvp | 002 | Implemented |
+| NFR-PLAT-001 | Runs on macOS 13+, Apple Silicon and Intel; single user on their own Mac | §Users and scope | p01-mvp | 017, 034 | Planned |
+| NFR-PLAT-002 | Wraps the installed `openconnect` (Homebrew, v9.x), never reimplements protocols; supports `anyconnect`, `gp`, `pulse`, `nc`, `f5`, `fortinet`, `array` (AnyConnect/ocserv primary) | §Users and scope | p01-mvp | 005, 020, 031 | Planned |
+| NFR-ARCH-001 | Two binaries plus a shared crate: `agent` (user, menu bar, no Dock icon), `helper` (root LaunchDaemon, the only thing that runs openconnect, never touches the Keychain), `core` (OS-neutral lib) | §Architecture | p01-mvp | 002, 029 | Planned |
 | NFR-SEC-001 | Secrets flow Keychain → Agent → socket → Helper → openconnect stdin (`--passwd-on-stdin` / `--cookie-on-stdin`); never in argv, env, logs or files | §Architecture | p01-mvp | 006, 008 | Planned |
-| NFR-SEC-002 | Helper socket owned by the allowed user with mode 0600, in a root-owned 0755 directory; peer UID (and code signature in release builds) checked on every connection | §Non-functional | p01-mvp | 002 | Implemented |
-| NFR-SEC-003 | Helper accepts only its fixed command set with validated Profile fields (no arbitrary args or paths); openconnect path pinned and verified | §Non-functional | p01-mvp | 005, 006 | Planned |
+| NFR-SEC-002 | Helper socket owned by the allowed user with mode 0600, in a root-owned 0755 directory; peer UID (and code signature in release builds) checked on every connection | §Non-functional | p01-mvp | 002, 029, 030 | Planned |
+| NFR-SEC-003 | Helper accepts only its fixed command set with validated Profile fields (no arbitrary args or paths); openconnect path pinned and verified | §Non-functional | p01-mvp | 005, 006, 031 | Planned |
 | NFR-REL-001 | Helper survives Agent crashes; Agent reattaches to a running Tunnel on restart | §Non-functional | p01-mvp | 006, 009 | Planned |
+| NFR-REL-002 | Only one Agent runs per user; a second launch hands over to the first | app.md _Menu-bar app_ | p03-hardening-release | 037 | Planned |
 | NFR-PERF-001 | Idle Agent under 30 MB RSS and ~0 % CPU | §Non-functional | p01-mvp | 017 | Planned |
-| NFR-PKG-001 | `.app` bundle with the embedded Helper and its LaunchDaemon plist; Developer ID signing and notarization for release builds | §Non-functional | p03-hardening-release | | Open |
+| NFR-PKG-001 | `.app` bundle with the embedded Helper and its LaunchDaemon plist; Developer ID signing and notarization for release builds | §Non-functional | p03-hardening-release | 028, 029 | Planned |
 | NFR-TEST-001 | Gate: `cargo fmt`, `cargo clippy -D warnings`, `cargo test`, `cargo deny`, run natively on macOS; `core` stays platform-neutral so most logic is tested off macOS | §Build and test | p00-foundation | 000.01, 000.01.01 | Implemented |
 | NFR-TEST-002 | Integration test against a local `ocserv` (Docker) for connect, reconnect and Session cookie reuse, as a separate `make` target outside `check` | §Build and test | p01-mvp | 016 | Planned |
 
@@ -158,10 +159,10 @@ item n of its _Features_ list.
 
 | ID | Requirement | Spec | Epic | Tasks | Status |
 | --- | --- | --- | --- | --- | --- |
-| FR-NET-003 | Kill switch: pf rules block non-Tunnel traffic while "connected" is the desired state | §F16 | p03-hardening-release | | Open |
-| FR-IMP-001 | Import Profiles from AnyConnect XML and from openconnect command lines | §F17 | p03-hardening-release | | Open |
-| FR-UPD-001 | Auto-update from a Sparkle-compatible appcast; signed and notarized DMG built by CI | §F18 | p03-hardening-release | | Open |
-| FR-CLI-001 | CLI companion (`ocui connect work`) talking to the same Helper | §F19 | p03-hardening-release | | Open |
+| FR-NET-003 | Kill switch: pf rules block non-Tunnel traffic while "connected" is the desired state | §F16 | p03-hardening-release | 032 | Planned |
+| FR-IMP-001 | Import Profiles from AnyConnect XML and from openconnect command lines | §F17 | p03-hardening-release | 033 | Planned |
+| FR-UPD-001 | Auto-update from a Sparkle-compatible appcast; signed and notarized DMG built by CI | §F18 | p03-hardening-release | 034, 035 | Planned |
+| FR-CLI-001 | CLI companion (`ocui connect work`) talking to the same Helper | §F19 | p03-hardening-release | 036 | Planned |
 
 ## Spec gaps and conflicts found while building this register
 
@@ -180,7 +181,7 @@ is marked **Resolved** here with the task id.
 | 7 | openconnect path differs on Apple Silicon (`/opt/homebrew/bin`) and Intel (`/usr/local/bin`); the pinned-path rule needs the allowed list. | NFR-SEC-003, NFR-PLAT-001 | **Resolved** (task 005: one root-owned copy under `/Library/PrivilegedHelperTools/`, made at install from Homebrew on either architecture) |
 | 8 | "Default Profile" for the hotkey is not defined anywhere else. | FR-AUTO-004 | **Resolved** (task 022: one Default Profile, chosen in Settings; connect on launch and the hotkey use it) |
 | 9 | `--external-browser` support varies by protocol and openconnect version; which protocols the SSO flow promises. | FR-AUTH-002, NFR-PLAT-002 | **Resolved** (task 020: SSO is supported for AnyConnect only; the Agent runs `--authenticate` as the user) |
-| 10 | Kill switch and DNS override need new Helper commands; each widens the fixed command set (project rule "Helper command set"). | FR-NET-002, FR-NET-003 | DNS: **Resolved** (task 026: through 025's wrapper, no new Helper command); kill switch: P3 task |
+| 10 | Kill switch and DNS override need new Helper commands; each widens the fixed command set (project rule "Helper command set"). | FR-NET-002, FR-NET-003 | DNS: **Resolved** (task 026: through 025's wrapper, no new Helper command); kill switch: **Resolved** (task 032: rules ride on `Connect`, one new command `KillSwitchOff`, fail closed) |
 
 ## Change log
 
@@ -188,3 +189,4 @@ One line per requirement change (see *When a requirement changes*). Newest first
 
 | Date | Rows | Change | Source | Follow-up tasks |
 | --- | --- | --- | --- | --- |
+| 2026-11-25 | NFR-REL-002 | Added: single-instance Agent (a rule from the coding standards, not yet in the spec; add it in the next spec version) | app.md _Menu-bar app_ | 037 |

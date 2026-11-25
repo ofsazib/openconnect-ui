@@ -1,0 +1,138 @@
+---
+task: 037
+title: [Desktop] Single-instance Agent that hands a second launch to the first
+type: Story
+priority: P3
+status: Ready
+epic: Kill switch, import, signed and notarized releases
+parent:
+depends_on: [036]
+spec_refs: [docs/00-requirements/01-interface-specs/openconnect-ui-requirements-v1.md, docs/01-technical-specs/01-architecture/openconnect-ui-technical-specification-v01.md] # app.md _Menu-bar app_ (single instance); spec §Non-functional (Reliability)
+adr_refs: []
+fr_refs: [NFR-REL-002]
+security_sensitive: false # a lock file and one extra message on 036's already-guarded control socket; no secret, guard change or outbound call
+data_loss: false
+estimate: 2
+created: 2026-11-25
+---
+
+# 037 — [Desktop] Single-instance Agent that hands a second launch to the first
+
+## 1. Objective
+
+Make sure only one Agent runs per user: a second launch (double-click, login item plus a manual
+start, `open -n`) hands over to the running one — which shows its menu — and exits, so there are
+never two menu-bar icons fighting over the Helper.
+
+## 2. Scope
+
+- New register row NFR-REL-002: "Only one Agent runs per user; a second launch hands over to the
+  first" (source: app.md _Menu-bar app_; recorded in the register's change log for the spec's next
+  version).
+- Agent start: take an exclusive non-blocking `flock` on
+  `~/Library/Application Support/dev.ofsazib.openconnect-ui/agent.lock` (0600) before creating the
+  tray, the control socket or any timer; hold it for the process lifetime (released by the OS on
+  exit or crash).
+- Lock held by another process → connect to 036's control socket and send `Activate { what: Menu
+| Settings }` (`Settings` when launched with `--settings`), wait up to 2 s for `Activated`, then
+  exit 0; if the socket doesn't answer → show an alert `OpenConnect UI is already running but not
+responding` and exit 1.
+- The running Agent handles `Activate`: opens the tray menu (`Menu`) or brings the Settings window
+  forward (`Settings`).
+- `--self-test-quit` and test runs use a temp Application Support dir, so tests never collide with
+  a real running Agent.
+
+## 3. Out of Scope
+
+- Multiple users on one Mac (each user has their own lock; the Helper's owner rule, 029, decides
+  who can connect).
+
+## 4c. Technical Requirements — Desktop
+
+- Design reference: 009's menu; 011's Settings.
+- Menus / windows: the menu opens / Settings comes forward on `Activate`; the "not responding"
+  alert.
+- Platform code: `flock` (std/libc) in `platform/instance`; opening the tray menu programmatically
+  through `tray-icon`.
+- Threads: the lock is taken on the main thread at start before the event loop; `Activate` handled
+  on the runtime and forwarded to the main thread.
+- Stored data: `agent.lock` (empty file).
+- Processes and IPC: `Activate { what }` / `Activated` added to 036's control message set (same
+  uid + signature rules).
+- OS states: crash → the OS releases the lock; the next launch takes it; launched at login (021)
+  while a manual launch races → one wins the lock.
+- Accessibility: the alert is a standard `NSAlert`.
+
+## 5. Functional Requirements
+
+- NFR-REL-002 — full: only one Agent runs per user; a second launch hands over to the first.
+
+## 6. Acceptance Criteria
+
+- A second Agent started while one runs sends `Activate { Menu }`, gets `Activated`, and exits 0
+  without creating a tray icon, socket or timer (NFR-REL-002).
+- `--settings` on the second launch sends `Activate { Settings }` and the first brings Settings
+  forward (NFR-REL-002).
+- A lock held by a process whose control socket doesn't answer within 2 s → the alert, exit 1
+  (NFR-REL-002).
+- After the first Agent is killed with SIGKILL, a new launch takes the lock and starts normally
+  (NFR-REL-002).
+- Two Agents launched at the same moment → exactly one runs (race test, 20 iterations)
+  (NFR-REL-002).
+- `Activate` with extra fields → `Malformed`; from another uid → refused (036's rules)
+  (NFR-REL-002).
+
+## 8. Edge Cases
+
+- The lock file deleted while the Agent runs → the lock stays held on the open file; a new launch
+  creates a new file and could start a second instance (Known limit 1).
+- Application Support not writable → the Agent starts without the lock and logs a warning (no
+  hand-over).
+- Known limits:
+  1. Deleting `agent.lock` by hand while an Agent runs defeats the check until the next restart.
+
+## 8b. Hostile shapes
+
+- [N/A — not security_sensitive or data_loss]. `Activate` rides 036's guarded control socket.
+
+## 9. Dependencies
+
+- 036 (Agent control socket and its peer rules).
+
+## 9b. Interactions with merged work
+
+- 036's control message set gains `Activate`/`Activated`; its schema and refusal tests gain rows.
+- 000.01's `--self-test-quit` / `tray_quit.rs` and every Agent test use a temp Application Support
+  directory.
+- 021's launch at login and 022's connect on launch run only in the instance that holds the lock.
+- Closes 000.01 Known limit 9 and 009 Known limit 1.
+
+## 10. Implementation Notes (optional)
+
+- Non-binding: the implementer may choose another shape that meets the ACs.
+
+## 11. QA Notes
+
+- With the app running, double-click it again in /Applications → the menu opens, no second icon.
+  `open -n -a "OpenConnect UI"` → same. Force-quit the app, launch → starts normally.
+
+## 12. Story Points / Estimate
+
+- 2
+
+## 13. Testing Requirements
+
+### Desktop
+
+- [ ] Second launch → `Activate { Menu }` and exit 0, no tray created (fake tray).
+- [ ] `--settings` → `Activate { Settings }`.
+- [ ] Unresponsive holder → alert and exit 1 (fake socket that never answers).
+- [ ] SIGKILL'd holder → next launch takes the lock.
+- [ ] Race: two launches × 20 → one runs.
+- [ ] `Activate` schema and peer refusals.
+
+## 14. Spec Reference Summaries (Pre-fetched)
+
+- app.md _Menu-bar app_: a menu-bar app runs as a single instance.
+- §Non-functional (Reliability): Helper survives Agent crashes; Agent reattaches on restart (one
+  Agent at a time keeps this simple).
