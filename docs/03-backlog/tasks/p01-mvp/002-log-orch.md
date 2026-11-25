@@ -14,6 +14,9 @@ task: 002 · branch: task/002-install-the-helper-as-a-root-launchdaemon-in-devel
 | 2026-11-25 21:46 | 2    | task-implementer (Opus, build, resumed) | plan                           | 2m       | 002-log-plan.md         | d7f4542 | plan fix F1–F3 + N3 row; orchestrator applied its 2 task-doc rows (§11 `ls -ld`, §8b Guard 4 uid 4294967295)           |
 | 2026-11-25 21:47 | 2    | task-reviewer (Opus, plan, resumed)     | plan review: PASS (with edits) | 8m       | 002-log-rev-r1-plan2.md | 8c61085 | F1–F4 closed; R1 [wording] applied to the plan                                                                         |
 | 2026-11-25 22:00 | 2    | task-implementer (Opus, build, resumed) | green (reported partial)       | 12m      | 002-log-imp-r1.md       | 665d44e | code a10a25e; 105 workspace tests pass; `make security` run by orchestrator: all scanners passed; pre-review: continue |
+| 2026-11-25 22:07 | 4    | task-reviewer (Opus, security, fresh)   | PASS                           | 4m       | 002-log-rev-r1-sec.md   | a845b90 | ~40 probes on Guards 1–4; no blocking findings                                                                         |
+| 2026-11-25 22:07 | 4    | task-reviewer (Opus, normal, fresh)     | PASS                           | 5m       | 002-log-rev-r1.md       | a845b90 | no blocking findings; install_script not runnable by reviewer (permission classifier), rows probed by hand             |
+| 2026-11-25 22:07 | 4    | orchestrator                            | install_script 22/22 pass      |          |                         | a845b90 | `make x CMD="cargo nextest run -p helper --locked --test install_script"`; pass_sha a845b90                            |
 
 ## Decisions
 
@@ -29,6 +32,15 @@ task: 002 · branch: task/002-install-the-helper-as-a-root-launchdaemon-in-devel
 - 2026-11-25 21:47 — N5 (Guard 2 allow-list omits the group fix) accept — applied the reviewer's optional text to §8b Guard 2.
 - 2026-11-25 22:00 — implementer returned `partial` only because `make test` / `make security` were not run at quick. AGENT-RULES _Run level_: `test` never runs at quick and no `green` needs it; the orchestrator ran `make security` (after `make security-db`): advisories, bans, licenses, sources ok; osv no issues. Treated as green, not Blocked.
 - 2026-11-25 22:00 — flake noted by implementer: `hostile::other_uid_with_valid_hello_still_rejected` failed once (stderr read before the log line), passed on rerun; existing test, unchanged path — for the reviewer to judge.
+- 2026-11-25 22:07 — the reviewer could not run `--test install_script` (Bash permission classifier); the orchestrator ran its stated command at a845b90: 22 passed. Reviewer also reproduced every row by hand.
+- 2026-11-25 22:07 — security N1 (symlinked parent under caller `--prefix` followed) accept, guard — task doc Known limit 13; PR human-review section.
+- 2026-11-25 22:07 — security N2 (pre-planted helper.log symlink followed by launchd) accept, guard — needs root; Known limit 14; PR human-review section.
+- 2026-11-25 22:07 — security N3 (socket chmod by path follows a symlink) accept, guard — only via Known limit 5; Known limit 15; PR human-review section.
+- 2026-11-25 22:07 — security N4 (`cp` follows a swapped `--helper-bin` source symlink) accept — the source is the sudoer's own build output; no other user gains.
+- 2026-11-25 22:07 — security N5 / review N2 (checkout path with a space → exit 2) accept — Known limit 17; a README line can come with a later README edit.
+- 2026-11-25 22:07 — review N1 (allowed user owns the socket and could widen its mode) accept, guard — peer UID check still refuses others; Known limit 16; PR human-review section.
+- 2026-11-25 22:07 — review N3 (plan says ELOOP, macOS returns ENOTDIR) accept — behaviour correct; code tells the cases apart by lstat.
+- 2026-11-25 22:07 — review N4 (socket left in a swapped-away directory) accept — same case as Known limit 5.
 
 ## Related logs
 

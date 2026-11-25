@@ -140,6 +140,17 @@ the Agent quits — on a development Mac, before Developer ID signing exists. Th
       root). (plan review N1, accepted)
   12. A root run with `--prefix` calls the real `launchctl` against the real job label, so it
       boots out an installed Helper; a sudoer's choice. (plan review N2, accepted)
+  13. The script checks only the last path component for a symlink; a symlinked parent under a
+      caller-chosen `--prefix` is followed (on a real install the parents are root-owned system
+      paths). (security review N1, accepted)
+  14. A pre-planted `/Library/Logs/<id>/helper.log` symlink is kept, and launchd follows it as
+      root; planting it needs root. (security review N2, accepted)
+  15. `bind` sets the socket mode by path, which follows a symlink; inside the root-owned 0755
+      directory only the Known limit 5 rename reaches it. (security review N3, accepted)
+  16. The allowed user owns the socket file and could widen its mode; the peer UID check still
+      refuses every other uid (code running as the allowed user is P3). (review N1, accepted)
+  17. A checkout path with a character outside `A-Za-z0-9._-` (e.g. a space) makes
+      `make helper-install` exit 2. (security review N5 / review N2, accepted)
 
 ## 8b. Hostile shapes
 
