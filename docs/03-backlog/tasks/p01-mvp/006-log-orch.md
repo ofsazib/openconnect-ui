@@ -21,6 +21,7 @@ task: 006 · branch: task/006-helper-connect-disconnect-and-status-commands · s
 | 2026-11-26 00:52 | 4    | task-reviewer (Opus, security, fresh)   | FAIL                       | 7m       | 006-log-rev-r1-sec.md   | 0d624b9 | F1 `make security` exits 2: 4 semgrep hits (current_exe, args_os) in test-support fake; 23 live probes all held                                                                    |
 | 2026-11-26 00:52 | 4    | task-reviewer (Opus, normal, fresh)     | FAIL                       | 8m       | 006-log-rev-r1.md       | 0d624b9 | F1 same semgrep failure; F2 [process] four Test table names (applied, 006-log-proc-r1.md)                                                                                          |
 | 2026-11-26 00:52 | 5    | orchestrator                            | status: Changes Requested  |          |                         |         | round 2 next: small                                                                                                                                                                |
+| 2026-11-26 00:53 | 2    | orchestrator                            | status: In Progress        |          |                         |         | round 2 (small); pre-review: continue                                                                                                                                              |
 
 ## Decisions
 
