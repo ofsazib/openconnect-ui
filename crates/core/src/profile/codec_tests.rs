@@ -3,6 +3,7 @@
 use proptest::prelude::*;
 
 use super::*;
+use crate::profile::test_shapes::refused_field_shapes;
 use crate::profile::{Field, Reason};
 
 const ID1: &str = "3f2b8c1e-9a4d-4b6e-8f10-2a3b4c5d6e7f";
@@ -339,76 +340,46 @@ fn file_size_cap_is_checked_before_parsing() {
 
 #[test]
 fn hostile_field_values_in_file_are_refused() {
-    let rows: &[(&str, Field, Reason)] = &[
-        ("name = \"a\\u0000b\"", Field::Name, Reason::ControlChar),
-        ("username = \"a\\nb\"", Field::Username, Reason::ControlChar),
-        (
-            "username = \"--authgroup=x\"",
-            Field::Username,
-            Reason::LeadingDash,
-        ),
-        (
-            "auth_group = \"a\\tb\"",
-            Field::AuthGroup,
-            Reason::ControlChar,
-        ),
-        ("auth_group = \"-g\"", Field::AuthGroup, Reason::LeadingDash),
-        ("auth_group = \"\"", Field::AuthGroup, Reason::Empty),
-        (
-            "server_url = \"http://h\"",
-            Field::ServerUrl,
-            Reason::Scheme,
-        ),
-        (
-            "server_url = \"h\\n--script=/tmp/x\"",
-            Field::ServerUrl,
-            Reason::ControlChar,
-        ),
-        (
-            "server_url = \"user:pw@h\"",
-            Field::ServerUrl,
-            Reason::UserInfo,
-        ),
-        (
-            "protocol = \"ANYCONNECT\"",
-            Field::Protocol,
-            Reason::NotInList,
-        ),
-        ("protocol = \"openvpn\"", Field::Protocol, Reason::NotInList),
-        (
-            "server_fingerprint = \"sha1:abc\"",
-            Field::ServerFingerprint,
-            Reason::BadFormat,
-        ),
-        (
-            "reconnect_timeout_secs = 9",
-            Field::ReconnectTimeoutSecs,
-            Reason::OutOfRange,
-        ),
-    ];
+    // Every refused shape of T02/T03/T05/T07/T09 (the shared tables), plus the file-only rows.
+    let mut rows = refused_field_shapes();
+    rows.push((Field::AuthGroup, String::new(), Reason::Empty));
+    rows.push((Field::ReconnectTimeoutSecs, "9".into(), Reason::OutOfRange));
+    // 24 control + 4 dash + 5 protocol + 14 fingerprint + 51 URL + 2 file-only rows.
+    assert_eq!(rows.len(), 100);
     let id = ProfileId::parse(ID1).unwrap();
-    for (line, field, reason) in rows {
-        // The override goes on its own line; for a key already in the table, remove that one.
-        let key = line.split(' ').next().unwrap_or_default();
+    for (field, value, reason) in rows {
+        let key = field.key();
+        let toml_value = if field == Field::ReconnectTimeoutSecs {
+            value.clone()
+        } else {
+            toml::Value::String(value.clone()).to_string()
+        };
         let base: String = table(ID1, "Work", "")
             .lines()
             .filter(|l| !l.starts_with(&format!("{key} =")))
             .flat_map(|l| [l, "\n"])
             .collect();
-        let text = doc(&[format!("{base}{line}\n")]);
+        let text = doc(&[format!("{base}{key} = {toml_value}\n")]);
+        let want_line = 1 + text
+            .lines()
+            .position(|l| l.starts_with(&format!("{key} = ")))
+            .unwrap();
         let e = err(&text);
-        let want_line = text.lines().position(|l| l == *line).unwrap() + 1;
         assert_eq!(
             e,
             LoadError::Invalid {
                 line: want_line,
                 id: Some(id),
-                field: *field,
-                reason: *reason
+                field,
+                reason
             },
-            "{line}"
+            "{key} = {value:?}"
         );
         assert_no_values(&e);
+        if value.len() >= 4 {
+            let shown = format!("{e} {e:?}");
+            assert!(!shown.contains(&value), "{value:?} in {shown}");
+        }
     }
 }
 

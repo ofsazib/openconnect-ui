@@ -105,6 +105,7 @@ impl fmt::Debug for Fingerprint {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::profile::test_shapes::{fingerprint_data, refused_fingerprints};
 
     #[test]
     fn reconnect_timeout_boundaries() {
@@ -128,7 +129,7 @@ mod tests {
 
     #[test]
     fn fingerprint_shapes() {
-        let data = format!("{}A", &"abcdefghij".repeat(5)[..42]);
+        let data = fingerprint_data();
         let valid = format!("{PIN_PREFIX}{data}=");
         assert_eq!(
             Fingerprint::try_from(valid.as_str()).unwrap().as_str(),
@@ -139,24 +140,7 @@ mod tests {
             let v = format!("{PIN_PREFIX}{}{last}=", &data[..42]);
             assert!(Fingerprint::try_from(v.as_str()).is_ok(), "{v}");
         }
-        let hex = "ab".repeat(32);
-        let bad = [
-            format!("{PIN_PREFIX}{}=", &data[..41]), // 43 chars total
-            format!("{PIN_PREFIX}{data}A="),         // 45 chars
-            format!("sha1:{data}="),
-            format!("sha256:{hex}"),
-            format!("{PIN_PREFIX}{}-A=", &data[..41]), // URL-safe '-'
-            format!("{PIN_PREFIX}{}_A=", &data[..41]), // URL-safe '_'
-            format!("{PIN_PREFIX}{data}A"),            // no padding, 44 chars
-            format!("{PIN_PREFIX}{}*A=", &data[..41]), // non-base64
-            format!("PIN-SHA256:{data}="),
-            format!("{PIN_PREFIX}{}A==", &data[..41]), // '==' ending
-            format!("{PIN_PREFIX}{}B=", &data[..42]),  // non-canonical last char
-            format!("{PIN_PREFIX}{}/=", &data[..42]),  // non-canonical last char
-            String::new(),
-            PIN_PREFIX.to_owned(),
-        ];
-        for b in bad {
+        for b in refused_fingerprints() {
             assert_eq!(
                 Fingerprint::try_from(b.as_str()),
                 Err(FieldError::new(Field::ServerFingerprint, Reason::BadFormat)),

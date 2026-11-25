@@ -181,6 +181,7 @@ mod tests {
     use proptest::prelude::*;
 
     use super::*;
+    use crate::profile::test_shapes::{REFUSED_URLS, refused_long_urls};
 
     fn stored(s: &str) -> String {
         ServerUrl::try_from(s)
@@ -238,64 +239,13 @@ mod tests {
 
     #[test]
     fn refused_shapes() {
-        use Reason::*;
-        let rows: &[(&str, Reason)] = &[
-            ("http://h", Scheme),
-            ("file:///etc/passwd", Scheme),
-            ("javascript:alert(1)", BadPort),
-            ("javascript://h", Scheme),
-            ("zzq-test-scheme://h", Scheme),
-            ("user:pw@h", UserInfo),
-            ("https://h:443@evil", UserInfo),
-            ("h?x=1", Query),
-            ("h#f", Fragment),
-            ("h\n--script=/tmp/x", ControlChar),
-            (" h", Whitespace),
-            ("h ", Whitespace),
-            ("h/a b", Whitespace),
-            ("h\u{a0}", Whitespace),
-            ("-h", LeadingDash),
-            ("https://:443", EmptyHost),
-            ("https://", EmptyHost),
-            ("", EmptyHost),
-            (":443", EmptyHost),
-            ("https://[::1", UnclosedBracket),
-            ("h\0", ControlChar),
-            ("h:0", BadPort),
-            ("h:65536", BadPort),
-            ("h:", BadPort),
-            ("h:+1", BadPort),
-            ("h:123456", BadPort),
-            ("h:-1", BadPort),
-            ("::1", BadHost),
-            ("h.", BadHost),
-            ("1.2.3", BadHost),
-            ("999.1.1.1", BadHost),
-            ("01.2.3.4", BadHost),
-            ("a.-b", BadHost),
-            ("a.b-", BadHost),
-            ("zz_test_host", BadHost),
-            ("h%2f..", BadHost),
-            ("xn--zz.example", BadHost),
-            ("[fe80::1%en0]", BadHost),
-            ("[::1]x", BadHost),
-            ("[not-v6]", BadHost),
-            ("h\\x", BadHost),
-            ("https://-h", BadHost),
-            ("h/a%zz", BadPath),
-            ("h/a%2", BadPath),
-            ("h/a;b", BadPath),
-            ("h/é", BadPath),
-            ("h/a:b", BadPath),
-            ("h/a@b", BadPath),
-        ];
-        for (input, want) in rows {
-            assert_eq!(refused(input), *want, "{input:?}");
+        for (input, want) in REFUSED_URLS
+            .iter()
+            .map(|(i, r)| (i.to_string(), *r))
+            .chain(refused_long_urls())
+        {
+            assert_eq!(refused(&input), want, "{input:?}");
         }
-        let long_label = format!("{}.example", "a".repeat(64));
-        assert_eq!(refused(&long_label), BadHost);
-        let long_host = format!("{}.example", vec!["a".repeat(60); 5].join("."));
-        assert_eq!(refused(&long_host), BadHost);
     }
 
     #[test]

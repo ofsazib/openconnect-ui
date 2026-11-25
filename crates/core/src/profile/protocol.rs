@@ -64,6 +64,7 @@ impl TryFrom<&str> for Protocol {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::profile::test_shapes::REFUSED_PROTOCOLS;
 
     #[test]
     fn protocol_closed_list() {
@@ -79,7 +80,7 @@ mod tests {
             assert_eq!(Protocol::try_from(s), Ok(p));
             assert_eq!(p.as_str(), s);
         }
-        for bad in ["ANYCONNECT", "openvpn", "", "anyconnect ", "zz-test-proto"] {
+        for bad in REFUSED_PROTOCOLS {
             assert_eq!(
                 Protocol::try_from(bad),
                 Err(FieldError::new(Field::Protocol, Reason::NotInList)),

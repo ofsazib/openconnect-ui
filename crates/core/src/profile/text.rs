@@ -97,6 +97,7 @@ impl ProfileName {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::profile::test_shapes::{CONTROL_CHARS, LEADING_DASH};
 
     #[allow(
         clippy::needless_pass_by_value,
@@ -135,7 +136,7 @@ mod tests {
             (Field::AuthGroup, |v| AuthGroup::try_from(v).map(drop)),
         ];
         for (field, f) in fields {
-            for c in ['\0', '\n', '\r', '\t', '\x1b', '\x7f', '\u{85}', '\u{9f}'] {
+            for c in CONTROL_CHARS {
                 let v = format!("ab{c}cd");
                 assert_eq!(
                     f(&v),
@@ -148,7 +149,7 @@ mod tests {
 
     #[test]
     fn username_and_auth_group_refuse_leading_dash() {
-        for v in ["-x", "--authgroup=x"] {
+        for v in LEADING_DASH {
             assert_eq!(
                 reason(Username::try_from(v)),
                 (Field::Username, Reason::LeadingDash)
