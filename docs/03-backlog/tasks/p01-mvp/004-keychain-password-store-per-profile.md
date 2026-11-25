@@ -3,7 +3,7 @@ task: 004
 title: [Desktop] Keychain password store per Profile
 type: Story
 priority: P1
-status: In Progress
+status: Changes Requested
 epic: MVP: menu bar, Profiles, Keychain, connect and auto-reconnect
 parent:
 depends_on: [001, 003]
@@ -95,7 +95,10 @@ anywhere else.
   3. Any process running as the user that the user allows through the macOS prompt can read
      the item; that is the Keychain's own model.
   4. A locked keychain is usually reported as `AccessDenied`, not `Locked`. With Keychain user interaction on, macOS shows its unlock prompt once per call and Cancel is reported as `AccessDenied`. With no prompt possible, a locked keychain file answers `errSecAuthFailed` (-25293), the same code macOS can give when the user clicks Deny on the access prompt; the status code can't tell the two apart, so both are reported as `AccessDenied` (the debug log keeps the code). `Locked` is reported only for `errSecInteractionNotAllowed` (-25308), which no automated test produces. Deleting needs no unlock: with no prompt possible, `delete` and `delete_all_for_profile` remove the items from a locked keychain file (the password data is never read); whether macOS prompts for a delete with interaction on is not tested. Callers (009–012) treat `Locked` and `AccessDenied` alike: user action needed, no automatic retry.
-  5. The adapter calls the OS once per operation and never retries; a caller that retries on `AccessDenied` or `Locked` re-shows the macOS prompt each time. The connect flow and Reconnect policy (009) treat both as needing user action (no automatic retry).
+  5. The adapter makes a fixed, bounded number of OS calls per operation (get and delete: one; set: at most three, add → update → add; delete_all_for_profile: one search plus one delete per matching item) and never retries; a caller that retries on `AccessDenied` or `Locked` re-shows the macOS prompt each time. The connect flow and Reconnect policy (009) treat both as needing user action (no automatic retry).
+  6. The main-thread debug check covers the four store methods only, not the `login()` / `in_file()` constructors (neither shows a prompt).
+  7. Copies of the password outside this code's buffers are not zeroized: the CoreFoundation `CFData` the Keychain call needs, and the bytes of an unexpected `get` result shape dropped on the `Other(0)` path.
+  8. On a locked keychain, whether an item exists is still visible to the same user (file-keychain attributes are not encrypted; the OS model, see Known limit 3).
 
 ## 8b. Hostile shapes
 

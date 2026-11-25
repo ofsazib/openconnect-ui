@@ -11,3 +11,5 @@ PR:
 | 1     | task-implementer      | Opus  | build (resumed)   | partial           | 246,505 | 91        | 14m 36s  |
 | 1     | openconnect-ui-domain | Opus  | clarify (resumed) | answered          | 60,111  | 3         | 30s      |
 | 1     | task-implementer      | Opus  | build (resumed)   | green             | pending | pending   | pending  |
+| 1     | task-reviewer         | Opus  | normal            | FAIL              | 109,693 | 30        | 3m 31s   |
+| 1     | task-reviewer         | Opus  | security          | FAIL              | 84,588  | 35        | 5m 23s   |

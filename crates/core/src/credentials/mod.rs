@@ -73,10 +73,13 @@ pub enum CredentialError {
     /// No item for that Profile and username.
     #[error("credential not found")]
     NotFound,
-    /// The keychain is locked and the OS could not prompt (`errSecInteractionNotAllowed`).
+    /// The OS answered `errSecInteractionNotAllowed` (it needed a prompt and could not show one). A
+    /// locked keychain file usually answers `errSecAuthFailed` instead, reported as
+    /// [`CredentialError::AccessDenied`] (task 004 §8 Known limit 4).
     #[error("keychain is locked")]
     Locked,
-    /// The user cancelled or denied a Keychain prompt (`errSecUserCanceled`, `errSecAuthFailed`).
+    /// The user cancelled or denied a Keychain prompt, or the keychain is locked and no prompt was
+    /// possible (`errSecUserCanceled`, `errSecAuthFailed`; the status can't tell these apart).
     #[error("keychain access denied")]
     AccessDenied,
     /// The password (given or stored) breaks the password rule.
