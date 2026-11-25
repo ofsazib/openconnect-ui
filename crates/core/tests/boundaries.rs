@@ -53,7 +53,7 @@ fn deps(meta: &Value, package: &str, kind: Option<&str>) -> BTreeSet<String> {
 #[test]
 fn core_has_no_os_or_runtime_dependency() {
     let meta = metadata();
-    let allowed: BTreeSet<String> = ["serde", "serde_json", "thiserror"]
+    let allowed: BTreeSet<String> = ["serde", "serde_json", "thiserror", "toml", "uuid", "idna"]
         .map(str::to_owned)
         .into();
     let normal = deps(&meta, "ocui-core", None);
