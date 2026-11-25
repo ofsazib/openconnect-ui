@@ -4,10 +4,13 @@ task: 003 · branch: task/003-rolling-log-files-with-secrets-redacted-by-type ·
 
 ## Timeline
 
-| When             | Step | Agent (model, mode) | Result                          | Duration | Log | Commit | Note                                                        |
-| ---------------- | ---- | ------------------- | ------------------------------- | -------- | --- | ------ | ----------------------------------------------------------- |
-| 2026-11-25 21:31 | 0    | orchestrator        | pre-flight PASS                 |          |     |        | doc Ready on dev; 000.01 merged; no open PR, no task branch |
-| 2026-11-25 21:31 | 1    | orchestrator        | branch cut, status: In Progress |          |     |        | worktree task-003 (PARALLEL.md); `make tools-up` is a no-op |
+| When             | Step | Agent (model, mode)                   | Result                          | Duration | Log                    | Commit  | Note                                                                                   |
+| ---------------- | ---- | ------------------------------------- | ------------------------------- | -------- | ---------------------- | ------- | -------------------------------------------------------------------------------------- |
+| 2026-11-25 21:31 | 0    | orchestrator                          | pre-flight PASS                 |          |                        |         | doc Ready on dev; 000.01 merged; no open PR, no task branch                            |
+| 2026-11-25 21:31 | 1    | orchestrator                          | branch cut, status: In Progress |          |                        |         | worktree task-003 (PARALLEL.md); `make tools-up` is a no-op                            |
+| 2026-11-25 21:39 | 2    | task-implementer (Opus, build, fresh) | plan                            | 7m       | 003-log-plan.md        | c65ea96 | 6 doc-wording deviations (Doc fixes rows) for plan review                              |
+| 2026-11-25 21:42 | 2    | task-reviewer (Opus, plan)            | plan review: FAIL               | 3m       | 003-log-rev-r1-plan.md | c65ea96 | F1 error-chain shape untested; F2 HOME kinds not closed; F3–F6 wording; D1–D7 accepted |
+| 2026-11-25 21:45 | 2    | orchestrator                          | F3–F6 wording applied           |          |                        |         | plan: KL14 + T32, Doc fixes rows, T8/T10/T25/T26/AC7 rows, exit-path siblings, KL2     |
 
 ## Decisions
 
@@ -15,6 +18,14 @@ task: 003 · branch: task/003-rolling-log-files-with-secrets-redacted-by-type ·
 - 2026-11-25 21:31 — plan review: yes — trigger item `estimate` ≥ 3 fired (estimate 3).
 - 2026-11-25 21:31 — security pass at round 1 — the task adds a guard (the redaction types) and the log sink for every stored secret.
 
+- 2026-11-25 21:45 — plan review FAIL: apply F3–F6 (wording) myself, resume the implementer with `plan review: fix 003-log-rev-r1-plan.md (normal: F1, F2)` — first plan-review FAIL.
+- 2026-11-25 21:45 — task-doc Doc fixes rows applied after the plan passes — F2 may change Known limit 11.
+- 2026-11-25 21:45 — note (Helper dir owner/nlink checks) accept: `/Library/Logs` is root:wheel 0755; re-check if a later task moves the Helper log dir.
+- 2026-11-25 21:45 — note (logging `#[cfg(unix)]`) accept: plan Known limit 10.
+- 2026-11-25 21:45 — note (`std::env::home_dir` deprecation under clippy) defer: build review checks it.
+
 ## Related logs
 
 - 003-log-usage.md
+- 003-log-plan.md
+- 003-log-rev-r1-plan.md
