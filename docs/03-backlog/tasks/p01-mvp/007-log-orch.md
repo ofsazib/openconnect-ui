@@ -11,6 +11,7 @@ task: 007 · branch: task/007-parse-openconnect-output-into-connection-state-eve
 | 2026-11-26 02:46 | 2    | task-implementer (Opus, build, fresh) | plan                                     | 13m      | 007-log-plan.md        | 4e321cf | plan R1–R13; R1 departs from §2 (CertUntrusted anchored on stderr trust line)        |
 | 2026-11-26 02:51 | 2    | task-reviewer (Opus, plan)            | plan review: FAIL                        | 4m       | 007-log-rev-r1-plan.md |         | F1 (per-stream shape table, normal), F2 wording applied by orchestrator; R1 accepted |
 | 2026-11-26 02:53 | 2 | task-implementer (Opus, build, resumed) | plan | 2m | 007-log-plan.md | a718d08 | F1 fixed as R14 (per-stream tables) |
+| 2026-11-26 02:54 | 2 | task-reviewer (Opus, plan, resumed) | plan review: PASS (with edits) | 1m | 007-log-rev-r1-plan2.md | | F1, F2 closed; F3 wording applied |
 
 ## Decisions
 
@@ -21,3 +22,6 @@ task: 007 · branch: task/007-parse-openconnect-output-into-connection-state-eve
 ## Related logs
 
 - 2026-11-26 02:51 — plan review r1 FAIL: F2 [wording] applied to the plan by the orchestrator as written; resume implementer with `plan review: fix` for F1. Notes accepted (docstring doc-fix rows checked by claims scan at build review; R10 1 s grace bounded+tested T24; R9 write deadline reuses read timeout, T35).
+
+- 2026-11-26 02:54 — plan review r2 PASS with edits: F3 wording (3 replacements in the plan) applied as written. Task-doc Doc fixes rows (plan step 13) applied by the orchestrator, incl. §8 Known limits 3–8. Notes accepted: T28/T34/T38 stream implied by R14 and their own assertions.
+- 2026-11-26 02:54 — lesson: Prettier on the plan reflowed literal strings with significant spaces (bd62c08); the plan is no longer run through Prettier by the orchestrator.
