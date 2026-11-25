@@ -151,7 +151,7 @@ item n of its _Features_ list.
 | FR-AUTO-003 | Trusted networks: no auto-connect (or disconnect) on listed SSIDs | §F12 | p02-auth-automation | 023 | Planned |
 | FR-AUTO-004 | Global hotkey toggles the default Profile | §F15 | p02-auth-automation | 022, 024 | Planned |
 | FR-NET-001 | Per-Profile vpnc-script path (e.g. `vpn-slice`) and extra routes | §F13 | p02-auth-automation | 025 | Planned |
-| FR-NET-002 | Per-Profile DNS override | §F13 | p02-auth-automation | | Open |
+| FR-NET-002 | Per-Profile DNS override | §F13 | p02-auth-automation | 026 | Planned |
 | FR-STAT-001 | Statistics: bytes in/out and connection history | §F14 | p02-auth-automation | | Open |
 
 ## Kill switch, import, signed and notarized releases
@@ -180,7 +180,7 @@ is marked **Resolved** here with the task id.
 | 7 | openconnect path differs on Apple Silicon (`/opt/homebrew/bin`) and Intel (`/usr/local/bin`); the pinned-path rule needs the allowed list. | NFR-SEC-003, NFR-PLAT-001 | **Resolved** (task 005: one root-owned copy under `/Library/PrivilegedHelperTools/`, made at install from Homebrew on either architecture) |
 | 8 | "Default Profile" for the hotkey is not defined anywhere else. | FR-AUTO-004 | **Resolved** (task 022: one Default Profile, chosen in Settings; connect on launch and the hotkey use it) |
 | 9 | `--external-browser` support varies by protocol and openconnect version; which protocols the SSO flow promises. | FR-AUTH-002, NFR-PLAT-002 | **Resolved** (task 020: SSO is supported for AnyConnect only; the Agent runs `--authenticate` as the user) |
-| 10 | Kill switch and DNS override need new Helper commands; each widens the fixed command set (project rule "Helper command set"). | FR-NET-002, FR-NET-003 | Those tasks |
+| 10 | Kill switch and DNS override need new Helper commands; each widens the fixed command set (project rule "Helper command set"). | FR-NET-002, FR-NET-003 | DNS: **Resolved** (task 026: through 025's wrapper, no new Helper command); kill switch: P3 task |
 
 ## Change log
 
