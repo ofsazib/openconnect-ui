@@ -54,14 +54,31 @@ Open `dir` with `open_dir_nofollow`; then, by outcome:
 | `raw_os_error == ENOTDIR` (regular file, fifo, socket, device) | `SocketDirError::NotADirectory` |
 | any other open error | `SocketDirError::Io(kind)` |
 | opened, `fstat` not a directory (defensive) | `SocketDirError::NotADirectory` |
-| opened, `fstat.uid != owner` (any mode, incl. 0777) | `SocketDirError::WrongOwner { uid }` — mode left untouched |
-| opened, `fstat.uid == owner`, `mode & 0o7777 != 0o755` | `fchmod 0o755` on the fd (`File::set_permissions`), `tracing::info!(event = "socket_dir_mode_fixed")` → `Ok` |
-| opened, `fstat.uid == owner`, mode `0o755` | `Ok` |
+| opened, directory | the pure decision `dir_fix(euid, st_uid, st_gid, mode)` below, then its actions on the fd |
+
+Pure function `dir_fix(euid, st_uid, st_gid, mode) -> Result<DirFix, SocketDirError>` with
+`DirFix { set_mode: bool, set_group_wheel: bool }` (closed list; `owner` = `euid`). A directory
+the Helper just created goes through the same function (on macOS `mkdir` under `/var/run`,
+`root:daemon 0775`, inherits gid `daemon` = 1, so a fresh directory gets `set_group_wheel`):
+
+| `st_uid` | euid | `st_gid` | `mode & 0o7777` | result |
+| --- | --- | --- | --- | --- |
+| `!= euid` | any | any | any (incl. 0777) | `Err(WrongOwner { uid })` — nothing changed |
+| `== euid` | 0 | 0 | 0o755 | `Ok { set_mode: false, set_group_wheel: false }` |
+| `== euid` | 0 | 0 | `!= 0o755` | `Ok { set_mode: true, set_group_wheel: false }` |
+| `== euid` | 0 | `!= 0` (e.g. daemon 1, staff 20) | 0o755 | `Ok { set_mode: false, set_group_wheel: true }` |
+| `== euid` | 0 | `!= 0` | `!= 0o755` | `Ok { set_mode: true, set_group_wheel: true }` |
+| `== euid` | `!= 0` | any (left alone: a non-root Helper can't chgrp to wheel) | 0o755 / `!= 0o755` | `Ok { set_mode: false / true, set_group_wheel: false }` |
+
+Actions on the opened fd, in order: `set_group_wheel` → `std::os::unix::fs::fchown(&file,
+Some(0), Some(0))`; `set_mode` → `File::set_permissions(0o755)` (fchmod);
+`tracing::info!(event = "socket_dir_fixed", group = .., mode = ..)`. A failure of either →
+`SocketDirError::Io(kind)` (exit 1, nothing bound).
 
 `DirGuard { file: File, id: (dev, ino) }`; `verify_unchanged(dir)` re-`lstat`s the path.
 Messages (`Display`, carried to stderr by `main`'s `helper: {e:#}`, exit 1):
 `socket directory <dir> is a symlink` / `… is not a directory` / `… is owned by uid <n>, not <owner>`
-/ `… cannot be opened: <kind>` / `… changed while the socket was bound`. Paths and uids only — no
+/ `… cannot be opened: <kind>` / `… cannot be fixed: <kind>` / `… changed while the socket was bound`. Paths and uids only — no
 personal data.
 
 ### Socket owner after bind (`listener::bind` gains `euid`)
@@ -70,9 +87,17 @@ Pure function `socket_owner(euid, allowed_uid) -> Option<u32>` (closed list):
 
 | euid | allowed_uid | result |
 | --- | --- | --- |
-| 0 | any (incl. a uid with no user) | `Some(allowed_uid)` |
+| 0 | `1..=u32::MAX-1` (incl. a uid with no user, e.g. 4294967294) | `Some(allowed_uid)` |
 | ≠ 0 | `== euid` | `Some(allowed_uid)` (a no-op chown, still called) |
 | ≠ 0 | `!= euid` | `None` — a non-root Helper can't give a file away; socket stays its own, mode 0600 (tests of other-uid peers) |
+
+`u32::MAX` (4294967295) is `(uid_t)-1`, which `chown`/`lchown` read as "leave the owner
+unchanged". 000.01's `--allowed-uid` parser (clap `u32`) accepts it (its `bad_flags` table
+refuses only `-1`, `abc`, `4294967296`), so it is refused one step later: `resolve_allowed_uid`
+returns `Err("the allowed uid 4294967295 is (uid_t)-1, which chown ignores")` for it, from the
+flag or the console lookup, before any socket work → `main` exit 1, nothing bound. So
+`socket_owner` never sees it. Allowed uid 0 is not refused by the Helper (unchanged; the
+installer refuses it).
 
 Order inside `bind`: `prepare_socket` (unchanged stale rule) → umask 0177 + bind → `chmod 0600`
 → `lchown` when `Some` → stat for `file_id`. Any failure after the bind removes the socket file
@@ -96,7 +121,7 @@ call** (parse and validate everything first):
 | `--bundle-id` | required; ≤ 200 bytes; ≥ 2 dot-separated components, each `[a-z0-9][a-z0-9-]*` (so no empty, `/`, `..`, space) | exit 2 |
 | `--prefix` | absent (= the real `/`), or: absolute, not `/`, no trailing `/`, every component non-empty, not `.`/`..`, chars `[A-Za-z0-9._-]`, ≤ 900 bytes, an existing directory that is not a symlink | exit 2 |
 | `--helper-bin` | install only, required; absolute; same charset; an existing regular file (not a symlink) with the execute bit | exit 2 |
-| effective uid (`id -u`) | `0`: allowed uid = `SUDO_UID`, which must match `^[1-9][0-9]{0,9}$` and be ≤ 4294967295 (so unset, empty, `0`, `-1`, `abc`, `1 x`, 4294967296 refused) — install only; not 0: allowed uid = own `id -u`, `SUDO_UID` ignored | exit 2 |
+| effective uid (`id -u`) | `0`: allowed uid = `SUDO_UID`, which must match `^[1-9][0-9]{0,9}$` and be ≤ 4294967294 (so unset, empty, `0`, `-1`, `abc`, `1 x`, `01`, 4294967295 = `(uid_t)-1`, 4294967296 refused) — install only; not 0: allowed uid = own `id -u`, `SUDO_UID` ignored | exit 2 |
 | non-root without `--prefix` and without `--dry-run` | — | exit 2 (`run it with sudo: make helper-install`) |
 
 Paths — one function `paths()` of `$PREFIX` and `$BUNDLE_ID`, literals only:
@@ -131,7 +156,7 @@ Exit 0 when every listed path is gone or was absent; 1 when one was left.
 | # | Guard | Mechanism | Invariant | Threat line | Closed allow-list (passes) | Default branch |
 | --- | --- | --- | --- | --- | --- | --- |
 | G1 | Socket reachability (changed: owner) | By construction: socket mode 0600 (unchanged) + `lchown` to the allowed uid when root; peer check `PeerPolicy` unchanged (PeerRejected before read) | Only the allowed uid can open the socket and pass the peer check | Protects against other local uids (incl. root ≠ allowed) talking to the Helper; not against code running as the allowed uid (P3 code signature) | peer uid == `--allowed-uid` | every other uid → PeerRejected (existing `hostile.rs` tests); `socket_owner` non-listed combination → `None` (no give-away) |
-| G2 | Socket directory (new) | fd-based: `open(O_NOFOLLOW|O_DIRECTORY)` + `fstat` + `fchmod` on the fd; post-bind `lstat` identity check | The managed socket's parent is a real directory owned by the Helper's euid with mode 0755, and the same inode before and after bind | Protects against a pre-planted path at `/var/run/<id>` (symlink, file, foreign-owned dir) redirecting or exposing the socket; not against a root process, and not for an explicit `--socket` (starter's choice; Known limit 4) | absent (then created 0755) · a directory owned by `owner` (mode set to 0755) | every other open outcome → `Err` (exit 1), incl. errno not in the table (`Io(kind)`) |
+| G2 | Socket directory (new) | fd-based: `open(O_NOFOLLOW|O_DIRECTORY)` + `fstat` + pure `dir_fix` + `fchown(0,0)` (euid 0) / `fchmod` on the fd; post-bind `lstat` identity check | The managed socket's parent is a real directory owned by the Helper's euid with mode 0755 (and group wheel when the euid is 0), and the same inode before and after bind | Protects against a pre-planted path at `/var/run/<id>` (symlink, file, foreign-owned dir) redirecting or exposing the socket; not against a root process, and not for an explicit `--socket` (starter's choice; Known limit 4) | absent (then created, then `dir_fix`) · a directory owned by `owner` (mode set to 0755; group set to wheel when euid 0) | every other open outcome → `Err` (exit 1), incl. errno not in the table (`Io(kind)`) |
 | G3 | Uninstall delete list (new, data_loss) | By construction: three literal paths from `paths()`, inputs validated (G4) before `paths()`; per-type handling; no `rm -r`; symlinks unlinked | Uninstall removes at most `BIN`, `PLIST`, `SOCK_DIR` (+ the one `helper.sock` inside it) | Protects against deleting other files through empty/odd variables, symlinks, or a bad prefix; not against a root user editing the script | the three paths when they are a file/symlink (BIN, PLIST) or symlink/dir holding only `helper.sock` (SOCK_DIR) | any other type or content → left in place, exit 1 |
 | G4 | Installer inputs (new) | Parsed check of each argument against the closed rules in the table above, all before the first write | No write or `launchctl` call happens with an unvalidated input | Protects against a wrong allowed uid (root, garbage), a path outside the intended tree, an unknown option silently ignored; not against a sudoer passing another valid bundle id on purpose | the table above | everything else → exit 2, tree unchanged, `launchctl` not called |
 
@@ -150,7 +175,7 @@ a file `$STUB_STATE` (bootstrap creates, bootout removes, print exits 0/113 on i
 | AC1 (launchctl print as root, ping Pong without `--socket`) | QA §11 step 1 (Known limit 1); automated parts: `install_writes_the_tree` (plist), `start_managed_creates_dir_and_serves` | QA: `launchctl print` shows `state = running`, uid 0; `agent --ping-helper` exit 0. Auto: in-process `start_with` on a temp managed socket, then a raw Hello/Ping from a client gets Pong | planned |
 | AC2 paths/owners/modes, lint, ProgramArguments | `install_as_root_writes_tree_with_modes_and_owners` (stub `id`→0, `SUDO_UID=501`) | tree = exactly {`Library/PrivilegedHelperTools/<id>.helper` 0755 bytes == helper bin, `Library/LaunchDaemons/<id>.helper.plist` 0644, `Library/Logs/<id>` dir 0755} + parents; `chown` log == `root:wheel <path>` for each created parent, the log dir, `BIN.new`, `PLIST.new` (exact list); `plutil -lint` exit 0; plist JSON == the exact 6-key dict with `ProgramArguments == [<prefix BIN>, "--allowed-uid", "501"]`. Red: any extra key/arg, mode 0644 on BIN, missing chown | planned |
 | AC2 non-root `--prefix` run | `install_as_user_uses_own_uid_and_no_chown` | uid arg == `id -u` of test; `chown` stub log empty; modes as above; `SUDO_UID=7` ignored | planned |
-| AC3 socket owner, 0600, dir root:wheel 0755 | `bind_chowns_socket_to_allowed_uid` (listener unit) + `start_managed_creates_dir_and_serves` (lib unit) | socket `uid == allowed (== test uid)`, mode 0600; dir mode 0755, `uid == owner`. Root owner case: QA §11 `ls -l` | planned |
+| AC3 socket owner, 0600, dir root:wheel 0755 | `bind_chowns_socket_to_allowed_uid` (listener unit) + `start_managed_creates_dir_and_serves` (lib unit) + `dir_fix_table` (socket_dir unit) | socket `uid == allowed (== test uid)`, mode 0600; dir mode 0755, `uid == owner`, gid unchanged for a non-root euid. `dir_fix_table` asserts every row of the `dir_fix` table (both sides: gid 0 / 1 / 20, mode 0o755 / 0o700 / 0o775 / 0o777 / 0o1755, euid 0 / non-0, st_uid == / != euid). Root case (fchown to 0:0 really applied): QA §11 `ls -ld /var/run/dev.ofsazib.openconnect-ui` → `drwxr-xr-x root wheel`, and `ls -l` on the socket → owner = your user, `srw-------` | planned |
 | AC3 other UID → PeerRejected before read | existing `hostile.rs::other_uid_gets_peer_rejected_before_any_read`, `other_uid_with_valid_hello_still_rejected` | unchanged; still pass with the new `bind` (euid ≠ allowed → no chown) | planned |
 | AC4 / §8b G2 / §13 dir shapes → exit 1, nothing bound | `start_refuses_each_socket_dir_shape` (lib unit, table) | for each of: symlink → temp dir, symlink → `/tmp`, regular file, fifo, dir owned by "another" uid (owner param = test uid + 1), dir mode 0777 owned by "another" uid: `start_with` → `Err` with the exact message; no `helper.sock` created anywhere under the temp root; the shape unchanged (link target, file bytes, mode 0777 kept). Green control row: absent dir → `Ok` | planned |
 | AC4 exit code 1 at the binary | existing `lifecycle.rs` refusals prove `start` Err → exit 1 in `main`; plus `socket_dir_error_messages_are_exact` (unit) | `main` path unchanged: any `start` Err → `ExitCode::from(1)` | planned |
@@ -159,24 +184,26 @@ a file `$STUB_STATE` (bootstrap creates, bootout removes, print exits 0/113 on i
 | AC7 / §13 uninstall exact | `uninstall_removes_exactly_three_paths` | after install + planted siblings (`Library/LaunchDaemons/com.other.plist`, `Library/PrivilegedHelperTools/com.other.helper`, `var/run/<id>/helper.sock` socket, `Library/Logs/<id>/helper.log`): snapshot after == before minus {BIN, PLIST, SOCK_DIR, its `helper.sock`}; launchctl log == [`print`, `bootout`, `print`]; exit 0 | planned |
 | AC7 / §13 nothing installed → exit 0 | `uninstall_with_nothing_installed_exits_0` | exit 0; launchctl log == [`print system/<label>`]; snapshot unchanged (planted siblings stay) | planned |
 | AC7 non-empty socket dir | `uninstall_leaves_a_socket_dir_with_other_content` | `var/run/<id>/other` planted → exit 1, dir and `other` remain, BIN/PLIST gone | planned |
-| AC8 / §8b G4 / §13 refusals exit 2 | `refused_inputs_exit_2_and_change_nothing` (table) | each row: exit 2, stderr names the reason, snapshot unchanged, launchctl log empty. Rows: unknown option `--force`; no subcommand; `reinstall`; `--helper-bin` on uninstall; repeated `--prefix`; `--prefix` missing value; `--prefix` relative `x`; `--prefix ../x`; `--prefix <tmp>/a/../b`; `--prefix /`; `--prefix <tmp>/` (trailing); `--prefix` a symlink to a dir; `--prefix` absent dir; `--prefix` with a space; `--bundle-id ''`; `--bundle-id /`; `--bundle-id a/b`; `--bundle-id ..`; `--bundle-id dev`; `--bundle-id Dev.X`; missing `--bundle-id`; `--helper-bin` relative / missing file / a dir / a symlink / non-executable; root (`id`→0) with `SUDO_UID` unset, `''`, `0`, `-1`, `abc`, `1 2`, `01`, `4294967296`; non-root without `--prefix`/`--dry-run` | planned |
-| AC8 boundary green | `uid_bounds_accepted` | root with `SUDO_UID=1` and `4294967295` → exit 0, ProgramArguments carry that uid | planned |
+| AC8 / §8b G4 / §13 refusals exit 2 | `refused_inputs_exit_2_and_change_nothing` (table) | each row: exit 2, stderr names the reason, snapshot unchanged, launchctl log empty. Rows: unknown option `--force`; no subcommand; `reinstall`; `--helper-bin` on uninstall; repeated `--prefix`; `--prefix` missing value; `--prefix` relative `x`; `--prefix ../x`; `--prefix <tmp>/a/../b`; `--prefix /`; `--prefix <tmp>/` (trailing); `--prefix` a symlink to a dir; `--prefix` absent dir; `--prefix` with a space; `--bundle-id ''`; `--bundle-id /`; `--bundle-id a/b`; `--bundle-id ..`; `--bundle-id dev`; `--bundle-id Dev.X`; missing `--bundle-id`; `--helper-bin` relative / missing file / a dir / a symlink / non-executable; root (`id`→0) with `SUDO_UID` unset, `''`, `0`, `-1`, `abc`, `1 2`, `01`, `4294967295` (`(uid_t)-1`, its own row), `4294967296`; non-root without `--prefix`/`--dry-run` | planned |
+| AC8 boundary green | `uid_bounds_accepted` | root with `SUDO_UID=1` and `4294967294` → exit 0, ProgramArguments carry that uid; `4294967295` is in the AC8 refusal table (red side of the boundary) | planned |
 | AC9 / §13 prefix + stub launchctl | covered by AC2, AC6, AC7 rows | `launchctl` argv lists exact per row | planned |
 | §8 reinstall after rebuild | `install_twice_is_idempotent` + `reinstall_replaces_a_changed_binary` | second `--helper-bin` with other bytes → BIN bytes == new; bootout precedes bootstrap | planned |
 | §8 plist exists, job not loaded → converges | `install_converges_when_plist_exists_but_job_not_loaded` | state file absent, plist present → log == [`print`, `bootstrap …`] (no bootout); final snapshot == fresh-install snapshot | planned |
 | §8 job loaded, plist missing → converges | `install_converges_when_job_loaded_but_plist_missing` | state file present, no files → log == [`print`, `bootout`, `print`, `bootstrap`]; snapshot == fresh | planned |
 | §8 bootstrap fails | `bootstrap_failure_exits_1_and_rerun_converges` | `STUB_FAIL_BOOTSTRAP=1` → exit 1, stderr `bootstrap failed`; rerun without it → exit 0, snapshot == fresh | planned |
 | §8 bootout never finishes | `install_exits_1_when_job_stays_loaded` | stub with `STUB_STICKY=1` (bootout leaves state) → exit 1 `still loaded`, BIN/PLIST not written | planned |
-| §8 wrong-mode dir root-owned → fixed; foreign-owned → refused | `start_fixes_mode_of_own_dir` (unit: dir 0700 and 0777 owned by owner → 0755, Ok) + G2 table row | red: mode stays 0700 | planned |
+| §8 wrong-mode dir root-owned → fixed; foreign-owned → refused | `start_fixes_mode_of_own_dir` (unit: dir 0700, 0777 and 0o1755 owned by owner → 0755, Ok) + `dir_fix_table` (gid ≠ 0 under euid 0 → `set_group_wheel`) + G2 table row | red: mode stays 0700 | planned |
+| F2 Helper refuses `(uid_t)-1` | `allowed_uid_u32_max_is_refused` (lib unit) + `allowed_uid_u32_max_exits_1_and_binds_nothing` (`lifecycle.rs`) | `resolve_allowed_uid(Some(u32::MAX), …)` → Err with the exact message, also via the console lookup returning `u32::MAX`; `u32::MAX - 1` → Ok. Binary: `--allowed-uid 4294967295` → exit 1, stderr has the message, temp dir empty | planned |
 | §8 allowed UID of a non-existent user | `socket_owner_table` (unit: (0, 4294967294) → Some(4294967294)) + `uid_bounds_accepted` | Helper side: chown target is that uid; nobody can connect: QA | planned |
 | §8 uninstall while Agent connected → Unreachable | existing `ping_helper_cli.rs::ping_without_helper_exits_1_naming_the_socket` (absent socket) + QA §11 | unchanged | planned |
 | §8b G1 root peer ≠ allowed | existing `hostile.rs` other-uid tests (uid ≠ allowed includes 0) + AC8 `SUDO_UID=0` row | — | planned |
 | §8b G3 attacks | `uninstall_unlinks_a_symlink_at_bin_and_keeps_its_target` (BIN → symlink to `<tmp>/outside/true-copy`: link gone, target bytes intact); `uninstall_refuses_a_directory_at_bin` (BIN is a dir with a file → left, exit 1); `uninstall_unlinks_symlinked_socket_dir` (SOCK_DIR → symlink to `<tmp>/outside` holding a file: link gone, file intact); empty `BUNDLE_ID`, `--prefix /`, `--prefix ../x` in the AC8 table | as stated | planned |
+| §8b G3 symlink-to-dir at PLIST (N3) | `uninstall_unlinks_a_symlink_to_dir_at_plist` | PLIST → symlink to `<tmp>/outside` (a dir holding a file): link gone, dir and file intact, exit 0 | planned |
 | §8b G3 install side | `install_replaces_a_symlink_at_bin_without_following` (BIN → symlink to an outside dir: after install BIN is a regular file, outside dir unchanged); `install_refuses_a_directory_at_plist` (exit 1, `.new` removed, dir intact) | as stated | planned |
 | §8b G2 non-managed placement untouched | `given_socket_leaves_parent_dir_alone` (lib unit) | `--socket <tmp 0700>/h.sock` → parent mode still 0700, no create | planned |
 | G2 swap during bind | `verify_unchanged_refuses_a_swapped_dir` (unit) | ensure → rename dir away, mkdir same path → `verify_unchanged` Err "changed while the socket was bound" | planned |
 | G2 unknown open error → refused | `ensure_refuses_unlisted_open_error` (unit) | dir inside a parent with mode 0000 (`EACCES` → `Io(PermissionDenied)`) and a dir whose parent is missing (`<tmp>/absent/x` → create fails → `Io(NotFound)`) → `Err` with the kind in the message (never `Ok`); parent mode restored after | planned |
-| bind failure after bind cleans up | none (reviewed by reading) | no non-root way to make `chmod`/`lchown` fail after the bind (`socket_owner` never asks a non-root Helper to give the file away) | N/A — Known limit 8 |
+| bind failure after bind cleans up (F3) | `bind_removes_socket_when_chown_fails` (listener unit) | `bind(<tmp>/h.sock, allowed_uid = own uid + 1, euid = 0 (stand-in), …)` → `socket_owner` = `Some(own+1)`, `lchown` fails EPERM → `Err`; `symlink_metadata(<tmp>/h.sock)` is `NotFound`; the error text is exactly `cannot give the socket <path> to the allowed uid: PermissionDenied` (path and kind only). Red: the file is left. The `chmod` and stat-for-`file_id` failures share the same cleanup branch (one `cleanup_on_err` closure wrapping all three post-bind steps), so this test drives it | planned |
 | §9b chown after bind, before accept; stale-socket table | existing `lifecycle.rs` (all) + `round_trip.rs` pass unchanged | — | planned |
 | §9b install without `make bundle` | `make_helper_install_builds_only_the_helper` | `make -n helper-install` (MAKEFLAGS/MFLAGS/MAKELEVEL removed) prints `cargo build --release --locked -p helper` and `sudo bash packaging/helper-install.sh install`; does not contain `bundle.sh` or `codesign` | planned |
 | §9b `make security` scans the script | `make security` (reviewer / full gate) | gitleaks + semgrep over the repo include `packaging/` | N/A — quick run: not run by the implementer (Not run) |
@@ -210,7 +237,7 @@ a file `$STUB_STATE` (bootstrap creates, bootout removes, print exits 0/113 on i
 | `listener::prepare_socket` (stale rule, removes a dead socket) | writes the socket path | yes — runs after G2, unchanged | existing `lifecycle.rs` |
 | `listener::remove_if_ours` on SIGINT/SIGTERM | removes the socket | yes — unchanged; dir left in place (recreated/accepted next start) | existing `signal_removes_socket_and_exits_0` |
 | `packaging/bundle.sh` | copies the Helper binary (into the bundle, not `/Library`) | not affected; install doesn't depend on it | `make_helper_install_builds_only_the_helper` |
-| `packaging/bundle.sh` bundle-id read | same `cargo metadata` read as `bundle-id.sh` | duplicated read, same field | Known limit 9 |
+| `packaging/bundle.sh` bundle-id read | same `cargo metadata` read as `bundle-id.sh` | duplicated read, same field | Known limit 8 |
 | Agent `--ping-helper` default path | connects to the managed socket | reader only | QA §11 |
 | launchd itself (KeepAlive restart) | restarts the Helper, which re-runs G2 on its own dir | yes — own dir accepted | QA §11 |
 | `grep -rn 'set_permissions\|chown\|/var/run\|LaunchDaemons\|PrivilegedHelperTools' crates packaging Makefile` | only `listener.rs`, `socket_path.rs`, `cli.rs` docs, the new files | — | — |
@@ -226,17 +253,20 @@ empty stub log and an unchanged snapshot). `launchctl` errors: `print` non-zero 
 
 ## Known limits
 
-1. Install/uninstall need `sudo`, run by a human; agents test them only through `--prefix`/`--dry-run` and stub `launchctl`/`chown`/`id`. Root end-to-end checks are QA steps (task doc §8 KL1).
-2. The allowed UID is fixed at install; another user needs a reinstall (task doc §8 KL2).
-3. The Helper binary is unsigned and the peer check is UID-only until P3 (task doc §8 KL3).
+Numbered as in the task doc §8 (applied in 65989ca).
+
+1. Install/uninstall need `sudo`, run by a human; agents test them only through `--prefix`/`--dry-run` and stub `launchctl`/`chown`/`id`. Root end-to-end checks (incl. the root:wheel group of the socket directory) are QA steps.
+2. The allowed UID is fixed at install; another user needs a reinstall.
+3. The Helper binary is unsigned and the peer check is UID-only until P3.
 4. G2 covers the default (managed) socket path only — the one the plist uses. An explicit `--socket` keeps the 000.01 rule (stale-socket check on the file; its directory is neither created, checked nor chmod'ed), so the README's `/tmp` dev flow keeps working and a manual root run never chmods a shared dir.
-5. `/var/run` is `root:daemon 0775`: a `daemon`-group process could rename `/var/run/<id>` after the post-bind check; not covered (such a process is a system daemon).
+5. `/var/run` is `root:daemon 0775`: a `daemon`-group process could rename `/var/run/<id>` after the post-bind check; not covered.
 6. The bootout wait is bounded at 20 × 0.25 s; a job slower to exit makes install exit 1 (rerun).
-7. Two installs running at once are not serialized (no lock).
-8. The post-bind cleanup on a failed `chmod`/`lchown` has no non-root test (neither can fail for a non-root Helper given `socket_owner`); reviewed by reading.
-9. The bundle id is read by `bundle.sh` and `bundle-id.sh` with the same `cargo metadata` query (two copies); `bundle.sh` is not refactored here.
-10. `make helper-install` copies `target/release/helper` (like `bundle.sh` uses `target/release`); a `CARGO_TARGET_DIR` override is not followed.
-11. The log file is neither rotated nor removed by uninstall (logging is task 003).
+7. Two installs running at once are not serialized.
+8. The bundle id is read by `bundle.sh` and `bundle-id.sh` with the same `cargo metadata` query; `bundle.sh` is not refactored here.
+9. `make helper-install` copies `target/release/helper`; a `CARGO_TARGET_DIR` override is not followed.
+10. Uninstall leaves the log directory and file; the log is not rotated (task 003).
+11. G2 does not inspect ACLs or file flags on the socket directory (setting them needs root).
+12. A root run with `--prefix` calls the real `launchctl` against the real job label, so it boots out an installed Helper; a sudoer's choice.
 
 ## Doc fixes
 
@@ -247,16 +277,19 @@ empty stub log and an unchanged snapshot). `launchctl` errors: `print` non-zero 
 | `crates/helper/src/cli.rs:20` | "Socket path (absolute, at most 103 bytes); default /var/run/<bundle id>/helper.sock." | "… default /var/run/<bundle id>/helper.sock, whose directory the Helper creates or checks (root-owned, 0755); a given path's directory is left as is." |
 | `crates/helper/src/lib.rs` `start` docstring | "resolves the allowed UID first, then prepares and binds the socket" | "… then (default path only) the socket directory, then prepares, binds and chowns the socket" + errors list adds "a refused socket directory" |
 | `crates/helper/src/server/listener.rs` module doc + `bind` doc | "a `0600` bind" / "Prepares `path`, then binds it with mode `0600`" | adds "then gives it to the allowed UID (`socket_owner`)" and "a failure after bind removes the socket" |
-| `docs/00-requirements/03-requirements/requirements.md:109` (register — not mine to edit) | "Helper socket root-owned with restricted mode/group" | for the orchestrator: "Helper socket owned by the allowed user, mode 0600, in a root-owned 0755 directory" |
-| task doc §8b Guard 2 / §2 (not mine to edit) | Guard 2 reads as covering every socket path; §2 "Install: builds the Helper"; options `--prefix`/`--dry-run` only | for the orchestrator: Guard 2 covers the default path (KL4); the build is in `make helper-install`, not the script; the script also takes `--bundle-id` and `--helper-bin` (install); the directory owner is "the Helper's euid (root under launchd)"; add KL4–KL11 to §8 |
+| `docs/00-requirements/03-requirements/requirements.md:109` | "Helper socket root-owned with restricted mode/group" | applied by the orchestrator in 65989ca (F4 text) |
+| task doc §2, AC4, AC7, §8 Known limits 4–12, §8b Guard 2 | (F4 old text) | applied by the orchestrator in 65989ca (F4 text) |
+| task doc §11 QA Notes, first bullet (not mine to edit) | "`ls -l /var/run/dev.ofsazib.openconnect-ui/`," | for the orchestrator: "`ls -ld /var/run/dev.ofsazib.openconnect-ui` (→ `drwxr-xr-x root wheel`), `ls -l /var/run/dev.ofsazib.openconnect-ui/` (→ `helper.sock` owned by you, `srw-------`)," |
+| task doc §8b Guard 4 (not mine to edit) | "Refused: run as plain root (`SUDO_UID` unset), `SUDO_UID=0`, a non-numeric `SUDO_UID`, an unknown option." | for the orchestrator: "Refused: run as plain root (`SUDO_UID` unset), `SUDO_UID=0`, `SUDO_UID=4294967295` (`(uid_t)-1`, which chown ignores), a non-numeric `SUDO_UID`, an unknown option. The Helper also refuses `--allowed-uid 4294967295` (exit 1)." |
+| `crates/helper/src/lib.rs` `resolve_allowed_uid` docstring | "# Errors\n/// When the flag is absent and the console user can't be read." | "# Errors\n/// When the flag is absent and the console user can't be read, or the uid is 4294967295 (`(uid_t)-1`, which chown ignores)." |
 
 ## Step-by-Step Instructions
 
 1. `crates/helper/Cargo.toml`: `serde_json.workspace = true` under `[dev-dependencies]`.
 2. `crates/helper/src/platform/{mod,macos}.rs`: add `euid() -> u32`, `open_dir_nofollow(&Path) -> io::Result<File>`, `lchown(&Path, u32) -> io::Result<()>`; re-export from `mod.rs`.
-3. Tests first: `crates/helper/src/server/socket_dir.rs` `#[cfg(test)]` (`ensure_*`, `verify_unchanged_*`, messages); then implement `SocketDirError`, `DirGuard`, `ensure`, `verify_unchanged`; `pub mod socket_dir;` in `server/mod.rs`.
-4. Tests first: `listener.rs` `socket_owner_table`, `bind_chowns_socket_to_allowed_uid`; then `socket_owner`, `bind(path, allowed_uid, euid, version, read_timeout)` with chown and cleanup-on-error.
-5. Tests first: `lib.rs` `start_refuses_each_socket_dir_shape`, `start_managed_creates_dir_and_serves`, `start_fixes_mode_of_own_dir`, `given_socket_leaves_parent_dir_alone`; then `start` → `start_with` with `Placement`.
+3. Tests first: `crates/helper/src/server/socket_dir.rs` `#[cfg(test)]` (`dir_fix_table`, `ensure_*`, `verify_unchanged_*`, messages); then implement `SocketDirError`, `DirFix`, `dir_fix`, `DirGuard`, `ensure`, `verify_unchanged`; `pub mod socket_dir;` in `server/mod.rs`.
+4. Tests first: `listener.rs` `socket_owner_table`, `bind_chowns_socket_to_allowed_uid`, `bind_removes_socket_when_chown_fails`; then `socket_owner`, `bind(path, allowed_uid, euid, version, read_timeout)` with chown and cleanup-on-error.
+5. Tests first: `lib.rs` `allowed_uid_u32_max_is_refused`, `start_refuses_each_socket_dir_shape`, `start_managed_creates_dir_and_serves`, `start_fixes_mode_of_own_dir`, `given_socket_leaves_parent_dir_alone`; then `start` → `start_with` with `Placement`.
 6. Tests first: `crates/helper/tests/install_script.rs` (stubs, snapshot, every script row above); then `packaging/helper-install.sh` and `packaging/bundle-id.sh`.
 7. `Makefile`: `helper-install`, `helper-uninstall` targets (`## …` help lines; add to `.PHONY`); test `make_helper_install_builds_only_the_helper`.
 8. Docs: README section, `app.md` fix, docstrings (Doc fixes rows).
@@ -268,11 +301,23 @@ empty stub log and an unchanged snapshot). `launchctl` errors: `print` non-zero 
 | item | result | evidence |
 | --- | --- | --- |
 | 1 Guards and refusals | pass | G1–G4 each have threat line, allow-list, default branch and exact refusal (G1 PeerRejected; G2 exit 1 + message; G3 left + exit 1; G4 exit 2). Each §8b shape is a Test-table row (G2 table, G3 attack rows, G4 AC8 table) |
-| 2 Kinds | pass | Closed lists: G2 open outcomes (7 rows + "any other open error"); `socket_owner` 3 rows; uninstall per-type (absent / file / symlink / dir / other); script inputs table; placement (Given / Managed). §8b kinds checked: symlink, symlink→/tmp, file, foreign-owned dir, foreign 0777 dir — all in the G2 table; fifo added |
+| 2 Kinds | pass | Closed lists: G2 open outcomes (7 rows + "any other open error"); `socket_owner` 3 rows; uninstall per-type (absent / file / symlink / dir / other); script inputs table; placement (Given / Managed). §8b kinds checked: symlink, symlink→/tmp, file, foreign-owned dir, foreign 0777 dir — all in the G2 table; fifo added. Plan fix: `dir_fix` closes uid × gid × mode (F1); the uid allow-list excludes the `(uid_t)-1` sentinel in the script and the Helper (F2) |
 | 3 Locks | N/A | no locks; KL7 notes no install lock |
 | 4 Tests | pass | every AC (1–9), §8 (5 edges + KLs), §8b (G1–G4), §9b (4 items), §13 (10 lines) has a row; human-run AC1/AC5/§13 root line mapped to QA §11 with automated parts |
-| 5 Known limits | pass | 11 listed; KL4–KL11 queued for task doc §8 via Doc fixes (I can't edit the task doc) |
+| 5 Known limits | pass | 12 listed, numbered as task doc §8 (65989ca); the old KL8 (cleanup untestable) dropped: F3 gives it a test |
 | 6 Siblings | pass | `grep -rn 'remove_file\|set_permissions\|listener::bind\|prepare_socket' crates` → `listener.rs`, `server/mod.rs`, `lib.rs` only; `grep -rn 'LaunchDaemons\|PrivilegedHelperTools\|/var/run' crates packaging Makefile README.md` → `socket_path.rs`, `cli.rs` (both crates), README:32; each in Siblings or Doc fixes |
 | 7 Doc fixes | pass | searched `grep -rn -i '0660\|dedicated group\|restricted mode\|root-owned directory\|/var/run' docs README.md crates packaging` → app.md:98, requirements.md:109, README.md:32, socket_path.rs:33/36 (still true), agent cli.rs:25 (still true), helper cli.rs:20; rows added for each changed sentence |
 | 8 Outbound order | pass | validation before any write / `launchctl`; each `launchctl` failure has an outcome and a row |
 | 9 Stale text | pass | no open decision, round 1 only, Rust/bash idioms only; no contract (none in this project) |
+
+## Plan fix
+
+Plan review `002-log-rev-r1-plan.md` (FAIL: F1, F2, F3; F4 applied to the task doc and register by the orchestrator in 65989ca).
+
+| finding | change | where |
+| --- | --- | --- |
+| F1 socket dir group | pure `dir_fix(euid, st_uid, st_gid, mode)` with a closed uid × gid × mode table; euid 0 and gid ≠ 0 (incl. a fresh dir inheriting `daemon`) → `fchown(fd, 0, 0)`; `dir_fix_table` test; QA `ls -ld` line (Doc fixes row for §11); AC3 unchanged | _socket_dir::ensure_, G2 row, AC3 / §8 rows, Doc fixes, Step 3 |
+| F2 `(uid_t)-1` sentinel | script allow-list 1..=4294967294, `4294967295` its own AC8 refusal row, green boundary 4294967294; 000.01's clap `u32` accepts `u32::MAX`, so `resolve_allowed_uid` refuses it (exit 1, nothing bound) with a unit and a binary test | _Socket owner after bind_, installer input table, AC8 rows, new F2 row, Doc fixes |
+| F3 cleanup after bind untested | `bind_removes_socket_when_chown_fails` (euid stand-in 0, allowed = own + 1 → EPERM); one cleanup branch wraps chmod, lchown and stat; old KL8 dropped, list renumbered to the task doc | Test table, Known limits, Step 4 |
+| N3 (optional) | `uninstall_unlinks_a_symlink_to_dir_at_plist` row added | Test table |
+
