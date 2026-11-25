@@ -110,7 +110,7 @@ item n of its _Features_ list.
 | NFR-SEC-003 | Helper accepts only its fixed command set with validated Profile fields (no arbitrary args or paths); openconnect path pinned and verified | §Non-functional | p01-mvp | 005, 006 | Planned |
 | NFR-REL-001 | Helper survives Agent crashes; Agent reattaches to a running Tunnel on restart | §Non-functional | p01-mvp | 006, 009 | Planned |
 | NFR-PERF-001 | Idle Agent under 30 MB RSS and ~0 % CPU | §Non-functional | p01-mvp | 017 | Planned |
-| NFR-PKG-001 | `.app` bundle with the embedded Helper and its LaunchDaemon plist; Developer ID signing and notarization for release builds | §Non-functional | p03-hardening-release | | Open |
+| NFR-PKG-001 | `.app` bundle with the embedded Helper and its LaunchDaemon plist; Developer ID signing and notarization for release builds | §Non-functional | p03-hardening-release | 028 | Planned |
 | NFR-TEST-001 | Gate: `cargo fmt`, `cargo clippy -D warnings`, `cargo test`, `cargo deny`, run natively on macOS; `core` stays platform-neutral so most logic is tested off macOS | §Build and test | p00-foundation | 000.01, 000.01.01 | Implemented |
 | NFR-TEST-002 | Integration test against a local `ocserv` (Docker) for connect, reconnect and Session cookie reuse, as a separate `make` target outside `check` | §Build and test | p01-mvp | 016 | Planned |
 
