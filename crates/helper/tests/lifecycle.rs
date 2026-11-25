@@ -218,3 +218,23 @@ fn missing_parent_directory_refuses_to_start() {
     assert_eq!(status.code(), Some(1));
     assert!(err.contains("cannot bind"), "{err}");
 }
+
+/// `--allowed-uid 4294967295` is `(uid_t)-1`, which chown ignores: refused with exit 1 before any
+/// socket work.
+#[test]
+fn allowed_uid_u32_max_exits_1_and_binds_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let socket = dir.path().join("h.sock");
+    let (status, err) = run_helper(&[
+        OsStr::new("--socket"),
+        socket.as_os_str(),
+        OsStr::new("--allowed-uid"),
+        OsStr::new("4294967295"),
+    ]);
+    assert_eq!(status.code(), Some(1), "{err}");
+    assert!(
+        err.contains("the allowed uid 4294967295 is (uid_t)-1, which chown ignores"),
+        "{err}"
+    );
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+}

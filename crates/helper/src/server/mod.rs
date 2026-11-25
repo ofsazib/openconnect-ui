@@ -1,7 +1,9 @@
-//! The socket server: listener setup, the accept loop, and one task per connection.
+//! The socket server: socket directory and listener setup, the accept loop, and one task per
+//! connection.
 
 pub mod connection;
 pub mod listener;
+pub mod socket_dir;
 
 use std::time::Duration;
 
@@ -27,6 +29,14 @@ pub struct Bound {
     path: SocketPath,
     file_id: (u64, u64),
     settings: Settings,
+}
+
+impl Bound {
+    /// Closes the listener and removes the socket file while it is still the one bound here.
+    pub(crate) fn discard(self) {
+        drop(self.listener);
+        listener::remove_if_ours(&self.path, self.file_id);
+    }
 }
 
 /// Runs the Helper on a multi-thread tokio runtime until SIGINT or SIGTERM, then removes the
