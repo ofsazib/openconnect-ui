@@ -3,7 +3,7 @@ task: 001
 title: [Desktop] Profile model and profiles.toml store
 type: Story
 priority: P1
-status: In Progress
+status: Changes Requested
 epic: MVP: menu bar, Profiles, Keychain, connect and auto-reconnect
 parent:
 depends_on: [000.01]
@@ -147,6 +147,17 @@ Settings window) builds on this model.
   8. A directory fsync failure after the rename returns `Io` while the new list is already in the
      file and in memory.
   9. T52 (unwritable directory) cannot run as root; it is skipped when the effective uid is 0.
+  10. An unknown key of 1–32 `[A-Za-z0-9_-]` characters is named in the load error and log, so a
+      key that is itself a user name or token would be logged (review r1 N2 / sec N4).
+  11. `username` and `auth_group` accept a space before `-`, a Unicode minus and format or
+      line-separator characters; they are safe only as one argv element (`--user=<v>`), which
+      task 005 must keep and test (sec N2).
+  12. Server URL paths keep `%00` / `%0a` percent-encoded; 005 passes the URL as one argument
+      (review r1 N3 / sec N3).
+  13. A directory planted at the temp path `.profiles.toml.tmp` makes every save fail with `Io`
+      until it is removed; the old file is kept (review r1 N5). The 0700 check and the chmod of
+      the Application Support directory are two steps (a same-user swap between them is
+      outside the threat model) (sec N6).
 
 ## 8b. Hostile shapes
 
