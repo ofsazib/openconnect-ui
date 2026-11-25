@@ -16,6 +16,7 @@ test-uses-bins = ["agent"]
 ocui-core.workspace = true
 anyhow.workspace = true
 clap.workspace = true
+exacl.workspace = true
 thiserror.workspace = true
 nix.workspace = true
 tokio.workspace = true
