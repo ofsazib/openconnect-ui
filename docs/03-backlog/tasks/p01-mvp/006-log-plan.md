@@ -74,7 +74,7 @@ code; every OS call (spawn, kill, wait, pipes) is in `helper/src/platform/proces
 ### Tunnel machine (`ocui_core::tunnel`)
 
 Phases: `Idle`; `Starting { profile_id, connector: Ticket, waiters: Vec<Ticket>, shutdown: bool, failed: bool }`;
-`Running { profile_id, since }`; `Stopping { profile_id, stage: Stage, waiters: Vec<Ticket>, shutdown: bool }`
+`Running { profile_id, since }`; `Stopping { profile_id, since, stage: Stage, waiters: Vec<Ticket>, shutdown: bool }`
 (`Stage { Int, Term, Kill }`); `Exited { profile_id, code_or_signal }`.
 
 Inputs: `Connect { ticket, profile_id }`, `Disconnect { ticket }`, `Status { ticket }`,
@@ -197,7 +197,7 @@ no `records/<pid>/` dir and no `records/version-*` file unless the row says othe
 | AC12, §13 l.5, §8b G3 (real overlap) | T43 `…::ten_concurrent_connects_spawn_once`: `version-gate`; 10 connections each Hello'd, a `Barrier` releases 10 `Connect` writes; the 9 `Refused{AlreadyConnected}` arrive while `--version` is held (gate not yet created; proves overlap); then `gate` → the 10th gets `Connecting`; exactly 1 `version-*` and 1 `records/<pid>` | planned |
 | §8 edge 1 | T44 `…::disconnect_while_connect_pending`: `version-gate`; A sends `Connect`, wait for `version-*`; B sends `Disconnect` (no reply yet); create `gate` → A gets `Connecting`, B gets `Disconnected{Clean}`; A's `Status` → `Idle` | planned |
 | AC9, §13 l.8, NFR-REL-001 | T45 `…::client_close_and_kill_leave_tunnel_running`: (a) client drops its socket after `Connecting`; (b) a `/usr/bin/nc -U <socket>` child sends Hello+Connect, the test reads `Connecting` from its stdout, then `SIGKILL`s `nc`. Each time: `kill(fake_pid, 0)` succeeds, `signals` empty, new connection `Status` → `Running{id, since}` | planned |
-| AC10, §13 l.9 | T46 `…::sigterm_tears_down_before_exit_0` (and SIGINT variant): Running; `SIGTERM` to the Helper → Helper exits 0; before that exit the fake was gone (its pid no longer exists when `wait` returns, and the fake died by SIGINT, recorded via `slow-int` `signals == INT`); socket file removed | planned |
+| AC10, §13 l.9 | T46 `…::sigterm_tears_down_before_exit_0` (and SIGINT variant): Running; `SIGTERM` to the Helper → Helper exits 0; before that exit the fake was gone (its pid no longer exists when `wait` returns; the `slow-int` fake recorded `signals == INT\n` and exited 0, so no SIGTERM was sent); socket file removed | planned |
 | AC4, §13 l.4 (full app logs) | T47 `…::planted_password_absent_from_helper_output`: `--log-level trace`, the T42 + T46 flows with the planted password: Helper stderr lacks it; holds `tunnel_started` and `teardown_signal` | planned |
 | §8 edge 5 | T48 `…::connect_frame_at_64k_is_accepted`: max-length valid Profile (64-char name, 2048-byte URL, 256-char username, 128-char group, timeout, fingerprint) + 1024-byte password + JSON whitespace to exactly 65 536 body bytes → `Connecting`; same + 1 byte → `Error{FrameTooLarge}` and nothing spawned | planned |
 | general.md Helper command set (wrong peer) | T49 `…::wrong_peer_sends_nothing_for_each_new_command`: `--allowed-uid <me+1>`; `Connect`/`Disconnect`/`Status` each → `Error{PeerRejected}` + EOF; nothing spawned | planned |
@@ -283,8 +283,10 @@ beyond the teardown timers (T24–T27).
 8. `Stopping{Kill}` waits for the exit with no further deadline: a process SIGKILL can't end
    (uninterruptible sleep) holds the teardown; launchd's own exit timeout then kills the Helper
    (Known limit 2 applies).
-9. Teardown time at Helper shutdown is up to 15 s plus the reap; launchd's default `ExitTimeOut`
-   is 20 s (the plist from 002 does not set one).
+9. Teardown time at Helper shutdown is up to 15 s plus the reap, plus, when SIGTERM arrives in
+   `Starting`, the rest of `verify()` (005's `--version` deadline) and the stdin write; launchd's
+   default `ExitTimeOut` is 20 s (the plist from 002 does not set one), so a shutdown that overruns
+   it is Known limit 2.
 
 Items 4–9 go into the task doc's §8 (doc fix rows below; the orchestrator applies them: the
 implementer doesn't edit the task doc).
@@ -305,6 +307,7 @@ implementer doesn't edit the task doc).
 | `docs/01-technical-specs/01-architecture/architecture.md:17-22` (layout) | no `tunnel` line | add `  tunnel        the Helper's Tunnel state machine (Idle → Starting → Running → Stopping → Exited/Idle), pure` |
 | `README.md:4` | "the Helper (answers `Ping` on its Unix socket)" | "the Helper (answers `Ping`, `Connect`, `Disconnect` and `Status` on its Unix socket and runs the pinned openconnect)" |
 | task doc `006-…md` §2 bullet "Replies" (line 33) | "`state` = `Idle` \| `Running { profile_id, since }` \| `Exited { profile_id, code_or_signal }`" | "`state` = `Idle` \| `Starting { profile_id }` \| `Running { profile_id, since }` \| `Exited { profile_id, code_or_signal }`; refusals come as `Refused { error }` and keep the connection open" (orchestrator applies) |
+| task doc `006-…md` §4c Platform code (line 62) | "the Tunnel state machine (`Idle → Running → Exited/Idle`)" | "the Tunnel state machine (`Idle → Starting → Running → Stopping → Exited/Idle`; `Status` reports `Starting` while verify, spawn and the stdin write run, and `Running` while `Stopping`)" (orchestrator applies) |
 | task doc §8 Known limits | 3 items | add items 4–9 of _Known limits_ above (orchestrator applies) |
 | task doc §8b Guard 1 | "(refused by 004's `Password` rule re-applied here)" | "(refused by the same rule as 004's `Password`, written in `ipc::secret` until 004 merges: Known limit 6)" (orchestrator applies) |
 
