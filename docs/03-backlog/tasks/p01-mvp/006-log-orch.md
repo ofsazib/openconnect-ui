@@ -21,5 +21,6 @@ task: 006 · branch: task/006-helper-connect-disconnect-and-status-commands · s
 - 2026-11-25 23:35 — plan review: yes — trigger items: estimate 5 ≥ 3; §6/§8b name a concurrency case (two clients sending `Connect` at once).
 - 2026-11-25 23:50 — plan review notes: N1 defer to the build (duplicate-key rows in T04/T41, passed to the implementer); N2 accept — guard: G5 release-build absence rests on `cfg(debug_assertions)`, owner = euid limits impact; goes in task doc Known limits and PR human-review section; N3 accept — `WirePassword::PartialEq` is test-only, kept out of Helper decision paths.
 - 2026-11-25 23:56 — plan re-check notes: N4 accept — T58's mtime check covers `fake-openconnect.rs` only; a new source file for the fake must be added to it. N5 accept — guard: same as N2, written into task doc Known limit 5 and the PR human-review section.
+- 2026-11-25 23:57 — pre-review before the build: `continue` (warning: stale branch, 33 commits behind; 004 merged to dev meanwhile). No merge (the rule merges only on `merge-dev`), so `WirePassword` stays as planned (Known limit 6); switching it to 004's `Password` needs a follow-up task (hand-off: needs a task).
 
 ## Related logs
