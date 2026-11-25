@@ -47,8 +47,8 @@ run() {
 		[ -e "$need" ] || { echo "security: $need is missing: run make security-db first (network)" >&2; return 1; }
 	done
 	local failed=()
-	gitleaks git --no-banner --redact --exit-code 1 . || failed+=("gitleaks (commits)")
-	gitleaks dir --no-banner --redact --exit-code 1 . || failed+=("gitleaks (working tree)")
+	gitleaks git --no-banner --redact --verbose --exit-code 1 . || failed+=("gitleaks (commits)")
+	gitleaks dir --no-banner --redact --verbose --exit-code 1 . || failed+=("gitleaks (working tree)")
 	cargo audit --db "$ADVISORY" --no-fetch --deny warnings || failed+=("cargo audit")
 	cargo deny --locked --offline check || failed+=("cargo deny")
 	osv-scanner scan source --lockfile Cargo.lock --offline-vulnerabilities || failed+=("osv-scanner")
