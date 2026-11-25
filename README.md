@@ -40,6 +40,14 @@ cargo run -p agent -- --ping-helper --socket /tmp/ocui-test.sock
 
 `helper --allowed-uid <uid>` sets the only UID allowed to connect (default: the console user).
 
+Both binaries take `--log-level <trace|debug|info|warn|error>` (default `info`; the `RUST_LOG`
+environment variable is ignored). The Agent logs to
+`~/Library/Logs/dev.ofsazib.openconnect-ui/agent.log.<YYYY-MM-DD, UTC>` (dir `0700`, files `0600`;
+stderr with one `log_dir_unusable` warning when that directory can't be used or `HOME` is unset,
+empty or relative). The Helper logs to `/Library/Logs/dev.ofsazib.openconnect-ui/helper.log.<YYYY-MM-DD, UTC>`
+when it runs as root (dir `0755`, files `0644`), and to stderr otherwise. Each binary keeps its 7
+newest dated files, each capped at 10 MiB.
+
 ## Bundle, sign, notarize
 
 ```sh

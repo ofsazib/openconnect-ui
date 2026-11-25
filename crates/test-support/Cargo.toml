@@ -1,0 +1,18 @@
+[package]
+name = "ocui-test-support"
+description = "Test-only helpers for OpenConnect UI: capture_logs() for log assertions"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+name = "ocui_test_support"
+
+[dependencies]
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+[lints]
+workspace = true

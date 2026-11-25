@@ -55,14 +55,19 @@ impl Helper {
     }
 
     pub fn start_at(dir: TempDir, socket: PathBuf, args: &[&str]) -> Helper {
-        let mut child = Command::new(helper_bin())
-            .arg("--socket")
+        let mut cmd = Command::new(helper_bin());
+        cmd.arg("--socket")
             .arg(&socket)
             .args(args)
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
+            .stderr(Stdio::piped());
+        Helper::from_command(dir, socket, cmd)
+    }
+
+    /// Spawns `cmd` (a helper command with piped stdout and stderr, listening on `socket`),
+    /// waiting for `ready`.
+    pub fn from_command(dir: TempDir, socket: PathBuf, mut cmd: Command) -> Helper {
+        let mut child = cmd.spawn().unwrap();
         let stderr = Arc::new(Mutex::new(Vec::new()));
         let _ = drain(child.stderr.take().unwrap(), Arc::clone(&stderr));
         let stdout = child.stdout.take().unwrap();
@@ -120,6 +125,20 @@ impl Helper {
 
     pub fn stderr(&self) -> String {
         String::from_utf8_lossy(&self.stderr.lock().unwrap()).into_owned()
+    }
+
+    /// The Helper's stderr once it holds `needle` (log lines reach stderr through the log
+    /// writer thread, after the reply that follows them); fails after [`WAIT`].
+    pub fn stderr_with(&self, needle: &str) -> String {
+        let end = Instant::now() + WAIT;
+        loop {
+            let text = self.stderr();
+            if text.contains(needle) {
+                return text;
+            }
+            assert!(Instant::now() < end, "stderr never held {needle:?}: {text}");
+            std::thread::sleep(Duration::from_millis(10));
+        }
     }
 
     pub fn signal(&self, sig: nix::sys::signal::Signal) {
