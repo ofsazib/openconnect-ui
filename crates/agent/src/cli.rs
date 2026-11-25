@@ -4,7 +4,9 @@
 use std::time::Duration;
 
 use clap::Parser;
+use clap::builder::{PossibleValuesParser, TypedValueParser};
 use ocui_core::ipc::SocketPath;
+use ocui_core::logging::{LOG_LEVEL_NAMES, LogLevel};
 
 /// Default deadline for `--ping-helper`, in milliseconds.
 pub const DEFAULT_TIMEOUT_MS: u64 = 5000;
@@ -33,6 +35,16 @@ pub struct Cli {
     /// Test-only: quit through the menu-event path as soon as the menu-bar item exists.
     #[arg(long, hide = true, conflicts_with = "ping_helper")]
     pub self_test_quit: bool,
+
+    /// Lowest level written to the log: trace, debug, info, warn or error (default info; the
+    /// `RUST_LOG` environment variable is ignored).
+    #[arg(long, default_value = "info", value_parser = log_level_parser())]
+    pub log_level: LogLevel,
+}
+
+/// `--log-level`'s parser: exactly the names in [`LOG_LEVEL_NAMES`], letter case included.
+fn log_level_parser() -> impl TypedValueParser<Value = LogLevel> {
+    PossibleValuesParser::new(LOG_LEVEL_NAMES).try_map(|s| s.parse::<LogLevel>())
 }
 
 impl Cli {
@@ -83,6 +95,31 @@ mod tests {
         ];
         for args in bad {
             assert!(Cli::try_parse_from(args).is_err(), "{args:?}");
+        }
+    }
+
+    #[test]
+    fn log_level_values() {
+        assert_eq!(
+            Cli::try_parse_from(["agent"]).unwrap().log_level,
+            LogLevel::Info
+        );
+        let want = [
+            LogLevel::Trace,
+            LogLevel::Debug,
+            LogLevel::Info,
+            LogLevel::Warn,
+            LogLevel::Error,
+        ];
+        for (name, level) in LOG_LEVEL_NAMES.iter().zip(want) {
+            let cli = Cli::try_parse_from(["agent", "--log-level", name]).unwrap();
+            assert_eq!(cli.log_level, level);
+        }
+        for bad in [
+            "INFO", "Info", "verbose", "warning", "info ", " info", "off", "0", "",
+        ] {
+            let err = Cli::try_parse_from(["agent", "--log-level", bad]).unwrap_err();
+            assert_eq!(err.exit_code(), 2, "{bad:?}");
         }
     }
 }

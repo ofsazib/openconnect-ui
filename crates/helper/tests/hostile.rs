@@ -206,7 +206,7 @@ fn other_uid_with_valid_hello_still_rejected() {
         })
     );
     assert_eof(&mut s);
-    assert!(helper.stderr().contains("peer_rejected"));
+    helper.stderr_with("peer_rejected");
 }
 
 #[test]
@@ -260,8 +260,7 @@ fn helper_logs_carry_only_ids_and_codes() {
     );
     assert_eof(&mut s);
     helper.assert_serves();
-    let log = helper.stderr();
-    assert!(log.contains("UnknownCommand"), "{log}");
+    let log = helper.stderr_with("UnknownCommand");
     assert!(
         !log.contains("SECRET-MARKER-123") && !log.contains("hunter2"),
         "{log}"

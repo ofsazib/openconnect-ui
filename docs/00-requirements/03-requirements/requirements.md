@@ -103,7 +103,7 @@ item n of its _Features_ list.
 | ID | Requirement | Spec | Epic | Tasks | Status |
 | --- | --- | --- | --- | --- | --- |
 | NFR-PLAT-001 | Runs on macOS 13+, Apple Silicon and Intel; single user on their own Mac | §Users and scope | p01-mvp | 017 | Planned |
-| NFR-PLAT-002 | Wraps the installed `openconnect` (Homebrew, v9.x), never reimplements protocols; supports `anyconnect`, `gp`, `pulse`, `nc`, `f5`, `fortinet`, `array` (AnyConnect/ocserv primary) | §Users and scope | p01-mvp | 005 | Planned |
+| NFR-PLAT-002 | Wraps the installed `openconnect` (Homebrew, v9.x), never reimplements protocols; supports `anyconnect`, `gp`, `pulse`, `nc`, `f5`, `fortinet`, `array` (AnyConnect/ocserv primary) | §Users and scope | p01-mvp | 005, 020 | Planned |
 | NFR-ARCH-001 | Two binaries plus a shared crate: `agent` (user, menu bar, no Dock icon), `helper` (root LaunchDaemon, the only thing that runs openconnect, never touches the Keychain), `core` (OS-neutral lib) | §Architecture | p01-mvp | 002 | Planned |
 | NFR-SEC-001 | Secrets flow Keychain → Agent → socket → Helper → openconnect stdin (`--passwd-on-stdin` / `--cookie-on-stdin`); never in argv, env, logs or files | §Architecture | p01-mvp | 006, 008 | Planned |
 | NFR-SEC-002 | Helper socket root-owned with restricted mode/group; peer UID (and code signature in release builds) checked on every connection | §Non-functional | p01-mvp | 002 | Planned |
@@ -144,15 +144,15 @@ item n of its _Features_ list.
 
 | ID | Requirement | Spec | Epic | Tasks | Status |
 | --- | --- | --- | --- | --- | --- |
-| FR-AUTH-001 | Prompt for an OTP; optionally store a TOTP secret in the Keychain and use `--token-mode=totp` | §F9 | p02-auth-automation | | Open |
-| FR-AUTH-002 | SAML/SSO login through `--external-browser` for gateways that need web login | §F10 | p02-auth-automation | | Open |
-| FR-AUTO-001 | Launch at login (`SMAppService.mainApp`) | §F11 | p02-auth-automation | | Open |
-| FR-AUTO-002 | Connect on launch, per Profile | §F11 | p02-auth-automation | | Open |
-| FR-AUTO-003 | Trusted networks: no auto-connect (or disconnect) on listed SSIDs | §F12 | p02-auth-automation | | Open |
-| FR-AUTO-004 | Global hotkey toggles the default Profile | §F15 | p02-auth-automation | | Open |
-| FR-NET-001 | Per-Profile vpnc-script path (e.g. `vpn-slice`) and extra routes | §F13 | p02-auth-automation | | Open |
-| FR-NET-002 | Per-Profile DNS override | §F13 | p02-auth-automation | | Open |
-| FR-STAT-001 | Statistics: bytes in/out and connection history | §F14 | p02-auth-automation | | Open |
+| FR-AUTH-001 | Prompt for an OTP; optionally store a TOTP secret in the Keychain and use `--token-mode=totp` | §F9 | p02-auth-automation | 018, 019 | Planned |
+| FR-AUTH-002 | SAML/SSO login through `--external-browser` for gateways that need web login | §F10 | p02-auth-automation | 020 | Planned |
+| FR-AUTO-001 | Launch at login (`SMAppService.mainApp`) | §F11 | p02-auth-automation | 021 | Planned |
+| FR-AUTO-002 | Connect on launch, per Profile | §F11 | p02-auth-automation | 022 | Planned |
+| FR-AUTO-003 | Trusted networks: no auto-connect (or disconnect) on listed SSIDs | §F12 | p02-auth-automation | 023 | Planned |
+| FR-AUTO-004 | Global hotkey toggles the default Profile | §F15 | p02-auth-automation | 022, 024 | Planned |
+| FR-NET-001 | Per-Profile vpnc-script path (e.g. `vpn-slice`) and extra routes | §F13 | p02-auth-automation | 025 | Planned |
+| FR-NET-002 | Per-Profile DNS override | §F13 | p02-auth-automation | 026 | Planned |
+| FR-STAT-001 | Statistics: bytes in/out and connection history | §F14 | p02-auth-automation | 027 | Planned |
 
 ## Kill switch, import, signed and notarized releases
 
@@ -178,9 +178,9 @@ is marked **Resolved** here with the task id.
 | 5 | "Give up after N failures": N and the total time budget are not given. | FR-RECON-004 | **Resolved** (task 010: 8 failed attempts or 10 minutes; at once on auth or certificate failures) |
 | 6 | Reconnect runs in the Agent, but the Helper keeps the Tunnel when the Agent quits (NFR-REL-001). Who reconnects when the Agent is not running? | FR-RECON-002, NFR-REL-001 | **Resolved** (task 010: only the Agent reconnects; it resumes on start within the 10-minute budget) |
 | 7 | openconnect path differs on Apple Silicon (`/opt/homebrew/bin`) and Intel (`/usr/local/bin`); the pinned-path rule needs the allowed list. | NFR-SEC-003, NFR-PLAT-001 | **Resolved** (task 005: one root-owned copy under `/Library/PrivilegedHelperTools/`, made at install from Homebrew on either architecture) |
-| 8 | "Default Profile" for the hotkey is not defined anywhere else. | FR-AUTO-004 | Hotkey task |
-| 9 | `--external-browser` support varies by protocol and openconnect version; which protocols the SSO flow promises. | FR-AUTH-002, NFR-PLAT-002 | SSO task |
-| 10 | Kill switch and DNS override need new Helper commands; each widens the fixed command set (project rule "Helper command set"). | FR-NET-002, FR-NET-003 | Those tasks |
+| 8 | "Default Profile" for the hotkey is not defined anywhere else. | FR-AUTO-004 | **Resolved** (task 022: one Default Profile, chosen in Settings; connect on launch and the hotkey use it) |
+| 9 | `--external-browser` support varies by protocol and openconnect version; which protocols the SSO flow promises. | FR-AUTH-002, NFR-PLAT-002 | **Resolved** (task 020: SSO is supported for AnyConnect only; the Agent runs `--authenticate` as the user) |
+| 10 | Kill switch and DNS override need new Helper commands; each widens the fixed command set (project rule "Helper command set"). | FR-NET-002, FR-NET-003 | DNS: **Resolved** (task 026: through 025's wrapper, no new Helper command); kill switch: P3 task |
 
 ## Change log
 

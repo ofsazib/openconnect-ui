@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/core", "crates/agent", "crates/helper"]
+members = ["crates/core", "crates/agent", "crates/helper", "crates/test-support"]
 resolver = "3"
 
 [workspace.package]
@@ -15,11 +15,13 @@ bundle-id = "dev.ofsazib.openconnect-ui"
 
 [workspace.dependencies]
 ocui-core = { path = "crates/core" }
+ocui-test-support = { path = "crates/test-support" }
 anyhow = "1.0.105"
 clap = { version = "4.6.10", features = ["derive"] }
 idna = "1.1.0"
 nix = { version = "0.32.0", default-features = false, features = ["fs", "signal", "user"] }
 proptest = "1.12.0"
+secrecy = "0.10.3"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 tempfile = "3.27.0"
@@ -27,6 +29,7 @@ thiserror = "2.0.21"
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "net", "io-util", "signal", "time", "macros", "sync"] }
 toml = "1.2.3"
 tracing = "0.1.44"
+tracing-appender = { version = "0.2.5", default-features = false }
 tracing-subscriber = { version = "0.3.23", default-features = false, features = ["fmt", "std", "ansi"] }
 tray-icon = "0.26.1"
 uuid = { version = "1.29.3", default-features = false, features = ["std", "v4"] }

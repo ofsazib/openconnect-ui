@@ -7,3 +7,8 @@ use std::os::unix::fs::MetadataExt;
 pub fn console_uid() -> io::Result<u32> {
     std::fs::metadata("/dev/console").map(|m| m.uid())
 }
+
+/// Whether the Helper runs as root (effective UID 0).
+pub fn is_root() -> bool {
+    nix::unistd::geteuid().is_root()
+}

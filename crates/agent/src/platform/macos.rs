@@ -1,6 +1,6 @@
 //! macOS adapter.
 
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 
 use winit::error::EventLoopError;
@@ -34,6 +34,12 @@ fn app_support_from_home(home: Option<&OsStr>) -> Result<PathBuf, HomeError> {
         return Err(HomeError);
     }
     Ok(home.join("Library").join("Application Support"))
+}
+
+/// The raw `HOME` environment variable (not the passwd entry: `std::env::home_dir` falls back to
+/// it when `HOME` is unset). `crate::classify_home` decides whether it is usable.
+pub fn home_var() -> Option<OsString> {
+    std::env::var_os("HOME")
 }
 
 #[cfg(test)]

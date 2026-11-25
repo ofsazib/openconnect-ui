@@ -28,6 +28,7 @@ notarytool don't exist in a Linux container.
   crates/agent/              the menu-bar binary + lib: main.rs (event loop on the main thread), cli.rs, ui/ (tray, menus, windows),
                              platform/ (the only place with OS-specific code), runtime/ (tokio tasks, Helper client)
   crates/helper/             the Helper binary + lib: main.rs, cli.rs, server/ (listener, connection), platform/
+  crates/test-support/       dev-only: capture_logs() for log assertions (package ocui-test-support)
   packaging/                 bundle.sh, check-bundle.sh, sign.sh, notarize.sh, entitlements, icon-1024.png
   scripts/                   check-tools.sh, check-workers.sh, app-test.sh, app-related.mjs, app-security.sh,
                              tests/ (node --test) (plus the workflow scripts)
@@ -136,7 +137,7 @@ part of `check`.
   argument list — never through a shell.
 - URL schemes, files opened with the app and IPC messages are external input: parsed into types
   and validated before use.
-- Logs go to a rolling file in `~/Library/Logs/<bundle id>/` with secrets redacted by type (see
+- Logs go through `ocui_core::logging` to a daily file in `~/Library/Logs/<bundle id>/` (Agent, `0600`) or `/Library/Logs/<bundle id>/` (Helper as root, `0644`; stderr otherwise), 7 kept, 10 MiB cap, with secrets redacted by type (see
   the baseline's _Secrets_), not by string search.
 
 ## Tests

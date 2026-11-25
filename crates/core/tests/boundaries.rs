@@ -53,9 +53,23 @@ fn deps(meta: &Value, package: &str, kind: Option<&str>) -> BTreeSet<String> {
 #[test]
 fn core_has_no_os_or_runtime_dependency() {
     let meta = metadata();
-    let allowed: BTreeSet<String> = ["serde", "serde_json", "thiserror", "toml", "uuid", "idna"]
-        .map(str::to_owned)
-        .into();
+    // The closed list: serde for the IPC messages, thiserror for typed errors, the pure-Rust
+    // logging and secret crates (no OS binding, no async runtime), and toml, uuid and idna for the
+    // Profile model and its profiles.toml codec.
+    let allowed: BTreeSet<String> = [
+        "idna",
+        "secrecy",
+        "serde",
+        "serde_json",
+        "thiserror",
+        "toml",
+        "tracing",
+        "tracing-appender",
+        "tracing-subscriber",
+        "uuid",
+    ]
+    .map(str::to_owned)
+    .into();
     let normal = deps(&meta, "ocui-core", None);
     assert!(normal.is_subset(&allowed), "core depends on {normal:?}");
 }
@@ -75,4 +89,33 @@ fn agent_and_helper_never_depend_on_each_other() {
             "{from} must depend on core"
         );
     }
+}
+
+#[test]
+fn test_support_is_only_a_dev_dependency() {
+    let meta = metadata();
+    for member in ["ocui-core", "agent", "helper"] {
+        for kind in [None, Some("build")] {
+            assert!(
+                !deps(&meta, member, kind).contains("ocui-test-support"),
+                "{member} depends on ocui-test-support ({kind:?})"
+            );
+        }
+        assert!(
+            deps(&meta, member, Some("dev")).contains("ocui-test-support"),
+            "{member} must have ocui-test-support as a dev-dependency"
+        );
+    }
+}
+
+#[test]
+fn test_support_depends_only_on_tracing() {
+    let meta = metadata();
+    let allowed: BTreeSet<String> = ["tracing", "tracing-subscriber"].map(str::to_owned).into();
+    let normal = deps(&meta, "ocui-test-support", None);
+    assert!(
+        normal.is_subset(&allowed),
+        "test-support depends on {normal:?}"
+    );
+    assert!(deps(&meta, "ocui-test-support", Some("build")).is_empty());
 }

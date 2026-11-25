@@ -11,6 +11,7 @@ use std::io;
 
 use anyhow::{Context, Result, anyhow};
 use ocui_core::ipc::Version;
+use ocui_core::logging::{FileSpec, LogLevel, Sink};
 
 /// The Helper's version, sent in `Pong`.
 ///
@@ -66,6 +67,33 @@ pub fn console_uid() -> io::Result<u32> {
     platform::console_uid()
 }
 
+/// Whether the Helper runs as root (effective UID 0).
+#[must_use]
+pub fn is_root() -> bool {
+    platform::is_root()
+}
+
+/// The Helper's log sink: its rolling files under `/Library/Logs/<bundle id>/` when it runs as
+/// root, else stderr only.
+#[must_use]
+pub fn log_sink(is_root: bool) -> Sink {
+    if is_root {
+        Sink::File(FileSpec::helper_root())
+    } else {
+        Sink::Stderr
+    }
+}
+
+/// The start-up lines: `started` (info) and the level in use (debug). They carry no path.
+pub fn log_startup(level: LogLevel) {
+    tracing::info!(
+        event = "started",
+        binary = "helper",
+        version = env!("CARGO_PKG_VERSION")
+    );
+    tracing::debug!(event = "log_level", level = %level);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -101,5 +129,24 @@ mod tests {
             "cannot read the console user (/dev/console): PermissionDenied; pass --allowed-uid"
         );
         assert!(!socket.exists(), "nothing may be bound");
+    }
+
+    #[test]
+    fn log_sink_is_stderr_unless_root() {
+        assert_eq!(log_sink(false), Sink::Stderr);
+        assert_eq!(log_sink(true), Sink::File(FileSpec::helper_root()));
+    }
+
+    #[test]
+    fn startup_lines_carry_no_path() {
+        let logs = ocui_test_support::capture_logs();
+        log_startup(LogLevel::Debug);
+        let text = logs.text();
+        assert!(
+            text.contains("event=\"started\"") && text.contains("binary=\"helper\""),
+            "{text}"
+        );
+        assert!(text.contains("event=\"log_level\" level=debug"), "{text}");
+        assert!(!text.contains('/'), "{text}");
     }
 }
