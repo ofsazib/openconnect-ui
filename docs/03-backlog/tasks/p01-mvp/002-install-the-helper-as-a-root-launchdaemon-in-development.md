@@ -151,7 +151,7 @@ the Agent quits — on a development Mac, before Developer ID signing exists. Th
 - Guard 2, socket directory (default socket path only; an explicit `--socket` keeps the 000.01
   rules, Known limit 4). Threat model: a pre-planted path under `/var/run` redirecting the socket.
   Allow-list: absent (then created 0755) or a directory owned by the Helper's effective uid (root
-  under launchd; its mode is set to 0755). Refused: a symlink at the directory path, a symlink to `/tmp`, a regular file, a
+  under launchd; its mode is set to 0755 and, when root, its group to wheel). Refused: a symlink at the directory path, a symlink to `/tmp`, a regular file, a
   directory owned by a non-root user, a directory with mode 0777 owned by another user.
 - Guard 3, uninstall's delete list (data_loss). Must never remove: anything outside the three
   paths; `/Library/LaunchDaemons` or `/Library/PrivilegedHelperTools` themselves; another
