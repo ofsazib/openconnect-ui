@@ -444,6 +444,9 @@ impl Actor {
                     }
                 }
             }
+            // A reaped child whose exit is not reported yet (drain grace) needs no teardown
+            // timer: its exit is fed at the stage it was reaped in.
+            Effect::SetTimer(_) if self.exit_pending.is_some() => self.timer = None,
             Effect::SetTimer(stage) => {
                 self.timer = self
                     .cfg

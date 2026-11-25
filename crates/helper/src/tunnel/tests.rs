@@ -901,3 +901,36 @@ async fn connected_line_during_teardown_is_ignored() {
     assert!(logs.text().contains("signal_ignored"), "{}", logs.text());
     h.finish().await;
 }
+
+/// R10 sibling: a `Disconnect` after the child was reaped but before its exit is reported (pipes
+/// still held) arms no teardown timer, so the reply is `Clean`, not a later stage.
+#[tokio::test]
+async fn disconnect_during_drain_grace_is_clean() {
+    let logs = capture_logs();
+    let fake = FakeDir::new(&["output", "orphan", "exit=3"]);
+    fake.set_output(b"", b"");
+    let mut cfg = config_for(&fake, FAST);
+    cfg.drain_grace = Duration::from_millis(1500);
+    let (tunnel, _actor) = spawn(cfg);
+    let h = H { fake, tunnel };
+    let pid = h.running().await;
+    let end = Instant::now() + FAKE_WAIT;
+    while !logs.text().contains("tunnel_exited") {
+        assert!(Instant::now() < end, "never reaped");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(
+        h.disconnect().await,
+        Reply::Disconnected {
+            how: Teardown::Clean
+        }
+    );
+    assert!(!logs.text().contains("teardown_killed"), "{}", logs.text());
+    let orphan = h.fake.orphan_pid(pid).unwrap();
+    nix::sys::signal::kill(
+        nix::unistd::Pid::from_raw(i32::try_from(orphan).unwrap()),
+        nix::sys::signal::Signal::SIGKILL,
+    )
+    .unwrap();
+    h.finish().await;
+}
