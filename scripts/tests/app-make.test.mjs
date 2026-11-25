@@ -11,8 +11,20 @@ import { tmpdir } from 'node:os';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
 
-function run(cmd, args, env = {}) {
-  const r = spawnSync(cmd, args, { cwd: ROOT, encoding: 'utf8', env: { ...process.env, ...env } });
+// make's own state variables. A child started with them inherits the parent make's flags; host
+// make 3.81 under a gmake 4 `-j4 --output-sync=target` parent (make check) does nothing and exits 0.
+const MAKE_ENV_VARS = Object.freeze(['MAKEFLAGS', 'MFLAGS', 'MAKELEVEL']);
+
+// A copy of `parent` without the MAKE_ENV_VARS names, then `overrides` (which may set one of them
+// again). Every other variable is kept unchanged; `parent` is not modified.
+function childEnv(parent, overrides) {
+  const env = { ...parent };
+  for (const name of MAKE_ENV_VARS) delete env[name];
+  return { ...env, ...overrides };
+}
+
+function run(cmd, args, env = {}, parent = process.env) {
+  const r = spawnSync(cmd, args, { cwd: ROOT, encoding: 'utf8', env: childEnv(parent, env) });
   return { code: r.status, out: r.stdout, err: r.stderr };
 }
 
@@ -67,6 +79,74 @@ test('make x without CMD stops with exit 2', () => {
   const r = run('make', ['-s', 'x', 'CMD=']);
   assert.equal(r.code, 2, r.err);
   assert.ok(r.err.includes('make x needs CMD="<command>"'), r.err);
+});
+
+// The parent env a `make x` refusal runs under: the gmake 4 `check` run (-j4 -Otarget, a jobserver
+// fifo, MAKELEVEL=1), a sequential nested make, and no make at all (the test run alone).
+const PARALLEL_MAKEFLAGS = `s -j4 -Otarget --jobserver-auth=fifo:${join(tmpdir(), 'GMfifo-ocui-test')}`;
+const REFUSAL_PARENTS = [
+  ['parallel gmake 4', { MAKEFLAGS: PARALLEL_MAKEFLAGS, MFLAGS: '-s -j4', MAKELEVEL: '1' }],
+  ['sequential', { MAKEFLAGS: 's', MAKELEVEL: '1' }],
+  ['none', {}],
+];
+
+for (const [name, makeVars] of REFUSAL_PARENTS) {
+  test(`make x without CMD stops with exit 2 under a ${name} parent MAKEFLAGS`, () => {
+    const parent = { ...process.env };
+    for (const k of MAKE_ENV_VARS) delete parent[k];
+    Object.assign(parent, makeVars);
+    const r = run('make', ['-s', 'x', 'CMD='], {}, parent);
+    assert.equal(r.code, 2, r.err);
+    assert.ok(r.err.includes('make x needs CMD="<command>"'), r.err);
+  });
+}
+
+test('childEnv removes exactly MAKEFLAGS, MFLAGS and MAKELEVEL and keeps every other variable', () => {
+  const parent = {
+    MAKEFLAGS: PARALLEL_MAKEFLAGS,
+    MFLAGS: '-s',
+    MAKELEVEL: '1',
+    MAKE_TERMOUT: '1',
+    MAKEFILES: 'x.mk',
+    OCUI_TEST_KEEP: 'kept value',
+    PATH: '/usr/bin:/bin',
+  };
+  const before = { ...parent };
+  const env = childEnv(parent, {});
+  assert.deepEqual(env, {
+    MAKE_TERMOUT: '1',
+    MAKEFILES: 'x.mk',
+    OCUI_TEST_KEEP: 'kept value',
+    PATH: '/usr/bin:/bin',
+  });
+  assert.deepEqual(parent, before);
+});
+
+test('childEnv lets an explicit override opt a make variable back in', () => {
+  const env = childEnv({ MAKELEVEL: '1', A: 'a' }, { MAKELEVEL: '3', B: 'b' });
+  assert.deepEqual(env, { MAKELEVEL: '3', A: 'a', B: 'b' });
+});
+
+test('the spawned child sees the parent env minus the make variables', () => {
+  const parent = {
+    ...process.env,
+    MAKEFLAGS: PARALLEL_MAKEFLAGS,
+    MFLAGS: '-s',
+    MAKELEVEL: '1',
+    MAKE_TERMOUT: '1',
+    OCUI_TEST_KEEP: 'kept value',
+  };
+  const r = run('/usr/bin/env', ['-0'], {}, parent);
+  assert.equal(r.code, 0, r.err);
+  const seen = Object.fromEntries(
+    r.out
+      .split('\0')
+      .filter(Boolean)
+      .map((line) => [line.slice(0, line.indexOf('=')), line.slice(line.indexOf('=') + 1)]),
+  );
+  const expected = { ...parent };
+  for (const k of MAKE_ENV_VARS) delete expected[k];
+  assert.deepEqual(seen, expected);
 });
 
 test('check-tools refuses an unknown tool with exit 2', () => {
