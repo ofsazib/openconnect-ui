@@ -45,7 +45,7 @@ process running as the user could swap the binary the root Helper runs.
   `/opt/homebrew/bin/openconnect` or `/usr/local/bin/openconnect` (Homebrew), to its real file
   under `<prefix>/Cellar/openconnect/`, copy it and `<prefix>/etc/vpnc/vpnc-script` (prefix =
   `/opt/homebrew` or `/usr/local`, the one the hit is in), staged in a private temp dir and
-  version-checked there, to the pinned paths (root:wheel 0755), refuse if openconnect is missing or not v9.x; uninstall removes
+  version-checked there, to the pinned paths (root:wheel 0755), refuse (exit 2) in each case AC8 lists; uninstall removes
   both (added to its closed list).
 
 ## 3. Out of Scope

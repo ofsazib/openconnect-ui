@@ -1,6 +1,8 @@
 pr:
 
-| Round | Agent            | Model | Mode       | Result | Tokens  | Tool uses | Duration |
-| ----- | ---------------- | ----- | ---------- | ------ | ------- | --------- | -------- |
-| 1     | task-implementer | Opus  | build/plan | plan   | 126,933 | 25        | 6m 56s   |
-| 1     | task-reviewer    | Opus  | plan       | FAIL   | 77,145  | 17        | 3m 40s   |
+| Round | Agent            | Model | Mode       | Result            | Tokens  | Tool uses | Duration |
+| ----- | ---------------- | ----- | ---------- | ----------------- | ------- | --------- | -------- |
+| 1     | task-implementer | Opus  | build/plan | plan              | 126,933 | 25        | 6m 56s   |
+| 1     | task-reviewer    | Opus  | plan       | FAIL              | 77,145  | 17        | 3m 40s   |
+| 1     | task-implementer | Opus  | plan fix   | plan              | 154,065 | 32        | 1m 58s   |
+| 1     | task-reviewer    | Opus  | plan       | PASS (with edits) | 97,140  | 27        | 1m 20s   |
