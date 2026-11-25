@@ -3,7 +3,7 @@ task: 001
 title: [Desktop] Profile model and profiles.toml store
 type: Story
 priority: P1
-status: Ready
+status: In Progress
 epic: MVP: menu bar, Profiles, Keychain, connect and auto-reconnect
 parent:
 depends_on: [000.01]
