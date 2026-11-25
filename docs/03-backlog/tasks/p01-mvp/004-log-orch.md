@@ -34,6 +34,7 @@ task: 004 · branch: task/004-keychain-password-store-per-profile · security_se
 - 2026-11-25 23:02 — status map ruling (b): -25293 stays AccessDenied; a locked keychain with no prompt reads "access denied"; residual risk in task §8 Known limit 4 (and the PR human-review section). Follow-up idea for 009 copy ("unlock or allow access") goes in the hand-off as a note.
 - 2026-11-25 23:06 — delete/delete_all_for_profile succeed on a locked keychain: accept (domain ruling) — OS behaviour, no secret read; recorded in task §8 Known limit 4 and the PR human-review section.
 - 2026-11-25 23:08 — targeted security pass: yes — the task stores a secret (VPN password in the Keychain).
+- 2026-11-25 23:09 — usage figures for the implementer resumed after 22:50 are copied as Claude Code reported them; they look cumulative across the build resumes (91 → 100 tool uses, 875s → 1036s), so the last three implementer rows overlap.
 
 ## Related logs
 
