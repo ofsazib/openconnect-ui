@@ -1,15 +1,31 @@
 //! The Helper's Tunnel state machine: pure, with no clock and no process.
 //!
 //! The Helper's Tunnel actor feeds it [`Input`]s and carries out the [`Effect`]s it returns; the
-//! machine decides every reply, signal and timer. Phases: `Idle` → `Starting` (verify, spawn,
-//! stdin write) → `Running` → `Stopping` (SIGINT, then after [`SIGINT_WAIT`] SIGTERM, then after
-//! [`SIGTERM_WAIT`] SIGKILL) → `Idle`; `Running` → `Exited` when openconnect ends without a
-//! `Disconnect`, reported by one `Status`, then `Idle`. A [`Effect::Signal`] names no process: the
-//! actor sends it to the one child it holds.
+//! machine decides every reply, signal, timer and published state. Phases: `Idle` → `Starting`
+//! (verify, spawn, stdin write) → `Running` → `Stopping` (SIGINT, then after [`SIGINT_WAIT`]
+//! SIGTERM, then after [`SIGTERM_WAIT`] SIGKILL) → `Idle`; `Running` → `Exited` when openconnect
+//! ends without a `Disconnect`, reported by one `Status`, then `Idle`. A [`Effect::Signal`] names
+//! no process: the actor sends it to the one child it holds.
+//!
+//! openconnect's output reaches the machine as [`Input::Signal`]s (task 007). Only `Running`
+//! takes them: `Connected { ip }` sets the reported address and its time; the first failure
+//! signal of the run (`AuthFailed`, `CertUntrusted`, `CertMismatch`, `CookieRejected`) becomes the
+//! `Exited` reason when the child ends on its own. Every other (phase, signal) pair — including
+//! `Starting` (before the password is written), `Stopping`, `Idle`, `Exited` and a second failure
+//! signal — changes nothing and adds one to [`Machine::ignored_signals`].
+//!
+//! Wire states ([`Machine::status`]): `Idle`; `Starting` and `Running` without an address →
+//! `Connecting`; `Running` with one → `Connected`; `Stopping` → `Disconnecting`; `Exited`. After
+//! each input whose transition changes the wire state, [`Machine::handle`] returns
+//! [`Effect::Publish`] with the new state as its last effect, and only then.
 
+use std::net::IpAddr;
 use std::time::Duration;
 
-use crate::ipc::{ExitKind, Reply, Teardown, TunnelError, TunnelState, UnavailableReason};
+use crate::ipc::{
+    ExitKind, ExitReason, Reply, Teardown, TunnelError, TunnelState, UnavailableReason,
+};
+use crate::openconnect::Signal;
 use crate::profile::ProfileId;
 
 /// How long the teardown waits after SIGINT before sending SIGTERM.
@@ -46,11 +62,8 @@ impl Stage {
 /// How the start of a `Connect` ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StartResult {
-    /// openconnect runs and has read nothing more: the secret and `\n` were written, stdin closed.
-    Started {
-        /// When it was spawned, in seconds since the Unix epoch.
-        since: u64,
-    },
+    /// openconnect runs: the secret and `\n` were written, stdin closed.
+    Started,
     /// `verify()` refused.
     Unavailable(UnavailableReason),
     /// The spawn failed; no child exists.
@@ -60,7 +73,7 @@ pub enum StartResult {
 }
 
 /// What the machine reacts to (closed list).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Input {
     /// A `Connect` for this Profile.
     Connect {
@@ -87,6 +100,13 @@ pub enum Input {
     ChildExited(ExitKind),
     /// The teardown timer for this stage ran out.
     Deadline(Stage),
+    /// openconnect printed a line the parser recognized.
+    Signal {
+        /// What it means.
+        signal: Signal,
+        /// When it was read, in seconds since the Unix epoch.
+        at: u64,
+    },
 }
 
 /// What the actor does (closed list).
@@ -111,6 +131,8 @@ pub enum Effect {
     WarnKilled,
     /// Shutdown finished: no child is left.
     ShutdownDone,
+    /// The wire state changed to this: send it to the subscribers.
+    Publish(TunnelState),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -125,18 +147,18 @@ enum Phase {
     },
     Running {
         profile_id: ProfileId,
-        since: u64,
+        link: Option<(IpAddr, u64)>,
+        failure: Option<ExitReason>,
     },
     Stopping {
         profile_id: ProfileId,
-        since: u64,
         stage: Stage,
         waiters: Vec<Ticket>,
         shutdown: bool,
     },
     Exited {
         profile_id: ProfileId,
-        code_or_signal: ExitKind,
+        reason: ExitReason,
     },
 }
 
@@ -144,6 +166,7 @@ enum Phase {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Machine {
     phase: Phase,
+    ignored_signals: u64,
 }
 
 impl Default for Machine {
@@ -164,7 +187,16 @@ impl Machine {
     /// A machine in `Idle`.
     #[must_use]
     pub const fn new() -> Self {
-        Self { phase: Phase::Idle }
+        Self {
+            phase: Phase::Idle,
+            ignored_signals: 0,
+        }
+    }
+
+    /// The signals that changed nothing (saturating).
+    #[must_use]
+    pub const fn ignored_signals(&self) -> u64 {
+        self.ignored_signals
     }
 
     /// What `Status` would report now (without the read-once effect of `Exited`).
@@ -173,12 +205,23 @@ impl Machine {
         state_of(&self.phase)
     }
 
-    /// Feeds one input; returns the effects in the order the actor carries them out.
+    /// Feeds one input; returns the effects in the order the actor carries them out, with
+    /// [`Effect::Publish`] last when the wire state changed.
+    pub fn handle(&mut self, input: Input) -> Vec<Effect> {
+        let before = state_of(&self.phase);
+        let mut effects = self.transition(input);
+        let after = state_of(&self.phase);
+        if after != before {
+            effects.push(Effect::Publish(after));
+        }
+        effects
+    }
+
     #[allow(
         clippy::too_many_lines,
         reason = "one flat match: the transition table of the module docs"
     )]
-    pub fn handle(&mut self, input: Input) -> Vec<Effect> {
+    fn transition(&mut self, input: Input) -> Vec<Effect> {
         let phase = std::mem::replace(&mut self.phase, Phase::Idle);
         let (next, effects) = match (phase, input) {
             // Connect.
@@ -206,18 +249,24 @@ impl Machine {
                     shutdown,
                     failed: false,
                 },
-                Input::StartFinished(StartResult::Started { since }),
+                Input::StartFinished(StartResult::Started),
             ) => {
                 let mut effects = vec![reply(connector, Reply::Connecting { profile_id })];
                 if waiters.is_empty() && !shutdown {
-                    (Phase::Running { profile_id, since }, effects)
+                    (
+                        Phase::Running {
+                            profile_id,
+                            link: None,
+                            failure: None,
+                        },
+                        effects,
+                    )
                 } else {
                     effects.push(Effect::Signal(Stage::Int));
                     effects.push(Effect::SetTimer(Stage::Int));
                     (
                         Phase::Stopping {
                             profile_id,
-                            since,
                             stage: Stage::Int,
                             waiters,
                             shutdown,
@@ -290,17 +339,16 @@ impl Machine {
                 (
                     Phase::Exited {
                         profile_id,
-                        code_or_signal,
+                        reason: ExitReason::Exited { code_or_signal },
                     },
                     effects,
                 )
             }
 
             // Disconnect.
-            (Phase::Running { profile_id, since }, Input::Disconnect { ticket }) => (
+            (Phase::Running { profile_id, .. }, Input::Disconnect { ticket }) => (
                 Phase::Stopping {
                     profile_id,
-                    since,
                     stage: Stage::Int,
                     waiters: vec![ticket],
                     shutdown: false,
@@ -332,7 +380,6 @@ impl Machine {
             (
                 Phase::Stopping {
                     profile_id,
-                    since,
                     stage,
                     mut waiters,
                     shutdown,
@@ -343,7 +390,6 @@ impl Machine {
                 (
                     Phase::Stopping {
                         profile_id,
-                        since,
                         stage,
                         waiters,
                         shutdown,
@@ -356,10 +402,17 @@ impl Machine {
             }
 
             // The child exited.
-            (Phase::Running { profile_id, .. }, Input::ChildExited(code_or_signal)) => (
+            (
+                Phase::Running {
+                    profile_id,
+                    failure,
+                    ..
+                },
+                Input::ChildExited(code_or_signal),
+            ) => (
                 Phase::Exited {
                     profile_id,
-                    code_or_signal,
+                    reason: failure.unwrap_or(ExitReason::Exited { code_or_signal }),
                 },
                 vec![],
             ),
@@ -391,7 +444,6 @@ impl Machine {
             (
                 Phase::Stopping {
                     profile_id,
-                    since,
                     stage: Stage::Int,
                     waiters,
                     shutdown,
@@ -400,7 +452,6 @@ impl Machine {
             ) => (
                 Phase::Stopping {
                     profile_id,
-                    since,
                     stage: Stage::Term,
                     waiters,
                     shutdown,
@@ -410,7 +461,6 @@ impl Machine {
             (
                 Phase::Stopping {
                     profile_id,
-                    since,
                     stage: Stage::Term,
                     waiters,
                     shutdown,
@@ -419,7 +469,6 @@ impl Machine {
             ) => (
                 Phase::Stopping {
                     profile_id,
-                    since,
                     stage: Stage::Kill,
                     waiters,
                     shutdown,
@@ -441,10 +490,9 @@ impl Machine {
             (p @ (Phase::Idle | Phase::Exited { .. }), Input::Shutdown) => {
                 (p, vec![Effect::ShutdownDone])
             }
-            (Phase::Running { profile_id, since }, Input::Shutdown) => (
+            (Phase::Running { profile_id, .. }, Input::Shutdown) => (
                 Phase::Stopping {
                     profile_id,
-                    since,
                     stage: Stage::Int,
                     waiters: Vec::new(),
                     shutdown: true,
@@ -473,7 +521,6 @@ impl Machine {
             (
                 Phase::Stopping {
                     profile_id,
-                    since,
                     stage,
                     waiters,
                     ..
@@ -482,13 +529,48 @@ impl Machine {
             ) => (
                 Phase::Stopping {
                     profile_id,
-                    since,
                     stage,
                     waiters,
                     shutdown: true,
                 },
                 vec![],
             ),
+
+            // openconnect's signals: only `Running` takes them.
+            (
+                Phase::Running {
+                    profile_id,
+                    link,
+                    failure,
+                },
+                Input::Signal { signal, at },
+            ) => {
+                let next = match (signal, failure) {
+                    (Signal::Connected { ip }, failure) => Phase::Running {
+                        profile_id,
+                        link: Some((ip, at)),
+                        failure,
+                    },
+                    (signal, None) => Phase::Running {
+                        profile_id,
+                        link,
+                        failure: reason_of(signal),
+                    },
+                    (_, Some(first)) => {
+                        self.ignored_signals = self.ignored_signals.saturating_add(1);
+                        Phase::Running {
+                            profile_id,
+                            link,
+                            failure: Some(first),
+                        }
+                    }
+                };
+                (next, vec![])
+            }
+            (p, Input::Signal { .. }) => {
+                self.ignored_signals = self.ignored_signals.saturating_add(1);
+                (p, vec![])
+            }
 
             // Everything else (stale deadlines, start results or exits in another phase): ignored.
             (p, Input::Deadline(_) | Input::StartFinished(_) | Input::ChildExited(_)) => {
@@ -500,25 +582,41 @@ impl Machine {
     }
 }
 
+/// The `Exited` reason a failure signal sets; `None` for `Connected` (closed: no default arm).
+fn reason_of(signal: Signal) -> Option<ExitReason> {
+    match signal {
+        Signal::Connected { .. } => None,
+        Signal::AuthFailed => Some(ExitReason::AuthFailed),
+        Signal::CookieRejected => Some(ExitReason::CookieRejected),
+        Signal::CertUntrusted { pin } => Some(ExitReason::CertUntrusted { pin }),
+        Signal::CertMismatch { pin } => Some(ExitReason::CertMismatch { pin }),
+    }
+}
+
 fn state_of(phase: &Phase) -> TunnelState {
     match phase {
         Phase::Idle => TunnelState::Idle {},
-        Phase::Starting { profile_id, .. } => TunnelState::Starting {
+        Phase::Starting { profile_id, .. }
+        | Phase::Running {
+            profile_id,
+            link: None,
+            ..
+        } => TunnelState::Connecting {
             profile_id: *profile_id,
         },
-        Phase::Running { profile_id, since }
-        | Phase::Stopping {
-            profile_id, since, ..
-        } => TunnelState::Running {
+        Phase::Running {
+            profile_id,
+            link: Some((ip, since)),
+            ..
+        } => TunnelState::Connected {
             profile_id: *profile_id,
+            ip: *ip,
             since: *since,
         },
-        Phase::Exited {
-            profile_id,
-            code_or_signal,
-        } => TunnelState::Exited {
+        Phase::Stopping { .. } => TunnelState::Disconnecting {},
+        Phase::Exited { profile_id, reason } => TunnelState::Exited {
             profile_id: *profile_id,
-            code_or_signal: *code_or_signal,
+            reason: reason.clone(),
         },
     }
 }
@@ -532,15 +630,27 @@ fn not_connected(waiters: &[Ticket]) -> Vec<Effect> {
 
 #[cfg(test)]
 mod tests {
+    use proptest::prelude::*;
+
     use super::*;
     use crate::ipc::{ExitKind, TunnelState};
+    use crate::profile::Fingerprint;
 
     const T1: Ticket = Ticket(1);
     const T2: Ticket = Ticket(2);
     const T3: Ticket = Ticket(3);
+    const PIN: &str = "pin-sha256:47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU=";
 
     fn id() -> ProfileId {
         ProfileId::parse("3f2b8c1e-9a4d-4b6e-8f10-2a3b4c5d6e7f").unwrap()
+    }
+
+    fn pin() -> Fingerprint {
+        Fingerprint::try_from(PIN).unwrap()
+    }
+
+    fn ip(s: &str) -> IpAddr {
+        s.parse().unwrap()
     }
 
     fn connect(t: Ticket) -> Input {
@@ -551,7 +661,15 @@ mod tests {
     }
 
     fn started() -> Input {
-        Input::StartFinished(StartResult::Started { since: 100 })
+        Input::StartFinished(StartResult::Started)
+    }
+
+    fn sig(signal: Signal, at: u64) -> Input {
+        Input::Signal { signal, at }
+    }
+
+    fn up(addr: &str, at: u64) -> Input {
+        sig(Signal::Connected { ip: ip(addr) }, at)
     }
 
     fn r(t: Ticket, reply: Reply) -> Effect {
@@ -570,50 +688,77 @@ mod tests {
         r(t, Reply::Connecting { profile_id: id() })
     }
 
-    fn running() -> TunnelState {
-        TunnelState::Running {
+    fn conn() -> TunnelState {
+        TunnelState::Connecting { profile_id: id() }
+    }
+
+    fn linked(addr: &str, since: u64) -> TunnelState {
+        TunnelState::Connected {
             profile_id: id(),
-            since: 100,
+            ip: ip(addr),
+            since,
+        }
+    }
+
+    fn exited_with(reason: ExitReason) -> TunnelState {
+        TunnelState::Exited {
+            profile_id: id(),
+            reason,
         }
     }
 
     fn exited(k: ExitKind) -> TunnelState {
-        TunnelState::Exited {
-            profile_id: id(),
-            code_or_signal: k,
-        }
+        exited_with(ExitReason::Exited { code_or_signal: k })
     }
 
     fn disconnected(t: Ticket, how: Teardown) -> Effect {
         r(t, Reply::Disconnected { how })
     }
 
+    fn p(state: TunnelState) -> Effect {
+        Effect::Publish(state)
+    }
+
     const IDLE: TunnelState = TunnelState::Idle {};
-    const INT_ON: [Effect; 2] = [Effect::Signal(Stage::Int), Effect::SetTimer(Stage::Int)];
+    const DISC: TunnelState = TunnelState::Disconnecting {};
 
-    type Case = (&'static str, Vec<(Input, Vec<Effect>)>, TunnelState);
-
-    fn run_from_running() -> Vec<(Input, Vec<Effect>)> {
+    fn int_on() -> Vec<Effect> {
         vec![
-            (connect(T1), vec![Effect::Start]),
+            Effect::Signal(Stage::Int),
+            Effect::SetTimer(Stage::Int),
+            p(DISC),
+        ]
+    }
+
+    type Steps = Vec<(Input, Vec<Effect>)>;
+    type Case = (&'static str, Steps, TunnelState);
+
+    fn run_from_running() -> Steps {
+        vec![
+            (connect(T1), vec![Effect::Start, p(conn())]),
             (started(), vec![connecting(T1)]),
         ]
     }
 
-    fn with_prefix(
-        mut prefix: Vec<(Input, Vec<Effect>)>,
-        rest: Vec<(Input, Vec<Effect>)>,
-    ) -> Vec<(Input, Vec<Effect>)> {
+    fn with_prefix(mut prefix: Steps, rest: Steps) -> Steps {
         prefix.extend(rest);
         prefix
     }
 
-    /// T10: every row of the transition table.
+    fn check(cases: Vec<Case>) {
+        for (name, steps, want) in cases {
+            let mut m = Machine::new();
+            for (i, (input, effects)) in steps.into_iter().enumerate() {
+                assert_eq!(m.handle(input), effects, "{name}, step {i}");
+            }
+            assert_eq!(m.status(), want, "{name}: final state");
+        }
+    }
+
+    /// T10 (006's T10 rows with the task 007 states and `Publish` effects).
     #[test]
     #[allow(clippy::too_many_lines, reason = "one flat table")]
     fn machine_table() {
-        let id = id();
-        let starting = TunnelState::Starting { profile_id: id };
         let cases: Vec<Case> = vec![
             (
                 "idle status",
@@ -635,48 +780,45 @@ mod tests {
             ),
             (
                 "idle connect starts",
-                vec![(connect(T1), vec![Effect::Start])],
-                starting,
+                vec![(connect(T1), vec![Effect::Start, p(conn())])],
+                conn(),
             ),
             (
                 "starting status and second connect",
                 vec![
-                    (connect(T1), vec![Effect::Start]),
-                    (
-                        Input::Status { ticket: T2 },
-                        vec![status_reply(T2, starting)],
-                    ),
+                    (connect(T1), vec![Effect::Start, p(conn())]),
+                    (Input::Status { ticket: T2 }, vec![status_reply(T2, conn())]),
                     (connect(T2), vec![no(T2, TunnelError::AlreadyConnected)]),
                 ],
-                starting,
+                conn(),
             ),
-            ("started → running", run_from_running(), running()),
+            ("started → running", run_from_running(), conn()),
             (
                 "running connect refused, status",
                 with_prefix(
                     run_from_running(),
                     vec![
                         (connect(T2), vec![no(T2, TunnelError::AlreadyConnected)]),
-                        (
-                            Input::Status { ticket: T2 },
-                            vec![status_reply(T2, running())],
-                        ),
+                        (Input::Status { ticket: T2 }, vec![status_reply(T2, conn())]),
                     ],
                 ),
-                running(),
+                conn(),
             ),
             (
                 "unavailable",
                 vec![
-                    (connect(T1), vec![Effect::Start]),
+                    (connect(T1), vec![Effect::Start, p(conn())]),
                     (
                         Input::StartFinished(StartResult::Unavailable(UnavailableReason::Pin)),
-                        vec![no(
-                            T1,
-                            TunnelError::OpenconnectUnavailable {
-                                reason: UnavailableReason::Pin,
-                            },
-                        )],
+                        vec![
+                            no(
+                                T1,
+                                TunnelError::OpenconnectUnavailable {
+                                    reason: UnavailableReason::Pin,
+                                },
+                            ),
+                            p(IDLE),
+                        ],
                     ),
                 ],
                 IDLE,
@@ -684,10 +826,10 @@ mod tests {
             (
                 "spawn failed",
                 vec![
-                    (connect(T1), vec![Effect::Start]),
+                    (connect(T1), vec![Effect::Start, p(conn())]),
                     (
                         Input::StartFinished(StartResult::SpawnFailed),
-                        vec![no(T1, TunnelError::SpawnFailed)],
+                        vec![no(T1, TunnelError::SpawnFailed), p(IDLE)],
                     ),
                 ],
                 IDLE,
@@ -695,7 +837,7 @@ mod tests {
             (
                 "stdin failed → kill → exited",
                 vec![
-                    (connect(T1), vec![Effect::Start]),
+                    (connect(T1), vec![Effect::Start, p(conn())]),
                     (
                         Input::StartFinished(StartResult::StdinFailed),
                         vec![
@@ -703,16 +845,16 @@ mod tests {
                             Effect::Signal(Stage::Kill),
                         ],
                     ),
-                    (
-                        Input::Status { ticket: T2 },
-                        vec![status_reply(T2, starting)],
-                    ),
+                    (Input::Status { ticket: T2 }, vec![status_reply(T2, conn())]),
                     (connect(T2), vec![no(T2, TunnelError::AlreadyConnected)]),
                     (Input::Disconnect { ticket: T3 }, vec![]),
                     (started(), vec![]),
                     (
                         Input::ChildExited(ExitKind::Code(7)),
-                        vec![no(T3, TunnelError::NotConnected)],
+                        vec![
+                            no(T3, TunnelError::NotConnected),
+                            p(exited(ExitKind::Code(7))),
+                        ],
                     ),
                 ],
                 exited(ExitKind::Code(7)),
@@ -722,15 +864,16 @@ mod tests {
                 with_prefix(
                     run_from_running(),
                     vec![
-                        (Input::Disconnect { ticket: T2 }, INT_ON.to_vec()),
-                        (
-                            Input::Status { ticket: T3 },
-                            vec![status_reply(T3, running())],
-                        ),
+                        (Input::Disconnect { ticket: T2 }, int_on()),
+                        (Input::Status { ticket: T3 }, vec![status_reply(T3, DISC)]),
                         (connect(T3), vec![no(T3, TunnelError::AlreadyConnected)]),
                         (
                             Input::ChildExited(ExitKind::Signal(2)),
-                            vec![Effect::CancelTimer, disconnected(T2, Teardown::Clean)],
+                            vec![
+                                Effect::CancelTimer,
+                                disconnected(T2, Teardown::Clean),
+                                p(IDLE),
+                            ],
                         ),
                         (Input::Deadline(Stage::Int), vec![]),
                     ],
@@ -742,7 +885,7 @@ mod tests {
                 with_prefix(
                     run_from_running(),
                     vec![
-                        (Input::Disconnect { ticket: T2 }, INT_ON.to_vec()),
+                        (Input::Disconnect { ticket: T2 }, int_on()),
                         (Input::Disconnect { ticket: T3 }, vec![]),
                         (
                             Input::ChildExited(ExitKind::Code(0)),
@@ -750,6 +893,7 @@ mod tests {
                                 Effect::CancelTimer,
                                 disconnected(T2, Teardown::Clean),
                                 disconnected(T3, Teardown::Clean),
+                                p(IDLE),
                             ],
                         ),
                     ],
@@ -761,7 +905,7 @@ mod tests {
                 with_prefix(
                     run_from_running(),
                     vec![
-                        (Input::Disconnect { ticket: T2 }, INT_ON.to_vec()),
+                        (Input::Disconnect { ticket: T2 }, int_on()),
                         (Input::Deadline(Stage::Term), vec![]),
                         (
                             Input::Deadline(Stage::Int),
@@ -770,7 +914,11 @@ mod tests {
                         (Input::Deadline(Stage::Int), vec![]),
                         (
                             Input::ChildExited(ExitKind::Code(0)),
-                            vec![Effect::CancelTimer, disconnected(T2, Teardown::Terminated)],
+                            vec![
+                                Effect::CancelTimer,
+                                disconnected(T2, Teardown::Terminated),
+                                p(IDLE),
+                            ],
                         ),
                     ],
                 ),
@@ -781,7 +929,7 @@ mod tests {
                 with_prefix(
                     run_from_running(),
                     vec![
-                        (Input::Disconnect { ticket: T2 }, INT_ON.to_vec()),
+                        (Input::Disconnect { ticket: T2 }, int_on()),
                         (
                             Input::Deadline(Stage::Int),
                             vec![Effect::Signal(Stage::Term), Effect::SetTimer(Stage::Term)],
@@ -792,13 +940,14 @@ mod tests {
                         ),
                         (Input::Deadline(Stage::Term), vec![]),
                         (Input::Deadline(Stage::Kill), vec![]),
-                        (
-                            Input::Status { ticket: T3 },
-                            vec![status_reply(T3, running())],
-                        ),
+                        (Input::Status { ticket: T3 }, vec![status_reply(T3, DISC)]),
                         (
                             Input::ChildExited(ExitKind::Signal(9)),
-                            vec![Effect::CancelTimer, disconnected(T2, Teardown::Killed)],
+                            vec![
+                                Effect::CancelTimer,
+                                disconnected(T2, Teardown::Killed),
+                                p(IDLE),
+                            ],
                         ),
                     ],
                 ),
@@ -809,7 +958,10 @@ mod tests {
                 with_prefix(
                     run_from_running(),
                     vec![
-                        (Input::ChildExited(ExitKind::Code(2)), vec![]),
+                        (
+                            Input::ChildExited(ExitKind::Code(2)),
+                            vec![p(exited(ExitKind::Code(2)))],
+                        ),
                         (Input::Deadline(Stage::Int), vec![]),
                         (
                             Input::Disconnect { ticket: T2 },
@@ -817,7 +969,7 @@ mod tests {
                         ),
                         (
                             Input::Status { ticket: T2 },
-                            vec![status_reply(T2, exited(ExitKind::Code(2)))],
+                            vec![status_reply(T2, exited(ExitKind::Code(2))), p(IDLE)],
                         ),
                         (Input::Status { ticket: T2 }, vec![status_reply(T2, IDLE)]),
                     ],
@@ -829,18 +981,24 @@ mod tests {
                 with_prefix(
                     run_from_running(),
                     vec![
-                        (Input::ChildExited(ExitKind::Signal(11)), vec![]),
-                        (connect(T2), vec![Effect::Start]),
+                        (
+                            Input::ChildExited(ExitKind::Signal(11)),
+                            vec![p(exited(ExitKind::Signal(11)))],
+                        ),
+                        (connect(T2), vec![Effect::Start, p(conn())]),
                     ],
                 ),
-                starting,
+                conn(),
             ),
             (
                 "exited shutdown",
                 with_prefix(
                     run_from_running(),
                     vec![
-                        (Input::ChildExited(ExitKind::Other), vec![]),
+                        (
+                            Input::ChildExited(ExitKind::Other),
+                            vec![p(exited(ExitKind::Other))],
+                        ),
                         (Input::Shutdown, vec![Effect::ShutdownDone]),
                     ],
                 ),
@@ -849,7 +1007,7 @@ mod tests {
             (
                 "disconnect while starting, then started",
                 vec![
-                    (connect(T1), vec![Effect::Start]),
+                    (connect(T1), vec![Effect::Start, p(conn())]),
                     (Input::Disconnect { ticket: T2 }, vec![]),
                     (
                         started(),
@@ -857,11 +1015,16 @@ mod tests {
                             connecting(T1),
                             Effect::Signal(Stage::Int),
                             Effect::SetTimer(Stage::Int),
+                            p(DISC),
                         ],
                     ),
                     (
                         Input::ChildExited(ExitKind::Code(0)),
-                        vec![Effect::CancelTimer, disconnected(T2, Teardown::Clean)],
+                        vec![
+                            Effect::CancelTimer,
+                            disconnected(T2, Teardown::Clean),
+                            p(IDLE),
+                        ],
                     ),
                 ],
                 IDLE,
@@ -869,7 +1032,7 @@ mod tests {
             (
                 "disconnect while starting, then unavailable",
                 vec![
-                    (connect(T1), vec![Effect::Start]),
+                    (connect(T1), vec![Effect::Start, p(conn())]),
                     (Input::Disconnect { ticket: T2 }, vec![]),
                     (
                         Input::StartFinished(StartResult::Unavailable(
@@ -883,6 +1046,7 @@ mod tests {
                                 },
                             ),
                             no(T2, TunnelError::NotConnected),
+                            p(IDLE),
                         ],
                     ),
                 ],
@@ -893,7 +1057,7 @@ mod tests {
                 with_prefix(
                     run_from_running(),
                     vec![
-                        (Input::Shutdown, INT_ON.to_vec()),
+                        (Input::Shutdown, int_on()),
                         (Input::Disconnect { ticket: T2 }, vec![]),
                         (Input::Shutdown, vec![]),
                         (
@@ -902,6 +1066,7 @@ mod tests {
                                 Effect::CancelTimer,
                                 disconnected(T2, Teardown::Clean),
                                 Effect::ShutdownDone,
+                                p(IDLE),
                             ],
                         ),
                     ],
@@ -913,7 +1078,7 @@ mod tests {
                 with_prefix(
                     run_from_running(),
                     vec![
-                        (Input::Disconnect { ticket: T2 }, INT_ON.to_vec()),
+                        (Input::Disconnect { ticket: T2 }, int_on()),
                         (Input::Shutdown, vec![]),
                         (
                             Input::ChildExited(ExitKind::Code(0)),
@@ -921,6 +1086,7 @@ mod tests {
                                 Effect::CancelTimer,
                                 disconnected(T2, Teardown::Clean),
                                 Effect::ShutdownDone,
+                                p(IDLE),
                             ],
                         ),
                     ],
@@ -930,7 +1096,7 @@ mod tests {
             (
                 "shutdown while starting, then started",
                 vec![
-                    (connect(T1), vec![Effect::Start]),
+                    (connect(T1), vec![Effect::Start, p(conn())]),
                     (Input::Shutdown, vec![]),
                     (
                         started(),
@@ -938,11 +1104,12 @@ mod tests {
                             connecting(T1),
                             Effect::Signal(Stage::Int),
                             Effect::SetTimer(Stage::Int),
+                            p(DISC),
                         ],
                     ),
                     (
                         Input::ChildExited(ExitKind::Code(0)),
-                        vec![Effect::CancelTimer, Effect::ShutdownDone],
+                        vec![Effect::CancelTimer, Effect::ShutdownDone, p(IDLE)],
                     ),
                 ],
                 IDLE,
@@ -950,11 +1117,15 @@ mod tests {
             (
                 "shutdown while starting, then spawn failed",
                 vec![
-                    (connect(T1), vec![Effect::Start]),
+                    (connect(T1), vec![Effect::Start, p(conn())]),
                     (Input::Shutdown, vec![]),
                     (
                         Input::StartFinished(StartResult::SpawnFailed),
-                        vec![no(T1, TunnelError::SpawnFailed), Effect::ShutdownDone],
+                        vec![
+                            no(T1, TunnelError::SpawnFailed),
+                            Effect::ShutdownDone,
+                            p(IDLE),
+                        ],
                     ),
                 ],
                 IDLE,
@@ -962,7 +1133,7 @@ mod tests {
             (
                 "shutdown while starting, then stdin failed",
                 vec![
-                    (connect(T1), vec![Effect::Start]),
+                    (connect(T1), vec![Effect::Start, p(conn())]),
                     (Input::Shutdown, vec![]),
                     (
                         Input::StartFinished(StartResult::StdinFailed),
@@ -973,7 +1144,7 @@ mod tests {
                     ),
                     (
                         Input::ChildExited(ExitKind::Signal(9)),
-                        vec![Effect::ShutdownDone],
+                        vec![Effect::ShutdownDone, p(exited(ExitKind::Signal(9)))],
                     ),
                 ],
                 exited(ExitKind::Signal(9)),
@@ -995,16 +1166,227 @@ mod tests {
                         ],
                     ),
                 ),
-                running(),
+                conn(),
             ),
         ];
-        for (name, steps, want) in cases {
+        check(cases);
+    }
+
+    fn every_signal() -> Vec<Signal> {
+        vec![
+            Signal::Connected { ip: ip("10.0.0.1") },
+            Signal::Connected {
+                ip: ip("2001:db8::1"),
+            },
+            Signal::CertUntrusted { pin: pin() },
+            Signal::CertMismatch { pin: pin() },
+            Signal::AuthFailed,
+            Signal::CookieRejected,
+        ]
+    }
+
+    fn every_reason() -> Vec<ExitReason> {
+        vec![
+            ExitReason::AuthFailed,
+            ExitReason::CertUntrusted { pin: pin() },
+            ExitReason::CertMismatch { pin: pin() },
+            ExitReason::CookieRejected,
+            ExitReason::Exited {
+                code_or_signal: ExitKind::Code(1),
+            },
+        ]
+    }
+
+    /// Machines in each phase that takes no signal, with their name.
+    fn deaf_phases() -> Vec<(String, Machine)> {
+        let mut out = Vec::new();
+        out.push(("idle".to_owned(), Machine::new()));
+        let mut m = Machine::new();
+        m.handle(connect(T1));
+        out.push(("starting".to_owned(), m.clone()));
+        m.handle(Input::StartFinished(StartResult::StdinFailed));
+        out.push(("starting, stdin failed".to_owned(), m));
+        for deadlines in 0..3 {
             let mut m = Machine::new();
-            for (i, (input, effects)) in steps.into_iter().enumerate() {
-                assert_eq!(m.handle(input), effects, "{name}, step {i}");
+            m.handle(connect(T1));
+            m.handle(started());
+            m.handle(Input::Disconnect { ticket: T2 });
+            for stage in [Stage::Int, Stage::Term].iter().take(deadlines) {
+                m.handle(Input::Deadline(*stage));
             }
-            assert_eq!(m.status(), want, "{name}: final state");
+            out.push((format!("stopping after {deadlines} deadlines"), m));
         }
+        for reason in every_reason() {
+            let mut m = Machine::new();
+            m.handle(connect(T1));
+            m.handle(started());
+            if let Some(s) = match &reason {
+                ExitReason::AuthFailed => Some(Signal::AuthFailed),
+                ExitReason::CookieRejected => Some(Signal::CookieRejected),
+                ExitReason::CertUntrusted { pin } => {
+                    Some(Signal::CertUntrusted { pin: pin.clone() })
+                }
+                ExitReason::CertMismatch { pin } => Some(Signal::CertMismatch { pin: pin.clone() }),
+                ExitReason::Exited { .. } => None,
+            } {
+                m.handle(sig(s, 1));
+            }
+            m.handle(Input::ChildExited(ExitKind::Code(1)));
+            assert_eq!(m.status(), exited_with(reason.clone()));
+            out.push((format!("exited {}", reason.kind()), m));
+        }
+        out
+    }
+
+    /// T11: every (phase, signal) pair. Only `Running` takes a signal; every other pair changes
+    /// nothing and is counted.
+    #[test]
+    fn every_phase_signal_pair() {
+        for (name, base) in deaf_phases() {
+            for signal in every_signal() {
+                let mut m = base.clone();
+                let before = m.status();
+                assert_eq!(
+                    m.handle(sig(signal.clone(), 9)),
+                    vec![],
+                    "{name} {signal:?}"
+                );
+                assert_eq!(m.status(), before, "{name} {signal:?}");
+                assert_eq!(m.ignored_signals(), base.ignored_signals() + 1, "{name}");
+            }
+        }
+        // Running without an address, with one, and with a failure recorded.
+        let running = || {
+            let mut m = Machine::new();
+            m.handle(connect(T1));
+            m.handle(started());
+            m
+        };
+        for signal in every_signal() {
+            let mut m = running();
+            let effects = m.handle(sig(signal.clone(), 9));
+            if let Signal::Connected { ip } = &signal {
+                let want = TunnelState::Connected {
+                    profile_id: id(),
+                    ip: *ip,
+                    since: 9,
+                };
+                assert_eq!(effects, vec![p(want.clone())]);
+                assert_eq!(m.status(), want);
+            } else {
+                assert_eq!(effects, vec![], "{signal:?}");
+                assert_eq!(m.status(), conn());
+            }
+            assert_eq!(m.ignored_signals(), 0);
+            // A failure first, then the same signal again.
+            let mut f = running();
+            f.handle(sig(Signal::AuthFailed, 1));
+            let effects = f.handle(sig(signal.clone(), 9));
+            let counted = u64::from(!matches!(signal, Signal::Connected { .. }));
+            assert_eq!(f.ignored_signals(), counted, "{signal:?}");
+            assert_eq!(effects.len(), usize::from(counted == 0), "{signal:?}");
+            f.handle(Input::ChildExited(ExitKind::Code(1)));
+            assert_eq!(
+                f.status(),
+                exited_with(ExitReason::AuthFailed),
+                "{signal:?}"
+            );
+        }
+    }
+
+    /// T12: the scripted sequence and "one Publish per change".
+    #[test]
+    fn connect_signal_disconnect_sequence() {
+        check(vec![(
+            "connect, two addresses, disconnect",
+            vec![
+                (connect(T1), vec![Effect::Start, p(conn())]),
+                (started(), vec![connecting(T1)]),
+                (up("10.0.0.1", 5), vec![p(linked("10.0.0.1", 5))]),
+                (up("10.0.0.1", 5), vec![]),
+                (up("10.0.0.1", 6), vec![p(linked("10.0.0.1", 6))]),
+                (up("10.0.0.2", 6), vec![p(linked("10.0.0.2", 6))]),
+                (
+                    Input::Status { ticket: T2 },
+                    vec![status_reply(T2, linked("10.0.0.2", 6))],
+                ),
+                (Input::Disconnect { ticket: T2 }, int_on()),
+                (up("10.0.0.3", 7), vec![]),
+                (
+                    Input::ChildExited(ExitKind::Code(0)),
+                    vec![
+                        Effect::CancelTimer,
+                        disconnected(T2, Teardown::Clean),
+                        p(IDLE),
+                    ],
+                ),
+            ],
+            IDLE,
+        )]);
+    }
+
+    /// T13: the exit reasons.
+    #[test]
+    fn exit_reasons() {
+        let pairs = [
+            (Signal::AuthFailed, ExitReason::AuthFailed),
+            (Signal::CookieRejected, ExitReason::CookieRejected),
+            (
+                Signal::CertUntrusted { pin: pin() },
+                ExitReason::CertUntrusted { pin: pin() },
+            ),
+            (
+                Signal::CertMismatch { pin: pin() },
+                ExitReason::CertMismatch { pin: pin() },
+            ),
+        ];
+        for (signal, reason) in pairs {
+            for connected_first in [false, true] {
+                let mut m = Machine::new();
+                m.handle(connect(T1));
+                m.handle(started());
+                if connected_first {
+                    m.handle(up("10.0.0.1", 1));
+                }
+                assert_eq!(m.handle(sig(signal.clone(), 2)), vec![]);
+                for second in every_signal() {
+                    if !matches!(second, Signal::Connected { .. }) {
+                        m.handle(sig(second, 3));
+                    }
+                }
+                assert_eq!(m.ignored_signals(), 4, "{signal:?}");
+                assert_eq!(
+                    m.handle(Input::ChildExited(ExitKind::Code(1))),
+                    vec![p(exited_with(reason.clone()))]
+                );
+            }
+            // A teardown ends in `Idle` whatever was recorded.
+            let mut m = Machine::new();
+            m.handle(connect(T1));
+            m.handle(started());
+            m.handle(sig(signal.clone(), 2));
+            m.handle(Input::Disconnect { ticket: T2 });
+            m.handle(Input::ChildExited(ExitKind::Code(1)));
+            assert_eq!(m.status(), IDLE);
+        }
+        let mut m = Machine::new();
+        m.handle(connect(T1));
+        m.handle(started());
+        m.handle(up("10.0.0.1", 1));
+        m.handle(Input::ChildExited(ExitKind::Signal(11)));
+        assert_eq!(m.status(), exited(ExitKind::Signal(11)));
+    }
+
+    /// T14: `Configured as` before the password was written is ignored.
+    #[test]
+    fn connected_before_auth_is_ignored() {
+        let mut m = Machine::new();
+        m.handle(connect(T1));
+        assert_eq!(m.handle(up("1.2.3.4", 1)), vec![]);
+        assert_eq!(m.status(), conn());
+        assert_eq!(m.ignored_signals(), 1);
+        m.handle(started());
+        assert_eq!(m.handle(up("1.2.3.4", 2)), vec![p(linked("1.2.3.4", 2))]);
     }
 
     fn every_input() -> Vec<Input> {
@@ -1021,17 +1403,20 @@ mod tests {
             v.push(Input::Deadline(s));
         }
         for r in [
-            StartResult::Started { since: 1 },
+            StartResult::Started,
             StartResult::Unavailable(UnavailableReason::Pin),
             StartResult::SpawnFailed,
             StartResult::StdinFailed,
         ] {
             v.push(Input::StartFinished(r));
         }
+        for (i, s) in every_signal().into_iter().enumerate() {
+            v.push(sig(s, i as u64 % 2));
+        }
         v
     }
 
-    /// T11: `Idle` and `Exited` never emit a signal, whatever comes in.
+    /// T11 (006): `Idle` and `Exited` never emit a signal, whatever comes in.
     #[test]
     fn idle_and_exited_never_signal() {
         for input in every_input() {
@@ -1041,7 +1426,7 @@ mod tests {
             ex.handle(started());
             ex.handle(Input::ChildExited(ExitKind::Code(2)));
             for m in [&mut idle, &mut ex] {
-                let effects = m.handle(input);
+                let effects = m.handle(input.clone());
                 assert!(
                     !effects.iter().any(|e| matches!(e, Effect::Signal(_))),
                     "{input:?}: {effects:?}"
@@ -1050,10 +1435,36 @@ mod tests {
         }
     }
 
-    /// T12.
+    /// T12 (006).
     #[test]
     fn teardown_waits_are_10_and_5_seconds() {
         assert_eq!(SIGINT_WAIT, Duration::from_secs(10));
         assert_eq!(SIGTERM_WAIT, Duration::from_secs(5));
+    }
+
+    proptest! {
+        /// T15: each input yields `Publish(s)` exactly when the wire state changed, `s` is the new
+        /// state, and it is the last effect.
+        #[test]
+        fn proptest_publish_iff_changed(
+            picks in proptest::collection::vec(0usize..24, 0..60),
+        ) {
+            let inputs = every_input();
+            let mut m = Machine::new();
+            for i in picks {
+                let before = m.status();
+                let effects = m.handle(inputs[i % inputs.len()].clone());
+                let after = m.status();
+                let publishes: Vec<&Effect> =
+                    effects.iter().filter(|e| matches!(e, Effect::Publish(_))).collect();
+                if before == after {
+                    prop_assert!(publishes.is_empty(), "{:?}", effects);
+                } else {
+                    let want = Effect::Publish(after.clone());
+                    prop_assert_eq!(publishes, vec![&want]);
+                    prop_assert_eq!(effects.last(), Some(&Effect::Publish(after)));
+                }
+            }
+        }
     }
 }

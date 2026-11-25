@@ -3,8 +3,10 @@
 //! Wire format: each frame is a 4-byte big-endian length (`1..=`[`frame::MAX_FRAME_LEN`]) followed
 //! by one JSON object, internally tagged by `type` (in a request, `type` is the first key), with
 //! unknown fields refused. A connection opens with [`Request::Hello`] carrying
-//! [`PROTOCOL_VERSION`]; the commands after it are `Ping`, `Connect`, `Disconnect` and `Status`
-//! (closed list, [`KNOWN_REQUESTS`]). A protocol refusal is a [`Reply::Error`] holding an
+//! [`PROTOCOL_VERSION`]; the commands after it are `Ping`, `Connect`, `Disconnect`, `Status` and
+//! `Subscribe` (closed list, [`KNOWN_REQUESTS`]). `Subscribe` turns the connection into a one-way
+//! stream of [`Reply::StateChanged`] events, the current state first; at most [`MAX_SUBSCRIBERS`]
+//! at once, and one more than [`SUBSCRIBER_QUEUE`] events behind is sent `Error { Lagged }`. A protocol refusal is a [`Reply::Error`] holding an
 //! [`IpcError`] code, after which the Helper closes the connection; a Tunnel refusal is a
 //! [`Reply::Refused`] holding a [`TunnelError`], and the connection stays open.
 //!
@@ -28,13 +30,21 @@ pub use peer::PeerPolicy;
 pub use secret::{Secret, WirePassword};
 pub use session::{ClientSession, ClientStep, ServerSession, SessionFailure, Step, TunnelCommand};
 pub use socket_path::{MAX_SOCKET_PATH_BYTES, SocketPath, SocketPathError};
-pub use tunnel::{ExitKind, Teardown, TunnelError, TunnelState, UnavailableReason};
+pub use tunnel::{ExitKind, ExitReason, Teardown, TunnelError, TunnelState, UnavailableReason};
 pub use wire::{InvalidProfile, ProfileWire};
 
 use serde::{Deserialize, Serialize};
 
 /// The protocol version this build speaks; a `Hello` with any other version is refused.
 pub const PROTOCOL_VERSION: u32 = 2;
+
+/// How many `Subscribe` streams the Helper serves at once; one more gets
+/// [`IpcError::TooManySubscribers`].
+pub const MAX_SUBSCRIBERS: usize = 4;
+
+/// How many events the Helper queues per subscriber; a subscriber further behind gets
+/// [`IpcError::Lagged`].
+pub const SUBSCRIBER_QUEUE: usize = 64;
 
 /// A typed protocol refusal sent as [`Reply::Error`] (the connection then closes). Every variant
 /// is a bare code: no variant carries text or data from the peer.
@@ -61,16 +71,24 @@ pub enum IpcError {
     /// twice).
     #[error("message out of order")]
     OutOfOrder,
+    /// A `Subscribe` while [`MAX_SUBSCRIBERS`] streams are open.
+    #[error("too many subscribers")]
+    TooManySubscribers,
+    /// The subscriber fell more than [`SUBSCRIBER_QUEUE`] events behind.
+    #[error("subscriber lagged")]
+    Lagged,
 }
 
 impl IpcError {
     /// Every variant, for tests and property strategies.
-    pub const ALL: [IpcError; 6] = [
+    pub const ALL: [IpcError; 8] = [
         IpcError::UnsupportedVersion,
         IpcError::FrameTooLarge,
         IpcError::Malformed,
         IpcError::UnknownCommand,
         IpcError::PeerRejected,
         IpcError::OutOfOrder,
+        IpcError::TooManySubscribers,
+        IpcError::Lagged,
     ];
 }

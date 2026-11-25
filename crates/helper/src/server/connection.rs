@@ -1,19 +1,24 @@
 //! One connection: the peer check, then frames through `ServerSession` until it closes.
 
-use ocui_core::ipc::{FrameLen, Reply, ServerSession, Step, decode_request, encode};
+use ocui_core::ipc::{
+    FrameLen, IpcError, Reply, ServerSession, Step, TunnelState, decode_request, encode,
+};
 use ocui_core::redact::Zeroizing;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::UnixStream;
+use tokio::sync::broadcast::error::RecvError;
 use tokio::time::timeout;
 
 use super::Settings;
-use crate::tunnel::TunnelHandle;
+use crate::tunnel::{Subscription, TunnelHandle};
 
 /// Serves one connection. A peer of another UID gets `Error{PeerRejected}` before anything is
 /// read; a peer whose credentials can't be read is closed without a reply. A frame not read in
 /// full within `settings.read_timeout`, or EOF, closes the connection without a reply. Each frame
 /// body is held in a buffer zeroized when dropped (after decoding). `Connect`, `Disconnect` and
-/// `Status` go to the Tunnel actor; its reply is sent and the connection stays open.
+/// `Status` go to the Tunnel actor; its reply is sent and the connection stays open. `Subscribe`
+/// turns the connection into an event stream ([`serve_subscriber`]), or gets
+/// `Error { TooManySubscribers }` and closes.
 pub async fn handle(mut stream: UnixStream, settings: Settings, tunnel: TunnelHandle) {
     let peer_uid = match stream.peer_cred() {
         Ok(cred) => cred.uid(),
@@ -37,22 +42,24 @@ pub async fn handle(mut stream: UnixStream, settings: Settings, tunnel: TunnelHa
             tracing::info!(event = "closed_without_frame", peer_uid);
             return;
         }
-        let input = match FrameLen::from_header(header) {
-            Ok(len) => {
-                let mut body = Zeroizing::new(len.buffer());
-                if !matches!(
-                    timeout(settings.read_timeout, stream.read_exact(&mut body)).await,
-                    Ok(Ok(_))
-                ) {
-                    tracing::info!(event = "closed_mid_frame", peer_uid);
-                    return;
-                }
-                decode_request(&body)
-            }
-            Err(code) => Err(code),
+        let Some(input) = read_body(&mut stream, header, &settings, peer_uid).await else {
+            return;
         };
         let (reply, close) = match session.handle(input) {
             Step::Reply { reply, close } => (reply, close),
+            Step::Subscribe => {
+                match tunnel.subscribe().await {
+                    Some(Ok(subscription)) => {
+                        serve_subscriber(stream, session, subscription, &settings, peer_uid).await;
+                    }
+                    Some(Err(code)) => {
+                        log_reply(peer_uid, &Reply::Error { code });
+                        send(&mut stream, &Reply::Error { code }).await;
+                    }
+                    None => tracing::warn!(event = "tunnel_gone", peer_uid),
+                }
+                return;
+            }
             Step::Tunnel(cmd) => {
                 let Some(reply) = tunnel.call(cmd).await else {
                     tracing::warn!(event = "tunnel_gone", peer_uid);
@@ -65,6 +72,117 @@ pub async fn handle(mut stream: UnixStream, settings: Settings, tunnel: TunnelHa
         if !send(&mut stream, &reply).await || close {
             return;
         }
+    }
+}
+
+/// Reads the body the 4-byte `header` announces (within `settings.read_timeout`) and decodes it;
+/// `None` when the connection closed or timed out mid-frame.
+async fn read_body(
+    stream: &mut UnixStream,
+    header: [u8; 4],
+    settings: &Settings,
+    peer_uid: u32,
+) -> Option<Result<ocui_core::ipc::Request, IpcError>> {
+    match FrameLen::from_header(header) {
+        Ok(len) => {
+            let mut body = Zeroizing::new(len.buffer());
+            if !matches!(
+                timeout(settings.read_timeout, stream.read_exact(&mut body)).await,
+                Ok(Ok(_))
+            ) {
+                tracing::info!(event = "closed_mid_frame", peer_uid);
+                return None;
+            }
+            Some(decode_request(&body))
+        }
+        Err(code) => Some(Err(code)),
+    }
+}
+
+/// Serves a subscribed connection: `StateChanged` with the subscription's first state, then one
+/// per published state, in order. Each write has `settings.read_timeout` as its deadline; a write
+/// past it closes the connection without a reply. A subscriber more than `SUBSCRIBER_QUEUE` events
+/// behind gets `Error { Lagged }` and is closed. Any byte the peer sends starts a frame read
+/// (header rest and body within the read timeout) that goes through `session` (state
+/// `Subscribed`): the reply is its `Error`, then the connection closes. EOF, or the Tunnel actor
+/// stopping, closes it without a reply. The receiver drops on return, freeing the slot.
+async fn serve_subscriber(
+    mut stream: UnixStream,
+    mut session: ServerSession,
+    subscription: Subscription,
+    settings: &Settings,
+    peer_uid: u32,
+) {
+    let Subscription { first, mut events } = subscription;
+    tracing::info!(event = "subscribed", peer_uid, state = first.kind());
+    if !send_event(&mut stream, first, settings, peer_uid).await {
+        return;
+    }
+    loop {
+        let mut byte = [0u8; 1];
+        tokio::select! {
+            event = events.recv() => match event {
+                Ok(state) => {
+                    if !send_event(&mut stream, state, settings, peer_uid).await {
+                        return;
+                    }
+                }
+                Err(RecvError::Lagged(_)) => {
+                    let reply = Reply::Error { code: IpcError::Lagged };
+                    log_reply(peer_uid, &reply);
+                    let _ = timeout(settings.read_timeout, send(&mut stream, &reply)).await;
+                    return;
+                }
+                Err(RecvError::Closed) => {
+                    tracing::info!(event = "subscriber_closed_by_helper", peer_uid);
+                    return;
+                }
+            },
+            read = stream.read(&mut byte) => {
+                if let Ok(1) = read {
+                    let mut header = [byte[0], 0, 0, 0];
+                    if !matches!(
+                        timeout(settings.read_timeout, stream.read_exact(&mut header[1..])).await,
+                        Ok(Ok(_))
+                    ) {
+                        tracing::info!(event = "closed_mid_frame", peer_uid);
+                        return;
+                    }
+                    let Some(input) = read_body(&mut stream, header, settings, peer_uid).await
+                    else {
+                        return;
+                    };
+                    if let Step::Reply { reply, .. } = session.handle(input) {
+                        log_reply(peer_uid, &reply);
+                        let _ = timeout(settings.read_timeout, send(&mut stream, &reply)).await;
+                    }
+                    return;
+                }
+                tracing::info!(event = "subscriber_left", peer_uid);
+                return;
+            }
+        }
+    }
+}
+
+/// Writes one `StateChanged` within the read timeout; `false` when it was not written.
+async fn send_event(
+    stream: &mut UnixStream,
+    state: TunnelState,
+    settings: &Settings,
+    peer_uid: u32,
+) -> bool {
+    let kind = state.kind();
+    let reply = Reply::StateChanged { state };
+    if matches!(
+        timeout(settings.read_timeout, send(stream, &reply)).await,
+        Ok(true)
+    ) {
+        tracing::debug!(event = "state_sent", peer_uid, state = kind);
+        true
+    } else {
+        tracing::info!(event = "subscriber_write_failed", peer_uid);
+        false
     }
 }
 
@@ -85,7 +203,10 @@ fn log_reply(peer_uid: u32, reply: &Reply) {
             tracing::info!(event = "connecting", peer_uid, profile_id = %profile_id);
         }
         Reply::Disconnected { how } => tracing::info!(event = "disconnected", peer_uid, how = ?how),
-        Reply::Status { state } => tracing::info!(event = "status", peer_uid, state = ?state),
+        Reply::Status { state } => tracing::info!(event = "status", peer_uid, state = state.kind()),
+        Reply::StateChanged { state } => {
+            tracing::debug!(event = "state_sent", peer_uid, state = state.kind());
+        }
         Reply::Refused { error } => {
             tracing::warn!(event = "tunnel_refused", peer_uid, error = ?error);
         }

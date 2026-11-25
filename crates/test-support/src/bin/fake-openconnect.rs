@@ -2,15 +2,20 @@
 //!
 //! It runs as `<tmp>/pins/openconnect`, reads its modes from `<tmp>/mode` (one per line) and
 //! writes what it saw under `<tmp>/records/`. Modes (closed list): `version-gate`, `ignore-int`,
-//! `ignore-int-term`, `slow-int`, `slow-term`, `exit=<n>`, `segv`, `exit-early`, `chatty`.
-//! See the task 006 plan, _Fake openconnect_.
+//! `ignore-int-term`, `slow-int`, `slow-term`, `exit=<n>`, `segv`, `exit-early`, `chatty`,
+//! `output`, `output-gate`, `output-paced`, `orphan`. See the task 006 plan, _Fake openconnect_, and the task 007
+//! plan: after `ready`, `output` writes `<tmp>/out-stdout` to stdout then `<tmp>/out-stderr` to
+//! stderr and records `printed`; `output-gate` does the same once `<tmp>/output-gate` exists;
+//! `output-paced` (with either) writes stdout one line at a time, 1 ms apart;
+//! `orphan` starts `/bin/sleep 30` holding stdout and stderr and records its pid in `orphan`.
 
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
     clippy::panic,
     clippy::print_stdout,
-    reason = "a test fake: a failure is a failed test"
+    clippy::too_many_lines,
+    reason = "a test fake: a failure is a failed test; main is its one flat script of modes"
 )]
 
 use std::ffi::OsString;
@@ -125,6 +130,42 @@ fn main() {
     std::io::stdin().read_to_end(&mut stdin).unwrap();
     write_atomic(&dir.join("stdin"), &stdin);
     write_atomic(&dir.join("ready"), b"");
+
+    if has("output-gate") {
+        let end = Instant::now() + Duration::from_secs(10);
+        while !root.join("output-gate").exists() && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+    if has("output") || has("output-gate") {
+        let out = fs::read(root.join("out-stdout")).unwrap_or_default();
+        let err = fs::read(root.join("out-stderr")).unwrap_or_default();
+        let mut stdout = std::io::stdout();
+        if has("output-paced") {
+            for line in out.split_inclusive(|b| *b == b'\n') {
+                stdout.write_all(line).unwrap();
+                stdout.flush().unwrap();
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        } else {
+            stdout.write_all(&out).unwrap();
+        }
+        stdout.flush().unwrap();
+        let mut stderr = std::io::stderr();
+        stderr.write_all(&err).unwrap();
+        stderr.flush().unwrap();
+        write_atomic(&dir.join("printed"), b"");
+    }
+    if has("orphan") {
+        // reason: the orphan must outlive this process (it holds the pipes); the test kills it.
+        #[allow(clippy::zombie_processes)]
+        let orphan = std::process::Command::new("/bin/sleep")
+            .arg("30")
+            .stdin(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        write_atomic(&dir.join("orphan"), orphan.id().to_string().as_bytes());
+    }
 
     if let Some(code) = modes.iter().find_map(|m| m.strip_prefix("exit=")) {
         std::process::exit(code.parse().unwrap());

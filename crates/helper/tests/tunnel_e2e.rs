@@ -203,7 +203,7 @@ fn valid_connect_through_the_socket() {
         ]
     );
     assert!(r.argv.iter().all(|a| !a.to_string_lossy().contains(PW)));
-    assert!(matches!(status(&mut s), TunnelState::Running { .. }));
+    assert!(matches!(status(&mut s), TunnelState::Connecting { .. }));
     stop(helper, &fake);
 }
 
@@ -273,7 +273,7 @@ fn disconnect_while_connect_pending() {
     send(&mut b, &Request::Disconnect {});
     assert_eq!(
         status(&mut helper.session()),
-        TunnelState::Starting { profile_id: id() }
+        TunnelState::Connecting { profile_id: id() }
     );
     fake.open_gate();
     assert_eq!(read_reply(&mut a), Some(connecting()));
@@ -305,7 +305,7 @@ fn client_close_leaves_tunnel_running() {
     assert_eq!(call(&mut s, &connect_body(PW)), Some(connecting()));
     let pid = fake.wait_for("ready");
     drop(s);
-    let TunnelState::Running { profile_id, .. } = status(&mut helper.session()) else {
+    let TunnelState::Connecting { profile_id } = status(&mut helper.session()) else {
         panic!("not running after close")
     };
     assert_eq!(profile_id, id());
@@ -353,7 +353,7 @@ fn killed_client_after_connecting_leaves_tunnel_running() {
     let pid = fake.wait_for("ready");
     assert!(alive(pid));
     assert_eq!(fake.record(pid).signals, "");
-    let TunnelState::Running { profile_id, .. } = status(&mut helper.session()) else {
+    let TunnelState::Connecting { profile_id } = status(&mut helper.session()) else {
         panic!("not running after the client was killed")
     };
     assert_eq!(profile_id, id());

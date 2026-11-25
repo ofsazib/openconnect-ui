@@ -1,5 +1,6 @@
-//! The Tunnel actor against the real `fake-openconnect` (task 006 T20–T35, T57). Each test runs
-//! on a current-thread runtime, so the actor's log events land in `capture_logs()`.
+//! The Tunnel actor against the real `fake-openconnect` (task 006 T20–T35, T57; task 007 T22–T31).
+//! Each test runs on a current-thread runtime, so the actor's and the drains' log events land in
+//! `capture_logs()`.
 
 use std::ffi::OsString;
 use std::fs;
@@ -8,15 +9,16 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use ocui_core::ipc::{
-    ExitKind, Reply, Secret, Teardown, TunnelCommand, TunnelError, TunnelState, UnavailableReason,
-    WirePassword,
+    ExitKind, ExitReason, IpcError, Reply, Secret, Teardown, TunnelCommand, TunnelError,
+    TunnelState, UnavailableReason, WirePassword,
 };
-use ocui_core::openconnect::{AuthInput, args};
-use ocui_core::profile::{Profile, ProfileFields, ProfileId, ProfileInput};
+use ocui_core::openconnect::{AuthInput, TRUST_HINT, args};
+use ocui_core::profile::{Fingerprint, Profile, ProfileFields, ProfileId, ProfileInput};
 use ocui_test_support::capture_logs;
 use ocui_test_support::fake::{FAKE_WAIT, FakeDir};
+use tokio::sync::broadcast::error::{RecvError, TryRecvError};
 
-use super::{TeardownTimers, TunnelConfig, TunnelHandle, spawn};
+use super::{Subscription, TeardownTimers, TunnelConfig, TunnelHandle, spawn};
 use crate::platform::openconnect::verify_in;
 use crate::platform::process::TUNNEL_PATH;
 
@@ -33,11 +35,15 @@ fn me() -> u32 {
 }
 
 fn profile() -> Profile {
+    profile_for("alice")
+}
+
+fn profile_for(username: &str) -> Profile {
     let fields = ProfileFields::parse(&ProfileInput {
         name: "Work".into(),
         server_url: "https://vpn.example.com".into(),
         protocol: Some("gp".into()),
-        username: "alice".into(),
+        username: username.into(),
         auth_group: Some("Staff".into()),
         reconnect_timeout_secs: Some(60),
         server_fingerprint: None,
@@ -74,6 +80,10 @@ fn start(modes: &[&str], timers: TeardownTimers) -> H {
 }
 
 impl H {
+    async fn subscribe(&self) -> Subscription {
+        self.tunnel.subscribe().await.unwrap().unwrap()
+    }
+
     async fn call(&self, cmd: TunnelCommand) -> Reply {
         self.tunnel.call(cmd).await.unwrap()
     }
@@ -135,15 +145,7 @@ fn alive(pid: u32) -> bool {
 #[tokio::test]
 async fn valid_connect_spawns_pinned_binary_with_005_argv() {
     let h = start(&[], FAST);
-    let t0 = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_secs();
     let pid = h.running().await;
-    let t1 = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_secs();
     let r = h.fake.record(pid);
     assert_eq!(r.argv, args::build(profile().fields(), AuthInput::Password));
     assert_eq!(
@@ -153,11 +155,10 @@ async fn valid_connect_spawns_pinned_binary_with_005_argv() {
     assert_eq!(r.env, vec![OsString::from(format!("PATH={TUNNEL_PATH}"))]);
     assert_eq!(r.stdin, format!("{PW}\n").into_bytes());
     assert_eq!(h.fake.spawned(), vec![pid]);
-    let TunnelState::Running { profile_id, since } = h.status().await else {
-        panic!("not running")
-    };
-    assert_eq!(profile_id, id());
-    assert!((t0..=t1).contains(&since), "{t0} <= {since} <= {t1}");
+    assert_eq!(
+        h.status().await,
+        TunnelState::Connecting { profile_id: id() }
+    );
     assert_eq!(
         h.disconnect().await,
         Reply::Disconnected {
@@ -322,27 +323,42 @@ async fn disconnect_when_idle_or_exited_is_not_connected() {
     h.running().await;
     wait_exited(&h).await;
     assert_eq!(h.disconnect().await, not);
-    assert_eq!(
-        h.status().await,
-        TunnelState::Exited {
-            profile_id: id(),
-            code_or_signal: ExitKind::Code(2)
-        }
-    );
+    assert_eq!(h.status().await, exited(ExitKind::Code(2)));
     h.finish().await;
 }
 
-/// Waits until the machine has seen the child's exit (`Status` would consume `Exited`, so this
-/// polls the child instead).
-async fn wait_exited(h: &H) {
-    let pid = *h.fake.spawned().last().unwrap();
-    let end = Instant::now() + FAKE_WAIT;
-    while alive(pid) {
-        assert!(Instant::now() < end, "child never exited");
-        tokio::time::sleep(Duration::from_millis(10)).await;
+/// Waits until the machine has reported the child's exit (`Status` would consume `Exited`, so
+/// this watches a subscription instead).
+async fn wait_exited(h: &H) -> TunnelState {
+    let Subscription { first, mut events } = h.subscribe().await;
+    if matches!(first, TunnelState::Exited { .. }) {
+        return first;
     }
-    // The pid is gone once the actor reaped it; give the actor's turn a chance to run.
-    tokio::task::yield_now().await;
+    loop {
+        let state = next(&mut events).await;
+        if matches!(state, TunnelState::Exited { .. }) {
+            return state;
+        }
+    }
+}
+
+fn exited(k: ExitKind) -> TunnelState {
+    exited_with(ExitReason::Exited { code_or_signal: k })
+}
+
+fn exited_with(reason: ExitReason) -> TunnelState {
+    TunnelState::Exited {
+        profile_id: id(),
+        reason,
+    }
+}
+
+/// The next published state (bounded by `FAKE_WAIT`).
+async fn next(events: &mut tokio::sync::broadcast::Receiver<TunnelState>) -> TunnelState {
+    tokio::time::timeout(FAKE_WAIT, events.recv())
+        .await
+        .expect("no event within FAKE_WAIT")
+        .unwrap()
 }
 
 /// T29: an unexpected exit is reported once, then `Idle`; a new `Connect` spawns again.
@@ -355,14 +371,7 @@ async fn unexpected_exit_is_reported_once() {
         let h = start(&[mode], FAST);
         h.running().await;
         wait_exited(&h).await;
-        assert_eq!(
-            h.status().await,
-            TunnelState::Exited {
-                profile_id: id(),
-                code_or_signal: kind
-            },
-            "{mode}"
-        );
+        assert_eq!(h.status().await, exited(kind), "{mode}");
         assert_eq!(h.status().await, TunnelState::Idle {}, "{mode}");
         assert_eq!(h.connect().await, Reply::Connecting { profile_id: id() });
         assert_eq!(h.fake.version_runs(), 2, "{mode}");
@@ -422,19 +431,13 @@ async fn stdin_write_failure_is_spawn_failed_then_exited() {
     let end = Instant::now() + FAKE_WAIT;
     let state = loop {
         let s = h.status().await;
-        if !matches!(s, TunnelState::Starting { .. }) {
+        if !matches!(s, TunnelState::Connecting { .. }) {
             break s;
         }
         assert!(Instant::now() < end, "still starting");
         tokio::time::sleep(Duration::from_millis(10)).await;
     };
-    assert_eq!(
-        state,
-        TunnelState::Exited {
-            profile_id: id(),
-            code_or_signal: ExitKind::Code(7)
-        }
-    );
+    assert_eq!(state, exited(ExitKind::Code(7)));
     h.finish().await;
 }
 
@@ -444,7 +447,7 @@ async fn chatty_child_does_not_block() {
     let h = start(&["chatty"], FAST);
     let pid = h.running().await;
     assert_eq!(h.fake.record(pid).stdin, format!("{PW}\n").into_bytes());
-    assert!(matches!(h.status().await, TunnelState::Running { .. }));
+    assert!(matches!(h.status().await, TunnelState::Connecting { .. }));
     h.finish().await;
 }
 
@@ -488,5 +491,413 @@ async fn spawn_failure_is_spawn_failed_and_idle() {
     );
     assert_eq!(h.fake.spawned(), Vec::<u32>::new());
     assert_eq!(h.status().await, TunnelState::Idle {});
+    h.finish().await;
+}
+
+// ---- task 007 ----
+
+const PIN: &str = "pin-sha256:47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU=";
+const PIN_Q: &str = "pin-sha256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
+
+fn pin(p: &str) -> Fingerprint {
+    Fingerprint::try_from(p).unwrap()
+}
+
+fn linked(ip: &str, since: u64) -> TunnelState {
+    TunnelState::Connected {
+        profile_id: id(),
+        ip: ip.parse().unwrap(),
+        since,
+    }
+}
+
+fn now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+}
+
+fn mismatch(p: &str) -> String {
+    format!(
+        "None of the 1 fingerprint(s) specified via --servercert match server's certificate: {p}\n"
+    )
+}
+
+fn cert_block(p: &str) -> String {
+    format!(
+        "\nCertificate from VPN server \"vpn.example.com\" failed verification.\nReason: signer not found\n{TRUST_HINT}\n    --servercert {p}\n"
+    )
+}
+
+/// T22: a subscriber sees the current state first, then every change in order; `Status` matches.
+#[tokio::test]
+async fn subscriber_sees_scripted_sequence() {
+    let h = start(&["output-gate", "exit=2"], FAST);
+    h.fake.set_output(
+        b"Configured as 10.0.0.1, with SSL connected and DTLS in progress\nConfigured as 10.0.0.2, with SSL connected and DTLS in progress\n",
+        b"Cookie was rejected by server; exiting.\n",
+    );
+    let Subscription { first, mut events } = h.subscribe().await;
+    assert_eq!(first, TunnelState::Idle {});
+    h.running().await;
+    assert_eq!(
+        next(&mut events).await,
+        TunnelState::Connecting { profile_id: id() }
+    );
+    let t0 = now();
+    h.fake.open_output_gate();
+    let TunnelState::Connected { ip, since, .. } = next(&mut events).await else {
+        panic!("not connected")
+    };
+    assert_eq!(ip.to_string(), "10.0.0.1");
+    let second = next(&mut events).await;
+    let t1 = now();
+    assert!((t0..=t1).contains(&since), "{t0} <= {since} <= {t1}");
+    let TunnelState::Connected { since: since2, .. } = second else {
+        panic!("not connected: {second:?}")
+    };
+    assert_eq!(second, linked("10.0.0.2", since2));
+    assert_eq!(
+        next(&mut events).await,
+        exited_with(ExitReason::CookieRejected)
+    );
+    assert_eq!(h.status().await, exited_with(ExitReason::CookieRejected));
+    assert_eq!(next(&mut events).await, TunnelState::Idle {});
+    assert!(matches!(events.try_recv(), Err(TryRecvError::Empty)));
+    h.finish().await;
+}
+
+/// T23: each failure shape on stderr, then the exit, gives its reason (10 runs each: the drains
+/// are read before the exit is fed).
+#[tokio::test]
+async fn each_failure_line_sets_the_exit_reason() {
+    let short = format!("{}=", &PIN[..PIN.len() - 2]);
+    let rows: Vec<(String, &str, TunnelState)> = vec![
+        (
+            "Failed to complete authentication\n".into(),
+            "exit=1",
+            exited_with(ExitReason::AuthFailed),
+        ),
+        (
+            "Login failed.\nFailed to complete authentication\n".into(),
+            "exit=1",
+            exited_with(ExitReason::AuthFailed),
+        ),
+        (
+            cert_block(PIN),
+            "exit=1",
+            exited_with(ExitReason::CertUntrusted { pin: pin(PIN) }),
+        ),
+        (
+            mismatch(PIN),
+            "exit=1",
+            exited_with(ExitReason::CertMismatch { pin: pin(PIN) }),
+        ),
+        (
+            "Cookie was rejected by server; exiting.\n".into(),
+            "exit=2",
+            exited_with(ExitReason::CookieRejected),
+        ),
+        (cert_block(&short), "exit=1", exited(ExitKind::Code(1))),
+        (
+            mismatch("pin-sha256:$(touch /tmp/x)"),
+            "exit=1",
+            exited(ExitKind::Code(1)),
+        ),
+    ];
+    for (stderr, exit, want) in rows {
+        for run in 0..10 {
+            let h = start(&["output", exit], FAST);
+            h.fake.set_output(b"", stderr.as_bytes());
+            h.running().await;
+            assert_eq!(wait_exited(&h).await, want, "{stderr:?} run {run}");
+            h.finish().await;
+        }
+    }
+}
+
+/// T24: a process holding the child's pipes open delays the exit report by the drain grace only.
+#[tokio::test]
+async fn orphan_holding_pipes_ends_after_grace() {
+    let logs = capture_logs();
+    let fake = FakeDir::new(&["output", "orphan", "exit=3"]);
+    fake.set_output(b"", b"Failed to complete authentication\n");
+    let mut cfg = config_for(&fake, FAST);
+    cfg.drain_grace = Duration::from_millis(200);
+    let (tunnel, _actor) = spawn(cfg);
+    let h = H { fake, tunnel };
+    let pid = h.running().await;
+    assert_eq!(wait_exited(&h).await, exited_with(ExitReason::AuthFailed));
+    let orphan = h.fake.orphan_pid(pid).unwrap();
+    let orphan = nix::unistd::Pid::from_raw(i32::try_from(orphan).unwrap());
+    assert!(
+        nix::sys::signal::kill(orphan, None).is_ok(),
+        "the orphan still holds the pipes"
+    );
+    assert!(
+        logs.text().contains("drain_grace_expired"),
+        "{}",
+        logs.text()
+    );
+    nix::sys::signal::kill(orphan, nix::sys::signal::Signal::SIGKILL).unwrap();
+    h.finish().await;
+}
+
+fn many_lines(n: usize) -> Vec<u8> {
+    (1..=n)
+        .flat_map(|i| {
+            format!("Configured as 10.0.{}.{}, with SSL\n", i / 256, i % 256).into_bytes()
+        })
+        .collect()
+}
+
+/// T25: a receiver 64 events behind still gets every event; 65 behind gets `Lagged(1)`.
+#[tokio::test]
+async fn lagging_receiver_boundary() {
+    for n in [64usize, 65] {
+        let h = start(&["output-gate"], FAST);
+        h.fake.set_output(&many_lines(n), b"");
+        h.running().await;
+        let mut idle = h.subscribe().await;
+        assert_eq!(idle.first, TunnelState::Connecting { profile_id: id() });
+        h.fake.open_output_gate();
+        let last = format!("10.0.{}.{}", n / 256, n % 256);
+        let end = Instant::now() + FAKE_WAIT;
+        loop {
+            if let TunnelState::Connected { ip, .. } = h.status().await
+                && ip.to_string() == last
+            {
+                break;
+            }
+            assert!(Instant::now() < end, "never reached {last}");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        if n == 64 {
+            for i in 1..=n {
+                let TunnelState::Connected { ip, .. } = idle.events.try_recv().unwrap() else {
+                    panic!("not connected")
+                };
+                assert_eq!(ip.to_string(), format!("10.0.{}.{}", i / 256, i % 256));
+            }
+            assert!(matches!(idle.events.try_recv(), Err(TryRecvError::Empty)));
+        } else {
+            assert!(matches!(
+                idle.events.recv().await,
+                Err(RecvError::Lagged(1))
+            ));
+        }
+        h.finish().await;
+    }
+}
+
+/// T26: four subscriptions at once; the fifth is refused until one is dropped.
+#[tokio::test]
+async fn fifth_subscription_is_refused_until_one_drops() {
+    let h = start(&[], FAST);
+    let mut subs = Vec::new();
+    for _ in 0..4 {
+        subs.push(h.subscribe().await);
+    }
+    assert_eq!(
+        h.tunnel.subscribe().await.unwrap().unwrap_err(),
+        IpcError::TooManySubscribers
+    );
+    subs.pop();
+    assert!(h.tunnel.subscribe().await.unwrap().is_ok());
+    drop(subs);
+    h.finish().await;
+}
+
+/// T27: subscribing while `Exited` gets `Exited` first and does not consume it.
+#[tokio::test]
+async fn subscribe_while_exited_gets_exited_first() {
+    let h = start(&["exit=2"], FAST);
+    h.running().await;
+    let want = exited(ExitKind::Code(2));
+    assert_eq!(wait_exited(&h).await, want);
+    let mut b = h.subscribe().await;
+    let mut c = h.subscribe().await;
+    assert_eq!(b.first, want);
+    assert_eq!(c.first, want);
+    assert_eq!(h.status().await, want);
+    assert_eq!(next(&mut b.events).await, TunnelState::Idle {});
+    assert_eq!(next(&mut c.events).await, TunnelState::Idle {});
+    h.finish().await;
+}
+
+/// T28: no line text, username, IP or pin in any log line at trace; the positive controls are
+/// there.
+#[tokio::test]
+async fn no_line_ip_or_pin_in_logs() {
+    const USER: &str = "planted-user-007";
+    let logs = capture_logs();
+    let h = start(&["output", "exit=1"], FAST);
+    h.fake.set_output(
+        b"Configured as 10.66.77.88, with SSL connected and DTLS in progress\nConnected to HTTPS on vpn-planted.example with ciphersuite x\n",
+        format!("Login failed for {USER}\n{}{}", cert_block(PIN), mismatch(PIN_Q)).as_bytes(),
+    );
+    let Subscription { mut events, .. } = h.subscribe().await;
+    let cmd = TunnelCommand::Connect {
+        profile: profile_for(USER),
+        secret: Secret::Password(WirePassword::parse(PW.into()).unwrap()),
+    };
+    assert_eq!(h.call(cmd).await, Reply::Connecting { profile_id: id() });
+    let mut states = Vec::new();
+    loop {
+        let s = next(&mut events).await;
+        let done = matches!(s, TunnelState::Exited { .. });
+        states.push(s);
+        if done {
+            break;
+        }
+    }
+    assert!(
+        states
+            .iter()
+            .any(|s| matches!(s, TunnelState::Connected { .. })),
+        "{states:?}"
+    );
+    assert_eq!(
+        states.last().unwrap(),
+        &exited_with(ExitReason::CertUntrusted { pin: pin(PIN) })
+    );
+    let text = logs.text();
+    for planted in [
+        USER,
+        "10.66.77.88",
+        PIN,
+        &PIN[11..40],
+        PIN_Q,
+        &PIN_Q[11..40],
+        "vpn-planted",
+        "Connected to HTTPS",
+        "Login failed",
+        "servercert",
+        PW,
+    ] {
+        assert!(!text.contains(planted), "{planted}: {text}");
+    }
+    assert!(
+        text.contains("event=\"state_changed\"") && text.contains("state=\"Connected\""),
+        "{text}"
+    );
+    assert!(
+        text.contains("event=\"output_closed\"") && text.contains("unrecognized_lines="),
+        "{text}"
+    );
+    assert!(text.contains("signal=\"CertUntrusted\""), "{text}");
+    h.finish().await;
+}
+
+/// The `unrecognized_lines` value logged for `stream`.
+fn unrecognized(text: &str, stream: &str) -> u64 {
+    text.lines()
+        .filter(|l| l.contains("output_closed") && l.contains(&format!("stream=\"{stream}\"")))
+        .find_map(|l| {
+            l.split("unrecognized_lines=")
+                .nth(1)
+                .and_then(|v| v.split_whitespace().next())
+                .and_then(|v| v.parse().ok())
+        })
+        .unwrap()
+}
+
+/// T29: hostile output (1 MiB line, 100 000 lines, refused IPs and pins, control bytes,
+/// `Configured as` on stderr) changes nothing: `Connecting`, then `Exited { Code(1) }`.
+#[tokio::test]
+async fn hostile_output_keeps_connecting() {
+    let logs = capture_logs();
+    let h = start(&["output", "exit=1"], FAST);
+    let mut out = vec![b'x'; 1024 * 1024];
+    out.push(b'\n');
+    out.extend(b"x\n".repeat(100_000));
+    for ip in [
+        "999.1.1.1",
+        "fe80::1%en0",
+        "1.2.3.4/24",
+        "01.2.3.4",
+        "2001:db8::5/129",
+        "1.2.3.4\0",
+        "1.2.3.4\x1b[0m",
+    ] {
+        out.extend(format!("Configured as {ip}, with SSL connected\n").as_bytes());
+    }
+    out.extend(b"\x1b[32mConfigured as 1.2.3.4\n\xffConfigured as 1.2.3.4\n");
+    let mut err = vec![b'y'; 1024 * 1024];
+    err.push(b'\n');
+    let body = &PIN["pin-sha256:".len()..];
+    for bad in [
+        format!("pin-sha256:{}=", &body[..42]),
+        format!("pin-sha256:{}A=", &body[..43]),
+        "pin-sha256:$(touch /tmp/x)".to_owned(),
+        format!("{PIN} x"),
+    ] {
+        err.extend(cert_block(&bad).as_bytes());
+        err.extend(mismatch(&bad).as_bytes());
+    }
+    err.extend(
+        format!(
+            "{TRUST_HINT}\n    --servercert {}\n{}\n",
+            &PIN[..30],
+            &PIN[30..]
+        )
+        .as_bytes(),
+    );
+    err.extend(b"Configured as 10.0.0.9, with SSL connected and DTLS in progress\nConnected as 10.0.0.9, using SSL\nLogin\0failed\n");
+    h.fake.set_output(&out, &err);
+    let Subscription { first, mut events } = h.subscribe().await;
+    assert_eq!(first, TunnelState::Idle {});
+    h.running().await;
+    assert_eq!(
+        next(&mut events).await,
+        TunnelState::Connecting { profile_id: id() }
+    );
+    assert_eq!(next(&mut events).await, exited(ExitKind::Code(1)));
+    let text = logs.text();
+    assert!(unrecognized(&text, "stdout") >= 100_000, "{text}");
+    assert!(unrecognized(&text, "stderr") >= 10, "{text}");
+    h.finish().await;
+}
+
+/// T31: `Configured as` arriving while `Disconnecting` is ignored.
+#[tokio::test]
+async fn connected_line_during_teardown_is_ignored() {
+    let logs = capture_logs();
+    let slow = TeardownTimers {
+        sigint_wait: Duration::from_secs(5),
+        sigterm_wait: Duration::from_secs(5),
+    };
+    let h = start(&["output-gate", "slow-int"], slow);
+    h.fake
+        .set_output(b"Configured as 1.2.3.4, with SSL connected\n", b"");
+    let Subscription { first, mut events } = h.subscribe().await;
+    h.running().await;
+    let mut seen = vec![first, next(&mut events).await];
+    let disconnect = h.disconnect();
+    let watch = async {
+        let s = next(&mut events).await;
+        h.fake.open_output_gate();
+        s
+    };
+    let (reply, disconnecting) = tokio::join!(disconnect, watch);
+    seen.push(disconnecting);
+    assert_eq!(
+        reply,
+        Reply::Disconnected {
+            how: Teardown::Clean
+        }
+    );
+    seen.push(next(&mut events).await);
+    assert_eq!(
+        seen,
+        vec![
+            TunnelState::Idle {},
+            TunnelState::Connecting { profile_id: id() },
+            TunnelState::Disconnecting {},
+            TunnelState::Idle {},
+        ]
+    );
+    assert!(logs.text().contains("signal_ignored"), "{}", logs.text());
     h.finish().await;
 }

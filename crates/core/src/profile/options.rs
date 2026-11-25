@@ -2,6 +2,9 @@
 
 use std::fmt;
 
+use serde::de::{self, Deserializer};
+use serde::{Deserialize, Serialize, Serializer};
+
 use super::field::{Field, FieldError, Reason};
 
 /// openconnect's `--reconnect-timeout`, in seconds: 10..=3600.
@@ -96,6 +99,23 @@ impl TryFrom<&str> for Fingerprint {
     }
 }
 
+/// Written as its string (`"pin-sha256:…="`).
+impl Serialize for Fingerprint {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(&self.0)
+    }
+}
+
+/// Read through [`Fingerprint::try_from`]: a string 001's pin rule refuses is a decode error
+/// that holds no part of the input.
+impl<'de> Deserialize<'de> for Fingerprint {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let raw = String::deserialize(d)?;
+        Fingerprint::try_from(raw.as_str())
+            .map_err(|_| de::Error::custom("not a pin-sha256 Server fingerprint"))
+    }
+}
+
 impl fmt::Debug for Fingerprint {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "Fingerprint({})", self.0)
@@ -125,6 +145,25 @@ mod tests {
                 "{bad}"
             );
         }
+    }
+
+    #[test]
+    fn fingerprint_serde_round_trip_and_refusals() {
+        let valid = format!("{PIN_PREFIX}{}=", fingerprint_data());
+        let fp = Fingerprint::try_from(valid.as_str()).unwrap();
+        let json = serde_json::to_string(&fp).unwrap();
+        assert_eq!(json, format!("\"{valid}\""));
+        assert_eq!(serde_json::from_str::<Fingerprint>(&json).unwrap(), fp);
+        for bad in refused_fingerprints() {
+            let err = serde_json::from_str::<Fingerprint>(&serde_json::to_string(&bad).unwrap())
+                .unwrap_err()
+                .to_string();
+            assert!(err.contains("not a pin-sha256"), "{bad}: {err}");
+            if !bad.is_empty() && bad != PIN_PREFIX {
+                assert!(!err.contains(&bad), "{err}");
+            }
+        }
+        assert!(serde_json::from_str::<Fingerprint>("7").is_err());
     }
 
     #[test]

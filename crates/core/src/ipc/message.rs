@@ -20,7 +20,14 @@ use super::wire::ProfileWire;
 use crate::profile::ProfileId;
 
 /// The `type` names of [`Request`], used to tell an unknown command from a malformed frame.
-pub const KNOWN_REQUESTS: [&str; 5] = ["Hello", "Ping", "Connect", "Disconnect", "Status"];
+pub const KNOWN_REQUESTS: [&str; 6] = [
+    "Hello",
+    "Ping",
+    "Connect",
+    "Disconnect",
+    "Status",
+    "Subscribe",
+];
 
 /// A message from the Agent to the Helper. `Serialize` writes `type` first; decoding is
 /// [`decode_request`].
@@ -45,6 +52,8 @@ pub enum Request {
     Disconnect {},
     /// Asks for the Tunnel's state.
     Status {},
+    /// Turns the connection into a stream of `StateChanged` events.
+    Subscribe {},
 }
 
 /// A message from the Helper to the Agent.
@@ -73,6 +82,11 @@ pub enum Reply {
     },
     /// Answers a `Status`.
     Status {
+        /// The Tunnel's state.
+        state: TunnelState,
+    },
+    /// An event of a `Subscribe` stream: the current state (first), then each change.
+    StateChanged {
         /// The Tunnel's state.
         state: TunnelState,
     },
@@ -166,6 +180,7 @@ enum Kind {
     Connect,
     Disconnect,
     Status,
+    Subscribe,
 }
 
 impl Kind {
@@ -176,6 +191,7 @@ impl Kind {
             "Connect" => Some(Self::Connect),
             "Disconnect" => Some(Self::Disconnect),
             "Status" => Some(Self::Status),
+            "Subscribe" => Some(Self::Subscribe),
             _ => None,
         }
     }
@@ -289,6 +305,10 @@ impl<'de> Visitor<'de> for RequestSeed {
                 EmptyBody::deserialize(body)?;
                 Request::Status {}
             }
+            Kind::Subscribe => {
+                EmptyBody::deserialize(body)?;
+                Request::Subscribe {}
+            }
         }))
     }
 }
@@ -314,7 +334,8 @@ mod tests {
 
     #[test]
     fn decode_request_classifies_each_shape() {
-        let ok: [(&[u8], Request); 4] = [
+        let ok: [(&[u8], Request); 5] = [
+            (br#"{"type":"Subscribe"}"#, Request::Subscribe {}),
             (br#"{"type":"Ping"}"#, Request::Ping {}),
             (
                 br#"{"type":"Hello","protocol_version":1}"#,
@@ -333,7 +354,10 @@ mod tests {
                 String::from_utf8_lossy(input)
             );
         }
-        let malformed: [&[u8]; 23] = [
+        let malformed: [&[u8]; 26] = [
+            br#"{"type":"Subscribe","x":1}"#,
+            br#"{"type":"Subscribe","type":"Subscribe"}"#,
+            br#"{"type":"Subscribe","protocol_version":2}"#,
             br#"{"type":"Connect"}"#,
             br#"{"x":1,"type":"Ping"}"#,
             br#"{"x":1,"type":"Exec"}"#,
@@ -366,7 +390,10 @@ mod tests {
                 String::from_utf8_lossy(input)
             );
         }
-        let unknown: [&[u8]; 5] = [
+        let unknown: [&[u8]; 8] = [
+            br#"{"type":"subscribe"}"#,
+            br#"{"type":"SubscribeAll"}"#,
+            br#"{"type":"StateChanged"}"#,
             br#"{"type":"Exec"}"#,
             br#"{"type":"connect"}"#,
             br#"{"type":"ping"}"#,
@@ -751,7 +778,7 @@ mod tests {
     #[test]
     #[allow(clippy::too_many_lines, reason = "one flat table")]
     fn tunnel_messages_have_their_documented_wire_shape() {
-        use crate::ipc::{ExitKind, UnavailableReason};
+        use crate::ipc::{ExitKind, ExitReason, UnavailableReason};
         let id = ProfileId::parse(ID).unwrap();
         let connect = String::from_utf8(
             body(&encode(&test_fixtures::connect_request("pw")).unwrap()).to_vec(),
@@ -806,57 +833,53 @@ mod tests {
             ),
             (
                 encode(&Reply::Status {
-                    state: TunnelState::Starting { profile_id: id },
-                })
-                .unwrap(),
-                format!(r#"{{"type":"Status","state":{{"kind":"Starting","profile_id":"{ID}"}}}}"#),
-            ),
-            (
-                encode(&Reply::Status {
-                    state: TunnelState::Running {
-                        profile_id: id,
-                        since: 7,
-                    },
+                    state: TunnelState::Connecting { profile_id: id },
                 })
                 .unwrap(),
                 format!(
-                    r#"{{"type":"Status","state":{{"kind":"Running","profile_id":"{ID}","since":7}}}}"#
+                    r#"{{"type":"Status","state":{{"kind":"Connecting","profile_id":"{ID}"}}}}"#
                 ),
             ),
             (
                 encode(&Reply::Status {
                     state: TunnelState::Exited {
                         profile_id: id,
-                        code_or_signal: ExitKind::Code(2),
+                        reason: ExitReason::Exited {
+                            code_or_signal: ExitKind::Code(2),
+                        },
                     },
                 })
                 .unwrap(),
                 format!(
-                    r#"{{"type":"Status","state":{{"kind":"Exited","profile_id":"{ID}","code_or_signal":{{"Code":2}}}}}}"#
+                    r#"{{"type":"Status","state":{{"kind":"Exited","profile_id":"{ID}","reason":{{"Exited":{{"code_or_signal":{{"Code":2}}}}}}}}}}"#
                 ),
             ),
             (
                 encode(&Reply::Status {
                     state: TunnelState::Exited {
                         profile_id: id,
-                        code_or_signal: ExitKind::Signal(11),
+                        reason: ExitReason::Exited {
+                            code_or_signal: ExitKind::Signal(11),
+                        },
                     },
                 })
                 .unwrap(),
                 format!(
-                    r#"{{"type":"Status","state":{{"kind":"Exited","profile_id":"{ID}","code_or_signal":{{"Signal":11}}}}}}"#
+                    r#"{{"type":"Status","state":{{"kind":"Exited","profile_id":"{ID}","reason":{{"Exited":{{"code_or_signal":{{"Signal":11}}}}}}}}}}"#
                 ),
             ),
             (
                 encode(&Reply::Status {
                     state: TunnelState::Exited {
                         profile_id: id,
-                        code_or_signal: ExitKind::Other,
+                        reason: ExitReason::Exited {
+                            code_or_signal: ExitKind::Other,
+                        },
                     },
                 })
                 .unwrap(),
                 format!(
-                    r#"{{"type":"Status","state":{{"kind":"Exited","profile_id":"{ID}","code_or_signal":"Other"}}}}"#
+                    r#"{{"type":"Status","state":{{"kind":"Exited","profile_id":"{ID}","reason":{{"Exited":{{"code_or_signal":"Other"}}}}}}}}"#
                 ),
             ),
             (
@@ -916,6 +939,174 @@ mod tests {
                 decode_reply(extra.as_bytes()),
                 Err(IpcError::Malformed),
                 "{extra}"
+            );
+        }
+    }
+
+    const PIN: &str = "pin-sha256:47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU=";
+
+    /// T19 (task 007): the documented wire shapes of `Subscribe`, `StateChanged` and the new codes;
+    /// refused shapes of a state.
+    #[test]
+    #[allow(clippy::too_many_lines, reason = "one flat table")]
+    fn subscribe_messages_have_their_documented_wire_shape() {
+        use crate::ipc::{ExitKind, ExitReason};
+        use crate::profile::Fingerprint;
+        let id = ProfileId::parse(ID).unwrap();
+        let pin = || Fingerprint::try_from(PIN).unwrap();
+        let state = |state: TunnelState| {
+            String::from_utf8(body(&encode(&Reply::StateChanged { state }).unwrap()).to_vec())
+                .unwrap()
+        };
+        let exited = |reason: ExitReason| TunnelState::Exited {
+            profile_id: id,
+            reason,
+        };
+        let cases: Vec<(String, String)> = vec![
+            (
+                String::from_utf8(body(&encode(&Request::Subscribe {}).unwrap()).to_vec()).unwrap(),
+                r#"{"type":"Subscribe"}"#.into(),
+            ),
+            (
+                state(TunnelState::Idle {}),
+                r#"{"type":"StateChanged","state":{"kind":"Idle"}}"#.into(),
+            ),
+            (
+                state(TunnelState::Connecting { profile_id: id }),
+                format!(
+                    r#"{{"type":"StateChanged","state":{{"kind":"Connecting","profile_id":"{ID}"}}}}"#
+                ),
+            ),
+            (
+                state(TunnelState::Connected {
+                    profile_id: id,
+                    ip: "10.0.0.5".parse().unwrap(),
+                    since: 1_764_000_000,
+                }),
+                format!(
+                    r#"{{"type":"StateChanged","state":{{"kind":"Connected","profile_id":"{ID}","ip":"10.0.0.5","since":1764000000}}}}"#
+                ),
+            ),
+            (
+                state(TunnelState::Connected {
+                    profile_id: id,
+                    ip: "2001:db8::5".parse().unwrap(),
+                    since: 1,
+                }),
+                format!(
+                    r#"{{"type":"StateChanged","state":{{"kind":"Connected","profile_id":"{ID}","ip":"2001:db8::5","since":1}}}}"#
+                ),
+            ),
+            (
+                state(TunnelState::Disconnecting {}),
+                r#"{"type":"StateChanged","state":{"kind":"Disconnecting"}}"#.into(),
+            ),
+            (
+                state(exited(ExitReason::AuthFailed)),
+                format!(
+                    r#"{{"type":"StateChanged","state":{{"kind":"Exited","profile_id":"{ID}","reason":"AuthFailed"}}}}"#
+                ),
+            ),
+            (
+                state(exited(ExitReason::CookieRejected)),
+                format!(
+                    r#"{{"type":"StateChanged","state":{{"kind":"Exited","profile_id":"{ID}","reason":"CookieRejected"}}}}"#
+                ),
+            ),
+            (
+                state(exited(ExitReason::CertUntrusted { pin: pin() })),
+                format!(
+                    r#"{{"type":"StateChanged","state":{{"kind":"Exited","profile_id":"{ID}","reason":{{"CertUntrusted":{{"pin":"{PIN}"}}}}}}}}"#
+                ),
+            ),
+            (
+                state(exited(ExitReason::CertMismatch { pin: pin() })),
+                format!(
+                    r#"{{"type":"StateChanged","state":{{"kind":"Exited","profile_id":"{ID}","reason":{{"CertMismatch":{{"pin":"{PIN}"}}}}}}}}"#
+                ),
+            ),
+            (
+                state(exited(ExitReason::Exited {
+                    code_or_signal: ExitKind::Code(1),
+                })),
+                format!(
+                    r#"{{"type":"StateChanged","state":{{"kind":"Exited","profile_id":"{ID}","reason":{{"Exited":{{"code_or_signal":{{"Code":1}}}}}}}}}}"#
+                ),
+            ),
+            (
+                String::from_utf8(
+                    body(
+                        &encode(&Reply::Error {
+                            code: IpcError::TooManySubscribers,
+                        })
+                        .unwrap(),
+                    )
+                    .to_vec(),
+                )
+                .unwrap(),
+                r#"{"type":"Error","code":"TooManySubscribers"}"#.into(),
+            ),
+            (
+                String::from_utf8(
+                    body(
+                        &encode(&Reply::Error {
+                            code: IpcError::Lagged,
+                        })
+                        .unwrap(),
+                    )
+                    .to_vec(),
+                )
+                .unwrap(),
+                r#"{"type":"Error","code":"Lagged"}"#.into(),
+            ),
+        ];
+        for (got, want) in cases {
+            assert_eq!(got, want);
+            if want == r#"{"type":"Subscribe"}"# {
+                assert_eq!(decode_request(want.as_bytes()), Ok(Request::Subscribe {}));
+            } else {
+                assert!(decode_reply(want.as_bytes()).is_ok(), "{want}");
+            }
+        }
+        let short = &PIN[..PIN.len() - 2];
+        for bad in [
+            r#"{"type":"StateChanged","state":{"kind":"Idle"},"x":1}"#.to_owned(),
+            r#"{"type":"StateChanged","state":{"kind":"Disconnecting","profile_id":"x"}}"#
+                .to_owned(),
+            format!(
+                r#"{{"type":"StateChanged","state":{{"kind":"Connected","profile_id":"{ID}","ip":"10.0.0.5","since":1,"x":1}}}}"#
+            ),
+            format!(
+                r#"{{"type":"StateChanged","state":{{"kind":"Connected","profile_id":"{ID}","ip":"fe80::1%en0","since":1}}}}"#
+            ),
+            format!(
+                r#"{{"type":"StateChanged","state":{{"kind":"Connected","profile_id":"{ID}","ip":"999.1.1.1","since":1}}}}"#
+            ),
+            format!(
+                r#"{{"type":"StateChanged","state":{{"kind":"Connected","profile_id":"{ID}","ip":"10.0.0.5"}}}}"#
+            ),
+            format!(
+                r#"{{"type":"StateChanged","state":{{"kind":"Exited","profile_id":"{ID}","reason":{{"CertUntrusted":{{"pin":"{short}="}}}}}}}}"#
+            ),
+            format!(
+                r#"{{"type":"StateChanged","state":{{"kind":"Exited","profile_id":"{ID}","reason":{{"CertUntrusted":{{"pin":"$(x)"}}}}}}}}"#
+            ),
+            format!(
+                r#"{{"type":"StateChanged","state":{{"kind":"Exited","profile_id":"{ID}","reason":{{"CertUntrusted":{{"pin":"{PIN}","x":1}}}}}}}}"#
+            ),
+            format!(
+                r#"{{"type":"StateChanged","state":{{"kind":"Exited","profile_id":"{ID}","reason":"Exited"}}}}"#
+            ),
+            format!(
+                r#"{{"type":"StateChanged","state":{{"kind":"Exited","profile_id":"{ID}","reason":"TestOnlyReasonXyz"}}}}"#
+            ),
+            r#"{"type":"StateChanged","state":{"kind":"Running"}}"#.to_owned(),
+            r#"{"type":"Error","code":"TestOnlyCodeXyz"}"#.to_owned(),
+        ] {
+            assert_eq!(
+                decode_reply(bad.as_bytes()),
+                Err(IpcError::Malformed),
+                "{bad}"
             );
         }
     }
@@ -1015,6 +1206,7 @@ mod tests {
             proptest::strategy::LazyJust::new(|| Request::Ping {}),
             proptest::strategy::LazyJust::new(|| Request::Disconnect {}),
             proptest::strategy::LazyJust::new(|| Request::Status {}),
+            proptest::strategy::LazyJust::new(|| Request::Subscribe {}),
             (any_profile(), any_password()).prop_map(|(profile, pw)| Request::Connect {
                 profile,
                 secret: Secret::Password(super::super::WirePassword::parse(pw.into()).unwrap()),
@@ -1031,18 +1223,37 @@ mod tests {
         ]
     }
 
+    fn any_pin() -> impl Strategy<Value = crate::profile::Fingerprint> {
+        "[A-Za-z0-9+/]{42}[AEIMQUYcgkosw048]".prop_map(|d| {
+            crate::profile::Fingerprint::try_from(format!("pin-sha256:{d}=").as_str()).unwrap()
+        })
+    }
+
+    fn any_reason() -> impl Strategy<Value = crate::ipc::ExitReason> {
+        use crate::ipc::ExitReason;
+        prop_oneof![
+            Just(ExitReason::AuthFailed),
+            Just(ExitReason::CookieRejected),
+            any_pin().prop_map(|pin| ExitReason::CertUntrusted { pin }),
+            any_pin().prop_map(|pin| ExitReason::CertMismatch { pin }),
+            any_exit().prop_map(|code_or_signal| ExitReason::Exited { code_or_signal }),
+        ]
+    }
+
     fn any_state() -> impl Strategy<Value = TunnelState> {
         prop_oneof![
             Just(TunnelState::Idle {}),
-            any_profile_id().prop_map(|profile_id| TunnelState::Starting { profile_id }),
-            (any_profile_id(), any::<u64>())
-                .prop_map(|(profile_id, since)| TunnelState::Running { profile_id, since }),
-            (any_profile_id(), any_exit()).prop_map(|(profile_id, code_or_signal)| {
-                TunnelState::Exited {
+            Just(TunnelState::Disconnecting {}),
+            any_profile_id().prop_map(|profile_id| TunnelState::Connecting { profile_id }),
+            (any_profile_id(), any::<std::net::IpAddr>(), any::<u64>()).prop_map(
+                |(profile_id, ip, since)| TunnelState::Connected {
                     profile_id,
-                    code_or_signal,
+                    ip,
+                    since
                 }
-            }),
+            ),
+            (any_profile_id(), any_reason())
+                .prop_map(|(profile_id, reason)| TunnelState::Exited { profile_id, reason }),
         ]
     }
 
@@ -1076,6 +1287,7 @@ mod tests {
             ])
             .prop_map(|how| Reply::Disconnected { how }),
             any_state().prop_map(|state| Reply::Status { state }),
+            any_state().prop_map(|state| Reply::StateChanged { state }),
             any_tunnel_error().prop_map(|error| Reply::Refused { error }),
         ]
     }
