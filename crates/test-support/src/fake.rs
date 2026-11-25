@@ -1,0 +1,286 @@
+//! A temp directory holding the `fake-openconnect` binary at `<tmp>/pins/openconnect`, its
+//! modes and what it recorded (task 006). See `src/bin/fake-openconnect.rs` for the modes.
+//! Test-only: a set-up failure panics, which fails the calling test.
+
+#![allow(
+    clippy::panic,
+    reason = "test fixture: a set-up failure fails the test"
+)]
+
+use std::ffi::OsString;
+use std::fs;
+use std::os::unix::ffi::OsStringExt;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+/// The fake's source file: a built fake older than it is stale.
+pub const FAKE_SOURCE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/src/bin/fake-openconnect.rs");
+
+/// Upper bound for each wait on the fake (a safety net, not a timing assumption).
+pub const FAKE_WAIT: Duration = Duration::from_secs(10);
+
+/// Checks that `bin` exists and is not older than `source`.
+///
+/// # Errors
+/// The message the test fails with.
+pub fn check_fake(bin: &Path, source: &Path) -> Result<(), String> {
+    let Ok(meta) = fs::metadata(bin) else {
+        return Err(format!(
+            "fake-openconnect missing at {}: run the tests with --workspace",
+            bin.display()
+        ));
+    };
+    let built = meta.modified().map_err(|e| e.to_string())?;
+    let written = fs::metadata(source)
+        .and_then(|m| m.modified())
+        .map_err(|e| e.to_string())?;
+    if built < written {
+        return Err(format!(
+            "fake-openconnect at {} is older than its source: rebuild with --workspace",
+            bin.display()
+        ));
+    }
+    Ok(())
+}
+
+/// The built `fake-openconnect` in the cargo profile directory (`target/<profile>/`) that holds
+/// the running test binary: the nearest ancestor of `current_exe()` with that file.
+///
+/// # Panics
+/// When none is found, or it is stale ([`check_fake`]).
+#[must_use]
+pub fn fake_bin() -> PathBuf {
+    let exe = std::env::current_exe().unwrap_or_default();
+    let found = exe
+        .ancestors()
+        .skip(1)
+        .map(|dir| dir.join("fake-openconnect"))
+        .find(|p| p.is_file());
+    let bin = found.unwrap_or_else(|| exe.with_file_name("fake-openconnect"));
+    if let Err(msg) = check_fake(&bin, Path::new(FAKE_SOURCE)) {
+        panic!("{msg}");
+    }
+    bin
+}
+
+/// What one run of the fake recorded.
+#[derive(Debug, Clone, Default)]
+pub struct Record {
+    /// Its pid.
+    pub pid: u32,
+    /// The program path it ran as.
+    pub exe: PathBuf,
+    /// Its arguments (without the program name).
+    pub argv: Vec<OsString>,
+    /// Its whole environment, `k=v`.
+    pub env: Vec<OsString>,
+    /// Every byte it read on stdin, up to EOF (empty until `ready`).
+    pub stdin: Vec<u8>,
+    /// The signals it caught, one name per line.
+    pub signals: String,
+}
+
+/// The temp directory.
+pub struct FakeDir {
+    tmp: tempfile::TempDir,
+}
+
+fn split_nul(bytes: &[u8]) -> Vec<OsString> {
+    if bytes.is_empty() {
+        return Vec::new();
+    }
+    bytes
+        .split(|b| *b == 0)
+        .map(|s| OsString::from_vec(s.to_vec()))
+        .collect()
+}
+
+impl FakeDir {
+    /// `<tmp>/pins/` (0755) with the fake as `openconnect` (0755) and a `vpnc-script`, and the
+    /// modes in `<tmp>/mode`.
+    ///
+    /// # Panics
+    /// When the temp directory can't be set up.
+    #[must_use]
+    pub fn new(modes: &[&str]) -> Self {
+        let tmp = tempfile::tempdir().unwrap_or_else(|e| panic!("tempdir: {e}"));
+        let dir = tmp.path().join("pins");
+        let setup = || -> std::io::Result<()> {
+            fs::create_dir(&dir)?;
+            fs::set_permissions(&dir, fs::Permissions::from_mode(0o755))?;
+            fs::copy(fake_bin(), dir.join("openconnect"))?;
+            fs::set_permissions(dir.join("openconnect"), fs::Permissions::from_mode(0o755))?;
+            fs::write(dir.join("vpnc-script"), "#!/bin/sh\nexit 0\n")?;
+            fs::set_permissions(dir.join("vpnc-script"), fs::Permissions::from_mode(0o755))?;
+            fs::write(tmp.path().join("mode"), modes.join("\n"))?;
+            fs::create_dir(tmp.path().join("records"))
+        };
+        setup().unwrap_or_else(|e| panic!("fake setup: {e}"));
+        Self { tmp }
+    }
+
+    /// `<tmp>`.
+    #[must_use]
+    pub fn root(&self) -> &Path {
+        self.tmp.path()
+    }
+
+    /// `<tmp>/pins`: the directory to verify.
+    #[must_use]
+    pub fn pins(&self) -> PathBuf {
+        self.root().join("pins")
+    }
+
+    /// `<tmp>/pins/openconnect`.
+    #[must_use]
+    pub fn openconnect(&self) -> PathBuf {
+        self.pins().join("openconnect")
+    }
+
+    /// Releases a `version-gate` fake.
+    ///
+    /// # Panics
+    /// When the gate file can't be written.
+    pub fn open_gate(&self) {
+        fs::write(self.root().join("gate"), b"").unwrap_or_else(|e| panic!("gate: {e}"));
+    }
+
+    fn records_dir(&self) -> PathBuf {
+        self.root().join("records")
+    }
+
+    /// How many times the fake ran with `--version`.
+    #[must_use]
+    pub fn version_runs(&self) -> usize {
+        self.entries()
+            .iter()
+            .filter(|n| {
+                n.starts_with("version-") && Path::new(n).extension().is_none_or(|e| e != "part")
+            })
+            .count()
+    }
+
+    fn entries(&self) -> Vec<String> {
+        fs::read_dir(self.records_dir()).map_or_else(
+            |_| Vec::new(),
+            |rd| {
+                rd.filter_map(Result::ok)
+                    .map(|e| e.file_name().to_string_lossy().into_owned())
+                    .collect()
+            },
+        )
+    }
+
+    /// The pids of every non-`--version` run, sorted.
+    #[must_use]
+    pub fn spawned(&self) -> Vec<u32> {
+        let mut v: Vec<u32> = self
+            .entries()
+            .iter()
+            .filter_map(|n| n.parse().ok())
+            .collect();
+        v.sort_unstable();
+        v
+    }
+
+    /// Whether `records/<pid>/<name>` exists.
+    #[must_use]
+    pub fn has(&self, pid: u32, name: &str) -> bool {
+        self.records_dir().join(pid.to_string()).join(name).exists()
+    }
+
+    /// What run `pid` recorded so far.
+    #[must_use]
+    pub fn record(&self, pid: u32) -> Record {
+        let dir = self.records_dir().join(pid.to_string());
+        let read = |n: &str| fs::read(dir.join(n)).unwrap_or_default();
+        Record {
+            pid,
+            exe: PathBuf::from(OsString::from_vec(read("exe"))),
+            argv: split_nul(&read("argv")),
+            env: split_nul(&read("env")),
+            stdin: read("stdin"),
+            signals: String::from_utf8_lossy(&read("signals")).into_owned(),
+        }
+    }
+
+    /// Every byte under `records/` (to search for a planted secret's absence outside `stdin`).
+    #[must_use]
+    pub fn all_recorded_except_stdin(&self) -> Vec<u8> {
+        let mut out = Vec::new();
+        for pid in self.spawned() {
+            let r = self.record(pid);
+            out.extend(r.exe.as_os_str().as_encoded_bytes());
+            for a in r.argv.iter().chain(&r.env) {
+                out.extend(a.as_encoded_bytes());
+                out.push(b' ');
+            }
+            out.extend(r.signals.as_bytes());
+        }
+        out
+    }
+
+    /// Blocks until the only spawned run has written `ready` (or `name`), returning its pid.
+    ///
+    /// # Panics
+    /// After [`FAKE_WAIT`].
+    #[must_use]
+    pub fn wait_for(&self, name: &str) -> u32 {
+        let end = Instant::now() + FAKE_WAIT;
+        loop {
+            if let Some(&pid) = self.spawned().last()
+                && self.has(pid, name)
+            {
+                return pid;
+            }
+            assert!(Instant::now() < end, "the fake never wrote {name}");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// T58: a missing or stale fake fails with its message.
+    #[test]
+    fn check_fake_fails_closed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let bin = tmp.path().join("fake-openconnect");
+        let src = tmp.path().join("fake.rs");
+        fs::write(&src, b"src").unwrap();
+        let missing = check_fake(&bin, &src).unwrap_err();
+        assert_eq!(
+            missing,
+            format!(
+                "fake-openconnect missing at {}: run the tests with --workspace",
+                bin.display()
+            )
+        );
+        fs::write(&bin, b"bin").unwrap();
+        let old = std::time::SystemTime::now() - Duration::from_secs(3600);
+        fs::File::options()
+            .write(true)
+            .open(&bin)
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
+        let stale = check_fake(&bin, &src).unwrap_err();
+        assert_eq!(
+            stale,
+            format!(
+                "fake-openconnect at {} is older than its source: rebuild with --workspace",
+                bin.display()
+            )
+        );
+        fs::File::options()
+            .write(true)
+            .open(&bin)
+            .unwrap()
+            .set_modified(std::time::SystemTime::now() + Duration::from_secs(60))
+            .unwrap();
+        assert_eq!(check_fake(&bin, &src), Ok(()));
+    }
+}

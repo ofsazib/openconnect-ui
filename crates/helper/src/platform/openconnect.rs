@@ -142,6 +142,20 @@ pub fn verify() -> Result<Verified, VerifyError> {
     verify_with(&pins, 0, VERSION_DEADLINE)
 }
 
+/// [`verify`] for the two files `<dir>/openconnect` and `<dir>/vpnc-script`, with `owner` as the
+/// required owner instead of root. Debug builds and tests only (`--test-openconnect-dir`); a
+/// release build has no such function.
+#[cfg(any(debug_assertions, test))]
+pub(crate) fn verify_in(dir: &Path, owner: u32) -> Result<Verified, VerifyError> {
+    let openconnect = dir.join("openconnect");
+    let vpnc_script = dir.join("vpnc-script");
+    let pins = Pins {
+        openconnect: &openconnect,
+        vpnc_script: &vpnc_script,
+    };
+    verify_with(&pins, owner, VERSION_DEADLINE)
+}
+
 fn verify_with(
     pins: &Pins<'_>,
     root_uid: u32,

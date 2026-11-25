@@ -13,6 +13,7 @@ use ocui_core::ipc::{PeerPolicy, SocketPath, Version};
 
 use super::{Bound, Settings};
 use crate::platform;
+use crate::tunnel::TunnelConfig;
 
 /// Applies the stale-socket rule to `path` (closed list over `symlink_metadata`):
 /// absent → nothing to do; a socket nobody accepts on (`ConnectionRefused`) → removed; a socket
@@ -114,6 +115,7 @@ pub fn bind(
             version,
             read_timeout,
         },
+        tunnel: TunnelConfig::production(),
     })
 }
 

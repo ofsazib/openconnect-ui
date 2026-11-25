@@ -104,7 +104,11 @@ binary, never the UI app:
   message; an unknown version, an oversize frame or an unknown command gets its typed `IpcError`
   reply and closes the connection; a peer of another UID gets `PeerRejected` before anything is read.
   The helper accepts only its fixed command set with validated fields — never a path, a program
-  or free-form arguments from the app.
+  or free-form arguments from the app. A command the Helper refuses for the Tunnel's state
+  (`AlreadyConnected`, `NotConnected`, `OpenconnectUnavailable`, `SpawnFailed`) gets `Refused` and
+  the connection stays open. openconnect runs with an empty environment plus
+  `PATH=/usr/bin:/bin:/usr/sbin:/sbin`, its own process group, the password on stdin then stdin
+  closed; teardown is SIGINT → 10 s → SIGTERM → 5 s → SIGKILL to that child only.
 - The Helper runs openconnect only from the root-owned copies
   `/Library/PrivilegedHelperTools/<bundle id>.{openconnect,vpnc-script}` (`make helper-install`
   makes them), through the `helper::Verified` handle `helper::verify()` returns, with argv from
@@ -114,7 +118,7 @@ binary, never the UI app:
 - Each side survives the other restarting: the app reconnects with backoff and asks for the
   current state; the helper keeps running when the app quits.
 - Wire format: each frame is a 4-byte big-endian length (1..=`ocui_core::ipc::frame::MAX_FRAME_LEN`,
-  64 KiB) followed by one serde JSON object, internally tagged by `type`, with `deny_unknown_fields`;
+  64 KiB) followed by one serde JSON object, internally tagged by `type` (requests: `type` is the first key), with `deny_unknown_fields`;
   field-less commands are empty struct variants (`Ping {}`) so extra fields are refused. Production
   socket path: `/var/run/<bundle id>/helper.sock` (`ocui_core::ipc::SocketPath::production()`);
   `--socket` overrides it in development and tests.
@@ -155,7 +159,7 @@ a test-only service name, removed after). Coverage 80 % lines, with `platform/` 
 excluded from the gate (`--ignore-filename-regex`) and kept thin enough that review can check
 them by reading. Doctests run in `make test` but outside the coverage count (`cargo llvm-cov
 --doctests` needs nightly). Test-only hidden flags (closed list): `agent --self-test-quit`,
-`agent --timeout-ms <50..=60000>`, `helper --read-timeout-ms <50..=60000>`; each sets a deadline within that range (default 5000 ms; tests use them to shorten it) or triggers the existing Quit path, and the Agent cannot set the Helper's flags.
+`agent --timeout-ms <50..=60000>`, `helper --read-timeout-ms <50..=60000>`, and in debug builds only `helper --test-openconnect-dir <absolute dir>` (verifies `<dir>/openconnect` and `<dir>/vpnc-script` with the Helper's own euid as the required owner; compiled out of release builds); each of the first three sets a deadline within that range (default 5000 ms; tests use them to shorten it) or triggers the existing Quit path, and the Agent cannot set the Helper's flags.
 Integration tests that start the Helper stop it with SIGTERM, so its coverage data is written.
 
 ## Rust baseline (all Rust components)

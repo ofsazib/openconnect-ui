@@ -1,12 +1,14 @@
 //! The OpenConnect UI Helper.
 //!
 //! Listens on a Unix domain socket, checks each peer's UID, and answers the fixed command set of
-//! `ocui_core::ipc` (`Hello`, then `Ping`). It spawns one program: the pinned openconnect copy
-//! with `--version`, inside [`verify`], after its file checks pass.
+//! `ocui_core::ipc` (`Hello`, then `Ping`, `Connect`, `Disconnect`, `Status`). It spawns one
+//! program, the pinned openconnect copy: with `--version` inside [`verify`], and for `Connect`
+//! with the argv of `ocui_core::openconnect::args::build`, after `verify` passes.
 
 pub mod cli;
 mod platform;
 pub mod server;
+pub mod tunnel;
 
 pub use platform::openconnect::{Verified, VerifyError, verify};
 
@@ -83,6 +85,7 @@ fn start_with(
     let version = helper_version()?;
     let bind = |socket: &SocketPath| {
         server::listener::bind(socket, allowed_uid, euid, version, cli.read_timeout())
+            .map(|bound| bound.with_tunnel(tunnel_config(cli, euid)))
             .with_context(|| format!("cannot listen on {socket}"))
     };
     if let Some(socket) = &cli.socket {
@@ -99,6 +102,23 @@ fn start_with(
         return Err(e.into());
     }
     Ok(bound)
+}
+
+/// The Tunnel config: the production pins, or in a debug build `--test-openconnect-dir`'s
+/// directory with `euid` as the required owner.
+#[cfg_attr(
+    not(debug_assertions),
+    allow(unused_variables, reason = "euid is read only by the debug-build flag")
+)]
+fn tunnel_config(cli: &cli::Cli, euid: u32) -> tunnel::TunnelConfig {
+    #[cfg(debug_assertions)]
+    if let Some(dir) = cli.test_openconnect_dir.clone() {
+        return tunnel::TunnelConfig::new(
+            std::sync::Arc::new(move || platform::openconnect::verify_in(&dir, euid)),
+            tunnel::TeardownTimers::PRODUCTION,
+        );
+    }
+    tunnel::TunnelConfig::production()
 }
 
 /// The real console-user lookup (macOS: owner of `/dev/console`).

@@ -1,10 +1,12 @@
 //! The Agent ⇄ Helper protocol.
 //!
 //! Wire format: each frame is a 4-byte big-endian length (`1..=`[`frame::MAX_FRAME_LEN`]) followed
-//! by one JSON object, internally tagged by `type`, with unknown fields refused. A connection opens
-//! with [`Request::Hello`] carrying [`PROTOCOL_VERSION`]; the only command after it is
-//! [`Request::Ping`], answered by [`Reply::Pong`]. Every refusal is a [`Reply::Error`] holding an
-//! [`IpcError`] code, after which the Helper closes the connection.
+//! by one JSON object, internally tagged by `type` (in a request, `type` is the first key), with
+//! unknown fields refused. A connection opens with [`Request::Hello`] carrying
+//! [`PROTOCOL_VERSION`]; the commands after it are `Ping`, `Connect`, `Disconnect` and `Status`
+//! (closed list, [`KNOWN_REQUESTS`]). A protocol refusal is a [`Reply::Error`] holding an
+//! [`IpcError`] code, after which the Helper closes the connection; a Tunnel refusal is a
+//! [`Reply::Refused`] holding a [`TunnelError`], and the connection stays open.
 //!
 //! The protocol logic is sans-IO ([`session`]): the Helper and the Agent drive the same state
 //! machines over their own sockets.
@@ -12,22 +14,30 @@
 pub mod frame;
 pub mod message;
 pub mod peer;
+pub mod secret;
 pub mod session;
 pub mod socket_path;
+#[cfg(test)]
+pub(crate) mod test_fixtures;
+pub mod tunnel;
+pub mod wire;
 
 pub use frame::{FrameLen, MAX_FRAME_LEN, encode};
 pub use message::{KNOWN_REQUESTS, Reply, Request, Version, decode_reply, decode_request};
 pub use peer::PeerPolicy;
-pub use session::{ClientSession, ClientStep, ServerSession, SessionFailure, Step};
+pub use secret::{MAX_WIRE_PASSWORD_BYTES, PasswordRule, Secret, WirePassword};
+pub use session::{ClientSession, ClientStep, ServerSession, SessionFailure, Step, TunnelCommand};
 pub use socket_path::{MAX_SOCKET_PATH_BYTES, SocketPath, SocketPathError};
+pub use tunnel::{ExitKind, Teardown, TunnelError, TunnelState, UnavailableReason};
+pub use wire::{InvalidProfile, ProfileWire};
 
 use serde::{Deserialize, Serialize};
 
 /// The protocol version this build speaks; a `Hello` with any other version is refused.
-pub const PROTOCOL_VERSION: u32 = 1;
+pub const PROTOCOL_VERSION: u32 = 2;
 
-/// A typed refusal sent as [`Reply::Error`]. Every variant is a bare code: no variant carries
-/// text or data from the peer.
+/// A typed protocol refusal sent as [`Reply::Error`] (the connection then closes). Every variant
+/// is a bare code: no variant carries text or data from the peer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, thiserror::Error)]
 #[non_exhaustive]
 pub enum IpcError {
@@ -37,16 +47,18 @@ pub enum IpcError {
     /// The frame's length prefix is above [`MAX_FRAME_LEN`].
     #[error("frame too large")]
     FrameTooLarge,
-    /// The frame is not a well-formed message (a zero length, bad JSON, wrong or extra fields).
+    /// The frame is not a well-formed message (a zero length, bad JSON, wrong, extra or duplicate
+    /// fields, `type` not the first key, a field value 001's rules or the password rule refuse).
     #[error("malformed frame")]
     Malformed,
-    /// A well-formed object whose `type` is not one of [`KNOWN_REQUESTS`].
+    /// A well-formed object whose first key `type` names no command in [`KNOWN_REQUESTS`].
     #[error("unknown command")]
     UnknownCommand,
     /// The connecting process's UID is not the allowed one.
     #[error("peer rejected")]
     PeerRejected,
-    /// A message valid on its own but not in this session state (`Ping` before `Hello`, `Hello` twice).
+    /// A message valid on its own but not in this session state (a command before `Hello`, `Hello`
+    /// twice).
     #[error("message out of order")]
     OutOfOrder,
 }

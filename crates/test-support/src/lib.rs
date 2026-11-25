@@ -1,9 +1,12 @@
 //! Test-only helpers shared by the workspace crates (a dev-dependency of each, never a normal one).
 //!
 //! [`capture_logs`] records the `tracing` events of a test so it can assert that a planted secret
-//! or personal value never appears.
+//! or personal value never appears. [`fake`] sets up the `fake-openconnect` binary the Helper's
+//! Tunnel tests run.
 
 #![forbid(unsafe_code)]
+
+pub mod fake;
 
 use std::io;
 use std::sync::{Arc, Mutex, PoisonError};

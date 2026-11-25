@@ -27,6 +27,7 @@
 
 use std::fmt;
 
+pub use secrecy::zeroize::Zeroizing;
 pub use secrecy::{ExposeSecret, SecretBox, SecretString};
 
 /// A value that is never printed: its `Debug` (`{:?}`, `{:#?}`) and `Display` write

@@ -1,6 +1,6 @@
 [package]
 name = "ocui-test-support"
-description = "Test-only helpers for OpenConnect UI: capture_logs() for log assertions and shared test tables"
+description = "Test-only helpers for OpenConnect UI: capture_logs() for log assertions, shared test tables and the fake-openconnect binary the Helper tests run"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -10,7 +10,13 @@ publish.workspace = true
 [lib]
 name = "ocui_test_support"
 
+[[bin]]
+name = "fake-openconnect"
+path = "src/bin/fake-openconnect.rs"
+
 [dependencies]
+tempfile.workspace = true
+tokio.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 

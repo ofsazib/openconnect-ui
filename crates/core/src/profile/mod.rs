@@ -16,7 +16,7 @@ mod server_url;
 #[cfg(unix)]
 mod store;
 #[cfg(test)]
-mod test_shapes;
+pub(crate) mod test_shapes;
 mod text;
 
 pub use codec::{EncodeError, LoadError, PROFILE_KEYS, decode, encode};

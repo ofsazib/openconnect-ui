@@ -48,6 +48,18 @@ for (const [name, files, want] of CASES) {
   });
 }
 
+// Task 006 T55a: helper's tests run ocui-test-support's fake-openconnect binary; a change to
+// it selects helper through test-uses-bins alone (no dependency edge in this workspace).
+test('select: test-support fake selects helper through test-uses-bins', () => {
+  const ws = workspace(['agent', 'ocui-test-support']);
+  ws.packages.push(pkg('ocui-test-support', 'crates/test-support', ['tracing'], null));
+  ws.workspace_members = ws.packages.map((p) => p.id);
+  assert.deepEqual(select(ws, ['crates/test-support/src/bin/fake-openconnect.rs']), [
+    'helper',
+    'ocui-test-support',
+  ]);
+});
+
 test('select: without the binary-use edge an agent-only diff misses helper', () => {
   assert.deepEqual(select(workspace([]), ['crates/agent/src/cli.rs']), ['agent']);
 });

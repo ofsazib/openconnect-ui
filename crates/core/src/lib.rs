@@ -3,7 +3,8 @@
 //! Holds what the Agent and the Helper share: the bundle id, the Agent ⇄ Helper IPC protocol
 //! ([`ipc`]), log setup ([`logging`], Unix only), the redaction types ([`redact`]), the Profile
 //! model with its `profiles.toml` store ([`profile`], the store on Unix) and the openconnect
-//! argument builder, pinned paths, version rule and pin rule ([`openconnect`]). It depends on no OS
+//! argument builder, pinned paths, version rule and pin rule ([`openconnect`]), and the Helper's
+//! Tunnel state machine ([`tunnel`]). It depends on no OS
 //! crate and no async runtime, so its tests run on any Unix machine.
 
 #![forbid(unsafe_code)]
@@ -15,6 +16,7 @@ pub mod logging;
 pub mod openconnect;
 pub mod profile;
 pub mod redact;
+pub mod tunnel;
 
 /// The app's bundle id, read at build time from `[workspace.metadata.app] bundle-id` in the
 /// workspace `Cargo.toml` (the one place it is written).
