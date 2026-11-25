@@ -4,13 +4,14 @@ task: 004 · branch: task/004-keychain-password-store-per-profile · security_se
 
 ## Timeline
 
-| When             | Step | Agent (model, mode)                   | Result                          | Duration | Log                    | Commit  | Note                                                                                                  |
-| ---------------- | ---- | ------------------------------------- | ------------------------------- | -------- | ---------------------- | ------- | ----------------------------------------------------------------------------------------------------- |
-| 2026-11-25 22:37 | 0    | orchestrator                          | pre-flight PASS                 |          |                        |         | doc Ready on dev; 001, 003 Merged to dev; no open PR, no task branch                                  |
-| 2026-11-25 22:37 | 1    | orchestrator                          | branch cut, status: In Progress |          |                        |         | worktree task-004 (PARALLEL.md); `make tools-up` is a no-op                                           |
-| 2026-11-25 22:45 | 2    | task-implementer (Opus, build, fresh) | plan                            | 7m       | 004-log-plan.md        | 8eea07c | D1–D8 for plan review; DF1–DF3 task-doc fixes for orchestrator; D2 Locked vs prompt needs decision    |
-| 2026-11-25 22:48 | 2    | task-reviewer (Opus, plan)            | plan review: FAIL               | 3m       | 004-log-rev-r1-plan.md | 8eea07c | F1 T25 harness=false binary breaks nextest listing; F2, F3 [wording]; D1–D8 confirmed (D2 with F2/F3) |
-| 2026-11-25 22:48 | 2    | orchestrator                          | F2, F3 wording applied          |          |                        |         | plan: DF2c, DF2d, DF2e rows, KL10, Siblings row for 009                                               |
+| When             | Step | Agent (model, mode)                     | Result                          | Duration | Log                    | Commit  | Note                                                                                                  |
+| ---------------- | ---- | --------------------------------------- | ------------------------------- | -------- | ---------------------- | ------- | ----------------------------------------------------------------------------------------------------- |
+| 2026-11-25 22:37 | 0    | orchestrator                            | pre-flight PASS                 |          |                        |         | doc Ready on dev; 001, 003 Merged to dev; no open PR, no task branch                                  |
+| 2026-11-25 22:37 | 1    | orchestrator                            | branch cut, status: In Progress |          |                        |         | worktree task-004 (PARALLEL.md); `make tools-up` is a no-op                                           |
+| 2026-11-25 22:45 | 2    | task-implementer (Opus, build, fresh)   | plan                            | 7m       | 004-log-plan.md        | 8eea07c | D1–D8 for plan review; DF1–DF3 task-doc fixes for orchestrator; D2 Locked vs prompt needs decision    |
+| 2026-11-25 22:48 | 2    | task-reviewer (Opus, plan)              | plan review: FAIL               | 3m       | 004-log-rev-r1-plan.md | 8eea07c | F1 T25 harness=false binary breaks nextest listing; F2, F3 [wording]; D1–D8 confirmed (D2 with F2/F3) |
+| 2026-11-25 22:48 | 2    | orchestrator                            | F2, F3 wording applied          |          |                        |         | plan: DF2c, DF2d, DF2e rows, KL10, Siblings row for 009                                               |
+| 2026-11-25 22:49 | 2    | task-implementer (Opus, build, resumed) | plan                            | 1m       | 004-log-plan.md        | 85cb198 | F1: T25 main implements nextest custom-harness protocol; no new dependency                            |
 
 ## Decisions
 
