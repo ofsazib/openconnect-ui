@@ -118,7 +118,7 @@ item n of its _Features_ list.
 
 | ID | Requirement | Spec | Epic | Tasks | Status |
 | --- | --- | --- | --- | --- | --- |
-| FR-FND-001 | Walking skeleton: workspace with `core`, `agent`, `helper`; Agent shows a tray icon with "Quit"; Helper starts, listens on its socket and answers `ping`; `core` has the IPC types with a round-trip test; `make check` passes on macOS | §Walking skeleton | p00-foundation | | Open |
+| FR-FND-001 | Walking skeleton: workspace with `core`, `agent`, `helper`; Agent shows a tray icon with "Quit"; Helper starts, listens on its socket and answers `ping`; `core` has the IPC types with a round-trip test; `make check` passes on macOS | §Walking skeleton | p00-foundation | 000.01 | Planned |
 
 ## MVP: menu bar, Profiles, Keychain, connect and auto-reconnect
 
@@ -171,8 +171,8 @@ is marked **Resolved** here with the task id.
 
 | # | Gap or conflict | Rows | Settle by |
 | --- | --- | --- | --- |
-| 1 | The spec's walking skeleton includes the Helper answering `ping`; the seeded task 000.01 covers `core` plus one binary. Either widen 000.01 or add a follow-up task for the Helper skeleton. | FR-FND-001 | Before 000.01 runs |
-| 2 | Bundle id is not chosen (needed for Keychain service, log path, Application Support path). | FR-CRED-001, FR-PROF-002, FR-LOG-001 | 000.01 |
+| 1 | The spec's walking skeleton includes the Helper answering `ping`; the seeded task 000.01 covers `core` plus one binary. Either widen 000.01 or add a follow-up task for the Helper skeleton. | FR-FND-001 | **Resolved** (000.01 widened to the Helper skeleton) |
+| 2 | Bundle id is not chosen (needed for Keychain service, log path, Application Support path). | FR-CRED-001, FR-PROF-002, FR-LOG-001 | **Resolved** (000.01: `dev.ofsazib.openconnect-ui`) |
 | 3 | Helper install in development: `SMAppService` needs a signed bundle; the spec allows an admin-prompt installer for dev builds. Which one the MVP uses, and how an agent tests it without root. | NFR-ARCH-001, NFR-SEC-002 | First Helper task in p01-mvp |
 | 4 | Session cookie storage: the project rule says Keychain; the spec only says "reuse". Is it persisted across Agent restarts, and how is expiry detected? | FR-RECON-002, NFR-SEC-001 | Reconnect policy task |
 | 5 | "Give up after N failures": N and the total time budget are not given. | FR-RECON-004 | Reconnect policy task |
