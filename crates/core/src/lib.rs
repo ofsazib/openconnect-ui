@@ -2,7 +2,7 @@
 //!
 //! Holds the bundle id, the Agent ⇄ Helper IPC protocol ([`ipc`]) and the Profile model with its
 //! `profiles.toml` store ([`profile`], the store on Unix). It depends on no OS crate and no async
-//! runtime, so its tests run on any Unix machine.
+//! runtime, so its tests need no macOS API.
 
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]

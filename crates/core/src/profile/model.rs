@@ -61,7 +61,8 @@ impl fmt::Debug for ProfileId {
 }
 
 /// Raw, unvalidated Profile values, as typed in a form or read from `profiles.toml`.
-/// [`ProfileFields::parse`] is the one validation path for both. `Debug` redacts every text value.
+/// [`ProfileFields::parse`] is the one validation path for both. `Debug` redacts `name`,
+/// `server_url`, `username` and `auth_group`.
 #[derive(Clone, Default, PartialEq, Eq)]
 pub struct ProfileInput {
     /// `name`.

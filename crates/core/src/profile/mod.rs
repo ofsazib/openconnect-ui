@@ -1,7 +1,8 @@
 //! The Profile: one saved VPN endpoint, its field types and the `profiles.toml` store.
 //!
-//! Every field value is a type whose only constructor is its parser ([`ProfileFields::parse`] for
-//! a whole Profile), so a [`Profile`] holds only values that passed the rules of task 001 §6. The
+//! Each text, URL and option field is a newtype whose constructor is its parser, and `protocol` is
+//! a closed enum; [`ProfileFields::parse`] builds a whole Profile's fields from raw input, so a
+//! [`Profile`] holds values that passed the rules of task 001 §6. The
 //! codec ([`codec`]) reads and writes `profiles.toml` (`schema_version = 1`, `[[profile]]` tables)
 //! and the store ([`ProfileStore`], Unix) keeps it in a directory the caller passes in, saved by
 //! temp file + fsync + rename. No field can hold a secret.

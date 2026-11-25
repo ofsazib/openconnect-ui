@@ -4,8 +4,9 @@
 //! closed key lists: top level `schema_version` and `profile`; in each `[[profile]]` table the
 //! eight keys of [`PROFILE_KEYS`]. Any other key fails with [`LoadError::UnknownKey`]. Values go
 //! through [`ProfileFields::parse`] and [`ProfileId::parse`]. Errors carry line numbers, field
-//! names, reasons and ids, never a value from the file (toml's own error messages are dropped,
-//! since they quote the source).
+//! names, reasons and ids, and no value from the file (toml's own error messages are dropped,
+//! since they quote the source); an unknown key's name is kept only under the rule on
+//! [`LoadError`].
 //!
 //! Writing serialises a private struct holding exactly those keys.
 
