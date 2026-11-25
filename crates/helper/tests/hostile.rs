@@ -20,6 +20,11 @@ fn hello_frame() -> Vec<u8> {
     .unwrap()
 }
 
+/// A valid `Connect` body (the Helper never gets far enough to run anything here).
+fn connect_body() -> Vec<u8> {
+    common::connect_body("pw").into_bytes()
+}
+
 fn hello_v(v: u32) -> Vec<u8> {
     frame(format!(r#"{{"type":"Hello","protocol_version":{v}}}"#).as_bytes())
 }
@@ -64,8 +69,13 @@ fn each_hostile_shape_gets_its_error_and_helper_keeps_serving() {
             IpcError::Malformed,
         ),
         (
-            "unknown command",
+            "Connect without fields",
             frame(br#"{"type":"Connect"}"#),
+            IpcError::Malformed,
+        ),
+        (
+            "unknown command",
+            frame(br#"{"type":"Exec"}"#),
             IpcError::UnknownCommand,
         ),
         (
@@ -79,7 +89,23 @@ fn each_hostile_shape_gets_its_error_and_helper_keeps_serving() {
             IpcError::OutOfOrder,
         ),
         ("Hello v0", hello_v(0), IpcError::UnsupportedVersion),
-        ("Hello v2", hello_v(2), IpcError::UnsupportedVersion),
+        ("Hello v1", hello_v(1), IpcError::UnsupportedVersion),
+        ("Hello v3", hello_v(3), IpcError::UnsupportedVersion),
+        (
+            "Connect before Hello",
+            frame(&connect_body()),
+            IpcError::OutOfOrder,
+        ),
+        (
+            "Disconnect before Hello",
+            frame(br#"{"type":"Disconnect"}"#),
+            IpcError::OutOfOrder,
+        ),
+        (
+            "Status before Hello",
+            frame(br#"{"type":"Status"}"#),
+            IpcError::OutOfOrder,
+        ),
         (
             "Hello u32::MAX",
             hello_v(u32::MAX),

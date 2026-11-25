@@ -3,7 +3,7 @@ task: 006
 title: [Desktop] Helper Connect, Disconnect and Status commands
 type: Story
 priority: P1
-status: Ready
+status: Merged to dev
 epic: MVP: menu bar, Profiles, Keychain, connect and auto-reconnect
 parent:
 depends_on: [003, 005]
@@ -33,9 +33,10 @@ cleanly so routes and DNS are restored, and keeps the Tunnel running when the Ag
     validated `ocui-core` types as 001; `Secret::Password(SecretString)` (008 adds `Cookie`).
   - `Disconnect {}` and `Status {}`.
   - Replies: `Connecting { profile_id }`, `Disconnected { how: Clean | Terminated | Killed }`,
-    `Status { state }` with `state` = `Idle` | `Running { profile_id, since }` |
+    `Status { state }` with `state` = `Idle` | `Starting { profile_id }` | `Running { profile_id, since }` |
     `Exited { profile_id, code_or_signal }`; errors `AlreadyConnected`, `NotConnected`,
-    `OpenconnectUnavailable { reason }` (from 005's `verify()` error kind), `SpawnFailed`.
+    `OpenconnectUnavailable { reason }` (from 005's `verify()` error kind), `SpawnFailed`;
+    refusals come as `Refused { error }` and keep the connection open.
 - Helper `tunnel` module: one Tunnel at a time. On `Connect`: `verify()` (005) → build argv
   (005) → spawn without a shell, `env_clear()` plus a fixed `PATH`, stdin piped → write the
   password and `\n` to stdin, then close stdin and drop the secret. stdout/stderr are drained and
@@ -59,7 +60,7 @@ cleanly so routes and DNS are restored, and keeps the Tunnel running when the Ag
 - Design reference: none; no window or menu.
 - Menus / windows: [N/A]
 - Platform code: process spawn and signals (`std::process`, `nix`-style `kill`) in the Helper's
-  `platform/`; the Tunnel state machine (`Idle → Running → Exited/Idle`) in `ocui-core` so it is
+  `platform/`; the Tunnel state machine (`Idle → Starting → Running → Stopping → Exited/Idle`; `Status` reports `Starting` while verify, spawn and the stdin write run, and `Running` while `Stopping`) in `ocui-core` so it is
   tested without processes.
 - Threads: the Helper's tokio runtime: one task per client connection, one task owning the
   Tunnel (commands reach it over a channel, so two clients can't race on it), one drain task per
@@ -128,6 +129,35 @@ how: Clean }`; one that ignores SIGINT gets SIGTERM after 10 s → `Terminated`;
      next Helper start doesn't adopt it (it reports `Idle`).
   3. The peer check is UID-only until P3, so any process running as the allowed user can send
      `Connect`/`Disconnect`.
+  4. Secret copies outside the zeroizing types (closed list): (a) serde_json's private scratch
+     buffer, which holds a decoded string only when it contains a JSON escape (`\"`, `\\`, `\t`,
+     `\uXXXX`) and is freed without zeroing; (b) the kernel pipe buffer, which holds the line until
+     openconnect reads it; (c) `encode`'s output `Vec` on the sending side (serde_json grows it by
+     reallocating; the Agent's send path is 009's, which wraps its frame in `Zeroizing`); (d) a core
+     dump taken while a `Connect` is in flight (macOS default `ulimit -c 0`). The Helper's frame
+     body (`Zeroizing`), the `WirePassword` `String` (zeroized on refusal, `SecretString` on
+     accept) are zeroized; decoding builds no `serde_json::Value` and no serde `Content` buffer.
+  5. `--test-openconnect-dir` exists in debug builds; a debug Helper run as root by hand could be
+     pointed at another dir (it still applies the full pin rule with owner = its euid, i.e. root).
+     `make helper-install` installs the release build only. Its absence from release builds rests
+     on `cfg(debug_assertions)` alone, with no automated test (plan review N2/N5, accepted).
+  6. Closed: `WirePassword` wraps 004's `Password` and calls `Password::parse`, so the IPC and
+     the Keychain apply one rule.
+  7. One Tunnel per Helper process; a second Helper can't bind the same socket (000.01's rule), but
+     a second Helper on another `--socket` would own its own Tunnel (dev/test only; launchd runs
+     one).
+  8. `Stopping{Kill}` waits for the exit with no further deadline: a process SIGKILL can't end
+     (uninterruptible sleep) holds the teardown; launchd's own exit timeout then kills the Helper
+     (Known limit 2 applies).
+  9. Teardown time at Helper shutdown is up to 15 s plus the reap, plus, when SIGTERM arrives in
+     `Starting`, the rest of `verify()` (005's `--version` deadline) and the stdin write;
+     launchd's default `ExitTimeOut` is 20 s (the plist from 002 does not set one), so a shutdown
+     that overruns it is Known limit 2.
+  10. SIGTERM to the Helper during `Starting` still lets the spawn and stdin write finish, so
+      openconnect gets the password and is SIGINTed at once (review r1 N1, accepted; a later task may
+      skip the spawn when shutdown is already pending).
+  11. A panic in the Helper's start task after the spawn would leave the child unsupervised
+      (guard G3); no panic path exists today (review r1 N3, accepted).
 
 ## 8b. Hostile shapes
 
@@ -136,8 +166,8 @@ how: Clean }`; one that ignores SIGINT gets SIGTERM after 10 s → `Terminated`;
   `Connect`, `Disconnect`, `Status`; `ProfileWire` fields through 001's types. Refused shapes,
   each a §13 test: Hello v1, v3, u32::MAX; `Connect` with an extra field (`args`, `binary`,
   `script`), with `protocol = "openvpn"`, server URL `-s /tmp/x`, username `--script=x`, a
-  username with `\n`, a 2 KiB password with `\n` inside (refused by 004's `Password` rule
-  re-applied here), an empty secret; an unknown command `Exec {}`; a command with a path field.
+  username with `\n`, a 2 KiB password with `\n` inside (refused by 004's `Password` rule: `WirePassword` calls
+  `credentials::Password::parse`), an empty secret; an unknown command `Exec {}`; a command with a path field.
 - Guard 2, secret handling. Threat model: the password leaking into argv, env, logs, replies,
   errors, a panic or a core dump of the frame buffer. Refused: each path tested with a planted
   password through `capture_logs()` and a fake openconnect that records its argv and env.

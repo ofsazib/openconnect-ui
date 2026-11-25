@@ -60,6 +60,29 @@ impl fmt::Debug for ProfileId {
     }
 }
 
+/// Written as its canonical string; read only through [`ProfileId::parse`].
+impl serde::Serialize for ProfileId {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_str(self)
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for ProfileId {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct V;
+        impl serde::de::Visitor<'_> for V {
+            type Value = ProfileId;
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("a canonical v4 UUID")
+            }
+            fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<ProfileId, E> {
+                ProfileId::parse(v).map_err(|_| E::custom("bad profile id"))
+            }
+        }
+        deserializer.deserialize_str(V)
+    }
+}
+
 /// Raw, unvalidated Profile values, as typed in a form or read from `profiles.toml`.
 /// [`ProfileFields::parse`] is the one validation path for both. `Debug` redacts `name`,
 /// `server_url`, `username` and `auth_group`.

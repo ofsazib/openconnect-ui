@@ -3,6 +3,7 @@
 #[cfg(target_os = "macos")]
 mod macos;
 pub mod openconnect;
+pub mod process;
 #[cfg(target_os = "macos")]
 pub use macos::{console_uid, euid, fchown_root_wheel, is_root, lchown, open_dir_nofollow};
 

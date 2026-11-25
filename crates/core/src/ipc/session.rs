@@ -1,14 +1,38 @@
 //! Sans-IO protocol state machines for both ends of a connection.
 
+use super::secret::Secret;
 use super::{IpcError, PROTOCOL_VERSION, Reply, Request, Version};
+use crate::profile::Profile;
 
-/// What the server sends back for one input, and whether it closes the connection after.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Step {
-    /// The reply to send.
-    pub reply: Reply,
-    /// `true`: close the connection after sending `reply`.
-    pub close: bool,
+/// A command the session hands to the Tunnel's owner (the Helper's Tunnel actor).
+/// `Debug` shows the Profile's id only and redacts the secret.
+#[derive(Debug, PartialEq, Eq)]
+pub enum TunnelCommand {
+    /// Start a Tunnel.
+    Connect {
+        /// The validated Profile.
+        profile: Profile,
+        /// The secret for openconnect's stdin.
+        secret: Secret,
+    },
+    /// Tear the Tunnel down.
+    Disconnect,
+    /// Report the Tunnel's state.
+    Status,
+}
+
+/// What the server does with one input.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Step {
+    /// Send `reply`; `close = true`: close the connection after it.
+    Reply {
+        /// The reply to send.
+        reply: Reply,
+        /// `true`: close the connection after sending `reply`.
+        close: bool,
+    },
+    /// Hand the command to the Tunnel's owner, send its reply, keep the connection open.
+    Tunnel(TunnelCommand),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -22,8 +46,9 @@ enum ServerState {
 ///
 /// Transitions (closed list; every other pair is refused with [`IpcError::OutOfOrder`] and closes):
 /// `AwaitHello` + `Hello{PROTOCOL_VERSION}` → ack, `Ready`; `AwaitHello` + `Hello{other}` →
-/// [`IpcError::UnsupportedVersion`], close; `Ready` + `Ping` → `Pong`, `Ready`; a decode error in
-/// any state → that error, close.
+/// [`IpcError::UnsupportedVersion`], close; `Ready` + `Ping` → `Pong`, `Ready`; `Ready` +
+/// `Connect` / `Disconnect` / `Status` → [`Step::Tunnel`], `Ready`; a decode error in any state →
+/// that error, close.
 #[derive(Debug, Clone)]
 pub struct ServerSession {
     state: ServerState,
@@ -42,44 +67,75 @@ impl ServerSession {
 
     /// Handles one decoded frame (or its decode error).
     pub fn handle(&mut self, input: Result<Request, IpcError>) -> Step {
-        let (reply, next) = match (self.state, input) {
+        let (step, next) = match (self.state, input) {
             (ServerState::AwaitHello, Ok(Request::Hello { protocol_version }))
                 if protocol_version == PROTOCOL_VERSION =>
             {
                 (
-                    Reply::Hello {
+                    reply(Reply::Hello {
                         protocol_version: PROTOCOL_VERSION,
-                    },
+                    }),
                     ServerState::Ready,
                 )
             }
             (ServerState::AwaitHello, Ok(Request::Hello { .. })) => (
-                Reply::Error {
+                reply(Reply::Error {
                     code: IpcError::UnsupportedVersion,
-                },
+                }),
                 ServerState::Closed,
             ),
             (ServerState::Ready, Ok(Request::Ping {})) => (
-                Reply::Pong {
+                reply(Reply::Pong {
                     helper_version: self.helper_version,
-                },
+                }),
                 ServerState::Ready,
             ),
-            (_, Err(code)) => (Reply::Error { code }, ServerState::Closed),
-            (ServerState::AwaitHello, Ok(Request::Ping {}))
+            (ServerState::Ready, Ok(Request::Connect { profile, secret })) => (
+                Step::Tunnel(TunnelCommand::Connect {
+                    profile: profile.into_profile(),
+                    secret,
+                }),
+                ServerState::Ready,
+            ),
+            (ServerState::Ready, Ok(Request::Disconnect {})) => {
+                (Step::Tunnel(TunnelCommand::Disconnect), ServerState::Ready)
+            }
+            (ServerState::Ready, Ok(Request::Status {})) => {
+                (Step::Tunnel(TunnelCommand::Status), ServerState::Ready)
+            }
+            (_, Err(code)) => (reply(Reply::Error { code }), ServerState::Closed),
+            (
+                ServerState::AwaitHello,
+                Ok(
+                    Request::Ping {}
+                    | Request::Connect { .. }
+                    | Request::Disconnect {}
+                    | Request::Status {},
+                ),
+            )
             | (ServerState::Ready, Ok(Request::Hello { .. }))
             | (ServerState::Closed, Ok(_)) => (
-                Reply::Error {
+                reply(Reply::Error {
                     code: IpcError::OutOfOrder,
-                },
+                }),
                 ServerState::Closed,
             ),
         };
         self.state = next;
-        Step {
-            reply,
-            close: next == ServerState::Closed,
+        match step {
+            Step::Reply { reply, .. } => Step::Reply {
+                reply,
+                close: next == ServerState::Closed,
+            },
+            tunnel @ Step::Tunnel(_) => tunnel,
         }
+    }
+}
+
+fn reply(reply: Reply) -> Step {
+    Step::Reply {
+        reply,
+        close: false,
     }
 }
 
@@ -194,15 +250,30 @@ mod tests {
         Ok(Request::Ping {})
     }
 
+    #[expect(clippy::unnecessary_wraps, reason = "builds the session's input type")]
+    fn connect() -> Input {
+        Ok(crate::ipc::test_fixtures::connect_request("pw"))
+    }
+
+    #[expect(clippy::unnecessary_wraps, reason = "builds the session's input type")]
+    fn disconnect() -> Input {
+        Ok(Request::Disconnect {})
+    }
+
+    #[expect(clippy::unnecessary_wraps, reason = "builds the session's input type")]
+    fn status() -> Input {
+        Ok(Request::Status {})
+    }
+
     fn err(code: IpcError) -> Step {
-        Step {
+        Step::Reply {
             reply: Reply::Error { code },
             close: true,
         }
     }
 
     fn ack() -> Step {
-        Step {
+        Step::Reply {
             reply: Reply::Hello {
                 protocol_version: PROTOCOL_VERSION,
             },
@@ -211,21 +282,32 @@ mod tests {
     }
 
     fn pong() -> Step {
-        Step {
+        Step::Reply {
             reply: Reply::Pong { helper_version: V },
             close: false,
         }
     }
 
+    fn tunnel_connect() -> Step {
+        let Ok(Request::Connect { profile, secret }) = connect() else {
+            unreachable!()
+        };
+        Step::Tunnel(TunnelCommand::Connect {
+            profile: profile.into_profile(),
+            secret,
+        })
+    }
+
     /// Each case: the inputs fed in order and the step expected for each.
     #[test]
+    #[allow(clippy::too_many_lines, reason = "one flat table")]
     fn server_session_table() {
         let mut cases: Vec<Case> = vec![
-            ("hello then ping", vec![(hello(1), ack()), (ping(), pong())]),
+            ("hello then ping", vec![(hello(2), ack()), (ping(), pong())]),
             (
                 "repeated pings",
                 vec![
-                    (hello(1), ack()),
+                    (hello(2), ack()),
                     (ping(), pong()),
                     (ping(), pong()),
                     (ping(), pong()),
@@ -236,8 +318,12 @@ mod tests {
                 vec![(hello(0), err(IpcError::UnsupportedVersion))],
             ),
             (
-                "hello v2",
-                vec![(hello(2), err(IpcError::UnsupportedVersion))],
+                "hello v1",
+                vec![(hello(1), err(IpcError::UnsupportedVersion))],
+            ),
+            (
+                "hello v3",
+                vec![(hello(3), err(IpcError::UnsupportedVersion))],
             ),
             (
                 "hello u32::MAX",
@@ -248,18 +334,61 @@ mod tests {
                 vec![(ping(), err(IpcError::OutOfOrder))],
             ),
             (
+                "connect before hello",
+                vec![(connect(), err(IpcError::OutOfOrder))],
+            ),
+            (
+                "disconnect before hello",
+                vec![(disconnect(), err(IpcError::OutOfOrder))],
+            ),
+            (
+                "status before hello",
+                vec![(status(), err(IpcError::OutOfOrder))],
+            ),
+            (
+                "tunnel commands when ready, then ping",
+                vec![
+                    (hello(2), ack()),
+                    (connect(), tunnel_connect()),
+                    (disconnect(), Step::Tunnel(TunnelCommand::Disconnect)),
+                    (status(), Step::Tunnel(TunnelCommand::Status)),
+                    (ping(), pong()),
+                ],
+            ),
+            (
                 "hello twice",
-                vec![(hello(1), ack()), (hello(1), err(IpcError::OutOfOrder))],
+                vec![(hello(2), ack()), (hello(2), err(IpcError::OutOfOrder))],
             ),
             (
                 "hello twice, bad version second",
-                vec![(hello(1), ack()), (hello(2), err(IpcError::OutOfOrder))],
+                vec![(hello(2), ack()), (hello(1), err(IpcError::OutOfOrder))],
             ),
             (
                 "anything after close",
                 vec![
-                    (hello(0), err(IpcError::UnsupportedVersion)),
-                    (hello(1), err(IpcError::OutOfOrder)),
+                    (hello(1), err(IpcError::UnsupportedVersion)),
+                    (hello(2), err(IpcError::OutOfOrder)),
+                ],
+            ),
+            (
+                "tunnel commands after close",
+                vec![
+                    (hello(1), err(IpcError::UnsupportedVersion)),
+                    (connect(), err(IpcError::OutOfOrder)),
+                ],
+            ),
+            (
+                "disconnect after close",
+                vec![
+                    (ping(), err(IpcError::OutOfOrder)),
+                    (disconnect(), err(IpcError::OutOfOrder)),
+                ],
+            ),
+            (
+                "status after close",
+                vec![
+                    (ping(), err(IpcError::OutOfOrder)),
+                    (status(), err(IpcError::OutOfOrder)),
                 ],
             ),
             (
@@ -274,7 +403,7 @@ mod tests {
             cases.push(("decode error before hello", vec![(Err(code), err(code))]));
             cases.push((
                 "decode error when ready",
-                vec![(hello(1), ack()), (Err(code), err(code))],
+                vec![(hello(2), ack()), (Err(code), err(code))],
             ));
         }
         for (name, steps) in cases {
@@ -291,7 +420,7 @@ mod tests {
             ClientSession::opening(),
             [
                 Request::Hello {
-                    protocol_version: 1
+                    protocol_version: 2
                 },
                 Request::Ping {}
             ]
@@ -318,7 +447,7 @@ mod tests {
             (
                 "ack for another version",
                 vec![Reply::Hello {
-                    protocol_version: 2,
+                    protocol_version: 1,
                 }],
                 ClientStep::Failed(SessionFailure::BadReply),
             ),

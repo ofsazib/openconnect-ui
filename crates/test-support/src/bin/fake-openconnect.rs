@@ -1,0 +1,160 @@
+//! A fake openconnect for the Helper's tests (dev-only; never bundled).
+//!
+//! It runs as `<tmp>/pins/openconnect`, reads its modes from `<tmp>/mode` (one per line) and
+//! writes what it saw under `<tmp>/records/`. Modes (closed list): `version-gate`, `ignore-int`,
+//! `ignore-int-term`, `slow-int`, `slow-term`, `exit=<n>`, `segv`, `exit-early`, `chatty`.
+//! See the task 006 plan, _Fake openconnect_.
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::print_stdout,
+    reason = "a test fake: a failure is a failed test"
+)]
+
+use std::ffi::OsString;
+use std::fs::{self, OpenOptions};
+use std::io::{Read, Write};
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use tokio::signal::unix::{SignalKind, signal};
+
+fn tmp_root() -> PathBuf {
+    // Locates the fake's own temp dir (test-only binary), not a security decision.
+    // nosemgrep: rust.lang.security.current-exe.current-exe
+    let exe = std::env::current_exe().unwrap();
+    exe.parent().unwrap().parent().unwrap().to_path_buf()
+}
+
+fn join_nul<I: IntoIterator<Item = OsString>>(items: I) -> Vec<u8> {
+    let mut out = Vec::new();
+    for (i, item) in items.into_iter().enumerate() {
+        if i > 0 {
+            out.push(0);
+        }
+        out.extend_from_slice(item.as_bytes());
+    }
+    out
+}
+
+fn append(path: &Path, line: &str) {
+    let mut f = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+        .unwrap();
+    f.write_all(line.as_bytes()).unwrap();
+    f.sync_all().unwrap();
+}
+
+/// Writes `bytes` to `path` through a temp file + rename, so a reader never sees half of it.
+fn write_atomic(path: &Path, bytes: &[u8]) {
+    let tmp = path.with_extension("part");
+    fs::write(&tmp, bytes).unwrap();
+    fs::rename(&tmp, path).unwrap();
+}
+
+fn main() {
+    let root = tmp_root();
+    let records = root.join("records");
+    fs::create_dir_all(&records).unwrap();
+    let modes: Vec<String> = fs::read_to_string(root.join("mode"))
+        .unwrap_or_default()
+        .lines()
+        .map(str::to_owned)
+        .collect();
+    let has = |m: &str| modes.iter().any(|x| x == m);
+    let pid = std::process::id();
+    // Recorded for the test to compare with 005's argv (test-only binary), not a security decision.
+    // nosemgrep: rust.lang.security.args-os.args-os
+    let args: Vec<OsString> = std::env::args_os().skip(1).collect();
+
+    if args.first().map(OsString::as_os_str) == Some("--version".as_ref()) {
+        write_atomic(&records.join(format!("version-{pid}")), b"");
+        if has("version-gate") {
+            let end = Instant::now() + Duration::from_secs(4);
+            while !root.join("gate").exists() && Instant::now() < end {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+        println!("OpenConnect version v9.21");
+        return;
+    }
+
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let _enter = rt.enter();
+    let catch_int =
+        has("ignore-int") || has("ignore-int-term") || has("slow-int") || has("slow-term");
+    let catch_term = has("ignore-int-term") || has("slow-term");
+    let mut sigint = catch_int.then(|| signal(SignalKind::interrupt()).unwrap());
+    let mut sigterm = catch_term.then(|| signal(SignalKind::terminate()).unwrap());
+
+    let dir = records.join(pid.to_string());
+    fs::create_dir_all(&dir).unwrap();
+    // Recorded for the test to check which program ran (test-only binary), not a security decision.
+    // nosemgrep: rust.lang.security.current-exe.current-exe
+    let exe = std::env::current_exe().unwrap();
+    write_atomic(&dir.join("exe"), exe.as_os_str().as_bytes());
+    write_atomic(&dir.join("argv"), &join_nul(args));
+    write_atomic(
+        &dir.join("env"),
+        &join_nul(std::env::vars_os().map(|(k, v)| {
+            let mut kv = k;
+            kv.push("=");
+            kv.push(v);
+            kv
+        })),
+    );
+    if has("exit-early") {
+        write_atomic(&dir.join("early"), b"");
+        std::process::exit(7);
+    }
+    if has("chatty") {
+        let chunk = vec![b'x'; 1024 * 1024];
+        std::io::stdout().write_all(&chunk).unwrap();
+        std::io::stderr().write_all(&chunk).unwrap();
+    }
+    let mut stdin = Vec::new();
+    std::io::stdin().read_to_end(&mut stdin).unwrap();
+    write_atomic(&dir.join("stdin"), &stdin);
+    write_atomic(&dir.join("ready"), b"");
+
+    if let Some(code) = modes.iter().find_map(|m| m.strip_prefix("exit=")) {
+        std::process::exit(code.parse().unwrap());
+    }
+    if has("segv") {
+        let err = std::process::Command::new("/bin/sh")
+            .args(["-c", "kill -SEGV $$"])
+            .exec();
+        panic!("exec failed: {err}");
+    }
+
+    let signals = dir.join("signals");
+    rt.block_on(async {
+        loop {
+            tokio::select! {
+                Some(()) = async { match sigint.as_mut() { Some(s) => s.recv().await, None => std::future::pending().await } } => {
+                    append(&signals, "INT\n");
+                    if has("slow-int") {
+                        tokio::time::sleep(Duration::from_millis(100)).await;
+                        std::process::exit(0);
+                    }
+                }
+                Some(()) = async { match sigterm.as_mut() { Some(s) => s.recv().await, None => std::future::pending().await } } => {
+                    append(&signals, "TERM\n");
+                    if has("slow-term") {
+                        tokio::time::sleep(Duration::from_millis(100)).await;
+                        std::process::exit(0);
+                    }
+                }
+            }
+        }
+    });
+}

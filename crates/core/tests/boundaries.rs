@@ -109,9 +109,14 @@ fn test_support_is_only_a_dev_dependency() {
 }
 
 #[test]
-fn test_support_depends_only_on_tracing() {
+fn test_support_depends_only_on_its_closed_list() {
     let meta = metadata();
-    let allowed: BTreeSet<String> = ["tracing", "tracing-subscriber"].map(str::to_owned).into();
+    // The closed list: tracing for capture_logs(); tempfile and tokio (signal handlers) for the
+    // fake-openconnect binary and its FakeDir fixture (task 006). test-support stays a
+    // dev-dependency only (test_support_is_only_a_dev_dependency).
+    let allowed: BTreeSet<String> = ["tempfile", "tokio", "tracing", "tracing-subscriber"]
+        .map(str::to_owned)
+        .into();
     let normal = deps(&meta, "ocui-test-support", None);
     assert!(
         normal.is_subset(&allowed),

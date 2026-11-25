@@ -7,10 +7,11 @@ rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
-# Tests here run the `agent` binary (tests/agent_e2e.rs): scripts/app-related.mjs selects this
-# crate's tests whenever `agent` changes.
+# Tests here run the `agent` binary (tests/agent_e2e.rs) and `ocui-test-support`'s
+# `fake-openconnect` (the Tunnel tests): scripts/app-related.mjs selects this crate's tests
+# whenever either changes.
 [package.metadata.app]
-test-uses-bins = ["agent"]
+test-uses-bins = ["agent", "ocui-test-support"]
 
 [dependencies]
 ocui-core.workspace = true
@@ -27,6 +28,7 @@ ocui-test-support.workspace = true
 nix.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true
+toml.workspace = true
 
 [lints]
 workspace = true

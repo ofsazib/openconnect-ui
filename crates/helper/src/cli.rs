@@ -33,10 +33,28 @@ pub struct Cli {
     #[arg(long, hide = true, default_value_t = DEFAULT_READ_TIMEOUT_MS, value_parser = clap::value_parser!(u64).range(50..=60_000))]
     pub read_timeout_ms: u64,
 
+    /// Debug builds only (test-only): verify `<dir>/openconnect` and `<dir>/vpnc-script` instead
+    /// of the production pins, with the Helper's own euid as the required owner. Absent from
+    /// release builds.
+    #[cfg(debug_assertions)]
+    #[arg(long, hide = true, value_parser = absolute_dir)]
+    pub test_openconnect_dir: Option<std::path::PathBuf>,
+
     /// Lowest level written to the log: trace, debug, info, warn or error (default info; the
     /// `RUST_LOG` environment variable is ignored).
     #[arg(long, default_value = "info", value_parser = log_level_parser())]
     pub log_level: LogLevel,
+}
+
+/// `--test-openconnect-dir`'s parser: an absolute path.
+#[cfg(debug_assertions)]
+fn absolute_dir(s: &str) -> Result<std::path::PathBuf, String> {
+    let p = std::path::PathBuf::from(s);
+    if p.is_absolute() {
+        Ok(p)
+    } else {
+        Err("must be an absolute path".to_owned())
+    }
 }
 
 /// `--log-level`'s parser: exactly the names in [`LOG_LEVEL_NAMES`], letter case included.
@@ -61,6 +79,26 @@ impl Cli {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// T53: `--test-openconnect-dir` takes an absolute path only (debug builds).
+    #[test]
+    fn test_openconnect_dir_is_absolute() {
+        let cli = Cli::try_parse_from(["helper", "--test-openconnect-dir", "/tmp/pins"]).unwrap();
+        assert_eq!(
+            cli.test_openconnect_dir,
+            Some(std::path::PathBuf::from("/tmp/pins"))
+        );
+        for bad in ["pins", "./pins", ""] {
+            let err = Cli::try_parse_from(["helper", "--test-openconnect-dir", bad]).unwrap_err();
+            assert_eq!(err.exit_code(), 2, "{bad}");
+        }
+        assert_eq!(
+            Cli::try_parse_from(["helper"])
+                .unwrap()
+                .test_openconnect_dir,
+            None
+        );
+    }
 
     #[test]
     fn defaults() {

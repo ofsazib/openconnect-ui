@@ -1,22 +1,31 @@
 //! The messages of the protocol and their decoders.
 //!
 //! Every variant of [`Request`] and [`Reply`] is a struct variant (a field-less command is written
-//! `Ping {}`): serde applies `deny_unknown_fields` to struct variants of an internally-tagged enum,
-//! but not to unit variants, so a unit variant would accept `{"type":"Ping","x":1}`.
+//! `Ping {}`). [`Reply`] decodes through serde's internally-tagged derive, which applies
+//! `deny_unknown_fields` to struct variants but not to unit variants. [`Request`] decodes through
+//! [`decode_request`]'s hand-written seed: first key `type`, then one `deny_unknown_fields` body
+//! struct per command, read straight from the input.
 
 use std::fmt;
 use std::str::FromStr;
 
+use serde::de::value::MapAccessDeserializer;
+use serde::de::{self, DeserializeSeed, Deserializer, IgnoredAny, MapAccess, Visitor};
 use serde::{Deserialize, Serialize};
 
 use super::IpcError;
+use super::secret::Secret;
+use super::tunnel::{Teardown, TunnelError, TunnelState};
+use super::wire::ProfileWire;
+use crate::profile::ProfileId;
 
 /// The `type` names of [`Request`], used to tell an unknown command from a malformed frame.
-pub const KNOWN_REQUESTS: [&str; 2] = ["Hello", "Ping"];
+pub const KNOWN_REQUESTS: [&str; 5] = ["Hello", "Ping", "Connect", "Disconnect", "Status"];
 
-/// A message from the Agent to the Helper.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "type", deny_unknown_fields)]
+/// A message from the Agent to the Helper. `Serialize` writes `type` first; decoding is
+/// [`decode_request`].
+#[derive(Debug, PartialEq, Eq, Serialize)]
+#[serde(tag = "type")]
 pub enum Request {
     /// The first message of a connection.
     Hello {
@@ -25,6 +34,17 @@ pub enum Request {
     },
     /// Asks the Helper for its version.
     Ping {},
+    /// Starts a Tunnel for `profile`, giving openconnect `secret` on stdin.
+    Connect {
+        /// The Profile, validated by 001's rules.
+        profile: ProfileWire,
+        /// The secret openconnect reads on stdin.
+        secret: Secret,
+    },
+    /// Tears the running Tunnel down.
+    Disconnect {},
+    /// Asks for the Tunnel's state.
+    Status {},
 }
 
 /// A message from the Helper to the Agent.
@@ -40,6 +60,26 @@ pub enum Reply {
     Pong {
         /// The Helper's version.
         helper_version: Version,
+    },
+    /// Answers a `Connect`: openconnect was started for this Profile.
+    Connecting {
+        /// The Profile.
+        profile_id: ProfileId,
+    },
+    /// Answers a `Disconnect`: the Tunnel's child exited.
+    Disconnected {
+        /// Which signal ended the teardown.
+        how: Teardown,
+    },
+    /// Answers a `Status`.
+    Status {
+        /// The Tunnel's state.
+        state: TunnelState,
+    },
+    /// Refuses a Tunnel command; the connection stays open.
+    Refused {
+        /// Why.
+        error: TunnelError,
     },
     /// Refuses the last message; the Helper closes the connection after it.
     Error {
@@ -98,25 +138,158 @@ impl FromStr for Version {
 /// Decodes a request body.
 ///
 /// Closed classification: a body that parses as a [`Request`] is that request; a JSON object
-/// whose `type` is a string outside [`KNOWN_REQUESTS`] is [`IpcError::UnknownCommand`]; every
-/// other body is [`IpcError::Malformed`]. The peer's text is never copied into the error.
+/// whose first key is `type` with a string value outside [`KNOWN_REQUESTS`] (and whose other
+/// values are well-formed JSON) is [`IpcError::UnknownCommand`]; every other body (including
+/// `type` not first, a duplicate key, an unknown field) is [`IpcError::Malformed`]. The peer's
+/// text is never copied into the error. Decoding reads each value straight from `body` into its
+/// typed field: it builds no `serde_json::Value` and no serde `Content` buffer.
 ///
 /// # Errors
 /// [`IpcError::UnknownCommand`] or [`IpcError::Malformed`] as above.
 pub fn decode_request(body: &[u8]) -> Result<Request, IpcError> {
-    serde_json::from_slice::<Request>(body).map_err(|_| classify_refused(body))
+    let mut de = serde_json::Deserializer::from_slice(body);
+    let decoded = RequestSeed
+        .deserialize(&mut de)
+        .and_then(|r| de.end().map(|()| r));
+    match decoded {
+        Ok(Some(request)) => Ok(request),
+        Ok(None) => Err(IpcError::UnknownCommand),
+        Err(_) => Err(IpcError::Malformed),
+    }
 }
 
-fn classify_refused(body: &[u8]) -> IpcError {
-    let Ok(serde_json::Value::Object(map)) = serde_json::from_slice::<serde_json::Value>(body)
-    else {
-        return IpcError::Malformed;
-    };
-    match map.get("type") {
-        Some(serde_json::Value::String(kind)) if !KNOWN_REQUESTS.contains(&kind.as_str()) => {
-            IpcError::UnknownCommand
+/// The request kinds (closed list, one per [`KNOWN_REQUESTS`] name).
+#[derive(Clone, Copy)]
+enum Kind {
+    Hello,
+    Ping,
+    Connect,
+    Disconnect,
+    Status,
+}
+
+impl Kind {
+    fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "Hello" => Some(Self::Hello),
+            "Ping" => Some(Self::Ping),
+            "Connect" => Some(Self::Connect),
+            "Disconnect" => Some(Self::Disconnect),
+            "Status" => Some(Self::Status),
+            _ => None,
         }
-        _ => IpcError::Malformed,
+    }
+}
+
+/// The first key: accepted only when it is `type`.
+struct TypeKey;
+
+impl<'de> Deserialize<'de> for TypeKey {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct V;
+        impl Visitor<'_> for V {
+            type Value = TypeKey;
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("the key `type`")
+            }
+            fn visit_str<E: de::Error>(self, v: &str) -> Result<TypeKey, E> {
+                if v == "type" {
+                    Ok(TypeKey)
+                } else {
+                    Err(E::custom("first key is not `type`"))
+                }
+            }
+        }
+        d.deserialize_str(V)
+    }
+}
+
+/// The `type` value: `Some(kind)` for a known name, `None` for any other string.
+struct TypeName(Option<Kind>);
+
+impl<'de> Deserialize<'de> for TypeName {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct V;
+        impl Visitor<'_> for V {
+            type Value = TypeName;
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("a command name")
+            }
+            fn visit_str<E: de::Error>(self, v: &str) -> Result<TypeName, E> {
+                Ok(TypeName(Kind::from_name(v)))
+            }
+        }
+        d.deserialize_str(V)
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct HelloBody {
+    protocol_version: u32,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct EmptyBody {}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ConnectBody {
+    profile: ProfileWire,
+    secret: Secret,
+}
+
+/// Decodes one request object: `Ok(None)` = a well-formed object naming an unknown command.
+struct RequestSeed;
+
+impl<'de> DeserializeSeed<'de> for RequestSeed {
+    type Value = Option<Request>;
+
+    fn deserialize<D: Deserializer<'de>>(self, d: D) -> Result<Self::Value, D::Error> {
+        d.deserialize_map(self)
+    }
+}
+
+impl<'de> Visitor<'de> for RequestSeed {
+    type Value = Option<Request>;
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("a request object")
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+        if map.next_key::<TypeKey>()?.is_none() {
+            return Err(de::Error::custom("no `type`"));
+        }
+        let TypeName(kind) = map.next_value()?;
+        let Some(kind) = kind else {
+            while map.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {}
+            return Ok(None);
+        };
+        let body = MapAccessDeserializer::new(map);
+        Ok(Some(match kind {
+            Kind::Hello => {
+                let HelloBody { protocol_version } = HelloBody::deserialize(body)?;
+                Request::Hello { protocol_version }
+            }
+            Kind::Ping => {
+                EmptyBody::deserialize(body)?;
+                Request::Ping {}
+            }
+            Kind::Connect => {
+                let ConnectBody { profile, secret } = ConnectBody::deserialize(body)?;
+                Request::Connect { profile, secret }
+            }
+            Kind::Disconnect => {
+                EmptyBody::deserialize(body)?;
+                Request::Disconnect {}
+            }
+            Kind::Status => {
+                EmptyBody::deserialize(body)?;
+                Request::Status {}
+            }
+        }))
     }
 }
 
@@ -141,7 +314,7 @@ mod tests {
 
     #[test]
     fn decode_request_classifies_each_shape() {
-        let ok: [(&[u8], Request); 2] = [
+        let ok: [(&[u8], Request); 4] = [
             (br#"{"type":"Ping"}"#, Request::Ping {}),
             (
                 br#"{"type":"Hello","protocol_version":1}"#,
@@ -149,6 +322,8 @@ mod tests {
                     protocol_version: 1,
                 },
             ),
+            (br#"{"type":"Disconnect"}"#, Request::Disconnect {}),
+            (br#"{"type":"Status"}"#, Request::Status {}),
         ];
         for (input, want) in ok {
             assert_eq!(
@@ -158,7 +333,10 @@ mod tests {
                 String::from_utf8_lossy(input)
             );
         }
-        let malformed: [&[u8]; 20] = [
+        let malformed: [&[u8]; 23] = [
+            br#"{"type":"Connect"}"#,
+            br#"{"x":1,"type":"Ping"}"#,
+            br#"{"x":1,"type":"Exec"}"#,
             b"\xff\xfe",
             b"not json",
             b"[]",
@@ -188,8 +366,9 @@ mod tests {
                 String::from_utf8_lossy(input)
             );
         }
-        let unknown: [&[u8]; 4] = [
-            br#"{"type":"Connect"}"#,
+        let unknown: [&[u8]; 5] = [
+            br#"{"type":"Exec"}"#,
+            br#"{"type":"connect"}"#,
             br#"{"type":"ping"}"#,
             br#"{"type":"TestOnlyCommandXyz"}"#,
             br#"{"type":"TestOnlyCommandXyz","arg":"/bin/sh"}"#,
@@ -350,10 +529,537 @@ mod tests {
         })
     }
 
+    use crate::ipc::test_fixtures::{self, ID, connect_json, profile_json};
+    use serde_json::{Value, json};
+
+    fn decode_str(s: &str) -> Result<Request, IpcError> {
+        decode_request(s.as_bytes())
+    }
+
+    fn with_profile(key: &str, value: Value) -> String {
+        let mut p = profile_json();
+        p[key] = value;
+        connect_json(&p, &json!({"Password": "pw"}))
+    }
+
+    fn without_profile_key(key: &str) -> String {
+        let mut p = profile_json();
+        p.as_object_mut().unwrap().remove(key);
+        connect_json(&p, &json!({"Password": "pw"}))
+    }
+
+    /// The §8b Guard 1 `Connect` shapes, by name; T41 sends the same list through the Helper.
+    #[allow(clippy::too_many_lines, reason = "one flat table")]
+    pub(crate) fn refused_connect_shapes() -> Vec<(&'static str, String)> {
+        let p = profile_json();
+        let pw = json!({"Password": "pw"});
+        let mut long_lf = "a".repeat(2048);
+        long_lf.replace_range(1000..1001, "\n");
+        let mut rows: Vec<(&'static str, String)> = vec![
+            (
+                "extra top-level args",
+                format!(r#"{{"type":"Connect","profile":{p},"secret":{pw},"args":["-x"]}}"#),
+            ),
+            (
+                "extra top-level binary",
+                format!(r#"{{"type":"Connect","profile":{p},"secret":{pw},"binary":"/bin/sh"}}"#),
+            ),
+            (
+                "extra top-level script",
+                format!(r#"{{"type":"Connect","profile":{p},"secret":{pw},"script":"/tmp/x"}}"#),
+            ),
+            ("profile extra args", with_profile("args", json!(["-x"]))),
+            (
+                "profile extra binary",
+                with_profile("binary", json!("/bin/sh")),
+            ),
+            (
+                "profile extra script",
+                with_profile("script", json!("/tmp/x")),
+            ),
+            (
+                "protocol openvpn",
+                with_profile("protocol", json!("openvpn")),
+            ),
+            (
+                "server url -s /tmp/x",
+                with_profile("server_url", json!("-s /tmp/x")),
+            ),
+            (
+                "username --script=x",
+                with_profile("username", json!("--script=x")),
+            ),
+            ("username with LF", with_profile("username", json!("a\nb"))),
+            (
+                "2 KiB password with LF",
+                connect_json(&p, &json!({ "Password": long_lf })),
+            ),
+            (
+                "password LF",
+                connect_json(&p, &json!({"Password": "a\nb"})),
+            ),
+            (
+                "password CR",
+                connect_json(&p, &json!({"Password": "a\rb"})),
+            ),
+            (
+                "password NUL",
+                connect_json(&p, &json!({"Password": "a\u{0}b"})),
+            ),
+            (
+                "password only LF",
+                connect_json(&p, &json!({"Password": "\n"})),
+            ),
+            ("secret empty object", connect_json(&p, &json!({}))),
+            (
+                "secret empty password",
+                connect_json(&p, &json!({"Password": ""})),
+            ),
+            ("secret a string", connect_json(&p, &json!("x"))),
+            (
+                "secret test-defined kind",
+                connect_json(&p, &json!({"TestOnlySecretXyz": "x"})),
+            ),
+            ("secret Cookie", connect_json(&p, &json!({"Cookie": "x"}))),
+            (
+                "missing profile",
+                format!(r#"{{"type":"Connect","secret":{pw}}}"#),
+            ),
+            (
+                "missing secret",
+                format!(r#"{{"type":"Connect","profile":{p}}}"#),
+            ),
+            (
+                "id not v4",
+                with_profile("id", json!("3f2b8c1e-9a4d-1b6e-8f10-2a3b4c5d6e7f")),
+            ),
+            ("id path", with_profile("id", json!("/bin/sh"))),
+            (
+                "duplicate username",
+                format!(
+                    r#"{{"type":"Connect","profile":{{"id":"{ID}","name":"W","server_url":"h","protocol":"anyconnect","username":"alice","username":"--script=x"}},"secret":{pw}}}"#
+                ),
+            ),
+            (
+                "duplicate secret",
+                format!(
+                    r#"{{"type":"Connect","profile":{p},"secret":{pw},"secret":{{"Password":"a\nb"}}}}"#
+                ),
+            ),
+            (
+                "secret with two kinds",
+                connect_json(&p, &json!({"Password": "x", "Cookie": "y"})),
+            ),
+            (
+                "duplicate type",
+                format!(r#"{{"type":"Connect","profile":{p},"secret":{pw},"type":"Exec"}}"#),
+            ),
+        ];
+        for key in ["id", "name", "server_url", "protocol", "username"] {
+            rows.push(("profile missing a required key", without_profile_key(key)));
+        }
+        rows
+    }
+
+    /// T04: each §8b Guard 1 `Connect` shape and every 001 §8b field shape → `Malformed`.
+    #[test]
+    fn connect_refused_shapes() {
+        assert!(decode_str(&with_profile("name", json!("ok"))).is_ok());
+        let single = format!(
+            r#"{{"type":"Connect","profile":{{"id":"{ID}","name":"W","server_url":"h","protocol":"anyconnect","username":"alice"}},"secret":{{"Password":"pw"}}}}"#
+        );
+        assert!(
+            decode_str(&single).is_ok(),
+            "the duplicate-key rows differ only by the duplicate"
+        );
+        for (name, body) in refused_connect_shapes() {
+            assert_eq!(decode_str(&body), Err(IpcError::Malformed), "{name}");
+        }
+        for (field, value, _) in crate::profile::test_shapes::refused_field_shapes() {
+            let key = field.to_string();
+            let body = with_profile(&key, json!(value));
+            assert_eq!(decode_str(&body), Err(IpcError::Malformed), "{key}");
+        }
+        for t in [0i64, 9, 3601, -1] {
+            assert_eq!(
+                decode_str(&with_profile("reconnect_timeout_secs", json!(t))),
+                Err(IpcError::Malformed),
+                "{t}"
+            );
+        }
+        let unknown: [&str; 2] = [
+            r#"{"type":"Exec"}"#,
+            r#"{"type":"TestOnlyCommandXyz","path":"/bin/sh"}"#,
+        ];
+        for body in unknown {
+            assert_eq!(decode_str(body), Err(IpcError::UnknownCommand), "{body}");
+        }
+        for body in [
+            r#"{"type":"Disconnect","path":"/bin/sh"}"#,
+            r#"{"type":"Status","x":1}"#,
+            r#"{"type":"Disconnect","binary":"/bin/sh"}"#,
+            r#"{"type":"Status","type":"Status"}"#,
+        ] {
+            assert_eq!(decode_str(body), Err(IpcError::Malformed), "{body}");
+        }
+    }
+
+    /// T05 (decode side): the password boundaries through a whole `Connect`.
+    #[test]
+    fn connect_password_boundaries() {
+        let p = profile_json();
+        for ok in ["a".repeat(1024), "😀".repeat(256), " pw ".to_owned()] {
+            let Ok(Request::Connect {
+                secret: Secret::Password(pw),
+                ..
+            }) = decode_str(&connect_json(&p, &json!({ "Password": ok })))
+            else {
+                panic!("refused {}", ok.len());
+            };
+            assert_eq!(secrecy::ExposeSecret::expose_secret(&pw), ok.as_str());
+        }
+        for bad in ["a".repeat(1025), format!("{}é", "a".repeat(1023))] {
+            assert_eq!(
+                decode_str(&connect_json(&p, &json!({ "Password": bad }))),
+                Err(IpcError::Malformed)
+            );
+        }
+    }
+
+    /// T56: the hand-written seed runs (not serde's tag-buffering derive): key order matters, and
+    /// escaped passwords decode exactly.
+    #[test]
+    fn decoder_buffers_nothing() {
+        let p = profile_json();
+        let late = format!(r#"{{"profile":{p},"secret":{{"Password":"pw"}},"type":"Connect"}}"#);
+        assert_eq!(decode_str(&late), Err(IpcError::Malformed));
+        assert_eq!(
+            decode_str(r#"{"x":1,"type":"Exec"}"#),
+            Err(IpcError::Malformed)
+        );
+        let first = format!(r#"{{"type":"Connect","profile":{p},"secret":{{"Password":"pw"}}}}"#);
+        assert_eq!(decode_str(&first), Ok(test_fixtures::connect_request("pw")));
+        let escaped =
+            format!(r#"{{"type":"Connect","profile":{p},"secret":{{"Password":"a\"b\\cé"}}}}"#);
+        assert_eq!(
+            decode_str(&escaped),
+            Ok(test_fixtures::connect_request("a\"b\\cé"))
+        );
+    }
+
+    /// T06: the documented wire shapes of the new messages.
+    #[test]
+    #[allow(clippy::too_many_lines, reason = "one flat table")]
+    fn tunnel_messages_have_their_documented_wire_shape() {
+        use crate::ipc::{ExitKind, UnavailableReason};
+        let id = ProfileId::parse(ID).unwrap();
+        let connect = String::from_utf8(
+            body(&encode(&test_fixtures::connect_request("pw")).unwrap()).to_vec(),
+        )
+        .unwrap();
+        assert_eq!(
+            connect,
+            format!(
+                r#"{{"type":"Connect","profile":{{"id":"{ID}","name":"Work","server_url":"https://vpn.example.com","protocol":"anyconnect","username":"alice","auth_group":"Staff","reconnect_timeout_secs":60,"server_fingerprint":null}},"secret":{{"Password":"pw"}}}}"#
+            )
+        );
+        let cases: Vec<(Vec<u8>, String)> = vec![
+            (
+                encode(&Request::Disconnect {}).unwrap(),
+                r#"{"type":"Disconnect"}"#.into(),
+            ),
+            (
+                encode(&Request::Status {}).unwrap(),
+                r#"{"type":"Status"}"#.into(),
+            ),
+            (
+                encode(&Reply::Connecting { profile_id: id }).unwrap(),
+                format!(r#"{{"type":"Connecting","profile_id":"{ID}"}}"#),
+            ),
+            (
+                encode(&Reply::Disconnected {
+                    how: Teardown::Clean,
+                })
+                .unwrap(),
+                r#"{"type":"Disconnected","how":"Clean"}"#.into(),
+            ),
+            (
+                encode(&Reply::Disconnected {
+                    how: Teardown::Terminated,
+                })
+                .unwrap(),
+                r#"{"type":"Disconnected","how":"Terminated"}"#.into(),
+            ),
+            (
+                encode(&Reply::Disconnected {
+                    how: Teardown::Killed,
+                })
+                .unwrap(),
+                r#"{"type":"Disconnected","how":"Killed"}"#.into(),
+            ),
+            (
+                encode(&Reply::Status {
+                    state: TunnelState::Idle {},
+                })
+                .unwrap(),
+                r#"{"type":"Status","state":{"kind":"Idle"}}"#.into(),
+            ),
+            (
+                encode(&Reply::Status {
+                    state: TunnelState::Starting { profile_id: id },
+                })
+                .unwrap(),
+                format!(r#"{{"type":"Status","state":{{"kind":"Starting","profile_id":"{ID}"}}}}"#),
+            ),
+            (
+                encode(&Reply::Status {
+                    state: TunnelState::Running {
+                        profile_id: id,
+                        since: 7,
+                    },
+                })
+                .unwrap(),
+                format!(
+                    r#"{{"type":"Status","state":{{"kind":"Running","profile_id":"{ID}","since":7}}}}"#
+                ),
+            ),
+            (
+                encode(&Reply::Status {
+                    state: TunnelState::Exited {
+                        profile_id: id,
+                        code_or_signal: ExitKind::Code(2),
+                    },
+                })
+                .unwrap(),
+                format!(
+                    r#"{{"type":"Status","state":{{"kind":"Exited","profile_id":"{ID}","code_or_signal":{{"Code":2}}}}}}"#
+                ),
+            ),
+            (
+                encode(&Reply::Status {
+                    state: TunnelState::Exited {
+                        profile_id: id,
+                        code_or_signal: ExitKind::Signal(11),
+                    },
+                })
+                .unwrap(),
+                format!(
+                    r#"{{"type":"Status","state":{{"kind":"Exited","profile_id":"{ID}","code_or_signal":{{"Signal":11}}}}}}"#
+                ),
+            ),
+            (
+                encode(&Reply::Status {
+                    state: TunnelState::Exited {
+                        profile_id: id,
+                        code_or_signal: ExitKind::Other,
+                    },
+                })
+                .unwrap(),
+                format!(
+                    r#"{{"type":"Status","state":{{"kind":"Exited","profile_id":"{ID}","code_or_signal":"Other"}}}}"#
+                ),
+            ),
+            (
+                encode(&Reply::Refused {
+                    error: TunnelError::AlreadyConnected,
+                })
+                .unwrap(),
+                r#"{"type":"Refused","error":"AlreadyConnected"}"#.into(),
+            ),
+            (
+                encode(&Reply::Refused {
+                    error: TunnelError::NotConnected,
+                })
+                .unwrap(),
+                r#"{"type":"Refused","error":"NotConnected"}"#.into(),
+            ),
+            (
+                encode(&Reply::Refused {
+                    error: TunnelError::SpawnFailed,
+                })
+                .unwrap(),
+                r#"{"type":"Refused","error":"SpawnFailed"}"#.into(),
+            ),
+        ];
+        for (frame, want) in cases {
+            assert_eq!(String::from_utf8(body(&frame).to_vec()).unwrap(), want);
+        }
+        for (reason, name) in [
+            (UnavailableReason::Pin, "Pin"),
+            (UnavailableReason::VersionSpawn, "VersionSpawn"),
+            (UnavailableReason::VersionTimeout, "VersionTimeout"),
+            (UnavailableReason::VersionExit, "VersionExit"),
+            (UnavailableReason::VersionUnsupported, "VersionUnsupported"),
+        ] {
+            let frame = encode(&Reply::Refused {
+                error: TunnelError::OpenconnectUnavailable { reason },
+            })
+            .unwrap();
+            assert_eq!(
+                String::from_utf8(body(&frame).to_vec()).unwrap(),
+                format!(
+                    r#"{{"type":"Refused","error":{{"OpenconnectUnavailable":{{"reason":"{name}"}}}}}}"#
+                )
+            );
+        }
+        for extra in [
+            format!(r#"{{"type":"Connecting","profile_id":"{ID}","x":1}}"#),
+            r#"{"type":"Disconnected","how":"Clean","x":1}"#.to_owned(),
+            r#"{"type":"Status","state":{"kind":"Idle"},"x":1}"#.to_owned(),
+            r#"{"type":"Status","state":{"kind":"Idle","x":1}}"#.to_owned(),
+            r#"{"type":"Refused","error":"NotConnected","x":1}"#.to_owned(),
+            r#"{"type":"Refused","error":{"OpenconnectUnavailable":{"reason":"Pin","x":1}}}"#
+                .to_owned(),
+            r#"{"type":"Connecting","profile_id":"not-a-uuid"}"#.to_owned(),
+        ] {
+            assert_eq!(
+                decode_reply(extra.as_bytes()),
+                Err(IpcError::Malformed),
+                "{extra}"
+            );
+        }
+    }
+
+    /// T08, T09: `Debug` and refusal frames hold no planted password or username.
+    #[test]
+    fn connect_debug_and_errors_hold_no_secret() {
+        const PW: &str = "PLANTED-pw-006";
+        const USER: &str = "planted-user-006";
+        let mut p = profile_json();
+        p["username"] = json!(USER);
+        let ok = decode_str(&connect_json(&p, &json!({ "Password": PW }))).unwrap();
+        let mut session = crate::ipc::ServerSession::new(Version {
+            major: 0,
+            minor: 0,
+            patch: 0,
+        });
+        let _ = session.handle(Ok(Request::Hello {
+            protocol_version: crate::ipc::PROTOCOL_VERSION,
+        }));
+        let request_dbg = format!("{ok:?} {ok:#?}");
+        let step = session.handle(Ok(ok));
+        let crate::ipc::Step::Tunnel(cmd) = &step else {
+            panic!("not a tunnel step")
+        };
+        for text in [
+            request_dbg,
+            format!("{step:?}"),
+            format!("{cmd:?}"),
+            format!("{:?}", test_fixtures::password(PW)),
+        ] {
+            assert!(!text.contains(PW), "{text}");
+            assert!(!text.contains(USER), "{text}");
+            assert!(text.contains("[REDACTED]"), "{text}");
+        }
+        assert!(format!("{step:?}").contains(ID));
+        let mut bad = p.clone();
+        bad["protocol"] = json!("openvpn");
+        let code = decode_str(&connect_json(&bad, &json!({ "Password": PW }))).unwrap_err();
+        let frame = encode(&Reply::Error { code }).unwrap();
+        assert_eq!(body(&frame), br#"{"type":"Error","code":"Malformed"}"#);
+        let code =
+            decode_str(&connect_json(&p, &json!({ "Password": format!("{PW}\n") }))).unwrap_err();
+        let text = format!("{code:?} {code}");
+        assert!(!text.contains(PW), "{text}");
+    }
+
+    fn any_profile_id() -> impl Strategy<Value = ProfileId> {
+        any::<[u8; 16]>().prop_map(|b| {
+            let id = uuid::Builder::from_random_bytes(b).into_uuid();
+            ProfileId::parse(&id.hyphenated().to_string()).unwrap()
+        })
+    }
+
+    fn any_profile() -> impl Strategy<Value = ProfileWire> {
+        let urls = [
+            "https://vpn.example.com",
+            "vpn.example.com:8443/a/b",
+            "https://[2001:db8::1]:443",
+            "10.0.0.1",
+        ];
+        (
+            any_profile_id(),
+            "[A-Za-z0-9 é]{1,64}",
+            proptest::sample::select(urls.to_vec()),
+            proptest::sample::select(crate::profile::Protocol::ALL.to_vec()),
+            "[a-z][a-z0-9._@é-]{0,255}",
+            proptest::option::of("[A-Za-z][A-Za-z0-9 ]{0,127}"),
+            proptest::option::of(10i64..=3600),
+            proptest::option::of(Just(format!(
+                "pin-sha256:{}=",
+                crate::profile::test_shapes::fingerprint_data()
+            ))),
+        )
+            .prop_map(|(id, name, url, protocol, username, group, timeout, pin)| {
+                let fields = crate::profile::ProfileFields::parse(&crate::profile::ProfileInput {
+                    name,
+                    server_url: url.to_owned(),
+                    protocol: Some(protocol.as_str().to_owned()),
+                    username,
+                    auth_group: group,
+                    reconnect_timeout_secs: timeout,
+                    server_fingerprint: pin,
+                })
+                .unwrap();
+                ProfileWire::new(crate::profile::Profile::new(id, fields))
+            })
+    }
+
+    fn any_password() -> impl Strategy<Value = String> {
+        prop_oneof!["[ -~]{1,1024}", "[ -~é😀\t\"\\\\]{1,256}"]
+    }
+
     fn any_request() -> impl Strategy<Value = Request> {
         prop_oneof![
             any::<u32>().prop_map(|protocol_version| Request::Hello { protocol_version }),
-            Just(Request::Ping {}),
+            proptest::strategy::LazyJust::new(|| Request::Ping {}),
+            proptest::strategy::LazyJust::new(|| Request::Disconnect {}),
+            proptest::strategy::LazyJust::new(|| Request::Status {}),
+            (any_profile(), any_password()).prop_map(|(profile, pw)| Request::Connect {
+                profile,
+                secret: Secret::Password(super::super::WirePassword::parse(pw.into()).unwrap()),
+            }),
+        ]
+    }
+
+    fn any_exit() -> impl Strategy<Value = crate::ipc::ExitKind> {
+        use crate::ipc::ExitKind;
+        prop_oneof![
+            any::<i32>().prop_map(ExitKind::Code),
+            any::<i32>().prop_map(ExitKind::Signal),
+            Just(ExitKind::Other),
+        ]
+    }
+
+    fn any_state() -> impl Strategy<Value = TunnelState> {
+        prop_oneof![
+            Just(TunnelState::Idle {}),
+            any_profile_id().prop_map(|profile_id| TunnelState::Starting { profile_id }),
+            (any_profile_id(), any::<u64>())
+                .prop_map(|(profile_id, since)| TunnelState::Running { profile_id, since }),
+            (any_profile_id(), any_exit()).prop_map(|(profile_id, code_or_signal)| {
+                TunnelState::Exited {
+                    profile_id,
+                    code_or_signal,
+                }
+            }),
+        ]
+    }
+
+    fn any_tunnel_error() -> impl Strategy<Value = TunnelError> {
+        use crate::ipc::UnavailableReason as R;
+        prop_oneof![
+            Just(TunnelError::AlreadyConnected),
+            Just(TunnelError::NotConnected),
+            Just(TunnelError::SpawnFailed),
+            proptest::sample::select(vec![
+                R::Pin,
+                R::VersionSpawn,
+                R::VersionTimeout,
+                R::VersionExit,
+                R::VersionUnsupported
+            ])
+            .prop_map(|reason| TunnelError::OpenconnectUnavailable { reason }),
         ]
     }
 
@@ -362,6 +1068,15 @@ mod tests {
             any::<u32>().prop_map(|protocol_version| Reply::Hello { protocol_version }),
             any_version().prop_map(|helper_version| Reply::Pong { helper_version }),
             proptest::sample::select(IpcError::ALL.to_vec()).prop_map(|code| Reply::Error { code }),
+            any_profile_id().prop_map(|profile_id| Reply::Connecting { profile_id }),
+            proptest::sample::select(vec![
+                Teardown::Clean,
+                Teardown::Terminated,
+                Teardown::Killed
+            ])
+            .prop_map(|how| Reply::Disconnected { how }),
+            any_state().prop_map(|state| Reply::Status { state }),
+            any_tunnel_error().prop_map(|error| Reply::Refused { error }),
         ]
     }
 

@@ -286,3 +286,60 @@ pub fn assert_eof(s: &mut UnixStream) {
 pub fn path_arg(p: &Path) -> &std::ffi::OsStr {
     p.as_os_str()
 }
+
+/// The test Profile's id.
+pub const PROFILE_ID: &str = "3f2b8c1e-9a4d-4b6e-8f10-2a3b4c5d6e7f";
+
+/// A valid wire Profile as JSON.
+pub fn profile_json() -> serde_json::Value {
+    serde_json::json!({
+        "id": PROFILE_ID,
+        "name": "Work",
+        "server_url": "https://vpn.example.com",
+        "protocol": "anyconnect",
+        "username": "alice",
+        "auth_group": "Staff",
+        "reconnect_timeout_secs": 60
+    })
+}
+
+/// A `Connect` body, `type` first.
+pub fn connect_with(profile: &serde_json::Value, secret: &serde_json::Value) -> String {
+    format!(r#"{{"type":"Connect","profile":{profile},"secret":{secret}}}"#)
+}
+
+/// A valid `Connect` body with this password.
+pub fn connect_body(password: &str) -> String {
+    connect_with(
+        &profile_json(),
+        &serde_json::json!({ "Password": password }),
+    )
+}
+
+impl Helper {
+    /// Starts a Helper whose Tunnel verifies `pins` (debug-build `--test-openconnect-dir`).
+    pub fn start_with_pins(pins: &Path, extra: &[&str]) -> Helper {
+        let pins = pins.to_str().unwrap().to_owned();
+        let mut args = vec!["--test-openconnect-dir", pins.as_str()];
+        args.extend_from_slice(extra);
+        Helper::start(&args)
+    }
+
+    /// A connection that has sent `Hello` and read its ack.
+    pub fn session(&self) -> UnixStream {
+        let mut s = self.connect();
+        send(
+            &mut s,
+            &Request::Hello {
+                protocol_version: PROTOCOL_VERSION,
+            },
+        );
+        assert_eq!(
+            read_reply(&mut s),
+            Some(Reply::Hello {
+                protocol_version: PROTOCOL_VERSION
+            })
+        );
+        s
+    }
+}

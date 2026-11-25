@@ -10,8 +10,11 @@ use std::time::Duration;
 use anyhow::{Context, Result};
 use ocui_core::ipc::{PeerPolicy, SocketPath, Version};
 use tokio::signal::unix::{SignalKind, signal};
+use tokio::task::JoinSet;
 
-/// What every connection task needs.
+use crate::tunnel::{self, TunnelConfig};
+
+/// What every connection task needs (besides the Tunnel handle).
 #[derive(Debug, Clone, Copy)]
 pub struct Settings {
     /// The peer check.
@@ -29,9 +32,17 @@ pub struct Bound {
     path: SocketPath,
     file_id: (u64, u64),
     settings: Settings,
+    tunnel: TunnelConfig,
 }
 
 impl Bound {
+    /// Replaces the Tunnel config (the production one by default).
+    #[must_use]
+    pub(crate) fn with_tunnel(mut self, tunnel: TunnelConfig) -> Self {
+        self.tunnel = tunnel;
+        self
+    }
+
     /// Closes the listener and removes the socket file while it is still the one bound here.
     pub(crate) fn discard(self) {
         drop(self.listener);
@@ -39,8 +50,9 @@ impl Bound {
     }
 }
 
-/// Runs the Helper on a multi-thread tokio runtime until SIGINT or SIGTERM, then removes the
-/// socket file if it is still the one this process bound.
+/// Runs the Helper on a multi-thread tokio runtime until SIGINT or SIGTERM, then stops
+/// accepting, removes the socket file if it is still the one this process bound, closes the open
+/// connections, tears the Tunnel down (SIGINT → 10 s → SIGTERM → 5 s → SIGKILL) and returns.
 ///
 /// # Errors
 /// When the runtime, the signal handlers or the async listener can't be set up.
@@ -57,22 +69,30 @@ async fn serve(bound: Bound) -> Result<()> {
     let mut sigterm = signal(SignalKind::terminate()).context("cannot handle SIGTERM")?;
     let listener = tokio::net::UnixListener::from_std(bound.listener)
         .context("cannot register the listener")?;
+    let (tunnel, actor) = tunnel::spawn(bound.tunnel);
+    let mut connections = JoinSet::new();
     announce_ready()?;
     tracing::info!(event = "listening", "helper listening");
     loop {
         tokio::select! {
             accepted = listener.accept() => match accepted {
                 Ok((stream, _)) => {
-                    tokio::spawn(connection::handle(stream, bound.settings));
+                    connections.spawn(connection::handle(stream, bound.settings, tunnel.clone()));
                 }
                 Err(e) => tracing::warn!(event = "accept_failed", kind = ?e.kind()),
             },
+            Some(_) = connections.join_next(), if !connections.is_empty() => {}
             _ = sigint.recv() => break,
             _ = sigterm.recv() => break,
         }
     }
     drop(listener);
     listener::remove_if_ours(&bound.path, bound.file_id);
+    connections.shutdown().await;
+    tracing::info!(event = "stopping", "tearing the Tunnel down");
+    tunnel.shutdown().await;
+    drop(tunnel);
+    let _ = actor.await;
     tracing::info!(event = "stopped", "helper stopped");
     Ok(())
 }

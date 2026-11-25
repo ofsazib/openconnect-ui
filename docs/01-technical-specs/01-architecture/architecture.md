@@ -20,6 +20,7 @@ crates/core     ← no OS crates, #![forbid(unsafe_code)]
   redact        SecretString/SecretBox re-exports, Redacted<T>
   domain/       Connection state, Reconnect policy
   ipc/          versioned, length-prefixed serde messages (Agent ⇄ Helper)
+  tunnel        the Helper's Tunnel state machine (Idle → Starting → Running → Stopping → Exited/Idle), pure
   openconnect/  argument builder (never takes a secret) and output/log parser
   credentials/  the Keychain port (`CredentialStore`), `Password`, the account-name rule, an in-memory fake
   ports/        traits: Notifier, NetworkEvents, PowerEvents, TunnelRunner, Clock
