@@ -3,9 +3,9 @@
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(target_os = "macos")]
-pub use macos::{event_loop, home_var};
+pub use macos::{HomeError, app_support_dir, event_loop, home_var};
 
 #[cfg(not(target_os = "macos"))]
 compile_error!(
-    "the agent's platform module has only a macOS adapter (event_loop, home_var); add one for this OS"
+    "the agent's platform module has only a macOS adapter (event_loop, home_var, app_support_dir); add one for this OS"
 );

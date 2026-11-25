@@ -1,6 +1,6 @@
 [package]
 name = "ocui-core"
-description = "OS-neutral core of OpenConnect UI: IPC protocol types, session state machines, log setup and redaction types"
+description = "OS-neutral core of OpenConnect UI: IPC protocol types, session state machines, log setup, redaction types and the Profile model and store"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,13 +12,16 @@ build = "build.rs"
 name = "ocui_core"
 
 [dependencies]
+idna.workspace = true
 secrecy.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
+toml.workspace = true
 tracing.workspace = true
 tracing-appender.workspace = true
 tracing-subscriber.workspace = true
+uuid.workspace = true
 
 [build-dependencies]
 toml.workspace = true

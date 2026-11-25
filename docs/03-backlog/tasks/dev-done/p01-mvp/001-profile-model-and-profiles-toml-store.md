@@ -3,7 +3,7 @@ task: 001
 title: [Desktop] Profile model and profiles.toml store
 type: Story
 priority: P1
-status: Ready
+status: Merged to dev
 epic: MVP: menu bar, Profiles, Keychain, connect and auto-reconnect
 parent:
 depends_on: [000.01]
@@ -31,11 +31,13 @@ Settings window) builds on this model.
   (`schema_version = 1`), and a `ProfileStore` over a directory passed in by the caller.
 - Profile fields (closed list): `id` (UUID v4, immutable), `name`, `server_url`, `protocol`,
   `username`, `auth_group` (optional), `options` = `reconnect_timeout_secs` (optional),
-  `server_fingerprint` (optional).
+  `server_fingerprint` (optional). All are keys of the `[[profile]]` table (no `options`
+  sub-table).
 - Store operations: load, list, get by id, add, update (by id), delete (by id), duplicate (new
   id, name "<name> copy", "<name> copy 2"…), each followed by an atomic save.
 - Agent platform module: resolves `~/Library/Application Support/dev.ofsazib.openconnect-ui/`
-  (bundle id from `ocui-core`), creates it with mode 0700 if missing, and opens the store.
+  (bundle id from `ocui-core`), creates it with mode 0700 if missing, sets an existing one to
+  0700, refuses a symlink or non-directory there, and opens the store.
 
 ## 3. Out of Scope
 
@@ -72,7 +74,9 @@ Settings window) builds on this model.
 ## 6. Acceptance Criteria
 
 - A Profile has exactly the fields in §2; `profiles.toml` with any other key, at the top level
-  or in a `[[profile]]` table, is refused (serde `deny_unknown_fields`) (FR-PROF-002).
+  or in a `[[profile]]` table, is refused: the codec walks the parsed TOML table
+  (`toml::de::DeTable`) against a closed key list, and any other key fails with `UnknownKey`
+  (FR-PROF-002).
 - `name`: 1–64 chars, no control characters, unique among Profiles ignoring case; otherwise
   add/update is refused with a typed error naming the field (FR-PROF-001).
 - `server_url` accepts a DNS hostname, an IPv4 address or a bracketed IPv6 address, each with an
@@ -83,11 +87,13 @@ Settings window) builds on this model.
   parser) (FR-PROF-001).
 - `protocol` is one of the closed list `anyconnect` (default), `gp`, `pulse`, `nc`, `f5`,
   `fortinet`, `array`; any other value is refused (FR-PROF-001).
-- `username` 1–256 chars; `auth_group` absent or ≤ 128 chars; no control characters and no
+- `username` 1–256 chars; `auth_group` absent or 1–128 chars (an empty string is refused; "no
+  auth group" is the absent key); no control characters and no
   leading `-` in either (FR-PROF-001).
 - `reconnect_timeout_secs` absent or 10–3600; `server_fingerprint` absent or openconnect's
   public-key pin `pin-sha256:` followed by exactly 44 standard base64 characters ending in `=`
-  (the SHA-256 of the server's public key, as openconnect prints it) (FR-PROF-001).
+  that are the canonical encoding of 32 bytes (the 43rd character's 6-bit value is a multiple
+  of 4) (the SHA-256 of the server's public key, as openconnect prints it) (FR-PROF-001).
 - `id` is a UUID v4 assigned on add and duplicate, and is never changed by update; a file with
   a duplicate or malformed id is refused (FR-PROF-001).
 - At most 100 Profiles; a file larger than 1 MiB is refused before parsing (FR-PROF-002).
@@ -95,9 +101,12 @@ Settings window) builds on this model.
   list, written by temp file + fsync + rename, mode 0600 in a 0700 directory (FR-PROF-002).
 - A missing file loads as zero Profiles and is created on the first save (FR-PROF-002).
 - A file that can't be read (bad TOML, unknown `schema_version`, a validation failure) is never
-  overwritten or deleted: load returns a typed error naming the line and field (no field
-  values), and the store is read-only until a reload succeeds; every write returns
-  `ReadOnly` (FR-PROF-002).
+  overwritten or deleted: load returns a typed error with no field values: the line and field
+  for a key or value error (`UnknownKey` names the key only when it is 1–32 chars of
+  `[A-Za-z0-9_-]`), the line for a TOML syntax error, and the kind alone for a file over 1 MiB,
+  not a regular file, not readable, a missing `schema_version` or more than 100 Profiles; and
+  the store is read-only until a reload succeeds; every write returns `ReadOnly` (FR-PROF-002).
+- While read-only, `list()` is empty and `get()` returns none (FR-PROF-002).
 - The saved TOML contains only the fields in §2; a round trip (save → load) gives equal Profiles
   (FR-PROF-002).
 - Errors and logs carry the Profile id and the field name, never the server URL, username or
@@ -124,6 +133,31 @@ Settings window) builds on this model.
      at the wrong host.
   3. A real username or auth group starting with `-` is refused (it would look like an
      openconnect flag).
+  4. Text fields refuse Unicode control characters (`char::is_control`, category Cc) only;
+     format characters (Cf: bidi overrides, zero-width joiners) in `name`, `username`,
+     `auth_group` are accepted.
+  5. Name uniqueness compares `str::to_lowercase`, not full Unicode case folding (`STRASSE` and
+     `straße` are distinct).
+  6. Server URL paths accept only `A-Z a-z 0-9 - . _ ~ /` and `%XX`; other RFC 3986 path
+     characters (`;`, `=`, `,`, `@`, `:`, `!`, `$`, `&`, `'`, `(`, `)`, `*`, `+`) are refused. A
+     trailing-dot host and a host whose last label is all digits (not a valid IPv4) are refused;
+     single-label hosts (`vpn`) are accepted.
+  7. The regular-file check and the open of `profiles.toml` are two calls (a swap between them by
+     the same user is not detected; the bounded read still caps it at 1 MiB + 1).
+  8. A directory fsync failure after the rename returns `Io` while the new list is already in the
+     file and in memory.
+  9. T52 (unwritable directory) cannot run as root; it is skipped when the effective uid is 0.
+  10. An unknown key of 1–32 `[A-Za-z0-9_-]` characters is named in the load error and log, so a
+      key that is itself a user name or token would be logged (review r1 N2 / sec N4).
+  11. `username` and `auth_group` accept a space before `-`, a Unicode minus and format or
+      line-separator characters; they are safe only as one argv element (`--user=<v>`), which
+      task 005 must keep and test (sec N2).
+  12. Server URL paths keep `%00` / `%0a` percent-encoded; 005 passes the URL as one argument
+      (review r1 N3 / sec N3).
+  13. A directory planted at the temp path `.profiles.toml.tmp` makes every save fail with `Io`
+      until it is removed; the old file is kept (review r1 N5). The 0700 check and the chmod of
+      the Application Support directory are two steps (a same-user swap between them is
+      outside the threat model) (sec N6).
 
 ## 8b. Hostile shapes
 
@@ -153,7 +187,8 @@ Settings window) builds on this model.
 - `ocui-core`'s `build.rs` exposes the bundle id; the Agent's path lookup uses it (checked by a
   test that the resolved path ends in `dev.ofsazib.openconnect-ui/profiles.toml`).
 - Workspace lints (`unsafe_code` forbidden, clippy `-D warnings`) and `deny.toml`: new crates
-  (`uuid`; `toml` already present) must pass `make security` (licence MIT/Apache).
+  (`uuid`, `idna` with its ICU crates; `toml` already present) must pass `make security`
+  (licences on the `deny.toml` allow-list: MIT/Apache, Unicode-3.0).
 - `ocui-core::ipc` is untouched: no new IPC message in this task.
 
 ## 10. Implementation Notes (optional)
@@ -192,7 +227,8 @@ Settings window) builds on this model.
       "copy 2", and a new UUID.
 - [ ] Given an update, then the id is unchanged.
 - [ ] Given a corrupt file / `schema_version = 2` / an unknown key, when loaded, then the error
-      names line and field without values, every write returns `ReadOnly`, and the file's bytes
+      names the line (and the field or key where there is one) without values, every write
+      returns `ReadOnly`, and the file's bytes
       are unchanged.
 - [ ] Given a save interrupted after the temp write (fault-injected), then the old file is
       intact; a leftover temp file is ignored on the next load.

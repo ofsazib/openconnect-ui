@@ -1,0 +1,220 @@
+//! Opens the Profile store at `~/Library/Application Support/<bundle id>/profiles.toml`.
+//!
+//! The directory is created with mode 0700 when missing and set to 0700 when it exists with
+//! another mode; a symlink or a non-directory there is refused. Store and directory calls are
+//! synchronous file I/O: the Agent runs them once at start-up, before the event loop.
+
+use std::fs::{self, DirBuilder, Permissions};
+use std::io;
+use std::os::unix::fs::{DirBuilderExt as _, PermissionsExt as _};
+use std::path::{Path, PathBuf};
+
+use ocui_core::profile::ProfileStore;
+
+use crate::platform::{self, HomeError};
+
+const DIR_MODE: u32 = 0o700;
+
+/// Why the store's directory could not be prepared. Holds no path (it contains the user name).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum OpenError {
+    /// `HOME` is unusable.
+    #[error(transparent)]
+    Home(#[from] HomeError),
+    /// The Profile directory could not be created or checked.
+    #[error("cannot prepare the Profile directory: {0}")]
+    Dir(io::ErrorKind),
+}
+
+/// `<app_support>/<bundle id>`.
+#[must_use]
+pub fn profile_dir(app_support: &Path) -> PathBuf {
+    app_support.join(ocui_core::BUNDLE_ID)
+}
+
+/// Makes `dir` a real directory with mode 0700: creates it when missing (its parent must exist),
+/// sets the mode when it differs.
+///
+/// # Errors
+///
+/// `NotADirectory` for a symlink or a non-directory; the I/O error of a failed create or chmod.
+pub fn ensure_private_dir(dir: &Path) -> io::Result<()> {
+    match fs::symlink_metadata(dir) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            DirBuilder::new().mode(DIR_MODE).create(dir)?;
+            fs::set_permissions(dir, Permissions::from_mode(DIR_MODE))
+        }
+        Err(e) => Err(e),
+        Ok(meta) if meta.file_type().is_dir() => {
+            if meta.permissions().mode() & 0o7777 == DIR_MODE {
+                Ok(())
+            } else {
+                fs::set_permissions(dir, Permissions::from_mode(DIR_MODE))
+            }
+        }
+        Ok(_) => Err(io::ErrorKind::NotADirectory.into()),
+    }
+}
+
+/// Prepares `<app_support>/<bundle id>` and opens its store.
+///
+/// # Errors
+///
+/// [`OpenError::Dir`] when the directory cannot be prepared.
+pub fn open_store(app_support: &Path) -> Result<ProfileStore, OpenError> {
+    let dir = profile_dir(app_support);
+    ensure_private_dir(&dir).map_err(|e| OpenError::Dir(e.kind()))?;
+    Ok(ProfileStore::open(&dir))
+}
+
+/// Logs the outcome: `profiles_loaded` with the count, or `profiles_load_failed` /
+/// `profiles_open_failed` with the error's text (line, field and reason; no value, no path).
+pub fn log_outcome(result: &Result<ProfileStore, OpenError>) {
+    match result {
+        Ok(store) => match store.load_error() {
+            None => tracing::info!(event = "profiles_loaded", count = store.list().len()),
+            Some(e) => tracing::error!(event = "profiles_load_failed", error = %e),
+        },
+        Err(e) => tracing::error!(event = "profiles_open_failed", error = %e),
+    }
+}
+
+/// Start-up: resolves the directory from `HOME`, opens the store and logs the outcome.
+///
+/// # Errors
+///
+/// [`OpenError`] when `HOME` is unusable or the directory cannot be prepared.
+pub fn open_at_startup() -> Result<ProfileStore, OpenError> {
+    let result = platform::app_support_dir()
+        .map_err(OpenError::from)
+        .and_then(|base| open_store(&base));
+    log_outcome(&result);
+    result
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{Arc, Mutex};
+
+    use ocui_core::profile::{FILE_NAME, ProfileInput};
+
+    use super::*;
+
+    fn mode(p: &Path) -> u32 {
+        fs::metadata(p).unwrap().permissions().mode() & 0o7777
+    }
+
+    #[test]
+    fn profile_path_ends_in_bundle_id() {
+        let path = profile_dir(Path::new("/x/Library/Application Support")).join(FILE_NAME);
+        assert!(
+            path.ends_with("dev.ofsazib.openconnect-ui/profiles.toml"),
+            "{}",
+            path.display()
+        );
+    }
+
+    #[test]
+    fn ensure_private_dir_cases() {
+        let base = tempfile::tempdir().unwrap();
+        let fresh = base.path().join("fresh");
+        ensure_private_dir(&fresh).unwrap();
+        assert_eq!(mode(&fresh), 0o700);
+
+        let wide = base.path().join("wide");
+        fs::create_dir(&wide).unwrap();
+        fs::set_permissions(&wide, Permissions::from_mode(0o755)).unwrap();
+        ensure_private_dir(&wide).unwrap();
+        assert_eq!(mode(&wide), 0o700);
+
+        let link = base.path().join("link");
+        std::os::unix::fs::symlink(&fresh, &link).unwrap();
+        assert_eq!(
+            ensure_private_dir(&link).unwrap_err().kind(),
+            io::ErrorKind::NotADirectory
+        );
+        let file = base.path().join("file");
+        fs::write(&file, "x").unwrap();
+        assert_eq!(
+            ensure_private_dir(&file).unwrap_err().kind(),
+            io::ErrorKind::NotADirectory
+        );
+        assert_eq!(
+            ensure_private_dir(&base.path().join("no/parent"))
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::NotFound
+        );
+    }
+
+    #[test]
+    fn open_store_creates_private_dir_and_file() {
+        let base = tempfile::tempdir().unwrap();
+        let mut store = open_store(base.path()).unwrap();
+        store
+            .add(&ProfileInput {
+                name: "Work".into(),
+                server_url: "vpn.example.com".into(),
+                username: "u".into(),
+                ..ProfileInput::default()
+            })
+            .unwrap();
+        let dir = profile_dir(base.path());
+        assert_eq!(mode(&dir), 0o700);
+        assert_eq!(mode(&dir.join(FILE_NAME)), 0o600);
+    }
+
+    #[derive(Clone, Default)]
+    struct Buf(Arc<Mutex<Vec<u8>>>);
+
+    impl io::Write for Buf {
+        fn write(&mut self, b: &[u8]) -> io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(b);
+            Ok(b.len())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    fn captured(f: impl FnOnce()) -> String {
+        let buf = Buf::default();
+        let writer = buf.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(move || writer.clone())
+            .with_ansi(false)
+            .finish();
+        tracing::subscriber::with_default(subscriber, f);
+        String::from_utf8(buf.0.lock().unwrap().clone()).unwrap()
+    }
+
+    #[test]
+    fn load_failure_log_has_line_and_field_only() {
+        let base = tempfile::tempdir().unwrap();
+        let dir = profile_dir(base.path());
+        ensure_private_dir(&dir).unwrap();
+        let text = "schema_version = 1\n[[profile]]\nid = \"3f2b8c1e-9a4d-4b6e-8f10-2a3b4c5d6e7f\"\nname = \"MarkerName\"\nusername = \"markeruser\"\nauth_group = \"MarkerGroup\"\nserver_url = \"http://MARKERHOST.example\"\n";
+        fs::write(dir.join(FILE_NAME), text).unwrap();
+        let log = captured(|| log_outcome(&open_store(base.path())));
+        assert!(log.contains("profiles_load_failed"), "{log}");
+        assert!(log.contains("line 7"), "{log}");
+        assert!(log.contains("server_url"), "{log}");
+        for m in ["markerhost", "markeruser", "markergroup", "markername"] {
+            assert!(!log.to_lowercase().contains(m), "{m}: {log}");
+        }
+        assert!(!log.contains(&base.path().display().to_string()), "{log}");
+        assert_eq!(fs::read_to_string(dir.join(FILE_NAME)).unwrap(), text);
+    }
+
+    #[test]
+    fn loaded_store_logs_its_count() {
+        let base = tempfile::tempdir().unwrap();
+        let log = captured(|| log_outcome(&open_store(base.path())));
+        assert!(
+            log.contains("profiles_loaded") && log.contains("count=0"),
+            "{log}"
+        );
+        let log = captured(|| log_outcome(&Err(OpenError::Dir(io::ErrorKind::NotADirectory))));
+        assert!(log.contains("profiles_open_failed"), "{log}");
+    }
+}

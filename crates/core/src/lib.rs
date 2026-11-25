@@ -1,8 +1,9 @@
 //! OS-neutral core of OpenConnect UI.
 //!
 //! Holds what the Agent and the Helper share: the bundle id, the Agent ⇄ Helper IPC protocol
-//! ([`ipc`]), log setup ([`logging`], Unix only) and the redaction types ([`redact`]). It depends
-//! on no OS crate and no async runtime, so its tests run on any Unix machine.
+//! ([`ipc`]), log setup ([`logging`], Unix only), the redaction types ([`redact`]) and the Profile
+//! model with its `profiles.toml` store ([`profile`], the store on Unix). It depends on no OS
+//! crate and no async runtime, so its tests run on any Unix machine.
 
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
@@ -10,6 +11,7 @@
 pub mod ipc;
 #[cfg(unix)]
 pub mod logging;
+pub mod profile;
 pub mod redact;
 
 /// The app's bundle id, read at build time from `[workspace.metadata.app] bundle-id` in the

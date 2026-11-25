@@ -78,8 +78,8 @@ another member's binary).
   activation policy; a single instance (a second launch hands over to the first and exits);
   "Quit" always present and exits cleanly (stops workers, closes the IPC socket, restores what
   the app changed).
-- **Config and data** in the platform's directories (`~/Library/Application Support/<bundle id>/`
-  via the `directories` crate), as versioned serde files with a migration for each old version;
+- **Config and data** in the platform's directories (`~/Library/Application Support/<bundle id>/`,
+  from `$HOME` in the Agent's `platform/` module), as versioned serde files with a migration for each old version;
   written atomically (temp file + rename). No secrets in them.
 - **Keychain.** Secrets only in the Keychain through `security-framework`: generic-password items
   with service = the bundle id and a stable account name; read only when needed, held as

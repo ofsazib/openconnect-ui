@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 
 #[test]
 fn agent_quits_from_its_tray_menu_with_status_0() {
-    // HOME is a temp dir, so the log files never go to the real ~/Library/Logs.
+    // HOME is a temp dir, so the Profile store and the log files never touch the real home.
     let home = tempfile::tempdir().unwrap();
     let mut child = Command::new(env!("CARGO_BIN_EXE_agent"))
         .env("HOME", home.path())
