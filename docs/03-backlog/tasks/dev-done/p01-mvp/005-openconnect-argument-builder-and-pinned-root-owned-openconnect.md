@@ -3,7 +3,7 @@ task: 005
 title: [Desktop] openconnect argument builder and pinned root-owned openconnect
 type: Story
 priority: P1
-status: In Progress
+status: In Review
 epic: MVP: menu bar, Profiles, Keychain, connect and auto-reconnect
 parent:
 depends_on: [001, 002]
@@ -139,7 +139,8 @@ process running as the user could swap the binary the root Helper runs.
   9. The socket dir `/var/run/<id>` (002) is made by the Helper and not checked for ACLs; an
      inherited one needs an ACL on root-owned `/var/run`.
   10. Install leaves existing parent dirs (`/Library/PrivilegedHelperTools`, `LaunchDaemons`,
-      `Logs`) as they are; an ACL there is refused by `verify()` (PrivilegedHelperTools) or not
+      `Logs`) as they are; an ACL there is refused by `verify()` for the pinned copies (PrivilegedHelperTools; the
+      Helper binary there is not checked) or not
       checked (LaunchDaemons, Logs: need root to set).
   11. `verify()` sends SIGKILL to the `--version` child's process group after reaping the child;
       if the group is empty and its id is reused within microseconds the signal could reach an
