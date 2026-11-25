@@ -30,7 +30,7 @@ if [ -n "$${HEAVY_LOCK_HELD:-}" ]; then $(1); else $(LOCK) $(2) -- $(1); fi
 endef
 
 .PHONY: help fmt fmt-check lint typecheck test test-related security security-db check preflight \
-	tools-up tools-down x dev host-tools build bundle sign notarize
+	tools-up tools-down x dev host-tools build bundle sign notarize helper-install helper-uninstall
 
 help: ## List targets
 	@awk 'BEGIN {FS = ":.*## "} /^[a-z][a-z-]*:.*## / {printf "  %-13s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -138,3 +138,14 @@ sign: ## codesign the bundle with the Developer ID identity, hardened runtime an
 
 notarize: ## Submit the signed bundle with xcrun notarytool (keychain profile), wait, then staple; human or release job (not part of check)
 	@bash packaging/notarize.sh
+
+helper-install: ## Build the Helper (release) as you, then install it as a root LaunchDaemon with sudo (asks for your password; human-run, not part of check; packaging/helper-install.sh)
+	@$(TOOLS) rust node
+	cargo build --release --locked -p helper
+	@id=$$(bash packaging/bundle-id.sh) && \
+		sudo bash packaging/helper-install.sh install --bundle-id "$$id" --helper-bin "$(CURDIR)/target/release/helper"
+
+helper-uninstall: ## Boot out the Helper's LaunchDaemon and remove its binary, plist and socket directory with sudo (human-run, not part of check)
+	@$(TOOLS) rust node
+	@id=$$(bash packaging/bundle-id.sh) && \
+		sudo bash packaging/helper-install.sh uninstall --bundle-id "$$id"

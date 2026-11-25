@@ -17,7 +17,9 @@ pub const DEFAULT_READ_TIMEOUT_MS: u64 = 5000;
     about = "OpenConnect UI Helper: answers the Agent over a Unix socket"
 )]
 pub struct Cli {
-    /// Socket path (absolute, at most 103 bytes); default /var/run/<bundle id>/helper.sock.
+    /// Socket path (absolute, at most 103 bytes); default /var/run/<bundle id>/helper.sock, whose
+    /// directory the Helper creates or checks at start (owned by its effective uid, mode 0755); the
+    /// directory of a path given here is neither created, checked nor changed.
     #[arg(long)]
     pub socket: Option<SocketPath>,
 

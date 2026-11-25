@@ -1,0 +1,337 @@
+#!/usr/bin/env bash
+# `make helper-install` / `make helper-uninstall`: installs the Helper as a root LaunchDaemon on a
+# development Mac (run under sudo), or removes it. `make` builds the Helper first, as the invoking
+# user; this script never builds.
+#
+# usage: helper-install.sh install   --bundle-id <id> --helper-bin <absolute file> [--prefix <dir>] [--dry-run]
+#        helper-install.sh uninstall --bundle-id <id> [--prefix <dir>] [--dry-run]
+#
+# Paths (one function, paths(), of the validated --prefix and --bundle-id):
+#   <prefix>/Library/PrivilegedHelperTools/<id>.helper        the Helper, root:wheel 0755
+#   <prefix>/Library/LaunchDaemons/<id>.helper.plist          the job, root:wheel 0644
+#   <prefix>/Library/Logs/<id>/helper.log                     the job's stdout and stderr (dir 0755)
+#   <prefix>/var/run/<id>/                                    the socket directory (the Helper makes it)
+# The job label is <id>.helper; its ProgramArguments are exactly the Helper path, --allowed-uid
+# and the installing user's uid (SUDO_UID under sudo; the caller's own uid when not root).
+#
+# --prefix <dir>  installs under <dir> instead of / (tests; with a stub launchctl on PATH).
+# --dry-run       prints each changing command as "+ <command>" and runs none of them; the
+#                 read-only `launchctl print` still runs.
+#
+# Exit: 0 done; 2 refused input (checked before any change or launchctl call: unknown option or
+# subcommand, a repeated or missing option, a bad --bundle-id, --prefix or --helper-bin, a run as
+# root without a valid SUDO_UID (install), a run as another user without --prefix or --dry-run);
+# 1 a failed step (a path in the way, bootout or bootstrap failure, uninstall leaving a path).
+# chown runs only when the effective uid (`id -u`) is 0.
+set -euo pipefail
+umask 022
+
+refuse() {
+	echo "helper-install: $*" >&2
+	exit 2
+}
+
+fail() {
+	echo "helper-install: $*" >&2
+	exit 1
+}
+
+# An absolute path: not "/", no trailing "/", every component non-empty and not "." or "..",
+# only A-Z a-z 0-9 . _ - and "/", at most 900 bytes.
+valid_abs_path() {
+	local p=$1 part
+	[[ $p == /* ]] || return 1
+	[ "$p" != / ] || return 1
+	[[ $p != */ ]] || return 1
+	[ "${#p}" -le 900 ] || return 1
+	[[ $p =~ ^[A-Za-z0-9._/-]+$ ]] || return 1
+	local -a parts
+	IFS=/ read -r -a parts <<<"${p#/}"
+	for part in "${parts[@]}"; do
+		case $part in "" | . | ..) return 1 ;; esac
+	done
+	return 0
+}
+
+# A reverse-DNS id: at least two dot-separated components, each [a-z0-9][a-z0-9-]*; ≤ 200 bytes.
+valid_bundle_id() {
+	local id=$1
+	[ "${#id}" -le 200 ] || return 1
+	[[ $id =~ ^[a-z0-9][a-z0-9-]*(\.[a-z0-9][a-z0-9-]*)+$ ]]
+}
+
+# A uid the Helper can be given: 1..4294967294 in decimal, no leading zero (0 is root and
+# 4294967295 is (uid_t)-1, which chown ignores).
+valid_uid() {
+	local u=$1
+	[[ $u =~ ^[1-9][0-9]{0,9}$ ]] || return 1
+	[ "$u" -le 4294967294 ]
+}
+
+[ $# -ge 1 ] || refuse "missing subcommand: install or uninstall"
+CMD=$1
+shift
+case $CMD in
+install | uninstall) ;;
+*) refuse "unknown subcommand: $CMD (install or uninstall)" ;;
+esac
+
+BUNDLE_ID=
+HELPER_BIN=
+PREFIX=
+HAVE_ID=0
+HAVE_BIN=0
+HAVE_PREFIX=0
+DRY=0
+while [ $# -gt 0 ]; do
+	opt=$1
+	case $opt in
+	--bundle-id | --prefix | --helper-bin)
+		if [ "$opt" = --helper-bin ] && [ "$CMD" != install ]; then
+			refuse "unknown option for $CMD: $opt"
+		fi
+		[ $# -ge 2 ] || refuse "missing value for $opt"
+		case $opt in
+		--bundle-id)
+			[ $HAVE_ID = 0 ] || refuse "repeated option: $opt"
+			BUNDLE_ID=$2
+			HAVE_ID=1
+			;;
+		--prefix)
+			[ $HAVE_PREFIX = 0 ] || refuse "repeated option: $opt"
+			PREFIX=$2
+			HAVE_PREFIX=1
+			;;
+		--helper-bin)
+			[ $HAVE_BIN = 0 ] || refuse "repeated option: $opt"
+			HELPER_BIN=$2
+			HAVE_BIN=1
+			;;
+		esac
+		shift 2
+		;;
+	--dry-run)
+		[ $DRY = 0 ] || refuse "repeated option: $opt"
+		DRY=1
+		shift
+		;;
+	*) refuse "unknown option: $opt" ;;
+	esac
+done
+
+[ $HAVE_ID = 1 ] || refuse "missing option: --bundle-id"
+valid_bundle_id "$BUNDLE_ID" || refuse "invalid --bundle-id: $BUNDLE_ID"
+if [ $HAVE_PREFIX = 1 ]; then
+	valid_abs_path "$PREFIX" || refuse "invalid --prefix: $PREFIX (absolute, not /, no . or .. components, A-Z a-z 0-9 . _ -)"
+	if [ -L "$PREFIX" ] || [ ! -d "$PREFIX" ]; then
+		refuse "invalid --prefix: $PREFIX is not an existing directory (or is a symlink)"
+	fi
+fi
+if [ "$CMD" = install ]; then
+	[ $HAVE_BIN = 1 ] || refuse "missing option: --helper-bin"
+	valid_abs_path "$HELPER_BIN" || refuse "invalid --helper-bin: $HELPER_BIN (absolute, no . or .. components, A-Z a-z 0-9 . _ -)"
+	if [ -L "$HELPER_BIN" ] || [ ! -f "$HELPER_BIN" ] || [ ! -x "$HELPER_BIN" ]; then
+		refuse "invalid --helper-bin: $HELPER_BIN is not an executable regular file (or is a symlink)"
+	fi
+fi
+
+EUID_NOW=$(id -u)
+[[ $EUID_NOW =~ ^[0-9]+$ ]] || refuse "cannot read the effective uid"
+IS_ROOT=0
+[ "$EUID_NOW" != 0 ] || IS_ROOT=1
+if [ $IS_ROOT = 1 ]; then
+	if [ "$CMD" = install ]; then
+		[ -n "${SUDO_UID+set}" ] || refuse "run as root without SUDO_UID: cannot tell whose uid to allow (use sudo, or make helper-install)"
+		valid_uid "$SUDO_UID" || refuse "invalid SUDO_UID: $SUDO_UID (1..4294967294)"
+		ALLOWED_UID=$SUDO_UID
+	fi
+else
+	if [ $HAVE_PREFIX = 0 ] && [ $DRY = 0 ]; then
+		refuse "run it with sudo (make helper-install / make helper-uninstall), or pass --prefix or --dry-run"
+	fi
+	ALLOWED_UID=$EUID_NOW
+fi
+
+paths() {
+	LABEL=$BUNDLE_ID.helper
+	HELPER_DIR=$PREFIX/Library/PrivilegedHelperTools
+	DAEMON_DIR=$PREFIX/Library/LaunchDaemons
+	LOGS_DIR=$PREFIX/Library/Logs
+	BIN=$HELPER_DIR/$BUNDLE_ID.helper
+	PLIST=$DAEMON_DIR/$BUNDLE_ID.helper.plist
+	LOG_DIR=$LOGS_DIR/$BUNDLE_ID
+	LOG=$LOG_DIR/helper.log
+	SOCK_DIR=$PREFIX/var/run/$BUNDLE_ID
+}
+paths
+
+# Runs a changing command, or prints it under --dry-run.
+run() {
+	if [ $DRY = 1 ]; then
+		printf '+'
+		printf ' %q' "$@"
+		printf '\n'
+	else
+		"$@"
+	fi
+}
+
+own_root_wheel() {
+	if [ $IS_ROOT = 1 ]; then
+		run chown root:wheel "$@"
+	fi
+}
+
+# A parent directory: an existing real directory is left as is; absent → created 0755 root:wheel.
+ensure_dir() {
+	local d=$1
+	if [ -L "$d" ] || { [ -e "$d" ] && [ ! -d "$d" ]; }; then
+		fail "$d is not a directory (or is a symlink); nothing changed there"
+	fi
+	if [ ! -d "$d" ]; then
+		run mkdir -p "$d"
+		run chmod 0755 "$d"
+		own_root_wheel "$d"
+	fi
+}
+
+# A temp path next to a destination: refused when a real directory, else removed.
+clear_tmp() {
+	local p=$1
+	if [ -d "$p" ] && [ ! -L "$p" ]; then
+		fail "$p is a directory; left in place"
+	fi
+	run rm -f "$p"
+}
+
+# Moves src onto dest: a symlink at dest is unlinked first (never followed); a directory at dest
+# is refused (src removed).
+replace() {
+	local src=$1 dest=$2
+	if [ -L "$dest" ]; then
+		run rm -f "$dest"
+	elif [ -d "$dest" ]; then
+		run rm -f "$src"
+		fail "$dest is a directory; left in place"
+	fi
+	run mv -f "$src" "$dest"
+}
+
+is_loaded() {
+	launchctl print "system/$LABEL" >/dev/null 2>&1
+}
+
+# Boots the job out when it is loaded and waits (20 × 0.25 s) until launchd no longer lists it.
+unload() {
+	is_loaded || return 0
+	run launchctl bootout "system/$LABEL" || fail "launchctl bootout system/$LABEL failed"
+	[ $DRY = 0 ] || return 0
+	local i
+	for i in $(seq 1 20); do
+		is_loaded || return 0
+		sleep 0.25
+	done
+	fail "job $LABEL is still loaded after bootout"
+}
+
+do_install() {
+	ensure_dir "$HELPER_DIR"
+	ensure_dir "$DAEMON_DIR"
+	ensure_dir "$LOGS_DIR"
+	if [ -L "$LOG_DIR" ] || { [ -e "$LOG_DIR" ] && [ ! -d "$LOG_DIR" ]; }; then
+		fail "$LOG_DIR is not a directory (or is a symlink); nothing changed there"
+	fi
+	[ -d "$LOG_DIR" ] || run mkdir "$LOG_DIR"
+	run chmod 0755 "$LOG_DIR"
+	own_root_wheel "$LOG_DIR"
+
+	unload
+
+	clear_tmp "$BIN.new"
+	run cp "$HELPER_BIN" "$BIN.new"
+	run chmod 0755 "$BIN.new"
+	own_root_wheel "$BIN.new"
+	replace "$BIN.new" "$BIN"
+
+	local new=$PLIST.new
+	clear_tmp "$new"
+	run plutil -create xml1 "$new"
+	run plutil -insert Label -string "$LABEL" "$new"
+	run plutil -insert ProgramArguments -array "$new"
+	run plutil -insert ProgramArguments -string "$BIN" -append "$new"
+	run plutil -insert ProgramArguments -string --allowed-uid -append "$new"
+	run plutil -insert ProgramArguments -string "$ALLOWED_UID" -append "$new"
+	run plutil -insert RunAtLoad -bool true "$new"
+	run plutil -insert KeepAlive -bool true "$new"
+	run plutil -insert StandardOutPath -string "$LOG" "$new"
+	run plutil -insert StandardErrorPath -string "$LOG" "$new"
+	if [ $DRY = 1 ]; then
+		run plutil -lint "$new"
+	elif ! plutil -lint "$new" >/dev/null; then
+		rm -f "$new"
+		fail "the plist failed plutil -lint"
+	fi
+	run chmod 0644 "$new"
+	own_root_wheel "$new"
+	replace "$new" "$PLIST"
+
+	run launchctl bootstrap system "$PLIST" || fail "launchctl bootstrap failed; the files are installed, rerun to retry"
+	echo "helper-install: installed $LABEL (allowed uid $ALLOWED_UID)"
+}
+
+LEFT=0
+
+# BIN or PLIST: a file or symlink is unlinked (a symlink's target is untouched); anything else is
+# left in place.
+remove_file() {
+	local p=$1
+	if [ -L "$p" ] || [ -f "$p" ]; then
+		run rm -f "$p"
+	elif [ -e "$p" ]; then
+		echo "helper-install: left in place: $p is not a file" >&2
+		LEFT=1
+	fi
+}
+
+# SOCK_DIR: a symlink is unlinked; a directory holding at most helper.sock (a socket, file or
+# symlink) loses that entry and is removed; anything else is left in place.
+remove_sock_dir() {
+	local d=$SOCK_DIR sock=$SOCK_DIR/helper.sock entry
+	local -a entries
+	if [ -L "$d" ]; then
+		run rm -f "$d"
+	elif [ -d "$d" ]; then
+		shopt -s nullglob dotglob
+		entries=("$d"/*)
+		shopt -u nullglob dotglob
+		for entry in ${entries[@]+"${entries[@]}"}; do
+			if [ "$entry" != "$sock" ]; then
+				echo "helper-install: left in place: $d holds more than helper.sock" >&2
+				LEFT=1
+				return 0
+			fi
+		done
+		if [ -L "$sock" ] || [ -S "$sock" ] || [ -f "$sock" ]; then
+			run rm -f "$sock"
+		elif [ -e "$sock" ]; then
+			echo "helper-install: left in place: $sock is not a socket or file" >&2
+			LEFT=1
+			return 0
+		fi
+		run rmdir "$d"
+	elif [ -e "$d" ]; then
+		echo "helper-install: left in place: $d is not a directory" >&2
+		LEFT=1
+	fi
+}
+
+do_uninstall() {
+	unload
+	remove_file "$BIN"
+	remove_file "$PLIST"
+	remove_sock_dir
+	[ $LEFT = 0 ] || exit 1
+	echo "helper-install: uninstalled $LABEL"
+}
+
+"do_$CMD"
