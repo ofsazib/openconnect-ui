@@ -38,6 +38,23 @@ fn socket_is_created_with_mode_0600() {
     assert_eq!(mode & 0o777, 0o600);
 }
 
+/// The mode comes from the Helper, not from the umask it inherits: under umask `000` a socket
+/// bound by this test is `0777`, the Helper's is still `0600`.
+#[test]
+fn socket_is_0600_under_umask_000() {
+    let control_dir = tempfile::tempdir().unwrap();
+    let control = control_dir.path().join("control.sock");
+    let (helper, _listener) = common::with_umask(nix::sys::stat::Mode::empty(), || {
+        let listener = UnixListener::bind(&control).unwrap();
+        (Helper::start(&[]), listener)
+    });
+    let control_mode = fs::metadata(&control).unwrap().permissions().mode();
+    assert_eq!(control_mode & 0o777, 0o777, "umask 000 was not in effect");
+    let mode = fs::metadata(&helper.socket).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o600);
+    helper.assert_serves();
+}
+
 #[test]
 fn signal_removes_socket_and_exits_0() {
     for sig in [Signal::SIGINT, Signal::SIGTERM] {
@@ -111,6 +128,36 @@ fn non_socket_path_refuses_to_start() {
     assert_eq!(fs::read_link(&link).unwrap(), file);
     assert_eq!(fs::read_link(&link_to_socket).unwrap(), live.socket);
     live.assert_serves();
+}
+
+/// A symlink to a dead socket, and a path through a socket or a symlink to one, is refused: the
+/// dead socket and the link are left in place and nothing is bound.
+#[test]
+fn symlink_to_dead_socket_refuses_to_start() {
+    let dir = tempfile::tempdir().unwrap();
+    let dead = dir.path().join("dead.sock");
+    drop(UnixListener::bind(&dead).unwrap());
+    let link = dir.path().join("link");
+    symlink(&dead, &link).unwrap();
+    let (status, err) = refuse_at(&link);
+    assert_eq!(status.code(), Some(1), "{err}");
+    assert!(err.contains("exists and is not a socket"), "{err}");
+    for path in [dir.path().join("link/"), dir.path().join("dead.sock/")] {
+        let (status, err) = refuse_at(&path);
+        assert_eq!(status.code(), Some(1), "{}: {err}", path.display());
+    }
+    assert_eq!(fs::read_link(&link).unwrap(), dead);
+    let meta = fs::symlink_metadata(&dead).unwrap();
+    assert!(
+        std::os::unix::fs::FileTypeExt::is_socket(&meta.file_type()),
+        "the dead socket must be left in place"
+    );
+    let mut names: Vec<_> = fs::read_dir(dir.path())
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    names.sort();
+    assert_eq!(names, ["dead.sock", "link"], "nothing may be created");
 }
 
 #[test]

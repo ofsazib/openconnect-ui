@@ -53,7 +53,7 @@ typecheck: ## cargo check --workspace --all-targets --all-features
 	cargo check --workspace --all-targets --no-default-features --locked
 
 test: ## cargo nextest run (cargo test when nextest is absent) under cargo llvm-cov, coverage gated at 80 % lines, plus doctests (not counted in coverage)
-	@$(TOOLS) rust cargo-llvm-cov node
+	@$(TOOLS) rust cargo-llvm-cov cargo-deny node
 	@threads=$$(bash scripts/check-workers.sh "$(TEST_WORKERS)" "$(HOST_CORES)" $(PARALLEL_WORKTREE)) || exit 1; \
 	export TEST_THREADS="$$threads"; \
 	$(call locked,node scripts/write-test-evidence.mjs --app app --mode full --runner nextest --raw .test-evidence-raw.xml --workers "$$threads" -- bash scripts/app-test.sh,test)

@@ -1,6 +1,10 @@
 # osv-scanner reads the whole Cargo.lock, including dependencies only the Linux targets build.
-# Each ignored entry (closed list) is only in the Linux dependency tree, never built for macOS;
-# `cargo deny check` (deny.toml: targets = the two macOS triples) still checks the macOS graph.
+# Each ignored entry (closed list) is only in the Linux dependency tree. The fallback is
+# `cargo deny check` over the macOS graph (deny.toml: targets = the two macOS triples): its
+# [bans] deny list names each ignored entry's crate, so that crate in a macOS build fails
+# `make security`; its [advisories] report vulnerability, unmaintained and unsound advisories
+# over the whole macOS graph, transitive crates included (unmaintained and unsound = "all",
+# ignore = []). scripts/tests/app-security.test.mjs checks both for each ignored crate.
 
 [[IgnoredVulns]]
 id = "GHSA-wrw7-89jp-8q8g"

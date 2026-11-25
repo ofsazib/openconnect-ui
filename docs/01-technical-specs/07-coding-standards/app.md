@@ -35,7 +35,8 @@ notarytool don't exist in a Linux container.
   .config/nextest.toml       nextest profile (JUnit output)
   bacon.toml                 the make dev job
   clippy.toml                test code may unwrap/expect/panic; doc idents
-  .cargo/audit.toml, osv-scanner.toml   the scanners' advisory exceptions (closed lists, each with its reason)
+  .cargo/audit.toml, osv-scanner.toml   the scanners' advisory exceptions (closed lists, each with its reason;
+                                        each excepted crate is in deny.toml [bans] deny: in the macOS graph it fails make security)
 ```
 
 ## Ignore rules

@@ -7,7 +7,10 @@ all-features = true
 
 [advisories]
 db-path = ".security-db/advisory-dbs"
-unmaintained = "workspace"
+# Unmaintained and unsound advisories are checked over the whole macOS graph, transitive crates
+# included (`workspace` would check only the workspace's direct dependencies).
+unmaintained = "all"
+unsound = "all"
 yanked = "deny"
 ignore = []
 
@@ -24,6 +27,18 @@ ignore = true
 multiple-versions = "allow"
 wildcards = "deny"
 allow-wildcard-paths = true
+# The crates of the advisories `.cargo/audit.toml` and `osv-scanner.toml` ignore (closed list,
+# one entry per ignored advisory): they are allowed only in the Linux dependency tree. The graph
+# above is the two macOS triples, so any of them reaching a macOS build fails `cargo deny check`
+# (and so `make security`), whichever path pulls it in and whatever the advisory database holds.
+# A new ignore in either file must add its crate here (a review rule, no check enforces it);
+# scripts/tests/app-security.test.mjs checks that each crate here, pulled in transitively,
+# fails both [bans] and [advisories].
+deny = [
+    { crate = "glib", reason = "RUSTSEC-2024-0429 (unsound), ignored for the Linux-only tree" },
+    { crate = "proc-macro-error", reason = "RUSTSEC-2024-0370 (unmaintained), ignored for the Linux-only tree" },
+    { crate = "ttf-parser", reason = "RUSTSEC-2026-0192 (unmaintained), ignored for the Linux-only tree" },
+]
 
 [sources]
 unknown-registry = "deny"

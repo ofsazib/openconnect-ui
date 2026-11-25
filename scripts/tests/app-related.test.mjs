@@ -2,6 +2,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { UsageError, filterset, select } from '../app-related.mjs';
+import { spawnSync } from 'node:child_process';
+import { readdirSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const ROOT = '/w';
 
@@ -55,3 +60,18 @@ test('filterset joins package() terms', () => {
   assert.equal(filterset(['agent', 'helper']), 'package(agent) | package(helper)');
   assert.equal(filterset([]), '');
 });
+
+// Review r1 N4 and its class: every script in scripts/*.mjs imports cleanly when
+// process.argv[1] is undefined (`node -e`, `node --input-type=module`), running no main.
+const SCRIPTS = join(dirname(fileURLToPath(import.meta.url)), '..');
+for (const file of readdirSync(SCRIPTS).filter((f) => f.endsWith('.mjs'))) {
+  test(`import without process.argv[1]: ${file}`, () => {
+    const r = spawnSync(
+      process.execPath,
+      ['--input-type=module', '-e', `await import(${JSON.stringify(pathToFileURL(join(SCRIPTS, file)).href)});`],
+      { encoding: 'utf8', cwd: tmpdir() },
+    );
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(r.stdout, '');
+  });
+}

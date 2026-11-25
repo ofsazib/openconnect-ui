@@ -64,7 +64,7 @@ impl Helper {
             .spawn()
             .unwrap();
         let stderr = Arc::new(Mutex::new(Vec::new()));
-        drain(child.stderr.take().unwrap(), Arc::clone(&stderr));
+        let _ = drain(child.stderr.take().unwrap(), Arc::clone(&stderr));
         let stdout = child.stdout.take().unwrap();
         let (tx, rx) = mpsc::channel();
         std::thread::spawn(move || {
@@ -152,7 +152,10 @@ impl Drop for Helper {
     }
 }
 
-fn drain(mut from: impl Read + Send + 'static, into: Arc<Mutex<Vec<u8>>>) {
+fn drain(
+    mut from: impl Read + Send + 'static,
+    into: Arc<Mutex<Vec<u8>>>,
+) -> std::thread::JoinHandle<()> {
     std::thread::spawn(move || {
         let mut buf = [0u8; 4096];
         while let Ok(n) = from.read(&mut buf) {
@@ -161,7 +164,7 @@ fn drain(mut from: impl Read + Send + 'static, into: Arc<Mutex<Vec<u8>>>) {
             }
             into.lock().unwrap().extend_from_slice(&buf[..n]);
         }
-    });
+    })
 }
 
 pub fn wait_with_deadline(child: &mut Child) -> ExitStatus {
@@ -175,7 +178,23 @@ pub fn wait_with_deadline(child: &mut Child) -> ExitStatus {
     }
 }
 
-/// Runs the helper binary with `args` to completion (for start-up refusals).
+/// Serialises [`with_umask`]: the umask is process-wide.
+static UMASK: Mutex<()> = Mutex::new(());
+
+/// Runs `f` with the process umask set to `mask` (a child spawned in `f` inherits it), then
+/// restores the previous umask.
+pub fn with_umask<T>(mask: nix::sys::stat::Mode, f: impl FnOnce() -> T) -> T {
+    let _guard = UMASK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let old = nix::sys::stat::umask(mask);
+    let out = f();
+    nix::sys::stat::umask(old);
+    out
+}
+
+/// Runs the helper binary with `args` to completion (for start-up refusals). A Helper still
+/// running after [`WAIT`] (it started serving) is killed and the test fails.
 pub fn run_helper(args: &[&std::ffi::OsStr]) -> (ExitStatus, String) {
     let mut child = Command::new(helper_bin())
         .args(args)
@@ -183,14 +202,23 @@ pub fn run_helper(args: &[&std::ffi::OsStr]) -> (ExitStatus, String) {
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    let mut err = String::new();
-    child
-        .stderr
-        .take()
-        .unwrap()
-        .read_to_string(&mut err)
-        .unwrap();
-    (wait_with_deadline(&mut child), err)
+    let err = Arc::new(Mutex::new(Vec::new()));
+    let reader = drain(child.stderr.take().unwrap(), Arc::clone(&err));
+    let end = Instant::now() + WAIT;
+    let status = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break status;
+        }
+        if Instant::now() >= end {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("helper did not exit within {WAIT:?} (it started serving?)");
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    let _ = reader.join();
+    let err = String::from_utf8_lossy(&err.lock().unwrap()).into_owned();
+    (status, err)
 }
 
 pub fn frame(body: &[u8]) -> Vec<u8> {
