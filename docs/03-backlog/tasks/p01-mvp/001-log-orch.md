@@ -16,6 +16,7 @@ task: 001 · branch: task/001-profile-model-and-profiles-toml-store · security_
 | 2026-11-25 22:09 | 4    | task-reviewer (Opus, normal)            | FAIL                                            | 6m       | 001-log-rev-r1.md      |         | F1 T33 file-path rows missing (test-only)         |
 | 2026-11-25 22:19 | 4    | task-reviewer (Opus, security)          | PASS                                            | 16m      | 001-log-rev-r1-sec.md  |         | 25 probes, no blocking                            |
 | 2026-11-25 22:20 | 5    | orchestrator                            | round 1 FAIL; status: Changes Requested         |          |                        |         | round 2 size small                                |
+| 2026-11-25 22:21 | 2    | orchestrator                            | stale check: continue; status: In Progress      |          |                        |         | round 2 (small)                                   |
 
 ## Decisions
 
