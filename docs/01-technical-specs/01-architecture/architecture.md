@@ -15,6 +15,8 @@ keep it short and change it only with an ADR in `docs/01-technical-specs/01-arch
 
 ```text
 crates/core     ← no OS crates, #![forbid(unsafe_code)]
+  logging/      level, log paths, daily rolling file writer, subscriber setup
+  redact        SecretString/SecretBox re-exports, Redacted<T>
   domain/       Profile, Connection state, Reconnect policy, Server fingerprint
   ipc/          versioned, length-prefixed serde messages (Agent ⇄ Helper)
   openconnect/  argument builder (never takes a secret) and output/log parser

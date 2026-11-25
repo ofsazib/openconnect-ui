@@ -1,0 +1,121 @@
+//! Test-only helpers shared by the workspace crates (a dev-dependency of each, never a normal one).
+//!
+//! [`capture_logs`] records the `tracing` events of a test so it can assert that a planted secret
+//! or personal value never appears.
+
+#![forbid(unsafe_code)]
+
+use std::io;
+use std::sync::{Arc, Mutex, PoisonError};
+
+use tracing::subscriber::DefaultGuard;
+use tracing_subscriber::fmt::MakeWriter;
+
+/// The events captured by [`capture_logs`], formatted as the production log lines are
+/// (`tracing_subscriber::fmt` default format, no ANSI colours).
+pub struct Captured {
+    _guard: DefaultGuard,
+    buf: SharedBuf,
+}
+
+impl Captured {
+    /// Everything captured so far, as text.
+    #[must_use]
+    pub fn text(&self) -> String {
+        self.buf.text()
+    }
+}
+
+/// Starts capturing every `tracing` event at every level (trace to error), until the returned
+/// [`Captured`] is dropped.
+///
+/// Known limit: `capture_logs()` records only events emitted on the calling thread while its
+/// guard lives; a test asserting absence must also assert a positive control line from the same
+/// code path is present.
+#[must_use]
+pub fn capture_logs() -> Captured {
+    let buf = SharedBuf::default();
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer(buf.clone())
+        .with_ansi(false)
+        .with_max_level(tracing::Level::TRACE)
+        .finish();
+    let guard = tracing::subscriber::set_default(subscriber);
+    Captured { _guard: guard, buf }
+}
+
+/// A byte buffer shared between the subscriber's writers and [`Captured`].
+#[derive(Clone, Default)]
+pub struct SharedBuf(Arc<Mutex<Vec<u8>>>);
+
+impl SharedBuf {
+    /// The bytes written so far, as text (invalid UTF-8 replaced).
+    #[must_use]
+    pub fn text(&self) -> String {
+        let bytes = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        String::from_utf8_lossy(&bytes).into_owned()
+    }
+}
+
+impl io::Write for SharedBuf {
+    fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .extend_from_slice(data);
+        Ok(data.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+impl<'a> MakeWriter<'a> for SharedBuf {
+    type Writer = SharedBuf;
+
+    fn make_writer(&'a self) -> Self::Writer {
+        self.clone()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn captures_every_level() {
+        let logs = capture_logs();
+        tracing::trace!(n = 1, "lvl-trace");
+        tracing::debug!(n = 2, "lvl-debug");
+        tracing::info!(n = 3, "lvl-info");
+        tracing::warn!(n = 4, "lvl-warn");
+        tracing::error!(n = 5, "lvl-error");
+        let text = logs.text();
+        assert_eq!(text.lines().count(), 5, "{text}");
+        for (level, msg) in [
+            ("TRACE", "lvl-trace"),
+            ("DEBUG", "lvl-debug"),
+            ("INFO", "lvl-info"),
+            ("WARN", "lvl-warn"),
+            ("ERROR", "lvl-error"),
+        ] {
+            assert!(
+                text.lines().any(|l| l.contains(level) && l.contains(msg)),
+                "{level} {msg}: {text}"
+            );
+        }
+    }
+
+    #[test]
+    fn events_from_another_thread_are_not_captured() {
+        let logs = capture_logs();
+        std::thread::spawn(|| tracing::info!("from-other-thread"))
+            .join()
+            .unwrap();
+        tracing::info!("from-this-thread");
+        let text = logs.text();
+        assert!(text.contains("from-this-thread"), "{text}");
+        assert!(!text.contains("from-other-thread"), "{text}");
+    }
+}

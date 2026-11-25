@@ -4,7 +4,9 @@
 use std::time::Duration;
 
 use clap::Parser;
+use clap::builder::{PossibleValuesParser, TypedValueParser};
 use ocui_core::ipc::SocketPath;
+use ocui_core::logging::{LOG_LEVEL_NAMES, LogLevel};
 
 /// Default per-frame read deadline, in milliseconds.
 pub const DEFAULT_READ_TIMEOUT_MS: u64 = 5000;
@@ -28,6 +30,16 @@ pub struct Cli {
     /// Per-frame read deadline in milliseconds, 50..=60000 (test-only: tests use it to shorten the deadline).
     #[arg(long, hide = true, default_value_t = DEFAULT_READ_TIMEOUT_MS, value_parser = clap::value_parser!(u64).range(50..=60_000))]
     pub read_timeout_ms: u64,
+
+    /// Lowest level written to the log: trace, debug, info, warn or error (default info; the
+    /// `RUST_LOG` environment variable is ignored).
+    #[arg(long, default_value = "info", value_parser = log_level_parser())]
+    pub log_level: LogLevel,
+}
+
+/// `--log-level`'s parser: exactly the names in [`LOG_LEVEL_NAMES`], letter case included.
+fn log_level_parser() -> impl TypedValueParser<Value = LogLevel> {
+    PossibleValuesParser::new(LOG_LEVEL_NAMES).try_map(|s| s.parse::<LogLevel>())
 }
 
 impl Cli {
@@ -69,6 +81,31 @@ mod tests {
                 Cli::try_parse_from(["helper", "--read-timeout-ms", bad]).is_err(),
                 "{bad}"
             );
+        }
+    }
+
+    #[test]
+    fn log_level_values() {
+        assert_eq!(
+            Cli::try_parse_from(["helper"]).unwrap().log_level,
+            LogLevel::Info
+        );
+        let want = [
+            LogLevel::Trace,
+            LogLevel::Debug,
+            LogLevel::Info,
+            LogLevel::Warn,
+            LogLevel::Error,
+        ];
+        for (name, level) in LOG_LEVEL_NAMES.iter().zip(want) {
+            let cli = Cli::try_parse_from(["helper", "--log-level", name]).unwrap();
+            assert_eq!(cli.log_level, level);
+        }
+        for bad in [
+            "INFO", "Info", "verbose", "warning", "info ", " info", "off", "0", "",
+        ] {
+            let err = Cli::try_parse_from(["helper", "--log-level", bad]).unwrap_err();
+            assert_eq!(err.exit_code(), 2, "{bad:?}");
         }
     }
 }
