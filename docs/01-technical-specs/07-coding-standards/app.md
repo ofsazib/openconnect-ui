@@ -59,7 +59,7 @@ another member's binary).
 
 - **Thin platform module.** Every OS call (AppKit, Keychain, launchd, notifications, network
   reachability, sleep/wake) lives in `platform/`, behind a trait the rest of the app owns
-  (`trait Keychain`, `trait Notifier`, …). `core` never depends on a platform crate and its tests
+  (`ocui_core::credentials::CredentialStore`, `trait Notifier`, …). `core` never depends on a platform crate and its tests
   run on any OS; app logic is tested against fakes of those traits. Platform-specific items are
   gated with `#[cfg(target_os = "macos")]` in `platform/` only, with a compile-time stub or error
   for other targets, so `cargo check` on another OS still explains what is missing.
@@ -144,8 +144,8 @@ part of `check`.
 
 `core` has the bulk of the tests (state machines, parsers, message round trips with proptest);
 the app's logic is tested through fakes of the platform traits; `platform/` has a few
-`#[cfg(target_os = "macos")]` tests that touch the real OS where it is safe (a Keychain item under
-a test-only service name, removed after). Coverage 80 % lines, with `platform/` and `main.rs`
+`#[cfg(target_os = "macos")]` tests that touch the real OS where it is safe (Keychain tests use a
+throwaway keychain file the test creates in a temp dir, never the login keychain). Coverage 80 % lines, with `platform/` and `main.rs`
 excluded from the gate (`--ignore-filename-regex`) and kept thin enough that review can check
 them by reading. Doctests run in `make test` but outside the coverage count (`cargo llvm-cov
 --doctests` needs nightly). Test-only hidden flags (closed list): `agent --self-test-quit`,
