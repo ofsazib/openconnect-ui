@@ -16,6 +16,14 @@ use std::process::Command;
 
 use common::{Helper, helper_bin};
 
+/// The agent with `HOME` set to a fresh temp dir, so its log files never go to the real
+/// `~/Library/Logs`.
+fn agent(home: &tempfile::TempDir) -> Command {
+    let mut cmd = Command::new(agent_bin());
+    cmd.env("HOME", home.path());
+    cmd
+}
+
 fn agent_bin() -> PathBuf {
     let path = std::path::Path::new(helper_bin()).with_file_name("agent");
     assert!(
@@ -29,7 +37,8 @@ fn agent_bin() -> PathBuf {
 #[test]
 fn agent_ping_helper_prints_version_and_exits_0() {
     let helper = Helper::start(&[]);
-    let out = Command::new(agent_bin())
+    let home = tempfile::tempdir().unwrap();
+    let out = agent(&home)
         .arg("--ping-helper")
         .arg("--socket")
         .arg(&helper.socket)
@@ -48,7 +57,8 @@ fn agent_ping_helper_prints_version_and_exits_0() {
 fn agent_ping_helper_refused_by_another_uid_exits_1() {
     let other = (common::my_uid() + 1).to_string();
     let helper = Helper::start_raw(&["--allowed-uid", &other]);
-    let out = Command::new(agent_bin())
+    let home = tempfile::tempdir().unwrap();
+    let out = agent(&home)
         .arg("--ping-helper")
         .arg("--socket")
         .arg(&helper.socket)

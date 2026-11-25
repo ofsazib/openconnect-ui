@@ -35,3 +35,8 @@ pub fn lchown(path: &Path, uid: u32) -> io::Result<()> {
 pub fn fchown_root_wheel(file: &File) -> io::Result<()> {
     std::os::unix::fs::fchown(file, Some(0), Some(0))
 }
+
+/// Whether the Helper runs as root (effective UID 0).
+pub fn is_root() -> bool {
+    nix::unistd::geteuid().is_root()
+}

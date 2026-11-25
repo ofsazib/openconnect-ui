@@ -15,7 +15,10 @@ keep it short and change it only with an ADR in `docs/01-technical-specs/01-arch
 
 ```text
 crates/core     ← no OS crates, #![forbid(unsafe_code)]
-  domain/       Profile, Connection state, Reconnect policy, Server fingerprint
+  profile/      Profile model, field types (incl. Server fingerprint), profiles.toml codec and store
+  logging/      level, log paths, daily rolling file writer, subscriber setup
+  redact        SecretString/SecretBox re-exports, Redacted<T>
+  domain/       Connection state, Reconnect policy
   ipc/          versioned, length-prefixed serde messages (Agent ⇄ Helper)
   openconnect/  argument builder (never takes a secret) and output/log parser
   ports/        traits: Keychain, Notifier, NetworkEvents, PowerEvents, TunnelRunner, Clock

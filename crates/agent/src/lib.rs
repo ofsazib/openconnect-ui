@@ -1,7 +1,87 @@
 //! The OpenConnect UI Agent: the menu-bar app (event loop on the main thread) and its Helper
-//! client (on the tokio runtime, off the main thread).
+//! client (on the tokio runtime, off the main thread), and the opening of its Profile store.
 
 pub mod cli;
 mod platform;
+pub mod profiles;
 pub mod runtime;
 pub mod ui;
+
+use std::ffi::OsString;
+use std::path::PathBuf;
+
+use ocui_core::logging::{DirProblem, FileSpec, LogLevel, Sink};
+
+/// The `HOME` environment variable as the process got it.
+#[must_use]
+pub fn home_var() -> Option<OsString> {
+    platform::home_var()
+}
+
+/// The home directory from `HOME`, by this closed list: unset → `None`; empty → `None`; a
+/// relative path → `None`; an absolute path → `Some`.
+#[must_use]
+pub fn classify_home(raw: Option<OsString>) -> Option<PathBuf> {
+    let path = PathBuf::from(raw?);
+    path.is_absolute().then_some(path)
+}
+
+/// The Agent's log sink: its rolling files under `home`, or stderr with a `NoHome` warning when
+/// there is no usable home.
+#[must_use]
+pub fn log_sink(home: Option<PathBuf>) -> Sink {
+    match home {
+        Some(home) => Sink::File(FileSpec::agent(&home)),
+        None => Sink::Unusable(DirProblem::NoHome),
+    }
+}
+
+/// The start-up lines: `started` (info) and the level in use (debug). They carry no path.
+pub fn log_startup(level: LogLevel) {
+    tracing::info!(
+        event = "started",
+        binary = "agent",
+        version = env!("CARGO_PKG_VERSION")
+    );
+    tracing::debug!(event = "log_level", level = %level);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::Path;
+
+    #[test]
+    fn classify_home_kinds() {
+        assert_eq!(classify_home(None), None);
+        for relative in ["", "rel/dir", "./x", "x", "~"] {
+            assert_eq!(classify_home(Some(relative.into())), None, "{relative:?}");
+        }
+        assert_eq!(
+            classify_home(Some("/Users/x".into())),
+            Some(PathBuf::from("/Users/x"))
+        );
+    }
+
+    #[test]
+    fn log_sink_without_home_is_unusable() {
+        assert_eq!(log_sink(None), Sink::Unusable(DirProblem::NoHome));
+        assert_eq!(
+            log_sink(Some(PathBuf::from("/Users/x"))),
+            Sink::File(FileSpec::agent(Path::new("/Users/x")))
+        );
+    }
+
+    #[test]
+    fn startup_lines_carry_no_path() {
+        let logs = ocui_test_support::capture_logs();
+        log_startup(LogLevel::Debug);
+        let text = logs.text();
+        assert!(
+            text.contains("event=\"started\"") && text.contains("binary=\"agent\""),
+            "{text}"
+        );
+        assert!(text.contains("event=\"log_level\" level=debug"), "{text}");
+        assert!(!text.contains('/'), "{text}");
+    }
+}

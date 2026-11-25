@@ -1,0 +1,346 @@
+//! The Profile: its id, its raw input and its validated fields.
+
+use std::fmt;
+
+use uuid::{Uuid, Variant};
+
+use super::field::{Field, FieldError, Reason};
+use super::options::{Fingerprint, ProfileOptions, ReconnectTimeout};
+use super::protocol::Protocol;
+use super::server_url::ServerUrl;
+use super::text::{AuthGroup, ProfileName, Username};
+
+/// A Profile's id: a UUID v4 (RFC 4122 variant), written in the canonical lowercase hyphenated
+/// form. Assigned on add and duplicate; update never changes it.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct ProfileId(Uuid);
+
+impl ProfileId {
+    /// A fresh random v4 id.
+    #[must_use]
+    pub fn new_v4() -> Self {
+        Self(Uuid::new_v4())
+    }
+
+    /// Parses the canonical form only: 36 chars, lowercase hyphenated, version 4, RFC 4122
+    /// variant.
+    ///
+    /// # Errors
+    ///
+    /// `id` / `BadFormat` for anything else (braced, simple, URN, uppercase, other versions or
+    /// variants).
+    pub fn parse(value: &str) -> Result<Self, FieldError> {
+        let bad = FieldError::new(Field::Id, Reason::BadFormat);
+        let id = Uuid::parse_str(value).map_err(|_| bad)?;
+        if id.get_version_num() != 4
+            || id.get_variant() != Variant::RFC4122
+            || id.hyphenated().to_string() != value
+        {
+            return Err(bad);
+        }
+        Ok(Self(id))
+    }
+
+    /// The UUID.
+    #[must_use]
+    pub const fn uuid(self) -> Uuid {
+        self.0
+    }
+}
+
+impl fmt::Display for ProfileId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Display::fmt(&self.0.hyphenated(), f)
+    }
+}
+
+impl fmt::Debug for ProfileId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "ProfileId({self})")
+    }
+}
+
+/// Raw, unvalidated Profile values, as typed in a form or read from `profiles.toml`.
+/// [`ProfileFields::parse`] is the one validation path for both. `Debug` redacts `name`,
+/// `server_url`, `username` and `auth_group`.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct ProfileInput {
+    /// `name`.
+    pub name: String,
+    /// `server_url`.
+    pub server_url: String,
+    /// `protocol`; `None` is `anyconnect`.
+    pub protocol: Option<String>,
+    /// `username`.
+    pub username: String,
+    /// `auth_group`; `None` is no auth group.
+    pub auth_group: Option<String>,
+    /// `reconnect_timeout_secs`.
+    pub reconnect_timeout_secs: Option<i64>,
+    /// `server_fingerprint`.
+    pub server_fingerprint: Option<String>,
+}
+
+impl fmt::Debug for ProfileInput {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ProfileInput")
+            .field("name", &"<redacted>")
+            .field("server_url", &"<redacted>")
+            .field("protocol", &self.protocol)
+            .field("username", &"<redacted>")
+            .field(
+                "auth_group",
+                &self.auth_group.as_ref().map(|_| "<redacted>"),
+            )
+            .field("reconnect_timeout_secs", &self.reconnect_timeout_secs)
+            .field("server_fingerprint", &self.server_fingerprint)
+            .finish()
+    }
+}
+
+/// A Profile's validated fields (everything but its id).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProfileFields {
+    name: ProfileName,
+    server_url: ServerUrl,
+    protocol: Protocol,
+    username: Username,
+    auth_group: Option<AuthGroup>,
+    options: ProfileOptions,
+    server_fingerprint: Option<Fingerprint>,
+}
+
+impl ProfileFields {
+    /// Validates every field of `input`, in the order of the file's keys; the first refusal is
+    /// returned.
+    ///
+    /// # Errors
+    ///
+    /// The [`FieldError`] of the first refused field.
+    pub fn parse(input: &ProfileInput) -> Result<Self, FieldError> {
+        Ok(Self {
+            name: ProfileName::try_from(input.name.as_str())?,
+            server_url: ServerUrl::try_from(input.server_url.as_str())?,
+            protocol: input
+                .protocol
+                .as_deref()
+                .map_or(Ok(Protocol::default()), Protocol::try_from)?,
+            username: Username::try_from(input.username.as_str())?,
+            auth_group: input
+                .auth_group
+                .as_deref()
+                .map(AuthGroup::try_from)
+                .transpose()?,
+            options: ProfileOptions {
+                reconnect_timeout_secs: input
+                    .reconnect_timeout_secs
+                    .map(ReconnectTimeout::try_from)
+                    .transpose()?,
+            },
+            server_fingerprint: input
+                .server_fingerprint
+                .as_deref()
+                .map(Fingerprint::try_from)
+                .transpose()?,
+        })
+    }
+
+    /// The same fields with another name.
+    #[must_use]
+    pub(crate) fn with_name(&self, name: ProfileName) -> Self {
+        Self {
+            name,
+            ..self.clone()
+        }
+    }
+
+    /// `name`.
+    #[must_use]
+    pub const fn name(&self) -> &ProfileName {
+        &self.name
+    }
+    /// `server_url`.
+    #[must_use]
+    pub const fn server_url(&self) -> &ServerUrl {
+        &self.server_url
+    }
+    /// `protocol`.
+    #[must_use]
+    pub const fn protocol(&self) -> Protocol {
+        self.protocol
+    }
+    /// `username`.
+    #[must_use]
+    pub const fn username(&self) -> &Username {
+        &self.username
+    }
+    /// `auth_group`.
+    #[must_use]
+    pub const fn auth_group(&self) -> Option<&AuthGroup> {
+        self.auth_group.as_ref()
+    }
+    /// The options group.
+    #[must_use]
+    pub const fn options(&self) -> &ProfileOptions {
+        &self.options
+    }
+    /// `server_fingerprint`.
+    #[must_use]
+    pub const fn server_fingerprint(&self) -> Option<&Fingerprint> {
+        self.server_fingerprint.as_ref()
+    }
+
+    /// The fields back as raw input (what the codec writes).
+    #[must_use]
+    pub fn to_input(&self) -> ProfileInput {
+        ProfileInput {
+            name: self.name.as_str().to_owned(),
+            server_url: self.server_url.as_str().to_owned(),
+            protocol: Some(self.protocol.as_str().to_owned()),
+            username: self.username.as_str().to_owned(),
+            auth_group: self.auth_group.as_ref().map(|g| g.as_str().to_owned()),
+            reconnect_timeout_secs: self
+                .options
+                .reconnect_timeout_secs
+                .map(|t| i64::from(t.secs())),
+            server_fingerprint: self
+                .server_fingerprint
+                .as_ref()
+                .map(|f| f.as_str().to_owned()),
+        }
+    }
+}
+
+/// One saved VPN endpoint: an id and its validated fields.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Profile {
+    id: ProfileId,
+    fields: ProfileFields,
+}
+
+impl Profile {
+    /// A Profile from its parts.
+    #[must_use]
+    pub const fn new(id: ProfileId, fields: ProfileFields) -> Self {
+        Self { id, fields }
+    }
+    /// The id.
+    #[must_use]
+    pub const fn id(&self) -> ProfileId {
+        self.id
+    }
+    /// The fields.
+    #[must_use]
+    pub const fn fields(&self) -> &ProfileFields {
+        &self.fields
+    }
+}
+
+impl fmt::Debug for Profile {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Profile({})", self.id)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    pub(crate) const MARKERS: [&str; 4] = ["MARKERHOST", "markeruser", "MarkerGroup", "MarkerName"];
+
+    fn marked() -> ProfileInput {
+        ProfileInput {
+            name: "MarkerName".into(),
+            server_url: "https://markerhost.example".into(),
+            protocol: None,
+            username: "markeruser".into(),
+            auth_group: Some("MarkerGroup".into()),
+            reconnect_timeout_secs: Some(30),
+            server_fingerprint: None,
+        }
+    }
+
+    fn assert_no_markers(text: &str) {
+        for m in MARKERS {
+            assert!(
+                !text.to_lowercase().contains(&m.to_lowercase()),
+                "{m} in {text}"
+            );
+        }
+    }
+
+    #[test]
+    fn debug_redacts_personal_fields() {
+        let input = marked();
+        let fields = ProfileFields::parse(&input).unwrap();
+        let id = ProfileId::new_v4();
+        let p = Profile::new(id, fields.clone());
+        assert_no_markers(&format!("{input:?}"));
+        assert_no_markers(&format!("{fields:?}"));
+        let dbg = format!("{p:?}");
+        assert_no_markers(&dbg);
+        assert!(dbg.contains(&id.to_string()));
+        assert_no_markers(&format!("{:?}", fields.name()));
+        assert_no_markers(&format!("{:?}", fields.server_url()));
+        assert_no_markers(&format!("{:?}", fields.username()));
+        assert_no_markers(&format!("{:?}", fields.auth_group()));
+    }
+
+    #[test]
+    fn parse_reports_the_first_bad_field() {
+        let mut input = marked();
+        input.username = "-x".into();
+        assert_eq!(
+            ProfileFields::parse(&input),
+            Err(FieldError::new(Field::Username, Reason::LeadingDash))
+        );
+        input.username = "u".into();
+        input.reconnect_timeout_secs = Some(9);
+        assert_eq!(
+            ProfileFields::parse(&input),
+            Err(FieldError::new(
+                Field::ReconnectTimeoutSecs,
+                Reason::OutOfRange
+            ))
+        );
+        input.reconnect_timeout_secs = None;
+        input.protocol = Some("openvpn".into());
+        assert_eq!(
+            ProfileFields::parse(&input).unwrap_err().field,
+            Field::Protocol
+        );
+    }
+
+    #[test]
+    fn fields_round_trip_through_input() {
+        let fields = ProfileFields::parse(&marked()).unwrap();
+        assert_eq!(ProfileFields::parse(&fields.to_input()).unwrap(), fields);
+    }
+
+    #[test]
+    fn ids_are_canonical_v4() {
+        let id = ProfileId::new_v4();
+        assert_eq!(id.uuid().get_version_num(), 4);
+        assert_eq!(ProfileId::parse(&id.to_string()), Ok(id));
+        let v4 = "3f2b8c1e-9a4d-4b6e-8f10-2a3b4c5d6e7f";
+        assert!(ProfileId::parse(v4).is_ok());
+        for bad in [
+            "x",
+            "",
+            "3F2B8C1E-9A4D-4B6E-8F10-2A3B4C5D6E7F", // uppercase
+            "{3f2b8c1e-9a4d-4b6e-8f10-2a3b4c5d6e7f}", // braced
+            "3f2b8c1e9a4d4b6e8f102a3b4c5d6e7f",     // simple
+            "urn:uuid:3f2b8c1e-9a4d-4b6e-8f10-2a3b4c5d6e7f",
+            "3f2b8c1e-9a4d-1b6e-8f10-2a3b4c5d6e7f", // v1
+            "3f2b8c1e-9a4d-7b6e-8f10-2a3b4c5d6e7f", // v7
+            "3f2b8c1e-9a4d-4b6e-0f10-2a3b4c5d6e7f", // NCS variant
+            "3f2b8c1e-9a4d-4b6e-cf10-2a3b4c5d6e7f", // Microsoft variant
+        ] {
+            assert_eq!(
+                ProfileId::parse(bad),
+                Err(FieldError::new(Field::Id, Reason::BadFormat)),
+                "{bad}"
+            );
+        }
+    }
+}

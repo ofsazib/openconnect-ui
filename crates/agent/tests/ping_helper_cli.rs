@@ -21,8 +21,12 @@ use ocui_core::ipc::{
     IpcError, MAX_FRAME_LEN, PROTOCOL_VERSION, Reply, Request, Version, decode_request, encode,
 };
 
+/// Runs the agent with `HOME` set to a fresh temp dir, so its log files never go to the real
+/// `~/Library/Logs`.
 fn agent(args: &[&OsStr]) -> Output {
+    let home = tempfile::tempdir().unwrap();
     Command::new(env!("CARGO_BIN_EXE_agent"))
+        .env("HOME", home.path())
         .args(args)
         .output()
         .unwrap()

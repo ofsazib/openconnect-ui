@@ -1,0 +1,141 @@
+---
+task: 027
+title: [Desktop] Live traffic counters and connection history
+type: Story
+priority: P2
+status: Ready
+epic: MFA, SSO, launch at login, Trusted networks, split tunnel
+parent:
+depends_on: [011, 014]
+spec_refs: [docs/00-requirements/01-interface-specs/openconnect-ui-requirements-v1.md, docs/01-technical-specs/01-architecture/openconnect-ui-technical-specification-v01.md] # spec §F14; tech §4 Data; architecture.md _Data_; AGENTS.md _No personal data in logs_
+adr_refs: []
+fr_refs: [FR-STAT-001]
+security_sensitive: false # reads interface counters and writes a local history file with ids and numbers only; no guard, secret or outbound call
+data_loss: false
+estimate: 5
+created: 2026-11-25
+---
+
+# 027 — [Desktop] Live traffic counters and connection history
+
+## 1. Objective
+
+Show how much traffic the Tunnel is carrying while connected, and keep a short history of past
+sessions — when, how long, how much, and how each ended.
+
+## 2. Scope
+
+- Agent `platform/ifstats`: find the `utun*` interface holding the assigned IP from 007's
+  `Connected { ip }` (`getifaddrs`, no root) and read its `if_data` byte counters; counters
+  are reset to zero at each `Connected`.
+- Menu (009): while connected, a disabled line `↓ 12.4 MB  ↑ 1.1 MB` under the status line,
+  refreshed every 5 s while connected (no timer when not connected); units B/KB/MB/GB, one
+  decimal.
+- `ocui-core::history`: a session record (closed list): `profile_id`, `started_at`, `ended_at`,
+  `bytes_in`, `bytes_out`, `end` (`Disconnected | Dropped | Reconnected | GaveUp(reason kind) |
+Suspended | AgentQuit`). Written when a session ends (and on Agent quit for an open session,
+  marked `AgentQuit`); a reattached session (009) continues counting from the interface.
+- File `history.jsonl` in Application Support (0600), one JSON object per line, append-only;
+  pruned to the last 200 sessions and 90 days on start and on each write (rewrite through
+  temp + rename); a corrupt line is skipped (counted), never fatal.
+- Settings: a `History` tab — table (Profile name — or `deleted Profile` — start, duration,
+  ↓, ↑, end) newest first, `Clear History` (confirm).
+
+## 3. Out of Scope
+
+- Per-app or per-host traffic, graphs, exporting history.
+- History for the time the Agent wasn't running (Known limit 1).
+
+## 4c. Technical Requirements — Desktop
+
+- Design reference: 009's menu; 011's Settings window.
+- Menus / windows: the counter line; the History tab with its table and button.
+- Platform code: `getifaddrs` in `platform/ifstats` behind a trait (fake in tests).
+- Threads: counter reads and history writes on a worker; menu refresh through the proxy.
+- Stored data: `history.jsonl` — ids, timestamps, numbers and end kinds only (no IP, server,
+  username or SSID).
+- Processes and IPC: none new.
+- OS states: the interface disappears (drop) → last counters kept for the record; Agent quits
+  with a session open → record `AgentQuit` with the bytes so far; sleep (014) → record ends
+  `Suspended`, the resumed session is a new record.
+- Accessibility: table columns have headers; the counter line is readable by VoiceOver.
+
+## 5. Functional Requirements
+
+- FR-STAT-001 — full: statistics — bytes in/out while connected, and a connection history.
+
+## 6. Acceptance Criteria
+
+- The counter line shows the interface's bytes since `Connected`, formatted as stated, refreshed
+  every 5 s while connected and never when not connected (FR-STAT-001).
+- The interface is matched by the assigned IP; no match → the line shows `—` (FR-STAT-001).
+- Each session end writes exactly one record with the fields in §2 and the right `end` kind
+  (table test over 009/010/014 transitions) (FR-STAT-001).
+- The file keeps at most 200 records and none older than 90 days after pruning; a corrupt line is
+  skipped and counted; a missing file is created (FR-STAT-001).
+- The History tab lists records newest first; a deleted Profile shows `deleted Profile`;
+  `Clear History` (after confirm) empties the file (FR-STAT-001).
+- No record contains an IP, server, username or SSID (schema test with `deny_unknown_fields`)
+  (FR-STAT-001).
+
+## 8. Edge Cases
+
+- Counter wrap (32-bit `if_data` on some paths) → handled by using 64-bit counters or delta
+  arithmetic.
+- Two `Connected` events in one session (openconnect's own reconnect) → one record, counters
+  continue.
+- Clock change → durations use the monotonic clock; timestamps are wall clock.
+- Known limits:
+  1. Sessions while the Agent wasn't running are recorded only from when it reattaches.
+  2. Counters are for the whole utun interface (all traffic through the Tunnel).
+  3. The menu library doesn't report when the menu opens, so the counter line refreshes every
+     5 s while connected (017's idle budget is measured disconnected).
+
+## 8b. Hostile shapes
+
+- [N/A — not security_sensitive or data_loss]. `history.jsonl` lines are parsed with
+  `deny_unknown_fields` and a 4 KiB line cap; bad lines are skipped.
+
+## 9. Dependencies
+
+- 011 (Settings window for the History tab), 014 (`Suspended` end kind; through it 009, 010,
+  007).
+
+## 9b. Interactions with merged work
+
+- 009's menu gains the counter line and its 5 s timer (only while connected; 017's idle budget
+  is measured disconnected and is unaffected).
+- 010/014's states feed the `end` kinds.
+- 011's Settings gains a tab.
+
+## 10. Implementation Notes (optional)
+
+- Non-binding: the implementer may choose another shape that meets the ACs.
+- `if_data64` via `getifaddrs` + `AF_LINK` entries gives 64-bit counters on macOS.
+
+## 11. QA Notes
+
+- Connect, download a large file → the counter line grows; disconnect → History shows the session
+  with sensible bytes and "Disconnected"; kill openconnect → a "Dropped" entry, then a new session
+  after reconnect.
+
+## 12. Story Points / Estimate
+
+- 5
+
+## 13. Testing Requirements
+
+### Desktop
+
+- [ ] Fake interface counters → the formatted line at each unit boundary; `—` with no match.
+- [ ] Timer runs only while connected (injected clock).
+- [ ] Each transition → one record with the right `end`.
+- [ ] Pruning: 201 records / a 91-day-old record → removed; corrupt line skipped; missing file.
+- [ ] History tab order, deleted-Profile label, Clear History.
+- [ ] Record schema refuses extra fields (no IP/server/username/SSID).
+- [ ] Core history and formatting in `ocui-core`; I/O on a worker.
+
+## 14. Spec Reference Summaries (Pre-fetched)
+
+- §F14: statistics — bytes in/out, connection history.
+- architecture.md _Data_: local files only, no telemetry; AGENTS.md: no personal data in logs.
