@@ -37,8 +37,8 @@ process running as the user could swap the binary the root Helper runs.
   `/Library/PrivilegedHelperTools/dev.ofsazib.openconnect-ui.openconnect` and
   `/Library/PrivilegedHelperTools/dev.ofsazib.openconnect-ui.vpnc-script`.
 - Helper `platform/openconnect`: `verify()` checks both pinned files before use — `lstat`
-  regular file (not a symlink), owner root, not group- or world-writable, parent directory
-  root-owned and not group/world-writable; then runs the binary with `--version` (no shell, 5 s
+  regular file (not a symlink), owner root, not group- or world-writable, no extended ACL entry, parent
+  directory root-owned, not group/world-writable and without an ACL entry; then runs the binary with `--version` (no shell, 5 s
   deadline) and requires `OpenConnect version v9.x`. Returns a typed `Verified` handle; the only
   way to spawn openconnect (006) is through that handle.
 - `packaging/helper-install.sh` (from 002) extended: resolve `command -v openconnect`, which must be
@@ -96,8 +96,8 @@ process running as the user could swap the binary the root Helper runs.
 - `--script=` is always the pinned vpnc-script path; the server URL is the normalized `https://…`
   from 001 (NFR-SEC-003).
 - `verify()` refuses (typed error, nothing run) each of: missing file, a symlink, a directory,
-  owner not root, group- or world-writable file, parent directory not root-owned or writable by
-  others; refuses a `--version` that isn't `v9.x` or exceeds 5 s (NFR-SEC-003).
+  owner not root, group- or world-writable file, a file or parent directory carrying any extended ACL
+  entry, parent directory not root-owned or writable by others; refuses a `--version` that isn't `v9.x` or exceeds 5 s (NFR-SEC-003).
 - The only constructor of the spawn handle is `verify()` (by construction; 006 can't spawn an
   unverified path) (NFR-SEC-003).
 - `helper-install` copies both files to the pinned paths with root:wheel 0755, refuses (exit 2),
@@ -134,6 +134,17 @@ process running as the user could swap the binary the root Helper runs.
   7. `helper-install.sh` runs `cp`, `chmod`, `mv`, `plutil`, `launchctl` and the other tools it
      calls through the caller's `PATH` while root (002 behaviour); a user-writable `PATH` entry
      before `/bin` could shadow them. Follow-up Bug.
+  8. The install's `--version` check runs the staged copy as root (same trust as the Helper
+     running it later).
+  9. The socket dir `/var/run/<id>` (002) is made by the Helper and not checked for ACLs; an
+     inherited one needs an ACL on root-owned `/var/run`.
+  10. Install leaves existing parent dirs (`/Library/PrivilegedHelperTools`, `LaunchDaemons`,
+      `Logs`) as they are; an ACL there is refused by `verify()` (PrivilegedHelperTools) or not
+      checked (LaunchDaemons, Logs: need root to set).
+  11. `verify()` sends SIGKILL to the `--version` child's process group after reaping the child;
+      if the group is empty and its id is reused within microseconds the signal could reach an
+      unrelated group (needs a full pid wrap). 006 moves to `waitid(WEXITED|WNOWAIT)`, kill the
+      group, then reap.
 
 ## 8b. Hostile shapes
 
@@ -147,7 +158,8 @@ process running as the user could swap the binary the root Helper runs.
 - Guard 2, pinned binary. Threat model: a user-writable openconnect or vpnc-script run as root.
   Allow-list: the two pinned files with the checks in §6. Refused shapes, each a §13 test: a
   symlink at the pinned path to `/bin/sh`; a hard-linked copy owned by the user; mode 0775;
-  mode 0757; parent directory mode 0777; a `--version` script that sleeps 10 s; one that prints
+  mode 0757; parent directory mode 0777; a file ACL `everyone allow write`; a parent ACL
+  `everyone allow add_file,delete_child`; a `--version` script that sleeps 10 s; one that prints
   `v8.20`; a binary that prints nothing.
 
 ## 9. Dependencies
