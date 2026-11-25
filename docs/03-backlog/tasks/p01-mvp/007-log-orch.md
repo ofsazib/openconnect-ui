@@ -10,6 +10,7 @@ task: 007 · branch: task/007-parse-openconnect-output-into-connection-state-eve
 | 2026-11-26 01:05 | 1    | orchestrator                          | branch cut from origin/dev; In Progress  |          |                        |         |                                                                                      |
 | 2026-11-26 02:46 | 2    | task-implementer (Opus, build, fresh) | plan                                     | 13m      | 007-log-plan.md        | 4e321cf | plan R1–R13; R1 departs from §2 (CertUntrusted anchored on stderr trust line)        |
 | 2026-11-26 02:51 | 2    | task-reviewer (Opus, plan)            | plan review: FAIL                        | 4m       | 007-log-rev-r1-plan.md |         | F1 (per-stream shape table, normal), F2 wording applied by orchestrator; R1 accepted |
+| 2026-11-26 02:53 | 2 | task-implementer (Opus, build, resumed) | plan | 2m | 007-log-plan.md | a718d08 | F1 fixed as R14 (per-stream tables) |
 
 ## Decisions
 
