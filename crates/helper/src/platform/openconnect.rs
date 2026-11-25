@@ -225,7 +225,8 @@ fn run_version(path: &Path, deadline: Duration) -> Result<OpenconnectVersion, Ve
         .map_err(|e| VerifyError::VersionSpawn(e.kind()))?;
     let result = wait_and_read(&mut child, start, deadline);
     // The child is its own group leader (process_group(0)); kill the whole group so no process
-    // it started outlives verify(). ESRCH (group already gone) is the normal case.
+    // left in it outlives verify() (one that leaves the group, e.g. by setsid, is not reached).
+    // ESRCH (group already gone) is the normal case.
     if let Ok(pgid) = i32::try_from(child.id()) {
         let _ = killpg(Pid::from_raw(pgid), Signal::SIGKILL);
     }

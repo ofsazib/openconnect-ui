@@ -4,15 +4,19 @@ task: 005 · branch: task/005-openconnect-argument-builder-and-pinned-root-owned
 
 ## Timeline
 
-| When             | Step | Agent (model, mode)                     | Result                         | Duration | Log                     | Commit  | Note                                                                                                              |
-| ---------------- | ---- | --------------------------------------- | ------------------------------ | -------- | ----------------------- | ------- | ----------------------------------------------------------------------------------------------------------------- |
-| 2026-11-25 22:37 | 0    | orchestrator                            | pre-flight PASS                |          |                         |         | doc Ready on origin/dev; depends_on 001, 002 Merged to dev; no task branch, no PR                                 |
-| 2026-11-25 22:37 | 1    | orchestrator                            | status: In Progress            |          |                         |         | branch cut from origin/dev (worktree)                                                                             |
-| 2026-11-25 22:45 | 2    | task-implementer (Opus, build, fresh)   | plan                           | 7m       | 005-log-plan.md         | af40804 | pre-review: continue; plan stop; proposes task-doc fixes (§2, AC8, §8 KL4/5/7) and builder takes `&ProfileFields` |
-| 2026-11-25 22:50 | 2    | task-reviewer (Opus, plan)              | plan review: FAIL              | 4m       | 005-log-rev-r1-plan.md  | af40804 | F1 install source allow-list open (any PATH hit), F2 flood probe untested; F3–F8 wording                          |
-| 2026-11-25 22:52 | 2    | orchestrator                            | wording applied                |          |                         |         | F3, F4 → plan T6 / KL1, KL3; F4–F8 → task doc §2, §4c, AC8, §8 (KL1, KL3, KL4–7)                                  |
-| 2026-11-25 22:52 | 2    | task-implementer (Opus, build, resumed) | plan                           | 2m       | 005-log-plan.md         | 8b7b80f | plan fix F1 (two Homebrew paths only, Cellar realpath), F2 (4096-byte head rule, flood rows T8/T14/T21)           |
-| 2026-11-25 22:56 | 2    | task-reviewer (Opus, plan, resumed)     | plan review: PASS (with edits) | 1m       | 005-log-rev-r1-plan2.md | 8b7b80f | F1–F8 closed; R1 (plan matrix row) and R2 (task §2 install bullet) [wording] applied                              |
+| When             | Step | Agent (model, mode)                     | Result                         | Duration | Log                     | Commit  | Note                                                                                                                                     |
+| ---------------- | ---- | --------------------------------------- | ------------------------------ | -------- | ----------------------- | ------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| 2026-11-25 22:37 | 0    | orchestrator                            | pre-flight PASS                |          |                         |         | doc Ready on origin/dev; depends_on 001, 002 Merged to dev; no task branch, no PR                                                        |
+| 2026-11-25 22:37 | 1    | orchestrator                            | status: In Progress            |          |                         |         | branch cut from origin/dev (worktree)                                                                                                    |
+| 2026-11-25 22:45 | 2    | task-implementer (Opus, build, fresh)   | plan                           | 7m       | 005-log-plan.md         | af40804 | pre-review: continue; plan stop; proposes task-doc fixes (§2, AC8, §8 KL4/5/7) and builder takes `&ProfileFields`                        |
+| 2026-11-25 22:50 | 2    | task-reviewer (Opus, plan)              | plan review: FAIL              | 4m       | 005-log-rev-r1-plan.md  | af40804 | F1 install source allow-list open (any PATH hit), F2 flood probe untested; F3–F8 wording                                                 |
+| 2026-11-25 22:52 | 2    | orchestrator                            | wording applied                |          |                         |         | F3, F4 → plan T6 / KL1, KL3; F4–F8 → task doc §2, §4c, AC8, §8 (KL1, KL3, KL4–7)                                                         |
+| 2026-11-25 22:52 | 2    | task-implementer (Opus, build, resumed) | plan                           | 2m       | 005-log-plan.md         | 8b7b80f | plan fix F1 (two Homebrew paths only, Cellar realpath), F2 (4096-byte head rule, flood rows T8/T14/T21)                                  |
+| 2026-11-25 22:56 | 2    | task-reviewer (Opus, plan, resumed)     | plan review: PASS (with edits) | 1m       | 005-log-rev-r1-plan2.md | 8b7b80f | F1–F8 closed; R1 (plan matrix row) and R2 (task §2 install bullet) [wording] applied                                                     |
+| 2026-11-25 23:06 | 2    | task-implementer (Opus, build, resumed) | green                          | 12m      | 005-log-imp-r1.md       | b69c35a | code b6812a0; fmt, clippy -D warnings, 54 task tests + doctests pass; pre-review: continue (warning: stale branch, 12 behind, docs only) |
+| 2026-11-25 23:16 | 4    | task-reviewer (Opus, security, fresh)   | PASS                           | 8m       | 005-log-rev-r1-sec.md   | b69c35a | no blocking findings; N1–N5 notes                                                                                                        |
+| 2026-11-25 23:16 | 4    | task-reviewer (Opus, normal, fresh)     | FAIL                           | 9m       | 005-log-rev-r1.md       | b69c35a | F1 guard bypass: pin rule accepts a pinned file / parent writable through a macOS ACL; F2 [wording] run_version comment (applied)        |
+| 2026-11-25 23:16 | 5    | orchestrator                            | status: Changes Requested      |          |                         |         | round 2 next: full, approach: change                                                                                                     |
 
 ## Decisions
 
@@ -27,6 +31,18 @@ task: 005 · branch: task/005-openconnect-argument-builder-and-pinned-root-owned
 - 2026-11-25 22:56 — plan re-check: only R1, R2 [wording] → PASS with edits; applied as given; resume implementer with `plan review: passed 005-log-rev-r1-plan2.md`.
 - 2026-11-25 22:56 — note (PATH entry spelled another way, e.g. trailing slash, refuses a real Homebrew install) accept, guard — fails closed and the message names the hit; goes in the PR's human-review section.
 - 2026-11-25 22:56 — note (install `--version` timeout kills only the child) accept, guard — staged binary is the admin-trusted Homebrew build; output goes to a file, nothing blocks; goes in the PR's human-review section.
+- 2026-11-25 23:16 — round 1 FAIL: F2 [wording] applied as given to crates/helper/src/platform/openconnect.rs (comment only).
+- 2026-11-25 23:16 — round 2 size: full — F1 is a guard finding (guards stay full). approach: change — F1 is a bypass of a guard (step 5). Implementer resumed: it holds the plan and code, and no earlier round had a same-class finding.
+- 2026-11-25 23:16 — security N1 (vpnc-script source may be a hard link to a root-only file; copy published 0755) defer, guard — needs a task (Known limit 7 follow-up Bug: refuse a source with nlink > 1 or owner other than SUDO_UID/root); goes in the PR's human-review section.
+- 2026-11-25 23:16 — security N2 (ACL grants write) — superseded by review F1 (blocking), fixed in round 2.
+- 2026-11-25 23:16 — security N3 / review note (killpg after reap, pgid reuse) defer, guard — task 006 (waitid WEXITED|WNOWAIT, kill group, then reap); task doc Known limit and PR human-review section.
+- 2026-11-25 23:16 — security N4 (no permanent test that `--version` gets a cleared environment) — passed to the round-2 implementer as a test to add.
+- 2026-11-25 23:16 — security N5 (install stages in ${TMPDIR:-/tmp}; under sudo -E the user's temp dir) accept, guard — source is the trusted Homebrew build; staging is private (mktemp); PR human-review section.
+- 2026-11-25 23:16 — security process note (claims line packaging/helper-install.sh:395 not in the impl log's cleared list) — passed to the round-2 implementer to clear in its log.
+- 2026-11-25 23:16 — review note (production_verify_reads_the_pinned_paths asserts nothing) accept — smoke test for a host with the pinned copy.
+- 2026-11-25 23:16 — review note (bash vs Rust version check differ on NUL / invalid UTF-8; install is always stricter) accept.
+- 2026-11-25 23:16 — review note (trailing-slash PATH entry installs fine; plan-review note was wrong) accept — exact-match on the resolved hit; double slash fails closed.
+- 2026-11-25 23:16 — security reviewer left /private/tmp/ocui-hl-probe (root-owned hard link to /etc/sudoers, 0440); needs `sudo rm` by the human — reported in the hand-off.
 
 ## Related logs
 
