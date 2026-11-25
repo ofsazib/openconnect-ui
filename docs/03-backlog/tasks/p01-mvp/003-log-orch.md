@@ -4,16 +4,20 @@ task: 003 · branch: task/003-rolling-log-files-with-secrets-redacted-by-type ·
 
 ## Timeline
 
-| When             | Step | Agent (model, mode)                     | Result                          | Duration | Log                     | Commit  | Note                                                                                   |
-| ---------------- | ---- | --------------------------------------- | ------------------------------- | -------- | ----------------------- | ------- | -------------------------------------------------------------------------------------- |
-| 2026-11-25 21:31 | 0    | orchestrator                            | pre-flight PASS                 |          |                         |         | doc Ready on dev; 000.01 merged; no open PR, no task branch                            |
-| 2026-11-25 21:31 | 1    | orchestrator                            | branch cut, status: In Progress |          |                         |         | worktree task-003 (PARALLEL.md); `make tools-up` is a no-op                            |
-| 2026-11-25 21:39 | 2    | task-implementer (Opus, build, fresh)   | plan                            | 7m       | 003-log-plan.md         | c65ea96 | 6 doc-wording deviations (Doc fixes rows) for plan review                              |
-| 2026-11-25 21:42 | 2    | task-reviewer (Opus, plan)              | plan review: FAIL               | 3m       | 003-log-rev-r1-plan.md  | c65ea96 | F1 error-chain shape untested; F2 HOME kinds not closed; F3–F6 wording; D1–D7 accepted |
-| 2026-11-25 21:45 | 2    | orchestrator                            | F3–F6 wording applied           |          |                         |         | plan: KL14 + T32, Doc fixes rows, T8/T10/T25/T26/AC7 rows, exit-path siblings, KL2     |
-| 2026-11-25 21:45 | 2    | task-implementer (Opus, build, resumed) | plan                            | 2m       | 003-log-plan.md         | f9df9a1 | F1 error-chain rows in T15/T18; F2 HOME closed list, NoHome warning, T34–T36, I7       |
-| 2026-11-25 21:47 | 2    | task-reviewer (Opus, plan, resumed)     | plan review: PASS (with edits)  | 1m       | 003-log-rev-r1-plan2.md | f9df9a1 | F1–F6 closed; R1, R2 [wording] applied by orchestrator                                 |
-| 2026-11-25 21:47 | 2    | orchestrator                            | task-doc Doc fixes rows applied |          |                         |         | §2, AC1/2/3/8, §8 cap + Known limits 4–14, §8b, §9b, §11, §13                          |
+| When             | Step | Agent (model, mode)                     | Result                                            | Duration | Log                     | Commit  | Note                                                                                   |
+| ---------------- | ---- | --------------------------------------- | ------------------------------------------------- | -------- | ----------------------- | ------- | -------------------------------------------------------------------------------------- |
+| 2026-11-25 21:31 | 0    | orchestrator                            | pre-flight PASS                                   |          |                         |         | doc Ready on dev; 000.01 merged; no open PR, no task branch                            |
+| 2026-11-25 21:31 | 1    | orchestrator                            | branch cut, status: In Progress                   |          |                         |         | worktree task-003 (PARALLEL.md); `make tools-up` is a no-op                            |
+| 2026-11-25 21:39 | 2    | task-implementer (Opus, build, fresh)   | plan                                              | 7m       | 003-log-plan.md         | c65ea96 | 6 doc-wording deviations (Doc fixes rows) for plan review                              |
+| 2026-11-25 21:42 | 2    | task-reviewer (Opus, plan)              | plan review: FAIL                                 | 3m       | 003-log-rev-r1-plan.md  | c65ea96 | F1 error-chain shape untested; F2 HOME kinds not closed; F3–F6 wording; D1–D7 accepted |
+| 2026-11-25 21:45 | 2    | orchestrator                            | F3–F6 wording applied                             |          |                         |         | plan: KL14 + T32, Doc fixes rows, T8/T10/T25/T26/AC7 rows, exit-path siblings, KL2     |
+| 2026-11-25 21:45 | 2    | task-implementer (Opus, build, resumed) | plan                                              | 2m       | 003-log-plan.md         | f9df9a1 | F1 error-chain rows in T15/T18; F2 HOME closed list, NoHome warning, T34–T36, I7       |
+| 2026-11-25 21:47 | 2    | task-reviewer (Opus, plan, resumed)     | plan review: PASS (with edits)                    | 1m       | 003-log-rev-r1-plan2.md | f9df9a1 | F1–F6 closed; R1, R2 [wording] applied by orchestrator                                 |
+| 2026-11-25 21:47 | 2    | orchestrator                            | task-doc Doc fixes rows applied                   |          |                         |         | §2, AC1/2/3/8, §8 cap + Known limits 4–14, §8b, §9b, §11, §13                          |
+| 2026-11-25 22:00 | 2    | task-implementer (Opus, build, resumed) | green                                             | 12m      | 003-log-imp-r1.md       | e4f426c | code 30b8bbc; 96 nextest + 2 doctests; cargo deny ok; pre-review: continue             |
+| 2026-11-25 22:04 | 4    | task-reviewer (Opus, normal)            | FAIL                                              | 4m       | 003-log-rev-r1.md       | e4f426c | F1 failed open drops the rest of the UTC day (KL9 says one line); needs permanent test |
+| 2026-11-25 22:04 | 4    | task-reviewer (Opus, security)          | FAIL                                              | 4m       | 003-log-rev-r1-sec.md   | e4f426c | F1 [wording] README:46 claims a warning for an unwritable dir                          |
+| 2026-11-25 22:05 | 5    | orchestrator                            | sec F1 wording applied; status: Changes Requested |          |                         |         | README:46; task doc Known limits 15, 16                                                |
 
 ## Decisions
 
@@ -28,9 +32,18 @@ task: 003 · branch: task/003-rolling-log-files-with-secrets-redacted-by-type ·
 - 2026-11-25 21:45 — note (`std::env::home_dir` deprecation under clippy) defer: build review checks it.
 - 2026-11-25 21:47 — plan re-check has only [wording] findings (R1, R2) → PASS with edits; resume the implementer with `plan review: passed 003-log-rev-r1-plan2.md`.
 
+- 2026-11-25 22:05 — round 2 size: small — one blocking non-wording finding (normal F1, failed-open handling in the rolling writer), no route/table/contract change, not about concurrency, locks, idempotency or a guard. Resume the implementer; scoped re-review by the same normal reviewer. Preferred fix: (a) retry the open on a later write (KL9 and §4c already promise a one-line loss).
+- 2026-11-25 22:05 — note sec N1 / normal N1 (hard link at today's file name followed) accept: only a writer of the log dir can plant it; task doc Known limit 15 and the PR human-review section.
+- 2026-11-25 22:05 — note sec N2 (Agent never checks its log dir owner; root-owned dir → silent loss) defer: needs a task; task doc Known limit 16.
+- 2026-11-25 22:05 — note sec N3 (`%` fields don't escape `\n`, log-line forging from server text) defer: 007 (the parser decides what of openconnect output is logged).
+- 2026-11-25 22:05 — notes normal N2 (dir mode set exactly, can widen), N3 (fallback warning own WARN subscriber), N4 (hostile.rs polls stderr) accept: justified deviations; positive controls unchanged.
+
 ## Related logs
 
 - 003-log-usage.md
 - 003-log-plan.md
 - 003-log-rev-r1-plan.md
 - 003-log-rev-r1-plan2.md
+- 003-log-imp-r1.md
+- 003-log-rev-r1.md
+- 003-log-rev-r1-sec.md

@@ -3,7 +3,7 @@ task: 003
 title: [Desktop] Rolling log files with secrets redacted by type
 type: Story
 priority: P1
-status: In Progress
+status: Changes Requested
 epic: MVP: menu bar, Profiles, Keychain, connect and auto-reconnect
 parent:
 depends_on: [000.01]
@@ -114,6 +114,8 @@ logs through one sink that can't print a secret by accident.
   12. The claim that `tracing-appender`'s own `max_log_files` prunes by prefix is from reading 0.2.x and is unverified; the custom writer is needed for the `0600` mode and the cap regardless.
   13. Panic text goes to stderr through the default hook, not to the log file; only the types keep secrets out of it.
   14. `capture_logs()` records only events emitted on the calling thread while its guard lives; a test asserting absence must also assert a positive control line from the same code path is present.
+  15. A hard link at today's file name is followed: its target gets the log lines and is chmodded to the file mode. Only someone who can already write the log dir can plant one (Agent dir: the user's own 0700; Helper dir: root's, under root:wheel 0755 `/Library/Logs`). Re-check if the Helper's log dir parent changes. Possible hardening: `O_NOFOLLOW` plus a one-link, own-uid check on the opened file.
+  16. The Agent doesn't check its log dir's owner: a root-owned dir left by `sudo agent` makes every open fail with no warning (follow-up task needed).
 
 ## 8b. Hostile shapes
 
