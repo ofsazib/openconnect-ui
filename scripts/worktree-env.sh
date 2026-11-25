@@ -21,6 +21,7 @@
 # - a component listing a `worktree-init` target: `make -s -C <path> worktree-init` once per run
 #   (e.g. fetch a test-selection cache when missing); a failure is only a warning.
 # - .claude/state: a symlink to the main checkout's, so run state (the usage hold) is shared.
+#   The run level is not in it: it is `.run-level` at each checkout's root (ORCHESTRATION.md).
 #
 # Names: the compose project is <slug>-<folder>-<6 hex> (<folder>-<6 hex> when the folder already
 # starts with <slug>-), <6 hex> being the start of the SHA-256 of the worktree's physical path. The
@@ -423,7 +424,7 @@ while IFS=$'\t' read -r _ path; do
 done <"$registry"
 
 # Run state (the usage gate's hold, etc.) lives in $CLAUDE_PROJECT_DIR/.claude/state: every
-# worktree uses the main checkout's.
+# worktree uses the main checkout's. The run level is per checkout (`.run-level`), not here.
 main_state="$(dirname "$common_dir")/.claude/state"
 # A `.claude/state/` ignore pattern matches a folder, not this symlink: ignore it for every
 # worktree (info/exclude is shared), so the clean-tree checks still pass.

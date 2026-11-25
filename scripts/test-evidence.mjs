@@ -49,7 +49,7 @@
 // the pack's preflight script, every mode) and says yes only when all seven conditions hold:
 //
 // 1. the report exists, parses as JSON and has exactly the PREFLIGHT_FIELDS, each with its type;
-// 2. its `mode` is `full`, or `scoped` while `.claude/state/run-level` says `quick`;
+// 2. its `mode` is `full`, or `scoped` while `<root>/.run-level` (per checkout) says `quick`;
 // 3. its `head` passes condition 3 above;
 // 4. `head_after` is `head`, and every path in `dirty_before`, `dirty_after` and `git status
 //    --porcelain=v1 -z --untracked-files=all --no-renames` now is one of the task's own log files;
@@ -302,7 +302,7 @@ export class Checker {
 
   runLevel() {
     try {
-      return readFileSync(join(this.root, '.claude/state/run-level'), 'utf8').split(/\s+/).filter(Boolean)[0] ?? 'full';
+      return readFileSync(join(this.root, '.run-level'), 'utf8').split(/\s+/).filter(Boolean)[0] ?? 'full';
     } catch {
       return 'full';
     }
