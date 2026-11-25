@@ -141,8 +141,8 @@ how: Clean }`; one that ignores SIGINT gets SIGTERM after 10 s → `Terminated`;
      pointed at another dir (it still applies the full pin rule with owner = its euid, i.e. root).
      `make helper-install` installs the release build only. Its absence from release builds rests
      on `cfg(debug_assertions)` alone, with no automated test (plan review N2/N5, accepted).
-  6. The password rule is written twice (here in `ipc::secret` and in 004) until the second of the
-     two merges; that one makes `WirePassword` call 004's `Password` rule.
+  6. Closed: `WirePassword` wraps 004's `Password` and calls `Password::parse`, so the IPC and
+     the Keychain apply one rule.
   7. One Tunnel per Helper process; a second Helper can't bind the same socket (000.01's rule), but
      a second Helper on another `--socket` would own its own Tunnel (dev/test only; launchd runs
      one).
@@ -161,8 +161,8 @@ how: Clean }`; one that ignores SIGINT gets SIGTERM after 10 s → `Terminated`;
   `Connect`, `Disconnect`, `Status`; `ProfileWire` fields through 001's types. Refused shapes,
   each a §13 test: Hello v1, v3, u32::MAX; `Connect` with an extra field (`args`, `binary`,
   `script`), with `protocol = "openvpn"`, server URL `-s /tmp/x`, username `--script=x`, a
-  username with `\n`, a 2 KiB password with `\n` inside (refused by the same rule as 004's `Password`, written in `ipc::secret`
-  until 004 merges: Known limit 6), an empty secret; an unknown command `Exec {}`; a command with a path field.
+  username with `\n`, a 2 KiB password with `\n` inside (refused by 004's `Password` rule: `WirePassword` calls
+  `credentials::Password::parse`), an empty secret; an unknown command `Exec {}`; a command with a path field.
 - Guard 2, secret handling. Threat model: the password leaking into argv, env, logs, replies,
   errors, a panic or a core dump of the frame buffer. Refused: each path tested with a planted
   password through `capture_logs()` and a fake openconnect that records its argv and env.
