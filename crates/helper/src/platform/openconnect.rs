@@ -150,9 +150,10 @@ pub(crate) fn verify_in(dir: &Path, owner: u32) -> Result<Verified, VerifyError>
     verify_in_within(dir, owner, VERSION_DEADLINE)
 }
 
-/// A `--version` deadline no host load reaches (one spawn took 2.9 s on a loaded test host), for
-/// tests whose result must come from the fake's output and exit, never from the clock. A fake
-/// that blocks still ends in `VersionTimeout`. The 5 s deadline is tested on its own.
+/// A 60 s `--version` deadline, 20 times the slowest fake spawn seen on a loaded test host
+/// (2.9 s), for tests whose result is meant to come from the fake's output and exit, not from
+/// the clock. A fake that blocks still ends in `VersionTimeout`. The 5 s deadline has its own
+/// tests.
 #[cfg(test)]
 pub(crate) const NO_LOAD_DEADLINE: Duration = Duration::from_secs(60);
 

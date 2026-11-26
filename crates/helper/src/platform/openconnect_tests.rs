@@ -84,8 +84,7 @@ impl Fixture {
         }
     }
 
-    /// Verifies with [`NO_LOAD_DEADLINE`]: the result comes from the files and the fake's output
-    /// and exit, never from host load.
+    /// Verifies with [`NO_LOAD_DEADLINE`] in place of the 5 s one.
     fn verify_as(&self, root_uid: u32) -> Result<Verified, VerifyError> {
         verify_with(&self.pins(), root_uid, NO_LOAD_DEADLINE)
     }
@@ -313,7 +312,7 @@ fn bad_versions_refused() {
 
 /// F2: output past 4096 bytes is drained, never decides the result, and never blocks the child
 /// (a blocked child would end in `VersionTimeout`, which no row expects). No wall-clock bound:
-/// the result alone shows it, under any host load.
+/// the result shows it.
 #[test]
 fn flood_and_first_line_boundaries() {
     let ok = |f: &Fixture| f.verify().map(|v| v.version().minor());
