@@ -22,11 +22,11 @@ crates/core     ← no OS crates, #![forbid(unsafe_code)]
   redact        SecretString/SecretBox re-exports, Redacted<T>
   domain/       Connection state, Reconnect policy
   ipc/          versioned, length-prefixed serde messages (Agent ⇄ Helper)
-  tunnel        the Helper's Tunnel state machine (Idle → Starting → Running → Stopping → Exited/Idle), pure
+  tunnel        the Helper's Tunnel state machine (Idle → Starting → Running → Stopping → Exited/Idle/Suspended; Suspended → Starting or Idle), pure
   openconnect/  argument builder (never takes a secret) and output/log parser
   credentials/  the Keychain port (`CredentialStore`), `Password`, the account-name rule, an in-memory fake
   login_item    the login-item port (`LoginItem`), SMAppService status and error kinds, the worker rules
-  ports/        traits: Notifier, NetworkEvents, PowerEvents, TunnelRunner, Clock
+  ports/        traits: Notifier, TunnelRunner, Clock (sleep/wake and network change: the Agent's `runtime::system::SystemMonitor`, task 014)
 crates/agent    → core          (user process, main-thread event loop)
   ui/           tray + muda menu, egui windows, rendered from one state value
   runtime/      tokio tasks: Helper client, Reconnect policy driver, event fan-in
@@ -66,8 +66,7 @@ crates/helper   → core          (root LaunchDaemon)
 - **Config and secrets:** see _Data_; secrets as `SecretString`, reach openconnect only on stdin.
 - **Background work:** tokio runtime owned by each binary's `main`; nothing blocks the Agent's
   main thread.
-- **OS events:** network change and sleep/wake arrive through `NetworkEvents` / `PowerEvents`
-  and feed the Reconnect policy as messages.
+- **OS events:** network change and sleep/wake arrive through the Agent's `runtime::system::SystemMonitor` port (adapters `platform::power`, `platform::network`) and feed the Reconnect policy driver as `SystemEvent` messages (task 014).
 
 ## Security
 

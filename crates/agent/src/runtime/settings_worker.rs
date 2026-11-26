@@ -1,6 +1,8 @@
-//! The Settings window's worker (task 011): runs every store and Keychain call of the window on
-//! its own thread, [`WORKER_THREAD`], one [`Job`] at a time and in order, and sends each
-//! [`JobResult`] back as [`UiMsg::SettingsDone`].
+//! The Settings window's worker (task 011): runs every store and Keychain call of the window,
+//! and the password prompt's Keychain check and `set` (task 012), on its own thread,
+//! [`WORKER_THREAD`], one message at a time and in order. It sends each [`JobResult`] back as
+//! [`UiMsg::SettingsDone`], each check's answer as [`UiMsg::PromptProbe`] and each `set`'s
+//! outcome as [`UiMsg::PasswordSaved`].
 //!
 //! [`WorkerCore`] holds the rules (no thread):
 //!
@@ -16,6 +18,10 @@
 //!   `delete_all_for_profile(id)` of that id only.
 //! - `Forget`: the retry list; `delete_all_for_profile(id)`; `has_password`.
 //! - `Duplicate`: 001 `duplicate` only. `Load`: 001 `reload`. `Status`: `has_password`.
+//! - The prompt's `StorePassword { id, username, password }`: `set(id, username)` only while
+//!   Profile `id` is listed in the repo with that username (else `Skipped`, no Keychain call); a
+//!   successful `set` takes `Password(id, username)` off the retry list. The prompt's `Probe`:
+//!   `has_password(id, username)`.
 //! - `ReadImport` (task 033): reads and parses the import source (`ocui_core::import::files`);
 //!   no store write and no Keychain call. `Import`: clash-renames the names against the store's
 //!   list (`import_names`), then 001 `add_many` (one save, all or nothing); no Keychain call.
@@ -49,6 +55,7 @@ use std::thread::{self, JoinHandle};
 
 use ocui_core::credentials::{CredentialError, CredentialStore, Password};
 use ocui_core::import::{ImportError, ImportReport, ImportSource, files, import_names};
+use ocui_core::password_prompt::{ProbeId, SaveOutcome};
 use ocui_core::profile::{
     LoadError, Profile, ProfileId, ProfileInput, ProfileStore, StoreError, Username,
 };
@@ -278,6 +285,28 @@ impl WorkerCore {
             };
             r.is_err()
         });
+    }
+
+    /// Stores the prompt's `password` for `id` and `username` when Profile `id` is still listed
+    /// with that username; `Skipped` (no Keychain call) otherwise.
+    pub fn store_password(
+        &mut self,
+        id: ProfileId,
+        username: &Username,
+        password: &Password,
+        repo: &dyn ProfileRepo,
+        creds: &dyn CredentialStore,
+    ) -> SaveOutcome {
+        if saved_username(repo, id).as_ref() != Some(username) {
+            return SaveOutcome::Skipped;
+        }
+        match creds.set(id, username, password) {
+            Ok(()) => {
+                self.written(id, username);
+                SaveOutcome::Stored
+            }
+            Err(e) => SaveOutcome::Failed(e),
+        }
     }
 
     /// Runs `job` against `repo` and `creds`.
@@ -544,20 +573,43 @@ fn saved_username(repo: &dyn ProfileRepo, id: ProfileId) -> Option<Username> {
         .map(|p| p.fields().username().clone())
 }
 
-/// A job on the worker's queue (closed list): Profile and app-settings jobs share one queue,
-/// so they run in the order they were sent.
-#[derive(Debug)]
-pub enum WorkerJob {
+/// A job on the worker's queue (closed list): Profile, app-settings and password-prompt jobs
+/// share one queue, so they run in the order they were sent.
+enum WorkerMsg {
     /// A Settings-window job (task 011).
-    Profiles(Job),
+    Job(Job),
     /// An app-settings job (task 022).
     App(AppJob),
+    /// The prompt's `set` after `Connected`.
+    StorePassword {
+        id: ProfileId,
+        username: Username,
+        password: Password,
+    },
+    /// The prompt's Keychain check.
+    Probe {
+        probe: ProbeId,
+        id: ProfileId,
+        username: Username,
+    },
+}
+
+/// Logs a `set` outcome: ids and the error kind only.
+fn log_saved(id: ProfileId, outcome: SaveOutcome) {
+    match outcome {
+        SaveOutcome::Failed(e) => {
+            tracing::warn!(event = "password_saved", profile_id = %id, outcome = outcome.kind(), error = kind(e));
+        }
+        SaveOutcome::Stored | SaveOutcome::Skipped => {
+            tracing::info!(event = "password_saved", profile_id = %id, outcome = outcome.kind());
+        }
+    }
 }
 
 /// The running worker: a sender and its thread.
 #[derive(Debug)]
 pub struct SettingsWorker {
-    tx: mpsc::Sender<WorkerJob>,
+    tx: mpsc::Sender<WorkerMsg>,
     thread: JoinHandle<WorkerCore>,
 }
 
@@ -573,7 +625,7 @@ impl SettingsWorker {
         creds: Arc<dyn CredentialStore>,
         sink: Arc<dyn UiSink>,
     ) -> io::Result<Self> {
-        let (tx, rx) = mpsc::channel::<WorkerJob>();
+        let (tx, rx) = mpsc::channel::<WorkerMsg>();
         let dispatch = tracing::dispatcher::get_default(Clone::clone);
         let thread = thread::Builder::new()
             .name(WORKER_THREAD.to_owned())
@@ -582,21 +634,50 @@ impl SettingsWorker {
                     let mut repo = repo;
                     let mut core = WorkerCore::new();
                     let mut app = AppCore::new(settings);
-                    for job in rx {
-                        match job {
-                            WorkerJob::Profiles(job) => {
+                    for msg in rx {
+                        let reply = match msg {
+                            WorkerMsg::Job(job) => {
                                 let result = core.run(job, repo.as_mut(), creds.as_ref());
                                 let snapshot = app.after_job(&result);
                                 let _ = sink.send(UiMsg::SettingsDone(Box::new(result)));
-                                if let Some(s) = snapshot {
-                                    let _ = sink.send(UiMsg::AppSettingsDone(Box::new(s)));
+                                match snapshot {
+                                    Some(s) => UiMsg::AppSettingsDone(Box::new(s)),
+                                    None => continue,
                                 }
                             }
-                            WorkerJob::App(job) => {
+                            WorkerMsg::App(job) => {
                                 let s = app.run(job, &repo.list());
-                                let _ = sink.send(UiMsg::AppSettingsDone(Box::new(s)));
+                                UiMsg::AppSettingsDone(Box::new(s))
                             }
-                        }
+                            WorkerMsg::StorePassword {
+                                id,
+                                username,
+                                password,
+                            } => {
+                                let outcome = core.store_password(
+                                    id,
+                                    &username,
+                                    &password,
+                                    repo.as_ref(),
+                                    creds.as_ref(),
+                                );
+                                drop(password);
+                                log_saved(id, outcome);
+                                UiMsg::PasswordSaved {
+                                    profile_id: id,
+                                    outcome,
+                                }
+                            }
+                            WorkerMsg::Probe {
+                                probe,
+                                id,
+                                username,
+                            } => UiMsg::PromptProbe {
+                                probe,
+                                result: creds.has_password(id, &username),
+                            },
+                        };
+                        let _ = sink.send(reply);
                     }
                     core
                 })
@@ -607,13 +688,39 @@ impl SettingsWorker {
     /// Queues `job` without blocking; `false` when the thread has ended.
     #[must_use]
     pub fn send(&self, job: Job) -> bool {
-        self.tx.send(WorkerJob::Profiles(job)).is_ok()
+        self.tx.send(WorkerMsg::Job(job)).is_ok()
     }
 
     /// Queues the app-settings `job` without blocking; `false` when the thread has ended.
     #[must_use]
     pub fn send_app(&self, job: AppJob) -> bool {
-        self.tx.send(WorkerJob::App(job)).is_ok()
+        self.tx.send(WorkerMsg::App(job)).is_ok()
+    }
+
+    /// Queues the prompt's `set` of `password` for `id` and `username` (task 012) without
+    /// blocking; `false` when the thread has ended (the password is then dropped).
+    #[must_use]
+    pub fn store_password(&self, id: ProfileId, username: Username, password: Password) -> bool {
+        self.tx
+            .send(WorkerMsg::StorePassword {
+                id,
+                username,
+                password,
+            })
+            .is_ok()
+    }
+
+    /// Queues the prompt's Keychain check `probe` of `id` and `username` without blocking;
+    /// `false` when the thread has ended.
+    #[must_use]
+    pub fn probe(&self, probe: ProbeId, id: ProfileId, username: Username) -> bool {
+        self.tx
+            .send(WorkerMsg::Probe {
+                probe,
+                id,
+                username,
+            })
+            .is_ok()
     }
 
     /// Stops taking jobs, lets the thread run the queued ones and returns its state; `None` when

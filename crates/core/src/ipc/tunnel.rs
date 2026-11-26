@@ -99,7 +99,7 @@ pub enum TunnelState {
         /// When that line was read, in seconds since the Unix epoch.
         since: u64,
     },
-    /// A teardown (`Disconnect` or Helper shutdown) is in progress.
+    /// A teardown (`Disconnect`, `Suspend` or Helper shutdown) is in progress.
     Disconnecting {},
     /// openconnect ended without a `Disconnect`; `Status` reports it once, then `Idle`.
     Exited {
@@ -113,6 +113,14 @@ pub enum TunnelState {
         /// `false` when it ended while connecting or failed to start (task 010).
         was_connected: bool,
     },
+    /// openconnect ended through a `Suspend` (task 014): the gateway session was not logged
+    /// off. `Status` reports it until the next `Connect` or `Disconnect`.
+    Suspended {
+        /// The Profile it ran for.
+        profile_id: ProfileId,
+        /// When the Helper reaped the child, in seconds since the Unix epoch.
+        at: u64,
+    },
 }
 
 impl TunnelState {
@@ -125,6 +133,7 @@ impl TunnelState {
             Self::Connected { .. } => "Connected",
             Self::Disconnecting {} => "Disconnecting",
             Self::Exited { .. } => "Exited",
+            Self::Suspended { .. } => "Suspended",
         }
     }
 }
@@ -157,6 +166,11 @@ impl fmt::Debug for TunnelState {
                 .field("at", at)
                 .field("was_connected", was_connected)
                 .finish(),
+            Self::Suspended { profile_id, at } => f
+                .debug_struct("Suspended")
+                .field("profile_id", profile_id)
+                .field("at", at)
+                .finish(),
         }
     }
 }
@@ -166,6 +180,17 @@ impl fmt::Debug for TunnelState {
 pub enum Teardown {
     /// The child exited within the wait after SIGINT.
     Clean,
+    /// The child exited within the wait after SIGTERM.
+    Terminated,
+    /// The child was sent SIGKILL.
+    Killed,
+}
+
+/// How a `Suspend` ended (task 014): the signal that ended the wait (closed list).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum SuspendHow {
+    /// The child exited within the wait after SIGHUP.
+    Hangup,
     /// The child exited within the wait after SIGTERM.
     Terminated,
     /// The child was sent SIGKILL.
@@ -207,6 +232,10 @@ pub enum TunnelError {
     /// openconnect could not be started, or its stdin could not be written.
     #[error("openconnect could not be started")]
     SpawnFailed,
+    /// A `Kick` came within [`crate::tunnel::KICK_INTERVAL`] of the last one the Helper acted on
+    /// (sent SIGUSR2, or found its child already reaped) (task 014).
+    #[error("busy")]
+    Busy,
 }
 
 #[cfg(test)]
@@ -278,6 +307,24 @@ mod tests {
         assert_eq!(
             format!("{:?}", TunnelState::Disconnecting {}),
             "Disconnecting"
+        );
+        assert_eq!(
+            format!(
+                "{:?}",
+                TunnelState::Suspended {
+                    profile_id: id,
+                    at: 9
+                }
+            ),
+            format!("Suspended {{ profile_id: {id:?}, at: 9 }}")
+        );
+        assert_eq!(
+            TunnelState::Suspended {
+                profile_id: id,
+                at: 9
+            }
+            .kind(),
+            "Suspended"
         );
     }
 }

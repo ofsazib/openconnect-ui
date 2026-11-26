@@ -24,7 +24,7 @@ notarytool don't exist in a Linux container.
   Cargo.toml                 workspace: members, [workspace.dependencies], [workspace.lints]
   rust-toolchain.toml        pinned stable toolchain
   deny.toml                  licence allow-list, bans, advisory and source policy
-  crates/core/               OS-neutral library: domain types, state machines (incl. the menu and Settings view models), config, IPC messages, parsers
+  crates/core/               OS-neutral library: domain types, state machines (incl. the menu, Settings and password prompt view models), config, IPC messages, parsers
                              (package `ocui-core`, imported as `ocui_core`: a crate named `core` would shadow Rust's own)
   crates/agent/              the menu-bar binary + lib: main.rs (event loop on the main thread), cli.rs, ui/ (tray, menus, windows),
                              platform/ (the only place with OS-specific code), runtime/ (tokio tasks, Helper client)
@@ -106,13 +106,13 @@ binary, never the UI app:
   reply and closes the connection; a peer of another UID gets `PeerRejected` before anything is read.
   The helper accepts only its fixed command set with validated fields — never a path, a program
   or free-form arguments from the app. A command the Helper refuses for the Tunnel's state
-  (`AlreadyConnected`, `NotConnected`, `OpenconnectUnavailable`, `SpawnFailed`) gets `Refused` and
+  (`AlreadyConnected`, `NotConnected`, `OpenconnectUnavailable`, `SpawnFailed`, `Busy`) gets `Refused` and
   the connection stays open. `Subscribe` turns the connection into a one-way stream of
   `StateChanged` events (the current state first) and `CookieIssued` events (task 008); at most 4
   subscribers (`TooManySubscribers`), one more than 64 events behind gets `Lagged`; any frame
   after it is refused and the connection closed. openconnect runs with an empty environment plus
   `PATH=/usr/bin:/bin:/usr/sbin:/sbin` and `STDBUF1=L`, its own process group, the password or
-  Session cookie on stdin then stdin closed; teardown is SIGINT → 10 s → SIGTERM → 5 s → SIGKILL to that child only.
+  Session cookie on stdin then stdin closed; teardown is SIGINT → 10 s → SIGTERM → 5 s → SIGKILL to that child only; `Suspend` sends SIGHUP → 5 s → SIGTERM → 5 s → SIGKILL, and `Kick` one SIGUSR2 (at most one per 2 s), to that child only (task 014).
 - The Helper runs openconnect only from the root-owned copies
   `/Library/PrivilegedHelperTools/<bundle id>.{openconnect,vpnc-script}` (`make helper-install`
   makes them), through the `helper::Verified` handle `helper::verify()` returns, with argv from
@@ -172,7 +172,7 @@ Integration tests that start the Helper stop it with SIGTERM, so its coverage da
 - **Workspace.** One Cargo workspace (`resolver = "3"`, or the edition default); shared versions in `[workspace.dependencies]` and members take them with `dep = { workspace = true }`; shared `[workspace.package]` (edition, rust-version, license) and `[workspace.lints]` inherited by every member with `lints.workspace = true`, except the agent, which copies the table with `unsafe_code = "deny"` (ADR 0006, task 021). `Cargo.lock` is committed.
 - **Lints.** `cargo clippy --all-targets --all-features -- -D warnings` is clean. `[workspace.lints.clippy]` turns on `pedantic` at warn, plus `unwrap_used`, `expect_used`, `panic`, `todo`, `dbg_macro`, `print_stdout` and `undocumented_unsafe_blocks`; a pedantic lint the project turns off is listed there with a reason. An `#[allow(...)]` sits on the smallest item and has a `// reason:` comment (or `#[expect(..., reason = "...")]`).
 - **Errors.** Library crates return typed errors (`thiserror`, one enum per module boundary, no `Box<dyn Error>` in public APIs); binaries add context at the edge with `anyhow` (`.context("…")`). No `unwrap`/`expect` outside tests, except an invariant the code proves, written `expect("<why this cannot fail>")` with the lint allowed on that line and the reason. No `panic!` for expected failures.
-- **`unsafe`.** Only where a safe API can't do it, as small as possible, each block with a `// SAFETY:` comment saying which invariants hold and why; crates without FFI set `#![forbid(unsafe_code)]`; the Agent library allows it only in `platform/login_item.rs` for the SMAppService calls (ADR 0006): `main.rs`, each `tests/*.rs` root and the modules declared in `lib.rs` and `platform/mod.rs` (other than `platform` and `login_item`) forbid it; the bodies of `lib.rs` and `platform/mod.rs` get the agent's `deny`. A diff that adds or changes `unsafe` is flagged for review in the PR description.
+- **`unsafe`.** Only where a safe API can't do it, as small as possible, each block with a `// SAFETY:` comment saying which invariants hold and why; crates without FFI set `#![forbid(unsafe_code)]`; the Agent library allows it only in `platform/login_item.rs` for the SMAppService calls (ADR 0006) and `platform/power.rs` for the NSWorkspace sleep/wake observer (ADR 0007): `main.rs`, each `tests/*.rs` root and the modules declared in `lib.rs` and `platform/mod.rs` (other than `platform`, `login_item` and `power`) forbid it; the bodies of `lib.rs` and `platform/mod.rs` get the agent's `deny`. A diff that adds or changes `unsafe` is flagged for review in the PR description.
 - **Logging.** `tracing` everywhere (no `println!`/`eprintln!` outside the CLI's own output); one subscriber set up in `main`; structured fields, not formatted strings; spans around operations that cross threads or processes.
 - **Secrets.** Held as `secrecy::SecretString` / `SecretBox` (zeroized on drop); never in `Debug`, `Display`, logs, error messages, panics, argv or environment variables. A type that holds one implements `Debug` by hand with the field redacted.
 - **Features.** Cargo features are additive (no feature removes behaviour); default features stay minimal; `cargo check --all-features` and `--no-default-features` both build in `check`. Dependencies take `default-features = false` and name what they use when the default set pulls in more than needed.

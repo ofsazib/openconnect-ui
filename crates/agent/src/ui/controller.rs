@@ -18,6 +18,17 @@
 //! [`Desktop::choose_xml_file`] on the main thread; its answer goes back to the window as
 //! `Import(FileChosen(_))`.
 //!
+//! Task 014: [`Controller::new`] starts each [`SystemMonitor`] (sleep/wake, network path) with a
+//! [`SystemSink`] to the Reconnect policy driver; [`Controller::shutdown`] drops their guards
+//! first. A monitor that fails to start is logged (`system_monitor_failed`) and the app runs
+//! without it.
+//!
+//! It also owns the password prompt's state (task 012): an [`Effect::AskPassword`] opens it
+//! (or reuses the open one); its `Connect` becomes a click of the menu model
+//! ([`UiModel::begin_prompt_connect`]) sent through `connect_task` with the typed password; its
+//! Keychain check and its `set` after `Connected` go to the `settings-worker` thread; every
+//! Tunnel state, the Helper going down, each click outcome and each Settings result reach it;
+//! the menu's Profile items are frozen while it is open; Quit drops it (nothing is stored).
 //! Login-item calls (status, register, unregister, Open Login Items) run on their own
 //! login-item-worker thread, separate from the Settings worker; results come back as
 //! `UiMsg::LoginItemDone` and are dropped when no Settings window is open (task 021).
@@ -44,10 +55,11 @@ use ocui_core::credentials::CredentialStore;
 use ocui_core::ipc::SocketPath;
 use ocui_core::launch::{Decision, LaunchRule, Skip};
 use ocui_core::login_item::LoginItem;
+use ocui_core::password_prompt::{PromptEffect, PromptState, PromptView};
 use ocui_core::profile::{Profile, ProfileId};
 use ocui_core::reconnect::RandomSource;
 use ocui_core::settings_model::{
-    AppSnapshot, FormEdit, ImportMsg, JobResult, SettingsEffect, SettingsMsg, SettingsState,
+    AppSnapshot, FormEdit, ImportMsg, JobResult, Secret, SettingsEffect, SettingsMsg, SettingsState,
     SettingsView,
 };
 use ocui_core::ui_model::{
@@ -56,12 +68,15 @@ use ocui_core::ui_model::{
 use tokio::runtime::Runtime;
 use tokio::sync::watch;
 
-use crate::runtime::connect::{ClickResult, ResultKind, connect_task, disconnect_task};
+use crate::runtime::connect::{
+    ClickResult, PasswordSource, ResultKind, connect_task, disconnect_task,
+};
 use crate::runtime::cookies::{CookieKeeper, KeeperCore, KeeperMsg, KeeperSender};
 use crate::runtime::helper_client::{TokioSleeper, subscribe_loop};
 use crate::runtime::login_item_worker::LoginItemWorker;
 use crate::runtime::reconnect::{Clock, DriverDeps, DriverMsg, DriverSender, reconnect_driver};
 use crate::runtime::settings_worker::{ProfileRepo, SettingsRepo, SettingsWorker};
+use crate::runtime::system::{MonitorGuard, SystemMonitor, SystemSink};
 use crate::runtime::{UiMsg, UiSink, spawn_traced};
 
 /// How long [`Controller::shutdown`] lets the runtime's tasks finish.
@@ -135,6 +150,11 @@ pub struct ControllerDeps<C: Clock> {
     /// The cancelled-drop marker's directory (`~/Library/Application Support/<bundle id>/` in
     /// the app); `None` keeps a `Cancel reconnect` for this run only.
     pub marker_dir: Option<PathBuf>,
+    /// The sleep/wake and network monitors (task 014; the macOS adapters in the app, fakes or
+    /// none in tests).
+    pub monitors: Vec<Box<dyn SystemMonitor>>,
+    /// How long the will-sleep `Suspend` waits for its reply (`SUSPEND_WAIT` in the app).
+    pub suspend_wait: Duration,
 }
 
 /// The menu's controller. See the module docs.
@@ -159,6 +179,9 @@ pub struct Controller {
     last_active: Option<ProfileId>,
     app: AppSnapshot,
     launch: LaunchRule,
+    monitors: Vec<Box<dyn MonitorGuard>>,
+    prompt: PromptState,
+    prompt_wish: WindowWish,
 }
 
 /// Logs a launch rule's skip (one `launch_connect_skipped` line with its reason tag).
@@ -225,11 +248,23 @@ impl Controller {
                     clock: deps.clock,
                     random: deps.random,
                     marker_dir: deps.marker_dir,
+                    suspend_wait: deps.suspend_wait,
                 },
                 driver_rx,
                 driver_tx.clone(),
             ),
         );
+        let mut monitors = Vec::new();
+        for monitor in deps.monitors {
+            match monitor.start(SystemSink::new(driver_tx.clone())) {
+                Ok(guard) => monitors.push(guard),
+                Err(e) => tracing::warn!(
+                    event = "system_monitor_failed",
+                    monitor = monitor.name(),
+                    error = %e
+                ),
+            }
+        }
         let entries = deps.profiles.iter().map(ProfileEntry::of).collect();
         let mut model = UiModel::new(entries, deps.profiles_unreadable, deps.now);
         model.set_default(deps.app_settings.settings.default_profile());
@@ -262,6 +297,9 @@ impl Controller {
             last_active: None,
             app: deps.app_settings,
             launch,
+            monitors,
+            prompt: PromptState::new(),
+            prompt_wish: WindowWish::None,
         })
     }
 
@@ -344,19 +382,22 @@ impl Controller {
                     state: state.clone(),
                     first,
                 });
+                let fx = self.prompt.on_state(&state);
+                self.run_prompt(fx);
                 self.model.on_state(state, now, wall_now)
             }
-            UiMsg::Reconnect(view) => {
-                self.model.on_reconnect(view);
-                Vec::new()
-            }
+            UiMsg::Reconnect(view) => self.model.on_reconnect(view),
             UiMsg::HelperDown => {
                 self.model.on_helper_down();
+                let fx = self.prompt.on_helper_down();
+                self.run_prompt(fx);
                 Vec::new()
             }
             UiMsg::ConnectOutcome(click, outcome) => {
-                self.model.on_connect_outcome(click, outcome);
-                Vec::new()
+                let effects = self.model.on_connect_outcome(click, outcome);
+                let fx = self.prompt.on_connect_outcome(click, outcome);
+                self.run_prompt(fx);
+                effects
             }
             UiMsg::DisconnectDone(click) => {
                 self.model.on_disconnect_done(click);
@@ -369,6 +410,22 @@ impl Controller {
             }
             UiMsg::SettingsDone(result) => {
                 self.on_settings_done(*result);
+                Vec::new()
+            }
+            UiMsg::Prompt(msg) => {
+                let fx = self.prompt.update(msg);
+                self.run_prompt(fx);
+                Vec::new()
+            }
+            UiMsg::PromptProbe { probe, result } => {
+                self.prompt.on_probe(probe, result);
+                Vec::new()
+            }
+            UiMsg::PasswordSaved {
+                profile_id,
+                outcome,
+            } => {
+                self.model.on_password_saved(profile_id, outcome);
                 Vec::new()
             }
             UiMsg::LoginItemDone(result) => {
@@ -392,7 +449,104 @@ impl Controller {
         if control == Control::Continue {
             self.sync_active();
         }
+        self.model.set_prompt_open(self.prompt.profile());
         control
+    }
+
+    /// The password prompt's window could not be opened (task 012): the prompt closes, nothing
+    /// is sent or stored, and the menu's Profile items are enabled again.
+    pub fn prompt_window_failed(&mut self) {
+        let fx = self.prompt.on_window_failed();
+        self.run_prompt(fx);
+        self.prompt_wish = WindowWish::None;
+        self.model.set_prompt_open(self.prompt.profile());
+    }
+
+    /// The password prompt's view, while it is open (task 012).
+    #[must_use]
+    pub fn prompt_view(&self) -> Option<PromptView> {
+        self.prompt.view()
+    }
+
+    /// The password prompt's field as the renderer gets it ([`Secret::Edit`] only while it waits
+    /// for input), while it is open.
+    pub fn prompt_edit(&mut self) -> Option<Secret<'_>> {
+        self.prompt.edit()
+    }
+
+    /// What the tray should do with the password prompt's window since the last call.
+    pub const fn take_prompt_wish(&mut self) -> WindowWish {
+        std::mem::replace(&mut self.prompt_wish, WindowWish::None)
+    }
+
+    /// Runs the password prompt's effects (see the module docs).
+    fn run_prompt(&mut self, effects: Vec<PromptEffect>) {
+        for effect in effects {
+            match effect {
+                PromptEffect::Show => self.prompt_wish = WindowWish::Show,
+                PromptEffect::Close => self.prompt_wish = WindowWish::Close,
+                PromptEffect::Probe {
+                    probe,
+                    profile_id,
+                    username,
+                } => {
+                    let sent = self
+                        .worker
+                        .as_ref()
+                        .is_some_and(|w| w.probe(probe, profile_id, username));
+                    if !sent {
+                        tracing::error!(event = "settings_worker_gone");
+                    }
+                }
+                PromptEffect::Store {
+                    profile_id,
+                    username,
+                    password,
+                } => {
+                    let sent = self
+                        .worker
+                        .as_ref()
+                        .is_some_and(|w| w.store_password(profile_id, username, password));
+                    if !sent {
+                        tracing::error!(event = "settings_worker_gone");
+                    }
+                }
+                PromptEffect::Connect {
+                    profile_id,
+                    password,
+                } => self.prompt_connect(profile_id, password),
+            }
+        }
+    }
+
+    /// Sends the prompt's `Connect` of `id` as a click of the menu model, or tells the prompt
+    /// the start was refused.
+    fn prompt_connect(&mut self, id: ProfileId, password: ocui_core::credentials::Password) {
+        let Some(click) = self.model.begin_prompt_connect(id) else {
+            let fx = self.prompt.on_start_refused();
+            self.run_prompt(fx);
+            return;
+        };
+        self.prompt.on_click_started(click);
+        self.drive(DriverMsg::UserConnect);
+        if !self.spawn_connect(id, click, PasswordSource::Typed(password)) {
+            let effects = self.model.on_connect_outcome(click, ConnectOutcome::Failed);
+            debug_assert!(effects.is_empty(), "Failed asks nothing");
+            let fx = self
+                .prompt
+                .on_connect_outcome(click, ConnectOutcome::Failed);
+            self.run_prompt(fx);
+        }
+    }
+
+    /// Opens the password prompt for `id` (an [`Effect::AskPassword`]).
+    fn ask_password(&mut self, id: ProfileId, cause: ocui_core::password_prompt::Cause) {
+        let Some(profile) = self.profiles.iter().find(|p| p.id() == id).cloned() else {
+            tracing::warn!(event = "password_prompt_skipped", profile_id = %id, reason = "unknown_profile");
+            return;
+        };
+        let fx = self.prompt.open(&profile, cause);
+        self.run_prompt(fx);
     }
 
     /// The Settings window's view, while it is open.
@@ -472,12 +626,14 @@ impl Controller {
         }
     }
 
-    /// A job's result: the menu's Profiles first, then the window.
+    /// A job's result: the menu's Profiles first, then the password prompt, then the window.
     fn on_settings_done(&mut self, result: JobResult) {
         let entries = result.list.iter().map(ProfileEntry::of).collect();
         self.model.set_profiles(entries, result.read_only.is_some());
         self.profiles.clone_from(&result.list);
         self.drive(DriverMsg::Profiles(result.list.clone()));
+        let fx = self.prompt.on_profiles(&result.list);
+        self.run_prompt(fx);
         self.settings_update(SettingsMsg::Worker(result));
     }
 
@@ -495,10 +651,12 @@ impl Controller {
             match effect {
                 Effect::Connect(id, click) => {
                     self.drive(DriverMsg::UserConnect);
-                    if !self.connect(id, click) {
-                        self.model.on_connect_outcome(click, ConnectOutcome::Failed);
+                    let source = PasswordSource::Keychain(Arc::clone(&self.store));
+                    if !self.spawn_connect(id, click, source) {
+                        queue.extend(self.model.on_connect_outcome(click, ConnectOutcome::Failed));
                     }
                 }
+                Effect::AskPassword(id, cause) => self.ask_password(id, cause),
                 Effect::Disconnect(id, click) => {
                     self.drive(DriverMsg::UserDisconnect);
                     if !self.disconnect(id, click) {
@@ -508,6 +666,11 @@ impl Controller {
                 Effect::OpenLogs => self.open_logs(),
                 Effect::AskQuit => {
                     let choice = self.desktop.ask_quit();
+                    // Leaving drops the password prompt (and any password it holds) at once.
+                    if choice != QuitChoice::Cancel && self.prompt.profile().is_some() {
+                        self.prompt.on_quit();
+                        self.prompt_wish = WindowWish::Close;
+                    }
                     queue.extend(self.model.on_quit_answer(choice, now));
                 }
                 Effect::WarnQuitTimeout => tracing::warn!(event = "quit_wait_timeout"),
@@ -523,6 +686,11 @@ impl Controller {
                         let _ = state.on_agent_quit();
                         self.window_wish = WindowWish::Close;
                     }
+                    // Quit drops the password prompt (and any password it holds).
+                    if self.prompt.profile().is_some() {
+                        self.prompt.on_quit();
+                        self.prompt_wish = WindowWish::Close;
+                    }
                     return Control::Exit(code);
                 }
             }
@@ -535,9 +703,10 @@ impl Controller {
         let _ = self.driver_tx.send(msg);
     }
 
-    /// Spawns the Connect task of click `click`; `false` when none was spawned (no runtime, or
-    /// `id` is not a known Profile), so the caller applies the click's `Failed` itself.
-    fn connect(&self, id: ocui_core::profile::ProfileId, click: ClickId) -> bool {
+    /// Spawns the Connect task of click `click` with the password from `source`; `false` when
+    /// none was spawned (no runtime, or `id` is not a known Profile), so the caller applies the
+    /// click's `Failed` itself.
+    fn spawn_connect(&self, id: ProfileId, click: ClickId, source: PasswordSource) -> bool {
         let (Some(runtime), Some(keeper)) = (&self.runtime, &self.keeper_tx) else {
             return false;
         };
@@ -550,7 +719,7 @@ impl Controller {
             connect_task(
                 self.socket.clone(),
                 profile,
-                Arc::clone(&self.store),
+                source,
                 keeper.clone(),
                 ClickResult::new(Arc::clone(&self.sink), click, ResultKind::Connect),
             ),
@@ -589,15 +758,18 @@ impl Controller {
         }
     }
 
-    /// Stops the workers: drops the Settings state and joins the Settings worker and then the
-    /// login-item worker (their queued jobs run first), ends the subscription, shuts the runtime down (its tasks are dropped,
-    /// with their keeper senders), then drains and joins the cookie keeper, so every queued
+    /// Stops the workers: stops the system monitors (task 014), ends the subscription, drops the
+    /// Settings state and the password prompt (task 012), joins the Settings worker and then the
+    /// login-item worker (their queued jobs run first), shuts the runtime down (its tasks are
+    /// dropped, with their keeper senders), then drains and joins the cookie keeper, so every queued
     /// cookie delete (the `UserDisconnect` of `Disconnect and Quit`) runs before this returns.
     /// Runs on the main thread at exit; a Keychain prompt raised by a queued delete holds it.
     /// Returns the keeper's state (`None` when its thread panicked).
     pub fn shutdown(mut self) -> Option<KeeperCore> {
+        self.monitors.clear();
         let _ = self.shutdown_tx.send(true);
         self.settings = None;
+        self.prompt.on_quit();
         if let Some(worker) = self.worker.take() {
             let _ = worker.finish();
         }
