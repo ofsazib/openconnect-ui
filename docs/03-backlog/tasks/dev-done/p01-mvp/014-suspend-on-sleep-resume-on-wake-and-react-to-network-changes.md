@@ -48,6 +48,7 @@ change, recover at once instead of waiting for a timeout.
 - 010's policy gains the inputs `Sleep`, `Wake`, `NetworkChanged`, `NetworkLost`, `NetworkBack` and the states `Suspended`, `Resuming`, `Offline`; the Agent also sends `Kick` on `NetworkBack` while `Connected`; and the
   rule that a `Suspended` state isn't a failure (it doesn't count toward the 8 attempts).
 - Menu (009): `Suspended` (Tunnel or policy) shows the disconnected icon and status `Paused for sleep — <name>`, unless the policy gave up: a `GaveUp` view wins over a Tunnel `Suspended` and shows 010's give-up row (`Error: <text> — gave up after <n> attempts`, its icon), as for `Idle`/`Exited`; policy `Offline` shows the reconnecting icon and status `Waiting for network — <name>`.
+- Sleep while `AwaitingOtp` (task 018) → `Suspend` ends the run.
 
 ## 3. Out of Scope
 

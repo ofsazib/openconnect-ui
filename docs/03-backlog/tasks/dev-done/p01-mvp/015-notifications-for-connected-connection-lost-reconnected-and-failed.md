@@ -39,6 +39,7 @@ started finishes — once per episode, never once per retry — using macOS noti
   sound) on the first notice; post; if denied or unavailable, log once at info and post nothing
   more.
 - Clicking a notice activates the Agent (macOS's default action; no notification delegate); the menu does not open by itself (Known limit 3).
+- `OtpRequested` (task 018) while the app isn't in front → notice `Code needed for <name>`.
 
 ## 3. Out of Scope
 

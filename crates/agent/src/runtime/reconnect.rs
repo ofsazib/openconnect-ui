@@ -188,6 +188,8 @@ pub enum DriverMsg {
     Quit,
     /// The user chose `Cancel reconnect`.
     Cancel,
+    /// The user cancelled the code dialog (task 018).
+    OtpCancelled,
     /// The Profile store changed (a Settings job ended, task 011): later attempts connect
     /// these Profiles; a Profile no longer listed is unknown from now on, and the policy ends
     /// when it was for that Profile (module docs).
@@ -284,6 +286,7 @@ const fn policy_profile(state: &State) -> Option<ProfileId> {
 const fn state_profile(state: &TunnelState) -> Option<ProfileId> {
     match state {
         TunnelState::Connecting { profile_id }
+        | TunnelState::AwaitingOtp { profile_id }
         | TunnelState::Connected { profile_id, .. }
         | TunnelState::Exited { profile_id, .. }
         | TunnelState::Suspended { profile_id, .. } => Some(*profile_id),
@@ -422,6 +425,7 @@ pub async fn reconnect_driver<C: Clock>(
             Some(DriverMsg::UserDisconnect) => inputs.push(Input::UserDisconnect),
             Some(DriverMsg::Quit) => inputs.push(Input::Quit),
             Some(DriverMsg::Cancel) => inputs.push(Input::Cancel),
+            Some(DriverMsg::OtpCancelled) => inputs.push(Input::OtpCancelled),
             Some(DriverMsg::Outcome { id, outcome }) => inputs.push(Input::Outcome {
                 id: *id,
                 outcome: *outcome,

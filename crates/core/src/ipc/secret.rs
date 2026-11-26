@@ -109,6 +109,17 @@ pub enum Secret {
     Cookie(SessionCookie),
 }
 
+impl Secret {
+    /// Which stdin flag openconnect runs with for this secret (exhaustive: no default arm).
+    #[must_use]
+    pub const fn auth(&self) -> crate::openconnect::AuthInput {
+        match self {
+            Self::Password(_) => crate::openconnect::AuthInput::Password,
+            Self::Cookie(_) => crate::openconnect::AuthInput::Cookie,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

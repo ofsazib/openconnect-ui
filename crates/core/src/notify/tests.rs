@@ -1171,3 +1171,98 @@ fn kinds() {
     assert_eq!(AuthAnswer::Error.kind(), "error");
     assert_eq!(AuthAnswer::Granted.kind(), "granted");
 }
+
+fn awaiting(id: ProfileId) -> TunnelState {
+    TunnelState::AwaitingOtp { profile_id: id }
+}
+
+/// Task 018 (D15, table W): `AwaitingOtp` is the connect in progress: armed and not in a run it
+/// binds, the bound Profile's keeps the binding, another Profile's unbinds; `OtpCancelled`
+/// changes nothing; `AwaitingOtp` alone gives no event.
+#[test]
+fn awaiting_otp_watch_rows() {
+    let idle = State::Idle;
+    let mut w = Watch::new();
+    w.step(Input::UserConnect, &idle, &idle);
+    assert_eq!(w.step(st(&awaiting(p())), &idle, &idle), None);
+    assert_eq!(w, bound(p()));
+    let mut w = bound(p());
+    assert_eq!(w.step(st(&awaiting(p())), &idle, &idle), None);
+    assert_eq!(w, bound(p()));
+    let mut w = bound(p());
+    w.step(st(&awaiting(q())), &idle, &idle);
+    assert_eq!(w, Watch::new());
+    // Armed inside a run: not a user connect.
+    let mut w = Watch::new();
+    w.step(Input::UserConnect, &idle, &idle);
+    w.step(st(&awaiting(p())), &attempting(p()), &attempting(p()));
+    assert_ne!(w, bound(p()));
+    let mut w = bound(p());
+    assert_eq!(w.step(Input::OtpCancelled, &idle, &idle), None);
+    assert_eq!(w, bound(p()));
+}
+
+/// Task 018 (D15): a user connect that waits for a code and ends `OtpTimeout` /
+/// `UnexpectedPrompt` gives one `Failed` with 009's text; a policy attempt whose code dialog is
+/// cancelled gives one `Failed` with `code needed` (R2, `GaveUp(OtpNeeded)`).
+#[test]
+fn otp_episodes_with_the_real_policy() {
+    for reason in [ExitReason::OtpTimeout, ExitReason::UnexpectedPrompt] {
+        let mut r = Run::new();
+        r.state(&TunnelState::Idle {});
+        r.feed(Input::UserConnect);
+        r.state(&connecting(p()));
+        r.state(&awaiting(p()));
+        r.state(&exited(p(), reason.clone(), false));
+        assert_eq!(
+            r.events,
+            vec![Event::Failed {
+                profile_id: p(),
+                reason: reason.kind(),
+                text: reason_text(&reason)
+            }],
+            "{reason:?}"
+        );
+    }
+    let mut r = Run::new();
+    r.state(&connected(p(), "10.0.0.1"));
+    r.state(&exited(p(), net(), true));
+    r.events.clear();
+    r.tick();
+    let id = r.attempt.unwrap();
+    r.feed(Input::Outcome {
+        id,
+        outcome: AttemptOutcome::Sent,
+    });
+    r.state(&connecting(p()));
+    r.state(&awaiting(p()));
+    assert_eq!(r.events, Vec::new());
+    r.feed(Input::OtpCancelled);
+    assert_eq!(
+        r.events,
+        vec![Event::Failed {
+            profile_id: p(),
+            reason: GiveUpReason::OtpNeeded.kind(),
+            text: "code needed"
+        }]
+    );
+}
+
+/// Task 018 (D15, table T): `CodeNeeded` → title `Code needed for <name>`, empty body, the
+/// Profile id as identifier and thread id; `Debug` holds no name.
+#[test]
+fn code_needed_notice() {
+    let e = Event::CodeNeeded { profile_id: p() };
+    let n = Notice::render(&e, &work());
+    assert_eq!(n.title(), "Code needed for Work");
+    assert_eq!(n.body(), "");
+    assert_eq!(n.kind(), NoticeKind::CodeNeeded);
+    assert_eq!(n.kind().kind(), "code_needed");
+    assert_eq!(e.profile_id(), p());
+    assert_eq!(n.identifier(), P);
+    assert_eq!(n.thread_id(), P);
+    for text in [format!("{n:?}"), format!("{e:?}")] {
+        assert!(!text.contains("Work"), "{text}");
+        assert!(text.contains("code_needed") && text.contains(P), "{text}");
+    }
+}

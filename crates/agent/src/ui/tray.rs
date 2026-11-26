@@ -12,6 +12,9 @@
 //! The password prompt (task 012) is a second egui window on the same loop, in one slot (so at
 //! most one exists), made, focused and dropped the same way; its title follows the view.
 //!
+//! The one-time code dialog (task 018) is a third egui window in its own slot, handled like the
+//! password prompt; it is redrawn when its countdown text changes.
+//!
 //! The trust window (task 013) is another egui window (one instance), opened, focused and
 //! dropped by the controller's trust wish; its title is the view's (`Trust this server?` /
 //! `Server identity changed`), its close button sends `TrustMsg::CloseRequested`. Window and
@@ -35,10 +38,11 @@ use winit::window::WindowId;
 
 use super::controller::{Control, Controller, ControllerDeps, WindowWish, wall_now};
 use super::icon::icon_rgba;
-use super::{prompt_view, settings_view, trust_view};
+use super::{otp_view, prompt_view, settings_view, trust_view};
 use crate::platform::egui_window::EguiWindow;
 use crate::runtime::helper_client::FIRST_EVENT_DEADLINE;
 use crate::runtime::{UiMsg, UiSink};
+use ocui_core::otp_prompt::OtpMsg;
 use ocui_core::password_prompt::PromptMsg;
 use ocui_core::settings_model::SettingsMsg;
 use ocui_core::trust_model::TrustMsg;
@@ -112,6 +116,8 @@ struct TrayApp {
     settings_window: Option<EguiWindow>,
     prompt_window: Option<(EguiWindow, String)>,
     trust_window: Option<EguiWindow>,
+    otp_window: Option<(EguiWindow, String)>,
+    otp_countdown: String,
 }
 
 /// The Settings window's attributes: title, about 640×420, resizable, with a minimum size.
@@ -145,6 +151,17 @@ pub fn trust_window_attributes(title: &str) -> winit::window::WindowAttributes {
         .with_title(title)
         .with_inner_size(winit::dpi::LogicalSize::new(f64::from(w), f64::from(h)))
         .with_resizable(false)
+}
+
+/// The code dialog's attributes: `title`, 380×200, not resizable, always on top (task 018).
+#[must_use]
+pub fn otp_window_attributes(title: &str) -> winit::window::WindowAttributes {
+    let [w, h] = otp_view::SIZE;
+    winit::window::WindowAttributes::default()
+        .with_title(title)
+        .with_inner_size(winit::dpi::LogicalSize::new(f64::from(w), f64::from(h)))
+        .with_resizable(false)
+        .with_window_level(winit::window::WindowLevel::AlwaysOnTop)
 }
 
 fn build_menu(view: &View) -> Result<(Menu, Option<MenuItem>)> {
@@ -195,6 +212,7 @@ impl TrayApp {
         self.settings_window = None;
         self.prompt_window = None;
         self.trust_window = None;
+        self.otp_window = None;
         self.tray = None;
         self.shown = None;
         if let Some(controller) = self.controller.take() {
@@ -252,6 +270,7 @@ impl TrayApp {
         }
         self.apply_prompt_wish(event_loop, redraw);
         self.apply_trust_wish(event_loop, redraw);
+        self.apply_otp_wish(event_loop, redraw);
     }
 
     /// Opens, focuses or drops the password prompt's window as the controller asked; keeps its
@@ -291,6 +310,70 @@ impl TrayApp {
         }
         if redraw && let Some((w, _)) = &self.prompt_window {
             w.request_redraw();
+        }
+    }
+
+    /// Opens, focuses or drops the code dialog's window as the controller asked (task 018); keeps
+    /// its title in step with the view; with `redraw`, an open window is redrawn.
+    fn apply_otp_wish(&mut self, event_loop: &ActiveEventLoop, redraw: bool) {
+        let Some(controller) = self.controller.as_mut() else {
+            return;
+        };
+        let now = Instant::now();
+        let view = controller.otp_view(now);
+        // The countdown changes on a Tick too: redraw when its text changed.
+        let countdown = view
+            .as_ref()
+            .map_or_else(String::new, |v| v.countdown.clone());
+        let redraw = redraw || countdown != self.otp_countdown;
+        self.otp_countdown = countdown;
+        let title = view.map(|v| v.title);
+        match controller.take_otp_wish() {
+            WindowWish::None => {}
+            WindowWish::Close => self.otp_window = None,
+            WindowWish::Show => match (&self.otp_window, &title) {
+                (Some((w, _)), _) => w.focus(),
+                (None, Some(t)) => {
+                    match EguiWindow::open(event_loop, otp_window_attributes(t), self.proxy.clone())
+                    {
+                        Ok(w) => self.otp_window = Some((w, t.clone())),
+                        Err(e) => {
+                            tracing::error!(event = "otp_prompt_window_failed", reason = %e);
+                            // No window to answer: cancel the code, so nothing waits on it.
+                            controller.otp_window_failed(now);
+                        }
+                    }
+                }
+                (None, None) => {}
+            },
+        }
+        if let (Some((w, shown)), Some(t)) = (&mut self.otp_window, title)
+            && *shown != t
+        {
+            w.set_title(&t);
+            *shown = t;
+        }
+        if redraw && let Some((w, _)) = &self.otp_window {
+            w.request_redraw();
+        }
+    }
+
+    /// Draws one code dialog frame and sends its messages to the controller (task 018).
+    fn draw_otp(&mut self, event_loop: &ActiveEventLoop) {
+        let (Some((window, _)), Some(controller)) = (&mut self.otp_window, &mut self.controller)
+        else {
+            return;
+        };
+        let Some(view) = controller.otp_view(Instant::now()) else {
+            self.otp_window = None;
+            return;
+        };
+        let mut msgs = Vec::new();
+        window.frame(|ui| {
+            msgs = otp_view::draw(ui, &view, controller.otp_edit());
+        });
+        for msg in msgs {
+            self.dispatch(event_loop, UiMsg::Otp(msg));
         }
     }
 
@@ -433,6 +516,16 @@ impl ApplicationHandler<UserEvent> for TrayApp {
     fn resumed(&mut self, _event_loop: &ActiveEventLoop) {}
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
+        if let Some((window, _)) = self.otp_window.as_mut().filter(|(w, _)| w.id() == id) {
+            match event {
+                WindowEvent::CloseRequested => {
+                    self.dispatch(event_loop, UiMsg::Otp(OtpMsg::CloseRequested));
+                }
+                WindowEvent::RedrawRequested => self.draw_otp(event_loop),
+                other => window.on_event(&other),
+            }
+            return;
+        }
         if let Some((window, _)) = self.prompt_window.as_mut().filter(|(w, _)| w.id() == id) {
             match event {
                 WindowEvent::CloseRequested => {
@@ -485,6 +578,12 @@ impl ApplicationHandler<UserEvent> for TrayApp {
                 } else if let Some(w) = self.trust_window.as_mut().filter(|w| w.id() == e.window_id)
                 {
                     w.on_accesskit(&e.window_event);
+                } else if let Some((w, _)) = self
+                    .otp_window
+                    .as_mut()
+                    .filter(|(w, _)| w.id() == e.window_id)
+                {
+                    w.on_accesskit(&e.window_event);
                 }
                 return;
             }
@@ -507,12 +606,17 @@ impl ApplicationHandler<UserEvent> for TrayApp {
             w.poll_repaint(now);
             w.repaint_at().filter(|at| *at > now)
         });
+        let otp_at = self.otp_window.as_ref().and_then(|(w, _)| {
+            w.poll_repaint(now);
+            w.repaint_at().filter(|at| *at > now)
+        });
         if let Some(controller) = &self.controller {
             let next = [
                 controller.next_deadline(now),
                 window_at,
                 prompt_at,
                 trust_at,
+                otp_at,
             ]
             .into_iter()
             .flatten()
@@ -574,6 +678,8 @@ pub fn run(opts: TrayOptions) -> Result<u8> {
         settings_window: None,
         prompt_window: None,
         trust_window: None,
+        otp_window: None,
+        otp_countdown: String::new(),
     };
     event_loop
         .run_app(&mut app)
@@ -613,6 +719,21 @@ mod tests {
     fn prompt_window_attributes_match_the_task() {
         let a = prompt_window_attributes("Connect to Work");
         assert_eq!(a.title, "Connect to Work");
+        assert!(!a.resizable);
+        assert_eq!(
+            a.inner_size,
+            Some(winit::dpi::Size::Logical(winit::dpi::LogicalSize::new(
+                380.0, 200.0
+            )))
+        );
+        assert_eq!(a.window_level, winit::window::WindowLevel::AlwaysOnTop);
+    }
+
+    /// Task 018: the code dialog's title, size, fixed size and level.
+    #[test]
+    fn otp_window_attributes_match_the_task() {
+        let a = otp_window_attributes("Code for Work");
+        assert_eq!(a.title, "Code for Work");
         assert!(!a.resizable);
         assert_eq!(
             a.inner_size,
