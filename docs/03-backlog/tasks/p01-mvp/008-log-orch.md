@@ -24,6 +24,7 @@ task: 008 · branch: task/008-capture-store-and-reuse-the-session-cookie · secu
 - 2026-11-26 09:39 — plan review r1 FAIL: F4–F7 [wording] applied as written by the orchestrator; resume implementer with `plan review: fix` for F1–F3. Notes: STDBUF1 in env accepted (no secret, T27 asserts env); 020 reuse of R1 noted. Locked spec vocabulary line ("token from `openconnect --authenticate`") becomes imprecise under P — flagged to the human at hand-off, no edit.
 - 2026-11-26 10:36 — plan review r1 re-check: wording-only (F1 self-review text, F2 §8b doc-fix cell) → PASS with edits, applied as written; resume implementer with `plan review: passed`. Usage note: the resumed implementer's reported figures (54 tool uses, 54m 40s) look cumulative incl. idle wait; copied as reported.
 - 2026-11-26 12:30 — final-runs agent updated SHAs in 008-log-imp-r1.md's Commands-run table in place (an append-only log); accepted — values only, the round-1 build evidence moved to the merged HEAD. Pending for the PR stage: task-doc _Doc fixes_ rows (plan) and 009 doc rows are applied by the orchestrator before step 6.
+- 2026-11-26 12:31 — applied the plan's _Doc fixes_ rows for the 008 task doc (§2, §4c, AC2, AC3, §8 incl. Known limits 4–10, §8b, §9b, §10, §11) and the four 009 doc rows, plus 009's `Disconnect and Quit` AC (same site class as limit 8, named by plan review r1 F3) — before the code review so the reviewer checks the build against the updated doc.
 
 ## Related logs
 
