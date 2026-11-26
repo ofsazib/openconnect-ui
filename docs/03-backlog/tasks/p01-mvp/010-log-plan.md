@@ -558,3 +558,16 @@ None in the task doc or specs (Known limit 11 holds as written).
 | 8 Outbound order | N/A — local file | — |
 | 9 Stale text | pass | round 3 |
 
+
+## Fix Round 4
+
+Mode `fix`, size `small`. r3 F1: `DriverMsg::Profiles` must re-check the policy's own Profile.
+Fix: core `Input::ProfileGone(id)`; `Waiting{id}` → `Idle`, `Attempting{id}` → `Idle` +
+`CancelAttempt`; no marker, `user_stopped` unchanged; any other state or id → nothing. The driver
+feeds it when the new list lacks the Profile of a `Waiting` / `Attempting` policy.
+
+| source | test | red → green assertion | status |
+| --- | --- | --- | --- |
+| r3 F1 (core) | T8b `profile_gone_ends_policy_without_marker` | `ProfileGone(other)` → no change; `ProfileGone(own)` in `Waiting` → `Idle`, `[]`; in `Attempting` → `Idle`, `[CancelAttempt]`; `cancelled` stays `None`; a later drop of that id starts `Waiting` | pass |
+| r3 F1 state matrix | T27 `transition_matrix` (4 × 16) | rows `GoneOwn` / `GoneOther` per state | pass |
+| r3 F1 (flow), siblings | T20m `settings_change_reaches_the_driver` | server edit → edited Profile sent; rename → `Reconnecting to Renamed (attempt 1) in 2 s…`; other Profile deleted → still waiting, `Connect` of the Profile; own Profile deleted while waiting / while attempting → view `None`, no `Reconnecting` / `gave up` text, after 10 min 0 / 1 `Connect`; deleted after `GaveUp` → give-up kept, 0 `Connect`. Red with the driver not feeding `ProfileGone`: the view never clears | pass |
