@@ -19,6 +19,8 @@ task: 017 · branch: task/017-universal-macos-13-bundle-and-idle-budget-check-ma
 | 2026-11-27 00:52 | 4    | orchestrator                            | `--pre-review` continue        |          |                         |         | origin/dev not moved since the merge                                                                                                                             |
 | 2026-11-27 01:01 | 4    | task-reviewer (Opus, normal)            | FAIL                           | 8m 49s   | 017-log-rev-r1.md       | 7f6eef2 | F1 app-perf.sh G6 lets multi-line `ps` output through (needs permanent test); F2 [wording] README open-set claim (applied)                                       |
 | 2026-11-27 01:03 | 5    | orchestrator                            | `Changes Requested`, round 2   |          |                         |         | size full, approach: change, fresh implementer                                                                                                                   |
+| 2026-11-27 01:10 | 2    | task-implementer (Opus, fix, fresh)     | green                          | 8m 11s   | 017-log-imp-r2.md       | 56458bf | F1: closed character allow-list over the whole `ps` output (approach: closed list + stated limit F1-1); permanent tests                                          |
+| 2026-11-27 01:10 | 4    | orchestrator                            | `--pre-review` continue        |          |                         |         | origin/dev not moved                                                                                                                                             |
 
 ## Decisions
 
@@ -47,6 +49,7 @@ task: 017 · branch: task/017-universal-macos-13-bundle-and-idle-budget-check-ma
 - 2026-11-27 01:03 — note N6 (defer, needs a task): NFR-PERF-001 RSS miss, real `make perf` peak 66.8 MB vs 30 MB (task §8 Known limit 3) — Bug task at hand-off.
 - 2026-11-27 01:03 — note N7 (defer, needs a task): scope `make security`'s gitleaks commit scan to HEAD so parallel worktrees don't fail each other's gate.
 - 2026-11-27 01:03 — note N8 (accept): README "runs on … Intel" is the spec's support statement; Intel compiled only here (Known limit 1, QA step).
+- 2026-11-27 01:10 — approach pick (F1): closed list plus stated limits — character allow-list `[0-9. ]` over the whole `ps` output before the two-field split; stated limit: bash drops NUL and trailing newlines in `$(…)` (plan Known limit F1-1, script comment).
 
 ## Related logs
 
