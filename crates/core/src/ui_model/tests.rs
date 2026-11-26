@@ -119,7 +119,7 @@ fn assert_fixed_tail(v: &View) {
         v.items[n - 4..],
         [
             ItemSpec::Separator,
-            ItemSpec::item(MenuId::Settings, "Settings…", false, false),
+            ItemSpec::item(MenuId::Settings, "Settings…", true, false),
             ItemSpec::item(MenuId::ViewLogs, "View logs", true, false),
             ItemSpec::item(MenuId::Quit, "Quit", true, false),
         ]
@@ -647,7 +647,7 @@ fn menu_id_parse_closed() {
     let (mut m, t0) = model(work());
     m.on_state(TunnelState::Idle {}, t0, WALL);
     assert_eq!(m.on_click(MenuId::Profile(id(UNKNOWN)), t0), []);
-    for disabled in [MenuId::Status, MenuId::Settings, MenuId::NoProfiles] {
+    for disabled in [MenuId::Status, MenuId::NoProfiles] {
         assert_eq!(m.on_click(disabled, t0), []);
     }
     assert_eq!(m.on_click(MenuId::ViewLogs, t0), [Effect::OpenLogs]);
@@ -761,7 +761,7 @@ fn zero_profiles_menu() {
                 ItemSpec::Separator,
                 ItemSpec::item(MenuId::NoProfiles, label, false, false),
                 ItemSpec::Separator,
-                ItemSpec::item(MenuId::Settings, "Settings…", false, false),
+                ItemSpec::item(MenuId::Settings, "Settings…", true, false),
                 ItemSpec::item(MenuId::ViewLogs, "View logs", true, false),
                 ItemSpec::item(MenuId::Quit, "Quit", true, false),
             ]
@@ -1287,5 +1287,115 @@ fn fresh_state_list_is_closed() {
                 "{what:?} × {name}"
             );
         }
+    }
+}
+
+/// A state set-up step of a table row.
+type Step = Box<dyn Fn(&mut UiModel, Instant)>;
+
+/// Task 011 T26: `Settings…` is enabled in every state and opens the window; while a Quit
+/// waits a click does nothing.
+#[test]
+fn settings_item_enabled_and_opens() {
+    let setups: Vec<(&str, Step)> = vec![
+        ("starting", Box::new(|_, _| {})),
+        ("down", Box::new(|m, _| m.on_helper_down())),
+        (
+            "idle",
+            Box::new(|m, t| drop(m.on_state(TunnelState::Idle {}, t, WALL))),
+        ),
+        (
+            "connected",
+            Box::new(|m, t| drop(m.on_state(connected(P1, WALL), t, WALL))),
+        ),
+        (
+            "pending click",
+            Box::new(|m, t| {
+                m.on_state(TunnelState::Idle {}, t, WALL);
+                let _ = connect_of(&m.on_click(MenuId::Profile(id(P1)), t));
+            }),
+        ),
+    ];
+    for (name, setup) in setups {
+        let (mut m, t0) = model(work());
+        setup(&mut m, t0);
+        assert_eq!(
+            m.view(t0).item(MenuId::Settings),
+            Some((true, false, "Settings…")),
+            "{name}"
+        );
+        assert_eq!(
+            m.on_click(MenuId::Settings, t0),
+            [Effect::OpenSettings],
+            "{name}"
+        );
+    }
+    let (mut m, t0) = model(work());
+    m.on_state(connected(P1, WALL), t0, WALL);
+    assert_eq!(m.on_click(MenuId::Quit, t0), [Effect::AskQuit]);
+    let _ = disconnect_of(&m.on_quit_answer(QuitChoice::DisconnectAndQuit, t0));
+    assert_eq!(m.on_click(MenuId::Settings, t0), []);
+}
+
+/// The id of the Profile item the view marks checked, if any.
+fn checked_profile(v: &View) -> Option<ProfileId> {
+    v.items.iter().find_map(|i| match i {
+        ItemSpec::Item {
+            id: MenuId::Profile(p),
+            checked: true,
+            ..
+        } => Some(*p),
+        _ => None,
+    })
+}
+
+/// Task 011 T27: `active_profile` is the Profile the view marks active, in each state.
+#[test]
+fn active_profile_matches_view() {
+    let cases: Vec<(&str, Step, Option<&str>)> = vec![
+        ("starting", Box::new(|_, _| {}), None),
+        (
+            "idle",
+            Box::new(|m, t| drop(m.on_state(TunnelState::Idle {}, t, WALL))),
+            None,
+        ),
+        (
+            "connecting P1",
+            Box::new(|m, t| drop(m.on_state(connecting(P1), t, WALL))),
+            Some(P1),
+        ),
+        (
+            "connected P1",
+            Box::new(|m, t| drop(m.on_state(connected(P1, WALL), t, WALL))),
+            Some(P1),
+        ),
+        (
+            "pending connect of P2",
+            Box::new(|m, t| {
+                m.on_state(TunnelState::Idle {}, t, WALL);
+                let _ = connect_of(&m.on_click(MenuId::Profile(id(P2)), t));
+            }),
+            None,
+        ),
+        (
+            "disconnecting after connected P1",
+            Box::new(|m, t| {
+                m.on_state(connected(P1, WALL), t, WALL);
+                m.on_state(TunnelState::Disconnecting {}, t, WALL);
+            }),
+            Some(P1),
+        ),
+        (
+            "exited P1",
+            Box::new(|m, t| drop(m.on_state(exited(P1, ExitReason::AuthFailed), t, WALL))),
+            None,
+        ),
+        ("down", Box::new(|m, _| m.on_helper_down()), None),
+    ];
+    for (name, setup, want) in cases {
+        let (mut m, t0) = model(three());
+        setup(&mut m, t0);
+        assert_eq!(m.active_profile(), want.map(id), "{name}");
+        assert_eq!(m.active_profile(), checked_profile(&m.view(t0)), "{name}");
     }
 }

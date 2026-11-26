@@ -175,6 +175,8 @@ pub enum Effect {
     OpenLogs,
     /// Ask the Quit question.
     AskQuit,
+    /// Open the Settings window, or focus it when it is open (task 011).
+    OpenSettings,
     /// Leave with this exit status.
     Exit(u8),
     /// Log that `Disconnect and Quit` stopped waiting.
@@ -314,6 +316,13 @@ impl UiModel {
         self.tunnel_up() || matches!(self.state(), Some(TunnelState::Disconnecting {}))
     }
 
+    /// The active Profile: the id the view marks active (checked, `Disconnect <name>`) while a
+    /// Tunnel is connecting, connected or disconnecting; `None` otherwise (task 011).
+    #[must_use]
+    pub fn active_profile(&self) -> Option<ProfileId> {
+        self.active().filter(|_| self.busy())
+    }
+
     /// The active Profile id, by the state's id only.
     fn active(&self) -> Option<ProfileId> {
         match self.state()? {
@@ -423,7 +432,8 @@ impl UiModel {
             MenuId::ViewLogs => vec![Effect::OpenLogs],
             MenuId::Quit if self.tunnel_up() => vec![Effect::AskQuit],
             MenuId::Quit => vec![Effect::Exit(0)],
-            MenuId::Status | MenuId::NoProfiles | MenuId::Settings => Vec::new(),
+            MenuId::Settings => vec![Effect::OpenSettings],
+            MenuId::Status | MenuId::NoProfiles => Vec::new(),
         }
     }
 
@@ -641,7 +651,7 @@ impl UiModel {
         }
         items.extend([
             ItemSpec::Separator,
-            ItemSpec::item(MenuId::Settings, "Settings…", false, false),
+            ItemSpec::item(MenuId::Settings, "Settings…", true, false),
             ItemSpec::item(MenuId::ViewLogs, "View logs", true, false),
             ItemSpec::item(MenuId::Quit, "Quit", true, false),
         ]);
