@@ -59,6 +59,7 @@ task: 009 · branch: task/009-tray-menu-with-connection-state-per-profile-connec
 - 2026-11-26 16:00 — r3 note Known limit 14 (lost update leaves the menu disabled) — accept — the stated cost of the human's option A; `Quit` stays enabled; guard note, already in task doc §8 and goes in the PR human-review section.
 - 2026-11-26 16:00 — r3 note Known limit 15 (`Failed` after the frame was written → a second `Connect`, password to the Helper only, refused `AlreadyConnected`) — defer to 010 (with its liveness check) — 010's doc doesn't carry it yet: hand-off lists it as "needs adding to 010"; guard + secret note, written in task doc §8 and the PR human-review section.
 - 2026-11-26 16:00 — r3 note Known limit 16 (controller no-spawn branch) — accept — unreachable in 009; 011 tests it.
+- 2026-11-26 16:02 — Prettier on the register and process-metrics re-padded whole tables and made PR #18 CONFLICTING before the merge try; reverted to dev's formatting with only the four register status cells and one metrics row changed.
 
 ## Related logs
 
