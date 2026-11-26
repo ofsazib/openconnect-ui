@@ -3,6 +3,8 @@
 #[cfg(target_os = "macos")]
 pub mod egui_window;
 #[cfg(target_os = "macos")]
+pub mod files;
+#[cfg(target_os = "macos")]
 mod keychain;
 #[cfg(target_os = "macos")]
 mod macos;
@@ -16,5 +18,5 @@ pub use macos::{
 
 #[cfg(not(target_os = "macos"))]
 compile_error!(
-    "the agent's platform module has only a macOS adapter (event_loop, home_var, app_support_dir, debug_assert_off_main, activate_app, MacDesktop, KeychainStore, EguiWindow); add one for this OS"
+    "the agent's platform module has only a macOS adapter (event_loop, home_var, app_support_dir, files, debug_assert_off_main, activate_app, MacDesktop, KeychainStore, EguiWindow); add one for this OS"
 );

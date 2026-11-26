@@ -1,6 +1,5 @@
-//! T30, T31: the cancelled-drop marker's codec and file I/O.
-
-use std::os::unix::fs::PermissionsExt as _;
+//! T30: the cancelled-drop marker's codec (its file I/O, T31 and T37, is the Agent's
+//! `runtime::marker_file`).
 
 use super::*;
 
@@ -126,67 +125,4 @@ fn codec_round_trip_and_refusals() {
     let at_cap = format!("{base}{}", "x".repeat(pad));
     assert_eq!(at_cap.len(), 1024);
     assert!(decode(at_cap.as_bytes()).is_ok());
-}
-
-/// T31: `load` / `save` cases: missing, saved, overwritten, mode 0600, leftover temp, a
-/// symlink, a directory, an oversize file, a malformed file, an unreadable file, and a save into
-/// a missing directory.
-#[test]
-fn load_and_save_cases() {
-    let dir = tempfile::tempdir().unwrap();
-    let d = dir.path();
-    assert_eq!(load(d), Ok(None));
-
-    save(d, marked()).unwrap();
-    assert_eq!(load(d), Ok(Some(marked())));
-    let mode = fs::metadata(d.join(MARKER_FILE_NAME))
-        .unwrap()
-        .permissions()
-        .mode()
-        & 0o7777;
-    assert_eq!(mode, 0o600);
-
-    fs::write(d.join(MARKER_TEMP_FILE_NAME), "leftover").unwrap();
-    let other = CancelledDrop::new(marked().profile_id(), 7);
-    save(d, other).unwrap();
-    assert_eq!(load(d), Ok(Some(other)));
-    assert!(!d.join(MARKER_TEMP_FILE_NAME).exists());
-
-    let path = d.join(MARKER_FILE_NAME);
-    fs::write(&path, "garbage =").unwrap();
-    assert_eq!(load(d), Err(MarkerError::Malformed));
-
-    fs::write(
-        &path,
-        "x".repeat(usize::try_from(MAX_MARKER_BYTES).unwrap() + 1),
-    )
-    .unwrap();
-    assert_eq!(load(d), Err(MarkerError::TooLarge));
-
-    fs::write(&path, encode(marked())).unwrap();
-    fs::set_permissions(&path, fs::Permissions::from_mode(0o000)).unwrap();
-    // Root reads a mode-000 file; only assert when the read is refused.
-    if File::open(&path).is_err() {
-        assert_eq!(
-            load(d),
-            Err(MarkerError::Io(io::ErrorKind::PermissionDenied))
-        );
-    }
-    fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
-
-    fs::remove_file(&path).unwrap();
-    let real = d.join("real.toml");
-    fs::write(&real, encode(marked())).unwrap();
-    std::os::unix::fs::symlink(&real, &path).unwrap();
-    assert_eq!(load(d), Err(MarkerError::NotRegularFile));
-
-    fs::remove_file(&path).unwrap();
-    fs::create_dir(&path).unwrap();
-    assert_eq!(load(d), Err(MarkerError::NotRegularFile));
-
-    let gone = d.join("missing-dir");
-    assert_eq!(
-        save(&gone, marked()),
-        Err(MarkerError::Io(io::ErrorKind::NotFound))
-    );
 }

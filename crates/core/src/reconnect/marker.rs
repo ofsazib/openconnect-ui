@@ -8,26 +8,18 @@
 //! (Unix seconds, 0..=`i64::MAX`). [`decode`] refuses (closed list) a file over
 //! [`MAX_MARKER_BYTES`], text that is not UTF-8 or not TOML, a missing, unknown, duplicate or
 //! wrongly typed key, a non-canonical id, a negative `at`, and a `schema_version` other than
-//! one. [`load`] reads the file without following a symlink at the file's path; [`save`] writes
-//! temp file [`MARKER_TEMP_FILE_NAME`] (created with `O_EXCL`, mode 0600) → fsync → rename →
-//! fsync of the directory.
+//! one. This module is the codec only: the file I/O (an open that never follows a symlink nor
+//! blocks, checks on the opened handle, an atomic write) is the Agent's `runtime::marker_file`,
+//! which needs OS flags this crate doesn't take.
 
 use std::fmt::Write as _;
-#[cfg(unix)]
-use std::fs::{self, File, OpenOptions};
 use std::io;
-#[cfg(unix)]
-use std::io::{Read as _, Write as _};
-#[cfg(unix)]
-use std::os::unix::fs::OpenOptionsExt as _;
-#[cfg(unix)]
-use std::path::Path;
 
 use crate::profile::ProfileId;
 
 /// The marker's file name inside its directory.
 pub const MARKER_FILE_NAME: &str = "reconnect.toml";
-/// The temp file [`save`] writes before renaming it over [`MARKER_FILE_NAME`].
+/// The temp file the Agent writes before renaming it over [`MARKER_FILE_NAME`].
 pub const MARKER_TEMP_FILE_NAME: &str = ".reconnect.toml.tmp";
 /// The largest marker file read, in bytes; a larger file is refused before parsing.
 pub const MAX_MARKER_BYTES: u64 = 1024;
@@ -130,67 +122,6 @@ pub fn encode(marked: CancelledDrop) -> String {
         marked.profile_id, marked.at
     );
     s
-}
-
-/// Reads the marker in `dir`: `Ok(None)` when the file is missing.
-///
-/// # Errors
-///
-/// [`MarkerError::NotRegularFile`] for a symlink or a non-regular file at the path, an
-/// [`MarkerError::Io`] of a failed read, and every [`decode`] refusal.
-#[cfg(unix)]
-pub fn load(dir: &Path) -> Result<Option<CancelledDrop>, MarkerError> {
-    let path = dir.join(MARKER_FILE_NAME);
-    let meta = match fs::symlink_metadata(&path) {
-        Ok(m) => m,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(MarkerError::Io(e.kind())),
-    };
-    if !meta.file_type().is_file() {
-        return Err(MarkerError::NotRegularFile);
-    }
-    if meta.len() > MAX_MARKER_BYTES {
-        return Err(MarkerError::TooLarge);
-    }
-    let mut bytes = Vec::new();
-    File::open(&path)
-        .map_err(|e| MarkerError::Io(e.kind()))?
-        .take(MAX_MARKER_BYTES + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|e| MarkerError::Io(e.kind()))?;
-    decode(&bytes).map(Some)
-}
-
-/// Writes `marked` as the marker in `dir` (temp file, fsync, rename, directory fsync). A failure
-/// before the rename leaves the old file.
-///
-/// # Errors
-///
-/// [`MarkerError::Io`] of the step that failed.
-#[cfg(unix)]
-pub fn save(dir: &Path, marked: CancelledDrop) -> Result<(), MarkerError> {
-    let io = |e: io::Error| MarkerError::Io(e.kind());
-    let temp = dir.join(MARKER_TEMP_FILE_NAME);
-    match fs::remove_file(&temp) {
-        Ok(()) => {}
-        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-        Err(e) => return Err(io(e)),
-    }
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(&temp)
-        .map_err(io)?;
-    let written = file
-        .write_all(encode(marked).as_bytes())
-        .and_then(|()| file.sync_all());
-    drop(file);
-    if let Err(e) = written.and_then(|()| fs::rename(&temp, dir.join(MARKER_FILE_NAME))) {
-        let _ = fs::remove_file(&temp);
-        return Err(io(e));
-    }
-    File::open(dir).and_then(|d| d.sync_all()).map_err(io)
 }
 
 #[cfg(test)]

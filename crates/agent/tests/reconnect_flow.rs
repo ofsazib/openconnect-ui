@@ -21,6 +21,7 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
+use agent::runtime::marker_file;
 use agent::runtime::reconnect::Clock;
 use agent::runtime::{UiMsg, UiSink};
 use agent::ui::controller::{Control, Controller, ControllerDeps, Desktop};
@@ -927,7 +928,7 @@ fn restart_after_user_stop_table() {
     ] {
         let dir = tempfile::tempdir().unwrap();
         run_one(end, dir.path());
-        let written = marker::load(dir.path()).unwrap();
+        let written = marker_file::load(dir.path()).unwrap();
         if resumes {
             assert_eq!(written, None, "{end:?}");
         } else {
@@ -944,8 +945,8 @@ fn restart_after_user_stop_table() {
 
 /// T35 (F1, marker read cases): the marker file as run 2 finds it. A marker for this drop
 /// blocks the resume; no directory, no file, a marker of another drop, a malformed, oversize or
-/// other-version file, a symlink and a directory at the path are read as no marker and the
-/// policy resumes (the driver keeps running).
+/// other-version file, a symlink, a directory and a FIFO (r2 F1: the open doesn't block) at
+/// the path are read as no marker and the policy resumes (the driver keeps running).
 #[test]
 fn marker_read_cases_on_start() {
     #[derive(Debug)]
@@ -955,6 +956,7 @@ fn marker_read_cases_on_start() {
         File(&'a str),
         Symlink,
         Directory,
+        Fifo,
     }
     let this = marker::encode(CancelledDrop::new(id(P1), W));
     let other = marker::encode(CancelledDrop::new(id(P1), W - 1));
@@ -972,6 +974,7 @@ fn marker_read_cases_on_start() {
         ("version 2", Plant::File(&v2), true),
         ("symlink", Plant::Symlink, true),
         ("directory", Plant::Directory, true),
+        ("fifo", Plant::Fifo, true),
     ] {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join(MARKER_FILE_NAME);
@@ -984,6 +987,10 @@ fn marker_read_cases_on_start() {
                 std::os::unix::fs::symlink(&real, &path).unwrap();
             }
             Plant::Directory => std::fs::create_dir(&path).unwrap(),
+            Plant::Fifo => {
+                nix::unistd::mkfifo(&path, nix::sys::stat::Mode::from_bits_truncate(0o600))
+                    .unwrap();
+            }
         }
         let marker_dir = (!matches!(plant, Plant::NoDir)).then(|| dir.path().to_owned());
         let got = run_two(marker_dir, exited(P1, net(), W, true), W + 60);

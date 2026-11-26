@@ -14,7 +14,7 @@
 //! `RememberCancel` effect writes it there in `spawn_blocking`, awaited before the driver takes
 //! its next message. Load outcomes (closed table; none stops the driver):
 //!
-//! | `marker::load` result | policy built with |
+//! | [`marker_file::load`] result | policy built with |
 //! | --- | --- |
 //! | `Ok(Some(drop))` | that drop |
 //! | `Ok(None)` (no file), or no `marker_dir` | no marker |
@@ -60,12 +60,13 @@ use ocui_core::ipc::{
 use ocui_core::profile::{Profile, ProfileId};
 use ocui_core::reconnect::{
     AttemptId, AttemptOutcome, Auth, CancelledDrop, Effect, Factor, FailKind, Input, Policy,
-    RandomSource, ReconnectView, marker,
+    RandomSource, ReconnectView,
 };
 use tokio::sync::mpsc;
 use tracing::instrument::WithSubscriber as _;
 
 use super::helper_client::{self, ClientError};
+use super::marker_file;
 use super::{UiMsg, UiSink, spawn_blocking_traced};
 
 /// The driver's clock: monotonic time, wall time and an async timer.
@@ -189,7 +190,7 @@ pub struct DriverDeps<C: Clock> {
 /// Loads the marker (outcomes in the module docs' table).
 pub async fn load_marker(dir: Option<PathBuf>) -> Option<CancelledDrop> {
     let dir = dir?;
-    match spawn_blocking_traced(move || marker::load(&dir)).await {
+    match spawn_blocking_traced(move || marker_file::load(&dir)).await {
         Ok(Ok(found)) => found,
         Ok(Err(e)) => {
             tracing::warn!(event = "reconnect_marker_unreadable", error = ?e);
@@ -207,7 +208,7 @@ pub async fn save_marker(dir: Option<PathBuf>, marked: CancelledDrop) {
     let Some(dir) = dir else {
         return;
     };
-    match spawn_blocking_traced(move || marker::save(&dir, marked)).await {
+    match spawn_blocking_traced(move || marker_file::save(&dir, marked)).await {
         Ok(Ok(())) => tracing::info!(event = "reconnect_marker_saved"),
         Ok(Err(e)) => tracing::warn!(event = "reconnect_marker_save_failed", error = ?e),
         Err(_) => tracing::warn!(
@@ -256,43 +257,29 @@ pub async fn reconnect_driver<C: Clock>(
             () = sleep_opt(&deps.clock, deadline) => None,
         };
         let (now, wall) = (deps.clock.now(), deps.clock.wall());
-        if let Some(DriverMsg::Profiles(list)) = msg {
-            deps.profiles = list;
-            continue;
-        }
-        let rng = deps.random.as_mut();
-        let effects = match &msg {
-            Some(DriverMsg::State { state, first }) => {
-                let known = state_profile(state)
-                    .is_none_or(|id| deps.profiles.iter().any(|p| p.id() == id));
-                policy.step(
-                    Input::State {
-                        state,
-                        known,
-                        first: *first,
-                    },
-                    now,
-                    wall,
-                    rng,
-                )
+        let input = match &msg {
+            Some(DriverMsg::State { state, first }) => Input::State {
+                state,
+                known: state_profile(state)
+                    .is_none_or(|id| deps.profiles.iter().any(|p| p.id() == id)),
+                first: *first,
+            },
+            Some(DriverMsg::UserConnect) => Input::UserConnect,
+            Some(DriverMsg::UserDisconnect) => Input::UserDisconnect,
+            Some(DriverMsg::Quit) => Input::Quit,
+            Some(DriverMsg::Cancel) => Input::Cancel,
+            Some(DriverMsg::Outcome { id, outcome }) => Input::Outcome {
+                id: *id,
+                outcome: *outcome,
+            },
+            None => Input::Tick,
+            // Not a policy input: the list changes, no step runs.
+            Some(DriverMsg::Profiles(list)) => {
+                deps.profiles.clone_from(list);
+                continue;
             }
-            Some(DriverMsg::UserConnect) => policy.step(Input::UserConnect, now, wall, rng),
-            Some(DriverMsg::UserDisconnect) => policy.step(Input::UserDisconnect, now, wall, rng),
-            Some(DriverMsg::Quit) => policy.step(Input::Quit, now, wall, rng),
-            Some(DriverMsg::Cancel) => policy.step(Input::Cancel, now, wall, rng),
-            Some(DriverMsg::Outcome { id, outcome }) => policy.step(
-                Input::Outcome {
-                    id: *id,
-                    outcome: *outcome,
-                },
-                now,
-                wall,
-                rng,
-            ),
-            None => policy.step(Input::Tick, now, wall, rng),
-            // Taken above, before the policy: the policy never sees it.
-            Some(DriverMsg::Profiles(_)) => Vec::new(),
         };
+        let effects = policy.step(input, now, wall, deps.random.as_mut());
         for effect in effects {
             match effect {
                 Effect::Attempt {

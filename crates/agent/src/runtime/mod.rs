@@ -5,6 +5,7 @@ pub mod connect;
 pub mod cookies;
 pub mod helper_client;
 pub mod lazy_store;
+pub mod marker_file;
 pub mod reconnect;
 pub mod settings_worker;
 

@@ -172,7 +172,7 @@ Not security guards (no new boundary); the rule-5 shape still applies to each cl
 | guard | mechanism | invariant | threat line | allow-list (passes) | default branch / test |
 | --- | --- | --- | --- | --- | --- |
 | G1 trigger (changed in fix round 2) | by construction: the `(Idle/GaveUp, State)` rows above; final arm no-op; `Policy::new(cancelled)` is the only constructor (no `Default`), so the driver can't build a policy without deciding the marker | the policy starts only on the two trigger rows, never for the drop `(p, at)` equal to `cancelled` | protects against reconnecting after a user Disconnect / Quit in this Agent run, after a `Cancel reconnect` of the same drop in this run or (through the marker file) before an Agent restart, a never-connected user connect (`was_connected: false`), an unknown Profile, an old drop (age ≥ 600), a re-sent state; not against the Disconnect race across an Agent restart (Known limit 9), a marker that could not be read or written (Known limit 11) or a Helper that reports a wrong `was_connected` (out of scope) | `Exited{was_connected: true}` of a known id, age < 600, `(p, at)` ≠ `cancelled`, without `user_stopped` (live) / as the first state (resume): R7 kinds 1–3 | every other state sequence → `Idle`, no effect: T8 table + a state built in the test that no row names (`Disconnecting` → `Exited`); the cancelled drop → `Idle`: T32, T33, T34 |
-| G5 marker read (fix round 2) | parsed check: `marker::decode` (serde `deny_unknown_fields` into typed fields: `ProfileId::parse`, `u64` ≤ `i64::MAX`, `schema_version == 1`), size cap before parsing, `symlink_metadata` regular-file check | the policy is built with a marker only when the file is exactly the three-key v1 schema | protects against a malformed, oversize, symlinked or foreign file crashing the Agent or blocking the resume of a drop it doesn't name; not against a same-user process writing a valid marker (it can only stop a resume, never start one) | `Ok(Some(CancelledDrop))` from a regular file ≤ 1024 bytes with the three keys | every other file → `Err(_)` → no marker (resume rule unchanged), warning logged: T30 rows (incl. a nested table and a v1 UUID built in the test), T31, T35 |
+| G5 marker read (fix round 2) | parsed check: `marker::decode` (serde `deny_unknown_fields` into typed fields: `ProfileId::parse`, `u64` ≤ `i64::MAX`, `schema_version == 1`), size cap before parsing; (fix round 3) one open with `O_NOFOLLOW \| O_NONBLOCK \| O_NOCTTY` (`platform::files`), then the regular-file and size checks on the opened handle (`fstat`) and the read through it (`agent/src/runtime/marker_file.rs`) | the policy is built with a marker only when the file is exactly the three-key v1 schema | protects against a malformed, oversize, symlinked or foreign file crashing the Agent or blocking the resume of a drop it doesn't name; not against a same-user process writing a valid marker (it can only stop a resume, never start one) | `Ok(Some(CancelledDrop))` from a regular file ≤ 1024 bytes with the three keys | every other file → `Err(_)` → no marker (resume rule unchanged), warning logged: T30 rows (incl. a nested table and a v1 UUID built in the test), T31, T35 |
 | G2 give-up classes | exhaustive `match` over `ExitReason` and `AttemptOutcome`, no `_` arm (adding a variant fails to compile): `Attempting + Exited{p, r}` and `Attempting + Outcome{id, o}` are each one outer arm with an inner `match r` / `match o` | R4's table | a new reason silently retrying or silently giving up | R4 lists | compile-time; T4/T10 rows per variant |
 | G3 stale outcome | `AttemptId` equality; `Outcome` handled only in `Attempting` with the same id | an old attempt's outcome never moves a newer state | a late reply counting twice or reviving a cancelled run | `Outcome{id}` with the current id | other id / other state → ignored: T10 (id from an earlier attempt, and an id the test makes by running a second policy) |
 | G4 cancelled attempt | `Arc<AtomicBool>` checked after the frame is built, before the socket opens | after `CancelAttempt`, the attempt opens no socket unless it already had | a Connect sent after Cancel / user Connect | flag unset | flag set → return, zero frames: T17b (gated Keychain, real overlap) |
@@ -473,3 +473,88 @@ D14–D18 are for the orchestrator (the implementer doesn't edit the task doc or
 | 7 Doc fixes | pass | `grep -rn 'Application Support' docs/01-technical-specs README.md` → architecture.md:43, tech spec:28 (D17, D18); `grep -n 'no new guard' 010-…md` → front matter (D16); `grep -n 'Stored data' 010-…md` → D15 |
 | 8 Outbound order | N/A — the marker is a local file, no external write; the attempt path is unchanged | — |
 | 9 Stale text | pass | round 2; no open decision |
+
+## Fix Round 3
+
+Mode `fix`, size `full`, `approach: change`. Findings: r2 F1 (blocking, needs permanent test).
+r2 N1 (task 004's Profile store reader, same class) is deferred by the orchestrator to its own
+task; N2, N3 accepted. Before the fix: the origin/dev merge (task 011) was finished in this round
+(resolution in `010-log-imp-r3.md`).
+
+### Class-level fix planning
+
+| finding | rule it breaks | class | approach |
+| --- | --- | --- | --- |
+| F1 | the module doc claim ("`load` reads the file without following a symlink at the file's path") and Known limit 11 ("a marker the Agent can't read … is read as none": a FIFO hung the driver instead) | check-then-use on a path (TOCTOU) when reading external input from disk | **safe by construction**: the path is opened once, with `O_NOFOLLOW \| O_NONBLOCK \| O_NOCTTY`; every check (`fstat` type, size) and the read run on that one handle, so there is no second path lookup to race. `ELOOP` (a symlink) and every non-regular `fstat` type → `NotRegularFile`. The write path's only path re-open (the directory fsync) uses `O_DIRECTORY \| O_NONBLOCK`; its temp file is `O_CREAT \| O_EXCL` (never follows) and `rename` replaces a symlink, never its target |
+
+Where: core forbids OS crates (architecture.md _Boundaries_), and std has no names for these
+flags, so the file I/O moves out of `ocui_core::reconnect::marker` (codec, types and constants
+stay there) into the Agent: `crates/agent/src/runtime/marker_file.rs` (`load`, `save`, the
+handle check, the closed open-outcome table in its module docs), with the two flag opens and the
+`ELOOP` test in `crates/agent/src/platform/files.rs` (`nix`, already a workspace dependency, added
+to the Agent's macOS dependencies). The driver calls `marker_file::load` / `save`.
+
+Module doc claim, replacement text (core `marker.rs`): "This module is the codec only: the file
+I/O (an open that never follows a symlink nor blocks, checks on the opened handle, an atomic
+write) is the Agent's `runtime::marker_file`". Known limit 11 holds as written (every
+non-regular shape is now `NotRegularFile`, the open never blocks on a FIFO).
+
+App-wide class sweep: in this task's code the only disk reads/writes are the marker's
+(`git diff origin/dev...HEAD` for `symlink_metadata|metadata(|File::open|OpenOptions|fs::read`).
+Pre-existing siblings outside this task: the Profile store reader (r2 N1, deferred) and
+`agent/src/profiles.rs` `ensure_private_dir` (`symlink_metadata` then `set_permissions` by path,
+task 009 code) — listed for the orchestrator, not changed.
+
+### Merge integration (task 011)
+
+The Settings window (task 011) can add, edit and delete Profiles at run time; the driver held
+the Profile list from start. `DriverMsg::Profiles(list)`, sent by the controller after every
+Settings job (`on_settings_done`), replaces the driver's list without a policy step; the driver's
+`select!` is `biased` so a message queued before a deadline is taken before the timer's tick.
+
+### Tests (rows added to / changed in the Test table)
+
+| source | test | red → green assertion | status |
+| --- | --- | --- | --- |
+| G5 file I/O (moved) | T31 `agent/src/runtime/marker_file_tests.rs` `load_and_save_cases` | missing → `Ok(None)`; save → load equal, mode 0600; leftover temp removed, overwrite; malformed, oversize, mode 000 (when refused) → each error; save into a missing dir → `Io(NotFound)` (symlink and directory rows are now T37) | pass |
+| r2 F1, class table (7 shapes) | T37 `non_regular_shapes_are_refused_without_blocking` | at the path: symlink to a valid outside marker, dangling symlink, symlink to a FIFO, symlink to a directory, FIFO, directory, bound Unix socket → each `Err(NotRegularFile)` within a 3 s watchdog. Red with the open flags removed: the symlink row reads `Ok(Some(_))` | pass |
+| r2 F1 race probes | T38 `swap_races_never_follow_or_block` | a thread renames a regular marker (`at = 1`) and a symlink to an outside marker (`at = 7`) / a fresh FIFO over the path; 500 loads each: never `at = 7`, never blocked (watchdog), at least one regular read. Red with the flags removed: reads `at = 7` | pass |
+| r2 F1 write path | T38b `save_shapes` | `sync_dir` on a FIFO and on a regular file → `NotADirectory` within the watchdog; on a directory → ok; marker and temp paths symlinks to an outside file → save ok, target still `untouched`, load reads the new marker. Red with `O_DIRECTORY \| O_NONBLOCK` removed: blocks on the FIFO | pass |
+| r2 F1 (flow) | T35 `marker_read_cases_on_start` + row `fifo` | a FIFO at the path → resumes (driver alive, one frame) | pass |
+| merge 011 | T20m `agent/tests/reconnect_flow.rs` `settings_change_reaches_the_driver` | waiting, a Settings result with the Profile's server edited → the attempt's `Connect` carries the edited Profile; a result without the Profile → 0 `Connect` frames. Red without the controller's `DriverMsg::Profiles`: the old Profile is sent | pass |
+
+### Siblings (fix round 3)
+
+| sibling | same effect | covered? | test row or known limit |
+| --- | --- | --- | --- |
+| `marker_file::load` | reads disk input by path | one open, handle checks | T31, T37, T38, T35 |
+| `marker_file::save` temp create | writes by path | `O_CREAT \| O_EXCL` | T38b (temp symlink) |
+| `marker_file::save` rename | replaces the path | replaces a symlink, not its target | T38b |
+| `marker_file::save` directory fsync | re-opens the directory by path | `O_DIRECTORY \| O_NONBLOCK` | T38b |
+| Profile store reader (task 004) | check-then-open | not this task | r2 N1, deferred task |
+| `profiles::ensure_private_dir` (task 009) | check-then-chmod by path | not this task | for the orchestrator (log Notes) |
+
+### Doc fixes (fix round 3)
+
+| file:line | old | new |
+| --- | --- | --- |
+| `crates/core/src/reconnect/marker.rs` module docs | `[`load`] reads the file without following a symlink at the file's path; [`save`] writes temp file …` | the codec-only sentence above (done in the fix commit) |
+| `crates/agent/src/runtime/reconnect.rs` module docs | `` `marker::load` result `` | `` [`marker_file::load`] result ``; plus the `DriverMsg::Profiles` sentence (done) |
+| plan G5 row | `symlink_metadata` regular-file check | one-open + handle checks (done above) |
+
+None in the task doc or specs (Known limit 11 holds as written).
+
+### Self-review (fix round 3)
+
+| item | result | evidence |
+| --- | --- | --- |
+| 1 Guards and refusals | pass | G5 mechanism replaced; default branch: `read_handle` `!is_file()` → `NotRegularFile`, `open_error` fall-through → `Io(kind)`; constructs built in the test: FIFO, socket, symlinks (T37) |
+| 2 Kinds | pass | open outcomes closed (7-row table in `marker_file.rs` docs), each row has a T31/T37 case except `Io(kind)` other than `PermissionDenied`/`NotFound` (not producible in a test without root) |
+| 3 Locks | N/A — no lock | — |
+| 4 Tests | pass | F1 shapes → T37 (7 rows), T38 (both races), T38b, T35 `fifo`; merge → T20m |
+| 5 Known limits | pass | 11 unchanged and now true; N1 deferred by the orchestrator |
+| 6 Siblings | pass | `git diff origin/dev...HEAD -U0 -- crates \| grep 'symlink_metadata\|metadata(\|File::open\|OpenOptions\|fs::read'` → marker sites only |
+| 7 Doc fixes | pass | `grep -rn 'marker::load\|marker::save\|without following' crates docs/01-technical-specs` → none left in this task's files |
+| 8 Outbound order | N/A — local file | — |
+| 9 Stale text | pass | round 3 |
+
