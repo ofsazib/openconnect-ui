@@ -1,6 +1,8 @@
-//! The Settings window's worker (task 011): runs every store and Keychain call of the window on
-//! its own thread, [`WORKER_THREAD`], one [`Job`] at a time and in order, and sends each
-//! [`JobResult`] back as [`UiMsg::SettingsDone`].
+//! The Settings window's worker (task 011): runs every store and Keychain call of the window,
+//! and the password prompt's Keychain check and `set` (task 012), on its own thread,
+//! [`WORKER_THREAD`], one message at a time and in order. It sends each [`JobResult`] back as
+//! [`UiMsg::SettingsDone`], each check's answer as [`UiMsg::PromptProbe`] and each `set`'s
+//! outcome as [`UiMsg::PasswordSaved`].
 //!
 //! [`WorkerCore`] holds the rules (no thread):
 //!
@@ -16,6 +18,10 @@
 //!   `delete_all_for_profile(id)` of that id only.
 //! - `Forget`: the retry list; `delete_all_for_profile(id)`; `has_password`.
 //! - `Duplicate`: 001 `duplicate` only. `Load`: 001 `reload`. `Status`: `has_password`.
+//! - The prompt's `StorePassword { id, username, password }`: `set(id, username)` only while
+//!   Profile `id` is listed in the repo with that username (else `Skipped`, no Keychain call); a
+//!   successful `set` takes `Password(id, username)` off the retry list. The prompt's `Probe`:
+//!   `has_password(id, username)`.
 //!
 //! A `NotFound` from a delete means done. A Keychain delete that fails for another reason is
 //! kept in the retry list ([`StaleItem`]) and tried again at the start of each later `Save`,
@@ -32,6 +38,7 @@ use std::sync::mpsc;
 use std::thread::{self, JoinHandle};
 
 use ocui_core::credentials::{CredentialError, CredentialStore, Password};
+use ocui_core::password_prompt::{ProbeId, SaveOutcome};
 use ocui_core::profile::{
     LoadError, Profile, ProfileId, ProfileInput, ProfileStore, StoreError, Username,
 };
@@ -250,6 +257,28 @@ impl WorkerCore {
         });
     }
 
+    /// Stores the prompt's `password` for `id` and `username` when Profile `id` is still listed
+    /// with that username; `Skipped` (no Keychain call) otherwise.
+    pub fn store_password(
+        &mut self,
+        id: ProfileId,
+        username: &Username,
+        password: &Password,
+        repo: &dyn ProfileRepo,
+        creds: &dyn CredentialStore,
+    ) -> SaveOutcome {
+        if saved_username(repo, id).as_ref() != Some(username) {
+            return SaveOutcome::Skipped;
+        }
+        match creds.set(id, username, password) {
+            Ok(()) => {
+                self.written(id, username);
+                SaveOutcome::Stored
+            }
+            Err(e) => SaveOutcome::Failed(e),
+        }
+    }
+
     /// Runs `job` against `repo` and `creds`.
     pub fn run(
         &mut self,
@@ -460,10 +489,40 @@ fn saved_username(repo: &dyn ProfileRepo, id: ProfileId) -> Option<Username> {
         .map(|p| p.fields().username().clone())
 }
 
+/// What the worker thread takes (closed list).
+enum WorkerMsg {
+    /// A Settings job.
+    Job(Job),
+    /// The prompt's `set` after `Connected`.
+    StorePassword {
+        id: ProfileId,
+        username: Username,
+        password: Password,
+    },
+    /// The prompt's Keychain check.
+    Probe {
+        probe: ProbeId,
+        id: ProfileId,
+        username: Username,
+    },
+}
+
+/// Logs a `set` outcome: ids and the error kind only.
+fn log_saved(id: ProfileId, outcome: SaveOutcome) {
+    match outcome {
+        SaveOutcome::Failed(e) => {
+            tracing::warn!(event = "password_saved", profile_id = %id, outcome = outcome.kind(), error = kind(e));
+        }
+        SaveOutcome::Stored | SaveOutcome::Skipped => {
+            tracing::info!(event = "password_saved", profile_id = %id, outcome = outcome.kind());
+        }
+    }
+}
+
 /// The running worker: a sender and its thread.
 #[derive(Debug)]
 pub struct SettingsWorker {
-    tx: mpsc::Sender<Job>,
+    tx: mpsc::Sender<WorkerMsg>,
     thread: JoinHandle<WorkerCore>,
 }
 
@@ -478,7 +537,7 @@ impl SettingsWorker {
         creds: Arc<dyn CredentialStore>,
         sink: Arc<dyn UiSink>,
     ) -> io::Result<Self> {
-        let (tx, rx) = mpsc::channel::<Job>();
+        let (tx, rx) = mpsc::channel::<WorkerMsg>();
         let dispatch = tracing::dispatcher::get_default(Clone::clone);
         let thread = thread::Builder::new()
             .name(WORKER_THREAD.to_owned())
@@ -486,9 +545,41 @@ impl SettingsWorker {
                 tracing::dispatcher::with_default(&dispatch, || {
                     let mut repo = repo;
                     let mut core = WorkerCore::new();
-                    for job in rx {
-                        let result = core.run(job, repo.as_mut(), creds.as_ref());
-                        let _ = sink.send(UiMsg::SettingsDone(Box::new(result)));
+                    for msg in rx {
+                        let reply = match msg {
+                            WorkerMsg::Job(job) => {
+                                let result = core.run(job, repo.as_mut(), creds.as_ref());
+                                UiMsg::SettingsDone(Box::new(result))
+                            }
+                            WorkerMsg::StorePassword {
+                                id,
+                                username,
+                                password,
+                            } => {
+                                let outcome = core.store_password(
+                                    id,
+                                    &username,
+                                    &password,
+                                    repo.as_ref(),
+                                    creds.as_ref(),
+                                );
+                                drop(password);
+                                log_saved(id, outcome);
+                                UiMsg::PasswordSaved {
+                                    profile_id: id,
+                                    outcome,
+                                }
+                            }
+                            WorkerMsg::Probe {
+                                probe,
+                                id,
+                                username,
+                            } => UiMsg::PromptProbe {
+                                probe,
+                                result: creds.has_password(id, &username),
+                            },
+                        };
+                        let _ = sink.send(reply);
                     }
                     core
                 })
@@ -499,7 +590,33 @@ impl SettingsWorker {
     /// Queues `job` without blocking; `false` when the thread has ended.
     #[must_use]
     pub fn send(&self, job: Job) -> bool {
-        self.tx.send(job).is_ok()
+        self.tx.send(WorkerMsg::Job(job)).is_ok()
+    }
+
+    /// Queues the prompt's `set` of `password` for `id` and `username` (task 012) without
+    /// blocking; `false` when the thread has ended (the password is then dropped).
+    #[must_use]
+    pub fn store_password(&self, id: ProfileId, username: Username, password: Password) -> bool {
+        self.tx
+            .send(WorkerMsg::StorePassword {
+                id,
+                username,
+                password,
+            })
+            .is_ok()
+    }
+
+    /// Queues the prompt's Keychain check `probe` of `id` and `username` without blocking;
+    /// `false` when the thread has ended.
+    #[must_use]
+    pub fn probe(&self, probe: ProbeId, id: ProfileId, username: Username) -> bool {
+        self.tx
+            .send(WorkerMsg::Probe {
+                probe,
+                id,
+                username,
+            })
+            .is_ok()
     }
 
     /// Stops taking jobs, lets the thread run the queued ones and returns its state; `None` when

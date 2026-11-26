@@ -506,16 +506,6 @@ fn helper_down_status_and_disabled_items() {
 fn notice_table_and_lifetime() {
     let rows = [
         (
-            Notice::NoSavedPassword(id(P1)),
-            "No saved password for Work",
-            IconKind::Disconnected,
-        ),
-        (
-            Notice::NoSavedPassword(id(UNKNOWN)),
-            "No saved password for unknown Profile",
-            IconKind::Disconnected,
-        ),
-        (
             Notice::KeychainLocked,
             "Keychain locked",
             IconKind::Disconnected,
@@ -878,7 +868,9 @@ fn apply(m: &mut UiModel, msg: Msg, own: ClickId, t: Instant) {
             m.on_state(s(), t, WALL);
         }
         Msg::Down => m.on_helper_down(),
-        Msg::Outcome(w, o) => m.on_connect_outcome(id_of(w), o),
+        Msg::Outcome(w, o) => {
+            m.on_connect_outcome(id_of(w), o);
+        }
         Msg::Done(w) => m.on_disconnect_done(id_of(w)),
         Msg::Tick => {
             m.on_tick(t);

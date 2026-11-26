@@ -87,7 +87,7 @@ impl EguiWindow {
         .and_then(Result::ok)
         .ok_or(WindowError::GpuNotReady)?;
         let (device, queue) = poll_ready_once(adapter.request_device(&wgpu::DeviceDescriptor {
-            label: Some("settings window"),
+            label: Some("egui window"),
             ..Default::default()
         }))
         .and_then(Result::ok)
@@ -126,6 +126,11 @@ impl EguiWindow {
     #[must_use]
     pub fn id(&self) -> WindowId {
         self.window.id()
+    }
+
+    /// Sets the window title (the password prompt's, when it is reused for another Profile).
+    pub fn set_title(&self, title: &str) {
+        self.window.set_title(title);
     }
 
     /// Asks for a redraw.

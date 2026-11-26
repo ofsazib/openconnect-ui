@@ -6,7 +6,8 @@
 //! with the `Password` type ([`credentials`]), the openconnect argument builder, pinned paths,
 //! version rule, pin rule and output parser ([`openconnect`]), the Helper's Tunnel state machine
 //! ([`tunnel`]), the Reconnect policy ([`reconnect`]), the menu-bar view model ([`ui_model`]) and
-//! the Settings window's view model ([`settings_model`], Unix: it carries the store's errors). It
+//! the Settings window's view model ([`settings_model`], Unix: it carries the store's errors) and
+//! the password prompt's ([`password_prompt`], Unix). It
 //! depends on no OS
 //! crate and no async runtime, so its tests run on any Unix machine.
 
@@ -18,6 +19,8 @@ pub mod ipc;
 #[cfg(unix)]
 pub mod logging;
 pub mod openconnect;
+#[cfg(unix)]
+pub mod password_prompt;
 pub mod profile;
 pub mod reconnect;
 pub mod redact;

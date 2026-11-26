@@ -12,14 +12,10 @@
 //! undo history is cleared, so egui keeps no earlier copy of the typed text in its memory
 //! (Known limit 3 of the task covers the transient input events).
 
-use std::any::TypeId;
-use std::ops::Range;
-
-use egui::text::CharIndex;
 use egui::{Button, Id, Key, Modal, Panel, Response, RichText, ScrollArea, TextEdit, Ui};
 use ocui_core::profile::Protocol;
 use ocui_core::settings_model::{
-    FormEdit, FormField, PasswordBuffer, PromptChoice, Secret, SettingsMsg, SettingsView, Text,
+    FormEdit, FormField, PromptChoice, Secret, SettingsMsg, SettingsView, Text,
 };
 
 /// The window title.
@@ -40,34 +36,7 @@ pub fn password_id() -> Id {
     Id::unique("settings_password")
 }
 
-/// The password field's text buffer: a [`PasswordBuffer`] seen through egui's `TextBuffer`.
-pub struct SecretText<'a>(pub &'a mut PasswordBuffer);
-
-impl egui::TextBuffer for SecretText<'_> {
-    fn is_mutable(&self) -> bool {
-        true
-    }
-    fn as_str(&self) -> &str {
-        self.0.as_str()
-    }
-    fn insert_text(&mut self, text: &str, char_index: CharIndex) -> usize {
-        self.0.insert_text(text, char_index.0)
-    }
-    fn delete_char_range(&mut self, char_range: Range<CharIndex>) {
-        self.0
-            .delete_char_range(char_range.start.0..char_range.end.0);
-    }
-    fn clear(&mut self) {
-        self.0.clear();
-    }
-    fn replace_with(&mut self, text: &str) {
-        self.0.clear();
-        self.0.insert_text(text, 0);
-    }
-    fn type_id(&self) -> TypeId {
-        TypeId::of::<PasswordBuffer>()
-    }
-}
+pub use super::secret_text::SecretText;
 
 /// The drop-down label of a protocol (closed table over [`Protocol`]).
 #[must_use]

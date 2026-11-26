@@ -41,6 +41,22 @@ pub enum UiMsg {
     Settings(ocui_core::settings_model::SettingsMsg),
     /// The Settings worker finished a job (task 011).
     SettingsDone(Box<ocui_core::settings_model::JobResult>),
+    /// The password prompt sent this message (task 012).
+    Prompt(ocui_core::password_prompt::PromptMsg),
+    /// The answer of the password prompt's Keychain check (task 012).
+    PromptProbe {
+        /// The check.
+        probe: ocui_core::password_prompt::ProbeId,
+        /// Whether a password is stored, or the store's error.
+        result: Result<bool, ocui_core::credentials::CredentialError>,
+    },
+    /// How the Keychain `set` of the prompt's password ended (task 012).
+    PasswordSaved {
+        /// The Profile.
+        profile_id: ocui_core::profile::ProfileId,
+        /// The outcome.
+        outcome: ocui_core::password_prompt::SaveOutcome,
+    },
 }
 
 /// Where workers send [`UiMsg`]s: the event-loop proxy in the app, a channel in tests.
