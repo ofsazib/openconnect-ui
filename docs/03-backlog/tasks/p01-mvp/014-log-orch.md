@@ -16,6 +16,8 @@ task: 014 · branch: task/014-suspend-on-sleep-resume-on-wake-and-react-to-netwo
 | 2026-11-26 22:58 | 4    | orchestrator                            | merge origin/dev                        |          |                         | 200fbfe | `--pre-review` merge-dev; task 033 merged in; Cargo.toml objc2 features conflict unioned                                                                                             |
 | 2026-11-26 22:58 | 4    | orchestrator                            | merge origin/dev                        |          |                         | 89ed02b | dev moved again (task 012); controller.rs, ui_model/mod.rs conflicts resolved; merged tree fails `cargo check` (Suspended not covered in 012's password_prompt and attempt_on_state) |
 | 2026-11-26 23:07 | 4    | task-implementer (Opus, build, fresh)   | green                                   | 8m 51s   | 014-log-imp-r1.md       | 789e27d | post-merge fix: Suspended in 012's prompt/attempt tracking; begin_prompt_connect allowed from Suspended                                                                              |
+| 2026-11-26 23:17 | 4    | task-reviewer (Opus, normal)            | FAIL                                    | 8m 40s   | 014-log-rev-r1.md       |         | F1 wake-run give-up hidden by `Paused for sleep` (needs permanent test); G1, G2 fixed                                                                                                |
+| 2026-11-26 23:17 | 4    | task-reviewer (Opus, security)          | FAIL (wording only)                     | 5m 38s   | 014-log-rev-r1-sec.md   |         | F1 [wording] `TunnelError::Busy` doc; no bypass                                                                                                                                      |
 
 ## Decisions
 
@@ -32,6 +34,13 @@ task: 014 · branch: task/014-suspend-on-sleep-resume-on-wake-and-react-to-netwo
 - 2026-11-26 18:58 — note (accept): `Instant`/tokio time don't advance during macOS sleep; the budget uses wall time so sleep can't cause a give-up. A `netwatch` comment at build time; sent with the fix.
 - 2026-11-26 21:37 — applied task-doc fixes R3, R4, R4b (Known limits 4–13) from the plan, as listed in 014-log-imp-r1.md.
 - 2026-11-26 22:58 — the session was interrupted by host sleep; the round-1 implementer's transcript is gone, so a fresh Opus implementer fixes the post-merge compile errors (step 4: a failing run after the merge goes back to the build implementer, fresh on Opus when it is gone). Its green replaces the Final runs spawn.
+- 2026-11-26 23:17 — applied security F1 [wording] (`ipc/tunnel.rs` `Busy` doc) and normal N4 [wording] (KL7 `en` + 1 to 3 digits, task doc and plan) as written.
+- 2026-11-26 23:17 — normal F1 asks a domain question (task §2 "Paused for sleep" vs FR-RECON-004 "notify"); openconnect-ui-domain spawned in clarify mode before the fix round.
+- 2026-11-26 23:17 — note N1 (helper e2e `BrokenPipe` flakes in `disconnect_while_connect_pending`, `other_uid_*`; predate 014): defer — needs a task (helper test-harness: accept EPIPE on write and still read the reply).
+- 2026-11-26 23:17 — note N2 (no Disconnect in the menu while Tunnel `Suspended`; Quit exits without asking; relaunch resumes without checking `at`'s age): defer — needs a task (menu actions in `Suspended`). Touches the cookie lifetime, so also added to the PR's human-review section.
+- 2026-11-26 23:17 — note N3 (plan Test table keeps pre-rename names; the impl log maps them, reviewer verified): accept — the plan is append-only evidence, the mapping is recorded.
+- 2026-11-26 23:17 — security note N1 (`Deadline(Hup)`/`Deadline(Int)` interchangeable in the Tunnel machine; the actor holds one timer so it can't fire stale): accept — a teardown-timer note, so recorded in task doc §8 Known limits and the PR's human-review section.
+- 2026-11-26 23:17 — security note N2 (a `Suspend` joining an already-reaped child reports `Suspended{Hangup}`, the run's failure reason is lost): accept — covered by KL2 / 008 KL1.
 
 ## Related logs
 
@@ -40,3 +49,5 @@ task: 014 · branch: task/014-suspend-on-sleep-resume-on-wake-and-react-to-netwo
 - 014-log-rev-r1-plan.md
 - 014-log-rev-r1-plan2.md
 - 014-log-imp-r1.md
+- 014-log-rev-r1.md
+- 014-log-rev-r1-sec.md

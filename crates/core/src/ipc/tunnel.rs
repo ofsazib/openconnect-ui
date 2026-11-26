@@ -232,7 +232,8 @@ pub enum TunnelError {
     /// openconnect could not be started, or its stdin could not be written.
     #[error("openconnect could not be started")]
     SpawnFailed,
-    /// A `Kick` came within [`crate::tunnel::KICK_INTERVAL`] of the last SIGUSR2 (task 014).
+    /// A `Kick` came within [`crate::tunnel::KICK_INTERVAL`] of the last one the Helper acted on
+    /// (sent SIGUSR2, or found its child already reaped) (task 014).
     #[error("busy")]
     Busy,
 }
