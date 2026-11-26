@@ -1797,6 +1797,7 @@ dependencies = [
 name = "ocui-test-support"
 version = "0.1.0"
 dependencies = [
+ "nix",
  "tempfile",
  "tokio",
  "tracing",

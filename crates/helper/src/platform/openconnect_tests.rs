@@ -13,6 +13,10 @@ use nix::unistd::Pid;
 
 use super::*;
 
+/// How long the timeout tests' fakes (or the processes they start) hold stdout: far past
+/// [`VERSION_DEADLINE`], so a refusal well before it can only come from the deadline.
+const HOLD_SECS: u32 = 300;
+
 fn me() -> u32 {
     nix::unistd::getuid().as_raw()
 }
@@ -80,12 +84,18 @@ impl Fixture {
         }
     }
 
+    /// Verifies with [`NO_LOAD_DEADLINE`] in place of the 5 s one.
     fn verify_as(&self, root_uid: u32) -> Result<Verified, VerifyError> {
-        verify_with(&self.pins(), root_uid, VERSION_DEADLINE)
+        verify_with(&self.pins(), root_uid, NO_LOAD_DEADLINE)
     }
 
     fn verify(&self) -> Result<Verified, VerifyError> {
         self.verify_as(me())
+    }
+
+    /// Verifies with the production [`VERSION_DEADLINE`]; for the timeout tests.
+    fn verify_timed(&self) -> Result<Verified, VerifyError> {
+        verify_with(&self.pins(), me(), VERSION_DEADLINE)
     }
 
     fn ran(&self) -> bool {
@@ -244,7 +254,7 @@ fn fifo_and_socket_are_not_regular() {
         vpnc_script: &f.script(),
     };
     assert_eq!(
-        refused(verify_with(&pins, me(), VERSION_DEADLINE)),
+        refused(verify_with(&pins, me(), NO_LOAD_DEADLINE)),
         pin(PinnedFile::Openconnect, PinReason::NotRegular)
     );
     assert!(!f.ran());
@@ -300,7 +310,9 @@ fn bad_versions_refused() {
     assert!(!f.ran());
 }
 
-/// F2: output past 4096 bytes is drained, never decides the result, and never blocks the child.
+/// F2: output past 4096 bytes is drained, never decides the result, and never blocks the child
+/// (a blocked child would end in `VersionTimeout`, which no row expects). No wall-clock bound:
+/// the result shows it.
 #[test]
 fn flood_and_first_line_boundaries() {
     let ok = |f: &Fixture| f.verify().map(|v| v.version().minor());
@@ -333,9 +345,7 @@ fn flood_and_first_line_boundaries() {
     for (name, bytes, want) in rows {
         let f = Fixture::new();
         f.fake_printing(&bytes);
-        let start = Instant::now();
         assert_eq!(ok(&f), want, "{name}");
-        assert!(start.elapsed() < Duration::from_secs(4), "{name}: slow");
     }
     let f = Fixture::new();
     f.write_fake("echo 'OpenConnect version v9.21'; /usr/bin/head -c 1048576 /dev/zero >&2");
@@ -353,41 +363,45 @@ fn gone(pid: i32) -> bool {
     false
 }
 
-/// A `--version` that sleeps 10 s (its child holds stdout) is refused at the 5 s deadline, and
-/// both processes are killed. A race test: never a flake.
+/// A `--version` whose child sleeps [`HOLD_SECS`] holding stdout is refused at the 5 s deadline,
+/// and both processes are killed. The upper bound only has to tell the deadline from the
+/// [`HOLD_SECS`] sleep, so it leaves room for a loaded host. A race test: never a flake.
 #[test]
 fn slow_version_times_out_and_is_killed() {
     let f = Fixture::new();
     let pid = f.tmp.path().join("pid");
     let gpid = f.tmp.path().join("gpid");
     f.write_fake(&format!(
-        "echo $$ > '{}'; /bin/sleep 10 & echo $! > '{}'; wait",
+        "echo $$ > '{}'; /bin/sleep {HOLD_SECS} & echo $! > '{}'; wait",
         pid.display(),
         gpid.display()
     ));
     let start = Instant::now();
-    assert_eq!(refused(f.verify()), Err(VerifyError::VersionTimeout));
+    assert_eq!(refused(f.verify_timed()), Err(VerifyError::VersionTimeout));
     let took = start.elapsed();
     assert!(took >= Duration::from_secs(5), "{took:?}");
-    assert!(took < Duration::from_secs(7), "{took:?}");
+    assert!(took < Duration::from_secs(30), "{took:?}");
     for p in [pid, gpid] {
         let n: i32 = fs::read_to_string(&p).unwrap().trim().parse().unwrap();
         assert!(gone(n), "pid {n} from {} still runs", p.display());
     }
 }
 
-/// An exited `--version` whose child keeps stdout open past the deadline is refused too.
+/// An exited `--version` whose child keeps stdout open for [`HOLD_SECS`] is refused at the
+/// deadline too.
 #[test]
 fn exited_parent_with_a_child_holding_stdout_times_out() {
     let f = Fixture::new();
     let gpid = f.tmp.path().join("gpid");
     f.write_fake(&format!(
-        "echo 'OpenConnect version v9.21'; /bin/sleep 10 & echo $! > '{}'; exit 0",
+        "echo 'OpenConnect version v9.21'; /bin/sleep {HOLD_SECS} & echo $! > '{}'; exit 0",
         gpid.display()
     ));
     let start = Instant::now();
-    assert_eq!(refused(f.verify()), Err(VerifyError::VersionTimeout));
-    assert!(start.elapsed() < Duration::from_secs(7));
+    assert_eq!(refused(f.verify_timed()), Err(VerifyError::VersionTimeout));
+    let took = start.elapsed();
+    assert!(took >= VERSION_DEADLINE, "{took:?}");
+    assert!(took < Duration::from_secs(30), "{took:?}");
     let n: i32 = fs::read_to_string(&gpid).unwrap().trim().parse().unwrap();
     assert!(gone(n), "grandchild {n} still runs");
 }
@@ -641,7 +655,7 @@ fn acl_and_sibling_shapes_refused_without_running() {
             vpnc_script: &script,
         };
         assert_eq!(
-            refused(verify_with(&pins, me(), VERSION_DEADLINE)),
+            refused(verify_with(&pins, me(), NO_LOAD_DEADLINE)),
             pin(file, reason),
             "{name}"
         );
@@ -665,7 +679,7 @@ fn acl_and_sibling_shapes_refused_without_running() {
         vpnc_script: &script,
     };
     assert_eq!(
-        verify_with(&pins, me(), VERSION_DEADLINE).map(|v| v.version().minor()),
+        verify_with(&pins, me(), NO_LOAD_DEADLINE).map(|v| v.version().minor()),
         Ok(21)
     );
 }

@@ -21,7 +21,8 @@ pub struct Settings {
     pub policy: PeerPolicy,
     /// The version `Pong` carries.
     pub version: Version,
-    /// Deadline for each frame read (header, then body).
+    /// Deadline for each frame read (header, then body) and each event write to a subscriber; a
+    /// subscribed connection waits for its next header without one.
     pub read_timeout: Duration,
 }
 

@@ -1,9 +1,17 @@
-//! The Tunnel actor (task 006): one tokio task owns the [`Machine`] and the openconnect child.
+//! The Tunnel actor (tasks 006, 007): one tokio task owns the [`Machine`] and the openconnect
+//! child.
 //!
 //! Connections reach it only through a [`TunnelHandle`] (an `mpsc` sender), so two clients can't
 //! race on the Tunnel. The actor's loop waits on the command channel, the in-flight start task,
-//! the child's exit and the one teardown timer, feeds each event to the machine and carries out
-//! the effects it returns. Signals go only to the child it holds (`RunningChild::signal`).
+//! the child's exit, the child's output signals, the drain grace and the one teardown timer, feeds
+//! each event to the machine and carries out the effects it returns. Signals go only to the child
+//! it holds (`RunningChild::signal`).
+//!
+//! When the child is reaped the actor disarms the teardown timer and feeds `ChildExited` only once
+//! both output drains reached EOF (every signal of the run is in), or [`DRAIN_GRACE`] after the
+//! reap. Each [`Effect::Publish`] goes to a `broadcast` channel of [`SUBSCRIBER_QUEUE`] events;
+//! [`TunnelHandle::subscribe`] takes the current state and a receiver in one actor step, and is
+//! refused with [`IpcError::TooManySubscribers`] while [`MAX_SUBSCRIBERS`] receivers exist.
 
 mod start;
 #[cfg(test)]
@@ -15,12 +23,18 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 
-use ocui_core::ipc::{ExitKind, Reply, Secret, TunnelCommand};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use ocui_core::ipc::{
+    ExitKind, IpcError, MAX_SUBSCRIBERS, Reply, SUBSCRIBER_QUEUE, Secret, TunnelCommand,
+    TunnelState,
+};
+use ocui_core::openconnect::Signal;
 use ocui_core::profile::{Profile, ProfileId};
 use ocui_core::tunnel::{
     Effect, Input, Machine, SIGINT_WAIT, SIGTERM_WAIT, Stage, StartResult, Ticket,
 };
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{broadcast, mpsc, oneshot};
 use tokio::task::JoinHandle;
 use tokio::time::Sleep;
 
@@ -53,6 +67,10 @@ impl TeardownTimers {
     }
 }
 
+/// How long after the child's reap the actor waits for its output drains before it reports the
+/// exit.
+pub const DRAIN_GRACE: Duration = Duration::from_secs(1);
+
 /// The verify step: the production [`crate::verify`], or a test directory's.
 pub type VerifyFn = Arc<dyn Fn() -> Result<Verified, VerifyError> + Send + Sync>;
 
@@ -60,6 +78,7 @@ pub type VerifyFn = Arc<dyn Fn() -> Result<Verified, VerifyError> + Send + Sync>
 pub struct TunnelConfig {
     verify: VerifyFn,
     timers: TeardownTimers,
+    drain_grace: Duration,
     #[cfg(test)]
     before_stdin: Option<Arc<dyn Fn(u32) + Send + Sync>>,
 }
@@ -68,6 +87,7 @@ impl fmt::Debug for TunnelConfig {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("TunnelConfig")
             .field("timers", &self.timers)
+            .field("drain_grace", &self.drain_grace)
             .finish_non_exhaustive()
     }
 }
@@ -82,12 +102,13 @@ impl TunnelConfig {
         )
     }
 
-    /// A config with this verify step and these timers.
+    /// A config with this verify step and these timers, and [`DRAIN_GRACE`].
     #[must_use]
     pub(crate) fn new(verify: VerifyFn, timers: TeardownTimers) -> Self {
         Self {
             verify,
             timers,
+            drain_grace: DRAIN_GRACE,
             #[cfg(test)]
             before_stdin: None,
         }
@@ -99,9 +120,21 @@ enum Envelope {
         cmd: TunnelCommand,
         reply: oneshot::Sender<Reply>,
     },
+    Subscribe {
+        reply: oneshot::Sender<Result<Subscription, IpcError>>,
+    },
     Shutdown {
         done: oneshot::Sender<()>,
     },
+}
+
+/// A subscription: the state when it was taken, then every published state in order.
+#[derive(Debug)]
+pub struct Subscription {
+    /// The state when the subscription was taken.
+    pub first: TunnelState,
+    /// Each state published after it; `Lagged` once more than [`SUBSCRIBER_QUEUE`] are unread.
+    pub events: broadcast::Receiver<TunnelState>,
 }
 
 /// A connection's way to the Tunnel actor.
@@ -114,6 +147,7 @@ impl fmt::Debug for Envelope {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Command { cmd, .. } => f.debug_tuple("Command").field(cmd).finish(),
+            Self::Subscribe { .. } => f.write_str("Subscribe"),
             Self::Shutdown { .. } => f.write_str("Shutdown"),
         }
     }
@@ -124,6 +158,13 @@ impl TunnelHandle {
     pub async fn call(&self, cmd: TunnelCommand) -> Option<Reply> {
         let (reply, rx) = oneshot::channel();
         self.tx.send(Envelope::Command { cmd, reply }).await.ok()?;
+        rx.await.ok()
+    }
+
+    /// Subscribes to the Tunnel's state; `None` when the actor has stopped.
+    pub async fn subscribe(&self) -> Option<Result<Subscription, IpcError>> {
+        let (reply, rx) = oneshot::channel();
+        self.tx.send(Envelope::Subscribe { reply }).await.ok()?;
         rx.await.ok()
     }
 
@@ -154,9 +195,19 @@ struct Actor {
     profile_id: Option<ProfileId>,
     start: Option<JoinHandle<StartOutcome>>,
     child: Option<RunningChild>,
+    signals: Option<mpsc::Receiver<Signal>>,
+    exit_pending: Option<ExitKind>,
+    grace: Option<Pin<Box<Sleep>>>,
+    events: broadcast::Sender<TunnelState>,
     timer: Option<(Stage, Pin<Box<Sleep>>)>,
     shutdown_waiters: Vec<oneshot::Sender<()>>,
     finished: bool,
+}
+
+fn now_unix_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
 }
 
 async fn run(cfg: Arc<TunnelConfig>, mut rx: mpsc::Receiver<Envelope>) {
@@ -169,6 +220,10 @@ async fn run(cfg: Arc<TunnelConfig>, mut rx: mpsc::Receiver<Envelope>) {
         profile_id: None,
         start: None,
         child: None,
+        signals: None,
+        exit_pending: None,
+        grace: None,
+        events: broadcast::channel(SUBSCRIBER_QUEUE).0,
         timer: None,
         shutdown_waiters: Vec::new(),
         finished: false,
@@ -177,6 +232,9 @@ async fn run(cfg: Arc<TunnelConfig>, mut rx: mpsc::Receiver<Envelope>) {
         tokio::select! {
             envelope = rx.recv() => match envelope {
                 Some(Envelope::Command { cmd, reply }) => a.on_command(cmd, reply),
+                Some(Envelope::Subscribe { reply }) => {
+                    let _ = reply.send(a.subscribe());
+                }
                 Some(Envelope::Shutdown { done }) => {
                     a.shutdown_waiters.push(done);
                     a.feed(Input::Shutdown);
@@ -189,12 +247,31 @@ async fn run(cfg: Arc<TunnelConfig>, mut rx: mpsc::Receiver<Envelope>) {
             }
             kind = wait_child(&mut a.child) => {
                 a.child = None;
+                a.timer = None;
                 tracing::info!(
                     event = "tunnel_exited",
                     profile_id = ?a.profile_id,
                     code_or_signal = ?kind
                 );
-                a.feed(Input::ChildExited(kind));
+                a.exit_pending = Some(kind);
+                if a.signals.is_some() {
+                    a.grace = Some(Box::pin(tokio::time::sleep(a.cfg.drain_grace)));
+                } else {
+                    a.finish_exit();
+                }
+            }
+            signal = recv_signal(&mut a.signals) => {
+                if let Some(signal) = signal {
+                    a.feed(Input::Signal { signal, at: now_unix_secs() });
+                } else {
+                    a.signals = None;
+                    a.finish_exit();
+                }
+            }
+            () = wait_grace(&mut a.grace) => {
+                tracing::debug!(event = "drain_grace_expired", profile_id = ?a.profile_id);
+                a.signals = None;
+                a.finish_exit();
             }
             stage = wait_timer(&mut a.timer) => {
                 a.timer = None;
@@ -223,6 +300,20 @@ async fn wait_child(child: &mut Option<RunningChild>) -> ExitKind {
     }
 }
 
+async fn recv_signal(signals: &mut Option<mpsc::Receiver<Signal>>) -> Option<Signal> {
+    match signals {
+        Some(rx) => rx.recv().await,
+        None => std::future::pending().await,
+    }
+}
+
+async fn wait_grace(grace: &mut Option<Pin<Box<Sleep>>>) {
+    match grace {
+        Some(sleep) => sleep.as_mut().await,
+        None => std::future::pending().await,
+    }
+}
+
 async fn wait_timer(timer: &mut Option<(Stage, Pin<Box<Sleep>>)>) -> Stage {
     match timer {
         Some((stage, sleep)) => {
@@ -239,6 +330,25 @@ impl Actor {
         let ticket = Ticket(self.next_ticket);
         self.waiting.insert(ticket, reply);
         ticket
+    }
+
+    fn subscribe(&self) -> Result<Subscription, IpcError> {
+        if self.events.receiver_count() >= MAX_SUBSCRIBERS {
+            tracing::warn!(event = "too_many_subscribers");
+            return Err(IpcError::TooManySubscribers);
+        }
+        Ok(Subscription {
+            first: self.machine.status(),
+            events: self.events.subscribe(),
+        })
+    }
+
+    /// Feeds the pending `ChildExited` (once).
+    fn finish_exit(&mut self) {
+        if let Some(kind) = self.exit_pending.take() {
+            self.grace = None;
+            self.feed(Input::ChildExited(kind));
+        }
     }
 
     fn on_command(&mut self, cmd: TunnelCommand, reply: oneshot::Sender<Reply>) {
@@ -260,18 +370,20 @@ impl Actor {
 
     fn on_started(&mut self, outcome: StartOutcome) {
         let result = match outcome {
-            StartOutcome::Started(child, since) => {
+            StartOutcome::Started(child, signals) => {
                 tracing::info!(
                     event = "tunnel_started",
                     profile_id = ?self.profile_id,
                     pid = child.id()
                 );
                 self.child = Some(child);
-                StartResult::Started { since }
+                self.signals = Some(signals);
+                StartResult::Started
             }
-            StartOutcome::StdinFailed(child) => {
+            StartOutcome::StdinFailed(child, signals) => {
                 tracing::warn!(event = "tunnel_stdin_failed", profile_id = ?self.profile_id);
                 self.child = Some(child);
+                self.signals = Some(signals);
                 StartResult::StdinFailed
             }
             StartOutcome::Unavailable(reason) => StartResult::Unavailable(reason),
@@ -284,8 +396,18 @@ impl Actor {
     }
 
     fn feed(&mut self, input: Input) {
+        let kind = match &input {
+            Input::Signal { signal, .. } => Some(signal.kind()),
+            _ => None,
+        };
+        let ignored = self.machine.ignored_signals();
         for effect in self.machine.handle(input) {
             self.apply(effect);
+        }
+        if let Some(signal) = kind
+            && self.machine.ignored_signals() != ignored
+        {
+            tracing::debug!(event = "signal_ignored", profile_id = ?self.profile_id, signal);
         }
     }
 
@@ -322,6 +444,9 @@ impl Actor {
                     }
                 }
             }
+            // A reaped child whose exit is not reported yet (drain grace) needs no teardown
+            // timer: its exit is fed at the stage it was reaped in.
+            Effect::SetTimer(_) if self.exit_pending.is_some() => self.timer = None,
             Effect::SetTimer(stage) => {
                 self.timer = self
                     .cfg
@@ -334,6 +459,15 @@ impl Actor {
                 tracing::warn!(event = "teardown_killed", profile_id = ?self.profile_id);
             }
             Effect::ShutdownDone => self.finished = true,
+            Effect::Publish(state) => {
+                tracing::info!(
+                    event = "state_changed",
+                    profile_id = ?self.profile_id,
+                    state = state.kind()
+                );
+                // No receiver is not an error: nobody subscribed.
+                let _ = self.events.send(state);
+            }
         }
     }
 }

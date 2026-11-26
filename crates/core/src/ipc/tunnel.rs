@@ -1,9 +1,15 @@
-//! The Tunnel's wire types: its state as `Status` reports it, how a teardown ended, and the
-//! Tunnel refusals. No type here holds text.
+//! The Tunnel's wire types: its state as `Status` and `Subscribe` report it, why openconnect
+//! ended, how a teardown ended, and the Tunnel refusals. The only text a type here holds is a
+//! Server fingerprint (validated by 001's rule on decode); `Debug` prints neither it nor the
+//! assigned IP.
+
+use std::fmt;
+use std::net::IpAddr;
 
 use serde::{Deserialize, Serialize};
 
-use crate::profile::ProfileId;
+use crate::openconnect::parser::RedactedField;
+use crate::profile::{Fingerprint, ProfileId};
 
 /// How the child process ended (closed list).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -16,32 +22,131 @@ pub enum ExitKind {
     Other,
 }
 
-/// The Tunnel's state as `Status` reports it (closed list).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+/// Why openconnect ended on its own (closed list). `Debug` never prints the pin.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub enum ExitReason {
+    /// It printed an authentication failure (`Failed to complete authentication`, `Login failed`).
+    AuthFailed,
+    /// The server certificate was not trusted; openconnect suggested this pin.
+    CertUntrusted {
+        /// The server's pin.
+        pin: Fingerprint,
+    },
+    /// No pinned fingerprint matched; the server's pin is this.
+    CertMismatch {
+        /// The server's pin.
+        pin: Fingerprint,
+    },
+    /// The server rejected the Session cookie.
+    CookieRejected,
+    /// It printed none of the above before ending.
+    Exited {
+        /// How it ended.
+        code_or_signal: ExitKind,
+    },
+}
+
+impl ExitReason {
+    /// The kind, for logs.
+    #[must_use]
+    pub const fn kind(&self) -> &'static str {
+        match self {
+            Self::AuthFailed => "AuthFailed",
+            Self::CertUntrusted { .. } => "CertUntrusted",
+            Self::CertMismatch { .. } => "CertMismatch",
+            Self::CookieRejected => "CookieRejected",
+            Self::Exited { .. } => "Exited",
+        }
+    }
+}
+
+impl fmt::Debug for ExitReason {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::CertUntrusted { .. } | Self::CertMismatch { .. } => f
+                .debug_struct(self.kind())
+                .field("pin", &RedactedField)
+                .finish(),
+            Self::Exited { code_or_signal } => f
+                .debug_struct("Exited")
+                .field("code_or_signal", code_or_signal)
+                .finish(),
+            Self::AuthFailed | Self::CookieRejected => f.write_str(self.kind()),
+        }
+    }
+}
+
+/// The Tunnel's state as `Status` and `Subscribe` report it (closed list). `Debug` never prints
+/// the IP or the pin.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", deny_unknown_fields)]
 pub enum TunnelState {
     /// No openconnect runs.
     Idle {},
-    /// A `Connect` is being started: verify, spawn and the stdin write.
-    Starting {
+    /// A `Connect` is starting (verify, spawn, stdin write) or openconnect runs without having
+    /// reported its address yet.
+    Connecting {
         /// The Profile being connected.
         profile_id: ProfileId,
     },
-    /// openconnect runs (until task 007 this is not "the Tunnel is up"); also reported while a
-    /// teardown is in progress.
-    Running {
-        /// The Profile it runs for.
+    /// openconnect printed `Configured as <ip>` (or `Connected as <ip>`).
+    Connected {
+        /// The Profile.
         profile_id: ProfileId,
-        /// When it was spawned, in seconds since the Unix epoch.
+        /// The assigned address.
+        ip: IpAddr,
+        /// When that line was read, in seconds since the Unix epoch.
         since: u64,
     },
-    /// openconnect ended without a `Disconnect`; reported by one `Status`, then `Idle`.
+    /// A teardown (`Disconnect` or Helper shutdown) is in progress.
+    Disconnecting {},
+    /// openconnect ended without a `Disconnect`; `Status` reports it once, then `Idle`.
     Exited {
         /// The Profile it ran for.
         profile_id: ProfileId,
-        /// How it ended.
-        code_or_signal: ExitKind,
+        /// Why it ended.
+        reason: ExitReason,
     },
+}
+
+impl TunnelState {
+    /// The kind, for logs.
+    #[must_use]
+    pub const fn kind(&self) -> &'static str {
+        match self {
+            Self::Idle {} => "Idle",
+            Self::Connecting { .. } => "Connecting",
+            Self::Connected { .. } => "Connected",
+            Self::Disconnecting {} => "Disconnecting",
+            Self::Exited { .. } => "Exited",
+        }
+    }
+}
+
+impl fmt::Debug for TunnelState {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Idle {} | Self::Disconnecting {} => f.write_str(self.kind()),
+            Self::Connecting { profile_id } => f
+                .debug_struct("Connecting")
+                .field("profile_id", profile_id)
+                .finish(),
+            Self::Connected {
+                profile_id, since, ..
+            } => f
+                .debug_struct("Connected")
+                .field("profile_id", profile_id)
+                .field("ip", &RedactedField)
+                .field("since", since)
+                .finish(),
+            Self::Exited { profile_id, reason } => f
+                .debug_struct("Exited")
+                .field("profile_id", profile_id)
+                .field("reason", reason)
+                .finish(),
+        }
+    }
 }
 
 /// How a teardown ended: the signal that ended the wait (closed list).
@@ -90,4 +195,73 @@ pub enum TunnelError {
     /// openconnect could not be started, or its stdin could not be written.
     #[error("openconnect could not be started")]
     SpawnFailed,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ipc::Reply;
+
+    const PIN: &str = "pin-sha256:47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU=";
+    const ID: &str = "3f2b8c1e-9a4d-4b6e-8f10-2a3b4c5d6e7f";
+
+    /// T21 (wire side): `Debug` of each state, reason and reply holds no planted IP or pin.
+    #[test]
+    fn state_debug_redacts() {
+        let id = ProfileId::parse(ID).unwrap();
+        let pin = Fingerprint::try_from(PIN).unwrap();
+        let mut values: Vec<(String, &str)> = Vec::new();
+        for ip in ["10.66.77.88", "2001:db8::77"] {
+            let state = TunnelState::Connected {
+                profile_id: id,
+                ip: ip.parse().unwrap(),
+                since: 7,
+            };
+            let reply = Reply::StateChanged {
+                state: state.clone(),
+            };
+            values.push((
+                format!("{state:?} {state:#?} {reply:?} {reply:#?}"),
+                "Connected",
+            ));
+        }
+        for reason in [
+            ExitReason::CertUntrusted { pin: pin.clone() },
+            ExitReason::CertMismatch { pin: pin.clone() },
+        ] {
+            let state = TunnelState::Exited {
+                profile_id: id,
+                reason: reason.clone(),
+            };
+            values.push((format!("{reason:?} {state:?} {state:#?}"), reason.kind()));
+        }
+        for (text, kind) in values {
+            for planted in ["10.66.77.88", "2001:db8::77", PIN, &PIN[11..40]] {
+                assert!(!text.contains(planted), "{text}");
+            }
+            assert!(text.contains("[redacted]"), "{text}");
+            assert!(text.contains(kind), "{text}");
+            assert!(text.contains(ID), "{text}");
+        }
+        assert_eq!(
+            format!(
+                "{:?}",
+                TunnelState::Exited {
+                    profile_id: id,
+                    reason: ExitReason::Exited {
+                        code_or_signal: ExitKind::Code(2)
+                    }
+                }
+            ),
+            format!(
+                "Exited {{ profile_id: {:?}, reason: Exited {{ code_or_signal: Code(2) }} }}",
+                id
+            )
+        );
+        assert_eq!(format!("{:?}", TunnelState::Idle {}), "Idle");
+        assert_eq!(
+            format!("{:?}", TunnelState::Disconnecting {}),
+            "Disconnecting"
+        );
+    }
 }

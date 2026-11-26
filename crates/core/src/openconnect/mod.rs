@@ -5,16 +5,19 @@
 //!   [`AuthInput`] that carries no secret.
 //! - [`version`]: the `--version` first-line rule (`OpenConnect version v9.N`).
 //! - [`pin`]: the pure owner / mode / kind rule a pinned file and its parent directory must pass.
+//! - [`parser`]: openconnect's stdout / stderr lines → typed [`Signal`]s (task 007).
 //!
 //! All of it is pure: the Helper's `platform/openconnect` does the `lstat` calls and runs
-//! `--version`.
+//! `--version`, and its drain tasks feed the parser.
 
 pub mod args;
+pub mod parser;
 pub mod paths;
 pub mod pin;
 pub mod version;
 
 pub use args::{AuthInput, build};
+pub use parser::{LineReader, MAX_LINE, OutputParser, Parser, Signal, Stream, TRUST_HINT};
 pub use pin::{FileKind, FileMeta, PinReason, PinnedFile, check_pinned};
 pub use version::{
     MAX_VERSION_OUTPUT, OpenconnectVersion, VERSION_DEADLINE, VersionError, parse_version_output,

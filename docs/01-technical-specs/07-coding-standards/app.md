@@ -106,7 +106,10 @@ binary, never the UI app:
   The helper accepts only its fixed command set with validated fields — never a path, a program
   or free-form arguments from the app. A command the Helper refuses for the Tunnel's state
   (`AlreadyConnected`, `NotConnected`, `OpenconnectUnavailable`, `SpawnFailed`) gets `Refused` and
-  the connection stays open. openconnect runs with an empty environment plus
+  the connection stays open. `Subscribe` turns the connection into a one-way stream of
+  `StateChanged` events (the current state first); at most 4 subscribers (`TooManySubscribers`),
+  one more than 64 events behind gets `Lagged`; any frame after it is refused and the connection
+  closed. openconnect runs with an empty environment plus
   `PATH=/usr/bin:/bin:/usr/sbin:/sbin`, its own process group, the password on stdin then stdin
   closed; teardown is SIGINT → 10 s → SIGTERM → 5 s → SIGKILL to that child only.
 - The Helper runs openconnect only from the root-owned copies

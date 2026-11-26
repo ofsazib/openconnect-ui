@@ -292,3 +292,115 @@ fn helper_logs_carry_only_ids_and_codes() {
         "{log}"
     );
 }
+
+fn subscribed(helper: &Helper) -> std::os::unix::net::UnixStream {
+    let mut s = helper.connect();
+    send_raw(&mut s, &hello_frame());
+    send(&mut s, &Request::Subscribe {});
+    assert_eq!(
+        read_reply(&mut s),
+        Some(Reply::Hello {
+            protocol_version: PROTOCOL_VERSION
+        })
+    );
+    assert!(matches!(
+        read_reply(&mut s),
+        Some(Reply::StateChanged { .. })
+    ));
+    s
+}
+
+/// T36 (task 007): `Subscribe`'s hostile shapes, and every frame after it, get their error and a
+/// close; the Helper keeps serving and frees the slot.
+#[test]
+fn subscribe_hostile_shapes() {
+    let helper = Helper::start(&[]);
+    let err = |code| Some(Reply::Error { code });
+    let before: Vec<(&str, Vec<u8>, IpcError)> = vec![
+        (
+            "Subscribe before Hello",
+            frame(br#"{"type":"Subscribe"}"#),
+            IpcError::OutOfOrder,
+        ),
+        (
+            "Subscribe with an extra field",
+            [hello_frame(), frame(br#"{"type":"Subscribe","x":1}"#)].concat(),
+            IpcError::Malformed,
+        ),
+        (
+            "Hello v1 then Subscribe",
+            [hello_v(1), frame(br#"{"type":"Subscribe"}"#)].concat(),
+            IpcError::UnsupportedVersion,
+        ),
+    ];
+    for (name, bytes, code) in before {
+        let mut s = helper.connect();
+        send_raw(&mut s, &bytes);
+        let mut reply = read_reply(&mut s);
+        if matches!(reply, Some(Reply::Hello { .. })) {
+            reply = read_reply(&mut s);
+        }
+        assert_eq!(reply, err(code), "{name}");
+        assert_eof(&mut s);
+    }
+    let max_plus_one = (MAX_FRAME_LEN + 1).to_be_bytes().to_vec();
+    let after: Vec<(&str, Vec<u8>, IpcError)> = vec![
+        (
+            "Status",
+            frame(br#"{"type":"Status"}"#),
+            IpcError::Malformed,
+        ),
+        ("Ping", frame(br#"{"type":"Ping"}"#), IpcError::Malformed),
+        (
+            "Subscribe",
+            frame(br#"{"type":"Subscribe"}"#),
+            IpcError::Malformed,
+        ),
+        (
+            "Disconnect",
+            frame(br#"{"type":"Disconnect"}"#),
+            IpcError::Malformed,
+        ),
+        ("Hello", hello_frame(), IpcError::Malformed),
+        ("Connect", frame(&connect_body()), IpcError::Malformed),
+        (
+            "test-defined command",
+            frame(br#"{"type":"TestOnlyCommandXyz"}"#),
+            IpcError::UnknownCommand,
+        ),
+        ("garbage", frame(b"not json"), IpcError::Malformed),
+        ("oversize header", max_plus_one, IpcError::FrameTooLarge),
+        ("zero length", vec![0, 0, 0, 0], IpcError::Malformed),
+    ];
+    // More rows than slots: each close frees its slot, or the fifth row would be refused.
+    for (name, bytes, code) in after {
+        let mut s = subscribed(&helper);
+        send_raw(&mut s, &bytes);
+        assert_eq!(read_reply(&mut s), err(code), "{name}");
+        assert_eof(&mut s);
+    }
+    // A subscriber that leaves (EOF) frees its slot too.
+    for _ in 0..6 {
+        drop(subscribed(&helper));
+    }
+    helper.assert_serves();
+}
+
+/// T36: a peer of another UID gets `PeerRejected` before its `Subscribe` is read.
+#[test]
+fn other_uid_subscribe_is_peer_rejected() {
+    let other = (my_uid() + 1).to_string();
+    let helper = Helper::start_raw(&["--allowed-uid", &other]);
+    let mut s = helper.connect();
+    send_raw(
+        &mut s,
+        &[hello_frame(), frame(br#"{"type":"Subscribe"}"#)].concat(),
+    );
+    assert_eq!(
+        read_reply(&mut s),
+        Some(Reply::Error {
+            code: IpcError::PeerRejected
+        })
+    );
+    assert_eof(&mut s);
+}

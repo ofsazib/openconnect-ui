@@ -33,12 +33,15 @@ pub enum Step {
     },
     /// Hand the command to the Tunnel's owner, send its reply, keep the connection open.
     Tunnel(TunnelCommand),
+    /// Ask the Tunnel's owner for a subscription and turn the connection into its event stream.
+    Subscribe,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ServerState {
     AwaitHello,
     Ready,
+    Subscribed,
     Closed,
 }
 
@@ -47,8 +50,9 @@ enum ServerState {
 /// Transitions (closed list; every other pair is refused with [`IpcError::OutOfOrder`] and closes):
 /// `AwaitHello` + `Hello{PROTOCOL_VERSION}` → ack, `Ready`; `AwaitHello` + `Hello{other}` →
 /// [`IpcError::UnsupportedVersion`], close; `Ready` + `Ping` → `Pong`, `Ready`; `Ready` +
-/// `Connect` / `Disconnect` / `Status` → [`Step::Tunnel`], `Ready`; a decode error in any state →
-/// that error, close.
+/// `Connect` / `Disconnect` / `Status` → [`Step::Tunnel`], `Ready`; `Ready` + `Subscribe` →
+/// [`Step::Subscribe`], `Subscribed`; `Subscribed` + any request → [`IpcError::Malformed`], close;
+/// a decode error in any state → that error, close.
 #[derive(Debug, Clone)]
 pub struct ServerSession {
     state: ServerState,
@@ -103,6 +107,15 @@ impl ServerSession {
             (ServerState::Ready, Ok(Request::Status {})) => {
                 (Step::Tunnel(TunnelCommand::Status), ServerState::Ready)
             }
+            (ServerState::Ready, Ok(Request::Subscribe {})) => {
+                (Step::Subscribe, ServerState::Subscribed)
+            }
+            (ServerState::Subscribed, Ok(_)) => (
+                reply(Reply::Error {
+                    code: IpcError::Malformed,
+                }),
+                ServerState::Closed,
+            ),
             (_, Err(code)) => (reply(Reply::Error { code }), ServerState::Closed),
             (
                 ServerState::AwaitHello,
@@ -110,7 +123,8 @@ impl ServerSession {
                     Request::Ping {}
                     | Request::Connect { .. }
                     | Request::Disconnect {}
-                    | Request::Status {},
+                    | Request::Status {}
+                    | Request::Subscribe {},
                 ),
             )
             | (ServerState::Ready, Ok(Request::Hello { .. }))
@@ -127,7 +141,7 @@ impl ServerSession {
                 reply,
                 close: next == ServerState::Closed,
             },
-            tunnel @ Step::Tunnel(_) => tunnel,
+            other @ (Step::Tunnel(_) | Step::Subscribe) => other,
         }
     }
 }
@@ -265,6 +279,22 @@ mod tests {
         Ok(Request::Status {})
     }
 
+    #[expect(clippy::unnecessary_wraps, reason = "builds the session's input type")]
+    fn subscribe() -> Input {
+        Ok(Request::Subscribe {})
+    }
+
+    fn every_request() -> Vec<Input> {
+        vec![
+            hello(2),
+            ping(),
+            connect(),
+            disconnect(),
+            status(),
+            subscribe(),
+        ]
+    }
+
     fn err(code: IpcError) -> Step {
         Step::Reply {
             reply: Reply::Error { code },
@@ -399,7 +429,45 @@ mod tests {
                 ],
             ),
         ];
+        cases.push((
+            "subscribe before hello",
+            vec![(subscribe(), err(IpcError::OutOfOrder))],
+        ));
+        cases.push((
+            "subscribe after close",
+            vec![
+                (hello(1), err(IpcError::UnsupportedVersion)),
+                (subscribe(), err(IpcError::OutOfOrder)),
+            ],
+        ));
+        cases.push((
+            "subscribe after ping",
+            vec![
+                (hello(2), ack()),
+                (ping(), pong()),
+                (subscribe(), Step::Subscribe),
+            ],
+        ));
+        for input in every_request() {
+            cases.push((
+                "a request after subscribe",
+                vec![
+                    (hello(2), ack()),
+                    (subscribe(), Step::Subscribe),
+                    (input, err(IpcError::Malformed)),
+                    (ping(), err(IpcError::OutOfOrder)),
+                ],
+            ));
+        }
         for code in IpcError::ALL {
+            cases.push((
+                "decode error after subscribe",
+                vec![
+                    (hello(2), ack()),
+                    (subscribe(), Step::Subscribe),
+                    (Err(code), err(code)),
+                ],
+            ));
             cases.push(("decode error before hello", vec![(Err(code), err(code))]));
             cases.push((
                 "decode error when ready",

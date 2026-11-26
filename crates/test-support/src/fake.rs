@@ -148,6 +148,32 @@ impl FakeDir {
         fs::write(self.root().join("gate"), b"").unwrap_or_else(|e| panic!("gate: {e}"));
     }
 
+    /// Sets what an `output` / `output-gate` fake prints: `stdout` first, then `stderr`.
+    ///
+    /// # Panics
+    /// When the files can't be written.
+    pub fn set_output(&self, stdout: &[u8], stderr: &[u8]) {
+        fs::write(self.root().join("out-stdout"), stdout).unwrap_or_else(|e| panic!("out: {e}"));
+        fs::write(self.root().join("out-stderr"), stderr).unwrap_or_else(|e| panic!("err: {e}"));
+    }
+
+    /// Releases an `output-gate` fake.
+    ///
+    /// # Panics
+    /// When the gate file can't be written.
+    pub fn open_output_gate(&self) {
+        fs::write(self.root().join("output-gate"), b"")
+            .unwrap_or_else(|e| panic!("output gate: {e}"));
+    }
+
+    /// The pid of the `/bin/sleep` an `orphan` run `pid` started, once recorded.
+    #[must_use]
+    pub fn orphan_pid(&self, pid: u32) -> Option<u32> {
+        fs::read_to_string(self.records_dir().join(pid.to_string()).join("orphan"))
+            .ok()
+            .and_then(|s| s.parse().ok())
+    }
+
     fn records_dir(&self) -> PathBuf {
         self.root().join("records")
     }
