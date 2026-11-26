@@ -1,0 +1,414 @@
+# 018 — development plan
+
+Task: [Desktop] Ask for a one-time code when the gateway prompts for it · branch
+`task/018-ask-for-a-one-time-code-when-the-gateway-prompts-for-it` · run: quick ·
+security_sensitive · plan review: yes.
+
+## Decisions for plan review
+
+The task doc leaves these open, or they follow from the current code (014, 015 and 013 are not
+merged); _Built_ is what the build does unless plan review rules otherwise.
+
+| #   | Question | Built | Where it bites | Tests |
+| --- | --- | --- | --- | --- |
+| D1 | Wire shape of "`OtpRequested` on the Subscribe stream" and "state `AwaitingOtp`" | Two items: a new stream event `Reply::OtpRequested { profile_id, label: OtpLabel }` (sent once per accepted prompt) and a new wire state `TunnelState::AwaitingOtp { profile_id }` (no label: the label reaches only the dialog). The actor's `broadcast` channel carries `StreamEvent::{State(TunnelState), OtpRequested{..}}` so both keep their order; the machine returns `[RequestOtp, SetOtpTimer, Publish(AwaitingOtp)]`, so the event precedes its state. `Status` reports `AwaitingOtp`. | An Agent that subscribes during `AwaitingOtp` sees the state, not the label (KL6) | T20, T21, T40, T41, T60 |
+| D2 | Which stream "a partial output line" is read on | **stderr only**: openconnect 9.21 prints form-field labels with `fprintf(stderr, …)` (`main.c` `prompt_for_input`); stdout carries the `--printcookie` Session cookie and the vpnc-script's output, so stdout bytes never enter the prompt tracker. | KL4 (unverified constant); task doc §2 wording (_Doc fixes_) | T10, T12 |
+| D3 | Which prompts are answered (Guard 1) | Exactly one accepting cell: phase `Running`, password run, no prompt yet, no failure signal recorded (`AuthFailed`, `CertUntrusted`, `CertMismatch`, `CookieRejected`), no `Connected` yet, the prompt's line not started before the secret write (D4). Every other (phase, prompt) pair refuses: in `Running` a teardown that ends `Exited { reason }` with reason = the recorded failure, else `UnexpectedPrompt`; in `Starting` the run is marked and torn down the same way once started; `Stopping` / `Idle` / `Exited` ignore it (no child to answer). Without `--non-inter`, openconnect asks the untrusted-certificate question `Enter 'yes' to accept, 'no' to abort; anything else to view: ` after printing 007's `TRUST_HINT` lines, so the recorded `CertUntrusted` refuses it and the run still ends `Exited { CertUntrusted }` (013's flow unchanged). | Probes P1, P2, P13 | T22–T27 |
+| D4 | "a prompt before the password was written" (§8b) | Each partial stderr line records whether its first byte arrived before the Helper began writing the secret. `process::spawn` returns stdin as `GatedStdin` (ChildStdin + a shared `AtomicBool`); `write_secret` sets the flag (SeqCst) before its first byte, so the flag is set by construction before openconnect can read the password. A prompt whose line began earlier carries `before_secret: true` and is refused (D3). A prompt that reaches the machine while it is still `Starting` is refused too. | P6 | T13, T28 |
+| D5 | How a Helper-side teardown ends in `Exited { UnexpectedPrompt / OtpTimeout }` | `Phase::Stopping` gains `exit: Option<(ExitReason, bool)>` (reason, was_connected). `Running` → `Stopping { exit: Some(..) }` with `Signal(Int)`, `SetTimer(Int)`; its `ChildExited` → `Exited { reason, at, was_connected }` instead of `Idle`; `Disconnect` waiters joining it still get `Disconnected`. Wire state while stopping: `Disconnecting`. | §9b 007 | T29, T30 |
+| D6 | `ProvideOtp`'s success reply | `Reply::Connecting { profile_id }` ("state back to `Connecting`"); no new reply variant. The machine replies at once; the actor writes `code\n` in a spawned task (`process::write_answer`, then stdin is dropped) and drops the code. A write error logs `otp_write_failed` with the I/O error kind only. | KL10 | T31, T42 |
+| D7 | When a password run's stdin closes (§9b 006) | Held by the actor after the password; dropped (closed) on the first of: the OTP answer written, the actor sending any teardown signal, the child reaped. A cookie run's stdin is dropped right after the cookie, as today. | | T43, T44 |
+| D8 | The 60 s timer | Machine effects `SetOtpTimer` / `CancelOtpTimer`, input `OtpDeadline`; the actor's own `otp_timer` slot of `TunnelConfig::otp_wait` (`OTP_WAIT` = 60 s in production; a `#[cfg(test)]` field shortens it in actor tests; the machine tests feed `OtpDeadline` directly — "injected time"). No new hidden CLI flag. | | T29, T32, T45 |
+| D9 | The label rule ("control characters stripped, cut to 80 chars"; §8b ANSI, NUL, RTL) | `OtpLabel` (core `ipc::otp`): from the line's first 1024 bytes, UTF-8 lossy; a CSI sequence (`ESC [` … final byte `0x40..=0x7E`) is dropped whole, `ESC` + its next char is dropped; then a **closed allow-list** keeps a char only when it is printable ASCII `0x20..=0x7E` or `char::is_alphanumeric()` (non-ASCII letters and digits); every other char (C0/C1 controls, NUL, DEL, bidi and zero-width format chars, symbols outside ASCII) is dropped; cut to 80 chars. Never empty (the line ended with `:`). `Deserialize` re-checks the same rule (≤ 80 chars, every char allowed, non-empty) or the reply is `Malformed`. `Debug` prints `OtpLabel([redacted; <n> chars])`. | KL3, KL11 | T03–T06 |
+| D10 | The code rule ("1–64 bytes, printable ASCII, no space, CR, LF or NUL") | `OtpCode` (core `ipc::otp`): `SecretString`, 1..=64 bytes, every byte in `0x21..=0x7E` (the allow-list; space, CR, LF, NUL, DEL, non-ASCII fall outside it). `parse` and `Deserialize` are its only constructors; no `Clone`/`Display`; `Debug` = `OtpCode([REDACTED])`; `Serialize` writes the value (the Agent's frame). Refusals carry `OtpRule::{Empty, TooLong, NotAllowed}` with no part of the value. | | T01, T02 |
+| D11 | Where the dialog's state lives | New OS-neutral module `ocui_core::otp_prompt` (`OtpState`, `OtpView`, `OtpMsg`, `OtpEffect`), like 012's `password_prompt`; the code buffer is 012's `PasswordBuffer` (zeroizing), edited through `SecretText`, shown unmasked. The countdown runs from the Agent's receipt of `OtpRequested` (`OTP_WAIT` − elapsed, rounded up to whole seconds, floor 0). | KL7 | T70–T79 |
+| D12 | What `Cancel` sends | The controller sends the driver `DriverMsg::OtpCancelled` first, then spawns `Disconnect` (a fresh click id, not a pending menu click; no `UserDisconnect` to the driver — it would turn `GaveUp` into `Idle` — and no keeper `UserDisconnect`). | §2 policy row | T82, T90 |
+| D13 | Reconnect policy rows | `Attempting{p}` + `AwaitingOtp{p}` → unchanged (paused: `Attempting` has no timer, `failures` unchanged); + `AwaitingOtp{q≠p}` → `Idle`; `Waiting`/`GaveUp` + `AwaitingOtp` → `Idle` (as `Connecting`); `Attempting{p, n}` + `Exited{p, OtpTimeout \| UnexpectedPrompt}` → `GaveUp(OtpNeeded, n)`; `Attempting{p, n}` + `OtpCancelled` → `GaveUp(OtpNeeded, n)` + `CancelAttempt(id)`; `start(OtpTimeout \| UnexpectedPrompt)` (a drop after `Connected`) → `GaveUp(OtpNeeded, 0)`; `OtpCancelled` in any other state → nothing. `GiveUpReason::OtpNeeded` text: `code needed`. | | T50–T55 |
+| D14 | "the dialog text says the password or code was rejected" (§8) | New `Cause::CodeRejected` (text `The password or code was rejected — try again`). The menu model keeps `otp_seen: Option<ProfileId>` (set by `AwaitingOtp{p}`, cleared by a menu/prompt `Connect` and by `Connected`); each of 012's three `AskPassword(p, AuthFailed)` sources emits `CodeRejected` instead when `otp_seen == Some(p)`. The password prompt's own `Connecting(p)` phase sets a flag on `AwaitingOtp{p}` and reopens with `CodeRejected`. | | T56, T57 |
+| D15 | §2 "Notifications (015)" and §9b "015's notice table" | **N/A — 015 is not merged** (no `Notifier`, no notice table in the code). Nothing built; a _Doc fixes_ row asks the orchestrator to move the line into 015's task doc. | KL9 | — |
+| D16 | §4c "sleep while `AwaitingOtp` → 014's `Suspend` ends it" | **N/A — 014 is not merged** (no `Suspend`). Nothing built; _Doc fixes_ row for 014's doc. | KL9 | — |
+| D17 | AC1 "the probe keeps it" | **N/A — 013's probe is not merged**; `args::build` has no probe mode. The cookie row is built and tested; _Doc fixes_ row notes it for 013. | KL9 | T07 |
+| D18 | Password prompt (012) open in `Connecting(p)` when `OtpRequested{p}` arrives | Both stay: the password prompt keeps `Connecting…` (it still stores the password on `Connected`); the OTP dialog opens above it. `AwaitingOtp{p}` counts as its own `Connecting{p}` (seen). In `Editing`, `AwaitingOtp` closes it like `Connecting`. | | T58 |
+| D19 | `OtpRequested` for a Profile the Agent doesn't list | The dialog opens with title `Code for unknown Profile` (the user can still answer or cancel). | | T71 |
+| D20 | `HelperDown` while the dialog is open | `Editing`: stays open (a stream blip; the next subscription's states decide). `Sending`: closes. | | T75 |
+| D21 | The fake openconnect reads stdin to EOF before `ready` (a password run's stdin now stays open) | The fake reads the **first line**, records `stdin`, writes `ready`; a reader thread keeps reading, rewrites `stdin` with every byte so far after each read and writes `stdin-eof` at EOF. New modes (closed list): `prompt` (prints `<tmp>/prompt-<i>` for i = 1.. to stderr without newline after `ready`; after each, waits for one more stdin line — recorded `answered-<i>` — or for the file `<tmp>/prompt-go-<i>`; records `prompted-<i>`), `prompt-early` (prompt 1 printed before reading stdin), `prompt-gate` (waits for `<tmp>/prompt-go-0` before prompt 1), `prompt-split` (each prompt in two writes, split at its middle byte). Existing assertions `stdin == "<secret>\n"` keep holding. | | T85, T86 |
+
+## Architecture & Design
+
+### Core (OS-neutral, `ocui-core`)
+
+- `ipc::otp` (new): `OtpCode`, `OtpRule`, `OtpLabel`, `OTP_CODE_MAX = 64`, `OTP_LABEL_MAX = 80`,
+  `LABEL_SOURCE_MAX = 1024`. Re-exported from `ipc`.
+- `ipc::message`: `KNOWN_REQUESTS` gains `ProvideOtp` (7 names); `Kind::ProvideOtp`;
+  `ProvideOtpBody { code: OtpCode }` with `deny_unknown_fields`; `Request::ProvideOtp { code }`;
+  `Reply::OtpRequested { profile_id, label }`. `PROTOCOL_VERSION` stays 2 (unreleased v2).
+- `ipc::session`: `Ready` + `ProvideOtp` → `Step::Tunnel(TunnelCommand::ProvideOtp { code })`;
+  `AwaitHello` + `ProvideOtp` → `OutOfOrder`, close; `Subscribed` + it → `Malformed`, close (existing rows).
+- `ipc::tunnel`: `TunnelState::AwaitingOtp { profile_id }`; `ExitReason::{UnexpectedPrompt, OtpTimeout}`;
+  `TunnelError::NotAwaitingOtp`.
+- `ipc::secret`: `Secret::auth(&self) -> AuthInput` (exhaustive, in-crate), used by the actor and `start`.
+- `openconnect::args`: `--non-inter` only in the `AuthInput::Cookie` arm (exhaustive match).
+- `openconnect::prompt` (new): `PromptTracker` — per stderr line: `len`, the first
+  `LABEL_SOURCE_MAX` bytes (zeroized on reset), the last two bytes, `before_secret`. API:
+  `feed(bytes, secret_started)`, `armed() -> bool` (a partial line of ≥ 1 byte whose last byte is
+  `:` or whose last two bytes are `: `), `take() -> Option<Prompt>` (builds the label, resets).
+  `PROMPT_STALL = 500 ms`.
+- `openconnect::parser`: `Signal::Prompt(Prompt)` where `Prompt { label: OtpLabel, before_secret: bool }`
+  (`Debug` redacted, kind `Prompt`). `OutputParser` for `Stream::Stderr` owns a `PromptTracker`;
+  `feed_gated(bytes, secret_started)`, `prompt_armed()`, `take_prompt() -> Option<Signal>`
+  (also drops the `LineReader`'s pending partial line, so the output after the answer starts a
+  new line). `Stream::Stdout` parsers never arm.
+- `tunnel` (machine): `Input::Connect { ticket, profile_id, auth }`, `Input::ProvideOtp { ticket }`,
+  `Input::OtpDeadline`; `Effect::RequestOtp { profile_id, label }`, `Effect::WriteOtp`,
+  `Effect::SetOtpTimer`, `Effect::CancelOtpTimer`; `Phase::Starting { .., auth, prompted }`,
+  `Phase::Running { .., auth, otp: Otp::{None, Awaiting, Answered} }`, `Phase::Stopping { .., exit }`.
+  Transition rows (added; every other pair keeps today's row):
+
+  | phase | input | next | effects |
+  | --- | --- | --- | --- |
+  | `Running{Password, otp None, failure None, link None}` | `Prompt{label, before_secret: false}` | `Running{otp Awaiting}` → wire `AwaitingOtp` | `RequestOtp{p, label}`, `SetOtpTimer`, `Publish` |
+  | `Running` (any other cell) | `Prompt{..}` | `Stopping{Int, exit: (failure or UnexpectedPrompt, link.is_some())}` | `CancelOtpTimer` (when Awaiting), `Signal(Int)`, `SetTimer(Int)`, `Publish(Disconnecting)` |
+  | `Starting` | `Prompt{..}` | `Starting{prompted: true}` | — |
+  | `Starting{prompted}` | `StartFinished(Started)` | `Stopping{Int, exit: (UnexpectedPrompt, false)}` (waiters/shutdown as today) | `Reply Connecting`, `Signal(Int)`, `SetTimer(Int)` |
+  | `Stopping`, `Idle`, `Exited` | `Prompt{..}` | unchanged, `ignored_signals + 1` | — |
+  | `Running{Awaiting}` | `ProvideOtp{t}` | `Running{Answered}` → wire `Connecting` | `CancelOtpTimer`, `WriteOtp`, `Reply(t, Connecting{p})`, `Publish` |
+  | every other phase / otp | `ProvideOtp{t}` | unchanged | `Reply(t, Refused{NotAwaitingOtp})` |
+  | `Running{Awaiting}` | `OtpDeadline` | `Stopping{Int, exit: (OtpTimeout, link.is_some())}` | `Signal(Int)`, `SetTimer(Int)`, `Publish` |
+  | every other | `OtpDeadline` | unchanged | — |
+  | `Running{Awaiting}` | `Disconnect`, `Shutdown`, `ChildExited` | today's row | `CancelOtpTimer` first |
+  | `Stopping{exit: Some((r, w))}` | `ChildExited{at}` | `Exited{r, at, w}` | `CancelTimer`, waiters `Disconnected`, `ShutdownDone` if shutdown |
+
+  Wire state: `Running{otp Awaiting}` → `AwaitingOtp{p}` (before the address rule).
+- `reconnect`: `Input::OtpCancelled`; `GiveUpReason::OtpNeeded`; rows of D13 (exhaustive
+  `ExitReason` arms, no `_`).
+- `ui_model`: `AwaitingOtp{p}` behaves as `Connecting{p}` for `active`, `tunnel_up`, `busy`,
+  `is_fresh` (Connect of `p`), the user attempt's `connecting_seen`; status row
+  `Waiting for code — <name>` (`… — unknown Profile`), icon `Connecting`, frame A, placed before
+  the reconnect rows; `otp_seen` (D14); `Effect::CancelOtp(ProfileId, ClickId)` from
+  `UiModel::otp_cancel(p)` (fresh click id, no pending). `reason_text`: `UnexpectedPrompt` →
+  `server asked for more than a code`, `OtpTimeout` → `code timed out`.
+- `password_prompt`: `Cause::CodeRejected` + `FAILED_CODE_TEXT`; rows of D18.
+- `otp_prompt` (new): phases hidden / `Editing { profile_id, name, label, buffer, error,
+  opened_at, focus }` / `Sending { profile_id }`. Transitions (closed):
+
+  | phase | input | next | effects |
+  | --- | --- | --- | --- |
+  | any | `on_requested(p, name?, label, now)` | `Editing` (fresh buffer, new focus id) | `Show` |
+  | `Editing` | `Connect`, `OtpCode::parse` refuses | unchanged, inline error | — |
+  | `Editing(p)` | `Connect`, valid | `Sending(p)`, buffer cleared | `Send{p, code}` |
+  | `Editing(p)` | `Cancel`, `CloseRequested`, window failed | hidden | `Close`, `Cancel{p}` |
+  | `Sending` | `CloseRequested` | hidden | `Close` |
+  | `Sending` | `Cancel` / `Connect` | unchanged | — |
+  | `Sending` | `on_sent(any outcome)` | hidden | `Close` |
+  | `Editing(p)` / `Sending(p)` | state `AwaitingOtp{p}` | unchanged | — |
+  | `Editing` / `Sending` | any other state | hidden | `Close` |
+  | `Editing` | Helper down | unchanged | — |
+  | `Sending` | Helper down | hidden | `Close` |
+  | open | Profiles changed | name updated (gone → `unknown Profile`) | — |
+  | open | Agent quits | hidden (buffer zeroized) | — |
+
+  View: title `Code for <name>`, hint `The server asks: "<label>"`, field (editable only in
+  `Editing`), `<s> s left`, error text, `Connect` (enabled in `Editing` with a non-empty buffer),
+  `Cancel` (enabled in `Editing`), `focus`. `next_deadline(now)` = the next whole-second step
+  while open.
+
+### Helper (`crates/helper`)
+
+- `platform/process.rs`: `GatedStdin`; `spawn` returns it; the stderr drain takes the gate:
+  `drain(from, stream, mode, tx, gate)` selects between `read` and a `PROMPT_STALL` sleep that is
+  armed only while `parser.prompt_armed()` and reset on every read (§10); on expiry it sends
+  `take_prompt()`. `write_secret(&mut GatedStdin, &Secret)` (sets the gate, writes, flushes; no
+  close); `write_answer(GatedStdin, OtpCode)` (writes `code\n`, flushes, drops both).
+- `tunnel/start.rs`: `StartOutcome::Started(child, signals, Option<GatedStdin>)` — `Some` for a
+  password run, dropped for a cookie run.
+- `tunnel/mod.rs` (actor, one tokio task): holds `stdin: Option<GatedStdin>`,
+  `otp_code: Option<OtpCode>` (parked like the `Connect` secret, dropped right after the
+  machine step), `otp_timer`; `StreamEvent` broadcast; `TunnelCommand::ProvideOtp`; drops `stdin`
+  on `Effect::Signal(_)` and on reap; `Effect::WriteOtp` spawns `write_answer`. Logs (kinds and ids
+  only): `otp_requested`, `otp_provided`, `otp_timeout`, `unexpected_prompt`, `otp_write_failed`.
+- `server/connection.rs`: `serve_subscriber` maps `StreamEvent::OtpRequested` → `Reply::OtpRequested`;
+  `log_reply` arm (no label).
+
+### Agent (`crates/agent`)
+
+- `runtime/helper_client.rs`: `Step::Otp` for `Reply::OtpRequested` → `UiMsg::OtpRequested
+  { profile_id, label }`; `TunnelState::AwaitingOtp` passes through `State`.
+- `runtime/otp.rs` (new): `otp_task(socket, code, result)` — encodes `ProvideOtp` with
+  `encode_zeroizing` before the socket opens, `helper_client::command_frame`, maps the reply
+  (closed: `Connecting` → `Sent`; `Refused{NotAwaitingOtp}` → `NotAwaiting`; anything else and
+  every `ClientError` → `Failed`) and sends `UiMsg::OtpSent(outcome)` exactly once (drop → `Failed`).
+- `runtime/mod.rs` `UiMsg`: `OtpRequested { profile_id, label }`, `Otp(OtpMsg)`, `OtpSent(OtpOutcome)`.
+- `runtime/reconnect.rs`: `DriverMsg::OtpCancelled` → `Input::OtpCancelled`; `state_profile` arm.
+- `runtime/cookies.rs`: `keeper_msg` arms (`AwaitingOtp` / `OtpRequested` → `None`).
+- `ui/controller.rs`: owns `OtpState` + `otp_wish`; `UiMsg::OtpRequested` → `otp.on_requested`;
+  states, Helper down, Profiles, Quit reach it; `OtpEffect::Send` → `spawn_traced(otp_task)` on the
+  runtime (never on the main thread); `OtpEffect::Cancel` → `drive(OtpCancelled)` then
+  `model.otp_cancel(p)` → `Effect::CancelOtp` → `disconnect_task`; `next_deadline` includes the
+  dialog's.
+- `ui/otp_view.rs` (new): egui view (keys rule as 012's: plain Return = `Connect`, Escape =
+  `Cancel`, taken before widgets); AccessKit labels `Code` (field, `Role::TextInput`), the hint
+  label, `Connect`, `Cancel`; focus in the field once per `focus` value; undo cleared per frame.
+- `ui/tray.rs`: a third window slot `otp_window` (380×200, not resizable, always on top), opened
+  / focused / closed from `take_otp_wish()`; `otp_window_failed()` on error.
+
+### Threads
+
+Drains and the stall timer: Helper tokio tasks. Machine + actor: one Helper tokio task. Dialog
+state and view: the Agent's main thread; `ProvideOtp` and the cancel's `Disconnect`: Agent
+runtime workers. IPC messages added: `ProvideOtp { code }`, `OtpRequested { profile_id, label }`,
+state `AwaitingOtp`, reasons `UnexpectedPrompt` / `OtpTimeout`, refusal `NotAwaitingOtp`.
+
+## Guards
+
+| guard | mechanism | invariant | threat line | closed allow-list | default branch → refusal (test) |
+| --- | --- | --- | --- | --- | --- |
+| G1 prompt acceptance | exhaustive `match` on (phase, input) in `Machine::transition`; one accepting arm | the code prompt is the first prompt of a password run, after the secret write began, with no failure signal and no address | protects: the code (or a `yes`) sent to the certificate question, a second field, a pre-password field, a cookie run's prompt; not: a gateway whose first extra field is not a code (KL1, its label is shown) | the one cell of D3 | any other cell → teardown `Exited{failure or UnexpectedPrompt}` / ignored when no child; T22–T28 loop every phase × prompt shape incl. a `Prompt` built in the test |
+| G2 label filter | char allow-list in `OtpLabel::from_line` (by construction: the only constructor besides the checking `Deserialize`) | every label char is printable ASCII or alphanumeric; ≤ 80 chars | protects: ANSI/bidi/NUL/control spoofing in the dialog, oversize; not: misleading wording (KL3) | `0x20..=0x7E`, `char::is_alphanumeric` | everything else dropped; T04 proptest over arbitrary chars and over chars generated in the test; T05 decode refusal |
+| G3 code rule | `OtpCode::parse` byte allow-list; `Deserialize` calls it | 1..=64 bytes in `0x21..=0x7E` | protects: CR/LF/NUL injection into openconnect's stdin (answering a further field), oversize; not: a wrong code (gateway rejects) | `0x21..=0x7E` | any other byte or length → `OtpRule`, frame `Malformed`, nothing written; T01, T02 (proptest), T15 |
+| G4 `ProvideOtp` state gate | machine arm `Running{otp Awaiting}` only | a code is written at most once per run, only while asked | protects: unsolicited, repeated, late codes; not: — | `Running{Awaiting}` | every other phase/otp → `Refused{NotAwaitingOtp}`, no `WriteOtp`; T31 over every phase |
+| G5 request decode | `deny_unknown_fields` body, `KNOWN_REQUESTS`, `ServerSession` table | `ProvideOtp` carries exactly one valid `code` and only after `Hello` | protects: smuggled `field`/`stdin`/`path` keys, pre-auth use; not: — | `{"type":"ProvideOtp","code":<valid>}` | extra/missing/duplicate field, bad code → `Malformed`; before `Hello` → `OutOfOrder`; T15, T16, T46 |
+| G6 policy exit arms | exhaustive `match ExitReason` (no `_`) in `start` and `Attempting` | OTP endings never count as a failure or retry | protects: retry loops hammering the gateway with stale OTP prompts | the D13 rows | a new reason fails to compile; T50–T55 |
+| G7 argv | exhaustive `match AuthInput` | `--non-inter` absent only for `Password` | protects: a cookie run waiting on stdin; not: 013's probe (not merged) | `Password` → no flag; `Cookie` → flag | T07 loops `AuthInput::ALL` |
+| G8 dialog message filter | exhaustive `match (phase, OtpMsg)` | at most one `Send` per open; nothing in `Sending` | protects: double submit, edit while sending | the table rows | unlisted pairs → no effect; T72, T73 |
+
+## Test Table
+
+`status`: `planned` until the build runs them. Paths: `args` = `crates/core/src/openconnect/args.rs`;
+`prompt` = `crates/core/src/openconnect/prompt.rs`; `otp` = `crates/core/src/ipc/otp.rs`;
+`msg` = `crates/core/src/ipc/message.rs`; `sess` = `crates/core/src/ipc/session.rs`;
+`mach` = `crates/core/src/tunnel_otp_tests.rs` (new, `#[path]` from `tunnel.rs`);
+`pol` = `crates/core/src/reconnect/otp_tests.rs`; `uim` = `crates/core/src/ui_model/otp_tests.rs`;
+`pp` = `crates/core/src/password_prompt/tests.rs`; `otpm` = `crates/core/src/otp_prompt/tests.rs`;
+`proc` = `crates/helper/src/platform/process.rs` tests; `actor` = `crates/helper/src/tunnel/otp_tests.rs`;
+`e2e` = `crates/helper/tests/otp_e2e.rs`; `fake` = `crates/test-support/tests/fake_bin.rs`;
+`hc` = `crates/agent/src/runtime/helper_client_tests.rs`; `rt` = `crates/agent/src/runtime/otp.rs` tests;
+`view` = `crates/agent/src/ui/otp_view.rs` kittest; `flow` = `crates/agent/tests/otp_flow.rs`;
+`rflow` = `crates/agent/tests/reconnect_flow.rs`; `omt` = `crates/agent/tests/off_main_thread.rs`.
+Planted values: code `PLANTED-otp-018`, label `PLANTED-label-018:`, password `PLANTED-pw-018`.
+
+| source | test | red / green assertions | status |
+| --- | --- | --- | --- |
+| §2 code rule, AC4, §13 l4, G3 | T01 `otp::code_rule_rows` | ok: `1`, 64×`a`, `!~`, `123456`; refused with rule: `""` Empty, 65×`a` TooLong, `12 34`, `12\r`, `12\n`, `12\0`, `12\x7f`, `12é`, `\t1` NotAllowed; `Debug` = `OtpCode([REDACTED])` for a planted code | planned |
+| G3 | T02 `otp::proptest_code_rule` | any `String`: `parse` ok ⇔ 1..=64 bytes all in `0x21..=0x7E`; a refusal's `Debug`/`Display` holds no input byte run ≥ 4 | planned |
+| §2 label, §8 l1, §8b G1 shapes, §13 l6 | T03 `otp::label_shapes` | `Verification code: ` → same; 10 KiB of `a` + `:` → 80 `a`; `\x1b[31mCode:\x1b[0m ` → `Code: `; `Co\0de:` → `Code:`; `\u{202E}edoC:` → `edoC:`; `\u{200B}Code:` → `Code:`; C1 `\u{9b}31mCode:` → `31mCode:`; `Bestätigungscode:` kept; `"x":` keeps quotes; all ≤ 80 chars | planned |
+| G2 | T04 `otp::proptest_label_allow_list` | arbitrary bytes and arbitrary `char`s (generated in the test) ending in `:` → every output char printable ASCII or alphanumeric, ≤ 80 chars, non-empty | planned |
+| G2 boundary | T05 `otp::label_decode_rechecks` | decode `Reply::OtpRequested` with label of 80 chars ok, 81 chars / `\u{202E}` / `\x1b` / empty → `Malformed` | planned |
+| AC9 (label) | T06 `otp::label_debug_redacted` | `Debug` of label, `Reply::OtpRequested`, `Signal::Prompt`, `Effect::RequestOtp` holds no planted label text, holds the char count | planned |
+| AC1, §13 l1, §9b 005, G7 | T07 `args::non_inter_per_auth` (extends `every_field_combination_matches_the_token_list`) | every field combination: `Password` argv has no `--non-inter`, `Cookie` argv has it exactly once at today's position; the closed-list check still passes | planned |
+| §2 stall rule, §8 l3 | T10 `prompt::armed_rows` | armed: `Code:`, `Code: `; not: `Code`, `Code:  `, `Code:\n`, `Banner:\n` then nothing, empty; after `take()` not armed; a stdout `OutputParser` never armed | planned |
+| §8 l2 | T11 `prompt::two_reads_one_line` | feed `Verification ` then `code: ` → armed once, label `Verification code: ` | planned |
+| §8b 10 KiB | T12 `prompt::long_line_still_detected` | 10 KiB partial ending `: ` (past `MAX_LINE`) → armed, label 80 chars; the line after `take()` parses `Configured as 10.0.0.5` as `Connected` | planned |
+| D4 | T13 `prompt::before_secret_flag` | first byte fed with `secret_started = false` → `before_secret: true` even if later bytes come after the gate; a line begun after → `false` | planned |
+| AC2 timing, §8 l2, §10 | T14 `proc::drain_stall_timer` (paused tokio time, duplex reader) | `Code: ` + 499 ms → no signal; +1 ms → one `Prompt`; bytes at 400 ms reset the timer (fires 500 ms after the last byte); `Banner:\n` + 10 s → none; two writes → one prompt; nothing after the prompt → no second | planned |
+| AC4, G3, G5 | T15 `msg::provide_otp_decode` | `{"type":"ProvideOtp","code":"123456"}` ok; each T01 refused code, missing `code`, `"code":1`, extra `field`/`stdin`, duplicate `code`, `type` not first → `Malformed`; `KNOWN_REQUESTS` has 7 names; refusal frame holds no code bytes | planned |
+| G5 | T16 `sess::provide_otp_rows` | `AwaitHello`+ProvideOtp → `OutOfOrder` close; `Ready` → `Tunnel(ProvideOtp)`; `Subscribed` → `Malformed` close | planned |
+| wire shapes | T17 `msg::otp_wire_shapes` | `ProvideOtp`, `OtpRequested`, `AwaitingOtp`, `NotAwaitingOtp`, `UnexpectedPrompt`, `OtpTimeout` encode to their documented JSON; proptest round trip of the new replies | planned |
+| AC2 (one), D1 | T20 `mach::first_prompt_requests` | `Connect(Password)`→`Started`→`Prompt` = `[RequestOtp{p,label}, SetOtpTimer, Publish(AwaitingOtp{p})]` | planned |
+| D1 | T21 `mach::status_reports_awaiting` | `Status` in Awaiting → `AwaitingOtp{p}` | planned |
+| AC6, §13 l2, §8b, P3 | T22 `mach::second_prompt_while_awaiting` | → `Stopping{exit UnexpectedPrompt}`, `[CancelOtpTimer, Signal(Int), SetTimer(Int), Publish(Disconnecting)]`, no `WriteOtp`; child exit → `Exited{UnexpectedPrompt}` | planned |
+| KL1, P4 | T23 `mach::prompt_after_answer` | Answered + `Prompt` → teardown `UnexpectedPrompt` | planned |
+| AC6 cookie, §8b, P5 | T24 `mach::prompt_in_cookie_run` | `Connect(Cookie)` + `Prompt` → teardown `UnexpectedPrompt`, no `RequestOtp` | planned |
+| D3, P1, P2 | T25 `mach::prompt_after_failure_keeps_reason` | for each failure signal (`AuthFailed`, `CertUntrusted`, `CertMismatch`, `CookieRejected`) then `Prompt` → no `RequestOtp`, `Exited{that reason}` | planned |
+| D3, P13 | T26 `mach::prompt_after_connected` | `Connected` + `Prompt` → `Exited{UnexpectedPrompt, was_connected: true}` | planned |
+| G1 (default refuses) | T27 `mach::every_phase_prompt_pair` | table over every phase × {Prompt(before false), Prompt(before true), Prompt with a label built in the test}: only the D3 cell yields `RequestOtp` | planned |
+| §8b before-password, D4, P6 | T28 `mach::prompt_before_secret` | `Prompt{before_secret: true}` in the accepting cell → teardown; `Prompt` in `Starting` → after `Started`: `Stopping{UnexpectedPrompt}` + `Reply Connecting` | planned |
+| AC5, §13 l5 | T29 `mach::otp_deadline_times_out` | Awaiting + `OtpDeadline` → teardown, exit → `Exited{OtpTimeout, at}`; stale `OtpDeadline` in every other phase → no effect | planned |
+| D5 | T30 `mach::self_teardown_with_waiters_and_shutdown` | `Disconnect` / `Shutdown` during a self-teardown → `Disconnected` reply / `ShutdownDone`, end `Exited{reason}` | planned |
+| AC3, §13 l3, G4 | T31 `mach::provide_otp_only_when_awaiting` | Awaiting → `[CancelOtpTimer, WriteOtp, Reply(Connecting{p}), Publish(Connecting)]`; every other phase/otp (Idle, Starting, Running None/Answered, Stopping, Exited) → `Refused{NotAwaitingOtp}`, no `WriteOtp`; twice → second refused | planned |
+| §8 race, P7 | T32 `mach::race_both_orders` | `OtpDeadline` then `ProvideOtp` → refused; `ProvideOtp` then `OtpDeadline` → ignored, no teardown | planned |
+| invariant | T33 `mach::proptest_otp_sequences` | random input sequences: ≤ 1 `RequestOtp` and ≤ 1 `WriteOtp` per `Connect`; `WriteOtp` only right after a `RequestOtp` with no teardown between; `Publish` iff wire state changed (007's property kept) | planned |
+| AC2, §13 l2 | T40 `actor::one_prompt_one_event_within_1s` | fake `prompt` + `prompt-gate`; t0, create `prompt-go-0`; exactly one `OtpRequested{p, "Verification code: "}` with t1 − t0 < 1 s, then `StateChanged(AwaitingOtp)`; nothing written beyond `PW\n` | planned |
+| AC2 none | T41 `actor::no_prompt_no_event` | fake prints `Please wait:\n` then `Configured as 10.0.0.5` on stderr → events Connecting, Connected; zero `OtpRequested` | planned |
+| AC3 | T42 `actor::provide_otp_writes_code_line` | after T40's event, `ProvideOtp(PLANTED-otp-018)` → `Connecting{p}`; record `stdin == "PW\nPLANTED-otp-018\n"`, `stdin-eof` present; state Connecting then (fake output) Connected | planned |
+| D7, §9b 006 | T43 `actor::password_stdin_open_until_answer_or_teardown` | password run without prompt: no `stdin-eof` while running; after `Disconnect` → `stdin-eof`; cookie run → `stdin-eof` right after the cookie | planned |
+| AC3 out | T44 `actor::provide_otp_outside_awaiting` | Idle, Connecting, Connected, after answer → `Refused{NotAwaitingOtp}`, `stdin` unchanged | planned |
+| AC5, §13 l5 | T45 `actor::otp_timeout_tears_down` | `otp_wait` = 300 ms: no `ProvideOtp` → `Disconnecting`, `Exited{OtpTimeout}`; child got SIGINT; one `OtpRequested` in total | planned |
+| AC6, §13 l2, P3 | T46 `actor::second_prompt_unexpected` | two prompts, `prompt-go-1` created (unanswered) → `Exited{UnexpectedPrompt}`; stdin `PW\n` only; after-answer variant → stdin `PW\ncode\n` only | planned |
+| AC6 cookie, P5 | T47 `actor::cookie_run_prompt_unexpected` | cookie run with `prompt` → `Exited{UnexpectedPrompt}`, argv has `--non-inter` | planned |
+| P1 | T48 `actor::cert_question_never_answered` | stderr `TRUST_HINT`, `    --servercert <pin>`, then prompt `Enter 'yes' to accept, 'no' to abort; anything else to view: ` → no `OtpRequested`, `Exited{CertUntrusted{pin}}`, stdin `PW\n` | planned |
+| P6, §8b | T49 `actor::prompt_before_password_refused` | `prompt-early` + `before_stdin` hook holding the write until `prompted-1` exists and 600 ms passed → `Exited{UnexpectedPrompt}`, no `OtpRequested` | planned |
+| §8b label shapes, §13 l6 | T49b `actor::hostile_labels_filtered` | each of 10 KiB / ANSI / NUL / RTL label files → the event's label equals T03's expected value | planned |
+| §8 race, P7, P8, concurrency | T49c `actor::two_overlapping_provide_otp` | two `TunnelHandle::call(ProvideOtp)` from two tasks released together by a `Barrier` → exactly one `Connecting`, one `Refused{NotAwaitingOtp}`; stdin holds the code once | planned |
+| §8 race | T49d `actor::late_provide_otp_after_timeout` | `otp_wait` 300 ms; `ProvideOtp` sent after `Disconnecting` observed → `NotAwaitingOtp`, nothing written | planned |
+| P14–P17 | T49e `actor::awaiting_otp_exits` | Disconnect while Awaiting → `Idle`, no later `OtpTimeout`; Shutdown → done; child exits on its own → `Exited{Exited{code}}` | planned |
+| AC9, §8b G3, §13 l8 | T49f `actor::planted_code_and_label_not_logged` | `capture_logs()` over T42/T46 flows holds neither planted code nor label; `Debug` of `TunnelCommand::ProvideOtp`, `Envelope` redacted; every non-`ProvideOtp` frame (stream, replies) lacks the code | planned |
+| G5, invariant _Helper command set_ | T46e `e2e::provide_otp_hostile_frames` | through the Helper binary: before `Hello` → `OutOfOrder`+EOF; extra `field`/`stdin` → `Malformed`+EOF; each bad code → `Malformed`+EOF; oversize frame → `FrameTooLarge`; `Hello{3}` → `UnsupportedVersion`; wrong peer (`--allowed-uid` other) → `PeerRejected` before read; in each case the fake's stdin unchanged | planned |
+| AC2/AC3 full app | T47e `e2e::otp_round_trip` | Helper binary + fake: subscribe, connect, `OtpRequested` frame, `ProvideOtp` → `Connecting`, stdin record, `Connected` | planned |
+| AC8, §13 l7, D13 | T50 `pol::awaiting_pauses_attempt` | `Attempting{p, n, sent}` + `AwaitingOtp{p}` → state unchanged, `failures` unchanged, `deadline() == None` | planned |
+| AC8 | T51 `pol::otp_endings_give_up` | `Attempting{p,n}` + `Exited{p, OtpTimeout}` / `UnexpectedPrompt` → `GaveUp(OtpNeeded, n)`; `OtpCancelled` → `GaveUp(OtpNeeded, n)` + `CancelAttempt(id)` | planned |
+| D13 | T52 `pol::awaiting_other_rows` | Waiting/GaveUp + AwaitingOtp → Idle; Attempting{p} + AwaitingOtp{q} → Idle; Idle + AwaitingOtp → nothing; `OtpCancelled` in Idle/Waiting/GaveUp → nothing | planned |
+| D13 | T53 `pol::drop_with_otp_reason` | Idle + `Exited{p, OtpTimeout, was_connected: true}` → `GaveUp(OtpNeeded, 0)` | planned |
+| D13 text | T54 `pol::otp_needed_text` | `OtpNeeded.text() == "code needed"`, kind `OtpNeeded` | planned |
+| AC8 full | T55 `rflow::policy_attempt_pauses_on_otp` | real driver + fake Helper: drop → attempt sent → `OtpRequested` + `AwaitingOtp` → no second attempt and view `Attempting` for 3 backoff units; dialog Cancel → `GaveUp{OtpNeeded}` view, `Disconnect` frame recorded, no `UserDisconnect` effect (view not Idle) | planned |
+| §8 OTP rejected, D14 | T56 `uim::code_rejected_cause` | user connect → Connecting → AwaitingOtp{p} → Connecting → `Exited{p, AuthFailed}` → `AskPassword(p, CodeRejected)`; without AwaitingOtp → `AuthFailed`; reconnect `GaveUp{AuthFailed}` after AwaitingOtp → `CodeRejected` | planned |
+| D14 | T57 `pp::code_rejected_text_and_reopen` | `open(p, CodeRejected)` → view text `The password or code was rejected — try again`; `Connecting(p)` + AwaitingOtp{p} + `Exited{p, AuthFailed}` → reopened with that text | planned |
+| D18 | T58 `pp::awaiting_otp_rows` | `Editing` + AwaitingOtp → Close; `Connecting(p)` + AwaitingOtp{p} → seen, stays; AwaitingOtp{q} → Close | planned |
+| §4c status line | T59 `uim::awaiting_status_and_items` | AwaitingOtp{p} → status `Waiting for code — Work` (unknown → `… — unknown Profile`), icon `Connecting`, item `Disconnect Work` checked/enabled; status wins over reconnect `Attempting`; is fresh for `Connect(p)` | planned |
+| AC9 label not in menu | T60 `uim::label_never_in_menu` | after `OtpRequested` with planted label, no `View` item or status contains it; `reason_text` for the two new reasons | planned |
+| AC7, §13 l9 | T70 `otpm::open_texts` | `on_requested(Work, "Verification code: ")` → `[Show]`; title `Code for Work`, hint `The server asks: "Verification code: "`, `60 s left`, Connect disabled while empty | planned |
+| D19 | T71 `otpm::unknown_profile_title` | unknown → `Code for unknown Profile` | planned |
+| AC7 | T72 `otpm::connect_and_cancel` | valid code → `[Send{p, code}]` once (a second `Connect` in `Sending` → nothing); `Cancel` → `[Close, Cancel{p}]`; invalid code → inline error per `OtpRule`, no effect | planned |
+| G8 | T73 `otpm::every_phase_msg_pair` | table over phases × `OtpMsg`, only the listed rows act | planned |
+| countdown | T74 `otpm::countdown_and_deadline` | at +0 `60 s left`, +0.5 s `60`, +1 s `59`, +59.5 s `1`, +61 s `0 s left`; `next_deadline` = next whole second | planned |
+| D20 | T75 `otpm::state_and_helper_rows` | AwaitingOtp{p} keeps; Connecting/Disconnecting/Exited/Idle/other Profile → Close; Helper down: Editing keeps, Sending closes; `on_sent` closes | planned |
+| AC9 | T76 `otpm::debug_redacted` | `Debug` of `OtpState`, `OtpView`, `OtpEffect::Send` holds no planted code or label | planned |
+| §4c keys, a11y, §13 l10 | T77 `view::labels_focus_keys` | field labelled `Code` (`Role::TextInput`, not password), hint label present, buttons labelled; focus starts in the field; plain Return → one `Connect`, Escape → one `Cancel` per focus target; in `Sending` keys send nothing | planned |
+| one instance | T78 `otpm::second_request_reuses` | a second `on_requested` while open → same dialog, fresh buffer, new focus, `[Show]` | planned |
+| glyphs | T79 `view::fixed_texts_have_glyphs` | titles, hint with an ASCII label, countdown, every `OtpRule` text render | planned |
+| AC7 full | T80 `flow::dialog_on_request_and_send` | fake Helper pushes `OtpRequested` → `controller.otp_view()` open; type `PLANTED-otp-018`, `Connect` → fake records one `ProvideOtp` frame with body `{"type":"ProvideOtp","code":"PLANTED-otp-018"}`; reply `Connecting` → dialog closed | planned |
+| AC7 cancel, D12 | T82 `flow::cancel_sends_disconnect` | `Cancel` → one `Disconnect` frame, no `ProvideOtp`, the dialog closed, the menu not frozen | planned |
+| AC9 Agent | T83 `flow::planted_code_and_label_absent` | `capture_logs()`, every non-`ProvideOtp` frame the fake recorded, `Debug` of every `UiMsg` sent → no planted code; logs → no planted label | planned |
+| §13 l10 UI thread | T84 `omt::provide_otp_runs_off_main` | the fake Helper holds the `ProvideOtp` reply; `controller.handle` returns within 100 ms; the frame was written from an `agent-runtime` thread; `connect_stream` panics on the main thread in debug (existing guard) | planned |
+| D21 | T85 `fake::stdin_first_line_then_rest` | fake run: `ready` after the first line; later lines appended; `stdin-eof` at close | planned |
+| D21 | T86 `fake::prompt_modes` | `prompt`, `prompt-early`, `prompt-gate`, `prompt-split` print the files' bytes on stderr in the documented order and records | planned |
+| §13 l9 core | — | covered by T10–T33, T50–T60, T70–T76 (all in `ocui-core`) | planned |
+| AC1 probe, §4c sleep, §2 notifications, §9b 013/014/015 | — | N/A — 013, 014, 015 are not merged (D15–D17, KL9) | N/A — not merged |
+| §9b 016 `make it` | — | N/A — out of scope per §9b (P2 integration pass) | N/A — out of scope |
+| §13 _Roles_ | — | N/A — one user; the peer check is unchanged and covered by T46e | N/A — single user |
+| §13 _External failure_ | T49e, T49d, T84 | child exits, Helper slow, write after reap (KL10) → clean outcome, no partial state | planned |
+
+## Threat & Probe Matrix
+
+| # | probe | expected | test |
+| --- | --- | --- | --- |
+| P1 | untrusted certificate: hint + `--servercert` line + the yes/no question | no dialog; `Exited{CertUntrusted}`; nothing written after the password | T25, T48 |
+| P2 | `Login failed` then a `Password:` re-prompt | `Exited{AuthFailed}` → 012's prompt | T25, T56 |
+| P3 | second prompt while the first is unanswered | teardown `UnexpectedPrompt`, nothing written | T22, T46 |
+| P4 | second prompt after the answer | teardown; stdin holds one code | T23, T46 |
+| P5 | prompt in a cookie run | teardown `UnexpectedPrompt` | T24, T47 |
+| P6 | prompt begun before the password write | teardown `UnexpectedPrompt` | T28, T49 |
+| P7 | `ProvideOtp` racing the 60 s deadline | whichever the actor takes first wins; late → `NotAwaitingOtp` | T32, T49d |
+| P8 | two `ProvideOtp` overlapping on two connections | one written, one refused | T49c |
+| P9 | `ProvideOtp` before `Hello`, in a Subscribe stream, extra fields, bad codes, oversize, unknown version, wrong peer | refused, nothing written | T15, T16, T46e |
+| P10 | hostile labels (10 KiB, ANSI, NUL, RTL, ZW, C1, quotes) | filtered by the allow-list | T03, T04, T49b |
+| P11 | planted code in logs, `Debug`, errors, other frames | absent | T01, T49f, T76, T83 |
+| P12 | label in logs or the menu | absent | T06, T49f, T60, T83 |
+| P13 | prompt after `Connected` | teardown `UnexpectedPrompt`, `was_connected: true`; policy `GaveUp(OtpNeeded)` | T26, T53 |
+| P14 | `Disconnect` / Cancel during `AwaitingOtp` | `Idle`; no stale timeout | T49e, T82 |
+| P15 | Helper shutdown during `AwaitingOtp` | teardown, shutdown completes | T30, T49e |
+| P16 | openconnect exits while awaiting | `Exited{Exited}`, timer cancelled | T49e |
+| P17 | `ProvideOtp` after the child was reaped (drain grace) | reply `Connecting`, nothing written, `otp_write_failed`/skipped logged by kind, then `Exited` | T49e (KL10) |
+| P18 | stall boundary 499 / 500 ms; reset on each byte | exact | T14 |
+| P19 | a policy attempt meets the prompt | paused, no failure counted; Cancel/timeout → `GaveUp(OtpNeeded)` | T50, T51, T55 |
+
+## Siblings
+
+| sibling | same effect | covered? | test row or known limit |
+| --- | --- | --- | --- |
+| `Machine` phases `Idle`/`Starting`/`Running`/`Stopping`/`Exited` | receive `Prompt`, `ProvideOtp`, `OtpDeadline` | yes, every pair | T27, T29, T31 |
+| teardown starters: `Disconnect`, `Shutdown`, new self-teardown | enter `Stopping` | yes; `exit` joins waiters / shutdown | T30 |
+| writers of openconnect's stdin: `write_secret`, `write_answer` | write to the child | yes; only these two (`grep -rn "stdin" crates/helper/src`) | T42, T43 |
+| broadcast publishers: `Effect::Publish`, `Effect::RequestOtp` | stream events | yes, one channel, ordered | T40 |
+| `TunnelState` consumers: `ui_model`, `password_prompt`, `reconnect` (+ driver `state_profile`), `cookies::keeper_msg`, `helper_client`, `otp_prompt`, agent test `fake_helper` | must place `AwaitingOtp` | yes (exhaustive matches) | T52, T58, T59, T75, `cookies` keeper table extended |
+| `ExitReason` consumers: `reason_text`, policy `start` / `Attempting`, `ui_model::attempt_on_state`, `password_prompt::on_state`, keeper (`CookieRejected` only) | must place the 2 new reasons | yes | T51, T53, T60; keeper table row "new reasons keep the cookie" |
+| `Reply` consumers: `helper_client::step_of`, `connect::outcome_of`, `reconnect::outcome_of_reply`, `keeper_msg`, `connection::log_reply`, `fake_helper` | must place `OtpRequested` / `NotAwaitingOtp` | yes; `OtpRequested` as a `Connect` reply → `Failed` (closed default) | hc row in T80, existing outcome tables extended |
+| `Request` consumers: `ServerSession`, `decode_request`, `fake_helper::kind` | must place `ProvideOtp` | yes | T15, T16 |
+| `args::build` callers: `tunnel/start.rs`; 013's probe | argv | `start.rs` yes; probe not merged | T07; KL9 |
+| Agent `Disconnect` senders: menu click, Quit, OTP Cancel | stop the Tunnel | yes; OTP Cancel skips `UserDisconnect` (D12) | T82, T55 |
+| policy inputs from the controller: `UserConnect`, `UserDisconnect`, `Quit`, `Cancel`, `Profiles`, new `OtpCancelled` | change the policy | yes | T51, T52 |
+| windows on the Agent loop: Settings, password prompt, new OTP dialog | main-thread egui windows | yes, own slot | T77, tray attributes test |
+| `Subscribe` re-subscription during `AwaitingOtp` | Agent sees state, no label | no | KL6 |
+
+## Outbound order
+
+- Helper: the code is parsed by `OtpCode` while the frame is decoded (before the session or the
+  actor sees it); the machine decides (G4) before the one external write (`write_answer` to
+  openconnect's stdin); a refusal makes zero writes (T31, T44, T46e). No provider errors; the
+  write's I/O error (`BrokenPipe` after the child closed stdin) → `otp_write_failed` with its kind,
+  the state stream reports what follows (T49e).
+- Agent: `OtpCode::parse` runs in the model before `Send`; the frame is encoded
+  (`encode_zeroizing`) before the socket opens; the one wait is `COMMAND_DEADLINE`, then
+  `Failed` → dialog closed (T72, T84).
+- No job or requeue: N/A.
+
+## Known limits
+
+1. (task doc KL1) Only one extra field after the password is answered; a second ends `UnexpectedPrompt`.
+2. (task doc KL2) Detection depends on openconnect printing the label without a newline and waiting; a slow line ending in `:` that stalls 500 ms is taken for a prompt (the second-prompt rule ends the connect).
+3. (task doc KL3) The label is gateway text shown in the dialog (filtered, cut); not trusted for anything else.
+4. Unverified constant: openconnect 9.21 writes form labels to **stderr** (D2); checked only against the fake; a prompt on stdout is not detected. 016's ocserv OTP scenario (P2 integration pass) will check the real binary.
+5. A password run whose gateway asks for a field whose label does not end in `:`/`: ` waits on stdin with no prompt detected (no `--non-inter` now): it stays `Connecting` until the user disconnects; a policy attempt stays `Attempting` until `Cancel reconnect`.
+6. An Agent that subscribes during `AwaitingOtp` (restart, a dropped stream, `Lagged` losing the event) shows `Waiting for code — <name>` but no dialog; the Helper ends the run at 60 s (`OtpTimeout`).
+7. The countdown runs on the Agent's clock from receipt; it can show up to the event's delivery time more than the Helper's timer.
+8. A `ProvideOtp` accepted while the child was already reaped (drain grace) replies `Connecting` and writes nothing; the next state is `Exited`.
+9. 013 (probe argv), 014 (`Suspend` while `AwaitingOtp`) and 015 (`Code needed for <name>` notice) are not merged; their parts of §2 / §4c / §9b are not built here.
+10. Non-ASCII label letters without a glyph in egui's bundled font render as a replacement box.
+11. `OtpCode` allows any printable ASCII; a user who types a password or `yes` into the dialog sends it to the field the label names (the label is shown).
+
+Each is also a _Doc fixes_ row for the task doc's §8.
+
+## Doc fixes
+
+| file:line | old | new |
+| --- | --- | --- |
+| `crates/core/src/openconnect/args.rs:4-9` | `--passwd-on-stdin --printcookie \| --cookie-on-stdin` / `--non-inter  [--servercert=…]` | `--passwd-on-stdin --printcookie \| --cookie-on-stdin --non-inter` / `[--servercert=…]`; plus: "`--non-inter` only for `AuthInput::Cookie`: a password run answers one form field on stdin (task 018)" |
+| `crates/core/src/openconnect/args.rs:28` | `` /// `--passwd-on-stdin --printcookie`: the VPN password; openconnect prints the Session cookie. `` | `` … ; no `--non-inter`, so openconnect can ask one more field (task 018). `` |
+| `crates/helper/src/platform/process.rs:14` | `` [`write_secret`] writes the secret (password or Session cookie) and `\n`, then closes stdin. `` | `` [`write_secret`] marks the stdin gate, then writes the secret and `\n`; the caller drops stdin at once for a cookie run and keeps it for a password run's one answer, which [`write_answer`] writes (`code\n`) before closing it (task 018). The stderr drain arms a 500 ms stall timer on a partial line ending in `:` or `: ` and sends `Signal::Prompt` when it expires. `` |
+| `crates/helper/src/platform/process.rs:158` | `/// Writes the secret and `\n` to `stdin`, then closes it (drop).` | `/// Sets the gate, then writes the secret and `\n` to `stdin`; does not close it.` |
+| `crates/core/src/tunnel.rs:69` | `/// openconnect runs: the secret and `\n` were written, stdin closed.` | `/// openconnect runs: the secret and `\n` were written (stdin closed for a cookie run, held for a password run's one OTP answer).` |
+| `crates/core/src/tunnel.rs:12-18` | `Only `Running` takes them: … every other (phase, signal) pair … changes nothing` | adds the `Prompt` rows (D3) and `ProvideOtp` / `OtpDeadline` / self-teardown rows; wire state `AwaitingOtp` |
+| `crates/helper/src/tunnel/start.rs:17` | `/// openconnect runs; the secret and `\n` were written and stdin closed.` | `/// openconnect runs; the secret and `\n` were written; a password run's stdin is returned for the OTP answer.` |
+| `crates/helper/src/tunnel/mod.rs:12-13` | `Each [`Effect::Publish`] goes to a `broadcast` channel of [`SUBSCRIBER_QUEUE`] events` | `Each [`Effect::Publish`] and [`Effect::RequestOtp`] goes to a `broadcast` channel of [`SUBSCRIBER_QUEUE`] events (`StreamEvent`)` |
+| `crates/helper/src/server/connection.rs:16-21` | `` `Connect`, `Disconnect` and `Status` go to the Tunnel actor `` | `` `Connect`, `Disconnect`, `Status` and `ProvideOtp` go to the Tunnel actor ``; `serve_subscriber` doc adds `OtpRequested` |
+| `crates/core/src/ipc/mod.rs:5-9` | `` the commands after it are `Ping`, `Connect`, `Disconnect`, `Status` and `Subscribe` `` / `` and of [`Reply::CookieIssued`] events (task 008) `` | `` … `Status`, `Subscribe` and `ProvideOtp` (task 018) `` / `` …, of [`Reply::CookieIssued`] events (task 008) and of [`Reply::OtpRequested`] events (task 018) `` |
+| `crates/core/src/ipc/session.rs:52-56` | `` `Ready` + `Connect` / `Disconnect` / `Status` → [`Step::Tunnel`] `` | `` `Ready` + `Connect` / `Disconnect` / `Status` / `ProvideOtp` → [`Step::Tunnel`] `` |
+| `crates/core/src/ipc/tunnel.rs:1-4` | `the Tunnel refusals. The only text a type here holds is a Server fingerprint` | unchanged text; `ExitReason` / `TunnelError` / `TunnelState` variant docs added |
+| `docs/01-technical-specs/07-coding-standards/app.md:27` | `(incl. the menu, Settings and password prompt view models)` | `(incl. the menu, Settings, password prompt and OTP dialog view models)` |
+| `docs/01-technical-specs/07-coding-standards/app.md:109` | `` (`AlreadyConnected`, `NotConnected`, `OpenconnectUnavailable`, `SpawnFailed`) `` | `` (`AlreadyConnected`, `NotConnected`, `OpenconnectUnavailable`, `SpawnFailed`, `NotAwaitingOtp`) `` |
+| `docs/01-technical-specs/07-coding-standards/app.md:111` | `` `StateChanged` events (the current state first) and `CookieIssued` events (task 008) `` | `` `StateChanged` events (the current state first), `CookieIssued` events (task 008) and `OtpRequested` events (task 018) `` |
+| `docs/01-technical-specs/07-coding-standards/app.md:114-115` | `the password or Session cookie on stdin then stdin closed` | `the password or Session cookie on stdin; a cookie run's stdin is then closed, a password run's stays open for one OTP answer and is closed after it, at teardown or at exit (task 018)` |
+| `README.md:3-4` | `` answers `Ping`, `Connect`, `Disconnect`, `Status` and `Subscribe` `` | `` answers `Ping`, `Connect`, `Disconnect`, `Status`, `Subscribe` and `ProvideOtp` `` |
+| `crates/core/src/ui_model/mod.rs:12-22` | status table | adds row `` `AwaitingOtp` (any reconnect view) \| `Connecting` \| `Waiting for code — <name>` `` before the reconnect rows; fresh-state list adds `AwaitingOtp` of `p`; active rule adds `AwaitingOtp`; source rules add `CodeRejected` |
+| `crates/core/src/ui_model/text.rs:10-13` | reason_text closed table | adds `UnexpectedPrompt` → `server asked for more than a code`, `OtpTimeout` → `code timed out` |
+| `crates/core/src/password_prompt/mod.rs:9-33` | transition table | adds the D18 rows and `CodeRejected` |
+| `crates/core/src/reconnect/mod.rs:22-40` | transition table | adds the D13 rows |
+| `crates/agent/src/runtime/helper_client.rs:10-16` | stream table | adds `` `OtpRequested` \| — \| `OtpRequested{..}` \| no ``; `OtpRequested` leaves the "any other reply" list |
+| `crates/agent/src/ui/controller.rs:1-30` | module docs | adds the OTP dialog paragraph (D11, D12) |
+| `crates/test-support/src/bin/fake-openconnect.rs:4-11` | modes list; stdin read to EOF | the D21 modes; first line then the rest |
+| `crates/test-support/src/fake.rs` `Record::stdin` doc | `Every byte it read on stdin, up to EOF (empty until `ready`).` | `Every byte it read on stdin so far (the first line at `ready`; later reads appended; `stdin-eof` marks EOF).` |
+| task doc §2 bullet 2 (orchestrator) | `a partial output line (no newline)` | `a partial stderr line (no newline)` (D2) |
+| task doc §2 "Notifications (015)" bullet, §9b 015 line (orchestrator) | as written | moved to 015's task doc §2 (015 not merged, D15) |
+| task doc §4c OS states "sleep while `AwaitingOtp` → 014's `Suspend` ends it" (orchestrator) | as written | moved to 014's task doc (D16) |
+| task doc AC1 "cookie `Connect`s and the probe keep it" (orchestrator) | as written | "cookie `Connect`s keep it (013's probe keeps it when 013 lands)" (D17) |
+| task doc §8 Known limits (orchestrator) | items 1–3 | adds this plan's items 4–11 |
+
+## Step-by-Step Instructions
+
+1. `crates/core/src/ipc/otp.rs`: `OtpCode`, `OtpRule`, `OtpLabel`; T01–T06 red, then green.
+2. `ipc::message` / `session` / `tunnel` / `secret`: `ProvideOtp`, `OtpRequested`, `AwaitingOtp`,
+   two reasons, `NotAwaitingOtp`, `Secret::auth`; T15–T17.
+3. `openconnect::args` conditional `--non-inter` (T07); `openconnect::prompt` `PromptTracker` and
+   `Signal::Prompt` + `OutputParser` gating (T10–T13).
+4. `tunnel.rs` machine rows + `tunnel_otp_tests.rs` T20–T33; fix existing machine tests for
+   `Input::Connect { auth }` and `Stopping { exit }`.
+5. `reconnect` rows + `otp_tests.rs` T50–T54; `ui_model` + `otp_tests.rs` T56, T59, T60;
+   `password_prompt` T57, T58; new `otp_prompt` module + T70–T76, T78.
+6. `test-support`: fake stdin reader thread and prompt modes; `FakeDir::set_prompts`,
+   `FakeDir::go`; T85, T86.
+7. Helper: `GatedStdin`, gated drain with the stall timer (T14), `write_answer`, `start.rs`
+   stdin hand-back, actor (`StreamEvent`, `otp_timer`, parked code, stdin drop rules),
+   `connection.rs`; `tunnel/otp_tests.rs` T40–T49f; `tests/otp_e2e.rs` T46e, T47e; existing
+   e2e argv assertion (`tunnel_e2e.rs:206`) loses `--non-inter` for the password run.
+8. Agent: `UiMsg` variants, `helper_client` `Step::Otp`, `runtime/otp.rs` (`otp_task`, outcome
+   table), `DriverMsg::OtpCancelled`, keeper arms, controller wiring, `ui/otp_view.rs` (T77, T79),
+   tray third window + attributes test; `tests/support/fake_helper.rs` (`ProvideOtp` kind, push
+   `OtpRequested`); `tests/otp_flow.rs` T80–T83; `off_main_thread.rs` T84; `reconnect_flow.rs` T55.
+9. Doc fixes above (code and standards rows; task-doc rows are for the orchestrator).
+10. Run (quick): `make x CMD="cargo fmt --all --check && cargo clippy --workspace --all-targets
+    --all-features -- -D warnings && cargo nextest run -p ocui-core -p ocui-helper -p ocui-agent
+    -p ocui-test-support -E '<filter of the changed test modules>'"`, `make security`, then
+    `node scripts/claims-scan.mjs`.
+
+## Self-review
+
+| item | result | evidence |
+| --- | --- | --- |
+| 1 Guards and refusals | pass | G1–G8 each with invariant, threat line, allow-list, default branch and test; §8b Guard 1 shapes → T22, T24, T28, T03/T49b; Guard 2 → T31, T15, T16, T46e, T49c; Guard 3 → T49f, T83 |
+| 2 Kinds | pass | closed lists: prompt acceptance cell (1) vs every phase (T27); `Otp` (3); `OtpRule` (3); label allow-list (2 classes); `ExitReason` (7), `TunnelError` (5), `TunnelState` (6), `GiveUpReason` (9), `Cause` (3), `OtpMsg`/`OtpEffect`/`OtpOutcome`; the failure signals named by §8 and 007 (4) each a T25 row; unlisted → refused |
+| 3 Locks | N/A — no lock; ordering by the single actor task (Helper) and the main thread (Agent) | `grep -rn "Mutex\|RwLock" crates/helper/src/tunnel` → none |
+| 4 Tests | pass | AC1–AC9, §8 (5 items + 3 KL), §8b (3 guards, every shape), §9b (6 lines: 005 T07, 006 T43, 007 T20–T33, 010 T50–T55, 015 N/A, 016 N/A), §13 (10 lines) mapped above |
+| 5 Known limits | pass | 11 listed; each a task-doc §8 _Doc fixes_ row; unverified constant (stderr) is KL4 |
+| 6 Siblings | pass | `grep -rln "TunnelState::Connecting" crates` (20 files), `grep -rln "ExitReason::" crates` (21), `grep -rln "Reply::CookieIssued\|CookieIssued {" crates` (12), `grep -rn "non-inter" crates docs` (args.rs, cmdline.rs import list — unrelated, tunnel_e2e.rs:206, task docs 013/018/020) → every production hit is a _Siblings_ row; 013 probe → KL9 |
+| 7 Doc fixes | pass | `grep -rn "stdin closed\|closes stdin\|then closes it\|stdin then"` (tunnel.rs:69, process.rs:14/158, start.rs:17, app.md:115), `grep -rn "StateChanged\` events"` (app.md:111), `grep -n "Subscribe\` on its Unix"` (README.md:4), `grep -n "SpawnFailed\`) gets"` (app.md:109), `grep -n "password prompt view models"` (app.md:27) → each a row |
+| 8 Outbound order | pass | _Outbound order_: code validated at decode, gate before the write, frame encoded before the socket |
+| 9 Stale text | pass | round 1; D1–D21 each with a built default (no open decision); Rust idioms only |
