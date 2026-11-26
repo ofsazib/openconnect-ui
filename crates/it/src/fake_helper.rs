@@ -1,7 +1,9 @@
 //! Test-only: a scripted stand-in for the Helper on a Unix socket in a private temp directory
 //! (`tempfile`: random name, mode 0700, removed on drop). It
 //! accepts one connection, answers `Hello` with `Hello{2}`, then answers each later request with
-//! the next scripted reply, and records each request's `type`.
+//! the next scripted reply, and records each request's `type`. A `ProvideOtp` (task 018) is
+//! refused with `Error{OutOfOrder}` and the connection closed: the make it gateway never asks for
+//! a one-time code.
 
 use std::sync::{Arc, Mutex};
 
@@ -31,6 +33,7 @@ fn kind(request: &Request) -> &'static str {
         Request::ProbeFingerprint { .. } => "ProbeFingerprint",
         Request::Suspend {} => "Suspend",
         Request::Kick {} => "Kick",
+        Request::ProvideOtp { .. } => "ProvideOtp",
     }
 }
 
@@ -60,6 +63,13 @@ pub fn start(replies: Vec<Reply>) -> FakeHelper {
                 Reply::Hello {
                     protocol_version: PROTOCOL_VERSION,
                 }
+            } else if matches!(request, Request::ProvideOtp { .. }) {
+                log.lock().unwrap().push(kind(&request));
+                let refusal = Reply::Error {
+                    code: ocui_core::ipc::IpcError::OutOfOrder,
+                };
+                let _ = stream.write_all(&encode(&refusal).unwrap()).await;
+                return;
             } else {
                 log.lock().unwrap().push(kind(&request));
                 match replies.next() {

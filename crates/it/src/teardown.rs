@@ -2,14 +2,14 @@
 //! after each scenario (`own` = that scenario's Profile id) and by `it-preflight
 //! --disconnect-own` in `scripts/it.sh`'s cleanup (`own` = every id the run recorded).
 //!
-//! [`action`] maps the `Status` state to what to do, by an exhaustive match over the six
+//! [`action`] maps the `Status` state to what to do, by an exhaustive match over the seven
 //! `TunnelState` kinds:
 //!
 //! | state | action |
 //! | --- | --- |
 //! | `Idle` | `Done` |
 //! | `Exited` of an own id | `Done` (that `Status` read consumed it) |
-//! | `Connecting`, `Connected`, `Suspended` of an own id | `Disconnect` |
+//! | `Connecting`, `Connected`, `AwaitingOtp` (task 018: a live Tunnel waiting on a code), `Suspended` of an own id | `Disconnect` |
 //! | `Disconnecting` (no id) | `Poll` |
 //! | any state naming another id | `Foreign`: no command |
 
@@ -53,6 +53,7 @@ pub fn action(state: &TunnelState, own: &[ProfileId]) -> Action {
         }
         TunnelState::Connecting { profile_id }
         | TunnelState::Connected { profile_id, .. }
+        | TunnelState::AwaitingOtp { profile_id }
         | TunnelState::Suspended { profile_id, .. } => {
             if own.contains(profile_id) {
                 Action::Disconnect
@@ -153,6 +154,7 @@ mod tests {
 
     fn states(id: ProfileId) -> Vec<(&'static str, TunnelState)> {
         vec![
+            ("AwaitingOtp", TunnelState::AwaitingOtp { profile_id: id }),
             ("Connecting", TunnelState::Connecting { profile_id: id }),
             (
                 "Connected",
@@ -347,5 +349,39 @@ mod tests {
         .await;
         assert_eq!(r, Err(TeardownError::Foreign));
         assert_eq!(seen, ["Status"]);
+    }
+
+    #[tokio::test]
+    async fn own_awaiting_otp_is_disconnected_then_idle() {
+        let a = ProfileId::new_v4();
+        let (r, seen) = run(
+            &[a],
+            vec![
+                st(TunnelState::AwaitingOtp { profile_id: a }),
+                Reply::Disconnected {
+                    how: ocui_core::ipc::Teardown::Clean,
+                },
+                st(TunnelState::Idle {}),
+            ],
+        )
+        .await;
+        assert_eq!(r, Ok(()));
+        assert_eq!(seen, ["Status", "Disconnect", "Status"]);
+    }
+
+    #[tokio::test]
+    async fn the_fake_helper_refuses_provide_otp() {
+        let fake = crate::fake_helper::start(vec![]);
+        let mut conn = Conn::open(&fake.socket).await.unwrap();
+        let code = ocui_core::ipc::OtpCode::parse(ocui_core::redact::SecretString::from(
+            "123456".to_owned(),
+        ))
+        .unwrap();
+        let r = conn.request(&Request::ProvideOtp { code }).await;
+        assert_eq!(
+            r,
+            Err(ItError::Protocol(ocui_core::ipc::IpcError::OutOfOrder))
+        );
+        assert_eq!(*fake.seen.lock().unwrap(), ["ProvideOtp"]);
     }
 }

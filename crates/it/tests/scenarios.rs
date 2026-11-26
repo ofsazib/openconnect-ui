@@ -269,6 +269,9 @@ async fn suspend_and_kick() {
                             if profile_id == id => {}
                         other => return Err(format!("after Kick: {other:?}")),
                     },
+                    Ok(Reply::OtpRequested { .. }) => {
+                        return Err("after Kick: the gateway asked for a one-time code".into());
+                    }
                     Ok(_) => {}
                     Err(ocui_it::client::ItError::TimedOut) => break,
                     Err(e) => return Err(format!("after Kick: {e:?}")),

@@ -40,6 +40,7 @@ pub fn verdict(result: Result<Reply, ItError>) -> Verdict {
             TunnelState::Idle {} => Verdict::Idle,
             TunnelState::Connecting { .. }
             | TunnelState::Connected { .. }
+            | TunnelState::AwaitingOtp { .. }
             | TunnelState::Disconnecting {}
             | TunnelState::Exited { .. }
             | TunnelState::Suspended { .. } => Verdict::Busy(state.kind()),
@@ -55,6 +56,7 @@ pub fn verdict(result: Result<Reply, ItError>) -> Verdict {
             | Reply::ProbeFailed { .. }
             | Reply::Suspended { .. }
             | Reply::Kicked {}
+            | Reply::OtpRequested { .. }
             | Reply::Refused { .. }
             | Reply::Error { .. },
         )
@@ -98,6 +100,7 @@ mod tests {
                 }),
                 4,
             ),
+            (status(TunnelState::AwaitingOtp { profile_id: id }), 4),
             (status(TunnelState::Disconnecting {}), 4),
             (
                 status(TunnelState::Exited {

@@ -3,6 +3,8 @@
 //! `Subscribe` stream, runs the body, then tears down only this scenario's Tunnel
 //! ([`crate::teardown`]), on a failed body too. Bodies return `Err(message)` instead of
 //! panicking, so the teardown always runs; messages hold kinds and ids, never a secret.
+//! The make it gateway never asks for a one-time code (task 018): an `OtpRequested` event or an
+//! `AwaitingOtp` state seen by any wait fails the scenario ([`otp_failure`]).
 
 use std::net::IpAddr;
 use std::time::Duration;
@@ -37,6 +39,21 @@ pub fn in_pool(ip: IpAddr) -> bool {
             (a, b, c) == (10, 217, 66) && d != 0 && d != 255
         }
         IpAddr::V6(_) => false,
+    }
+}
+
+/// `Some(message)` when `reply` is an `OtpRequested` event or a `StateChanged` to `AwaitingOtp`
+/// (the fixture gateway has no second factor); `None` for every other reply.
+#[must_use]
+pub fn otp_failure(reply: &Reply) -> Option<String> {
+    match reply {
+        Reply::OtpRequested { profile_id, .. } => Some(format!(
+            "the gateway asked for a one-time code (Profile {profile_id})"
+        )),
+        Reply::StateChanged {
+            state: state @ TunnelState::AwaitingOtp { .. },
+        } => Some(format!("unexpected {state:?}")),
+        _ => None,
     }
 }
 
@@ -152,7 +169,11 @@ impl Ctx {
     ) -> Result<TunnelState, String> {
         let until = Instant::now() + STATE_WAIT;
         loop {
-            match self.events.next_until(until).await {
+            let next = self.events.next_until(until).await;
+            if let Some(why) = next.as_ref().ok().and_then(otp_failure) {
+                return fail(format!("waiting for {what}: {why}"));
+            }
+            match next {
                 Ok(Reply::StateChanged { state }) => match want(&state) {
                     Some(true) => return Ok(state),
                     Some(false) => return fail(format!("waiting for {what}: got {state:?}")),
@@ -216,7 +237,11 @@ impl Ctx {
         let id = self.id;
         let until = Instant::now() + COOKIE_DEADLINE;
         loop {
-            match self.events.next_until(until).await {
+            let next = self.events.next_until(until).await;
+            if let Some(why) = next.as_ref().ok().and_then(otp_failure) {
+                return fail(format!("waiting for CookieIssued: {why}"));
+            }
+            match next {
                 Ok(Reply::CookieIssued { profile_id, cookie }) if profile_id == id => {
                     return Ok(cookie);
                 }
@@ -311,5 +336,35 @@ mod tests {
         assert!(!super::in_pool(IpAddr::V4(Ipv4Addr::new(10, 217, 67, 2))));
         assert!(!super::in_pool(IpAddr::V4(Ipv4Addr::new(192, 168, 1, 2))));
         assert!(!super::in_pool(IpAddr::V6(Ipv6Addr::LOCALHOST)));
+    }
+
+    #[test]
+    fn otp_events_fail_the_scenario() {
+        let id = ProfileId::new_v4();
+        let label = ocui_core::ipc::OtpLabel::from_line(b"Code:").unwrap();
+        let fails = [
+            Reply::OtpRequested {
+                profile_id: id,
+                label,
+            },
+            Reply::StateChanged {
+                state: TunnelState::AwaitingOtp { profile_id: id },
+            },
+        ];
+        for r in &fails {
+            assert!(otp_failure(r).is_some(), "{r:?}");
+        }
+        let passes = [
+            Reply::StateChanged {
+                state: TunnelState::Connecting { profile_id: id },
+            },
+            Reply::StateChanged {
+                state: TunnelState::Idle {},
+            },
+            Reply::Kicked {},
+        ];
+        for r in &passes {
+            assert!(otp_failure(r).is_none(), "{r:?}");
+        }
     }
 }
