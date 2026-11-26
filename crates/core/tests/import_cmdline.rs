@@ -791,6 +791,45 @@ fn every_ascii_character_kept_or_refused_by_closed_list() {
             }
         }
     }
+    // Double-quoted, plain and `\`-escaped inside `"…"` (round 3, r2 F1): `\` before `$` or
+    // the backtick drops; before any other char it stays.
+    for b in 0x21_u8..=0x7e {
+        let c = char::from(b);
+        if matches!(c, '"' | '\\') {
+            continue;
+        }
+        let escaped_kept = if matches!(c, '$' | '`') {
+            format!("a{c}b")
+        } else {
+            format!("a\\{c}b")
+        };
+        for (line, want) in [
+            (
+                format!("openconnect -u \"a{c}b\" vpn.example.com"),
+                format!("a{c}b"),
+            ),
+            (
+                format!("openconnect -u \"a\\{c}b\" vpn.example.com"),
+                escaped_kept,
+            ),
+        ] {
+            let got = parse_command_line(&line);
+            if T39_QUOTED_REFUSED.contains(c) {
+                assert_eq!(got.map(drop), Err(ImportError::ShellSyntax), "{line}");
+            } else {
+                let r = got.unwrap_or_else(|e| panic!("{line}: {e:?}"));
+                if let Some(cand) = r.candidates().first() {
+                    assert_eq!(cand.input().username, want, "{line}");
+                }
+            }
+        }
+    }
+    for (line, want) in [
+        ("openconnect -u \"a\\\"b\" vpn.example.com", "a\"b"),
+        ("openconnect -u \"a\\\\b\" vpn.example.com", "a\\b"),
+    ] {
+        assert_eq!(one(line).0.username, want, "{line}");
+    }
     // Non-ASCII text passes as a word; a quoted `&` passes (an auth group like `R&D`).
     assert_eq!(
         one("openconnect --authgroup Ventes-é vpn.example.com")
