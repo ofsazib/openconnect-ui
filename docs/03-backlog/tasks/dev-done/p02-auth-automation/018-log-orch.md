@@ -23,6 +23,8 @@ task: 018 · branch: task/018-ask-for-a-one-time-code-when-the-gateway-prompts-f
 | 2026-11-27 00:31 | 4    | task-reviewer (Opus, normal)             | FAIL                                              | 3m       | 018-log-rev-r2.md       |         | r1 F1 closed app-wide; 015 merge and D15 OK; new F1: an armed prompt line whose first 1024 bytes filter to nothing is dropped (no Prompt → run hangs Connecting; breaks KL18, l.36, KL12; needs permanent test)                                                                                                              |
 | 2026-11-27 00:31 | 5    | orchestrator                             | Changes Requested; round 3 full                   |          |                         |         | r2 F1                                                                                                                                                                                                                                                                                                                        |
 | 2026-11-27 00:40 | 3    | task-implementer (Opus, fix full, fresh) | green                                             | 8m       | 018-log-imp-r3.md       | 07784e7 | r2 F1: `Prompt.label: Option`, every armed line yields a Prompt (empty label → `Other`); machine answers only `(Code, Some(label))`; permanent test + 9-shape siblings + helper actor test; fmt, clippy, 362 tests exit 0; make security exit 2 only on gitleaks (commits) flagging task 016's commit a4466e6 (other branch) |
+| 2026-11-27 00:42 | 4    | task-reviewer (Opus, normal)             | PASS                                              | 1m       | 018-log-rev-r3.md       |         | r2 F1 fixed, class closed (every armed-line path traced); claims l.36, KL12, KL18 hold; make security exit 2 judged not this branch's (016 ref)                                                                                                                                                                              |
+| 2026-11-27 00:42 | 6    | orchestrator                             | In Review; archived to dev-done                   |          |                         |         | pass_sha 7e4dbca; later commits docs-only (status, archive, logs)                                                                                                                                                                                                                                                            |
 
 ## Decisions
 
@@ -53,6 +55,9 @@ task: 018 · branch: task/018-ask-for-a-one-time-code-when-the-gateway-prompts-f
 
 - 2026-11-27 00:40 — round 3 `make security` exit 2 accepted as not this task's: its only failure is gitleaks' all-refs commit scan flagging `tests/it/ocserv/it-user.env:2` in a4466e6, which is only on `task/016-ocserv-integration-test-target-make-it` (shared repo refs from a parallel worktree). Orchestrator re-ran at HEAD: `gitleaks git --log-opts=HEAD` (496 commits) no leaks; `scripts/app-security.sh worktree` no leaks; cargo audit/deny, osv-scanner and semgrep passed in the implementer's run. Hand-off note for task 016's owner.
 
+- 2026-11-27 00:42 — note r3 N1 (`otp/token/mfa password` pairs refused): defer to 019 (carried).
+- 2026-11-27 00:42 — note r3 N2 (a line fed faster than the 500 ms stall never fires): accept — already task doc KL2 (stall rule); guard-adjacent, also in the PR human-review section.
+
 ## Related logs
 
 - 018-log-usage.md
@@ -66,3 +71,4 @@ task: 018 · branch: task/018-ask-for-a-one-time-code-when-the-gateway-prompts-f
 - 018-log-imp-r2.md
 - 018-log-rev-r2.md
 - 018-log-imp-r3.md
+- 018-log-rev-r3.md
