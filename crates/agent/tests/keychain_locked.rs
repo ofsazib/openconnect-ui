@@ -1,6 +1,7 @@
 //! The Keychain adapter on a locked throwaway keychain (task 004 §13 line 6). Its own test binary,
 //! so the process-wide "no Keychain UI" switch its helper sets is not shared with other tests.
 
+#![forbid(unsafe_code)]
 #![cfg(target_os = "macos")]
 
 #[path = "support/throwaway.rs"]

@@ -3,7 +3,7 @@
 //! Holds what the Agent and the Helper share: the bundle id, the Agent ⇄ Helper IPC protocol
 //! ([`ipc`]), log setup ([`logging`], Unix only), the redaction types ([`redact`]), the Profile
 //! model with its `profiles.toml` store ([`profile`], the store on Unix), the Keychain port
-//! with the `Password` type ([`credentials`]), the openconnect argument builder, pinned paths,
+//! with the `Password` type ([`credentials`]), the login-item port ([`login_item`]), the openconnect argument builder, pinned paths,
 //! version rule, pin rule and output parser ([`openconnect`]), and the Helper's Tunnel state machine
 //! ([`tunnel`]), the menu-bar view model ([`ui_model`]) and the Settings window's view model
 //! ([`settings_model`], Unix: it carries the store's errors). It depends on no OS
@@ -16,6 +16,7 @@ pub mod credentials;
 pub mod ipc;
 #[cfg(unix)]
 pub mod logging;
+pub mod login_item;
 pub mod openconnect;
 pub mod profile;
 pub mod redact;

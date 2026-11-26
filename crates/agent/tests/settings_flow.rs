@@ -1,7 +1,9 @@
 //! Task 011 T40–T46: the controller with the Settings window's state, its real worker thread, a
 //! Profile store in a temp dir, a recording credential store and the fake Helper, driven message
-//! by message on the test thread.
+//! by message on the test thread. Task 021 T22–T27 add the login-item worker over a fake login
+//! item.
 
+#![forbid(unsafe_code)]
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -12,6 +14,9 @@
 #[path = "support/fake_helper.rs"]
 #[allow(dead_code, reason = "this binary uses a part of the fake Helper")]
 mod fake_helper;
+#[path = "support/login_fake.rs"]
+#[allow(dead_code, reason = "this binary uses a part of the fake")]
+mod login_fake;
 #[path = "support/recording.rs"]
 mod recording;
 
@@ -24,6 +29,7 @@ use agent::runtime::{UiMsg, UiSink};
 use agent::ui::controller::{Control, Controller, ControllerDeps, Desktop, WindowWish, wall_now};
 use agent::ui::settings_view;
 use fake_helper::FakeHelper;
+use login_fake::FakeLoginItem;
 use ocui_core::credentials::CredentialError;
 use ocui_core::ipc::{Reply, SocketPath, TunnelState};
 use ocui_core::profile::ProfileId;
@@ -70,6 +76,11 @@ struct H {
 
 /// A controller over a repo seeded with `seed` (name, username) and the fake Helper (Idle).
 fn harness(seed: &[(&str, &str)]) -> (H, Vec<ProfileId>) {
+    harness_with(seed, FakeLoginItem::new(0))
+}
+
+/// [`harness`] with this fake login item.
+fn harness_with(seed: &[(&str, &str)], login: Arc<FakeLoginItem>) -> (H, Vec<ProfileId>) {
     let fake = FakeHelper::start(Some(TunnelState::Idle {}));
     let mut repo = TempRepo::new();
     let ids = seed.iter().map(|(n, u)| repo.seed(n, u)).collect();
@@ -84,6 +95,7 @@ fn harness(seed: &[(&str, &str)]) -> (H, Vec<ProfileId>) {
         profiles_unreadable: false,
         store: creds.clone(),
         profile_repo: Box::new(repo),
+        login_item: login,
         desktop: Box::new(desktop.clone()),
         sink: Arc::new(ChanSink(Mutex::new(tx))),
         log_dir: None,
@@ -374,4 +386,188 @@ fn active_profile_note_and_delete() {
     assert_eq!(v.delete_tooltip, Some("Disconnect first"));
     assert!(v.rows.iter().any(|r| r.id == work && r.active));
     h.shutdown();
+}
+
+// ---- Task 021: Open at login ----
+
+impl H {
+    fn general(&mut self) -> ocui_core::settings_model::GeneralView {
+        self.ctl().settings_view().unwrap().general
+    }
+    /// Feeds messages until the General section matches `pred`.
+    fn wait_general(&mut self, pred: impl Fn(&ocui_core::settings_model::GeneralView) -> bool) {
+        while !pred(&self.general()) {
+            self.pump_until(|m| matches!(m, UiMsg::LoginItemDone(_)));
+        }
+    }
+    fn login_done(&mut self) {
+        self.pump_until(|m| matches!(m, UiMsg::LoginItemDone(_)));
+    }
+}
+
+/// T27 (AC6): the Agent starts with no window (menu bar only) and makes no login-item call.
+#[test]
+fn start_opens_no_window() {
+    let login = FakeLoginItem::new(1);
+    let (mut h, _) = harness_with(&[("Work", "alice")], login.clone());
+    assert_eq!(h.ctl().take_window_wish(), WindowWish::None);
+    assert!(h.ctl().settings().is_none());
+    assert!(h.ctl().settings_view().is_none());
+    h.shutdown();
+    assert!(login.names().is_empty(), "{:?}", login.names());
+}
+
+/// T21 (AC1, AC5): check → register, uncheck → unregister, each followed by the read-back; a
+/// register error shows inline and the checkbox reverts.
+#[test]
+fn check_and_uncheck_call_the_login_item() {
+    let login = FakeLoginItem::new(0);
+    let (mut h, _) = harness_with(&[("Work", "alice")], login.clone());
+    h.open();
+    h.wait_general(|g| g.enabled);
+    assert!(!h.general().checked);
+    h.settings(SettingsMsg::SetOpenAtLogin(true));
+    h.login_done();
+    assert!(h.general().checked);
+    h.settings(SettingsMsg::SetOpenAtLogin(false));
+    h.login_done();
+    assert!(!h.general().checked);
+    login.fail_register(ocui_core::login_item::LoginItemError::LaunchDeniedByUser);
+    h.settings(SettingsMsg::SetOpenAtLogin(true));
+    h.login_done();
+    let g = h.general();
+    assert!(!g.checked, "reverted to the read-back");
+    assert_eq!(
+        g.error.as_deref(),
+        Some("Open at login was not changed: denied in System Settings > Login Items")
+    );
+    assert_eq!(
+        login.names(),
+        [
+            "status",
+            "register",
+            "status",
+            "unregister",
+            "status",
+            "register",
+            "status"
+        ]
+    );
+    h.shutdown();
+}
+
+/// T22 (§8, §13-4): a second click while the register is really running is queued, then sent
+/// after it; the calls never overlap and the final read-back is shown.
+#[test]
+fn quick_double_toggle_is_serialized() {
+    let login = FakeLoginItem::gated(0);
+    let (mut h, _) = harness_with(&[("Work", "alice")], login.clone());
+    h.open();
+    h.wait_general(|g| g.enabled);
+    h.settings(SettingsMsg::SetOpenAtLogin(true));
+    login.wait_entered(1);
+    h.settings(SettingsMsg::SetOpenAtLogin(false));
+    assert_eq!(login.names(), ["status", "register"]);
+    assert!(
+        !h.general().checked,
+        "shows the last click while the call runs"
+    );
+    login.open_gate();
+    h.login_done();
+    h.login_done();
+    let g = h.general();
+    assert!(!g.checked && g.enabled && g.error.is_none(), "{g:?}");
+    assert_eq!(
+        login.names(),
+        ["status", "register", "status", "unregister", "status"]
+    );
+    assert_eq!(login.max_running(), 1);
+    h.shutdown();
+}
+
+/// T23 (§13-5 UI thread): while a register is held, the controller keeps answering and a
+/// Profile selection round-trips through the Settings worker.
+#[test]
+fn stalled_login_item_keeps_settings_responsive() {
+    let login = FakeLoginItem::gated(0);
+    let (mut h, ids) = harness_with(&[("Work", "alice"), ("Home", "bob")], login.clone());
+    h.open();
+    h.wait_general(|g| g.enabled);
+    h.settings(SettingsMsg::SetOpenAtLogin(true));
+    login.wait_entered(1);
+    let other = ids
+        .iter()
+        .copied()
+        .find(|id| h.ctl().settings_view().unwrap().selected != Some(Selected::Existing(*id)))
+        .unwrap();
+    h.settings(SettingsMsg::Select(other));
+    h.settle();
+    assert_eq!(
+        h.ctl().settings_view().unwrap().selected,
+        Some(Selected::Existing(other))
+    );
+    assert_eq!(login.names(), ["status", "register"], "still held");
+    login.open_gate();
+    h.login_done();
+    assert!(h.general().checked);
+    h.shutdown();
+}
+
+/// T24 (§8, §4c): the item removed in System Settings shows unchecked on the next open.
+#[test]
+fn removed_in_system_settings_unchecked_on_next_open() {
+    let login = FakeLoginItem::new(1);
+    let (mut h, _) = harness_with(&[("Work", "alice")], login.clone());
+    h.open();
+    h.wait_general(|g| g.enabled);
+    assert!(h.general().checked);
+    h.settings(SettingsMsg::CloseRequested);
+    assert_eq!(h.ctl().take_window_wish(), WindowWish::Close);
+    login.set_raw(0);
+    h.open();
+    h.wait_general(|g| g.enabled);
+    assert!(!h.general().checked);
+    h.shutdown();
+}
+
+/// T25 (G3): a register of a closed window ends after a new window opened: the new window ignores
+/// its result and shows its own read.
+#[test]
+fn closed_window_result_ignored_by_the_next() {
+    let login = FakeLoginItem::gated(0);
+    let (mut h, _) = harness_with(&[("Work", "alice")], login.clone());
+    h.open();
+    h.wait_general(|g| g.enabled);
+    h.settings(SettingsMsg::SetOpenAtLogin(true));
+    login.wait_entered(1);
+    h.settings(SettingsMsg::CloseRequested);
+    assert_eq!(h.ctl().take_window_wish(), WindowWish::Close);
+    h.open();
+    assert!(!h.general().enabled, "reading");
+    login.open_gate();
+    h.login_done();
+    assert!(!h.general().enabled, "the old window's result is ignored");
+    h.login_done();
+    let g = h.general();
+    assert!(g.enabled && g.checked, "{g:?}");
+    assert_eq!(login.names(), ["status", "register", "status", "status"]);
+    h.shutdown();
+}
+
+/// T26 (AC3): approval pending: `Open Login Items…` opens System Settings through the worker.
+#[test]
+fn open_login_items_calls_the_os() {
+    let login = FakeLoginItem::new(2);
+    let (mut h, _) = harness_with(&[("Work", "alice")], login.clone());
+    h.open();
+    h.wait_general(|g| g.open_login_items);
+    let g = h.general();
+    assert!(g.checked && g.enabled);
+    assert_eq!(
+        g.note,
+        Some("Needs approval in System Settings > Login Items")
+    );
+    h.settings(SettingsMsg::OpenLoginItems);
+    h.shutdown();
+    assert_eq!(login.names(), ["status", "open"]);
 }
