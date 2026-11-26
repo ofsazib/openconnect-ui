@@ -13,10 +13,10 @@ the stored-password connect.
 
 | # | Question | Built |
 | --- | --- | --- |
-| D1 | What counts as "a policy resuming (010)"? | The Reconnect policy's state right after it took the first `Subscribe` state is not `Idle` (`Waiting`, `Attempting`, or `GaveUp` — the last only from 010's start row with `AuthFailed` / `CertUntrusted` / `CertMismatch`, where a launch connect would repeat the same failure). The driver reports it as `UiMsg::FirstStateTaken { policy_active }`; no launch connect when `policy_active`. |
+| D1 | What counts as "a policy resuming (010)"? | Ruled (plan review F1): the Reconnect policy is `Waiting` or `Attempting` right after it took the first `Subscribe` state. `Idle` and `GaveUp` (010's start row for a recent `AuthFailed` / `CertUntrusted` / `CertMismatch` drop: nothing resumes, no Tunnel runs) are not resuming, so the launch connect runs (the click path brings 012's password prompt and 013's pin dialog once merged). A drop the user cancelled (010's `cancelled` marker) leaves the policy `Idle`, so Connect on launch still connects the Default Profile at the next start: the user's explicit setting (review N2). The driver reports `UiMsg::FirstStateTaken { policy_active }`; no launch connect when `policy_active`. |
 | D2 | Where does `★` go when the Default Profile's item reads `Disconnect <name>` / `Cancel reconnect <name>`? | The name is written `★ <name>` in each of the three label forms: `★ Work`, `Disconnect ★ Work`, `Cancel reconnect ★ Work`. So exactly one menu item carries `★` in every state. The status line is unchanged. |
 | D3 | `connect_on_launch = true` with no `default_profile` in the file. | Accepted and read as off (the in-memory type can't hold "on without a default": `Option<DefaultChoice>`); written as `connect_on_launch = false` on the next save. Not refused: refusing would make the file read-only for a harmless state. |
-| D4 | "Cleared on the next save" (dangling id). | After each Settings-worker job that wrote `profiles.toml` (`Saved`, `Duplicated`, `Deleted`, `Imported`) and after each app-settings job, the worker checks `default_profile` against the store's list (only while `profiles.toml` is writable); an id not in the list → `settings.toml` written with no `default_profile` and `connect_on_launch = false`. Deleting the Default Profile is the same rule. A `Load` (window open) is not a save: it changes nothing. |
+| D4 | "Cleared on the next save" (dangling id). | After each Settings-worker job that wrote `profiles.toml` (`Saved`, `Duplicated`, `Deleted`, `Imported`) and after each app-settings job, the worker checks `default_profile` against the store's list (only while `profiles.toml` is writable); an id not in the list → `settings.toml` written with no `default_profile` and `connect_on_launch = false`. Deleting the Default Profile is the same rule. A `Load` (window open) is not a save: it changes nothing. With `settings.toml` read-only (load error) the reconcile writes nothing (`SettingsStore::save` → `ReadOnly` before any I/O); when its save fails (`Io` / `Encode`) the file keeps its old bytes. In both cases the Profile job still reports its own outcome (`Deleted` etc.), the `AppSnapshot` sent after it carries `read_only` or `answered: None` with `error: Some(AppJobError::{ReadOnly, Io(kind), Encode})` and the window's General section keeps showing that error; the id now dangles, so it is read as unset (no `★`, no launch connect) and is cleared at the first save after the file is fixed (task doc Known limit 6). |
 | D5 | Making another Profile the default while `Connect on launch` is on. | `connect_on_launch` keeps its value; the text then names the new default. |
 | D6 | Is `settings.toml` re-read after start? | Yes, on each Settings-window open (the `Load` job also re-reads `settings.toml`), so a read-only file recovers once fixed, like `profiles.toml`. The launch rule uses the start-up read only. |
 | D7 | Menu `★` accessible label. | muda menu items take one text label; with "Platform code: none new" the menu `★` is read by VoiceOver as the glyph's own name. Known limit 3. The Settings row's `★` is its own egui label with AccessKit label `default`. |
@@ -61,8 +61,11 @@ OS-neutral core (`crates/core`):
   `on_policy(policy_active: bool) -> Decision` (`Connect(ProfileId)` | `Skip(Skip)` |
   `Nothing`); `on_tick(now) -> Option<Skip>`; `deadline() -> Option<Instant>`.
   `Skip` (closed, each with a `tag()`): `Off`, `NoDefault`, `DefaultUnknown`, `TunnelRunning`,
-  `PolicyResuming`, `HelperLate`, `SettingsChanged`. States: `WaitingFirst { profile,
-  deadline }` → `WaitingPolicy { profile }` → `Done`. Every input not in the table → no change,
+  `PolicyResuming`, `HelperLate`, `SettingsChanged`, `NotIdle` (review N1: the controller's
+  tag when `on_launch_connect` returns no effect, so every launch outcome logs exactly one
+  `launch_connect` or `launch_connect_skipped` line). States: `WaitingFirst { profile,
+  deadline }` → `WaitingPolicy { profile, deadline }` (the same start deadline) → `Done`.
+  `deadline()` is `Some(started_at + 60 s)` in both waiting states, `None` in `Done`. Every input not in the table → no change,
   no decision (default branch).
 
   | state | input | next | decision |
@@ -72,10 +75,16 @@ OS-neutral core (`crates/core`):
   | (new) | default known, on | `WaitingFirst{p, started_at + 60 s}` | — |
   | `WaitingFirst` | first state at `now > deadline` | `Done` | `Skip(HelperLate)` |
   | `WaitingFirst` | first state `Connecting` / `Connected` / `Disconnecting` | `Done` | `Skip(TunnelRunning)` |
-  | `WaitingFirst` | first state `Idle` / `Exited` at `now ≤ deadline` | `WaitingPolicy{p}` | — |
+  | `WaitingFirst` | first state `Idle` / `Exited` at `now ≤ deadline` | `WaitingPolicy{p, deadline}` | — |
   | `WaitingFirst` | tick at `now ≥ deadline` | `Done` | `Skip(HelperLate)` |
+  | `WaitingFirst` | `on_policy(_)` | `WaitingFirst` | `Nothing` |
+  | `WaitingPolicy` | tick at `now ≥ deadline` | `Done` | `Skip(HelperLate)` |
   | `WaitingPolicy{p}` | `policy_active = true` | `Done` | `Skip(PolicyResuming)` |
   | `WaitingPolicy{p}` | `policy_active = false` | `Done` | `Connect(p)` |
+  | `WaitingPolicy` | a first state (re-sent) | `WaitingPolicy` | `Nothing` |
+
+  The controller ticks the rule with the handled message's `now` before it applies
+  `FirstStateTaken`, so a verdict that arrives after the deadline finds `Done` (`Nothing`).
   | `Done` | any | `Done` | `Nothing` |
 
 - `ocui_core::ui_model`: `UiModel::set_default(Option<ProfileId>)`; the view writes the default
@@ -94,8 +103,10 @@ OS-neutral core (`crates/core`):
     Option<String> /* "Connects <name> when the app starts" */, error: Option<String> }`.
   - `AppJob` (closed): `SetDefault { seq, id }`, `SetConnectOnLaunch { seq, on }`.
     `AppSnapshot { settings: AppSettings, read_only: Option<SettingsLoadError>, answered:
-    Option<(AppSeq, Result<(), AppJobError>)> }`. `AppJobError` (closed): `ReadOnly`,
-    `UnknownProfile`, `NoDefault`, `Io(ErrorKind)`, `Encode`.
+    Option<(AppSeq, Result<(), AppJobError>)>, error: Option<AppJobError> }` (`error`: the
+    failure of the last write the worker tried, an app job's or a reconcile's; `None` after a
+    write that succeeded; the window shows it in the General section). `AppJobError` (closed):
+    `ReadOnly`, `UnknownProfile`, `NoDefault`, `Io(ErrorKind)`, `Encode`.
   - `SettingsMsg` gains `MakeDefault`, `SetConnectOnLaunch(bool)`, `App(Box<AppSnapshot>)`;
     `SettingsEffect` gains `App(AppJob)`. Allow-lists (exhaustive matches, compile-checked):
 
@@ -125,7 +136,7 @@ Agent (`crates/agent`):
   signature (existing tests untouched). Results: `UiMsg::AppSettingsDone(Box<AppSnapshot>)`,
   sent after the job's `SettingsDone`.
 - `runtime/reconnect.rs`: after the step of `DriverMsg::State { first: true }` the driver sends
-  `UiMsg::FirstStateTaken { policy_active: !matches!(policy.state(), State::Idle) }` (once per
+  `UiMsg::FirstStateTaken { policy_active: matches!(policy.state(), State::Waiting { .. } | State::Attempting { .. }) }` (once per
   driver; a re-sent first state can't happen: `first` is set once by the controller).
 - `runtime/mod.rs`: `UiMsg` gains `FirstStateTaken { policy_active: bool }` and
   `AppSettingsDone(Box<AppSnapshot>)`.
@@ -136,7 +147,8 @@ Agent (`crates/agent`):
   before `drive`; `UiMsg::FirstStateTaken` → `launch.on_policy` → on `Connect(p)` the
   controller re-checks (p still listed, still the default with `connect_on_launch` in `app`;
   else `Skip(SettingsChanged)`) → `model.on_launch_connect(p, now)` → the existing `run()`
-  (driver `UserConnect`, `connect_task`). `UiMsg::Tick` → `launch.on_tick`.
+  (driver `UserConnect`, `connect_task`); an empty effect list → `Skip(NotIdle)` logged (N1).
+  Every handled message first calls `launch.on_tick(now)` (F2).
   `next_deadline` = min(model's, `launch.deadline()`). `UiMsg::AppSettingsDone` → `app`,
   `model.set_default`, `SettingsMsg::App` to the open window. `open_settings` sends the window
   `SettingsMsg::App(app)` after `SettingsState::new`. `SettingsEffect::App(job)` →
@@ -193,6 +205,7 @@ All `status: planned`. "core" = `crates/core`, "agent" = `crates/agent`.
 | T9 | 001 pattern: atomic, 0600 | core `src/settings/store.rs` tests :: `save_is_atomic_mode_0600`, `interrupted_save_keeps_old_file` | mode `0o600`; each fail stage before rename → old bytes, old `get()`, no temp file |
 | T10 | AC4 / §13 l.3 each case | core `src/launch_tests.rs` :: `launch_rule_table` (parametrized: on/off × default set/unset/unknown × first state Idle/Exited/Connecting/Connected/Disconnecting × policy active/idle) | exactly the table's decision per row; `Connect(p)` only for (on, known, Idle/Exited, policy idle) |
 | T11 | AC6 / §13 l.5 (injected time) | core `launch_tests.rs` :: `helper_late_both_sides` | first state at `start + 60 s` → `WaitingPolicy`; at `start + 60 s + 1 ns` → `Skip(HelperLate)`; tick at `start + 59.999 s` → `None`, at `start + 60 s` → `Skip(HelperLate)`, then a first state → `Nothing` |
+| T11b | F2: `WaitingPolicy` deadline | core `launch_tests.rs` :: `verdict_after_deadline_is_dropped` | first state `Idle` at `start + 10 s`, no verdict; `deadline() == Some(start + 60 s)`; tick at `start + 59.999 s` → `None`; tick at `start + 60 s` → `Skip(HelperLate)`; then `on_policy(false)` → `Nothing`; `on_policy(_)` in `WaitingFirst` → `Nothing`, state unchanged |
 | T12 | G2 default branch | core `launch_tests.rs` :: `done_ignores_every_input` | from `Done` (each skip reason) every input → `Nothing`; a second `on_policy(false)` after a `Connect` → `Nothing` |
 | T13 | AC5 / §13 l.4 | core `launch_tests.rs` :: `dangling_default_is_unset` | default id not in the list → `Skip(DefaultUnknown)`, never `Connect` |
 | T14 | G3, AC4 "exactly one" | core `src/ui_model/default_tests.rs` :: `launch_connect_only_when_idle` (table: Starting, Down, Up(Idle), Up(Exited), Up(Connecting p), Up(Connected p), Up(Disconnecting), reconnect Waiting, pending click, quitting) | `Effect::Connect(p, _)` and `pending() == Some(Connect(p))` only for Up(Idle)/Up(Exited); every other row → `[]`, pending unchanged |
@@ -201,8 +214,12 @@ All `status: planned`. "core" = `crates/core`, "agent" = `crates/agent`.
 | T17 | AC3 checkbox disabled, text | core `settings_model/default_tests.rs` :: `connect_on_launch_enabled_only_with_default` | no default → `launch.enabled == false`, `text == None`, `SetConnectOnLaunch(true)` → `[]`; default Work → enabled, `text == Some("Connects Work when the app starts")`, → `[App(SetConnectOnLaunch{on: true})]`; settings read-only → disabled + error text |
 | T18 | G5, AC2 worker | agent `tests/app_settings_worker.rs` :: `set_default_and_refusals` | `SetDefault(listed)` writes `default_profile`; `SetDefault(unlisted)` → `UnknownProfile`, file unchanged; `SetConnectOnLaunch(true)` without default → `NoDefault`; read-only file → `ReadOnly`, bytes unchanged |
 | T19 | AC3 delete clears both, §13 l.2 | agent `tests/app_settings_worker.rs` :: `delete_default_clears_both` | `Job::Delete(default)` then reconcile → file has no `default_profile`, `connect_on_launch = false`; `Delete(other)` → file unchanged |
+| T19b | F4: delete with `settings.toml` read-only or failing | agent `tests/app_settings_worker.rs` :: `delete_default_settings_read_only` (rows: unknown-key file; a fake `SettingsRepo` whose `save` returns `Io(Other)`) | outcome `Deleted{id}`, Profile gone from `profiles.toml`; `settings.toml` bytes unchanged; snapshot `read_only == Some(UnknownKey{..})` (row 1) / `answered == None` with `error == Some(Io(Other))` (row 2); `UiModel` with that snapshot shows 0 `★` (id dangles) |
 | T20 | AC5 cleared on save, §13 l.4 | agent `tests/app_settings_worker.rs` :: `dangling_cleared_on_next_save` | file default = unknown id; `Job::Load` → unchanged (D4); `Job::Save` of any Profile → cleared; profile store read-only → no settings write |
 | T21 | AC4 through the app, §13 l.3 (fake Helper, injected start) | agent `tests/launch_flow.rs` :: `connects_once_after_first_state` | fake initial `Idle`, settings (Work, on) → exactly one `Connect` frame for Work (`wait_for("Connect", 1)`, then none more within `QUIET`); the frame's profile id is Work |
+| T21b | F3: §13 l.3 off / no default / dangling through the fake Helper | `launch_flow.rs` :: `no_connect_when_off_or_no_default` (rows: default Work + off; the D3 file `connect_on_launch = true` with no `default_profile`; on with a dangling id) | 0 `Connect` frames within `QUIET` after `FirstStateTaken`; one `launch_connect_skipped` line with `reason` = `off` / `no_default` / `default_unknown` per row (`capture_logs`) |
+| T21c | F1: `GaveUp` at start is not resuming | `launch_flow.rs` :: `connects_after_policy_gave_up_at_start` | fake initial `Exited{Work, AuthFailed, was_connected: true, at: wall}` → reconnect view `GaveUp`; exactly one `Connect` frame (the launch connect) within `QUIET` |
+| T21d | N1: refused launch connect logs a tag | `launch_flow.rs` :: `launch_refused_logs_not_idle` | a user click on Home handled between the first state and `FirstStateTaken` (pending click) → only Home's `Connect` frame; one `launch_connect_skipped` line with `reason=not_idle` |
 | T22 | AC4 tunnel running | `launch_flow.rs` :: `no_connect_when_tunnel_running` (initial `Connected(Work)`, `Connecting(Home)`, `Disconnecting`) | 0 `Connect` frames within `QUIET` after `FirstStateTaken` |
 | T23 | AC4 policy resuming | `launch_flow.rs` :: `no_connect_when_policy_resumes` | initial `Exited{Work, was_connected: true, at: wall}` → the driver's `Attempt`/`Waiting`; no launch `Connect`: the only `Connect` frames are the policy's (after its delay), counted 1 not 2 |
 | T24 | AC6 / §13 l.5 | `launch_flow.rs` :: `helper_silent_60s_no_connect` | no socket until `now = start + 61 s` (handle `Tick` at that `now`), status `Helper not running`; then `FakeHelper::start_at` with `Idle` → 0 `Connect` frames |
@@ -212,7 +229,7 @@ All `status: planned`. "core" = `crates/core`, "agent" = `crates/agent`.
 | T28 | §4c accessibility, glyph | agent `ui/settings_view.rs` tests :: `star_label_default_and_controls_labelled` | kittest: a node with label `default` next to the default row; `Make Default` and `Connect on launch` nodes exist with those labels; `★` and the new texts render (no missing-glyph panic) |
 | T29 | §4c checkbox / button UI states | `settings_view.rs` tests :: `launch_controls_follow_view` | `make_default = false` → button disabled; `launch.enabled = false` → checkbox disabled; click → `MakeDefault` / `SetConnectOnLaunch(true)` in `out` |
 | T30 | log ids only | agent `tests/launch_flow.rs` :: `launch_logs_ids_and_tags` (`capture_logs`) | `launch_connect` line has `profile_id=<id>`; no line contains the Profile name or server |
-| T31 | D1 driver verdict | agent `src/runtime/reconnect_tests.rs` :: `first_state_taken_reports_policy` | `Idle` first → `FirstStateTaken{policy_active: false}`; recent `Exited{was_connected}` → `true`; sent once |
+| T31 | D1 driver verdict (F1 table) | agent `src/runtime/reconnect_tests.rs` :: `first_state_taken_reports_policy` | rows: `Idle` first → `policy_active: false`; recent `Exited{was_connected, Exited(code 1)}` (→ `Waiting`) → `true`; recent `Exited{CookieRejected}` (→ `Attempting`) → `true`; recent `Exited{AuthFailed}` (→ `GaveUp`) → `false`; the cancelled drop (marker = `(p, at)`) → `false`; one `FirstStateTaken` per driver |
 | T32 | §8 SSO at launch | N/A — 020 is not on `dev`; the launch connect is `connect_task` (T21), which 020 extends | — |
 | T33 | §13 l.6 core in ocui-core with temp dir | T2–T9 run in `ocui-core` on a `tempfile` dir | — |
 | T34 | §8b hostile shapes | N/A — not security_sensitive / data_loss; the validation lines are T3–T7 | — |
@@ -224,7 +241,7 @@ All `status: planned`. "core" = `crates/core`, "agent" = `crates/agent`.
 | probe | expected | test |
 | --- | --- | --- |
 | first state arrives, user clicks Home before `FirstStateTaken` | the click's pending freezes items; `on_launch_connect` finds the item disabled → no second connect | T14 (pending row), T21 |
-| `FirstStateTaken` never comes (driver gone) | tick at deadline → `Skip(HelperLate)`, logged once | T11 |
+| `FirstStateTaken` never comes (driver gone), or comes after 60 s | `WaitingPolicy` tick at deadline → `Skip(HelperLate)`, logged once; a later verdict → `Nothing` | T11b |
 | Helper down then up within 60 s | first state still `first` (controller flag), rule runs | T21 variant: `start_at` at 5 s |
 | Default Profile deleted while the window is open with a `MakeDefault` in flight for it | worker → `UnknownProfile`; window clears `in_flight` on its own seq | T18 |
 | snapshot from a reconcile arrives while an app job is in flight | `in_flight` stays until its own seq | T16 |
@@ -239,8 +256,8 @@ All `status: planned`. "core" = `crates/core`, "agent" = `crates/agent`.
 | sibling | same effect | covered? | test row or known limit |
 | --- | --- | --- | --- |
 | 009 user click Connect | starts a connect | the launch connect is that path (`on_click` behind G3) | T14, T21 |
-| 010 policy attempt | starts a connect at start | decided first (D1); launch skips | T23, T31 |
-| 024 hotkey (future) | toggles the default | reads the same `AppSettings` | Known limit 6 |
+| 010 policy attempt | starts a connect at start | decided first (D1); launch skips only for `Waiting` / `Attempting` | T23, T21c, T31 |
+| 024 hotkey (future) | toggles the default | reads the same `AppSettings` | Known limit 9 |
 | Settings `Delete` (only Profile remover) | default disappears | reconcile (D4) | T19 |
 | `Load` job / external edit of `profiles.toml` | default may dangle | read as unset; cleared at next save | T13, T20 |
 | Import (`add_many`), Duplicate, Save update | write `profiles.toml`, ids kept | reconcile runs, no change when listed | T20 |
@@ -260,10 +277,18 @@ N/A — no outbound call or job; the connect is 009's existing path.
 4. The `settings.toml` read checks `symlink_metadata` then the opened handle; a swap between
    the two is followed once (the directory is the user's own 0700 folder). Writes never follow
    a link (rename replaces it).
-5. `settings.toml` errors carry no line number (three keys; the key or kind is named).
-6. 023 (Trusted network skip) and 024 (hotkey) are not built; the launch rule has no Trusted
-   network check yet.
-7. Prompts of 012/013/018/020 at launch arrive when those tasks hook `connect_task`.
+5. Prompts of 012/013/018/020 at launch arrive when those tasks hook `connect_task`.
+6. With `settings.toml` read-only or its write failing, deleting the Default Profile leaves
+   `settings.toml` unchanged; the id is read as unset and cleared at the first save after the
+   file is fixed (D4, T19b).
+7. Two Agent instances both write `settings.toml`; each write is a whole-file rename, the last
+   one wins.
+8. `settings.toml` errors carry no line number (three keys; the key or kind is named). (Plan
+   only.)
+9. 023 (Trusted network skip) and 024 (hotkey) are not built; the launch rule has no Trusted
+   network check yet. (Plan only.)
+
+Numbers 1–7 match the task doc's §8 Known limits.
 
 ## Doc fixes
 
@@ -302,16 +327,35 @@ N/A — no outbound call or job; the connect is 009's existing path.
 9. Doc fixes rows; final runs (quick): lint + types on touched files, the changed tests,
    `make security`; claims scan.
 
+## Plan fix
+
+Review: `022-log-rev-r1-plan.md` (F1–F4 normal; F5, F6 applied by the orchestrator in de77ed6;
+N1, N2 accepted).
+
+| finding | what changed |
+| --- | --- |
+| F1 | D1 ruled: `policy_active` = `Waiting` / `Attempting` only; `GaveUp` at start connects. Driver bullet uses `matches!(…, Waiting | Attempting)`. T31 rows for `Waiting`, `Attempting`, `GaveUp`, cancelled drop; new T21c (one launch `Connect` after `GaveUp`). Siblings 010 row updated. |
+| F2 | `WaitingPolicy { profile, deadline }` keeps the start deadline; rows `WaitingPolicy × tick ≥ deadline → Skip(HelperLate)`, `WaitingFirst × on_policy → Nothing`, `WaitingPolicy × re-sent first state → Nothing`; `deadline()` defined for both waiting states; the controller ticks the rule before each message. New T11b; probe row rewritten. |
+| F3 | New T21b: off / D3 file / dangling id through the fake Helper, 0 `Connect` frames and the skip tag per row. |
+| F4 | D4 states the read-only and failed-write cases; `AppSnapshot.error` added; Known limit 6 (= task doc §8 limit 6); new T19b. |
+| N1 | `Skip::NotIdle` (tag `not_idle`) logged when `on_launch_connect` returns no effect; new T21d. |
+| N2 | D1 has the cancelled-drop line; T31 row. |
+| numbering | Plan Known limits 1–7 now match the task doc's §8 (F5); plan-only limits are 8 and 9. |
+
+Doc fixes added by this round: none beyond F5's rows (the new behaviours — D1 ruling, `GaveUp`
+connects, the 60 s verdict deadline, read-only reconcile — are already in the task doc §2 / §4c /
+§8 as F5 wrote them: `grep -n "Waiting or Attempting\|within 60 s\|read-only or its write failing" docs/03-backlog/tasks/p02-auth-automation/022-default-profile-and-connect-on-launch.md`).
+
 ## Self-review
 
 | item | result | evidence |
 | --- | --- | --- |
-| 1 Guards and refusals | pass | G1–G5 each have threat line, allow-list, default branch and test (T3/T7, T12, T14, compile, T18) |
-| 2 Kinds | pass | closed lists: `SETTINGS_KEYS` (3), `SettingsLoadError` (10), `SettingsStoreError` (3), `Skip` (7), first-state kinds (Idle/Exited vs Connecting/Connected/Disconnecting: all 5 `TunnelState` variants placed), `AppJob` (2), `AppJobError` (5); `grep -n "pub enum TunnelState" -A20 crates/core/src/ipc/tunnel.rs` lists 5 variants |
+| 1 Guards and refusals | pass | G1–G5 each have threat line, allow-list, default branch and test (T3/T7, T12 + T11b, T14, compile, T18) |
+| 2 Kinds | pass | closed lists: `SETTINGS_KEYS` (3), `SettingsLoadError` (10), `SettingsStoreError` (3), `Skip` (8, with `NotIdle`), `AppJob` (2), `AppJobError` (5); `TunnelState` 5 variants placed (`grep -n "pub enum TunnelState" -A30 crates/core/src/ipc/tunnel.rs`: Idle, Connecting, Connected, Disconnecting, Exited); policy `State` 4 variants placed (`grep -n "pub enum State" -A20 crates/core/src/reconnect/mod.rs`: Idle, Waiting, Attempting, GaveUp → active only Waiting/Attempting); every `LaunchRule` state × input pair has a row or falls to `Nothing` |
 | 3 Locks | N/A — no lock; ordering by the worker's single channel (`WorkerJob`) |
-| 4 Tests | pass | each AC (6), §8 (2 + limits), §8b, §9b (4), §13 (6 lines) mapped: AC1→T1–T7, AC2→T15/T16/T18, AC3→T17/T19, AC4→T10/T21–T23, AC5→T13/T20, AC6→T11/T24; §8 SSO→T32 N/A, two instances→T25 |
-| 5 Known limits | pass | 7 listed; menu a11y, symlink race, no line numbers, unbuilt 012/013/018/020/023/024 |
-| 6 Siblings | pass | `grep -rn "Effect::Connect\|Attempt {" crates/agent/src` → click path and driver attempts only; `grep -rn "repo.delete\|fn delete" crates/agent/src/runtime/settings_worker.rs` → `Job::Delete` only remover; `grep -rn "settings.toml" crates` → none before this task |
-| 7 Doc fixes | pass | `grep -rn "reconnect.toml\|profiles.toml" docs/01-technical-specs` → architecture.md:18,44,46, tech spec :28, threat-model :23,29,39 — each a row; `grep -rni "default profile\|connect on launch" docs/01-technical-specs README.md` → no hits |
+| 4 Tests | pass | AC1→T1–T7, AC2→T15/T16/T18, AC3→T17/T19/T19b, AC4→T10/T21/T21b/T21c/T22/T23, AC5→T13/T20/T21b, AC6→T11/T11b/T24; §13 l.3 each case through the fake Helper → T21–T23, T21b, T21c; §8 SSO→T32 N/A, two instances→T25; N1→T21d |
+| 5 Known limits | pass | 9 listed; 1–7 equal the task doc §8 (read side by side); 8, 9 plan-only |
+| 6 Siblings | pass | `grep -rn "Effect::Connect\|Attempt {" crates/agent/src` → click path and driver attempts; `grep -rn "repo.delete" crates/agent/src/runtime/settings_worker.rs` → `Job::Delete` only remover; writers of `settings.toml`: `AppCore::run`, `AppCore::reconcile`, a hand edit (G1), a second instance (Known limit 7) |
+| 7 Doc fixes | pass | `grep -rn "reconnect.toml\|profiles.toml" docs/01-technical-specs` → architecture.md:18,44,46, tech spec :28, threat-model :23,29,39 — each a row (F5 exact text); `grep -rni "default profile\|connect on launch" docs/01-technical-specs README.md` → no hits |
 | 8 Outbound order | N/A — no outbound call |
-| 9 Stale text | pass | no open decision left outside _Decisions for plan review_; round 1 |
+| 9 Stale text | pass | `grep -n "Known limit 6\|Known limit 8" 022-log-plan.md` → references match the renumbered list; D1 no longer says `GaveUp` skips |
