@@ -75,6 +75,18 @@ pub trait CredentialStore: Send + Sync {
     /// `NotFound` when no item exists; otherwise the store's error.
     fn delete(&self, id: ProfileId, username: &Username) -> Result<(), CredentialError>;
 
+    /// Whether a password item exists for `id` and `username`, by this closed table: the item
+    /// exists → `Ok(true)` (also when its bytes break the password rule); no item →
+    /// `Ok(false)`; every other store error → that error.
+    ///
+    /// The trait has no default body: every store states its lookup. The Keychain adapter
+    /// searches attributes only (no item data is loaded); fakes call [`has_password_by_get`].
+    ///
+    /// # Errors
+    ///
+    /// The store's error, other than `NotFound` and `InvalidInput`.
+    fn has_password(&self, id: ProfileId, username: &Username) -> Result<bool, CredentialError>;
+
     /// Removes every item whose account starts with `<id>:` (see [`belongs_to`]) and returns how
     /// many were removed (`0` when none).
     ///
@@ -164,6 +176,24 @@ pub enum CredentialError {
     Other(i32),
 }
 
+/// [`CredentialStore::has_password`]'s closed table through [`CredentialStore::get`]: it loads
+/// the secret (and drops it, zeroized, at once), so it is for in-memory stores and fakes only.
+///
+/// # Errors
+///
+/// The store's error, other than `NotFound` and `InvalidInput`.
+pub fn has_password_by_get<S: CredentialStore + ?Sized>(
+    store: &S,
+    id: ProfileId,
+    username: &Username,
+) -> Result<bool, CredentialError> {
+    match store.get(id, username) {
+        Ok(_) | Err(CredentialError::InvalidInput(_)) => Ok(true),
+        Err(CredentialError::NotFound) => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
 /// The Security framework status codes [`map_status`] names (Apple's `SecBase.h` and
 /// `MacErrors.h` values).
 pub mod status {
@@ -197,6 +227,7 @@ pub const fn map_status(code: i32) -> CredentialError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use secrecy::SecretString;
 
     #[test]
     fn map_status_closed_table() {
@@ -287,6 +318,9 @@ mod tests {
     struct CookieAnswer(Result<&'static str, CredentialError>);
 
     impl CredentialStore for CookieAnswer {
+        fn has_password(&self, i: ProfileId, u: &Username) -> Result<bool, CredentialError> {
+            has_password_by_get(self, i, u)
+        }
         fn get(&self, _: ProfileId, _: &Username) -> Result<Password, CredentialError> {
             Err(CredentialError::NotFound)
         }
@@ -338,6 +372,71 @@ mod tests {
         let c = SessionCookie::from_bytes(b"stored").unwrap();
         store.set_cookie(id, &c).unwrap();
         assert_eq!(next_auth(id, &store), NextAuth::Cookie(c));
+    }
+
+    /// A store whose `get` answers with a chosen result (task 011 T39).
+    struct GetAnswer(Result<(), CredentialError>);
+
+    impl CredentialStore for GetAnswer {
+        fn has_password(&self, i: ProfileId, u: &Username) -> Result<bool, CredentialError> {
+            has_password_by_get(self, i, u)
+        }
+        fn get(&self, _: ProfileId, _: &Username) -> Result<Password, CredentialError> {
+            self.0
+                .map(|()| Password::parse(SecretString::from("PLANTED-t39".to_owned())).unwrap())
+        }
+        fn set(&self, _: ProfileId, _: &Username, _: &Password) -> Result<(), CredentialError> {
+            Ok(())
+        }
+        fn delete(&self, _: ProfileId, _: &Username) -> Result<(), CredentialError> {
+            Ok(())
+        }
+        fn delete_all_for_profile(&self, _: ProfileId) -> Result<usize, CredentialError> {
+            Ok(0)
+        }
+        fn get_cookie(&self, _: ProfileId) -> Result<SessionCookie, CredentialError> {
+            Err(CredentialError::NotFound)
+        }
+        fn set_cookie(&self, _: ProfileId, _: &SessionCookie) -> Result<(), CredentialError> {
+            Ok(())
+        }
+        fn delete_cookie(&self, _: ProfileId) -> Result<(), CredentialError> {
+            Ok(())
+        }
+    }
+
+    /// Task 011 T39: `has_password_by_get`'s closed table (the fakes' `has_password`).
+    #[test]
+    fn has_password_default_table() {
+        let id = ProfileId::parse("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1").unwrap();
+        let u = Username::try_from("u").unwrap();
+        let ask = |r| GetAnswer(r).has_password(id, &u);
+        assert_eq!(ask(Ok(())), Ok(true));
+        assert_eq!(ask(Err(CredentialError::NotFound)), Ok(false));
+        assert_eq!(
+            ask(Err(CredentialError::InvalidInput(PasswordRule::LineBreak))),
+            Ok(true)
+        );
+        for e in [
+            CredentialError::Locked,
+            CredentialError::AccessDenied,
+            CredentialError::Other(-1),
+            CredentialError::InvalidCookie(CookieRule::EdgeSpace),
+        ] {
+            assert_eq!(ask(Err(e)), Err(e), "{e:?}");
+        }
+        let store = MemoryCredentialStore::new();
+        assert_eq!(store.has_password(id, &u), Ok(false));
+        store
+            .set(
+                id,
+                &u,
+                &Password::parse(SecretString::from("p".to_owned())).unwrap(),
+            )
+            .unwrap();
+        assert_eq!(store.has_password(id, &u), Ok(true));
+        let other = Username::try_from("v").unwrap();
+        assert_eq!(store.has_password(id, &other), Ok(false));
     }
 
     /// Review r1 finding 2: `NextAuth::Cookie`'s `Debug` hides the cookie.

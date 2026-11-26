@@ -16,9 +16,15 @@ bundle-id = "dev.ofsazib.openconnect-ui"
 [workspace.dependencies]
 ocui-core = { path = "crates/core" }
 ocui-test-support = { path = "crates/test-support" }
+accesskit_winit = { version = "0.34.0", default-features = false }
 anyhow = "1.0.105"
 clap = { version = "4.6.10", features = ["derive"] }
 core-foundation = "0.10.1"
+# Windows (task 011, ADR 0005): egui on the Agent's own winit loop, drawn with wgpu (Metal).
+egui = { version = "0.37.0", default-features = false, features = ["default_fonts"] }
+egui-wgpu = { version = "0.37.0", default-features = false }
+egui-winit = { version = "0.37.0", default-features = false, features = ["accesskit", "clipboard"] }
+egui_kittest = { version = "0.37.0", default-features = false }
 exacl = "0.13.0"
 idna = "1.1.0"
 nix = { version = "0.32.0", default-features = false, features = ["fs", "signal", "user"] }
@@ -40,6 +46,7 @@ tracing-appender = { version = "0.2.5", default-features = false }
 tracing-subscriber = { version = "0.3.23", default-features = false, features = ["fmt", "std", "ansi"] }
 tray-icon = "0.26.1"
 uuid = { version = "1.29.3", default-features = false, features = ["std", "v4"] }
+wgpu = { version = "30.0.2", default-features = false, features = ["metal", "wgsl", "std"] }
 winit = "0.30.13"
 
 [workspace.lints.rust]

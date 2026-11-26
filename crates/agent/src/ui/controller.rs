@@ -4,6 +4,11 @@
 //! It runs on the main thread and never blocks: Keychain reads and socket I/O are spawned on the
 //! runtime; their results come back as [`UiMsg`]s through the [`UiSink`]. The Quit question and
 //! the log folder go through [`Desktop`] (`AppKit` in the app, a fake in tests).
+//!
+//! It also owns the Settings window's state (task 011): `Settings…` creates it (or asks the tray
+//! to focus the open window), its jobs go to the `settings-worker` thread, and each job's result
+//! refreshes the menu's Profiles before it reaches the window. Quit drops the state without a
+//! prompt.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -12,7 +17,10 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use anyhow::{Context, Result};
 use ocui_core::credentials::CredentialStore;
 use ocui_core::ipc::SocketPath;
-use ocui_core::profile::Profile;
+use ocui_core::profile::{Profile, ProfileId};
+use ocui_core::settings_model::{
+    FormEdit, JobResult, SettingsEffect, SettingsMsg, SettingsState, SettingsView,
+};
 use ocui_core::ui_model::{
     ClickId, ConnectOutcome, Effect, MenuId, ProfileEntry, QuitChoice, UiModel, View,
 };
@@ -22,6 +30,7 @@ use tokio::sync::watch;
 use crate::runtime::connect::{ClickResult, ResultKind, connect_task, disconnect_task};
 use crate::runtime::cookies::{CookieKeeper, KeeperCore, KeeperMsg, KeeperSender};
 use crate::runtime::helper_client::{TokioSleeper, subscribe_loop};
+use crate::runtime::settings_worker::{ProfileRepo, SettingsWorker};
 use crate::runtime::{UiMsg, UiSink, spawn_traced};
 
 /// How long [`Controller::shutdown`] lets the runtime's tasks finish.
@@ -44,6 +53,17 @@ pub enum Control {
     Exit(u8),
 }
 
+/// What the tray does with the Settings window (closed list).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WindowWish {
+    /// Nothing.
+    None,
+    /// Open the window, or focus it when it is open.
+    Show,
+    /// Close the window.
+    Close,
+}
+
 /// What [`Controller::new`] needs.
 pub struct ControllerDeps {
     /// The Helper socket.
@@ -52,8 +72,11 @@ pub struct ControllerDeps {
     pub profiles: Vec<Profile>,
     /// `true` when the Profiles could not be read (see `profiles::menu_profiles`).
     pub profiles_unreadable: bool,
-    /// The credential store (passwords for Connect; cookies through the keeper).
+    /// The credential store (passwords for Connect; cookies through the keeper; the Settings
+    /// window through its worker).
     pub store: Arc<dyn CredentialStore>,
+    /// The Profile store, moved to the Settings worker thread.
+    pub profile_repo: Box<dyn ProfileRepo>,
     /// The main-thread OS side.
     pub desktop: Box<dyn Desktop>,
     /// Where workers send their messages.
@@ -81,6 +104,10 @@ pub struct Controller {
     sink: Arc<dyn UiSink>,
     log_dir: Option<PathBuf>,
     shutdown_tx: watch::Sender<bool>,
+    settings: Option<SettingsState>,
+    worker: Option<SettingsWorker>,
+    window_wish: WindowWish,
+    last_active: Option<ProfileId>,
 }
 
 /// The current Unix time in seconds (0 before the epoch).
@@ -105,6 +132,12 @@ impl Controller {
             .context("cannot start the tokio runtime")?;
         let keeper = CookieKeeper::spawn(Arc::clone(&deps.store))
             .context("cannot start the cookie keeper")?;
+        let worker = SettingsWorker::spawn(
+            deps.profile_repo,
+            Arc::clone(&deps.store),
+            Arc::clone(&deps.sink),
+        )
+        .context("cannot start the Settings worker")?;
         let keeper_tx = keeper.sender();
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
         let sleeper = TokioSleeper {
@@ -134,6 +167,10 @@ impl Controller {
             sink: deps.sink,
             log_dir: deps.log_dir,
             shutdown_tx,
+            settings: None,
+            worker: Some(worker),
+            window_wish: WindowWish::None,
+            last_active: None,
         })
     }
 
@@ -176,8 +213,96 @@ impl Controller {
                 Vec::new()
             }
             UiMsg::Tick => self.model.on_tick(now),
+            UiMsg::Settings(msg) => {
+                self.settings_update(msg);
+                Vec::new()
+            }
+            UiMsg::SettingsDone(result) => {
+                self.on_settings_done(*result);
+                Vec::new()
+            }
         };
-        self.run(effects, now)
+        let control = self.run(effects, now);
+        if control == Control::Continue {
+            self.sync_active();
+        }
+        control
+    }
+
+    /// The Settings window's view, while it is open.
+    #[must_use]
+    pub fn settings_view(&self) -> Option<SettingsView> {
+        self.settings.as_ref().map(SettingsState::view)
+    }
+
+    /// The Settings window's buffers as the renderer gets them ([`FormEdit`]: a text field is
+    /// editable only while the state allows it), while it is open.
+    pub fn settings_form(&mut self) -> Option<FormEdit<'_>> {
+        self.settings.as_mut().map(SettingsState::edit)
+    }
+
+    /// The Settings window's state, while it is open.
+    #[must_use]
+    pub const fn settings(&self) -> Option<&SettingsState> {
+        self.settings.as_ref()
+    }
+
+    /// What the tray should do with the window since the last call.
+    pub const fn take_window_wish(&mut self) -> WindowWish {
+        std::mem::replace(&mut self.window_wish, WindowWish::None)
+    }
+
+    fn open_settings(&mut self) {
+        if self.settings.is_none() {
+            let active = self.model.active_profile();
+            let (state, effects) = SettingsState::new(self.profiles.clone(), active);
+            self.last_active = active;
+            self.settings = Some(state);
+            self.run_settings(effects);
+        }
+        if self.settings.is_some() {
+            self.window_wish = WindowWish::Show;
+        }
+    }
+
+    fn settings_update(&mut self, msg: SettingsMsg) {
+        if let Some(state) = self.settings.as_mut() {
+            let effects = state.update(msg);
+            self.run_settings(effects);
+        }
+    }
+
+    fn run_settings(&mut self, effects: Vec<SettingsEffect>) {
+        for effect in effects {
+            match effect {
+                SettingsEffect::Run(job) => {
+                    let sent = self.worker.as_ref().is_some_and(|w| w.send(*job));
+                    if !sent {
+                        tracing::error!(event = "settings_worker_gone");
+                    }
+                }
+                SettingsEffect::CloseWindow => {
+                    self.settings = None;
+                    self.window_wish = WindowWish::Close;
+                }
+            }
+        }
+    }
+
+    /// A job's result: the menu's Profiles first, then the window.
+    fn on_settings_done(&mut self, result: JobResult) {
+        let entries = result.list.iter().map(ProfileEntry::of).collect();
+        self.model.set_profiles(entries, result.read_only.is_some());
+        self.profiles.clone_from(&result.list);
+        self.settings_update(SettingsMsg::Worker(result));
+    }
+
+    fn sync_active(&mut self) {
+        let active = self.model.active_profile();
+        if active != self.last_active {
+            self.last_active = active;
+            self.settings_update(SettingsMsg::Active(active));
+        }
     }
 
     fn run(&mut self, effects: Vec<Effect>, now: Instant) -> Control {
@@ -200,7 +325,15 @@ impl Controller {
                     queue.extend(self.model.on_quit_answer(choice, now));
                 }
                 Effect::WarnQuitTimeout => tracing::warn!(event = "quit_wait_timeout"),
-                Effect::Exit(code) => return Control::Exit(code),
+                Effect::OpenSettings => self.open_settings(),
+                Effect::Exit(code) => {
+                    // Quit discards unsaved Settings edits without a prompt.
+                    if let Some(mut state) = self.settings.take() {
+                        let _ = state.on_agent_quit();
+                        self.window_wish = WindowWish::Close;
+                    }
+                    return Control::Exit(code);
+                }
             }
         }
         Control::Continue
@@ -260,13 +393,18 @@ impl Controller {
         }
     }
 
-    /// Stops the workers: ends the subscription, shuts the runtime down (its tasks are dropped,
+    /// Stops the workers: drops the Settings state and joins the Settings worker (its queued jobs
+    /// run first), ends the subscription, shuts the runtime down (its tasks are dropped,
     /// with their keeper senders), then drains and joins the cookie keeper, so every queued
     /// cookie delete (the `UserDisconnect` of `Disconnect and Quit`) runs before this returns.
     /// Runs on the main thread at exit; a Keychain prompt raised by a queued delete holds it.
     /// Returns the keeper's state (`None` when its thread panicked).
     pub fn shutdown(mut self) -> Option<KeeperCore> {
         let _ = self.shutdown_tx.send(true);
+        self.settings = None;
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.finish();
+        }
         if let Some(runtime) = self.runtime.take() {
             runtime.shutdown_timeout(RUNTIME_SHUTDOWN);
         }

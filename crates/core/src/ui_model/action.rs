@@ -19,7 +19,7 @@ pub enum MenuId {
     Profile(ProfileId),
     /// `Disconnect`, shown while the active Profile id matches no Profile.
     Disconnect,
-    /// `Settings…` (disabled until 011).
+    /// `Settings…`: opens the Settings window (task 011).
     Settings,
     /// `View logs`.
     ViewLogs,

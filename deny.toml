@@ -18,7 +18,10 @@ ignore = []
 confidence-threshold = 0.93
 # The allow-list from app.md (Rust baseline → Licences); anything else needs an ADR.
 allow = ["MIT", "Apache-2.0", "BSD-2-Clause", "BSD-3-Clause", "ISC", "Zlib", "Unicode-3.0", "MPL-2.0"]
-exceptions = []
+# egui's bundled fonts (ADR 0004): only this crate may carry these two font licences.
+exceptions = [
+    { crate = "epaint_default_fonts", allow = ["OFL-1.1", "Ubuntu-font-1.0"] },
+]
 
 [licenses.private]
 ignore = true
@@ -38,6 +41,9 @@ deny = [
     { crate = "glib", reason = "RUSTSEC-2024-0429 (unsound), ignored for the Linux-only tree" },
     { crate = "proc-macro-error", reason = "RUSTSEC-2024-0370 (unmaintained), ignored for the Linux-only tree" },
     { crate = "ttf-parser", reason = "RUSTSEC-2026-0192 (unmaintained), ignored for the Linux-only tree" },
+    { crate = "zvariant", reason = "RUSTSEC-2026-0370 (unmaintained), ignored for the Linux-only tree" },
+    { crate = "zbus_names", reason = "RUSTSEC-2026-0371 (unmaintained), ignored for the Linux-only tree" },
+    { crate = "zvariant_derive", reason = "RUSTSEC-2026-0372 (unmaintained), ignored for the Linux-only tree" },
 ]
 
 [sources]
