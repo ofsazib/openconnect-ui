@@ -74,7 +74,8 @@ openconnect path>` (SIGKILL: SIGTERM would log the session off; a step `make it`
   stay cached).
 - Processes and IPC: IPC v2 to the installed Helper at the production socket path; Docker CLI;
   the kill step is `tests/it/kill-openconnect.sh` (`sudo -n pkill -KILL -f` on the pinned path,
-  after `make it`'s one `sudo -v`), the only sudo step.
+  after `make it`'s `sudo -v` at the prerequisite check and again before the scenarios), the
+  only sudo step.
 - OS states: the Mac's own network must keep working during the run (no default route pushed).
 - Accessibility: [N/A]
 
@@ -117,8 +118,9 @@ openconnect path>` (SIGKILL: SIGTERM would log the session off; a step `make it`
   5. DTLS is off (TCP-only CSTP); DTLS paths are not covered.
   6. The Agent check is `pgrep -x agent`: any process named `agent` makes `make it` refuse.
   7. `crates/it` is linted and unit-tested by `make it` (step 1e), not by `make check`.
-  8. The kill relies on the `sudo -v` timestamp (default 5 min, per tty); a run longer than
-     sudo's timeout fails the kill step (`sudo -n` exit 1) instead of prompting.
+  8. The kill relies on the `sudo -v` timestamp (default 5 min, per tty), refreshed by a second
+     `sudo -v` just before the scenarios (R4 note); a scenario run longer than sudo's timeout
+     fails the kill step (`sudo -n` exit 1) instead of prompting.
   9. A user connecting during the run is detected (G4: the scenario fails) but not prevented; no
      test reproduces it.
   10. `scripts/app-related.mjs` treats `crates/it/` changes as "any other path" (every member's
@@ -133,6 +135,9 @@ openconnect path>` (SIGKILL: SIGTERM would log the session off; a step `make it`
       code-signature peer check, `make it` needs a matching dev-signing path.
   15. A SIGTERM sent to `scripts/it.sh` alone (not its process group) runs the cleanup only after
       the foreground `cargo test` ends.
+  16. A SIGKILL to `scripts/it.sh`, or a cleanup whose `it-preflight --disconnect-own` fails
+      (Helper unreachable, a foreign state), leaves the test Tunnel up; the script names it and the
+      fix (start OpenConnect UI and Disconnect, or `make helper-install`).
 
 ## 8b. Hostile shapes
 
