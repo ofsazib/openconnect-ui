@@ -390,6 +390,26 @@ pub fn run(opts: TrayOptions) -> Result<u8> {
 mod tests {
     use super::*;
 
+    /// Task 011 (r1 note N3): the Settings window's title, size and resizability.
+    #[test]
+    fn settings_window_attributes_match_the_task() {
+        let a = settings_window_attributes();
+        assert_eq!(a.title, "OpenConnect UI Settings");
+        assert!(a.resizable);
+        assert_eq!(
+            a.inner_size,
+            Some(winit::dpi::Size::Logical(winit::dpi::LogicalSize::new(
+                640.0, 420.0
+            )))
+        );
+        assert_eq!(
+            a.min_inner_size,
+            Some(winit::dpi::Size::Logical(winit::dpi::LogicalSize::new(
+                520.0, 320.0
+            )))
+        );
+    }
+
     /// T21: every `&` is doubled.
     #[test]
     fn muda_text_escapes_ampersand() {

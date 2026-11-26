@@ -124,7 +124,11 @@ impl H {
     }
     /// Feeds messages until the window has no job in flight.
     fn settle(&mut self) {
-        while self.ctl().settings().is_some_and(ocui_core::settings_model::SettingsState::is_busy) {
+        while self
+            .ctl()
+            .settings()
+            .is_some_and(ocui_core::settings_model::SettingsState::is_busy)
+        {
             self.pump_until(|m| matches!(m, UiMsg::SettingsDone(_)));
         }
     }

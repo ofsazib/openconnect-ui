@@ -26,6 +26,9 @@ pub const TITLE: &str = "OpenConnect UI Settings";
 pub const SIZE: [f32; 2] = [640.0, 420.0];
 /// The smallest inner size, in points.
 pub const MIN_SIZE: [f32; 2] = [520.0, 320.0];
+/// The suffix of the active Profile's row. The task writes `● connected`; egui's bundled font
+/// has no U+25CF, so the row uses U+2022 (the font has it: egui masks passwords with it).
+pub const ACTIVE_MARK: &str = "• connected";
 /// The width of the Profile list, in points.
 pub const LIST_WIDTH: f32 = 180.0;
 
@@ -138,7 +141,7 @@ fn list_pane(ui: &mut Ui, view: &SettingsView, out: &mut Vec<SettingsMsg>) {
     ScrollArea::vertical().show(ui, |ui| {
         for row in &view.rows {
             let text = if row.active {
-                format!("{} ● connected", row.name)
+                format!("{} {ACTIVE_MARK}", row.name)
             } else {
                 row.name.clone()
             };
@@ -603,6 +606,123 @@ mod tests {
         let n = h.get_by_label("Password");
         assert_eq!(n.accesskit_node().value().unwrap_or_default(), "");
         assert_eq!(n.accesskit_node().placeholder(), Some("••••••••"));
+    }
+
+    /// §2: the active Profile's row is marked `● connected` (r1 note N3).
+    #[test]
+    fn active_row_marked() {
+        let mut ui1 = opened(
+            &[profile(P1, "Work"), profile(P2, "Home")],
+            P1,
+            PasswordStatus::NotStored,
+        );
+        let _ = ui1.state.update(SettingsMsg::Active(Some(id(P1))));
+        let h = harness(ui1);
+        assert!(h.query_by_label("Work • connected").is_some());
+        assert!(h.query_by_label("Home").is_some());
+        assert!(h.query_by_label("Home • connected").is_none());
+    }
+
+    /// Every fixed text the window can show has glyphs in egui's bundled font (the harness
+    /// panics on a missing glyph).
+    #[test]
+    fn fixed_texts_have_glyphs() {
+        use ocui_core::credentials::{CredentialError, PasswordRule};
+        use ocui_core::profile::{Reason, StoreError};
+        use ocui_core::settings_model::{KeychainOp, keychain_banner, text};
+        let mut texts: Vec<String> = Vec::new();
+        let fields = [
+            FormField::Name,
+            FormField::Server,
+            FormField::Protocol,
+            FormField::Username,
+            FormField::AuthGroup,
+            FormField::ReconnectTimeout,
+            FormField::Password,
+        ];
+        let reasons = [
+            Reason::Empty,
+            Reason::TooLong,
+            Reason::ControlChar,
+            Reason::Whitespace,
+            Reason::LeadingDash,
+            Reason::NotUnique,
+            Reason::NotInList,
+            Reason::OutOfRange,
+            Reason::BadFormat,
+            Reason::Scheme,
+            Reason::UserInfo,
+            Reason::Query,
+            Reason::Fragment,
+            Reason::EmptyHost,
+            Reason::BadHost,
+            Reason::UnclosedBracket,
+            Reason::BadPort,
+            Reason::BadPath,
+        ];
+        for f in fields {
+            for r in reasons {
+                texts.push(text::field_text(f, r).to_owned());
+            }
+        }
+        for r in [
+            PasswordRule::Empty,
+            PasswordRule::TooLong,
+            PasswordRule::LineBreak,
+            PasswordRule::Nul,
+            PasswordRule::InvalidUtf8,
+        ] {
+            texts.push(text::password_text(r).to_owned());
+        }
+        for op in [
+            KeychainOp::Set,
+            KeychainOp::Remove,
+            KeychainOp::Move,
+            KeychainOp::RemoveOld,
+            KeychainOp::RemoveCookie,
+        ] {
+            for e in [
+                CredentialError::Locked,
+                CredentialError::AccessDenied,
+                CredentialError::Other(1),
+            ] {
+                texts.push(keychain_banner(op, e));
+            }
+        }
+        for e in [
+            StoreError::ReadOnly,
+            StoreError::TooManyProfiles,
+            StoreError::NotFound(id(P1)),
+            StoreError::Io(std::io::ErrorKind::PermissionDenied),
+            StoreError::Encode,
+        ] {
+            texts.extend(text::store_banner(&e));
+        }
+        texts.push(text::read_only_banner(&ReadOnlyCause::Unavailable));
+        texts.extend(
+            [
+                text::ACTIVE_NOTE,
+                text::AT_CAP,
+                text::DISCONNECT_FIRST,
+                text::STORED_HINT,
+                ACTIVE_MARK,
+                TITLE,
+                "Delete \"x\"? Its saved password is removed too.",
+                "Forget the saved password for \"x\"? Its saved session is removed too.",
+                "Save changes to \"x\"?",
+                "Profile deleted; its Keychain items could not be removed: Keychain error",
+                "Password not forgotten: Keychain error",
+                "Select a Profile, or add one with +.",
+            ]
+            .map(str::to_owned),
+        );
+        texts.extend(Protocol::ALL.map(|p| protocol_label(p).to_owned()));
+        let mut h = Harness::new_ui(|ui| {
+            for t in &texts {
+                ui.label(t);
+            }
+        });
+        h.run();
     }
 
     /// T52: a 64-char name is cut in the list and whole in the Name field.
