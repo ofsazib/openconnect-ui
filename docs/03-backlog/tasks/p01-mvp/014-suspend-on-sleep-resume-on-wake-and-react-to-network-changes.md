@@ -8,7 +8,7 @@ epic: MVP: menu bar, Profiles, Keychain, connect and auto-reconnect
 parent:
 depends_on: [010]
 spec_refs: [docs/00-requirements/01-interface-specs/openconnect-ui-requirements-v1.md, docs/01-technical-specs/01-architecture/openconnect-ui-technical-specification-v01.md] # spec §F5 (re-check on network change and wake; disconnect cleanly before sleep), §Architecture (Agent: network/sleep monitoring); tech §3; app.md _Privileged helper and IPC_, _Platform code_
-adr_refs: [0001]
+adr_refs: [0001, 0006, 0007]
 fr_refs: [FR-RECON-003]
 security_sensitive: true # privileged Helper IPC: two new commands that signal the root-run openconnect
 data_loss: false
@@ -31,9 +31,9 @@ change, recover at once instead of waiting for a timeout.
     logging the session off; openconnect restores routes and DNS and exits), wait up to 5 s,
     then fall back to 006's teardown (SIGTERM → SIGKILL). State becomes
     `Suspended { profile_id, at }`. Reply `Suspended { how: Hangup | Terminated | Killed }`.
-    While `Idle`/`Exited` → `NotConnected`.
+    While `Idle`/`Exited` → `NotConnected`. While `Suspended`: `Disconnect` → `Idle`, reply `Disconnected { how: Clean }`, no signal (Known limit 4).
   - `Kick {}` — while `Connected`: send openconnect SIGUSR2 (reconnect now, same process);
-    reply `Kicked`. Otherwise → `NotConnected`.
+    reply `Kicked`; a second `Kick` within 2 s of the last SIGUSR2 → `Refused { error: Busy }`. Otherwise → `NotConnected`.
 - Agent `platform/power`: `NSWorkspaceWillSleepNotification` → if a Tunnel is connected or
   connecting, `Suspend`; the handler forwards the event at once, and a worker waits up to 10 s
   for the reply. `NSWorkspaceDidWakeNotification` → if the state is `Suspended` (or the policy
@@ -47,7 +47,7 @@ change, recover at once instead of waiting for a timeout.
     returns.
 - 010's policy gains the inputs `Wake`, `NetworkChanged`, `NetworkLost`, `NetworkBack` and the
   rule that a `Suspended` state isn't a failure (it doesn't count toward the 8 attempts).
-- Menu (009): `Suspended` shows the disconnected icon and status `Paused for sleep — <name>`.
+- Menu (009): `Suspended` (Tunnel or policy) shows the disconnected icon and status `Paused for sleep — <name>`; policy `Offline` shows the reconnecting icon and status `Waiting for network — <name>`.
 
 ## 3. Out of Scope
 
@@ -66,7 +66,7 @@ change, recover at once instead of waiting for a timeout.
   will-sleep wait for the `Suspend` reply happens on a worker, never blocking the main thread's
   event processing beyond posting the message (the wait is bounded at 10 s).
 - Stored data: none new.
-- Processes and IPC: `Suspend {}`, `Kick {}`, replies `Suspended { how }`, `Kicked`; state
+- Processes and IPC: `Suspend {}`, `Kick {}`, replies `Suspended { how }`, `Kicked`, `Refused { error: Busy }`; state
   `Suspended { profile_id, at }` in `Status`/`Subscribe`.
 - OS states: sleep while Connected / Connecting / Waiting / Idle; wake with and without network;
   network switch Wi-Fi ↔ Ethernet while Connected; network lost and back; sleep with the Agent not
@@ -127,7 +127,7 @@ change, recover at once instead of waiting for a timeout.
   Helper's own child. Refused, each a §13 test: extra fields (`pid`, `signal`), `Kick` during
   `Suspended`/`Idle`, `Suspend` during `Idle`, a reaped child (no signal sent), 100 `Kick`s in a
   second (debounced on the Agent; the Helper rate-limits to one SIGUSR2 per 2 s and replies
-  `Busy` to the rest).
+  `Refused { error: Busy }` to the rest).
 - Guard 2, cookie lifetime. `Suspend` must not delete the cookie; a user Disconnect still must
   (008). Tested both.
 
