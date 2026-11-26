@@ -25,7 +25,7 @@ fn label(s: &str) -> OtpLabel {
 fn prompt_of(text: &str, before_secret: bool) -> Signal {
     Signal::Prompt(Prompt {
         kind: PromptKind::of_line(text.as_bytes()),
-        label: label(text),
+        label: OtpLabel::from_line(text.as_bytes()),
         before_secret,
     })
 }
@@ -150,6 +150,41 @@ fn prompt_in_cookie_run() {
     assert_eq!(m.handle(sig(code_prompt())), teardown(false));
     m.handle(gone());
     assert_eq!(m.status(), exited(ExitReason::UnexpectedPrompt, false));
+}
+
+/// r2 F1: a prompt with no label is refused in the one answering cell, whatever its kind (a
+/// `Code` with no label is built here; the tracker never gives one), and nothing is written.
+#[test]
+fn prompt_without_label_refused() {
+    for kind in [
+        PromptKind::Code,
+        PromptKind::Other,
+        PromptKind::SecretField,
+        PromptKind::IdentityField,
+        PromptKind::CertQuestion,
+    ] {
+        let mut m = running(AuthInput::Password);
+        let fx = m.handle(sig(Signal::Prompt(Prompt {
+            label: None,
+            kind,
+            before_secret: false,
+        })));
+        assert_eq!(fx, teardown(false), "{kind:?}");
+        assert!(!fx.iter().any(|e| matches!(e, Effect::RequestOtp { .. })));
+        m.handle(gone());
+        assert_eq!(m.status(), exited(ExitReason::UnexpectedPrompt, false));
+    }
+    // After a failure signal, the recorded reason ends the run.
+    let mut m = running(AuthInput::Password);
+    m.handle(sig(Signal::AuthFailed));
+    let fx = m.handle(sig(Signal::Prompt(Prompt {
+        label: None,
+        kind: PromptKind::Other,
+        before_secret: false,
+    })));
+    assert_eq!(fx, teardown(false));
+    m.handle(gone());
+    assert_eq!(m.status(), exited(ExitReason::AuthFailed, false));
 }
 
 /// T25: after a failure signal a prompt is never answered; the run ends with that failure.

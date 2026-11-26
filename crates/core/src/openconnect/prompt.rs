@@ -5,7 +5,9 @@
 //! the Helper began writing the secret (`before_secret`). A `\n` ends the line and resets it.
 //! [`PromptTracker::armed`] is `true` for a partial line (at least one byte, no `\n` yet) whose
 //! last byte is `:` or whose last two bytes are `: `; the Helper's stderr drain sends
-//! [`PromptTracker::take`] once such a line has stayed unchanged for [`PROMPT_STALL`].
+//! [`PromptTracker::take`] once such a line has stayed unchanged for [`PROMPT_STALL`]. `take`
+//! gives a prompt for every armed line: when nothing of its label is left after filtering, the
+//! prompt has no label and kind `Other` (refused), so no armed line is dropped unrefused.
 //!
 //! [`PromptKind::of_line`] sorts a prompt line into a closed, ordered list of kinds (the first
 //! match wins); only [`PromptKind::Code`] is answered. It reads the whole line, never the cut
@@ -130,8 +132,9 @@ impl PromptKind {
 /// A prompt openconnect printed on stderr. `Debug` prints the kind and flag, never the label.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Prompt {
-    /// The filtered label.
-    pub label: OtpLabel,
+    /// The filtered label; `None` when nothing of the line's first [`LABEL_SOURCE_MAX`] bytes is
+    /// left after filtering (the kind is then `Other`, and the prompt is refused unshown).
+    pub label: Option<OtpLabel>,
     /// Its kind.
     pub kind: PromptKind,
     /// The line's first byte was read before the secret write began.
@@ -219,19 +222,23 @@ impl PromptTracker {
         self.len > 0 && (self.last[1] == b':' || (self.len >= 2 && self.last == *b": "))
     }
 
-    /// The prompt of the armed partial line, which then ends; `None` when not armed (or nothing
-    /// is left of the label after filtering).
+    /// The prompt of the armed partial line, which then ends; `None` only when not armed. An
+    /// armed line always gives a prompt: with no label left after filtering, its kind is
+    /// `Other` (refused), whatever the line names.
     pub fn take(&mut self) -> Option<Prompt> {
         if !self.armed() {
             return None;
         }
         let line = &self.head[..self.head_len];
         let label = OtpLabel::from_line(line);
-        let kind = PromptKind::of_line(line);
+        let kind = match label {
+            Some(_) => PromptKind::of_line(line),
+            None => PromptKind::Other,
+        };
         let before_secret = self.before_secret;
         self.reset();
         Some(Prompt {
-            label: label?,
+            label,
             kind,
             before_secret,
         })
@@ -280,7 +287,7 @@ mod tests {
         assert!(!t.armed());
         t.feed(b"code: ", true);
         let p = t.take().unwrap();
-        assert_eq!(p.label.as_str(), "Verification code: ");
+        assert_eq!(p.label.as_ref().unwrap().as_str(), "Verification code: ");
         assert_eq!(p.kind, PromptKind::Code);
         assert!(!p.before_secret);
     }
@@ -293,7 +300,7 @@ mod tests {
         t.feed(&vec![b'a'; 10 * 1024], true);
         t.feed(b"code: ", true);
         let p = t.take().unwrap();
-        assert_eq!(p.label.as_str(), "a".repeat(80));
+        assert_eq!(p.label.as_ref().unwrap().as_str(), "a".repeat(80));
         assert_eq!(p.kind, PromptKind::Other);
     }
 
@@ -383,8 +390,77 @@ mod tests {
             for chunk in [1, 7, line.len()] {
                 let p = tracked(line.as_bytes(), chunk);
                 assert_eq!(p.kind, *want, "{line:.40} in {chunk}-byte reads");
-                assert!(p.label.as_str().chars().count() <= crate::ipc::otp::OTP_LABEL_MAX);
+                assert!(
+                    p.label.as_ref().unwrap().as_str().chars().count()
+                        <= crate::ipc::otp::OTP_LABEL_MAX
+                );
             }
+        }
+    }
+
+    /// r2 F1 (reviewer's probe, kept as written): an armed line whose label filters to nothing
+    /// is still a prompt, and not a code prompt.
+    #[test]
+    fn armed_line_with_empty_label_still_refused() {
+        for line in [
+            [vec![b'\t'; 1100], b"Password:".to_vec()].concat(),
+            [vec![0xFF; 1100], b"code:".to_vec()].concat(),
+            b"\x1b[1:".to_vec(),
+        ] {
+            let mut t = PromptTracker::new();
+            t.feed(&line, true);
+            assert!(t.armed());
+            assert_ne!(t.take().unwrap().kind, PromptKind::Code);
+        }
+    }
+
+    /// r2 F1 class (a guard drops input it can't render instead of refusing it): every shape
+    /// whose label filters to nothing, fed in 1-, 7- and whole-line reads, gives exactly one
+    /// prompt with no label and kind `Other`, ends the line, and gives no second prompt; the
+    /// boundary rows beside them keep a label and their kind.
+    #[test]
+    fn armed_line_empty_label_siblings() {
+        let cat = |parts: &[&[u8]]| parts.concat();
+        let empty: Vec<Vec<u8>> = vec![
+            cat(&[&[b'\t'; 1100], b"Password:"]),
+            cat(&["\u{200B}".repeat(400).as_bytes(), b"Password:"]),
+            cat(&[&[0xFF; 1100], b"code:"]),
+            cat(&[b"\x1b[", &[b'0'; 1100], b"Password:"]),
+            b"\x1b[1:".to_vec(),
+            b"\x1b[1: ".to_vec(),
+            cat(&[b"\x1b[", &[b'0'; 50], b":"]),
+            cat(&[&[b'\t'; 1024], b"Verification code:"]),
+            cat(&[&[0xFF; 20], b"\x1b[", &[0xFF; 20], b":"]),
+        ];
+        for line in &empty {
+            let head = &line[..line.len().min(20)];
+            assert!(OtpLabel::from_line(line).is_none(), "{head:?}");
+            for chunk in [1, 7, line.len()] {
+                let mut t = PromptTracker::new();
+                for part in line.chunks(chunk) {
+                    t.feed(part, true);
+                }
+                assert!(t.armed(), "{head:?}");
+                let p = t.take().expect("an armed line is always a prompt");
+                assert_eq!(p.kind, PromptKind::Other, "{head:?} in {chunk}-byte reads");
+                assert!(p.label.is_none());
+                assert!(!t.armed());
+                assert!(t.take().is_none());
+            }
+        }
+        // Beside them: a label survives, so the kind is read as before.
+        for (line, want, label) in [
+            (
+                cat(&[&[b'\t'; 1000], b"Password:"]),
+                PromptKind::SecretField,
+                "Password:",
+            ),
+            (cat(&[&[b'\t'; 1019], b"code:"]), PromptKind::Code, "code:"),
+            (cat(&[b"\x1b[1m", b"code:"]), PromptKind::Code, "code:"),
+        ] {
+            let p = tracked(&line, 7);
+            assert_eq!(p.kind, want, "{label}");
+            assert_eq!(p.label.unwrap().as_str(), label);
         }
     }
 

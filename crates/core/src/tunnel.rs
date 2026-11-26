@@ -44,9 +44,9 @@
 //!
 //! The code prompt (task 018). A `Connect` carries its [`AuthInput`]. `Signal::Prompt` is
 //! answered in exactly one cell: `Running` of a password run with no prompt yet, no failure
-//! signal recorded and no address, and a prompt of kind [`PromptKind::Code`] whose line was not
-//! read before the secret write began → `RequestOtp { profile_id, label }`, `SetOtpTimer`, wire
-//! state `AwaitingOtp`. Every other prompt in `Running` starts a Helper-side teardown (`Stopping`
+//! signal recorded and no address, and a prompt of kind [`PromptKind::Code`] with a label, whose
+//! line was not read before the secret write began → `RequestOtp { profile_id, label }`,
+//! `SetOtpTimer`, wire state `AwaitingOtp`. Every other prompt in `Running` starts a Helper-side teardown (`Stopping`
 //! with an exit reason: the recorded failure, else `UnexpectedPrompt`) that ends `Exited { reason }`
 //! instead of `Idle`; a prompt in `Starting` marks the run, which is torn down the same way once
 //! started; `Stopping`, `Idle` and `Exited` ignore it. `ProvideOtp` is taken only in
@@ -1045,8 +1045,8 @@ impl Machine {
                     && failure.is_none()
                     && link.is_none()
                     && !prompt.before_secret;
-                match prompt.kind {
-                    PromptKind::Code if first_code_prompt => (
+                match (prompt.kind, prompt.label) {
+                    (PromptKind::Code, Some(label)) if first_code_prompt => (
                         Phase::Running {
                             profile_id,
                             link,
@@ -1055,14 +1055,12 @@ impl Machine {
                             otp: Otp::Awaiting,
                         },
                         vec![
-                            Effect::RequestOtp {
-                                profile_id,
-                                label: prompt.label,
-                            },
+                            Effect::RequestOtp { profile_id, label },
                             Effect::SetOtpTimer,
                         ],
                     ),
-                    // Every other kind or cell refuses (Guard 1's default branch).
+                    // Every other kind, cell or a prompt with no label refuses (Guard 1's
+                    // default branch).
                     _ => self_teardown(
                         profile_id,
                         link.is_some(),

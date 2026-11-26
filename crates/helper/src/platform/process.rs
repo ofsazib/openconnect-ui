@@ -492,7 +492,10 @@ mod tests {
 
     fn prompt_label(s: Signal) -> (String, bool) {
         match s {
-            Signal::Prompt(p) => (p.label.as_str().to_owned(), p.before_secret),
+            Signal::Prompt(p) => (
+                p.label.as_ref().unwrap().as_str().to_owned(),
+                p.before_secret,
+            ),
             other => panic!("not a prompt: {other:?}"),
         }
     }

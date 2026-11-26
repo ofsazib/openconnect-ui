@@ -1249,7 +1249,9 @@ mod tests {
         assert_eq!(err.feed_gated(&long, true), Vec::<Signal>::new());
         assert!(err.prompt_armed());
         match err.take_prompt() {
-            Some(Signal::Prompt(p)) => assert_eq!(p.label.as_str(), "a".repeat(80)),
+            Some(Signal::Prompt(p)) => {
+                assert_eq!(p.label.as_ref().unwrap().as_str(), "a".repeat(80));
+            }
             other => panic!("not a prompt: {other:?}"),
         }
         assert!(!err.prompt_armed());

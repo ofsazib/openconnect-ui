@@ -307,6 +307,32 @@ async fn non_code_prompts_never_asked() {
     }
 }
 
+/// r2 F1 (actor level): a prompt line whose label filters to nothing (the review's hang
+/// shapes) ends the run `UnexpectedPrompt` with no code request, and nothing is written after
+/// the password.
+#[tokio::test]
+async fn empty_label_prompts_refused() {
+    let cat = |parts: &[&[u8]]| parts.concat();
+    let rows: Vec<Vec<u8>> = vec![
+        cat(&[&[b'\t'; 1100], b"Password:"]),
+        cat(&["\u{200B}".repeat(400).as_bytes(), b"Password:"]),
+        cat(&[&[0xFF; 1100], b"code:"]),
+        cat(&[b"\x1b[", &[b'0'; 1100], b"Password:"]),
+        b"\x1b[1:".to_vec(),
+    ];
+    for prompt in rows {
+        let (events, stdin) = refused_prompt(&prompt).await;
+        let shown = format!("{:?}", &prompt[..prompt.len().min(20)]);
+        assert_eq!(otp_requests(&events), 0, "{shown}");
+        assert_eq!(
+            exited_reason(&events),
+            Some(ExitReason::UnexpectedPrompt),
+            "{shown}"
+        );
+        assert_eq!(stdin, format!("{PW}\n"), "{shown}");
+    }
+}
+
 /// T47: a prompt in a cookie run ends `UnexpectedPrompt`; the cookie run keeps `--non-inter`.
 #[tokio::test]
 async fn cookie_run_prompt_unexpected() {
