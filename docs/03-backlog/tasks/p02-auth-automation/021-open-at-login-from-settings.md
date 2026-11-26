@@ -8,7 +8,7 @@ epic: MFA, SSO, launch at login, Trusted networks, split tunnel
 parent:
 depends_on: [011]
 spec_refs: [docs/00-requirements/01-interface-specs/openconnect-ui-requirements-v1.md, docs/01-technical-specs/01-architecture/openconnect-ui-technical-specification-v01.md] # spec §F11; app.md _Platform code_, _Packaging and release_
-adr_refs: []
+adr_refs: [0005, 0006]
 fr_refs: [FR-AUTO-001]
 security_sensitive: false # registers the user's own app as a login item through the OS API; no guard, secret or outbound call
 data_loss: false
