@@ -36,6 +36,12 @@ does unless plan review rules otherwise.
   `auth: Auth`; `parse` reads it after `protocol` and refuses `Sso` with a protocol other than
   `Anyconnect` as `FieldError(Field::Auth, Reason::NotSupported)` (new `Reason`, text
   `not supported for this protocol`). `to_input` writes it back.
+- `profile::connect_kind(Auth, Protocol) -> ConnectKind` (new, plan fix F5; closed:
+  `Password`, `Sso`, `Refused`): `(Password, _)` → `Password`; `(Sso, Anyconnect)` → `Sso`;
+  `(Sso, other)` → `Refused`. `SsoProfile::try_from` and the controller both use it.
+  `ProfileFields::with_auth_unchecked(Auth)` exists only under the new dev-only core feature
+  `test-builders` (enabled in the Agent's `[dev-dependencies]` only), so tests can build the
+  unreachable `Sso` + non-AnyConnect shape.
 - `profile::SsoProfile` (new, in `model.rs`): `SsoProfile(PinnedProfile)`, private field; its one
   constructor `TryFrom<PinnedProfile>` passes only `auth == Sso && protocol == Anyconnect`, else
   hands the `PinnedProfile` back. `Debug` prints the id only.
@@ -93,8 +99,15 @@ does unless plan review rules otherwise.
     (blocking: called in `spawn_blocking`). `LaunchError` (closed): `Unavailable(PinReason)`,
     `Spawn(io::ErrorKind)`.
   - `SignInChild { stdout: Box<dyn AsyncRead + Send + Unpin>, control: Box<dyn ChildControl> }`;
-    `trait ChildControl: Send { fn kill(&mut self); }` (idempotent); `Drop for SignInChild` calls
-    `kill`, so a dropped task (Quit, runtime shutdown) kills the child.
+    `trait ChildControl: Send + Sync { fn kill(&self); }` (idempotent); `control` is an
+    `Arc<dyn ChildControl>`; `Drop for SignInChild` calls `kill`, so a dropped task (runtime
+    shutdown) kills the child.
+  - `KillCell` (plan fix F1): `Mutex<{ control: Option<Arc<dyn ChildControl>>, closed: bool }>`.
+    `sso_task` gets an `Arc<KillCell>` from the controller and calls `cell.register(control)`
+    right after `launch` returns: when `closed` is already set it kills the child at once and the
+    task ends as `SignInCancelled`. `close()` sets `closed` and kills a registered child; both
+    are idempotent; the lock is never held across an `.await` or a blocking call (`kill` is one
+    `killpg` syscall + `start_kill`).
   - `sso_task(socket, profile: SsoProfile, launcher: Arc<dyn Launcher>, keeper, cancel:
     oneshot::Receiver<()>, deadline: Duration, result: ClickResult)`; steps and outcomes (closed
     table):
@@ -130,12 +143,16 @@ does unless plan review rules otherwise.
   `Password` → today's code. `DriverDeps` has no `Launcher`: the policy can't start a browser by
   construction.
 - `ui/controller.rs`: `ControllerDeps.launcher: Arc<dyn Launcher>`; `connect()` →
-  `Route::Connect(pinned)` → `SsoProfile::try_from(pinned)`: `Ok` → `sso_task` (no
-  `PasswordSource` read; the source is dropped), `Err(pinned)` → `connect_task` as today;
-  `Route::Probe` unchanged (the probe and trust dialog first, §8). One sign-in slot
-  `Option<(ClickId, oneshot::Sender<()>)>`; a second SSO spawn while it is `Some` → `false`
-  (logged `sso_busy`). `Effect::CancelSignIn(click)` sends on the slot's sender when its click
-  matches. `UiMsg::SignInStarted(click)` → `model.on_sign_in_started`. The click outcome clears the
+  `Route::Connect(pinned)` → an exhaustive `match ocui_core::profile::connect_kind(auth, protocol)`
+  (plan fix F5): `Password` → `connect_task` as today; `Sso` → `match SsoProfile::try_from(pinned)`
+  { `Ok` → `sso_task` (the `PasswordSource` is dropped unread), `Err(_)` → refused };
+  `Refused` → refused. Refused = the click's `Failed` outcome, one `sso_refused` warn line (id
+  only), no task, no Keychain read, no frame. `Route::Probe` unchanged (the probe and trust
+  dialog first, §8). One sign-in slot `Option<SignInSlot { click, cancel: oneshot::Sender<()>,
+  kill: Arc<KillCell> }>`; a second SSO spawn while it is `Some` → `false` (logged `sso_busy`).
+  `Effect::CancelSignIn(click)` sends on the slot's sender when its click matches. Quit (plan fix
+  F1): the `Effect::Exit` arm and `Controller::shutdown()` both call `kill.close()` on the slot's
+  `KillCell` **before** they return / shut the runtime down. `UiMsg::SignInStarted(click)` → `model.on_sign_in_started`. The click outcome clears the
   slot. `ask_password` refuses an SSO Profile (`password_prompt_skipped`, reason `sso`).
   `main.rs` builds `PinnedLauncher::production()`.
 - `runtime/settings_worker.rs`: `KeychainPlan::Forget { old }` → `delete(id, old)` only
@@ -166,11 +183,12 @@ IPC: no new message. The Agent sends 008's `Connect { profile, secret: Cookie }`
 
 | guard | mechanism | invariant | threat line | allow-list (closed) | default branch / unknown-construct test |
 | --- | --- | --- | --- | --- | --- |
+| G6 child ends with the Agent (plan fix F1) | by construction: every exit path of the Agent runs `Effect::Exit` or `Controller::shutdown()` (tray `finish`, the end of `run_app`), and both call `KillCell::close()` first; `closed` also kills a child registered later | no `--authenticate` child outlives a Quit | protects against an orphan sign-in after Quit; not against SIGKILL / abort of the Agent (Known limit 15) | — | T44 rows below; a child registered after `close()` is killed at once (T44c) |
 | G1 Agent-side process | by construction: `PinnedLauncher.launch` is the one spawn site and runs `check_pinned_path` first in the same function; `AuthArgs` has a private array and one builder taking `&SsoProfile` (validated `Fingerprint`, `ServerUrl`) | the Agent runs only the pinned, root-owned, non-writable copy with exactly the 8 tokens, no shell, env = `PATH` only | protects against a swapped / user-writable binary, a shell, flags from Profile text; not against a compromised root or the directories above the parent (005's limit) | file: regular, owner `root_uid`, no group/world write, no ACL; parent: directory, owner `root_uid`, no group/world write, no ACL; argv: the 8 tokens | `check_pinned` refuses every shape not on the list (005's tests); T22 adds a FIFO at the path (a kind the test makes) → `Unavailable(NotRegular)`; T8 compares the whole array (`assert_eq!` of 8 tokens), so any added token fails |
 | G2 output | parsed check: `SignInReader` byte rule (prefix, quote positions, `check_cookie`, D6 set), `LineEnd::Newline` only | the only value taken from stdout is one cookie that passes the rule; no stdout byte is logged | protects against the gateway (through openconnect's stdout) injecting a malformed cookie, a cut line or text the Agent would log; not against a gateway that hands out a well-formed cookie of its own (Known limit 5) | `COOKIE='<v>'\n`, v per 008 minus the D6 bytes | every other line → dropped (counted); T12 includes a line made up in the test (`XCOOKIE='v'`, `COOKIE='v'#`) |
 | G3 schema migration | parsed: `toml::de::DeTable` walk, closed key lists per version | v1 → v2 adds one field; a failing load writes nothing | protects against data loss at the version change | versions 1 and 2; v1 keys = 8, v2 keys = 9 | any other version → `UnsupportedSchemaVersion` → `ReadOnly`; T2 uses 0, 3, `i64::MAX`, a string |
-| G4 SSO never asks or reads a password | by construction + exhaustive `match` on `Auth` | no password prompt, Keychain password read or password frame for an SSO Profile | protects against the prompt or a reconnect sending a password for a Profile the user set to SSO | `Auth::Password` paths only | `attempt_task` `Sso` arm has no password call (T26 counts 0 `get`); model skips `AskPassword` (T33); controller `ask_password` refuses (T37) |
-| G5 policy never starts a browser | by construction: `DriverDeps` has no `Launcher` | a background reconnect can't open a browser | protects against an unattended browser window | — | T27 asserts no `Launcher` call (the controller's fake launcher count stays 0 across the driver run) |
+| G4 SSO never asks or reads a password | by construction + exhaustive `match` on `Auth` / `ConnectKind` (attempt task, controller routing; the controller's `Sso`-but-not-`SsoProfile` and `Refused` arms refuse) | no password prompt, Keychain password read or password frame for an SSO Profile | protects against the prompt or a reconnect sending a password for a Profile the user set to SSO | `Auth::Password` paths only | `attempt_task` `Sso` arm has no password call (T26 counts 0 `get`); model skips `AskPassword` (T33); controller `ask_password` refuses (T37); controller routing default refuses: T35 row `Sso` + `gp` built with `with_auth_unchecked` → `Failed`, launcher 0, password `get` 0, no frame; T35a `connect_kind` table over all 2 × 7 pairs |
+| G5 policy never starts a browser | by construction: `DriverDeps` has no `Launcher` | a background reconnect can't open a browser | protects against an unattended browser window | — | T27, T27b, T27c, T27d run the driver inside the controller harness (`crates/agent/tests/sso_flow.rs`) whose `ControllerDeps.launcher` is a counting fake and assert `launch` count 0 |
 
 ## Test Table
 
@@ -203,8 +221,14 @@ IPC: no new message. The Agent sends 008's `Connect { profile, secret: Cookie }`
 | §4c Quit kills child | T23 `platform::sso::tests::dropping_the_child_kills_it`; T24 `runtime::sso::tests::runtime_shutdown_kills_the_child` (real launcher) | after drop / `shutdown_timeout`, the recorded pid is gone or a zombie (`ps -o stat=` empty or `Z…`) within `FAKE_WAIT` | planned |
 | AC7 policy | T25 `reconnect::tests::sign_in_needed_gives_up` | `Attempting{p, n, CookieFirst}` and `{…, Password}` + `Outcome SignInNeeded` → `GaveUp(SignInNeeded, n)`; `kind()`/`text()` values | planned |
 | AC7, AC8, Guard 4 | T26 `runtime::reconnect_tests::sso_attempt_closed_table` | per row: `Ok(cookie)` → one `Connect{Cookie}` frame; `NotFound`, `InvalidCookie` → `SignInNeeded`, no socket; `Locked`/`AccessDenied` → `KeychainLocked`/`KeychainDenied`; `Other` → `Failed(KeychainError)`; `Auth::Password` → `SignInNeeded`; fake store `get` (password) count 0 in every row | planned |
-| AC7 `CookieRejected` end to end, §13 | T27 `runtime::reconnect_tests::sso_cookie_rejected_gives_up_and_notifies` | driver with an SSO Profile: `Exited{p, CookieRejected, was_connected: true}` → view `GaveUp(SignInNeeded, 1)`; one `UiMsg::Notice` titled `Sign in again to Work`; zero `Connect` frames with a password; no launcher (by construction) | planned |
-| AC7 no cookie | T27b same driver, `Exited{p, Exited}` with no stored cookie | after the 2 s timer → `GaveUp(SignInNeeded, 1)`, notice | planned |
+| AC7 `CookieRejected` end to end, §13 | T27 `tests/sso_flow.rs::cookie_rejected_gives_up_notifies_and_starts_nothing` | the driver with an SSO Profile run inside a controller harness whose `ControllerDeps.launcher` is a counting fake: `Exited{p, CookieRejected, was_connected: true}` → view `GaveUp(SignInNeeded, 1)`; one `UiMsg::Notice` titled `Sign in again to Work`; zero `Connect` frames with a password; fake launcher `launch` count 0 | planned |
+| AC7 no cookie | T27b `tests/sso_flow.rs::no_cookie_gives_up_and_starts_nothing` | same harness, `Exited{p, Exited, was_connected: true}`, no stored cookie → after the 2 s timer `GaveUp(SignInNeeded, 1)`, the notice; `launch` count 0 | planned |
+| §13 no process, 014 wake | T27c `tests/sso_flow.rs::wake_with_no_cookie_starts_nothing` | same harness, last state `Connected{p}`, `WillSleep` then `DidWake`, no stored cookie → `GaveUp(SignInNeeded, 1)`; `launch` count 0; zero password frames | planned |
+| §13 no process, 014 network change | T27d `tests/sso_flow.rs::network_change_with_no_cookie_starts_nothing` | same harness, policy `Waiting{p}`, a debounced `Changed` path event → attempt → `GaveUp(SignInNeeded, n)`; `launch` count 0 | planned |
+| 015 notification click | N/A — 015's notifications have no click action (no response handler in `platform/notifications.rs`); a click only brings the app forward, the menu path is the only start | — | N/A — no click handler |
+| §4c Quit during sign-in (plan fix F1) | T44 `tests/sso_flow.rs::quit_during_sign_in_kills_the_child` (parametrized) | fake launcher's child held in sign-in (`SignInStarted` seen); per row, the fake `ChildControl` kill count is 1 when the step returns, before any runtime shutdown, and zero frames: (a) `Menu("quit")` with no Tunnel → `Control::Exit(0)`; (b) the `--self-test-quit` path, which sends the same `Menu("quit")` message; (c) `Controller::shutdown()` called directly (the tray's `finish(1)` on a render error and the end of `run_app`) | planned |
+| §4c Quit, `Quit and Keep VPN Running` / `Disconnect and Quit` | N/A — unreachable during a sign-in: both need a Tunnel up (`MenuId::Quit if tunnel_up() => AskQuit`), and the Profile items are disabled while a Tunnel connects or is up, so no sign-in starts beside one; both still end in `Effect::Exit`, which `close()`s the cell (T44a's arm) | — | N/A — unreachable |
+| G6 late register | T44c `runtime::sso::tests::register_after_close_kills_at_once` | `close()` then `register(fake)` → kill count 1; the task's outcome `SignInCancelled`; zero frames | planned |
 | 015 notice | T28 `notify::tests::sign_in_needed_notice` | R2 with `GaveUp{SignInNeeded}` → `Event::SignInNeeded{p}`; render title `Sign in again to Work`, body empty; `planted_values_never_in_text` covers it | planned |
 | status text | T29 `ui_model::reconnect_tests::gave_up_sign_in_needed_text` | `Error: sign-in needed — gave up after 1 attempt` | planned |
 | §4c menu states | T30 `ui_model::tests::sign_in_status_and_cancel_item` | after click + `on_sign_in_started(c)`: status `Signing in to Work in your browser…`, icon `Connecting`, `cancel_sign_in` enabled, Profile items disabled; click → `[Effect::CancelSignIn(c)]`; outcome `SignInCancelled` → `Disconnected`, no item; `Notice(SignInFailed)` → `Error: sign-in failed`, icon `Error`; `Notice(SignInTimedOut)` → `Error: sign-in timed out` | planned |
@@ -214,6 +238,8 @@ IPC: no new message. The Agent sends 008's `Connect { profile, secret: Cookie }`
 | menu id | T33b `action` tests | `cancel_sign_in` parses and displays both ways; `cancel_sign_in ` / `Cancel_sign_in` → `None` | planned |
 | table C | T34 `notify::tests::refused_connect_sign_in_rows` | `SignInCancelled` → `None`; `Notice(SignInFailed)` → `("sign_in_failed", "sign-in failed")`; `Notice::ALL` has 10 | planned |
 | §8 no pin first | T35 `controller` test `sso_without_pin_probes_first_then_signs_in` | Profile without pin → probe frame sent, launcher count 0; after `Pinned` → launcher count 1; Profile with pin → launcher count 1, fake store password `get` count 0 | planned |
+| G4 routing default (plan fix F5) | T35 row `sso_profile_failing_try_from_is_refused` | an `Sso` + `gp` pinned Profile built with `with_auth_unchecked` → outcome `Failed`, one `sso_refused` line, launcher count 0, password `get` count 0, zero frames; `Password` + anyconnect → `connect_task` (password `get` 1) | planned |
+| G4 routing table | T35a `profile::tests::connect_kind_table` | all 14 `(Auth, Protocol)` pairs: `Password` × 7 → `Password`; `(Sso, Anyconnect)` → `Sso`; `Sso` × 6 others → `Refused` | planned |
 | AC5 via the menu | T36 `controller` test `cancel_sign_in_item_kills_the_child` | `Menu("cancel_sign_in")` → fake child killed; outcome `SignInCancelled`; zero frames | planned |
 | AC8 prompt guard | T37 `controller` test `password_prompt_never_opens_for_sso` | `AskPassword` for an SSO Profile → prompt view `None` | planned |
 | UI thread, §13 | T37b `controller` test `launch_runs_off_the_main_thread` | the fake launcher records its thread name ≠ the test thread; `handle(Menu(..))` returns while `launch` is held on a barrier | planned |
@@ -242,7 +268,9 @@ IPC: no new message. The Agent sends 008's `Connect { profile, secret: Cookie }`
 | Cancel after the cookie is read, before the frame write | `try_recv` sees it: nothing sent | T16 |
 | Cancel during the frame write | the frame goes; the Tunnel starts; the user can Disconnect (Known limit 7) | — |
 | Two clicks before the first `SignInStarted` | the pending click disables the items; the controller slot refuses a second spawn | T31, T31b |
-| Quit / runtime shutdown mid sign-in | child killed by `Drop` + `kill_on_drop` | T23, T24 |
+| Quit mid sign-in (every exit path) | `Effect::Exit` / `shutdown()` call `KillCell::close()` before the runtime goes; `Drop` + `kill_on_drop` as a second line | T44, T44c, T23, T24 |
+| Quit while `launch` is still in `spawn_blocking` | `close()` sets `closed`; `register` then kills the new child at once | T44c |
+| Agent SIGKILL / abort mid sign-in | child orphaned (own process group) | Known limit 15 |
 | Helper down during sign-in | the sign-in goes on; the Connect then fails → `Failed` → link state shows `Helper not running` | T13 variant (socket absent) |
 | The Profile edited or deleted during sign-in | the task connects with the copy it started with (as `connect_task` does today) | Siblings row |
 | A cookie line of 4096+ bytes | cut → refused → `SignInFailed` at EOF | T12 |
@@ -308,6 +336,7 @@ IPC: no new message. The Agent sends 008's `Connect { profile, secret: Cookie }`
 12. A gateway cookie whose value holds a space or one of `` ` $ ; | & < > ( ) \ `` is refused; that sign-in ends as `sign-in failed`.
 13. The `HOST=` and `CONNECT_URL=` lines are ignored: the Connect goes to the Profile's server URL, so a gateway that load-balances the sign-in to another host may reject the cookie (`CookieRejected`).
 14. The cookie is stored before the Helper answers the Connect; when that Connect fails, the cookie stays in the Keychain until the next sign-in, Disconnect or `CookieRejected` replaces or deletes it.
+15. If the Agent is killed (SIGKILL, crash) during a sign-in, the `--authenticate` child, in its own process group, is not killed and runs until openconnect exits by itself.
 
 ## Doc fixes
 
@@ -321,11 +350,13 @@ IPC: no new message. The Agent sends 008's `Connect { profile, secret: Cookie }`
 | same, §2 Settings (lines 33–34) | `SSO disabled for non-AnyConnect Profiles with the note \`Single sign-on is supported for AnyConnect only\`;` | same, then ` changing the protocol away from AnyConnect while Single sign-on is chosen sets the choice back to Password;` |
 | same, §2 Reconnect (line 49) | `clicking the Profile in the menu starts the browser flow` | same, then ` (a menu click always runs the browser flow; only the Reconnect policy uses the stored cookie)` |
 | same, §9b | `018/019's rows are hidden for SSO Profiles.` | `the password, Remember password and Forget password rows are hidden for SSO Profiles; 019 (not merged) hides its TOTP rows for SSO.` |
-| same, §8 Known limits | (3 items) | add items 4–14 of _Known limits_ above (and plan review finding 1's SIGKILL limit), with the `(Dn)` references removed |
+| same, §8 Known limits | (3 items) | add items 4–15 of _Known limits_ above, with the `(Dn)` references removed |
 | `docs/01-technical-specs/01-architecture/architecture.md:26` (`crates/agent → core (user process, main-thread event loop)`) | `crates/agent    → core          (user process, main-thread event loop)` | `crates/agent    → core          (user process, main-thread event loop; runs the pinned openconnect --authenticate as the user for SSO, task 020)` |
 | `architecture.md` `profiles.toml` bullet | `versioned serde with a migration per old version` | `versioned serde (schema_version 2; the v1 → v2 migration adds auth, task 020) with a migration per old version` |
 | `docs/01-technical-specs/05-security/threat-model.md:22-23` | `Helper → openconnect (child, stdin/stdout);` | `Helper → openconnect (child, stdin/stdout); Agent → openconnect --authenticate (child, as the user, stdout only; task 020);` |
-| `docs/01-technical-specs/07-coding-standards/app.md` _Security_ | `Any external program the app or helper runs is found at a pinned absolute path, checked (owner, permissions, signature where it has one) before use` | same, plus: `The Agent runs one: the pinned openconnect copy with --authenticate for SSO (task 020), after the same file check as the Helper (ocui_core::openconnect::pin::check_pinned_path), env PATH only, stdin and stderr null, its own process group, killed when its task ends.` |
+| `docs/01-technical-specs/07-coding-standards/app.md` _Security_ | `Any external program the app or helper runs is found at a pinned absolute path, checked (owner, permissions, signature where it has one) before use` | same, plus: `The Agent runs one: the pinned openconnect copy with --authenticate for SSO (task 020), after the same file check as the Helper (ocui_core::openconnect::pin::check_pinned_path), env PATH only, stdin and stderr null, its own process group, killed when its task ends, on Cancel sign-in, at the deadline and on Quit (Effect::Exit and Controller::shutdown close its KillCell); not when the Agent itself is SIGKILLed.` |
+| `crates/core/Cargo.toml` `[features]` | `test-counters = []` | `test-counters = []` and `test-builders = []` (dev-only: `ProfileFields::with_auth_unchecked`, task 020; enabled only in the Agent's `[dev-dependencies]`) |
+| `docs/01-technical-specs/07-coding-standards/app.md` _Tests_ | `Test-only hidden flags (closed list):` | before it add: `Test-only core builders: the ocui-core feature test-builders (ProfileFields::with_auth_unchecked, task 020) is enabled only in [dev-dependencies]; release builds don't have it.` |
 | `crates/core/src/profile/mod.rs` module docs | `` (`schema_version = 1`, `[[profile]]` tables) `` | `` (`schema_version = 2`, `[[profile]]` tables; v1 files are migrated on load) `` |
 | `crates/core/src/profile/codec.rs` module docs | `the eight keys of [`PROFILE_KEYS`]` | `the nine keys of [`PROFILE_KEYS`] (v2) or the eight of [`PROFILE_KEYS_V1`] (v1)` |
 | `codec.rs` `migrate` docstring | `version 1 is read as is; every other version is refused` | `version 2 is read as is, version 1 is migrated (every Profile gets auth = password); every other version is refused` |
@@ -337,7 +368,7 @@ IPC: no new message. The Agent sends 008's `Connect { profile, secret: Cookie }`
 | `crates/core/src/notify/mod.rs` tables R2, T | (rows) | R2: `GaveUp{SignInNeeded}` → `SignInNeeded{p}`; T: `` `SignInNeeded{p}` | `Sign in again to <name>` | empty `` |
 | `crates/agent/src/runtime/reconnect.rs` attempt table | (rows) | add the `Sso` rows of _Architecture_ |
 | `crates/agent/src/runtime/cookies.rs` docs | `Task 009 wires the callers: …` | add: `Task 020: an SSO sign-in sends UserConnect, then Issued with the cookie it read.` |
-| `crates/agent/src/ui/controller.rs` docs | (trust paragraph) | add: `An SSO Profile's Connect (SsoProfile) runs sso_task instead of connect_task and never reads a password; one sign-in runs at a time (the slot refuses a second, logged sso_busy); Cancel sign-in sends on the slot's cancel for its click (task 020).` |
+| `crates/agent/src/ui/controller.rs` docs | (trust paragraph) | add: `An SSO Profile's Connect (SsoProfile) runs sso_task instead of connect_task and never reads a password; one sign-in runs at a time (the slot refuses a second, logged sso_busy); Cancel sign-in sends on the slot's cancel for its click; an Sso Profile that is not an SsoProfile is refused (Failed, sso_refused); Effect::Exit and shutdown() close the slot's KillCell first, which kills the sign-in child (task 020).` |
 | `crates/helper/src/platform/openconnect.rs` docs | `through the pure rule [`ocui_core::openconnect::check_pinned`]` | `through [`ocui_core::openconnect::pin::check_pinned_path`] (shared with the Agent, task 020)` |
 | `crates/core/Cargo.toml` description | `… the openconnect argument builder and output parser …` | add `, the SSO --authenticate argv and output rule` |
 
@@ -352,6 +383,8 @@ IPC: no new message. The Agent sends 008's `Connect { profile, secret: Cookie }`
 3. Wire: drop `auth` (D5); T7.
 4. Pin: `check_pinned_path`, `FileMeta::from_std`; Helper `check_file` uses it; Helper tests stay
    green.
+4b. `profile::connect_kind`, `ConnectKind`, core feature `test-builders` with
+    `ProfileFields::with_auth_unchecked`; T35a.
 5. `openconnect/sso.rs`: constants, `AuthArgs`, `authenticate_args`, `SignInReader`, `SignInEnd`;
    T8, T10–T12, T15a, T42.
 6. Reconnect core: `SignInNeeded` outcome/reason + row; T25. Notify: event, kind, R2, T, table C;
@@ -360,28 +393,41 @@ IPC: no new message. The Agent sends 008's `Connect { profile, secret: Cookie }`
    `Effect::CancelSignIn`, `on_sign_in_started`, status row, item, `AskPassword` skip; T29–T33b.
 8. Settings model: `Fields.auth`, `SetAuth`, `AuthView`, hidden rows, `validate`, `Forget` plan,
    `SetProtocol` reset; T38–T40, T43.
-9. Agent `runtime/sso.rs`: `Launcher`, `SignInChild`, `ChildControl`, `LaunchError`, `sso_task`;
+9. Agent `runtime/sso.rs`: `Launcher`, `SignInChild`, `ChildControl`, `KillCell`, `LaunchError`, `sso_task` (T44c);
    `UiMsg::SignInStarted`; T13–T19, T24 (in-test fake launcher with `tokio::io::duplex`).
 10. Agent `platform/sso.rs`: `PinnedLauncher`; `exacl` dependency (macOS); T21–T23.
 11. `attempt_task` SSO arm; T26, T27, T27b.
-12. Controller: deps, routing, slot, cancel, `SignInStarted`, prompt guard; `main.rs`; T31b,
-    T35–T37b. Settings worker `Forget`; T40.
+12. Controller: deps, routing by `connect_kind` with the refusing arms (F5), slot with
+    `KillCell`, cancel, `close()` in `Effect::Exit` and `shutdown()` (F1), `SignInStarted`, prompt
+    guard; `main.rs`; T31b, T35, T35a, T36–T37b. `tests/sso_flow.rs` harness with a counting fake
+    launcher: T27–T27d (F2), T44. Settings worker `Forget`; T40.
 13. `settings_view.rs`: Authentication group; T41.
 14. Docs per _Doc fixes_ (code docstrings and the spec files listed; the task doc rows go to the
     orchestrator).
 15. Run the touched tests, lint and types (`make x CMD="…"`), then the final writing run
     (`make test`), round log.
 
+## Plan fix
+
+Plan review round 1 (`020-log-rev-r1-plan.md`), normal findings 1, 2, 5. Wording findings 3, 4,
+6, 7 were applied by the orchestrator (5ef5868).
+
+| finding | what changed |
+| --- | --- |
+| 1 Quit during sign-in | New `KillCell` (Architecture → Agent `runtime/sso.rs`): `sso_task` registers its child right after `launch`; `Effect::Exit` and `Controller::shutdown()` call `close()` before they return or shut the runtime down, and a child registered after `close()` is killed at once. Every Agent exit path goes through one of the two: `Menu(quit)` with no Tunnel (`Exit(0)`), `--self-test-quit` (same message), `Quit and Keep VPN Running` / `Disconnect and Quit` (end in `Exit`; unreachable during a sign-in), tray `finish(1)` and the end of `run_app` (`shutdown()`). New guard G6; tests T44 (a, b, c), T44c, N/A row for the two Tunnel-only quit kinds with its reason; Threat rows; Known limit 15 (SIGKILL / crash); Doc fixes: app.md _Security_ sentence, controller docs |
+| 2 T27 vs G5 | T27 and T27b now run inside a controller harness (`crates/agent/tests/sso_flow.rs`) with a counting fake `ControllerDeps.launcher` and assert `launch` count 0; new T27c (014 wake) and T27d (014 network change), same assertion; 015 notification click is an N/A row (no click handler); G5's test column names these rows |
+| 5 routing default branch | Controller routes by an exhaustive `match` on the new core `connect_kind(Auth, Protocol)` (`Password` / `Sso` / `Refused`); `Sso` that fails `SsoProfile::try_from` and `Refused` both give `Failed`, `sso_refused`, no Keychain read, no frame. Test-only `ProfileFields::with_auth_unchecked` behind the dev-only core feature `test-builders` builds the unreachable shape; T35 row and T35a table (14 pairs); G4 updated; Doc fixes: core `Cargo.toml` features, app.md _Tests_ |
+
 ## Self-review
 
 | item | result | evidence |
 | --- | --- | --- |
-| 1 Guards and refusals | pass | G1–G5 each have a threat line, closed allow-list, refusing default and the exact refusal (`Unavailable(PinReason)` → `Error: openconnect unavailable`; dropped line → `Error: sign-in failed` at EOF; `UnsupportedSchemaVersion` → read-only; `SignInNeeded`); each §8b shape is a T12 / T22 row |
-| 2 Kinds | pass | closed lists: `Auth` (2), migrate versions (1, 2; else refused), `SignInEnd` (4), `LaunchError` (2), sso_task outcome table, attempt `Sso` table (6 rows, exhaustive `match` on `CredentialError` and `Auth`), D6 byte set (11). Searched `grep -rn "match .*auth\|CredentialError::" crates/agent/src/runtime` for every place that branches on a credential kind: `connect.rs` (password only, not reached for SSO), `reconnect.rs` (gains the arm) |
-| 3 Locks | N/A — no lock added; the sign-in slot is main-thread state, the keeper is 008's single thread | — |
-| 4 Tests | pass | every AC (8), §8 item (5 + limits), §8b shape (Guard 1: 3 + kinds; Guard 2: 3; Guard 3), §9b item (5), §13 line (9) has a row above |
-| 5 Known limits | pass | 11 items, each also a task-doc §8 Doc fixes row; unverified constant (`/usr/bin/open` env) is item 10 |
-| 6 Siblings | pass | `grep -rn "fn add\|fn update\|add_many\|fn duplicate" crates/core/src/profile/store.rs` (5 writers), `grep -rn "Request::Connect\|connect_frame" crates/agent` (`connect.rs`, `reconnect.rs`, `prompt` via `connect`), `grep -rn "set_cookie\|delete_cookie" crates/agent` (`cookies.rs`, `settings_worker.rs`), `grep -rn "AskPassword" crates/core/src/ui_model` (3 sources), `grep -rn "ProfileWire" crates/core/src` (wire) — each a row |
-| 7 Doc fixes | pass | searches: `grep -rn "schema_version = 1\|SCHEMA_VERSION\|eight keys" crates docs/01-technical-specs` (codec, mod.rs; marker.rs is `reconnect.toml`, not touched); `grep -rn -i "runs openconnect\|external program" docs/01-technical-specs` (app.md _Security_, architecture.md, threat-model.md); `grep -rn "018/019" docs/03-backlog/tasks/p02-auth-automation/020-*.md` (§9b); `grep -rn "check_pinned" crates` (helper docs) — each a row |
-| 8 Outbound order | pass | build + render before launch; encode before keeper and socket; deadline from launch; frame-size row |
-| 9 Stale text | pass | no "open decision" left outside the D table, which plan review rules on; round 1; Rust idioms only; no contract commit (the project has none) |
+| 1 Guards and refusals | pass | G1–G6 each have a threat line, closed allow-list, refusing default and the exact refusal: `Unavailable(PinReason)` → `Error: openconnect unavailable`; dropped line → `Error: sign-in failed` at EOF; `UnsupportedSchemaVersion` → read-only; `SignInNeeded`; controller `Refused` / non-`SsoProfile` → `Failed` + `sso_refused` (F5); `KillCell` closed → child killed, `SignInCancelled` (F1); each §8b shape is a T12 / T22 row |
+| 2 Kinds | pass | closed lists: `Auth` (2), `ConnectKind` (3, table over 14 pairs), migrate versions (1, 2; else refused), `SignInEnd` (4), `LaunchError` (2), sso_task outcome table, attempt `Sso` table (6 rows), D6 byte set (11), Agent exit paths (5, F1 table). `grep -rn "Control::Exit\|controller.shutdown\|fn finish" crates/agent/src` → `controller.rs` `Effect::Exit` arm, `tray.rs` `finish` (2 call sites) and the end of `run_app`: each is a T44 row or the N/A row |
+| 3 Locks | pass | one new lock, `KillCell`'s `Mutex`: held only for a flag + `Option` swap and a non-blocking `kill` (one `killpg` + `start_kill`), never across `.await` or a blocking call; no other lock is taken while it is held, so it has no place in an ordering; writers: `sso_task` (`register`) and the main thread (`close`) only |
+| 4 Tests | pass | every AC (8), §8 item (5 + MFA N/A row), §8b shape (Guard 1, 2, 3), §9b item (5), §13 line (9) has a row; §13 "no process started" now asserted by a launcher count in T27–T27d; §4c Quit by T44 (a–c) + T44c + the N/A row; new routing path by T35 row + T35a |
+| 5 Known limits | pass | 15 items (adds 15: Agent SIGKILL / crash), and the task-doc §8 Doc fixes row says items 4–15 |
+| 6 Siblings | pass | searches as before (`grep -rn "fn add\|fn update\|add_many\|fn duplicate" crates/core/src/profile/store.rs`, `grep -rn "Request::Connect\|connect_frame" crates/agent`, `grep -rn "set_cookie\|delete_cookie" crates/agent`, `grep -rn "AskPassword" crates/core/src/ui_model`, `grep -rn "ProfileWire" crates/core/src`) plus 018's OTP dialog row (finding 7) and, for F1, `grep -rn "Control::Exit\|shutdown()" crates/agent/src` (exit paths, each a T44 row); for F2, `grep -rn "Input::Wake\|NetworkChanged\|NetworkBack" crates/agent/src/runtime/reconnect.rs` (wake and network sources: T27c, T27d) |
+| 7 Doc fixes | pass | searches: `grep -rn "schema_version = 1\|SCHEMA_VERSION\|eight keys" crates docs/01-technical-specs`; `grep -rn -i "runs openconnect\|external program" docs/01-technical-specs`; `grep -rn "018/019" docs/03-backlog/tasks/p02-auth-automation/020-*.md`; `grep -rn "check_pinned" crates`; for the plan fix: `grep -rn "test-counters" crates/*/Cargo.toml docs/01-technical-specs` (core `Cargo.toml` features row; app.md _Tests_ row for the new test-only feature), `grep -rn "killed when its task ends" docs/03-backlog/tasks/p02-auth-automation/020-log-plan.md` (app.md _Security_ row widened to Quit and narrowed by SIGKILL); D3, D6–D11 rows per finding 3 (applied) |
+| 8 Outbound order | pass | build + render before launch; encode before keeper and socket; deadline from launch; T13b frame bound; a refused route (F5) makes zero external writes |
+| 9 Stale text | pass | no open decision (D1–D14 ruled accept); round 1 throughout; Rust idioms only; G5's and T27's assertions now agree |
