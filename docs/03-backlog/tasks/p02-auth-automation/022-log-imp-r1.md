@@ -6,15 +6,15 @@ run: quick · mode: build · plan review: passed (`022-log-rev-r1-plan2.md`) · 
 
 | command | exit | SHA |
 | --- | --- | --- |
-| `make tools-up` | 0 | a1 (pre-code) |
-| `make x CMD="cargo nextest run -p ocui-core --no-fail-fast -E 'test(/settings::\|launch::\|default_tests\|ui_model::\|settings_model::/) \| binary(app_settings_store)'"` | 0 (117 passed) | before 1st code commit + uncommitted |
-| `make x CMD="cargo clippy -p ocui-core --all-targets --all-features -- -D warnings"` | 0 | before 1st code commit + uncommitted |
-| `make x CMD="cargo nextest run -p agent --no-fail-fast -E 'test(first_state_taken) \| binary(settings_flow) \| binary(menu_flow) \| binary(reconnect_flow) \| binary(settings_worker)'"` | 0 (68 passed) | 2nd code commit + uncommitted |
-| `make x CMD="cargo nextest run -p agent --no-fail-fast -E 'binary(app_settings_worker)'"` | 0 (6 passed) | 2nd code commit + uncommitted |
-| `make x CMD="cargo nextest run -p agent --no-fail-fast -E 'binary(launch_flow)'"` | 0 (12 passed) | 2nd code commit + uncommitted |
-| `make x CMD="cargo nextest run -p agent --no-fail-fast -E 'test(/ui::settings_view::/)'"` | 0 (17 passed) | 3rd code commit + uncommitted |
-| `make x CMD="cargo fmt --all"` | 0 | 3rd code commit + uncommitted |
-| `make x CMD="cargo clippy --workspace --all-targets --all-features -- -D warnings"` | 0 | 3rd code commit + uncommitted |
+| `make tools-up` | 0 | 13b4f6f |
+| `make x CMD="cargo nextest run -p ocui-core --no-fail-fast -E 'test(/settings::\|launch::\|default_tests\|ui_model::\|settings_model::/) \| binary(app_settings_store)'"` | 0 (117 passed) | 13b4f6f + uncommitted (became 506913b) |
+| `make x CMD="cargo clippy -p ocui-core --all-targets --all-features -- -D warnings"` | 0 | 13b4f6f + uncommitted (became 506913b) |
+| `make x CMD="cargo nextest run -p agent --no-fail-fast -E 'test(first_state_taken) \| binary(settings_flow) \| binary(menu_flow) \| binary(reconnect_flow) \| binary(settings_worker)'"` | 0 (68 passed) | 506913b + uncommitted (became 2f37317) |
+| `make x CMD="cargo nextest run -p agent --no-fail-fast -E 'binary(app_settings_worker)'"` | 0 (6 passed) | 2f37317 + uncommitted (became 82a9eaa) |
+| `make x CMD="cargo nextest run -p agent --no-fail-fast -E 'binary(launch_flow)'"` | 0 (12 passed) | 2f37317 + uncommitted (became 82a9eaa) |
+| `make x CMD="cargo nextest run -p agent --no-fail-fast -E 'test(/ui::settings_view::/)'"` | 0 (17 passed) | 82a9eaa + uncommitted (became 5b3af7e) |
+| `make x CMD="cargo fmt --all"` | 0 | 82a9eaa + uncommitted (became 5b3af7e) |
+| `make x CMD="cargo clippy --workspace --all-targets --all-features -- -D warnings"` | 0 | 82a9eaa + uncommitted (became 5b3af7e) |
 | `node scripts/claims-scan.mjs` | 0 (67 lines) | 18ecc09 |
 | `node scripts/merge-recheck.mjs --pre-review` | `merge-dev` | 18ecc09 |
 
