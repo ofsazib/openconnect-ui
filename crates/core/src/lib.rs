@@ -18,6 +18,7 @@ pub mod ipc;
 #[cfg(unix)]
 pub mod logging;
 pub mod login_item;
+pub mod netwatch;
 pub mod openconnect;
 pub mod profile;
 pub mod reconnect;

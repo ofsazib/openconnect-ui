@@ -1262,3 +1262,6 @@ fn cancelled_drop_blocks_only_that_drop() {
     assert_eq!(r.feed(Input::Cancel), vec![]);
     assert_eq!(r.policy.cancelled(), marker);
 }
+
+#[path = "sleep_tests.rs"]
+mod sleep;

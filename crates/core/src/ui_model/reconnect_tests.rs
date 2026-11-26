@@ -258,3 +258,73 @@ fn reconnect_countdown_deadlines() {
     m.on_reconnect(Some(attempting(3)));
     assert_eq!(m.next_deadline(t0), None);
 }
+
+const UNKNOWN: &str = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb9";
+
+fn suspended(i: &str) -> TunnelState {
+    TunnelState::Suspended {
+        profile_id: id(i),
+        at: 5,
+    }
+}
+
+/// Task 014 §9b (009 view row): the Tunnel `Suspended` and the policy `Suspended` read
+/// `Paused for sleep — <name>` with the disconnected icon; every Profile item is enabled (a
+/// Connect), none checked.
+#[test]
+fn paused_for_sleep_rows() {
+    let t0 = Instant::now();
+    let mut m = UiModel::new(vec![entry(P1, "Work"), entry(P2, "Home")], false, t0);
+    m.on_state(suspended(P1), t0, 0);
+    let v = m.view(t0);
+    assert_eq!(v.icon, IconKind::Disconnected);
+    assert_eq!(v.status, "Paused for sleep — Work");
+    assert_eq!(
+        items(&v),
+        vec![
+            (true, false, "Home".to_owned()),
+            (true, false, "Work".to_owned())
+        ]
+    );
+    assert_eq!(m.active_profile(), None);
+    m.on_state(suspended(UNKNOWN), t0, 0);
+    assert_eq!(m.view(t0).status, "Paused for sleep — unknown Profile");
+    // The policy's `Suspended` row wins over the link (Helper restarted during sleep: `Idle`).
+    m.on_state(TunnelState::Idle {}, t0, 0);
+    m.on_reconnect(Some(ReconnectView::Suspended { profile_id: id(P1) }));
+    let v = m.view(t0);
+    assert_eq!(v.icon, IconKind::Disconnected);
+    assert_eq!(v.status, "Paused for sleep — Work");
+    assert_eq!(items(&v)[1], (true, false, "Work".to_owned()));
+}
+
+/// D3: the policy `Offline` row and its `Cancel reconnect` item.
+#[test]
+fn offline_row_and_cancel_item() {
+    let (mut m, t0) = dropped();
+    m.on_reconnect(Some(ReconnectView::Offline {
+        profile_id: id(P1),
+        attempt: 2,
+    }));
+    let v = m.view(t0);
+    assert_eq!(v.icon, IconKind::Reconnecting);
+    assert_eq!(v.status, "Waiting for network — Work");
+    assert_eq!(
+        items(&v),
+        vec![
+            (true, false, "Home".to_owned()),
+            (true, false, "Cancel reconnect Work".to_owned())
+        ]
+    );
+    assert_eq!(
+        m.on_click(MenuId::Profile(id(P1)), t0),
+        vec![Effect::CancelReconnect(id(P1))]
+    );
+}
+
+/// A `Suspended` state is not fresh for a Connect click, and ends a `Disconnect and Quit` wait.
+#[test]
+fn suspended_is_not_fresh_for_connect() {
+    assert!(!is_fresh(Pending::Connect(id(P1)), &suspended(P1)));
+    assert!(!is_fresh(Pending::Disconnect(id(P1)), &suspended(P1)));
+}

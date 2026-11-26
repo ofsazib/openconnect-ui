@@ -13,10 +13,13 @@
 //! | `Starting` | `Disconnected` | `Starting…` |
 //! | reconnect `Waiting` (any link state) | `Reconnecting` | `Reconnecting to <name> (attempt <n>) in <s> s…` |
 //! | reconnect `Attempting` (any link state) | `Reconnecting` | `Reconnecting to <name> (attempt <n>)…` |
+//! | reconnect `Suspended` (any link state, task 014) | `Disconnected` | `Paused for sleep — <name>` |
+//! | reconnect `Offline` (any link state, task 014) | `Reconnecting` | `Waiting for network — <name>` |
 //! | `Down` | `Error` | `Helper not running` |
 //! | `Connecting` | `Connecting` (animated) | `Connecting to <name>…` / `Connecting (unknown Profile)…` |
 //! | `Connected` | `Connected` | `<name> · <ip> · up 1h 23m` / `Connected (unknown Profile)` |
 //! | `Disconnecting` | `Disconnected` | `Disconnecting…` |
+//! | `Suspended` (task 014) | `Disconnected` | `Paused for sleep — <name>` / `Paused for sleep — unknown Profile` |
 //! | `Idle`/`Exited` with a notice | `Error` for `Error:` notices, else `Disconnected` | the notice text |
 //! | `Idle`/`Exited` with reconnect `GaveUp` | `Error` | `Error: <text> — gave up after <n> attempts` (`1 attempt`) |
 //! | `Idle`/`Exited` with a last exit reason | `Error` | `Error: <reason text>` |
@@ -31,9 +34,9 @@
 //!
 //! The Reconnect policy (task 010) reaches the model as [`UiModel::on_reconnect`]; `<s>` is the
 //! time left until the attempt, rounded up to whole seconds. While the Reconnect policy is
-//! `Waiting` or `Attempting`, the reconnecting Profile's item reads `Cancel reconnect <name>`
+//! `Waiting`, `Offline` or `Attempting`, the reconnecting Profile's item reads `Cancel reconnect <name>`
 //! (unchecked; enabled unless a click is pending or a Quit waits; click → `CancelReconnect`);
-//! other Profiles are enabled while `Waiting` (by the rule above), disabled while `Attempting`.
+//! other Profiles are enabled while `Waiting` or `Offline` (by the rule above), disabled while `Attempting`.
 //!
 //! The click in flight (Guard 3). A Profile or `Disconnect` click records a [`Pending`] with a
 //! fresh [`ClickId`]; its effect carries that id and the worker sends it back with the click's
@@ -286,9 +289,12 @@ impl UiModel {
     /// attempting.
     const fn reconnecting(&self) -> Option<(ProfileId, bool)> {
         match self.reconnect {
-            Some(ReconnectView::Waiting { profile_id, .. }) => Some((profile_id, false)),
+            Some(
+                ReconnectView::Waiting { profile_id, .. }
+                | ReconnectView::Offline { profile_id, .. },
+            ) => Some((profile_id, false)),
             Some(ReconnectView::Attempting { profile_id, .. }) => Some((profile_id, true)),
-            Some(ReconnectView::GaveUp { .. }) | None => None,
+            Some(ReconnectView::Suspended { .. } | ReconnectView::GaveUp { .. }) | None => None,
         }
     }
 
@@ -363,7 +369,9 @@ impl UiModel {
                 Some(*profile_id)
             }
             TunnelState::Disconnecting {} => self.last_active,
-            TunnelState::Idle {} | TunnelState::Exited { .. } => None,
+            TunnelState::Idle {} | TunnelState::Exited { .. } | TunnelState::Suspended { .. } => {
+                None
+            }
         }
     }
 
@@ -400,7 +408,7 @@ impl UiModel {
                     self.anchor = Some((*profile_id, *since, anchor(now, wall_now, *since)));
                 }
             }
-            TunnelState::Disconnecting {} => self.last_error = None,
+            TunnelState::Disconnecting {} | TunnelState::Suspended { .. } => self.last_error = None,
             TunnelState::Exited { reason, .. } => self.last_error = Some(reason.clone()),
             TunnelState::Idle {} => {}
         }
@@ -412,7 +420,10 @@ impl UiModel {
         }
         self.notice = None;
         self.pending_on_state(&state);
-        let ended = matches!(state, TunnelState::Idle {} | TunnelState::Exited { .. });
+        let ended = matches!(
+            state,
+            TunnelState::Idle {} | TunnelState::Exited { .. } | TunnelState::Suspended { .. }
+        );
         self.link = Link::Up(state);
         if self.quitting.is_some() && ended {
             return vec![Effect::Exit(0)];
@@ -598,6 +609,10 @@ impl UiModel {
         }
     }
 
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one flat match: the status table of the module docs"
+    )]
     fn icon_and_status(&self, now: Instant) -> (IconKind, String) {
         if self.link == Link::Starting {
             return (IconKind::Disconnected, "Starting…".to_owned());
@@ -631,6 +646,18 @@ impl UiModel {
                     ),
                 );
             }
+            Some(ReconnectView::Suspended { profile_id }) => {
+                return (
+                    IconKind::Disconnected,
+                    format!("Paused for sleep — {}", name_of(profile_id)),
+                );
+            }
+            Some(ReconnectView::Offline { profile_id, .. }) => {
+                return (
+                    IconKind::Reconnecting,
+                    format!("Waiting for network — {}", name_of(profile_id)),
+                );
+            }
             Some(ReconnectView::GaveUp { .. }) | None => {}
         }
         let state = match &self.link {
@@ -659,6 +686,10 @@ impl UiModel {
                 (IconKind::Connected, status)
             }
             TunnelState::Disconnecting {} => (IconKind::Disconnected, "Disconnecting…".to_owned()),
+            TunnelState::Suspended { profile_id, .. } => (
+                IconKind::Disconnected,
+                format!("Paused for sleep — {}", name_of(*profile_id)),
+            ),
             TunnelState::Idle {} | TunnelState::Exited { .. } => {
                 if let Some(n) = self.notice {
                     let name = match n {

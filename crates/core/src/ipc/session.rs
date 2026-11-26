@@ -19,6 +19,10 @@ pub enum TunnelCommand {
     Disconnect,
     /// Report the Tunnel's state.
     Status,
+    /// End openconnect with SIGHUP before sleep (task 014).
+    Suspend,
+    /// Send openconnect SIGUSR2 after a network change (task 014).
+    Kick,
 }
 
 /// What the server does with one input.
@@ -50,7 +54,7 @@ enum ServerState {
 /// Transitions (closed list; every other pair is refused with [`IpcError::OutOfOrder`] and closes):
 /// `AwaitHello` + `Hello{PROTOCOL_VERSION}` → ack, `Ready`; `AwaitHello` + `Hello{other}` →
 /// [`IpcError::UnsupportedVersion`], close; `Ready` + `Ping` → `Pong`, `Ready`; `Ready` +
-/// `Connect` / `Disconnect` / `Status` → [`Step::Tunnel`], `Ready`; `Ready` + `Subscribe` →
+/// `Connect` / `Disconnect` / `Status` / `Suspend` / `Kick` → [`Step::Tunnel`], `Ready`; `Ready` + `Subscribe` →
 /// [`Step::Subscribe`], `Subscribed`; `Subscribed` + any request → [`IpcError::Malformed`], close;
 /// a decode error in any state → that error, close.
 #[derive(Debug, Clone)]
@@ -107,6 +111,12 @@ impl ServerSession {
             (ServerState::Ready, Ok(Request::Status {})) => {
                 (Step::Tunnel(TunnelCommand::Status), ServerState::Ready)
             }
+            (ServerState::Ready, Ok(Request::Suspend {})) => {
+                (Step::Tunnel(TunnelCommand::Suspend), ServerState::Ready)
+            }
+            (ServerState::Ready, Ok(Request::Kick {})) => {
+                (Step::Tunnel(TunnelCommand::Kick), ServerState::Ready)
+            }
             (ServerState::Ready, Ok(Request::Subscribe {})) => {
                 (Step::Subscribe, ServerState::Subscribed)
             }
@@ -124,7 +134,9 @@ impl ServerSession {
                     | Request::Connect { .. }
                     | Request::Disconnect {}
                     | Request::Status {}
-                    | Request::Subscribe {},
+                    | Request::Subscribe {}
+                    | Request::Suspend {}
+                    | Request::Kick {},
                 ),
             )
             | (ServerState::Ready, Ok(Request::Hello { .. }))
@@ -292,7 +304,31 @@ mod tests {
             disconnect(),
             status(),
             subscribe(),
+            Ok(Request::Suspend {}),
+            Ok(Request::Kick {}),
         ]
+    }
+
+    /// Task 014 AC8: `Suspend` and `Kick` before `Hello` are `OutOfOrder`; after it they go to
+    /// the Tunnel; after `Subscribe` they are `Malformed`; each refusal closes.
+    #[test]
+    fn suspend_and_kick_before_hello_are_out_of_order() {
+        for (request, command) in [
+            (Request::Suspend {}, TunnelCommand::Suspend),
+            (Request::Kick {}, TunnelCommand::Kick),
+        ] {
+            let mut s = ServerSession::new(V);
+            let again = || match &request {
+                Request::Suspend {} => Ok(Request::Suspend {}),
+                _ => Ok(Request::Kick {}),
+            };
+            assert_eq!(s.handle(again()), err(IpcError::OutOfOrder));
+            let mut s = ServerSession::new(V);
+            assert_eq!(s.handle(hello(2)), ack());
+            assert_eq!(s.handle(again()), Step::Tunnel(command));
+            assert_eq!(s.handle(subscribe()), Step::Subscribe);
+            assert_eq!(s.handle(again()), err(IpcError::Malformed));
+        }
     }
 
     fn err(code: IpcError) -> Step {
