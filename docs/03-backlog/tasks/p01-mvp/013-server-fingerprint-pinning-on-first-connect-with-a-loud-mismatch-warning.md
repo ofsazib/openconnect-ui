@@ -120,6 +120,17 @@ if the server's key ever changes, stop and warn loudly instead of connecting.
   2. The probe costs one extra TLS handshake per Profile, only until a pin is stored.
   3. The probe relies on openconnect 9.x printing the presented pin on a `--servercert` mismatch
      (007's table); 016 checks it against ocserv.
+  4. Guard 3 relies on openconnect 9.21 printing `Connected to HTTPS on <host> with ciphersuite …` on stderr in a `--printcookie` run (task 008's finding: all progress on stderr); unverified against a real gateway — 016.
+  5. Cookie runs: the TLS-passed line goes to stdout and cert lines to stderr (two pipes, no order), so the latch does not cover them; openconnect prints no server text on stderr in a cookie run (unverified — 016).
+  6. A server key change inside one openconnect run after its TLS check (openconnect's own reconnect) is not reported as `CertMismatch` (the latch); the run ends `Exited`, 010 retries, and the fresh run's mismatch shows the alert.
+  7. 012's dialog connect is not merged; `connect_task` takes a `PinnedProfile`, so 012 can't send a pinless `Connect` through it, but 012 must still route through `Controller::connect` / `route` before reading a password.
+  8. `Duplicate` copies the pin (same server URL); editing the copy's server keeps the old pin until the user clears it (the next connect then shows the mismatch alert, never a silent accept).
+  9. A mismatch alert is shown once per `(Profile, exit time)` per Agent run; after an Agent restart the same `Exited` (first state) alerts again.
+  10. While the trust window or the alert flow is open, Profile items are frozen (one flow at a time); a second trust request in that time is dropped (logged) and the user connects again.
+  11. A running probe can't be cancelled by the user: the menu click stays pending (items frozen) and `Disconnect` gets `NotConnected` for up to the 20 s probe deadline (+ verify and drain, within the Agent's 35 s).
+  12. T29's socket-level variant uses 10 real connections to the Helper binary released by one barrier; the Helper actor still serializes them through its command channel, so "overlap" means all 10 are in flight while the first probe holds the slot (the gated fake proves it).
+  13. The Helper still accepts a `Connect` without `server_fingerprint` (from a same-uid client other than the Agent, or an Agent built before 013); the pin rule is enforced in the Agent's one `Connect` sink (F1), not in the Helper's decoder.
+  14. `Request::Connect` stays a public core variant over `ProfileWire`; `connect_frame` is the one Agent builder today (connect.rs and reconnect.rs call it), but a new direct construction of `Request::Connect` in the Agent would compile; the reviewer checks it by reading.
 
 ## 8b. Hostile shapes
 
@@ -133,6 +144,7 @@ if the server's key ever changes, stop and warn loudly instead of connecting.
   happens automatically; a pin that fails 001's rule is never shown or stored.
 - Guard 3, spoofed output. A gateway banner containing a fake `None of the … fingerprint(s) …:
 pin-sha256:…` line → 007's parser accepts the cert lines on a stream only until openconnect's TLS-passed line (`Connected to HTTPS on …`) appears on it; tested with a banner line arriving after the TLS-passed line.
+- Guard 4, no pinless connect. Threat model: a Tunnel started on the system CA check alone (a pinless Profile reaching `Connect`, or a stale Settings Save wiping a just-stored pin). Refused: `connect_frame`, `connect_task` and `attempt_task` take a `PinnedProfile` (a Profile with a stored pin, by construction); a reconnect without a pin gives up with `NoFingerprint`; Settings Save writes the stored pin unless `Clear` was pressed.
 
 ## 9. Dependencies
 
