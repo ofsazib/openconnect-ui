@@ -608,7 +608,7 @@ mod tests {
         assert_eq!(n.accesskit_node().placeholder(), Some("••••••••"));
     }
 
-    /// §2: the active Profile's row is marked `● connected` (r1 note N3).
+    /// §2: the active Profile's row is marked `• connected` (r1 note N3).
     #[test]
     fn active_row_marked() {
         let mut ui1 = opened(

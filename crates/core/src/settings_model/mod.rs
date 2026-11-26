@@ -283,7 +283,7 @@ pub struct Row {
     pub id: ProfileId,
     /// The name.
     pub name: String,
-    /// Whether it is the active Profile (`● connected`).
+    /// Whether it is the active Profile (`• connected`).
     pub active: bool,
     /// Whether it is selected.
     pub selected: bool,

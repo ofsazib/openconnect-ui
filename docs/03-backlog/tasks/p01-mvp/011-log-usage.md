@@ -8,3 +8,5 @@ pr:
 | 1     | task-reviewer    | Opus   | plan (re-check)  | plan review: PASS (with edits) | 135,147 | 29        | 1m 35s   |
 | 1     | task-implementer | Opus   | build            | partial (origin/dev moved)     | 497,282 | 171       | 27m 14s  |
 | 1     | task-implementer | Sonnet | final-runs       | green                          | 19,891  | 4         | 0m 45s   |
+| 1     | task-reviewer    | Opus   | security         | FAIL                           | 134,008 | 44        | 10m 15s  |
+| 1     | task-reviewer    | Opus   | normal           | FAIL                           | 206,514 | 57        | 30m 19s  |

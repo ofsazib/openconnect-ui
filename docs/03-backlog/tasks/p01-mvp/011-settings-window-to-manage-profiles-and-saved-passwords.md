@@ -3,7 +3,7 @@ task: 011
 title: [Desktop] Settings window to manage Profiles and saved passwords
 type: Story
 priority: P1
-status: In Progress
+status: Changes Requested
 epic: MVP: menu bar, Profiles, Keychain, connect and auto-reconnect
 parent:
 depends_on: [009]
@@ -28,7 +28,7 @@ Profile's saved password ("Remember password", "Forget password"), opened from t
 
 - `Settings…` in the menu (009) becomes enabled and opens (or focuses) one Settings window,
   about 640×420, resizable, title `OpenConnect UI Settings`.
-- Left pane: Profile list (sorted by name; the active one marked `● connected`), buttons
+- Left pane: Profile list (sorted by name; the active one marked `• connected` (U+2022: egui's bundled font has no U+25CF)), buttons
   `+` (add a new Profile with defaults and select it), `Duplicate`, `Delete`.
 - Right pane, the selected Profile's editor: Name, Server, Protocol (drop-down of the closed list,
   default AnyConnect), Username, Auth group (optional), Reconnect timeout (optional, seconds),
@@ -145,6 +145,7 @@ first`).
   11. Opening the Settings window creates the wgpu device, surface and egui renderer on the main thread (a one-off at open, not per frame); the tray's menu is unresponsive for that moment.
   12. Quit joins the settings-worker thread (queued jobs run first); a job waiting on a Keychain prompt or a stalled profiles.toml write delays the exit until it returns.
   13. A retried StaleItem::Cookie(id) delete removes the Profile's current Session cookie, which may be one the cookie keeper stored after the failure; the next connect then runs full authentication.
+  14. Profile names with characters outside egui's bundled fonts (for example CJK) are drawn as boxes in the Settings window (egui's default missing-glyph policy); the menu (AppKit) shows them.
 
 ## 8b. Hostile shapes
 
