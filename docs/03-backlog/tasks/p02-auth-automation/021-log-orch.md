@@ -4,13 +4,15 @@ task: 021 · branch: task/021-open-at-login-from-settings · security_sensitive:
 
 ## Timeline
 
-| When             | Step | Agent (model, mode)                   | Result                                                              | Duration | Log                    | Commit  | Note                                                       |
-| ---------------- | ---- | ------------------------------------- | ------------------------------------------------------------------- | -------- | ---------------------- | ------- | ---------------------------------------------------------- |
-| 2026-11-26 17:58 | 0    | orchestrator                          | pre-flight PASS (doc Ready on origin/dev, 011 Merged to dev, no PR) | —        |                        |         | worktree task-021                                          |
-| 2026-11-26 17:58 | 1    | orchestrator                          | branch cut from origin/dev, status In Progress                      | —        |                        |         |                                                            |
-| 2026-11-26 18:06 | 2    | task-implementer (Opus, build, fresh) | plan                                                                | 7m       | 021-log-plan.md        | 958584c | D1 asks a ruling on unsafe_code forbid→deny                |
-| 2026-11-26 18:09 | 2    | task-reviewer (Opus, plan)            | plan review: FAIL                                                   | 3m       | 021-log-rev-r1-plan.md |         | F1 normal (unsafe confinement); F2, F3 wording             |
-| 2026-11-26 18:09 | 2    | orchestrator                          | plan review wording applied (F2, F3)                                | —        |                        |         | ADR 0006 added, adr_refs [0005, 0006], plan Doc fixes rows |
+| When             | Step | Agent (model, mode)                     | Result                                                              | Duration | Log                     | Commit  | Note                                                       |
+| ---------------- | ---- | --------------------------------------- | ------------------------------------------------------------------- | -------- | ----------------------- | ------- | ---------------------------------------------------------- |
+| 2026-11-26 17:58 | 0    | orchestrator                            | pre-flight PASS (doc Ready on origin/dev, 011 Merged to dev, no PR) | —        |                         |         | worktree task-021                                          |
+| 2026-11-26 17:58 | 1    | orchestrator                            | branch cut from origin/dev, status In Progress                      | —        |                         |         |                                                            |
+| 2026-11-26 18:06 | 2    | task-implementer (Opus, build, fresh)   | plan                                                                | 7m       | 021-log-plan.md         | 958584c | D1 asks a ruling on unsafe_code forbid→deny                |
+| 2026-11-26 18:09 | 2    | task-reviewer (Opus, plan)              | plan review: FAIL                                                   | 3m       | 021-log-rev-r1-plan.md  |         | F1 normal (unsafe confinement); F2, F3 wording             |
+| 2026-11-26 18:09 | 2    | orchestrator                            | plan review wording applied (F2, F3)                                | —        |                         |         | ADR 0006 added, adr_refs [0005, 0006], plan Doc fixes rows |
+| 2026-11-26 18:10 | 2    | task-implementer (Opus, build, resumed) | plan                                                                | 1m       | 021-log-plan.md         | e47a90e | F1 fixed with option A                                     |
+| 2026-11-26 18:12 | 2    | task-reviewer (Opus, plan, resumed)     | plan review: PASS                                                   | 1m       | 021-log-rev-r1-plan2.md |         | F1–F3 closed                                               |
 
 ## Decisions
 
@@ -18,9 +20,13 @@ task: 021 · branch: task/021-open-at-login-from-settings · security_sensitive:
 - 2026-11-26 17:58 — plan review: yes — §8 names a concurrency case ("Toggled quickly twice → calls serialized", overlapping requests); estimate 2 alone would not trigger it.
 - 2026-11-26 17:58 — no targeted security pass — no outbound call, no stored secret, no guard added or changed.
 - 2026-11-26 18:09 — D1 ruling (plan reviewer): `unsafe` in platform/login_item.rs is acceptable and needs ADR 0006 (added by the orchestrator as wording F2); F1 confinement goes back to the implementer.
+- 2026-11-26 18:12 — task doc §8 gains Known limits 2–8 from the plan (plan Doc fixes row, orchestrator edit).
+- 2026-11-26 18:12 — plan review note (agent [lints.clippy] copy can drift from the workspace table): accept — the code review checks the entries match; drift is a lint-coverage risk, not a guard.
+- 2026-11-26 18:12 — plan review note (T31 grep -L is presence only): accept — the compiler does the refusal.
 
 ## Related logs
 
 - 021-log-usage.md
 - 021-log-plan.md
 - 021-log-rev-r1-plan.md
+- 021-log-rev-r1-plan2.md
