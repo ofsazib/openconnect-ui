@@ -27,14 +27,13 @@ field it belongs to.
 ## 2. Scope
 
 - Helper: password `Connect`s run without `--non-inter` (005's argv list: the flag becomes
-  conditional — kept for cookie `Connect`s and the probe); stdin stays open after the password
-  line.
+  conditional — kept for cookie `Connect`s and the probe); stdin stays open after the password line; openconnect's environment gains `LC_ALL=C` (its messages in the C locale the parser matches).
 - Prompt detection (007's parser gains a kind): after the password line has been written, a
-  partial output line (no newline) ending in `:` or `: ` that stays unchanged for 500 ms is a
+  partial stderr line (no newline) ending in `:` or `: ` that stays unchanged for 500 ms is a
   `Prompt { label }`; `label` = that text, control characters stripped, cut to 80 chars.
-  - The first `Prompt` after the password → `OtpRequested { profile_id, label }` on the
+  - The first `Prompt` after the password whose label names a code (closed kinds, D22) → `OtpRequested { profile_id, label }` on the
     Subscribe stream; state `AwaitingOtp`.
-  - A second unanswered prompt, or any prompt in a cookie `Connect` → teardown with
+  - A second unanswered prompt, a prompt of any other kind, or any prompt in a cookie `Connect` → teardown with
     `Exited { reason: UnexpectedPrompt }` (never answered blindly).
 - New command (IPC v2, unreleased): `ProvideOtp { code: SecretString }` — only in
   `AwaitingOtp`; writes `code\n` to stdin, drops the code, state back to `Connecting`. Otherwise
@@ -72,7 +71,7 @@ field it belongs to.
 
 ## 6. Acceptance Criteria
 
-- A password `Connect` has no `--non-inter`; cookie `Connect`s and the probe keep it
+- A password `Connect` has no `--non-inter`; cookie `Connect`s keep it (013's probe keeps it when 013 lands)
   (FR-AUTH-001).
 - A fake openconnect that prints `Verification code: ` (no newline) after reading the password
   produces exactly one `OtpRequested` with that label within 1 s; one that prints nothing more
@@ -82,7 +81,7 @@ field it belongs to.
 - A code breaking the rule (empty, 65 bytes, a space, CR, LF, NUL, non-ASCII) → `Malformed`,
   nothing written (FR-AUTH-001).
 - No `ProvideOtp` within 60 s → teardown and `Exited { OtpTimeout }` (FR-AUTH-001).
-- A second prompt, or a prompt during a cookie `Connect` → teardown and
+- A second prompt, a first prompt whose label names no code (closed kinds, D22), or a prompt during a cookie `Connect` → teardown and
   `Exited { UnexpectedPrompt }`; nothing is written for it (FR-AUTH-001).
 - The Agent shows the dialog on `OtpRequested`; `Connect` sends `ProvideOtp`; `Cancel` sends
   `Disconnect` (FR-AUTH-001).
@@ -109,14 +108,25 @@ field it belongs to.
      ends the connect safely).
   3. The label is gateway-supplied text shown in the dialog (escaped, cut); it is not trusted for
      anything else.
-- The untrusted-certificate question is never answered: the run ends `Exited { CertUntrusted }`; a prompt after any recorded failure ends with that failure's reason (D3).
+  4. Unverified constant: openconnect 9.21 writes form labels to **stderr** (D2); checked only against the fake; a prompt on stdout is not detected. 016's ocserv OTP scenario (P2 integration pass) will check the real binary.
+  5. A password run whose gateway asks for a field whose label does not end in `:`/`: ` waits on stdin with no prompt detected (no `--non-inter` now): it stays `Connecting` until the user disconnects; a policy attempt stays `Attempting` until `Cancel reconnect`.
+  6. An Agent that subscribes during `AwaitingOtp` (restart, a dropped stream, `Lagged` losing the event) shows `Waiting for code — <name>` but no dialog; the Helper ends the run at 60 s (`OtpTimeout`).
+  7. The countdown runs on the Agent's clock from receipt; it can show up to the event's delivery time more than the Helper's timer.
+  8. A `ProvideOtp` accepted while the child was already reaped (drain grace) replies `Connecting` and writes nothing; the next state is `Exited`.
+  9. 013 (probe argv), 014 (`Suspend` while `AwaitingOtp`) and 015 (`Code needed for <name>` notice) are not merged; their parts of §2 / §4c / §9b are not built here.
+  10. Non-ASCII label letters without a glyph in egui's bundled font render as a replacement box.
+  11. `OtpCode` allows any printable ASCII; a user who types a password or `yes` into the dialog sends it to the field the label names (the label is shown).
+  12. A code prompt whose label has none of K4's tokens, or also has a K1–K3 token, is refused: the run ends `UnexpectedPrompt` (as it ended `Exited` before 018). This includes every non-English label without `code`, `otp`, `pin`, `token` … as a separate word. K4's token list is the closed list to extend.
+  13. "Before the password was written" means: the line's first byte was read by the Helper's stderr drain before the gate was set. A prompt openconnect wrote before the password but the drain read after the write began is taken as after it. The pinned openconnect reads `--passwd-on-stdin` before it connects, so only a non-openconnect binary shows this; K3 refuses `Username:` either way.
+  14. A gateway field whose label holds a K4 token or the pair `second password` / `time password` but is not a code (for example `Enter the code word of your PIN letter:`, or an AnyConnect `Second Password:` field that holds a second static password) is answered through the dialog, unmasked; the label is shown.
+- Only a prompt whose label names a code is answered (closed kinds, 018-log-plan.md D22): the untrusted-certificate question, any password or passphrase field (except where `password` directly follows `second` or `time`: `Second Password:`, `One-time password:`, `One Time Password:`), and username / login / group / realm / domain fields are refused, as is a label that names none of the code tokens. A refused prompt ends the run with the recorded failure's reason, else `UnexpectedPrompt`; the certificate question ends `Exited { CertUntrusted }`. openconnect runs with `LC_ALL=C`.
 
 ## 8b. Hostile shapes
 
 - Guard 1, prompt handling. Threat model: a gateway (or spoofed output) tricking the app into
   sending the code to the wrong field, sending it twice, or showing hostile text. Refused, each a
   §13 test: a second prompt (teardown, nothing written); a prompt before the password was
-  written; a prompt in a cookie `Connect`; a label of 10 KiB, with ANSI escapes, with `\0`, with
+  written; a prompt in a cookie `Connect`; the certificate question, a `Password:` re-prompt, a `Username:` / group prompt and a label naming no code token (refused by kind); a label of 10 KiB, with ANSI escapes, with `\0`, with
   RTL override characters (stripped/cut, shown as plain text).
 - Guard 2, `ProvideOtp`. Refused: outside `AwaitingOtp`, twice, each code-rule violation, an extra
   field (`field`, `stdin`), before Hello.
@@ -131,7 +141,7 @@ field it belongs to.
 
 - 005's argv closed list: `--non-inter` becomes conditional; its exhaustive token test gains rows.
 - 006's stdin handling: stdin stays open for password `Connect`s; the "stdin closed after the
-  secret" assertion changes to "closed after the last answer or on teardown".
+  secret" assertion changes to "closed after the last answer or on teardown"; its exact-environment assertions gain `LC_ALL=C`.
 - 007's parser and state machine: `Prompt`, `AwaitingOtp`, `UnexpectedPrompt`, `OtpTimeout`.
 - 010's policy: pause on `OtpRequested`; new give-up reason `OtpNeeded`.
 - 015 (not merged): its notice table gains `Code needed for <name>` in 015's own task.
