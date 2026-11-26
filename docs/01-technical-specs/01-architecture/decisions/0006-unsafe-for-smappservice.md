@@ -11,7 +11,7 @@ Open at login (task 021, FR-AUTO-001) needs `SMAppService.mainApp`; `objc2-servi
 ## Decision
 
 `unsafe` is allowed in `crates/agent/src/platform/login_item.rs` only: five one-call blocks, each
-with a `// SAFETY:` comment; every other module and target keeps `forbid(unsafe_code)`.
+with a `// SAFETY:` comment; every other workspace member keeps the workspace `forbid(unsafe_code)`; in the agent, `main.rs`, each `tests/*.rs` root and the modules declared in `lib.rs` / `platform/mod.rs` other than `platform` and `login_item` forbid it, and the bodies of `lib.rs` and `platform/mod.rs` get the agent's `deny`.
 Third-party wrapper crates, `msg_send!` and AppleScript login items were rejected.
 
 ## Consequences

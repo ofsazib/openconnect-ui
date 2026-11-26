@@ -14,6 +14,8 @@ task: 021 · branch: task/021-open-at-login-from-settings · security_sensitive:
 | 2026-11-26 18:10 | 2    | task-implementer (Opus, build, resumed) | plan                                                                | 1m       | 021-log-plan.md         | e47a90e | F1 fixed with option A                                     |
 | 2026-11-26 18:12 | 2    | task-reviewer (Opus, plan, resumed)     | plan review: PASS                                                   | 1m       | 021-log-rev-r1-plan2.md |         | F1–F3 closed                                               |
 | 2026-11-26 18:25 | 3    | task-implementer (Opus, build, resumed) | green                                                               | pending  | 021-log-imp-r1.md       | f0f076a | quick; T31 probes recorded                                 |
+| 2026-11-26 18:29 | 4    | task-reviewer (Opus, normal, fresh)     | FAIL (F1 wording only)                                              | 4m       | 021-log-rev-r1.md       |         | reviewed HEAD 686f3a0                                      |
+| 2026-11-26 18:29 | 5    | orchestrator                            | PASS with edits (F1 wording applied)                                | —        |                         |         | pass_sha 686f3a0                                           |
 
 ## Decisions
 
@@ -25,6 +27,12 @@ task: 021 · branch: task/021-open-at-login-from-settings · security_sensitive:
 - 2026-11-26 18:12 — plan review note (agent [lints.clippy] copy can drift from the workspace table): accept — the code review checks the entries match; drift is a lint-coverage risk, not a guard.
 - 2026-11-26 18:12 — plan review note (T31 grep -L is presence only): accept — the compiler does the refusal.
 - 2026-11-26 18:25 — task doc §2 note text `→ Login Items` becomes `> Login Items` (implementer doc-fix row: egui's bundled font has no `→` glyph).
+- 2026-11-26 18:29 — PASS with edits: r1 F1 is `wording` (app.md:175, ADR 0006:14 replacements applied as written; claims list re-run, the new lines name the closed list of roots/modules that `crates/agent/Cargo.toml` and T31 show); treated as PASS at reviewed HEAD 686f3a0.
+- 2026-11-26 18:29 — r1 note (T28 checks the main-thread panic on `status` only): accept — calling register/unregister/open in tests would change the developer's login items; `off_main_thread.rs` states it.
+- 2026-11-26 18:29 — r1 note (`#[allow]` could be `#[expect]`): accept — style only.
+- 2026-11-26 18:29 — r1 note (G6 is a convention guard, not a security guard): accept — its limit is task doc Known limit 8.
+- 2026-11-26 18:29 — r1 note (PR description must flag the `unsafe`): done in the PR body.
+- 2026-11-26 18:29 — no security pass — not security_sensitive, no outbound call, stored secret or guard of the security kind.
 
 ## Related logs
 
@@ -33,3 +41,4 @@ task: 021 · branch: task/021-open-at-login-from-settings · security_sensitive:
 - 021-log-rev-r1-plan.md
 - 021-log-rev-r1-plan2.md
 - 021-log-imp-r1.md
+- 021-log-rev-r1.md
