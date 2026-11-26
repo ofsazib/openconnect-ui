@@ -46,6 +46,9 @@ wins over every other run rule in the briefs, rare files and this file:
   (exit 0, that SHA, in _Commands run_), then the claims list `node scripts/claims-scan.mjs`
   (`task-implementer.md` step 6). `green` needs a `make security` row with exit 0 at the last code
   SHA; a `make security` failure is fixed like a lint failure, or the round returns `blocked`.
+  `.security-db` missing (a fresh worktree: `make security` exits 2 with "run make security-db
+  first") is setup, not a failure: run `make security-db` once (the one network step), then
+  `make security` again.
   Preflight is not run; no `green` needs it at quick.
 - **Reviewer:** runs no tests and no `make` test or check target. It reads the implementer's
   _Commands run_ rows as evidence, and runs the claims list (`node scripts/claims-scan.mjs`). A test it needs and cannot find in

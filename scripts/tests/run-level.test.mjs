@@ -205,6 +205,10 @@ test('docs: quick Runs, Implementer final run and the merge re-check name make s
   assert.match(item(rules, '- **Runs (implementer, after the build):**'), /`make security`/);
   const imp = item(rules, '- **Implementer:**');
   for (const want of [/`make security`/, /exit 0/, /`green`/, /`blocked`/]) assert.match(imp, want);
+  // Fresh worktree: `.security-db` missing → `make security-db` once, then `make security` (F1, round 2).
+  for (const want of [/`\.security-db` missing/, /`make security-db`/, /then\s+`make security` again/])
+    assert.match(imp, want);
   const orch = readFileSync(join(REPO, '.claude', 'ORCHESTRATION.md'), 'utf8');
-  assert.match(item(orch, '3. Merge re-check (step 6b):'), /`make security`/);
+  const recheck = item(orch, '3. Merge re-check (step 6b):');
+  for (const want of [/`make security`/, /`\.security-db` missing → `make security-db`/]) assert.match(recheck, want);
 });
