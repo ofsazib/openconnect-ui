@@ -306,6 +306,7 @@ mod tests {
         ]
     }
 
+    #[expect(clippy::unnecessary_wraps, reason = "builds the session's input type")]
     fn provide_otp() -> Input {
         Ok(Request::ProvideOtp {
             code: crate::ipc::OtpCode::parse("123456".to_owned().into()).unwrap(),

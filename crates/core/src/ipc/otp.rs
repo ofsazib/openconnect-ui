@@ -161,15 +161,12 @@ impl OtpLabel {
         let mut chars = text.chars();
         while let Some(c) = chars.next() {
             if c == '\u{1b}' {
-                match chars.next() {
-                    Some('[') => {
-                        for f in chars.by_ref() {
-                            if ('\u{40}'..='\u{7e}').contains(&f) {
-                                break;
-                            }
+                if chars.next() == Some('[') {
+                    for f in chars.by_ref() {
+                        if ('\u{40}'..='\u{7e}').contains(&f) {
+                            break;
                         }
                     }
-                    Some(_) | None => {}
                 }
                 continue;
             }

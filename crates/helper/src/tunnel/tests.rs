@@ -463,7 +463,7 @@ async fn next(events: &mut tokio::sync::broadcast::Receiver<StreamEvent>) -> Tun
         .unwrap()
     {
         StreamEvent::State(state) => state,
-        other => panic!("not a state: {other:?}"),
+        other @ StreamEvent::OtpRequested { .. } => panic!("not a state: {other:?}"),
     }
 }
 

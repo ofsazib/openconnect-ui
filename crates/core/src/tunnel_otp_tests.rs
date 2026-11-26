@@ -279,7 +279,7 @@ fn prompt_before_secret() {
         profile_id: id(),
         auth: AuthInput::Password,
     });
-    assert!(s.handle(sig(code_prompt())).is_empty());
+    assert_eq!(s.handle(sig(code_prompt())), Vec::<Effect>::new());
     let fx = s.handle(Input::StartFinished(StartResult::Started));
     assert_eq!(
         fx,
@@ -326,8 +326,11 @@ fn otp_deadline_times_out() {
 fn self_teardown_with_waiters_and_shutdown() {
     let mut m = awaiting();
     m.handle(Input::OtpDeadline);
-    assert!(m.handle(Input::Disconnect { ticket: T2 }).is_empty());
-    assert!(m.handle(Input::Shutdown).is_empty());
+    assert_eq!(
+        m.handle(Input::Disconnect { ticket: T2 }),
+        Vec::<Effect>::new()
+    );
+    assert_eq!(m.handle(Input::Shutdown), Vec::<Effect>::new());
     let fx = m.handle(gone());
     assert_eq!(
         fx,
@@ -410,7 +413,7 @@ fn race_both_orders() {
         m.handle(Input::ProvideOtp { ticket: T2 })
             .contains(&Effect::WriteOtp)
     );
-    assert!(m.handle(Input::OtpDeadline).is_empty());
+    assert_eq!(m.handle(Input::OtpDeadline), Vec::<Effect>::new());
     assert_eq!(m.status(), TunnelState::Connecting { profile_id: id() });
 }
 

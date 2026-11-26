@@ -388,8 +388,8 @@ fn awaiting(i: &str) -> TunnelState {
 #[test]
 fn code_rejected_cause() {
     let (mut m, t) = sent_and_connecting();
-    assert!(m.on_state(awaiting(P1), t, 0).is_empty());
-    assert!(m.on_state(connecting(P1), t, 0).is_empty());
+    assert_eq!(m.on_state(awaiting(P1), t, 0), Vec::<Effect>::new());
+    assert_eq!(m.on_state(connecting(P1), t, 0), Vec::<Effect>::new());
     assert_eq!(
         m.on_state(exited(P1, ExitReason::AuthFailed), t, 0),
         ask(P1, Cause::CodeRejected)
@@ -423,17 +423,20 @@ fn code_rejected_cause() {
 #[test]
 fn awaiting_status_and_items() {
     let (mut m, t) = idle();
-    let c = click_p1(&mut m, t);
+    let click = click_p1(&mut m, t);
     m.on_state(awaiting(P1), t, 0);
-    assert!(m.on_connect_outcome(c, ConnectOutcome::Sent).is_empty());
+    assert_eq!(
+        m.on_connect_outcome(click, ConnectOutcome::Sent),
+        Vec::<Effect>::new()
+    );
     assert_eq!(m.pending(), None, "AwaitingOtp is fresh for the click");
-    let v = m.view(t);
-    assert_eq!(v.status, "Waiting for code — Work");
-    assert_eq!(v.icon, IconKind::Connecting);
-    let (enabled, checked, label) = v.item(MenuId::Profile(id(P1))).unwrap();
+    let view = m.view(t);
+    assert_eq!(view.status, "Waiting for code — Work");
+    assert_eq!(view.icon, IconKind::Connecting);
+    let (enabled, checked, label) = view.item(MenuId::Profile(id(P1))).unwrap();
     assert!(enabled && checked);
     assert_eq!(label, "Disconnect Work");
-    assert!(!v.item(MenuId::Profile(id(P2))).unwrap().0);
+    assert!(!view.item(MenuId::Profile(id(P2))).unwrap().0);
     assert_eq!(m.active_profile(), Some(id(P1)));
     // Wins over a reconnect view.
     m.on_reconnect(Some(ReconnectView::Attempting {

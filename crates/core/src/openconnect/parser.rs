@@ -1113,7 +1113,7 @@ mod tests {
         let mut err = OutputParser::with_mode(Stream::Stderr, OutputMode::PrintCookie);
         let mut long = vec![b'a'; 10 * 1024];
         long.extend_from_slice(b"code: ");
-        assert!(err.feed_gated(&long, true).is_empty());
+        assert_eq!(err.feed_gated(&long, true), Vec::<Signal>::new());
         assert!(err.prompt_armed());
         match err.take_prompt() {
             Some(Signal::Prompt(p)) => assert_eq!(p.label.as_str(), "a".repeat(80)),

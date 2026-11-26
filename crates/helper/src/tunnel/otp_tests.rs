@@ -78,7 +78,7 @@ async fn requested(sub: &mut Subscription) -> String {
                 return label.as_str().to_owned();
             }
             StreamEvent::State(TunnelState::Connecting { .. }) => {}
-            other => panic!("before the code request: {other:?}"),
+            other @ StreamEvent::State(_) => panic!("before the code request: {other:?}"),
         }
     }
 }

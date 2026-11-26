@@ -27,6 +27,12 @@
 //! Login-item calls (status, register, unregister, Open Login Items) run on their own
 //! login-item-worker thread, separate from the Settings worker; results come back as
 //! `UiMsg::LoginItemDone` and are dropped when no Settings window is open (task 021).
+//!
+//! It also owns the one-time code dialog's state (task 018): `UiMsg::OtpRequested` opens it (or
+//! reuses the open one); its `Send` runs `otp_task` on the runtime (never on the main thread); its
+//! `Cancel` sends the Reconnect policy driver `OtpCancelled` first, then a `Disconnect` with a
+//! fresh click id ([`UiModel::otp_cancel`]) and no `UserDisconnect` to the driver or the keeper;
+//! every Tunnel state, the Helper going down, each Settings result and Quit reach it.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -36,6 +42,7 @@ use anyhow::{Context, Result};
 use ocui_core::credentials::CredentialStore;
 use ocui_core::ipc::SocketPath;
 use ocui_core::login_item::LoginItem;
+use ocui_core::otp_prompt::{OtpEffect, OtpOutcome, OtpState, OtpView};
 use ocui_core::password_prompt::{PromptEffect, PromptState, PromptView};
 use ocui_core::profile::{Profile, ProfileId};
 use ocui_core::reconnect::RandomSource;
@@ -55,6 +62,7 @@ use crate::runtime::connect::{
 use crate::runtime::cookies::{CookieKeeper, KeeperCore, KeeperMsg, KeeperSender};
 use crate::runtime::helper_client::{TokioSleeper, subscribe_loop};
 use crate::runtime::login_item_worker::LoginItemWorker;
+use crate::runtime::otp::{OtpResult, otp_task};
 use crate::runtime::reconnect::{Clock, DriverDeps, DriverMsg, DriverSender, reconnect_driver};
 use crate::runtime::settings_worker::{ProfileRepo, SettingsWorker};
 use crate::runtime::{UiMsg, UiSink, spawn_traced};
@@ -150,6 +158,8 @@ pub struct Controller {
     last_active: Option<ProfileId>,
     prompt: PromptState,
     prompt_wish: WindowWish,
+    otp: OtpState,
+    otp_wish: WindowWish,
 }
 
 /// The current Unix time in seconds (0 before the epoch).
@@ -237,6 +247,8 @@ impl Controller {
             last_active: None,
             prompt: PromptState::new(),
             prompt_wish: WindowWish::None,
+            otp: OtpState::new(),
+            otp_wish: WindowWish::None,
         })
     }
 
@@ -255,7 +267,10 @@ impl Controller {
     /// The next time the event loop must wake up.
     #[must_use]
     pub fn next_deadline(&self, now: Instant) -> Option<Instant> {
-        self.model.next_deadline(now)
+        [self.model.next_deadline(now), self.otp.next_deadline(now)]
+            .into_iter()
+            .flatten()
+            .min()
     }
 
     /// Applies `msg` and runs its effects; never blocks (the Quit question is modal).
@@ -274,6 +289,8 @@ impl Controller {
                 });
                 let fx = self.prompt.on_state(&state);
                 self.run_prompt(fx);
+                let fx = self.otp.on_state(&state);
+                self.run_otp(fx, now);
                 self.model.on_state(state, now, wall_now)
             }
             UiMsg::Reconnect(view) => self.model.on_reconnect(view),
@@ -281,6 +298,8 @@ impl Controller {
                 self.model.on_helper_down();
                 let fx = self.prompt.on_helper_down();
                 self.run_prompt(fx);
+                let fx = self.otp.on_helper_down();
+                self.run_otp(fx, now);
                 Vec::new()
             }
             UiMsg::ConnectOutcome(click, outcome) => {
@@ -322,6 +341,22 @@ impl Controller {
                 self.settings_update(SettingsMsg::LoginItemDone(result));
                 Vec::new()
             }
+            UiMsg::OtpRequested { profile_id, label } => {
+                let profile = self.profiles.iter().find(|p| p.id() == profile_id);
+                let fx = self.otp.on_requested(profile_id, profile, label, now);
+                self.run_otp(fx, now);
+                Vec::new()
+            }
+            UiMsg::Otp(msg) => {
+                let fx = self.otp.update(msg);
+                self.run_otp(fx, now);
+                Vec::new()
+            }
+            UiMsg::OtpSent(outcome) => {
+                let fx = self.otp.on_sent(outcome);
+                self.run_otp(fx, now);
+                Vec::new()
+            }
         };
         let control = self.run(effects, now);
         if control == Control::Continue {
@@ -338,6 +373,62 @@ impl Controller {
         self.run_prompt(fx);
         self.prompt_wish = WindowWish::None;
         self.model.set_prompt_open(self.prompt.profile());
+    }
+
+    /// The code dialog's window could not be opened (task 018): as its `Cancel`.
+    pub fn otp_window_failed(&mut self, now: Instant) {
+        let fx = self.otp.on_window_failed();
+        self.run_otp(fx, now);
+        self.otp_wish = WindowWish::None;
+    }
+
+    /// The code dialog's view at `now`, while it is open (task 018).
+    #[must_use]
+    pub fn otp_view(&self, now: Instant) -> Option<OtpView> {
+        self.otp.view(now)
+    }
+
+    /// The code dialog's field as the renderer gets it, while it is open (task 018).
+    pub fn otp_edit(&mut self) -> Option<Secret<'_>> {
+        self.otp.edit()
+    }
+
+    /// What the tray should do with the code dialog's window since the last call (task 018).
+    pub const fn take_otp_wish(&mut self) -> WindowWish {
+        std::mem::replace(&mut self.otp_wish, WindowWish::None)
+    }
+
+    /// Runs the code dialog's effects (see the module docs).
+    fn run_otp(&mut self, effects: Vec<OtpEffect>, now: Instant) {
+        for effect in effects {
+            match effect {
+                OtpEffect::Show => self.otp_wish = WindowWish::Show,
+                OtpEffect::Close => self.otp_wish = WindowWish::Close,
+                OtpEffect::Send { profile_id, code } => {
+                    tracing::info!(event = "otp_send_requested", profile_id = %profile_id);
+                    if let Some(runtime) = &self.runtime {
+                        spawn_traced(
+                            runtime.handle(),
+                            otp_task(
+                                self.socket.clone(),
+                                code,
+                                OtpResult::new(Arc::clone(&self.sink)),
+                            ),
+                        );
+                    } else {
+                        drop(code);
+                        let fx = self.otp.on_sent(OtpOutcome::Failed);
+                        self.run_otp(fx, now);
+                    }
+                }
+                OtpEffect::Cancel { profile_id } => {
+                    tracing::info!(event = "otp_cancel_requested", profile_id = %profile_id);
+                    self.drive(DriverMsg::OtpCancelled);
+                    let effects = self.model.otp_cancel(profile_id);
+                    let _ = self.run(effects, now);
+                }
+            }
+        }
     }
 
     /// The password prompt's view, while it is open (task 012).
@@ -505,6 +596,7 @@ impl Controller {
         self.drive(DriverMsg::Profiles(result.list.clone()));
         let fx = self.prompt.on_profiles(&result.list);
         self.run_prompt(fx);
+        self.otp.on_profiles(&result.list);
         self.settings_update(SettingsMsg::Worker(result));
     }
 
@@ -534,10 +626,20 @@ impl Controller {
                         self.model.on_disconnect_done(click);
                     }
                 }
+                Effect::CancelOtp(id, click) => {
+                    if !self.spawn_disconnect(id, click) {
+                        self.model.on_disconnect_done(click);
+                    }
+                }
                 Effect::OpenLogs => self.open_logs(),
                 Effect::AskQuit => {
                     let choice = self.desktop.ask_quit();
-                    // Leaving drops the password prompt (and any password it holds) at once.
+                    // Leaving drops the code dialog (task 018) and the password prompt (and any
+                    // password it holds) at once.
+                    if choice != QuitChoice::Cancel && self.otp.profile().is_some() {
+                        self.otp.on_quit();
+                        self.otp_wish = WindowWish::Close;
+                    }
                     if choice != QuitChoice::Cancel && self.prompt.profile().is_some() {
                         self.prompt.on_quit();
                         self.prompt_wish = WindowWish::Close;
@@ -556,6 +658,11 @@ impl Controller {
                     if let Some(mut state) = self.settings.take() {
                         let _ = state.on_agent_quit();
                         self.window_wish = WindowWish::Close;
+                    }
+                    // Quit drops the code dialog (task 018); the Helper times out at 60 s.
+                    if self.otp.profile().is_some() {
+                        self.otp.on_quit();
+                        self.otp_wish = WindowWish::Close;
                     }
                     // Quit drops the password prompt (and any password it holds).
                     if self.prompt.profile().is_some() {
@@ -606,6 +713,13 @@ impl Controller {
         if let Some(keeper) = &self.keeper_tx {
             let _ = keeper.send(KeeperMsg::UserDisconnect { profile_id: id });
         }
+        self.spawn_disconnect(id, click)
+    }
+
+    /// Spawns the Disconnect task of click `click` (no keeper message); `false` when no task was
+    /// spawned (no runtime).
+    fn spawn_disconnect(&self, id: ProfileId, click: ClickId) -> bool {
+        tracing::debug!(event = "disconnect_spawned", profile_id = %id);
         let Some(runtime) = &self.runtime else {
             return false;
         };
@@ -639,6 +753,7 @@ impl Controller {
         let _ = self.shutdown_tx.send(true);
         self.settings = None;
         self.prompt.on_quit();
+        self.otp.on_quit();
         if let Some(worker) = self.worker.take() {
             let _ = worker.finish();
         }

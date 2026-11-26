@@ -108,7 +108,7 @@ fn wait_lines(input: &Input, lines: usize, until_file: Option<&Path>) -> bool {
     let (lock, cv) = &**input;
     let mut g = lock.lock().unwrap();
     loop {
-        if g.0.iter().filter(|b| **b == b'\n').count() >= lines {
+        if g.0.split(|b| *b == b'\n').count() > lines {
             return true;
         }
         if g.1 || until_file.is_some_and(Path::exists) {

@@ -508,3 +508,43 @@ async fn silent_subscription_counts_as_failed_attempt() {
         run.stop().await;
     }
 }
+
+/// Task 018: the stream forwards `OtpRequested` to the UI between its states, in order, with no
+/// reconnect.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn stream_forwards_otp_requested() {
+    let store = Arc::new(MemoryCredentialStore::new());
+    let label = ocui_core::ipc::OtpLabel::from_line(b"Verification code: ").unwrap();
+    let sent = label.clone();
+    let (_d, socket) = serve(vec![Box::new(move |s| {
+        handshake(s);
+        write(s, &idle());
+        write(
+            s,
+            &Reply::OtpRequested {
+                profile_id: id(),
+                label: sent,
+            },
+        );
+        write(
+            s,
+            &Reply::StateChanged {
+                state: TunnelState::AwaitingOtp { profile_id: id() },
+            },
+        );
+    })]);
+    let mut run = start(socket, store, WAIT);
+    assert_eq!(
+        run.take(3).await,
+        [
+            UiMsg::State(TunnelState::Idle {}),
+            UiMsg::OtpRequested {
+                profile_id: id(),
+                label,
+            },
+            UiMsg::State(TunnelState::AwaitingOtp { profile_id: id() }),
+        ]
+    );
+    assert_eq!(run.rec.delays(), Vec::<Duration>::new());
+    run.stop().await;
+}

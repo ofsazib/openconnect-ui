@@ -89,8 +89,8 @@ fn connect_and_cancel() {
     }
     let v = s.view(t).unwrap();
     assert!(!v.field && !v.connect && !v.cancel);
-    assert!(s.update(OtpMsg::Connect).is_empty());
-    assert!(s.update(OtpMsg::Cancel).is_empty());
+    assert_eq!(s.update(OtpMsg::Connect), Vec::<OtpEffect>::new());
+    assert_eq!(s.update(OtpMsg::Cancel), Vec::<OtpEffect>::new());
     match s.edit() {
         Some(Secret::Show(b)) => assert!(b.is_empty()),
         _ => panic!("editable while sending"),
@@ -166,11 +166,11 @@ fn state_and_helper_rows() {
     let t = Instant::now();
     let p1 = id(P1);
     let mut s = opened(t);
-    assert!(
-        s.on_state(&TunnelState::AwaitingOtp { profile_id: p1 })
-            .is_empty()
+    assert_eq!(
+        s.on_state(&TunnelState::AwaitingOtp { profile_id: p1 }),
+        Vec::<OtpEffect>::new()
     );
-    assert!(s.on_helper_down().is_empty());
+    assert_eq!(s.on_helper_down(), Vec::<OtpEffect>::new());
     assert!(s.profile().is_some());
     let closing = [
         TunnelState::Idle {},
@@ -213,7 +213,7 @@ fn state_and_helper_rows() {
         assert_eq!(s.on_sent(outcome), vec![OtpEffect::Close], "{outcome:?}");
     }
     let mut s = opened(t);
-    assert!(s.on_sent(OtpOutcome::Sent).is_empty());
+    assert_eq!(s.on_sent(OtpOutcome::Sent), Vec::<OtpEffect>::new());
     type_code(&mut s, "123456");
     let _ = s.update(OtpMsg::Connect);
     assert_eq!(s.on_helper_down(), vec![OtpEffect::Close]);
@@ -241,9 +241,9 @@ fn debug_redacted() {
     let _ = s.on_requested(id(P1), Some(&work()), label(LABEL), t);
     type_code(&mut s, CODE);
     let view = s.view(t).unwrap();
-    let mut text = format!("{s:?} {view:?}");
+    let text = format!("{s:?} {view:?}");
     let fx = s.update(OtpMsg::Connect);
-    text.push_str(&format!("{fx:?} {fx:#?}"));
+    let text = format!("{text} {fx:?} {fx:#?}");
     assert!(!text.contains(CODE), "{text}");
     assert!(!text.contains("PLANTED-label"), "{text}");
 }

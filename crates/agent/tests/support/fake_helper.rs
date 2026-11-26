@@ -64,6 +64,7 @@ const fn kind(r: &Request) -> &'static str {
         Request::Disconnect {} => "Disconnect",
         Request::Status {} => "Status",
         Request::Subscribe {} => "Subscribe",
+        Request::ProvideOtp { .. } => "ProvideOtp",
     }
 }
 
@@ -110,7 +111,8 @@ impl FakeHelper {
         &self.path
     }
 
-    /// The answer to the next `Connect` or `Disconnect` (default: `Connecting` / `Disconnected`).
+    /// The answer to the next `Connect`, `Disconnect` or `ProvideOtp` (default: `Connecting` /
+    /// `Disconnected` / `Refused{NotAwaitingOtp}`).
     pub fn script(&self, s: Script) {
         self.shared.replies.lock().unwrap().push_back(s);
     }
@@ -200,43 +202,52 @@ fn serve(mut s: UnixStream, shared: &Shared) {
     let Some(raw) = read_frame(&mut s) else {
         return;
     };
-    let reply = match record(shared, raw) {
-        Some(Request::Subscribe {}) => {
-            if let Some(state) = shared.initial.lock().unwrap().clone() {
-                let _ = s.write_all(&encode(&Reply::StateChanged { state }).unwrap());
+    let reply =
+        match record(shared, raw) {
+            Some(Request::Subscribe {}) => {
+                if let Some(state) = shared.initial.lock().unwrap().clone() {
+                    let _ = s.write_all(&encode(&Reply::StateChanged { state }).unwrap());
+                }
+                shared
+                    .subscribers
+                    .lock()
+                    .unwrap()
+                    .push(s.try_clone().unwrap());
+                // Keep the stream open until the Agent closes it.
+                let _ = read_frame(&mut s);
+                return;
             }
-            shared
-                .subscribers
-                .lock()
-                .unwrap()
-                .push(s.try_clone().unwrap());
-            // Keep the stream open until the Agent closes it.
-            let _ = read_frame(&mut s);
-            return;
-        }
-        Some(Request::Connect { profile, .. }) => {
-            let default = Reply::Connecting {
-                profile_id: profile.profile().id(),
-            };
-            shared
+            Some(Request::Connect { profile, .. }) => {
+                let default = Reply::Connecting {
+                    profile_id: profile.profile().id(),
+                };
+                shared
+                    .replies
+                    .lock()
+                    .unwrap()
+                    .pop_front()
+                    .unwrap_or(Script::Reply(default))
+            }
+            Some(Request::Disconnect {}) => {
+                shared
+                    .replies
+                    .lock()
+                    .unwrap()
+                    .pop_front()
+                    .unwrap_or(Script::Reply(Reply::Disconnected {
+                        how: Teardown::Clean,
+                    }))
+            }
+            Some(Request::ProvideOtp { .. }) => shared
                 .replies
                 .lock()
                 .unwrap()
                 .pop_front()
-                .unwrap_or(Script::Reply(default))
-        }
-        Some(Request::Disconnect {}) => {
-            shared
-                .replies
-                .lock()
-                .unwrap()
-                .pop_front()
-                .unwrap_or(Script::Reply(Reply::Disconnected {
-                    how: Teardown::Clean,
-                }))
-        }
-        _ => Script::Close,
-    };
+                .unwrap_or(Script::Reply(Reply::Refused {
+                    error: ocui_core::ipc::TunnelError::NotAwaitingOtp,
+                })),
+            _ => Script::Close,
+        };
     if let Script::Reply(r) = reply {
         let _ = s.write_all(&encode(&r).unwrap());
     }
