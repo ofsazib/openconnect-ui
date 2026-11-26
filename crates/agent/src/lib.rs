@@ -1,6 +1,7 @@
 //! The OpenConnect UI Agent: the menu-bar app (event loop on the main thread; the menu shows the
 //! Connection state, connects and disconnects per Profile, opens the logs and quits, rendered
-//! from `ocui_core::ui_model`, and opens the Settings window: egui on the same loop, task 011) and
+//! from `ocui_core::ui_model`, and opens the Settings window and the password prompt: egui on
+//! the same loop, tasks 011 and 012) and
 //! its Helper client and Reconnect policy driver (on the tokio runtime, off the main thread), the
 //! opening of its Profile store, its Keychain adapter ([`KeychainStore`]), and its login-item
 //! adapter ([`MacLoginItem`], which allows unsafe — ADR 0006), and its sleep/wake and network
