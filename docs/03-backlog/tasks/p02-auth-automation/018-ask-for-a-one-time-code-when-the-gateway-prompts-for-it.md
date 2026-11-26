@@ -44,6 +44,7 @@ field it belongs to.
   one-time), `Connect`/`Cancel`; `Cancel` → `Disconnect`. A countdown shows the 60 s.
 - Reconnect policy (010): an `OtpRequested` during a policy attempt pauses the policy (no
   backoff, no failure count) and shows the dialog; `OtpTimeout`/`UnexpectedPrompt`/`Cancel` → `GaveUp(OtpNeeded)`, also for a drop from `Connected` (D13).
+- Notifications (015): `OtpRequested` while the app isn't in front (`NSApplication.isActive` is false) → notice `Code needed for <name>` (empty body; identifier = Profile id), through 015's gate.
 
 ## 3. Out of Scope
 
@@ -92,7 +93,7 @@ field it belongs to.
 
 ## 8. Edge Cases
 
-- Label longer than 80 chars or with ANSI escapes → cut and stripped.
+- Label longer than 80 chars or with ANSI escapes → cut and stripped for the dialog; the prompt's kind is read from the whole line (a field named past char 80 still counts), and a prompt line over 1024 bytes is refused (`UnexpectedPrompt`).
 - The prompt arrives in two pipe reads → treated as one partial line.
 - A banner line ending in `:` **with** a newline → not a prompt.
 - OTP rejected by the gateway → openconnect's failure line → `Exited { AuthFailed }` → 012's
@@ -113,7 +114,7 @@ field it belongs to.
   6. An Agent that subscribes during `AwaitingOtp` (restart, a dropped stream, `Lagged` losing the event) shows `Waiting for code — <name>` but no dialog; the Helper ends the run at 60 s (`OtpTimeout`).
   7. The countdown runs on the Agent's clock from receipt; it can show up to the event's delivery time more than the Helper's timer.
   8. A `ProvideOtp` accepted while the child was already reaped (drain grace) replies `Connecting` and writes nothing; the next state is `Exited`.
-  9. 015 (`Code needed for <name>` notice) is not merged; its part of §2 / §9b is not built here.
+  9. (removed: 015 merged; the `Code needed for <name>` notice is built, D15.)
   10. Non-ASCII label letters without a glyph in egui's bundled font render as a replacement box.
   11. `OtpCode` allows any printable ASCII; a user who types a password or `yes` into the dialog sends it to the field the label names (the label is shown).
   12. A code prompt whose label has none of K4's tokens, or also has a K1–K3 token, is refused: the run ends `UnexpectedPrompt` (as it ended `Exited` before 018). This includes every non-English label without `code`, `otp`, `pin`, `token` … as a separate word. K4's token list is the closed list to extend.
@@ -122,15 +123,16 @@ field it belongs to.
   15. Password and identity words are matched as ASCII words only: a fullwidth or look-alike `Password` next to a code word (`Ｐａｓｓｗｏｒｄ code:`) is answered as a code (gateway-written label, within item 14); a non-ASCII password label with no code word is still refused.
   16. The label filter keeps some invisible or combining characters (U+3164, combining marks such as U+0345); they change only how the quoted hint looks in the dialog.
   17. A failure signal that arrives while `AwaitingOtp` does not refuse a later `ProvideOtp`: the code is written once, to openconnect only (the real openconnect is blocked reading stdin then, so it can't produce this).
-- Only a prompt whose label names a code is answered (closed kinds, 018-log-plan.md D22): the untrusted-certificate question, any password or passphrase field (except where `password` directly follows `second` or `time`: `Second Password:`, `One-time password:`, `One Time Password:`), and username / login / group / realm / domain fields are refused, as is a label that names none of the code tokens. A refused prompt ends the run with the recorded failure's reason, else `UnexpectedPrompt`; the certificate question ends `Exited { CertUntrusted }`. openconnect runs with `LC_ALL=C`.
+  18. A prompt line longer than 1024 bytes is refused (`UnexpectedPrompt`) whatever it names: the prompt kind is read only from a whole line.
+  19. "In front" is `NSApplication.isActive` when `OtpRequested` arrives; the notice follows 015's gate and limits (bundle needed, permission).
+- Only a prompt whose label names a code is answered (closed kinds, 018-log-plan.md D22): the untrusted-certificate question, any password or passphrase field (except where `password` directly follows `second` or `time`: `Second Password:`, `One-time password:`, `One Time Password:`), and username / login / group / realm / domain fields are refused, as is a label that names none of the code tokens. A refused prompt ends the run with the recorded failure's reason, else `UnexpectedPrompt`; the certificate question ends `Exited { CertUntrusted }`. openconnect runs with `LC_ALL=C`. The kind is read from the whole prompt line, never from the cut label; a line over 1024 bytes is refused.
 
 ## 8b. Hostile shapes
 
 - Guard 1, prompt handling. Threat model: a gateway (or spoofed output) tricking the app into
   sending the code to the wrong field, sending it twice, or showing hostile text. Refused, each a
   §13 test: a second prompt (teardown, nothing written); a prompt before the password was
-  written; a prompt in a cookie `Connect`; the certificate question, a `Password:` re-prompt, a `Username:` / group prompt and a label naming no code token (refused by kind); a label of 10 KiB, with ANSI escapes, with `\0`, with
-  RTL override characters (stripped/cut, shown as plain text).
+  written; a prompt in a cookie `Connect`; the certificate question, a `Password:` re-prompt, a `Username:` / group prompt and a label naming no code token (refused by kind); a label of 1000 chars, with ANSI escapes, with `\0`, with RTL override characters (stripped/cut, shown as plain text); a field named past the label's 80 chars (refused by kind); a prompt line over 1024 bytes, e.g. 10 KiB (refused, `UnexpectedPrompt`).
 - Guard 2, `ProvideOtp`. Refused: outside `AwaitingOtp`, twice, each code-rule violation, an extra
   field (`field`, `stdin`), before Hello.
 - Guard 3, secrecy. The code in logs, errors, `Debug`, or a non-`ProvideOtp` frame — tested with a
@@ -147,7 +149,7 @@ field it belongs to.
   secret" assertion changes to "closed after the last answer or on teardown"; its exact-environment assertions gain `LC_ALL=C`.
 - 007's parser and state machine: `Prompt`, `AwaitingOtp`, `UnexpectedPrompt`, `OtpTimeout`.
 - 010's policy: pause on `OtpRequested`; new give-up reason `OtpNeeded`.
-- 015 (not merged): its notice table gains `Code needed for <name>` in 015's own task.
+- 015's notice table gains `Code needed for <name>` (`notify::Event::CodeNeeded`, built by the Agent's controller); 015's table W treats `AwaitingOtp` as `Connecting`; `Desktop` gains `app_in_front`.
 - 016's `make it`: a scenario with ocserv configured for a second factor is added there later
   (out of scope here; noted for the P2 integration pass).
 
@@ -179,6 +181,7 @@ field it belongs to.
 - [ ] Given each Guard 1 label shape, then the dialog text is stripped/cut and nothing is logged.
 - [ ] Given a policy attempt hitting `OtpRequested`, then paused, no failure counted; timeout →
       `GaveUp(OtpNeeded)`.
+- [ ] Given `OtpRequested` with the app not in front / in front, then one `Code needed for <name>` notice / none.
 - [ ] Given a planted code, then absent from `capture_logs()`, errors, `Debug` and other frames.
 - [ ] Parser and state rows tested in `ocui-core`; dialog through the egui state model.
 - [ ] UI thread: `ProvideOtp` sent from a worker. Accessibility: labels, focus in the field.
