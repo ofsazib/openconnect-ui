@@ -9,7 +9,7 @@ publish.workspace = true
 
 [features]
 # `make perf`'s self-test (task 017): OCUI_PERF_SELFTEST_BUSY=1 starts a busy thread. Not a default
-# feature; make build and make bundle pass none, so the bundled Agent never has it.
+# feature; make build and make bundle pass no feature flag, so the bundled Agent is built without it.
 perf-selftest = []
 
 [dependencies]
