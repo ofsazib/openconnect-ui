@@ -24,6 +24,8 @@ task: 016 · branch: task/016-ocserv-integration-test-target-make-it · security
 | 2026-11-27 00:58 | 5    | orchestrator                                               | `Changes Requested`            |          | 016-log-proc-r1.md      |         | round 1 FAIL; F2 [process] closed by the orchestrator                                                                                                                                                                |
 | 2026-11-27 00:58 | 2    | orchestrator                                               | `In Progress`                  |          |                         |         | round 2 (full, approach: change)                                                                                                                                                                                     |
 | 2026-11-27 01:17 | 2    | task-implementer (Opus, fix full, fresh, approach: change) | green                          | 18m 05s  | 016-log-imp-r2.md       | 6d4cc5a | G5 closed list + `LC_ALL=C`; G6 refuses gaps/EOF/trailing-ws/non-ASCII in continuations, CMD single word; `sudo -k` in cleanup; extra G6 NBSP bypass and CR crash found and closed                                   |
+| 2026-11-27 01:25 | 4    | task-reviewer (Opus, normal)                               | FAIL                           | 7m 53s   | 016-log-rev-r2.md       |         | F1 G6 bypass, same class as r1-sec F1: continuation join adds a space, Docker glues (`.\` + `/tmp/it-user.env` ran as a program); r1 F1, r1-sec F1, N1 fixed; N1 sourced `it-user.env` unchecked                     |
+| 2026-11-27 01:25 | 5    | orchestrator                                               | `Blocked`                      |          |                         |         | class survived `approach: change` → escalated to the human                                                                                                                                                           |
 
 ## Decisions
 
@@ -45,6 +47,8 @@ task: 016 · branch: task/016-ocserv-integration-test-target-make-it · security
 - 2026-11-27 00:58 — notes, normal r1: N1 `--docker-timeout` leading zero — accept (the Makefile never passes it); N2 blocking reads in async test code — accept (tiny fixture reads); N3 `cookie_rejected_then_password` may be rejected by the earlier clean Disconnect — accept, flagged for the first human `make it` run (hand-off); N4 impl-log wording on `cargo deny --config` — accept (behaviour right).
 - 2026-11-27 00:58 — notes, security r1: N1 `sudo -v` timestamp outlives the run — accept, fixed in round 2 (`sudo -k` in `cleanup`); N2 Status→Disconnect gap, N3 `/` and `/.` paths, N4 whole-file gitleaks exemption, N5 `openssl s_client` — accept, written as task doc Known limits 17–20 (guard/secret notes).
 - 2026-11-27 01:17 — round 2 approach picks (implementer): G5 closed list of 65 named bytes + `LC_ALL=C`; G6 closed list (gap/EOF/trailing-whitespace/non-printable refused, CMD single-word). Doc fixes row applied: task doc Known limit 8 `sudo -k` sentence.
+- 2026-11-27 01:25 — r2 F1 is the same class (G6 parser differential) as r1-sec F1, which round 2 fixed with `approach: change` → STOP, `Blocked`, escalate with two options: (1) G6's default branch refuses every continuation whose join could differ from Docker's (no whitespace before `\`, or a next line without leading whitespace) plus the r2 N1 sourced-file rule; (2) narrow G6's claim and write the class as a stated limit. Recommended (1): the shipped Dockerfile already uses ` \` + indented next lines, so it refuses nothing the task ships.
+- 2026-11-27 01:25 — `.run-level` deleted (task handed back).
 
 ## Related logs
 
@@ -57,3 +61,4 @@ task: 016 · branch: task/016-ocserv-integration-test-target-make-it · security
 - [016-log-rev-r1-sec.md](016-log-rev-r1-sec.md)
 - [016-log-proc-r1.md](016-log-proc-r1.md)
 - [016-log-imp-r2.md](016-log-imp-r2.md)
+- [016-log-rev-r2.md](016-log-rev-r2.md)
