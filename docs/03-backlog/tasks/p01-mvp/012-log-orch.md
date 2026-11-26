@@ -16,6 +16,9 @@ task: 012 · branch: task/012-password-prompt-when-none-is-stored-or-authenticat
 | 2026-11-26 19:07 | 3    | task-implementer (Opus, build, resumed)      | partial (origin/dev moved)                    | 19m      | 012-log-imp-r1.md       | acfac73 | built per plan; lint, fmt, changed-file tests (188) + make security green at acfac73; pre-review `merge-dev` (task 021 files); deviation: Quit choice other than Cancel drops the dialog at once (T53)                                                                                                      |
 | 2026-11-26 19:08 | 3    | orchestrator                                 | merged origin/dev                             |          |                         | 10d4194 | conflicts in runtime/mod.rs, controller.rs, core lib.rs, settings_view.rs (additive, both kept); password_prompt_flow.rs given `login_item: NoLoginItem` (021's new dep); cargo check + fmt clean; no doubled union-file rows                                                                               |
 | 2026-11-26 19:10 | 4    | task-implementer (Sonnet, final-runs, fresh) | green                                         | 1m       | 012-log-imp-r1.md       | 888c8e4 | make x (clippy, fmt, nextest agent+core 506 passed) on merged HEAD; pre-review `continue`; orchestrator ran `make security` at 888c8e4: exit 0                                                                                                                                                              |
+| 2026-11-26 19:15 | 4    | task-reviewer (Opus, normal)                 | FAIL                                          | 4m       | 012-log-rev-r1.md       |         | F1 prompt window open failure leaves PromptState Editing and the menu frozen (tray.rs apply_prompt_wish Err arm); needs permanent test; T33 and T53 deviations accepted; merge 10d4194 resolutions OK                                                                                                       |
+| 2026-11-26 19:15 | 4    | task-reviewer (Opus, security)               | PASS                                          |          | 012-log-rev-r1-sec.md   |         | 58 targeted tests + 12 probes; make security exit 0 at a679ca6; N1 store before own Connect `Sent`, N2 late probe after reopen ticks Remember                                                                                                                                                               |
+| 2026-11-26 19:15 | 5    | orchestrator                                 | Changes Requested; round 2 small              |          |                         |         | F1                                                                                                                                                                                                                                                                                                          |
 
 ## Decisions
 
@@ -28,6 +31,12 @@ task: 012 · branch: task/012-password-prompt-when-none-is-stored-or-authenticat
 - 2026-11-26 18:44 — note (plan) plan self-review items 1, 4, 6 marked pass but missed F4, F1, F2 — accept: covered by F1, F2, F4.
 - 2026-11-26 18:48 — plan re-check PASS: task-doc row lines 54–55 (Return/Escape) applied verbatim; line 60 applied with the reviewer's replacement text; wording notes (drop plan ids D7/D3 from Known limits 2 and 4) applied as written.
 - 2026-11-26 18:48 — note (plan2) Return with modifiers in D13 — defer to round-1 code review (check against T33); passed to the build.
+- 2026-11-26 19:15 — round 2 size `small`: one blocking finding (F1, a failed platform effect not reported back to the prompt state), no new route, table or contract, not about concurrency, locks, transactions, idempotency or a guard bypass. Implementer resumed (still alive).
+- 2026-11-26 19:15 — note (normal N1) `Idle`/`Exited{p}` before `Connecting{p}` taken as the start state — fold into round 2 (reviewer suggests fixing with F1; safe either way).
+- 2026-11-26 19:15 — note (normal N2) Space on Cancel + Return in one frame gives `[Cancel, Connect]`, the Connect hits Hidden — accept: no frame, no store (reviewer ruling).
+- 2026-11-26 19:15 — note (sec N1) store fires on `Connected{p}` before the dialog's own Connect returns `Sent` — defer: needs a task; secret-related, so written as task doc Known limit 8 and in the PR's human-review section.
+- 2026-11-26 19:15 — note (sec N2) a late probe after an AuthFailed reopen can tick an unchecked Remember — fold into round 2 (new probe id or `touched` on reopen; contradicts §2/T43 "Remember kept").
+- 2026-11-26 19:15 — deviations accepted by the reviewer: Return/Escape consumed only without modifiers (T33); a Quit choice other than Cancel drops the dialog at once (T53).
 
 ## Related logs
 
@@ -36,3 +45,5 @@ task: 012 · branch: task/012-password-prompt-when-none-is-stored-or-authenticat
 - 012-log-rev-r1-plan.md
 - 012-log-rev-r1-plan2.md
 - 012-log-imp-r1.md
+- 012-log-rev-r1.md
+- 012-log-rev-r1-sec.md

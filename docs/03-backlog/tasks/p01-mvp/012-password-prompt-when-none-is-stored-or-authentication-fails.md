@@ -3,7 +3,7 @@ task: 012
 title: [Desktop] Password prompt when none is stored or authentication fails
 type: Story
 priority: P1
-status: In Progress
+status: Changes Requested
 epic: MVP: menu bar, Profiles, Keychain, connect and auto-reconnect
 parent:
 depends_on: [010, 011]
@@ -106,6 +106,11 @@ again` and an empty field (FR-CRED-003).
      Profile is selected again.
   7. The typed text passes through egui's transient input events (as 011 Known limit 3); the undo
      history is cleared each frame.
+  8. The store step fires on `Connected` of the dialog's Profile while the dialog's own connect is
+     in flight, before that connect's outcome comes back; a Tunnel of the same Profile started at
+     that moment by another local Helper client (same uid) would store a typed password the
+     gateway never checked. It needs a race against the Helper's immediate `AlreadyConnected`
+     reply (security review r1 N1; deferred).
 
 ## 8b. Hostile shapes
 
