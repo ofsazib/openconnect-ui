@@ -1,6 +1,6 @@
 [package]
 name = "ocui-core"
-description = "OS-neutral core of OpenConnect UI: IPC protocol types, session state machines, log setup, redaction types, the Profile model and store, the credential-store port, the openconnect argument builder and output parser, the Reconnect policy, the notification rule, and the Profile import parsers"
+description = "OS-neutral core of OpenConnect UI: IPC protocol types, session state machines, log setup, redaction types, the Profile model and store, the credential-store port, the TOTP code generator and secret parser, the openconnect argument builder and output parser, the Reconnect policy, the notification rule, and the Profile import parsers"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,17 +12,22 @@ build = "build.rs"
 name = "ocui_core"
 
 [dependencies]
+data-encoding.workspace = true
+hmac.workspace = true
 idna.workspace = true
 quick-xml.workspace = true
 secrecy.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+sha1.workspace = true
+sha2.workspace = true
 thiserror.workspace = true
 toml.workspace = true
 tracing.workspace = true
 tracing-appender.workspace = true
 tracing-subscriber.workspace = true
 uuid.workspace = true
+zeroize.workspace = true
 
 [features]
 # Test-only: counts live `SessionCookie` values (`credentials::live_cookies`). Only the Helper's

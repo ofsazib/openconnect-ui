@@ -624,6 +624,7 @@ pub const fn outcome_of_read(e: CredentialError) -> AttemptOutcome {
         CredentialError::AccessDenied => AttemptOutcome::KeychainDenied,
         CredentialError::InvalidInput(_)
         | CredentialError::InvalidCookie(_)
+        | CredentialError::InvalidTotp
         | CredentialError::Other(_) => AttemptOutcome::Failed(FailKind::KeychainError),
     }
 }

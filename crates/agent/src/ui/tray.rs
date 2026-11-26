@@ -685,6 +685,7 @@ pub fn run(opts: TrayOptions) -> Result<u8> {
         ],
         suspend_wait: crate::runtime::reconnect::SUSPEND_WAIT,
         notifier: Box::new(crate::MacNotifier::new()),
+        totp_clock: Arc::new(crate::runtime::totp::SystemTotpClock),
     })?;
     let mut app = TrayApp {
         controller: Some(controller),

@@ -134,6 +134,7 @@ fn harness(initial: TunnelState) -> H {
         monitors: Vec::new(),
         suspend_wait: Duration::from_secs(10),
         notifier: notifier.boxed(),
+        totp_clock: std::sync::Arc::new(agent::runtime::totp::SystemTotpClock),
     })
     .unwrap();
     let mut h = H {
@@ -178,7 +179,8 @@ impl H {
     fn status(&self) -> String {
         self.ctl.as_ref().unwrap().view(Instant::now()).status
     }
-    /// The Helper asks a code for Work: `OtpRequested`, then `AwaitingOtp`.
+    /// The Helper asks a code for Work: `OtpRequested` (task 019: no TOTP is stored, so its
+    /// automatic answer ends `Unavailable(NotFound)` and the dialog opens), then `AwaitingOtp`.
     fn request(&mut self, label: &str) {
         let w = self.work;
         self.fake.publish(&Reply::OtpRequested {
@@ -186,6 +188,7 @@ impl H {
             label: OtpLabel::from_line(label.as_bytes()).unwrap(),
         });
         self.pump_until(|m| matches!(m, UiMsg::OtpRequested { .. }));
+        self.pump_until(|m| matches!(m, UiMsg::TotpDone { .. }));
         self.state(TunnelState::AwaitingOtp { profile_id: w });
     }
     fn type_code(&mut self, text: &str) {
@@ -396,6 +399,7 @@ fn code_needed_notice_only_when_not_in_front() {
         label: OtpLabel::from_line(b"Verification code: ").unwrap(),
     });
     h.pump_until(|m| matches!(m, UiMsg::OtpRequested { .. }));
+    h.pump_until(|m| matches!(m, UiMsg::TotpDone { .. }));
     assert_eq!(h.notifier.posts().len(), 1);
     h.shutdown();
 }
