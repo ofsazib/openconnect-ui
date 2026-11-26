@@ -12,4 +12,4 @@ pr:
 | 2     | task-reviewer    | Opus   | normal               | FAIL                                             | 88,248    | 22        | 2m 52s   |
 | 3     | task-implementer | Opus   | fix (small, resumed) | green                                            | 87,195    | 7         | 1m 21s   |
 | 3     | task-reviewer    | Opus   | scoped (resumed)     | PASS (scoped)                                    | 99,549    | 7         | 0m 51s   |
-| Total | —                | —      | —                    | slowest: 1 task-implementer build 27m            | 1,508,688 | 378       | 78m 40s  |
+| Total | —                | —      | —                    | slowest: 1 task-implementer build 27m            | 1,508,688 | 378       | 69m 42s  |
