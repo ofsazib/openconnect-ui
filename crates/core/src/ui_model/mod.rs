@@ -25,7 +25,8 @@
 //! A Profile is active only when its id equals the Tunnel state's id (`Connecting`,
 //! `Connected`; for `Disconnecting`, which carries no id, the last active id); never by name.
 //! Profile items: all disabled while `Starting`, `Down`, a click is pending, a Quit waits, or the
-//! trust flow is open (task 013, [`UiModel::set_trust_busy`]);
+//! password prompt is open (task 012), or the trust flow is open (task 013,
+//! [`UiModel::set_trust_busy`]);
 //! while a Tunnel is connecting, connected or disconnecting only the active one is enabled, with
 //! a checkmark and the label `Disconnect <name>`; otherwise all are enabled. A click is checked
 //! against the current view: a disabled or absent item does nothing.
@@ -56,7 +57,7 @@
 //!
 //! | pending | message | next |
 //! | --- | --- | --- |
-//! | `Connect(p)` | its own outcome `AlreadyConnected`, `Notice`, `Failed`, `AwaitingTrust` | none |
+//! | `Connect(p)` | its own outcome `AlreadyConnected`, `Notice`, `NoPassword`, `Failed`, `AwaitingTrust` | none |
 //! | `Connect(p)` | its own outcome `Sent`, after a fresh state | none |
 //! | `Connect(p)` | its own outcome `Sent`, before one | `Started(p)` |
 //! | `Connect(p)` | a fresh state | `Connect(p)`, noted as fresh |
@@ -68,11 +69,34 @@
 //!
 //! If a lost update (`Lagged`) hides every fresh state, the Profile items stay disabled until
 //! the next fresh state or `HelperDown`.
+//!
+//! The password prompt (task 012). [`Effect::AskPassword`] has exactly three sources:
+//!
+//! 1. the outcome `NoPassword` of the pending menu `Connect` of `p` → `AskPassword(p, NoPassword)`;
+//! 2. `Exited{p, AuthFailed}` after `Connecting{p}` of a menu `Connect` of `p` (the user attempt)
+//!    → `AskPassword(p, AuthFailed)`;
+//! 3. a Reconnect view `GaveUp{AuthFailed}` that differs from the previous view, while the state
+//!    is `Exited{p, AuthFailed}` → `AskPassword(p, AuthFailed)`; any other state → none (logged
+//!    `password_prompt_skipped`).
+//!
+//! The user attempt is set by a menu `Connect` click only (the prompt's own `Connect`, through
+//! [`UiModel::begin_prompt_connect`], is followed by the prompt itself). It is cleared by
+//! (closed list): `Connected` of any Profile; `Connecting` of another Profile; `Exited` of its
+//! Profile or `Idle` after its `Connecting` (an `Exited` / `Idle` before it is the start state
+//! re-sent and is ignored); `Exited` of another Profile; `Disconnecting`; a `Disconnect` click;
+//! its click's outcome other than `Sent`.
+//!
+//! While the prompt is open ([`UiModel::set_prompt_open`]) every Profile item that would
+//! connect or disconnect and the `Disconnect` item are disabled. A password the prompt could not
+//! store shows the disabled `note` item after the status line ([`save_note_text`]) until the next
+//! Profile or `Disconnect` click or a Tunnel state other than `Connected` of its Profile.
 
 pub mod action;
 pub mod text;
 pub mod view;
 
+#[cfg(test)]
+mod prompt_tests;
 #[cfg(test)]
 mod reconnect_tests;
 #[cfg(test)]
@@ -81,12 +105,13 @@ mod tests;
 use std::time::{Duration, Instant};
 
 pub use action::MenuId;
-pub use text::{Notice, anchor, reason_text, uptime_text};
+pub use text::{Notice, anchor, reason_text, save_note_text, uptime_text};
 pub use view::{AnimFrame, IconKind, ItemSpec, View};
 
+use crate::credentials::CredentialError;
 use crate::ipc::{ExitReason, TunnelState};
 use crate::profile::{Profile, ProfileId, ProfileName};
-use crate::reconnect::ReconnectView;
+use crate::reconnect::{GiveUpReason, ReconnectView};
 
 /// How long after start the tray item appears when the Helper has not answered yet.
 pub const TRAY_DEADLINE: Duration = Duration::from_secs(5);
@@ -154,6 +179,64 @@ pub enum Pending {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ClickId(u64);
 
+impl ClickId {
+    /// A click id for tests of other modules (only [`UiModel`] makes them otherwise).
+    #[cfg(test)]
+    pub(crate) const fn for_test(n: u64) -> Self {
+        Self(n)
+    }
+}
+
+/// Why the password prompt opens (closed list; task 012).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Cause {
+    /// No password is stored for the Profile.
+    NoPassword,
+    /// The gateway rejected the password.
+    AuthFailed,
+}
+
+impl Cause {
+    /// The kind, for logs.
+    #[must_use]
+    pub const fn kind(self) -> &'static str {
+        match self {
+            Self::NoPassword => "no_password",
+            Self::AuthFailed => "auth_failed",
+        }
+    }
+}
+
+/// How the Keychain `set` of the prompt's password ended (closed list; task 012).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SaveOutcome {
+    /// The item was written.
+    Stored,
+    /// Nothing was written: the Profile is gone or its username changed.
+    Skipped,
+    /// The store answered this error.
+    Failed(CredentialError),
+}
+
+impl SaveOutcome {
+    /// The kind, for logs.
+    #[must_use]
+    pub const fn kind(self) -> &'static str {
+        match self {
+            Self::Stored => "stored",
+            Self::Skipped => "skipped",
+            Self::Failed(_) => "failed",
+        }
+    }
+}
+
+/// A menu `Connect` whose Tunnel has not ended yet (trigger 2 of the module docs).
+#[derive(Debug, Clone, Copy)]
+struct UserAttempt {
+    profile: ProfileId,
+    connecting_seen: bool,
+}
+
 /// The click in flight: what it is, its id, and whether a fresh state of its Tunnel arrived.
 #[derive(Debug, Clone, Copy)]
 struct InFlight {
@@ -198,6 +281,9 @@ pub enum Effect {
     WarnQuitTimeout,
     /// Cancel the Reconnect policy of this Profile (task 010); nothing is deleted or sent.
     CancelReconnect(ProfileId),
+    /// Open the password prompt for this Profile (task 012; the three sources in the module
+    /// docs).
+    AskPassword(ProfileId, Cause),
 }
 
 /// The answer to the Quit question (closed list).
@@ -220,6 +306,9 @@ pub enum ConnectOutcome {
     AlreadyConnected,
     /// Nothing was started; show this notice.
     Notice(Notice),
+    /// The Keychain holds no password for the Profile; nothing was started (task 012: the
+    /// password prompt opens).
+    NoPassword,
     /// The command failed; the link state decides what is shown.
     Failed,
     /// The fingerprint probe read a pin: the trust dialog asks the user; nothing is shown
@@ -244,6 +333,9 @@ pub struct UiModel {
     started_at: Instant,
     reconnect: Option<ReconnectView>,
     trust_busy: bool,
+    attempt: Option<UserAttempt>,
+    prompt_open: Option<ProfileId>,
+    note: Option<(ProfileId, CredentialError)>,
 }
 
 impl UiModel {
@@ -265,6 +357,9 @@ impl UiModel {
             started_at,
             reconnect: None,
             trust_busy: false,
+            attempt: None,
+            prompt_open: None,
+            note: None,
         };
         model.set_profiles(profiles, unreadable);
         model
@@ -283,9 +378,114 @@ impl UiModel {
         &self.link
     }
 
-    /// The Reconnect policy's view, as the driver last reported it (task 010).
-    pub const fn on_reconnect(&mut self, view: Option<ReconnectView>) {
+    /// The Reconnect policy's view, as the driver last reported it (task 010). A new view
+    /// `GaveUp{AuthFailed}` asks for the password of the Profile of the current
+    /// `Exited{p, AuthFailed}` state (source 3 of the module docs).
+    pub fn on_reconnect(&mut self, view: Option<ReconnectView>) -> Vec<Effect> {
+        let changed = view != self.reconnect;
         self.reconnect = view;
+        let auth_give_up = matches!(
+            view,
+            Some(ReconnectView::GaveUp {
+                reason: GiveUpReason::AuthFailed,
+                ..
+            })
+        );
+        if !(changed && auth_give_up) {
+            return Vec::new();
+        }
+        if let Some(TunnelState::Exited {
+            profile_id,
+            reason: ExitReason::AuthFailed,
+            ..
+        }) = self.state()
+        {
+            return vec![Effect::AskPassword(*profile_id, Cause::AuthFailed)];
+        }
+        tracing::warn!(
+            event = "password_prompt_skipped",
+            reason = "state_not_auth_exit"
+        );
+        Vec::new()
+    }
+
+    /// Whether the password prompt is open, and for which Profile (task 012).
+    pub const fn set_prompt_open(&mut self, open: Option<ProfileId>) {
+        self.prompt_open = open;
+    }
+
+    /// Starts the password prompt's `Connect` of `p` as a click (task 012): `Some(id)` when a
+    /// menu `Connect` of `p` would be allowed now (link up with `Idle` or `Exited`, no click in
+    /// flight, no Quit wait, the Reconnect policy not attempting, `p` known); `None` otherwise.
+    /// It records the pending click only, not a user attempt.
+    pub fn begin_prompt_connect(&mut self, p: ProfileId) -> Option<ClickId> {
+        let allowed = self.quitting.is_none()
+            && self.pending.is_none()
+            && matches!(
+                self.state(),
+                Some(TunnelState::Idle {} | TunnelState::Exited { .. })
+            )
+            && !self
+                .reconnecting()
+                .is_some_and(|(_, attempting)| attempting)
+            && self.name(p).is_some();
+        if !allowed {
+            return None;
+        }
+        self.last_error = None;
+        self.notice = None;
+        self.note = None;
+        Some(self.start_click(Pending::Connect(p)))
+    }
+
+    /// How the Keychain `set` of the prompt's password for `p` ended (task 012): a failure
+    /// shows the note; `Stored` and `Skipped` show none.
+    pub const fn on_password_saved(&mut self, p: ProfileId, outcome: SaveOutcome) {
+        self.note = match outcome {
+            SaveOutcome::Failed(e) => Some((p, e)),
+            SaveOutcome::Stored | SaveOutcome::Skipped => None,
+        };
+    }
+
+    /// The user attempt's row of the module docs for a Tunnel state.
+    fn attempt_on_state(&mut self, state: &TunnelState) -> Vec<Effect> {
+        let Some(a) = &mut self.attempt else {
+            return Vec::new();
+        };
+        let p = a.profile;
+        match state {
+            TunnelState::Connecting { profile_id } if *profile_id == p => {
+                a.connecting_seen = true;
+                Vec::new()
+            }
+            TunnelState::Exited {
+                profile_id,
+                reason: ExitReason::AuthFailed,
+                ..
+            } if *profile_id == p && a.connecting_seen => {
+                self.attempt = None;
+                vec![Effect::AskPassword(p, Cause::AuthFailed)]
+            }
+            TunnelState::Exited { profile_id, .. } if *profile_id == p => {
+                if a.connecting_seen {
+                    self.attempt = None;
+                }
+                Vec::new()
+            }
+            TunnelState::Idle {} => {
+                if a.connecting_seen {
+                    self.attempt = None;
+                }
+                Vec::new()
+            }
+            TunnelState::Connecting { .. }
+            | TunnelState::Connected { .. }
+            | TunnelState::Exited { .. }
+            | TunnelState::Disconnecting {} => {
+                self.attempt = None;
+                Vec::new()
+            }
+        }
     }
 
     /// The Profile the Reconnect policy is waiting for or attempting, and whether it is
@@ -429,13 +629,19 @@ impl UiModel {
             self.anim_start = None;
         }
         self.notice = None;
+        if let Some((p, _)) = self.note
+            && !matches!(&state, TunnelState::Connected { profile_id, .. } if *profile_id == p)
+        {
+            self.note = None;
+        }
         self.pending_on_state(&state);
+        let asks = self.attempt_on_state(&state);
         let ended = matches!(state, TunnelState::Idle {} | TunnelState::Exited { .. });
         self.link = Link::Up(state);
         if self.quitting.is_some() && ended {
             return vec![Effect::Exit(0)];
         }
-        Vec::new()
+        asks
     }
 
     /// The Helper could not be reached (or the stream failed). A pending `Connect` or
@@ -468,17 +674,26 @@ impl UiModel {
             }
             MenuId::Profile(p) if self.active() == Some(p) => {
                 let click = self.start_click(Pending::Disconnect(p));
+                self.attempt = None;
+                self.note = None;
                 vec![Effect::Disconnect(p, click)]
             }
             MenuId::Profile(p) => {
                 let click = self.start_click(Pending::Connect(p));
                 self.last_error = None;
                 self.notice = None;
+                self.note = None;
+                self.attempt = Some(UserAttempt {
+                    profile: p,
+                    connecting_seen: false,
+                });
                 vec![Effect::Connect(p, click)]
             }
             MenuId::Disconnect => match self.active() {
                 Some(a) => {
                     let click = self.start_click(Pending::Disconnect(a));
+                    self.attempt = None;
+                    self.note = None;
                     vec![Effect::Disconnect(a, click)]
                 }
                 None => Vec::new(),
@@ -487,7 +702,7 @@ impl UiModel {
             MenuId::Quit if self.tunnel_up() => vec![Effect::AskQuit],
             MenuId::Quit => vec![Effect::Exit(0)],
             MenuId::Settings => vec![Effect::OpenSettings],
-            MenuId::Status | MenuId::NoProfiles => Vec::new(),
+            MenuId::Status | MenuId::Note | MenuId::NoProfiles => Vec::new(),
         }
     }
 
@@ -510,17 +725,22 @@ impl UiModel {
     }
 
     /// How the user Connect of click `click` ended (module table). An outcome whose id is not
-    /// the pending `Connect`'s is ignored.
-    pub fn on_connect_outcome(&mut self, click: ClickId, outcome: ConnectOutcome) {
+    /// the pending `Connect`'s is ignored. `NoPassword` asks for the password (source 1 of the
+    /// module docs).
+    pub fn on_connect_outcome(&mut self, click: ClickId, outcome: ConnectOutcome) -> Vec<Effect> {
         let Some(f) = self.pending else {
-            return;
+            return Vec::new();
         };
         if f.click != click {
-            return;
+            return Vec::new();
         }
         let Pending::Connect(p) = f.what else {
-            return;
+            return Vec::new();
         };
+        if outcome != ConnectOutcome::Sent {
+            self.attempt = None;
+        }
+        let mut effects = Vec::new();
         self.pending = match outcome {
             ConnectOutcome::Sent if !f.fresh => Some(InFlight {
                 what: Pending::Started(p),
@@ -534,7 +754,12 @@ impl UiModel {
                 self.notice = Some(n);
                 None
             }
+            ConnectOutcome::NoPassword => {
+                effects.push(Effect::AskPassword(p, Cause::NoPassword));
+                None
+            }
         };
+        effects
     }
 
     /// The Disconnect command of click `click` returned (whatever its reply), per the module
@@ -680,16 +905,12 @@ impl UiModel {
             TunnelState::Disconnecting {} => (IconKind::Disconnected, "Disconnecting…".to_owned()),
             TunnelState::Idle {} | TunnelState::Exited { .. } => {
                 if let Some(n) = self.notice {
-                    let name = match n {
-                        Notice::NoSavedPassword(id) => self.name(id).unwrap_or("unknown Profile"),
-                        _ => "",
-                    };
                     let icon = if n.is_error() {
                         IconKind::Error
                     } else {
                         IconKind::Disconnected
                     };
-                    (icon, n.text(name))
+                    (icon, n.text().to_owned())
                 } else if let Some(ReconnectView::GaveUp { reason, attempts }) = self.reconnect {
                     let unit = if attempts == 1 { "attempt" } else { "attempts" };
                     (
@@ -714,15 +935,22 @@ impl UiModel {
         } else {
             AnimFrame::A
         };
-        let mut items = vec![
-            ItemSpec::item(MenuId::Status, status.clone(), false, false),
-            ItemSpec::Separator,
-        ];
+        let mut items = vec![ItemSpec::item(MenuId::Status, status.clone(), false, false)];
+        if let Some((_, e)) = self.note {
+            items.push(ItemSpec::item(
+                MenuId::Note,
+                save_note_text(e),
+                false,
+                false,
+            ));
+        }
+        items.push(ItemSpec::Separator);
         let active = self.active();
         let frozen = matches!(self.link, Link::Starting | Link::Down)
             || self.pending.is_some()
             || self.quitting.is_some()
-            || self.trust_busy;
+            || self.trust_busy
+            || self.prompt_open.is_some();
         if self.profiles.is_empty() {
             let label = if self.unreadable {
                 PROFILES_UNREADABLE

@@ -5,8 +5,8 @@
 
 use std::time::{Duration, Instant};
 
+use crate::credentials::CredentialError;
 use crate::ipc::ExitReason;
-use crate::profile::ProfileId;
 
 /// The status-line text of an exit reason, by variant only (closed table): `AuthFailed` →
 /// `authentication failed`; `CertUntrusted` → `server certificate not trusted`; `CertMismatch` →
@@ -26,8 +26,6 @@ pub const fn reason_text(reason: &ExitReason) -> &'static str {
 /// What a user Connect ended with, shown in the status line while no Tunnel runs (closed list).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Notice {
-    /// The Keychain holds no password for this Profile.
-    NoSavedPassword(ProfileId),
     /// The Keychain answered `Locked`.
     KeychainLocked,
     /// The Keychain answered `AccessDenied`.
@@ -47,21 +45,18 @@ pub enum Notice {
 }
 
 impl Notice {
-    /// The status-line text; `name` is the Profile name of `NoSavedPassword`'s id.
+    /// The status-line text.
     #[must_use]
-    pub fn text(self, name: &str) -> String {
+    pub const fn text(self) -> &'static str {
         match self {
-            Self::NoSavedPassword(_) => format!("No saved password for {name}"),
-            Self::KeychainLocked => "Keychain locked".to_owned(),
-            Self::KeychainDenied => "Keychain access denied".to_owned(),
-            Self::KeychainError => "Keychain error".to_owned(),
-            Self::OpenconnectUnavailable => "Error: openconnect unavailable".to_owned(),
-            Self::SpawnFailed => "Error: openconnect could not start".to_owned(),
-            Self::FingerprintUnavailable => {
-                "Error: could not read the server fingerprint".to_owned()
-            }
-            Self::PinNotSaved => "Error: the server fingerprint could not be saved".to_owned(),
-            Self::HelperBusy => "Error: the Helper is busy, try again".to_owned(),
+            Self::KeychainLocked => "Keychain locked",
+            Self::KeychainDenied => "Keychain access denied",
+            Self::KeychainError => "Keychain error",
+            Self::OpenconnectUnavailable => "Error: openconnect unavailable",
+            Self::SpawnFailed => "Error: openconnect could not start",
+            Self::FingerprintUnavailable => "Error: could not read the server fingerprint",
+            Self::PinNotSaved => "Error: the server fingerprint could not be saved",
+            Self::HelperBusy => "Error: the Helper is busy, try again",
         }
     }
 
@@ -76,6 +71,22 @@ impl Notice {
                 | Self::PinNotSaved
                 | Self::HelperBusy
         )
+    }
+}
+
+/// The menu note of a password the prompt could not store (task 012; closed table over
+/// [`CredentialError`]): `Locked` → `Password not saved: Keychain locked`; `AccessDenied` →
+/// `Password not saved: Keychain access denied`; every other error → `Password not saved:
+/// Keychain error`.
+#[must_use]
+pub const fn save_note_text(e: CredentialError) -> &'static str {
+    match e {
+        CredentialError::Locked => "Password not saved: Keychain locked",
+        CredentialError::AccessDenied => "Password not saved: Keychain access denied",
+        CredentialError::NotFound
+        | CredentialError::InvalidInput(_)
+        | CredentialError::InvalidCookie(_)
+        | CredentialError::Other(_) => "Password not saved: Keychain error",
     }
 }
 

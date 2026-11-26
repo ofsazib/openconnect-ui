@@ -47,6 +47,22 @@ pub enum UiMsg {
     ProbeDone(ClickId, probe::ProbeOutcome),
     /// The trust window sent this message (task 013).
     Trust(ocui_core::trust_model::TrustMsg),
+    /// The password prompt sent this message (task 012).
+    Prompt(ocui_core::password_prompt::PromptMsg),
+    /// The answer of the password prompt's Keychain check (task 012).
+    PromptProbe {
+        /// The check.
+        probe: ocui_core::password_prompt::ProbeId,
+        /// Whether a password is stored, or the store's error.
+        result: Result<bool, ocui_core::credentials::CredentialError>,
+    },
+    /// How the Keychain `set` of the prompt's password ended (task 012).
+    PasswordSaved {
+        /// The Profile.
+        profile_id: ocui_core::profile::ProfileId,
+        /// The outcome.
+        outcome: ocui_core::password_prompt::SaveOutcome,
+    },
     /// The login-item worker finished a job (task 021).
     LoginItemDone(ocui_core::login_item::LoginItemResult),
 }

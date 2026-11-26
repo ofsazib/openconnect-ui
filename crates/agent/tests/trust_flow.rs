@@ -80,6 +80,9 @@ impl Desktop for FakeDesktop {
             .pop_front()
             .unwrap_or(MismatchChoice::Cancel)
     }
+    fn choose_xml_file(&self) -> Option<std::path::PathBuf> {
+        None
+    }
 }
 
 struct ChanSink(Mutex<Sender<UiMsg>>);
@@ -636,5 +639,67 @@ fn connect_refused_busy_shows_notice() {
     h.pump_until(|m| matches!(m, UiMsg::ConnectOutcome(..)));
     assert_eq!(h.status(), "Error: the Helper is busy, try again");
     assert!(h.item_enabled(ids[0]));
+    h.shutdown();
+}
+
+/// T55 (§9b 012 dialog connect, §8 012 row; Known limit 7 now covered): the password prompt's
+/// `Connect` of a Profile with no stored pin runs the probe and the trust dialog; the typed
+/// password is never sent, and no Keychain read is made for it.
+#[test]
+fn prompt_connect_of_a_pinless_profile_probes_first() {
+    use ocui_core::password_prompt::PromptMsg;
+    use ocui_core::settings_model::Secret as Field;
+    let (mut h, ids) = harness(&[("Work", "alice", Some(S))]);
+    let work = ids[0];
+    // No saved password: the menu connect opens the prompt.
+    h.creds
+        .inner
+        .delete(
+            work,
+            &ocui_core::profile::Username::try_from("alice").unwrap(),
+        )
+        .unwrap();
+    h.click(work);
+    h.pump_until(|m| matches!(m, UiMsg::ConnectOutcome(..)));
+    assert!(h.ctl().prompt_view().is_some(), "the prompt opened");
+    // The pin is cleared while the prompt is open.
+    h.handle(UiMsg::Menu("settings".into()));
+    settle(&mut h);
+    h.handle(UiMsg::Settings(SettingsMsg::ClearFingerprint));
+    h.handle(UiMsg::Settings(SettingsMsg::Save));
+    h.pump_until(|m| matches!(m, UiMsg::SettingsDone(_)));
+    assert_eq!(h.stored_pin(work), None);
+    assert!(h.ctl().prompt_view().is_some(), "the prompt stays open");
+    h.fake
+        .script(Script::Reply(Reply::Fingerprint { pin: fp(P) }));
+    match h.ctl().prompt_edit() {
+        Some(Field::Edit(b)) => {
+            b.insert_text(PW, 0);
+        }
+        _ => panic!("the field is not editable"),
+    }
+    h.creds.take_log();
+    h.handle(UiMsg::Prompt(PromptMsg::Connect));
+    h.pump_until(|m| matches!(m, UiMsg::ProbeDone(..)));
+    assert_eq!(h.fake.of_kind("ProbeFingerprint").len(), 1);
+    assert!(h.fake.of_kind("Connect").is_empty(), "no password sent");
+    for f in h.fake.frames() {
+        assert!(!String::from_utf8_lossy(&f.raw).contains(PW));
+    }
+    assert!(
+        !h.creds
+            .take_log()
+            .iter()
+            .any(|c| c.starts_with("get(") || c.starts_with("set(")),
+        "no Keychain call for the typed password"
+    );
+    assert_eq!(h.ctl().prompt_view(), None, "the prompt closed");
+    assert_eq!(
+        h.ctl().trust_view(),
+        Some(TrustView::FirstUse {
+            text: "Work · vpn.example.com".into(),
+            pin: P.into()
+        })
+    );
     h.shutdown();
 }

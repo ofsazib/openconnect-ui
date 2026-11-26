@@ -1,6 +1,8 @@
-//! The Settings window's worker (task 011): runs every store and Keychain call of the window on
-//! its own thread, [`WORKER_THREAD`], one [`Job`] at a time and in order, and sends each
-//! [`JobResult`] back as [`UiMsg::SettingsDone`].
+//! The Settings window's worker (task 011): runs every store and Keychain call of the window,
+//! and the password prompt's Keychain check and `set` (task 012), on its own thread,
+//! [`WORKER_THREAD`], one message at a time and in order. It sends each [`JobResult`] back as
+//! [`UiMsg::SettingsDone`], each check's answer as [`UiMsg::PromptProbe`] and each `set`'s
+//! outcome as [`UiMsg::PasswordSaved`].
 //!
 //! [`WorkerCore`] holds the rules (no thread):
 //!
@@ -22,6 +24,13 @@
 //!   `delete_all_for_profile(id)` of that id only.
 //! - `Forget`: the retry list; `delete_all_for_profile(id)`; `has_password`.
 //! - `Duplicate`: 001 `duplicate` only. `Load`: 001 `reload`. `Status`: `has_password`.
+//! - The prompt's `StorePassword { id, username, password }`: `set(id, username)` only while
+//!   Profile `id` is listed in the repo with that username (else `Skipped`, no Keychain call); a
+//!   successful `set` takes `Password(id, username)` off the retry list. The prompt's `Probe`:
+//!   `has_password(id, username)`.
+//! - `ReadImport` (task 033): reads and parses the import source (`ocui_core::import::files`);
+//!   no store write and no Keychain call. `Import`: clash-renames the names against the store's
+//!   list (`import_names`), then 001 `add_many` (one save, all or nothing); no Keychain call.
 //!
 //! A `NotFound` from a delete means done. A Keychain delete that fails for another reason is
 //! kept in the retry list ([`StaleItem`]) and tried again at the start of each later `Save`,
@@ -38,6 +47,8 @@ use std::sync::mpsc;
 use std::thread::{self, JoinHandle};
 
 use ocui_core::credentials::{CredentialError, CredentialStore, Password};
+use ocui_core::import::{ImportError, ImportReport, ImportSource, files, import_names};
+use ocui_core::password_prompt::{ProbeId, SaveOutcome};
 use ocui_core::profile::{
     Fingerprint, LoadError, Profile, ProfileId, ProfileInput, ProfileStore, ServerUrl, StoreError,
     Username,
@@ -84,6 +95,11 @@ pub trait ProfileRepo: Send {
     /// # Errors
     /// 001's refusal.
     fn duplicate(&mut self, id: ProfileId) -> Result<ProfileId, StoreError>;
+    /// 001 `add_many` (one save, all or nothing).
+    ///
+    /// # Errors
+    /// 001's refusal.
+    fn add_many(&mut self, inputs: &[ProfileInput]) -> Result<Vec<ProfileId>, StoreError>;
 }
 
 /// The Agent's [`ProfileStore`]. Each call panics on the main thread in debug builds
@@ -124,6 +140,10 @@ impl ProfileRepo for StoreRepo {
         off_main();
         self.0.duplicate(id)
     }
+    fn add_many(&mut self, inputs: &[ProfileInput]) -> Result<Vec<ProfileId>, StoreError> {
+        off_main();
+        self.0.add_many(inputs)
+    }
 }
 
 /// The store when the Profile folder could not be opened at start: no Profiles, read-only, every
@@ -151,6 +171,9 @@ impl ProfileRepo for UnavailableRepo {
         Err(StoreError::ReadOnly)
     }
     fn duplicate(&mut self, _: ProfileId) -> Result<ProfileId, StoreError> {
+        Err(StoreError::ReadOnly)
+    }
+    fn add_many(&mut self, _: &[ProfileInput]) -> Result<Vec<ProfileId>, StoreError> {
         Err(StoreError::ReadOnly)
     }
 }
@@ -297,6 +320,28 @@ impl WorkerCore {
         });
     }
 
+    /// Stores the prompt's `password` for `id` and `username` when Profile `id` is still listed
+    /// with that username; `Skipped` (no Keychain call) otherwise.
+    pub fn store_password(
+        &mut self,
+        id: ProfileId,
+        username: &Username,
+        password: &Password,
+        repo: &dyn ProfileRepo,
+        creds: &dyn CredentialStore,
+    ) -> SaveOutcome {
+        if saved_username(repo, id).as_ref() != Some(username) {
+            return SaveOutcome::Skipped;
+        }
+        match creds.set(id, username, password) {
+            Ok(()) => {
+                self.written(id, username);
+                SaveOutcome::Stored
+            }
+            Err(e) => SaveOutcome::Failed(e),
+        }
+    }
+
     /// Runs `job` against `repo` and `creds`.
     pub fn run(
         &mut self,
@@ -372,6 +417,11 @@ impl WorkerCore {
                 });
                 Outcome::Forgot { id, result, status }
             }
+            Job::ReadImport { seq, source } => Outcome::ImportRead {
+                seq,
+                result: read_import(&source),
+            },
+            Job::Import { inputs } => import(&inputs, repo),
         };
         JobResult {
             list: repo.list(),
@@ -503,6 +553,55 @@ impl WorkerCore {
     }
 }
 
+/// Reads an import source on this (worker) thread. Panics on the main thread in debug builds
+/// (`import read on the main thread`): it reads files.
+///
+/// # Errors
+/// The source's whole-input refusal.
+pub fn read_import(source: &ImportSource) -> Result<ImportReport, ImportError> {
+    crate::platform::debug_assert_off_main("import read");
+    let result = files::read_source(source);
+    match &result {
+        Ok(r) => tracing::info!(
+            event = "import_read",
+            source = source.tag(),
+            candidates = r.candidates().len(),
+            not_imported = r.not_imported().len()
+        ),
+        Err(e) => tracing::info!(
+            event = "import_read",
+            source = source.tag(),
+            refused = e.tag()
+        ),
+    }
+    result
+}
+
+/// Clash-renames `inputs` against the store's list, then adds them in one save.
+fn import(inputs: &[ProfileInput], repo: &mut dyn ProfileRepo) -> Outcome {
+    let list = repo.list();
+    let names: Vec<&str> = inputs.iter().map(|i| i.name.as_str()).collect();
+    let renamed: Vec<ProfileInput> = inputs
+        .iter()
+        .zip(import_names(&list, &names))
+        .map(|(input, name)| ProfileInput {
+            name: name.map_or_else(|| input.name.clone(), |n| n.as_str().to_owned()),
+            ..input.clone()
+        })
+        .collect();
+    match repo.add_many(&renamed) {
+        Ok(ids) => {
+            let profile_ids: Vec<String> = ids.iter().map(ToString::to_string).collect();
+            tracing::info!(event = "import_saved", count = ids.len(), profile_ids = ?profile_ids);
+            Outcome::Imported(ids)
+        }
+        Err(e) => {
+            tracing::warn!(event = "import_refused", error = %e);
+            Outcome::ImportRefused(e)
+        }
+    }
+}
+
 /// Whether a retry entry's item belongs to a live account of `profiles` (closed table over
 /// [`StaleItem`]): `Password(id, u)` when Profile `id` is saved with username `u`; `AllOf(id)`
 /// when Profile `id` is still listed; `Cookie(id)` never (the worker can't tell an old Session
@@ -523,10 +622,40 @@ fn saved_username(repo: &dyn ProfileRepo, id: ProfileId) -> Option<Username> {
         .map(|p| p.fields().username().clone())
 }
 
+/// What the worker thread takes (closed list).
+enum WorkerMsg {
+    /// A Settings job.
+    Job(Job),
+    /// The prompt's `set` after `Connected`.
+    StorePassword {
+        id: ProfileId,
+        username: Username,
+        password: Password,
+    },
+    /// The prompt's Keychain check.
+    Probe {
+        probe: ProbeId,
+        id: ProfileId,
+        username: Username,
+    },
+}
+
+/// Logs a `set` outcome: ids and the error kind only.
+fn log_saved(id: ProfileId, outcome: SaveOutcome) {
+    match outcome {
+        SaveOutcome::Failed(e) => {
+            tracing::warn!(event = "password_saved", profile_id = %id, outcome = outcome.kind(), error = kind(e));
+        }
+        SaveOutcome::Stored | SaveOutcome::Skipped => {
+            tracing::info!(event = "password_saved", profile_id = %id, outcome = outcome.kind());
+        }
+    }
+}
+
 /// The running worker: a sender and its thread.
 #[derive(Debug)]
 pub struct SettingsWorker {
-    tx: mpsc::Sender<Job>,
+    tx: mpsc::Sender<WorkerMsg>,
     thread: JoinHandle<WorkerCore>,
 }
 
@@ -541,7 +670,7 @@ impl SettingsWorker {
         creds: Arc<dyn CredentialStore>,
         sink: Arc<dyn UiSink>,
     ) -> io::Result<Self> {
-        let (tx, rx) = mpsc::channel::<Job>();
+        let (tx, rx) = mpsc::channel::<WorkerMsg>();
         let dispatch = tracing::dispatcher::get_default(Clone::clone);
         let thread = thread::Builder::new()
             .name(WORKER_THREAD.to_owned())
@@ -549,9 +678,41 @@ impl SettingsWorker {
                 tracing::dispatcher::with_default(&dispatch, || {
                     let mut repo = repo;
                     let mut core = WorkerCore::new();
-                    for job in rx {
-                        let result = core.run(job, repo.as_mut(), creds.as_ref());
-                        let _ = sink.send(UiMsg::SettingsDone(Box::new(result)));
+                    for msg in rx {
+                        let reply = match msg {
+                            WorkerMsg::Job(job) => {
+                                let result = core.run(job, repo.as_mut(), creds.as_ref());
+                                UiMsg::SettingsDone(Box::new(result))
+                            }
+                            WorkerMsg::StorePassword {
+                                id,
+                                username,
+                                password,
+                            } => {
+                                let outcome = core.store_password(
+                                    id,
+                                    &username,
+                                    &password,
+                                    repo.as_ref(),
+                                    creds.as_ref(),
+                                );
+                                drop(password);
+                                log_saved(id, outcome);
+                                UiMsg::PasswordSaved {
+                                    profile_id: id,
+                                    outcome,
+                                }
+                            }
+                            WorkerMsg::Probe {
+                                probe,
+                                id,
+                                username,
+                            } => UiMsg::PromptProbe {
+                                probe,
+                                result: creds.has_password(id, &username),
+                            },
+                        };
+                        let _ = sink.send(reply);
                     }
                     core
                 })
@@ -562,7 +723,33 @@ impl SettingsWorker {
     /// Queues `job` without blocking; `false` when the thread has ended.
     #[must_use]
     pub fn send(&self, job: Job) -> bool {
-        self.tx.send(job).is_ok()
+        self.tx.send(WorkerMsg::Job(job)).is_ok()
+    }
+
+    /// Queues the prompt's `set` of `password` for `id` and `username` (task 012) without
+    /// blocking; `false` when the thread has ended (the password is then dropped).
+    #[must_use]
+    pub fn store_password(&self, id: ProfileId, username: Username, password: Password) -> bool {
+        self.tx
+            .send(WorkerMsg::StorePassword {
+                id,
+                username,
+                password,
+            })
+            .is_ok()
+    }
+
+    /// Queues the prompt's Keychain check `probe` of `id` and `username` without blocking;
+    /// `false` when the thread has ended.
+    #[must_use]
+    pub fn probe(&self, probe: ProbeId, id: ProfileId, username: Username) -> bool {
+        self.tx
+            .send(WorkerMsg::Probe {
+                probe,
+                id,
+                username,
+            })
+            .is_ok()
     }
 
     /// Stops taking jobs, lets the thread run the queued ones and returns its state; `None` when

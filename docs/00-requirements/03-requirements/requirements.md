@@ -131,7 +131,7 @@ item n of its _Features_ list.
 | FR-PROF-002 | Profiles stored as TOML in `~/Library/Application Support/<app>/profiles.toml`, with no secrets in it | §F2 | p01-mvp | 001 | Implemented |
 | FR-CRED-001 | Password stored per Profile as a Keychain generic-password item (service = bundle id, account = `profile-id:username`) | §F3 | p01-mvp | 004 | Implemented |
 | FR-CRED-002 | "Remember password" toggle and "Forget password" action per Profile | §F3 | p01-mvp | 011 | Implemented |
-| FR-CRED-003 | Password prompt dialog when none is stored or authentication fails | §F3 | p01-mvp | 012 | Planned |
+| FR-CRED-003 | Password prompt dialog when none is stored or authentication fails | §F3 | p01-mvp | 012 | Implemented |
 | FR-CONN-001 | Connect and disconnect through the Helper, with clean teardown (SIGINT → wait → SIGTERM) so routes and DNS are restored | §F4 | p01-mvp | 006, 009 | Implemented |
 | FR-RECON-001 | Short drops handled by openconnect's own `--reconnect-timeout` | §F5 | p01-mvp | 005 | Implemented |
 | FR-RECON-002 | On unexpected Tunnel exit, retry with exponential backoff and jitter (e.g. 2 s → 60 s cap), reusing the Session cookie first, then full authentication | §F5 | p01-mvp | 008, 010 | Implemented |
@@ -160,7 +160,7 @@ item n of its _Features_ list.
 | ID | Requirement | Spec | Epic | Tasks | Status |
 | --- | --- | --- | --- | --- | --- |
 | FR-NET-003 | Kill switch: pf rules block non-Tunnel traffic while "connected" is the desired state | §F16 | p03-hardening-release | 032 | Planned |
-| FR-IMP-001 | Import Profiles from AnyConnect XML and from openconnect command lines | §F17 | p03-hardening-release | 033 | Planned |
+| FR-IMP-001 | Import Profiles from AnyConnect XML and from openconnect command lines | §F17 | p03-hardening-release | 033 | Implemented |
 | FR-UPD-001 | Auto-update from a Sparkle-compatible appcast; signed and notarized DMG built by CI | §F18 | p03-hardening-release | 034, 035 | Planned |
 | FR-CLI-001 | CLI companion (`ocui connect work`) talking to the same Helper | §F19 | p03-hardening-release | 036 | Planned |
 
