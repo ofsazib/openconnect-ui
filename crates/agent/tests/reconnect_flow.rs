@@ -16,6 +16,12 @@
     reason = "the support module is shared with menu_flow, which uses the rest"
 )]
 mod fake_helper;
+#[path = "support/notifier.rs"]
+#[allow(
+    dead_code,
+    reason = "the support module is shared with menu_flow, which uses the rest"
+)]
+mod notifier;
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -292,6 +298,7 @@ struct Harness {
     rx: Receiver<UiMsg>,
     clock: FakeClock,
     view: Option<ReconnectView>,
+    notifier: notifier::RecordingNotifier,
 }
 
 fn harness(fake: &FakeHelper, profiles: Vec<Profile>, store: Arc<dyn CredentialStore>) -> Harness {
@@ -345,6 +352,7 @@ fn harness_full(
 ) -> Harness {
     let (tx, rx) = mpsc::channel();
     let clock = FakeClock::new(wall0);
+    let notifier = notifier::RecordingNotifier::new(notifier::Mode::Grant);
     let socket: SocketPath = fake.path().to_str().unwrap().parse().unwrap();
     let ctl = Controller::new(ControllerDeps {
         socket,
@@ -364,6 +372,7 @@ fn harness_full(
         monitors,
         suspend_wait,
         login_item: Arc::new(NoLoginItem),
+        notifier: notifier.boxed(),
     })
     .unwrap();
     Harness {
@@ -371,6 +380,7 @@ fn harness_full(
         rx,
         clock,
         view: None,
+        notifier,
     }
 }
 
@@ -433,6 +443,22 @@ impl Harness {
 
     fn shutdown(&mut self) {
         let _ = self.ctl.take().unwrap().shutdown();
+    }
+
+    /// Feeds worker messages until the fake notifier holds `n` posts (task 015).
+    fn pump_posts(&mut self, n: usize) {
+        while self.notifier.posts().len() < n {
+            let msg = self
+                .rx
+                .recv_timeout(WAIT)
+                .expect("no worker message within 10 s");
+            self.handle(msg);
+        }
+    }
+
+    /// The titles posted so far (task 015).
+    fn titles(&self) -> Vec<String> {
+        self.notifier.titles()
     }
 }
 
@@ -1711,4 +1737,328 @@ fn wake_resume_needs_a_stored_pin() {
         }
         h.shutdown();
     }
+}
+
+// ---- Task 015: notifications through the driver (`015-log-plan.md`). ----
+
+const LOST: &str = "Connection to Work lost — reconnecting";
+
+fn connected_ip(i: &str, ip: &str, since: u64) -> TunnelState {
+    TunnelState::Connected {
+        profile_id: id(i),
+        ip: ip.parse().unwrap(),
+        since,
+    }
+}
+
+/// Runs attempt `n` (its delay `d` first) to a Tunnel that ends while connecting.
+fn fail_attempt(h: &mut Harness, fake: &FakeHelper, n: u32, d: u64) {
+    h.clock.advance(Duration::from_secs(d));
+    fake.wait_for("Connect", usize::try_from(n).unwrap());
+    h.pump_view(|v| is_attempting(v, n));
+    publish(fake, connecting(P1));
+    let at = h.clock.wall();
+    publish(fake, exited(P1, net(), at, false));
+}
+
+/// Runs attempt `n` (its delay `d` first) to `Connected` with `ip`.
+fn recover(h: &mut Harness, fake: &FakeHelper, n: u32, d: u64, ip: &str) {
+    h.clock.advance(Duration::from_secs(d));
+    fake.wait_for("Connect", usize::try_from(n).unwrap());
+    h.pump_view(|v| is_attempting(v, n));
+    publish(fake, connecting(P1));
+    publish(fake, connected_ip(P1, ip, h.clock.wall()));
+}
+
+/// T3 / T11 / T14 (AC2, AC6): drop, 5 failed attempts, recovery → exactly `lost` and
+/// `Reconnected`, identifier P1, the new IP in the body; no stored secret in any post or
+/// notice log line.
+#[test]
+fn episode_posts_lost_then_reconnected() {
+    let logs = ocui_test_support::capture_logs();
+    let p = work();
+    let (fake, mut h) = connected_then_drop(Arc::new(TestStore::with(&p, Some(CK1))), vec![p]);
+    h.pump_posts(1);
+    let delays = [2u64, 4, 8, 16, 32];
+    for (i, d) in delays.iter().enumerate() {
+        let n = u32::try_from(i + 1).unwrap();
+        fail_attempt(&mut h, &fake, n, *d);
+        h.pump_view(|v| is_waiting(v, n + 1));
+    }
+    recover(&mut h, &fake, 6, 60, "10.0.0.9");
+    h.pump_posts(2);
+    h.drain_quiet();
+    h.shutdown();
+    let posts = h.notifier.posts();
+    assert_eq!(h.titles(), [LOST, "Reconnected to Work"]);
+    assert!(
+        posts
+            .iter()
+            .all(|x| x.identifier == P1 && x.thread_id == P1)
+    );
+    assert_eq!(posts[1].body, "10.0.0.9");
+    for x in &posts {
+        for planted in [PW, CK1, "vpn.example.com"] {
+            assert!(!x.title.contains(planted) && !x.body.contains(planted));
+        }
+    }
+    let text = logs.text();
+    let lines: Vec<_> = text
+        .lines()
+        .filter(|l| l.contains("notice_emitted") || l.contains("notice_posted"))
+        .collect();
+    assert_eq!(lines.len(), 4, "{text}");
+    for l in lines {
+        assert!(l.contains(P1), "{l}");
+        for absent in ["Work", "10.0.0.9", PW, CK1] {
+            assert!(!l.contains(absent), "{l}");
+        }
+    }
+}
+
+/// T5 (AC3): 8 failures → `lost`, then one `Couldn't connect … reconnect failed`; nothing
+/// more later.
+#[test]
+fn give_up_posts_one_couldnt_connect() {
+    let p = work();
+    let (fake, mut h) = connected_then_drop(Arc::new(TestStore::with(&p, None)), vec![p]);
+    let delays = [2u64, 4, 8, 16, 32, 60, 60, 60];
+    for (i, d) in delays.iter().enumerate() {
+        let n = u32::try_from(i + 1).unwrap();
+        fail_attempt(&mut h, &fake, n, *d);
+        if n < 8 {
+            h.pump_view(|v| is_waiting(v, n + 1));
+        }
+    }
+    h.pump_posts(2);
+    h.clock.advance(Duration::from_secs(3600));
+    let at = h.clock.wall();
+    publish(&fake, exited(P1, net(), at, false));
+    h.drain_quiet();
+    assert_eq!(
+        h.titles(),
+        [LOST, "Couldn't connect to Work: reconnect failed"]
+    );
+    h.shutdown();
+}
+
+/// T7 (§8, §9b 012): a give-up for `AuthFailed` posts once, and the password prompt opens.
+#[test]
+fn give_up_auth_failed_posts_once_and_prompts() {
+    let p = work();
+    let (fake, mut h) = connected_then_drop(Arc::new(TestStore::with(&p, None)), vec![p]);
+    h.clock.advance(Duration::from_secs(2));
+    fake.wait_for("Connect", 1);
+    h.pump_view(|v| is_attempting(v, 1));
+    publish(&fake, connecting(P1));
+    let at = h.clock.wall();
+    publish(&fake, exited(P1, ExitReason::AuthFailed, at, false));
+    h.pump_posts(2);
+    h.drain_quiet();
+    assert_eq!(
+        h.titles(),
+        [LOST, "Couldn't connect to Work: authentication failed"]
+    );
+    assert!(h.ctl.as_ref().unwrap().prompt_view().is_some());
+    h.shutdown();
+}
+
+/// T15 (§8): the Profile deleted during the run → nothing more is posted (`lost` stays).
+#[test]
+fn profile_deleted_during_run_posts_nothing_more() {
+    let p = work();
+    let (fake, mut h) = connected_then_drop(Arc::new(TestStore::with(&p, None)), vec![p]);
+    h.pump_posts(1);
+    h.handle(settings_done(Vec::new()));
+    h.pump_view(|v| v.is_none());
+    h.clock.advance(Duration::from_secs(3600));
+    h.drain_quiet();
+    assert_eq!(h.titles(), [LOST]);
+    assert_eq!(fake.of_kind("Connect").len(), 0);
+    h.shutdown();
+}
+
+/// T17 (D3): the sleep pause posts nothing; the wake run's `Connected` posts `Reconnected`.
+#[test]
+fn sleep_posts_nothing_wake_posts_reconnected() {
+    let p = work();
+    let (fake, mut h, monitor) = sys_harness(
+        connected(P1),
+        Arc::new(TestStore::with(&p, None)),
+        Duration::from_secs(10),
+    );
+    monitor.emit(SystemEvent::WillSleep);
+    fake.wait_for("Suspend", 1);
+    publish(&fake, TunnelState::Disconnecting {});
+    publish(&fake, suspended(P1, W));
+    h.pump_view(|v| matches!(v, Some(ReconnectView::Suspended { .. })));
+    h.pump_until(|m| matches!(m, UiMsg::State(TunnelState::Suspended { .. })));
+    h.drain_quiet();
+    assert_eq!(h.titles().len(), 0);
+    monitor.emit(SystemEvent::DidWake);
+    fake.wait_for("Connect", 1);
+    h.pump_view(|v| is_attempting(v, 1));
+    publish(&fake, connecting(P1));
+    publish(&fake, connected_ip(P1, "10.0.0.4", W + 10));
+    h.pump_posts(1);
+    h.drain_quiet();
+    assert_eq!(h.titles(), ["Reconnected to Work"]);
+    h.shutdown();
+}
+
+/// T18: the first state `Connected` at start posts nothing; a later drop posts exactly `lost`
+/// (positive control).
+#[test]
+fn start_connected_is_silent_then_drop_posts_lost() {
+    let p = work();
+    let fake = FakeHelper::start(Some(connected(P1)));
+    let mut h = harness(&fake, vec![p.clone()], Arc::new(TestStore::with(&p, None)));
+    h.pump_state();
+    h.drain_quiet();
+    assert_eq!(h.titles().len(), 0);
+    let at = h.clock.wall();
+    publish(&fake, exited(P1, net(), at, true));
+    h.pump_posts(1);
+    h.drain_quiet();
+    assert_eq!(h.titles(), [LOST]);
+    h.shutdown();
+}
+
+/// T19 (D9): a user connect of a Profile deleted before its `Connected` posts nothing; one
+/// `notice_skipped` debug line with the kind.
+#[test]
+fn unknown_profile_posts_nothing() {
+    let logs = ocui_test_support::capture_logs();
+    let p = work();
+    let fake = FakeHelper::start(Some(TunnelState::Idle {}));
+    let mut h = harness(&fake, vec![p.clone()], Arc::new(TestStore::with(&p, None)));
+    h.pump_state();
+    h.handle(UiMsg::Menu(pid(P1)));
+    h.pump_until(|m| matches!(m, UiMsg::ConnectOutcome(..)));
+    h.handle(settings_done(Vec::new()));
+    publish(&fake, connecting(P1));
+    publish(&fake, connected(P1));
+    h.pump_until(|m| matches!(m, UiMsg::State(TunnelState::Connected { .. })));
+    wait_logged(&logs, "notice_skipped", 1);
+    h.drain_quiet();
+    assert_eq!(h.titles().len(), 0);
+    let text = logs.text();
+    let line = text.lines().find(|l| l.contains("notice_skipped")).unwrap();
+    assert!(
+        line.contains("DEBUG") && line.contains("kind=\"connected\"") && line.contains(P1),
+        "{line}"
+    );
+    h.shutdown();
+}
+
+/// T23 (F2): network lost while connected, the Tunnel ends (run starts offline), network back,
+/// recovery → exactly `lost` and `Reconnected` with the new IP.
+#[test]
+fn network_loss_episode_posts_lost_then_reconnected() {
+    let logs = ocui_test_support::capture_logs();
+    let p = work();
+    let (fake, mut h, monitor) = sys_harness(
+        connected(P1),
+        Arc::new(TestStore::with(&p, None)),
+        Duration::from_secs(10),
+    );
+    monitor.emit(no_path());
+    wait_logged(&logs, "network_sample", 1);
+    let at = h.clock.wall();
+    publish(&fake, exited(P1, net(), at, true));
+    h.pump_view(|v| matches!(v, Some(ReconnectView::Offline { attempt: 1, .. })));
+    h.pump_posts(1);
+    monitor.emit(path("en0", "192.168.1.1"));
+    wait_logged(&logs, "network_sample", 2);
+    h.clock.advance(Duration::from_secs(2));
+    fake.wait_for("Connect", 1);
+    h.pump_view(|v| is_attempting(v, 1));
+    publish(&fake, connecting(P1));
+    publish(&fake, connected_ip(P1, "10.0.0.8", W + 5));
+    h.pump_posts(2);
+    h.drain_quiet();
+    assert_eq!(h.titles(), [LOST, "Reconnected to Work"]);
+    assert_eq!(h.notifier.posts()[1].body, "10.0.0.8");
+    h.shutdown();
+}
+
+/// T24 (F2, D10): a network change with a live Tunnel (the `Kick`) and its new `Connected`
+/// post nothing; a later drop posts exactly `lost` (positive control).
+#[test]
+fn network_change_kick_posts_nothing() {
+    let logs = ocui_test_support::capture_logs();
+    let p = work();
+    let (fake, mut h, monitor) = sys_harness(
+        connected(P1),
+        Arc::new(TestStore::with(&p, None)),
+        Duration::from_secs(10),
+    );
+    monitor.emit(path("en0", "192.168.1.1"));
+    monitor.emit(path("en1", "192.168.2.1"));
+    wait_logged(&logs, "network_sample", 2);
+    h.clock.advance(Duration::from_secs(2));
+    fake.wait_for("Kick", 1);
+    publish(&fake, connected_ip(P1, "10.0.0.6", W + 3));
+    h.pump_until(|m| matches!(m, UiMsg::State(TunnelState::Connected { .. })));
+    h.drain_quiet();
+    assert_eq!(h.titles().len(), 0);
+    let at = h.clock.wall();
+    publish(&fake, exited(P1, net(), at, true));
+    h.pump_posts(1);
+    h.drain_quiet();
+    assert_eq!(h.titles(), [LOST]);
+    h.shutdown();
+}
+
+/// T25 (F4): a Profile added in Settings after start is notified by its name.
+#[test]
+fn profile_added_after_start_is_notified() {
+    let (w, home) = (work(), home());
+    let store = Arc::new(TestStore::with(&w, None));
+    store.add(&home);
+    let fake = FakeHelper::start(Some(TunnelState::Idle {}));
+    let mut h = harness(&fake, vec![w.clone()], store);
+    h.pump_state();
+    h.handle(settings_done(vec![w, home]));
+    h.handle(UiMsg::Menu(pid(P2)));
+    h.pump_until(|m| matches!(m, UiMsg::ConnectOutcome(..)));
+    publish(&fake, connecting(P2));
+    publish(&fake, connected(P2));
+    h.pump_posts(1);
+    h.drain_quiet();
+    assert_eq!(h.titles(), ["Connected to Home"]);
+    assert_eq!(h.notifier.posts()[0].identifier, P2);
+    h.shutdown();
+}
+
+/// T26 (F4): a Profile renamed before a drop is notified by its new name.
+#[test]
+fn rename_before_drop_uses_new_name() {
+    let p = work();
+    let office = profile(P1, "Office", "u", "vpn.example.com");
+    let fake = FakeHelper::start(Some(connected(P1)));
+    let mut h = harness(&fake, vec![p.clone()], Arc::new(TestStore::with(&p, None)));
+    h.pump_state();
+    h.handle(settings_done(vec![office]));
+    let at = h.clock.wall();
+    publish(&fake, exited(P1, net(), at, true));
+    h.pump_posts(1);
+    assert_eq!(h.titles(), ["Connection to Office lost — reconnecting"]);
+    h.shutdown();
+}
+
+/// T27 (F4): a Profile renamed during an episode → `lost` with the old name, `Reconnected`
+/// with the new one.
+#[test]
+fn rename_during_episode_uses_new_name() {
+    let p = work();
+    let office = profile(P1, "Office", "u", "vpn.example.com");
+    let (fake, mut h) = connected_then_drop(Arc::new(TestStore::with(&p, None)), vec![p]);
+    h.pump_posts(1);
+    h.handle(settings_done(vec![office]));
+    recover(&mut h, &fake, 1, 2, "10.0.0.2");
+    h.pump_posts(2);
+    h.drain_quiet();
+    assert_eq!(h.titles(), [LOST, "Reconnected to Office"]);
+    h.shutdown();
 }

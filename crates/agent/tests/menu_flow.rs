@@ -11,6 +11,8 @@
 
 #[path = "support/fake_helper.rs"]
 mod fake_helper;
+#[path = "support/notifier.rs"]
+mod notifier;
 
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
@@ -21,6 +23,7 @@ use std::time::{Duration, Instant};
 use agent::runtime::{UiMsg, UiSink};
 use agent::ui::controller::{Control, Controller, ControllerDeps, Desktop, wall_now};
 use fake_helper::{FakeHelper, Script};
+use notifier::{Mode, RecordingNotifier};
 use ocui_core::credentials::{
     CredentialError, CredentialStore, MemoryCredentialStore, Password, PasswordRule, SessionCookie,
 };
@@ -37,6 +40,8 @@ const P2: &str = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2";
 const UNKNOWN: &str = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb9";
 const PW: &str = "PLANTED-pw-009";
 const WAIT: Duration = Duration::from_secs(10);
+/// How long a test watches for a message that must not come.
+const QUIET: Duration = Duration::from_millis(300);
 
 fn id(s: &str) -> ProfileId {
     ProfileId::parse(s).unwrap()
@@ -220,6 +225,7 @@ struct Harness {
     rx: Receiver<UiMsg>,
     t0: Instant,
     desktop: FakeDesktop,
+    notifier: RecordingNotifier,
 }
 
 fn socket_of(path: &Path) -> SocketPath {
@@ -232,6 +238,17 @@ fn harness(
     store: Arc<dyn CredentialStore>,
     log_dir: Option<PathBuf>,
 ) -> Harness {
+    harness_notified(socket, profiles, store, log_dir, Mode::Grant)
+}
+
+fn harness_notified(
+    socket: &Path,
+    profiles: Vec<Profile>,
+    store: Arc<dyn CredentialStore>,
+    log_dir: Option<PathBuf>,
+    mode: Mode,
+) -> Harness {
+    let notifier = RecordingNotifier::new(mode);
     let (tx, rx) = mpsc::channel();
     let desktop = FakeDesktop::default();
     let t0 = Instant::now();
@@ -253,6 +270,7 @@ fn harness(
         marker_dir: None,
         monitors: Vec::new(),
         suspend_wait: Duration::from_secs(10),
+        notifier: notifier.boxed(),
     })
     .unwrap();
     Harness {
@@ -260,6 +278,7 @@ fn harness(
         rx,
         t0,
         desktop,
+        notifier,
     }
 }
 
@@ -289,6 +308,30 @@ impl Harness {
 
     fn pump_state(&mut self) -> Control {
         self.pump_until(|m| matches!(m, UiMsg::State(_)))
+    }
+
+    /// Feeds worker messages until the fake notifier holds `n` posts.
+    fn pump_posts(&mut self, n: usize) {
+        while self.notifier.posts().len() < n {
+            let msg = self
+                .rx
+                .recv_timeout(WAIT)
+                .expect("no worker message within 10 s");
+            self.handle(msg);
+        }
+    }
+
+    /// Feeds every message that arrives within `QUIET`.
+    fn drain_quiet(&mut self) {
+        let end = Instant::now() + QUIET;
+        while let Some(left) = end.checked_duration_since(Instant::now()) {
+            match self.rx.recv_timeout(left) {
+                Ok(msg) => {
+                    self.handle(msg);
+                }
+                Err(_) => return,
+            }
+        }
     }
 
     fn pump_outcome(&mut self) -> Control {
@@ -1156,4 +1199,327 @@ fn guard3_stale_state_around_sent_sends_one_connect() {
             "{start:?} / {during:?} / {after:?}"
         );
     }
+}
+
+// ---- Task 015: notifications through the controller (`015-log-plan.md`). ----
+
+fn publish(fake: &FakeHelper, state: TunnelState) {
+    fake.publish(&Reply::StateChanged { state });
+}
+
+fn connecting(i: &str) -> TunnelState {
+    TunnelState::Connecting { profile_id: id(i) }
+}
+
+/// Clicks Work, lets the Helper accept, publishes `Connecting` then `Connected` and waits for
+/// the `n`-th post.
+fn user_connect(h: &mut Harness, fake: &FakeHelper, n: usize) {
+    h.handle(menu(&pid(P1)));
+    h.pump_outcome();
+    publish(fake, connecting(P1));
+    publish(fake, connected(P1, "10.0.0.5"));
+    h.pump_posts(n);
+}
+
+/// A harness whose store `get` fails with `err`.
+fn refusing(fake: &FakeHelper, err: CredentialError, mode: Mode) -> Harness {
+    let store = TestStore {
+        get_error: Some(err),
+        ..TestStore::default()
+    };
+    harness_notified(fake.path(), vec![work()], Arc::new(store), None, mode)
+}
+
+/// T6 (app), §8: a user connect whose Tunnel ends before `Connected` posts one `Couldn't
+/// connect` with 009's reason text; the password prompt opens too (012).
+#[test]
+fn user_connect_auth_failure_posts_one_notice() {
+    let fake = FakeHelper::start(Some(TunnelState::Idle {}));
+    let p = work();
+    let mut h = harness(
+        fake.path(),
+        vec![p.clone()],
+        Arc::new(TestStore::with_password(&p, PW)),
+        None,
+    );
+    h.pump_state();
+    h.handle(menu(&pid(P1)));
+    h.pump_outcome();
+    publish(&fake, connecting(P1));
+    publish(&fake, exited(P1));
+    h.pump_posts(1);
+    h.drain_quiet();
+    assert_eq!(
+        h.notifier.titles(),
+        ["Couldn't connect to Work: authentication failed"]
+    );
+    assert!(h.ctl().prompt_view().is_some());
+    h.shutdown();
+}
+
+/// T29, F1: each Connect refused before a Tunnel starts posts exactly one `Couldn't connect`
+/// with table C's text, identifier P1.
+#[test]
+fn refused_connect_posts_one_notice_per_kind() {
+    let keychain = [
+        (CredentialError::Locked, "Keychain locked"),
+        (CredentialError::AccessDenied, "Keychain access denied"),
+        (CredentialError::Other(-1), "Keychain error"),
+    ];
+    for (err, text) in keychain {
+        let fake = FakeHelper::start(Some(TunnelState::Idle {}));
+        let mut h = refusing(&fake, err, Mode::Grant);
+        h.pump_state();
+        h.handle(menu(&pid(P1)));
+        h.pump_posts(1);
+        h.drain_quiet();
+        let posts = h.notifier.posts();
+        assert_eq!(posts.len(), 1, "{err:?}");
+        assert_eq!(posts[0].title, format!("Couldn't connect to Work: {text}"));
+        assert_eq!(posts[0].identifier, P1);
+        assert_eq!(posts[0].body, "");
+        h.shutdown();
+    }
+    let helper: Vec<(Script, &str)> = vec![
+        (
+            Script::Reply(Reply::Refused {
+                error: TunnelError::OpenconnectUnavailable {
+                    reason: UnavailableReason::Pin,
+                },
+            }),
+            "openconnect unavailable",
+        ),
+        (
+            Script::Reply(Reply::Refused {
+                error: TunnelError::SpawnFailed,
+            }),
+            "openconnect could not start",
+        ),
+        (
+            Script::Reply(Reply::Refused {
+                error: TunnelError::Busy,
+            }),
+            "the Helper is busy, try again",
+        ),
+        (Script::Close, "Helper not running"),
+    ];
+    for (script, text) in helper {
+        let fake = FakeHelper::start(Some(TunnelState::Idle {}));
+        fake.script(script);
+        let p = work();
+        let mut h = harness(
+            fake.path(),
+            vec![p.clone()],
+            Arc::new(TestStore::with_password(&p, PW)),
+            None,
+        );
+        h.pump_state();
+        h.handle(menu(&pid(P1)));
+        h.pump_posts(1);
+        h.drain_quiet();
+        assert_eq!(
+            h.notifier.titles(),
+            [format!("Couldn't connect to Work: {text}")]
+        );
+        h.shutdown();
+    }
+}
+
+/// T29b: `NoPassword` and `AlreadyConnected` post nothing; after `AlreadyConnected` (the
+/// refused click is forgotten) a Helper `Connecting` → `Connected` the user did not start posts
+/// nothing either; a later user connect posts `Connected` (positive control).
+#[test]
+fn no_password_and_already_connected_post_nothing() {
+    let fake = FakeHelper::start(Some(TunnelState::Idle {}));
+    let mut h = harness(
+        fake.path(),
+        vec![work()],
+        Arc::new(TestStore::default()),
+        None,
+    );
+    h.pump_state();
+    h.handle(menu(&pid(P1)));
+    h.pump_outcome();
+    h.drain_quiet();
+    assert!(h.ctl().prompt_view().is_some());
+    assert_eq!(h.notifier.posts().len(), 0);
+    h.shutdown();
+
+    let fake = FakeHelper::start(Some(TunnelState::Idle {}));
+    fake.script(Script::Reply(Reply::Refused {
+        error: TunnelError::AlreadyConnected,
+    }));
+    let p = work();
+    let mut h = harness(
+        fake.path(),
+        vec![p.clone()],
+        Arc::new(TestStore::with_password(&p, PW)),
+        None,
+    );
+    h.pump_state();
+    h.handle(menu(&pid(P1)));
+    h.pump_outcome();
+    publish(&fake, connecting(P1));
+    publish(&fake, connected(P1, "10.0.0.4"));
+    h.pump_until(|m| matches!(m, UiMsg::State(TunnelState::Connected { .. })));
+    h.drain_quiet();
+    assert_eq!(h.notifier.posts().len(), 0);
+    publish(&fake, TunnelState::Idle {});
+    h.pump_state();
+    user_connect(&mut h, &fake, 1);
+    assert_eq!(h.notifier.titles(), ["Connected to Work"]);
+    assert_eq!(h.notifier.posts()[0].body, "10.0.0.5");
+    h.shutdown();
+}
+
+/// Coordinator note 2: a Connect refused before a Tunnel (Keychain locked) followed by a
+/// `Connecting` → `Connected` the user did not start posts no `Connected` notice.
+#[test]
+fn refused_connect_then_foreign_connect_posts_no_connected() {
+    let fake = FakeHelper::start(Some(TunnelState::Idle {}));
+    let mut h = refusing(&fake, CredentialError::Locked, Mode::Grant);
+    h.pump_state();
+    h.handle(menu(&pid(P1)));
+    h.pump_posts(1);
+    publish(&fake, connecting(P1));
+    publish(&fake, connected(P1, "10.0.0.4"));
+    h.pump_until(|m| matches!(m, UiMsg::State(TunnelState::Connected { .. })));
+    h.drain_quiet();
+    assert_eq!(
+        h.notifier.titles(),
+        ["Couldn't connect to Work: Keychain locked"]
+    );
+    h.shutdown();
+}
+
+/// P16: an outcome of a click that is not the one in flight posts nothing; the click in flight
+/// still posts.
+#[test]
+fn stale_click_outcome_posts_nothing() {
+    let fake = FakeHelper::start(Some(TunnelState::Idle {}));
+    let mut h = refusing(&fake, CredentialError::Locked, Mode::Grant);
+    h.pump_state();
+    h.handle(menu(&pid(P1)));
+    let first = loop {
+        let msg = h.rx.recv_timeout(WAIT).unwrap();
+        let hit = matches!(msg, UiMsg::ConnectOutcome(..));
+        h.handle(msg.clone());
+        if hit {
+            break msg;
+        }
+    };
+    h.pump_posts(1);
+    // A second click is in flight; the first click's outcome comes again.
+    h.handle(menu(&pid(P1)));
+    h.handle(first);
+    assert_eq!(h.notifier.posts().len(), 1);
+    h.pump_posts(2);
+    h.drain_quiet();
+    assert_eq!(h.notifier.posts().len(), 2);
+    h.shutdown();
+}
+
+/// T9: denied → one request, one `notifications_off` info line, no post for three notices.
+#[test]
+fn denied_logs_once_and_posts_nothing() {
+    let logs = ocui_test_support::capture_logs();
+    let fake = FakeHelper::start(Some(TunnelState::Idle {}));
+    let mut h = refusing(&fake, CredentialError::Locked, Mode::Deny);
+    h.pump_state();
+    for _ in 0..3 {
+        h.handle(menu(&pid(P1)));
+        h.pump_outcome();
+    }
+    h.drain_quiet();
+    h.shutdown();
+    assert_eq!(h.notifier.requests(), 1);
+    assert_eq!(h.notifier.posts().len(), 0);
+    let text = logs.text();
+    let off: Vec<_> = text
+        .lines()
+        .filter(|l| l.contains("event=\"notifications_off\""))
+        .collect();
+    assert_eq!(off.len(), 1, "{text}");
+    assert!(
+        off[0].contains(" INFO ") && off[0].contains("reason=\"denied\""),
+        "{}",
+        off[0]
+    );
+}
+
+/// T13a: posts run on the thread that calls `Controller::handle` (the main thread in the app),
+/// for a driver notice and a refused click's notice.
+#[test]
+fn post_runs_on_the_handling_thread() {
+    let fake = FakeHelper::start(Some(TunnelState::Idle {}));
+    let p = work();
+    let mut h = harness(
+        fake.path(),
+        vec![p.clone()],
+        Arc::new(TestStore::with_password(&p, PW)),
+        None,
+    );
+    h.pump_state();
+    user_connect(&mut h, &fake, 1);
+    let here = std::thread::current().id();
+    assert_eq!(h.notifier.posts()[0].thread, here);
+    assert_eq!(h.notifier.posts()[0].identifier, P1);
+    assert_eq!(h.notifier.posts()[0].thread_id, P1);
+    h.shutdown();
+    let fake = FakeHelper::start(Some(TunnelState::Idle {}));
+    let mut h = refusing(&fake, CredentialError::Locked, Mode::Grant);
+    h.pump_state();
+    h.handle(menu(&pid(P1)));
+    h.pump_posts(1);
+    assert_eq!(h.notifier.posts()[0].thread, here);
+    h.shutdown();
+}
+
+/// T13b: a held authorization never blocks the loop; the latest queued notice is posted once
+/// the answer comes.
+#[test]
+fn held_authorization_never_blocks() {
+    let fake = FakeHelper::start(Some(TunnelState::Idle {}));
+    let mut h = refusing(&fake, CredentialError::Locked, Mode::Hold);
+    h.pump_state();
+    h.handle(menu(&pid(P1)));
+    h.pump_outcome();
+    h.handle(menu(&pid(P1)));
+    h.pump_outcome();
+    // The menu still answers.
+    assert_eq!(h.handle(menu("settings")), Control::Continue);
+    h.drain_quiet();
+    assert_eq!(h.notifier.requests(), 1);
+    assert_eq!(h.notifier.posts().len(), 0);
+    assert!(h.notifier.answer(ocui_core::notify::AuthAnswer::Granted));
+    h.pump_until(|m| matches!(m, UiMsg::NoticeAuth(_)));
+    h.drain_quiet();
+    assert_eq!(
+        h.notifier.titles(),
+        ["Couldn't connect to Work: Keychain locked"]
+    );
+    h.shutdown();
+}
+
+/// T16: a user Disconnect posts nothing (control: the `Connected` post before it).
+#[test]
+fn user_disconnect_posts_nothing() {
+    let fake = FakeHelper::start(Some(TunnelState::Idle {}));
+    let p = work();
+    let mut h = harness(
+        fake.path(),
+        vec![p.clone()],
+        Arc::new(TestStore::with_password(&p, PW)),
+        None,
+    );
+    h.pump_state();
+    user_connect(&mut h, &fake, 1);
+    h.handle(menu(&pid(P1)));
+    fake.wait_for("Disconnect", 1);
+    publish(&fake, TunnelState::Disconnecting {});
+    publish(&fake, TunnelState::Idle {});
+    h.pump_until(|m| matches!(m, UiMsg::State(TunnelState::Idle {})));
+    h.drain_quiet();
+    assert_eq!(h.notifier.titles(), ["Connected to Work"]);
+    h.shutdown();
 }

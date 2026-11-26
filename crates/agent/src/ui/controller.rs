@@ -31,6 +31,15 @@
 //! before the frame is written) and each user `Disconnect` of a Profile go to the flow, which
 //! pairs a certificate `Exited` only with the one server of that Profile's frames.
 //!
+//! Notifications (task 015): the Reconnect policy driver's `UiMsg::Notice`s and the
+//! `Couldn't connect` notices of user Connects refused before a Tunnel (table C,
+//! `ocui_core::notify::refused_connect`, for the click in the one `connect_click` slot, set when
+//! a menu or prompt Connect starts its task) go through the authorization gate
+//! (`ocui_core::notify::Gate`) to the [`Notifier`], all on the main thread. A click outcome
+//! other than `Sent` also sends the driver `UserConnectEnded`. The authorization answer comes
+//! back as `UiMsg::NoticeAuth` through the [`UiSink`]; a refusing answer logs one
+//! `notifications_off` info line, and nothing is posted after it.
+//!
 //! Task 014: [`Controller::new`] starts each [`SystemMonitor`] (sleep/wake, network path) with a
 //! [`SystemSink`] to the Reconnect policy driver; [`Controller::shutdown`] drops their guards
 //! first. A monitor that fails to start is logged (`system_monitor_failed`) and the app runs
@@ -55,6 +64,9 @@ use anyhow::{Context, Result};
 use ocui_core::credentials::CredentialStore;
 use ocui_core::ipc::SocketPath;
 use ocui_core::login_item::LoginItem;
+use ocui_core::notify::{
+    AuthAnswer, Event as NoticeEvent, Gate, GateEffect, Notifier, refused_connect,
+};
 use ocui_core::password_prompt::{PromptEffect, PromptState, PromptView};
 use ocui_core::profile::{Profile, ProfileId};
 use ocui_core::reconnect::RandomSource;
@@ -78,7 +90,9 @@ use crate::runtime::cookies::{CookieKeeper, KeeperCore, KeeperMsg, KeeperSender}
 use crate::runtime::helper_client::{TokioSleeper, subscribe_loop};
 use crate::runtime::login_item_worker::LoginItemWorker;
 use crate::runtime::probe::{ProbeOutcome, probe_task};
-use crate::runtime::reconnect::{Clock, DriverDeps, DriverMsg, DriverSender, reconnect_driver};
+use crate::runtime::reconnect::{
+    Clock, DriverDeps, DriverMsg, DriverSender, reconnect_driver, render_notice,
+};
 use crate::runtime::settings_worker::{ProfileRepo, SettingsWorker};
 use crate::runtime::system::{MonitorGuard, SystemMonitor, SystemSink};
 use crate::runtime::{UiMsg, UiSink, spawn_traced};
@@ -158,6 +172,8 @@ pub struct ControllerDeps<C: Clock> {
     pub monitors: Vec<Box<dyn SystemMonitor>>,
     /// How long the will-sleep `Suspend` waits for its reply (`SUSPEND_WAIT` in the app).
     pub suspend_wait: Duration,
+    /// Where notices are posted (task 015; `MacNotifier` in the app, a fake in tests).
+    pub notifier: Box<dyn Notifier>,
 }
 
 /// The menu's controller. See the module docs.
@@ -186,6 +202,9 @@ pub struct Controller {
     monitors: Vec<Box<dyn MonitorGuard>>,
     prompt: PromptState,
     prompt_wish: WindowWish,
+    notifier: Box<dyn Notifier>,
+    gate: Gate,
+    connect_click: Option<(ClickId, ProfileId)>,
 }
 
 /// The current Unix time in seconds (0 before the epoch).
@@ -289,6 +308,9 @@ impl Controller {
             monitors,
             prompt: PromptState::new(),
             prompt_wish: WindowWish::None,
+            notifier: deps.notifier,
+            gate: Gate::new(),
+            connect_click: None,
         })
     }
 
@@ -330,7 +352,24 @@ impl Controller {
                 effects.extend(self.trust_step(TrustInput::State(state), now));
                 effects
             }
-            UiMsg::ProbeDone(click, outcome) => self.on_probe_done(click, outcome, now),
+            UiMsg::ProbeDone(click, outcome) => {
+                let ended = match &outcome {
+                    ProbeOutcome::Pin { .. } => ConnectOutcome::AwaitingTrust,
+                    ProbeOutcome::Ended(o) => *o,
+                };
+                self.on_click_outcome(click, ended);
+                self.on_probe_done(click, outcome, now)
+            }
+            UiMsg::Notice(notice) => {
+                let fx = self.gate.on_notice(notice);
+                self.run_gate(fx);
+                Vec::new()
+            }
+            UiMsg::NoticeAuth(answer) => {
+                let fx = self.gate.on_answer(answer);
+                self.run_gate(fx);
+                Vec::new()
+            }
             UiMsg::ConnectBuilt { profile_id, server } => self.trust_step(
                 TrustInput::ConnectBuilt {
                     id: profile_id,
@@ -347,6 +386,7 @@ impl Controller {
                 Vec::new()
             }
             UiMsg::ConnectOutcome(click, outcome) => {
+                self.on_click_outcome(click, outcome);
                 let effects = self.model.on_connect_outcome(click, outcome);
                 let fx = self.prompt.on_connect_outcome(click, outcome);
                 self.run_prompt(fx);
@@ -467,7 +507,10 @@ impl Controller {
         };
         self.prompt.on_click_started(click);
         self.drive(DriverMsg::UserConnect);
-        if !self.connect(id, click, PasswordSource::Typed(password)) {
+        if self.connect(id, click, PasswordSource::Typed(password)) {
+            self.connect_click = Some((click, id));
+        } else {
+            self.drive(DriverMsg::UserConnectEnded);
             let effects = self.model.on_connect_outcome(click, ConnectOutcome::Failed);
             debug_assert!(effects.is_empty(), "Failed asks nothing");
             let fx = self
@@ -704,7 +747,10 @@ impl Controller {
                 Effect::Connect(id, click) => {
                     self.drive(DriverMsg::UserConnect);
                     let source = PasswordSource::Keychain(Arc::clone(&self.store));
-                    if !self.connect(id, click, source) {
+                    if self.connect(id, click, source) {
+                        self.connect_click = Some((click, id));
+                    } else {
+                        self.drive(DriverMsg::UserConnectEnded);
                         queue.extend(self.model.on_connect_outcome(click, ConnectOutcome::Failed));
                     }
                 }
@@ -753,6 +799,61 @@ impl Controller {
             }
         }
         Control::Continue
+    }
+
+    /// The outcome of a user Connect click (task 015): only the click in the `connect_click`
+    /// slot counts (any other click changes nothing). `Sent` leaves the notice to the Tunnel
+    /// states; any other outcome tells the driver `UserConnectEnded`, and a table C outcome
+    /// (`ocui_core::notify::refused_connect`) posts `Couldn't connect` through the gate.
+    fn on_click_outcome(&mut self, click: ClickId, outcome: ConnectOutcome) {
+        let Some((current, id)) = self.connect_click else {
+            return;
+        };
+        if current != click {
+            return;
+        }
+        self.connect_click = None;
+        if outcome == ConnectOutcome::Sent {
+            return;
+        }
+        self.drive(DriverMsg::UserConnectEnded);
+        if let Some((reason, text)) = refused_connect(outcome) {
+            let event = NoticeEvent::Failed {
+                profile_id: id,
+                reason,
+                text,
+            };
+            if let Some(notice) = render_notice(&self.profiles, &event) {
+                let fx = self.gate.on_notice(notice);
+                self.run_gate(fx);
+            }
+        }
+    }
+
+    /// Runs the notification gate's effects (task 015) on the main thread.
+    fn run_gate(&self, effects: Vec<GateEffect>) {
+        for effect in effects {
+            match effect {
+                GateEffect::RequestAuth => {
+                    let sink = Arc::clone(&self.sink);
+                    self.notifier
+                        .request_authorization(Box::new(move |answer: AuthAnswer| {
+                            let _ = sink.send(UiMsg::NoticeAuth(answer));
+                        }));
+                }
+                GateEffect::Post(notice) => {
+                    tracing::debug!(
+                        event = "notice_posted",
+                        kind = notice.kind().kind(),
+                        profile_id = %notice.profile_id()
+                    );
+                    self.notifier.post(&notice);
+                }
+                GateEffect::LogOff(answer) => {
+                    tracing::info!(event = "notifications_off", reason = answer.kind());
+                }
+            }
+        }
     }
 
     /// Sends `msg` to the Reconnect policy driver (never waits; a gone driver drops it).

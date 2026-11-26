@@ -12,6 +12,12 @@
 #[path = "support/fake_helper.rs"]
 #[allow(dead_code, reason = "this binary uses a part of the fake Helper")]
 mod fake_helper;
+#[path = "support/notifier.rs"]
+#[allow(
+    dead_code,
+    reason = "the support module is shared with menu_flow, which uses the rest"
+)]
+mod notifier;
 #[path = "support/recording.rs"]
 mod recording;
 
@@ -87,6 +93,7 @@ struct H {
     work: ProfileId,
     home: ProfileId,
     handled: Vec<String>,
+    notifier: notifier::RecordingNotifier,
 }
 
 fn pw(s: &str) -> Password {
@@ -109,6 +116,7 @@ fn harness(initial: TunnelState) -> H {
     let home = repo.seed_with("Home", "bob", "vpn.example.com", Some(PIN));
     let profiles = repo.store.list().to_vec();
     let creds = Recording::new();
+    let notifier = notifier::RecordingNotifier::new(notifier::Mode::Grant);
     let (tx, rx) = mpsc::channel();
     let ctl = Controller::new(ControllerDeps {
         socket: fake.path().to_str().unwrap().parse::<SocketPath>().unwrap(),
@@ -128,6 +136,7 @@ fn harness(initial: TunnelState) -> H {
         login_item: Arc::new(NoLoginItem),
         monitors: Vec::new(),
         suspend_wait: Duration::from_secs(10),
+        notifier: notifier.boxed(),
     })
     .unwrap();
     let mut h = H {
@@ -138,6 +147,7 @@ fn harness(initial: TunnelState) -> H {
         work,
         home,
         handled: Vec::new(),
+        notifier,
     };
     h.pump_until(|m| matches!(m, UiMsg::State(_)));
     h
@@ -908,4 +918,35 @@ fn prompt_connect_from_suspended() {
     assert!(h.view().is_none(), "no reopen after the suspend");
     h.shutdown();
     assert!(h.sets().is_empty(), "nothing stored");
+}
+
+/// Task 015 T30: the prompt's Connect refused by the Helper (`SpawnFailed`) posts exactly one
+/// `Couldn't connect` notice.
+#[test]
+fn prompt_connect_refused_posts_one_notice() {
+    let mut h = harness(TunnelState::Idle {});
+    h.open_by_click();
+    assert_eq!(h.notifier.posts().len(), 0);
+    h.fake.script(fake_helper::Script::Reply(Reply::Refused {
+        error: ocui_core::ipc::TunnelError::SpawnFailed,
+    }));
+    h.connect_typed(PW, false);
+    while h.notifier.posts().is_empty() {
+        let msg = h.rx.recv_timeout(WAIT).expect("no message within 10 s");
+        h.handle(msg);
+    }
+    let end = Instant::now() + Duration::from_millis(300);
+    while let Some(left) = end.checked_duration_since(Instant::now()) {
+        match h.rx.recv_timeout(left) {
+            Ok(msg) => {
+                h.handle(msg);
+            }
+            Err(_) => break,
+        }
+    }
+    assert_eq!(
+        h.notifier.titles(),
+        ["Couldn't connect to Work: openconnect could not start"]
+    );
+    h.shutdown();
 }
