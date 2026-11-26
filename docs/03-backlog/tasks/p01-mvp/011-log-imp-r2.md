@@ -9,7 +9,8 @@ run: quick
 | `make x CMD="cargo fmt --all --check && cargo clippy --workspace --all-targets --all-features -- -D warnings && cargo nextest run -p ocui-core -E 'test(/settings_model\|ui_model\|has_password\|next_auth\|credentials/)' && cargo nextest run -p agent -E 'binary(settings_flow) \| binary(settings_worker) \| binary(off_main_thread) \| binary(tray_quit) \| binary(menu_flow) \| test(/settings_view\|lazy_store\|poll_ready_once\|settings_window_attributes\|has_password_items\|cookies/)'"` (core 88 pass, agent 62 pass) | 0 | fac6f1f |
 | red check T32b/T32c: `written` and `is_live` disabled → both fail (`a written account stays on the retry list`, `retry_kinds_live_table`); restored | 100 (expected) | fac6f1f + uncommitted (temporary) |
 | red check T49b: r1 renderer shape (mutable buffer + `add_enabled(view.fields)`, `FormEdit` forced `Edit`) → `read-only Name: edited while disabled` (`"ZZ-AX-EDIT-011"` vs `"Work"`); restored | 100 (expected) | fac6f1f + uncommitted (temporary) |
-| `node scripts/claims-scan.mjs` | 0 | fac6f1f + uncommitted |
+| `make security` (gitleaks, cargo audit/deny, osv-scanner, semgrep: all passed; code tree clean, HEAD e12be12 = fac6f1f code + task logs; only the orchestrator's `011-log-usage.md` dirty) | 0 | e12be12 |
+| `node scripts/claims-scan.mjs` | 0 | e12be12 |
 | `node scripts/merge-recheck.mjs --pre-review` → `continue` (origin/dev not moved) | 0 | fac6f1f + uncommitted |
 
 | files edited |
@@ -24,7 +25,6 @@ run: quick
 | what | why |
 | --- | --- |
 | `make test` (final writing run, evidence report) | run level quick (blocked by the run-level guard) |
-| `make security` | run level quick; no dependency, lockfile or scanner config change this round |
 | real window on screen with VoiceOver | needs a person at the Mac (§11 QA); kittest drives the same AccessKit `SetValue` path |
 
 ## Class sweep
