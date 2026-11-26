@@ -67,11 +67,21 @@
 //!
 //! If a lost update (`Lagged`) hides every fresh state, the Profile items stay disabled until
 //! the next fresh state or `HelperDown`.
+//!
+//! The Default Profile (task 022, [`UiModel::set_default`]): the item whose id equals it writes
+//! the name as `★ <name>` ([`text::DEFAULT_MARK`]) in each label form (`★ Work`,
+//! `Disconnect ★ Work`, `Cancel reconnect ★ Work`); an id that names no listed Profile marks
+//! nothing. The status line is unchanged. [`UiModel::on_launch_connect`] is the launch connect's
+//! way in: it is the click of the Profile's item, taken only while the link is `Up` with `Idle`
+//! or `Exited`, the Reconnect policy is not `Waiting` or `Attempting`, and the item is enabled;
+//! in every other case it returns no effect.
 
 pub mod action;
 pub mod text;
 pub mod view;
 
+#[cfg(test)]
+mod default_tests;
 #[cfg(test)]
 mod reconnect_tests;
 #[cfg(test)]
@@ -239,6 +249,7 @@ pub struct UiModel {
     quitting: Option<Instant>,
     started_at: Instant,
     reconnect: Option<ReconnectView>,
+    default: Option<ProfileId>,
 }
 
 impl UiModel {
@@ -259,6 +270,7 @@ impl UiModel {
             quitting: None,
             started_at,
             reconnect: None,
+            default: None,
         };
         model.set_profiles(profiles, unreadable);
         model
@@ -269,6 +281,25 @@ impl UiModel {
         profiles.sort_by(|a, b| a.name.key().cmp(&b.name.key()).then(a.id.cmp(&b.id)));
         self.profiles = profiles;
         self.unreadable = unreadable;
+    }
+
+    /// Sets the Default Profile the items mark with `★` (task 022).
+    pub const fn set_default(&mut self, default: Option<ProfileId>) {
+        self.default = default;
+    }
+
+    /// The launch connect of Profile `p` (task 022): the click of its item, only while the link
+    /// is `Up` with `Idle` or `Exited` and the Reconnect policy is not `Waiting` or
+    /// `Attempting`; no effect otherwise (module docs).
+    pub fn on_launch_connect(&mut self, p: ProfileId, now: Instant) -> Vec<Effect> {
+        let idle = matches!(
+            self.link,
+            Link::Up(TunnelState::Idle {} | TunnelState::Exited { .. })
+        );
+        if !idle || self.reconnecting().is_some() {
+            return Vec::new();
+        }
+        self.on_click(MenuId::Profile(p), now)
     }
 
     /// The link.
@@ -714,10 +745,15 @@ impl UiModel {
         let reconnecting = self.reconnecting();
         let cancel_frozen = self.pending.is_some() || self.quitting.is_some();
         for p in &self.profiles {
+            let shown = if self.default == Some(p.id) {
+                format!("{} {}", text::DEFAULT_MARK, p.name.as_str())
+            } else {
+                p.name.as_str().to_owned()
+            };
             if reconnecting.is_some_and(|(r, _)| r == p.id) {
                 items.push(ItemSpec::item(
                     MenuId::Profile(p.id),
-                    format!("Cancel reconnect {}", p.name.as_str()),
+                    format!("Cancel reconnect {shown}"),
                     !cancel_frozen,
                     false,
                 ));
@@ -725,9 +761,9 @@ impl UiModel {
             }
             let is_active = active == Some(p.id) && self.busy();
             let label = if is_active {
-                format!("Disconnect {}", p.name.as_str())
+                format!("Disconnect {shown}")
             } else {
-                p.name.as_str().to_owned()
+                shown
             };
             let attempting = reconnecting.is_some_and(|(_, a)| a);
             let enabled = !frozen && !attempting && (if self.busy() { is_active } else { true });
