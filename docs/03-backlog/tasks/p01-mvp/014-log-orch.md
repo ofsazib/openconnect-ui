@@ -20,6 +20,7 @@ task: 014 · branch: task/014-suspend-on-sleep-resume-on-wake-and-react-to-netwo
 | 2026-11-26 23:17 | 4    | task-reviewer (Opus, security)          | FAIL (wording only)                     | 5m 38s   | 014-log-rev-r1-sec.md   |         | F1 [wording] `TunnelError::Busy` doc; no bypass                                                                                                                                      |
 | 2026-11-26 23:18 | 4    | openconnect-ui-domain (Opus, clarify)   | (a) GaveUp wins over Tunnel Suspended   | 0m 40s   |                         |         | spec §F5 "notify", FR-RECON-004                                                                                                                                                      |
 | 2026-11-26 23:18 | 5    | orchestrator                            | `Changes Requested`                     |          |                         |         | round 1 FAIL: F1 (normal)                                                                                                                                                            |
+| 2026-11-26 23:18 | 2    | orchestrator                            | `In Progress`                           |          |                         |         | round 2 (small)                                                                                                                                                                      |
 
 ## Decisions
 

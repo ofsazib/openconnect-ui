@@ -3,7 +3,7 @@ task: 014
 title: [Desktop] Suspend on sleep, resume on wake and react to network changes
 type: Story
 priority: P1
-status: Changes Requested
+status: In Progress
 epic: MVP: menu bar, Profiles, Keychain, connect and auto-reconnect
 parent:
 depends_on: [010]
