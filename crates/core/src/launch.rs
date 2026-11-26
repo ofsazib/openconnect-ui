@@ -15,7 +15,7 @@
 //! | (new) | the Default Profile listed, on | `WaitingFirst` | — |
 //! | `WaitingFirst` | first state at `now > deadline` | `Done` | `Skip(HelperLate)` |
 //! | `WaitingFirst` | first state `Connecting` / `Connected` / `Disconnecting` | `Done` | `Skip(TunnelRunning)` |
-//! | `WaitingFirst` | first state `Idle` / `Exited` at `now ≤ deadline` | `WaitingPolicy` | — |
+//! | `WaitingFirst` | first state `Idle` / `Exited` / `Suspended` at `now ≤ deadline` | `WaitingPolicy` | — |
 //! | `WaitingFirst`, `WaitingPolicy` | tick at `now ≥ deadline` | `Done` | `Skip(HelperLate)` |
 //! | `WaitingPolicy{p}` | `policy_active = true` | `Done` | `Skip(PolicyResuming)` |
 //! | `WaitingPolicy{p}` | `policy_active = false` | `Done` | `Connect(p)` |
@@ -165,7 +165,9 @@ impl LaunchRule {
             TunnelState::Connecting { .. }
             | TunnelState::Connected { .. }
             | TunnelState::Disconnecting {} => self.finish(Skip::TunnelRunning),
-            TunnelState::Idle {} | TunnelState::Exited { .. } => {
+            // No openconnect runs; the Reconnect policy decides about a resume (task 014 wakes a
+            // `Suspended` Tunnel through it).
+            TunnelState::Idle {} | TunnelState::Exited { .. } | TunnelState::Suspended { .. } => {
                 self.state = State::WaitingPolicy { profile, deadline };
                 Decision::Nothing
             }

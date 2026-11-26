@@ -508,6 +508,7 @@ async fn first_taken(first: TunnelState, marker: Option<CancelledDrop>) -> Vec<b
             },
             random: Box::new(Half),
             marker_dir: Some(dir.path().to_path_buf()),
+            suspend_wait: std::time::Duration::from_secs(1),
         },
         drx,
         dtx.clone(),
@@ -557,11 +558,20 @@ async fn first_state_taken_reports_policy() {
     let net = ExitReason::Exited {
         code_or_signal: ocui_core::ipc::ExitKind::Code(1),
     };
-    let rows: [(&str, TunnelState, Option<CancelledDrop>, bool); 5] = [
+    let rows: [(&str, TunnelState, Option<CancelledDrop>, bool); 6] = [
         ("idle", TunnelState::Idle {}, None, false),
         ("waiting", exited(net.clone()), None, true),
         ("attempting", exited(ExitReason::CookieRejected), None, true),
         ("gave up", exited(ExitReason::AuthFailed), None, false),
+        (
+            "suspended (task 014: the wake run resumes it)",
+            TunnelState::Suspended {
+                profile_id: p,
+                at: WALL - 5,
+            },
+            None,
+            true,
+        ),
         (
             "cancelled drop",
             exited(net),

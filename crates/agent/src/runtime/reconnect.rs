@@ -13,8 +13,9 @@
 //!
 //! After the step of the first state since start (`DriverMsg::State { first: true }`), the
 //! driver sends [`UiMsg::FirstStateTaken`] once, after that step's [`UiMsg::Reconnect`]:
-//! `policy_active` is `true` while the policy is `Waiting` or `Attempting` (task 022: the
-//! launch rule connects only when it is `false`; `Idle` and `GaveUp` give `false`).
+//! `policy_active` is `true` while the policy has a run for a Profile (`Waiting`, `Attempting`,
+//! and task 014's `Suspended`, `Resuming`, `Offline`) and `false` for `Idle` and `GaveUp`
+//! (task 022: the launch rule connects only when it is `false`).
 //!
 //! The cancelled-drop marker (review r1 F1): before its first message the driver loads the
 //! marker from `marker_dir` in `spawn_blocking` and builds the policy with it; a
@@ -284,11 +285,21 @@ const fn state_profile(state: &TunnelState) -> Option<ProfileId> {
 /// (module docs).
 fn first_taken(msg: Option<&DriverMsg>, policy: &Policy) -> Option<UiMsg> {
     matches!(msg, Some(DriverMsg::State { first: true, .. })).then(|| UiMsg::FirstStateTaken {
-        policy_active: matches!(
-            policy.state(),
-            State::Waiting { .. } | State::Attempting { .. }
-        ),
+        policy_active: match policy.state() {
+            State::Waiting { .. }
+            | State::Attempting { .. }
+            | State::Suspended { .. }
+            | State::Resuming { .. }
+            | State::Offline { .. } => true,
+            State::Idle | State::GaveUp { .. } => false,
+        },
     })
+}
+
+/// Sends the `FirstStateTaken` report of `msg`, if it has one; `false` when the receiver is
+/// gone.
+fn send_first_taken(sink: &dyn UiSink, msg: Option<&DriverMsg>, policy: &Policy) -> bool {
+    first_taken(msg, policy).is_none_or(|taken| sink.send(taken))
 }
 
 async fn sleep_opt<C: Clock>(clock: &C, deadline: Option<Instant>) {
@@ -474,9 +485,7 @@ pub async fn reconnect_driver<C: Clock>(
                 return;
             }
         }
-        if let Some(taken) = first_taken(msg.as_ref(), &policy)
-            && !deps.sink.send(taken)
-        {
+        if !send_first_taken(d.deps.sink.as_ref(), msg.as_ref(), &policy) {
             return;
         }
     }

@@ -59,8 +59,8 @@ use ocui_core::password_prompt::{PromptEffect, PromptState, PromptView};
 use ocui_core::profile::{Profile, ProfileId};
 use ocui_core::reconnect::RandomSource;
 use ocui_core::settings_model::{
-    AppSnapshot, FormEdit, ImportMsg, JobResult, Secret, SettingsEffect, SettingsMsg, SettingsState,
-    SettingsView,
+    AppSnapshot, FormEdit, ImportMsg, JobResult, Secret, SettingsEffect, SettingsMsg,
+    SettingsState, SettingsView,
 };
 use ocui_core::ui_model::{
     ClickId, ConnectOutcome, Effect, MenuId, ProfileEntry, QuitChoice, UiModel, View,

@@ -206,6 +206,8 @@ fn harness(socket: &Path, app: AppSettings) -> Harness {
         clock: clock.clone(),
         random: Box::new(One),
         marker_dir: None,
+        monitors: Vec::new(),
+        suspend_wait: Duration::from_secs(10),
     })
     .unwrap();
     Harness {
@@ -372,16 +374,41 @@ fn no_connect_when_policy_resumes() {
     h.shutdown();
 }
 
-/// T21c (F1): a policy that gave up at start is not resuming → one launch Connect.
+/// T21c (F1): a policy that gave up at start is not resuming → one launch Connect
+/// (`CertMismatch`: no password prompt).
 #[test]
 fn connects_after_policy_gave_up_at_start() {
-    let fake = FakeHelper::start(Some(exited(P1, ExitReason::AuthFailed, W - 5)));
+    let pin = ocui_core::profile::Fingerprint::try_from(
+        "pin-sha256:47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU=",
+    )
+    .unwrap();
+    let fake = FakeHelper::start(Some(exited(P1, ExitReason::CertMismatch { pin }, W - 5)));
     let mut h = harness(fake.path(), on(P1));
     h.pump_until(|m| matches!(m, UiMsg::Reconnect(Some(ReconnectView::GaveUp { .. }))));
     h.pump_first_taken();
     fake.wait_for("Connect", 1);
     h.drain_quiet();
     assert_eq!(connects(&fake), [id(P1)]);
+    h.shutdown();
+}
+
+/// T21c with task 012 merged: a policy that gave up at start on `AuthFailed` opens the password
+/// prompt (012's third source); the launch connect is then refused (`not_idle`) and the
+/// prompt's own `Connect` is the user's way on. No Connect is sent before the user answers.
+#[test]
+fn gave_up_auth_failed_at_start_opens_the_prompt() {
+    let logs = ocui_test_support::capture_logs();
+    let fake = FakeHelper::start(Some(exited(P1, ExitReason::AuthFailed, W - 5)));
+    let mut h = harness(fake.path(), on(P1));
+    h.pump_first_taken();
+    h.drain_quiet();
+    assert!(h.ctl.as_ref().unwrap().prompt_view().is_some());
+    assert_eq!(connects(&fake), Vec::<ProfileId>::new());
+    assert!(
+        logs.text().contains("reason=\"not_idle\""),
+        "{}",
+        logs.text()
+    );
     h.shutdown();
 }
 
@@ -564,5 +591,43 @@ fn launch_logs_ids_and_tags() {
     for planted in ["Work", "vpn.example.com", "PLANTED-pw-022"] {
         assert!(!text.contains(planted), "{planted} in {text}");
     }
+    h.shutdown();
+}
+
+/// Task 014 merge: a `Suspended` first state of a known Profile → the policy's wake run
+/// resumes it; no launch Connect (the only Connect is the policy's, for that Profile).
+#[test]
+fn suspended_at_start_resumed_by_policy() {
+    let logs = ocui_test_support::capture_logs();
+    let fake = FakeHelper::start(Some(TunnelState::Suspended {
+        profile_id: id(P1),
+        at: W - 5,
+    }));
+    let mut h = harness(fake.path(), on(P2));
+    h.pump_first_taken();
+    fake.wait_for("Connect", 1);
+    h.drain_quiet();
+    assert_eq!(connects(&fake), [id(P1)]);
+    assert!(
+        logs.text().contains("reason=\"policy_resuming\""),
+        "{}",
+        logs.text()
+    );
+    h.shutdown();
+}
+
+/// Task 014 merge: a `Suspended` first state of an unknown Profile → the policy stays idle;
+/// the launch connects the Default Profile.
+#[test]
+fn suspended_unknown_profile_launch_connects() {
+    let fake = FakeHelper::start(Some(TunnelState::Suspended {
+        profile_id: id(UNKNOWN),
+        at: W - 5,
+    }));
+    let mut h = harness(fake.path(), on(P1));
+    h.pump_first_taken();
+    fake.wait_for("Connect", 1);
+    h.drain_quiet();
+    assert_eq!(connects(&fake), [id(P1)]);
     h.shutdown();
 }

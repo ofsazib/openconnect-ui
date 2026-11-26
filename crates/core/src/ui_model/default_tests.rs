@@ -90,12 +90,58 @@ fn one_star_in_every_label_form() {
     assert_eq!(starred(&m.view(t0)), Vec::<String>::new());
 }
 
-/// T14 (G3): the launch connect is a click only while `Idle` / `Exited` with nothing else going
-/// on; every other row returns no effect and leaves the pending click as it was.
-#[test]
-fn launch_connect_only_when_idle() {
-    let t0 = Instant::now();
-    let rows: [(&str, Setup, bool); 12] = [
+/// The rows of T14: a name, a set-up, and whether the launch connect is taken.
+#[allow(clippy::too_many_lines, reason = "one table row per state")]
+fn launch_rows() -> [(&'static str, Setup, bool); 16] {
+    [
+        (
+            "suspended (task 014)",
+            |m, t| {
+                drop(m.on_state(
+                    TunnelState::Suspended {
+                        profile_id: id(P2),
+                        at: 0,
+                    },
+                    t,
+                    0,
+                ));
+            },
+            true,
+        ),
+        (
+            "reconnect offline (task 014)",
+            |m, t| {
+                m.on_state(exited(P1), t, 0);
+                m.on_reconnect(Some(ReconnectView::Offline {
+                    profile_id: id(P1),
+                    attempt: 1,
+                }));
+            },
+            false,
+        ),
+        (
+            "reconnect suspended view (task 014)",
+            |m, t| {
+                m.on_state(
+                    TunnelState::Suspended {
+                        profile_id: id(P1),
+                        at: 0,
+                    },
+                    t,
+                    0,
+                );
+                m.on_reconnect(Some(ReconnectView::Suspended { profile_id: id(P1) }));
+            },
+            false,
+        ),
+        (
+            "password prompt open (task 012)",
+            |m, t| {
+                m.on_state(TunnelState::Idle {}, t, 0);
+                m.set_prompt_open(Some(id(P2)));
+            },
+            false,
+        ),
         ("starting", |_, _| {}, false),
         ("down", |m, _| m.on_helper_down(), false),
         (
@@ -166,8 +212,16 @@ fn launch_connect_only_when_idle() {
             },
             true,
         ),
-    ];
-    for (name, setup, connects) in rows {
+    ]
+}
+
+/// T14 (G3): the launch connect is a click only while `Idle` / `Exited` / `Suspended` with
+/// nothing else going on; every other row returns no effect and leaves the pending click as it
+/// was.
+#[test]
+fn launch_connect_only_when_idle() {
+    let t0 = Instant::now();
+    for (name, setup, connects) in launch_rows() {
         let mut m = UiModel::new(vec![entry(P1, "Work"), entry(P2, "Home")], false, t0);
         setup(&mut m, t0);
         let before = m.pending();
@@ -193,4 +247,29 @@ fn launch_connect_refused_while_quitting() {
     let _ = m.on_quit_answer(QuitChoice::DisconnectAndQuit, t0);
     m.on_state(TunnelState::Idle {}, t0, 0);
     assert_eq!(m.on_launch_connect(id(P1), t0), Vec::new());
+}
+
+/// Task 012: the launch connect is a menu `Connect`, so it sets the user attempt: an
+/// `AuthFailed` exit after its `Connecting` asks for the password.
+#[test]
+fn launch_connect_sets_the_user_attempt() {
+    let (mut m, t0) = model();
+    m.on_state(TunnelState::Idle {}, t0, 0);
+    let fx = m.on_launch_connect(id(P1), t0);
+    let [Effect::Connect(_, click)] = fx.as_slice() else {
+        panic!("{fx:?}");
+    };
+    m.on_connect_outcome(*click, ConnectOutcome::Sent);
+    m.on_state(TunnelState::Connecting { profile_id: id(P1) }, t0, 0);
+    let asks = m.on_state(
+        TunnelState::Exited {
+            profile_id: id(P1),
+            reason: ExitReason::AuthFailed,
+            at: 0,
+            was_connected: false,
+        },
+        t0,
+        0,
+    );
+    assert_eq!(asks, vec![Effect::AskPassword(id(P1), Cause::AuthFailed)]);
 }

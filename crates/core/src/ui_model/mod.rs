@@ -77,9 +77,10 @@
 //! the name as `★ <name>` ([`text::DEFAULT_MARK`]) in each label form (`★ Work`,
 //! `Disconnect ★ Work`, `Cancel reconnect ★ Work`); an id that names no listed Profile marks
 //! nothing. The status line is unchanged. [`UiModel::on_launch_connect`] is the launch connect's
-//! way in: it is the click of the Profile's item, taken only while the link is `Up` with `Idle`
-//! or `Exited`, the Reconnect policy is not `Waiting` or `Attempting`, and the item is enabled;
-//! in every other case it returns no effect.
+//! way in: it is the click of the Profile's item (so it sets task 012's user attempt), taken
+//! only while the link is `Up` with `Idle`, `Exited` or `Suspended`, the Reconnect policy's view
+//! is none or `GaveUp`, and the item is enabled (no click pending, no Quit wait, no password
+//! prompt open); in every other case it returns no effect.
 //!
 //! The password prompt (task 012). [`Effect::AskPassword`] has exactly three sources:
 //!
@@ -109,6 +110,7 @@ pub mod view;
 
 #[cfg(test)]
 mod default_tests;
+#[cfg(test)]
 mod prompt_tests;
 #[cfg(test)]
 mod reconnect_tests;
@@ -388,14 +390,17 @@ impl UiModel {
     }
 
     /// The launch connect of Profile `p` (task 022): the click of its item, only while the link
-    /// is `Up` with `Idle` or `Exited` and the Reconnect policy is not `Waiting` or
-    /// `Attempting`; no effect otherwise (module docs).
+    /// is `Up` with `Idle`, `Exited` or `Suspended` and the Reconnect policy's view is none or
+    /// `GaveUp`; no effect otherwise (module docs).
     pub fn on_launch_connect(&mut self, p: ProfileId, now: Instant) -> Vec<Effect> {
         let idle = matches!(
             self.link,
-            Link::Up(TunnelState::Idle {} | TunnelState::Exited { .. })
+            Link::Up(
+                TunnelState::Idle {} | TunnelState::Exited { .. } | TunnelState::Suspended { .. }
+            )
         );
-        if !idle || self.reconnecting().is_some() {
+        let policy_quiet = matches!(self.reconnect, None | Some(ReconnectView::GaveUp { .. }));
+        if !idle || !policy_quiet {
             return Vec::new();
         }
         self.on_click(MenuId::Profile(p), now)

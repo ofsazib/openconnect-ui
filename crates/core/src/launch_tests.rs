@@ -35,6 +35,13 @@ fn first_states() -> Vec<(TunnelState, bool)> {
             true,
         ),
         (TunnelState::Disconnecting {}, true),
+        (
+            TunnelState::Suspended {
+                profile_id: id(1),
+                at: 0,
+            },
+            false,
+        ),
     ]
 }
 
