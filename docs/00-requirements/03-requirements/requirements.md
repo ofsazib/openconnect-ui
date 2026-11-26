@@ -15,18 +15,18 @@ track what is built and verified.
   new spec version). Scope that arrives any other way goes to the user first.
 - **Out of scope is not listed.** Deferred and removed items get no rows.
 - **Traceability:** row → task (`fr_refs` in the task doc) → Acceptance Criteria → tests (the
-  task's impl log, *AC → test* table) → QA on `main`.
+  task's impl log, _AC → test_ table) → QA on `main`.
 
 ### Status
 
-| Status | Meaning | Set by |
-| --- | --- | --- |
-| `Open` | No task covers it yet | — |
-| `Planned` | At least one task doc lists it in `fr_refs` | `create-task`, when it writes the task |
-| `Implemented` | Every task that lists it is `Merged to dev` or later | orchestrator, with the task status update |
-| `Verified` | Every task that lists it is `Done` (QA passed on `main`) | orchestrator, with the task status update |
-| `Changed` | The requirement changed after it was built; the code still does the old version. Moves back to `Planned` when the rework task is written | `create-task`, in the change path |
-| `Removed` | The spec dropped it. The row stays so the id is never reused | `create-task`, in the change path |
+| Status        | Meaning                                                                                                                                  | Set by                                    |
+| ------------- | ---------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------- |
+| `Open`        | No task covers it yet                                                                                                                    | —                                         |
+| `Planned`     | At least one task doc lists it in `fr_refs`                                                                                              | `create-task`, when it writes the task    |
+| `Implemented` | Every task that lists it is `Merged to dev` or later                                                                                     | orchestrator, with the task status update |
+| `Verified`    | Every task that lists it is `Done` (QA passed on `main`)                                                                                 | orchestrator, with the task status update |
+| `Changed`     | The requirement changed after it was built; the code still does the old version. Moves back to `Planned` when the rework task is written | `create-task`, in the change path         |
+| `Removed`     | The spec dropped it. The row stays so the id is never reused                                                                             | `create-task`, in the change path         |
 
 An FR may need more than one task (for example, the API in one task and the screen in another). It
 stays `Planned` until all of them are merged. NFR rows apply to every task that touches them.
@@ -36,62 +36,63 @@ Their status stays `Open` until the task that builds the shared mechanism sets t
 
 1. **The spec changes first**, in one of two ways:
    - **Amendment** (the default for a small change): edit the current spec in place. Add a row
-     `A<n>` (date, change, why, sections) to its *Amendments to v<N>* table, and put an
+     `A<n>` (date, change, why, sections) to its _Amendments to v<N>_ table, and put an
      "Amended (A<n>, date)" note at each changed section.
    - **New version** (keeping the old file): for a round of client feedback, a change that
-     reopens a recorded decision, or one that touches many sections. It opens with a *What
-     changed* table.
+     reopens a recorded decision, or one that touches many sections. It opens with a _What
+     changed_ table.
 
    A technical change becomes an ADR, or an amendment / new version of the tech spec the same
    way. Never edit a row without that source.
-2. **Find the impact.** List the rows whose spec sections changed. Their *Tasks* cells give every
+
+2. **Find the impact.** List the rows whose spec sections changed. Their _Tasks_ cells give every
    task, and those tasks' impl logs give every test, that the change touches.
 3. **Update each row**, keeping its id:
 
-   | Change | Row | Status | Work |
-   | --- | --- | --- | --- |
-   | Wording only, same behavior | Edit text and spec ref | unchanged | none |
-   | Behavior change, no task built yet | Rewrite | unchanged | A `Ready` task doc is edited. A running task: see step 4 |
-   | Behavior change, already built | Rewrite | `Changed`, then `Planned` | A follow-up task `PPP.SS` (`parent:` = the task that built it) is added to *Tasks* |
-   | Requirement dropped | Keep; strike the text with `~~…~~` | `Removed` | If built, a follow-up task removes the code |
-   | New requirement | New row at the end of its area | `Open` | Planned like any other row |
+   | Change                             | Row                                | Status                    | Work                                                                               |
+   | ---------------------------------- | ---------------------------------- | ------------------------- | ---------------------------------------------------------------------------------- |
+   | Wording only, same behavior        | Edit text and spec ref             | unchanged                 | none                                                                               |
+   | Behavior change, no task built yet | Rewrite                            | unchanged                 | A `Ready` task doc is edited. A running task: see step 4                           |
+   | Behavior change, already built     | Rewrite                            | `Changed`, then `Planned` | A follow-up task `PPP.SS` (`parent:` = the task that built it) is added to _Tasks_ |
+   | Requirement dropped                | Keep; strike the text with `~~…~~` | `Removed`                 | If built, a follow-up task removes the code                                        |
+   | New requirement                    | New row at the end of its area     | `Open`                    | Planned like any other row                                                         |
 
 4. **A running task is not rescoped mid-loop.** A task that is `In Progress`, `Changes Requested`
    or `In Review` finishes on the old version, and the change comes as a follow-up task. The one
    exception: when the old behavior must never ship (money, security, data loss), the orchestrator
    sets the task `Blocked`, and the user decides whether to edit or cancel it.
-5. **Log it** in the *Change log* at the end of this file, in the same commit as the row edits.
+5. **Log it** in the _Change log_ at the end of this file, in the same commit as the row edits.
 
 ### Areas
 
 One short prefix per functional area of the spec; add a row when the first requirement of a new
 area is written.
 
-| Prefix | Area |
-| --- | --- |
-| PLAT | Platform and scope (macOS versions, openconnect, protocols) |
-| ARCH | Process split: Agent, Helper, core |
-| SEC | Secrets, Helper socket, command set |
-| REL | Reliability across restarts |
-| PERF | Resource use |
-| PKG | Bundle, signing, notarization |
-| TEST | Gates and integration tests |
-| FND | Walking skeleton |
-| MENU | Menu-bar item and menu |
-| PROF | Profiles |
-| CRED | Keychain credentials |
-| CONN | Connect / disconnect through the Helper |
-| RECON | Reconnect policy |
-| CERT | Server fingerprint pinning |
-| NOTIF | Notifications |
-| LOG | Logs |
-| AUTH | MFA and SSO |
-| AUTO | Automation (login item, connect on launch, Trusted networks, hotkey) |
-| NET | Routing, DNS, kill switch |
-| STAT | Statistics and history |
-| IMP | Import |
-| UPD | Auto-update and release builds |
-| CLI | Command-line companion |
+| Prefix | Area                                                                 |
+| ------ | -------------------------------------------------------------------- |
+| PLAT   | Platform and scope (macOS versions, openconnect, protocols)          |
+| ARCH   | Process split: Agent, Helper, core                                   |
+| SEC    | Secrets, Helper socket, command set                                  |
+| REL    | Reliability across restarts                                          |
+| PERF   | Resource use                                                         |
+| PKG    | Bundle, signing, notarization                                        |
+| TEST   | Gates and integration tests                                          |
+| FND    | Walking skeleton                                                     |
+| MENU   | Menu-bar item and menu                                               |
+| PROF   | Profiles                                                             |
+| CRED   | Keychain credentials                                                 |
+| CONN   | Connect / disconnect through the Helper                              |
+| RECON  | Reconnect policy                                                     |
+| CERT   | Server fingerprint pinning                                           |
+| NOTIF  | Notifications                                                        |
+| LOG    | Logs                                                                 |
+| AUTH   | MFA and SSO                                                          |
+| AUTO   | Automation (login item, connect on launch, Trusted networks, hotkey) |
+| NET    | Routing, DNS, kill switch                                            |
+| STAT   | Statistics and history                                               |
+| IMP    | Import                                                               |
+| UPD    | Auto-update and release builds                                       |
+| CLI    | Command-line companion                                               |
 
 Spec = `docs/00-requirements/01-interface-specs/openconnect-ui-requirements-v1.md`; `§F<n>` is
 item n of its _Features_ list.
@@ -100,69 +101,69 @@ item n of its _Features_ list.
 
 ## Non-functional and cross-cutting requirements
 
-| ID | Requirement | Spec | Epic | Tasks | Status |
-| --- | --- | --- | --- | --- | --- |
-| NFR-PLAT-001 | Runs on macOS 13+, Apple Silicon and Intel; single user on their own Mac | §Users and scope | p01-mvp | 017, 034 | Planned |
-| NFR-PLAT-002 | Wraps the installed `openconnect` (Homebrew, v9.x), never reimplements protocols; supports `anyconnect`, `gp`, `pulse`, `nc`, `f5`, `fortinet`, `array` (AnyConnect/ocserv primary) | §Users and scope | p01-mvp | 005, 020, 031 | Planned |
-| NFR-ARCH-001 | Two binaries plus a shared crate: `agent` (user, menu bar, no Dock icon), `helper` (root LaunchDaemon, the only thing that runs openconnect, never touches the Keychain), `core` (OS-neutral lib) | §Architecture | p01-mvp | 002, 029 | Planned |
-| NFR-SEC-001 | Secrets flow Keychain → Agent → socket → Helper → openconnect stdin (`--passwd-on-stdin` / `--cookie-on-stdin`); never in argv, env, logs or files | §Architecture | p01-mvp | 006, 008 | Implemented |
-| NFR-SEC-002 | Helper socket owned by the allowed user with mode 0600, in a root-owned 0755 directory; peer UID (and code signature in release builds) checked on every connection | §Non-functional | p01-mvp | 002, 029, 030 | Planned |
-| NFR-SEC-003 | Helper accepts only its fixed command set with validated Profile fields (no arbitrary args or paths); openconnect path pinned and verified | §Non-functional | p01-mvp | 005, 006, 031 | Planned |
-| NFR-REL-001 | Helper survives Agent crashes; Agent reattaches to a running Tunnel on restart | §Non-functional | p01-mvp | 006, 009 | Planned |
-| NFR-REL-002 | Only one Agent runs per user; a second launch hands over to the first | app.md _Menu-bar app_ | p03-hardening-release | 037 | Planned |
-| NFR-PERF-001 | Idle Agent under 30 MB RSS and ~0 % CPU | §Non-functional | p01-mvp | 017 | Planned |
-| NFR-PKG-001 | `.app` bundle with the embedded Helper and its LaunchDaemon plist; Developer ID signing and notarization for release builds | §Non-functional | p03-hardening-release | 028, 029 | Planned |
-| NFR-TEST-001 | Gate: `cargo fmt`, `cargo clippy -D warnings`, `cargo test`, `cargo deny`, run natively on macOS; `core` stays platform-neutral so most logic is tested off macOS | §Build and test | p00-foundation | 000.01, 000.01.01 | Implemented |
-| NFR-TEST-002 | Integration test against a local `ocserv` (Docker) for connect, reconnect and Session cookie reuse, as a separate `make` target outside `check` | §Build and test | p01-mvp | 016 | Planned |
+| ID           | Requirement                                                                                                                                                                                       | Spec                  | Epic                  | Tasks             | Status      |
+| ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------- | --------------------- | ----------------- | ----------- |
+| NFR-PLAT-001 | Runs on macOS 13+, Apple Silicon and Intel; single user on their own Mac                                                                                                                          | §Users and scope      | p01-mvp               | 017, 034          | Planned     |
+| NFR-PLAT-002 | Wraps the installed `openconnect` (Homebrew, v9.x), never reimplements protocols; supports `anyconnect`, `gp`, `pulse`, `nc`, `f5`, `fortinet`, `array` (AnyConnect/ocserv primary)               | §Users and scope      | p01-mvp               | 005, 020, 031     | Planned     |
+| NFR-ARCH-001 | Two binaries plus a shared crate: `agent` (user, menu bar, no Dock icon), `helper` (root LaunchDaemon, the only thing that runs openconnect, never touches the Keychain), `core` (OS-neutral lib) | §Architecture         | p01-mvp               | 002, 029          | Planned     |
+| NFR-SEC-001  | Secrets flow Keychain → Agent → socket → Helper → openconnect stdin (`--passwd-on-stdin` / `--cookie-on-stdin`); never in argv, env, logs or files                                                | §Architecture         | p01-mvp               | 006, 008          | Implemented |
+| NFR-SEC-002  | Helper socket owned by the allowed user with mode 0600, in a root-owned 0755 directory; peer UID (and code signature in release builds) checked on every connection                               | §Non-functional       | p01-mvp               | 002, 029, 030     | Planned     |
+| NFR-SEC-003  | Helper accepts only its fixed command set with validated Profile fields (no arbitrary args or paths); openconnect path pinned and verified                                                        | §Non-functional       | p01-mvp               | 005, 006, 031     | Planned     |
+| NFR-REL-001  | Helper survives Agent crashes; Agent reattaches to a running Tunnel on restart                                                                                                                    | §Non-functional       | p01-mvp               | 006, 009          | Implemented |
+| NFR-REL-002  | Only one Agent runs per user; a second launch hands over to the first                                                                                                                             | app.md _Menu-bar app_ | p03-hardening-release | 037               | Planned     |
+| NFR-PERF-001 | Idle Agent under 30 MB RSS and ~0 % CPU                                                                                                                                                           | §Non-functional       | p01-mvp               | 017               | Planned     |
+| NFR-PKG-001  | `.app` bundle with the embedded Helper and its LaunchDaemon plist; Developer ID signing and notarization for release builds                                                                       | §Non-functional       | p03-hardening-release | 028, 029          | Planned     |
+| NFR-TEST-001 | Gate: `cargo fmt`, `cargo clippy -D warnings`, `cargo test`, `cargo deny`, run natively on macOS; `core` stays platform-neutral so most logic is tested off macOS                                 | §Build and test       | p00-foundation        | 000.01, 000.01.01 | Implemented |
+| NFR-TEST-002 | Integration test against a local `ocserv` (Docker) for connect, reconnect and Session cookie reuse, as a separate `make` target outside `check`                                                   | §Build and test       | p01-mvp               | 016               | Planned     |
 
 ## Foundation
 
-| ID | Requirement | Spec | Epic | Tasks | Status |
-| --- | --- | --- | --- | --- | --- |
+| ID         | Requirement                                                                                                                                                                                                                             | Spec              | Epic           | Tasks             | Status      |
+| ---------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------- | -------------- | ----------------- | ----------- |
 | FR-FND-001 | Walking skeleton: workspace with `core`, `agent`, `helper`; Agent shows a tray icon with "Quit"; Helper starts, listens on its socket and answers `ping`; `core` has the IPC types with a round-trip test; `make check` passes on macOS | §Walking skeleton | p00-foundation | 000.01, 000.01.01 | Implemented |
 
 ## MVP: menu bar, Profiles, Keychain, connect and auto-reconnect
 
-| ID | Requirement | Spec | Epic | Tasks | Status |
-| --- | --- | --- | --- | --- | --- |
-| FR-MENU-001 | Menu-bar icon reflects the Connection state: disconnected, connecting, connected, reconnecting, error | §F1 | p01-mvp | 007, 009 | Planned |
-| FR-MENU-002 | Menu: connect/disconnect per Profile, status line (Profile, assigned IP, uptime), "Settings…", "View logs", "Quit" | §F1 | p01-mvp | 009, 011 | Planned |
-| FR-PROF-001 | Add, edit, delete and duplicate Profiles (name, server URL, protocol, username, auth group, options) | §F2, §Vocabulary | p01-mvp | 001, 011 | Planned |
-| FR-PROF-002 | Profiles stored as TOML in `~/Library/Application Support/<app>/profiles.toml`, with no secrets in it | §F2 | p01-mvp | 001 | Implemented |
-| FR-CRED-001 | Password stored per Profile as a Keychain generic-password item (service = bundle id, account = `profile-id:username`) | §F3 | p01-mvp | 004 | Implemented |
-| FR-CRED-002 | "Remember password" toggle and "Forget password" action per Profile | §F3 | p01-mvp | 011 | Planned |
-| FR-CRED-003 | Password prompt dialog when none is stored or authentication fails | §F3 | p01-mvp | 012 | Planned |
-| FR-CONN-001 | Connect and disconnect through the Helper, with clean teardown (SIGINT → wait → SIGTERM) so routes and DNS are restored | §F4 | p01-mvp | 006, 009 | Planned |
-| FR-RECON-001 | Short drops handled by openconnect's own `--reconnect-timeout` | §F5 | p01-mvp | 005 | Implemented |
-| FR-RECON-002 | On unexpected Tunnel exit, retry with exponential backoff and jitter (e.g. 2 s → 60 s cap), reusing the Session cookie first, then full authentication | §F5 | p01-mvp | 008, 010 | Planned |
-| FR-RECON-003 | Re-check on network change and on wake; disconnect cleanly before sleep | §F5 | p01-mvp | 014 | Planned |
-| FR-RECON-004 | Give up after N failures or on authentication rejection, and notify | §F5 | p01-mvp | 010, 015 | Planned |
-| FR-CERT-001 | First connect shows the Server fingerprint, stores it in the Profile and passes `--servercert`; a mismatch warns loudly | §F6 | p01-mvp | 007, 013 | Planned |
-| FR-NOTIF-001 | Notifications for connected, disconnected, reconnecting and failed (with reason) | §F7 | p01-mvp | 015 | Planned |
-| FR-LOG-001 | Rolling log file with secrets redacted, `tracing` levels; "View logs" opens it | §F8 | p01-mvp | 003, 009 | Planned |
+| ID           | Requirement                                                                                                                                            | Spec             | Epic    | Tasks    | Status      |
+| ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------- | ------- | -------- | ----------- |
+| FR-MENU-001  | Menu-bar icon reflects the Connection state: disconnected, connecting, connected, reconnecting, error                                                  | §F1              | p01-mvp | 007, 009 | Implemented |
+| FR-MENU-002  | Menu: connect/disconnect per Profile, status line (Profile, assigned IP, uptime), "Settings…", "View logs", "Quit"                                     | §F1              | p01-mvp | 009, 011 | Planned     |
+| FR-PROF-001  | Add, edit, delete and duplicate Profiles (name, server URL, protocol, username, auth group, options)                                                   | §F2, §Vocabulary | p01-mvp | 001, 011 | Planned     |
+| FR-PROF-002  | Profiles stored as TOML in `~/Library/Application Support/<app>/profiles.toml`, with no secrets in it                                                  | §F2              | p01-mvp | 001      | Implemented |
+| FR-CRED-001  | Password stored per Profile as a Keychain generic-password item (service = bundle id, account = `profile-id:username`)                                 | §F3              | p01-mvp | 004      | Implemented |
+| FR-CRED-002  | "Remember password" toggle and "Forget password" action per Profile                                                                                    | §F3              | p01-mvp | 011      | Planned     |
+| FR-CRED-003  | Password prompt dialog when none is stored or authentication fails                                                                                     | §F3              | p01-mvp | 012      | Planned     |
+| FR-CONN-001  | Connect and disconnect through the Helper, with clean teardown (SIGINT → wait → SIGTERM) so routes and DNS are restored                                | §F4              | p01-mvp | 006, 009 | Implemented |
+| FR-RECON-001 | Short drops handled by openconnect's own `--reconnect-timeout`                                                                                         | §F5              | p01-mvp | 005      | Implemented |
+| FR-RECON-002 | On unexpected Tunnel exit, retry with exponential backoff and jitter (e.g. 2 s → 60 s cap), reusing the Session cookie first, then full authentication | §F5              | p01-mvp | 008, 010 | Planned     |
+| FR-RECON-003 | Re-check on network change and on wake; disconnect cleanly before sleep                                                                                | §F5              | p01-mvp | 014      | Planned     |
+| FR-RECON-004 | Give up after N failures or on authentication rejection, and notify                                                                                    | §F5              | p01-mvp | 010, 015 | Planned     |
+| FR-CERT-001  | First connect shows the Server fingerprint, stores it in the Profile and passes `--servercert`; a mismatch warns loudly                                | §F6              | p01-mvp | 007, 013 | Planned     |
+| FR-NOTIF-001 | Notifications for connected, disconnected, reconnecting and failed (with reason)                                                                       | §F7              | p01-mvp | 015      | Planned     |
+| FR-LOG-001   | Rolling log file with secrets redacted, `tracing` levels; "View logs" opens it                                                                         | §F8              | p01-mvp | 003, 009 | Implemented |
 
 ## MFA, SSO, launch at login, Trusted networks, split tunnel
 
-| ID | Requirement | Spec | Epic | Tasks | Status |
-| --- | --- | --- | --- | --- | --- |
-| FR-AUTH-001 | Prompt for an OTP; optionally store a TOTP secret in the Keychain and use `--token-mode=totp` | §F9 | p02-auth-automation | 018, 019 | Planned |
-| FR-AUTH-002 | SAML/SSO login through `--external-browser` for gateways that need web login | §F10 | p02-auth-automation | 020 | Planned |
-| FR-AUTO-001 | Launch at login (`SMAppService.mainApp`) | §F11 | p02-auth-automation | 021 | Planned |
-| FR-AUTO-002 | Connect on launch, per Profile | §F11 | p02-auth-automation | 022 | Planned |
-| FR-AUTO-003 | Trusted networks: no auto-connect (or disconnect) on listed SSIDs | §F12 | p02-auth-automation | 023 | Planned |
-| FR-AUTO-004 | Global hotkey toggles the default Profile | §F15 | p02-auth-automation | 022, 024 | Planned |
-| FR-NET-001 | Per-Profile vpnc-script path (e.g. `vpn-slice`) and extra routes | §F13 | p02-auth-automation | 025 | Planned |
-| FR-NET-002 | Per-Profile DNS override | §F13 | p02-auth-automation | 026 | Planned |
-| FR-STAT-001 | Statistics: bytes in/out and connection history | §F14 | p02-auth-automation | 027 | Planned |
+| ID          | Requirement                                                                                   | Spec | Epic                | Tasks    | Status  |
+| ----------- | --------------------------------------------------------------------------------------------- | ---- | ------------------- | -------- | ------- |
+| FR-AUTH-001 | Prompt for an OTP; optionally store a TOTP secret in the Keychain and use `--token-mode=totp` | §F9  | p02-auth-automation | 018, 019 | Planned |
+| FR-AUTH-002 | SAML/SSO login through `--external-browser` for gateways that need web login                  | §F10 | p02-auth-automation | 020      | Planned |
+| FR-AUTO-001 | Launch at login (`SMAppService.mainApp`)                                                      | §F11 | p02-auth-automation | 021      | Planned |
+| FR-AUTO-002 | Connect on launch, per Profile                                                                | §F11 | p02-auth-automation | 022      | Planned |
+| FR-AUTO-003 | Trusted networks: no auto-connect (or disconnect) on listed SSIDs                             | §F12 | p02-auth-automation | 023      | Planned |
+| FR-AUTO-004 | Global hotkey toggles the default Profile                                                     | §F15 | p02-auth-automation | 022, 024 | Planned |
+| FR-NET-001  | Per-Profile vpnc-script path (e.g. `vpn-slice`) and extra routes                              | §F13 | p02-auth-automation | 025      | Planned |
+| FR-NET-002  | Per-Profile DNS override                                                                      | §F13 | p02-auth-automation | 026      | Planned |
+| FR-STAT-001 | Statistics: bytes in/out and connection history                                               | §F14 | p02-auth-automation | 027      | Planned |
 
 ## Kill switch, import, signed and notarized releases
 
-| ID | Requirement | Spec | Epic | Tasks | Status |
-| --- | --- | --- | --- | --- | --- |
-| FR-NET-003 | Kill switch: pf rules block non-Tunnel traffic while "connected" is the desired state | §F16 | p03-hardening-release | 032 | Planned |
-| FR-IMP-001 | Import Profiles from AnyConnect XML and from openconnect command lines | §F17 | p03-hardening-release | 033 | Planned |
-| FR-UPD-001 | Auto-update from a Sparkle-compatible appcast; signed and notarized DMG built by CI | §F18 | p03-hardening-release | 034, 035 | Planned |
-| FR-CLI-001 | CLI companion (`ocui connect work`) talking to the same Helper | §F19 | p03-hardening-release | 036 | Planned |
+| ID         | Requirement                                                                           | Spec | Epic                  | Tasks    | Status  |
+| ---------- | ------------------------------------------------------------------------------------- | ---- | --------------------- | -------- | ------- |
+| FR-NET-003 | Kill switch: pf rules block non-Tunnel traffic while "connected" is the desired state | §F16 | p03-hardening-release | 032      | Planned |
+| FR-IMP-001 | Import Profiles from AnyConnect XML and from openconnect command lines                | §F17 | p03-hardening-release | 033      | Planned |
+| FR-UPD-001 | Auto-update from a Sparkle-compatible appcast; signed and notarized DMG built by CI   | §F18 | p03-hardening-release | 034, 035 | Planned |
+| FR-CLI-001 | CLI companion (`ocui connect work`) talking to the same Helper                        | §F19 | p03-hardening-release | 036      | Planned |
 
 ## Spec gaps and conflicts found while building this register
 
@@ -170,23 +171,23 @@ These don't block writing tasks. Each one is settled when the task that needs it
 `create-task` (the grilling step), and the result goes into that task's Section 7. A settled item
 is marked **Resolved** here with the task id.
 
-| # | Gap or conflict | Rows | Settle by |
-| --- | --- | --- | --- |
-| 1 | The spec's walking skeleton includes the Helper answering `ping`; the seeded task 000.01 covers `core` plus one binary. Either widen 000.01 or add a follow-up task for the Helper skeleton. | FR-FND-001 | **Resolved** (000.01 widened to the Helper skeleton) |
-| 2 | Bundle id is not chosen (needed for Keychain service, log path, Application Support path). | FR-CRED-001, FR-PROF-002, FR-LOG-001 | **Resolved** (000.01: `dev.ofsazib.openconnect-ui`) |
-| 3 | Helper install in development: `SMAppService` needs a signed bundle; the spec allows an admin-prompt installer for dev builds. Which one the MVP uses, and how an agent tests it without root. | NFR-ARCH-001, NFR-SEC-002 | **Resolved** (task 002: `make helper-install` with sudo in dev; SMAppService in P3) |
-| 4 | Session cookie storage: the project rule says Keychain; the spec only says "reuse". Is it persisted across Agent restarts, and how is expiry detected? | FR-RECON-002, NFR-SEC-001 | **Resolved** (task 008: captured with `--printcookie`, kept in the Keychain until rejected or the user disconnects, tried first on reconnect) |
-| 5 | "Give up after N failures": N and the total time budget are not given. | FR-RECON-004 | **Resolved** (task 010: 8 failed attempts or 10 minutes; at once on auth or certificate failures) |
-| 6 | Reconnect runs in the Agent, but the Helper keeps the Tunnel when the Agent quits (NFR-REL-001). Who reconnects when the Agent is not running? | FR-RECON-002, NFR-REL-001 | **Resolved** (task 010: only the Agent reconnects; it resumes on start within the 10-minute budget) |
-| 7 | openconnect path differs on Apple Silicon (`/opt/homebrew/bin`) and Intel (`/usr/local/bin`); the pinned-path rule needs the allowed list. | NFR-SEC-003, NFR-PLAT-001 | **Resolved** (task 005: one root-owned copy under `/Library/PrivilegedHelperTools/`, made at install from Homebrew on either architecture) |
-| 8 | "Default Profile" for the hotkey is not defined anywhere else. | FR-AUTO-004 | **Resolved** (task 022: one Default Profile, chosen in Settings; connect on launch and the hotkey use it) |
-| 9 | `--external-browser` support varies by protocol and openconnect version; which protocols the SSO flow promises. | FR-AUTH-002, NFR-PLAT-002 | **Resolved** (task 020: SSO is supported for AnyConnect only; the Agent runs `--authenticate` as the user) |
-| 10 | Kill switch and DNS override need new Helper commands; each widens the fixed command set (project rule "Helper command set"). | FR-NET-002, FR-NET-003 | DNS: **Resolved** (task 026: through 025's wrapper, no new Helper command); kill switch: **Resolved** (task 032: rules ride on `Connect`, one new command `KillSwitchOff`, fail closed) |
+| #   | Gap or conflict                                                                                                                                                                                | Rows                                 | Settle by                                                                                                                                                                               |
+| --- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1   | The spec's walking skeleton includes the Helper answering `ping`; the seeded task 000.01 covers `core` plus one binary. Either widen 000.01 or add a follow-up task for the Helper skeleton.   | FR-FND-001                           | **Resolved** (000.01 widened to the Helper skeleton)                                                                                                                                    |
+| 2   | Bundle id is not chosen (needed for Keychain service, log path, Application Support path).                                                                                                     | FR-CRED-001, FR-PROF-002, FR-LOG-001 | **Resolved** (000.01: `dev.ofsazib.openconnect-ui`)                                                                                                                                     |
+| 3   | Helper install in development: `SMAppService` needs a signed bundle; the spec allows an admin-prompt installer for dev builds. Which one the MVP uses, and how an agent tests it without root. | NFR-ARCH-001, NFR-SEC-002            | **Resolved** (task 002: `make helper-install` with sudo in dev; SMAppService in P3)                                                                                                     |
+| 4   | Session cookie storage: the project rule says Keychain; the spec only says "reuse". Is it persisted across Agent restarts, and how is expiry detected?                                         | FR-RECON-002, NFR-SEC-001            | **Resolved** (task 008: captured with `--printcookie`, kept in the Keychain until rejected or the user disconnects, tried first on reconnect)                                           |
+| 5   | "Give up after N failures": N and the total time budget are not given.                                                                                                                         | FR-RECON-004                         | **Resolved** (task 010: 8 failed attempts or 10 minutes; at once on auth or certificate failures)                                                                                       |
+| 6   | Reconnect runs in the Agent, but the Helper keeps the Tunnel when the Agent quits (NFR-REL-001). Who reconnects when the Agent is not running?                                                 | FR-RECON-002, NFR-REL-001            | **Resolved** (task 010: only the Agent reconnects; it resumes on start within the 10-minute budget)                                                                                     |
+| 7   | openconnect path differs on Apple Silicon (`/opt/homebrew/bin`) and Intel (`/usr/local/bin`); the pinned-path rule needs the allowed list.                                                     | NFR-SEC-003, NFR-PLAT-001            | **Resolved** (task 005: one root-owned copy under `/Library/PrivilegedHelperTools/`, made at install from Homebrew on either architecture)                                              |
+| 8   | "Default Profile" for the hotkey is not defined anywhere else.                                                                                                                                 | FR-AUTO-004                          | **Resolved** (task 022: one Default Profile, chosen in Settings; connect on launch and the hotkey use it)                                                                               |
+| 9   | `--external-browser` support varies by protocol and openconnect version; which protocols the SSO flow promises.                                                                                | FR-AUTH-002, NFR-PLAT-002            | **Resolved** (task 020: SSO is supported for AnyConnect only; the Agent runs `--authenticate` as the user)                                                                              |
+| 10  | Kill switch and DNS override need new Helper commands; each widens the fixed command set (project rule "Helper command set").                                                                  | FR-NET-002, FR-NET-003               | DNS: **Resolved** (task 026: through 025's wrapper, no new Helper command); kill switch: **Resolved** (task 032: rules ride on `Connect`, one new command `KillSwitchOff`, fail closed) |
 
 ## Change log
 
-One line per requirement change (see *When a requirement changes*). Newest first.
+One line per requirement change (see _When a requirement changes_). Newest first.
 
-| Date | Rows | Change | Source | Follow-up tasks |
-| --- | --- | --- | --- | --- |
-| 2026-11-25 | NFR-REL-002 | Added: single-instance Agent (a rule from the coding standards, not yet in the spec; add it in the next spec version) | app.md _Menu-bar app_ | 037 |
+| Date       | Rows        | Change                                                                                                                | Source                | Follow-up tasks |
+| ---------- | ----------- | --------------------------------------------------------------------------------------------------------------------- | --------------------- | --------------- |
+| 2026-11-25 | NFR-REL-002 | Added: single-instance Agent (a rule from the coding standards, not yet in the spec; add it in the next spec version) | app.md _Menu-bar app_ | 037             |

@@ -1,6 +1,6 @@
 # 009 — orchestration log
 
-task: 009 · branch: task/009-tray-menu-with-connection-state-per-profile-connect-and-reattach · security_sensitive: true · started: 2026-11-26 13:01 · pr:
+task: 009 · branch: task/009-tray-menu-with-connection-state-per-profile-connect-and-reattach · security_sensitive: true · started: 2026-11-26 13:01 · pr: https://github.com/ofsazib/openconnect-ui/pull/18
 
 ## Timeline
 
@@ -25,6 +25,8 @@ task: 009 · branch: task/009-tray-menu-with-connection-state-per-profile-connec
 | 2026-11-26 16:00 | 4    | task-reviewer (Opus, scoped, resumed)    | FAIL (wording only)                                                  | 2m       | 009-log-rev-r3.md       |         | r2 F1 class closed (`is_fresh` closed list, `_ => false`; T50–T52, T55, T57, T58 pass, 46/46); F1 [wording] D20/D21 said `Helper not running` re-enables items                                                                                                          |
 | 2026-11-26 16:00 | 5    | orchestrator                             | PASS (with edits)                                                    |          |                         |         | r3 F1 wording applied (task doc §8b Guard 3, Known limit 14); pass_sha f2f407f                                                                                                                                                                                          |
 | 2026-11-26 16:00 | 6    | orchestrator                             | In Review; archived to dev-done                                      |          |                         |         | pass_sha f2f407f (scoped PASS with edits closing the human-decided class)                                                                                                                                                                                               |
+| 2026-11-26 16:01 | 6    | orchestrator                             | PR opened                                                            |          |                         |         | https://github.com/ofsazib/openconnect-ui/pull/18                                                                                                                                                                                                                       |
+| 2026-11-26 16:01 | 6b   | orchestrator                             | pre-mr: merge-as-is; status Merged to dev; auto-merged               |          |                         |         | NFR-REL-001, FR-MENU-001, FR-CONN-001, FR-LOG-001 → Implemented; FR-MENU-002 stays Planned (011)                                                                                                                                                                        |
 
 ## Decisions
 
