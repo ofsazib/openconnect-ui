@@ -46,8 +46,7 @@ if the server's key ever changes, stop and warn loudly instead of connecting.
   the stored and the presented pins and a `Trust New Key` button that needs a second confirmation
   (`Replace the pinned key for <name>?`); confirmed → store the new pin and connect; otherwise
   nothing changes. Never auto-reconnects after a mismatch (010 already gives up).
-- `CertUntrusted` with no stored pin (self-signed server, probe path skipped by a race) → handled
-  the same as a probe result: the trust dialog with that pin.
+- `CertUntrusted` with no stored pin (self-signed server, probe path skipped by a race) → handled the same as a probe result: the trust dialog with that pin, when the Agent's one `Connect` frame of that Profile since its last exit was for its current server (Known limit 9, 17).
 - Settings (011): the read-only fingerprint field and its `Clear` button (clearing makes the next
   connect probe again).
 - Reconnect (010) of a Profile with no stored pin: nothing is sent and the Reconnect policy gives up
@@ -62,8 +61,7 @@ if the server's key ever changes, stop and warn loudly instead of connecting.
 
 - Design reference: macOS critical alerts for the mismatch; 011/012's egui style for the trust
   dialog.
-- Menus / windows: trust dialog (egui, one instance); Return and Escape both choose `Cancel` (the
-  default), so trusting needs a deliberate click or Tab then Space. Mismatch alert (`NSAlert`
+- Menus / windows: trust dialog (egui, one instance); Return and Escape, with any modifiers, both choose `Cancel` (the default), so trusting needs a deliberate click or Tab then Space. Mismatch alert (`NSAlert`
   with `.critical` style, Escape = Cancel); details window (egui) with `Trust New Key` disabled until the checkbox `Replace the pinned key for <name>` (the second confirmation) is ticked; Return and Escape choose `Cancel`.
 - Platform code: `NSAlert` (critical) in the Agent's `platform/`; Helper uses 005/006/007 paths.
 - Threads: probe and store calls on workers; dialogs on the main thread.
@@ -123,9 +121,9 @@ if the server's key ever changes, stop and warn loudly instead of connecting.
   4. Guard 3 relies on openconnect 9.21 printing `Connected to HTTPS on <host> with ciphersuite …` on stderr in a `--printcookie` run (task 008's finding: all progress on stderr); unverified against a real gateway — 016.
   5. Cookie runs: the TLS-passed line goes to stdout and cert lines to stderr (two pipes, no order), so the latch does not cover them; openconnect prints no server text on stderr in a cookie run (unverified — 016).
   6. A server key change inside one openconnect run after its TLS check (openconnect's own reconnect) is not reported as `CertMismatch` (the latch); the run ends `Exited`, 010 retries, and the fresh run's mismatch shows the alert.
-  7. 012's dialog connect is not merged; `connect_task` takes a `PinnedProfile`, so 012 can't send a pinless `Connect` through it, but 012 must still route through `Controller::connect` / `route` before reading a password.
+  7. 012's dialog connect goes through `Controller::connect` / `route`: a Profile with no stored pin probes and opens the trust dialog first; the typed password is dropped unsent (T55).
   8. `Duplicate` copies the pin (same server URL); editing the copy's server keeps the old pin until the user clears it (the next connect then shows the mismatch alert, never a silent accept).
-  9. A mismatch alert is shown once per `(Profile, exit time)` per Agent run; after an Agent restart the same `Exited` (first state) alerts again.
+  9. A mismatch alert is shown once per `(Profile, exit time)` per Agent run; after an Agent restart, a certificate `Exited` of a `Connect` this Agent run did not build opens no alert or dialog (the menu still shows the exit reason).
   10. While the trust window or the alert flow is open, Profile items are frozen (one flow at a time); a second trust request in that time is dropped (logged) and the user connects again.
   11. A running probe can't be cancelled by the user: the menu click stays pending (items frozen) and `Disconnect` gets `NotConnected` for up to the 20 s probe deadline (+ verify and drain, within the Agent's 35 s).
   12. T29's socket-level variant uses 10 real connections to the Helper binary released by one barrier; the Helper actor still serializes them through its command channel, so "overlap" means all 10 are in flight while the first probe holds the slot (the gated fake proves it).
@@ -135,6 +133,9 @@ if the server's key ever changes, stop and warn loudly instead of connecting.
       (the run fails closed, but the loud alert is not shown); 016 checks it against ocserv.
   16. A probe holds the Tunnel slot for up to its 20 s deadline even when the connection that asked for it
       closes; only a same-uid client can do this, and it is time-bounded.
+  17. The `Exited` presenter is the one server of the Agent's `Connect` frames of `p` since `p`'s last `Exited` or user `Disconnect`, not a server the Helper reports. It is wrong only if a previous Tunnel's `Exited` of `p` is handled after a new frame of `p` was announced and a second frame of `p` for another server is announced before the new Tunnel's own exit (a server edit and a second click inside that window; the Helper refuses the second frame `AlreadyConnected`). A wrong presenter never stores without the user's two-step `Trust New Key` and the worker's CAS on that server.
+  18. Frames whose Tunnel ended without an `Exited` of `p` and without the user's `Disconnect` (the Helper restarted, `HelperDown`) stay noted; a later frame for another server then makes two servers, and that certificate exit opens nothing (fails closed, no alert).
+  19. The prompt and the trust window can both be open (a prompt opened by a Reconnect give-up while the trust window is open); a trusted connect while the prompt is open is refused by the frozen menu (nothing connects; the prompt's own `Connect` then uses the stored pin).
 
 ## 8b. Hostile shapes
 

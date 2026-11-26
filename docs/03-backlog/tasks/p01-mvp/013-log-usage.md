@@ -9,3 +9,4 @@ pr:
 | 1     | task-implementer | Opus  | build (resumed)           | green             | 568,650 | 146       | 160m 39s |
 | 1     | task-reviewer    | Opus  | normal                    | FAIL              | 168,741 | 45        | 10m 31s  |
 | 1     | task-reviewer    | Opus  | security                  | FAIL              | pending | pending   | pending  |
+| 2     | task-implementer | Opus  | fix full (fresh)          | green             | 315,864 | 130       | 26m 19s  |
