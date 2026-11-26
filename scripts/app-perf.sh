@@ -66,9 +66,9 @@ peak=0 rss_sum=0 cpu_sum=0 cpu_max=0
 for ((i = 0; i < window; i++)); do
 	kill -0 "$pid" 2>/dev/null || die "the agent exited during the measurement"
 	line=$(LC_ALL=C ps -o rss=,%cpu= -p "$pid" 2>/dev/null)
-	# The whole output (trailing newlines dropped by $(...)) may hold only the characters
-	# 0-9, '.' and ' '; any other character (a second line, a tab, a CR, a sign) is refused here,
-	# so the two-field split below sees every byte of it.
+	# The output as $(...) keeps it (trailing newlines and NUL bytes dropped by bash) may hold only
+	# the characters 0-9, '.' and ' '; any other character (a second line, a tab, a CR, a sign) is
+	# refused here, so the two-field split below sees all of it.
 	case $line in
 	*[!0123456789.\ ]*) die "cannot read ps output '$line'" ;;
 	esac
