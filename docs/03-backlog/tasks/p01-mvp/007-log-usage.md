@@ -10,3 +10,5 @@ pr:
 | 1     | task-implementer | Sonnet | final-runs | blocked (permission denied) | 16,705 | 4 | 13s |
 | 1     | task-implementer | Sonnet | final-runs | blocked (1 test failed) | 18,638 | 5 | 1m 42s |
 | 1     | task-implementer | Opus  | build (test fix after merge) | green | 68,379 | 34 | 7m 12s |
+| 1     | task-reviewer    | Opus  | normal | FAIL | 137,648 | 41 | 13m 08s |
+| 1     | task-reviewer    | Opus  | security | PASS | 115,222 | 37 | 13m 32s |

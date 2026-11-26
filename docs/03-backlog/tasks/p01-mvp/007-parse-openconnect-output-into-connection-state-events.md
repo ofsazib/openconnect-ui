@@ -3,7 +3,7 @@ task: 007
 title: [Desktop] Parse openconnect output into Connection state events
 type: Story
 priority: P1
-status: In Progress
+status: Changes Requested
 epic: MVP: menu bar, Profiles, Keychain, connect and auto-reconnect
 parent:
 depends_on: [006]
@@ -120,6 +120,7 @@ CertMismatch { pin } | CookieRejected | Exited { code_or_signal }`. `Status` ret
   6. Signals a grandchild writes to the inherited pipes after the child's exit plus `DRAIN_GRACE` are dropped; the drain task keeps reading until that process closes them.
   7. Lines the child prints before its start finished are processed after it (the actor gets the signal receiver with the child), i.e. in `Running`; real openconnect reads the password at option parsing, before any network output.
   8. `Lagged` counts Helper-side queued events (R13), not bytes in the socket buffers.
+  9. R14 assumes no gateway-controlled text reaches openconnect's stdout at the start of a line: the pinned vpnc-script prefixes banner lines with `| `. A changed script, or an openconnect version that prints gateway text at info level, would make a forged `Configured as` line possible again; 016's ocserv test should carry a regression row.
 
 ## 8b. Hostile shapes
 

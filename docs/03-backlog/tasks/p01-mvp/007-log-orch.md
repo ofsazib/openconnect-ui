@@ -17,6 +17,9 @@ task: 007 · branch: task/007-parse-openconnect-output-into-connection-state-eve
 | 2026-11-26 03:51 | 4 | task-implementer (Sonnet, final-runs, fresh) | blocked | 0m | | | permission classifier denied the final `make x CMD=…` cargo run; waiting for the human |
 | 2026-11-26 08:51 | 4 | task-implementer (Sonnet, final-runs, fresh) | blocked | | | fb1e773 | after `make x` permission: 325/326 pass; `helper platform::openconnect::tests::flood_and_first_line_boundaries` FAIL (5.997s); `make test` writing run blocked by run-level guard (quick) |
 | 2026-11-26 09:00 | 3 | task-implementer (Opus, build, fresh — previous gone) | green | 5m | 007-log-imp-r1.md | 6a44a25 | flaky 4 s per-row wall-clock in 005's flood test; test-only fix, 326/326 |
+| 2026-11-26 09:13 | 4 | task-reviewer (Opus, normal) | FAIL | 13m | 007-log-rev-r1.md | | F1 T35 lacks a reader alongside never-reading subscribers (needs permanent test); F2 reviewer's test run denied by permission classifier |
+| 2026-11-26 09:13 | 4 | task-reviewer (Opus, security) | PASS | 14m | 007-log-rev-r1-sec.md | | no findings; make security exit 0 |
+| 2026-11-26 09:13 | 5 | orchestrator | Changes Requested; round 2 small | | | | |
 
 ## Decisions
 
@@ -34,3 +37,9 @@ task: 007 · branch: task/007-parse-openconnect-output-into-connection-state-eve
 - 2026-11-26 03:51 — final runs blocked by a permission denial, not a test failure; not rerouted to another agent or run by the orchestrator (that would bypass the denial). Asked the human to allow the run.- 2026-11-26 08:51 — final runs blocked by a test failure after the merge → resume the build implementer to fix it (fresh Opus if gone); the merged-in commits touch no crate, so the failure is in the task's own code or a load flake.
 
 - 2026-11-26 09:00 — build implementer was gone (session restart): fresh Opus continued round 1 to fix the post-merge failure. Fix touches 005's tests (outside 007 scope) because they block 007's gate; flagged to the reviewer.
+- 2026-11-26 09:13 — round 2 size small: F1 is test-only (probe passed); F2 needs no code change, only a test run the reviewer was denied — not a `process` item the orchestrator may close (not a command the loop runs itself), so the scoped re-review must run it.
+- 2026-11-26 09:13 — note (normal): task 005 test-timing fix outside 007 Scope — accept: test-only, production deadline unchanged, reviewer agreed.
+- 2026-11-26 09:13 — note (normal): subscribed connection has no deadline while waiting for a frame header (a wait) — accept: already task doc Known limit 5 (R9); goes in the PR human-review section.
+- 2026-11-26 09:13 — note (security): Known limit 3 gateway-chosen `CertUntrusted` pin — defer to 013 (needs an AC that a captured pin is shown as unverified); task 013 doc not edited here (needs a task change via create-task) → hand-off flags it.
+- 2026-11-26 09:13 — note (security): R14 relies on vpnc-script `| ` prefix keeping gateway text off stdout line starts — accept, a guard note: written as task doc Known limit 9 and in the PR human-review section; regression row suggested for 016.
+- 2026-11-26 09:13 — the `Bash(make x:*)` rule the human added lives in the main checkout's `.claude/settings.local.json`; this worktree has none, likely why the reviewer was still denied. Told the human.
