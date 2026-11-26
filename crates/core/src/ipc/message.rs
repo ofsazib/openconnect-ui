@@ -15,19 +15,21 @@ use serde::{Deserialize, Serialize};
 
 use super::IpcError;
 use super::secret::Secret;
-use super::tunnel::{Teardown, TunnelError, TunnelState};
+use super::tunnel::{SuspendHow, Teardown, TunnelError, TunnelState};
 use super::wire::ProfileWire;
 use crate::credentials::SessionCookie;
 use crate::profile::ProfileId;
 
 /// The `type` names of [`Request`], used to tell an unknown command from a malformed frame.
-pub const KNOWN_REQUESTS: [&str; 6] = [
+pub const KNOWN_REQUESTS: [&str; 8] = [
     "Hello",
     "Ping",
     "Connect",
     "Disconnect",
     "Status",
     "Subscribe",
+    "Suspend",
+    "Kick",
 ];
 
 /// A message from the Agent to the Helper. `Serialize` writes `type` first; decoding is
@@ -55,6 +57,11 @@ pub enum Request {
     Status {},
     /// Turns the connection into a stream of `StateChanged` and `CookieIssued` (task 008) events.
     Subscribe {},
+    /// Before sleep (task 014): ends openconnect with SIGHUP (the gateway session stays valid),
+    /// with SIGTERM → SIGKILL as the fallback; the Tunnel becomes `Suspended`.
+    Suspend {},
+    /// After a network change (task 014): SIGUSR2 to openconnect (reconnect now, same process).
+    Kick {},
 }
 
 /// A message from the Helper to the Agent.
@@ -99,6 +106,14 @@ pub enum Reply {
         /// The cookie.
         cookie: SessionCookie,
     },
+    /// Answers a `Suspend` (task 014): the child exited after this signal; the Tunnel is
+    /// `Suspended`.
+    Suspended {
+        /// Which signal ended it.
+        how: SuspendHow,
+    },
+    /// Answers a `Kick` (task 014): SIGUSR2 was sent to the child.
+    Kicked {},
     /// Refuses a Tunnel command; the connection stays open.
     Refused {
         /// Why.
@@ -190,6 +205,8 @@ enum Kind {
     Disconnect,
     Status,
     Subscribe,
+    Suspend,
+    Kick,
 }
 
 impl Kind {
@@ -201,6 +218,8 @@ impl Kind {
             "Disconnect" => Some(Self::Disconnect),
             "Status" => Some(Self::Status),
             "Subscribe" => Some(Self::Subscribe),
+            "Suspend" => Some(Self::Suspend),
+            "Kick" => Some(Self::Kick),
             _ => None,
         }
     }
@@ -318,6 +337,14 @@ impl<'de> Visitor<'de> for RequestSeed {
                 EmptyBody::deserialize(body)?;
                 Request::Subscribe {}
             }
+            Kind::Suspend => {
+                EmptyBody::deserialize(body)?;
+                Request::Suspend {}
+            }
+            Kind::Kick => {
+                EmptyBody::deserialize(body)?;
+                Request::Kick {}
+            }
         }))
     }
 }
@@ -416,6 +443,105 @@ mod tests {
                 "{}",
                 String::from_utf8_lossy(input)
             );
+        }
+    }
+
+    /// Task 014 AC8 / §8b G1a: `Suspend` and `Kick` decode only bare; every extra key (the
+    /// hostile `pid`, `signal`, `target`, and a key defined here) is `Malformed`; the wire
+    /// shapes of the new requests and replies.
+    #[test]
+    fn suspend_and_kick_refuse_every_extra_field() {
+        assert_eq!(KNOWN_REQUESTS.len(), 8);
+        assert_eq!(
+            decode_request(br#"{"type":"Suspend"}"#),
+            Ok(Request::Suspend {})
+        );
+        assert_eq!(decode_request(br#"{"type":"Kick"}"#), Ok(Request::Kick {}));
+        for name in ["Suspend", "Kick"] {
+            for extra in [
+                r#""pid":1"#,
+                r#""signal":"KILL""#,
+                r#""target":"/bin/sh""#,
+                r#""x_test_only_014":null"#,
+                r#""type":"Kick""#,
+                r#""profile_id":"3f2b8c1e-9a4d-4b6e-8f10-2a3b4c5d6e7f""#,
+            ] {
+                let input = format!(r#"{{"type":"{name}",{extra}}}"#);
+                assert_eq!(
+                    decode_request(input.as_bytes()),
+                    Err(IpcError::Malformed),
+                    "{input}"
+                );
+            }
+            let wrong_order = format!(r#"{{"pid":1,"type":"{name}"}}"#);
+            assert_eq!(
+                decode_request(wrong_order.as_bytes()),
+                Err(IpcError::Malformed)
+            );
+        }
+        for lookalike in [r#"{"type":"suspend"}"#, r#"{"type":"KickAll"}"#] {
+            assert_eq!(
+                decode_request(lookalike.as_bytes()),
+                Err(IpcError::UnknownCommand),
+                "{lookalike}"
+            );
+        }
+        let shapes: [(Vec<u8>, &[u8]); 7] = [
+            (
+                encode(&Request::Suspend {}).unwrap(),
+                br#"{"type":"Suspend"}"#,
+            ),
+            (encode(&Request::Kick {}).unwrap(), br#"{"type":"Kick"}"#),
+            (
+                encode(&Reply::Suspended {
+                    how: SuspendHow::Hangup,
+                })
+                .unwrap(),
+                br#"{"type":"Suspended","how":"Hangup"}"#,
+            ),
+            (
+                encode(&Reply::Suspended {
+                    how: SuspendHow::Terminated,
+                })
+                .unwrap(),
+                br#"{"type":"Suspended","how":"Terminated"}"#,
+            ),
+            (
+                encode(&Reply::Suspended {
+                    how: SuspendHow::Killed,
+                })
+                .unwrap(),
+                br#"{"type":"Suspended","how":"Killed"}"#,
+            ),
+            (encode(&Reply::Kicked {}).unwrap(), br#"{"type":"Kicked"}"#),
+            (
+                encode(&Reply::Refused {
+                    error: TunnelError::Busy,
+                })
+                .unwrap(),
+                br#"{"type":"Refused","error":"Busy"}"#,
+            ),
+        ];
+        for (frame, want) in shapes {
+            assert_eq!(body(&frame), want, "{}", String::from_utf8_lossy(want));
+        }
+        let id = ProfileId::parse("3f2b8c1e-9a4d-4b6e-8f10-2a3b4c5d6e7f").unwrap();
+        let state = Reply::StateChanged {
+            state: TunnelState::Suspended {
+                profile_id: id,
+                at: 7,
+            },
+        };
+        assert_eq!(
+            body(&encode(&state).unwrap()),
+            br#"{"type":"StateChanged","state":{"kind":"Suspended","profile_id":"3f2b8c1e-9a4d-4b6e-8f10-2a3b4c5d6e7f","at":7}}"#
+        );
+        for bad in [
+            &br#"{"type":"Suspended","how":"Hangup","x":1}"#[..],
+            br#"{"type":"Suspended","how":"Clean"}"#,
+            br#"{"type":"Kicked","pid":1}"#,
+        ] {
+            assert_eq!(decode_reply(bad), Err(IpcError::Malformed));
         }
     }
 
@@ -1315,6 +1441,8 @@ mod tests {
             proptest::strategy::LazyJust::new(|| Request::Disconnect {}),
             proptest::strategy::LazyJust::new(|| Request::Status {}),
             proptest::strategy::LazyJust::new(|| Request::Subscribe {}),
+            proptest::strategy::LazyJust::new(|| Request::Suspend {}),
+            proptest::strategy::LazyJust::new(|| Request::Kick {}),
             (any_profile(), any_password()).prop_map(|(profile, pw)| Request::Connect {
                 profile,
                 secret: Secret::Password(super::super::WirePassword::parse(pw.into()).unwrap()),
@@ -1368,6 +1496,8 @@ mod tests {
                     was_connected,
                 }
             ),
+            (any_profile_id(), any::<u64>())
+                .prop_map(|(profile_id, at)| TunnelState::Suspended { profile_id, at }),
         ]
     }
 
@@ -1377,6 +1507,7 @@ mod tests {
             Just(TunnelError::AlreadyConnected),
             Just(TunnelError::NotConnected),
             Just(TunnelError::SpawnFailed),
+            Just(TunnelError::Busy),
             proptest::sample::select(vec![
                 R::Pin,
                 R::VersionSpawn,
@@ -1403,6 +1534,13 @@ mod tests {
             any_state().prop_map(|state| Reply::Status { state }),
             any_state().prop_map(|state| Reply::StateChanged { state }),
             any_tunnel_error().prop_map(|error| Reply::Refused { error }),
+            proptest::sample::select(vec![
+                SuspendHow::Hangup,
+                SuspendHow::Terminated,
+                SuspendHow::Killed
+            ])
+            .prop_map(|how| Reply::Suspended { how }),
+            Just(Reply::Kicked {}),
         ]
     }
 

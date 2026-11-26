@@ -243,6 +243,8 @@ fn harness(
         clock: agent::runtime::reconnect::SystemClock,
         random: Box::new(agent::runtime::reconnect::StdRandom::new()),
         marker_dir: None,
+        monitors: Vec::new(),
+        suspend_wait: Duration::from_secs(10),
     })
     .unwrap();
     Harness {

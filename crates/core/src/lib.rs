@@ -21,6 +21,7 @@ pub mod ipc;
 #[cfg(unix)]
 pub mod logging;
 pub mod login_item;
+pub mod netwatch;
 pub mod openconnect;
 #[cfg(unix)]
 pub mod password_prompt;

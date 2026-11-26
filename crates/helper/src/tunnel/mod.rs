@@ -5,7 +5,9 @@
 //! race on the Tunnel. The actor's loop waits on the command channel, the in-flight start task,
 //! the child's exit, the child's output signals, the drain grace and the one teardown timer, feeds
 //! each event to the machine and carries out the effects it returns. Signals go only to the child
-//! it holds (`RunningChild::signal`).
+//! it holds (`RunningChild::signal`, and `RunningChild::reconnect` for a `Kick`, task 014). A
+//! `Kick` is answered by the actor from the send result: `Kicked` when SIGUSR2 was sent,
+//! `Refused { NotConnected }` when no unreaped child was left.
 //!
 //! When the child is reaped the actor disarms the teardown timer and feeds `ChildExited` only once
 //! both output drains reached EOF (every signal of the run is in), or [`DRAIN_GRACE`] after the
@@ -40,7 +42,7 @@ use ocui_core::ipc::{
 use ocui_core::openconnect::Signal;
 use ocui_core::profile::{Profile, ProfileId};
 use ocui_core::tunnel::{
-    Effect, Input, Machine, SIGINT_WAIT, SIGTERM_WAIT, Stage, StartResult, Ticket,
+    Effect, Input, Machine, SIGHUP_WAIT, SIGINT_WAIT, SIGTERM_WAIT, Stage, StartResult, Ticket,
 };
 use tokio::sync::{broadcast, mpsc, oneshot};
 use tokio::task::JoinHandle;
@@ -53,6 +55,8 @@ use start::StartOutcome;
 /// How long each teardown stage waits.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TeardownTimers {
+    /// After SIGHUP (a `Suspend`, task 014), before SIGTERM.
+    pub sighup_wait: Duration,
     /// After SIGINT, before SIGTERM.
     pub sigint_wait: Duration,
     /// After SIGTERM, before SIGKILL.
@@ -60,14 +64,16 @@ pub struct TeardownTimers {
 }
 
 impl TeardownTimers {
-    /// 10 s and 5 s.
+    /// 5 s (SIGHUP), 10 s (SIGINT) and 5 s (SIGTERM).
     pub const PRODUCTION: Self = Self {
+        sighup_wait: SIGHUP_WAIT,
         sigint_wait: SIGINT_WAIT,
         sigterm_wait: SIGTERM_WAIT,
     };
 
     const fn after(self, stage: Stage) -> Option<Duration> {
         match stage {
+            Stage::Hup => Some(self.sighup_wait),
             Stage::Int => Some(self.sigint_wait),
             Stage::Term => Some(self.sigterm_wait),
             Stage::Kill => None,
@@ -433,6 +439,11 @@ impl Actor {
             }
             TunnelCommand::Disconnect => Input::Disconnect { ticket },
             TunnelCommand::Status => Input::Status { ticket },
+            TunnelCommand::Suspend => Input::Suspend { ticket },
+            TunnelCommand::Kick => Input::Kick {
+                ticket,
+                now: std::time::Instant::now(),
+            },
         };
         self.feed(input);
         self.parked = None;
@@ -498,6 +509,27 @@ impl Actor {
                 // that ever not hold, the start fails instead of leaving the machine `Starting`.
                 None => self.feed(Input::StartFinished(StartResult::SpawnFailed)),
             },
+            Effect::Kick { ticket } => {
+                let sent = self
+                    .child
+                    .as_ref()
+                    .map_or(Signalled::NoChild, RunningChild::reconnect);
+                let reply = match sent {
+                    Signalled::Sent => {
+                        tracing::info!(event = "kick_signal", profile_id = ?self.profile_id);
+                        Reply::Kicked {}
+                    }
+                    Signalled::NoChild => {
+                        tracing::debug!(event = "signal_skipped", signal = "Usr2");
+                        Reply::Refused {
+                            error: ocui_core::ipc::TunnelError::NotConnected,
+                        }
+                    }
+                };
+                if let Some(tx) = self.waiting.remove(&ticket) {
+                    let _ = tx.send(reply);
+                }
+            }
             Effect::Signal(stage) => {
                 let sent = self
                     .child

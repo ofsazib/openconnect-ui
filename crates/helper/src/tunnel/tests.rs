@@ -31,6 +31,7 @@ const PW: &str = "PLANTED-pw-006 x";
 const ID: &str = "3f2b8c1e-9a4d-4b6e-8f10-2a3b4c5d6e7f";
 
 const FAST: TeardownTimers = TeardownTimers {
+    sighup_wait: Duration::from_millis(300),
     sigint_wait: Duration::from_millis(300),
     sigterm_wait: Duration::from_millis(300),
 };
@@ -335,6 +336,7 @@ async fn disconnect_killed_after_both_waits() {
 #[tokio::test]
 async fn child_exiting_during_sigint_wait_is_clean() {
     let slow = TeardownTimers {
+        sighup_wait: Duration::from_secs(5),
         sigint_wait: Duration::from_secs(5),
         sigterm_wait: Duration::from_secs(5),
     };
@@ -357,6 +359,7 @@ async fn child_exiting_during_sigint_wait_is_clean() {
 async fn child_exiting_during_sigterm_wait_is_terminated() {
     let logs = capture_logs();
     let timers = TeardownTimers {
+        sighup_wait: Duration::from_secs(5),
         sigint_wait: Duration::from_millis(300),
         sigterm_wait: Duration::from_secs(5),
     };
@@ -978,6 +981,7 @@ async fn hostile_output_keeps_connecting() {
 async fn connected_line_during_teardown_is_ignored() {
     let logs = capture_logs();
     let slow = TeardownTimers {
+        sighup_wait: Duration::from_secs(5),
         sigint_wait: Duration::from_secs(5),
         sigterm_wait: Duration::from_secs(5),
     };
@@ -1289,3 +1293,6 @@ fn cookie_issued_debug_redacts() {
         assert!(text.contains("SessionCookie([REDACTED])"), "{text}");
     }
 }
+
+#[path = "suspend_tests.rs"]
+mod suspend;

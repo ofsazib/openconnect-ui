@@ -9,6 +9,7 @@ pub mod login_item_worker;
 pub mod marker_file;
 pub mod reconnect;
 pub mod settings_worker;
+pub mod system;
 
 use std::io::Write;
 use std::time::Duration;
