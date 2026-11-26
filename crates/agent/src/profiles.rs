@@ -9,7 +9,7 @@ use std::io;
 use std::os::unix::fs::{DirBuilderExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
 
-use ocui_core::profile::ProfileStore;
+use ocui_core::profile::{Profile, ProfileStore};
 
 use crate::platform::{self, HomeError};
 
@@ -79,6 +79,18 @@ pub fn log_outcome(result: &Result<ProfileStore, OpenError>) {
     }
 }
 
+/// The Profiles the menu lists, and whether they could not be read (closed list): an open store
+/// with no load error (a missing file is zero Profiles) → its Profiles, `false`; every other
+/// result (a store whose file failed to load, for any `LoadError`; an `OpenError`) → none,
+/// `true`.
+#[must_use]
+pub fn menu_profiles(result: &Result<ProfileStore, OpenError>) -> (Vec<Profile>, bool) {
+    match result {
+        Ok(store) if store.load_error().is_none() => (store.list().to_vec(), false),
+        _ => (Vec::new(), true),
+    }
+}
+
 /// Start-up: resolves the directory from `HOME`, opens the store and logs the outcome.
 ///
 /// # Errors
@@ -94,6 +106,7 @@ pub fn open_at_startup() -> Result<ProfileStore, OpenError> {
 
 #[cfg(test)]
 mod tests {
+    use std::fmt::Write as _;
     use std::sync::{Arc, Mutex};
 
     use ocui_core::profile::{FILE_NAME, ProfileInput};
@@ -204,6 +217,49 @@ mod tests {
         }
         assert!(!log.contains(&base.path().display().to_string()), "{log}");
         assert_eq!(fs::read_to_string(dir.join(FILE_NAME)).unwrap(), text);
+    }
+
+    /// T49 (task 009 F7): every start-up outcome → the menu's Profiles.
+    #[test]
+    fn menu_profiles_outcomes() {
+        let with_file = |text: Option<&[u8]>| {
+            let base = tempfile::tempdir().unwrap();
+            let dir = profile_dir(base.path());
+            ensure_private_dir(&dir).unwrap();
+            if let Some(t) = text {
+                fs::write(dir.join(FILE_NAME), t).unwrap();
+            }
+            let r = menu_profiles(&open_store(base.path()));
+            (r.0.len(), r.1)
+        };
+        assert_eq!(with_file(None), (0, false));
+        let mut three = String::from("schema_version = 1\n");
+        for (i, name) in ["A", "B", "C"].iter().enumerate() {
+            let _ = write!(
+                three,
+                "[[profile]]\nid = \"3f2b8c1e-9a4d-4b6e-8f10-2a3b4c5d6e7{i}\"\nname = \"{name}\"\nusername = \"u\"\nserver_url = \"vpn.example.com\"\n"
+            );
+        }
+        assert_eq!(with_file(Some(three.as_bytes())), (3, false));
+        assert_eq!(with_file(Some(b"schema_version = = 1")), (0, true));
+        let bad_field = "schema_version = 1\n[[profile]]\nid = \"3f2b8c1e-9a4d-4b6e-8f10-2a3b4c5d6e7f\"\nname = \"A\"\nusername = \"u\"\nserver_url = \"http://x.example\"\n";
+        assert_eq!(with_file(Some(bad_field.as_bytes())), (0, true));
+        assert_eq!(with_file(Some(b"schema_version = 99\n")), (0, true));
+        let big = vec![b'#'; 1024 * 1024 + 1];
+        assert_eq!(with_file(Some(&big)), (0, true));
+
+        let base = tempfile::tempdir().unwrap();
+        let dir = profile_dir(base.path());
+        ensure_private_dir(&dir).unwrap();
+        fs::create_dir(dir.join(FILE_NAME)).unwrap();
+        assert_eq!(menu_profiles(&open_store(base.path())), (Vec::new(), true));
+
+        for err in [
+            OpenError::Dir(io::ErrorKind::NotADirectory),
+            OpenError::Home(HomeError),
+        ] {
+            assert_eq!(menu_profiles(&Err(err)), (Vec::new(), true), "{err:?}");
+        }
     }
 
     #[test]

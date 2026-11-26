@@ -1,0 +1,62 @@
+//! The ids of the menu items, as `muda` sends them back.
+
+use std::fmt;
+
+use crate::profile::ProfileId;
+
+const PROFILE_PREFIX: &str = "profile:";
+
+/// A menu item id (closed list). [`MenuId::parse`] reads exactly the strings [`fmt::Display`]
+/// writes: `status`, `no_profiles`, `profile:<uuid>`, `disconnect`, `settings`, `view_logs`,
+/// `quit`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum MenuId {
+    /// The status line (disabled).
+    Status,
+    /// The placeholder shown with zero Profiles (disabled).
+    NoProfiles,
+    /// One Profile.
+    Profile(ProfileId),
+    /// `Disconnect`, shown while the active Profile id matches no Profile.
+    Disconnect,
+    /// `Settings…` (disabled until 011).
+    Settings,
+    /// `View logs`.
+    ViewLogs,
+    /// `Quit`.
+    Quit,
+}
+
+impl MenuId {
+    /// The id of `s`: one of the closed list above, or `None` for every other string.
+    #[must_use]
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "status" => Some(Self::Status),
+            "no_profiles" => Some(Self::NoProfiles),
+            "disconnect" => Some(Self::Disconnect),
+            "settings" => Some(Self::Settings),
+            "view_logs" => Some(Self::ViewLogs),
+            "quit" => Some(Self::Quit),
+            _ => {
+                let id = ProfileId::parse(s.strip_prefix(PROFILE_PREFIX)?).ok()?;
+                // Only the canonical form the menu itself writes.
+                (Self::Profile(id).to_string() == s).then_some(Self::Profile(id))
+            }
+        }
+    }
+}
+
+impl fmt::Display for MenuId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Status => f.write_str("status"),
+            Self::NoProfiles => f.write_str("no_profiles"),
+            Self::Profile(id) => write!(f, "{PROFILE_PREFIX}{id}"),
+            Self::Disconnect => f.write_str("disconnect"),
+            Self::Settings => f.write_str("settings"),
+            Self::ViewLogs => f.write_str("view_logs"),
+            Self::Quit => f.write_str("quit"),
+        }
+    }
+}

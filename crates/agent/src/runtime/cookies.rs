@@ -162,6 +162,18 @@ fn failed(op: &'static str, profile_id: ProfileId, e: CredentialError) {
     tracing::warn!(event = "cookie_store_failed", op, profile_id = %profile_id, error = kind(e));
 }
 
+/// A clone of the keeper's sender: queues messages without blocking.
+#[derive(Debug, Clone)]
+pub struct KeeperSender(mpsc::Sender<KeeperMsg>);
+
+impl KeeperSender {
+    /// Queues `msg`; `false` when the keeper thread has ended.
+    #[must_use]
+    pub fn send(&self, msg: KeeperMsg) -> bool {
+        self.0.send(msg).is_ok()
+    }
+}
+
 /// The running keeper: a sender and its thread.
 #[derive(Debug)]
 pub struct CookieKeeper {
@@ -194,8 +206,15 @@ impl CookieKeeper {
         self.tx.send(msg).is_ok()
     }
 
+    /// A sender for another thread or task (the subscription reader, a Connect task).
+    #[must_use]
+    pub fn sender(&self) -> KeeperSender {
+        KeeperSender(self.tx.clone())
+    }
+
     /// Stops taking messages, lets the thread finish the queued ones and returns its state;
-    /// `None` when the thread panicked.
+    /// `None` when the thread panicked. The thread ends only once every [`KeeperSender`] is
+    /// dropped too, so callers drop those first.
     #[must_use]
     pub fn finish(self) -> Option<KeeperCore> {
         drop(self.tx);
