@@ -1,11 +1,12 @@
 pr:
 
-| Round | Agent            | Model  | Mode                 | Result            | Tokens  | Tool uses | Duration |
-| ----- | ---------------- | ------ | -------------------- | ----------------- | ------- | --------- | -------- |
-| 1     | task-implementer | Opus   | build                | plan              | 119,588 | 29        | 8m 03s   |
-| 1     | task-reviewer    | Opus   | plan                 | FAIL              | 92,794  | 23        | 6m 03s   |
-| 1     | task-implementer | Opus   | build (plan fix)     | plan              | 169,786 | 19        | 3m 20s   |
-| 1     | task-reviewer    | Opus   | plan (re-check)      | PASS (with edits) | 135,421 | 8         | 1m 17s   |
-| 1     | task-implementer | Opus   | build                | partial           | 343,716 | 94        | 20m 26s  |
-| 1     | task-implementer | Sonnet | final-runs           | blocked (KF-003)  | 22,967  | 10        | 7m 49s   |
-| 1     | task-implementer | Sonnet | final-runs (resumed) | blocked           | 25,578  | 3         | 0m 58s   |
+| Round | Agent            | Model  | Mode                   | Result            | Tokens  | Tool uses | Duration |
+| ----- | ---------------- | ------ | ---------------------- | ----------------- | ------- | --------- | -------- |
+| 1     | task-implementer | Opus   | build                  | plan              | 119,588 | 29        | 8m 03s   |
+| 1     | task-reviewer    | Opus   | plan                   | FAIL              | 92,794  | 23        | 6m 03s   |
+| 1     | task-implementer | Opus   | build (plan fix)       | plan              | 169,786 | 19        | 3m 20s   |
+| 1     | task-reviewer    | Opus   | plan (re-check)        | PASS (with edits) | 135,421 | 8         | 1m 17s   |
+| 1     | task-implementer | Opus   | build                  | partial           | 343,716 | 94        | 20m 26s  |
+| 1     | task-implementer | Sonnet | final-runs             | blocked (KF-003)  | 22,967  | 10        | 7m 49s   |
+| 1     | task-implementer | Sonnet | final-runs (resumed)   | blocked           | 25,578  | 3         | 0m 58s   |
+| 1     | task-implementer | Opus   | build (post-merge fix) | partial           | 373,678 | 24        | 6m 12s   |
