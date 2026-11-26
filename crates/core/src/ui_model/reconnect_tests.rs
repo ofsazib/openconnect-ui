@@ -328,3 +328,121 @@ fn suspended_is_not_fresh_for_connect() {
     assert!(!is_fresh(Pending::Connect(id(P1)), &suspended(P1)));
     assert!(!is_fresh(Pending::Disconnect(id(P1)), &suspended(P1)));
 }
+
+/// Task 014 r1 F1 (§6 last AC, §8, §13 last row): a wake run that gives up without sending
+/// `Connect` leaves the Helper `Suspended`; the policy's `GaveUp` wins over the Tunnel
+/// `Suspended` row and shows 010's give-up row with the `Error` icon, for every give-up reason.
+/// The policy's `Suspended` (and its other views) keep their rows; `Disconnecting` keeps its row
+/// while it lasts; with no policy view the Tunnel `Suspended` reads `Paused for sleep`.
+#[test]
+fn give_up_wins_over_tunnel_suspended() {
+    let t0 = Instant::now();
+    let fresh = || {
+        let mut m = UiModel::new(vec![entry(P1, "Work"), entry(P2, "Home")], false, t0);
+        m.on_state(suspended(P1), t0, 0);
+        m
+    };
+    // The review's probe, literal texts.
+    for (reason, want) in [
+        (
+            GiveUpReason::KeychainLocked,
+            "Error: Keychain locked — gave up after 1 attempt",
+        ),
+        (
+            GiveUpReason::KeychainDenied,
+            "Error: Keychain access denied — gave up after 1 attempt",
+        ),
+        (
+            GiveUpReason::NoPassword,
+            "Error: no saved password — gave up after 1 attempt",
+        ),
+    ] {
+        let mut m = fresh();
+        m.on_reconnect(Some(ReconnectView::GaveUp {
+            reason,
+            attempts: 1,
+        }));
+        let v = m.view(t0);
+        assert_eq!(v.icon, IconKind::Error, "{reason:?}");
+        assert_eq!(v.status, want, "{reason:?}");
+        // Every Profile item stays enabled (a Connect), none checked.
+        assert_eq!(
+            items(&v),
+            vec![
+                (true, false, "Home".to_owned()),
+                (true, false, "Work".to_owned())
+            ]
+        );
+    }
+    // Every reason × both plural forms, against the Idle/Exited row of the same view.
+    let all = [
+        GiveUpReason::TooManyFailures,
+        GiveUpReason::BudgetExceeded,
+        GiveUpReason::AuthFailed,
+        GiveUpReason::CertUntrusted,
+        GiveUpReason::CertMismatch,
+        GiveUpReason::NoPassword,
+        GiveUpReason::KeychainLocked,
+        GiveUpReason::KeychainDenied,
+    ];
+    for reason in all {
+        for (attempts, unit) in [(0, "attempts"), (1, "attempt"), (2, "attempts")] {
+            let view = Some(ReconnectView::GaveUp { reason, attempts });
+            let want = format!("Error: {} — gave up after {attempts} {unit}", reason.text());
+            let mut m = fresh();
+            m.on_reconnect(view);
+            let v = m.view(t0);
+            assert_eq!(
+                (v.icon, v.status.as_str()),
+                (IconKind::Error, want.as_str())
+            );
+            let (mut idle, _) = dropped();
+            idle.on_state(TunnelState::Idle {}, t0, 0);
+            idle.on_reconnect(view);
+            assert_eq!(idle.view(t0).status, want, "same row as Idle");
+        }
+    }
+    // Policy Suspended + Tunnel Suspended → Paused for sleep.
+    let mut m = fresh();
+    m.on_reconnect(Some(ReconnectView::Suspended { profile_id: id(P1) }));
+    let v = m.view(t0);
+    assert_eq!(
+        (v.icon, v.status.as_str()),
+        (IconKind::Disconnected, "Paused for sleep — Work")
+    );
+    // No policy view → Paused for sleep.
+    let v = fresh().view(t0);
+    assert_eq!(
+        (v.icon, v.status.as_str()),
+        (IconKind::Disconnected, "Paused for sleep — Work")
+    );
+    // The policy's running views keep their own rows over a Tunnel Suspended.
+    let mut m = fresh();
+    m.on_reconnect(Some(attempting(1)));
+    assert_eq!(m.view(t0).status, "Reconnecting to Work (attempt 1)…");
+    m.on_reconnect(Some(ReconnectView::Offline {
+        profile_id: id(P1),
+        attempt: 1,
+    }));
+    assert_eq!(m.view(t0).status, "Waiting for network — Work");
+    // Disconnecting keeps its row over a give-up while it lasts; then Suspended shows the give-up.
+    let mut m = fresh();
+    m.on_reconnect(Some(ReconnectView::GaveUp {
+        reason: GiveUpReason::KeychainLocked,
+        attempts: 1,
+    }));
+    m.on_state(TunnelState::Disconnecting {}, t0, 0);
+    let v = m.view(t0);
+    assert_eq!(
+        (v.icon, v.status.as_str()),
+        (IconKind::Disconnected, "Disconnecting…")
+    );
+    m.on_state(suspended(P1), t0, 0);
+    assert_eq!(
+        m.view(t0).status,
+        "Error: Keychain locked — gave up after 1 attempt"
+    );
+    // The give-up cleared (a new run's view) → Paused for sleep again.
+    m.on_reconnect(None);
+    assert_eq!(m.view(t0).status, "Paused for sleep — Work");
+}

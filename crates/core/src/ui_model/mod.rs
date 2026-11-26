@@ -19,7 +19,8 @@
 //! | `Connecting` | `Connecting` (animated) | `Connecting to <name>…` / `Connecting (unknown Profile)…` |
 //! | `Connected` | `Connected` | `<name> · <ip> · up 1h 23m` / `Connected (unknown Profile)` |
 //! | `Disconnecting` | `Disconnected` | `Disconnecting…` |
-//! | `Suspended` (task 014) | `Disconnected` | `Paused for sleep — <name>` / `Paused for sleep — unknown Profile` |
+//! | `Suspended` with reconnect `GaveUp` (task 014 r1 F1) | `Error` | `Error: <text> — gave up after <n> attempts` (`1 attempt`) |
+//! | `Suspended` otherwise (task 014) | `Disconnected` | `Paused for sleep — <name>` / `Paused for sleep — unknown Profile` |
 //! | `Idle`/`Exited` with a notice | `Error` for `Error:` notices, else `Disconnected` | the notice text |
 //! | `Idle`/`Exited` with reconnect `GaveUp` | `Error` | `Error: <text> — gave up after <n> attempts` (`1 attempt`) |
 //! | `Idle`/`Exited` with a last exit reason | `Error` | `Error: <reason text>` |
@@ -916,10 +917,13 @@ impl UiModel {
                 (IconKind::Connected, status)
             }
             TunnelState::Disconnecting {} => (IconKind::Disconnected, "Disconnecting…".to_owned()),
-            TunnelState::Suspended { profile_id, .. } => (
-                IconKind::Disconnected,
-                format!("Paused for sleep — {}", name_of(*profile_id)),
-            ),
+            TunnelState::Suspended { profile_id, .. } => match self.reconnect {
+                Some(ReconnectView::GaveUp { reason, attempts }) => gave_up_row(reason, attempts),
+                _ => (
+                    IconKind::Disconnected,
+                    format!("Paused for sleep — {}", name_of(*profile_id)),
+                ),
+            },
             TunnelState::Idle {} | TunnelState::Exited { .. } => {
                 if let Some(n) = self.notice {
                     let icon = if n.is_error() {
@@ -929,11 +933,7 @@ impl UiModel {
                     };
                     (icon, n.text().to_owned())
                 } else if let Some(ReconnectView::GaveUp { reason, attempts }) = self.reconnect {
-                    let unit = if attempts == 1 { "attempt" } else { "attempts" };
-                    (
-                        IconKind::Error,
-                        format!("Error: {} — gave up after {attempts} {unit}", reason.text()),
-                    )
+                    gave_up_row(reason, attempts)
                 } else if let Some(reason) = &self.last_error {
                     (IconKind::Error, format!("Error: {}", reason_text(reason)))
                 } else {
@@ -1023,4 +1023,14 @@ impl UiModel {
             items,
         }
     }
+}
+
+/// The give-up row of the status table: the `Error` icon and
+/// `Error: <text> — gave up after <n> attempts` (`1 attempt`).
+fn gave_up_row(reason: GiveUpReason, attempts: u32) -> (IconKind, String) {
+    let unit = if attempts == 1 { "attempt" } else { "attempts" };
+    (
+        IconKind::Error,
+        format!("Error: {} — gave up after {attempts} {unit}", reason.text()),
+    )
 }
