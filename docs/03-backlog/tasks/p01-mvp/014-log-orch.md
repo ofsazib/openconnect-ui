@@ -4,12 +4,13 @@ task: 014 · branch: task/014-suspend-on-sleep-resume-on-wake-and-react-to-netwo
 
 ## Timeline
 
-| When             | Step | Agent (model, mode)                   | Result                    | Duration | Log                    | Commit  | Note                                                                                   |
-| ---------------- | ---- | ------------------------------------- | ------------------------- | -------- | ---------------------- | ------- | -------------------------------------------------------------------------------------- |
-| 2026-11-26 18:35 | 0    | orchestrator                          | pre-flight PASS           |          |                        |         | doc Ready on origin/dev; 010 Merged to dev; no PR                                      |
-| 2026-11-26 18:35 | 1    | orchestrator                          | branch cut, `In Progress` |          |                        |         | parallel worktree task-014                                                             |
-| 2026-11-26 18:46 | 2    | task-implementer (Opus, build, fresh) | plan                      | 10m 52s  | 014-log-plan.md        | 8c87417 | plan review: yes; D1–D6 for review                                                     |
-| 2026-11-26 18:52 | 2    | task-reviewer (Opus, plan)            | plan review: FAIL         | 4m 17s   | 014-log-rev-r1-plan.md |         | F1 late Suspended after Wake; F2 G3 deny-list / Debounce kinds; F3, F4 wording applied |
+| When             | Step | Agent (model, mode)                     | Result                    | Duration | Log                    | Commit  | Note                                                                                   |
+| ---------------- | ---- | --------------------------------------- | ------------------------- | -------- | ---------------------- | ------- | -------------------------------------------------------------------------------------- |
+| 2026-11-26 18:35 | 0    | orchestrator                            | pre-flight PASS           |          |                        |         | doc Ready on origin/dev; 010 Merged to dev; no PR                                      |
+| 2026-11-26 18:35 | 1    | orchestrator                            | branch cut, `In Progress` |          |                        |         | parallel worktree task-014                                                             |
+| 2026-11-26 18:46 | 2    | task-implementer (Opus, build, fresh)   | plan                      | 10m 52s  | 014-log-plan.md        | 8c87417 | plan review: yes; D1–D6 for review                                                     |
+| 2026-11-26 18:52 | 2    | task-reviewer (Opus, plan)              | plan review: FAIL         | 4m 17s   | 014-log-rev-r1-plan.md |         | F1 late Suspended after Wake; F2 G3 deny-list / Debounce kinds; F3, F4 wording applied |
+| 2026-11-26 18:56 | 2    | task-implementer (Opus, build, resumed) | plan                      | pending  | 014-log-plan.md        | 84bb2bd | plan fix F1, F2 + notes a–d                                                            |
 
 ## Decisions
 
