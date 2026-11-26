@@ -147,6 +147,9 @@ restarted Agent finds a Tunnel that is still running.
   11. While the Helper already serves 4 subscribers, the Agent gets `TooManySubscribers`, keeps retrying with backoff and shows its last state (or `Starting…`), not `Helper not running`.
   12. Whatever listens on the socket can send `CookieIssued` before the first `StateChanged`; the Agent forwards it to 008's keeper, which decides whether to store it. Integrity only, not secrecy; release builds use only the root-owned production socket (see limit 5).
   13. During the 20 s `Disconnect and Quit` wait, `Quit` and `View logs` still look enabled but their clicks are ignored until the wait ends.
+  14. After the Helper's `Connecting` reply, the click ends on the stream's next state. If that state is stale, the menu re-enables early, and a second click sends a second `Connect`, which the Helper refuses with `AlreadyConnected`: still one openconnect, but the password crosses the socket to the Helper a second time. A state is stale here when the Helper sent it before it took the Connect and it was delivered after the reply. The same happens when a stale `Exited` of the same Profile, or a stale `Disconnecting`, arrives before the reply.
+  15. A Disconnect click ends on its own `DisconnectDone`. If the stream still shows the Tunnel at that point, the item is enabled again. A second click then sends a second `Disconnect` (answered `NotConnected`) and a second `UserDisconnect` (a no-op cookie delete); no secret is involved.
+  16. The controller's "no task spawned" branch (no runtime; a `Connect` for an id not in its Profiles) ends the click itself. In 009 that branch is not reachable from a test, because the model and the controller take their Profiles from the same list and the runtime lives until `shutdown`. It becomes reachable when 011 adds `set_profiles`, and 011 tests it.
 
 ## 8b. Hostile shapes
 
@@ -159,8 +162,7 @@ restarted Agent finds a Tunnel that is still running.
 - Guard 2, the password path. Threat model: the password leaking from the Keychain read to logs,
   errors, or a frame other than `Connect`. Tested with a planted password through
   `capture_logs()` and a fake Helper recording frames.
-- Guard 3, connect fan-out. Rapid double-click on a Profile → one `Connect` (the item disables on
-  the first click until the state changes).
+- Guard 3, connect fan-out. Rapid double-click on a Profile → one `Connect` (the Profile items disable on the first click until that click's own result arrives; a `Connect` the Helper accepted also waits for the stream's next state; a re-sent state, a resubscription or `Helper not running` does not re-enable them).
 
 ## 9. Dependencies
 
