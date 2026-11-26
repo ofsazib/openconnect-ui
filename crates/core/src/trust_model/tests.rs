@@ -328,7 +328,10 @@ fn exit_reason_table() {
     assert_eq!(m.step(mismatch(P1, P, 9), &pinned), vec![]);
     assert_eq!(m.state(), &TrustState::Idle);
     // A new exit time alerts again.
-    assert_eq!(m.step(mismatch(P1, P, 10), &pinned), vec![alert(P1, "Work")]);
+    assert_eq!(
+        m.step(mismatch(P1, P, 10), &pinned),
+        vec![alert(P1, "Work")]
+    );
     // While a flow is open (incl. Alerting), a second request is dropped.
     let both_pinned = vec![profile(P1, "Work", Some(S)), profile(P2, "Home", Some(S))];
     for state in ["alerting", "asking", "details", "storing"] {
@@ -344,7 +347,10 @@ fn exit_reason_table() {
 #[test]
 fn alert_answers() {
     let (mut m, l) = in_state("alerting");
-    assert_eq!(m.step(TrustInput::Alert(MismatchChoice::Cancel), &l), vec![]);
+    assert_eq!(
+        m.step(TrustInput::Alert(MismatchChoice::Cancel), &l),
+        vec![]
+    );
     assert_eq!(m.state(), &TrustState::Idle);
     let (mut m, l) = in_state("alerting");
     assert_eq!(

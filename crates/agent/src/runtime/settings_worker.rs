@@ -209,8 +209,7 @@ fn pin_job(
     let why = match current {
         None => Some(PinRefusal::Gone),
         Some(p)
-            if p.fields().server_url() != server
-                || p.fields().server_fingerprint() != expected =>
+            if p.fields().server_url() != server || p.fields().server_fingerprint() != expected =>
         {
             Some(PinRefusal::Changed)
         }

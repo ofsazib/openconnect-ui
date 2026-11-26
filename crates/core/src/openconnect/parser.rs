@@ -1089,7 +1089,10 @@ mod tests {
             ] {
                 assert_eq!(
                     run(mode, Stream::Stderr, &[s(near), mismatch("1", SPOOF)]),
-                    (vec![None, Some(Signal::CertMismatch { pin: spoof.clone() })], 1),
+                    (
+                        vec![None, Some(Signal::CertMismatch { pin: spoof.clone() })],
+                        1
+                    ),
                     "{mode:?} near miss {near:?}"
                 );
             }

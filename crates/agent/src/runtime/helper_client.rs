@@ -13,7 +13,7 @@
 //! | `StateChanged{state}` | `keeper_msg` when `Some` | `State(state)` | no |
 //! | `CookieIssued` | `Issued` | none | no |
 //! | `Error{Lagged}`, `Error{TooManySubscribers}` | — | none | yes, after backoff |
-//! | any other reply (`Error` with another code, `Hello`, `Pong`, `Connecting`, `Disconnected`, `Status`, `Refused`) | — | `HelperDown` | yes, after backoff |
+//! | any other reply (`Error` with another code, `Hello`, `Pong`, `Connecting`, `Disconnected`, `Status`, `Refused`, `Fingerprint`, `ProbeFailed`) | — | `HelperDown` | yes, after backoff |
 //! | a decode error, an ack other than `Hello{2}`, EOF, an I/O error, a connect failure, the deadline | — | `HelperDown` | yes, after backoff |
 //!
 //! `HelperDown` is sent once per outage (not again until a `StateChanged` was delivered). Each
@@ -204,6 +204,19 @@ pub async fn command(socket: &SocketPath, request: &Request) -> Result<Reply, Cl
 /// # Errors
 /// One [`ClientError`] per failure kind.
 pub async fn command_frame(socket: &SocketPath, frame: &[u8]) -> Result<Reply, ClientError> {
+    command_frame_within(socket, frame, COMMAND_DEADLINE).await
+}
+
+/// As [`command_frame`], within `deadline` in place of [`COMMAND_DEADLINE`] (task 013's probe
+/// waits longer).
+///
+/// # Errors
+/// One [`ClientError`] per failure kind.
+pub async fn command_frame_within(
+    socket: &SocketPath,
+    frame: &[u8],
+    deadline: Duration,
+) -> Result<Reply, ClientError> {
     let run = async {
         let mut stream = timeout(HANDSHAKE_DEADLINE, open_session(socket))
             .await
@@ -211,7 +224,7 @@ pub async fn command_frame(socket: &SocketPath, frame: &[u8]) -> Result<Reply, C
         send_frame(&mut stream, frame).await?;
         read_reply(&mut stream).await
     };
-    timeout(COMMAND_DEADLINE, run)
+    timeout(deadline, run)
         .await
         .map_err(|_| ClientError::TimedOut)?
 }
@@ -250,7 +263,9 @@ const fn step_of(reply: &Reply) -> Step {
         | Reply::Connecting { .. }
         | Reply::Disconnected { .. }
         | Reply::Status { .. }
-        | Reply::Refused { .. } => Step::Down,
+        | Reply::Refused { .. }
+        | Reply::Fingerprint { .. }
+        | Reply::ProbeFailed { .. } => Step::Down,
     }
 }
 

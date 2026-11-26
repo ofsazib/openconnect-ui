@@ -999,7 +999,10 @@ impl SettingsState {
 
     fn on_result(&mut self, r: JobResult) -> Vec<SettingsEffect> {
         // A `Pin` job is the trust flow's (task 013), never the window's: it leaves `busy`.
-        if !matches!(r.outcome, Outcome::Pinned { .. } | Outcome::PinRefused { .. }) {
+        if !matches!(
+            r.outcome,
+            Outcome::Pinned { .. } | Outcome::PinRefused { .. }
+        ) {
             self.busy = false;
         }
         self.set_list(r.list);

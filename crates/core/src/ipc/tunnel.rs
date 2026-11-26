@@ -250,8 +250,14 @@ mod tests {
     /// Task 013 T09: the wire names and log kinds of `Busy` and `ProbeFailure`.
     #[test]
     fn busy_and_probe_failure_wire_names() {
-        assert_eq!(serde_json::to_string(&TunnelError::Busy).unwrap(), r#""Busy""#);
-        assert_eq!(TunnelError::Busy.to_string(), "a fingerprint probe is running");
+        assert_eq!(
+            serde_json::to_string(&TunnelError::Busy).unwrap(),
+            r#""Busy""#
+        );
+        assert_eq!(
+            TunnelError::Busy.to_string(),
+            "a fingerprint probe is running"
+        );
         for (r, wire, kind) in [
             (ProbeFailure::Network, r#""Network""#, "network"),
             (ProbeFailure::Timeout, r#""Timeout""#, "timeout"),

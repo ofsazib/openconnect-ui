@@ -443,10 +443,6 @@ impl TrustModel {
                 (TrustState::Storing { id: who.0.id, pin }, vec![effect])
             }
             (
-                TrustState::Asking { .. } | TrustState::Details { .. },
-                TrustInput::Msg(TrustMsg::Cancel | TrustMsg::CloseRequested),
-            ) => (TrustState::Idle, vec![]),
-            (
                 TrustState::Details {
                     who,
                     stored,
@@ -488,17 +484,23 @@ impl TrustModel {
             }
             (
                 TrustState::Storing { id, pin },
-                TrustInput::PinResult(PinResult::Pinned { id: got, pin: stored }),
+                TrustInput::PinResult(PinResult::Pinned {
+                    id: got,
+                    pin: stored,
+                }),
             ) if got == id && stored == pin => (TrustState::Idle, vec![TrustEffect::Connect(id)]),
-            (TrustState::Storing { id, .. }, TrustInput::PinResult(PinResult::Refused { id: got }))
-                if got == id =>
-            {
-                (
-                    TrustState::Idle,
-                    vec![TrustEffect::Notice(Notice::PinNotSaved)],
-                )
-            }
-            (_, TrustInput::Quit) => (TrustState::Idle, vec![]),
+            (
+                TrustState::Storing { id, .. },
+                TrustInput::PinResult(PinResult::Refused { id: got }),
+            ) if got == id => (
+                TrustState::Idle,
+                vec![TrustEffect::Notice(Notice::PinNotSaved)],
+            ),
+            (
+                TrustState::Asking { .. } | TrustState::Details { .. },
+                TrustInput::Msg(TrustMsg::Cancel | TrustMsg::CloseRequested),
+            )
+            | (_, TrustInput::Quit) => (TrustState::Idle, vec![]),
             (state, _) => (state, vec![]),
         };
         self.state = Some(next);

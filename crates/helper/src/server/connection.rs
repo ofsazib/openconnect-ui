@@ -15,8 +15,8 @@ use crate::tunnel::{CookieIssued, Subscription, TunnelHandle};
 /// Serves one connection. A peer of another UID gets `Error{PeerRejected}` before anything is
 /// read; a peer whose credentials can't be read is closed without a reply. A frame not read in
 /// full within `settings.read_timeout`, or EOF, closes the connection without a reply. Each frame
-/// body is held in a buffer zeroized when dropped (after decoding). `Connect`, `Disconnect` and
-/// `Status` go to the Tunnel actor; its reply is sent and the connection stays open. `Subscribe`
+/// body is held in a buffer zeroized when dropped (after decoding). `Connect`, `Disconnect`,
+/// `Status` and `ProbeFingerprint` (task 013) go to the Tunnel actor; its reply is sent and the connection stays open. `Subscribe`
 /// turns the connection into an event stream ([`serve_subscriber`]), or gets
 /// `Error { TooManySubscribers }` and closes.
 pub async fn handle(mut stream: UnixStream, settings: Settings, tunnel: TunnelHandle) {
@@ -258,6 +258,10 @@ fn log_reply(peer_uid: u32, reply: &Reply) {
         Reply::Error { code } => tracing::warn!(event = "refused", peer_uid, code = ?code),
         Reply::CookieIssued { profile_id, .. } => {
             tracing::debug!(event = "cookie_sent", peer_uid, profile_id = %profile_id);
+        }
+        Reply::Fingerprint { .. } => tracing::info!(event = "fingerprint_sent", peer_uid),
+        Reply::ProbeFailed { reason } => {
+            tracing::warn!(event = "probe_failed", peer_uid, reason = reason.kind());
         }
     }
 }

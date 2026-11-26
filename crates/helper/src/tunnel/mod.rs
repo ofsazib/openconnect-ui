@@ -13,12 +13,18 @@
 //! [`TunnelHandle::subscribe`] takes the current state and a receiver in one actor step, and is
 //! refused with [`IpcError::TooManySubscribers`] while [`MAX_SUBSCRIBERS`] receivers exist.
 //!
+//! The fingerprint probe (task 013): `Effect::StartProbe` spawns `probe::run` for the parked
+//! Profile with a cancel channel; the actor feeds its [`ProbeEnd`] back as
+//! `Input::ProbeFinished`; `Effect::StopProbe` (Helper shutdown) fires the cancel, and the probe
+//! kills and reaps its child before it ends.
+//!
 //! Session cookies (task 008) never go on that `broadcast` channel (its ring buffer would keep a
 //! copy until later sends overwrite it). Each [`Subscription`] gets its own cookie queue of
 //! [`COOKIE_QUEUE`]; on [`Effect::IssueCookie`] the actor `try_send`s one clone to each live
 //! queue, then drops its own copy. A cookie that finds no live queue, or a full one, adds one to
 //! [`TunnelHandle::cookies_undelivered`] and is not logged.
 
+mod probe;
 mod start;
 #[cfg(test)]
 mod tests;
@@ -40,7 +46,8 @@ use ocui_core::ipc::{
 use ocui_core::openconnect::Signal;
 use ocui_core::profile::{Profile, ProfileId};
 use ocui_core::tunnel::{
-    Effect, Input, Machine, SIGINT_WAIT, SIGTERM_WAIT, Stage, StartResult, Ticket,
+    Effect, Input, Machine, PROBE_DEADLINE, ProbeEnd, SIGINT_WAIT, SIGTERM_WAIT, Stage,
+    StartResult, Ticket,
 };
 use tokio::sync::{broadcast, mpsc, oneshot};
 use tokio::task::JoinHandle;
@@ -87,6 +94,7 @@ pub struct TunnelConfig {
     verify: VerifyFn,
     timers: TeardownTimers,
     drain_grace: Duration,
+    probe_deadline: Duration,
     #[cfg(test)]
     before_stdin: Option<Arc<dyn Fn(u32) + Send + Sync>>,
 }
@@ -96,6 +104,7 @@ impl fmt::Debug for TunnelConfig {
         f.debug_struct("TunnelConfig")
             .field("timers", &self.timers)
             .field("drain_grace", &self.drain_grace)
+            .field("probe_deadline", &self.probe_deadline)
             .finish_non_exhaustive()
     }
 }
@@ -110,16 +119,24 @@ impl TunnelConfig {
         )
     }
 
-    /// A config with this verify step and these timers, and [`DRAIN_GRACE`].
+    /// A config with this verify step and these timers, [`DRAIN_GRACE`] and [`PROBE_DEADLINE`].
     #[must_use]
     pub(crate) fn new(verify: VerifyFn, timers: TeardownTimers) -> Self {
         Self {
             verify,
             timers,
             drain_grace: DRAIN_GRACE,
+            probe_deadline: PROBE_DEADLINE,
             #[cfg(test)]
             before_stdin: None,
         }
+    }
+
+    /// This config with the probe deadline `d` (tests shorten it).
+    #[cfg(test)]
+    pub(crate) const fn with_probe_deadline(mut self, d: Duration) -> Self {
+        self.probe_deadline = d;
+        self
     }
 }
 
@@ -224,6 +241,9 @@ struct Actor {
     next_ticket: u64,
     waiting: HashMap<Ticket, oneshot::Sender<Reply>>,
     parked: Option<(Profile, Secret)>,
+    parked_probe: Option<Profile>,
+    probe: Option<JoinHandle<ProbeEnd>>,
+    probe_cancel: Option<oneshot::Sender<()>>,
     profile_id: Option<ProfileId>,
     start: Option<JoinHandle<StartOutcome>>,
     child: Option<RunningChild>,
@@ -255,6 +275,9 @@ async fn run(
         next_ticket: 0,
         waiting: HashMap::new(),
         parked: None,
+        parked_probe: None,
+        probe: None,
+        probe_cancel: None,
         profile_id: None,
         start: None,
         child: None,
@@ -281,6 +304,11 @@ async fn run(
                 }
                 None => break,
             },
+            end = wait_probe(&mut a.probe) => {
+                a.probe = None;
+                a.probe_cancel = None;
+                a.feed(Input::ProbeFinished(end.unwrap_or(ProbeEnd::SpawnFailed)));
+            }
             outcome = wait_start(&mut a.start) => {
                 a.start = None;
                 a.on_started(outcome.unwrap_or(StartOutcome::SpawnFailed));
@@ -328,6 +356,15 @@ async fn wait_start(
     start: &mut Option<JoinHandle<StartOutcome>>,
 ) -> Result<StartOutcome, tokio::task::JoinError> {
     match start {
+        Some(handle) => handle.await,
+        None => std::future::pending().await,
+    }
+}
+
+async fn wait_probe(
+    probe: &mut Option<JoinHandle<ProbeEnd>>,
+) -> Result<ProbeEnd, tokio::task::JoinError> {
+    match probe {
         Some(handle) => handle.await,
         None => std::future::pending().await,
     }
@@ -433,9 +470,15 @@ impl Actor {
             }
             TunnelCommand::Disconnect => Input::Disconnect { ticket },
             TunnelCommand::Status => Input::Status { ticket },
+            TunnelCommand::Probe { profile } => {
+                // Parked for `Effect::StartProbe`; dropped below when the machine refuses.
+                self.parked_probe = Some(profile);
+                Input::Probe { ticket }
+            }
         };
         self.feed(input);
         self.parked = None;
+        self.parked_probe = None;
     }
 
     fn on_started(&mut self, outcome: StartOutcome) {
@@ -498,6 +541,22 @@ impl Actor {
                 // that ever not hold, the start fails instead of leaving the machine `Starting`.
                 None => self.feed(Input::StartFinished(StartResult::SpawnFailed)),
             },
+            Effect::StartProbe => match self.parked_probe.take() {
+                Some(profile) => {
+                    let (cancel, rx) = oneshot::channel();
+                    let cfg = Arc::clone(&self.cfg);
+                    self.probe_cancel = Some(cancel);
+                    self.probe = Some(tokio::spawn(probe::run(cfg, profile, rx)));
+                }
+                // Only a `Probe` parks a Profile and only a `Probe` yields `StartProbe`; should
+                // that ever not hold, the probe fails instead of leaving the machine `Probing`.
+                None => self.feed(Input::ProbeFinished(ProbeEnd::SpawnFailed)),
+            },
+            Effect::StopProbe => {
+                if let Some(cancel) = self.probe_cancel.take() {
+                    let _ = cancel.send(());
+                }
+            }
             Effect::Signal(stage) => {
                 let sent = self
                     .child

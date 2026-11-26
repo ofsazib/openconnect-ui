@@ -553,3 +553,84 @@ fn unavailable_through_the_socket_keeps_connection() {
     assert_eq!(fake.version_runs(), 0);
     assert_eq!(fake.spawned(), Vec::<u32>::new());
 }
+
+// ---- Task 013: the fingerprint probe through the binary ----
+
+const SERVER_PIN: &str = "pin-sha256:cHJlc2VudGVkLWJ5LXRoZS1zZXJ2ZXItdDAxMy10c3Q=";
+
+fn mismatch_line() -> String {
+    format!(
+        "None of the 1 fingerprint(s) specified via --servercert match server's certificate: {SERVER_PIN}\n"
+    )
+}
+
+fn fingerprint() -> Reply {
+    Reply::Fingerprint {
+        pin: ocui_core::profile::Fingerprint::try_from(SERVER_PIN).unwrap(),
+    }
+}
+
+/// Task 013 T34 (AC1 end to end): `ProbeFingerprint` over the socket → `Fingerprint`; the
+/// Helper's log names the reply but never holds the pin.
+#[test]
+fn probe_through_the_binary() {
+    let fake = FakeDir::new(&["output", "exit=1"]);
+    fake.set_output(b"", mismatch_line().as_bytes());
+    let helper = Helper::start_with_pins(&fake.pins(), &[]);
+    let mut s = helper.session();
+    assert_eq!(
+        call(&mut s, &common::probe_with(&profile_json())),
+        Some(fingerprint())
+    );
+    let pid = fake.spawned()[0];
+    assert_eq!(fake.record(pid).stdin, b"");
+    assert_eq!(status(&mut s), TunnelState::Idle {});
+    let text = helper.stderr_with("fingerprint_sent");
+    assert!(!text.contains(SERVER_PIN), "{text}");
+    assert_eq!(fake.spawned().len(), 1);
+}
+
+/// Task 013 T29, socket level (plan review note N1): ten probes on ten real connections, released
+/// by one barrier while the first probe holds the slot → nine `Busy`, then one `Fingerprint`, one
+/// spawn.
+#[test]
+fn ten_probes_on_ten_connections() {
+    let fake = FakeDir::new(&["output-gate", "exit=1"]);
+    fake.set_output(b"", mismatch_line().as_bytes());
+    let helper = Arc::new(Helper::start_with_pins(&fake.pins(), &[]));
+    let barrier = Arc::new(Barrier::new(10));
+    let (tx, rx) = mpsc::channel();
+    let mut threads = Vec::new();
+    for _ in 0..10 {
+        let mut s = helper.session();
+        let barrier = Arc::clone(&barrier);
+        let tx = tx.clone();
+        threads.push(std::thread::spawn(move || {
+            barrier.wait();
+            let reply = call(&mut s, &common::probe_with(&profile_json()));
+            tx.send(reply).unwrap();
+            s
+        }));
+    }
+    let mut first_nine = Vec::new();
+    for _ in 0..9 {
+        first_nine.push(rx.recv_timeout(WAIT).unwrap());
+    }
+    assert_eq!(
+        first_nine,
+        vec![
+            Some(Reply::Refused {
+                error: TunnelError::Busy
+            });
+            9
+        ]
+    );
+    let _ = fake.wait_for("ready");
+    assert_eq!(fake.spawned().len(), 1);
+    fake.open_output_gate();
+    assert_eq!(rx.recv_timeout(WAIT).unwrap(), Some(fingerprint()));
+    for t in threads {
+        drop(t.join().unwrap());
+    }
+    assert_eq!(fake.spawned().len(), 1);
+}

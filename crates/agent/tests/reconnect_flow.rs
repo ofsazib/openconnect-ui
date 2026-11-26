@@ -61,11 +61,16 @@ fn profile(i: &str, name: &str, user: &str, server: &str) -> Profile {
         name: name.into(),
         server_url: server.into(),
         username: user.into(),
+        // Task 013: a stored pin, so a click connects (no fingerprint probe).
+        server_fingerprint: Some(PIN.into()),
         ..ProfileInput::default()
     })
     .unwrap();
     Profile::new(id(i), fields)
 }
+
+/// The Server fingerprint the Profiles of these tests have stored (task 013).
+const PIN: &str = "pin-sha256:47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU=";
 
 fn work() -> Profile {
     profile(P1, "Work", "u", "vpn.example.com")
@@ -258,6 +263,9 @@ impl CredentialStore for TestStore {
 struct NoDesktop;
 
 impl Desktop for NoDesktop {
+    fn mismatch_alert(&self, _name: &str) -> ocui_core::trust_model::MismatchChoice {
+        ocui_core::trust_model::MismatchChoice::Cancel
+    }
     fn ask_quit(&self) -> QuitChoice {
         QuitChoice::Cancel
     }
@@ -1130,4 +1138,51 @@ fn marker_write_failure_keeps_cancel_for_this_run() {
         .unwrap_or_else(|| panic!("no save_failed line in {text}"));
     assert!(line.contains("NotFound"), "{line}");
     assert!(!line.contains(P1), "{line}");
+}
+
+/// `Work` without a stored Server fingerprint (task 013).
+fn work_pinless() -> Profile {
+    let fields = ProfileFields::parse(&ProfileInput {
+        name: "Work".into(),
+        server_url: "vpn.example.com".into(),
+        username: "u".into(),
+        ..ProfileInput::default()
+    })
+    .unwrap();
+    Profile::new(id(P1), fields)
+}
+
+/// Task 013 T50 (R6, §6): a reconnect of a Profile with no stored pin sends no `Connect`, reads
+/// no secret and gives up with `NoFingerprint`.
+#[test]
+fn reconnect_without_pin_gives_up() {
+    let p = work_pinless();
+    let store = Arc::new(TestStore::with(&p, None));
+    let (fake, mut h) = connected_then_drop(store.clone(), vec![p]);
+    h.clock.advance(Duration::from_secs(2));
+    h.pump_view(|v| matches!(v, Some(ReconnectView::GaveUp { .. })));
+    assert_eq!(
+        h.status(),
+        "Error: no server fingerprint stored — gave up after 1 attempt"
+    );
+    h.clock.advance(Duration::from_secs(600));
+    h.drain_quiet();
+    assert!(fake.of_kind("Connect").is_empty());
+    assert_eq!(store.gets.load(Ordering::SeqCst), 0, "no Keychain read");
+    h.shutdown();
+}
+
+/// Task 013 T64 (F3): an attempt refused with `Busy` (a probe holds the slot) is a counted
+/// failure: the policy waits for attempt 2.
+#[test]
+fn attempt_refused_busy_counts_and_retries() {
+    let p = work();
+    let (fake, mut h) = connected_then_drop(Arc::new(TestStore::with(&p, None)), vec![p]);
+    fake.script(Script::Reply(Reply::Refused {
+        error: ocui_core::ipc::TunnelError::Busy,
+    }));
+    h.clock.advance(Duration::from_secs(2));
+    fake.wait_for("Connect", 1);
+    h.pump_view(|v| is_waiting(v, 2));
+    h.shutdown();
 }

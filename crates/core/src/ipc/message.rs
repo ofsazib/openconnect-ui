@@ -606,7 +606,9 @@ mod tests {
         let malformed = [
             (
                 "extra secret",
-                format!(r#"{{"type":"ProbeFingerprint","profile":{p},"secret":{{"Password":"pw"}}}}"#),
+                format!(
+                    r#"{{"type":"ProbeFingerprint","profile":{p},"secret":{{"Password":"pw"}}}}"#
+                ),
             ),
             (
                 "extra args",
@@ -620,7 +622,10 @@ mod tests {
             ("protocol ssh", with("protocol", json!("ssh"))),
             ("server -s x", with("server_url", json!("-s x"))),
             ("profile extra secret", with("secret", json!("pw"))),
-            ("bad pin in profile", with("server_fingerprint", json!("pin-sha256:abc"))),
+            (
+                "bad pin in profile",
+                with("server_fingerprint", json!("pin-sha256:abc")),
+            ),
             (
                 "duplicate profile",
                 format!(r#"{{"type":"ProbeFingerprint","profile":{p},"profile":{p}}}"#),
@@ -693,7 +698,11 @@ mod tests {
             r#"{"type":"ProbeFailed","reason":"network"}"#.to_owned(),
             r#"{"type":"ProbeFailed","reason":"Network","x":1}"#.to_owned(),
         ] {
-            assert_eq!(decode_reply(bad.as_bytes()), Err(IpcError::Malformed), "{bad}");
+            assert_eq!(
+                decode_reply(bad.as_bytes()),
+                Err(IpcError::Malformed),
+                "{bad}"
+            );
         }
     }
 

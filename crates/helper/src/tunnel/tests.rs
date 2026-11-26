@@ -1289,3 +1289,322 @@ fn cookie_issued_debug_redacts() {
         assert!(text.contains("SessionCookie([REDACTED])"), "{text}");
     }
 }
+
+// ---- Task 013: the fingerprint probe ----
+
+const PROBE_PIN_STR: &str = "pin-sha256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
+const SERVER_PIN: &str = "pin-sha256:cHJlc2VudGVkLWJ5LXRoZS1zZXJ2ZXItdDAxMy10c3Q=";
+const UNTRUSTED_PIN: &str = "pin-sha256:b3RoZXItcGluLWZvci10aGUtcmFjZS10MDEzLXRzdCE=";
+
+fn probe_cmd() -> TunnelCommand {
+    TunnelCommand::Probe { profile: profile() }
+}
+
+fn mismatch_line(p: &str) -> String {
+    format!(
+        "None of the 1 fingerprint(s) specified via --servercert match server's certificate: {p}\n"
+    )
+}
+
+fn fingerprint(p: &str) -> Reply {
+    Reply::Fingerprint {
+        pin: Fingerprint::try_from(p).unwrap(),
+    }
+}
+
+fn probe_failed(reason: ocui_core::ipc::ProbeFailure) -> Reply {
+    Reply::ProbeFailed { reason }
+}
+
+fn start_probe(modes: &[&str], deadline: Duration) -> H {
+    let fake = FakeDir::new(modes);
+    let (tunnel, _actor) = spawn(config_for(&fake, FAST).with_probe_deadline(deadline));
+    H { fake, tunnel }
+}
+
+/// T25 (AC1, §13 line 1): the probe runs 005's `AuthInput::None` argv (the dummy pin, no secret
+/// flag), an empty stdin, the tunnel environment, and replies with the mismatch line's pin.
+#[tokio::test]
+async fn probe_spawns_with_dummy_pin_and_empty_stdin() {
+    let logs = capture_logs();
+    let h = start_probe(&["output", "exit=1"], Duration::from_secs(10));
+    h.fake.set_output(
+        b"POST https://vpn.example.com/\n",
+        mismatch_line(SERVER_PIN).as_bytes(),
+    );
+    assert_eq!(h.call(probe_cmd()).await, fingerprint(SERVER_PIN));
+    let [pid] = h.fake.spawned()[..] else {
+        panic!("not one spawn: {:?}", h.fake.spawned())
+    };
+    let r = h.fake.record(pid);
+    assert_eq!(r.argv, args::build(profile().fields(), AuthInput::None));
+    let argv: Vec<String> = r
+        .argv
+        .iter()
+        .map(|a| a.to_string_lossy().into_owned())
+        .collect();
+    assert!(argv.contains(&format!("--servercert={PROBE_PIN_STR}")));
+    for flag in ["--passwd-on-stdin", "--cookie-on-stdin", "--printcookie"] {
+        assert!(!argv.contains(&flag.to_owned()), "{flag}");
+    }
+    assert_eq!(r.stdin, b"");
+    assert_eq!(
+        r.env_without_coverage(),
+        vec![
+            OsString::from(format!("PATH={TUNNEL_PATH}")),
+            OsString::from("STDBUF1=L")
+        ]
+    );
+    assert_eq!(h.status().await, TunnelState::Idle {});
+    let text = logs.text();
+    assert!(text.contains("probe_ended"), "{text}");
+    assert!(!text.contains(SERVER_PIN), "{text}");
+    h.finish().await;
+}
+
+/// T05 (§8: both lines → the mismatch pin wins) and T27 (the `Network` rows).
+#[tokio::test]
+async fn probe_mismatch_wins_over_untrusted_and_failure_rows() {
+    let untrusted = format!("{TRUST_HINT}\n    --servercert {UNTRUSTED_PIN}\n");
+    let rows: Vec<(String, Reply)> = vec![
+        (
+            format!("{untrusted}{}", mismatch_line(SERVER_PIN)),
+            fingerprint(SERVER_PIN),
+        ),
+        (
+            untrusted.clone(),
+            probe_failed(ocui_core::ipc::ProbeFailure::Network),
+        ),
+        (
+            String::new(),
+            probe_failed(ocui_core::ipc::ProbeFailure::Network),
+        ),
+        (
+            mismatch_line(PROBE_PIN_STR),
+            probe_failed(ocui_core::ipc::ProbeFailure::Network),
+        ),
+    ];
+    for (stderr, want) in rows {
+        let h = start_probe(&["output", "exit=1"], Duration::from_secs(10));
+        h.fake.set_output(b"", stderr.as_bytes());
+        assert_eq!(h.call(probe_cmd()).await, want, "{stderr:?}");
+        h.finish().await;
+    }
+}
+
+/// T26 (AC6, §13 "20 s, injected"): no mismatch line before the deadline → `Timeout`, the child
+/// killed and reaped; the line before the deadline → the pin; the production deadline is 20 s.
+#[tokio::test]
+async fn probe_deadline_both_sides() {
+    assert_eq!(super::PROBE_DEADLINE, Duration::from_secs(20));
+    assert_eq!(
+        TunnelConfig::new(Arc::new(|| unreachable!()), FAST).probe_deadline,
+        Duration::from_secs(20)
+    );
+    // Silent and never exiting: the deadline ends it.
+    let h = start_probe(&[], Duration::from_millis(300));
+    assert_eq!(
+        h.call(probe_cmd()).await,
+        probe_failed(ocui_core::ipc::ProbeFailure::Timeout)
+    );
+    let [pid] = h.fake.spawned()[..] else {
+        panic!("not one spawn")
+    };
+    assert!(!alive(pid), "the probe child outlived its deadline");
+    h.finish().await;
+    // Printed at once, never exiting: the pin, well before a long deadline; the child is killed.
+    let h = start_probe(&["output"], Duration::from_secs(10));
+    h.fake.set_output(b"", mismatch_line(SERVER_PIN).as_bytes());
+    assert_eq!(h.call(probe_cmd()).await, fingerprint(SERVER_PIN));
+    let [pid] = h.fake.spawned()[..] else {
+        panic!("not one spawn")
+    };
+    assert!(!alive(pid));
+    h.finish().await;
+}
+
+/// T27: `verify()` refused → `OpenconnectUnavailable`, nothing spawned.
+#[tokio::test]
+async fn probe_verify_refused_spawns_nothing() {
+    let fake = FakeDir::new(&[]);
+    fs::set_permissions(fake.openconnect(), fs::Permissions::from_mode(0o777)).unwrap();
+    let (tunnel, _actor) = spawn(config_for(&fake, FAST));
+    let h = H { fake, tunnel };
+    assert_eq!(
+        h.call(probe_cmd()).await,
+        Reply::Refused {
+            error: TunnelError::OpenconnectUnavailable {
+                reason: UnavailableReason::Pin
+            }
+        }
+    );
+    assert_eq!(h.fake.spawned(), Vec::<u32>::new());
+    h.finish().await;
+}
+
+/// T28 (AC7, §8b Guard 1): a probe while a Tunnel runs → `AlreadyConnected`, no spawn.
+#[tokio::test]
+async fn probe_while_running_is_already_connected() {
+    let h = start(&[], FAST);
+    let pid = h.running().await;
+    assert_eq!(
+        h.call(probe_cmd()).await,
+        Reply::Refused {
+            error: TunnelError::AlreadyConnected
+        }
+    );
+    assert_eq!(h.fake.spawned(), vec![pid]);
+    h.disconnect().await;
+    h.finish().await;
+}
+
+/// T29 (§8b Guard 1, checklist Concurrency): with one probe holding the slot, nine overlapping
+/// probes are `Busy`; one spawn. Then ten at once from a barrier: exactly one runs.
+#[tokio::test]
+async fn ten_concurrent_probes_one_runs() {
+    let h = start_probe(&["output-gate", "exit=1"], Duration::from_secs(10));
+    h.fake.set_output(b"", mismatch_line(SERVER_PIN).as_bytes());
+    let first = {
+        let t = h.tunnel.clone();
+        tokio::spawn(async move { t.call(probe_cmd()).await.unwrap() })
+    };
+    h.wait_for("ready").await;
+    let others = (0..9).map(|_| {
+        let t = h.tunnel.clone();
+        tokio::spawn(async move { t.call(probe_cmd()).await.unwrap() })
+    });
+    let others: Vec<Reply> = futures_join(others.collect()).await;
+    assert_eq!(
+        others,
+        vec![
+            Reply::Refused {
+                error: TunnelError::Busy
+            };
+            9
+        ]
+    );
+    assert_eq!(h.fake.spawned().len(), 1);
+    h.fake.open_output_gate();
+    assert_eq!(first.await.unwrap(), fingerprint(SERVER_PIN));
+    h.finish().await;
+
+    // Ten released together: every call is answered or holds the slot before the gate opens.
+    let h = start_probe(&["output-gate", "exit=1"], Duration::from_secs(10));
+    h.fake.set_output(b"", mismatch_line(SERVER_PIN).as_bytes());
+    let barrier = Arc::new(tokio::sync::Barrier::new(10));
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    for _ in 0..10 {
+        let t = h.tunnel.clone();
+        let b = Arc::clone(&barrier);
+        let tx = tx.clone();
+        tokio::spawn(async move {
+            b.wait().await;
+            let _ = tx.send(t.call(probe_cmd()).await.unwrap());
+        });
+    }
+    let mut replies = Vec::new();
+    for _ in 0..9 {
+        replies.push(rx.recv().await.unwrap());
+    }
+    assert_eq!(
+        replies,
+        vec![
+            Reply::Refused {
+                error: TunnelError::Busy
+            };
+            9
+        ]
+    );
+    h.wait_for("ready").await;
+    assert_eq!(h.fake.spawned().len(), 1);
+    h.fake.open_output_gate();
+    assert_eq!(rx.recv().await.unwrap(), fingerprint(SERVER_PIN));
+    assert_eq!(h.fake.spawned().len(), 1);
+    h.finish().await;
+}
+
+async fn futures_join(handles: Vec<tokio::task::JoinHandle<Reply>>) -> Vec<Reply> {
+    let mut out = Vec::new();
+    for h in handles {
+        out.push(h.await.unwrap());
+    }
+    out
+}
+
+/// T30 (R3): `Connect` → `Busy`, `Disconnect` → `NotConnected`, `Status` → `Idle` during a
+/// probe; after it the slot is free.
+#[tokio::test]
+async fn connect_disconnect_status_during_probe() {
+    let h = start_probe(&["output-gate", "exit=1"], Duration::from_secs(10));
+    h.fake.set_output(b"", mismatch_line(SERVER_PIN).as_bytes());
+    let first = {
+        let t = h.tunnel.clone();
+        tokio::spawn(async move { t.call(probe_cmd()).await.unwrap() })
+    };
+    h.wait_for("ready").await;
+    assert_eq!(
+        h.connect().await,
+        Reply::Refused {
+            error: TunnelError::Busy
+        }
+    );
+    assert_eq!(
+        h.disconnect().await,
+        Reply::Refused {
+            error: TunnelError::NotConnected
+        }
+    );
+    assert_eq!(h.status().await, TunnelState::Idle {});
+    assert_eq!(h.fake.spawned().len(), 1);
+    h.fake.open_output_gate();
+    assert_eq!(first.await.unwrap(), fingerprint(SERVER_PIN));
+    let seen = h.fake.spawned();
+    assert_eq!(h.connect().await, Reply::Connecting { profile_id: id() });
+    h.wait_new("ready", &seen).await;
+    h.disconnect().await;
+    h.finish().await;
+}
+
+/// T31: the Helper stopping during a probe → `ProbeFailed { Shutdown }`, the child reaped.
+#[tokio::test]
+async fn shutdown_during_probe() {
+    let h = start_probe(&[], Duration::from_secs(10));
+    let first = {
+        let t = h.tunnel.clone();
+        tokio::spawn(async move { t.call(probe_cmd()).await.unwrap() })
+    };
+    let pid = h.wait_for("ready").await;
+    h.tunnel.shutdown().await;
+    assert_eq!(
+        first.await.unwrap(),
+        probe_failed(ocui_core::ipc::ProbeFailure::Shutdown)
+    );
+    assert!(!alive(pid));
+}
+
+/// T32 (Guard 3 through the Helper): a password run whose stderr carries the TLS-passed line and
+/// then a spoofed mismatch line ends `Exited`, not `CertMismatch`; without the TLS line the real
+/// mismatch line still sets the reason.
+#[tokio::test]
+async fn banner_spoof_after_tls_line_is_ignored() {
+    let tls = "Connected to HTTPS on vpn.example.com with ciphersuite (TLS1.3)-(AES-256-GCM)\n";
+    let rows = [
+        (
+            format!("{tls}{}", mismatch_line(SERVER_PIN)),
+            exited(ExitKind::Code(1)),
+        ),
+        (
+            mismatch_line(SERVER_PIN),
+            exited_with(ExitReason::CertMismatch {
+                pin: Fingerprint::try_from(SERVER_PIN).unwrap(),
+            }),
+        ),
+    ];
+    for (stderr, want) in rows {
+        let h = start(&["output", "exit=1"], FAST);
+        h.fake.set_output(b"", stderr.as_bytes());
+        h.running().await;
+        assert_eq!(norm(wait_exited(&h).await), want, "{stderr:?}");
+        h.finish().await;
+    }
+}

@@ -13,7 +13,14 @@
 //! | reply `Connecting` | `Sent` |
 //! | reply `Refused{AlreadyConnected}` | `AlreadyConnected` |
 //! | reply `Refused{OpenconnectUnavailable}` / `Refused{SpawnFailed}` | `Notice(OpenconnectUnavailable / SpawnFailed)` |
+//! | reply `Refused{Busy}` (a fingerprint probe runs; task 013) | `Notice(HelperBusy)` |
 //! | any other reply, any `ClientError` | `Failed` |
+//!
+//! Task 013: [`connect_task`] takes a [`PinnedProfile`] (a Profile with a stored Server
+//! fingerprint, by construction), and [`connect_frame`] — which `connect_task` and the Reconnect
+//! policy's `attempt_task` both call — builds the `Connect` frame from one, so their `Connect`
+//! always carries the pin and openconnect gets `--servercert`. (`Request::Connect` itself stays a
+//! public core variant; task 013 Known limit 14.)
 //!
 //! Each task sends its click's result exactly once, through a [`ClickResult`]: `send` consumes
 //! it, and dropping it unsent (the task panicked or was cancelled) sends `Failed` /
@@ -26,13 +33,16 @@ use std::sync::Arc;
 
 use ocui_core::credentials::{CredentialError, CredentialStore};
 use ocui_core::ipc::{
-    ProfileWire, Reply, Request, Secret, SocketPath, TunnelError, WirePassword, encode_zeroizing,
+    IpcError, ProfileWire, Reply, Request, Secret, SocketPath, TunnelError, WirePassword,
+    encode_zeroizing,
 };
-use ocui_core::profile::{Profile, ProfileId};
+use ocui_core::profile::{PinnedProfile, ProfileId};
+use ocui_core::redact::Zeroizing;
 use ocui_core::ui_model::{ClickId, ConnectOutcome, Notice};
 
 use super::cookies::{KeeperMsg, KeeperSender};
 use super::helper_client::{self, ClientError};
+use super::probe::ProbeOutcome;
 use super::{UiMsg, UiSink, spawn_blocking_traced};
 
 /// The notice of a password read error (closed table in the module docs).
@@ -60,8 +70,27 @@ const fn outcome_of(reply: &Result<Reply, ClientError>) -> ConnectOutcome {
         Ok(Reply::Refused {
             error: TunnelError::SpawnFailed,
         }) => ConnectOutcome::Notice(Notice::SpawnFailed),
+        Ok(Reply::Refused {
+            error: TunnelError::Busy,
+        }) => ConnectOutcome::Notice(Notice::HelperBusy),
         _ => ConnectOutcome::Failed,
     }
+}
+
+/// The `Connect { profile, secret }` frame of a Profile with a stored pin (task 013): the frame
+/// `connect_task` and `attempt_task` send.
+///
+/// # Errors
+/// The encode error (the frame is over the size limit).
+pub fn connect_frame(
+    profile: PinnedProfile,
+    secret: Secret,
+) -> Result<Zeroizing<Vec<u8>>, IpcError> {
+    let request = Request::Connect {
+        profile: ProfileWire::new(profile.into_profile()),
+        secret,
+    };
+    encode_zeroizing(&request)
 }
 
 const fn outcome_kind(o: ConnectOutcome) -> &'static str {
@@ -74,7 +103,11 @@ const fn outcome_kind(o: ConnectOutcome) -> &'static str {
         ConnectOutcome::Notice(Notice::KeychainError) => "keychain_error",
         ConnectOutcome::Notice(Notice::OpenconnectUnavailable) => "openconnect_unavailable",
         ConnectOutcome::Notice(Notice::SpawnFailed) => "spawn_failed",
+        ConnectOutcome::Notice(Notice::FingerprintUnavailable) => "fingerprint_unavailable",
+        ConnectOutcome::Notice(Notice::PinNotSaved) => "pin_not_saved",
+        ConnectOutcome::Notice(Notice::HelperBusy) => "helper_busy",
         ConnectOutcome::Failed => "failed",
+        ConnectOutcome::AwaitingTrust => "awaiting_trust",
     }
 }
 
@@ -85,10 +118,12 @@ pub enum ResultKind {
     Connect,
     /// A Disconnect: [`UiMsg::DisconnectDone`].
     Disconnect,
+    /// A fingerprint probe (task 013): [`UiMsg::ProbeDone`].
+    Probe,
 }
 
 /// The one result message of a click: [`ClickResult::send`] sends it; dropping it unsent sends
-/// `ConnectOutcome(click, Failed)` or `DisconnectDone(click)`.
+/// `ConnectOutcome(click, Failed)`, `DisconnectDone(click)` or `ProbeDone(click, Ended(Failed))`.
 pub struct ClickResult {
     sink: Arc<dyn UiSink>,
     click: ClickId,
@@ -112,7 +147,18 @@ impl ClickResult {
         match self.kind {
             ResultKind::Connect => UiMsg::ConnectOutcome(self.click, outcome),
             ResultKind::Disconnect => UiMsg::DisconnectDone(self.click),
+            ResultKind::Probe => UiMsg::ProbeDone(self.click, ProbeOutcome::Ended(outcome)),
         }
+    }
+
+    /// Sends a probe's pin (task 013; a `Probe` result only — any other kind sends `Failed`).
+    pub fn send_pin(mut self, id: ProfileId, pin: ocui_core::profile::Fingerprint) {
+        self.sent = true;
+        let msg = match self.kind {
+            ResultKind::Probe => UiMsg::ProbeDone(self.click, ProbeOutcome::Pin(id, pin)),
+            ResultKind::Connect | ResultKind::Disconnect => self.message(ConnectOutcome::Failed),
+        };
+        let _ = self.sink.send(msg);
     }
 
     /// Sends the result (`outcome` is used by a Connect result only).
@@ -133,12 +179,12 @@ impl Drop for ClickResult {
 /// Runs a user Connect of `profile` and sends its [`UiMsg::ConnectOutcome`] through `result`.
 pub async fn connect_task(
     socket: SocketPath,
-    profile: Profile,
+    profile: PinnedProfile,
     store: Arc<dyn CredentialStore>,
     keeper: KeeperSender,
     result: ClickResult,
 ) {
-    let id = profile.id();
+    let id = profile.profile().id();
     let outcome = connect(&socket, profile, store, &keeper).await;
     tracing::info!(event = "connect_outcome", profile_id = %id, outcome = outcome_kind(outcome));
     result.send(outcome);
@@ -146,25 +192,20 @@ pub async fn connect_task(
 
 async fn connect(
     socket: &SocketPath,
-    profile: Profile,
+    profile: PinnedProfile,
     store: Arc<dyn CredentialStore>,
     keeper: &KeeperSender,
 ) -> ConnectOutcome {
-    let id = profile.id();
-    let username = profile.fields().username().clone();
+    let id = profile.profile().id();
+    let username = profile.profile().fields().username().clone();
     let password = match spawn_blocking_traced(move || store.get(id, &username)).await {
         Ok(Ok(p)) => p,
         Ok(Err(e)) => return ConnectOutcome::Notice(notice_of(id, e)),
         Err(_) => return ConnectOutcome::Notice(Notice::KeychainError),
     };
-    let request = Request::Connect {
-        profile: ProfileWire::new(profile),
-        secret: Secret::Password(WirePassword::from(password)),
-    };
-    let Ok(frame) = encode_zeroizing(&request) else {
+    let Ok(frame) = connect_frame(profile, Secret::Password(WirePassword::from(password))) else {
         return ConnectOutcome::Failed;
     };
-    drop(request);
     let _ = keeper.send(KeeperMsg::UserConnect { profile_id: id });
     tracing::info!(event = "connect_sent", profile_id = %id);
     let reply = helper_client::command_frame(socket, &frame).await;
@@ -257,6 +298,21 @@ mod tests {
                 drop,
                 UiMsg::DisconnectDone(c),
             ),
+            (
+                "probe drop (task 013)",
+                ResultKind::Probe,
+                drop,
+                UiMsg::ProbeDone(c, ProbeOutcome::Ended(ConnectOutcome::Failed)),
+            ),
+            (
+                "probe send",
+                ResultKind::Probe,
+                |r| r.send(ConnectOutcome::Notice(Notice::HelperBusy)),
+                UiMsg::ProbeDone(
+                    c,
+                    ProbeOutcome::Ended(ConnectOutcome::Notice(Notice::HelperBusy)),
+                ),
+            ),
         ];
         for (name, kind, end, want) in rows {
             let sink = Arc::new(Recorder::default());
@@ -275,6 +331,82 @@ mod tests {
         assert_eq!(
             *sink.0.lock().unwrap(),
             [UiMsg::ConnectOutcome(c, ConnectOutcome::Failed)]
+        );
+    }
+
+    const PIN: &str = "pin-sha256:47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU=";
+
+    fn pinned() -> PinnedProfile {
+        let fields = ocui_core::profile::ProfileFields::parse(&ocui_core::profile::ProfileInput {
+            name: "Work".into(),
+            server_url: "vpn.example.com".into(),
+            username: "u".into(),
+            server_fingerprint: Some(PIN.into()),
+            ..ocui_core::profile::ProfileInput::default()
+        })
+        .unwrap();
+        PinnedProfile::try_from(ocui_core::profile::Profile::new(
+            ProfileId::parse(P1).unwrap(),
+            fields,
+        ))
+        .unwrap()
+    }
+
+    /// Task 013 T61: the `Connect` frame carries the `PinnedProfile`'s pin.
+    #[test]
+    fn connect_frame_carries_the_pin() {
+        let frame = connect_frame(
+            pinned(),
+            Secret::Password(WirePassword::parse("pw".into()).unwrap()),
+        )
+        .unwrap();
+        match ocui_core::ipc::decode_request(&frame[4..]).unwrap() {
+            Request::Connect { profile, .. } => assert_eq!(
+                profile
+                    .profile()
+                    .fields()
+                    .server_fingerprint()
+                    .map(ocui_core::profile::Fingerprint::as_str),
+                Some(PIN)
+            ),
+            other => panic!("{other:?}"),
+        }
+        // A pin-sending sibling `send_pin` of a non-probe result sends that kind's `Failed`.
+        let c = click();
+        let sink = Arc::new(Recorder::default());
+        ClickResult::new(sink.clone(), c, ResultKind::Connect)
+            .send_pin(ProfileId::parse(P1).unwrap(), pinned().pin().clone());
+        assert_eq!(
+            *sink.0.lock().unwrap(),
+            [UiMsg::ConnectOutcome(c, ConnectOutcome::Failed)]
+        );
+    }
+
+    /// Task 013 T63 (F3): the `Connect` outcome table's `Busy` row, and its neighbours.
+    #[test]
+    fn outcome_table_busy_row() {
+        let refused = |error| Ok(Reply::Refused { error });
+        assert_eq!(
+            outcome_of(&refused(TunnelError::Busy)),
+            ConnectOutcome::Notice(Notice::HelperBusy)
+        );
+        assert_eq!(
+            outcome_of(&refused(TunnelError::AlreadyConnected)),
+            ConnectOutcome::AlreadyConnected
+        );
+        assert_eq!(
+            outcome_of(&Ok(Reply::ProbeFailed {
+                reason: ocui_core::ipc::ProbeFailure::Network
+            })),
+            ConnectOutcome::Failed
+        );
+        assert_eq!(
+            outcome_kind(ConnectOutcome::AwaitingTrust),
+            "awaiting_trust"
+        );
+        assert_eq!(
+            outcome_kind(ConnectOutcome::Notice(Notice::HelperBusy)),
+            "helper_busy"
         );
     }
 }

@@ -7,6 +7,7 @@ pub mod helper_client;
 pub mod lazy_store;
 pub mod login_item_worker;
 pub mod marker_file;
+pub mod probe;
 pub mod reconnect;
 pub mod settings_worker;
 
@@ -42,6 +43,10 @@ pub enum UiMsg {
     Settings(ocui_core::settings_model::SettingsMsg),
     /// The Settings worker finished a job (task 011).
     SettingsDone(Box<ocui_core::settings_model::JobResult>),
+    /// The fingerprint probe of this click ended (task 013).
+    ProbeDone(ClickId, probe::ProbeOutcome),
+    /// The trust window sent this message (task 013).
+    Trust(ocui_core::trust_model::TrustMsg),
     /// The login-item worker finished a job (task 021).
     LoginItemDone(ocui_core::login_item::LoginItemResult),
 }

@@ -308,12 +308,10 @@ impl Machine {
                 },
                 vec![Effect::StartProbe],
             ),
-            (p @ Phase::Probing { .. }, Input::Probe { ticket } | Input::Connect { ticket, .. }) => {
-                (p, vec![refused(ticket, TunnelError::Busy)])
-            }
-            (p @ Phase::Probing { .. }, Input::Disconnect { ticket }) => {
-                (p, vec![refused(ticket, TunnelError::NotConnected)])
-            }
+            (
+                p @ Phase::Probing { .. },
+                Input::Probe { ticket } | Input::Connect { ticket, .. },
+            ) => (p, vec![refused(ticket, TunnelError::Busy)]),
             (Phase::Probing { connector, .. }, Input::Shutdown) => (
                 Phase::Probing {
                     connector,
@@ -510,9 +508,10 @@ impl Machine {
                     vec![],
                 )
             }
-            (p @ (Phase::Idle | Phase::Exited { .. }), Input::Disconnect { ticket }) => {
-                (p, vec![refused(ticket, TunnelError::NotConnected)])
-            }
+            (
+                p @ (Phase::Idle | Phase::Exited { .. } | Phase::Probing { .. }),
+                Input::Disconnect { ticket },
+            ) => (p, vec![refused(ticket, TunnelError::NotConnected)]),
 
             // The child exited.
             (

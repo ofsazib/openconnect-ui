@@ -456,7 +456,11 @@ mod tests {
         // Task 013 T08: `ProbeFingerprint` in each session state.
         cases.push((
             "probe when ready, then ping",
-            vec![(hello(2), ack()), (probe(), tunnel_probe()), (ping(), pong())],
+            vec![
+                (hello(2), ack()),
+                (probe(), tunnel_probe()),
+                (ping(), pong()),
+            ],
         ));
         cases.push((
             "probe before hello",

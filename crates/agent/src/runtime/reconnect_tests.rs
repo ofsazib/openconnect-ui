@@ -28,6 +28,7 @@ fn profile() -> Profile {
         name: "Work".into(),
         server_url: "vpn.example.com".into(),
         username: "u".into(),
+        server_fingerprint: Some("pin-sha256:47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU=".into()),
         ..ProfileInput::default()
     })
     .unwrap();
@@ -209,7 +210,7 @@ async fn run(
     let flag = Arc::new(AtomicBool::new(cancelled));
     attempt_task(
         socket.clone(),
-        profile(),
+        ocui_core::profile::PinnedProfile::try_from(profile()).unwrap(),
         store,
         auth,
         1,

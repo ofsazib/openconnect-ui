@@ -185,6 +185,24 @@ impl TempRepo {
             })
             .unwrap()
     }
+    /// Adds a Profile with this server and stored pin directly (task 013 set-up).
+    pub fn seed_with(
+        &mut self,
+        name: &str,
+        user: &str,
+        server: &str,
+        pin: Option<&str>,
+    ) -> ProfileId {
+        self.store
+            .add(&ProfileInput {
+                name: name.into(),
+                server_url: server.into(),
+                username: user.into(),
+                server_fingerprint: pin.map(Into::into),
+                ..ProfileInput::default()
+            })
+            .unwrap()
+    }
     fn write(&self, entry: String) -> Result<(), StoreError> {
         self.probe.log.lock().unwrap().push(entry);
         let gate = self.probe.gate.lock().unwrap().clone();

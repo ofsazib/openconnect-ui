@@ -1472,6 +1472,7 @@ fn pin_results_keep_busy_and_update_the_form() {
 /// its form was loaded; `Revert`, another selection and a `Pinned` reset it.
 #[test]
 fn save_fingerprint_plan() {
+    const NEW: &str = "pin-sha256:cHJlc2VudGVkLWJ5LXRoZS1zZXJ2ZXItdDAxMy10c3Q=";
     let list = vec![
         profile_with(P1, "Work", "alice", Some(PIN)),
         profile(P2, "Home", "bob"),
@@ -1495,7 +1496,6 @@ fn save_fingerprint_plan() {
     // Clear, then a new pin stored for that Profile → Keep (the form shows the new pin).
     let mut s = opened(&list, P1, PasswordStatus::Stored);
     s.update(SettingsMsg::ClearFingerprint);
-    const NEW: &str = "pin-sha256:cHJlc2VudGVkLWJ5LXRoZS1zZXJ2ZXItdDAxMy10c3Q=";
     let relisted = vec![
         profile_with(P1, "Work", "alice", Some(NEW)),
         profile(P2, "Home", "bob"),

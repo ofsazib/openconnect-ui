@@ -319,6 +319,11 @@ pub fn cookie_body(cookie: &str) -> String {
     connect_with(&profile_json(), &serde_json::json!({ "Cookie": cookie }))
 }
 
+/// A `ProbeFingerprint` body (task 013), `type` first.
+pub fn probe_with(profile: &serde_json::Value) -> String {
+    format!(r#"{{"type":"ProbeFingerprint","profile":{profile}}}"#)
+}
+
 /// A valid `Connect` body with this password.
 pub fn connect_body(password: &str) -> String {
     connect_with(

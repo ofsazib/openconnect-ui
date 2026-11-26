@@ -5,9 +5,11 @@ use std::path::{Path, PathBuf};
 
 use objc2::MainThreadMarker;
 use objc2_app_kit::{
-    NSAlert, NSAlertFirstButtonReturn, NSAlertSecondButtonReturn, NSApplication, NSWorkspace,
+    NSAlert, NSAlertFirstButtonReturn, NSAlertSecondButtonReturn, NSAlertStyle, NSApplication,
+    NSWorkspace,
 };
 use objc2_foundation::{NSString, NSURL};
+use ocui_core::trust_model::MismatchChoice;
 use ocui_core::ui_model::QuitChoice;
 use winit::error::EventLoopError;
 use winit::event_loop::EventLoop;
@@ -78,6 +80,32 @@ impl Desktop for MacDesktop {
             QuitChoice::KeepRunning
         } else {
             QuitChoice::Cancel
+        }
+    }
+
+    /// Task 013: an app-modal `NSAlert` with the critical style, message `Server identity
+    /// changed`, the Profile named in the text, and buttons added in this order: `Cancel` (the
+    /// first button: default, Return; `AppKit` gives a button titled `Cancel` the Escape key) and
+    /// `Show Details…`. Second → `ShowDetails`, every other response → `Cancel`.
+    fn mismatch_alert(&self, name: &str) -> MismatchChoice {
+        let app = NSApplication::sharedApplication(self.mtm);
+        // reason: `activate` exists only from macOS 14; the app supports macOS 13.
+        #[allow(deprecated)]
+        app.activateIgnoringOtherApps(true);
+        let alert = NSAlert::new(self.mtm);
+        alert.setAlertStyle(NSAlertStyle::Critical);
+        alert.setMessageText(&NSString::from_str("Server identity changed"));
+        alert.setInformativeText(&NSString::from_str(&format!(
+            "The server of {name} presented a different key from the one pinned for this \
+             Profile. Someone may be intercepting the connection. Nothing was connected."
+        )));
+        for title in ["Cancel", "Show Details…"] {
+            alert.addButtonWithTitle(&NSString::from_str(title));
+        }
+        if alert.runModal() == NSAlertSecondButtonReturn {
+            MismatchChoice::ShowDetails
+        } else {
+            MismatchChoice::Cancel
         }
     }
 

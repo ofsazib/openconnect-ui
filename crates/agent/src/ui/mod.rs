@@ -5,6 +5,7 @@ pub mod controller;
 pub mod icon;
 pub mod settings_view;
 pub mod tray;
+pub mod trust_view;
 
 use std::pin::pin;
 use std::task::{Context, Poll, Waker};
