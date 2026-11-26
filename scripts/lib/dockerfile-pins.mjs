@@ -4,7 +4,10 @@
 // lines dropped, a line ending in `\` joined to the next; each logical line is an instruction
 // keyword, case-insensitive, and its arguments) and returns one `line N: reason` string per
 // refusal ([] = passes). What passes (closed lists; everything else is refused):
-//   - comments that are not parser directives (`# name=value`);
+//   - comments that are not parser directives (`# name=value`) and hold no `nosemgrep` (any
+//     case), except the one semgrep exemption: exactly
+//     `# nosemgrep: dockerfile.security.missing-user.missing-user` on the physical line directly
+//     before a CMD instruction (ocserv's main process needs root for the tun devices);
 //   - exactly one `FROM <name>[:<tag>]@sha256:<64 hex>` (the digest decides; the tag is a label), first, with nothing after the reference;
 //   - after it: `ARG NAME=<literal>` (literal: [0-9A-Za-z.+~:-]+);
 //   - `COPY <relative source> <absolute destination>`: two words, no flag, no `..` part;
@@ -33,6 +36,7 @@ const COPY_SRC = /^[A-Za-z0-9_-][A-Za-z0-9._-]*$/;
 const COPY_DEST = /^\/[A-Za-z0-9._/-]*$/;
 const OPENSSL_WORD = /^[A-Za-z0-9._/=:,+-]+$/;
 const DIRECTIVE = /^#\s*[A-Za-z_][A-Za-z0-9_]*\s*=/;
+const NOSEMGREP = '# nosemgrep: dockerfile.security.missing-user.missing-user';
 const FORBIDDEN = ["'", '"', '`', '$(', ';', '<', '>'];
 const PRINTF = ['printf', '%s\\\\n%s\\\\n', '$IT_PASSWORD', '$IT_PASSWORD'];
 const OCPASSWD = ['ocpasswd', '-c', '/etc/ocserv/ocpasswd', '$IT_USER'];
@@ -46,8 +50,16 @@ function logicalLines(text) {
   const out = [];
   const errors = [];
   let current = null;
-  text.split('\n').forEach((raw, i) => {
+  const physical = text.split('\n');
+  physical.forEach((raw, i) => {
     const trimmed = raw.trim();
+    if (trimmed.startsWith('#') && /nosemgrep/i.test(trimmed)) {
+      const next = (physical[i + 1] ?? '').trim();
+      if (trimmed !== NOSEMGREP || !/^CMD\s/i.test(next)) {
+        errors.push(`line ${i + 1}: nosemgrep refused (only the missing-user exemption, directly before CMD)`);
+      }
+      return;
+    }
     if (current === null) {
       if (trimmed === '') return;
       if (trimmed.startsWith('#')) {

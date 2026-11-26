@@ -5,7 +5,9 @@
 // Run: node --test 'scripts/tests/*.test.mjs' (scripts/app-test.sh runs it in `make test`).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 import { checkDockerfile } from '../lib/dockerfile-pins.mjs';
@@ -105,4 +107,76 @@ test('an ARG declared before FROM does not count as declared', () => {
 
 test('a file without FROM is refused', () => {
   assert.ok(checkDockerfile('EXPOSE 443/tcp').some((e) => e.includes('FROM')));
+});
+
+// ---- the one semgrep exemption (final runs fix): `# nosemgrep: <the missing-user rule>` passes only
+// on the physical line directly before CMD; every other nosemgrep comment is refused.
+const NOSEMGREP = '# nosemgrep: dockerfile.security.missing-user.missing-user';
+const CMD_INDEX = 6;
+
+function withLines(edit) {
+  const lines = [...BASE];
+  edit(lines);
+  return checkDockerfile(lines.join('\n'));
+}
+
+test('the missing-user exemption directly before CMD passes', () => {
+  assert.deepEqual(withLines((l) => l.splice(CMD_INDEX, 0, NOSEMGREP)), []);
+});
+
+const REFUSED_NOSEMGREP = [
+  ['a bare nosemgrep before CMD', (l) => l.splice(CMD_INDEX, 0, '# nosemgrep')],
+  ['another rule before CMD', (l) => l.splice(CMD_INDEX, 0, '# nosemgrep: dockerfile.security.other.other')],
+  ['two rules before CMD', (l) => l.splice(CMD_INDEX, 0, `${NOSEMGREP}, dockerfile.security.other.other`)],
+  ['the exemption before RUN', (l) => l.splice(2, 0, NOSEMGREP)],
+  ['the exemption with a blank line before CMD', (l) => l.splice(CMD_INDEX, 0, NOSEMGREP, '')],
+  ['the exemption with another comment before CMD', (l) => l.splice(CMD_INDEX, 0, NOSEMGREP, '# x')],
+  ['the exemption at the end', (l) => l.push(NOSEMGREP)],
+  ['nosemgrep in upper case', (l) => l.splice(CMD_INDEX, 0, '# NOSEMGREP: x')],
+];
+
+for (const [name, edit] of REFUSED_NOSEMGREP) {
+  test(`refused: ${name}`, () => {
+    const errors = withLines(edit);
+    assert.ok(errors.some((e) => e.includes('nosemgrep')), errors.join('\n'));
+  });
+}
+
+// semgrep itself (the rule pack `make security` uses): the real Dockerfile passes, and fails
+// without its exemption line. Needs `make security-db`; skipped naming it otherwise.
+const SEMGREP_DIR = join(ROOT, '.security-db', 'semgrep');
+const hasSemgrep =
+  existsSync(join(SEMGREP_DIR, 'owasp-top-ten.yml')) && spawnSync('semgrep', ['--version'], { encoding: 'utf8' }).status === 0;
+const needSemgrep = hasSemgrep ? false : 'semgrep or its rules are missing: run make host-tools and make security-db';
+
+function semgrep(file) {
+  return spawnSync(
+    'semgrep',
+    ['scan', '--metrics=off', '--disable-version-check', '--error', '--quiet', '--config', join(SEMGREP_DIR, 'owasp-top-ten.yml'), file],
+    {
+      encoding: 'utf8',
+      env: {
+        ...process.env,
+        SEMGREP_SETTINGS_FILE: join(SEMGREP_DIR, 'settings.yml'),
+        SEMGREP_ENABLE_VERSION_CHECK: '0',
+        SEMGREP_SEND_METRICS: 'off',
+      },
+    },
+  );
+}
+
+test('semgrep: the real Dockerfile passes; without its exemption it fails on missing-user', { skip: needSemgrep }, () => {
+  const real = join(ROOT, 'tests', 'it', 'ocserv', 'Dockerfile');
+  const ok = semgrep(real);
+  assert.equal(ok.status, 0, `${ok.stdout}${ok.stderr}`);
+  const dir = mkdtempSync(join(tmpdir(), 'ocui-it-semgrep-'));
+  try {
+    const bare = join(dir, 'Dockerfile');
+    writeFileSync(bare, readFileSync(real, 'utf8').split('\n').filter((l) => !l.includes('nosemgrep')).join('\n'));
+    const r = semgrep(bare);
+    assert.equal(r.status, 1, `${r.stdout}${r.stderr}`);
+    assert.match(r.stdout, /missing-user/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
