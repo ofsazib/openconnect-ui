@@ -29,15 +29,16 @@ the user picks — never passwords, never options the app doesn't support.
 - `ocui-core::import`: two parsers that produce candidate Profiles (validated through 001's
   types) plus a list of skipped items with a reason:
   - **AnyConnect XML** (`AnyConnectProfile`): each `ServerList/HostEntry` → name `HostName`,
-    server `HostAddress`, auth group `UserGroup` (if any), protocol `anyconnect`; everything
+    server `HostAddress` with `UserGroup` (if any) as its URL path (openconnect's `--usergroup`; a `HostAddress` that already has a path keeps it and `UserGroup` is listed as not imported), protocol `anyconnect`; everything
     else → skipped with its element name. Limits: file ≤ 1 MiB, ≤ 100 host entries; DTDs,
     entities and external references refused (no XXE); namespaces ignored.
   - **openconnect command line**: split with shell-words rules (no expansion, no execution);
     leading `sudo` and `openconnect` dropped; mapped flags (closed list): `--protocol`,
-    `-u/--user`, `-g/--authgroup`, `--servercert` (a `pin-sha256:` value), `--reconnect-timeout`,
-    the one positional server; every other flag → skipped with its name (values of
+    `-u/--user`, `--authgroup` (→ auth group), `-g/--usergroup` (→ the server's URL path, as openconnect does; a server that already has a path keeps it and `--usergroup` is listed as not imported), `--servercert` (a `pin-sha256:` value), `--reconnect-timeout`,
+    the one server (positional or `--server`); every other flag → skipped with its name (values of
     `--passwd*`, `--cookie*`, `--token-secret`, `--script*` are never read or shown);
     ≤ 4 KiB input.
+  - A candidate without a username (every AnyConnect entry; a command line without `-u`) is checked field by field with 001's types except `username`; the sheet's `Username for Profiles without one` field fills it, `Import` is enabled only when every checked candidate has a valid username, and `Import` runs 001's full validation through `ProfileStore::add_many` (one save, all or nothing).
 - Settings: `Import…` → a sheet with `Choose AnyConnect file…`, `Find AnyConnect profiles` (reads
   `*.xml` in `/opt/cisco/secureclient/vpn/profile` and `/opt/cisco/anyconnect/profile`, if
   readable), and a paste box with `Read`; a preview list (checkbox, name, server, protocol, any
@@ -75,7 +76,7 @@ the user picks — never passwords, never options the app doesn't support.
 - No value of `--passwd*`, `--cookie*`, `--token-secret` or `--script*` is stored, shown or logged
   (FR-IMP-001).
 - Every candidate passes through 001's validation; a failing one is listed in `Not imported` with
-  the field (e.g. `server: http:// not allowed`) (FR-IMP-001).
+  the field (e.g. `server_url: scheme is not https`) (FR-IMP-001).
 - Nothing is written until `Import`; `Import` writes exactly the checked candidates in one save;
   name clashes are renamed as stated (FR-IMP-001).
 - XML with a DTD, an entity, an external reference, over 1 MiB, or over 100 entries is refused as a
