@@ -31,9 +31,10 @@ that stays out of `make check` (ADR 0003).
   `it-user` with a fixture password; `ocserv.conf` with password auth, a /24 pool on a private
   range, no default route pushed (split routes only, so the Mac's own traffic isn't captured).
 - `make it` (human/CI-run, never in `check`):
-  1. checks prerequisites: Docker running, the Helper installed and answering `Ping` (002),
-     the pinned openconnect present (005); each missing one stops with the fix
-     (`make helper-install`, start Docker);
+  1. checks prerequisites: Docker running, the pinned openconnect present (005), the Agent not
+     running, the Helper installed, answering `Ping` (002) and `Idle`, and `sudo -v` granted; each
+     missing one stops with exit 2 and the fix (start Docker, `make helper-install`, quit
+     OpenConnect UI, disconnect the Tunnel);
   2. builds the image and starts the container on `127.0.0.1:<random port>` with
      `--cap-add NET_ADMIN --device /dev/net/tun`;
   3. runs `crates/it` (a test-only crate, not built by `check`): a Rust test client that speaks
@@ -44,8 +45,8 @@ that stays out of `make check` (ADR 0003).
   - `connect_with_password`: `Connect` with the pin and password → `Connected` with an IP in
     the pool; `CookieIssued` received (008);
   - `disconnect_clean`: `Disconnect` → `Clean`, the utun interface is gone;
-  - `reconnect_with_cookie`: kill the openconnect child with `sudo pkill -f <pinned openconnect
-path>` (a step `make it` runs) → `Exited`; `Connect` with the cookie → `Connected` without
+  - `reconnect_with_cookie`: kill the openconnect child with `sudo pkill -KILL -f <pinned
+openconnect path>` (SIGKILL: SIGTERM would log the session off; a step `make it` runs) → `Exited`; `Connect` with the cookie → `Connected` without
     the password;
   - `cookie_rejected_then_password`: restart ocserv (sessions dropped) → cookie `Connect` →
     `CookieRejected`; password `Connect` → `Connected`;
@@ -72,8 +73,8 @@ path>` (a step `make it` runs) → `Exited`; `Connect` with the cookie → `Conn
   secrets directly over IPC); the container and image are removed after the run (the image may
   stay cached).
 - Processes and IPC: IPC v2 to the installed Helper at the production socket path; Docker CLI;
-  the kill step uses `sudo pkill -f <pinned openconnect path>` run by `make it` itself, the only
-  sudo step.
+  the kill step is `tests/it/kill-openconnect.sh` (`sudo -n pkill -KILL -f` on the pinned path,
+  after `make it`'s one `sudo -v`), the only sudo step.
 - OS states: the Mac's own network must keep working during the run (no default route pushed).
 - Accessibility: [N/A]
 
@@ -87,7 +88,7 @@ path>` (a step `make it` runs) → `Exited`; `Connect` with the cookie → `Conn
 - `make it` with the prerequisites met runs all eight scenarios and exits 0 on the current code
   (NFR-TEST-002).
 - Each missing prerequisite (Docker down, Helper not installed or not answering, pinned
-  openconnect missing) stops `make it` before any container starts, exit 2, with the fix named
+  openconnect missing, the Agent running, sudo refused) stops `make it` before any container starts, exit 2, with the fix named
   (NFR-TEST-002).
 - The container is removed after a pass, a failure and an interrupt (NFR-TEST-002).
 - `make check` doesn't build `crates/it` or run any of these tests (it stays host-only per ADR
@@ -111,6 +112,27 @@ path>` (a step `make it` runs) → `Exited`; `Connect` with the cookie → `Conn
      run it (ADR 0003).
   2. Covers ocserv/AnyConnect only.
   3. openconnect's message table (007) is only verified for the lines these scenarios produce.
+  4. A pinned Debian package version that the mirror no longer carries fails `docker build` (exit
+     1); bump the `ARG` and the round log.
+  5. DTLS is off (TCP-only CSTP); DTLS paths are not covered.
+  6. The Agent check is `pgrep -x agent`: any process named `agent` makes `make it` refuse.
+  7. `crates/it` is linted and unit-tested by `make it` (step 1e), not by `make check`.
+  8. The kill relies on the `sudo -v` timestamp (default 5 min, per tty); a run longer than
+     sudo's timeout fails the kill step (`sudo -n` exit 1) instead of prompting.
+  9. A user connecting during the run is detected (G4: the scenario fails) but not prevented; no
+     test reproduces it.
+  10. `scripts/app-related.mjs` treats `crates/it/` changes as "any other path" (every member's
+      tests run).
+  11. The kill step is SIGKILL: vpnc-script's disconnect phase does not run for that Tunnel (the
+      kernel removes the utun and its routes).
+  12. Only ocserv and openssl are pinned by version; their Debian dependencies come from the
+      bookworm mirror at build time.
+  13. An installed Helper older than tasks 013/014 answers Ping and Status but refuses
+      ProbeFingerprint, Suspend and Kick; those scenarios fail: run `make helper-install`.
+  14. The test client is an unsigned binary checked by uid only; when the Helper adds the release
+      code-signature peer check, `make it` needs a matching dev-signing path.
+  15. A SIGTERM sent to `scripts/it.sh` alone (not its process group) runs the cleanup only after
+      the foreground `cargo test` ends.
 
 ## 8b. Hostile shapes
 
@@ -123,21 +145,21 @@ path>` (a step `make it` runs) → `Exited`; `Connect` with the cookie → `Conn
 
 ## 9b. Interactions with merged work
 
-- 000.01's Makefile: adds `it` to the target list; `check` and its heavy-run lock unchanged; the
-  19-target `make help` test updates to 20.
+- 000.01's Makefile: adds `it` to the target list; `check` and its heavy-run lock unchanged; `make
+help` lists 22 targets (21 before; no automated count test exists).
 - 000.01's gitleaks allow-list: one path added for `tests/it/`.
-- `deny.toml`: `crates/it` is a workspace member excluded from `check` builds (`default-members`),
-  or a separate workspace; its dependencies still pass `make security`.
+- `deny.toml`: `crates/it` is a separate workspace (root `exclude`); `make security` scans its
+  `Cargo.lock`, so its dependencies still pass `make security`.
 
 ## 10. Implementation Notes (optional)
 
 - Non-binding: the implementer may choose another shape that meets the ACs.
-- Use `default-members` in the root `Cargo.toml` so `cargo build`/`check` skip `crates/it`;
-  `make it` runs `cargo test -p it`.
+- `crates/it` is a separate workspace (root `exclude`); `make security` scans its `Cargo.lock`;
+  `make it` runs `scripts/it.sh`.
 
 ## 11. QA Notes
 
-- `make helper-install`, start Docker, `make it` → eight passes; `docker ps -a` shows no leftover
+- `make helper-install`, start Docker, quit OpenConnect UI, `make it` (one sudo prompt) → eight passes; `docker ps -a` shows no leftover
   container; your normal internet works throughout.
 
 ## 12. Story Points / Estimate
@@ -154,7 +176,7 @@ path>` (a step `make it` runs) → `Exited`; `Connect` with the cookie → `Conn
 - [ ] Given a failing scenario / Ctrl-C (trap), then the container is removed.
 - [ ] Given the Helper reports `Connected`, then `make it` refuses to start.
 - [ ] Given `make check`, then `crates/it` is not compiled (asserted by `cargo metadata`
-      default-members and by the check log).
+      workspace_members and by the check log).
 - [ ] Given the fixture password planted outside `tests/it/`, then gitleaks fails.
 - [ ] Core / UI thread / OS states: N/A — test harness; the product code is unchanged.
 
