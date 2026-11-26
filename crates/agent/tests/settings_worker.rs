@@ -1,6 +1,7 @@
 //! Task 011 T28–T38: the Settings worker's rules ([`WorkerCore`]) against a real `ProfileStore`
 //! in a temp dir and a recording credential store.
 
+#![forbid(unsafe_code)]
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,

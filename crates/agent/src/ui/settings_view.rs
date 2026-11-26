@@ -8,6 +8,10 @@
 //! text; `+` is labelled `Add Profile`). Return in a text field of the editor sends `Save`; in a
 //! prompt, Return answers its default button and Escape answers `Cancel`.
 //!
+//! The General section is drawn first, above the banner and the Profile list: the Open at login
+//! checkbox, its status note, the Open Login Items… button (approval pending only) and the
+//! inline error (task 021).
+//!
 //! The password field edits a [`PasswordBuffer`] through [`SecretText`]; after each frame its
 //! undo history is cleared, so egui keeps no earlier copy of the typed text in its memory
 //! (Known limit 3 of the task covers the transient input events).
@@ -19,7 +23,8 @@ use egui::text::CharIndex;
 use egui::{Button, Id, Key, Modal, Panel, Response, RichText, ScrollArea, TextEdit, Ui};
 use ocui_core::profile::Protocol;
 use ocui_core::settings_model::{
-    FormEdit, FormField, PasswordBuffer, PromptChoice, Secret, SettingsMsg, SettingsView, Text,
+    FormEdit, FormField, GeneralView, PasswordBuffer, PromptChoice, Secret, SettingsMsg,
+    SettingsView, Text, text,
 };
 
 /// The window title.
@@ -153,6 +158,27 @@ fn tooltip(r: Response, text: Option<&'static str>) -> Response {
     match text {
         Some(t) => r.on_disabled_hover_text(t),
         None => r,
+    }
+}
+
+/// The General section: `Open at login`, its note, `Open Login Items…` and the inline error.
+fn general(ui: &mut Ui, g: &GeneralView, out: &mut Vec<SettingsMsg>) {
+    ui.heading(text::GENERAL);
+    let mut on = g.checked;
+    if ui
+        .add_enabled(g.enabled, egui::Checkbox::new(&mut on, text::OPEN_AT_LOGIN))
+        .changed()
+    {
+        out.push(SettingsMsg::SetOpenAtLogin(on));
+    }
+    if let Some(note) = g.note {
+        ui.label(note);
+    }
+    if g.open_login_items && ui.button(text::OPEN_LOGIN_ITEMS).clicked() {
+        out.push(SettingsMsg::OpenLoginItems);
+    }
+    if let Some(error) = &g.error {
+        ui.label(RichText::new(error).color(ui.visuals().error_fg_color));
     }
 }
 
@@ -333,6 +359,7 @@ fn prompt(ui: &mut Ui, view: &SettingsView, out: &mut Vec<SettingsMsg>) {
 /// input made them.
 pub fn draw(ui: &mut Ui, view: &SettingsView, form: FormEdit<'_>) -> Vec<SettingsMsg> {
     let mut out = Vec::new();
+    Panel::top("settings_general").show(ui, |ui| general(ui, &view.general, &mut out));
     if let Some(banner) = &view.banner {
         Panel::top("settings_banner").show(ui, |ui| {
             ui.label(RichText::new(banner).color(ui.visuals().warn_fg_color));
@@ -354,6 +381,10 @@ mod tests {
     use egui::accesskit::Role;
     use egui_kittest::Harness;
     use egui_kittest::kittest::{NodeT as _, Queryable as _};
+    use ocui_core::login_item::{
+        LoginItemError, LoginItemJob, LoginItemRequest, LoginItemResult, LoginItemStatus,
+        UnknownStatus,
+    };
     use ocui_core::profile::{Profile, ProfileFields, ProfileId, ProfileInput};
     use ocui_core::settings_model::{
         JobResult, Outcome, PasswordStatus, ReadOnlyCause, SettingsEffect, SettingsState,
@@ -392,10 +423,18 @@ mod tests {
     struct Ui1 {
         state: SettingsState,
         sent: Vec<SettingsMsg>,
+        login_read: LoginItemRequest,
     }
 
     fn opened(list: &[Profile], select: &str, status: PasswordStatus) -> Ui1 {
-        let (mut state, _) = SettingsState::new(list.to_vec(), None);
+        let (mut state, fx) = SettingsState::new(list.to_vec(), None);
+        let login_read = fx
+            .into_iter()
+            .find_map(|e| match e {
+                SettingsEffect::LoginItem(r) => Some(r),
+                _ => None,
+            })
+            .unwrap();
         let _ = state.update(worker(list, Outcome::Loaded));
         let first = state.view().selected;
         if first != Some(ocui_core::settings_model::Selected::Existing(id(select))) {
@@ -421,6 +460,7 @@ mod tests {
         Ui1 {
             state,
             sent: Vec::new(),
+            login_read,
         }
     }
 
@@ -443,7 +483,9 @@ mod tests {
                         let fx = s.state.update(m);
                         assert!(fx.iter().all(|e| matches!(
                             e,
-                            SettingsEffect::Run(_) | SettingsEffect::CloseWindow
+                            SettingsEffect::Run(_)
+                                | SettingsEffect::CloseWindow
+                                | SettingsEffect::LoginItem(_)
                         )));
                     }
                 },
@@ -497,6 +539,7 @@ mod tests {
             "Forget password",
             "Save",
             "Revert",
+            "Open at login",
         ] {
             assert!(h.query_by_label(label).is_some(), "{label}");
         }
@@ -766,6 +809,37 @@ mod tests {
         h.run();
     }
 
+    /// T17 (task 021): every fixed text of the General section has glyphs in egui's bundled
+    /// font (the harness panics on a missing glyph).
+    #[test]
+    fn general_texts_have_glyphs() {
+        let mut texts: Vec<String> = [
+            text::GENERAL,
+            text::OPEN_AT_LOGIN,
+            text::NEEDS_APPROVAL,
+            text::INSTALLED_ONLY,
+            text::OPEN_LOGIN_ITEMS,
+        ]
+        .map(str::to_owned)
+        .to_vec();
+        for e in [
+            LoginItemError::AlreadyRegistered,
+            LoginItemError::JobNotFound,
+            LoginItemError::LaunchDeniedByUser,
+            LoginItemError::InvalidSignature,
+            LoginItemError::Other(-1),
+        ] {
+            texts.push(text::login_item_error_text(e));
+        }
+        texts.push(text::unknown_status_text(UnknownStatus(9)));
+        let mut h = Harness::new_ui(|ui| {
+            for t in &texts {
+                ui.label(t);
+            }
+        });
+        h.run();
+    }
+
     /// T52: a 64-char name is cut in the list and whole in the Name field.
     #[test]
     fn long_name_truncated() {
@@ -895,5 +969,95 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// The window after the login item's first read answered `status`.
+    fn with_login(status: Result<LoginItemStatus, UnknownStatus>) -> Ui1 {
+        let mut ui1 = opened(&[profile(P1, "Work")], P1, PasswordStatus::NotStored);
+        let read = ui1.login_read;
+        let fx = ui1
+            .state
+            .update(SettingsMsg::LoginItemDone(LoginItemResult {
+                epoch: read.epoch,
+                job: LoginItemJob::Read,
+                call: Ok(()),
+                status,
+            }));
+        assert!(fx.is_empty());
+        ui1
+    }
+
+    fn checkbox(h: &Harness<'_, Ui1>) -> (bool, bool) {
+        let n = h.get_by_label("Open at login");
+        let n = n.accesskit_node();
+        assert_eq!(n.role(), Role::CheckBox);
+        (
+            n.toggled() == Some(egui::accesskit::Toggled::True),
+            n.is_disabled(),
+        )
+    }
+
+    /// T15 (AC2–AC4, §4c accessibility): the General section per status: the checkbox's state,
+    /// the note and the button, each an AccessKit node with its label.
+    #[test]
+    fn general_section_labels() {
+        let h = harness(with_login(Ok(LoginItemStatus::RequiresApproval)));
+        assert_eq!(checkbox(&h), (true, false));
+        assert!(
+            h.query_by_label("Needs approval in System Settings > Login Items")
+                .is_some()
+        );
+        let b = h.get_by_label("Open Login Items…");
+        assert_eq!(b.accesskit_node().role(), Role::Button);
+
+        let h = harness(with_login(Ok(LoginItemStatus::NotFound)));
+        assert_eq!(checkbox(&h), (false, true));
+        assert!(
+            h.query_by_label("Available in the installed app only")
+                .is_some()
+        );
+        assert!(h.query_by_label("Open Login Items…").is_none());
+
+        let h = harness(with_login(Ok(LoginItemStatus::Enabled)));
+        assert_eq!(checkbox(&h), (true, false));
+        assert!(h.query_by_label("Open Login Items…").is_none());
+
+        let h = harness(with_login(Err(UnknownStatus(9))));
+        assert_eq!(checkbox(&h), (false, true));
+        assert!(
+            h.query_by_label("Open at login status not recognised (code 9)")
+                .is_some()
+        );
+    }
+
+    /// T15: a click on the checkbox sends its new value; `Open Login Items…` sends its message.
+    #[test]
+    fn general_clicks_send_messages() {
+        let mut h = harness(with_login(Ok(LoginItemStatus::NotRegistered)));
+        h.get_by_label("Open at login").click();
+        h.run();
+        assert_eq!(h.state().sent, [SettingsMsg::SetOpenAtLogin(true)]);
+
+        let mut h = harness(with_login(Ok(LoginItemStatus::RequiresApproval)));
+        h.get_by_label("Open Login Items…").click();
+        h.run();
+        assert_eq!(h.state().sent, [SettingsMsg::OpenLoginItems]);
+
+        let mut h = harness(with_login(Ok(LoginItemStatus::NotFound)));
+        h.get_by_label("Open at login").click();
+        h.run();
+        assert!(h.state().sent.is_empty(), "disabled");
+    }
+
+    /// T16: Tab from `Open at login` reaches `Open Login Items…`.
+    #[test]
+    fn general_tab_order() {
+        let mut h = harness(with_login(Ok(LoginItemStatus::RequiresApproval)));
+        h.get_by_label("Open at login").focus();
+        h.run();
+        assert_eq!(focused_label(&h), "Open at login");
+        h.key_press(Key::Tab);
+        h.run();
+        assert_eq!(focused_label(&h), "Open Login Items…");
     }
 }

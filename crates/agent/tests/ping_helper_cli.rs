@@ -1,6 +1,7 @@
 //! `agent --ping-helper` against test-local servers built on `ocui_core::ipc` frames, and with no
 //! server at all.
 
+#![forbid(unsafe_code)]
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
