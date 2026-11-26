@@ -20,6 +20,8 @@ task: 018 · branch: task/018-ask-for-a-one-time-code-when-the-gateway-prompts-f
 | 2026-11-27 00:13 | 5    | orchestrator                             | Changes Requested; round 2 full, approach: change |          | 018-log-proc-r1.md      |         | F1                                                                                                                                                                                                                                                                                      |
 | 2026-11-27 00:14 | 2    | orchestrator                             | pre-review `merge-dev`; merged origin/dev         |          |                         | d1ab2bb | task 015 (notifications) landed; text conflicts in controller.rs (additive, both kept) and 015's dev-done doc (dev's text + 018's notice line); `cargo check` red: 3 non-exhaustive matches on `AwaitingOtp` / `OtpCancelled` in 015's `notify` code — handed to round 2 with D15       |
 | 2026-11-27 00:27 | 3    | task-implementer (Opus, fix full, fresh) | green                                             | 13m      | 018-log-imp-r2.md       | 502dacb | F1 safe by construction: only `PromptKind::of_line` (whole line), >1024 bytes → Other (refused); `kind_reads_the_whole_line` + 14-shape siblings; F3 claims list; 015 merge compile fixes; D15 `Code needed for <name>` notice; fmt, clippy, 351 tests, make security exit 0 at 502dacb |
+| 2026-11-27 00:31 | 4    | task-reviewer (Opus, normal)             | FAIL                                              |          | 018-log-rev-r2.md       |         | r1 F1 closed app-wide; 015 merge and D15 OK; new F1: an armed prompt line whose first 1024 bytes filter to nothing is dropped (no Prompt → run hangs Connecting; breaks KL18, l.36, KL12; needs permanent test)                                                                         |
+| 2026-11-27 00:31 | 5    | orchestrator                             | Changes Requested; round 3 full                   |          |                         |         | r2 F1                                                                                                                                                                                                                                                                                   |
 
 ## Decisions
 
@@ -44,6 +46,10 @@ task: 018 · branch: task/018-ask-for-a-one-time-code-when-the-gateway-prompts-f
 
 - 2026-11-27 00:27 — approach pick for r1 F1: safe by construction (the cut-label classifier removed; the only classifier takes the whole line; over-long lines refused). Fix Round 2 task-doc rows applied verbatim (§2 notice, §8 label line, KL9, KL18–19, §8 kinds bullet, §8b Guard 1, §9b 015, §13).
 
+- 2026-11-27 00:31 — r2 F1 judged a different class from r1 F1: r1 F1 answered a non-code field (fail-open classification on a cut input); r2 F1 drops the prompt (no answer, nothing written, a hang) because an empty filtered label yields no `Prompt`. So no `approach: change` escalation. Round 3 is `full` (a guard finding); fix direction picked by the orchestrator from the reviewer's options: an armed line with an empty label still yields a `Prompt` of kind `Other` (refused, `UnexpectedPrompt`) — the guard's default branch refuses (general.md Guards rule 5), so KL18/l.36/KL12 stay as written. Fresh Opus implementer (previous context ~173k tokens); fresh reviewer.
+- 2026-11-27 00:31 — note r2 N1 (`kind_reads_the_whole_line` asserts only not-Code): accept — the sibling test pins exact kinds.
+- 2026-11-27 00:31 — note r2 N2 (`otp/token/mfa password` refused): defer to 019 (same as r1 N1).
+
 ## Related logs
 
 - 018-log-usage.md
@@ -55,3 +61,4 @@ task: 018 · branch: task/018-ask-for-a-one-time-code-when-the-gateway-prompts-f
 - 018-log-rev-r1-sec.md
 - 018-log-proc-r1.md
 - 018-log-imp-r2.md
+- 018-log-rev-r2.md
