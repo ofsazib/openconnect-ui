@@ -403,6 +403,26 @@ fn record_refuses_non_canonical_forms() {
         format!(r#"{{"r":{canonical}}}"#),
         format!(r#"{{"v":1,"secret":"{B32}","algorithm":"SHA1","digits":6.0}}"#),
         format!(r#"{{"v":1,"secret":"{B32}","algorithm":"SHA1","digits":06}}"#),
+        // Round-1 sibling rows (r2 F1).
+        format!(r#"[1,"{B32}","SHA1",6,7]"#),
+        format!(r#"[1,"{B32}","SHA1"]"#),
+        format!(r#"[2,"{B32}","SHA1",6]"#),
+        format!(r#"{{"v":"1","secret":"{B32}","algorithm":"SHA1","digits":6}}"#),
+        format!(r#"{{"v":1,"secret":"{B32}","algorithm":"SHA1","digits":"6"}}"#),
+        format!(r#"{{"v":true,"secret":"{B32}","algorithm":"SHA1","digits":6}}"#),
+        format!(r#"{{"v":257,"secret":"{B32}","algorithm":"SHA1","digits":6}}"#),
+        format!(r#"{{"v":1.0,"secret":"{B32}","algorithm":"SHA1","digits":6}}"#),
+        r#"{"v":1,"secret":null,"algorithm":"SHA1","digits":6}"#.to_owned(),
+        format!(r#"{{"v":1,"secret":["{B32}"],"algorithm":"SHA1","digits":6}}"#),
+        format!(r#"{{"v":1,"secret":"{B32}","secret":"{B32}","algorithm":"SHA1","digits":6}}"#),
+        format!(r#"{{"v":1,"secret":"{B32}","algorithm":"SHA1","digits":262}}"#),
+        format!(
+            r#"{{"v":1,"secret":"{} {}","algorithm":"SHA1","digits":6}}"#,
+            &B32[..16],
+            &B32[16..]
+        ),
+        format!("{canonical}{canonical}"),
+        String::new(),
     ];
     for raw in rows {
         assert_eq!(
