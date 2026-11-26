@@ -18,6 +18,8 @@ task: 014 · branch: task/014-suspend-on-sleep-resume-on-wake-and-react-to-netwo
 | 2026-11-26 23:07 | 4    | task-implementer (Opus, build, fresh)   | green                                   | 8m 51s   | 014-log-imp-r1.md       | 789e27d | post-merge fix: Suspended in 012's prompt/attempt tracking; begin_prompt_connect allowed from Suspended                                                                              |
 | 2026-11-26 23:17 | 4    | task-reviewer (Opus, normal)            | FAIL                                    | 8m 40s   | 014-log-rev-r1.md       |         | F1 wake-run give-up hidden by `Paused for sleep` (needs permanent test); G1, G2 fixed                                                                                                |
 | 2026-11-26 23:17 | 4    | task-reviewer (Opus, security)          | FAIL (wording only)                     | 5m 38s   | 014-log-rev-r1-sec.md   |         | F1 [wording] `TunnelError::Busy` doc; no bypass                                                                                                                                      |
+| 2026-11-26 23:18 | 4    | openconnect-ui-domain (Opus, clarify)   | (a) GaveUp wins over Tunnel Suspended   | 0m 40s   |                         |         | spec §F5 "notify", FR-RECON-004                                                                                                                                                      |
+| 2026-11-26 23:18 | 5    | orchestrator                            | `Changes Requested`                     |          |                         |         | round 1 FAIL: F1 (normal)                                                                                                                                                            |
 
 ## Decisions
 
@@ -41,6 +43,8 @@ task: 014 · branch: task/014-suspend-on-sleep-resume-on-wake-and-react-to-netwo
 - 2026-11-26 23:17 — note N3 (plan Test table keeps pre-rename names; the impl log maps them, reviewer verified): accept — the plan is append-only evidence, the mapping is recorded.
 - 2026-11-26 23:17 — security note N1 (`Deadline(Hup)`/`Deadline(Int)` interchangeable in the Tunnel machine; the actor holds one timer so it can't fire stale): accept — a teardown-timer note, so recorded in task doc §8 Known limits and the PR's human-review section.
 - 2026-11-26 23:17 — security note N2 (a `Suspend` joining an already-reaped child reports `Suspended{Hangup}`, the run's failure reason is lost): accept — covered by KL2 / 008 KL1.
+- 2026-11-26 23:18 — applied the domain's amended task-doc text (§2, §4c, §6 AC, §8 edge case, §9b, §13 test row) for F1.
+- 2026-11-26 23:18 — round 2 size: small — one blocking finding (F1, a status-precedence bug in `icon_and_status`, needs a permanent test), no new route/contract, not concurrency/locks/guard. The round-1 build implementer's session is gone; resume the post-merge implementer (it holds ui_model and the prompt code). Closed by a scoped review of F1.
 
 ## Related logs
 

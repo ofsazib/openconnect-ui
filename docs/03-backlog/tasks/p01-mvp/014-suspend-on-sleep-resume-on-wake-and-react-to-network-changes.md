@@ -3,7 +3,7 @@ task: 014
 title: [Desktop] Suspend on sleep, resume on wake and react to network changes
 type: Story
 priority: P1
-status: In Progress
+status: Changes Requested
 epic: MVP: menu bar, Profiles, Keychain, connect and auto-reconnect
 parent:
 depends_on: [010]
@@ -47,7 +47,7 @@ change, recover at once instead of waiting for a timeout.
     returns.
 - 010's policy gains the inputs `Sleep`, `Wake`, `NetworkChanged`, `NetworkLost`, `NetworkBack` and the states `Suspended`, `Resuming`, `Offline`; the Agent also sends `Kick` on `NetworkBack` while `Connected`; and the
   rule that a `Suspended` state isn't a failure (it doesn't count toward the 8 attempts).
-- Menu (009): `Suspended` (Tunnel or policy) shows the disconnected icon and status `Paused for sleep — <name>`; policy `Offline` shows the reconnecting icon and status `Waiting for network — <name>`.
+- Menu (009): `Suspended` (Tunnel or policy) shows the disconnected icon and status `Paused for sleep — <name>`, unless the policy gave up: a `GaveUp` view wins over a Tunnel `Suspended` and shows 010's give-up row (`Error: <text> — gave up after <n> attempts`, its icon), as for `Idle`/`Exited`; policy `Offline` shows the reconnecting icon and status `Waiting for network — <name>`.
 
 ## 3. Out of Scope
 
@@ -58,7 +58,7 @@ change, recover at once instead of waiting for a timeout.
 ## 4c. Technical Requirements — Desktop
 
 - Design reference: 009's menu states.
-- Menus / windows: status lines `Paused for sleep — <name>` (Tunnel or policy `Suspended`) and `Waiting for network — <name>` (policy `Offline`); no new windows.
+- Menus / windows: status lines `Paused for sleep — <name>` (Tunnel or policy `Suspended`, unless the policy gave up — then 010's give-up row, as for `Idle`/`Exited`) and `Waiting for network — <name>` (policy `Offline`); no new windows.
 - Platform code: `NSWorkspace` sleep/wake notifications (objc2) in `platform/power`;
   `system-configuration` dynamic store in `platform/network`; both behind traits so the policy
   and runtime are tested with fakes.
@@ -99,6 +99,7 @@ change, recover at once instead of waiting for a timeout.
 - `Suspend`/`Kick` while not connected → `NotConnected`; with an extra field → `Malformed`;
   before Hello → `OutOfOrder` (FR-RECON-003).
 - Signals go only to the Helper's own child handle (as 006 Guard 4) (FR-RECON-003).
+- A wake run's give-up with the Helper still `Suspended` shows 010's give-up text and icon, not `Paused for sleep` (FR-RECON-004).
 
 ## 8. Edge Cases
 
@@ -111,6 +112,7 @@ change, recover at once instead of waiting for a timeout.
 - Will-sleep reply doesn't come in 10 s → the Agent lets the Mac sleep (logs a warning); on wake
   the state decides.
 - A user Disconnect during sleep handling → the user action wins; no resume on wake.
+- A wake run that gives up without sending `Connect` (`KeychainLocked`, `KeychainDenied`, `NoPassword`) leaves the Helper `Suspended`; the menu shows the give-up row (`Error: <text> — gave up after 1 attempt`), not `Paused for sleep` (FR-RECON-004).
 - Known limits:
   1. If the Agent isn't running at sleep, nothing suspends; openconnect's own timeout handles the
      wake.
@@ -153,7 +155,7 @@ change, recover at once instead of waiting for a timeout.
 - 007's state machine gains `Suspended { profile_id, at }`; its transition table test gains rows.
 - 010's policy gains wake/network inputs and the budget pause; its delay table is unchanged.
 - 008's cookie deletion rule: only user Disconnect, not `Suspend`.
-- 009's view model gains the `Paused for sleep` row.
+- 009's view model gains the `Paused for sleep` row; 010's `GaveUp` row takes precedence over it.
 
 ## 10. Implementation Notes (optional)
 
@@ -189,6 +191,7 @@ change, recover at once instead of waiting for a timeout.
 - [ ] Given each Guard 1 shape, then refused as stated; signals only to the own child.
 - [ ] Policy rows tested in `ocui-core` without the OS; platform monitors behind trait fakes.
 - [ ] UI thread: the will-sleep handler doesn't block the main thread (bounded worker wait).
+- [ ] Given a wake run that gives up with `KeychainLocked` / `KeychainDenied` / `NoPassword` and Tunnel `Suspended`, then status `Error: <text> — gave up after 1 attempt` with the give-up icon; given policy `Suspended` and Tunnel `Suspended`, then `Paused for sleep — <name>`.
 
 ## 14. Spec Reference Summaries (Pre-fetched)
 
