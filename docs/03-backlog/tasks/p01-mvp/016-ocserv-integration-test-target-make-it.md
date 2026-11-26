@@ -164,7 +164,7 @@ help` lists 22 targets (21 before; no automated count test exists).
 
 ## 11. QA Notes
 
-- `make helper-install`, start Docker, quit OpenConnect UI, `make it` (one sudo prompt) → eight passes; `docker ps -a` shows no leftover
+- `make helper-install`, start Docker, quit OpenConnect UI, `make it` (a sudo prompt; a second one only when the image build outlasts sudo's timeout) → eight passes; `docker ps -a` shows no leftover
   container; your normal internet works throughout.
 
 ## 12. Story Points / Estimate
