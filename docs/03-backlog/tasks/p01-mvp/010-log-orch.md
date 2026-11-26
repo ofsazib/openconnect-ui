@@ -25,6 +25,9 @@ task: 010 · branch: task/010-reconnect-policy-with-backoff-session-cookie-first
 | 2026-11-26 17:58 | 2    | orchestrator                                 | In Progress (round 3)                                |          |                         |         |                                                                                                                                                                                                                                                                                                                                                                           |
 | 2026-11-26 17:59 | 2    | orchestrator                                 | merging origin/dev (pre-review merge-dev): conflicts |          |                         |         | task 011 (Settings window) touched the same files: agent lib.rs, runtime/mod.rs, ui/controller.rs, core lib.rs; resolution handed to the round-3 implementer (code)                                                                                                                                                                                                       |
 | 2026-11-26 18:14 | 3    | task-implementer (Opus, fix full, fresh)     | green                                                |          | 010-log-imp-r3.md       | 87f6503 | merge of origin/dev finished at 8e23b60 (additive, 011 behaviour unchanged); 3da2a6f `DriverMsg::Profiles` keeps the driver's Profile list in step with Settings edits (T20m); r2 F1: one open with O_NOFOLLOW/O_NONBLOCK, checks on the handle, file I/O moved to agent `runtime/marker_file.rs` + `platform/files.rs` (nix); T37/T38/T38b; 143 tests, `make security` 0 |
+| 2026-11-26 18:18 | 4    | task-reviewer (Opus, normal)                 | FAIL                                                 |          | 010-log-rev-r3.md       |         | r2 F1 fixed (probes pass), architecture move and 011 merge OK; new F1 (medium, 3da2a6f): deleting the reconnecting Profile in Settings leaves the policy retrying an unknown Profile until it gives up after 8 (no Cancel row) — needs permanent test; N1–N4                                                                                                              |
+| 2026-11-26 18:18 | 5    | orchestrator                                 | Changes Requested; round 4 small                     |          |                         |         |                                                                                                                                                                                                                                                                                                                                                                           |
+| 2026-11-26 18:18 | 2    | orchestrator                                 | In Progress (round 4)                                |          |                         |         |                                                                                                                                                                                                                                                                                                                                                                           |
 
 ## Decisions
 
@@ -51,6 +54,11 @@ task: 010 · branch: task/010-reconnect-policy-with-backoff-session-cookie-first
 - 2026-11-26 17:58 — round 3 size: full — the finding is a guard (G5) bypass; approach: change (first bypass of G5; the reviewer's stated fix — one open with O_NOFOLLOW|O_NONBLOCK, type and size checked on the handle — is safe by construction); implementer: fresh — round-2 implementer's context passed 150k (196k); reviewer fresh
 - 2026-11-26 18:14 — keep the implementer's unbriefed 3da2a6f (driver Profile list synced from Settings): after merging 011 an attempt would otherwise connect a deleted or edited Profile's old server; a defect the merge exposed, inside this task's driver; the round-3 review checks it
 - 2026-11-26 18:14 — `profiles::ensure_private_dir` (task 009 code) checks the path then sets permissions by path — defer with r2 N1 to the same follow-up task (needs a task)
+- 2026-11-26 18:18 — r3 N1 (marker file I/O in `runtime/` outside `platform/`) — accept: matches `profiles.rs` practice; the `nix` code is in `platform/files.rs`
+- 2026-11-26 18:18 — r3 N2 (a hardlink at the marker path is read) — accept: regular file, same uid, no secret; written to the task doc Known limits (note on a guard)
+- 2026-11-26 18:18 — r3 N3 (a running attempt keeps the Profile it started with after a Settings edit) — accept: the next attempt uses the new list; written to the task doc Known limits
+- 2026-11-26 18:18 — r3 N4 — already deferred (needs a task)
+- 2026-11-26 18:18 — round 4 size: small — one blocking finding, no new route/table/contract, not a lock/transaction/guard bypass (a missing state rule on a Profile-list change); resume the round-3 implementer; scoped review
 
 ## Related logs
 
@@ -63,4 +71,5 @@ task: 010 · branch: task/010-reconnect-policy-with-backoff-session-cookie-first
 - [010-log-imp-r2.md](010-log-imp-r2.md)
 - [010-log-rev-r2.md](010-log-rev-r2.md)
 - [010-log-imp-r3.md](010-log-imp-r3.md)
+- [010-log-rev-r3.md](010-log-rev-r3.md)
 - [010-log-usage.md](010-log-usage.md)

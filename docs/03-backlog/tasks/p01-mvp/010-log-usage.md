@@ -9,7 +9,8 @@ pr:
 | 1     | task-implementer | Opus   | build (resumed)           | partial | 365,352 | 121       | 21m 04s  |
 | 1     | task-implementer | Sonnet | final-runs                | green   | 20,044  | 6         | 1m 35s   |
 | 1     | task-reviewer    | Opus   | security                  | PASS    | 102,601 | 22        | 3m 58s   |
-| 1     | task-reviewer    | Opus   | normal                    | FAIL    | pending | pending   | pending  |
+| 1     | task-reviewer    | Opus   | normal                    | FAIL    | 139,228 | 31        | 6m 20s   |
 | 2     | task-implementer | Opus   | fix (full, fresh)         | green   | 196,878 | 66        | 12m 01s  |
-| 2     | task-reviewer    | Opus   | normal                    | FAIL    | pending | pending   | pending  |
-| 3     | task-implementer | Opus   | fix (full, fresh)         | green   | pending | pending   | pending  |
+| 2     | task-reviewer    | Opus   | normal                    | FAIL    | 81,932  | 33        | 7m 22s   |
+| 3     | task-implementer | Opus   | fix (full, fresh)         | green   | 150,173 | 78        | 14m 22s  |
+| 3     | task-reviewer    | Opus   | normal                    | FAIL    | pending | pending   | pending  |

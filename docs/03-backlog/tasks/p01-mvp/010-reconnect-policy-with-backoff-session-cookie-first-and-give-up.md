@@ -126,6 +126,8 @@ BudgetExceeded }` (FR-RECON-004).
   9. A user Disconnect or `Disconnect and Quit` that races a drop (openconnect exits on its own just before the Disconnect reaches the Helper) leaves `Exited{was_connected: true}`; if the Agent then restarts within 10 minutes it resumes the policy against that Disconnect (the Helper's state carries no record of it). Within one Agent run the race is handled (`user_stopped`).
   10. While `Attempting`, a Tunnel state for another Profile (another client of the Helper) resets the policy to `Idle` without cancelling the attempt; an attempt still reading the Keychain then sends its `Connect`, which the Helper refuses with `AlreadyConnected` (the credentials are the attempt's own Profile's).
   11. The cancelled-drop marker holds one drop, matched by Profile id and `Exited.at` (whole seconds). A marker the Agent can't read (an I/O error, not a regular file, over 1024 bytes, malformed, another `schema_version`) is read as none, and a marker it couldn't write (an I/O error, no usable `HOME`, or a write still running when the app's 1 s runtime shutdown ends) isn't there: in both cases an Agent restart within 10 minutes resumes the cancelled drop (within the run the Cancel holds). A later drop of the same Profile stamped in the same second as the cancelled one is skipped on restart.
+  12. A hardlink at the marker path is read like the file itself (a regular file of the same user; the marker holds no secret).
+  13. An attempt already running when a Settings edit changes its Profile uses the Profile it started with; later attempts use the edited Profile.
 
 ## 8b. Hostile shapes
 
