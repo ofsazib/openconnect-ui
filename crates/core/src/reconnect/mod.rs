@@ -180,6 +180,14 @@ impl Auth {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct AttemptId(u64);
 
+impl AttemptId {
+    /// An id for a hand-built `State::Attempting` in the notification rule's tests (task 015).
+    #[cfg(test)]
+    pub(crate) const fn for_test(n: u64) -> Self {
+        Self(n)
+    }
+}
+
 /// Why the policy gave up (closed list).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GiveUpReason {

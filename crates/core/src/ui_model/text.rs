@@ -26,6 +26,9 @@ pub const fn reason_text(reason: &ExitReason) -> &'static str {
     }
 }
 
+/// The status line while the Helper can't be reached (the `Down` row of the status table).
+pub const HELPER_DOWN_TEXT: &str = "Helper not running";
+
 /// What a user Connect ended with, shown in the status line while no Tunnel runs (closed list).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Notice {
@@ -62,6 +65,50 @@ impl Notice {
             Self::HelperBusy => "Error: the Helper is busy, try again",
         }
     }
+
+    /// The reason part of [`Notice::text`] (closed table; task 015's `Couldn't connect` notice
+    /// uses it): `text()` itself for the Keychain kinds, and `text()` without its `Error: `
+    /// prefix for the [`Notice::is_error`] kinds.
+    #[must_use]
+    pub const fn reason(self) -> &'static str {
+        match self {
+            Self::KeychainLocked => "Keychain locked",
+            Self::KeychainDenied => "Keychain access denied",
+            Self::KeychainError => "Keychain error",
+            Self::OpenconnectUnavailable => "openconnect unavailable",
+            Self::SpawnFailed => "openconnect could not start",
+            Self::FingerprintUnavailable => "could not read the server fingerprint",
+            Self::PinNotSaved => "the server fingerprint could not be saved",
+            Self::HelperBusy => "the Helper is busy, try again",
+        }
+    }
+
+    /// The kind, for logs.
+    #[must_use]
+    pub const fn kind(self) -> &'static str {
+        match self {
+            Self::KeychainLocked => "keychain_locked",
+            Self::KeychainDenied => "keychain_denied",
+            Self::KeychainError => "keychain_error",
+            Self::OpenconnectUnavailable => "openconnect_unavailable",
+            Self::SpawnFailed => "spawn_failed",
+            Self::FingerprintUnavailable => "fingerprint_unavailable",
+            Self::PinNotSaved => "pin_not_saved",
+            Self::HelperBusy => "helper_busy",
+        }
+    }
+
+    /// Every variant.
+    pub const ALL: [Self; 8] = [
+        Self::KeychainLocked,
+        Self::KeychainDenied,
+        Self::KeychainError,
+        Self::OpenconnectUnavailable,
+        Self::SpawnFailed,
+        Self::FingerprintUnavailable,
+        Self::PinNotSaved,
+        Self::HelperBusy,
+    ];
 
     /// `true` for the notices whose text starts with `Error:` (shown with the error icon).
     #[must_use]
@@ -111,4 +158,25 @@ pub fn uptime_text(elapsed: Duration) -> String {
 pub fn anchor(now: Instant, wall_now: u64, since: u64) -> Instant {
     now.checked_sub(Duration::from_secs(wall_now.saturating_sub(since)))
         .unwrap_or(now)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Task 015 T28b: each notice's reason is its status-line text, without the `Error: ` prefix
+    /// for the error kinds, so the menu and the notification share one table.
+    #[test]
+    fn notice_reason_matches_status_text() {
+        for n in Notice::ALL {
+            if n.is_error() {
+                assert_eq!(n.text(), format!("Error: {}", n.reason()), "{n:?}");
+            } else {
+                assert_eq!(n.text(), n.reason(), "{n:?}");
+            }
+            assert!(!n.reason().starts_with("Error"), "{n:?}");
+        }
+        let kinds: std::collections::HashSet<_> = Notice::ALL.iter().map(|n| n.kind()).collect();
+        assert_eq!(kinds.len(), Notice::ALL.len());
+    }
 }

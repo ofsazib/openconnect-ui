@@ -41,6 +41,12 @@ pub enum UiMsg {
     Tick,
     /// The Reconnect policy driver's view changed (task 010).
     Reconnect(Option<ReconnectView>),
+    /// The Reconnect policy driver's notification rule produced this notice (task 015; sent
+    /// by the driver only). `Debug` prints its kind and Profile id only.
+    Notice(ocui_core::notify::Notice),
+    /// The answer to the notification authorization request (task 015; sent by the callback
+    /// the controller gives `Notifier::request_authorization` only).
+    NoticeAuth(ocui_core::notify::AuthAnswer),
     /// The Settings window sent this message (task 011).
     Settings(ocui_core::settings_model::SettingsMsg),
     /// The Settings worker finished a job (task 011).

@@ -16,7 +16,7 @@
 //! | reconnect `Attempting` (any link state) | `Reconnecting` | `Reconnecting to <name> (attempt <n>)…` |
 //! | reconnect `Suspended` (any link state, task 014) | `Disconnected` | `Paused for sleep — <name>` |
 //! | reconnect `Offline` (any link state, task 014) | `Reconnecting` | `Waiting for network — <name>` |
-//! | `Down` | `Error` | `Helper not running` |
+//! | `Down` | `Error` | `Helper not running` ([`HELPER_DOWN_TEXT`]) |
 //! | `Connecting` | `Connecting` (animated) | `Connecting to <name>…` / `Connecting (unknown Profile)…` |
 //! | `Connected` | `Connected` | `<name> · <ip> · up 1h 23m` / `Connected (unknown Profile)` |
 //! | `Disconnecting` | `Disconnected` | `Disconnecting…` |
@@ -117,7 +117,7 @@ mod tests;
 use std::time::{Duration, Instant};
 
 pub use action::MenuId;
-pub use text::{Notice, anchor, reason_text, save_note_text, uptime_text};
+pub use text::{HELPER_DOWN_TEXT, Notice, anchor, reason_text, save_note_text, uptime_text};
 pub use view::{AnimFrame, IconKind, ItemSpec, View};
 
 use crate::credentials::CredentialError;
@@ -976,7 +976,7 @@ impl UiModel {
         }
         let state = match &self.link {
             Link::Starting => return (IconKind::Disconnected, "Starting…".to_owned()),
-            Link::Down => return (IconKind::Error, "Helper not running".to_owned()),
+            Link::Down => return (IconKind::Error, HELPER_DOWN_TEXT.to_owned()),
             Link::Up(s) => s,
         };
         match state {

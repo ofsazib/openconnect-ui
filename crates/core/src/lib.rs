@@ -6,7 +6,8 @@
 //! with the `Password` type ([`credentials`]), the login-item port ([`login_item`]), the
 //! openconnect argument builder, pinned paths, version rule, pin rule and output parser
 //! ([`openconnect`]), the Helper's Tunnel state machine ([`tunnel`]), the Reconnect policy
-//! ([`reconnect`]), the menu-bar view model ([`ui_model`]), the Settings window's view model
+//! ([`reconnect`]), the notification rule, texts and authorization gate ([`notify`]), the
+//! menu-bar view model ([`ui_model`]), the Settings window's view model
 //! ([`settings_model`], Unix: it carries the store's errors), the password prompt's
 //! ([`password_prompt`], Unix), the one-time code dialog's ([`otp_prompt`], Unix), the Profile
 //! import parsers ([`import`]: `AnyConnect` XML and `openconnect` command lines; its file reader
@@ -23,6 +24,7 @@ pub mod ipc;
 pub mod logging;
 pub mod login_item;
 pub mod netwatch;
+pub mod notify;
 pub mod openconnect;
 #[cfg(unix)]
 pub mod otp_prompt;

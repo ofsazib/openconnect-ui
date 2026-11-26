@@ -17,6 +17,12 @@ mod fake_helper;
 #[path = "support/login_fake.rs"]
 #[allow(dead_code, reason = "this binary uses a part of the fake")]
 mod login_fake;
+#[path = "support/notifier.rs"]
+#[allow(
+    dead_code,
+    reason = "the support module is shared with menu_flow, which uses the rest"
+)]
+mod notifier;
 #[path = "support/recording.rs"]
 mod recording;
 
@@ -146,6 +152,7 @@ fn harness(seed: &[(&str, &str, Option<&str>)]) -> (H, Vec<ProfileId>) {
         marker_dir: None,
         monitors: Vec::new(),
         suspend_wait: Duration::from_secs(10),
+        notifier: notifier::RecordingNotifier::new(notifier::Mode::Grant).boxed(),
     })
     .unwrap();
     let mut h = H {

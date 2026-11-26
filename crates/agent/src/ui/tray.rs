@@ -666,6 +666,7 @@ pub fn run(opts: TrayOptions) -> Result<u8> {
             Box::new(crate::MacNetworkMonitor),
         ],
         suspend_wait: crate::runtime::reconnect::SUSPEND_WAIT,
+        notifier: Box::new(crate::MacNotifier::new()),
     })?;
     let mut app = TrayApp {
         controller: Some(controller),
