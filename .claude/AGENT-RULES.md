@@ -36,15 +36,19 @@ or delete `.run-level` (at the checkout root); only the orchestrator writes it. 
 wins over every other run rule in the briefs, rare files and this file:
 
 - **Runs (implementer, after the build):** lint and type check on every touched file, the test
-  cases for the changed files (path or name filter, through `make ... x`), and the probes for the
-  changed files.
+  cases for the changed files (path or name filter, through `make ... x`), the probes for the
+  changed files, and `make security`.
 - **Never runs (quick, any role):** `preflight` (scoped or `FULL=1`), `test-related` (any app),
   `check`, `test`, a whole-suite
   test run with no path. The `run-level-guard` hook blocks the make targets; never route around it
   (a raw test runner, another wrapper). A blocked command is a mistake to drop, not a step to retry.
 - **Implementer:** its final run is the _Runs_ list above on a clean tree at the last code commit
   (exit 0, that SHA, in _Commands run_), then the claims list `node scripts/claims-scan.mjs`
-  (`task-implementer.md` step 6).
+  (`task-implementer.md` step 6). `green` needs a `make security` row with exit 0 at the last code
+  SHA; a `make security` failure is fixed like a lint failure, or the round returns `blocked`.
+  `.security-db` missing (a fresh worktree: `make security` exits 2 with "run make security-db
+  first") is setup, not a failure: run `make security-db` once (the one network step), then
+  `make security` again.
   Preflight is not run; no `green` needs it at quick.
 - **Reviewer:** runs no tests and no `make` test or check target. It reads the implementer's
   _Commands run_ rows as evidence, and runs the claims list (`node scripts/claims-scan.mjs`). A test it needs and cannot find in
