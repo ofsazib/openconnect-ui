@@ -52,7 +52,7 @@ restarted Agent finds a Tunnel that is still running.
 - `Quit`: with no Tunnel → quit. With a Tunnel (connecting/connected) → a modal alert:
   `Disconnect and Quit` (default), `Quit and Keep VPN Running`, `Cancel`.
 - Reattach: on start, `Subscribe`; a `Running`/`Connected` state shows that Profile as active
-  (matched by profile id; an unknown id shows `Connected (unknown Profile)`).
+  (matched by profile id; an unknown id shows `Connected (unknown Profile)`). The tray item appears on the first Helper answer (first `StateChanged` or first failed attempt), or 5 s after start if neither has come, then showing status `Starting…` with every Profile item disabled and `View logs` and `Quit` enabled (Quit exits 0).
 - Uptime in the status line refreshes once a minute (and when the state changes).
 
 ## 3. Out of Scope
@@ -77,8 +77,10 @@ restarted Agent finds a Tunnel that is still running.
 - Stored data: none new. The password is read just in time, held as `SecretString`, dropped
   after the `Connect` frame is written.
 - Processes and IPC: IPC v2 `Subscribe` (its first event is the current state), `Connect`, `Disconnect` (006/007/008).
-- OS states: Helper not running → status `Helper not running`, Profile items disabled, client
-  retries; Helper restarts → resubscribe; Agent restart with a Tunnel up → reattach; a second
+- OS states: Helper not running (the socket is missing or refuses the connection; the connection
+  closes or fails with an I/O error; a malformed or unexpected frame other than `Error{Lagged}` /
+  `Error{TooManySubscribers}`; or no first event within 5 s) → status `Helper not running`,
+  Profile items disabled, client retries; Helper restarts → resubscribe; Agent restart with a Tunnel up → reattach; a second
   Agent instance → out of scope (P2 single-instance, 000.01 Known limit 9).
 - Accessibility: menu items have text labels (screen readers read them); the status line is a
   real (disabled) menu item, so it's readable; the alert buttons are keyboard reachable.
@@ -122,6 +124,7 @@ restarted Agent finds a Tunnel that is still running.
 ## 8. Edge Cases
 
 - Zero Profiles → status line, a disabled `No Profiles — open Settings…` item, View logs, Quit.
+- `profiles.toml` missing → zero Profiles (`No Profiles — open Settings…`); a file that fails to load, or a Profile directory that can't be opened → zero Profiles and a disabled `Profiles could not be read` item in its place.
 - A Profile deleted (011) while it is the active Tunnel → shown as `Connected (unknown Profile)`;
   Disconnect still works.
 - `Connect` reply `AlreadyConnected` (another client connected first) → the state from the
@@ -140,6 +143,8 @@ restarted Agent finds a Tunnel that is still running.
   7. A structural menu change (enablement, labels) while the menu is open replaces the `NSMenu`; what AppKit does with an open menu then is not verified (status-only changes use `set_text`).
   8. Profiles are read once at start; edits by another process are not seen until 011 calls `set_profiles`.
   9. While the Quit alert is open (modal), Helper events queue and are applied after it closes.
+  10. After a subscription's first event, reads have no deadline: a Helper that keeps the socket open and sends nothing more leaves the menu showing its last state (010 adds a liveness check).
+  11. While the Helper already serves 4 subscribers, the Agent gets `TooManySubscribers`, keeps retrying with backoff and shows its last state (or `Starting…`), not `Helper not running`.
 
 ## 8b. Hostile shapes
 
