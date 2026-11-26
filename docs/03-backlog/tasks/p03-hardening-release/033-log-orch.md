@@ -15,6 +15,9 @@ task: 033 · branch: task/033-import-profiles-from-anyconnect-xml-and-openconnec
 | 2026-11-26 18:40 | 3    | task-implementer (Opus, build, resumed) | partial (origin/dev moved)                                     | 22m      | 033-log-imp-r1.md       | 2344ae1 | plan F6 at 550cbfe; built per plan; fmt/clippy + 155/156 new/changed tests (1 flake rerun green); pre-review merge-dev (021, 010)                                                                                                                            |
 | 2026-11-26 18:40 | 3    | orchestrator                            | merge origin/dev: conflicts (10 code files, 32 hunks), aborted |          |                         | 2344ae1 | handed to implementer to resolve + final runs                                                                                                                                                                                                                |
 | 2026-11-26 18:46 | 3    | task-implementer (Opus, build, resumed) | green                                                          | 28m      | 033-log-imp-r1.md       | 2762913 | merged origin/dev at deff305 (021 login items, 010 reconnect); sheet filter + LoginItemDone (T56b); fmt/clippy, 195/195 tests, 5 guard probes, make security green at deff305; no doubled union-file rows; pre-review continue                               |
+| 2026-11-26 18:56 | 4    | task-reviewer (Opus, normal)            | FAIL                                                           | 9m       | 033-log-rev-r1.md       |         | F1 quadratic skip/unmapped dedupe: <1 MiB XML ties worker 12–33 s; F2 cancelled sheet's read accepted by next sheet (seq restarts at 0); plan F6 verified fixed                                                                                              |
+| 2026-11-26 18:56 | 4    | task-reviewer (Opus, security)          | FAIL                                                           | 8m       | 033-log-rev-r1-sec.md   |         | F1 P2 bypass: bare newline splits as space (`-u\nS` → username S) and the openconnect token itself skips P2; F2 = normal F1                                                                                                                                  |
+| 2026-11-26 18:56 | 5    | orchestrator                            | Changes Requested; round 2 full, approach: change              |          |                         |         | guard bypass (P2 newline) + parse-time exhaustion                                                                                                                                                                                                            |
 
 ## Decisions
 
@@ -28,6 +31,14 @@ task: 033 · branch: task/033-import-profiles-from-anyconnect-xml-and-openconnec
 - 2026-11-26 18:13 — N3 (deprecated setAllowedFileTypes): accept — the filter is UX only; parser limits are the guard.
 - 2026-11-26 18:18 — second plan FAIL: F6 has a stated fix and needs no decision (no spec, Section 7 or other-task change) → no escalation, no third plan review; implementer fixes the plan then builds; round-1 code review checks F6 by id.
 - 2026-11-26 18:40 — merge of origin/dev (tasks 021, 010) conflicts in production code; the orchestrator writes no production code, so the merge was aborted and the resumed implementer resolves it in scope and reruns the quick final runs on the merged HEAD (instead of a Sonnet final-runs spawn on an orchestrator merge).
+- 2026-11-26 18:56 — round 2 size full: sec F1 is a guard bypass (P2) and F1/F2 concern a guard (G1 resource bound) and a stale-result guard; `small` excludes guards.
+- 2026-11-26 18:56 — approach: change — first bypass of guard P2 (newline / command token). Next fix picks safe-by-construction or closed list + stated limits for the command-line tokenizer.
+- 2026-11-26 18:56 — implementer: fresh Opus (mode fix) — the round-1 implementer's context passed 150k tokens (488k).
+- 2026-11-26 18:56 — normal N1 / sec N1 (`&` mid-token allowed): accept — needed for `R&D` auth groups, per F6 ruling; on a guard, so written as task doc Known limit 14 and goes in the PR human-review section.
+- 2026-11-26 18:56 — sec N2 (symlink_metadata→open FIFO swap): accept — needs write access to root-owned Cisco folders; on a guard/wait, so Known limit 15 and PR human-review section.
+- 2026-11-26 18:56 — normal N2 (bare newline): superseded — it is sec F1 (blocking) this round.
+- 2026-11-26 18:56 — normal N3 (import_refused logs Display text not kind tag): accept — the text carries no input value (reviewer checked).
+- 2026-11-26 18:56 — sec N3 (other reviewer's probe file): accept — removed by its owner; tree clean.
 
 ## Related logs
 

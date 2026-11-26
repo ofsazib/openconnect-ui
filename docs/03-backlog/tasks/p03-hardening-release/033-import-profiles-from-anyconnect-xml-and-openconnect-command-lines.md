@@ -3,7 +3,7 @@ task: 033
 title: [Desktop] Import Profiles from AnyConnect XML and openconnect command lines
 type: Story
 priority: P3
-status: In Progress
+status: Changes Requested
 epic: Kill switch, import, signed and notarized releases
 parent:
 depends_on: [011]
@@ -119,6 +119,12 @@ the user picks — never passwords, never options the app doesn't support.
       one option.
   13. A user group (`-g`/`--usergroup`/`UserGroup`) is checked only by 001's URL path rules, so
       `..` segments pass.
+  14. A `&` in the middle of a token is allowed (so auth groups like `R&D` work), so a pasted
+      `-u alice&S` stores `alice&S` as the username; a shell would treat that `&` as a background
+      separator (accepted risk, review 033 r1 N1).
+  15. `Find AnyConnect profiles` checks each file with `symlink_metadata` and then opens it; a
+      file swapped for a FIFO in between could stall the Settings worker. This needs write access
+      to the root-owned Cisco folders (accepted risk, review 033 r1-sec N2).
 
 ## 8b. Hostile shapes
 
