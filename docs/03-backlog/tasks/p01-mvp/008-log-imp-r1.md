@@ -6,16 +6,16 @@ run: quick · mode: build · plan review: passed (`008-log-rev-r1-plan2.md`) · 
 
 | command | exit | SHA |
 | --- | --- | --- |
-| `make tools-up` | 0 | 623051a |
-| `make x CMD="cargo clippy --workspace --all-targets --all-features -- -D warnings"` | 0 | 623051a (the tree committed as it) |
-| `make x CMD="cargo fmt --all"` | 0 | 623051a |
-| `make x CMD="cargo nextest run -p ocui-core -E 'test(/credentials::\|openconnect::args\|openconnect::parser\|tunnel::tests\|ipc::secret\|ipc::message\|ipc::frame\|redact\|fixture_lines/) or binary(openconnect_output)'"` (93 tests) | 0 | 623051a |
-| `make x CMD="cargo build -p helper -p agent -p ocui-test-support --bins"` | 0 | 623051a |
-| `make x CMD="cargo nextest run -p helper --lib -E 'test(/tunnel::tests\|platform::process\|tunnel::start/)'"` (37 tests) | 0 | 623051a |
-| `make x CMD="cargo nextest run -p helper --test subscribe_e2e --test hostile --test tunnel_e2e"` (32 tests) | 0 | 623051a |
-| `make x CMD="cargo nextest run -p agent --test keychain_store --test keychain_main_thread --lib -E 'test(/runtime::cookies\|cookie\|delete_all_for_profile\|main_thread_check/)'"` (12 tests) | 0 | 623051a |
-| `node scripts/claims-scan.mjs` | 0 | 623051a |
-| `node scripts/merge-recheck.mjs --pre-review` → `merge-dev` | 0 | 6091f75 |
+| `make tools-up` | 0 | 265e6ff |
+| `make x CMD="cargo clippy --workspace --all-targets --all-features -- -D warnings"` | 0 | 265e6ff |
+| `make x CMD="cargo fmt --all"` | 0 | 265e6ff |
+| `make x CMD="cargo nextest run -p ocui-core -E 'test(/credentials::\|openconnect::args\|openconnect::parser\|tunnel::tests\|ipc::secret\|ipc::message\|ipc::frame\|redact\|fixture_lines/) or binary(openconnect_output)'"` (93 tests) | 0 | 265e6ff |
+| `make x CMD="cargo build -p helper -p agent -p ocui-test-support --bins"` | 0 | 265e6ff |
+| `make x CMD="cargo nextest run -p helper --lib -E 'test(/tunnel::tests\|platform::process\|tunnel::start/)'"` (37 tests) | 0 | 265e6ff |
+| `make x CMD="cargo nextest run -p helper --test subscribe_e2e --test hostile --test tunnel_e2e"` (32 tests) | 0 | 265e6ff |
+| `make x CMD="cargo nextest run -p agent --test keychain_store --test keychain_main_thread --lib -E 'test(/runtime::cookies\|cookie\|delete_all_for_profile\|main_thread_check/)'"` (12 tests) | 0 | 265e6ff |
+| `node scripts/claims-scan.mjs` | 0 | 265e6ff |
+| `node scripts/merge-recheck.mjs --pre-review` → `continue` (after merge) | 0 | 265e6ff |
 
 | files edited |
 | --- |
