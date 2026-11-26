@@ -7,6 +7,20 @@
 //! is [`SystemClock`]). Each `Attempt` effect spawns one [`attempt_task`] with its own cancel
 //! flag; a `CancelAttempt` sets that flag.
 //!
+//! The cancelled-drop marker (review r1 F1): before its first message the driver loads the
+//! marker from `marker_dir` in `spawn_blocking` and builds the policy with it; a
+//! `RememberCancel` effect writes it there in `spawn_blocking`, awaited before the driver takes
+//! its next message. Load outcomes (closed table; none stops the driver):
+//!
+//! | `marker::load` result | policy built with |
+//! | --- | --- |
+//! | `Ok(Some(drop))` | that drop |
+//! | `Ok(None)` (no file), or no `marker_dir` | no marker |
+//! | `Err(_)` (unreadable, not a regular file, too large, malformed, other version), or the blocking task failed | no marker; one `reconnect_marker_unreadable` warning with the error kind |
+//!
+//! A failed write logs `reconnect_marker_save_failed` with the error kind; the policy still
+//! holds the Cancel for this run.
+//!
 //! [`attempt_task`]: reads the secret in `spawn_blocking` — `Auth::CookieFirst` asks
 //! `next_auth` (a stored Session cookie → `Secret::Cookie`, else the password);
 //! `Auth::Password` reads only the password — then builds and encodes the whole
@@ -31,6 +45,7 @@
 
 use std::collections::hash_map::RandomState;
 use std::hash::{BuildHasher, Hasher};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
@@ -42,8 +57,8 @@ use ocui_core::ipc::{
 };
 use ocui_core::profile::{Profile, ProfileId};
 use ocui_core::reconnect::{
-    AttemptId, AttemptOutcome, Auth, Effect, Factor, FailKind, Input, Policy, RandomSource,
-    ReconnectView,
+    AttemptId, AttemptOutcome, Auth, CancelledDrop, Effect, Factor, FailKind, Input, Policy,
+    RandomSource, ReconnectView, marker,
 };
 use tokio::sync::mpsc;
 use tracing::instrument::WithSubscriber as _;
@@ -161,6 +176,40 @@ pub struct DriverDeps<C: Clock> {
     pub clock: C,
     /// The jitter source.
     pub random: Box<dyn RandomSource>,
+    /// The cancelled-drop marker's directory (the Profile store's directory in the app);
+    /// `None`: no marker is read or written, a Cancel holds for this run only.
+    pub marker_dir: Option<PathBuf>,
+}
+
+/// Loads the marker (outcomes in the module docs' table).
+pub async fn load_marker(dir: Option<PathBuf>) -> Option<CancelledDrop> {
+    let dir = dir?;
+    match spawn_blocking_traced(move || marker::load(&dir)).await {
+        Ok(Ok(found)) => found,
+        Ok(Err(e)) => {
+            tracing::warn!(event = "reconnect_marker_unreadable", error = ?e);
+            None
+        }
+        Err(_) => {
+            tracing::warn!(event = "reconnect_marker_unreadable", error = "task_failed");
+            None
+        }
+    }
+}
+
+/// Writes `marked` as the marker; a failure is logged (module docs).
+pub async fn save_marker(dir: Option<PathBuf>, marked: CancelledDrop) {
+    let Some(dir) = dir else {
+        return;
+    };
+    match spawn_blocking_traced(move || marker::save(&dir, marked)).await {
+        Ok(Ok(())) => tracing::info!(event = "reconnect_marker_saved"),
+        Ok(Err(e)) => tracing::warn!(event = "reconnect_marker_save_failed", error = ?e),
+        Err(_) => tracing::warn!(
+            event = "reconnect_marker_save_failed",
+            error = "task_failed"
+        ),
+    }
 }
 
 /// The Profile id a state names, if any.
@@ -187,7 +236,7 @@ pub async fn reconnect_driver<C: Clock>(
     mut rx: mpsc::UnboundedReceiver<DriverMsg>,
     tx: DriverSender,
 ) {
-    let mut policy = Policy::new();
+    let mut policy = Policy::new(load_marker(deps.marker_dir.clone()).await);
     let mut shown: Option<ReconnectView> = None;
     let mut running: Option<(AttemptId, Arc<AtomicBool>)> = None;
     loop {
@@ -268,6 +317,9 @@ pub async fn reconnect_driver<C: Clock>(
                     {
                         flag.store(true, Ordering::SeqCst);
                     }
+                }
+                Effect::RememberCancel(marked) => {
+                    save_marker(deps.marker_dir.clone(), marked).await;
                 }
             }
         }

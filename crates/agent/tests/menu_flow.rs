@@ -217,6 +217,7 @@ fn harness(
         backoff_unit: Duration::from_millis(1),
         clock: agent::runtime::reconnect::SystemClock,
         random: Box::new(agent::runtime::reconnect::StdRandom::new()),
+        marker_dir: None,
     })
     .unwrap();
     Harness {

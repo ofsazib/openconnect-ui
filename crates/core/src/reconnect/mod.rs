@@ -14,23 +14,28 @@
 //! Before the table: a `State` input equal to the last one received is a re-sent state and is
 //! ignored in every state; every other `State` input becomes the last one. `user_stopped` is
 //! set by `UserDisconnect` / `Quit` and cleared by `UserConnect` and by a `Connecting` state.
+//! `cancelled` is the [`CancelledDrop`] the user stopped with `Cancel reconnect`: [`Policy::new`]
+//! takes the one the Agent loaded from its marker file (its only constructor), and `Cancel` in
+//! `Waiting` / `Attempting` replaces it with the drop of the current run.
 //!
 //! Transitions (closed; every pair not listed changes nothing and returns no effect):
 //!
 //! | state | input | next | effects |
 //! | --- | --- | --- | --- |
-//! | `Idle`, `GaveUp` | `Exited{p, r, at, was_connected: true}`, `p` known, not `user_stopped`, `wall − at < 600` | `start(r)` (`drop`, or `resume` for the first state since start), `dropped_at = min(at, wall)` | per `start` |
+//! | `Idle`, `GaveUp` | `Exited{p, r, at, was_connected: true}`, `p` known, not `user_stopped`, `wall − at < 600`, `(p, at)` ≠ `cancelled` | `start(r)` (`drop`, or `resume` for the first state since start), `dropped_at = min(at, wall)`, the run's drop = `(p, at)` | per `start` |
 //! | `GaveUp` | `Connecting`, `Connected`, `UserConnect`, `UserDisconnect`, `Quit` | `Idle` | — |
 //! | `Waiting{p, n}` | `Tick`, `wall − dropped_at ≥ 600` | `GaveUp(BudgetExceeded, n − 1)` | — |
 //! | `Waiting{p, n, until}` | `Tick`, `now ≥ until` | `Attempting{p, n, CookieFirst}` | `Attempt` |
 //! | `Waiting` | `Connecting`, `Connected`, `Disconnecting` | `Idle` | — |
-//! | `Waiting` | `UserConnect`, `UserDisconnect`, `Quit`, `Cancel` | `Idle` | — |
+//! | `Waiting` | `UserConnect`, `UserDisconnect`, `Quit` | `Idle` | — |
+//! | `Waiting` | `Cancel` | `Idle`, `cancelled` = the run's drop | `RememberCancel(drop)` |
 //! | `Attempting{id}` | `Outcome{id, o}` | `Sent` → same (sent); `AlreadyConnected` → `Idle`; `NoPassword` / `KeychainLocked` / `KeychainDenied` → `GaveUp(that, n)`; `Failed(_)` → `fail` | per `fail` |
 //! | `Attempting` | `Connected` | `Idle` | — |
 //! | `Attempting{p}` | `Connecting{q ≠ p}`, `Disconnecting`, `Exited{q ≠ p}` | `Idle` | — |
 //! | `Attempting{sent}` | `Idle` | `fail` | per `fail` |
 //! | `Attempting{p, n, auth}` | `Exited{p, r}` | `CookieRejected` with `CookieFirst` → `Attempting{p, n, Password}`; `CookieRejected` with `Password` → `fail`; `AuthFailed` / `CertUntrusted` / `CertMismatch` → `GaveUp(r, n)`; `Exited{..}` → `fail` | `Attempt` (first case); per `fail` |
-//! | `Attempting{id}` | `UserConnect`, `UserDisconnect`, `Quit`, `Cancel` | `Idle` | `CancelAttempt(id)` |
+//! | `Attempting{id}` | `UserConnect`, `UserDisconnect`, `Quit` | `Idle` | `CancelAttempt(id)` |
+//! | `Attempting{id}` | `Cancel` | `Idle`, `cancelled` = the run's drop | `CancelAttempt(id)`, `RememberCancel(drop)` |
 //!
 //! `start(r)`: `Exited{..}` → `Waiting{p, 1}` after 2 s × factor; `CookieRejected` → an
 //! immediate `Attempting{p, 1, Password}`; `AuthFailed` / `CertUntrusted` / `CertMismatch` →
@@ -41,10 +46,13 @@
 //! Each state change logs one `reconnect_transition` line with the state kinds, the attempt
 //! number and the reason kind only.
 
+pub mod marker;
 #[cfg(test)]
 mod tests;
 
 use std::time::{Duration, Instant};
+
+pub use marker::CancelledDrop;
 
 use crate::ipc::{ExitReason, TunnelState};
 use crate::profile::ProfileId;
@@ -339,6 +347,8 @@ pub enum Effect {
     },
     /// Stop attempt `id` before it opens the socket, if it hasn't yet.
     CancelAttempt(AttemptId),
+    /// Write this drop as the cancelled-drop marker (the user chose `Cancel reconnect`).
+    RememberCancel(CancelledDrop),
 }
 
 /// What the menu shows of the policy (the states other than `Idle`).
@@ -423,18 +433,15 @@ pub struct Policy {
     last: Option<TunnelState>,
     user_stopped: bool,
     next_id: u64,
-}
-
-impl Default for Policy {
-    fn default() -> Self {
-        Self::new()
-    }
+    run_drop: Option<CancelledDrop>,
+    cancelled: Option<CancelledDrop>,
 }
 
 impl Policy {
-    /// A policy in `Idle`.
+    /// A policy in `Idle` that never starts for the drop `cancelled` (the marker the Agent
+    /// loaded; `None` when there is none or it could not be read).
     #[must_use]
-    pub const fn new() -> Self {
+    pub const fn new(cancelled: Option<CancelledDrop>) -> Self {
         Self {
             state: State::Idle,
             failures: 0,
@@ -443,7 +450,15 @@ impl Policy {
             last: None,
             user_stopped: false,
             next_id: 0,
+            run_drop: None,
+            cancelled,
         }
+    }
+
+    /// The drop the policy won't start for (see [`Policy::new`] and `Cancel`).
+    #[must_use]
+    pub const fn cancelled(&self) -> Option<CancelledDrop> {
+        self.cancelled
     }
 
     /// The state.
@@ -547,7 +562,7 @@ impl Policy {
                 self.user_stopped = true;
                 self.stop(Why::Quit, true)
             }
-            Input::Cancel => self.stop(Why::Cancel, false),
+            Input::Cancel => self.cancel(),
             Input::Tick => self.on_tick(now, wall),
             Input::Outcome { id, outcome } => self.on_outcome(id, outcome, now, wall, rng),
         }
@@ -571,6 +586,19 @@ impl Policy {
             }
             State::GaveUp { .. } | State::Idle => NOTHING,
         }
+    }
+
+    /// `Waiting` / `Attempting` → `Idle` (with `CancelAttempt`), and the run's drop becomes
+    /// `cancelled` (`RememberCancel`); `Idle` and `GaveUp` stay.
+    fn cancel(&mut self) -> Step {
+        let (why, mut effects) = self.stop(Why::Cancel, false);
+        if why.is_some()
+            && let Some(run) = self.run_drop
+        {
+            self.cancelled = Some(run);
+            effects.push(Effect::RememberCancel(run));
+        }
+        (why, effects)
     }
 
     fn go_idle(&mut self, why: Why) -> Step {
@@ -598,7 +626,13 @@ impl Policy {
                 },
             ) => {
                 let age = wall.saturating_sub(*at);
-                if *was_connected && known && !self.user_stopped && age < BUDGET_SECS {
+                let this = CancelledDrop::new(*profile_id, *at);
+                if *was_connected
+                    && known
+                    && !self.user_stopped
+                    && age < BUDGET_SECS
+                    && self.cancelled != Some(this)
+                {
                     let why = if first { Why::Resume } else { Why::Drop };
                     self.start(*profile_id, reason, *at, why, now, wall, rng)
                 } else {
@@ -750,6 +784,7 @@ impl Policy {
         rng: &mut dyn RandomSource,
     ) -> Step {
         self.failures = 0;
+        self.run_drop = Some(CancelledDrop::new(profile_id, at));
         self.dropped_at = at.min(wall);
         let age = wall.saturating_sub(self.dropped_at);
         self.budget_hint = Some(now + Duration::from_secs(BUDGET_SECS.saturating_sub(age)));

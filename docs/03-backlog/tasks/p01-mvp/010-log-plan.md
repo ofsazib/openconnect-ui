@@ -171,7 +171,8 @@ Not security guards (no new boundary); the rule-5 shape still applies to each cl
 
 | guard | mechanism | invariant | threat line | allow-list (passes) | default branch / test |
 | --- | --- | --- | --- | --- | --- |
-| G1 trigger | by construction: the `(Idle/GaveUp, State)` rows above; final arm no-op | the policy starts only on the two trigger rows | protects against reconnecting after a user Disconnect / Quit in this Agent run, a never-connected user connect (`was_connected: false`), an unknown Profile, an old drop (age ≥ 600), a re-sent state; not against the Disconnect race across an Agent restart (Known limit 9) or a Helper that reports a wrong `was_connected` (out of scope) | `Exited{was_connected: true}` of a known id, age < 600, without `user_stopped` (live) / as the first state (resume): R7 kinds 1–3 | every other state sequence → `Idle`, no effect: T8 table + a state built in the test that no row names (`Disconnecting` → `Exited`) |
+| G1 trigger (changed in fix round 2) | by construction: the `(Idle/GaveUp, State)` rows above; final arm no-op; `Policy::new(cancelled)` is the only constructor (no `Default`), so the driver can't build a policy without deciding the marker | the policy starts only on the two trigger rows, never for the drop `(p, at)` equal to `cancelled` | protects against reconnecting after a user Disconnect / Quit in this Agent run, after a `Cancel reconnect` of the same drop in this run or (through the marker file) before an Agent restart, a never-connected user connect (`was_connected: false`), an unknown Profile, an old drop (age ≥ 600), a re-sent state; not against the Disconnect race across an Agent restart (Known limit 9), a marker that could not be read or written (Known limit 11) or a Helper that reports a wrong `was_connected` (out of scope) | `Exited{was_connected: true}` of a known id, age < 600, `(p, at)` ≠ `cancelled`, without `user_stopped` (live) / as the first state (resume): R7 kinds 1–3 | every other state sequence → `Idle`, no effect: T8 table + a state built in the test that no row names (`Disconnecting` → `Exited`); the cancelled drop → `Idle`: T32, T33, T34 |
+| G5 marker read (fix round 2) | parsed check: `marker::decode` (serde `deny_unknown_fields` into typed fields: `ProfileId::parse`, `u64` ≤ `i64::MAX`, `schema_version == 1`), size cap before parsing, `symlink_metadata` regular-file check | the policy is built with a marker only when the file is exactly the three-key v1 schema | protects against a malformed, oversize, symlinked or foreign file crashing the Agent or blocking the resume of a drop it doesn't name; not against a same-user process writing a valid marker (it can only stop a resume, never start one) | `Ok(Some(CancelledDrop))` from a regular file ≤ 1024 bytes with the three keys | every other file → `Err(_)` → no marker (resume rule unchanged), warning logged: T30 rows (incl. a nested table and a v1 UUID built in the test), T31, T35 |
 | G2 give-up classes | exhaustive `match` over `ExitReason` and `AttemptOutcome`, no `_` arm (adding a variant fails to compile): `Attempting + Exited{p, r}` and `Attempting + Outcome{id, o}` are each one outer arm with an inner `match r` / `match o` | R4's table | a new reason silently retrying or silently giving up | R4 lists | compile-time; T4/T10 rows per variant |
 | G3 stale outcome | `AttemptId` equality; `Outcome` handled only in `Attempting` with the same id | an old attempt's outcome never moves a newer state | a late reply counting twice or reviving a cancelled run | `Outcome{id}` with the current id | other id / other state → ignored: T10 (id from an earlier attempt, and an id the test makes by running a second policy) |
 | G4 cancelled attempt | `Arc<AtomicBool>` checked after the frame is built, before the socket opens | after `CancelAttempt`, the attempt opens no socket unless it already had | a Connect sent after Cancel / user Connect | flag unset | flag set → return, zero frames: T17b (gated Keychain, real overlap) |
@@ -297,6 +298,15 @@ and `ClientError` has a named outcome (R4, T25). No job waits.
    Agent then restarts within 10 minutes it resumes the policy against that Disconnect (the
    Helper's state carries no record of it). Within one Agent run the race is handled
    (`user_stopped`).
+10. (security pass N1, task doc limit 10) While `Attempting`, a Tunnel state for another Profile
+   resets the policy to `Idle` without cancelling the attempt; an attempt still reading the
+   Keychain then sends its `Connect`, which the Helper refuses with `AlreadyConnected`.
+11. (fix round 2) The cancelled-drop marker holds one drop, matched by Profile id and `Exited.at`
+   (whole seconds). A marker the Agent can't read (an I/O error, not a regular file, over 1024
+   bytes, malformed, another `schema_version`) is read as none, and a marker it couldn't write
+   (an I/O error, no usable `HOME`, or a write still running when the app's 1 s runtime shutdown ends) isn't there: in both cases an Agent restart within 10
+   minutes resumes the cancelled drop (within the run the Cancel holds). A later drop of the same
+   Profile stamped in the same second as the cancelled one is skipped on restart.
 
 Items 4–9 are new: Doc fixes D2 adds them to the task doc §8.
 
@@ -352,3 +362,114 @@ Task-doc rows are for the orchestrator (the implementer doesn't edit the task do
 | 7 Doc fixes | pass | `grep -rn -i 'reconnect' README.md docs/01-technical-specs crates` (only app.md:121 Helper-link backoff, unaffected; view.rs:14 → D4); `grep -rn 'no state of task 009'` → D4; `grep -n 'Exited' app.md README.md` → none; lib.rs / Cargo.toml / tunnel.rs / controller.rs module docs → D6–D9; `grep -n 'resumes\|gains .at.' 010-reconnect-…md` → §2 lines 45–48, AC8 line 96, §9b line 133 → D10–D13 |
 | 8 Outbound order | pass | frame encoded before the socket; cancel check before the socket; every reply named (T25, T17b) |
 | 9 Stale text | pass | no open decisions outside _Rulings_ (each has a Built value); round 1; Rust test idioms only |
+
+## Fix Round 2
+
+Mode `fix`, size `full`, `approach: change`. Findings: r1 F1 (blocking). Security pass N1 is
+task doc Known limit 10 (no code change asked); listed here as plan Known limit 10.
+
+### Class-level fix planning
+
+| finding | rule it breaks | class | approach |
+| --- | --- | --- | --- |
+| F1 | AC6 (`Cancel reconnect` stops the policy; no attempt follows) and G1's threat line | a user stop intent that the Helper's state doesn't carry, seen by the resume rule after an Agent restart | **safe by construction** in the core: `Policy::new(cancelled: Option<CancelledDrop>)` is the only constructor (the `Default` impl and the no-argument `new` are removed), so the driver must pass what it loaded; the trigger arm, the only path into `start`, refuses `(p, at) == cancelled`; the `Cancel` arm, the only writer, sets `cancelled` and emits `Effect::RememberCancel` in the same step. Persistence is a parsed check (G5) with stated limits (Known limit 11) |
+
+Human decision (orchestrator, task doc §4c Stored data): remember the Cancel in code; AC6 stays.
+
+### Design
+
+- **Marker = `CancelledDrop { profile_id, at }`** (`crates/core/src/reconnect/marker.rs`): the
+  raw `Exited.at` of the drop that started the run (kept as `Policy::run_drop`, set in `start`;
+  not `dropped_at`, which is `min(at, wall)`). No secret, username or server.
+- **Where it lives:** `reconnect.toml` in the Profile store's directory
+  (`~/Library/Application Support/<bundle id>/`, mode 0700, created by `open_at_startup`), per
+  app.md _Config and data_: versioned serde file (`schema_version = 1`, a migration hook in
+  `decode`), written atomically (temp `O_EXCL` 0600 → fsync → rename → dir fsync), no secrets.
+  The Agent's path: `profiles::data_dir()` → `TrayOptions.marker_dir` → `ControllerDeps.marker_dir`
+  → `DriverDeps.marker_dir`.
+- **Read** (once, at driver start, `spawn_blocking`, before the first `DriverMsg`): closed table
+  in `runtime/reconnect.rs` docs. `Ok(Some(d))` → `Policy::new(Some(d))`; missing file or no dir →
+  `None`; any `MarkerError` or a failed blocking task → `None` + one `reconnect_marker_unreadable`
+  warning (error kind only). None of these stop the driver; each goes the "resume" way, so a bad
+  marker never blocks the resume of a drop (the human ask), and only a valid marker equal to the
+  drop blocks it.
+- **Write** (`Effect::RememberCancel`, `spawn_blocking`, awaited before the driver's next
+  message, so a Quit right after the Cancel is handled after the write; the app's runtime
+  shutdown waits up to 1 s for running blocking tasks, Known limit 11 beyond that): failure → `reconnect_marker_save_failed` warning; the
+  in-memory `cancelled` still holds for the run.
+- **Which steps write:** only `Cancel` in `Waiting` / `Attempting` (sent or not). `Cancel` in
+  `Idle` / `GaveUp` writes nothing. `UserDisconnect`, `Quit`, `UserConnect` write nothing (Quit
+  while `Waiting` still resumes on restart, §4c; the Disconnect race stays Known limit 9).
+- **Live use:** the same check runs on the live trigger, so a cancelled drop re-delivered in the
+  same run after an intermediate state (a resubscription that lost the states between) starts
+  nothing either.
+- **Never cleared:** one slot, overwritten by the next Cancel; a stale marker matches only its own
+  `(p, at)`.
+- Threads: load/save on the blocking pool; the policy and its check on the driver task; the main
+  thread is unchanged (sends `DriverMsg::Cancel` as before).
+
+### Tests (rows added to the Test table)
+
+| source | test | red → green assertion | status |
+| --- | --- | --- | --- |
+| F1, AC6, G1, sibling table (core) | T32 `core/src/reconnect/tests.rs` `cancelled_drop_survives_restart_table` | rows: Cancel while `Waiting`, restart +60 s → `Idle`, 0 effects, marker `(p, W)`; Cancel while `Attempting` unsent, +120 s → `Idle`; Cancel while `Attempting` sent, +120 s → `Idle`; Quit while `Waiting` → no `RememberCancel`, restart → `Waiting`; Disconnect race → no marker, restart → `Waiting` (limit 9); no user action → `Waiting`. Red at the round-1 code (marker check removed): 2 tests fail | pass |
+| F1, G1 (core) | T33 `cancelled_drop_blocks_only_that_drop` | on start with marker `(p, W)`: same drop (net, `CookieRejected`, `AuthFailed`) → `Idle`; `at` W±1, other Profile same `at`, no marker → starts; same run: re-sent equal state → ignored; `Idle {}` then the cancelled drop again (resubscription) → ignored; a new Connect + drop → `Waiting`, second Cancel → `RememberCancel((p, at2))`; Cancel in `Idle` / `GaveUp` → `[]`, marker kept | pass |
+| F1 state matrix | T27 `transition_matrix` | `Waiting × Cancel` → `Idle`, `R`; `Attempting × Cancel` → `Idle`, `CR` | pass |
+| AC6 (core) | T8a `user_actions_stop_policy` | `Cancel` adds `RememberCancel((p, W))` after `CancelAttempt` | pass |
+| G5 codec | T30 `core/src/reconnect/marker_tests.rs` `codec_round_trip_and_refusals` | exact text; round trip; `at` 0 and `i64::MAX` read; 16 refusal rows (empty, not TOML, missing / text version, versions 0 and 2 → `UnsupportedVersion`, missing id / at, unknown key, duplicate key, negative / text / float `at`, uppercase id, v1 UUID, nested table) + non-UTF-8 → `Malformed`; 1025+ bytes → `TooLarge`; exactly 1024 → read | pass |
+| G5 file I/O | T31 `load_and_save_cases` | missing → `Ok(None)`; save → load equal, mode 0600; leftover temp removed, overwrite; malformed, oversize, mode 000 (when refused), symlink, directory → each error; save into a missing dir → `Io(NotFound)` | pass |
+| F1, AC6, sibling table (flow) | T34 `agent/tests/reconnect_flow.rs` `restart_after_user_stop_table` | run 1 (marker dir = tempdir) ends: Cancel while `Waiting` / Cancel while the attempt waits on the Keychain gate / Quit while `Waiting` / Disconnect race; 0 `Connect` frames in run 1; marker file `(P1, W)` for the two Cancel rows, none for the others; run 2 (fresh controller, same dir, Helper state `Exited{P1, net, W, true}`, wall W+60 / W+120): Cancel rows → `Error: openconnect exited`, 0 frames after 5 min; Quit / race rows → `Reconnecting to Work (attempt 1) in 2 s…`, one frame. Red with the driver building `Policy::new(None)`: fails | pass |
+| F1 marker read (flow) | T35 `marker_read_cases_on_start` | run 2 with: this drop's marker → no resume; no dir, no file, another drop's, another Profile's, malformed, 2048-byte, version-2 file, a symlink to a valid marker, a directory at the path → resumes (driver alive, one frame) | pass |
+| F1 marker write failure (flow) | T36 `marker_write_failure_keeps_cancel_for_this_run` | marker dir missing: Cancel → 0 frames after 3 min; one `reconnect_marker_save_failed` line with `NotFound` and no Profile id; nothing created | pass |
+| security N1 | — | N/A — task doc Known limit 10 (no code change asked) | N/A — limit 10 |
+
+### Siblings (fix round 2)
+
+| sibling | same effect | covered? | test row or known limit |
+| --- | --- | --- | --- |
+| `Cancel` while `Waiting` | user stop of this drop | marker written; restart skips | T32, T34 |
+| `Cancel` while `Attempting` (frame not sent) | same | marker written; restart skips | T32, T34 |
+| `Cancel` while `Attempting` (frame sent) | same; the attempt's Tunnel keeps running (limit 5) | marker written; the Helper's state is then the attempt's, a restart sees that state | T32 |
+| user Disconnect racing the drop, then restart | user stop not in the Helper's state | not covered by design (no marker) | Known limit 9; T32, T34 rows assert it resumes |
+| `Quit` while `Waiting`, then restart | resumes per §4c | no marker by design | T32, T34 |
+| same state re-sent in the run | re-trigger | `last` | T33 |
+| resubscription re-delivering the cancelled drop after other states | re-trigger | marker check on the live trigger | T33 |
+| `GaveUp`, then restart within 10 min | resume of a drop the policy gave up on | not a user stop; unchanged (the budget from the drop's `at` still bounds it) | R7 kinds 1–3, T9 |
+| profile store directory missing / `HOME` unusable | marker not written | Cancel holds in-run only | Known limit 11; T36 |
+
+### Doc fixes (fix round 2)
+
+| file:line | old | new |
+| --- | --- | --- |
+| D14 `docs/03-backlog/tasks/p01-mvp/010-reconnect-policy-with-backoff-session-cookie-first-and-give-up.md` §8 Known limits (after item 10) | — | `11. The cancelled-drop marker holds one drop, matched by Profile id and \`Exited.at\` (whole seconds). A marker the Agent can't read (an I/O error, not a regular file, over 1024 bytes, malformed, another \`schema_version\`) is read as none, and a marker it couldn't write (an I/O error, no usable \`HOME\`, or a write still running when the app's 1 s runtime shutdown ends) isn't there: in both cases an Agent restart within 10 minutes resumes the cancelled drop (within the run the Cancel holds). A later drop of the same Profile stamped in the same second as the cancelled one is skipped on restart.` |
+| D15 same file, §4c Stored data | `kept outside the Keychain so the resume rule on Agent start skips that same drop` | `kept outside the Keychain, in \`reconnect.toml\` next to \`profiles.toml\` (versioned, written atomically, mode 0600), so the resume rule on Agent start skips that same drop` |
+| D16 same file, front matter `security_sensitive` comment | `no new guard, secret store or outbound call` | `no secret store or outbound call; convention guards G1–G5 (plan) and a non-secret marker file` (also security pass N2) |
+| D17 `docs/01-technical-specs/01-architecture/architecture.md:43` _Data_ | (list) | after the `profiles.toml` item add `- \`reconnect.toml\` in the same directory — owned by the Agent; the Reconnect policy's cancelled-drop marker (a Profile id and a drop time); versioned serde; written atomically; no secrets.` |
+| D18 `docs/01-technical-specs/01-architecture/openconnect-ui-technical-specification-v01.md:28` §4 | `` `profiles.toml` (Application Support), Keychain items, local logs. `` | `` `profiles.toml` and the Reconnect policy's `reconnect.toml` (Application Support), Keychain items, local logs. `` |
+| code (done in the fix commit) | `crates/core/src/reconnect/mod.rs` module docs: trigger row, `Cancel` rows, `cancelled` paragraph; `crates/agent/src/runtime/reconnect.rs` module docs: marker load table; `crates/agent/src/profiles.rs` module docs: `data_dir`; `ControllerDeps` / `DriverDeps` / `TrayOptions` field docs | — |
+
+D14–D18 are for the orchestrator (the implementer doesn't edit the task doc or the specs).
+
+### Step-by-step (done)
+
+1. `core/src/reconnect/marker.rs` + `marker_tests.rs` (T30, T31).
+2. `Policy::new(cancelled)`, `run_drop`, `cancel()`, trigger check, `Effect::RememberCancel`; T8a,
+   T27 updated; T32, T33.
+3. Driver: `load_marker` before the loop, `save_marker` on `RememberCancel`; `DriverDeps`,
+   `ControllerDeps`, `TrayOptions` gain `marker_dir`; `profiles::data_dir()`; `main.rs` passes it;
+   `menu_flow` harness passes `None`.
+4. `reconnect_flow.rs`: `FakeClock::new(wall0)`, `harness_with`, T34–T36.
+
+### Self-review (fix round 2)
+
+| item | result | evidence |
+| --- | --- | --- |
+| 1 Guards and refusals | pass | G1 row updated (threat line names the Cancel, limits 9 and 11); G5 added with its allow-list and default branch (`Err(_)` → no marker); test-built constructs: nested table and v1 UUID (T30), a symlink and a directory (T31, T35) |
+| 2 Kinds | pass | user stops: `Cancel` (Waiting, Attempting unsent, Attempting sent, Idle, GaveUp), `Quit`, `UserDisconnect` (incl. race), `UserConnect` — each placed (writes / doesn't); load outcomes closed (`Ok(Some)`, `Ok(None)`, each `MarkerError` variant, task failure, no dir); `grep -n 'Effect::' crates/agent/src/runtime/reconnect.rs crates/core/src/reconnect/tests.rs` → every `match` over `Effect` has the new arm (compile-checked, no `_`) |
+| 3 Locks | N/A — no lock; one marker writer (the driver task), writes awaited in order | — |
+| 4 Tests | pass | F1 and each sibling row → T32–T36; the review's six shapes are T32/T33/T34 rows |
+| 5 Known limits | pass | 10 (N1) and 11 (marker read/write, same-second drop) in _Known limits_; D14 adds 11 to task doc §8 |
+| 6 Siblings | pass | `grep -rn 'Input::Cancel\|DriverMsg::Cancel\|CancelReconnect' crates` → controller `run` (only sender), driver, policy; `grep -rn 'Policy::new' crates` → driver + 2 tests, all pass the marker; `grep -rn 'profile_dir\|app_support_dir' crates/agent/src` → `profiles.rs` only |
+| 7 Doc fixes | pass | `grep -rn 'Application Support' docs/01-technical-specs README.md` → architecture.md:43, tech spec:28 (D17, D18); `grep -n 'no new guard' 010-…md` → front matter (D16); `grep -n 'Stored data' 010-…md` → D15 |
+| 8 Outbound order | N/A — the marker is a local file, no external write; the attempt path is unchanged | — |
+| 9 Stale text | pass | round 2; no open decision |

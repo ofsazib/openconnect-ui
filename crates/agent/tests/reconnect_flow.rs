@@ -1,4 +1,4 @@
-//! Task 010 T15–T24, T19b: the Reconnect policy through the controller, its driver and a fake
+//! Task 010 T15–T24, T19b, T34–T36: the Reconnect policy through the controller, its driver and a fake
 //! Helper, with injected time (a fake clock the test advances) and a fixed jitter factor.
 
 #![allow(
@@ -15,7 +15,7 @@
 )]
 mod fake_helper;
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Condvar, Mutex};
@@ -33,7 +33,8 @@ use ocui_core::ipc::{
     decode_request,
 };
 use ocui_core::profile::{Profile, ProfileFields, ProfileId, ProfileInput, Username};
-use ocui_core::reconnect::{Factor, RandomSource, ReconnectView};
+use ocui_core::reconnect::marker::{self, MARKER_FILE_NAME};
+use ocui_core::reconnect::{CancelledDrop, Factor, RandomSource, ReconnectView};
 use ocui_core::redact::{ExposeSecret, SecretString};
 use ocui_core::ui_model::{IconKind, QuitChoice};
 
@@ -106,19 +107,21 @@ fn pid(i: &str) -> String {
     format!("profile:{i}")
 }
 
-/// A clock the test moves: monotonic `base + offset`, wall `W + offset`; sleepers wake on each
-/// move.
+/// A clock the test moves: monotonic `base + offset`, wall `wall0 + offset`; sleepers wake on
+/// each move.
 #[derive(Clone)]
 struct FakeClock {
     base: Instant,
+    wall0: u64,
     offset: Arc<Mutex<Duration>>,
     moved: tokio::sync::watch::Sender<()>,
 }
 
 impl FakeClock {
-    fn new() -> Self {
+    fn new(wall0: u64) -> Self {
         Self {
             base: Instant::now(),
+            wall0,
             offset: Arc::default(),
             moved: tokio::sync::watch::channel(()).0,
         }
@@ -136,7 +139,7 @@ impl Clock for FakeClock {
     }
 
     fn wall(&self) -> u64 {
-        W + self.offset.lock().unwrap().as_secs()
+        self.wall0 + self.offset.lock().unwrap().as_secs()
     }
 
     fn sleep_until(&self, at: Instant) -> impl Future<Output = ()> + Send {
@@ -273,8 +276,20 @@ struct Harness {
 }
 
 fn harness(fake: &FakeHelper, profiles: Vec<Profile>, store: Arc<dyn CredentialStore>) -> Harness {
+    harness_with(fake, profiles, store, None, W)
+}
+
+/// A harness whose driver keeps its marker in `marker_dir` and whose wall clock starts at
+/// `wall0`.
+fn harness_with(
+    fake: &FakeHelper,
+    profiles: Vec<Profile>,
+    store: Arc<dyn CredentialStore>,
+    marker_dir: Option<PathBuf>,
+    wall0: u64,
+) -> Harness {
     let (tx, rx) = mpsc::channel();
-    let clock = FakeClock::new();
+    let clock = FakeClock::new(wall0);
     let socket: SocketPath = fake.path().to_str().unwrap().parse().unwrap();
     let ctl = Controller::new(ControllerDeps {
         socket,
@@ -289,6 +304,7 @@ fn harness(fake: &FakeHelper, profiles: Vec<Profile>, store: Arc<dyn CredentialS
         backoff_unit: Duration::from_millis(1),
         clock: clock.clone(),
         random: Box::new(One),
+        marker_dir,
     })
     .unwrap();
     Harness {
@@ -755,4 +771,211 @@ fn already_connected_resets_policy() {
     h.pump_state();
     assert_eq!(h.status(), "Connected (unknown Profile)");
     h.shutdown();
+}
+
+/// How run 1 of a restart row ends (the review's sibling table).
+#[derive(Clone, Copy, Debug)]
+enum End {
+    CancelWaiting,
+    CancelAttemptingUnsent,
+    QuitWaiting,
+    DisconnectRace,
+}
+
+/// Run 1: `Work` connected, then its drop at `W` (after a Disconnect click for the race row),
+/// then the row's ending; the Agent quits. No `Connect` is sent in run 1.
+fn run_one(end: End, dir: &Path) {
+    let p = work();
+    let gate = Arc::new(Gate::default());
+    let store = Arc::new(TestStore {
+        cookie_gate: matches!(end, End::CancelAttemptingUnsent).then(|| gate.clone()),
+        ..TestStore::with(&p, None)
+    });
+    let fake = FakeHelper::start(Some(connected(P1)));
+    let mut h = harness_with(&fake, vec![p], store.clone(), Some(dir.to_owned()), W);
+    h.pump_state();
+    if matches!(end, End::DisconnectRace) {
+        h.handle(UiMsg::Menu(pid(P1)));
+        fake.wait_for("Disconnect", 1);
+        publish(&fake, exited(P1, net(), W, true));
+        h.pump_exited();
+    } else {
+        publish(&fake, exited(P1, net(), W, true));
+        h.pump_view(|v| is_waiting(v, 1));
+    }
+    match end {
+        End::CancelWaiting => {
+            h.handle(UiMsg::Menu(pid(P1)));
+            h.pump_view(|v| v.is_none());
+        }
+        End::CancelAttemptingUnsent => {
+            h.clock.advance(Duration::from_secs(2));
+            gate.wait_entered();
+            h.pump_view(|v| is_attempting(v, 1));
+            h.handle(UiMsg::Menu(pid(P1)));
+            h.pump_view(|v| v.is_none());
+            gate.open();
+            let end = Instant::now() + WAIT;
+            while store.gets.load(Ordering::SeqCst) == 0 {
+                assert!(
+                    Instant::now() < end,
+                    "the attempt did not read the password"
+                );
+                std::thread::yield_now();
+            }
+        }
+        End::QuitWaiting => {
+            assert_eq!(h.handle(UiMsg::Menu("quit".to_owned())), Control::Exit(0));
+        }
+        End::DisconnectRace => {}
+    }
+    h.drain_quiet();
+    assert_eq!(fake.of_kind("Connect").len(), 0, "{end:?}");
+    h.shutdown();
+}
+
+/// Run 2: a fresh controller with the marker in `dir` (or none), the Helper's state the drop
+/// `initial`, the wall clock at `wall0`. Returns whether the policy resumed (one `Connect`
+/// after 2 s) or showed the error only (no `Connect` after 5 min).
+fn run_two(dir: Option<PathBuf>, initial: TunnelState, wall0: u64) -> bool {
+    let p = work();
+    let fake = FakeHelper::start(Some(initial));
+    let mut h = harness_with(
+        &fake,
+        vec![p.clone()],
+        Arc::new(TestStore::with(&p, None)),
+        dir,
+        wall0,
+    );
+    h.pump_state();
+    h.drain_quiet();
+    let resumed = if is_waiting(h.view, 1) {
+        assert_eq!(h.status(), "Reconnecting to Work (attempt 1) in 2 s…");
+        h.clock.advance(Duration::from_secs(2));
+        let (who, _) = secret_of(&fake, 1);
+        assert_eq!(who, id(P1));
+        true
+    } else {
+        h.clock.advance(Duration::from_secs(300));
+        h.drain_quiet();
+        assert_eq!(h.view, None);
+        assert_eq!(h.status(), "Error: openconnect exited");
+        assert_eq!(fake.of_kind("Connect").len(), 0);
+        false
+    };
+    h.shutdown();
+    resumed
+}
+
+/// T34 (F1, AC6, G1): the review's sibling table through the controller, the driver and the
+/// marker file. A `Cancel reconnect` while waiting, or while the attempt is still reading the
+/// Keychain, holds across an Agent restart within 10 minutes; Quit while waiting (§4c) and a
+/// Disconnect that raced the drop (Known limit 9) leave no marker and resume.
+#[test]
+fn restart_after_user_stop_table() {
+    for (end, after, resumes) in [
+        (End::CancelWaiting, 60, false),
+        (End::CancelAttemptingUnsent, 120, false),
+        (End::QuitWaiting, 60, true),
+        (End::DisconnectRace, 60, true),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        run_one(end, dir.path());
+        let written = marker::load(dir.path()).unwrap();
+        if resumes {
+            assert_eq!(written, None, "{end:?}");
+        } else {
+            assert_eq!(written, Some(CancelledDrop::new(id(P1), W)), "{end:?}");
+        }
+        let got = run_two(
+            Some(dir.path().to_owned()),
+            exited(P1, net(), W, true),
+            W + after,
+        );
+        assert_eq!(got, resumes, "{end:?}");
+    }
+}
+
+/// T35 (F1, marker read cases): the marker file as run 2 finds it. A marker for this drop
+/// blocks the resume; no directory, no file, a marker of another drop, a malformed, oversize or
+/// other-version file, a symlink and a directory at the path are read as no marker and the
+/// policy resumes (the driver keeps running).
+#[test]
+fn marker_read_cases_on_start() {
+    #[derive(Debug)]
+    enum Plant<'a> {
+        NoDir,
+        Missing,
+        File(&'a str),
+        Symlink,
+        Directory,
+    }
+    let this = marker::encode(CancelledDrop::new(id(P1), W));
+    let other = marker::encode(CancelledDrop::new(id(P1), W - 1));
+    let other_profile = marker::encode(CancelledDrop::new(id(P2), W));
+    let big = "x".repeat(2048);
+    let v2 = format!("schema_version = 2\nprofile_id = \"{P1}\"\nat = {W}\n");
+    for (name, plant, resumes) in [
+        ("this drop", Plant::File(&this), false),
+        ("no dir", Plant::NoDir, true),
+        ("no file", Plant::Missing, true),
+        ("other drop", Plant::File(&other), true),
+        ("other Profile", Plant::File(&other_profile), true),
+        ("malformed", Plant::File("profile_id = 1 = 2"), true),
+        ("oversize", Plant::File(&big), true),
+        ("version 2", Plant::File(&v2), true),
+        ("symlink", Plant::Symlink, true),
+        ("directory", Plant::Directory, true),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(MARKER_FILE_NAME);
+        match &plant {
+            Plant::NoDir | Plant::Missing => {}
+            Plant::File(text) => std::fs::write(&path, text).unwrap(),
+            Plant::Symlink => {
+                let real = dir.path().join("real.toml");
+                std::fs::write(&real, &this).unwrap();
+                std::os::unix::fs::symlink(&real, &path).unwrap();
+            }
+            Plant::Directory => std::fs::create_dir(&path).unwrap(),
+        }
+        let marker_dir = (!matches!(plant, Plant::NoDir)).then(|| dir.path().to_owned());
+        let got = run_two(marker_dir, exited(P1, net(), W, true), W + 60);
+        assert_eq!(got, resumes, "{name}");
+    }
+}
+
+/// T36 (F1, write failure): a marker that can't be written (its directory is missing) is
+/// logged; the Cancel still holds for this run.
+#[test]
+fn marker_write_failure_keeps_cancel_for_this_run() {
+    let logs = ocui_test_support::capture_logs();
+    let dir = tempfile::tempdir().unwrap();
+    let missing = dir.path().join("missing");
+    let p = work();
+    let fake = FakeHelper::start(Some(connected(P1)));
+    let mut h = harness_with(
+        &fake,
+        vec![p.clone()],
+        Arc::new(TestStore::with(&p, None)),
+        Some(missing.clone()),
+        W,
+    );
+    h.pump_state();
+    publish(&fake, exited(P1, net(), W, true));
+    h.pump_view(|v| is_waiting(v, 1));
+    h.handle(UiMsg::Menu(pid(P1)));
+    h.pump_view(|v| v.is_none());
+    h.clock.advance(Duration::from_secs(180));
+    h.drain_quiet();
+    assert_eq!(fake.of_kind("Connect").len(), 0);
+    h.shutdown();
+    assert!(!missing.exists());
+    let text = logs.text();
+    let line = text
+        .lines()
+        .find(|l| l.contains("reconnect_marker_save_failed"))
+        .unwrap_or_else(|| panic!("no save_failed line in {text}"));
+    assert!(line.contains("NotFound"), "{line}");
+    assert!(!line.contains(P1), "{line}");
 }

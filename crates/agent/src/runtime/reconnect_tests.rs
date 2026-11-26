@@ -42,7 +42,7 @@ fn attempt_id() -> AttemptId {
             Factor::new(1000).unwrap()
         }
     }
-    let mut policy = Policy::new();
+    let mut policy = Policy::new(None);
     let id = profile().id();
     let state = TunnelState::Exited {
         profile_id: id,

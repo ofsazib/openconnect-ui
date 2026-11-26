@@ -78,6 +78,9 @@ pub struct ControllerDeps<C: Clock> {
     pub clock: C,
     /// The Reconnect policy's jitter source (`StdRandom` in the app).
     pub random: Box<dyn RandomSource>,
+    /// The cancelled-drop marker's directory (`~/Library/Application Support/<bundle id>/` in
+    /// the app); `None` keeps a `Cancel reconnect` for this run only.
+    pub marker_dir: Option<PathBuf>,
 }
 
 /// The menu's controller. See the module docs.
@@ -146,6 +149,7 @@ impl Controller {
                     sink: Arc::clone(&deps.sink),
                     clock: deps.clock,
                     random: deps.random,
+                    marker_dir: deps.marker_dir,
                 },
                 driver_rx,
                 driver_tx.clone(),

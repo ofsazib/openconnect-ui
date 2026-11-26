@@ -79,7 +79,7 @@ impl Run {
     fn with(rng: Fixed) -> Self {
         let t0 = Instant::now();
         Self {
-            policy: Policy::new(),
+            policy: Policy::new(None),
             rng,
             t0,
             now: t0,
@@ -534,15 +534,16 @@ fn connected_resets_to_idle() {
 /// its attempt; nothing follows.
 #[test]
 fn user_actions_stop_policy() {
-    for (name, input) in [
-        ("connect", Input::UserConnect),
-        ("disconnect", Input::UserDisconnect),
-        ("quit", Input::Quit),
-        ("cancel", Input::Cancel),
+    let remember = vec![Effect::RememberCancel(CancelledDrop::new(p(), W))];
+    for (name, input, extra) in [
+        ("connect", Input::UserConnect, vec![]),
+        ("disconnect", Input::UserDisconnect, vec![]),
+        ("quit", Input::Quit, vec![]),
+        ("cancel", Input::Cancel, remember.clone()),
     ] {
         let mut r = Run::new();
         r.drop_net();
-        assert_eq!(r.feed(input), vec![], "{name}");
+        assert_eq!(r.feed(input), extra, "{name}");
         assert_eq!(*r.policy.state(), State::Idle, "{name}");
         r.advance(Duration::from_secs(300));
         assert_eq!(r.tick(), vec![], "{name}");
@@ -550,7 +551,9 @@ fn user_actions_stop_policy() {
         let mut r = Run::new();
         r.drop_net();
         let id = r.fire();
-        assert_eq!(r.feed(input), vec![Effect::CancelAttempt(id)], "{name}");
+        let mut want = vec![Effect::CancelAttempt(id)];
+        want.extend(extra.iter().copied());
+        assert_eq!(r.feed(input), want, "{name}");
         assert_eq!(*r.policy.state(), State::Idle, "{name}");
         assert_eq!(
             r.feed(Input::Outcome {
@@ -979,7 +982,7 @@ fn transition_matrix() {
             }
         }
     };
-    // (start, input, next kind, effect: "" none, "A" attempt, "C" cancel)
+    // (start, input, next kind, effect: "" none, "A" attempt, "C" cancel, "R" remember cancel)
     let rows: Vec<(Start, In, &str, &str)> = {
         use In as I;
         use Start as S;
@@ -1008,7 +1011,7 @@ fn transition_matrix() {
             (S::Waiting, I::UserConnect, "Idle", ""),
             (S::Waiting, I::UserDisconnect, "Idle", ""),
             (S::Waiting, I::Quit, "Idle", ""),
-            (S::Waiting, I::Cancel, "Idle", ""),
+            (S::Waiting, I::Cancel, "Idle", "R"),
             (S::Waiting, I::TickEarly, "Waiting", ""),
             (S::Waiting, I::OutcomeOwnFailed, "Waiting", ""),
             (S::Waiting, I::OutcomeStale, "Waiting", ""),
@@ -1022,7 +1025,7 @@ fn transition_matrix() {
             (S::Attempting, I::UserConnect, "Idle", "C"),
             (S::Attempting, I::UserDisconnect, "Idle", "C"),
             (S::Attempting, I::Quit, "Idle", "C"),
-            (S::Attempting, I::Cancel, "Idle", "C"),
+            (S::Attempting, I::Cancel, "Idle", "CR"),
             (S::Attempting, I::TickEarly, "Attempting", ""),
             (S::Attempting, I::OutcomeOwnFailed, "Waiting", ""),
             (S::Attempting, I::OutcomeStale, "Attempting", ""),
@@ -1052,6 +1055,7 @@ fn transition_matrix() {
             .map(|e| match e {
                 Effect::Attempt { .. } => 'A',
                 Effect::CancelAttempt(_) => 'C',
+                Effect::RememberCancel(_) => 'R',
             })
             .collect();
         assert_eq!(got, effect, "{start:?} × {input:?}");
@@ -1061,4 +1065,161 @@ fn transition_matrix() {
     r.feed(Input::Cancel);
     assert_eq!(r.feed(Input::Cancel), vec![]);
     assert_eq!(*r.policy.state(), State::Idle);
+}
+
+/// What run 1 left for the next Agent start: the drop of its last `RememberCancel` effect (what
+/// the driver writes to the marker file), or `None`.
+fn remembered(effects: &[Effect]) -> Option<CancelledDrop> {
+    effects.iter().rev().find_map(|e| match e {
+        Effect::RememberCancel(d) => Some(*d),
+        Effect::Attempt { .. } | Effect::CancelAttempt(_) => None,
+    })
+}
+
+/// A fresh policy (an Agent restart) with `marker`, fed `first` at wall `wall`.
+fn restart(marker: Option<CancelledDrop>, first_state: &TunnelState, wall: u64) -> (State, usize) {
+    let mut r = Run::new();
+    r.policy = Policy::new(marker);
+    r.wall = wall;
+    let effects = first(&mut r, first_state, true);
+    (r.policy.state().clone(), effects.len())
+}
+
+/// T32 (F1, AC6, G1): the review's sibling table. Run 1 ends one way; the drop it leaves in the
+/// marker (from the `RememberCancel` effect) is passed to a fresh policy that gets the Helper's
+/// state as its first state. Cancel holds across the restart; Quit and the Disconnect race
+/// don't write a marker (they resume, §4c and Known limit 9).
+#[test]
+#[allow(clippy::too_many_lines, reason = "one flat table")]
+fn cancelled_drop_survives_restart_table() {
+    #[derive(Clone, Copy, Debug)]
+    enum End {
+        CancelWaiting,
+        CancelAttemptingUnsent,
+        CancelAttemptingSent,
+        QuitWaiting,
+        DisconnectRace,
+        NoUserAction,
+    }
+    // (run 1 ending, restart after s, resumes?)
+    let rows = [
+        (End::CancelWaiting, 60, false),
+        (End::CancelAttemptingUnsent, 120, false),
+        (End::CancelAttemptingSent, 120, false),
+        (End::QuitWaiting, 60, true),
+        (End::DisconnectRace, 60, true),
+        (End::NoUserAction, 60, true),
+    ];
+    for (end, after, resumes) in rows {
+        let mut r = Run::new();
+        let mut marker = None;
+        let drop = exited(p(), net(), W, true);
+        r.state(&connected(p()));
+        match end {
+            End::DisconnectRace => {
+                r.feed(Input::UserDisconnect);
+                r.state(&drop);
+            }
+            _ => {
+                r.state(&drop);
+            }
+        }
+        match end {
+            End::CancelWaiting => marker = remembered(&r.feed(Input::Cancel)),
+            End::CancelAttemptingUnsent => {
+                r.fire();
+                marker = remembered(&r.feed(Input::Cancel));
+            }
+            End::CancelAttemptingSent => {
+                let id = r.fire();
+                r.feed(Input::Outcome {
+                    id,
+                    outcome: AttemptOutcome::Sent,
+                });
+                marker = remembered(&r.feed(Input::Cancel));
+            }
+            End::QuitWaiting => assert_eq!(remembered(&r.feed(Input::Quit)), None),
+            End::DisconnectRace | End::NoUserAction => {}
+        }
+        assert_eq!(r.policy.cancelled(), marker, "{end:?}");
+        let (state, n) = restart(marker, &drop, W + after);
+        if resumes {
+            assert_eq!(state.kind(), "Waiting", "{end:?}");
+        } else {
+            assert_eq!((state, n), (State::Idle, 0), "{end:?}");
+            assert_eq!(marker, Some(CancelledDrop::new(p(), W)), "{end:?}");
+        }
+    }
+}
+
+/// T33 (F1, G1): what the marker blocks and what it doesn't, within one run and on start.
+#[test]
+fn cancelled_drop_blocks_only_that_drop() {
+    let marker = Some(CancelledDrop::new(p(), W));
+    // On start: the same drop → Idle; a later drop of the same Profile, the same `at` for
+    // another known Profile, and no marker → resume.
+    let rows = [
+        ("same drop", marker, exited(p(), net(), W, true), false),
+        ("later drop", marker, exited(p(), net(), W + 1, true), true),
+        (
+            "earlier drop",
+            marker,
+            exited(p(), net(), W - 1, true),
+            true,
+        ),
+        ("other Profile", marker, exited(q(), net(), W, true), true),
+        ("no marker", None, exited(p(), net(), W, true), true),
+        (
+            "same drop, CookieRejected",
+            marker,
+            exited(p(), ExitReason::CookieRejected, W, true),
+            false,
+        ),
+        (
+            "same drop, AuthFailed",
+            marker,
+            exited(p(), ExitReason::AuthFailed, W, true),
+            false,
+        ),
+    ];
+    for (name, m, s, resumes) in rows {
+        let (state, _) = restart(m, &s, W + 60);
+        assert_eq!(state != State::Idle, resumes, "{name}: {state:?}");
+    }
+
+    // Same run: Cancel, then the same state re-sent → ignored (`last`).
+    let mut r = Run::new();
+    r.drop_net();
+    r.feed(Input::Cancel);
+    assert_eq!(r.state(&exited(p(), net(), W, true)), vec![]);
+    assert_eq!(*r.policy.state(), State::Idle);
+    // Same run: an intermediate state, then the cancelled drop again (a resubscription that
+    // lost what happened between) → still ignored (the marker, not `last`).
+    r.state(&TunnelState::Idle {});
+    assert_eq!(r.state(&exited(p(), net(), W, true)), vec![]);
+    assert_eq!(*r.policy.state(), State::Idle);
+    // Same run: the user connects again and the new Tunnel drops → a new run.
+    r.advance(Duration::from_secs(30));
+    r.state(&TunnelState::Connecting { profile_id: p() });
+    r.state(&connected(p()));
+    let at = r.wall;
+    r.state(&exited(p(), net(), at, true));
+    assert_eq!(r.policy.state().kind(), "Waiting");
+    // A second Cancel replaces the marker with the new drop.
+    assert_eq!(
+        r.feed(Input::Cancel),
+        vec![Effect::RememberCancel(CancelledDrop::new(p(), at))]
+    );
+    assert_eq!(r.policy.cancelled(), Some(CancelledDrop::new(p(), at)));
+
+    // Cancel in `Idle` and in `GaveUp` writes nothing and keeps the marker.
+    let mut r = Run::new();
+    r.policy = Policy::new(marker);
+    assert_eq!(r.feed(Input::Cancel), vec![]);
+    r.state(&connected(p()));
+    let at = r.wall + 5;
+    r.state(&exited(p(), ExitReason::AuthFailed, at, true));
+    assert_eq!(r.policy.state().kind(), "GaveUp");
+    assert_eq!(r.feed(Input::Cancel), vec![]);
+    assert_eq!(r.policy.cancelled(), marker);
 }

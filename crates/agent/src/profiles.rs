@@ -1,4 +1,6 @@
 //! Opens the Profile store at `~/Library/Application Support/<bundle id>/profiles.toml`.
+//! [`data_dir`] names the same directory for the Reconnect policy's cancelled-drop marker
+//! (`reconnect.toml`, task 010).
 //!
 //! The directory is created with mode 0700 when missing and set to 0700 when it exists with
 //! another mode; a symlink or a non-directory there is refused. Store and directory calls are
@@ -89,6 +91,15 @@ pub fn menu_profiles(result: &Result<ProfileStore, OpenError>) -> (Vec<Profile>,
         Ok(store) if store.load_error().is_none() => (store.list().to_vec(), false),
         _ => (Vec::new(), true),
     }
+}
+
+/// `<app_support>/<bundle id>` from `HOME` (the Reconnect policy keeps its cancelled-drop
+/// marker there); `None` when `HOME` is unusable.
+#[must_use]
+pub fn data_dir() -> Option<PathBuf> {
+    platform::app_support_dir()
+        .ok()
+        .map(|base| profile_dir(&base))
 }
 
 /// Start-up: resolves the directory from `HOME`, opens the store and logs the outcome.
