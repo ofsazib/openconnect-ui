@@ -45,7 +45,7 @@ change, recover at once instead of waiting for a timeout.
   - policy `Waiting` → attempt now (the delay is skipped once per change);
   - no network (no primary interface) → the policy pauses its budget clock until a network
     returns.
-- 010's policy gains the inputs `Wake`, `NetworkChanged`, `NetworkLost`, `NetworkBack` and the
+- 010's policy gains the inputs `Sleep`, `Wake`, `NetworkChanged`, `NetworkLost`, `NetworkBack` and the states `Suspended`, `Resuming`, `Offline`; the Agent also sends `Kick` on `NetworkBack` while `Connected`; and the
   rule that a `Suspended` state isn't a failure (it doesn't count toward the 8 attempts).
 - Menu (009): `Suspended` (Tunnel or policy) shows the disconnected icon and status `Paused for sleep — <name>`; policy `Offline` shows the reconnecting icon and status `Waiting for network — <name>`.
 
@@ -58,7 +58,7 @@ change, recover at once instead of waiting for a timeout.
 ## 4c. Technical Requirements — Desktop
 
 - Design reference: 009's menu states.
-- Menus / windows: status line `Paused for sleep — <name>`; no new windows.
+- Menus / windows: status lines `Paused for sleep — <name>` (Tunnel or policy `Suspended`) and `Waiting for network — <name>` (policy `Offline`); no new windows.
 - Platform code: `NSWorkspace` sleep/wake notifications (objc2) in `platform/power`;
   `system-configuration` dynamic store in `platform/network`; both behind traits so the policy
   and runtime are tested with fakes.
@@ -118,6 +118,16 @@ change, recover at once instead of waiting for a timeout.
      rejected cookie costs one attempt (008 Known limit 1).
   3. The Mac may sleep before a slow SIGHUP teardown finishes (macOS gives sleep handlers limited
      time); routes are then restored by openconnect on exit after wake.
+  4. Disconnect while the Helper is already `Suspended` (D5): openconnect has ended with SIGHUP, so the gateway session is not logged off; it expires on the gateway; the stored cookie is deleted by the user Disconnect (008). A Disconnect that joins a suspend still in `Stopping{Hup}` sends SIGINT after the SIGHUP; whether real openconnect then logs the session off (it may already be detaching) is not verified — only the fake is tested.
+  5. A reconnect `Connect` already written to the socket when will-sleep arrives can start a Tunnel after the `Suspend` was refused (`NotConnected`); the cancel flag stops an attempt only before its socket opens. On wake the policy sees `Connecting`/`Connected` and goes `Idle`.
+  6. If the Agent misses `DidWake` (no notification), the policy stays `Suspended` (`Paused for sleep — <name>`) until the user connects, or a `Connecting`/`Connected` state arrives; Profile items stay enabled.
+  7. The network monitor watches only `State:/Network/Global/IPv4` and `…/IPv6` and compares `PrimaryInterface` + `Router` (an unparseable or missing `Router` counts as none). Only a primary named `en<digits>` counts (`Physical`); every other name is `Ignored`, so a Mac whose primary is e.g. `bridge0` or a tethering interface not named `en*` gets no `Kick`, `NetworkLost` or `NetworkBack` (the policy then runs on 010's timers). A change that keeps both values equal (a new DHCP address on the same router), an IPv6-only change while IPv4 has a `Physical` primary, and a lost-and-back (`A → none → A`) within one 2 s window are not events.
+  8. An attempt already running when the network is lost finishes; its failure counts once.
+  9. The Kick rate limit runs on the Helper's monotonic clock (one SIGUSR2 per 2 s per Helper process, not per connection); a Helper restart resets it.
+  10. Runs started by a wake have no cancelled-drop marker: `Cancel reconnect` during them stops the run for this Agent process only.
+  11. While the Quit alert (`NSAlert runModal`) is open, the main thread's run loop is in modal mode; whether `NSWorkspace` delivers the sleep notification then is not verified.
+  12. The `network-monitor` thread and the power observer stop at `Controller::shutdown`; a process killed with SIGKILL leaves nothing to stop (the OS reclaims both).
+  13. `Resuming` waits for the Helper's suspend teardown to end (bounded by the Helper's SIGHUP → 5 s → SIGTERM → 5 s → SIGKILL); if no `Suspended` / `Idle` / `Exited` state ever reaches the Agent, the run gives up at the 600 s budget.
 
 ## 8b. Hostile shapes
 
