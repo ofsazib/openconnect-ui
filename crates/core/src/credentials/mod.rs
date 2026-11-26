@@ -339,4 +339,14 @@ mod tests {
         store.set_cookie(id, &c).unwrap();
         assert_eq!(next_auth(id, &store), NextAuth::Cookie(c));
     }
+
+    /// Review r1 finding 2: `NextAuth::Cookie`'s `Debug` hides the cookie.
+    #[test]
+    fn next_auth_debug_redacts() {
+        let n = NextAuth::Cookie(SessionCookie::from_bytes(b"PLANTED-na-ck").unwrap());
+        for text in [format!("{n:?}"), format!("{n:#?}")] {
+            assert!(!text.contains("PLANTED"), "{text}");
+            assert!(text.contains("SessionCookie([REDACTED])"), "{text}");
+        }
+    }
 }

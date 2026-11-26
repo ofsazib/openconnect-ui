@@ -961,6 +961,24 @@ mod tests {
         assert_eq!(r.capacity(), MAX_LINE);
     }
 
+    /// Review r1 finding 2: a reader or parser holding a partial cookie line prints none of it.
+    #[test]
+    fn reader_and_parser_debug_hide_buffered_bytes() {
+        let mut r = LineReader::new();
+        r.feed(b"PLANTED-partial", |_, _| {});
+        let mut op = OutputParser::with_mode(Stream::Stdout, OutputMode::PrintCookie);
+        assert_eq!(op.feed(b"PLANTED-partial"), vec![]);
+        for text in [
+            format!("{r:?}"),
+            format!("{r:#?}"),
+            format!("{op:?}"),
+            format!("{op:#?}"),
+        ] {
+            assert!(!text.contains("PLANTED"), "{text}");
+            assert!(!text.contains("80, 76"), "byte list: {text}");
+        }
+    }
+
     /// T08: the cookie signal's `Debug` hides the value.
     #[test]
     fn cookie_signal_debug_redacts() {

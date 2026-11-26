@@ -246,17 +246,32 @@ async fn planted_password_reaches_only_stdin() {
 /// T22: a second `Connect` while running is refused; one spawn, one verify.
 #[tokio::test]
 async fn connect_while_running_is_already_connected() {
-    let h = start(&[], FAST);
-    h.running().await;
-    assert_eq!(
-        h.connect().await,
-        Reply::Refused {
-            error: TunnelError::AlreadyConnected
+    // Task 008 (review r1 finding 1): every `Secret` kind × every running kind.
+    type Row = (&'static str, bool, fn() -> TunnelCommand);
+    let rows: [Row; 4] = [
+        ("password while password run", false, || connect_cmd(PW)),
+        ("cookie while password run", false, || cookie_cmd(COOKIE)),
+        ("password while cookie run", true, || connect_cmd(PW)),
+        ("cookie while cookie run", true, || cookie_cmd(COOKIE)),
+    ];
+    for (name, cookie_run, second) in rows {
+        let h = start(&[], FAST);
+        if cookie_run {
+            h.running_cookie().await;
+        } else {
+            h.running().await;
         }
-    );
-    assert_eq!(h.fake.spawned().len(), 1);
-    assert_eq!(h.fake.version_runs(), 1);
-    h.finish().await;
+        assert_eq!(
+            h.call(second()).await,
+            Reply::Refused {
+                error: TunnelError::AlreadyConnected
+            },
+            "{name}"
+        );
+        assert_eq!(h.fake.spawned().len(), 1, "{name}");
+        assert_eq!(h.fake.version_runs(), 1, "{name}");
+        h.finish().await;
+    }
 }
 
 /// T23: the default fake dies on SIGINT → `Clean`.
@@ -1212,4 +1227,23 @@ async fn planted_cookie_absent_from_argv_env_logs() {
     assert!(String::from_utf8_lossy(&frame).contains(COOKIE));
     assert!(!format!("{issued:?}").contains("PLANTED"));
     h.finish().await;
+}
+
+/// Review r1 finding 2: `CookieIssued`'s and a cookie `TunnelCommand`'s `Debug` hide the cookie.
+#[test]
+fn cookie_issued_debug_redacts() {
+    let c = super::CookieIssued {
+        profile_id: id(),
+        cookie: SessionCookie::from_bytes(b"PLANTED-dbg-ck; x=1").unwrap(),
+    };
+    let cmd = cookie_cmd("PLANTED-cmd-ck");
+    for text in [
+        format!("{c:?}"),
+        format!("{c:#?}"),
+        format!("{cmd:?}"),
+        format!("{cmd:#?}"),
+    ] {
+        assert!(!text.contains("PLANTED"), "{text}");
+        assert!(text.contains("SessionCookie([REDACTED])"), "{text}");
+    }
 }

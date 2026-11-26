@@ -1552,4 +1552,26 @@ mod tests {
         m.handle(Input::ChildExited(ExitKind::Code(0)));
         assert_eq!(m.status(), exited(ExitKind::Code(0)));
     }
+
+    /// Review r1 finding 2: `Effect::IssueCookie`'s `Debug` hides the cookie.
+    #[test]
+    fn issue_cookie_debug_redacts() {
+        let e = Effect::IssueCookie {
+            profile_id: id(),
+            cookie: SessionCookie::from_bytes(b"PLANTED-eff-ck").unwrap(),
+        };
+        let i = Input::Signal {
+            signal: Signal::SessionCookie(SessionCookie::from_bytes(b"PLANTED-in-ck").unwrap()),
+            at: 1,
+        };
+        for text in [
+            format!("{e:?}"),
+            format!("{e:#?}"),
+            format!("{i:?}"),
+            format!("{i:#?}"),
+        ] {
+            assert!(!text.contains("PLANTED"), "{text}");
+            assert!(text.contains("SessionCookie([REDACTED])"), "{text}");
+        }
+    }
 }

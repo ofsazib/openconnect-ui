@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use ocui_core::ipc::{
     ClientSession, ClientStep, FrameLen, IpcError, Reply, SessionFailure, SocketPath, Version,
-    decode_reply, encode,
+    decode_reply, encode_zeroizing,
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::UnixStream;
@@ -72,13 +72,14 @@ async fn exchange(socket: &SocketPath) -> Result<Version, ClientError> {
     }
 }
 
-/// Writes one request. When the write fails (the Helper may have refused and closed before
-/// reading it, e.g. `PeerRejected`), the refusal it sent first is read and returned instead.
+/// Writes one request from a frame buffer zeroized on drop (a `Connect` carries a password or
+/// Session cookie). When the write fails (the Helper may have refused and closed before reading
+/// it, e.g. `PeerRejected`), the refusal it sent first is read and returned instead.
 async fn send(
     stream: &mut UnixStream,
     request: &ocui_core::ipc::Request,
 ) -> Result<(), ClientError> {
-    let frame = encode(request).map_err(|_| ClientError::BadReply)?;
+    let frame = encode_zeroizing(request).map_err(|_| ClientError::BadReply)?;
     let Err(write_error) = stream.write_all(&frame).await else {
         return Ok(());
     };

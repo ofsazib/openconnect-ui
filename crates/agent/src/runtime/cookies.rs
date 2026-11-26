@@ -386,6 +386,16 @@ mod tests {
         );
     }
 
+    /// Review r1 finding 2: `KeeperMsg::Issued`'s `Debug` hides the cookie.
+    #[test]
+    fn keeper_msg_debug_redacts() {
+        let m = issued(P1, "PLANTED-km-ck");
+        for text in [format!("{m:?}"), format!("{m:#?}")] {
+            assert!(!text.contains("PLANTED"), "{text}");
+            assert!(text.contains("SessionCookie([REDACTED])"), "{text}");
+        }
+    }
+
     /// A store that records the thread each cookie call runs on.
     #[derive(Default)]
     struct ThreadRecorder {
