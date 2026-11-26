@@ -39,7 +39,8 @@ gap 8.
   only when a Default Profile is set, with the text `Connects <name> when the app starts`.
 - Menu (009): the Default Profile's item writes its name `★ <name>` in each label form
   (`★ Work`, `Disconnect ★ Work`, `Cancel reconnect ★ Work`).
-- Deleting the Default Profile clears `default_profile` and turns `connect_on_launch` off.
+- Deleting the Default Profile clears `default_profile` and turns `connect_on_launch` off
+  (while `settings.toml` is writable; Known limit 6).
 - On Agent start (after the first `Subscribe` state):
   - a Tunnel already running (first state Connecting, Connected or Disconnecting) or a policy
     resuming (010: the Reconnect policy is Waiting or Attempting after it took the first state) →
@@ -83,7 +84,7 @@ gap 8.
 - `Make Default` sets `default_profile`; exactly one Profile shows `★` in Settings and the menu
   (FR-AUTO-004).
 - `Connect on launch` is disabled without a Default Profile; deleting the Default Profile clears
-  both settings (FR-AUTO-002).
+  both settings while `settings.toml` is writable (Known limit 6) (FR-AUTO-002).
 - With `connect_on_launch` on and no Tunnel running at start, exactly one user connect for the
   Default Profile starts after the first `Subscribe` state; with a Tunnel running or a policy
   resuming, none (FR-AUTO-002).

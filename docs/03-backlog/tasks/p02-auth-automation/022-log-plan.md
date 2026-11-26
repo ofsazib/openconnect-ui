@@ -82,10 +82,10 @@ OS-neutral core (`crates/core`):
   | `WaitingPolicy{p}` | `policy_active = true` | `Done` | `Skip(PolicyResuming)` |
   | `WaitingPolicy{p}` | `policy_active = false` | `Done` | `Connect(p)` |
   | `WaitingPolicy` | a first state (re-sent) | `WaitingPolicy` | `Nothing` |
+  | `Done` | any | `Done` | `Nothing` |
 
   The controller ticks the rule with the handled message's `now` before it applies
   `FirstStateTaken`, so a verdict that arrives after the deadline finds `Done` (`Nothing`).
-  | `Done` | any | `Done` | `Nothing` |
 
 - `ocui_core::ui_model`: `UiModel::set_default(Option<ProfileId>)`; the view writes the default
   Profile's name `★ <name>` in its item label (D2; `text::DEFAULT_MARK = "★"`);
