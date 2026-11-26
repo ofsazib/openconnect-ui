@@ -29,8 +29,8 @@ started finishes — once per episode, never once per retry — using macOS noti
   → `Option<Notice>`, with a fixed text table:
   - `Connected` after a user-started connect → `Connected to <name>` (`<ip>` in the body);
   - an unexpected drop (policy starts) → `Connection to <name> lost — reconnecting`;
-  - the policy reaches `Connected` again → `Reconnected to <name>`;
-  - the policy gives up, or a user connect fails → `Couldn't connect to <name>: <reason text>`
+  - the policy reaches `Connected` again (after a drop, or after a wake from sleep, which posts no notice of its own) → `Reconnected to <name>` (the new `<ip>` in the body);
+  - the policy gives up, or a user connect fails (its Tunnel ends before `Connected`, or the Connect is refused before a Tunnel starts, see §8) → `Couldn't connect to <name>: <reason text>`;
     (reason from the same table as 009's status line);
   - nothing for: a user Disconnect, `Paused for sleep` (014), each retry attempt, `Connecting`.
 - Each notice uses the thread id `<profile-id>`, and the new one replaces the previous one for that
@@ -38,7 +38,7 @@ started finishes — once per episode, never once per retry — using macOS noti
 - Agent `platform/notifications`: `UNUserNotificationCenter` — request authorization (alert,
   sound) on the first notice; post; if denied or unavailable, log once at info and post nothing
   more.
-- Clicking a notice opens the menu-bar menu (best effort: activates the app; the menu is the UI).
+- Clicking a notice activates the Agent (macOS's default action; no notification delegate); the menu does not open by itself (Known limit 3).
 
 ## 3. Out of Scope
 
