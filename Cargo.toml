@@ -18,6 +18,8 @@ ocui-core = { path = "crates/core" }
 ocui-test-support = { path = "crates/test-support" }
 accesskit_winit = { version = "0.34.0", default-features = false }
 anyhow = "1.0.105"
+# The NSWorkspace sleep/wake observer's block (task 014, ADR 0007).
+block2 = "0.6.2"
 clap = { version = "4.6.10", features = ["derive"] }
 core-foundation = "0.10.1"
 # Windows (task 011, ADR 0005): egui on the Agent's own winit loop, drawn with wgpu (Metal).
@@ -39,6 +41,8 @@ security-framework = { version = "3.7.0", default-features = false }
 security-framework-sys = { version = "2.17.0", default-features = false }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
+# The network path monitor (SCDynamicStore), task 014; named by the technical spec.
+system-configuration = "0.8.0"
 tempfile = "3.27.0"
 thiserror = "2.0.21"
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "net", "io-util", "signal", "time", "macros", "sync", "process"] }

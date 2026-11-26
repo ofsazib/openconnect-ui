@@ -150,6 +150,63 @@ impl PathSample {
     }
 }
 
+/// The longest XML property list [`plist_top_string`] reads (a global IPv4 / IPv6 dictionary is
+/// a few hundred bytes).
+pub const MAX_PLIST_XML: usize = 64 * 1024;
+
+/// The `<string>` value of `key` in the top-level `<dict>` of an XML property list (the form
+/// `CFPropertyListCreateData` writes for a dynamic-store value); `None` when the document is
+/// larger than [`MAX_PLIST_XML`], has no top-level `<dict>`, lacks the key at the top level, or
+/// its value is not a `<string>`. Keys and values inside nested elements are skipped. The value is
+/// returned as written (an XML-escaped value fails [`InterfaceName::parse`] and the IP parse).
+#[must_use]
+pub fn plist_top_string<'a>(xml: &'a str, key: &str) -> Option<&'a str> {
+    if xml.len() > MAX_PLIST_XML {
+        return None;
+    }
+    let mut rest = xml;
+    let mut depth = 0usize;
+    let mut want_value = false;
+    while let Some(open) = rest.find('<') {
+        let after = &rest[open + 1..];
+        let close = after.find('>')?;
+        let tag = &after[..close];
+        let tail = &after[close + 1..];
+        match tag {
+            "dict" | "array" => {
+                depth += 1;
+                want_value = false;
+                rest = tail;
+            }
+            "/dict" | "/array" => {
+                depth = depth.checked_sub(1)?;
+                rest = tail;
+            }
+            "key" if depth == 1 => {
+                let end = tail.find("</key>")?;
+                want_value = &tail[..end] == key;
+                rest = &tail[end + "</key>".len()..];
+            }
+            "string" if depth == 1 && want_value => {
+                let end = tail.find("</string>")?;
+                return Some(&tail[..end]);
+            }
+            _ => {
+                if depth == 1
+                    && !tag.starts_with('/')
+                    && !tag.starts_with('?')
+                    && !tag.starts_with('!')
+                {
+                    // Any other value element of the top-level dict ends the wait for this key.
+                    want_value = false;
+                }
+                rest = tail;
+            }
+        }
+    }
+    None
+}
+
 /// What the debounce reports (closed list).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NetEvent {
@@ -395,6 +452,49 @@ mod tests {
         d.sample(b(), t0 + DEBOUNCE);
         assert_eq!(d.poll(t0 + DEBOUNCE * 2), Some(NetEvent::Changed));
         assert_eq!(NetEvent::Back.kind(), "back");
+    }
+
+    /// The dynamic-store reading: top-level keys only, `<string>` values only, size cap.
+    #[test]
+    fn plist_top_string_table() {
+        let doc = r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Nested</key>
+	<dict>
+		<key>PrimaryInterface</key>
+		<string>utun9</string>
+	</dict>
+	<key>PrimaryInterface</key>
+	<string>en0</string>
+	<key>Flag</key>
+	<true/>
+	<key>Router</key>
+	<string>192.168.1.1</string>
+	<key>Count</key>
+	<integer>3</integer>
+</dict>
+</plist>"#;
+        assert_eq!(plist_top_string(doc, "PrimaryInterface"), Some("en0"));
+        assert_eq!(plist_top_string(doc, "Router"), Some("192.168.1.1"));
+        assert_eq!(plist_top_string(doc, "Flag"), None);
+        assert_eq!(plist_top_string(doc, "Count"), None);
+        assert_eq!(plist_top_string(doc, "Missing"), None);
+        assert_eq!(
+            plist_top_string("<plist><string>en0</string></plist>", "x"),
+            None
+        );
+        assert_eq!(plist_top_string("<dict><key>A</key><string>v", "A"), None);
+        assert_eq!(plist_top_string("</dict><dict>", "A"), None);
+        let big = format!(
+            "<dict><key>A</key><string>v</string>{}</dict>",
+            " ".repeat(MAX_PLIST_XML)
+        );
+        assert_eq!(plist_top_string(&big, "A"), None);
+        let escaped = "<dict><key>PrimaryInterface</key><string>en&amp;0</string></dict>";
+        let name = plist_top_string(escaped, "PrimaryInterface").unwrap();
+        assert_eq!(phys(name, None), PathSample::Invalid);
     }
 
     /// T-F2c / §8: two changes 1.999 s apart → one event; 2.000 s apart → two.

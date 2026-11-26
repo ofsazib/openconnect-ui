@@ -16,6 +16,11 @@
 //! refreshes the menu's Profiles before it reaches the window. Quit drops the state without a
 //! prompt.
 //!
+//! Task 014: [`Controller::new`] starts each [`SystemMonitor`] (sleep/wake, network path) with a
+//! [`SystemSink`] to the Reconnect policy driver; [`Controller::shutdown`] drops their guards
+//! first. A monitor that fails to start is logged (`system_monitor_failed`) and the app runs
+//! without it.
+//!
 //! Login-item calls (status, register, unregister, Open Login Items) run on their own
 //! login-item-worker thread, separate from the Settings worker; results come back as
 //! `UiMsg::LoginItemDone` and are dropped when no Settings window is open (task 021).
@@ -45,6 +50,7 @@ use crate::runtime::helper_client::{TokioSleeper, subscribe_loop};
 use crate::runtime::login_item_worker::LoginItemWorker;
 use crate::runtime::reconnect::{Clock, DriverDeps, DriverMsg, DriverSender, reconnect_driver};
 use crate::runtime::settings_worker::{ProfileRepo, SettingsWorker};
+use crate::runtime::system::{MonitorGuard, SystemMonitor, SystemSink};
 use crate::runtime::{UiMsg, UiSink, spawn_traced};
 
 /// How long [`Controller::shutdown`] lets the runtime's tasks finish.
@@ -112,6 +118,11 @@ pub struct ControllerDeps<C: Clock> {
     /// The cancelled-drop marker's directory (`~/Library/Application Support/<bundle id>/` in
     /// the app); `None` keeps a `Cancel reconnect` for this run only.
     pub marker_dir: Option<PathBuf>,
+    /// The sleep/wake and network monitors (task 014; the macOS adapters in the app, fakes or
+    /// none in tests).
+    pub monitors: Vec<Box<dyn SystemMonitor>>,
+    /// How long the will-sleep `Suspend` waits for its reply (`SUSPEND_WAIT` in the app).
+    pub suspend_wait: Duration,
 }
 
 /// The menu's controller. See the module docs.
@@ -134,6 +145,7 @@ pub struct Controller {
     login_worker: Option<LoginItemWorker>,
     window_wish: WindowWish,
     last_active: Option<ProfileId>,
+    monitors: Vec<Box<dyn MonitorGuard>>,
 }
 
 /// The current Unix time in seconds (0 before the epoch).
@@ -194,11 +206,23 @@ impl Controller {
                     clock: deps.clock,
                     random: deps.random,
                     marker_dir: deps.marker_dir,
+                    suspend_wait: deps.suspend_wait,
                 },
                 driver_rx,
                 driver_tx.clone(),
             ),
         );
+        let mut monitors = Vec::new();
+        for monitor in deps.monitors {
+            match monitor.start(SystemSink::new(driver_tx.clone())) {
+                Ok(guard) => monitors.push(guard),
+                Err(e) => tracing::warn!(
+                    event = "system_monitor_failed",
+                    monitor = monitor.name(),
+                    error = %e
+                ),
+            }
+        }
         let entries = deps.profiles.iter().map(ProfileEntry::of).collect();
         Ok(Self {
             model: UiModel::new(entries, deps.profiles_unreadable, deps.now),
@@ -219,6 +243,7 @@ impl Controller {
             login_worker: Some(login_worker),
             window_wish: WindowWish::None,
             last_active: None,
+            monitors,
         })
     }
 
@@ -476,13 +501,14 @@ impl Controller {
         }
     }
 
-    /// Stops the workers: drops the Settings state and joins the Settings worker and then the
+    /// Stops the workers: stops the system monitors (task 014), drops the Settings state and joins the Settings worker and then the
     /// login-item worker (their queued jobs run first), ends the subscription, shuts the runtime down (its tasks are dropped,
     /// with their keeper senders), then drains and joins the cookie keeper, so every queued
     /// cookie delete (the `UserDisconnect` of `Disconnect and Quit`) runs before this returns.
     /// Runs on the main thread at exit; a Keychain prompt raised by a queued delete holds it.
     /// Returns the keeper's state (`None` when its thread panicked).
     pub fn shutdown(mut self) -> Option<KeeperCore> {
+        self.monitors.clear();
         let _ = self.shutdown_tx.send(true);
         self.settings = None;
         if let Some(worker) = self.worker.take() {

@@ -5,7 +5,7 @@
 //! feeds it the inputs and carries out its [`Effect`]s.
 //!
 //! States (closed): `Idle`, `Waiting { attempt, until }`, `Attempting { attempt, auth }`,
-//! `GaveUp { reason, attempts }`. Delays before attempt `n` are [`DELAYS_SECS`] indexed by the
+//! `GaveUp { reason, attempts }`, and (task 014) `Suspended`, `Resuming`, `Offline { attempt }`. Delays before attempt `n` are [`DELAYS_SECS`] indexed by the
 //! failures so far (2, 4, 8, 16, 32, 60, 60, … s), each multiplied by a [`Factor`] in
 //! [0.8, 1.2]. Delays are measured on the monotonic clock; only the budget uses wall time, and
 //! every `wall − x` is a saturating subtraction (an `at` in the future or a wall clock set back
@@ -44,6 +44,41 @@
 //! `GaveUp(r, 0)`. `fail`: one more failure; at [`MAX_FAILURES`] → `GaveUp(TooManyFailures)`;
 //! else with the budget spent → `GaveUp(BudgetExceeded)`; else `Waiting` for the next delay.
 //! A `Waiting` timer also fires at the monotonic budget hint; there wall time decides.
+//!
+//! Sleep, wake and network (task 014). Flags: `asleep` (set by `Sleep`, cleared by `Wake`);
+//! `offline_since` (the wall time of `NetworkLost`, cleared by `NetworkBack`); `cookie_rejected`
+//! (the run saw `CookieRejected`); `suspend_handled` (the `(p, at)` of the last `Suspended` state
+//! acted on) and `suspend_cancelled` (set by `Cancel`, `UserDisconnect`, `Quit`; cleared by
+//! `UserConnect`); both are cleared by a `Connecting`, `Connected`, `Idle` or `Exited` state.
+//! The budget age is `end − dropped_at`, `end` = `min(max(offline_since, dropped_at), wall)`
+//! while offline, else `wall`: time offline never counts. `wake_run(p)` starts a fresh run (no
+//! failure, `dropped_at = wall`, no cancelled-drop marker) with attempt 1, cookie first, at once,
+//! or `Offline { 1 }` without a network. `run_auth` is `Password` once the run saw
+//! `CookieRejected`, else `CookieFirst`. Rows (closed; checked before the table above):
+//!
+//! | state | input | next | effects |
+//! | --- | --- | --- | --- |
+//! | any | `State(Suspended{p, at})`, `(p, at)` = `suspend_handled` | unchanged | — |
+//! | any | `State(Suspended{p, at})`, `suspend_cancelled` | unchanged, `suspend_handled = (p, at)` | — |
+//! | any | `State(Suspended{p, at})`, `p` known, not `user_stopped`, `asleep` | `Suspended{p}` | `CancelAttempt` from `Attempting` |
+//! | any | `State(Suspended{p, at})`, `p` known, not `user_stopped`, awake, `(p, at)` ≠ `cancelled` | `wake_run(p)` | `CancelAttempt` from `Attempting`; `Attempt` |
+//! | `Waiting{p}`, `Resuming{p}`, `Offline{p}` | `Sleep` | `Suspended{p}` | — |
+//! | `Attempting{p, id}` | `Sleep` | `Suspended{p}` | `CancelAttempt(id)` |
+//! | `Idle`, `GaveUp`, last state `Connected{p}` / `Connecting{p}` known, not `user_stopped` | `Sleep` | `Suspended{p}` | — |
+//! | `Suspended{p}` | `Wake`, last state `Disconnecting` | `Resuming{p}` (a fresh run, no attempt yet) | — |
+//! | `Suspended{p}` | `Wake`, any other last state | `wake_run(p)` | `Attempt` |
+//! | `Waiting{p}`, `Offline{p}` | `Wake` | `wake_run(p)` | `Attempt` |
+//! | `Resuming{p}` | `Idle`, `Exited` | `Attempting{p, 1, CookieFirst}` / `Offline{p, 1}` | `Attempt` |
+//! | `Resuming` | `Tick`, budget spent | `GaveUp(BudgetExceeded, 0)` | — |
+//! | `Suspended`, `Resuming`, `Offline` | `Connecting`, `Connected`, `UserConnect`, `UserDisconnect`, `Quit`, `Cancel`, `ProfileGone(p)` | `Idle` (`Cancel`: `RememberCancel` of the run's drop when the suspended or offline run came from a drop; a run started by a wake or a suspend from `Idle` has none) | — |
+//! | `Offline` | `Disconnecting` | `Idle` | — |
+//! | `Waiting{p, n}` | `NetworkChanged` | `Attempting{p, n, run_auth}` | `Attempt` |
+//! | `Waiting{p, n}` | `NetworkLost` | `Offline{p, n}` | — |
+//! | `Offline{p, n}` | `NetworkBack` | `Attempting{p, n, run_auth}`; `dropped_at` moved on by the offline time | `Attempt` |
+//!
+//! `fail` and `start` go to `Offline` in place of `Waiting` while offline. `Suspended` and
+//! `Offline` have no deadline; `Resuming` has the budget hint. `Suspended` never counts as a
+//! failure.
 //!
 //! Each state change logs one `reconnect_transition` line with the state kinds, the attempt
 //! number and the reason kind only.
@@ -778,7 +813,11 @@ impl Policy {
             | State::Resuming { profile_id }
             | State::Offline { profile_id, .. } => profile_id,
             State::Idle | State::GaveUp { .. } => match self.last_running() {
-                Some(p) if !self.user_stopped => p,
+                Some(p) if !self.user_stopped => {
+                    // No run of an earlier drop goes on: its marker isn't this suspend's.
+                    self.run_drop = None;
+                    p
+                }
                 _ => return NOTHING,
             },
             State::Suspended { .. } => return NOTHING,
@@ -832,6 +871,9 @@ impl Policy {
         self.suspend_handled = Some((profile_id, at));
         let mut effects = self.cancel_running();
         if self.asleep {
+            if matches!(self.state, State::Idle | State::GaveUp { .. }) {
+                self.run_drop = None;
+            }
             self.state = State::Suspended { profile_id };
             return (Some(Why::Suspended), effects);
         }

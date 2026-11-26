@@ -446,3 +446,48 @@ fn std_random_in_bounds_and_varies() {
     let distinct: std::collections::HashSet<u16> = values.into_iter().collect();
     assert!(distinct.len() > 100, "{}", distinct.len());
 }
+
+/// Task 014 sibling: a `Refused { Busy }` reply to a `Connect` (never sent by the Helper) maps
+/// to `Failed(Unreachable)` like any unlisted reply.
+#[test]
+fn refused_busy_is_unreachable() {
+    assert_eq!(
+        outcome_of_reply(&Ok(Reply::Refused {
+            error: TunnelError::Busy
+        })),
+        AttemptOutcome::Failed(FailKind::Unreachable)
+    );
+    assert_eq!(
+        outcome_of_reply(&Ok(Reply::Kicked {})),
+        AttemptOutcome::Failed(FailKind::Unreachable)
+    );
+}
+
+/// Task 014 external failure: `Suspend` and `Kick` to a Helper that isn't running log a warning
+/// with the error kind and return (no retry).
+#[test]
+fn suspend_and_kick_failures_are_logged_and_change_nothing() {
+    let logs = ocui_test_support::capture_logs();
+    let dir = tempfile::tempdir().unwrap();
+    let socket: SocketPath = dir
+        .path()
+        .join("none.sock")
+        .to_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    rt.block_on(async {
+        suspend_task(socket.clone(), std::time::Duration::from_secs(10)).await;
+        kick_task(socket).await;
+    });
+    let text = logs.text();
+    assert!(
+        text.contains("suspend_failed") && text.contains("kind=\"not_running\""),
+        "{text}"
+    );
+    assert!(text.contains("kick_failed"), "{text}");
+}

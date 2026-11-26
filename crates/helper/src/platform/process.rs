@@ -12,7 +12,8 @@
 //! reading and drops them, so the child never blocks on a full pipe. A drain logs only the signal
 //! kind and, at EOF, its stream and unrecognized-line count; never line text.
 //! [`write_secret`] writes the secret (password or Session cookie) and `\n`, then closes stdin.
-//! [`RunningChild::signal`] reaches only this child, and only while it is unreaped.
+//! [`RunningChild::signal`] and [`RunningChild::reconnect`] (task 014) reach only this child, and
+//! only while it is unreaped: neither takes a pid.
 
 use std::ffi::OsString;
 use std::io;
@@ -180,15 +181,26 @@ impl RunningChild {
         self.child.id()
     }
 
-    /// Sends `stage`'s signal (`Int` → SIGINT, `Term` → SIGTERM, `Kill` → SIGKILL) to this child.
-    /// `child.id()` is `None` once tokio reaped it, and only [`RunningChild::wait`] reaps, so a pid
-    /// that could have been reused is never signalled.
+    /// Sends `stage`'s signal (`Hup` → SIGHUP, `Int` → SIGINT, `Term` → SIGTERM, `Kill` →
+    /// SIGKILL) to this child. `child.id()` is `None` once tokio reaped it, and only
+    /// [`RunningChild::wait`] reaps, so a pid that could have been reused is never signalled.
     pub fn signal(&self, stage: Stage) -> Signalled {
         let sig = match stage {
+            Stage::Hup => OsSignal::SIGHUP,
             Stage::Int => OsSignal::SIGINT,
             Stage::Term => OsSignal::SIGTERM,
             Stage::Kill => OsSignal::SIGKILL,
         };
+        self.send(sig)
+    }
+
+    /// Sends SIGUSR2 (openconnect: reconnect now) to this child (task 014), under the same rule
+    /// as [`RunningChild::signal`].
+    pub fn reconnect(&self) -> Signalled {
+        self.send(OsSignal::SIGUSR2)
+    }
+
+    fn send(&self, sig: OsSignal) -> Signalled {
         let Some(pid) = self.child.id().and_then(|p| i32::try_from(p).ok()) else {
             return Signalled::NoChild;
         };
@@ -239,7 +251,7 @@ mod tests {
     /// T31: once the child is reaped, `signal` sends nothing; a live sentinel process sees none.
     #[tokio::test]
     async fn reaped_child_gets_no_signal() {
-        let sentinel_dir = FakeDir::new(&["ignore-int-term"]);
+        let sentinel_dir = FakeDir::new(&["ignore-int-term", "ignore-hup", "usr2"]);
         let sentinel_v = verify_in_unhurried(&sentinel_dir.pins(), me()).unwrap();
         let Spawned {
             child: mut sentinel,
@@ -258,20 +270,41 @@ mod tests {
         drop(stdin);
         assert_eq!(child.wait().await, ExitKind::Code(0));
         assert_eq!(child.id(), None);
-        for stage in [Stage::Int, Stage::Term, Stage::Kill] {
+        for stage in [Stage::Hup, Stage::Int, Stage::Term, Stage::Kill] {
             assert_eq!(child.signal(stage), Signalled::NoChild);
         }
+        assert_eq!(child.reconnect(), Signalled::NoChild);
         assert_eq!(sentinel_dir.record(sentinel_pid).signals, "");
+        // Task 014: SIGHUP and SIGUSR2 reach the live child, one after the other.
+        let send: [(&dyn Fn() -> Signalled, &str); 2] = [
+            (&|| sentinel.signal(Stage::Hup), "HUP\n"),
+            (&|| sentinel.reconnect(), "HUP\nUSR2\n"),
+        ];
+        for (sent, want) in send {
+            assert_eq!(sent(), Signalled::Sent);
+            let end = Instant::now() + FAKE_WAIT;
+            while sentinel_dir.record(sentinel_pid).signals != want {
+                assert!(
+                    Instant::now() < end,
+                    "the sentinel never saw {want:?}: {:?}",
+                    sentinel_dir.record(sentinel_pid).signals
+                );
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        }
         assert_eq!(sentinel.signal(Stage::Int), Signalled::Sent);
         let end = Instant::now() + FAKE_WAIT;
-        while sentinel_dir.record(sentinel_pid).signals.is_empty() {
+        while !sentinel_dir.record(sentinel_pid).signals.ends_with("INT\n") {
             assert!(
                 Instant::now() < end,
                 "the sentinel never saw its own signal"
             );
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
-        assert_eq!(sentinel_dir.record(sentinel_pid).signals, "INT\n");
+        assert_eq!(
+            sentinel_dir.record(sentinel_pid).signals,
+            "HUP\nUSR2\nINT\n"
+        );
         assert_eq!(sentinel.signal(Stage::Kill), Signalled::Sent);
         assert_eq!(sentinel.wait().await, ExitKind::Signal(9));
     }
