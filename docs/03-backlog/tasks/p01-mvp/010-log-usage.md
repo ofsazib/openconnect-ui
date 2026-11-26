@@ -10,3 +10,4 @@ pr:
 | 1     | task-implementer | Sonnet | final-runs                | green   | 20,044  | 6         | 1m 35s   |
 | 1     | task-reviewer    | Opus   | security                  | PASS    | 102,601 | 22        | 3m 58s   |
 | 1     | task-reviewer    | Opus   | normal                    | FAIL    | pending | pending   | pending  |
+| 2     | task-implementer | Opus   | fix (full, fresh)         | green   | 196,878 | 66        | 12m 01s  |

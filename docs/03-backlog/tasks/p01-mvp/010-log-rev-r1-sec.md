@@ -13,24 +13,24 @@ None blocking.
 
 ## Probes (new; temporary files, deleted)
 
-| probe | result |
-| --- | --- |
-| G1 core: live `Exited{true}` after `UserDisconnect` | Idle, 0 effects |
-| G1: after `Quit` | Idle |
-| G1: unknown id / `was_connected: false` / age 600 / `at: 0` | Idle each |
-| G1: age 599 (boundary) | Waiting |
-| G1: first state, `at: u64::MAX` (future) | Waiting, age saturates to 0 (no underflow) |
-| G1: first state, never-connected `AuthFailed` | Idle |
-| G1: `UserDisconnect` → `Disconnecting` → `Idle` → `Exited{true}` | Idle (`user_stopped` holds) |
-| G1: `UserDisconnect` then `Connecting{q}` (another connect) then `Exited{q, true}` | Waiting (by design: `Connecting` clears `user_stopped`) |
-| G3: an earlier attempt's outcome × Sent / AlreadyConnected / NoPassword / KeychainLocked / KeychainDenied / Failed(TaskEnded) during attempt 2 | each ignored; `Attempting{2, sent: false}` unchanged |
-| G4 flow: Quit while attempt gated on the Keychain (controller alive) | 0 `Connect` frames |
-| G4 flow: Cancel during gated cookie attempt (cookie stored) | 0 frames |
-| G4 flow: `Connecting{other}` during gated attempt (policy → Idle, no `CancelAttempt` per plan table) | 1 frame sent (a real Helper refuses it `AlreadyConnected`); see note N1 |
-| Keychain `NotFound` / `Locked` / `AccessDenied` on attempt (planted name, user, server) | gives up with the right text, 0 frames, no planted value in logs |
-| Keychain `Other(-25300)` | counted failure, attempt 2, 0 frames, the status code not logged |
-| Resume with `Exited{CookieRejected, true}` and a stored cookie | attempt 1 is `Secret::Password`; `AuthFailed` → GaveUp; logs carry no password, cookie, user, server or name; transition lines have only event/from/to/attempt/reason |
-| `make security` | pass (gitleaks, audit, deny, osv, semgrep) |
+| probe                                                                                                                                          | result                                                                                                                                                                |
+| ---------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| G1 core: live `Exited{true}` after `UserDisconnect`                                                                                            | Idle, 0 effects                                                                                                                                                       |
+| G1: after `Quit`                                                                                                                               | Idle                                                                                                                                                                  |
+| G1: unknown id / `was_connected: false` / age 600 / `at: 0`                                                                                    | Idle each                                                                                                                                                             |
+| G1: age 599 (boundary)                                                                                                                         | Waiting                                                                                                                                                               |
+| G1: first state, `at: u64::MAX` (future)                                                                                                       | Waiting, age saturates to 0 (no underflow)                                                                                                                            |
+| G1: first state, never-connected `AuthFailed`                                                                                                  | Idle                                                                                                                                                                  |
+| G1: `UserDisconnect` → `Disconnecting` → `Idle` → `Exited{true}`                                                                               | Idle (`user_stopped` holds)                                                                                                                                           |
+| G1: `UserDisconnect` then `Connecting{q}` (another connect) then `Exited{q, true}`                                                             | Waiting (by design: `Connecting` clears `user_stopped`)                                                                                                               |
+| G3: an earlier attempt's outcome × Sent / AlreadyConnected / NoPassword / KeychainLocked / KeychainDenied / Failed(TaskEnded) during attempt 2 | each ignored; `Attempting{2, sent: false}` unchanged                                                                                                                  |
+| G4 flow: Quit while attempt gated on the Keychain (controller alive)                                                                           | 0 `Connect` frames                                                                                                                                                    |
+| G4 flow: Cancel during gated cookie attempt (cookie stored)                                                                                    | 0 frames                                                                                                                                                              |
+| G4 flow: `Connecting{other}` during gated attempt (policy → Idle, no `CancelAttempt` per plan table)                                           | 1 frame sent (a real Helper refuses it `AlreadyConnected`); see note N1                                                                                               |
+| Keychain `NotFound` / `Locked` / `AccessDenied` on attempt (planted name, user, server)                                                        | gives up with the right text, 0 frames, no planted value in logs                                                                                                      |
+| Keychain `Other(-25300)`                                                                                                                       | counted failure, attempt 2, 0 frames, the status code not logged                                                                                                      |
+| Resume with `Exited{CookieRejected, true}` and a stored cookie                                                                                 | attempt 1 is `Secret::Password`; `AuthFailed` → GaveUp; logs carry no password, cookie, user, server or name; transition lines have only event/from/to/attempt/reason |
+| `make security`                                                                                                                                | pass (gitleaks, audit, deny, osv, semgrep)                                                                                                                            |
 
 ## Notes (non-blocking)
 
@@ -39,11 +39,11 @@ None blocking.
 
 ## Commands run
 
-| command | exit |
-| --- | --- |
-| `git fetch origin` | 0 |
-| `git diff origin/dev...HEAD` (stat, files) | 0 |
-| `make x CMD="cargo test -p ocui-core --test zz_probe_010_sec -- --nocapture"` (temp probe) | 0 |
+| command                                                                                                                                                                   | exit       |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------- |
+| `git fetch origin`                                                                                                                                                        | 0          |
+| `git diff origin/dev...HEAD` (stat, files)                                                                                                                                | 0          |
+| `make x CMD="cargo test -p ocui-core --test zz_probe_010_sec -- --nocapture"` (temp probe)                                                                                | 0          |
 | `make x CMD="cargo test -p agent --test zz_probe_010_sec probe_ -- --nocapture --test-threads=1"` (temp probe; resume probe first failed on missing pump in probe, fixed) | 101 then 0 |
-| `make security` | 0 |
-| `node scripts/claims-scan.mjs` | 0 |
+| `make security`                                                                                                                                                           | 0          |
+| `node scripts/claims-scan.mjs`                                                                                                                                            | 0          |

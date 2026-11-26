@@ -10,7 +10,7 @@ depends_on: [009]
 spec_refs: [docs/00-requirements/01-interface-specs/openconnect-ui-requirements-v1.md, docs/01-technical-specs/01-architecture/openconnect-ui-technical-specification-v01.md] # spec §F5, §Architecture (core: reconnect state machine), §Non-functional (Reliability); tech §7; ADR 0001 (Agent owns the Reconnect policy)
 adr_refs: [0001]
 fr_refs: [FR-RECON-002, FR-RECON-004]
-security_sensitive: false # a pure policy over existing paths: secrets are read and sent only through 008/009's code; no new guard, secret store or outbound call
+security_sensitive: false # a pure policy over existing paths: secrets are read and sent only through 008/009's code; no secret store or outbound call; convention guards G1–G5 (plan) and a non-secret marker file
 data_loss: false
 estimate: 5
 created: 2026-11-25
@@ -62,7 +62,7 @@ retrying can't help. This settles spec gaps 5 (when to give up) and 6 (who recon
   reach the main thread through the event-loop proxy (009).
 - Stored data: cookie and password through 004/008. New: a cancelled-drop marker (the Profile id and
   the `Exited.at` of the drop the user cancelled with `Cancel reconnect`; no secret, no username or
-  server) kept outside the Keychain so the resume rule on Agent start skips that same drop (human
+  server) kept outside the Keychain, in `reconnect.toml` next to `profiles.toml` (versioned, written atomically, mode 0600), so the resume rule on Agent start skips that same drop (human
   decision 2026-11-26, review r1 F1).
 - Processes and IPC: `Connect` as in 009/008; `Exited.at` added.
 - OS states: Agent quits while `Waiting` → nothing retries (Helper records `Exited`); Agent
@@ -125,6 +125,7 @@ BudgetExceeded }` (FR-RECON-004).
   8. After a Helper restart while `Waiting`, the state is `Idle` and the policy keeps retrying until its limits (the Tunnel is gone either way).
   9. A user Disconnect or `Disconnect and Quit` that races a drop (openconnect exits on its own just before the Disconnect reaches the Helper) leaves `Exited{was_connected: true}`; if the Agent then restarts within 10 minutes it resumes the policy against that Disconnect (the Helper's state carries no record of it). Within one Agent run the race is handled (`user_stopped`).
   10. While `Attempting`, a Tunnel state for another Profile (another client of the Helper) resets the policy to `Idle` without cancelling the attempt; an attempt still reading the Keychain then sends its `Connect`, which the Helper refuses with `AlreadyConnected` (the credentials are the attempt's own Profile's).
+  11. The cancelled-drop marker holds one drop, matched by Profile id and `Exited.at` (whole seconds). A marker the Agent can't read (an I/O error, not a regular file, over 1024 bytes, malformed, another `schema_version`) is read as none, and a marker it couldn't write (an I/O error, no usable `HOME`, or a write still running when the app's 1 s runtime shutdown ends) isn't there: in both cases an Agent restart within 10 minutes resumes the cancelled drop (within the run the Cancel holds). A later drop of the same Profile stamped in the same second as the cancelled one is skipped on restart.
 
 ## 8b. Hostile shapes
 

@@ -25,7 +25,7 @@ serde frames, a protocol version in the first message, a fixed command set
 
 ## 4. Data
 
-`profiles.toml` (Application Support), Keychain items, local logs. No database. Details in
+`profiles.toml` and the Reconnect policy's `reconnect.toml` (Application Support), Keychain items, local logs. No database. Details in
 `architecture.md` → _Data_.
 
 ## 5. Infra and environments

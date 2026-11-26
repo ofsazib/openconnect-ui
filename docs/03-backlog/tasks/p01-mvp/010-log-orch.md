@@ -19,6 +19,7 @@ task: 010 · branch: task/010-reconnect-policy-with-backoff-session-cookie-first
 | 2026-11-26 16:55 | 4    | task-reviewer (Opus, security)               | PASS                                              | 4m       | 010-log-rev-r1-sec.md   |         | G1 12 shapes, G3 6 kinds, G4 gated Keychain read 0 frames, no secret in logs; N1, N2 notes                                                                                                                                                                                                                                                 |
 | 2026-11-26 17:38 | 5    | orchestrator                                 | Changes Requested; round 2 full, approach: change |          |                         |         | F1 guard (G1) bypass; human picked: persist the Cancel across Agent restarts                                                                                                                                                                                                                                                               |
 | 2026-11-26 17:38 | 2    | orchestrator                                 | In Progress (round 2)                             |          |                         |         |                                                                                                                                                                                                                                                                                                                                            |
+| 2026-11-26 17:51 | 3    | task-implementer (Opus, fix full, fresh)     | green                                             | 12m      | 010-log-imp-r2.md       | 68bd83a | approach: safe by construction (`Policy::new(cancelled)` only constructor; Cancel in Waiting/Attempting the only marker writer) + G5 parsed `reconnect.toml` marker (read failures → no marker, resume); T30–T36; core 91, agent 76 pass; `make security` 0; D14–D18 applied by orchestrator                                               |
 
 ## Decisions
 
@@ -38,6 +39,7 @@ task: 010 · branch: task/010-reconnect-policy-with-backoff-session-cookie-first
 - 2026-11-26 17:38 — human decision on r1 F1: remember the Cancel (code fix; AC6 stays as written); task doc §4c Stored data amended with a non-secret cancelled-drop marker
 - 2026-11-26 17:38 — sec N1 written to task doc Known limits as item 10 (note on a guard)
 - 2026-11-26 17:38 — round 2 size: full — F1 is a guard bypass (guards stay full); approach: change (first guard bypass, step 5); implementer: fresh — the build implementer's context passed 150k tokens (365k)
+- 2026-11-26 17:51 — r2 approach recorded: safe by construction in core plus a closed list of marker read outcomes with stated limit (task doc Known limit 11); D14–D18 applied (task doc §4c/§8/front matter, architecture.md Data, tech spec §4); no ADR — adding a non-secret data file is not hard to reverse
 
 ## Related logs
 
@@ -47,4 +49,5 @@ task: 010 · branch: task/010-reconnect-policy-with-backoff-session-cookie-first
 - [010-log-imp-r1.md](010-log-imp-r1.md)
 - [010-log-rev-r1.md](010-log-rev-r1.md)
 - [010-log-rev-r1-sec.md](010-log-rev-r1-sec.md)
+- [010-log-imp-r2.md](010-log-imp-r2.md)
 - [010-log-usage.md](010-log-usage.md)
