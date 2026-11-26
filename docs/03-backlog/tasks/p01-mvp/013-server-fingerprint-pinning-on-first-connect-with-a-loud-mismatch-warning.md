@@ -3,7 +3,7 @@ task: 013
 title: [Desktop] Server fingerprint pinning on first connect, with a loud mismatch warning
 type: Story
 priority: P1
-status: Ready
+status: In Progress
 epic: MVP: menu bar, Profiles, Keychain, connect and auto-reconnect
 parent:
 depends_on: [010, 011]
