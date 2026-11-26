@@ -1,0 +1,16 @@
+# The make it gateway (task 016): ocserv with password auth for the fixture user it-user, a
+# self-signed certificate made at build time, and only the 10.217.66.0/24 route (no default
+# route, no DNS). The base is pinned by its multi-arch index digest and the two packages by
+# version; scripts/tests/it-dockerfile.test.mjs checks both (plan G6) and refuses any other form.
+FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
+ARG OCSERV_VERSION=1.1.6-3
+ARG OPENSSL_VERSION=3.0.22-1~deb12u2
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ocserv=${OCSERV_VERSION} openssl=${OPENSSL_VERSION} \
+    && rm -rf /var/lib/apt/lists/*
+RUN openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 3650 -subj /CN=ocui-it -keyout /etc/ocserv/server-key.pem -out /etc/ocserv/server-cert.pem
+COPY it-user.env /tmp/it-user.env
+RUN . /tmp/it-user.env && printf %s\\n%s\\n $IT_PASSWORD $IT_PASSWORD | ocpasswd -c /etc/ocserv/ocpasswd $IT_USER && rm /tmp/it-user.env
+COPY ocserv.conf /etc/ocserv/ocserv.conf
+EXPOSE 443/tcp
+CMD ["ocserv", "--foreground", "-c", "/etc/ocserv/ocserv.conf"]
