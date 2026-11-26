@@ -36,12 +36,13 @@ restarted Agent finds a Tunnel that is still running.
   - Status line: `Disconnected` / `Connecting to <name>…` / `<name> · <ip> · up 1h 23m` /
     `Disconnecting…` / `Error: <reason text>` (from 007's `Exited` reason) /
     `Helper not running` (socket unreachable).
+  - Reason texts (closed, by `ExitReason` kind, never from event strings): `AuthFailed` → `authentication failed`; `CertUntrusted` → `server certificate not trusted`; `CertMismatch` → `server fingerprint mismatch`; `CookieRejected` → `session cookie rejected`; `Exited` → `openconnect exited`. Notices (closed): Keychain `Other` / `InvalidInput` / `InvalidCookie` → `Keychain error`; `Refused{OpenconnectUnavailable}` → `Error: openconnect unavailable`; `Refused{SpawnFailed}` → `Error: openconnect could not start`. Unknown Profile id: `Connecting (unknown Profile)…` / `Connected (unknown Profile)` (no IP, no uptime), plus an enabled `Disconnect` item after the Profile items while the active id matches no Profile.
   - Profile item: label = name; click while idle → connect; the active one shows a checkmark and
     the label `Disconnect <name>`; other Profiles are disabled while one is connecting,
     connected or disconnecting.
 - Icon: five template icons drawn in code (22 px): disconnected (outline ring), connecting
   (ring alternating with a dot ring every 500 ms, only while Connecting), connected (filled
-  ring), reconnecting (dashed ring; driven by 010), error (ring with a slash).
+  ring), reconnecting (dashed ring; driven by 010), error (ring with a slash). `Helper not running` uses the error icon; `Disconnecting…` uses the disconnected icon (static).
 - Connect: read the password with 004 on a worker; none stored → status `No saved password for
 <name>` (012 adds the prompt); else `Connect { profile, secret: Password }`. Disconnect →
   `Disconnect {}` and 008's `KeeperMsg::UserDisconnect` (the keeper deletes the cookie). Every user
@@ -75,7 +76,7 @@ restarted Agent finds a Tunnel that is still running.
   runs only while Connecting.
 - Stored data: none new. The password is read just in time, held as `SecretString`, dropped
   after the `Connect` frame is written.
-- Processes and IPC: IPC v2 `Subscribe`, `Connect`, `Disconnect`, `Status` (006/007/008).
+- Processes and IPC: IPC v2 `Subscribe` (its first event is the current state), `Connect`, `Disconnect` (006/007/008).
 - OS states: Helper not running → status `Helper not running`, Profile items disabled, client
   retries; Helper restarts → resubscribe; Agent restart with a Tunnel up → reattach; a second
   Agent instance → out of scope (P2 single-instance, 000.01 Known limit 9).
@@ -108,7 +109,7 @@ restarted Agent finds a Tunnel that is still running.
   `up Xh Ym` (or `up Xm`) form, refreshed at most once a minute (FR-MENU-002).
 - `View logs` opens 003's log directory (FR-LOG-001).
 - `Quit` with no Tunnel exits 0; with a Tunnel the alert appears; `Disconnect and Quit` sends
-  `Disconnect` (and 008's `KeeperMsg::UserDisconnect`), waits for `Idle` (up to 20 s) and exits 0; `Quit and Keep VPN Running` exits 0
+  `Disconnect` (and 008's `KeeperMsg::UserDisconnect`), waits for `Idle` or `Exited` (up to 20 s) and exits 0; `Quit and Keep VPN Running` exits 0
   with the Tunnel up; `Cancel` keeps running (FR-MENU-002, NFR-REL-001).
 - Starting the Agent while the Helper reports `Connected` shows that Profile as active with the
   right IP within one event (NFR-REL-001).
@@ -133,6 +134,12 @@ restarted Agent finds a Tunnel that is still running.
   1. Two Agent instances would both show the menu (single-instance is P2).
   2. Until 010, an unexpected exit is shown as an error and not retried.
   3. Until 012, a missing or wrong password can't be entered from the menu.
+  4. The `Reconnecting` icon is drawn and tested, but no input in 009 produces it; 010 adds it.
+  5. The Agent does not check the Helper's identity (peer uid or code signature); release builds use only the production socket in the root-owned `0755` directory, and Guard 1 bounds what any peer can make the menu show.
+  6. `HANDSHAKE_DEADLINE` (5 s) and `COMMAND_DEADLINE` (30 s) are chosen constants, not measured against a real gateway; a `Connect` whose Helper-side start takes longer reports `Failed` while the stream still shows the real state.
+  7. A structural menu change (enablement, labels) while the menu is open replaces the `NSMenu`; what AppKit does with an open menu then is not verified (status-only changes use `set_text`).
+  8. Profiles are read once at start; edits by another process are not seen until 011 calls `set_profiles`.
+  9. While the Quit alert is open (modal), Helper events queue and are applied after it closes.
 
 ## 8b. Hostile shapes
 

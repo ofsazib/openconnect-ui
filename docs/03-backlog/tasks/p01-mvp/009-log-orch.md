@@ -4,16 +4,24 @@ task: 009 · branch: task/009-tray-menu-with-connection-state-per-profile-connec
 
 ## Timeline
 
-| When             | Step | Agent (model, mode) | Result                                        | Duration | Log | Commit | Note                                   |
-| ---------------- | ---- | ------------------- | --------------------------------------------- | -------- | --- | ------ | -------------------------------------- |
-| 2026-11-26 13:01 | 0    | orchestrator        | pre-flight OK (003, 008 Merged to dev, no PR) |          |     |        |                                        |
-| 2026-11-26 14:04 | 1    | orchestrator        | branch cut from origin/dev; In Progress       |          |     |        | host slept 13:01–14:04 before this row |
+| When             | Step | Agent (model, mode)                   | Result                                        | Duration | Log                    | Commit  | Note                                                                                                                                                                                                                                                                    |
+| ---------------- | ---- | ------------------------------------- | --------------------------------------------- | -------- | ---------------------- | ------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 2026-11-26 13:01 | 0    | orchestrator                          | pre-flight OK (003, 008 Merged to dev, no PR) |          |                        |         |                                                                                                                                                                                                                                                                         |
+| 2026-11-26 14:04 | 1    | orchestrator                          | branch cut from origin/dev; In Progress       |          |                        |         | host slept 13:01–14:04 before this row                                                                                                                                                                                                                                  |
+| 2026-11-26 14:13 | 2    | task-implementer (Opus, build, fresh) | plan                                          | 9m       | 009-log-plan.md        | dac39cc | plan T01–T45; rulings R1–R9 for plan review; D1–D3 task-doc edits proposed                                                                                                                                                                                              |
+| 2026-11-26 14:18 | 2    | task-reviewer (Opus, plan)            | plan review: FAIL                             | 4m       | 009-log-rev-r1-plan.md |         | R1–R4, R6, R7, R9 accept; R5→F1, R8→F2; F1 silent Helper hides tray, F2 release --socket, F3 drop→UI table, F4 Keychain main-thread test, F5 --ping-helper thread, F6 cookie delete on quit, F7 Profile-load outcomes; F8 wording applied by orchestrator (D1 accepted) |
 
 ## Decisions
 
 - 2026-11-26 13:01 — run level: quick — human did not say full.
 - 2026-11-26 13:01 — plan review: yes — trigger: estimate 5 ≥ 3.
+- 2026-11-26 14:18 — plan review r1 FAIL: applied F8 wording (§2 reason/notice/unknown-Profile texts, Icon bullet, AC7 `Exited`, Known limits 4–9) and D1 (§4c IPC line) to the task doc; F8's §2 Reattach sentence waits for F1's plan fix (status text not chosen yet); limit 5 assumes F2's debug-only fix.
+- 2026-11-26 14:18 — plan review note (`pending` flag cleared by an unrelated state event) — accept — the Helper answers `AlreadyConnected`; reviewer accepted.
+- 2026-11-26 14:18 — plan review note (`MenuId::parse` accepts every `ProfileId::parse` form) — accept — clicks are re-checked against the current menu.
+- 2026-11-26 14:18 — plan review note (subscription silent after its first event shows a stale state) — defer to 010 (auto-reconnect / liveness); implementer to add it as a Known limit text in the plan fix.
 
 ## Related logs
 
 - [009-log-usage.md](009-log-usage.md)
+- [009-log-plan.md](009-log-plan.md)
+- [009-log-rev-r1-plan.md](009-log-rev-r1-plan.md)
