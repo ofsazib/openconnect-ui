@@ -84,9 +84,10 @@
 //! The user attempt is set by a menu `Connect` click only (the prompt's own `Connect`, through
 //! [`UiModel::begin_prompt_connect`], is followed by the prompt itself). It is cleared by
 //! (closed list): `Connected` of any Profile; `Connecting` of another Profile; `Exited` of its
-//! Profile or `Idle` after its `Connecting` (an `Exited` / `Idle` before it is the start state
-//! re-sent and is ignored); `Exited` of another Profile; `Disconnecting`; a `Disconnect` click;
-//! its click's outcome other than `Sent`.
+//! Profile, `Idle` or `Suspended` of any Profile (task 014) after its `Connecting` (an
+//! `Exited` / `Idle` / `Suspended` before it is the start state re-sent and is ignored);
+//! `Exited` of another Profile; `Disconnecting`; a `Disconnect` click; its click's outcome other
+//! than `Sent`. A `Suspended` never asks for the password.
 //!
 //! While the prompt is open ([`UiModel::set_prompt_open`]) every Profile item that would
 //! connect or disconnect and the `Disconnect` item are disabled. A password the prompt could not
@@ -412,15 +413,19 @@ impl UiModel {
     }
 
     /// Starts the password prompt's `Connect` of `p` as a click (task 012): `Some(id)` when a
-    /// menu `Connect` of `p` would be allowed now (link up with `Idle` or `Exited`, no click in
-    /// flight, no Quit wait, the Reconnect policy not attempting, `p` known); `None` otherwise.
-    /// It records the pending click only, not a user attempt.
+    /// menu `Connect` of `p` would be allowed now (link up with `Idle`, `Exited` or `Suspended`
+    /// (task 014), no click in flight, no Quit wait, the Reconnect policy not attempting, `p`
+    /// known); `None` otherwise. It records the pending click only, not a user attempt.
     pub fn begin_prompt_connect(&mut self, p: ProfileId) -> Option<ClickId> {
         let allowed = self.quitting.is_none()
             && self.pending.is_none()
             && matches!(
                 self.state(),
-                Some(TunnelState::Idle {} | TunnelState::Exited { .. })
+                Some(
+                    TunnelState::Idle {}
+                        | TunnelState::Exited { .. }
+                        | TunnelState::Suspended { .. }
+                )
             )
             && !self
                 .reconnecting()
@@ -469,7 +474,7 @@ impl UiModel {
                 }
                 Vec::new()
             }
-            TunnelState::Idle {} => {
+            TunnelState::Idle {} | TunnelState::Suspended { .. } => {
                 if a.connecting_seen {
                     self.attempt = None;
                 }

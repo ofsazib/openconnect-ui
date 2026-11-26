@@ -654,9 +654,10 @@ impl Controller {
         }
     }
 
-    /// Stops the workers: stops the system monitors (task 014), drops the Settings state and joins the Settings worker and then the
-    /// login-item worker (their queued jobs run first), ends the subscription, shuts the runtime down (its tasks are dropped,
-    /// with their keeper senders), then drains and joins the cookie keeper, so every queued
+    /// Stops the workers: stops the system monitors (task 014), ends the subscription, drops the
+    /// Settings state and the password prompt (task 012), joins the Settings worker and then the
+    /// login-item worker (their queued jobs run first), shuts the runtime down (its tasks are
+    /// dropped, with their keeper senders), then drains and joins the cookie keeper, so every queued
     /// cookie delete (the `UserDisconnect` of `Disconnect and Quit`) runs before this returns.
     /// Runs on the main thread at exit; a Keychain prompt raised by a queued delete holds it.
     /// Returns the keeper's state (`None` when its thread panicked).
