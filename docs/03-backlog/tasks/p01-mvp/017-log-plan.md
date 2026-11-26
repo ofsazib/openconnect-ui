@@ -221,3 +221,47 @@ Redone after the plan fix (round 1 plan review).
 | F2         | busy row asserts exit 1, reason line one of `CPU over budget` / `RSS and CPU over budget`, parsed CPU mean > 0.50; new control row (no busy env, CPU mean ≤ 0.50) kept only after 5 green runs, else removed with Known limit 8 (text in the row)                                                                                                                                                                      |
 | F3         | `make perf` recipe's last line is `env -u PERF_SETTLE_SECS -u PERF_WINDOW_SECS bash scripts/app-perf.sh …`; D3 reworded; guard G12; Test table row `make_perf_clears_the_test_knobs` (`make -n perf` token parse); probe row; DF9 states it                                                                                                                                                                            |
 | F4, F5, F6 | applied by the orchestrator (231c5a9); DF1/DF2 rows point at that commit                                                                                                                                                                                                                                                                                                                                               |
+
+## Fix Round 2
+
+Review log: `017-log-rev-r1.md` (F1 blocking; F2 wording applied by the orchestrator in 903ec71). `approach: change`.
+
+### Class-level fix planning
+
+| finding | rule broken                                                                                            | class                                                                         | approach (chosen)                                                                                                                                                                                                                                          | fix                                                                                                                                                                                                                   |
+| ------- | ------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| F1      | `general.md` → _Guards_: the default branch refuses; G6 checked a prefix (first line) of `ps`'s output | a parsed check of tool output that reads a prefix instead of the whole output | **closed list plus stated limits**: a closed character allow-list over the whole output (`0123456789`, `.`, ` `) before the two-field split; the default branch (`*[!0123456789.\ ]*) die`) refuses every other character, including ones the tests define | `scripts/app-perf.sh` loop: `case $line in *[!0123456789.\ ]*) die "cannot read ps output '$line'" ;; esac` before `read -r -a fields`; header exit-2 text narrowed to "ps output other than one line of two numbers" |
+
+Guard G6 (updated): mechanism = character allow-list over the whole `$(ps …)` output, then exactly two fields, RSS `^[0-9]{1,9}$`, CPU `^[0-9]{1,4}(\.[0-9]{1,2})?$`; default branch = `scripts/app-perf.sh` `case` arm `*[!0123456789.\ ]*) die` → exit 2; tested with test-defined bytes (BEL `\u{7}`, `\u{661}`).
+
+### Sibling table (from the review, plus own)
+
+| shape                                                                                                                                                     | expected                                                          | test                                                      |
+| --------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------- | --------------------------------------------------------- |
+| ps `20480 0.1\n99999 99.9\n` (reviewer probe)                                                                                                             | exit 2 `cannot read ps output '20480 0.1\n99999 99.9'`, no stdout | `perf_refuses_a_second_ps_line`                           |
+| ps `20480 0.1\n99999 99.9`, `\n20480 0.1`, `20480 0.1\n \n`, `20480\t0.1`, `20480 0.1\r`, `+20480 0.1`, `20480 0.1%`, `20480 0.1\u{7}`, `20480 \u{661}.1` | exit 2 `cannot read ps output`, no `perf: PASS`                   | `perf_reads_the_whole_ps_output` (refused rows)           |
+| ps `20480 0.1`, `20480 0.1\n`, `20480 0.1\n\n`, `  20480   0.1  `                                                                                         | exit 0, `RSS peak 20.0 MB`, `perf: PASS`                          | `perf_reads_the_whole_ps_output` (accepted rows)          |
+| knobs `5\n`, `\n5`, `5\n6` (env value parser, same class: whole value vs a line)                                                                          | exit 2 `<NAME>=<value> is not a whole number 1..600`              | `perf_refuses_bad_settings` (rows added)                  |
+| launchctl `Aqua\nAqua`                                                                                                                                    | refused (whole-string equality)                                   | existing `perf_needs_a_gui_session`; reviewer P6          |
+| rustup target list (every line compared exactly)                                                                                                          | not a prefix read                                                 | existing `check_x86_names_host_tools_when_target_missing` |
+| vtool `-show-build` (awk over every line), `lipo -archs` (all words, sorted, exact)                                                                       | not a prefix read                                                 | existing `bundle_check` tables                            |
+
+### Test Table (fix round 2)
+
+| source                    | test                                                                                                                                                                                                | status |
+| ------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------ |
+| F1 (needs permanent test) | `perf_refuses_a_second_ps_line`: the reviewer's probe → exit 2, stderr contains `perf: cannot read ps output '20480 0.1\n99999 99.9'`, stdout empty; red on 7f6eef2's script (exit 0, `perf: PASS`) | pass   |
+| F1 class                  | `perf_reads_the_whole_ps_output`: 10 refused rows → exit 2 + `cannot read ps output`; 4 accepted rows → exit 0 + `RSS peak 20.0 MB` + `perf: PASS`; red on the old script                           | pass   |
+| F1 class sibling (knobs)  | `perf_refuses_bad_settings` + `5\n`, `\n5`, `5\n6`                                                                                                                                                  | pass   |
+
+### Known limits (added)
+
+| #    | limit                                                                                                                                                    |
+| ---- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| F1-1 | bash drops NUL bytes from `$(…)` before the check, so a `ps` output with a NUL inside a valid line is read without it (the script's comment states this) |
+
+### Step-by-Step
+
+1. `scripts/app-perf.sh`: the `case` allow-list above, before `read -r -a fields`; header exit text.
+2. `crates/agent/tests/perf_check.rs`: `Fakes::raw_ps(raw)` (fake `ps` = `cat` of a file holding `raw` byte for byte); tests `perf_reads_the_whole_ps_output`, `perf_refuses_a_second_ps_line`; knob rows.
+3. Red check on the old script, green on the new; fmt, clippy (both feature sets), `perf_check`, `make security`.
