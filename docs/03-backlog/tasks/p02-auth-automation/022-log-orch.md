@@ -9,12 +9,16 @@ task: 022 · branch: task/022-default-profile-and-connect-on-launch · security_
 | 2026-11-26 21:37 | 0 | orchestrator | pre-flight OK | | | | worktree slot 2; 021 Merged to dev; no PR or branch for 022 |
 | 2026-11-26 21:37 | 1 | orchestrator | branch cut, status In Progress | | | | from origin/dev cd7c9ed |
 | 2026-11-26 23:04 | 2 | task-implementer (Opus, build, fresh) | plan | 87m | 022-log-plan.md | 3083d65 | plan review: yes |
+| 2026-11-26 23:08 | 2 | task-reviewer (Opus, plan) | plan review: FAIL | 3m | 022-log-rev-r1-plan.md | | F1–F4 normal; F5, F6 wording applied by orchestrator |
 
 ## Decisions
 
 - 2026-11-26 21:37 — run level: quick — the launch message did not say `full`.
 - 2026-11-26 21:37 — plan review: triggered — `estimate` is 3 (≥ 3).
+- 2026-11-26 23:08 — plan review r1 FAIL: applied wording F5 (task doc §2, §4c, §8 Known limits 3–7; plan Doc fixes rows) and F6 (plan Siblings row) as written. Claims line task doc:109 ("Writes never follow a link") cleared by the plan's atomic temp-file + rename write, which replaces a link rather than following it; build review checks it. Prettier not run with --write on the plan/review logs: unpadded tables are the repo's convention (task 033 commit dd51566); task doc passes.
+- 2026-11-26 23:08 — notes N1 (log a `Skip::NotIdle` tag) and N2 (cancelled drop leaves policy Idle → launch connects): accept, passed to the implementer to fold into the plan.
 
 ## Related logs
 
 - [022-log-usage.md](022-log-usage.md), [022-log-plan.md](022-log-plan.md)
+- [022-log-rev-r1-plan.md](022-log-rev-r1-plan.md)

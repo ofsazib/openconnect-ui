@@ -244,7 +244,7 @@ All `status: planned`. "core" = `crates/core`, "agent" = `crates/agent`.
 | Settings `Delete` (only Profile remover) | default disappears | reconcile (D4) | T19 |
 | `Load` job / external edit of `profiles.toml` | default may dangle | read as unset; cleared at next save | T13, T20 |
 | Import (`add_many`), Duplicate, Save update | write `profiles.toml`, ids kept | reconcile runs, no change when listed | T20 |
-| other writers of `settings.toml` | — | none (grep `settings.toml` in `crates/`: only this task) | — |
+| a second Agent instance (task §8) | writes settings.toml | atomic rename, last write wins; no lock | Known limit 7 (F5 text) |
 
 ## Outbound order
 
@@ -272,14 +272,16 @@ N/A — no outbound call or job; the connect is 009's existing path.
 | `docs/01-technical-specs/01-architecture/architecture.md:46` (after the `reconnect.toml` bullet) | — | `- settings.toml in the same directory — owned by the Agent; the app settings (the Default Profile id and Connect on launch, task 022); versioned serde; written atomically; no secrets.` |
 | `docs/01-technical-specs/01-architecture/architecture.md:18` (core list) | — | `  settings/     settings.toml codec and store (Default Profile, Connect on launch)` and `  launch        the connect-on-launch rule, pure` |
 | `docs/01-technical-specs/01-architecture/openconnect-ui-technical-specification-v01.md:28` | `` `profiles.toml` and the Reconnect policy's `reconnect.toml` (Application Support) `` | `` `profiles.toml`, the Reconnect policy's `reconnect.toml` and the app settings' `settings.toml` (Application Support) `` |
-| `docs/01-technical-specs/05-security/threat-model.md:23,29,39` | `` Agent ⇄ `profiles.toml` `` / `` `profiles.toml` (and later…) `` / `` `profiles.toml`, openconnect output `` | add `` `settings.toml` `` beside `` `profiles.toml` `` in each |
+| `docs/01-technical-specs/05-security/threat-model.md:23` | `` Agent ⇄ `profiles.toml`. `` | `` Agent ⇄ `profiles.toml` and `settings.toml`. `` |
+| `threat-model.md:29` | `` - `profiles.toml` (and later, imported AnyConnect XML / command lines). `` | `` - `profiles.toml`, `settings.toml` (and later, imported AnyConnect XML / command lines). `` |
+| `threat-model.md:39` | `` `profiles.toml`, openconnect output `` | `` `profiles.toml`, `settings.toml`, openconnect output `` |
 | `crates/core/src/lib.rs:1-13` (crate docs) | module list | add `the app settings file ([`settings`], Unix store)` and `the connect-on-launch rule ([`launch`])` |
 | `crates/agent/src/profiles.rs:1-3` | `names the same directory for the Reconnect policy's cancelled-drop marker` | `… marker (reconnect.toml, task 010) and the app settings (settings.toml, task 022)` |
 | `crates/agent/src/ui/controller.rs` module docs | — | a task 022 paragraph: the launch rule and its messages |
 | `crates/agent/src/runtime/settings_worker.rs` module docs | job list | add `App` jobs and the reconcile rule (D4) |
 | `crates/core/src/ui_model/mod.rs` module docs | label rules | add the `★ <name>` rule (D2) and `on_launch_connect` |
 | `crates/core/src/settings_model/mod.rs` allow-list table | four rows | add the three new messages per the table above |
-| task doc §8 (orchestrator) | — | add Known limits 3, 4, 7 |
+| task doc §2, §4c, §8 (orchestrator) | — | applied by the orchestrator from 022-log-rev-r1-plan.md F5 (Known limits 3–7) |
 
 ## Step-by-Step Instructions
 
