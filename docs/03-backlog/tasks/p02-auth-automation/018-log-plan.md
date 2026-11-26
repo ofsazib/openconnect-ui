@@ -433,9 +433,9 @@ The kind comes from the filtered label (D9). Matching works on **tokens**: the l
 | # | kind | rule | result |
 | --- | --- | --- | --- |
 | K1 | `CertQuestion` | label starts with `Enter 'yes' to accept` (openconnect 9.21's C-locale text, pinned by `LC_ALL=C`) | refused: teardown, reason = recorded failure, else `UnexpectedPrompt` |
-| K2 | `SecretField` | tokens contain `password`, `passwd` or `passphrase`, except where `password` follows `second` directly (AnyConnect's second-factor field `Second Password:`) | refused (same teardown); never shown, so a password is never typed into the unmasked field |
+| K2 | `SecretField` | tokens contain `password`, `passwd` or `passphrase`, except where `password` directly follows `second` or `time` (`Second Password:`, `One-time password:`, `One Time Password:`); the exception applies to **every** `password` token separately (each must be paired), so `Time-based password or Password:` still refuses | refused (same teardown); never shown, so a password is never typed into the unmasked field |
 | K3 | `IdentityField` | tokens contain `username`, `user`, `login`, `group`, `realm` or `domain` | refused (same teardown) |
-| K4 | `Code` | tokens contain `code`, `passcode`, `tokencode`, `otp`, `totp`, `token`, `pin`, `response`, `verification`, `challenge`, `2fa`, `mfa` or `authenticator`, or the pair `second password` | answered: the D3 cell → `OtpRequested` |
+| K4 | `Code` | tokens contain `code`, `passcode`, `tokencode`, `otp`, `totp`, `token`, `pin`, `response`, `verification`, `challenge`, `2fa`, `mfa` or `authenticator`, the token `onetimepassword`, or the pairs `second password` and `time password` | answered: the D3 cell → `OtpRequested` |
 | K5 | `Other` | anything else, including a label whose tokens match none of K1–K4 (non-English labels such as `Bestätigungscode:` tokenise to `best`, `tigungscode`) | refused (same teardown) |
 
 K1–K3 run before K4, so `Username or code:` and `Password or code:` are refused. A refused kind
@@ -457,7 +457,7 @@ enum is `#[non_exhaustive]`-free and internal.
 
 | source | test | red / green assertions | status |
 | --- | --- | --- | --- |
-| F1, D22 | T90 `prompt::kind_rows` | `Enter 'yes' to accept, 'no' to abort; anything else to view: ` → `CertQuestion`; `Password:`, `password: `, `New password:`, `Passphrase:`, `Password or code:` → `SecretField`; `Second Password:` → `Code`; `Username:`, `GROUP: [a\|b]:`, `Login:`, `Username or code:` → `IdentityField`; `Verification code: `, `Response:`, `PIN:`, `OTP:`, `Token:`, `Passcode:`, `Enter your 2FA challenge:` → `Code`; `Continue:`, `Bestätigungscode:`, `:` → `Other` | planned |
+| F1, D22 | T90 `prompt::kind_rows` | `Enter 'yes' to accept, 'no' to abort; anything else to view: ` → `CertQuestion`; `Password:`, `password: `, `New password:`, `Passphrase:`, `Password or code:` → `SecretField`; `Second Password:`, `One-time password:`, `One Time Password:`, `OneTimePassword:` → `Code`; `Time-based password or Password:` → `SecretField`; `Username:`, `GROUP: [a\|b]:`, `Login:`, `Username or code:` → `IdentityField`; `Verification code: `, `Response:`, `PIN:`, `OTP:`, `Token:`, `Passcode:`, `Enter your 2FA challenge:` → `Code`; `Continue:`, `Bestätigungscode:`, `:` → `Other` | planned |
 | G1a | T91 `prompt::proptest_kind_default_refuses` | labels generated in the test from tokens not in K4 (plus random separators) → never `Code`; adding one K2/K1/K3 token to a K4 label → not `Code` | planned |
 | G1a, F1 | T92 `mach::only_code_kind_answered` | in the D3 cell, every `PromptKind` → only `Code` yields `RequestOtp`; others → `Stopping{exit: failure or UnexpectedPrompt}`, no `RequestOtp` | planned |
 | G1b, F1 | T93 `actor::openconnect_env_pins_c_locale` (+ `tunnel_e2e.rs:195`, `tunnel/tests.rs:198/1109` updated) | the fake's recorded env (coverage vars filtered) is exactly `PATH=…`, `STDBUF1=L`, `LC_ALL=C`; a Helper started with `LANG=de_DE.UTF-8` and `LC_ALL=de_DE.UTF-8` in its own env still gives the child `LC_ALL=C` and no `LANG` | planned |
@@ -477,7 +477,7 @@ that `UnexpectedPrompt` comes from the `before_secret` arm: the label is swapped
 
 12. A code prompt whose label has none of K4's tokens, or also has a K1–K3 token, is refused: the run ends `UnexpectedPrompt` (as it ended `Exited` before 018). This includes every non-English label without `code`, `otp`, `pin`, `token` … as a separate word. K4's token list is the closed list to extend.
 13. "Before the password was written" means: the line's first byte was read by the Helper's stderr drain before the gate was set. A prompt openconnect wrote before the password but the drain read after the write began is taken as after it. The pinned openconnect reads `--passwd-on-stdin` before it connects, so only a non-openconnect binary shows this; K3 refuses `Username:` either way.
-14. A gateway field whose label holds a K4 token but is not a code (for example `Enter the code word of your PIN letter:` for a secret question) is answered through the dialog; the label is shown.
+14. A gateway field whose label holds a K4 token or the pair `second password`/`time password` but is not a code (for example `Enter the code word of your PIN letter:`, or an AnyConnect `Second Password:` field that holds a second static password) is answered through the dialog, unmasked; the label is shown.
 
 ### Doc fixes added (exact old → new)
 
@@ -512,3 +512,14 @@ that `UnexpectedPrompt` comes from the `before_secret` arm: the label is swapped
 | 7 Doc fixes | pass | `grep -n "STDBUF1" docs/01-technical-specs/07-coding-standards/app.md crates/helper/src/platform/process.rs` → app.md:114, process.rs:4-5 and 39-41 (rows added). `grep -n "First \`Prompt\`\|second unanswered\|prompt in a cookie" <task doc>` → §2 l.33-36 and §8b (rows added). The §8 last bullet (73c5e72) is replaced, not appended. |
 | 8 Outbound order | pass | unchanged; the kind is decided in the machine before `RequestOtp`, and no write happens for a refused kind |
 | 9 Stale text | pass | D3, D4 and G1 cells carry their amendment notes. No open decision: D22 is built as written; a different token list is plan review's call. |
+
+## Plan fix 2
+
+Review: `018-log-rev-r1-plan2.md` (F4; F5 applied by the orchestrator).
+
+| finding | what changed |
+| --- | --- |
+| F4 — K2 refused `One-time password:` | D22 K2: the exception covers every `password` token that directly follows `second` or `time` (each token paired separately); K4 gains the token `onetimepassword` and the pairs `second password` / `time password`; T90 rows `One-time password:`, `One Time Password:`, `OneTimePassword:` → `Code`, `Time-based password or Password:` → `SecretField`; KL14 replaced by the review's text. |
+| non-blocking | T93 filters the coverage runtime's variables by exact name from a closed list in the test (no prefix match). P17 logs one kind: `otp_write_failed` (also for a missing stdin, `error = "no_stdin"`). |
+
+Self-review re-run for the changed rows: item 2 (kinds) — the K2 exception and K4 now name the same pairs, every `password` token is paired or refused (T90 rows); item 5 — KL14 text updated (task doc row applied by the orchestrator); other items unchanged.
