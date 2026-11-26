@@ -5,6 +5,7 @@ pub mod connect;
 pub mod cookies;
 pub mod helper_client;
 pub mod lazy_store;
+pub mod settings_worker;
 
 use std::io::Write;
 use std::time::Duration;
@@ -31,6 +32,10 @@ pub enum UiMsg {
     DisconnectDone(ClickId),
     /// Time passed (the event loop woke up).
     Tick,
+    /// The Settings window sent this message (task 011).
+    Settings(ocui_core::settings_model::SettingsMsg),
+    /// The Settings worker finished a job (task 011).
+    SettingsDone(Box<ocui_core::settings_model::JobResult>),
 }
 
 /// Where workers send [`UiMsg`]s: the event-loop proxy in the app, a channel in tests.

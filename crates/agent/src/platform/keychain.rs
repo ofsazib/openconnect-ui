@@ -16,7 +16,7 @@
 //!   the OS open the keychain's database; a path that is not a regular file, or a file the OS can't
 //!   open as a keychain, is refused with a [`KeychainOpenError`].
 //!
-//! The four store calls of the whole process run one at a time (one process-wide lock held for
+//! The store calls of the whole process run one at a time (one process-wide lock held for
 //! the whole call): the Security framework's file-keychain code deadlocked when four threads of
 //! one process deleted, added and updated one item of one keychain at once (task 004 round 2, 3
 //! of 51 runs). Overlapping calls from other processes are handled in
@@ -166,6 +166,19 @@ impl KeychainStore {
             last = Fail::os(e);
         }
         Err(last)
+    }
+
+    /// Whether an item of `account` exists, by an attribute-only search (no item data is
+    /// loaded, so the secret never enters the process for this call).
+    fn exists_inner(&self, account: &AccountName) -> Result<bool, Fail> {
+        let kc = self.keychain()?;
+        let mut q = query(&kc, Some(account));
+        q.load_attributes(true).limit(Limit::Max(1));
+        match q.search() {
+            Ok(found) => Ok(!found.is_empty()),
+            Err(e) if is_gone(e.code()) => Ok(false),
+            Err(e) => Err(Fail::os(e)),
+        }
     }
 
     fn delete_inner(&self, account: &AccountName) -> Result<(), Fail> {
@@ -360,6 +373,15 @@ impl CredentialStore for KeychainStore {
             password.expose_secret().as_bytes(),
         );
         log_call("set", id, r.as_ref().map(|()| None));
+        r.map_err(|f| f.error)
+    }
+
+    /// The attribute-only lookup of `exists_inner` (task 011): no item data is loaded.
+    fn has_password(&self, id: ProfileId, username: &Username) -> Result<bool, CredentialError> {
+        off_main_thread();
+        let _one = one_call_at_a_time();
+        let r = self.exists_inner(&AccountName::new(id, username));
+        log_call("has_password", id, r.as_ref().map(|_| None));
         r.map_err(|f| f.error)
     }
 

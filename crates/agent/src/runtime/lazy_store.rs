@@ -7,7 +7,7 @@ use ocui_core::credentials::{CredentialError, CredentialStore, Password, Session
 use ocui_core::profile::{ProfileId, Username};
 
 /// A [`CredentialStore`] that calls `open` on its first store call and keeps the store; an
-/// `open` error is that call's error and the next call opens again. Each of its seven methods
+/// `open` error is that call's error and the next call opens again. Each of its eight methods
 /// panics on the main thread in debug builds (`keychain on the main thread`), before `open`.
 pub struct LazyStore<S, F> {
     open: F,
@@ -53,6 +53,9 @@ where
     }
     fn set(&self, id: ProfileId, username: &Username, p: &Password) -> Result<(), CredentialError> {
         self.store()?.set(id, username, p)
+    }
+    fn has_password(&self, id: ProfileId, username: &Username) -> Result<bool, CredentialError> {
+        self.store()?.has_password(id, username)
     }
     fn delete(&self, id: ProfileId, username: &Username) -> Result<(), CredentialError> {
         self.store()?.delete(id, username)
@@ -102,6 +105,7 @@ mod tests {
         lazy.set(id, &user, &pw).unwrap();
         assert_eq!(calls.load(Ordering::SeqCst), 2);
         assert_eq!(lazy.get(id, &user).unwrap().expose_secret(), "pw");
+        assert_eq!(lazy.has_password(id, &user), Ok(true));
         assert_eq!(lazy.delete_cookie(id), Err(CredentialError::NotFound));
         assert_eq!(lazy.delete_all_for_profile(id), Ok(1));
         assert_eq!(calls.load(Ordering::SeqCst), 2);

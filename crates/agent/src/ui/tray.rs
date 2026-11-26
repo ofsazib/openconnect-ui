@@ -42,6 +42,8 @@ pub struct TrayOptions {
     pub profiles: Vec<Profile>,
     /// `true` when they could not be read.
     pub profiles_unreadable: bool,
+    /// The Profile store for the Settings window's worker.
+    pub profile_repo: Box<dyn crate::runtime::settings_worker::ProfileRepo>,
     /// The log folder `View logs` opens.
     pub log_dir: Option<PathBuf>,
     /// Test-only: quit through the menu-event path once the item exists.
@@ -248,6 +250,7 @@ pub fn run(opts: TrayOptions) -> Result<u8> {
         profiles: opts.profiles,
         profiles_unreadable: opts.profiles_unreadable,
         store,
+        profile_repo: opts.profile_repo,
         desktop: Box::new(desktop),
         sink: Arc::new(ProxySink(Mutex::new(proxy.clone()))),
         log_dir: opts.log_dir,

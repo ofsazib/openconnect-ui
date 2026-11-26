@@ -209,6 +209,7 @@ fn harness(
         profiles,
         profiles_unreadable: false,
         store,
+        profile_repo: Box::new(agent::runtime::settings_worker::UnavailableRepo),
         desktop: Box::new(desktop.clone()),
         sink: Arc::new(ChanSink(Mutex::new(tx))),
         log_dir,

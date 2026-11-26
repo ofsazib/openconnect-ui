@@ -1,0 +1,657 @@
+//! Task 011 T28–T38: the Settings worker's rules ([`WorkerCore`]) against a real `ProfileStore`
+//! in a temp dir and a recording credential store.
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    reason = "test code: a failed unwrap is a failed test"
+)]
+
+#[path = "support/recording.rs"]
+mod recording;
+
+use agent::runtime::settings_worker::{StaleItem, UnavailableRepo, WorkerCore};
+use ocui_core::credentials::{CredentialError, CredentialStore, Password, SessionCookie};
+use ocui_core::profile::{
+    Field, FieldError, ProfileId, ProfileInput, ProfileStore, Reason, StoreError, Username,
+};
+use ocui_core::redact::{ExposeSecret, SecretString};
+use ocui_core::settings_model::{
+    Job, KeychainOp, KeychainOutcome, KeychainPlan, Outcome, PasswordStatus, ReadOnlyCause,
+    SaveTarget,
+};
+use recording::{Recording, TempRepo, call};
+
+fn u(s: &str) -> Username {
+    Username::try_from(s).unwrap()
+}
+
+fn pw(s: &str) -> Password {
+    Password::parse(SecretString::from(s.to_owned())).unwrap()
+}
+
+fn input(name: &str, user: &str) -> ProfileInput {
+    ProfileInput {
+        name: name.into(),
+        server_url: "vpn.example.com".into(),
+        protocol: Some("anyconnect".into()),
+        username: user.into(),
+        ..ProfileInput::default()
+    }
+}
+
+fn save(id: Option<ProfileId>, name: &str, user: &str, keychain: KeychainPlan) -> Job {
+    Job::Save {
+        target: id.map_or(SaveTarget::New, SaveTarget::Existing),
+        input: input(name, user),
+        keychain,
+    }
+}
+
+fn stored(creds: &Recording, id: ProfileId, user: &str) -> Option<String> {
+    creds
+        .inner
+        .get(id, &u(user))
+        .ok()
+        .map(|p| p.expose_secret().to_owned())
+}
+
+/// T28: a new Profile with Remember on: add, `set` under the new id, then the status probe.
+#[test]
+fn set_then_status() {
+    let mut repo = TempRepo::new();
+    let creds = Recording::new();
+    let mut core = WorkerCore::new();
+    let r = core.run(
+        save(
+            None,
+            "Work",
+            "alice",
+            KeychainPlan::Set(pw("PLANTED-pw-011")),
+        ),
+        &mut repo,
+        creds.as_ref(),
+    );
+    let Outcome::Saved {
+        id,
+        status,
+        keychain,
+    } = r.outcome
+    else {
+        panic!("{:?}", r.outcome)
+    };
+    assert_eq!(repo.probe.take_log(), ["add"]);
+    assert_eq!(
+        creds.take_log(),
+        [
+            call("set", id, Some("alice")),
+            call("has_password", id, Some("alice"))
+        ]
+    );
+    assert_eq!(
+        (status, keychain),
+        (PasswordStatus::Stored, KeychainOutcome::Done)
+    );
+    assert_eq!(
+        stored(&creds, id, "alice").as_deref(),
+        Some("PLANTED-pw-011")
+    );
+    assert_eq!(r.list.len(), 1);
+}
+
+/// T29 (outbound order): a store refusal makes no Keychain call.
+#[test]
+fn store_refusal_zero_keychain_calls() {
+    for e in [
+        StoreError::Invalid(FieldError::new(Field::Name, Reason::NotUnique)),
+        StoreError::Io(std::io::ErrorKind::Other),
+        StoreError::ReadOnly,
+        StoreError::TooManyProfiles,
+        StoreError::Encode,
+    ] {
+        let mut repo = TempRepo::new();
+        let id = repo.seed("Work", "alice");
+        let before = repo.store.list().to_vec();
+        *repo.probe.refuse.lock().unwrap() = Some(e.clone());
+        let creds = Recording::new();
+        let r = WorkerCore::new().run(
+            save(
+                Some(id),
+                "Work",
+                "bob",
+                KeychainPlan::Move {
+                    old: u("alice"),
+                    password: Some(pw("p")),
+                },
+            ),
+            &mut repo,
+            creds.as_ref(),
+        );
+        assert_eq!(r.outcome, Outcome::SaveRefused(e.clone()), "{e:?}");
+        assert_eq!(creds.take_log(), Vec::<String>::new(), "{e:?}");
+        assert_eq!(repo.store.list(), before.as_slice());
+    }
+    // The real store's own refusals: NotFound and a case-only duplicate name.
+    let mut repo = TempRepo::new();
+    let id = repo.seed("Work", "alice");
+    let other = repo.seed("Home", "bob");
+    let creds = Recording::new();
+    let mut core = WorkerCore::new();
+    let r = core.run(
+        save(Some(other), "WORK", "bob", KeychainPlan::Set(pw("p"))),
+        &mut repo,
+        creds.as_ref(),
+    );
+    assert_eq!(
+        r.outcome,
+        Outcome::SaveRefused(StoreError::Invalid(FieldError::new(
+            Field::Name,
+            Reason::NotUnique
+        )))
+    );
+    let gone = ProfileId::new_v4();
+    let r = core.run(
+        save(Some(gone), "X", "x", KeychainPlan::Set(pw("p"))),
+        &mut repo,
+        creds.as_ref(),
+    );
+    assert_eq!(r.outcome, Outcome::SaveRefused(StoreError::NotFound(gone)));
+    assert_eq!(creds.take_log(), Vec::<String>::new());
+    let _ = id;
+}
+
+/// T30 (Guard 2): plans without a typed password never call `set`; `Remove` deletes the
+/// password only (the cookie stays).
+#[test]
+fn remember_off_never_sets() {
+    let mut repo = TempRepo::new();
+    let id = repo.seed("Work", "alice");
+    let creds = Recording::new();
+    creds.inner.set(id, &u("alice"), &pw("old")).unwrap();
+    creds
+        .inner
+        .set_cookie(id, &SessionCookie::from_bytes(b"ck").unwrap())
+        .unwrap();
+    let mut core = WorkerCore::new();
+    core.run(
+        save(Some(id), "Work", "alice", KeychainPlan::Keep),
+        &mut repo,
+        creds.as_ref(),
+    );
+    assert_eq!(creds.take_log(), [call("has_password", id, Some("alice"))]);
+    let r = core.run(
+        save(Some(id), "Work", "alice", KeychainPlan::Remove),
+        &mut repo,
+        creds.as_ref(),
+    );
+    assert_eq!(
+        creds.take_log(),
+        [
+            call("delete", id, Some("alice")),
+            call("has_password", id, Some("alice"))
+        ]
+    );
+    assert!(matches!(
+        r.outcome,
+        Outcome::Saved {
+            status: PasswordStatus::NotStored,
+            ..
+        }
+    ));
+    assert!(creds.inner.get_cookie(id).is_ok(), "the cookie stays");
+    // Remove with nothing stored: NotFound counts as done.
+    let r = core.run(
+        save(Some(id), "Work", "alice", KeychainPlan::Remove),
+        &mut repo,
+        creds.as_ref(),
+    );
+    assert!(matches!(
+        r.outcome,
+        Outcome::Saved {
+            keychain: KeychainOutcome::Done,
+            ..
+        }
+    ));
+    let r = core.run(
+        save(
+            Some(id),
+            "Work",
+            "carol",
+            KeychainPlan::DropOld { old: u("alice") },
+        ),
+        &mut repo,
+        creds.as_ref(),
+    );
+    assert!(matches!(
+        r.outcome,
+        Outcome::Saved {
+            keychain: KeychainOutcome::Done,
+            ..
+        }
+    ));
+    assert!(!creds.take_log().iter().any(|c| c.starts_with("set(")));
+}
+
+/// T31: the move steps, and a failed `get` keeps the old item.
+#[test]
+#[allow(clippy::too_many_lines, reason = "one table of move cases")]
+fn move_calls() {
+    let mut repo = TempRepo::new();
+    let id = repo.seed("Work", "alice");
+    let creds = Recording::new();
+    creds.inner.set(id, &u("alice"), &pw("old-pw")).unwrap();
+    let mut core = WorkerCore::new();
+    let r = core.run(
+        save(
+            Some(id),
+            "Work",
+            "bob",
+            KeychainPlan::Move {
+                old: u("alice"),
+                password: None,
+            },
+        ),
+        &mut repo,
+        creds.as_ref(),
+    );
+    assert_eq!(
+        creds.take_log(),
+        [
+            call("get", id, Some("alice")),
+            call("set", id, Some("bob")),
+            call("delete", id, Some("alice")),
+            call("delete_cookie", id, None),
+            call("has_password", id, Some("bob")),
+        ]
+    );
+    assert!(matches!(
+        r.outcome,
+        Outcome::Saved {
+            status: PasswordStatus::Stored,
+            keychain: KeychainOutcome::Done,
+            ..
+        }
+    ));
+    assert_eq!(stored(&creds, id, "alice"), None);
+    assert_eq!(stored(&creds, id, "bob").as_deref(), Some("old-pw"));
+    // Typed password.
+    core.run(
+        save(
+            Some(id),
+            "Work",
+            "carol",
+            KeychainPlan::Move {
+                old: u("bob"),
+                password: Some(pw("new-pw")),
+            },
+        ),
+        &mut repo,
+        creds.as_ref(),
+    );
+    assert_eq!(
+        creds.take_log(),
+        [
+            call("set", id, Some("carol")),
+            call("delete", id, Some("bob")),
+            call("delete_cookie", id, None),
+            call("has_password", id, Some("carol")),
+        ]
+    );
+    assert_eq!(stored(&creds, id, "carol").as_deref(), Some("new-pw"));
+    // Nothing to move (get → NotFound): no set, delete old and the cookie.
+    core.run(
+        save(
+            Some(id),
+            "Work",
+            "dave",
+            KeychainPlan::Move {
+                old: u("erin"),
+                password: None,
+            },
+        ),
+        &mut repo,
+        creds.as_ref(),
+    );
+    assert_eq!(
+        creds.take_log(),
+        [
+            call("get", id, Some("erin")),
+            call("delete", id, Some("erin")),
+            call("delete_cookie", id, None),
+            call("has_password", id, Some("dave")),
+        ]
+    );
+    // A failed get keeps the old item; the cookie still goes.
+    creds.fail("get", CredentialError::Locked);
+    let r = core.run(
+        save(
+            Some(id),
+            "Work",
+            "frank",
+            KeychainPlan::Move {
+                old: u("carol"),
+                password: None,
+            },
+        ),
+        &mut repo,
+        creds.as_ref(),
+    );
+    assert_eq!(
+        creds.take_log(),
+        [
+            call("get", id, Some("carol")),
+            call("delete_cookie", id, None),
+            call("has_password", id, Some("frank")),
+        ]
+    );
+    assert!(matches!(
+        r.outcome,
+        Outcome::Saved {
+            keychain: KeychainOutcome::Failed {
+                op: KeychainOp::Move,
+                error: CredentialError::Locked
+            },
+            ..
+        }
+    ));
+    assert_eq!(stored(&creds, id, "carol").as_deref(), Some("new-pw"));
+    // A failed set keeps the old item too.
+    creds.heal();
+    creds.fail("set", CredentialError::AccessDenied);
+    core.run(
+        save(
+            Some(id),
+            "Work",
+            "gina",
+            KeychainPlan::Move {
+                old: u("carol"),
+                password: None,
+            },
+        ),
+        &mut repo,
+        creds.as_ref(),
+    );
+    assert!(
+        !creds
+            .take_log()
+            .contains(&call("delete", id, Some("carol")))
+    );
+    assert_eq!(stored(&creds, id, "carol").as_deref(), Some("new-pw"));
+}
+
+/// T32 (§8): delete(old) fails half-way → retried at the next Save; `Ok` or `NotFound` clears it.
+#[test]
+fn half_move_retried() {
+    let mut repo = TempRepo::new();
+    let id = repo.seed("Work", "alice");
+    let other = repo.seed("Home", "zed");
+    let creds = Recording::new();
+    creds.inner.set(id, &u("alice"), &pw("pw")).unwrap();
+    creds.fail("delete", CredentialError::Other(-1));
+    let mut core = WorkerCore::new();
+    let r = core.run(
+        save(
+            Some(id),
+            "Work",
+            "bob",
+            KeychainPlan::Move {
+                old: u("alice"),
+                password: None,
+            },
+        ),
+        &mut repo,
+        creds.as_ref(),
+    );
+    assert!(matches!(
+        r.outcome,
+        Outcome::Saved {
+            keychain: KeychainOutcome::Failed {
+                op: KeychainOp::RemoveOld,
+                ..
+            },
+            ..
+        }
+    ));
+    assert_eq!(core.stale(), [StaleItem::Password(id, u("alice"))]);
+    creds.heal();
+    creds.take_log();
+    core.run(
+        save(Some(other), "Home", "zed", KeychainPlan::Keep),
+        &mut repo,
+        creds.as_ref(),
+    );
+    assert_eq!(creds.take_log()[0], call("delete", id, Some("alice")));
+    assert_eq!(core.stale(), []);
+    assert_eq!(stored(&creds, id, "alice"), None);
+    // A failed cookie delete is kept and retried; NotFound on the retry clears it.
+    creds.fail("delete_cookie", CredentialError::Locked);
+    core.run(
+        save(
+            Some(id),
+            "Work",
+            "carol",
+            KeychainPlan::DropOld { old: u("bob") },
+        ),
+        &mut repo,
+        creds.as_ref(),
+    );
+    assert_eq!(core.stale(), [StaleItem::Cookie(id)]);
+    creds.heal();
+    core.run(Job::Forget(other), &mut repo, creds.as_ref());
+    assert_eq!(core.stale(), []);
+}
+
+/// T33: `set` refused (`Locked`): the Profile is saved, the result says so, nothing is stored.
+#[test]
+fn locked_set() {
+    let mut repo = TempRepo::new();
+    let creds = Recording::new();
+    creds.fail("set", CredentialError::Locked);
+    let r = WorkerCore::new().run(
+        save(None, "Work", "alice", KeychainPlan::Set(pw("p"))),
+        &mut repo,
+        creds.as_ref(),
+    );
+    let Outcome::Saved {
+        id,
+        status,
+        keychain,
+    } = r.outcome
+    else {
+        panic!()
+    };
+    assert_eq!(status, PasswordStatus::NotStored);
+    assert_eq!(
+        keychain,
+        KeychainOutcome::Failed {
+            op: KeychainOp::Set,
+            error: CredentialError::Locked
+        }
+    );
+    assert_eq!(repo.store.list().len(), 1);
+    assert_eq!(repo.store.list()[0].id(), id);
+}
+
+/// T34 (Guard 3): Delete removes the store row and only this Profile's items, with two Profiles
+/// sharing a username.
+#[test]
+fn delete_isolated_to_its_profile() {
+    let mut repo = TempRepo::new();
+    let p1 = repo.seed("Work", "shared");
+    let p2 = repo.seed("Home", "shared");
+    let creds = Recording::new();
+    for p in [p1, p2] {
+        creds.inner.set(p, &u("shared"), &pw("pw")).unwrap();
+        creds
+            .inner
+            .set_cookie(p, &SessionCookie::from_bytes(b"ck").unwrap())
+            .unwrap();
+    }
+    let r = WorkerCore::new().run(Job::Delete(p1), &mut repo, creds.as_ref());
+    assert_eq!(repo.probe.take_log(), [format!("delete({p1})")]);
+    assert_eq!(creds.take_log(), [call("delete_all", p1, None)]);
+    assert_eq!(
+        r.outcome,
+        Outcome::Deleted {
+            id: p1,
+            keychain: Ok(())
+        }
+    );
+    assert!(creds.inner.get(p2, &u("shared")).is_ok());
+    assert!(creds.inner.get_cookie(p2).is_ok());
+    assert_eq!(
+        creds.inner.get(p1, &u("shared")).err(),
+        Some(CredentialError::NotFound)
+    );
+    assert_eq!(
+        creds.inner.get_cookie(p1).err(),
+        Some(CredentialError::NotFound)
+    );
+    assert_eq!(r.list.len(), 1);
+    // A refused delete makes no Keychain call; a failed Keychain delete is retried later.
+    *repo.probe.refuse.lock().unwrap() = Some(StoreError::Io(std::io::ErrorKind::Other));
+    let r = WorkerCore::new().run(Job::Delete(p2), &mut repo, creds.as_ref());
+    assert!(matches!(r.outcome, Outcome::DeleteRefused(_)));
+    assert_eq!(creds.take_log(), Vec::<String>::new());
+    *repo.probe.refuse.lock().unwrap() = None;
+    creds.fail("delete_all", CredentialError::Locked);
+    let mut core = WorkerCore::new();
+    let r = core.run(Job::Delete(p2), &mut repo, creds.as_ref());
+    assert_eq!(
+        r.outcome,
+        Outcome::Deleted {
+            id: p2,
+            keychain: Err(CredentialError::Locked)
+        }
+    );
+    assert_eq!(core.stale(), [StaleItem::AllOf(p2)]);
+}
+
+/// T35: Duplicate copies the row only: a new id, a "copy" name, no credential call.
+#[test]
+fn duplicate_no_credential_call() {
+    let mut repo = TempRepo::new();
+    let id = repo.seed("Work", "alice");
+    let creds = Recording::new();
+    let r = WorkerCore::new().run(Job::Duplicate(id), &mut repo, creds.as_ref());
+    let Outcome::Duplicated(copy) = r.outcome else {
+        panic!()
+    };
+    assert_ne!(copy, id);
+    let p = r.list.iter().find(|p| p.id() == copy).unwrap();
+    assert_eq!(p.fields().name().as_str(), "Work copy");
+    assert_eq!(creds.take_log(), Vec::<String>::new());
+}
+
+/// T36 (plan fix F4): Forget removes every item of the id (any username, the cookie, an
+/// orphan), never another Profile's.
+#[test]
+fn forget_calls() {
+    let mut repo = TempRepo::new();
+    let p1 = repo.seed("Work", "alice");
+    let p2 = repo.seed("Home", "alice");
+    let creds = Recording::new();
+    creds.inner.set(p1, &u("alice"), &pw("pw")).unwrap();
+    creds.inner.set(p1, &u("old"), &pw("orphan")).unwrap();
+    for p in [p1, p2] {
+        creds
+            .inner
+            .set_cookie(p, &SessionCookie::from_bytes(b"ck").unwrap())
+            .unwrap();
+    }
+    creds.inner.set(p2, &u("alice"), &pw("pw2")).unwrap();
+    let r = WorkerCore::new().run(Job::Forget(p1), &mut repo, creds.as_ref());
+    assert_eq!(
+        creds.take_log(),
+        [
+            call("delete_all", p1, None),
+            call("has_password", p1, Some("alice"))
+        ]
+    );
+    assert_eq!(
+        r.outcome,
+        Outcome::Forgot {
+            id: p1,
+            result: Ok(()),
+            status: PasswordStatus::NotStored
+        }
+    );
+    assert_eq!(stored(&creds, p1, "alice"), None);
+    assert_eq!(stored(&creds, p1, "old"), None);
+    assert!(creds.inner.get_cookie(p1).is_err());
+    assert_eq!(stored(&creds, p2, "alice").as_deref(), Some("pw2"));
+    assert!(creds.inner.get_cookie(p2).is_ok());
+    // Nothing stored: Ok. Locked: the error.
+    let r = WorkerCore::new().run(Job::Forget(p1), &mut repo, creds.as_ref());
+    assert!(matches!(r.outcome, Outcome::Forgot { result: Ok(()), .. }));
+    creds.fail("delete_all", CredentialError::Locked);
+    let r = WorkerCore::new().run(Job::Forget(p2), &mut repo, creds.as_ref());
+    assert!(matches!(
+        r.outcome,
+        Outcome::Forgot {
+            result: Err(CredentialError::Locked),
+            ..
+        }
+    ));
+}
+
+/// T37: with the Profile folder unavailable every job is read-only and touches no Keychain item.
+#[test]
+fn unavailable_repo() {
+    let creds = Recording::new();
+    let mut repo = UnavailableRepo;
+    let mut core = WorkerCore::new();
+    let id = ProfileId::new_v4();
+    for job in [
+        Job::Load,
+        save(None, "W", "a", KeychainPlan::Set(pw("p"))),
+        save(Some(id), "W", "a", KeychainPlan::Remove),
+        Job::Duplicate(id),
+        Job::Delete(id),
+    ] {
+        let r = core.run(job, &mut repo, creds.as_ref());
+        assert_eq!(r.read_only, Some(ReadOnlyCause::Unavailable));
+        assert_eq!(r.list, []);
+        assert!(
+            matches!(
+                r.outcome,
+                Outcome::Loaded
+                    | Outcome::SaveRefused(StoreError::ReadOnly)
+                    | Outcome::DuplicateRefused(StoreError::ReadOnly)
+                    | Outcome::DeleteRefused(StoreError::ReadOnly)
+            ),
+            "{:?}",
+            r.outcome
+        );
+    }
+    assert_eq!(creds.take_log(), Vec::<String>::new());
+}
+
+/// T38: a real store whose file fails to load: read-only, with 001's error naming the line and
+/// field only; a Save leaves the file's bytes as they were.
+#[test]
+fn real_store_read_only() {
+    let dir = tempfile::tempdir().unwrap();
+    let text = "schema_version = 1\n[[profile]]\nid = \"3f2b8c1e-9a4d-4b6e-8f10-2a3b4c5d6e7f\"\nname = \"MarkerName\"\nusername = \"markeruser\"\nserver_url = \"http://MARKERHOST.example\"\n";
+    let path = dir.path().join("profiles.toml");
+    std::fs::write(&path, text).unwrap();
+    let mut repo = agent::runtime::settings_worker::StoreRepo(ProfileStore::open(dir.path()));
+    let creds = Recording::new();
+    let mut core = WorkerCore::new();
+    let r = core.run(Job::Load, &mut repo, creds.as_ref());
+    let cause = r.read_only.clone().unwrap();
+    let banner = ocui_core::settings_model::text::read_only_banner(&cause);
+    assert!(banner.contains("server_url"), "{banner}");
+    for m in ["markerhost", "markeruser", "markername"] {
+        assert!(!banner.to_lowercase().contains(m), "{banner}");
+    }
+    let r = core.run(
+        save(None, "W", "a", KeychainPlan::Set(pw("p"))),
+        &mut repo,
+        creds.as_ref(),
+    );
+    assert_eq!(r.outcome, Outcome::SaveRefused(StoreError::ReadOnly));
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+    assert_eq!(creds.take_log(), Vec::<String>::new());
+}

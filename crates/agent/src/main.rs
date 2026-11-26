@@ -35,13 +35,16 @@ fn main() -> ExitCode {
         return ExitCode::from(code);
     }
     // Start-up, before the event loop: the outcome is logged; the menu lists its Profiles.
-    let (profiles, profiles_unreadable) =
-        agent::profiles::menu_profiles(&agent::profiles::open_at_startup());
+    let opened = agent::profiles::open_at_startup();
+    let (profiles, profiles_unreadable) = agent::profiles::menu_profiles(&opened);
+    // The store moves to the Settings worker thread (task 011).
+    let profile_repo = agent::runtime::settings_worker::repo_of(opened);
     let home = agent::classify_home(agent::home_var());
     match agent::ui::tray::run(agent::ui::tray::TrayOptions {
         socket: cli.socket(),
         profiles,
         profiles_unreadable,
+        profile_repo,
         log_dir: home.as_deref().map(logging::agent_log_dir),
         self_test_quit: cli.self_test_quit,
     }) {

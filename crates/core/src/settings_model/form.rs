@@ -214,7 +214,8 @@ pub fn validate(form: &FormBuffers) -> Result<ValidForm, Vec<(FormField, &'stati
     })
 }
 
-/// The Keychain steps of a Save (closed list); built only by [`keychain_plan`].
+/// The Keychain steps of a Save (closed list); the reducer builds it only through
+/// [`keychain_plan`].
 #[derive(Debug)]
 pub enum KeychainPlan {
     /// No Keychain call.
