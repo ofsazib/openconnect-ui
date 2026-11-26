@@ -28,18 +28,17 @@ background reconnects.
 
 - `ocui-core::totp`: RFC 6238 code generation (HMAC-SHA1/SHA256/SHA512, 6 or 8 digits, period
   30 s), and a parser for the secret input:
-  - a base32 key (spaces and `-` ignored, case-insensitive, 16–128 base32 chars after cleanup),
+  - a base32 key (leading/trailing whitespace trimmed, spaces and `-` ignored, trailing `=` dropped, case-insensitive, 16–128 base32 chars after cleanup; inputs over 1024 bytes refused),
     defaults SHA1/6/30;
-  - an `otpauth://totp/<label>?secret=…[&algorithm=…][&digits=…][&period=…]` link (only
+  - an `otpauth://totp/<label>?secret=…[&algorithm=…][&digits=…][&period=…][&issuer=…]` link (each key at most once, no other key; only
     `period=30`; `issuer`/label ignored; `hotp` refused).
     The parsed secret is a `SecretBox<Vec<u8>>` plus its parameters.
-- Keychain (004): account `<profile-id>:totp`, data = a small serde record (secret bytes base32 +
+- Keychain (004): account `<profile-id>:-totp` (a leading `-`, which no username can have), data = a small serde record (secret bytes base32 +
   algorithm + digits), service = bundle id; `delete_all_for_profile` removes it (prefix).
-- Settings (011): a `TOTP secret` field (masked, paste-friendly) with `Save`; when one is stored
-  the field shows `••••••` and a `Remove TOTP` button; `Forget password` also removes it.
+- Settings (011): a `TOTP secret` field (masked, paste-friendly) with `Save`; when one is stored the field shows `••••••` and a `Remove TOTP` button, confirmed by the prompt `Remove the saved TOTP secret for "<name>"?` (`Remove` default / `Cancel`); `Forget password` also removes it.
   The stored secret is never read back into the window.
 - Agent: on `OtpRequested` (018) for a Profile with a stored TOTP: generate the code for "now"
-  and send `ProvideOtp` at once, no dialog. If that connect ends `AuthFailed`, the next attempt
+  and send `ProvideOtp` at once, no dialog. If that connect ends `AuthFailed` or `UnexpectedPrompt`, the next attempt
   for that Profile shows 018's dialog instead (one manual round; then automatic again after a
   success).
 - If the current code has less than 3 s left in its period, wait for the next period before
@@ -54,12 +53,11 @@ background reconnects.
 ## 4c. Technical Requirements — Desktop
 
 - Design reference: 011's Settings fields.
-- Menus / windows: Settings rows above; no new window. 018's dialog appears only after a
-  rejected automatic code.
+- Menus / windows: Settings rows above; no new window. 018's dialog appears for a Profile without a stored TOTP, after a rejected automatic code (AuthFailed or UnexpectedPrompt), and when the automatic answer cannot be made (Keychain NotFound, locked, denied or an invalid record, or a failed send).
 - Platform code: Keychain via 004's adapter only.
 - Threads: code generation is pure and fast; the Keychain read runs on a worker when
   `OtpRequested` arrives.
-- Stored data: Keychain item `<profile-id>:totp` only; nothing in files, argv, env or logs.
+- Stored data: Keychain item `<profile-id>:-totp` only; nothing in files, argv, env or logs.
 - Processes and IPC: `ProvideOtp` as in 018; no new message.
 - OS states: wrong Mac clock → codes rejected → one manual dialog (Known limit 1); Keychain
   locked → falls back to 018's dialog.
@@ -77,12 +75,12 @@ background reconnects.
 - Each accepted input form parses to the right secret and parameters; each refused form
   (`hotp`, `period=60`, `digits=7`, `algorithm=MD5`, bad base32, < 16 or > 128 chars, an
   `otpauth` link without `secret`) gives a field error that doesn't echo the input (FR-AUTH-001).
-- Saving stores exactly one Keychain item `<profile-id>:totp`; `Remove TOTP`, `Forget password`
+- Saving stores exactly one Keychain item `<profile-id>:-totp`; `Remove TOTP`, `Forget password`
   and Profile delete remove it (FR-AUTH-001).
 - With a stored TOTP, `OtpRequested` is answered by `ProvideOtp` with the code for the current
   period and no dialog; with < 3 s left, the next period's code is sent at its start
   (FR-AUTH-001).
-- After an automatic code ends `AuthFailed`, the next attempt shows 018's dialog; after a success
+- After an automatic code ends `AuthFailed` or `UnexpectedPrompt`, the next attempt shows 018's dialog; after a success
   it's automatic again (FR-AUTH-001).
 - Keychain locked/denied when reading the TOTP → 018's dialog (FR-AUTH-001).
 - The secret and generated codes never appear in logs, errors, `Debug`, the Settings state, or any
@@ -95,12 +93,28 @@ background reconnects.
 - Two gateways' prompts arriving for different Profiles → each answered from its own Profile.
 - Daylight-saving/time-zone changes → irrelevant (Unix time).
 - Known limits:
-  1. Codes depend on the Mac's clock; a clock off by more than a period fails once, then the
-     manual dialog takes over.
-  2. Anyone who can read the Keychain item (after the macOS prompt) can generate codes — the same
-     trust as the password item.
+  1. Codes depend on the Mac's clock; with a clock off by more than a period, every automatic code is rejected: that connect ends AuthFailed, the next attempt shows the manual dialog, and after its success the next connect is automatic again and fails again. Each rejection counts as a failed login at the gateway.
+  2. Anyone who can read the Keychain item (after the macOS prompt) can generate codes — the same trust as the password item; a same-user process that can write the item can also store a valid record of its own.
   3. Deviation from the spec's `--token-mode=totp`: that flag needs the secret on argv; the Agent
      generates codes instead.
+  4. Every code prompt costs one Keychain read on a worker before the dialog opens, also for a
+     Profile without a TOTP (`NotFound`); a pending macOS Keychain prompt delays the dialog (within
+     the Helper's 60 s wait).
+  5. `otpauth` links with other query keys (`image`, `counter`, vendor keys) or percent-encoded
+     values in `secret` / `algorithm` / `digits` / `period` are refused; the base32 key can be
+     pasted instead.
+  6. The "one manual round" flag is kept in memory only: an Agent restart makes the Profile
+     automatic again.
+  7. The HMAC crate's internal key-derived state (inner / outer pads), and the transient copies serde_json and security-framework make inside one encode, decode or Keychain read, are not zeroized by this code; each lives for one call.
+  8. The send gate is checked right before the frame is written; between that check and the Helper
+     reading the frame a Tunnel change is not seen. Every Connect is sent by the Agent after its main
+     thread has processed the previous Tunnel's end (the gate disarms first), so the window needs a
+     Tunnel change the Agent did not start.
+  9. Duplicate does not copy the TOTP secret (the copy starts without one).
+  10. A `get_totp` read waiting on a macOS Keychain prompt holds the shared Keychain-call lock, so
+      Settings jobs queue behind it until the user answers the prompt.
+  11. A corrected TOTP saved while the Profile is in its manual round still gets one dialog; it is
+      automatic again after the next success.
 
 ## 8b. Hostile shapes
 
@@ -118,10 +132,10 @@ background reconnects.
 
 ## 9b. Interactions with merged work
 
-- 004's credential trait gains `get/set/delete_totp`; `delete_all_for_profile` already covers the
+- 004's credential trait gains `get_totp`, `set_totp`, `delete_totp` and `has_totp` (attribute-only lookup); `delete_all_for_profile` already covers the
   account prefix (test row added).
 - 011's Settings gains the TOTP rows; Forget password also deletes TOTP (011's test rows change).
-- 018's dialog is shown only after a rejected automatic code.
+- 018's dialog is shown for Profiles without a stored TOTP as before; with one, only after a rejected automatic code or when the automatic answer cannot be made (Keychain error, invalid record, failed send).
 
 ## 10. Implementation Notes (optional)
 
@@ -132,7 +146,7 @@ background reconnects.
 ## 11. QA Notes
 
 - Add the TOTP secret from your authenticator setup (or a test gateway's), connect → no code
-  dialog, connected. Set the Mac clock 2 minutes off → the dialog appears once.
+  dialog, connected. Set the Mac clock 2 minutes off → that connect fails, the next one shows the dialog; after it connects, the following connect fails again.
 
 ## 12. Story Points / Estimate
 

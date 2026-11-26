@@ -4,16 +4,26 @@ task: 019 · branch: task/019-store-a-totp-secret-and-answer-the-code-prompt-aut
 
 ## Timeline
 
-| When | Step | Agent (model, mode) | Result | Duration | Log | Commit | Note |
-| ---- | ---- | ------------------- | ------ | -------- | --- | ------ | ---- |
-| 2026-11-27 00:45 | 0 | orchestrator | pre-flight OK | — | — | — | 018 Merged to dev; no open PR or task branch |
-| 2026-11-27 00:45 | 1 | orchestrator | branch cut, status In Progress | — | — | — | from origin/dev (worktree) |
+| When             | Step | Agent (model, mode)                   | Result                         | Duration | Log                    | Commit  | Note                                                        |
+| ---------------- | ---- | ------------------------------------- | ------------------------------ | -------- | ---------------------- | ------- | ----------------------------------------------------------- |
+| 2026-11-27 00:45 | 0    | orchestrator                          | pre-flight OK                  | —        | —                      | —       | 018 Merged to dev; no open PR or task branch                |
+| 2026-11-27 00:45 | 1    | orchestrator                          | branch cut, status In Progress | —        | —                      | —       | from origin/dev (worktree)                                  |
+| 2026-11-27 00:56 | 2    | task-implementer (Opus, build, fresh) | plan                           | 11m      | 019-log-plan.md        | 2312f9d | plan review: yes                                            |
+| 2026-11-27 01:00 | 2    | task-reviewer (Opus, plan)            | plan review: PASS (with edits) | 3m       | 019-log-rev-r1-plan.md | —       | W1–W6 wording applied; Doc fixes 1–8b applied, 23 unchanged |
 
 ## Decisions
 
 - 2026-11-27 00:45 — run level: quick — launch message did not say full.
 - 2026-11-27 00:45 — plan review: triggered — estimate = 3 (≥ 3).
 - 2026-11-27 00:45 — security pass at round 1: yes — task stores a secret (TOTP in the Keychain).
+- 2026-11-27 01:00 — plan review FAIL with only wording findings W1–W6 → PASS with edits: replacements applied to the task doc and plan; plan Doc fixes 1–8b applied to the task doc (D1 `<profile-id>:-totp` accepted by the reviewer); Doc fix 23 needs no edit.
+- 2026-11-27 01:00 — N1 accept: a corrected TOTP saved during the manual round gets one dialog, consistent with "one manual round"; written as task doc KL 11.
+- 2026-11-27 01:00 — N2 accept: a Keychain prompt during `get_totp` holds the shared Keychain-call lock, bounded by the user's answer; lock note, so written as task doc KL 10 and goes in the PR's human-review section.
+- 2026-11-27 01:00 — N3 accept: inherited from 018 KL 6 (no `OtpRequested` when subscribing during AwaitingOtp → OtpTimeout); no new behaviour.
+- 2026-11-27 01:00 — claims-scan after the wording edits lists 87 lines (whole branch diff). The edited lines restate planned behaviour (KL 1, dialog fallbacks, `-totp` account, parser forms) that has plan test rows (T4/T5, T9, T23, T36–T38); they are cleared at the round-1 code review, not now, since there is no code yet.
 
 ## Related logs
 
+- [019-log-plan.md](019-log-plan.md)
+- [019-log-rev-r1-plan.md](019-log-rev-r1-plan.md)
+- [019-log-usage.md](019-log-usage.md)
