@@ -683,6 +683,10 @@ impl Policy {
         effects
     }
 
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one flat match over the inputs (014's and 018's added)"
+    )]
     fn apply(
         &mut self,
         input: Input<'_>,

@@ -523,3 +523,21 @@ Review: `018-log-rev-r1-plan2.md` (F4; F5 applied by the orchestrator).
 | non-blocking | T93 filters the coverage runtime's variables by exact name from a closed list in the test (no prefix match). P17 logs one kind: `otp_write_failed` (also for a missing stdin, `error = "no_stdin"`). |
 
 Self-review re-run for the changed rows: item 2 (kinds) — the K2 exception and K4 now name the same pairs, every `password` token is paired or refused (T90 rows); item 5 — KL14 text updated (task doc row applied by the orchestrator); other items unchanged.
+
+## Plan fix 3 — after dev merge
+
+013 and 014 are merged (`8e81790`); D16 and D17 are built. D15 (015) stays N/A.
+
+| item | built | test |
+| --- | --- | --- |
+| D16 — `Suspend` while `AwaitingOtp` | the machine's `Running` + `Suspend` arm also covers `otp Awaiting`: `CancelOtpTimer` first, then 014's `Signal(Hup)`, `SetTimer(Hup)` → `Disconnecting` → child exit → `Suspended`, the suspender answered `Suspended{Hangup}`; a late `ProvideOtp` is refused `NotAwaitingOtp`, a late `OtpDeadline` changes nothing. The actor drops the held stdin on the SIGHUP (every `Effect::Signal`). The stall timer lives in the stderr drain, which ends at the child's EOF; a prompt it sends meanwhile reaches `Stopping` and is ignored. The code dialog closes on `Suspended` (any state but `AwaitingOtp{p}`). | `tunnel::otp_tests::suspend_while_awaiting_otp` (core), `tunnel::tests::otp_tests::suspend_while_awaiting_otp` (actor + fake `hup`), `otp_prompt::tests::state_and_helper_rows` (`Suspended` row) |
+| D17 — 013's probe argv keeps `--non-inter` | `args::build`: `--non-inter` for `AuthInput::Cookie` and `AuthInput::None` (the probe), never for `Password` | `args::tests::every_field_combination_matches_the_token_list` (T07: count = 1 for `Cookie` and `None`, 0 for `Password`); 013's `probe_spawns_with_dummy_pin_and_empty_stdin` (env now with `LC_ALL=C`) |
+| merge | `TunnelState::Suspended`, policy `Suspended`/`Resuming`/`Offline`: `AwaitingOtp` behaves as `Connecting` in the policy's "another tunnel" rows; `OtpCancelled` in the new policy states changes nothing; `Stopping` keeps 014's `suspenders` beside 018's `exit` (a Helper-side teardown holds no suspender) | existing 013/014 suites and 018 suites pass |
+
+### Doc fixes (task doc, exact old → new, for the orchestrator)
+
+| site | old | new |
+| --- | --- | --- |
+| §4c OS states (l.64-65) | `sleep\n  while `AwaitingOtp` → handled by 014's `Suspend` when 014 lands (not merged).` | `sleep\n  while `AwaitingOtp` → 014's `Suspend` ends the run (`Suspended`; the code timer stops, stdin closes, the dialog closes).` |
+| AC1 (l.74) | `cookie `Connect`s keep it (013's probe keeps it when 013 lands)` | `cookie `Connect`s and 013's fingerprint probe keep it` |
+| §8 KL9 (l.116) | `9. 013 (probe argv), 014 (`Suspend` while `AwaitingOtp`) and 015 (`Code needed for <name>` notice) are not merged; their parts of §2 / §4c / §9b are not built here.` | `9. 015 (`Code needed for <name>` notice) is not merged; its part of §2 / §9b is not built here.` |

@@ -472,7 +472,6 @@ impl Machine {
                     Effect::ShutdownDone,
                 ],
             ),
-            (p, Input::ProbeFinished(_)) => (p, vec![]),
 
             // The start finished.
             (
@@ -1205,7 +1204,8 @@ impl Machine {
                 Input::Deadline(_)
                 | Input::StartFinished(_)
                 | Input::ChildExited { .. }
-                | Input::OtpDeadline,
+                | Input::OtpDeadline
+                | Input::ProbeFinished(_),
             ) => (p, vec![]),
         };
         self.phase = next;

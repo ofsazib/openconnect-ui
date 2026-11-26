@@ -493,3 +493,51 @@ proptest! {
         }
     }
 }
+
+/// D16 (task 014 merged): `Suspend` while a code is asked runs the suspend as from `Running`:
+/// the code timer is cancelled, SIGHUP is sent, and the child's exit ends `Suspended`.
+#[test]
+fn suspend_while_awaiting_otp() {
+    let mut m = awaiting();
+    assert_eq!(
+        m.handle(Input::Suspend { ticket: T2 }),
+        vec![
+            Effect::CancelOtpTimer,
+            Effect::Signal(Stage::Hup),
+            Effect::SetTimer(Stage::Hup),
+            Effect::Publish(TunnelState::Disconnecting {}),
+        ]
+    );
+    // A late code and a late timer change nothing.
+    assert_eq!(
+        m.handle(Input::ProvideOtp { ticket: T3 }),
+        vec![Effect::Reply {
+            ticket: T3,
+            reply: Reply::Refused {
+                error: TunnelError::NotAwaitingOtp
+            }
+        }]
+    );
+    assert_eq!(m.handle(Input::OtpDeadline), Vec::<Effect>::new());
+    let fx = m.handle(gone());
+    assert!(fx.contains(&Effect::Reply {
+        ticket: T2,
+        reply: Reply::Suspended {
+            how: crate::ipc::SuspendHow::Hangup
+        }
+    }));
+    assert_eq!(
+        m.status(),
+        TunnelState::Suspended {
+            profile_id: id(),
+            at: 7
+        }
+    );
+    // Once answered (or never asked), a suspend has no timer to cancel.
+    let mut m = awaiting();
+    m.handle(Input::ProvideOtp { ticket: T2 });
+    assert_eq!(
+        m.handle(Input::Suspend { ticket: T3 })[0],
+        Effect::Signal(Stage::Hup)
+    );
+}

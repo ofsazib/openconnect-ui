@@ -182,6 +182,10 @@ fn state_and_helper_rows() {
             since: 0,
         },
         TunnelState::Disconnecting {},
+        TunnelState::Suspended {
+            profile_id: p1,
+            at: 0,
+        },
         TunnelState::Exited {
             profile_id: p1,
             reason: ExitReason::OtpTimeout,

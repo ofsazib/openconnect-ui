@@ -505,3 +505,30 @@ async fn openconnect_env_pins_c_locale() {
     );
     h.finish().await;
 }
+
+/// D16 (task 014 merged): `Suspend` while a code is asked closes stdin, ends the run with SIGHUP
+/// as `Suspended`, and no code timeout follows.
+#[tokio::test]
+async fn suspend_while_awaiting_otp() {
+    let h = start_otp(&["hup"], &[PROMPT], Duration::from_millis(300));
+    let mut sub = h.subscribe().await;
+    let pid = h.running().await;
+    requested(&mut sub).await;
+    assert_eq!(
+        h.call(TunnelCommand::Suspend).await,
+        Reply::Suspended {
+            how: ocui_core::ipc::SuspendHow::Hangup
+        }
+    );
+    wait_record(&h, pid, "stdin-eof").await;
+    assert_eq!(stdin_of(&h, pid), format!("{PW}\n"));
+    assert!(matches!(h.status().await, TunnelState::Suspended { .. }));
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    assert!(matches!(h.status().await, TunnelState::Suspended { .. }));
+    let mut rest = Vec::new();
+    while let Ok(e) = sub.events.try_recv() {
+        rest.push(e);
+    }
+    assert_eq!(exited_reason(&rest), None, "{rest:?}");
+    h.finish().await;
+}

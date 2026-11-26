@@ -1363,8 +1363,9 @@ async fn probe_spawns_with_dummy_pin_and_empty_stdin() {
     assert_eq!(
         r.env_without_coverage(),
         vec![
+            OsString::from("LC_ALL=C"),
             OsString::from(format!("PATH={TUNNEL_PATH}")),
-            OsString::from("STDBUF1=L")
+            OsString::from("STDBUF1=L"),
         ]
     );
     assert_eq!(h.status().await, TunnelState::Idle {});

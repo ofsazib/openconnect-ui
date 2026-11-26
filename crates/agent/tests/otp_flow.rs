@@ -89,7 +89,13 @@ struct H {
 fn harness(initial: TunnelState) -> H {
     let fake = FakeHelper::start(Some(initial));
     let mut repo = TempRepo::new();
-    let work = repo.seed("Work", "alice");
+    // Task 013: a stored pin, so a click or a reconnect connects (no fingerprint probe).
+    let work = repo.seed_with(
+        "Work",
+        "alice",
+        "vpn.example.com",
+        Some("pin-sha256:47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU="),
+    );
     let profiles = repo.store.list().to_vec();
     let creds = Recording::new();
     let (tx, rx) = mpsc::channel();
