@@ -4,23 +4,37 @@
 //!
 //! 1. Over [`MAX_PASTE_BYTES`] → [`ImportError::TooLarge`]; `\r\n` becomes `\n`; any other
 //!    control character than tab and line feed → [`ImportError::ControlChar`].
-//! 2. Split with shell-words rules (`shell_words::split`: quotes, backslashes, `#` comments; no
-//!    expansion, nothing executed); an open quote → [`ImportError::MissingQuote`]; no token →
+//! 2. **P2** The text is split by `lex`, this module's own sh-style lexer (no expansion,
+//!    nothing executed). What passes is a closed list; every other character refuses the whole
+//!    line with [`ImportError::ShellSyntax`] (the lexer's default branch), before any token is
+//!    read:
+//!    - an unquoted word character: an ASCII letter or digit, one of [`WORD_PUNCT`], a `#`
+//!      inside a word, or a non-ASCII character;
+//!    - a space or tab between words;
+//!    - `'…'` and `"…"` quoted text and a `\`-escaped character, each holding none of
+//!      [`NEVER_IN_VALUE`] and no line break (inside `"…"`, `\` escapes `"`, `\`, `$` and
+//!      `` ` ``; otherwise it stays);
+//!    - `\` + line break (a continuation, removed), unquoted or inside `"…"`;
+//!    - a `#` that starts a word: a comment up to the end of its line;
+//!    - line breaks, spaces and tabs after the last word (a trailing line break).
+//!
+//!    So an unquoted `|`, `&`, `;`, `<`, `>`, `(` or `)`, a line break that is neither a
+//!    continuation nor trailing, and a quoted or escaped `|`, `;`, `<`, `>` or line break refuse
+//!    the line, in the `openconnect` token, the `sudo` before it and every argument alike. An open
+//!    quote or a `\` at the end → [`ImportError::MissingQuote`]; no word →
 //!    [`ImportError::Empty`].
 //! 3. **P1**: one leading `sudo` is dropped; the next token's last `/`-segment must be
 //!    `openconnect` (dropped), else [`ImportError::NotOpenconnectCommand`].
-//! 4. **P2**: a remaining token that contains `|`, `;`, `<` or `>`, contains `&&`, or starts or
-//!    ends with `&` → [`ImportError::ShellSyntax`], before any option is read.
-//! 5. **P3** `--` makes the rest positional; **P4** each option is looked up by exact name in
+//! 4. **P3** `--` makes the rest positional; **P4** each option is looked up by exact name in
 //!    [`OPTIONS`] (openconnect 9.21's `--help` list). A mapped option's value is read; any other
 //!    option is listed by name only and its value is dropped. An option not in the table is
 //!    listed by name and assumed to take a value (`--x=v`, or the next token when it does not
 //!    start with `-`), so its value never becomes the server.
-//! 6. **P5** a mapped option given again: the last one wins, each earlier one is listed
+//! 5. **P5** a mapped option given again: the last one wins, each earlier one is listed
 //!    [`Why::Overridden`] (`-g` and `--usergroup` are one option).
-//! 7. **P6** servers are the positionals plus the `--server` values: none →
+//! 6. **P6** servers are the positionals plus the `--server` values: none →
 //!    [`ImportError::NoServer`], more than one → [`ImportError::MoreThanOneServer`].
-//! 8. **P7** a user group goes through [`with_user_group`]; the candidate is named after its
+//! 7. **P7** a user group goes through [`with_user_group`]; the candidate is named after its
 //!    server's `host[:port]` (cut to 64 chars) and checked by [`check_candidate`].
 
 use super::usergroup::{UserGroup, with_user_group};
@@ -187,14 +201,6 @@ fn unknown_name(name: &str) -> FlagName {
     }
 }
 
-/// P2: whether `token` holds shell syntax the import refuses.
-fn is_shell_syntax(token: &str) -> bool {
-    token.contains(['|', ';', '<', '>'])
-        || token.contains("&&")
-        || token.starts_with('&')
-        || token.ends_with('&')
-}
-
 /// The mapped values seen so far (P5: last wins).
 #[derive(Default)]
 struct Mapped {
@@ -289,6 +295,95 @@ fn drop_value(tokens: &[String], i: &mut usize) {
     }
 }
 
+/// The unquoted characters a word may hold besides ASCII letters, digits and non-ASCII
+/// characters (closed list; `#` only inside a word).
+pub const WORD_PUNCT: &str = "!#$%*+,-./:=?@[]^_`{}~";
+
+/// The characters a quoted or escaped value never holds (besides a line break).
+pub const NEVER_IN_VALUE: [char; 4] = ['|', ';', '<', '>'];
+
+/// Whether `c` passes as an unquoted word character.
+fn word_char(c: char) -> bool {
+    c.is_ascii_alphanumeric() || WORD_PUNCT.contains(c) || (!c.is_ascii() && !c.is_control())
+}
+
+/// A quoted or escaped character: kept, unless it is a line break, another control character
+/// than tab, or in [`NEVER_IN_VALUE`].
+fn value_char(word: &mut String, c: char) -> Result<(), ImportError> {
+    if (c.is_control() && c != '\t') || NEVER_IN_VALUE.contains(&c) {
+        return Err(ImportError::ShellSyntax);
+    }
+    word.push(c);
+    Ok(())
+}
+
+/// P2: splits `text` (control characters already refused) into words (see the module docs).
+///
+/// # Errors
+///
+/// [`ImportError::ShellSyntax`] for anything outside the closed list,
+/// [`ImportError::MissingQuote`] for an open quote or a final `\`, [`ImportError::Empty`] for no
+/// word.
+fn lex(text: &str) -> Result<Vec<String>, ImportError> {
+    let mut tokens = Vec::new();
+    let mut word: Option<String> = None;
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            ' ' | '\t' => tokens.extend(word.take()),
+            '\n' => {
+                tokens.extend(word.take());
+                if chars.all(|c| matches!(c, ' ' | '\t' | '\n')) {
+                    break;
+                }
+                return Err(ImportError::ShellSyntax);
+            }
+            '\\' => match chars.next() {
+                Some('\n') => {}
+                Some(e) => value_char(word.get_or_insert_with(String::new), e)?,
+                None => return Err(ImportError::MissingQuote),
+            },
+            '\'' => {
+                let w = word.get_or_insert_with(String::new);
+                loop {
+                    match chars.next() {
+                        Some('\'') => break,
+                        Some(q) => value_char(w, q)?,
+                        None => return Err(ImportError::MissingQuote),
+                    }
+                }
+            }
+            '"' => {
+                let w = word.get_or_insert_with(String::new);
+                loop {
+                    match chars.next() {
+                        Some('"') => break,
+                        Some('\\') => match chars.next() {
+                            Some('\n') => {}
+                            Some(e @ ('"' | '\\' | '$' | '`')) => w.push(e),
+                            Some(e) => {
+                                w.push('\\');
+                                value_char(w, e)?;
+                            }
+                            None => return Err(ImportError::MissingQuote),
+                        },
+                        Some(q) => value_char(w, q)?,
+                        None => return Err(ImportError::MissingQuote),
+                    }
+                }
+            }
+            '#' if word.is_none() => while chars.next_if(|&n| n != '\n').is_some() {},
+            c if word_char(c) => word.get_or_insert_with(String::new).push(c),
+            _ => return Err(ImportError::ShellSyntax),
+        }
+    }
+    tokens.extend(word);
+    if tokens.is_empty() {
+        return Err(ImportError::Empty);
+    }
+    Ok(tokens)
+}
+
 fn tokens_of(text: &str) -> Result<Vec<String>, ImportError> {
     if text.len() > MAX_PASTE_BYTES {
         return Err(ImportError::TooLarge);
@@ -300,11 +395,7 @@ fn tokens_of(text: &str) -> Result<Vec<String>, ImportError> {
     {
         return Err(ImportError::ControlChar);
     }
-    let tokens = shell_words::split(&text).map_err(|_| ImportError::MissingQuote)?;
-    if tokens.is_empty() {
-        return Err(ImportError::Empty);
-    }
-    Ok(tokens)
+    lex(&text)
 }
 
 /// P1: the tokens after `[sudo] openconnect`.
@@ -463,8 +554,5 @@ fn build(w: Walk) -> Result<ImportReport, ImportError> {
 /// The [`ImportError`] that refuses the whole line.
 pub fn parse_command_line(text: &str) -> Result<ImportReport, ImportError> {
     let args = arguments(tokens_of(text)?)?;
-    if args.iter().any(|t| is_shell_syntax(t)) {
-        return Err(ImportError::ShellSyntax);
-    }
     build(walk(&args)).map(ImportReport::finish)
 }

@@ -221,7 +221,7 @@ fn supported_command_line_forms() {
             vec![],
         ),
         (
-            "openconnect -u alice\r\n vpn.example.com".into(),
+            "openconnect -u alice \\\r\n vpn.example.com".into(),
             with(|i| i.username = "alice".into()),
             vec![],
         ),
@@ -401,6 +401,9 @@ fn shell_metacharacters_stay_literal_or_refuse() {
         &format!("openconnect vpn.example.com<<<{S}"),
         "openconnect vpn.example.com 2>&1",
         "openconnect vpn.example.com &",
+        "a && openconnect b",
+        "openconnect -u $(id) vpn.example.com",
+        "openconnect -u alice ( S ) vpn.example.com",
     ] {
         assert_eq!(
             parse_command_line(line).map(drop),
@@ -408,10 +411,6 @@ fn shell_metacharacters_stay_literal_or_refuse() {
             "{line}"
         );
     }
-    assert_eq!(
-        parse_command_line("a && openconnect b").map(drop),
-        Err(ImportError::NotOpenconnectCommand)
-    );
 }
 
 /// T25 (§8b): size and control characters.
@@ -667,7 +666,7 @@ fn secret_bearing_prefixes_refused_without_values() {
         ),
         (
             format!("echo {S} | sudo openconnect --passwd-on-stdin vpn.example.com"),
-            ImportError::NotOpenconnectCommand,
+            ImportError::ShellSyntax,
         ),
         (
             format!("openconnect vpn.example.com <<< {S}"),
@@ -702,6 +701,139 @@ fn secret_bearing_prefixes_refused_without_values() {
     let text = logs.text();
     assert!(text.contains("refused"));
     assert!(!text.contains(S));
+}
+
+/// T38 (round 2, sec F1): a line break passes only as a `\` continuation or at the end, so
+/// nothing after a separating line break reaches a field; S is in no error, report or log.
+#[test]
+fn line_breaks_refuse_unless_continuation_or_trailing() {
+    let logs = ocui_test_support::capture_logs();
+    let refused = [
+        format!("openconnect vpn.example.com -u\n{S}"),
+        format!("openconnect -u\n{S} vpn.example.com"),
+        format!("openconnect vpn.example.com --authgroup\n{S}"),
+        format!("openconnect vpn.example.com --authgroup\r\n{S}"),
+        format!("openconnect vpn.example.com --authgroup\n\n{S}\n"),
+        format!("openconnect vpn.example.com -g\n{S}"),
+        format!("openconnect vpn.example.com --usergroup\n{S}"),
+        format!("openconnect --user=alice vpn.example.com\n{S}"),
+        format!("openconnect vpn.example.com\n{S}"),
+        format!("openconnect vpn.example.com # note\n{S}"),
+        format!("openconnect -u 'alice\n{S}' vpn.example.com"),
+        format!("openconnect -u \"alice\n{S}\" vpn.example.com"),
+        format!("openconnect -u alice \\\\\n{S} vpn.example.com"),
+        "openconnect -u alice\r\n vpn.example.com".to_owned(),
+        format!("\n{S}\nopenconnect vpn.example.com"),
+    ];
+    for line in &refused {
+        let got = parse_command_line(line).map(drop);
+        assert_eq!(got, Err(ImportError::ShellSyntax), "{line:?}");
+        let e = got.unwrap_err();
+        assert!(!format!("{e:?} {e}").contains(S));
+        tracing::info!(event = "import_read", refused = e.tag());
+    }
+    for (line, user) in [
+        ("openconnect -u alice \\\n  vpn.example.com", "alice"),
+        ("openconnect -u alice \\\r\n  vpn.example.com", "alice"),
+        ("openconnect -u ali\\\nce vpn.example.com", "alice"),
+        ("openconnect -u \"ali\\\nce\" vpn.example.com", "alice"),
+        ("openconnect -u alice vpn.example.com\n", "alice"),
+        ("openconnect -u alice vpn.example.com\r\n\n  \t\n", "alice"),
+        ("openconnect -u alice vpn.example.com # note\n", "alice"),
+    ] {
+        assert_eq!(one(line).0.username, user, "{line:?}");
+    }
+    let text = logs.text();
+    assert!(text.contains("refused"));
+    assert!(!text.contains(S));
+}
+
+/// The unquoted ASCII characters the test expects to refuse the line (its own list, rule 5).
+const T39_UNQUOTED_REFUSED: &str = "&();<>|";
+/// The quoted or escaped ASCII characters the test expects to refuse the line.
+const T39_QUOTED_REFUSED: &str = ";<>|";
+
+/// T39 (round 2, sec F1, G2 default branch): every printable ASCII character, unquoted, in
+/// single quotes and `\`-escaped, inside a username: the ones on the test's lists refuse the line
+/// as shell syntax, every other one is kept as text.
+#[test]
+fn every_ascii_character_kept_or_refused_by_closed_list() {
+    for b in 0x21_u8..=0x7e {
+        let c = char::from(b);
+        // Unquoted (`"`, `'` and `\` are quoting: covered below and by T20/T27).
+        if !matches!(c, '"' | '\'' | '\\') {
+            let line = format!("openconnect -u a{c}b vpn.example.com");
+            let got = parse_command_line(&line);
+            if T39_UNQUOTED_REFUSED.contains(c) {
+                assert_eq!(got.map(drop), Err(ImportError::ShellSyntax), "{line}");
+            } else {
+                let r = got.unwrap_or_else(|e| panic!("{line}: {e:?}"));
+                if let Some(cand) = r.candidates().first() {
+                    assert_eq!(cand.input().username, format!("a{c}b"), "{line}");
+                }
+            }
+        }
+        // Single-quoted and escaped.
+        let quoted = if c == '\'' {
+            "openconnect -u \"a'b\" vpn.example.com".to_owned()
+        } else {
+            format!("openconnect -u 'a{c}b' vpn.example.com")
+        };
+        for line in [quoted, format!("openconnect -u a\\{c}b vpn.example.com")] {
+            let got = parse_command_line(&line);
+            if T39_QUOTED_REFUSED.contains(c) {
+                assert_eq!(got.map(drop), Err(ImportError::ShellSyntax), "{line}");
+            } else {
+                let r = got.unwrap_or_else(|e| panic!("{line}: {e:?}"));
+                if let Some(cand) = r.candidates().first() {
+                    assert_eq!(cand.input().username, format!("a{c}b"), "{line}");
+                }
+            }
+        }
+    }
+    // Non-ASCII text passes as a word; a quoted `&` passes (an auth group like `R&D`).
+    assert_eq!(
+        one("openconnect --authgroup Ventes-é vpn.example.com")
+            .0
+            .auth_group,
+        Some("Ventes-é".into())
+    );
+    for line in [
+        "openconnect --authgroup 'R&D' vpn.example.com",
+        "openconnect --authgroup \"R&D\" vpn.example.com",
+        "openconnect --authgroup R\\&D vpn.example.com",
+    ] {
+        assert_eq!(one(line).0.auth_group, Some("R&D".into()), "{line}");
+    }
+    for line in [
+        format!("openconnect -u alice&{S} vpn.example.com"),
+        "openconnect --authgroup R&D vpn.example.com".to_owned(),
+    ] {
+        assert_eq!(
+            parse_command_line(&line).map(drop),
+            Err(ImportError::ShellSyntax),
+            "{line}"
+        );
+    }
+}
+
+/// T39b (round 2, sec F1): the lexer covers the `openconnect` token and the `sudo` before it.
+#[test]
+fn shell_syntax_in_the_command_token_refused() {
+    for line in [
+        format!("{S}|/usr/bin/openconnect vpn.example.com"),
+        "x;/usr/local/bin/openconnect vpn.example.com".to_owned(),
+        "x>/tmp/openconnect vpn.example.com".to_owned(),
+        "x&&/opt/openconnect vpn.example.com".to_owned(),
+        "x&openconnect vpn.example.com".to_owned(),
+        "sudo;openconnect vpn.example.com".to_owned(),
+        "sudo|openconnect vpn.example.com".to_owned(),
+        "'x|'/usr/bin/openconnect vpn.example.com".to_owned(),
+        "(openconnect vpn.example.com)".to_owned(),
+    ] {
+        let got = parse_command_line(&line).map(drop);
+        assert_eq!(got, Err(ImportError::ShellSyntax), "{line}");
+    }
 }
 
 proptest! {

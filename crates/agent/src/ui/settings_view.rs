@@ -1230,11 +1230,18 @@ mod tests {
         let list = [profile(P1, "Work")];
         let mut ui1 = opened(&list, P1, PasswordStatus::NotStored);
         let _ = ui1.state.update(SettingsMsg::OpenImport);
-        let _ = ui1.state.update(SettingsMsg::Import(ImportMsg::Find));
+        let fx = ui1.state.update(SettingsMsg::Import(ImportMsg::Find));
+        let seq = match fx.as_slice() {
+            [SettingsEffect::Run(job)] => match job.as_ref() {
+                ocui_core::settings_model::Job::ReadImport { seq, .. } => *seq,
+                other => panic!("{other:?}"),
+            },
+            other => panic!("{other:?}"),
+        };
         let _ = ui1.state.update(worker(
             &list,
             Outcome::ImportRead {
-                seq: 1,
+                seq,
                 result: parse_anyconnect(XML.as_bytes()),
             },
         ));

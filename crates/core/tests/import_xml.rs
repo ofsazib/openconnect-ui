@@ -389,6 +389,73 @@ fn not_imported_list_capped() {
     assert_eq!(r.not_imported()[MAX_NOT_IMPORTED].item, Item::More(50));
 }
 
+/// Distinct empty elements `<{prefix}0/>`, `<{prefix}1/>`, … (`n` of them).
+fn distinct_elements(prefix: char, n: usize) -> String {
+    let mut s = String::new();
+    for i in 0..n {
+        write!(s, "<{prefix}{i}/>").unwrap();
+    }
+    s
+}
+
+/// Rows of T15: more than 100 000 distinct unmapped elements fit in the 1 MiB cap.
+const T15_ELEMENTS: usize = 110_000;
+/// T15's bound: a linear parse of 1 MiB takes about a second in a debug build; the quadratic
+/// row de-duplication of round 1 took 60 s and more at this size (review 033 r1 F1).
+const T15_BOUND: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// T15 (round 2, r1 F1 / sec F2): distinct unmapped elements under `ServerList`, under one
+/// `HostEntry` and under the root cost a bounded time; the rows stay capped with an exact count.
+#[test]
+fn many_distinct_unmapped_elements_parse_in_bounded_time() {
+    let body = distinct_elements('e', T15_ELEMENTS);
+    let shapes = [
+        (
+            "ServerList",
+            format!("<AnyConnectProfile><ServerList>{body}</ServerList></AnyConnectProfile>"),
+            0,
+        ),
+        (
+            "HostEntry",
+            format!(
+                "<AnyConnectProfile><ServerList><HostEntry><HostName>a</HostName>\
+                 <HostAddress>vpn.example.com</HostAddress>{body}</HostEntry></ServerList>\
+                 </AnyConnectProfile>"
+            ),
+            1,
+        ),
+        (
+            "root",
+            format!("<AnyConnectProfile>{body}</AnyConnectProfile>"),
+            0,
+        ),
+    ];
+    for (shape, xml, candidates) in shapes {
+        assert!(xml.len() <= ocui_core::import::MAX_XML_BYTES, "{shape}");
+        let t = std::time::Instant::now();
+        let r = parse_anyconnect(xml.as_bytes()).unwrap();
+        let took = t.elapsed();
+        assert!(took < T15_BOUND, "{shape}: {took:?}");
+        assert_eq!(r.candidates().len(), candidates, "{shape}");
+        assert_eq!(r.not_imported().len(), MAX_NOT_IMPORTED + 1, "{shape}");
+        assert_eq!(
+            r.not_imported()[MAX_NOT_IMPORTED].item,
+            Item::More(T15_ELEMENTS - MAX_NOT_IMPORTED),
+            "{shape}"
+        );
+    }
+    // The same name repeated is one row wherever it is.
+    let repeated = "<e/>".repeat(80_000);
+    let xml = format!(
+        "<AnyConnectProfile><ServerList>{repeated}<HostEntry><HostName>a</HostName>\
+         <HostAddress>vpn.example.com</HostAddress>{repeated}</HostEntry></ServerList>\
+         {repeated}</AnyConnectProfile>"
+    );
+    assert!(xml.len() <= ocui_core::import::MAX_XML_BYTES);
+    let r = parse_anyconnect(xml.as_bytes()).unwrap();
+    assert_eq!(r.not_imported().len(), 2, "{:?}", r.not_imported());
+}
+
 /// T13 (D17): an exact duplicate entry is listed.
 #[test]
 fn exact_duplicate_entries_skipped() {

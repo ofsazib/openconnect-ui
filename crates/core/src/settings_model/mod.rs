@@ -125,7 +125,7 @@ pub enum Job {
     Forget(ProfileId),
     /// Read an import source (task 033); no store or Keychain call.
     ReadImport {
-        /// The sheet's read number.
+        /// The read number (unique in the process).
         seq: u64,
         /// What to read.
         source: ImportSource,

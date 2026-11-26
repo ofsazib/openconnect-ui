@@ -176,7 +176,7 @@ fn read_sends_job_and_clears_paste() {
     let mut s = sheet(&list);
     assert!(s.update(imp(ImportMsg::Read)).is_empty(), "empty paste");
     let seq = paste_read(&mut s, "openconnect -u alice vpn2.example.com");
-    assert_eq!(seq, 1);
+    assert_ne!(seq, 0, "0 is a new sheet's no-read value");
     assert_eq!(s.import_sheet().unwrap().status(), SheetStatus::Reading);
     assert!(view(&s).reading);
     assert_eq!(view(&s).status.as_deref(), Some("Reading…"));
@@ -264,6 +264,91 @@ fn cancel_writes_nothing() {
         },
     ));
     assert_eq!(view(&s).rows[0].name, "new.example.com");
+}
+
+/// The read number of a sheet effect.
+fn read_seq(effects: Vec<SettingsEffect>) -> u64 {
+    match one_job(effects) {
+        Job::ReadImport { seq, .. } => seq,
+        other => panic!("{other:?}"),
+    }
+}
+
+const OLD_XML: &str = "<AnyConnectProfile><ServerList><HostEntry><HostName>Old</HostName>\
+    <HostAddress>cancelled.example.com</HostAddress></HostEntry></ServerList></AnyConnectProfile>";
+
+/// How a read is started (the three read controls).
+#[derive(Clone, Copy, Debug)]
+enum Start {
+    File,
+    Find,
+    Paste,
+}
+
+fn start(s: &mut SettingsState, how: Start) -> u64 {
+    match how {
+        Start::File => read_seq(s.update(imp(ImportMsg::FileChosen(Some("/c.xml".into()))))),
+        Start::Find => read_seq(s.update(imp(ImportMsg::Find))),
+        Start::Paste => paste_read(s, "openconnect new.example.com"),
+    }
+}
+
+/// T53b (round 2, r1 F2): a read of a cancelled sheet, or of a closed window, never fills a later
+/// sheet: every read gets a number no earlier read in the process got. Parametrized over the
+/// three read controls of the cancelled sheet and of the new one.
+#[test]
+fn cancelled_sheet_read_never_fills_the_next_sheet() {
+    let list = many(1);
+    let all = [Start::File, Start::Find, Start::Paste];
+    for old_how in all {
+        for new_how in all {
+            let mut s = ready(&list);
+            s.update(SettingsMsg::OpenImport);
+            let old = start(&mut s, old_how);
+            s.update(imp(ImportMsg::Cancel));
+            s.update(SettingsMsg::OpenImport);
+            let new = start(&mut s, new_how);
+            assert_ne!(old, new, "{old_how:?} → {new_how:?}");
+            s.update(result(
+                &list,
+                Outcome::ImportRead {
+                    seq: old,
+                    result: parse_anyconnect(OLD_XML.as_bytes()),
+                },
+            ));
+            assert!(
+                view(&s).reading,
+                "{old_how:?} → {new_how:?}: cancelled sheet's read ignored"
+            );
+            assert!(view(&s).rows.is_empty());
+            s.update(result(
+                &list,
+                Outcome::ImportRead {
+                    seq: new,
+                    result: parse_command_line("openconnect new.example.com"),
+                },
+            ));
+            assert_eq!(view(&s).rows.len(), 1, "{old_how:?} → {new_how:?}");
+            assert_eq!(view(&s).rows[0].name, "new.example.com");
+        }
+    }
+    // A window closed with a read running: the new window's state never matches its number.
+    let mut first = ready(&list);
+    first.update(SettingsMsg::OpenImport);
+    let old = start(&mut first, Start::File);
+    drop(first);
+    let mut s = ready(&list);
+    s.update(SettingsMsg::OpenImport);
+    let new = start(&mut s, Start::File);
+    assert_ne!(old, new);
+    s.update(result(
+        &list,
+        Outcome::ImportRead {
+            seq: old,
+            result: parse_anyconnect(OLD_XML.as_bytes()),
+        },
+    ));
+    assert!(view(&s).reading, "closed window's read ignored");
 }
 
 /// T54 (§8): at 98 Profiles only two of three fit.

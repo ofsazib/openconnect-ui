@@ -7,6 +7,7 @@
     reason = "test code: a failed unwrap is a failed test"
 )]
 
+use std::fmt::Write as _;
 use std::fs;
 use std::io::ErrorKind;
 use std::os::unix::fs::{PermissionsExt as _, symlink};
@@ -14,7 +15,8 @@ use std::path::Path;
 
 use ocui_core::import::files::{find_cisco_in, read_source, read_xml_file};
 use ocui_core::import::{
-    ImportError, ImportSource, Item, MAX_DIR_FILES, MAX_XML_BYTES, PastedText, Shown, Why,
+    ImportError, ImportSource, Item, MAX_DIR_FILES, MAX_NOT_IMPORTED, MAX_XML_BYTES, PastedText,
+    Shown, Why,
 };
 
 fn profile(name: &str) -> String {
@@ -121,4 +123,36 @@ fn find_in_cisco_folders() {
     let r = find_cisco_in(&[&many]).unwrap();
     assert_eq!(r.candidates().len(), MAX_DIR_FILES);
     assert_eq!(names(&r).last().unwrap(), "m31");
+}
+
+/// T47 (round 2, r1 F1 / sec F2): `Find` over several files of 110 000 distinct unmapped
+/// elements each: bounded time, rows capped, the count summed over the files.
+#[test]
+fn find_over_many_large_files_is_bounded() {
+    const N: usize = 110_000;
+    let dirs = [tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap()];
+    let mut files = 0;
+    for (d, prefixes) in dirs.iter().zip([['a', 'b'], ['c', 'd']]) {
+        for p in prefixes {
+            let mut body = String::new();
+            for i in 0..N {
+                write!(body, "<{p}{i}/>").unwrap();
+            }
+            let xml =
+                format!("<AnyConnectProfile><ServerList>{body}</ServerList></AnyConnectProfile>");
+            assert!(xml.len() <= MAX_XML_BYTES);
+            fs::write(d.path().join(format!("{p}.xml")), xml).unwrap();
+            files += 1;
+        }
+    }
+    let paths: Vec<&Path> = dirs.iter().map(tempfile::TempDir::path).collect();
+    let t = std::time::Instant::now();
+    let r = find_cisco_in(&paths).unwrap();
+    let took = t.elapsed();
+    assert!(took < std::time::Duration::from_secs(30), "{took:?}");
+    assert_eq!(r.not_imported().len(), MAX_NOT_IMPORTED + 1);
+    assert_eq!(
+        r.not_imported()[MAX_NOT_IMPORTED].item,
+        Item::More(files * N - MAX_NOT_IMPORTED)
+    );
 }

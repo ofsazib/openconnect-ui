@@ -3,13 +3,16 @@
 //!
 //! A read (`Choose AnyConnect file…` → the chosen path, `Find AnyConnect profiles`, or the paste
 //! box's `Read`) is a [`super::Job::ReadImport`] run on the worker; its result replaces the
-//! preview only when it is the latest read (its `seq`). `Import` sends exactly the checked
+//! preview only when it is the latest read of the open sheet (its `seq`, a number no earlier
+//! read in this process got, so a result of a cancelled sheet or of a closed window never
+//! matches a later sheet's read). `Import` sends exactly the checked
 //! candidates ([`super::Job::Import`]); nothing is written before it, and `Cancel` sends nothing.
 //! The pasted text lives in a [`PasswordBuffer`] (zeroized on each edit and drop); `Read` moves
 //! it into the job and clears the box.
 
 use std::fmt;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::import::{ImportError, ImportReport, ImportSource, PastedText, import_names};
 use crate::profile::{MAX_PROFILES, Profile, ProfileInput, ServerUrl, Username};
@@ -168,6 +171,14 @@ impl fmt::Debug for ImportSheet {
     }
 }
 
+/// The next read number; 0 is never handed out (a new sheet's "no read yet").
+static NEXT_READ: AtomicU64 = AtomicU64::new(1);
+
+/// A read number no earlier call returned in this process.
+fn next_read() -> u64 {
+    NEXT_READ.fetch_add(1, Ordering::Relaxed)
+}
+
 fn room(profiles: &[Profile]) -> usize {
     MAX_PROFILES.saturating_sub(profiles.len())
 }
@@ -192,7 +203,7 @@ impl ImportSheet {
     }
 
     fn read(&mut self, source: ImportSource) -> SheetOut {
-        self.seq += 1;
+        self.seq = next_read();
         self.status = SheetStatus::Reading;
         self.error = None;
         SheetOut::Read {
@@ -288,7 +299,7 @@ impl ImportSheet {
         }
     }
 
-    /// A read's result: shown only when `seq` is the latest read.
+    /// A read's result: shown only when `seq` is this sheet's latest read.
     pub(super) fn on_read(
         &mut self,
         seq: u64,

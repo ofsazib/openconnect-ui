@@ -121,7 +121,7 @@ impl fmt::Display for Reason {
 }
 
 /// A refused field: which field and why, never its value.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, thiserror::Error)]
 #[error("field `{field}`: {reason}")]
 pub struct FieldError {
     /// The refused field.

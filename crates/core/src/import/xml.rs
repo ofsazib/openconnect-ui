@@ -73,7 +73,9 @@ struct Entry {
     name: Option<String>,
     address: Option<String>,
     group: Option<String>,
+    /// The entry's unmapped child names, in input order, each once (`unmapped_seen`).
     unmapped: Vec<Shown>,
+    unmapped_seen: HashSet<Shown>,
     problems: Vec<(&'static str, Why)>,
     text: String,
 }
@@ -93,7 +95,8 @@ struct Parser {
     root_seen: bool,
     entries: usize,
     entry: Entry,
-    unmapped_root: HashSet<String>,
+    /// The unmapped element names under the root and under `ServerList`, each listed once.
+    unmapped_elements: HashSet<String>,
     report: ImportReport,
     started: bool,
 }
@@ -125,6 +128,16 @@ fn local_str(local: &[u8]) -> String {
 }
 
 impl Parser {
+    /// Lists an unmapped element under the root or `ServerList`, once per name.
+    fn unmapped_element(&mut self, local: &[u8]) {
+        let name = local_str(local);
+        if !self.unmapped_elements.contains(&name) {
+            self.report
+                .skip(Item::Element(Shown::new(&name)), Why::UnsupportedElement);
+            self.unmapped_elements.insert(name);
+        }
+    }
+
     fn open(&mut self, local: &[u8]) -> Result<(), ImportError> {
         if self.stack.len() + 1 > MAX_XML_DEPTH {
             return Err(ImportError::TooDeep);
@@ -141,14 +154,6 @@ impl Parser {
                 Frame::Root
             }
             Some(Frame::Root) if local == SERVER_LIST => Frame::ServerList,
-            Some(Frame::Root) => {
-                let name = local_str(local);
-                if self.unmapped_root.insert(name.clone()) {
-                    self.report
-                        .skip(Item::Element(Shown::new(&name)), Why::UnsupportedElement);
-                }
-                Frame::Other
-            }
             Some(Frame::ServerList) if local == HOST_ENTRY => {
                 self.entries += 1;
                 if self.entries > MAX_HOST_ENTRIES {
@@ -157,11 +162,8 @@ impl Parser {
                 self.entry = Entry::default();
                 Frame::Entry
             }
-            Some(Frame::ServerList) => {
-                self.report.skip(
-                    Item::Element(Shown::new(&local_str(local))),
-                    Why::UnsupportedElement,
-                );
+            Some(Frame::Root | Frame::ServerList) => {
+                self.unmapped_element(local);
                 Frame::Other
             }
             Some(Frame::Entry) => {
@@ -175,7 +177,7 @@ impl Parser {
                     Frame::Leaf(leaf)
                 } else {
                     let shown = Shown::new(&local_str(local));
-                    if !self.entry.unmapped.contains(&shown) {
+                    if self.entry.unmapped_seen.insert(shown.clone()) {
                         self.entry.unmapped.push(shown);
                     }
                     Frame::Other
@@ -351,7 +353,7 @@ pub(crate) fn parse_report(bytes: &[u8]) -> Result<ImportReport, ImportError> {
         root_seen: false,
         entries: 0,
         entry: Entry::default(),
-        unmapped_root: HashSet::new(),
+        unmapped_elements: HashSet::new(),
         report: ImportReport::default(),
         started: false,
     };
