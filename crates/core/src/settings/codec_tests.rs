@@ -49,9 +49,18 @@ proptest! {
 fn bad_types_are_refused() {
     for (text, key) in [
         ("schema_version = \"1\"\n", SettingsKey::SchemaVersion),
-        ("schema_version = 1\ndefault_profile = 1\n", SettingsKey::DefaultProfile),
-        ("schema_version = 1\nconnect_on_launch = \"yes\"\n", SettingsKey::ConnectOnLaunch),
-        ("schema_version = 1\nconnect_on_launch = 1\n", SettingsKey::ConnectOnLaunch),
+        (
+            "schema_version = 1\ndefault_profile = 1\n",
+            SettingsKey::DefaultProfile,
+        ),
+        (
+            "schema_version = 1\nconnect_on_launch = \"yes\"\n",
+            SettingsKey::ConnectOnLaunch,
+        ),
+        (
+            "schema_version = 1\nconnect_on_launch = 1\n",
+            SettingsKey::ConnectOnLaunch,
+        ),
     ] {
         assert_eq!(
             decode(text.as_bytes()),
@@ -139,7 +148,11 @@ fn unknown_key_is_refused() {
 #[test]
 fn empty_or_comment_only_is_default() {
     for text in ["", "# c\n", "\n\n"] {
-        assert_eq!(decode(text.as_bytes()), Ok(AppSettings::default()), "{text:?}");
+        assert_eq!(
+            decode(text.as_bytes()),
+            Ok(AppSettings::default()),
+            "{text:?}"
+        );
     }
 }
 
@@ -148,7 +161,10 @@ fn empty_or_comment_only_is_default() {
 fn on_without_default_reads_off() {
     let s = decode(b"schema_version = 1\nconnect_on_launch = true\n").unwrap();
     assert_eq!(s, AppSettings::default());
-    assert_eq!(encode(&s), "schema_version = 1\nconnect_on_launch = false\n");
+    assert_eq!(
+        encode(&s),
+        "schema_version = 1\nconnect_on_launch = false\n"
+    );
 }
 
 /// T6 at the codec: exactly 64 KiB is read, one byte more is not.

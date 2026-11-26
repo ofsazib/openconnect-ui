@@ -75,7 +75,12 @@ fn app_jobs(effects: Vec<SettingsEffect>) -> Vec<AppJob> {
 }
 
 fn stars(s: &SettingsState) -> Vec<ProfileId> {
-    s.view().rows.iter().filter(|r| r.default).map(|r| r.id).collect()
+    s.view()
+        .rows
+        .iter()
+        .filter(|r| r.default)
+        .map(|r| r.id)
+        .collect()
 }
 
 /// T16: `Make Default` sends `SetDefault`; after the snapshot exactly one row is the default and

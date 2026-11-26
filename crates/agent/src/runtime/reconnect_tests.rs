@@ -489,7 +489,13 @@ async fn first_taken(first: TunnelState, marker: Option<CancelledDrop>) -> Vec<b
     }
     let (tx, rx) = std::sync::mpsc::channel();
     let (dtx, drx) = mpsc::unbounded_channel();
-    let missing: SocketPath = dir.path().join("none.sock").to_str().unwrap().parse().unwrap();
+    let missing: SocketPath = dir
+        .path()
+        .join("none.sock")
+        .to_str()
+        .unwrap()
+        .parse()
+        .unwrap();
     let driver = tokio::spawn(reconnect_driver(
         DriverDeps {
             socket: missing,

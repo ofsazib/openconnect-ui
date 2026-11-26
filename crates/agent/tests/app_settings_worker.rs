@@ -201,7 +201,7 @@ fn delete_default_settings_read_only() {
     let creds = Recording::new();
     let r = WorkerCore::new().run(Job::Delete(work), &mut repo, creds.as_ref());
     assert!(matches!(r.outcome, Outcome::Deleted { id, .. } if id == work));
-    assert!(repo.list().is_empty());
+    assert_eq!(repo.list().len(), 0);
     assert_eq!(app.after_job(&r), None, "read-only: nothing to clear");
     assert_eq!(bytes(dir.path()), text.as_bytes());
 
@@ -232,13 +232,17 @@ fn delete_default_settings_read_only() {
 /// `profiles.toml` read-only nothing is written.
 #[test]
 fn dangling_cleared_on_next_save() {
-    let text = format!("schema_version = 1\ndefault_profile = \"{UNKNOWN}\"\nconnect_on_launch = true\n");
+    let text =
+        format!("schema_version = 1\ndefault_profile = \"{UNKNOWN}\"\nconnect_on_launch = true\n");
     let mut s = setup_with(Some(&text));
     let creds = Recording::new();
     let mut core = WorkerCore::new();
     let r = core.run(Job::Load, &mut s.repo, creds.as_ref());
     let snap = s.app.after_job(&r).unwrap();
-    assert_eq!(snap.settings.default_profile(), Some(ProfileId::parse(UNKNOWN).unwrap()));
+    assert_eq!(
+        snap.settings.default_profile(),
+        Some(ProfileId::parse(UNKNOWN).unwrap())
+    );
     assert_eq!(bytes(s.dir.path()), text.as_bytes());
 
     let r = core.run(Job::Duplicate(s.work), &mut s.repo, creds.as_ref());

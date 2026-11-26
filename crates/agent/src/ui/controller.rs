@@ -41,8 +41,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result};
 use ocui_core::credentials::CredentialStore;
-use ocui_core::launch::{Decision, LaunchRule, Skip};
 use ocui_core::ipc::SocketPath;
+use ocui_core::launch::{Decision, LaunchRule, Skip};
 use ocui_core::login_item::LoginItem;
 use ocui_core::profile::{Profile, ProfileId};
 use ocui_core::reconnect::RandomSource;

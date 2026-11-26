@@ -84,8 +84,14 @@ pub enum Decision {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum State {
-    WaitingFirst { profile: ProfileId, deadline: Instant },
-    WaitingPolicy { profile: ProfileId, deadline: Instant },
+    WaitingFirst {
+        profile: ProfileId,
+        deadline: Instant,
+    },
+    WaitingPolicy {
+        profile: ProfileId,
+        deadline: Instant,
+    },
     Done,
 }
 

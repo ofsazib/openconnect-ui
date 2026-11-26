@@ -97,7 +97,11 @@ fn helper_late_both_sides() {
 
     let (mut rule, _) = LaunchRule::new(on, [id(1)], start);
     assert_eq!(
-        rule.on_tick((start + LAUNCH_DEADLINE).checked_sub(Duration::from_millis(1)).unwrap()),
+        rule.on_tick(
+            (start + LAUNCH_DEADLINE)
+                .checked_sub(Duration::from_millis(1))
+                .unwrap()
+        ),
         Decision::Nothing
     );
     assert_eq!(
@@ -116,7 +120,11 @@ fn helper_late_both_sides() {
 fn verdict_after_deadline_is_dropped() {
     let start = Instant::now();
     let (mut rule, _) = LaunchRule::new(AppSettings::new(id(1), true), [id(1)], start);
-    assert_eq!(rule.on_policy(false), Decision::Nothing, "WaitingFirst ignores a verdict");
+    assert_eq!(
+        rule.on_policy(false),
+        Decision::Nothing,
+        "WaitingFirst ignores a verdict"
+    );
     assert_eq!(rule.deadline(), Some(start + LAUNCH_DEADLINE));
     rule.on_first_state(&TunnelState::Idle {}, start + Duration::from_secs(10));
     assert_eq!(rule.deadline(), Some(start + LAUNCH_DEADLINE));
@@ -126,7 +134,11 @@ fn verdict_after_deadline_is_dropped() {
         "a re-sent first state changes nothing"
     );
     assert_eq!(
-        rule.on_tick((start + LAUNCH_DEADLINE).checked_sub(Duration::from_millis(1)).unwrap()),
+        rule.on_tick(
+            (start + LAUNCH_DEADLINE)
+                .checked_sub(Duration::from_millis(1))
+                .unwrap()
+        ),
         Decision::Nothing
     );
     assert_eq!(
@@ -155,8 +167,11 @@ fn done_ignores_every_input() {
 /// T13: a dangling Default Profile is unset.
 #[test]
 fn dangling_default_is_unset() {
-    let (mut rule, skip) =
-        LaunchRule::new(AppSettings::new(id(3), true), [id(1), id(2)], Instant::now());
+    let (mut rule, skip) = LaunchRule::new(
+        AppSettings::new(id(3), true),
+        [id(1), id(2)],
+        Instant::now(),
+    );
     assert_eq!(skip, Some(Skip::DefaultUnknown));
     rule.on_first_state(&TunnelState::Idle {}, Instant::now());
     assert_eq!(rule.on_policy(false), Decision::Nothing);

@@ -66,10 +66,10 @@ pub use form::{
     keychain_plan, validate,
 };
 pub use general::{GeneralView, LoginItemModel};
-pub use launch::{AppJob, AppJobError, AppSeq, AppSnapshot, DefaultSection, LaunchView};
 pub use import::{
     ImportEdit, ImportMsg, ImportRow, ImportSheet, ImportView, NotImportedRow, SheetStatus,
 };
+pub use launch::{AppJob, AppJobError, AppSeq, AppSnapshot, DefaultSection, LaunchView};
 pub use password_buffer::PasswordBuffer;
 
 use import::SheetOut;
@@ -869,9 +869,9 @@ impl SettingsState {
             SettingsMsg::SetOpenAtLogin(on) => login_effect(self.login.on_set(on)),
             SettingsMsg::OpenLoginItems => login_effect(self.login.on_open_login_items()),
             SettingsMsg::LoginItemDone(r) => login_effect(self.login.on_result(r)),
-            SettingsMsg::MakeDefault
-            | SettingsMsg::SetConnectOnLaunch(_)
-            | SettingsMsg::App(_) => self.on_defaults(msg),
+            SettingsMsg::MakeDefault | SettingsMsg::SetConnectOnLaunch(_) | SettingsMsg::App(_) => {
+                self.on_defaults(msg)
+            }
             SettingsMsg::OpenImport => {
                 if self.editable() && self.profiles.len() < MAX_PROFILES {
                     self.import = Some(ImportSheet::new());
@@ -1375,10 +1375,7 @@ impl SettingsState {
                 .as_ref()
                 .map(|s| s.view(&self.profiles, self.busy)),
             general: self.login.view(),
-            make_default: editable
-                && self
-                    .defaults
-                    .can_make_default(existing, &self.profiles),
+            make_default: editable && self.defaults.can_make_default(existing, &self.profiles),
             launch: self.defaults.view(&self.profiles),
         }
     }

@@ -136,9 +136,7 @@ impl SettingsStore {
     pub const fn get(&self) -> AppSettings {
         match &self.state {
             State::Writable(s) => *s,
-            State::ReadOnly(_) => AppSettings {
-                default: None,
-            },
+            State::ReadOnly(_) => AppSettings { default: None },
         }
     }
 
@@ -230,9 +228,15 @@ mod tests {
         let mut store = SettingsStore::open(dir.path());
         store.save(AppSettings::new(id(), true)).unwrap();
         let path = dir.path().join(FILE_NAME);
-        assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+        assert_eq!(
+            fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
         assert!(!dir.path().join(TEMP_FILE_NAME).exists());
-        assert_eq!(SettingsStore::open(dir.path()).get(), AppSettings::new(id(), true));
+        assert_eq!(
+            SettingsStore::open(dir.path()).get(),
+            AppSettings::new(id(), true)
+        );
     }
 
     /// T9: a save interrupted before the rename keeps the old file and settings.
@@ -248,7 +252,11 @@ mod tests {
                 store.save(AppSettings::default()),
                 Err(SettingsStoreError::Io(io::ErrorKind::Other))
             );
-            assert_eq!(fs::read(dir.path().join(FILE_NAME)).unwrap(), old, "{stage:?}");
+            assert_eq!(
+                fs::read(dir.path().join(FILE_NAME)).unwrap(),
+                old,
+                "{stage:?}"
+            );
             assert_eq!(store.get(), AppSettings::new(id(), false));
             assert!(!dir.path().join(TEMP_FILE_NAME).exists());
         }

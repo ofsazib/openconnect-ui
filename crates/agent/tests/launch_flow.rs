@@ -359,7 +359,11 @@ fn no_connect_when_policy_resumes() {
     let mut h = harness(fake.path(), on(P2));
     h.pump_first_taken();
     h.drain_quiet();
-    assert_eq!(connects(&fake), Vec::<ProfileId>::new(), "no launch Connect");
+    assert_eq!(
+        connects(&fake),
+        Vec::<ProfileId>::new(),
+        "no launch Connect"
+    );
     // The policy's attempt after its 2 s delay is for the dropped Profile.
     h.clock.advance(Duration::from_secs(2));
     fake.wait_for("Connect", 1);
@@ -410,7 +414,11 @@ fn launch_refused_logs_not_idle() {
     fake.wait_for("Connect", 1);
     h.drain_quiet();
     assert_eq!(connects(&fake), [id(P2)]);
-    assert!(logs.text().contains("reason=\"not_idle\""), "{}", logs.text());
+    assert!(
+        logs.text().contains("reason=\"not_idle\""),
+        "{}",
+        logs.text()
+    );
     h.shutdown();
 }
 
@@ -447,7 +455,11 @@ fn helper_silent_60s_no_connect() {
     assert!(deadline.is_some_and(|d| d <= h.clock.now() + LAUNCH_DEADLINE));
     h.clock.advance(LAUNCH_DEADLINE + Duration::from_secs(1));
     h.handle(UiMsg::Tick);
-    assert!(logs.text().contains("reason=\"helper_late\""), "{}", logs.text());
+    assert!(
+        logs.text().contains("reason=\"helper_late\""),
+        "{}",
+        logs.text()
+    );
     let fake = FakeHelper::start_at(&path, Some(TunnelState::Idle {}));
     h.pump_first_taken();
     h.drain_quiet();
@@ -502,7 +514,11 @@ fn default_changed_before_verdict_skips() {
     }
     h.drain_quiet();
     assert_eq!(connects(&fake), Vec::<ProfileId>::new());
-    assert!(logs.text().contains("reason=\"settings_changed\""), "{}", logs.text());
+    assert!(
+        logs.text().contains("reason=\"settings_changed\""),
+        "{}",
+        logs.text()
+    );
     h.shutdown();
 }
 
@@ -521,7 +537,10 @@ fn quit_before_verdict_no_connect() {
             break;
         }
     }
-    assert_eq!(h.handle(UiMsg::Menu(MenuId::Quit.to_string())), Control::Exit(0));
+    assert_eq!(
+        h.handle(UiMsg::Menu(MenuId::Quit.to_string())),
+        Control::Exit(0)
+    );
     h.shutdown();
     std::thread::sleep(QUIET);
     assert_eq!(connects(&fake), Vec::<ProfileId>::new());

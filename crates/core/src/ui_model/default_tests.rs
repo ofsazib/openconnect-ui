@@ -98,15 +98,27 @@ fn launch_connect_only_when_idle() {
     let rows: [(&str, Setup, bool); 12] = [
         ("starting", |_, _| {}, false),
         ("down", |m, _| m.on_helper_down(), false),
-        ("idle", |m, t| drop(m.on_state(TunnelState::Idle {}, t, 0)), true),
+        (
+            "idle",
+            |m, t| drop(m.on_state(TunnelState::Idle {}, t, 0)),
+            true,
+        ),
         ("exited", |m, t| drop(m.on_state(exited(P2), t, 0)), true),
         (
             "connecting",
             |m, t| drop(m.on_state(TunnelState::Connecting { profile_id: id(P1) }, t, 0)),
             false,
         ),
-        ("connected p", |m, t| drop(m.on_state(connected(P1), t, 0)), false),
-        ("connected other", |m, t| drop(m.on_state(connected(P2), t, 0)), false),
+        (
+            "connected p",
+            |m, t| drop(m.on_state(connected(P1), t, 0)),
+            false,
+        ),
+        (
+            "connected other",
+            |m, t| drop(m.on_state(connected(P2), t, 0)),
+            false,
+        ),
         (
             "disconnecting",
             |m, t| drop(m.on_state(TunnelState::Disconnecting {}, t, 0)),

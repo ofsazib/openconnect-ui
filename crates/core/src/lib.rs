@@ -28,9 +28,9 @@ pub mod openconnect;
 pub mod profile;
 pub mod reconnect;
 pub mod redact;
+pub mod settings;
 #[cfg(unix)]
 pub mod settings_model;
-pub mod settings;
 pub mod tunnel;
 pub mod ui_model;
 

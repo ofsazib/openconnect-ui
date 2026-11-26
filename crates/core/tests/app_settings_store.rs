@@ -81,12 +81,22 @@ fn unknown_key_read_only_file_unchanged() {
 #[test]
 fn bad_type_read_only_file_unchanged() {
     for (text, key) in [
-        ("schema_version = 1\ndefault_profile = 1\n", SettingsKey::DefaultProfile),
-        ("schema_version = 1\nconnect_on_launch = \"yes\"\n", SettingsKey::ConnectOnLaunch),
+        (
+            "schema_version = 1\ndefault_profile = 1\n",
+            SettingsKey::DefaultProfile,
+        ),
+        (
+            "schema_version = 1\nconnect_on_launch = \"yes\"\n",
+            SettingsKey::ConnectOnLaunch,
+        ),
         ("schema_version = \"1\"\n", SettingsKey::SchemaVersion),
     ] {
         let dir = tempfile::tempdir().unwrap();
-        assert_read_only(dir.path(), text.as_bytes(), &SettingsLoadError::WrongType { key });
+        assert_read_only(
+            dir.path(),
+            text.as_bytes(),
+            &SettingsLoadError::WrongType { key },
+        );
     }
 }
 
@@ -107,7 +117,8 @@ fn unknown_schema_version_read_only() {
 #[test]
 fn cap_64_kib_both_sides() {
     let cap = usize::try_from(MAX_FILE_BYTES).unwrap();
-    let head = format!("schema_version = 1\ndefault_profile = \"{ID}\"\nconnect_on_launch = true\n# ");
+    let head =
+        format!("schema_version = 1\ndefault_profile = \"{ID}\"\nconnect_on_launch = true\n# ");
     let mut text = head.clone();
     text.push_str(&"x".repeat(cap - head.len()));
     assert_eq!(text.len(), cap);
@@ -127,12 +138,24 @@ fn cap_64_kib_both_sides() {
 fn non_regular_paths_are_refused() {
     let dir = tempfile::tempdir().unwrap();
     let target = dir.path().join("elsewhere.toml");
-    fs::write(&target, format!("schema_version = 1\ndefault_profile = \"{ID}\"\n")).unwrap();
+    fs::write(
+        &target,
+        format!("schema_version = 1\ndefault_profile = \"{ID}\"\n"),
+    )
+    .unwrap();
     std::os::unix::fs::symlink(&target, dir.path().join(FILE_NAME)).unwrap();
     let mut store = SettingsStore::open(dir.path());
     assert_eq!(store.load_error(), Some(&SettingsLoadError::NotRegularFile));
-    assert_eq!(store.save(AppSettings::default()), Err(SettingsStoreError::ReadOnly));
-    assert!(fs::symlink_metadata(dir.path().join(FILE_NAME)).unwrap().file_type().is_symlink());
+    assert_eq!(
+        store.save(AppSettings::default()),
+        Err(SettingsStoreError::ReadOnly)
+    );
+    assert!(
+        fs::symlink_metadata(dir.path().join(FILE_NAME))
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
 
     let dir = tempfile::tempdir().unwrap();
     fs::create_dir(dir.path().join(FILE_NAME)).unwrap();
@@ -150,7 +173,11 @@ fn reload_recovers_after_the_file_is_fixed() {
     fs::write(&path, "schema_version = 1\nzz = 1\n").unwrap();
     let mut store = SettingsStore::open(dir.path());
     assert!(store.load_error().is_some());
-    fs::write(&path, format!("schema_version = 1\ndefault_profile = \"{ID}\"\n")).unwrap();
+    fs::write(
+        &path,
+        format!("schema_version = 1\ndefault_profile = \"{ID}\"\n"),
+    )
+    .unwrap();
     assert_eq!(store.reload(), Ok(()));
     assert_eq!(store.get(), AppSettings::new(id(), false));
     store.save(AppSettings::new(id(), true)).unwrap();

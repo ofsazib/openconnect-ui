@@ -762,7 +762,9 @@ impl AppCore {
             {
                 (seq, Some(AppJobError::ReadOnly))
             }
-            AppJob::SetDefault { seq, id } if !listed(id) => (seq, Some(AppJobError::UnknownProfile)),
+            AppJob::SetDefault { seq, id } if !listed(id) => {
+                (seq, Some(AppJobError::UnknownProfile))
+            }
             AppJob::SetDefault { seq, id } => {
                 let next = self.sanitized(profiles).with_default(id);
                 (seq, self.save(next))

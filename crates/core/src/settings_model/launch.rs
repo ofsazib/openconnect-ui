@@ -139,7 +139,9 @@ impl DefaultSection {
     #[must_use]
     pub fn default_of(&self, profiles: &[Profile]) -> Option<ProfileId> {
         let s = self.snapshot.as_ref()?;
-        s.settings.resolved(ids(profiles)).map(DefaultChoice::profile)
+        s.settings
+            .resolved(ids(profiles))
+            .map(DefaultChoice::profile)
     }
 
     /// Whether `Make Default` can be clicked for `selected` (the window's other rules aside).

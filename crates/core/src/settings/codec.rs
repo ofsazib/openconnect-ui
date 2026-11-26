@@ -135,18 +135,17 @@ pub fn decode(bytes: &[u8]) -> Result<AppSettings, SettingsLoadError> {
             }
             SettingsKey::DefaultProfile => {
                 let s = value.get_ref().as_str().ok_or(wrong)?;
-                default = Some(
-                    ProfileId::parse(s).map_err(|_| SettingsLoadError::InvalidProfileId)?,
-                );
+                default =
+                    Some(ProfileId::parse(s).map_err(|_| SettingsLoadError::InvalidProfileId)?);
             }
             SettingsKey::ConnectOnLaunch => on = value.get_ref().as_bool().ok_or(wrong)?,
         }
     }
     match version {
         None => Err(SettingsLoadError::MissingSchemaVersion),
-        Some(Some(SCHEMA_VERSION)) => Ok(default.map_or_else(AppSettings::default, |id| {
-            AppSettings::new(id, on)
-        })),
+        Some(Some(SCHEMA_VERSION)) => {
+            Ok(default.map_or_else(AppSettings::default, |id| AppSettings::new(id, on)))
+        }
         Some(_) => Err(SettingsLoadError::UnsupportedSchemaVersion),
     }
 }
