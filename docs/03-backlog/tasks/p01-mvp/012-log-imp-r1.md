@@ -59,3 +59,10 @@ run: quick · mode: build · plan: `012-log-plan.md` (passed `012-log-rev-r1-pla
 | code change beyond the plan | `Effect::AskQuit` with a choice other than `Cancel` drops the prompt at once (not only at `Exit`): `Disconnect and Quit` waits for the Tunnel, and a `Connected` in that wait must store nothing (§4c "Agent quits with the dialog open → dropped, nothing stored"); T53 |
 | for the orchestrator | the worktree has your uncommitted `012-log-orch.md` row; I did not stage it. `merge-dev` paths overlap this diff in `controller.rs`, `tray.rs`, `runtime/mod.rs`, `settings_view.rs`, `lib.rs`, `menu_flow.rs`, `settings_worker.rs` (tests): expect conflicts where 021 added its own `UiMsg` variants, worker messages and window/tray code |
 | plan Test table | every row `pass @acfac73` (T58 = 011's settings_view tests in the lib run; 010 row = `reconnect_flow` binary) |
+
+## Final runs on merged HEAD (mode: final-runs)
+
+| command | exit | SHA |
+| --- | --- | --- |
+| `node scripts/merge-recheck.mjs --pre-review` → continue | 0 | a13aaf4 |
+| `make x CMD="cargo clippy -p agent -p ocui-core --all-targets -- -D warnings && cargo fmt --all -- --check && cargo nextest run -p agent -p ocui-core --no-fail-fast"` (506 passed) | 0 | a13aaf4 |
