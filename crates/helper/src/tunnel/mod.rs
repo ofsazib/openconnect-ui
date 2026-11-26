@@ -12,6 +12,12 @@
 //! reap. Each [`Effect::Publish`] goes to a `broadcast` channel of [`SUBSCRIBER_QUEUE`] events;
 //! [`TunnelHandle::subscribe`] takes the current state and a receiver in one actor step, and is
 //! refused with [`IpcError::TooManySubscribers`] while [`MAX_SUBSCRIBERS`] receivers exist.
+//!
+//! Session cookies (task 008) never go on that `broadcast` channel (its ring buffer would keep a
+//! copy until later sends overwrite it). Each [`Subscription`] gets its own cookie queue of
+//! [`COOKIE_QUEUE`]; on [`Effect::IssueCookie`] the actor `try_send`s one clone to each live
+//! queue, then drops its own copy. A cookie that finds no live queue, or a full one, adds one to
+//! [`TunnelHandle::cookies_undelivered`] and is not logged.
 
 mod start;
 #[cfg(test)]
@@ -21,10 +27,12 @@ use std::collections::HashMap;
 use std::fmt;
 use std::pin::Pin;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use ocui_core::credentials::SessionCookie;
 use ocui_core::ipc::{
     ExitKind, IpcError, MAX_SUBSCRIBERS, Reply, SUBSCRIBER_QUEUE, Secret, TunnelCommand,
     TunnelState,
@@ -128,19 +136,35 @@ enum Envelope {
     },
 }
 
-/// A subscription: the state when it was taken, then every published state in order.
+/// How many Session cookies one subscriber's queue holds before a new one is dropped (counted).
+pub const COOKIE_QUEUE: usize = 4;
+
+/// A Session cookie openconnect printed for the running Profile (task 008).
+#[derive(Debug)]
+pub struct CookieIssued {
+    /// The Profile the Tunnel runs.
+    pub profile_id: ProfileId,
+    /// The cookie.
+    pub cookie: SessionCookie,
+}
+
+/// A subscription: the state when it was taken, then every published state in order, and every
+/// Session cookie issued after it.
 #[derive(Debug)]
 pub struct Subscription {
     /// The state when the subscription was taken.
     pub first: TunnelState,
     /// Each state published after it; `Lagged` once more than [`SUBSCRIBER_QUEUE`] are unread.
     pub events: broadcast::Receiver<TunnelState>,
+    /// Each Session cookie issued after it (at most [`COOKIE_QUEUE`] unread).
+    pub cookies: mpsc::Receiver<CookieIssued>,
 }
 
 /// A connection's way to the Tunnel actor.
 #[derive(Debug, Clone)]
 pub struct TunnelHandle {
     tx: mpsc::Sender<Envelope>,
+    undelivered: Arc<AtomicU64>,
 }
 
 impl fmt::Debug for Envelope {
@@ -168,6 +192,13 @@ impl TunnelHandle {
         rx.await.ok()
     }
 
+    /// The Session cookies that reached no subscriber (none subscribed, or its queue was full),
+    /// saturating.
+    #[must_use]
+    pub fn cookies_undelivered(&self) -> u64 {
+        self.undelivered.load(Ordering::SeqCst)
+    }
+
     /// Tears the Tunnel down (if one runs) and waits until no child is left.
     pub async fn shutdown(&self) {
         let (done, rx) = oneshot::channel();
@@ -181,8 +212,9 @@ impl TunnelHandle {
 #[must_use]
 pub fn spawn(config: TunnelConfig) -> (TunnelHandle, JoinHandle<()>) {
     let (tx, rx) = mpsc::channel(64);
-    let actor = tokio::spawn(run(Arc::new(config), rx));
-    (TunnelHandle { tx }, actor)
+    let undelivered = Arc::new(AtomicU64::new(0));
+    let actor = tokio::spawn(run(Arc::new(config), rx, Arc::clone(&undelivered)));
+    (TunnelHandle { tx, undelivered }, actor)
 }
 
 /// The actor's state outside the machine.
@@ -199,6 +231,8 @@ struct Actor {
     exit_pending: Option<ExitKind>,
     grace: Option<Pin<Box<Sleep>>>,
     events: broadcast::Sender<TunnelState>,
+    cookie_queues: Vec<mpsc::Sender<CookieIssued>>,
+    undelivered: Arc<AtomicU64>,
     timer: Option<(Stage, Pin<Box<Sleep>>)>,
     shutdown_waiters: Vec<oneshot::Sender<()>>,
     finished: bool,
@@ -210,7 +244,11 @@ fn now_unix_secs() -> u64 {
         .map_or(0, |d| d.as_secs())
 }
 
-async fn run(cfg: Arc<TunnelConfig>, mut rx: mpsc::Receiver<Envelope>) {
+async fn run(
+    cfg: Arc<TunnelConfig>,
+    mut rx: mpsc::Receiver<Envelope>,
+    undelivered: Arc<AtomicU64>,
+) {
     let mut a = Actor {
         cfg,
         machine: Machine::new(),
@@ -224,6 +262,8 @@ async fn run(cfg: Arc<TunnelConfig>, mut rx: mpsc::Receiver<Envelope>) {
         exit_pending: None,
         grace: None,
         events: broadcast::channel(SUBSCRIBER_QUEUE).0,
+        cookie_queues: Vec::new(),
+        undelivered,
         timer: None,
         shutdown_waiters: Vec::new(),
         finished: false,
@@ -332,15 +372,42 @@ impl Actor {
         ticket
     }
 
-    fn subscribe(&self) -> Result<Subscription, IpcError> {
+    fn subscribe(&mut self) -> Result<Subscription, IpcError> {
         if self.events.receiver_count() >= MAX_SUBSCRIBERS {
             tracing::warn!(event = "too_many_subscribers");
             return Err(IpcError::TooManySubscribers);
         }
+        self.cookie_queues.retain(|q| !q.is_closed());
+        let (queue, cookies) = mpsc::channel(COOKIE_QUEUE);
+        self.cookie_queues.push(queue);
         Ok(Subscription {
             first: self.machine.status(),
             events: self.events.subscribe(),
+            cookies,
         })
+    }
+
+    /// Sends one clone of `cookie` to each live subscriber queue; `cookie` itself is dropped
+    /// (zeroized) on return. No live queue, or each full queue, counts one undelivered.
+    fn issue_cookie(&mut self, profile_id: ProfileId, cookie: SessionCookie) {
+        self.cookie_queues.retain(|q| !q.is_closed());
+        let mut missed = u64::from(self.cookie_queues.is_empty());
+        for queue in &self.cookie_queues {
+            let issued = CookieIssued {
+                profile_id,
+                cookie: cookie.clone(),
+            };
+            if queue.try_send(issued).is_err() {
+                missed += 1;
+            }
+        }
+        drop(cookie);
+        if missed > 0 {
+            // The actor is the only writer.
+            let n = self.undelivered.load(Ordering::SeqCst);
+            self.undelivered
+                .store(n.saturating_add(missed), Ordering::SeqCst);
+        }
     }
 
     /// Feeds the pending `ChildExited` (once).
@@ -459,6 +526,7 @@ impl Actor {
                 tracing::warn!(event = "teardown_killed", profile_id = ?self.profile_id);
             }
             Effect::ShutdownDone => self.finished = true,
+            Effect::IssueCookie { profile_id, cookie } => self.issue_cookie(profile_id, cookie),
             Effect::Publish(state) => {
                 tracing::info!(
                     event = "state_changed",

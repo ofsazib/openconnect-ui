@@ -1,5 +1,6 @@
 //! Work that runs on the tokio runtime, off the main thread.
 
+pub mod cookies;
 pub mod helper_client;
 
 use std::io::Write;

@@ -17,6 +17,7 @@ use super::IpcError;
 use super::secret::Secret;
 use super::tunnel::{Teardown, TunnelError, TunnelState};
 use super::wire::ProfileWire;
+use crate::credentials::SessionCookie;
 use crate::profile::ProfileId;
 
 /// The `type` names of [`Request`], used to tell an unknown command from a malformed frame.
@@ -52,7 +53,7 @@ pub enum Request {
     Disconnect {},
     /// Asks for the Tunnel's state.
     Status {},
-    /// Turns the connection into a stream of `StateChanged` events.
+    /// Turns the connection into a stream of `StateChanged` and `CookieIssued` (task 008) events.
     Subscribe {},
 }
 
@@ -89,6 +90,14 @@ pub enum Reply {
     StateChanged {
         /// The Tunnel's state.
         state: TunnelState,
+    },
+    /// An event of a `Subscribe` stream (task 008): openconnect printed this Session cookie for
+    /// the running Profile. The only reply that carries a secret.
+    CookieIssued {
+        /// The Profile the Tunnel runs.
+        profile_id: ProfileId,
+        /// The cookie.
+        cookie: SessionCookie,
     },
     /// Refuses a Tunnel command; the connection stays open.
     Refused {
@@ -647,7 +656,12 @@ mod tests {
                 "secret test-defined kind",
                 connect_json(&p, &json!({"TestOnlySecretXyz": "x"})),
             ),
-            ("secret Cookie", connect_json(&p, &json!({"Cookie": "x"}))),
+            // Task 008 accepts `{"Cookie": <value>}`; a value its rule refuses stays refused.
+            (
+                "secret Cookie refused by the cookie rule",
+                connect_json(&p, &json!({"Cookie": " x"})),
+            ),
+            ("secret Totp", connect_json(&p, &json!({"Totp": "x"}))),
             (
                 "missing profile",
                 format!(r#"{{"type":"Connect","secret":{pw}}}"#),
@@ -728,6 +742,73 @@ mod tests {
             r#"{"type":"Status","type":"Status"}"#,
         ] {
             assert_eq!(decode_str(body), Err(IpcError::Malformed), "{body}");
+        }
+    }
+
+    /// T30: a `Connect` with each `Secret` shape; every refused one is `Malformed`.
+    #[test]
+    fn connect_secret_shapes() {
+        let p = profile_json();
+        let Ok(Request::Connect {
+            secret: Secret::Cookie(c),
+            ..
+        }) = decode_str(&connect_json(&p, &json!({ "Cookie": "v" })))
+        else {
+            panic!("cookie refused");
+        };
+        assert_eq!(secrecy::ExposeSecret::expose_secret(&c), "v");
+        let long = "a".repeat(4097);
+        let bad = [
+            json!({ "Cookie": "" }),
+            json!({ "Cookie": long }),
+            json!({ "Cookie": " v" }),
+            json!({ "Cookie": "a'b" }),
+            json!({ "Cookie": "é" }),
+            json!({ "Cookie": 1 }),
+            json!({ "Cookie": null }),
+            json!({ "Password": "x", "Cookie": "y" }),
+            json!({ "Totp": "x" }),
+            json!({ "TestOnlyKind": "x" }),
+        ];
+        for secret in bad {
+            assert_eq!(
+                decode_str(&connect_json(&p, &secret)),
+                Err(IpcError::Malformed),
+                "{secret}"
+            );
+        }
+    }
+
+    /// T34: `CookieIssued` round-trips; a bad cookie or a wrong field is `Malformed`.
+    #[test]
+    fn cookie_issued_reply_shapes() {
+        let id = ProfileId::parse(ID).unwrap();
+        let reply = Reply::CookieIssued {
+            profile_id: id,
+            cookie: SessionCookie::from_bytes(b"MRHSession=a; F5_ST=b").unwrap(),
+        };
+        let frame = encode(&reply).unwrap();
+        assert_eq!(
+            std::str::from_utf8(body(&frame)).unwrap(),
+            format!(
+                r#"{{"type":"CookieIssued","profile_id":"{ID}","cookie":"MRHSession=a; F5_ST=b"}}"#
+            )
+        );
+        assert_eq!(decode_reply(body(&frame)), Ok(reply.clone()));
+        assert!(format!("{reply:?}").contains("cookie: SessionCookie([REDACTED])"));
+        assert!(!format!("{reply:?}").contains("MRHSession"));
+        for bad in [
+            format!(r#"{{"type":"CookieIssued","profile_id":"{ID}","cookie":"v","x":1}}"#),
+            format!(r#"{{"type":"CookieIssued","profile_id":"{ID}","cookie":" v"}}"#),
+            format!(r#"{{"type":"CookieIssued","profile_id":"{ID}","cookie":""}}"#),
+            r#"{"type":"CookieIssued","cookie":"v"}"#.to_owned(),
+            format!(r#"{{"type":"CookieIssued","profile_id":"{ID}"}}"#),
+        ] {
+            assert_eq!(
+                decode_reply(bad.as_bytes()),
+                Err(IpcError::Malformed),
+                "{bad}"
+            );
         }
     }
 

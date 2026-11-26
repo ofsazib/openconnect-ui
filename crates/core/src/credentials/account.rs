@@ -1,12 +1,18 @@
-//! The Keychain account-name rule: `<profile id>:<username>`.
+//! The Keychain account-name rule: `<profile id>:<username>` for a password, and
+//! `<profile id>:-session-cookie` for the Session cookie (task 008).
 
 use std::fmt;
 
 use crate::profile::{ProfileId, Username};
 
-/// A Keychain account name, `<profile id>:<username>`. Its only constructor takes a
-/// [`ProfileId`] (a canonical 36-char UUID) and a [`Username`], so every account starts with the
-/// 37 bytes `"<uuid>:"` of its own Profile. `Debug` prints the id and hides the username.
+/// What follows `"<uuid>:"` in the Session cookie's account. It starts with `-`, which 001's
+/// `Username` refuses as a first byte, so no password account can equal a cookie account.
+pub const SESSION_COOKIE_ACCOUNT: &str = "-session-cookie";
+
+/// A Keychain account name: `<profile id>:<username>` ([`AccountName::new`]) or
+/// `<profile id>:-session-cookie` ([`AccountName::session_cookie`]). Both constructors take a
+/// [`ProfileId`] (a canonical 36-char UUID), so every account starts with the 37 bytes `"<uuid>:"`
+/// of its own Profile. `Debug` prints the id and hides the rest.
 #[derive(Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct AccountName(String);
 
@@ -15,6 +21,12 @@ impl AccountName {
     #[must_use]
     pub fn new(id: ProfileId, username: &Username) -> Self {
         Self(format!("{}{}", profile_prefix(id), username.as_str()))
+    }
+
+    /// `"<id>:-session-cookie"`: Profile `id`'s Session cookie account.
+    #[must_use]
+    pub fn session_cookie(id: ProfileId) -> Self {
+        Self(format!("{}{SESSION_COOKIE_ACCOUNT}", profile_prefix(id)))
     }
 
     /// The account name.
@@ -90,7 +102,42 @@ mod tests {
         assert!(!belongs_to(hostile.as_str(), p2));
     }
 
+    /// T13: the cookie account is outside every password account.
+    #[test]
+    fn cookie_account_unreachable_from_usernames() {
+        let p1 = id(P1);
+        let c = AccountName::session_cookie(p1);
+        assert_eq!(c.as_str(), format!("{P1}:-session-cookie"));
+        assert!(belongs_to(c.as_str(), p1));
+        assert!(!belongs_to(c.as_str(), id(P2)));
+        assert_eq!(
+            Username::try_from("-session-cookie").map(drop),
+            Err(crate::profile::FieldError::new(
+                crate::profile::Field::Username,
+                crate::profile::Reason::LeadingDash
+            ))
+        );
+        for u in [
+            "session-cookie",
+            "x",
+            "a-session-cookie",
+            ":-session-cookie",
+        ] {
+            assert_ne!(AccountName::new(p1, &user(u)), c, "{u}");
+        }
+        assert_eq!(format!("{c:?}"), format!("AccountName({P1}:<redacted>)"));
+    }
+
     proptest! {
+        /// No valid username yields the cookie account.
+        #[test]
+        fn prop_no_username_is_the_cookie_account(name in "[ -~]{1,40}") {
+            if let Ok(u) = Username::try_from(name.as_str()) {
+                let p1 = id(P1);
+                prop_assert_ne!(AccountName::new(p1, &u), AccountName::session_cookie(p1));
+            }
+        }
+
         #[test]
         fn prop_account_belongs_only_to_its_profile(
             a in any::<u128>(), b in any::<u128>(), name in "[a-z0-9:@. ]{1,40}"

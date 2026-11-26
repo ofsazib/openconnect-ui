@@ -1,7 +1,7 @@
 //! One connection: the peer check, then frames through `ServerSession` until it closes.
 
 use ocui_core::ipc::{
-    FrameLen, IpcError, Reply, ServerSession, Step, TunnelState, decode_request, encode,
+    FrameLen, IpcError, Reply, ServerSession, Step, TunnelState, decode_request, encode_zeroizing,
 };
 use ocui_core::redact::Zeroizing;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -10,7 +10,7 @@ use tokio::sync::broadcast::error::RecvError;
 use tokio::time::timeout;
 
 use super::Settings;
-use crate::tunnel::{Subscription, TunnelHandle};
+use crate::tunnel::{CookieIssued, Subscription, TunnelHandle};
 
 /// Serves one connection. A peer of another UID gets `Error{PeerRejected}` before anything is
 /// read; a peer whose credentials can't be read is closed without a reply. A frame not read in
@@ -100,7 +100,8 @@ async fn read_body(
 }
 
 /// Serves a subscribed connection: `StateChanged` with the subscription's first state, then one
-/// per published state, in order. Each write has `settings.read_timeout` as its deadline; a write
+/// per published state, in order, and one `CookieIssued` per Session cookie the actor queued for
+/// it (task 008). Each write has `settings.read_timeout` as its deadline; a write
 /// past it closes the connection without a reply. A subscriber more than `SUBSCRIBER_QUEUE` events
 /// behind gets `Error { Lagged }` and is closed. Any byte the peer sends starts a frame read
 /// (header rest and body within the read timeout) that goes through `session` (state
@@ -113,7 +114,12 @@ async fn serve_subscriber(
     settings: &Settings,
     peer_uid: u32,
 ) {
-    let Subscription { first, mut events } = subscription;
+    let Subscription {
+        first,
+        mut events,
+        cookies,
+    } = subscription;
+    let mut cookies = Some(cookies);
     tracing::info!(event = "subscribed", peer_uid, state = first.kind());
     if !send_event(&mut stream, first, settings, peer_uid).await {
         return;
@@ -137,6 +143,14 @@ async fn serve_subscriber(
                     tracing::info!(event = "subscriber_closed_by_helper", peer_uid);
                     return;
                 }
+            },
+            cookie = recv_cookie(&mut cookies) => match cookie {
+                Some(issued) => {
+                    if !send_cookie(&mut stream, issued, settings, peer_uid).await {
+                        return;
+                    }
+                }
+                None => cookies = None,
             },
             read = stream.read(&mut byte) => {
                 if let Ok(1) = read {
@@ -165,6 +179,37 @@ async fn serve_subscriber(
     }
 }
 
+async fn recv_cookie(
+    cookies: &mut Option<tokio::sync::mpsc::Receiver<CookieIssued>>,
+) -> Option<CookieIssued> {
+    match cookies {
+        Some(rx) => rx.recv().await,
+        None => std::future::pending().await,
+    }
+}
+
+/// Writes one `CookieIssued` within the read timeout; `false` when it was not written. The cookie
+/// is dropped (zeroized) on return, and the frame buffer with it.
+async fn send_cookie(
+    stream: &mut UnixStream,
+    issued: CookieIssued,
+    settings: &Settings,
+    peer_uid: u32,
+) -> bool {
+    let CookieIssued { profile_id, cookie } = issued;
+    let reply = Reply::CookieIssued { profile_id, cookie };
+    if matches!(
+        timeout(settings.read_timeout, send(stream, &reply)).await,
+        Ok(true)
+    ) {
+        tracing::debug!(event = "cookie_sent", peer_uid, profile_id = %profile_id);
+        true
+    } else {
+        tracing::info!(event = "subscriber_write_failed", peer_uid);
+        false
+    }
+}
+
 /// Writes one `StateChanged` within the read timeout; `false` when it was not written.
 async fn send_event(
     stream: &mut UnixStream,
@@ -186,9 +231,9 @@ async fn send_event(
     }
 }
 
-/// Writes one reply frame; `false` when it could not be written.
+/// Writes one reply frame from a buffer zeroized on drop; `false` when it could not be written.
 async fn send(stream: &mut UnixStream, reply: &Reply) -> bool {
-    let Ok(frame) = encode(reply) else {
+    let Ok(frame) = encode_zeroizing(reply) else {
         tracing::error!(event = "encode_failed");
         return false;
     };
@@ -211,5 +256,8 @@ fn log_reply(peer_uid: u32, reply: &Reply) {
             tracing::warn!(event = "tunnel_refused", peer_uid, error = ?error);
         }
         Reply::Error { code } => tracing::warn!(event = "refused", peer_uid, code = ?code),
+        Reply::CookieIssued { profile_id, .. } => {
+            tracing::debug!(event = "cookie_sent", peer_uid, profile_id = %profile_id);
+        }
     }
 }

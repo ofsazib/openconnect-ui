@@ -308,6 +308,11 @@ pub fn connect_with(profile: &serde_json::Value, secret: &serde_json::Value) -> 
     format!(r#"{{"type":"Connect","profile":{profile},"secret":{secret}}}"#)
 }
 
+/// A `Connect` with a Session cookie secret (task 008).
+pub fn cookie_body(cookie: &str) -> String {
+    connect_with(&profile_json(), &serde_json::json!({ "Cookie": cookie }))
+}
+
 /// A valid `Connect` body with this password.
 pub fn connect_body(password: &str) -> String {
     connect_with(

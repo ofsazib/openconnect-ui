@@ -1,6 +1,10 @@
-//! The Tunnel actor against the real `fake-openconnect` (task 006 T20–T35, T57; task 007 T22–T31).
-//! Each test runs on a current-thread runtime, so the actor's and the drains' log events land in
-//! `capture_logs()`.
+//! The Tunnel actor against the real `fake-openconnect` (task 006 T20–T35, T57; task 007 T22–T31;
+//! task 008 T02, T24–T27, T36, T38). Each test runs on a current-thread runtime, so the actor's and
+//! the drains' log events land in `capture_logs()`.
+//!
+//! Task 007's output tests that print `Configured as` on stdout run a cookie `Connect`: that is the
+//! run whose output uses 007's table (`OutputMode::Plain`); a password run uses `--printcookie`,
+//! where openconnect writes progress to stderr (task 008).
 
 use std::ffi::OsString;
 use std::fs;
@@ -8,6 +12,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use ocui_core::credentials::SessionCookie;
 use ocui_core::ipc::{
     ExitKind, ExitReason, IpcError, Reply, Secret, Teardown, TunnelCommand, TunnelError,
     TunnelState, UnavailableReason, WirePassword,
@@ -55,6 +60,16 @@ fn profile_for(username: &str) -> Profile {
 fn id() -> ProfileId {
     ProfileId::parse(ID).unwrap()
 }
+
+/// A Session cookie `Connect` (task 008): output in 007's table.
+fn cookie_cmd(v: &str) -> TunnelCommand {
+    TunnelCommand::Connect {
+        profile: profile(),
+        secret: Secret::Cookie(SessionCookie::from_bytes(v.as_bytes()).unwrap()),
+    }
+}
+
+const COOKIE: &str = "PLANTED-cookie-008; F5_ST=x";
 
 fn connect_cmd(pw: &str) -> TunnelCommand {
     TunnelCommand::Connect {
@@ -126,9 +141,35 @@ impl H {
         }
     }
 
+    /// Waits for a run other than those in `seen` to write `name`.
+    async fn wait_new(&self, name: &str, seen: &[u32]) -> u32 {
+        let end = Instant::now() + FAKE_WAIT;
+        loop {
+            if let Some(pid) = self
+                .fake
+                .spawned()
+                .into_iter()
+                .find(|p| !seen.contains(p) && self.fake.has(*p, name))
+            {
+                return pid;
+            }
+            assert!(Instant::now() < end, "no new run wrote {name}");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+
     /// Connects and waits until the fake has read stdin (its signal handlers are set by then).
     async fn running(&self) -> u32 {
         assert_eq!(self.connect().await, Reply::Connecting { profile_id: id() });
+        self.wait_for("ready").await
+    }
+
+    /// As [`H::running`], with a Session cookie `Connect`.
+    async fn running_cookie(&self) -> u32 {
+        assert_eq!(
+            self.call(cookie_cmd(COOKIE)).await,
+            Reply::Connecting { profile_id: id() }
+        );
         self.wait_for("ready").await
     }
 }
@@ -155,7 +196,10 @@ async fn valid_connect_spawns_pinned_binary_with_005_argv() {
     );
     assert_eq!(
         r.env_without_coverage(),
-        vec![OsString::from(format!("PATH={TUNNEL_PATH}"))]
+        vec![
+            OsString::from(format!("PATH={TUNNEL_PATH}")),
+            OsString::from("STDBUF1=L")
+        ]
     );
     assert_eq!(r.stdin, format!("{PW}\n").into_bytes());
     assert_eq!(h.fake.spawned(), vec![pid]);
@@ -202,17 +246,32 @@ async fn planted_password_reaches_only_stdin() {
 /// T22: a second `Connect` while running is refused; one spawn, one verify.
 #[tokio::test]
 async fn connect_while_running_is_already_connected() {
-    let h = start(&[], FAST);
-    h.running().await;
-    assert_eq!(
-        h.connect().await,
-        Reply::Refused {
-            error: TunnelError::AlreadyConnected
+    // Task 008 (review r1 finding 1): every `Secret` kind × every running kind.
+    type Row = (&'static str, bool, fn() -> TunnelCommand);
+    let rows: [Row; 4] = [
+        ("password while password run", false, || connect_cmd(PW)),
+        ("cookie while password run", false, || cookie_cmd(COOKIE)),
+        ("password while cookie run", true, || connect_cmd(PW)),
+        ("cookie while cookie run", true, || cookie_cmd(COOKIE)),
+    ];
+    for (name, cookie_run, second) in rows {
+        let h = start(&[], FAST);
+        if cookie_run {
+            h.running_cookie().await;
+        } else {
+            h.running().await;
         }
-    );
-    assert_eq!(h.fake.spawned().len(), 1);
-    assert_eq!(h.fake.version_runs(), 1);
-    h.finish().await;
+        assert_eq!(
+            h.call(second()).await,
+            Reply::Refused {
+                error: TunnelError::AlreadyConnected
+            },
+            "{name}"
+        );
+        assert_eq!(h.fake.spawned().len(), 1, "{name}");
+        assert_eq!(h.fake.version_runs(), 1, "{name}");
+        h.finish().await;
+    }
 }
 
 /// T23: the default fake dies on SIGINT → `Clean`.
@@ -334,7 +393,9 @@ async fn disconnect_when_idle_or_exited_is_not_connected() {
 /// Waits until the machine has reported the child's exit (`Status` would consume `Exited`, so
 /// this watches a subscription instead).
 async fn wait_exited(h: &H) -> TunnelState {
-    let Subscription { first, mut events } = h.subscribe().await;
+    let Subscription {
+        first, mut events, ..
+    } = h.subscribe().await;
     if matches!(first, TunnelState::Exited { .. }) {
         return first;
     }
@@ -542,9 +603,11 @@ async fn subscriber_sees_scripted_sequence() {
         b"Configured as 10.0.0.1, with SSL connected and DTLS in progress\nConfigured as 10.0.0.2, with SSL connected and DTLS in progress\n",
         b"Cookie was rejected by server; exiting.\n",
     );
-    let Subscription { first, mut events } = h.subscribe().await;
+    let Subscription {
+        first, mut events, ..
+    } = h.subscribe().await;
     assert_eq!(first, TunnelState::Idle {});
-    h.running().await;
+    h.running_cookie().await;
     assert_eq!(
         next(&mut events).await,
         TunnelState::Connecting { profile_id: id() }
@@ -662,7 +725,7 @@ async fn lagging_receiver_boundary() {
     for n in [64usize, 65] {
         let h = start(&["output-gate"], FAST);
         h.fake.set_output(&many_lines(n), b"");
-        h.running().await;
+        h.running_cookie().await;
         let mut idle = h.subscribe().await;
         assert_eq!(idle.first, TunnelState::Connecting { profile_id: id() });
         h.fake.open_output_gate();
@@ -744,7 +807,7 @@ async fn no_line_ip_or_pin_in_logs() {
     let Subscription { mut events, .. } = h.subscribe().await;
     let cmd = TunnelCommand::Connect {
         profile: profile_for(USER),
-        secret: Secret::Password(WirePassword::parse(PW.into()).unwrap()),
+        secret: Secret::Cookie(SessionCookie::from_bytes(COOKIE.as_bytes()).unwrap()),
     };
     assert_eq!(h.call(cmd).await, Reply::Connecting { profile_id: id() });
     let mut states = Vec::new();
@@ -779,6 +842,8 @@ async fn no_line_ip_or_pin_in_logs() {
         "Login failed",
         "servercert",
         PW,
+        COOKIE,
+        "PLANTED",
     ] {
         assert!(!text.contains(planted), "{planted}: {text}");
     }
@@ -850,9 +915,11 @@ async fn hostile_output_keeps_connecting() {
     );
     err.extend(b"Configured as 10.0.0.9, with SSL connected and DTLS in progress\nConnected as 10.0.0.9, using SSL\nLogin\0failed\n");
     h.fake.set_output(&out, &err);
-    let Subscription { first, mut events } = h.subscribe().await;
+    let Subscription {
+        first, mut events, ..
+    } = h.subscribe().await;
     assert_eq!(first, TunnelState::Idle {});
-    h.running().await;
+    h.running_cookie().await;
     assert_eq!(
         next(&mut events).await,
         TunnelState::Connecting { profile_id: id() }
@@ -875,8 +942,10 @@ async fn connected_line_during_teardown_is_ignored() {
     let h = start(&["output-gate", "slow-int"], slow);
     h.fake
         .set_output(b"Configured as 1.2.3.4, with SSL connected\n", b"");
-    let Subscription { first, mut events } = h.subscribe().await;
-    h.running().await;
+    let Subscription {
+        first, mut events, ..
+    } = h.subscribe().await;
+    h.running_cookie().await;
     let mut seen = vec![first, next(&mut events).await];
     let disconnect = h.disconnect();
     let watch = async {
@@ -937,4 +1006,244 @@ async fn disconnect_during_drain_grace_is_clean() {
     )
     .unwrap();
     h.finish().await;
+}
+
+/// Waits (without blocking the runtime) until `cond` holds.
+async fn until(what: &str, mut cond: impl FnMut() -> bool) {
+    let end = Instant::now() + FAKE_WAIT;
+    while !cond() {
+        assert!(Instant::now() < end, "never: {what}");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+async fn next_cookie(sub: &mut Subscription) -> super::CookieIssued {
+    tokio::time::timeout(FAKE_WAIT, sub.cookies.recv())
+        .await
+        .expect("no cookie in time")
+        .expect("cookie queue closed")
+}
+
+fn cookie_line(v: &str) -> Vec<u8> {
+    format!("{v}\n").into_bytes()
+}
+
+/// T02 (AC1, §13.1): a password run records `--passwd-on-stdin --printcookie` and the password;
+/// a cookie run records `--cookie-on-stdin` only and the cookie + `\n` on stdin.
+#[tokio::test]
+async fn password_and_cookie_connects_record_their_argv() {
+    let h = start(&[], FAST);
+    let pid = h.running().await;
+    let r = h.fake.record(pid);
+    assert_eq!(r.argv, args::build(profile().fields(), AuthInput::Password));
+    let argv: Vec<String> = r
+        .argv
+        .iter()
+        .map(|a| a.to_string_lossy().into_owned())
+        .collect();
+    assert!(
+        argv.contains(&"--printcookie".to_owned())
+            && argv.contains(&"--passwd-on-stdin".to_owned())
+    );
+    assert_eq!(r.stdin, format!("{PW}\n").into_bytes());
+    h.disconnect().await;
+    assert_eq!(
+        h.call(cookie_cmd(COOKIE)).await,
+        Reply::Connecting { profile_id: id() }
+    );
+    let pid = h.wait_new("ready", &[pid]).await;
+    let r = h.fake.record(pid);
+    assert_eq!(r.argv, args::build(profile().fields(), AuthInput::Cookie));
+    let argv: Vec<String> = r
+        .argv
+        .iter()
+        .map(|a| a.to_string_lossy().into_owned())
+        .collect();
+    assert!(argv.contains(&"--cookie-on-stdin".to_owned()));
+    assert!(!argv.contains(&"--printcookie".to_owned()));
+    assert!(!argv.contains(&"--passwd-on-stdin".to_owned()));
+    assert_eq!(r.stdin, format!("{COOKIE}\n").into_bytes());
+    assert_eq!(
+        r.env_without_coverage(),
+        vec![
+            OsString::from(format!("PATH={TUNNEL_PATH}")),
+            OsString::from("STDBUF1=L")
+        ]
+    );
+    h.finish().await;
+}
+
+/// T24 (AC7): each subscriber gets the cookie; afterwards no copy is left in the Helper. T06's
+/// stderr `Configured as` still gives `Connected` in a password run.
+#[tokio::test]
+async fn cookie_fans_out_then_helper_holds_none() {
+    let h = start(&["output-gate"], FAST);
+    h.fake.set_output(
+        &cookie_line(COOKIE),
+        b"Configured as 10.0.0.1, with SSL connected and DTLS in progress\n",
+    );
+    let mut a = h.subscribe().await;
+    let mut b = h.subscribe().await;
+    h.running().await;
+    h.fake.open_output_gate();
+    for sub in [&mut a, &mut b] {
+        let got = next_cookie(sub).await;
+        assert_eq!(got.profile_id, id());
+        assert_eq!(
+            ocui_core::redact::ExposeSecret::expose_secret(&got.cookie),
+            COOKIE
+        );
+    }
+    assert_eq!(ocui_core::credentials::live_cookies(), 0);
+    assert_eq!(h.tunnel.cookies_undelivered(), 0);
+    let end = Instant::now() + FAKE_WAIT;
+    loop {
+        if let TunnelState::Connected { ip, .. } = h.status().await {
+            assert_eq!(ip.to_string(), "10.0.0.1");
+            break;
+        }
+        assert!(Instant::now() < end, "never connected");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    h.finish().await;
+}
+
+/// T38 (fan-out timing only: the Rust fake line-buffers stdout with or without `STDBUF1`; F3/F4
+/// are T38b's): the cookie reaches a subscriber while the child still runs.
+#[tokio::test]
+async fn cookie_arrives_before_exit() {
+    let h = start(&["output"], FAST);
+    h.fake.set_output(&cookie_line(COOKIE), b"");
+    let mut sub = h.subscribe().await;
+    let pid = h.running().await;
+    let got = next_cookie(&mut sub).await;
+    assert_eq!(got.profile_id, id());
+    assert!(alive(pid), "the child already exited");
+    assert!(!matches!(h.status().await, TunnelState::Exited { .. }));
+    h.finish().await;
+}
+
+/// T25 (§8): no subscriber → counted, nothing logged about it, no copy kept.
+#[tokio::test]
+async fn cookie_without_subscriber_is_counted_not_logged() {
+    let logs = capture_logs();
+    let h = start(&["output"], FAST);
+    h.fake.set_output(&cookie_line(COOKIE), b"");
+    h.running().await;
+    until("one undelivered", || h.tunnel.cookies_undelivered() == 1).await;
+    assert_eq!(ocui_core::credentials::live_cookies(), 0);
+    let text = logs.text();
+    assert!(!text.contains("event=\"cookie_"), "{text}");
+    assert!(
+        !text.contains(COOKIE) && !text.contains("PLANTED"),
+        "{text}"
+    );
+    h.finish().await;
+}
+
+/// T26: a subscriber that never reads holds `COOKIE_QUEUE` cookies; the next is dropped, counted.
+#[tokio::test]
+async fn full_cookie_queue_drops_and_counts() {
+    let h = start(&["output"], FAST);
+    let sub = h.subscribe().await;
+    for run in 1..=super::COOKIE_QUEUE + 1 {
+        h.fake.set_output(&cookie_line(&format!("ck-{run}")), b"");
+        h.running().await;
+        if run <= super::COOKIE_QUEUE {
+            until("queued", || sub.cookies.len() == run).await;
+        } else {
+            until("dropped", || h.tunnel.cookies_undelivered() == 1).await;
+        }
+        h.disconnect().await;
+    }
+    assert_eq!(sub.cookies.len(), super::COOKIE_QUEUE);
+    drop(sub);
+    assert_eq!(ocui_core::credentials::live_cookies(), 0);
+    h.finish().await;
+}
+
+/// T36 (§8): two password runs → two `CookieIssued`, in order.
+#[tokio::test]
+async fn two_password_runs_two_events() {
+    let h = start(&["output"], FAST);
+    let mut sub = h.subscribe().await;
+    for v in ["first-ck", "second-ck"] {
+        h.fake.set_output(&cookie_line(v), b"");
+        h.running().await;
+        let got = next_cookie(&mut sub).await;
+        assert_eq!(
+            ocui_core::redact::ExposeSecret::expose_secret(&got.cookie),
+            v
+        );
+        h.disconnect().await;
+    }
+    h.finish().await;
+}
+
+/// T27 (AC6, §13.6): a planted cookie, issued by a password run and then used by a cookie run, is
+/// absent from argv, env, every log line at trace and every reply but `CookieIssued`.
+#[tokio::test]
+async fn planted_cookie_absent_from_argv_env_logs() {
+    let logs = capture_logs();
+    let h = start(&["output"], FAST);
+    h.fake.set_output(&cookie_line(COOKIE), b"");
+    let mut sub = h.subscribe().await;
+    let mut replies = vec![h.connect().await];
+    let first = h.wait_for("ready").await;
+    let got = next_cookie(&mut sub).await;
+    replies.push(h.call(TunnelCommand::Status).await);
+    replies.push(h.disconnect().await);
+    h.fake
+        .set_output(b"", b"Cookie was rejected by server; exiting.\n");
+    replies.push(h.call(cookie_cmd(COOKIE)).await);
+    let pid = h.wait_new("ready", &[first]).await;
+    replies.push(h.call(TunnelCommand::Status).await);
+    replies.push(h.disconnect().await);
+    assert_eq!(h.fake.record(pid).stdin, format!("{COOKIE}\n").into_bytes());
+    for run in [first, pid] {
+        let r = h.fake.record(run);
+        for t in r.argv.iter().chain(&r.env) {
+            assert!(!t.to_string_lossy().contains("PLANTED"), "{t:?}");
+        }
+    }
+    let others = String::from_utf8_lossy(&h.fake.all_recorded_except_stdin()).into_owned();
+    assert!(!others.contains("PLANTED"), "{others}");
+    let text = logs.text();
+    assert!(text.contains("signal=\"SessionCookie\""), "{text}");
+    assert!(!text.contains("PLANTED"), "{text}");
+    for reply in &replies {
+        let frame = ocui_core::ipc::encode(reply).unwrap();
+        assert!(
+            !String::from_utf8_lossy(&frame).contains("PLANTED"),
+            "{reply:?}"
+        );
+        assert!(!format!("{reply:?}").contains("PLANTED"));
+    }
+    let issued = Reply::CookieIssued {
+        profile_id: got.profile_id,
+        cookie: got.cookie,
+    };
+    let frame = ocui_core::ipc::encode(&issued).unwrap();
+    assert!(String::from_utf8_lossy(&frame).contains(COOKIE));
+    assert!(!format!("{issued:?}").contains("PLANTED"));
+    h.finish().await;
+}
+
+/// Review r1 finding 2: `CookieIssued`'s and a cookie `TunnelCommand`'s `Debug` hide the cookie.
+#[test]
+fn cookie_issued_debug_redacts() {
+    let c = super::CookieIssued {
+        profile_id: id(),
+        cookie: SessionCookie::from_bytes(b"PLANTED-dbg-ck; x=1").unwrap(),
+    };
+    let cmd = cookie_cmd("PLANTED-cmd-ck");
+    for text in [
+        format!("{c:?}"),
+        format!("{c:#?}"),
+        format!("{cmd:?}"),
+        format!("{cmd:#?}"),
+    ] {
+        assert!(!text.contains("PLANTED"), "{text}");
+        assert!(text.contains("SessionCookie([REDACTED])"), "{text}");
+    }
 }

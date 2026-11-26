@@ -1,4 +1,5 @@
-//! The adapter's main-thread debug check (task 004 §13 line 8), on the process's real main thread.
+//! The adapter's main-thread debug check (task 004 §13 line 8; the cookie calls, task 008 §13
+//! line 9), on the process's real main thread.
 //!
 //! `harness = false`: `main` speaks nextest's custom-harness protocol itself. `--list` prints
 //! `main_thread_check: test` (nothing with `--ignored`) and touches no keychain; a positional
@@ -54,7 +55,7 @@ fn check() -> Result<(), String> {
     use std::panic::{AssertUnwindSafe, catch_unwind};
 
     use objc2::MainThreadMarker;
-    use ocui_core::credentials::{CredentialError, CredentialStore, Password};
+    use ocui_core::credentials::{CredentialError, CredentialStore, Password, SessionCookie};
     use ocui_core::profile::{ProfileId, Username};
     use ocui_core::redact::SecretString;
 
@@ -72,7 +73,8 @@ fn check() -> Result<(), String> {
     let pw = Password::parse(SecretString::from("pw".to_owned())).map_err(|e| e.to_string())?;
 
     std::panic::set_hook(Box::new(|_| {}));
-    let calls: [(&str, Call<'_>); 4] = [
+    let cookie = SessionCookie::from_bytes(b"ck").map_err(|e| e.to_string())?;
+    let calls: [(&str, Call<'_>); 7] = [
         ("get", Box::new(|| drop(store.get(id, &alice)))),
         (
             "set",
@@ -90,6 +92,19 @@ fn check() -> Result<(), String> {
             "delete_all",
             Box::new(|| {
                 let _ = store.delete_all_for_profile(id);
+            }),
+        ),
+        ("get_cookie", Box::new(|| drop(store.get_cookie(id)))),
+        (
+            "set_cookie",
+            Box::new(|| {
+                let _ = store.set_cookie(id, &cookie);
+            }),
+        ),
+        (
+            "delete_cookie",
+            Box::new(|| {
+                let _ = store.delete_cookie(id);
             }),
         ),
     ];
@@ -119,6 +134,16 @@ fn check() -> Result<(), String> {
     });
     if worker != (Err(CredentialError::NotFound), Ok(()), Ok(()), Ok(0)) {
         return Err(format!("worker results: {worker:?}"));
+    }
+    let cookies = throwaway::on_worker(|| {
+        (
+            store.get_cookie(id).map(drop),
+            store.set_cookie(id, &cookie),
+            store.delete_cookie(id),
+        )
+    });
+    if cookies != (Err(CredentialError::NotFound), Ok(()), Ok(())) {
+        return Err(format!("worker cookie results: {cookies:?}"));
     }
     Ok(())
 }

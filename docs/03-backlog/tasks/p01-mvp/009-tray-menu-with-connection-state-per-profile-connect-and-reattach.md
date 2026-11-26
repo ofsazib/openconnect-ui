@@ -44,7 +44,9 @@ restarted Agent finds a Tunnel that is still running.
   ring), reconnecting (dashed ring; driven by 010), error (ring with a slash).
 - Connect: read the password with 004 on a worker; none stored → status `No saved password for
 <name>` (012 adds the prompt); else `Connect { profile, secret: Password }`. Disconnect →
-  `Disconnect {}` and 008's cookie deletion.
+  `Disconnect {}` and 008's `KeeperMsg::UserDisconnect` (the keeper deletes the cookie). Every user
+  Connect first sends `KeeperMsg::UserConnect`; the subscription reader forwards `keeper_msg(&reply)`
+  to 008's keeper.
 - `View logs`: opens 003's `agent_log_dir()` in Finder (`NSWorkspace open`).
 - `Quit`: with no Tunnel → quit. With a Tunnel (connecting/connected) → a modal alert:
   `Disconnect and Quit` (default), `Quit and Keep VPN Running`, `Cancel`.
@@ -100,13 +102,13 @@ restarted Agent finds a Tunnel that is still running.
 - Clicking an idle Profile with a stored password sends exactly one `Connect` with that Profile
   and `Secret::Password`; with no stored password, sends nothing and shows
   `No saved password for <name>` (FR-CONN-001).
-- Clicking the active Profile sends `Disconnect` and deletes the stored cookie (008)
+- Clicking the active Profile sends `Disconnect` and 008's `KeeperMsg::UserDisconnect` (the stored cookie is deleted)
   (FR-CONN-001).
 - The status line shows the Profile name, the assigned IP from `Connected`, and the uptime in
   `up Xh Ym` (or `up Xm`) form, refreshed at most once a minute (FR-MENU-002).
 - `View logs` opens 003's log directory (FR-LOG-001).
 - `Quit` with no Tunnel exits 0; with a Tunnel the alert appears; `Disconnect and Quit` sends
-  `Disconnect`, waits for `Idle` (up to 20 s) and exits 0; `Quit and Keep VPN Running` exits 0
+  `Disconnect` (and 008's `KeeperMsg::UserDisconnect`), waits for `Idle` (up to 20 s) and exits 0; `Quit and Keep VPN Running` exits 0
   with the Tunnel up; `Cancel` keeps running (FR-MENU-002, NFR-REL-001).
 - Starting the Agent while the Helper reports `Connected` shows that Profile as active with the
   right IP within one event (NFR-REL-001).
@@ -157,7 +159,7 @@ restarted Agent finds a Tunnel that is still running.
 - 000.01's `helper_client` and `--ping-helper`: the new client reuses its frame code; ping still
   works.
 - 001's `ProfileStore` read on start and on change (011 notifies).
-- 006/007/008 IPC messages; 008's `delete_cookie` on Disconnect.
+- 006/007/008 IPC messages; 008's keeper: `UserDisconnect` on Disconnect, `UserConnect` on Connect, `keeper_msg` for replies.
 
 ## 10. Implementation Notes (optional)
 
@@ -201,6 +203,8 @@ restarted Agent finds a Tunnel that is still running.
 - [ ] UI thread never blocked: Keychain and socket fakes that stall 5 s don't delay rendering
       (debug main-thread check).
 - [ ] Each 4c OS state: Helper down/up, Agent restart (reattach) covered above.
+- [ ] Given a user Disconnect then a user Connect, then the keeper got `UserDisconnect` then
+      `UserConnect` and the next `CookieIssued` is stored.
 
 ## 14. Spec Reference Summaries (Pre-fetched)
 

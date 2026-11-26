@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use ocui_core::ipc::{
     ClientSession, ClientStep, FrameLen, IpcError, Reply, SessionFailure, SocketPath, Version,
-    decode_reply, encode,
+    decode_reply, encode_zeroizing,
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::UnixStream;
@@ -72,13 +72,14 @@ async fn exchange(socket: &SocketPath) -> Result<Version, ClientError> {
     }
 }
 
-/// Writes one request. When the write fails (the Helper may have refused and closed before
-/// reading it, e.g. `PeerRejected`), the refusal it sent first is read and returned instead.
+/// Writes one request from a frame buffer zeroized on drop (a `Connect` carries a password or
+/// Session cookie). When the write fails (the Helper may have refused and closed before reading
+/// it, e.g. `PeerRejected`), the refusal it sent first is read and returned instead.
 async fn send(
     stream: &mut UnixStream,
     request: &ocui_core::ipc::Request,
 ) -> Result<(), ClientError> {
-    let frame = encode(request).map_err(|_| ClientError::BadReply)?;
+    let frame = encode_zeroizing(request).map_err(|_| ClientError::BadReply)?;
     let Err(write_error) = stream.write_all(&frame).await else {
         return Ok(());
     };
@@ -92,7 +93,8 @@ async fn read_reply(stream: &mut UnixStream) -> Result<Reply, ClientError> {
     let mut header = [0u8; 4];
     read_exact(stream, &mut header).await?;
     let len = FrameLen::from_header(header).map_err(|_| ClientError::BadReply)?;
-    let mut body = len.buffer();
+    // Zeroized on drop: a `CookieIssued` body holds a Session cookie (task 008).
+    let mut body = ocui_core::redact::Zeroizing::new(len.buffer());
     read_exact(stream, &mut body).await?;
     decode_reply(&body).map_err(|_| ClientError::BadReply)
 }

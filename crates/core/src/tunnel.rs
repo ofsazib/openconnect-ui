@@ -10,7 +10,8 @@
 //! openconnect's output reaches the machine as [`Input::Signal`]s (task 007). Only `Running`
 //! takes them: `Connected { ip }` sets the reported address and its time; the first failure
 //! signal of the run (`AuthFailed`, `CertUntrusted`, `CertMismatch`, `CookieRejected`) becomes the
-//! `Exited` reason when the child ends on its own. Every other (phase, signal) pair — including
+//! `Exited` reason when the child ends on its own; `SessionCookie` (task 008) yields
+//! [`Effect::IssueCookie`] and changes nothing else. Every other (phase, signal) pair — including
 //! `Starting` (before the password is written), `Stopping`, `Idle`, `Exited` and a second failure
 //! signal — changes nothing and adds one to [`Machine::ignored_signals`].
 //!
@@ -22,6 +23,7 @@
 use std::net::IpAddr;
 use std::time::Duration;
 
+use crate::credentials::SessionCookie;
 use crate::ipc::{
     ExitKind, ExitReason, Reply, Teardown, TunnelError, TunnelState, UnavailableReason,
 };
@@ -133,6 +135,14 @@ pub enum Effect {
     ShutdownDone,
     /// The wire state changed to this: send it to the subscribers.
     Publish(TunnelState),
+    /// openconnect printed this Session cookie for the running Profile: send it to the
+    /// subscribers as `CookieIssued`, then drop it.
+    IssueCookie {
+        /// The Profile the Tunnel runs.
+        profile_id: ProfileId,
+        /// The cookie.
+        cookie: SessionCookie,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -543,6 +553,24 @@ impl Machine {
                     link,
                     failure,
                 },
+                Input::Signal {
+                    signal: Signal::SessionCookie(cookie),
+                    ..
+                },
+            ) => (
+                Phase::Running {
+                    profile_id,
+                    link,
+                    failure,
+                },
+                vec![Effect::IssueCookie { profile_id, cookie }],
+            ),
+            (
+                Phase::Running {
+                    profile_id,
+                    link,
+                    failure,
+                },
                 Input::Signal { signal, at },
             ) => {
                 let next = match (signal, failure) {
@@ -585,7 +613,7 @@ impl Machine {
 /// The `Exited` reason a failure signal sets; `None` for `Connected` (closed: no default arm).
 fn reason_of(signal: Signal) -> Option<ExitReason> {
     match signal {
-        Signal::Connected { .. } => None,
+        Signal::Connected { .. } | Signal::SessionCookie(_) => None,
         Signal::AuthFailed => Some(ExitReason::AuthFailed),
         Signal::CookieRejected => Some(ExitReason::CookieRejected),
         Signal::CertUntrusted { pin } => Some(ExitReason::CertUntrusted { pin }),
@@ -1465,6 +1493,85 @@ mod tests {
                     prop_assert_eq!(effects.last(), Some(&Effect::Publish(after)));
                 }
             }
+        }
+    }
+
+    /// T23: a `SessionCookie` signal is issued only in `Running` (every sub-state), never
+    /// published, and ignored (counted) in every other phase.
+    #[test]
+    fn session_cookie_only_in_running() {
+        let ck = || SessionCookie::from_bytes(b"ck").unwrap();
+        let cookie_sig = || sig(Signal::SessionCookie(ck()), 9);
+        let running = || {
+            let mut m = Machine::new();
+            m.handle(connect(T1));
+            m.handle(started());
+            m
+        };
+        let mut phases: Vec<(&str, Machine, bool)> = Vec::new();
+        phases.push(("idle", Machine::new(), false));
+        let mut m = Machine::new();
+        m.handle(connect(T1));
+        phases.push(("starting", m, false));
+        phases.push(("running", running(), true));
+        let mut m = running();
+        m.handle(up("10.0.0.1", 5));
+        phases.push(("running linked", m, true));
+        let mut m = running();
+        m.handle(sig(Signal::AuthFailed, 5));
+        phases.push(("running failed", m, true));
+        let mut m = running();
+        m.handle(Input::Disconnect { ticket: T2 });
+        phases.push(("stopping", m, false));
+        let mut m = running();
+        m.handle(Input::ChildExited(ExitKind::Code(1)));
+        phases.push(("exited", m, false));
+        for (name, mut m, issues) in phases {
+            let before = m.clone();
+            let effects = m.handle(cookie_sig());
+            let ignored = before.ignored_signals();
+            if issues {
+                assert_eq!(
+                    effects,
+                    vec![Effect::IssueCookie {
+                        profile_id: id(),
+                        cookie: ck()
+                    }],
+                    "{name}"
+                );
+                assert_eq!(m.ignored_signals(), ignored, "{name}");
+            } else {
+                assert_eq!(effects, vec![], "{name}");
+                assert_eq!(m.ignored_signals(), ignored + 1, "{name}");
+            }
+            assert_eq!(m.status(), before.status(), "{name}");
+        }
+        // A cookie never sets the failure reason: the child's exit stays `Exited { code }`.
+        let mut m = running();
+        m.handle(cookie_sig());
+        m.handle(Input::ChildExited(ExitKind::Code(0)));
+        assert_eq!(m.status(), exited(ExitKind::Code(0)));
+    }
+
+    /// Review r1 finding 2: `Effect::IssueCookie`'s `Debug` hides the cookie.
+    #[test]
+    fn issue_cookie_debug_redacts() {
+        let e = Effect::IssueCookie {
+            profile_id: id(),
+            cookie: SessionCookie::from_bytes(b"PLANTED-eff-ck").unwrap(),
+        };
+        let i = Input::Signal {
+            signal: Signal::SessionCookie(SessionCookie::from_bytes(b"PLANTED-in-ck").unwrap()),
+            at: 1,
+        };
+        for text in [
+            format!("{e:?}"),
+            format!("{e:#?}"),
+            format!("{i:?}"),
+            format!("{i:#?}"),
+        ] {
+            assert!(!text.contains("PLANTED"), "{text}");
+            assert!(text.contains("SessionCookie([REDACTED])"), "{text}");
         }
     }
 }

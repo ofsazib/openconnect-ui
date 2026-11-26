@@ -107,11 +107,11 @@ binary, never the UI app:
   or free-form arguments from the app. A command the Helper refuses for the Tunnel's state
   (`AlreadyConnected`, `NotConnected`, `OpenconnectUnavailable`, `SpawnFailed`) gets `Refused` and
   the connection stays open. `Subscribe` turns the connection into a one-way stream of
-  `StateChanged` events (the current state first); at most 4 subscribers (`TooManySubscribers`),
-  one more than 64 events behind gets `Lagged`; any frame after it is refused and the connection
-  closed. openconnect runs with an empty environment plus
-  `PATH=/usr/bin:/bin:/usr/sbin:/sbin`, its own process group, the password on stdin then stdin
-  closed; teardown is SIGINT → 10 s → SIGTERM → 5 s → SIGKILL to that child only.
+  `StateChanged` events (the current state first) and `CookieIssued` events (task 008); at most 4
+  subscribers (`TooManySubscribers`), one more than 64 events behind gets `Lagged`; any frame
+  after it is refused and the connection closed. openconnect runs with an empty environment plus
+  `PATH=/usr/bin:/bin:/usr/sbin:/sbin` and `STDBUF1=L`, its own process group, the password or
+  Session cookie on stdin then stdin closed; teardown is SIGINT → 10 s → SIGTERM → 5 s → SIGKILL to that child only.
 - The Helper runs openconnect only from the root-owned copies
   `/Library/PrivilegedHelperTools/<bundle id>.{openconnect,vpnc-script}` (`make helper-install`
   makes them), through the `helper::Verified` handle `helper::verify()` returns, with argv from

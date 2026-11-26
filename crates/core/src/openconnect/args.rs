@@ -4,7 +4,7 @@
 //! no other token (closed list):
 //!
 //! ```text
-//! --protocol=<p>  --user=<username>  [--authgroup=<g>]  --passwd-on-stdin | --cookie-on-stdin
+//! --protocol=<p>  --user=<username>  [--authgroup=<g>]  --passwd-on-stdin --printcookie | --cookie-on-stdin
 //! --non-inter  [--servercert=<pin-sha256:…>]  [--reconnect-timeout=<n>]
 //! --script=<pinned vpnc-script>  --  <server URL>
 //! ```
@@ -12,7 +12,8 @@
 //! Each value is joined to its flag in one token (`--user=<v>`), so a value can't become a
 //! separate option; `--` keeps the URL positional. The inputs are 001's validated types only, and
 //! [`AuthInput`] has no field, so the password or Session cookie can't reach argv: it goes to
-//! openconnect's stdin (task 006).
+//! openconnect's stdin (task 006). `--printcookie` (task 008, password runs only) makes openconnect
+//! print the Session cookie it got as the first line of its stdout.
 
 use std::ffi::OsString;
 
@@ -24,7 +25,7 @@ use crate::profile::ProfileFields;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum AuthInput {
-    /// `--passwd-on-stdin`: the VPN password.
+    /// `--passwd-on-stdin --printcookie`: the VPN password; openconnect prints the Session cookie.
     Password,
     /// `--cookie-on-stdin`: a Session cookie.
     Cookie,
@@ -42,6 +43,7 @@ enum Flag {
     User,
     AuthGroup,
     PasswdOnStdin,
+    PrintCookie,
     CookieOnStdin,
     NonInter,
     ServerCert,
@@ -56,6 +58,7 @@ impl Flag {
             Self::User => "--user",
             Self::AuthGroup => "--authgroup",
             Self::PasswdOnStdin => "--passwd-on-stdin",
+            Self::PrintCookie => "--printcookie",
             Self::CookieOnStdin => "--cookie-on-stdin",
             Self::NonInter => "--non-inter",
             Self::ServerCert => "--servercert",
@@ -88,10 +91,13 @@ pub fn build(profile: &ProfileFields, auth: AuthInput) -> Vec<OsString> {
     if let Some(g) = profile.auth_group() {
         argv.push(valued(Flag::AuthGroup, g.as_str()));
     }
-    argv.push(bare(match auth {
-        AuthInput::Password => Flag::PasswdOnStdin,
-        AuthInput::Cookie => Flag::CookieOnStdin,
-    }));
+    match auth {
+        AuthInput::Password => {
+            argv.push(bare(Flag::PasswdOnStdin));
+            argv.push(bare(Flag::PrintCookie));
+        }
+        AuthInput::Cookie => argv.push(bare(Flag::CookieOnStdin)),
+    }
     argv.push(bare(Flag::NonInter));
     if let Some(pin) = profile.server_fingerprint() {
         argv.push(valued(Flag::ServerCert, pin.as_str()));
@@ -122,7 +128,12 @@ mod tests {
         "--reconnect-timeout=",
         "--script=",
     ];
-    const BARE: [&str; 3] = ["--passwd-on-stdin", "--cookie-on-stdin", "--non-inter"];
+    const BARE: [&str; 4] = [
+        "--passwd-on-stdin",
+        "--printcookie",
+        "--cookie-on-stdin",
+        "--non-inter",
+    ];
 
     fn fields(
         protocol: Protocol,
@@ -181,13 +192,13 @@ mod tests {
                             if let Some(g) = group {
                                 want.push(format!("--authgroup={g}"));
                             }
-                            want.push(
-                                match auth {
-                                    AuthInput::Password => "--passwd-on-stdin",
-                                    AuthInput::Cookie => "--cookie-on-stdin",
+                            match auth {
+                                AuthInput::Password => {
+                                    want.push("--passwd-on-stdin".to_owned());
+                                    want.push("--printcookie".to_owned());
                                 }
-                                .to_owned(),
-                            );
+                                AuthInput::Cookie => want.push("--cookie-on-stdin".to_owned()),
+                            }
                             want.push("--non-inter".to_owned());
                             if let Some(p) = pin {
                                 want.push(format!("--servercert={p}"));
@@ -207,6 +218,22 @@ mod tests {
             }
         }
         assert_eq!(cases, 112);
+    }
+
+    /// T01: `--printcookie` only with the password, never with the cookie.
+    #[test]
+    fn printcookie_only_for_password() {
+        let f = fields(Protocol::Anyconnect, "u", None, None, None, "h");
+        let pw = strings(&build(&f, AuthInput::Password));
+        let i = pw.iter().position(|t| t == "--passwd-on-stdin").unwrap();
+        assert_eq!(pw[i + 1], "--printcookie");
+        assert_eq!(pw[i + 2], "--non-inter");
+        assert_eq!(pw.iter().filter(|t| *t == "--printcookie").count(), 1);
+        assert!(!pw.contains(&"--cookie-on-stdin".to_owned()));
+        let ck = strings(&build(&f, AuthInput::Cookie));
+        assert!(ck.contains(&"--cookie-on-stdin".to_owned()));
+        assert!(!ck.contains(&"--printcookie".to_owned()));
+        assert!(!ck.contains(&"--passwd-on-stdin".to_owned()));
     }
 
     #[test]

@@ -1,4 +1,6 @@
-//! `Subscribe` through the real Helper and a fake openconnect (task 007 T32–T35, T37, T38).
+//! `Subscribe` through the real Helper and a fake openconnect (task 007 T32–T35, T37, T38; task
+//! 008 T28). Task 007's tests that print `Configured as` on stdout run a cookie `Connect`, the run
+//! whose output uses 007's table; a password run (`--printcookie`) has progress on stderr.
 
 #![allow(
     clippy::unwrap_used,
@@ -15,7 +17,7 @@ use std::sync::{Arc, Barrier};
 use std::time::Instant;
 
 use common::{
-    Helper, PROFILE_ID, WAIT, assert_eof, connect_body, connect_with, frame, profile_json,
+    Helper, PROFILE_ID, WAIT, assert_eof, connect_with, cookie_body, frame, profile_json,
     read_reply, send, send_raw,
 };
 use ocui_core::ipc::{
@@ -26,6 +28,7 @@ use ocui_core::profile::ProfileId;
 use ocui_test_support::fake::FakeDir;
 
 const PW: &str = "PLANTED-e2e-pw-007";
+const COOKIE: &str = "PLANTED-e2e-cookie-008";
 const PIN: &str = "pin-sha256:47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU=";
 
 fn id() -> ProfileId {
@@ -144,7 +147,7 @@ fn scripted_sequence_over_the_socket() {
     let helper = Helper::start_with_pins(&fake.pins(), &[]);
     let (mut sub, first) = subscribe(&helper);
     assert_eq!(first, TunnelState::Idle {});
-    connect(&helper, &connect_body(PW));
+    connect(&helper, &cookie_body(COOKIE));
     assert_eq!(event(&mut sub), connecting());
     let _ = fake.wait_for("ready");
     fake.open_output_gate();
@@ -226,7 +229,7 @@ fn slow_subscriber_lags_others_get_everything() {
     let (mut slow, first) = subscribe(&helper);
     assert_eq!(first, TunnelState::Idle {});
     let (mut reader, _) = subscribe(&helper);
-    connect(&helper, &connect_body(PW));
+    connect(&helper, &cookie_body(COOKIE));
     let _ = fake.wait_for("ready");
     fake.open_output_gate();
     assert_eq!(event(&mut reader), connecting());
@@ -271,7 +274,7 @@ fn never_reading_subscribers_are_closed_after_the_deadline() {
             code: IpcError::TooManySubscribers
         })
     );
-    connect(&helper, &connect_body(PW));
+    connect(&helper, &cookie_body(COOKIE));
     let _ = fake.wait_for("ready");
     fake.open_output_gate();
     let end = Instant::now() + WAIT * 3;
@@ -303,7 +306,7 @@ fn never_reading_subscribers_leave_the_reader_every_event() {
         .collect();
     let (mut reader, first) = subscribe(&helper);
     assert_eq!(first, TunnelState::Idle {});
-    connect(&helper, &connect_body(PW));
+    connect(&helper, &cookie_body(COOKIE));
     let _ = fake.wait_for("ready");
     fake.open_output_gate();
     assert_eq!(event(&mut reader), connecting());
@@ -355,7 +358,7 @@ fn resubscribe_after_agent_or_helper_restart() {
     fake.set_output(b"Configured as 10.0.0.7, with SSL\n", b"");
     let helper = Helper::start_with_pins(&fake.pins(), &[]);
     let (mut a, _) = subscribe(&helper);
-    connect(&helper, &connect_body(PW));
+    connect(&helper, &cookie_body(COOKIE));
     let connected = loop {
         let s = event(&mut a);
         if matches!(s, TunnelState::Connected { .. }) {
@@ -389,7 +392,7 @@ fn helper_stderr_has_no_line_ip_or_pin() {
     profile["username"] = serde_json::json!(USER);
     connect(
         &helper,
-        &connect_with(&profile, &serde_json::json!({ "Password": PW })),
+        &connect_with(&profile, &serde_json::json!({ "Cookie": COOKIE })),
     );
     loop {
         if matches!(event(&mut sub), TunnelState::Exited { .. }) {
@@ -406,9 +409,110 @@ fn helper_stderr_has_no_line_ip_or_pin() {
         "Connected to HTTPS",
         "Login failed",
         PW,
+        COOKIE,
+        "PLANTED",
     ] {
         assert!(!text.contains(planted), "{planted}: {text}");
     }
     assert!(text.contains("state_changed"), "{text}");
     stop(helper, &fake);
+}
+
+/// One raw frame body, or `None` at EOF.
+fn raw_frame(s: &mut UnixStream) -> Option<Vec<u8>> {
+    let mut header = [0u8; 4];
+    s.read_exact(&mut header).ok()?;
+    let mut body = vec![0u8; usize::try_from(u32::from_be_bytes(header)).unwrap()];
+    s.read_exact(&mut body).unwrap();
+    Some(body)
+}
+
+/// T28 (AC6, §13.6): a byte dump of every frame on a subscribed and a command connection through
+/// a password run that prints a planted cookie and a cookie run that uses it. The cookie is in
+/// exactly one frame, a `CookieIssued` for the Profile; the Helper's stderr at trace lacks it.
+#[test]
+fn cookie_frame_dump() {
+    const PLANTED: &str = "PLANTED-e2e-ck; F5_ST=dump";
+    let fake = FakeDir::new(&["output"]);
+    fake.set_output(
+        format!("{PLANTED}\n").as_bytes(),
+        b"Configured as 10.0.0.3, with SSL connected and DTLS in progress\n",
+    );
+    let helper = Helper::start_with_pins(&fake.pins(), &["--log-level", "trace"]);
+    let mut sub = subscribe_raw(&helper);
+    let mut bodies = vec![raw_frame(&mut sub).unwrap()];
+    let mut cmd = helper.session();
+    send_raw(&mut cmd, &frame(common::connect_body(PW).as_bytes()));
+    bodies.push(raw_frame(&mut cmd).unwrap());
+    let (mut cookie_seen, mut connected_seen) = (false, false);
+    while !(cookie_seen && connected_seen) {
+        let body = raw_frame(&mut sub).unwrap();
+        match decode_reply(&body).unwrap() {
+            Reply::CookieIssued { .. } => cookie_seen = true,
+            Reply::StateChanged {
+                state: TunnelState::Connected { .. },
+            } => connected_seen = true,
+            _ => {}
+        }
+        bodies.push(body);
+    }
+    send(&mut cmd, &Request::Disconnect {});
+    bodies.push(raw_frame(&mut cmd).unwrap());
+    fake.set_output(b"", b"");
+    send_raw(&mut cmd, &frame(cookie_body(PLANTED).as_bytes()));
+    bodies.push(raw_frame(&mut cmd).unwrap());
+    let end = Instant::now() + WAIT;
+    while !(fake.spawned().len() == 2 && fake.spawned().iter().all(|p| fake.has(*p, "ready"))) {
+        assert!(Instant::now() < end, "the cookie run never started");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    send(&mut cmd, &Request::Status {});
+    bodies.push(raw_frame(&mut cmd).unwrap());
+    send(&mut cmd, &Request::Disconnect {});
+    bodies.push(raw_frame(&mut cmd).unwrap());
+    let text = helper.stderr_with("cookie_sent");
+    stop(helper, &fake);
+    while let Some(body) = raw_frame(&mut sub) {
+        bodies.push(body);
+    }
+    let with: Vec<Reply> = bodies
+        .iter()
+        .filter(|b| String::from_utf8_lossy(b).contains(PLANTED))
+        .map(|b| decode_reply(b).unwrap())
+        .collect();
+    assert_eq!(with.len(), 1, "{with:?}");
+    let Reply::CookieIssued { profile_id, cookie } = &with[0] else {
+        panic!("not CookieIssued: {:?}", with[0]);
+    };
+    assert_eq!(*profile_id, id());
+    assert_eq!(secrecy_expose(cookie), PLANTED);
+    assert!(bodies.len() >= 9, "{}", bodies.len());
+    assert!(text.contains("event=\"cookie_sent\""), "{text}");
+    assert!(
+        !text.contains("PLANTED") && !text.contains("F5_ST"),
+        "{text}"
+    );
+    let runs = fake.spawned();
+    assert_eq!(runs.len(), 2);
+    let cookie_run = runs
+        .iter()
+        .copied()
+        .find(|p| fake.record(*p).stdin == format!("{PLANTED}\n").into_bytes())
+        .expect("the cookie run");
+    for p in runs {
+        let r = fake.record(p);
+        for t in r.argv.iter().chain(&r.env) {
+            assert!(!t.to_string_lossy().contains("PLANTED"), "{t:?}");
+        }
+    }
+    assert!(
+        fake.record(cookie_run)
+            .argv
+            .iter()
+            .any(|a| a == "--cookie-on-stdin")
+    );
+}
+
+fn secrecy_expose(c: &ocui_core::credentials::SessionCookie) -> &str {
+    ocui_core::redact::ExposeSecret::expose_secret(c)
 }
