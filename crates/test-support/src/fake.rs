@@ -7,7 +7,7 @@
     reason = "test fixture: a set-up failure fails the test"
 )]
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::os::unix::ffi::OsStringExt;
 use std::os::unix::fs::PermissionsExt;
@@ -75,12 +75,43 @@ pub struct Record {
     pub exe: PathBuf,
     /// Its arguments (without the program name).
     pub argv: Vec<OsString>,
-    /// Its whole environment, `k=v`.
+    /// Its whole environment, `k=v`; [`Record::env_without_coverage`] drops the coverage runtime's own variables.
     pub env: Vec<OsString>,
     /// Every byte it read on stdin, up to EOF (empty until `ready`).
     pub stdin: Vec<u8>,
     /// The signals it caught, one name per line.
     pub signals: String,
+}
+
+/// The name prefixes of the coverage runtime's own variables (`__LLVM_PROFILE_RT_INIT_ONCE`,
+/// `LLVM_PROFILE_FILE`), the only ones [`Record::env_without_coverage`] drops.
+const COVERAGE_ENV_PREFIXES: [&[u8]; 2] = [b"__LLVM_PROFILE", b"LLVM_PROFILE"];
+
+/// Whether the recorded `k=v` `entry` is a coverage runtime variable: its name (the bytes before
+/// the first `=`) starts with one of [`COVERAGE_ENV_PREFIXES`], compared byte-wise and
+/// case-sensitively. An entry with no `=` is not one.
+fn is_coverage_var(entry: &OsStr) -> bool {
+    let bytes = entry.as_encoded_bytes();
+    let Some(eq) = bytes.iter().position(|b| *b == b'=') else {
+        return false;
+    };
+    let name = &bytes[..eq];
+    COVERAGE_ENV_PREFIXES.iter().any(|p| name.starts_with(p))
+}
+
+impl Record {
+    /// [`Record::env`] without the coverage runtime's variables (names starting with
+    /// `__LLVM_PROFILE` or `LLVM_PROFILE`), in recorded order; every other entry, including one
+    /// with no `=`, is kept. Known limit: a leaked variable with such a name is hidden here (it
+    /// stays in [`Record::env`]).
+    #[must_use]
+    pub fn env_without_coverage(&self) -> Vec<OsString> {
+        self.env
+            .iter()
+            .filter(|e| !is_coverage_var(e))
+            .cloned()
+            .collect()
+    }
 }
 
 /// The temp directory.
@@ -271,6 +302,61 @@ impl FakeDir {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const PATH: &str = "PATH=/usr/bin:/bin:/usr/sbin:/sbin";
+
+    fn rec(env: &[&[u8]]) -> Record {
+        Record {
+            env: env.iter().map(|e| OsString::from_vec(e.to_vec())).collect(),
+            ..Record::default()
+        }
+    }
+
+    /// T03, T04 (AC2, §8, §13-3, §13-4): only `__LLVM_PROFILE*` / `LLVM_PROFILE*` names are
+    /// dropped; any other extra entry is kept, so the exact-env assertion fails.
+    #[test]
+    fn env_without_coverage_drops_only_coverage_names() {
+        let path = [OsString::from(PATH)];
+        let dropped: &[&[u8]] = &[
+            b"__LLVM_PROFILE_RT_INIT_ONCE=__LLVM_PROFILE_RT_INIT_ONCE",
+            b"LLVM_PROFILE_FILE=/tmp/x.profraw",
+            b"LLVM_PROFILE=1",
+            b"__LLVM_PROFILE=1",
+            b"LLVM_PROFILE_FILE=",
+        ];
+        assert_eq!(rec(&[PATH.as_bytes()]).env_without_coverage(), path);
+        for extra in dropped {
+            let r = rec(&[PATH.as_bytes(), extra]);
+            assert_eq!(r.env_without_coverage(), path, "{extra:?}");
+            assert_eq!(r.env.len(), 2, "raw env keeps {extra:?}");
+        }
+        let kept: &[&[u8]] = &[
+            b"HOME=/x",
+            b"OCUI_SECRET=s3cr3t",
+            b"XLLVM_PROFILE_FILE=x",
+            b"_LLVM_PROFILE_FILE=x",
+            b"llvm_profile_file=x",
+            b"LLVM_PROFIL=x",
+            b"TEST_ONLY_LLVM_PROFILE_X=1",
+            b"FOO=LLVM_PROFILE_FILE",
+            b"=LLVM_PROFILE_FILE",
+            b"LLVM_PROFILE_FILE",
+            b"\xffLLVM_PROFILE=x",
+        ];
+        for extra in kept {
+            let got = rec(&[PATH.as_bytes(), extra]).env_without_coverage();
+            assert_ne!(got, path, "{extra:?} must fail the exact-env assertion");
+            assert_eq!(
+                got,
+                [OsString::from(PATH), OsString::from_vec(extra.to_vec())],
+                "{extra:?}"
+            );
+        }
+        assert_eq!(
+            rec(&[b"A=1", b"LLVM_PROFILE_FILE=x", b"B=2"]).env_without_coverage(),
+            [OsString::from("A=1"), OsString::from("B=2")]
+        );
+    }
 
     /// T58: a missing or stale fake fails with its message.
     #[test]
