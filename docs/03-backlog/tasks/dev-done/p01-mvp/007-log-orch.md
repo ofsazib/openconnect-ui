@@ -21,6 +21,8 @@ task: 007 · branch: task/007-parse-openconnect-output-into-connection-state-eve
 | 2026-11-26 09:13 | 4 | task-reviewer (Opus, security) | PASS | 14m | 007-log-rev-r1-sec.md | | no findings; make security exit 0 |
 | 2026-11-26 09:13 | 5 | orchestrator | Changes Requested; round 2 small | | | | |
 | 2026-11-26 09:17 | 2 | task-implementer (Opus, fix small, resumed) | green | 3m | 007-log-imp-r2.md | 2fb5fd7 | T43 added; 327/327 |
+| 2026-11-26 09:19 | 4 | task-reviewer (Opus, scoped, resumed) | PASS (scoped) | 2m | 007-log-rev-r2.md | f1ba6b7 | r1 F1, F2 closed; 327/327 run by reviewer |
+| 2026-11-26 09:19 | 6 | orchestrator | In Review; archived to dev-done | | | | pass_sha f1ba6b7 (scoped PASS closes small round) |
 
 ## Decisions
 
@@ -44,3 +46,5 @@ task: 007 · branch: task/007-parse-openconnect-output-into-connection-state-eve
 - 2026-11-26 09:13 — note (security): Known limit 3 gateway-chosen `CertUntrusted` pin — defer to 013 (needs an AC that a captured pin is shown as unverified); task 013 doc not edited here (needs a task change via create-task) → hand-off flags it.
 - 2026-11-26 09:13 — note (security): R14 relies on vpnc-script `| ` prefix keeping gateway text off stdout line starts — accept, a guard note: written as task doc Known limit 9 and in the PR human-review section; regression row suggested for 016.
 - 2026-11-26 09:13 — the `Bash(make x:*)` rule the human added lives in the main checkout's `.claude/settings.local.json`; this worktree has none, likely why the reviewer was still denied. Told the human.
+- 2026-11-26 09:19 — register: FR-MENU-001 (007, 009) and FR-CERT-001 (007, 013) stay Planned — not every task in their Tasks cell is merged.
+- 2026-11-26 09:19 — `make test` (evidence-writing run) never ran: blocked by the run-level guard at quick, by design; covered by `/run-full-gate` on dev.
