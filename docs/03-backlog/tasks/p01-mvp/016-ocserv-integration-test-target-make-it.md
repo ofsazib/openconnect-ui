@@ -40,7 +40,7 @@ that stays out of `make check` (ADR 0003).
   3. runs `crates/it` (a test-only crate, not built by `check`): a Rust test client that speaks
      IPC v2 to the installed Helper and runs the scenarios below;
   4. stops and removes the container (also on failure / Ctrl-C).
-- Scenarios (each a named test):
+- Scenarios (each a named test; the fixture gateway asks no one-time code, so an OtpRequested event or an AwaitingOtp state fails the scenario, and an own AwaitingOtp Tunnel is disconnected by the after-hook):
   - `probe_then_pin`: `ProbeFingerprint` returns the container's pin (013);
   - `connect_with_password`: `Connect` with the pin and password → `Connected` with an IP in
     the pool; `CookieIssued` received (008);

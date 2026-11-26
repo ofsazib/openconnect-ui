@@ -10,3 +10,4 @@ pr:
 | 1     | task-implementer | Sonnet | final-runs             | blocked (KF-003)  | 22,967  | 10        | 7m 49s   |
 | 1     | task-implementer | Sonnet | final-runs (resumed)   | blocked           | 25,578  | 3         | 0m 58s   |
 | 1     | task-implementer | Opus   | build (post-merge fix) | partial           | 373,678 | 24        | 6m 12s   |
+| 1     | task-implementer | Opus   | build (post-merge fix) | green             | pending | pending   | pending  |

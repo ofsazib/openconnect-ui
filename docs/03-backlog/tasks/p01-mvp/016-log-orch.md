@@ -18,6 +18,7 @@ task: 016 · branch: task/016-ocserv-integration-test-target-make-it · security
 | 2026-11-27 00:38 | 4    | task-implementer (Sonnet, final-runs, resumed) | blocked                        | 0m 58s   |                         |         | `make security` exit 2: semgrep `missing-user` (Blocking) on `tests/it/ocserv/Dockerfile:16`; crates/it fmt, clippy, unit tests 0; build implementer resumed                                                         |
 | 2026-11-27 00:45 | 4    | task-implementer (Opus, build, resumed)        | partial                        | 6m 12s   | 016-log-imp-r1.md       | a0f1f07 | semgrep fixed (scoped `nosemgrep` on ocserv CMD + guard; clap argv; tempfile); `make security` 0; `make test` refused by run-level hook; `make it` rows human                                                        |
 | 2026-11-27 00:45 | 4    | orchestrator                                   | merge origin/dev               |          |                         | f3c3f18 | `--pre-review` merge-dev (task 018 OTP); known-failures conflict → dev's KF-003 row kept (same failure); crates/it fails to compile on new `AwaitingOtp` / `ProvideOtp` / `OtpRequested` → build implementer resumed |
+| 2026-11-27 00:49 | 4    | task-implementer (Opus, build, resumed)        | green                          | pending  | 016-log-imp-r1.md       | 60bec17 | task 018 variants classified explicitly (765c4c1); crates/it checks, it-* node tests, `make security` 0                                                                                                              |
 
 ## Decisions
 
@@ -31,6 +32,8 @@ task: 016 · branch: task/016-ocserv-integration-test-target-make-it · security
 - 2026-11-27 00:38 — correction: the two rows stamped 00:45 were written at about 00:33–00:36 (estimated, not from `date`); later rows use `date`.
 - 2026-11-27 00:45 — implementer `partial` accepted as green for the review gate: the full `make test` is not an agent run at quick (run-level hook) and the 12 `make it` rows are human-only by design (ADR 0003, task Known limit 1); every other final run is green.
 - 2026-11-27 00:45 — my KF-003 row dropped in favour of task 018's identical KF-003 on dev.
+- 2026-11-27 00:49 — Doc fixes row applied: task doc §2 Scenarios line names the OTP handling (task 018 merge).
+- 2026-11-27 00:49 — security pass: yes — the task adds guards (G1–G6: busy refusal, label-scoped cleanup, prerequisites, own-Tunnel teardown, kill pattern, image pins) and a semgrep exemption.
 
 ## Related logs
 
