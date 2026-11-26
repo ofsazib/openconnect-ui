@@ -3,7 +3,7 @@ task: 017
 title: [Desktop] Universal macOS 13+ bundle and idle budget check (make perf)
 type: Task
 priority: P1
-status: Changes Requested
+status: In Progress
 epic: MVP: menu bar, Profiles, Keychain, connect and auto-reconnect
 parent:
 depends_on: [011, 015]
