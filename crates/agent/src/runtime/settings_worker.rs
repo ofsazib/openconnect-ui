@@ -20,6 +20,19 @@
 //!   no store write and no Keychain call. `Import`: clash-renames the names against the store's
 //!   list (`import_names`), then 001 `add_many` (one save, all or nothing); no Keychain call.
 //!
+//! App settings (task 022, [`AppCore`]): the worker also owns `settings.toml` through a
+//! [`SettingsRepo`]. Its queue carries [`WorkerJob`]s, so app jobs run in order with Profile
+//! jobs. An [`AppJob`] sends one [`UiMsg::AppSettingsDone`] answering it: `SetDefault` of a
+//! listed Profile and `SetConnectOnLaunch(false)` save; `SetConnectOnLaunch(true)` saves only
+//! with a listed Default Profile (else `NoDefault`); `SetDefault` of an unlisted id →
+//! `UnknownProfile`; a read-only file → `ReadOnly`; a failed save → `Io`. The settings an app
+//! job saves start from the stored ones with a dangling Default Profile cleared. After each
+//! Profile job (its `SettingsDone` first): `Load` re-reads `settings.toml` and reports it;
+//! `Saved`, `Duplicated`, `Deleted` and `Imported` with `profiles.toml` writable clear a stored
+//! Default Profile that names no listed Profile (no `default_profile`, `connect_on_launch =
+//! false`) and report it; every other outcome reports nothing. While `settings.toml` is
+//! read-only nothing is cleared (the store reads as the defaults and refuses writes).
+//!
 //! A `NotFound` from a delete means done. A Keychain delete that fails for another reason is
 //! kept in the retry list ([`StaleItem`]) and tried again at the start of each later `Save`,
 //! `Delete` and `Forget`; the list lives in this process only. The list never deletes a live
@@ -39,9 +52,10 @@ use ocui_core::import::{ImportError, ImportReport, ImportSource, files, import_n
 use ocui_core::profile::{
     LoadError, Profile, ProfileId, ProfileInput, ProfileStore, StoreError, Username,
 };
+use ocui_core::settings::{AppSettings, SettingsLoadError, SettingsStore, SettingsStoreError};
 use ocui_core::settings_model::{
-    Job, JobResult, KeychainOp, KeychainOutcome, KeychainPlan, Outcome, PasswordStatus,
-    ReadOnlyCause, SaveTarget,
+    AppJob, AppJobError, AppSeq, AppSnapshot, Job, JobResult, KeychainOp, KeychainOutcome,
+    KeychainPlan, Outcome, PasswordStatus, ReadOnlyCause, SaveTarget,
 };
 
 use super::{UiMsg, UiSink};
@@ -530,10 +544,20 @@ fn saved_username(repo: &dyn ProfileRepo, id: ProfileId) -> Option<Username> {
         .map(|p| p.fields().username().clone())
 }
 
+/// A job on the worker's queue (closed list): Profile and app-settings jobs share one queue,
+/// so they run in the order they were sent.
+#[derive(Debug)]
+pub enum WorkerJob {
+    /// A Settings-window job (task 011).
+    Profiles(Job),
+    /// An app-settings job (task 022).
+    App(AppJob),
+}
+
 /// The running worker: a sender and its thread.
 #[derive(Debug)]
 pub struct SettingsWorker {
-    tx: mpsc::Sender<Job>,
+    tx: mpsc::Sender<WorkerJob>,
     thread: JoinHandle<WorkerCore>,
 }
 
@@ -545,10 +569,11 @@ impl SettingsWorker {
     /// When the OS can't start the thread.
     pub fn spawn(
         repo: Box<dyn ProfileRepo>,
+        settings: Box<dyn SettingsRepo>,
         creds: Arc<dyn CredentialStore>,
         sink: Arc<dyn UiSink>,
     ) -> io::Result<Self> {
-        let (tx, rx) = mpsc::channel::<Job>();
+        let (tx, rx) = mpsc::channel::<WorkerJob>();
         let dispatch = tracing::dispatcher::get_default(Clone::clone);
         let thread = thread::Builder::new()
             .name(WORKER_THREAD.to_owned())
@@ -556,9 +581,22 @@ impl SettingsWorker {
                 tracing::dispatcher::with_default(&dispatch, || {
                     let mut repo = repo;
                     let mut core = WorkerCore::new();
+                    let mut app = AppCore::new(settings);
                     for job in rx {
-                        let result = core.run(job, repo.as_mut(), creds.as_ref());
-                        let _ = sink.send(UiMsg::SettingsDone(Box::new(result)));
+                        match job {
+                            WorkerJob::Profiles(job) => {
+                                let result = core.run(job, repo.as_mut(), creds.as_ref());
+                                let snapshot = app.after_job(&result);
+                                let _ = sink.send(UiMsg::SettingsDone(Box::new(result)));
+                                if let Some(s) = snapshot {
+                                    let _ = sink.send(UiMsg::AppSettingsDone(Box::new(s)));
+                                }
+                            }
+                            WorkerJob::App(job) => {
+                                let s = app.run(job, &repo.list());
+                                let _ = sink.send(UiMsg::AppSettingsDone(Box::new(s)));
+                            }
+                        }
                     }
                     core
                 })
@@ -569,7 +607,13 @@ impl SettingsWorker {
     /// Queues `job` without blocking; `false` when the thread has ended.
     #[must_use]
     pub fn send(&self, job: Job) -> bool {
-        self.tx.send(job).is_ok()
+        self.tx.send(WorkerJob::Profiles(job)).is_ok()
+    }
+
+    /// Queues the app-settings `job` without blocking; `false` when the thread has ended.
+    #[must_use]
+    pub fn send_app(&self, job: AppJob) -> bool {
+        self.tx.send(WorkerJob::App(job)).is_ok()
     }
 
     /// Stops taking jobs, lets the thread run the queued ones and returns its state; `None` when
@@ -578,5 +622,187 @@ impl SettingsWorker {
     pub fn finish(self) -> Option<WorkerCore> {
         drop(self.tx);
         self.thread.join().ok()
+    }
+}
+
+/// `settings.toml` as the worker uses it. Implemented by [`SettingsStoreRepo`] and
+/// [`UnavailableSettingsRepo`]; tests add fakes.
+pub trait SettingsRepo: Send {
+    /// Re-reads the file.
+    ///
+    /// # Errors
+    /// The load error (the store is then read-only).
+    fn reload(&mut self) -> Result<(), SettingsLoadError>;
+    /// The settings (the defaults while read-only).
+    fn get(&self) -> AppSettings;
+    /// Why the file is read-only, when it is.
+    fn read_only(&self) -> Option<SettingsLoadError>;
+    /// Saves `settings`.
+    ///
+    /// # Errors
+    /// `ReadOnly` or the failed step's `Io` kind.
+    fn save(&mut self, settings: AppSettings) -> Result<(), SettingsStoreError>;
+}
+
+/// The Agent's [`SettingsStore`]. Each call panics on the main thread in debug builds
+/// (`settings store on the main thread`): the store does file I/O.
+#[derive(Debug)]
+pub struct SettingsStoreRepo(pub SettingsStore);
+
+fn settings_off_main() {
+    crate::platform::debug_assert_off_main("settings store");
+}
+
+impl SettingsRepo for SettingsStoreRepo {
+    fn reload(&mut self) -> Result<(), SettingsLoadError> {
+        settings_off_main();
+        self.0.reload()
+    }
+    fn get(&self) -> AppSettings {
+        settings_off_main();
+        self.0.get()
+    }
+    fn read_only(&self) -> Option<SettingsLoadError> {
+        settings_off_main();
+        self.0.load_error().cloned()
+    }
+    fn save(&mut self, settings: AppSettings) -> Result<(), SettingsStoreError> {
+        settings_off_main();
+        self.0.save(settings)
+    }
+}
+
+/// `settings.toml` when the app's folder could not be opened at start: the defaults, read-only
+/// with this I/O error kind, every save refused with `ReadOnly`.
+#[derive(Debug)]
+pub struct UnavailableSettingsRepo(pub io::ErrorKind);
+
+impl SettingsRepo for UnavailableSettingsRepo {
+    fn reload(&mut self) -> Result<(), SettingsLoadError> {
+        Err(SettingsLoadError::Io(self.0))
+    }
+    fn get(&self) -> AppSettings {
+        AppSettings::default()
+    }
+    fn read_only(&self) -> Option<SettingsLoadError> {
+        Some(SettingsLoadError::Io(self.0))
+    }
+    fn save(&mut self, _: AppSettings) -> Result<(), SettingsStoreError> {
+        Err(SettingsStoreError::ReadOnly)
+    }
+}
+
+const fn job_error(e: SettingsStoreError) -> AppJobError {
+    match e {
+        SettingsStoreError::ReadOnly => AppJobError::ReadOnly,
+        SettingsStoreError::Io(kind) => AppJobError::Io(kind),
+    }
+}
+
+/// The worker's app-settings rules, without a thread (see the module docs).
+pub struct AppCore {
+    repo: Box<dyn SettingsRepo>,
+}
+
+impl std::fmt::Debug for AppCore {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("AppCore")
+    }
+}
+
+impl AppCore {
+    /// The rules over `repo`.
+    #[must_use]
+    pub fn new(repo: Box<dyn SettingsRepo>) -> Self {
+        Self { repo }
+    }
+
+    fn snapshot(&self, answered: Option<AppSeq>, error: Option<AppJobError>) -> AppSnapshot {
+        AppSnapshot {
+            settings: self.repo.get(),
+            read_only: self.repo.read_only(),
+            answered,
+            error,
+        }
+    }
+
+    /// The stored settings with a Default Profile that names no listed Profile cleared.
+    fn sanitized(&self, profiles: &[Profile]) -> AppSettings {
+        let stored = self.repo.get();
+        if stored.resolved(profiles.iter().map(Profile::id)).is_some() {
+            stored
+        } else {
+            AppSettings::default()
+        }
+    }
+
+    fn save(&mut self, settings: AppSettings) -> Option<AppJobError> {
+        match self.repo.save(settings) {
+            Ok(()) => {
+                tracing::info!(
+                    event = "app_settings_saved",
+                    default_profile = settings.default_profile().map(|id| id.to_string()),
+                    connect_on_launch = settings.connect_on_launch()
+                );
+                None
+            }
+            Err(e) => {
+                tracing::warn!(event = "app_settings_save_failed", error = %e);
+                Some(job_error(e))
+            }
+        }
+    }
+
+    /// Runs `job` over the listed `profiles`; the snapshot answers it.
+    pub fn run(&mut self, job: AppJob, profiles: &[Profile]) -> AppSnapshot {
+        let listed = |id: ProfileId| profiles.iter().any(|p| p.id() == id);
+        let (seq, error) = match job {
+            AppJob::SetDefault { seq, .. } | AppJob::SetConnectOnLaunch { seq, .. }
+                if self.repo.read_only().is_some() =>
+            {
+                (seq, Some(AppJobError::ReadOnly))
+            }
+            AppJob::SetDefault { seq, id } if !listed(id) => (seq, Some(AppJobError::UnknownProfile)),
+            AppJob::SetDefault { seq, id } => {
+                let next = self.sanitized(profiles).with_default(id);
+                (seq, self.save(next))
+            }
+            AppJob::SetConnectOnLaunch { seq, on } => {
+                let base = self.sanitized(profiles);
+                if on && base.default_profile().is_none() {
+                    (seq, Some(AppJobError::NoDefault))
+                } else {
+                    (seq, self.save(base.with_connect_on_launch(on)))
+                }
+            }
+        };
+        self.snapshot(Some(seq), error)
+    }
+
+    /// The report after a Profile job's `result` (see the module docs).
+    pub fn after_job(&mut self, result: &JobResult) -> Option<AppSnapshot> {
+        match result.outcome {
+            Outcome::Loaded => {
+                if let Err(e) = self.repo.reload() {
+                    tracing::warn!(event = "app_settings_load_failed", error = %e);
+                }
+                Some(self.snapshot(None, None))
+            }
+            Outcome::Saved { .. }
+            | Outcome::Duplicated(_)
+            | Outcome::Deleted { .. }
+            | Outcome::Imported(_)
+                if result.read_only.is_none() =>
+            {
+                let stored = self.repo.get().default_profile()?;
+                if result.list.iter().any(|p| p.id() == stored) {
+                    return None;
+                }
+                tracing::info!(event = "app_settings_default_cleared", profile_id = %stored);
+                let error = self.save(AppSettings::default());
+                Some(self.snapshot(None, error))
+            }
+            _ => None,
+        }
     }
 }

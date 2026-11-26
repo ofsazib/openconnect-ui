@@ -44,6 +44,14 @@ pub enum UiMsg {
     SettingsDone(Box<ocui_core::settings_model::JobResult>),
     /// The login-item worker finished a job (task 021).
     LoginItemDone(ocui_core::login_item::LoginItemResult),
+    /// The Reconnect policy driver took the first state since start (task 022); `policy_active`
+    /// while the policy is `Waiting` or `Attempting` after it.
+    FirstStateTaken {
+        /// The policy resumes the last drop.
+        policy_active: bool,
+    },
+    /// The Settings worker reported the app settings (task 022).
+    AppSettingsDone(Box<ocui_core::settings_model::AppSnapshot>),
 }
 
 /// Where workers send [`UiMsg`]s: the event-loop proxy in the app, a channel in tests.

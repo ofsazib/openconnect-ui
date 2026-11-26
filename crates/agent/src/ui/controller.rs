@@ -21,6 +21,19 @@
 //! Login-item calls (status, register, unregister, Open Login Items) run on their own
 //! login-item-worker thread, separate from the Settings worker; results come back as
 //! `UiMsg::LoginItemDone` and are dropped when no Settings window is open (task 021).
+//!
+//! Task 022: the controller holds the app settings ([`AppSnapshot`], from start-up, then from
+//! each `UiMsg::AppSettingsDone`), marks the Default Profile in the menu and passes each snapshot
+//! to the open Settings window (and the current one to a window it opens); the window's
+//! `SettingsEffect::App` jobs go to the Settings worker. It owns the [`LaunchRule`], built from
+//! the start-up settings and Profiles: every handled message first ticks it with that message's
+//! `now`; the first `StateChanged` goes to it before the Reconnect policy driver; the driver's
+//! `UiMsg::FirstStateTaken` gives its verdict. On `Connect(p)` the controller re-checks that `p`
+//! is still listed and is still the Default Profile with Connect on launch on (else
+//! `settings_changed`), then runs `UiModel::on_launch_connect` — the menu's own Connect path —
+//! and logs `launch_connect` with the Profile id, or `launch_connect_skipped` with
+//! `reason=not_idle` when the menu returns no effect. Every skip of the rule logs one
+//! `launch_connect_skipped` line with its reason tag.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -28,12 +41,14 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result};
 use ocui_core::credentials::CredentialStore;
+use ocui_core::launch::{Decision, LaunchRule, Skip};
 use ocui_core::ipc::SocketPath;
 use ocui_core::login_item::LoginItem;
 use ocui_core::profile::{Profile, ProfileId};
 use ocui_core::reconnect::RandomSource;
 use ocui_core::settings_model::{
-    FormEdit, ImportMsg, JobResult, SettingsEffect, SettingsMsg, SettingsState, SettingsView,
+    AppSnapshot, FormEdit, ImportMsg, JobResult, SettingsEffect, SettingsMsg, SettingsState,
+    SettingsView,
 };
 use ocui_core::ui_model::{
     ClickId, ConnectOutcome, Effect, MenuId, ProfileEntry, QuitChoice, UiModel, View,
@@ -46,7 +61,7 @@ use crate::runtime::cookies::{CookieKeeper, KeeperCore, KeeperMsg, KeeperSender}
 use crate::runtime::helper_client::{TokioSleeper, subscribe_loop};
 use crate::runtime::login_item_worker::LoginItemWorker;
 use crate::runtime::reconnect::{Clock, DriverDeps, DriverMsg, DriverSender, reconnect_driver};
-use crate::runtime::settings_worker::{ProfileRepo, SettingsWorker};
+use crate::runtime::settings_worker::{ProfileRepo, SettingsRepo, SettingsWorker};
 use crate::runtime::{UiMsg, UiSink, spawn_traced};
 
 /// How long [`Controller::shutdown`] lets the runtime's tasks finish.
@@ -95,6 +110,10 @@ pub struct ControllerDeps<C: Clock> {
     pub store: Arc<dyn CredentialStore>,
     /// The Profile store, moved to the Settings worker thread.
     pub profile_repo: Box<dyn ProfileRepo>,
+    /// The app settings read at start (task 022).
+    pub app_settings: AppSnapshot,
+    /// The app settings store, moved to the Settings worker thread (task 022).
+    pub settings_repo: Box<dyn SettingsRepo>,
     /// The app's login item, moved to the login-item worker thread (task 021).
     pub login_item: Arc<dyn LoginItem>,
     /// The main-thread OS side.
@@ -138,6 +157,13 @@ pub struct Controller {
     login_worker: Option<LoginItemWorker>,
     window_wish: WindowWish,
     last_active: Option<ProfileId>,
+    app: AppSnapshot,
+    launch: LaunchRule,
+}
+
+/// Logs a launch rule's skip (one `launch_connect_skipped` line with its reason tag).
+fn log_skip(skip: Skip) {
+    tracing::info!(event = "launch_connect_skipped", reason = skip.tag());
 }
 
 /// The current Unix time in seconds (0 before the epoch).
@@ -164,6 +190,7 @@ impl Controller {
             .context("cannot start the cookie keeper")?;
         let worker = SettingsWorker::spawn(
             deps.profile_repo,
+            deps.settings_repo,
             Arc::clone(&deps.store),
             Arc::clone(&deps.sink),
         )
@@ -204,8 +231,18 @@ impl Controller {
             ),
         );
         let entries = deps.profiles.iter().map(ProfileEntry::of).collect();
+        let mut model = UiModel::new(entries, deps.profiles_unreadable, deps.now);
+        model.set_default(deps.app_settings.settings.default_profile());
+        let (launch, skip) = LaunchRule::new(
+            deps.app_settings.settings,
+            deps.profiles.iter().map(Profile::id),
+            deps.now,
+        );
+        if let Some(skip) = skip {
+            log_skip(skip);
+        }
         Ok(Self {
-            model: UiModel::new(entries, deps.profiles_unreadable, deps.now),
+            model,
             profiles: deps.profiles,
             runtime: Some(runtime),
             socket: deps.socket,
@@ -223,6 +260,8 @@ impl Controller {
             login_worker: Some(login_worker),
             window_wish: WindowWish::None,
             last_active: None,
+            app: deps.app_settings,
+            launch,
         })
     }
 
@@ -241,11 +280,55 @@ impl Controller {
     /// The next time the event loop must wake up.
     #[must_use]
     pub fn next_deadline(&self, now: Instant) -> Option<Instant> {
-        self.model.next_deadline(now)
+        let launch = self.launch.deadline().filter(|d| *d > now);
+        [self.model.next_deadline(now), launch]
+            .into_iter()
+            .flatten()
+            .min()
+    }
+
+    /// The app settings the controller holds (task 022).
+    #[must_use]
+    pub const fn app_settings(&self) -> &AppSnapshot {
+        &self.app
+    }
+
+    /// Logs a launch decision that is a skip; returns the Profile of a `Connect`.
+    fn launch_decided(decision: Decision) -> Option<ProfileId> {
+        match decision {
+            Decision::Connect(p) => Some(p),
+            Decision::Skip(skip) => {
+                log_skip(skip);
+                None
+            }
+            Decision::Nothing => None,
+        }
+    }
+
+    /// The launch rule's `Connect(p)`: re-checked against the current settings and Profiles,
+    /// then the menu's Connect path (module docs).
+    fn launch_connect(&mut self, p: ProfileId, now: Instant) -> Vec<Effect> {
+        let still = self
+            .app
+            .settings
+            .resolved(self.profiles.iter().map(Profile::id))
+            .is_some_and(|d| d.profile() == p && d.connect_on_launch());
+        if !still {
+            log_skip(Skip::SettingsChanged);
+            return Vec::new();
+        }
+        let effects = self.model.on_launch_connect(p, now);
+        if effects.is_empty() {
+            log_skip(Skip::NotIdle);
+        } else {
+            tracing::info!(event = "launch_connect", profile_id = %p);
+        }
+        effects
     }
 
     /// Applies `msg` and runs its effects; never blocks (the Quit question is modal).
     pub fn handle(&mut self, msg: UiMsg, now: Instant, wall_now: u64) -> Control {
+        let _ = Self::launch_decided(self.launch.on_tick(now));
         let effects = match msg {
             UiMsg::Menu(id) => match MenuId::parse(&id) {
                 Some(id) => self.model.on_click(id, now),
@@ -254,6 +337,9 @@ impl Controller {
             UiMsg::State(state) => {
                 let first = !self.seen_state;
                 self.seen_state = true;
+                if first {
+                    let _ = Self::launch_decided(self.launch.on_first_state(&state, now));
+                }
                 self.drive(DriverMsg::State {
                     state: state.clone(),
                     first,
@@ -287,6 +373,18 @@ impl Controller {
             }
             UiMsg::LoginItemDone(result) => {
                 self.settings_update(SettingsMsg::LoginItemDone(result));
+                Vec::new()
+            }
+            UiMsg::FirstStateTaken { policy_active } => {
+                match Self::launch_decided(self.launch.on_policy(policy_active)) {
+                    Some(p) => self.launch_connect(p, now),
+                    None => Vec::new(),
+                }
+            }
+            UiMsg::AppSettingsDone(snapshot) => {
+                self.model.set_default(snapshot.settings.default_profile());
+                self.app = (*snapshot).clone();
+                self.settings_update(SettingsMsg::App(snapshot));
                 Vec::new()
             }
         };
@@ -326,6 +424,7 @@ impl Controller {
             let (state, effects) = SettingsState::new(self.profiles.clone(), active);
             self.last_active = active;
             self.settings = Some(state);
+            self.settings_update(SettingsMsg::App(Box::new(self.app.clone())));
             self.run_settings(effects);
         }
         if self.settings.is_some() {
@@ -356,6 +455,12 @@ impl Controller {
                 SettingsEffect::ChooseFile => {
                     let chosen = self.desktop.choose_xml_file();
                     self.settings_update(SettingsMsg::Import(ImportMsg::FileChosen(chosen)));
+                }
+                SettingsEffect::App(job) => {
+                    let sent = self.worker.as_ref().is_some_and(|w| w.send_app(job));
+                    if !sent {
+                        tracing::error!(event = "settings_worker_gone");
+                    }
                 }
                 SettingsEffect::LoginItem(req) => {
                     let sent = self.login_worker.as_ref().is_some_and(|w| w.send(req));

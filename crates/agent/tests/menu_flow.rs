@@ -233,6 +233,13 @@ fn harness(
         profiles_unreadable: false,
         store,
         profile_repo: Box::new(agent::runtime::settings_worker::UnavailableRepo),
+        app_settings: ocui_core::settings_model::AppSnapshot::of(
+            ocui_core::settings::AppSettings::default(),
+            None,
+        ),
+        settings_repo: Box::new(agent::runtime::settings_worker::UnavailableSettingsRepo(
+            std::io::ErrorKind::NotFound,
+        )),
         login_item: Arc::new(NoLoginItem),
         desktop: Box::new(desktop.clone()),
         sink: Arc::new(ChanSink(Mutex::new(tx))),

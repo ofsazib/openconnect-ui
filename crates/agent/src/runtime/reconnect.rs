@@ -11,6 +11,11 @@
 //! driver feeds `Input::ProfileGone` (→ `Idle`, no marker, a running attempt cancelled); any
 //! other list change runs no policy step.
 //!
+//! After the step of the first state since start (`DriverMsg::State { first: true }`), the
+//! driver sends [`UiMsg::FirstStateTaken`] once, after that step's [`UiMsg::Reconnect`]:
+//! `policy_active` is `true` while the policy is `Waiting` or `Attempting` (task 022: the
+//! launch rule connects only when it is `false`; `Idle` and `GaveUp` give `false`).
+//!
 //! The cancelled-drop marker (review r1 F1): before its first message the driver loads the
 //! marker from `marker_dir` in `spawn_blocking` and builds the policy with it; a
 //! `RememberCancel` effect writes it there in `spawn_blocking`, awaited before the driver takes
@@ -241,6 +246,17 @@ const fn state_profile(state: &TunnelState) -> Option<ProfileId> {
     }
 }
 
+/// The `FirstStateTaken` report after the step of `msg`: only for the first state since start
+/// (module docs).
+fn first_taken(msg: Option<&DriverMsg>, policy: &Policy) -> Option<UiMsg> {
+    matches!(msg, Some(DriverMsg::State { first: true, .. })).then(|| UiMsg::FirstStateTaken {
+        policy_active: matches!(
+            policy.state(),
+            State::Waiting { .. } | State::Attempting { .. }
+        ),
+    })
+}
+
 async fn sleep_opt<C: Clock>(clock: &C, deadline: Option<Instant>) {
     match deadline {
         Some(at) => clock.sleep_until(at).await,
@@ -347,6 +363,11 @@ pub async fn reconnect_driver<C: Clock>(
             if !deps.sink.send(UiMsg::Reconnect(view)) {
                 return;
             }
+        }
+        if let Some(taken) = first_taken(msg.as_ref(), &policy)
+            && !deps.sink.send(taken)
+        {
+            return;
         }
     }
 }

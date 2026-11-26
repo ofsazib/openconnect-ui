@@ -446,3 +446,124 @@ fn std_random_in_bounds_and_varies() {
     let distinct: std::collections::HashSet<u16> = values.into_iter().collect();
     assert!(distinct.len() > 100, "{}", distinct.len());
 }
+
+/// A clock fixed at its start whose timer never fires.
+struct StillClock {
+    at: Instant,
+    wall: u64,
+}
+
+impl Clock for StillClock {
+    fn now(&self) -> Instant {
+        self.at
+    }
+    fn wall(&self) -> u64 {
+        self.wall
+    }
+    fn sleep_until(&self, _at: Instant) -> impl Future<Output = ()> + Send {
+        std::future::pending()
+    }
+}
+
+struct ChanSink(Mutex<std::sync::mpsc::Sender<UiMsg>>);
+
+impl UiSink for ChanSink {
+    fn send(&self, msg: UiMsg) -> bool {
+        self.0.lock().unwrap().send(msg).is_ok()
+    }
+}
+
+/// Feeds the driver `first` as the first state (and once more as a later state); returns every
+/// `FirstStateTaken` it sent.
+async fn first_taken(first: TunnelState, marker: Option<CancelledDrop>) -> Vec<bool> {
+    const WALL: u64 = 1_800_000_000;
+    struct Half;
+    impl RandomSource for Half {
+        fn factor(&mut self) -> Factor {
+            Factor::new(1000).unwrap()
+        }
+    }
+    let dir = tempfile::tempdir().unwrap();
+    if let Some(m) = marker {
+        super::super::marker_file::save(dir.path(), m).unwrap();
+    }
+    let (tx, rx) = std::sync::mpsc::channel();
+    let (dtx, drx) = mpsc::unbounded_channel();
+    let missing: SocketPath = dir.path().join("none.sock").to_str().unwrap().parse().unwrap();
+    let driver = tokio::spawn(reconnect_driver(
+        DriverDeps {
+            socket: missing,
+            profiles: vec![profile()],
+            store: Arc::new(TestStore::with(true, false)),
+            sink: Arc::new(ChanSink(Mutex::new(tx))),
+            clock: StillClock {
+                at: Instant::now(),
+                wall: WALL,
+            },
+            random: Box::new(Half),
+            marker_dir: Some(dir.path().to_path_buf()),
+        },
+        drx,
+        dtx.clone(),
+    ));
+    dtx.send(DriverMsg::State {
+        state: first,
+        first: true,
+    })
+    .unwrap();
+    dtx.send(DriverMsg::State {
+        state: TunnelState::Idle {},
+        first: false,
+    })
+    .unwrap();
+    // Wait for the first report, then give the driver time to step the second state.
+    let mut got = Vec::new();
+    let take = |got: &mut Vec<bool>| {
+        while let Ok(m) = rx.try_recv() {
+            if let UiMsg::FirstStateTaken { policy_active } = m {
+                got.push(policy_active);
+            }
+        }
+    };
+    let end = Instant::now() + std::time::Duration::from_secs(10);
+    while got.is_empty() && Instant::now() < end {
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        take(&mut got);
+    }
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    take(&mut got);
+    driver.abort();
+    got
+}
+
+/// T31 (task 022, D1): the driver reports `policy_active` once, `true` only for `Waiting` and
+/// `Attempting`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn first_state_taken_reports_policy() {
+    const WALL: u64 = 1_800_000_000;
+    let p = profile().id();
+    let exited = |reason| TunnelState::Exited {
+        profile_id: p,
+        reason,
+        at: WALL - 5,
+        was_connected: true,
+    };
+    let net = ExitReason::Exited {
+        code_or_signal: ocui_core::ipc::ExitKind::Code(1),
+    };
+    let rows: [(&str, TunnelState, Option<CancelledDrop>, bool); 5] = [
+        ("idle", TunnelState::Idle {}, None, false),
+        ("waiting", exited(net.clone()), None, true),
+        ("attempting", exited(ExitReason::CookieRejected), None, true),
+        ("gave up", exited(ExitReason::AuthFailed), None, false),
+        (
+            "cancelled drop",
+            exited(net),
+            Some(CancelledDrop::new(p, WALL - 5)),
+            false,
+        ),
+    ];
+    for (name, first, marker, active) in rows {
+        assert_eq!(first_taken(first, marker).await, [active], "{name}");
+    }
+}

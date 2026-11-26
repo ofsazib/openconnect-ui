@@ -1048,6 +1048,9 @@ fn import_reads_run_off_main() {
     let (tx, rx) = mpsc::channel();
     let worker = SettingsWorker::spawn(
         Box::new(TempRepo::new()),
+        Box::new(agent::runtime::settings_worker::UnavailableSettingsRepo(
+            std::io::ErrorKind::NotFound,
+        )),
         Recording::new(),
         Arc::new(Sink(Mutex::new(tx))),
     )

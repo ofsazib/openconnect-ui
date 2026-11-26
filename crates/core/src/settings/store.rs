@@ -24,7 +24,6 @@ const FILE_MODE: u32 = 0o600;
 
 /// Why a save was refused or failed (closed list). No variant holds a path.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-#[non_exhaustive]
 pub enum SettingsStoreError {
     /// `settings.toml` failed to load; nothing is written until a reload succeeds.
     #[error("settings.toml could not be read; it is not written until it loads")]
