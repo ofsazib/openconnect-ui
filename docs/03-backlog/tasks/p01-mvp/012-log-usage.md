@@ -9,4 +9,4 @@ pr:
 | 1     | task-implementer | Opus   | build (resumed)           | partial (origin/dev moved) | 389,085 | 76        | 19m 09s  |
 | 1     | task-implementer | Sonnet | final-runs                | green                      | 17,649  | 5         | 1m 04s   |
 | 1     | task-reviewer    | Opus   | normal                    | FAIL                       | 144,222 | 33        | 3m 53s   |
-| 1     | task-reviewer    | Opus   | security                  | PASS                       | pending | pending   | pending  |
+| 1     | task-reviewer    | Opus   | security                  | PASS                       | 135,547 | 34        | 5m 00s   |
