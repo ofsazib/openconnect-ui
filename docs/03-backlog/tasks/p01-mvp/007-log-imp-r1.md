@@ -59,3 +59,47 @@ run: quick · mode: build · plan review: passed (`007-log-rev-r1-plan2.md`) · 
 | New fake mode `output-paced` (stdout one line per 1 ms) beyond the plan's three: T34/T35 need a burst a reading subscriber can follow while a stalled one fills its socket (macOS `net.local.stream.sendspace` / `recvspace` = 8192). |
 | New test T42 + fix (Class sweep row 1), found by the self-review hostile-reviewer probe. |
 | Top-3 hostile findings probed: (1) teardown timer after the reap → fixed (T42); (2) IP / pin through any `?` log → none (Debug redacted, T21, T28, T38); (3) a subscriber task stuck in `write_all` holding a slot → closed by the write deadline (T35). |
+
+## Fix note: final-run failure at fb1e773 (resumed, round 1)
+
+### Commands run
+
+| command | exit | SHA |
+| --- | --- | --- |
+| `make x CMD="cargo fmt --all --check && cargo clippy … -D warnings && cargo nextest run -p helper -E 'test(/platform::openconnect::tests::\|platform::process::tests::/)'"` | 0 (17/17) | 5fc6171 + uncommitted (pre-commit) |
+| `node scripts/merge-recheck.mjs --pre-review` | 0 (`continue`, origin/dev not moved) | 240b2bd |
+| `make x CMD="cargo fmt --all --check && cargo clippy --workspace --all-targets --all-features -- -D warnings && cargo nextest run --workspace -E 'package(ocui-core) \| package(helper) \| package(ocui-test-support)'"` | 0 (326/326) | 240b2bd (clean tree) |
+
+| files edited |
+| --- |
+| `crates/helper/src/platform/openconnect.rs` (test-only `NO_LOAD_DEADLINE`, `verify_in_unhurried`; `verify_in` shares `verify_in_within`; production `verify` / `verify_in` keep `VERSION_DEADLINE`) |
+| `crates/helper/src/platform/openconnect_tests.rs` |
+| `crates/helper/src/platform/process.rs` (tests module) |
+| `crates/helper/src/tunnel/tests.rs` |
+
+### Not run
+
+| what | why |
+| --- | --- |
+| `make test` (writing run, evidence report) | blocked by the run-level guard at `quick` (expected) |
+| preflight, test-related | run level quick |
+
+### Class sweep
+
+| finding | class | siblings checked | fixed / tested |
+| --- | --- | --- | --- |
+| `flood_and_first_line_boundaries` failed at fb1e773: junit `openconnect_tests.rs:338` "8 KiB, no newline: slow" — result correct (`VersionUnsupported`), row took ≥ 4 s. Root cause: a wall-clock bound on a fake spawn; a freshly written fake takes up to ~3 s to start on this host (`v9_fake_returns_the_handle`, one spawn: 2.87 s / 2.97 s), so 7 rows cannot fit 4 s each under load (the test took 11.2 s and 19.1 s after the fix). Not a code defect: `read_capped` / `wait_and_read` unchanged | a test outcome decided by host speed instead of the code | every `elapsed()` / `Duration` bound and every `verify_in` / `verify_with(…, VERSION_DEADLINE)` use in `crates/` (`grep -rn 'elapsed()\|< Duration\|verify_in\|VERSION_DEADLINE' crates`) | fixed: the 4 s per-row bound removed (a blocked child still ends in `VersionTimeout`, which no row expects); every result-asserting verify in `openconnect_tests.rs`, `process.rs` tests and `tunnel/tests.rs` uses `NO_LOAD_DEADLINE` (60 s), so the 5 s deadline can't decide their result; the two timeout tests use `verify_timed()` (5 s), their fakes hold stdout `HOLD_SECS` = 300 s (was 10) and the upper bound is 30 s (was 7 s): it still separates the deadline from waiting out the child; `exited_parent_…` gains the `≥ VERSION_DEADLINE` lower bound |
+| same | same | `tunnel/tests.rs:242/260` (lower bounds: deterministic); `tunnel/tests.rs:287` `< sigint_wait` (implied by the asserted `Clean` reply; kept); `tests/install_script.rs:1420` `< 8 s` (task 004 test, outside 007's scope; not touched); `--test-openconnect-dir` e2e path (binary keeps the 5 s production deadline) | recorded, not changed |
+
+### Notes
+
+| line | cleared by |
+| --- | --- |
+| `openconnect.rs` `NO_LOAD_DEADLINE` doc "60 s, 20 times the slowest fake spawn seen (2.9 s) … a fake that blocks still ends in `VersionTimeout`" | the constant; `flood_and_first_line_boundaries` (1 MiB tail row needs the drain, else timeout) |
+| `openconnect_tests.rs` `HOLD_SECS` doc, timeout-test docs ("refused at the 5 s deadline", "upper bound tells the deadline from the sleep") | `slow_version_times_out_and_is_killed`, `exited_parent_with_a_child_holding_stdout_times_out` (`≥ VERSION_DEADLINE`, `< 30 s`, both pids gone) |
+
+| note for the orchestrator |
+| --- |
+| The failing test and its timeout siblings come from task 005 (`openconnect_tests.rs`); changed here because they block 007's gate. Production code paths unchanged. |
+| No new Test-table rows; plan Test table unchanged (all `pass`). |
+| Final run at 240b2bd: 326/326; `make test` evidence run still needs a non-quick run level. |
