@@ -20,6 +20,9 @@ task: 010 · branch: task/010-reconnect-policy-with-backoff-session-cookie-first
 | 2026-11-26 17:38 | 5    | orchestrator                                 | Changes Requested; round 2 full, approach: change |          |                         |         | F1 guard (G1) bypass; human picked: persist the Cancel across Agent restarts                                                                                                                                                                                                                                                               |
 | 2026-11-26 17:38 | 2    | orchestrator                                 | In Progress (round 2)                             |          |                         |         |                                                                                                                                                                                                                                                                                                                                            |
 | 2026-11-26 17:51 | 3    | task-implementer (Opus, fix full, fresh)     | green                                             | 12m      | 010-log-imp-r2.md       | 68bd83a | approach: safe by construction (`Policy::new(cancelled)` only constructor; Cancel in Waiting/Attempting the only marker writer) + G5 parsed `reconnect.toml` marker (read failures → no marker, resume); T30–T36; core 91, agent 76 pass; `make security` 0; D14–D18 applied by orchestrator                                               |
+| 2026-11-26 17:58 | 4    | task-reviewer (Opus, normal)                 | FAIL                                              |          | 010-log-rev-r2.md       |         | r1 F1 fixed (T32–T36 green); new F1 (low, G5): marker `load` checks the path then reopens it — a swapped-in symlink is followed, a FIFO hangs the driver (probed; needs permanent test); N1–N3 notes                                                                                                                                       |
+| 2026-11-26 17:58 | 5    | orchestrator                                 | Changes Requested; round 3 full, approach: change |          |                         |         | G5 bypass (TOCTOU check-then-open)                                                                                                                                                                                                                                                                                                         |
+| 2026-11-26 17:58 | 2    | orchestrator                                 | In Progress (round 3)                             |          |                         |         |                                                                                                                                                                                                                                                                                                                                            |
 
 ## Decisions
 
@@ -40,6 +43,10 @@ task: 010 · branch: task/010-reconnect-policy-with-backoff-session-cookie-first
 - 2026-11-26 17:38 — sec N1 written to task doc Known limits as item 10 (note on a guard)
 - 2026-11-26 17:38 — round 2 size: full — F1 is a guard bypass (guards stay full); approach: change (first guard bypass, step 5); implementer: fresh — the build implementer's context passed 150k tokens (365k)
 - 2026-11-26 17:51 — r2 approach recorded: safe by construction in core plus a closed list of marker read outcomes with stated limit (task doc Known limit 11); D14–D18 applied (task doc §4c/§8/front matter, architecture.md Data, tech spec §4); no ADR — adding a non-secret data file is not hard to reverse
+- 2026-11-26 17:58 — r2 N1 (task 004's Profile store reader uses the same check-then-open pattern) — defer: outside this task's diff; needs a task (hand-off report)
+- 2026-11-26 17:58 — r2 N2 (`data_dir()` returned even when the store refused the directory; marker written through it) — accept: no secret; worst case is Known limit 11
+- 2026-11-26 17:58 — r2 N3 (parser accepts BOM, CRLF, hex integers) — accept: valid TOML for the same three keys
+- 2026-11-26 17:58 — round 3 size: full — the finding is a guard (G5) bypass; approach: change (first bypass of G5; the reviewer's stated fix — one open with O_NOFOLLOW|O_NONBLOCK, type and size checked on the handle — is safe by construction); implementer: fresh — round-2 implementer's context passed 150k (196k); reviewer fresh
 
 ## Related logs
 
@@ -50,4 +57,5 @@ task: 010 · branch: task/010-reconnect-policy-with-backoff-session-cookie-first
 - [010-log-rev-r1.md](010-log-rev-r1.md)
 - [010-log-rev-r1-sec.md](010-log-rev-r1-sec.md)
 - [010-log-imp-r2.md](010-log-imp-r2.md)
+- [010-log-rev-r2.md](010-log-rev-r2.md)
 - [010-log-usage.md](010-log-usage.md)
