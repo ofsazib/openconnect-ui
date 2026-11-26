@@ -3,7 +3,7 @@ task: 009
 title: [Desktop] Tray menu with Connection state, per-Profile connect and reattach
 type: Story
 priority: P1
-status: Blocked
+status: In Progress
 epic: MVP: menu bar, Profiles, Keychain, connect and auto-reconnect
 parent:
 depends_on: [003, 008]
