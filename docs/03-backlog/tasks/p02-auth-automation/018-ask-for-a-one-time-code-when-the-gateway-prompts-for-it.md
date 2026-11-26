@@ -62,7 +62,7 @@ field it belongs to.
 - Processes and IPC: `OtpRequested { profile_id, label }` event; `ProvideOtp { code }` command;
   `Exited` reasons `UnexpectedPrompt`, `OtpTimeout`; state `AwaitingOtp`. Peer check unchanged.
 - OS states: Agent quits while `AwaitingOtp` → the Helper times out at 60 s and tears down; sleep
-  while `AwaitingOtp` → handled by 014's `Suspend` when 014 lands (not merged).
+  while `AwaitingOtp` → 014's `Suspend` ends the run (`Suspended`; the code timer stops, stdin closes, the dialog closes).
 - Accessibility: the label hint and code field are labelled; focus starts in the code field.
 
 ## 5. Functional Requirements
@@ -71,7 +71,7 @@ field it belongs to.
 
 ## 6. Acceptance Criteria
 
-- A password `Connect` has no `--non-inter`; cookie `Connect`s keep it (013's probe keeps it when 013 lands)
+- A password `Connect` has no `--non-inter`; cookie `Connect`s and 013's fingerprint probe keep it
   (FR-AUTH-001).
 - A fake openconnect that prints `Verification code: ` (no newline) after reading the password
   produces exactly one `OtpRequested` with that label within 1 s; one that prints nothing more
@@ -113,7 +113,7 @@ field it belongs to.
   6. An Agent that subscribes during `AwaitingOtp` (restart, a dropped stream, `Lagged` losing the event) shows `Waiting for code — <name>` but no dialog; the Helper ends the run at 60 s (`OtpTimeout`).
   7. The countdown runs on the Agent's clock from receipt; it can show up to the event's delivery time more than the Helper's timer.
   8. A `ProvideOtp` accepted while the child was already reaped (drain grace) replies `Connecting` and writes nothing; the next state is `Exited`.
-  9. 013 (probe argv), 014 (`Suspend` while `AwaitingOtp`) and 015 (`Code needed for <name>` notice) are not merged; their parts of §2 / §4c / §9b are not built here.
+  9. 015 (`Code needed for <name>` notice) is not merged; its part of §2 / §9b is not built here.
   10. Non-ASCII label letters without a glyph in egui's bundled font render as a replacement box.
   11. `OtpCode` allows any printable ASCII; a user who types a password or `yes` into the dialog sends it to the field the label names (the label is shown).
   12. A code prompt whose label has none of K4's tokens, or also has a K1–K3 token, is refused: the run ends `UnexpectedPrompt` (as it ended `Exited` before 018). This includes every non-English label without `code`, `otp`, `pin`, `token` … as a separate word. K4's token list is the closed list to extend.
