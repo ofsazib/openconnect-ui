@@ -1,8 +1,12 @@
 pr:
 
-| Round | Agent            | Model | Mode                      | Result | Tokens  | Tool uses | Duration |
-| ----- | ---------------- | ----- | ------------------------- | ------ | ------- | --------- | -------- |
-| 1     | task-implementer | Opus  | build                     | plan   | 161,691 | 37        | 10m 28s  |
-| 1     | task-reviewer    | Opus  | plan                      | FAIL   | 56,585  | 8         | 2m 40s   |
-| 1     | task-implementer | Opus  | build (plan fix, resumed) | plan   | 187,741 | 6         | 2m 14s   |
-| 1     | task-reviewer    | Opus  | plan (re-check, resumed)  | PASS   | 85,337  | 3         | 1m 06s   |
+| Round | Agent            | Model  | Mode                      | Result  | Tokens  | Tool uses | Duration |
+| ----- | ---------------- | ------ | ------------------------- | ------- | ------- | --------- | -------- |
+| 1     | task-implementer | Opus   | build                     | plan    | 161,691 | 37        | 10m 28s  |
+| 1     | task-reviewer    | Opus   | plan                      | FAIL    | 56,585  | 8         | 2m 40s   |
+| 1     | task-implementer | Opus   | build (plan fix, resumed) | plan    | 187,741 | 6         | 2m 14s   |
+| 1     | task-reviewer    | Opus   | plan (re-check, resumed)  | PASS    | 85,337  | 3         | 1m 06s   |
+| 1     | task-implementer | Opus   | build (resumed)           | partial | 365,352 | 121       | 21m 04s  |
+| 1     | task-implementer | Sonnet | final-runs                | green   | 20,044  | 6         | 1m 35s   |
+| 1     | task-reviewer    | Opus   | security                  | PASS    | 102,601 | 22        | 3m 58s   |
+| 1     | task-reviewer    | Opus   | normal                    | FAIL    | pending | pending   | pending  |
