@@ -17,6 +17,8 @@ task: 009 · branch: task/009-tray-menu-with-connection-state-per-profile-connec
 | 2026-11-26 15:06 | 4    | task-reviewer (Opus, security)           | PASS                                              | 5m       | 009-log-rev-r1-sec.md   |         | no blocking findings; Guard 6 probed on a release binary; `make security` exit 0                                                                                                                                                                                        |
 | 2026-11-26 15:06 | 5    | orchestrator                             | Changes Requested; round 2 full, approach: change |          |                         |         | guard bypass (F1)                                                                                                                                                                                                                                                       |
 | 2026-11-26 15:26 | 2    | task-implementer (Opus, fix full, fresh) | green                                             | 19m      | 009-log-imp-r2.md       | 2246acf | approach: safe by construction (`ClickId` only `UiModel` mints, `ClickResult` sends exactly once, `Pending::Started`); T50–T56; core 25, agent filtered 42 pass at 89efd8d                                                                                              |
+| 2026-11-26 15:40 | 4    | task-reviewer (Opus, normal)             | FAIL                                              |          | 009-log-rev-r2.md       |         | F1 same class as r1 F1: Guard 3 still released by a stale/re-sent state (`Exited(p)` resent on resubscribe marks the click seen; `Pending::Started` ends on any state); Known limit 14 documents the bypass; r1 shapes fixed (44/44 tests pass)                         |
+| 2026-11-26 15:40 | 5    | orchestrator                             | Blocked — escalated to human                      |          |                         |         | class survived `approach: change` (ORCHESTRATION step 5)                                                                                                                                                                                                                |
 
 ## Decisions
 
@@ -39,6 +41,9 @@ task: 009 · branch: task/009-tray-menu-with-connection-state-per-profile-connec
 - 2026-11-26 15:06 — rev note 4 (`[process]` `make security` not run by implementer; semgrep failed inside the reviewer's run) — accept — quick allows it; the security reviewer's `make security` at the same HEAD exited 0.
 - 2026-11-26 15:26 — round 2 approach pick: safe by construction — a click is released only by its own `ClickId` result (type only `UiModel` can mint; `ClickResult` sends exactly once, also on drop); reviewer prompt names it.
 - 2026-11-26 15:26 — applied implementer doc fixes D17 (§8b Guard 3 wording) and D18 (§8 Known limits 14–16) to the task doc; round-2 reviewer judges them (limit 14 is a residual on the guard: written also for the PR human-review section).
+- 2026-11-26 15:40 — round 2 FAIL F1 is the same class as r1 F1, after a round run with `approach: change` → status Blocked, escalate with two options: (A) make the guard's default branch refuse (a pending click is released only by its own result plus a state of its own Tunnel seen after it started — `Connecting(p)` then `Connected`/`Exited(p)` — or `HelperDown`; everything else keeps the items disabled; cost: a dropped `Connecting` keeps the menu disabled until the next state), or (B) narrow the Guard 3 claim and keep the residual as a stated limit (Known limit 14, a human risk acceptance). Recommended: A — it refuses nothing the app already ships.
+- 2026-11-26 15:40 — r2 notes (Known limits 15, 16) — accept — 15 carries no secret; 16's branch is unreachable in 009 and 011 tests it.
+- 2026-11-26 15:40 — r2 process note (`make security` stopped: no `.security-db` in this worktree) — accept — r1 security review's `make security` passed and no dependency changed since; gitleaks clean.
 
 ## Related logs
 
@@ -50,3 +55,4 @@ task: 009 · branch: task/009-tray-menu-with-connection-state-per-profile-connec
 - [009-log-rev-r1.md](009-log-rev-r1.md)
 - [009-log-rev-r1-sec.md](009-log-rev-r1-sec.md)
 - [009-log-imp-r2.md](009-log-imp-r2.md)
+- [009-log-rev-r2.md](009-log-rev-r2.md)
