@@ -153,11 +153,30 @@ fn scripted_sequence_over_the_socket() {
     fake.open_output_gate();
     assert_eq!(ip_of(&event(&mut sub)), "10.0.0.1");
     assert_eq!(ip_of(&event(&mut sub)), "10.0.0.2");
+    let before = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let got = event(&mut sub);
+    let after = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let TunnelState::Exited { at, .. } = got else {
+        panic!("not exited: {got:?}")
+    };
+    // Task 010 T12c: the Helper stamps the reap time; the run had reported its address.
+    assert!(
+        (before..=after).contains(&at),
+        "{before} <= {at} <= {after}"
+    );
     let exited = TunnelState::Exited {
         profile_id: id(),
         reason: ExitReason::CookieRejected,
+        at,
+        was_connected: true,
     };
-    assert_eq!(event(&mut sub), exited);
+    assert_eq!(got, exited);
     assert_eq!(status(&helper), exited);
     assert_eq!(event(&mut sub), TunnelState::Idle {});
     stop(helper, &fake);

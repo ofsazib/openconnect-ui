@@ -48,6 +48,7 @@ fn main() -> ExitCode {
         profiles_unreadable,
         profile_repo,
         log_dir: home.as_deref().map(logging::agent_log_dir),
+        marker_dir: agent::profiles::data_dir(),
         self_test_quit: cli.self_test_quit,
     }) {
         Ok(code) => ExitCode::from(code),

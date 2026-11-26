@@ -237,6 +237,9 @@ fn harness(
         now: t0,
         first_event_deadline: Duration::from_secs(5),
         backoff_unit: Duration::from_millis(1),
+        clock: agent::runtime::reconnect::SystemClock,
+        random: Box::new(agent::runtime::reconnect::StdRandom::new()),
+        marker_dir: None,
     })
     .unwrap();
     Harness {
@@ -488,6 +491,8 @@ fn quit_cases_exit_codes_and_frames() {
         TunnelState::Exited {
             profile_id: id(P1),
             reason: ExitReason::AuthFailed,
+            at: 0,
+            was_connected: false,
         },
     ] {
         let (fake, store, mut h) =
@@ -651,7 +656,18 @@ fn disconnect_then_connect_stores_next_cookie() {
     fake.publish(&Reply::StateChanged {
         state: TunnelState::Idle {},
     });
-    h.pump_until(|m| *m == UiMsg::State(TunnelState::Idle {}));
+    // Both the Disconnect's own result and the fresh state end the click (Guard 3); they can
+    // arrive in either order (task 010: the test waited for the state only, a race).
+    let seen = std::cell::Cell::new((false, false));
+    h.pump_until(|m| {
+        let (done, idle) = seen.get();
+        let now = (
+            done || matches!(m, UiMsg::DisconnectDone(_)),
+            idle || *m == UiMsg::State(TunnelState::Idle {}),
+        );
+        seen.set(now);
+        now == (true, true)
+    });
     h.handle(menu(&pid(P1)));
     fake.wait_for("Connect", 1);
     fake.publish(&Reply::CookieIssued {
@@ -989,6 +1005,8 @@ fn exited(i: &str) -> TunnelState {
     TunnelState::Exited {
         profile_id: id(i),
         reason: ExitReason::AuthFailed,
+        at: 0,
+        was_connected: false,
     }
 }
 

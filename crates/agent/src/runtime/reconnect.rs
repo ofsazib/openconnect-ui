@@ -1,0 +1,508 @@
+//! The Reconnect policy driver (task 010): one tokio task that owns the pure
+//! `ocui_core::reconnect::Policy`, feeds it the controller's [`DriverMsg`]s and its own timer,
+//! runs its effects and sends its view to the main thread as [`UiMsg::Reconnect`].
+//!
+//! The main thread only sends [`DriverMsg`]s over an unbounded channel (never awaits the
+//! driver). The timer is [`Clock::sleep_until`] of `Policy::deadline` (async; the app's clock
+//! is [`SystemClock`]). Each `Attempt` effect spawns one [`attempt_task`] with its own cancel
+//! flag; a `CancelAttempt` sets that flag. `DriverMsg::Profiles` (sent after each Settings job,
+//! task 011) replaces the driver's Profile list: the next attempt connects the Profile as saved;
+//! when the list no longer holds the Profile the policy is `Waiting` / `Attempting` for, the
+//! driver feeds `Input::ProfileGone` (→ `Idle`, no marker, a running attempt cancelled); any
+//! other list change runs no policy step.
+//!
+//! The cancelled-drop marker (review r1 F1): before its first message the driver loads the
+//! marker from `marker_dir` in `spawn_blocking` and builds the policy with it; a
+//! `RememberCancel` effect writes it there in `spawn_blocking`, awaited before the driver takes
+//! its next message. Load outcomes (closed table; none stops the driver):
+//!
+//! | [`marker_file::load`] result | policy built with |
+//! | --- | --- |
+//! | `Ok(Some(drop))` | that drop |
+//! | `Ok(None)` (no file), or no `marker_dir` | no marker |
+//! | `Err(_)` (unreadable, not a regular file, too large, malformed, other version), or the blocking task failed | no marker; one `reconnect_marker_unreadable` warning with the error kind |
+//!
+//! A failed write logs `reconnect_marker_save_failed` with the error kind; the policy still
+//! holds the Cancel for this run.
+//!
+//! [`attempt_task`]: reads the secret in `spawn_blocking` — `Auth::CookieFirst` asks
+//! `next_auth` (a stored Session cookie → `Secret::Cookie`, else the password);
+//! `Auth::Password` reads only the password — then builds and encodes the whole
+//! `Connect { profile, secret }` frame, checks the cancel flag, and only then opens the socket.
+//! Outcomes (closed table):
+//!
+//! | step result | outcome |
+//! | --- | --- |
+//! | password `get` → `NotFound` | `NoPassword`, no socket |
+//! | password `get` → `Locked` / `AccessDenied` | `KeychainLocked` / `KeychainDenied`, no socket |
+//! | password `get` → `InvalidInput` / `InvalidCookie` / `Other`, or a blocking read failed | `Failed(KeychainError)`, no socket |
+//! | encode error | `Failed(Unreachable)`, no socket |
+//! | cancel flag set | no outcome, no socket |
+//! | reply `Connecting` | `Sent` |
+//! | reply `Refused{AlreadyConnected}` | `AlreadyConnected` |
+//! | reply `Refused{OpenconnectUnavailable}` / `Refused{SpawnFailed}` | `Failed(OpenconnectUnavailable / SpawnFailed)` |
+//! | any other reply, any `ClientError` | `Failed(Unreachable)` |
+//!
+//! Its outcome goes back to the driver through an [`AttemptResult`]: dropping it unsent (the
+//! task panicked or was dropped) sends `Failed(TaskEnded)`. An attempt doesn't send the cookie
+//! keeper's `UserConnect`. Log lines carry the attempt number and kinds only.
+
+use std::collections::hash_map::RandomState;
+use std::hash::{BuildHasher, Hasher};
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
+
+use ocui_core::credentials::{CredentialError, CredentialStore, NextAuth, next_auth};
+use ocui_core::ipc::{
+    ProfileWire, Reply, Request, Secret, SocketPath, TunnelError, TunnelState, WirePassword,
+    encode_zeroizing,
+};
+use ocui_core::profile::{Profile, ProfileId};
+use ocui_core::reconnect::{
+    AttemptId, AttemptOutcome, Auth, CancelledDrop, Effect, Factor, FailKind, Input, Policy,
+    RandomSource, ReconnectView, State,
+};
+use tokio::sync::mpsc;
+use tracing::instrument::WithSubscriber as _;
+
+use super::helper_client::{self, ClientError};
+use super::marker_file;
+use super::{UiMsg, UiSink, spawn_blocking_traced};
+
+/// The driver's clock: monotonic time, wall time and an async timer.
+pub trait Clock: Send + Sync + 'static {
+    /// The monotonic now.
+    fn now(&self) -> Instant;
+    /// The wall time in seconds since the Unix epoch (0 before it).
+    fn wall(&self) -> u64;
+    /// Waits until `at` (monotonic).
+    fn sleep_until(&self, at: Instant) -> impl Future<Output = ()> + Send;
+}
+
+/// The app's clock: `Instant::now`, `SystemTime::now` and `tokio::time::sleep_until`.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct SystemClock;
+
+impl Clock for SystemClock {
+    fn now(&self) -> Instant {
+        Instant::now()
+    }
+
+    fn wall(&self) -> u64 {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs())
+    }
+
+    fn sleep_until(&self, at: Instant) -> impl Future<Output = ()> + Send {
+        tokio::time::sleep_until(at.into())
+    }
+}
+
+/// The app's jitter source: std's `RandomState` (random keys per process) hashing a counter.
+/// Not a cryptographic source; every value maps into [0.8, 1.2] through `Factor::from_random`.
+#[derive(Debug, Clone)]
+pub struct StdRandom {
+    keys: RandomState,
+    counter: u64,
+}
+
+impl StdRandom {
+    /// A source with fresh random keys.
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            keys: RandomState::new(),
+            counter: 0,
+        }
+    }
+}
+
+impl Default for StdRandom {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl RandomSource for StdRandom {
+    fn factor(&mut self) -> Factor {
+        let mut h = self.keys.build_hasher();
+        h.write_u64(self.counter);
+        self.counter = self.counter.wrapping_add(1);
+        // reason: the low 32 bits of the hash are the random value.
+        #[allow(clippy::cast_possible_truncation)]
+        Factor::from_random(h.finish() as u32)
+    }
+}
+
+/// A message to the driver (closed list).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DriverMsg {
+    /// The `Subscribe` stream reported this state; `first` for the first since start.
+    State {
+        /// The state.
+        state: TunnelState,
+        /// The first state since the Agent started.
+        first: bool,
+    },
+    /// The user started a Connect.
+    UserConnect,
+    /// The user disconnected.
+    UserDisconnect,
+    /// The app is quitting.
+    Quit,
+    /// The user chose `Cancel reconnect`.
+    Cancel,
+    /// The Profile store changed (a Settings job ended, task 011): later attempts connect
+    /// these Profiles; a Profile no longer listed is unknown from now on, and the policy ends
+    /// when it was for that Profile (module docs).
+    Profiles(Vec<Profile>),
+    /// An attempt ended (sent by attempt tasks only).
+    Outcome {
+        /// The attempt.
+        id: AttemptId,
+        /// How it ended.
+        outcome: AttemptOutcome,
+    },
+}
+
+/// The driver's sending side.
+pub type DriverSender = mpsc::UnboundedSender<DriverMsg>;
+
+/// What [`reconnect_driver`] needs.
+pub struct DriverDeps<C: Clock> {
+    /// The Helper socket.
+    pub socket: SocketPath,
+    /// The Profiles an attempt can connect.
+    pub profiles: Vec<Profile>,
+    /// The credential store (cookie and password reads).
+    pub store: Arc<dyn CredentialStore>,
+    /// Where the view goes.
+    pub sink: Arc<dyn UiSink>,
+    /// The clock and timer.
+    pub clock: C,
+    /// The jitter source.
+    pub random: Box<dyn RandomSource>,
+    /// The cancelled-drop marker's directory (the Profile store's directory in the app);
+    /// `None`: no marker is read or written, a Cancel holds for this run only.
+    pub marker_dir: Option<PathBuf>,
+}
+
+/// Loads the marker (outcomes in the module docs' table).
+pub async fn load_marker(dir: Option<PathBuf>) -> Option<CancelledDrop> {
+    let dir = dir?;
+    match spawn_blocking_traced(move || marker_file::load(&dir)).await {
+        Ok(Ok(found)) => found,
+        Ok(Err(e)) => {
+            tracing::warn!(event = "reconnect_marker_unreadable", error = ?e);
+            None
+        }
+        Err(_) => {
+            tracing::warn!(event = "reconnect_marker_unreadable", error = "task_failed");
+            None
+        }
+    }
+}
+
+/// Writes `marked` as the marker; a failure is logged (module docs).
+pub async fn save_marker(dir: Option<PathBuf>, marked: CancelledDrop) {
+    let Some(dir) = dir else {
+        return;
+    };
+    match spawn_blocking_traced(move || marker_file::save(&dir, marked)).await {
+        Ok(Ok(())) => tracing::info!(event = "reconnect_marker_saved"),
+        Ok(Err(e)) => tracing::warn!(event = "reconnect_marker_save_failed", error = ?e),
+        Err(_) => tracing::warn!(
+            event = "reconnect_marker_save_failed",
+            error = "task_failed"
+        ),
+    }
+}
+
+/// The Profile a `Waiting` / `Attempting` policy is for.
+const fn policy_profile(state: &State) -> Option<ProfileId> {
+    match state {
+        State::Waiting { profile_id, .. } | State::Attempting { profile_id, .. } => {
+            Some(*profile_id)
+        }
+        State::Idle | State::GaveUp { .. } => None,
+    }
+}
+
+/// The Profile id a state names, if any.
+const fn state_profile(state: &TunnelState) -> Option<ProfileId> {
+    match state {
+        TunnelState::Connecting { profile_id }
+        | TunnelState::Connected { profile_id, .. }
+        | TunnelState::Exited { profile_id, .. } => Some(*profile_id),
+        TunnelState::Idle {} | TunnelState::Disconnecting {} => None,
+    }
+}
+
+async fn sleep_opt<C: Clock>(clock: &C, deadline: Option<Instant>) {
+    match deadline {
+        Some(at) => clock.sleep_until(at).await,
+        None => std::future::pending().await,
+    }
+}
+
+/// Runs the Reconnect policy until `rx` closes (or the runtime stops); see the module docs.
+/// `tx` is the sender of `rx`, given to attempt tasks for their outcomes.
+pub async fn reconnect_driver<C: Clock>(
+    mut deps: DriverDeps<C>,
+    mut rx: mpsc::UnboundedReceiver<DriverMsg>,
+    tx: DriverSender,
+) {
+    let mut policy = Policy::new(load_marker(deps.marker_dir.clone()).await);
+    let mut shown: Option<ReconnectView> = None;
+    let mut running: Option<(AttemptId, Arc<AtomicBool>)> = None;
+    loop {
+        let deadline = policy.deadline();
+        // `biased`: a message queued before the deadline is taken before the timer's tick.
+        let msg = tokio::select! {
+            biased;
+            msg = rx.recv() => match msg {
+                Some(m) => Some(m),
+                None => return,
+            },
+            () = sleep_opt(&deps.clock, deadline) => None,
+        };
+        let (now, wall) = (deps.clock.now(), deps.clock.wall());
+        let input = match &msg {
+            Some(DriverMsg::State { state, first }) => Input::State {
+                state,
+                known: state_profile(state)
+                    .is_none_or(|id| deps.profiles.iter().any(|p| p.id() == id)),
+                first: *first,
+            },
+            Some(DriverMsg::UserConnect) => Input::UserConnect,
+            Some(DriverMsg::UserDisconnect) => Input::UserDisconnect,
+            Some(DriverMsg::Quit) => Input::Quit,
+            Some(DriverMsg::Cancel) => Input::Cancel,
+            Some(DriverMsg::Outcome { id, outcome }) => Input::Outcome {
+                id: *id,
+                outcome: *outcome,
+            },
+            None => Input::Tick,
+            // The list changes; the policy steps only when its own Profile is gone.
+            Some(DriverMsg::Profiles(list)) => {
+                deps.profiles.clone_from(list);
+                match policy_profile(policy.state()) {
+                    Some(id) if !deps.profiles.iter().any(|p| p.id() == id) => {
+                        Input::ProfileGone(id)
+                    }
+                    _ => continue,
+                }
+            }
+        };
+        let effects = policy.step(input, now, wall, deps.random.as_mut());
+        for effect in effects {
+            match effect {
+                Effect::Attempt {
+                    id,
+                    attempt,
+                    profile_id,
+                    auth,
+                } => {
+                    let flag = Arc::new(AtomicBool::new(false));
+                    running = Some((id, Arc::clone(&flag)));
+                    let result = AttemptResult::new(tx.clone(), id);
+                    match deps.profiles.iter().find(|p| p.id() == profile_id) {
+                        Some(profile) => {
+                            tokio::spawn(
+                                attempt_task(
+                                    deps.socket.clone(),
+                                    profile.clone(),
+                                    Arc::clone(&deps.store),
+                                    auth,
+                                    attempt,
+                                    flag,
+                                    result,
+                                )
+                                .with_current_subscriber(),
+                            );
+                        }
+                        // The policy starts only for known Profiles; dropping the result
+                        // reports `Failed(TaskEnded)`.
+                        None => drop(result),
+                    }
+                }
+                Effect::CancelAttempt(id) => {
+                    if let Some((current, flag)) = &running
+                        && *current == id
+                    {
+                        flag.store(true, Ordering::SeqCst);
+                    }
+                }
+                Effect::RememberCancel(marked) => {
+                    save_marker(deps.marker_dir.clone(), marked).await;
+                }
+            }
+        }
+        let view = policy.view();
+        if view != shown {
+            shown = view;
+            if !deps.sink.send(UiMsg::Reconnect(view)) {
+                return;
+            }
+        }
+    }
+}
+
+/// The one outcome of an attempt: [`AttemptResult::send`] sends it; dropping it unsent sends
+/// `Failed(TaskEnded)`; [`AttemptResult::cancelled`] sends nothing.
+pub struct AttemptResult {
+    tx: DriverSender,
+    id: AttemptId,
+    done: bool,
+}
+
+impl AttemptResult {
+    /// The result of attempt `id`, sent to `tx`.
+    #[must_use]
+    pub const fn new(tx: DriverSender, id: AttemptId) -> Self {
+        Self {
+            tx,
+            id,
+            done: false,
+        }
+    }
+
+    /// Sends `outcome`.
+    pub fn send(mut self, outcome: AttemptOutcome) {
+        self.done = true;
+        let _ = self.tx.send(DriverMsg::Outcome {
+            id: self.id,
+            outcome,
+        });
+    }
+
+    /// The attempt was cancelled: nothing is sent (the policy already left it).
+    pub fn cancelled(mut self) {
+        self.done = true;
+    }
+}
+
+impl Drop for AttemptResult {
+    fn drop(&mut self) {
+        if !self.done {
+            let _ = self.tx.send(DriverMsg::Outcome {
+                id: self.id,
+                outcome: AttemptOutcome::Failed(FailKind::TaskEnded),
+            });
+        }
+    }
+}
+
+/// The outcome of a password read error (closed table in the module docs).
+#[must_use]
+pub const fn outcome_of_read(e: CredentialError) -> AttemptOutcome {
+    match e {
+        CredentialError::NotFound => AttemptOutcome::NoPassword,
+        CredentialError::Locked => AttemptOutcome::KeychainLocked,
+        CredentialError::AccessDenied => AttemptOutcome::KeychainDenied,
+        CredentialError::InvalidInput(_)
+        | CredentialError::InvalidCookie(_)
+        | CredentialError::Other(_) => AttemptOutcome::Failed(FailKind::KeychainError),
+    }
+}
+
+/// The outcome of a `Connect` reply (closed table in the module docs).
+#[must_use]
+pub const fn outcome_of_reply(reply: &Result<Reply, ClientError>) -> AttemptOutcome {
+    match reply {
+        Ok(Reply::Connecting { .. }) => AttemptOutcome::Sent,
+        Ok(Reply::Refused {
+            error: TunnelError::AlreadyConnected,
+        }) => AttemptOutcome::AlreadyConnected,
+        Ok(Reply::Refused {
+            error: TunnelError::OpenconnectUnavailable { .. },
+        }) => AttemptOutcome::Failed(FailKind::OpenconnectUnavailable),
+        Ok(Reply::Refused {
+            error: TunnelError::SpawnFailed,
+        }) => AttemptOutcome::Failed(FailKind::SpawnFailed),
+        _ => AttemptOutcome::Failed(FailKind::Unreachable),
+    }
+}
+
+/// Runs one attempt and reports it through `result` (see the module docs).
+pub async fn attempt_task(
+    socket: SocketPath,
+    profile: Profile,
+    store: Arc<dyn CredentialStore>,
+    auth: Auth,
+    attempt: u32,
+    cancel: Arc<AtomicBool>,
+    result: AttemptResult,
+) {
+    if let Some(outcome) = run_attempt(&socket, profile, store, auth, attempt, &cancel).await {
+        tracing::info!(
+            event = "reconnect_attempt_outcome",
+            attempt,
+            outcome = outcome.kind()
+        );
+        result.send(outcome);
+    } else {
+        tracing::info!(event = "reconnect_attempt_cancelled", attempt);
+        result.cancelled();
+    }
+}
+
+async fn read_secret(
+    profile: &Profile,
+    store: Arc<dyn CredentialStore>,
+    auth: Auth,
+) -> Result<(Secret, &'static str), AttemptOutcome> {
+    let id = profile.id();
+    if auth == Auth::CookieFirst {
+        let s = Arc::clone(&store);
+        match spawn_blocking_traced(move || next_auth(id, &*s)).await {
+            Ok(NextAuth::Cookie(cookie)) => return Ok((Secret::Cookie(cookie), "cookie")),
+            Ok(NextAuth::Password) => {}
+            Err(_) => return Err(AttemptOutcome::Failed(FailKind::KeychainError)),
+        }
+    }
+    let username = profile.fields().username().clone();
+    match spawn_blocking_traced(move || store.get(id, &username)).await {
+        Ok(Ok(password)) => Ok((Secret::Password(WirePassword::from(password)), "password")),
+        Ok(Err(e)) => Err(outcome_of_read(e)),
+        Err(_) => Err(AttemptOutcome::Failed(FailKind::KeychainError)),
+    }
+}
+
+async fn run_attempt(
+    socket: &SocketPath,
+    profile: Profile,
+    store: Arc<dyn CredentialStore>,
+    auth: Auth,
+    attempt: u32,
+    cancel: &AtomicBool,
+) -> Option<AttemptOutcome> {
+    if cancel.load(Ordering::SeqCst) {
+        return None;
+    }
+    let (secret, kind) = match read_secret(&profile, store, auth).await {
+        Ok(s) => s,
+        Err(outcome) => return Some(outcome),
+    };
+    tracing::info!(event = "reconnect_attempt_auth", attempt, auth = kind);
+    let request = Request::Connect {
+        profile: ProfileWire::new(profile),
+        secret,
+    };
+    let Ok(frame) = encode_zeroizing(&request) else {
+        return Some(AttemptOutcome::Failed(FailKind::Unreachable));
+    };
+    drop(request);
+    if cancel.load(Ordering::SeqCst) {
+        return None;
+    }
+    let reply = helper_client::command_frame(socket, &frame).await;
+    Some(outcome_of_reply(&reply))
+}
+
+#[cfg(test)]
+#[path = "reconnect_tests.rs"]
+mod tests;

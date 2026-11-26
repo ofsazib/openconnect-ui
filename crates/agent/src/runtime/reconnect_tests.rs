@@ -1,0 +1,448 @@
+//! Task 010 T3b, T25, T26: one attempt against a test-local Helper, and the jitter source.
+
+use std::io::{Read, Write};
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::sync::atomic::AtomicUsize;
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
+
+use ocui_core::credentials::{
+    CookieRule, MemoryCredentialStore, Password, PasswordRule, SessionCookie,
+};
+use ocui_core::ipc::{
+    ExitReason, Reply, Request, Secret, TunnelError, TunnelState, UnavailableReason,
+    decode_request, encode,
+};
+use ocui_core::profile::{ProfileFields, ProfileInput, Username};
+use ocui_core::reconnect::Policy;
+use ocui_core::redact::{ExposeSecret, SecretString};
+
+use super::*;
+
+const P1: &str = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1";
+const PW: &str = "PLANTED-pw-010";
+const CK: &str = "PLANTED-ck-010";
+
+fn profile() -> Profile {
+    let fields = ProfileFields::parse(&ProfileInput {
+        name: "Work".into(),
+        server_url: "vpn.example.com".into(),
+        username: "u".into(),
+        ..ProfileInput::default()
+    })
+    .unwrap();
+    Profile::new(ProfileId::parse(P1).unwrap(), fields)
+}
+
+/// An attempt id the way the driver gets one: from a policy's `Attempt` effect.
+fn attempt_id() -> AttemptId {
+    struct One;
+    impl RandomSource for One {
+        fn factor(&mut self) -> Factor {
+            Factor::new(1000).unwrap()
+        }
+    }
+    let mut policy = Policy::new(None);
+    let id = profile().id();
+    let state = TunnelState::Exited {
+        profile_id: id,
+        reason: ExitReason::CookieRejected,
+        at: 1,
+        was_connected: true,
+    };
+    let effects = policy.step(
+        Input::State {
+            state: &state,
+            known: true,
+            first: true,
+        },
+        Instant::now(),
+        1,
+        &mut One,
+    );
+    match effects.as_slice() {
+        [Effect::Attempt { id, .. }] => *id,
+        other => panic!("no attempt: {other:?}"),
+    }
+}
+
+/// A memory store whose `get` can fail or panic, counting cookie reads.
+#[derive(Default)]
+struct TestStore {
+    inner: MemoryCredentialStore,
+    get_error: Option<CredentialError>,
+    get_panics: bool,
+    cookie_reads: AtomicUsize,
+}
+
+impl TestStore {
+    fn with(password: bool, cookie: bool) -> Self {
+        let s = Self::default();
+        let p = profile();
+        if password {
+            let pw = Password::parse(SecretString::from(PW.to_owned())).unwrap();
+            s.inner.set(p.id(), p.fields().username(), &pw).unwrap();
+        }
+        if cookie {
+            s.inner
+                .set_cookie(p.id(), &SessionCookie::from_bytes(CK.as_bytes()).unwrap())
+                .unwrap();
+        }
+        s
+    }
+}
+
+impl CredentialStore for TestStore {
+    fn get(&self, i: ProfileId, u: &Username) -> Result<Password, CredentialError> {
+        assert!(!self.get_panics, "planted panic in a Keychain read");
+        if let Some(e) = self.get_error {
+            return Err(e);
+        }
+        self.inner.get(i, u)
+    }
+    fn set(&self, i: ProfileId, u: &Username, p: &Password) -> Result<(), CredentialError> {
+        self.inner.set(i, u, p)
+    }
+    fn has_password(&self, i: ProfileId, u: &Username) -> Result<bool, CredentialError> {
+        self.inner.has_password(i, u)
+    }
+    fn delete(&self, i: ProfileId, u: &Username) -> Result<(), CredentialError> {
+        self.inner.delete(i, u)
+    }
+    fn delete_all_for_profile(&self, i: ProfileId) -> Result<usize, CredentialError> {
+        self.inner.delete_all_for_profile(i)
+    }
+    fn get_cookie(&self, i: ProfileId) -> Result<SessionCookie, CredentialError> {
+        self.cookie_reads.fetch_add(1, Ordering::SeqCst);
+        self.inner.get_cookie(i)
+    }
+    fn set_cookie(&self, i: ProfileId, c: &SessionCookie) -> Result<(), CredentialError> {
+        self.inner.set_cookie(i, c)
+    }
+    fn delete_cookie(&self, i: ProfileId) -> Result<(), CredentialError> {
+        self.inner.delete_cookie(i)
+    }
+}
+
+/// What the test Helper does with a request.
+#[derive(Clone)]
+enum Answer {
+    Reply(Reply),
+    Close,
+}
+
+/// A test Helper on a temp socket: counts accepted connections, records each request after
+/// the `Hello` exchange, and answers it.
+struct Server {
+    _dir: tempfile::TempDir,
+    socket: SocketPath,
+    accepted: Arc<AtomicUsize>,
+    requests: Arc<Mutex<Vec<Request>>>,
+}
+
+fn read_frame(s: &mut UnixStream) -> Option<Vec<u8>> {
+    let mut header = [0u8; 4];
+    s.read_exact(&mut header).ok()?;
+    let mut body = vec![0u8; usize::try_from(u32::from_be_bytes(header)).ok()?];
+    s.read_exact(&mut body).ok()?;
+    Some(body)
+}
+
+impl Server {
+    fn start(answer: Answer) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("h.sock");
+        let listener = UnixListener::bind(&path).unwrap();
+        let accepted = Arc::new(AtomicUsize::new(0));
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let (a, r) = (Arc::clone(&accepted), Arc::clone(&requests));
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut s) = stream else { return };
+                a.fetch_add(1, Ordering::SeqCst);
+                let _hello = read_frame(&mut s);
+                let _ = s.write_all(
+                    &encode(&Reply::Hello {
+                        protocol_version: 2,
+                    })
+                    .unwrap(),
+                );
+                if let Some(body) = read_frame(&mut s) {
+                    r.lock().unwrap().push(decode_request(&body).unwrap());
+                }
+                match &answer {
+                    Answer::Reply(reply) => {
+                        let _ = s.write_all(&encode(reply).unwrap());
+                    }
+                    Answer::Close => drop(s),
+                }
+            }
+        });
+        Self {
+            socket: path.to_str().unwrap().parse().unwrap(),
+            _dir: dir,
+            accepted,
+            requests,
+        }
+    }
+
+    fn accepted(&self) -> usize {
+        self.accepted.load(Ordering::SeqCst)
+    }
+}
+
+fn connecting() -> Answer {
+    Answer::Reply(Reply::Connecting {
+        profile_id: profile().id(),
+    })
+}
+
+/// Runs one attempt to its end; returns what it sent to the driver.
+async fn run(
+    socket: &SocketPath,
+    store: Arc<dyn CredentialStore>,
+    auth: Auth,
+    cancelled: bool,
+) -> Vec<DriverMsg> {
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let id = attempt_id();
+    let flag = Arc::new(AtomicBool::new(cancelled));
+    attempt_task(
+        socket.clone(),
+        profile(),
+        store,
+        auth,
+        1,
+        flag,
+        AttemptResult::new(tx, id),
+    )
+    .await;
+    let mut got = Vec::new();
+    while let Ok(m) = rx.try_recv() {
+        got.push(m);
+    }
+    got
+}
+
+fn outcome_only(msgs: &[DriverMsg]) -> AttemptOutcome {
+    match msgs {
+        [DriverMsg::Outcome { outcome, .. }] => *outcome,
+        other => panic!("not one outcome: {other:?}"),
+    }
+}
+
+/// T3b (AC2, R10): the secret follows `next_auth` for `CookieFirst`; `Password` never reads
+/// the cookie.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn attempt_secret_follows_next_auth() {
+    let rows = [
+        (
+            "cookie stored, cookie first",
+            true,
+            Auth::CookieFirst,
+            Some(CK),
+            1,
+        ),
+        ("no cookie, cookie first", false, Auth::CookieFirst, None, 1),
+        ("cookie stored, password", true, Auth::Password, None, 0),
+    ];
+    for (name, cookie, auth, want_cookie, cookie_reads) in rows {
+        let server = Server::start(connecting());
+        let store = Arc::new(TestStore::with(true, cookie));
+        let msgs = run(&server.socket, store.clone(), auth, false).await;
+        assert_eq!(outcome_only(&msgs), AttemptOutcome::Sent, "{name}");
+        let requests = std::mem::take(&mut *server.requests.lock().unwrap());
+        match (requests.as_slice(), want_cookie) {
+            (
+                [
+                    Request::Connect {
+                        secret: Secret::Cookie(c),
+                        ..
+                    },
+                ],
+                Some(want),
+            ) => assert_eq!(c.expose_secret(), want, "{name}"),
+            (
+                [
+                    Request::Connect {
+                        secret: Secret::Password(p),
+                        profile,
+                    },
+                ],
+                None,
+            ) => {
+                assert_eq!(p.expose_secret(), PW, "{name}");
+                assert_eq!(profile.profile().id(), self::profile().id(), "{name}");
+            }
+            (other, _) => panic!("{name}: {other:?}"),
+        }
+        assert_eq!(
+            store.cookie_reads.load(Ordering::SeqCst),
+            cookie_reads,
+            "{name}"
+        );
+    }
+}
+
+/// T25 (R4, Outbound order): every read error and reply maps to its outcome; a read error, a
+/// panicked read or a set cancel flag opens no connection; an unsent result reports
+/// `Failed(TaskEnded)`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[allow(clippy::too_many_lines, reason = "one flat table per step")]
+async fn attempt_outcome_table() {
+    let reads = [
+        (CredentialError::NotFound, AttemptOutcome::NoPassword),
+        (CredentialError::Locked, AttemptOutcome::KeychainLocked),
+        (
+            CredentialError::AccessDenied,
+            AttemptOutcome::KeychainDenied,
+        ),
+        (
+            CredentialError::InvalidInput(PasswordRule::Empty),
+            AttemptOutcome::Failed(FailKind::KeychainError),
+        ),
+        (
+            CredentialError::InvalidCookie(CookieRule::Empty),
+            AttemptOutcome::Failed(FailKind::KeychainError),
+        ),
+        (
+            CredentialError::Other(-25300),
+            AttemptOutcome::Failed(FailKind::KeychainError),
+        ),
+    ];
+    for (error, want) in reads {
+        assert_eq!(outcome_of_read(error), want);
+        let server = Server::start(connecting());
+        let store = TestStore {
+            get_error: Some(error),
+            ..TestStore::with(true, false)
+        };
+        let msgs = run(&server.socket, Arc::new(store), Auth::CookieFirst, false).await;
+        assert_eq!(outcome_only(&msgs), want, "{error:?}");
+        assert_eq!(server.accepted(), 0, "{error:?}");
+    }
+    // A panicked blocking read.
+    let server = Server::start(connecting());
+    let store = TestStore {
+        get_panics: true,
+        ..TestStore::with(true, false)
+    };
+    let msgs = run(&server.socket, Arc::new(store), Auth::Password, false).await;
+    assert_eq!(
+        outcome_only(&msgs),
+        AttemptOutcome::Failed(FailKind::KeychainError)
+    );
+    assert_eq!(server.accepted(), 0);
+    // The cancel flag set before the task runs: no outcome, no connection.
+    let server = Server::start(connecting());
+    let msgs = run(
+        &server.socket,
+        Arc::new(TestStore::with(true, true)),
+        Auth::CookieFirst,
+        true,
+    )
+    .await;
+    assert_eq!(msgs, vec![]);
+    assert_eq!(server.accepted(), 0);
+
+    // Replies.
+    let replies = [
+        (connecting(), AttemptOutcome::Sent),
+        (
+            Answer::Reply(Reply::Refused {
+                error: TunnelError::AlreadyConnected,
+            }),
+            AttemptOutcome::AlreadyConnected,
+        ),
+        (
+            Answer::Reply(Reply::Refused {
+                error: TunnelError::OpenconnectUnavailable {
+                    reason: UnavailableReason::Pin,
+                },
+            }),
+            AttemptOutcome::Failed(FailKind::OpenconnectUnavailable),
+        ),
+        (
+            Answer::Reply(Reply::Refused {
+                error: TunnelError::SpawnFailed,
+            }),
+            AttemptOutcome::Failed(FailKind::SpawnFailed),
+        ),
+        (
+            Answer::Reply(Reply::Refused {
+                error: TunnelError::NotConnected,
+            }),
+            AttemptOutcome::Failed(FailKind::Unreachable),
+        ),
+        (
+            Answer::Reply(Reply::Disconnected {
+                how: ocui_core::ipc::Teardown::Clean,
+            }),
+            AttemptOutcome::Failed(FailKind::Unreachable),
+        ),
+        (Answer::Close, AttemptOutcome::Failed(FailKind::Unreachable)),
+    ];
+    for (answer, want) in replies {
+        let server = Server::start(answer);
+        let msgs = run(
+            &server.socket,
+            Arc::new(TestStore::with(true, false)),
+            Auth::CookieFirst,
+            false,
+        )
+        .await;
+        assert_eq!(outcome_only(&msgs), want);
+        assert_eq!(server.accepted(), 1);
+    }
+    // No Helper at all.
+    let dir = tempfile::tempdir().unwrap();
+    let none: SocketPath = dir
+        .path()
+        .join("none.sock")
+        .to_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    let msgs = run(
+        &none,
+        Arc::new(TestStore::with(true, false)),
+        Auth::CookieFirst,
+        false,
+    )
+    .await;
+    assert_eq!(
+        outcome_only(&msgs),
+        AttemptOutcome::Failed(FailKind::Unreachable)
+    );
+
+    // An unsent result, dropped or held by a panicking thread, reports `Failed(TaskEnded)`.
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    drop(AttemptResult::new(tx.clone(), attempt_id()));
+    let held = AttemptResult::new(tx, attempt_id());
+    let joined = std::thread::spawn(move || {
+        let _held = held;
+        panic!("planted panic in an attempt task");
+    })
+    .join();
+    assert!(joined.is_err());
+    for _ in 0..2 {
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(DriverMsg::Outcome {
+                outcome: AttemptOutcome::Failed(FailKind::TaskEnded),
+                ..
+            })
+        ));
+    }
+    assert!(rx.try_recv().is_err());
+}
+
+/// T26 (R5): `StdRandom` gives factors in [0.8, 1.2] that vary.
+#[test]
+fn std_random_in_bounds_and_varies() {
+    let mut r = StdRandom::new();
+    let values: Vec<u16> = (0..1000).map(|_| r.factor().permille()).collect();
+    assert!(values.iter().all(|v| (800..=1200).contains(v)));
+    let distinct: std::collections::HashSet<u16> = values.into_iter().collect();
+    assert!(distinct.len() > 100, "{}", distinct.len());
+}

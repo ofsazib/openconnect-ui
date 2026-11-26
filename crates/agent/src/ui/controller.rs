@@ -1,5 +1,11 @@
 //! The menu's controller (task 009): owns the view model ([`UiModel`]), runs its effects, and
-//! owns the workers (the tokio runtime with the Helper subscription, and the cookie keeper).
+//! owns the workers (the tokio runtime with the Helper subscription and the Reconnect policy
+//! driver, and the cookie keeper).
+//!
+//! Task 010: every `StateChanged` goes to the Reconnect policy driver (with `first` for the
+//! first since start) before the model applies it; a user Connect sends the driver
+//! `UserConnect`, a Disconnect `UserDisconnect`, `Cancel reconnect` `Cancel`, and leaving the
+//! app `Quit`. Sends to the driver never wait.
 //!
 //! It runs on the main thread and never blocks: Keychain reads and socket I/O are spawned on the
 //! runtime; their results come back as [`UiMsg`]s through the [`UiSink`]. The Quit question and
@@ -23,6 +29,7 @@ use ocui_core::credentials::CredentialStore;
 use ocui_core::ipc::SocketPath;
 use ocui_core::login_item::LoginItem;
 use ocui_core::profile::{Profile, ProfileId};
+use ocui_core::reconnect::RandomSource;
 use ocui_core::settings_model::{
     FormEdit, JobResult, SettingsEffect, SettingsMsg, SettingsState, SettingsView,
 };
@@ -36,6 +43,7 @@ use crate::runtime::connect::{ClickResult, ResultKind, connect_task, disconnect_
 use crate::runtime::cookies::{CookieKeeper, KeeperCore, KeeperMsg, KeeperSender};
 use crate::runtime::helper_client::{TokioSleeper, subscribe_loop};
 use crate::runtime::login_item_worker::LoginItemWorker;
+use crate::runtime::reconnect::{Clock, DriverDeps, DriverMsg, DriverSender, reconnect_driver};
 use crate::runtime::settings_worker::{ProfileRepo, SettingsWorker};
 use crate::runtime::{UiMsg, UiSink, spawn_traced};
 
@@ -71,7 +79,7 @@ pub enum WindowWish {
 }
 
 /// What [`Controller::new`] needs.
-pub struct ControllerDeps {
+pub struct ControllerDeps<C: Clock> {
     /// The Helper socket.
     pub socket: SocketPath,
     /// The Profiles read at start.
@@ -97,6 +105,13 @@ pub struct ControllerDeps {
     pub first_event_deadline: Duration,
     /// One backoff second (1 s in the app).
     pub backoff_unit: Duration,
+    /// The Reconnect policy driver's clock and timer (`SystemClock` in the app).
+    pub clock: C,
+    /// The Reconnect policy's jitter source (`StdRandom` in the app).
+    pub random: Box<dyn RandomSource>,
+    /// The cancelled-drop marker's directory (`~/Library/Application Support/<bundle id>/` in
+    /// the app); `None` keeps a `Cancel reconnect` for this run only.
+    pub marker_dir: Option<PathBuf>,
 }
 
 /// The menu's controller. See the module docs.
@@ -112,6 +127,8 @@ pub struct Controller {
     sink: Arc<dyn UiSink>,
     log_dir: Option<PathBuf>,
     shutdown_tx: watch::Sender<bool>,
+    driver_tx: DriverSender,
+    seen_state: bool,
     settings: Option<SettingsState>,
     worker: Option<SettingsWorker>,
     login_worker: Option<LoginItemWorker>,
@@ -132,7 +149,7 @@ impl Controller {
     ///
     /// # Errors
     /// When the runtime or the keeper thread can't start.
-    pub fn new(deps: ControllerDeps) -> Result<Self> {
+    pub fn new<C: Clock>(deps: ControllerDeps<C>) -> Result<Self> {
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .thread_name("agent-runtime")
@@ -165,6 +182,23 @@ impl Controller {
                 deps.first_event_deadline,
             ),
         );
+        let (driver_tx, driver_rx) = tokio::sync::mpsc::unbounded_channel();
+        spawn_traced(
+            runtime.handle(),
+            reconnect_driver(
+                DriverDeps {
+                    socket: deps.socket.clone(),
+                    profiles: deps.profiles.clone(),
+                    store: Arc::clone(&deps.store),
+                    sink: Arc::clone(&deps.sink),
+                    clock: deps.clock,
+                    random: deps.random,
+                    marker_dir: deps.marker_dir,
+                },
+                driver_rx,
+                driver_tx.clone(),
+            ),
+        );
         let entries = deps.profiles.iter().map(ProfileEntry::of).collect();
         Ok(Self {
             model: UiModel::new(entries, deps.profiles_unreadable, deps.now),
@@ -178,6 +212,8 @@ impl Controller {
             sink: deps.sink,
             log_dir: deps.log_dir,
             shutdown_tx,
+            driver_tx,
+            seen_state: false,
             settings: None,
             worker: Some(worker),
             login_worker: Some(login_worker),
@@ -211,7 +247,19 @@ impl Controller {
                 Some(id) => self.model.on_click(id, now),
                 None => Vec::new(),
             },
-            UiMsg::State(state) => self.model.on_state(state, now, wall_now),
+            UiMsg::State(state) => {
+                let first = !self.seen_state;
+                self.seen_state = true;
+                self.drive(DriverMsg::State {
+                    state: state.clone(),
+                    first,
+                });
+                self.model.on_state(state, now, wall_now)
+            }
+            UiMsg::Reconnect(view) => {
+                self.model.on_reconnect(view);
+                Vec::new()
+            }
             UiMsg::HelperDown => {
                 self.model.on_helper_down();
                 Vec::new()
@@ -316,6 +364,7 @@ impl Controller {
         let entries = result.list.iter().map(ProfileEntry::of).collect();
         self.model.set_profiles(entries, result.read_only.is_some());
         self.profiles.clone_from(&result.list);
+        self.drive(DriverMsg::Profiles(result.list.clone()));
         self.settings_update(SettingsMsg::Worker(result));
     }
 
@@ -332,11 +381,13 @@ impl Controller {
         while let Some(effect) = queue.pop_front() {
             match effect {
                 Effect::Connect(id, click) => {
+                    self.drive(DriverMsg::UserConnect);
                     if !self.connect(id, click) {
                         self.model.on_connect_outcome(click, ConnectOutcome::Failed);
                     }
                 }
                 Effect::Disconnect(id, click) => {
+                    self.drive(DriverMsg::UserDisconnect);
                     if !self.disconnect(id, click) {
                         self.model.on_disconnect_done(click);
                     }
@@ -347,8 +398,13 @@ impl Controller {
                     queue.extend(self.model.on_quit_answer(choice, now));
                 }
                 Effect::WarnQuitTimeout => tracing::warn!(event = "quit_wait_timeout"),
+                Effect::CancelReconnect(id) => {
+                    tracing::info!(event = "reconnect_cancel_requested", profile_id = %id);
+                    self.drive(DriverMsg::Cancel);
+                }
                 Effect::OpenSettings => self.open_settings(),
                 Effect::Exit(code) => {
+                    self.drive(DriverMsg::Quit);
                     // Quit discards unsaved Settings edits without a prompt.
                     if let Some(mut state) = self.settings.take() {
                         let _ = state.on_agent_quit();
@@ -359,6 +415,11 @@ impl Controller {
             }
         }
         Control::Continue
+    }
+
+    /// Sends `msg` to the Reconnect policy driver (never waits; a gone driver drops it).
+    fn drive(&self, msg: DriverMsg) {
+        let _ = self.driver_tx.send(msg);
     }
 
     /// Spawns the Connect task of click `click`; `false` when none was spawned (no runtime, or

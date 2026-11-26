@@ -386,7 +386,7 @@ async fn disconnect_when_idle_or_exited_is_not_connected() {
     h.running().await;
     wait_exited(&h).await;
     assert_eq!(h.disconnect().await, not);
-    assert_eq!(h.status().await, exited(ExitKind::Code(2)));
+    assert_eq!(norm(h.status().await), exited(ExitKind::Code(2)));
     h.finish().await;
 }
 
@@ -411,10 +411,46 @@ fn exited(k: ExitKind) -> TunnelState {
     exited_with(ExitReason::Exited { code_or_signal: k })
 }
 
+/// `Exited` of a run that never reported its address, with `at` zeroed (compare through
+/// [`norm`]).
 fn exited_with(reason: ExitReason) -> TunnelState {
     TunnelState::Exited {
         profile_id: id(),
         reason,
+        at: 0,
+        was_connected: false,
+    }
+}
+
+/// `Exited` of a run that had reported its address, with `at` zeroed.
+fn exited_up(reason: ExitReason) -> TunnelState {
+    TunnelState::Exited {
+        profile_id: id(),
+        reason,
+        at: 0,
+        was_connected: true,
+    }
+}
+
+/// Task 010 T12c: an `Exited` state's `at` is a current Unix time (after the suite's lower
+/// bound, not after now); returns the state with `at` zeroed. Other states pass unchanged.
+fn norm(state: TunnelState) -> TunnelState {
+    match state {
+        TunnelState::Exited {
+            profile_id,
+            reason,
+            at,
+            was_connected,
+        } => {
+            assert!((1_700_000_000..=now()).contains(&at), "at = {at}");
+            TunnelState::Exited {
+                profile_id,
+                reason,
+                at: 0,
+                was_connected,
+            }
+        }
+        other => other,
     }
 }
 
@@ -436,7 +472,7 @@ async fn unexpected_exit_is_reported_once() {
         let h = start(&[mode], FAST);
         h.running().await;
         wait_exited(&h).await;
-        assert_eq!(h.status().await, exited(kind), "{mode}");
+        assert_eq!(norm(h.status().await), exited(kind), "{mode}");
         assert_eq!(h.status().await, TunnelState::Idle {}, "{mode}");
         assert_eq!(h.connect().await, Reply::Connecting { profile_id: id() });
         assert_eq!(h.fake.version_runs(), 2, "{mode}");
@@ -502,7 +538,7 @@ async fn stdin_write_failure_is_spawn_failed_then_exited() {
         assert!(Instant::now() < end, "still starting");
         tokio::time::sleep(Duration::from_millis(10)).await;
     };
-    assert_eq!(state, exited(ExitKind::Code(7)));
+    assert_eq!(norm(state), exited(ExitKind::Code(7)));
     h.finish().await;
 }
 
@@ -626,10 +662,13 @@ async fn subscriber_sees_scripted_sequence() {
     };
     assert_eq!(second, linked("10.0.0.2", since2));
     assert_eq!(
-        next(&mut events).await,
-        exited_with(ExitReason::CookieRejected)
+        norm(next(&mut events).await),
+        exited_up(ExitReason::CookieRejected)
     );
-    assert_eq!(h.status().await, exited_with(ExitReason::CookieRejected));
+    assert_eq!(
+        norm(h.status().await),
+        exited_up(ExitReason::CookieRejected)
+    );
     assert_eq!(next(&mut events).await, TunnelState::Idle {});
     assert!(matches!(events.try_recv(), Err(TryRecvError::Empty)));
     h.finish().await;
@@ -678,7 +717,7 @@ async fn each_failure_line_sets_the_exit_reason() {
             let h = start(&["output", exit], FAST);
             h.fake.set_output(b"", stderr.as_bytes());
             h.running().await;
-            assert_eq!(wait_exited(&h).await, want, "{stderr:?} run {run}");
+            assert_eq!(norm(wait_exited(&h).await), want, "{stderr:?} run {run}");
             h.finish().await;
         }
     }
@@ -695,7 +734,10 @@ async fn orphan_holding_pipes_ends_after_grace() {
     let (tunnel, _actor) = spawn(cfg);
     let h = H { fake, tunnel };
     let pid = h.running().await;
-    assert_eq!(wait_exited(&h).await, exited_with(ExitReason::AuthFailed));
+    assert_eq!(
+        norm(wait_exited(&h).await),
+        exited_with(ExitReason::AuthFailed)
+    );
     let orphan = h.fake.orphan_pid(pid).unwrap();
     let orphan = nix::unistd::Pid::from_raw(i32::try_from(orphan).unwrap());
     assert!(
@@ -782,12 +824,12 @@ async fn subscribe_while_exited_gets_exited_first() {
     let h = start(&["exit=2"], FAST);
     h.running().await;
     let want = exited(ExitKind::Code(2));
-    assert_eq!(wait_exited(&h).await, want);
+    assert_eq!(norm(wait_exited(&h).await), want);
     let mut b = h.subscribe().await;
     let mut c = h.subscribe().await;
-    assert_eq!(b.first, want);
-    assert_eq!(c.first, want);
-    assert_eq!(h.status().await, want);
+    assert_eq!(norm(b.first), want);
+    assert_eq!(norm(c.first), want);
+    assert_eq!(norm(h.status().await), want);
     assert_eq!(next(&mut b.events).await, TunnelState::Idle {});
     assert_eq!(next(&mut c.events).await, TunnelState::Idle {});
     h.finish().await;
@@ -826,8 +868,8 @@ async fn no_line_ip_or_pin_in_logs() {
         "{states:?}"
     );
     assert_eq!(
-        states.last().unwrap(),
-        &exited_with(ExitReason::CertUntrusted { pin: pin(PIN) })
+        norm(states.last().unwrap().clone()),
+        exited_up(ExitReason::CertUntrusted { pin: pin(PIN) })
     );
     let text = logs.text();
     for planted in [
@@ -924,7 +966,7 @@ async fn hostile_output_keeps_connecting() {
         next(&mut events).await,
         TunnelState::Connecting { profile_id: id() }
     );
-    assert_eq!(next(&mut events).await, exited(ExitKind::Code(1)));
+    assert_eq!(norm(next(&mut events).await), exited(ExitKind::Code(1)));
     let text = logs.text();
     assert!(unrecognized(&text, "stdout") >= 100_000, "{text}");
     assert!(unrecognized(&text, "stderr") >= 10, "{text}");

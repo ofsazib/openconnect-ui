@@ -11,7 +11,7 @@ pub enum IconKind {
     Connecting,
     /// A filled ring.
     Connected,
-    /// A dashed ring (driven by task 010; no state of task 009 gives it).
+    /// A dashed ring: the Reconnect policy is waiting or attempting (task 010).
     Reconnecting,
     /// A ring with a slash.
     Error,
