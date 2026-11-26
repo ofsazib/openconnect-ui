@@ -83,3 +83,105 @@ fn output_modes() {
     assert!(nix::sys::signal::kill(pid, None).is_ok(), "orphan alive");
     nix::sys::signal::kill(pid, nix::sys::signal::Signal::SIGKILL).unwrap();
 }
+
+/// Spawns the fake with a piped stdin and stderr; returns the child.
+fn spawn_piped(fake: &ocui_test_support::fake::FakeDir) -> std::process::Child {
+    use std::process::{Command, Stdio};
+    Command::new(fake.openconnect())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap()
+}
+
+fn wait_has(fake: &ocui_test_support::fake::FakeDir, pid: u32, name: &str) {
+    let end = std::time::Instant::now() + ocui_test_support::fake::FAKE_WAIT;
+    while !fake.has(pid, name) {
+        assert!(std::time::Instant::now() < end, "never {name}");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
+/// T85 (task 018): `ready` after the first line; later lines are added; `stdin-eof` at close.
+#[test]
+fn stdin_first_line_then_rest() {
+    use std::io::Write;
+    let fake = ocui_test_support::fake::FakeDir::new(&["exit=0"]);
+    let mut child = spawn_piped(&fake);
+    let pid = child.id();
+    let mut stdin = child.stdin.take().unwrap();
+    stdin.write_all(b"pw\n").unwrap();
+    stdin.flush().unwrap();
+    wait_has(&fake, pid, "ready");
+    assert_eq!(fake.record(pid).stdin, b"pw\n");
+    assert!(!fake.has(pid, "stdin-eof"));
+    drop(stdin);
+    assert!(child.wait().unwrap().success());
+    let fake2 = ocui_test_support::fake::FakeDir::new(&[]);
+    let mut child = spawn_piped(&fake2);
+    let pid = child.id();
+    let mut stdin = child.stdin.take().unwrap();
+    stdin.write_all(b"pw\n").unwrap();
+    wait_has(&fake2, pid, "ready");
+    stdin.write_all(b"more\n").unwrap();
+    drop(stdin);
+    wait_has(&fake2, pid, "stdin-eof");
+    assert_eq!(fake2.record(pid).stdin, b"pw\nmore\n");
+    child.kill().unwrap();
+    child.wait().unwrap();
+}
+
+/// T86 (task 018): the prompt modes print the prompt files on stderr in order.
+#[test]
+fn prompt_modes() {
+    use ocui_test_support::fake::FakeDir;
+    use std::io::{Read, Write};
+    // `prompt` + `prompt-split`: prompt 1 answered, prompt 2 released without an answer.
+    let fake = FakeDir::new(&["prompt", "prompt-split", "exit=0"]);
+    fake.set_prompts(&[b"Code: ", b"Again: "]);
+    let mut child = spawn_piped(&fake);
+    let pid = child.id();
+    let mut stdin = child.stdin.take().unwrap();
+    stdin.write_all(b"pw\n").unwrap();
+    stdin.flush().unwrap();
+    wait_has(&fake, pid, "prompted-1");
+    stdin.write_all(b"123\n").unwrap();
+    stdin.flush().unwrap();
+    wait_has(&fake, pid, "answered-1");
+    wait_has(&fake, pid, "prompted-2");
+    fake.prompt_go(2);
+    assert!(child.wait().unwrap().success());
+    let mut err = Vec::new();
+    child.stderr.take().unwrap().read_to_end(&mut err).unwrap();
+    assert_eq!(err, b"Code: Again: ");
+    assert!(!fake.has(pid, "answered-2"));
+    drop(stdin);
+
+    // `prompt-early`: prompt 1 before the first line; `prompt-gate` holds prompt 1.
+    let early = FakeDir::new(&["prompt", "prompt-early", "exit=0"]);
+    early.set_prompts(&[b"Username: "]);
+    let mut child = spawn_piped(&early);
+    let pid = child.id();
+    wait_has(&early, pid, "prompted-1");
+    assert!(!early.has(pid, "ready"));
+    let mut stdin = child.stdin.take().unwrap();
+    stdin.write_all(b"pw\n").unwrap();
+    drop(stdin);
+    assert!(child.wait().unwrap().success());
+
+    let gated = FakeDir::new(&["prompt", "prompt-gate", "exit=0"]);
+    gated.set_prompts(&[b"Code: "]);
+    let mut child = spawn_piped(&gated);
+    let pid = child.id();
+    let mut stdin = child.stdin.take().unwrap();
+    stdin.write_all(b"pw\n").unwrap();
+    stdin.flush().unwrap();
+    wait_has(&gated, pid, "ready");
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    assert!(!gated.has(pid, "prompted-1"), "prompted before the gate");
+    gated.prompt_go(0);
+    wait_has(&gated, pid, "prompted-1");
+    drop(stdin);
+    assert!(child.wait().unwrap().success());
+}

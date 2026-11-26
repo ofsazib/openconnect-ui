@@ -30,6 +30,8 @@ ocui-test-support.workspace = true
 nix.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true
+# test-util: paused time for the stderr drain's 500 ms stall-timer tests (task 018).
+tokio = { workspace = true, features = ["test-util"] }
 toml.workspace = true
 
 [lints]

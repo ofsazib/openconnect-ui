@@ -9,7 +9,8 @@
 //!
 //! When the child is reaped the actor disarms the teardown timer and feeds `ChildExited` only once
 //! both output drains reached EOF (every signal of the run is in), or [`DRAIN_GRACE`] after the
-//! reap. Each [`Effect::Publish`] goes to a `broadcast` channel of [`SUBSCRIBER_QUEUE`] events;
+//! reap. Each [`Effect::Publish`] and [`Effect::RequestOtp`] goes to a `broadcast` channel of
+//! [`SUBSCRIBER_QUEUE`] events ([`StreamEvent`], in the machine's order);
 //! [`TunnelHandle::subscribe`] takes the current state and a receiver in one actor step, and is
 //! refused with [`IpcError::TooManySubscribers`] while [`MAX_SUBSCRIBERS`] receivers exist.
 //!
@@ -18,6 +19,12 @@
 //! [`COOKIE_QUEUE`]; on [`Effect::IssueCookie`] the actor `try_send`s one clone to each live
 //! queue, then drops its own copy. A cookie that finds no live queue, or a full one, adds one to
 //! [`TunnelHandle::cookies_undelivered`] and is not logged.
+//!
+//! The code prompt (task 018): a password run's stdin stays with the actor after the password; it
+//! is dropped (closed) on the first of: the answer written ([`Effect::WriteOtp`], in a spawned
+//! task), any teardown signal sent, the child reaped. A `ProvideOtp`'s code is parked for the one
+//! machine step and dropped (zeroized) right after it unless `WriteOtp` took it. The code timer is
+//! its own slot of [`TunnelConfig`]'s `otp_wait` ([`OTP_WAIT`] in production).
 
 mod start;
 #[cfg(test)]
@@ -34,20 +41,20 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use ocui_core::credentials::SessionCookie;
 use ocui_core::ipc::{
-    ExitKind, IpcError, MAX_SUBSCRIBERS, Reply, SUBSCRIBER_QUEUE, Secret, TunnelCommand,
-    TunnelState,
+    ExitKind, IpcError, MAX_SUBSCRIBERS, OtpCode, OtpLabel, Reply, SUBSCRIBER_QUEUE, Secret,
+    TunnelCommand, TunnelState,
 };
 use ocui_core::openconnect::Signal;
 use ocui_core::profile::{Profile, ProfileId};
 use ocui_core::tunnel::{
-    Effect, Input, Machine, SIGINT_WAIT, SIGTERM_WAIT, Stage, StartResult, Ticket,
+    Effect, Input, Machine, OTP_WAIT, SIGINT_WAIT, SIGTERM_WAIT, Stage, StartResult, Ticket,
 };
 use tokio::sync::{broadcast, mpsc, oneshot};
 use tokio::task::JoinHandle;
 use tokio::time::Sleep;
 
 use crate::platform::openconnect::{Verified, VerifyError};
-use crate::platform::process::{RunningChild, Signalled};
+use crate::platform::process::{self, GatedStdin, RunningChild, Signalled};
 use start::StartOutcome;
 
 /// How long each teardown stage waits.
@@ -87,6 +94,7 @@ pub struct TunnelConfig {
     verify: VerifyFn,
     timers: TeardownTimers,
     drain_grace: Duration,
+    otp_wait: Duration,
     #[cfg(test)]
     before_stdin: Option<Arc<dyn Fn(u32) + Send + Sync>>,
 }
@@ -96,6 +104,7 @@ impl fmt::Debug for TunnelConfig {
         f.debug_struct("TunnelConfig")
             .field("timers", &self.timers)
             .field("drain_grace", &self.drain_grace)
+            .field("otp_wait", &self.otp_wait)
             .finish_non_exhaustive()
     }
 }
@@ -110,13 +119,14 @@ impl TunnelConfig {
         )
     }
 
-    /// A config with this verify step and these timers, and [`DRAIN_GRACE`].
+    /// A config with this verify step and these timers, [`DRAIN_GRACE`] and [`OTP_WAIT`].
     #[must_use]
     pub(crate) fn new(verify: VerifyFn, timers: TeardownTimers) -> Self {
         Self {
             verify,
             timers,
             drain_grace: DRAIN_GRACE,
+            otp_wait: OTP_WAIT,
             #[cfg(test)]
             before_stdin: None,
         }
@@ -148,14 +158,29 @@ pub struct CookieIssued {
     pub cookie: SessionCookie,
 }
 
+/// An event of the `broadcast` channel (task 018): a published state, or a code request.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StreamEvent {
+    /// The wire state changed to this.
+    State(TunnelState),
+    /// openconnect asks for a one-time code for this Profile.
+    OtpRequested {
+        /// The Profile the Tunnel runs.
+        profile_id: ProfileId,
+        /// The prompt's label.
+        label: OtpLabel,
+    },
+}
+
 /// A subscription: the state when it was taken, then every published state in order, and every
 /// Session cookie issued after it.
 #[derive(Debug)]
 pub struct Subscription {
     /// The state when the subscription was taken.
     pub first: TunnelState,
-    /// Each state published after it; `Lagged` once more than [`SUBSCRIBER_QUEUE`] are unread.
-    pub events: broadcast::Receiver<TunnelState>,
+    /// Each state and code request published after it; `Lagged` once more than
+    /// [`SUBSCRIBER_QUEUE`] are unread.
+    pub events: broadcast::Receiver<StreamEvent>,
     /// Each Session cookie issued after it (at most [`COOKIE_QUEUE`] unread).
     pub cookies: mpsc::Receiver<CookieIssued>,
 }
@@ -230,7 +255,10 @@ struct Actor {
     signals: Option<mpsc::Receiver<Signal>>,
     exit_pending: Option<ExitKind>,
     grace: Option<Pin<Box<Sleep>>>,
-    events: broadcast::Sender<TunnelState>,
+    events: broadcast::Sender<StreamEvent>,
+    stdin: Option<GatedStdin>,
+    otp_code: Option<OtpCode>,
+    otp_timer: Option<Pin<Box<Sleep>>>,
     cookie_queues: Vec<mpsc::Sender<CookieIssued>>,
     undelivered: Arc<AtomicU64>,
     timer: Option<(Stage, Pin<Box<Sleep>>)>,
@@ -262,6 +290,9 @@ async fn run(
         exit_pending: None,
         grace: None,
         events: broadcast::channel(SUBSCRIBER_QUEUE).0,
+        stdin: None,
+        otp_code: None,
+        otp_timer: None,
         cookie_queues: Vec::new(),
         undelivered,
         timer: None,
@@ -288,6 +319,7 @@ async fn run(
             kind = wait_child(&mut a.child) => {
                 a.child = None;
                 a.timer = None;
+                a.stdin = None;
                 tracing::info!(
                     event = "tunnel_exited",
                     profile_id = ?a.profile_id,
@@ -316,6 +348,11 @@ async fn run(
             stage = wait_timer(&mut a.timer) => {
                 a.timer = None;
                 a.feed(Input::Deadline(stage));
+            }
+            () = wait_grace(&mut a.otp_timer) => {
+                a.otp_timer = None;
+                tracing::info!(event = "otp_timeout", profile_id = ?a.profile_id);
+                a.feed(Input::OtpDeadline);
             }
         }
     }
@@ -410,6 +447,25 @@ impl Actor {
         }
     }
 
+    /// Writes the parked code to the held stdin in a spawned task, which closes it; logs one
+    /// `otp_write_failed` (error kind only) when there is nothing to write to or the write fails.
+    fn write_otp(&mut self) {
+        let profile_id = self.profile_id;
+        match (self.stdin.take(), self.otp_code.take()) {
+            (Some(stdin), Some(code)) => {
+                tracing::info!(event = "otp_provided", profile_id = ?profile_id);
+                tokio::spawn(async move {
+                    if let Err(e) = process::write_answer(stdin, code).await {
+                        tracing::warn!(event = "otp_write_failed", profile_id = ?profile_id, error = ?e.kind());
+                    }
+                });
+            }
+            (None, _) | (_, None) => {
+                tracing::warn!(event = "otp_write_failed", profile_id = ?profile_id, error = "no_stdin");
+            }
+        }
+    }
+
     /// Feeds the pending `ChildExited` (once).
     fn finish_exit(&mut self) {
         if let Some(kind) = self.exit_pending.take() {
@@ -426,21 +482,32 @@ impl Actor {
         let input = match cmd {
             TunnelCommand::Connect { profile, secret } => {
                 let profile_id = profile.id();
+                let auth = secret.auth();
                 // Parked for `Effect::Start`; dropped (the secret zeroized) below when the
                 // machine refuses the Connect.
                 self.parked = Some((profile, secret));
-                Input::Connect { ticket, profile_id }
+                Input::Connect {
+                    ticket,
+                    profile_id,
+                    auth,
+                }
             }
             TunnelCommand::Disconnect => Input::Disconnect { ticket },
             TunnelCommand::Status => Input::Status { ticket },
+            TunnelCommand::ProvideOtp { code } => {
+                // Parked for `Effect::WriteOtp`; dropped (zeroized) below when refused.
+                self.otp_code = Some(code);
+                Input::ProvideOtp { ticket }
+            }
         };
         self.feed(input);
         self.parked = None;
+        self.otp_code = None;
     }
 
     fn on_started(&mut self, outcome: StartOutcome) {
         let result = match outcome {
-            StartOutcome::Started(child, signals) => {
+            StartOutcome::Started(child, signals, stdin) => {
                 tracing::info!(
                     event = "tunnel_started",
                     profile_id = ?self.profile_id,
@@ -448,6 +515,7 @@ impl Actor {
                 );
                 self.child = Some(child);
                 self.signals = Some(signals);
+                self.stdin = stdin;
                 StartResult::Started
             }
             StartOutcome::StdinFailed(child, signals) => {
@@ -470,8 +538,21 @@ impl Actor {
             Input::Signal { signal, .. } => Some(signal.kind()),
             _ => None,
         };
+        let prompt_kind = match &input {
+            Input::Signal {
+                signal: Signal::Prompt(p),
+                ..
+            } => Some(p.kind.as_str()),
+            _ => None,
+        };
         let ignored = self.machine.ignored_signals();
-        for effect in self.machine.handle(input) {
+        let effects = self.machine.handle(input);
+        if let Some(prompt) = prompt_kind
+            && effects.iter().any(|e| matches!(e, Effect::Signal(_)))
+        {
+            tracing::warn!(event = "unexpected_prompt", profile_id = ?self.profile_id, kind = prompt);
+        }
+        for effect in effects {
             self.apply(effect);
         }
         if let Some(signal) = kind
@@ -499,6 +580,8 @@ impl Actor {
                 None => self.feed(Input::StartFinished(StartResult::SpawnFailed)),
             },
             Effect::Signal(stage) => {
+                // A teardown closes a password run's stdin first (task 018).
+                self.stdin = None;
                 let sent = self
                     .child
                     .as_ref()
@@ -537,8 +620,19 @@ impl Actor {
                     state = state.kind()
                 );
                 // No receiver is not an error: nobody subscribed.
-                let _ = self.events.send(state);
+                let _ = self.events.send(StreamEvent::State(state));
             }
+            Effect::RequestOtp { profile_id, label } => {
+                tracing::info!(event = "otp_requested", profile_id = %profile_id);
+                let _ = self
+                    .events
+                    .send(StreamEvent::OtpRequested { profile_id, label });
+            }
+            Effect::SetOtpTimer => {
+                self.otp_timer = Some(Box::pin(tokio::time::sleep(self.cfg.otp_wait)));
+            }
+            Effect::CancelOtpTimer => self.otp_timer = None,
+            Effect::WriteOtp => self.write_otp(),
         }
     }
 }

@@ -23,7 +23,7 @@ use ocui_test_support::capture_logs;
 use ocui_test_support::fake::{FAKE_WAIT, FakeDir};
 use tokio::sync::broadcast::error::{RecvError, TryRecvError};
 
-use super::{Subscription, TeardownTimers, TunnelConfig, TunnelHandle, spawn};
+use super::{StreamEvent, Subscription, TeardownTimers, TunnelConfig, TunnelHandle, spawn};
 use crate::platform::openconnect::verify_in_unhurried;
 use crate::platform::process::TUNNEL_PATH;
 
@@ -182,8 +182,8 @@ fn alive(pid: u32) -> bool {
     .is_ok()
 }
 
-/// T20, T57: exactly 005's argv, the verified program, one env var (besides the coverage runtime's
-/// `LLVM_PROFILE*` / `__LLVM_PROFILE*`), the password + `\n` on stdin.
+/// T20, T57: exactly 005's argv, the verified program, the three env vars of `apply_tunnel_env`
+/// (besides the coverage runtime's `LLVM_PROFILE*` / `__LLVM_PROFILE*`), the password + `\n` on stdin.
 #[tokio::test]
 async fn valid_connect_spawns_pinned_binary_with_005_argv() {
     let h = start(&[], FAST);
@@ -197,8 +197,9 @@ async fn valid_connect_spawns_pinned_binary_with_005_argv() {
     assert_eq!(
         r.env_without_coverage(),
         vec![
+            OsString::from("LC_ALL=C"),
             OsString::from(format!("PATH={TUNNEL_PATH}")),
-            OsString::from("STDBUF1=L")
+            OsString::from("STDBUF1=L"),
         ]
     );
     assert_eq!(r.stdin, format!("{PW}\n").into_bytes());
@@ -455,11 +456,15 @@ fn norm(state: TunnelState) -> TunnelState {
 }
 
 /// The next published state (bounded by `FAKE_WAIT`).
-async fn next(events: &mut tokio::sync::broadcast::Receiver<TunnelState>) -> TunnelState {
-    tokio::time::timeout(FAKE_WAIT, events.recv())
+async fn next(events: &mut tokio::sync::broadcast::Receiver<StreamEvent>) -> TunnelState {
+    match tokio::time::timeout(FAKE_WAIT, events.recv())
         .await
         .expect("no event within FAKE_WAIT")
         .unwrap()
+    {
+        StreamEvent::State(state) => state,
+        other => panic!("not a state: {other:?}"),
+    }
 }
 
 /// T29: an unexpected exit is reported once, then `Idle`; a new `Connect` spawns again.
@@ -784,7 +789,9 @@ async fn lagging_receiver_boundary() {
         }
         if n == 64 {
             for i in 1..=n {
-                let TunnelState::Connected { ip, .. } = idle.events.try_recv().unwrap() else {
+                let StreamEvent::State(TunnelState::Connected { ip, .. }) =
+                    idle.events.try_recv().unwrap()
+                else {
                     panic!("not connected")
                 };
                 assert_eq!(ip.to_string(), format!("10.0.{}.{}", i / 256, i % 256));
@@ -1108,8 +1115,9 @@ async fn password_and_cookie_connects_record_their_argv() {
     assert_eq!(
         r.env_without_coverage(),
         vec![
+            OsString::from("LC_ALL=C"),
             OsString::from(format!("PATH={TUNNEL_PATH}")),
-            OsString::from("STDBUF1=L")
+            OsString::from("STDBUF1=L"),
         ]
     );
     h.finish().await;
@@ -1289,3 +1297,6 @@ fn cookie_issued_debug_redacts() {
         assert!(text.contains("SessionCookie([REDACTED])"), "{text}");
     }
 }
+
+#[path = "otp_tests.rs"]
+mod otp_tests;

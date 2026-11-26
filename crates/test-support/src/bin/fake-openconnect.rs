@@ -9,6 +9,15 @@
 //! stderr and records `printed`; `output-gate` does the same once `<tmp>/output-gate` exists;
 //! `output-paced` (with either) writes stdout one line at a time, 1 ms apart;
 //! `orphan` starts `/bin/sleep 30` holding stdout and stderr and records its pid in `orphan`.
+//!
+//! stdin (task 018): a reader thread reads stdin to EOF, rewrites `stdin` with every byte so far
+//! after each read and writes `stdin-eof` at EOF; `ready` is written once the first line (or
+//! EOF) arrived. Prompt modes (task 018): `prompt` prints the bytes of `<tmp>/prompt-<i>` (i = 1,
+//! 2, … while the file exists) to stderr with no newline after `ready`, records `prompted-<i>`,
+//! then waits for one more stdin line (recording `answered-<i>`) or for the file
+//! `<tmp>/prompt-go-<i>`; `prompt-early` prints prompt 1 before reading stdin; `prompt-gate`
+//! waits for `<tmp>/prompt-go-0` before prompt 1; `prompt-split` writes each prompt in two writes,
+//! split at its middle byte.
 
 #![allow(
     clippy::unwrap_used,
@@ -25,6 +34,7 @@ use std::io::{Read, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use tokio::signal::unix::{SignalKind, signal};
@@ -62,6 +72,71 @@ fn write_atomic(path: &Path, bytes: &[u8]) {
     let tmp = path.with_extension("part");
     fs::write(&tmp, bytes).unwrap();
     fs::rename(&tmp, path).unwrap();
+}
+
+/// stdin as the reader thread sees it: the bytes so far and whether EOF was reached.
+type Input = Arc<(Mutex<(Vec<u8>, bool)>, Condvar)>;
+
+/// Starts the stdin reader thread (see the module docs).
+fn read_stdin(dir: PathBuf) -> Input {
+    let input: Input = Arc::new((Mutex::new((Vec::new(), false)), Condvar::new()));
+    let shared = Arc::clone(&input);
+    std::thread::spawn(move || {
+        let mut stdin = std::io::stdin();
+        let mut buf = [0u8; 4096];
+        loop {
+            let n = stdin.read(&mut buf).unwrap_or(0);
+            let (lock, cv) = &*shared;
+            let mut g = lock.lock().unwrap();
+            if n == 0 {
+                write_atomic(&dir.join("stdin"), &g.0);
+                write_atomic(&dir.join("stdin-eof"), b"");
+                g.1 = true;
+                cv.notify_all();
+                return;
+            }
+            g.0.extend_from_slice(&buf[..n]);
+            write_atomic(&dir.join("stdin"), &g.0);
+            cv.notify_all();
+        }
+    });
+    input
+}
+
+/// Waits until stdin holds `lines` lines or reached EOF; `true` for the lines.
+fn wait_lines(input: &Input, lines: usize, until_file: Option<&Path>) -> bool {
+    let (lock, cv) = &**input;
+    let mut g = lock.lock().unwrap();
+    loop {
+        if g.0.iter().filter(|b| **b == b'\n').count() >= lines {
+            return true;
+        }
+        if g.1 || until_file.is_some_and(Path::exists) {
+            return false;
+        }
+        g = cv.wait_timeout(g, Duration::from_millis(10)).unwrap().0;
+    }
+}
+
+fn print_prompt(bytes: &[u8], split: bool) {
+    let mut err = std::io::stderr();
+    if split && bytes.len() > 1 {
+        let mid = bytes.len() / 2;
+        err.write_all(&bytes[..mid]).unwrap();
+        err.flush().unwrap();
+        std::thread::sleep(Duration::from_millis(50));
+        err.write_all(&bytes[mid..]).unwrap();
+    } else {
+        err.write_all(bytes).unwrap();
+    }
+    err.flush().unwrap();
+}
+
+fn wait_file(path: &Path) {
+    let end = Instant::now() + Duration::from_secs(10);
+    while !path.exists() && Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(10));
+    }
 }
 
 fn main() {
@@ -131,10 +206,35 @@ fn main() {
         std::io::stdout().write_all(&chunk).unwrap();
         std::io::stderr().write_all(&chunk).unwrap();
     }
-    let mut stdin = Vec::new();
-    std::io::stdin().read_to_end(&mut stdin).unwrap();
-    write_atomic(&dir.join("stdin"), &stdin);
+    let split = has("prompt-split");
+    if has("prompt-early")
+        && let Ok(bytes) = fs::read(root.join("prompt-1"))
+    {
+        print_prompt(&bytes, split);
+        write_atomic(&dir.join("prompted-1"), b"");
+    }
+    let input = read_stdin(dir.clone());
+    wait_lines(&input, 1, None);
     write_atomic(&dir.join("ready"), b"");
+    if has("prompt") {
+        let mut lines = 1;
+        let mut i = 1;
+        while let Ok(bytes) = fs::read(root.join(format!("prompt-{i}"))) {
+            if i == 1 && has("prompt-gate") {
+                wait_file(&root.join("prompt-go-0"));
+            }
+            if !(i == 1 && has("prompt-early")) {
+                print_prompt(&bytes, split);
+                write_atomic(&dir.join(format!("prompted-{i}")), b"");
+            }
+            let go = root.join(format!("prompt-go-{i}"));
+            if wait_lines(&input, lines + 1, Some(&go)) {
+                lines += 1;
+                write_atomic(&dir.join(format!("answered-{i}")), b"");
+            }
+            i += 1;
+        }
+    }
 
     if has("output-gate") {
         let end = Instant::now() + Duration::from_secs(10);

@@ -193,7 +193,11 @@ fn valid_connect_through_the_socket() {
     assert_eq!(r.stdin, format!("{PW}\n").into_bytes());
     assert_eq!(
         r.env_without_coverage(),
-        ["PATH=/usr/bin:/bin:/usr/sbin:/sbin", "STDBUF1=L"]
+        [
+            "LC_ALL=C",
+            "PATH=/usr/bin:/bin:/usr/sbin:/sbin",
+            "STDBUF1=L"
+        ]
     );
     assert_eq!(
         r.argv,
@@ -203,7 +207,6 @@ fn valid_connect_through_the_socket() {
             "--authgroup=Staff",
             "--passwd-on-stdin",
             "--printcookie",
-            "--non-inter",
             "--reconnect-timeout=60",
             "--script=/Library/PrivilegedHelperTools/dev.ofsazib.openconnect-ui.vpnc-script",
             "--",
