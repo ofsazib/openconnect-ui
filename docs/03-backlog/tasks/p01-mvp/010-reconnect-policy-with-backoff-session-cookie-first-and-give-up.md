@@ -58,8 +58,8 @@ retrying can't help. This settles spec gaps 5 (when to give up) and 6 (who recon
 - Design reference: 009's menu (reconnecting icon and status line).
 - Menus / windows: status line texts above; the Profile item shows `Cancel reconnect <name>`
   while `Waiting`/`Attempting` (click → cancel, deletes nothing).
-- Platform code: none; the policy is pure `ocui-core`; the Agent runtime gives it a clock and
-  timers.
+- Platform code: none; the policy is pure `ocui-core`; the Agent's Reconnect policy driver (a tokio task) gives it a
+  clock, a random source and timers.
 - Threads: the policy runs in the Agent's tokio runtime; delays are async timers; state updates
   reach the main thread through the event-loop proxy (009).
 - Stored data: none new (cookie and password through 004/008).
@@ -96,7 +96,10 @@ BudgetExceeded }` (FR-RECON-004).
 - On Agent start, an unexpected `Exited` within the last 10 minutes for a known Profile resumes
   the policy; older, or for an unknown Profile, shows the error only (FR-RECON-002).
 - The menu shows the reconnecting icon and the attempt/delay status line while `Waiting` or
-  `Attempting`, and the give-up text after `GaveUp` (FR-RECON-004).
+  `Attempting`, and the give-up text after `GaveUp`: `Error: <text> — gave up after <n> attempts`
+  (`1 attempt` singular), <text> one of `reconnect failed`, `reconnect timed out`,
+  `authentication failed`, `server certificate not trusted`, `server fingerprint mismatch`,
+  `no saved password`, `Keychain locked`, `Keychain access denied` (FR-RECON-004).
 - Every transition is logged with the attempt number and reason kind only (no secret, username or
   server).
 

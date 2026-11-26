@@ -70,7 +70,7 @@ nothing and returns no effect). Before the table: a `State` input equal to the l
 | state | input | next | effects |
 | --- | --- | --- | --- |
 | `Idle`, `GaveUp` | `Exited{p, r}`, `last` = `Connected{p}`, `known`, not `user_stopped` | `start(r)` (why `drop`), `dropped_at = at` | per `start` |
-| `Idle`, `GaveUp` | `first`, `Exited{p, r, at}`, `known`, `wall − at < 600` | `start(r)` (why `resume`) | per `start` |
+| `Idle`, `GaveUp` | `first`, `Exited{p, r, at}`, `known`, `wall − at < 600` | `start(r)` (why `resume`), `dropped_at = min(at, wall)` | per `start` |
 | `GaveUp` | `Connecting`, `Connected`, `UserConnect`, `UserDisconnect`, `Quit` | `Idle` | — |
 | `Waiting{p, n, until}` | `Tick`, `wall − dropped_at ≥ 600` | `GaveUp(BudgetExceeded, n − 1)` | — |
 | `Waiting{p, n, until}` | `Tick`, `now ≥ until` | `Attempting{p, n, CookieFirst, new id}` | `Attempt` |
@@ -90,7 +90,7 @@ nothing and returns no effect). Before the table: a `State` input equal to the l
 
 `start(r)`: `Exited{..}` → `Waiting{p, 1, now + Factor·2 s}`; `CookieRejected` →
 `Attempting{p, 1, Password, new id}` + `Attempt`; `AuthFailed`/`CertUntrusted`/`CertMismatch` →
-`GaveUp(r, 0)`. `failures = 0`; `budget_hint = now + (600 − age)`.
+`GaveUp(r, 0)`. `failures = 0`; `budget_hint = now + (600 − age)`, `age = wall.saturating_sub(at)`.
 `fail`: `failures += 1`; `failures ≥ 8` → `GaveUp(TooManyFailures, failures)`; else
 `wall − dropped_at ≥ 600` → `GaveUp(BudgetExceeded, failures)`; else
 `Waiting{p, failures + 1, now + Factor·DELAYS[min(failures, 5)]}`.
@@ -268,8 +268,10 @@ and `ClientError` has a named outcome (R4, T25). No job waits.
 3. A stale cookie always costs one rejected attempt before the password is used (§8).
 4. Jitter is uniform over 401 permille steps (0.8, 0.801, …, 1.2), not a continuous range;
    `StdRandom` is a hash of a counter under per-process random keys, not a cryptographic source.
-5. `Cancel reconnect` while an attempt's frame is already written leaves that Tunnel running: it
-   is not torn down; if it connects, the menu shows it connected (the user can Disconnect).
+5. `Cancel reconnect`, or a user Connect of another Profile, that reaches the Reconnect policy
+   driver after an attempt's frame is written leaves that attempt's Tunnel running: it is not torn
+   down; if it connects, the menu shows it connected (the user can Disconnect), and the other
+   Profile's Connect gets 009's `AlreadyConnected` error.
 6. An `Attempting` whose `Connecting` and `Exited` are both lost to a `Lagged` resubscription
    with an `Exited` equal to the last one (same reason, same second) stays `Attempting` until
    the next state change; the Helper link's own outage handling is 009's.
@@ -288,9 +290,9 @@ Task-doc rows are for the orchestrator (the implementer doesn't edit the task do
 | --- | --- | --- |
 | D1 `docs/03-backlog/tasks/p01-mvp/010-reconnect-policy-with-backoff-session-cookie-first-and-give-up.md` §4c Platform code | `the Agent runtime gives it a clock and timers.` | `the Agent's Reconnect policy driver (a tokio task) gives it a clock, a random source and timers.` |
 | D2 same file, §8 Known limits | (list 1–3) | append this plan's Known limits 4–8 verbatim |
-| D3 same file, §6 AC9 | `the give-up text after GaveUp` | `the give-up text after GaveUp (texts: 010-log-plan.md R3)` |
+| D3 same file, §6 AC9 | `the give-up text after GaveUp` | `the give-up text after GaveUp: \`Error: <text> — gave up after <n> attempts\` (\`1 attempt\` singular), <text> one of \`reconnect failed\`, \`reconnect timed out\`, \`authentication failed\`, \`server certificate not trusted\`, \`server fingerprint mismatch\`, \`no saved password\`, \`Keychain locked\`, \`Keychain access denied\`` |
 | D4 `crates/core/src/ui_model/view.rs:14` | `A dashed ring (driven by task 010; no state of task 009 gives it).` | `A dashed ring: the Reconnect policy is waiting or attempting (task 010).` |
-| D5 `crates/core/src/ui_model/mod.rs:10-20` status table | 009 rows only | add R9's rows (reconnect `Waiting`/`Attempting` after `Starting`; `GaveUp` after a notice) and R8's item rule |
+| D5 `crates/core/src/ui_model/mod.rs:10-20` status table | 009 rows only | after the `Starting` row add `\| reconnect Waiting (any link state) \| Reconnecting to <name> (attempt <n>) in <s> s… \|` and `\| reconnect Attempting (any link state) \| Reconnecting to <name> (attempt <n>)… \|`; after the notice row add `\| reconnect GaveUp \| Error: <text> — gave up after <n> attempts \|`; item rule line: `While the Reconnect policy is Waiting or Attempting, the reconnecting Profile's item reads \`Cancel reconnect <name>\` (unchecked; click → CancelReconnect); other Profiles are enabled while Waiting, disabled while Attempting.` |
 | D6 `crates/core/src/lib.rs:3-8` | `…and the Helper's Tunnel state machine ([`tunnel`]), and the menu-bar view model ([`ui_model`]).` | `…the Helper's Tunnel state machine ([`tunnel`]), the Reconnect policy ([`reconnect`]) and the menu-bar view model ([`ui_model`]).` |
 | D7 `crates/core/Cargo.toml:3` description | `…the openconnect argument builder and output parser` | `…the openconnect argument builder and output parser, and the Reconnect policy` |
 | D8 `crates/core/src/tunnel.rs:6-7` module docs | `` `Running` → `Exited` when openconnect ends without a `Disconnect` `` | `` `Running` → `Exited` (with the Unix time the actor read when it reaped the child) when openconnect ends without a `Disconnect` `` |
