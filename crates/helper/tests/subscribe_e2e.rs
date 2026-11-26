@@ -9,6 +9,7 @@
 
 mod common;
 
+use std::io::Read;
 use std::os::unix::net::UnixStream;
 use std::sync::{Arc, Barrier};
 use std::time::Instant;
@@ -17,7 +18,9 @@ use common::{
     Helper, PROFILE_ID, WAIT, assert_eof, connect_body, connect_with, frame, profile_json,
     read_reply, send, send_raw,
 };
-use ocui_core::ipc::{ExitReason, IpcError, MAX_SUBSCRIBERS, Reply, Request, TunnelState};
+use ocui_core::ipc::{
+    ExitReason, IpcError, MAX_SUBSCRIBERS, Reply, Request, TunnelState, decode_reply,
+};
 use ocui_core::openconnect::TRUST_HINT;
 use ocui_core::profile::ProfileId;
 use ocui_test_support::fake::FakeDir;
@@ -95,6 +98,32 @@ fn many_lines(n: usize) -> Vec<u8> {
             format!("Configured as 10.1.{}.{}, with SSL\n", i / 256, i % 256).into_bytes()
         })
         .collect()
+}
+
+/// Every byte up to EOF (a reset after the bytes counts as EOF).
+fn read_to_eof(s: &mut UnixStream) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    let mut buf = [0u8; 8192];
+    loop {
+        match s.read(&mut buf) {
+            Ok(0) => return bytes,
+            Ok(n) => bytes.extend_from_slice(&buf[..n]),
+            Err(e) if e.kind() == std::io::ErrorKind::ConnectionReset => return bytes,
+            Err(e) => panic!("read failed: {e}"),
+        }
+    }
+}
+
+/// The whole frames in `bytes`, in order; a cut last frame is dropped.
+fn whole_frames(mut bytes: &[u8]) -> Vec<Reply> {
+    let mut replies = Vec::new();
+    while let Some((header, rest)) = bytes.split_first_chunk::<4>() {
+        let len = usize::try_from(u32::from_be_bytes(*header)).unwrap();
+        let Some(body) = rest.get(..len) else { break };
+        replies.push(decode_reply(body).unwrap());
+        bytes = &rest[len..];
+    }
+    replies
 }
 
 fn ip_of(state: &TunnelState) -> String {
@@ -256,6 +285,65 @@ fn never_reading_subscribers_are_closed_after_the_deadline() {
     }
     helper.stderr_with("subscriber_write_failed");
     drop(stuck);
+    stop(helper, &fake);
+}
+
+/// T43 (r1 F1): with three subscribers that never read and one that does, the reader gets every
+/// event in order, `Status` answers on another connection meanwhile, and the stuck ones are
+/// closed (whatever they had buffered, then EOF).
+#[test]
+fn never_reading_subscribers_leave_the_reader_every_event() {
+    const N: usize = 1000;
+    let fake = FakeDir::new(&["output-gate", "output-paced"]);
+    fake.set_output(&many_lines(N), b"");
+    let helper = Helper::start_with_pins(&fake.pins(), &["--read-timeout-ms", "500"]);
+    // Each stuck stream reads its first event, then reads nothing until the end of the test.
+    let mut stuck: Vec<UnixStream> = (0..MAX_SUBSCRIBERS - 1)
+        .map(|_| subscribe(&helper).0)
+        .collect();
+    let (mut reader, first) = subscribe(&helper);
+    assert_eq!(first, TunnelState::Idle {});
+    connect(&helper, &connect_body(PW));
+    let _ = fake.wait_for("ready");
+    fake.open_output_gate();
+    assert_eq!(event(&mut reader), connecting());
+    let want: Vec<String> = (1..=N)
+        .map(|i| format!("10.1.{}.{}", i / 256, i % 256))
+        .collect();
+    let mut all = Vec::new();
+    for i in 0..N {
+        all.push(ip_of(&event(&mut reader)));
+        if i == N / 2 {
+            let mid = ip_of(&status(&helper));
+            assert!(want.contains(&mid), "{mid}");
+        }
+    }
+    assert_eq!(all, want);
+    assert_eq!(ip_of(&status(&helper)), want[N - 1]);
+    helper.stderr_with("subscriber_write_failed");
+    for s in &mut stuck {
+        // Read to EOF (a read that never ends fails at `WAIT`): the Helper closed the stream.
+        // Its last frame may be cut where the write deadline stopped it.
+        let replies = whole_frames(&read_to_eof(s));
+        assert_eq!(
+            replies.first(),
+            Some(&Reply::StateChanged {
+                state: connecting()
+            })
+        );
+        let mut prefix = Vec::new();
+        for (i, r) in replies.iter().enumerate().skip(1) {
+            match r {
+                Reply::StateChanged { state } => prefix.push(ip_of(state)),
+                Reply::Error {
+                    code: IpcError::Lagged,
+                } => assert_eq!(i, replies.len() - 1, "a frame after Lagged"),
+                other => panic!("unexpected {other:?}"),
+            }
+        }
+        assert!(prefix.len() < N, "{}", prefix.len());
+        assert_eq!(prefix[..], want[..prefix.len()]);
+    }
     stop(helper, &fake);
 }
 
