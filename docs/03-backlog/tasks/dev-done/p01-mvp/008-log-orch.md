@@ -19,6 +19,8 @@ task: 008 · branch: task/008-capture-store-and-reuse-the-session-cookie · secu
 | 2026-11-26 12:50 | 4 | task-reviewer (Opus, security) | PASS | 14m | 008-log-rev-r1-sec.md | | no findings; make security exit 0 (main checkout's .security-db symlinked) |
 | 2026-11-26 12:50 | 5 | orchestrator | Changes Requested; round 2 small | | | | |
 | 2026-11-26 12:54 | 2 | task-implementer (Opus, fix small, resumed) | green | | 008-log-imp-r2.md | 9766d9c | F1 4-row state table, F2 Debug tests (7 types), Agent frames encode_zeroizing; 101 filtered tests pass; KF-001 flake once, passed on rerun |
+| 2026-11-26 12:55 | 4 | task-reviewer (Opus, scoped, resumed) | PASS (scoped) | 1m | 008-log-rev-r2.md | | r1 F1–F4 + sec note 1 closed; 7 new tests run by reviewer |
+| 2026-11-26 12:55 | 6 | orchestrator | In Review; archived to dev-done | | | | pass_sha 62f954a (scoped PASS closes small round) |
 
 ## Decisions
 
@@ -42,4 +44,4 @@ task: 008 · branch: task/008-capture-store-and-reuse-the-session-cookie · secu
 
 ## Related logs
 
-- [008-log-plan.md](008-log-plan.md), [008-log-rev-r1-plan.md](008-log-rev-r1-plan.md), [008-log-rev-r1-plan2.md](008-log-rev-r1-plan2.md), [008-log-imp-r1.md](008-log-imp-r1.md), [008-log-imp-r2.md](008-log-imp-r2.md), [008-log-rev-r1.md](008-log-rev-r1.md), [008-log-rev-r1-sec.md](008-log-rev-r1-sec.md), [008-log-usage.md](008-log-usage.md)
+- [008-log-plan.md](008-log-plan.md), [008-log-rev-r1-plan.md](008-log-rev-r1-plan.md), [008-log-rev-r1-plan2.md](008-log-rev-r1-plan2.md), [008-log-imp-r1.md](008-log-imp-r1.md), [008-log-imp-r2.md](008-log-imp-r2.md), [008-log-rev-r1.md](008-log-rev-r1.md), [008-log-rev-r1-sec.md](008-log-rev-r1-sec.md), [008-log-rev-r2.md](008-log-rev-r2.md), [008-log-usage.md](008-log-usage.md)

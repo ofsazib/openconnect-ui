@@ -3,7 +3,7 @@ task: 008
 title: [Desktop] Capture, store and reuse the Session cookie
 type: Story
 priority: P1
-status: In Progress
+status: In Review
 epic: MVP: menu bar, Profiles, Keychain, connect and auto-reconnect
 parent:
 depends_on: [004, 007]
