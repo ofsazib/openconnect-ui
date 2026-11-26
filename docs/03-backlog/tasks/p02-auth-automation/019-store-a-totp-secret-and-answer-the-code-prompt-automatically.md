@@ -3,7 +3,7 @@ task: 019
 title: [Desktop] Store a TOTP secret and answer the code prompt automatically
 type: Story
 priority: P2
-status: In Progress
+status: Changes Requested
 epic: MFA, SSO, launch at login, Trusted networks, split tunnel
 parent:
 depends_on: [018]
@@ -97,7 +97,7 @@ background reconnects.
   2. Anyone who can read the Keychain item (after the macOS prompt) can generate codes — the same trust as the password item; a same-user process that can write the item can also store a valid record of its own.
   3. Deviation from the spec's `--token-mode=totp`: that flag needs the secret on argv; the Agent
      generates codes instead.
-  4. Every code prompt costs one Keychain read on a worker before the dialog opens, also for a
+  4. Every code prompt of a Profile not in its manual round costs one Keychain read on a worker before the dialog opens, also for a
      Profile without a TOTP (`NotFound`); a pending macOS Keychain prompt delays the dialog (within
      the Helper's 60 s wait).
   5. `otpauth` links with other query keys (`image`, `counter`, vendor keys) or percent-encoded
@@ -115,6 +115,9 @@ background reconnects.
       Settings jobs queue behind it until the user answers the prompt.
   11. A corrected TOTP saved while the Profile is in its manual round still gets one dialog; it is
       automatic again after the next success.
+  12. A rejection the Agent does not see as AuthFailed or UnexpectedPrompt (a plain `Exited`, or one that
+      follows Disconnecting or Suspended) leaves the Profile automatic; the Reconnect policy retries
+      `Exited` with backoff, so such a gateway can count repeated failed logins.
 
 ## 8b. Hostile shapes
 

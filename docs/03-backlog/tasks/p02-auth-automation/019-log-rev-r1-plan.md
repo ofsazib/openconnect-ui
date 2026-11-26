@@ -69,13 +69,13 @@ row covers either line.
 
 - §4c line 57–58: `018's dialog appears only after a rejected automatic code.` → `018's dialog appears for a Profile without a stored TOTP, after a rejected automatic code (AuthFailed or UnexpectedPrompt), and when the automatic answer cannot be made (Keychain NotFound, locked, denied or an invalid record, or a failed send).`
 - §9b line 124: `- 018's dialog is shown only after a rejected automatic code.` → `- 018's dialog is shown for Profiles without a stored TOTP as before; with one, only after a rejected automatic code or when the automatic answer cannot be made (Keychain error, invalid record, failed send).`
-  | shape | dialog? |
-  | --- | --- |
-  | no TOTP stored | yes (NotFound) |
-  | Keychain locked / denied | yes |
-  | corrupt record | yes (InvalidTotp) |
-  | send `Refused{NotConnected}` / socket gone | yes (D10) |
-  | rejected automatic code | yes |
+  | shape                                      | dialog?           |
+  | ------------------------------------------ | ----------------- |
+  | no TOTP stored                             | yes (NotFound)    |
+  | Keychain locked / denied                   | yes               |
+  | corrupt record                             | yes (InvalidTotp) |
+  | send `Refused{NotConnected}` / socket gone | yes (D10)         |
+  | rejected automatic code                    | yes               |
 
 ### W3 [wording] D4 (Remove TOTP is confirmed) has no Doc fixes row
 
