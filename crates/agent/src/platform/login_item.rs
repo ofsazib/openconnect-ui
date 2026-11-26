@@ -23,6 +23,8 @@ fn off_main() {
 fn main_app() -> objc2::rc::Retained<SMAppService> {
     // SAFETY: a class method with no argument that returns a retained, non-null shared
     // instance for the running app (macOS 13+, the app's minimum).
+    // Reviewed per ADR 0006; the SAFETY comment above holds.
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
     unsafe { SMAppService::mainAppService() }
 }
 
@@ -35,6 +37,8 @@ impl LoginItem for MacLoginItem {
         off_main();
         let service = main_app();
         // SAFETY: a getter with no argument on a valid `SMAppService` held by `service`.
+        // Reviewed per ADR 0006; the SAFETY comment above holds.
+        // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
         unsafe { service.status() }.0
     }
 
@@ -47,6 +51,8 @@ impl LoginItem for MacLoginItem {
         let service = main_app();
         // SAFETY: no argument besides the error out-pointer the binding manages; `service` is a
         // valid `SMAppService`.
+        // Reviewed per ADR 0006; the SAFETY comment above holds.
+        // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
         unsafe { service.registerAndReturnError() }.map_err(|e| LoginItemError::from_code(e.code()))
     }
 
@@ -58,6 +64,8 @@ impl LoginItem for MacLoginItem {
         off_main();
         let service = main_app();
         // SAFETY: as `register`: only the binding-managed error out-pointer; `service` is valid.
+        // Reviewed per ADR 0006; the SAFETY comment above holds.
+        // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
         unsafe { service.unregisterAndReturnError() }
             .map_err(|e| LoginItemError::from_code(e.code()))
     }
@@ -69,6 +77,8 @@ impl LoginItem for MacLoginItem {
     fn open_login_items(&self) {
         off_main();
         // SAFETY: a class method with no argument and no result.
+        // Reviewed per ADR 0006; the SAFETY comment above holds.
+        // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
         unsafe { SMAppService::openSystemSettingsLoginItems() };
     }
 }
