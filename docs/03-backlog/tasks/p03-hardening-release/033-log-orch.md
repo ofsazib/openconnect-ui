@@ -20,6 +20,8 @@ task: 033 · branch: task/033-import-profiles-from-anyconnect-xml-and-openconnec
 | 2026-11-26 18:56 | 5    | orchestrator                            | Changes Requested; round 2 full, approach: change              |          |                         |         | guard bypass (P2 newline) + parse-time exhaustion                                                                                                                                                                                                                                                       |
 | 2026-11-26 18:56 | 2    | orchestrator                            | round 2: In Progress; pre-review continue                      |          |                         |         |                                                                                                                                                                                                                                                                                                         |
 | 2026-11-26 19:11 | 3    | task-implementer (Opus, fix, fresh)     | green                                                          | 14m      | 033-log-imp-r2.md       | 0eec67b | F1 capped+hashed Not-imported rows (T15/T47 110k elements <10 s); F2 process-wide read counter (T53b); sec F1 own sh-style lexer, closed char list, shell-words removed (T38/T39/T39b); unquoted `&` now refused (KL14 reversed); orchestrator applied round-2 doc fixes (§2, KL3, KL8, KL14, §8b, §10) |
+| 2026-11-26 19:18 | 4    | task-reviewer (Opus, normal)            | FAIL                                                           |          | 033-log-rev-r2.md       |         | r1 F1/F2 and sec F1 fixed (probed); F1 test-only: T39 lacks the double-quoted context (needs permanent test)                                                                                                                                                                                            |
+| 2026-11-26 19:18 | 5    | orchestrator                            | Changes Requested; round 3 small (test-only)                   |          |                         |         |                                                                                                                                                                                                                                                                                                         |
 
 ## Decisions
 
@@ -42,6 +44,10 @@ task: 033 · branch: task/033-import-profiles-from-anyconnect-xml-and-openconnec
 - 2026-11-26 18:56 — normal N3 (import_refused logs Display text not kind tag): accept — the text carries no input value (reviewer checked).
 - 2026-11-26 18:56 — sec N3 (other reviewer's probe file): accept — removed by its owner; tree clean.
 - 2026-11-26 19:11 — approach pick (sec F1): closed list plus stated limits, enforced by the import's own lexer whose default arm refuses (`ShellSyntax`); `shell-words` removed. Next reviewer prompt names it.
+- 2026-11-26 19:18 — round 3 size small: the only blocking finding is test-only (code right, reviewer probe passed); resume the round-2 implementer, scoped re-review by the same reviewer.
+- 2026-11-26 19:18 — r2 N1 (paste refusals tested only at unit level through the controller): defer — needs a task (low risk, same path as T66).
+- 2026-11-26 19:18 — r2 N2 (tokens_of unzeroized working copy): accept — short-lived copy on the worker; on a secret, so added to task doc Known limit 6 and the PR human-review section.
+- 2026-11-26 19:18 — r2 N3 (Username accepts U+2028): accept — not a shell separator; outside the command-line guard (001's rule).
 
 ## Related logs
 

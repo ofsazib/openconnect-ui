@@ -3,7 +3,7 @@ task: 033
 title: [Desktop] Import Profiles from AnyConnect XML and openconnect command lines
 type: Story
 priority: P3
-status: In Progress
+status: Changes Requested
 epic: Kill switch, import, signed and notarized releases
 parent:
 depends_on: [011]
@@ -112,8 +112,7 @@ the user picks — never passwords, never options the app doesn't support.
      `--unknown vpn.example.com` is refused `no server`.
   5. XML: UTF-8 only; a DTD, a processing instruction, or an entity other than
      `lt gt amp apos quot` and character references refuses the whole file; element depth ≤ 32.
-  6. The paste box and the read job's text are zeroized; the split tokens and egui's input
-     events are not.
+  6. The paste box and the read job's text are zeroized; the split tokens, the read's working copy of the text and egui's input events are not.
   7. The file picker blocks the menu-bar event loop while it is open.
   8. `Find AnyConnect profiles` reads at most 32 `.xml` regular files per folder (no symlinks,
      no subfolders); at most 100 candidates per read; `Not imported` shows at most 200 rows, then one `… and N more` row, where N counts each row after the first 200 distinct ones (a row repeated after the 200th is counted again);
