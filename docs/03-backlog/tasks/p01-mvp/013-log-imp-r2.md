@@ -57,3 +57,44 @@ run: quick · mode fix · size full · reviews `013-log-rev-r1.md`, `013-log-rev
 | `controller.rs` module doc (prompt `Connect` through `Controller::connect`; presenter inputs) | T55, T48b, T48c |
 | plan `## Fix Round 2` rows and Known limits 7, 9, 17–19 | the named tests; Known-limit entries where the claim is |
 | review / orchestrator log lines in the scan | not written by me |
+
+## Merge with task 014 (844e4c0)
+
+### Commands run
+
+| command | exit | SHA |
+| --- | --- | --- |
+| `git merge origin/dev` (task 014) resolution → `chore(merge): merge origin/dev (task 014) into task 013` | 0 | 844e4c0 |
+| `make x CMD="sh -c 'cargo fmt --all --check && cargo clippy --workspace --all-targets --all-features -- -D warnings && cargo build -p ocui-test-support --bins && cargo nextest run -p ocui-test-support -p ocui-core -p agent -p helper --lib --bins --test trust_flow --test password_prompt_flow --test reconnect_flow --test menu_flow --test settings_flow --test settings_worker --test off_main_thread --test tunnel_e2e --test hostile && cargo test -p ocui-core --doc'"` (clean tree; 739 passed, doctests 3) | 0 | 844e4c0 |
+| `make security` | 0 | 844e4c0 |
+| `node scripts/merge-recheck.mjs --pre-review` (→ `continue`) | 0 | 844e4c0 |
+| `node scripts/claims-scan.mjs` (136 lines; new lines cleared below, the rest as above) | 0 | 844e4c0 |
+
+### Not run
+
+| what | why |
+| --- | --- |
+| preflight, test-related | run level quick |
+
+### Interactions (013 × 014) and their tests
+
+| interaction | resolution | test |
+| --- | --- | --- |
+| `TunnelError::Busy` added by both | one variant, two causes (probe holds the slot; `Kick` within `KICK_INTERVAL`); `Display` `busy`; Agent `Connect` → `Notice(HelperBusy)` (only a probe refuses `Connect` with it), `kick_task` → `kick_busy` | `ipc::tunnel::tests::busy_and_probe_failure_wire_names` (changed text) |
+| `Probe` in `Suspended` | `Idle` / `Exited` / `Suspended` + `Probe` → `Probing` (a parked session is left as by a `Connect`; wire `Idle`); the click's `UserConnect` has already cancelled the policy | `tunnel_suspend_tests::probe_and_suspend_share_the_slot` (10-phase matrix incl. `Probing`) |
+| `Suspend` / `Kick` / `Disconnect` in `Probing` | `NotConnected`, no change; `Connect` → `Busy` | same test; `suspend_and_kick_state_matrix` gains the `Probing` row; `every_input` gains `Suspend`, `Kick`, `Deadline(Hup)` so the one-slot proptests cover them |
+| wake / network resume and `PinnedProfile` | the driver's refactored `start` calls 013's `start_attempt` (`PinnedProfile::try_from`; pinless → `NoFingerprint`, no task, no Keychain read); `run_attempt` builds through `connect_frame` (014's direct `Request::Connect` dropped) | `reconnect_flow::wake_resume_needs_a_stored_pin` (pinned: one `Connect` with the pin and a `ConnectBuilt` for its server; pinless: `GaveUp` `no server fingerprint stored`, no `Connect`, 0 reads) |
+| `ConnectBuilt` presenter record and `Suspended` | a `Suspended{p}` state ends `p`'s record like an `Exited` (its Tunnel ended; the wake's attempt announces its own), so a server edited during sleep pairs with the wake's server, not with both | `trust_model::tests::pin_is_paired_with_its_presenter` rows "suspended for sleep, server edited, the wake's frame" (alert, store for B) and "suspended, no frame since" (nothing) |
+| `Kick` | no new frame, no record change; a key change inside the same openconnect run is Known limit 6 | — (by reading) |
+| union docs | README command list, architecture.md tunnel line, app.md Helper line merged; requirements, process-metrics, roadmap: no doubled rows (`uniq -d` empty) | — |
+| test fixture | `trust_flow.rs` harness gains `monitors: Vec::new()`, `suspend_wait` | — |
+
+### Notes
+
+| claims line | cleared by |
+| --- | --- |
+| `tunnel.rs` module doc (probe from `Suspended`; `Suspend`/`Kick`/`Disconnect` in `Probing` → `NotConnected`) | `probe_and_suspend_share_the_slot` |
+| `ipc/tunnel.rs` `Busy` doc (closed list of two causes) | `grep -rn "TunnelError::Busy" crates/core/src` → `tunnel.rs` probe arm and kick arm only; T09 |
+| `trust_model/mod.rs` presenter list gains `Suspended` | T13b rows above |
+| `app.md` Helper line (`Suspend`, `Kick`, `Disconnect` during a probe → `NotConnected`) | `probe_and_suspend_share_the_slot` |
+| for the orchestrator | the task doc's §8 limits 17/18 text says "since `p`'s last `Exited` or user `Disconnect`": add "or `Suspended`" |
