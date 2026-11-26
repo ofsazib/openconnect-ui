@@ -39,7 +39,8 @@
 //!
 //! - for `ProbePin`, the server the probe was sent for (`ProbePin.server`);
 //! - for a certificate `Exited{p}`, the one server of the `Connect` frames the Agent built for
-//!   `p` since `p`'s previous `Exited` or the user's `Disconnect` of `p` (each frame is
+//!   `p` since `p`'s previous `Exited`, `Suspended` (task 014) or the user's `Disconnect` of `p`
+//!   (each frame is
 //!   announced by `ConnectBuilt{p, server}` before it is written to the Helper, so it is fed
 //!   before any state of its Tunnel). No frame, or frames for two servers: no presenter, and the
 //!   `Exited` opens nothing (the menu still shows its exit reason).
@@ -393,6 +394,11 @@ impl TrustModel {
             TrustInput::UserDisconnect(id) => {
                 self.take_built(*id);
                 return Vec::new();
+            }
+            // A Tunnel parked for sleep (task 014) has ended: its frames are done, and the
+            // wake's attempt announces its own.
+            TrustInput::State(TunnelState::Suspended { profile_id, .. }) => {
+                self.take_built(*profile_id);
             }
             TrustInput::State(TunnelState::Exited { profile_id, at, .. }) => {
                 let key = (*profile_id, *at);

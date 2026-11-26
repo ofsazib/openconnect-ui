@@ -19,14 +19,15 @@
 //! | `Editing` | `SetRemember(b)` | Remember = `b`, marked as touched | — |
 //! | `Editing` | probe answer `Ok(true)` of the current probe, Remember not touched | Remember on | — |
 //! | `Editing` | Tunnel state `Connecting`, `Connected` (any Profile), `Disconnecting` | hidden | `Close` |
+//! | `Editing` | Tunnel state `Idle`, `Exited`, `Suspended` (any Profile; task 014) | unchanged | — |
 //! | `Connecting` | the start was refused | hidden | `Close` |
 //! | `Connecting` | its click's outcome other than `Sent` | hidden | `Close` |
 //! | `Connecting(p)` | `Connecting{p}` | `p`'s `Connecting` seen | — |
 //! | `Connecting(p)` | `Connected{p}` | hidden | `Store` (only with Remember on), `Close` |
 //! | `Connecting(p)`, seen | `Exited{p, AuthFailed}` | `Editing(p, AuthFailed)` as the `open` row | `Show` |
-//! | `Connecting(p)`, seen | `Exited{p, other}`, `Idle` | hidden | `Close` |
-//! | `Connecting(p)`, not seen | `Idle`, `Exited` of any Profile (the start state re-sent) | unchanged | — |
-//! | `Connecting(p)` | `Connecting`/`Connected` of another Profile, `Exited` of another Profile after `p`'s `Connecting`, `Disconnecting` | hidden | `Close` |
+//! | `Connecting(p)`, seen | `Exited{p, other}`, `Suspended{p}` (task 014), `Idle` | hidden | `Close` |
+//! | `Connecting(p)`, not seen | `Idle`, `Exited` or `Suspended` of any Profile (the start state re-sent) | unchanged | — |
+//! | `Connecting(p)` | `Connecting`/`Connected` of another Profile, `Exited` or `Suspended` of another Profile after `p`'s `Connecting`, `Disconnecting` | hidden | `Close` |
 //! | `Connecting` | the Helper went down | hidden | `Close` |
 //! | open for `p` | Profiles without `p` | hidden | `Close` |
 //! | open | its window could not be opened | hidden | `Close` |
@@ -497,7 +498,9 @@ impl PromptState {
                     TunnelState::Connecting { .. }
                     | TunnelState::Connected { .. }
                     | TunnelState::Disconnecting {} => self.close(CloseReason::TunnelBusy),
-                    TunnelState::Idle {} | TunnelState::Exited { .. } => Vec::new(),
+                    TunnelState::Idle {}
+                    | TunnelState::Exited { .. }
+                    | TunnelState::Suspended { .. } => Vec::new(),
                 };
             }
             Phase::Connecting(f) => f,
@@ -513,8 +516,14 @@ impl PromptState {
                 reason: ExitReason::AuthFailed,
                 ..
             } if *profile_id == p && f.seen => self.reopen_failed(),
-            TunnelState::Idle {} | TunnelState::Exited { .. } if !f.seen => Vec::new(),
-            TunnelState::Exited { profile_id, .. } if *profile_id == p => {
+            TunnelState::Idle {} | TunnelState::Exited { .. } | TunnelState::Suspended { .. }
+                if !f.seen =>
+            {
+                Vec::new()
+            }
+            TunnelState::Exited { profile_id, .. } | TunnelState::Suspended { profile_id, .. }
+                if *profile_id == p =>
+            {
                 self.close(CloseReason::Outcome)
             }
             TunnelState::Idle {} => {
@@ -527,6 +536,7 @@ impl PromptState {
             TunnelState::Connecting { .. }
             | TunnelState::Connected { .. }
             | TunnelState::Exited { .. }
+            | TunnelState::Suspended { .. }
             | TunnelState::Disconnecting {} => self.close(CloseReason::TunnelBusy),
         }
     }

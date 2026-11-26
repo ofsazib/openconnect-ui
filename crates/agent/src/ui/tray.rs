@@ -557,6 +557,11 @@ pub fn run(opts: TrayOptions) -> Result<u8> {
         clock: crate::runtime::reconnect::SystemClock,
         random: Box::new(crate::runtime::reconnect::StdRandom::new()),
         marker_dir: opts.marker_dir,
+        monitors: vec![
+            Box::new(crate::MacPowerMonitor),
+            Box::new(crate::MacNetworkMonitor),
+        ],
+        suspend_wait: crate::runtime::reconnect::SUSPEND_WAIT,
     })?;
     let mut app = TrayApp {
         controller: Some(controller),

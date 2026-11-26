@@ -10,6 +10,7 @@ pub mod marker_file;
 pub mod probe;
 pub mod reconnect;
 pub mod settings_worker;
+pub mod system;
 
 use std::io::Write;
 use std::time::Duration;

@@ -1,7 +1,8 @@
-//! The Helper's Tunnel state machine: pure, with no clock and no process.
+//! The Helper's Tunnel state machine: pure, with no clock of its own and no process.
 //!
 //! The Helper's Tunnel actor feeds it [`Input`]s and carries out the [`Effect`]s it returns; the
-//! machine decides every reply, signal, timer and published state. Phases: `Idle` → `Starting`
+//! machine decides every reply, signal, timer and published state, except `Kick`'s reply, which
+//! the actor sends from the result of the SIGUSR2 send ([`Effect::Kick`]). Phases: `Idle` → `Starting`
 //! (verify, spawn, stdin write) → `Running` → `Stopping` (SIGINT, then after [`SIGINT_WAIT`]
 //! SIGTERM, then after [`SIGTERM_WAIT`] SIGKILL) → `Idle`; `Running` → `Exited` (with the Unix
 //! time the actor read when it reaped the child, and `was_connected` = whether openconnect had
@@ -9,17 +10,32 @@
 //! then `Idle`. A [`Effect::Signal`] names no process: the actor sends it to the one child it
 //! holds.
 //!
+//! Suspend and Kick (task 014). `Suspend` in `Running` (or, parked, once `Starting` has started
+//! the child) begins a suspend: SIGHUP, then after [`SIGHUP_WAIT`] SIGTERM, then after
+//! [`SIGTERM_WAIT`] SIGKILL; when the child exits the phase becomes `Suspended { profile_id, at }`
+//! and each suspender gets `Suspended { how }` (`Hangup`, `Terminated`, `Killed` by stage). A
+//! `Suspend` joins a suspend in progress; in `Idle`, `Exited`, `Suspended` and a `Disconnect` or
+//! shutdown teardown it is refused `NotConnected`. A `Disconnect` that joins a suspend refuses its
+//! suspenders `NotConnected` and, at SIGHUP, sends SIGINT (the user action wins); the teardown
+//! then ends `Idle`. `Suspended` is kept by `Status` (not read once), left by `Connect`
+//! (→ `Starting`) and by `Disconnect` (→ `Idle`, `Disconnected { Clean }`, no signal). `Kick`
+//! yields [`Effect::Kick`] only in `Running` with an address and at least [`KICK_INTERVAL`] after
+//! the last one (by the `now` the actor passes); a sooner one gets `Busy`, every other phase
+//! `NotConnected`.
+//!
 //! openconnect's output reaches the machine as [`Input::Signal`]s (task 007). Only `Running`
 //! takes them: `Connected { ip }` sets the reported address and its time; the first failure
 //! signal of the run (`AuthFailed`, `CertUntrusted`, `CertMismatch`, `CookieRejected`) becomes the
 //! `Exited` reason when the child ends on its own; `SessionCookie` (task 008) yields
 //! [`Effect::IssueCookie`] and changes nothing else. Every other (phase, signal) pair — including
 //! `Starting` (before the password is written), `Stopping`, `Idle`, `Exited` and a second failure
-//! signal — changes nothing and adds one to [`Machine::ignored_signals`].
+//! signal, and `Suspended` — changes nothing and adds one to [`Machine::ignored_signals`].
 //!
-//! The fingerprint probe (task 013) shares the one slot: `Idle` / `Exited` + `Probe` → `Probing`
+//! The fingerprint probe (task 013) shares the one slot: `Idle` / `Exited` / `Suspended` (task
+//! 014: left as by a `Connect`) + `Probe` → `Probing`
 //! ([`Effect::StartProbe`]); `Probe` in `Starting` / `Running` / `Stopping` → `AlreadyConnected`;
-//! `Probe` or `Connect` in `Probing` → `Busy`; `Disconnect` in `Probing` → `NotConnected`;
+//! `Probe` or `Connect` in `Probing` → `Busy`; `Disconnect`, `Suspend` and `Kick` in `Probing` →
+//! `NotConnected` (task 014: no Tunnel to suspend or kick);
 //! `Status` in `Probing` → `Idle`; `Shutdown` in `Probing` → [`Effect::StopProbe`], and its
 //! `ProbeFinished` then replies `ProbeFailed { Shutdown }` and ends the shutdown;
 //! `ProbeFinished` replies `Fingerprint`, `ProbeFailed` or `Refused` by [`ProbeEnd`] and goes to
@@ -27,16 +43,17 @@
 //! any other phase, change nothing. `Probing`'s wire state is `Idle`.
 //!
 //! Wire states ([`Machine::status`]): `Idle`; `Starting` and `Running` without an address →
-//! `Connecting`; `Running` with one → `Connected`; `Stopping` → `Disconnecting`; `Exited`. After
+//! `Connecting`; `Running` with one → `Connected`; `Stopping` → `Disconnecting`; `Exited`;
+//! `Suspended`. After
 //! each input whose transition changes the wire state, [`Machine::handle`] returns
 //! [`Effect::Publish`] with the new state as its last effect, and only then.
 
 use std::net::IpAddr;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::credentials::SessionCookie;
 use crate::ipc::{
-    ExitKind, ExitReason, ProbeFailure, Reply, Teardown, TunnelError, TunnelState,
+    ExitKind, ExitReason, ProbeFailure, Reply, SuspendHow, Teardown, TunnelError, TunnelState,
     UnavailableReason,
 };
 use crate::openconnect::Signal;
@@ -63,6 +80,11 @@ pub enum ProbeEnd {
     /// The spawn failed; no child exists.
     SpawnFailed,
 }
+/// How long a `Suspend` waits after SIGHUP before sending SIGTERM (task 014).
+pub const SIGHUP_WAIT: Duration = Duration::from_secs(5);
+
+/// A `Kick` within this time of the last SIGUSR2 is refused with `Busy` (task 014).
+pub const KICK_INTERVAL: Duration = Duration::from_secs(2);
 
 /// Identifies the caller of one command; its reply carries the same ticket.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -71,6 +93,8 @@ pub struct Ticket(pub u64);
 /// A teardown stage: which signal was sent last.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Stage {
+    /// SIGHUP sent (a `Suspend`, task 014).
+    Hup,
     /// SIGINT sent.
     Int,
     /// SIGTERM sent.
@@ -82,9 +106,19 @@ pub enum Stage {
 impl Stage {
     const fn teardown(self) -> Teardown {
         match self {
-            Self::Int => Teardown::Clean,
+            Self::Hup | Self::Int => Teardown::Clean,
             Self::Term => Teardown::Terminated,
             Self::Kill => Teardown::Killed,
+        }
+    }
+
+    /// A `Suspend`'s answer at this stage. A suspend starts at `Hup`; `Int` never holds a
+    /// suspender (a Disconnect refuses them), and maps like `Hup`.
+    const fn suspend_how(self) -> SuspendHow {
+        match self {
+            Self::Hup | Self::Int => SuspendHow::Hangup,
+            Self::Term => SuspendHow::Terminated,
+            Self::Kill => SuspendHow::Killed,
         }
     }
 }
@@ -121,6 +155,18 @@ pub enum Input {
     Status {
         /// The caller.
         ticket: Ticket,
+    },
+    /// A `Suspend` (task 014).
+    Suspend {
+        /// The caller.
+        ticket: Ticket,
+    },
+    /// A `Kick` (task 014).
+    Kick {
+        /// The caller.
+        ticket: Ticket,
+        /// The actor's monotonic now.
+        now: Instant,
     },
     /// The Helper is stopping (SIGINT/SIGTERM).
     Shutdown,
@@ -173,6 +219,12 @@ pub enum Effect {
     SetTimer(Stage),
     /// Disarm the teardown timer.
     CancelTimer,
+    /// Send SIGUSR2 to the child the actor holds and answer `ticket`: `Kicked` when it was
+    /// sent, `Refused { NotConnected }` when no child was left to signal (task 014).
+    Kick {
+        /// The caller.
+        ticket: Ticket,
+    },
     /// Log the SIGKILL as a warning.
     WarnKilled,
     /// Shutdown finished: no child is left.
@@ -196,6 +248,7 @@ enum Phase {
         profile_id: ProfileId,
         connector: Ticket,
         waiters: Vec<Ticket>,
+        suspenders: Vec<Ticket>,
         shutdown: bool,
         failed: bool,
     },
@@ -208,6 +261,7 @@ enum Phase {
         profile_id: ProfileId,
         stage: Stage,
         waiters: Vec<Ticket>,
+        suspenders: Vec<Ticket>,
         shutdown: bool,
     },
     Exited {
@@ -220,6 +274,10 @@ enum Phase {
         connector: Ticket,
         shutdown: bool,
     },
+    Suspended {
+        profile_id: ProfileId,
+        at: u64,
+    },
 }
 
 /// The Tunnel state machine. See the module docs.
@@ -227,6 +285,7 @@ enum Phase {
 pub struct Machine {
     phase: Phase,
     ignored_signals: u64,
+    last_kick: Option<Instant>,
 }
 
 impl Default for Machine {
@@ -250,6 +309,7 @@ impl Machine {
         Self {
             phase: Phase::Idle,
             ignored_signals: 0,
+            last_kick: None,
         }
     }
 
@@ -285,11 +345,15 @@ impl Machine {
         let phase = std::mem::replace(&mut self.phase, Phase::Idle);
         let (next, effects) = match (phase, input) {
             // Connect.
-            (Phase::Idle | Phase::Exited { .. }, Input::Connect { ticket, profile_id }) => (
+            (
+                Phase::Idle | Phase::Exited { .. } | Phase::Suspended { .. },
+                Input::Connect { ticket, profile_id },
+            ) => (
                 Phase::Starting {
                     profile_id,
                     connector: ticket,
                     waiters: Vec::new(),
+                    suspenders: Vec::new(),
                     shutdown: false,
                     failed: false,
                 },
@@ -300,8 +364,12 @@ impl Machine {
                 Input::Connect { ticket, .. } | Input::Probe { ticket },
             ) => (p, vec![refused(ticket, TunnelError::AlreadyConnected)]),
 
-            // The fingerprint probe (task 013).
-            (Phase::Idle | Phase::Exited { .. }, Input::Probe { ticket }) => (
+            // The fingerprint probe (task 013). A parked `Suspended` session (task 014) is left
+            // by a probe as by a `Connect`.
+            (
+                Phase::Idle | Phase::Exited { .. } | Phase::Suspended { .. },
+                Input::Probe { ticket },
+            ) => (
                 Phase::Probing {
                     connector: ticket,
                     shutdown: false,
@@ -352,6 +420,7 @@ impl Machine {
                     profile_id,
                     connector,
                     waiters,
+                    suspenders,
                     shutdown,
                     failed: false,
                 },
@@ -359,15 +428,31 @@ impl Machine {
             ) => {
                 let mut effects = vec![reply(connector, Reply::Connecting { profile_id })];
                 if waiters.is_empty() && !shutdown {
-                    (
-                        Phase::Running {
-                            profile_id,
-                            link: None,
-                            failure: None,
-                        },
-                        effects,
-                    )
+                    if suspenders.is_empty() {
+                        (
+                            Phase::Running {
+                                profile_id,
+                                link: None,
+                                failure: None,
+                            },
+                            effects,
+                        )
+                    } else {
+                        effects.push(Effect::Signal(Stage::Hup));
+                        effects.push(Effect::SetTimer(Stage::Hup));
+                        (
+                            Phase::Stopping {
+                                profile_id,
+                                stage: Stage::Hup,
+                                waiters,
+                                suspenders,
+                                shutdown,
+                            },
+                            effects,
+                        )
+                    }
                 } else {
+                    effects.extend(not_connected(&suspenders));
                     effects.push(Effect::Signal(Stage::Int));
                     effects.push(Effect::SetTimer(Stage::Int));
                     (
@@ -375,6 +460,7 @@ impl Machine {
                             profile_id,
                             stage: Stage::Int,
                             waiters,
+                            suspenders: Vec::new(),
                             shutdown,
                         },
                         effects,
@@ -385,6 +471,7 @@ impl Machine {
                 Phase::Starting {
                     connector,
                     waiters,
+                    suspenders,
                     shutdown,
                     failed: false,
                     ..
@@ -401,6 +488,7 @@ impl Machine {
                 };
                 let mut effects = vec![refused(connector, error)];
                 effects.extend(not_connected(&waiters));
+                effects.extend(not_connected(&suspenders));
                 if shutdown {
                     effects.push(Effect::ShutdownDone);
                 }
@@ -411,6 +499,7 @@ impl Machine {
                     profile_id,
                     connector,
                     waiters,
+                    suspenders,
                     shutdown,
                     failed: false,
                 },
@@ -420,6 +509,7 @@ impl Machine {
                     profile_id,
                     connector,
                     waiters,
+                    suspenders,
                     shutdown,
                     failed: true,
                 },
@@ -432,6 +522,7 @@ impl Machine {
                 Phase::Starting {
                     profile_id,
                     waiters,
+                    suspenders,
                     shutdown,
                     failed: true,
                     ..
@@ -442,6 +533,7 @@ impl Machine {
                 },
             ) => {
                 let mut effects = not_connected(&waiters);
+                effects.extend(not_connected(&suspenders));
                 if shutdown {
                     effects.push(Effect::ShutdownDone);
                 }
@@ -462,6 +554,7 @@ impl Machine {
                     profile_id,
                     stage: Stage::Int,
                     waiters: vec![ticket],
+                    suspenders: Vec::new(),
                     shutdown: false,
                 },
                 vec![Effect::Signal(Stage::Int), Effect::SetTimer(Stage::Int)],
@@ -471,6 +564,7 @@ impl Machine {
                     profile_id,
                     connector,
                     mut waiters,
+                    suspenders,
                     shutdown,
                     failed,
                 },
@@ -482,10 +576,37 @@ impl Machine {
                         profile_id,
                         connector,
                         waiters,
+                        suspenders,
                         shutdown,
                         failed,
                     },
                     vec![],
+                )
+            }
+            // A Disconnect joining a suspend still at SIGHUP: the user action wins; the
+            // suspend is abandoned and the logoff signal is sent.
+            (
+                Phase::Stopping {
+                    profile_id,
+                    stage: Stage::Hup,
+                    waiters,
+                    suspenders,
+                    shutdown,
+                },
+                Input::Disconnect { ticket },
+            ) if waiters.is_empty() => {
+                let mut effects = not_connected(&suspenders);
+                effects.push(Effect::Signal(Stage::Int));
+                effects.push(Effect::SetTimer(Stage::Int));
+                (
+                    Phase::Stopping {
+                        profile_id,
+                        stage: Stage::Int,
+                        waiters: vec![ticket],
+                        suspenders: Vec::new(),
+                        shutdown,
+                    },
+                    effects,
                 )
             }
             (
@@ -493,6 +614,7 @@ impl Machine {
                     profile_id,
                     stage,
                     mut waiters,
+                    suspenders,
                     shutdown,
                 },
                 Input::Disconnect { ticket },
@@ -503,12 +625,104 @@ impl Machine {
                         profile_id,
                         stage,
                         waiters,
+                        suspenders: Vec::new(),
                         shutdown,
+                    },
+                    not_connected(&suspenders),
+                )
+            }
+            // No child runs; the user action ends the suspend (task 014, D5).
+            (Phase::Suspended { .. }, Input::Disconnect { ticket }) => (
+                Phase::Idle,
+                vec![reply(
+                    ticket,
+                    Reply::Disconnected {
+                        how: Teardown::Clean,
+                    },
+                )],
+            ),
+
+            // Suspend (task 014).
+            (Phase::Running { profile_id, .. }, Input::Suspend { ticket }) => (
+                Phase::Stopping {
+                    profile_id,
+                    stage: Stage::Hup,
+                    waiters: Vec::new(),
+                    suspenders: vec![ticket],
+                    shutdown: false,
+                },
+                vec![Effect::Signal(Stage::Hup), Effect::SetTimer(Stage::Hup)],
+            ),
+            (
+                Phase::Starting {
+                    profile_id,
+                    connector,
+                    waiters,
+                    mut suspenders,
+                    shutdown,
+                    failed,
+                },
+                Input::Suspend { ticket },
+            ) => {
+                suspenders.push(ticket);
+                (
+                    Phase::Starting {
+                        profile_id,
+                        connector,
+                        waiters,
+                        suspenders,
+                        shutdown,
+                        failed,
                     },
                     vec![],
                 )
             }
             (
+                Phase::Stopping {
+                    profile_id,
+                    stage,
+                    waiters,
+                    mut suspenders,
+                    shutdown,
+                },
+                Input::Suspend { ticket },
+            ) if waiters.is_empty() && !suspenders.is_empty() => {
+                suspenders.push(ticket);
+                (
+                    Phase::Stopping {
+                        profile_id,
+                        stage,
+                        waiters,
+                        suspenders,
+                        shutdown,
+                    },
+                    vec![],
+                )
+            }
+            // Kick (task 014): only with an address, at most once per `KICK_INTERVAL`.
+            (p @ Phase::Running { link: Some(_), .. }, Input::Kick { ticket, now }) => {
+                let busy = self
+                    .last_kick
+                    .is_some_and(|last| now.saturating_duration_since(last) < KICK_INTERVAL);
+                if busy {
+                    (p, vec![refused(ticket, TunnelError::Busy)])
+                } else {
+                    self.last_kick = Some(now);
+                    (p, vec![Effect::Kick { ticket }])
+                }
+            }
+            // Kick in every other phase (the default branch refuses, `Probing` included);
+            // Suspend and Disconnect with no Tunnel to act on.
+            (
+                p @ (Phase::Idle
+                | Phase::Exited { .. }
+                | Phase::Suspended { .. }
+                | Phase::Stopping { .. }
+                | Phase::Probing { .. }),
+                Input::Suspend { ticket },
+            )
+            | (p, Input::Kick { ticket, .. })
+            | (
                 p @ (Phase::Idle | Phase::Exited { .. } | Phase::Probing { .. }),
                 Input::Disconnect { ticket },
             ) => (p, vec![refused(ticket, TunnelError::NotConnected)]),
@@ -535,12 +749,13 @@ impl Machine {
             ),
             (
                 Phase::Stopping {
+                    profile_id,
                     stage,
                     waiters,
+                    suspenders,
                     shutdown,
-                    ..
                 },
-                Input::ChildExited { .. },
+                Input::ChildExited { at, .. },
             ) => {
                 let mut effects = vec![Effect::CancelTimer];
                 effects.extend(waiters.iter().map(|&t| {
@@ -551,26 +766,42 @@ impl Machine {
                         },
                     )
                 }));
+                effects.extend(suspenders.iter().map(|&t| {
+                    reply(
+                        t,
+                        Reply::Suspended {
+                            how: stage.suspend_how(),
+                        },
+                    )
+                }));
                 if shutdown {
                     effects.push(Effect::ShutdownDone);
                 }
-                (Phase::Idle, effects)
+                // Suspenders are only kept while no Disconnect waits.
+                let next = if suspenders.is_empty() {
+                    Phase::Idle
+                } else {
+                    Phase::Suspended { profile_id, at }
+                };
+                (next, effects)
             }
 
             // Teardown deadlines.
             (
                 Phase::Stopping {
                     profile_id,
-                    stage: Stage::Int,
+                    stage: Stage::Int | Stage::Hup,
                     waiters,
+                    suspenders,
                     shutdown,
                 },
-                Input::Deadline(Stage::Int),
+                Input::Deadline(Stage::Int | Stage::Hup),
             ) => (
                 Phase::Stopping {
                     profile_id,
                     stage: Stage::Term,
                     waiters,
+                    suspenders,
                     shutdown,
                 },
                 vec![Effect::Signal(Stage::Term), Effect::SetTimer(Stage::Term)],
@@ -580,6 +811,7 @@ impl Machine {
                     profile_id,
                     stage: Stage::Term,
                     waiters,
+                    suspenders,
                     shutdown,
                 },
                 Input::Deadline(Stage::Term),
@@ -588,6 +820,7 @@ impl Machine {
                     profile_id,
                     stage: Stage::Kill,
                     waiters,
+                    suspenders,
                     shutdown,
                 },
                 vec![Effect::Signal(Stage::Kill), Effect::WarnKilled],
@@ -604,14 +837,16 @@ impl Machine {
             }
 
             // Shutdown.
-            (p @ (Phase::Idle | Phase::Exited { .. }), Input::Shutdown) => {
-                (p, vec![Effect::ShutdownDone])
-            }
+            (
+                p @ (Phase::Idle | Phase::Exited { .. } | Phase::Suspended { .. }),
+                Input::Shutdown,
+            ) => (p, vec![Effect::ShutdownDone]),
             (Phase::Running { profile_id, .. }, Input::Shutdown) => (
                 Phase::Stopping {
                     profile_id,
                     stage: Stage::Int,
                     waiters: Vec::new(),
+                    suspenders: Vec::new(),
                     shutdown: true,
                 },
                 vec![Effect::Signal(Stage::Int), Effect::SetTimer(Stage::Int)],
@@ -621,6 +856,7 @@ impl Machine {
                     profile_id,
                     connector,
                     waiters,
+                    suspenders,
                     failed,
                     ..
                 },
@@ -630,6 +866,7 @@ impl Machine {
                     profile_id,
                     connector,
                     waiters,
+                    suspenders,
                     shutdown: true,
                     failed,
                 },
@@ -640,6 +877,7 @@ impl Machine {
                     profile_id,
                     stage,
                     waiters,
+                    suspenders,
                     ..
                 },
                 Input::Shutdown,
@@ -648,6 +886,7 @@ impl Machine {
                     profile_id,
                     stage,
                     waiters,
+                    suspenders,
                     shutdown: true,
                 },
                 vec![],
@@ -774,6 +1013,10 @@ fn state_of(phase: &Phase) -> TunnelState {
             at: *at,
             was_connected: *was_connected,
         },
+        Phase::Suspended { profile_id, at } => TunnelState::Suspended {
+            profile_id: *profile_id,
+            at: *at,
+        },
     }
 }
 
@@ -783,6 +1026,10 @@ fn not_connected(waiters: &[Ticket]) -> Vec<Effect> {
         .map(|&t| refused(t, TunnelError::NotConnected))
         .collect()
 }
+
+#[cfg(test)]
+#[path = "tunnel_suspend_tests.rs"]
+mod suspend_tests;
 
 #[cfg(test)]
 mod tests {
@@ -1593,6 +1840,13 @@ mod tests {
             v.push(sig(s, i as u64 % 2));
         }
         v.push(Input::Probe { ticket: T2 });
+        // Task 014 inputs (merge): the one-slot proptests also cover them with `Probing`.
+        v.push(Input::Suspend { ticket: T3 });
+        v.push(Input::Kick {
+            ticket: T3,
+            now: Instant::now(),
+        });
+        v.push(Input::Deadline(Stage::Hup));
         for e in every_probe_end() {
             v.push(Input::ProbeFinished(e));
         }

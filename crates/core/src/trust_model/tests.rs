@@ -724,6 +724,37 @@ fn pin_is_paired_with_its_presenter() {
             End::Nothing(vec![]),
         ),
         (
+            "exit: suspended for sleep, server edited, the wake's frame (task 014)",
+            vec![
+                (built_for(P1, A), pinned_a.clone()),
+                (
+                    TrustInput::State(TunnelState::Suspended {
+                        profile_id: id(P1),
+                        at: 1,
+                    }),
+                    pinned_a.clone(),
+                ),
+                (built_for(P1, B), pinned_b.clone()),
+                (cert(2), pinned_b.clone()),
+            ],
+            End::Alert(B),
+        ),
+        (
+            "exit: suspended for sleep, no frame since (task 014)",
+            vec![
+                (built_for(P1, A), pinned_a.clone()),
+                (
+                    TrustInput::State(TunnelState::Suspended {
+                        profile_id: id(P1),
+                        at: 1,
+                    }),
+                    pinned_a.clone(),
+                ),
+                (cert(2), pinned_a.clone()),
+            ],
+            End::Nothing(vec![]),
+        ),
+        (
             "exit: a Disconnect of another Profile keeps the frame",
             vec![
                 (built_for(P1, A), pinned_a.clone()),

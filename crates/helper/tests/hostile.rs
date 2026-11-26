@@ -177,6 +177,46 @@ fn hostile_shapes_after_a_valid_hello_get_their_error() {
     }
 }
 
+/// Task 014 AC8 / §8b G1a: `Suspend` and `Kick` with an extra field are `Malformed`; before
+/// `Hello` they are `OutOfOrder`; each closes and the Helper keeps serving.
+#[test]
+fn suspend_and_kick_hostile_shapes() {
+    let helper = Helper::start(&[]);
+    for name in ["Suspend", "Kick"] {
+        for extra in [
+            r#""pid":1"#,
+            r#""signal":"KILL""#,
+            r#""target":"/bin/sh""#,
+            r#""x_test_only_014":true"#,
+        ] {
+            let body = format!(r#"{{"type":"{name}",{extra}}}"#);
+            let mut s = helper.connect();
+            send_raw(&mut s, &hello_frame());
+            assert!(read_reply(&mut s).is_some());
+            send_raw(&mut s, &frame(body.as_bytes()));
+            assert_eq!(
+                read_reply(&mut s),
+                Some(Reply::Error {
+                    code: IpcError::Malformed
+                }),
+                "{body}"
+            );
+            assert_eof(&mut s);
+        }
+        let mut s = helper.connect();
+        send_raw(&mut s, &frame(format!(r#"{{"type":"{name}"}}"#).as_bytes()));
+        assert_eq!(
+            read_reply(&mut s),
+            Some(Reply::Error {
+                code: IpcError::OutOfOrder
+            }),
+            "{name} before Hello"
+        );
+        assert_eof(&mut s);
+        helper.assert_serves();
+    }
+}
+
 #[test]
 fn frame_of_exactly_max_len_is_served() {
     let helper = Helper::start(&[]);

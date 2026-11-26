@@ -256,6 +256,8 @@ fn log_reply(peer_uid: u32, reply: &Reply) {
             tracing::warn!(event = "tunnel_refused", peer_uid, error = ?error);
         }
         Reply::Error { code } => tracing::warn!(event = "refused", peer_uid, code = ?code),
+        Reply::Suspended { how } => tracing::info!(event = "suspended", peer_uid, how = ?how),
+        Reply::Kicked {} => tracing::info!(event = "kicked", peer_uid),
         Reply::CookieIssued { profile_id, .. } => {
             tracing::debug!(event = "cookie_sent", peer_uid, profile_id = %profile_id);
         }

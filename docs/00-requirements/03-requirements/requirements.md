@@ -135,7 +135,7 @@ item n of its _Features_ list.
 | FR-CONN-001 | Connect and disconnect through the Helper, with clean teardown (SIGINT → wait → SIGTERM) so routes and DNS are restored | §F4 | p01-mvp | 006, 009 | Implemented |
 | FR-RECON-001 | Short drops handled by openconnect's own `--reconnect-timeout` | §F5 | p01-mvp | 005 | Implemented |
 | FR-RECON-002 | On unexpected Tunnel exit, retry with exponential backoff and jitter (e.g. 2 s → 60 s cap), reusing the Session cookie first, then full authentication | §F5 | p01-mvp | 008, 010 | Implemented |
-| FR-RECON-003 | Re-check on network change and on wake; disconnect cleanly before sleep | §F5 | p01-mvp | 014 | Planned |
+| FR-RECON-003 | Re-check on network change and on wake; disconnect cleanly before sleep | §F5 | p01-mvp | 014 | Implemented |
 | FR-RECON-004 | Give up after N failures or on authentication rejection, and notify | §F5 | p01-mvp | 010, 015 | Planned |
 | FR-CERT-001 | First connect shows the Server fingerprint, stores it in the Profile and passes `--servercert`; a mismatch warns loudly | §F6 | p01-mvp | 007, 013 | Planned |
 | FR-NOTIF-001 | Notifications for connected, disconnected, reconnecting and failed (with reason) | §F7 | p01-mvp | 015 | Planned |

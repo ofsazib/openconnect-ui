@@ -4,7 +4,7 @@
 //! by one JSON object, internally tagged by `type` (in a request, `type` is the first key), with
 //! unknown fields refused. A connection opens with [`Request::Hello`] carrying
 //! [`PROTOCOL_VERSION`]; the commands after it are `Ping`, `Connect`, `Disconnect`, `Status`,
-//! `Subscribe` and `ProbeFingerprint` (task 013) (closed list, [`KNOWN_REQUESTS`]). `Subscribe` turns the connection into a one-way
+//! `Subscribe`, `ProbeFingerprint` (task 013), `Suspend` and `Kick` (task 014) (closed list, [`KNOWN_REQUESTS`]). `Subscribe` turns the connection into a one-way
 //! stream of [`Reply::StateChanged`] events, the current state first, and of
 //! [`Reply::CookieIssued`] events (task 008); at most [`MAX_SUBSCRIBERS`]
 //! at once, and one more than [`SUBSCRIBER_QUEUE`] events behind is sent `Error { Lagged }`. A protocol refusal is a [`Reply::Error`] holding an
@@ -32,7 +32,8 @@ pub use secret::{Secret, WirePassword};
 pub use session::{ClientSession, ClientStep, ServerSession, SessionFailure, Step, TunnelCommand};
 pub use socket_path::{MAX_SOCKET_PATH_BYTES, SocketPath, SocketPathError};
 pub use tunnel::{
-    ExitKind, ExitReason, ProbeFailure, Teardown, TunnelError, TunnelState, UnavailableReason,
+    ExitKind, ExitReason, ProbeFailure, SuspendHow, Teardown, TunnelError, TunnelState,
+    UnavailableReason,
 };
 pub use wire::{InvalidProfile, ProfileWire};
 

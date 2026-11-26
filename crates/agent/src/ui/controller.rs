@@ -31,6 +31,11 @@
 //! before the frame is written) and each user `Disconnect` of a Profile go to the flow, which
 //! pairs a certificate `Exited` only with the one server of that Profile's frames.
 //!
+//! Task 014: [`Controller::new`] starts each [`SystemMonitor`] (sleep/wake, network path) with a
+//! [`SystemSink`] to the Reconnect policy driver; [`Controller::shutdown`] drops their guards
+//! first. A monitor that fails to start is logged (`system_monitor_failed`) and the app runs
+//! without it.
+//!
 //! It also owns the password prompt's state (task 012): an [`Effect::AskPassword`] opens it
 //! (or reuses the open one); its `Connect` becomes a click of the menu model
 //! ([`UiModel::begin_prompt_connect`]) sent through `Controller::connect` with the typed
@@ -75,6 +80,7 @@ use crate::runtime::login_item_worker::LoginItemWorker;
 use crate::runtime::probe::{ProbeOutcome, probe_task};
 use crate::runtime::reconnect::{Clock, DriverDeps, DriverMsg, DriverSender, reconnect_driver};
 use crate::runtime::settings_worker::{ProfileRepo, SettingsWorker};
+use crate::runtime::system::{MonitorGuard, SystemMonitor, SystemSink};
 use crate::runtime::{UiMsg, UiSink, spawn_traced};
 
 /// How long [`Controller::shutdown`] lets the runtime's tasks finish.
@@ -147,6 +153,11 @@ pub struct ControllerDeps<C: Clock> {
     /// The cancelled-drop marker's directory (`~/Library/Application Support/<bundle id>/` in
     /// the app); `None` keeps a `Cancel reconnect` for this run only.
     pub marker_dir: Option<PathBuf>,
+    /// The sleep/wake and network monitors (task 014; the macOS adapters in the app, fakes or
+    /// none in tests).
+    pub monitors: Vec<Box<dyn SystemMonitor>>,
+    /// How long the will-sleep `Suspend` waits for its reply (`SUSPEND_WAIT` in the app).
+    pub suspend_wait: Duration,
 }
 
 /// The menu's controller. See the module docs.
@@ -172,6 +183,7 @@ pub struct Controller {
     trust: TrustModel,
     trust_wish: WindowWish,
     trust_shown: bool,
+    monitors: Vec<Box<dyn MonitorGuard>>,
     prompt: PromptState,
     prompt_wish: WindowWish,
 }
@@ -234,11 +246,23 @@ impl Controller {
                     clock: deps.clock,
                     random: deps.random,
                     marker_dir: deps.marker_dir,
+                    suspend_wait: deps.suspend_wait,
                 },
                 driver_rx,
                 driver_tx.clone(),
             ),
         );
+        let mut monitors = Vec::new();
+        for monitor in deps.monitors {
+            match monitor.start(SystemSink::new(driver_tx.clone())) {
+                Ok(guard) => monitors.push(guard),
+                Err(e) => tracing::warn!(
+                    event = "system_monitor_failed",
+                    monitor = monitor.name(),
+                    error = %e
+                ),
+            }
+        }
         let entries = deps.profiles.iter().map(ProfileEntry::of).collect();
         Ok(Self {
             model: UiModel::new(entries, deps.profiles_unreadable, deps.now),
@@ -262,6 +286,7 @@ impl Controller {
             trust: TrustModel::new(),
             trust_wish: WindowWish::None,
             trust_shown: false,
+            monitors,
             prompt: PromptState::new(),
             prompt_wish: WindowWish::None,
         })
@@ -808,13 +833,15 @@ impl Controller {
         }
     }
 
-    /// Stops the workers: drops the Settings state and joins the Settings worker and then the
-    /// login-item worker (their queued jobs run first), ends the subscription, shuts the runtime down (its tasks are dropped,
-    /// with their keeper senders), then drains and joins the cookie keeper, so every queued
+    /// Stops the workers: stops the system monitors (task 014), ends the subscription, drops the
+    /// Settings state and the password prompt (task 012), joins the Settings worker and then the
+    /// login-item worker (their queued jobs run first), shuts the runtime down (its tasks are
+    /// dropped, with their keeper senders), then drains and joins the cookie keeper, so every queued
     /// cookie delete (the `UserDisconnect` of `Disconnect and Quit`) runs before this returns.
     /// Runs on the main thread at exit; a Keychain prompt raised by a queued delete holds it.
     /// Returns the keeper's state (`None` when its thread panicked).
     pub fn shutdown(mut self) -> Option<KeeperCore> {
+        self.monitors.clear();
         let _ = self.shutdown_tx.send(true);
         self.settings = None;
         self.prompt.on_quit();

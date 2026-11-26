@@ -13,7 +13,7 @@
 //! | `StateChanged{state}` | `keeper_msg` when `Some` | `State(state)` | no |
 //! | `CookieIssued` | `Issued` | none | no |
 //! | `Error{Lagged}`, `Error{TooManySubscribers}` | — | none | yes, after backoff |
-//! | any other reply (`Error` with another code, `Hello`, `Pong`, `Connecting`, `Disconnected`, `Status`, `Refused`, `Fingerprint`, `ProbeFailed`) | — | `HelperDown` | yes, after backoff |
+//! | any other reply (`Error` with another code, `Hello`, `Pong`, `Connecting`, `Disconnected`, `Status`, `Refused`, `Fingerprint`, `ProbeFailed`, `Suspended`, `Kicked`) | — | `HelperDown` | yes, after backoff |
 //! | a decode error, an ack other than `Hello{2}`, EOF, an I/O error, a connect failure, the deadline | — | `HelperDown` | yes, after backoff |
 //!
 //! `HelperDown` is sent once per outage (not again until a `StateChanged` was delivered). Each
@@ -265,7 +265,9 @@ const fn step_of(reply: &Reply) -> Step {
         | Reply::Status { .. }
         | Reply::Refused { .. }
         | Reply::Fingerprint { .. }
-        | Reply::ProbeFailed { .. } => Step::Down,
+        | Reply::ProbeFailed { .. }
+        | Reply::Suspended { .. }
+        | Reply::Kicked {} => Step::Down,
     }
 }
 
