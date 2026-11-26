@@ -8,7 +8,7 @@ epic: MVP: menu bar, Profiles, Keychain, connect and auto-reconnect
 parent:
 depends_on: [009]
 spec_refs: [docs/00-requirements/01-interface-specs/openconnect-ui-requirements-v1.md, docs/01-technical-specs/01-architecture/openconnect-ui-technical-specification-v01.md] # spec §F1 (Settings…), §F2, §F3; tech §4; architecture.md _Data_; app.md _Menu-bar app_, _Windows_
-adr_refs: [0001, 0002]
+adr_refs: [0001, 0002, 0004, 0005]
 fr_refs: [FR-PROF-001, FR-CRED-002, FR-MENU-002]
 security_sensitive: true # credentials: the window takes a password and stores/deletes Keychain items
 data_loss: false
@@ -70,7 +70,7 @@ first`).
   `Forget password` disabled when nothing is stored; edit controls disabled in read-only mode.
   Confirmation prompts are egui modal dialogs with the default button on Return and Cancel on
   Escape.
-- Platform code: none new beyond 004's Keychain adapter; window via `eframe`/`egui` integrated
+- Platform code: none new beyond 004's Keychain adapter; window via `egui` (`egui-winit` + `egui-wgpu`, ADR 0005) integrated
   with the Agent's existing winit event loop (one loop on the main thread; the window is created
   on demand and destroyed on close, so the idle Agent has no window).
 - Threads: rendering on the main thread from a `SettingsState` view model; store and Keychain
@@ -82,7 +82,7 @@ first`).
 - OS states: Agent quits with the window open → unsaved changes are discarded without a prompt
   (Quit's own alert covers the Tunnel); store becomes read-only while open → banner, controls
   disabled.
-- Accessibility: egui with AccessKit enabled (eframe's `accesskit` feature): every control has a
+- Accessibility: egui with AccessKit enabled (egui-winit's `accesskit` feature): every control has a
   label, Tab moves through the fields in visual order, Return triggers Save when the form has
   focus, Escape closes dialogs.
 
@@ -134,6 +134,17 @@ first`).
   1. egui windows look less native than AppKit (ADR 0002).
   2. An external edit of `profiles.toml` while the window is open is overwritten on Save (001
      Known limit 1).
+  3. egui keeps transient plaintext copies of typed text (input events, the TextEdit undoer before it is cleared each frame) that are freed without zeroizing; process memory only.
+  4. The retry set of failed Keychain deletes lives in the Agent process; after a quit the orphan item stays until the Profile is deleted (`delete_all_for_profile`).
+  5. A failed move (`get(old)`/`set(new)`) leaves the password under the old username; it is unused until the username is changed back or the Profile is deleted.
+  6. A directory-fsync failure after the rename (001 `AfterRename`) reports `Not saved` though the file was replaced; the Keychain steps are skipped and the next Save repeats them.
+  7. Delete is checked against the active Profile when confirmed; a Connect chosen from the menu in the moment before the worker runs can start a Tunnel for a Profile being deleted (the menu then shows 009's `Disconnect` item for the unknown Profile).
+  8. Forget or a username change while the Profile's Tunnel is up: a Session cookie the Helper issues later in that connection is stored again by the cookie keeper.
+  9. Checked constant: wgpu 30.0.2's native adapter and device futures are ready on first poll (src/backend/wgpu_core.rs returns ready(..)); a wgpu bump must re-check it. If one is not ready, the window does not open (settings_window_failed, reason gpu_not_ready).
+  10. A Keychain prompt during a job keeps the form disabled until it returns (frames continue).
+  11. Opening the Settings window creates the wgpu device, surface and egui renderer on the main thread (a one-off at open, not per frame); the tray's menu is unresponsive for that moment.
+  12. Quit joins the settings-worker thread (queued jobs run first); a job waiting on a Keychain prompt or a stalled profiles.toml write delays the exit until it returns.
+  13. A retried StaleItem::Cookie(id) delete removes the Profile's current Session cookie, which may be one the cookie keeper stored after the failure; the next connect then runs full authentication.
 
 ## 8b. Hostile shapes
 
@@ -158,7 +169,7 @@ first`).
   test gains rows).
 - 000.01's winit event loop: egui is added to it, not a second loop; `tray_quit.rs` still passes.
 - 001's store errors and 004/008's credential calls are used as they are.
-- New crates (`eframe`/`egui`, `accesskit`) must pass `make security`; idle RSS (017) is
+- New crates (`egui`, `egui-winit`, `egui-wgpu`, `wgpu`, `accesskit_winit`; `epaint_default_fonts` under ADR 0004) must pass `make security`; idle RSS (017) is
   measured with the window closed.
 
 ## 10. Implementation Notes (optional)
@@ -210,5 +221,5 @@ first`).
 - §F3: password per Profile in the Keychain (service = bundle id, account = `profile-id:username`);
   "Remember password" toggle; "Forget password" action; prompt when none stored or auth fails.
 - architecture.md _Data_: Keychain items removed by "Forget password" or Profile deletion.
-- ADR 0002: windows with eframe/egui, rendered from the Agent's state value; revisit if native
+- ADR 0002 (superseded by 0005: egui on the Agent's loop, no eframe): windows rendered from the Agent's state value; revisit if native
   accessibility or look is needed.
