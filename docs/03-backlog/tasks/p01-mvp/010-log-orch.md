@@ -29,6 +29,8 @@ task: 010 · branch: task/010-reconnect-policy-with-backoff-session-cookie-first
 | 2026-11-26 18:18 | 5    | orchestrator                                 | Changes Requested; round 4 small                     |          |                         |         |                                                                                                                                                                                                                                                                                                                                                                           |
 | 2026-11-26 18:18 | 2    | orchestrator                                 | In Progress (round 4)                                |          |                         |         |                                                                                                                                                                                                                                                                                                                                                                           |
 | 2026-11-26 18:22 | 3    | task-implementer (Opus, fix small, resumed)  | green                                                |          | 010-log-imp-r4.md       | 379e845 | `Input::ProfileGone` → Idle, no marker, CancelAttempt for a running attempt; T8b, T27 4×16, T20m rows; 63 tests, `make security` 0                                                                                                                                                                                                                                        |
+| 2026-11-26 18:25 | 4    | task-reviewer (Opus, scoped, resumed)        | PASS (scoped)                                        | 11m      | 010-log-rev-r4.md       | fa11cb2 | r3 F1 fixed, siblings green, 3 extra probes pass; closes the small round → task PASS, pass_sha fa11cb2                                                                                                                                                                                                                                                                    |
+| 2026-11-26 18:25 | 6    | orchestrator                                 | In Review; archived to dev-done/p01-mvp              |          |                         |         |                                                                                                                                                                                                                                                                                                                                                                           |
 
 ## Decisions
 
@@ -60,6 +62,8 @@ task: 010 · branch: task/010-reconnect-policy-with-backoff-session-cookie-first
 - 2026-11-26 18:18 — r3 N3 (a running attempt keeps the Profile it started with after a Settings edit) — accept: the next attempt uses the new list; written to the task doc Known limits
 - 2026-11-26 18:18 — r3 N4 — already deferred (needs a task)
 - 2026-11-26 18:18 — round 4 size: small — one blocking finding, no new route/table/contract, not a lock/transaction/guard bypass (a missing state rule on a Profile-list change); resume the round-3 implementer; scoped review
+- 2026-11-26 18:25 — r4 note (attempt's Connect already sent when its Profile is deleted → that Tunnel keeps running) — accept: same in-flight behaviour as Known limit 5
+- 2026-11-26 18:25 — 009's deferred Known limit 15 (second `Connect` after a `Failed` whose frame was written) is not covered by 010's scope (no liveness check here) — needs a task (hand-off)
 
 ## Related logs
 
@@ -74,4 +78,5 @@ task: 010 · branch: task/010-reconnect-policy-with-backoff-session-cookie-first
 - [010-log-imp-r3.md](010-log-imp-r3.md)
 - [010-log-rev-r3.md](010-log-rev-r3.md)
 - [010-log-imp-r4.md](010-log-imp-r4.md)
+- [010-log-rev-r4.md](010-log-rev-r4.md)
 - [010-log-usage.md](010-log-usage.md)

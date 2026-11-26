@@ -3,7 +3,7 @@ task: 010
 title: [Desktop] Reconnect policy with backoff, Session cookie first and give-up
 type: Story
 priority: P1
-status: In Progress
+status: In Review
 epic: MVP: menu bar, Profiles, Keychain, connect and auto-reconnect
 parent:
 depends_on: [009]
