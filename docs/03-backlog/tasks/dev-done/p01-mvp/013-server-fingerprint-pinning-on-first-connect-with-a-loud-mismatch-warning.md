@@ -3,7 +3,7 @@ task: 013
 title: [Desktop] Server fingerprint pinning on first connect, with a loud mismatch warning
 type: Story
 priority: P1
-status: In Progress
+status: In Review
 epic: MVP: menu bar, Profiles, Keychain, connect and auto-reconnect
 parent:
 depends_on: [010, 011]
@@ -134,7 +134,7 @@ if the server's key ever changes, stop and warn loudly instead of connecting.
   16. A probe holds the Tunnel slot for up to its 20 s deadline even when the connection that asked for it
       closes; only a same-uid client can do this, and it is time-bounded.
   17. The `Exited` presenter is the one server of the Agent's `Connect` frames of `p` since `p`'s last `Exited`, `Suspended` or user `Disconnect`, not a server the Helper reports. It is wrong only if a previous Tunnel's `Exited` of `p` is handled after a new frame of `p` was announced and a second frame of `p` for another server is announced before the new Tunnel's own exit (a server edit and a second click inside that window; the Helper refuses the second frame `AlreadyConnected`). A wrong presenter never stores without the user's two-step `Trust New Key` and the worker's CAS on that server.
-  18. Frames whose Tunnel ended without an `Exited` or `Suspended` of `p` and without the user's `Disconnect` (the Helper restarted, `HelperDown`) stay noted; a later frame for another server then makes two servers, and that certificate exit opens nothing (fails closed, no alert).
+  18. Frames whose Tunnel ended without an `Exited` or `Suspended` of `p` and without the user's `Disconnect` (the Helper restarted, `HelperDown`), or a frame the Helper refused (`Busy`, `AlreadyConnected`, a write error), stay noted; a later frame for another server then makes two servers, and that certificate exit opens nothing (fails closed, no alert).
   19. The prompt and the trust window can both be open (a prompt opened by a Reconnect give-up while the trust window is open); a trusted connect while the prompt is open is refused by the frozen menu (nothing connects; the prompt's own `Connect` then uses the stored pin).
 
 ## 8b. Hostile shapes

@@ -23,6 +23,8 @@ task: 013 · branch: task/013-server-fingerprint-pinning-on-first-connect-with-a
 | 2026-11-26 23:25 | 3    | task-implementer (Opus, fix full, fresh)             | green                                                | 26m      | 013-log-imp-r2.md       | 93856f4 | merge 6c308b1 (012 prompt connect routes through `trust_model::route`, T55); fix 2fc5f58: F1 probe carries probed server (`Subject::presented_by`, safe by construction), Exited presenter from `UiMsg::ConnectBuilt` (closed list + Known limits 17–19); F2 `take_default_keys` drops every Return/Escape (safe by construction); 535 tests, `make security` 0; doc fixes applied by orchestrator |
 | 2026-11-26 23:25 | 4    | orchestrator                                         | pre-review: merge-dev; merging origin/dev: conflicts |          |                         |         | task 014 (sleep/wake, network); 17 files incl. IPC, Helper tunnel; handed to the round-2 implementer (resumed)                                                                                                                                                                                                                                                                                     |
 | 2026-11-26 23:37 | 4    | task-implementer (Opus, merge + final runs, resumed) | green                                                | 11m      | 013-log-imp-r2.md       | 6b76156 | merge 844e4c0: one `TunnelError::Busy` (probe / Kick), probe from `Suspended`, 014's reconnect driver back on `connect_frame` (no pinless resume), `Suspended` clears the presenter record; 739 tests, `make security` 0; Known limits 17/18 + `Suspended` applied by orchestrator                                                                                                                 |
+| 2026-11-26 23:44 | 4    | task-reviewer (Opus, normal)                         | PASS                                                 | 7m       | 013-log-rev-r2.md       |         | pass_sha a950d5a; r1 F1/F2 fixed, every sibling row tested; 012 and 014 merges keep both tasks' behaviour; N1, N2 notes                                                                                                                                                                                                                                                                            |
+| 2026-11-26 23:44 | 6    | orchestrator                                         | In Review; archived to dev-done                      |          |                         |         |                                                                                                                                                                                                                                                                                                                                                                                                    |
 
 ## Decisions
 
@@ -41,6 +43,12 @@ task: 013 · branch: task/013-server-fingerprint-pinning-on-first-connect-with-a
 
 - 2026-11-26 23:25 — round 2 approach picks (from 013-log-imp-r2.md): F1 probe path and F2 safe by construction; F1 `Exited` path closed list plus stated limits (Known limits 9, 17–19 in the task doc; PR human-review section). Behaviour change: after an Agent restart a certificate `Exited` from the previous run opens nothing (menu shows the reason).
 
+- 2026-11-26 23:44 — r2 N1 (a frame the Helper refused also stays noted; next cert exit after a server edit opens nothing, fails closed) → accept as wording: added to task doc Known limit 18; guard note, so it goes in the PR's human-review section.
+- 2026-11-26 23:44 — r2 N2 (T13b "server edited, then back" duplicates row 1 at model level; agent-level probe P6 held) → accept: behaviour covered by the safe-by-construction `Subject::presented_by`; optional agent-level row not required.
+
 ## Related logs
 
 - [013-log-usage.md](013-log-usage.md)
+- [013-log-plan.md](013-log-plan.md), [013-log-rev-r1-plan.md](013-log-rev-r1-plan.md), [013-log-rev-r1-plan2.md](013-log-rev-r1-plan2.md)
+- [013-log-imp-r1.md](013-log-imp-r1.md), [013-log-rev-r1.md](013-log-rev-r1.md), [013-log-rev-r1-sec.md](013-log-rev-r1-sec.md)
+- [013-log-imp-r2.md](013-log-imp-r2.md), [013-log-rev-r2.md](013-log-rev-r2.md)
