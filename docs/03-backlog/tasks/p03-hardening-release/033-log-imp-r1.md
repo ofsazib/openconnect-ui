@@ -64,3 +64,50 @@ profile/{mod,store}.rs, settings_model/{mod,form,text,import,import_tests,tests}
 | Find through the worker | the `Cisco` source reads the fixed `/opt/cisco/...` folders, so it is tested through `find_cisco_in` with temp folders (T46), not through the worker (host-dependent) |
 | T22 logs | the parser itself logs nothing; log absence of planted secrets through the worker is T60 and through the controller T66 |
 | for the orchestrator | merge origin/dev (overlaps listed under _Not run_), then a _Final runs_ spawn: lint + the test set above on the merged HEAD, and `make security` (new crates `quick-xml` 0.41.0, `shell-words` 1.1.1) |
+
+## Merge with origin/dev
+
+run: quick · merge commit deff305 (origin/dev: tasks 021 open-at-login, 010 reconnect policy)
+
+### Commands run
+
+| command | exit | SHA |
+| --- | --- | --- |
+| `git merge origin/dev` (10 files in conflict, resolved by hand) | 1 → committed | deff305 |
+| `make x CMD="cargo fmt --all --check"` | 0 | deff305 |
+| `make x CMD="cargo clippy --workspace --all-targets --all-features -- -D warnings"` | 0 | deff305 |
+| `make x CMD="cargo nextest run -p ocui-core -p agent --no-fail-fast -E 'test(/import\|settings_model\|profile::store\|add_many\|check_candidate\|user_group\|clash_names\|shown_\|push_candidate\|finish_caps\|debug_prints_no_value\|settings_view\|ui::controller/) \| binary(/import_xml\|import_cmdline\|import_files\|profile_store\|settings_flow\|settings_worker\|menu_flow\|off_main_thread\|reconnect_flow/)'"` | 0 (195/195) | deff305 |
+| mutation probes (`/tmp/mut.py`: DocType refusal, P2, unknown-option value drop, sheet filter, last-wins; each reverted) | each 2 (its guard test fails) | deff305 |
+| `make security-db` (fresh worktree) | 0 | deff305 |
+| `make security` (gitleaks, cargo audit, cargo deny, osv-scanner, semgrep) | 0 | deff305 |
+| `node scripts/claims-scan.mjs` | 0 (83 lines, all in task docs / logs; none in `crates/`) | deff305 |
+
+Files edited in the merge: `crates/agent/Cargo.toml` (both feature sets + 021's `objc2-service-management`), `crates/agent/src/ui/{controller,settings_view}.rs`, `crates/agent/tests/{off_main_thread,settings_flow,reconnect_flow}.rs`, `crates/core/{Cargo.toml,src/lib.rs}`, `crates/core/src/settings_model/{mod,text,tests,import_tests}.rs`; the plan (T56b row, G4 allow-list, T80 status).
+
+### Not run
+
+| what | why |
+| --- | --- |
+| preflight, test-related | run level quick |
+
+### Class sweep
+
+| finding / pattern | class | siblings checked | fixed / tested |
+| --- | --- | --- | --- |
+| 021's new `SettingsMsg` variants (`SetOpenAtLogin`, `OpenLoginItems`, `LoginItemDone`) | a message variant the sheet filter must place | all four filters (`busy_passes`, `read_only_passes`, `prompt_passes`, `sheet_passes`), exhaustive `match`es | sheet: `LoginItemDone` passes (a worker result, as in 021's prompt filter), the other two ignored; T56 lists them; T56b |
+| 021's `SettingsEffect::LoginItem` | an effect the import code matches | controller `run_settings`, `settings_view` test harness, `settings_model/tests.rs` `jobs` | both arms kept |
+| `Desktop` trait method | a fake missing `choose_xml_file` | `MacDesktop`, `settings_flow`, `menu_flow`, 010's new `reconnect_flow` `NoDesktop` | added to `NoDesktop` |
+
+### Notes
+
+| line | cleared by |
+| --- | --- |
+| `settings_model/mod.rs` filter table row "the import sheet is open \| `Import(_)`, `Worker`, `Active`, `LoginItemDone(_)`" | T56 (every other variant ignored), T56b |
+| `controller.rs` module doc: picker on the main thread; login items on their own worker | T65/T67 (fake picker); 021's own tests |
+
+| note | detail |
+| --- | --- |
+| resolution choices | kept both sides everywhere; `SettingsState::new` keeps 021's login `Read` effect; `#[cfg(test)]` restored on `mod login_tests` (the union dropped it); the closing brace of `import_refused_text` restored after the `text.rs` union; `off_main_thread::check` got `#[allow(clippy::too_many_lines)]` (021 + 033 cases) and the import case moved to `check_import_read` |
+| view | T70's checkbox list now starts with 021's `Open at login` |
+| flake | none in this run (the `menu_flow` flake of the first run passed here) |
+| uncommitted | `033-log-orch.md` and `033-log-usage.md` carry the orchestrator's own edits; left as they are, not committed by me |
