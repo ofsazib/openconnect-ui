@@ -13,8 +13,8 @@ merged); _Built_ is what the build does unless plan review rules otherwise.
 | --- | --- | --- | --- | --- |
 | D1 | Wire shape of "`OtpRequested` on the Subscribe stream" and "state `AwaitingOtp`" | Two items: a new stream event `Reply::OtpRequested { profile_id, label: OtpLabel }` (sent once per accepted prompt) and a new wire state `TunnelState::AwaitingOtp { profile_id }` (no label: the label reaches only the dialog). The actor's `broadcast` channel carries `StreamEvent::{State(TunnelState), OtpRequested{..}}` so both keep their order; the machine returns `[RequestOtp, SetOtpTimer, Publish(AwaitingOtp)]`, so the event precedes its state. `Status` reports `AwaitingOtp`. | An Agent that subscribes during `AwaitingOtp` sees the state, not the label (KL6) | T20, T21, T40, T41, T60 |
 | D2 | Which stream "a partial output line" is read on | **stderr only**: openconnect 9.21 prints form-field labels with `fprintf(stderr, …)` (`main.c` `prompt_for_input`); stdout carries the `--printcookie` Session cookie and the vpnc-script's output, so stdout bytes never enter the prompt tracker. | KL4 (unverified constant); task doc §2 wording (_Doc fixes_) | T10, T12 |
-| D3 | Which prompts are answered (Guard 1) | Exactly one accepting cell: phase `Running`, password run, no prompt yet, no failure signal recorded (`AuthFailed`, `CertUntrusted`, `CertMismatch`, `CookieRejected`), no `Connected` yet, the prompt's line not started before the secret write (D4). Every other (phase, prompt) pair refuses: in `Running` a teardown that ends `Exited { reason }` with reason = the recorded failure, else `UnexpectedPrompt`; in `Starting` the run is marked and torn down the same way once started; `Stopping` / `Idle` / `Exited` ignore it (no child to answer). Without `--non-inter`, openconnect asks the untrusted-certificate question `Enter 'yes' to accept, 'no' to abort; anything else to view: ` after printing 007's `TRUST_HINT` lines, so the recorded `CertUntrusted` refuses it and the run still ends `Exited { CertUntrusted }` (013's flow unchanged). | Probes P1, P2, P13 | T22–T27 |
-| D4 | "a prompt before the password was written" (§8b) | Each partial stderr line records whether its first byte arrived before the Helper began writing the secret. `process::spawn` returns stdin as `GatedStdin` (ChildStdin + a shared `AtomicBool`); `write_secret` sets the flag (SeqCst) before its first byte, so the flag is set by construction before openconnect can read the password. A prompt whose line began earlier carries `before_secret: true` and is refused (D3). A prompt that reaches the machine while it is still `Starting` is refused too. | P6 | T13, T28 |
+| D3 | Which prompts are answered (Guard 1) | **Amended by _Plan fix_ F1: the cell below also requires the label's kind to be `Code` (closed kind list K1–K5, default refuses), and the child runs with `LC_ALL=C`.** Exactly one accepting cell: phase `Running`, password run, no prompt yet, no failure signal recorded (`AuthFailed`, `CertUntrusted`, `CertMismatch`, `CookieRejected`), no `Connected` yet, the prompt's line not started before the secret write (D4). Every other (phase, prompt) pair refuses: in `Running` a teardown that ends `Exited { reason }` with reason = the recorded failure, else `UnexpectedPrompt`; in `Starting` the run is marked and torn down the same way once started; `Stopping` / `Idle` / `Exited` ignore it (no child to answer). Without `--non-inter`, openconnect asks the untrusted-certificate question `Enter 'yes' to accept, 'no' to abort; anything else to view: ` after printing 007's `TRUST_HINT` lines, so the recorded `CertUntrusted` refuses it and the run still ends `Exited { CertUntrusted }` (013's flow unchanged). | Probes P1, P2, P13 | T22–T27 |
+| D4 | "a prompt before the password was written" (§8b) | **Amended by _Plan fix_ F2: the scope is "a line whose first byte the stderr drain read before the gate was set" (KL13), not openconnect's write order.** Each partial stderr line records whether its first byte arrived before the Helper began writing the secret. `process::spawn` returns stdin as `GatedStdin` (ChildStdin + a shared `AtomicBool`); `write_secret` sets the flag (SeqCst) before its first byte, so the flag is set by construction before openconnect can read the password. A prompt whose line began earlier carries `before_secret: true` and is refused (D3). A prompt that reaches the machine while it is still `Starting` is refused too. | P6 | T13, T28 |
 | D5 | How a Helper-side teardown ends in `Exited { UnexpectedPrompt / OtpTimeout }` | `Phase::Stopping` gains `exit: Option<(ExitReason, bool)>` (reason, was_connected). `Running` → `Stopping { exit: Some(..) }` with `Signal(Int)`, `SetTimer(Int)`; its `ChildExited` → `Exited { reason, at, was_connected }` instead of `Idle`; `Disconnect` waiters joining it still get `Disconnected`. Wire state while stopping: `Disconnecting`. | §9b 007 | T29, T30 |
 | D6 | `ProvideOtp`'s success reply | `Reply::Connecting { profile_id }` ("state back to `Connecting`"); no new reply variant. The machine replies at once; the actor writes `code\n` in a spawned task (`process::write_answer`, then stdin is dropped) and drops the code. A write error logs `otp_write_failed` with the I/O error kind only. | KL10 | T31, T42 |
 | D7 | When a password run's stdin closes (§9b 006) | Held by the actor after the password; dropped (closed) on the first of: the OTP answer written, the actor sending any teardown signal, the child reaped. A cookie run's stdin is dropped right after the cookie, as today. | | T43, T44 |
@@ -162,7 +162,7 @@ state `AwaitingOtp`, reasons `UnexpectedPrompt` / `OtpTimeout`, refusal `NotAwai
 
 | guard | mechanism | invariant | threat line | closed allow-list | default branch → refusal (test) |
 | --- | --- | --- | --- | --- | --- |
-| G1 prompt acceptance | exhaustive `match` on (phase, input) in `Machine::transition`; one accepting arm | the code prompt is the first prompt of a password run, after the secret write began, with no failure signal and no address | protects: the code (or a `yes`) sent to the certificate question, a second field, a pre-password field, a cookie run's prompt; not: a gateway whose first extra field is not a code (KL1, its label is shown) | the one cell of D3 | any other cell → teardown `Exited{failure or UnexpectedPrompt}` / ignored when no child; T22–T28 loop every phase × prompt shape incl. a `Prompt` built in the test |
+| G1 prompt acceptance | exhaustive `match` on (phase, input) in `Machine::transition`; one accepting arm, which also requires `PromptKind::Code` (_Plan fix_ F1: G1a, G1b) | the code prompt is the first prompt of a password run, after the secret write began, with no failure signal and no address | protects: the code (or a `yes`) sent to the certificate question, a second field, a pre-password field, a cookie run's prompt; not: a gateway whose first extra field is not a code (KL1, its label is shown) | the one cell of D3 | any other cell → teardown `Exited{failure or UnexpectedPrompt}` / ignored when no child; T22–T28 loop every phase × prompt shape incl. a `Prompt` built in the test |
 | G2 label filter | char allow-list in `OtpLabel::from_line` (by construction: the only constructor besides the checking `Deserialize`) | every label char is printable ASCII or alphanumeric; ≤ 80 chars | protects: ANSI/bidi/NUL/control spoofing in the dialog, oversize; not: misleading wording (KL3) | `0x20..=0x7E`, `char::is_alphanumeric` | everything else dropped; T04 proptest over arbitrary chars and over chars generated in the test; T05 decode refusal |
 | G3 code rule | `OtpCode::parse` byte allow-list; `Deserialize` calls it | 1..=64 bytes in `0x21..=0x7E` | protects: CR/LF/NUL injection into openconnect's stdin (answering a further field), oversize; not: a wrong code (gateway rejects) | `0x21..=0x7E` | any other byte or length → `OtpRule`, frame `Malformed`, nothing written; T01, T02 (proptest), T15 |
 | G4 `ProvideOtp` state gate | machine arm `Running{otp Awaiting}` only | a code is written at most once per run, only while asked | protects: unsolicited, repeated, late codes; not: — | `Running{Awaiting}` | every other phase/otp → `Refused{NotAwaitingOtp}`, no `WriteOtp`; T31 over every phase |
@@ -412,3 +412,103 @@ Each is also a _Doc fixes_ row for the task doc's §8.
 | 7 Doc fixes | pass | `grep -rn "stdin closed\|closes stdin\|then closes it\|stdin then"` (tunnel.rs:69, process.rs:14/158, start.rs:17, app.md:115), `grep -rn "StateChanged\` events"` (app.md:111), `grep -n "Subscribe\` on its Unix"` (README.md:4), `grep -n "SpawnFailed\`) gets"` (app.md:109), `grep -n "password prompt view models"` (app.md:27) → each a row |
 | 8 Outbound order | pass | _Outbound order_: code validated at decode, gate before the write, frame encoded before the socket |
 | 9 Stale text | pass | round 1; D1–D21 each with a built default (no open decision); Rust idioms only |
+
+## Plan fix
+
+Review: `018-log-rev-r1-plan.md` (normal: F1, F2). F3 (wording) was applied by the orchestrator in
+73c5e72 and is not redone here.
+
+| finding | what changed |
+| --- | --- |
+| F1 — G1 accepts any unclassified first prompt | (1) The prompt's label is classified into a **closed list of kinds** (K1–K5 below). Only `Code` is answered; every other kind, including one no rule matches, is refused (default branch refuses). (2) openconnect runs with `LC_ALL=C`, so its own texts (the certificate question, `TRUST_HINT`, the failure lines) are the English strings the parser and classifier compare against. This is an invariant of `apply_tunnel_env`, and a spawned-env test checks it. (3) Unmasked `Password:` re-prompt: **refused** (K2), never shown in the dialog. New D22, G1a, G1b, T90–T96, KL12, KL14, _Doc fixes_ rows. |
+| F2 — `before_secret` is decided when the drain reads the bytes | D4 reworded to its real scope: "a line whose first byte the stderr drain read before the gate was set". The losing order is stated as KL13 (plan and task doc §8) and tested at its stated outcome (T13b, T49f2). K3 also refuses the field a pre-password prompt would most likely be (`Username:`), whatever the order. |
+
+### D22 — prompt kinds (closed, checked in this order; the first match wins)
+
+The kind comes from the filtered label (D9). Matching works on **tokens**: the label lowercased
+(ASCII), split at every char that is not ASCII alphanumeric. It runs in core
+(`ocui_core::openconnect::prompt::PromptKind::of(&OtpLabel)`) on the Helper, inside the machine's
+`Prompt` arm.
+
+| # | kind | rule | result |
+| --- | --- | --- | --- |
+| K1 | `CertQuestion` | label starts with `Enter 'yes' to accept` (openconnect 9.21's C-locale text, pinned by `LC_ALL=C`) | refused: teardown, reason = recorded failure, else `UnexpectedPrompt` |
+| K2 | `SecretField` | tokens contain `password`, `passwd` or `passphrase`, except where `password` follows `second` directly (AnyConnect's second-factor field `Second Password:`) | refused (same teardown); never shown, so a password is never typed into the unmasked field |
+| K3 | `IdentityField` | tokens contain `username`, `user`, `login`, `group`, `realm` or `domain` | refused (same teardown) |
+| K4 | `Code` | tokens contain `code`, `passcode`, `tokencode`, `otp`, `totp`, `token`, `pin`, `response`, `verification`, `challenge`, `2fa`, `mfa` or `authenticator`, or the pair `second password` | answered: the D3 cell → `OtpRequested` |
+| K5 | `Other` | anything else, including a label whose tokens match none of K1–K4 (non-English labels such as `Bestätigungscode:` tokenise to `best`, `tigungscode`) | refused (same teardown) |
+
+K1–K3 run before K4, so `Username or code:` and `Password or code:` are refused. A refused kind
+ends the run the way it ended before 018, when `--non-inter` made openconnect exit at that prompt.
+The plan doesn't add a new failure mode. It covers no new prompt kind beyond K4. The machine's
+accepting arm is `Prompt { kind: Code, before_secret: false, .. }` in the D3 cell. Every other
+`PromptKind`, and a kind added later, falls into the refusing arm: the `match` names `Code` only,
+with a `_` arm that tears down. That `_` is the deliberate default-refuse arm (guards rule 5); the
+enum is `#[non_exhaustive]`-free and internal.
+
+### Guards added or changed
+
+| guard | mechanism | invariant | threat line | closed allow-list | default branch → refusal (test) |
+| --- | --- | --- | --- | --- | --- |
+| G1a prompt kind | ordered closed table `PromptKind::of`; the machine answers only `Code` | only a label naming a code is answered; the certificate question, any password/passphrase field and identity/choice fields are never answered | protects: `yes` to the certificate question, the VPN password typed unmasked, a username/group sent as a code; not: a gateway that names a non-code field with a K4 token (KL14) | K4 tokens and the `second password` pair, after K1–K3 refuse | K5 `Other` and every non-`Code` kind → teardown; T90 rows, T91 proptest over labels built in the test (any label without a K4 token → not `Code`), T92 machine loop over every kind |
+| G1b child locale | by construction: `apply_tunnel_env` is the one place the env is built; it sets exactly `PATH`, `STDBUF1=L`, `LC_ALL=C` | openconnect prints its C-locale (English) messages, so `TRUST_HINT`, the failure lines and K1 match | protects: a localised openconnect hiding the certificate hint / question or a failure line from the parser; not: a gateway's own text (K5 default) | `PATH=/usr/bin:/bin:/usr/sbin:/sbin`, `STDBUF1=L`, `LC_ALL=C` | any other variable is absent: T93 (env equals exactly these three, plus the coverage runtime's own variables, which are filtered); 006's env tests updated to the same list |
+
+### Test Table additions
+
+| source | test | red / green assertions | status |
+| --- | --- | --- | --- |
+| F1, D22 | T90 `prompt::kind_rows` | `Enter 'yes' to accept, 'no' to abort; anything else to view: ` → `CertQuestion`; `Password:`, `password: `, `New password:`, `Passphrase:`, `Password or code:` → `SecretField`; `Second Password:` → `Code`; `Username:`, `GROUP: [a\|b]:`, `Login:`, `Username or code:` → `IdentityField`; `Verification code: `, `Response:`, `PIN:`, `OTP:`, `Token:`, `Passcode:`, `Enter your 2FA challenge:` → `Code`; `Continue:`, `Bestätigungscode:`, `:` → `Other` | planned |
+| G1a | T91 `prompt::proptest_kind_default_refuses` | labels generated in the test from tokens not in K4 (plus random separators) → never `Code`; adding one K2/K1/K3 token to a K4 label → not `Code` | planned |
+| G1a, F1 | T92 `mach::only_code_kind_answered` | in the D3 cell, every `PromptKind` → only `Code` yields `RequestOtp`; others → `Stopping{exit: failure or UnexpectedPrompt}`, no `RequestOtp` | planned |
+| G1b, F1 | T93 `actor::openconnect_env_pins_c_locale` (+ `tunnel_e2e.rs:195`, `tunnel/tests.rs:198/1109` updated) | the fake's recorded env (coverage vars filtered) is exactly `PATH=…`, `STDBUF1=L`, `LC_ALL=C`; a Helper started with `LANG=de_DE.UTF-8` and `LC_ALL=de_DE.UTF-8` in its own env still gives the child `LC_ALL=C` and no `LANG` | planned |
+| F1 cert, unrecognised hint | T94 `actor::cert_question_without_hint_refused` | stderr shows only the question (no `TRUST_HINT` lines) → no `OtpRequested`, `Exited{UnexpectedPrompt}`, stdin `PW\n` only | planned |
+| F1 password re-prompt | T95 `actor::password_reprompt_after_unknown_error_refused` | stderr `Invalid credentials (gateway text)\n` then `Password:` → no `OtpRequested`, `Exited{UnexpectedPrompt}`, stdin `PW\n` only | planned |
+| F1 username/group | T96 `actor::identity_prompts_refused` | `Username:` / `GROUP: [a\|b]:` as the first prompt → `Exited{UnexpectedPrompt}`, nothing written | planned |
+| F2 | T13b `prompt::read_after_gate_is_after` | bytes fed with `secret_started = true` (whatever they were written before) → `before_secret: false`; the stated KL13 outcome | planned |
+| F2 | T49f2 `actor::prompt_written_before_read_after_gate` | `prompt-early` printing a K4 label, the drain's stderr read held (test hook on the drain: `#[cfg(test)]` gate the stderr read until `write_secret` returned) → `OtpRequested` arrives (KL13's stated outcome); with `Username:` as the label → refused by K3 | planned |
+
+Existing rows changed: T20, T40, T42, T45, T46, T49b, T49c, T49d use K4 labels
+(`Verification code: `), so they still answer. T48 now also asserts that the refusal holds under
+`LC_ALL=C` (the hint is matched). T49 uses `Username:`, which K3 refuses too, and the test asserts
+that `UnexpectedPrompt` comes from the `before_secret` arm: the label is swapped to
+`Verification code: ` in a second row.
+
+### Known limits added
+
+12. A code prompt whose label has none of K4's tokens, or also has a K1–K3 token, is refused: the run ends `UnexpectedPrompt` (as it ended `Exited` before 018). This includes every non-English label without `code`, `otp`, `pin`, `token` … as a separate word. K4's token list is the closed list to extend.
+13. "Before the password was written" means: the line's first byte was read by the Helper's stderr drain before the gate was set. A prompt openconnect wrote before the password but the drain read after the write began is taken as after it. The pinned openconnect reads `--passwd-on-stdin` before it connects, so only a non-openconnect binary shows this; K3 refuses `Username:` either way.
+14. A gateway field whose label holds a K4 token but is not a code (for example `Enter the code word of your PIN letter:` for a secret question) is answered through the dialog; the label is shown.
+
+### Doc fixes added (exact old → new)
+
+| file:line | old | new |
+| --- | --- | --- |
+| task doc §8, last bullet (l.113) | `- The untrusted-certificate question is never answered: the run ends `Exited { CertUntrusted }`; a prompt after any recorded failure ends with that failure's reason (D3).` | `- Only a prompt whose label names a code is answered (closed kinds, 018-log-plan.md D22): the untrusted-certificate question, any password or passphrase field (except `Second Password`), and username / login / group / realm / domain fields are refused, as is a label that names none of the code tokens. A refused prompt ends the run with the recorded failure's reason, else `UnexpectedPrompt`; the certificate question ends `Exited { CertUntrusted }`. openconnect runs with `LC_ALL=C`.` |
+| task doc §8 Known limits (after item 3) | — | the plan's _Known limits_ 4–11 (orchestrator row from 73c5e72), then `12.`, `13.`, `14.` verbatim from _Plan fix_ → _Known limits added_ |
+| task doc §2 bullet 2, sub-bullet 1 (l.33) | `- The first `Prompt` after the password → `OtpRequested { profile_id, label }` on the` | `- The first `Prompt` after the password whose label names a code (closed kinds, D22) → `OtpRequested { profile_id, label }` on the` |
+| task doc §2 bullet 2, sub-bullet 2 | `- A second unanswered prompt, or any prompt in a cookie `Connect` → teardown with` | `- A second unanswered prompt, a prompt of any other kind, or any prompt in a cookie `Connect` → teardown with` |
+| task doc §8b Guard 1 (l.116-120) | `a prompt in a cookie `Connect`; a label of 10 KiB,` | `a prompt in a cookie `Connect`; the certificate question, a `Password:` re-prompt, a `Username:` / group prompt and a label naming no code token (refused by kind); a label of 10 KiB,` |
+| `docs/01-technical-specs/07-coding-standards/app.md:114` | `openconnect runs with an empty environment plus` / `` `PATH=/usr/bin:/bin:/usr/sbin:/sbin` and `STDBUF1=L` `` | `` … `PATH=/usr/bin:/bin:/usr/sbin:/sbin`, `STDBUF1=L` and `LC_ALL=C` (task 018: its messages in the C locale) `` |
+| `crates/helper/src/platform/process.rs:4-5` | `` (exactly `PATH=`[`TUNNEL_PATH`] and `STDBUF1=L`, which makes libc line-buffer openconnect's stdout so the `--printcookie` line arrives at once; task 008) `` | `` (exactly `PATH=`[`TUNNEL_PATH`], `STDBUF1=L`, which makes libc line-buffer openconnect's stdout so the `--printcookie` line arrives at once (task 008), and `LC_ALL=C`, which keeps openconnect's messages in the C locale the parser matches (task 018)) `` |
+| `crates/helper/src/platform/process.rs:39-41` | `/// Clears `cmd`'s environment and sets exactly `PATH=`[`TUNNEL_PATH`] and [`TUNNEL_STDBUF`]; the` | `/// Clears `cmd`'s environment and sets exactly `PATH=`[`TUNNEL_PATH`], [`TUNNEL_STDBUF`] and [`TUNNEL_LOCALE`] (`LC_ALL=C`); the` |
+| plan D4 Built cell | `the flag is set by construction before openconnect can read the password` | unchanged; scope stated by the amendment note and KL13 |
+
+### Steps changed
+
+- Step 3 adds `PromptKind` + T90, T91, T13b.
+- Step 4 adds T92.
+- Step 7 adds `TUNNEL_LOCALE` in `apply_tunnel_env`, T93–T96, T49f2, and the `#[cfg(test)]` stderr-read hold hook. It also updates 006's three env assertions.
+
+## Self-review (after plan fix)
+
+| item | result | evidence |
+| --- | --- | --- |
+| 1 Guards and refusals | pass | G1 + G1a (kind) + G1b (locale) + G2–G8. Each has an invariant, a threat line, an allow-list, a default branch and a test. F1's shapes table: cert question after the hint → T48; without or after a changed hint → K1 (T94) and `LC_ALL=C` (T93); `Login failed` + `Password:` → T25; gateway text + `Password:` → K2 (T95); `Username:` / `GROUP:` → K3 (T96); `Response:` → K4 (T90). F2's shapes table: written+read before → T49; written before, read after → KL13 + T13b/T49f2; split → T13; `Starting` → T28; after → T40. |
+| 2 Kinds | pass | prompt kinds K1–K5 closed, ordered, default `Other` refused (T91 builds labels in the test). Plus the earlier lists: `Otp`, `OtpRule`, label char classes, `ExitReason` (7), `TunnelError` (5), `TunnelState` (6), `GiveUpReason` (9), `Cause` (3). Every prompt the review names (cert question, `Password:`, `Username:`, `GROUP:`, `Response:`) is a T90 row. |
+| 3 Locks | N/A — single actor task and main thread | unchanged; `GatedStdin`'s `AtomicBool` is not a lock |
+| 4 Tests | pass | every AC, §8, §8b, §9b and §13 row as before, plus T13b, T49f2, T90–T96 for F1/F2. Each new row has its red and green assertions. |
+| 5 Known limits | pass | 14 listed (11 + KL12–KL14). The task-doc §8 rows: 4–11 (orchestrator, 73c5e72), 12–14 in _Plan fix_ _Doc fixes added_. |
+| 6 Siblings | pass | `grep -rn "env_clear\|apply_tunnel_env" crates/helper/src` → `process.rs` (`apply_tunnel_env`, the tunnel) and `openconnect.rs:261` (`--version` probe: `PATH` only; its output is parsed for the version number only, so no locale need; unchanged). `grep -rn "STDBUF1=L" crates` → `tunnel/tests.rs:201,1112` and `tunnel_e2e.rs:196`, updated in T93. Prompt-kind siblings: K1–K5 cover the review's 7 shapes. |
+| 7 Doc fixes | pass | `grep -n "STDBUF1" docs/01-technical-specs/07-coding-standards/app.md crates/helper/src/platform/process.rs` → app.md:114, process.rs:4-5 and 39-41 (rows added). `grep -n "First \`Prompt\`\|second unanswered\|prompt in a cookie" <task doc>` → §2 l.33-36 and §8b (rows added). The §8 last bullet (73c5e72) is replaced, not appended. |
+| 8 Outbound order | pass | unchanged; the kind is decided in the machine before `RequestOtp`, and no write happens for a refused kind |
+| 9 Stale text | pass | D3, D4 and G1 cells carry their amendment notes. No open decision: D22 is built as written; a different token list is plan review's call. |
