@@ -44,6 +44,18 @@ pub fn password(p: &str) -> Secret {
     Secret::Password(WirePassword::parse(p.into()).unwrap())
 }
 
+/// A valid `ProbeFingerprint` (task 013).
+pub fn probe_request() -> Request {
+    Request::ProbeFingerprint {
+        profile: ProfileWire::new(profile()),
+    }
+}
+
+/// A valid `ProbeFingerprint` body as JSON, `type` first.
+pub fn probe_json(profile: &Value) -> String {
+    format!(r#"{{"type":"ProbeFingerprint","profile":{profile}}}"#)
+}
+
 pub fn connect_request(p: &str) -> Request {
     Request::Connect {
         profile: ProfileWire::new(profile()),

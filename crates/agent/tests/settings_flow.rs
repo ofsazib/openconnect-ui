@@ -51,6 +51,9 @@ struct FakeDesktop {
 }
 
 impl Desktop for FakeDesktop {
+    fn mismatch_alert(&self, _name: &str) -> ocui_core::trust_model::MismatchChoice {
+        ocui_core::trust_model::MismatchChoice::Cancel
+    }
     fn ask_quit(&self) -> QuitChoice {
         *self.asked.lock().unwrap() += 1;
         QuitChoice::Cancel

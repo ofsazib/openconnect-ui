@@ -63,11 +63,16 @@ fn profile(i: &str, name: &str, user: &str, server: &str) -> Profile {
         name: name.into(),
         server_url: server.into(),
         username: user.into(),
+        // Task 013: a stored pin, so a click connects (no fingerprint probe).
+        server_fingerprint: Some(PIN.into()),
         ..ProfileInput::default()
     })
     .unwrap();
     Profile::new(id(i), fields)
 }
+
+/// The Server fingerprint the Profiles of these tests have stored (task 013).
+const PIN: &str = "pin-sha256:47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU=";
 
 fn work() -> Profile {
     profile(P1, "Work", "u", "vpn.example.com")
@@ -260,6 +265,9 @@ impl CredentialStore for TestStore {
 struct NoDesktop;
 
 impl Desktop for NoDesktop {
+    fn mismatch_alert(&self, _name: &str) -> ocui_core::trust_model::MismatchChoice {
+        ocui_core::trust_model::MismatchChoice::Cancel
+    }
     fn ask_quit(&self) -> QuitChoice {
         QuitChoice::Cancel
     }
@@ -1159,6 +1167,52 @@ fn marker_write_failure_keeps_cancel_for_this_run() {
     assert!(!line.contains(P1), "{line}");
 }
 
+/// `Work` without a stored Server fingerprint (task 013).
+fn work_pinless() -> Profile {
+    let fields = ProfileFields::parse(&ProfileInput {
+        name: "Work".into(),
+        server_url: "vpn.example.com".into(),
+        username: "u".into(),
+        ..ProfileInput::default()
+    })
+    .unwrap();
+    Profile::new(id(P1), fields)
+}
+
+/// Task 013 T50 (R6, §6): a reconnect of a Profile with no stored pin sends no `Connect`, reads
+/// no secret and gives up with `NoFingerprint`.
+#[test]
+fn reconnect_without_pin_gives_up() {
+    let p = work_pinless();
+    let store = Arc::new(TestStore::with(&p, None));
+    let (fake, mut h) = connected_then_drop(store.clone(), vec![p]);
+    h.clock.advance(Duration::from_secs(2));
+    h.pump_view(|v| matches!(v, Some(ReconnectView::GaveUp { .. })));
+    assert_eq!(
+        h.status(),
+        "Error: no server fingerprint stored — gave up after 1 attempt"
+    );
+    h.clock.advance(Duration::from_secs(600));
+    h.drain_quiet();
+    assert!(fake.of_kind("Connect").is_empty());
+    assert_eq!(store.gets.load(Ordering::SeqCst), 0, "no Keychain read");
+    h.shutdown();
+}
+
+/// Task 013 T64 (F3): an attempt refused with `Busy` (a probe holds the slot) is a counted
+/// failure: the policy waits for attempt 2.
+#[test]
+fn attempt_refused_busy_counts_and_retries() {
+    let p = work();
+    let (fake, mut h) = connected_then_drop(Arc::new(TestStore::with(&p, None)), vec![p]);
+    fake.script(Script::Reply(Reply::Refused {
+        error: ocui_core::ipc::TunnelError::Busy,
+    }));
+    h.clock.advance(Duration::from_secs(2));
+    fake.wait_for("Connect", 1);
+    h.pump_view(|v| is_waiting(v, 2));
+    h.shutdown();
+}
 // ---- Task 014: sleep, wake and network events (`014-log-plan.md`, Test Table A rows) ----
 
 /// A monitor the test drives: it keeps the sink it was started with.
@@ -1210,11 +1264,21 @@ fn sys_harness(
     store: Arc<dyn CredentialStore>,
     suspend_wait: Duration,
 ) -> (FakeHelper, Harness, FakeMonitor) {
+    sys_harness_with(initial, vec![work()], store, suspend_wait)
+}
+
+/// [`sys_harness`] over `profiles`.
+fn sys_harness_with(
+    initial: TunnelState,
+    profiles: Vec<Profile>,
+    store: Arc<dyn CredentialStore>,
+    suspend_wait: Duration,
+) -> (FakeHelper, Harness, FakeMonitor) {
     let fake = FakeHelper::start(Some(initial));
     let monitor = FakeMonitor::default();
     let mut h = harness_full(
         &fake,
-        vec![work()],
+        profiles,
         store,
         None,
         W,
@@ -1598,5 +1662,53 @@ fn sleep_and_network_logs_carry_kinds_only() {
     assert!(text.contains("network_event"), "{text}");
     for planted in ["en0", "en7", "192.168.77.1", "192.168.88.1", CK1, PW] {
         assert!(!text.contains(planted), "{planted} in {text}");
+    }
+}
+
+/// Task 013 × 014 (merge with 014): the wake's resume goes through `PinnedProfile` and
+/// `connect_frame`. A suspended Profile with a stored pin resumes with one `Connect` carrying
+/// the pin, announced (`ConnectBuilt`) for its server before the frame; one with no stored pin
+/// sends no `Connect`, reads no secret and gives up with `NoFingerprint`.
+#[test]
+fn wake_resume_needs_a_stored_pin() {
+    for pinned in [true, false] {
+        let p = if pinned { work() } else { work_pinless() };
+        let store = Arc::new(TestStore::with(&p, Some(CK1)));
+        let (fake, mut h, monitor) = sys_harness_with(
+            connected(P1),
+            vec![p.clone()],
+            store.clone(),
+            Duration::from_secs(10),
+        );
+        monitor.emit(SystemEvent::WillSleep);
+        fake.wait_for("Suspend", 1);
+        publish(&fake, TunnelState::Disconnecting {});
+        publish(&fake, suspended(P1, W));
+        h.pump_until(|m| matches!(m, UiMsg::State(TunnelState::Suspended { .. })));
+        monitor.emit(SystemEvent::DidWake);
+        if pinned {
+            h.pump_until(|m| {
+                matches!(m, UiMsg::ConnectBuilt { profile_id, server }
+                    if *profile_id == id(P1) && server == p.fields().server_url())
+            });
+            let frames = fake.wait_for("Connect", 1);
+            match decode_request(&frames[0].raw).unwrap() {
+                Request::Connect { profile, .. } => assert_eq!(
+                    profile.profile().fields().server_fingerprint(),
+                    p.fields().server_fingerprint()
+                ),
+                other => panic!("{other:?}"),
+            }
+        } else {
+            h.pump_view(|v| matches!(v, Some(ReconnectView::GaveUp { .. })));
+            assert_eq!(
+                h.status(),
+                "Error: no server fingerprint stored — gave up after 1 attempt"
+            );
+            h.drain_quiet();
+            assert!(fake.of_kind("Connect").is_empty());
+            assert_eq!(store.gets.load(Ordering::SeqCst), 0, "no Keychain read");
+        }
+        h.shutdown();
     }
 }

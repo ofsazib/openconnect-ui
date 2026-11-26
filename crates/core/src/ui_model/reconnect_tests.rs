@@ -178,6 +178,11 @@ fn reconnect_rows_and_items() {
             1,
             "Error: Keychain access denied — gave up after 1 attempt",
         ),
+        (
+            GiveUpReason::NoFingerprint,
+            1,
+            "Error: no server fingerprint stored — gave up after 1 attempt",
+        ),
     ];
     for (reason, attempts, text) in rows {
         let (mut m, t0) = dropped();

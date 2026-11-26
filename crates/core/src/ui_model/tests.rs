@@ -530,6 +530,21 @@ fn notice_table_and_lifetime() {
             "Error: openconnect could not start",
             IconKind::Error,
         ),
+        (
+            Notice::FingerprintUnavailable,
+            "Error: could not read the server fingerprint",
+            IconKind::Error,
+        ),
+        (
+            Notice::PinNotSaved,
+            "Error: the server fingerprint could not be saved",
+            IconKind::Error,
+        ),
+        (
+            Notice::HelperBusy,
+            "Error: the Helper is busy, try again",
+            IconKind::Error,
+        ),
     ];
     for (n, text, icon) in rows {
         let (mut m, t0) = model(work());
@@ -1392,4 +1407,42 @@ fn active_profile_matches_view() {
         assert_eq!(m.active_profile(), want.map(id), "{name}");
         assert_eq!(m.active_profile(), checked_profile(&m.view(t0)), "{name}");
     }
+}
+
+/// Task 013 T21: `AwaitingTrust` ends the click with no notice; while the trust flow is open
+/// the Profile items are disabled and `Settings…`, `View logs`, `Quit` stay enabled;
+/// `set_notice` shows a notice with no click.
+#[test]
+fn awaiting_trust_and_trust_busy() {
+    let (mut m, t0) = model(three());
+    m.on_state(TunnelState::Idle {}, t0, WALL);
+    let (_, click) = connect_of(&m.on_click(MenuId::Profile(id(P1)), t0));
+    m.on_connect_outcome(click, ConnectOutcome::AwaitingTrust);
+    assert_eq!(m.pending(), None);
+    assert_eq!(m.view(t0).status, "Disconnected");
+    m.set_trust_busy(true);
+    let v = m.view(t0);
+    assert!(profile_items(&v).iter().all(|r| !r.1), "{v:?}");
+    for item in [MenuId::Settings, MenuId::ViewLogs, MenuId::Quit] {
+        assert_eq!(v.item(item).map(|i| i.0), Some(true), "{item:?}");
+    }
+    assert_eq!(m.on_click(MenuId::Profile(id(P2)), t0), []);
+    m.set_trust_busy(false);
+    assert!(profile_items(&m.view(t0)).iter().all(|r| r.1));
+    m.set_notice(Notice::PinNotSaved);
+    let v = m.view(t0);
+    assert_eq!(
+        (v.icon, v.status.as_str()),
+        (
+            IconKind::Error,
+            "Error: the server fingerprint could not be saved"
+        )
+    );
+    // Connected elsewhere: trust_busy also freezes the active Profile's Disconnect item.
+    m.on_state(connected(P1, WALL), t0, WALL);
+    m.set_trust_busy(true);
+    assert_eq!(
+        m.view(t0).item(MenuId::Profile(id(P1))).map(|i| i.0),
+        Some(false)
+    );
 }

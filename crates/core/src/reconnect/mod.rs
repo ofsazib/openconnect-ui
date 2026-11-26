@@ -29,7 +29,7 @@
 //! | `Waiting` | `Connecting`, `Connected`, `Disconnecting` | `Idle` | — |
 //! | `Waiting` | `UserConnect`, `UserDisconnect`, `Quit` | `Idle` | — |
 //! | `Waiting` | `Cancel` | `Idle`, `cancelled` = the run's drop | `RememberCancel(drop)` |
-//! | `Attempting{id}` | `Outcome{id, o}` | `Sent` → same (sent); `AlreadyConnected` → `Idle`; `NoPassword` / `KeychainLocked` / `KeychainDenied` → `GaveUp(that, n)`; `Failed(_)` → `fail` | per `fail` |
+//! | `Attempting{id}` | `Outcome{id, o}` | `Sent` → same (sent); `AlreadyConnected` → `Idle`; `NoPassword` / `KeychainLocked` / `KeychainDenied` / `NoFingerprint` (task 013) → `GaveUp(that, n)`; `Failed(_)` → `fail` | per `fail` |
 //! | `Attempting` | `Connected` | `Idle` | — |
 //! | `Attempting{p}` | `Connecting{q ≠ p}`, `Disconnecting`, `Exited{q ≠ p}` | `Idle` | — |
 //! | `Attempting{sent}` | `Idle` | `fail` | per `fail` |
@@ -194,6 +194,9 @@ pub enum GiveUpReason {
     KeychainLocked,
     /// The Keychain answered `AccessDenied`.
     KeychainDenied,
+    /// The Profile has no stored Server fingerprint: a reconnect is never sent without one
+    /// (task 013).
+    NoFingerprint,
 }
 
 impl GiveUpReason {
@@ -207,6 +210,7 @@ impl GiveUpReason {
             Self::CertUntrusted => "CertUntrusted",
             Self::CertMismatch => "CertMismatch",
             Self::NoPassword => "NoPassword",
+            Self::NoFingerprint => "NoFingerprint",
             Self::KeychainLocked => "KeychainLocked",
             Self::KeychainDenied => "KeychainDenied",
         }
@@ -222,6 +226,7 @@ impl GiveUpReason {
             Self::CertUntrusted => "server certificate not trusted",
             Self::CertMismatch => "server fingerprint mismatch",
             Self::NoPassword => "no saved password",
+            Self::NoFingerprint => "no server fingerprint stored",
             Self::KeychainLocked => "Keychain locked",
             Self::KeychainDenied => "Keychain access denied",
         }
@@ -253,6 +258,8 @@ pub enum AttemptOutcome {
     AlreadyConnected,
     /// The Keychain holds no password.
     NoPassword,
+    /// The Profile has no stored Server fingerprint; nothing was read or sent (task 013).
+    NoFingerprint,
     /// The Keychain answered `Locked`.
     KeychainLocked,
     /// The Keychain answered `AccessDenied`.
@@ -269,6 +276,7 @@ impl AttemptOutcome {
             Self::Sent => "sent",
             Self::AlreadyConnected => "already_connected",
             Self::NoPassword => "no_password",
+            Self::NoFingerprint => "no_fingerprint",
             Self::KeychainLocked => "keychain_locked",
             Self::KeychainDenied => "keychain_denied",
             Self::Failed(FailKind::Unreachable) => "unreachable",
@@ -1184,6 +1192,7 @@ impl Policy {
             }
             AttemptOutcome::AlreadyConnected => self.go_idle(Why::AlreadyConnected),
             AttemptOutcome::NoPassword => self.give_up(GiveUpReason::NoPassword, attempt),
+            AttemptOutcome::NoFingerprint => self.give_up(GiveUpReason::NoFingerprint, attempt),
             AttemptOutcome::KeychainLocked => self.give_up(GiveUpReason::KeychainLocked, attempt),
             AttemptOutcome::KeychainDenied => self.give_up(GiveUpReason::KeychainDenied, attempt),
             AttemptOutcome::Failed(_) => self.fail(profile_id, now, wall, rng),

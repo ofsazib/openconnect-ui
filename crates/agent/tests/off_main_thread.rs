@@ -175,6 +175,7 @@ fn check() -> Result<(), String> {
             }
         }
     }
+    check_probe_and_pin(&rt, &socket, id)?;
     check_import_read()?;
     // Case `login item` (task 021 T28): `MacLoginItem::status` panics before any OS call.
     {
@@ -194,6 +195,91 @@ fn check() -> Result<(), String> {
         .map_err(|_| "worker panicked")?;
     if !worker || opened.load(Ordering::SeqCst) != 1 {
         return Err("lazy_store: worker call did not open the store".to_owned());
+    }
+    Ok(())
+}
+
+/// A sink that drops every message (task 013 T51).
+#[cfg(target_os = "macos")]
+struct Drop0;
+
+#[cfg(target_os = "macos")]
+impl agent::runtime::UiSink for Drop0 {
+    fn send(&self, _: agent::runtime::UiMsg) -> bool {
+        true
+    }
+}
+
+/// Task 013 T51: the fingerprint probe's socket open and the `Pin` job's store calls panic on the
+/// main thread.
+#[cfg(target_os = "macos")]
+fn check_probe_and_pin(
+    rt: &tokio::runtime::Runtime,
+    socket: &ocui_core::ipc::SocketPath,
+    id: ocui_core::profile::ProfileId,
+) -> Result<(), String> {
+    use agent::runtime::connect::{ClickResult, ResultKind};
+    use agent::runtime::settings_worker::{StoreRepo, WorkerCore};
+    use ocui_core::credentials::MemoryCredentialStore;
+    use ocui_core::profile::{Fingerprint, ProfileFields, ProfileInput, ProfileStore, ServerUrl};
+    use ocui_core::settings_model::Job;
+    let fields = ProfileFields::parse(&ProfileInput {
+        name: "Work".into(),
+        server_url: "vpn.example.com".into(),
+        username: "u".into(),
+        ..ProfileInput::default()
+    })
+    .map_err(|e| e.to_string())?;
+    let profile = ocui_core::profile::Profile::new(id, fields);
+    let click = {
+        let t = std::time::Instant::now();
+        let name = ocui_core::profile::ProfileName::try_from("Work").map_err(|e| e.to_string())?;
+        let mut m = ocui_core::ui_model::UiModel::new(
+            vec![ocui_core::ui_model::ProfileEntry { id, name }],
+            false,
+            t,
+        );
+        m.on_state(ocui_core::ipc::TunnelState::Idle {}, t, 0);
+        match m
+            .on_click(ocui_core::ui_model::MenuId::Profile(id), t)
+            .as_slice()
+        {
+            [ocui_core::ui_model::Effect::Connect(_, c)] => *c,
+            _ => return Err("no click".to_owned()),
+        }
+    };
+    let msg = panic_message(|| {
+        rt.block_on(agent::runtime::probe::probe_task(
+            socket.clone(),
+            profile.clone(),
+            ClickResult::new(std::sync::Arc::new(Drop0), click, ResultKind::Probe),
+        ));
+    })
+    .ok_or("probe: no panic on the main thread")?;
+    if !msg.contains("helper socket on the main thread") {
+        return Err(format!("probe: wrong panic message {msg:?}"));
+    }
+    let store_dir = tempfile::tempdir().map_err(|e| e.to_string())?;
+    let mut repo = StoreRepo(ProfileStore::open(store_dir.path()));
+    let pin = Fingerprint::try_from("pin-sha256:47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU=")
+        .map_err(|e| e.to_string())?;
+    let server = ServerUrl::try_from("vpn.example.com").map_err(|e| e.to_string())?;
+    let creds = MemoryCredentialStore::new();
+    let msg = panic_message(|| {
+        let _ = WorkerCore::new().run(
+            Job::Pin {
+                id,
+                server: server.clone(),
+                expected: None,
+                pin: pin.clone(),
+            },
+            &mut repo,
+            &creds,
+        );
+    })
+    .ok_or("pin: no panic on the main thread")?;
+    if !msg.contains("profile store on the main thread") {
+        return Err(format!("pin: wrong panic message {msg:?}"));
     }
     Ok(())
 }

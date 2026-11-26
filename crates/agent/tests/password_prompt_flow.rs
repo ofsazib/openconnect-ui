@@ -50,6 +50,9 @@ impl Desktop for FakeDesktop {
     fn choose_xml_file(&self) -> Option<std::path::PathBuf> {
         None
     }
+    fn mismatch_alert(&self, _name: &str) -> ocui_core::trust_model::MismatchChoice {
+        ocui_core::trust_model::MismatchChoice::Cancel
+    }
 }
 
 /// A login item these tests never touch (no Settings window opens its worker's calls).
@@ -94,12 +97,16 @@ fn user(s: &str) -> Username {
     Username::try_from(s).unwrap()
 }
 
-/// A controller over Work (alice) and Home (bob), the fake Helper starting at `initial`.
+/// A stored Server fingerprint (task 013: a Profile with one connects without a probe).
+const PIN: &str = "pin-sha256:47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU=";
+
+/// A controller over Work (alice) and Home (bob), both with a stored pin, the fake Helper
+/// starting at `initial`.
 fn harness(initial: TunnelState) -> H {
     let fake = FakeHelper::start(Some(initial));
     let mut repo = TempRepo::new();
-    let work = repo.seed("Work", "alice");
-    let home = repo.seed("Home", "bob");
+    let work = repo.seed_with("Work", "alice", "vpn.example.com", Some(PIN));
+    let home = repo.seed_with("Home", "bob", "vpn.example.com", Some(PIN));
     let profiles = repo.store.list().to_vec();
     let creds = Recording::new();
     let (tx, rx) = mpsc::channel();

@@ -357,6 +357,7 @@ fn give_at_once_reasons_end_without_connect() {
     }
     for (outcome, want) in [
         (AttemptOutcome::NoPassword, GiveUpReason::NoPassword),
+        (AttemptOutcome::NoFingerprint, GiveUpReason::NoFingerprint),
         (AttemptOutcome::KeychainLocked, GiveUpReason::KeychainLocked),
         (AttemptOutcome::KeychainDenied, GiveUpReason::KeychainDenied),
     ] {
