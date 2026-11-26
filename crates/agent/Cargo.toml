@@ -26,9 +26,9 @@ nix.workspace = true
 egui-wgpu.workspace = true
 egui-winit.workspace = true
 objc2.workspace = true
-# NSAlert (the Quit question) and NSWorkspace (View logs), task 009.
-objc2-app-kit = { workspace = true, features = ["std", "NSAlert", "NSApplication", "NSButton", "NSControl", "NSResponder", "NSView", "NSWorkspace"] }
-objc2-foundation = { workspace = true, features = ["std", "NSError", "NSString", "NSURL"] }
+# NSAlert (the Quit question) and NSWorkspace (View logs), task 009; NSOpenPanel (import file picker), task 033.
+objc2-app-kit = { workspace = true, features = ["std", "NSAlert", "NSApplication", "NSButton", "NSControl", "NSOpenPanel", "NSPanel", "NSResponder", "NSSavePanel", "NSView", "NSWindow", "NSWorkspace"] }
+objc2-foundation = { workspace = true, features = ["std", "NSArray", "NSError", "NSString", "NSURL"] }
 # SMAppService.mainApp (Open at login, task 021): the only unsafe calls in the workspace (ADR 0006).
 objc2-service-management = { workspace = true, features = ["std", "objc2", "objc2-foundation", "SMAppService"] }
 security-framework.workspace = true

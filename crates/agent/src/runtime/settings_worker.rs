@@ -16,6 +16,9 @@
 //!   `delete_all_for_profile(id)` of that id only.
 //! - `Forget`: the retry list; `delete_all_for_profile(id)`; `has_password`.
 //! - `Duplicate`: 001 `duplicate` only. `Load`: 001 `reload`. `Status`: `has_password`.
+//! - `ReadImport` (task 033): reads and parses the import source (`ocui_core::import::files`);
+//!   no store write and no Keychain call. `Import`: clash-renames the names against the store's
+//!   list (`import_names`), then 001 `add_many` (one save, all or nothing); no Keychain call.
 //!
 //! A `NotFound` from a delete means done. A Keychain delete that fails for another reason is
 //! kept in the retry list ([`StaleItem`]) and tried again at the start of each later `Save`,
@@ -32,6 +35,7 @@ use std::sync::mpsc;
 use std::thread::{self, JoinHandle};
 
 use ocui_core::credentials::{CredentialError, CredentialStore, Password};
+use ocui_core::import::{ImportError, ImportReport, ImportSource, files, import_names};
 use ocui_core::profile::{
     LoadError, Profile, ProfileId, ProfileInput, ProfileStore, StoreError, Username,
 };
@@ -77,6 +81,11 @@ pub trait ProfileRepo: Send {
     /// # Errors
     /// 001's refusal.
     fn duplicate(&mut self, id: ProfileId) -> Result<ProfileId, StoreError>;
+    /// 001 `add_many` (one save, all or nothing).
+    ///
+    /// # Errors
+    /// 001's refusal.
+    fn add_many(&mut self, inputs: &[ProfileInput]) -> Result<Vec<ProfileId>, StoreError>;
 }
 
 /// The Agent's [`ProfileStore`]. Each call panics on the main thread in debug builds
@@ -117,6 +126,10 @@ impl ProfileRepo for StoreRepo {
         off_main();
         self.0.duplicate(id)
     }
+    fn add_many(&mut self, inputs: &[ProfileInput]) -> Result<Vec<ProfileId>, StoreError> {
+        off_main();
+        self.0.add_many(inputs)
+    }
 }
 
 /// The store when the Profile folder could not be opened at start: no Profiles, read-only, every
@@ -144,6 +157,9 @@ impl ProfileRepo for UnavailableRepo {
         Err(StoreError::ReadOnly)
     }
     fn duplicate(&mut self, _: ProfileId) -> Result<ProfileId, StoreError> {
+        Err(StoreError::ReadOnly)
+    }
+    fn add_many(&mut self, _: &[ProfileInput]) -> Result<Vec<ProfileId>, StoreError> {
         Err(StoreError::ReadOnly)
     }
 }
@@ -309,6 +325,11 @@ impl WorkerCore {
                 });
                 Outcome::Forgot { id, result, status }
             }
+            Job::ReadImport { seq, source } => Outcome::ImportRead {
+                seq,
+                result: read_import(&source),
+            },
+            Job::Import { inputs } => import(&inputs, repo),
         };
         JobResult {
             list: repo.list(),
@@ -437,6 +458,55 @@ impl WorkerCore {
             op: KeychainOp::RemoveCookie,
             error,
         })
+    }
+}
+
+/// Reads an import source on this (worker) thread. Panics on the main thread in debug builds
+/// (`import read on the main thread`): it reads files.
+///
+/// # Errors
+/// The source's whole-input refusal.
+pub fn read_import(source: &ImportSource) -> Result<ImportReport, ImportError> {
+    crate::platform::debug_assert_off_main("import read");
+    let result = files::read_source(source);
+    match &result {
+        Ok(r) => tracing::info!(
+            event = "import_read",
+            source = source.tag(),
+            candidates = r.candidates().len(),
+            not_imported = r.not_imported().len()
+        ),
+        Err(e) => tracing::info!(
+            event = "import_read",
+            source = source.tag(),
+            refused = e.tag()
+        ),
+    }
+    result
+}
+
+/// Clash-renames `inputs` against the store's list, then adds them in one save.
+fn import(inputs: &[ProfileInput], repo: &mut dyn ProfileRepo) -> Outcome {
+    let list = repo.list();
+    let names: Vec<&str> = inputs.iter().map(|i| i.name.as_str()).collect();
+    let renamed: Vec<ProfileInput> = inputs
+        .iter()
+        .zip(import_names(&list, &names))
+        .map(|(input, name)| ProfileInput {
+            name: name.map_or_else(|| input.name.clone(), |n| n.as_str().to_owned()),
+            ..input.clone()
+        })
+        .collect();
+    match repo.add_many(&renamed) {
+        Ok(ids) => {
+            let profile_ids: Vec<String> = ids.iter().map(ToString::to_string).collect();
+            tracing::info!(event = "import_saved", count = ids.len(), profile_ids = ?profile_ids);
+            Outcome::Imported(ids)
+        }
+        Err(e) => {
+            tracing::warn!(event = "import_refused", error = %e);
+            Outcome::ImportRefused(e)
+        }
     }
 }
 

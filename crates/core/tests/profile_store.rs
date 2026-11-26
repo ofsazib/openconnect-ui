@@ -260,6 +260,12 @@ fn failed_load_makes_every_write_read_only() {
         assert_eq!(store.update(id, &input("New")), Err(StoreError::ReadOnly));
         assert_eq!(store.delete(id), Err(StoreError::ReadOnly));
         assert_eq!(store.duplicate(id), Err(StoreError::ReadOnly));
+        assert_eq!(
+            store.add_many(&[input("New")]),
+            Err(StoreError::ReadOnly),
+            "{what}"
+        );
+        assert_eq!(store.add_many(&[]), Err(StoreError::ReadOnly), "{what}");
         assert_eq!(file(dir.path()), text.as_bytes(), "{what}");
         assert_eq!(listing(dir.path()), listing_before);
         assert!(!dir.path().join(TEMP_FILE_NAME).exists());

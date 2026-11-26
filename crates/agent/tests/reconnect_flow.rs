@@ -264,6 +264,9 @@ impl Desktop for NoDesktop {
     fn open_folder(&self, _dir: &Path) -> bool {
         true
     }
+    fn choose_xml_file(&self) -> Option<std::path::PathBuf> {
+        None
+    }
 }
 
 struct ChanSink(Mutex<Sender<UiMsg>>);

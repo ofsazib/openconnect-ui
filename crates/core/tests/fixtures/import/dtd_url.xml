@@ -1,0 +1,3 @@
+<?xml version="1.0"?>
+<!DOCTYPE AnyConnectProfile SYSTEM "http://127.0.0.1:9/x.dtd">
+<AnyConnectProfile><ServerList><HostEntry><HostName>A</HostName><HostAddress>vpn.example.com</HostAddress></HostEntry></ServerList></AnyConnectProfile>

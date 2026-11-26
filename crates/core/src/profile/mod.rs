@@ -22,12 +22,12 @@ mod text;
 pub use codec::{EncodeError, LoadError, PROFILE_KEYS, decode, encode};
 pub use field::{Field, FieldError, Reason};
 pub use model::{Profile, ProfileFields, ProfileId, ProfileInput};
-pub use options::{Fingerprint, ProfileOptions, ReconnectTimeout};
+pub use options::{Fingerprint, PIN_PREFIX, ProfileOptions, ReconnectTimeout};
 pub use protocol::Protocol;
 pub use server_url::{MAX_SERVER_URL_BYTES, ServerUrl};
 #[cfg(unix)]
 pub use store::{ProfileStore, StoreError, TEMP_FILE_NAME};
-pub use text::{AuthGroup, ProfileName, Username};
+pub use text::{AuthGroup, MAX_NAME_CHARS, ProfileName, Username};
 
 /// The most Profiles a store holds; a file with more is refused, and add/duplicate at this count
 /// return [`StoreError::TooManyProfiles`].

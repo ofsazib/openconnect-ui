@@ -23,8 +23,8 @@ use egui::text::CharIndex;
 use egui::{Button, Id, Key, Modal, Panel, Response, RichText, ScrollArea, TextEdit, Ui};
 use ocui_core::profile::Protocol;
 use ocui_core::settings_model::{
-    FormEdit, FormField, GeneralView, PasswordBuffer, PromptChoice, Secret, SettingsMsg,
-    SettingsView, Text, text,
+    FormEdit, FormField, GeneralView, ImportEdit, ImportMsg, ImportView, PasswordBuffer,
+    PromptChoice, Secret, SettingsMsg, SettingsView, Text, text,
 };
 
 /// The window title.
@@ -44,6 +44,24 @@ pub const LIST_WIDTH: f32 = 180.0;
 pub fn password_id() -> Id {
     Id::unique("settings_password")
 }
+
+/// The id of the import sheet's paste box (its undo history is cleared each frame).
+#[must_use]
+pub fn paste_id() -> Id {
+    Id::unique("settings_import_paste")
+}
+
+/// The import sheet's preview headers, in column order.
+pub const PREVIEW_HEADERS: [&str; 6] = [
+    "Import",
+    "Name",
+    "Server",
+    "Protocol",
+    "Username",
+    "Auth group",
+];
+/// The import sheet's `Not imported` headers.
+pub const NOT_IMPORTED_HEADERS: [&str; 2] = ["Item", "Reason"];
 
 /// The password field's text buffer: a [`PasswordBuffer`] seen through egui's `TextBuffer`.
 pub struct SecretText<'a>(pub &'a mut PasswordBuffer);
@@ -199,6 +217,10 @@ fn list_pane(ui: &mut Ui, view: &SettingsView, out: &mut Vec<SettingsMsg>) {
             out.push(SettingsMsg::DeleteClicked);
         }
     });
+    let import = ui.add_enabled(view.import, Button::new("Import…"));
+    if tooltip(import, view.import_tooltip).clicked() {
+        out.push(SettingsMsg::OpenImport);
+    }
     ui.separator();
     ScrollArea::vertical().show(ui, |ui| {
         for row in &view.rows {
@@ -239,6 +261,7 @@ fn editor(ui: &mut Ui, view: &SettingsView, form: FormEdit<'_>, out: &mut Vec<Se
         protocol,
         fingerprint,
         remember,
+        import: _,
     } = form;
     let mut submit = text_row(ui, view, "Name", FormField::Name, name);
     submit |= text_row(ui, view, "Server", FormField::Server, server);
@@ -355,9 +378,161 @@ fn prompt(ui: &mut Ui, view: &SettingsView, out: &mut Vec<SettingsMsg>) {
     }
 }
 
+/// The paste box over `paste` (multi-line, not masked), by the same rule as [`text_field`].
+fn paste_box(ui: &mut Ui, paste: Secret<'_>) -> Response {
+    match paste {
+        Secret::Edit(buffer) => ui.add(
+            TextEdit::multiline(&mut SecretText(buffer))
+                .id(paste_id())
+                .desired_rows(3)
+                .desired_width(f32::INFINITY),
+        ),
+        Secret::Show(buffer) => {
+            let mut shown = buffer.as_str();
+            ui.add_enabled(
+                false,
+                TextEdit::multiline(&mut shown)
+                    .id(paste_id())
+                    .desired_rows(3)
+                    .interactive(false),
+            )
+        }
+    }
+}
+
+fn headers(ui: &mut Ui, names: &[&str]) {
+    for h in names {
+        ui.strong(*h);
+    }
+    ui.end_row();
+}
+
+fn preview(ui: &mut Ui, sheet: &ImportView, out: &mut Vec<SettingsMsg>) {
+    egui::Grid::new("settings_import_preview")
+        .striped(true)
+        .num_columns(PREVIEW_HEADERS.len())
+        .show(ui, |ui| {
+            headers(ui, &PREVIEW_HEADERS);
+            for row in &sheet.rows {
+                let mut checked = row.checked;
+                let r = ui.add_enabled(row.enabled, egui::Checkbox::without_text(&mut checked));
+                let label = row.name.clone();
+                ui.ctx()
+                    .accesskit_node_builder(r.id, |b| b.set_label(label));
+                if r.changed() {
+                    out.push(SettingsMsg::Import(ImportMsg::Toggle(row.index, checked)));
+                }
+                ui.label(&row.name);
+                ui.label(&row.server);
+                ui.label(&row.protocol);
+                ui.label(&row.username);
+                ui.label(&row.auth_group);
+                ui.end_row();
+            }
+        });
+}
+
+fn not_imported(ui: &mut Ui, sheet: &ImportView) {
+    egui::Grid::new("settings_import_not_imported")
+        .striped(true)
+        .num_columns(NOT_IMPORTED_HEADERS.len())
+        .show(ui, |ui| {
+            headers(ui, &NOT_IMPORTED_HEADERS);
+            for row in &sheet.not_imported {
+                ui.label(&row.item);
+                ui.label(&row.reason);
+                ui.end_row();
+            }
+        });
+}
+
+fn import_sheet(ui: &mut Ui, sheet: &ImportView, edit: ImportEdit<'_>, out: &mut Vec<SettingsMsg>) {
+    let ImportEdit { paste, username } = edit;
+    let send = |out: &mut Vec<SettingsMsg>, m| out.push(SettingsMsg::Import(m));
+    let modal = Modal::new(Id::unique("settings_import")).show(ui.ctx(), |ui| {
+        ui.set_width(600.0);
+        ui.heading("Import Profiles");
+        ui.horizontal(|ui| {
+            if ui
+                .add_enabled(sheet.controls, Button::new("Choose AnyConnect file…"))
+                .clicked()
+            {
+                send(out, ImportMsg::ChooseFile);
+            }
+            if ui
+                .add_enabled(sheet.controls, Button::new("Find AnyConnect profiles"))
+                .clicked()
+            {
+                send(out, ImportMsg::Find);
+            }
+        });
+        let l = ui.label("openconnect command line");
+        paste_box(ui, paste).labelled_by(l.id);
+        if let Some(mut state) = egui::text_edit::TextEditState::load(ui.ctx(), paste_id()) {
+            state.clear_undoer();
+            state.store(ui.ctx(), paste_id());
+        }
+        if ui
+            .add_enabled(sheet.controls, Button::new("Read"))
+            .clicked()
+        {
+            send(out, ImportMsg::Read);
+        }
+        if let Some(status) = &sheet.status {
+            ui.label(status);
+        }
+        ui.separator();
+        ui.horizontal(|ui| {
+            let l = ui.label("Username for Profiles without one");
+            text_field(ui, Id::unique("settings_import_username"), username).labelled_by(l.id);
+        });
+        if let Some(e) = sheet.username_error {
+            ui.label(RichText::new(e).color(ui.visuals().error_fg_color));
+        }
+        if let Some(t) = &sheet.username_needed {
+            ui.label(t);
+        }
+        ScrollArea::vertical()
+            .id_salt("settings_import_scroll")
+            .max_height(240.0)
+            .show(ui, |ui| {
+                preview(ui, sheet, out);
+                ui.separator();
+                ui.strong("Not imported");
+                not_imported(ui, sheet);
+            });
+        if let Some(note) = &sheet.note {
+            ui.label(note);
+        }
+        if let Some(e) = &sheet.error {
+            ui.label(RichText::new(e).color(ui.visuals().error_fg_color));
+        }
+        ui.horizontal(|ui| {
+            if ui
+                .add_enabled(sheet.import, Button::new("Import"))
+                .clicked()
+            {
+                send(out, ImportMsg::Import);
+            }
+            if ui
+                .add_enabled(sheet.cancel, Button::new("Cancel"))
+                .clicked()
+            {
+                send(out, ImportMsg::Cancel);
+            }
+        });
+    });
+    let escape = ui.input(|i| i.key_pressed(Key::Escape));
+    if sheet.cancel && (escape || modal.should_close()) && out.is_empty() {
+        send(out, ImportMsg::Cancel);
+    }
+}
+
 /// Draws the window into `ui` and returns the messages of this frame, in the order the user's
 /// input made them.
 pub fn draw(ui: &mut Ui, view: &SettingsView, form: FormEdit<'_>) -> Vec<SettingsMsg> {
+    let mut form = form;
+    let sheet_edit = form.import.take();
     let mut out = Vec::new();
     Panel::top("settings_general").show(ui, |ui| general(ui, &view.general, &mut out));
     if let Some(banner) = &view.banner {
@@ -373,6 +548,9 @@ pub fn draw(ui: &mut Ui, view: &SettingsView, form: FormEdit<'_>) -> Vec<Setting
         ScrollArea::vertical().show(ui, |ui| editor(ui, view, form, &mut out));
     });
     prompt(ui, view, &mut out);
+    if let (Some(sheet), Some(edit)) = (&view.sheet, sheet_edit) {
+        import_sheet(ui, sheet, edit, &mut out);
+    }
     out
 }
 
@@ -485,6 +663,7 @@ mod tests {
                             e,
                             SettingsEffect::Run(_)
                                 | SettingsEffect::CloseWindow
+                                | SettingsEffect::ChooseFile
                                 | SettingsEffect::LoginItem(_)
                         )));
                     }
@@ -707,6 +886,73 @@ mod tests {
         assert!(h.query_by_label("Home • connected").is_none());
     }
 
+    /// Task 033: the import sheet's fixed texts.
+    fn import_texts() -> Vec<String> {
+        use ocui_core::import::{ImportError as E, Why};
+        use ocui_core::settings_model::text;
+        let mut texts = Vec::new();
+        for e in [
+            E::TooLarge,
+            E::NotUtf8,
+            E::Dtd,
+            E::Entity,
+            E::ExternalReference,
+            E::TooDeep,
+            E::TooManyEntries,
+            E::NotAnyConnectProfile,
+            E::Malformed,
+            E::ControlChar,
+            E::MissingQuote,
+            E::Empty,
+            E::NoServer,
+            E::MoreThanOneServer,
+            E::NotOpenconnectCommand,
+            E::ShellSyntax,
+            E::NotRegularFile,
+            E::Io(std::io::ErrorKind::NotFound),
+            E::NoCiscoProfiles,
+        ] {
+            texts.push(text::import_error_text(e).to_owned());
+        }
+        for w in [
+            Why::UnsupportedElement,
+            Why::UnsupportedOption,
+            Why::SecretOption,
+            Why::NotPinSha256,
+            Why::MissingValue,
+            Why::Overridden,
+            Why::ServerHasPath,
+            Why::RepeatedElement,
+            Why::NestedElement,
+            Why::Duplicate,
+            Why::OverCap,
+        ] {
+            texts.push(text::import_why_text(w));
+        }
+        texts.extend(
+            [
+                text::READING,
+                text::NOTHING_FOUND,
+                "Import…",
+                "Import Profiles",
+                "Choose AnyConnect file…",
+                "Find AnyConnect profiles",
+                "openconnect command line",
+                "Read",
+                "Username for Profiles without one",
+                "Not imported",
+                "… and 5 more",
+            ]
+            .map(str::to_owned),
+        );
+        texts.extend(PREVIEW_HEADERS.map(str::to_owned));
+        texts.extend(NOT_IMPORTED_HEADERS.map(str::to_owned));
+        texts.push(text::cap_note(2));
+        texts.push(text::username_needed(2));
+        texts.push(text::imported_banner(2));
+        texts
+    }
+
     /// Every fixed text the window can show has glyphs in egui's bundled font (the harness
     /// panics on a missing glyph).
     #[test]
@@ -801,6 +1047,7 @@ mod tests {
             .map(str::to_owned),
         );
         texts.extend(Protocol::ALL.map(|p| protocol_label(p).to_owned()));
+        texts.extend(import_texts());
         let mut h = Harness::new_ui(|ui| {
             for t in &texts {
                 ui.label(t);
@@ -971,6 +1218,131 @@ mod tests {
         }
     }
 
+    /// The window with the import sheet open over `XML` read through the state.
+    fn with_sheet() -> Ui1 {
+        use ocui_core::import::xml::parse_anyconnect;
+        use ocui_core::settings_model::ImportMsg;
+        const XML: &str = "<AnyConnectProfile><ServerList>\
+            <HostEntry><HostName>Alpha</HostName><HostAddress>a.example.com</HostAddress></HostEntry>\
+            <HostEntry><HostName>Beta</HostName><HostAddress>http://b</HostAddress></HostEntry>\
+            <HostEntry><HostName>Gamma</HostName><HostAddress>g.example.com</HostAddress></HostEntry>\
+            </ServerList><Extra/></AnyConnectProfile>";
+        let list = [profile(P1, "Work")];
+        let mut ui1 = opened(&list, P1, PasswordStatus::NotStored);
+        let _ = ui1.state.update(SettingsMsg::OpenImport);
+        let fx = ui1.state.update(SettingsMsg::Import(ImportMsg::Find));
+        let seq = match fx.as_slice() {
+            [SettingsEffect::Run(job)] => match job.as_ref() {
+                ocui_core::settings_model::Job::ReadImport { seq, .. } => *seq,
+                other => panic!("{other:?}"),
+            },
+            other => panic!("{other:?}"),
+        };
+        let _ = ui1.state.update(worker(
+            &list,
+            Outcome::ImportRead {
+                seq,
+                result: parse_anyconnect(XML.as_bytes()),
+            },
+        ));
+        ui1
+    }
+
+    /// T70 (§4c a11y): the sheet's controls are labelled; checkboxes by Profile name; headers
+    /// are there.
+    #[test]
+    fn import_sheet_controls_labelled() {
+        let ui1 = opened(&[profile(P1, "Work")], P1, PasswordStatus::NotStored);
+        let h = harness(ui1);
+        assert!(h.query_by_label("Import…").is_some());
+        let h = harness(with_sheet());
+        for label in [
+            "Choose AnyConnect file…",
+            "Find AnyConnect profiles",
+            "Read",
+            "Import",
+            "Cancel",
+        ] {
+            assert!(
+                h.query_by_role_and_label(Role::Button, label).is_some(),
+                "{label}"
+            );
+        }
+        for label in [
+            "openconnect command line",
+            "Username for Profiles without one",
+        ] {
+            assert!(
+                h.query_all_by_label(label).any(|n| matches!(
+                    n.accesskit_node().role(),
+                    Role::TextInput | Role::MultilineTextInput
+                )),
+                "{label}"
+            );
+        }
+        for header in PREVIEW_HEADERS.iter().chain(&NOT_IMPORTED_HEADERS) {
+            assert!(
+                h.query_all_by_role_and_label(Role::Label, header)
+                    .next()
+                    .is_some(),
+                "{header}"
+            );
+        }
+        let boxes: Vec<String> = h
+            .root()
+            .children_recursive()
+            .filter(|n| n.accesskit_node().role() == Role::CheckBox)
+            .map(|n| n.accesskit_node().label().unwrap_or_default())
+            .collect();
+        assert_eq!(
+            boxes,
+            ["Open at login", "Remember password", "Alpha", "Gamma"],
+            "the window's two (General, editor), then one per row"
+        );
+        assert!(
+            h.query_by_label_contains("server_url: scheme is not https")
+                .is_some()
+        );
+        assert!(h.query_by_role_and_label(Role::Label, "Extra").is_some());
+    }
+
+    /// T71: the sheet's clicks become its messages.
+    #[test]
+    fn import_sheet_clicks_send_messages() {
+        use ocui_core::settings_model::ImportMsg;
+        let mut h = harness(with_sheet());
+        h.get_by_role_and_label(Role::CheckBox, "Alpha").click();
+        h.run();
+        h.get_by_role_and_label(Role::Button, "Read").click();
+        h.run();
+        h.get_by_role_and_label(Role::Button, "Cancel").click();
+        h.run();
+        let sent = &h.state().sent;
+        assert_eq!(
+            sent.as_slice(),
+            [
+                SettingsMsg::Import(ImportMsg::Toggle(0, false)),
+                SettingsMsg::Import(ImportMsg::Read),
+                SettingsMsg::Import(ImportMsg::Cancel),
+            ]
+        );
+        let mut h = harness(with_sheet());
+        let Some(ocui_core::settings_model::ImportEdit {
+            username: Text::Edit(u),
+            ..
+        }) = h.state_mut().state.edit().import
+        else {
+            panic!()
+        };
+        "bob".clone_into(u);
+        h.run();
+        h.get_by_role_and_label(Role::Button, "Import").click();
+        h.run();
+        assert_eq!(
+            h.state().sent.last(),
+            Some(&SettingsMsg::Import(ImportMsg::Import))
+        );
+    }
     /// The window after the login item's first read answered `status`.
     fn with_login(status: Result<LoginItemStatus, UnknownStatus>) -> Ui1 {
         let mut ui1 = opened(&[profile(P1, "Work")], P1, PasswordStatus::NotStored);
