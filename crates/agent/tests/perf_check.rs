@@ -84,6 +84,14 @@ impl Fakes {
         Self { dir }
     }
 
+    /// Replaces the fake `ps` with one that prints exactly `raw` (every byte, no newline added)
+    /// on every call.
+    fn raw_ps(&self, raw: &str) {
+        let d = self.dir.path();
+        fs::write(d.join("ps-raw"), raw).unwrap();
+        fake(d, "ps", &format!("cat '{}/ps-raw'", d.display()));
+    }
+
     fn path_var(&self) -> String {
         format!("{}:/usr/bin:/bin", self.dir.path().display())
     }
@@ -262,11 +270,78 @@ fn perf_refuses_unreadable_samples() {
     }
 }
 
+/// Review r1 F1: the whole `ps` output is read, not its first line. Only the characters 0-9, '.'
+/// and ' ' pass (trailing newlines are dropped by the command substitution); any other byte is
+/// refused before the two-field split, including a byte this test picks (BEL, `\u{7}`).
+#[test]
+fn perf_reads_the_whole_ps_output() {
+    let refused = vec![
+        "20480 0.1\n99999 99.9\n",
+        "20480 0.1\n99999 99.9",
+        "\n20480 0.1",
+        "20480 0.1\n \n",
+        "20480\t0.1",
+        "20480 0.1\r",
+        "+20480 0.1",
+        "20480 0.1%",
+        "20480 0.1\u{7}",
+        "20480 \u{661}.1",
+    ];
+    let accepted = vec![
+        "20480 0.1",
+        "20480 0.1\n",
+        "20480 0.1\n\n",
+        "  20480   0.1  ",
+    ];
+    let cases: Vec<(&str, bool)> = refused
+        .into_iter()
+        .map(|r| (r, false))
+        .chain(accepted.into_iter().map(|a| (a, true)))
+        .collect();
+    let results = parallel(cases, |(raw, ok)| {
+        let fakes = Fakes::new("Aqua", &["100 0.0"]);
+        fakes.raw_ps(raw);
+        let stub = fakes.stub(Stub::QuitAfter(0));
+        (raw, ok, fakes.run(&[stub.to_str().unwrap()], "1", "2"))
+    });
+    for (raw, ok, out) in results {
+        let (stdout, err) = (text(&out.stdout), text(&out.stderr));
+        if ok {
+            assert_eq!(out.status.code(), Some(0), "{raw:?}: {stdout}{err}");
+            assert!(stdout.contains("RSS peak 20.0 MB"), "{raw:?}: {stdout}");
+            assert_eq!(stdout.lines().last(), Some("perf: PASS"), "{raw:?}");
+        } else {
+            assert_eq!(out.status.code(), Some(2), "{raw:?}: {stdout}{err}");
+            assert!(err.contains("cannot read ps output"), "{raw:?}: {err}");
+            assert!(!stdout.contains("perf: PASS"), "{raw:?}: {stdout}");
+        }
+    }
+}
+
+/// The reviewer's r1 probe, as written: a `ps` printing an in-budget line and then an over-budget
+/// one used to give `perf: PASS`, exit 0.
+#[test]
+fn perf_refuses_a_second_ps_line() {
+    let fakes = Fakes::new("Aqua", &["100 0.0"]);
+    fakes.raw_ps("20480 0.1\n99999 99.9\n");
+    let stub = fakes.stub(Stub::QuitAfter(0));
+    let out = fakes.run(&[stub.to_str().unwrap()], "1", "2");
+    let err = text(&out.stderr);
+    assert_eq!(out.status.code(), Some(2), "{err}");
+    assert!(
+        err.contains("perf: cannot read ps output '20480 0.1\n99999 99.9'"),
+        "{err}"
+    );
+    assert_eq!(text(&out.stdout), "");
+}
+
 #[test]
 fn perf_refuses_bad_settings() {
     let fakes = Fakes::new("Aqua", &["100 0.0"]);
     for name in ["PERF_SETTLE_SECS", "PERF_WINDOW_SECS"] {
-        for bad in ["0", "601", "abc", "", "-1", "1.5", "1000"] {
+        for bad in [
+            "0", "601", "abc", "", "-1", "1.5", "1000", "5\n", "\n5", "5\n6",
+        ] {
             let (settle, window) = if name == "PERF_SETTLE_SECS" {
                 (bad, "1")
             } else {

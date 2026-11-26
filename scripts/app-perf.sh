@@ -11,7 +11,7 @@
 # A logged-in GUI session is needed: `launchctl managername` must print exactly `Aqua`.
 # Exit: 0 within the budget; 1 over it; 2 usage or setup error (no GUI session, a bad setting,
 # the agent missing, exiting during the measurement, not quitting, quitting with a non-zero
-# status, or a ps line that doesn't parse).
+# status, or ps output other than one line of two numbers).
 set -uo pipefail
 
 die() {
@@ -66,6 +66,12 @@ peak=0 rss_sum=0 cpu_sum=0 cpu_max=0
 for ((i = 0; i < window; i++)); do
 	kill -0 "$pid" 2>/dev/null || die "the agent exited during the measurement"
 	line=$(LC_ALL=C ps -o rss=,%cpu= -p "$pid" 2>/dev/null)
+	# The whole output (trailing newlines dropped by $(...)) may hold only the characters
+	# 0-9, '.' and ' '; any other character (a second line, a tab, a CR, a sign) is refused here,
+	# so the two-field split below sees every byte of it.
+	case $line in
+	*[!0123456789.\ ]*) die "cannot read ps output '$line'" ;;
+	esac
 	read -r -a fields <<<"$line"
 	if [ "${#fields[@]}" -ne 2 ] || ! [[ ${fields[0]} =~ ^[0-9]{1,9}$ ]] ||
 		! [[ ${fields[1]} =~ ^([0-9]{1,4})(\.([0-9]{1,2}))?$ ]]; then
