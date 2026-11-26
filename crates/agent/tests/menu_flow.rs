@@ -390,7 +390,7 @@ fn active_click_sends_disconnect_and_deletes_cookie() {
     );
     h.handle(menu(&pid(P1)));
     fake.wait_for("Disconnect", 1);
-    h.pump_until(|m| *m == UiMsg::DisconnectDone);
+    h.pump_until(|m| matches!(m, UiMsg::DisconnectDone(_)));
     h.shutdown();
     assert_eq!(fake.of_kind("Disconnect").len(), 1);
     assert_eq!(
@@ -566,7 +566,7 @@ fn no_secret_or_personal_data_in_logs_or_other_frames() {
     h.pump_state();
     h.handle(menu(&pid(P1)));
     fake.wait_for("Disconnect", 1);
-    h.pump_until(|m| *m == UiMsg::DisconnectDone);
+    h.pump_until(|m| matches!(m, UiMsg::DisconnectDone(_)));
     h.shutdown();
     let text = logs.text();
     assert!(text.contains("connect_sent"), "{text}");
@@ -722,7 +722,7 @@ fn unknown_profile_disconnect_works() {
     );
     h.handle(menu("disconnect"));
     fake.wait_for("Disconnect", 1);
-    h.pump_until(|m| *m == UiMsg::DisconnectDone);
+    h.pump_until(|m| matches!(m, UiMsg::DisconnectDone(_)));
     h.shutdown();
     assert_eq!(fake.of_kind("Disconnect").len(), 1);
     assert_eq!(
@@ -754,4 +754,170 @@ fn silent_helper_tray_appears_at_5s_and_quit_exits() {
         Control::Exit(0)
     );
     h.shutdown();
+}
+
+/// What the stream does while the first click's Keychain read is held (T53 rows, r1 F1).
+#[derive(Debug, Clone, Copy)]
+enum Redeliver {
+    /// `StateChanged(Idle)` sent again.
+    Idle,
+    /// `Error{Lagged}`, then the resubscription's first event `Idle`.
+    Lagged,
+    /// `Error{TooManySubscribers}`, then the resubscription's first event `Idle`.
+    TooMany,
+    /// `Error{Malformed}` → `HelperDown`, then the resubscription's first event `Idle`.
+    Down,
+    /// Nothing (a plain double click).
+    Nothing,
+}
+
+/// Opens its gate when dropped.
+struct OpenOnDrop(Arc<Gate>);
+
+impl Drop for OpenOnDrop {
+    fn drop(&mut self) {
+        self.0.open();
+    }
+}
+
+/// One T53 row: click `Work` with the password read held, apply `shape`, click again, then
+/// open the read. Returns (password reads started before the gate opened, `Connect` frames).
+fn guard3_run(shape: Redeliver) -> (usize, usize) {
+    let fake = FakeHelper::start(Some(TunnelState::Idle {}));
+    let p = work();
+    let gate = Arc::new(Gate::default());
+    let store = TestStore {
+        gate: Some(Arc::clone(&gate)),
+        ..TestStore::with_password(&p, PW)
+    };
+    let mut h = harness(fake.path(), vec![p], Arc::new(store), None);
+    // Declared after `h`, so dropped first: a failed assertion below still opens the gate, and
+    // the held read ends instead of hanging the runtime's shutdown.
+    let _open = OpenOnDrop(Arc::clone(&gate));
+    h.pump_state();
+    fake.wait_subscribers(1);
+    h.handle(menu(&pid(P1)));
+    gate.wait_entered();
+    assert_eq!(
+        h.item(&pid(P1)),
+        Some((false, false, "Work".into())),
+        "{shape:?}"
+    );
+    match shape {
+        Redeliver::Idle => fake.publish(&Reply::StateChanged {
+            state: TunnelState::Idle {},
+        }),
+        Redeliver::Lagged => fake.publish(&Reply::Error {
+            code: IpcError::Lagged,
+        }),
+        Redeliver::TooMany => fake.publish(&Reply::Error {
+            code: IpcError::TooManySubscribers,
+        }),
+        Redeliver::Down => {
+            fake.publish(&Reply::Error {
+                code: IpcError::Malformed,
+            });
+            h.pump_until(|m| *m == UiMsg::HelperDown);
+        }
+        Redeliver::Nothing => {}
+    }
+    if !matches!(shape, Redeliver::Nothing) {
+        h.pump_state();
+    }
+    assert_eq!(
+        h.item(&pid(P1)),
+        Some((false, false, "Work".into())),
+        "{shape:?}"
+    );
+    assert_eq!(h.handle(menu(&pid(P1))), Control::Continue);
+    // A second Connect task would reach the held read within this wait.
+    std::thread::sleep(Duration::from_millis(300));
+    let reads = *gate.entered.lock().unwrap();
+    gate.open();
+    fake.wait_for("Connect", 1);
+    h.pump_outcome();
+    std::thread::sleep(Duration::from_millis(300));
+    let frames = fake.of_kind("Connect").len();
+    h.shutdown();
+    (reads, frames)
+}
+
+/// T53 (Guard 3, r1 F1 probe made permanent): whatever the stream does while the first click's
+/// Keychain read runs, the second click starts no second read and sends no second `Connect`.
+#[test]
+fn guard3_second_click_sends_nothing_whatever_the_stream_does() {
+    for shape in [
+        Redeliver::Idle,
+        Redeliver::Lagged,
+        Redeliver::TooMany,
+        Redeliver::Down,
+        Redeliver::Nothing,
+    ] {
+        assert_eq!(guard3_run(shape), (1, 1), "{shape:?}");
+    }
+}
+
+/// T54 (Guard 3): after the Helper's `Connecting` reply and before the stream reports it, the
+/// Profile items stay disabled and a click sends nothing; the stream's state then ends the click.
+#[test]
+fn click_after_sent_before_stream_sends_nothing() {
+    let fake = FakeHelper::start(Some(TunnelState::Idle {}));
+    let p = work();
+    let mut h = harness(
+        fake.path(),
+        vec![p.clone()],
+        Arc::new(TestStore::with_password(&p, PW)),
+        None,
+    );
+    h.pump_state();
+    fake.wait_subscribers(1);
+    h.handle(menu(&pid(P1)));
+    fake.wait_for("Connect", 1);
+    h.pump_outcome();
+    assert_eq!(h.item(&pid(P1)), Some((false, false, "Work".into())));
+    h.handle(menu(&pid(P1)));
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(fake.of_kind("Connect").len(), 1);
+    fake.publish(&Reply::StateChanged {
+        state: TunnelState::Connecting { profile_id: id(P1) },
+    });
+    h.pump_state();
+    assert_eq!(
+        h.item(&pid(P1)),
+        Some((true, true, "Disconnect Work".into()))
+    );
+    h.shutdown();
+    assert_eq!(fake.of_kind("Connect").len(), 1);
+}
+
+/// T55 (Guard 3, the Disconnect sibling): while the first Disconnect command is held, a re-sent
+/// `Connected` does not re-enable the item, and a second click sends no second `Disconnect`.
+#[test]
+fn second_disconnect_click_while_first_in_flight_sends_nothing() {
+    let fake = FakeHelper::start(Some(connected(P1, "10.0.0.1")));
+    let mut h = harness(
+        fake.path(),
+        vec![work()],
+        Arc::new(TestStore::default()),
+        None,
+    );
+    h.pump_state();
+    fake.wait_subscribers(1);
+    fake.hold();
+    h.handle(menu(&pid(P1)));
+    fake.publish(&Reply::StateChanged {
+        state: connected(P1, "10.0.0.1"),
+    });
+    h.pump_state();
+    assert_eq!(
+        h.item(&pid(P1)),
+        Some((false, true, "Disconnect Work".into()))
+    );
+    h.handle(menu(&pid(P1)));
+    fake.release();
+    fake.wait_for("Disconnect", 1);
+    h.pump_until(|m| matches!(m, UiMsg::DisconnectDone(_)));
+    std::thread::sleep(Duration::from_millis(300));
+    h.shutdown();
+    assert_eq!(fake.of_kind("Disconnect").len(), 1);
 }

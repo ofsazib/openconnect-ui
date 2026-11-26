@@ -13,11 +13,13 @@ use anyhow::{Context, Result};
 use ocui_core::credentials::CredentialStore;
 use ocui_core::ipc::SocketPath;
 use ocui_core::profile::Profile;
-use ocui_core::ui_model::{Effect, MenuId, ProfileEntry, QuitChoice, UiModel, View};
+use ocui_core::ui_model::{
+    ClickId, ConnectOutcome, Effect, MenuId, ProfileEntry, QuitChoice, UiModel, View,
+};
 use tokio::runtime::Runtime;
 use tokio::sync::watch;
 
-use crate::runtime::connect::{connect_task, disconnect_task};
+use crate::runtime::connect::{ClickResult, ResultKind, connect_task, disconnect_task};
 use crate::runtime::cookies::{CookieKeeper, KeeperCore, KeeperMsg, KeeperSender};
 use crate::runtime::helper_client::{TokioSleeper, subscribe_loop};
 use crate::runtime::{UiMsg, UiSink, spawn_traced};
@@ -165,12 +167,12 @@ impl Controller {
                 self.model.on_helper_down();
                 Vec::new()
             }
-            UiMsg::ConnectOutcome(_, outcome) => {
-                self.model.on_connect_outcome(outcome);
+            UiMsg::ConnectOutcome(click, outcome) => {
+                self.model.on_connect_outcome(click, outcome);
                 Vec::new()
             }
-            UiMsg::DisconnectDone => {
-                self.model.on_disconnect_done();
+            UiMsg::DisconnectDone(click) => {
+                self.model.on_disconnect_done(click);
                 Vec::new()
             }
             UiMsg::Tick => self.model.on_tick(now),
@@ -182,8 +184,16 @@ impl Controller {
         let mut queue = std::collections::VecDeque::from(effects);
         while let Some(effect) = queue.pop_front() {
             match effect {
-                Effect::Connect(id) => self.connect(id),
-                Effect::Disconnect(id) => self.disconnect(id),
+                Effect::Connect(id, click) => {
+                    if !self.connect(id, click) {
+                        self.model.on_connect_outcome(click, ConnectOutcome::Failed);
+                    }
+                }
+                Effect::Disconnect(id, click) => {
+                    if !self.disconnect(id, click) {
+                        self.model.on_disconnect_done(click);
+                    }
+                }
                 Effect::OpenLogs => self.open_logs(),
                 Effect::AskQuit => {
                     let choice = self.desktop.ask_quit();
@@ -196,12 +206,14 @@ impl Controller {
         Control::Continue
     }
 
-    fn connect(&self, id: ocui_core::profile::ProfileId) {
+    /// Spawns the Connect task of click `click`; `false` when none was spawned (no runtime, or
+    /// `id` is not a known Profile), so the caller ends the pending click itself.
+    fn connect(&self, id: ocui_core::profile::ProfileId, click: ClickId) -> bool {
         let (Some(runtime), Some(keeper)) = (&self.runtime, &self.keeper_tx) else {
-            return;
+            return false;
         };
         let Some(profile) = self.profiles.iter().find(|p| p.id() == id).cloned() else {
-            return;
+            return false;
         };
         tracing::info!(event = "connect_requested", profile_id = %id);
         spawn_traced(
@@ -211,22 +223,30 @@ impl Controller {
                 profile,
                 Arc::clone(&self.store),
                 keeper.clone(),
-                Arc::clone(&self.sink),
+                ClickResult::new(Arc::clone(&self.sink), click, ResultKind::Connect),
             ),
         );
+        true
     }
 
-    fn disconnect(&self, id: ocui_core::profile::ProfileId) {
+    /// Queues the keeper's `UserDisconnect` and spawns the Disconnect task of click `click`;
+    /// `false` when no task was spawned (no runtime), so the caller ends the pending click.
+    fn disconnect(&self, id: ocui_core::profile::ProfileId, click: ClickId) -> bool {
         tracing::info!(event = "disconnect_requested", profile_id = %id);
         if let Some(keeper) = &self.keeper_tx {
             let _ = keeper.send(KeeperMsg::UserDisconnect { profile_id: id });
         }
-        if let Some(runtime) = &self.runtime {
-            spawn_traced(
-                runtime.handle(),
-                disconnect_task(self.socket.clone(), Arc::clone(&self.sink)),
-            );
-        }
+        let Some(runtime) = &self.runtime else {
+            return false;
+        };
+        spawn_traced(
+            runtime.handle(),
+            disconnect_task(
+                self.socket.clone(),
+                ClickResult::new(Arc::clone(&self.sink), click, ResultKind::Disconnect),
+            ),
+        );
+        true
     }
 
     fn open_logs(&self) {

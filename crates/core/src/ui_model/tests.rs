@@ -56,6 +56,22 @@ fn exited(i: &str, reason: ExitReason) -> TunnelState {
     }
 }
 
+/// The Profile and click id of `effects`, which must be exactly one `Connect`.
+fn connect_of(effects: &[Effect]) -> (ProfileId, ClickId) {
+    match effects {
+        [Effect::Connect(p, c)] => (*p, *c),
+        other => panic!("not one Connect: {other:?}"),
+    }
+}
+
+/// The Profile and click id of `effects`, which must be exactly one `Disconnect`.
+fn disconnect_of(effects: &[Effect]) -> (ProfileId, ClickId) {
+    match effects {
+        [Effect::Disconnect(p, c)] => (*p, *c),
+        other => panic!("not one Disconnect: {other:?}"),
+    }
+}
+
 fn pin() -> Fingerprint {
     Fingerprint::try_from(PIN).unwrap()
 }
@@ -325,15 +341,17 @@ fn profiles_sorted_by_name_key() {
 fn idle_click_connects_once_then_disables() {
     let (mut m, t0) = model(three());
     m.on_state(TunnelState::Idle {}, t0, WALL);
-    assert_eq!(
-        m.on_click(MenuId::Profile(id(P1)), t0),
-        [Effect::Connect(id(P1))]
-    );
+    let (p, click) = connect_of(&m.on_click(MenuId::Profile(id(P1)), t0));
+    assert_eq!(p, id(P1));
     assert_eq!(m.pending(), Some(Pending::Connect(id(P1))));
     assert_eq!(m.on_click(MenuId::Profile(id(P1)), t0), []);
     assert_eq!(m.on_click(MenuId::Profile(id(P2)), t0), []);
-    // The stream's Connecting clears the pending click: the item becomes `Disconnect Alpha`.
+    // The stream's Connecting alone keeps the click pending (its task has not answered).
     m.on_state(connecting(P1), t0, WALL);
+    assert_eq!(m.pending(), Some(Pending::Connect(id(P1))));
+    assert_eq!(m.on_click(MenuId::Profile(id(P1)), t0), []);
+    // Its own `Sent` after that state ends it: the item becomes `Disconnect Alpha`.
+    m.on_connect_outcome(click, ConnectOutcome::Sent);
     assert_eq!(m.pending(), None);
     assert_eq!(
         m.view(t0).item(MenuId::Profile(id(P1))),
@@ -350,13 +368,11 @@ fn active_click_disconnects() {
         m.view(t0).item(MenuId::Profile(id(P1))),
         Some((true, true, "Disconnect Work"))
     );
-    assert_eq!(
-        m.on_click(MenuId::Profile(id(P1)), t0),
-        [Effect::Disconnect(id(P1))]
-    );
+    let (p, click) = disconnect_of(&m.on_click(MenuId::Profile(id(P1)), t0));
+    assert_eq!(p, id(P1));
     assert_eq!(m.pending(), Some(Pending::Disconnect));
     assert_eq!(m.on_click(MenuId::Profile(id(P1)), t0), []);
-    m.on_disconnect_done();
+    m.on_disconnect_done(click);
     assert_eq!(m.pending(), None);
 }
 
@@ -517,23 +533,26 @@ fn notice_table_and_lifetime() {
     for (n, text, icon) in rows {
         let (mut m, t0) = model(work());
         m.on_state(TunnelState::Idle {}, t0, WALL);
-        m.on_click(MenuId::Profile(id(P1)), t0);
-        m.on_connect_outcome(ConnectOutcome::Notice(n));
+        let (_, click) = connect_of(&m.on_click(MenuId::Profile(id(P1)), t0));
+        m.on_connect_outcome(click, ConnectOutcome::Notice(n));
         assert_eq!(m.pending(), None);
         let v = m.view(t0);
         assert_eq!((v.icon, v.status.as_str()), (icon, text));
         // A click clears it.
-        m.on_click(MenuId::Profile(id(P1)), t0);
+        let (_, click) = connect_of(&m.on_click(MenuId::Profile(id(P1)), t0));
         assert_eq!(m.view(t0).status, "Disconnected");
-        m.on_connect_outcome(ConnectOutcome::Notice(n));
+        m.on_connect_outcome(click, ConnectOutcome::Notice(n));
         // A state event clears it.
         m.on_state(TunnelState::Idle {}, t0, WALL);
         assert_eq!(m.view(t0).status, "Disconnected");
     }
     // Not shown while a Tunnel runs.
     let (mut m, t0) = model(work());
+    m.on_state(TunnelState::Idle {}, t0, WALL);
+    let (_, click) = connect_of(&m.on_click(MenuId::Profile(id(P1)), t0));
     m.on_state(connected(P1, WALL), t0, WALL);
-    m.on_connect_outcome(ConnectOutcome::Notice(Notice::KeychainLocked));
+    m.on_connect_outcome(click, ConnectOutcome::Notice(Notice::KeychainLocked));
+    assert_eq!(m.pending(), None);
     assert_eq!(m.view(t0).status, "Work · 10.0.0.1 · up 0m");
 }
 
@@ -548,8 +567,8 @@ fn last_error_sticky_until_connect() {
     m.on_state(TunnelState::Idle {}, t0, WALL);
     assert_eq!(m.view(t0).status, "Disconnected");
     m.on_state(exited(P1, ExitReason::AuthFailed), t0, WALL);
-    m.on_click(MenuId::Profile(id(P1)), t0);
-    m.on_connect_outcome(ConnectOutcome::Failed);
+    let (_, click) = connect_of(&m.on_click(MenuId::Profile(id(P1)), t0));
+    m.on_connect_outcome(click, ConnectOutcome::Failed);
     assert_eq!(m.view(t0).status, "Disconnected");
 }
 
@@ -569,8 +588,8 @@ fn unknown_profile_not_matched_by_name() {
         Some((true, false, "Disconnect"))
     );
     assert_eq!(
-        m.on_click(MenuId::Disconnect, t0),
-        [Effect::Disconnect(id(UNKNOWN))]
+        disconnect_of(&m.on_click(MenuId::Disconnect, t0)).0,
+        id(UNKNOWN)
     );
     // While no Tunnel runs there is no `Disconnect` item, and a click on it does nothing.
     let (mut idle, t1) = model(work());
@@ -666,10 +685,9 @@ fn quit_matrix() {
     };
     // Disconnect and Quit, then Idle.
     let (mut m, t0) = up();
-    assert_eq!(
-        m.on_quit_answer(QuitChoice::DisconnectAndQuit, t0),
-        [Effect::Disconnect(id(P1))]
-    );
+    let (p, _) = disconnect_of(&m.on_quit_answer(QuitChoice::DisconnectAndQuit, t0));
+    assert_eq!(p, id(P1));
+    assert_eq!(m.pending(), None);
     assert_eq!(m.on_click(MenuId::Quit, t0), []);
     assert_eq!(m.on_click(MenuId::Profile(id(P1)), t0), []);
     assert_eq!(m.on_state(TunnelState::Disconnecting {}, t0, WALL), []);
@@ -747,13 +765,13 @@ fn zero_profiles_menu() {
 fn already_connected_outcome_shows_no_error() {
     let (mut m, t0) = model(work());
     m.on_state(TunnelState::Idle {}, t0, WALL);
-    m.on_click(MenuId::Profile(id(P1)), t0);
-    m.on_connect_outcome(ConnectOutcome::AlreadyConnected);
+    let (_, click) = connect_of(&m.on_click(MenuId::Profile(id(P1)), t0));
+    m.on_connect_outcome(click, ConnectOutcome::AlreadyConnected);
     assert_eq!(m.pending(), None);
     assert_eq!(m.view(t0).status, "Disconnected");
-    m.on_click(MenuId::Profile(id(P1)), t0);
-    m.on_connect_outcome(ConnectOutcome::Sent);
-    assert_eq!(m.pending(), Some(Pending::Connect(id(P1))));
+    let (_, click) = connect_of(&m.on_click(MenuId::Profile(id(P1)), t0));
+    m.on_connect_outcome(click, ConnectOutcome::Sent);
+    assert_eq!(m.pending(), Some(Pending::Started(id(P1))));
 }
 
 /// T19 (Guard 3): a click on an item the current view disables does nothing.
@@ -813,4 +831,264 @@ fn profile_entry_of_profile() {
     .unwrap();
     let p = Profile::new(id(P1), fields);
     assert_eq!(ProfileEntry::of(&p), entry(P1, "Work"));
+}
+
+/// A message to the model in a T50 row: what it does to `m`, given the pending click's id.
+type Step = fn(&mut UiModel, ClickId, Instant);
+
+/// An id the model never issued (it counts up from 1).
+const FOREIGN: ClickId = ClickId(u64::MAX);
+
+/// T50 (Guard 3, r1 F1 class): only the click's own result ends the pending click. Each row
+/// starts from `Idle` with a pending `Connect` of P1 (no outcome yet), applies its messages, then
+/// checks the pending value and that a second click on P1 and P2 does nothing.
+#[test]
+fn pending_connect_kept_until_its_own_result() {
+    let idle: Step = |m, _, t| {
+        m.on_state(TunnelState::Idle {}, t, WALL);
+    };
+    let down: Step = |m, _, _| m.on_helper_down();
+    let rows: [(&str, &[Step], Option<Pending>); 20] = [
+        // r1 F1 shapes: the stream re-sends a state, or fails and comes back.
+        ("Idle re-sent", &[idle], Some(Pending::Connect(id(P1)))),
+        (
+            "Lagged / TooManySubscribers resubscribe → Idle",
+            &[idle, idle],
+            Some(Pending::Connect(id(P1))),
+        ),
+        ("HelperDown", &[down], Some(Pending::Connect(id(P1)))),
+        (
+            "HelperDown → resubscribe → Idle",
+            &[down, idle],
+            Some(Pending::Connect(id(P1))),
+        ),
+        (
+            "Exited of P1 re-sent",
+            &[|m, _, t| {
+                m.on_state(exited(P1, ExitReason::AuthFailed), t, WALL);
+            }],
+            Some(Pending::Connect(id(P1))),
+        ),
+        (
+            "Connecting of P2",
+            &[|m, _, t| {
+                m.on_state(connecting(P2), t, WALL);
+            }],
+            Some(Pending::Connect(id(P1))),
+        ),
+        (
+            "Connected of P2",
+            &[|m, _, t| {
+                m.on_state(connected(P2, WALL), t, WALL);
+            }],
+            Some(Pending::Connect(id(P1))),
+        ),
+        (
+            "Connecting of P1",
+            &[|m, _, t| {
+                m.on_state(connecting(P1), t, WALL);
+            }],
+            Some(Pending::Connect(id(P1))),
+        ),
+        (
+            "Disconnecting",
+            &[|m, _, t| {
+                m.on_state(TunnelState::Disconnecting {}, t, WALL);
+            }],
+            Some(Pending::Connect(id(P1))),
+        ),
+        (
+            "an outcome with an id the model never issued",
+            &[|m, _, _| m.on_connect_outcome(FOREIGN, ConnectOutcome::Failed)],
+            Some(Pending::Connect(id(P1))),
+        ),
+        (
+            "DisconnectDone with its own id",
+            &[|m, c, _| m.on_disconnect_done(c)],
+            Some(Pending::Connect(id(P1))),
+        ),
+        (
+            "a tick",
+            &[|m, _, t| {
+                m.on_tick(t);
+            }],
+            Some(Pending::Connect(id(P1))),
+        ),
+        // Its own outcome.
+        (
+            "own AlreadyConnected",
+            &[|m, c, _| m.on_connect_outcome(c, ConnectOutcome::AlreadyConnected)],
+            None,
+        ),
+        (
+            "own Failed",
+            &[|m, c, _| m.on_connect_outcome(c, ConnectOutcome::Failed)],
+            None,
+        ),
+        (
+            "own Notice",
+            &[|m, c, _| m.on_connect_outcome(c, ConnectOutcome::Notice(Notice::KeychainLocked))],
+            None,
+        ),
+        (
+            "own Sent, no state yet",
+            &[|m, c, _| m.on_connect_outcome(c, ConnectOutcome::Sent)],
+            Some(Pending::Started(id(P1))),
+        ),
+        (
+            "Idle re-sent, own Sent",
+            &[idle, |m, c, _| {
+                m.on_connect_outcome(c, ConnectOutcome::Sent)
+            }],
+            Some(Pending::Started(id(P1))),
+        ),
+        (
+            "Connecting of P2, own Sent",
+            &[
+                |m, _, t| {
+                    m.on_state(connecting(P2), t, WALL);
+                },
+                |m, c, _| m.on_connect_outcome(c, ConnectOutcome::Sent),
+            ],
+            Some(Pending::Started(id(P1))),
+        ),
+        (
+            "Started, own Sent again",
+            &[
+                |m, c, _| m.on_connect_outcome(c, ConnectOutcome::Sent),
+                |m, c, _| m.on_connect_outcome(c, ConnectOutcome::Sent),
+            ],
+            Some(Pending::Started(id(P1))),
+        ),
+        (
+            "Started, own Failed after it",
+            &[
+                |m, c, _| m.on_connect_outcome(c, ConnectOutcome::Sent),
+                |m, c, _| m.on_connect_outcome(c, ConnectOutcome::Failed),
+            ],
+            Some(Pending::Started(id(P1))),
+        ),
+    ];
+    for (name, steps, want) in rows {
+        let (mut m, t0) = model(three());
+        m.on_state(TunnelState::Idle {}, t0, WALL);
+        let (_, click) = connect_of(&m.on_click(MenuId::Profile(id(P1)), t0));
+        for step in steps {
+            step(&mut m, click, t0);
+        }
+        assert_eq!(m.pending(), want, "{name}");
+        if want.is_some() {
+            assert_eq!(m.on_click(MenuId::Profile(id(P1)), t0), [], "{name}");
+            assert_eq!(m.on_click(MenuId::Profile(id(P2)), t0), [], "{name}");
+        }
+    }
+}
+
+/// T51 (Guard 3): a stream state of the click's Tunnel before its `Sent` ends the click on
+/// `Sent`; a `Started` click ends on the next state or `HelperDown`, and never on a stale id.
+#[test]
+fn sent_and_started_release_rows() {
+    let of_click: [fn() -> TunnelState; 4] = [
+        || connecting(P1),
+        || connected(P1, WALL),
+        || exited(P1, ExitReason::AuthFailed),
+        || TunnelState::Disconnecting {},
+    ];
+    for state in of_click {
+        let (mut m, t0) = model(three());
+        m.on_state(TunnelState::Idle {}, t0, WALL);
+        let (_, click) = connect_of(&m.on_click(MenuId::Profile(id(P1)), t0));
+        m.on_state(state(), t0, WALL);
+        assert_eq!(m.pending(), Some(Pending::Connect(id(P1))), "{:?}", state());
+        m.on_connect_outcome(click, ConnectOutcome::Sent);
+        assert_eq!(m.pending(), None, "{:?}", state());
+    }
+    let started_ends: [(&str, Step); 5] = [
+        ("Idle", |m, _, t| {
+            m.on_state(TunnelState::Idle {}, t, WALL);
+        }),
+        ("Connecting of P1", |m, _, t| {
+            m.on_state(connecting(P1), t, WALL);
+        }),
+        ("Connected of P2", |m, _, t| {
+            m.on_state(connected(P2, WALL), t, WALL);
+        }),
+        ("Exited of P1", |m, _, t| {
+            m.on_state(exited(P1, ExitReason::AuthFailed), t, WALL);
+        }),
+        ("HelperDown", |m, _, _| m.on_helper_down()),
+    ];
+    for (name, step) in started_ends {
+        let (mut m, t0) = model(three());
+        m.on_state(TunnelState::Idle {}, t0, WALL);
+        let (_, click) = connect_of(&m.on_click(MenuId::Profile(id(P1)), t0));
+        m.on_connect_outcome(click, ConnectOutcome::Sent);
+        assert_eq!(m.pending(), Some(Pending::Started(id(P1))), "{name}");
+        assert_eq!(m.on_click(MenuId::Profile(id(P1)), t0), [], "{name}");
+        step(&mut m, click, t0);
+        assert_eq!(m.pending(), None, "{name}");
+    }
+    // An earlier click's id does not end a later click.
+    let (mut m, t0) = model(three());
+    m.on_state(TunnelState::Idle {}, t0, WALL);
+    let (_, old) = connect_of(&m.on_click(MenuId::Profile(id(P1)), t0));
+    m.on_connect_outcome(old, ConnectOutcome::AlreadyConnected);
+    let (_, click) = connect_of(&m.on_click(MenuId::Profile(id(P2)), t0));
+    assert_ne!(old, click);
+    m.on_connect_outcome(old, ConnectOutcome::Failed);
+    assert_eq!(m.pending(), Some(Pending::Connect(id(P2))));
+    m.on_connect_outcome(click, ConnectOutcome::Failed);
+    assert_eq!(m.pending(), None);
+}
+
+/// T52 (Guard 3, the same class for Disconnect): a pending Disconnect ends only on its own
+/// `DisconnectDone`; the Quit path's Disconnect has its own id and does not end it.
+#[test]
+fn pending_disconnect_kept_until_its_own_done() {
+    let rows: [(&str, Step); 8] = [
+        ("Connected of P1 re-sent", |m, _, t| {
+            m.on_state(connected(P1, WALL), t, WALL);
+        }),
+        ("Disconnecting", |m, _, t| {
+            m.on_state(TunnelState::Disconnecting {}, t, WALL);
+        }),
+        ("Idle", |m, _, t| {
+            m.on_state(TunnelState::Idle {}, t, WALL);
+        }),
+        ("HelperDown", |m, _, _| m.on_helper_down()),
+        ("HelperDown → Connected of P1", |m, _, t| {
+            m.on_helper_down();
+            m.on_state(connected(P1, WALL), t, WALL);
+        }),
+        ("a ConnectOutcome with its id", |m, c, _| {
+            m.on_connect_outcome(c, ConnectOutcome::AlreadyConnected);
+        }),
+        ("DisconnectDone with an id never issued", |m, _, _| {
+            m.on_disconnect_done(FOREIGN);
+        }),
+        ("a tick", |m, _, t| {
+            m.on_tick(t);
+        }),
+    ];
+    for (name, step) in rows {
+        let (mut m, t0) = model(work());
+        m.on_state(connected(P1, WALL), t0, WALL);
+        let (_, click) = disconnect_of(&m.on_click(MenuId::Profile(id(P1)), t0));
+        step(&mut m, click, t0);
+        assert_eq!(m.pending(), Some(Pending::Disconnect), "{name}");
+        m.on_state(connected(P1, WALL), t0, WALL);
+        assert_eq!(m.on_click(MenuId::Profile(id(P1)), t0), [], "{name}");
+        m.on_disconnect_done(click);
+        assert_eq!(m.pending(), None, "{name}");
+    }
+    // The Quit path's Disconnect carries a new id; its done leaves the user's click pending.
+    let (mut m, t0) = model(work());
+    m.on_state(connected(P1, WALL), t0, WALL);
+    let (_, user) = disconnect_of(&m.on_click(MenuId::Profile(id(P1)), t0));
+    let (_, quit) = disconnect_of(&m.on_quit_answer(QuitChoice::DisconnectAndQuit, t0));
+    assert_ne!(user, quit);
+    m.on_disconnect_done(quit);
+    assert_eq!(m.pending(), Some(Pending::Disconnect));
+    m.on_disconnect_done(user);
+    assert_eq!(m.pending(), None);
 }

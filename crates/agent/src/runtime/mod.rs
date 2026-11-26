@@ -11,8 +11,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 use ocui_core::ipc::{SocketPath, TunnelState};
-use ocui_core::profile::ProfileId;
-use ocui_core::ui_model::ConnectOutcome;
+use ocui_core::ui_model::{ClickId, ConnectOutcome};
 use tokio::runtime::Handle;
 use tracing::instrument::WithSubscriber as _;
 
@@ -26,10 +25,10 @@ pub enum UiMsg {
     State(TunnelState),
     /// The Helper could not be reached, or its stream failed (once per outage).
     HelperDown,
-    /// A user Connect of this Profile ended with this outcome.
-    ConnectOutcome(ProfileId, ConnectOutcome),
-    /// A Disconnect command returned.
-    DisconnectDone,
+    /// The user Connect of this click ended with this outcome.
+    ConnectOutcome(ClickId, ConnectOutcome),
+    /// The Disconnect command of this click returned.
+    DisconnectDone(ClickId),
     /// Time passed (the event loop woke up).
     Tick,
 }

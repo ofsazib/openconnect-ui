@@ -62,9 +62,9 @@ Handlers (each returns `Vec<Effect>`; `Effect` closed: `Connect(ProfileId)`,
 - `on_state(state, now, wall_now)` — sets `link = Up(state)`; `Connecting`/`Connected` set
   `last_active`, clear `last_error`; `Connected` re-anchors only when `(profile_id, since)`
   differs; `Disconnecting` clears `last_error`; `Exited` sets `last_error`; `Idle` keeps
-  `last_error`; every state event clears `notice` and `pending`; while `quitting`, `Idle`, `Exited`
+  `last_error`; every state event clears `notice` (and changes `pending` only per _Fix Round 2_'s table); while `quitting`, `Idle`, `Exited`
   → `[Exit(0)]`.
-- `on_helper_down()` — `link = Down`, clears `pending`.
+- `on_helper_down()` — `link = Down`; ends only a `Started` pending click (_Fix Round 2_).
 - `on_click(MenuId, now)` — re-checks the item against the **current** view: a disabled or absent
   item → `[]` (stale click, Guard 3). Enabled idle Profile → `pending = Connect(p)`, clear
   `last_error`/`notice`, `[Connect(p)]`. Enabled active Profile or `Disconnect` →
@@ -74,9 +74,11 @@ Handlers (each returns `Vec<Effect>`; `Effect` closed: `Connect(ProfileId)`,
 - `on_quit_answer(QuitChoice, now)` — `DisconnectAndQuit`: Tunnel already not
   `Connecting`/`Connected`/`Disconnecting` → `[Exit(0)]`; else `quitting = now + 20 s`,
   `[Disconnect(active)]`. `KeepRunning` → `[Exit(0)]`. `Cancel` → `[]`.
-- `on_connect_outcome(ConnectOutcome)` — closed: `Sent` (keep `pending`; the stream clears it),
+- `on_connect_outcome(ClickId, ConnectOutcome)` — applied only when the id is the pending click's
+  (_Fix Round 2_): `Sent` (→ `Started` unless the stream already reported the click's Tunnel),
   `AlreadyConnected` (clear `pending`, no notice), `Notice(n)` (clear `pending`, set `notice`),
-  `Failed` (clear `pending`; link text decides). `on_disconnect_outcome` clears `pending`.
+  `Failed` (clear `pending`; link text decides). `on_disconnect_done(ClickId)` clears a pending
+  `Disconnect` with that id.
 - `on_tick(now)` — `quitting` deadline reached → `[WarnQuitTimeout, Exit(0)]`.
 - `next_deadline(now) -> Option<Instant>` — min of: uptime refresh (`anchor + 60 s·(⌊elapsed/60 s⌋+1)`,
   only while `Connected` with a known or unknown Profile), animation flip (`anim_start + k·500 ms`,
@@ -452,3 +454,104 @@ Rechecked after plan review r1 (F1–F8).
 | 7 Doc fixes | pass | searches: `grep -rnE "for --ping-helper\|009/011\|Task 009 wires\|template_icon_rgba\|black ring" crates README.md docs/01-technical-specs` → cli.rs:26 (D4, now debug-only wording), main.rs:33 (D5), icon.rs:1 (D6); `grep -n "Reattach\|Helper not running\|Zero Profiles" <task doc>` → §2 Reattach (D12), §4c OS states (D16), §8 Zero Profiles (D15); §8 limits 10–11 (D13–D14); `grep -rn "overrides it in development" docs/01-technical-specs` → app.md, still true (debug-only override) |
 | 8 Outbound order | pass | request built and encoded before the socket opens; each reply and `ClientError` kind has an outcome and a row (T18, T29, T30, T35, T40); the socket itself is fixed in release (G6) |
 | 9 Stale text | pass | rulings heading records the r1 outcome; no "open decision"; T42 file renamed to `off_main_thread.rs` everywhere (`grep -n socket_main_thread` → none) |
+
+## Fix Round 2
+
+Findings: `009-log-rev-r1.md` F1 (blocking). The security review (`009-log-rev-r1-sec.md`) passed with non-blocking notes; no action.
+
+### Approach (approach: change)
+
+**Pick: safe by construction.** The pending click (Guard 3) is ended only by the click's own result. Each click's effect carries a `ClickId` that only `UiModel` makes (private field, a counter). The worker sends that id back in its one result message, and a `ClickResult` value enforces the "exactly one" by construction: `send` consumes it, and `Drop` sends `Failed` / `DisconnectDone` when it was not sent (panic, cancellation). `on_state` and `on_helper_down` no longer clear a pending `Connect` or `Disconnect`. They can only (a) note that the stream reported the click's Tunnel (`seen`), or (b) end a `Started` click, which exists only after the click's own `Sent`. The model applies a result only when its id equals the pending id; every other id is ignored, and that is the default branch.
+
+The one-line `self.pending = None` in `on_state` and `on_helper_down`, together with a `Sent` that kept the click pending "until the stream clears it", was the class: the guard was released by events that were not the click's result. That rule is gone. A new shape of event cannot release the guard, because the release code no longer reads events (only `Started` does, and only after its own `Sent`).
+
+### Class: the in-flight click guard released by events that are not that click's result
+
+| shape | pending before | expected | test |
+| --- | --- | --- | --- |
+| `StateChanged(Idle)` sent again | `Connect` | kept, second click `[]`, 1 read, 1 frame | T50 row 1, T53 `Idle` |
+| `Error{Lagged}` → resubscribe → `Idle` | `Connect` | kept | T50 row 2, T53 `Lagged` |
+| `Error{TooManySubscribers}` → resubscribe → `Idle` | `Connect` | kept | T50 row 2, T53 `TooMany` |
+| `Error{Malformed}` → `HelperDown` → resubscribe → `Idle` | `Connect` | kept | T50 rows 3–4, T53 `Down` |
+| plain double click | `Connect` | kept | T53 `Nothing`, T31 |
+| `Exited` of the same Profile re-sent | `Connect` | kept (seen) | T50 row 5 |
+| `Connecting` / `Connected` of another Profile | `Connect` | kept, not seen | T50 rows 6–7 |
+| `Connecting` of the click's Profile, `Disconnecting` | `Connect` | kept (seen) | T50 rows 8–9 |
+| an outcome with an id the model never issued (`ClickId(u64::MAX)`, test-made) | `Connect` | kept (default branch) | T50 row 10 |
+| `DisconnectDone` carrying the Connect's own id | `Connect` | kept | T50 row 11 |
+| a tick | `Connect` | kept | T50 row 12 |
+| own `AlreadyConnected` / `Failed` / `Notice` | `Connect` | none | T50 rows 13–15 |
+| own `Sent`, no state of the click's Tunnel yet (also after a re-sent `Idle` or another Profile's state) | `Connect` | `Started`, second click `[]` | T50 rows 16–18, T54 |
+| own `Sent` / `Failed` again while `Started` | `Started` | kept | T50 rows 19–20 |
+| own `Sent` after `Connecting`/`Connected`/`Exited` of the Profile or `Disconnecting` | `Connect` (seen) | none | T51 part 1 (4 rows) |
+| `Started`, then any state (`Idle`, `Connecting` P1, `Connected` P2, `Exited` P1) or `HelperDown` | `Started` | none | T51 part 2 (5 rows), T54 |
+| an earlier click's id after a new click | `Connect` | kept | T51 part 3 |
+| **pending Disconnect (sibling):** `Connected` re-sent, `Disconnecting`, `Idle`, `HelperDown`, `HelperDown` → `Connected`, a `ConnectOutcome` with its id, a `DisconnectDone` with a never-issued id, a tick | `Disconnect` | kept, second click `[]`; own `DisconnectDone` ends it | T52 (8 rows), T55 |
+| Quit path's `Disconnect` while a user Disconnect is pending | `Disconnect` | the Quit `DisconnectDone` (its own new id) does not end the user's click | T52 part 2 |
+| worker ends without sending (panic, drop) | any | `Failed` / `DisconnectDone` with the click's id, exactly once | T56 (4 rows + planted panic) |
+| controller spawns no task (no runtime; `id` not a known Profile) | `Connect` / `Disconnect` | the controller applies `Failed` / `DisconnectDone` itself | by code (`Controller::run`); not reachable in 009 (Known limit 16) |
+
+Siblings checked (`grep -n "self.pending" crates/core/src/ui_model/mod.rs`): writers are `start_click` (`on_click`), `pending_on_state`, `on_helper_down` (`Started` only), `on_connect_outcome`, and `on_disconnect_done`. No other module writes it (`grep -rn pending crates/agent/src`: doc comments only). The other in-flight wait in the model, the Quit wait (`quitting`), is meant to end on `Idle`/`Exited` or its deadline: a re-sent `Idle` exits, which is the intended outcome of `Disconnect and Quit`. It is not a fan-out guard and was not changed.
+
+### Guard row (replaces G3)
+
+| Guard | Mechanism | Invariant | Threat line | Closed allow-list | Default branch |
+| --- | --- | --- | --- | --- | --- |
+| G3 connect fan-out | by construction: the pending click (a `Pending`, a `ClickId` and `seen`) disables every Profile item and `Disconnect`; only the module table in `ui_model/mod.rs` changes it; `ClickResult` sends each click's result exactly once | one click → at most one `Connect` (one Keychain read) or one `Disconnect`, until its own result; a `Connect` the Helper accepted also waits for the stream's next state | double click; a click while the stream re-sends a state, resubscribes or goes down; a stale menu. Does not cover a stale state delivered after the click's `Sent` (Known limit 14) | own result per the table; `on_click` acts only on an enabled item of the current view | an id other than the pending one → ignored (`on_connect_outcome` / `on_disconnect_done` early return; T50 row 10, T52 row 7 with `ClickId(u64::MAX)`); a disabled item → `[]` |
+
+### Test Table rows (round 2)
+
+| source | test | red → green assertion | status |
+| --- | --- | --- | --- |
+| r1 F1, §8b G3 (unit) | T50 `core/src/ui_model` `pending_connect_kept_until_its_own_result` | 20 rows (class table above): exact `pending()` after the row; when kept, `on_click` on P1 and P2 → `[]`; red: with `self.pending = None` back in `on_state`/`on_helper_down`, rows 1–12 fail | pass |
+| r1 F1, G3 | T51 `sent_and_started_release_rows` | 4 seen-states then own `Sent` → `None`; `Started` + 5 enders → `None`; an earlier click's id does not end a later click | pass |
+| r1 F1 sibling (Disconnect) | T52 `pending_disconnect_kept_until_its_own_done` | 8 rows keep `Pending::Disconnect` and refuse a second click; own `DisconnectDone` → `None`; the Quit path's id leaves the user's click pending | pass |
+| r1 F1 probe (needs permanent test), §13-4 | T53 `menu_flow` `guard3_second_click_sends_nothing_whatever_the_stream_does` | for `Idle`, `Lagged`, `TooMany`, `Down`, `Nothing`: item disabled after the shape, second click, `(reads before the gate opens, Connect frames) == (1, 1)`; red: the mutation above fails at the `Idle` row (item enabled) | pass |
+| G3 Sent window | T54 `click_after_sent_before_stream_sends_nothing` | after `Sent` with no state, item `(false, false, "Work")`, click → still 1 `Connect`; the stream's `Connecting` → `(true, true, "Disconnect Work")`; red: `Sent` ending the click → item enabled | pass |
+| G3 Disconnect sibling (controller) | T55 `second_disconnect_click_while_first_in_flight_sends_nothing` | Disconnect held (`fake.hold()`), `Connected` re-sent → item `(false, true, "Disconnect Work")`; second click; 1 `Disconnect` frame; red: the mutation fails at the item check | pass |
+| G3 exactly-one result | T56 `runtime/connect.rs` `click_result_sent_exactly_once` | `send` → its message once; drop → `ConnectOutcome(c, Failed)` / `DisconnectDone(c)` once; a planted panic in the holder's thread → `ConnectOutcome(c, Failed)` once | pass |
+| T5, T6, T12, T13, T14, T16, T18 (changed) | same names | effects now carry a `ClickId`; T5: `Connecting` of the Profile keeps the click pending until its own `Sent`; T18: `Sent` without a state → `Started`; T12: a `Notice` after `Connected` of the Profile → shown status stays the `Connected` text | pass |
+
+### Threat & Probe Matrix rows (changed)
+
+| Probe | Expected | Test |
+| --- | --- | --- |
+| Click while a `Connect` is in flight and the stream sends `Connecting` first (replaces the round-1 row) | the click stays pending until its own outcome; then the item becomes `Disconnect Work` | T5, T51 |
+| r1 F1 shapes while the Keychain read is held | 1 read, 1 frame | T53 |
+| `Sent` before the stream's state | items stay disabled | T54 |
+
+### Known limits (added)
+
+14. After the Helper's `Connecting` reply, the click ends on the stream's next state. If that state is stale, the menu re-enables early, and a second click sends a second `Connect`, which the Helper refuses with `AlreadyConnected`: still one openconnect, but the password crosses the socket to the Helper a second time. A state is stale here when the Helper sent it before it took the Connect and it was delivered after the reply. The same happens when a stale `Exited` of the same Profile, or a stale `Disconnecting`, arrives before the reply.
+15. A Disconnect click ends on its own `DisconnectDone`. If the stream still shows the Tunnel at that point, the item is enabled again. A second click then sends a second `Disconnect` (answered `NotConnected`) and a second `UserDisconnect` (a no-op cookie delete); no secret is involved.
+16. The controller's "no task spawned" branch (no runtime; a `Connect` for an id not in its Profiles) ends the click itself. In 009 that branch is not reachable from a test, because the model and the controller take their Profiles from the same list and the runtime lives until `shutdown`. It becomes reachable when 011 adds `set_profiles`, and 011 tests it.
+
+### Doc fixes (round 2; task-doc rows are for the orchestrator)
+
+| file:line | old | new |
+| --- | --- | --- |
+| D17 `docs/03-backlog/tasks/p01-mvp/009-…md:162-163` (§8b Guard 3) | `Rapid double-click on a Profile → one \`Connect\` (the item disables on the first click until the state changes).` | `Rapid double-click on a Profile → one \`Connect\` (the Profile items disable on the first click until that click's own result arrives; a \`Connect\` the Helper accepted also waits for the stream's next state; a re-sent state, a resubscription or \`Helper not running\` does not re-enable them).` |
+| D18 same doc §8, after Known limit 13 | — | insert Known limits 14, 15 and 16 above (text as written) |
+| D19 `009-log-plan.md` Architecture `on_state` / `on_helper_down` / `on_connect_outcome` bullets | `every state event clears \`notice\` and \`pending\`` / `clears \`pending\`` / `\`Sent\` (keep \`pending\`; the stream clears it)` | applied in this commit: the bullets point to this section's table |
+
+### Step-by-step (done in this round)
+
+1. `crates/core/src/ui_model/mod.rs`: `Pending::Started`, `ClickId`, `InFlight`; `Effect::Connect(ProfileId, ClickId)`, `Effect::Disconnect(ProfileId, ClickId)`; `start_click`, `click_id`, `pending_on_state`; `on_connect_outcome(click, outcome)`, `on_disconnect_done(click)`; module-doc table.
+2. `crates/agent/src/runtime/connect.rs`: `ClickResult` + `ResultKind` (`send` consumes; `Drop` sends when unsent); `connect_task(…, result)`, `disconnect_task(socket, result)`; T56.
+3. `crates/agent/src/runtime/mod.rs`: `UiMsg::ConnectOutcome(ClickId, ConnectOutcome)`, `UiMsg::DisconnectDone(ClickId)`.
+4. `crates/agent/src/ui/controller.rs`: pass ids through; apply `Failed` / `DisconnectDone` when no task was spawned.
+5. Tests: T50–T52 (core), T53–T55 (`menu_flow.rs`, with a gate opened on drop so a failure cannot hang the shutdown), T56; existing tests adapted.
+
+### Self-review (round 2)
+
+| item | result | evidence |
+| --- | --- | --- |
+| 1 Guards and refusals | pass | G3 row above: threat line, closed allow-list (the module table), default branch = id mismatch → ignored (T50 row 10, T52 row 7 with the test-made `ClickId(u64::MAX)`); disabled item → `[]` |
+| 2 Kinds | pass | "a state of the click's Tunnel" is a closed `match` over `TunnelState` (no `_` arm: `Connecting`/`Connected`/`Exited` of `p`, `Disconnecting` → seen; `Idle` and another Profile's states → not seen); `on_connect_outcome` matches every `ConnectOutcome` variant; F1's 4 shapes + the plain double click are T53 rows |
+| 3 Locks | N/A — no lock; the model lives on the main thread, and results arrive as `UiMsg`s |
+| 4 Tests | pass | class table: each row names its test; F1 probe → T53 |
+| 5 Known limits | pass | 14–16 above, D18 for the task doc |
+| 6 Siblings | pass | `grep -n "self.pending" crates/core/src/ui_model/mod.rs` (5 writers, all in the table); `grep -rn pending crates/agent/src` (doc comments only); the Disconnect sibling → T52/T55; the Quit path's Disconnect → T52 part 2; the Quit wait is not a fan-out guard (above) |
+| 7 Doc fixes | pass | `grep -rn "until the state changes\|clears it\|clears \`pending\`" docs crates`: task doc §8b line 163 (D17); this plan's Architecture bullets (D19); `ui_model/mod.rs` and `connect.rs` docs rewritten in the code commit |
+| 8 Outbound order | pass | unchanged: the frame is still encoded before the socket opens; a click that sends nothing still sends no frame (T29, T30) |
+| 9 Stale text | pass | the round-1 Threat matrix row "pending cleared by the state" is replaced above |
