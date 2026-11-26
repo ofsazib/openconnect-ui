@@ -153,3 +153,62 @@ test('docs: nothing in .claude, scripts or the Makefile names the old shared pat
   for (const doc of ['.claude/ORCHESTRATION.md', '.claude/AGENT-RULES.md'])
     assert.match(readFileSync(join(REPO, doc), 'utf8'), /`\.run-level`/, doc);
 });
+
+// Task 000.01.03: `make security` is one of the implementer's quick final runs, so the guard
+// keeps allowing it while the closed BLOCKED list stays as it is.
+test('guard: quick allows make security', () => {
+  const dir = checkout();
+  writeFileSync(join(dir, '.run-level'), 'quick 1\n');
+  for (const cmd of ['make security', 'make -C . security', 'make security-db']) {
+    const r = guard(dir, cmd);
+    assert.equal(r.code, 0, cmd);
+    assert.equal(r.err, '', cmd);
+  }
+  rmSync(dir, { recursive: true });
+});
+
+test('guard: quick still blocks make test next to make security', () => {
+  const dir = checkout();
+  writeFileSync(join(dir, '.run-level'), 'quick 1\n');
+  for (const [cmd, hit] of [
+    ['make test', 'test'],
+    ['make security && make test', 'test'],
+    ['make check', 'check'],
+  ]) {
+    const r = guard(dir, cmd);
+    assert.equal(r.code, 2, cmd);
+    assert.match(r.err, new RegExp(`'make ${hit}' is not allowed at run level quick`), cmd);
+  }
+  rmSync(dir, { recursive: true });
+});
+
+// The `heading` section of a Markdown file, up to the next `## ` heading.
+function section(text, heading) {
+  const i = text.indexOf(`\n${heading}\n`);
+  assert.notEqual(i, -1, heading);
+  const rest = text.slice(i + 1);
+  const end = rest.indexOf('\n## ', 1);
+  return end === -1 ? rest : rest.slice(0, end);
+}
+
+// The list item that starts with `start`, up to the next list item or blank line.
+function item(text, start) {
+  const i = text.indexOf(start);
+  assert.notEqual(i, -1, `no list item starting ${start}`);
+  const rest = text.slice(i);
+  const end = rest.search(/\n(\s*\n|- |\d+\. )/);
+  return end === -1 ? rest : rest.slice(0, end);
+}
+
+test('docs: quick Runs, Implementer final run and the merge re-check name make security', () => {
+  const rules = section(readFileSync(join(REPO, '.claude', 'AGENT-RULES.md'), 'utf8'), '## Run level');
+  assert.match(item(rules, '- **Runs (implementer, after the build):**'), /`make security`/);
+  const imp = item(rules, '- **Implementer:**');
+  for (const want of [/`make security`/, /exit 0/, /`green`/, /`blocked`/]) assert.match(imp, want);
+  // Fresh worktree: `.security-db` missing → `make security-db` once, then `make security` (F1, round 2).
+  for (const want of [/`\.security-db` missing/, /`make security-db`/, /then\s+`make security` again/])
+    assert.match(imp, want);
+  const orch = readFileSync(join(REPO, '.claude', 'ORCHESTRATION.md'), 'utf8');
+  const recheck = item(orch, '3. Merge re-check (step 6b):');
+  for (const want of [/`make security`/, /`\.security-db` missing → `make security-db`/]) assert.match(recheck, want);
+});

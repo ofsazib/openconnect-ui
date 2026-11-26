@@ -99,8 +99,9 @@ orchestrator follows them too: a spawn prompt must never ask the implementer to 
    under it. Log `run level: quick` in the orch log's _Decisions_. Agents follow `AGENT-RULES.md` →
    _Run level_.
 3. Merge re-check (step 6b): no `test-related`, no preflight. Run the lint and type check and the
-   test cases for the files the merged-in commits changed (the _Runs_ list in `AGENT-RULES.md`), and the
-   claims list; log "merge re-check: targeted tests, run level quick".
+   test cases for the files the merged-in commits changed and `make security` (the _Runs_ list in
+   `AGENT-RULES.md`; `.security-db` missing → `make security-db` once first, as its _Implementer_
+   item says), and the claims list; log "merge re-check: targeted tests, run level quick".
 4. When the task ends (merged, STOP or handed back), delete that checkout's `.run-level`, and tell
    the human: "run level quick: run `/run-full-gate` on `dev` soon".
 
