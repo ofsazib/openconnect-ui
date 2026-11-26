@@ -7,7 +7,8 @@
 //! openconnect argument builder, pinned paths, version rule, pin rule and output parser
 //! ([`openconnect`]), the Helper's Tunnel state machine ([`tunnel`]), the Reconnect policy
 //! ([`reconnect`]), the menu-bar view model ([`ui_model`]) and the Settings window's view model
-//! ([`settings_model`], Unix: it carries the store's errors). It depends on no OS
+//! ([`settings_model`], Unix: it carries the store's errors) and the Server fingerprint trust flow
+//! ([`trust_model`]). It depends on no OS
 //! crate and no async runtime, so its tests run on any Unix machine.
 
 #![forbid(unsafe_code)]
@@ -24,6 +25,7 @@ pub mod reconnect;
 pub mod redact;
 #[cfg(unix)]
 pub mod settings_model;
+pub mod trust_model;
 pub mod tunnel;
 pub mod ui_model;
 

@@ -21,7 +21,7 @@ mod text;
 
 pub use codec::{EncodeError, LoadError, PROFILE_KEYS, decode, encode};
 pub use field::{Field, FieldError, Reason};
-pub use model::{Profile, ProfileFields, ProfileId, ProfileInput};
+pub use model::{PinnedProfile, Profile, ProfileFields, ProfileId, ProfileInput};
 pub use options::{Fingerprint, ProfileOptions, ReconnectTimeout};
 pub use protocol::Protocol;
 pub use server_url::{MAX_SERVER_URL_BYTES, ServerUrl};

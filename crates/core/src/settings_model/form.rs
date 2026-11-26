@@ -66,7 +66,8 @@ pub struct Fields {
     pub auth_group: String,
     /// Reconnect timeout in seconds, as typed (empty is none).
     pub reconnect_timeout: String,
-    /// The Server fingerprint (read-only; `Clear` sets `None`).
+    /// The Server fingerprint (read-only, shown only: a Save writes the stored pin, or `None`
+    /// after `Clear`; task 013's [`super::FingerprintPlan`]).
     pub fingerprint: Option<String>,
 }
 

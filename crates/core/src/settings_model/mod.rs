@@ -44,7 +44,8 @@ use std::fmt;
 use crate::credentials::CredentialError;
 use crate::login_item::{LoginItemRequest, LoginItemResult};
 use crate::profile::{
-    LoadError, MAX_PROFILES, Profile, ProfileId, ProfileInput, StoreError, Username,
+    Fingerprint, LoadError, MAX_PROFILES, Profile, ProfileId, ProfileInput, ServerUrl, StoreError,
+    Username,
 };
 
 pub use form::{
@@ -85,6 +86,27 @@ pub enum SaveTarget {
     Existing(ProfileId),
 }
 
+/// What a Save does with the stored Server fingerprint (task 013, closed list). The form's
+/// fingerprint text is never written.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FingerprintPlan {
+    /// Write the pin the Profile has in the store when the job runs (`None` for a new Profile).
+    Keep,
+    /// Write `None`: the user pressed `Clear` on this Profile since its form was loaded.
+    Clear,
+}
+
+/// Why a `Pin` job wrote nothing (closed list, task 013).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PinRefusal {
+    /// No Profile with that id is saved.
+    Gone,
+    /// The Profile's server or stored pin is no longer the one the user saw.
+    Changed,
+    /// 001's store refused the update.
+    Store(StoreError),
+}
+
 /// Work for the store and Keychain worker (closed list). `Debug` prints no secret (the
 /// password's own `Debug` is redacted; usernames and the input redact themselves).
 #[derive(Debug)]
@@ -106,6 +128,20 @@ pub enum Job {
         input: ProfileInput,
         /// The Keychain steps.
         keychain: KeychainPlan,
+        /// What to write as the Server fingerprint (task 013).
+        fingerprint: FingerprintPlan,
+    },
+    /// Store `pin` as Profile `id`'s Server fingerprint, only while its server is `server` and
+    /// its stored pin is `expected` (task 013; the trust flow's job, not the window's).
+    Pin {
+        /// The Profile.
+        id: ProfileId,
+        /// The server the pin was presented by.
+        server: ServerUrl,
+        /// The pin the user saw stored (`None` on first use).
+        expected: Option<Fingerprint>,
+        /// The pin to store.
+        pin: Fingerprint,
     },
     /// Duplicate a Profile (no credential call).
     Duplicate(ProfileId),
@@ -167,6 +203,20 @@ pub enum Outcome {
     },
     /// The store refused the Save; no Keychain call ran.
     SaveRefused(StoreError),
+    /// A `Pin` job stored the pin (task 013).
+    Pinned {
+        /// The Profile.
+        id: ProfileId,
+        /// The stored pin.
+        pin: Fingerprint,
+    },
+    /// A `Pin` job wrote nothing (task 013).
+    PinRefused {
+        /// The Profile.
+        id: ProfileId,
+        /// Why.
+        why: PinRefusal,
+    },
     /// The copy's id.
     Duplicated(ProfileId),
     /// The store refused the Duplicate.
@@ -883,10 +933,19 @@ impl SettingsState {
         self.banner = None;
         self.busy = true;
         self.after_save = after;
+        // The fingerprint is read-only and changes only through `Clear`, so a form without one
+        // over a baseline with one means `Clear` was pressed since the form was loaded.
+        let fingerprint =
+            if self.form.fields.fingerprint.is_none() && self.baseline.fingerprint.is_some() {
+                FingerprintPlan::Clear
+            } else {
+                FingerprintPlan::Keep
+            };
         vec![SettingsEffect::Run(Box::new(Job::Save {
             target,
             input: valid.input,
             keychain,
+            fingerprint,
         }))]
     }
 
@@ -939,7 +998,10 @@ impl SettingsState {
     }
 
     fn on_result(&mut self, r: JobResult) -> Vec<SettingsEffect> {
-        self.busy = false;
+        // A `Pin` job is the trust flow's (task 013), never the window's: it leaves `busy`.
+        if !matches!(r.outcome, Outcome::Pinned { .. } | Outcome::PinRefused { .. }) {
+            self.busy = false;
+        }
         self.set_list(r.list);
         if r.read_only.is_none() && self.read_only.is_some() {
             self.banner = None;
@@ -972,6 +1034,16 @@ impl SettingsState {
                 keychain,
             } => effects = self.on_saved(id, status, keychain),
             Outcome::SaveRefused(e) => self.on_save_refused(&e),
+            Outcome::Pinned { id, pin } => {
+                // The read-only field shows the new pin and a later Save keeps it; the dirty
+                // flag is unchanged (form and baseline move together).
+                if self.selected_id() == Some(id) {
+                    let shown = Some(pin.as_str().to_owned());
+                    self.form.fields.fingerprint.clone_from(&shown);
+                    self.baseline.fingerprint = shown;
+                }
+            }
+            Outcome::PinRefused { .. } => {}
             Outcome::Duplicated(id) => effects = self.select(id),
             Outcome::DuplicateRefused(e) | Outcome::DeleteRefused(e) => {
                 if self.read_only.is_none() {

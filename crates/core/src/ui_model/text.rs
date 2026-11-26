@@ -38,6 +38,12 @@ pub enum Notice {
     OpenconnectUnavailable,
     /// The Helper refused with `SpawnFailed`.
     SpawnFailed,
+    /// The fingerprint probe read no pin (task 013).
+    FingerprintUnavailable,
+    /// The pin could not be stored (task 013).
+    PinNotSaved,
+    /// The Helper refused with `Busy`: a fingerprint probe runs (task 013).
+    HelperBusy,
 }
 
 impl Notice {
@@ -51,13 +57,25 @@ impl Notice {
             Self::KeychainError => "Keychain error".to_owned(),
             Self::OpenconnectUnavailable => "Error: openconnect unavailable".to_owned(),
             Self::SpawnFailed => "Error: openconnect could not start".to_owned(),
+            Self::FingerprintUnavailable => {
+                "Error: could not read the server fingerprint".to_owned()
+            }
+            Self::PinNotSaved => "Error: the server fingerprint could not be saved".to_owned(),
+            Self::HelperBusy => "Error: the Helper is busy, try again".to_owned(),
         }
     }
 
     /// `true` for the notices whose text starts with `Error:` (shown with the error icon).
     #[must_use]
     pub const fn is_error(self) -> bool {
-        matches!(self, Self::OpenconnectUnavailable | Self::SpawnFailed)
+        matches!(
+            self,
+            Self::OpenconnectUnavailable
+                | Self::SpawnFailed
+                | Self::FingerprintUnavailable
+                | Self::PinNotSaved
+                | Self::HelperBusy
+        )
     }
 }
 

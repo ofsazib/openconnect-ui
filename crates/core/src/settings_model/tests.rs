@@ -126,6 +126,7 @@ fn save_job(s: &mut SettingsState) -> (SaveTarget, ProfileInput, KeychainPlan) {
             target,
             input,
             keychain,
+            ..
         } => (target, input, keychain),
         other => panic!("{other:?}"),
     }
@@ -1396,4 +1397,118 @@ fn duplicate_while_dirty_prompt_answers() {
     set_field(&mut s, FormField::Server, "evil.example.com");
     assert!(s.update(SettingsMsg::Duplicate).is_empty());
     assert!(s.prompt().is_none());
+}
+
+fn save_plan(s: &mut SettingsState) -> FingerprintPlan {
+    match one_job(s.update(SettingsMsg::Save)) {
+        Job::Save { fingerprint, .. } => fingerprint,
+        other => panic!("{other:?}"),
+    }
+}
+
+fn pinned_outcome(i: &str, pin: &str) -> Outcome {
+    Outcome::Pinned {
+        id: id(i),
+        pin: crate::profile::Fingerprint::try_from(pin).unwrap(),
+    }
+}
+
+/// Task 013 T23: a `Pin` result never changes `busy`; `Pinned` refreshes the list and moves the
+/// selected Profile's form and baseline fingerprint together (dirty unchanged); `PinRefused`
+/// refreshes the list only.
+#[test]
+fn pin_results_keep_busy_and_update_the_form() {
+    let pinned_list = vec![
+        profile_with(P1, "Work", "alice", Some(PIN)),
+        profile(P2, "Home", "bob"),
+    ];
+    // Busy (a Save in flight) stays busy through a Pin result.
+    let mut s = opened(&work(), P1, PasswordStatus::Stored);
+    set_field(&mut s, FormField::Name, "Work 2");
+    let _ = save_job(&mut s);
+    assert!(s.is_busy());
+    s.update(result(pinned_list.clone(), pinned_outcome(P1, PIN)));
+    assert!(s.is_busy());
+    s.update(result(
+        work(),
+        Outcome::PinRefused {
+            id: id(P1),
+            why: PinRefusal::Changed,
+        },
+    ));
+    assert!(s.is_busy());
+    // Not busy, dirty form of the same Profile: the pin shows, dirty stays, Save keeps it.
+    let mut s = opened(&work(), P1, PasswordStatus::Stored);
+    set_field(&mut s, FormField::Name, "Work 2");
+    assert!(s.is_dirty());
+    s.update(result(pinned_list.clone(), pinned_outcome(P1, PIN)));
+    assert!(!s.is_busy());
+    assert!(s.is_dirty());
+    assert_eq!(s.form().fields.fingerprint.as_deref(), Some(PIN));
+    assert_eq!(save_plan(&mut s), FingerprintPlan::Keep);
+    // A clean form of the same Profile stays clean.
+    let mut s = opened(&work(), P1, PasswordStatus::Stored);
+    s.update(result(pinned_list.clone(), pinned_outcome(P1, PIN)));
+    assert!(!s.is_dirty());
+    assert_eq!(s.form().fields.fingerprint.as_deref(), Some(PIN));
+    // Another Profile selected: only the list changes.
+    let mut s = opened(&work(), P2, PasswordStatus::Stored);
+    s.update(result(pinned_list.clone(), pinned_outcome(P1, PIN)));
+    assert_eq!(s.form().fields.fingerprint, None);
+    assert!(!s.is_dirty());
+    // PinRefused leaves the form.
+    let mut s = opened(&work(), P1, PasswordStatus::Stored);
+    s.update(result(
+        work(),
+        Outcome::PinRefused {
+            id: id(P1),
+            why: PinRefusal::Gone,
+        },
+    ));
+    assert_eq!(s.form().fields.fingerprint, None);
+}
+
+/// Task 013 T62 (core half): `Clear` only when the user pressed `Clear` on this Profile since
+/// its form was loaded; `Revert`, another selection and a `Pinned` reset it.
+#[test]
+fn save_fingerprint_plan() {
+    let list = vec![
+        profile_with(P1, "Work", "alice", Some(PIN)),
+        profile(P2, "Home", "bob"),
+    ];
+    // No Clear → Keep (pinned and pinless Profiles).
+    for who in [P1, P2] {
+        let mut s = opened(&list, who, PasswordStatus::Stored);
+        set_field(&mut s, FormField::Name, "Renamed");
+        assert_eq!(save_plan(&mut s), FingerprintPlan::Keep, "{who}");
+    }
+    // Clear → Clear.
+    let mut s = opened(&list, P1, PasswordStatus::Stored);
+    s.update(SettingsMsg::ClearFingerprint);
+    assert_eq!(save_plan(&mut s), FingerprintPlan::Clear);
+    // Clear then Revert → Keep.
+    let mut s = opened(&list, P1, PasswordStatus::Stored);
+    s.update(SettingsMsg::ClearFingerprint);
+    s.update(SettingsMsg::Revert);
+    set_field(&mut s, FormField::Name, "Renamed");
+    assert_eq!(save_plan(&mut s), FingerprintPlan::Keep);
+    // Clear, then a new pin stored for that Profile → Keep (the form shows the new pin).
+    let mut s = opened(&list, P1, PasswordStatus::Stored);
+    s.update(SettingsMsg::ClearFingerprint);
+    const NEW: &str = "pin-sha256:cHJlc2VudGVkLWJ5LXRoZS1zZXJ2ZXItdDAxMy10c3Q=";
+    let relisted = vec![
+        profile_with(P1, "Work", "alice", Some(NEW)),
+        profile(P2, "Home", "bob"),
+    ];
+    s.update(result(relisted, pinned_outcome(P1, NEW)));
+    assert_eq!(s.form().fields.fingerprint.as_deref(), Some(NEW));
+    set_field(&mut s, FormField::Name, "Renamed");
+    assert_eq!(save_plan(&mut s), FingerprintPlan::Keep);
+    // A new Profile → Keep (the worker writes `None` for a new one).
+    let mut s = opened(&list, P2, PasswordStatus::NotStored);
+    let _ = s.update(SettingsMsg::Add);
+    set_field(&mut s, FormField::Name, "New");
+    set_field(&mut s, FormField::Server, "vpn2.example.com");
+    set_field(&mut s, FormField::Username, "carol");
+    assert_eq!(save_plan(&mut s), FingerprintPlan::Keep);
 }

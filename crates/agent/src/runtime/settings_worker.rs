@@ -12,6 +12,12 @@
 //!   `delete(id, old)`, `delete_cookie(id)`. A failed `get` (other than `NotFound`) or `set` of a
 //!   move deletes nothing of `old` (it may be the only copy) but still deletes the cookie. Then
 //!   `has_password(id, saved username)` for the checkbox.
+//! - `Save`'s `server_fingerprint` is never the form's: `FingerprintPlan::Keep` writes the pin the
+//!   Profile has in the store when the job runs (`None` for a new Profile), `Clear` writes `None`
+//!   (task 013).
+//! - `Pin` (task 013, the trust flow's job): no retry list; the Profile missing → `Gone`; its
+//!   server or stored pin not the one the user saw → `Changed`; else 001 `update` with the new
+//!   pin → `Pinned`, or `Store(e)`. A refusal writes nothing.
 //! - `Delete`: the retry list; 001 `delete` (a refusal → no Keychain call); then
 //!   `delete_all_for_profile(id)` of that id only.
 //! - `Forget`: the retry list; `delete_all_for_profile(id)`; `has_password`.
@@ -33,11 +39,12 @@ use std::thread::{self, JoinHandle};
 
 use ocui_core::credentials::{CredentialError, CredentialStore, Password};
 use ocui_core::profile::{
-    LoadError, Profile, ProfileId, ProfileInput, ProfileStore, StoreError, Username,
+    Fingerprint, LoadError, Profile, ProfileId, ProfileInput, ProfileStore, ServerUrl, StoreError,
+    Username,
 };
 use ocui_core::settings_model::{
-    Job, JobResult, KeychainOp, KeychainOutcome, KeychainPlan, Outcome, PasswordStatus,
-    ReadOnlyCause, SaveTarget,
+    FingerprintPlan, Job, JobResult, KeychainOp, KeychainOutcome, KeychainPlan, Outcome,
+    PasswordStatus, PinRefusal, ReadOnlyCause, SaveTarget,
 };
 
 use super::{UiMsg, UiSink};
@@ -189,6 +196,47 @@ fn deleted(r: Result<(), CredentialError>) -> Result<(), CredentialError> {
     }
 }
 
+/// A `Pin` job (task 013): compare the stored server and pin with what the user saw, then 001
+/// `update` with the new pin. Writes nothing on a refusal.
+fn pin_job(
+    repo: &mut dyn ProfileRepo,
+    id: ProfileId,
+    server: &ServerUrl,
+    expected: Option<&Fingerprint>,
+    pin: Fingerprint,
+) -> Outcome {
+    let current = repo.list().into_iter().find(|p| p.id() == id);
+    let why = match current {
+        None => Some(PinRefusal::Gone),
+        Some(p)
+            if p.fields().server_url() != server
+                || p.fields().server_fingerprint() != expected =>
+        {
+            Some(PinRefusal::Changed)
+        }
+        Some(p) => {
+            let mut input = p.fields().to_input();
+            input.server_fingerprint = Some(pin.as_str().to_owned());
+            repo.update(id, &input).err().map(PinRefusal::Store)
+        }
+    };
+    match why {
+        None => {
+            tracing::info!(event = "pin_stored", profile_id = %id);
+            Outcome::Pinned { id, pin }
+        }
+        Some(why) => {
+            let kind = match &why {
+                PinRefusal::Gone => "gone",
+                PinRefusal::Changed => "changed",
+                PinRefusal::Store(_) => "store",
+            };
+            tracing::warn!(event = "pin_refused", profile_id = %id, why = kind);
+            Outcome::PinRefused { id, why }
+        }
+    }
+}
+
 fn status_of(r: Result<bool, CredentialError>) -> PasswordStatus {
     match r {
         Ok(true) => PasswordStatus::Stored,
@@ -268,12 +316,28 @@ impl WorkerCore {
             },
             Job::Save {
                 target,
-                input,
+                mut input,
                 keychain,
+                fingerprint,
             } => {
                 self.retry(repo, creds);
+                input.server_fingerprint = match (fingerprint, target) {
+                    (FingerprintPlan::Keep, SaveTarget::Existing(id)) => repo
+                        .list()
+                        .iter()
+                        .find(|p| p.id() == id)
+                        .and_then(|p| p.fields().server_fingerprint())
+                        .map(|pin| pin.as_str().to_owned()),
+                    (FingerprintPlan::Keep, SaveTarget::New) | (FingerprintPlan::Clear, _) => None,
+                };
                 self.save(target, &input, keychain, repo, creds)
             }
+            Job::Pin {
+                id,
+                server,
+                expected,
+                pin,
+            } => pin_job(repo, id, &server, expected.as_ref(), pin),
             Job::Duplicate(id) => match repo.duplicate(id) {
                 Ok(new) => {
                     tracing::info!(event = "settings_duplicated", profile_id = %id, copy_id = %new);

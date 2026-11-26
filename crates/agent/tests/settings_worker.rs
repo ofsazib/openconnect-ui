@@ -20,8 +20,8 @@ use ocui_core::profile::{
 };
 use ocui_core::redact::{ExposeSecret, SecretString};
 use ocui_core::settings_model::{
-    Job, KeychainOp, KeychainOutcome, KeychainPlan, Outcome, PasswordStatus, ReadOnlyCause,
-    SaveTarget,
+    FingerprintPlan, Job, KeychainOp, KeychainOutcome, KeychainPlan, Outcome, PasswordStatus,
+    ReadOnlyCause, SaveTarget,
 };
 use recording::{Recording, TempRepo, call};
 
@@ -48,6 +48,7 @@ fn save(id: Option<ProfileId>, name: &str, user: &str, keychain: KeychainPlan) -
         target: id.map_or(SaveTarget::New, SaveTarget::Existing),
         input: input(name, user),
         keychain,
+        fingerprint: FingerprintPlan::Keep,
     }
 }
 
