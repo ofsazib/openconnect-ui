@@ -5,6 +5,8 @@ pub mod connect;
 pub mod cookies;
 pub mod helper_client;
 pub mod lazy_store;
+pub mod marker_file;
+pub mod reconnect;
 pub mod settings_worker;
 
 use std::io::Write;
@@ -12,6 +14,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 use ocui_core::ipc::{SocketPath, TunnelState};
+use ocui_core::reconnect::ReconnectView;
 use ocui_core::ui_model::{ClickId, ConnectOutcome};
 use tokio::runtime::Handle;
 use tracing::instrument::WithSubscriber as _;
@@ -32,6 +35,8 @@ pub enum UiMsg {
     DisconnectDone(ClickId),
     /// Time passed (the event loop woke up).
     Tick,
+    /// The Reconnect policy driver's view changed (task 010).
+    Reconnect(Option<ReconnectView>),
     /// The Settings window sent this message (task 011).
     Settings(ocui_core::settings_model::SettingsMsg),
     /// The Settings worker finished a job (task 011).

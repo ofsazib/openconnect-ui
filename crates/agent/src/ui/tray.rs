@@ -62,6 +62,9 @@ pub struct TrayOptions {
     pub profile_repo: Box<dyn crate::runtime::settings_worker::ProfileRepo>,
     /// The log folder `View logs` opens.
     pub log_dir: Option<PathBuf>,
+    /// The directory of the Reconnect policy's cancelled-drop marker (the Profile directory);
+    /// `None` without a usable home.
+    pub marker_dir: Option<PathBuf>,
     /// Test-only: quit through the menu-event path once the item exists.
     pub self_test_quit: bool,
 }
@@ -367,6 +370,9 @@ pub fn run(opts: TrayOptions) -> Result<u8> {
         now: Instant::now(),
         first_event_deadline: FIRST_EVENT_DEADLINE,
         backoff_unit: std::time::Duration::from_secs(1),
+        clock: crate::runtime::reconnect::SystemClock,
+        random: Box::new(crate::runtime::reconnect::StdRandom::new()),
+        marker_dir: opts.marker_dir,
     })?;
     let mut app = TrayApp {
         controller: Some(controller),

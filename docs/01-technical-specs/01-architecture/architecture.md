@@ -42,6 +42,9 @@ crates/helper   → core          (root LaunchDaemon)
 
 - `profiles.toml` in `~/Library/Application Support/<bundle id>/` — owned by the Agent; versioned
   serde with a migration per old version; written atomically; no secrets.
+- `reconnect.toml` in the same directory — owned by the Agent; the Reconnect policy's
+  cancelled-drop marker (a Profile id and a drop time); versioned serde; written atomically; no
+  secrets.
 - Keychain generic-password items (service = bundle id): VPN password, TOTP secret, Session cookie
   — owned by the Agent; removed by "Forget password" or Profile deletion.
 - Logs in `~/Library/Logs/<bundle id>/` (Agent) and a root-owned log for the Helper; rolling, a few

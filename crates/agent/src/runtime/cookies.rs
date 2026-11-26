@@ -77,6 +77,7 @@ pub fn keeper_msg(reply: &Reply) -> Option<KeeperMsg> {
                 TunnelState::Exited {
                     profile_id,
                     reason: ExitReason::CookieRejected,
+                    ..
                 },
         }
         | Reply::Status {
@@ -84,6 +85,7 @@ pub fn keeper_msg(reply: &Reply) -> Option<KeeperMsg> {
                 TunnelState::Exited {
                     profile_id,
                     reason: ExitReason::CookieRejected,
+                    ..
                 },
         } => Some(KeeperMsg::Rejected {
             profile_id: *profile_id,
@@ -328,6 +330,8 @@ mod tests {
             let state = TunnelState::Exited {
                 profile_id: id(P1),
                 reason,
+                at: 1,
+                was_connected: true,
             };
             assert_eq!(keeper_msg(&Reply::StateChanged { state }), None);
         }
@@ -340,6 +344,8 @@ mod tests {
         let exited = |reason| TunnelState::Exited {
             profile_id: p,
             reason,
+            at: 1,
+            was_connected: true,
         };
         let states = [
             TunnelState::Idle {},

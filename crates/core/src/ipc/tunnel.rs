@@ -107,6 +107,11 @@ pub enum TunnelState {
         profile_id: ProfileId,
         /// Why it ended.
         reason: ExitReason,
+        /// When the Helper reaped the child, in seconds since the Unix epoch (task 010).
+        at: u64,
+        /// `true` only when openconnect had reported its address (`Connected`) before it ended;
+        /// `false` when it ended while connecting or failed to start (task 010).
+        was_connected: bool,
     },
 }
 
@@ -140,10 +145,17 @@ impl fmt::Debug for TunnelState {
                 .field("ip", &RedactedField)
                 .field("since", since)
                 .finish(),
-            Self::Exited { profile_id, reason } => f
+            Self::Exited {
+                profile_id,
+                reason,
+                at,
+                was_connected,
+            } => f
                 .debug_struct("Exited")
                 .field("profile_id", profile_id)
                 .field("reason", reason)
+                .field("at", at)
+                .field("was_connected", was_connected)
                 .finish(),
         }
     }
@@ -232,6 +244,8 @@ mod tests {
             let state = TunnelState::Exited {
                 profile_id: id,
                 reason: reason.clone(),
+                at: 9,
+                was_connected: true,
             };
             values.push((format!("{reason:?} {state:?} {state:#?}"), reason.kind()));
         }
@@ -250,11 +264,13 @@ mod tests {
                     profile_id: id,
                     reason: ExitReason::Exited {
                         code_or_signal: ExitKind::Code(2)
-                    }
+                    },
+                    at: 1_700_000_000,
+                    was_connected: false,
                 }
             ),
             format!(
-                "Exited {{ profile_id: {:?}, reason: Exited {{ code_or_signal: Code(2) }} }}",
+                "Exited {{ profile_id: {:?}, reason: Exited {{ code_or_signal: Code(2) }}, at: 1700000000, was_connected: false }}",
                 id
             )
         );
