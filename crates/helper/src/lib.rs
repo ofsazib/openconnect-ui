@@ -105,7 +105,8 @@ fn start_with(
 }
 
 /// The Tunnel config: the production pins, or in a debug build `--test-openconnect-dir`'s
-/// directory with `euid` as the required owner.
+/// directory with `euid` as the required owner and `--test-version-deadline-secs`'s deadline
+/// (else [`VERSION_DEADLINE`](ocui_core::openconnect::VERSION_DEADLINE)).
 #[cfg_attr(
     not(debug_assertions),
     allow(unused_variables, reason = "euid is read only by the debug-build flag")
@@ -113,12 +114,23 @@ fn start_with(
 fn tunnel_config(cli: &cli::Cli, euid: u32) -> tunnel::TunnelConfig {
     #[cfg(debug_assertions)]
     if let Some(dir) = cli.test_openconnect_dir.clone() {
+        let deadline = version_deadline(cli);
         return tunnel::TunnelConfig::new(
-            std::sync::Arc::new(move || platform::openconnect::verify_in(&dir, euid)),
+            std::sync::Arc::new(move || platform::openconnect::verify_in(&dir, euid, deadline)),
             tunnel::TeardownTimers::PRODUCTION,
         );
     }
     tunnel::TunnelConfig::production()
+}
+
+/// The `--version` deadline of `--test-openconnect-dir`'s verify: `--test-version-deadline-secs`,
+/// else [`VERSION_DEADLINE`](ocui_core::openconnect::VERSION_DEADLINE). Debug builds only.
+#[cfg(debug_assertions)]
+fn version_deadline(cli: &cli::Cli) -> std::time::Duration {
+    cli.test_version_deadline_secs.map_or(
+        ocui_core::openconnect::VERSION_DEADLINE,
+        std::time::Duration::from_secs,
+    )
 }
 
 /// The real console-user lookup (macOS: owner of `/dev/console`).
@@ -198,6 +210,30 @@ mod tests {
             }
         }
         n
+    }
+
+    /// T5 (task 005.01): `--test-openconnect-dir`'s verify uses the 5 s production deadline unless
+    /// `--test-version-deadline-secs` is given.
+    #[cfg(debug_assertions)]
+    #[test]
+    fn tunnel_config_deadline() {
+        let parse = |extra: &[&str]| {
+            let mut argv = vec!["helper", "--test-openconnect-dir", "/tmp/p"];
+            argv.extend_from_slice(extra);
+            cli::Cli::try_parse_from(argv).unwrap()
+        };
+        assert_eq!(
+            version_deadline(&parse(&[])),
+            ocui_core::openconnect::VERSION_DEADLINE
+        );
+        assert_eq!(
+            version_deadline(&parse(&[])),
+            std::time::Duration::from_secs(5)
+        );
+        assert_eq!(
+            version_deadline(&parse(&["--test-version-deadline-secs", "60"])),
+            std::time::Duration::from_secs(60)
+        );
     }
 
     #[test]

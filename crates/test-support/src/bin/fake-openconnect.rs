@@ -1,7 +1,8 @@
 //! A fake openconnect for the Helper's tests (dev-only; never bundled).
 //!
 //! It runs as `<tmp>/pins/openconnect`, reads its modes from `<tmp>/mode` (one per line) and
-//! writes what it saw under `<tmp>/records/`. Modes (closed list): `version-gate`, `ignore-int`,
+//! writes what it saw under `<tmp>/records/`. Modes (closed list): `version-gate`,
+//! `version-slow` (`--version` sleeps 7 s, then prints v9.21), `ignore-int`,
 //! `ignore-int-term`, `slow-int`, `slow-term`, `exit=<n>`, `segv`, `exit-early`, `chatty`,
 //! `output`, `output-gate`, `output-paced`, `orphan`. See the task 006 plan, _Fake openconnect_, and the task 007
 //! plan: after `ready`, `output` writes `<tmp>/out-stdout` to stdout then `<tmp>/out-stderr` to
@@ -85,6 +86,10 @@ fn main() {
             while !root.join("gate").exists() && Instant::now() < end {
                 std::thread::sleep(Duration::from_millis(10));
             }
+        }
+        if has("version-slow") {
+            // Past the Helper's 5 s production deadline, well under the tests' 60 s one.
+            std::thread::sleep(Duration::from_secs(7));
         }
         println!("OpenConnect version v9.21");
         return;

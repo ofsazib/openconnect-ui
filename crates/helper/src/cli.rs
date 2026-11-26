@@ -40,6 +40,18 @@ pub struct Cli {
     #[arg(long, hide = true, value_parser = absolute_dir)]
     pub test_openconnect_dir: Option<std::path::PathBuf>,
 
+    /// Debug builds only (test-only): the `--version` deadline, in seconds (5..=120), that
+    /// `--test-openconnect-dir`'s verify uses in place of the 5 s one; tests use it to lengthen
+    /// it. Needs `--test-openconnect-dir`. Absent from release builds.
+    #[cfg(debug_assertions)]
+    #[arg(
+        long,
+        hide = true,
+        requires = "test_openconnect_dir",
+        value_parser = clap::value_parser!(u64).range(5..=120)
+    )]
+    pub test_version_deadline_secs: Option<u64>,
+
     /// Lowest level written to the log: trace, debug, info, warn or error (default info; the
     /// `RUST_LOG` environment variable is ignored).
     #[arg(long, default_value = "info", value_parser = log_level_parser())]
@@ -80,7 +92,56 @@ impl Cli {
 mod tests {
     use super::*;
 
+    /// T4 (task 005.01): each debug-only flag parses in a debug build and is an unknown flag
+    /// (exit 2) in a release build (`cargo test --release -p helper --lib cli::`).
+    #[test]
+    fn test_flags_exist_only_in_debug_builds() {
+        let rows: [&[&str]; 2] = [
+            &["helper", "--test-openconnect-dir", "/tmp/p"],
+            &[
+                "helper",
+                "--test-openconnect-dir",
+                "/tmp/p",
+                "--test-version-deadline-secs",
+                "60",
+            ],
+        ];
+        for argv in rows {
+            let parsed = Cli::try_parse_from(argv);
+            assert_eq!(parsed.is_ok(), cfg!(debug_assertions), "{argv:?}");
+            if let Err(e) = parsed {
+                assert_eq!(e.exit_code(), 2, "{argv:?}");
+            }
+        }
+    }
+
+    /// T3 (task 005.01): `--test-version-deadline-secs` takes 5..=120 and needs
+    /// `--test-openconnect-dir` (debug builds).
+    #[cfg(debug_assertions)]
+    #[test]
+    fn test_version_deadline_bounds() {
+        let with = |v: &str| {
+            Cli::try_parse_from([
+                "helper",
+                "--test-openconnect-dir",
+                "/tmp/p",
+                "--test-version-deadline-secs",
+                v,
+            ])
+        };
+        assert_eq!(with("5").unwrap().test_version_deadline_secs, Some(5));
+        assert_eq!(with("120").unwrap().test_version_deadline_secs, Some(120));
+        for bad in ["4", "121", "0", "abc", "", "-5"] {
+            assert_eq!(with(bad).unwrap_err().exit_code(), 2, "{bad:?}");
+        }
+        let alone = Cli::try_parse_from(["helper", "--test-version-deadline-secs", "60"]);
+        assert_eq!(alone.unwrap_err().exit_code(), 2);
+        let none = Cli::try_parse_from(["helper", "--test-openconnect-dir", "/tmp/p"]).unwrap();
+        assert_eq!(none.test_version_deadline_secs, None);
+    }
+
     /// T53: `--test-openconnect-dir` takes an absolute path only (debug builds).
+    #[cfg(debug_assertions)]
     #[test]
     fn test_openconnect_dir_is_absolute() {
         let cli = Cli::try_parse_from(["helper", "--test-openconnect-dir", "/tmp/pins"]).unwrap();

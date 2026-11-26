@@ -3,7 +3,7 @@
 # development Mac (run under sudo), or removes it. `make` builds the Helper first, as the invoking
 # user; this script never builds.
 #
-# usage: helper-install.sh install   --bundle-id <id> --helper-bin <absolute file> [--prefix <dir>] [--dry-run]
+# usage: helper-install.sh install   --bundle-id <id> --helper-bin <absolute file> [--prefix <dir>] [--dry-run] [--test-version-wait <5..120>]
 #        helper-install.sh uninstall --bundle-id <id> [--prefix <dir>] [--dry-run]
 #
 # Paths (one function, paths(), of the validated --prefix and --bundle-id):
@@ -27,7 +27,7 @@
 # is used; <prefix> is empty without --prefix); its realpath must be a regular executable file
 # under <brew>/Cellar/openconnect/, and <brew>/etc/vpnc/vpnc-script's realpath a regular file under
 # <brew>/. Both are copied into a private temp dir; the copy runs `--version` there (empty
-# environment plus PATH=/usr/bin:/bin, 5 s limit) and must exit 0 with the first line
+# environment plus PATH=/usr/bin:/bin, 5 s limit or --test-version-wait's) and must exit 0 with the first line
 # `OpenConnect version v9.N` (N = 1-4 digits, then the end of the line or a non-digit; the line
 # must end within the first 4096 bytes unless the whole output is at most 4096 bytes). The
 # installed copies are those checked bytes.
@@ -35,12 +35,13 @@
 # --prefix <dir>  installs under <dir> instead of / (tests; with a stub launchctl on PATH).
 # --dry-run       prints each changing command as "+ <command>" and runs none of them; the
 #                 read-only `launchctl print` still runs.
+# --test-version-wait <s> install, tests only: the --version limit in seconds, 5..120 (no leading zero), instead of 5; refused without --prefix.
 #
 # Exit: 0 done; 2 refused input (checked before any change or launchctl call: unknown option or
-# subcommand, a repeated or missing option, a bad --bundle-id, --prefix or --helper-bin, a run as
+# subcommand, a repeated or missing option, a bad --bundle-id, --prefix, --helper-bin or --test-version-wait, --test-version-wait without --prefix, a run as
 # root without a valid SUDO_UID (install), a run as another user without --prefix or --dry-run;
 # install: openconnect not on PATH, not one of the two Homebrew paths, not resolving to a regular
-# executable under <brew>/Cellar/openconnect/, a --version that fails, takes over 5 s or isn't
+# executable under <brew>/Cellar/openconnect/, a --version that fails, takes over the limit or isn't
 # v9.x, a vpnc-script missing or not a regular file under <brew>/; under --dry-run too);
 # 1 a failed step (a path in the way, bootout or bootstrap failure, uninstall leaving a path).
 # chown runs only when the effective uid (`id -u`) is 0.
@@ -103,6 +104,8 @@ PREFIX=
 HAVE_ID=0
 HAVE_BIN=0
 HAVE_PREFIX=0
+HAVE_WAIT=0
+VERSION_WAIT=5
 DRY=0
 while [ $# -gt 0 ]; do
 	opt=$1
@@ -131,6 +134,16 @@ while [ $# -gt 0 ]; do
 		esac
 		shift 2
 		;;
+	--test-version-wait)
+		[ "$CMD" = install ] || refuse "unknown option for $CMD: $opt"
+		[ $# -ge 2 ] || refuse "missing value for $opt"
+		[ $HAVE_WAIT = 0 ] || refuse "repeated option: $opt"
+		[[ $2 =~ ^[1-9][0-9]{0,2}$ ]] && [ "$2" -ge 5 ] && [ "$2" -le 120 ] ||
+			refuse "invalid --test-version-wait: $2 (5..120 seconds)"
+		VERSION_WAIT=$2
+		HAVE_WAIT=1
+		shift 2
+		;;
 	--dry-run)
 		[ $DRY = 0 ] || refuse "repeated option: $opt"
 		DRY=1
@@ -147,6 +160,9 @@ if [ $HAVE_PREFIX = 1 ]; then
 	if [ -L "$PREFIX" ] || [ ! -d "$PREFIX" ]; then
 		refuse "invalid --prefix: $PREFIX is not an existing directory (or is a symlink)"
 	fi
+fi
+if [ $HAVE_WAIT = 1 ] && [ $HAVE_PREFIX = 0 ]; then
+	refuse "--test-version-wait needs --prefix (tests only)"
 fi
 if [ "$CMD" = install ]; then
 	[ $HAVE_BIN = 1 ] || refuse "missing option: --helper-bin"
@@ -439,14 +455,14 @@ stage_openconnect() {
 	/bin/cp "$script_real" "$STAGE/vpnc-script" || fail "cannot copy $script_real"
 	/usr/bin/env -i PATH=/usr/bin:/bin "$STAGE/openconnect" --version </dev/null >"$STAGE/version.out" 2>/dev/null &
 	pid=$!
-	for ((i = 0; i < 50; i++)); do
+	for ((i = 0; i < VERSION_WAIT * 10; i++)); do
 		kill -0 "$pid" 2>/dev/null || break
 		/bin/sleep 0.1
 	done
 	if kill -0 "$pid" 2>/dev/null; then
 		kill -9 "$pid" 2>/dev/null || true
 		wait "$pid" 2>/dev/null || true
-		refuse "openconnect --version did not finish within 5 s ($hit)"
+		refuse "openconnect --version did not finish within $VERSION_WAIT s ($hit)"
 	fi
 	status=0
 	wait "$pid" || status=$?
