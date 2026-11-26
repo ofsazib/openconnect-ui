@@ -6,3 +6,4 @@ pr:
 | 1     | task-reviewer    | Opus  | plan             | plan review: FAIL              | 95,687  | 19        | 5m 00s   |
 | 1     | task-implementer | Opus  | build (plan fix) | plan                           | 247,593 | 12        | 2m 18s   |
 | 1     | task-reviewer    | Opus  | plan (re-check)  | plan review: PASS (with edits) | 135,147 | 29        | 1m 35s   |
+| 1     | task-implementer | Opus  | build            | partial (origin/dev moved)     | 497,282 | 171       | 27m 14s  |
