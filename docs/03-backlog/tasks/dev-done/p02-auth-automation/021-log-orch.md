@@ -16,6 +16,7 @@ task: 021 · branch: task/021-open-at-login-from-settings · security_sensitive:
 | 2026-11-26 18:25 | 3    | task-implementer (Opus, build, resumed) | green                                                               | pending  | 021-log-imp-r1.md       | f0f076a | quick; T31 probes recorded                                 |
 | 2026-11-26 18:29 | 4    | task-reviewer (Opus, normal, fresh)     | FAIL (F1 wording only)                                              | 4m       | 021-log-rev-r1.md       |         | reviewed HEAD 686f3a0                                      |
 | 2026-11-26 18:29 | 5    | orchestrator                            | PASS with edits (F1 wording applied)                                | —        |                         |         | pass_sha 686f3a0                                           |
+| 2026-11-26 18:29 | 6    | orchestrator                            | status In Review, archived to dev-done/p02-auth-automation          | —        |                         |         |                                                            |
 
 ## Decisions
 
