@@ -16,6 +16,7 @@ task: 019 · branch: task/019-store-a-totp-secret-and-answer-the-code-prompt-aut
 | 2026-11-27 01:38 | 4    | task-reviewer (Opus, normal)            | FAIL                           | 8m       | 019-log-rev-r1.md      | ae356c6 | F1 HMAC output not zeroized; F2 record guard accepts JSON array; F3 no proptest round trip; F4/F5 wording |
 | 2026-11-27 01:38 | 4    | task-reviewer (Opus, security)          | FAIL                           | 8m       | 019-log-rev-r1-sec.md  | ae356c6 | F1 record guard non-canonical shapes; F2 HMAC output zeroize claim false                                  |
 | 2026-11-27 01:38 | 5    | orchestrator                            | status Changes Requested       | —        | —                      | —       | round 2                                                                                                   |
+| 2026-11-27 01:39 | 2 | orchestrator | status In Progress (round 2) | — | — | — | pre-review: continue |
 
 ## Decisions
 
