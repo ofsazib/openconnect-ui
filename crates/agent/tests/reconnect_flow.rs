@@ -36,6 +36,7 @@ use ocui_core::profile::{Profile, ProfileFields, ProfileId, ProfileInput, Userna
 use ocui_core::reconnect::marker::{self, MARKER_FILE_NAME};
 use ocui_core::reconnect::{CancelledDrop, Factor, RandomSource, ReconnectView};
 use ocui_core::redact::{ExposeSecret, SecretString};
+use ocui_core::settings_model::{JobResult, Outcome};
 use ocui_core::ui_model::{IconKind, QuitChoice};
 
 const P1: &str = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1";
@@ -697,6 +698,47 @@ fn stalled_attempt_does_not_block_controller() {
     h.pump_view(|v| is_attempting(v, 1));
     assert!(started.elapsed() < Duration::from_secs(1));
     gate.open();
+    h.shutdown();
+}
+
+/// A Settings job's result carrying `list` (task 011 merge).
+fn settings_done(list: Vec<Profile>) -> UiMsg {
+    UiMsg::SettingsDone(Box::new(JobResult {
+        list,
+        read_only: None,
+        outcome: Outcome::Loaded,
+    }))
+}
+
+/// T20m (merge with task 011): a Settings job's list reaches the driver. While waiting, an
+/// edited Profile is connected as saved; a deleted one sends no Connect.
+#[test]
+fn settings_change_reaches_the_driver() {
+    let p = work();
+    let edited = profile(P1, "Work", "u", "vpn2.example.com");
+    let (fake, mut h) = connected_then_drop(Arc::new(TestStore::with(&p, None)), vec![p.clone()]);
+    assert_eq!(
+        h.handle(settings_done(vec![edited.clone()])),
+        Control::Continue
+    );
+    h.clock.advance(Duration::from_secs(2));
+    let frames = fake.wait_for("Connect", 1);
+    let raw = &frames.iter().find(|f| f.kind == "Connect").unwrap().raw;
+    match decode_request(raw).unwrap() {
+        Request::Connect { profile, .. } => {
+            assert_eq!(profile.profile(), &edited);
+            assert_ne!(profile.profile(), &p);
+        }
+        other => panic!("not a Connect: {other:?}"),
+    }
+    h.shutdown();
+
+    let p = work();
+    let (fake, mut h) = connected_then_drop(Arc::new(TestStore::with(&p, None)), vec![p]);
+    assert_eq!(h.handle(settings_done(Vec::new())), Control::Continue);
+    h.clock.advance(Duration::from_secs(2));
+    h.drain_quiet();
+    assert_eq!(fake.of_kind("Connect").len(), 0);
     h.shutdown();
 }
 

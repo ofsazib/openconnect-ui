@@ -342,6 +342,7 @@ impl Controller {
         let entries = result.list.iter().map(ProfileEntry::of).collect();
         self.model.set_profiles(entries, result.read_only.is_some());
         self.profiles.clone_from(&result.list);
+        self.drive(DriverMsg::Profiles(result.list.clone()));
         self.settings_update(SettingsMsg::Worker(result));
     }
 

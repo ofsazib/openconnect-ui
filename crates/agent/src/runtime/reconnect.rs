@@ -5,7 +5,9 @@
 //! The main thread only sends [`DriverMsg`]s over an unbounded channel (never awaits the
 //! driver). The timer is [`Clock::sleep_until`] of `Policy::deadline` (async; the app's clock
 //! is [`SystemClock`]). Each `Attempt` effect spawns one [`attempt_task`] with its own cancel
-//! flag; a `CancelAttempt` sets that flag.
+//! flag; a `CancelAttempt` sets that flag. `DriverMsg::Profiles` (sent after each Settings job,
+//! task 011) replaces the driver's Profile list without a policy step: the next attempt connects
+//! the Profile as saved, and a deleted Profile's attempt ends `Failed(TaskEnded)` with no socket.
 //!
 //! The cancelled-drop marker (review r1 F1): before its first message the driver loads the
 //! marker from `marker_dir` in `spawn_blocking` and builds the policy with it; a
@@ -150,6 +152,9 @@ pub enum DriverMsg {
     Quit,
     /// The user chose `Cancel reconnect`.
     Cancel,
+    /// The Profile store changed (a Settings job ended, task 011): later attempts connect
+    /// these Profiles; a Profile no longer listed is unknown from now on.
+    Profiles(Vec<Profile>),
     /// An attempt ended (sent by attempt tasks only).
     Outcome {
         /// The attempt.
@@ -241,7 +246,9 @@ pub async fn reconnect_driver<C: Clock>(
     let mut running: Option<(AttemptId, Arc<AtomicBool>)> = None;
     loop {
         let deadline = policy.deadline();
+        // `biased`: a message queued before the deadline is taken before the timer's tick.
         let msg = tokio::select! {
+            biased;
             msg = rx.recv() => match msg {
                 Some(m) => Some(m),
                 None => return,
@@ -249,6 +256,10 @@ pub async fn reconnect_driver<C: Clock>(
             () = sleep_opt(&deps.clock, deadline) => None,
         };
         let (now, wall) = (deps.clock.now(), deps.clock.wall());
+        if let Some(DriverMsg::Profiles(list)) = msg {
+            deps.profiles = list;
+            continue;
+        }
         let rng = deps.random.as_mut();
         let effects = match &msg {
             Some(DriverMsg::State { state, first }) => {
@@ -279,6 +290,8 @@ pub async fn reconnect_driver<C: Clock>(
                 rng,
             ),
             None => policy.step(Input::Tick, now, wall, rng),
+            // Taken above, before the policy: the policy never sees it.
+            Some(DriverMsg::Profiles(_)) => Vec::new(),
         };
         for effect in effects {
             match effect {
