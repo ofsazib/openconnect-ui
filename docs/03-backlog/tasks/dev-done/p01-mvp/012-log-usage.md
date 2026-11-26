@@ -13,3 +13,4 @@ pr: https://github.com/ofsazib/openconnect-ui/pull/25
 | 2     | task-implementer | Opus   | fix small (resumed)       | green                               | 417,417   | 33        | 136m 23s  |
 | 2     | task-reviewer    | Opus   | scoped (resumed)          | PASS (scoped)                       | 160,758   | 6         | 0m 52s    |
 | Total |                  |        |                           | slowest: 2 task-implementer fix 136 | 1,867,309 | 265       | 186m wall |
+| 2     | task-reviewer    | Opus   | merge (resumed)           | PASS (scoped)                       | 178,518   | 7         | 1m 44s    |
