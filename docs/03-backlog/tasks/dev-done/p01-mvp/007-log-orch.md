@@ -1,6 +1,6 @@
 # 007 — orchestration log
 
-task: 007 · branch: task/007-parse-openconnect-output-into-connection-state-events · security_sensitive: true · started: 2026-11-26 01:05 · pr:
+task: 007 · branch: task/007-parse-openconnect-output-into-connection-state-events · security_sensitive: true · started: 2026-11-26 01:05 · pr: https://github.com/ofsazib/openconnect-ui/pull/13
 
 ## Timeline
 
@@ -23,6 +23,8 @@ task: 007 · branch: task/007-parse-openconnect-output-into-connection-state-eve
 | 2026-11-26 09:17 | 2 | task-implementer (Opus, fix small, resumed) | green | 3m | 007-log-imp-r2.md | 2fb5fd7 | T43 added; 327/327 |
 | 2026-11-26 09:19 | 4 | task-reviewer (Opus, scoped, resumed) | PASS (scoped) | 2m | 007-log-rev-r2.md | f1ba6b7 | r1 F1, F2 closed; 327/327 run by reviewer |
 | 2026-11-26 09:19 | 6 | orchestrator | In Review; archived to dev-done | | | | pass_sha f1ba6b7 (scoped PASS closes small round) |
+| 2026-11-26 09:20 | 6 | orchestrator | PR opened | | | | https://github.com/ofsazib/openconnect-ui/pull/13 |
+| 2026-11-26 09:20 | 6b | orchestrator | pre-mr: merge-as-is; status Merged to dev; auto-merged | | | | |
 
 ## Decisions
 
@@ -31,6 +33,8 @@ task: 007 · branch: task/007-parse-openconnect-output-into-connection-state-eve
 - 2026-11-26 01:05 — round-1 security pass: yes — adds a guard (Subscribe IPC command; parser of untrusted output in the root Helper).
 
 ## Related logs
+
+- [007-log-plan.md](007-log-plan.md), [007-log-imp-r1.md](007-log-imp-r1.md), [007-log-imp-r2.md](007-log-imp-r2.md), [007-log-rev-r1-plan.md](007-log-rev-r1-plan.md), [007-log-rev-r1-plan2.md](007-log-rev-r1-plan2.md), [007-log-rev-r1.md](007-log-rev-r1.md), [007-log-rev-r1-sec.md](007-log-rev-r1-sec.md), [007-log-rev-r2.md](007-log-rev-r2.md), [007-log-usage.md](007-log-usage.md)
 
 - 2026-11-26 02:51 — plan review r1 FAIL: F2 [wording] applied to the plan by the orchestrator as written; resume implementer with `plan review: fix` for F1. Notes accepted (docstring doc-fix rows checked by claims scan at build review; R10 1 s grace bounded+tested T24; R9 write deadline reuses read timeout, T35).
 
