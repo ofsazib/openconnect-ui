@@ -284,6 +284,19 @@ async fn non_code_prompts_never_asked() {
         ),
         (b"Username:".to_vec(), ExitReason::UnexpectedPrompt),
         (b"GROUP: [a|b]:".to_vec(), ExitReason::UnexpectedPrompt),
+        // r1 F1: the field named past the label's 80 chars, and a line too long to read whole.
+        (
+            format!(
+                "Enter the verification code {} or your Password:",
+                "x".repeat(60)
+            )
+            .into_bytes(),
+            ExitReason::UnexpectedPrompt,
+        ),
+        (
+            format!("Verification code {}:", "a".repeat(10 * 1024)).into_bytes(),
+            ExitReason::UnexpectedPrompt,
+        ),
     ];
     for (prompt, want) in rows {
         let (events, stdin) = refused_prompt(&prompt).await;
@@ -339,11 +352,12 @@ async fn prompt_before_password_refused() {
     h.finish().await;
 }
 
-/// T49b (§8b): hostile labels reach the event filtered and cut.
+/// T49b (§8b): hostile labels reach the event filtered and cut (a line over 1024 bytes is
+/// refused instead: `non_code_prompts_never_asked`).
 #[tokio::test]
 async fn hostile_labels_filtered() {
     let mut long = b"Verification code ".to_vec();
-    long.extend(std::iter::repeat_n(b'a', 10 * 1024));
+    long.extend(std::iter::repeat_n(b'a', 1000));
     long.push(b':');
     let want_long = format!("Verification code {}", "a".repeat(62));
     let rows: Vec<(Vec<u8>, String)> = vec![

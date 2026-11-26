@@ -542,3 +542,82 @@ Self-review re-run for the changed rows: item 2 (kinds) — the K2 exception and
 | §4c OS states (l.64-65) | `sleep\n  while `AwaitingOtp`→ handled by 014's`Suspend` when 014 lands (not merged).`                                                                               | `sleep\n  while `AwaitingOtp`→ 014's`Suspend` ends the run (`Suspended`; the code timer stops, stdin closes, the dialog closes).` |
 | AC1 (l.74)              | `cookie `Connect`s keep it (013's probe keeps it when 013 lands)`                                                                                                    | `cookie `Connect`s and 013's fingerprint probe keep it`                                                                           |
 | §8 KL9 (l.116)          | `9. 013 (probe argv), 014 (`Suspend`while`AwaitingOtp`) and 015 (`Code needed for <name>` notice) are not merged; their parts of §2 / §4c / §9b are not built here.` | `9. 015 (`Code needed for <name>` notice) is not merged; its part of §2 / §9b is not built here.`                                 |
+
+## Fix Round 2
+
+Review: `018-log-rev-r1.md` (F1 blocking; F2 applied by the orchestrator, `018-log-proc-r1.md`;
+F3 in `018-log-imp-r2.md` _Notes_), `018-log-rev-r1-sec.md` (PASS, notes only). Task 015 merged
+in `d1ab2bb`: D15 is now in scope.
+
+### F1 — approach (`approach: change`): safe by construction
+
+| item | decision |
+| --- | --- |
+| rule broken | `general.md` _Guards_: a guard decides on its whole input; G1a decided on the label, a cut view (80 chars of the first 1024 bytes), so the unseen tail failed open |
+| class | a guard decides on a truncated view of its input |
+| approach | **safe by construction**: the only classifier is `PromptKind::of_line(line: &[u8])`, which takes the raw prompt line, never an `OtpLabel` (`PromptKind::of(&OtpLabel)` is removed, so no caller can classify a cut label). A line longer than `LABEL_SOURCE_MAX` (1024) bytes → `Other` (refused) before any rule runs; a shorter line is classified on all of its filtered text (`ipc::otp::filter_line`, the label's filter without the 80-char cut). The label is the first 80 chars of that same text, so the dialog shows a prefix of what was classified |
+| tracker | `PromptTracker` keeps `LABEL_SOURCE_MAX + 1` bytes, so an over-long line reaches `of_line` over-long (the length check can't be skipped by a caller) |
+| default branch | `prompt.rs` `of_line`: `if line.len() > LABEL_SOURCE_MAX { return Self::Other; }` and `of_text`'s final `Self::Other`; tested with lines built in the test (1025-byte row, 10 KiB row, T91 proptest) |
+| §8b change | the 10 KiB row was "cut, answered"; it is now refused (`UnexpectedPrompt`); T49b keeps a 1000-byte answered row for the cut. Task-doc rows below |
+| other cut views (class sweep) | `grep -rn "from_line\|LABEL_SOURCE_MAX\|OTP_LABEL_MAX\|\.take(\|truncate\|MAX_LINE" crates/core/src crates/helper/src`: the parser's `MAX_LINE` (4096) cut (007): its shapes are fixed prefixes and exact compares whose meaning is in the line's start (`Configured as <ip>…`, the failure lines), so a dropped tail can't change what they decide, and the `--printcookie` cookie line is taken only when it ended with `\n` (a cut line is refused); `prompt_take_ends_the_partial_line` now gets kind `Other` for its 10 KiB prompt; `OtpLabel::Deserialize` refuses over 80 chars (no cut); `CERT_QUESTION` is a prefix match on the start of the line (the start is never cut). No other guard decides on a cut view |
+
+### D15 — `Code needed for <name>` (015 merged)
+
+| item | built |
+| --- | --- |
+| core `notify` | `Event::CodeNeeded { profile_id }`, `NoticeKind::CodeNeeded` (`code_needed`); table T row `Code needed for <name>`, empty body, identifier and thread id = Profile id. Tables R and W never build it |
+| compile fixes (015 × 018) | `state_profile`: `AwaitingOtp{p}` → `p`; table W: `AwaitingOtp{p}` is treated as `Connecting{p}` (binds when armed and not in a run, keeps the bound Profile's, unbinds another's); `Input::OtpCancelled` changes nothing in table W |
+| Agent | `Desktop::app_in_front()` (macOS: `NSApplication.isActive`); `Controller::on_otp_requested` on the main thread: when `app_in_front()` is `false`, `render_notice(CodeNeeded)` → the 015 gate → `Notifier::post`; then the dialog opens as before. A Profile not in the list posts nothing (`render_notice`) |
+| threads | the check and the post run on the main thread (the controller); no new thread |
+| follows from 015 R2/R5 | a policy attempt's code dialog `Cancel` → `GaveUp(OtpNeeded)` → `Couldn't connect to <name>: code needed`; a user connect ending `OtpTimeout` / `UnexpectedPrompt` → `Couldn't connect to <name>: code timed out` / `server asked for more than a code` |
+| controller merge check | fields `notifier`, `gate`, `connect_click` (015) beside `otp`, `otp_wish` (018), both kept; imports compile with `clippy -D warnings` (no unused); `handle` split (`on_tunnel_state`, `on_helper_down`, `on_otp_requested`) to stay under clippy's 100 lines |
+
+### Test Table additions (round 2)
+
+| source | test | red / green | status |
+| --- | --- | --- | --- |
+| r1 F1 (needs permanent test) | `openconnect::prompt::tests::kind_reads_the_whole_line` | reviewer's probe as written: 3 tails past char 80 → not `Code`; red when `take` classifies the cut label (checked: FAIL), green after | pass |
+| r1 F1 class | `openconnect::prompt::tests::kind_whole_line_siblings` (14 rows × `of_line` + tracker in 1-, 7-, whole-line reads) | past char 80: `or your Password:` → SecretField, `or your Username:` → IdentityField, `Passphrase:` → SecretField, `or GROUP:` → IdentityField, `second Password:` → Code; 100×U+200B + `Password or code:` → SecretField; 100×`ESC[0m` + `code: Password:` → SecretField; `Password or code:` → SecretField; cert question + 60 pad → CertQuestion; 1024 bytes ending ` code:` → Code; 1024 bytes ending ` Password code:` → SecretField; 1025 bytes ending ` code:` → Other; `Verification code` + 1100 `a` + ` Password:` → Other; 10 KiB → Other; label ≤ 80 chars in every case | pass |
+| §8b 10 KiB (changed) | `openconnect::prompt::tests::long_line_still_detected` | 10 KiB + `code: ` → armed, label 80 `a`, kind `Other` | pass |
+| r1 F1 e2e, §8b | `tunnel::tests::otp_tests::non_code_prompts_never_asked` (+2 rows) | `Enter the verification code <60 x> or your Password:` and `Verification code <10 KiB a>:` → 0 `OtpRequested`, `Exited{UnexpectedPrompt}`, stdin = password line only | pass |
+| §8b label cut (changed) | `tunnel::tests::otp_tests::hostile_labels_filtered` | row 1 now `Verification code ` + 1000 `a` + `:` (under 1024 bytes) → label `Verification code ` + 62 `a` | pass |
+| D15, 015 table W | `notify::tests::awaiting_otp_watch_rows` | armed + `AwaitingOtp{p}` binds; bound p + `AwaitingOtp{p}` keeps; + `AwaitingOtp{q}` unbinds; armed in a run doesn't bind; `OtpCancelled` changes nothing; no event | pass |
+| D15, 015 R2/R5 | `notify::tests::otp_episodes_with_the_real_policy` | user connect → `AwaitingOtp` → `Exited{OtpTimeout | UnexpectedPrompt}` → one `Failed` with 009's text; policy attempt → `AwaitingOtp` (no event) → `OtpCancelled` → one `Failed` `code needed` | pass |
+| D15 table T | `notify::tests::code_needed_notice` | title `Code needed for Work`, body empty, kind `code_needed`, identifier / thread id = id, `Debug` has no name | pass |
+| D15 Agent, §2, §9b 015 | `otp_flow::code_needed_notice_only_when_not_in_front` | in front → no post, no auth request; not in front → one post `Code needed for Work`, empty body, id as identifier and thread id, on the handling thread, no label text; unknown Profile → no post; the dialog opens (`Show`) both times | pass |
+| 015 fakes | `Desktop::app_in_front` in every test `Desktop` (menu, password prompt, reconnect, settings, trust flows) | existing suites pass | pass |
+
+Row 266 (`§2 notifications, §9b 015`) is now covered by the D15 rows above; 013/014 parts were
+built in _Plan fix 3_.
+
+### Known limits (round 2)
+
+- KL18 (new): a prompt line longer than 1024 bytes is refused (`UnexpectedPrompt`) whatever it names; the prompt kind is read only from a whole line.
+- KL19 (new): `in front` is `NSApplication.isActive` when `OtpRequested` arrives, read once; the menu bar's open menu alone does not make the Agent active. The notice follows 015's gate and limits (bundle needed, KL1; denied permission, KL5).
+
+### Doc fixes (task doc, exact old → new, for the orchestrator)
+
+| site | old | new |
+| --- | --- | --- |
+| §2, after the Reconnect policy bullet (l.45-46) | (none) | `- Notifications (015): `OtpRequested` while the app isn't in front (`NSApplication.isActive` is false) → notice `Code needed for <name>` (empty body; identifier = Profile id), through 015's gate.` |
+| §8 l.105 | `- Label longer than 80 chars or with ANSI escapes → cut and stripped.` | `- Label longer than 80 chars or with ANSI escapes → cut and stripped for the dialog; the prompt's kind is read from the whole line (a field named past char 80 still counts), and a prompt line over 1024 bytes is refused (`UnexpectedPrompt`).` |
+| §8 KL9 (l.116) | `9. 015 (`Code needed for <name>` notice) is not merged; its part of §2 / §9b is not built here.` | `9. (removed: 015 merged; the `Code needed for <name>` notice is built, D15.)` |
+| §8, after KL17 | (none) | `18. A prompt line longer than 1024 bytes is refused (`UnexpectedPrompt`) whatever it names: the prompt kind is read only from a whole line.` and `19. "In front" is `NSApplication.isActive` when `OtpRequested` arrives; the notice follows 015's gate and limits (bundle needed, permission).` |
+| §8 last bullet (l.125) | `… openconnect runs with `LC_ALL=C`.` | `… openconnect runs with `LC_ALL=C`. The kind is read from the whole prompt line, never from the cut label; a line over 1024 bytes is refused.` |
+| §8b Guard 1 (l.131-132) | `a label of 10 KiB, with ANSI escapes, with `\0`, with RTL override characters (stripped/cut, shown as plain text).` | `a label of 1000 chars, with ANSI escapes, with `\0`, with RTL override characters (stripped/cut, shown as plain text); a field named past the label's 80 chars (refused by kind); a prompt line over 1024 bytes, e.g. 10 KiB (refused, `UnexpectedPrompt`).` |
+| §9b 015 line (l.150) | `- 015 (not merged): its notice table gains `Code needed for <name>` in 015's own task.` | `- 015's notice table gains `Code needed for <name>` (`notify::Event::CodeNeeded`, built by the Agent's controller); 015's table W treats `AwaitingOtp` as `Connecting`; `Desktop` gains `app_in_front`.` |
+| §13 Desktop (after the policy line) | (none) | `- [ ] Given `OtpRequested` with the app not in front / in front, then one `Code needed for <name>` notice / none.` |
+
+### Self-review (round 2)
+
+| item | result | evidence |
+| --- | --- | --- |
+| 1 Guards and refusals | pass | G1a: closed kinds unchanged; input is now the whole line; default `Other` for over-long lines and no-match; tests with constructs built in the test (1025-byte, 10 KiB rows; T91) |
+| 2 Kinds | pass | `PromptKind` unchanged (5 kinds), the length row added on top; `NoticeKind` gains `CodeNeeded` (exhaustive matches, compiler-checked: `kind()`, `Event::kind`, `render`) |
+| 3 Locks | N/A | no lock |
+| 4 Tests | pass | every F1 sibling and D15 row above has a test; §13 new line → `code_needed_notice_only_when_not_in_front` |
+| 5 Known limits | pass | KL18, KL19 above; KL9 removed |
+| 6 Siblings | pass | `grep -rn "PromptKind::of\b"`: only `take` and the machine tests (both moved to `of_line`); `grep -rn "impl Desktop for"`: 6 impls, all gain `app_in_front`; `grep -rn "OtpRequested" crates/agent/src`: one controller arm |
+| 7 Doc fixes | pass | `grep -rn "10 KiB\|80 chars\|cut to 80\|015" docs/03-backlog/tasks/p02-auth-automation/018-ask*.md docs/01-technical-specs README.md`: §8 l.105, §8b, KL9, §9b l.150 above; app.md / README name no label length or notice table |
+| 8 Outbound order | N/A | no outbound call |
+| 9 Stale text | pass | D15's "N/A" (l.28) and _Plan fix 3_'s "D15 stays N/A" are superseded by this section |

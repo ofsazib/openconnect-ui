@@ -11,10 +11,14 @@
 #[path = "support/fake_helper.rs"]
 #[allow(dead_code, reason = "this binary uses a part of the fake Helper")]
 mod fake_helper;
+#[path = "support/notifier.rs"]
+#[allow(dead_code, reason = "this binary uses a part of the fake notifier")]
+mod notifier;
 #[path = "support/recording.rs"]
 mod recording;
 
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -37,9 +41,15 @@ const CODE: &str = "PLANTED-otp-018";
 const LABEL: &str = "PLANTED-label-018 code: ";
 const WAIT: Duration = Duration::from_secs(10);
 
-struct FakeDesktop;
+/// `front`: what `app_in_front` answers (shared with the test).
+struct FakeDesktop {
+    front: Arc<AtomicBool>,
+}
 
 impl Desktop for FakeDesktop {
+    fn app_in_front(&self) -> bool {
+        self.front.load(Ordering::SeqCst)
+    }
     fn ask_quit(&self) -> QuitChoice {
         QuitChoice::KeepRunning
     }
@@ -84,6 +94,8 @@ struct H {
     fake: FakeHelper,
     work: ProfileId,
     handled: Vec<String>,
+    front: Arc<AtomicBool>,
+    notifier: notifier::RecordingNotifier,
 }
 
 fn harness(initial: TunnelState) -> H {
@@ -99,13 +111,17 @@ fn harness(initial: TunnelState) -> H {
     let profiles = repo.store.list().to_vec();
     let creds = Recording::new();
     let (tx, rx) = mpsc::channel();
+    let front = Arc::new(AtomicBool::new(true));
+    let notifier = notifier::RecordingNotifier::new(notifier::Mode::Grant);
     let ctl = Controller::new(ControllerDeps {
         socket: fake.path().to_str().unwrap().parse::<SocketPath>().unwrap(),
         profiles,
         profiles_unreadable: false,
         store: creds.clone(),
         profile_repo: Box::new(repo),
-        desktop: Box::new(FakeDesktop),
+        desktop: Box::new(FakeDesktop {
+            front: Arc::clone(&front),
+        }),
         sink: Arc::new(ChanSink(Mutex::new(tx))),
         log_dir: None,
         now: Instant::now(),
@@ -117,6 +133,7 @@ fn harness(initial: TunnelState) -> H {
         login_item: Arc::new(NoLoginItem),
         monitors: Vec::new(),
         suspend_wait: Duration::from_secs(10),
+        notifier: notifier.boxed(),
     })
     .unwrap();
     let mut h = H {
@@ -126,6 +143,8 @@ fn harness(initial: TunnelState) -> H {
         fake,
         work,
         handled: Vec::new(),
+        front,
+        notifier,
     };
     h.pump_until(|m| matches!(m, UiMsg::State(_)));
     h
@@ -341,5 +360,42 @@ fn policy_attempt_pauses_on_otp_then_cancel_gives_up() {
     h.state(TunnelState::Disconnecting {});
     h.state(TunnelState::Idle {});
     assert_eq!(h.status(), "Error: code needed — gave up after 1 attempt");
+    h.shutdown();
+}
+
+/// Task 018 D15 (015's `OtpRequested` row): the code request posts one `Code needed for <name>`
+/// notice (identifier and thread id = the Profile id, empty body, posted on the thread that
+/// handles the message) only while the Agent is not the active app; the dialog opens either
+/// way; a request for a Profile not in the list posts nothing.
+#[test]
+fn code_needed_notice_only_when_not_in_front() {
+    let mut h = harness(TunnelState::Idle {});
+    let w = h.work;
+    h.state(TunnelState::Connecting { profile_id: w });
+    h.front.store(true, Ordering::SeqCst);
+    h.request("Verification code: ");
+    assert_eq!(h.ctl().take_otp_wish(), WindowWish::Show);
+    assert_eq!(h.notifier.posts(), Vec::new());
+    assert_eq!(h.notifier.requests(), 0);
+
+    h.front.store(false, Ordering::SeqCst);
+    h.request(LABEL);
+    assert_eq!(h.ctl().take_otp_wish(), WindowWish::Show);
+    let posts = h.notifier.posts();
+    assert_eq!(posts.len(), 1);
+    assert_eq!(posts[0].title, "Code needed for Work");
+    assert_eq!(posts[0].body, "");
+    assert_eq!(posts[0].identifier, w.to_string());
+    assert_eq!(posts[0].thread_id, w.to_string());
+    assert_eq!(posts[0].thread, std::thread::current().id());
+    assert!(!posts[0].title.contains("PLANTED"));
+
+    let stranger = ProfileId::parse("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa9").unwrap();
+    h.fake.publish(&Reply::OtpRequested {
+        profile_id: stranger,
+        label: OtpLabel::from_line(b"Verification code: ").unwrap(),
+    });
+    h.pump_until(|m| matches!(m, UiMsg::OtpRequested { .. }));
+    assert_eq!(h.notifier.posts().len(), 1);
     h.shutdown();
 }

@@ -23,10 +23,9 @@ fn label(s: &str) -> OtpLabel {
 }
 
 fn prompt_of(text: &str, before_secret: bool) -> Signal {
-    let label = label(text);
     Signal::Prompt(Prompt {
-        kind: PromptKind::of(&label),
-        label,
+        kind: PromptKind::of_line(text.as_bytes()),
+        label: label(text),
         before_secret,
     })
 }

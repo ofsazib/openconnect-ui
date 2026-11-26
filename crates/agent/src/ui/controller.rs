@@ -57,7 +57,8 @@
 //! `UiMsg::LoginItemDone` and are dropped when no Settings window is open (task 021).
 //!
 //! It also owns the one-time code dialog's state (task 018): `UiMsg::OtpRequested` opens it (or
-//! reuses the open one); its `Send` runs `otp_task` on the runtime (never on the main thread); its
+//! reuses the open one), and, when [`Desktop::app_in_front`] is `false`, first posts the
+//! `Code needed for <name>` notice through the gate; its `Send` runs `otp_task` on the runtime (never on the main thread); its
 //! `Cancel` sends the Reconnect policy driver `OtpCancelled` first, then a `Disconnect` with a
 //! fresh click id ([`UiModel::otp_cancel`]) and no `UserDisconnect` to the driver or the keeper;
 //! every Tunnel state, the Helper going down, each Settings result and Quit reach it.
@@ -68,12 +69,12 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result};
 use ocui_core::credentials::CredentialStore;
-use ocui_core::ipc::SocketPath;
+use ocui_core::ipc::{OtpLabel, SocketPath, TunnelState};
 use ocui_core::login_item::LoginItem;
-use ocui_core::otp_prompt::{OtpEffect, OtpOutcome, OtpState, OtpView};
 use ocui_core::notify::{
     AuthAnswer, Event as NoticeEvent, Gate, GateEffect, Notifier, refused_connect,
 };
+use ocui_core::otp_prompt::{OtpEffect, OtpOutcome, OtpState, OtpView};
 use ocui_core::password_prompt::{PromptEffect, PromptState, PromptView};
 use ocui_core::profile::{Profile, ProfileId};
 use ocui_core::reconnect::RandomSource;
@@ -119,6 +120,8 @@ pub trait Desktop {
     fn mismatch_alert(&self, name: &str) -> MismatchChoice;
     /// Asks for one `.xml` file to import (modal); `None` when cancelled.
     fn choose_xml_file(&self) -> Option<PathBuf>;
+    /// `true` while the Agent is the active app (task 018: no `Code needed` notice then).
+    fn app_in_front(&self) -> bool;
 }
 
 /// What the event loop does next (closed list).
@@ -354,21 +357,7 @@ impl Controller {
                 Some(id) => self.model.on_click(id, now),
                 None => Vec::new(),
             },
-            UiMsg::State(state) => {
-                let first = !self.seen_state;
-                self.seen_state = true;
-                self.drive(DriverMsg::State {
-                    state: state.clone(),
-                    first,
-                });
-                let fx = self.prompt.on_state(&state);
-                self.run_prompt(fx);
-                let fx = self.otp.on_state(&state);
-                self.run_otp(fx, now);
-                let mut effects = self.model.on_state(state.clone(), now, wall_now);
-                effects.extend(self.trust_step(TrustInput::State(state), now));
-                effects
-            }
+            UiMsg::State(state) => self.on_tunnel_state(state, now, wall_now),
             UiMsg::ProbeDone(click, outcome) => {
                 let ended = match &outcome {
                     ProbeOutcome::Pin { .. } => ConnectOutcome::AwaitingTrust,
@@ -397,11 +386,7 @@ impl Controller {
             UiMsg::Trust(msg) => self.trust_step(TrustInput::Msg(msg), now),
             UiMsg::Reconnect(view) => self.model.on_reconnect(view),
             UiMsg::HelperDown => {
-                self.model.on_helper_down();
-                let fx = self.prompt.on_helper_down();
-                self.run_prompt(fx);
-                let fx = self.otp.on_helper_down();
-                self.run_otp(fx, now);
+                self.on_helper_down(now);
                 Vec::new()
             }
             UiMsg::ConnectOutcome(click, outcome) => {
@@ -442,9 +427,7 @@ impl Controller {
                 Vec::new()
             }
             UiMsg::OtpRequested { profile_id, label } => {
-                let profile = self.profiles.iter().find(|p| p.id() == profile_id);
-                let fx = self.otp.on_requested(profile_id, profile, label, now);
-                self.run_otp(fx, now);
+                self.on_otp_requested(profile_id, label, now);
                 Vec::new()
             }
             UiMsg::Otp(msg) => {
@@ -464,6 +447,33 @@ impl Controller {
         }
         self.model.set_prompt_open(self.prompt.profile());
         control
+    }
+
+    /// A Tunnel state: to the Reconnect policy driver, the password prompt, the code dialog,
+    /// the menu model and the trust flow, in that order.
+    fn on_tunnel_state(&mut self, state: TunnelState, now: Instant, wall_now: u64) -> Vec<Effect> {
+        let first = !self.seen_state;
+        self.seen_state = true;
+        self.drive(DriverMsg::State {
+            state: state.clone(),
+            first,
+        });
+        let fx = self.prompt.on_state(&state);
+        self.run_prompt(fx);
+        let fx = self.otp.on_state(&state);
+        self.run_otp(fx, now);
+        let mut effects = self.model.on_state(state.clone(), now, wall_now);
+        effects.extend(self.trust_step(TrustInput::State(state), now));
+        effects
+    }
+
+    /// The Helper went down: the menu model, the password prompt and the code dialog learn it.
+    fn on_helper_down(&mut self, now: Instant) {
+        self.model.on_helper_down();
+        let fx = self.prompt.on_helper_down();
+        self.run_prompt(fx);
+        let fx = self.otp.on_helper_down();
+        self.run_otp(fx, now);
     }
 
     /// The password prompt's window could not be opened (task 012): the prompt closes, nothing
@@ -930,10 +940,27 @@ impl Controller {
                 reason,
                 text,
             };
-            if let Some(notice) = render_notice(&self.profiles, &event) {
-                let fx = self.gate.on_notice(notice);
-                self.run_gate(fx);
-            }
+            self.post_event(&event);
+        }
+    }
+
+    /// The Helper asks a code for `profile_id` (task 018): while the Agent is not the active app
+    /// the `Code needed for <name>` notice goes to the gate first; then the dialog opens.
+    fn on_otp_requested(&mut self, profile_id: ProfileId, label: OtpLabel, now: Instant) {
+        if !self.desktop.app_in_front() {
+            self.post_event(&NoticeEvent::CodeNeeded { profile_id });
+        }
+        let profile = self.profiles.iter().find(|p| p.id() == profile_id);
+        let fx = self.otp.on_requested(profile_id, profile, label, now);
+        self.run_otp(fx, now);
+    }
+
+    /// Renders `event` with its Profile's name and hands it to the gate; an event for a Profile
+    /// not in the list posts nothing (`render_notice`).
+    fn post_event(&mut self, event: &NoticeEvent) {
+        if let Some(notice) = render_notice(&self.profiles, event) {
+            let fx = self.gate.on_notice(notice);
+            self.run_gate(fx);
         }
     }
 

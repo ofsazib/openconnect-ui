@@ -9,8 +9,10 @@
 //! become U+FFFD): a CSI sequence (`ESC [` up to its final byte `0x40..=0x7E`) is dropped whole,
 //! an `ESC` and the char after it are dropped; then a char is kept only when it is printable
 //! ASCII `0x20..=0x7E` or `char::is_alphanumeric` (closed allow-list); every other char is
-//! dropped; the result is cut to [`OTP_LABEL_MAX`] chars. Its `Deserialize` accepts only a
-//! non-empty string of at most [`OTP_LABEL_MAX`] chars that are all on that allow-list.
+//! dropped ([`filter_line`]); the result is cut to [`OTP_LABEL_MAX`] chars. Its `Deserialize`
+//! accepts only a non-empty string of at most [`OTP_LABEL_MAX`] chars that are all on that
+//! allow-list. The prompt's kind is read from the uncut [`filter_line`] text, never from the
+//! label (`openconnect::prompt`).
 
 use std::fmt;
 
@@ -144,40 +146,44 @@ pub fn label_char_allowed(c: char) -> bool {
     matches!(c, ' '..='~') || (!c.is_ascii() && c.is_alphanumeric())
 }
 
+/// The filtered text of a prompt line's first [`LABEL_SOURCE_MAX`] bytes (the module docs'
+/// steps, without the cut to [`OTP_LABEL_MAX`] chars): the label is its first chars, and
+/// `PromptKind::of_line` classifies all of it.
+#[must_use]
+pub fn filter_line(line: &[u8]) -> String {
+    let src = &line[..line.len().min(LABEL_SOURCE_MAX)];
+    let text = String::from_utf8_lossy(src);
+    let mut out = String::new();
+    let mut chars = text.chars();
+    while let Some(c) = chars.next() {
+        if c == '\u{1b}' {
+            if chars.next() == Some('[') {
+                for f in chars.by_ref() {
+                    if ('\u{40}'..='\u{7e}').contains(&f) {
+                        break;
+                    }
+                }
+            }
+            continue;
+        }
+        if label_char_allowed(c) {
+            out.push(c);
+        }
+    }
+    out
+}
+
 /// A prompt label as the dialog shows it (see the module docs). `Debug` prints the char count
 /// only.
 #[derive(Clone, PartialEq, Eq)]
 pub struct OtpLabel(String);
 
 impl OtpLabel {
-    /// The label of a prompt line (its first [`LABEL_SOURCE_MAX`] bytes are read); `None` when
-    /// nothing is left after filtering.
+    /// The label of a prompt line: [`filter_line`] of it, cut to [`OTP_LABEL_MAX`] chars;
+    /// `None` when nothing is left after filtering.
     #[must_use]
     pub fn from_line(line: &[u8]) -> Option<Self> {
-        let src = &line[..line.len().min(LABEL_SOURCE_MAX)];
-        let text = String::from_utf8_lossy(src);
-        let mut out = String::new();
-        let mut kept = 0usize;
-        let mut chars = text.chars();
-        while let Some(c) = chars.next() {
-            if c == '\u{1b}' {
-                if chars.next() == Some('[') {
-                    for f in chars.by_ref() {
-                        if ('\u{40}'..='\u{7e}').contains(&f) {
-                            break;
-                        }
-                    }
-                }
-                continue;
-            }
-            if label_char_allowed(c) {
-                if kept == OTP_LABEL_MAX {
-                    break;
-                }
-                out.push(c);
-                kept += 1;
-            }
-        }
+        let out: String = filter_line(line).chars().take(OTP_LABEL_MAX).collect();
         if out.is_empty() {
             None
         } else {
