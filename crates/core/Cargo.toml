@@ -24,8 +24,9 @@ tracing-subscriber.workspace = true
 uuid.workspace = true
 
 [features]
-# Test-only: counts live `SessionCookie` values (`credentials::live_cookies`). Never on in a
-# release build; the Helper enables it for its own tests only.
+# Test-only: counts live `SessionCookie` values (`credentials::live_cookies`). Only the Helper's
+# [dev-dependencies] turn it on; resolver 3 doesn't apply dev-dependency features to a build of
+# the binaries, so `make bundle` builds without it.
 test-counters = []
 
 [build-dependencies]
