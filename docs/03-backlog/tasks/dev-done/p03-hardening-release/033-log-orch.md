@@ -24,6 +24,7 @@ task: 033 · branch: task/033-import-profiles-from-anyconnect-xml-and-openconnec
 | 2026-11-26 19:18 | 5    | orchestrator                            | Changes Requested; round 3 small (test-only)                   |          |                         |         |                                                                                                                                                                                                                                                                                                         |
 | 2026-11-26 19:19 | 3    | task-implementer (Opus, fix, resumed)   | green                                                          |          | 033-log-imp-r3.md       | 0e1440c | T39 double-quoted rows + `\"`/`\\` rows; red check done; fmt/clippy + import_cmdline 18/18                                                                                                                                                                                                              |
 | 2026-11-26 21:14 | 4    | task-reviewer (Opus, scoped, resumed)   | PASS (scoped)                                                  | 1m       | 033-log-rev-r3.md       |         | r2 F1 closed (T39 double-quoted rows, seen failing); make security rerun by reviewer at cbb1d93 exit 0; closes the small round → step 6, pass_sha cbb1d93                                                                                                                                               |
+| 2026-11-26 21:14 | 6    | orchestrator                            | In Review; archived to dev-done                                |          |                         |         |                                                                                                                                                                                                                                                                                                         |
 
 ## Decisions
 
@@ -53,4 +54,9 @@ task: 033 · branch: task/033-import-profiles-from-anyconnect-xml-and-openconnec
 
 ## Related logs
 
+- 033-log-plan.md, 033-log-rev-r1-plan.md, 033-log-rev-r1-plan2.md
+- 033-log-imp-r1.md, 033-log-rev-r1.md, 033-log-rev-r1-sec.md
+- 033-log-imp-r2.md, 033-log-rev-r2.md
+- 033-log-imp-r3.md, 033-log-rev-r3.md
+- 033-log-usage.md
 - 033-log-usage.md
