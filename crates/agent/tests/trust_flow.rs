@@ -334,6 +334,7 @@ fn mismatch_alert_then_two_step_trust() {
     for was_connected in [false, true] {
         let (mut h, ids) = harness(&[("Work", "alice", Some(S))]);
         let work = ids[0];
+        let t = wall_now();
         h.click(work);
         h.pump_until(|m| matches!(m, UiMsg::ConnectOutcome(..)));
         h.state(TunnelState::Connecting { profile_id: work });
@@ -341,7 +342,7 @@ fn mismatch_alert_then_two_step_trust() {
         h.state(exited(
             work,
             ExitReason::CertMismatch { pin: fp(P) },
-            100,
+            t,
             was_connected,
         ));
         assert_eq!(*h.desktop.alerts.lock().unwrap(), vec!["Work".to_owned()]);
@@ -357,11 +358,14 @@ fn mismatch_alert_then_two_step_trust() {
         h.state(exited(
             work,
             ExitReason::CertMismatch { pin: fp(P) },
-            100,
+            t,
             was_connected,
         ));
         assert_eq!(h.desktop.alerts.lock().unwrap().len(), 1);
-        // A new exit: Show Details… → the replace view.
+        // A new connect and its exit: Show Details… → the replace view.
+        h.click(work);
+        h.pump_until(|m| matches!(m, UiMsg::ConnectOutcome(..)));
+        h.state(TunnelState::Connecting { profile_id: work });
         h.desktop
             .answers
             .lock()
@@ -370,7 +374,7 @@ fn mismatch_alert_then_two_step_trust() {
         h.state(exited(
             work,
             ExitReason::CertMismatch { pin: fp(P) },
-            101,
+            t + 1,
             was_connected,
         ));
         assert_eq!(h.desktop.alerts.lock().unwrap().len(), 2);
@@ -397,21 +401,31 @@ fn mismatch_alert_then_two_step_trust() {
         assert_eq!(h.stored_pin(work).as_deref(), Some(P));
         assert_eq!(
             connect_pins(&h.fake),
-            vec![Some(S.to_owned()), Some(P.to_owned())]
+            vec![Some(S.to_owned()), Some(S.to_owned()), Some(P.to_owned())]
         );
         h.shutdown();
     }
 }
 
-/// T42 (§2): `CertUntrusted` with no stored pin opens the first-use dialog with that pin.
+/// T42 (§2): `CertUntrusted` with no stored pin opens the first-use dialog with that pin (the pin
+/// was cleared in Settings after the Agent's `Connect` of the same server).
 #[test]
 fn untrusted_without_pin_opens_trust_dialog() {
-    let (mut h, ids) = harness(&[("Work", "alice", None)]);
+    let (mut h, ids) = harness(&[("Work", "alice", Some(S))]);
     let work = ids[0];
+    h.click(work);
+    h.pump_until(|m| matches!(m, UiMsg::ConnectOutcome(..)));
+    h.state(TunnelState::Connecting { profile_id: work });
+    h.handle(UiMsg::Menu("settings".into()));
+    settle(&mut h);
+    h.handle(UiMsg::Settings(SettingsMsg::ClearFingerprint));
+    h.handle(UiMsg::Settings(SettingsMsg::Save));
+    h.pump_until(|m| matches!(m, UiMsg::SettingsDone(_)));
+    assert_eq!(h.stored_pin(work), None);
     h.state(exited(
         work,
         ExitReason::CertUntrusted { pin: fp(P) },
-        7,
+        wall_now(),
         false,
     ));
     assert!(h.desktop.alerts.lock().unwrap().is_empty());
@@ -640,6 +654,124 @@ fn connect_refused_busy_shows_notice() {
     assert_eq!(h.status(), "Error: the Helper is busy, try again");
     assert!(h.item_enabled(ids[0]));
     h.shutdown();
+}
+
+/// Opens Settings on `id` and saves its server as `server` (the form's other fields as they
+/// are); waits for the save's result.
+fn edit_server(h: &mut H, id: ProfileId, server: &str) {
+    if h.ctl().settings().is_none() {
+        h.handle(UiMsg::Menu("settings".into()));
+        settle(h);
+    }
+    h.handle(UiMsg::Settings(SettingsMsg::Select(id)));
+    settle(h);
+    match h.ctl().settings_form().unwrap().server {
+        Text::Edit(s) => *s = server.into(),
+        Text::Show(_) => panic!("server not editable"),
+    }
+    h.handle(UiMsg::Settings(SettingsMsg::Save));
+    h.pump_until(|m| matches!(m, UiMsg::SettingsDone(_)));
+}
+
+/// T48b (round 2, F1 probe path, the review's permanent test): the server edited while the probe
+/// is in flight → no dialog for the new host, the notice, nothing stored, no `Connect`, even
+/// after a `Trust` message.
+#[test]
+fn server_edited_during_the_probe_is_not_trusted_for_the_new_server() {
+    let (mut h, ids) = harness(&[("Work", "alice", None)]);
+    let work = ids[0];
+    h.handle(UiMsg::Menu("settings".into()));
+    settle(&mut h);
+    h.fake.hold();
+    h.fake
+        .script(Script::Reply(Reply::Fingerprint { pin: fp(P) }));
+    h.click(work);
+    edit_server(&mut h, work, "other.example.com");
+    h.probe.take_log();
+    h.fake.release();
+    h.pump_until(|m| matches!(m, UiMsg::ProbeDone(..)));
+    assert_eq!(h.ctl().trust_view(), None);
+    assert_eq!(h.ctl().take_trust_wish(), WindowWish::None);
+    assert_eq!(
+        h.status(),
+        "Error: the server fingerprint could not be saved"
+    );
+    h.trust(TrustMsg::Trust);
+    assert_eq!(h.probe.take_log(), Vec::<String>::new(), "no Pin job");
+    assert_eq!(h.stored_pin(work), None);
+    assert!(h.item_enabled(work), "the menu is not frozen");
+    assert!(h.fake.of_kind("Connect").is_empty());
+    h.shutdown();
+}
+
+/// What a T48c row does before the certificate exit (closed list).
+#[derive(Debug, Clone, Copy)]
+enum Before {
+    /// Connect, the server unchanged (the control row).
+    Connected,
+    /// Connect, then the server edited in Settings while connected (`Keep` keeps the pin).
+    EditedWhileConnected,
+    /// No `Connect` this run (the exit is the start state after an Agent restart).
+    NoConnect,
+    /// Connect, then the user's Disconnect.
+    Disconnected,
+    /// Connect, then edited and edited back to the same server.
+    EditedBack,
+}
+
+/// T48c (round 2, F1 `Exited` path, sibling table): a certificate exit is paired with the server
+/// of the Agent's one `Connect` frame since the Profile's last exit; when that server is not the
+/// Profile's current one, or there is none, no alert or dialog opens and nothing is stored.
+#[test]
+fn certificate_exit_is_paired_with_the_connected_server() {
+    let rows = [
+        (Before::Connected, true),
+        (Before::EditedWhileConnected, false),
+        (Before::NoConnect, false),
+        (Before::Disconnected, false),
+        (Before::EditedBack, true),
+    ];
+    for (before, alerts) in rows {
+        for untrusted in [false, true] {
+            let (mut h, ids) = harness(&[("Work", "alice", Some(S))]);
+            let work = ids[0];
+            if !matches!(before, Before::NoConnect) {
+                h.click(work);
+                h.pump_until(|m| matches!(m, UiMsg::ConnectOutcome(..)));
+                h.state(TunnelState::Connecting { profile_id: work });
+            }
+            match before {
+                Before::EditedWhileConnected => edit_server(&mut h, work, "other.example.com"),
+                Before::EditedBack => {
+                    edit_server(&mut h, work, "other.example.com");
+                    edit_server(&mut h, work, SERVER);
+                }
+                Before::Disconnected => {
+                    h.handle(UiMsg::Menu(format!("profile:{work}")));
+                    h.pump_until(|m| matches!(m, UiMsg::DisconnectDone(..)));
+                    h.state(TunnelState::Idle {});
+                }
+                Before::Connected | Before::NoConnect => {}
+            }
+            h.probe.take_log();
+            let reason = if untrusted {
+                ExitReason::CertUntrusted { pin: fp(P) }
+            } else {
+                ExitReason::CertMismatch { pin: fp(P) }
+            };
+            h.state(exited(work, reason, wall_now(), false));
+            let shown = h.desktop.alerts.lock().unwrap().len();
+            assert_eq!(
+                shown,
+                usize::from(alerts),
+                "{before:?} untrusted={untrusted}"
+            );
+            assert_eq!(h.ctl().trust_view(), None, "{before:?}");
+            assert_eq!(h.probe.take_log(), Vec::<String>::new(), "{before:?}");
+            assert_eq!(h.stored_pin(work).as_deref(), Some(S), "{before:?}");
+            h.shutdown();
+        }
+    }
 }
 
 /// T55 (§9b 012 dialog connect, §8 012 row; Known limit 7 now covered): the password prompt's

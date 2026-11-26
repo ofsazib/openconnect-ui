@@ -53,8 +53,32 @@ fn mismatch(i: &str, pin: &str, at: u64) -> TrustInput {
 fn probe_pin(i: &str, pin: &str) -> TrustInput {
     TrustInput::ProbePin {
         id: id(i),
+        server: server(),
         pin: fp(pin),
     }
+}
+
+/// The Agent built a `Connect` frame of `i` for the list's server.
+fn built(i: &str) -> TrustInput {
+    TrustInput::ConnectBuilt {
+        id: id(i),
+        server: server(),
+    }
+}
+
+/// A model that noted one `Connect` frame of each listed Profile for its server.
+fn noted(list: &[Profile]) -> TrustModel {
+    let mut m = TrustModel::new();
+    for p in list {
+        m.step(
+            TrustInput::ConnectBuilt {
+                id: p.id(),
+                server: p.fields().server_url().clone(),
+            },
+            list,
+        );
+    }
+    m
 }
 
 fn pinned_list() -> Vec<Profile> {
@@ -84,11 +108,13 @@ fn in_state(which: &str) -> (TrustModel, Vec<Profile>) {
         }
         "alerting" => {
             let l = pinned_list();
+            m.step(built(P1), &l);
             m.step(mismatch(P1, P, 1), &l);
             (m, l)
         }
         "details" | "details-confirmed" => {
             let l = pinned_list();
+            m.step(built(P1), &l);
             m.step(mismatch(P1, P, 1), &l);
             m.step(TrustInput::Alert(MismatchChoice::ShowDetails), &l);
             if which == "details-confirmed" {
@@ -144,6 +170,14 @@ fn every_input() -> Vec<TrustInput> {
         TrustInput::PinResult(PinResult::Refused { id: id(P1) }),
         TrustInput::PinResult(PinResult::Refused { id: id(P2) }),
         TrustInput::Quit,
+        built(P1),
+        built(P2),
+        TrustInput::UserDisconnect(id(P1)),
+        TrustInput::ProbePin {
+            id: id(P1),
+            server: ServerUrl::try_from("other.example.com").unwrap(),
+            pin: fp(P),
+        },
     ]
 }
 
@@ -274,7 +308,7 @@ fn exit_reason_table() {
             ExitReason::CertUntrusted { pin: fp(P) },
         ] {
             // Stored S ≠ P → the alert.
-            let mut m = TrustModel::new();
+            let mut m = noted(&pinned);
             assert_eq!(
                 m.step(exited(P1, reason.clone(), 5, was_connected), &pinned),
                 vec![alert(P1, "Work")]
@@ -283,7 +317,7 @@ fn exit_reason_table() {
             assert!(m.busy());
             assert_eq!(m.view(), None);
             // No stored pin → the first-use dialog with P.
-            let mut m = TrustModel::new();
+            let mut m = noted(&pinless);
             assert_eq!(
                 m.step(exited(P1, reason.clone(), 5, was_connected), &pinless),
                 vec![]
@@ -317,17 +351,18 @@ fn exit_reason_table() {
         ),
         (TrustInput::State(TunnelState::Idle {}), pinned.clone()),
     ] {
-        let mut m = TrustModel::new();
+        let mut m = noted(&list);
         assert_eq!(m.step(input.clone(), &list), vec![], "{input:?}");
         assert_eq!(m.state(), &TrustState::Idle, "{input:?}");
     }
     // The same (p, at) twice → one alert.
-    let mut m = TrustModel::new();
+    let mut m = noted(&pinned);
     assert_eq!(m.step(mismatch(P1, P, 9), &pinned), vec![alert(P1, "Work")]);
     m.step(TrustInput::Alert(MismatchChoice::Cancel), &pinned);
     assert_eq!(m.step(mismatch(P1, P, 9), &pinned), vec![]);
     assert_eq!(m.state(), &TrustState::Idle);
-    // A new exit time alerts again.
+    // A new exit time (of a new `Connect`) alerts again.
+    m.step(built(P1), &pinned);
     assert_eq!(
         m.step(mismatch(P1, P, 10), &pinned),
         vec![alert(P1, "Work")]
@@ -337,6 +372,7 @@ fn exit_reason_table() {
     for state in ["alerting", "asking", "details", "storing"] {
         let (mut m, _) = in_state(state);
         let before = m.state().clone();
+        m.step(built(P2), &both_pinned);
         assert_eq!(m.step(mismatch(P2, P, 99), &both_pinned), vec![], "{state}");
         assert_eq!(m.step(probe_pin(P2, P), &pinless_list()), vec![], "{state}");
         assert_eq!(m.state(), &before, "{state}");
@@ -459,5 +495,274 @@ fn quit_drops_the_flow() {
         assert_eq!(m.state(), &TrustState::Idle, "{state}");
         assert!(!m.busy());
         assert_eq!(m.view(), None);
+    }
+}
+
+const A: &str = "https://vpn.example.com:8443/x";
+const B: &str = "https://other.example.com";
+
+fn url(s: &str) -> ServerUrl {
+    ServerUrl::try_from(s).unwrap()
+}
+
+fn at_server(i: &str, server_url: &str, pin: Option<&str>) -> Profile {
+    let fields = ProfileFields::parse(&ProfileInput {
+        name: "Work".into(),
+        server_url: server_url.into(),
+        username: "alice".into(),
+        server_fingerprint: pin.map(Into::into),
+        ..ProfileInput::default()
+    })
+    .unwrap();
+    Profile::new(id(i), fields)
+}
+
+fn built_for(i: &str, server_url: &str) -> TrustInput {
+    TrustInput::ConnectBuilt {
+        id: id(i),
+        server: url(server_url),
+    }
+}
+
+/// A row's inputs, each with the Profile list it sees.
+type Steps = Vec<(TrustInput, Vec<Profile>)>;
+
+/// What a row ends in (closed list for the table).
+#[derive(Debug, PartialEq, Eq)]
+enum End {
+    /// The first-use view for this host; `Trust` stores for this server.
+    Ask(&'static str, &'static str),
+    /// The alert, then (Show Details, ticked, Trust New Key) a store for this server.
+    Alert(&'static str),
+    /// Idle with these effects (no view, nothing stored).
+    Nothing(Vec<TrustEffect>),
+}
+
+/// Runs `steps` (each with the list it sees) on a new model, then checks `end`; a store is
+/// checked by driving the view to its `StorePin`.
+fn run_row(name: &str, steps: Steps, end: &End) {
+    let mut m = TrustModel::new();
+    let mut fx_seen = Vec::new();
+    let mut seen = Vec::new();
+    for (input, l) in steps {
+        fx_seen = m.step(input, &l);
+        seen = l;
+    }
+    let list = seen;
+    match end {
+        End::Ask(text, server) => {
+            assert_eq!(fx_seen, vec![], "{name}");
+            match m.view() {
+                Some(TrustView::FirstUse { text: t, .. }) => assert_eq!(t, *text, "{name}"),
+                other => panic!("{name}: {other:?}"),
+            }
+            let fx = m.step(TrustInput::Msg(TrustMsg::Trust), &list);
+            assert!(
+                matches!(&fx[..], [TrustEffect::StorePin { server: s, .. }] if *s == url(server)),
+                "{name}: {fx:?}"
+            );
+        }
+        End::Alert(server) => {
+            assert!(
+                matches!(&fx_seen[..], [TrustEffect::Alert { .. }]),
+                "{name}: {fx_seen:?}"
+            );
+            m.step(TrustInput::Alert(MismatchChoice::ShowDetails), &list);
+            m.step(TrustInput::Msg(TrustMsg::SetConfirmed(true)), &list);
+            let fx = m.step(TrustInput::Msg(TrustMsg::TrustNewKey), &list);
+            assert!(
+                matches!(&fx[..], [TrustEffect::StorePin { server: s, .. }] if *s == url(server)),
+                "{name}: {fx:?}"
+            );
+        }
+        End::Nothing(effects) => {
+            assert_eq!(&fx_seen, effects, "{name}");
+            assert_eq!(m.state(), &TrustState::Idle, "{name}");
+            assert_eq!(m.view(), None, "{name}");
+            for msg in [TrustMsg::Trust, TrustMsg::TrustNewKey] {
+                assert_eq!(m.step(TrustInput::Msg(msg), &list), vec![], "{name}");
+            }
+        }
+    }
+}
+
+/// T13b (round 2, F1, Guard 2): a pin is paired only with the server that presented it. Each row
+/// is one shape of the class "a trust decision bound to the Profile id instead of the server":
+/// the probe path (the server edited before the pin arrives, edited back, the Profile gone or
+/// pinned meanwhile) and the `Exited` path (edited while connected, no `Connect` this run, two
+/// servers, the user's Disconnect, a non-certificate exit in between, a repeated frame, a frame
+/// of an unlisted Profile, a re-sent `Exited`).
+#[test]
+#[allow(clippy::too_many_lines, reason = "one table of rows")]
+fn pin_is_paired_with_its_presenter() {
+    let pinless_a = vec![at_server(P1, A, None)];
+    let pinless_b = vec![at_server(P1, B, None)];
+    let pinned_a = vec![at_server(P1, A, Some(S))];
+    let pinned_b = vec![at_server(P1, B, Some(S))];
+    let probe_a = || TrustInput::ProbePin {
+        id: id(P1),
+        server: url(A),
+        pin: fp(P),
+    };
+    let cert = |at| mismatch(P1, P, at);
+    let untrusted = |at| exited(P1, ExitReason::CertUntrusted { pin: fp(P) }, at, true);
+    let rows: Vec<(&str, Steps, End)> = vec![
+        (
+            "probe: server unchanged",
+            vec![(probe_a(), pinless_a.clone())],
+            End::Ask("Work · vpn.example.com:8443", A),
+        ),
+        (
+            "probe: server edited before the pin arrived",
+            vec![(probe_a(), pinless_b.clone())],
+            End::Nothing(vec![TrustEffect::Notice(Notice::PinNotSaved)]),
+        ),
+        (
+            "probe: server edited, then back",
+            vec![(probe_a(), pinless_a.clone())],
+            End::Ask("Work · vpn.example.com:8443", A),
+        ),
+        (
+            "probe: Profile deleted meanwhile",
+            vec![(probe_a(), vec![])],
+            End::Nothing(vec![]),
+        ),
+        (
+            "probe: pinned meanwhile (another server)",
+            vec![(probe_a(), pinned_b.clone())],
+            End::Nothing(vec![]),
+        ),
+        (
+            "exit: mismatch, frame for the current server",
+            vec![
+                (built_for(P1, A), pinned_a.clone()),
+                (cert(1), pinned_a.clone()),
+            ],
+            End::Alert(A),
+        ),
+        (
+            "exit: mismatch, server edited while connected",
+            vec![
+                (built_for(P1, A), pinned_a.clone()),
+                (cert(1), pinned_b.clone()),
+            ],
+            End::Nothing(vec![]),
+        ),
+        (
+            "exit: untrusted, pinless, server edited while connected",
+            vec![
+                (built_for(P1, A), pinless_a.clone()),
+                (untrusted(1), pinless_b.clone()),
+            ],
+            End::Nothing(vec![]),
+        ),
+        (
+            "exit: untrusted, pinless, frame for the current server",
+            vec![
+                (built_for(P1, A), pinless_a.clone()),
+                (untrusted(1), pinless_a.clone()),
+            ],
+            End::Ask("Work · vpn.example.com:8443", A),
+        ),
+        (
+            "exit: no Connect this run (an Agent restart)",
+            vec![(cert(1), pinned_a.clone())],
+            End::Nothing(vec![]),
+        ),
+        (
+            "exit: frames for two servers",
+            vec![
+                (built_for(P1, A), pinned_a.clone()),
+                (built_for(P1, B), pinned_a.clone()),
+                (cert(1), pinned_a.clone()),
+            ],
+            End::Nothing(vec![]),
+        ),
+        (
+            "exit: three servers stay ambiguous",
+            vec![
+                (built_for(P1, A), pinned_a.clone()),
+                (built_for(P1, B), pinned_a.clone()),
+                (built_for(P1, "https://third.example.com"), pinned_a.clone()),
+                (cert(1), pinned_a.clone()),
+            ],
+            End::Nothing(vec![]),
+        ),
+        (
+            "exit: the same server twice is one presenter",
+            vec![
+                (built_for(P1, A), pinned_a.clone()),
+                (built_for(P1, A), pinned_a.clone()),
+                (cert(1), pinned_a.clone()),
+            ],
+            End::Alert(A),
+        ),
+        (
+            "exit: after the user's Disconnect",
+            vec![
+                (built_for(P1, A), pinned_a.clone()),
+                (TrustInput::UserDisconnect(id(P1)), pinned_a.clone()),
+                (cert(1), pinned_a.clone()),
+            ],
+            End::Nothing(vec![]),
+        ),
+        (
+            "exit: a non-certificate exit took the frame",
+            vec![
+                (built_for(P1, A), pinned_a.clone()),
+                (
+                    exited(P1, ExitReason::AuthFailed, 1, true),
+                    pinned_a.clone(),
+                ),
+                (cert(2), pinned_a.clone()),
+            ],
+            End::Nothing(vec![]),
+        ),
+        (
+            "exit: a frame of a Profile not listed",
+            vec![(built_for(P1, A), vec![]), (cert(1), pinned_a.clone())],
+            End::Nothing(vec![]),
+        ),
+        (
+            "exit: a Disconnect of another Profile keeps the frame",
+            vec![
+                (built_for(P1, A), pinned_a.clone()),
+                (TrustInput::UserDisconnect(id(P2)), pinned_a.clone()),
+                (cert(1), pinned_a.clone()),
+            ],
+            End::Alert(A),
+        ),
+    ];
+    for (name, steps, end) in rows {
+        run_row(name, steps, &end);
+    }
+}
+
+/// T13b (round 2, F1): a re-sent `Exited` (same `(p, at)`) takes no frame, so the next `Exited`
+/// of a new `Connect` still has its presenter; `ConnectBuilt` and `UserDisconnect` change no
+/// flow state in any state.
+#[test]
+fn resent_exit_keeps_the_next_frame() {
+    let l = vec![at_server(P1, A, Some(S))];
+    let mut m = TrustModel::new();
+    m.step(built_for(P1, A), &l);
+    assert!(matches!(
+        &m.step(mismatch(P1, P, 5), &l)[..],
+        [TrustEffect::Alert { .. }]
+    ));
+    m.step(TrustInput::Alert(MismatchChoice::Cancel), &l);
+    m.step(built_for(P1, A), &l);
+    assert_eq!(m.step(mismatch(P1, P, 5), &l), vec![]);
+    assert!(matches!(
+        &m.step(mismatch(P1, P, 6), &l)[..],
+        [TrustEffect::Alert { .. }]
+    ));
+    for state in STATES {
+        let (mut m, l) = in_state(state);
+        let before = m.state().clone();
+        for input in [built(P1), built(P2), TrustInput::UserDisconnect(id(P1))] {
+            assert_eq!(m.step(input, &l), vec![], "{state}");
+            assert_eq!(m.state(), &before, "{state}");
+        }
     }
 }

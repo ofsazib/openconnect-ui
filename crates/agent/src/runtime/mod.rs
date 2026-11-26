@@ -45,6 +45,14 @@ pub enum UiMsg {
     SettingsDone(Box<ocui_core::settings_model::JobResult>),
     /// The fingerprint probe of this click ended (task 013).
     ProbeDone(ClickId, probe::ProbeOutcome),
+    /// The Agent built a `Connect` frame of this Profile for this server, before writing it to
+    /// the Helper (task 013 round 2; sent by `connect::connect_frame` only).
+    ConnectBuilt {
+        /// The Profile.
+        profile_id: ocui_core::profile::ProfileId,
+        /// The frame's server.
+        server: ocui_core::profile::ServerUrl,
+    },
     /// The trust window sent this message (task 013).
     Trust(ocui_core::trust_model::TrustMsg),
     /// The password prompt sent this message (task 012).

@@ -26,7 +26,10 @@
 //! mismatch alert is shown through [`Desktop::mismatch_alert`] (modal); `StorePin` is a `Pin` job
 //! on the Settings worker; its `Pinned` result continues the connect as a menu click of that
 //! Profile (the menu's own checks apply). While the flow is open the menu's Profile items are
-//! frozen; Quit ends it with nothing stored.
+//! frozen; Quit ends it with nothing stored. The flow's presenter inputs (round 2, F1): a probe's
+//! pin carries the server it was probed from; each `UiMsg::ConnectBuilt` (sent by `connect_frame`
+//! before the frame is written) and each user `Disconnect` of a Profile go to the flow, which
+//! pairs a certificate `Exited` only with the one server of that Profile's frames.
 //!
 //! It also owns the password prompt's state (task 012): an [`Effect::AskPassword`] opens it
 //! (or reuses the open one); its `Connect` becomes a click of the menu model
@@ -303,6 +306,13 @@ impl Controller {
                 effects
             }
             UiMsg::ProbeDone(click, outcome) => self.on_probe_done(click, outcome, now),
+            UiMsg::ConnectBuilt { profile_id, server } => self.trust_step(
+                TrustInput::ConnectBuilt {
+                    id: profile_id,
+                    server,
+                },
+                now,
+            ),
             UiMsg::Trust(msg) => self.trust_step(TrustInput::Msg(msg), now),
             UiMsg::Reconnect(view) => self.model.on_reconnect(view),
             UiMsg::HelperDown => {
@@ -553,9 +563,9 @@ impl Controller {
         now: Instant,
     ) -> Vec<Effect> {
         let (connect_outcome, pin) = match outcome {
-            ProbeOutcome::Pin(id, pin) => (
+            ProbeOutcome::Pin { id, server, pin } => (
                 ConnectOutcome::AwaitingTrust,
-                Some(TrustInput::ProbePin { id, pin }),
+                Some(TrustInput::ProbePin { id, server, pin }),
             ),
             ProbeOutcome::Ended(o) => (o, None),
         };
@@ -676,6 +686,7 @@ impl Controller {
                 Effect::AskPassword(id, cause) => self.ask_password(id, cause),
                 Effect::Disconnect(id, click) => {
                     self.drive(DriverMsg::UserDisconnect);
+                    queue.extend(self.trust_step(TrustInput::UserDisconnect(id), now));
                     if !self.disconnect(id, click) {
                         self.model.on_disconnect_done(click);
                     }

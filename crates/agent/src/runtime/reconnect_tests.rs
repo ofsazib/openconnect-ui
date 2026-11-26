@@ -198,6 +198,17 @@ fn connecting() -> Answer {
     })
 }
 
+/// A sink that records what the attempt announced (task 013 round 2: `ConnectBuilt`).
+#[derive(Default)]
+struct Announced(Mutex<Vec<UiMsg>>);
+
+impl UiSink for Announced {
+    fn send(&self, msg: UiMsg) -> bool {
+        self.0.lock().unwrap().push(msg);
+        true
+    }
+}
+
 /// Runs one attempt to its end; returns what it sent to the driver.
 async fn run(
     socket: &SocketPath,
@@ -205,9 +216,20 @@ async fn run(
     auth: Auth,
     cancelled: bool,
 ) -> Vec<DriverMsg> {
+    run_announced(socket, store, auth, cancelled).await.0
+}
+
+/// [`run`], with what the attempt announced on the UI sink.
+async fn run_announced(
+    socket: &SocketPath,
+    store: Arc<dyn CredentialStore>,
+    auth: Auth,
+    cancelled: bool,
+) -> (Vec<DriverMsg>, Vec<UiMsg>) {
     let (tx, mut rx) = mpsc::unbounded_channel();
     let id = attempt_id();
     let flag = Arc::new(AtomicBool::new(cancelled));
+    let sink = Arc::new(Announced::default());
     attempt_task(
         socket.clone(),
         ocui_core::profile::PinnedProfile::try_from(profile()).unwrap(),
@@ -215,6 +237,7 @@ async fn run(
         auth,
         1,
         flag,
+        sink.clone(),
         AttemptResult::new(tx, id),
     )
     .await;
@@ -222,7 +245,8 @@ async fn run(
     while let Ok(m) = rx.try_recv() {
         got.push(m);
     }
-    got
+    let announced = std::mem::take(&mut *sink.0.lock().unwrap());
+    (got, announced)
 }
 
 fn outcome_only(msgs: &[DriverMsg]) -> AttemptOutcome {
@@ -250,8 +274,17 @@ async fn attempt_secret_follows_next_auth() {
     for (name, cookie, auth, want_cookie, cookie_reads) in rows {
         let server = Server::start(connecting());
         let store = Arc::new(TestStore::with(true, cookie));
-        let msgs = run(&server.socket, store.clone(), auth, false).await;
+        let (msgs, announced) = run_announced(&server.socket, store.clone(), auth, false).await;
         assert_eq!(outcome_only(&msgs), AttemptOutcome::Sent, "{name}");
+        // Task 013 round 2 (F1): the frame was announced with the Profile's server.
+        assert_eq!(
+            announced,
+            [UiMsg::ConnectBuilt {
+                profile_id: profile().id(),
+                server: profile().fields().server_url().clone(),
+            }],
+            "{name}"
+        );
         let requests = std::mem::take(&mut *server.requests.lock().unwrap());
         match (requests.as_slice(), want_cookie) {
             (

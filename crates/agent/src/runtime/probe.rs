@@ -7,12 +7,16 @@
 //!
 //! | reply | outcome |
 //! | --- | --- |
-//! | `Fingerprint{pin}`, `pin ≠ PROBE_PIN` | `Pin(id, pin)` |
+//! | `Fingerprint{pin}`, `pin ≠ PROBE_PIN` | `Pin{id, server, pin}` |
 //! | `Fingerprint{PROBE_PIN}`, `ProbeFailed{Network}`, `ProbeFailed{Timeout}` | `Ended(Notice(FingerprintUnavailable))` |
 //! | `Refused{AlreadyConnected}` | `Ended(AlreadyConnected)` |
 //! | `Refused{OpenconnectUnavailable}` / `Refused{SpawnFailed}` | `Ended(Notice(OpenconnectUnavailable / SpawnFailed))` |
 //! | `Refused{Busy}` | `Ended(Notice(HelperBusy))` |
 //! | `ProbeFailed{Shutdown}`, any other reply, any `ClientError` | `Ended(Failed)` |
+//!
+//! `server` is read from the same Profile value the request carries, so a pin is always paired
+//! with the server it was probed from (round 2, F1); the trust flow refuses it when the Profile's
+//! server has changed since.
 //!
 //! Log lines carry the Profile id and the outcome kind only (never the pin, name or host).
 
@@ -20,7 +24,7 @@ use std::time::Duration;
 
 use ocui_core::ipc::{ProbeFailure, ProfileWire, Reply, Request, SocketPath, TunnelError};
 use ocui_core::openconnect::PROBE_PIN;
-use ocui_core::profile::{Fingerprint, Profile, ProfileId};
+use ocui_core::profile::{Fingerprint, Profile, ProfileId, ServerUrl};
 use ocui_core::ui_model::{ConnectOutcome, Notice};
 
 use super::connect::ClickResult;
@@ -33,18 +37,34 @@ pub const PROBE_COMMAND_DEADLINE: Duration = Duration::from_secs(35);
 /// How a probe click ended (closed list).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ProbeOutcome {
-    /// The server presented this pin for this Profile: the trust dialog asks.
-    Pin(ProfileId, Fingerprint),
+    /// The server `server` presented this pin to the probe of this Profile: the trust dialog
+    /// asks.
+    Pin {
+        /// The Profile.
+        id: ProfileId,
+        /// The server the probe was sent for.
+        server: ServerUrl,
+        /// The presented pin.
+        pin: Fingerprint,
+    },
     /// No pin: the click ends with this outcome.
     Ended(ConnectOutcome),
 }
 
-/// The outcome of a probe reply (the module table).
+/// The outcome of a probe reply for Profile `id`, probed at `server` (the module table).
 #[must_use]
-pub fn outcome_of(id: ProfileId, reply: Result<Reply, ClientError>) -> ProbeOutcome {
+pub fn outcome_of(
+    id: ProfileId,
+    server: &ServerUrl,
+    reply: Result<Reply, ClientError>,
+) -> ProbeOutcome {
     let ended = |o| ProbeOutcome::Ended(o);
     match reply {
-        Ok(Reply::Fingerprint { pin }) if pin.as_str() != PROBE_PIN => ProbeOutcome::Pin(id, pin),
+        Ok(Reply::Fingerprint { pin }) if pin.as_str() != PROBE_PIN => ProbeOutcome::Pin {
+            id,
+            server: server.clone(),
+            pin,
+        },
         Ok(
             Reply::Fingerprint { .. }
             | Reply::ProbeFailed {
@@ -69,7 +89,7 @@ pub fn outcome_of(id: ProfileId, reply: Result<Reply, ClientError>) -> ProbeOutc
 
 const fn kind(o: &ProbeOutcome) -> &'static str {
     match o {
-        ProbeOutcome::Pin(..) => "pin",
+        ProbeOutcome::Pin { .. } => "pin",
         ProbeOutcome::Ended(ConnectOutcome::Notice(Notice::FingerprintUnavailable)) => {
             "fingerprint_unavailable"
         }
@@ -95,6 +115,7 @@ pub async fn probe_task_within(
     deadline: Duration,
 ) {
     let id = profile.id();
+    let server = profile.fields().server_url().clone();
     let request = Request::ProbeFingerprint {
         profile: ProfileWire::new(profile),
     };
@@ -105,13 +126,13 @@ pub async fn probe_task_within(
             if let Err(e) = &reply {
                 tracing::warn!(event = "probe_failed", profile_id = %id, error = e.kind());
             }
-            outcome_of(id, reply)
+            outcome_of(id, &server, reply)
         }
         Err(_) => ProbeOutcome::Ended(ConnectOutcome::Failed),
     };
     tracing::info!(event = "probe_outcome", profile_id = %id, outcome = kind(&outcome));
     match outcome {
-        ProbeOutcome::Pin(id, pin) => result.send_pin(id, pin),
+        ProbeOutcome::Pin { id, server, pin } => result.send_pin(id, server, pin),
         ProbeOutcome::Ended(o) => result.send(o),
     }
 }
@@ -153,6 +174,10 @@ mod tests {
         Fingerprint::try_from(s).unwrap()
     }
 
+    fn server() -> ServerUrl {
+        ServerUrl::try_from("vpn.example.com").unwrap()
+    }
+
     #[derive(Default)]
     struct Recorder(Mutex<Vec<UiMsg>>);
 
@@ -182,7 +207,11 @@ mod tests {
         let rows: Vec<(Result<Reply, ClientError>, ProbeOutcome)> = vec![
             (
                 Ok(Reply::Fingerprint { pin: fp(PIN) }),
-                ProbeOutcome::Pin(id(), fp(PIN)),
+                ProbeOutcome::Pin {
+                    id: id(),
+                    server: server(),
+                    pin: fp(PIN),
+                },
             ),
             (
                 Ok(Reply::Fingerprint { pin: fp(PROBE_PIN) }),
@@ -239,7 +268,7 @@ mod tests {
         ];
         for (reply, want) in rows {
             let name = format!("{reply:?}");
-            assert_eq!(outcome_of(id(), reply), want, "{name}");
+            assert_eq!(outcome_of(id(), &server(), reply), want, "{name}");
         }
     }
 
@@ -299,7 +328,14 @@ mod tests {
         .await;
         assert_eq!(
             *sink.0.lock().unwrap(),
-            [UiMsg::ProbeDone(c, ProbeOutcome::Pin(id(), fp(PIN)))]
+            [UiMsg::ProbeDone(
+                c,
+                ProbeOutcome::Pin {
+                    id: id(),
+                    server: profile().fields().server_url().clone(),
+                    pin: fp(PIN)
+                }
+            )]
         );
         let body = got.lock().unwrap().clone();
         assert_eq!(

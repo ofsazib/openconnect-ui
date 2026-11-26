@@ -367,6 +367,7 @@ fn start_attempt<C: Clock>(
                     auth,
                     attempt,
                     flag,
+                    Arc::clone(&deps.sink),
                     result,
                 )
                 .with_current_subscriber(),
@@ -461,7 +462,12 @@ pub const fn outcome_of_reply(reply: &Result<Reply, ClientError>) -> AttemptOutc
     }
 }
 
-/// Runs one attempt and reports it through `result` (see the module docs).
+/// Runs one attempt and reports it through `result` (see the module docs); its `Connect` frame
+/// is announced on `sink` (`connect_frame`).
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the attempt's inputs, each owned by the spawned task"
+)]
 pub async fn attempt_task(
     socket: SocketPath,
     profile: PinnedProfile,
@@ -469,9 +475,12 @@ pub async fn attempt_task(
     auth: Auth,
     attempt: u32,
     cancel: Arc<AtomicBool>,
+    sink: Arc<dyn UiSink>,
     result: AttemptResult,
 ) {
-    if let Some(outcome) = run_attempt(&socket, profile, store, auth, attempt, &cancel).await {
+    if let Some(outcome) =
+        run_attempt(&socket, profile, store, auth, attempt, &cancel, &*sink).await
+    {
         tracing::info!(
             event = "reconnect_attempt_outcome",
             attempt,
@@ -513,6 +522,7 @@ async fn run_attempt(
     auth: Auth,
     attempt: u32,
     cancel: &AtomicBool,
+    sink: &dyn UiSink,
 ) -> Option<AttemptOutcome> {
     if cancel.load(Ordering::SeqCst) {
         return None;
@@ -522,7 +532,7 @@ async fn run_attempt(
         Err(outcome) => return Some(outcome),
     };
     tracing::info!(event = "reconnect_attempt_auth", attempt, auth = kind);
-    let Ok(frame) = connect_frame(profile, secret) else {
+    let Ok(frame) = connect_frame(profile, secret, sink) else {
         return Some(AttemptOutcome::Failed(FailKind::Unreachable));
     };
     if cancel.load(Ordering::SeqCst) {

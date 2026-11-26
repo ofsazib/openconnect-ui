@@ -11,12 +11,13 @@
 //!
 //! | state | input | next | effects |
 //! | --- | --- | --- | --- |
-//! | `Idle` | `ProbePin{p, pin}`, `p` known and still without a pin, `pin ≠ PROBE_PIN` | `Asking` | — |
+//! | `Idle` | `ProbePin{p, server, pin}`, `p` known and still without a pin, its server still `server`, `pin ≠ PROBE_PIN` | `Asking` | — |
 //! | `Idle` | `ProbePin` with `pin = PROBE_PIN` | `Idle` | `Notice(FingerprintUnavailable)` |
 //! | `Idle` | `ProbePin` for a Profile that now has a pin, or is gone | `Idle` | — |
-//! | `Idle` | `State(Exited{p, CertMismatch{P} or CertUntrusted{P}, at})`, `(p, at)` new, `p` known, stored `S ≠ P`, `P ≠ PROBE_PIN` | `Alerting` | `Alert{p, name}` |
+//! | `Idle` | `ProbePin` for a pinless Profile whose server is no longer `server` | `Idle` | `Notice(PinNotSaved)` |
+//! | `Idle` | `State(Exited{p, CertMismatch{P} or CertUntrusted{P}, at})`, `(p, at)` new, `p` known, one presenter `X` = `p`'s server, stored `S ≠ P`, `P ≠ PROBE_PIN` | `Alerting` | `Alert{p, name}` |
 //! | `Idle` | the same with no stored pin | `Asking{P}` | — |
-//! | `Idle` | the same with `P = S`, `P = PROBE_PIN`, or `p` unknown | `Idle` | — |
+//! | `Idle` | the same with `P = S`, `P = PROBE_PIN`, `p` unknown, no single presenter, or a presenter ≠ `p`'s server | `Idle` | — |
 //! | `Alerting` | `Alert(Cancel)` | `Idle` | — |
 //! | `Alerting` | `Alert(ShowDetails)` | `Details{confirmed: false}` | — |
 //! | `Asking` | `Msg(Trust)` | `Storing` | `StorePin{expected: None}` |
@@ -29,7 +30,23 @@
 //! | every other pair (a trust request while not `Idle`, `Alert` outside `Alerting`, `TrustNewKey` unconfirmed, a result for another id or pin, …) | same | — |
 //!
 //! Every `Exited` state is remembered as the last `(p, at)` seen, whatever the flow's state, so a
-//! re-sent `Exited` (a resubscription's first event) alerts once. `busy()` is `true` in every
+//! re-sent `Exited` (a resubscription's first event) alerts once.
+//!
+//! Presenters (round 2, F1). A pin is paired only with the server that presented it, by
+//! construction: the flow's subject (the host the dialog shows and `StorePin.server`) is built
+//! only by `Subject::presented_by(profile, server)`, which returns `None` unless the Profile's
+//! current server equals the presenting server. The presenting server is (closed list):
+//!
+//! - for `ProbePin`, the server the probe was sent for (`ProbePin.server`);
+//! - for a certificate `Exited{p}`, the one server of the `Connect` frames the Agent built for
+//!   `p` since `p`'s previous `Exited` or the user's `Disconnect` of `p` (each frame is
+//!   announced by `ConnectBuilt{p, server}` before it is written to the Helper, so it is fed
+//!   before any state of its Tunnel). No frame, or frames for two servers: no presenter, and the
+//!   `Exited` opens nothing (the menu still shows its exit reason).
+//!
+//! `ConnectBuilt` and `UserDisconnect` change no flow state and return no effect, in every state.
+//! At most two distinct servers are kept per Profile (two already mean "no single presenter"),
+//! and only for Profiles in the list. `busy()` is `true` in every
 //! state but `Idle` (the menu freezes its Profile items). Every pin here is a 001-validated
 //! [`Fingerprint`].
 
@@ -103,13 +120,24 @@ pub enum PinResult {
 /// What the flow reacts to (closed list).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TrustInput {
-    /// The probe of Profile `id` read this pin.
+    /// The probe of Profile `id`, sent for `server`, read this pin.
     ProbePin {
         /// The Profile.
         id: ProfileId,
+        /// The server the probe was sent for (the presenter).
+        server: ServerUrl,
         /// The presented pin.
         pin: Fingerprint,
     },
+    /// The Agent built a `Connect` frame of Profile `id` for `server` (before writing it).
+    ConnectBuilt {
+        /// The Profile.
+        id: ProfileId,
+        /// The frame's server.
+        server: ServerUrl,
+    },
+    /// The user's `Disconnect` of Profile `id` (its Tunnel ends with `Idle`, not `Exited`).
+    UserDisconnect(ProfileId),
     /// A Tunnel state from the Helper's stream.
     State(TunnelState),
     /// The mismatch alert's answer.
@@ -225,13 +253,15 @@ struct Subject {
 }
 
 impl Subject {
-    fn of(p: &Profile) -> Self {
-        Self {
+    /// The subject of a pin `presenter` presented, for Profile `p`: `None` unless `p`'s server
+    /// is `presenter` (the only constructor, so every subject's server presented its pin).
+    fn presented_by(p: &Profile, presenter: &ServerUrl) -> Option<Self> {
+        (p.fields().server_url() == presenter).then(|| Self {
             id: p.id(),
             name: p.fields().name().as_str().to_owned(),
-            host: p.fields().server_url().host().to_owned(),
-            server: p.fields().server_url().clone(),
-        }
+            host: presenter.host().to_owned(),
+            server: presenter.clone(),
+        })
     }
 
     fn text(&self) -> String {
@@ -297,6 +327,7 @@ impl SubjectView {
 pub struct TrustModel {
     state: Option<TrustState>,
     last_exit: Option<(ProfileId, u64)>,
+    built: Vec<(ProfileId, Vec<ServerUrl>)>,
 }
 
 impl TrustModel {
@@ -306,6 +337,7 @@ impl TrustModel {
         Self {
             state: None,
             last_exit: None,
+            built: Vec::new(),
         }
     }
 
@@ -352,12 +384,28 @@ impl TrustModel {
     )]
     pub fn step(&mut self, input: TrustInput, profiles: &[Profile]) -> Vec<TrustEffect> {
         let find = |id: ProfileId| profiles.iter().find(|p| p.id() == id);
-        if let TrustInput::State(TunnelState::Exited { profile_id, at, .. }) = &input {
-            let key = (*profile_id, *at);
-            if self.last_exit == Some(key) {
+        let mut origin = None;
+        match &input {
+            TrustInput::ConnectBuilt { id, server } => {
+                self.note_built(*id, server, profiles);
                 return Vec::new();
             }
-            self.last_exit = Some(key);
+            TrustInput::UserDisconnect(id) => {
+                self.take_built(*id);
+                return Vec::new();
+            }
+            TrustInput::State(TunnelState::Exited { profile_id, at, .. }) => {
+                let key = (*profile_id, *at);
+                if self.last_exit == Some(key) {
+                    return Vec::new();
+                }
+                self.last_exit = Some(key);
+                origin = match self.take_built(*profile_id).as_slice() {
+                    [one] => Some(one.clone()),
+                    _ => None,
+                };
+            }
+            _ => {}
         }
         let state = self.state.take().unwrap_or(TrustState::Idle);
         let (next, effects) = match (state, input) {
@@ -365,16 +413,22 @@ impl TrustModel {
                 TrustState::Idle,
                 vec![TrustEffect::Notice(Notice::FingerprintUnavailable)],
             ),
-            (TrustState::Idle, TrustInput::ProbePin { id, pin }) => {
+            (TrustState::Idle, TrustInput::ProbePin { id, server, pin }) => {
                 match find(id).filter(|p| p.fields().server_fingerprint().is_none()) {
-                    Some(p) => (
-                        TrustState::Asking {
-                            who: SubjectView(Subject::of(p)),
-                            pin,
-                        },
-                        vec![],
-                    ),
                     None => (TrustState::Idle, vec![]),
+                    Some(p) => match Subject::presented_by(p, &server) {
+                        Some(who) => (
+                            TrustState::Asking {
+                                who: SubjectView(who),
+                                pin,
+                            },
+                            vec![],
+                        ),
+                        None => (
+                            TrustState::Idle,
+                            vec![TrustEffect::Notice(Notice::PinNotSaved)],
+                        ),
+                    },
                 }
             }
             (
@@ -386,19 +440,23 @@ impl TrustModel {
                         | ExitReason::CertUntrusted { pin: presented },
                     ..
                 }),
-            ) if presented.as_str() != PROBE_PIN => match find(profile_id) {
+            ) if presented.as_str() != PROBE_PIN => match find(profile_id).and_then(|p| {
+                origin
+                    .as_ref()
+                    .and_then(|x| Subject::presented_by(p, x))
+                    .map(|who| (p, who))
+            }) {
                 None => (TrustState::Idle, vec![]),
-                Some(p) => match p.fields().server_fingerprint() {
+                Some((p, who)) => match p.fields().server_fingerprint() {
                     None => (
                         TrustState::Asking {
-                            who: SubjectView(Subject::of(p)),
+                            who: SubjectView(who),
                             pin: presented,
                         },
                         vec![],
                     ),
                     Some(stored) if *stored == presented => (TrustState::Idle, vec![]),
                     Some(stored) => {
-                        let who = Subject::of(p);
                         let effect = TrustEffect::Alert {
                             id: who.id,
                             name: who.name.clone(),
@@ -505,5 +563,31 @@ impl TrustModel {
         };
         self.state = Some(next);
         effects
+    }
+
+    /// Notes a `Connect` frame of `id` for `server`: kept only for a listed Profile, at most two
+    /// distinct servers per Profile; entries of Profiles no longer listed are dropped.
+    fn note_built(&mut self, id: ProfileId, server: &ServerUrl, profiles: &[Profile]) {
+        self.built
+            .retain(|(p, _)| profiles.iter().any(|listed| listed.id() == *p));
+        if !profiles.iter().any(|p| p.id() == id) {
+            return;
+        }
+        match self.built.iter_mut().find(|(p, _)| *p == id) {
+            Some((_, servers)) => {
+                if servers.len() < 2 && !servers.contains(server) {
+                    servers.push(server.clone());
+                }
+            }
+            None => self.built.push((id, vec![server.clone()])),
+        }
+    }
+
+    /// Takes the servers of the `Connect` frames noted for `id` (empty when none).
+    fn take_built(&mut self, id: ProfileId) -> Vec<ServerUrl> {
+        match self.built.iter().position(|(p, _)| *p == id) {
+            Some(i) => self.built.swap_remove(i).1,
+            None => Vec::new(),
+        }
     }
 }

@@ -97,19 +97,32 @@ const fn outcome_of(reply: &Result<Reply, ClientError>) -> ConnectOutcome {
 }
 
 /// The `Connect { profile, secret }` frame of a Profile with a stored pin (task 013): the frame
-/// `connect_task` and `attempt_task` send.
+/// `connect_task` and `attempt_task` send. Once it is encoded, and before it is returned (so
+/// before any caller writes it to the Helper), `sink` gets `UiMsg::ConnectBuilt` with the
+/// Profile id and the frame's server (round 2, F1: the trust flow's presenter of a later
+/// certificate `Exited`). The sink is the main thread's one FIFO queue, the one the Helper's
+/// Tunnel states also reach it through, so that message is handled before any state of the
+/// frame's Tunnel.
 ///
 /// # Errors
-/// The encode error (the frame is over the size limit).
+/// The encode error (the frame is over the size limit); nothing is announced then.
 pub fn connect_frame(
     profile: PinnedProfile,
     secret: Secret,
+    sink: &dyn UiSink,
 ) -> Result<Zeroizing<Vec<u8>>, IpcError> {
+    let profile = profile.into_profile();
+    let built = UiMsg::ConnectBuilt {
+        profile_id: profile.id(),
+        server: profile.fields().server_url().clone(),
+    };
     let request = Request::Connect {
-        profile: ProfileWire::new(profile.into_profile()),
+        profile: ProfileWire::new(profile),
         secret,
     };
-    encode_zeroizing(&request)
+    let frame = encode_zeroizing(&request)?;
+    let _ = sink.send(built);
+    Ok(frame)
 }
 
 const fn outcome_kind(o: ConnectOutcome) -> &'static str {
@@ -170,11 +183,19 @@ impl ClickResult {
         }
     }
 
-    /// Sends a probe's pin (task 013; a `Probe` result only — any other kind sends `Failed`).
-    pub fn send_pin(mut self, id: ProfileId, pin: ocui_core::profile::Fingerprint) {
+    /// Sends a probe's pin and the server it was probed from (task 013; a `Probe` result only —
+    /// any other kind sends `Failed`).
+    pub fn send_pin(
+        mut self,
+        id: ProfileId,
+        server: ocui_core::profile::ServerUrl,
+        pin: ocui_core::profile::Fingerprint,
+    ) {
         self.sent = true;
         let msg = match self.kind {
-            ResultKind::Probe => UiMsg::ProbeDone(self.click, ProbeOutcome::Pin(id, pin)),
+            ResultKind::Probe => {
+                UiMsg::ProbeDone(self.click, ProbeOutcome::Pin { id, server, pin })
+            }
             ResultKind::Connect | ResultKind::Disconnect => self.message(ConnectOutcome::Failed),
         };
         let _ = self.sink.send(msg);
@@ -204,7 +225,8 @@ pub async fn connect_task(
     result: ClickResult,
 ) {
     let id = profile.profile().id();
-    let outcome = connect(&socket, profile, source, &keeper).await;
+    let sink = Arc::clone(&result.sink);
+    let outcome = connect(&socket, profile, source, &keeper, &*sink).await;
     tracing::info!(event = "connect_outcome", profile_id = %id, outcome = outcome_kind(outcome));
     result.send(outcome);
 }
@@ -214,6 +236,7 @@ async fn connect(
     profile: PinnedProfile,
     source: PasswordSource,
     keeper: &KeeperSender,
+    sink: &dyn UiSink,
 ) -> ConnectOutcome {
     let id = profile.profile().id();
     let password = match source {
@@ -227,7 +250,11 @@ async fn connect(
             }
         }
     };
-    let Ok(frame) = connect_frame(profile, Secret::Password(WirePassword::from(password))) else {
+    let Ok(frame) = connect_frame(
+        profile,
+        Secret::Password(WirePassword::from(password)),
+        sink,
+    ) else {
         return ConnectOutcome::Failed;
     };
     let _ = keeper.send(KeeperMsg::UserConnect { profile_id: id });
@@ -418,11 +445,21 @@ mod tests {
     /// Task 013 T61: the `Connect` frame carries the `PinnedProfile`'s pin.
     #[test]
     fn connect_frame_carries_the_pin() {
+        let announced = Recorder::default();
         let frame = connect_frame(
             pinned(),
             Secret::Password(WirePassword::parse("pw".into()).unwrap()),
+            &announced,
         )
         .unwrap();
+        // Round 2 (F1): the frame is announced with its Profile id and server, once.
+        assert_eq!(
+            *announced.0.lock().unwrap(),
+            [UiMsg::ConnectBuilt {
+                profile_id: ProfileId::parse(P1).unwrap(),
+                server: pinned().profile().fields().server_url().clone(),
+            }]
+        );
         match ocui_core::ipc::decode_request(&frame[4..]).unwrap() {
             Request::Connect { profile, .. } => assert_eq!(
                 profile
@@ -437,8 +474,11 @@ mod tests {
         // A pin-sending sibling `send_pin` of a non-probe result sends that kind's `Failed`.
         let c = click();
         let sink = Arc::new(Recorder::default());
-        ClickResult::new(sink.clone(), c, ResultKind::Connect)
-            .send_pin(ProfileId::parse(P1).unwrap(), pinned().pin().clone());
+        ClickResult::new(sink.clone(), c, ResultKind::Connect).send_pin(
+            ProfileId::parse(P1).unwrap(),
+            pinned().profile().fields().server_url().clone(),
+            pinned().pin().clone(),
+        );
         assert_eq!(
             *sink.0.lock().unwrap(),
             [UiMsg::ConnectOutcome(c, ConnectOutcome::Failed)]
