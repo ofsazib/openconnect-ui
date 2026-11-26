@@ -332,16 +332,10 @@ fn suspended_is_not_fresh_for_connect() {
 /// Task 014 r1 F1 (§6 last AC, §8, §13 last row): a wake run that gives up without sending
 /// `Connect` leaves the Helper `Suspended`; the policy's `GaveUp` wins over the Tunnel
 /// `Suspended` row and shows 010's give-up row with the `Error` icon, for every give-up reason.
-/// The policy's `Suspended` (and its other views) keep their rows; `Disconnecting` keeps its row
-/// while it lasts; with no policy view the Tunnel `Suspended` reads `Paused for sleep`.
 #[test]
 fn give_up_wins_over_tunnel_suspended() {
     let t0 = Instant::now();
-    let fresh = || {
-        let mut m = UiModel::new(vec![entry(P1, "Work"), entry(P2, "Home")], false, t0);
-        m.on_state(suspended(P1), t0, 0);
-        m
-    };
+    let fresh = || tunnel_suspended(t0);
     // The review's probe, literal texts.
     for (reason, want) in [
         (
@@ -402,6 +396,22 @@ fn give_up_wins_over_tunnel_suspended() {
             assert_eq!(idle.view(t0).status, want, "same row as Idle");
         }
     }
+}
+
+/// A model with Work (P1) and Home (P2) and the Tunnel `Suspended{P1}`.
+fn tunnel_suspended(t0: Instant) -> UiModel {
+    let mut m = UiModel::new(vec![entry(P1, "Work"), entry(P2, "Home")], false, t0);
+    m.on_state(suspended(P1), t0, 0);
+    m
+}
+
+/// Task 014 r1 F1: with the Tunnel `Suspended`, the policy's `Suspended`, `Attempting` and
+/// `Offline` views and no view keep their rows; `Disconnecting` keeps its row over a give-up
+/// while it lasts.
+#[test]
+fn tunnel_suspended_rows_besides_give_up() {
+    let t0 = Instant::now();
+    let fresh = || tunnel_suspended(t0);
     // Policy Suspended + Tunnel Suspended → Paused for sleep.
     let mut m = fresh();
     m.on_reconnect(Some(ReconnectView::Suspended { profile_id: id(P1) }));
