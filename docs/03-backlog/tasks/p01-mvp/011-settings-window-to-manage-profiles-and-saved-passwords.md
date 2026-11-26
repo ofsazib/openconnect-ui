@@ -203,7 +203,7 @@ first`).
 - [ ] Given Delete confirmed, then store delete and `delete_all_for_profile(id)` only; given the
       active Profile, then Delete is disabled.
 - [ ] Given Remember on + password + Save / Remember off + Save / Forget confirmed, then `set` /
-      `delete` / `delete` + `delete_cookie`; and Remember off never calls `set`.
+      `delete` / `delete_all_for_profile(id)` (the password under any username of the Profile and its Session cookie); and Remember off never calls `set`.
 - [ ] Given a username change, then `set(new)`, `delete(old)`, `delete_cookie`.
 - [ ] Given unsaved changes + close/switch, then the prompt and each choice's result.
 - [ ] Given a read-only store, then every edit control is disabled.
