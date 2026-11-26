@@ -145,7 +145,7 @@ pub const fn import_error_text(e: ImportError) -> &'static str {
             "Paste a command that starts with openconnect (or sudo openconnect)"
         }
         ImportError::ShellSyntax => {
-            "Pipes, redirections and command separators can't be imported; paste the openconnect command alone"
+            "Pipes, redirections, parentheses and command separators (; & or a line break) can't be imported; paste the openconnect command alone"
         }
         ImportError::NotRegularFile => "Not a regular file",
         ImportError::Io(_) => "The file could not be read",

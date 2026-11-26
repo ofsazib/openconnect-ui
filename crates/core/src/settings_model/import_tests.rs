@@ -588,6 +588,11 @@ fn import_texts_closed_tables() {
     );
     assert!(text::import_error_text(E::Dtd).starts_with("This file has a DTD"));
     assert_eq!(
+        text::import_error_text(E::ShellSyntax),
+        "Pipes, redirections, parentheses and command separators (; & or a line break) can't be \
+         imported; paste the openconnect command alone"
+    );
+    assert_eq!(
         text::import_why_text(Why::Invalid(FieldError::new(
             Field::ServerUrl,
             Reason::Scheme
