@@ -13,12 +13,12 @@ fn run(args: &[&str]) -> i32 {
         .unwrap()
 }
 
-fn temp_file(name: &str, content: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("ocui-it-cli-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    let path = dir.join(name);
+/// `content` in a file inside a private temp directory (kept alive by the returned guard).
+fn temp_file(name: &str, content: &str) -> (tempfile::TempDir, PathBuf) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(name);
     std::fs::write(&path, content).unwrap();
-    path
+    (dir, path)
 }
 
 #[test]
@@ -30,8 +30,16 @@ fn disconnect_own_with_a_missing_file_sends_nothing_and_exits_0() {
 }
 
 #[test]
+fn the_equals_form_reads_the_same_file() {
+    assert_eq!(
+        run(&["--disconnect-own=/nonexistent/ocui-it/run-profiles"]),
+        0
+    );
+}
+
+#[test]
 fn disconnect_own_with_an_empty_file_exits_0() {
-    let f = temp_file("empty", "");
+    let (_dir, f) = temp_file("empty", "");
     assert_eq!(run(&["--disconnect-own", f.to_str().unwrap()]), 0);
 }
 
@@ -41,15 +49,15 @@ fn disconnect_own_with_a_line_that_is_not_a_profile_id_exits_2() {
         ("x", "x\n"),
         ("mixed", "11111111-1111-4111-8111-111111111111\nnope\n"),
     ] {
-        let f = temp_file(name, content);
+        let (_dir, f) = temp_file(name, content);
         assert_eq!(run(&["--disconnect-own", f.to_str().unwrap()]), 2, "{name}");
     }
 }
 
 #[test]
 fn disconnect_own_with_an_unreadable_path_exits_2() {
-    let dir = std::env::temp_dir();
-    assert_eq!(run(&["--disconnect-own", dir.to_str().unwrap()]), 2);
+    let dir = tempfile::tempdir().unwrap();
+    assert_eq!(run(&["--disconnect-own", dir.path().to_str().unwrap()]), 2);
 }
 
 #[test]
@@ -59,7 +67,9 @@ fn any_other_argv_exits_2() {
         &["--disconnect-own"],
         &["--disconnect-own", "a", "b"],
         &["x"],
-        &["--disconnect-own=a"],
+        &["--help"],
+        &["--version"],
+        &["--disconnect-own", "a", "--disconnect-own", "b"],
     ] {
         assert_eq!(run(args), 2, "{args:?}");
     }

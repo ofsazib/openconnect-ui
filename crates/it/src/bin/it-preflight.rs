@@ -1,6 +1,7 @@
 //! `it-preflight`: `make it`'s Helper check and its cleanup teardown (task 016).
 //!
-//! usage (closed argv; anything else exits 2):
+//! usage (closed argv, parsed by clap: no argument, or `--disconnect-own <file>` (also written
+//! `--disconnect-own=<file>`) once; anything else, `--help` included, exits 2):
 //!   it-preflight                          `Ping` (prints the Helper version), `Status` (prints the
 //!                                         state kind); exit 0 Idle, 3 not reachable, 4 not Idle,
 //!                                         5 an unexpected reply
@@ -104,15 +105,22 @@ async fn disconnect_own(path: &str) -> u8 {
     }
 }
 
+/// The argv (clap; no `--help` / `--version`, so every other argv is a usage error, exit 2).
+#[derive(clap::Parser)]
+#[command(
+    name = "it-preflight",
+    disable_help_flag = true,
+    disable_version_flag = true
+)]
+struct Cli {
+    /// Tear down a Tunnel of a Profile id listed in this file, and nothing else.
+    #[arg(long, value_name = "FILE")]
+    disconnect_own: Option<String>,
+}
+
 fn main() -> ExitCode {
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    let run: Box<dyn FnOnce(&tokio::runtime::Runtime) -> u8> = match args.as_slice() {
-        [] => Box::new(|rt| rt.block_on(check())),
-        [flag, path] if flag == "--disconnect-own" => {
-            let path = path.clone();
-            Box::new(move |rt| rt.block_on(disconnect_own(&path)))
-        }
-        _ => return usage(),
+    let Ok(cli) = <Cli as clap::Parser>::try_parse() else {
+        return usage();
     };
     let Ok(rt) = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -120,5 +128,9 @@ fn main() -> ExitCode {
     else {
         return ExitCode::from(5);
     };
-    ExitCode::from(run(&rt))
+    let code = match cli.disconnect_own {
+        None => rt.block_on(check()),
+        Some(path) => rt.block_on(disconnect_own(&path)),
+    };
+    ExitCode::from(code)
 }

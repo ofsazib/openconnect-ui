@@ -23,8 +23,14 @@ path = "src/bin/it-preflight.rs"
 
 [dependencies]
 ocui-core = { path = "../core" }
+# it-preflight's argv (as the Agent and the Helper parse theirs).
+clap = { version = "4.6.10", features = ["derive"] }
 secrecy = "0.10.3"
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "net", "io-util", "time", "macros", "process", "fs"] }
+
+[dev-dependencies]
+# Test sockets and files in private, randomly named temp directories.
+tempfile = "3.27.0"
 
 [lints.rust]
 unsafe_code = "forbid"

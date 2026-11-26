@@ -1,9 +1,8 @@
-//! Test-only: a scripted stand-in for the Helper on a Unix socket in a temp directory. It
+//! Test-only: a scripted stand-in for the Helper on a Unix socket in a private temp directory
+//! (`tempfile`: random name, mode 0700, removed on drop). It
 //! accepts one connection, answers `Hello` with `Hello{2}`, then answers each later request with
 //! the next scripted reply, and records each request's `type`.
 
-use std::path::PathBuf;
-use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 
 use ocui_core::ipc::{
@@ -12,21 +11,13 @@ use ocui_core::ipc::{
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::UnixListener;
 
-static NEXT: AtomicU32 = AtomicU32::new(0);
-
 /// A running fake; dropping it removes its socket directory.
 pub struct FakeHelper {
     /// The socket to connect to.
     pub socket: SocketPath,
     /// The `type` of each request after `Hello`, in order.
     pub seen: Arc<Mutex<Vec<&'static str>>>,
-    dir: PathBuf,
-}
-
-impl Drop for FakeHelper {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.dir);
-    }
+    _dir: tempfile::TempDir,
 }
 
 fn kind(request: &Request) -> &'static str {
@@ -45,10 +36,11 @@ fn kind(request: &Request) -> &'static str {
 
 /// Starts a fake that sends `replies` in order, one per request after `Hello`.
 pub fn start(replies: Vec<Reply>) -> FakeHelper {
-    let n = NEXT.fetch_add(1, Ordering::SeqCst);
-    let dir = std::env::temp_dir().join(format!("ocui-it-{}-{n}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    let path = dir.join("h.sock");
+    let dir = tempfile::Builder::new()
+        .prefix("ocui-it-")
+        .tempdir()
+        .unwrap();
+    let path = dir.path().join("h.sock");
     let socket = SocketPath::try_from(path.as_os_str()).unwrap();
     let listener = UnixListener::bind(&path).unwrap();
     let seen = Arc::new(Mutex::new(Vec::new()));
@@ -78,5 +70,9 @@ pub fn start(replies: Vec<Reply>) -> FakeHelper {
             stream.write_all(&encode(&reply).unwrap()).await.unwrap();
         }
     });
-    FakeHelper { socket, seen, dir }
+    FakeHelper {
+        socket,
+        seen,
+        _dir: dir,
+    }
 }
