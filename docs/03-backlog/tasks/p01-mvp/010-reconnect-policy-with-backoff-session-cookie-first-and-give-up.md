@@ -3,7 +3,7 @@ task: 010
 title: [Desktop] Reconnect policy with backoff, Session cookie first and give-up
 type: Story
 priority: P1
-status: In Progress
+status: Changes Requested
 epic: MVP: menu bar, Profiles, Keychain, connect and auto-reconnect
 parent:
 depends_on: [009]
@@ -60,7 +60,10 @@ retrying can't help. This settles spec gaps 5 (when to give up) and 6 (who recon
   clock, a random source and timers.
 - Threads: the policy runs in the Agent's tokio runtime; delays are async timers; state updates
   reach the main thread through the event-loop proxy (009).
-- Stored data: none new (cookie and password through 004/008).
+- Stored data: cookie and password through 004/008. New: a cancelled-drop marker (the Profile id and
+  the `Exited.at` of the drop the user cancelled with `Cancel reconnect`; no secret, no username or
+  server) kept outside the Keychain so the resume rule on Agent start skips that same drop (human
+  decision 2026-11-26, review r1 F1).
 - Processes and IPC: `Connect` as in 009/008; `Exited.at` added.
 - OS states: Agent quits while `Waiting` → nothing retries (Helper records `Exited`); Agent
   restarts → resume rule; Mac sleeps while `Waiting` → timers pause with the process, budget is
@@ -121,6 +124,7 @@ BudgetExceeded }` (FR-RECON-004).
   7. A long sleep ends the budget at the first timer after wake (up to 72 s later), not at wake; 014 refines.
   8. After a Helper restart while `Waiting`, the state is `Idle` and the policy keeps retrying until its limits (the Tunnel is gone either way).
   9. A user Disconnect or `Disconnect and Quit` that races a drop (openconnect exits on its own just before the Disconnect reaches the Helper) leaves `Exited{was_connected: true}`; if the Agent then restarts within 10 minutes it resumes the policy against that Disconnect (the Helper's state carries no record of it). Within one Agent run the race is handled (`user_stopped`).
+  10. While `Attempting`, a Tunnel state for another Profile (another client of the Helper) resets the policy to `Idle` without cancelling the attempt; an attempt still reading the Keychain then sends its `Connect`, which the Helper refuses with `AlreadyConnected` (the credentials are the attempt's own Profile's).
 
 ## 8b. Hostile shapes
 
