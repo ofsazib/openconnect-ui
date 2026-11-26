@@ -230,6 +230,7 @@ IPC: no new message. The Agent sends 008's `Connect { profile, secret: Cookie }`
 | general: OS events sleep/wake | N/A — §4c: no Tunnel during sign-in, 014 doesn't apply | — | N/A — no Tunnel during sign-in |
 | general: second instance | N/A — unchanged | — | N/A — not touched |
 | §9b 019 rows | N/A — 019 not merged; no TOTP rows exist (D14) | — | N/A — 019 not merged |
+| §8 MFA in the browser | N/A — happens in the user's browser; the Agent only reads stdout (T11, T13) | — | N/A — browser-side |
 | QA (§11) real gateway | human QA | — | N/A — needs a real SSO gateway (human-run) |
 | Claims | claims list in the round log | each line cleared | planned |
 
@@ -269,6 +270,7 @@ IPC: no new message. The Agent sends 008's `Connect { profile, secret: Cookie }`
 | Settings `Forget password` / Profile delete | deletes Keychain items | unchanged; `Forget` plan added for the switch | T40 |
 | `AskPassword` sources 1–3 | password prompt | 1 can't happen for SSO; 2, 3 skipped | T33 |
 | Profile edited / deleted during sign-in | — | the task's copy is used | Known limit 8 |
+| 018 OTP dialog (`OtpRequested`) | asks the user for a code | yes: every SSO Connect is a cookie Connect, and 018 tears down any prompt in a cookie Connect (`UnexpectedPrompt`) | existing 018 tests |
 
 ## Outbound order
 
@@ -303,14 +305,23 @@ IPC: no new message. The Agent sends 008's `Connect { profile, secret: Cookie }`
 10. `/usr/bin/open` runs with an environment holding only `PATH`; that it opens the default browser
     with no `HOME` is unverified here (QA §11).
 11. openconnect's stderr is not read (null); its messages during sign-in are not logged.
+12. A gateway cookie whose value holds a space or one of `` ` $ ; | & < > ( ) \ `` is refused; that sign-in ends as `sign-in failed`.
+13. The `HOST=` and `CONNECT_URL=` lines are ignored: the Connect goes to the Profile's server URL, so a gateway that load-balances the sign-in to another host may reject the cookie (`CookieRejected`).
+14. The cookie is stored before the Helper answers the Connect; when that Connect fails, the cookie stays in the Keychain until the next sign-in, Disconnect or `CookieRejected` replaces or deletes it.
 
 ## Doc fixes
 
 | file:line | old | new |
 | --- | --- | --- |
-| `docs/03-backlog/tasks/p02-auth-automation/020-single-sign-on-through-the-default-browser-anyconnect.md` §2 step 2 | `argv (closed list): --protocol=anyconnect … -- <server URL>;` | unchanged text, plus after it: `(8 tokens; the value of a `COOKIE=` line also refuses space and `` ` $ ; \| & < > ( ) \ ``, D6)` |
+| `docs/03-backlog/tasks/p02-auth-automation/020-single-sign-on-through-the-default-browser-anyconnect.md` §2 step 2 | `argv (closed list): --protocol=anyconnect … -- <server URL>;` | unchanged text, plus after it: `(8 tokens)` |
+| same, §2 step 4 (line 44) | `parse its stdout for \`COOKIE='<v>'\` (008's value rule)` | `parse its stdout for \`COOKIE='<v>'\` (008's value rule, and the value also refuses space and \`` ` $ ; \| & < > ( ) \ ``; the first line that passes wins; the child is then killed)` |
+| same, §8b Guard 2 (line 124) | `Allow-list: exactly 008's \`COOKIE='<v>'\` rule;` | `Allow-list: 008's \`COOKIE='<v>'\` rule minus the bytes space \`` ` $ ; \| & < > ( ) \ ``;` |
+| same, §6 AC1 (line 83) | `A v1 \`profiles.toml\` loads and is saved back as v2` | `A v1 \`profiles.toml\` loads (no write at load) and is saved back as v2 on the next save` |
+| same, §6 AC5 (line 93) | `` `Cancel sign-in` kills the child; nothing is sent (FR-AUTH-002). `` | `` `Cancel sign-in` kills the child; nothing is sent; no notice and no `Couldn't connect` notification (FR-AUTH-002). `` |
+| same, §2 Settings (lines 33–34) | `SSO disabled for non-AnyConnect Profiles with the note \`Single sign-on is supported for AnyConnect only\`;` | same, then ` changing the protocol away from AnyConnect while Single sign-on is chosen sets the choice back to Password;` |
+| same, §2 Reconnect (line 49) | `clicking the Profile in the menu starts the browser flow` | same, then ` (a menu click always runs the browser flow; only the Reconnect policy uses the stored cookie)` |
 | same, §9b | `018/019's rows are hidden for SSO Profiles.` | `the password, Remember password and Forget password rows are hidden for SSO Profiles; 019 (not merged) hides its TOTP rows for SSO.` |
-| same, §8 Known limits | (3 items) | add items 4–11 of _Known limits_ above |
+| same, §8 Known limits | (3 items) | add items 4–14 of _Known limits_ above (and plan review finding 1's SIGKILL limit), with the `(Dn)` references removed |
 | `docs/01-technical-specs/01-architecture/architecture.md:26` (`crates/agent → core (user process, main-thread event loop)`) | `crates/agent    → core          (user process, main-thread event loop)` | `crates/agent    → core          (user process, main-thread event loop; runs the pinned openconnect --authenticate as the user for SSO, task 020)` |
 | `architecture.md` `profiles.toml` bullet | `versioned serde with a migration per old version` | `versioned serde (schema_version 2; the v1 → v2 migration adds auth, task 020) with a migration per old version` |
 | `docs/01-technical-specs/05-security/threat-model.md:22-23` | `Helper → openconnect (child, stdin/stdout);` | `Helper → openconnect (child, stdin/stdout); Agent → openconnect --authenticate (child, as the user, stdout only; task 020);` |
@@ -326,7 +337,7 @@ IPC: no new message. The Agent sends 008's `Connect { profile, secret: Cookie }`
 | `crates/core/src/notify/mod.rs` tables R2, T | (rows) | R2: `GaveUp{SignInNeeded}` → `SignInNeeded{p}`; T: `` `SignInNeeded{p}` | `Sign in again to <name>` | empty `` |
 | `crates/agent/src/runtime/reconnect.rs` attempt table | (rows) | add the `Sso` rows of _Architecture_ |
 | `crates/agent/src/runtime/cookies.rs` docs | `Task 009 wires the callers: …` | add: `Task 020: an SSO sign-in sends UserConnect, then Issued with the cookie it read.` |
-| `crates/agent/src/ui/controller.rs` docs | (trust paragraph) | add: SSO routing, the sign-in slot, `Cancel sign-in` |
+| `crates/agent/src/ui/controller.rs` docs | (trust paragraph) | add: `An SSO Profile's Connect (SsoProfile) runs sso_task instead of connect_task and never reads a password; one sign-in runs at a time (the slot refuses a second, logged sso_busy); Cancel sign-in sends on the slot's cancel for its click (task 020).` |
 | `crates/helper/src/platform/openconnect.rs` docs | `through the pure rule [`ocui_core::openconnect::check_pinned`]` | `through [`ocui_core::openconnect::pin::check_pinned_path`] (shared with the Agent, task 020)` |
 | `crates/core/Cargo.toml` description | `… the openconnect argument builder and output parser …` | add `, the SSO --authenticate argv and output rule` |
 
