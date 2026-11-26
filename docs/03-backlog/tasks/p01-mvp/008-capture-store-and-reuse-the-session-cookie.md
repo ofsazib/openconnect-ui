@@ -3,7 +3,7 @@ task: 008
 title: [Desktop] Capture, store and reuse the Session cookie
 type: Story
 priority: P1
-status: In Progress
+status: Changes Requested
 epic: MVP: menu bar, Profiles, Keychain, connect and auto-reconnect
 parent:
 depends_on: [004, 007]
@@ -110,15 +110,15 @@ and a `Connect` can present it on openconnect's stdin. This settles spec gap 4.
 - Known limits:
   1. There is no expiry signal before use: a stale cookie costs one failed attempt
      (`CookieRejected`), then full auth.
-  2. Any process running as the allowed user can subscribe and receive `CookieIssued`, the same
-     trust level as reading the Keychain item after the macOS prompt; the code-signature peer
+  2. Any process running as the allowed user can subscribe and receive `CookieIssued` with no
+     macOS prompt — weaker than reading the Keychain item, which prompts; the code-signature peer
      check (P3) narrows it.
   3. A cookie issued while no Agent is subscribed is lost.
   4. Cookies with a quote, a control byte, a non-ASCII byte or a leading/trailing space are
      refused (value rule), so that gateway always uses full auth.
   5. `STDBUF1=L` is honoured by Apple Libc from macOS 12 (Libc-1439) on, so on the supported range
      (macOS 13+) the cookie arrives as stdout line 1 at once. A pinned openconnect not linked
-     against libSystem stdio would ignore it; then no cookie is captured (full auth each time).
+     against libSystem stdio would ignore it; then stdout line 1 may be other output (the vpnc-script's), which can pass the value rule and be stored; the gateway rejects it (one failed attempt, then full auth).
   6. The cookie is reused against the Profile's server URL. Where the gateway's connect URL
      differs (GP portal → gateway, load-balanced AnyConnect), reuse fails and costs one attempt
      before full auth. openconnect's `CONNECT_URL` isn't captured.
@@ -134,6 +134,12 @@ and a `Connect` can present it on openconnect's stdin. This settles spec gap 4.
   10. 011's Forget password or username change while a password connect is in flight: a
       `CookieIssued` arriving after the delete is stored; it is deleted on the next Disconnect or
       `CookieRejected`.
+  11. Not verified: openconnect may read at most 1024 bytes on `--cookie-on-stdin` (as for the
+      password); a cookie of 1025–4096 bytes would then be cut and cost one rejected attempt
+      before full auth.
+  12. A Profile edit that changes the server URL, protocol or authgroup doesn't delete the stored
+      cookie (only a username change does, 011); a reconnect could present the old gateway's
+      cookie to the new server once. Needs a follow-up task.
 
 ## 8b. Hostile shapes
 

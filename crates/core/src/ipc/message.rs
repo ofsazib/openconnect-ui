@@ -53,7 +53,7 @@ pub enum Request {
     Disconnect {},
     /// Asks for the Tunnel's state.
     Status {},
-    /// Turns the connection into a stream of `StateChanged` events.
+    /// Turns the connection into a stream of `StateChanged` and `CookieIssued` (task 008) events.
     Subscribe {},
 }
 
