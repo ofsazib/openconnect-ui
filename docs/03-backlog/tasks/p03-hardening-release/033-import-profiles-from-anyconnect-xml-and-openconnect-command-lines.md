@@ -3,7 +3,7 @@ task: 033
 title: [Desktop] Import Profiles from AnyConnect XML and openconnect command lines
 type: Story
 priority: P3
-status: Changes Requested
+status: In Progress
 epic: Kill switch, import, signed and notarized releases
 parent:
 depends_on: [011]
