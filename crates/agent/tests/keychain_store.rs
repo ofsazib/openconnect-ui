@@ -1,6 +1,7 @@
 //! The Keychain adapter against a throwaway keychain file (task 004 §13). Every adapter call runs
 //! on a worker thread; no test touches the login keychain.
 
+#![forbid(unsafe_code)]
 #![cfg(target_os = "macos")]
 
 #[path = "support/throwaway.rs"]

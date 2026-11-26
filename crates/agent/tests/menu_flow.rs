@@ -1,6 +1,7 @@
 //! Task 009 T28–T41 and T46 (controller part): the menu's controller against a fake Helper, a
 //! fake credential store and a fake `Desktop`, driven message by message on the test thread.
 
+#![forbid(unsafe_code)]
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -179,6 +180,22 @@ impl Desktop for FakeDesktop {
     }
 }
 
+/// A login item the menu tests never touch (no Settings window opens its worker's calls).
+struct NoLoginItem;
+
+impl ocui_core::login_item::LoginItem for NoLoginItem {
+    fn status(&self) -> isize {
+        0
+    }
+    fn register(&self) -> Result<(), ocui_core::login_item::LoginItemError> {
+        Ok(())
+    }
+    fn unregister(&self) -> Result<(), ocui_core::login_item::LoginItemError> {
+        Ok(())
+    }
+    fn open_login_items(&self) {}
+}
+
 struct ChanSink(Mutex<Sender<UiMsg>>);
 
 impl UiSink for ChanSink {
@@ -213,6 +230,7 @@ fn harness(
         profiles_unreadable: false,
         store,
         profile_repo: Box::new(agent::runtime::settings_worker::UnavailableRepo),
+        login_item: Arc::new(NoLoginItem),
         desktop: Box::new(desktop.clone()),
         sink: Arc::new(ChanSink(Mutex::new(tx))),
         log_dir,

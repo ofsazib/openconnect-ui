@@ -5,6 +5,7 @@ pub mod connect;
 pub mod cookies;
 pub mod helper_client;
 pub mod lazy_store;
+pub mod login_item_worker;
 pub mod marker_file;
 pub mod reconnect;
 pub mod settings_worker;
@@ -41,6 +42,8 @@ pub enum UiMsg {
     Settings(ocui_core::settings_model::SettingsMsg),
     /// The Settings worker finished a job (task 011).
     SettingsDone(Box<ocui_core::settings_model::JobResult>),
+    /// The login-item worker finished a job (task 021).
+    LoginItemDone(ocui_core::login_item::LoginItemResult),
 }
 
 /// Where workers send [`UiMsg`]s: the event-loop proxy in the app, a channel in tests.

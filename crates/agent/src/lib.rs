@@ -2,15 +2,23 @@
 //! Connection state, connects and disconnects per Profile, opens the logs and quits, rendered
 //! from `ocui_core::ui_model`, and opens the Settings window: egui on the same loop, task 011) and
 //! its Helper client and Reconnect policy driver (on the tokio runtime, off the main thread), the
-//! opening of its Profile store, and its Keychain adapter ([`KeychainStore`]).
+//! opening of its Profile store, its Keychain adapter ([`KeychainStore`]), and its login-item
+//! adapter ([`MacLoginItem`], the only module that allows unsafe — ADR 0006).
+//!
+//! The crate's lint level for `unsafe_code` is `deny` (its own lint table); every module below
+//! forbids it except `platform`, which forbids it in every submodule except `login_item`.
 
+#[forbid(unsafe_code)]
 pub mod cli;
 mod platform;
+#[forbid(unsafe_code)]
 pub mod profiles;
+#[forbid(unsafe_code)]
 pub mod runtime;
+#[forbid(unsafe_code)]
 pub mod ui;
 
-pub use platform::{KeychainOpenError, KeychainStore};
+pub use platform::{KeychainOpenError, KeychainStore, MacLoginItem};
 
 use std::ffi::OsString;
 use std::path::PathBuf;
@@ -52,6 +60,7 @@ pub fn log_startup(level: LogLevel) {
 }
 
 #[cfg(test)]
+#[forbid(unsafe_code)]
 mod tests {
     use super::*;
     use std::path::Path;

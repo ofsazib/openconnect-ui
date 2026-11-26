@@ -3,12 +3,12 @@ task: 021
 title: [Desktop] Open at login from Settings
 type: Story
 priority: P2
-status: Ready
+status: Merged to dev
 epic: MFA, SSO, launch at login, Trusted networks, split tunnel
 parent:
 depends_on: [011]
 spec_refs: [docs/00-requirements/01-interface-specs/openconnect-ui-requirements-v1.md, docs/01-technical-specs/01-architecture/openconnect-ui-technical-specification-v01.md] # spec §F11; app.md _Platform code_, _Packaging and release_
-adr_refs: []
+adr_refs: [0005, 0006]
 fr_refs: [FR-AUTO-001]
 security_sensitive: false # registers the user's own app as a login item through the OS API; no guard, secret or outbound call
 data_loss: false
@@ -31,7 +31,7 @@ what macOS actually has registered.
   `unregister()` on uncheck, `status` read on window open and after every change.
 - Status shown under the checkbox (closed list from `SMAppService.Status`):
   `enabled` → checked; `notRegistered` → unchecked; `requiresApproval` → checked-pending with
-  `Needs approval in System Settings → Login Items` and an `Open Login Items…` button
+  `Needs approval in System Settings > Login Items` (`>`: the bundled egui font has no `→` glyph) and an `Open Login Items…` button
   (`SMAppService.openSystemSettingsLoginItems()`); `notFound` → disabled with `Available in the
 installed app only` (dev runs).
 - A register/unregister error shows inline; the checkbox reverts to the read-back status.
@@ -76,6 +76,21 @@ installed app only` (dev runs).
 - Known limits:
   1. Works only from the installed, bundled app (`make bundle`, moved to /Applications); an
      unsigned dev bundle may land in `requiresApproval` until P3 signing.
+  2. The status is read on window open and after each call only: approval granted in System
+     Settings while the window stays open shows `Needs approval…` until the window is reopened.
+  3. A toggle queued while a call runs is dropped when the window closes before that call ends;
+     the next open shows the read-back.
+  4. `NSError`s are mapped by code alone (the domain is not checked): codes 12 on register and 6 on
+     unregister count as done whatever their domain; the read-back status still decides the
+     checkbox.
+  5. Automated tests never call the real `register()` / `unregister()` (they would change the
+     developer's login items); the platform test only reads `status`. Real toggling: QA §11.
+  6. Quit with a login-item call queued waits for it in `shutdown` (main thread, at exit).
+  7. A raw status outside 0..=3 disables the checkbox with its code.
+  8. G6 covers module declarations: an `#[allow(unsafe_code)]` item written directly in the body
+     of `crates/agent/src/lib.rs` or `platform/mod.rs` (agent level `deny`) would compile; both
+     files hold only re-exports and small safe functions today. A new agent `tests/*.rs` root gets
+     `deny`, not `forbid`, unless it adds the attribute.
 
 ## 8b. Hostile shapes
 

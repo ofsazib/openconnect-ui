@@ -1,6 +1,7 @@
 //! Task 010 T15–T24, T19b, T34–T36: the Reconnect policy through the controller, its driver and a fake
 //! Helper, with injected time (a fake clock the test advances) and a fixed jitter factor.
 
+#![forbid(unsafe_code)]
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -286,6 +287,22 @@ fn harness(fake: &FakeHelper, profiles: Vec<Profile>, store: Arc<dyn CredentialS
 
 /// A harness whose driver keeps its marker in `marker_dir` and whose wall clock starts at
 /// `wall0`.
+/// A login item the reconnect tests never touch (no Settings window opens its worker's calls).
+struct NoLoginItem;
+
+impl ocui_core::login_item::LoginItem for NoLoginItem {
+    fn status(&self) -> isize {
+        0
+    }
+    fn register(&self) -> Result<(), ocui_core::login_item::LoginItemError> {
+        Ok(())
+    }
+    fn unregister(&self) -> Result<(), ocui_core::login_item::LoginItemError> {
+        Ok(())
+    }
+    fn open_login_items(&self) {}
+}
+
 fn harness_with(
     fake: &FakeHelper,
     profiles: Vec<Profile>,
@@ -311,6 +328,7 @@ fn harness_with(
         clock: clock.clone(),
         random: Box::new(One),
         marker_dir,
+        login_item: Arc::new(NoLoginItem),
     })
     .unwrap();
     Harness {
