@@ -12,6 +12,7 @@ task: 022 · branch: task/022-default-profile-and-connect-on-launch · security_
 | 2026-11-26 23:08 | 2 | task-reviewer (Opus, plan) | plan review: FAIL | 3m | 022-log-rev-r1-plan.md | | F1–F4 normal; F5, F6 wording applied by orchestrator |
 | 2026-11-26 23:10 | 2 | task-implementer (Opus, plan fix, resumed) | plan | 2m | 022-log-plan.md | 33e7f0b | F1–F4, N1, N2 |
 | 2026-11-26 23:11 | 2 | task-reviewer (Opus, plan, resumed) | plan review: PASS (with edits) | 1m | 022-log-rev-r1-plan2.md | | W1, W2 wording applied |
+| 2026-11-26 23:11 | 2 | orchestrator | merge-recheck --pre-review: continue | | | | warning: stale branch (23 commits behind origin/dev; task 012 merged, touches crates/agent runtime/ui and core ui_model) |
 
 ## Decisions
 
