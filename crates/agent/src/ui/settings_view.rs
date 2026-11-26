@@ -1,0 +1,630 @@
+//! The Settings window's egui view (task 011): draws a [`SettingsView`] and the editor's
+//! [`FormBuffers`], and returns the messages the user's input made. The text fields edit the
+//! buffers in place; every other input becomes a [`SettingsMsg`].
+//!
+//! Every control has an AccessKit label (its visible label, through `labelled_by`, or its button
+//! text; `+` is labelled `Add Profile`). Return in a text field of the editor sends `Save`; in a
+//! prompt, Return answers its default button and Escape answers `Cancel`.
+//!
+//! The password field edits a [`PasswordBuffer`] through [`SecretText`]; after each frame its
+//! undo history is cleared, so egui keeps no earlier copy of the typed text in its memory
+//! (Known limit 3 of the task covers the transient input events).
+
+use std::any::TypeId;
+use std::ops::Range;
+
+use egui::text::CharIndex;
+use egui::{Button, Id, Key, Modal, Panel, Response, RichText, ScrollArea, TextEdit, Ui};
+use ocui_core::profile::Protocol;
+use ocui_core::settings_model::{
+    FormBuffers, FormField, PasswordBuffer, PromptChoice, SettingsMsg, SettingsView,
+};
+
+/// The window title.
+pub const TITLE: &str = "OpenConnect UI Settings";
+/// The window's inner size at open, in points.
+pub const SIZE: [f32; 2] = [640.0, 420.0];
+/// The smallest inner size, in points.
+pub const MIN_SIZE: [f32; 2] = [520.0, 320.0];
+/// The width of the Profile list, in points.
+pub const LIST_WIDTH: f32 = 180.0;
+
+/// The id of the password field (its undo history is cleared each frame).
+#[must_use]
+pub fn password_id() -> Id {
+    Id::unique("settings_password")
+}
+
+/// The password field's text buffer: a [`PasswordBuffer`] seen through egui's `TextBuffer`.
+pub struct SecretText<'a>(pub &'a mut PasswordBuffer);
+
+impl egui::TextBuffer for SecretText<'_> {
+    fn is_mutable(&self) -> bool {
+        true
+    }
+    fn as_str(&self) -> &str {
+        self.0.as_str()
+    }
+    fn insert_text(&mut self, text: &str, char_index: CharIndex) -> usize {
+        self.0.insert_text(text, char_index.0)
+    }
+    fn delete_char_range(&mut self, char_range: Range<CharIndex>) {
+        self.0
+            .delete_char_range(char_range.start.0..char_range.end.0);
+    }
+    fn clear(&mut self) {
+        self.0.clear();
+    }
+    fn replace_with(&mut self, text: &str) {
+        self.0.clear();
+        self.0.insert_text(text, 0);
+    }
+    fn type_id(&self) -> TypeId {
+        TypeId::of::<PasswordBuffer>()
+    }
+}
+
+/// The drop-down label of a protocol (closed table over [`Protocol`]).
+#[must_use]
+pub const fn protocol_label(p: Protocol) -> &'static str {
+    match p {
+        Protocol::Anyconnect => "AnyConnect",
+        Protocol::Gp => "GlobalProtect",
+        Protocol::Pulse => "Pulse Secure",
+        Protocol::Nc => "Juniper Network Connect",
+        Protocol::F5 => "F5",
+        Protocol::Fortinet => "Fortinet",
+        Protocol::Array => "Array",
+    }
+}
+
+fn error_line(ui: &mut Ui, view: &SettingsView, field: FormField) {
+    if let Some(text) = view.error(field) {
+        ui.label(RichText::new(text).color(ui.visuals().error_fg_color));
+    }
+}
+
+/// A labelled single-line text field; `true` when Return left it (submit).
+fn text_row(
+    ui: &mut Ui,
+    view: &SettingsView,
+    label: &str,
+    field: FormField,
+    text: &mut String,
+) -> bool {
+    let r = ui
+        .horizontal(|ui| {
+            let l = ui.label(label);
+            ui.add_enabled(
+                view.fields,
+                TextEdit::singleline(text).id(Id::unique(("settings_field", label))),
+            )
+            .labelled_by(l.id)
+        })
+        .inner;
+    error_line(ui, view, field);
+    submitted(ui, &r)
+}
+
+fn submitted(ui: &Ui, r: &Response) -> bool {
+    r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter))
+}
+
+fn tooltip(r: Response, text: Option<&'static str>) -> Response {
+    match text {
+        Some(t) => r.on_disabled_hover_text(t),
+        None => r,
+    }
+}
+
+fn list_pane(ui: &mut Ui, view: &SettingsView, out: &mut Vec<SettingsMsg>) {
+    ui.horizontal(|ui| {
+        let add = ui.add_enabled(view.add, Button::new("+"));
+        ui.ctx()
+            .accesskit_node_builder(add.id, |b| b.set_label("Add Profile"));
+        if tooltip(add, view.add_tooltip).clicked() {
+            out.push(SettingsMsg::Add);
+        }
+        let dup = ui.add_enabled(view.duplicate, Button::new("Duplicate"));
+        if tooltip(dup, view.duplicate_tooltip).clicked() {
+            out.push(SettingsMsg::Duplicate);
+        }
+        let del = ui.add_enabled(view.delete, Button::new("Delete"));
+        if tooltip(del, view.delete_tooltip).clicked() {
+            out.push(SettingsMsg::DeleteClicked);
+        }
+    });
+    ui.separator();
+    ScrollArea::vertical().show(ui, |ui| {
+        for row in &view.rows {
+            let text = if row.active {
+                format!("{} ● connected", row.name)
+            } else {
+                row.name.clone()
+            };
+            let r = ui.add_enabled(
+                view.list,
+                Button::selectable(row.selected, text)
+                    .truncate()
+                    .min_size(egui::vec2(ui.available_width(), 0.0)),
+            );
+            if r.clicked() {
+                out.push(SettingsMsg::Select(row.id));
+            }
+        }
+    });
+}
+
+#[allow(
+    clippy::too_many_lines,
+    reason = "one editor, drawn top to bottom in tab order"
+)]
+fn editor(ui: &mut Ui, view: &SettingsView, form: &mut FormBuffers, out: &mut Vec<SettingsMsg>) {
+    if view.selected.is_none() {
+        ui.label("Select a Profile, or add one with +.");
+        return;
+    }
+    let f = &mut form.fields;
+    let mut submit = text_row(ui, view, "Name", FormField::Name, &mut f.name);
+    submit |= text_row(ui, view, "Server", FormField::Server, &mut f.server);
+    ui.horizontal(|ui| {
+        let l = ui.label("Protocol");
+        let mut chosen = f.protocol;
+        let r = ui
+            .add_enabled_ui(view.fields, |ui| {
+                egui::ComboBox::from_id_salt("settings_protocol")
+                    .selected_text(protocol_label(chosen))
+                    .show_ui(ui, |ui| {
+                        for p in Protocol::ALL {
+                            ui.selectable_value(&mut chosen, p, protocol_label(p));
+                        }
+                    })
+                    .response
+            })
+            .inner
+            .labelled_by(l.id);
+        let _ = r;
+        if chosen != f.protocol {
+            out.push(SettingsMsg::SetProtocol(chosen));
+        }
+    });
+    submit |= text_row(ui, view, "Username", FormField::Username, &mut f.username);
+    submit |= text_row(
+        ui,
+        view,
+        "Auth group",
+        FormField::AuthGroup,
+        &mut f.auth_group,
+    );
+    submit |= text_row(
+        ui,
+        view,
+        "Reconnect timeout (seconds)",
+        FormField::ReconnectTimeout,
+        &mut f.reconnect_timeout,
+    );
+    ui.horizontal(|ui| {
+        let l = ui.label("Server fingerprint");
+        let shown = f.fingerprint.as_deref().unwrap_or("None");
+        ui.label(shown).labelled_by(l.id);
+        if ui
+            .add_enabled(view.clear_fingerprint, Button::new("Clear"))
+            .clicked()
+        {
+            out.push(SettingsMsg::ClearFingerprint);
+        }
+    });
+    ui.separator();
+    let mut remember = form.remember;
+    if ui
+        .add_enabled(
+            view.remember,
+            egui::Checkbox::new(&mut remember, "Remember password"),
+        )
+        .changed()
+    {
+        out.push(SettingsMsg::SetRemember(remember));
+    }
+    let pw = ui
+        .horizontal(|ui| {
+            let l = ui.label("Password");
+            ui.add_enabled(
+                view.password,
+                TextEdit::singleline(&mut SecretText(&mut form.password))
+                    .password(true)
+                    .id(password_id())
+                    .hint_text(view.password_hint.unwrap_or("")),
+            )
+            .labelled_by(l.id)
+        })
+        .inner;
+    if let Some(mut state) = egui::text_edit::TextEditState::load(ui.ctx(), password_id()) {
+        state.clear_undoer();
+        state.store(ui.ctx(), password_id());
+    }
+    error_line(ui, view, FormField::Password);
+    submit |= submitted(ui, &pw);
+    if ui
+        .add_enabled(view.forget, Button::new("Forget password"))
+        .clicked()
+    {
+        out.push(SettingsMsg::ForgetClicked);
+    }
+    ui.separator();
+    ui.horizontal(|ui| {
+        if ui.add_enabled(view.save, Button::new("Save")).clicked() {
+            out.push(SettingsMsg::Save);
+        }
+        if ui.add_enabled(view.revert, Button::new("Revert")).clicked() {
+            out.push(SettingsMsg::Revert);
+        }
+    });
+    if let Some(note) = view.note {
+        ui.label(note);
+    }
+    if submit && view.prompt.is_none() {
+        out.push(SettingsMsg::Save);
+    }
+}
+
+fn prompt(ui: &mut Ui, view: &SettingsView, out: &mut Vec<SettingsMsg>) {
+    let Some(p) = &view.prompt else {
+        return;
+    };
+    let modal = Modal::new(Id::unique("settings_prompt")).show(ui.ctx(), |ui| {
+        ui.label(&p.text);
+        ui.horizontal(|ui| {
+            for (choice, label) in &p.buttons {
+                let r = ui.button(*label);
+                if *choice == p.default && !ui.ctx().memory(|m| m.focused().is_some()) {
+                    r.request_focus();
+                }
+                if r.clicked() {
+                    out.push(SettingsMsg::Answer(*choice));
+                }
+            }
+        });
+    });
+    let (enter, escape) = ui.input(|i| (i.key_pressed(Key::Enter), i.key_pressed(Key::Escape)));
+    if escape || (modal.should_close() && !enter) {
+        out.push(SettingsMsg::Answer(PromptChoice::Cancel));
+    } else if enter && out.is_empty() {
+        out.push(SettingsMsg::Answer(p.default));
+    }
+}
+
+/// Draws the window into `ui` and returns the messages of this frame, in the order the user's
+/// input made them.
+pub fn draw(ui: &mut Ui, view: &SettingsView, form: &mut FormBuffers) -> Vec<SettingsMsg> {
+    let mut out = Vec::new();
+    if let Some(banner) = &view.banner {
+        Panel::top("settings_banner").show(ui, |ui| {
+            ui.label(RichText::new(banner).color(ui.visuals().warn_fg_color));
+        });
+    }
+    Panel::left("settings_list")
+        .resizable(false)
+        .exact_size(LIST_WIDTH)
+        .show(ui, |ui| list_pane(ui, view, &mut out));
+    egui::CentralPanel::default().show(ui, |ui| {
+        ScrollArea::vertical().show(ui, |ui| editor(ui, view, form, &mut out));
+    });
+    prompt(ui, view, &mut out);
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use egui::accesskit::Role;
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::{NodeT as _, Queryable as _};
+    use ocui_core::profile::{Profile, ProfileFields, ProfileId, ProfileInput};
+    use ocui_core::settings_model::{
+        JobResult, Outcome, PasswordStatus, ReadOnlyCause, SettingsEffect, SettingsState,
+    };
+
+    use super::*;
+
+    const P1: &str = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1";
+    const P2: &str = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2";
+    const PW: &str = "PLANTED-pw-011";
+
+    fn id(s: &str) -> ProfileId {
+        ProfileId::parse(s).unwrap()
+    }
+
+    fn profile(i: &str, name: &str) -> Profile {
+        let fields = ProfileFields::parse(&ProfileInput {
+            name: name.into(),
+            server_url: "vpn.example.com".into(),
+            username: "alice".into(),
+            ..ProfileInput::default()
+        })
+        .unwrap();
+        Profile::new(id(i), fields)
+    }
+
+    fn worker(list: &[Profile], outcome: Outcome) -> SettingsMsg {
+        SettingsMsg::Worker(JobResult {
+            list: list.to_vec(),
+            read_only: None,
+            outcome,
+        })
+    }
+
+    /// The window over a loaded state with `list[0]`... selected by name order and `status`.
+    struct Ui1 {
+        state: SettingsState,
+        sent: Vec<SettingsMsg>,
+    }
+
+    fn opened(list: &[Profile], select: &str, status: PasswordStatus) -> Ui1 {
+        let (mut state, _) = SettingsState::new(list.to_vec(), None);
+        let _ = state.update(worker(list, Outcome::Loaded));
+        let first = state.view().selected;
+        if first != Some(ocui_core::settings_model::Selected::Existing(id(select))) {
+            let Some(ocui_core::settings_model::Selected::Existing(f)) = first else {
+                panic!()
+            };
+            let _ = state.update(worker(
+                list,
+                Outcome::Status {
+                    id: f,
+                    status: PasswordStatus::NotStored,
+                },
+            ));
+            let _ = state.update(SettingsMsg::Select(id(select)));
+        }
+        let _ = state.update(worker(
+            list,
+            Outcome::Status {
+                id: id(select),
+                status,
+            },
+        ));
+        Ui1 {
+            state,
+            sent: Vec::new(),
+        }
+    }
+
+    fn harness(ui1: Ui1) -> Harness<'static, Ui1> {
+        let mut h = Harness::builder()
+            .with_size(egui::vec2(SIZE[0], SIZE[1]))
+            .build_ui_state(
+                |ui, s: &mut Ui1| {
+                    let view = s.state.view();
+                    for m in draw(ui, &view, s.state.form_mut()) {
+                        s.sent.push(m.clone());
+                        let fx = s.state.update(m);
+                        assert!(fx.iter().all(|e| matches!(
+                            e,
+                            SettingsEffect::Run(_) | SettingsEffect::CloseWindow
+                        )));
+                    }
+                },
+                ui1,
+            );
+        h.run();
+        h
+    }
+
+    const ROLES: [Role; 5] = [
+        Role::Button,
+        Role::TextInput,
+        Role::PasswordInput,
+        Role::CheckBox,
+        Role::ComboBox,
+    ];
+
+    /// T47: every control has an AccessKit label, and each named control is there.
+    #[test]
+    fn every_control_labelled() {
+        let mut ui1 = opened(
+            &[profile(P1, "Work"), profile(P2, "Home")],
+            P1,
+            PasswordStatus::Stored,
+        );
+        let _ = ui1.state.update(SettingsMsg::SetRemember(true));
+        let h = harness(ui1);
+        let mut seen = 0;
+        for node in h.root().children_recursive() {
+            let n = node.accesskit_node();
+            if ROLES.contains(&n.role()) {
+                seen += 1;
+                let label = n.label().unwrap_or_default();
+                assert!(!label.trim().is_empty(), "{:?} without a label", n.role());
+            }
+        }
+        assert!(seen >= 16, "{seen}");
+        for label in [
+            "Add Profile",
+            "Duplicate",
+            "Delete",
+            "Name",
+            "Server",
+            "Protocol",
+            "Username",
+            "Auth group",
+            "Reconnect timeout (seconds)",
+            "Clear",
+            "Remember password",
+            "Password",
+            "Forget password",
+            "Save",
+            "Revert",
+        ] {
+            assert!(h.query_by_label(label).is_some(), "{label}");
+        }
+        assert!(h.query_by_label_contains("Server fingerprint").is_some());
+    }
+
+    fn focused_label(h: &Harness<'_, Ui1>) -> String {
+        h.root()
+            .children_recursive()
+            .find(|n| n.accesskit_node().is_focused())
+            .and_then(|n| n.accesskit_node().label())
+            .unwrap_or_default()
+    }
+
+    /// T48: Tab from Name visits the editor's controls in visual order.
+    #[test]
+    fn tab_order() {
+        let list = [ProfileFields::parse(&ProfileInput {
+            name: "Work".into(),
+            server_url: "vpn.example.com".into(),
+            username: "alice".into(),
+            server_fingerprint: Some(
+                "pin-sha256:47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU=".into(),
+            ),
+            ..ProfileInput::default()
+        })
+        .map(|f| Profile::new(id(P1), f))
+        .unwrap()];
+        let mut ui1 = opened(&list, P1, PasswordStatus::Stored);
+        ui1.state.form_mut().fields.name.push('x'); // dirty: Save and Revert enabled
+        let mut h = harness(ui1);
+        h.get_by_label("Name").focus();
+        h.run();
+        assert_eq!(focused_label(&h), "Name");
+        let mut order = Vec::new();
+        for _ in 0..11 {
+            h.key_press(Key::Tab);
+            h.run();
+            order.push(focused_label(&h));
+        }
+        assert_eq!(
+            order,
+            [
+                "Server",
+                "Protocol",
+                "Username",
+                "Auth group",
+                "Reconnect timeout (seconds)",
+                "Clear",
+                "Remember password",
+                "Password",
+                "Forget password",
+                "Save",
+                "Revert"
+            ]
+        );
+    }
+
+    /// T49: with a read-only store every control is disabled.
+    #[test]
+    fn read_only_nodes_disabled() {
+        let mut ui1 = opened(&[profile(P1, "Work")], P1, PasswordStatus::Stored);
+        let _ = ui1.state.update(SettingsMsg::Worker(JobResult {
+            list: Vec::new(),
+            read_only: Some(ReadOnlyCause::Unavailable),
+            outcome: Outcome::Loaded,
+        }));
+        let h = harness(ui1);
+        let mut seen = 0;
+        for node in h.root().children_recursive() {
+            let n = node.accesskit_node();
+            if ROLES.contains(&n.role()) {
+                seen += 1;
+                assert!(n.is_disabled(), "{:?} {:?}", n.role(), n.label());
+            }
+        }
+        assert!(seen >= 3, "{seen}");
+        assert!(
+            h.query_by_label_contains("Profiles are read-only")
+                .is_some()
+        );
+    }
+
+    /// T50: Return in a field saves; in a prompt Return answers the default, Escape cancels.
+    #[test]
+    fn return_saves_escape_cancels() {
+        let mut ui1 = opened(&[profile(P1, "Work")], P1, PasswordStatus::NotStored);
+        ui1.state.form_mut().fields.name = "Work 2".into();
+        let mut h = harness(ui1);
+        h.get_by_label("Name").focus();
+        h.run();
+        h.key_press(Key::Enter);
+        h.run();
+        assert!(
+            h.state().sent.contains(&SettingsMsg::Save),
+            "{:?}",
+            h.state().sent
+        );
+
+        let mut h = harness(opened(
+            &[profile(P1, "Work")],
+            P1,
+            PasswordStatus::NotStored,
+        ));
+        let _ = h.state_mut().state.update(SettingsMsg::DeleteClicked);
+        h.run();
+        h.key_press(Key::Escape);
+        h.run();
+        assert_eq!(h.state().sent, [SettingsMsg::Answer(PromptChoice::Cancel)]);
+        let _ = h.state_mut().state.update(SettingsMsg::DeleteClicked);
+        h.state_mut().sent.clear();
+        h.run();
+        h.key_press(Key::Enter);
+        h.run();
+        assert_eq!(h.state().sent, [SettingsMsg::Answer(PromptChoice::Confirm)]);
+    }
+
+    /// T51: the typed password is masked in the AccessKit tree and egui keeps no undo copy.
+    #[test]
+    fn password_masked_undo_cleared() {
+        let mut ui1 = opened(&[profile(P1, "Work")], P1, PasswordStatus::NotStored);
+        let _ = ui1.state.update(SettingsMsg::SetRemember(true));
+        let mut h = harness(ui1);
+        let node = h.get_by_label("Password");
+        node.focus();
+        node.type_text(PW);
+        h.run();
+        assert_eq!(h.state_mut().state.form_mut().password.as_str(), PW);
+        let n = h.get_by_label("Password");
+        assert_eq!(n.accesskit_node().role(), Role::PasswordInput);
+        let value = n.accesskit_node().value().unwrap_or_default();
+        assert!(!value.contains(PW), "{value}");
+        for node in h.root().children_recursive() {
+            let n = node.accesskit_node();
+            for t in [n.label(), n.value(), n.description()]
+                .into_iter()
+                .flatten()
+            {
+                assert!(!t.contains(PW), "{t}");
+            }
+        }
+        let state = egui::text_edit::TextEditState::load(&h.ctx, password_id()).unwrap();
+        let undoer = state.undoer();
+        assert!(!undoer.is_in_flux());
+        assert!(!undoer.has_undo(&(egui::text::CCursorRange::default(), String::new())));
+        // Stored: the hint, and an empty buffer.
+        let h = harness(opened(&[profile(P1, "Work")], P1, PasswordStatus::Stored));
+        let n = h.get_by_label("Password");
+        assert_eq!(n.accesskit_node().value().unwrap_or_default(), "");
+        assert_eq!(n.accesskit_node().placeholder(), Some("••••••••"));
+    }
+
+    /// T52: a 64-char name is cut in the list and whole in the Name field.
+    #[test]
+    fn long_name_truncated() {
+        let long = format!("{}Z", "W".repeat(63));
+        let h = harness(opened(&[profile(P1, &long)], P1, PasswordStatus::NotStored));
+        let name = h.get_by_label("Name");
+        assert_eq!(
+            name.accesskit_node().value().as_deref(),
+            Some(long.as_str())
+        );
+        let row = h
+            .root()
+            .children_recursive()
+            .find(|n| {
+                n.accesskit_node().role() == Role::Button
+                    && n.accesskit_node()
+                        .label()
+                        .is_some_and(|l| l.contains("WWWW"))
+            })
+            .unwrap();
+        assert!(row.rect().width() <= LIST_WIDTH + 1.0, "{:?}", row.rect());
+    }
+}

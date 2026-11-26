@@ -25,6 +25,16 @@ pub fn debug_assert_off_main(what: &str) {
     );
 }
 
+/// Makes the Agent the active app (so its window comes to the front). Does nothing off the main
+/// thread.
+pub fn activate_app() {
+    if let Some(mtm) = MainThreadMarker::new() {
+        // reason: `activate` exists only from macOS 14; the app supports macOS 13.
+        #[allow(deprecated)]
+        NSApplication::sharedApplication(mtm).activateIgnoringOtherApps(true);
+    }
+}
+
 /// The `AppKit` side of the menu: the Quit question (`NSAlert`) and opening a folder in Finder
 /// (`NSWorkspace`). Built only with a `MainThreadMarker`, so only on the main thread.
 pub struct MacDesktop {

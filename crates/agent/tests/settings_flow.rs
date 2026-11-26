@@ -1,0 +1,357 @@
+//! Task 011 T40–T46: the controller with the Settings window's state, its real worker thread, a
+//! Profile store in a temp dir, a recording credential store and the fake Helper, driven message
+//! by message on the test thread.
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    reason = "test code: a failed unwrap is a failed test"
+)]
+
+#[path = "support/fake_helper.rs"]
+#[allow(dead_code, reason = "this binary uses a part of the fake Helper")]
+mod fake_helper;
+#[path = "support/recording.rs"]
+mod recording;
+
+use std::path::Path;
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use agent::runtime::{UiMsg, UiSink};
+use agent::ui::controller::{Control, Controller, ControllerDeps, Desktop, WindowWish, wall_now};
+use agent::ui::settings_view;
+use fake_helper::FakeHelper;
+use ocui_core::credentials::CredentialError;
+use ocui_core::ipc::{Reply, SocketPath, TunnelState};
+use ocui_core::profile::ProfileId;
+use ocui_core::settings_model::{PromptChoice, Selected, SettingsMsg};
+use ocui_core::ui_model::{MenuId, QuitChoice};
+use recording::{Gate, Recording, RepoProbe, TempRepo, call};
+
+const PW: &str = "PLANTED-pw-011";
+const WAIT: Duration = Duration::from_secs(10);
+
+#[derive(Clone, Default)]
+struct FakeDesktop {
+    asked: Arc<Mutex<usize>>,
+}
+
+impl Desktop for FakeDesktop {
+    fn ask_quit(&self) -> QuitChoice {
+        *self.asked.lock().unwrap() += 1;
+        QuitChoice::Cancel
+    }
+    fn open_folder(&self, _: &Path) -> bool {
+        true
+    }
+}
+
+struct ChanSink(Mutex<Sender<UiMsg>>);
+
+impl UiSink for ChanSink {
+    fn send(&self, msg: UiMsg) -> bool {
+        self.0.lock().unwrap().send(msg).is_ok()
+    }
+}
+
+struct H {
+    ctl: Option<Controller>,
+    rx: Receiver<UiMsg>,
+    desktop: FakeDesktop,
+    creds: Arc<Recording>,
+    probe: Arc<RepoProbe>,
+    fake: FakeHelper,
+}
+
+/// A controller over a repo seeded with `seed` (name, username) and the fake Helper (Idle).
+fn harness(seed: &[(&str, &str)]) -> (H, Vec<ProfileId>) {
+    let fake = FakeHelper::start(Some(TunnelState::Idle {}));
+    let mut repo = TempRepo::new();
+    let ids = seed.iter().map(|(n, u)| repo.seed(n, u)).collect();
+    let profiles = repo.store.list().to_vec();
+    let probe = Arc::clone(&repo.probe);
+    let creds = Recording::new();
+    let (tx, rx) = mpsc::channel();
+    let desktop = FakeDesktop::default();
+    let ctl = Controller::new(ControllerDeps {
+        socket: fake.path().to_str().unwrap().parse::<SocketPath>().unwrap(),
+        profiles,
+        profiles_unreadable: false,
+        store: creds.clone(),
+        profile_repo: Box::new(repo),
+        desktop: Box::new(desktop.clone()),
+        sink: Arc::new(ChanSink(Mutex::new(tx))),
+        log_dir: None,
+        now: Instant::now(),
+        first_event_deadline: Duration::from_secs(5),
+        backoff_unit: Duration::from_millis(1),
+    })
+    .unwrap();
+    let mut h = H {
+        ctl: Some(ctl),
+        rx,
+        desktop,
+        creds,
+        probe,
+        fake,
+    };
+    h.pump_until(|m| matches!(m, UiMsg::State(_)));
+    (h, ids)
+}
+
+impl H {
+    fn ctl(&mut self) -> &mut Controller {
+        self.ctl.as_mut().unwrap()
+    }
+    fn handle(&mut self, msg: UiMsg) -> Control {
+        self.ctl().handle(msg, Instant::now(), wall_now())
+    }
+    fn settings(&mut self, msg: SettingsMsg) -> Control {
+        self.handle(UiMsg::Settings(msg))
+    }
+    fn pump_until(&mut self, pred: impl Fn(&UiMsg) -> bool) -> Control {
+        loop {
+            let msg = self.rx.recv_timeout(WAIT).expect("no message within 10 s");
+            let hit = pred(&msg);
+            let c = self.handle(msg);
+            if hit {
+                return c;
+            }
+        }
+    }
+    /// Feeds messages until the window has no job in flight.
+    fn settle(&mut self) {
+        while self.ctl().settings().is_some_and(ocui_core::settings_model::SettingsState::is_busy) {
+            self.pump_until(|m| matches!(m, UiMsg::SettingsDone(_)));
+        }
+    }
+    fn open(&mut self) {
+        assert_eq!(
+            self.handle(UiMsg::Menu("settings".into())),
+            Control::Continue
+        );
+        assert_eq!(self.ctl().take_window_wish(), WindowWish::Show);
+        self.settle();
+    }
+    fn menu_item(&mut self, id: MenuId) -> Option<(bool, bool, String)> {
+        self.ctl()
+            .view(Instant::now())
+            .item(id)
+            .map(|(e, c, l)| (e, c, l.to_owned()))
+    }
+    fn shutdown(&mut self) {
+        let _ = self.ctl.take().unwrap().shutdown();
+    }
+}
+
+/// T40 (AC1): `Settings…` opens one window; choosing it again focuses the same one.
+#[test]
+fn settings_click_opens_one_window() {
+    let (mut h, _) = harness(&[("Work", "alice")]);
+    assert_eq!(
+        h.menu_item(MenuId::Settings),
+        Some((true, false, "Settings…".into()))
+    );
+    h.open();
+    assert_eq!(
+        h.probe.take_log(),
+        Vec::<String>::new(),
+        "Load writes nothing"
+    );
+    h.ctl().settings_form().unwrap().fields.name = "Typed".into();
+    h.handle(UiMsg::Menu("settings".into()));
+    assert_eq!(h.ctl().take_window_wish(), WindowWish::Show);
+    assert!(!h.ctl().settings().unwrap().is_busy(), "no second Load");
+    assert_eq!(h.ctl().settings_form().unwrap().fields.name, "Typed");
+    h.shutdown();
+}
+
+/// T41 (§13-1, AC3): `+` → fill → Save writes the store and the menu shows the Profile.
+#[test]
+fn add_fill_save_refreshes_menu() {
+    let (mut h, _) = harness(&[("Work", "alice")]);
+    h.open();
+    h.settings(SettingsMsg::Add);
+    {
+        let f = h.ctl().settings_form().unwrap();
+        f.fields.name = "Lab".into();
+        f.fields.server = "lab.example.com".into();
+        f.fields.username = "carol".into();
+    }
+    h.settings(SettingsMsg::SetRemember(true));
+    h.ctl().settings_form().unwrap().password.insert_text(PW, 0);
+    h.creds.take_log();
+    h.settings(SettingsMsg::Save);
+    h.pump_until(|m| matches!(m, UiMsg::SettingsDone(_)));
+    assert_eq!(h.probe.take_log(), ["add"]);
+    let view = h.ctl().view(Instant::now());
+    let lab = view
+        .items
+        .iter()
+        .find_map(|i| match i {
+            ocui_core::ui_model::ItemSpec::Item {
+                id: MenuId::Profile(p),
+                label,
+                ..
+            } if label == "Lab" => Some(*p),
+            _ => None,
+        })
+        .expect("the menu lists the new Profile");
+    let log = h.creds.take_log();
+    assert_eq!(log[0], call("set", lab, Some("carol")));
+    let sv = h.ctl().settings_view().unwrap();
+    assert_eq!(sv.selected, Some(Selected::Existing(lab)));
+    assert_eq!(sv.password_hint, Some("••••••••"));
+    h.shutdown();
+}
+
+/// T42 (§8): a Profile deleted in Settings is gone from the menu first; a stale click on it
+/// sends nothing.
+#[test]
+fn deleted_profile_click_does_nothing() {
+    let (mut h, ids) = harness(&[("Work", "alice"), ("Home", "bob")]);
+    let work = ids[0];
+    h.open();
+    h.settings(SettingsMsg::Select(work));
+    h.settle();
+    h.settings(SettingsMsg::DeleteClicked);
+    h.settings(SettingsMsg::Answer(PromptChoice::Confirm));
+    h.pump_until(|m| matches!(m, UiMsg::SettingsDone(_)));
+    assert_eq!(h.menu_item(MenuId::Profile(work)), None);
+    let status = h.ctl().view(Instant::now()).status;
+    assert_eq!(
+        h.handle(UiMsg::Menu(format!("profile:{work}"))),
+        Control::Continue
+    );
+    assert_eq!(h.ctl().view(Instant::now()).status, status);
+    assert!(h.fake.of_kind("Connect").is_empty());
+    assert_eq!(
+        h.creds.take_log().last().unwrap(),
+        &call("delete_all", work, None)
+    );
+    h.shutdown();
+}
+
+/// Runs one egui frame of the window from the controller's state; returns how long it took.
+fn frame(ctx: &egui::Context, h: &mut H) -> Duration {
+    let start = Instant::now();
+    let view = h.ctl().settings_view().unwrap();
+    let form = h.ctl().settings_form().unwrap();
+    ctx.run_ui(egui::RawInput::default(), |ui| {
+        let _ = settings_view::draw(ui, &view, form);
+    })
+    .drop_without_applying_deltas();
+    start.elapsed()
+}
+
+/// T43 (§13-11): a stalled store write and a stalled Keychain call don't stop the controller
+/// or the window's frames.
+#[test]
+fn stalled_store_and_keychain_keep_frames() {
+    let (mut h, _) = harness(&[("Work", "alice")]);
+    h.open();
+    let ctx = egui::Context::default();
+    for (stall_repo, label) in [(true, "store"), (false, "keychain")] {
+        let gate = Gate::closed();
+        if stall_repo {
+            *h.probe.gate.lock().unwrap() = Some(Arc::clone(&gate));
+        } else {
+            h.creds.stall("set", Arc::clone(&gate));
+        }
+        h.ctl().settings_form().unwrap().fields.name = format!("Work {label}");
+        h.settings(SettingsMsg::SetRemember(true));
+        h.ctl()
+            .settings_form()
+            .unwrap()
+            .password
+            .insert_text("pw", 0);
+        h.settings(SettingsMsg::Save);
+        gate.wait_entered();
+        for _ in 0..20 {
+            assert_eq!(h.handle(UiMsg::Tick), Control::Continue);
+            assert!(frame(&ctx, &mut h) < Duration::from_secs(1), "{label}");
+        }
+        assert!(h.ctl().settings().unwrap().is_busy(), "{label}");
+        gate.open();
+        h.settle();
+        *h.probe.gate.lock().unwrap() = None;
+    }
+    h.shutdown();
+}
+
+/// T44 (§13-13): Quit with the window open and unsaved edits exits without a prompt or a save.
+#[test]
+fn quit_with_window_open() {
+    let (mut h, _) = harness(&[("Work", "alice")]);
+    h.open();
+    h.ctl().settings_form().unwrap().fields.name = "Unsaved".into();
+    h.settings(SettingsMsg::SetRemember(true));
+    h.ctl().settings_form().unwrap().password.insert_text(PW, 0);
+    assert_eq!(h.handle(UiMsg::Menu("quit".into())), Control::Exit(0));
+    assert_eq!(*h.desktop.asked.lock().unwrap(), 0);
+    assert!(h.ctl().settings().is_none());
+    assert_eq!(h.ctl().take_window_wish(), WindowWish::Close);
+    h.shutdown();
+    assert_eq!(h.probe.take_log(), Vec::<String>::new());
+    assert!(!h.creds.take_log().iter().any(|c| c.starts_with("set(")));
+}
+
+/// T45 (§13-10, AC11): the typed password and the username are in no log line, through add,
+/// Save, a `Locked` set, a username move and Forget.
+#[test]
+fn no_password_in_logs() {
+    let logs = ocui_test_support::capture_logs();
+    let (mut h, ids) = harness(&[("Work", "planteduser")]);
+    let work = ids[0];
+    h.open();
+    h.creds.fail("set", CredentialError::Locked);
+    h.settings(SettingsMsg::SetRemember(true));
+    h.ctl().settings_form().unwrap().password.insert_text(PW, 0);
+    h.settings(SettingsMsg::Save);
+    h.settle();
+    h.creds.heal();
+    h.ctl().settings_form().unwrap().fields.username = "planteduser2".into();
+    h.settings(SettingsMsg::SetRemember(true));
+    h.ctl().settings_form().unwrap().password.insert_text(PW, 0);
+    h.settings(SettingsMsg::Save);
+    h.settle();
+    h.settings(SettingsMsg::ForgetClicked);
+    h.settings(SettingsMsg::Answer(PromptChoice::Confirm));
+    h.settle();
+    let state_dbg = format!("{:?}", h.ctl().settings().unwrap());
+    h.shutdown();
+    let text = logs.text();
+    assert!(text.contains("settings_saved"), "{text}");
+    assert!(text.contains("settings_keychain_failed"), "{text}");
+    assert!(text.contains("settings_forgot"), "{text}");
+    assert!(text.contains(&work.to_string()), "{text}");
+    for planted in [PW, "planteduser"] {
+        assert!(!text.contains(planted), "{planted} in {text}");
+        assert!(!state_dbg.contains(planted), "{planted} in {state_dbg}");
+    }
+}
+
+/// T46 (§2, AC5): the active Profile shows the note and can't be deleted.
+#[test]
+fn active_profile_note_and_delete() {
+    let (mut h, ids) = harness(&[("Work", "alice")]);
+    let work = ids[0];
+    h.open();
+    h.fake.publish(&Reply::StateChanged {
+        state: TunnelState::Connected {
+            profile_id: work,
+            ip: "10.0.0.1".parse().unwrap(),
+            since: wall_now(),
+        },
+    });
+    h.pump_until(|m| matches!(m, UiMsg::State(TunnelState::Connected { .. })));
+    let v = h.ctl().settings_view().unwrap();
+    assert_eq!(v.note, Some("Changes apply on next connect"));
+    assert!(!v.delete);
+    assert_eq!(v.delete_tooltip, Some("Disconnect first"));
+    assert!(v.rows.iter().any(|r| r.id == work && r.active));
+    h.shutdown();
+}

@@ -1,6 +1,6 @@
 //! The OpenConnect UI Agent: the menu-bar app (event loop on the main thread; the menu shows the
 //! Connection state, connects and disconnects per Profile, opens the logs and quits, rendered
-//! from `ocui_core::ui_model`) and its Helper client (on the tokio runtime, off the main
+//! from `ocui_core::ui_model`, and opens the Settings window: egui on the same loop, task 011) and its Helper client (on the tokio runtime, off the main
 //! thread), the opening of its Profile store, and its Keychain adapter ([`KeychainStore`]).
 
 pub mod cli;

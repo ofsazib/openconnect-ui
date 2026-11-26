@@ -3,6 +3,11 @@
 //! start), then re-rendered from the controller's view after every message: a status-only change
 //! sets the status item's text, any other change replaces the menu, an icon change replaces the
 //! icon.
+//!
+//! The Settings window (task 011) is an egui window on this same loop: made when the controller
+//! asks for it (`Settings…`), focused when asked again, dropped when the controller closes it or
+//! the app quits; its window events are fed to egui and each frame's messages go back to the
+//! controller.
 
 use std::io::Write as _;
 use std::path::PathBuf;
@@ -20,18 +25,29 @@ use winit::event::WindowEvent;
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoopProxy};
 use winit::window::WindowId;
 
-use super::controller::{Control, Controller, ControllerDeps, wall_now};
+use super::controller::{Control, Controller, ControllerDeps, WindowWish, wall_now};
 use super::icon::icon_rgba;
+use super::settings_view;
+use crate::platform::egui_window::EguiWindow;
 use crate::runtime::helper_client::FIRST_EVENT_DEADLINE;
 use crate::runtime::{UiMsg, UiSink};
+use ocui_core::settings_model::SettingsMsg;
 
 /// Events forwarded into the event loop (closed list).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug)]
 pub enum UserEvent {
     /// A menu item with this id was chosen.
     Menu(String),
     /// A worker's message.
     Ui(UiMsg),
+    /// An AccessKit event of the Settings window (task 011).
+    AccessKit(accesskit_winit::Event),
+}
+
+impl From<accesskit_winit::Event> for UserEvent {
+    fn from(e: accesskit_winit::Event) -> Self {
+        Self::AccessKit(e)
+    }
 }
 
 /// What [`run`] needs.
@@ -79,6 +95,19 @@ struct TrayApp {
     proxy: EventLoopProxy<UserEvent>,
     self_test_quit: bool,
     exit_code: u8,
+    settings_window: Option<EguiWindow>,
+}
+
+/// The Settings window's attributes: title, about 640×420, resizable, with a minimum size.
+#[must_use]
+pub fn settings_window_attributes() -> winit::window::WindowAttributes {
+    let [w, h] = settings_view::SIZE;
+    let [mw, mh] = settings_view::MIN_SIZE;
+    winit::window::WindowAttributes::default()
+        .with_title(settings_view::TITLE)
+        .with_inner_size(winit::dpi::LogicalSize::new(f64::from(w), f64::from(h)))
+        .with_min_inner_size(winit::dpi::LogicalSize::new(f64::from(mw), f64::from(mh)))
+        .with_resizable(true)
 }
 
 fn build_menu(view: &View) -> Result<(Menu, Option<MenuItem>)> {
@@ -126,6 +155,7 @@ fn icon_of(view: &View) -> Result<Icon> {
 impl TrayApp {
     fn finish(&mut self, event_loop: &ActiveEventLoop, code: u8) {
         self.exit_code = code;
+        self.settings_window = None;
         self.tray = None;
         self.shown = None;
         if let Some(controller) = self.controller.take() {
@@ -139,14 +169,68 @@ impl TrayApp {
         let Some(controller) = self.controller.as_mut() else {
             return;
         };
+        // A tick changes nothing the window shows; every other message may.
+        let redraw = msg != UiMsg::Tick;
         match controller.handle(msg, now, wall_now()) {
             Control::Exit(code) => self.finish(event_loop, code),
             Control::Continue => {
+                self.apply_window_wish(event_loop, redraw);
                 if let Err(e) = self.render(now) {
                     tracing::error!(event = "tray_failed", error = %e);
                     self.finish(event_loop, 1);
                 }
             }
+        }
+    }
+
+    /// Opens, focuses or drops the Settings window as the controller asked; with `redraw`, a
+    /// window still open is redrawn (the state may have changed).
+    fn apply_window_wish(&mut self, event_loop: &ActiveEventLoop, redraw: bool) {
+        let Some(controller) = self.controller.as_mut() else {
+            return;
+        };
+        match controller.take_window_wish() {
+            WindowWish::None => {}
+            WindowWish::Close => self.settings_window = None,
+            WindowWish::Show => match &self.settings_window {
+                Some(w) => w.focus(),
+                None => {
+                    match EguiWindow::open(
+                        event_loop,
+                        settings_window_attributes(),
+                        self.proxy.clone(),
+                    ) {
+                        Ok(w) => self.settings_window = Some(w),
+                        Err(e) => {
+                            tracing::error!(event = "settings_window_failed", reason = %e);
+                        }
+                    }
+                }
+            },
+        }
+        if redraw && let Some(w) = &self.settings_window {
+            w.request_redraw();
+        }
+    }
+
+    /// Draws one Settings frame and sends its messages to the controller.
+    fn draw_settings(&mut self, event_loop: &ActiveEventLoop) {
+        let (Some(window), Some(controller)) = (&mut self.settings_window, &mut self.controller)
+        else {
+            return;
+        };
+        let Some(view) = controller.settings_view() else {
+            self.settings_window = None;
+            return;
+        };
+        let mut msgs = Vec::new();
+        window.frame(|ui| {
+            if let Some(form) = controller.settings_form() {
+                msgs = settings_view::draw(ui, &view, form);
+            }
+        });
+        for msg in msgs {
+            self.dispatch(event_loop, UiMsg::Settings(msg));
         }
     }
 
@@ -204,24 +288,50 @@ impl TrayApp {
 impl ApplicationHandler<UserEvent> for TrayApp {
     fn resumed(&mut self, _event_loop: &ActiveEventLoop) {}
 
-    fn window_event(&mut self, _event_loop: &ActiveEventLoop, _id: WindowId, _event: WindowEvent) {}
+    fn window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
+        let Some(window) = self.settings_window.as_mut().filter(|w| w.id() == id) else {
+            return;
+        };
+        match event {
+            WindowEvent::CloseRequested => {
+                self.dispatch(event_loop, UiMsg::Settings(SettingsMsg::CloseRequested));
+            }
+            WindowEvent::RedrawRequested => self.draw_settings(event_loop),
+            other => window.on_event(&other),
+        }
+    }
 
     fn user_event(&mut self, event_loop: &ActiveEventLoop, event: UserEvent) {
         let msg = match event {
             UserEvent::Menu(id) => UiMsg::Menu(id),
             UserEvent::Ui(msg) => msg,
+            UserEvent::AccessKit(e) => {
+                if let Some(w) = self
+                    .settings_window
+                    .as_mut()
+                    .filter(|w| w.id() == e.window_id)
+                {
+                    w.on_accesskit(&e.window_event);
+                }
+                return;
+            }
         };
         self.dispatch(event_loop, msg);
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         self.dispatch(event_loop, UiMsg::Tick);
+        let now = Instant::now();
+        let window_at = self.settings_window.as_ref().and_then(|w| {
+            w.poll_repaint(now);
+            w.repaint_at().filter(|at| *at > now)
+        });
         if let Some(controller) = &self.controller {
-            event_loop.set_control_flow(
-                controller
-                    .next_deadline(Instant::now())
-                    .map_or(ControlFlow::Wait, ControlFlow::WaitUntil),
-            );
+            let next = [controller.next_deadline(now), window_at]
+                .into_iter()
+                .flatten()
+                .min();
+            event_loop.set_control_flow(next.map_or(ControlFlow::Wait, ControlFlow::WaitUntil));
         }
     }
 }
@@ -265,6 +375,7 @@ pub fn run(opts: TrayOptions) -> Result<u8> {
         proxy,
         self_test_quit: opts.self_test_quit,
         exit_code: 0,
+        settings_window: None,
     };
     event_loop
         .run_app(&mut app)
