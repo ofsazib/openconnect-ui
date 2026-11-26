@@ -15,6 +15,7 @@ task: 014 · branch: task/014-suspend-on-sleep-resume-on-wake-and-react-to-netwo
 | 2026-11-26 21:37 | 2    | task-implementer (Opus, build, resumed) | green                                   | 157m 52s | 014-log-imp-r1.md       | 69af9c3 | plan fix 2 (G1, G2) 096fe86; one concurrency test failed once in a parallel run (`disconnect_while_connect_pending`), left to the reviewer                                           |
 | 2026-11-26 22:58 | 4    | orchestrator                            | merge origin/dev                        |          |                         | 200fbfe | `--pre-review` merge-dev; task 033 merged in; Cargo.toml objc2 features conflict unioned                                                                                             |
 | 2026-11-26 22:58 | 4    | orchestrator                            | merge origin/dev                        |          |                         | 89ed02b | dev moved again (task 012); controller.rs, ui_model/mod.rs conflicts resolved; merged tree fails `cargo check` (Suspended not covered in 012's password_prompt and attempt_on_state) |
+| 2026-11-26 23:07 | 4    | task-implementer (Opus, build, fresh)   | green                                   | pending  | 014-log-imp-r1.md       | 789e27d | post-merge fix: Suspended in 012's prompt/attempt tracking; begin_prompt_connect allowed from Suspended                                                                              |
 
 ## Decisions
 
