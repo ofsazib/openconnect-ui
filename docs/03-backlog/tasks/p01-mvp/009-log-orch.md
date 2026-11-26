@@ -21,6 +21,7 @@ task: 009 · branch: task/009-tray-menu-with-connection-state-per-profile-connec
 | 2026-11-26 15:40 | 5    | orchestrator                             | Blocked — escalated to human                                         |          |                         |         | class survived `approach: change` (ORCHESTRATION step 5)                                                                                                                                                                                                                |
 | 2026-11-26 15:42 | 5    | human                                    | picked option A (guard default refuses); status In Progress, round 3 |          |                         |         |                                                                                                                                                                                                                                                                         |
 | 2026-11-26 15:43 | 2    | orchestrator                             | merged origin/dev (pre-review `merge-dev`)                           |          |                         | 1ec9825 | 000.01.03 tooling (scripts/tests/run-level.test.mjs, .claude/*, docs); no union-file doubled rows; its new AGENT-RULES rule applies to tasks started after it (009 keeps its start rules)                                                                               |
+| 2026-11-26 15:57 | 2    | task-implementer (Opus, fix full, fresh) | green                                                                | 14m      | 009-log-imp-r3.md       | bc74c2a | option A: closed list `ui_model::is_fresh` (Connect: `Connecting(p)`/`Connected(p)`; Disconnect: `Idle`/`Exited(a)`), default `_ => false`; `Pending::Stopping`; T50–T52 expanded, T57 default branch, T58 11-row e2e; 69 guard tests pass; mutations fail them         |
 
 ## Decisions
 
@@ -48,6 +49,7 @@ task: 009 · branch: task/009-tray-menu-with-connection-state-per-profile-connec
 - 2026-11-26 15:40 — r2 process note (`make security` stopped: no `.security-db` in this worktree) — accept — r1 security review's `make security` passed and no dependency changed since; gitleaks clean.
 - 2026-11-26 15:42 — human picked option A for r2 F1 — round 3 brief: Guard 3's default branch refuses; a scoped review of that class closes it (ORCHESTRATION step 5).
 - 2026-11-26 15:42 — round 3 implementer: fresh (Opus, fix) — round-2 implementer's context passed 150k tokens (164,809).
+- 2026-11-26 15:57 — applied implementer doc fixes D20 (§8b Guard 3, replaces D17), D21–D23 (Known limits 14–16) to the task doc; old limit 15 (second Disconnect) closed by `Pending::Stopping`; new limit 15 (`Failed` after the frame was written → a second `Connect` the Helper refuses) is an own-result residual outside option A's stream-state class — the scoped reviewer judges it; it goes in the PR human-review section.
 
 ## Related logs
 
@@ -60,3 +62,4 @@ task: 009 · branch: task/009-tray-menu-with-connection-state-per-profile-connec
 - [009-log-rev-r1-sec.md](009-log-rev-r1-sec.md)
 - [009-log-imp-r2.md](009-log-imp-r2.md)
 - [009-log-rev-r2.md](009-log-rev-r2.md)
+- [009-log-imp-r3.md](009-log-imp-r3.md)
