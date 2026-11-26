@@ -21,7 +21,8 @@ task: 014 · branch: task/014-suspend-on-sleep-resume-on-wake-and-react-to-netwo
 | 2026-11-26 23:18 | 4    | openconnect-ui-domain (Opus, clarify)       | (a) GaveUp wins over Tunnel Suspended   | 0m 40s   |                         |         | spec §F5 "notify", FR-RECON-004                                                                                                                                                      |
 | 2026-11-26 23:18 | 5    | orchestrator                                | `Changes Requested`                     |          |                         |         | round 1 FAIL: F1 (normal)                                                                                                                                                            |
 | 2026-11-26 23:18 | 2    | orchestrator                                | `In Progress`                           |          |                         |         | round 2 (small)                                                                                                                                                                      |
-| 2026-11-26 23:21 | 2    | task-implementer (Opus, fix small, resumed) | green                                   | pending  | 014-log-imp-r2.md       | 689ab4d | F1: GaveUp wins over Tunnel Suspended                                                                                                                                                |
+| 2026-11-26 23:21 | 2    | task-implementer (Opus, fix small, resumed) | green                                   | 3m 11s   | 014-log-imp-r2.md       | 689ab4d | F1: GaveUp wins over Tunnel Suspended                                                                                                                                                |
+| 2026-11-26 23:23 | 4    | task-reviewer (Opus, scoped, resumed)       | PASS (scoped)                           | pending  | 014-log-rev-r2.md       | 689ab4d | closes the small round 2 → step 6                                                                                                                                                    |
 
 ## Decisions
 
@@ -57,3 +58,5 @@ task: 014 · branch: task/014-suspend-on-sleep-resume-on-wake-and-react-to-netwo
 - 014-log-imp-r1.md
 - 014-log-rev-r1.md
 - 014-log-rev-r1-sec.md
+- 014-log-imp-r2.md
+- 014-log-rev-r2.md
