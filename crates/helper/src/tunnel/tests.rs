@@ -182,7 +182,8 @@ fn alive(pid: u32) -> bool {
     .is_ok()
 }
 
-/// T20, T57: exactly 005's argv, the verified program, one env var, the password + `\n` on stdin.
+/// T20, T57: exactly 005's argv, the verified program, one env var (besides the coverage runtime's
+/// `LLVM_PROFILE*` / `__LLVM_PROFILE*`), the password + `\n` on stdin.
 #[tokio::test]
 async fn valid_connect_spawns_pinned_binary_with_005_argv() {
     let h = start(&[], FAST);
@@ -194,7 +195,7 @@ async fn valid_connect_spawns_pinned_binary_with_005_argv() {
         fs::canonicalize(h.fake.openconnect()).unwrap()
     );
     assert_eq!(
-        r.env,
+        r.env_without_coverage(),
         vec![
             OsString::from(format!("PATH={TUNNEL_PATH}")),
             OsString::from("STDBUF1=L")
@@ -1048,7 +1049,7 @@ async fn password_and_cookie_connects_record_their_argv() {
     assert!(!argv.contains(&"--passwd-on-stdin".to_owned()));
     assert_eq!(r.stdin, format!("{COOKIE}\n").into_bytes());
     assert_eq!(
-        r.env,
+        r.env_without_coverage(),
         vec![
             OsString::from(format!("PATH={TUNNEL_PATH}")),
             OsString::from("STDBUF1=L")

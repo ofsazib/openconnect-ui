@@ -191,7 +191,10 @@ fn valid_connect_through_the_socket() {
     let pid = fake.wait_for("ready");
     let r = fake.record(pid);
     assert_eq!(r.stdin, format!("{PW}\n").into_bytes());
-    assert_eq!(r.env, ["PATH=/usr/bin:/bin:/usr/sbin:/sbin", "STDBUF1=L"]);
+    assert_eq!(
+        r.env_without_coverage(),
+        ["PATH=/usr/bin:/bin:/usr/sbin:/sbin", "STDBUF1=L"]
+    );
     assert_eq!(
         r.argv,
         [
