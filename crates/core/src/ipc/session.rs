@@ -19,6 +19,11 @@ pub enum TunnelCommand {
     Disconnect,
     /// Report the Tunnel's state.
     Status,
+    /// Run the fingerprint probe (task 013): no secret.
+    Probe {
+        /// The validated Profile.
+        profile: Profile,
+    },
 }
 
 /// What the server does with one input.
@@ -50,7 +55,7 @@ enum ServerState {
 /// Transitions (closed list; every other pair is refused with [`IpcError::OutOfOrder`] and closes):
 /// `AwaitHello` + `Hello{PROTOCOL_VERSION}` → ack, `Ready`; `AwaitHello` + `Hello{other}` →
 /// [`IpcError::UnsupportedVersion`], close; `Ready` + `Ping` → `Pong`, `Ready`; `Ready` +
-/// `Connect` / `Disconnect` / `Status` → [`Step::Tunnel`], `Ready`; `Ready` + `Subscribe` →
+/// `Connect` / `Disconnect` / `Status` / `ProbeFingerprint` → [`Step::Tunnel`], `Ready`; `Ready` + `Subscribe` →
 /// [`Step::Subscribe`], `Subscribed`; `Subscribed` + any request → [`IpcError::Malformed`], close;
 /// a decode error in any state → that error, close.
 #[derive(Debug, Clone)]
@@ -107,6 +112,12 @@ impl ServerSession {
             (ServerState::Ready, Ok(Request::Status {})) => {
                 (Step::Tunnel(TunnelCommand::Status), ServerState::Ready)
             }
+            (ServerState::Ready, Ok(Request::ProbeFingerprint { profile })) => (
+                Step::Tunnel(TunnelCommand::Probe {
+                    profile: profile.into_profile(),
+                }),
+                ServerState::Ready,
+            ),
             (ServerState::Ready, Ok(Request::Subscribe {})) => {
                 (Step::Subscribe, ServerState::Subscribed)
             }
@@ -124,7 +135,8 @@ impl ServerSession {
                     | Request::Connect { .. }
                     | Request::Disconnect {}
                     | Request::Status {}
-                    | Request::Subscribe {},
+                    | Request::Subscribe {}
+                    | Request::ProbeFingerprint { .. },
                 ),
             )
             | (ServerState::Ready, Ok(Request::Hello { .. }))
@@ -284,8 +296,20 @@ mod tests {
         Ok(Request::Subscribe {})
     }
 
+    #[expect(clippy::unnecessary_wraps, reason = "builds the session's input type")]
+    fn probe() -> Input {
+        Ok(crate::ipc::test_fixtures::probe_request())
+    }
+
+    fn tunnel_probe() -> Step {
+        Step::Tunnel(TunnelCommand::Probe {
+            profile: crate::ipc::test_fixtures::profile(),
+        })
+    }
+
     fn every_request() -> Vec<Input> {
         vec![
+            probe(),
             hello(2),
             ping(),
             connect(),
@@ -429,6 +453,22 @@ mod tests {
                 ],
             ),
         ];
+        // Task 013 T08: `ProbeFingerprint` in each session state.
+        cases.push((
+            "probe when ready, then ping",
+            vec![(hello(2), ack()), (probe(), tunnel_probe()), (ping(), pong())],
+        ));
+        cases.push((
+            "probe before hello",
+            vec![(probe(), err(IpcError::OutOfOrder))],
+        ));
+        cases.push((
+            "probe after close",
+            vec![
+                (hello(1), err(IpcError::UnsupportedVersion)),
+                (probe(), err(IpcError::OutOfOrder)),
+            ],
+        ));
         cases.push((
             "subscribe before hello",
             vec![(subscribe(), err(IpcError::OutOfOrder))],

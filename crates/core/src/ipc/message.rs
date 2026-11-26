@@ -15,19 +15,20 @@ use serde::{Deserialize, Serialize};
 
 use super::IpcError;
 use super::secret::Secret;
-use super::tunnel::{Teardown, TunnelError, TunnelState};
+use super::tunnel::{ProbeFailure, Teardown, TunnelError, TunnelState};
 use super::wire::ProfileWire;
 use crate::credentials::SessionCookie;
-use crate::profile::ProfileId;
+use crate::profile::{Fingerprint, ProfileId};
 
 /// The `type` names of [`Request`], used to tell an unknown command from a malformed frame.
-pub const KNOWN_REQUESTS: [&str; 6] = [
+pub const KNOWN_REQUESTS: [&str; 7] = [
     "Hello",
     "Ping",
     "Connect",
     "Disconnect",
     "Status",
     "Subscribe",
+    "ProbeFingerprint",
 ];
 
 /// A message from the Agent to the Helper. `Serialize` writes `type` first; decoding is
@@ -55,6 +56,12 @@ pub enum Request {
     Status {},
     /// Turns the connection into a stream of `StateChanged` and `CookieIssued` (task 008) events.
     Subscribe {},
+    /// Runs openconnect for `profile` with no secret and the never-matching `--servercert` and
+    /// replies with the Server fingerprint it printed (task 013). Has no secret field.
+    ProbeFingerprint {
+        /// The Profile, validated by 001's rules.
+        profile: ProfileWire,
+    },
 }
 
 /// A message from the Helper to the Agent.
@@ -98,6 +105,17 @@ pub enum Reply {
         profile_id: ProfileId,
         /// The cookie.
         cookie: SessionCookie,
+    },
+    /// Answers a `ProbeFingerprint`: the pin the server presented (task 013), validated by 001's
+    /// rule on decode.
+    Fingerprint {
+        /// The server's pin.
+        pin: Fingerprint,
+    },
+    /// Answers a `ProbeFingerprint`: no pin was read (task 013).
+    ProbeFailed {
+        /// Why.
+        reason: ProbeFailure,
     },
     /// Refuses a Tunnel command; the connection stays open.
     Refused {
@@ -190,6 +208,7 @@ enum Kind {
     Disconnect,
     Status,
     Subscribe,
+    ProbeFingerprint,
 }
 
 impl Kind {
@@ -201,6 +220,7 @@ impl Kind {
             "Disconnect" => Some(Self::Disconnect),
             "Status" => Some(Self::Status),
             "Subscribe" => Some(Self::Subscribe),
+            "ProbeFingerprint" => Some(Self::ProbeFingerprint),
             _ => None,
         }
     }
@@ -265,6 +285,12 @@ struct ConnectBody {
     secret: Secret,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ProbeBody {
+    profile: ProfileWire,
+}
+
 /// Decodes one request object: `Ok(None)` = a well-formed object naming an unknown command.
 struct RequestSeed;
 
@@ -317,6 +343,10 @@ impl<'de> Visitor<'de> for RequestSeed {
             Kind::Subscribe => {
                 EmptyBody::deserialize(body)?;
                 Request::Subscribe {}
+            }
+            Kind::ProbeFingerprint => {
+                let ProbeBody { profile } = ProbeBody::deserialize(body)?;
+                Request::ProbeFingerprint { profile }
             }
         }))
     }
@@ -555,6 +585,116 @@ mod tests {
             .to_string(),
             "9.8.7"
         );
+    }
+
+    /// Task 013 T06 (§8b Guard 1): `ProbeFingerprint` decodes only as `{type, profile}` with
+    /// 001's fields; the last malformed row's key is defined here.
+    #[test]
+    fn probe_request_shapes() {
+        use crate::ipc::test_fixtures::{self, probe_json, profile_json};
+        use serde_json::json;
+        let p = profile_json();
+        assert_eq!(
+            decode_request(probe_json(&p).as_bytes()),
+            Ok(test_fixtures::probe_request())
+        );
+        let with = |key: &str, value: serde_json::Value| {
+            let mut q = profile_json();
+            q[key] = value;
+            probe_json(&q)
+        };
+        let malformed = [
+            (
+                "extra secret",
+                format!(r#"{{"type":"ProbeFingerprint","profile":{p},"secret":{{"Password":"pw"}}}}"#),
+            ),
+            (
+                "extra args",
+                format!(r#"{{"type":"ProbeFingerprint","profile":{p},"args":["-x"]}}"#),
+            ),
+            (
+                "extra test-defined key",
+                format!(r#"{{"type":"ProbeFingerprint","profile":{p},"x_test_only_7f":1}}"#),
+            ),
+            ("no profile", r#"{"type":"ProbeFingerprint"}"#.to_owned()),
+            ("protocol ssh", with("protocol", json!("ssh"))),
+            ("server -s x", with("server_url", json!("-s x"))),
+            ("profile extra secret", with("secret", json!("pw"))),
+            ("bad pin in profile", with("server_fingerprint", json!("pin-sha256:abc"))),
+            (
+                "duplicate profile",
+                format!(r#"{{"type":"ProbeFingerprint","profile":{p},"profile":{p}}}"#),
+            ),
+            (
+                "type not first",
+                format!(r#"{{"profile":{p},"type":"ProbeFingerprint"}}"#),
+            ),
+            ("trailing data", format!("{} {{}}", probe_json(&p))),
+        ];
+        for (name, body) in malformed {
+            assert_eq!(
+                decode_request(body.as_bytes()),
+                Err(IpcError::Malformed),
+                "{name}"
+            );
+        }
+        for name in ["probeFingerprint", "ProbeFingerprintV2", "Probe"] {
+            let body = format!(r#"{{"type":"{name}","profile":{p}}}"#);
+            assert_eq!(
+                decode_request(body.as_bytes()),
+                Err(IpcError::UnknownCommand),
+                "{name}"
+            );
+        }
+        assert_eq!(KNOWN_REQUESTS.len(), 7);
+        assert!(KNOWN_REQUESTS.contains(&"ProbeFingerprint"));
+        // The encoded request has exactly the keys `type` and `profile`.
+        let frame = encode(&test_fixtures::probe_request()).unwrap();
+        let v: serde_json::Value = serde_json::from_slice(body(&frame)).unwrap();
+        let keys: Vec<&String> = v.as_object().unwrap().keys().collect();
+        assert_eq!(keys, ["profile", "type"]);
+    }
+
+    /// Task 013 T07: the probe replies round-trip; a pin failing 001's rule, an extra field or an
+    /// unknown reason is `Malformed`.
+    #[test]
+    fn probe_reply_shapes() {
+        const PIN: &str = "pin-sha256:47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU=";
+        let ok = format!(r#"{{"type":"Fingerprint","pin":"{PIN}"}}"#);
+        assert_eq!(
+            decode_reply(ok.as_bytes()),
+            Ok(Reply::Fingerprint {
+                pin: Fingerprint::try_from(PIN).unwrap()
+            })
+        );
+        for (wire, reason) in [
+            ("Network", ProbeFailure::Network),
+            ("Timeout", ProbeFailure::Timeout),
+            ("Shutdown", ProbeFailure::Shutdown),
+        ] {
+            let body = format!(r#"{{"type":"ProbeFailed","reason":"{wire}"}}"#);
+            assert_eq!(
+                decode_reply(body.as_bytes()),
+                Ok(Reply::ProbeFailed { reason })
+            );
+        }
+        assert_eq!(
+            decode_reply(br#"{"type":"Refused","error":"Busy"}"#),
+            Ok(Reply::Refused {
+                error: TunnelError::Busy
+            })
+        );
+        for bad in [
+            r#"{"type":"Fingerprint","pin":"pin-sha256:abc"}"#.to_owned(),
+            r#"{"type":"Fingerprint","pin":"sha1:abc"}"#.to_owned(),
+            r#"{"type":"Fingerprint"}"#.to_owned(),
+            format!(r#"{{"type":"Fingerprint","pin":"{PIN}","x":1}}"#),
+            r#"{"type":"ProbeFailed","reason":"Other"}"#.to_owned(),
+            r#"{"type":"ProbeFailed","reason":"network"}"#.to_owned(),
+            r#"{"type":"ProbeFailed","reason":"Network","x":1}"#.to_owned(),
+        ] {
+            assert_eq!(decode_reply(bad.as_bytes()), Err(IpcError::Malformed), "{bad}");
+        }
     }
 
     fn any_version() -> impl Strategy<Value = Version> {
@@ -1315,6 +1455,7 @@ mod tests {
             proptest::strategy::LazyJust::new(|| Request::Disconnect {}),
             proptest::strategy::LazyJust::new(|| Request::Status {}),
             proptest::strategy::LazyJust::new(|| Request::Subscribe {}),
+            any_profile().prop_map(|profile| Request::ProbeFingerprint { profile }),
             (any_profile(), any_password()).prop_map(|(profile, pw)| Request::Connect {
                 profile,
                 secret: Secret::Password(super::super::WirePassword::parse(pw.into()).unwrap()),
@@ -1377,6 +1518,7 @@ mod tests {
             Just(TunnelError::AlreadyConnected),
             Just(TunnelError::NotConnected),
             Just(TunnelError::SpawnFailed),
+            Just(TunnelError::Busy),
             proptest::sample::select(vec![
                 R::Pin,
                 R::VersionSpawn,
@@ -1403,6 +1545,9 @@ mod tests {
             any_state().prop_map(|state| Reply::Status { state }),
             any_state().prop_map(|state| Reply::StateChanged { state }),
             any_tunnel_error().prop_map(|error| Reply::Refused { error }),
+            any_pin().prop_map(|pin| Reply::Fingerprint { pin }),
+            proptest::sample::select(ProbeFailure::ALL.to_vec())
+                .prop_map(|reason| Reply::ProbeFailed { reason }),
         ]
     }
 

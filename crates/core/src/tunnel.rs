@@ -17,6 +17,15 @@
 //! `Starting` (before the password is written), `Stopping`, `Idle`, `Exited` and a second failure
 //! signal — changes nothing and adds one to [`Machine::ignored_signals`].
 //!
+//! The fingerprint probe (task 013) shares the one slot: `Idle` / `Exited` + `Probe` → `Probing`
+//! ([`Effect::StartProbe`]); `Probe` in `Starting` / `Running` / `Stopping` → `AlreadyConnected`;
+//! `Probe` or `Connect` in `Probing` → `Busy`; `Disconnect` in `Probing` → `NotConnected`;
+//! `Status` in `Probing` → `Idle`; `Shutdown` in `Probing` → [`Effect::StopProbe`], and its
+//! `ProbeFinished` then replies `ProbeFailed { Shutdown }` and ends the shutdown;
+//! `ProbeFinished` replies `Fingerprint`, `ProbeFailed` or `Refused` by [`ProbeEnd`] and goes to
+//! `Idle`. Signals, deadlines, start results and child exits in `Probing`, and `ProbeFinished` in
+//! any other phase, change nothing. `Probing`'s wire state is `Idle`.
+//!
 //! Wire states ([`Machine::status`]): `Idle`; `Starting` and `Running` without an address →
 //! `Connecting`; `Running` with one → `Connected`; `Stopping` → `Disconnecting`; `Exited`. After
 //! each input whose transition changes the wire state, [`Machine::handle`] returns
@@ -27,16 +36,33 @@ use std::time::Duration;
 
 use crate::credentials::SessionCookie;
 use crate::ipc::{
-    ExitKind, ExitReason, Reply, Teardown, TunnelError, TunnelState, UnavailableReason,
+    ExitKind, ExitReason, ProbeFailure, Reply, Teardown, TunnelError, TunnelState,
+    UnavailableReason,
 };
 use crate::openconnect::Signal;
-use crate::profile::ProfileId;
+use crate::profile::{Fingerprint, ProfileId};
 
 /// How long the teardown waits after SIGINT before sending SIGTERM.
 pub const SIGINT_WAIT: Duration = Duration::from_secs(10);
 
 /// How long the teardown waits after SIGTERM before sending SIGKILL.
 pub const SIGTERM_WAIT: Duration = Duration::from_secs(5);
+
+/// How long a fingerprint probe waits for openconnect's mismatch line after the spawn (task 013).
+pub const PROBE_DEADLINE: Duration = Duration::from_secs(20);
+
+/// How a fingerprint probe ended (closed list, task 013).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ProbeEnd {
+    /// openconnect printed the server's pin on a `--servercert` mismatch.
+    Pin(Fingerprint),
+    /// No pin was read.
+    Failed(ProbeFailure),
+    /// `verify()` refused.
+    Unavailable(UnavailableReason),
+    /// The spawn failed; no child exists.
+    SpawnFailed,
+}
 
 /// Identifies the caller of one command; its reply carries the same ticket.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -109,6 +135,13 @@ pub enum Input {
     },
     /// The teardown timer for this stage ran out.
     Deadline(Stage),
+    /// A `ProbeFingerprint` (task 013).
+    Probe {
+        /// The caller.
+        ticket: Ticket,
+    },
+    /// The probe task ended (task 013).
+    ProbeFinished(ProbeEnd),
     /// openconnect printed a line the parser recognized.
     Signal {
         /// What it means.
@@ -130,6 +163,10 @@ pub enum Effect {
     },
     /// Start the parked `Connect`: verify, spawn, write the secret.
     Start,
+    /// Start the parked probe: verify, spawn with no secret (task 013).
+    StartProbe,
+    /// Stop the running probe (the Helper is stopping; task 013).
+    StopProbe,
     /// Send this stage's signal to the child the actor holds.
     Signal(Stage),
     /// Arm the one teardown timer for this stage (replacing any other).
@@ -178,6 +215,10 @@ enum Phase {
         reason: ExitReason,
         at: u64,
         was_connected: bool,
+    },
+    Probing {
+        connector: Ticket,
+        shutdown: bool,
     },
 }
 
@@ -256,8 +297,56 @@ impl Machine {
             ),
             (
                 p @ (Phase::Starting { .. } | Phase::Running { .. } | Phase::Stopping { .. }),
-                Input::Connect { ticket, .. },
+                Input::Connect { ticket, .. } | Input::Probe { ticket },
             ) => (p, vec![refused(ticket, TunnelError::AlreadyConnected)]),
+
+            // The fingerprint probe (task 013).
+            (Phase::Idle | Phase::Exited { .. }, Input::Probe { ticket }) => (
+                Phase::Probing {
+                    connector: ticket,
+                    shutdown: false,
+                },
+                vec![Effect::StartProbe],
+            ),
+            (p @ Phase::Probing { .. }, Input::Probe { ticket } | Input::Connect { ticket, .. }) => {
+                (p, vec![refused(ticket, TunnelError::Busy)])
+            }
+            (p @ Phase::Probing { .. }, Input::Disconnect { ticket }) => {
+                (p, vec![refused(ticket, TunnelError::NotConnected)])
+            }
+            (Phase::Probing { connector, .. }, Input::Shutdown) => (
+                Phase::Probing {
+                    connector,
+                    shutdown: true,
+                },
+                vec![Effect::StopProbe],
+            ),
+            (
+                Phase::Probing {
+                    connector,
+                    shutdown: false,
+                },
+                Input::ProbeFinished(end),
+            ) => (Phase::Idle, vec![reply(connector, probe_reply(end))]),
+            (
+                Phase::Probing {
+                    connector,
+                    shutdown: true,
+                },
+                Input::ProbeFinished(_),
+            ) => (
+                Phase::Idle,
+                vec![
+                    reply(
+                        connector,
+                        Reply::ProbeFailed {
+                            reason: ProbeFailure::Shutdown,
+                        },
+                    ),
+                    Effect::ShutdownDone,
+                ],
+            ),
+            (p, Input::ProbeFinished(_)) => (p, vec![]),
 
             // The start finished.
             (
@@ -629,6 +718,20 @@ impl Machine {
     }
 }
 
+/// The reply to a probe's caller by how it ended (closed: no default arm).
+fn probe_reply(end: ProbeEnd) -> Reply {
+    match end {
+        ProbeEnd::Pin(pin) => Reply::Fingerprint { pin },
+        ProbeEnd::Failed(reason) => Reply::ProbeFailed { reason },
+        ProbeEnd::Unavailable(reason) => Reply::Refused {
+            error: TunnelError::OpenconnectUnavailable { reason },
+        },
+        ProbeEnd::SpawnFailed => Reply::Refused {
+            error: TunnelError::SpawnFailed,
+        },
+    }
+}
+
 /// The `Exited` reason a failure signal sets; `None` for `Connected` (closed: no default arm).
 fn reason_of(signal: Signal) -> Option<ExitReason> {
     match signal {
@@ -642,7 +745,7 @@ fn reason_of(signal: Signal) -> Option<ExitReason> {
 
 fn state_of(phase: &Phase) -> TunnelState {
     match phase {
-        Phase::Idle => TunnelState::Idle {},
+        Phase::Idle | Phase::Probing { .. } => TunnelState::Idle {},
         Phase::Starting { profile_id, .. }
         | Phase::Running {
             profile_id,
@@ -1490,7 +1593,146 @@ mod tests {
         for (i, s) in every_signal().into_iter().enumerate() {
             v.push(sig(s, i as u64 % 2));
         }
+        v.push(Input::Probe { ticket: T2 });
+        for e in every_probe_end() {
+            v.push(Input::ProbeFinished(e));
+        }
         v
+    }
+
+    fn every_probe_end() -> Vec<ProbeEnd> {
+        vec![
+            ProbeEnd::Pin(pin()),
+            ProbeEnd::Failed(ProbeFailure::Network),
+            ProbeEnd::Failed(ProbeFailure::Timeout),
+            ProbeEnd::Failed(ProbeFailure::Shutdown),
+            ProbeEnd::Unavailable(UnavailableReason::Pin),
+            ProbeEnd::SpawnFailed,
+        ]
+    }
+
+    fn probe(t: Ticket) -> Input {
+        Input::Probe { ticket: t }
+    }
+
+    /// Task 013 T10: the probe rows of the module docs, each from its phase.
+    #[test]
+    #[allow(clippy::too_many_lines, reason = "one flat table")]
+    fn probe_transition_table() {
+        let fp = |p: Fingerprint| Reply::Fingerprint { pin: p };
+        let failed = |reason| Reply::ProbeFailed { reason };
+        let mut cases: Vec<Case> = vec![
+            (
+                "idle probe, pin",
+                vec![
+                    (probe(T1), vec![Effect::StartProbe]),
+                    (
+                        Input::ProbeFinished(ProbeEnd::Pin(pin())),
+                        vec![r(T1, fp(pin()))],
+                    ),
+                ],
+                IDLE,
+            ),
+            (
+                "probe slot: busy, not connected, idle status",
+                vec![
+                    (probe(T1), vec![Effect::StartProbe]),
+                    (probe(T2), vec![no(T2, TunnelError::Busy)]),
+                    (connect(T3), vec![no(T3, TunnelError::Busy)]),
+                    (
+                        Input::Disconnect { ticket: T2 },
+                        vec![no(T2, TunnelError::NotConnected)],
+                    ),
+                    (Input::Status { ticket: T3 }, vec![status_reply(T3, IDLE)]),
+                    (sig(Signal::AuthFailed, 1), vec![]),
+                    (Input::Deadline(Stage::Int), vec![]),
+                    (started(), vec![]),
+                    (gone(ExitKind::Code(1)), vec![]),
+                    (
+                        Input::ProbeFinished(ProbeEnd::Failed(ProbeFailure::Timeout)),
+                        vec![r(T1, failed(ProbeFailure::Timeout))],
+                    ),
+                    // The slot is free again.
+                    (connect(T2), vec![Effect::Start, p(conn())]),
+                ],
+                conn(),
+            ),
+            (
+                "shutdown during probe",
+                vec![
+                    (probe(T1), vec![Effect::StartProbe]),
+                    (Input::Shutdown, vec![Effect::StopProbe]),
+                    (
+                        Input::ProbeFinished(ProbeEnd::Failed(ProbeFailure::Network)),
+                        vec![r(T1, failed(ProbeFailure::Shutdown)), Effect::ShutdownDone],
+                    ),
+                ],
+                IDLE,
+            ),
+            (
+                "probe while starting, running, stopping",
+                vec![
+                    (connect(T1), vec![Effect::Start, p(conn())]),
+                    (probe(T2), vec![no(T2, TunnelError::AlreadyConnected)]),
+                    (started(), vec![connecting(T1)]),
+                    (probe(T2), vec![no(T2, TunnelError::AlreadyConnected)]),
+                    (Input::Disconnect { ticket: T3 }, int_on()),
+                    (probe(T2), vec![no(T2, TunnelError::AlreadyConnected)]),
+                ],
+                DISC,
+            ),
+            (
+                "exited then probe publishes idle",
+                with_prefix(
+                    run_from_running(),
+                    vec![
+                        (gone(ExitKind::Code(1)), vec![p(exited(ExitKind::Code(1)))]),
+                        (probe(T2), vec![Effect::StartProbe, p(IDLE)]),
+                    ],
+                ),
+                IDLE,
+            ),
+            (
+                "probe finished outside probing: ignored",
+                vec![(Input::ProbeFinished(ProbeEnd::Pin(pin())), vec![])],
+                IDLE,
+            ),
+        ];
+        for (end, want) in [
+            (
+                ProbeEnd::Failed(ProbeFailure::Network),
+                failed(ProbeFailure::Network),
+            ),
+            (
+                ProbeEnd::Unavailable(UnavailableReason::VersionTimeout),
+                Reply::Refused {
+                    error: TunnelError::OpenconnectUnavailable {
+                        reason: UnavailableReason::VersionTimeout,
+                    },
+                },
+            ),
+            (
+                ProbeEnd::SpawnFailed,
+                Reply::Refused {
+                    error: TunnelError::SpawnFailed,
+                },
+            ),
+        ] {
+            cases.push((
+                "probe end mapping",
+                vec![
+                    (probe(T1), vec![Effect::StartProbe]),
+                    (Input::ProbeFinished(end), vec![r(T1, want)]),
+                ],
+                IDLE,
+            ));
+        }
+        check(cases);
+        // A signal in `Probing` is counted as ignored.
+        let mut m = Machine::new();
+        m.handle(probe(T1));
+        m.handle(sig(Signal::CertMismatch { pin: pin() }, 1));
+        assert_eq!(m.ignored_signals(), 1);
     }
 
     /// T11 (006): `Idle` and `Exited` never emit a signal, whatever comes in.
@@ -1522,6 +1764,32 @@ mod tests {
     proptest! {
         /// T15: each input yields `Publish(s)` exactly when the wire state changed, `s` is the new
         /// state, and it is the last effect.
+        #[test]
+        /// Task 013 T11: one child at a time — `StartProbe` only from `Idle`/`Exited`, and
+        /// neither `Start` nor `StartProbe` while the other's run holds the slot.
+        #[test]
+        fn proptest_one_child_at_a_time(
+            picks in proptest::collection::vec(0usize..64, 0..80),
+        ) {
+            let inputs = every_input();
+            let mut m = Machine::new();
+            for i in picks {
+                let before = m.status();
+                let probing = matches!(m.phase, Phase::Probing { .. });
+                let tunnel = matches!(
+                    m.phase,
+                    Phase::Starting { .. } | Phase::Running { .. } | Phase::Stopping { .. }
+                );
+                let effects = m.handle(inputs[i % inputs.len()].clone());
+                if effects.contains(&Effect::StartProbe) {
+                    prop_assert!(!probing && !tunnel, "{:?}", before);
+                }
+                if effects.contains(&Effect::Start) {
+                    prop_assert!(!probing && !tunnel, "{:?}", before);
+                }
+            }
+        }
+
         #[test]
         fn proptest_publish_iff_changed(
             picks in proptest::collection::vec(0usize..24, 0..60),
