@@ -309,7 +309,7 @@ Status at 8c2b274 (round 1 build, `run: quick`): `pass` = in the final run's 694
 | T52 | §4c keys, §13 accessibility                                              | `agent/src/ui/trust_view.rs` tests :: `keys_and_labels`                                                                                                                    | headless egui: Enter → `[Cancel]`; Escape → `[Cancel]`; Tab to `Trust and Connect` + Space → `[Trust]`; Tab + Enter → `[Cancel]`; AccessKit nodes with names `Trust and Connect`, `Cancel`, `Server fingerprint`; pin field text = pin and not editable; Replace: `Trust New Key` disabled until checkbox, checkbox labelled `Replace the pinned key for Work`                                          | pass |
 | T53 | invariant No personal data in logs                                       | `trust_flow.rs` :: `trust_logs_carry_ids_only` + T34                                                                                                                       | captured Agent logs hold the Profile id and kinds; not the name, host or pin                                                                                                                                                                                                                                                                                                                            | pass |
 | T54 | `NSAlert` critical adapter                                               | —                                                                                                                                                                          | `N/A — platform/ adapter (app.md: excluded from coverage, checked by reading); the controller's use is T41 through the Desktop fake; QA §11`                                                                                                                                                                                                                                                            | N/A     |
-| T55 | §9b 012 dialog connect, §8 012 row                                       | —                                                                                                                                                                          | `N/A — 012 not merged (status Ready); Known limit 7`                                                                                                                                                                                                                                                                                                                                                    | N/A     |
+| T55 | §9b 012 dialog connect, §8 012 row (Known limit 7, now covered) | `agent/tests/trust_flow.rs` :: `prompt_connect_of_a_pinless_profile_probes_first` | red: the prompt's `Connect` of a Profile whose pin was cleared sends `Connect` with the typed password; green: one `ProbeFingerprint`, no `Connect`, no frame contains the password, no Keychain `get`/`set`, the prompt closes, the first-use view opens | pass (2fc5f58; added in merge 6c308b1) |
 | T56 | checklist Roles / Deny by default                                        | T33                                                                                                                                                                        | the one peer role: allowed uid served, other uid `PeerRejected`                                                                                                                                                                                                                                                                                                                                         | pass |
 | T57 | checklist Boundaries                                                     | T26 (deadline both sides), T29 (1 runs / 2nd refused), T06 (frame at the limit via existing `frame_of_exactly_max_len_is_served` unchanged)                                | —                                                                                                                                                                                                                                                                                                                                                                                                       | pass |
 | T58 | checklist External failure                                               | T26, T27, T31, T35, T36, T43, T48                                                                                                                                          | clean error, no partial state (repo unchanged; slot freed: T30)                                                                                                                                                                                                                                                                                                                                         | pass |
@@ -519,3 +519,109 @@ Redone in full after the plan fix.
 | 7 Doc fixes           | pass                 | searches under _Doc fixes_ plus `grep -rn "Busy" docs crates/*/src` (none before), `grep -rn "server_fingerprint: f.fingerprint" crates` (form.rs:302 → behaviour moves to the worker, D25), `grep -rn "Refused{SpawnFailed}" crates/agent/src` (connect.rs, reconnect.rs docs → D23, D24); architecture.md:23 = D20 (applied)                                                                                                                           |
 | 8 Outbound order      | pass                 | Connect frame built by `connect_frame` from a `PinnedProfile` before the socket; `Job::Pin` and Save re-read the stored Profile before their one write; no job waits                                                                                                                                                                                                                                                                                     |
 | 9 Stale text          | pass                 | rulings R1–R7 accepted in the review; round 1; no "open decision"; Rust idioms only; no API contract                                                                                                                                                                                                                                                                                                                                                     |
+
+## Fix Round 2
+
+Review logs `013-log-rev-r1.md` and `013-log-rev-r1-sec.md` (both FAIL, the same F1 and F2);
+`size: full`, `approach: change`. Merge of `origin/dev` (task 012, 033) first: 6c308b1.
+
+### Merge with task 012 (6c308b1)
+
+| item | resolution |
+| --- | --- |
+| 012's dialog connect (R7, Known limit 7) | `Controller::connect(id, click, source)` is the one spawn point of the menu's and the prompt's `Connect`; it calls `trust_model::route`: `Connect(pinned)` → `connect_task(pinned, source)` (`connect_frame` with a `PinnedProfile`); `Probe(profile)` → `probe_task`, `source` dropped unread (no Keychain read; a typed `Password` is zeroized). |
+| a probe's outcome and the prompt | `on_probe_done` feeds the click's outcome (`AwaitingTrust` for a pin) to the menu model **and** the prompt; `PromptState::on_connect_outcome` gains `AwaitingTrust` → close (its table row "its click's outcome other than `Sent`" already covers it). |
+| freezes | the menu's Profile items freeze while the trust flow **or** the prompt is open (`trust_busy \|\| prompt_open`). |
+| 012 tests | `password_prompt_flow.rs` seeds Work and Home with a stored pin (they test the prompt, not the probe). |
+| union-merged docs | `requirements.md` (no doubled FR rows: `grep -oE "^\| (FR\|NFR)-…" \| sort \| uniq -d` empty), `app.md`, `process-metrics.md`, roadmap, README: no doubled rows. |
+
+### Approach pick
+
+| finding | pick | why |
+| --- | --- | --- |
+| F1 probe path | **safe by construction** | `ProbeOutcome::Pin { id, server, pin }` and `TrustInput::ProbePin { id, server, pin }` carry the server read from the same `Profile` value the probe request carries; `Subject::presented_by(profile, server)` is the trust flow's only subject constructor and returns `None` unless the Profile's current server is that server; `StorePin.server` is the subject's server, so the worker CAS compares the stored server with the presenter. |
+| F1 `Exited` sibling | **closed list + stated limits** | the Helper's `Exited` carries no server (changing the IPC contract is out of scope), so the presenter is the one server of the Agent's `Connect` frames of `p` since `p`'s last `Exited` or user `Disconnect`; `connect_frame` (the one builder) announces each frame (`UiMsg::ConnectBuilt`) before it returns, on the main thread's one FIFO queue, so the announcement precedes every state of its Tunnel. No frame or two servers → no presenter → nothing opens. Residual race: Known limit 17. |
+| F2 | **safe by construction** | `take_default_keys` removes every `Event::Key` whose key is `Enter` or `Escape`, matched on the key only (no modifier pattern, `pressed`/`repeat` ignored), before any widget runs; egui's keyboard press of a focused button reads only those events (`key_pressed(Key::Enter)` over `events`), so no modifier set reaches it. Default branch: the `retain` closure's `Event::Key { key: Enter \| Escape, .. } => false` arm has no guard; every other event is kept unchanged (`_ => true`). |
+
+### F1 — sibling table (class: a trust decision bound to the Profile id instead of the server that presented the key)
+
+| # | shape | before | after | test |
+| --- | --- | --- | --- | --- |
+| 1 | probe, server unchanged | dialog for A | dialog for A, store for A | T13b row 1 |
+| 2 | probe, server edited before `ProbeDone` | dialog for B with A's pin | no dialog, `Notice(PinNotSaved)`, nothing stored | T13b row 2, T48b (agent, the review's probe) |
+| 3 | probe, edited and edited back | dialog | dialog for A | T13b row 3 |
+| 4 | probe, Profile deleted / pinned meanwhile | nothing | nothing | T13b rows 4–5, T13 |
+| 5 | `Exited{CertMismatch}`, frame for the current server | alert | alert, Trust New Key stores for A | T13b row 6, T48c `Connected`, T41 |
+| 6 | `Exited{CertMismatch}`, server edited while connected | alert, B stored with A's pin | nothing | T13b row 7, T48c `EditedWhileConnected` |
+| 7 | `Exited{CertUntrusted}` pinless, server edited while connected | first-use for B | nothing | T13b row 8, T48c (untrusted) |
+| 8 | `Exited{CertUntrusted}` pinless, frame for the current server | first-use | first-use for A | T13b row 9, T42 |
+| 9 | certificate `Exited` with no `Connect` this run (Agent restart) | alert / first-use | nothing | T13b row 10, T48c `NoConnect` |
+| 10 | frames for two (or three) servers | — | nothing | T13b rows 11–12 |
+| 11 | the same server twice | — | alert | T13b row 13 |
+| 12 | user `Disconnect` of `p`, then a certificate exit | alert | nothing | T13b row 14, T48c `Disconnected` |
+| 13 | a non-certificate `Exited` of `p` in between | — | nothing (it took the frame) | T13b row 15 |
+| 14 | frame of an unlisted Profile | — | nothing | T13b row 16 |
+| 15 | `Disconnect` of another Profile | — | alert (keeps `p`'s frame) | T13b row 17 |
+| 16 | re-sent `Exited` (same `(p, at)`) | one alert | one alert; the next frame is kept for the next exit | T13b `resent_exit_keeps_the_next_frame` |
+| 17 | edited and edited back while connected | alert | alert | T48c `EditedBack` |
+
+### F2 — sibling table (class: a key filter matched with a narrower modifier rule than the widget's own key handling)
+
+| # | shape (trust window) | before | after | test |
+| --- | --- | --- | --- | --- |
+| 1–9 | Return with none, Shift, Alt, Ctrl, Command, Mac Cmd, Command+Shift, Ctrl+Alt+Shift, every flag (a `Modifiers` built in the test) | Ctrl/Command sets: `Trust` | `[Cancel]` | T52b `default_keys_cancel_whatever_the_modifiers` |
+| 10–18 | Escape with the same 9 sets | Ctrl/Command: nothing | `[Cancel]` | T52b |
+| × 3 | each on: first-use trust focused, replace (ticked) `Trust New Key` focused, nothing focused | — | — | T52b |
+| 19 | repeated press (`repeat: true`, Command) | — | `[Cancel]` | T52b |
+| 20 | release only | — | nothing | T52b |
+| 21 | the filter on a raw input defined in the test: Return/Escape go, Space, Tab, text, pointer stay | — | — | T52b `take_default_keys_keeps_only_other_events` |
+
+App-wide class check: `grep -rn "consume_key\|key_pressed\|Key::Enter\|Key::Escape" crates/agent/src`: `prompt_view.rs` (012; plain Return/Escape only by its stated closed rule — a modified Return keeps egui's handling on purpose: it connects, it never trusts or deletes); `settings_view.rs:141` (Enter commits a text field), `:342` and `:494` (the Settings prompts: `key_pressed` with any modifiers, the same rule as egui's). None is a trust decision; no change (note for the orchestrator).
+
+### Test rows added or changed
+
+| # | source | test | assertion | status |
+| --- | --- | --- | --- | --- |
+| T13b | F1 (G2), both paths | `core/src/trust_model/tests.rs` :: `pin_is_paired_with_its_presenter`, `resent_exit_keeps_the_next_frame` | rows above; red: rows 2, 6, 7, 9, 12 open a view/alert or store for B; green: as the table | pass |
+| T48b | F1 probe path, the review's permanent probe | `agent/tests/trust_flow.rs` :: `server_edited_during_the_probe_is_not_trusted_for_the_new_server` | probe held at the fake, server saved as `other.example.com`, probe released with P: no view, no wish, status `Error: the server fingerprint could not be saved`, `Trust` → no `Pin` job, no stored pin, no `Connect`, menu not frozen | pass |
+| T48c | F1 `Exited` path | `trust_flow.rs` :: `certificate_exit_is_paired_with_the_connected_server` | 5 `Before` rows × {`CertMismatch`, `CertUntrusted`}: alert only for `Connected`, `EditedBack`; never a view, a `Pin` job or a changed pin | pass |
+| T52b | F2 | `agent/src/ui/trust_view.rs` tests :: `default_keys_cancel_whatever_the_modifiers`, `take_default_keys_keeps_only_other_events` | red (checked with the round-1 filter): `ctrl Enter first use, trust focused` → `[Trust]`; green: `[Cancel]` on every row | pass |
+| T55 | merge (012) | `trust_flow.rs` :: `prompt_connect_of_a_pinless_profile_probes_first` | above | pass |
+| T61 | F1 announce | `connect.rs` :: `connect_frame_carries_the_pin` (+ `ConnectBuilt` once, with id and server) | pass |
+| T64 | F1 announce (reconnect) | `reconnect_tests.rs` :: `attempt_secret_follows_next_auth` (+ `ConnectBuilt` per attempt) | pass |
+| T35 | `Pin` carries the server | `probe.rs` :: `probe_outcome_table`, `probe_task_sends_no_secret_and_returns_the_pin` | pass |
+| T16, T41, T42 | changed | an `Exited` now needs the Agent's `Connect` first: T16 notes frames, T41 connects again before its second exit, T42 connects then clears the pin in Settings | pass |
+
+### Known limits (changed or added)
+
+7. (replaced) Covered: the prompt's `Connect` goes through `Controller::connect` / `route` (T55).
+9. (replaced) A certificate `Exited` is shown once per `(Profile, exit time)` per Agent run; after an Agent restart (or for an `Exited` of a `Connect` the Agent did not build), it opens no alert or dialog — the menu still shows its exit reason.
+17. (new) The `Exited` presenter is the one server of the Agent's `Connect` frames of `p` since `p`'s last `Exited` or user `Disconnect`, not a server the Helper reports. It is wrong only if a previous Tunnel's `Exited` of `p` is handled after a new frame of `p` was announced and a second frame of `p` for another server is announced before the new Tunnel's own exit (a server edit and a second click inside that window; the Helper refuses the second frame `AlreadyConnected`). A wrong presenter never stores without the user's two-step `Trust New Key` and the worker's CAS on that server.
+18. (new) Frames whose Tunnel ended without an `Exited` of `p` and without the user's `Disconnect` (the Helper restarted, `HelperDown`) stay noted; a later frame for another server then makes two servers, and that certificate exit opens nothing (fails closed, no alert).
+19. (new) The prompt and the trust window can both be open (a prompt opened by a Reconnect give-up while the trust window is open); a trusted connect while the prompt is open is refused by the frozen menu (nothing connects; the prompt's own `Connect` then uses the stored pin).
+
+### Doc fixes (for the orchestrator; I don't edit the task doc)
+
+| file:line | old | new |
+| --- | --- | --- |
+| `docs/03-backlog/tasks/p01-mvp/013-server-fingerprint-pinning-on-first-connect-with-a-loud-mismatch-warning.md:126` (§8 limit 7) and `:174` (§8b list 7) | `7. 012's dialog connect is not merged; …before reading a password.` | `7. 012's dialog connect goes through \`Controller::connect\` / \`route\`: a Profile with no stored pin probes and opens the trust dialog first; the typed password is dropped unsent (T55).` |
+| same file `:128` (§8 limit 9) and `:176` (§8b list 9) | `…after an Agent restart the same \`Exited\` (first state) alerts again.` | `…after an Agent restart, a certificate \`Exited\` of a \`Connect\` this Agent run did not build opens no alert or dialog (the menu still shows the exit reason).` |
+| same file §8 (append after limit 16) | — | limits 17–19 above |
+| same file §2 `:49` | `\`CertUntrusted\` with no stored pin (self-signed server, probe path skipped by a race) → handled the same as a probe result: the trust dialog with that pin.` | `… → the trust dialog with that pin, when the Agent's one \`Connect\` frame of that Profile since its last exit was for its current server (Known limit 9, 17).` |
+| same file §4c `:65` | `Return and Escape both choose \`Cancel\` (the default)` | `Return and Escape, with any modifiers, both choose \`Cancel\` (the default)` |
+| `013-log-plan.md:247` (G2 row) | `Keys: the view consumes Return/Escape → \`Cancel\`.` … `for the server it was presented by` | `Keys: \`take_default_keys\` removes every Return/Escape event whatever its modifiers → \`Cancel\`.` … `for the server that presented it (probe: the probed server; \`Exited\`: the one server of the Agent's frames since the last exit, Known limit 17)` |
+| `013-log-plan.md:218` | `\`Key::Enter\` and \`Key::Escape\` (\`input_mut(\|i\| i.consume_key(..))\`) → \`Cancel\`` | `every \`Key::Enter\` / \`Key::Escape\` event, whatever its modifiers (\`take_default_keys\`) → \`Cancel\`` |
+
+### Self-review (redone for round 2)
+
+| item | result | evidence |
+| --- | --- | --- |
+| 1 Guards and refusals | pass | G2 probe: `Subject::presented_by` → `None` → `Idle` + `Notice(PinNotSaved)` (T13b row 2, T48b); G2 `Exited`: no single presenter → `Idle`, no effect (T13b rows 9–16); G2 keys: `take_default_keys` `retain` arm without a guard (T52b with a `Modifiers` built in the test) |
+| 2 Kinds | pass | `TrustInput` gains `ConnectBuilt`, `UserDisconnect` (both: no state change, no effect, every state — T13b); `ProbeOutcome::Pin` is a struct variant; `UiMsg::ConnectBuilt` sent only by `connect_frame` (`grep -rn "ConnectBuilt" crates/agent/src`: connect.rs, controller.rs, mod.rs) |
+| 3 Locks | N/A — no lock added | the presenter record lives in `TrustModel` on the main thread; ordering by the one `UiSink` queue |
+| 4 Tests | pass | Test rows above; F1/F2 sibling tables ≥ 5 shapes each, parametrized |
+| 5 Known limits | pass | 7, 9 replaced; 17–19 added; Doc fixes rows carry them to §8 |
+| 6 Siblings | pass | `grep -rn "connect_frame\|Request::Connect" crates/agent/src` → `connect.rs` (user, prompt, trusted connect) and `reconnect.rs` (attempts), both announce; `grep -rn "Subject {\|Subject::" crates/core/src/trust_model` → only `presented_by`; `grep -rn "consume_key\|key_pressed" crates/agent/src` → class sweep above |
+| 7 Doc fixes | pass | `grep -rn "Return and Escape\|presented by\|consume_key\|Known limit 7\|alerts again" docs README.md crates/*/src` → rows above; module docs of `trust_model`, `trust_view`, `probe`, `connect`, `controller` updated in 2fc5f58 |
+| 8 Outbound order | pass | `connect_frame`: encode first, announce only on success, then the caller writes; nothing is announced on an encode error |
+| 9 Stale text | pass | round 2; no open decision |
