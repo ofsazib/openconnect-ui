@@ -57,3 +57,64 @@ Files edited (code commits d57940e, 69af9c3): `Cargo.toml`, `Cargo.lock`, `READM
 | claims list                                      | `app.md:175` (allowed only in `login_item.rs` and `power.rs`) — cleared by the compiler (as `Cargo.toml:66`)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
 | claims list                                      | the 84 remaining lines are in task log files (`014-log-plan.md`, review logs): plan text, cleared by the Test Table rows they name                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 | Top-FAIL check (3 likely findings, probed)       | (1) a late `Suspended` after `Cancel` / `Disconnect` → probed by T-G1a–e (pass); (2) the debounce racing the fake clock in flow tests → fixed: tests order clock moves after the driver logged `network_sample` (`wait_logged`), no sleeps for the ordering; (3) a guard's default branch: `Kick` in any unlisted phase → `NotConnected` (`suspend_and_kick_state_matrix` over 9 phases), an unknown interface name defined in the test (`zz9`) → `Ignored` (`path_sample_classify_table`), an unknown extra key (`x_test_only_014`) → `Malformed`                                                                                                                                                                                                                                                                                                            |
+
+## Post-merge fix (origin/dev 033 + 012)
+
+run: quick · mode: build (post-merge) · merges: 200fbfe (033), 89ed02b (012) · last code commit: 789e27d
+
+### Commands run
+
+| command | exit | SHA |
+| --- | --- | --- |
+| `cargo check --workspace --all-targets` (merged tree, before the fix: E0004 `Suspended` not covered at `password_prompt/mod.rs:495,504`, `ui_model/mod.rs:453`; E0063 `password_prompt_flow.rs:106` missing `monitors`, `suspend_wait`) | 101 | 98d6568 |
+| red check: `begin_prompt_connect` without `Suspended` → `prompt_connect_from_suspended` and `begin_prompt_connect_in_suspended` fail | 101 | 789e27d + uncommitted (reverted) |
+| `make x CMD="cargo fmt --all --check && cargo clippy --workspace --all-targets --all-features --locked -- -D warnings && cargo check --workspace --all-targets --all-features --locked && cargo check --workspace --all-targets --no-default-features --locked && cargo test -p ocui-core --lib -- password_prompt:: ui_model:: && cargo test -p agent --test password_prompt_flow && cargo test -p agent --lib ui::controller"` (61 + 19 passed) | 0 | 789e27d |
+| `make x CMD="cargo nextest run -p agent --test menu_flow --test reconnect_flow --test settings_flow --test off_main_thread --test password_prompt_flow && cargo nextest run -p ocui-core --lib -E 'test(/reconnect::\|tunnel\|password_prompt::\|ui_model::/)'"` (85 + 125 passed) | 0 | 789e27d |
+| `make security` (all scanners passed) | 0 | 789e27d |
+| `node scripts/claims-scan.mjs` (107 lines, the same set as above; none in the files this fix edits) | 0 | 789e27d |
+
+Files edited: `crates/core/src/password_prompt/mod.rs`, `crates/core/src/password_prompt/tests.rs`, `crates/core/src/ui_model/mod.rs`, `crates/core/src/ui_model/prompt_tests.rs`, `crates/agent/src/ui/controller.rs` (shutdown doc only), `crates/agent/tests/password_prompt_flow.rs`.
+
+### Decisions
+
+| input | password prompt (`PromptState::on_state`) | user attempt (`UiModel::attempt_on_state`) |
+| --- | --- | --- |
+| `Suspended` (any Profile), prompt `Editing` | unchanged (typed text, Remember kept; no tunnel runs, like `Idle`/`Exited`) | — |
+| `Suspended` (any Profile), before the attempt's `Connecting` | unchanged (start state re-sent) | kept (start state re-sent) |
+| `Suspended{p}` after `Connecting{p}` | closes (`Outcome`), password dropped, no `Store`, no reopen | cleared, no `AskPassword` |
+| `Suspended{q}` (another Profile) after `Connecting{p}` | closes (`TunnelBusy`) | cleared, no `AskPassword` |
+| `begin_prompt_connect` with state `Suspended` | — | allowed (the menu Connect is enabled there; the Helper accepts `Connect` from `Suspended`, `tunnel.rs:307`) |
+| `GaveUp{AuthFailed}` while the state is `Suspended` | — | no ask (`password_prompt_skipped`); asks only after the wake run's own `Exited{p, AuthFailed}` (a real rejection, 012 source 3) |
+
+### Test table (added rows)
+
+| source | test | status |
+| --- | --- | --- |
+| S1 prompt × `Suspended` | `password_prompt::tests::suspended_never_reopens`; `Suspended{P1,P2}` added to `message_filter_table`, `start_state_before_connecting_ignored`, `store_only_for_remember_and_connected` (T04) and the T04b proptest states | pass |
+| S2 attempt × `Suspended` | `ui_model::prompt_tests::suspended_never_asks` | pass |
+| S3 sleep views, give-up in `Suspended` | `ui_model::prompt_tests::sleep_views_and_suspended_give_up_ask_nothing` | pass |
+| S4 prompt click from `Suspended` | `ui_model::prompt_tests::begin_prompt_connect_in_suspended` | pass |
+| S5 end to end | `password_prompt_flow::prompt_connect_from_suspended` (fake Helper, real driver) | pass |
+
+### Not run
+
+| what | why |
+| --- | --- |
+| `make test`, `test-related`, preflight | run: quick |
+| `cargo test -p agent --test menu_flow` (shared process) | `no_secret_or_personal_data_in_logs_or_other_frames` fails 3/3 under `cargo test` on unmodified origin/dev too (thread-scoped log capture across parallel tests); passes under nextest (process per test, what `make test` uses) — row above |
+
+### Class sweep
+
+| finding | class | siblings checked | fixed / tested |
+| --- | --- | --- | --- |
+| 012 matches without `Suspended` | `TunnelState` handling written before 014 | `grep -rn "TunnelState::Exited { .. }" crates/*/src`: `password_prompt/mod.rs` (2), `ui_model/mod.rs` `attempt_on_state`, `begin_prompt_connect`, `active`, `on_state` `ended`, status line; `reconnect/mod.rs` (014's own) | fixed: the three E0004 sites and `begin_prompt_connect`; the rest already list `Suspended` |
+| `ControllerDeps` literal missing 014 fields | struct literals gaining fields | `grep -rn "ControllerDeps {" crates`: `tray.rs`, `menu_flow.rs`, `settings_flow.rs`, `reconnect_flow.rs`, `password_prompt_flow.rs` | fixed `password_prompt_flow.rs` |
+
+### Notes
+
+| item | detail |
+| --- | --- |
+| merge resolutions checked | `controller.rs`: both doc blocks, `monitors` + `prompt`/`prompt_wish` fields and inits, `shutdown` order correct (doc reflowed to name the prompt drop and the real order); `ui_model/mod.rs`: `asks = self.attempt_on_state(&state)` kept, `ended` keeps `Suspended` — both correct |
+| claims (this fix) | `password_prompt/mod.rs` table rows (`Editing` × `Idle`/`Exited`/`Suspended`; `Connecting` × `Suspended`) — `message_filter_table`, `suspended_never_reopens`, `start_state_before_connecting_ignored`; `ui_model/mod.rs` attempt clear list + "A `Suspended` never asks for the password" — `suspended_never_asks`, `sleep_views_and_suspended_give_up_ask_nothing`; `begin_prompt_connect` doc — `begin_prompt_connect_in_suspended`, `prompt_connect_from_suspended`; `controller.rs` shutdown doc — code order in `shutdown` |
+| other merged code | `runtime/connect.rs` (`PasswordSource`), `runtime/mod.rs` (`UiMsg` prompt variants), `lib.rs`, `tray.rs`, `egui_window.rs`: no `TunnelState` / Wake / Network dependence, no gap |
+| for the orchestrator (outside this fix) | (1) a wake run that ends `GaveUp{NoPassword}` (cookie rejected, no saved password) opens no prompt: 012 source 3 is `AuthFailed` only, by 012's design; (2) while the Helper state stays `Suspended` after such a give-up, the status line reads `Paused for sleep — <name>` (014 plan's status table: `GaveUp` text only for `Idle`/`Exited`); (3) pre-existing `menu_flow` cargo-test flake above (origin/dev) |
