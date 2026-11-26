@@ -1,6 +1,6 @@
 [package]
 name = "ocui-core"
-description = "OS-neutral core of OpenConnect UI: IPC protocol types, session state machines, log setup, redaction types, the Profile model and store, the credential-store port, and the openconnect argument builder and output parser, and the Reconnect policy"
+description = "OS-neutral core of OpenConnect UI: IPC protocol types, session state machines, log setup, redaction types, the Profile model and store, the credential-store port, the openconnect argument builder and output parser, the Reconnect policy, and the Profile import parsers"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -13,6 +13,7 @@ name = "ocui_core"
 
 [dependencies]
 idna.workspace = true
+quick-xml.workspace = true
 secrecy.workspace = true
 serde.workspace = true
 serde_json.workspace = true

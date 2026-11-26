@@ -176,6 +176,8 @@ pub struct FormEdit<'a> {
     pub fingerprint: Option<&'a str>,
     /// `Remember password` shown (changed only through `SetRemember`).
     pub remember: bool,
+    /// The import sheet's buffers, while the sheet is open (task 033).
+    pub import: Option<super::import::ImportEdit<'a>>,
 }
 
 impl<'a> FormEdit<'a> {
@@ -210,6 +212,7 @@ impl<'a> FormEdit<'a> {
             protocol: *protocol,
             fingerprint: fingerprint.as_deref(),
             remember: *remember,
+            import: None,
         }
     }
 }

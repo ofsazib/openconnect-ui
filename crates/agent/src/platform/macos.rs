@@ -5,9 +5,10 @@ use std::path::{Path, PathBuf};
 
 use objc2::MainThreadMarker;
 use objc2_app_kit::{
-    NSAlert, NSAlertFirstButtonReturn, NSAlertSecondButtonReturn, NSApplication, NSWorkspace,
+    NSAlert, NSAlertFirstButtonReturn, NSAlertSecondButtonReturn, NSApplication, NSModalResponseOK,
+    NSOpenPanel, NSWorkspace,
 };
-use objc2_foundation::{NSString, NSURL};
+use objc2_foundation::{NSArray, NSString, NSURL};
 use ocui_core::ui_model::QuitChoice;
 use winit::error::EventLoopError;
 use winit::event_loop::EventLoop;
@@ -88,6 +89,28 @@ impl Desktop for MacDesktop {
         };
         let url = NSURL::fileURLWithPath(&NSString::from_str(path));
         NSWorkspace::sharedWorkspace().openURL(&url)
+    }
+
+    /// An app-modal `NSOpenPanel`: one file, no folders, filtered to `.xml` (the filter is a
+    /// convenience; the import reader checks the file). `OK` with a file URL → its path; every
+    /// other response → `None`.
+    fn choose_xml_file(&self) -> Option<PathBuf> {
+        // reason: `activate` exists only from macOS 14; the app supports macOS 13.
+        #[allow(deprecated)]
+        NSApplication::sharedApplication(self.mtm).activateIgnoringOtherApps(true);
+        let panel = NSOpenPanel::openPanel(self.mtm);
+        panel.setCanChooseFiles(true);
+        panel.setCanChooseDirectories(false);
+        panel.setAllowsMultipleSelection(false);
+        let types = NSArray::from_retained_slice(&[NSString::from_str("xml")]);
+        // reason: `allowedContentTypes` needs the UniformTypeIdentifiers crate; this filter is UX only.
+        #[allow(deprecated)]
+        panel.setAllowedFileTypes(Some(&types));
+        if panel.runModal() != NSModalResponseOK {
+            return None;
+        }
+        let path = panel.URL()?.path()?;
+        Some(PathBuf::from(path.to_string()))
     }
 }
 

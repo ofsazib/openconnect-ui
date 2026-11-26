@@ -20,7 +20,7 @@ mod login_fake;
 #[path = "support/recording.rs"]
 mod recording;
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -34,7 +34,7 @@ use ocui_core::credentials::CredentialError;
 use ocui_core::ipc::{Reply, SocketPath, TunnelState};
 use ocui_core::profile::ProfileId;
 use ocui_core::settings_model::{
-    PasswordBuffer, PromptChoice, Secret, Selected, SettingsMsg, Text,
+    ImportEdit, ImportMsg, PasswordBuffer, PromptChoice, Secret, Selected, SettingsMsg, Text,
 };
 use ocui_core::ui_model::{MenuId, QuitChoice};
 use recording::{Gate, Recording, RepoProbe, TempRepo, call};
@@ -45,6 +45,9 @@ const WAIT: Duration = Duration::from_secs(10);
 #[derive(Clone, Default)]
 struct FakeDesktop {
     asked: Arc<Mutex<usize>>,
+    /// The file the picker answers with (task 033) and how often it was shown.
+    chosen: Arc<Mutex<Option<PathBuf>>>,
+    choose_calls: Arc<Mutex<usize>>,
 }
 
 impl Desktop for FakeDesktop {
@@ -54,6 +57,10 @@ impl Desktop for FakeDesktop {
     }
     fn open_folder(&self, _: &Path) -> bool {
         true
+    }
+    fn choose_xml_file(&self) -> Option<PathBuf> {
+        *self.choose_calls.lock().unwrap() += 1;
+        self.chosen.lock().unwrap().clone()
     }
 }
 
@@ -72,6 +79,8 @@ struct H {
     creds: Arc<Recording>,
     probe: Arc<RepoProbe>,
     fake: FakeHelper,
+    /// The Profile store's folder.
+    dir: PathBuf,
 }
 
 /// A controller over a repo seeded with `seed` (name, username) and the fake Helper (Idle).
@@ -86,6 +95,7 @@ fn harness_with(seed: &[(&str, &str)], login: Arc<FakeLoginItem>) -> (H, Vec<Pro
     let ids = seed.iter().map(|(n, u)| repo.seed(n, u)).collect();
     let profiles = repo.store.list().to_vec();
     let probe = Arc::clone(&repo.probe);
+    let dir = repo.dir.path().to_path_buf();
     let creds = Recording::new();
     let (tx, rx) = mpsc::channel();
     let desktop = FakeDesktop::default();
@@ -116,6 +126,7 @@ fn harness_with(seed: &[(&str, &str)], login: Arc<FakeLoginItem>) -> (H, Vec<Pro
         creds,
         probe,
         fake,
+        dir,
     };
     h.pump_until(|m| matches!(m, UiMsg::State(_)));
     (h, ids)
@@ -393,6 +404,184 @@ fn active_profile_note_and_delete() {
     h.shutdown();
 }
 
+// ---- Task 033: the import sheet through the controller ----
+
+const SECRET: &str = "PLANTED-SECRET-033";
+
+fn import_msg(h: &mut H, msg: ImportMsg) -> Control {
+    h.settings(SettingsMsg::Import(msg))
+}
+
+/// The sheet's paste box and username field as the window edits them.
+fn sheet_edit(h: &mut H) -> (&mut PasswordBuffer, &mut String) {
+    let form = h.ctl().settings_form().unwrap();
+    let ImportEdit { paste, username } = form.import.expect("sheet open");
+    match (paste, username) {
+        (Secret::Edit(p), Text::Edit(u)) => (p, u),
+        _ => panic!("the sheet is not editable"),
+    }
+}
+
+fn sheet_view(h: &mut H) -> ocui_core::settings_model::ImportView {
+    h.ctl().settings_view().unwrap().sheet.expect("sheet open")
+}
+
+/// T65 (AC5, §9b, §13 flow) and T67: Import… → picker → preview → uncheck one → Import writes
+/// exactly the checked (renamed); the menu lists them; Cancel writes nothing; a cancelled
+/// picker sends no job.
+#[test]
+fn import_flow_through_controller() {
+    let (mut h, _) = harness(&[("Work", "alice")]);
+    let dir = tempfile::tempdir().unwrap();
+    let xml = dir.path().join("p.xml");
+    std::fs::write(
+        &xml,
+        "<AnyConnectProfile><ServerList>\
+         <HostEntry><HostName>Work</HostName><HostAddress>w.example.com</HostAddress></HostEntry>\
+         <HostEntry><HostName>Lab</HostName><HostAddress>l.example.com</HostAddress></HostEntry>\
+         <HostEntry><HostName>Skip</HostName><HostAddress>s.example.com</HostAddress></HostEntry>\
+         </ServerList></AnyConnectProfile>",
+    )
+    .unwrap();
+    h.open();
+    h.settings(SettingsMsg::OpenImport);
+    // T67: a cancelled picker sends nothing.
+    import_msg(&mut h, ImportMsg::ChooseFile);
+    assert_eq!(*h.desktop.choose_calls.lock().unwrap(), 1);
+    assert!(!sheet_view(&mut h).reading);
+    *h.desktop.chosen.lock().unwrap() = Some(xml);
+    import_msg(&mut h, ImportMsg::ChooseFile);
+    assert_eq!(*h.desktop.choose_calls.lock().unwrap(), 2);
+    assert!(sheet_view(&mut h).reading);
+    h.pump_until(|m| matches!(m, UiMsg::SettingsDone(_)));
+    let v = sheet_view(&mut h);
+    let names: Vec<_> = v.rows.iter().map(|r| r.name.as_str()).collect();
+    assert_eq!(names, ["Work (imported)", "Lab", "Skip"]);
+    import_msg(&mut h, ImportMsg::Toggle(2, false));
+    sheet_edit(&mut h).1.push_str("bob");
+    h.creds.take_log();
+    h.probe.take_log();
+    import_msg(&mut h, ImportMsg::Import);
+    h.settle();
+    assert_eq!(h.probe.take_log(), ["add_many(2)"]);
+    assert_eq!(
+        h.creds.take_log(),
+        Vec::<String>::new(),
+        "no password, no pin"
+    );
+    let sv = h.ctl().settings_view().unwrap();
+    assert!(sv.sheet.is_none());
+    assert_eq!(sv.banner.as_deref(), Some("Imported 2 Profiles"));
+    let labels: Vec<String> = h
+        .ctl()
+        .view(Instant::now())
+        .items
+        .iter()
+        .filter_map(|i| match i {
+            ocui_core::ui_model::ItemSpec::Item {
+                id: MenuId::Profile(_),
+                label,
+                ..
+            } => Some(label.clone()),
+            _ => None,
+        })
+        .collect();
+    for want in ["Work", "Work (imported)", "Lab"] {
+        assert!(labels.iter().any(|l| l == want), "{want} in {labels:?}");
+    }
+    assert!(!labels.iter().any(|l| l == "Skip"));
+    // Cancel after a preview writes nothing.
+    h.settings(SettingsMsg::OpenImport);
+    import_msg(&mut h, ImportMsg::ChooseFile);
+    h.pump_until(|m| matches!(m, UiMsg::SettingsDone(_)));
+    import_msg(&mut h, ImportMsg::Cancel);
+    assert!(h.ctl().settings_view().unwrap().sheet.is_none());
+    assert_eq!(h.probe.take_log(), Vec::<String>::new());
+    h.shutdown();
+}
+
+/// T66 (§13 hostile shapes through the app): a billion-laughs file is refused with its message
+/// and nothing written; a pasted secret reaches no stored file, view or log.
+#[test]
+fn hostile_inputs_through_controller() {
+    // Started before the controller, so the worker thread logs into it too.
+    let logs = ocui_test_support::capture_logs();
+    let (mut h, _) = harness(&[("Work", "alice")]);
+    let fixtures = concat!(env!("CARGO_MANIFEST_DIR"), "/../core/tests/fixtures/import");
+    *h.desktop.chosen.lock().unwrap() =
+        Some(PathBuf::from(format!("{fixtures}/billion_laughs.xml")));
+    h.open();
+    h.settings(SettingsMsg::OpenImport);
+    import_msg(&mut h, ImportMsg::ChooseFile);
+    h.pump_until(|m| matches!(m, UiMsg::SettingsDone(_)));
+    let v = sheet_view(&mut h);
+    assert!(v.status.unwrap().starts_with("This file has a DTD"));
+    assert!(v.rows.is_empty());
+    assert_eq!(h.probe.take_log(), Vec::<String>::new(), "nothing written");
+    let line = format!(
+        "openconnect --cookie={SECRET} -C {SECRET} --token-secret {SECRET} -u carol lab.example.com"
+    );
+    sheet_edit(&mut h).0.insert_text(&line, 0);
+    import_msg(&mut h, ImportMsg::Read);
+    assert!(sheet_edit(&mut h).0.is_empty(), "the paste box is cleared");
+    h.pump_until(|m| matches!(m, UiMsg::SettingsDone(_)));
+    let v = sheet_view(&mut h);
+    assert_eq!(v.rows.len(), 1);
+    let shown = format!(
+        "{:?} {:?}",
+        v.rows
+            .iter()
+            .map(|r| (&r.name, &r.server, &r.username, &r.auth_group))
+            .collect::<Vec<_>>(),
+        v.not_imported
+            .iter()
+            .map(|r| (&r.item, &r.reason))
+            .collect::<Vec<_>>()
+    );
+    assert!(!shown.contains(SECRET), "{shown}");
+    assert!(shown.contains("--cookie"));
+    let before = std::fs::read(h.dir.join("profiles.toml")).unwrap();
+    import_msg(&mut h, ImportMsg::Import);
+    h.settle();
+    assert!(h.ctl().settings_view().unwrap().sheet.is_none());
+    let stored = std::fs::read_to_string(h.dir.join("profiles.toml")).unwrap();
+    assert!(stored.contains("carol") && stored.contains("lab.example.com"));
+    assert!(!stored.contains(SECRET));
+    assert_ne!(stored.as_bytes(), before.as_slice());
+    h.shutdown();
+    let text = logs.text();
+    assert!(text.contains("import_saved"), "{text}");
+    assert!(text.contains("refused=\"dtd\""), "{text}");
+    assert!(!text.contains(SECRET));
+}
+
+/// T62 (general.md UI thread): a stalled worker leaves the sheet responsive.
+#[test]
+fn stalled_worker_keeps_sheet_responsive() {
+    let (mut h, _) = harness(&[("Work", "alice")]);
+    h.open();
+    h.settings(SettingsMsg::OpenImport);
+    let gate = Gate::closed();
+    *h.probe.list_gate.lock().unwrap() = Some(Arc::clone(&gate));
+    sheet_edit(&mut h)
+        .0
+        .insert_text("openconnect vpn.example.com", 0);
+    let start = Instant::now();
+    import_msg(&mut h, ImportMsg::Read);
+    gate.wait_entered();
+    assert!(start.elapsed() < Duration::from_secs(1));
+    assert!(sheet_view(&mut h).reading);
+    let ctx = egui::Context::default();
+    for _ in 0..5 {
+        assert!(frame(&ctx, &mut h) < Duration::from_secs(1));
+    }
+    import_msg(&mut h, ImportMsg::Cancel);
+    assert!(h.ctl().settings_view().unwrap().sheet.is_none());
+    gate.open();
+    h.pump_until(|m| matches!(m, UiMsg::SettingsDone(_)));
+    assert!(h.ctl().settings_view().unwrap().sheet.is_none());
+    h.shutdown();
+}
 // ---- Task 021: Open at login ----
 
 impl H {
