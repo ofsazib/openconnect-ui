@@ -28,6 +28,7 @@ task: 010 · branch: task/010-reconnect-policy-with-backoff-session-cookie-first
 | 2026-11-26 18:18 | 4    | task-reviewer (Opus, normal)                 | FAIL                                                 |          | 010-log-rev-r3.md       |         | r2 F1 fixed (probes pass), architecture move and 011 merge OK; new F1 (medium, 3da2a6f): deleting the reconnecting Profile in Settings leaves the policy retrying an unknown Profile until it gives up after 8 (no Cancel row) — needs permanent test; N1–N4                                                                                                              |
 | 2026-11-26 18:18 | 5    | orchestrator                                 | Changes Requested; round 4 small                     |          |                         |         |                                                                                                                                                                                                                                                                                                                                                                           |
 | 2026-11-26 18:18 | 2    | orchestrator                                 | In Progress (round 4)                                |          |                         |         |                                                                                                                                                                                                                                                                                                                                                                           |
+| 2026-11-26 18:22 | 3    | task-implementer (Opus, fix small, resumed)  | green                                                |          | 010-log-imp-r4.md       | 379e845 | `Input::ProfileGone` → Idle, no marker, CancelAttempt for a running attempt; T8b, T27 4×16, T20m rows; 63 tests, `make security` 0                                                                                                                                                                                                                                        |
 
 ## Decisions
 
@@ -72,4 +73,5 @@ task: 010 · branch: task/010-reconnect-policy-with-backoff-session-cookie-first
 - [010-log-rev-r2.md](010-log-rev-r2.md)
 - [010-log-imp-r3.md](010-log-imp-r3.md)
 - [010-log-rev-r3.md](010-log-rev-r3.md)
+- [010-log-imp-r4.md](010-log-imp-r4.md)
 - [010-log-usage.md](010-log-usage.md)
