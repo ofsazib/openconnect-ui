@@ -1,4 +1,6 @@
 [toolchain]
 channel = "1.100.0"
 components = ["rustfmt", "clippy", "llvm-tools-preview"]
+# Both Mac targets: make bundle joins them into universal binaries, make typecheck checks x86_64.
+targets = ["aarch64-apple-darwin", "x86_64-apple-darwin"]
 profile = "minimal"

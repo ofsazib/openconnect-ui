@@ -66,13 +66,13 @@ make helper-uninstall   # boots the job out, removes the binary, the openconnect
 
 `make helper-install` writes:
 
-| Path | Owner, mode |
-| --- | --- |
-| `/Library/PrivilegedHelperTools/dev.ofsazib.openconnect-ui.helper` | root:wheel 0755 |
+| Path                                                                                                                                                                                                                                                    | Owner, mode     |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------- |
+| `/Library/PrivilegedHelperTools/dev.ofsazib.openconnect-ui.helper`                                                                                                                                                                                      | root:wheel 0755 |
 | `/Library/PrivilegedHelperTools/dev.ofsazib.openconnect-ui.openconnect` (copy of Homebrew's `openconnect` v9.x: `command -v openconnect` must be `/opt/homebrew/bin/openconnect` or `/usr/local/bin/openconnect`, resolving into `Cellar/openconnect/`) | root:wheel 0755 |
-| `/Library/PrivilegedHelperTools/dev.ofsazib.openconnect-ui.vpnc-script` (copy of `<Homebrew>/etc/vpnc/vpnc-script`) | root:wheel 0755 |
-| `/Library/LaunchDaemons/dev.ofsazib.openconnect-ui.helper.plist` (ProgramArguments: the Helper path, `--allowed-uid`, your uid; RunAtLoad, KeepAlive) | root:wheel 0644 |
-| `/Library/Logs/dev.ofsazib.openconnect-ui/` (the Helper's stdout and stderr go to `helper.log` here) | root:wheel 0755 |
+| `/Library/PrivilegedHelperTools/dev.ofsazib.openconnect-ui.vpnc-script` (copy of `<Homebrew>/etc/vpnc/vpnc-script`)                                                                                                                                     | root:wheel 0755 |
+| `/Library/LaunchDaemons/dev.ofsazib.openconnect-ui.helper.plist` (ProgramArguments: the Helper path, `--allowed-uid`, your uid; RunAtLoad, KeepAlive)                                                                                                   | root:wheel 0644 |
+| `/Library/Logs/dev.ofsazib.openconnect-ui/` (the Helper's stdout and stderr go to `helper.log` here)                                                                                                                                                    | root:wheel 0755 |
 
 The Helper creates `/var/run/dev.ofsazib.openconnect-ui/` (root:wheel 0755) at start and refuses to
 start when that path is a symlink, not a directory, or a directory owned by another user. Install
@@ -90,7 +90,7 @@ root.
 ## Bundle, sign, notarize
 
 ```sh
-make bundle      # target/release/bundle/OpenConnect UI.app, ad-hoc signed; checks its Info.plist
+make bundle      # target/release/bundle/OpenConnect UI.app: universal (arm64 + x86_64), macOS 13+, ad-hoc signed; checks its Info.plist, archs and minos
 open "target/release/bundle/OpenConnect UI.app"
 make sign SIGN_IDENTITY="Developer ID Application: <name> (<team id>)"   # human or release job
 make notarize NOTARY_PROFILE=<keychain profile>                          # human or release job
@@ -100,12 +100,32 @@ make notarize NOTARY_PROFILE=<keychain profile>                          # human
 The notary profile is made once with `xcrun notarytool store-credentials`; no password goes in the
 Makefile or the environment.
 
+## Supported Macs and the idle budget
+
+The app runs on macOS 13 or later, on Apple Silicon and Intel, from one universal bundle: `make bundle`
+builds the Agent and the Helper for `aarch64-apple-darwin` and `x86_64-apple-darwin` (both targets are in
+`rust-toolchain.toml`; `.cargo/config.toml` sets `MACOSX_DEPLOYMENT_TARGET` to 13.0) and joins each pair
+with `lipo -create`. `packaging/check-bundle.sh` then checks the archs (`x86_64 arm64`) and `minos 13.0` of `Contents/MacOS/agent`, `Contents/MacOS/helper` and every other regular file in the bundle that `lipo` reads (symlinks are not followed). `make typecheck` (part of `make check`) also runs `cargo check` for
+`x86_64-apple-darwin`, so code that only compiles on arm64 fails the gate; tests run on the host only.
+
+```sh
+make perf        # human-run, in a logged-in GUI session (not over SSH); not part of check
+```
+
+`make perf` builds the bundle, launches its Agent (no Tunnel, no window), waits 30 s, then samples
+`ps -o rss=,%cpu=` once a second for 60 s and prints peak and mean RSS and mean and max CPU. It passes
+when peak RSS is under 30 MB (30720 KiB) and mean CPU is at most 0.5 %; the Agent then quits through
+Quit. `scripts/app-perf.sh` exits 0 within the budget, 1 over it and 2 on a setup error (no GUI
+session, the Agent exiting or not quitting); make shows those as success, `Error 1` and `Error 2`. The
+recipe clears the test-only `PERF_SETTLE_SECS` / `PERF_WINDOW_SECS` settings, so `make perf` always
+measures 30 s + 60 s. Measure with no Tunnel up.
+
 ## Make targets
 
 `make help` lists them: `help`, `fmt`, `lint`, `typecheck`, `test`, `test-related`, `security`,
 `security-db`, `check`, `preflight`, `tools-up`, `tools-down`, `x`, `dev`, `host-tools`, `build`,
-`bundle`, `sign`, `notarize`. `make check` (fmt check, clippy, cargo check, tests with coverage,
-security) must pass before every push.
+`bundle`, `perf`, `sign`, `notarize`. `make check` (fmt check, clippy, cargo check on the host and for
+`x86_64-apple-darwin`, tests with coverage, security) must pass before every push.
 
 The Keychain adapter tests (`crates/agent/tests/keychain_*.rs`) create a throwaway keychain file in
 a temp dir through `SecKeychainCreate` and pass it to every call; they never open the login

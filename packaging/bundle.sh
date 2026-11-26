@@ -1,8 +1,11 @@
 #!/usr/bin/env bash
-# `make bundle`: assembles target/release/bundle/OpenConnect UI.app from the release build and
-# ad-hoc signs it so it launches locally, then runs check-bundle.sh on it.
-#   Contents/MacOS/agent    the menu-bar app (CFBundleExecutable)
-#   Contents/MacOS/helper   the Helper, embedded (not installed)
+# `make bundle`: assembles target/release/bundle/OpenConnect UI.app from the release builds in
+# target/aarch64-apple-darwin/release and target/x86_64-apple-darwin/release (make bundle builds
+# both; MACOSX_DEPLOYMENT_TARGET 13.0 comes from .cargo/config.toml), joins each binary's two
+# slices with `lipo -create`, ad-hoc signs the bundle so it launches locally, then runs
+# check-bundle.sh on it.
+#   Contents/MacOS/agent    the menu-bar app (CFBundleExecutable), universal (x86_64 arm64)
+#   Contents/MacOS/helper   the Helper, embedded (not installed), universal (x86_64 arm64)
 #   Contents/Resources/AppIcon.icns   from packaging/icon-1024.png (sips + iconutil)
 #   Contents/Info.plist     written key by key with plutil; the bundle id comes from
 #                           [workspace.metadata.app] bundle-id and the version from the workspace
@@ -19,14 +22,21 @@ console.log(id, agent.version);')
 BUILD=${BUILD_NUMBER:-1}
 REL=target/release
 APP="$REL/bundle/OpenConnect UI.app"
+TRIPLES=(x86_64-apple-darwin aarch64-apple-darwin)
 
 for bin in agent helper; do
-	[ -x "$REL/$bin" ] || { echo "bundle: $REL/$bin is missing: run make build first" >&2; exit 1; }
+	for triple in "${TRIPLES[@]}"; do
+		slice="target/$triple/release/$bin"
+		[ -x "$slice" ] || { echo "bundle: $slice is missing: run make bundle" >&2; exit 1; }
+	done
 done
 
 rm -rf -- "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
-cp "$REL/agent" "$REL/helper" "$APP/Contents/MacOS/"
+for bin in agent helper; do
+	lipo -create -output "$APP/Contents/MacOS/$bin" \
+		"target/x86_64-apple-darwin/release/$bin" "target/aarch64-apple-darwin/release/$bin"
+done
 
 ICONSET="$REL/bundle/AppIcon.iconset"
 rm -rf -- "$ICONSET"

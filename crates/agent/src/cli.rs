@@ -37,6 +37,11 @@ pub struct Cli {
     #[arg(long, hide = true, conflicts_with = "ping_helper")]
     pub self_test_quit: bool,
 
+    /// `make perf`: quit through the menu-event path (as a click on "Quit" does) this many
+    /// seconds, 1..=3600, after start.
+    #[arg(long, hide = true, conflicts_with_all = ["ping_helper", "self_test_quit"], value_parser = clap::value_parser!(u64).range(1..=3600))]
+    pub perf_quit_after_secs: Option<u64>,
+
     /// Lowest level written to the log: trace, debug, info, warn or error (default info; the
     /// `RUST_LOG` environment variable is ignored).
     #[arg(long, default_value = "info", value_parser = log_level_parser())]
@@ -78,6 +83,12 @@ impl Cli {
     #[must_use]
     pub fn timeout(&self) -> Duration {
         Duration::from_millis(self.timeout_ms)
+    }
+
+    /// The `--perf-quit-after-secs` delay, when given.
+    #[must_use]
+    pub fn quit_after(&self) -> Option<Duration> {
+        self.perf_quit_after_secs.map(Duration::from_secs)
     }
 }
 
@@ -140,6 +151,39 @@ mod tests {
             let cli = parse(args);
             assert!(check_socket_flag(&cli, true).is_ok(), "{args:?}");
             assert!(check_socket_flag(&cli, false).is_ok(), "{args:?}");
+        }
+    }
+
+    /// Task 017 G9: `--perf-quit-after-secs` takes 1..=3600 and only in menu-bar mode.
+    #[test]
+    fn perf_quit_after_values() {
+        assert_eq!(Cli::try_parse_from(["agent"]).unwrap().quit_after(), None);
+        for (value, secs) in [("1", 1), ("3600", 3600)] {
+            let cli = Cli::try_parse_from(["agent", "--perf-quit-after-secs", value]).unwrap();
+            assert_eq!(cli.quit_after(), Some(Duration::from_secs(secs)));
+        }
+        for bad in ["0", "3601", "x", "", "-1", "1.5"] {
+            let err = Cli::try_parse_from(["agent", "--perf-quit-after-secs", bad]).unwrap_err();
+            assert_eq!(err.exit_code(), 2, "{bad:?}");
+            assert!(
+                matches!(
+                    err.kind(),
+                    clap::error::ErrorKind::ValueValidation
+                        | clap::error::ErrorKind::InvalidValue
+                        | clap::error::ErrorKind::UnknownArgument
+                ),
+                "{bad:?}: {:?}",
+                err.kind()
+            );
+        }
+        for other in ["--ping-helper", "--self-test-quit"] {
+            let err =
+                Cli::try_parse_from(["agent", "--perf-quit-after-secs", "5", other]).unwrap_err();
+            assert_eq!(
+                err.kind(),
+                clap::error::ErrorKind::ArgumentConflict,
+                "{other}"
+            );
         }
     }
 

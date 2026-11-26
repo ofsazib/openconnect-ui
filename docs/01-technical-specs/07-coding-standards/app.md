@@ -22,7 +22,8 @@ notarytool don't exist in a Linux container.
 ```text
 ./
   Cargo.toml                 workspace: members, [workspace.dependencies], [workspace.lints]
-  rust-toolchain.toml        pinned stable toolchain
+  rust-toolchain.toml        pinned stable toolchain, with the aarch64-apple-darwin and x86_64-apple-darwin targets
+  .cargo/config.toml         MACOSX_DEPLOYMENT_TARGET = 13.0 (forced) for every build
   deny.toml                  licence allow-list, bans, advisory and source policy
   crates/core/               OS-neutral library: domain types, state machines (incl. the menu, Settings, password prompt and OTP dialog view models), config, IPC messages, parsers
                              (package `ocui-core`, imported as `ocui_core`: a crate named `core` would shadow Rust's own)
@@ -31,7 +32,7 @@ notarytool don't exist in a Linux container.
   crates/helper/             the Helper binary + lib: main.rs, cli.rs, server/ (listener, connection), tunnel/ (the Tunnel actor), platform/
   crates/test-support/       dev-only: capture_logs() for log assertions, the fake-openconnect binary and its FakeDir fixture (package ocui-test-support)
   packaging/                 bundle.sh, check-bundle.sh, sign.sh, notarize.sh, entitlements, icon-1024.png
-  scripts/                   check-tools.sh, check-workers.sh, app-test.sh, app-related.mjs, app-security.sh,
+  scripts/                   check-tools.sh, check-workers.sh, check-x86.sh, app-test.sh, app-related.mjs, app-security.sh, app-perf.sh,
                              tests/ (node --test) (plus the workflow scripts)
   tools.versions             pinned host-tool versions, read by the Makefile and scripts/check-tools.sh
   .config/nextest.toml       nextest profile (JUnit output)
@@ -136,7 +137,7 @@ binary, never the UI app:
 
 ## Packaging and release
 
-`make bundle` builds a launchable `.app` (ad-hoc signed) from the release build; `make sign`
+`make bundle` builds a launchable `.app` (ad-hoc signed) from release builds for `aarch64-apple-darwin` and `x86_64-apple-darwin`, joined with `lipo -create` into universal binaries; the deployment target is macOS 13.0 (`.cargo/config.toml` `[env]`, Info.plist `LSMinimumSystemVersion`) and `check-bundle.sh` checks, for `Contents/MacOS/agent`, `Contents/MacOS/helper` and every other regular file in the bundle that `lipo` reads, that the archs are exactly `x86_64 arm64` and each slice has one `LC_BUILD_VERSION` with `minos 13.0`; `make perf` (human-run, not in `check`) measures the bundled Agent's idle RSS and CPU; `make sign`
 signs it inside-out with the Developer ID certificate, `--options runtime` and the entitlements in
 `packaging/`; `make notarize` submits it with `xcrun notarytool submit --wait` and staples
 the ticket. Bundle id, version and build number come from one place (`[workspace.metadata.app] bundle-id` in
@@ -166,8 +167,9 @@ the app's logic is tested through fakes of the platform traits; `platform/` has 
 throwaway keychain file the test creates in a temp dir, never the login keychain). Coverage 80 % lines, with `platform/` and `main.rs`
 excluded from the gate (`--ignore-filename-regex`) and kept thin enough that review can check
 them by reading. Doctests run in `make test` but outside the coverage count (`cargo llvm-cov
---doctests` needs nightly). Test-only hidden flags (closed list): `agent --self-test-quit`,
-`agent --timeout-ms <50..=60000>`, `helper --read-timeout-ms <50..=60000>`, and in debug builds only `helper --test-openconnect-dir <absolute dir>` (verifies `<dir>/openconnect` and `<dir>/vpnc-script` with the Helper's own euid as the required owner) and `helper --test-version-deadline-secs <5..=120>` (needs `--test-openconnect-dir`; that verify's `--version` deadline in place of 5 s; tests use it to lengthen it), both compiled out of release builds; each of the first three sets a deadline within that range (default 5000 ms; tests use them to shorten it) or triggers the existing Quit path, and the Agent cannot set the Helper's flags.
+--doctests` needs nightly). Test-only hidden flags (closed list): `agent --self-test-quit`, `agent --perf-quit-after-secs <1..=3600>`
+(`make perf`: sends the existing Quit that many seconds after start), `agent --timeout-ms <50..=60000>`, `helper --read-timeout-ms <50..=60000>`, and in debug builds only `helper --test-openconnect-dir <absolute dir>` (verifies `<dir>/openconnect` and `<dir>/vpnc-script` with the Helper's own euid as the required owner) and `helper --test-version-deadline-secs <5..=120>` (needs `--test-openconnect-dir`; that verify's `--version` deadline in place of 5 s; tests use it to lengthen it), both compiled out of release builds; each of the first four sets a deadline within that range (default 5000 ms; tests use them to shorten it) or triggers the existing Quit path, and the Agent cannot set the Helper's flags.
+The `perf-selftest` feature (not default; `make build` and `make bundle` pass no feature) adds one env var, `OCUI_PERF_SELFTEST_BUSY=1`, which starts a busy thread for the `make perf` self-test.
 Integration tests that start the Helper stop it with SIGTERM, so its coverage data is written.
 
 ## Rust baseline (all Rust components)
