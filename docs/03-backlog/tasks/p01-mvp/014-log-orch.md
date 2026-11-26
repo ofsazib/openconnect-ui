@@ -4,10 +4,11 @@ task: 014 · branch: task/014-suspend-on-sleep-resume-on-wake-and-react-to-netwo
 
 ## Timeline
 
-| When             | Step | Agent (model, mode) | Result                    | Duration | Log | Commit | Note                                              |
-| ---------------- | ---- | ------------------- | ------------------------- | -------- | --- | ------ | ------------------------------------------------- |
-| 2026-11-26 18:35 | 0    | orchestrator        | pre-flight PASS           |          |     |        | doc Ready on origin/dev; 010 Merged to dev; no PR |
-| 2026-11-26 18:35 | 1    | orchestrator        | branch cut, `In Progress` |          |     |        | parallel worktree task-014                        |
+| When             | Step | Agent (model, mode)                   | Result                    | Duration | Log             | Commit  | Note                                              |
+| ---------------- | ---- | ------------------------------------- | ------------------------- | -------- | --------------- | ------- | ------------------------------------------------- |
+| 2026-11-26 18:35 | 0    | orchestrator                          | pre-flight PASS           |          |                 |         | doc Ready on origin/dev; 010 Merged to dev; no PR |
+| 2026-11-26 18:35 | 1    | orchestrator                          | branch cut, `In Progress` |          |                 |         | parallel worktree task-014                        |
+| 2026-11-26 18:46 | 2    | task-implementer (Opus, build, fresh) | plan                      | 10m 52s  | 014-log-plan.md | 8c87417 | plan review: yes; D1–D6 for review                |
 
 ## Decisions
 
