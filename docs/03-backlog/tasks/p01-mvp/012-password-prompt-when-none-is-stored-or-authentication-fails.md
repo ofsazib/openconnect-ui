@@ -51,13 +51,12 @@ Settings.
 ## 4c. Technical Requirements — Desktop
 
 - Design reference: the Settings window's egui style (011).
-- Menus / windows: the dialog above; `Connect` disabled while the field is empty; Return =
-  Connect, Escape = Cancel; while a connect is in flight the controls are disabled and the text says `Connecting…`; the window's close button still closes the dialog (the password is dropped, nothing is stored, the connect already sent goes on).
+- Menus / windows: the dialog above; `Connect` disabled while the field is empty; Return = Connect and Escape = Cancel whatever control has focus (Space activates the focused control); while a connect is in flight the controls are disabled and the text says `Connecting…`; the window's close button still closes the dialog (the password is dropped, nothing is stored, the connect already sent goes on).
 - Platform code: none new (egui from 011, Keychain from 004).
 - Threads: render on the main thread; the Keychain `set` on a worker after `Connected`.
 - Stored data: Keychain via 004, only after a successful connect with Remember checked.
 - Processes and IPC: `Connect` as in 009.
-- OS states: Agent quits with the dialog open → dropped, nothing stored; a second trigger while the dialog is open → the open dialog is reused (focused, text updated), never a second one; while the dialog's own connect is in flight, a trigger other than its own AuthFailed is ignored (logged).
+- OS states: Agent quits with the dialog open → dropped, nothing stored; a second trigger while the dialog is open → the open dialog is reused (focused, text updated), never a second one; while the dialog's own connect is in flight, a trigger other than its own AuthFailed is ignored (logged); while the dialog waits for input, a Tunnel state of Connecting, Connected or Disconnecting from another route closes it, nothing sent or stored; closing the dialog during its connect means that connect's AuthFailed does not reopen it.
 - Accessibility: AccessKit labels on the field (`Password`), checkbox and buttons; the dialog
   takes keyboard focus when it opens.
 
@@ -94,11 +93,11 @@ again` and an empty field (FR-CRED-003).
      reports with a message outside 007's table ends as `Exited { code }` and shows no prompt
      (007 Known limit 2).
   2. A lost update (`Lagged`) that hides `Connecting{p}` leaves a dialog connect in `Connecting`
-     (the window's close button still closes it, D7) and gives no trigger 2 for a menu connect.
+     (the window's close button still closes it) and gives no trigger 2 for a menu connect.
   3. The Reconnect driver sends its view only when it changes; two give-ups with no other view
      between them (reachable only when a `Lagged` stream hides the `Connecting`/`Connected`
      states between two drops) open the dialog once.
-  4. Trigger 3 takes the Profile from the current `Exited{p, AuthFailed}` state (D3); a newer
+  4. Trigger 3 takes the Profile from the current `Exited{p, AuthFailed}` state; a newer
      state that arrives between that exit and the driver's `GaveUp` message shows no prompt (the
      status line still shows the give-up).
   5. A Settings `Forget` queued before the prompt's `set` does not stop it: the password the user
