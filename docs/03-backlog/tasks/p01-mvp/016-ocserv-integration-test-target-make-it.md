@@ -120,7 +120,8 @@ openconnect path>` (SIGKILL: SIGTERM would log the session off; a step `make it`
   7. `crates/it` is linted and unit-tested by `make it` (step 1e), not by `make check`.
   8. The kill relies on the `sudo -v` timestamp (default 5 min, per tty), refreshed by a second
      `sudo -v` just before the scenarios (R4 note); a scenario run longer than sudo's timeout
-     fails the kill step (`sudo -n` exit 1) instead of prompting.
+     fails the kill step (`sudo -n` exit 1) instead of prompting. On every exit after the first `sudo -v`,
+     `make it` runs `sudo -k`, which also ends a timestamp the terminal held before the run.
   9. A user connecting during the run is detected (G4: the scenario fails) but not prevented; no
      test reproduces it.
   10. `scripts/app-related.mjs` treats `crates/it/` changes as "any other path" (every member's
