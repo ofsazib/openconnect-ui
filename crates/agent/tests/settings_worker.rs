@@ -20,8 +20,8 @@ use ocui_core::profile::{
 };
 use ocui_core::redact::{ExposeSecret, SecretString};
 use ocui_core::settings_model::{
-    Job, KeychainOp, KeychainOutcome, KeychainPlan, Outcome, PasswordStatus, ReadOnlyCause,
-    SaveTarget,
+    FingerprintPlan, Job, KeychainOp, KeychainOutcome, KeychainPlan, Outcome, PasswordStatus,
+    ReadOnlyCause, SaveTarget,
 };
 use recording::{Recording, TempRepo, call};
 
@@ -48,6 +48,7 @@ fn save(id: Option<ProfileId>, name: &str, user: &str, keychain: KeychainPlan) -
         target: id.map_or(SaveTarget::New, SaveTarget::Existing),
         input: input(name, user),
         keychain,
+        fingerprint: FingerprintPlan::Keep,
     }
 }
 
@@ -1175,4 +1176,174 @@ fn import_reads_run_off_main() {
         }
     ));
     let _ = worker.finish();
+}
+
+const PIN_S: &str = "pin-sha256:47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU=";
+const PIN_P: &str = "pin-sha256:cHJlc2VudGVkLWJ5LXRoZS1zZXJ2ZXItdDAxMy10c3Q=";
+
+fn fp(s: &str) -> ocui_core::profile::Fingerprint {
+    ocui_core::profile::Fingerprint::try_from(s).unwrap()
+}
+
+fn server(s: &str) -> ocui_core::profile::ServerUrl {
+    ocui_core::profile::ServerUrl::try_from(s).unwrap()
+}
+
+fn pin_of(repo: &TempRepo, id: ProfileId) -> Option<String> {
+    ProfileStore::open(repo.dir.path())
+        .list()
+        .iter()
+        .find(|p| p.id() == id)
+        .and_then(|p| {
+            p.fields()
+                .server_fingerprint()
+                .map(|f| f.as_str().to_owned())
+        })
+}
+
+fn pin_job(id: ProfileId, srv: &str, expected: Option<&str>, pin: &str) -> Job {
+    Job::Pin {
+        id,
+        server: server(srv),
+        expected: expected.map(fp),
+        pin: fp(pin),
+    }
+}
+
+/// Task 013 T24 (G2 compare-and-set): `Pinned` only while the server and the stored pin are the
+/// ones the user saw; `Gone`, `Changed` and the store's refusal write nothing; no Keychain call.
+#[test]
+fn pin_job_rows() {
+    use ocui_core::settings_model::PinRefusal;
+    // Stored on first use.
+    let mut repo = TempRepo::new();
+    let id = repo.seed_with("Work", "alice", "vpn.example.com", None);
+    let creds = Recording::new();
+    let r = WorkerCore::new().run(
+        pin_job(id, "vpn.example.com", None, PIN_P),
+        &mut repo,
+        creds.as_ref(),
+    );
+    assert_eq!(r.outcome, Outcome::Pinned { id, pin: fp(PIN_P) });
+    assert_eq!(pin_of(&repo, id).as_deref(), Some(PIN_P));
+    assert_eq!(repo.probe.take_log(), [format!("update({id})")]);
+    assert_eq!(creds.take_log(), Vec::<String>::new());
+    // Replaced over the expected pin.
+    let r = WorkerCore::new().run(
+        pin_job(id, "vpn.example.com", Some(PIN_P), PIN_S),
+        &mut repo,
+        creds.as_ref(),
+    );
+    assert_eq!(r.outcome, Outcome::Pinned { id, pin: fp(PIN_S) });
+    assert_eq!(pin_of(&repo, id).as_deref(), Some(PIN_S));
+    repo.probe.take_log();
+    // Refusals: nothing written.
+    let gone = ProfileId::new_v4();
+    let rows: Vec<(Job, ProfileId, PinRefusal)> = vec![
+        (
+            pin_job(gone, "vpn.example.com", None, PIN_P),
+            gone,
+            PinRefusal::Gone,
+        ),
+        (
+            pin_job(id, "other.example.com", Some(PIN_S), PIN_P),
+            id,
+            PinRefusal::Changed,
+        ),
+        (
+            pin_job(id, "vpn.example.com", None, PIN_P),
+            id,
+            PinRefusal::Changed,
+        ),
+        (
+            pin_job(id, "vpn.example.com", Some(PIN_P), PIN_P),
+            id,
+            PinRefusal::Changed,
+        ),
+    ];
+    for (job, who, why) in rows {
+        let r = WorkerCore::new().run(job, &mut repo, creds.as_ref());
+        assert_eq!(r.outcome, Outcome::PinRefused { id: who, why });
+        assert_eq!(pin_of(&repo, id).as_deref(), Some(PIN_S));
+        assert_eq!(repo.probe.take_log(), Vec::<String>::new());
+    }
+    // The store refuses the update.
+    *repo.probe.refuse.lock().unwrap() = Some(StoreError::Io(std::io::ErrorKind::Other));
+    let r = WorkerCore::new().run(
+        pin_job(id, "vpn.example.com", Some(PIN_S), PIN_P),
+        &mut repo,
+        creds.as_ref(),
+    );
+    assert_eq!(
+        r.outcome,
+        Outcome::PinRefused {
+            id,
+            why: PinRefusal::Store(StoreError::Io(std::io::ErrorKind::Other))
+        }
+    );
+    assert_eq!(pin_of(&repo, id).as_deref(), Some(PIN_S));
+    // A read-only store.
+    let r = WorkerCore::new().run(
+        pin_job(id, "vpn.example.com", None, PIN_P),
+        &mut UnavailableRepo,
+        creds.as_ref(),
+    );
+    assert!(
+        matches!(r.outcome, Outcome::PinRefused { .. }),
+        "{:?}",
+        r.outcome
+    );
+    assert_eq!(creds.take_log(), Vec::<String>::new());
+}
+
+/// Task 013 T62 (worker half): `Save` writes the pin stored when it runs (`Keep`), whatever the
+/// form's input says, or `None` (`Clear`); a new Profile gets `None`.
+#[test]
+fn save_keeps_the_stored_pin_unless_clear() {
+    let creds = Recording::new();
+    for (plan, form_pin, want) in [
+        (FingerprintPlan::Keep, None, Some(PIN_S)),
+        (FingerprintPlan::Keep, Some(PIN_P), Some(PIN_S)),
+        (FingerprintPlan::Clear, Some(PIN_S), None),
+        (FingerprintPlan::Clear, None, None),
+    ] {
+        let mut repo = TempRepo::new();
+        let id = repo.seed_with("Work", "alice", "vpn.example.com", Some(PIN_S));
+        let mut i = input("Work 2", "alice");
+        i.server_fingerprint = form_pin.map(Into::into);
+        let r = WorkerCore::new().run(
+            Job::Save {
+                target: SaveTarget::Existing(id),
+                input: i,
+                keychain: KeychainPlan::Keep,
+                fingerprint: plan,
+            },
+            &mut repo,
+            creds.as_ref(),
+        );
+        assert!(
+            matches!(r.outcome, Outcome::Saved { .. }),
+            "{:?}",
+            r.outcome
+        );
+        assert_eq!(pin_of(&repo, id).as_deref(), want, "{plan:?} {form_pin:?}");
+    }
+    // A new Profile: `None`, even with a pin in the input.
+    let mut repo = TempRepo::new();
+    let mut i = input("New", "carol");
+    i.server_fingerprint = Some(PIN_P.into());
+    let r = WorkerCore::new().run(
+        Job::Save {
+            target: SaveTarget::New,
+            input: i,
+            keychain: KeychainPlan::Keep,
+            fingerprint: FingerprintPlan::Keep,
+        },
+        &mut repo,
+        creds.as_ref(),
+    );
+    let Outcome::Saved { id, .. } = r.outcome else {
+        panic!("{:?}", r.outcome)
+    };
+    assert_eq!(pin_of(&repo, id), None);
 }

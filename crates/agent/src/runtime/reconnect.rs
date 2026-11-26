@@ -25,6 +25,11 @@
 //! A failed write logs `reconnect_marker_save_failed` with the error kind; the policy still
 //! holds the Cancel for this run.
 //!
+//! Task 013: the driver converts the Profile into a `PinnedProfile` before it spawns
+//! [`attempt_task`]; a Profile without a stored pin gets `NoFingerprint` with no task, no Keychain
+//! read and no socket (the policy gives up). `attempt_task` builds its frame with
+//! `connect::connect_frame`.
+//!
 //! [`attempt_task`]: reads the secret in `spawn_blocking` — `Auth::CookieFirst` asks
 //! `next_auth` (a stored Session cookie → `Secret::Cookie`, else the password);
 //! `Auth::Password` reads only the password — then builds and encodes the whole
@@ -41,6 +46,7 @@
 //! | reply `Connecting` | `Sent` |
 //! | reply `Refused{AlreadyConnected}` | `AlreadyConnected` |
 //! | reply `Refused{OpenconnectUnavailable}` / `Refused{SpawnFailed}` | `Failed(OpenconnectUnavailable / SpawnFailed)` |
+//! | reply `Refused{Busy}` (a fingerprint probe runs; task 013) | `Failed(Unreachable)`: counted, retried after the next delay |
 //! | any other reply, any `ClientError` | `Failed(Unreachable)` |
 //!
 //! Its outcome goes back to the driver through an [`AttemptResult`]: dropping it unsent (the
@@ -74,12 +80,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use ocui_core::credentials::{CredentialError, CredentialStore, NextAuth, next_auth};
-use ocui_core::ipc::{
-    ProfileWire, Reply, Request, Secret, SocketPath, TunnelError, TunnelState, WirePassword,
-    encode_zeroizing,
-};
+use ocui_core::ipc::{Reply, Request, Secret, SocketPath, TunnelError, TunnelState, WirePassword};
 use ocui_core::netwatch::{Debounce, NetEvent, PathSample};
-use ocui_core::profile::{Profile, ProfileId};
+use ocui_core::profile::{PinnedProfile, Profile, ProfileId};
 use ocui_core::reconnect::{
     AttemptId, AttemptOutcome, Auth, CancelledDrop, Effect, Factor, FailKind, Input, Policy,
     RandomSource, ReconnectView, State,
@@ -87,6 +90,7 @@ use ocui_core::reconnect::{
 use tokio::sync::mpsc;
 use tracing::instrument::WithSubscriber as _;
 
+use super::connect::connect_frame;
 use super::helper_client::{self, ClientError};
 use super::marker_file;
 use super::{UiMsg, UiSink, spawn_blocking_traced};
@@ -321,25 +325,7 @@ impl<C: Clock> Driver<C> {
                     let flag = Arc::new(AtomicBool::new(false));
                     self.running = Some((id, Arc::clone(&flag)));
                     let result = AttemptResult::new(self.tx.clone(), id);
-                    match self.deps.profiles.iter().find(|p| p.id() == profile_id) {
-                        Some(profile) => {
-                            tokio::spawn(
-                                attempt_task(
-                                    self.deps.socket.clone(),
-                                    profile.clone(),
-                                    Arc::clone(&self.deps.store),
-                                    auth,
-                                    attempt,
-                                    flag,
-                                    result,
-                                )
-                                .with_current_subscriber(),
-                            );
-                        }
-                        // The policy starts only for known Profiles; dropping the result
-                        // reports `Failed(TaskEnded)`.
-                        None => drop(result),
-                    }
+                    start_attempt(&self.deps, profile_id, auth, attempt, flag, result);
                 }
                 Effect::CancelAttempt(id) => {
                     if let Some((current, flag)) = &self.running
@@ -461,6 +447,46 @@ pub async fn reconnect_driver<C: Clock>(
     }
 }
 
+/// Spawns the attempt of `profile_id` with a `PinnedProfile`; a Profile without a stored pin
+/// gets `NoFingerprint` with no task, no Keychain read and no socket (task 013); an unknown one
+/// drops `result` (`Failed(TaskEnded)`; the policy starts only for known Profiles).
+fn start_attempt<C: Clock>(
+    deps: &DriverDeps<C>,
+    profile_id: ProfileId,
+    auth: Auth,
+    attempt: u32,
+    flag: Arc<AtomicBool>,
+    result: AttemptResult,
+) {
+    let found = deps.profiles.iter().find(|p| p.id() == profile_id).cloned();
+    match found.map(PinnedProfile::try_from) {
+        Some(Err(_)) => {
+            tracing::info!(
+                event = "reconnect_attempt_outcome",
+                attempt,
+                outcome = AttemptOutcome::NoFingerprint.kind()
+            );
+            result.send(AttemptOutcome::NoFingerprint);
+        }
+        Some(Ok(profile)) => {
+            tokio::spawn(
+                attempt_task(
+                    deps.socket.clone(),
+                    profile,
+                    Arc::clone(&deps.store),
+                    auth,
+                    attempt,
+                    flag,
+                    Arc::clone(&deps.sink),
+                    result,
+                )
+                .with_current_subscriber(),
+            );
+        }
+        None => drop(result),
+    }
+}
+
 /// The will-sleep `Suspend` (task 014): one command, its reply awaited at most `wait`; logs the
 /// outcome by kind (closed table in the module docs). Never retried.
 pub async fn suspend_task(socket: SocketPath, wait: Duration) {
@@ -548,6 +574,10 @@ pub const fn outcome_of_read(e: CredentialError) -> AttemptOutcome {
 
 /// The outcome of a `Connect` reply (closed table in the module docs).
 #[must_use]
+#[allow(
+    clippy::match_same_arms,
+    reason = "the `Busy` row is listed on its own (task 013), as the module table lists it"
+)]
 pub const fn outcome_of_reply(reply: &Result<Reply, ClientError>) -> AttemptOutcome {
     match reply {
         Ok(Reply::Connecting { .. }) => AttemptOutcome::Sent,
@@ -560,21 +590,34 @@ pub const fn outcome_of_reply(reply: &Result<Reply, ClientError>) -> AttemptOutc
         Ok(Reply::Refused {
             error: TunnelError::SpawnFailed,
         }) => AttemptOutcome::Failed(FailKind::SpawnFailed),
+        // A fingerprint probe holds the slot (task 013): a counted failure, retried after the
+        // next delay (a probe ends within 20 s).
+        Ok(Reply::Refused {
+            error: TunnelError::Busy,
+        }) => AttemptOutcome::Failed(FailKind::Unreachable),
         _ => AttemptOutcome::Failed(FailKind::Unreachable),
     }
 }
 
-/// Runs one attempt and reports it through `result` (see the module docs).
+/// Runs one attempt and reports it through `result` (see the module docs); its `Connect` frame
+/// is announced on `sink` (`connect_frame`).
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the attempt's inputs, each owned by the spawned task"
+)]
 pub async fn attempt_task(
     socket: SocketPath,
-    profile: Profile,
+    profile: PinnedProfile,
     store: Arc<dyn CredentialStore>,
     auth: Auth,
     attempt: u32,
     cancel: Arc<AtomicBool>,
+    sink: Arc<dyn UiSink>,
     result: AttemptResult,
 ) {
-    if let Some(outcome) = run_attempt(&socket, profile, store, auth, attempt, &cancel).await {
+    if let Some(outcome) =
+        run_attempt(&socket, profile, store, auth, attempt, &cancel, &*sink).await
+    {
         tracing::info!(
             event = "reconnect_attempt_outcome",
             attempt,
@@ -611,28 +654,24 @@ async fn read_secret(
 
 async fn run_attempt(
     socket: &SocketPath,
-    profile: Profile,
+    profile: PinnedProfile,
     store: Arc<dyn CredentialStore>,
     auth: Auth,
     attempt: u32,
     cancel: &AtomicBool,
+    sink: &dyn UiSink,
 ) -> Option<AttemptOutcome> {
     if cancel.load(Ordering::SeqCst) {
         return None;
     }
-    let (secret, kind) = match read_secret(&profile, store, auth).await {
+    let (secret, kind) = match read_secret(profile.profile(), store, auth).await {
         Ok(s) => s,
         Err(outcome) => return Some(outcome),
     };
     tracing::info!(event = "reconnect_attempt_auth", attempt, auth = kind);
-    let request = Request::Connect {
-        profile: ProfileWire::new(profile),
-        secret,
-    };
-    let Ok(frame) = encode_zeroizing(&request) else {
+    let Ok(frame) = connect_frame(profile, secret, sink) else {
         return Some(AttemptOutcome::Failed(FailKind::Unreachable));
     };
-    drop(request);
     if cancel.load(Ordering::SeqCst) {
         return None;
     }

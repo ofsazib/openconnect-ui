@@ -113,6 +113,10 @@ binary, never the UI app:
   after it is refused and the connection closed. openconnect runs with an empty environment plus
   `PATH=/usr/bin:/bin:/usr/sbin:/sbin` and `STDBUF1=L`, its own process group, the password or
   Session cookie on stdin then stdin closed; teardown is SIGINT → 10 s → SIGTERM → 5 s → SIGKILL to that child only; `Suspend` sends SIGHUP → 5 s → SIGTERM → 5 s → SIGKILL, and `Kick` one SIGUSR2 (at most one per 2 s), to that child only (task 014).
+  `ProbeFingerprint` (task 013) runs openconnect with no secret flag, the never-matching
+  `--servercert` (`PROBE_PIN`) and its stdin closed unwritten, holds the Tunnel slot until it ends
+  (20 s deadline from the spawn; a `Connect` or second probe meanwhile gets `Busy`; `Suspend`,
+  `Kick` and `Disconnect` get `NotConnected`), then SIGKILLs its child if still unreaped.
 - The Helper runs openconnect only from the root-owned copies
   `/Library/PrivilegedHelperTools/<bundle id>.{openconnect,vpnc-script}` (`make helper-install`
   makes them), through the `helper::Verified` handle `helper::verify()` returns, with argv from

@@ -29,7 +29,8 @@
 //! A Profile is active only when its id equals the Tunnel state's id (`Connecting`,
 //! `Connected`; for `Disconnecting`, which carries no id, the last active id); never by name.
 //! Profile items: all disabled while `Starting`, `Down`, a click is pending, a Quit waits, or the
-//! password prompt is open (task 012);
+//! password prompt is open (task 012), or the trust flow is open (task 013,
+//! [`UiModel::set_trust_busy`]);
 //! while a Tunnel is connecting, connected or disconnecting only the active one is enabled, with
 //! a checkmark and the label `Disconnect <name>`; otherwise all are enabled. A click is checked
 //! against the current view: a disabled or absent item does nothing.
@@ -60,7 +61,7 @@
 //!
 //! | pending | message | next |
 //! | --- | --- | --- |
-//! | `Connect(p)` | its own outcome `AlreadyConnected`, `Notice`, `NoPassword`, `Failed` | none |
+//! | `Connect(p)` | its own outcome `AlreadyConnected`, `Notice`, `NoPassword`, `Failed`, `AwaitingTrust` | none |
 //! | `Connect(p)` | its own outcome `Sent`, after a fresh state | none |
 //! | `Connect(p)` | its own outcome `Sent`, before one | `Started(p)` |
 //! | `Connect(p)` | a fresh state | `Connect(p)`, noted as fresh |
@@ -315,6 +316,9 @@ pub enum ConnectOutcome {
     NoPassword,
     /// The command failed; the link state decides what is shown.
     Failed,
+    /// The fingerprint probe read a pin: the trust dialog asks the user; nothing is shown
+    /// (task 013).
+    AwaitingTrust,
 }
 
 /// The menu's one state value. See the module docs.
@@ -333,6 +337,7 @@ pub struct UiModel {
     quitting: Option<Instant>,
     started_at: Instant,
     reconnect: Option<ReconnectView>,
+    trust_busy: bool,
     attempt: Option<UserAttempt>,
     prompt_open: Option<ProfileId>,
     note: Option<(ProfileId, CredentialError)>,
@@ -356,6 +361,7 @@ impl UiModel {
             quitting: None,
             started_at,
             reconnect: None,
+            trust_busy: false,
             attempt: None,
             prompt_open: None,
             note: None,
@@ -502,6 +508,18 @@ impl UiModel {
             Some(ReconnectView::Attempting { profile_id, .. }) => Some((profile_id, true)),
             Some(ReconnectView::Suspended { .. } | ReconnectView::GaveUp { .. }) | None => None,
         }
+    }
+
+    /// Whether the trust flow (task 013) is open: while `true`, the Profile items and
+    /// `Disconnect` are disabled (`Settings…`, `View logs` and `Quit` stay enabled).
+    pub const fn set_trust_busy(&mut self, busy: bool) {
+        self.trust_busy = busy;
+    }
+
+    /// Shows `notice` in the status line (task 013: the trust flow's notices, which follow no
+    /// click).
+    pub const fn set_notice(&mut self, notice: Notice) {
+        self.notice = Some(notice);
     }
 
     /// The click in flight.
@@ -745,9 +763,10 @@ impl UiModel {
                 what: Pending::Started(p),
                 ..f
             }),
-            ConnectOutcome::Sent | ConnectOutcome::AlreadyConnected | ConnectOutcome::Failed => {
-                None
-            }
+            ConnectOutcome::Sent
+            | ConnectOutcome::AlreadyConnected
+            | ConnectOutcome::Failed
+            | ConnectOutcome::AwaitingTrust => None,
             ConnectOutcome::Notice(n) => {
                 self.notice = Some(n);
                 None
@@ -966,6 +985,7 @@ impl UiModel {
         let frozen = matches!(self.link, Link::Starting | Link::Down)
             || self.pending.is_some()
             || self.quitting.is_some()
+            || self.trust_busy
             || self.prompt_open.is_some();
         if self.profiles.is_empty() {
             let label = if self.unreadable {

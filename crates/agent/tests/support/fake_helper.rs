@@ -66,6 +66,7 @@ const fn kind(r: &Request) -> &'static str {
         Request::Disconnect {} => "Disconnect",
         Request::Status {} => "Status",
         Request::Subscribe {} => "Subscribe",
+        Request::ProbeFingerprint { .. } => "ProbeFingerprint",
         Request::Suspend {} => "Suspend",
         Request::Kick {} => "Kick",
     }
@@ -114,7 +115,8 @@ impl FakeHelper {
         &self.path
     }
 
-    /// The answer to the next `Connect` or `Disconnect` (default: `Connecting` / `Disconnected`).
+    /// The answer to the next `Connect`, `Disconnect` or `ProbeFingerprint` (default:
+    /// `Connecting` / `Disconnected` / `ProbeFailed { Network }`).
     pub fn script(&self, s: Script) {
         self.shared.replies.lock().unwrap().push_back(s);
     }
@@ -249,6 +251,15 @@ fn serve(mut s: UnixStream, shared: &Shared) {
                 .pop_front()
                 .unwrap_or(Script::Reply(default))
         }
+        // Task 013: no default pin; an unscripted probe gets `ProbeFailed { Network }`.
+        Some(Request::ProbeFingerprint { .. }) => shared
+            .replies
+            .lock()
+            .unwrap()
+            .pop_front()
+            .unwrap_or(Script::Reply(Reply::ProbeFailed {
+                reason: ocui_core::ipc::ProbeFailure::Network,
+            })),
         Some(Request::Disconnect {}) => {
             shared
                 .replies

@@ -259,6 +259,57 @@ impl Profile {
     }
 }
 
+/// A [`Profile`] whose Server fingerprint is stored (task 013): by construction, the only way to
+/// get one is [`PinnedProfile::try_from`], which refuses a Profile without a pin. The Agent's
+/// `Connect` senders take this type, so openconnect always gets `--servercert`.
+///
+/// ```compile_fail
+/// // The field is private: a pinless Profile can't be wrapped by hand.
+/// fn wrap(p: ocui_core::profile::Profile) -> ocui_core::profile::PinnedProfile {
+///     ocui_core::profile::PinnedProfile(p, todo!())
+/// }
+/// ```
+#[derive(Clone, PartialEq, Eq)]
+pub struct PinnedProfile(Profile, Fingerprint);
+
+impl PinnedProfile {
+    /// The Profile.
+    #[must_use]
+    pub const fn profile(&self) -> &Profile {
+        &self.0
+    }
+
+    /// The stored pin (the Profile's `server_fingerprint`).
+    #[must_use]
+    pub const fn pin(&self) -> &Fingerprint {
+        &self.1
+    }
+
+    /// The Profile, by value.
+    #[must_use]
+    pub fn into_profile(self) -> Profile {
+        self.0
+    }
+}
+
+impl TryFrom<Profile> for PinnedProfile {
+    /// The Profile, handed back: it has no stored pin.
+    type Error = Profile;
+
+    fn try_from(profile: Profile) -> Result<Self, Profile> {
+        match profile.fields.server_fingerprint().cloned() {
+            Some(pin) => Ok(Self(profile, pin)),
+            None => Err(profile),
+        }
+    }
+}
+
+impl fmt::Debug for PinnedProfile {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "PinnedProfile({})", self.0.id)
+    }
+}
+
 impl fmt::Debug for Profile {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "Profile({})", self.id)
@@ -365,5 +416,22 @@ mod tests {
                 "{bad}"
             );
         }
+    }
+
+    /// Task 013 T12: a `PinnedProfile` exists only for a Profile with a stored pin.
+    #[test]
+    fn pinned_profile_only_with_a_pin() {
+        const PIN: &str = "pin-sha256:47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU=";
+        let id = ProfileId::new_v4();
+        let mut input = marked();
+        let pinless = Profile::new(id, ProfileFields::parse(&input).unwrap());
+        assert_eq!(PinnedProfile::try_from(pinless.clone()), Err(pinless));
+        input.server_fingerprint = Some(PIN.into());
+        let pinned = Profile::new(id, ProfileFields::parse(&input).unwrap());
+        let p = PinnedProfile::try_from(pinned.clone()).unwrap();
+        assert_eq!(p.pin().as_str(), PIN);
+        assert_eq!(p.profile(), &pinned);
+        assert_eq!(format!("{p:?}"), format!("PinnedProfile({id})"));
+        assert_eq!(p.into_profile(), pinned);
     }
 }

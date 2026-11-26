@@ -11,6 +11,11 @@
 //!
 //! The password prompt (task 012) is a second egui window on the same loop, in one slot (so at
 //! most one exists), made, focused and dropped the same way; its title follows the view.
+//!
+//! The trust window (task 013) is another egui window (one instance), opened, focused and
+//! dropped by the controller's trust wish; its title is the view's (`Trust this server?` /
+//! `Server identity changed`), its close button sends `TrustMsg::CloseRequested`. Window and
+//! AccessKit events are routed to the window whose id they carry.
 
 use std::io::Write as _;
 use std::path::PathBuf;
@@ -30,12 +35,13 @@ use winit::window::WindowId;
 
 use super::controller::{Control, Controller, ControllerDeps, WindowWish, wall_now};
 use super::icon::icon_rgba;
-use super::{prompt_view, settings_view};
+use super::{prompt_view, settings_view, trust_view};
 use crate::platform::egui_window::EguiWindow;
 use crate::runtime::helper_client::FIRST_EVENT_DEADLINE;
 use crate::runtime::{UiMsg, UiSink};
 use ocui_core::password_prompt::PromptMsg;
 use ocui_core::settings_model::SettingsMsg;
+use ocui_core::trust_model::TrustMsg;
 
 /// Events forwarded into the event loop (closed list).
 #[derive(Debug)]
@@ -44,7 +50,8 @@ pub enum UserEvent {
     Menu(String),
     /// A worker's message.
     Ui(UiMsg),
-    /// An AccessKit event of the Settings window (task 011) or the password prompt (task 012).
+    /// An AccessKit event of the Settings window (task 011), the password prompt (task 012) or
+    /// the trust window (task 013).
     AccessKit(accesskit_winit::Event),
 }
 
@@ -104,6 +111,7 @@ struct TrayApp {
     exit_code: u8,
     settings_window: Option<EguiWindow>,
     prompt_window: Option<(EguiWindow, String)>,
+    trust_window: Option<EguiWindow>,
 }
 
 /// The Settings window's attributes: title, about 640×420, resizable, with a minimum size.
@@ -127,6 +135,16 @@ pub fn prompt_window_attributes(title: &str) -> winit::window::WindowAttributes 
         .with_inner_size(winit::dpi::LogicalSize::new(f64::from(w), f64::from(h)))
         .with_resizable(false)
         .with_window_level(winit::window::WindowLevel::AlwaysOnTop)
+}
+
+/// The trust window's attributes: the view's title, about 560×280, not resizable (task 013).
+#[must_use]
+pub fn trust_window_attributes(title: &str) -> winit::window::WindowAttributes {
+    let [w, h] = trust_view::SIZE;
+    winit::window::WindowAttributes::default()
+        .with_title(title)
+        .with_inner_size(winit::dpi::LogicalSize::new(f64::from(w), f64::from(h)))
+        .with_resizable(false)
 }
 
 fn build_menu(view: &View) -> Result<(Menu, Option<MenuItem>)> {
@@ -176,6 +194,7 @@ impl TrayApp {
         self.exit_code = code;
         self.settings_window = None;
         self.prompt_window = None;
+        self.trust_window = None;
         self.tray = None;
         self.shown = None;
         if let Some(controller) = self.controller.take() {
@@ -232,6 +251,7 @@ impl TrayApp {
             w.request_redraw();
         }
         self.apply_prompt_wish(event_loop, redraw);
+        self.apply_trust_wish(event_loop, redraw);
     }
 
     /// Opens, focuses or drops the password prompt's window as the controller asked; keeps its
@@ -274,6 +294,33 @@ impl TrayApp {
         }
     }
 
+    /// Opens, focuses or drops the trust window as the controller asked (task 013).
+    fn apply_trust_wish(&mut self, event_loop: &ActiveEventLoop, redraw: bool) {
+        let Some(controller) = self.controller.as_mut() else {
+            return;
+        };
+        let title = controller.trust_view().map(|v| v.title());
+        match (controller.take_trust_wish(), title) {
+            (WindowWish::None, _) => {}
+            (WindowWish::Close, _) | (WindowWish::Show, None) => self.trust_window = None,
+            (WindowWish::Show, Some(title)) => {
+                // A new view (first use, or the replace view after the alert): a fresh window.
+                self.trust_window = None;
+                match EguiWindow::open(
+                    event_loop,
+                    trust_window_attributes(title),
+                    self.proxy.clone(),
+                ) {
+                    Ok(w) => self.trust_window = Some(w),
+                    Err(e) => tracing::error!(event = "trust_window_failed", reason = %e),
+                }
+            }
+        }
+        if redraw && let Some(w) = &self.trust_window {
+            w.request_redraw();
+        }
+    }
+
     /// Draws one password prompt frame and sends its messages to the controller.
     fn draw_prompt(&mut self, event_loop: &ActiveEventLoop) {
         let (Some((window, _)), Some(controller)) = (&mut self.prompt_window, &mut self.controller)
@@ -290,6 +337,23 @@ impl TrayApp {
         });
         for msg in msgs {
             self.dispatch(event_loop, UiMsg::Prompt(msg));
+        }
+    }
+
+    /// Draws one trust window frame and sends its messages to the controller.
+    fn draw_trust(&mut self, event_loop: &ActiveEventLoop) {
+        let (Some(window), Some(controller)) = (&mut self.trust_window, &mut self.controller)
+        else {
+            return;
+        };
+        let Some(view) = controller.trust_view() else {
+            self.trust_window = None;
+            return;
+        };
+        let mut msgs = Vec::new();
+        window.frame(|ui| msgs = trust_view::draw(ui, &view));
+        for msg in msgs {
+            self.dispatch(event_loop, UiMsg::Trust(msg));
         }
     }
 
@@ -379,6 +443,16 @@ impl ApplicationHandler<UserEvent> for TrayApp {
             }
             return;
         }
+        if let Some(window) = self.trust_window.as_mut().filter(|w| w.id() == id) {
+            match event {
+                WindowEvent::CloseRequested => {
+                    self.dispatch(event_loop, UiMsg::Trust(TrustMsg::CloseRequested));
+                }
+                WindowEvent::RedrawRequested => self.draw_trust(event_loop),
+                other => window.on_event(&other),
+            }
+            return;
+        }
         let Some(window) = self.settings_window.as_mut().filter(|w| w.id() == id) else {
             return;
         };
@@ -408,6 +482,9 @@ impl ApplicationHandler<UserEvent> for TrayApp {
                     .filter(|(w, _)| w.id() == e.window_id)
                 {
                     w.on_accesskit(&e.window_event);
+                } else if let Some(w) = self.trust_window.as_mut().filter(|w| w.id() == e.window_id)
+                {
+                    w.on_accesskit(&e.window_event);
                 }
                 return;
             }
@@ -426,11 +503,20 @@ impl ApplicationHandler<UserEvent> for TrayApp {
             w.poll_repaint(now);
             w.repaint_at().filter(|at| *at > now)
         });
+        let trust_at = self.trust_window.as_ref().and_then(|w| {
+            w.poll_repaint(now);
+            w.repaint_at().filter(|at| *at > now)
+        });
         if let Some(controller) = &self.controller {
-            let next = [controller.next_deadline(now), window_at, prompt_at]
-                .into_iter()
-                .flatten()
-                .min();
+            let next = [
+                controller.next_deadline(now),
+                window_at,
+                prompt_at,
+                trust_at,
+            ]
+            .into_iter()
+            .flatten()
+            .min();
             event_loop.set_control_flow(next.map_or(ControlFlow::Wait, ControlFlow::WaitUntil));
         }
     }
@@ -486,6 +572,7 @@ pub fn run(opts: TrayOptions) -> Result<u8> {
         exit_code: 0,
         settings_window: None,
         prompt_window: None,
+        trust_window: None,
     };
     event_loop
         .run_app(&mut app)

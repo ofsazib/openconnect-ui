@@ -8,8 +8,9 @@
 //! ([`openconnect`]), the Helper's Tunnel state machine ([`tunnel`]), the Reconnect policy
 //! ([`reconnect`]), the menu-bar view model ([`ui_model`]), the Settings window's view model
 //! ([`settings_model`], Unix: it carries the store's errors), the password prompt's
-//! ([`password_prompt`], Unix) and the Profile import parsers ([`import`]: `AnyConnect` XML and
-//! `openconnect` command lines; its file reader is Unix only). It depends on no OS
+//! ([`password_prompt`], Unix), the Profile import parsers ([`import`]: `AnyConnect` XML and
+//! `openconnect` command lines; its file reader is Unix only) and the Server fingerprint trust
+//! flow ([`trust_model`]). It depends on no OS
 //! crate and no async runtime, so its tests run on any Unix machine.
 
 #![forbid(unsafe_code)]
@@ -30,6 +31,7 @@ pub mod reconnect;
 pub mod redact;
 #[cfg(unix)]
 pub mod settings_model;
+pub mod trust_model;
 pub mod tunnel;
 pub mod ui_model;
 

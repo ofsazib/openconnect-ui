@@ -137,7 +137,7 @@ item n of its _Features_ list.
 | FR-RECON-002 | On unexpected Tunnel exit, retry with exponential backoff and jitter (e.g. 2 s → 60 s cap), reusing the Session cookie first, then full authentication | §F5 | p01-mvp | 008, 010 | Implemented |
 | FR-RECON-003 | Re-check on network change and on wake; disconnect cleanly before sleep | §F5 | p01-mvp | 014 | Implemented |
 | FR-RECON-004 | Give up after N failures or on authentication rejection, and notify | §F5 | p01-mvp | 010, 015 | Planned |
-| FR-CERT-001 | First connect shows the Server fingerprint, stores it in the Profile and passes `--servercert`; a mismatch warns loudly | §F6 | p01-mvp | 007, 013 | Planned |
+| FR-CERT-001 | First connect shows the Server fingerprint, stores it in the Profile and passes `--servercert`; a mismatch warns loudly | §F6 | p01-mvp | 007, 013 | Implemented |
 | FR-NOTIF-001 | Notifications for connected, disconnected, reconnecting and failed (with reason) | §F7 | p01-mvp | 015 | Planned |
 | FR-LOG-001 | Rolling log file with secrets redacted, `tracing` levels; "View logs" opens it | §F8 | p01-mvp | 003, 009 | Implemented |
 

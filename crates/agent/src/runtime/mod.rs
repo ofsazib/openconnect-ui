@@ -7,6 +7,7 @@ pub mod helper_client;
 pub mod lazy_store;
 pub mod login_item_worker;
 pub mod marker_file;
+pub mod probe;
 pub mod reconnect;
 pub mod settings_worker;
 pub mod system;
@@ -43,6 +44,18 @@ pub enum UiMsg {
     Settings(ocui_core::settings_model::SettingsMsg),
     /// The Settings worker finished a job (task 011).
     SettingsDone(Box<ocui_core::settings_model::JobResult>),
+    /// The fingerprint probe of this click ended (task 013).
+    ProbeDone(ClickId, probe::ProbeOutcome),
+    /// The Agent built a `Connect` frame of this Profile for this server, before writing it to
+    /// the Helper (task 013 round 2; sent by `connect::connect_frame` only).
+    ConnectBuilt {
+        /// The Profile.
+        profile_id: ocui_core::profile::ProfileId,
+        /// The frame's server.
+        server: ocui_core::profile::ServerUrl,
+    },
+    /// The trust window sent this message (task 013).
+    Trust(ocui_core::trust_model::TrustMsg),
     /// The password prompt sent this message (task 012).
     Prompt(ocui_core::password_prompt::PromptMsg),
     /// The answer of the password prompt's Keychain check (task 012).
