@@ -8,13 +8,16 @@ task: 008 · branch: task/008-capture-store-and-reuse-the-session-cookie · secu
 | ---------------- | ---- | ------------------- | --------------------------------------------- | -------- | --- | ------ | ---- |
 | 2026-11-26 09:22 | 0    | orchestrator        | pre-flight OK (004, 007 Merged to dev, no PR) |          |     |        |      |
 | 2026-11-26 09:22 | 1    | orchestrator        | branch cut from origin/dev; In Progress       |          |     |        |      |
+| 2026-11-26 09:33 | 2 | task-implementer (Opus, build, fresh) | plan | 10m | 008-log-plan.md | e9ed474 | plan T01–T40; Q1–Q5 for plan review; Q1: doc's `COOKIE='…'` capture doesn't match openconnect 9.21 `--printcookie` (proposes P: bare first stdout line + STDBUF1=L) |
+| 2026-11-26 09:39 | 2 | task-reviewer (Opus, plan) | plan review: FAIL | 5m | 008-log-rev-r1-plan.md | | Q1=P, Q2 `<id>:-session-cookie`, Q3 NextAuth, Q4 ok, Q5 keep 2; F1 value rule must allow spaces (f5/nc), F2 T38 can't fail (add libc sed test), F3 keeper wiring siblings (009/011); F4–F7 wording applied by orchestrator |
 
 ## Decisions
 
 - 2026-11-26 09:22 — run level: quick — human did not say full.
 - 2026-11-26 09:22 — plan review: yes — trigger: estimate 5 ≥ 3 (§8 also names a selection rule: the cookie value rule / `next_auth`).
 - 2026-11-26 09:22 — round-1 security pass: yes — stores a secret (Session cookie in the Keychain) and adds guards (cookie capture, `Secret::Cookie` in `Connect`).
+- 2026-11-26 09:39 — plan review r1 FAIL: F4–F7 [wording] applied as written by the orchestrator; resume implementer with `plan review: fix` for F1–F3. Notes: STDBUF1 in env accepted (no secret, T27 asserts env); 020 reuse of R1 noted. Locked spec vocabulary line ("token from `openconnect --authenticate`") becomes imprecise under P — flagged to the human at hand-off, no edit.
 
 ## Related logs
 
-- [008-log-usage.md](008-log-usage.md)
+- [008-log-plan.md](008-log-plan.md), [008-log-rev-r1-plan.md](008-log-rev-r1-plan.md), [008-log-usage.md](008-log-usage.md)

@@ -101,7 +101,7 @@ and a `Connect` can present it on openconnect's stdin. This settles spec gap 4.
 - `CookieIssued` with no subscriber connected → dropped; counted, not logged.
 - A cookie `Connect` whose child exits without `CookieRejected` (network error) → cookie kept;
   010 decides what next.
-- Profile renamed or username changed → the cookie account uses the id, so it is unaffected.
+- Profile renamed or username changed → the cookie account uses the id, so the item is neither moved nor orphaned; 011 deletes it on a username change.
 - Known limits:
   1. There is no expiry signal before use: a stale cookie costs one failed attempt
      (`CookieRejected`), then full auth.
