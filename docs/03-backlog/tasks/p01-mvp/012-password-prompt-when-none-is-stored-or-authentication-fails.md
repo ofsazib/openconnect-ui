@@ -3,7 +3,7 @@ task: 012
 title: [Desktop] Password prompt when none is stored or authentication fails
 type: Story
 priority: P1
-status: Ready
+status: In Progress
 epic: MVP: menu bar, Profiles, Keychain, connect and auto-reconnect
 parent:
 depends_on: [010, 011]
