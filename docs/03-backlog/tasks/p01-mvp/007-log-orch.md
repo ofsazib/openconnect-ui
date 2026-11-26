@@ -20,6 +20,7 @@ task: 007 · branch: task/007-parse-openconnect-output-into-connection-state-eve
 | 2026-11-26 09:13 | 4 | task-reviewer (Opus, normal) | FAIL | 13m | 007-log-rev-r1.md | | F1 T35 lacks a reader alongside never-reading subscribers (needs permanent test); F2 reviewer's test run denied by permission classifier |
 | 2026-11-26 09:13 | 4 | task-reviewer (Opus, security) | PASS | 14m | 007-log-rev-r1-sec.md | | no findings; make security exit 0 |
 | 2026-11-26 09:13 | 5 | orchestrator | Changes Requested; round 2 small | | | | |
+| 2026-11-26 09:17 | 2 | task-implementer (Opus, fix small, resumed) | green | 3m | 007-log-imp-r2.md | 2fb5fd7 | T43 added; 327/327 |
 
 ## Decisions
 
