@@ -105,7 +105,7 @@ background reconnects.
      pasted instead.
   6. The "one manual round" flag is kept in memory only: an Agent restart makes the Profile
      automatic again.
-  7. The HMAC crate's internal key-derived state (inner / outer pads), and the transient copies serde_json and security-framework make inside one encode, decode or Keychain read, are not zeroized by this code; each lives for one call.
+  7. Inside the `hmac` crate, the key blocks XORed with the inner / outer pads (built in `new_from_slice`) and the inner hash are not zeroized (the hash states are, through the `zeroize` feature of `hmac` / `sha1` / `sha2`; `code_at` zeroizes the HMAC output); nor are the transient copies serde_json and security-framework make inside one encode, decode or Keychain read. Each lives for one call.
   8. The send gate is checked right before the frame is written; between that check and the Helper
      reading the frame a Tunnel change is not seen. Every Connect is sent by the Agent after its main
      thread has processed the previous Tunnel's end (the gate disarms first), so the window needs a
