@@ -18,7 +18,7 @@ _Built_ column is what the build does.
 | R5 (changed by F1) | What the menu shows before the first Helper answer | The tray item is created on the first link message (first `StateChanged`, or `HelperDown`), or by a main-thread deadline at start + 5 s (`TRAY_DEADLINE`) if neither has come, rendering the `Starting` view: icon `Disconnected`, status `Starting…`, every Profile item disabled, `Settings…` disabled, `View logs` and `Quit` enabled (Quit → `[Exit(0)]`). Separately, each subscription attempt must deliver its first `StateChanged` within `FIRST_EVENT_DEADLINE = 5 s` of the connect (connect + `Hello` + ack + `Subscribe` + first event), else it counts as a failed attempt (`HelperDown`, backoff). | T33, T43, T46, T47 |
 | R6 | How "Disconnect still works" for an unknown active Profile | An extra enabled item `Disconnect` (id `disconnect`) after the Profile items, only while the active Profile id matches no Profile | T3, T14, T41 |
 | R7 | `Connecting` for an unknown Profile id | `Connecting (unknown Profile)…`; `Connected` unknown is exactly `Connected (unknown Profile)` (no IP, no uptime, as §2 writes it) | T1, T14 |
-| R8 (changed by F2) | Tray mode needs a socket override so `tray_quit` never talks to an installed Helper | **Debug builds only**: `--socket` is accepted without `--ping-helper` and sets the tray's socket. Release builds keep `requires = "ping_helper"` (clap `cfg_attr(not(debug_assertions), arg(long, requires = "ping_helper"))`), so a release tray given `--socket` exits 2 before anything connects; the tray in release uses only `SocketPath::production()`. | T43, T44, T44r |
+| R8 (changed by F2) | Tray mode needs a socket override so `tray_quit` never talks to an installed Helper | **Debug builds only**: `--socket` is accepted without `--ping-helper` and sets the tray's socket. In release builds, a parsed check refuses it (F9): `cli::check_socket_flag(cli: &Cli, release: bool) -> Result<(), clap::Error>` returns a clap `MissingRequiredArgument` error (exit 2) when `release && cli.socket.is_some() && !cli.ping_helper`; `main` calls it with `!cfg!(debug_assertions)` right after `Cli::parse`, before logging starts and before any socket is opened, and exits through `err.exit()`. Both builds compile the check; the debug suite tests both values of `release`. The tray in release uses only `SocketPath::production()`. | T43, T44 |
 | R9 | IPC `Status` (4c) | Not sent: the `Subscribe` stream's first event is the current state (§2 Reattach). Doc fix row D1 | — |
 
 ## Architecture & Design
@@ -238,7 +238,7 @@ existing v2 messages; no new message, no Helper change.
 | G1b Active Profile match | by construction: match by `ProfileId` equality only | a Profile is active only when its id equals the state's id | a state for a deleted or foreign id never marks a Profile | id equality | no match → `unknown Profile` texts, R6 `Disconnect` item |
 | G2 password path | by construction: `Password`/`WirePassword` (redacted `Debug`, no `Display`), `encode_zeroizing`, password only inside `Request::Connect` | the password reaches only the `Connect` frame | protects against leaks to logs, errors, other frames; does not cover the keeper thread (008 tests) | `Request::Connect.secret` | log fields are ids and kinds only (`profile_id`, `outcome`, `error`) |
 | G3 connect fan-out | by construction: `pending` disables every Profile item; `on_click` re-checks the current view | one user click → at most one `Connect` until a state event or outcome | double click, click on a stale menu | an enabled item of the current view | disabled/absent item → `[]` |
-| G6 socket override (F2) | by construction: clap `requires = "ping_helper"` on `--socket` in release builds (`cfg_attr(not(debug_assertions))`) | a release tray connects only to `SocketPath::production()` (root-owned `0755` directory) | protects against a caller (`open --args`, a LaunchAgent plist, a shell) pointing the password path (user Connect now, 010's reconnect later) at a socket it controls; does not cover debug builds (dev/test only) | release: `--socket` with `--ping-helper` (no secret path); debug: `--socket` alone | release `--socket` without `--ping-helper` → clap error, exit 2, nothing connected |
+| G6 socket override (F2, F9) | parsed check on the typed `Cli`: `check_socket_flag(cli, release)` (compiled in both builds, `main` passes `!cfg!(debug_assertions)`) | a release tray connects only to `SocketPath::production()` (root-owned `0755` directory) | protects against a caller (`open --args`, a LaunchAgent plist, a shell) pointing the password path (user Connect now, 010's reconnect later) at a socket it controls; does not cover debug builds (dev/test only) | release: `--socket` with `--ping-helper` (no secret path); debug: `--socket` alone | `release` and `--socket` without `--ping-helper` → clap `MissingRequiredArgument` error, exit 2, nothing connected; every other combination passes the check (the allow-list above) |
 | G4 menu event ids | parsed: `MenuId::parse` exact closed list | only ids the model issued act | a stray or forged menu id | `status`, `no_profiles`, `profile:<uuid>`, `disconnect`, `settings`, `view_logs`, `quit` | `None` → ignored |
 | G5 off-main debug check | `debug_assert!` on `MainThreadMarker` in `connect_stream` (socket), at the entry of each `LazyStore` method (Keychain, new), and the existing adapter check (`KeychainStore`, 004/008) | debug builds panic when the socket or Keychain is called on the main thread | blocking the UI thread; release builds carry no check | non-main threads | main thread → panic (debug) |
 
@@ -295,8 +295,7 @@ Status: all `planned` (plan-review stop). `T` = new test; file paths under `crat
 | AC10 debug check (Keychain), F4 | T42 same file, case `lazy_store` | on the real main thread, `LazyStore::get` (opener = a test closure counting calls) panics with `keychain on the main thread` and the opener count stays 0 (debug); release: skip line | planned |
 | AC10 debug check (adapter), F4 | existing `agent/tests/keychain_main_thread.rs` (004 §13 line 8, 008 §13 line 9) | every `KeychainStore` call on the main thread panics (debug) — unchanged, rerun as evidence | planned |
 | §9b tray Quit | T43 `agent/tests/tray_quit.rs` (changed) | `--self-test-quit --socket <tmp>/none.sock` → stdout `tray-ready\n`, exit 0 | planned |
-| R8/F2 debug | T44 `cli.rs` `flag_combinations` (changed; the row under `#[cfg(debug_assertions)]`) | debug: `["agent","--socket","/tmp/a.sock"]` OK; both builds: `--socket a.sock` refused (exit 2) | planned |
-| F2 release, G6 | T44r `cli.rs` `release_tray_refuses_socket` (`#[cfg(not(debug_assertions))]`) | release: `["agent","--socket","/tmp/a.sock"]` → error with `exit_code() == 2`; `["agent","--ping-helper","--socket","/tmp/a.sock"]` OK; run by `make x CMD="cargo nextest run --release -p agent cli::"` | planned |
+| R8/F2/F9, G6 | T44 `cli.rs` `flag_combinations` (changed) + `socket_flag_check_by_build` (new, debug suite) | parse: `["agent","--socket","/tmp/a.sock"]` parses; `--socket a.sock` refused (exit 2). `check_socket_flag`: `release = true` + `--socket` alone → `Err` with `exit_code() == 2` and kind `MissingRequiredArgument`; `release = true` + `--ping-helper --socket` → `Ok`; `release = true` + no `--socket` → `Ok`; `release = false` + `--socket` alone → `Ok` | planned |
 | F5, §9b ping | T48 `agent/tests/ping_helper_cli.rs` (unchanged) + existing `runtime::tests::ping_runs_on_a_runtime_worker_thread` | the debug `agent --ping-helper` binary still prints `helper <version>` / exits 1 as before, with the new `connect_stream` debug check in place (it runs on a runtime worker) | planned |
 | F1 Starting view | T46 `core/src/ui_model` `starting_view_and_tray_deadline` + `menu_flow.rs` `silent_helper_tray_appears_at_5s_and_quit_exits` | unit: `Starting` → icon `Disconnected`, status `Starting…`, Profile items disabled, `View logs`/`Quit` enabled; `tray_due(start + 4.999 s) == false`, `tray_due(start + 5 s) == true`; `next_deadline` includes `start + 5 s`; any link message makes `tray_due` true at once; `Quit` → `[Exit(0)]`. Controller: a fake Helper that acks and stays silent, injected `now` = start + 5 s → `tray_due` and the `Starting…` view; click `quit` → `Control::Exit(0)` | planned |
 | F7, §9b ProfileStore | T49 `agent/src/profiles.rs` `menu_profiles_outcomes` | through `open_store(base)` + `menu_profiles`: file missing → `([], false)`; valid file with 3 Profiles → 3, `false`; TOML syntax error → `([], true)`; field refusal (bad `server_url`) → `([], true)`; `schema_version = 99` → `([], true)`; file > 1 MiB → `([], true)`; `profiles.toml` a directory → `([], true)`; `Err(OpenError::Dir(NotADirectory))` → `([], true)`; `Err(OpenError::Home(HomeError))` → `([], true)` | planned |
@@ -304,7 +303,7 @@ Status: all `planned` (plan-review stop). `T` = new test; file paths under `crat
 | §8 Known limit 1 (two instances) | — | N/A — out of scope (P2 single-instance, 000.01 Known limit 9) | N/A — out of scope (P2) |
 | §8 Known limit 2/3 | — | N/A — behaviour of 010/012 | N/A — 010/012 |
 | Checklist: Roles | — | N/A — single-user desktop app, no roles | N/A — no roles |
-| Checklist: Deny by default | T15, T25, T44r | default branches refuse | planned |
+| Checklist: Deny by default | T15, T25, T44 | default branches refuse | planned |
 | Checklist: Validate at boundary | T25, T27, T15 | decode refusals, menu id parse | planned |
 | Checklist: No personal data in logs | T37 | | planned |
 | Checklist: No secrets in code | `make security` | N/A — quick run: `make security` is part of `check`, not run at quick | N/A — quick run |
@@ -325,7 +324,7 @@ Probes tested first (build order: T25, T31, T37, T38, T16, T14, then the rest).
 | --- | --- | --- |
 | Garbage / unknown variant on the stream | `HelperDown`, reconnect after backoff, no `State` from it | T25 |
 | Helper acks and goes silent / partial frame | first-event deadline → `HelperDown`; tray still appears at 5 s | T47, T46 |
-| Release tray given `--socket` (password path redirect) | exit 2 before connecting | T44r |
+| Release tray given `--socket` (password path redirect) | exit 2 before connecting | T44 |
 | Quit right after Disconnect and Quit | `UserDisconnect` drained before exit; cookie gone | T35 |
 | Impersonator sends valid first event then garbage in a loop | ≤ 1 attempt per second (backoff not reset by garbage) | T25 (sleeper records `[1 s]` per drop) |
 | `Connected` with a name-looking id | unknown Profile, not matched | T14 |
@@ -349,8 +348,8 @@ Probes tested first (build order: T25, T31, T37, T38, T16, T14, then the rest).
 | 011 Profile edit/delete (`delete_all_for_profile`) | Profile list, cookie items | partly: `set_profiles` exists, 011 calls it | Known limit 8 |
 | 010 reconnect (Reconnecting state) | icon `Reconnecting` | no input in 009 | Known limit 4 |
 | `--ping-helper` | opens the socket | yes: same `connect_stream`, on a `run_off_main` worker (F5) | T48 |
-| 010 automatic reconnect (later) | writes `Connect` with a secret to the same socket | yes by construction: it uses the controller's socket, which a release build fixes to `SocketPath::production()` (G6) | T44r |
-| `--socket` override (dev/test) | picks the socket the password goes to | debug builds only (G6) | T44, T44r |
+| 010 automatic reconnect (later) | writes `Connect` with a secret to the same socket | yes by construction: it uses the controller's socket, which a release build fixes to `SocketPath::production()` (G6) | T44 |
+| `--socket` override (dev/test) | picks the socket the password goes to | debug builds only (G6) | T44 |
 
 ## Outbound order
 
@@ -430,13 +429,13 @@ Items 4–9 are in the task doc's §8 (8d8b080); items 10–11 are rows D13–D1
 6. `crates/agent/tests/support/fake_helper.rs` (records raw frames per connection, scripted
    replies and stream events) and `crates/agent/tests/menu_flow.rs` T28–T41, T46 (controller part).
 7. `crates/agent/tests/off_main_thread.rs` (T42, cases `socket` and `lazy_store`) + `[[test]]`
-   entry; `tray_quit.rs` (T43); `cli.rs` (R8/F2 `cfg_attr`, T44, T44r); `main.rs` wiring (passes
+   entry; `tray_quit.rs` (T43); `cli.rs` (R8/F2/F9 `check_socket_flag`, T44); `main.rs` calls it with `!cfg!(debug_assertions)`; `main.rs` wiring (passes
    `menu_profiles(&open_at_startup())`).
 8. Doc fixes D4–D11; D12–D16 listed in the round log for the orchestrator.
 9. Quick final run: `make lint`, `make typecheck` on the workspace touched files, then
    `make x CMD="cargo nextest run -p ocui-core ui_model"` and `make x CMD="cargo nextest run -p agent"`
    (path/name filtered to the changed files), plus `keychain_main_thread`, `ping_helper_cli` (T48)
-   and `make x CMD="cargo nextest run --release -p agent cli::"` (T44r), `node scripts/claims-scan.mjs`.
+  , `node scripts/claims-scan.mjs`.
 
 ## Self-review
 
@@ -444,7 +443,7 @@ Rechecked after plan review r1 (F1–F8).
 
 | item | result | evidence |
 | --- | --- | --- |
-| 1 Guards and refusals | pass | G1–G6 each have threat line, allow-list and default branch; G1's default branch now matches the _Stream outcome table_ (F3) and T24/T24b/T25/T27/T47 assert exact `UiMsg` sequences; G6 (F2) refuses a release `--socket` without `--ping-helper` with exit 2 (T44r); §8b's three guards map to G1, G2, G3 (T25, T14, T37, T31) |
+| 1 Guards and refusals | pass | G1–G6 each have threat line, allow-list and default branch; G1's default branch now matches the _Stream outcome table_ (F3) and T24/T24b/T25/T27/T47 assert exact `UiMsg` sequences; G6 (F2, F9) is a parsed check compiled in both builds; the debug suite tests `release = true` and `false` (T44); §8b's three guards map to G1, G2, G3 (T25, T14, T37, T31) |
 | 2 Kinds | pass | closed lists: `IconKind` (5), `MenuId` (7), `Notice` (6), `Effect` (6), `UiMsg` (6), `ConnectOutcome` (4), `Link` (3, `Starting` view stated, F1), stream outcomes (11 rows, every `Reply` variant and every failure condition, F3), Profile start-up outcomes (3 rows, every `LoadError`/`OpenError` → unreadable, F7), `ExitReason` → text (5), `QuitChoice` (3; any other modal response → `Cancel`). Searched `grep -n "pub enum" crates/core/src/ipc/{tunnel,message}.rs crates/core/src/ipc/mod.rs crates/core/src/credentials/mod.rs crates/core/src/profile/codec.rs crates/agent/src/profiles.rs`: `Reply` 9, `IpcError` 8, `ExitReason` 5, `TunnelState` 5, `TunnelError` 4, `CredentialError` 6, `LoadError`, `OpenError` 2 — all mapped |
 | 3 Locks | N/A — no new lock; model mutated on main only; Keychain lock is 004's; keeper order (UserConnect / UserDisconnect queued before the command) by sequence |
 | 4 Tests | pass | every AC (AC7 cookie half: T35 with F6; AC10 Keychain half: T42 `lazy_store` + `keychain_main_thread`, F4), §8 item, §8b guard, §9b item (ProfileStore: T49; ping: T48) and §13 line has a row; checklist lines have rows or `N/A — reason` |
