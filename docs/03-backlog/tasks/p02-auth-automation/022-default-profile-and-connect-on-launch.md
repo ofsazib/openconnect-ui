@@ -3,7 +3,7 @@ task: 022
 title: [Desktop] Default Profile and connect on launch
 type: Story
 priority: P2
-status: Ready
+status: In Progress
 epic: MFA, SSO, launch at login, Trusted networks, split tunnel
 parent:
 depends_on: [021]
