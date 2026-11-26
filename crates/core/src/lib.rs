@@ -17,6 +17,7 @@ pub mod ipc;
 pub mod logging;
 pub mod openconnect;
 pub mod profile;
+pub mod reconnect;
 pub mod redact;
 pub mod tunnel;
 pub mod ui_model;
