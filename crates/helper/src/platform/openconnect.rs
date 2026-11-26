@@ -142,14 +142,6 @@ pub fn verify() -> Result<Verified, VerifyError> {
     verify_with(&pins, 0, VERSION_DEADLINE)
 }
 
-/// [`verify`] for the two files `<dir>/openconnect` and `<dir>/vpnc-script`, with `owner` as the
-/// required owner instead of root. Debug builds and tests only (`--test-openconnect-dir`); a
-/// release build has no such function.
-#[cfg(any(debug_assertions, test))]
-pub(crate) fn verify_in(dir: &Path, owner: u32) -> Result<Verified, VerifyError> {
-    verify_in_within(dir, owner, VERSION_DEADLINE)
-}
-
 /// A 60 s `--version` deadline, 20 times the slowest fake spawn seen on a loaded test host
 /// (2.9 s), for tests whose result is meant to come from the fake's output and exit, not from
 /// the clock. A fake that blocks still ends in `VersionTimeout`. The 5 s deadline has its own
@@ -160,11 +152,19 @@ pub(crate) const NO_LOAD_DEADLINE: Duration = Duration::from_secs(60);
 /// [`verify_in`] with [`NO_LOAD_DEADLINE`]. Tests only.
 #[cfg(test)]
 pub(crate) fn verify_in_unhurried(dir: &Path, owner: u32) -> Result<Verified, VerifyError> {
-    verify_in_within(dir, owner, NO_LOAD_DEADLINE)
+    verify_in(dir, owner, NO_LOAD_DEADLINE)
 }
 
+/// [`verify`] for the two files `<dir>/openconnect` and `<dir>/vpnc-script`, with `owner` as the
+/// required owner instead of root and `deadline` as the `--version` deadline
+/// (`--test-version-deadline-secs`, else [`VERSION_DEADLINE`]). Debug builds and tests only
+/// (`--test-openconnect-dir`); a release build has no such function.
 #[cfg(any(debug_assertions, test))]
-fn verify_in_within(dir: &Path, owner: u32, deadline: Duration) -> Result<Verified, VerifyError> {
+pub(crate) fn verify_in(
+    dir: &Path,
+    owner: u32,
+    deadline: Duration,
+) -> Result<Verified, VerifyError> {
     let openconnect = dir.join("openconnect");
     let vpnc_script = dir.join("vpnc-script");
     let pins = Pins {

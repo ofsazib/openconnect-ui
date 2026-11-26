@@ -1,13 +1,17 @@
 #!/usr/bin/env bash
 # The app's security gate (`make security`) and its database fetch (`make security-db`).
 #
-# usage: bash scripts/app-security.sh run     offline: gitleaks (every commit + working tree),
+# usage: bash scripts/app-security.sh run     offline: gitleaks (every commit + the working tree
+#                                             as git lists it, see worktree),
 #                                             cargo audit, cargo deny check, osv-scanner
 #                                             (Cargo.lock), semgrep (p/owasp-top-ten + p/rust)
 #        bash scripts/app-security.sh fetch   network: the RustSec advisory database (for cargo
 #                                             audit and cargo deny), the osv-scanner offline
 #                                             database, the two semgrep rule packs, and every
 #                                             crate in Cargo.lock (cargo fetch, all targets)
+#        bash scripts/app-security.sh worktree offline: gitleaks over a copy of the files
+#                                             git ls-files --cached --others --exclude-standard
+#                                             lists (tracked, and untracked not ignored)
 # The databases live in .security-db/ inside this checkout (git-ignored); crates go to cargo's
 # own download cache. `run` fetches no database (cargo deny --offline, cargo audit --no-fetch,
 # osv-scanner --offline-vulnerabilities, semgrep from the local rule files). `run` runs every
@@ -42,13 +46,34 @@ fetch() {
 	echo "security-db: fetched into $DB/"
 }
 
+# The working-tree secret scan. Its input is git's own list: the entries
+# `git ls-files --cached --others --exclude-standard` names (tracked, and untracked not ignored by
+# .gitignore, .git/info/exclude or the global excludes) that exist on disk are copied, through a
+# NUL-separated pipe (no argv), into a private temp directory under $TMPDIR (mode 700); `gitleaks dir` then scans that copy
+# with it as cwd, so reported paths stay repo-relative and the tracked .gitleaks.toml applies.
+# Symlinks are copied as links and not followed; a directory entry (an untracked nested repository,
+# a submodule) is copied empty. A failed copy exits 1 before gitleaks runs. The copy is removed
+# when the subshell exits.
+worktree() (
+	tree=$(mktemp -d "${TMPDIR:-/tmp}/ocui-gitleaks.XXXXXX") || exit 1
+	trap 'rm -rf "$tree"' EXIT
+	git ls-files -z --cached --others --exclude-standard |
+		while IFS= read -r -d '' f; do
+			if [ -e "$f" ] || [ -L "$f" ]; then printf './%s\0' "$f"; fi
+		done |
+		tar --null --no-recursion -T - -cf - |
+		tar -xf - -C "$tree" || exit 1
+	cd "$tree" || exit 1
+	gitleaks dir --no-banner --redact --verbose --exit-code 1 .
+)
+
 run() {
 	for need in "$ADVISORY/.git" "$SEMGREP_DIR/owasp-top-ten.yml" "$SEMGREP_DIR/rust.yml" "$OSV_SCANNER_LOCAL_DB_CACHE_DIRECTORY"; do
 		[ -e "$need" ] || { echo "security: $need is missing: run make security-db first (network)" >&2; return 1; }
 	done
 	local failed=()
 	gitleaks git --no-banner --redact --verbose --exit-code 1 . || failed+=("gitleaks (commits)")
-	gitleaks dir --no-banner --redact --verbose --exit-code 1 . || failed+=("gitleaks (working tree)")
+	worktree || failed+=("gitleaks (working tree)")
 	cargo audit --db "$ADVISORY" --no-fetch --deny warnings || failed+=("cargo audit")
 	cargo deny --locked --offline check || failed+=("cargo deny")
 	osv-scanner scan source --lockfile Cargo.lock --offline-vulnerabilities || failed+=("osv-scanner")
@@ -64,5 +89,6 @@ run() {
 case "${1:-}" in
 run) run ;;
 fetch) fetch ;;
-*) echo "usage: bash scripts/app-security.sh run|fetch" >&2; exit 2 ;;
+worktree) worktree ;;
+*) echo "usage: bash scripts/app-security.sh run|fetch|worktree" >&2; exit 2 ;;
 esac
