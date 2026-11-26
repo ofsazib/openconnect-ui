@@ -53,6 +53,23 @@ fn jobs(effects: Vec<SettingsEffect>) -> Vec<Job> {
             SettingsEffect::Run(j) => *j,
             SettingsEffect::CloseWindow => panic!("unexpected CloseWindow"),
             SettingsEffect::ChooseFile => panic!("unexpected ChooseFile"),
+            SettingsEffect::LoginItem(r) => panic!("unexpected login-item request {r:?}"),
+        })
+        .collect()
+}
+
+/// `new`'s effects without its login-item `Read` (task 021 T13 checks that one).
+fn store_effects_of_new(effects: Vec<SettingsEffect>) -> Vec<SettingsEffect> {
+    effects
+        .into_iter()
+        .filter(|e| {
+            !matches!(
+                e,
+                SettingsEffect::LoginItem(crate::login_item::LoginItemRequest {
+                    job: crate::login_item::LoginItemJob::Read,
+                    ..
+                })
+            )
         })
         .collect()
 }
@@ -70,6 +87,7 @@ fn is_close(effects: &[SettingsEffect]) -> bool {
 /// A state over `list`, loaded, with `select` selected and its status answered.
 fn opened(list: &[Profile], select: &str, status: PasswordStatus) -> SettingsState {
     let (mut s, fx) = SettingsState::new(list.to_vec(), None);
+    let fx = store_effects_of_new(fx);
     assert!(matches!(jobs(fx).as_slice(), [Job::Load]));
     let fx = s.update(result(list.to_vec(), Outcome::Loaded));
     let first = one_job(fx);

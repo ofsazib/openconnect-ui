@@ -1,6 +1,7 @@
 //! `packaging/check-bundle.sh` against fake bundles built in a temp dir, and `sign.sh` /
 //! `notarize.sh` without their credentials.
 
+#![forbid(unsafe_code)]
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,

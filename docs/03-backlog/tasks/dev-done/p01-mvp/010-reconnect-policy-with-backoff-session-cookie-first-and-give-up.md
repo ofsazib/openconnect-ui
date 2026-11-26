@@ -3,14 +3,14 @@ task: 010
 title: [Desktop] Reconnect policy with backoff, Session cookie first and give-up
 type: Story
 priority: P1
-status: Ready
+status: Merged to dev
 epic: MVP: menu bar, Profiles, Keychain, connect and auto-reconnect
 parent:
 depends_on: [009]
 spec_refs: [docs/00-requirements/01-interface-specs/openconnect-ui-requirements-v1.md, docs/01-technical-specs/01-architecture/openconnect-ui-technical-specification-v01.md] # spec §F5, §Architecture (core: reconnect state machine), §Non-functional (Reliability); tech §7; ADR 0001 (Agent owns the Reconnect policy)
 adr_refs: [0001]
 fr_refs: [FR-RECON-002, FR-RECON-004]
-security_sensitive: false # a pure policy over existing paths: secrets are read and sent only through 008/009's code; no new guard, secret store or outbound call
+security_sensitive: false # a pure policy over existing paths: secrets are read and sent only through 008/009's code; no secret store or outbound call; convention guards G1–G5 (plan) and a non-secret marker file
 data_loss: false
 estimate: 5
 created: 2026-11-25
@@ -42,10 +42,8 @@ retrying can't help. This settles spec gaps 5 (when to give up) and 6 (who recon
 - Agent runtime: runs the policy, sends `Connect` with `next_auth` (008) on each attempt, shows
   the reconnecting state (009's dashed icon; status line `Reconnecting to <name> (attempt 3) in
 14 s…`), and on give-up shows `Error: <reason> — gave up after <n> attempts`.
-- Resume on Agent start: if the first `Subscribe` state is an unexpected `Exited` for a known
-  Profile within the 10-minute budget, the policy resumes (cookie first).
-- 007's `Exited` state gains `at` (a timestamp) so the Agent can apply the budget on resume (IPC
-  v2 is unreleased; no version bump).
+- Resume on Agent start: if the first `Subscribe` state is an `Exited` with `was_connected: true` for a known Profile within the 10-minute budget, the policy resumes with the live-drop reason table: a network exit waits 2 s and tries the cookie first, `CookieRejected` tries the password at once, `AuthFailed`/`CertUntrusted`/`CertMismatch` give up at once. An `Exited` with `was_connected: false` (a connect that never reached `Connected`), older than 10 minutes or for an unknown Profile shows the error only.
+- 007's `Exited` state gains `at` (a timestamp) so the Agent can apply the budget on resume, and `was_connected` (true only when openconnect had reported its address) so it can tell a drop from a failed connect (IPC v2 is unreleased; no version bump).
 
 ## 3. Out of Scope
 
@@ -58,11 +56,14 @@ retrying can't help. This settles spec gaps 5 (when to give up) and 6 (who recon
 - Design reference: 009's menu (reconnecting icon and status line).
 - Menus / windows: status line texts above; the Profile item shows `Cancel reconnect <name>`
   while `Waiting`/`Attempting` (click → cancel, deletes nothing).
-- Platform code: none; the policy is pure `ocui-core`; the Agent runtime gives it a clock and
-  timers.
+- Platform code: none; the policy is pure `ocui-core`; the Agent's Reconnect policy driver (a tokio task) gives it a
+  clock, a random source and timers.
 - Threads: the policy runs in the Agent's tokio runtime; delays are async timers; state updates
   reach the main thread through the event-loop proxy (009).
-- Stored data: none new (cookie and password through 004/008).
+- Stored data: cookie and password through 004/008. New: a cancelled-drop marker (the Profile id and
+  the `Exited.at` of the drop the user cancelled with `Cancel reconnect`; no secret, no username or
+  server) kept outside the Keychain, in `reconnect.toml` next to `profiles.toml` (versioned, written atomically, mode 0600), so the resume rule on Agent start skips that same drop (human
+  decision 2026-11-26, review r1 F1).
 - Processes and IPC: `Connect` as in 009/008; `Exited.at` added.
 - OS states: Agent quits while `Waiting` → nothing retries (Helper records `Exited`); Agent
   restarts → resume rule; Mac sleeps while `Waiting` → timers pause with the process, budget is
@@ -93,10 +94,12 @@ BudgetExceeded }` (FR-RECON-004).
   (FR-RECON-002).
 - An `Exited` after a user Disconnect, or from a user-started connect that never reached
   `Connected`, doesn't start the policy (FR-RECON-002).
-- On Agent start, an unexpected `Exited` within the last 10 minutes for a known Profile resumes
-  the policy; older, or for an unknown Profile, shows the error only (FR-RECON-002).
+- On Agent start, an `Exited` with `was_connected: true` within the last 10 minutes for a known Profile resumes the policy; one with `was_connected: false`, older, or for an unknown Profile shows the error only (FR-RECON-002).
 - The menu shows the reconnecting icon and the attempt/delay status line while `Waiting` or
-  `Attempting`, and the give-up text after `GaveUp` (FR-RECON-004).
+  `Attempting`, and the give-up text after `GaveUp`: `Error: <text> — gave up after <n> attempts`
+  (`1 attempt` singular), <text> one of `reconnect failed`, `reconnect timed out`,
+  `authentication failed`, `server certificate not trusted`, `server fingerprint mismatch`,
+  `no saved password`, `Keychain locked`, `Keychain access denied` (FR-RECON-004).
 - Every transition is logged with the attempt number and reason kind only (no secret, username or
   server).
 
@@ -115,6 +118,16 @@ BudgetExceeded }` (FR-RECON-004).
      within 10 minutes.
   2. The policy can't tell a gateway outage from a local one; 014 adds network-change hints.
   3. A stale cookie always costs one rejected attempt before the password is used.
+  4. Jitter is uniform over 401 permille steps (0.8, 0.801, …, 1.2), not a continuous range; `StdRandom` is a hash of a counter under per-process random keys, not a cryptographic source.
+  5. `Cancel reconnect`, or a user Connect of another Profile, that reaches the Reconnect policy driver after an attempt's frame is written leaves that attempt's Tunnel running: it is not torn down; if it connects, the menu shows it connected (the user can Disconnect), and the other Profile's Connect gets 009's `AlreadyConnected` error.
+  6. An `Attempting` whose `Connecting` and `Exited` are both lost to a `Lagged` resubscription with an `Exited` equal to the last one (same reason, same second) stays `Attempting` until the next state change; the Helper link's own outage handling is 009's.
+  7. A long sleep ends the budget at the first timer after wake (up to 72 s later), not at wake; 014 refines.
+  8. After a Helper restart while `Waiting`, the state is `Idle` and the policy keeps retrying until its limits (the Tunnel is gone either way).
+  9. A user Disconnect or `Disconnect and Quit` that races a drop (openconnect exits on its own just before the Disconnect reaches the Helper) leaves `Exited{was_connected: true}`; if the Agent then restarts within 10 minutes it resumes the policy against that Disconnect (the Helper's state carries no record of it). Within one Agent run the race is handled (`user_stopped`).
+  10. While `Attempting`, a Tunnel state for another Profile (another client of the Helper) resets the policy to `Idle` without cancelling the attempt; an attempt still reading the Keychain then sends its `Connect`, which the Helper refuses with `AlreadyConnected` (the credentials are the attempt's own Profile's).
+  11. The cancelled-drop marker holds one drop, matched by Profile id and `Exited.at` (whole seconds). A marker the Agent can't read (an I/O error, not a regular file, over 1024 bytes, malformed, another `schema_version`) is read as none, and a marker it couldn't write (an I/O error, no usable `HOME`, or a write still running when the app's 1 s runtime shutdown ends) isn't there: in both cases an Agent restart within 10 minutes resumes the cancelled drop (within the run the Cancel holds). A later drop of the same Profile stamped in the same second as the cancelled one is skipped on restart.
+  12. A hardlink at the marker path is read like the file itself (a regular file of the same user; the marker holds no secret).
+  13. An attempt already running when a Settings edit changes its Profile uses the Profile it started with; later attempts use the edited Profile.
 
 ## 8b. Hostile shapes
 
@@ -127,7 +140,7 @@ BudgetExceeded }` (FR-RECON-004).
 
 ## 9b. Interactions with merged work
 
-- 007's `Exited` state gains `at`; 007's state-machine and stream tests still pass with it.
+- 007's `Exited` state gains `at` and `was_connected`; 007's state-machine and stream tests still pass with them.
 - 008's `next_auth` and cookie deletion on `CookieRejected`: the policy calls them; 008's tests
   unchanged.
 - 009's view model gains the reconnecting texts and the `Cancel reconnect` item; its table test

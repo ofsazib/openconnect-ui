@@ -8,10 +8,10 @@
 //!
 //! | state | messages that pass | every other message |
 //! | --- | --- | --- |
-//! | busy | `Worker`, `Active`, `CloseRequested`, `Answer(Cancel)`, `Answer(Discard)` | ignored |
-//! | read-only | `Select`, `CloseRequested`, `Answer(Cancel)`, `Answer(Discard)`, `Worker`, `Active`, `Import(Cancel)` | ignored |
-//! | a prompt is open | `Answer(_)`, `Worker`, `Active` | ignored |
-//! | the import sheet is open | `Import(_)`, `Worker`, `Active` | ignored |
+//! | busy | `Worker`, `Active`, `CloseRequested`, `Answer(Cancel)`, `Answer(Discard)`, `SetOpenAtLogin(_)`, `OpenLoginItems`, `LoginItemDone(_)` | ignored |
+//! | read-only | `Select`, `CloseRequested`, `Answer(Cancel)`, `Answer(Discard)`, `Worker`, `Active`, `SetOpenAtLogin(_)`, `OpenLoginItems`, `LoginItemDone(_)`, `Import(Cancel)` | ignored |
+//! | a prompt is open | `Answer(_)`, `Worker`, `Active`, `LoginItemDone(_)` | ignored |
+//! | the import sheet is open | `Import(_)`, `Worker`, `Active`, `LoginItemDone(_)` | ignored |
 //!
 //! When more than one state holds, a message must pass every one of them (the intersection).
 //!
@@ -25,8 +25,13 @@
 //!
 //! The password typed lives only in [`PasswordBuffer`]; it is cleared after every Save result,
 //! on Revert, on a Profile switch and with the state on close.
+//!
+//! The General section (Open at login, task 021) is a [`LoginItemModel`]: it sends a login-item
+//! call only for a known, toggleable status with nothing in flight, keeps at most one queued
+//! intent, and applies only results that carry its own `WindowEpoch` and in-flight job.
 
 pub mod form;
+pub mod general;
 pub mod import;
 pub mod password_buffer;
 pub mod text;
@@ -34,12 +39,15 @@ pub mod text;
 #[cfg(test)]
 mod import_tests;
 #[cfg(test)]
+mod login_tests;
+#[cfg(test)]
 mod tests;
 
 use std::fmt;
 
 use crate::credentials::CredentialError;
 use crate::import::{ImportError, ImportReport, ImportSource};
+use crate::login_item::{LoginItemRequest, LoginItemResult};
 use crate::profile::{
     LoadError, MAX_PROFILES, Profile, ProfileId, ProfileInput, StoreError, Username,
 };
@@ -48,6 +56,7 @@ pub use form::{
     FormBuffers, FormEdit, FormField, KeychainPlan, PlanInput, PlanKind, Secret, Text, ValidForm,
     keychain_plan, validate,
 };
+pub use general::{GeneralView, LoginItemModel};
 pub use import::{
     ImportEdit, ImportMsg, ImportRow, ImportSheet, ImportView, NotImportedRow, SheetStatus,
 };
@@ -304,6 +313,12 @@ pub enum SettingsMsg {
     OpenImport,
     /// A message of the import sheet.
     Import(ImportMsg),
+    /// `Open at login` changed (task 021).
+    SetOpenAtLogin(bool),
+    /// `Open Login Items…`.
+    OpenLoginItems,
+    /// A login-item job's result.
+    LoginItemDone(LoginItemResult),
 }
 
 /// What the caller does after a message (closed list).
@@ -316,6 +331,8 @@ pub enum SettingsEffect {
     /// Show the import file picker on the main thread; its answer comes back as
     /// `Import(FileChosen(_))`.
     ChooseFile,
+    /// Send this request to the login-item worker (task 021).
+    LoginItem(LoginItemRequest),
 }
 
 /// The selection.
@@ -406,6 +423,8 @@ pub struct SettingsView {
     pub import_tooltip: Option<&'static str>,
     /// The import sheet, while it is open.
     pub sheet: Option<ImportView>,
+    /// The General section (task 021).
+    pub general: GeneralView,
 }
 
 impl SettingsView {
@@ -433,6 +452,7 @@ impl fmt::Debug for SettingsView {
             .field("errors", &self.errors)
             .field("prompt", &self.prompt.is_some())
             .field("sheet", &self.sheet)
+            .field("general", &self.general)
             .finish_non_exhaustive()
     }
 }
@@ -453,6 +473,7 @@ pub struct SettingsState {
     busy: bool,
     after_save: Option<After>,
     import: Option<ImportSheet>,
+    login: LoginItemModel,
 }
 
 impl fmt::Debug for SettingsState {
@@ -469,6 +490,7 @@ impl fmt::Debug for SettingsState {
             .field("prompt", &self.prompt)
             .field("busy", &self.busy)
             .field("import", &self.import)
+            .field("login", &self.login)
             .finish_non_exhaustive()
     }
 }
@@ -497,7 +519,10 @@ const fn busy_passes(msg: &SettingsMsg) -> bool {
         SettingsMsg::Worker(_)
         | SettingsMsg::Active(_)
         | SettingsMsg::CloseRequested
-        | SettingsMsg::Answer(PromptChoice::Cancel | PromptChoice::Discard) => true,
+        | SettingsMsg::Answer(PromptChoice::Cancel | PromptChoice::Discard)
+        | SettingsMsg::SetOpenAtLogin(_)
+        | SettingsMsg::OpenLoginItems
+        | SettingsMsg::LoginItemDone(_) => true,
         SettingsMsg::OpenImport
         | SettingsMsg::Import(_)
         | SettingsMsg::Select(_)
@@ -522,7 +547,10 @@ const fn read_only_passes(msg: &SettingsMsg) -> bool {
         | SettingsMsg::Answer(PromptChoice::Cancel | PromptChoice::Discard)
         | SettingsMsg::Worker(_)
         | SettingsMsg::Active(_)
-        | SettingsMsg::Import(ImportMsg::Cancel) => true,
+        | SettingsMsg::Import(ImportMsg::Cancel)
+        | SettingsMsg::SetOpenAtLogin(_)
+        | SettingsMsg::OpenLoginItems
+        | SettingsMsg::LoginItemDone(_) => true,
         SettingsMsg::OpenImport
         | SettingsMsg::Import(
             ImportMsg::ChooseFile
@@ -548,7 +576,10 @@ const fn read_only_passes(msg: &SettingsMsg) -> bool {
 /// `true` when `msg` passes the open-prompt allow-list.
 const fn prompt_passes(msg: &SettingsMsg) -> bool {
     match msg {
-        SettingsMsg::Answer(_) | SettingsMsg::Worker(_) | SettingsMsg::Active(_) => true,
+        SettingsMsg::Answer(_)
+        | SettingsMsg::Worker(_)
+        | SettingsMsg::Active(_)
+        | SettingsMsg::LoginItemDone(_) => true,
         SettingsMsg::OpenImport
         | SettingsMsg::Import(_)
         | SettingsMsg::Select(_)
@@ -561,15 +592,22 @@ const fn prompt_passes(msg: &SettingsMsg) -> bool {
         | SettingsMsg::SetProtocol(_)
         | SettingsMsg::Save
         | SettingsMsg::Revert
-        | SettingsMsg::CloseRequested => false,
+        | SettingsMsg::CloseRequested
+        | SettingsMsg::SetOpenAtLogin(_)
+        | SettingsMsg::OpenLoginItems => false,
     }
 }
 
 /// `true` when `msg` passes the import-sheet allow-list.
 const fn sheet_passes(msg: &SettingsMsg) -> bool {
     match msg {
-        SettingsMsg::Import(_) | SettingsMsg::Worker(_) | SettingsMsg::Active(_) => true,
+        SettingsMsg::Import(_)
+        | SettingsMsg::Worker(_)
+        | SettingsMsg::Active(_)
+        | SettingsMsg::LoginItemDone(_) => true,
         SettingsMsg::OpenImport
+        | SettingsMsg::SetOpenAtLogin(_)
+        | SettingsMsg::OpenLoginItems
         | SettingsMsg::Select(_)
         | SettingsMsg::Add
         | SettingsMsg::Duplicate
@@ -586,10 +624,11 @@ const fn sheet_passes(msg: &SettingsMsg) -> bool {
 }
 
 impl SettingsState {
-    /// A state over `profiles` (the menu's list) with the active Profile; its first effect is the
-    /// `Load` job (the window re-reads the file when it opens).
+    /// A state over `profiles` (the menu's list) with the active Profile; its effects are the
+    /// `Load` job (the window re-reads the file when it opens) and the login item's status read.
     #[must_use]
     pub fn new(profiles: Vec<Profile>, active: Option<ProfileId>) -> (Self, Vec<SettingsEffect>) {
+        let (login, read) = LoginItemModel::new();
         let mut state = Self {
             profiles: Vec::new(),
             active,
@@ -605,9 +644,16 @@ impl SettingsState {
             busy: true,
             after_save: None,
             import: None,
+            login,
         };
         state.set_list(profiles);
-        (state, vec![SettingsEffect::Run(Box::new(Job::Load))])
+        (
+            state,
+            vec![
+                SettingsEffect::Run(Box::new(Job::Load)),
+                SettingsEffect::LoginItem(read),
+            ],
+        )
     }
 
     fn set_list(&mut self, mut list: Vec<Profile>) {
@@ -782,6 +828,9 @@ impl SettingsState {
                 self.active = active;
                 Vec::new()
             }
+            SettingsMsg::SetOpenAtLogin(on) => login_effect(self.login.on_set(on)),
+            SettingsMsg::OpenLoginItems => login_effect(self.login.on_open_login_items()),
+            SettingsMsg::LoginItemDone(r) => login_effect(self.login.on_result(r)),
             SettingsMsg::OpenImport => {
                 if self.editable() && self.profiles.len() < MAX_PROFILES {
                     self.import = Some(ImportSheet::new());
@@ -1260,8 +1309,14 @@ impl SettingsState {
                 .import
                 .as_ref()
                 .map(|s| s.view(&self.profiles, self.busy)),
+            general: self.login.view(),
         }
     }
+}
+
+/// The effect of a login-item request, if any.
+fn login_effect(req: Option<LoginItemRequest>) -> Vec<SettingsEffect> {
+    req.map(SettingsEffect::LoginItem).into_iter().collect()
 }
 
 /// The banner of a failed Keychain step of a Save (closed table).

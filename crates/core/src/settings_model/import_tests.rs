@@ -339,6 +339,8 @@ fn all_messages(list: &[Profile]) -> Vec<SettingsMsg> {
         SettingsMsg::Answer(PromptChoice::Cancel),
         SettingsMsg::Answer(PromptChoice::Confirm),
         SettingsMsg::OpenImport,
+        SettingsMsg::SetOpenAtLogin(true),
+        SettingsMsg::OpenLoginItems,
     ]
 }
 
@@ -545,4 +547,53 @@ fn preview_shows_renamed_names() {
     assert_eq!(view(&s).rows[2].name, "Work (imported)");
     let _ = s.update(imp(ImportMsg::Toggle(2, false)));
     assert_eq!(view(&s).rows[2].name, "Work (imported)");
+}
+
+/// T56b (merge with task 021): with the sheet open, a login-item result still reaches the
+/// General section (it is a worker result, like `Worker`); `SetOpenAtLogin` and
+/// `OpenLoginItems` are ignored until the sheet closes.
+#[test]
+fn sheet_passes_login_results_only() {
+    use crate::login_item::{LoginItemJob, LoginItemResult, LoginItemStatus};
+    let list = many(1);
+    let (mut s, fx) = SettingsState::new(list.clone(), None);
+    let read = fx
+        .into_iter()
+        .find_map(|e| match e {
+            SettingsEffect::LoginItem(r) => Some(r),
+            _ => None,
+        })
+        .unwrap();
+    let _ = s.update(result(&list, Outcome::Loaded));
+    if let Some(Selected::Existing(id)) = s.view().selected {
+        let _ = s.update(result(
+            &list,
+            Outcome::Status {
+                id,
+                status: PasswordStatus::NotStored,
+            },
+        ));
+    }
+    let _ = s.update(SettingsMsg::OpenImport);
+    assert!(s.view().sheet.is_some());
+    assert!(!s.view().general.enabled, "reading");
+    let fx = s.update(SettingsMsg::LoginItemDone(LoginItemResult {
+        epoch: read.epoch,
+        job: LoginItemJob::Read,
+        call: Ok(()),
+        status: Ok(LoginItemStatus::Enabled),
+    }));
+    assert!(fx.is_empty());
+    let g = s.view().general;
+    assert!(g.enabled && g.checked, "{g:?}");
+    let before = s.view();
+    for msg in [
+        SettingsMsg::SetOpenAtLogin(false),
+        SettingsMsg::OpenLoginItems,
+    ] {
+        assert!(s.update(msg.clone()).is_empty(), "{msg:?}");
+        assert_eq!(s.view(), before, "{msg:?}");
+    }
+    let _ = s.update(SettingsMsg::Import(ImportMsg::Cancel));
+    assert!(!s.update(SettingsMsg::SetOpenAtLogin(false)).is_empty());
 }

@@ -3,6 +3,7 @@
 //! through the same menu-event path a click on "Quit" takes. Needs a logged-in GUI session
 //! (`WindowServer`) and a debug build (`--socket` for the menu-bar app is debug-only).
 
+#![forbid(unsafe_code)]
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,

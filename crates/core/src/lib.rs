@@ -3,9 +3,10 @@
 //! Holds what the Agent and the Helper share: the bundle id, the Agent ⇄ Helper IPC protocol
 //! ([`ipc`]), log setup ([`logging`], Unix only), the redaction types ([`redact`]), the Profile
 //! model with its `profiles.toml` store ([`profile`], the store on Unix), the Keychain port
-//! with the `Password` type ([`credentials`]), the openconnect argument builder, pinned paths,
-//! version rule, pin rule and output parser ([`openconnect`]), and the Helper's Tunnel state machine
-//! ([`tunnel`]), the menu-bar view model ([`ui_model`]) and the Settings window's view model
+//! with the `Password` type ([`credentials`]), the login-item port ([`login_item`]), the
+//! openconnect argument builder, pinned paths, version rule, pin rule and output parser
+//! ([`openconnect`]), the Helper's Tunnel state machine ([`tunnel`]), the Reconnect policy
+//! ([`reconnect`]), the menu-bar view model ([`ui_model`]), the Settings window's view model
 //! ([`settings_model`], Unix: it carries the store's errors), and the Profile import parsers
 //! ([`import`]: `AnyConnect` XML and `openconnect` command lines; its file reader is Unix only).
 //! It depends on no OS
@@ -19,8 +20,10 @@ pub mod import;
 pub mod ipc;
 #[cfg(unix)]
 pub mod logging;
+pub mod login_item;
 pub mod openconnect;
 pub mod profile;
+pub mod reconnect;
 pub mod redact;
 #[cfg(unix)]
 pub mod settings_model;

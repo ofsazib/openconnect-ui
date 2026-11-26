@@ -1,6 +1,7 @@
 //! Task 009 T28–T41 and T46 (controller part): the menu's controller against a fake Helper, a
 //! fake credential store and a fake `Desktop`, driven message by message on the test thread.
 
+#![forbid(unsafe_code)]
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -182,6 +183,22 @@ impl Desktop for FakeDesktop {
     }
 }
 
+/// A login item the menu tests never touch (no Settings window opens its worker's calls).
+struct NoLoginItem;
+
+impl ocui_core::login_item::LoginItem for NoLoginItem {
+    fn status(&self) -> isize {
+        0
+    }
+    fn register(&self) -> Result<(), ocui_core::login_item::LoginItemError> {
+        Ok(())
+    }
+    fn unregister(&self) -> Result<(), ocui_core::login_item::LoginItemError> {
+        Ok(())
+    }
+    fn open_login_items(&self) {}
+}
+
 struct ChanSink(Mutex<Sender<UiMsg>>);
 
 impl UiSink for ChanSink {
@@ -216,12 +233,16 @@ fn harness(
         profiles_unreadable: false,
         store,
         profile_repo: Box::new(agent::runtime::settings_worker::UnavailableRepo),
+        login_item: Arc::new(NoLoginItem),
         desktop: Box::new(desktop.clone()),
         sink: Arc::new(ChanSink(Mutex::new(tx))),
         log_dir,
         now: t0,
         first_event_deadline: Duration::from_secs(5),
         backoff_unit: Duration::from_millis(1),
+        clock: agent::runtime::reconnect::SystemClock,
+        random: Box::new(agent::runtime::reconnect::StdRandom::new()),
+        marker_dir: None,
     })
     .unwrap();
     Harness {
@@ -473,6 +494,8 @@ fn quit_cases_exit_codes_and_frames() {
         TunnelState::Exited {
             profile_id: id(P1),
             reason: ExitReason::AuthFailed,
+            at: 0,
+            was_connected: false,
         },
     ] {
         let (fake, store, mut h) =
@@ -636,7 +659,18 @@ fn disconnect_then_connect_stores_next_cookie() {
     fake.publish(&Reply::StateChanged {
         state: TunnelState::Idle {},
     });
-    h.pump_until(|m| *m == UiMsg::State(TunnelState::Idle {}));
+    // Both the Disconnect's own result and the fresh state end the click (Guard 3); they can
+    // arrive in either order (task 010: the test waited for the state only, a race).
+    let seen = std::cell::Cell::new((false, false));
+    h.pump_until(|m| {
+        let (done, idle) = seen.get();
+        let now = (
+            done || matches!(m, UiMsg::DisconnectDone(_)),
+            idle || *m == UiMsg::State(TunnelState::Idle {}),
+        );
+        seen.set(now);
+        now == (true, true)
+    });
     h.handle(menu(&pid(P1)));
     fake.wait_for("Connect", 1);
     fake.publish(&Reply::CookieIssued {
@@ -974,6 +1008,8 @@ fn exited(i: &str) -> TunnelState {
     TunnelState::Exited {
         profile_id: id(i),
         reason: ExitReason::AuthFailed,
+        at: 0,
+        was_connected: false,
     }
 }
 

@@ -3,6 +3,7 @@
 
 use crate::credentials::{CredentialError, PasswordRule};
 use crate::import::{ImportError, Item, Why};
+use crate::login_item::{LoginItemError, UnknownStatus};
 use crate::profile::{Reason, StoreError};
 
 use super::ReadOnlyCause;
@@ -218,4 +219,41 @@ pub fn import_refused_text(e: &StoreError) -> String {
             |t| t.replacen("Not saved", "Not imported", 1),
         ),
     }
+}
+
+/// The heading of the General section (task 021).
+pub const GENERAL: &str = "General";
+/// The login-item checkbox's label.
+pub const OPEN_AT_LOGIN: &str = "Open at login";
+/// The note under the checkbox while approval is pending (`requiresApproval`). The task writes
+/// `System Settings → Login Items`; egui's bundled font has no U+2192, so the text uses `>`.
+pub const NEEDS_APPROVAL: &str = "Needs approval in System Settings > Login Items";
+/// The note under the disabled checkbox when macOS can't find the app (`notFound`).
+pub const INSTALLED_ONLY: &str = "Available in the installed app only";
+/// The button that opens System Settings > Login Items.
+pub const OPEN_LOGIN_ITEMS: &str = "Open Login Items…";
+
+/// The inline text of a failed register / unregister call (closed table; exhaustive over
+/// [`LoginItemError`]).
+#[must_use]
+pub fn login_item_error_text(e: LoginItemError) -> String {
+    match e {
+        LoginItemError::LaunchDeniedByUser => {
+            "Open at login was not changed: denied in System Settings > Login Items".to_owned()
+        }
+        LoginItemError::InvalidSignature => {
+            "Open at login was not changed: the app's code signature is not valid".to_owned()
+        }
+        LoginItemError::AlreadyRegistered
+        | LoginItemError::JobNotFound
+        | LoginItemError::Other(_) => {
+            format!("Open at login was not changed (error {})", e.code())
+        }
+    }
+}
+
+/// The inline text of a status value outside the four known ones.
+#[must_use]
+pub fn unknown_status_text(u: UnknownStatus) -> String {
+    format!("Open at login status not recognised (code {})", u.0)
 }

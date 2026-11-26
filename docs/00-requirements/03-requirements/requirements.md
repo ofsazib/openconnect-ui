@@ -134,7 +134,7 @@ item n of its _Features_ list.
 | FR-CRED-003 | Password prompt dialog when none is stored or authentication fails | §F3 | p01-mvp | 012 | Planned |
 | FR-CONN-001 | Connect and disconnect through the Helper, with clean teardown (SIGINT → wait → SIGTERM) so routes and DNS are restored | §F4 | p01-mvp | 006, 009 | Implemented |
 | FR-RECON-001 | Short drops handled by openconnect's own `--reconnect-timeout` | §F5 | p01-mvp | 005 | Implemented |
-| FR-RECON-002 | On unexpected Tunnel exit, retry with exponential backoff and jitter (e.g. 2 s → 60 s cap), reusing the Session cookie first, then full authentication | §F5 | p01-mvp | 008, 010 | Planned |
+| FR-RECON-002 | On unexpected Tunnel exit, retry with exponential backoff and jitter (e.g. 2 s → 60 s cap), reusing the Session cookie first, then full authentication | §F5 | p01-mvp | 008, 010 | Implemented |
 | FR-RECON-003 | Re-check on network change and on wake; disconnect cleanly before sleep | §F5 | p01-mvp | 014 | Planned |
 | FR-RECON-004 | Give up after N failures or on authentication rejection, and notify | §F5 | p01-mvp | 010, 015 | Planned |
 | FR-CERT-001 | First connect shows the Server fingerprint, stores it in the Profile and passes `--servercert`; a mismatch warns loudly | §F6 | p01-mvp | 007, 013 | Planned |
@@ -147,7 +147,7 @@ item n of its _Features_ list.
 | --- | --- | --- | --- | --- | --- |
 | FR-AUTH-001 | Prompt for an OTP; optionally store a TOTP secret in the Keychain and use `--token-mode=totp` | §F9 | p02-auth-automation | 018, 019 | Planned |
 | FR-AUTH-002 | SAML/SSO login through `--external-browser` for gateways that need web login | §F10 | p02-auth-automation | 020 | Planned |
-| FR-AUTO-001 | Launch at login (`SMAppService.mainApp`) | §F11 | p02-auth-automation | 021 | Planned |
+| FR-AUTO-001 | Launch at login (`SMAppService.mainApp`) | §F11 | p02-auth-automation | 021 | Implemented |
 | FR-AUTO-002 | Connect on launch, per Profile | §F11 | p02-auth-automation | 022 | Planned |
 | FR-AUTO-003 | Trusted networks: no auto-connect (or disconnect) on listed SSIDs | §F12 | p02-auth-automation | 023 | Planned |
 | FR-AUTO-004 | Global hotkey toggles the default Profile | §F15 | p02-auth-automation | 022, 024 | Planned |

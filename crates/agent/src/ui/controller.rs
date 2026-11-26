@@ -1,5 +1,11 @@
 //! The menu's controller (task 009): owns the view model ([`UiModel`]), runs its effects, and
-//! owns the workers (the tokio runtime with the Helper subscription, and the cookie keeper).
+//! owns the workers (the tokio runtime with the Helper subscription and the Reconnect policy
+//! driver, and the cookie keeper).
+//!
+//! Task 010: every `StateChanged` goes to the Reconnect policy driver (with `first` for the
+//! first since start) before the model applies it; a user Connect sends the driver
+//! `UserConnect`, a Disconnect `UserDisconnect`, `Cancel reconnect` `Cancel`, and leaving the
+//! app `Quit`. Sends to the driver never wait.
 //!
 //! It runs on the main thread and never blocks: Keychain reads and socket I/O are spawned on the
 //! runtime; their results come back as [`UiMsg`]s through the [`UiSink`]. The Quit question and
@@ -11,6 +17,10 @@
 //! prompt. The import sheet's file picker (task 033, `SettingsEffect::ChooseFile`) runs through
 //! [`Desktop::choose_xml_file`] on the main thread; its answer goes back to the window as
 //! `Import(FileChosen(_))`.
+//!
+//! Login-item calls (status, register, unregister, Open Login Items) run on their own
+//! login-item-worker thread, separate from the Settings worker; results come back as
+//! `UiMsg::LoginItemDone` and are dropped when no Settings window is open (task 021).
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -19,7 +29,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use anyhow::{Context, Result};
 use ocui_core::credentials::CredentialStore;
 use ocui_core::ipc::SocketPath;
+use ocui_core::login_item::LoginItem;
 use ocui_core::profile::{Profile, ProfileId};
+use ocui_core::reconnect::RandomSource;
 use ocui_core::settings_model::{
     FormEdit, ImportMsg, JobResult, SettingsEffect, SettingsMsg, SettingsState, SettingsView,
 };
@@ -32,6 +44,8 @@ use tokio::sync::watch;
 use crate::runtime::connect::{ClickResult, ResultKind, connect_task, disconnect_task};
 use crate::runtime::cookies::{CookieKeeper, KeeperCore, KeeperMsg, KeeperSender};
 use crate::runtime::helper_client::{TokioSleeper, subscribe_loop};
+use crate::runtime::login_item_worker::LoginItemWorker;
+use crate::runtime::reconnect::{Clock, DriverDeps, DriverMsg, DriverSender, reconnect_driver};
 use crate::runtime::settings_worker::{ProfileRepo, SettingsWorker};
 use crate::runtime::{UiMsg, UiSink, spawn_traced};
 
@@ -69,7 +83,7 @@ pub enum WindowWish {
 }
 
 /// What [`Controller::new`] needs.
-pub struct ControllerDeps {
+pub struct ControllerDeps<C: Clock> {
     /// The Helper socket.
     pub socket: SocketPath,
     /// The Profiles read at start.
@@ -81,6 +95,8 @@ pub struct ControllerDeps {
     pub store: Arc<dyn CredentialStore>,
     /// The Profile store, moved to the Settings worker thread.
     pub profile_repo: Box<dyn ProfileRepo>,
+    /// The app's login item, moved to the login-item worker thread (task 021).
+    pub login_item: Arc<dyn LoginItem>,
     /// The main-thread OS side.
     pub desktop: Box<dyn Desktop>,
     /// Where workers send their messages.
@@ -93,6 +109,13 @@ pub struct ControllerDeps {
     pub first_event_deadline: Duration,
     /// One backoff second (1 s in the app).
     pub backoff_unit: Duration,
+    /// The Reconnect policy driver's clock and timer (`SystemClock` in the app).
+    pub clock: C,
+    /// The Reconnect policy's jitter source (`StdRandom` in the app).
+    pub random: Box<dyn RandomSource>,
+    /// The cancelled-drop marker's directory (`~/Library/Application Support/<bundle id>/` in
+    /// the app); `None` keeps a `Cancel reconnect` for this run only.
+    pub marker_dir: Option<PathBuf>,
 }
 
 /// The menu's controller. See the module docs.
@@ -108,8 +131,11 @@ pub struct Controller {
     sink: Arc<dyn UiSink>,
     log_dir: Option<PathBuf>,
     shutdown_tx: watch::Sender<bool>,
+    driver_tx: DriverSender,
+    seen_state: bool,
     settings: Option<SettingsState>,
     worker: Option<SettingsWorker>,
+    login_worker: Option<LoginItemWorker>,
     window_wish: WindowWish,
     last_active: Option<ProfileId>,
 }
@@ -127,7 +153,7 @@ impl Controller {
     ///
     /// # Errors
     /// When the runtime or the keeper thread can't start.
-    pub fn new(deps: ControllerDeps) -> Result<Self> {
+    pub fn new<C: Clock>(deps: ControllerDeps<C>) -> Result<Self> {
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .thread_name("agent-runtime")
@@ -142,6 +168,8 @@ impl Controller {
             Arc::clone(&deps.sink),
         )
         .context("cannot start the Settings worker")?;
+        let login_worker = LoginItemWorker::spawn(deps.login_item, Arc::clone(&deps.sink))
+            .context("cannot start the login-item worker")?;
         let keeper_tx = keeper.sender();
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
         let sleeper = TokioSleeper {
@@ -158,6 +186,23 @@ impl Controller {
                 deps.first_event_deadline,
             ),
         );
+        let (driver_tx, driver_rx) = tokio::sync::mpsc::unbounded_channel();
+        spawn_traced(
+            runtime.handle(),
+            reconnect_driver(
+                DriverDeps {
+                    socket: deps.socket.clone(),
+                    profiles: deps.profiles.clone(),
+                    store: Arc::clone(&deps.store),
+                    sink: Arc::clone(&deps.sink),
+                    clock: deps.clock,
+                    random: deps.random,
+                    marker_dir: deps.marker_dir,
+                },
+                driver_rx,
+                driver_tx.clone(),
+            ),
+        );
         let entries = deps.profiles.iter().map(ProfileEntry::of).collect();
         Ok(Self {
             model: UiModel::new(entries, deps.profiles_unreadable, deps.now),
@@ -171,8 +216,11 @@ impl Controller {
             sink: deps.sink,
             log_dir: deps.log_dir,
             shutdown_tx,
+            driver_tx,
+            seen_state: false,
             settings: None,
             worker: Some(worker),
+            login_worker: Some(login_worker),
             window_wish: WindowWish::None,
             last_active: None,
         })
@@ -203,7 +251,19 @@ impl Controller {
                 Some(id) => self.model.on_click(id, now),
                 None => Vec::new(),
             },
-            UiMsg::State(state) => self.model.on_state(state, now, wall_now),
+            UiMsg::State(state) => {
+                let first = !self.seen_state;
+                self.seen_state = true;
+                self.drive(DriverMsg::State {
+                    state: state.clone(),
+                    first,
+                });
+                self.model.on_state(state, now, wall_now)
+            }
+            UiMsg::Reconnect(view) => {
+                self.model.on_reconnect(view);
+                Vec::new()
+            }
             UiMsg::HelperDown => {
                 self.model.on_helper_down();
                 Vec::new()
@@ -223,6 +283,10 @@ impl Controller {
             }
             UiMsg::SettingsDone(result) => {
                 self.on_settings_done(*result);
+                Vec::new()
+            }
+            UiMsg::LoginItemDone(result) => {
+                self.settings_update(SettingsMsg::LoginItemDone(result));
                 Vec::new()
             }
         };
@@ -293,6 +357,12 @@ impl Controller {
                     let chosen = self.desktop.choose_xml_file();
                     self.settings_update(SettingsMsg::Import(ImportMsg::FileChosen(chosen)));
                 }
+                SettingsEffect::LoginItem(req) => {
+                    let sent = self.login_worker.as_ref().is_some_and(|w| w.send(req));
+                    if !sent {
+                        tracing::error!(event = "login_item_worker_gone");
+                    }
+                }
             }
         }
     }
@@ -302,6 +372,7 @@ impl Controller {
         let entries = result.list.iter().map(ProfileEntry::of).collect();
         self.model.set_profiles(entries, result.read_only.is_some());
         self.profiles.clone_from(&result.list);
+        self.drive(DriverMsg::Profiles(result.list.clone()));
         self.settings_update(SettingsMsg::Worker(result));
     }
 
@@ -318,11 +389,13 @@ impl Controller {
         while let Some(effect) = queue.pop_front() {
             match effect {
                 Effect::Connect(id, click) => {
+                    self.drive(DriverMsg::UserConnect);
                     if !self.connect(id, click) {
                         self.model.on_connect_outcome(click, ConnectOutcome::Failed);
                     }
                 }
                 Effect::Disconnect(id, click) => {
+                    self.drive(DriverMsg::UserDisconnect);
                     if !self.disconnect(id, click) {
                         self.model.on_disconnect_done(click);
                     }
@@ -333,8 +406,13 @@ impl Controller {
                     queue.extend(self.model.on_quit_answer(choice, now));
                 }
                 Effect::WarnQuitTimeout => tracing::warn!(event = "quit_wait_timeout"),
+                Effect::CancelReconnect(id) => {
+                    tracing::info!(event = "reconnect_cancel_requested", profile_id = %id);
+                    self.drive(DriverMsg::Cancel);
+                }
                 Effect::OpenSettings => self.open_settings(),
                 Effect::Exit(code) => {
+                    self.drive(DriverMsg::Quit);
                     // Quit discards unsaved Settings edits without a prompt.
                     if let Some(mut state) = self.settings.take() {
                         let _ = state.on_agent_quit();
@@ -345,6 +423,11 @@ impl Controller {
             }
         }
         Control::Continue
+    }
+
+    /// Sends `msg` to the Reconnect policy driver (never waits; a gone driver drops it).
+    fn drive(&self, msg: DriverMsg) {
+        let _ = self.driver_tx.send(msg);
     }
 
     /// Spawns the Connect task of click `click`; `false` when none was spawned (no runtime, or
@@ -401,8 +484,8 @@ impl Controller {
         }
     }
 
-    /// Stops the workers: drops the Settings state and joins the Settings worker (its queued jobs
-    /// run first), ends the subscription, shuts the runtime down (its tasks are dropped,
+    /// Stops the workers: drops the Settings state and joins the Settings worker and then the
+    /// login-item worker (their queued jobs run first), ends the subscription, shuts the runtime down (its tasks are dropped,
     /// with their keeper senders), then drains and joins the cookie keeper, so every queued
     /// cookie delete (the `UserDisconnect` of `Disconnect and Quit`) runs before this returns.
     /// Runs on the main thread at exit; a Keychain prompt raised by a queued delete holds it.
@@ -411,6 +494,9 @@ impl Controller {
         let _ = self.shutdown_tx.send(true);
         self.settings = None;
         if let Some(worker) = self.worker.take() {
+            let _ = worker.finish();
+        }
+        if let Some(worker) = self.login_worker.take() {
             let _ = worker.finish();
         }
         if let Some(runtime) = self.runtime.take() {

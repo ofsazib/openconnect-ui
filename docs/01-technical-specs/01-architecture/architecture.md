@@ -23,11 +23,12 @@ crates/core     ← no OS crates, #![forbid(unsafe_code)]
   tunnel        the Helper's Tunnel state machine (Idle → Starting → Running → Stopping → Exited/Idle), pure
   openconnect/  argument builder (never takes a secret) and output/log parser
   credentials/  the Keychain port (`CredentialStore`), `Password`, the account-name rule, an in-memory fake
+  login_item    the login-item port (`LoginItem`), SMAppService status and error kinds, the worker rules
   ports/        traits: Notifier, NetworkEvents, PowerEvents, TunnelRunner, Clock
 crates/agent    → core          (user process, main-thread event loop)
   ui/           tray + muda menu, egui windows, rendered from one state value
   runtime/      tokio tasks: Helper client, Reconnect policy driver, event fan-in
-  platform/     macOS adapters for the ports (security-framework, objc2, SystemConfiguration)
+  platform/     macOS adapters for the ports (security-framework, objc2 incl. ServiceManagement, SystemConfiguration)
 crates/helper   → core          (root LaunchDaemon)
   server/       socket listener, peer check, command dispatch
   platform/     TunnelRunner adapter: spawns pinned openconnect, writes secrets to stdin, signals
@@ -42,6 +43,9 @@ crates/helper   → core          (root LaunchDaemon)
 
 - `profiles.toml` in `~/Library/Application Support/<bundle id>/` — owned by the Agent; versioned
   serde with a migration per old version; written atomically; no secrets.
+- `reconnect.toml` in the same directory — owned by the Agent; the Reconnect policy's
+  cancelled-drop marker (a Profile id and a drop time); versioned serde; written atomically; no
+  secrets.
 - Keychain generic-password items (service = bundle id): VPN password, TOTP secret, Session cookie
   — owned by the Agent; removed by "Forget password" or Profile deletion.
 - Logs in `~/Library/Logs/<bundle id>/` (Agent) and a root-owned log for the Helper; rolling, a few
