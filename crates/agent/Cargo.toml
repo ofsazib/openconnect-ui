@@ -7,6 +7,11 @@ rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[features]
+# `make perf`'s self-test (task 017): OCUI_PERF_SELFTEST_BUSY=1 starts a busy thread. Not a default
+# feature; make build and make bundle pass none, so the bundled Agent never has it.
+perf-selftest = []
+
 [dependencies]
 ocui-core.workspace = true
 anyhow.workspace = true
@@ -46,7 +51,9 @@ wgpu.workspace = true
 [dev-dependencies]
 egui_kittest.workspace = true
 ocui-test-support.workspace = true
+serde_json.workspace = true
 tempfile.workspace = true
+toml.workspace = true
 tracing-subscriber.workspace = true
 uuid.workspace = true
 
