@@ -3,7 +3,7 @@ task: 009
 title: [Desktop] Tray menu with Connection state, per-Profile connect and reattach
 type: Story
 priority: P1
-status: In Progress
+status: Changes Requested
 epic: MVP: menu bar, Profiles, Keychain, connect and auto-reconnect
 parent:
 depends_on: [003, 008]
@@ -145,6 +145,8 @@ restarted Agent finds a Tunnel that is still running.
   9. While the Quit alert is open (modal), Helper events queue and are applied after it closes.
   10. After a subscription's first event, reads have no deadline: a Helper that keeps the socket open and sends nothing more leaves the menu showing its last state (010 adds a liveness check).
   11. While the Helper already serves 4 subscribers, the Agent gets `TooManySubscribers`, keeps retrying with backoff and shows its last state (or `Starting…`), not `Helper not running`.
+  12. Whatever listens on the socket can send `CookieIssued` before the first `StateChanged`; the Agent forwards it to 008's keeper, which decides whether to store it. Integrity only, not secrecy; release builds use only the root-owned production socket (see limit 5).
+  13. During the 20 s `Disconnect and Quit` wait, `Quit` and `View logs` still look enabled but their clicks are ignored until the wait ends.
 
 ## 8b. Hostile shapes
 
