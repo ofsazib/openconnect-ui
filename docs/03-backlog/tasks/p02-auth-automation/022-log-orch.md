@@ -13,6 +13,8 @@ task: 022 · branch: task/022-default-profile-and-connect-on-launch · security_
 | 2026-11-26 23:10 | 2 | task-implementer (Opus, plan fix, resumed) | plan | 2m | 022-log-plan.md | 33e7f0b | F1–F4, N1, N2 |
 | 2026-11-26 23:11 | 2 | task-reviewer (Opus, plan, resumed) | plan review: PASS (with edits) | 1m | 022-log-rev-r1-plan2.md | | W1, W2 wording applied |
 | 2026-11-26 23:11 | 2 | orchestrator | merge-recheck --pre-review: continue | | | | warning: stale branch (23 commits behind origin/dev; task 012 merged, touches crates/agent runtime/ui and core ui_model) |
+| 2026-11-26 23:33 | 3 | task-implementer (Opus, build, resumed) | partial (origin/dev moved) | 19m | 022-log-imp-r1.md | c5e7adc | build done; stale check merge-dev |
+| 2026-11-26 23:33 | 3 | orchestrator | merged origin/dev | | | d869275 | tasks 012, 014 in; 7 files conflicted, resolved textually (both sides kept; settings worker: one WorkerMsg enum with Job, App, StorePassword, Probe); build fails: launch.rs match lacks 014's `Suspended` |
 
 ## Decisions
 
@@ -21,9 +23,11 @@ task: 022 · branch: task/022-default-profile-and-connect-on-launch · security_
 - 2026-11-26 23:08 — plan review r1 FAIL: applied wording F5 (task doc §2, §4c, §8 Known limits 3–7; plan Doc fixes rows) and F6 (plan Siblings row) as written. Claims line task doc:109 ("Writes never follow a link") cleared by the plan's atomic temp-file + rename write, which replaces a link rather than following it; build review checks it. Prettier not run with --write on the plan/review logs: unpadded tables are the repo's convention (task 033 commit dd51566); task doc passes.
 - 2026-11-26 23:08 — notes N1 (log a `Skip::NotIdle` tag) and N2 (cancelled drop leaves policy Idle → launch connects): accept, passed to the implementer to fold into the plan.
 - 2026-11-26 23:11 — plan re-check: only wording W1 (plan state table) and W2 (task doc §2 and AC3 name Known limit 6) → PASS with edits, applied as written; claims line task doc:110 cleared as before. Note N3 (first state at exactly start + 60 s skips in the app, 1 ns gap): accept — AC6 holds either way, no guard/secret.
+- 2026-11-26 23:33 — after the dev merge `cargo build` fails in `crates/core/src/launch.rs` (task 014's new `TunnelState::Suspended` not classified by the launch rule). That is a task-logic choice, not a conflict, so no Final runs spawn (it could only return blocked): resume the build implementer with the error, as step 4 does for a blocked Final runs.
 
 ## Related logs
 
 - [022-log-usage.md](022-log-usage.md), [022-log-plan.md](022-log-plan.md)
 - [022-log-rev-r1-plan.md](022-log-rev-r1-plan.md)
 - [022-log-rev-r1-plan2.md](022-log-rev-r1-plan2.md)
+- [022-log-imp-r1.md](022-log-imp-r1.md)
