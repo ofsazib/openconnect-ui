@@ -24,7 +24,7 @@ crates/core     ← no OS crates, #![forbid(unsafe_code)]
   openconnect/  argument builder (never takes a secret) and output/log parser
   credentials/  the Keychain port (`CredentialStore`), `Password`, the account-name rule, an in-memory fake
   login_item    the login-item port (`LoginItem`), SMAppService status and error kinds, the worker rules
-  ports/        traits: Notifier, TunnelRunner, Clock (sleep/wake and network change: the Agent's `runtime::system::SystemMonitor`, task 014)
+  ports/        traits: Notifier (`ocui_core::notify::Notifier`, task 015), TunnelRunner, Clock (sleep/wake and network change: the Agent's `runtime::system::SystemMonitor`, task 014)
 crates/agent    → core          (user process, main-thread event loop)
   ui/           tray + muda menu, egui windows, rendered from one state value
   runtime/      tokio tasks: Helper client, Reconnect policy driver, event fan-in

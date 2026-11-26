@@ -25,6 +25,14 @@
 //! A failed write logs `reconnect_marker_save_failed` with the error kind; the policy still
 //! holds the Cancel for this run.
 //!
+//! Notices (task 015): the driver owns one `ocui_core::notify::Watch`. After each policy step
+//! (and its effects) it gives the watch the step's input and the policy state before and after
+//! it (tables R and W of `ocui_core::notify`); an event is rendered with the Profile's name from
+//! the driver's Profile list (replaced by each `DriverMsg::Profiles`) and sent as
+//! [`UiMsg::Notice`] before the view of the same turn (`notice_emitted`, info); an event for a
+//! Profile not in the list is dropped (`notice_skipped`, debug). `DriverMsg::UserConnectEnded`
+//! disarms the watch and runs no policy step. A closed `UiSink` ends the driver.
+//!
 //! Task 013: the driver converts the Profile into a `PinnedProfile` before it spawns
 //! [`attempt_task`]; a Profile without a stored pin gets `NoFingerprint` with no task, no Keychain
 //! read and no socket (the policy gives up). `attempt_task` builds its frame with
@@ -82,6 +90,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use ocui_core::credentials::{CredentialError, CredentialStore, NextAuth, next_auth};
 use ocui_core::ipc::{Reply, Request, Secret, SocketPath, TunnelError, TunnelState, WirePassword};
 use ocui_core::netwatch::{Debounce, NetEvent, PathSample};
+use ocui_core::notify::{Event, Notice, Watch};
 use ocui_core::profile::{PinnedProfile, Profile, ProfileId};
 use ocui_core::reconnect::{
     AttemptId, AttemptOutcome, Auth, CancelledDrop, Effect, Factor, FailKind, Input, Policy,
@@ -189,6 +198,9 @@ pub enum DriverMsg {
     DidWake,
     /// A reading of the network path (task 014, from `SystemSink`).
     Path(PathSample),
+    /// A user Connect ended without starting a Tunnel (its click's outcome was not `Sent`;
+    /// task 015, sent by the controller): the notification rule forgets it.
+    UserConnectEnded,
     /// An attempt ended (sent by attempt tasks only).
     Outcome {
         /// The attempt.
@@ -312,6 +324,28 @@ struct Driver<C: Clock> {
 }
 
 impl<C: Clock> Driver<C> {
+    /// One policy step with its effects, then the notification rule's notice (task 015);
+    /// `false` when the `UiSink` is closed.
+    async fn step(
+        &mut self,
+        policy: &mut Policy,
+        watch: &mut Watch,
+        input: Input<'_>,
+        now: Instant,
+        wall: u64,
+    ) -> bool {
+        let before = policy.state().clone();
+        let effects = policy.step(input, now, wall, self.deps.random.as_mut());
+        self.run_effects(effects).await;
+        match watch
+            .step(input, &before, policy.state())
+            .and_then(|event| render_notice(&self.deps.profiles, &event))
+        {
+            Some(notice) => self.deps.sink.send(UiMsg::Notice(notice)),
+            None => true,
+        }
+    }
+
     /// Carries out the policy's effects (module docs).
     async fn run_effects(&mut self, effects: Vec<Effect>) {
         for effect in effects {
@@ -358,6 +392,7 @@ pub async fn reconnect_driver<C: Clock>(
     let mut shown: Option<ReconnectView> = None;
     let mut tunnel: Option<TunnelState> = None;
     let mut debounce = Debounce::new();
+    let mut watch = Watch::new();
     loop {
         let deadline = earlier(policy.deadline(), debounce.deadline());
         // `biased`: a message queued before the deadline is taken before the timer's tick.
@@ -383,6 +418,7 @@ pub async fn reconnect_driver<C: Clock>(
                 });
             }
             Some(DriverMsg::UserConnect) => inputs.push(Input::UserConnect),
+            Some(DriverMsg::UserConnectEnded) => watch.disarm(),
             Some(DriverMsg::UserDisconnect) => inputs.push(Input::UserDisconnect),
             Some(DriverMsg::Quit) => inputs.push(Input::Quit),
             Some(DriverMsg::Cancel) => inputs.push(Input::Cancel),
@@ -434,8 +470,9 @@ pub async fn reconnect_driver<C: Clock>(
             }
         }
         for input in inputs {
-            let effects = policy.step(input, now, wall, d.deps.random.as_mut());
-            d.run_effects(effects).await;
+            if !d.step(&mut policy, &mut watch, input, now, wall).await {
+                return;
+            }
         }
         let view = policy.view();
         if view != shown {
@@ -445,6 +482,21 @@ pub async fn reconnect_driver<C: Clock>(
             }
         }
     }
+}
+
+/// The notice of `event` with its Profile's name from `profiles`: logged `notice_emitted`
+/// (info), or, for a Profile not in the list, `None` and one `notice_skipped` (debug) line.
+/// Both lines carry the kind and the Profile id only.
+#[must_use]
+pub fn render_notice(profiles: &[Profile], event: &Event) -> Option<Notice> {
+    let id = event.profile_id();
+    let kind = event.kind().kind();
+    let Some(profile) = profiles.iter().find(|p| p.id() == id) else {
+        tracing::debug!(event = "notice_skipped", kind, profile_id = %id, reason = "unknown_profile");
+        return None;
+    };
+    tracing::info!(event = "notice_emitted", kind, profile_id = %id);
+    Some(Notice::render(event, profile.fields().name()))
 }
 
 /// Spawns the attempt of `profile_id` with a `PinnedProfile`; a Profile without a stored pin
