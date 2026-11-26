@@ -22,6 +22,8 @@ task: 012 · branch: task/012-password-prompt-when-none-is-stored-or-authenticat
 | 2026-11-26 19:16 | 2    | orchestrator                                 | round 2 In Progress; pre-review `continue`    |          |                         |         |                                                                                                                                                                                                                                                                                                             |
 | 2026-11-26 21:32 | 3    | task-implementer (Opus, fix small, resumed)  | green                                         | 136m     | 012-log-imp-r2.md       | ad7b2af | F1 `Controller::prompt_window_failed()` from tray Err arm (flow test, 3 triggers); N1 start state before `Connecting`; sec N2 new probe id on reopen; lint, fmt, 204 tests, make security green; duration inflated by a runaway recursive `make x` the agent killed                                         |
 | 2026-11-26 21:32 | 4    | orchestrator                                 | pre-review `continue`                         |          |                         |         |                                                                                                                                                                                                                                                                                                             |
+| 2026-11-26 21:34 | 4    | task-reviewer (Opus, scoped, resumed)        | PASS (scoped)                                 | 1m       | 012-log-rev-r2.md       |         | r1 F1, r1 N1, sec N2 fixed with permanent tests; closes small round 2                                                                                                                                                                                                                                       |
+| 2026-11-26 21:34 | 6    | orchestrator                                 | In Review; archived to dev-done               |          |                         |         | pass_sha 9f30080; later commits docs-only (status, archive, logs)                                                                                                                                                                                                                                           |
 
 ## Decisions
 
@@ -40,6 +42,8 @@ task: 012 · branch: task/012-password-prompt-when-none-is-stored-or-authenticat
 - 2026-11-26 19:15 — note (sec N1) store fires on `Connected{p}` before the dialog's own Connect returns `Sent` — defer: needs a task; secret-related, so written as task doc Known limit 8 and in the PR's human-review section.
 - 2026-11-26 19:15 — note (sec N2) a late probe after an AuthFailed reopen can tick an unchecked Remember — fold into round 2 (new probe id or `touched` on reopen; contradicts §2/T43 "Remember kept").
 - 2026-11-26 19:15 — deviations accepted by the reviewer: Return/Escape consumed only without modifiers (T33); a Quit choice other than Cancel drops the dialog at once (T53).
+- 2026-11-26 21:34 — note (r2 scoped) plan's close-reason list lacks `window_failed` (code enum has it) — accept: plan text only.
+- 2026-11-26 21:34 — scoped PASS closes the small round 2 → counts as the task's PASS for step 6 (pass_sha 9f30080).
 
 ## Related logs
 
@@ -51,3 +55,4 @@ task: 012 · branch: task/012-password-prompt-when-none-is-stored-or-authenticat
 - 012-log-rev-r1.md
 - 012-log-rev-r1-sec.md
 - 012-log-imp-r2.md
+- 012-log-rev-r2.md
