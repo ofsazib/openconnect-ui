@@ -16,7 +16,7 @@ use crate::tunnel::{CookieIssued, StreamEvent, Subscription, TunnelHandle};
 /// read; a peer whose credentials can't be read is closed without a reply. A frame not read in
 /// full within `settings.read_timeout`, or EOF, closes the connection without a reply. Each frame
 /// body is held in a buffer zeroized when dropped (after decoding). `Connect`, `Disconnect`,
-/// `Status` and `ProvideOtp` (task 018) go to the Tunnel actor; its reply is sent and the connection stays open. `Subscribe`
+/// `Status`, `ProbeFingerprint` (task 013) and `ProvideOtp` (task 018) go to the Tunnel actor; its reply is sent and the connection stays open. `Subscribe`
 /// turns the connection into an event stream ([`serve_subscriber`]), or gets
 /// `Error { TooManySubscribers }` and closes.
 pub async fn handle(mut stream: UnixStream, settings: Settings, tunnel: TunnelHandle) {
@@ -271,8 +271,14 @@ fn log_reply(peer_uid: u32, reply: &Reply) {
         Reply::OtpRequested { profile_id, .. } => {
             tracing::debug!(event = "otp_request_sent", peer_uid, profile_id = %profile_id);
         }
+        Reply::Suspended { how } => tracing::info!(event = "suspended", peer_uid, how = ?how),
+        Reply::Kicked {} => tracing::info!(event = "kicked", peer_uid),
         Reply::CookieIssued { profile_id, .. } => {
             tracing::debug!(event = "cookie_sent", peer_uid, profile_id = %profile_id);
+        }
+        Reply::Fingerprint { .. } => tracing::info!(event = "fingerprint_sent", peer_uid),
+        Reply::ProbeFailed { reason } => {
+            tracing::warn!(event = "probe_failed", peer_uid, reason = reason.kind());
         }
     }
 }

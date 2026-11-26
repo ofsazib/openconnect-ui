@@ -57,6 +57,13 @@ fn exited(i: &str, reason: ExitReason) -> TunnelState {
     }
 }
 
+fn suspended(i: &str) -> TunnelState {
+    TunnelState::Suspended {
+        profile_id: id(i),
+        at: 0,
+    }
+}
+
 fn pin() -> Fingerprint {
     Fingerprint::try_from(PIN).unwrap()
 }
@@ -264,6 +271,8 @@ fn t04_inputs() -> Vec<Input> {
         ("Exited{P2}", |s| {
             s.on_state(&exited(P2, ExitReason::AuthFailed))
         }),
+        ("Suspended{P1}", |s| s.on_state(&suspended(P1))),
+        ("Suspended{P2}", |s| s.on_state(&suspended(P2))),
         ("AlreadyConnected", |s| {
             s.on_connect_outcome(ClickId::for_test(7), ConnectOutcome::AlreadyConnected)
         }),
@@ -371,7 +380,7 @@ fn step_strategy() -> impl Strategy<Value = Step> {
         1 => any::<bool>().prop_map(Step::Profiles),
         1 => Just(Step::Quit),
         1 => any::<bool>().prop_map(Step::Probe),
-        5 => ((0u8..10), any::<bool>()).prop_map(|(k, b)| Step::State(k, b)),
+        5 => ((0u8..11), any::<bool>()).prop_map(|(k, b)| Step::State(k, b)),
     ]
 }
 
@@ -382,6 +391,7 @@ fn state_of(k: u8, p1: bool) -> TunnelState {
         1 => connecting(p),
         2 | 3 => connected(p),
         4 => TunnelState::Disconnecting {},
+        10 => suspended(p),
         k => exited(p, reasons()[usize::from(k - 5) % 5].clone()),
     }
 }
@@ -609,6 +619,8 @@ fn message_filter_table() {
             connecting(P2),
             connected(P1),
             connected(P2),
+            suspended(P1),
+            suspended(P2),
         ];
         for r in reasons() {
             states.push(exited(P1, r.clone()));
@@ -618,9 +630,13 @@ fn message_filter_table() {
             let mut s = make();
             let fx = kinds(&s.on_state(&st));
             let want: &[&str] = match (phase, &st) {
-                ("Hidden", _) | ("Editing", TunnelState::Idle {} | TunnelState::Exited { .. }) => {
-                    &[]
-                }
+                ("Hidden", _)
+                | (
+                    "Editing",
+                    TunnelState::Idle {}
+                    | TunnelState::Exited { .. }
+                    | TunnelState::Suspended { .. },
+                ) => &[],
                 ("Connecting", TunnelState::Connecting { profile_id }) if *profile_id == id(P1) => {
                     &[]
                 }
@@ -774,7 +790,7 @@ fn start_refused_closes() {
 /// the start state re-sent; after it, another Profile's `Exited` closes.
 #[test]
 fn start_state_before_connecting_ignored() {
-    let mut states = vec![TunnelState::Idle {}];
+    let mut states = vec![TunnelState::Idle {}, suspended(P1), suspended(P2)];
     for r in reasons() {
         states.push(exited(P1, r.clone()));
         states.push(exited(P2, r));
@@ -882,4 +898,32 @@ fn awaiting_otp_rows() {
     assert_eq!(kinds(&s.on_state(&TunnelState::Idle {})), ["Close"]);
     let mut s = in_flight(false);
     assert_eq!(kinds(&s.on_state(&awaiting(P2))), ["Close"]);
+}
+
+/// Task 014 post-merge (S1): a `Suspended` (the Mac went to sleep) is never an authentication
+/// failure. An open `Editing` dialog stays open with its typed text and Remember; a dialog
+/// whose `Connect` is in flight ignores it before its `Connecting` (the start state re-sent) and
+/// closes after it (the attempt ended, its password dropped): it never reopens, never stores.
+#[test]
+fn suspended_never_reopens() {
+    for st in [suspended(P1), suspended(P2)] {
+        // Editing: unchanged, the typed text and Remember kept.
+        let mut s = editing(true);
+        assert!(s.on_state(&st).is_empty(), "{st:?}");
+        let v = s.view().unwrap();
+        assert!(v.remember, "{st:?}");
+        assert_eq!(s.profile(), Some(id(P1)));
+        assert_eq!(kinds(&s.update(PromptMsg::Connect)), ["Connect"], "{st:?}");
+        // Connecting, not seen: unchanged.
+        let mut s = in_flight(true);
+        assert!(s.on_state(&st).is_empty(), "{st:?}");
+        assert!(s.connecting(), "{st:?}");
+        // Connecting, seen: closes; a later AuthFailed or Connected of P1 does nothing.
+        for after in [exited(P1, ExitReason::AuthFailed), connected(P1)] {
+            let mut s = seen(true);
+            assert_eq!(kinds(&s.on_state(&st)), ["Close"], "{st:?}");
+            assert_eq!(s.profile(), None, "{st:?}");
+            assert!(s.on_state(&after).is_empty(), "{st:?} then {after:?}");
+        }
+    }
 }

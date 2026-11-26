@@ -16,19 +16,22 @@ use serde::{Deserialize, Serialize};
 use super::IpcError;
 use super::otp::{OtpCode, OtpLabel};
 use super::secret::Secret;
-use super::tunnel::{Teardown, TunnelError, TunnelState};
+use super::tunnel::{ProbeFailure, SuspendHow, Teardown, TunnelError, TunnelState};
 use super::wire::ProfileWire;
 use crate::credentials::SessionCookie;
-use crate::profile::ProfileId;
+use crate::profile::{Fingerprint, ProfileId};
 
 /// The `type` names of [`Request`], used to tell an unknown command from a malformed frame.
-pub const KNOWN_REQUESTS: [&str; 7] = [
+pub const KNOWN_REQUESTS: [&str; 10] = [
     "Hello",
     "Ping",
     "Connect",
     "Disconnect",
     "Status",
     "Subscribe",
+    "ProbeFingerprint",
+    "Suspend",
+    "Kick",
     "ProvideOtp",
 ];
 
@@ -58,6 +61,17 @@ pub enum Request {
     /// Turns the connection into a stream of `StateChanged`, `CookieIssued` (task 008) and
     /// `OtpRequested` (task 018) events.
     Subscribe {},
+    /// Runs openconnect for `profile` with no secret and the never-matching `--servercert` and
+    /// replies with the Server fingerprint it printed (task 013). Has no secret field.
+    ProbeFingerprint {
+        /// The Profile, validated by 001's rules.
+        profile: ProfileWire,
+    },
+    /// Before sleep (task 014): ends openconnect with SIGHUP (the gateway session stays valid),
+    /// with SIGTERM → SIGKILL as the fallback; the Tunnel becomes `Suspended`.
+    Suspend {},
+    /// After a network change (task 014): SIGUSR2 to openconnect (reconnect now, same process).
+    Kick {},
     /// Answers the gateway's one-time code prompt (task 018); accepted only while the Tunnel is
     /// `AwaitingOtp`.
     ProvideOtp {
@@ -108,6 +122,25 @@ pub enum Reply {
         /// The cookie.
         cookie: SessionCookie,
     },
+    /// Answers a `ProbeFingerprint`: the pin the server presented (task 013), validated by 001's
+    /// rule on decode.
+    Fingerprint {
+        /// The server's pin.
+        pin: Fingerprint,
+    },
+    /// Answers a `ProbeFingerprint`: no pin was read (task 013).
+    ProbeFailed {
+        /// Why.
+        reason: ProbeFailure,
+    },
+    /// Answers a `Suspend` (task 014): the child exited after this signal; the Tunnel is
+    /// `Suspended`.
+    Suspended {
+        /// Which signal ended it.
+        how: SuspendHow,
+    },
+    /// Answers a `Kick` (task 014): SIGUSR2 was sent to the child.
+    Kicked {},
     /// An event of a `Subscribe` stream (task 018): openconnect asks for a one-time code for
     /// the running Profile; the Tunnel is `AwaitingOtp`. `label` is the field's filtered text.
     OtpRequested {
@@ -207,6 +240,9 @@ enum Kind {
     Disconnect,
     Status,
     Subscribe,
+    ProbeFingerprint,
+    Suspend,
+    Kick,
     ProvideOtp,
 }
 
@@ -219,6 +255,9 @@ impl Kind {
             "Disconnect" => Some(Self::Disconnect),
             "Status" => Some(Self::Status),
             "Subscribe" => Some(Self::Subscribe),
+            "ProbeFingerprint" => Some(Self::ProbeFingerprint),
+            "Suspend" => Some(Self::Suspend),
+            "Kick" => Some(Self::Kick),
             "ProvideOtp" => Some(Self::ProvideOtp),
             _ => None,
         }
@@ -286,6 +325,12 @@ struct ConnectBody {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct ProbeBody {
+    profile: ProfileWire,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct ProvideOtpBody {
     code: OtpCode,
 }
@@ -342,6 +387,18 @@ impl<'de> Visitor<'de> for RequestSeed {
             Kind::Subscribe => {
                 EmptyBody::deserialize(body)?;
                 Request::Subscribe {}
+            }
+            Kind::ProbeFingerprint => {
+                let ProbeBody { profile } = ProbeBody::deserialize(body)?;
+                Request::ProbeFingerprint { profile }
+            }
+            Kind::Suspend => {
+                EmptyBody::deserialize(body)?;
+                Request::Suspend {}
+            }
+            Kind::Kick => {
+                EmptyBody::deserialize(body)?;
+                Request::Kick {}
             }
             Kind::ProvideOtp => {
                 let ProvideOtpBody { code } = ProvideOtpBody::deserialize(body)?;
@@ -445,6 +502,105 @@ mod tests {
                 "{}",
                 String::from_utf8_lossy(input)
             );
+        }
+    }
+
+    /// Task 014 AC8 / §8b G1a: `Suspend` and `Kick` decode only bare; every extra key (the
+    /// hostile `pid`, `signal`, `target`, and a key defined here) is `Malformed`; the wire
+    /// shapes of the new requests and replies.
+    #[test]
+    fn suspend_and_kick_refuse_every_extra_field() {
+        assert_eq!(KNOWN_REQUESTS.len(), 10);
+        assert_eq!(
+            decode_request(br#"{"type":"Suspend"}"#),
+            Ok(Request::Suspend {})
+        );
+        assert_eq!(decode_request(br#"{"type":"Kick"}"#), Ok(Request::Kick {}));
+        for name in ["Suspend", "Kick"] {
+            for extra in [
+                r#""pid":1"#,
+                r#""signal":"KILL""#,
+                r#""target":"/bin/sh""#,
+                r#""x_test_only_014":null"#,
+                r#""type":"Kick""#,
+                r#""profile_id":"3f2b8c1e-9a4d-4b6e-8f10-2a3b4c5d6e7f""#,
+            ] {
+                let input = format!(r#"{{"type":"{name}",{extra}}}"#);
+                assert_eq!(
+                    decode_request(input.as_bytes()),
+                    Err(IpcError::Malformed),
+                    "{input}"
+                );
+            }
+            let wrong_order = format!(r#"{{"pid":1,"type":"{name}"}}"#);
+            assert_eq!(
+                decode_request(wrong_order.as_bytes()),
+                Err(IpcError::Malformed)
+            );
+        }
+        for lookalike in [r#"{"type":"suspend"}"#, r#"{"type":"KickAll"}"#] {
+            assert_eq!(
+                decode_request(lookalike.as_bytes()),
+                Err(IpcError::UnknownCommand),
+                "{lookalike}"
+            );
+        }
+        let shapes: [(Vec<u8>, &[u8]); 7] = [
+            (
+                encode(&Request::Suspend {}).unwrap(),
+                br#"{"type":"Suspend"}"#,
+            ),
+            (encode(&Request::Kick {}).unwrap(), br#"{"type":"Kick"}"#),
+            (
+                encode(&Reply::Suspended {
+                    how: SuspendHow::Hangup,
+                })
+                .unwrap(),
+                br#"{"type":"Suspended","how":"Hangup"}"#,
+            ),
+            (
+                encode(&Reply::Suspended {
+                    how: SuspendHow::Terminated,
+                })
+                .unwrap(),
+                br#"{"type":"Suspended","how":"Terminated"}"#,
+            ),
+            (
+                encode(&Reply::Suspended {
+                    how: SuspendHow::Killed,
+                })
+                .unwrap(),
+                br#"{"type":"Suspended","how":"Killed"}"#,
+            ),
+            (encode(&Reply::Kicked {}).unwrap(), br#"{"type":"Kicked"}"#),
+            (
+                encode(&Reply::Refused {
+                    error: TunnelError::Busy,
+                })
+                .unwrap(),
+                br#"{"type":"Refused","error":"Busy"}"#,
+            ),
+        ];
+        for (frame, want) in shapes {
+            assert_eq!(body(&frame), want, "{}", String::from_utf8_lossy(want));
+        }
+        let id = ProfileId::parse("3f2b8c1e-9a4d-4b6e-8f10-2a3b4c5d6e7f").unwrap();
+        let state = Reply::StateChanged {
+            state: TunnelState::Suspended {
+                profile_id: id,
+                at: 7,
+            },
+        };
+        assert_eq!(
+            body(&encode(&state).unwrap()),
+            br#"{"type":"StateChanged","state":{"kind":"Suspended","profile_id":"3f2b8c1e-9a4d-4b6e-8f10-2a3b4c5d6e7f","at":7}}"#
+        );
+        for bad in [
+            &br#"{"type":"Suspended","how":"Hangup","x":1}"#[..],
+            br#"{"type":"Suspended","how":"Clean"}"#,
+            br#"{"type":"Kicked","pid":1}"#,
+        ] {
+            assert_eq!(decode_reply(bad), Err(IpcError::Malformed));
         }
     }
 
@@ -584,6 +740,125 @@ mod tests {
             .to_string(),
             "9.8.7"
         );
+    }
+
+    /// Task 013 T06 (§8b Guard 1): `ProbeFingerprint` decodes only as `{type, profile}` with
+    /// 001's fields; the last malformed row's key is defined here.
+    #[test]
+    fn probe_request_shapes() {
+        use crate::ipc::test_fixtures::{self, probe_json, profile_json};
+        use serde_json::json;
+        let p = profile_json();
+        assert_eq!(
+            decode_request(probe_json(&p).as_bytes()),
+            Ok(test_fixtures::probe_request())
+        );
+        let with = |key: &str, value: serde_json::Value| {
+            let mut q = profile_json();
+            q[key] = value;
+            probe_json(&q)
+        };
+        let malformed = [
+            (
+                "extra secret",
+                format!(
+                    r#"{{"type":"ProbeFingerprint","profile":{p},"secret":{{"Password":"pw"}}}}"#
+                ),
+            ),
+            (
+                "extra args",
+                format!(r#"{{"type":"ProbeFingerprint","profile":{p},"args":["-x"]}}"#),
+            ),
+            (
+                "extra test-defined key",
+                format!(r#"{{"type":"ProbeFingerprint","profile":{p},"x_test_only_7f":1}}"#),
+            ),
+            ("no profile", r#"{"type":"ProbeFingerprint"}"#.to_owned()),
+            ("protocol ssh", with("protocol", json!("ssh"))),
+            ("server -s x", with("server_url", json!("-s x"))),
+            ("profile extra secret", with("secret", json!("pw"))),
+            (
+                "bad pin in profile",
+                with("server_fingerprint", json!("pin-sha256:abc")),
+            ),
+            (
+                "duplicate profile",
+                format!(r#"{{"type":"ProbeFingerprint","profile":{p},"profile":{p}}}"#),
+            ),
+            (
+                "type not first",
+                format!(r#"{{"profile":{p},"type":"ProbeFingerprint"}}"#),
+            ),
+            ("trailing data", format!("{} {{}}", probe_json(&p))),
+        ];
+        for (name, body) in malformed {
+            assert_eq!(
+                decode_request(body.as_bytes()),
+                Err(IpcError::Malformed),
+                "{name}"
+            );
+        }
+        for name in ["probeFingerprint", "ProbeFingerprintV2", "Probe"] {
+            let body = format!(r#"{{"type":"{name}","profile":{p}}}"#);
+            assert_eq!(
+                decode_request(body.as_bytes()),
+                Err(IpcError::UnknownCommand),
+                "{name}"
+            );
+        }
+        assert_eq!(KNOWN_REQUESTS.len(), 10);
+        assert!(KNOWN_REQUESTS.contains(&"ProbeFingerprint"));
+        // The encoded request has exactly the keys `type` and `profile`.
+        let frame = encode(&test_fixtures::probe_request()).unwrap();
+        let v: serde_json::Value = serde_json::from_slice(body(&frame)).unwrap();
+        let keys: Vec<&String> = v.as_object().unwrap().keys().collect();
+        assert_eq!(keys, ["profile", "type"]);
+    }
+
+    /// Task 013 T07: the probe replies round-trip; a pin failing 001's rule, an extra field or an
+    /// unknown reason is `Malformed`.
+    #[test]
+    fn probe_reply_shapes() {
+        const PIN: &str = "pin-sha256:47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU=";
+        let ok = format!(r#"{{"type":"Fingerprint","pin":"{PIN}"}}"#);
+        assert_eq!(
+            decode_reply(ok.as_bytes()),
+            Ok(Reply::Fingerprint {
+                pin: Fingerprint::try_from(PIN).unwrap()
+            })
+        );
+        for (wire, reason) in [
+            ("Network", ProbeFailure::Network),
+            ("Timeout", ProbeFailure::Timeout),
+            ("Shutdown", ProbeFailure::Shutdown),
+        ] {
+            let body = format!(r#"{{"type":"ProbeFailed","reason":"{wire}"}}"#);
+            assert_eq!(
+                decode_reply(body.as_bytes()),
+                Ok(Reply::ProbeFailed { reason })
+            );
+        }
+        assert_eq!(
+            decode_reply(br#"{"type":"Refused","error":"Busy"}"#),
+            Ok(Reply::Refused {
+                error: TunnelError::Busy
+            })
+        );
+        for bad in [
+            r#"{"type":"Fingerprint","pin":"pin-sha256:abc"}"#.to_owned(),
+            r#"{"type":"Fingerprint","pin":"sha1:abc"}"#.to_owned(),
+            r#"{"type":"Fingerprint"}"#.to_owned(),
+            format!(r#"{{"type":"Fingerprint","pin":"{PIN}","x":1}}"#),
+            r#"{"type":"ProbeFailed","reason":"Other"}"#.to_owned(),
+            r#"{"type":"ProbeFailed","reason":"network"}"#.to_owned(),
+            r#"{"type":"ProbeFailed","reason":"Network","x":1}"#.to_owned(),
+        ] {
+            assert_eq!(
+                decode_reply(bad.as_bytes()),
+                Err(IpcError::Malformed),
+                "{bad}"
+            );
+        }
     }
 
     fn any_version() -> impl Strategy<Value = Version> {
@@ -1344,6 +1619,9 @@ mod tests {
             proptest::strategy::LazyJust::new(|| Request::Disconnect {}),
             proptest::strategy::LazyJust::new(|| Request::Status {}),
             proptest::strategy::LazyJust::new(|| Request::Subscribe {}),
+            any_profile().prop_map(|profile| Request::ProbeFingerprint { profile }),
+            proptest::strategy::LazyJust::new(|| Request::Suspend {}),
+            proptest::strategy::LazyJust::new(|| Request::Kick {}),
             "[!-~]{1,64}".prop_map(|c| Request::ProvideOtp {
                 code: OtpCode::parse(c.into()).unwrap()
             }),
@@ -1403,6 +1681,8 @@ mod tests {
                     was_connected,
                 }
             ),
+            (any_profile_id(), any::<u64>())
+                .prop_map(|(profile_id, at)| TunnelState::Suspended { profile_id, at }),
         ]
     }
 
@@ -1412,6 +1692,7 @@ mod tests {
             Just(TunnelError::AlreadyConnected),
             Just(TunnelError::NotConnected),
             Just(TunnelError::SpawnFailed),
+            Just(TunnelError::Busy),
             Just(TunnelError::NotAwaitingOtp),
             proptest::sample::select(vec![
                 R::Pin,
@@ -1439,6 +1720,16 @@ mod tests {
             any_state().prop_map(|state| Reply::Status { state }),
             any_state().prop_map(|state| Reply::StateChanged { state }),
             any_tunnel_error().prop_map(|error| Reply::Refused { error }),
+            any_pin().prop_map(|pin| Reply::Fingerprint { pin }),
+            proptest::sample::select(ProbeFailure::ALL.to_vec())
+                .prop_map(|reason| Reply::ProbeFailed { reason }),
+            proptest::sample::select(vec![
+                SuspendHow::Hangup,
+                SuspendHow::Terminated,
+                SuspendHow::Killed
+            ])
+            .prop_map(|how| Reply::Suspended { how }),
+            Just(Reply::Kicked {}),
             (any_profile_id(), "[ -~]{0,79}").prop_map(|(profile_id, l)| Reply::OtpRequested {
                 profile_id,
                 label: OtpLabel::from_line(format!("{l}:").as_bytes()).unwrap(),
@@ -1472,7 +1763,7 @@ mod tests {
     /// T15 (task 018): `ProvideOtp` decodes only with exactly one valid `code`.
     #[test]
     fn provide_otp_decode() {
-        assert_eq!(KNOWN_REQUESTS.len(), 7);
+        assert_eq!(KNOWN_REQUESTS.len(), 10);
         match decode_request(br#"{"type":"ProvideOtp","code":"123456"}"#) {
             Ok(Request::ProvideOtp { code }) => {
                 assert_eq!(secrecy::ExposeSecret::expose_secret(&code), "123456");

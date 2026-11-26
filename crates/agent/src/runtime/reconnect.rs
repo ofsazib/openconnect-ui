@@ -25,6 +25,11 @@
 //! A failed write logs `reconnect_marker_save_failed` with the error kind; the policy still
 //! holds the Cancel for this run.
 //!
+//! Task 013: the driver converts the Profile into a `PinnedProfile` before it spawns
+//! [`attempt_task`]; a Profile without a stored pin gets `NoFingerprint` with no task, no Keychain
+//! read and no socket (the policy gives up). `attempt_task` builds its frame with
+//! `connect::connect_frame`.
+//!
 //! [`attempt_task`]: reads the secret in `spawn_blocking` — `Auth::CookieFirst` asks
 //! `next_auth` (a stored Session cookie → `Secret::Cookie`, else the password);
 //! `Auth::Password` reads only the password — then builds and encodes the whole
@@ -41,25 +46,43 @@
 //! | reply `Connecting` | `Sent` |
 //! | reply `Refused{AlreadyConnected}` | `AlreadyConnected` |
 //! | reply `Refused{OpenconnectUnavailable}` / `Refused{SpawnFailed}` | `Failed(OpenconnectUnavailable / SpawnFailed)` |
+//! | reply `Refused{Busy}` (a fingerprint probe runs; task 013) | `Failed(Unreachable)`: counted, retried after the next delay |
 //! | any other reply, any `ClientError` | `Failed(Unreachable)` |
 //!
 //! Its outcome goes back to the driver through an [`AttemptResult`]: dropping it unsent (the
 //! task panicked or was dropped) sends `Failed(TaskEnded)`. An attempt doesn't send the cookie
 //! keeper's `UserConnect`. Log lines carry the attempt number and kinds only.
+//!
+//! Sleep, wake and network (task 014). The driver keeps the last Tunnel state and a
+//! `netwatch::Debounce`; its timer is the earlier of the policy's deadline and the debounce
+//! window. Messages (closed table):
+//!
+//! | message | driver action |
+//! | --- | --- |
+//! | `WillSleep` | policy `Sleep`; with the last state `Connected` / `Connecting`, spawns [`suspend_task`] (the driver goes on at once) |
+//! | `DidWake` | policy `Wake` |
+//! | `Path(sample)` | `Debounce::sample`; an event goes through the rows below |
+//! | timer | policy `Tick`; `Debounce::poll` |
+//! | event `Changed` / `Back` | policy `NetworkChanged` / `NetworkBack`; with the last state `Connected`, spawns [`kick_task`] |
+//! | event `Lost` | policy `NetworkLost` |
+//!
+//! [`suspend_task`] sends `Suspend` and waits at most `suspend_wait` ([`SUSPEND_WAIT`]):
+//! `Suspended` → `suspend_done` (info); `Refused` → `suspend_refused` (info); no reply in time →
+//! `suspend_reply_timeout` (warn); a client error or another reply → `suspend_failed` (warn).
+//! [`kick_task`] sends `Kick`: `Kicked` → `kick_done`; `Refused { Busy }` → `kick_busy`
+//! (debug); another refusal → `kick_refused`; an error → `kick_failed` (warn). Neither retries.
 
 use std::collections::hash_map::RandomState;
 use std::hash::{BuildHasher, Hasher};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use ocui_core::credentials::{CredentialError, CredentialStore, NextAuth, next_auth};
-use ocui_core::ipc::{
-    ProfileWire, Reply, Request, Secret, SocketPath, TunnelError, TunnelState, WirePassword,
-    encode_zeroizing,
-};
-use ocui_core::profile::{Profile, ProfileId};
+use ocui_core::ipc::{Reply, Request, Secret, SocketPath, TunnelError, TunnelState, WirePassword};
+use ocui_core::netwatch::{Debounce, NetEvent, PathSample};
+use ocui_core::profile::{PinnedProfile, Profile, ProfileId};
 use ocui_core::reconnect::{
     AttemptId, AttemptOutcome, Auth, CancelledDrop, Effect, Factor, FailKind, Input, Policy,
     RandomSource, ReconnectView, State,
@@ -67,6 +90,7 @@ use ocui_core::reconnect::{
 use tokio::sync::mpsc;
 use tracing::instrument::WithSubscriber as _;
 
+use super::connect::connect_frame;
 use super::helper_client::{self, ClientError};
 use super::marker_file;
 use super::{UiMsg, UiSink, spawn_blocking_traced};
@@ -161,6 +185,12 @@ pub enum DriverMsg {
     /// these Profiles; a Profile no longer listed is unknown from now on, and the policy ends
     /// when it was for that Profile (module docs).
     Profiles(Vec<Profile>),
+    /// The Mac is about to sleep (task 014, from `SystemSink`).
+    WillSleep,
+    /// The Mac woke (task 014, from `SystemSink`).
+    DidWake,
+    /// A reading of the network path (task 014, from `SystemSink`).
+    Path(PathSample),
     /// An attempt ended (sent by attempt tasks only).
     Outcome {
         /// The attempt.
@@ -190,7 +220,12 @@ pub struct DriverDeps<C: Clock> {
     /// The cancelled-drop marker's directory (the Profile store's directory in the app);
     /// `None`: no marker is read or written, a Cancel holds for this run only.
     pub marker_dir: Option<PathBuf>,
+    /// How long a `Suspend` task waits for the Helper's reply ([`SUSPEND_WAIT`] in the app).
+    pub suspend_wait: Duration,
 }
+
+/// How long the will-sleep `Suspend` waits for the Helper's reply (task 014).
+pub const SUSPEND_WAIT: Duration = Duration::from_secs(10);
 
 /// Loads the marker (outcomes in the module docs' table).
 pub async fn load_marker(dir: Option<PathBuf>) -> Option<CancelledDrop> {
@@ -226,9 +261,11 @@ pub async fn save_marker(dir: Option<PathBuf>, marked: CancelledDrop) {
 /// The Profile a `Waiting` / `Attempting` policy is for.
 const fn policy_profile(state: &State) -> Option<ProfileId> {
     match state {
-        State::Waiting { profile_id, .. } | State::Attempting { profile_id, .. } => {
-            Some(*profile_id)
-        }
+        State::Waiting { profile_id, .. }
+        | State::Attempting { profile_id, .. }
+        | State::Suspended { profile_id }
+        | State::Resuming { profile_id }
+        | State::Offline { profile_id, .. } => Some(*profile_id),
         State::Idle | State::GaveUp { .. } => None,
     }
 }
@@ -239,7 +276,8 @@ const fn state_profile(state: &TunnelState) -> Option<ProfileId> {
         TunnelState::Connecting { profile_id }
         | TunnelState::AwaitingOtp { profile_id }
         | TunnelState::Connected { profile_id, .. }
-        | TunnelState::Exited { profile_id, .. } => Some(*profile_id),
+        | TunnelState::Exited { profile_id, .. }
+        | TunnelState::Suspended { profile_id, .. } => Some(*profile_id),
         TunnelState::Idle {} | TunnelState::Disconnecting {} => None,
     }
 }
@@ -251,57 +289,34 @@ async fn sleep_opt<C: Clock>(clock: &C, deadline: Option<Instant>) {
     }
 }
 
-/// Runs the Reconnect policy until `rx` closes (or the runtime stops); see the module docs.
-/// `tx` is the sender of `rx`, given to attempt tasks for their outcomes.
-pub async fn reconnect_driver<C: Clock>(
-    mut deps: DriverDeps<C>,
-    mut rx: mpsc::UnboundedReceiver<DriverMsg>,
+/// The earlier of two optional deadlines.
+fn earlier(a: Option<Instant>, b: Option<Instant>) -> Option<Instant> {
+    match (a, b) {
+        (Some(x), Some(y)) => Some(x.min(y)),
+        (x, None) => x,
+        (None, y) => y,
+    }
+}
+
+/// What a debounced network event feeds the policy, and whether it kicks a connected Tunnel.
+const fn net_input(event: NetEvent) -> (Input<'static>, bool) {
+    match event {
+        NetEvent::Changed => (Input::NetworkChanged, true),
+        NetEvent::Lost => (Input::NetworkLost, false),
+        NetEvent::Back => (Input::NetworkBack, true),
+    }
+}
+
+/// The driver's state besides the policy.
+struct Driver<C: Clock> {
+    deps: DriverDeps<C>,
     tx: DriverSender,
-) {
-    let mut policy = Policy::new(load_marker(deps.marker_dir.clone()).await);
-    let mut shown: Option<ReconnectView> = None;
-    let mut running: Option<(AttemptId, Arc<AtomicBool>)> = None;
-    loop {
-        let deadline = policy.deadline();
-        // `biased`: a message queued before the deadline is taken before the timer's tick.
-        let msg = tokio::select! {
-            biased;
-            msg = rx.recv() => match msg {
-                Some(m) => Some(m),
-                None => return,
-            },
-            () = sleep_opt(&deps.clock, deadline) => None,
-        };
-        let (now, wall) = (deps.clock.now(), deps.clock.wall());
-        let input = match &msg {
-            Some(DriverMsg::State { state, first }) => Input::State {
-                state,
-                known: state_profile(state)
-                    .is_none_or(|id| deps.profiles.iter().any(|p| p.id() == id)),
-                first: *first,
-            },
-            Some(DriverMsg::UserConnect) => Input::UserConnect,
-            Some(DriverMsg::UserDisconnect) => Input::UserDisconnect,
-            Some(DriverMsg::Quit) => Input::Quit,
-            Some(DriverMsg::Cancel) => Input::Cancel,
-            Some(DriverMsg::OtpCancelled) => Input::OtpCancelled,
-            Some(DriverMsg::Outcome { id, outcome }) => Input::Outcome {
-                id: *id,
-                outcome: *outcome,
-            },
-            None => Input::Tick,
-            // The list changes; the policy steps only when its own Profile is gone.
-            Some(DriverMsg::Profiles(list)) => {
-                deps.profiles.clone_from(list);
-                match policy_profile(policy.state()) {
-                    Some(id) if !deps.profiles.iter().any(|p| p.id() == id) => {
-                        Input::ProfileGone(id)
-                    }
-                    _ => continue,
-                }
-            }
-        };
-        let effects = policy.step(input, now, wall, deps.random.as_mut());
+    running: Option<(AttemptId, Arc<AtomicBool>)>,
+}
+
+impl<C: Clock> Driver<C> {
+    /// Carries out the policy's effects (module docs).
+    async fn run_effects(&mut self, effects: Vec<Effect>) {
         for effect in effects {
             match effect {
                 Effect::Attempt {
@@ -311,47 +326,195 @@ pub async fn reconnect_driver<C: Clock>(
                     auth,
                 } => {
                     let flag = Arc::new(AtomicBool::new(false));
-                    running = Some((id, Arc::clone(&flag)));
-                    let result = AttemptResult::new(tx.clone(), id);
-                    match deps.profiles.iter().find(|p| p.id() == profile_id) {
-                        Some(profile) => {
-                            tokio::spawn(
-                                attempt_task(
-                                    deps.socket.clone(),
-                                    profile.clone(),
-                                    Arc::clone(&deps.store),
-                                    auth,
-                                    attempt,
-                                    flag,
-                                    result,
-                                )
-                                .with_current_subscriber(),
-                            );
-                        }
-                        // The policy starts only for known Profiles; dropping the result
-                        // reports `Failed(TaskEnded)`.
-                        None => drop(result),
-                    }
+                    self.running = Some((id, Arc::clone(&flag)));
+                    let result = AttemptResult::new(self.tx.clone(), id);
+                    start_attempt(&self.deps, profile_id, auth, attempt, flag, result);
                 }
                 Effect::CancelAttempt(id) => {
-                    if let Some((current, flag)) = &running
+                    if let Some((current, flag)) = &self.running
                         && *current == id
                     {
                         flag.store(true, Ordering::SeqCst);
                     }
                 }
                 Effect::RememberCancel(marked) => {
-                    save_marker(deps.marker_dir.clone(), marked).await;
+                    save_marker(self.deps.marker_dir.clone(), marked).await;
                 }
             }
+        }
+    }
+}
+
+/// Runs the Reconnect policy until `rx` closes (or the runtime stops); see the module docs.
+/// `tx` is the sender of `rx`, given to attempt tasks for their outcomes.
+pub async fn reconnect_driver<C: Clock>(
+    deps: DriverDeps<C>,
+    mut rx: mpsc::UnboundedReceiver<DriverMsg>,
+    tx: DriverSender,
+) {
+    let mut policy = Policy::new(load_marker(deps.marker_dir.clone()).await);
+    let mut d = Driver {
+        deps,
+        tx,
+        running: None,
+    };
+    let mut shown: Option<ReconnectView> = None;
+    let mut tunnel: Option<TunnelState> = None;
+    let mut debounce = Debounce::new();
+    loop {
+        let deadline = earlier(policy.deadline(), debounce.deadline());
+        // `biased`: a message queued before the deadline is taken before the timer's tick.
+        let msg = tokio::select! {
+            biased;
+            msg = rx.recv() => match msg {
+                Some(m) => Some(m),
+                None => return,
+            },
+            () = sleep_opt(&d.deps.clock, deadline) => None,
+        };
+        let (now, wall) = (d.deps.clock.now(), d.deps.clock.wall());
+        let mut inputs: Vec<Input<'_>> = Vec::new();
+        let mut net: Option<NetEvent> = None;
+        match &msg {
+            Some(DriverMsg::State { state, first }) => {
+                tunnel = Some(state.clone());
+                inputs.push(Input::State {
+                    state,
+                    known: state_profile(state)
+                        .is_none_or(|id| d.deps.profiles.iter().any(|p| p.id() == id)),
+                    first: *first,
+                });
+            }
+            Some(DriverMsg::UserConnect) => inputs.push(Input::UserConnect),
+            Some(DriverMsg::UserDisconnect) => inputs.push(Input::UserDisconnect),
+            Some(DriverMsg::Quit) => inputs.push(Input::Quit),
+            Some(DriverMsg::Cancel) => inputs.push(Input::Cancel),
+            Some(DriverMsg::OtpCancelled) => inputs.push(Input::OtpCancelled),
+            Some(DriverMsg::Outcome { id, outcome }) => inputs.push(Input::Outcome {
+                id: *id,
+                outcome: *outcome,
+            }),
+            Some(DriverMsg::WillSleep) => {
+                tracing::info!(event = "system_event", kind = "will_sleep");
+                inputs.push(Input::Sleep);
+                if matches!(
+                    tunnel,
+                    Some(TunnelState::Connected { .. } | TunnelState::Connecting { .. })
+                ) {
+                    tokio::spawn(
+                        suspend_task(d.deps.socket.clone(), d.deps.suspend_wait)
+                            .with_current_subscriber(),
+                    );
+                }
+            }
+            Some(DriverMsg::DidWake) => {
+                tracing::info!(event = "system_event", kind = "did_wake");
+                inputs.push(Input::Wake);
+            }
+            Some(DriverMsg::Path(sample)) => {
+                tracing::debug!(event = "network_sample", kind = sample.kind());
+                net = debounce.sample(sample.clone(), now);
+            }
+            None => {
+                inputs.push(Input::Tick);
+                net = debounce.poll(now);
+            }
+            // The list changes; the policy steps only when its own Profile is gone.
+            Some(DriverMsg::Profiles(list)) => {
+                d.deps.profiles.clone_from(list);
+                if let Some(id) = policy_profile(policy.state())
+                    && !d.deps.profiles.iter().any(|p| p.id() == id)
+                {
+                    inputs.push(Input::ProfileGone(id));
+                }
+            }
+        }
+        if let Some(event) = net {
+            tracing::info!(event = "network_event", kind = event.kind());
+            let (input, kicks) = net_input(event);
+            inputs.push(input);
+            if kicks && matches!(tunnel, Some(TunnelState::Connected { .. })) {
+                tokio::spawn(kick_task(d.deps.socket.clone()).with_current_subscriber());
+            }
+        }
+        for input in inputs {
+            let effects = policy.step(input, now, wall, d.deps.random.as_mut());
+            d.run_effects(effects).await;
         }
         let view = policy.view();
         if view != shown {
             shown = view;
-            if !deps.sink.send(UiMsg::Reconnect(view)) {
+            if !d.deps.sink.send(UiMsg::Reconnect(view)) {
                 return;
             }
         }
+    }
+}
+
+/// Spawns the attempt of `profile_id` with a `PinnedProfile`; a Profile without a stored pin
+/// gets `NoFingerprint` with no task, no Keychain read and no socket (task 013); an unknown one
+/// drops `result` (`Failed(TaskEnded)`; the policy starts only for known Profiles).
+fn start_attempt<C: Clock>(
+    deps: &DriverDeps<C>,
+    profile_id: ProfileId,
+    auth: Auth,
+    attempt: u32,
+    flag: Arc<AtomicBool>,
+    result: AttemptResult,
+) {
+    let found = deps.profiles.iter().find(|p| p.id() == profile_id).cloned();
+    match found.map(PinnedProfile::try_from) {
+        Some(Err(_)) => {
+            tracing::info!(
+                event = "reconnect_attempt_outcome",
+                attempt,
+                outcome = AttemptOutcome::NoFingerprint.kind()
+            );
+            result.send(AttemptOutcome::NoFingerprint);
+        }
+        Some(Ok(profile)) => {
+            tokio::spawn(
+                attempt_task(
+                    deps.socket.clone(),
+                    profile,
+                    Arc::clone(&deps.store),
+                    auth,
+                    attempt,
+                    flag,
+                    Arc::clone(&deps.sink),
+                    result,
+                )
+                .with_current_subscriber(),
+            );
+        }
+        None => drop(result),
+    }
+}
+
+/// The will-sleep `Suspend` (task 014): one command, its reply awaited at most `wait`; logs the
+/// outcome by kind (closed table in the module docs). Never retried.
+pub async fn suspend_task(socket: SocketPath, wait: Duration) {
+    match tokio::time::timeout(wait, helper_client::command(&socket, &Request::Suspend {})).await {
+        Err(_) => tracing::warn!(event = "suspend_reply_timeout"),
+        Ok(Ok(Reply::Suspended { how })) => tracing::info!(event = "suspend_done", how = ?how),
+        Ok(Ok(Reply::Refused { error })) => {
+            tracing::info!(event = "suspend_refused", error = ?error);
+        }
+        Ok(Ok(_)) => tracing::warn!(event = "suspend_failed", kind = "bad_reply"),
+        Ok(Err(e)) => tracing::warn!(event = "suspend_failed", kind = e.kind()),
+    }
+}
+
+/// The network-change `Kick` (task 014): one command; logs the outcome by kind. Never retried.
+pub async fn kick_task(socket: SocketPath) {
+    match helper_client::command(&socket, &Request::Kick {}).await {
+        Ok(Reply::Kicked {}) => tracing::info!(event = "kick_done"),
+        Ok(Reply::Refused {
+            error: TunnelError::Busy,
+        }) => tracing::debug!(event = "kick_busy"),
+        Ok(Reply::Refused { error }) => tracing::info!(event = "kick_refused", error = ?error),
+        Ok(_) => tracing::warn!(event = "kick_failed", kind = "bad_reply"),
+        Err(e) => tracing::warn!(event = "kick_failed", kind = e.kind()),
     }
 }
 
@@ -415,6 +578,10 @@ pub const fn outcome_of_read(e: CredentialError) -> AttemptOutcome {
 
 /// The outcome of a `Connect` reply (closed table in the module docs).
 #[must_use]
+#[allow(
+    clippy::match_same_arms,
+    reason = "the `Busy` row is listed on its own (task 013), as the module table lists it"
+)]
 pub const fn outcome_of_reply(reply: &Result<Reply, ClientError>) -> AttemptOutcome {
     match reply {
         Ok(Reply::Connecting { .. }) => AttemptOutcome::Sent,
@@ -427,21 +594,34 @@ pub const fn outcome_of_reply(reply: &Result<Reply, ClientError>) -> AttemptOutc
         Ok(Reply::Refused {
             error: TunnelError::SpawnFailed,
         }) => AttemptOutcome::Failed(FailKind::SpawnFailed),
+        // A fingerprint probe holds the slot (task 013): a counted failure, retried after the
+        // next delay (a probe ends within 20 s).
+        Ok(Reply::Refused {
+            error: TunnelError::Busy,
+        }) => AttemptOutcome::Failed(FailKind::Unreachable),
         _ => AttemptOutcome::Failed(FailKind::Unreachable),
     }
 }
 
-/// Runs one attempt and reports it through `result` (see the module docs).
+/// Runs one attempt and reports it through `result` (see the module docs); its `Connect` frame
+/// is announced on `sink` (`connect_frame`).
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the attempt's inputs, each owned by the spawned task"
+)]
 pub async fn attempt_task(
     socket: SocketPath,
-    profile: Profile,
+    profile: PinnedProfile,
     store: Arc<dyn CredentialStore>,
     auth: Auth,
     attempt: u32,
     cancel: Arc<AtomicBool>,
+    sink: Arc<dyn UiSink>,
     result: AttemptResult,
 ) {
-    if let Some(outcome) = run_attempt(&socket, profile, store, auth, attempt, &cancel).await {
+    if let Some(outcome) =
+        run_attempt(&socket, profile, store, auth, attempt, &cancel, &*sink).await
+    {
         tracing::info!(
             event = "reconnect_attempt_outcome",
             attempt,
@@ -478,28 +658,24 @@ async fn read_secret(
 
 async fn run_attempt(
     socket: &SocketPath,
-    profile: Profile,
+    profile: PinnedProfile,
     store: Arc<dyn CredentialStore>,
     auth: Auth,
     attempt: u32,
     cancel: &AtomicBool,
+    sink: &dyn UiSink,
 ) -> Option<AttemptOutcome> {
     if cancel.load(Ordering::SeqCst) {
         return None;
     }
-    let (secret, kind) = match read_secret(&profile, store, auth).await {
+    let (secret, kind) = match read_secret(profile.profile(), store, auth).await {
         Ok(s) => s,
         Err(outcome) => return Some(outcome),
     };
     tracing::info!(event = "reconnect_attempt_auth", attempt, auth = kind);
-    let request = Request::Connect {
-        profile: ProfileWire::new(profile),
-        secret,
-    };
-    let Ok(frame) = encode_zeroizing(&request) else {
+    let Ok(frame) = connect_frame(profile, secret, sink) else {
         return Some(AttemptOutcome::Failed(FailKind::Unreachable));
     };
-    drop(request);
     if cancel.load(Ordering::SeqCst) {
         return None;
     }

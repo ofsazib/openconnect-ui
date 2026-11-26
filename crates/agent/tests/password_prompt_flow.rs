@@ -50,6 +50,9 @@ impl Desktop for FakeDesktop {
     fn choose_xml_file(&self) -> Option<std::path::PathBuf> {
         None
     }
+    fn mismatch_alert(&self, _name: &str) -> ocui_core::trust_model::MismatchChoice {
+        ocui_core::trust_model::MismatchChoice::Cancel
+    }
 }
 
 /// A login item these tests never touch (no Settings window opens its worker's calls).
@@ -94,12 +97,16 @@ fn user(s: &str) -> Username {
     Username::try_from(s).unwrap()
 }
 
-/// A controller over Work (alice) and Home (bob), the fake Helper starting at `initial`.
+/// A stored Server fingerprint (task 013: a Profile with one connects without a probe).
+const PIN: &str = "pin-sha256:47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU=";
+
+/// A controller over Work (alice) and Home (bob), both with a stored pin, the fake Helper
+/// starting at `initial`.
 fn harness(initial: TunnelState) -> H {
     let fake = FakeHelper::start(Some(initial));
     let mut repo = TempRepo::new();
-    let work = repo.seed("Work", "alice");
-    let home = repo.seed("Home", "bob");
+    let work = repo.seed_with("Work", "alice", "vpn.example.com", Some(PIN));
+    let home = repo.seed_with("Home", "bob", "vpn.example.com", Some(PIN));
     let profiles = repo.store.list().to_vec();
     let creds = Recording::new();
     let (tx, rx) = mpsc::channel();
@@ -119,6 +126,8 @@ fn harness(initial: TunnelState) -> H {
         random: Box::new(agent::runtime::reconnect::StdRandom::new()),
         marker_dir: None,
         login_item: Arc::new(NoLoginItem),
+        monitors: Vec::new(),
+        suspend_wait: Duration::from_secs(10),
     })
     .unwrap();
     let mut h = H {
@@ -854,4 +863,49 @@ fn window_open_failure_unfreezes_menu() {
         assert_eq!(h.connects(), frames, "trigger {trigger}");
         assert_eq!(h.sets(), Vec::<String>::new(), "trigger {trigger}");
     }
+}
+
+fn suspended(id: ProfileId) -> TunnelState {
+    TunnelState::Suspended {
+        profile_id: id,
+        at: wall_now(),
+    }
+}
+
+/// Task 014 post-merge (S5): the Helper reports `Suspended` (the Mac slept; the wake run found no
+/// saved password and gave up). A menu Connect opens the prompt; a re-sent `Suspended` leaves
+/// it open; its `Connect` sends one frame with the typed password (allowed from `Suspended`);
+/// a `Suspended` before its `Connecting` is ignored, one after it closes the prompt with no
+/// `Store` and no reopen.
+#[test]
+fn prompt_connect_from_suspended() {
+    let mut h = harness(TunnelState::Idle {});
+    let w = h.work;
+    h.publish(suspended(w));
+    h.pump_until(|m| {
+        matches!(
+            m,
+            UiMsg::Reconnect(Some(ocui_core::reconnect::ReconnectView::GaveUp { .. }))
+        )
+    });
+    assert!(h.view().is_none(), "a suspend opens no prompt");
+    h.open_by_click();
+    assert!(!h.view().unwrap().failed);
+    h.state(suspended(w));
+    assert!(h.view().is_some(), "Editing survives a re-sent Suspended");
+    let before = h.connects();
+    h.connect_typed(PW, true);
+    assert_eq!(h.connects(), before + 1);
+    assert_eq!(connect_frame(&h.fake, before), (w, PW.to_owned()));
+    h.state(suspended(w));
+    assert!(h.view().is_some(), "the start state re-sent is ignored");
+    h.state(connecting(w));
+    h.wish();
+    h.state(suspended(w));
+    assert!(h.view().is_none(), "a Suspended after Connecting closes");
+    assert_eq!(h.wish(), WindowWish::Close);
+    h.state(exited(w, ExitReason::AuthFailed, false));
+    assert!(h.view().is_none(), "no reopen after the suspend");
+    h.shutdown();
+    assert!(h.sets().is_empty(), "nothing stored");
 }

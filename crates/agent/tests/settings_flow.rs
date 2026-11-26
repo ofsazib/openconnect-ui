@@ -51,6 +51,9 @@ struct FakeDesktop {
 }
 
 impl Desktop for FakeDesktop {
+    fn mismatch_alert(&self, _name: &str) -> ocui_core::trust_model::MismatchChoice {
+        ocui_core::trust_model::MismatchChoice::Cancel
+    }
     fn ask_quit(&self) -> QuitChoice {
         *self.asked.lock().unwrap() += 1;
         QuitChoice::Cancel
@@ -115,6 +118,8 @@ fn harness_with(seed: &[(&str, &str)], login: Arc<FakeLoginItem>) -> (H, Vec<Pro
         clock: agent::runtime::reconnect::SystemClock,
         random: Box::new(agent::runtime::reconnect::StdRandom::new()),
         marker_dir: None,
+        monitors: Vec::new(),
+        suspend_wait: Duration::from_secs(10),
     })
     .unwrap();
     let mut h = H {

@@ -49,6 +49,9 @@ impl Desktop for FakeDesktop {
     fn choose_xml_file(&self) -> Option<std::path::PathBuf> {
         None
     }
+    fn mismatch_alert(&self, _name: &str) -> ocui_core::trust_model::MismatchChoice {
+        ocui_core::trust_model::MismatchChoice::Cancel
+    }
 }
 
 struct NoLoginItem;
@@ -106,6 +109,8 @@ fn harness(initial: TunnelState) -> H {
         random: Box::new(agent::runtime::reconnect::StdRandom::new()),
         marker_dir: None,
         login_item: Arc::new(NoLoginItem),
+        monitors: Vec::new(),
+        suspend_wait: Duration::from_secs(10),
     })
     .unwrap();
     let mut h = H {

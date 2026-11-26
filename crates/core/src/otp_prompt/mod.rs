@@ -327,6 +327,7 @@ impl OtpState {
             | TunnelState::AwaitingOtp { .. }
             | TunnelState::Connected { .. }
             | TunnelState::Disconnecting {}
+            | TunnelState::Suspended { .. }
             | TunnelState::Exited { .. } => self.close_effects(CloseReason::TunnelState),
         }
     }

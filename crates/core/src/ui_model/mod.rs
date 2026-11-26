@@ -14,10 +14,14 @@
 //! | `AwaitingOtp` (any reconnect view; task 018) | `Connecting` | `Waiting for code — <name>` / `Waiting for code — unknown Profile` |
 //! | reconnect `Waiting` (any link state) | `Reconnecting` | `Reconnecting to <name> (attempt <n>) in <s> s…` |
 //! | reconnect `Attempting` (any link state) | `Reconnecting` | `Reconnecting to <name> (attempt <n>)…` |
+//! | reconnect `Suspended` (any link state, task 014) | `Disconnected` | `Paused for sleep — <name>` |
+//! | reconnect `Offline` (any link state, task 014) | `Reconnecting` | `Waiting for network — <name>` |
 //! | `Down` | `Error` | `Helper not running` |
 //! | `Connecting` | `Connecting` (animated) | `Connecting to <name>…` / `Connecting (unknown Profile)…` |
 //! | `Connected` | `Connected` | `<name> · <ip> · up 1h 23m` / `Connected (unknown Profile)` |
 //! | `Disconnecting` | `Disconnected` | `Disconnecting…` |
+//! | `Suspended` with reconnect `GaveUp` (task 014 r1 F1) | `Error` | `Error: <text> — gave up after <n> attempts` (`1 attempt`) |
+//! | `Suspended` otherwise (task 014) | `Disconnected` | `Paused for sleep — <name>` / `Paused for sleep — unknown Profile` |
 //! | `Idle`/`Exited` with a notice | `Error` for `Error:` notices, else `Disconnected` | the notice text |
 //! | `Idle`/`Exited` with reconnect `GaveUp` | `Error` | `Error: <text> — gave up after <n> attempts` (`1 attempt`) |
 //! | `Idle`/`Exited` with a last exit reason | `Error` | `Error: <reason text>` |
@@ -26,16 +30,17 @@
 //! A Profile is active only when its id equals the Tunnel state's id (`Connecting`,
 //! `AwaitingOtp`, `Connected`; for `Disconnecting`, which carries no id, the last active id); never by name.
 //! Profile items: all disabled while `Starting`, `Down`, a click is pending, a Quit waits, or the
-//! password prompt is open (task 012);
+//! password prompt is open (task 012), or the trust flow is open (task 013,
+//! [`UiModel::set_trust_busy`]);
 //! while a Tunnel is connecting, connected or disconnecting only the active one is enabled, with
 //! a checkmark and the label `Disconnect <name>`; otherwise all are enabled. A click is checked
 //! against the current view: a disabled or absent item does nothing.
 //!
 //! The Reconnect policy (task 010) reaches the model as [`UiModel::on_reconnect`]; `<s>` is the
 //! time left until the attempt, rounded up to whole seconds. While the Reconnect policy is
-//! `Waiting` or `Attempting`, the reconnecting Profile's item reads `Cancel reconnect <name>`
+//! `Waiting`, `Offline` or `Attempting`, the reconnecting Profile's item reads `Cancel reconnect <name>`
 //! (unchecked; enabled unless a click is pending or a Quit waits; click → `CancelReconnect`);
-//! other Profiles are enabled while `Waiting` (by the rule above), disabled while `Attempting`.
+//! other Profiles are enabled while `Waiting` or `Offline` (by the rule above), disabled while `Attempting`.
 //!
 //! The click in flight (Guard 3). A Profile or `Disconnect` click records a [`Pending`] with a
 //! fresh [`ClickId`]; its effect carries that id and the worker sends it back with the click's
@@ -57,7 +62,7 @@
 //!
 //! | pending | message | next |
 //! | --- | --- | --- |
-//! | `Connect(p)` | its own outcome `AlreadyConnected`, `Notice`, `NoPassword`, `Failed` | none |
+//! | `Connect(p)` | its own outcome `AlreadyConnected`, `Notice`, `NoPassword`, `Failed`, `AwaitingTrust` | none |
 //! | `Connect(p)` | its own outcome `Sent`, after a fresh state | none |
 //! | `Connect(p)` | its own outcome `Sent`, before one | `Started(p)` |
 //! | `Connect(p)` | a fresh state | `Connect(p)`, noted as fresh |
@@ -82,9 +87,10 @@
 //! The user attempt is set by a menu `Connect` click only (the prompt's own `Connect`, through
 //! [`UiModel::begin_prompt_connect`], is followed by the prompt itself). It is cleared by
 //! (closed list): `Connected` of any Profile; `Connecting` of another Profile; `Exited` of its
-//! Profile or `Idle` after its `Connecting` or `AwaitingOtp` (an `Exited` / `Idle` before it is the start state
-//! re-sent and is ignored); `Exited` of another Profile; `Disconnecting`; a `Disconnect` click;
-//! its click's outcome other than `Sent`.
+//! Profile, `Idle` or `Suspended` of any Profile (task 014) after its `Connecting` or
+//! `AwaitingOtp` (an `Exited` / `Idle` / `Suspended` before it is the start state re-sent and is
+//! ignored); `Exited` of another Profile; `Disconnecting`; a `Disconnect` click; its click's
+//! outcome other than `Sent`. A `Suspended` never asks for the password.
 //!
 //! Task 018: each `AskPassword(p, AuthFailed)` of sources 2 and 3 is `AskPassword(p,
 //! CodeRejected)` instead when an `AwaitingOtp{p}` arrived since the last menu or prompt
@@ -326,6 +332,9 @@ pub enum ConnectOutcome {
     NoPassword,
     /// The command failed; the link state decides what is shown.
     Failed,
+    /// The fingerprint probe read a pin: the trust dialog asks the user; nothing is shown
+    /// (task 013).
+    AwaitingTrust,
 }
 
 /// The menu's one state value. See the module docs.
@@ -344,6 +353,7 @@ pub struct UiModel {
     quitting: Option<Instant>,
     started_at: Instant,
     reconnect: Option<ReconnectView>,
+    trust_busy: bool,
     attempt: Option<UserAttempt>,
     prompt_open: Option<ProfileId>,
     note: Option<(ProfileId, CredentialError)>,
@@ -368,6 +378,7 @@ impl UiModel {
             quitting: None,
             started_at,
             reconnect: None,
+            trust_busy: false,
             attempt: None,
             prompt_open: None,
             note: None,
@@ -430,15 +441,19 @@ impl UiModel {
     }
 
     /// Starts the password prompt's `Connect` of `p` as a click (task 012): `Some(id)` when a
-    /// menu `Connect` of `p` would be allowed now (link up with `Idle` or `Exited`, no click in
-    /// flight, no Quit wait, the Reconnect policy not attempting, `p` known); `None` otherwise.
-    /// It records the pending click only, not a user attempt.
+    /// menu `Connect` of `p` would be allowed now (link up with `Idle`, `Exited` or `Suspended`
+    /// (task 014), no click in flight, no Quit wait, the Reconnect policy not attempting, `p`
+    /// known); `None` otherwise. It records the pending click only, not a user attempt.
     pub fn begin_prompt_connect(&mut self, p: ProfileId) -> Option<ClickId> {
         let allowed = self.quitting.is_none()
             && self.pending.is_none()
             && matches!(
                 self.state(),
-                Some(TunnelState::Idle {} | TunnelState::Exited { .. })
+                Some(
+                    TunnelState::Idle {}
+                        | TunnelState::Exited { .. }
+                        | TunnelState::Suspended { .. }
+                )
             )
             && !self
                 .reconnecting()
@@ -511,7 +526,7 @@ impl UiModel {
                 }
                 Vec::new()
             }
-            TunnelState::Idle {} => {
+            TunnelState::Idle {} | TunnelState::Suspended { .. } => {
                 if a.connecting_seen {
                     self.attempt = None;
                 }
@@ -532,10 +547,25 @@ impl UiModel {
     /// attempting.
     const fn reconnecting(&self) -> Option<(ProfileId, bool)> {
         match self.reconnect {
-            Some(ReconnectView::Waiting { profile_id, .. }) => Some((profile_id, false)),
+            Some(
+                ReconnectView::Waiting { profile_id, .. }
+                | ReconnectView::Offline { profile_id, .. },
+            ) => Some((profile_id, false)),
             Some(ReconnectView::Attempting { profile_id, .. }) => Some((profile_id, true)),
-            Some(ReconnectView::GaveUp { .. }) | None => None,
+            Some(ReconnectView::Suspended { .. } | ReconnectView::GaveUp { .. }) | None => None,
         }
+    }
+
+    /// Whether the trust flow (task 013) is open: while `true`, the Profile items and
+    /// `Disconnect` are disabled (`Settings…`, `View logs` and `Quit` stay enabled).
+    pub const fn set_trust_busy(&mut self, busy: bool) {
+        self.trust_busy = busy;
+    }
+
+    /// Shows `notice` in the status line (task 013: the trust flow's notices, which follow no
+    /// click).
+    pub const fn set_notice(&mut self, notice: Notice) {
+        self.notice = Some(notice);
     }
 
     /// The click in flight.
@@ -613,7 +643,9 @@ impl UiModel {
             | TunnelState::AwaitingOtp { profile_id }
             | TunnelState::Connected { profile_id, .. } => Some(*profile_id),
             TunnelState::Disconnecting {} => self.last_active,
-            TunnelState::Idle {} | TunnelState::Exited { .. } => None,
+            TunnelState::Idle {} | TunnelState::Exited { .. } | TunnelState::Suspended { .. } => {
+                None
+            }
         }
     }
 
@@ -655,7 +687,7 @@ impl UiModel {
                 self.last_error = None;
                 self.otp_seen = Some(*profile_id);
             }
-            TunnelState::Disconnecting {} => self.last_error = None,
+            TunnelState::Disconnecting {} | TunnelState::Suspended { .. } => self.last_error = None,
             TunnelState::Exited { reason, .. } => self.last_error = Some(reason.clone()),
             TunnelState::Idle {} => {}
         }
@@ -675,7 +707,10 @@ impl UiModel {
         }
         self.pending_on_state(&state);
         let asks = self.attempt_on_state(&state);
-        let ended = matches!(state, TunnelState::Idle {} | TunnelState::Exited { .. });
+        let ended = matches!(
+            state,
+            TunnelState::Idle {} | TunnelState::Exited { .. } | TunnelState::Suspended { .. }
+        );
         self.link = Link::Up(state);
         if self.quitting.is_some() && ended {
             return vec![Effect::Exit(0)];
@@ -786,9 +821,10 @@ impl UiModel {
                 what: Pending::Started(p),
                 ..f
             }),
-            ConnectOutcome::Sent | ConnectOutcome::AlreadyConnected | ConnectOutcome::Failed => {
-                None
-            }
+            ConnectOutcome::Sent
+            | ConnectOutcome::AlreadyConnected
+            | ConnectOutcome::Failed
+            | ConnectOutcome::AwaitingTrust => None,
             ConnectOutcome::Notice(n) => {
                 self.notice = Some(n);
                 None
@@ -881,6 +917,10 @@ impl UiModel {
         }
     }
 
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one flat match: the status table of the module docs"
+    )]
     fn icon_and_status(&self, now: Instant) -> (IconKind, String) {
         if self.link == Link::Starting {
             return (IconKind::Disconnected, "Starting…".to_owned());
@@ -920,6 +960,18 @@ impl UiModel {
                     ),
                 );
             }
+            Some(ReconnectView::Suspended { profile_id }) => {
+                return (
+                    IconKind::Disconnected,
+                    format!("Paused for sleep — {}", name_of(profile_id)),
+                );
+            }
+            Some(ReconnectView::Offline { profile_id, .. }) => {
+                return (
+                    IconKind::Reconnecting,
+                    format!("Waiting for network — {}", name_of(profile_id)),
+                );
+            }
             Some(ReconnectView::GaveUp { .. }) | None => {}
         }
         let state = match &self.link {
@@ -952,6 +1004,13 @@ impl UiModel {
                 format!("Waiting for code — {}", name_of(*profile_id)),
             ),
             TunnelState::Disconnecting {} => (IconKind::Disconnected, "Disconnecting…".to_owned()),
+            TunnelState::Suspended { profile_id, .. } => match self.reconnect {
+                Some(ReconnectView::GaveUp { reason, attempts }) => gave_up_row(reason, attempts),
+                _ => (
+                    IconKind::Disconnected,
+                    format!("Paused for sleep — {}", name_of(*profile_id)),
+                ),
+            },
             TunnelState::Idle {} | TunnelState::Exited { .. } => {
                 if let Some(n) = self.notice {
                     let icon = if n.is_error() {
@@ -961,11 +1020,7 @@ impl UiModel {
                     };
                     (icon, n.text().to_owned())
                 } else if let Some(ReconnectView::GaveUp { reason, attempts }) = self.reconnect {
-                    let unit = if attempts == 1 { "attempt" } else { "attempts" };
-                    (
-                        IconKind::Error,
-                        format!("Error: {} — gave up after {attempts} {unit}", reason.text()),
-                    )
+                    gave_up_row(reason, attempts)
                 } else if let Some(reason) = &self.last_error {
                     (IconKind::Error, format!("Error: {}", reason_text(reason)))
                 } else {
@@ -998,6 +1053,7 @@ impl UiModel {
         let frozen = matches!(self.link, Link::Starting | Link::Down)
             || self.pending.is_some()
             || self.quitting.is_some()
+            || self.trust_busy
             || self.prompt_open.is_some();
         if self.profiles.is_empty() {
             let label = if self.unreadable {
@@ -1055,4 +1111,14 @@ impl UiModel {
             items,
         }
     }
+}
+
+/// The give-up row of the status table: the `Error` icon and
+/// `Error: <text> — gave up after <n> attempts` (`1 attempt`).
+fn gave_up_row(reason: GiveUpReason, attempts: u32) -> (IconKind, String) {
+    let unit = if attempts == 1 { "attempt" } else { "attempts" };
+    (
+        IconKind::Error,
+        format!("Error: {} — gave up after {attempts} {unit}", reason.text()),
+    )
 }

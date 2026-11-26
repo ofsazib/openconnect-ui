@@ -114,8 +114,8 @@ pub enum TunnelState {
         /// The Profile being connected.
         profile_id: ProfileId,
     },
-    /// A teardown (`Disconnect`, Helper shutdown, or a Helper-side teardown of task 018) is in
-    /// progress.
+    /// A teardown (`Disconnect`, `Suspend`, Helper shutdown, or a Helper-side teardown of task
+    /// 018) is in progress.
     Disconnecting {},
     /// openconnect ended without a `Disconnect`; `Status` reports it once, then `Idle`.
     Exited {
@@ -128,6 +128,14 @@ pub enum TunnelState {
         /// `true` only when openconnect had reported its address (`Connected`) before it ended;
         /// `false` when it ended while connecting or failed to start (task 010).
         was_connected: bool,
+    },
+    /// openconnect ended through a `Suspend` (task 014): the gateway session was not logged
+    /// off. `Status` reports it until the next `Connect` or `Disconnect`.
+    Suspended {
+        /// The Profile it ran for.
+        profile_id: ProfileId,
+        /// When the Helper reaped the child, in seconds since the Unix epoch.
+        at: u64,
     },
 }
 
@@ -142,6 +150,7 @@ impl TunnelState {
             Self::AwaitingOtp { .. } => "AwaitingOtp",
             Self::Disconnecting {} => "Disconnecting",
             Self::Exited { .. } => "Exited",
+            Self::Suspended { .. } => "Suspended",
         }
     }
 }
@@ -174,6 +183,11 @@ impl fmt::Debug for TunnelState {
                 .field("at", at)
                 .field("was_connected", was_connected)
                 .finish(),
+            Self::Suspended { profile_id, at } => f
+                .debug_struct("Suspended")
+                .field("profile_id", profile_id)
+                .field("at", at)
+                .finish(),
         }
     }
 }
@@ -183,6 +197,17 @@ impl fmt::Debug for TunnelState {
 pub enum Teardown {
     /// The child exited within the wait after SIGINT.
     Clean,
+    /// The child exited within the wait after SIGTERM.
+    Terminated,
+    /// The child was sent SIGKILL.
+    Killed,
+}
+
+/// How a `Suspend` ended (task 014): the signal that ended the wait (closed list).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum SuspendHow {
+    /// The child exited within the wait after SIGHUP.
+    Hangup,
     /// The child exited within the wait after SIGTERM.
     Terminated,
     /// The child was sent SIGKILL.
@@ -224,9 +249,41 @@ pub enum TunnelError {
     /// openconnect could not be started, or its stdin could not be written.
     #[error("openconnect could not be started")]
     SpawnFailed,
+    /// The Tunnel slot is busy (closed list of causes): a fingerprint probe holds it (task 013),
+    /// or a `Kick` came within [`crate::tunnel::KICK_INTERVAL`] of the last one the Helper acted
+    /// on (sent SIGUSR2, or found its child already reaped) (task 014).
+    #[error("busy")]
+    Busy,
     /// A `ProvideOtp` while the Tunnel is not `AwaitingOtp` (task 018); nothing was written.
     #[error("no code is asked for")]
     NotAwaitingOtp,
+}
+
+/// Why a fingerprint probe read no pin (closed list, task 013).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum ProbeFailure {
+    /// openconnect, or its output, ended without printing a usable presented pin (no route, DNS,
+    /// TLS refused, only a `CertUntrusted` line, or the never-matching pin itself).
+    Network,
+    /// The probe deadline (20 s) passed first.
+    Timeout,
+    /// The Helper stopped during the probe.
+    Shutdown,
+}
+
+impl ProbeFailure {
+    /// Every variant.
+    pub const ALL: [Self; 3] = [Self::Network, Self::Timeout, Self::Shutdown];
+
+    /// The kind, for logs.
+    #[must_use]
+    pub const fn kind(self) -> &'static str {
+        match self {
+            Self::Network => "network",
+            Self::Timeout => "timeout",
+            Self::Shutdown => "shutdown",
+        }
+    }
 }
 
 #[cfg(test)]
@@ -236,6 +293,26 @@ mod tests {
 
     const PIN: &str = "pin-sha256:47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU=";
     const ID: &str = "3f2b8c1e-9a4d-4b6e-8f10-2a3b4c5d6e7f";
+
+    /// Task 013 T09: the wire names and log kinds of `Busy` and `ProbeFailure`.
+    #[test]
+    fn busy_and_probe_failure_wire_names() {
+        assert_eq!(
+            serde_json::to_string(&TunnelError::Busy).unwrap(),
+            r#""Busy""#
+        );
+        // One variant for both causes (task 013 probe, task 014 kick interval).
+        assert_eq!(TunnelError::Busy.to_string(), "busy");
+        for (r, wire, kind) in [
+            (ProbeFailure::Network, r#""Network""#, "network"),
+            (ProbeFailure::Timeout, r#""Timeout""#, "timeout"),
+            (ProbeFailure::Shutdown, r#""Shutdown""#, "shutdown"),
+        ] {
+            assert_eq!(serde_json::to_string(&r).unwrap(), wire);
+            assert_eq!(r.kind(), kind);
+        }
+        assert_eq!(ProbeFailure::ALL.len(), 3);
+    }
 
     /// T21 (wire side): `Debug` of each state, reason and reply holds no planted IP or pin.
     #[test]
@@ -298,6 +375,24 @@ mod tests {
         assert_eq!(
             format!("{:?}", TunnelState::Disconnecting {}),
             "Disconnecting"
+        );
+        assert_eq!(
+            format!(
+                "{:?}",
+                TunnelState::Suspended {
+                    profile_id: id,
+                    at: 9
+                }
+            ),
+            format!("Suspended {{ profile_id: {id:?}, at: 9 }}")
+        );
+        assert_eq!(
+            TunnelState::Suspended {
+                profile_id: id,
+                at: 9
+            }
+            .kind(),
+            "Suspended"
         );
     }
 }

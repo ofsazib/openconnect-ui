@@ -24,7 +24,7 @@ fn expect(text: &str) -> Expect {
     let pin = |p: &str| Fingerprint::try_from(p).unwrap();
     match text.split_once('=') {
         _ if text == "-" => Expect::None,
-        _ if text == "Hint" => Expect::Hint,
+        _ if text == "Hint" || text == "TlsPassed" => Expect::Hint,
         _ if text == "AuthFailed" => Expect::Signal(Signal::AuthFailed),
         _ if text == "CookieRejected" => Expect::Signal(Signal::CookieRejected),
         Some(("Connected", ip)) => Expect::Signal(Signal::Connected {
@@ -73,7 +73,8 @@ fn fixture_lines_yield_their_signal() {
     assert_eq!(out.unrecognized_lines(), none_out);
     assert_eq!(err.unrecognized_lines(), none_err);
     assert!(none_out > 0 && none_err > 0);
-    assert_eq!(hints, 1);
+    // The --servercert hint line and the TLS-passed line (task 013).
+    assert_eq!(hints, 2);
     assert_eq!(
         kinds.into_iter().collect::<Vec<_>>(),
         vec![

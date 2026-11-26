@@ -47,11 +47,16 @@ fn profile(i: &str, name: &str, user: &str, server: &str) -> Profile {
         name: name.into(),
         server_url: server.into(),
         username: user.into(),
+        // Task 013: a stored pin, so a click connects (no fingerprint probe).
+        server_fingerprint: Some(PIN.into()),
         ..ProfileInput::default()
     })
     .unwrap();
     Profile::new(id(i), fields)
 }
+
+/// The Server fingerprint the Profiles of these tests have stored (task 013).
+const PIN: &str = "pin-sha256:47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU=";
 
 fn work() -> Profile {
     profile(P1, "Work", "u", "vpn.example.com")
@@ -170,6 +175,9 @@ struct FakeDesktop {
 }
 
 impl Desktop for FakeDesktop {
+    fn mismatch_alert(&self, _name: &str) -> ocui_core::trust_model::MismatchChoice {
+        ocui_core::trust_model::MismatchChoice::Cancel
+    }
     fn ask_quit(&self) -> QuitChoice {
         *self.asked.lock().unwrap() += 1;
         self.answers.lock().unwrap().pop_front().unwrap()
@@ -243,6 +251,8 @@ fn harness(
         clock: agent::runtime::reconnect::SystemClock,
         random: Box::new(agent::runtime::reconnect::StdRandom::new()),
         marker_dir: None,
+        monitors: Vec::new(),
+        suspend_wait: Duration::from_secs(10),
     })
     .unwrap();
     Harness {

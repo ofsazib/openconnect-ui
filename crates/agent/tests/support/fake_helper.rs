@@ -39,6 +39,8 @@ struct Shared {
     replies: Mutex<VecDeque<Script>>,
     hold: Mutex<bool>,
     hold_cv: Condvar,
+    reply_hold: Mutex<bool>,
+    reply_cv: Condvar,
 }
 
 /// The fake Helper; it serves until the test process ends.
@@ -64,6 +66,9 @@ const fn kind(r: &Request) -> &'static str {
         Request::Disconnect {} => "Disconnect",
         Request::Status {} => "Status",
         Request::Subscribe {} => "Subscribe",
+        Request::ProbeFingerprint { .. } => "ProbeFingerprint",
+        Request::Suspend {} => "Suspend",
+        Request::Kick {} => "Kick",
         Request::ProvideOtp { .. } => "ProvideOtp",
     }
 }
@@ -111,8 +116,9 @@ impl FakeHelper {
         &self.path
     }
 
-    /// The answer to the next `Connect`, `Disconnect` or `ProvideOtp` (default: `Connecting` /
-    /// `Disconnected` / `Refused{NotAwaitingOtp}`).
+    /// The answer to the next `Connect`, `Disconnect`, `ProbeFingerprint` or `ProvideOtp`
+    /// (default: `Connecting` / `Disconnected` / `ProbeFailed { Network }` /
+    /// `Refused { NotAwaitingOtp }`).
     pub fn script(&self, s: Script) {
         self.shared.replies.lock().unwrap().push_back(s);
     }
@@ -120,6 +126,26 @@ impl FakeHelper {
     /// New connections wait before reading `Hello` until [`FakeHelper::release`].
     pub fn hold(&self) {
         *self.shared.hold.lock().unwrap() = true;
+    }
+
+    /// `Suspend` and `Kick` replies wait (after the frame is recorded) until
+    /// [`FakeHelper::release_replies`] (task 014).
+    #[allow(
+        dead_code,
+        reason = "used by reconnect_flow (task 014), not by menu_flow"
+    )]
+    pub fn hold_replies(&self) {
+        *self.shared.reply_hold.lock().unwrap() = true;
+    }
+
+    /// Lets held `Suspend` / `Kick` replies go.
+    #[allow(
+        dead_code,
+        reason = "used by reconnect_flow (task 014), not by menu_flow"
+    )]
+    pub fn release_replies(&self) {
+        *self.shared.reply_hold.lock().unwrap() = false;
+        self.shared.reply_cv.notify_all();
     }
 
     /// Lets held connections go on.
@@ -228,6 +254,15 @@ fn serve(mut s: UnixStream, shared: &Shared) {
                     .pop_front()
                     .unwrap_or(Script::Reply(default))
             }
+            // Task 013: no default pin; an unscripted probe gets `ProbeFailed { Network }`.
+            Some(Request::ProbeFingerprint { .. }) => shared
+                .replies
+                .lock()
+                .unwrap()
+                .pop_front()
+                .unwrap_or(Script::Reply(Reply::ProbeFailed {
+                    reason: ocui_core::ipc::ProbeFailure::Network,
+                })),
             Some(Request::Disconnect {}) => {
                 shared
                     .replies
@@ -238,6 +273,7 @@ fn serve(mut s: UnixStream, shared: &Shared) {
                         how: Teardown::Clean,
                     }))
             }
+            // Task 018: an unscripted `ProvideOtp` is refused.
             Some(Request::ProvideOtp { .. }) => shared
                 .replies
                 .lock()
@@ -246,6 +282,19 @@ fn serve(mut s: UnixStream, shared: &Shared) {
                 .unwrap_or(Script::Reply(Reply::Refused {
                     error: ocui_core::ipc::TunnelError::NotAwaitingOtp,
                 })),
+            Some(request @ (Request::Suspend {} | Request::Kick {})) => {
+                let mut held = shared.reply_hold.lock().unwrap();
+                while *held {
+                    held = shared.reply_cv.wait(held).unwrap();
+                }
+                drop(held);
+                Script::Reply(match request {
+                    Request::Suspend {} => Reply::Suspended {
+                        how: ocui_core::ipc::SuspendHow::Hangup,
+                    },
+                    _ => Reply::Kicked {},
+                })
+            }
             _ => Script::Close,
         };
     if let Script::Reply(r) = reply {

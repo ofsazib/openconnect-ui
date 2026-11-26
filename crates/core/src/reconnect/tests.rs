@@ -357,6 +357,7 @@ fn give_at_once_reasons_end_without_connect() {
     }
     for (outcome, want) in [
         (AttemptOutcome::NoPassword, GiveUpReason::NoPassword),
+        (AttemptOutcome::NoFingerprint, GiveUpReason::NoFingerprint),
         (AttemptOutcome::KeychainLocked, GiveUpReason::KeychainLocked),
         (AttemptOutcome::KeychainDenied, GiveUpReason::KeychainDenied),
     ] {
@@ -1385,3 +1386,5 @@ fn otp_needed_text() {
     assert_eq!(GiveUpReason::OtpNeeded.text(), "code needed");
     assert_eq!(GiveUpReason::OtpNeeded.kind(), "OtpNeeded");
 }
+#[path = "sleep_tests.rs"]
+mod sleep;

@@ -1,5 +1,5 @@
 //! The real Helper with a fake openconnect (debug-build `--test-openconnect-dir`): task 006
-//! T41–T51, T54. Every refusal is checked with "nothing spawned" from the fake's records.
+//! T41–T51, T54; task 014 `Suspend` / `Kick` (end of the file). Every refusal is checked with "nothing spawned" from the fake's records.
 
 #![allow(
     clippy::unwrap_used,
@@ -17,8 +17,8 @@ use std::sync::{Arc, Barrier, mpsc};
 use std::time::Duration;
 
 use common::{
-    Helper, PROFILE_ID, WAIT, assert_eof, connect_body, connect_with, frame, my_uid, profile_json,
-    read_reply, send, send_raw,
+    Helper, PROFILE_ID, WAIT, assert_eof, connect_body, connect_with, cookie_body, frame, my_uid,
+    profile_json, read_reply, send, send_raw,
 };
 use ocui_core::ipc::{
     IpcError, MAX_FRAME_LEN, PROTOCOL_VERSION, Reply, Request, Teardown, TunnelError, TunnelState,
@@ -471,6 +471,8 @@ fn wrong_peer_sends_nothing_for_each_new_command() {
         connect_body(PW),
         r#"{"type":"Disconnect"}"#.to_owned(),
         r#"{"type":"Status"}"#.to_owned(),
+        r#"{"type":"Suspend"}"#.to_owned(),
+        r#"{"type":"Kick"}"#.to_owned(),
     ] {
         let mut s = helper.connect();
         let mut bytes = encode(&Request::Hello {
@@ -500,6 +502,8 @@ fn oversize_new_commands_are_refused() {
         connect_body(PW),
         r#"{"type":"Disconnect"}"#.to_owned(),
         r#"{"type":"Status"}"#.to_owned(),
+        r#"{"type":"Suspend"}"#.to_owned(),
+        r#"{"type":"Kick"}"#.to_owned(),
     ] {
         let mut s = helper.session();
         let mut bytes = (MAX_FRAME_LEN + 1).to_be_bytes().to_vec();
@@ -554,5 +558,273 @@ fn unavailable_through_the_socket_keeps_connection() {
     );
     assert_eq!(status(&mut s), TunnelState::Idle {});
     assert_eq!(fake.version_runs(), 0);
+    assert_eq!(fake.spawned(), Vec::<u32>::new());
+}
+
+// ---- Task 013: the fingerprint probe through the binary ----
+
+const SERVER_PIN: &str = "pin-sha256:cHJlc2VudGVkLWJ5LXRoZS1zZXJ2ZXItdDAxMy10c3Q=";
+
+fn mismatch_line() -> String {
+    format!(
+        "None of the 1 fingerprint(s) specified via --servercert match server's certificate: {SERVER_PIN}\n"
+    )
+}
+
+fn fingerprint() -> Reply {
+    Reply::Fingerprint {
+        pin: ocui_core::profile::Fingerprint::try_from(SERVER_PIN).unwrap(),
+    }
+}
+
+/// Task 013 T34 (AC1 end to end): `ProbeFingerprint` over the socket → `Fingerprint`; the
+/// Helper's log names the reply but never holds the pin.
+#[test]
+fn probe_through_the_binary() {
+    let fake = FakeDir::new(&["output", "exit=1"]);
+    fake.set_output(b"", mismatch_line().as_bytes());
+    let helper = Helper::start_with_pins(&fake.pins(), &[]);
+    let mut s = helper.session();
+    assert_eq!(
+        call(&mut s, &common::probe_with(&profile_json())),
+        Some(fingerprint())
+    );
+    let pid = fake.spawned()[0];
+    assert_eq!(fake.record(pid).stdin, b"");
+    assert_eq!(status(&mut s), TunnelState::Idle {});
+    let text = helper.stderr_with("fingerprint_sent");
+    assert!(!text.contains(SERVER_PIN), "{text}");
+    assert_eq!(fake.spawned().len(), 1);
+}
+
+/// Task 013 T29, socket level (plan review note N1): ten probes on ten real connections, released
+/// by one barrier while the first probe holds the slot → nine `Busy`, then one `Fingerprint`, one
+/// spawn.
+#[test]
+fn ten_probes_on_ten_connections() {
+    let fake = FakeDir::new(&["output-gate", "exit=1"]);
+    fake.set_output(b"", mismatch_line().as_bytes());
+    let helper = Arc::new(Helper::start_with_pins(&fake.pins(), &[]));
+    let barrier = Arc::new(Barrier::new(10));
+    let (tx, rx) = mpsc::channel();
+    let mut threads = Vec::new();
+    for _ in 0..10 {
+        let mut s = helper.session();
+        let barrier = Arc::clone(&barrier);
+        let tx = tx.clone();
+        threads.push(std::thread::spawn(move || {
+            barrier.wait();
+            let reply = call(&mut s, &common::probe_with(&profile_json()));
+            tx.send(reply).unwrap();
+            s
+        }));
+    }
+    let mut first_nine = Vec::new();
+    for _ in 0..9 {
+        first_nine.push(rx.recv_timeout(WAIT).unwrap());
+    }
+    assert_eq!(
+        first_nine,
+        vec![
+            Some(Reply::Refused {
+                error: TunnelError::Busy
+            });
+            9
+        ]
+    );
+    let _ = fake.wait_for("ready");
+    assert_eq!(fake.spawned().len(), 1);
+    fake.open_output_gate();
+    assert_eq!(rx.recv_timeout(WAIT).unwrap(), Some(fingerprint()));
+    for t in threads {
+        drop(t.join().unwrap());
+    }
+    assert_eq!(fake.spawned().len(), 1);
+}
+
+// ---- Task 014: `Suspend` and `Kick` through the socket (`014-log-plan.md`) ----
+
+const UP: &[u8] = b"Configured as 10.0.0.1, with SSL connected and DTLS in progress\n";
+
+/// A Helper whose fake (with `modes`) runs a cookie Tunnel that reported its address.
+fn connected_helper(modes: &[&str]) -> (FakeDir, Helper, u32) {
+    let mut all = vec!["output"];
+    all.extend_from_slice(modes);
+    let fake = FakeDir::new(&all);
+    fake.set_output(UP, b"");
+    let helper = Helper::start_with_pins(&fake.pins(), &[]);
+    let mut s = helper.session();
+    assert_eq!(
+        call(&mut s, &cookie_body("PLANTED-014-cookie")),
+        Some(connecting())
+    );
+    let pid = fake.wait_for("printed");
+    let end = std::time::Instant::now() + WAIT;
+    while !matches!(status(&mut s), TunnelState::Connected { .. }) {
+        assert!(std::time::Instant::now() < end, "never connected");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    (fake, helper, pid)
+}
+
+/// AC1 through the socket: SIGHUP, `Suspended { Hangup }`, `Status` keeps `Suspended`.
+#[test]
+fn suspend_through_the_socket_hangs_up() {
+    let (fake, helper, pid) = connected_helper(&["hup"]);
+    let mut s = helper.session();
+    assert_eq!(
+        call(&mut s, r#"{"type":"Suspend"}"#),
+        Some(Reply::Suspended {
+            how: ocui_core::ipc::SuspendHow::Hangup
+        })
+    );
+    assert_eq!(fake.record(pid).signals, "HUP\n");
+    for _ in 0..2 {
+        assert!(matches!(status(&mut s), TunnelState::Suspended { .. }));
+    }
+    stop(helper, &fake);
+}
+
+/// AC4 through the socket: `Kick` → `Kicked` and the fake's SIGUSR2.
+#[test]
+fn kick_through_the_socket_signals_the_child() {
+    let (fake, helper, pid) = connected_helper(&["usr2"]);
+    let mut s = helper.session();
+    assert_eq!(call(&mut s, r#"{"type":"Kick"}"#), Some(Reply::Kicked {}));
+    let end = std::time::Instant::now() + WAIT;
+    while fake.record(pid).signals != "USR2\n" {
+        assert!(std::time::Instant::now() < end, "no USR2");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    stop(helper, &fake);
+}
+
+/// AC8: with no Tunnel both are refused `NotConnected`, the connection stays open, nothing runs.
+#[test]
+fn suspend_and_kick_while_idle_are_refused() {
+    let fake = FakeDir::new(&[]);
+    let helper = Helper::start_with_pins(&fake.pins(), &[]);
+    let mut s = helper.session();
+    for body in [r#"{"type":"Suspend"}"#, r#"{"type":"Kick"}"#] {
+        assert_eq!(
+            call(&mut s, body),
+            Some(Reply::Refused {
+                error: TunnelError::NotConnected
+            })
+        );
+    }
+    assert_eq!(status(&mut s), TunnelState::Idle {});
+    assert_eq!(fake.version_runs(), 0);
+    assert_eq!(fake.spawned(), Vec::<u32>::new());
+}
+
+/// §8b G1: 100 `Kick`s over 4 connections, released together: every SIGUSR2 the fake saw has
+/// its `Kicked`, the rest are `Busy`, and at least one of each.
+#[test]
+fn kick_flood_over_four_connections() {
+    let (fake, helper, pid) = connected_helper(&["usr2"]);
+    let helper = Arc::new(helper);
+    let barrier = Arc::new(Barrier::new(4));
+    let (tx, rx) = mpsc::channel();
+    let threads: Vec<_> = (0..4)
+        .map(|_| {
+            let (helper, barrier, tx) = (Arc::clone(&helper), Arc::clone(&barrier), tx.clone());
+            std::thread::spawn(move || {
+                let mut s = helper.session();
+                barrier.wait();
+                for _ in 0..25 {
+                    tx.send(call(&mut s, r#"{"type":"Kick"}"#)).unwrap();
+                }
+            })
+        })
+        .collect();
+    drop(tx);
+    for t in threads {
+        t.join().unwrap();
+    }
+    let replies: Vec<_> = rx.into_iter().collect();
+    assert_eq!(replies.len(), 100);
+    let kicked = replies
+        .iter()
+        .filter(|r| **r == Some(Reply::Kicked {}))
+        .count();
+    let busy = replies
+        .iter()
+        .filter(|r| {
+            **r == Some(Reply::Refused {
+                error: TunnelError::Busy,
+            })
+        })
+        .count();
+    assert_eq!(kicked + busy, 100);
+    assert!(kicked >= 1 && busy >= 1, "{kicked} {busy}");
+    let end = std::time::Instant::now() + WAIT;
+    while fake.record(pid).signals.matches("USR2").count() != kicked {
+        assert!(
+            std::time::Instant::now() < end,
+            "{:?}",
+            fake.record(pid).signals
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let helper = Arc::try_unwrap(helper).ok().unwrap();
+    stop(helper, &fake);
+}
+
+/// §8 user Disconnect during sleep handling, two real overlapping connections released
+/// together: whichever the Helper takes first, the Disconnect wins (`Disconnected`), the Suspend
+/// is refused `NotConnected`, and the state ends `Idle`.
+#[test]
+fn concurrent_suspend_and_disconnect_end_idle() {
+    let (fake, helper, _) = connected_helper(&["ignore-hup"]);
+    let helper = Arc::new(helper);
+    let barrier = Arc::new(Barrier::new(2));
+    let run = |body: &'static str| {
+        let (helper, barrier) = (Arc::clone(&helper), Arc::clone(&barrier));
+        std::thread::spawn(move || {
+            let mut s = helper.session();
+            barrier.wait();
+            call(&mut s, body)
+        })
+    };
+    let suspend = run(r#"{"type":"Suspend"}"#);
+    let disconnect = run(r#"{"type":"Disconnect"}"#);
+    assert_eq!(
+        suspend.join().unwrap(),
+        Some(Reply::Refused {
+            error: TunnelError::NotConnected
+        })
+    );
+    assert_eq!(
+        disconnect.join().unwrap(),
+        Some(Reply::Disconnected {
+            how: Teardown::Clean
+        })
+    );
+    let mut s = helper.session();
+    assert_eq!(status(&mut s), TunnelState::Idle {});
+    let helper = Arc::try_unwrap(helper).ok().unwrap();
+    stop(helper, &fake);
+}
+
+/// Unknown version: a v1 `Hello`, then `Suspend` / `Kick`: `UnsupportedVersion`, closed,
+/// nothing runs.
+#[test]
+fn unknown_version_then_new_commands_start_nothing() {
+    let fake = FakeDir::new(&[]);
+    let helper = Helper::start_with_pins(&fake.pins(), &[]);
+    for body in [r#"{"type":"Suspend"}"#, r#"{"type":"Kick"}"#] {
+        let mut s = helper.connect();
+        let mut bytes = frame(br#"{"type":"Hello","protocol_version":1}"#);
+        bytes.extend(frame(body.as_bytes()));
+        send_raw(&mut s, &bytes);
+        assert_eq!(
+            read_reply(&mut s),
+            Some(Reply::Error {
+                code: IpcError::UnsupportedVersion
+            })
+        );
+        assert_eof(&mut s);
+    }
     assert_eq!(fake.spawned(), Vec::<u32>::new());
 }

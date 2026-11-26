@@ -177,6 +177,46 @@ fn hostile_shapes_after_a_valid_hello_get_their_error() {
     }
 }
 
+/// Task 014 AC8 / §8b G1a: `Suspend` and `Kick` with an extra field are `Malformed`; before
+/// `Hello` they are `OutOfOrder`; each closes and the Helper keeps serving.
+#[test]
+fn suspend_and_kick_hostile_shapes() {
+    let helper = Helper::start(&[]);
+    for name in ["Suspend", "Kick"] {
+        for extra in [
+            r#""pid":1"#,
+            r#""signal":"KILL""#,
+            r#""target":"/bin/sh""#,
+            r#""x_test_only_014":true"#,
+        ] {
+            let body = format!(r#"{{"type":"{name}",{extra}}}"#);
+            let mut s = helper.connect();
+            send_raw(&mut s, &hello_frame());
+            assert!(read_reply(&mut s).is_some());
+            send_raw(&mut s, &frame(body.as_bytes()));
+            assert_eq!(
+                read_reply(&mut s),
+                Some(Reply::Error {
+                    code: IpcError::Malformed
+                }),
+                "{body}"
+            );
+            assert_eof(&mut s);
+        }
+        let mut s = helper.connect();
+        send_raw(&mut s, &frame(format!(r#"{{"type":"{name}"}}"#).as_bytes()));
+        assert_eq!(
+            read_reply(&mut s),
+            Some(Reply::Error {
+                code: IpcError::OutOfOrder
+            }),
+            "{name} before Hello"
+        );
+        assert_eof(&mut s);
+        helper.assert_serves();
+    }
+}
+
 #[test]
 fn frame_of_exactly_max_len_is_served() {
     let helper = Helper::start(&[]);
@@ -487,6 +527,103 @@ fn other_uid_cookie_connect_is_peer_rejected() {
     send_raw(
         &mut s,
         &[hello_frame(), frame(common::cookie_body("v").as_bytes())].concat(),
+    );
+    assert_eq!(
+        read_reply(&mut s),
+        Some(Reply::Error {
+            code: IpcError::PeerRejected
+        })
+    );
+    assert_eof(&mut s);
+    assert_eq!(fake.spawned(), Vec::<u32>::new());
+}
+
+/// Task 013 T33 (§8b Guard 1, invariant _Helper command set_): each refused `ProbeFingerprint`
+/// shape gets its error through the real binary (the last malformed key is defined here), nothing
+/// is spawned, and the Helper keeps serving.
+#[test]
+fn probe_hostile_shapes() {
+    let fake = ocui_test_support::fake::FakeDir::new(&[]);
+    let helper = Helper::start_with_pins(&fake.pins(), &[]);
+    let p = common::profile_json();
+    let with = |key: &str, value: serde_json::Value| {
+        let mut q = common::profile_json();
+        q[key] = value;
+        common::probe_with(&q)
+    };
+    let malformed = [
+        format!(r#"{{"type":"ProbeFingerprint","profile":{p},"secret":{{"Password":"pw"}}}}"#),
+        format!(r#"{{"type":"ProbeFingerprint","profile":{p},"args":["-x"]}}"#),
+        format!(r#"{{"type":"ProbeFingerprint","profile":{p},"x_test_only_7f":1}}"#),
+        r#"{"type":"ProbeFingerprint"}"#.to_owned(),
+        with("protocol", serde_json::json!("ssh")),
+        with("server_url", serde_json::json!("-s x")),
+        with("args", serde_json::json!(["-x"])),
+        format!(r#"{{"profile":{p},"type":"ProbeFingerprint"}}"#),
+    ];
+    for body in malformed {
+        let mut s = helper.session();
+        send_raw(&mut s, &frame(body.as_bytes()));
+        assert_eq!(
+            read_reply(&mut s),
+            Some(Reply::Error {
+                code: IpcError::Malformed
+            }),
+            "{body}"
+        );
+        assert_eof(&mut s);
+    }
+    // Oversize: refused at the header.
+    let pad = "a".repeat(usize::try_from(MAX_FRAME_LEN).unwrap());
+    let over = frame(with("name", serde_json::json!(pad)).as_bytes());
+    let mut s = helper.connect();
+    send_raw(&mut s, &[hello_frame(), over[..100].to_vec()].concat());
+    assert!(matches!(read_reply(&mut s), Some(Reply::Hello { .. })));
+    assert_eq!(
+        read_reply(&mut s),
+        Some(Reply::Error {
+            code: IpcError::FrameTooLarge
+        })
+    );
+    // An unknown version, and the command before `Hello`.
+    for (opening, want) in [
+        (hello_v(1), IpcError::UnsupportedVersion),
+        (Vec::new(), IpcError::OutOfOrder),
+    ] {
+        let mut s = helper.connect();
+        send_raw(
+            &mut s,
+            &[opening, frame(common::probe_with(&p).as_bytes())].concat(),
+        );
+        assert_eq!(read_reply(&mut s), Some(Reply::Error { code: want }));
+        assert_eof(&mut s);
+    }
+    helper.assert_serves();
+    assert_eq!(fake.spawned(), Vec::<u32>::new());
+}
+
+/// Task 013 T33: a `ProbeFingerprint` from another UID gets `PeerRejected`; nothing is spawned.
+#[test]
+fn other_uid_probe_is_peer_rejected() {
+    let fake = ocui_test_support::fake::FakeDir::new(&[]);
+    let other = (my_uid() + 1).to_string();
+    let pins = fake.pins();
+    let helper = Helper::start_raw(&[
+        "--allowed-uid",
+        &other,
+        "--test-openconnect-dir",
+        pins.to_str().unwrap(),
+    ]);
+    let mut s = helper.connect();
+    // The Helper may close before the whole write lands (it refuses before reading): a failed
+    // write is not the test's failure, the reply is.
+    let _ = std::io::Write::write_all(
+        &mut s,
+        &[
+            hello_frame(),
+            frame(common::probe_with(&common::profile_json()).as_bytes()),
+        ]
+        .concat(),
     );
     assert_eq!(
         read_reply(&mut s),

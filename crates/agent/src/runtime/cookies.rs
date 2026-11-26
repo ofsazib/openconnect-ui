@@ -6,7 +6,8 @@
 //! Keychain call never runs on the caller's thread (the UI thread or a tokio worker).
 //! [`keeper_msg`] maps a Helper reply to its message by a closed table: `CookieIssued` →
 //! [`KeeperMsg::Issued`]; `StateChanged` or `Status` holding `Exited { reason: CookieRejected }`
-//! → [`KeeperMsg::Rejected`]; every other reply → `None`.
+//! → [`KeeperMsg::Rejected`]; every other reply → `None` (a `Suspended` state too: a suspend for
+//! sleep never deletes the cookie, task 014).
 //!
 //! [`KeeperCore`] holds the rules (closed table):
 //!
@@ -335,6 +336,29 @@ mod tests {
             };
             assert_eq!(keeper_msg(&Reply::StateChanged { state }), None);
         }
+    }
+
+    /// Task 014 Guard 2: a `Suspended` state (stream or `Status`) maps to no keeper message, so
+    /// a suspend never deletes the cookie.
+    #[test]
+    fn suspended_state_maps_to_no_keeper_msg() {
+        let state = TunnelState::Suspended {
+            profile_id: id(P1),
+            at: 1,
+        };
+        assert_eq!(
+            keeper_msg(&Reply::StateChanged {
+                state: state.clone()
+            }),
+            None
+        );
+        assert_eq!(keeper_msg(&Reply::Status { state }), None);
+        assert_eq!(
+            keeper_msg(&Reply::Suspended {
+                how: ocui_core::ipc::SuspendHow::Hangup
+            }),
+            None
+        );
     }
 
     /// T22: the closed `keeper_msg` table, one row per reply shape.

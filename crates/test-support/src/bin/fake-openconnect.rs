@@ -4,11 +4,14 @@
 //! writes what it saw under `<tmp>/records/`. Modes (closed list): `version-gate`,
 //! `version-slow` (`--version` sleeps 7 s, then prints v9.21), `ignore-int`,
 //! `ignore-int-term`, `slow-int`, `slow-term`, `exit=<n>`, `segv`, `exit-early`, `chatty`,
-//! `output`, `output-gate`, `output-paced`, `orphan`. See the task 006 plan, _Fake openconnect_, and the task 007
+//! `output`, `output-gate`, `output-paced`, `orphan`, `hup`, `ignore-hup`, `usr2`. See the task 006 plan, _Fake openconnect_, and the task 007
 //! plan: after `ready`, `output` writes `<tmp>/out-stdout` to stdout then `<tmp>/out-stderr` to
 //! stderr and records `printed`; `output-gate` does the same once `<tmp>/output-gate` exists;
 //! `output-paced` (with either) writes stdout one line at a time, 1 ms apart;
 //! `orphan` starts `/bin/sleep 30` holding stdout and stderr and records its pid in `orphan`.
+//! Task 014: `hup` records `HUP` on SIGHUP and exits 0 100 ms later; `ignore-hup` records `HUP`
+//! and keeps running; `usr2` records `USR2` on SIGUSR2 and keeps running (without these modes
+//! the default actions end the fake).
 //!
 //! stdin (task 018): a reader thread reads stdin to EOF, rewrites `stdin` with every byte so far
 //! after each read and writes `stdin-eof` at EOF; `ready` is written once the first line (or
@@ -180,6 +183,9 @@ fn main() {
     let catch_term = has("ignore-int-term") || has("slow-term");
     let mut sigint = catch_int.then(|| signal(SignalKind::interrupt()).unwrap());
     let mut sigterm = catch_term.then(|| signal(SignalKind::terminate()).unwrap());
+    let mut sighup =
+        (has("hup") || has("ignore-hup")).then(|| signal(SignalKind::hangup()).unwrap());
+    let mut sigusr2 = has("usr2").then(|| signal(SignalKind::user_defined2()).unwrap());
 
     let dir = records.join(pid.to_string());
     fs::create_dir_all(&dir).unwrap();
@@ -299,6 +305,16 @@ fn main() {
                         tokio::time::sleep(Duration::from_millis(100)).await;
                         std::process::exit(0);
                     }
+                }
+                Some(()) = async { match sighup.as_mut() { Some(s) => s.recv().await, None => std::future::pending().await } } => {
+                    append(&signals, "HUP\n");
+                    if has("hup") {
+                        tokio::time::sleep(Duration::from_millis(100)).await;
+                        std::process::exit(0);
+                    }
+                }
+                Some(()) = async { match sigusr2.as_mut() { Some(s) => s.recv().await, None => std::future::pending().await } } => {
+                    append(&signals, "USR2\n");
                 }
             }
         }

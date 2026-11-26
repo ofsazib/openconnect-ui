@@ -1,5 +1,5 @@
 //! The Agent's OS calls. Only this module touches the OS directly. Every submodule forbids
-//! `unsafe` except `login_item` (ADR 0006).
+//! `unsafe` except `login_item` (ADR 0006) and `power` (ADR 0007).
 
 #[cfg(target_os = "macos")]
 #[forbid(unsafe_code)]
@@ -16,6 +16,11 @@ mod login_item;
 #[forbid(unsafe_code)]
 mod macos;
 #[cfg(target_os = "macos")]
+#[forbid(unsafe_code)]
+mod network;
+#[cfg(target_os = "macos")]
+mod power;
+#[cfg(target_os = "macos")]
 pub use keychain::{KeychainOpenError, KeychainStore};
 #[cfg(target_os = "macos")]
 pub use login_item::MacLoginItem;
@@ -24,8 +29,12 @@ pub use macos::{
     HomeError, activate_app, app_support_dir, debug_assert_off_main, event_loop, home_var,
     main_desktop,
 };
+#[cfg(target_os = "macos")]
+pub use network::MacNetworkMonitor;
+#[cfg(target_os = "macos")]
+pub use power::MacPowerMonitor;
 
 #[cfg(not(target_os = "macos"))]
 compile_error!(
-    "the agent's platform module has only a macOS adapter (event_loop, home_var, app_support_dir, files, debug_assert_off_main, activate_app, MacDesktop, KeychainStore, MacLoginItem, EguiWindow); add one for this OS"
+    "the agent's platform module has only a macOS adapter (event_loop, home_var, app_support_dir, files, debug_assert_off_main, activate_app, MacDesktop, KeychainStore, MacLoginItem, EguiWindow, MacPowerMonitor, MacNetworkMonitor); add one for this OS"
 );

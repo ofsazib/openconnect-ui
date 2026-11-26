@@ -1,9 +1,10 @@
 //! The OpenConnect UI Helper.
 //!
 //! Listens on a Unix domain socket, checks each peer's UID, and answers the fixed command set of
-//! `ocui_core::ipc` (`Hello`, then `Ping`, `Connect`, `Disconnect`, `Status`, `Subscribe`). It spawns one
-//! program, the pinned openconnect copy: with `--version` inside [`verify`], and for `Connect`
-//! with the argv of `ocui_core::openconnect::args::build`, after `verify` passes.
+//! `ocui_core::ipc` (`Hello`, then `Ping`, `Connect`, `Disconnect`, `Status`, `Subscribe`,
+//! `ProbeFingerprint`, `Suspend`, `Kick`). It spawns one program, the pinned openconnect copy:
+//! with `--version` inside [`verify`], and for `Connect` and `ProbeFingerprint` (task 013) with the
+//! argv of `ocui_core::openconnect::args::build`, after `verify` passes.
 
 pub mod cli;
 mod platform;

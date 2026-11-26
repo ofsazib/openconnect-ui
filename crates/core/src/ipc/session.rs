@@ -19,6 +19,15 @@ pub enum TunnelCommand {
     Disconnect,
     /// Report the Tunnel's state.
     Status,
+    /// Run the fingerprint probe (task 013): no secret.
+    Probe {
+        /// The validated Profile.
+        profile: Profile,
+    },
+    /// End openconnect with SIGHUP before sleep (task 014).
+    Suspend,
+    /// Send openconnect SIGUSR2 after a network change (task 014).
+    Kick,
     /// Answer the code prompt with this code (task 018).
     ProvideOtp {
         /// The code.
@@ -55,7 +64,7 @@ enum ServerState {
 /// Transitions (closed list; every other pair is refused with [`IpcError::OutOfOrder`] and closes):
 /// `AwaitHello` + `Hello{PROTOCOL_VERSION}` → ack, `Ready`; `AwaitHello` + `Hello{other}` →
 /// [`IpcError::UnsupportedVersion`], close; `Ready` + `Ping` → `Pong`, `Ready`; `Ready` +
-/// `Connect` / `Disconnect` / `Status` / `ProvideOtp` → [`Step::Tunnel`], `Ready`; `Ready` + `Subscribe` →
+/// `Connect` / `Disconnect` / `Status` / `ProbeFingerprint` / `Suspend` / `Kick` / `ProvideOtp` → [`Step::Tunnel`], `Ready`; `Ready` + `Subscribe` →
 /// [`Step::Subscribe`], `Subscribed`; `Subscribed` + any request → [`IpcError::Malformed`], close;
 /// a decode error in any state → that error, close.
 #[derive(Debug, Clone)]
@@ -112,6 +121,18 @@ impl ServerSession {
             (ServerState::Ready, Ok(Request::Status {})) => {
                 (Step::Tunnel(TunnelCommand::Status), ServerState::Ready)
             }
+            (ServerState::Ready, Ok(Request::ProbeFingerprint { profile })) => (
+                Step::Tunnel(TunnelCommand::Probe {
+                    profile: profile.into_profile(),
+                }),
+                ServerState::Ready,
+            ),
+            (ServerState::Ready, Ok(Request::Suspend {})) => {
+                (Step::Tunnel(TunnelCommand::Suspend), ServerState::Ready)
+            }
+            (ServerState::Ready, Ok(Request::Kick {})) => {
+                (Step::Tunnel(TunnelCommand::Kick), ServerState::Ready)
+            }
             (ServerState::Ready, Ok(Request::ProvideOtp { code })) => (
                 Step::Tunnel(TunnelCommand::ProvideOtp { code }),
                 ServerState::Ready,
@@ -134,6 +155,9 @@ impl ServerSession {
                     | Request::Disconnect {}
                     | Request::Status {}
                     | Request::Subscribe {}
+                    | Request::ProbeFingerprint { .. }
+                    | Request::Suspend {}
+                    | Request::Kick {}
                     | Request::ProvideOtp { .. },
                 ),
             )
@@ -294,14 +318,28 @@ mod tests {
         Ok(Request::Subscribe {})
     }
 
+    #[expect(clippy::unnecessary_wraps, reason = "builds the session's input type")]
+    fn probe() -> Input {
+        Ok(crate::ipc::test_fixtures::probe_request())
+    }
+
+    fn tunnel_probe() -> Step {
+        Step::Tunnel(TunnelCommand::Probe {
+            profile: crate::ipc::test_fixtures::profile(),
+        })
+    }
+
     fn every_request() -> Vec<Input> {
         vec![
+            probe(),
             hello(2),
             ping(),
             connect(),
             disconnect(),
             status(),
             subscribe(),
+            Ok(Request::Suspend {}),
+            Ok(Request::Kick {}),
             provide_otp(),
         ]
     }
@@ -311,6 +349,28 @@ mod tests {
         Ok(Request::ProvideOtp {
             code: crate::ipc::OtpCode::parse("123456".to_owned().into()).unwrap(),
         })
+    }
+
+    /// Task 014 AC8: `Suspend` and `Kick` before `Hello` are `OutOfOrder`; after it they go to
+    /// the Tunnel; after `Subscribe` they are `Malformed`; each refusal closes.
+    #[test]
+    fn suspend_and_kick_before_hello_are_out_of_order() {
+        for (request, command) in [
+            (Request::Suspend {}, TunnelCommand::Suspend),
+            (Request::Kick {}, TunnelCommand::Kick),
+        ] {
+            let mut s = ServerSession::new(V);
+            let again = || match &request {
+                Request::Suspend {} => Ok(Request::Suspend {}),
+                _ => Ok(Request::Kick {}),
+            };
+            assert_eq!(s.handle(again()), err(IpcError::OutOfOrder));
+            let mut s = ServerSession::new(V);
+            assert_eq!(s.handle(hello(2)), ack());
+            assert_eq!(s.handle(again()), Step::Tunnel(command));
+            assert_eq!(s.handle(subscribe()), Step::Subscribe);
+            assert_eq!(s.handle(again()), err(IpcError::Malformed));
+        }
     }
 
     fn err(code: IpcError) -> Step {
@@ -447,6 +507,26 @@ mod tests {
                 ],
             ),
         ];
+        // Task 013 T08: `ProbeFingerprint` in each session state.
+        cases.push((
+            "probe when ready, then ping",
+            vec![
+                (hello(2), ack()),
+                (probe(), tunnel_probe()),
+                (ping(), pong()),
+            ],
+        ));
+        cases.push((
+            "probe before hello",
+            vec![(probe(), err(IpcError::OutOfOrder))],
+        ));
+        cases.push((
+            "probe after close",
+            vec![
+                (hello(1), err(IpcError::UnsupportedVersion)),
+                (probe(), err(IpcError::OutOfOrder)),
+            ],
+        ));
         cases.push((
             "subscribe before hello",
             vec![(subscribe(), err(IpcError::OutOfOrder))],

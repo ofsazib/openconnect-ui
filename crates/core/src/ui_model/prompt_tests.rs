@@ -474,3 +474,92 @@ fn label_never_in_menu() {
     m.on_state(exited(P1, ExitReason::OtpTimeout), t, 0);
     assert_eq!(m.view(t).status, "Error: code timed out");
 }
+
+fn suspended(i: &str) -> TunnelState {
+    TunnelState::Suspended {
+        profile_id: id(i),
+        at: 0,
+    }
+}
+
+/// Task 014 post-merge (S2): a `Suspended` never asks for the password. Before the user
+/// attempt's `Connecting` it is the start state re-sent (the attempt stays, so its
+/// `AuthFailed` still asks); after it the attempt ends (a later `AuthFailed` asks nothing).
+#[test]
+fn suspended_never_asks() {
+    for st in [suspended(P1), suspended(P2)] {
+        // Before Connecting{P1}: ignored, the attempt kept.
+        let (mut m, t) = idle();
+        let c = click_p1(&mut m, t);
+        m.on_connect_outcome(c, ConnectOutcome::Sent);
+        assert_eq!(m.on_state(st.clone(), t, 0), [], "{st:?}");
+        assert_eq!(m.on_state(connecting(P1), t, 0), []);
+        assert_eq!(
+            m.on_state(exited(P1, ExitReason::AuthFailed), t, 0),
+            ask(P1, Cause::AuthFailed),
+            "{st:?}"
+        );
+        // After Connecting{P1}: no ask, the attempt cleared.
+        let (mut m, t) = sent_and_connecting();
+        assert_eq!(m.on_state(st.clone(), t, 0), [], "{st:?}");
+        assert_eq!(m.on_state(exited(P1, ExitReason::AuthFailed), t, 0), []);
+        // No attempt: nothing.
+        let (mut m, t) = idle();
+        assert_eq!(m.on_state(st.clone(), t, 0), [], "{st:?}");
+    }
+}
+
+/// Task 014 post-merge (S3): the sleep/wake Reconnect views ask nothing, and a give-up for
+/// `AuthFailed` while the state is `Suspended` is skipped (only `Exited{p, AuthFailed}` asks).
+#[test]
+fn sleep_views_and_suspended_give_up_ask_nothing() {
+    let (mut m, t) = idle();
+    m.on_state(suspended(P1), t, 0);
+    for v in [
+        ReconnectView::Suspended { profile_id: id(P1) },
+        ReconnectView::Offline {
+            profile_id: id(P1),
+            attempt: 1,
+        },
+        ReconnectView::Attempting {
+            profile_id: id(P1),
+            attempt: 1,
+        },
+        gave_up(GiveUpReason::AuthFailed, 0),
+    ] {
+        assert_eq!(m.on_reconnect(Some(v)), [], "{v:?}");
+    }
+    // The same give-up after the wake run's Exited{P1, AuthFailed} asks (a real rejection).
+    m.on_reconnect(None);
+    m.on_state(connecting(P1), t, 0);
+    m.on_state(exited(P1, ExitReason::AuthFailed), t, 0);
+    assert_eq!(
+        m.on_reconnect(Some(gave_up(GiveUpReason::AuthFailed, 1))),
+        ask(P1, Cause::AuthFailed)
+    );
+}
+
+/// Task 014 post-merge (S4): the prompt's click is allowed in `Suspended` (as a menu Connect
+/// is: the Helper accepts `Connect` there), refused while the wake run attempts.
+#[test]
+fn begin_prompt_connect_in_suspended() {
+    for st in [suspended(P1), suspended(P2)] {
+        let (mut m, t) = idle();
+        m.on_state(st.clone(), t, 0);
+        assert!(
+            m.view(t)
+                .item(MenuId::Profile(id(P1)))
+                .is_some_and(|(e, _, _)| e),
+            "{st:?}"
+        );
+        m.on_reconnect(Some(ReconnectView::Suspended { profile_id: id(P1) }));
+        assert!(m.begin_prompt_connect(id(P1)).is_some(), "{st:?}");
+        let (mut m, t) = idle();
+        m.on_state(st.clone(), t, 0);
+        m.on_reconnect(Some(ReconnectView::Attempting {
+            profile_id: id(P1),
+            attempt: 1,
+        }));
+        assert_eq!(m.begin_prompt_connect(id(P1)), None, "{st:?}");
+    }
+}

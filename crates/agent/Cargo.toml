@@ -20,6 +20,8 @@ winit.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
 accesskit_winit.workspace = true
+# platform::power: the NSWorkspace sleep/wake observer's block (task 014, ADR 0007).
+block2.workspace = true
 core-foundation.workspace = true
 # platform::files: the cancelled-drop marker's open flags (O_NOFOLLOW, O_NONBLOCK; task 010 r2 F1).
 nix.workspace = true
@@ -28,10 +30,14 @@ egui-winit.workspace = true
 objc2.workspace = true
 # NSAlert (the Quit question) and NSWorkspace (View logs), task 009; NSOpenPanel (import file picker), task 033.
 objc2-app-kit = { workspace = true, features = ["std", "NSAlert", "NSApplication", "NSButton", "NSControl", "NSOpenPanel", "NSPanel", "NSResponder", "NSSavePanel", "NSView", "NSWindow", "NSWorkspace"] }
-objc2-foundation = { workspace = true, features = ["std", "NSArray", "NSError", "NSString", "NSURL"] }
-# SMAppService.mainApp (Open at login, task 021): the only unsafe calls in the workspace (ADR 0006).
+# NSNotification / NSOperation / block2: the sleep/wake observer (task 014).
+objc2-foundation = { workspace = true, features = ["std", "block2", "NSArray", "NSError", "NSNotification", "NSOperation", "NSString", "NSURL"] }
+# SMAppService.mainApp (Open at login, task 021): unsafe calls allowed in platform/login_item.rs
+# (ADR 0006); the other module that allows unsafe is platform/power.rs (ADR 0007).
 objc2-service-management = { workspace = true, features = ["std", "objc2", "objc2-foundation", "SMAppService"] }
 security-framework.workspace = true
+# platform::network: the network path monitor (task 014).
+system-configuration.workspace = true
 wgpu.workspace = true
 
 [dev-dependencies]
@@ -55,8 +61,9 @@ name = "off_main_thread"
 harness = false
 
 # A copy of [workspace.lints] with unsafe_code = "deny" instead of "forbid" (ADR 0006, task 021):
-# platform/login_item.rs allows it on the SMAppService calls; main.rs, the tests/*.rs roots and
-# every module declared in lib.rs and platform/mod.rs other than platform and login_item forbid it
+# platform/login_item.rs allows it on the SMAppService calls and platform/power.rs on the
+# NSWorkspace observer calls (ADR 0007, task 014); main.rs, the tests/*.rs roots and
+# every module declared in lib.rs and platform/mod.rs other than platform, login_item and power forbid it
 # (items written in those two files' bodies get deny: Known limit 8 of task 021). Keep the
 # entries in step with the workspace table.
 [lints.rust]

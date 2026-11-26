@@ -1,5 +1,6 @@
 //! Task 010 T15–T24, T19b, T34–T36: the Reconnect policy through the controller, its driver and a fake
 //! Helper, with injected time (a fake clock the test advances) and a fixed jitter factor.
+//! Task 014 (end of the file): sleep, wake and network events through a fake `SystemMonitor`.
 
 #![forbid(unsafe_code)]
 #![allow(
@@ -24,6 +25,7 @@ use std::time::{Duration, Instant};
 
 use agent::runtime::marker_file;
 use agent::runtime::reconnect::Clock;
+use agent::runtime::system::{MonitorError, MonitorGuard, SystemEvent, SystemMonitor, SystemSink};
 use agent::runtime::{UiMsg, UiSink};
 use agent::ui::controller::{Control, Controller, ControllerDeps, Desktop};
 use fake_helper::{FakeHelper, Script};
@@ -61,11 +63,16 @@ fn profile(i: &str, name: &str, user: &str, server: &str) -> Profile {
         name: name.into(),
         server_url: server.into(),
         username: user.into(),
+        // Task 013: a stored pin, so a click connects (no fingerprint probe).
+        server_fingerprint: Some(PIN.into()),
         ..ProfileInput::default()
     })
     .unwrap();
     Profile::new(id(i), fields)
 }
+
+/// The Server fingerprint the Profiles of these tests have stored (task 013).
+const PIN: &str = "pin-sha256:47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU=";
 
 fn work() -> Profile {
     profile(P1, "Work", "u", "vpn.example.com")
@@ -258,6 +265,9 @@ impl CredentialStore for TestStore {
 struct NoDesktop;
 
 impl Desktop for NoDesktop {
+    fn mismatch_alert(&self, _name: &str) -> ocui_core::trust_model::MismatchChoice {
+        ocui_core::trust_model::MismatchChoice::Cancel
+    }
     fn ask_quit(&self) -> QuitChoice {
         QuitChoice::Cancel
     }
@@ -313,6 +323,26 @@ fn harness_with(
     marker_dir: Option<PathBuf>,
     wall0: u64,
 ) -> Harness {
+    harness_full(
+        fake,
+        profiles,
+        store,
+        marker_dir,
+        wall0,
+        Vec::new(),
+        Duration::from_secs(10),
+    )
+}
+
+fn harness_full(
+    fake: &FakeHelper,
+    profiles: Vec<Profile>,
+    store: Arc<dyn CredentialStore>,
+    marker_dir: Option<PathBuf>,
+    wall0: u64,
+    monitors: Vec<Box<dyn SystemMonitor>>,
+    suspend_wait: Duration,
+) -> Harness {
     let (tx, rx) = mpsc::channel();
     let clock = FakeClock::new(wall0);
     let socket: SocketPath = fake.path().to_str().unwrap().parse().unwrap();
@@ -331,6 +361,8 @@ fn harness_with(
         clock: clock.clone(),
         random: Box::new(One),
         marker_dir,
+        monitors,
+        suspend_wait,
         login_item: Arc::new(NoLoginItem),
     })
     .unwrap();
@@ -1133,4 +1165,550 @@ fn marker_write_failure_keeps_cancel_for_this_run() {
         .unwrap_or_else(|| panic!("no save_failed line in {text}"));
     assert!(line.contains("NotFound"), "{line}");
     assert!(!line.contains(P1), "{line}");
+}
+
+/// `Work` without a stored Server fingerprint (task 013).
+fn work_pinless() -> Profile {
+    let fields = ProfileFields::parse(&ProfileInput {
+        name: "Work".into(),
+        server_url: "vpn.example.com".into(),
+        username: "u".into(),
+        ..ProfileInput::default()
+    })
+    .unwrap();
+    Profile::new(id(P1), fields)
+}
+
+/// Task 013 T50 (R6, §6): a reconnect of a Profile with no stored pin sends no `Connect`, reads
+/// no secret and gives up with `NoFingerprint`.
+#[test]
+fn reconnect_without_pin_gives_up() {
+    let p = work_pinless();
+    let store = Arc::new(TestStore::with(&p, None));
+    let (fake, mut h) = connected_then_drop(store.clone(), vec![p]);
+    h.clock.advance(Duration::from_secs(2));
+    h.pump_view(|v| matches!(v, Some(ReconnectView::GaveUp { .. })));
+    assert_eq!(
+        h.status(),
+        "Error: no server fingerprint stored — gave up after 1 attempt"
+    );
+    h.clock.advance(Duration::from_secs(600));
+    h.drain_quiet();
+    assert!(fake.of_kind("Connect").is_empty());
+    assert_eq!(store.gets.load(Ordering::SeqCst), 0, "no Keychain read");
+    h.shutdown();
+}
+
+/// Task 013 T64 (F3): an attempt refused with `Busy` (a probe holds the slot) is a counted
+/// failure: the policy waits for attempt 2.
+#[test]
+fn attempt_refused_busy_counts_and_retries() {
+    let p = work();
+    let (fake, mut h) = connected_then_drop(Arc::new(TestStore::with(&p, None)), vec![p]);
+    fake.script(Script::Reply(Reply::Refused {
+        error: ocui_core::ipc::TunnelError::Busy,
+    }));
+    h.clock.advance(Duration::from_secs(2));
+    fake.wait_for("Connect", 1);
+    h.pump_view(|v| is_waiting(v, 2));
+    h.shutdown();
+}
+// ---- Task 014: sleep, wake and network events (`014-log-plan.md`, Test Table A rows) ----
+
+/// A monitor the test drives: it keeps the sink it was started with.
+#[derive(Clone, Default)]
+struct FakeMonitor(Arc<Mutex<Option<SystemSink>>>);
+
+struct FakeGuard;
+
+impl MonitorGuard for FakeGuard {}
+
+impl SystemMonitor for FakeMonitor {
+    fn start(&self, sink: SystemSink) -> Result<Box<dyn MonitorGuard>, MonitorError> {
+        *self.0.lock().unwrap() = Some(sink);
+        Ok(Box::new(FakeGuard))
+    }
+    fn name(&self) -> &'static str {
+        "fake"
+    }
+}
+
+impl FakeMonitor {
+    /// Sends `event` the way an OS callback does (returns at once).
+    fn emit(&self, event: SystemEvent) {
+        assert!(self.0.lock().unwrap().as_ref().unwrap().send(event));
+    }
+}
+
+fn path(name: &str, router: &str) -> SystemEvent {
+    SystemEvent::Path(ocui_core::netwatch::PathSample::from_globals(
+        Some((name, Some(router))),
+        None,
+    ))
+}
+
+fn no_path() -> SystemEvent {
+    SystemEvent::Path(ocui_core::netwatch::PathSample::NoPrimary)
+}
+
+fn suspended(i: &str, at: u64) -> TunnelState {
+    TunnelState::Suspended {
+        profile_id: id(i),
+        at,
+    }
+}
+
+/// A harness with a fake monitor, started with `initial` as the Helper's state.
+fn sys_harness(
+    initial: TunnelState,
+    store: Arc<dyn CredentialStore>,
+    suspend_wait: Duration,
+) -> (FakeHelper, Harness, FakeMonitor) {
+    sys_harness_with(initial, vec![work()], store, suspend_wait)
+}
+
+/// [`sys_harness`] over `profiles`.
+fn sys_harness_with(
+    initial: TunnelState,
+    profiles: Vec<Profile>,
+    store: Arc<dyn CredentialStore>,
+    suspend_wait: Duration,
+) -> (FakeHelper, Harness, FakeMonitor) {
+    let fake = FakeHelper::start(Some(initial));
+    let monitor = FakeMonitor::default();
+    let mut h = harness_full(
+        &fake,
+        profiles,
+        store,
+        None,
+        W,
+        vec![Box::new(monitor.clone())],
+        suspend_wait,
+    );
+    h.pump_state();
+    (fake, h, monitor)
+}
+
+/// Waits until the driver has logged `what` `n` times (the driver's log lines reach the test's
+/// capture: it runs with the subscriber of the thread that built the controller). This orders a
+/// clock move after the driver took the sample it must time.
+fn wait_logged(logs: &ocui_test_support::Captured, what: &str, n: usize) {
+    let end = Instant::now() + WAIT;
+    while logs.text().matches(what).count() < n {
+        assert!(Instant::now() < end, "no {n} {what}: {}", logs.text());
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// Waits until the driver has taken every queued message (a `Reconnect` view arrives for the
+/// next view change only, so this uses a round trip through `Profiles`: none here).
+fn settle(h: &mut Harness) {
+    h.drain_quiet();
+}
+
+/// §13 / AC1: will-sleep with a Tunnel connected → one `Suspend`, raw `{"type":"Suspend"}`; and
+/// with the Tunnel idle → nothing.
+#[test]
+fn will_sleep_with_connected_tunnel_sends_suspend() {
+    let p = work();
+    let (fake, mut h, monitor) = sys_harness(
+        connected(P1),
+        Arc::new(TestStore::with(&p, None)),
+        Duration::from_secs(10),
+    );
+    monitor.emit(SystemEvent::WillSleep);
+    let frames = fake.wait_for("Suspend", 1);
+    assert_eq!(&frames[0].raw[..], br#"{"type":"Suspend"}"#);
+    h.pump_view(|v| matches!(v, Some(ReconnectView::Suspended { .. })));
+    assert_eq!(h.status(), "Paused for sleep — Work");
+    assert_eq!(h.icon(), IconKind::Disconnected);
+    h.shutdown();
+
+    let (fake, mut h, monitor) = sys_harness(
+        TunnelState::Idle {},
+        Arc::new(TestStore::with(&p, None)),
+        Duration::from_secs(10),
+    );
+    monitor.emit(SystemEvent::WillSleep);
+    settle(&mut h);
+    assert_eq!(fake.of_kind("Suspend").len(), 0);
+    h.shutdown();
+}
+
+/// AC2 / Guard 2: after a `Suspend` and the `Suspended` state the cookie is still stored; a user
+/// Disconnect (menu) deletes it.
+#[test]
+fn suspend_keeps_cookie_user_disconnect_deletes_it() {
+    let p = work();
+    let store = Arc::new(TestStore::with(&p, Some(CK1)));
+    let (fake, mut h, monitor) = sys_harness(connected(P1), store.clone(), Duration::from_secs(10));
+    monitor.emit(SystemEvent::WillSleep);
+    fake.wait_for("Suspend", 1);
+    publish(&fake, TunnelState::Disconnecting {});
+    publish(&fake, suspended(P1, W));
+    h.pump_until(|m| matches!(m, UiMsg::State(TunnelState::Suspended { .. })));
+    settle(&mut h);
+    assert_eq!(store.get_cookie(id(P1)).unwrap().expose_secret(), CK1);
+    // The user connects again (manually), then disconnects: the cookie is deleted.
+    publish(&fake, connected(P1));
+    h.pump_until(|m| matches!(m, UiMsg::State(TunnelState::Connected { .. })));
+    h.handle(UiMsg::Menu(pid(P1)));
+    fake.wait_for("Disconnect", 1);
+    let _ = h.ctl.take().unwrap().shutdown();
+    assert_eq!(store.get_cookie(id(P1)), Err(CredentialError::NotFound));
+}
+
+/// AC3 / §13: did-wake with `Suspended` → a `Connect` at once (the clock never moves) with the
+/// stored cookie.
+#[test]
+fn did_wake_while_suspended_connects_at_once_with_the_cookie() {
+    let p = work();
+    let (fake, mut h, monitor) = sys_harness(
+        connected(P1),
+        Arc::new(TestStore::with(&p, Some(CK1))),
+        Duration::from_secs(10),
+    );
+    monitor.emit(SystemEvent::WillSleep);
+    fake.wait_for("Suspend", 1);
+    publish(&fake, TunnelState::Disconnecting {});
+    publish(&fake, suspended(P1, W));
+    h.pump_view(|v| matches!(v, Some(ReconnectView::Suspended { .. })));
+    h.pump_until(|m| matches!(m, UiMsg::State(TunnelState::Suspended { .. })));
+    monitor.emit(SystemEvent::DidWake);
+    let (who, secret) = secret_of(&fake, 1);
+    assert_eq!(who, id(P1));
+    assert!(is_cookie(&secret, CK1), "{secret:?}");
+    h.pump_view(|v| is_attempting(v, 1));
+    h.shutdown();
+}
+
+/// T-F1e: a short sleep: wake while the Helper still suspends (`Disconnecting`) sends no
+/// `Connect`; the late `Suspended` sends exactly one, with the cookie.
+#[test]
+fn short_sleep_wake_before_suspend_finishes_resumes() {
+    let p = work();
+    let (fake, mut h, monitor) = sys_harness(
+        connected(P1),
+        Arc::new(TestStore::with(&p, Some(CK1))),
+        Duration::from_secs(10),
+    );
+    monitor.emit(SystemEvent::WillSleep);
+    fake.wait_for("Suspend", 1);
+    publish(&fake, TunnelState::Disconnecting {});
+    h.pump_until(|m| matches!(m, UiMsg::State(TunnelState::Disconnecting {})));
+    monitor.emit(SystemEvent::DidWake);
+    h.pump_view(|v| is_attempting(v, 1));
+    settle(&mut h);
+    assert_eq!(fake.of_kind("Connect").len(), 0);
+    publish(&fake, suspended(P1, W));
+    h.pump_until(|m| matches!(m, UiMsg::State(TunnelState::Suspended { .. })));
+    let (_, secret) = secret_of(&fake, 1);
+    assert!(is_cookie(&secret, CK1), "{secret:?}");
+    settle(&mut h);
+    assert_eq!(fake.of_kind("Connect").len(), 1);
+    h.shutdown();
+}
+
+/// T-G1e: `Cancel reconnect` during a held suspend: the late `Suspended` sends no `Connect`.
+#[test]
+fn cancel_reconnect_during_held_suspend_sends_no_connect() {
+    let p = work();
+    let (fake, mut h, monitor) = sys_harness(
+        connected(P1),
+        Arc::new(TestStore::with(&p, Some(CK1))),
+        Duration::from_secs(10),
+    );
+    monitor.emit(SystemEvent::WillSleep);
+    fake.wait_for("Suspend", 1);
+    publish(&fake, TunnelState::Disconnecting {});
+    h.pump_until(|m| matches!(m, UiMsg::State(TunnelState::Disconnecting {})));
+    monitor.emit(SystemEvent::DidWake);
+    h.pump_view(|v| is_attempting(v, 1));
+    assert_eq!(h.status(), "Reconnecting to Work (attempt 1)…");
+    h.handle(UiMsg::Menu(pid(P1)));
+    h.pump_view(|v| v.is_none());
+    publish(&fake, suspended(P1, W));
+    h.pump_until(|m| matches!(m, UiMsg::State(TunnelState::Suspended { .. })));
+    settle(&mut h);
+    assert_eq!(fake.of_kind("Connect").len(), 0);
+    h.shutdown();
+}
+
+/// §8 sleep during Connecting → `Suspend`; wake → attempt 1.
+#[test]
+fn sleep_during_connecting_then_wake_attempts_1() {
+    let p = work();
+    let (fake, mut h, monitor) = sys_harness(
+        connecting(P1),
+        Arc::new(TestStore::with(&p, None)),
+        Duration::from_secs(10),
+    );
+    monitor.emit(SystemEvent::WillSleep);
+    fake.wait_for("Suspend", 1);
+    publish(&fake, TunnelState::Disconnecting {});
+    publish(&fake, suspended(P1, W));
+    h.pump_until(|m| matches!(m, UiMsg::State(TunnelState::Suspended { .. })));
+    monitor.emit(SystemEvent::DidWake);
+    let (_, secret) = secret_of(&fake, 1);
+    assert!(is_password(&secret), "{secret:?}");
+    h.pump_view(|v| is_attempting(v, 1));
+    h.shutdown();
+}
+
+/// §13 UI thread: the will-sleep handler returns while the `Suspend` reply is held, the main
+/// thread keeps handling messages, and the driver takes `DidWake` meanwhile.
+#[test]
+fn will_sleep_returns_while_the_suspend_reply_is_held() {
+    let p = work();
+    let (fake, mut h, monitor) = sys_harness(
+        connected(P1),
+        Arc::new(TestStore::with(&p, Some(CK1))),
+        Duration::from_secs(10),
+    );
+    fake.hold_replies();
+    monitor.emit(SystemEvent::WillSleep);
+    fake.wait_for("Suspend", 1);
+    // The main thread goes on while the reply is held.
+    assert_eq!(h.handle(UiMsg::Tick), Control::Continue);
+    // The Helper restarted during sleep: `Idle`; the driver is not blocked by the held reply.
+    publish(&fake, TunnelState::Idle {});
+    h.pump_until(|m| matches!(m, UiMsg::State(TunnelState::Idle {})));
+    monitor.emit(SystemEvent::DidWake);
+    fake.wait_for("Connect", 1);
+    fake.release_replies();
+    h.shutdown();
+}
+
+/// §8: the `Suspend` reply doesn't come within the wait → a warning; wake still resumes.
+#[test]
+fn suspend_reply_timeout_logs_a_warning_and_wake_still_resumes() {
+    let logs = ocui_test_support::capture_logs();
+    let p = work();
+    let (fake, mut h, monitor) = sys_harness(
+        connected(P1),
+        Arc::new(TestStore::with(&p, Some(CK1))),
+        Duration::from_millis(200),
+    );
+    fake.hold_replies();
+    monitor.emit(SystemEvent::WillSleep);
+    fake.wait_for("Suspend", 1);
+    let end = Instant::now() + WAIT;
+    while !logs.text().contains("suspend_reply_timeout") {
+        assert!(Instant::now() < end, "{}", logs.text());
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    monitor.emit(SystemEvent::DidWake);
+    fake.wait_for("Connect", 1);
+    fake.release_replies();
+    h.shutdown();
+    let text = logs.text();
+    assert!(text.contains("WARN"), "{text}");
+    for planted in [CK1, PW, "10.0.0.1"] {
+        assert!(!text.contains(planted), "{planted} in {text}");
+    }
+}
+
+/// AC4 / §8 / §13: a debounced change while `Connected` → one `Kick`; two changes within 2 s →
+/// one; a third after the window → a second `Kick`.
+#[test]
+fn network_change_while_connected_sends_one_kick() {
+    let logs = ocui_test_support::capture_logs();
+    let p = work();
+    let (fake, mut h, monitor) = sys_harness(
+        connected(P1),
+        Arc::new(TestStore::with(&p, None)),
+        Duration::from_secs(10),
+    );
+    monitor.emit(path("en0", "192.168.1.1"));
+    monitor.emit(path("en1", "192.168.2.1"));
+    wait_logged(&logs, "network_sample", 2);
+    h.clock.advance(Duration::from_millis(1999));
+    monitor.emit(path("en0", "192.168.3.1"));
+    wait_logged(&logs, "network_sample", 3);
+    settle(&mut h);
+    assert_eq!(fake.of_kind("Kick").len(), 0);
+    h.clock.advance(Duration::from_millis(1));
+    let frames = fake.wait_for("Kick", 1);
+    assert_eq!(&frames[0].raw[..], br#"{"type":"Kick"}"#);
+    settle(&mut h);
+    assert_eq!(fake.of_kind("Kick").len(), 1);
+    monitor.emit(path("en1", "192.168.4.1"));
+    wait_logged(&logs, "network_sample", 4);
+    h.clock.advance(Duration::from_secs(2));
+    fake.wait_for("Kick", 2);
+    h.shutdown();
+}
+
+/// G3 / T-F2d: tunnel or virtual interfaces as primary send no `Kick`; nor does a change with
+/// the Tunnel not connected.
+#[test]
+fn tunnel_interface_change_sends_no_kick() {
+    let logs = ocui_test_support::capture_logs();
+    let p = work();
+    let (fake, mut h, monitor) = sys_harness(
+        connected(P1),
+        Arc::new(TestStore::with(&p, None)),
+        Duration::from_secs(10),
+    );
+    monitor.emit(path("en0", "192.168.1.1"));
+    monitor.emit(path("utun4", "10.0.0.1"));
+    monitor.emit(path("tap0", "10.0.0.1"));
+    wait_logged(&logs, "network_sample", 3);
+    h.clock.advance(Duration::from_secs(3));
+    settle(&mut h);
+    assert_eq!(fake.of_kind("Kick").len(), 0);
+    h.shutdown();
+
+    let (fake, mut h, monitor) = sys_harness(
+        connecting(P1),
+        Arc::new(TestStore::with(&p, None)),
+        Duration::from_secs(10),
+    );
+    monitor.emit(path("en0", "192.168.1.1"));
+    monitor.emit(path("en1", "192.168.1.1"));
+    wait_logged(&logs, "network_sample", 5);
+    h.clock.advance(Duration::from_secs(3));
+    wait_logged(&logs, "kind=\"changed\"", 1);
+    settle(&mut h);
+    assert_eq!(fake.of_kind("Kick").len(), 0);
+    h.shutdown();
+}
+
+/// AC5: a network change while `Waiting` → the attempt at once.
+#[test]
+fn network_change_while_waiting_attempts_now() {
+    let logs = ocui_test_support::capture_logs();
+    let p = work();
+    let fake = FakeHelper::start(Some(connected(P1)));
+    let monitor = FakeMonitor::default();
+    let mut h = harness_full(
+        &fake,
+        vec![p.clone()],
+        Arc::new(TestStore::with(&p, None)),
+        None,
+        W,
+        vec![Box::new(monitor.clone())],
+        Duration::from_secs(10),
+    );
+    h.pump_state();
+    monitor.emit(path("en0", "192.168.1.1"));
+    monitor.emit(path("en1", "192.168.9.1"));
+    wait_logged(&logs, "network_sample", 2);
+    // The window opened at t0 and closes at t0 + 2 s; the drop at t0 + 1 s waits until t0 + 3 s.
+    h.clock.advance(Duration::from_secs(1));
+    let at = h.clock.wall();
+    publish(&fake, exited(P1, net(), at, true));
+    h.pump_view(|v| is_waiting(v, 1));
+    h.clock.advance(Duration::from_secs(1));
+    fake.wait_for("Connect", 1);
+    h.pump_view(|v| is_attempting(v, 1));
+    assert_eq!(fake.of_kind("Kick").len(), 0);
+    h.shutdown();
+}
+
+/// AC6 through the Agent: started offline (first sample: no primary), a drop waits for the
+/// network: no `Connect` until a physical primary is seen for the window, 12 min later; no
+/// give-up.
+#[test]
+fn agent_started_offline_waits_for_network() {
+    let logs = ocui_test_support::capture_logs();
+    let p = work();
+    let (fake, mut h, monitor) = sys_harness(
+        connected(P1),
+        Arc::new(TestStore::with(&p, None)),
+        Duration::from_secs(10),
+    );
+    monitor.emit(no_path());
+    wait_logged(&logs, "network_sample", 1);
+    let at = h.clock.wall();
+    publish(&fake, exited(P1, net(), at, true));
+    h.pump_view(|v| matches!(v, Some(ReconnectView::Offline { attempt: 1, .. })));
+    assert_eq!(h.status(), "Waiting for network — Work");
+    h.clock.advance(Duration::from_mins(12));
+    settle(&mut h);
+    assert_eq!(fake.of_kind("Connect").len(), 0);
+    monitor.emit(path("en0", "192.168.1.1"));
+    wait_logged(&logs, "network_sample", 2);
+    h.clock.advance(Duration::from_secs(2));
+    fake.wait_for("Connect", 1);
+    h.pump_view(|v| is_attempting(v, 1));
+    h.shutdown();
+}
+
+/// Logs of the sleep and network paths carry kinds only.
+#[test]
+fn sleep_and_network_logs_carry_kinds_only() {
+    let logs = ocui_test_support::capture_logs();
+    let p = work();
+    let (fake, mut h, monitor) = sys_harness(
+        connected(P1),
+        Arc::new(TestStore::with(&p, Some(CK1))),
+        Duration::from_secs(10),
+    );
+    monitor.emit(path("en0", "192.168.77.1"));
+    monitor.emit(path("en7", "192.168.88.1"));
+    wait_logged(&logs, "network_sample", 2);
+    h.clock.advance(Duration::from_secs(2));
+    fake.wait_for("Kick", 1);
+    monitor.emit(SystemEvent::WillSleep);
+    fake.wait_for("Suspend", 1);
+    let end = Instant::now() + WAIT;
+    while !(logs.text().contains("suspend_done") && logs.text().contains("kick_done")) {
+        assert!(Instant::now() < end, "{}", logs.text());
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    h.shutdown();
+    let text = logs.text();
+    assert!(text.contains("network_event"), "{text}");
+    for planted in ["en0", "en7", "192.168.77.1", "192.168.88.1", CK1, PW] {
+        assert!(!text.contains(planted), "{planted} in {text}");
+    }
+}
+
+/// Task 013 × 014 (merge with 014): the wake's resume goes through `PinnedProfile` and
+/// `connect_frame`. A suspended Profile with a stored pin resumes with one `Connect` carrying
+/// the pin, announced (`ConnectBuilt`) for its server before the frame; one with no stored pin
+/// sends no `Connect`, reads no secret and gives up with `NoFingerprint`.
+#[test]
+fn wake_resume_needs_a_stored_pin() {
+    for pinned in [true, false] {
+        let p = if pinned { work() } else { work_pinless() };
+        let store = Arc::new(TestStore::with(&p, Some(CK1)));
+        let (fake, mut h, monitor) = sys_harness_with(
+            connected(P1),
+            vec![p.clone()],
+            store.clone(),
+            Duration::from_secs(10),
+        );
+        monitor.emit(SystemEvent::WillSleep);
+        fake.wait_for("Suspend", 1);
+        publish(&fake, TunnelState::Disconnecting {});
+        publish(&fake, suspended(P1, W));
+        h.pump_until(|m| matches!(m, UiMsg::State(TunnelState::Suspended { .. })));
+        monitor.emit(SystemEvent::DidWake);
+        if pinned {
+            h.pump_until(|m| {
+                matches!(m, UiMsg::ConnectBuilt { profile_id, server }
+                    if *profile_id == id(P1) && server == p.fields().server_url())
+            });
+            let frames = fake.wait_for("Connect", 1);
+            match decode_request(&frames[0].raw).unwrap() {
+                Request::Connect { profile, .. } => assert_eq!(
+                    profile.profile().fields().server_fingerprint(),
+                    p.fields().server_fingerprint()
+                ),
+                other => panic!("{other:?}"),
+            }
+        } else {
+            h.pump_view(|v| matches!(v, Some(ReconnectView::GaveUp { .. })));
+            assert_eq!(
+                h.status(),
+                "Error: no server fingerprint stored — gave up after 1 attempt"
+            );
+            h.drain_quiet();
+            assert!(fake.of_kind("Connect").is_empty());
+            assert_eq!(store.gets.load(Ordering::SeqCst), 0, "no Keychain read");
+        }
+        h.shutdown();
+    }
 }

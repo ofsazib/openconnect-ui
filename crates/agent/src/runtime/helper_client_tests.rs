@@ -548,3 +548,28 @@ async fn stream_forwards_otp_requested() {
     assert_eq!(run.rec.delays(), Vec::<Duration>::new());
     run.stop().await;
 }
+
+/// Task 014: `Suspended` and `Kicked` on the stream end it like every other command reply
+/// (`Down`); a `Suspended` state is an ordinary `State`.
+#[test]
+fn stream_step_table_covers_suspend_and_kick_replies() {
+    for reply in [
+        Reply::Suspended {
+            how: ocui_core::ipc::SuspendHow::Hangup,
+        },
+        Reply::Kicked {},
+        Reply::Refused {
+            error: ocui_core::ipc::TunnelError::Busy,
+        },
+    ] {
+        assert!(matches!(step_of(&reply), Step::Down), "{reply:?}");
+    }
+    let state = TunnelState::Suspended {
+        profile_id: ProfileId::parse("3f2b8c1e-9a4d-4b6e-8f10-2a3b4c5d6e7f").unwrap(),
+        at: 1,
+    };
+    assert!(matches!(
+        step_of(&Reply::StateChanged { state }),
+        Step::State
+    ));
+}
