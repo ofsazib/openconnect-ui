@@ -1,6 +1,7 @@
 //! Opens the Profile store at `~/Library/Application Support/<bundle id>/profiles.toml`.
 //! [`data_dir`] names the same directory for the Reconnect policy's cancelled-drop marker
-//! (`reconnect.toml`, task 010).
+//! (`reconnect.toml`, task 010); the app settings (`settings.toml`, task 022,
+//! `crate::app_settings`) are in it too.
 //!
 //! The directory is created with mode 0700 when missing and set to 0700 when it exists with
 //! another mode; a symlink or a non-directory there is refused. Store and directory calls are

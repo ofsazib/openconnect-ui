@@ -20,13 +20,13 @@ an integration or a role. The reviewer checks a `security_sensitive` task agains
   routes, DNS and vpnc-script environment.
 
 Boundaries: Agent (user) ⇄ Helper (root) over the Unix socket; Helper → openconnect (child,
-stdin/stdout); openconnect ⇄ gateway (TLS/DTLS); Agent ⇄ Keychain; Agent ⇄ `profiles.toml`.
+stdin/stdout); openconnect ⇄ gateway (TLS/DTLS); Agent ⇄ Keychain; Agent ⇄ `profiles.toml` and `settings.toml`.
 
 ## Entry points
 
 - Helper Unix socket (every IPC command).
 - openconnect stdout/stderr parsed by the Helper/Agent.
-- `profiles.toml` (and later, imported AnyConnect XML / command lines).
+- `profiles.toml`, `settings.toml` (and later, imported AnyConnect XML / command lines).
 - Keychain items read by the Agent.
 - OS events: network change, sleep/wake, notifications actions.
 - URL scheme and CLI companion (if added later).
@@ -36,7 +36,7 @@ stdin/stdout); openconnect ⇄ gateway (TLS/DTLS); Agent ⇄ Keychain; Agent ⇄
 | Threat | Where | Control (invariant, standard or test) |
 |---|---|---|
 | Spoofing | Helper socket (another local process poses as the Agent); gateway impersonation | Project rule _Helper command set_ (peer UID + code signature check); Server fingerprint pinning with `--servercert` (FR-CERT-001) |
-| Tampering | IPC frames, `profiles.toml`, openconnect output, pushed routes | validate-at-boundary; versioned length-limited IPC with refusal tests; Helper never takes a path, program or free-form argument |
+| Tampering | IPC frames, `profiles.toml`, `settings.toml`, openconnect output, pushed routes | validate-at-boundary; versioned length-limited IPC with refusal tests; Helper never takes a path, program or free-form argument |
 | Repudiation | Connect/disconnect actions | Local Agent and Helper logs with timestamps and Profile ids (no audit-trail decision needed for a single-user app) |
 | Information disclosure | argv/env of openconnect, logs, crash output, IPC errors | Project rule _VPN credentials only in the Keychain_; secure-storage; no-pii-in-logs; no-secrets-in-code; redacted `Debug` tests |
 | Denial of service | Helper socket floods, reconnect storms | Frame size limit, one active Tunnel, Reconnect policy backoff with a give-up limit (FR-RECON-004) |
