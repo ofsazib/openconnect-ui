@@ -20,6 +20,8 @@ task: 012 · branch: task/012-password-prompt-when-none-is-stored-or-authenticat
 | 2026-11-26 19:15 | 4    | task-reviewer (Opus, security)               | PASS                                          |          | 012-log-rev-r1-sec.md   |         | 58 targeted tests + 12 probes; make security exit 0 at a679ca6; N1 store before own Connect `Sent`, N2 late probe after reopen ticks Remember                                                                                                                                                               |
 | 2026-11-26 19:15 | 5    | orchestrator                                 | Changes Requested; round 2 small              |          |                         |         | F1                                                                                                                                                                                                                                                                                                          |
 | 2026-11-26 19:16 | 2    | orchestrator                                 | round 2 In Progress; pre-review `continue`    |          |                         |         |                                                                                                                                                                                                                                                                                                             |
+| 2026-11-26 21:32 | 3    | task-implementer (Opus, fix small, resumed)  | green                                         | 136m     | 012-log-imp-r2.md       | ad7b2af | F1 `Controller::prompt_window_failed()` from tray Err arm (flow test, 3 triggers); N1 start state before `Connecting`; sec N2 new probe id on reopen; lint, fmt, 204 tests, make security green; duration inflated by a runaway recursive `make x` the agent killed                                         |
+| 2026-11-26 21:32 | 4    | orchestrator                                 | pre-review `continue`                         |          |                         |         |                                                                                                                                                                                                                                                                                                             |
 
 ## Decisions
 
@@ -48,3 +50,4 @@ task: 012 · branch: task/012-password-prompt-when-none-is-stored-or-authenticat
 - 012-log-imp-r1.md
 - 012-log-rev-r1.md
 - 012-log-rev-r1-sec.md
+- 012-log-imp-r2.md
