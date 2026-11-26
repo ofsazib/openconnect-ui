@@ -190,7 +190,7 @@ No Agent ⇄ Helper change. In-process messages only: `UiMsg::FirstStateTaken`,
 
 ## Test Table
 
-All `status: planned`. "core" = `crates/core`, "agent" = `crates/agent`.
+Status: every row T1–T31 (with T11b, T19b, T21b–T21d) `pass` at its build commit (`022-log-imp-r1.md` → _Commands run_); T32, T34, T36 `N/A` as written; T33, T35 point to passing rows. The quick final runs on the merged HEAD are pending (origin/dev moved). "core" = `crates/core`, "agent" = `crates/agent`.
 
 | # | source | test (file :: name) | red → green assertion |
 | --- | --- | --- | --- |
