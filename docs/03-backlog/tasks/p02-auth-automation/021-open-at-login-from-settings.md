@@ -31,7 +31,7 @@ what macOS actually has registered.
   `unregister()` on uncheck, `status` read on window open and after every change.
 - Status shown under the checkbox (closed list from `SMAppService.Status`):
   `enabled` → checked; `notRegistered` → unchecked; `requiresApproval` → checked-pending with
-  `Needs approval in System Settings → Login Items` and an `Open Login Items…` button
+  `Needs approval in System Settings > Login Items` (`>`: the bundled egui font has no `→` glyph) and an `Open Login Items…` button
   (`SMAppService.openSystemSettingsLoginItems()`); `notFound` → disabled with `Available in the
 installed app only` (dev runs).
 - A register/unregister error shows inline; the checkbox reverts to the read-back status.

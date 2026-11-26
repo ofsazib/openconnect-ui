@@ -13,6 +13,7 @@ task: 021 · branch: task/021-open-at-login-from-settings · security_sensitive:
 | 2026-11-26 18:09 | 2    | orchestrator                            | plan review wording applied (F2, F3)                                | —        |                         |         | ADR 0006 added, adr_refs [0005, 0006], plan Doc fixes rows |
 | 2026-11-26 18:10 | 2    | task-implementer (Opus, build, resumed) | plan                                                                | 1m       | 021-log-plan.md         | e47a90e | F1 fixed with option A                                     |
 | 2026-11-26 18:12 | 2    | task-reviewer (Opus, plan, resumed)     | plan review: PASS                                                   | 1m       | 021-log-rev-r1-plan2.md |         | F1–F3 closed                                               |
+| 2026-11-26 18:25 | 3    | task-implementer (Opus, build, resumed) | green                                                               | pending  | 021-log-imp-r1.md       | f0f076a | quick; T31 probes recorded                                 |
 
 ## Decisions
 
@@ -23,6 +24,7 @@ task: 021 · branch: task/021-open-at-login-from-settings · security_sensitive:
 - 2026-11-26 18:12 — task doc §8 gains Known limits 2–8 from the plan (plan Doc fixes row, orchestrator edit).
 - 2026-11-26 18:12 — plan review note (agent [lints.clippy] copy can drift from the workspace table): accept — the code review checks the entries match; drift is a lint-coverage risk, not a guard.
 - 2026-11-26 18:12 — plan review note (T31 grep -L is presence only): accept — the compiler does the refusal.
+- 2026-11-26 18:25 — task doc §2 note text `→ Login Items` becomes `> Login Items` (implementer doc-fix row: egui's bundled font has no `→` glyph).
 
 ## Related logs
 
@@ -30,3 +32,4 @@ task: 021 · branch: task/021-open-at-login-from-settings · security_sensitive:
 - 021-log-plan.md
 - 021-log-rev-r1-plan.md
 - 021-log-rev-r1-plan2.md
+- 021-log-imp-r1.md
