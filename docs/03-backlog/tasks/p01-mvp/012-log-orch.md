@@ -13,6 +13,8 @@ task: 012 · branch: task/012-password-prompt-when-none-is-stored-or-authenticat
 | 2026-11-26 18:46 | 2    | task-implementer (Opus, build, resumed) | plan                                          | 2m       | 012-log-plan.md         | 12b6899 | F1 dialog connect no longer sets UserAttempt (single owner); F2 all Connect routes in Siblings + Editing rows for Tunnel states (T59); F3 Return/Escape consumed before widgets; F4 T04b Connected in every phase; F5 log event field table; 2 task-doc rows proposed                                       |
 | 2026-11-26 18:48 | 2    | task-reviewer (Opus, plan, resumed)     | plan review: PASS                             | 1m       | 012-log-rev-r1-plan2.md |         | F1–F5 fixed, F6 applied verbatim; task-doc rows: lines 54–55 accepted, line 60 replaced; KL 2/4 plan-id wording applied by orchestrator                                                                                                                                                                     |
 | 2026-11-26 18:49 | 2    | orchestrator                            | pre-review `continue`                         |          |                         |         | warning: stale branch (15 commits behind origin/dev; task 021 open-at-login touched controller.rs, tray.rs, settings_worker)                                                                                                                                                                                |
+| 2026-11-26 19:07 | 3    | task-implementer (Opus, build, resumed) | partial (origin/dev moved)                    | 19m      | 012-log-imp-r1.md       | acfac73 | built per plan; lint, fmt, changed-file tests (188) + make security green at acfac73; pre-review `merge-dev` (task 021 files); deviation: Quit choice other than Cancel drops the dialog at once (T53)                                                                                                      |
+| 2026-11-26 19:08 | 3    | orchestrator                            | merged origin/dev                             |          |                         | 10d4194 | conflicts in runtime/mod.rs, controller.rs, core lib.rs, settings_view.rs (additive, both kept); password_prompt_flow.rs given `login_item: NoLoginItem` (021's new dep); cargo check + fmt clean; no doubled union-file rows                                                                               |
 
 ## Decisions
 
@@ -32,3 +34,4 @@ task: 012 · branch: task/012-password-prompt-when-none-is-stored-or-authenticat
 - 012-log-plan.md
 - 012-log-rev-r1-plan.md
 - 012-log-rev-r1-plan2.md
+- 012-log-imp-r1.md
