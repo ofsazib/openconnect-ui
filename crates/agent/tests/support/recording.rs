@@ -59,6 +59,7 @@ impl Gate {
 pub struct Recording {
     pub inner: MemoryCredentialStore,
     log: Mutex<Vec<String>>,
+    threads: Mutex<Vec<(&'static str, String)>>,
     fail: Mutex<HashMap<&'static str, CredentialError>>,
     gate: Mutex<Option<(&'static str, Arc<Gate>)>>,
 }
@@ -82,8 +83,14 @@ impl Recording {
     pub fn stall(&self, op: &'static str, gate: Arc<Gate>) {
         *self.gate.lock().unwrap() = Some((op, gate));
     }
+    /// `(op, thread name)` of every call so far (task 012), then clears the list.
+    pub fn take_threads(&self) -> Vec<(&'static str, String)> {
+        std::mem::take(&mut *self.threads.lock().unwrap())
+    }
     fn enter(&self, op: &'static str, entry: String) -> Result<(), CredentialError> {
         self.log.lock().unwrap().push(entry);
+        let name = std::thread::current().name().unwrap_or("").to_owned();
+        self.threads.lock().unwrap().push((op, name));
         let gate = self
             .gate
             .lock()

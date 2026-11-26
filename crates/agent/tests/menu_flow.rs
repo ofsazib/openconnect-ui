@@ -334,7 +334,8 @@ fn idle_click_sends_one_connect_with_password() {
     }
 }
 
-/// T29: no saved password → no frame, the notice.
+/// T29 (changed by task 012 T56): no saved password → no frame; the password prompt opens and
+/// the status line keeps its text.
 #[test]
 fn no_saved_password_sends_nothing() {
     let fake = FakeHelper::start(Some(TunnelState::Idle {}));
@@ -347,7 +348,8 @@ fn no_saved_password_sends_nothing() {
     h.pump_state();
     h.handle(menu(&pid(P1)));
     h.pump_outcome();
-    assert_eq!(h.status(), "No saved password for Work");
+    assert_eq!(h.status(), "Disconnected");
+    assert!(h.ctl().prompt_view().is_some());
     h.shutdown();
     assert!(fake.of_kind("Connect").is_empty());
 }

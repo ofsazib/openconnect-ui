@@ -900,6 +900,112 @@ fn retry_kinds_live_table() {
     assert_eq!(core.stale(), []);
 }
 
+/// A repo defined here (task 012 T57): it lists whatever the test gives it and refuses writes.
+struct ListOnly(Vec<Profile>);
+
+impl ProfileRepo for ListOnly {
+    fn reload(&mut self) -> Result<(), LoadError> {
+        Ok(())
+    }
+    fn list(&self) -> Vec<Profile> {
+        self.0.clone()
+    }
+    fn read_only(&self) -> Option<ReadOnlyCause> {
+        None
+    }
+    fn add(&mut self, _: &ProfileInput) -> Result<ProfileId, StoreError> {
+        Err(StoreError::ReadOnly)
+    }
+    fn add_many(&mut self, _: &[ProfileInput]) -> Result<Vec<ProfileId>, StoreError> {
+        Err(StoreError::ReadOnly)
+    }
+    fn update(&mut self, _: ProfileId, _: &ProfileInput) -> Result<(), StoreError> {
+        Err(StoreError::ReadOnly)
+    }
+    fn delete(&mut self, _: ProfileId) -> Result<(), StoreError> {
+        Err(StoreError::ReadOnly)
+    }
+    fn duplicate(&mut self, _: ProfileId) -> Result<ProfileId, StoreError> {
+        Err(StoreError::ReadOnly)
+    }
+}
+
+/// T57 (task 012 G2, D5): the prompt's `set` runs only while the Profile is listed with the
+/// username it was sent with; a stored item takes its retry entry off the list.
+#[test]
+fn store_password_checks_profile() {
+    use ocui_core::password_prompt::SaveOutcome;
+    let mut repo = TempRepo::new();
+    let id = repo.seed("Work", "alice");
+    let creds = Recording::new();
+    let mut core = WorkerCore::new();
+    // A stale `Password(id, alice)` entry: rename to bob with a failing delete of alice's item,
+    // then back to alice while deletes still fail.
+    creds.fail("delete", CredentialError::Other(-1));
+    core.run(
+        save(
+            Some(id),
+            "Work",
+            "bob",
+            KeychainPlan::DropOld { old: u("alice") },
+        ),
+        &mut repo,
+        creds.as_ref(),
+    );
+    core.run(
+        save(Some(id), "Work", "alice", KeychainPlan::Keep),
+        &mut repo,
+        creds.as_ref(),
+    );
+    assert!(core.stale().contains(&StaleItem::Password(id, u("alice"))));
+    creds.heal();
+    creds.take_log();
+    // Listed with the same username → set, Stored, entry gone.
+    assert_eq!(
+        core.store_password(
+            id,
+            &u("alice"),
+            &pw("PLANTED-pw-012"),
+            &repo,
+            creds.as_ref()
+        ),
+        SaveOutcome::Stored
+    );
+    assert_eq!(creds.take_log(), [call("set", id, Some("alice"))]);
+    assert_eq!(
+        stored(&creds, id, "alice").as_deref(),
+        Some("PLANTED-pw-012")
+    );
+    assert!(!core.stale().contains(&StaleItem::Password(id, u("alice"))));
+    // Username changed → Skipped, no Keychain call.
+    assert_eq!(
+        core.store_password(id, &u("carol"), &pw("x"), &repo, creds.as_ref()),
+        SaveOutcome::Skipped
+    );
+    assert_eq!(creds.take_log(), Vec::<String>::new());
+    // A store error → Failed.
+    creds.fail("set", CredentialError::Locked);
+    assert_eq!(
+        core.store_password(id, &u("alice"), &pw("x"), &repo, creds.as_ref()),
+        SaveOutcome::Failed(CredentialError::Locked)
+    );
+    creds.heal();
+    // Deleted → Skipped.
+    core.run(Job::Delete(id), &mut repo, creds.as_ref());
+    creds.take_log();
+    assert_eq!(
+        core.store_password(id, &u("alice"), &pw("x"), &repo, creds.as_ref()),
+        SaveOutcome::Skipped
+    );
+    // A repo defined here that lists nothing → Skipped; no Keychain call at all.
+    let empty = ListOnly(Vec::new());
+    assert_eq!(
+        core.store_password(id, &u("alice"), &pw("x"), &empty, creds.as_ref()),
+        SaveOutcome::Skipped
+    );
+    assert_eq!(creds.take_log(), Vec::<String>::new());
+}
+
 /// T60 (task 033, §13 "nothing until Import", §2 one save): reads write nothing; `Import`
 /// clash-renames and calls `add_many` once; a refusal writes nothing; no Keychain call; the
 /// log lines carry counts, tags and ids only.
