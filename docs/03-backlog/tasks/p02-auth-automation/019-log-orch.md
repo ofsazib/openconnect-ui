@@ -4,20 +4,22 @@ task: 019 · branch: task/019-store-a-totp-secret-and-answer-the-code-prompt-aut
 
 ## Timeline
 
-| When             | Step | Agent (model, mode)                      | Result                         | Duration | Log                    | Commit  | Note                                                                                                      |
-| ---------------- | ---- | ---------------------------------------- | ------------------------------ | -------- | ---------------------- | ------- | --------------------------------------------------------------------------------------------------------- |
-| 2026-11-27 00:45 | 0    | orchestrator                             | pre-flight OK                  | —        | —                      | —       | 018 Merged to dev; no open PR or task branch                                                              |
-| 2026-11-27 00:45 | 1    | orchestrator                             | branch cut, status In Progress | —        | —                      | —       | from origin/dev (worktree)                                                                                |
-| 2026-11-27 00:56 | 2    | task-implementer (Opus, build, fresh)    | plan                           | 11m      | 019-log-plan.md        | 2312f9d | plan review: yes                                                                                          |
-| 2026-11-27 01:00 | 2    | task-reviewer (Opus, plan)               | plan review: PASS (with edits) | 3m       | 019-log-rev-r1-plan.md | —       | W1–W6 wording applied; Doc fixes 1–8b applied, 23 unchanged                                               |
-| 2026-11-27 01:28 | 3    | task-implementer (Opus, build, resumed)  | partial (origin/dev moved)     | 27m      | 019-log-imp-r1.md      | 271c891 | build done; final writing run skipped                                                                     |
-| 2026-11-27 01:28 | 3    | orchestrator                             | merged origin/dev              | —        | —                      | 6f20024 | clean merge; union files checked, no doubled rows                                                         |
-| 2026-11-27 01:30 | 4    | task-implementer (Sonnet, final-runs)    | green (quick)                  | 2m       | 019-log-imp-r1.md      | 483e4c7 | fmt/clippy/check 0; nextest 341/342, the 1 = KF-003                                                       |
-| 2026-11-27 01:38 | 4    | task-reviewer (Opus, normal)             | FAIL                           | 8m       | 019-log-rev-r1.md      | ae356c6 | F1 HMAC output not zeroized; F2 record guard accepts JSON array; F3 no proptest round trip; F4/F5 wording |
-| 2026-11-27 01:38 | 4    | task-reviewer (Opus, security)           | FAIL                           | 8m       | 019-log-rev-r1-sec.md  | ae356c6 | F1 record guard non-canonical shapes; F2 HMAC output zeroize claim false                                  |
-| 2026-11-27 01:38 | 5    | orchestrator                             | status Changes Requested       | —        | —                      | —       | round 2                                                                                                   |
-| 2026-11-27 01:39 | 2    | orchestrator                             | status In Progress (round 2)   | —        | —                      | —       | pre-review: continue                                                                                      |
-| 2026-11-27 01:45 | 3    | task-implementer (Opus, fix full, fresh) | green                          | pending  | 019-log-imp-r2.md      | 1dc80ba | record decode canonical re-encode check; HMAC output wiped; proptest T52; F5 text                         |
+| When             | Step | Agent (model, mode)                      | Result                                           | Duration | Log                    | Commit  | Note                                                                                                      |
+| ---------------- | ---- | ---------------------------------------- | ------------------------------------------------ | -------- | ---------------------- | ------- | --------------------------------------------------------------------------------------------------------- |
+| 2026-11-27 00:45 | 0    | orchestrator                             | pre-flight OK                                    | —        | —                      | —       | 018 Merged to dev; no open PR or task branch                                                              |
+| 2026-11-27 00:45 | 1    | orchestrator                             | branch cut, status In Progress                   | —        | —                      | —       | from origin/dev (worktree)                                                                                |
+| 2026-11-27 00:56 | 2    | task-implementer (Opus, build, fresh)    | plan                                             | 11m      | 019-log-plan.md        | 2312f9d | plan review: yes                                                                                          |
+| 2026-11-27 01:00 | 2    | task-reviewer (Opus, plan)               | plan review: PASS (with edits)                   | 3m       | 019-log-rev-r1-plan.md | —       | W1–W6 wording applied; Doc fixes 1–8b applied, 23 unchanged                                               |
+| 2026-11-27 01:28 | 3    | task-implementer (Opus, build, resumed)  | partial (origin/dev moved)                       | 27m      | 019-log-imp-r1.md      | 271c891 | build done; final writing run skipped                                                                     |
+| 2026-11-27 01:28 | 3    | orchestrator                             | merged origin/dev                                | —        | —                      | 6f20024 | clean merge; union files checked, no doubled rows                                                         |
+| 2026-11-27 01:30 | 4    | task-implementer (Sonnet, final-runs)    | green (quick)                                    | 2m       | 019-log-imp-r1.md      | 483e4c7 | fmt/clippy/check 0; nextest 341/342, the 1 = KF-003                                                       |
+| 2026-11-27 01:38 | 4    | task-reviewer (Opus, normal)             | FAIL                                             | 8m       | 019-log-rev-r1.md      | ae356c6 | F1 HMAC output not zeroized; F2 record guard accepts JSON array; F3 no proptest round trip; F4/F5 wording |
+| 2026-11-27 01:38 | 4    | task-reviewer (Opus, security)           | FAIL                                             | 8m       | 019-log-rev-r1-sec.md  | ae356c6 | F1 record guard non-canonical shapes; F2 HMAC output zeroize claim false                                  |
+| 2026-11-27 01:38 | 5    | orchestrator                             | status Changes Requested                         | —        | —                      | —       | round 2                                                                                                   |
+| 2026-11-27 01:39 | 2    | orchestrator                             | status In Progress (round 2)                     | —        | —                      | —       | pre-review: continue                                                                                      |
+| 2026-11-27 01:45 | 3    | task-implementer (Opus, fix full, fresh) | green                                            | 6m       | 019-log-imp-r2.md      | 1dc80ba | record decode canonical re-encode check; HMAC output wiped; proptest T52; F5 text                         |
+| 2026-11-27 01:48 | 4    | task-reviewer (Opus, normal)             | FAIL                                             | pending  | 019-log-rev-r2.md      | ef73b14 | F1: 15 G3 sibling rows from r1 have no permanent test (all refused today); r1 F1–F5 / sec F1–F2 fixed     |
+| 2026-11-27 01:48 | 5    | orchestrator                             | status Changes Requested → In Progress (round 3) | —        | —                      | —       | small                                                                                                     |
 
 ## Decisions
 
@@ -47,6 +49,10 @@ task: 019 · branch: task/019-store-a-totp-secret-and-answer-the-code-prompt-aut
 - 2026-11-27 01:45 — round 2 `make security` exit 2 accepted as green: its only failure is KF-004 (gitleaks commit scan on a local task/016 commit, outside this diff, listed in known-failures.md).
 - 2026-11-27 01:45 — task doc KL 7 replaced with the round-1 reviewer's text (normal F1), now true after 1dc80ba.
 - 2026-11-27 01:45 — implementer note: `reconnect/marker.rs`, `ipc/tunnel.rs`, `ipc/wire.rs` use serde-derived Deserialize + deny_unknown_fields and may accept the JSON array form → defer: needs a task (outside 019's scope), listed at hand-off.
+- 2026-11-27 01:48 — round 3 size: small — the only blocking finding is test-only (the code is right; the reviewer probed all 15 rows refused), so it is `small` even though it is in the class of r1 F2 (ORCHESTRATION _Round size_). Resume the same implementer; no approach change; close with a scoped review by the same reviewer.
+- 2026-11-27 01:48 — r2 note: a stored record with non-zero base32 trailing bits is now refused → accept, `encode` never writes one.
+- 2026-11-27 01:48 — r2 note: plan D14 row does not mention the canonical compare → accept, G3 row does.
+- 2026-11-27 01:48 — r2 note: boundaries test red on KF-003 → defer to KF-003's tracking task.
 
 ## Related logs
 
@@ -57,3 +63,4 @@ task: 019 · branch: task/019-store-a-totp-secret-and-answer-the-code-prompt-aut
 - [019-log-rev-r1.md](019-log-rev-r1.md)
 - [019-log-rev-r1-sec.md](019-log-rev-r1-sec.md)
 - [019-log-imp-r2.md](019-log-imp-r2.md)
+- [019-log-rev-r2.md](019-log-rev-r2.md)
