@@ -56,3 +56,13 @@ Files edited: `crates/core/src/{lib.rs,tunnel.rs,ipc/tunnel.rs,ipc/message.rs}`,
 | deviation | T13b: reconnect view rows in a new `ui_model/reconnect_tests.rs` instead of rows inside 009's table tests |
 | `AttemptOutcome` for an encode error | `Failed(Unreachable)` (module table in `runtime/reconnect.rs`); unreachable in practice |
 | merge | origin/dev moved in helper/test-support/packaging/scripts paths; this branch touches `crates/helper/src/tunnel/*` and `crates/helper/tests/subscribe_e2e.rs` only — `git grep 'Exited {\|ChildExited' origin/dev` in the moved paths finds no new constructor (only `crates/helper/src/tunnel/*`, which this branch already changed), so no new-field fixups are expected |
+
+## Final runs (merged HEAD 9679ff2)
+
+| command | exit | SHA |
+| --- | --- | --- |
+| `node scripts/merge-recheck.mjs --pre-review` | 0 (continue) | 9679ff2 |
+| fmt check + clippy -D warnings | 0 | 9679ff2 |
+| nextest core (85), helper (46), agent (73) as above | 0 | 9679ff2 |
+| `make security` | 0 | 9679ff2 |
+| `node scripts/claims-scan.mjs` | 0 (69 lines, all under docs/03-backlog) | 9679ff2 |
