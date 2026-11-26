@@ -30,8 +30,10 @@ notarytool don't exist in a Linux container.
                              platform/ (the only place with OS-specific code), runtime/ (tokio tasks, Helper client)
   crates/helper/             the Helper binary + lib: main.rs, cli.rs, server/ (listener, connection), tunnel/ (the Tunnel actor), platform/
   crates/test-support/       dev-only: capture_logs() for log assertions, the fake-openconnect binary and its FakeDir fixture (package ocui-test-support)
+  crates/it/                 test-only, its own workspace (not built by make check): the make it ocserv client (package ocui-it)
+  tests/it/                  make it fixtures: ocserv Dockerfile and conf, the fixture user, kill-openconnect.sh
   packaging/                 bundle.sh, check-bundle.sh, sign.sh, notarize.sh, entitlements, icon-1024.png
-  scripts/                   check-tools.sh, check-workers.sh, app-test.sh, app-related.mjs, app-security.sh,
+  scripts/                   check-tools.sh, check-workers.sh, app-test.sh, app-related.mjs, app-security.sh, it.sh,
                              tests/ (node --test) (plus the workflow scripts)
   tools.versions             pinned host-tool versions, read by the Makefile and scripts/check-tools.sh
   .config/nextest.toml       nextest profile (JUnit output)
@@ -43,7 +45,7 @@ notarytool don't exist in a Linux container.
 
 ## Ignore rules
 
-`.gitignore`: `/target/`, `/.security-db/`, `/.test-evidence*`, `*.profraw`, `.DS_Store`.
+`.gitignore`: `/target/`, `/crates/it/target/`, `/.security-db/`, `/.test-evidence*`, `*.profraw`, `.DS_Store`.
 
 ## Heavy-run lock
 
