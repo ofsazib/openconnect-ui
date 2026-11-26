@@ -3,7 +3,7 @@ task: 007
 title: [Desktop] Parse openconnect output into Connection state events
 type: Story
 priority: P1
-status: Changes Requested
+status: In Progress
 epic: MVP: menu bar, Profiles, Keychain, connect and auto-reconnect
 parent:
 depends_on: [006]
