@@ -1,12 +1,14 @@
 //! Task 009 T42 (AC10): in debug builds the Helper socket and the lazily opened Keychain store
 //! panic when called on the process's real main thread; task 011 T57 adds the Settings worker's
-//! Profile store calls and `has_password`.
+//! Profile store calls and `has_password`; task 021 T28 adds the login-item adapter's `status`
+//! (the one call that changes nothing if the check were missing).
 //!
 //! `harness = false`: `main` speaks nextest's custom-harness protocol itself. `--list` prints
 //! `off_main_thread_check: test` (nothing with `--ignored`); a positional filter other than
 //! `off_main_thread_check` runs nothing; every other invocation runs the check and exits 0 on
 //! pass, 1 on failure. Release builds have no check: the test prints a skip line and passes.
 
+#![forbid(unsafe_code)]
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -148,6 +150,17 @@ fn check() -> Result<(), String> {
             if !msg.contains("profile store on the main thread") {
                 return Err(format!("store {name}: wrong panic message {msg:?}"));
             }
+        }
+    }
+    // Case `login item` (task 021 T28): `MacLoginItem::status` panics before any OS call.
+    {
+        use ocui_core::login_item::LoginItem as _;
+        let msg = panic_message(|| {
+            let _ = agent::MacLoginItem.status();
+        })
+        .ok_or("login item: no panic on the main thread")?;
+        if !msg.contains("login item on the main thread") {
+            return Err(format!("login item: wrong panic message {msg:?}"));
         }
     }
     let _ = std::panic::take_hook();

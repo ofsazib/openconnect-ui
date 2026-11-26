@@ -459,6 +459,7 @@ pub fn run(opts: TrayOptions) -> Result<u8> {
         profiles_unreadable: opts.profiles_unreadable,
         store,
         profile_repo: opts.profile_repo,
+        login_item: Arc::new(crate::MacLoginItem),
         desktop: Box::new(desktop),
         sink: Arc::new(ProxySink(Mutex::new(proxy.clone()))),
         log_dir: opts.log_dir,

@@ -22,6 +22,9 @@
 //! Keychain check and its `set` after `Connected` go to the `settings-worker` thread; every
 //! Tunnel state, the Helper going down, each click outcome and each Settings result reach it;
 //! the menu's Profile items are frozen while it is open; Quit drops it (nothing is stored).
+//! Login-item calls (status, register, unregister, Open Login Items) run on their own
+//! login-item-worker thread, separate from the Settings worker; results come back as
+//! `UiMsg::LoginItemDone` and are dropped when no Settings window is open (task 021).
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -30,6 +33,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use anyhow::{Context, Result};
 use ocui_core::credentials::CredentialStore;
 use ocui_core::ipc::SocketPath;
+use ocui_core::login_item::LoginItem;
 use ocui_core::password_prompt::{PromptEffect, PromptState, PromptView};
 use ocui_core::profile::{Profile, ProfileId};
 use ocui_core::reconnect::RandomSource;
@@ -47,6 +51,7 @@ use crate::runtime::connect::{
 };
 use crate::runtime::cookies::{CookieKeeper, KeeperCore, KeeperMsg, KeeperSender};
 use crate::runtime::helper_client::{TokioSleeper, subscribe_loop};
+use crate::runtime::login_item_worker::LoginItemWorker;
 use crate::runtime::reconnect::{Clock, DriverDeps, DriverMsg, DriverSender, reconnect_driver};
 use crate::runtime::settings_worker::{ProfileRepo, SettingsWorker};
 use crate::runtime::{UiMsg, UiSink, spawn_traced};
@@ -95,6 +100,8 @@ pub struct ControllerDeps<C: Clock> {
     pub store: Arc<dyn CredentialStore>,
     /// The Profile store, moved to the Settings worker thread.
     pub profile_repo: Box<dyn ProfileRepo>,
+    /// The app's login item, moved to the login-item worker thread (task 021).
+    pub login_item: Arc<dyn LoginItem>,
     /// The main-thread OS side.
     pub desktop: Box<dyn Desktop>,
     /// Where workers send their messages.
@@ -133,6 +140,7 @@ pub struct Controller {
     seen_state: bool,
     settings: Option<SettingsState>,
     worker: Option<SettingsWorker>,
+    login_worker: Option<LoginItemWorker>,
     window_wish: WindowWish,
     last_active: Option<ProfileId>,
     prompt: PromptState,
@@ -167,6 +175,8 @@ impl Controller {
             Arc::clone(&deps.sink),
         )
         .context("cannot start the Settings worker")?;
+        let login_worker = LoginItemWorker::spawn(deps.login_item, Arc::clone(&deps.sink))
+            .context("cannot start the login-item worker")?;
         let keeper_tx = keeper.sender();
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
         let sleeper = TokioSleeper {
@@ -217,6 +227,7 @@ impl Controller {
             seen_state: false,
             settings: None,
             worker: Some(worker),
+            login_worker: Some(login_worker),
             window_wish: WindowWish::None,
             last_active: None,
             prompt: PromptState::new(),
@@ -300,6 +311,10 @@ impl Controller {
                 outcome,
             } => {
                 self.model.on_password_saved(profile_id, outcome);
+                Vec::new()
+            }
+            UiMsg::LoginItemDone(result) => {
+                self.settings_update(SettingsMsg::LoginItemDone(result));
                 Vec::new()
             }
         };
@@ -454,6 +469,12 @@ impl Controller {
                     self.settings = None;
                     self.window_wish = WindowWish::Close;
                 }
+                SettingsEffect::LoginItem(req) => {
+                    let sent = self.login_worker.as_ref().is_some_and(|w| w.send(req));
+                    if !sent {
+                        tracing::error!(event = "login_item_worker_gone");
+                    }
+                }
             }
         }
     }
@@ -590,8 +611,8 @@ impl Controller {
         }
     }
 
-    /// Stops the workers: drops the Settings state and joins the Settings worker (its queued jobs
-    /// run first), ends the subscription, shuts the runtime down (its tasks are dropped,
+    /// Stops the workers: drops the Settings state and joins the Settings worker and then the
+    /// login-item worker (their queued jobs run first), ends the subscription, shuts the runtime down (its tasks are dropped,
     /// with their keeper senders), then drains and joins the cookie keeper, so every queued
     /// cookie delete (the `UserDisconnect` of `Disconnect and Quit`) runs before this returns.
     /// Runs on the main thread at exit; a Keychain prompt raised by a queued delete holds it.
@@ -601,6 +622,9 @@ impl Controller {
         self.settings = None;
         self.prompt.on_quit();
         if let Some(worker) = self.worker.take() {
+            let _ = worker.finish();
+        }
+        if let Some(worker) = self.login_worker.take() {
             let _ = worker.finish();
         }
         if let Some(runtime) = self.runtime.take() {

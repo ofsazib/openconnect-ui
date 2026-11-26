@@ -2,6 +2,7 @@
 //! outcome (to its log file under `$HOME/Library/Logs/<bundle id>/`) with line and field only; a file that fails to load is left as it is. Runs the real
 //! menu-bar loop with `--self-test-quit`, so it needs a logged-in GUI session (`WindowServer`).
 
+#![forbid(unsafe_code)]
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,

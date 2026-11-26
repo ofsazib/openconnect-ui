@@ -8,9 +8,9 @@
 //!
 //! | state | messages that pass | every other message |
 //! | --- | --- | --- |
-//! | busy | `Worker`, `Active`, `CloseRequested`, `Answer(Cancel)`, `Answer(Discard)` | ignored |
-//! | read-only | `Select`, `CloseRequested`, `Answer(Cancel)`, `Answer(Discard)`, `Worker`, `Active` | ignored |
-//! | a prompt is open | `Answer(_)`, `Worker`, `Active` | ignored |
+//! | busy | `Worker`, `Active`, `CloseRequested`, `Answer(Cancel)`, `Answer(Discard)`, `SetOpenAtLogin(_)`, `OpenLoginItems`, `LoginItemDone(_)` | ignored |
+//! | read-only | `Select`, `CloseRequested`, `Answer(Cancel)`, `Answer(Discard)`, `Worker`, `Active`, `SetOpenAtLogin(_)`, `OpenLoginItems`, `LoginItemDone(_)` | ignored |
+//! | a prompt is open | `Answer(_)`, `Worker`, `Active`, `LoginItemDone(_)` | ignored |
 //!
 //! When more than one state holds, a message must pass every one of them (the intersection).
 //!
@@ -24,17 +24,25 @@
 //!
 //! The password typed lives only in [`PasswordBuffer`]; it is cleared after every Save result,
 //! on Revert, on a Profile switch and with the state on close.
+//!
+//! The General section (Open at login, task 021) is a [`LoginItemModel`]: it sends a login-item
+//! call only for a known, toggleable status with nothing in flight, keeps at most one queued
+//! intent, and applies only results that carry its own `WindowEpoch` and in-flight job.
 
 pub mod form;
+pub mod general;
 pub mod password_buffer;
 pub mod text;
 
+#[cfg(test)]
+mod login_tests;
 #[cfg(test)]
 mod tests;
 
 use std::fmt;
 
 use crate::credentials::CredentialError;
+use crate::login_item::{LoginItemRequest, LoginItemResult};
 use crate::profile::{
     LoadError, MAX_PROFILES, Profile, ProfileId, ProfileInput, StoreError, Username,
 };
@@ -43,6 +51,7 @@ pub use form::{
     FormBuffers, FormEdit, FormField, KeychainPlan, PlanInput, PlanKind, Secret, Text, ValidForm,
     keychain_plan, validate,
 };
+pub use general::{GeneralView, LoginItemModel};
 pub use password_buffer::PasswordBuffer;
 
 use form::Fields;
@@ -267,6 +276,12 @@ pub enum SettingsMsg {
     Worker(JobResult),
     /// The active Profile changed (the menu's Tunnel state).
     Active(Option<ProfileId>),
+    /// `Open at login` changed (task 021).
+    SetOpenAtLogin(bool),
+    /// `Open Login Items…`.
+    OpenLoginItems,
+    /// A login-item job's result.
+    LoginItemDone(LoginItemResult),
 }
 
 /// What the caller does after a message (closed list).
@@ -276,6 +291,8 @@ pub enum SettingsEffect {
     Run(Box<Job>),
     /// Close the window (drop the state).
     CloseWindow,
+    /// Send this request to the login-item worker (task 021).
+    LoginItem(LoginItemRequest),
 }
 
 /// The selection.
@@ -360,6 +377,8 @@ pub struct SettingsView {
     pub prompt: Option<PromptView>,
     /// The password field's placeholder.
     pub password_hint: Option<&'static str>,
+    /// The General section (task 021).
+    pub general: GeneralView,
 }
 
 impl SettingsView {
@@ -386,6 +405,7 @@ impl fmt::Debug for SettingsView {
             .field("save", &self.save)
             .field("errors", &self.errors)
             .field("prompt", &self.prompt.is_some())
+            .field("general", &self.general)
             .finish_non_exhaustive()
     }
 }
@@ -405,6 +425,7 @@ pub struct SettingsState {
     prompt: Option<Prompt>,
     busy: bool,
     after_save: Option<After>,
+    login: LoginItemModel,
 }
 
 impl fmt::Debug for SettingsState {
@@ -420,6 +441,7 @@ impl fmt::Debug for SettingsState {
             .field("errors", &self.errors)
             .field("prompt", &self.prompt)
             .field("busy", &self.busy)
+            .field("login", &self.login)
             .finish_non_exhaustive()
     }
 }
@@ -448,7 +470,10 @@ const fn busy_passes(msg: &SettingsMsg) -> bool {
         SettingsMsg::Worker(_)
         | SettingsMsg::Active(_)
         | SettingsMsg::CloseRequested
-        | SettingsMsg::Answer(PromptChoice::Cancel | PromptChoice::Discard) => true,
+        | SettingsMsg::Answer(PromptChoice::Cancel | PromptChoice::Discard)
+        | SettingsMsg::SetOpenAtLogin(_)
+        | SettingsMsg::OpenLoginItems
+        | SettingsMsg::LoginItemDone(_) => true,
         SettingsMsg::Select(_)
         | SettingsMsg::Add
         | SettingsMsg::Duplicate
@@ -470,7 +495,10 @@ const fn read_only_passes(msg: &SettingsMsg) -> bool {
         | SettingsMsg::CloseRequested
         | SettingsMsg::Answer(PromptChoice::Cancel | PromptChoice::Discard)
         | SettingsMsg::Worker(_)
-        | SettingsMsg::Active(_) => true,
+        | SettingsMsg::Active(_)
+        | SettingsMsg::SetOpenAtLogin(_)
+        | SettingsMsg::OpenLoginItems
+        | SettingsMsg::LoginItemDone(_) => true,
         SettingsMsg::Add
         | SettingsMsg::Duplicate
         | SettingsMsg::DeleteClicked
@@ -487,7 +515,10 @@ const fn read_only_passes(msg: &SettingsMsg) -> bool {
 /// `true` when `msg` passes the open-prompt allow-list.
 const fn prompt_passes(msg: &SettingsMsg) -> bool {
     match msg {
-        SettingsMsg::Answer(_) | SettingsMsg::Worker(_) | SettingsMsg::Active(_) => true,
+        SettingsMsg::Answer(_)
+        | SettingsMsg::Worker(_)
+        | SettingsMsg::Active(_)
+        | SettingsMsg::LoginItemDone(_) => true,
         SettingsMsg::Select(_)
         | SettingsMsg::Add
         | SettingsMsg::Duplicate
@@ -498,15 +529,18 @@ const fn prompt_passes(msg: &SettingsMsg) -> bool {
         | SettingsMsg::SetProtocol(_)
         | SettingsMsg::Save
         | SettingsMsg::Revert
-        | SettingsMsg::CloseRequested => false,
+        | SettingsMsg::CloseRequested
+        | SettingsMsg::SetOpenAtLogin(_)
+        | SettingsMsg::OpenLoginItems => false,
     }
 }
 
 impl SettingsState {
-    /// A state over `profiles` (the menu's list) with the active Profile; its first effect is the
-    /// `Load` job (the window re-reads the file when it opens).
+    /// A state over `profiles` (the menu's list) with the active Profile; its effects are the
+    /// `Load` job (the window re-reads the file when it opens) and the login item's status read.
     #[must_use]
     pub fn new(profiles: Vec<Profile>, active: Option<ProfileId>) -> (Self, Vec<SettingsEffect>) {
+        let (login, read) = LoginItemModel::new();
         let mut state = Self {
             profiles: Vec::new(),
             active,
@@ -521,9 +555,16 @@ impl SettingsState {
             prompt: None,
             busy: true,
             after_save: None,
+            login,
         };
         state.set_list(profiles);
-        (state, vec![SettingsEffect::Run(Box::new(Job::Load))])
+        (
+            state,
+            vec![
+                SettingsEffect::Run(Box::new(Job::Load)),
+                SettingsEffect::LoginItem(read),
+            ],
+        )
     }
 
     fn set_list(&mut self, mut list: Vec<Profile>) {
@@ -680,6 +721,9 @@ impl SettingsState {
                 self.active = active;
                 Vec::new()
             }
+            SettingsMsg::SetOpenAtLogin(on) => login_effect(self.login.on_set(on)),
+            SettingsMsg::OpenLoginItems => login_effect(self.login.on_open_login_items()),
+            SettingsMsg::LoginItemDone(r) => login_effect(self.login.on_result(r)),
         }
     }
 
@@ -1096,8 +1140,14 @@ impl SettingsState {
             note: (existing.is_some() && existing == self.active).then_some(text::ACTIVE_NOTE),
             prompt,
             password_hint: (self.status == PasswordStatus::Stored).then_some(text::STORED_HINT),
+            general: self.login.view(),
         }
     }
+}
+
+/// The effect of a login-item request, if any.
+fn login_effect(req: Option<LoginItemRequest>) -> Vec<SettingsEffect> {
+    req.map(SettingsEffect::LoginItem).into_iter().collect()
 }
 
 /// The banner of a failed Keychain step of a Save (closed table).

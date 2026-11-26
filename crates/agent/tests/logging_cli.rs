@@ -1,6 +1,7 @@
 //! The Agent's log file end to end: `agent --ping-helper` against a socket nobody serves (exit 1,
 //! no GUI needed), with `HOME` set to a temp dir.
 
+#![forbid(unsafe_code)]
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,

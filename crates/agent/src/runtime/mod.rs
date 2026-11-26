@@ -5,6 +5,7 @@ pub mod connect;
 pub mod cookies;
 pub mod helper_client;
 pub mod lazy_store;
+pub mod login_item_worker;
 pub mod marker_file;
 pub mod reconnect;
 pub mod settings_worker;
@@ -57,6 +58,8 @@ pub enum UiMsg {
         /// The outcome.
         outcome: ocui_core::password_prompt::SaveOutcome,
     },
+    /// The login-item worker finished a job (task 021).
+    LoginItemDone(ocui_core::login_item::LoginItemResult),
 }
 
 /// Where workers send [`UiMsg`]s: the event-loop proxy in the app, a channel in tests.

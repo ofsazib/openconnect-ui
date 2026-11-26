@@ -2,6 +2,8 @@
 //! Helper's version, 1 when it can't be reached); 2 for bad flags (clap, and in release builds
 //! `--socket` without `--ping-helper`), before logging starts.
 
+#![forbid(unsafe_code)]
+
 use std::process::ExitCode;
 
 use clap::Parser;

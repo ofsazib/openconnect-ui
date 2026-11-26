@@ -7,6 +7,7 @@
 //! `main_thread_check --exact --nocapture`, plain `cargo test`) runs the check and exits 0 on
 //! pass, 1 on failure. Release builds have no check: the test prints a skip line and passes.
 
+#![forbid(unsafe_code)]
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,

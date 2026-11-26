@@ -23,11 +23,12 @@ crates/core     ← no OS crates, #![forbid(unsafe_code)]
   tunnel        the Helper's Tunnel state machine (Idle → Starting → Running → Stopping → Exited/Idle), pure
   openconnect/  argument builder (never takes a secret) and output/log parser
   credentials/  the Keychain port (`CredentialStore`), `Password`, the account-name rule, an in-memory fake
+  login_item    the login-item port (`LoginItem`), SMAppService status and error kinds, the worker rules
   ports/        traits: Notifier, NetworkEvents, PowerEvents, TunnelRunner, Clock
 crates/agent    → core          (user process, main-thread event loop)
   ui/           tray + muda menu, egui windows, rendered from one state value
   runtime/      tokio tasks: Helper client, Reconnect policy driver, event fan-in
-  platform/     macOS adapters for the ports (security-framework, objc2, SystemConfiguration)
+  platform/     macOS adapters for the ports (security-framework, objc2 incl. ServiceManagement, SystemConfiguration)
 crates/helper   → core          (root LaunchDaemon)
   server/       socket listener, peer check, command dispatch
   platform/     TunnelRunner adapter: spawns pinned openconnect, writes secrets to stdin, signals

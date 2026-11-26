@@ -49,6 +49,22 @@ impl Desktop for FakeDesktop {
     }
 }
 
+/// A login item these tests never touch (no Settings window opens its worker's calls).
+struct NoLoginItem;
+
+impl ocui_core::login_item::LoginItem for NoLoginItem {
+    fn status(&self) -> isize {
+        0
+    }
+    fn register(&self) -> Result<(), ocui_core::login_item::LoginItemError> {
+        Ok(())
+    }
+    fn unregister(&self) -> Result<(), ocui_core::login_item::LoginItemError> {
+        Ok(())
+    }
+    fn open_login_items(&self) {}
+}
+
 struct ChanSink(Mutex<Sender<UiMsg>>);
 
 impl UiSink for ChanSink {
@@ -99,6 +115,7 @@ fn harness(initial: TunnelState) -> H {
         clock: agent::runtime::reconnect::SystemClock,
         random: Box::new(agent::runtime::reconnect::StdRandom::new()),
         marker_dir: None,
+        login_item: Arc::new(NoLoginItem),
     })
     .unwrap();
     let mut h = H {
