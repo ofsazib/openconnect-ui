@@ -19,7 +19,7 @@ use ocui_test_support::fake::{FAKE_WAIT, FakeDir};
 use tokio::sync::broadcast::error::{RecvError, TryRecvError};
 
 use super::{Subscription, TeardownTimers, TunnelConfig, TunnelHandle, spawn};
-use crate::platform::openconnect::verify_in;
+use crate::platform::openconnect::verify_in_unhurried;
 use crate::platform::process::TUNNEL_PATH;
 
 const PW: &str = "PLANTED-pw-006 x";
@@ -70,7 +70,7 @@ struct H {
 
 fn config_for(fake: &FakeDir, timers: TeardownTimers) -> TunnelConfig {
     let pins = fake.pins();
-    TunnelConfig::new(Arc::new(move || verify_in(&pins, me())), timers)
+    TunnelConfig::new(Arc::new(move || verify_in_unhurried(&pins, me())), timers)
 }
 
 fn start(modes: &[&str], timers: TeardownTimers) -> H {
