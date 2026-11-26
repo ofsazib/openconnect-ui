@@ -3,7 +3,7 @@ task: 019
 title: [Desktop] Store a TOTP secret and answer the code prompt automatically
 type: Story
 priority: P2
-status: Ready
+status: In Progress
 epic: MFA, SSO, launch at login, Trusted networks, split tunnel
 parent:
 depends_on: [018]
