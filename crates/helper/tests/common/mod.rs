@@ -19,6 +19,12 @@ use tempfile::TempDir;
 /// Upper bound for any single wait in these tests (a safety net, not a timing assumption).
 pub const WAIT: Duration = Duration::from_secs(10);
 
+/// The `--version` deadline, in seconds, of a Helper started by [`Helper::start_with_pins`]: 60 s,
+/// the same value as the unit tests' `NO_LOAD_DEADLINE`, so a fake slowed by a loaded host
+/// (coverage on) still answers in time. A blocking fake still ends in `VersionTimeout`; the 5 s
+/// deadline has its own tests (`platform/openconnect_tests.rs`).
+pub const NO_LOAD_DEADLINE_SECS: &str = "60";
+
 pub fn helper_bin() -> &'static str {
     env!("CARGO_BIN_EXE_helper")
 }
@@ -322,10 +328,16 @@ pub fn connect_body(password: &str) -> String {
 }
 
 impl Helper {
-    /// Starts a Helper whose Tunnel verifies `pins` (debug-build `--test-openconnect-dir`).
+    /// Starts a Helper whose Tunnel verifies `pins` (debug-build `--test-openconnect-dir`) with
+    /// the [`NO_LOAD_DEADLINE_SECS`] `--version` deadline in place of the 5 s one.
     pub fn start_with_pins(pins: &Path, extra: &[&str]) -> Helper {
         let pins = pins.to_str().unwrap().to_owned();
-        let mut args = vec!["--test-openconnect-dir", pins.as_str()];
+        let mut args = vec![
+            "--test-openconnect-dir",
+            pins.as_str(),
+            "--test-version-deadline-secs",
+            NO_LOAD_DEADLINE_SECS,
+        ];
         args.extend_from_slice(extra);
         Helper::start(&args)
     }

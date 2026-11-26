@@ -59,6 +59,11 @@ const CHOWN: &str = r#"#!/bin/bash
 printf '%s\n' "$*" >> "$STUB_CHOWN_LOG"
 "#;
 
+/// The `--version` limit, in seconds, of [`Env::install_args`]: 60 s, so a fake slowed by a loaded
+/// host still answers in time. The script's 5 s limit has its own tests
+/// (`install_version_deadline_refuses_and_kills_the_fake`).
+const NO_LOAD_WAIT: &str = "60";
+
 /// The default fake openconnect.
 const FAKE_OC: &str = "#!/bin/bash\nprintf 'OpenConnect version v9.21\\n'\n";
 const FAKE_SCRIPT: &str = "#!/bin/sh\n# fake vpnc-script\nexit 0\n";
@@ -252,7 +257,15 @@ impl Env {
             .unwrap()
     }
 
+    /// [`Env::install_args_default_wait`] plus `--test-version-wait` [`NO_LOAD_WAIT`].
     fn install_args(&self) -> Vec<String> {
+        let mut args = self.install_args_default_wait();
+        args.extend(["--test-version-wait".into(), NO_LOAD_WAIT.into()]);
+        args
+    }
+
+    /// The install arguments with the script's own 5 s `--version` limit: for the deadline tests.
+    fn install_args_default_wait(&self) -> Vec<String> {
         vec![
             "install".into(),
             "--bundle-id".into(),
@@ -917,7 +930,7 @@ fn refused_inputs_exit_2_and_change_nothing() {
     let v = |a: &[&str]| -> Vec<String> { a.iter().map(|x| (*x).to_owned()).collect() };
 
     let user = As::User;
-    let cases: Vec<(&str, Vec<String>, As<'_>, &str)> = vec![
+    let mut cases: Vec<(&str, Vec<String>, As<'_>, &str)> = vec![
         ("no subcommand", vec![], user, "missing subcommand"),
         (
             "unknown subcommand",
@@ -1139,12 +1152,124 @@ fn refused_inputs_exit_2_and_change_nothing() {
             "run it with sudo",
         ),
         (
+            "--test-version-wait, user, no --prefix",
+            v(&[
+                "install",
+                "--bundle-id",
+                ID,
+                "--helper-bin",
+                &h,
+                "--test-version-wait",
+                "60",
+            ]),
+            user,
+            "--test-version-wait needs --prefix",
+        ),
+        (
+            "--test-version-wait, root, no --prefix",
+            v(&[
+                "install",
+                "--bundle-id",
+                ID,
+                "--helper-bin",
+                &h,
+                "--test-version-wait",
+                "60",
+            ]),
+            As::Root(Some("501")),
+            "--test-version-wait needs --prefix",
+        ),
+        (
+            "--test-version-wait, user --dry-run, no --prefix",
+            v(&[
+                "install",
+                "--bundle-id",
+                ID,
+                "--helper-bin",
+                &h,
+                "--dry-run",
+                "--test-version-wait",
+                "60",
+            ]),
+            user,
+            "--test-version-wait needs --prefix",
+        ),
+        (
+            "--test-version-wait missing value",
+            {
+                let mut a = install(&p, &h);
+                a.push("--test-version-wait".into());
+                a
+            },
+            user,
+            "missing value for --test-version-wait",
+        ),
+        (
+            "repeated --test-version-wait",
+            {
+                let mut a = install(&p, &h);
+                a.extend(
+                    ["--test-version-wait", "60", "--test-version-wait", "60"].map(str::to_owned),
+                );
+                a
+            },
+            user,
+            "repeated option: --test-version-wait",
+        ),
+        (
+            "--test-version-wait on uninstall",
+            v(&[
+                "uninstall",
+                "--bundle-id",
+                ID,
+                "--prefix",
+                &p,
+                "--test-version-wait",
+                "60",
+            ]),
+            user,
+            "unknown option for uninstall: --test-version-wait",
+        ),
+        (
+            "--test-version-wait=60",
+            {
+                let mut a = install(&p, &h);
+                a.push("--test-version-wait=60".into());
+                a
+            },
+            user,
+            "unknown option: --test-version-wait=60",
+        ),
+        (
+            "--test-version-wait before the subcommand",
+            {
+                let mut a = v(&["--test-version-wait", "60"]);
+                a.extend(install(&p, &h));
+                a
+            },
+            user,
+            "unknown subcommand: --test-version-wait",
+        ),
+        (
             "user uninstall without --prefix",
             v(&["uninstall", "--bundle-id", ID]),
             user,
             "run it with sudo",
         ),
     ];
+    for (name, bad) in [
+        ("--test-version-wait 4", "4"),
+        ("--test-version-wait 121", "121"),
+        ("--test-version-wait 05", "05"),
+        ("--test-version-wait 0", "0"),
+        ("--test-version-wait abc", "abc"),
+        ("--test-version-wait empty", ""),
+        ("--test-version-wait -5", "-5"),
+    ] {
+        let mut a = install(&p, &h);
+        a.extend(["--test-version-wait".to_owned(), bad.to_owned()]);
+        cases.push((name, a, user, "invalid --test-version-wait"));
+    }
     let before = env.snapshot();
     for (name, args, who, want) in cases {
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
@@ -1278,14 +1403,6 @@ fn install_refuses_missing_or_wrong_openconnect() {
             not_v9,
         ),
         (
-            "sleeps 10 s",
-            Box::new(|e: &Env| {
-                e.fake_runs("printf 'OpenConnect version v9.21\\n'; /bin/sleep 10");
-                vec![]
-            }),
-            "did not finish within 5 s",
-        ),
-        (
             "vpnc-script missing",
             Box::new(|e: &Env| {
                 fs::remove_file(e.brew().join("etc/vpnc/vpnc-script")).unwrap();
@@ -1416,8 +1533,9 @@ fn install_refuses_missing_or_wrong_openconnect() {
             let label = format!("{name} (dry run {dry})");
             assert_eq!(out.status.code(), Some(2), "{label}: {}", stderr(&out));
             assert!(stderr(&out).contains(want), "{label}: {}", stderr(&out));
+            // Far below the 60 s `--test-version-wait`: no row waits on the version limit.
             assert!(
-                start.elapsed() < std::time::Duration::from_secs(8),
+                start.elapsed() < std::time::Duration::from_secs(30),
                 "{label}: slow"
             );
             assert_eq!(env.snapshot(), before, "{label}: the tree changed");
@@ -1428,6 +1546,109 @@ fn install_refuses_missing_or_wrong_openconnect() {
             assert!(env.take_chown().is_empty(), "{label}: chown was called");
             assert_eq!(env.stage_dirs(), 0, "{label}: the staging dir is left");
         }
+    }
+}
+
+/// Kills the `sleep 3600` a timed-out fake forked, when the test ends (also on a failed assert).
+struct KillOnDrop(PathBuf);
+
+impl Drop for KillOnDrop {
+    fn drop(&mut self) {
+        if let Some(pid) = fs::read_to_string(&self.0)
+            .ok()
+            .and_then(|t| t.trim().parse::<i32>().ok())
+        {
+            let _ = nix::sys::signal::kill(
+                nix::unistd::Pid::from_raw(pid),
+                nix::sys::signal::Signal::SIGKILL,
+            );
+        }
+    }
+}
+
+/// §13.7 (task 005.01): with the script's own 5 s limit, a `--version` that blocks is refused at
+/// the limit (exit 2, "did not finish within 5 s", ≥ 5 s and < 30 s), changes nothing, and the
+/// fake (one pid through `env -i` and `exec`) is killed and reaped. The "forks a child" row: the
+/// refusal still comes at the limit; the child is not killed by the script (known limit) and the
+/// test kills it. Both under `--dry-run` too. The hold (3600 s) can't end inside any load.
+#[test]
+fn install_version_deadline_refuses_and_kills_the_fake() {
+    for forks in [false, true] {
+        for dry in [false, true] {
+            let env = Env::new();
+            let vpid = env.tmp.path().join("vpid");
+            let gpid = env.tmp.path().join("gpid");
+            let _guard = KillOnDrop(gpid.clone());
+            let child = if forks {
+                format!("/bin/sleep 3600 & echo $! > '{}'; ", gpid.display())
+            } else {
+                String::new()
+            };
+            env.fake_runs(&format!(
+                "echo $$ > '{}'; {child}printf 'OpenConnect version v9.21\\n'; exec /bin/sleep 3600",
+                vpid.display()
+            ));
+            let before = env.snapshot();
+            let mut args = env.install_args_default_wait();
+            if dry {
+                args.push("--dry-run".into());
+            }
+            let args: Vec<&str> = args.iter().map(String::as_str).collect();
+            let label = format!("forks {forks}, dry run {dry}");
+            let start = std::time::Instant::now();
+            let out = env.run(&args, As::User, &[]);
+            let took = start.elapsed();
+            assert_eq!(out.status.code(), Some(2), "{label}: {}", stderr(&out));
+            assert!(
+                stderr(&out).contains("did not finish within 5 s"),
+                "{label}: {}",
+                stderr(&out)
+            );
+            assert!(
+                took >= std::time::Duration::from_secs(5),
+                "{label}: {took:?}"
+            );
+            assert!(
+                took < std::time::Duration::from_secs(30),
+                "{label}: {took:?}"
+            );
+            assert_eq!(env.snapshot(), before, "{label}: the tree changed");
+            assert!(
+                env.take_launchctl().is_empty(),
+                "{label}: launchctl was called"
+            );
+            assert_eq!(env.stage_dirs(), 0, "{label}: the staging dir is left");
+            let pid: i32 = fs::read_to_string(&vpid).unwrap().trim().parse().unwrap();
+            assert_eq!(
+                nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid), None),
+                Err(nix::errno::Errno::ESRCH),
+                "{label}: the timed-out fake {pid} still runs"
+            );
+        }
+    }
+}
+
+/// T9 (task 005.01): a `--version` that takes 7 s (past the script's own 5 s limit) installs
+/// under [`Env::install_args`]'s 60 s `--test-version-wait`. Red without it: exit 2 "did not
+/// finish within 5 s".
+#[test]
+fn slow_version_within_test_wait_installs() {
+    let env = Env::new();
+    env.fake_runs("/bin/sleep 7; printf 'OpenConnect version v9.21\\n'");
+    assert_exit(&env.install(As::User), 0);
+    assert_installed_tree(&env);
+}
+
+/// T7 (task 005.01): `--test-version-wait` accepts both ends, 5 and 120, with `--prefix`.
+#[test]
+fn test_version_wait_bounds() {
+    for wait in ["5", "120"] {
+        let env = Env::new();
+        let mut args = env.install_args_default_wait();
+        args.extend(["--test-version-wait".to_owned(), wait.to_owned()]);
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        assert_exit(&env.run(&args, As::User, &[]), 0);
+        assert_installed_tree(&env);
     }
 }
 

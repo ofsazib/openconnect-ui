@@ -215,6 +215,24 @@ fn valid_connect_through_the_socket() {
     stop(helper, &fake);
 }
 
+/// T8 (task 005.01): a `--version` that takes 7 s (past the 5 s production deadline) still
+/// connects through `Helper::start_with_pins`, whose test deadline is 60 s. Red without that
+/// deadline: `Refused { OpenconnectUnavailable { VersionTimeout } }`. The reply wait is 90 s, past
+/// the 60 s deadline, so this test adds no load-sensitive wait of its own.
+#[test]
+fn slow_version_within_test_deadline_connects() {
+    let fake = FakeDir::new(&["version-slow"]);
+    let helper = Helper::start_with_pins(&fake.pins(), &[]);
+    let mut s = helper.session();
+    s.set_read_timeout(Some(Duration::from_secs(90))).unwrap();
+    assert_eq!(call(&mut s, &connect_body(PW)), Some(connecting()));
+    s.set_read_timeout(Some(WAIT)).unwrap();
+    let _ = fake.wait_for("ready");
+    assert_eq!(fake.version_runs(), 1);
+    assert_eq!(fake.spawned().len(), 1);
+    stop(helper, &fake);
+}
+
 /// T43: 10 overlapping `Connect`s: 9 refused while verify is held, then one `Connecting`.
 #[test]
 fn ten_concurrent_connects_spawn_once() {
