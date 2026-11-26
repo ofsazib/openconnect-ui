@@ -138,6 +138,14 @@ openconnect path>` (SIGKILL: SIGTERM would log the session off; a step `make it`
   16. A SIGKILL to `scripts/it.sh`, or a cleanup whose `it-preflight --disconnect-own` fails
       (Helper unreachable, a foreign state), leaves the test Tunnel up; the script names it and the
       fix (start OpenConnect UI and Disconnect, or `make helper-install`).
+  17. The after-hook reads `Status`, then sends a `Disconnect` that names no Profile; a user who
+      connects in that gap loses their Tunnel (the class of limit 9; review r1-sec N2).
+  18. `kill-openconnect.sh` accepts `/` and `/.` as a path; harmless because `make it` always
+      passes the pinned constant (review r1-sec N3).
+  19. The gitleaks path allow-list exempts the whole `tests/it/ocserv/it-user.env` from every rule;
+      only `fixture::parse` limits what that file may hold (review r1-sec N4).
+  20. The Dockerfile pin check (G6) allows `openssl s_client`: outbound traffic during the build,
+      not a package install (review r1-sec N5).
 
 ## 8b. Hostile shapes
 

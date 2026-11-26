@@ -11,3 +11,5 @@ pr:
 | 1     | task-implementer | Sonnet | final-runs (resumed)   | blocked           | 25,578  | 3         | 0m 58s   |
 | 1     | task-implementer | Opus   | build (post-merge fix) | partial           | 373,678 | 24        | 6m 12s   |
 | 1     | task-implementer | Opus   | build (post-merge fix) | green             | 393,399 | 18        | 2m 51s   |
+| 1     | task-reviewer    | Opus   | normal                 | FAIL              | 166,862 | 63        | 6m 57s   |
+| 1     | task-reviewer    | Opus   | security               | FAIL              | 132,637 | 53        | 8m 24s   |

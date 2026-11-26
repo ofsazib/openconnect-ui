@@ -19,6 +19,10 @@ task: 016 · branch: task/016-ocserv-integration-test-target-make-it · security
 | 2026-11-27 00:45 | 4    | task-implementer (Opus, build, resumed)        | partial                        | 6m 12s   | 016-log-imp-r1.md       | a0f1f07 | semgrep fixed (scoped `nosemgrep` on ocserv CMD + guard; clap argv; tempfile); `make security` 0; `make test` refused by run-level hook; `make it` rows human                                                        |
 | 2026-11-27 00:45 | 4    | orchestrator                                   | merge origin/dev               |          |                         | f3c3f18 | `--pre-review` merge-dev (task 018 OTP); known-failures conflict → dev's KF-003 row kept (same failure); crates/it fails to compile on new `AwaitingOtp` / `ProvideOtp` / `OtpRequested` → build implementer resumed |
 | 2026-11-27 00:49 | 4    | task-implementer (Opus, build, resumed)        | green                          | 2m 51s   | 016-log-imp-r1.md       | 60bec17 | task 018 variants classified explicitly (765c4c1); crates/it checks, it-* node tests, `make security` 0                                                                                                              |
+| 2026-11-27 00:58 | 4    | task-reviewer (Opus, normal)                   | FAIL                           | 6m 57s   | 016-log-rev-r1.md       |         | F1 kill-script charset check passes non-ASCII under a UTF-8 locale (needs permanent test); F2 [process] plan Test table                                                                                              |
+| 2026-11-27 00:58 | 4    | task-reviewer (Opus, security)                 | FAIL                           | 8m 24s   | 016-log-rev-r1-sec.md   |         | F1 G6 bypass: blank line in a continuation splits an instruction (docker-build reproduced unpinned install; needs permanent test)                                                                                    |
+| 2026-11-27 00:58 | 5    | orchestrator                                   | `Changes Requested`            |          | 016-log-proc-r1.md      |         | round 1 FAIL; F2 [process] closed by the orchestrator                                                                                                                                                                |
+| 2026-11-27 00:58 | 2    | orchestrator                                   | `In Progress`                  |          |                         |         | round 2 (full, approach: change)                                                                                                                                                                                     |
 
 ## Decisions
 
@@ -34,6 +38,11 @@ task: 016 · branch: task/016-ocserv-integration-test-target-make-it · security
 - 2026-11-27 00:45 — my KF-003 row dropped in favour of task 018's identical KF-003 on dev.
 - 2026-11-27 00:49 — Doc fixes row applied: task doc §2 Scenarios line names the OTP handling (task 018 merge).
 - 2026-11-27 00:49 — security pass: yes — the task adds guards (G1–G6: busy refusal, label-scoped cleanup, prerequisites, own-Tunnel teardown, kill pattern, image pins) and a semgrep exemption.
+- 2026-11-27 00:58 — r1 F2 [process] (item 5) closed: plan Test table AC6 row → pass (765c4c1), three task-018 rows added (016-log-proc-r1.md).
+- 2026-11-27 00:58 — round 2 size `full`: both blocking findings are guard bypasses (G5 kill-script charset, G6 Dockerfile pins). First bypass of each guard → `approach: change` (safe by construction or a closed list whose default refuses).
+- 2026-11-27 00:58 — round 2 implementer: fresh Opus (mode fix) — the build implementer's context is well past 150k tokens.
+- 2026-11-27 00:58 — notes, normal r1: N1 `--docker-timeout` leading zero — accept (the Makefile never passes it); N2 blocking reads in async test code — accept (tiny fixture reads); N3 `cookie_rejected_then_password` may be rejected by the earlier clean Disconnect — accept, flagged for the first human `make it` run (hand-off); N4 impl-log wording on `cargo deny --config` — accept (behaviour right).
+- 2026-11-27 00:58 — notes, security r1: N1 `sudo -v` timestamp outlives the run — accept, fixed in round 2 (`sudo -k` in `cleanup`); N2 Status→Disconnect gap, N3 `/` and `/.` paths, N4 whole-file gitleaks exemption, N5 `openssl s_client` — accept, written as task doc Known limits 17–20 (guard/secret notes).
 
 ## Related logs
 
@@ -42,3 +51,6 @@ task: 016 · branch: task/016-ocserv-integration-test-target-make-it · security
 - [016-log-rev-r1-plan.md](016-log-rev-r1-plan.md)
 - [016-log-rev-r1-plan2.md](016-log-rev-r1-plan2.md)
 - [016-log-imp-r1.md](016-log-imp-r1.md)
+- [016-log-rev-r1.md](016-log-rev-r1.md)
+- [016-log-rev-r1-sec.md](016-log-rev-r1-sec.md)
+- [016-log-proc-r1.md](016-log-proc-r1.md)
