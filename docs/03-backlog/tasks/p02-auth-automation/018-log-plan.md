@@ -621,3 +621,38 @@ built in _Plan fix 3_.
 | 7 Doc fixes | pass | `grep -rn "10 KiB\|80 chars\|cut to 80\|015" docs/03-backlog/tasks/p02-auth-automation/018-ask*.md docs/01-technical-specs README.md`: §8 l.105, §8b, KL9, §9b l.150 above; app.md / README name no label length or notice table |
 | 8 Outbound order | N/A | no outbound call |
 | 9 Stale text | pass | D15's "N/A" (l.28) and _Plan fix 3_'s "D15 stays N/A" are superseded by this section |
+
+## Fix Round 3
+
+Review: `018-log-rev-r2.md` (F1 blocking, guard). Orchestrator's ruling: the guard's default
+branch refuses; an armed line always yields a `Prompt`; KL18, task doc l.36 and KL12 stay as
+written.
+
+### F1 — approach: safe by construction
+
+| item | decision |
+| --- | --- |
+| rule broken | `general.md` _Guards_ rule 5: a guard's default branch refuses; `PromptTracker::take` dropped an armed line whose label filtered to nothing (`label?` after `reset`), so no `Prompt`, no refusal, the run hung `Connecting` |
+| class | a guard drops input it can't render instead of refusing it |
+| fix | `Prompt.label: Option<OtpLabel>`. `take` returns `None` only when not armed; an armed line always gives `Some(Prompt)`; label `None` → kind `Other` (set in `take`, not left to `of_line`) |
+| machine | the one answering cell matches `(PromptKind::Code, Some(label)) if first_code_prompt`; every other pair (incl. `Code` with no label, built only in a test) takes the `_` branch → `self_teardown` with the recorded failure, else `UnexpectedPrompt`; nothing written |
+| label on refusal | never shown: the label's only consumer is `Effect::RequestOtp`; the `_` branch drops it; the Helper's `unexpected_prompt` log carries the kind only |
+| other paths armed line → `Signal::Prompt` | `OutputParser::take_prompt`: `prompts.as_mut()?` is `None` only on stdout, which is never armed (`prompt_armed` false); `drain`: the stall timer is set after every read while armed and `take_prompt` runs on expiry (no other drop); `forward` drops only after the actor's receiver is gone; machine `Starting` marks `prompted` for every prompt; `Stopping` / `Idle` / `Exited` ignore it (already ending). No other None/drop branch |
+| doc claims | task doc l.36, KL12, KL18 now hold for the empty-label shapes (no text change) |
+
+### Test Table additions (round 3)
+
+| source | test | red / green | status |
+| --- | --- | --- | --- |
+| r2 F1 (needs permanent test) | `openconnect::prompt::tests::armed_line_with_empty_label_still_refused` | reviewer's probe as written: 3 lines → armed, `take` is `Some`, kind ≠ `Code`; red with the old drop (checked: FAIL on `unwrap`), green after | pass |
+| r2 F1 class | `openconnect::prompt::tests::armed_line_empty_label_siblings` | 9 shapes (`\t`×1100+`Password:`, U+200B×400+`Password:`, `0xFF`×1100+`code:`, `ESC[`+`0`×1100+`Password:`, `ESC[1:`, `ESC[1: `, `ESC[`+`0`×50+`:`, `\t`×1024+`Verification code:`, `0xFF`×20+`ESC[`+`0xFF`×20+`:`) × 1/7/whole reads → one prompt, label `None`, kind `Other`, line ended, no second prompt; beside rows: `\t`×1000+`Password:` → `SecretField` label `Password:`, `\t`×1019+`code:` → `Code` label `code:`, `ESC[1m code:` → `Code`; red with the old drop (checked: FAIL) | pass |
+| r2 F1 machine default branch | `tunnel_otp_tests::prompt_without_label_refused` | label `None` × each of the 5 kinds (incl. `Code`, built in the test) in the answering cell → `teardown`, no `RequestOtp`, `Exited{UnexpectedPrompt}`; after `AuthFailed` → `Exited{AuthFailed}` | pass |
+| r2 F1 actor | `tunnel::tests::otp_tests::empty_label_prompts_refused` | the review's 5 hang shapes through the real fake → 0 `OtpRequested`, `Exited{UnexpectedPrompt}`, stdin = password line only | pass |
+
+### Self-review (round 3)
+
+| item | result | evidence |
+| --- | --- | --- |
+| 1 Guards | pass | default refusal: `take`'s `None => PromptKind::Other`; machine `_ =>` arm; tested with constructs built in the tests above |
+| 4 Tests | pass | rows above |
+| 7 Doc fixes | pass | no task-doc change: l.36, KL12, KL18 hold; `prompt.rs` / `tunnel.rs` module docs state the rule |
