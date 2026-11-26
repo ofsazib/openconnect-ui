@@ -2,13 +2,15 @@
 //!
 //! Reading parses the text into toml's spanned table (`toml::de::DeTable`) and walks it against
 //! closed key lists: top level `schema_version` and `profile`; in each `[[profile]]` table the
-//! eight keys of [`PROFILE_KEYS`]. Any other key fails with [`LoadError::UnknownKey`]. Values go
+//! nine keys of [`PROFILE_KEYS`] (`schema_version = 2`) or the eight of [`PROFILE_KEYS_V1`]
+//! (`schema_version = 1`, migrated: every Profile gets `auth = "password"`, task 020). Any other
+//! key fails with [`LoadError::UnknownKey`]. Values go
 //! through [`ProfileFields::parse`] and [`ProfileId::parse`]. Errors carry line numbers, field
 //! names, reasons and ids, and no value from the file (toml's own error messages are dropped,
 //! since they quote the source); an unknown key's name is kept only under the rule on
 //! [`LoadError`].
 //!
-//! Writing serialises a private struct holding exactly those keys.
+//! Writing serialises a private struct holding exactly the v2 keys (`auth` on every Profile).
 
 use std::collections::HashSet;
 use std::ops::Range;
@@ -21,8 +23,22 @@ use super::field::{Field, Reason};
 use super::model::{Profile, ProfileFields, ProfileId, ProfileInput};
 use super::{MAX_FILE_BYTES, MAX_PROFILES, SCHEMA_VERSION};
 
-/// The keys of a `[[profile]]` table (closed list).
-pub const PROFILE_KEYS: [Field; 8] = [
+/// The keys of a `[[profile]]` table of a `schema_version = 2` file (closed list).
+pub const PROFILE_KEYS: [Field; 9] = [
+    Field::Id,
+    Field::Name,
+    Field::ServerUrl,
+    Field::Protocol,
+    Field::Auth,
+    Field::Username,
+    Field::AuthGroup,
+    Field::ReconnectTimeoutSecs,
+    Field::ServerFingerprint,
+];
+
+/// The keys of a `[[profile]]` table of a `schema_version = 1` file (closed list): the v2 keys
+/// without `auth`.
+pub const PROFILE_KEYS_V1: [Field; 8] = [
     Field::Id,
     Field::Name,
     Field::ServerUrl,
@@ -232,7 +248,7 @@ pub fn decode(bytes: &[u8]) -> Result<Vec<Profile>, LoadError> {
         Int::Fits(v) => Some(v),
         Int::TooBig => None,
     };
-    migrate(version, doc, &lines, lines.of(&schema.span()))?;
+    let keys = migrate(version, doc, &lines, lines.of(&schema.span()))?;
     let Some(profile) = profile else {
         return Ok(Vec::new());
     };
@@ -253,7 +269,7 @@ pub fn decode(bytes: &[u8]) -> Result<Vec<Profile>, LoadError> {
         let DeValue::Table(table) = item.get_ref() else {
             return Err(wrong(&item.span()));
         };
-        let (p, id_line, name_line) = decode_profile(table, &lines, lines.of(&item.span()))?;
+        let (p, id_line, name_line) = decode_profile(table, keys, &lines, lines.of(&item.span()))?;
         if !ids.insert(p.id()) {
             return Err(LoadError::DuplicateId {
                 line: id_line,
@@ -271,35 +287,39 @@ pub fn decode(bytes: &[u8]) -> Result<Vec<Profile>, LoadError> {
     Ok(out)
 }
 
-/// The schema hook: version 1 is read as is; every other version is refused. A migration for an
-/// older version goes here as its own arm.
+/// The schema hook (closed): version 2 is read as is with [`PROFILE_KEYS`]; version 1 is
+/// migrated, read with [`PROFILE_KEYS_V1`] (an `auth` key is unknown there) and every Profile
+/// gets `auth = "password"` (the default of an absent `auth`); every other version is refused.
+/// Returns the Profile key list of the version. A migration for another older version goes here
+/// as its own arm.
 fn migrate(
     version: Option<i64>,
     doc: &DeTable<'_>,
     lines: &Lines<'_>,
     line: usize,
-) -> Result<(), LoadError> {
-    match version {
-        Some(SCHEMA_VERSION) => {
-            for (key, _) in entries(doc) {
-                match key.get_ref().as_ref() {
-                    "schema_version" | "profile" => {}
-                    other => {
-                        return Err(LoadError::UnknownKey {
-                            line: lines.of(&key.span()),
-                            key: safe_key(other),
-                        });
-                    }
-                }
+) -> Result<&'static [Field], LoadError> {
+    let keys: &'static [Field] = match version {
+        Some(SCHEMA_VERSION) => &PROFILE_KEYS,
+        Some(1) => &PROFILE_KEYS_V1,
+        _ => return Err(LoadError::UnsupportedSchemaVersion { line }),
+    };
+    for (key, _) in entries(doc) {
+        match key.get_ref().as_ref() {
+            "schema_version" | "profile" => {}
+            other => {
+                return Err(LoadError::UnknownKey {
+                    line: lines.of(&key.span()),
+                    key: safe_key(other),
+                });
             }
-            Ok(())
         }
-        _ => Err(LoadError::UnsupportedSchemaVersion { line }),
     }
+    Ok(keys)
 }
 
 fn decode_profile(
     table: &DeTable<'_>,
+    keys: &[Field],
     lines: &Lines<'_>,
     table_line: usize,
 ) -> Result<(Profile, usize, usize), LoadError> {
@@ -307,8 +327,9 @@ fn decode_profile(
     let mut id_raw: Option<(&str, usize)> = None;
     let mut seen: Vec<(Field, usize)> = Vec::new();
     for (key, value) in entries(table) {
-        let field = PROFILE_KEYS
-            .into_iter()
+        let field = keys
+            .iter()
+            .copied()
             .find(|f| f.key() == key.get_ref().as_ref())
             .ok_or_else(|| LoadError::UnknownKey {
                 line: lines.of(&key.span()),
@@ -332,6 +353,7 @@ fn decode_profile(
             Field::Name => s.clone_into(&mut input.name),
             Field::ServerUrl => s.clone_into(&mut input.server_url),
             Field::Protocol => input.protocol = Some(s.to_owned()),
+            Field::Auth => input.auth = Some(s.to_owned()),
             Field::Username => s.clone_into(&mut input.username),
             Field::AuthGroup => input.auth_group = Some(s.to_owned()),
             Field::ServerFingerprint => input.server_fingerprint = Some(s.to_owned()),
@@ -379,6 +401,7 @@ struct Record<'a> {
     name: &'a str,
     server_url: &'a str,
     protocol: &'a str,
+    auth: &'a str,
     username: &'a str,
     #[serde(skip_serializing_if = "Option::is_none")]
     auth_group: Option<&'a str>,
@@ -393,8 +416,8 @@ struct Record<'a> {
 #[error("cannot write profiles.toml")]
 pub struct EncodeError;
 
-/// Writes Profiles as `profiles.toml` text: `schema_version = 1`, then one `[[profile]]` table
-/// per Profile holding only the keys of [`PROFILE_KEYS`].
+/// Writes Profiles as `profiles.toml` text: `schema_version = 2`, then one `[[profile]]` table
+/// per Profile holding only the keys of [`PROFILE_KEYS`] (`auth` on every Profile).
 ///
 /// # Errors
 ///
@@ -411,6 +434,7 @@ pub fn encode(profiles: &[Profile]) -> Result<String, EncodeError> {
                     name: f.name().as_str(),
                     server_url: f.server_url().as_str(),
                     protocol: f.protocol().as_str(),
+                    auth: f.auth().as_str(),
                     username: f.username().as_str(),
                     auth_group: f.auth_group().map(super::text::AuthGroup::as_str),
                     reconnect_timeout_secs: f

@@ -7,6 +7,10 @@ rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[package.metadata.app]
+# The platform::sso tests run the fake-openconnect binary (task 020).
+test-uses-bins = ["ocui-test-support"]
+
 [dependencies]
 ocui-core.workspace = true
 anyhow.workspace = true
@@ -23,6 +27,7 @@ accesskit_winit.workspace = true
 # platform::power: the NSWorkspace sleep/wake observer's block (task 014, ADR 0007).
 block2.workspace = true
 core-foundation.workspace = true
+exacl.workspace = true
 # platform::files: the cancelled-drop marker's open flags (O_NOFOLLOW, O_NONBLOCK; task 010 r2 F1).
 nix.workspace = true
 egui-wgpu.workspace = true
@@ -44,6 +49,7 @@ system-configuration.workspace = true
 wgpu.workspace = true
 
 [dev-dependencies]
+ocui-core = { workspace = true, features = ["test-builders"] }
 egui_kittest.workspace = true
 ocui-test-support.workspace = true
 tempfile.workspace = true

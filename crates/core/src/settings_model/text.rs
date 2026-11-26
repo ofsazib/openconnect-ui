@@ -17,6 +17,9 @@ pub const AT_CAP: &str = "At most 100 Profiles";
 pub const DISCONNECT_FIRST: &str = "Disconnect first";
 /// The password field's placeholder while a password is stored.
 pub const STORED_HINT: &str = "••••••••";
+/// The note of the disabled `Single sign-on (browser)` choice, and the inline text of an `sso`
+/// Profile with another protocol (task 020).
+pub const SSO_ANYCONNECT_ONLY: &str = "Single sign-on is supported for AnyConnect only";
 /// The first new-Profile name.
 pub const NEW_PROFILE: &str = "New Profile";
 
@@ -56,6 +59,7 @@ pub const fn field_text(field: FormField, reason: Reason) -> &'static str {
         Reason::UnclosedBracket => "Missing \"]\"",
         Reason::BadPort => "Port must be 1–65535",
         Reason::BadPath => "The path holds a character that is not allowed",
+        Reason::NotSupported => SSO_ANYCONNECT_ONLY,
     }
 }
 

@@ -20,6 +20,7 @@ fn entry(i: &str, name: &str) -> ProfileEntry {
     ProfileEntry {
         id: id(i),
         name: ProfileName::try_from(name).unwrap(),
+        auth: crate::profile::Auth::Password,
     }
 }
 
@@ -562,4 +563,39 @@ fn begin_prompt_connect_in_suspended() {
         }));
         assert_eq!(m.begin_prompt_connect(id(P1)), None, "{st:?}");
     }
+}
+
+/// T33 (AC8): no password prompt for an SSO Profile, from an `AuthFailed` exit after its menu
+/// Connect (source 2) or a `GaveUp{AuthFailed}` view (source 3).
+#[test]
+fn no_password_prompt_for_sso() {
+    let t = Instant::now();
+    let p = ProfileId::parse(P1).unwrap();
+    let sso = ProfileEntry {
+        id: p,
+        name: crate::profile::ProfileName::try_from("Work").unwrap(),
+        auth: crate::profile::Auth::Sso,
+    };
+    let mut m = UiModel::new(vec![sso], false, t);
+    m.on_state(TunnelState::Idle {}, t, 0);
+    let c = match m.on_click(MenuId::Profile(p), t).as_slice() {
+        [Effect::Connect(_, c)] => *c,
+        other => panic!("{other:?}"),
+    };
+    m.on_connect_outcome(c, ConnectOutcome::Sent);
+    m.on_state(TunnelState::Connecting { profile_id: p }, t, 0);
+    let exit = TunnelState::Exited {
+        profile_id: p,
+        reason: ExitReason::AuthFailed,
+        at: 0,
+        was_connected: false,
+    };
+    assert_eq!(m.on_state(exit, t, 0), vec![]);
+    assert_eq!(
+        m.on_reconnect(Some(ReconnectView::GaveUp {
+            reason: GiveUpReason::AuthFailed,
+            attempts: 1
+        })),
+        vec![]
+    );
 }

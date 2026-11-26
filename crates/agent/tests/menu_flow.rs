@@ -11,6 +11,12 @@
 
 #[path = "support/fake_helper.rs"]
 mod fake_helper;
+#[path = "support/launcher.rs"]
+#[allow(
+    dead_code,
+    reason = "the support module is shared with reconnect_flow, which uses the rest"
+)]
+mod launcher;
 #[path = "support/notifier.rs"]
 mod notifier;
 
@@ -274,6 +280,8 @@ fn harness_notified(
         monitors: Vec::new(),
         suspend_wait: Duration::from_secs(10),
         notifier: notifier.boxed(),
+        launcher: launcher::FakeLauncher::new(),
+        sso_deadline: std::time::Duration::from_secs(300),
     })
     .unwrap();
     Harness {

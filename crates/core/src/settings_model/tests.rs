@@ -217,6 +217,7 @@ fn save_valid_new_emits_one_job() {
             auth_group: None,
             reconnect_timeout_secs: None,
             server_fingerprint: None,
+            auth: Some("password".into()),
         }
     );
     assert_eq!(plan.kind(), PlanKind::Keep);
@@ -1512,4 +1513,101 @@ fn save_fingerprint_plan() {
     set_field(&mut s, FormField::Server, "vpn2.example.com");
     set_field(&mut s, FormField::Username, "carol");
     assert_eq!(save_plan(&mut s), FingerprintPlan::Keep);
+}
+
+fn sso_profile(i: &str, name: &str, user: &str) -> Profile {
+    let mut input = profile(i, name, user).fields().to_input();
+    input.auth = Some("sso".into());
+    Profile::new(id(i), ProfileFields::parse(&input).unwrap())
+}
+
+/// T38 (AC2, task 020): the Authentication choice by protocol: enabled with `AnyConnect`; for
+/// every other protocol disabled with the note, `SetAuth(Sso)` ignored; leaving `AnyConnect`
+/// while SSO is chosen sets it back to Password.
+#[test]
+fn auth_choice_by_protocol() {
+    use crate::profile::{Auth, Protocol};
+    let mut s = opened(&work(), P1, PasswordStatus::NotStored);
+    let v = s.view();
+    assert_eq!(v.auth.choice, Auth::Password);
+    assert!(v.auth.sso_enabled);
+    assert_eq!(v.auth.note, None);
+    for p in Protocol::ALL
+        .into_iter()
+        .filter(|p| *p != Protocol::Anyconnect)
+    {
+        let mut s = opened(&work(), P1, PasswordStatus::NotStored);
+        s.update(SettingsMsg::SetProtocol(p));
+        let v = s.view();
+        assert!(!v.auth.sso_enabled, "{p:?}");
+        assert_eq!(
+            v.auth.note,
+            Some("Single sign-on is supported for AnyConnect only"),
+            "{p:?}"
+        );
+        s.update(SettingsMsg::SetAuth(Auth::Sso));
+        assert_eq!(s.view().auth.choice, Auth::Password, "{p:?}");
+    }
+    s.update(SettingsMsg::SetAuth(Auth::Sso));
+    assert_eq!(s.view().auth.choice, Auth::Sso);
+    s.update(SettingsMsg::SetProtocol(Protocol::Gp));
+    assert_eq!(s.view().auth.choice, Auth::Password);
+    assert_eq!(s.form().fields.protocol, Protocol::Gp);
+}
+
+/// T39 (AC8, task 020): an SSO form hides the password rows, never edits or validates a
+/// password, and saves `auth = "sso"`.
+#[test]
+fn sso_hides_password_rows() {
+    use crate::profile::Auth;
+    let mut s = opened(&work(), P1, PasswordStatus::Stored);
+    assert!(s.view().password_rows);
+    assert!(s.view().forget);
+    s.update(SettingsMsg::SetRemember(true));
+    type_password(&mut s, PW);
+    s.update(SettingsMsg::SetAuth(Auth::Sso));
+    let v = s.view();
+    assert!(!v.password_rows);
+    assert!(!v.remember);
+    assert!(!v.password);
+    assert!(!v.forget);
+    assert!(matches!(s.edit().password, Secret::Show(b) if b.is_empty()));
+    assert_eq!(s.edit().auth, Auth::Sso);
+    let valid = validate(s.form()).ok().unwrap();
+    assert!(valid.password.is_none());
+    assert_eq!(valid.input.auth.as_deref(), Some("sso"));
+    s.update(SettingsMsg::ForgetClicked);
+    assert!(s.view().prompt.is_none(), "Forget is refused for SSO");
+}
+
+/// T40 (§8, task 020): switching a saved Profile from Password to SSO forgets its password
+/// (`Forget` of the saved username; the cookie stays); SSO to SSO keeps; a new SSO Profile
+/// keeps.
+#[test]
+fn switch_to_sso_forgets_password() {
+    use crate::profile::{Auth, Username};
+    let mut s = opened(&work(), P1, PasswordStatus::Stored);
+    s.update(SettingsMsg::SetAuth(Auth::Sso));
+    let (_, input, plan) = save_job(&mut s);
+    assert_eq!(input.auth.as_deref(), Some("sso"));
+    assert_eq!(
+        plan.kind(),
+        PlanKind::Forget {
+            old: Username::try_from("alice").unwrap()
+        }
+    );
+    let list = vec![sso_profile(P1, "Work", "alice"), profile(P2, "Home", "bob")];
+    let mut s = opened(&list, P1, PasswordStatus::NotStored);
+    assert_eq!(s.view().auth.choice, Auth::Sso);
+    s.edit();
+    if let Text::Edit(b) = s.edit().name {
+        b.push('2');
+    }
+    let (_, _, plan) = save_job(&mut s);
+    assert_eq!(plan.kind(), PlanKind::Keep);
+    assert_eq!(
+        sso_keychain_plan(None, None).kind(),
+        PlanKind::Keep,
+        "a new Profile"
+    );
 }

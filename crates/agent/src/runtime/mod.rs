@@ -11,6 +11,7 @@ pub mod otp;
 pub mod probe;
 pub mod reconnect;
 pub mod settings_worker;
+pub mod sso;
 pub mod system;
 
 use std::io::Write;
@@ -92,6 +93,9 @@ pub enum UiMsg {
     Otp(ocui_core::otp_prompt::OtpMsg),
     /// The code dialog's `ProvideOtp` ended (task 018).
     OtpSent(ocui_core::otp_prompt::OtpOutcome),
+    /// The SSO sign-in of this click started its process (task 020; sent by `sso::sso_task`
+    /// only).
+    SignInStarted(ClickId),
 }
 
 /// Where workers send [`UiMsg`]s: the event-loop proxy in the app, a channel in tests.

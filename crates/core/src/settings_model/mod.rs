@@ -49,13 +49,13 @@ use crate::credentials::CredentialError;
 use crate::import::{ImportError, ImportReport, ImportSource};
 use crate::login_item::{LoginItemRequest, LoginItemResult};
 use crate::profile::{
-    Fingerprint, LoadError, MAX_PROFILES, Profile, ProfileId, ProfileInput, ServerUrl, StoreError,
-    Username,
+    Auth, Fingerprint, LoadError, MAX_PROFILES, Profile, ProfileId, ProfileInput, Protocol,
+    ServerUrl, StoreError, Username,
 };
 
 pub use form::{
     FormBuffers, FormEdit, FormField, KeychainPlan, PlanInput, PlanKind, Secret, Text, ValidForm,
-    keychain_plan, validate,
+    keychain_plan, sso_keychain_plan, validate,
 };
 pub use general::{GeneralView, LoginItemModel};
 pub use import::{
@@ -345,8 +345,12 @@ pub enum SettingsMsg {
     ClearFingerprint,
     /// `Remember password` changed.
     SetRemember(bool),
-    /// The protocol drop-down changed.
+    /// The protocol drop-down changed. A protocol other than `AnyConnect` also sets the
+    /// Authentication choice back to `Password` (task 020).
     SetProtocol(crate::profile::Protocol),
+    /// The Authentication choice changed (task 020); `Sso` is ignored while the protocol isn't
+    /// `AnyConnect`.
+    SetAuth(crate::profile::Auth),
     /// `Save` (or Return in the form).
     Save,
     /// `Revert`.
@@ -418,6 +422,18 @@ pub struct PromptView {
     pub default: PromptChoice,
 }
 
+/// The Authentication choice as the window draws it (task 020).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AuthView {
+    /// The choice shown.
+    pub choice: Auth,
+    /// `Single sign-on (browser)` can be chosen: the fields are enabled and the protocol is
+    /// `AnyConnect`.
+    pub sso_enabled: bool,
+    /// [`text::SSO_ANYCONNECT_ONLY`] while the protocol isn't `AnyConnect`.
+    pub note: Option<&'static str>,
+}
+
 /// What the window draws.
 #[derive(Clone, PartialEq, Eq)]
 #[allow(
@@ -439,6 +455,11 @@ pub struct SettingsView {
     pub delete: bool,
     /// The text fields and the protocol drop-down.
     pub fields: bool,
+    /// The Authentication choice (task 020).
+    pub auth: AuthView,
+    /// The password rows (`Remember password`, the password, `Forget password`) are drawn: the
+    /// Authentication choice is `Password` (task 020). They are hidden for SSO.
+    pub password_rows: bool,
     /// `Remember password`.
     pub remember: bool,
     /// The password field.
@@ -498,6 +519,7 @@ impl fmt::Debug for SettingsView {
             .field("duplicate", &self.duplicate)
             .field("delete", &self.delete)
             .field("fields", &self.fields)
+            .field("auth", &self.auth)
             .field("save", &self.save)
             .field("errors", &self.errors)
             .field("prompt", &self.prompt.is_some())
@@ -583,6 +605,7 @@ const fn busy_passes(msg: &SettingsMsg) -> bool {
         | SettingsMsg::ClearFingerprint
         | SettingsMsg::SetRemember(_)
         | SettingsMsg::SetProtocol(_)
+        | SettingsMsg::SetAuth(_)
         | SettingsMsg::Save
         | SettingsMsg::Revert
         | SettingsMsg::Answer(PromptChoice::Save | PromptChoice::Confirm) => false,
@@ -617,6 +640,7 @@ const fn read_only_passes(msg: &SettingsMsg) -> bool {
         | SettingsMsg::ClearFingerprint
         | SettingsMsg::SetRemember(_)
         | SettingsMsg::SetProtocol(_)
+        | SettingsMsg::SetAuth(_)
         | SettingsMsg::Save
         | SettingsMsg::Revert
         | SettingsMsg::Answer(PromptChoice::Save | PromptChoice::Confirm) => false,
@@ -640,6 +664,7 @@ const fn prompt_passes(msg: &SettingsMsg) -> bool {
         | SettingsMsg::ClearFingerprint
         | SettingsMsg::SetRemember(_)
         | SettingsMsg::SetProtocol(_)
+        | SettingsMsg::SetAuth(_)
         | SettingsMsg::Save
         | SettingsMsg::Revert
         | SettingsMsg::CloseRequested
@@ -666,6 +691,7 @@ const fn sheet_passes(msg: &SettingsMsg) -> bool {
         | SettingsMsg::ClearFingerprint
         | SettingsMsg::SetRemember(_)
         | SettingsMsg::SetProtocol(_)
+        | SettingsMsg::SetAuth(_)
         | SettingsMsg::Save
         | SettingsMsg::Revert
         | SettingsMsg::CloseRequested
@@ -795,7 +821,55 @@ impl SettingsState {
     }
 
     fn password_enabled(&self) -> bool {
-        self.fields_enabled() && self.form.remember
+        self.password_rows() && self.form.remember
+    }
+
+    /// `SetProtocol`: a protocol other than `AnyConnect` also sets the choice back to
+    /// `Password` (task 020).
+    fn set_protocol(&mut self, p: Protocol) {
+        if self.fields_enabled() {
+            self.form.fields.protocol = p;
+            if p != Protocol::Anyconnect {
+                self.form.fields.auth = Auth::Password;
+            }
+        }
+    }
+
+    /// `SetAuth` (task 020): `Sso` only with `AnyConnect`; choosing it clears a typed password.
+    fn set_auth(&mut self, a: Auth) {
+        if self.fields_enabled()
+            && (a == Auth::Password || self.form.fields.protocol == Protocol::Anyconnect)
+        {
+            self.form.fields.auth = a;
+            if a == Auth::Sso {
+                self.form.password.clear();
+            }
+        }
+    }
+
+    /// `Forget password`: a selected saved Profile with a password status other than
+    /// `NotStored`, editable, whose choice is `Password` (task 020).
+    fn forget_enabled(&self) -> bool {
+        self.editable()
+            && self.selected_id().is_some()
+            && self.form.fields.auth == Auth::Password
+            && self.status != PasswordStatus::NotStored
+    }
+
+    /// The Authentication choice as the window draws it (task 020).
+    fn auth_view(&self) -> AuthView {
+        let anyconnect = self.form.fields.protocol == Protocol::Anyconnect;
+        AuthView {
+            choice: self.form.fields.auth,
+            sso_enabled: self.fields_enabled() && anyconnect,
+            note: (!anyconnect).then_some(text::SSO_ANYCONNECT_ONLY),
+        }
+    }
+
+    /// The password rows (`Remember password`, the password, `Forget password`) are shown and
+    /// enabled only while the fields are and the Authentication choice is `Password` (task 020).
+    fn password_rows(&self) -> bool {
+        self.fields_enabled() && self.form.fields.auth == Auth::Password
     }
 
     /// Applies `msg` (filtered by the module's allow-lists) and returns the effects.
@@ -821,6 +895,7 @@ impl SettingsState {
             }
             SettingsMsg::ForgetClicked => {
                 if let Some(id) = self.selected_id()
+                    && self.form.fields.auth == Auth::Password
                     && self.status != PasswordStatus::NotStored
                 {
                     self.prompt = Some(Prompt::ConfirmForget(id));
@@ -843,9 +918,11 @@ impl SettingsState {
                 Vec::new()
             }
             SettingsMsg::SetProtocol(p) => {
-                if self.fields_enabled() {
-                    self.form.fields.protocol = p;
-                }
+                self.set_protocol(p);
+                Vec::new()
+            }
+            SettingsMsg::SetAuth(a) => {
+                self.set_auth(a);
                 Vec::new()
             }
             SettingsMsg::Save => {
@@ -1063,16 +1140,25 @@ impl SettingsState {
             Some(Selected::New) => (SaveTarget::New, None),
             None => return Vec::new(),
         };
-        let keychain = keychain_plan(
-            PlanInput {
-                old: old.as_ref(),
-                new: &self.form.fields.username,
-                remember: self.form.remember,
-                baseline_remember: self.baseline_remember,
-                status: self.status,
-            },
-            valid.password,
-        );
+        let keychain = match self.form.fields.auth {
+            Auth::Password => keychain_plan(
+                PlanInput {
+                    old: old.as_ref(),
+                    new: &self.form.fields.username,
+                    remember: self.form.remember,
+                    baseline_remember: self.baseline_remember,
+                    status: self.status,
+                },
+                valid.password,
+            ),
+            Auth::Sso => {
+                let saved = match self.selected {
+                    Some(Selected::Existing(id)) => self.profile(id).map(|p| p.fields().auth()),
+                    _ => None,
+                };
+                sso_keychain_plan(old.as_ref(), saved)
+            }
+        };
         self.errors.clear();
         self.banner = None;
         self.busy = true;
@@ -1365,9 +1451,11 @@ impl SettingsState {
             duplicate: editable && existing.is_some() && !at_cap,
             delete: editable && existing.is_some() && !delete_active,
             fields,
-            remember: fields,
+            auth: self.auth_view(),
+            password_rows: self.form.fields.auth == Auth::Password,
+            remember: self.password_rows(),
             password: self.password_enabled(),
-            forget: editable && existing.is_some() && self.status != PasswordStatus::NotStored,
+            forget: self.forget_enabled(),
             clear_fingerprint: fields && self.form.fields.fingerprint.is_some(),
             save: fields && dirty,
             revert: fields && dirty,

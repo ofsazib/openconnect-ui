@@ -20,7 +20,8 @@ an integration or a role. The reviewer checks a `security_sensitive` task agains
   routes, DNS and vpnc-script environment.
 
 Boundaries: Agent (user) ⇄ Helper (root) over the Unix socket; Helper → openconnect (child,
-stdin/stdout); openconnect ⇄ gateway (TLS/DTLS); Agent ⇄ Keychain; Agent ⇄ `profiles.toml`.
+stdin/stdout); Agent → openconnect `--authenticate` (child, as the user, stdout only; task 020,
+SSO); openconnect ⇄ gateway (TLS/DTLS); Agent ⇄ Keychain; Agent ⇄ `profiles.toml`.
 
 ## Entry points
 

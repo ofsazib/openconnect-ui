@@ -539,6 +539,7 @@ fn build(w: Walk) -> Result<ImportReport, ImportError> {
         auth_group: mapped.auth_group,
         reconnect_timeout_secs: reconnect,
         server_fingerprint: mapped.server_cert,
+        auth: None,
     };
     match check_candidate(&input) {
         Ok(()) => report.push_candidate(input, Shown::new(&name)),

@@ -1602,6 +1602,7 @@ mod tests {
                     auth_group: group,
                     reconnect_timeout_secs: timeout,
                     server_fingerprint: pin,
+                    auth: None,
                 })
                 .unwrap();
                 ProfileWire::new(crate::profile::Profile::new(id, fields))

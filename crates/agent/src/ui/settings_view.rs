@@ -17,7 +17,7 @@
 //! (Known limit 3 of the task covers the transient input events).
 
 use egui::{Button, Id, Key, Modal, Panel, Response, RichText, ScrollArea, TextEdit, Ui};
-use ocui_core::profile::Protocol;
+use ocui_core::profile::{Auth, Protocol};
 use ocui_core::settings_model::{
     FormEdit, FormField, GeneralView, ImportEdit, ImportMsg, ImportView, PromptChoice, Secret,
     SettingsMsg, SettingsView, Text, text,
@@ -228,6 +228,7 @@ fn editor(ui: &mut Ui, view: &SettingsView, form: FormEdit<'_>, out: &mut Vec<Se
         reconnect_timeout,
         password,
         protocol,
+        auth,
         fingerprint,
         remember,
         import: _,
@@ -255,6 +256,7 @@ fn editor(ui: &mut Ui, view: &SettingsView, form: FormEdit<'_>, out: &mut Vec<Se
             out.push(SettingsMsg::SetProtocol(chosen));
         }
     });
+    auth_row(ui, view, auth, out);
     submit |= text_row(ui, view, "Username", FormField::Username, username);
     submit |= text_row(ui, view, "Auth group", FormField::AuthGroup, auth_group);
     submit |= text_row(
@@ -276,6 +278,64 @@ fn editor(ui: &mut Ui, view: &SettingsView, form: FormEdit<'_>, out: &mut Vec<Se
         }
     });
     ui.separator();
+    if view.password_rows {
+        password_rows(ui, view, remember, password, &mut submit, out);
+        ui.separator();
+    }
+    ui.horizontal(|ui| {
+        if ui.add_enabled(view.save, Button::new("Save")).clicked() {
+            out.push(SettingsMsg::Save);
+        }
+        if ui.add_enabled(view.revert, Button::new("Revert")).clicked() {
+            out.push(SettingsMsg::Revert);
+        }
+    });
+    if let Some(note) = view.note {
+        ui.label(note);
+    }
+    if submit && view.prompt.is_none() {
+        out.push(SettingsMsg::Save);
+    }
+}
+
+/// The Authentication choice (task 020): a labelled group of two radio buttons; `Single sign-on
+/// (browser)` is enabled only while the view says so, with the AnyConnect-only note otherwise.
+fn auth_row(ui: &mut Ui, view: &SettingsView, auth: Auth, out: &mut Vec<SettingsMsg>) {
+    ui.horizontal(|ui| {
+        ui.label("Authentication");
+        for (choice, text, enabled) in [
+            (Auth::Password, "Password", view.fields),
+            (Auth::Sso, "Single sign-on (browser)", view.auth.sso_enabled),
+        ] {
+            let r = ui.add_enabled(enabled, egui::RadioButton::new(auth == choice, text));
+            // The accessible label names the group: `Authentication: <choice>`.
+            r.widget_info(|| {
+                egui::WidgetInfo::selected(
+                    egui::Role::RadioButton,
+                    enabled,
+                    auth == choice,
+                    format!("Authentication: {text}"),
+                )
+            });
+            if r.clicked() && auth != choice {
+                out.push(SettingsMsg::SetAuth(choice));
+            }
+        }
+    });
+    if let Some(note) = view.auth.note {
+        ui.label(note);
+    }
+}
+
+/// `Remember password`, the password field and `Forget password` (hidden for SSO, task 020).
+fn password_rows(
+    ui: &mut Ui,
+    view: &SettingsView,
+    remember: bool,
+    password: ocui_core::settings_model::Secret<'_>,
+    submit: &mut bool,
+    out: &mut Vec<SettingsMsg>,
+) {
     let mut remember = remember;
     if ui
         .add_enabled(
@@ -297,27 +357,12 @@ fn editor(ui: &mut Ui, view: &SettingsView, form: FormEdit<'_>, out: &mut Vec<Se
         state.store(ui.ctx(), password_id());
     }
     error_line(ui, view, FormField::Password);
-    submit |= submitted(ui, &pw);
+    *submit |= submitted(ui, &pw);
     if ui
         .add_enabled(view.forget, Button::new("Forget password"))
         .clicked()
     {
         out.push(SettingsMsg::ForgetClicked);
-    }
-    ui.separator();
-    ui.horizontal(|ui| {
-        if ui.add_enabled(view.save, Button::new("Save")).clicked() {
-            out.push(SettingsMsg::Save);
-        }
-        if ui.add_enabled(view.revert, Button::new("Revert")).clicked() {
-            out.push(SettingsMsg::Revert);
-        }
-    });
-    if let Some(note) = view.note {
-        ui.label(note);
-    }
-    if submit && view.prompt.is_none() {
-        out.push(SettingsMsg::Save);
     }
 }
 
@@ -694,6 +739,45 @@ mod tests {
         assert!(h.query_by_label_contains("Server fingerprint").is_some());
     }
 
+    /// T41 (task 020, accessibility): the Authentication choice is two labelled radio buttons;
+    /// `Single sign-on (browser)` is disabled with the note for `gp`; choosing it sends `SetAuth`
+    /// and hides the password rows.
+    #[test]
+    fn authentication_choice_is_labelled() {
+        use ocui_core::profile::Protocol;
+        let ui1 = opened(&[profile(P1, "Work")], P1, PasswordStatus::Stored);
+        let mut h = harness(ui1);
+        let pw = h.get_by_label("Authentication: Password");
+        assert_eq!(pw.accesskit_node().role(), Role::RadioButton);
+        let sso = h.get_by_label("Authentication: Single sign-on (browser)");
+        assert!(!sso.accesskit_node().is_disabled());
+        assert!(h.query_by_label("Remember password").is_some());
+        sso.click();
+        h.run();
+        h.run();
+        assert!(h.state().sent.contains(&SettingsMsg::SetAuth(Auth::Sso)));
+        assert_eq!(h.state().state.form().fields.auth, Auth::Sso);
+        assert!(h.query_by_label("Remember password").is_none());
+        assert!(h.query_by_label("Forget password").is_none());
+        assert!(
+            h.root()
+                .children_recursive()
+                .all(|n| n.accesskit_node().role() != Role::PasswordInput)
+        );
+        let mut ui1 = opened(&[profile(P1, "Work")], P1, PasswordStatus::Stored);
+        let _ = ui1.state.update(SettingsMsg::SetProtocol(Protocol::Gp));
+        let h = harness(ui1);
+        assert!(
+            h.get_by_label("Authentication: Single sign-on (browser)")
+                .accesskit_node()
+                .is_disabled()
+        );
+        assert!(
+            h.query_by_label_contains("Single sign-on is supported for AnyConnect only")
+                .is_some()
+        );
+    }
+
     fn focused_label(h: &Harness<'_, Ui1>) -> String {
         h.root()
             .children_recursive()
@@ -723,7 +807,7 @@ mod tests {
         h.run();
         assert_eq!(focused_label(&h), "Name");
         let mut order = Vec::new();
-        for _ in 0..11 {
+        for _ in 0..13 {
             h.key_press(Key::Tab);
             h.run();
             order.push(focused_label(&h));
@@ -733,6 +817,8 @@ mod tests {
             [
                 "Server",
                 "Protocol",
+                "Authentication: Password",
+                "Authentication: Single sign-on (browser)",
                 "Username",
                 "Auth group",
                 "Reconnect timeout (seconds)",

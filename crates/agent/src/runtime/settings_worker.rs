@@ -11,7 +11,8 @@
 //!   `set(id, saved username)`; `Remove` → `delete(id, saved username)`; `Move { old, password }`
 //!   → the password (the typed one, or `get(id, old)`; `NotFound` there means nothing to move),
 //!   `set` under the saved username, `delete(id, old)`, `delete_cookie(id)`; `DropOld { old }` →
-//!   `delete(id, old)`, `delete_cookie(id)`. A failed `get` (other than `NotFound`) or `set` of a
+//!   `delete(id, old)`, `delete_cookie(id)`; `Forget { old }` (task 020: a Profile switched to
+//!   SSO) → `delete(id, old)` only, the cookie stays. A failed `get` (other than `NotFound`) or `set` of a
 //!   move deletes nothing of `old` (it may be the only copy) but still deletes the cookie. Then
 //!   `has_password(id, saved username)` for the checkbox.
 //! - `Save`'s `server_fingerprint` is never the form's: `FingerprintPlan::Keep` writes the pin the
@@ -520,6 +521,9 @@ impl WorkerCore {
                 let cookie = self.drop_cookie(id, creds);
                 first.or(cookie).unwrap_or(KeychainOutcome::Done)
             }
+            KeychainPlan::Forget { old } => self
+                .drop_old(id, &old, creds)
+                .unwrap_or(KeychainOutcome::Done),
         }
     }
 

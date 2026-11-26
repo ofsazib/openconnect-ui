@@ -12,6 +12,12 @@
 #[path = "support/fake_helper.rs"]
 #[allow(dead_code, reason = "this binary uses a part of the fake Helper")]
 mod fake_helper;
+#[path = "support/launcher.rs"]
+#[allow(
+    dead_code,
+    reason = "the support module is shared with reconnect_flow, which uses the rest"
+)]
+mod launcher;
 #[path = "support/notifier.rs"]
 #[allow(
     dead_code,
@@ -140,6 +146,8 @@ fn harness(initial: TunnelState) -> H {
         monitors: Vec::new(),
         suspend_wait: Duration::from_secs(10),
         notifier: notifier.boxed(),
+        launcher: launcher::FakeLauncher::new(),
+        sso_deadline: std::time::Duration::from_secs(300),
     })
     .unwrap();
     let mut h = H {

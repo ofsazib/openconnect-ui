@@ -3,7 +3,8 @@
 //!
 //! Checks, in order, before anything runs: for the openconnect copy, then the vpnc-script copy,
 //! `lstat` and the extended ACL (`acl_get_link_np`, through `exacl`) of the file and of its parent
-//! directory, through the pure rule [`ocui_core::openconnect::check_pinned`] (regular file, owner
+//! directory, through [`ocui_core::openconnect::check_pinned_path`] (shared with the Agent's SSO
+//! sign-in, task 020; regular file, owner
 //! root, no group/world write bit, no ACL entry; parent a directory, owner root, no group/world
 //! write bit, no ACL entry; an ACL that can't be read counts as one). Then the openconnect copy runs with
 //! `--version`: no shell, an empty environment plus `PATH=/usr/bin:/bin`, stdin and stderr null,
@@ -13,9 +14,7 @@
 //!
 //! Blocking: the Helper's async code calls it through `tokio::task::spawn_blocking`.
 
-use std::fs::{self, Metadata};
 use std::io::{self, Read};
-use std::os::unix::fs::MetadataExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdout, Command, Stdio};
@@ -26,8 +25,8 @@ use std::time::{Duration, Instant};
 use nix::sys::signal::{Signal, killpg};
 use nix::unistd::Pid;
 use ocui_core::openconnect::{
-    FileKind, FileMeta, MAX_VERSION_OUTPUT, OpenconnectVersion, PinReason, PinnedFile,
-    VERSION_DEADLINE, check_pinned, parse_version_output, paths,
+    MAX_VERSION_OUTPUT, OpenconnectVersion, PinReason, PinnedFile, VERSION_DEADLINE,
+    check_pinned_path, parse_version_output, paths,
 };
 
 /// How often the `--version` child is polled.
@@ -206,23 +205,7 @@ fn check_and_run(
 }
 
 fn check_file(path: &Path, file: PinnedFile, root_uid: u32) -> Result<(), VerifyError> {
-    let pin = |reason| VerifyError::Pin { file, reason };
-    let meta = lstat(path).map_err(|()| pin(PinReason::Stat))?;
-    let parent = match path.parent() {
-        Some(dir) => lstat(dir).map_err(|()| pin(PinReason::ParentNotDirectory))?,
-        None => None,
-    };
-    check_pinned(meta, parent, root_uid).map_err(pin)
-}
-
-/// `lstat` plus the extended ACL: `Ok(None)` when nothing is there, `Err(())` on any other
-/// `lstat` error.
-fn lstat(path: &Path) -> Result<Option<FileMeta>, ()> {
-    match fs::symlink_metadata(path) {
-        Ok(m) => Ok(Some(to_meta(&m, has_acl(path)))),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(_) => Err(()),
-    }
+    check_pinned_path(path, root_uid, &has_acl).map_err(|reason| VerifyError::Pin { file, reason })
 }
 
 /// `false` only when the path's own extended ACL (a symlink's own, never its target's) was read
@@ -232,25 +215,6 @@ fn has_acl(path: &Path) -> bool {
         exacl::getfacl(path, exacl::AclOption::SYMLINK_ACL),
         Ok(entries) if entries.is_empty()
     )
-}
-
-fn to_meta(m: &Metadata, acl: bool) -> FileMeta {
-    let t = m.file_type();
-    let kind = if t.is_symlink() {
-        FileKind::Symlink
-    } else if t.is_dir() {
-        FileKind::Directory
-    } else if t.is_file() {
-        FileKind::Regular
-    } else {
-        FileKind::Other
-    };
-    FileMeta {
-        kind,
-        uid: m.uid(),
-        mode: m.mode(),
-        acl,
-    }
 }
 
 /// Runs `<path> --version` and applies the version rule; see the module docs.

@@ -1347,3 +1347,56 @@ fn save_keeps_the_stored_pin_unless_clear() {
     };
     assert_eq!(pin_of(&repo, id), None);
 }
+
+/// T40 (§8, task 020): `Forget { old }` (a Profile switched to SSO) deletes the password of the
+/// old username only; the Session cookie stays; `NotFound` counts as done.
+#[test]
+fn forget_deletes_password_keeps_cookie() {
+    let mut repo = TempRepo::new();
+    let id = repo.seed("Work", "alice");
+    let creds = Recording::new();
+    creds.inner.set(id, &u("alice"), &pw("old")).unwrap();
+    creds
+        .inner
+        .set_cookie(id, &SessionCookie::from_bytes(b"ck").unwrap())
+        .unwrap();
+    let mut core = WorkerCore::new();
+    let job = |old: &str| Job::Save {
+        target: SaveTarget::Existing(id),
+        input: ProfileInput {
+            auth: Some("sso".into()),
+            ..input("Work", "carol")
+        },
+        keychain: KeychainPlan::Forget { old: u(old) },
+        fingerprint: FingerprintPlan::Keep,
+    };
+    let r = core.run(job("alice"), &mut repo, creds.as_ref());
+    assert_eq!(
+        creds.take_log(),
+        [
+            call("delete", id, Some("alice")),
+            call("has_password", id, Some("carol"))
+        ]
+    );
+    assert!(matches!(
+        r.outcome,
+        Outcome::Saved {
+            keychain: KeychainOutcome::Done,
+            ..
+        }
+    ));
+    assert!(creds.inner.get(id, &u("alice")).is_err());
+    assert!(creds.inner.get_cookie(id).is_ok(), "the cookie stays");
+    assert_eq!(
+        repo.list()[0].fields().auth(),
+        ocui_core::profile::Auth::Sso
+    );
+    let r = core.run(job("alice"), &mut repo, creds.as_ref());
+    assert!(matches!(
+        r.outcome,
+        Outcome::Saved {
+            keychain: KeychainOutcome::Done,
+            ..
+        }
+    ));
+}

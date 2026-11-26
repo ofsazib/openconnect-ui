@@ -74,6 +74,8 @@ struct TestStore {
     get_error: Option<CredentialError>,
     get_panics: bool,
     cookie_reads: AtomicUsize,
+    password_reads: AtomicUsize,
+    cookie_error: Option<CredentialError>,
 }
 
 impl TestStore {
@@ -95,6 +97,7 @@ impl TestStore {
 
 impl CredentialStore for TestStore {
     fn get(&self, i: ProfileId, u: &Username) -> Result<Password, CredentialError> {
+        self.password_reads.fetch_add(1, Ordering::SeqCst);
         assert!(!self.get_panics, "planted panic in a Keychain read");
         if let Some(e) = self.get_error {
             return Err(e);
@@ -115,6 +118,9 @@ impl CredentialStore for TestStore {
     }
     fn get_cookie(&self, i: ProfileId) -> Result<SessionCookie, CredentialError> {
         self.cookie_reads.fetch_add(1, Ordering::SeqCst);
+        if let Some(e) = self.cookie_error {
+            return Err(e);
+        }
         self.inner.get_cookie(i)
     }
     fn set_cookie(&self, i: ProfileId, c: &SessionCookie) -> Result<(), CredentialError> {
@@ -524,4 +530,112 @@ fn suspend_and_kick_failures_are_logged_and_change_nothing() {
         "{text}"
     );
     assert!(text.contains("kick_failed"), "{text}");
+}
+
+/// An SSO Profile (task 020): `profile()` with `auth = sso`.
+fn sso_profile() -> Profile {
+    let mut input = profile().fields().to_input();
+    input.auth = Some("sso".into());
+    Profile::new(profile().id(), ProfileFields::parse(&input).unwrap())
+}
+
+/// T26 (AC7, AC8, Guard 4): an SSO Profile's attempt by the closed table: the stored cookie, or
+/// `SignInNeeded` / the Keychain outcomes with no socket; the password is never read.
+#[tokio::test]
+async fn sso_attempt_closed_table() {
+    let rows: [(Auth, bool, Option<CredentialError>, Option<AttemptOutcome>); 7] = [
+        (Auth::CookieFirst, true, None, None),
+        (
+            Auth::CookieFirst,
+            false,
+            None,
+            Some(AttemptOutcome::SignInNeeded),
+        ),
+        (
+            Auth::CookieFirst,
+            true,
+            Some(CredentialError::InvalidCookie(CookieRule::Empty)),
+            Some(AttemptOutcome::SignInNeeded),
+        ),
+        (
+            Auth::CookieFirst,
+            true,
+            Some(CredentialError::Locked),
+            Some(AttemptOutcome::KeychainLocked),
+        ),
+        (
+            Auth::CookieFirst,
+            true,
+            Some(CredentialError::AccessDenied),
+            Some(AttemptOutcome::KeychainDenied),
+        ),
+        (
+            Auth::CookieFirst,
+            true,
+            Some(CredentialError::Other(-1)),
+            Some(AttemptOutcome::Failed(FailKind::KeychainError)),
+        ),
+        (
+            Auth::Password,
+            true,
+            None,
+            Some(AttemptOutcome::SignInNeeded),
+        ),
+    ];
+    for (auth, cookie, cookie_error, want) in rows {
+        let server = Server::start(connecting());
+        let store = Arc::new(TestStore {
+            cookie_error,
+            ..TestStore::with(true, cookie)
+        });
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        attempt_task(
+            server.socket.clone(),
+            PinnedProfile::try_from(sso_profile()).unwrap(),
+            store.clone(),
+            auth,
+            1,
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(Announced::default()),
+            AttemptResult::new(tx, attempt_id()),
+        )
+        .await;
+        let mut msgs = Vec::new();
+        while let Ok(m) = rx.try_recv() {
+            msgs.push(m);
+        }
+        let row = format!("{auth:?} cookie={cookie} {cookie_error:?}");
+        assert_eq!(store.password_reads.load(Ordering::SeqCst), 0, "{row}");
+        if let Some(o) = want {
+            assert_eq!(outcome_only(&msgs), o, "{row}");
+            assert_eq!(server.accepted(), 0, "{row}");
+        } else {
+            {
+                assert_eq!(outcome_only(&msgs), AttemptOutcome::Sent, "{row}");
+                let reqs = server.requests.lock().unwrap();
+                assert!(
+                    matches!(
+                        reqs.as_slice(),
+                        [Request::Connect {
+                            secret: Secret::Cookie(c),
+                            ..
+                        }] if c.expose_secret() == CK
+                    ),
+                    "{row}"
+                );
+            }
+        }
+        if auth == Auth::Password {
+            assert_eq!(store.cookie_reads.load(Ordering::SeqCst), 0, "{row}");
+        }
+    }
+    for (e, want) in [
+        (CredentialError::NotFound, AttemptOutcome::SignInNeeded),
+        (
+            CredentialError::InvalidInput(PasswordRule::Empty),
+            AttemptOutcome::Failed(FailKind::KeychainError),
+        ),
+    ] {
+        assert_eq!(sso_outcome_of_read(e), want);
+    }
 }

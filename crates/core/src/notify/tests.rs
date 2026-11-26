@@ -1127,6 +1127,7 @@ fn refused_connect_table() {
         ConnectOutcome::AlreadyConnected,
         ConnectOutcome::NoPassword,
         ConnectOutcome::AwaitingTrust,
+        ConnectOutcome::SignInCancelled,
     ] {
         assert_eq!(refused_connect(o), None, "{o:?}");
     }
@@ -1145,6 +1146,8 @@ fn refused_connect_table() {
             "the server fingerprint could not be saved",
         ),
         (UiNotice::HelperBusy, "the Helper is busy, try again"),
+        (UiNotice::SignInFailed, "sign-in failed"),
+        (UiNotice::SignInTimedOut, "sign-in timed out"),
     ];
     assert_eq!(want.len(), UiNotice::ALL.len());
     for (n, text) in want {
@@ -1264,5 +1267,55 @@ fn code_needed_notice() {
     for text in [format!("{n:?}"), format!("{e:?}")] {
         assert!(!text.contains("Work"), "{text}");
         assert!(text.contains("code_needed") && text.contains(P), "{text}");
+    }
+}
+
+/// T28 (task 020, AC7): `GaveUp{SignInNeeded}` gives `SignInNeeded{p}`, rendered as
+/// `Sign in again to <name>` with an empty body; no planted value reaches it.
+#[test]
+fn sign_in_needed_notice() {
+    let mut w = Watch::new();
+    let e = w.step(
+        Input::Tick,
+        &attempting(p()),
+        &gave_up(GiveUpReason::SignInNeeded),
+    );
+    assert_eq!(e, Some(Event::SignInNeeded { profile_id: p() }));
+    let e = e.unwrap();
+    assert_eq!(e.kind(), NoticeKind::SignInNeeded);
+    assert_eq!(e.kind().kind(), "sign_in_needed");
+    assert_eq!(e.profile_id(), p());
+    let n = Notice::render(&e, &work());
+    assert_eq!(n.title(), "Sign in again to Work");
+    assert_eq!(n.body(), "");
+    assert_eq!(n.identifier(), p().to_string());
+    // Through a drop: the state names the Profile when `before` has none.
+    let mut w = Watch::new();
+    let e = w.step(
+        st(&exited(p(), ExitReason::CookieRejected, true)),
+        &State::Idle,
+        &gave_up(GiveUpReason::SignInNeeded),
+    );
+    assert_eq!(e, Some(Event::SignInNeeded { profile_id: p() }));
+    assert!(!format!("{e:?}").contains("Work"));
+}
+
+/// T34 (task 020): table C rows of the sign-in outcomes.
+#[test]
+fn refused_connect_sign_in_rows() {
+    use crate::ui_model::Notice as MenuNotice;
+    assert_eq!(refused_connect(ConnectOutcome::SignInCancelled), None);
+    assert_eq!(
+        refused_connect(ConnectOutcome::Notice(MenuNotice::SignInFailed)),
+        Some(("sign_in_failed", "sign-in failed"))
+    );
+    assert_eq!(
+        refused_connect(ConnectOutcome::Notice(MenuNotice::SignInTimedOut)),
+        Some(("sign_in_timed_out", "sign-in timed out"))
+    );
+    assert_eq!(MenuNotice::ALL.len(), 10);
+    for n in [MenuNotice::SignInFailed, MenuNotice::SignInTimedOut] {
+        assert!(n.is_error());
+        assert_eq!(n.text(), format!("Error: {}", n.reason()));
     }
 }

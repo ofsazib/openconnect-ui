@@ -29,7 +29,7 @@
 //! | `Waiting` | `Connecting`, `Connected`, `Disconnecting` | `Idle` | — |
 //! | `Waiting` | `UserConnect`, `UserDisconnect`, `Quit` | `Idle` | — |
 //! | `Waiting` | `Cancel` | `Idle`, `cancelled` = the run's drop | `RememberCancel(drop)` |
-//! | `Attempting{id}` | `Outcome{id, o}` | `Sent` → same (sent); `AlreadyConnected` → `Idle`; `NoPassword` / `KeychainLocked` / `KeychainDenied` / `NoFingerprint` (task 013) → `GaveUp(that, n)`; `Failed(_)` → `fail` | per `fail` |
+//! | `Attempting{id}` | `Outcome{id, o}` | `Sent` → same (sent); `AlreadyConnected` → `Idle`; `NoPassword` / `KeychainLocked` / `KeychainDenied` / `NoFingerprint` (task 013) / `SignInNeeded` (task 020) → `GaveUp(that, n)`; `Failed(_)` → `fail` | per `fail` |
 //! | `Attempting` | `Connected` | `Idle` | — |
 //! | `Attempting{p}` | `Connecting{q ≠ p}`, `Disconnecting`, `Exited{q ≠ p}` | `Idle` | — |
 //! | `Attempting{sent}` | `Idle` | `fail` | per `fail` |
@@ -213,6 +213,9 @@ pub enum GiveUpReason {
     /// The gateway's code prompt was not answered (timed out, cancelled, or a prompt the
     /// Helper does not answer; task 018).
     OtpNeeded,
+    /// An SSO Profile has no usable Session cookie: only a sign-in in the browser, which the
+    /// policy never starts, can get one (task 020).
+    SignInNeeded,
 }
 
 impl GiveUpReason {
@@ -230,6 +233,7 @@ impl GiveUpReason {
             Self::KeychainLocked => "KeychainLocked",
             Self::KeychainDenied => "KeychainDenied",
             Self::OtpNeeded => "OtpNeeded",
+            Self::SignInNeeded => "SignInNeeded",
         }
     }
 
@@ -247,6 +251,7 @@ impl GiveUpReason {
             Self::KeychainLocked => "Keychain locked",
             Self::KeychainDenied => "Keychain access denied",
             Self::OtpNeeded => "code needed",
+            Self::SignInNeeded => "sign-in needed",
         }
     }
 }
@@ -278,6 +283,9 @@ pub enum AttemptOutcome {
     NoPassword,
     /// The Profile has no stored Server fingerprint; nothing was read or sent (task 013).
     NoFingerprint,
+    /// An SSO Profile has no usable Session cookie, or the attempt would need its password;
+    /// nothing was sent (task 020).
+    SignInNeeded,
     /// The Keychain answered `Locked`.
     KeychainLocked,
     /// The Keychain answered `AccessDenied`.
@@ -295,6 +303,7 @@ impl AttemptOutcome {
             Self::AlreadyConnected => "already_connected",
             Self::NoPassword => "no_password",
             Self::NoFingerprint => "no_fingerprint",
+            Self::SignInNeeded => "sign_in_needed",
             Self::KeychainLocked => "keychain_locked",
             Self::KeychainDenied => "keychain_denied",
             Self::Failed(FailKind::Unreachable) => "unreachable",
@@ -1237,6 +1246,7 @@ impl Policy {
             AttemptOutcome::AlreadyConnected => self.go_idle(Why::AlreadyConnected),
             AttemptOutcome::NoPassword => self.give_up(GiveUpReason::NoPassword, attempt),
             AttemptOutcome::NoFingerprint => self.give_up(GiveUpReason::NoFingerprint, attempt),
+            AttemptOutcome::SignInNeeded => self.give_up(GiveUpReason::SignInNeeded, attempt),
             AttemptOutcome::KeychainLocked => self.give_up(GiveUpReason::KeychainLocked, attempt),
             AttemptOutcome::KeychainDenied => self.give_up(GiveUpReason::KeychainDenied, attempt),
             AttemptOutcome::Failed(_) => self.fail(profile_id, now, wall, rng),

@@ -18,6 +18,8 @@ pub enum Field {
     ServerUrl,
     /// `protocol`.
     Protocol,
+    /// `auth` (task 020; `schema_version` 2).
+    Auth,
     /// `username`.
     Username,
     /// `auth_group`.
@@ -39,6 +41,7 @@ impl Field {
             Self::Name => "name",
             Self::ServerUrl => "server_url",
             Self::Protocol => "protocol",
+            Self::Auth => "auth",
             Self::Username => "username",
             Self::AuthGroup => "auth_group",
             Self::ReconnectTimeoutSecs => "reconnect_timeout_secs",
@@ -93,6 +96,9 @@ pub enum Reason {
     BadPort,
     /// The URL path holds a character outside its allow-list.
     BadPath,
+    /// The value is not supported with the Profile's other fields (task 020: `auth = "sso"`
+    /// with a protocol other than `anyconnect`).
+    NotSupported,
 }
 
 impl fmt::Display for Reason {
@@ -116,6 +122,7 @@ impl fmt::Display for Reason {
             Self::UnclosedBracket => "unclosed '['",
             Self::BadPort => "bad port",
             Self::BadPath => "bad path",
+            Self::NotSupported => "not supported for this protocol",
         })
     }
 }
