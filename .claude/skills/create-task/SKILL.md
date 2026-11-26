@@ -72,6 +72,14 @@ to disk before that. Drafting rules:
   rows in bulk, volumes). Its destructive paths are probed like security by the reviewer:
   Section 8b lists what must never be removed.
 - **Tests — cover every case, positive and negative** (`docs/01-technical-specs/07-coding-standards/general.md` → test checklist). Section 13 is a dynamic checklist prepared according to task requirements. You do not need to keep a fixed checklist, but you must ensure that relevant validation, auth, and security cases aren't dropped. Write concrete Given/When/Then cases for the scenarios that apply to the task. Only a Spike may write `Testing skipped — <reason>`.
+  Section 13 must also hold, for every item the doc names, a Given/When/Then line for each of
+  these that applies (closed list); a line that doesn't apply says `N/A — <reason>`:
+  - each guard in Section 8b and each refusal in the ACs: one test per refused shape;
+  - each state in a state table or state machine the task adds or touches: one row per
+    (state, event) pair the ACs mention, including the "already running / already pending" pair;
+  - shared mutable state or concurrent callers: a concurrency test (two racing callers);
+  - each secret-holding type the task adds: a redacted `Debug`/log test;
+  - each error path the ACs or Known limits describe: a test that the stated result holds.
 - **Bug (from QA):** id is a follow-up of the task that delivered the feature (see numbering),
   `parent:` set, and the doc includes steps to reproduce, expected vs actual, and the
   environment (`main`). If no single parent can be named, use a standalone id and leave
@@ -101,6 +109,7 @@ to disk before that. Drafting rules:
   contradicts an AC becomes a false bug report later). Also:
   - code suggested in Sections 4c or 10 is marked "non-binding: the implementer may choose
     another shape that meets the ACs";
+  - every refusal, state pair, race and error path in Sections 6, 8 and 8b has a Section 13 line;
 - **Enforceable ACs.** ACs follow `general.md` → _Claims and guards_ → _Claims_: a closed list
   of what the mechanism covers, the mechanism and the layer it works at named, never "any form"
   or "every file" unless the mechanism holds it by construction. Ask "how will a reviewer break
@@ -278,6 +287,12 @@ Prepare this checklist dynamically according to the task requirements. Ensure va
 ### Desktop
 
 - [ ] <Custom checklist item based on requirements>
+- [ ] <Closed list (Phase 3 _Tests_), one Given/When/Then line per item that applies (or
+      N/A — reason): each Section 8b guard and AC refusal, one test per refused shape; each
+      (state, event) pair the ACs mention, including "already running / already pending";
+      shared mutable state or concurrent callers, two racing callers; each new secret-holding
+      type, a redacted Debug/log test; each error path in the ACs or Known limits, the stated
+      result holds>
 - [ ] <Desktop checklist, one line per item that applies (or N/A — reason): core logic tested
       without the OS (fakes behind the platform trait); each Section 4c menu / window state;
       UI thread never blocked (slow work on a worker, tested with a stalled fake); each OS state
