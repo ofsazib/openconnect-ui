@@ -22,6 +22,8 @@ task: 009 · branch: task/009-tray-menu-with-connection-state-per-profile-connec
 | 2026-11-26 15:42 | 5    | human                                    | picked option A (guard default refuses); status In Progress, round 3 |          |                         |         |                                                                                                                                                                                                                                                                         |
 | 2026-11-26 15:43 | 2    | orchestrator                             | merged origin/dev (pre-review `merge-dev`)                           |          |                         | 1ec9825 | 000.01.03 tooling (scripts/tests/run-level.test.mjs, .claude/*, docs); no union-file doubled rows; its new AGENT-RULES rule applies to tasks started after it (009 keeps its start rules)                                                                               |
 | 2026-11-26 15:57 | 2    | task-implementer (Opus, fix full, fresh) | green                                                                | 14m      | 009-log-imp-r3.md       | bc74c2a | option A: closed list `ui_model::is_fresh` (Connect: `Connecting(p)`/`Connected(p)`; Disconnect: `Idle`/`Exited(a)`), default `_ => false`; `Pending::Stopping`; T50–T52 expanded, T57 default branch, T58 11-row e2e; 69 guard tests pass; mutations fail them         |
+| 2026-11-26 16:00 | 4    | task-reviewer (Opus, scoped, resumed)    | FAIL (wording only)                                                  | 2m       | 009-log-rev-r3.md       |         | r2 F1 class closed (`is_fresh` closed list, `_ => false`; T50–T52, T55, T57, T58 pass, 46/46); F1 [wording] D20/D21 said `Helper not running` re-enables items                                                                                                          |
+| 2026-11-26 16:00 | 5    | orchestrator                             | PASS (with edits)                                                    |          |                         |         | r3 F1 wording applied (task doc §8b Guard 3, Known limit 14); pass_sha f2f407f                                                                                                                                                                                          |
 
 ## Decisions
 
@@ -50,6 +52,10 @@ task: 009 · branch: task/009-tray-menu-with-connection-state-per-profile-connec
 - 2026-11-26 15:42 — human picked option A for r2 F1 — round 3 brief: Guard 3's default branch refuses; a scoped review of that class closes it (ORCHESTRATION step 5).
 - 2026-11-26 15:42 — round 3 implementer: fresh (Opus, fix) — round-2 implementer's context passed 150k tokens (164,809).
 - 2026-11-26 15:57 — applied implementer doc fixes D20 (§8b Guard 3, replaces D17), D21–D23 (Known limits 14–16) to the task doc; old limit 15 (second Disconnect) closed by `Pending::Stopping`; new limit 15 (`Failed` after the frame was written → a second `Connect` the Helper refuses) is an own-result residual outside option A's stream-state class — the scoped reviewer judges it; it goes in the PR human-review section.
+- 2026-11-26 16:00 — r3 scoped review: only finding is `wording` → PASS with edits, no fix round; claims list: task doc :150 (`every`) and :165 (`only`) | cleared by r3 review (D20/D21 checked against `is_fresh`; replacement text adds no listed word); scoped PASS closes the human-decided class (step 5), so it counts for step 6.
+- 2026-11-26 16:00 — r3 note Known limit 14 (lost update leaves the menu disabled) — accept — the stated cost of the human's option A; `Quit` stays enabled; guard note, already in task doc §8 and goes in the PR human-review section.
+- 2026-11-26 16:00 — r3 note Known limit 15 (`Failed` after the frame was written → a second `Connect`, password to the Helper only, refused `AlreadyConnected`) — defer to 010 (with its liveness check) — 010's doc doesn't carry it yet: hand-off lists it as "needs adding to 010"; guard + secret note, written in task doc §8 and the PR human-review section.
+- 2026-11-26 16:00 — r3 note Known limit 16 (controller no-spawn branch) — accept — unreachable in 009; 011 tests it.
 
 ## Related logs
 
@@ -63,3 +69,4 @@ task: 009 · branch: task/009-tray-menu-with-connection-state-per-profile-connec
 - [009-log-imp-r2.md](009-log-imp-r2.md)
 - [009-log-rev-r2.md](009-log-rev-r2.md)
 - [009-log-imp-r3.md](009-log-imp-r3.md)
+- [009-log-rev-r3.md](009-log-rev-r3.md)
