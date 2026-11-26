@@ -1,4 +1,5 @@
-//! Task 019 T1–T8: RFC 6238 vectors, the answer plan, the input parser and the stored record.
+//! Task 019 T1–T8, T52, T53: RFC 6238 vectors, the answer plan, the input parser, the stored
+//! record and the HMAC truncation.
 
 use std::time::Duration;
 
@@ -28,6 +29,10 @@ fn secret(key: &[u8], algorithm: Algorithm, digits: Digits) -> TotpSecret {
 
 fn code(s: &TotpSecret, t: u64) -> String {
     code_at(s, counter_at(t)).expose_secret().to_owned()
+}
+
+fn code_for(s: &TotpSecret, counter: u64) -> String {
+    code_at(s, counter).expose_secret().to_owned()
 }
 
 fn key_of(s: &TotpSecret) -> Vec<u8> {
@@ -368,4 +373,78 @@ fn encode_never_grows() {
     let bytes = record::encode(&s).unwrap();
     assert_eq!(bytes.capacity(), MAX_RECORD_BYTES);
     assert!(bytes.len() < MAX_RECORD_BYTES);
+}
+
+/// T7 (fix round 2, Guard G3): `decode` accepts only the bytes `encode` writes. Every other
+/// spelling of a valid record is refused: the JSON array form (serde's derived `visit_seq`), a
+/// `\u` escape, a lower-case secret, surrounding whitespace, spaces inside, another key order and
+/// a padded secret; plus a construct defined here (a record nested in an object).
+#[test]
+fn record_refuses_non_canonical_forms() {
+    let canonical = format!(r#"{{"v":1,"secret":"{B32}","algorithm":"SHA1","digits":6}}"#);
+    assert!(record::decode(canonical.as_bytes()).is_ok());
+    let tail = &B32[1..];
+    let lower = B32.to_lowercase();
+    let rows = [
+        format!(r#"[1,"{B32}","SHA1",6]"#),
+        format!(r#" [ 1 , "{B32}" , "SHA256" , 8 ] "#),
+        format!(r#"[1,"{B32}","SHA256",8]"#),
+        format!(r#"{{"v":1,"secret":"\u0047{tail}","algorithm":"SHA1","digits":6}}"#),
+        format!(r#"{{"v":1,"secret":"{B32}","algorithm":"\u0053HA1","digits":6}}"#),
+        format!(r#"{{"v":1,"secret":"{lower}","algorithm":"SHA1","digits":6}}"#),
+        format!("{canonical}   \n"),
+        format!(" {canonical}"),
+        format!(r#"{{ "v": 1, "secret": "{B32}", "algorithm": "SHA1", "digits": 6 }}"#),
+        format!(r#"{{"secret":"{B32}","v":1,"algorithm":"SHA1","digits":6}}"#),
+        format!(r#"{{"v":1,"secret":"{B32}","digits":6,"algorithm":"SHA1"}}"#),
+        format!(r#"{{"v":1,"secret":"{B32}","algorithm":"SHA1","digits":6,"v":1}}"#),
+        format!(r#"{{"v":1,"v":1,"secret":"{B32}","algorithm":"SHA1","digits":6}}"#),
+        format!(r#"{{"v":1,"secret":"{B32}","algorithm":"SHA1","digits":6}}[]"#),
+        format!(r#"{{"r":{canonical}}}"#),
+        format!(r#"{{"v":1,"secret":"{B32}","algorithm":"SHA1","digits":6.0}}"#),
+        format!(r#"{{"v":1,"secret":"{B32}","algorithm":"SHA1","digits":06}}"#),
+    ];
+    for raw in rows {
+        assert_eq!(
+            record::decode(raw.as_bytes()).map(drop),
+            Err(CredentialError::InvalidTotp),
+            "{raw}"
+        );
+    }
+}
+
+/// T53 (fix round 2): the truncation reads RFC 4226 §5.4's example and zeroizes the HMAC output.
+#[test]
+fn truncation_wipes_the_output() {
+    let mut out = [
+        0x1f, 0x86, 0x98, 0x69, 0x0e, 0x02, 0xca, 0x16, 0x61, 0x85, 0x50, 0xef, 0x7f, 0x19, 0xda,
+        0x8e, 0x94, 0x5b, 0x55, 0x5a,
+    ];
+    assert_eq!(truncate_and_wipe(&mut out), 0x50ef_7f19);
+    assert_eq!(out, [0u8; 20]);
+    let mut long = [0xffu8; 64];
+    assert_eq!(truncate_and_wipe(&mut long), 0x7fff_ffff);
+    assert_eq!(long, [0u8; 64]);
+}
+
+proptest::proptest! {
+    /// T52 (fix round 2, F3): `decode(encode(s))` keeps the key, algorithm, digits and codes of
+    /// every key of 10–80 bytes × the 3 algorithms × the 2 digit counts.
+    #[test]
+    fn prop_record_round_trip(
+        key in proptest::collection::vec(proptest::prelude::any::<u8>(), 10..=80),
+        alg in 0usize..3,
+        eight in proptest::prelude::any::<bool>(),
+        counter in proptest::prelude::any::<u64>(),
+    ) {
+        let algorithm = [Algorithm::Sha1, Algorithm::Sha256, Algorithm::Sha512][alg];
+        let digits = if eight { Digits::Eight } else { Digits::Six };
+        let s = secret(&key, algorithm, digits);
+        let bytes = record::encode(&s).unwrap();
+        let back = record::decode(&bytes).unwrap();
+        proptest::prop_assert_eq!(back.algorithm(), algorithm);
+        proptest::prop_assert_eq!(back.digits(), digits);
+        proptest::prop_assert_eq!(key_of(&back), key);
+        proptest::prop_assert_eq!(code_for(&back, counter), code_for(&s, counter));
+    }
 }

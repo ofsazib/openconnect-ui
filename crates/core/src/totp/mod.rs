@@ -8,8 +8,9 @@
 //!
 //! The key lives only in a [`TotpSecret`] (a `SecretBox<Vec<u8>>`, zeroized on drop) and in
 //! zeroizing buffers while it is parsed, encoded or decoded; a code lives only in an
-//! [`OtpCode`]. The HMAC state and its output are zeroized on drop by the `RustCrypto` crates'
-//! `zeroize` feature.
+//! [`OtpCode`]. The HMAC hash states are zeroized on drop by the `zeroize` feature of `hmac` /
+//! `sha1` / `sha2`, and [`code_at`] zeroizes the HMAC output after truncation; the key blocks the
+//! `hmac` crate XORs with the inner / outer pads, and its inner hash, are not (Known limit 7).
 
 mod input;
 pub mod record;
@@ -190,11 +191,20 @@ where
         return 0;
     };
     mac.update(msg);
-    let out = mac.finalize().into_bytes();
-    let bytes: &[u8] = out.as_slice();
-    let offset = usize::from(bytes.last().copied().unwrap_or(0) & 0x0f);
-    let b = |i: usize| u32::from(bytes.get(offset + i).copied().unwrap_or(0));
-    ((b(0) & 0x7f) << 24) | (b(1) << 16) | (b(2) << 8) | b(3)
+    // `finalize()` is a `CtOutput` (zeroized on drop); `into_bytes` copies it, so the copy is
+    // wiped by `truncate_and_wipe`.
+    let mut out = mac.finalize().into_bytes();
+    truncate_and_wipe(out.as_mut_slice())
+}
+
+/// The 31-bit dynamic value of the HMAC output `out` (RFC 4226 §5.3); `out` is zeroized before
+/// it returns.
+fn truncate_and_wipe(out: &mut [u8]) -> u32 {
+    let offset = usize::from(out.last().copied().unwrap_or(0) & 0x0f);
+    let b = |i: usize| u32::from(out.get(offset + i).copied().unwrap_or(0));
+    let value = ((b(0) & 0x7f) << 24) | (b(1) << 16) | (b(2) << 8) | b(3);
+    secrecy::zeroize::Zeroize::zeroize(out);
+    value
 }
 
 /// The code of `secret` for `counter` (RFC 4226 over the counter's 8 big-endian bytes).

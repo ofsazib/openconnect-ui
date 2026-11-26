@@ -3,9 +3,12 @@
 //! at most [`MAX_RECORD_BYTES`] bytes.
 //!
 //! [`encode`] writes the base32 text with `encode_append` into a `Zeroizing<String>` and the JSON
-//! into a zeroizing buffer of fixed capacity that never grows. [`decode`] refuses unknown fields,
-//! reads `secret` into a `Zeroizing<String>` and re-checks it, the algorithm and the digits by the
-//! input parser's rules; every refusal is [`CredentialError::InvalidTotp`].
+//! into a zeroizing buffer of fixed capacity that never grows. [`decode`] accepts only the exact
+//! bytes [`encode`] writes: it reads `secret` into a `Zeroizing<String>`, re-checks it, the
+//! algorithm and the digits by the input parser's rules, then re-encodes the result and refuses
+//! the input unless it equals those bytes (so no array form, escape, lower-case secret,
+//! whitespace or key order other than [`encode`]'s passes); every refusal is
+//! [`CredentialError::InvalidTotp`].
 
 use secrecy::zeroize::Zeroizing;
 use serde::{Deserialize, Serialize};
@@ -62,8 +65,9 @@ pub fn encode(secret: &TotpSecret) -> Result<Zeroizing<Vec<u8>>, CredentialError
 /// # Errors
 ///
 /// [`CredentialError::InvalidTotp`] for more than [`MAX_RECORD_BYTES`] bytes, bytes that are not
-/// the record's JSON (unknown, missing or mistyped fields), `v` other than 1, or a secret,
-/// algorithm or digits the parser refuses.
+/// the record's JSON (unknown, missing or mistyped fields), `v` other than 1, a secret,
+/// algorithm or digits the parser refuses, or bytes other than what [`encode`] writes for the
+/// decoded secret.
 pub fn decode(bytes: &[u8]) -> Result<TotpSecret, CredentialError> {
     if bytes.len() > MAX_RECORD_BYTES {
         return Err(CredentialError::InvalidTotp);
@@ -77,5 +81,14 @@ pub fn decode(bytes: &[u8]) -> Result<TotpSecret, CredentialError> {
         .ok_or(CredentialError::InvalidTotp)?;
     let digits = Digits::of(record.digits).ok_or(CredentialError::InvalidTotp)?;
     let key = base32_key(&record.secret).map_err(|_| CredentialError::InvalidTotp)?;
-    Ok(TotpSecret::new(key, algorithm, digits))
+    let secret = TotpSecret::new(key, algorithm, digits);
+    if !same_bytes(&encode(&secret)?, bytes) {
+        return Err(CredentialError::InvalidTotp);
+    }
+    Ok(secret)
+}
+
+/// Whether `a` and `b` are equal, in time that depends only on their lengths.
+fn same_bytes(a: &[u8], b: &[u8]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
 }

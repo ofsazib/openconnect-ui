@@ -456,3 +456,17 @@ fn totp_never_in_state_text() {
     }));
     check(&s);
 }
+
+/// T54 (fix round 2, F5): the too-long text names bytes, the unit the 1024 cap counts (600
+/// two-byte characters are 1200 bytes and are refused with it).
+#[test]
+fn too_long_text_says_bytes() {
+    assert_eq!(
+        text::totp_text(TotpInputError::TooLong),
+        "At most 1024 bytes"
+    );
+    assert_eq!(
+        crate::totp::parse_input(&"é".repeat(600)).map(drop),
+        Err(TotpInputError::TooLong)
+    );
+}

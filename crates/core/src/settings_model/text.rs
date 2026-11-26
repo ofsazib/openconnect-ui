@@ -80,7 +80,7 @@ pub const fn password_text(rule: PasswordRule) -> &'static str {
 pub const fn totp_text(e: TotpInputError) -> &'static str {
     match e {
         TotpInputError::Empty => "Required",
-        TotpInputError::TooLong => "At most 1024 characters",
+        TotpInputError::TooLong => "At most 1024 bytes",
         TotpInputError::NotSupportedLink => "Only otpauth:// links are accepted",
         TotpInputError::Hotp => "HOTP links are not supported",
         TotpInputError::NotTotp => "Only otpauth://totp/ links are accepted",
