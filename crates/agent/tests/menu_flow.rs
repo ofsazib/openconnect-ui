@@ -858,7 +858,8 @@ fn guard3_second_click_sends_nothing_whatever_the_stream_does() {
 }
 
 /// T54 (Guard 3): after the Helper's `Connecting` reply and before the stream reports it, the
-/// Profile items stay disabled and a click sends nothing; the stream's state then ends the click.
+/// Profile items stay disabled and a click sends nothing; the stream's `Connecting` of the Profile
+/// then ends the click.
 #[test]
 fn click_after_sent_before_stream_sends_nothing() {
     let fake = FakeHelper::start(Some(TunnelState::Idle {}));
@@ -917,7 +918,187 @@ fn second_disconnect_click_while_first_in_flight_sends_nothing() {
     fake.release();
     fake.wait_for("Disconnect", 1);
     h.pump_until(|m| matches!(m, UiMsg::DisconnectDone(_)));
+    // The command returned but the stream still shows the Tunnel: the item stays disabled and a
+    // click sends nothing (no second `Disconnect`).
+    assert_eq!(
+        h.item(&pid(P1)),
+        Some((false, true, "Disconnect Work".into()))
+    );
+    h.handle(menu(&pid(P1)));
     std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(fake.of_kind("Disconnect").len(), 1);
+    // The Tunnel's end ends the click.
+    fake.publish(&Reply::StateChanged {
+        state: TunnelState::Idle {},
+    });
+    h.pump_state();
+    assert_eq!(h.item(&pid(P1)), Some((true, false, "Work".into())));
     h.shutdown();
     assert_eq!(fake.of_kind("Disconnect").len(), 1);
+}
+
+/// What the stream does while a T58 row's password read is held.
+#[derive(Debug, Clone, Copy)]
+enum During {
+    /// Nothing.
+    Nothing,
+    /// The start state sent again.
+    Resend,
+    /// `Error{Lagged}`, then the resubscription's first event (the start state).
+    Lagged,
+    /// `Error{TooManySubscribers}`, then the resubscription's first event (the start state).
+    TooMany,
+    /// `Error{Malformed}` → `HelperDown`, then the resubscription's first event (the start state).
+    Down,
+}
+
+/// What the stream does after a T58 row's own `Sent`.
+#[derive(Debug, Clone)]
+enum After {
+    /// Nothing.
+    Nothing,
+    /// This state.
+    State(TunnelState),
+    /// `Error{Lagged}`, then the resubscription's first event (the start state).
+    Lagged,
+}
+
+fn exited(i: &str) -> TunnelState {
+    TunnelState::Exited {
+        profile_id: id(i),
+        reason: ExitReason::AuthFailed,
+    }
+}
+
+/// Applies `during` on the fake's stream and feeds the controller what it caused; `subs` counts
+/// the `Subscribe` streams the fake registered, and a resubscription waits for its own.
+fn redeliver(
+    h: &mut Harness,
+    fake: &FakeHelper,
+    subs: &mut usize,
+    start: &TunnelState,
+    during: During,
+) {
+    match during {
+        During::Nothing => return,
+        During::Resend => fake.publish(&Reply::StateChanged {
+            state: start.clone(),
+        }),
+        During::Lagged => fake.publish(&Reply::Error {
+            code: IpcError::Lagged,
+        }),
+        During::TooMany => fake.publish(&Reply::Error {
+            code: IpcError::TooManySubscribers,
+        }),
+        During::Down => {
+            fake.publish(&Reply::Error {
+                code: IpcError::Malformed,
+            });
+            h.pump_until(|m| *m == UiMsg::HelperDown);
+        }
+    }
+    h.pump_state();
+    if !matches!(during, During::Resend) {
+        *subs += 1;
+        fake.wait_subscribers(*subs);
+    }
+}
+
+/// One T58 row: the Helper's stream starts at `start` (also every resubscription's first
+/// event); click `Work` with the password read held, apply `during`, let the read go, take the
+/// Helper's `Connecting` reply (`Sent`), apply `after`, then check the item is disabled and a
+/// second click sends nothing. Then the stream's `Connecting` of the Profile ends the click.
+/// Returns (password reads, `Connect` frames) after the second click.
+fn guard3_after_sent_run(start: &TunnelState, during: During, after: &After) -> (usize, usize) {
+    let fake = FakeHelper::start(Some(start.clone()));
+    let p = work();
+    let gate = Arc::new(Gate::default());
+    let store = TestStore {
+        gate: Some(Arc::clone(&gate)),
+        ..TestStore::with_password(&p, PW)
+    };
+    let mut h = harness(fake.path(), vec![p], Arc::new(store), None);
+    // Declared after `h`, so dropped first: a failed assertion still lets the held read end.
+    let _open = OpenOnDrop(Arc::clone(&gate));
+    let row = format!("{start:?} / {during:?} / {after:?}");
+    let mut subs = 1;
+    h.pump_state();
+    fake.wait_subscribers(subs);
+    assert_eq!(
+        h.item(&pid(P1)),
+        Some((true, false, "Work".into())),
+        "{row}"
+    );
+    h.handle(menu(&pid(P1)));
+    gate.wait_entered();
+    redeliver(&mut h, &fake, &mut subs, start, during);
+    gate.open();
+    fake.wait_for("Connect", 1);
+    // Sent; the fake publishes no `Connecting` (a delayed or lost stream update).
+    h.pump_outcome();
+    match after {
+        After::Nothing => {}
+        After::State(s) => {
+            fake.publish(&Reply::StateChanged { state: s.clone() });
+            h.pump_state();
+        }
+        After::Lagged => redeliver(&mut h, &fake, &mut subs, start, During::Lagged),
+    }
+    assert_eq!(
+        h.item(&pid(P1)),
+        Some((false, false, "Work".into())),
+        "items must stay disabled: {row}"
+    );
+    assert_eq!(h.handle(menu(&pid(P1))), Control::Continue);
+    // A second Connect task would read the (open) store and send its frame within this wait.
+    std::thread::sleep(Duration::from_millis(300));
+    let result = (*gate.entered.lock().unwrap(), fake.of_kind("Connect").len());
+    // The other side of the boundary: a fresh state of the click's Tunnel ends it.
+    fake.publish(&Reply::StateChanged {
+        state: TunnelState::Connecting { profile_id: id(P1) },
+    });
+    h.pump_state();
+    assert_eq!(
+        h.item(&pid(P1)),
+        Some((true, true, "Disconnect Work".into())),
+        "{row}"
+    );
+    h.shutdown();
+    result
+}
+
+/// T58 (Guard 3, r2 F1 probe made permanent, with its siblings): a re-sent, resubscribed or
+/// other Profile's `Idle` / `Exited` before or after the click's own `Sent` never re-enables
+/// the Profile items: one password read, one `Connect`.
+#[test]
+fn guard3_stale_state_around_sent_sends_one_connect() {
+    let rows: [(TunnelState, During, After); 11] = [
+        // r2 F1 shape 1 (the reviewer's probe): retry after a failure, `Lagged` during the read.
+        (exited(P1), During::Lagged, After::Nothing),
+        (exited(P1), During::TooMany, After::Nothing),
+        // r2 F1 shape 2: `HelperDown` → resubscribe → `Exited` of P1.
+        (exited(P1), During::Down, After::Nothing),
+        (exited(P1), During::Resend, After::Nothing),
+        (exited(P1), During::Nothing, After::State(exited(P1))),
+        (exited(P1), During::Nothing, After::Lagged),
+        (exited(P1), During::Down, After::State(exited(P1))),
+        // r2 F1 shape 3: `Idle`; own `Sent` → `Started`; stale `Idle`.
+        (
+            TunnelState::Idle {},
+            During::Nothing,
+            After::State(TunnelState::Idle {}),
+        ),
+        // r2 F1 shape 5: `Idle`; `Lagged` → resubscribe `Idle`; `Sent`.
+        (TunnelState::Idle {}, During::Lagged, After::Nothing),
+        (TunnelState::Idle {}, During::Nothing, After::Lagged),
+        // r2 F1 shape 4: another Profile's `Exited` shown and re-sent after `Sent`.
+        (exited(P2), During::Nothing, After::State(exited(P2))),
+    ];
+    for (start, during, after) in rows {
+        assert_eq!(
+            guard3_after_sent_run(&start, during, &after),
+            (1, 1),
+            "{start:?} / {during:?} / {after:?}"
+        );
+    }
 }

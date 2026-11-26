@@ -207,7 +207,7 @@ impl Controller {
     }
 
     /// Spawns the Connect task of click `click`; `false` when none was spawned (no runtime, or
-    /// `id` is not a known Profile), so the caller ends the pending click itself.
+    /// `id` is not a known Profile), so the caller applies the click's `Failed` itself.
     fn connect(&self, id: ocui_core::profile::ProfileId, click: ClickId) -> bool {
         let (Some(runtime), Some(keeper)) = (&self.runtime, &self.keeper_tx) else {
             return false;
@@ -230,7 +230,8 @@ impl Controller {
     }
 
     /// Queues the keeper's `UserDisconnect` and spawns the Disconnect task of click `click`;
-    /// `false` when no task was spawned (no runtime), so the caller ends the pending click.
+    /// `false` when no task was spawned (no runtime), so the caller applies the click's
+    /// `DisconnectDone` itself.
     fn disconnect(&self, id: ocui_core::profile::ProfileId, click: ClickId) -> bool {
         tracing::info!(event = "disconnect_requested", profile_id = %id);
         if let Some(keeper) = &self.keeper_tx {

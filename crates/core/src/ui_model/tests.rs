@@ -336,7 +336,8 @@ fn profiles_sorted_by_name_key() {
     assert_eq!(labels, ["Alpha", "beta", "gamma"]);
 }
 
-/// T5 (Guard 3, unit): the first click connects, the next does nothing until a state or outcome.
+/// T5 (Guard 3, unit): the first click connects; the next does nothing until its own `Sent`
+/// together with the stream's `Connecting` of the Profile.
 #[test]
 fn idle_click_connects_once_then_disables() {
     let (mut m, t0) = model(three());
@@ -370,10 +371,18 @@ fn active_click_disconnects() {
     );
     let (p, click) = disconnect_of(&m.on_click(MenuId::Profile(id(P1)), t0));
     assert_eq!(p, id(P1));
-    assert_eq!(m.pending(), Some(Pending::Disconnect));
+    assert_eq!(m.pending(), Some(Pending::Disconnect(id(P1))));
     assert_eq!(m.on_click(MenuId::Profile(id(P1)), t0), []);
     m.on_disconnect_done(click);
+    // The command returned; the Tunnel's end (`Idle`) has not arrived yet.
+    assert_eq!(m.pending(), Some(Pending::Stopping(id(P1))));
+    assert_eq!(m.on_click(MenuId::Profile(id(P1)), t0), []);
+    m.on_state(TunnelState::Idle {}, t0, WALL);
     assert_eq!(m.pending(), None);
+    assert_eq!(
+        m.view(t0).item(MenuId::Profile(id(P1))),
+        Some((true, false, "Work"))
+    );
 }
 
 /// T7: the uptime text at its boundaries.
@@ -896,18 +905,46 @@ fn connected_p2() -> TunnelState {
 fn exited_p1() -> TunnelState {
     exited(P1, ExitReason::AuthFailed)
 }
+fn exited_p2() -> TunnelState {
+    exited(P2, ExitReason::AuthFailed)
+}
+/// A state of the test-made id `UNKNOWN`, which no Profile and no click has.
+fn connecting_unknown() -> TunnelState {
+    connecting(UNKNOWN)
+}
+/// A state of the test-made id `UNKNOWN`, which no Profile and no click has.
+fn exited_unknown() -> TunnelState {
+    exited(UNKNOWN, ExitReason::AuthFailed)
+}
 
 const SENT: Msg = Msg::Outcome(Who::Own, ConnectOutcome::Sent);
+const DONE: Msg = Msg::Done(Who::Own);
 
-/// T50 (Guard 3, r1 F1 class): only the click's own result ends the pending click. Each row
-/// starts from `Idle` with a pending `Connect` of P1 (no outcome yet), applies its messages, then
-/// checks the pending value and, when one is left, that a second click on P1 and P2 does nothing.
+/// The states a Connect can start from (the view enables a Connect only on these).
+const CONNECT_STARTS: [fn() -> TunnelState; 3] = [idle, exited_p1, exited_p2];
+
+/// A model showing `start`, with a pending `Connect` of P1 (no outcome yet).
+fn connect_from(start: fn() -> TunnelState) -> (UiModel, Instant, ClickId) {
+    let (mut m, t0) = model(three());
+    m.on_state(start(), t0, WALL);
+    let (_, click) = connect_of(&m.on_click(MenuId::Profile(id(P1)), t0));
+    (m, t0, click)
+}
+
+/// T50 (Guard 3, r1 F1 and r2 F1 class): a `Connect` click ends only on its own result, and a
+/// `Sent` only together with a fresh state (`Connecting`/`Connected` of P1). Each row runs from
+/// every Connect start state (`Idle`, `Exited` of P1, `Exited` of P2), applies its messages,
+/// then checks the pending value and, when one is left, that a click on P1 and P2 does nothing.
 #[test]
+#[allow(
+    clippy::too_many_lines,
+    reason = "one table of rows; splitting it hides the class"
+)]
 fn pending_connect_kept_until_its_own_result() {
     use Msg::{Done, Down, Outcome, State, Tick};
     let kept = Some(Pending::Connect(id(P1)));
     let started = Some(Pending::Started(id(P1)));
-    let rows: [(&str, &[Msg], Option<Pending>); 20] = [
+    let rows: [(&str, &[Msg], Option<Pending>); 34] = [
         // r1 F1 shapes: the stream re-sends a state, or fails and comes back.
         ("Idle re-sent", &[State(idle)], kept),
         (
@@ -931,9 +968,17 @@ fn pending_connect_kept_until_its_own_result() {
             &[Outcome(Who::Foreign, ConnectOutcome::Failed)],
             kept,
         ),
+        (
+            "a Sent with a never-issued id after a fresh state",
+            &[
+                State(connecting_p1),
+                Outcome(Who::Foreign, ConnectOutcome::Sent),
+            ],
+            kept,
+        ),
         ("DisconnectDone with its own id", &[Done(Who::Own)], kept),
         ("a tick", &[Tick], kept),
-        // Its own outcome.
+        // Its own terminal outcome.
         (
             "own AlreadyConnected",
             &[Outcome(Who::Own, ConnectOutcome::AlreadyConnected)],
@@ -952,11 +997,52 @@ fn pending_connect_kept_until_its_own_result() {
             )],
             None,
         ),
+        // Its own Sent with no fresh state: the r2 F1 shapes and their siblings.
         ("own Sent, no state yet", &[SENT], started),
         ("Idle re-sent, own Sent", &[State(idle), SENT], started),
         (
+            "Exited of P1 re-sent (retry after a failure), own Sent",
+            &[State(exited_p1), SENT],
+            started,
+        ),
+        (
+            "Lagged → resubscribe → Exited of P1, own Sent",
+            &[State(exited_p1), State(exited_p1), SENT],
+            started,
+        ),
+        (
+            "HelperDown → resubscribe → Exited of P1, own Sent",
+            &[Down, State(exited_p1), SENT],
+            started,
+        ),
+        (
+            "Exited of P2 re-sent, own Sent",
+            &[State(exited_p2), SENT],
+            started,
+        ),
+        (
             "Connecting of P2, own Sent",
             &[State(connecting_p2), SENT],
+            started,
+        ),
+        (
+            "Connected of P2, own Sent",
+            &[State(connected_p2), SENT],
+            started,
+        ),
+        (
+            "Disconnecting, own Sent",
+            &[State(disconnecting), SENT],
+            started,
+        ),
+        (
+            "a test-made id's Connecting, own Sent",
+            &[State(connecting_unknown), SENT],
+            started,
+        ),
+        (
+            "a test-made id's Exited, own Sent",
+            &[State(exited_unknown), SENT],
             started,
         ),
         ("Started, own Sent again", &[SENT, SENT], started),
@@ -965,51 +1051,90 @@ fn pending_connect_kept_until_its_own_result() {
             &[SENT, Outcome(Who::Own, ConnectOutcome::Failed)],
             started,
         ),
+        // A fresh state, then its own Sent.
+        (
+            "Connecting of P1, own Sent",
+            &[State(connecting_p1), SENT],
+            None,
+        ),
+        (
+            "Connected of P1, own Sent",
+            &[State(connected_p1), SENT],
+            None,
+        ),
+        (
+            "Connecting of P1, Exited of P1 (a fast failure), own Sent",
+            &[State(connecting_p1), State(exited_p1), SENT],
+            None,
+        ),
+        (
+            "Connecting of P1, HelperDown, own Sent",
+            &[State(connecting_p1), Down, SENT],
+            None,
+        ),
+        (
+            "Connecting of P1, then its own Failed",
+            &[
+                State(connecting_p1),
+                Outcome(Who::Own, ConnectOutcome::Failed),
+            ],
+            None,
+        ),
     ];
-    for (name, msgs, want) in rows {
-        let (mut m, t0) = model(three());
-        m.on_state(idle(), t0, WALL);
-        let (_, click) = connect_of(&m.on_click(MenuId::Profile(id(P1)), t0));
-        for msg in msgs {
-            apply(&mut m, *msg, click, t0);
-        }
-        assert_eq!(m.pending(), want, "{name}");
-        if want.is_some() {
-            assert_eq!(m.on_click(MenuId::Profile(id(P1)), t0), [], "{name}");
-            assert_eq!(m.on_click(MenuId::Profile(id(P2)), t0), [], "{name}");
+    for start in CONNECT_STARTS {
+        for (name, msgs, want) in rows {
+            let (mut m, t0, click) = connect_from(start);
+            for msg in msgs {
+                apply(&mut m, *msg, click, t0);
+            }
+            assert_eq!(m.pending(), want, "{name} from {:?}", start());
+            if want.is_some() {
+                assert_eq!(m.on_click(MenuId::Profile(id(P1)), t0), [], "{name}");
+                assert_eq!(m.on_click(MenuId::Profile(id(P2)), t0), [], "{name}");
+            }
         }
     }
 }
 
-/// T51 (Guard 3): a stream state of the click's Tunnel before its `Sent` ends the click on
-/// `Sent`; a `Started` click ends on the next state or `HelperDown`, and never on a stale id.
+/// T51 (Guard 3, r2 F1): a `Started` click ends only on a fresh state (`Connecting`/`Connected`
+/// of P1) or `HelperDown`; every other state, from every Connect start state, keeps the Profile
+/// items disabled. An earlier click's id does not end a later click.
 #[test]
 fn sent_and_started_release_rows() {
-    for state in [connecting_p1, connected_p1, exited_p1, disconnecting] {
-        let (mut m, t0) = model(three());
-        m.on_state(idle(), t0, WALL);
-        let (_, click) = connect_of(&m.on_click(MenuId::Profile(id(P1)), t0));
-        m.on_state(state(), t0, WALL);
-        assert_eq!(m.pending(), Some(Pending::Connect(id(P1))), "{:?}", state());
-        m.on_connect_outcome(click, ConnectOutcome::Sent);
-        assert_eq!(m.pending(), None, "{:?}", state());
-    }
-    let started_ends = [
-        Msg::State(idle),
+    let stale: [fn() -> TunnelState; 8] = [
+        idle,
+        exited_p1,
+        exited_p2,
+        connecting_p2,
+        connected_p2,
+        disconnecting,
+        connecting_unknown,
+        exited_unknown,
+    ];
+    let enders = [
         Msg::State(connecting_p1),
-        Msg::State(connected_p2),
-        Msg::State(exited_p1),
+        Msg::State(connected_p1),
         Msg::Down,
     ];
-    for msg in started_ends {
-        let (mut m, t0) = model(three());
-        m.on_state(idle(), t0, WALL);
-        let (_, click) = connect_of(&m.on_click(MenuId::Profile(id(P1)), t0));
-        m.on_connect_outcome(click, ConnectOutcome::Sent);
-        assert_eq!(m.pending(), Some(Pending::Started(id(P1))), "{msg:?}");
-        assert_eq!(m.on_click(MenuId::Profile(id(P1)), t0), [], "{msg:?}");
-        apply(&mut m, msg, click, t0);
-        assert_eq!(m.pending(), None, "{msg:?}");
+    for start in CONNECT_STARTS {
+        for ender in enders {
+            let (mut m, t0, click) = connect_from(start);
+            m.on_connect_outcome(click, ConnectOutcome::Sent);
+            for state in stale {
+                m.on_state(state(), t0, WALL);
+                assert_eq!(
+                    m.pending(),
+                    Some(Pending::Started(id(P1))),
+                    "{:?} from {:?}",
+                    state(),
+                    start()
+                );
+                assert_eq!(m.on_click(MenuId::Profile(id(P1)), t0), []);
+                assert_eq!(m.on_click(MenuId::Profile(id(P2)), t0), []);
+            }
+            apply(&mut m, ender, click, t0);
+            assert_eq!(m.pending(), None, "{ender:?} from {:?}", start());
+        }
     }
     // An earlier click's id does not end a later click.
     let (mut m, t0) = model(three());
@@ -1024,33 +1149,97 @@ fn sent_and_started_release_rows() {
     assert_eq!(m.pending(), None);
 }
 
-/// T52 (Guard 3, the same class for Disconnect): a pending Disconnect ends only on its own
-/// `DisconnectDone`; the Quit path's Disconnect has its own id and does not end it.
+/// The states a Disconnect of P1 can start from, as setups (the view enables it only there).
+fn disconnect_starts() -> [(&'static str, Vec<TunnelState>); 3] {
+    [
+        ("Connected of P1", vec![connected_p1()]),
+        ("Connecting of P1", vec![connecting_p1()]),
+        ("Disconnecting", vec![connected_p1(), disconnecting()]),
+    ]
+}
+
+/// T52 (Guard 3, the same rule for Disconnect): a Disconnect click of P1 ends only on its own
+/// `DisconnectDone` together with a fresh state (`Idle`, `Exited` of P1), or a `Stopping` click
+/// on `HelperDown`; the Quit path's Disconnect has its own id and does not end it.
 #[test]
 fn pending_disconnect_kept_until_its_own_done() {
     use Msg::{Done, Down, Outcome, State, Tick};
-    let rows: [&[Msg]; 8] = [
-        &[State(connected_p1)],
-        &[State(disconnecting)],
-        &[State(idle)],
-        &[Down],
-        &[Down, State(connected_p1)],
-        &[Outcome(Who::Own, ConnectOutcome::AlreadyConnected)],
-        &[Done(Who::Foreign)],
-        &[Tick],
+    let pending = Some(Pending::Disconnect(id(P1)));
+    let stopping = Some(Pending::Stopping(id(P1)));
+    let rows: [(&str, &[Msg], Option<Pending>); 22] = [
+        ("Connected of P1 re-sent", &[State(connected_p1)], pending),
+        ("Connecting of P1", &[State(connecting_p1)], pending),
+        ("Disconnecting", &[State(disconnecting)], pending),
+        ("Idle", &[State(idle)], pending),
+        ("HelperDown", &[Down], pending),
+        (
+            "HelperDown → resubscribe → Connected of P1",
+            &[Down, State(connected_p1)],
+            pending,
+        ),
+        (
+            "a ConnectOutcome with its id",
+            &[Outcome(Who::Own, ConnectOutcome::AlreadyConnected)],
+            pending,
+        ),
+        ("a never-issued id's done", &[Done(Who::Foreign)], pending),
+        ("a tick", &[Tick], pending),
+        // Its own done with no fresh state.
+        ("own done, no state yet", &[DONE], stopping),
+        (
+            "Connected of P1 re-sent, own done",
+            &[State(connected_p1), DONE],
+            stopping,
+        ),
+        (
+            "Disconnecting, own done",
+            &[State(disconnecting), DONE],
+            stopping,
+        ),
+        (
+            "Exited of P2, own done",
+            &[State(exited_p2), DONE],
+            stopping,
+        ),
+        (
+            "a test-made id's Exited, own done",
+            &[State(exited_unknown), DONE],
+            stopping,
+        ),
+        (
+            "Stopping, Connected of P1 re-sent",
+            &[DONE, State(connected_p1)],
+            stopping,
+        ),
+        (
+            "Stopping, Disconnecting",
+            &[DONE, State(disconnecting)],
+            stopping,
+        ),
+        ("Stopping, own done again", &[DONE, DONE], stopping),
+        // A fresh state with its own done, in either order, or HelperDown after the done.
+        ("Idle, own done", &[State(idle), DONE], None),
+        ("Exited of P1, own done", &[State(exited_p1), DONE], None),
+        ("own done, Idle", &[DONE, State(idle)], None),
+        ("own done, Exited of P1", &[DONE, State(exited_p1)], None),
+        ("own done, HelperDown", &[DONE, Down], None),
     ];
-    for msgs in rows {
-        let (mut m, t0) = model(work());
-        m.on_state(connected_p1(), t0, WALL);
-        let (_, click) = disconnect_of(&m.on_click(MenuId::Profile(id(P1)), t0));
-        for msg in msgs {
-            apply(&mut m, *msg, click, t0);
+    for (start, setup) in disconnect_starts() {
+        for (name, msgs, want) in rows {
+            let (mut m, t0) = model(work());
+            for s in &setup {
+                m.on_state(s.clone(), t0, WALL);
+            }
+            let (_, click) = disconnect_of(&m.on_click(MenuId::Profile(id(P1)), t0));
+            for msg in msgs {
+                apply(&mut m, *msg, click, t0);
+            }
+            assert_eq!(m.pending(), want, "{name} from {start}");
+            if want.is_some() {
+                m.on_state(connected_p1(), t0, WALL);
+                assert_eq!(m.on_click(MenuId::Profile(id(P1)), t0), [], "{name}");
+            }
         }
-        assert_eq!(m.pending(), Some(Pending::Disconnect), "{msgs:?}");
-        m.on_state(connected_p1(), t0, WALL);
-        assert_eq!(m.on_click(MenuId::Profile(id(P1)), t0), [], "{msgs:?}");
-        m.on_disconnect_done(click);
-        assert_eq!(m.pending(), None, "{msgs:?}");
     }
     // The Quit path's Disconnect carries a new id; its done leaves the user's click pending.
     let (mut m, t0) = model(work());
@@ -1059,7 +1248,44 @@ fn pending_disconnect_kept_until_its_own_done() {
     let (_, quit) = disconnect_of(&m.on_quit_answer(QuitChoice::DisconnectAndQuit, t0));
     assert_ne!(user, quit);
     m.on_disconnect_done(quit);
-    assert_eq!(m.pending(), Some(Pending::Disconnect));
+    assert_eq!(m.pending(), Some(Pending::Disconnect(id(P1))));
     m.on_disconnect_done(user);
-    assert_eq!(m.pending(), None);
+    assert_eq!(m.pending(), Some(Pending::Stopping(id(P1))));
+}
+
+/// T57 (Guard 3 default branch): `is_fresh` over every pending kind × every state kind, with
+/// P1, P2 and the test-made id `UNKNOWN`. Only the closed list in the module docs is fresh;
+/// every other pair, including every state of the test-made id, is not.
+#[test]
+fn fresh_state_list_is_closed() {
+    type Named = (&'static str, fn() -> TunnelState);
+    let states: [Named; 11] = [
+        ("idle", idle),
+        ("disconnecting", disconnecting),
+        ("connecting_p1", connecting_p1),
+        ("connecting_p2", connecting_p2),
+        ("connecting_unknown", connecting_unknown),
+        ("connected_p1", connected_p1),
+        ("connected_p2", connected_p2),
+        ("connected_unknown", || connected(UNKNOWN, WALL)),
+        ("exited_p1", exited_p1),
+        ("exited_p2", exited_p2),
+        ("exited_unknown", exited_unknown),
+    ];
+    let p1 = id(P1);
+    let table: [(Pending, &[&str]); 4] = [
+        (Pending::Connect(p1), &["connecting_p1", "connected_p1"]),
+        (Pending::Started(p1), &["connecting_p1", "connected_p1"]),
+        (Pending::Disconnect(p1), &["idle", "exited_p1"]),
+        (Pending::Stopping(p1), &["idle", "exited_p1"]),
+    ];
+    for (what, fresh) in table {
+        for (name, state) in states {
+            assert_eq!(
+                is_fresh(what, &state()),
+                fresh.contains(&name),
+                "{what:?} × {name}"
+            );
+        }
+    }
 }

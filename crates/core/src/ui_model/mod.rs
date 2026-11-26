@@ -29,17 +29,35 @@
 //! The click in flight (Guard 3). A Profile or `Disconnect` click records a [`Pending`] with a
 //! fresh [`ClickId`]; its effect carries that id and the worker sends it back with the click's
 //! result (`connect_task` sends exactly one [`ConnectOutcome`], `disconnect_task` exactly one
-//! `DisconnectDone`). The pending click changes only by this closed table; every other message
-//! (a `HelperDown`, a re-sent state, a result with another id) leaves it as it is:
+//! `DisconnectDone`). A `Sent` or a `DisconnectDone` ends the click only together with a fresh
+//! state of the click's own Tunnel, from this closed list:
+//!
+//! | click | fresh states (can never be the state the click started from) |
+//! | --- | --- |
+//! | Connect of `p` | `Connecting` of `p`, `Connected` of `p` |
+//! | Disconnect of `a` | `Idle`, `Exited` of `a` |
+//!
+//! A Connect is enabled only while the state is `Idle` or `Exited`, and a Disconnect only while
+//! it is `Connecting`, `Connected` or `Disconnecting` (the view rule above). So a re-sent state,
+//! a resubscription's first event equal to the start state, another Profile's state, `Idle` or
+//! `Exited` for a Connect, and `Connecting`/`Connected`/`Disconnecting` for a Disconnect are
+//! never fresh. The pending click changes only by this closed table; every other message leaves
+//! it as it is:
 //!
 //! | pending | message | next |
 //! | --- | --- | --- |
 //! | `Connect(p)` | its own outcome `AlreadyConnected`, `Notice`, `Failed` | none |
-//! | `Connect(p)` | its own outcome `Sent`, after a state of the click's Tunnel | none |
+//! | `Connect(p)` | its own outcome `Sent`, after a fresh state | none |
 //! | `Connect(p)` | its own outcome `Sent`, before one | `Started(p)` |
-//! | `Connect(p)` | a state of the click's Tunnel: `Connecting`/`Connected`/`Exited` of `p`, `Disconnecting` | `Connect(p)`, noted as seen |
-//! | `Started(p)` | any state, `HelperDown` | none |
-//! | `Disconnect` | its own `DisconnectDone` | none |
+//! | `Connect(p)` | a fresh state | `Connect(p)`, noted as fresh |
+//! | `Started(p)` | a fresh state, `HelperDown` | none |
+//! | `Disconnect(a)` | its own `DisconnectDone`, after a fresh state | none |
+//! | `Disconnect(a)` | its own `DisconnectDone`, before one | `Stopping(a)` |
+//! | `Disconnect(a)` | a fresh state | `Disconnect(a)`, noted as fresh |
+//! | `Stopping(a)` | a fresh state, `HelperDown` | none |
+//!
+//! If a lost update (`Lagged`) hides every fresh state, the Profile items stay disabled until
+//! the next fresh state or `HelperDown`.
 
 pub mod action;
 pub mod text;
@@ -107,10 +125,13 @@ pub enum Link {
 pub enum Pending {
     /// A Connect of this Profile whose task has not sent its outcome.
     Connect(ProfileId),
-    /// The Helper accepted the Connect of this Profile; the stream has not reported it yet.
+    /// The Helper accepted the Connect of this Profile; no fresh state of it has arrived yet.
     Started(ProfileId),
-    /// A Disconnect whose command has not returned.
-    Disconnect,
+    /// A Disconnect of this Profile's Tunnel whose command has not returned.
+    Disconnect(ProfileId),
+    /// The Disconnect command of this Profile's Tunnel returned; no fresh state of it has
+    /// arrived yet.
+    Stopping(ProfileId),
 }
 
 /// The id of one click's effect, sent back with its result. Only [`UiModel`] makes one (each
@@ -118,12 +139,28 @@ pub enum Pending {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ClickId(u64);
 
-/// The click in flight: what it is, its id, and whether the stream reported its Tunnel yet.
+/// The click in flight: what it is, its id, and whether a fresh state of its Tunnel arrived.
 #[derive(Debug, Clone, Copy)]
 struct InFlight {
     what: Pending,
     click: ClickId,
-    seen: bool,
+    fresh: bool,
+}
+
+/// `true` when `state` is a fresh state of `what`'s Tunnel (the module docs' closed list). Every
+/// other state, and every state for a pending value not listed, is not fresh.
+fn is_fresh(what: Pending, state: &TunnelState) -> bool {
+    match (what, state) {
+        (
+            Pending::Connect(p) | Pending::Started(p),
+            TunnelState::Connecting { profile_id } | TunnelState::Connected { profile_id, .. },
+        ) => *profile_id == p,
+        (Pending::Disconnect(_) | Pending::Stopping(_), TunnelState::Idle {}) => true,
+        (Pending::Disconnect(a) | Pending::Stopping(a), TunnelState::Exited { profile_id, .. }) => {
+            *profile_id == a
+        }
+        _ => false,
+    }
 }
 
 /// What the caller does after a message (closed list).
@@ -238,7 +275,7 @@ impl UiModel {
         self.pending = Some(InFlight {
             what,
             click,
-            seen: false,
+            fresh: false,
         });
         click
     }
@@ -248,19 +285,12 @@ impl UiModel {
         let Some(f) = &mut self.pending else {
             return;
         };
+        if !is_fresh(f.what, state) {
+            return;
+        }
         match f.what {
-            Pending::Connect(p) => {
-                let of_click = match state {
-                    TunnelState::Connecting { profile_id }
-                    | TunnelState::Connected { profile_id, .. }
-                    | TunnelState::Exited { profile_id, .. } => *profile_id == p,
-                    TunnelState::Disconnecting {} => true,
-                    TunnelState::Idle {} => false,
-                };
-                f.seen |= of_click;
-            }
-            Pending::Started(_) => self.pending = None,
-            Pending::Disconnect => {}
+            Pending::Connect(_) | Pending::Disconnect(_) => f.fresh = true,
+            Pending::Started(_) | Pending::Stopping(_) => self.pending = None,
         }
     }
 
@@ -349,11 +379,14 @@ impl UiModel {
     }
 
     /// The Helper could not be reached (or the stream failed). A pending `Connect` or
-    /// `Disconnect` stays; a `Started` one ends (the next subscription opens after the Helper's
-    /// answer, so its states are newer than the click).
+    /// `Disconnect` stays; a `Started` or `Stopping` one ends (it is applied after the click's
+    /// own result, so the next subscription's states are newer than the Helper's answer).
     pub fn on_helper_down(&mut self) {
         self.link = Link::Down;
-        if matches!(self.pending, Some(f) if matches!(f.what, Pending::Started(_))) {
+        if matches!(
+            self.pending,
+            Some(f) if matches!(f.what, Pending::Started(_) | Pending::Stopping(_))
+        ) {
             self.pending = None;
         }
         self.anchor = None;
@@ -371,7 +404,7 @@ impl UiModel {
         }
         match id {
             MenuId::Profile(p) if self.active() == Some(p) => {
-                let click = self.start_click(Pending::Disconnect);
+                let click = self.start_click(Pending::Disconnect(p));
                 vec![Effect::Disconnect(p, click)]
             }
             MenuId::Profile(p) => {
@@ -382,7 +415,7 @@ impl UiModel {
             }
             MenuId::Disconnect => match self.active() {
                 Some(a) => {
-                    let click = self.start_click(Pending::Disconnect);
+                    let click = self.start_click(Pending::Disconnect(a));
                     vec![Effect::Disconnect(a, click)]
                 }
                 None => Vec::new(),
@@ -425,7 +458,7 @@ impl UiModel {
             return;
         };
         self.pending = match outcome {
-            ConnectOutcome::Sent if !f.seen => Some(InFlight {
+            ConnectOutcome::Sent if !f.fresh => Some(InFlight {
                 what: Pending::Started(p),
                 ..f
             }),
@@ -439,12 +472,26 @@ impl UiModel {
         };
     }
 
-    /// The Disconnect command of click `click` returned (whatever its reply). Ends the pending
-    /// `Disconnect` with that id; any other id is ignored.
+    /// The Disconnect command of click `click` returned (whatever its reply), per the module
+    /// table. A `DisconnectDone` whose id is not the pending `Disconnect`'s is ignored.
     pub fn on_disconnect_done(&mut self, click: ClickId) {
-        if matches!(self.pending, Some(f) if f.click == click && f.what == Pending::Disconnect) {
-            self.pending = None;
+        let Some(f) = self.pending else {
+            return;
+        };
+        if f.click != click {
+            return;
         }
+        let Pending::Disconnect(a) = f.what else {
+            return;
+        };
+        self.pending = if f.fresh {
+            None
+        } else {
+            Some(InFlight {
+                what: Pending::Stopping(a),
+                ..f
+            })
+        };
     }
 
     /// Time passed: the Quit wait ends at its deadline.
