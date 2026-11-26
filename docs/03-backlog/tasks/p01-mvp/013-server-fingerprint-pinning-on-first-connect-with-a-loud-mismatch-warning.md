@@ -131,6 +131,10 @@ if the server's key ever changes, stop and warn loudly instead of connecting.
   12. T29's socket-level variant uses 10 real connections to the Helper binary released by one barrier; the Helper actor still serializes them through its command channel, so "overlap" means all 10 are in flight while the first probe holds the slot (the gated fake proves it).
   13. The Helper still accepts a `Connect` without `server_fingerprint` (from a same-uid client other than the Agent, or an Agent built before 013); the pin rule is enforced in the Agent's one `Connect` sink (F1), not in the Helper's decoder.
   14. `Request::Connect` stays a public core variant over `ProfileWire`; `connect_frame` is the one Agent builder today (connect.rs and reconnect.rs call it), but a new direct construction of `Request::Connect` in the Agent would compile; the reviewer checks it by reading.
+  15. The Guard 3 TLS latch also hides a real `--servercert` mismatch reported after an HTTP redirect to another host
+      (the run fails closed, but the loud alert is not shown); 016 checks it against ocserv.
+  16. A probe holds the Tunnel slot for up to its 20 s deadline even when the connection that asked for it
+      closes; only a same-uid client can do this, and it is time-bounded.
 
 ## 8b. Hostile shapes
 
