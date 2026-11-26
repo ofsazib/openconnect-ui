@@ -30,6 +30,7 @@ task: 020 · branch: task/020-single-sign-on-through-the-default-browser-anyconn
 - 2026-11-27 01:39 — build implementer: resumed (plan review passed), though its context is ~237k — the plan-review rule resumes the same implementer.
 - 2026-11-27 02:15 — origin/dev merge handed to a fresh Opus implementer (build, round 1): the conflicts need production-code resolution and 019's TOTP rows/secret must now be handled for SSO (§2, AC8; plan D14 stale); fresh because the build implementer's context is ~532k (> 150k).
 - 2026-11-27 02:15 — `make security` exit 2: `gitleaks git .` scans every ref (`--all`), and flags `tests/it/ocserv/it-user.env` in a4466e6, which is only on `task/016-…`, not in this branch. Not this task's defect; for the human (hand-off).
+- 2026-11-27 02:14 — usage hold until 2026-11-27 03:52 (plan usage limit; gate blocked the merge implementer spawn); waiting with wait-for-reset.mjs, then continue at step 3 (fresh implementer: merge origin/dev + 019 TOTP for SSO).
 
 ## Related logs
 
