@@ -20,6 +20,9 @@ winit.workspace = true
 [target.'cfg(target_os = "macos")'.dependencies]
 core-foundation.workspace = true
 objc2.workspace = true
+# NSAlert (the Quit question) and NSWorkspace (View logs), task 009.
+objc2-app-kit = { workspace = true, features = ["std", "NSAlert", "NSApplication", "NSButton", "NSControl", "NSResponder", "NSView", "NSWorkspace"] }
+objc2-foundation = { workspace = true, features = ["std", "NSString", "NSURL"] }
 security-framework.workspace = true
 
 [dev-dependencies]
@@ -34,6 +37,11 @@ security-framework-sys.workspace = true
 # Speaks nextest's custom-harness protocol in its own main (it must run on the main thread).
 [[test]]
 name = "keychain_main_thread"
+harness = false
+
+# The socket and LazyStore main-thread debug checks (task 009 T42), on the real main thread.
+[[test]]
+name = "off_main_thread"
 harness = false
 
 [lints]

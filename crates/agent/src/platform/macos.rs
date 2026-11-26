@@ -3,11 +3,83 @@
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 
+use objc2::MainThreadMarker;
+use objc2_app_kit::{
+    NSAlert, NSAlertFirstButtonReturn, NSAlertSecondButtonReturn, NSApplication, NSWorkspace,
+};
+use objc2_foundation::{NSString, NSURL};
+use ocui_core::ui_model::QuitChoice;
 use winit::error::EventLoopError;
 use winit::event_loop::EventLoop;
 use winit::platform::macos::{ActivationPolicy, EventLoopBuilderExtMacOS};
 
+use crate::ui::controller::Desktop;
 use crate::ui::tray::UserEvent;
+
+/// In debug builds, panics with `<what> on the main thread` when called on the main thread
+/// (the socket and the Keychain block; task 009 AC10). Release builds check nothing.
+pub fn debug_assert_off_main(what: &str) {
+    debug_assert!(
+        MainThreadMarker::new().is_none(),
+        "{what} on the main thread"
+    );
+}
+
+/// The `AppKit` side of the menu: the Quit question (`NSAlert`) and opening a folder in Finder
+/// (`NSWorkspace`). Built only with a `MainThreadMarker`, so only on the main thread.
+pub struct MacDesktop {
+    mtm: MainThreadMarker,
+}
+
+/// The `AppKit` adapter, when called on the main thread; `None` elsewhere.
+#[must_use]
+pub fn main_desktop() -> Option<MacDesktop> {
+    MainThreadMarker::new().map(MacDesktop::new)
+}
+
+impl MacDesktop {
+    /// The adapter for the main thread `mtm` proves.
+    #[must_use]
+    pub const fn new(mtm: MainThreadMarker) -> Self {
+        Self { mtm }
+    }
+}
+
+impl Desktop for MacDesktop {
+    /// An app-modal `NSAlert` with buttons added in this order: `Disconnect and Quit` (the first
+    /// button: default, Return), `Quit and Keep VPN Running`, `Cancel` (`AppKit` gives a button
+    /// titled `Cancel` the Escape key). First → `DisconnectAndQuit`, second → `KeepRunning`,
+    /// every other response → `Cancel`.
+    fn ask_quit(&self) -> QuitChoice {
+        let app = NSApplication::sharedApplication(self.mtm);
+        // reason: `activate` exists only from macOS 14; the app supports macOS 13.
+        #[allow(deprecated)]
+        app.activateIgnoringOtherApps(true);
+        let alert = NSAlert::new(self.mtm);
+        alert.setMessageText(&NSString::from_str("Quit OpenConnect UI?"));
+        alert.setInformativeText(&NSString::from_str("A VPN connection is active."));
+        for title in ["Disconnect and Quit", "Quit and Keep VPN Running", "Cancel"] {
+            alert.addButtonWithTitle(&NSString::from_str(title));
+        }
+        let response = alert.runModal();
+        if response == NSAlertFirstButtonReturn {
+            QuitChoice::DisconnectAndQuit
+        } else if response == NSAlertSecondButtonReturn {
+            QuitChoice::KeepRunning
+        } else {
+            QuitChoice::Cancel
+        }
+    }
+
+    /// `NSWorkspace openURL:` of a file URL; `false` for a non-UTF-8 path or when `AppKit` refuses.
+    fn open_folder(&self, dir: &Path) -> bool {
+        let Some(path) = dir.to_str() else {
+            return false;
+        };
+        let url = NSURL::fileURLWithPath(&NSString::from_str(path));
+        NSWorkspace::sharedWorkspace().openURL(&url)
+    }
+}
 
 /// The main-thread event loop, with the accessory activation policy (no Dock icon when run
 /// outside the bundle; the bundle's `LSUIElement` does the same inside it).

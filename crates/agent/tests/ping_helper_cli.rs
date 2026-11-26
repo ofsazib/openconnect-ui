@@ -263,7 +263,7 @@ fn bad_flags_exit_2_without_connecting() {
     let too_long = format!("/{}", "a".repeat(103));
     let non_utf8 = OsStr::from_bytes(b"/tmp/\xff.sock");
     let s = socket.as_os_str();
-    let cases: [Vec<&OsStr>; 8] = [
+    let mut cases: Vec<Vec<&OsStr>> = vec![
         vec![
             OsStr::new("--ping-helper"),
             OsStr::new("--socket"),
@@ -299,7 +299,6 @@ fn bad_flags_exit_2_without_connecting() {
             s,
             OsStr::new("--TestOnlyFlagXyz"),
         ],
-        vec![OsStr::new("--socket"), s],
         vec![
             OsStr::new("--ping-helper"),
             OsStr::new("--socket"),
@@ -307,6 +306,11 @@ fn bad_flags_exit_2_without_connecting() {
             OsStr::new("--self-test-quit"),
         ],
     ];
+    // Task 009 Guard 6: a release build refuses `--socket` without `--ping-helper`; a debug build
+    // runs the menu-bar app on it (tray_quit.rs), so the row applies to release builds only.
+    if !cfg!(debug_assertions) {
+        cases.push(vec![OsStr::new("--socket"), s]);
+    }
     for args in cases {
         let out = agent(&args);
         assert_eq!(
