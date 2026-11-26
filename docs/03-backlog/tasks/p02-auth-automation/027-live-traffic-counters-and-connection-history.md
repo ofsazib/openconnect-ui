@@ -3,7 +3,7 @@ task: 027
 title: [Desktop] Live traffic counters and connection history
 type: Story
 priority: P2
-status: Ready
+status: In Progress
 epic: MFA, SSO, launch at login, Trusted networks, split tunnel
 parent:
 depends_on: [011, 014]
