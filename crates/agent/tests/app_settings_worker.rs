@@ -1,0 +1,329 @@
+//! Task 022 T18–T20, T19b, T27: the Settings worker's app-settings rules ([`AppCore`]) against a
+//! real `ProfileStore` and a real `settings.toml` in temp dirs, and the worker thread.
+
+#![forbid(unsafe_code)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    reason = "test code: a failed unwrap is a failed test"
+)]
+
+#[path = "support/recording.rs"]
+mod recording;
+
+use std::fs;
+use std::io;
+use std::sync::{Arc, Mutex, mpsc};
+use std::time::Duration;
+
+use agent::runtime::settings_worker::{
+    AppCore, ProfileRepo, SettingsRepo, SettingsStoreRepo, SettingsWorker, WORKER_THREAD,
+    WorkerCore,
+};
+use agent::runtime::{UiMsg, UiSink};
+use ocui_core::profile::ProfileId;
+use ocui_core::settings::{
+    AppSettings, FILE_NAME, SettingsLoadError, SettingsStore, SettingsStoreError,
+};
+use ocui_core::settings_model::{AppJob, AppJobError, AppSeq, AppSnapshot, Job, Outcome};
+use ocui_core::ui_model::{ItemSpec, ProfileEntry, UiModel};
+use recording::{Gate, Recording, TempRepo};
+
+const UNKNOWN: &str = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb9";
+
+struct Setup {
+    repo: TempRepo,
+    work: ProfileId,
+    home: ProfileId,
+    dir: tempfile::TempDir,
+    app: AppCore,
+}
+
+fn setup_with(file: Option<&str>) -> Setup {
+    let mut repo = TempRepo::new();
+    let work = repo.seed("Work", "u");
+    let home = repo.seed("Home", "h");
+    let dir = tempfile::tempdir().unwrap();
+    if let Some(text) = file {
+        fs::write(dir.path().join(FILE_NAME), text).unwrap();
+    }
+    let app = AppCore::new(Box::new(SettingsStoreRepo(SettingsStore::open(dir.path()))));
+    Setup {
+        repo,
+        work,
+        home,
+        dir,
+        app,
+    }
+}
+
+fn setup() -> Setup {
+    setup_with(None)
+}
+
+fn file_settings(dir: &std::path::Path) -> AppSettings {
+    let store = SettingsStore::open(dir);
+    assert_eq!(store.load_error(), None);
+    store.get()
+}
+
+fn bytes(dir: &std::path::Path) -> Vec<u8> {
+    fs::read(dir.join(FILE_NAME)).unwrap_or_default()
+}
+
+fn set_default(id: ProfileId) -> (AppSeq, AppJob) {
+    let seq = AppSeq::next();
+    (seq, AppJob::SetDefault { seq, id })
+}
+
+fn set_on(on: bool) -> (AppSeq, AppJob) {
+    let seq = AppSeq::next();
+    (seq, AppJob::SetConnectOnLaunch { seq, on })
+}
+
+/// T18 (G5): `SetDefault` of a listed Profile writes it; the refusals leave the file as it was.
+#[test]
+fn set_default_and_refusals() {
+    let mut s = setup();
+    let list = s.repo.list();
+    let (seq, job) = set_on(true);
+    let snap = s.app.run(job, &list);
+    assert_eq!(snap.answered, Some(seq));
+    assert_eq!(snap.error, Some(AppJobError::NoDefault));
+    assert!(!s.dir.path().join(FILE_NAME).exists());
+
+    let (seq, job) = set_default(s.work);
+    let snap = s.app.run(job, &list);
+    assert_eq!(
+        snap,
+        AppSnapshot {
+            answered: Some(seq),
+            ..AppSnapshot::of(AppSettings::new(s.work, false), None)
+        }
+    );
+    assert_eq!(file_settings(s.dir.path()), AppSettings::new(s.work, false));
+
+    let (_, job) = set_on(true);
+    assert_eq!(s.app.run(job, &list).error, None);
+    assert_eq!(file_settings(s.dir.path()), AppSettings::new(s.work, true));
+
+    // D5: another default keeps the flag.
+    let (_, job) = set_default(s.home);
+    s.app.run(job, &list);
+    assert_eq!(file_settings(s.dir.path()), AppSettings::new(s.home, true));
+
+    let before = bytes(s.dir.path());
+    let (seq, job) = set_default(ProfileId::parse(UNKNOWN).unwrap());
+    let snap = s.app.run(job, &list);
+    assert_eq!(snap.answered, Some(seq));
+    assert_eq!(snap.error, Some(AppJobError::UnknownProfile));
+    assert_eq!(bytes(s.dir.path()), before);
+
+    let (_, job) = set_on(false);
+    assert_eq!(s.app.run(job, &list).error, None);
+    assert_eq!(file_settings(s.dir.path()), AppSettings::new(s.home, false));
+}
+
+/// T18: a read-only `settings.toml` refuses every app job, the bytes unchanged.
+#[test]
+fn read_only_file_refuses_app_jobs() {
+    let text = "schema_version = 1\nzz_test_key = 1\n";
+    let mut s = setup_with(Some(text));
+    let list = s.repo.list();
+    for job in [set_default(s.work).1, set_on(false).1, set_on(true).1] {
+        let snap = s.app.run(job, &list);
+        assert_eq!(snap.error, Some(AppJobError::ReadOnly), "{job:?}");
+        assert_eq!(
+            snap.read_only,
+            Some(SettingsLoadError::UnknownKey {
+                key: Some("zz_test_key".to_owned())
+            })
+        );
+    }
+    assert_eq!(bytes(s.dir.path()), text.as_bytes());
+}
+
+/// T19 (AC3): deleting the Default Profile clears both settings; deleting another changes
+/// nothing.
+#[test]
+fn delete_default_clears_both() {
+    let mut s = setup();
+    let list = s.repo.list();
+    s.app.run(set_default(s.work).1, &list);
+    s.app.run(set_on(true).1, &list);
+    let creds = Recording::new();
+    let mut core = WorkerCore::new();
+
+    let before = bytes(s.dir.path());
+    let r = core.run(Job::Delete(s.home), &mut s.repo, creds.as_ref());
+    assert!(matches!(r.outcome, Outcome::Deleted { .. }));
+    assert_eq!(s.app.after_job(&r), None);
+    assert_eq!(bytes(s.dir.path()), before);
+
+    let r = core.run(Job::Delete(s.work), &mut s.repo, creds.as_ref());
+    let snap = s.app.after_job(&r).unwrap();
+    assert_eq!(snap, AppSnapshot::of(AppSettings::default(), None));
+    assert_eq!(
+        fs::read_to_string(s.dir.path().join(FILE_NAME)).unwrap(),
+        "schema_version = 1\nconnect_on_launch = false\n"
+    );
+}
+
+/// A fake repo whose saves fail with `Io(Other)`, over fixed settings.
+struct FailingRepo(AppSettings);
+
+impl SettingsRepo for FailingRepo {
+    fn reload(&mut self) -> Result<(), SettingsLoadError> {
+        Ok(())
+    }
+    fn get(&self) -> AppSettings {
+        self.0
+    }
+    fn read_only(&self) -> Option<SettingsLoadError> {
+        None
+    }
+    fn save(&mut self, _: AppSettings) -> Result<(), SettingsStoreError> {
+        Err(SettingsStoreError::Io(io::ErrorKind::Other))
+    }
+}
+
+/// T19b (F4): with `settings.toml` read-only or its write failing, deleting the Default Profile
+/// still deletes it; the file keeps its bytes; the menu shows no `★` (the id dangles).
+#[test]
+fn delete_default_settings_read_only() {
+    let mut repo = TempRepo::new();
+    let work = repo.seed("Work", "u");
+    let text = format!("schema_version = 1\ndefault_profile = \"{work}\"\nzz_test_key = 1\n");
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join(FILE_NAME), &text).unwrap();
+    let mut app = AppCore::new(Box::new(SettingsStoreRepo(SettingsStore::open(dir.path()))));
+    let creds = Recording::new();
+    let r = WorkerCore::new().run(Job::Delete(work), &mut repo, creds.as_ref());
+    assert!(matches!(r.outcome, Outcome::Deleted { id, .. } if id == work));
+    assert!(repo.list().is_empty());
+    assert_eq!(app.after_job(&r), None, "read-only: nothing to clear");
+    assert_eq!(bytes(dir.path()), text.as_bytes());
+
+    // A write that fails: the error is reported, the menu marks nothing.
+    let mut repo = TempRepo::new();
+    let work = repo.seed("Work", "u");
+    let mut app = AppCore::new(Box::new(FailingRepo(AppSettings::new(work, true))));
+    let r = WorkerCore::new().run(Job::Delete(work), &mut repo, creds.as_ref());
+    let snap = app.after_job(&r).unwrap();
+    assert_eq!(snap.error, Some(AppJobError::Io(io::ErrorKind::Other)));
+    assert_eq!(snap.answered, None);
+    let mut model = UiModel::new(
+        repo.list().iter().map(ProfileEntry::of).collect(),
+        false,
+        std::time::Instant::now(),
+    );
+    model.set_default(snap.settings.default_profile());
+    let starred = model
+        .view(std::time::Instant::now())
+        .items
+        .iter()
+        .filter(|i| matches!(i, ItemSpec::Item { label, .. } if label.contains('★')))
+        .count();
+    assert_eq!(starred, 0);
+}
+
+/// T20 (AC5, D4): a dangling id is left by `Load`, cleared by the next Profile save; with
+/// `profiles.toml` read-only nothing is written.
+#[test]
+fn dangling_cleared_on_next_save() {
+    let text = format!("schema_version = 1\ndefault_profile = \"{UNKNOWN}\"\nconnect_on_launch = true\n");
+    let mut s = setup_with(Some(&text));
+    let creds = Recording::new();
+    let mut core = WorkerCore::new();
+    let r = core.run(Job::Load, &mut s.repo, creds.as_ref());
+    let snap = s.app.after_job(&r).unwrap();
+    assert_eq!(snap.settings.default_profile(), Some(ProfileId::parse(UNKNOWN).unwrap()));
+    assert_eq!(bytes(s.dir.path()), text.as_bytes());
+
+    let r = core.run(Job::Duplicate(s.work), &mut s.repo, creds.as_ref());
+    assert!(matches!(r.outcome, Outcome::Duplicated(_)));
+    let snap = s.app.after_job(&r).unwrap();
+    assert_eq!(snap.settings, AppSettings::default());
+    assert_eq!(file_settings(s.dir.path()), AppSettings::default());
+
+    // profiles.toml read-only: the list is empty, nothing is cleared.
+    let mut s = setup_with(Some(&format!(
+        "schema_version = 1\ndefault_profile = \"{UNKNOWN}\"\n"
+    )));
+    fs::write(s.repo.dir.path().join("profiles.toml"), "garbage = = 1").unwrap();
+    let _ = s.repo.store.reload();
+    let before = bytes(s.dir.path());
+    let r = core.run(Job::Delete(s.work), &mut s.repo, creds.as_ref());
+    assert!(r.read_only.is_some());
+    assert_eq!(s.app.after_job(&r), None);
+    assert_eq!(bytes(s.dir.path()), before);
+}
+
+/// A settings repo whose `save` waits on a gate and records its thread.
+struct GatedRepo {
+    gate: Arc<Gate>,
+    thread: Arc<Mutex<Option<String>>>,
+}
+
+impl SettingsRepo for GatedRepo {
+    fn reload(&mut self) -> Result<(), SettingsLoadError> {
+        Ok(())
+    }
+    fn get(&self) -> AppSettings {
+        AppSettings::default()
+    }
+    fn read_only(&self) -> Option<SettingsLoadError> {
+        None
+    }
+    fn save(&mut self, _: AppSettings) -> Result<(), SettingsStoreError> {
+        *self.thread.lock().unwrap() = std::thread::current().name().map(str::to_owned);
+        self.gate.pass();
+        Ok(())
+    }
+}
+
+struct ChanSink(Mutex<mpsc::Sender<UiMsg>>);
+
+impl UiSink for ChanSink {
+    fn send(&self, msg: UiMsg) -> bool {
+        self.0.lock().unwrap().send(msg).is_ok()
+    }
+}
+
+/// T27: an app job runs on the worker thread; the sender doesn't wait for a stalled save.
+#[test]
+fn app_job_runs_on_worker_and_ui_stays_responsive() {
+    let mut repo = TempRepo::new();
+    let work = repo.seed("Work", "u");
+    let gate = Gate::closed();
+    let thread = Arc::new(Mutex::new(None));
+    let (tx, rx) = mpsc::channel();
+    let worker = SettingsWorker::spawn(
+        Box::new(repo),
+        Box::new(GatedRepo {
+            gate: Arc::clone(&gate),
+            thread: Arc::clone(&thread),
+        }),
+        Recording::new(),
+        Arc::new(ChanSink(Mutex::new(tx))),
+    )
+    .unwrap();
+    let (seq, job) = set_default(work);
+    assert!(worker.send_app(job));
+    gate.wait_entered();
+    // The save is stalled; the caller's thread is free and queues more.
+    assert!(worker.send(Job::Load));
+    assert!(rx.recv_timeout(Duration::from_millis(100)).is_err());
+    gate.open();
+    let msg = rx.recv_timeout(Duration::from_secs(10)).unwrap();
+    let UiMsg::AppSettingsDone(snap) = msg else {
+        panic!("{msg:?}")
+    };
+    assert_eq!(snap.answered, Some(seq));
+    assert_eq!(thread.lock().unwrap().as_deref(), Some(WORKER_THREAD));
+    // The Load ran after it, in order.
+    let msg = rx.recv_timeout(Duration::from_secs(10)).unwrap();
+    assert!(matches!(msg, UiMsg::SettingsDone(_)), "{msg:?}");
+    let _ = worker.finish();
+}
