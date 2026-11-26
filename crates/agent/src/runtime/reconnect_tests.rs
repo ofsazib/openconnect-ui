@@ -16,6 +16,7 @@ use ocui_core::ipc::{
 use ocui_core::profile::{ProfileFields, ProfileInput, Username};
 use ocui_core::reconnect::Policy;
 use ocui_core::redact::{ExposeSecret, SecretString};
+use ocui_core::totp::TotpSecret;
 
 use super::*;
 
@@ -122,6 +123,18 @@ impl CredentialStore for TestStore {
     }
     fn delete_cookie(&self, i: ProfileId) -> Result<(), CredentialError> {
         self.inner.delete_cookie(i)
+    }
+    fn get_totp(&self, i: ProfileId) -> Result<TotpSecret, CredentialError> {
+        self.inner.get_totp(i)
+    }
+    fn set_totp(&self, i: ProfileId, t: &TotpSecret) -> Result<(), CredentialError> {
+        self.inner.set_totp(i, t)
+    }
+    fn delete_totp(&self, i: ProfileId) -> Result<(), CredentialError> {
+        self.inner.delete_totp(i)
+    }
+    fn has_totp(&self, i: ProfileId) -> Result<bool, CredentialError> {
+        self.inner.has_totp(i)
     }
 }
 

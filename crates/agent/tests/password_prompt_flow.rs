@@ -140,6 +140,7 @@ fn harness(initial: TunnelState) -> H {
         monitors: Vec::new(),
         suspend_wait: Duration::from_secs(10),
         notifier: notifier.boxed(),
+        totp_clock: std::sync::Arc::new(agent::runtime::totp::SystemTotpClock),
     })
     .unwrap();
     let mut h = H {

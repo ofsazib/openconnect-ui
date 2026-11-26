@@ -24,7 +24,7 @@ notarytool don't exist in a Linux container.
   Cargo.toml                 workspace: members, [workspace.dependencies], [workspace.lints]
   rust-toolchain.toml        pinned stable toolchain
   deny.toml                  licence allow-list, bans, advisory and source policy
-  crates/core/               OS-neutral library: domain types, state machines (incl. the menu, Settings, password prompt and OTP dialog view models), config, IPC messages, parsers
+  crates/core/               OS-neutral library: domain types, state machines (incl. the menu, Settings, password prompt and OTP dialog view models, and the TOTP auto-answer state), config, IPC messages, parsers, the TOTP code generator
                              (package `ocui-core`, imported as `ocui_core`: a crate named `core` would shadow Rust's own)
   crates/agent/              the menu-bar binary + lib: main.rs (event loop on the main thread), cli.rs, ui/ (tray, menus, windows),
                              platform/ (the only place with OS-specific code), runtime/ (tokio tasks, Helper client)

@@ -156,6 +156,7 @@ fn harness(seed: &[(&str, &str, Option<&str>)]) -> (H, Vec<ProfileId>) {
         monitors: Vec::new(),
         suspend_wait: Duration::from_secs(10),
         notifier: notifier::RecordingNotifier::new(notifier::Mode::Grant).boxed(),
+        totp_clock: std::sync::Arc::new(agent::runtime::totp::SystemTotpClock),
     })
     .unwrap();
     let mut h = H {

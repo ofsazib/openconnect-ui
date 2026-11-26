@@ -13,7 +13,8 @@ use crate::profile::{
 
 use super::PasswordStatus;
 use super::password_buffer::PasswordBuffer;
-use super::text::{field_text, password_text};
+use super::text::{field_text, password_text, totp_text};
+use crate::totp::{TotpSecret, parse_input};
 
 /// A field of the editor that can show an inline error (closed list).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -32,6 +33,8 @@ pub enum FormField {
     ReconnectTimeout,
     /// Password.
     Password,
+    /// TOTP secret (task 019).
+    Totp,
 }
 
 impl FormField {
@@ -113,7 +116,8 @@ impl fmt::Debug for Fields {
     }
 }
 
-/// The editor's buffers: the fields, the `Remember password` checkbox and the password typed.
+/// The editor's buffers: the fields, the `Remember password` checkbox, the password typed and
+/// the TOTP secret typed (task 019).
 #[derive(Debug, Default)]
 pub struct FormBuffers {
     /// The fields.
@@ -122,6 +126,8 @@ pub struct FormBuffers {
     pub remember: bool,
     /// The password typed (empty when none).
     pub password: PasswordBuffer,
+    /// The TOTP secret typed (empty when none).
+    pub totp: PasswordBuffer,
 }
 
 /// One text field as the renderer gets it (closed list): editable in place, or shown only.
@@ -155,7 +161,8 @@ pub enum Secret<'a> {
 /// The editor's buffers as the renderer gets them: the only way the window edits text in
 /// place. A text field is [`Text::Edit`] only while the state's edit flag is on (`fields`:
 /// writable store, no job running, no prompt open, a selection); the password is
-/// [`Secret::Edit`] only while `fields` and `Remember password` are both on. Every other input
+/// [`Secret::Edit`] only while `fields` and `Remember password` are both on; the TOTP secret is
+/// [`Secret::Edit`] only while `fields` is on. Every other input
 /// (protocol, checkbox, buttons) is a [`super::SettingsMsg`] that the state filters.
 #[derive(Debug)]
 pub struct FormEdit<'a> {
@@ -171,6 +178,8 @@ pub struct FormEdit<'a> {
     pub reconnect_timeout: Text<'a>,
     /// The password typed.
     pub password: Secret<'a>,
+    /// The TOTP secret typed (task 019; editable with the text fields).
+    pub totp: Secret<'a>,
     /// The protocol shown (changed only through `SetProtocol`).
     pub protocol: Protocol,
     /// The Server fingerprint shown (cleared only through `ClearFingerprint`).
@@ -189,6 +198,7 @@ impl<'a> FormEdit<'a> {
             fields: f,
             remember,
             password: typed,
+            totp,
         } = form;
         let Fields {
             name,
@@ -210,6 +220,11 @@ impl<'a> FormEdit<'a> {
             } else {
                 Secret::Show(typed)
             },
+            totp: if fields {
+                Secret::Edit(totp)
+            } else {
+                Secret::Show(totp)
+            },
             protocol: *protocol,
             fingerprint: fingerprint.as_deref(),
             remember: *remember,
@@ -218,16 +233,20 @@ impl<'a> FormEdit<'a> {
     }
 }
 
-/// What [`validate`] accepts: the Profile input and the password typed (only with Remember on).
+/// What [`validate`] accepts: the Profile input, the password typed (only with Remember on) and
+/// the TOTP secret typed.
 pub struct ValidForm {
     /// The input for 001's store.
     pub input: ProfileInput,
     /// The password typed, when Remember is on and something was typed.
     pub password: Option<Password>,
+    /// The TOTP secret typed, parsed (task 019), when something was typed.
+    pub totp: Option<TotpSecret>,
 }
 
-/// Checks every field through its own 001 constructor (and the password through 004's rule
-/// when Remember is on and something was typed), collecting every refusal in field order.
+/// Checks every field through its own 001 constructor (the password through 004's rule when
+/// Remember is on and something was typed, and a typed TOTP secret through
+/// [`crate::totp::parse_input`]), collecting every refusal in field order.
 ///
 /// # Errors
 ///
@@ -292,6 +311,17 @@ pub fn validate(form: &FormBuffers) -> Result<ValidForm, Vec<(FormField, &'stati
     } else {
         None
     };
+    let totp = if form.totp.is_empty() {
+        None
+    } else {
+        match parse_input(form.totp.as_str()) {
+            Ok(t) => Some(t),
+            Err(e) => {
+                errors.push((FormField::Totp, totp_text(e)));
+                None
+            }
+        }
+    };
     if !errors.is_empty() {
         return Err(errors);
     }
@@ -306,6 +336,7 @@ pub fn validate(form: &FormBuffers) -> Result<ValidForm, Vec<(FormField, &'stati
             server_fingerprint: f.fingerprint.clone(),
         },
         password,
+        totp,
     })
 }
 

@@ -96,6 +96,7 @@ fn opened(list: &[Profile], select: &str, status: PasswordStatus) -> SettingsSta
         s.update(result(
             list.to_vec(),
             Outcome::Status {
+                totp: crate::settings_model::TotpStatus::NotStored,
                 id: id(&first_id(&first)),
                 status: PasswordStatus::NotStored,
             },
@@ -106,6 +107,7 @@ fn opened(list: &[Profile], select: &str, status: PasswordStatus) -> SettingsSta
     s.update(result(
         list.to_vec(),
         Outcome::Status {
+            totp: crate::settings_model::TotpStatus::NotStored,
             id: id(select),
             status,
         },
@@ -233,7 +235,7 @@ fn set_field(s: &mut SettingsState, field: FormField, value: &str) {
         FormField::Username => f.username,
         FormField::AuthGroup => f.auth_group,
         FormField::ReconnectTimeout => f.reconnect_timeout,
-        FormField::Protocol | FormField::Password => panic!("not a text field"),
+        FormField::Protocol | FormField::Password | FormField::Totp => panic!("not a text field"),
     };
     *text_mut(t) = value.into();
 }
@@ -363,7 +365,7 @@ fn delete_confirm_flow() {
     let p = s.view().prompt.unwrap();
     assert_eq!(
         p.text,
-        "Delete \"Work\"? Its saved password is removed too."
+        "Delete \"Work\"? Its saved password and TOTP secret are removed too."
     );
     assert_eq!(
         p.buttons,
@@ -586,7 +588,7 @@ fn forget_flow() {
     let p = s.view().prompt.unwrap();
     assert_eq!(
         p.text,
-        "Forget the saved password for \"Work\"? Its saved session is removed too."
+        "Forget the saved password for \"Work\"? Its saved session and TOTP secret are removed too."
     );
     assert!(matches!(
         one_job(s.update(SettingsMsg::Answer(PromptChoice::Confirm))),
@@ -595,6 +597,7 @@ fn forget_flow() {
     s.update(result(
         work(),
         Outcome::Forgot {
+            totp: crate::settings_model::TotpStatus::NotStored,
             id: id(P1),
             result: Ok(()),
             status: PasswordStatus::NotStored,
@@ -609,6 +612,7 @@ fn forget_flow() {
     s.update(result(
         work(),
         Outcome::Status {
+            totp: crate::settings_model::TotpStatus::NotStored,
             id: id(P2),
             status: PasswordStatus::NotStored,
         },
@@ -627,6 +631,7 @@ fn forget_flow() {
     s.update(result(
         work(),
         Outcome::Forgot {
+            totp: crate::settings_model::TotpStatus::NotStored,
             id: id(P1),
             result: Err(CredentialError::Locked),
             status: PasswordStatus::Unknown,
@@ -687,6 +692,10 @@ fn unsaved_prompt_matrix() {
     let fx = s.update(result(
         saved,
         Outcome::Saved {
+            totp: crate::settings_model::TotpSave {
+                status: crate::settings_model::TotpStatus::NotStored,
+                failed: None,
+            },
             id: id(P1),
             status: PasswordStatus::NotStored,
             keychain: KeychainOutcome::Done,
@@ -730,6 +739,7 @@ fn every_msg() -> Vec<SettingsMsg> {
         SettingsMsg::Duplicate,
         SettingsMsg::DeleteClicked,
         SettingsMsg::ForgetClicked,
+        SettingsMsg::RemoveTotpClicked,
         SettingsMsg::ClearFingerprint,
         SettingsMsg::SetRemember(false),
         SettingsMsg::SetRemember(true),
@@ -869,6 +879,10 @@ fn keychain_locked_on_save() {
         s.update(result(
             list,
             Outcome::Saved {
+                totp: crate::settings_model::TotpSave {
+                    status: crate::settings_model::TotpStatus::NotStored,
+                    failed: None,
+                },
                 id: id(P3),
                 status: PasswordStatus::NotStored,
                 keychain: KeychainOutcome::Failed {
@@ -1181,6 +1195,10 @@ fn keychain_banners() {
     s.update(result(
         vec![profile(P1, "Work", "carol"), profile(P2, "Home", "bob")],
         Outcome::Saved {
+            totp: crate::settings_model::TotpSave {
+                status: crate::settings_model::TotpStatus::NotStored,
+                failed: None,
+            },
             id: id(P1),
             status: PasswordStatus::Stored,
             keychain: KeychainOutcome::Failed {
@@ -1354,6 +1372,10 @@ fn duplicate_while_dirty_prompt_answers() {
     let j = one_job(s.update(result(
         saved,
         Outcome::Saved {
+            totp: crate::settings_model::TotpSave {
+                status: crate::settings_model::TotpStatus::NotStored,
+                failed: None,
+            },
             id: id(P1),
             status: PasswordStatus::NotStored,
             keychain: KeychainOutcome::Done,

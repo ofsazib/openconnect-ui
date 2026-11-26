@@ -12,6 +12,7 @@ pub mod probe;
 pub mod reconnect;
 pub mod settings_worker;
 pub mod system;
+pub mod totp;
 
 use std::io::Write;
 use std::time::Duration;
@@ -92,6 +93,14 @@ pub enum UiMsg {
     Otp(ocui_core::otp_prompt::OtpMsg),
     /// The code dialog's `ProvideOtp` ended (task 018).
     OtpSent(ocui_core::otp_prompt::OtpOutcome),
+    /// An automatic answer from a stored TOTP secret ended (task 019; sent by
+    /// `totp::totp_task` only). It carries no secret and no code.
+    TotpDone {
+        /// The attempt.
+        attempt: ocui_core::otp_auto::AttemptId,
+        /// How it ended.
+        outcome: ocui_core::otp_auto::TotpOutcome,
+    },
 }
 
 /// Where workers send [`UiMsg`]s: the event-loop proxy in the app, a channel in tests.

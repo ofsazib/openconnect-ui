@@ -5,6 +5,7 @@ use crate::credentials::{CredentialError, PasswordRule};
 use crate::import::{ImportError, Item, Why};
 use crate::login_item::{LoginItemError, UnknownStatus};
 use crate::profile::{Reason, StoreError};
+use crate::totp::TotpInputError;
 
 use super::ReadOnlyCause;
 use super::form::FormField;
@@ -17,6 +18,8 @@ pub const AT_CAP: &str = "At most 100 Profiles";
 pub const DISCONNECT_FIRST: &str = "Disconnect first";
 /// The password field's placeholder while a password is stored.
 pub const STORED_HINT: &str = "••••••••";
+/// The TOTP secret field's placeholder while a TOTP secret is stored (task 019).
+pub const TOTP_STORED_HINT: &str = "••••••";
 /// The first new-Profile name.
 pub const NEW_PROFILE: &str = "New Profile";
 
@@ -71,6 +74,29 @@ pub const fn password_text(rule: PasswordRule) -> &'static str {
     }
 }
 
+/// The inline text of a refused TOTP secret (task 019; closed table, exhaustive over
+/// [`TotpInputError`]). No text holds any part of the input.
+#[must_use]
+pub const fn totp_text(e: TotpInputError) -> &'static str {
+    match e {
+        TotpInputError::Empty => "Required",
+        TotpInputError::TooLong => "At most 1024 characters",
+        TotpInputError::NotSupportedLink => "Only otpauth:// links are accepted",
+        TotpInputError::Hotp => "HOTP links are not supported",
+        TotpInputError::NotTotp => "Only otpauth://totp/ links are accepted",
+        TotpInputError::BadLink | TotpInputError::BadQuery => "Not a valid otpauth link",
+        TotpInputError::UnknownParameter => "The link has a parameter that is not supported",
+        TotpInputError::Duplicate => "The link repeats a parameter",
+        TotpInputError::MissingSecret => "The link has no secret",
+        TotpInputError::BadBase32 => "Not a base32 key",
+        TotpInputError::KeyTooShort => "The key is shorter than 16 characters",
+        TotpInputError::KeyTooLong => "The key is longer than 128 characters",
+        TotpInputError::BadAlgorithm => "Only SHA1, SHA256 and SHA512 are supported",
+        TotpInputError::BadDigits => "Only 6 or 8 digits are supported",
+        TotpInputError::BadPeriod => "Only a 30-second period is supported",
+    }
+}
+
 /// The banner of a read-only store: 001's `LoadError` text (line and field, never a value).
 #[must_use]
 pub fn read_only_banner(cause: &ReadOnlyCause) -> String {
@@ -106,6 +132,7 @@ pub const fn keychain_error_text(e: CredentialError) -> &'static str {
         CredentialError::NotFound
         | CredentialError::InvalidInput(_)
         | CredentialError::InvalidCookie(_)
+        | CredentialError::InvalidTotp
         | CredentialError::Other(_) => "Keychain error",
     }
 }

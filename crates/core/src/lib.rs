@@ -26,6 +26,7 @@ pub mod login_item;
 pub mod netwatch;
 pub mod notify;
 pub mod openconnect;
+pub mod otp_auto;
 #[cfg(unix)]
 pub mod otp_prompt;
 #[cfg(unix)]
@@ -35,6 +36,7 @@ pub mod reconnect;
 pub mod redact;
 #[cfg(unix)]
 pub mod settings_model;
+pub mod totp;
 pub mod trust_model;
 pub mod tunnel;
 pub mod ui_model;

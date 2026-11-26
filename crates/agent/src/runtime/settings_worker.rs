@@ -13,7 +13,9 @@
 //!   `set` under the saved username, `delete(id, old)`, `delete_cookie(id)`; `DropOld { old }` →
 //!   `delete(id, old)`, `delete_cookie(id)`. A failed `get` (other than `NotFound`) or `set` of a
 //!   move deletes nothing of `old` (it may be the only copy) but still deletes the cookie. Then
-//!   `has_password(id, saved username)` for the checkbox.
+//!   `has_password(id, saved username)` for the checkbox. When the form held a TOTP secret
+//!   (task 019), `set_totp(id)` after the plan (only after a successful Profile write); then
+//!   `has_totp(id)`.
 //! - `Save`'s `server_fingerprint` is never the form's: `FingerprintPlan::Keep` writes the pin the
 //!   Profile has in the store when the job runs (`None` for a new Profile), `Clear` writes `None`
 //!   (task 013).
@@ -22,8 +24,13 @@
 //!   pin → `Pinned`, or `Store(e)`. A refusal writes nothing.
 //! - `Delete`: the retry list; 001 `delete` (a refusal → no Keychain call); then
 //!   `delete_all_for_profile(id)` of that id only.
-//! - `Forget`: the retry list; `delete_all_for_profile(id)`; `has_password`.
-//! - `Duplicate`: 001 `duplicate` only. `Load`: 001 `reload`. `Status`: `has_password`.
+//! - `Forget`: the retry list; `delete_all_for_profile(id)` (it removes the TOTP item too);
+//!   `has_password`; `has_totp`.
+//! - `RemoveTotp` (task 019): the retry list; `delete_totp(id)` (`NotFound` is done); `has_totp`.
+//! - `Duplicate`: 001 `duplicate` only. `Load`: 001 `reload`. `Status`: `has_password`,
+//!   `has_totp`.
+//! - No job reads a stored TOTP secret: the worker's TOTP calls are `has_totp`, `set_totp`,
+//!   `delete_totp` and `delete_all_for_profile`.
 //! - The prompt's `StorePassword { id, username, password }`: `set(id, username)` only while
 //!   Profile `id` is listed in the repo with that username (else `Skipped`, no Keychain call); a
 //!   successful `set` takes `Password(id, username)` off the retry list. The prompt's `Probe`:
@@ -55,8 +62,9 @@ use ocui_core::profile::{
 };
 use ocui_core::settings_model::{
     FingerprintPlan, Job, JobResult, KeychainOp, KeychainOutcome, KeychainPlan, Outcome,
-    PasswordStatus, PinRefusal, ReadOnlyCause, SaveTarget,
+    PasswordStatus, PinRefusal, ReadOnlyCause, SaveTarget, TotpSave, TotpStatus,
 };
+use ocui_core::totp::TotpSecret;
 
 use super::{UiMsg, UiSink};
 
@@ -207,6 +215,7 @@ const fn kind(e: CredentialError) -> &'static str {
         CredentialError::AccessDenied => "access_denied",
         CredentialError::InvalidInput(_) => "invalid_input",
         CredentialError::InvalidCookie(_) => "invalid_cookie",
+        CredentialError::InvalidTotp => "invalid_totp",
         CredentialError::Other(_) => "other",
     }
 }
@@ -264,6 +273,14 @@ fn status_of(r: Result<bool, CredentialError>) -> PasswordStatus {
         Ok(true) => PasswordStatus::Stored,
         Ok(false) => PasswordStatus::NotStored,
         Err(_) => PasswordStatus::Unknown,
+    }
+}
+
+fn totp_status_of(r: Result<bool, CredentialError>) -> TotpStatus {
+    match r {
+        Ok(true) => TotpStatus::Stored,
+        Ok(false) => TotpStatus::NotStored,
+        Err(_) => TotpStatus::Unknown,
     }
 }
 
@@ -357,12 +374,14 @@ impl WorkerCore {
             Job::Status { id, username } => Outcome::Status {
                 id,
                 status: status_of(creds.has_password(id, &username)),
+                totp: totp_status_of(creds.has_totp(id)),
             },
             Job::Save {
                 target,
                 mut input,
                 keychain,
                 fingerprint,
+                totp,
             } => {
                 self.retry(repo, creds);
                 input.server_fingerprint = match (fingerprint, target) {
@@ -374,7 +393,7 @@ impl WorkerCore {
                         .map(|pin| pin.as_str().to_owned()),
                     (FingerprintPlan::Keep, SaveTarget::New) | (FingerprintPlan::Clear, _) => None,
                 };
-                self.save(target, &input, keychain, repo, creds)
+                self.save(target, &input, (keychain, totp), repo, creds)
             }
             Job::Pin {
                 id,
@@ -415,7 +434,23 @@ impl WorkerCore {
                 let status = username.map_or(PasswordStatus::NotStored, |u| {
                     status_of(creds.has_password(id, &u))
                 });
-                Outcome::Forgot { id, result, status }
+                let totp = totp_status_of(creds.has_totp(id));
+                Outcome::Forgot {
+                    id,
+                    result,
+                    status,
+                    totp,
+                }
+            }
+            Job::RemoveTotp(id) => {
+                self.retry(repo, creds);
+                let result = deleted(creds.delete_totp(id));
+                match result {
+                    Ok(()) => tracing::info!(event = "settings_totp_removed", profile_id = %id),
+                    Err(e) => keychain_failed(id, "delete_totp", e),
+                }
+                let totp = totp_status_of(creds.has_totp(id));
+                Outcome::TotpRemoved { id, result, totp }
             }
             Job::ReadImport { seq, source } => Outcome::ImportRead {
                 seq,
@@ -434,7 +469,7 @@ impl WorkerCore {
         &mut self,
         target: SaveTarget,
         input: &ProfileInput,
-        plan: KeychainPlan,
+        (plan, totp): (KeychainPlan, Option<TotpSecret>),
         repo: &mut dyn ProfileRepo,
         creds: &dyn CredentialStore,
     ) -> Outcome {
@@ -459,13 +494,26 @@ impl WorkerCore {
                 id,
                 status: PasswordStatus::Unknown,
                 keychain: KeychainOutcome::Done,
+                totp: TotpSave {
+                    status: TotpStatus::Unknown,
+                    failed: None,
+                },
             };
         };
         let keychain = self.apply(id, &username, plan, creds);
+        let failed = totp.and_then(|secret| {
+            let error = creds.set_totp(id, &secret).err()?;
+            keychain_failed(id, "set_totp", error);
+            Some(error)
+        });
         Outcome::Saved {
             id,
             status: status_of(creds.has_password(id, &username)),
             keychain,
+            totp: TotpSave {
+                status: totp_status_of(creds.has_totp(id)),
+                failed,
+            },
         }
     }
 

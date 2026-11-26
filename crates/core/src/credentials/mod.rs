@@ -1,14 +1,17 @@
-//! The Keychain port: where a Profile's VPN password and Session cookie are stored.
+//! The Keychain port: where a Profile's VPN password, Session cookie and TOTP secret are stored.
 //!
 //! [`CredentialStore`] is the trait the Agent's macOS adapter (`agent::KeychainStore`) and the
-//! in-memory fake ([`MemoryCredentialStore`]) implement. Two kinds of item, both with service
+//! in-memory fake ([`MemoryCredentialStore`]) implement. Three kinds of item, each with service
 //! [`KEYCHAIN_SERVICE`]:
 //!
 //! - the password: one per Profile and username, account [`AccountName::new`]
 //!   (`<profile id>:<username>`), label [`item_label`], data = the [`Password`] bytes;
 //! - the Session cookie (task 008): one per Profile, account [`AccountName::session_cookie`]
 //!   (`<profile id>:-session-cookie`, which no username can produce: 001 refuses a leading `-`),
-//!   label [`cookie_label`], data = the [`SessionCookie`] bytes.
+//!   label [`cookie_label`], data = the [`SessionCookie`] bytes;
+//! - the TOTP secret (task 019): one per Profile, account [`AccountName::totp`]
+//!   (`<profile id>:-totp`, which no username can produce either), label [`totp_label`], data =
+//!   the [`crate::totp::record`] JSON.
 //!
 //! Errors are the closed [`CredentialError`] set; no variant can hold text.
 
@@ -17,7 +20,7 @@ mod cookie;
 mod memory;
 mod password;
 
-pub use account::{AccountName, SESSION_COOKIE_ACCOUNT, belongs_to, profile_prefix};
+pub use account::{AccountName, SESSION_COOKIE_ACCOUNT, TOTP_ACCOUNT, belongs_to, profile_prefix};
 #[cfg(any(test, feature = "test-counters"))]
 pub use cookie::live_cookies;
 pub use cookie::{CookieRule, MAX_COOKIE_BYTES, SessionCookie, check_cookie};
@@ -26,6 +29,7 @@ pub use password::{MAX_PASSWORD_BYTES, Password, PasswordRule};
 
 use crate::openconnect::AuthInput;
 use crate::profile::{ProfileId, Username};
+use crate::totp::TotpSecret;
 
 /// The Keychain service of every item: the bundle id.
 pub const KEYCHAIN_SERVICE: &str = crate::BUNDLE_ID;
@@ -42,7 +46,13 @@ pub fn cookie_label(id: ProfileId) -> String {
     format!("OpenConnect UI session — {id}")
 }
 
-/// Where Profile passwords and Session cookies are stored.
+/// The Keychain item label of Profile `id`'s TOTP secret: `OpenConnect UI TOTP — <id>`.
+#[must_use]
+pub fn totp_label(id: ProfileId) -> String {
+    format!("OpenConnect UI TOTP — {id}")
+}
+
+/// Where Profile passwords, Session cookies and TOTP secrets are stored.
 ///
 /// A real store can block and can show a macOS prompt: callers run it on a worker thread, never
 /// the UI thread.
@@ -116,6 +126,37 @@ pub trait CredentialStore: Send + Sync {
     ///
     /// `NotFound` when no item exists; otherwise the store's error.
     fn delete_cookie(&self, id: ProfileId) -> Result<(), CredentialError>;
+
+    /// The TOTP secret stored for `id` (task 019).
+    ///
+    /// # Errors
+    ///
+    /// `NotFound` when no item exists; `InvalidTotp` when the stored bytes fail the record rule
+    /// ([`crate::totp::record::decode`]); otherwise the store's error.
+    fn get_totp(&self, id: ProfileId) -> Result<TotpSecret, CredentialError>;
+
+    /// Stores `secret` for `id`, replacing an existing one (one item, not two).
+    ///
+    /// # Errors
+    ///
+    /// As [`CredentialStore::set`].
+    fn set_totp(&self, id: ProfileId, secret: &TotpSecret) -> Result<(), CredentialError>;
+
+    /// Removes the TOTP secret of `id`.
+    ///
+    /// # Errors
+    ///
+    /// `NotFound` when no item exists; otherwise the store's error.
+    fn delete_totp(&self, id: ProfileId) -> Result<(), CredentialError>;
+
+    /// Whether a TOTP item exists for `id`: the item exists → `Ok(true)` (also when its bytes
+    /// break the record rule); no item → `Ok(false)`; every other store error → that error. The
+    /// Keychain adapter searches attributes only (no item data is loaded).
+    ///
+    /// # Errors
+    ///
+    /// The store's error, other than `NotFound` and `InvalidTotp`.
+    fn has_totp(&self, id: ProfileId) -> Result<bool, CredentialError>;
 }
 
 /// What the next `Connect` of a Profile presents (closed list).
@@ -171,9 +212,29 @@ pub enum CredentialError {
     /// The stored Session cookie breaks the cookie rule.
     #[error("invalid session cookie: {0}")]
     InvalidCookie(CookieRule),
+    /// The stored TOTP record breaks the record rule (task 019).
+    #[error("invalid TOTP secret")]
+    InvalidTotp,
     /// Any other OS status code.
     #[error("keychain error {0}")]
     Other(i32),
+}
+
+/// [`CredentialStore::has_totp`]'s closed table through [`CredentialStore::get_totp`] (loads the
+/// secret and drops it, zeroized, at once): for in-memory stores and fakes only.
+///
+/// # Errors
+///
+/// The store's error, other than `NotFound` and `InvalidTotp`.
+pub fn has_totp_by_get<S: CredentialStore + ?Sized>(
+    store: &S,
+    id: ProfileId,
+) -> Result<bool, CredentialError> {
+    match store.get_totp(id) {
+        Ok(_) | Err(CredentialError::InvalidTotp) => Ok(true),
+        Err(CredentialError::NotFound) => Ok(false),
+        Err(e) => Err(e),
+    }
 }
 
 /// [`CredentialStore::has_password`]'s closed table through [`CredentialStore::get`]: it loads
@@ -274,6 +335,7 @@ mod tests {
                 CredentialError::InvalidCookie(CookieRule::ForbiddenByte),
                 "invalid session cookie: contains a byte outside the cookie set",
             ),
+            (CredentialError::InvalidTotp, "invalid TOTP secret"),
         ];
         for (e, text) in all {
             assert_eq!(e.to_string(), text);
@@ -312,6 +374,10 @@ mod tests {
             cookie_label(id),
             "OpenConnect UI session — aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1"
         );
+        assert_eq!(
+            totp_label(id),
+            "OpenConnect UI TOTP — aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1"
+        );
     }
 
     /// A store whose `get_cookie` answers with a chosen result (T10).
@@ -343,6 +409,18 @@ mod tests {
         fn delete_cookie(&self, _: ProfileId) -> Result<(), CredentialError> {
             Ok(())
         }
+        fn get_totp(&self, _: ProfileId) -> Result<TotpSecret, CredentialError> {
+            Err(CredentialError::NotFound)
+        }
+        fn set_totp(&self, _: ProfileId, _: &TotpSecret) -> Result<(), CredentialError> {
+            Ok(())
+        }
+        fn delete_totp(&self, _: ProfileId) -> Result<(), CredentialError> {
+            Ok(())
+        }
+        fn has_totp(&self, i: ProfileId) -> Result<bool, CredentialError> {
+            has_totp_by_get(self, i)
+        }
     }
 
     /// T10: the `next_auth` closed table.
@@ -359,6 +437,7 @@ mod tests {
             CredentialError::NotFound,
             CredentialError::InvalidCookie(CookieRule::EdgeSpace),
             CredentialError::InvalidInput(PasswordRule::Empty),
+            CredentialError::InvalidTotp,
             CredentialError::Locked,
             CredentialError::AccessDenied,
             CredentialError::Other(-1),
@@ -402,6 +481,18 @@ mod tests {
         }
         fn delete_cookie(&self, _: ProfileId) -> Result<(), CredentialError> {
             Ok(())
+        }
+        fn get_totp(&self, _: ProfileId) -> Result<TotpSecret, CredentialError> {
+            Err(CredentialError::NotFound)
+        }
+        fn set_totp(&self, _: ProfileId, _: &TotpSecret) -> Result<(), CredentialError> {
+            Ok(())
+        }
+        fn delete_totp(&self, _: ProfileId) -> Result<(), CredentialError> {
+            Ok(())
+        }
+        fn has_totp(&self, i: ProfileId) -> Result<bool, CredentialError> {
+            has_totp_by_get(self, i)
         }
     }
 
