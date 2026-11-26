@@ -2,6 +2,7 @@
 //! holds a field value, a password or a path: Profile names enter only the prompt texts.
 
 use crate::credentials::{CredentialError, PasswordRule};
+use crate::import::{ImportError, Item, Why};
 use crate::profile::{Reason, StoreError};
 
 use super::ReadOnlyCause;
@@ -105,5 +106,116 @@ pub const fn keychain_error_text(e: CredentialError) -> &'static str {
         | CredentialError::InvalidInput(_)
         | CredentialError::InvalidCookie(_)
         | CredentialError::Other(_) => "Keychain error",
+    }
+}
+
+/// The import sheet's status line while a read runs.
+pub const READING: &str = "Reading…";
+/// The import sheet's status line when a read found nothing to import or list.
+pub const NOTHING_FOUND: &str = "Nothing to import was found";
+/// The tooltip of `Import…` at 100 Profiles.
+pub const IMPORT_AT_CAP: &str = AT_CAP;
+
+/// The text of a whole-input import refusal (closed table; exhaustive over [`ImportError`]).
+#[must_use]
+pub const fn import_error_text(e: ImportError) -> &'static str {
+    match e {
+        ImportError::TooLarge => {
+            "Too large: AnyConnect files up to 1 MiB, command lines up to 4 KiB"
+        }
+        ImportError::NotUtf8 => "This file is not UTF-8 text",
+        ImportError::Dtd => "This file has a DTD; files with a DTD are not read",
+        ImportError::Entity => {
+            "This file uses an XML entity; only &amp; &lt; &gt; &apos; &quot; and character references are read"
+        }
+        ImportError::ExternalReference => {
+            "This file has a processing instruction (an external reference); it is not read"
+        }
+        ImportError::TooDeep => "This file nests elements more than 32 deep",
+        ImportError::TooManyEntries => "This file has more than 100 host entries",
+        ImportError::NotAnyConnectProfile => "This is not an AnyConnect profile",
+        ImportError::Malformed => "This file is not well-formed XML",
+        ImportError::ControlChar => "The pasted text holds a control character",
+        ImportError::MissingQuote => "The pasted text has a quote that is not closed",
+        ImportError::Empty => "Paste an openconnect command line first",
+        ImportError::NoServer => "The command line names no server",
+        ImportError::MoreThanOneServer => "The command line names more than one server",
+        ImportError::NotOpenconnectCommand => {
+            "Paste a command that starts with openconnect (or sudo openconnect)"
+        }
+        ImportError::ShellSyntax => {
+            "Pipes, redirections and command separators can't be imported; paste the openconnect command alone"
+        }
+        ImportError::NotRegularFile => "Not a regular file",
+        ImportError::Io(_) => "The file could not be read",
+        ImportError::NoCiscoProfiles => "No AnyConnect profiles found",
+    }
+}
+
+/// The reason text of a `Not imported` row (closed table; exhaustive over [`Why`]). A 001
+/// refusal reads `<field key>: <reason>`.
+#[must_use]
+pub fn import_why_text(why: Why) -> String {
+    match why {
+        Why::UnsupportedElement => "unsupported element".to_owned(),
+        Why::UnsupportedOption => "unsupported option".to_owned(),
+        Why::SecretOption => "secrets and scripts are never imported".to_owned(),
+        Why::NotPinSha256 => "only pin-sha256 values are imported".to_owned(),
+        Why::MissingValue => "no value".to_owned(),
+        Why::Overridden => "given again later; the last one is imported".to_owned(),
+        Why::ServerHasPath => "the server already has a URL path".to_owned(),
+        Why::RepeatedElement => "repeated in its host entry; the entry is not imported".to_owned(),
+        Why::NestedElement => "holds another element; the entry is not imported".to_owned(),
+        Why::Invalid(e) => format!("{}: {}", e.field.key(), e.reason),
+        Why::Duplicate => "same as an earlier entry".to_owned(),
+        Why::OverCap => "more than 100 Profiles".to_owned(),
+        Why::FileRefused(e) => import_error_text(e).to_owned(),
+    }
+}
+
+/// The item text of a `Not imported` row (closed table; exhaustive over [`Item`]).
+#[must_use]
+pub fn import_item_text(item: &Item) -> String {
+    match item {
+        Item::Element(n) | Item::Entry(n) | Item::File(n) => n.as_str().to_owned(),
+        Item::EntryElement { entry, element } => {
+            format!("{}: {}", entry.as_str(), element.as_str())
+        }
+        Item::Flag(f) => f.text().to_owned(),
+        Item::CommandLine => "command line".to_owned(),
+        Item::More(n) => format!("… and {n} more"),
+    }
+}
+
+/// The cap note: only `room` more Profiles fit.
+#[must_use]
+pub fn cap_note(room: usize) -> String {
+    let s = if room == 1 { "" } else { "s" };
+    format!("Only {room} more Profile{s} fit (at most 100)")
+}
+
+/// The shared-username prompt for `n` checked candidates without a username.
+#[must_use]
+pub fn username_needed(n: usize) -> String {
+    let s = if n == 1 { "" } else { "s" };
+    format!("Enter a username for {n} Profile{s}")
+}
+
+/// The banner after an import saved `n` Profiles.
+#[must_use]
+pub fn imported_banner(n: usize) -> String {
+    let s = if n == 1 { "" } else { "s" };
+    format!("Imported {n} Profile{s}")
+}
+
+/// The sheet's error after a refused `Import`.
+#[must_use]
+pub fn import_refused_text(e: &StoreError) -> String {
+    match e {
+        StoreError::Invalid(fe) => format!("Not imported: {fe}"),
+        other => store_banner(other).map_or_else(
+            || "Not imported".to_owned(),
+            |t| t.replacen("Not saved", "Not imported", 1),
+        ),
     }
 }

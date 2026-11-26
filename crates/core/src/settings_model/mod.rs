@@ -9,8 +9,9 @@
 //! | state | messages that pass | every other message |
 //! | --- | --- | --- |
 //! | busy | `Worker`, `Active`, `CloseRequested`, `Answer(Cancel)`, `Answer(Discard)` | ignored |
-//! | read-only | `Select`, `CloseRequested`, `Answer(Cancel)`, `Answer(Discard)`, `Worker`, `Active` | ignored |
+//! | read-only | `Select`, `CloseRequested`, `Answer(Cancel)`, `Answer(Discard)`, `Worker`, `Active`, `Import(Cancel)` | ignored |
 //! | a prompt is open | `Answer(_)`, `Worker`, `Active` | ignored |
+//! | the import sheet is open | `Import(_)`, `Worker`, `Active` | ignored |
 //!
 //! When more than one state holds, a message must pass every one of them (the intersection).
 //!
@@ -26,15 +27,19 @@
 //! on Revert, on a Profile switch and with the state on close.
 
 pub mod form;
+pub mod import;
 pub mod password_buffer;
 pub mod text;
 
+#[cfg(test)]
+mod import_tests;
 #[cfg(test)]
 mod tests;
 
 use std::fmt;
 
 use crate::credentials::CredentialError;
+use crate::import::{ImportError, ImportReport, ImportSource};
 use crate::profile::{
     LoadError, MAX_PROFILES, Profile, ProfileId, ProfileInput, StoreError, Username,
 };
@@ -43,7 +48,12 @@ pub use form::{
     FormBuffers, FormEdit, FormField, KeychainPlan, PlanInput, PlanKind, Secret, Text, ValidForm,
     keychain_plan, validate,
 };
+pub use import::{
+    ImportEdit, ImportMsg, ImportRow, ImportSheet, ImportView, NotImportedRow, SheetStatus,
+};
 pub use password_buffer::PasswordBuffer;
+
+use import::SheetOut;
 
 use form::Fields;
 
@@ -104,6 +114,18 @@ pub enum Job {
     Delete(ProfileId),
     /// Delete every Keychain item of a Profile's id (its passwords and Session cookie).
     Forget(ProfileId),
+    /// Read an import source (task 033); no store or Keychain call.
+    ReadImport {
+        /// The sheet's read number.
+        seq: u64,
+        /// What to read.
+        source: ImportSource,
+    },
+    /// Add these Profiles in one save (task 033), names clash-renamed first; no Keychain call.
+    Import {
+        /// The checked candidates, usernames filled.
+        inputs: Vec<ProfileInput>,
+    },
 }
 
 /// A Keychain step that failed (closed list).
@@ -180,6 +202,17 @@ pub enum Outcome {
         /// What is stored afterwards.
         status: PasswordStatus,
     },
+    /// `ReadImport` ran.
+    ImportRead {
+        /// The read number.
+        seq: u64,
+        /// The report or the refusal.
+        result: Result<ImportReport, ImportError>,
+    },
+    /// The Profiles were imported (their new ids).
+    Imported(Vec<ProfileId>),
+    /// The store refused the import; nothing was written.
+    ImportRefused(StoreError),
 }
 
 /// A job's result: the store's list after it, whether the store is read-only, and the outcome.
@@ -267,6 +300,10 @@ pub enum SettingsMsg {
     Worker(JobResult),
     /// The active Profile changed (the menu's Tunnel state).
     Active(Option<ProfileId>),
+    /// `Import…` (task 033).
+    OpenImport,
+    /// A message of the import sheet.
+    Import(ImportMsg),
 }
 
 /// What the caller does after a message (closed list).
@@ -276,6 +313,9 @@ pub enum SettingsEffect {
     Run(Box<Job>),
     /// Close the window (drop the state).
     CloseWindow,
+    /// Show the import file picker on the main thread; its answer comes back as
+    /// `Import(FileChosen(_))`.
+    ChooseFile,
 }
 
 /// The selection.
@@ -360,6 +400,12 @@ pub struct SettingsView {
     pub prompt: Option<PromptView>,
     /// The password field's placeholder.
     pub password_hint: Option<&'static str>,
+    /// `Import…`.
+    pub import: bool,
+    /// The tooltip of a disabled `Import…`.
+    pub import_tooltip: Option<&'static str>,
+    /// The import sheet, while it is open.
+    pub sheet: Option<ImportView>,
 }
 
 impl SettingsView {
@@ -386,6 +432,7 @@ impl fmt::Debug for SettingsView {
             .field("save", &self.save)
             .field("errors", &self.errors)
             .field("prompt", &self.prompt.is_some())
+            .field("sheet", &self.sheet)
             .finish_non_exhaustive()
     }
 }
@@ -405,6 +452,7 @@ pub struct SettingsState {
     prompt: Option<Prompt>,
     busy: bool,
     after_save: Option<After>,
+    import: Option<ImportSheet>,
 }
 
 impl fmt::Debug for SettingsState {
@@ -420,6 +468,7 @@ impl fmt::Debug for SettingsState {
             .field("errors", &self.errors)
             .field("prompt", &self.prompt)
             .field("busy", &self.busy)
+            .field("import", &self.import)
             .finish_non_exhaustive()
     }
 }
@@ -449,7 +498,9 @@ const fn busy_passes(msg: &SettingsMsg) -> bool {
         | SettingsMsg::Active(_)
         | SettingsMsg::CloseRequested
         | SettingsMsg::Answer(PromptChoice::Cancel | PromptChoice::Discard) => true,
-        SettingsMsg::Select(_)
+        SettingsMsg::OpenImport
+        | SettingsMsg::Import(_)
+        | SettingsMsg::Select(_)
         | SettingsMsg::Add
         | SettingsMsg::Duplicate
         | SettingsMsg::DeleteClicked
@@ -470,8 +521,18 @@ const fn read_only_passes(msg: &SettingsMsg) -> bool {
         | SettingsMsg::CloseRequested
         | SettingsMsg::Answer(PromptChoice::Cancel | PromptChoice::Discard)
         | SettingsMsg::Worker(_)
-        | SettingsMsg::Active(_) => true,
-        SettingsMsg::Add
+        | SettingsMsg::Active(_)
+        | SettingsMsg::Import(ImportMsg::Cancel) => true,
+        SettingsMsg::OpenImport
+        | SettingsMsg::Import(
+            ImportMsg::ChooseFile
+            | ImportMsg::FileChosen(_)
+            | ImportMsg::Find
+            | ImportMsg::Read
+            | ImportMsg::Toggle(..)
+            | ImportMsg::Import,
+        )
+        | SettingsMsg::Add
         | SettingsMsg::Duplicate
         | SettingsMsg::DeleteClicked
         | SettingsMsg::ForgetClicked
@@ -488,7 +549,9 @@ const fn read_only_passes(msg: &SettingsMsg) -> bool {
 const fn prompt_passes(msg: &SettingsMsg) -> bool {
     match msg {
         SettingsMsg::Answer(_) | SettingsMsg::Worker(_) | SettingsMsg::Active(_) => true,
-        SettingsMsg::Select(_)
+        SettingsMsg::OpenImport
+        | SettingsMsg::Import(_)
+        | SettingsMsg::Select(_)
         | SettingsMsg::Add
         | SettingsMsg::Duplicate
         | SettingsMsg::DeleteClicked
@@ -499,6 +562,26 @@ const fn prompt_passes(msg: &SettingsMsg) -> bool {
         | SettingsMsg::Save
         | SettingsMsg::Revert
         | SettingsMsg::CloseRequested => false,
+    }
+}
+
+/// `true` when `msg` passes the import-sheet allow-list.
+const fn sheet_passes(msg: &SettingsMsg) -> bool {
+    match msg {
+        SettingsMsg::Import(_) | SettingsMsg::Worker(_) | SettingsMsg::Active(_) => true,
+        SettingsMsg::OpenImport
+        | SettingsMsg::Select(_)
+        | SettingsMsg::Add
+        | SettingsMsg::Duplicate
+        | SettingsMsg::DeleteClicked
+        | SettingsMsg::ForgetClicked
+        | SettingsMsg::ClearFingerprint
+        | SettingsMsg::SetRemember(_)
+        | SettingsMsg::SetProtocol(_)
+        | SettingsMsg::Save
+        | SettingsMsg::Revert
+        | SettingsMsg::CloseRequested
+        | SettingsMsg::Answer(_) => false,
     }
 }
 
@@ -521,6 +604,7 @@ impl SettingsState {
             prompt: None,
             busy: true,
             after_save: None,
+            import: None,
         };
         state.set_list(profiles);
         (state, vec![SettingsEffect::Run(Box::new(Job::Load))])
@@ -575,7 +659,20 @@ impl SettingsState {
     }
 
     fn editable(&self) -> bool {
-        self.read_only.is_none() && !self.busy && self.prompt.is_none()
+        self.read_only.is_none() && !self.busy && self.prompt.is_none() && self.import.is_none()
+    }
+
+    /// The import sheet, while it is open.
+    #[must_use]
+    pub const fn import_sheet(&self) -> Option<&ImportSheet> {
+        self.import.as_ref()
+    }
+
+    /// The import sheet's buffers as the renderer gets them (editable only while no job runs),
+    /// while the sheet is open.
+    pub fn import_edit(&mut self) -> Option<ImportEdit<'_>> {
+        let controls = !self.busy;
+        self.import.as_mut().map(|s| s.edit(controls))
     }
 
     fn fields_enabled(&self) -> bool {
@@ -590,11 +687,15 @@ impl SettingsState {
 
     /// The editor's buffers as the renderer gets them ([`FormEdit`]): the text fields are
     /// editable only while the view's `fields` flag is on, the password only while its
-    /// `password` flag is on (the same two functions decide both).
+    /// `password` flag is on (the same two functions decide both); the import sheet's buffers
+    /// (while it is open) only while no job runs.
     pub fn edit(&mut self) -> FormEdit<'_> {
         let fields = self.fields_enabled();
         let password = self.password_enabled();
-        FormEdit::new(&mut self.form, fields, password)
+        let controls = !self.busy;
+        let mut edit = FormEdit::new(&mut self.form, fields, password);
+        edit.import = self.import.as_mut().map(|s| s.edit(controls));
+        edit
     }
 
     fn password_enabled(&self) -> bool {
@@ -606,6 +707,7 @@ impl SettingsState {
         if (self.busy && !busy_passes(&msg))
             || (self.read_only.is_some() && !read_only_passes(&msg))
             || (self.prompt.is_some() && !prompt_passes(&msg))
+            || (self.import.is_some() && !sheet_passes(&msg))
         {
             return Vec::new();
         }
@@ -680,6 +782,40 @@ impl SettingsState {
                 self.active = active;
                 Vec::new()
             }
+            SettingsMsg::OpenImport => {
+                if self.editable() && self.profiles.len() < MAX_PROFILES {
+                    self.import = Some(ImportSheet::new());
+                    self.banner = None;
+                }
+                Vec::new()
+            }
+            SettingsMsg::Import(msg) => self.on_import(msg),
+        }
+    }
+
+    fn on_import(&mut self, msg: ImportMsg) -> Vec<SettingsEffect> {
+        let Some(sheet) = self.import.as_mut() else {
+            return Vec::new();
+        };
+        match sheet.update(msg, &self.profiles, self.busy) {
+            SheetOut::Nothing => Vec::new(),
+            SheetOut::ChooseFile => vec![SettingsEffect::ChooseFile],
+            SheetOut::Read { seq, source } => {
+                vec![SettingsEffect::Run(Box::new(Job::ReadImport {
+                    seq,
+                    source,
+                }))]
+            }
+            SheetOut::Import(inputs) => {
+                self.busy = true;
+                vec![SettingsEffect::Run(Box::new(Job::Import { inputs }))]
+            }
+            SheetOut::Close => {
+                if let Some(mut s) = self.import.take() {
+                    s.clear();
+                }
+                Vec::new()
+            }
         }
     }
 
@@ -687,6 +823,9 @@ impl SettingsState {
     #[must_use]
     pub fn on_agent_quit(&mut self) -> Vec<SettingsEffect> {
         self.prompt = None;
+        if let Some(mut s) = self.import.take() {
+            s.clear();
+        }
         self.form.password.clear();
         Vec::new()
     }
@@ -895,6 +1034,14 @@ impl SettingsState {
     }
 
     fn on_result(&mut self, r: JobResult) -> Vec<SettingsEffect> {
+        if let Outcome::ImportRead { seq, result } = r.outcome {
+            // A read is not a write: `busy` and the selection stay as they are.
+            self.set_list(r.list);
+            if let Some(sheet) = self.import.as_mut() {
+                sheet.on_read(seq, result, &self.profiles);
+            }
+            return Vec::new();
+        }
         self.busy = false;
         self.set_list(r.list);
         if r.read_only.is_none() && self.read_only.is_some() {
@@ -946,6 +1093,17 @@ impl SettingsState {
                     ));
                 }
             }
+            Outcome::ImportRead { .. } => {}
+            Outcome::Imported(ids) => {
+                if let Some(mut s) = self.import.take() {
+                    s.clear();
+                }
+                self.banner = Some(text::imported_banner(ids.len()));
+            }
+            Outcome::ImportRefused(e) => match self.import.as_mut() {
+                Some(sheet) => sheet.on_refused(text::import_refused_text(&e)),
+                None => self.banner = Some(text::import_refused_text(&e)),
+            },
             Outcome::Forgot { id, result, status } => {
                 if self.selected_id() == Some(id) {
                     self.status = status;
@@ -1077,7 +1235,7 @@ impl SettingsState {
         SettingsView {
             rows,
             selected: self.selected,
-            list: !self.busy && self.prompt.is_none(),
+            list: !self.busy && self.prompt.is_none() && self.import.is_none(),
             add: editable && !at_cap,
             duplicate: editable && existing.is_some() && !at_cap,
             delete: editable && existing.is_some() && !delete_active,
@@ -1096,6 +1254,12 @@ impl SettingsState {
             note: (existing.is_some() && existing == self.active).then_some(text::ACTIVE_NOTE),
             prompt,
             password_hint: (self.status == PasswordStatus::Stored).then_some(text::STORED_HINT),
+            import: editable && !at_cap,
+            import_tooltip: at_cap.then_some(text::IMPORT_AT_CAP),
+            sheet: self
+                .import
+                .as_ref()
+                .map(|s| s.view(&self.profiles, self.busy)),
         }
     }
 }

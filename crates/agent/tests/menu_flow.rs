@@ -177,6 +177,9 @@ impl Desktop for FakeDesktop {
         self.opened.lock().unwrap().push(dir.to_owned());
         true
     }
+    fn choose_xml_file(&self) -> Option<std::path::PathBuf> {
+        None
+    }
 }
 
 struct ChanSink(Mutex<Sender<UiMsg>>);

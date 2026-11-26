@@ -8,7 +8,9 @@
 //! It also owns the Settings window's state (task 011): `Settings…` creates it (or asks the tray
 //! to focus the open window), its jobs go to the `settings-worker` thread, and each job's result
 //! refreshes the menu's Profiles before it reaches the window. Quit drops the state without a
-//! prompt.
+//! prompt. The import sheet's file picker (task 033, `SettingsEffect::ChooseFile`) runs through
+//! [`Desktop::choose_xml_file`] on the main thread; its answer goes back to the window as
+//! `Import(FileChosen(_))`.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -19,7 +21,7 @@ use ocui_core::credentials::CredentialStore;
 use ocui_core::ipc::SocketPath;
 use ocui_core::profile::{Profile, ProfileId};
 use ocui_core::settings_model::{
-    FormEdit, JobResult, SettingsEffect, SettingsMsg, SettingsState, SettingsView,
+    FormEdit, ImportMsg, JobResult, SettingsEffect, SettingsMsg, SettingsState, SettingsView,
 };
 use ocui_core::ui_model::{
     ClickId, ConnectOutcome, Effect, MenuId, ProfileEntry, QuitChoice, UiModel, View,
@@ -42,6 +44,8 @@ pub trait Desktop {
     fn ask_quit(&self) -> QuitChoice;
     /// Opens `dir` in Finder; `false` when it could not.
     fn open_folder(&self, dir: &Path) -> bool;
+    /// Asks for one `.xml` file to import (modal); `None` when cancelled.
+    fn choose_xml_file(&self) -> Option<PathBuf>;
 }
 
 /// What the event loop does next (closed list).
@@ -284,6 +288,10 @@ impl Controller {
                 SettingsEffect::CloseWindow => {
                     self.settings = None;
                     self.window_wish = WindowWish::Close;
+                }
+                SettingsEffect::ChooseFile => {
+                    let chosen = self.desktop.choose_xml_file();
+                    self.settings_update(SettingsMsg::Import(ImportMsg::FileChosen(chosen)));
                 }
             }
         }

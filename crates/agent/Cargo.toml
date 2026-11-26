@@ -24,9 +24,9 @@ core-foundation.workspace = true
 egui-wgpu.workspace = true
 egui-winit.workspace = true
 objc2.workspace = true
-# NSAlert (the Quit question) and NSWorkspace (View logs), task 009.
-objc2-app-kit = { workspace = true, features = ["std", "NSAlert", "NSApplication", "NSButton", "NSControl", "NSResponder", "NSView", "NSWorkspace"] }
-objc2-foundation = { workspace = true, features = ["std", "NSString", "NSURL"] }
+# NSAlert (the Quit question) and NSWorkspace (View logs), task 009; NSOpenPanel (import file picker), task 033.
+objc2-app-kit = { workspace = true, features = ["std", "NSAlert", "NSApplication", "NSButton", "NSControl", "NSOpenPanel", "NSPanel", "NSResponder", "NSSavePanel", "NSView", "NSWindow", "NSWorkspace"] }
+objc2-foundation = { workspace = true, features = ["std", "NSArray", "NSString", "NSURL"] }
 security-framework.workspace = true
 wgpu.workspace = true
 
