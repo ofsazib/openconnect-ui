@@ -18,6 +18,7 @@ task: 008 · branch: task/008-capture-store-and-reuse-the-session-cookie · secu
 | 2026-11-26 12:50 | 4 | task-reviewer (Opus, normal) | FAIL | 18m | 008-log-rev-r1.md | | F1 cookie-Connect-while-Running state row missing (needs permanent test); F2 no redacted-Debug tests for 5 cookie-holding types (needs permanent test); F3, F4 wording applied by orchestrator |
 | 2026-11-26 12:50 | 4 | task-reviewer (Opus, security) | PASS | 14m | 008-log-rev-r1-sec.md | | no findings; make security exit 0 (main checkout's .security-db symlinked) |
 | 2026-11-26 12:50 | 5 | orchestrator | Changes Requested; round 2 small | | | | |
+| 2026-11-26 12:54 | 2 | task-implementer (Opus, fix small, resumed) | green | | 008-log-imp-r2.md | 9766d9c | F1 4-row state table, F2 Debug tests (7 types), Agent frames encode_zeroizing; 101 filtered tests pass; KF-001 flake once, passed on rerun |
 
 ## Decisions
 
@@ -37,7 +38,8 @@ task: 008 · branch: task/008-capture-store-and-reuse-the-session-cookie · secu
 - 2026-11-26 12:50 — note normal-2 (T29 folded into T27) — accept: those errors carry no data.
 - 2026-11-26 12:50 — note normal-3 (`live_cookies()` checks rely on nextest process-per-test) — accept: the repo's runner is nextest.
 - 2026-11-26 12:50 — `make security` in the normal review exited 2 (no `.security-db`, offline); the security pass ran it green — accepted.
+- 2026-11-26 12:54 — usage figures for resumed agents are cumulative as reported by Claude Code (copied exactly).
 
 ## Related logs
 
-- [008-log-plan.md](008-log-plan.md), [008-log-rev-r1-plan.md](008-log-rev-r1-plan.md), [008-log-rev-r1-plan2.md](008-log-rev-r1-plan2.md), [008-log-imp-r1.md](008-log-imp-r1.md), [008-log-rev-r1.md](008-log-rev-r1.md), [008-log-rev-r1-sec.md](008-log-rev-r1-sec.md), [008-log-usage.md](008-log-usage.md)
+- [008-log-plan.md](008-log-plan.md), [008-log-rev-r1-plan.md](008-log-rev-r1-plan.md), [008-log-rev-r1-plan2.md](008-log-rev-r1-plan2.md), [008-log-imp-r1.md](008-log-imp-r1.md), [008-log-imp-r2.md](008-log-imp-r2.md), [008-log-rev-r1.md](008-log-rev-r1.md), [008-log-rev-r1-sec.md](008-log-rev-r1-sec.md), [008-log-usage.md](008-log-usage.md)
