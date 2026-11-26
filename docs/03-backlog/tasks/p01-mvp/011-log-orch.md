@@ -19,6 +19,8 @@ task: 011 · branch: task/011-settings-window-to-manage-profiles-and-saved-passw
 | 2026-11-26 17:30 | 4    | task-reviewer (Opus, security)               | FAIL                                              | 10m      | 011-log-rev-r1-sec.md   |         | F1 same as normal F1 (stale `StaleItem::Password(id, u)` retry after re-save); all other security probes held                                                                                                                                                                               |
 | 2026-11-26 17:30 | 5    | orchestrator                                 | Changes Requested; round 2 full, approach: change |          |                         |         | guard bypasses (G2 retry, G4 AccessKit)                                                                                                                                                                                                                                                     |
 | 2026-11-26 17:30 | 2    | orchestrator                                 | round 2 In Progress; pre-review `continue`        |          |                         |         |                                                                                                                                                                                                                                                                                             |
+| 2026-11-26 17:49 | 3    | task-implementer (Opus, fix full, fresh)     | green (no make security)                          | 18m      | 011-log-imp-r2.md       | fac6f1f | F1 retry `is_live` + `written(id,u)` drops entry; F2 `FormEdit` (read-only fields immutable, `.interactive(false)`); F3 Duplicate prompts when dirty; has_password default body removed; orchestrator sent back: green needs `make security`                                                |
+| 2026-11-26 17:49 | 3    | task-implementer (Opus, fix, resumed)        | green                                             |          | 011-log-imp-r2.md       | c2d3db1 | `make security` exit 0; claims-scan run; Known limit 15 proposed                                                                                                                                                                                                                            |
 
 ## Decisions
 
@@ -48,3 +50,4 @@ task: 011 · branch: task/011-settings-window-to-manage-profiles-and-saved-passw
 - 011-log-imp-r1.md
 - 011-log-rev-r1.md
 - 011-log-rev-r1-sec.md
+- 011-log-imp-r2.md
