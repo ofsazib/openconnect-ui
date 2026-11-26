@@ -33,7 +33,7 @@ the user picks — never passwords, never options the app doesn't support.
     else → skipped with its element name. Limits: file ≤ 1 MiB, ≤ 100 host entries; DTDs,
     entities and external references refused (no XXE); namespaces ignored.
   - **openconnect command line**: split with shell-words rules (no expansion, no execution);
-    leading `sudo` and `openconnect` dropped; mapped flags (closed list): `--protocol`,
+    the line must start with `openconnect` (or a path ending in `/openconnect`), optionally after one `sudo`; both are dropped; a line starting with anything else, or holding a pipe, redirection or command separator token, is refused as a whole; mapped flags (closed list): `--protocol`,
     `-u/--user`, `--authgroup` (→ auth group), `-g/--usergroup` (→ the server's URL path, as openconnect does; a server that already has a path keeps it and `--usergroup` is listed as not imported), `--servercert` (a `pin-sha256:` value), `--reconnect-timeout`,
     the one server (positional or `--server`); every other flag → skipped with its name (values of
     `--passwd*`, `--cookie*`, `--token-secret`, `--script*` are never read or shown);
@@ -92,6 +92,32 @@ the user picks — never passwords, never options the app doesn't support.
   1. Only the listed flags and XML elements are imported; anything else is listed as not
      imported.
   2. Imported Profiles have no stored password or pin; the first connect asks (012, 013).
+  3. One command per paste. The line must start with `openconnect` (or a path ending in
+     `/openconnect`), optionally after one `sudo`; anything else before it (environment
+     assignments, `sudo`'s own options, `echo … |`) refuses the line, and so does a token that
+     starts or ends with `|`, `&`, `;`, `<` or `>` (pipes, redirections, here-strings,
+     separators), even inside a quoted value.
+  4. Abbreviated long options (`--prot=gp`) are not recognised; an option not in openconnect
+     9.21's `--help` list is listed by name and assumed to take a value, so
+     `--unknown vpn.example.com` is refused `no server`.
+  5. XML: UTF-8 only; a DTD, a processing instruction, or an entity other than
+     `lt gt amp apos quot` and character references refuses the whole file; element depth ≤ 32.
+  6. The paste box and the read job's text are zeroized; the split tokens and egui's input
+     events are not.
+  7. The file picker blocks the menu-bar event loop while it is open.
+  8. `Find AnyConnect profiles` reads at most 32 `.xml` regular files per folder (no symlinks,
+     no subfolders); at most 100 candidates per read; `Not imported` shows at most 200 rows;
+     shown names are cut to 64 characters.
+  9. `--servercert` values other than `pin-sha256:` are not imported.
+  10. A command-line candidate is named after its server's `host[:port]` (cut to 64 chars); an
+      entry identical to an earlier one is listed as not imported (`same as an earlier entry`).
+  11. The preview and `Not imported` show names and servers from the input, in the window only,
+      never in logs.
+  12. A mapped option given more than once: the last one is imported (as openconnect does) and
+      the earlier ones are listed by name (`given again later`); `-g` and `--usergroup` count as
+      one option.
+  13. A user group (`-g`/`--usergroup`/`UserGroup`) is checked only by 001's URL path rules, so
+      `..` segments pass.
 
 ## 8b. Hostile shapes
 
