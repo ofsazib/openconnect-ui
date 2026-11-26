@@ -25,7 +25,7 @@ notarytool don't exist in a Linux container.
   rust-toolchain.toml        pinned stable toolchain, with the aarch64-apple-darwin and x86_64-apple-darwin targets
   .cargo/config.toml         MACOSX_DEPLOYMENT_TARGET = 13.0 (forced) for every build
   deny.toml                  licence allow-list, bans, advisory and source policy
-  crates/core/               OS-neutral library: domain types, state machines (incl. the menu, Settings and password prompt view models), config, IPC messages, parsers
+  crates/core/               OS-neutral library: domain types, state machines (incl. the menu, Settings, password prompt and OTP dialog view models), config, IPC messages, parsers
                              (package `ocui-core`, imported as `ocui_core`: a crate named `core` would shadow Rust's own)
   crates/agent/              the menu-bar binary + lib: main.rs (event loop on the main thread), cli.rs, ui/ (tray, menus, windows),
                              platform/ (the only place with OS-specific code), runtime/ (tokio tasks, Helper client)
@@ -107,13 +107,13 @@ binary, never the UI app:
   reply and closes the connection; a peer of another UID gets `PeerRejected` before anything is read.
   The helper accepts only its fixed command set with validated fields — never a path, a program
   or free-form arguments from the app. A command the Helper refuses for the Tunnel's state
-  (`AlreadyConnected`, `NotConnected`, `OpenconnectUnavailable`, `SpawnFailed`, `Busy`) gets `Refused` and
+  (`AlreadyConnected`, `NotConnected`, `OpenconnectUnavailable`, `SpawnFailed`, `Busy`, `NotAwaitingOtp`) gets `Refused` and
   the connection stays open. `Subscribe` turns the connection into a one-way stream of
-  `StateChanged` events (the current state first) and `CookieIssued` events (task 008); at most 4
+  `StateChanged` events (the current state first), `CookieIssued` events (task 008) and `OtpRequested` events (task 018); at most 4
   subscribers (`TooManySubscribers`), one more than 64 events behind gets `Lagged`; any frame
   after it is refused and the connection closed. openconnect runs with an empty environment plus
-  `PATH=/usr/bin:/bin:/usr/sbin:/sbin` and `STDBUF1=L`, its own process group, the password or
-  Session cookie on stdin then stdin closed; teardown is SIGINT → 10 s → SIGTERM → 5 s → SIGKILL to that child only; `Suspend` sends SIGHUP → 5 s → SIGTERM → 5 s → SIGKILL, and `Kick` one SIGUSR2 (at most one per 2 s), to that child only (task 014).
+  `PATH=/usr/bin:/bin:/usr/sbin:/sbin`, `STDBUF1=L` and `LC_ALL=C` (task 018: its messages in the C locale), its own process group, the password or
+  Session cookie on stdin; a cookie run's stdin is then closed, a password run's stays open for one OTP answer and is closed after it, at teardown or at exit (task 018); teardown is SIGINT → 10 s → SIGTERM → 5 s → SIGKILL to that child only; `Suspend` sends SIGHUP → 5 s → SIGTERM → 5 s → SIGKILL, and `Kick` one SIGUSR2 (at most one per 2 s), to that child only (task 014).
   `ProbeFingerprint` (task 013) runs openconnect with no secret flag, the never-matching
   `--servercert` (`PROBE_PIN`) and its stdin closed unwritten, holds the Tunnel slot until it ends
   (20 s deadline from the spawn; a `Connect` or second probe meanwhile gets `Busy`; `Suspend`,

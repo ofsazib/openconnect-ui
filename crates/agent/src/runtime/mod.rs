@@ -7,6 +7,7 @@ pub mod helper_client;
 pub mod lazy_store;
 pub mod login_item_worker;
 pub mod marker_file;
+pub mod otp;
 pub mod probe;
 pub mod reconnect;
 pub mod settings_worker;
@@ -80,6 +81,17 @@ pub enum UiMsg {
     },
     /// The login-item worker finished a job (task 021).
     LoginItemDone(ocui_core::login_item::LoginItemResult),
+    /// The `Subscribe` stream reported a code request (task 018). `Debug` prints no label.
+    OtpRequested {
+        /// The Profile the Tunnel runs.
+        profile_id: ocui_core::profile::ProfileId,
+        /// The prompt's label.
+        label: ocui_core::ipc::OtpLabel,
+    },
+    /// The code dialog sent this message (task 018).
+    Otp(ocui_core::otp_prompt::OtpMsg),
+    /// The code dialog's `ProvideOtp` ended (task 018).
+    OtpSent(ocui_core::otp_prompt::OtpOutcome),
 }
 
 /// Where workers send [`UiMsg`]s: the event-loop proxy in the app, a channel in tests.

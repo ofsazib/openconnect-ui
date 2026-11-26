@@ -1,7 +1,7 @@
 # OpenConnect UI
 
 A native macOS menu-bar app, written in Rust, that manages OpenConnect VPN connections. This is the
-walking skeleton: the menu-bar Agent (a tray item with "Quit"), the Helper (answers `Ping`, `Connect`, `Disconnect`, `Status`, `Subscribe`, `ProbeFingerprint`, `Suspend` and `Kick` on its Unix
+walking skeleton: the menu-bar Agent (a tray item with "Quit"), the Helper (answers `Ping`, `Connect`, `Disconnect`, `Status`, `Subscribe`, `ProbeFingerprint`, `Suspend`, `Kick` and `ProvideOtp` on its Unix
 socket and runs the pinned openconnect) and the OS-neutral `core` crate with the Agent ⇄ Helper protocol.
 
 ## Host needs

@@ -16,8 +16,8 @@
 //! | R5 | `State(Exited{p, r, was_connected: false})` | not `run` | not `GaveUp` | the user connect is bound to `p` | `Failed{p}` with [`reason_text`] of `r` |
 //!
 //! Who caused a connect (table W, applied after table R in the same step; closed): `UserConnect`
-//! arms the rule and unbinds; `State(Connecting{p})` while armed and not `run(before)` binds `p`
-//! and disarms; `State(Connecting{q})` with another Profile bound unbinds; a `Connected`,
+//! arms the rule and unbinds; `State(Connecting{p})` or `State(AwaitingOtp{p})` (task 018) while armed and not `run(before)` binds `p`
+//! and disarms; `State(Connecting{q})` or `State(AwaitingOtp{q})` with another Profile bound unbinds; a `Connected`,
 //! `Exited`, `Idle`, `Disconnecting` or `Suspended` state unbinds; `UserDisconnect` and `Quit`
 //! disarm and unbind; every other input changes nothing. [`Watch::disarm`] (a user Connect that
 //! ended without a Tunnel) disarms and unbinds.
@@ -33,6 +33,10 @@
 //! | `Lost{p}` | `Connection to <name> lost — reconnecting` | empty |
 //! | `Reconnected{p, ip}` | `Reconnected to <name>` | `<ip>` |
 //! | `Failed{p, text}` | `Couldn't connect to <name>: <text>` | empty |
+//! | `CodeNeeded{p}` | `Code needed for <name>` | empty |
+//!
+//! Tables R and W never give `CodeNeeded`: its one builder is the Agent's controller, on the
+//! Helper's `OtpRequested` for `p` while the Agent is not the active app (task 018).
 //!
 //! `<text>` is a `&'static str`, so it is never built from a Helper event or a Profile field at
 //! run time; its two builders, [`Watch::step`] and [`refused_connect`] (used by the Agent's
@@ -77,6 +81,8 @@ pub enum NoticeKind {
     Reconnected,
     /// The policy gave up, or a user connect failed.
     Failed,
+    /// The gateway asks for a one-time code (task 018).
+    CodeNeeded,
 }
 
 impl NoticeKind {
@@ -88,6 +94,7 @@ impl NoticeKind {
             Self::Lost => "lost",
             Self::Reconnected => "reconnected",
             Self::Failed => "failed",
+            Self::CodeNeeded => "code_needed",
         }
     }
 }
@@ -123,6 +130,11 @@ pub enum Event {
         /// The reason text (closed tables only).
         text: &'static str,
     },
+    /// The gateway asks `profile_id` for a one-time code (task 018).
+    CodeNeeded {
+        /// The Profile.
+        profile_id: ProfileId,
+    },
 }
 
 impl Event {
@@ -133,7 +145,8 @@ impl Event {
             Self::Connected { profile_id, .. }
             | Self::Lost { profile_id }
             | Self::Reconnected { profile_id, .. }
-            | Self::Failed { profile_id, .. } => *profile_id,
+            | Self::Failed { profile_id, .. }
+            | Self::CodeNeeded { profile_id } => *profile_id,
         }
     }
 
@@ -145,6 +158,7 @@ impl Event {
             Self::Lost { .. } => NoticeKind::Lost,
             Self::Reconnected { .. } => NoticeKind::Reconnected,
             Self::Failed { .. } => NoticeKind::Failed,
+            Self::CodeNeeded { .. } => NoticeKind::CodeNeeded,
         }
     }
 }
@@ -186,6 +200,7 @@ const fn run_profile(s: &State) -> Option<ProfileId> {
 const fn state_profile(state: &TunnelState) -> Option<ProfileId> {
     match state {
         TunnelState::Connecting { profile_id }
+        | TunnelState::AwaitingOtp { profile_id }
         | TunnelState::Connected { profile_id, .. }
         | TunnelState::Exited { profile_id, .. }
         | TunnelState::Suspended { profile_id, .. } => Some(*profile_id),
@@ -299,7 +314,8 @@ impl Watch {
             }
             Input::UserDisconnect | Input::Quit => self.disarm(),
             Input::State { state, .. } => match state {
-                TunnelState::Connecting { profile_id } => {
+                TunnelState::Connecting { profile_id }
+                | TunnelState::AwaitingOtp { profile_id } => {
                     if self.armed && !run(before) {
                         self.user = Some(*profile_id);
                         self.armed = false;
@@ -321,6 +337,7 @@ impl Watch {
             | Input::NetworkChanged
             | Input::NetworkLost
             | Input::NetworkBack
+            | Input::OtpCancelled
             | Input::Outcome { .. } => {}
         }
     }
@@ -368,6 +385,7 @@ impl Notice {
             Event::Failed { text, .. } => {
                 (format!("Couldn't connect to {name}: {text}"), String::new())
             }
+            Event::CodeNeeded { .. } => (format!("Code needed for {name}"), String::new()),
         };
         Self {
             profile_id: event.profile_id(),
@@ -395,7 +413,7 @@ impl Notice {
         &self.title
     }
 
-    /// The body (empty for `lost` and `Couldn't connect`).
+    /// The body (empty for `lost`, `Couldn't connect` and `Code needed`).
     #[must_use]
     pub fn body(&self) -> &str {
         &self.body

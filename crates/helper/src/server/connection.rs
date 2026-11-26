@@ -10,13 +10,13 @@ use tokio::sync::broadcast::error::RecvError;
 use tokio::time::timeout;
 
 use super::Settings;
-use crate::tunnel::{CookieIssued, Subscription, TunnelHandle};
+use crate::tunnel::{CookieIssued, StreamEvent, Subscription, TunnelHandle};
 
 /// Serves one connection. A peer of another UID gets `Error{PeerRejected}` before anything is
 /// read; a peer whose credentials can't be read is closed without a reply. A frame not read in
 /// full within `settings.read_timeout`, or EOF, closes the connection without a reply. Each frame
 /// body is held in a buffer zeroized when dropped (after decoding). `Connect`, `Disconnect`,
-/// `Status` and `ProbeFingerprint` (task 013) go to the Tunnel actor; its reply is sent and the connection stays open. `Subscribe`
+/// `Status`, `ProbeFingerprint` (task 013) and `ProvideOtp` (task 018) go to the Tunnel actor; its reply is sent and the connection stays open. `Subscribe`
 /// turns the connection into an event stream ([`serve_subscriber`]), or gets
 /// `Error { TooManySubscribers }` and closes.
 pub async fn handle(mut stream: UnixStream, settings: Settings, tunnel: TunnelHandle) {
@@ -100,7 +100,8 @@ async fn read_body(
 }
 
 /// Serves a subscribed connection: `StateChanged` with the subscription's first state, then one
-/// per published state, in order, and one `CookieIssued` per Session cookie the actor queued for
+/// per published state and one `OtpRequested` per code request (task 018), in order, and one
+/// `CookieIssued` per Session cookie the actor queued for
 /// it (task 008). Each write has `settings.read_timeout` as its deadline; a write
 /// past it closes the connection without a reply. A subscriber more than `SUBSCRIBER_QUEUE` events
 /// behind gets `Error { Lagged }` and is closed. Any byte the peer sends starts a frame read
@@ -128,10 +129,21 @@ async fn serve_subscriber(
         let mut byte = [0u8; 1];
         tokio::select! {
             event = events.recv() => match event {
-                Ok(state) => {
+                Ok(StreamEvent::State(state)) => {
                     if !send_event(&mut stream, state, settings, peer_uid).await {
                         return;
                     }
+                }
+                Ok(StreamEvent::OtpRequested { profile_id, label }) => {
+                    let reply = Reply::OtpRequested { profile_id, label };
+                    if !matches!(
+                        timeout(settings.read_timeout, send(&mut stream, &reply)).await,
+                        Ok(true)
+                    ) {
+                        tracing::info!(event = "subscriber_write_failed", peer_uid);
+                        return;
+                    }
+                    log_reply(peer_uid, &reply);
                 }
                 Err(RecvError::Lagged(_)) => {
                     let reply = Reply::Error { code: IpcError::Lagged };
@@ -256,6 +268,9 @@ fn log_reply(peer_uid: u32, reply: &Reply) {
             tracing::warn!(event = "tunnel_refused", peer_uid, error = ?error);
         }
         Reply::Error { code } => tracing::warn!(event = "refused", peer_uid, code = ?code),
+        Reply::OtpRequested { profile_id, .. } => {
+            tracing::debug!(event = "otp_request_sent", peer_uid, profile_id = %profile_id);
+        }
         Reply::Suspended { how } => tracing::info!(event = "suspended", peer_uid, how = ?how),
         Reply::Kicked {} => tracing::info!(event = "kicked", peer_uid),
         Reply::CookieIssued { profile_id, .. } => {

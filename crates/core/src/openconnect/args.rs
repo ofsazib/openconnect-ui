@@ -5,8 +5,8 @@
 //!
 //! ```text
 //! --protocol=<p>  --user=<username>  [--authgroup=<g>]
-//! (--passwd-on-stdin --printcookie | --cookie-on-stdin | nothing, for AuthInput::None)
-//! --non-inter  [--servercert=<the Profile's pin>] | --servercert=<PROBE_PIN> (AuthInput::None)
+//! (--passwd-on-stdin --printcookie | --cookie-on-stdin --non-inter | --non-inter, for AuthInput::None)
+//! [--servercert=<the Profile's pin>] | --servercert=<PROBE_PIN> (AuthInput::None)
 //! [--reconnect-timeout=<n>]  --script=<pinned vpnc-script>  --  <server URL>
 //! ```
 //!
@@ -17,6 +17,8 @@
 //! print the Session cookie it got as the first line of its stdout. [`AuthInput::None`] (task 013, the
 //! fingerprint probe) emits no stdin flag and always `--servercert=`[`PROBE_PIN`], in place of the
 //! Profile's own pin, so that run never passes the TLS check and openconnect prints the server's pin.
+//! `--non-inter` is emitted for [`AuthInput::Cookie`] and [`AuthInput::None`] only: a password run
+//! answers one form field on stdin (task 018).
 
 use std::ffi::OsString;
 
@@ -28,9 +30,10 @@ use crate::profile::ProfileFields;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum AuthInput {
-    /// `--passwd-on-stdin --printcookie`: the VPN password; openconnect prints the Session cookie.
+    /// `--passwd-on-stdin --printcookie`: the VPN password; openconnect prints the Session cookie;
+    /// no `--non-inter`, so openconnect can ask one more field (task 018).
     Password,
-    /// `--cookie-on-stdin`: a Session cookie.
+    /// `--cookie-on-stdin --non-inter`: a Session cookie.
     Cookie,
     /// No secret at all (the fingerprint probe, task 013): no stdin flag, and
     /// `--servercert=`[`PROBE_PIN`] in place of the Profile's pin.
@@ -106,10 +109,12 @@ pub fn build(profile: &ProfileFields, auth: AuthInput) -> Vec<OsString> {
             argv.push(bare(Flag::PasswdOnStdin));
             argv.push(bare(Flag::PrintCookie));
         }
-        AuthInput::Cookie => argv.push(bare(Flag::CookieOnStdin)),
-        AuthInput::None => {}
+        AuthInput::Cookie => {
+            argv.push(bare(Flag::CookieOnStdin));
+            argv.push(bare(Flag::NonInter));
+        }
+        AuthInput::None => argv.push(bare(Flag::NonInter)),
     }
-    argv.push(bare(Flag::NonInter));
     match (auth, profile.server_fingerprint()) {
         (AuthInput::None, _) => argv.push(valued(Flag::ServerCert, PROBE_PIN)),
         (AuthInput::Password | AuthInput::Cookie, Some(pin)) => {
@@ -215,10 +220,12 @@ mod tests {
                                     want.push("--passwd-on-stdin".to_owned());
                                     want.push("--printcookie".to_owned());
                                 }
-                                AuthInput::Cookie => want.push("--cookie-on-stdin".to_owned()),
-                                AuthInput::None => {}
+                                AuthInput::Cookie => {
+                                    want.push("--cookie-on-stdin".to_owned());
+                                    want.push("--non-inter".to_owned());
+                                }
+                                AuthInput::None => want.push("--non-inter".to_owned()),
                             }
-                            want.push("--non-inter".to_owned());
                             if auth == AuthInput::None {
                                 want.push(format!("--servercert={DUMMY}"));
                             } else if let Some(p) = pin {
@@ -232,6 +239,10 @@ mod tests {
                             want.push(url.to_owned());
                             assert_eq!(got, want);
                             assert_closed_list(&got, url);
+                            // T07 (task 018, D17): `--non-inter` exactly once in a cookie run and
+                            // in 013's probe (`AuthInput::None`); never in a password run.
+                            let n = got.iter().filter(|t| *t == "--non-inter").count();
+                            assert_eq!(n, usize::from(auth != AuthInput::Password), "{auth:?}");
                             cases += 1;
                         }
                     }
@@ -248,7 +259,8 @@ mod tests {
         let pw = strings(&build(&f, AuthInput::Password));
         let i = pw.iter().position(|t| t == "--passwd-on-stdin").unwrap();
         assert_eq!(pw[i + 1], "--printcookie");
-        assert_eq!(pw[i + 2], "--non-inter");
+        assert_ne!(pw[i + 2], "--non-inter");
+        assert!(!pw.contains(&"--non-inter".to_owned()));
         assert_eq!(pw.iter().filter(|t| *t == "--printcookie").count(), 1);
         assert!(!pw.contains(&"--cookie-on-stdin".to_owned()));
         let ck = strings(&build(&f, AuthInput::Cookie));
