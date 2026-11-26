@@ -413,3 +413,33 @@ Redone in full after the plan fix (round 1 plan review).
 | 7 Doc fixes           | pass          | searched `grep -rn "Status\` and \`Subscribe\|Status, Subscribe\|fixed command set\|SIGINT → 10 s\|forbids\|only unsafe\|only module of the workspace\|NetworkEvents\|PowerEvents" docs crates README.md`; live hits are R2–R20 and the orchestrator's F3 edits (architecture.md, task doc); R3 now names `Resuming`; R5 carries ADR 0007's full content incl. the ADR 0006 consequence (no edit to ADR 0006)                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 | 8 Outbound order      | pass          | Suspend / Kick carry no stored value; each reply and error has an outcome; the wake `Connect` keeps 010's order and is not sent while the Tunnel is `Disconnecting` (F1)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 | 9 Stale text          | pass          | no open decision (D1–D6 accepted); round-1 plan fix labelled; Rust idioms only; this project has no API contract                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+
+## Plan fix 2
+
+Plan re-check (`014-log-rev-r1-plan2.md`): G3 [wording] applied by the orchestrator (26782c7).
+
+| finding / note | what changed in the plan |
+| --- | --- |
+| G1 — a late or duplicate `State(Suspended)` undid a user `Cancel` / `Disconnect` or restarted a run | two policy fields: `suspend_handled: Option<(ProfileId, u64)>` (the `(p, at)` of the last `State(Suspended)` the policy acted on: parked, or started a `wake_run` from) and `suspend_cancelled: bool` (set by `Cancel`, `UserDisconnect` and `Quit` in every state; cleared by `UserConnect` and by a `Connecting` / `Connected` / `Idle` / `Exited` state). Rows G1-1…G1-4 below run **before** the `State(Suspended)` rows of the policy table. `suspend_handled` is cleared by every Tunnel state other than `Suspended`. |
+| G2 — the observer test can't post under `#![forbid(unsafe_code)]` | the test moves into `crates/agent/src/platform/power.rs` `#[cfg(test)] mod tests` (inside the ADR 0007 module): it builds an `NSNotification` / posts with `postNotificationName_object` in one-call `unsafe` blocks, each with `// SAFETY:`; queue `nil` runs the block on the posting thread, so it runs on the normal harness. `tests/power_observer.rs` and its `[[test]]` entry are dropped. R5 / ADR 0007 name the test's `unsafe` calls too. |
+| note — `Instant` during sleep | a comment in `netwatch` (and the policy's `Resuming` budget hint): macOS `Instant` / tokio time don't advance during sleep, so a debounce window or hint opened before sleep resumes after wake; the budget itself uses wall time. |
+
+### Policy rows G1 (checked first on `State(Suspended{p, at})`)
+
+| # | condition | result |
+| --- | --- | --- |
+| G1-1 | `suspend_handled == Some((p, at))` (a duplicate or redelivered state) | no change, no effect |
+| G1-2 | `suspend_cancelled` | `suspend_handled = (p, at)`, `suspend_cancelled = false`, no change, no effect (the user's stop wins) |
+| G1-3 | otherwise, asleep | the "while `asleep`" row; `suspend_handled = (p, at)` |
+| G1-4 | otherwise, awake | the "while not `asleep`" row (`wake_run`); `suspend_handled = (p, at)` |
+
+### Test rows added (status `planned`)
+
+| id | test | assertion |
+| --- | --- | --- |
+| T-G1a | C `reconnect/tests.rs::cancel_in_resuming_then_late_suspended_stays_idle` | `Resuming` + `Cancel` → `Idle`; then `State(Suspended)` → `Idle`, no `Attempt` |
+| T-G1b | C `reconnect/tests.rs::cancel_in_suspended_then_late_suspended_stays_idle` | asleep `Suspended` + `Cancel` → `Idle`; `State(Suspended)` → `Idle`; `Wake` → no effect |
+| T-G1c | C `reconnect/tests.rs::duplicate_suspended_state_starts_one_run` | the same `(p, at)` twice while awake (a different state in between is not needed: `last` dedups equal states, so the test sends `Suspended`, `Disconnecting`-free redelivery via `first` resubscribe and via a `GaveUp` / `Offline` wake run) → exactly one `Attempt` |
+| T-G1d | C `reconnect/tests.rs::user_disconnect_in_resuming_then_late_suspended_stays_idle` | `Resuming` + `UserDisconnect`, `State(Suspended)` → `Idle`, no effect |
+| T-G1e | A `tests/sleep_wake_flow.rs::cancel_reconnect_during_held_suspend_sends_no_connect` | `WillSleep`, `Disconnecting`, `DidWake` (→ `Resuming`), menu `Cancel reconnect`, then `Suspended` published → no `Connect` frame within `QUIET` |
+| T-G2 | A `platform/power.rs::tests::observer_forwards_will_sleep_and_did_wake` (replaces the `tests/power_observer.rs` row) | the sink gets `WillSleep`, `DidWake` in order; after the guard drops, a post delivers nothing |
