@@ -53,8 +53,10 @@ name = "off_main_thread"
 harness = false
 
 # A copy of [workspace.lints] with unsafe_code = "deny" instead of "forbid" (ADR 0006, task 021):
-# platform/login_item.rs allows it on the SMAppService calls; main.rs, every tests/*.rs root and
-# every other module forbid it. Keep the entries in step with the workspace table.
+# platform/login_item.rs allows it on the SMAppService calls; main.rs, the tests/*.rs roots and
+# every module declared in lib.rs and platform/mod.rs other than platform and login_item forbid it
+# (items written in those two files' bodies get deny: Known limit 8 of task 021). Keep the
+# entries in step with the workspace table.
 [lints.rust]
 unsafe_code = "deny"
 missing_docs = "warn"
