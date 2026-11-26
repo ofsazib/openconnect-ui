@@ -1,5 +1,5 @@
 // The fallback of the scanner exceptions (fix round 2, security F1): `.cargo/audit.toml` and
-// `osv-scanner.toml` ignore three advisories of Linux-only crates. If one of those crates reaches
+// `osv-scanner.toml` ignore six advisories of Linux-only crates. If one of those crates reaches
 // the macOS graph, `cargo deny check` (a step of `make security`, run here with the repo's
 // deny.toml) must fail on it twice over: [bans] deny names the crate, and [advisories] reports
 // the advisory even when the crate is a transitive dependency (unmaintained / unsound = "all").
@@ -24,6 +24,9 @@ const IGNORED = [
   ['glib', 'gtk', 'RUSTSEC-2024-0429'],
   ['proc-macro-error', 'gtk3-macros', 'RUSTSEC-2024-0370'],
   ['ttf-parser', 'ab_glyph', 'RUSTSEC-2026-0192'],
+  ['zvariant', 'zbus', 'RUSTSEC-2026-0370'],
+  ['zbus_names', 'zbus', 'RUSTSEC-2026-0371'],
+  ['zvariant_derive', 'zvariant', 'RUSTSEC-2026-0372'],
 ];
 
 function run(cmd, args) {

@@ -17,3 +17,15 @@ reason = "proc-macro-error (unmaintained): gtk build macros, Linux only"
 [[IgnoredVulns]]
 id = "RUSTSEC-2026-0192"
 reason = "ttf-parser (unmaintained): winit -> sctk-adwaita -> ab_glyph, Linux only"
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0370"
+reason = "zvariant (unmaintained): accesskit_winit -> accesskit_unix -> zbus (AT-SPI), Linux only"
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0371"
+reason = "zbus_names (unmaintained): accesskit_winit -> accesskit_unix -> zbus (AT-SPI), Linux only"
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0372"
+reason = "zvariant_derive (unmaintained): accesskit_winit -> accesskit_unix -> zbus (AT-SPI), Linux only"

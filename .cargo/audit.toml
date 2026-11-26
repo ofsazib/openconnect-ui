@@ -10,4 +10,7 @@ ignore = [
     "RUSTSEC-2024-0429", # glib (unsound VariantStrIter): tray-icon/muda → gtk, Linux only
     "RUSTSEC-2024-0370", # proc-macro-error (unmaintained): gtk build macros, Linux only
     "RUSTSEC-2026-0192", # ttf-parser (unmaintained): winit → sctk-adwaita → ab_glyph, Linux only
+    "RUSTSEC-2026-0370", # zvariant (unmaintained): accesskit_winit → accesskit_unix → zbus (AT-SPI), Linux only
+    "RUSTSEC-2026-0371", # zbus_names (unmaintained): accesskit_winit → accesskit_unix → zbus (AT-SPI), Linux only
+    "RUSTSEC-2026-0372", # zvariant_derive (unmaintained): accesskit_winit → accesskit_unix → zbus (AT-SPI), Linux only
 ]
