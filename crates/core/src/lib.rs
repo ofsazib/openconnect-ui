@@ -9,9 +9,9 @@
 //! ([`reconnect`]), the notification rule, texts and authorization gate ([`notify`]), the
 //! menu-bar view model ([`ui_model`]), the Settings window's view model
 //! ([`settings_model`], Unix: it carries the store's errors), the password prompt's
-//! ([`password_prompt`], Unix), the Profile import parsers ([`import`]: `AnyConnect` XML and
-//! `openconnect` command lines; its file reader is Unix only) and the Server fingerprint trust
-//! flow ([`trust_model`]). It depends on no OS
+//! ([`password_prompt`], Unix), the one-time code dialog's ([`otp_prompt`], Unix), the Profile
+//! import parsers ([`import`]: `AnyConnect` XML and `openconnect` command lines; its file reader
+//! is Unix only) and the Server fingerprint trust flow ([`trust_model`]). It depends on no OS
 //! crate and no async runtime, so its tests run on any Unix machine.
 
 #![forbid(unsafe_code)]
@@ -26,6 +26,8 @@ pub mod login_item;
 pub mod netwatch;
 pub mod notify;
 pub mod openconnect;
+#[cfg(unix)]
+pub mod otp_prompt;
 #[cfg(unix)]
 pub mod password_prompt;
 pub mod profile;

@@ -36,12 +36,17 @@
 //! | `Attempting{p, n, auth}` | `Exited{p, r}` | `CookieRejected` with `CookieFirst` → `Attempting{p, n, Password}`; `CookieRejected` with `Password` → `fail`; `AuthFailed` / `CertUntrusted` / `CertMismatch` → `GaveUp(r, n)`; `Exited{..}` → `fail` | `Attempt` (first case); per `fail` |
 //! | `Attempting{id}` | `UserConnect`, `UserDisconnect`, `Quit` | `Idle` | `CancelAttempt(id)` |
 //! | `Attempting{id}` | `Cancel` | `Idle`, `cancelled` = the run's drop | `CancelAttempt(id)`, `RememberCancel(drop)` |
+//! | `Waiting`, `GaveUp` | `AwaitingOtp` (task 018) | `Idle` | — |
+//! | `Attempting{p}` | `AwaitingOtp{p}` (task 018) | unchanged: paused (no timer runs in `Attempting`; no failure counted) | — |
+//! | `Attempting{p}` | `AwaitingOtp{q ≠ p}` | `Idle` | — |
+//! | `Attempting{p, n}` | `Exited{p, OtpTimeout}`, `Exited{p, UnexpectedPrompt}` (task 018) | `GaveUp(OtpNeeded, n)` | — |
+//! | `Attempting{p, n, id}` | `OtpCancelled` (the code dialog's `Cancel`, task 018) | `GaveUp(OtpNeeded, n)` | `CancelAttempt(id)` |
 //! | `Waiting{p}` | `ProfileGone(p)` | `Idle` (no marker, `user_stopped` unchanged) | — |
 //! | `Attempting{p, id}` | `ProfileGone(p)` | `Idle` (no marker, `user_stopped` unchanged) | `CancelAttempt(id)` |
 //!
 //! `start(r)`: `Exited{..}` → `Waiting{p, 1}` after 2 s × factor; `CookieRejected` → an
 //! immediate `Attempting{p, 1, Password}`; `AuthFailed` / `CertUntrusted` / `CertMismatch` →
-//! `GaveUp(r, 0)`. `fail`: one more failure; at [`MAX_FAILURES`] → `GaveUp(TooManyFailures)`;
+//! `GaveUp(r, 0)`; `OtpTimeout` / `UnexpectedPrompt` → `GaveUp(OtpNeeded, 0)`. `fail`: one more failure; at [`MAX_FAILURES`] → `GaveUp(TooManyFailures)`;
 //! else with the budget spent → `GaveUp(BudgetExceeded)`; else `Waiting` for the next delay.
 //! A `Waiting` timer also fires at the monotonic budget hint; there wall time decides.
 //!
@@ -205,6 +210,9 @@ pub enum GiveUpReason {
     /// The Profile has no stored Server fingerprint: a reconnect is never sent without one
     /// (task 013).
     NoFingerprint,
+    /// The gateway's code prompt was not answered (timed out, cancelled, or a prompt the
+    /// Helper does not answer; task 018).
+    OtpNeeded,
 }
 
 impl GiveUpReason {
@@ -221,6 +229,7 @@ impl GiveUpReason {
             Self::NoFingerprint => "NoFingerprint",
             Self::KeychainLocked => "KeychainLocked",
             Self::KeychainDenied => "KeychainDenied",
+            Self::OtpNeeded => "OtpNeeded",
         }
     }
 
@@ -237,6 +246,7 @@ impl GiveUpReason {
             Self::NoFingerprint => "no server fingerprint stored",
             Self::KeychainLocked => "Keychain locked",
             Self::KeychainDenied => "Keychain access denied",
+            Self::OtpNeeded => "code needed",
         }
     }
 }
@@ -412,6 +422,8 @@ pub enum Input<'a> {
     NetworkLost,
     /// A network returned (task 014, debounced).
     NetworkBack,
+    /// The user cancelled the code dialog (task 018).
+    OtpCancelled,
     /// An attempt ended on the Agent's side.
     Outcome {
         /// The attempt.
@@ -679,6 +691,10 @@ impl Policy {
         effects
     }
 
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one flat match over the inputs (014's and 018's added)"
+    )]
     fn apply(
         &mut self,
         input: Input<'_>,
@@ -746,6 +762,19 @@ impl Policy {
                     self.stop(Why::ProfileGone, false)
                 }
                 _ => NOTHING,
+            },
+            Input::OtpCancelled => match self.state {
+                State::Attempting { attempt, id, .. } => {
+                    let (why, mut effects) = self.give_up(GiveUpReason::OtpNeeded, attempt);
+                    effects.insert(0, Effect::CancelAttempt(id));
+                    (why, effects)
+                }
+                State::Idle
+                | State::Waiting { .. }
+                | State::GaveUp { .. }
+                | State::Suspended { .. }
+                | State::Resuming { .. }
+                | State::Offline { .. } => NOTHING,
             },
             Input::Tick => self.on_tick(now, wall),
             Input::Outcome { id, outcome } => self.on_outcome(id, outcome, now, wall, rng),
@@ -1048,7 +1077,7 @@ impl Policy {
                 | State::Suspended { .. }
                 | State::Resuming { .. }
                 | State::Offline { .. },
-                TunnelState::Connecting { .. },
+                TunnelState::Connecting { .. } | TunnelState::AwaitingOtp { .. },
             )
             | (
                 State::Waiting { .. } | State::Attempting { .. } | State::Offline { .. },
@@ -1059,7 +1088,11 @@ impl Policy {
                 let p = *profile_id;
                 self.first_attempt(p, Why::Resuming)
             }
-            (State::Attempting { profile_id, .. }, TunnelState::Connecting { profile_id: q }) => {
+            (
+                State::Attempting { profile_id, .. },
+                TunnelState::Connecting { profile_id: q }
+                | TunnelState::AwaitingOtp { profile_id: q },
+            ) => {
                 if q == profile_id {
                     NOTHING
                 } else {
@@ -1111,6 +1144,9 @@ impl Policy {
                         self.give_up(GiveUpReason::CertUntrusted, n)
                     }
                     ExitReason::CertMismatch { .. } => self.give_up(GiveUpReason::CertMismatch, n),
+                    ExitReason::OtpTimeout | ExitReason::UnexpectedPrompt => {
+                        self.give_up(GiveUpReason::OtpNeeded, n)
+                    }
                 }
             }
             // Every other pair: no change (module table).
@@ -1246,6 +1282,9 @@ impl Policy {
             }
             ExitReason::CertMismatch { .. } => {
                 self.gave_up_at_drop(GiveUpReason::CertMismatch, why)
+            }
+            ExitReason::OtpTimeout | ExitReason::UnexpectedPrompt => {
+                self.gave_up_at_drop(GiveUpReason::OtpNeeded, why)
             }
         }
     }

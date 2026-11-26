@@ -12,6 +12,7 @@
 //! | --- | --- | --- | --- |
 //! | `StateChanged{state}` | `keeper_msg` when `Some` | `State(state)` | no |
 //! | `CookieIssued` | `Issued` | none | no |
+//! | `OtpRequested` (task 018) | — | `OtpRequested{profile_id, label}` | no |
 //! | `Error{Lagged}`, `Error{TooManySubscribers}` | — | none | yes, after backoff |
 //! | any other reply (`Error` with another code, `Hello`, `Pong`, `Connecting`, `Disconnected`, `Status`, `Refused`, `Fingerprint`, `ProbeFailed`, `Suspended`, `Kicked`) | — | `HelperDown` | yes, after backoff |
 //! | a decode error, an ack other than `Hello{2}`, EOF, an I/O error, a connect failure, the deadline | — | `HelperDown` | yes, after backoff |
@@ -246,6 +247,7 @@ enum End {
 enum Step {
     State,
     Cookie,
+    Otp,
     Resubscribe,
     Down,
 }
@@ -254,6 +256,7 @@ const fn step_of(reply: &Reply) -> Step {
     match reply {
         Reply::StateChanged { .. } => Step::State,
         Reply::CookieIssued { .. } => Step::Cookie,
+        Reply::OtpRequested { .. } => Step::Otp,
         Reply::Error {
             code: IpcError::Lagged | IpcError::TooManySubscribers,
         } => Step::Resubscribe,
@@ -351,14 +354,24 @@ async fn subscription(
                 delivered = true;
             }
             (Step::Cookie, _) => forward(keeper, &reply),
+            (Step::Otp, Reply::OtpRequested { profile_id, label }) => {
+                let msg = UiMsg::OtpRequested {
+                    profile_id: *profile_id,
+                    label: label.clone(),
+                };
+                if !sink.send(msg) {
+                    return End::SinkClosed;
+                }
+            }
             (Step::Resubscribe, _) => {
                 return End::Dropped {
                     delivered,
                     down: false,
                 };
             }
-            // `Step::State` is only given for a `StateChanged` (matched above).
-            (Step::State | Step::Down, _) => {
+            // `Step::State` / `Step::Otp` are only given for a `StateChanged` / an
+            // `OtpRequested` (matched above).
+            (Step::State | Step::Otp | Step::Down, _) => {
                 return End::Dropped {
                     delivered,
                     down: true,

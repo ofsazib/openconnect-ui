@@ -109,6 +109,11 @@ impl Desktop for MacDesktop {
         }
     }
 
+    /// `NSApplication.isActive`.
+    fn app_in_front(&self) -> bool {
+        NSApplication::sharedApplication(self.mtm).isActive()
+    }
+
     /// `NSWorkspace openURL:` of a file URL; `false` for a non-UTF-8 path or when `AppKit` refuses.
     fn open_folder(&self, dir: &Path) -> bool {
         let Some(path) = dir.to_str() else {

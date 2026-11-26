@@ -77,7 +77,8 @@ pub struct Record {
     pub argv: Vec<OsString>,
     /// Its whole environment, `k=v`; [`Record::env_without_coverage`] drops the coverage runtime's own variables.
     pub env: Vec<OsString>,
-    /// Every byte it read on stdin, up to EOF (empty until `ready`).
+    /// Every byte it read on stdin so far (at least the first line at `ready`; later reads are
+    /// added; the record `stdin-eof` marks EOF; task 018).
     pub stdin: Vec<u8>,
     /// The signals it caught, one name per line.
     pub signals: String,
@@ -186,6 +187,27 @@ impl FakeDir {
     pub fn set_output(&self, stdout: &[u8], stderr: &[u8]) {
         fs::write(self.root().join("out-stdout"), stdout).unwrap_or_else(|e| panic!("out: {e}"));
         fs::write(self.root().join("out-stderr"), stderr).unwrap_or_else(|e| panic!("err: {e}"));
+    }
+
+    /// Sets the prompts a `prompt` fake prints, in order (task 018).
+    ///
+    /// # Panics
+    /// When the files can't be written.
+    pub fn set_prompts(&self, prompts: &[&[u8]]) {
+        for (i, p) in prompts.iter().enumerate() {
+            fs::write(self.root().join(format!("prompt-{}", i + 1)), p)
+                .unwrap_or_else(|e| panic!("prompt: {e}"));
+        }
+    }
+
+    /// Lets a `prompt` fake go on past prompt `i` without an answer (`0`: releases
+    /// `prompt-gate`; task 018).
+    ///
+    /// # Panics
+    /// When the file can't be written.
+    pub fn prompt_go(&self, i: usize) {
+        fs::write(self.root().join(format!("prompt-go-{i}")), b"")
+            .unwrap_or_else(|e| panic!("prompt go: {e}"));
     }
 
     /// Releases an `output-gate` fake.

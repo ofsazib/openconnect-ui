@@ -78,6 +78,9 @@ impl Desktop for FakeDesktop {
     fn open_folder(&self, _: &Path) -> bool {
         true
     }
+    fn app_in_front(&self) -> bool {
+        true
+    }
     fn mismatch_alert(&self, name: &str) -> MismatchChoice {
         self.alerts.lock().unwrap().push(name.to_owned());
         self.answers

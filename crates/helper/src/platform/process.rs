@@ -1,9 +1,10 @@
 //! The openconnect child process: spawn, stdin write, signals and wait (task 006).
 //!
 //! [`spawn`] runs the program of a [`Verified`] handle (the only way to name it) without a shell:
-//! the environment [`apply_tunnel_env`] sets (exactly `PATH=`[`TUNNEL_PATH`] and
-//! `STDBUF1=L`, which makes libc line-buffer openconnect's stdout so the `--printcookie` line
-//! arrives at once; task 008), working directory `/`, its own process group, stdin/stdout/stderr
+//! the environment [`apply_tunnel_env`] sets (exactly `PATH=`[`TUNNEL_PATH`], `STDBUF1=L`, which
+//! makes libc line-buffer openconnect's stdout so the `--printcookie` line arrives at once (task
+//! 008), and `LC_ALL=C`, which keeps openconnect's messages in the C locale the parser matches
+//! (task 018)), working directory `/`, its own process group, stdin/stdout/stderr
 //! piped, not killed when the handle drops (so a Helper killed with SIGKILL leaves it running:
 //! task 006 Known limit 2). stdout and stderr each go to a drain task that reads to EOF through an
 //! [`OutputParser`] of its stream in the run's [`OutputMode`], zeroizes each read chunk after
@@ -11,25 +12,34 @@
 //! in order, on the channel [`Spawned::signals`] receives; once that receiver is gone it keeps
 //! reading and drops them, so the child never blocks on a full pipe. A drain logs only the signal
 //! kind and, at EOF, its stream and unrecognized-line count; never line text.
-//! [`write_secret`] writes the secret (password or Session cookie) and `\n`, then closes stdin.
+//! The stderr drain also arms a [`PROMPT_STALL`] timer while its parser reports a partial line
+//! ending in `:` or `: ` (reset by every read) and sends `Signal::Prompt` when it expires; each
+//! read is fed with whether the stdin gate was set (task 018).
+//! [`write_secret`] sets the stdin gate, then writes the secret and `\n`; it does not close
+//! stdin: the caller drops it at once for a cookie run and keeps it for a password run's one
+//! answer, which [`write_answer`] writes (`code\n`) before closing it (task 018).
 //! [`RunningChild::signal`] and [`RunningChild::reconnect`] (task 014) reach only this child, and
 //! only while it is unreaped: neither takes a pid.
 
 use std::ffi::OsString;
 use std::io;
 use std::os::unix::process::ExitStatusExt;
+use std::pin::Pin;
 use std::process::Stdio;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use nix::sys::signal::{Signal as OsSignal, kill};
 use nix::unistd::Pid;
-use ocui_core::ipc::{ExitKind, Secret};
-use ocui_core::openconnect::{OutputMode, OutputParser, Signal, Stream};
+use ocui_core::ipc::{ExitKind, OtpCode, Secret};
+use ocui_core::openconnect::{OutputMode, OutputParser, PROMPT_STALL, Signal, Stream};
 use ocui_core::redact::ExposeSecret;
 use ocui_core::redact::Zeroizing;
 use ocui_core::tunnel::Stage;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::process::{Child, ChildStdin, Command};
 use tokio::sync::mpsc;
+use tokio::time::Sleep;
 
 use super::openconnect::Verified;
 
@@ -40,12 +50,25 @@ pub const TUNNEL_PATH: &str = "/usr/bin:/bin:/usr/sbin:/sbin";
 /// The only other variable openconnect gets: `STDBUF1=L` (libc line-buffers stdout).
 pub const TUNNEL_STDBUF: (&str, &str) = ("STDBUF1", "L");
 
-/// Clears `cmd`'s environment and sets exactly `PATH=`[`TUNNEL_PATH`] and [`TUNNEL_STDBUF`]; the
-/// one place openconnect's environment is built.
+/// openconnect's locale: `LC_ALL=C`, so its own messages are the C-locale texts the parser and
+/// the prompt kinds match (task 018).
+pub const TUNNEL_LOCALE: (&str, &str) = ("LC_ALL", "C");
+
+/// Clears `cmd`'s environment and sets exactly `PATH=`[`TUNNEL_PATH`], [`TUNNEL_STDBUF`] and
+/// [`TUNNEL_LOCALE`] (`LC_ALL=C`); the one place openconnect's environment is built.
 pub fn apply_tunnel_env(cmd: &mut Command) -> &mut Command {
     cmd.env_clear()
         .env("PATH", TUNNEL_PATH)
         .env(TUNNEL_STDBUF.0, TUNNEL_STDBUF.1)
+        .env(TUNNEL_LOCALE.0, TUNNEL_LOCALE.1)
+}
+
+/// openconnect's stdin with the gate the stderr drain reads: [`write_secret`] sets it before the
+/// secret's first byte (task 018).
+#[derive(Debug)]
+pub struct GatedStdin {
+    stdin: ChildStdin,
+    gate: Arc<AtomicBool>,
 }
 
 /// Whether a signal was sent.
@@ -72,7 +95,7 @@ pub struct Spawned {
     /// The child.
     pub child: RunningChild,
     /// Its stdin, for [`write_secret`].
-    pub stdin: ChildStdin,
+    pub stdin: GatedStdin,
     /// The signals of its stdout and stderr; ends (`None`) when both drains reached EOF.
     pub signals: mpsc::Receiver<Signal>,
 }
@@ -93,18 +116,25 @@ pub fn spawn(verified: &Verified, argv: Vec<OsString>, mode: OutputMode) -> io::
         .kill_on_drop(false)
         .spawn()?;
     let (tx, signals) = mpsc::channel(SIGNAL_QUEUE);
+    let gate = Arc::new(AtomicBool::new(false));
     if let Some(out) = child.stdout.take() {
-        tokio::spawn(drain(out, Stream::Stdout, mode, tx.clone()));
+        tokio::spawn(drain(
+            out,
+            Stream::Stdout,
+            mode,
+            tx.clone(),
+            Arc::clone(&gate),
+        ));
     }
     if let Some(err) = child.stderr.take() {
-        tokio::spawn(drain(err, Stream::Stderr, mode, tx));
+        tokio::spawn(drain(err, Stream::Stderr, mode, tx, Arc::clone(&gate)));
     }
     let stdin = child.stdin.take();
     let running = RunningChild { child };
     match stdin {
         Some(stdin) => Ok(Spawned {
             child: running,
-            stdin,
+            stdin: GatedStdin { stdin, gate },
             signals,
         }),
         None => Err(io::Error::from(io::ErrorKind::BrokenPipe)),
@@ -112,24 +142,42 @@ pub fn spawn(verified: &Verified, argv: Vec<OsString>, mode: OutputMode) -> io::
 }
 
 /// Reads `from` to EOF through the parser of `stream` in `mode` and sends each signal on `tx`.
-/// The read buffer is zeroized after each chunk is parsed.
+/// The read buffer is zeroized after each chunk is parsed. Each chunk is fed with the value of
+/// `gate` at its read; while the parser reports an armed prompt line, a [`PROMPT_STALL`] timer
+/// runs (restarted by every read) and, when it expires, the prompt is sent (task 018).
 async fn drain(
     mut from: impl AsyncRead + Unpin,
     stream: Stream,
     mode: OutputMode,
     tx: mpsc::Sender<Signal>,
+    gate: Arc<AtomicBool>,
 ) {
     let mut parser = OutputParser::with_mode(stream, mode);
     let mut tx = Some(tx);
     let mut buf = Zeroizing::new([0u8; 8192]);
-    while let Ok(n) = from.read(&mut buf[..]).await {
-        if n == 0 {
-            break;
-        }
-        let signals = parser.feed(&buf[..n]);
-        ocui_core::redact::Zeroize::zeroize(&mut buf[..n]);
-        for signal in signals {
-            forward(&mut tx, stream, signal).await;
+    let mut stall: Option<Pin<Box<Sleep>>> = None;
+    loop {
+        tokio::select! {
+            read = from.read(&mut buf[..]) => {
+                let n = match read {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => n,
+                };
+                let signals = parser.feed_gated(&buf[..n], gate.load(Ordering::SeqCst));
+                ocui_core::redact::Zeroize::zeroize(&mut buf[..n]);
+                for signal in signals {
+                    forward(&mut tx, stream, signal).await;
+                }
+                stall = parser
+                    .prompt_armed()
+                    .then(|| Box::pin(tokio::time::sleep(PROMPT_STALL)));
+            }
+            () = wait_stall(&mut stall) => {
+                stall = None;
+                if let Some(signal) = parser.take_prompt() {
+                    forward(&mut tx, stream, signal).await;
+                }
+            }
         }
     }
     if let Some(signal) = parser.finish() {
@@ -140,6 +188,13 @@ async fn drain(
         stream = stream.as_str(),
         unrecognized_lines = parser.unrecognized_lines()
     );
+}
+
+async fn wait_stall(stall: &mut Option<Pin<Box<Sleep>>>) {
+    match stall {
+        Some(sleep) => sleep.as_mut().await,
+        None => std::future::pending().await,
+    }
 }
 
 /// Sends `signal`; after the receiver is gone, sends nothing more.
@@ -156,21 +211,38 @@ async fn forward(tx: &mut Option<mpsc::Sender<Signal>>, stream: Stream, signal: 
     }
 }
 
-/// Writes the secret and `\n` to `stdin`, then closes it (drop).
+/// Sets the gate, then writes the secret and `\n` to `stdin`; does not close it.
 ///
 /// # Errors
 ///
 /// The write's I/O error (`BrokenPipe` when the child already closed its stdin or exited).
-pub async fn write_secret(mut stdin: ChildStdin, secret: &Secret) -> io::Result<()> {
+pub async fn write_secret(stdin: &mut GatedStdin, secret: &Secret) -> io::Result<()> {
     let bytes = match secret {
         Secret::Password(p) => p.expose_secret().as_bytes(),
         Secret::Cookie(c) => c.expose_secret().as_bytes(),
         _ => return Err(io::Error::from(io::ErrorKind::InvalidInput)),
     };
-    stdin.write_all(bytes).await?;
-    stdin.write_all(b"\n").await?;
-    stdin.flush().await?;
+    stdin.gate.store(true, Ordering::SeqCst);
+    stdin.stdin.write_all(bytes).await?;
+    stdin.stdin.write_all(b"\n").await?;
+    stdin.stdin.flush().await
+}
+
+/// Writes the one-time code and `\n` to `stdin`, then closes it (drop); `code` is dropped
+/// (zeroized) on return (task 018).
+///
+/// # Errors
+///
+/// The write's I/O error (`BrokenPipe` when the child already closed its stdin or exited).
+pub async fn write_answer(mut stdin: GatedStdin, code: OtpCode) -> io::Result<()> {
+    stdin
+        .stdin
+        .write_all(code.expose_secret().as_bytes())
+        .await?;
+    stdin.stdin.write_all(b"\n").await?;
+    stdin.stdin.flush().await?;
     drop(stdin);
+    drop(code);
     Ok(())
 }
 
@@ -315,12 +387,14 @@ mod tests {
         let fake = FakeDir::new(&["exit-early"]);
         let v = verify_in_unhurried(&fake.pins(), me()).unwrap();
         let Spawned {
-            mut child, stdin, ..
+            mut child,
+            mut stdin,
+            ..
         } = spawn(&v, vec![], OutputMode::Plain).unwrap();
         // Reaping is fine here: only the read end matters, and it closed with the child.
         assert_eq!(child.wait().await, ExitKind::Code(7));
         let secret = Secret::Password(ocui_core::ipc::WirePassword::parse("pw".into()).unwrap());
-        let err = write_secret(stdin, &secret).await.unwrap_err();
+        let err = write_secret(&mut stdin, &secret).await.unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::BrokenPipe);
     }
 
@@ -330,11 +404,16 @@ mod tests {
         let fake = FakeDir::new(&[]);
         let v = verify_in_unhurried(&fake.pins(), me()).unwrap();
         let Spawned {
-            mut child, stdin, ..
+            mut child,
+            mut stdin,
+            ..
         } = spawn(&v, vec![], OutputMode::Plain).unwrap();
         let cookie =
             ocui_core::credentials::SessionCookie::from_bytes(b"DSID=a; DSFirst=b").unwrap();
-        write_secret(stdin, &Secret::Cookie(cookie)).await.unwrap();
+        write_secret(&mut stdin, &Secret::Cookie(cookie))
+            .await
+            .unwrap();
+        drop(stdin);
         let pid = child.id().unwrap();
         ready(&fake, pid).await;
         assert_eq!(fake.record(pid).stdin, b"DSID=a; DSFirst=b\n");
@@ -405,5 +484,139 @@ mod tests {
         let (got, alive) = sed_echo(without).await;
         assert_eq!(got, None, "fully buffered on a pipe without STDBUF1");
         assert!(alive);
+    }
+
+    async fn sleep_ms(ms: u64) {
+        tokio::time::sleep(Duration::from_millis(ms)).await;
+    }
+
+    fn prompt_label(s: Signal) -> (String, bool) {
+        match s {
+            Signal::Prompt(p) => (
+                p.label.as_ref().unwrap().as_str().to_owned(),
+                p.before_secret,
+            ),
+            other => panic!("not a prompt: {other:?}"),
+        }
+    }
+
+    fn start_drain(
+        gate: bool,
+    ) -> (
+        tokio::io::DuplexStream,
+        mpsc::Receiver<Signal>,
+        Arc<AtomicBool>,
+    ) {
+        let (w, r) = tokio::io::duplex(64 * 1024);
+        let (tx, rx) = mpsc::channel(16);
+        let gate = Arc::new(AtomicBool::new(gate));
+        tokio::spawn(drain(
+            r,
+            Stream::Stderr,
+            OutputMode::PrintCookie,
+            tx,
+            Arc::clone(&gate),
+        ));
+        (w, rx, gate)
+    }
+
+    /// T14 (task 018): the stall timer on paused time: 499 ms → nothing, 500 ms → one prompt;
+    /// every read restarts it; a banner with a newline never arms; two reads make one line; no
+    /// second prompt for the same line.
+    #[tokio::test(start_paused = true)]
+    async fn drain_stall_timer() {
+        let (mut w, mut rx, _gate) = start_drain(true);
+        w.write_all(b"Code: ").await.unwrap();
+        sleep_ms(499).await;
+        assert!(rx.try_recv().is_err(), "a prompt before 500 ms");
+        sleep_ms(2).await;
+        assert_eq!(prompt_label(rx.try_recv().unwrap()).0, "Code: ");
+        sleep_ms(10_000).await;
+        assert!(rx.try_recv().is_err(), "a second prompt for one line");
+
+        // A read restarts the timer.
+        let (mut w, mut rx, _gate) = start_drain(true);
+        w.write_all(b"Code:").await.unwrap();
+        sleep_ms(400).await;
+        w.write_all(b" ").await.unwrap();
+        sleep_ms(499).await;
+        assert!(rx.try_recv().is_err(), "the timer was not restarted");
+        sleep_ms(2).await;
+        assert_eq!(prompt_label(rx.try_recv().unwrap()).0, "Code: ");
+
+        // A banner line with its newline never arms.
+        let (mut w, mut rx, _gate) = start_drain(true);
+        w.write_all(b"Please enter your credentials:\n")
+            .await
+            .unwrap();
+        sleep_ms(10_000).await;
+        assert!(rx.try_recv().is_err());
+
+        // Two reads, one line.
+        let (mut w, mut rx, _gate) = start_drain(true);
+        w.write_all(b"Verification ").await.unwrap();
+        sleep_ms(100).await;
+        w.write_all(b"code: ").await.unwrap();
+        sleep_ms(501).await;
+        assert_eq!(
+            prompt_label(rx.try_recv().unwrap()).0,
+            "Verification code: "
+        );
+        assert!(rx.try_recv().is_err());
+    }
+
+    /// T13b / T49f2 (task 018, KL13): bytes written before the gate was set but read after it
+    /// count as after; bytes read before it count as before.
+    #[tokio::test(start_paused = true)]
+    async fn drain_reads_gate_at_read_time() {
+        let (w, r) = tokio::io::duplex(1024);
+        let mut w = w;
+        w.write_all(b"Verification code: ").await.unwrap();
+        let gate = Arc::new(AtomicBool::new(true));
+        let (tx, mut rx) = mpsc::channel(16);
+        tokio::spawn(drain(r, Stream::Stderr, OutputMode::PrintCookie, tx, gate));
+        sleep_ms(501).await;
+        assert_eq!(
+            prompt_label(rx.try_recv().unwrap()),
+            ("Verification code: ".to_owned(), false)
+        );
+
+        let (mut w, mut rx, gate) = start_drain(false);
+        w.write_all(b"Username: ").await.unwrap();
+        sleep_ms(10).await;
+        gate.store(true, Ordering::SeqCst);
+        sleep_ms(491).await;
+        assert_eq!(
+            prompt_label(rx.try_recv().unwrap()),
+            ("Username: ".to_owned(), true)
+        );
+    }
+
+    /// T93 (task 018, G1b): a locale set on the command before `apply_tunnel_env` does not reach
+    /// the child; it gets exactly `LC_ALL=C`, `PATH` and `STDBUF1=L`.
+    #[tokio::test]
+    async fn tunnel_env_pins_c_locale_over_the_parent() {
+        let mut cmd = Command::new("/usr/bin/env");
+        cmd.env("LANG", "de_DE.UTF-8").env("LC_ALL", "de_DE.UTF-8");
+        apply_tunnel_env(&mut cmd);
+        let out = cmd.output().await.unwrap();
+        let mut lines: Vec<String> = String::from_utf8(out.stdout)
+            .unwrap()
+            .lines()
+            .filter(|l| {
+                !["__LLVM_PROFILE_RT_INIT_ONCE", "LLVM_PROFILE_FILE"]
+                    .contains(&l.split('=').next().unwrap_or(""))
+            })
+            .map(str::to_owned)
+            .collect();
+        lines.sort();
+        assert_eq!(
+            lines,
+            [
+                "LC_ALL=C",
+                "PATH=/usr/bin:/bin:/usr/sbin:/sbin",
+                "STDBUF1=L"
+            ]
+        );
     }
 }

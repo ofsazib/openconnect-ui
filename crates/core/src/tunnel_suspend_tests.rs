@@ -47,6 +47,7 @@ fn up(m: &mut Machine) {
     m.handle(Input::Connect {
         ticket: T1,
         profile_id: id(),
+        auth: crate::openconnect::AuthInput::Password,
     });
     m.handle(Input::StartFinished(StartResult::Started));
 }
@@ -98,6 +99,7 @@ fn machine(from: From) -> Machine {
             m.handle(Input::Connect {
                 ticket: T1,
                 profile_id: id(),
+                auth: crate::openconnect::AuthInput::Password,
             });
         }
         From::RunningNoLink => up(&mut m),
@@ -340,7 +342,8 @@ fn suspended_rows() {
     assert_eq!(
         m.handle(Input::Connect {
             ticket: T3,
-            profile_id: id()
+            profile_id: id(),
+            auth: crate::openconnect::AuthInput::Password,
         }),
         vec![
             Effect::Start,
@@ -431,6 +434,7 @@ fn probe_and_suspend_share_the_slot() {
             Input::Connect {
                 ticket: T2,
                 profile_id: id(),
+                auth: crate::openconnect::AuthInput::Password,
             },
             TunnelError::Busy,
         ),

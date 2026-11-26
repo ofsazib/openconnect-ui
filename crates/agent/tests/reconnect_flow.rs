@@ -271,6 +271,9 @@ impl CredentialStore for TestStore {
 struct NoDesktop;
 
 impl Desktop for NoDesktop {
+    fn app_in_front(&self) -> bool {
+        true
+    }
     fn mismatch_alert(&self, _name: &str) -> ocui_core::trust_model::MismatchChoice {
         ocui_core::trust_model::MismatchChoice::Cancel
     }

@@ -10,7 +10,8 @@ use crate::ipc::ExitReason;
 
 /// The status-line text of an exit reason, by variant only (closed table): `AuthFailed` →
 /// `authentication failed`; `CertUntrusted` → `server certificate not trusted`; `CertMismatch` →
-/// `server fingerprint mismatch`; `CookieRejected` → `session cookie rejected`; `Exited` →
+/// `server fingerprint mismatch`; `CookieRejected` → `session cookie rejected`; `UnexpectedPrompt` →
+/// `server asked for more than a code`; `OtpTimeout` → `code timed out` (task 018); `Exited` →
 /// `openconnect exited`. The pin a reason carries is never part of the text.
 #[must_use]
 pub const fn reason_text(reason: &ExitReason) -> &'static str {
@@ -19,6 +20,8 @@ pub const fn reason_text(reason: &ExitReason) -> &'static str {
         ExitReason::CertUntrusted { .. } => "server certificate not trusted",
         ExitReason::CertMismatch { .. } => "server fingerprint mismatch",
         ExitReason::CookieRejected => "session cookie rejected",
+        ExitReason::UnexpectedPrompt => "server asked for more than a code",
+        ExitReason::OtpTimeout => "code timed out",
         ExitReason::Exited { .. } => "openconnect exited",
     }
 }
