@@ -62,7 +62,7 @@ another member's binary).
 
 - **Thin platform module.** Every OS call (AppKit, Keychain, launchd, notifications, network
   reachability, sleep/wake) lives in `platform/`, behind a trait the rest of the app owns
-  (`ocui_core::credentials::CredentialStore`, `trait Notifier`, …). `core` never depends on a platform crate and its tests
+  (`ocui_core::credentials::CredentialStore`, `ocui_core::notify::Notifier`, …). `core` never depends on a platform crate and its tests
   run on any OS; app logic is tested against fakes of those traits. Platform-specific items are
   gated with `#[cfg(target_os = "macos")]` in `platform/` only, with a compile-time stub or error
   for other targets, so `cargo check` on another OS still explains what is missing.
