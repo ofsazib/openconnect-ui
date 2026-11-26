@@ -769,3 +769,66 @@ fn start_refused_closes() {
     );
     assert!(s.connecting());
 }
+
+/// Fix round 2 (r1 N1): before `p`'s `Connecting`, every `Idle` / `Exited` (of any Profile) is
+/// the start state re-sent; after it, another Profile's `Exited` closes.
+#[test]
+fn start_state_before_connecting_ignored() {
+    let mut states = vec![TunnelState::Idle {}];
+    for r in reasons() {
+        states.push(exited(P1, r.clone()));
+        states.push(exited(P2, r));
+    }
+    for st in states {
+        let mut s = in_flight(true);
+        assert!(s.on_state(&st).is_empty(), "{st:?}");
+        assert!(s.connecting(), "{st:?}");
+        assert!(s.on_state(&connecting(P1)).is_empty());
+        let want: &[&str] = match &st {
+            TunnelState::Exited {
+                profile_id,
+                reason: ExitReason::AuthFailed,
+                ..
+            } if *profile_id == id(P1) => &["Show"],
+            _ => &["Close"],
+        };
+        assert_eq!(kinds(&s.on_state(&st)), want, "after seen: {st:?}");
+    }
+    // A start state re-sent, then the dialog's own Connected still stores.
+    let mut s = in_flight(true);
+    s.on_state(&exited(P2, ExitReason::AuthFailed));
+    s.on_state(&connecting(P1));
+    assert_eq!(kinds(&s.on_state(&connected(P1))), ["Store", "Close"]);
+}
+
+/// Fix round 2 (sec N2): after an `AuthFailed` reopen, a late answer of the open's check does
+/// not tick an unchecked Remember.
+#[test]
+fn late_probe_after_reopen_ignored() {
+    let mut s = PromptState::new();
+    let p = probe_of(&s.open(&work(), Cause::NoPassword));
+    type_text(&mut s, PW);
+    s.update(PromptMsg::Connect);
+    s.on_state(&connecting(P1));
+    assert_eq!(
+        kinds(&s.on_state(&exited(P1, ExitReason::AuthFailed))),
+        ["Show"]
+    );
+    assert!(!s.view().unwrap().remember);
+    s.on_probe(p, Ok(true));
+    assert!(!s.view().unwrap().remember, "late answer ignored");
+}
+
+/// Fix round 2 (r1 F1): a window that could not be opened closes the dialog in every phase;
+/// nothing is stored later.
+#[test]
+fn window_failed_closes() {
+    let mut s = PromptState::new();
+    assert!(s.on_window_failed().is_empty());
+    let mut s = editing(true);
+    assert_eq!(kinds(&s.on_window_failed()), ["Close"]);
+    assert!(s.view().is_none() && s.profile().is_none());
+    let mut s = seen(true);
+    assert_eq!(kinds(&s.on_window_failed()), ["Close"]);
+    assert!(s.on_state(&connected(P1)).is_empty());
+}

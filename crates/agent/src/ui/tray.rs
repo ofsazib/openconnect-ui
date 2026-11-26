@@ -255,6 +255,8 @@ impl TrayApp {
                         Ok(w) => self.prompt_window = Some((w, t.clone())),
                         Err(e) => {
                             tracing::error!(event = "password_prompt_window_failed", reason = %e);
+                            // No window to answer: close the prompt so the menu is usable again.
+                            controller.prompt_window_failed();
                         }
                     }
                 }

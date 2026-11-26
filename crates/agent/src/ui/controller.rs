@@ -326,6 +326,15 @@ impl Controller {
         control
     }
 
+    /// The password prompt's window could not be opened (task 012): the prompt closes, nothing
+    /// is sent or stored, and the menu's Profile items are enabled again.
+    pub fn prompt_window_failed(&mut self) {
+        let fx = self.prompt.on_window_failed();
+        self.run_prompt(fx);
+        self.prompt_wish = WindowWish::None;
+        self.model.set_prompt_open(self.prompt.profile());
+    }
+
     /// The password prompt's view, while it is open (task 012).
     #[must_use]
     pub fn prompt_view(&self) -> Option<PromptView> {

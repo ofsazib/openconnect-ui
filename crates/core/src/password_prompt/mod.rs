@@ -10,7 +10,7 @@
 //! | --- | --- | --- | --- |
 //! | hidden | `open(p, cause)` | `Editing(p, cause)`, field empty, Remember = the remembered choice for `p` (else off) | `Show`, `Probe` |
 //! | `Editing` | `open(q, cause)` | `Editing(q, cause)`, field and error cleared, Remember prefilled again | `Show`, `Probe` |
-//! | `Connecting(p)` | `open(p, AuthFailed)` | `Editing(p, AuthFailed)`, field empty, Remember kept | `Show` |
+//! | `Connecting(p)` | `open(p, AuthFailed)` | `Editing(p, AuthFailed)`, field empty, Remember kept, a new probe id (a late check answer changes nothing) | `Show` |
 //! | `Connecting(p)` | any other `open` | unchanged (logged `password_prompt_busy`) | — |
 //! | `Editing` | `Connect`, the password rule refuses | unchanged, inline error | — |
 //! | `Editing(p)` | `Connect`, valid | `Connecting(p)`, field cleared, the choice of Remember remembered for `p` | `Connect` |
@@ -25,9 +25,11 @@
 //! | `Connecting(p)` | `Connected{p}` | hidden | `Store` (only with Remember on), `Close` |
 //! | `Connecting(p)`, seen | `Exited{p, AuthFailed}` | `Editing(p, AuthFailed)` as the `open` row | `Show` |
 //! | `Connecting(p)`, seen | `Exited{p, other}`, `Idle` | hidden | `Close` |
-//! | `Connecting(p)` | a state of another Profile, `Disconnecting` | hidden | `Close` |
+//! | `Connecting(p)`, not seen | `Idle`, `Exited` of any Profile (the start state re-sent) | unchanged | — |
+//! | `Connecting(p)` | `Connecting`/`Connected` of another Profile, `Exited` of another Profile after `p`'s `Connecting`, `Disconnecting` | hidden | `Close` |
 //! | `Connecting` | the Helper went down | hidden | `Close` |
 //! | open for `p` | Profiles without `p` | hidden | `Close` |
+//! | open | its window could not be opened | hidden | `Close` |
 //!
 //! [`PromptEffect::Store`] is built in exactly one place: `Connecting(p)` + `Connected{p}` with
 //! Remember on. The only [`Password`] the state holds lives in the `Connecting` phase and is
@@ -131,6 +133,7 @@ enum CloseReason {
     ProfileGone,
     StartRefused,
     Quit,
+    WindowFailed,
 }
 
 impl CloseReason {
@@ -145,6 +148,7 @@ impl CloseReason {
             Self::ProfileGone => "profile_gone",
             Self::StartRefused => "start_refused",
             Self::Quit => "quit",
+            Self::WindowFailed => "window_failed",
         }
     }
 }
@@ -346,6 +350,7 @@ impl PromptState {
     /// `Connecting` → `Editing` with the failure text, an empty field and Remember kept.
     fn reopen_failed(&mut self) -> Vec<PromptEffect> {
         let focus = self.focus_id();
+        let probe = self.probe_id();
         let Some(o) = &mut self.open else {
             return Vec::new();
         };
@@ -353,6 +358,7 @@ impl PromptState {
             return Vec::new();
         };
         o.remember = f.remember;
+        o.probe = probe;
         drop(f);
         o.cause = Cause::AuthFailed;
         o.buffer.clear();
@@ -506,12 +512,9 @@ impl PromptState {
                 reason: ExitReason::AuthFailed,
                 ..
             } if *profile_id == p && f.seen => self.reopen_failed(),
+            TunnelState::Idle {} | TunnelState::Exited { .. } if !f.seen => Vec::new(),
             TunnelState::Exited { profile_id, .. } if *profile_id == p => {
-                if f.seen {
-                    self.close(CloseReason::Outcome)
-                } else {
-                    Vec::new()
-                }
+                self.close(CloseReason::Outcome)
             }
             TunnelState::Idle {} => {
                 if f.seen {
@@ -571,6 +574,12 @@ impl PromptState {
         o.name = profile.fields().name().clone();
         o.username = profile.fields().username().clone();
         Vec::new()
+    }
+
+    /// The dialog's window could not be opened: the dialog closes (nothing is sent or stored),
+    /// so the menu it froze is usable again.
+    pub fn on_window_failed(&mut self) -> Vec<PromptEffect> {
+        self.close(CloseReason::WindowFailed)
     }
 
     /// The Agent quits: the dialog is dropped, nothing is stored.

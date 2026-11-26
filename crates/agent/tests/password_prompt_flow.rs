@@ -802,3 +802,53 @@ fn tunnel_up_by_another_route_closes_dialog() {
     assert_eq!(h.connects(), 0);
     assert_eq!(h.sets(), Vec::<String>::new());
 }
+
+/// Fix round 2 (r1 F1): when the prompt's window can't be opened, the tray reports it; the
+/// prompt closes for each trigger, nothing is sent or stored and the menu is usable again.
+#[test]
+fn window_open_failure_unfreezes_menu() {
+    for trigger in 1..=3 {
+        let mut h = harness(TunnelState::Idle {});
+        let w = h.work;
+        let home = h.home;
+        match trigger {
+            1 => {
+                h.open_by_click();
+            }
+            2 => {
+                h.creds.inner.set(w, &user("alice"), &pw("stored")).unwrap();
+                h.click(w);
+                h.fake.wait_for("Connect", 1);
+                h.pump_until(|m| matches!(m, UiMsg::ConnectOutcome(..)));
+                h.state(connecting(w));
+                h.state(exited(w, ExitReason::AuthFailed, false));
+            }
+            _ => {
+                h.state(exited(w, ExitReason::AuthFailed, true));
+                h.pump_until(is_auth_give_up);
+            }
+        }
+        assert!(h.view().is_some(), "trigger {trigger}");
+        assert_eq!(h.wish(), WindowWish::Show, "trigger {trigger}");
+        assert_eq!(h.item(MenuId::Profile(home)).map(|i| i.0), Some(false));
+        let frames = h.connects();
+        h.creds.take_log();
+        // The tray's `EguiWindow::open` failed.
+        h.ctl().prompt_window_failed();
+        assert!(h.view().is_none(), "trigger {trigger}");
+        assert_eq!(h.wish(), WindowWish::None, "trigger {trigger}");
+        for p in [w, home] {
+            assert_eq!(
+                h.item(MenuId::Profile(p)).map(|i| i.0),
+                Some(true),
+                "trigger {trigger}"
+            );
+        }
+        // A later Tick or state changes nothing; a Connected stores nothing.
+        h.handle(UiMsg::Tick);
+        h.state(connected(w));
+        h.shutdown();
+        assert_eq!(h.connects(), frames, "trigger {trigger}");
+        assert_eq!(h.sets(), Vec::<String>::new(), "trigger {trigger}");
+    }
+}
