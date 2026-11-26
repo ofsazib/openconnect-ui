@@ -1,13 +1,63 @@
-//! Work that runs on the tokio runtime, off the main thread.
+//! Work that runs on the tokio runtime, off the main thread, and the messages it sends back to
+//! the main thread ([`UiMsg`] through a [`UiSink`]).
 
+pub mod connect;
 pub mod cookies;
 pub mod helper_client;
+pub mod lazy_store;
 
 use std::io::Write;
 use std::time::Duration;
 
 use anyhow::{Context, Result};
-use ocui_core::ipc::SocketPath;
+use ocui_core::ipc::{SocketPath, TunnelState};
+use ocui_core::profile::ProfileId;
+use ocui_core::ui_model::ConnectOutcome;
+use tokio::runtime::Handle;
+use tracing::instrument::WithSubscriber as _;
+
+/// A message to the main thread (closed list). `Debug` prints no IP (`TunnelState`'s own
+/// `Debug` hides it).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UiMsg {
+    /// A menu item with this id was chosen.
+    Menu(String),
+    /// The `Subscribe` stream reported this Tunnel state.
+    State(TunnelState),
+    /// The Helper could not be reached, or its stream failed (once per outage).
+    HelperDown,
+    /// A user Connect of this Profile ended with this outcome.
+    ConnectOutcome(ProfileId, ConnectOutcome),
+    /// A Disconnect command returned.
+    DisconnectDone,
+    /// Time passed (the event loop woke up).
+    Tick,
+}
+
+/// Where workers send [`UiMsg`]s: the event-loop proxy in the app, a channel in tests.
+pub trait UiSink: Send + Sync {
+    /// Sends `msg`; `false` when the receiver is gone (the app is quitting).
+    fn send(&self, msg: UiMsg) -> bool;
+}
+
+/// Spawns `fut` on `handle`, carrying the caller's `tracing` subscriber into the task.
+pub fn spawn_traced<F>(handle: &Handle, fut: F) -> tokio::task::JoinHandle<F::Output>
+where
+    F: Future + Send + 'static,
+    F::Output: Send + 'static,
+{
+    handle.spawn(fut.with_current_subscriber())
+}
+
+/// `spawn_blocking` on the current runtime, carrying the caller's `tracing` subscriber.
+pub fn spawn_blocking_traced<F, R>(f: F) -> tokio::task::JoinHandle<R>
+where
+    F: FnOnce() -> R + Send + 'static,
+    R: Send + 'static,
+{
+    let dispatch = tracing::dispatcher::get_default(Clone::clone);
+    tokio::task::spawn_blocking(move || tracing::dispatcher::with_default(&dispatch, f))
+}
 
 /// Runs `fut` as a task on a fresh multi-thread runtime (a worker thread, never the calling
 /// thread) and waits for its output.

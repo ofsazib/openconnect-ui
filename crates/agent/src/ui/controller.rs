@@ -1,0 +1,255 @@
+//! The menu's controller (task 009): owns the view model ([`UiModel`]), runs its effects, and
+//! owns the workers (the tokio runtime with the Helper subscription, and the cookie keeper).
+//!
+//! It runs on the main thread and never blocks: Keychain reads and socket I/O are spawned on the
+//! runtime; their results come back as [`UiMsg`]s through the [`UiSink`]. The Quit question and
+//! the log folder go through [`Desktop`] (`AppKit` in the app, a fake in tests).
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use anyhow::{Context, Result};
+use ocui_core::credentials::CredentialStore;
+use ocui_core::ipc::SocketPath;
+use ocui_core::profile::Profile;
+use ocui_core::ui_model::{Effect, MenuId, ProfileEntry, QuitChoice, UiModel, View};
+use tokio::runtime::Runtime;
+use tokio::sync::watch;
+
+use crate::runtime::connect::{connect_task, disconnect_task};
+use crate::runtime::cookies::{CookieKeeper, KeeperCore, KeeperMsg, KeeperSender};
+use crate::runtime::helper_client::{TokioSleeper, subscribe_loop};
+use crate::runtime::{UiMsg, UiSink, spawn_traced};
+
+/// How long [`Controller::shutdown`] lets the runtime's tasks finish.
+const RUNTIME_SHUTDOWN: Duration = Duration::from_secs(1);
+
+/// The OS side of the menu that must run on the main thread.
+pub trait Desktop {
+    /// Asks the Quit question and returns the answer.
+    fn ask_quit(&self) -> QuitChoice;
+    /// Opens `dir` in Finder; `false` when it could not.
+    fn open_folder(&self, dir: &Path) -> bool;
+}
+
+/// What the event loop does next (closed list).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Control {
+    /// Keep running.
+    Continue,
+    /// Call [`Controller::shutdown`], then leave with this exit status.
+    Exit(u8),
+}
+
+/// What [`Controller::new`] needs.
+pub struct ControllerDeps {
+    /// The Helper socket.
+    pub socket: SocketPath,
+    /// The Profiles read at start.
+    pub profiles: Vec<Profile>,
+    /// `true` when the Profiles could not be read (see `profiles::menu_profiles`).
+    pub profiles_unreadable: bool,
+    /// The credential store (passwords for Connect; cookies through the keeper).
+    pub store: Arc<dyn CredentialStore>,
+    /// The main-thread OS side.
+    pub desktop: Box<dyn Desktop>,
+    /// Where workers send their messages.
+    pub sink: Arc<dyn UiSink>,
+    /// The log folder `View logs` opens; `None` without a usable home.
+    pub log_dir: Option<PathBuf>,
+    /// The start time (the tray deadline counts from it).
+    pub now: Instant,
+    /// The subscription's first-event deadline (`FIRST_EVENT_DEADLINE` in the app).
+    pub first_event_deadline: Duration,
+    /// One backoff second (1 s in the app).
+    pub backoff_unit: Duration,
+}
+
+/// The menu's controller. See the module docs.
+pub struct Controller {
+    model: UiModel,
+    profiles: Vec<Profile>,
+    runtime: Option<Runtime>,
+    socket: SocketPath,
+    store: Arc<dyn CredentialStore>,
+    keeper: Option<CookieKeeper>,
+    keeper_tx: Option<KeeperSender>,
+    desktop: Box<dyn Desktop>,
+    sink: Arc<dyn UiSink>,
+    log_dir: Option<PathBuf>,
+    shutdown_tx: watch::Sender<bool>,
+}
+
+/// The current Unix time in seconds (0 before the epoch).
+#[must_use]
+pub fn wall_now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
+impl Controller {
+    /// Starts the runtime (2 workers), the cookie keeper and the Helper subscription.
+    ///
+    /// # Errors
+    /// When the runtime or the keeper thread can't start.
+    pub fn new(deps: ControllerDeps) -> Result<Self> {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .thread_name("agent-runtime")
+            .enable_all()
+            .build()
+            .context("cannot start the tokio runtime")?;
+        let keeper = CookieKeeper::spawn(Arc::clone(&deps.store))
+            .context("cannot start the cookie keeper")?;
+        let keeper_tx = keeper.sender();
+        let (shutdown_tx, shutdown_rx) = watch::channel(false);
+        let sleeper = TokioSleeper {
+            shutdown: shutdown_rx,
+            unit: deps.backoff_unit,
+        };
+        spawn_traced(
+            runtime.handle(),
+            subscribe_loop(
+                deps.socket.clone(),
+                Arc::clone(&deps.sink),
+                keeper_tx.clone(),
+                sleeper,
+                deps.first_event_deadline,
+            ),
+        );
+        let entries = deps.profiles.iter().map(ProfileEntry::of).collect();
+        Ok(Self {
+            model: UiModel::new(entries, deps.profiles_unreadable, deps.now),
+            profiles: deps.profiles,
+            runtime: Some(runtime),
+            socket: deps.socket,
+            store: deps.store,
+            keeper: Some(keeper),
+            keeper_tx: Some(keeper_tx),
+            desktop: deps.desktop,
+            sink: deps.sink,
+            log_dir: deps.log_dir,
+            shutdown_tx,
+        })
+    }
+
+    /// What the tray renders at `now`.
+    #[must_use]
+    pub fn view(&self, now: Instant) -> View {
+        self.model.view(now)
+    }
+
+    /// Whether the tray item should exist at `now`.
+    #[must_use]
+    pub fn tray_due(&self, now: Instant) -> bool {
+        self.model.tray_due(now)
+    }
+
+    /// The next time the event loop must wake up.
+    #[must_use]
+    pub fn next_deadline(&self, now: Instant) -> Option<Instant> {
+        self.model.next_deadline(now)
+    }
+
+    /// Applies `msg` and runs its effects; never blocks (the Quit question is modal).
+    pub fn handle(&mut self, msg: UiMsg, now: Instant, wall_now: u64) -> Control {
+        let effects = match msg {
+            UiMsg::Menu(id) => match MenuId::parse(&id) {
+                Some(id) => self.model.on_click(id, now),
+                None => Vec::new(),
+            },
+            UiMsg::State(state) => self.model.on_state(state, now, wall_now),
+            UiMsg::HelperDown => {
+                self.model.on_helper_down();
+                Vec::new()
+            }
+            UiMsg::ConnectOutcome(_, outcome) => {
+                self.model.on_connect_outcome(outcome);
+                Vec::new()
+            }
+            UiMsg::DisconnectDone => {
+                self.model.on_disconnect_done();
+                Vec::new()
+            }
+            UiMsg::Tick => self.model.on_tick(now),
+        };
+        self.run(effects, now)
+    }
+
+    fn run(&mut self, effects: Vec<Effect>, now: Instant) -> Control {
+        let mut queue = std::collections::VecDeque::from(effects);
+        while let Some(effect) = queue.pop_front() {
+            match effect {
+                Effect::Connect(id) => self.connect(id),
+                Effect::Disconnect(id) => self.disconnect(id),
+                Effect::OpenLogs => self.open_logs(),
+                Effect::AskQuit => {
+                    let choice = self.desktop.ask_quit();
+                    queue.extend(self.model.on_quit_answer(choice, now));
+                }
+                Effect::WarnQuitTimeout => tracing::warn!(event = "quit_wait_timeout"),
+                Effect::Exit(code) => return Control::Exit(code),
+            }
+        }
+        Control::Continue
+    }
+
+    fn connect(&self, id: ocui_core::profile::ProfileId) {
+        let (Some(runtime), Some(keeper)) = (&self.runtime, &self.keeper_tx) else {
+            return;
+        };
+        let Some(profile) = self.profiles.iter().find(|p| p.id() == id).cloned() else {
+            return;
+        };
+        tracing::info!(event = "connect_requested", profile_id = %id);
+        spawn_traced(
+            runtime.handle(),
+            connect_task(
+                self.socket.clone(),
+                profile,
+                Arc::clone(&self.store),
+                keeper.clone(),
+                Arc::clone(&self.sink),
+            ),
+        );
+    }
+
+    fn disconnect(&self, id: ocui_core::profile::ProfileId) {
+        tracing::info!(event = "disconnect_requested", profile_id = %id);
+        if let Some(keeper) = &self.keeper_tx {
+            let _ = keeper.send(KeeperMsg::UserDisconnect { profile_id: id });
+        }
+        if let Some(runtime) = &self.runtime {
+            spawn_traced(
+                runtime.handle(),
+                disconnect_task(self.socket.clone(), Arc::clone(&self.sink)),
+            );
+        }
+    }
+
+    fn open_logs(&self) {
+        let Some(dir) = &self.log_dir else {
+            tracing::warn!(event = "view_logs_unavailable");
+            return;
+        };
+        if !self.desktop.open_folder(dir) {
+            tracing::warn!(event = "view_logs_failed");
+        }
+    }
+
+    /// Stops the workers: ends the subscription, shuts the runtime down (its tasks are dropped,
+    /// with their keeper senders), then drains and joins the cookie keeper, so every queued
+    /// cookie delete (the `UserDisconnect` of `Disconnect and Quit`) runs before this returns.
+    /// Runs on the main thread at exit; a Keychain prompt raised by a queued delete holds it.
+    /// Returns the keeper's state (`None` when its thread panicked).
+    pub fn shutdown(mut self) -> Option<KeeperCore> {
+        let _ = self.shutdown_tx.send(true);
+        if let Some(runtime) = self.runtime.take() {
+            runtime.shutdown_timeout(RUNTIME_SHUTDOWN);
+        }
+        drop(self.keeper_tx.take());
+        self.keeper.take().and_then(CookieKeeper::finish)
+    }
+}

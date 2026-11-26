@@ -36,6 +36,7 @@ is what `make helper-install` sets up; see _Install the Helper_ below):
 cargo run -p helper -- --socket /tmp/ocui-test.sock     # prints "ready"; Ctrl-C removes the socket
 cargo run -p agent -- --ping-helper --socket /tmp/ocui-test.sock
 # helper 0.1.0                                            exit 0; exit 1 naming the socket when no Helper runs
+cargo run -p agent -- --socket /tmp/ocui-test.sock     # the menu bar against that Helper (debug builds only)
 ```
 
 `helper --allowed-uid <uid>` sets the only UID allowed to connect (default: the console user).
