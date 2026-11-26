@@ -41,6 +41,10 @@ impl MemoryCredentialStore {
 }
 
 impl CredentialStore for MemoryCredentialStore {
+    fn has_password(&self, id: ProfileId, username: &Username) -> Result<bool, CredentialError> {
+        super::has_password_by_get(self, id, username)
+    }
+
     fn get(&self, id: ProfileId, username: &Username) -> Result<Password, CredentialError> {
         let account = AccountName::new(id, username);
         let items = self.items();

@@ -19,7 +19,11 @@
 //!
 //! A `NotFound` from a delete means done. A Keychain delete that fails for another reason is
 //! kept in the retry list ([`StaleItem`]) and tried again at the start of each later `Save`,
-//! `Delete` and `Forget`; the list lives in this process only. Log lines carry Profile ids and
+//! `Delete` and `Forget`; the list lives in this process only. The list never deletes a live
+//! account's password: a successful `set(id, u)` takes `Password(id, u)` off the list, and a
+//! retry takes off without a Keychain call each entry whose item is live (`Password(id, u)`
+//! while Profile `id` is saved with username `u`; `AllOf(id)` while Profile `id` is listed).
+//! `Cookie(id)` is always retried (Known limit 13). Log lines carry Profile ids and
 //! error kinds, never a name, username, server or password.
 
 use std::io;
@@ -222,9 +226,21 @@ impl WorkerCore {
         }
     }
 
-    /// Tries each retry-list delete once; `Ok` and `NotFound` take it off the list.
-    fn retry(&mut self, creds: &dyn CredentialStore) {
+    /// Takes the retry entry of the account `(id, username)` off the list: the worker has just
+    /// written that account, so its item is live again.
+    fn written(&mut self, id: ProfileId, username: &Username) {
+        self.stale
+            .retain(|item| !matches!(item, StaleItem::Password(i, u) if *i == id && u == username));
+    }
+
+    /// Tries each retry-list delete once; `Ok` and `NotFound` take it off the list. An entry
+    /// whose item is live in `repo` ([`is_live`]) is taken off the list without a Keychain call.
+    fn retry(&mut self, repo: &dyn ProfileRepo, creds: &dyn CredentialStore) {
+        let profiles = repo.list();
         self.stale.retain(|item| {
+            if is_live(item, &profiles) {
+                return false;
+            }
             let r = match item {
                 StaleItem::Password(id, u) => deleted(creds.delete(*id, u)),
                 StaleItem::Cookie(id) => deleted(creds.delete_cookie(*id)),
@@ -255,7 +271,7 @@ impl WorkerCore {
                 input,
                 keychain,
             } => {
-                self.retry(creds);
+                self.retry(repo, creds);
                 self.save(target, &input, keychain, repo, creds)
             }
             Job::Duplicate(id) => match repo.duplicate(id) {
@@ -266,7 +282,7 @@ impl WorkerCore {
                 Err(e) => Outcome::DuplicateRefused(e),
             },
             Job::Delete(id) => {
-                self.retry(creds);
+                self.retry(repo, creds);
                 match repo.delete(id) {
                     Ok(()) => {
                         tracing::info!(event = "settings_deleted", profile_id = %id);
@@ -281,7 +297,7 @@ impl WorkerCore {
                 }
             }
             Job::Forget(id) => {
-                self.retry(creds);
+                self.retry(repo, creds);
                 let result = creds.delete_all_for_profile(id).map(drop);
                 match result {
                     Ok(()) => tracing::info!(event = "settings_forgot", profile_id = %id),
@@ -354,7 +370,10 @@ impl WorkerCore {
         match plan {
             KeychainPlan::Keep => KeychainOutcome::Done,
             KeychainPlan::Set(p) => match creds.set(id, username, &p) {
-                Ok(()) => KeychainOutcome::Done,
+                Ok(()) => {
+                    self.written(id, username);
+                    KeychainOutcome::Done
+                }
                 Err(e) => fail(KeychainOp::Set, "set", e),
             },
             KeychainPlan::Remove => match deleted(creds.delete(id, username)) {
@@ -371,7 +390,9 @@ impl WorkerCore {
                     },
                 };
                 let moved = value.and_then(|v| match v {
-                    Some(p) => creds.set(id, username, &p),
+                    Some(p) => creds
+                        .set(id, username, &p)
+                        .map(|()| self.written(id, username)),
                     None => Ok(()),
                 });
                 let first = match moved {
@@ -416,6 +437,19 @@ impl WorkerCore {
             op: KeychainOp::RemoveCookie,
             error,
         })
+    }
+}
+
+/// Whether a retry entry's item belongs to a live account of `profiles` (closed table over
+/// [`StaleItem`]): `Password(id, u)` when Profile `id` is saved with username `u`; `AllOf(id)`
+/// when Profile `id` is still listed; `Cookie(id)` never (the worker can't tell an old Session
+/// cookie from one a later connect saved: Known limit 13).
+fn is_live(item: &StaleItem, profiles: &[Profile]) -> bool {
+    let saved = |id: ProfileId| profiles.iter().find(|p| p.id() == id);
+    match item {
+        StaleItem::Password(id, u) => saved(*id).is_some_and(|p| p.fields().username() == u),
+        StaleItem::AllOf(id) => saved(*id).is_some(),
+        StaleItem::Cookie(_) => false,
     }
 }
 

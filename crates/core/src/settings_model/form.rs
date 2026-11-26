@@ -123,6 +123,97 @@ pub struct FormBuffers {
     pub password: PasswordBuffer,
 }
 
+/// One text field as the renderer gets it (closed list): editable in place, or shown only.
+#[derive(Debug)]
+pub enum Text<'a> {
+    /// The field may be edited now: the renderer edits this buffer in place.
+    Edit(&'a mut String),
+    /// The field may not be edited now: the renderer only shows this text.
+    Show(&'a str),
+}
+
+impl<'a> Text<'a> {
+    fn of(buffer: &'a mut String, edit: bool) -> Self {
+        if edit {
+            Self::Edit(buffer)
+        } else {
+            Self::Show(buffer)
+        }
+    }
+}
+
+/// The password field as the renderer gets it (closed list).
+#[derive(Debug)]
+pub enum Secret<'a> {
+    /// The field may be edited now: the renderer edits this buffer in place.
+    Edit(&'a mut PasswordBuffer),
+    /// The field may not be edited now: the renderer only shows this buffer (masked).
+    Show(&'a PasswordBuffer),
+}
+
+/// The editor's buffers as the renderer gets them: the only way the window edits text in
+/// place. A text field is [`Text::Edit`] only while the state's edit flag is on (`fields`:
+/// writable store, no job running, no prompt open, a selection); the password is
+/// [`Secret::Edit`] only while `fields` and `Remember password` are both on. Every other input
+/// (protocol, checkbox, buttons) is a [`super::SettingsMsg`] that the state filters.
+#[derive(Debug)]
+pub struct FormEdit<'a> {
+    /// Name.
+    pub name: Text<'a>,
+    /// Server.
+    pub server: Text<'a>,
+    /// Username.
+    pub username: Text<'a>,
+    /// Auth group.
+    pub auth_group: Text<'a>,
+    /// Reconnect timeout (seconds).
+    pub reconnect_timeout: Text<'a>,
+    /// The password typed.
+    pub password: Secret<'a>,
+    /// The protocol shown (changed only through `SetProtocol`).
+    pub protocol: Protocol,
+    /// The Server fingerprint shown (cleared only through `ClearFingerprint`).
+    pub fingerprint: Option<&'a str>,
+    /// `Remember password` shown (changed only through `SetRemember`).
+    pub remember: bool,
+}
+
+impl<'a> FormEdit<'a> {
+    /// Splits `form` into its fields: text fields editable when `fields`, the password when
+    /// `password`.
+    pub(super) fn new(form: &'a mut FormBuffers, fields: bool, password: bool) -> Self {
+        let FormBuffers {
+            fields: f,
+            remember,
+            password: typed,
+        } = form;
+        let Fields {
+            name,
+            server,
+            protocol,
+            username,
+            auth_group,
+            reconnect_timeout,
+            fingerprint,
+        } = f;
+        Self {
+            name: Text::of(name, fields),
+            server: Text::of(server, fields),
+            username: Text::of(username, fields),
+            auth_group: Text::of(auth_group, fields),
+            reconnect_timeout: Text::of(reconnect_timeout, fields),
+            password: if password {
+                Secret::Edit(typed)
+            } else {
+                Secret::Show(typed)
+            },
+            protocol: *protocol,
+            fingerprint: fingerprint.as_deref(),
+            remember: *remember,
+        }
+    }
+}
+
 /// What [`validate`] accepts: the Profile input and the password typed (only with Remember on).
 pub struct ValidForm {
     /// The input for 001's store.

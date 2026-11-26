@@ -11,10 +11,11 @@
 #[path = "support/recording.rs"]
 mod recording;
 
-use agent::runtime::settings_worker::{StaleItem, UnavailableRepo, WorkerCore};
+use agent::runtime::settings_worker::{ProfileRepo, StaleItem, UnavailableRepo, WorkerCore};
 use ocui_core::credentials::{CredentialError, CredentialStore, Password, SessionCookie};
 use ocui_core::profile::{
-    Field, FieldError, ProfileId, ProfileInput, ProfileStore, Reason, StoreError, Username,
+    Field, FieldError, LoadError, Profile, ProfileId, ProfileInput, ProfileStore, Reason,
+    StoreError, Username,
 };
 use ocui_core::redact::{ExposeSecret, SecretString};
 use ocui_core::settings_model::{
@@ -654,4 +655,243 @@ fn real_store_read_only() {
     assert_eq!(r.outcome, Outcome::SaveRefused(StoreError::ReadOnly));
     assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
     assert_eq!(creds.take_log(), Vec::<String>::new());
+}
+
+/// How the username goes back to `alice` in [`stale_password_retry_spares_a_live_account`].
+#[derive(Clone, Copy, Debug)]
+enum Back {
+    /// `Move { old: bob, password: Some(secret-2) }`.
+    MoveTyped,
+    /// `Move { old: bob, password: None }`.
+    MoveStored,
+    /// `DropOld { old: bob }`, then Remember on + `Set(secret-3)` in a later Save.
+    DropOldThenSet,
+    /// `DropOld { old: bob }` only: no Keychain write of `alice` (Known limit 15).
+    DropOldOnly,
+}
+
+/// The job after the retry heals, in [`stale_password_retry_spares_a_live_account`].
+#[derive(Clone, Copy, Debug)]
+enum Then {
+    /// A Save of another Profile (plan `Keep`).
+    SaveOther,
+    /// A rename of this Profile (plan `Keep`).
+    RenameSelf,
+    /// A Delete of another Profile.
+    DeleteOther,
+    /// Forget of this Profile: the intended deletion.
+    ForgetSelf,
+}
+
+/// T32b (G2, review r1 F1): a retry-list `delete(id, alice)` never removes the password of
+/// `alice` once the Profile is saved with `alice` again; each way back × each later job.
+#[test]
+fn stale_password_retry_spares_a_live_account() {
+    let backs = [
+        (Back::MoveTyped, false, Some("secret-2")),
+        (Back::MoveTyped, true, Some("secret-2")),
+        (Back::MoveStored, false, Some("secret-1")),
+        (Back::MoveStored, true, Some("secret-1")),
+        (Back::DropOldThenSet, false, Some("secret-3")),
+        (Back::DropOldOnly, false, Some("secret-1")),
+    ];
+    let thens = [
+        Then::SaveOther,
+        Then::RenameSelf,
+        Then::DeleteOther,
+        Then::ForgetSelf,
+    ];
+    for (back, healed_before_back, want) in backs {
+        for then in thens {
+            let case = format!("{back:?} healed_before_back={healed_before_back} {then:?}");
+            let mut repo = TempRepo::new();
+            let p = repo.seed("Work", "alice");
+            let other = repo.seed("Home", "zed");
+            let creds = Recording::new();
+            let mut core = WorkerCore::new();
+            creds.inner.set(p, &u("alice"), &pw("secret-1")).unwrap();
+            creds.fail("delete", CredentialError::Other(-1));
+            // Save 1: alice → bob; delete(alice) fails → kept for retry.
+            core.run(
+                save(
+                    Some(p),
+                    "Work",
+                    "bob",
+                    KeychainPlan::Move {
+                        old: u("alice"),
+                        password: None,
+                    },
+                ),
+                &mut repo,
+                creds.as_ref(),
+            );
+            assert_eq!(core.stale(), [StaleItem::Password(p, u("alice"))], "{case}");
+            if healed_before_back {
+                creds.heal();
+            }
+            // Save 2: back to alice.
+            let plan = match back {
+                Back::MoveTyped => KeychainPlan::Move {
+                    old: u("bob"),
+                    password: Some(pw("secret-2")),
+                },
+                Back::MoveStored => KeychainPlan::Move {
+                    old: u("bob"),
+                    password: None,
+                },
+                Back::DropOldThenSet | Back::DropOldOnly => KeychainPlan::DropOld { old: u("bob") },
+            };
+            core.run(
+                save(Some(p), "Work", "alice", plan),
+                &mut repo,
+                creds.as_ref(),
+            );
+            if matches!(back, Back::DropOldThenSet) {
+                core.run(
+                    save(Some(p), "Work", "alice", KeychainPlan::Set(pw("secret-3"))),
+                    &mut repo,
+                    creds.as_ref(),
+                );
+            }
+            assert!(
+                !core.stale().contains(&StaleItem::Password(p, u("alice")))
+                    || matches!(back, Back::DropOldOnly),
+                "{case}: a written account stays on the retry list"
+            );
+            creds.heal();
+            creds.take_log();
+            let job = match then {
+                Then::SaveOther => save(Some(other), "Home", "zed", KeychainPlan::Keep),
+                Then::RenameSelf => save(Some(p), "Work Renamed", "alice", KeychainPlan::Keep),
+                Then::DeleteOther => Job::Delete(other),
+                Then::ForgetSelf => Job::Forget(p),
+            };
+            core.run(job, &mut repo, creds.as_ref());
+            assert!(
+                !creds.take_log().contains(&call("delete", p, Some("alice"))),
+                "{case}: delete(alice) retried"
+            );
+            let expected = if matches!(then, Then::ForgetSelf) {
+                None
+            } else {
+                want
+            };
+            assert_eq!(stored(&creds, p, "alice").as_deref(), expected, "{case}");
+            assert_eq!(stored(&creds, p, "bob"), None, "{case}: the orphan of bob");
+            assert_eq!(core.stale(), [], "{case}");
+        }
+    }
+}
+
+/// A store whose `delete` answers `Ok` but keeps listing the Profile (a test-defined repo: the
+/// shape `AllOf(id)` while `id` is still listed, which 001's store never makes).
+struct KeepsListing(TempRepo);
+
+impl ProfileRepo for KeepsListing {
+    fn reload(&mut self) -> Result<(), LoadError> {
+        self.0.reload()
+    }
+    fn list(&self) -> Vec<Profile> {
+        self.0.list()
+    }
+    fn read_only(&self) -> Option<ReadOnlyCause> {
+        self.0.read_only()
+    }
+    fn add(&mut self, input: &ProfileInput) -> Result<ProfileId, StoreError> {
+        self.0.add(input)
+    }
+    fn update(&mut self, id: ProfileId, input: &ProfileInput) -> Result<(), StoreError> {
+        self.0.update(id, input)
+    }
+    fn delete(&mut self, _: ProfileId) -> Result<(), StoreError> {
+        Ok(())
+    }
+    fn duplicate(&mut self, id: ProfileId) -> Result<ProfileId, StoreError> {
+        self.0.duplicate(id)
+    }
+}
+
+/// T32c (G2, review r1 F1 class): every retry-entry kind against a live and a gone account:
+/// `Password` and `AllOf` of a listed account are taken off without a Keychain call;
+/// `Cookie` is always retried (Known limit 13); gone accounts are deleted.
+#[test]
+fn retry_kinds_live_table() {
+    // AllOf(id) while id is still listed: no delete_all, the entry is dropped.
+    let mut inner = TempRepo::new();
+    let p = inner.seed("Work", "alice");
+    let other = inner.seed("Home", "zed");
+    let mut repo = KeepsListing(inner);
+    let creds = Recording::new();
+    creds.inner.set(p, &u("alice"), &pw("secret-1")).unwrap();
+    let mut core = WorkerCore::new();
+    creds.fail("delete_all", CredentialError::Locked);
+    core.run(Job::Delete(p), &mut repo, creds.as_ref());
+    assert_eq!(core.stale(), [StaleItem::AllOf(p)]);
+    creds.heal();
+    creds.take_log();
+    core.run(
+        save(Some(other), "Home", "zed", KeychainPlan::Keep),
+        &mut repo,
+        creds.as_ref(),
+    );
+    assert!(!creds.take_log().contains(&call("delete_all", p, None)));
+    assert_eq!(core.stale(), []);
+    assert_eq!(stored(&creds, p, "alice").as_deref(), Some("secret-1"));
+    // AllOf(id) of a deleted Profile: retried.
+    let mut repo = TempRepo::new();
+    let p = repo.seed("Work", "alice");
+    let other = repo.seed("Home", "zed");
+    let creds = Recording::new();
+    creds.inner.set(p, &u("alice"), &pw("secret-1")).unwrap();
+    let mut core = WorkerCore::new();
+    creds.fail("delete_all", CredentialError::Locked);
+    core.run(Job::Delete(p), &mut repo, creds.as_ref());
+    creds.heal();
+    creds.take_log();
+    core.run(Job::Forget(other), &mut repo, creds.as_ref());
+    assert_eq!(creds.take_log()[0], call("delete_all", p, None));
+    assert_eq!(stored(&creds, p, "alice"), None);
+    // Password(id, old) of a Profile saved with another username: retried (the orphan goes).
+    let mut repo = TempRepo::new();
+    let p = repo.seed("Work", "alice");
+    let creds = Recording::new();
+    creds.inner.set(p, &u("alice"), &pw("secret-1")).unwrap();
+    let mut core = WorkerCore::new();
+    creds.fail("delete", CredentialError::AccessDenied);
+    creds.fail("delete_cookie", CredentialError::AccessDenied);
+    core.run(
+        save(
+            Some(p),
+            "Work",
+            "bob",
+            KeychainPlan::Move {
+                old: u("alice"),
+                password: None,
+            },
+        ),
+        &mut repo,
+        creds.as_ref(),
+    );
+    assert_eq!(
+        core.stale(),
+        [StaleItem::Password(p, u("alice")), StaleItem::Cookie(p)]
+    );
+    creds.heal();
+    creds.take_log();
+    core.run(
+        Job::Forget(repo.seed("Lab", "carol")),
+        &mut repo,
+        creds.as_ref(),
+    );
+    let log = creds.take_log();
+    assert_eq!(
+        &log[..2],
+        [
+            call("delete", p, Some("alice")),
+            call("delete_cookie", p, None)
+        ]
+    );
+    assert_eq!(stored(&creds, p, "alice"), None);
+    assert_eq!(stored(&creds, p, "bob").as_deref(), Some("secret-1"));
+    assert_eq!(core.stale(), []);
 }

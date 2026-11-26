@@ -113,16 +113,44 @@ fn save_job(s: &mut SettingsState) -> (SaveTarget, ProfileInput, KeychainPlan) {
     }
 }
 
+/// Types into the password field as the window does (through [`SettingsState::edit`]).
 fn type_password(s: &mut SettingsState, text: &str) {
-    let b = s.buffers_mut().unwrap();
-    b.password.clear();
-    b.password.insert_text(text, 0);
+    let Secret::Edit(b) = s.edit().password else {
+        panic!("the password field is not editable")
+    };
+    b.clear();
+    b.insert_text(text, 0);
+}
+
+/// A text field as the window edits it (through [`SettingsState::edit`]).
+fn text_mut(t: Text<'_>) -> &mut String {
+    match t {
+        Text::Edit(b) => b,
+        Text::Show(_) => panic!("the field is not editable"),
+    }
 }
 
 fn fill_new(s: &mut SettingsState) {
-    let b = s.buffers_mut().unwrap();
-    b.fields.server = "vpn.example.org".into();
-    b.fields.username = "carol".into();
+    *text_mut(s.edit().server) = "vpn.example.org".into();
+    *text_mut(s.edit().username) = "carol".into();
+}
+
+/// Every text field and the password are [`Text::Show`] / [`Secret::Show`] (no in-place edit).
+fn assert_no_edit(s: &mut SettingsState) {
+    let e = s.edit();
+    for (i, t) in [
+        e.name,
+        e.server,
+        e.username,
+        e.auth_group,
+        e.reconnect_timeout,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        assert!(matches!(t, Text::Show(_)), "text field {i} editable");
+    }
+    assert!(matches!(e.password, Secret::Show(_)), "password editable");
 }
 
 /// T01: `+` adds a draft with defaults and selects it; nothing is saved until Save.
@@ -132,15 +160,15 @@ fn add_defaults_and_selects() {
     assert!(s.update(SettingsMsg::Add).is_empty());
     let v = s.view();
     assert_eq!(v.selected, Some(Selected::New));
-    assert_eq!(s.form_mut().fields.name, "New Profile");
-    assert_eq!(s.form_mut().fields.protocol, Protocol::Anyconnect);
+    assert_eq!(s.form().fields.name, "New Profile");
+    assert_eq!(s.form().fields.protocol, Protocol::Anyconnect);
     assert!(!v.save, "an untouched draft has nothing to save");
     assert!(!v.forget && !v.duplicate && !v.delete);
 
     let list = vec![profile(P1, "new profile", "u")];
     let mut s = opened(&list, P1, PasswordStatus::NotStored);
     s.update(SettingsMsg::Add);
-    assert_eq!(s.form_mut().fields.name, "New Profile 2");
+    assert_eq!(s.form().fields.name, "New Profile 2");
 
     let list = vec![
         profile(P1, "New Profile", "u"),
@@ -148,7 +176,7 @@ fn add_defaults_and_selects() {
     ];
     let mut s = opened(&list, P1, PasswordStatus::NotStored);
     s.update(SettingsMsg::Add);
-    assert_eq!(s.form_mut().fields.name, "New Profile 3");
+    assert_eq!(s.form().fields.name, "New Profile 3");
 }
 
 /// T02: a valid new Profile gives exactly one Save job; a second Save while busy gives none.
@@ -178,15 +206,16 @@ fn save_valid_new_emits_one_job() {
 
 /// Sets one text field of the form.
 fn set_field(s: &mut SettingsState, field: FormField, value: &str) {
-    let f = &mut s.buffers_mut().unwrap().fields;
-    match field {
-        FormField::Name => f.name = value.into(),
-        FormField::Server => f.server = value.into(),
-        FormField::Username => f.username = value.into(),
-        FormField::AuthGroup => f.auth_group = value.into(),
-        FormField::ReconnectTimeout => f.reconnect_timeout = value.into(),
+    let f = s.edit();
+    let t = match field {
+        FormField::Name => f.name,
+        FormField::Server => f.server,
+        FormField::Username => f.username,
+        FormField::AuthGroup => f.auth_group,
+        FormField::ReconnectTimeout => f.reconnect_timeout,
         FormField::Protocol | FormField::Password => panic!("not a text field"),
-    }
+    };
+    *text_mut(t) = value.into();
 }
 
 /// T03 (Guard 1): each 001 refused shape typed into its field writes nothing and shows that
@@ -488,9 +517,9 @@ fn initial_form_per_status() {
         (PasswordStatus::NotStored, false, None, false),
         (PasswordStatus::Unknown, false, None, true),
     ] {
-        let mut s = opened(&work(), P1, status);
+        let s = opened(&work(), P1, status);
         let v = s.view();
-        assert_eq!(s.form_mut().remember, remember, "{status:?}");
+        assert_eq!(s.form().remember, remember, "{status:?}");
         assert_eq!(v.password_hint, hint, "{status:?}");
         assert_eq!(v.forget, forget, "{status:?}");
         assert!(!s.is_dirty(), "{status:?}");
@@ -498,7 +527,7 @@ fn initial_form_per_status() {
     let mut s = opened(&work(), P1, PasswordStatus::Stored);
     s.update(SettingsMsg::Add);
     let v = s.view();
-    assert!(!s.form_mut().remember);
+    assert!(!s.form().remember);
     assert_eq!(v.password_hint, None);
     assert!(!v.forget);
 }
@@ -551,9 +580,9 @@ fn forget_flow() {
             status: PasswordStatus::NotStored,
         },
     ));
-    assert_eq!(s.form_mut().fields.username, "bob", "dirty edits kept");
+    assert_eq!(s.form().fields.username, "bob", "dirty edits kept");
     assert!(!s.view().forget);
-    assert!(!s.form_mut().remember);
+    assert!(!s.form().remember);
     // The next Status (switching back) carries the saved username, not the buffer.
     s.update(SettingsMsg::Revert);
     s.update(SettingsMsg::Select(id(P2)));
@@ -620,7 +649,7 @@ fn unsaved_prompt_matrix() {
         s.update(SettingsMsg::Answer(PromptChoice::Cancel))
             .is_empty()
     );
-    assert_eq!(s.form_mut().fields.name, "Work 2");
+    assert_eq!(s.form().fields.name, "Work 2");
     // Discard closes.
     s.update(SettingsMsg::CloseRequested);
     assert!(is_close(
@@ -658,7 +687,7 @@ fn unsaved_prompt_matrix() {
     assert!(s.view().prompt.is_some());
     let j = one_job(s.update(SettingsMsg::Answer(PromptChoice::Discard)));
     assert!(matches!(j, Job::Status { id: p, .. } if p == id(P2)));
-    assert_eq!(s.form_mut().fields.name, "Home");
+    assert_eq!(s.form().fields.name, "Home");
     // T24: a dirty new draft + Add → prompt; Discard starts a fresh draft.
     let mut s = opened(&work(), P1, PasswordStatus::NotStored);
     s.update(SettingsMsg::Add);
@@ -669,7 +698,7 @@ fn unsaved_prompt_matrix() {
         s.update(SettingsMsg::Answer(PromptChoice::Discard))
             .is_empty()
     );
-    assert_eq!(s.form_mut().fields.server, "");
+    assert_eq!(s.form().fields.server, "");
     assert_eq!(s.view().selected, Some(Selected::New));
 }
 
@@ -752,7 +781,7 @@ fn read_only_filter_is_closed_allow_list() {
             || v.save
             || v.revert)
     );
-    assert!(s.buffers_mut().is_none());
+    assert_no_edit(&mut s);
     assert_eq!(
         v.banner.as_deref(),
         Some("Profiles are read-only: profiles.toml line 3: unknown key `zz_marker_key`")
@@ -831,8 +860,8 @@ fn keychain_locked_on_save() {
         let v = s.view();
         assert_eq!(v.banner.as_deref(), Some(banner));
         assert_eq!(v.selected, Some(Selected::Existing(id(P3))));
-        assert!(!s.form_mut().remember);
-        assert!(s.form_mut().password.is_empty());
+        assert!(!s.form().remember);
+        assert!(s.form().password.is_empty());
     }
 }
 
@@ -998,7 +1027,7 @@ fn agent_quit_discards() {
     type_password(&mut s, PW);
     assert!(s.on_agent_quit().is_empty());
     assert!(s.view().prompt.is_none());
-    assert!(s.form_mut().password.is_empty());
+    assert!(s.form().password.is_empty());
 }
 
 /// T21: every reason has a text for every field; spot rows of the table.
@@ -1092,9 +1121,9 @@ fn revert_and_clear_fingerprint() {
     let _ = s.update(SettingsMsg::Save);
     assert_eq!(s.view().errors, [(FormField::Name, "Required")]);
     s.update(SettingsMsg::Revert);
-    assert_eq!(s.form_mut().fields.name, "Work");
-    assert!(s.form_mut().remember);
-    assert!(s.form_mut().password.is_empty());
+    assert_eq!(s.form().fields.name, "Work");
+    assert!(s.form().remember);
+    assert!(s.form().password.is_empty());
     assert_eq!(s.view().errors, []);
     assert!(!s.is_dirty());
     s.update(SettingsMsg::ClearFingerprint);
@@ -1144,5 +1173,209 @@ fn keychain_banners() {
         s.view().banner.as_deref(),
         Some("The old saved password could not be removed; it is retried on the next Save")
     );
-    assert!(s.form_mut().remember);
+    assert!(s.form().remember);
+}
+
+/// The edit states of the window (review r1 F2): a name, the state, and whether the text
+/// fields and the password may be edited in place.
+fn edit_states() -> Vec<(&'static str, SettingsState, bool, bool)> {
+    let read_only = |list: Vec<Profile>| {
+        let mut s = opened(&work(), P1, PasswordStatus::Stored);
+        s.update(SettingsMsg::Worker(JobResult {
+            list,
+            read_only: Some(ReadOnlyCause::Unavailable),
+            outcome: Outcome::Loaded,
+        }));
+        s
+    };
+    let remember_on = || {
+        let mut s = opened(&work(), P1, PasswordStatus::NotStored);
+        s.update(SettingsMsg::SetRemember(true));
+        s
+    };
+    let mut busy_save = remember_on();
+    set_field(&mut busy_save, FormField::Name, "Work 2");
+    assert!(matches!(
+        one_job(busy_save.update(SettingsMsg::Save)),
+        Job::Save { .. }
+    ));
+    let mut busy_status = remember_on();
+    busy_status.update(SettingsMsg::Select(id(P2)));
+    let mut busy_duplicate = remember_on();
+    busy_duplicate.update(SettingsMsg::Duplicate);
+    let mut delete_prompt = remember_on();
+    delete_prompt.update(SettingsMsg::DeleteClicked);
+    let mut forget_prompt = opened(&work(), P1, PasswordStatus::Stored);
+    forget_prompt.update(SettingsMsg::ForgetClicked);
+    let mut unsaved_prompt = remember_on();
+    set_field(&mut unsaved_prompt, FormField::Name, "Work 2");
+    unsaved_prompt.update(SettingsMsg::CloseRequested);
+    let mut no_selection = opened(&work(), P1, PasswordStatus::NotStored);
+    no_selection.update(result(Vec::new(), Outcome::Loaded));
+    let mut draft = opened(&work(), P1, PasswordStatus::NotStored);
+    draft.update(SettingsMsg::Add);
+    draft.update(SettingsMsg::SetRemember(true));
+    vec![
+        ("read-only, Profile listed", read_only(work()), false, false),
+        ("read-only, empty", read_only(Vec::new()), false, false),
+        ("busy: Save", busy_save, false, false),
+        ("busy: Status", busy_status, false, false),
+        ("busy: Duplicate", busy_duplicate, false, false),
+        ("prompt: Delete", delete_prompt, false, false),
+        ("prompt: Forget", forget_prompt, false, false),
+        ("prompt: unsaved", unsaved_prompt, false, false),
+        ("no selection", no_selection, false, false),
+        (
+            "Remember off",
+            opened(&work(), P1, PasswordStatus::NotStored),
+            true,
+            false,
+        ),
+        ("Remember on", remember_on(), true, true),
+        ("new draft, Remember on", draft, true, true),
+    ]
+}
+
+/// T58 (G4, review r1 F2): [`SettingsState::edit`] hands a text field over as `Edit` only
+/// when the view's `fields` flag is on, and the password only when its `password` flag is on;
+/// in every other state each one is `Show`.
+#[test]
+fn edit_access_follows_state() {
+    for (name, mut s, fields, password) in edit_states() {
+        let v = s.view();
+        assert_eq!((v.fields, v.password), (fields, password), "{name}");
+        let e = s.edit();
+        for t in [
+            e.name,
+            e.server,
+            e.username,
+            e.auth_group,
+            e.reconnect_timeout,
+        ] {
+            assert_eq!(matches!(t, Text::Edit(_)), fields, "{name}");
+        }
+        assert_eq!(matches!(e.password, Secret::Edit(_)), password, "{name}");
+        if !fields && !password {
+            assert_no_edit(&mut s);
+        }
+    }
+}
+
+/// T11b (AC9, review r1 F3): every message that replaces the editor's form asks first while
+/// the form is dirty; each dirty shape (a field, a typed password, the checkbox) counts.
+#[test]
+fn replacing_the_form_while_dirty_prompts() {
+    type MakeDirty = fn(&mut SettingsState);
+    let dirt: [(&str, MakeDirty); 3] = [
+        ("field", |s| {
+            set_field(s, FormField::Server, "evil.example.com");
+        }),
+        ("password", |s| {
+            s.update(SettingsMsg::SetRemember(true));
+            type_password(s, PW);
+        }),
+        ("checkbox", |s| {
+            s.update(SettingsMsg::SetRemember(true));
+        }),
+    ];
+    let triggers = [
+        (SettingsMsg::Select(id(P2)), After::Select(id(P2))),
+        (SettingsMsg::Add, After::Add),
+        (SettingsMsg::Duplicate, After::Duplicate),
+        (SettingsMsg::CloseRequested, After::Close),
+    ];
+    for (dirty, make_dirty) in dirt {
+        for (msg, then) in &triggers {
+            let mut s = opened(&work(), P1, PasswordStatus::NotStored);
+            make_dirty(&mut s);
+            assert!(s.is_dirty(), "{dirty}");
+            let before = snapshot(&s);
+            assert!(s.update(msg.clone()).is_empty(), "{dirty} {msg:?}");
+            assert_eq!(
+                s.prompt(),
+                Some(Prompt::Unsaved {
+                    then: *then,
+                    can_save: true
+                }),
+                "{dirty} {msg:?}"
+            );
+            // Cancel keeps the edits and runs nothing.
+            assert!(
+                s.update(SettingsMsg::Answer(PromptChoice::Cancel))
+                    .is_empty()
+            );
+            assert_eq!(snapshot(&s), before, "{dirty} {msg:?}");
+            assert!(s.is_dirty());
+        }
+    }
+}
+
+/// T11c (review r1 F3): Duplicate while dirty: Discard reverts then duplicates; Save saves,
+/// then duplicates the saved Profile; clean Duplicate runs at once; at the cap nothing opens.
+#[test]
+fn duplicate_while_dirty_prompt_answers() {
+    // Discard: the edit is dropped, then the Duplicate job of the selected Profile.
+    let mut s = opened(&work(), P1, PasswordStatus::NotStored);
+    set_field(&mut s, FormField::Server, "evil.example.com");
+    s.update(SettingsMsg::Duplicate);
+    let j = one_job(s.update(SettingsMsg::Answer(PromptChoice::Discard)));
+    assert!(matches!(j, Job::Duplicate(p) if p == id(P1)), "{j:?}");
+    assert_eq!(s.form().fields.server, "https://vpn.example.com");
+    assert!(s.is_busy());
+    // Save: the Save job first; its result runs the Duplicate.
+    let mut s = opened(&work(), P1, PasswordStatus::NotStored);
+    set_field(&mut s, FormField::Name, "Work 2");
+    s.update(SettingsMsg::Duplicate);
+    assert!(matches!(
+        one_job(s.update(SettingsMsg::Answer(PromptChoice::Save))),
+        Job::Save { .. }
+    ));
+    let saved = vec![profile(P1, "Work 2", "alice"), profile(P2, "Home", "bob")];
+    let j = one_job(s.update(result(
+        saved,
+        Outcome::Saved {
+            id: id(P1),
+            status: PasswordStatus::NotStored,
+            keychain: KeychainOutcome::Done,
+        },
+    )));
+    assert!(matches!(j, Job::Duplicate(p) if p == id(P1)), "{j:?}");
+    // Save refused: no Duplicate, the edit stays.
+    let mut s = opened(&work(), P1, PasswordStatus::NotStored);
+    set_field(&mut s, FormField::Name, "Work 2");
+    s.update(SettingsMsg::Duplicate);
+    s.update(SettingsMsg::Answer(PromptChoice::Save));
+    let fx = s.update(result(work(), Outcome::SaveRefused(StoreError::ReadOnly)));
+    assert!(fx.is_empty(), "{fx:?}");
+    assert_eq!(s.form().fields.name, "Work 2");
+    // Clean: the job at once, no prompt.
+    let mut s = opened(&work(), P1, PasswordStatus::NotStored);
+    assert!(matches!(
+        one_job(s.update(SettingsMsg::Duplicate)),
+        Job::Duplicate(_)
+    ));
+    assert!(s.prompt().is_none());
+    // At the cap, dirty: no prompt, no job.
+    let full: Vec<Profile> = (0..MAX_PROFILES)
+        .map(|i| {
+            let fields = ProfileFields::parse(&ProfileInput {
+                name: format!("P{i:03}"),
+                server_url: "vpn.example.com".into(),
+                username: "alice".into(),
+                ..ProfileInput::default()
+            })
+            .unwrap();
+            Profile::new(ProfileId::new_v4(), fields)
+        })
+        .collect();
+    let first = full
+        .iter()
+        .min_by_key(|p| p.fields().name().key())
+        .unwrap()
+        .id()
+        .to_string();
+    let mut s = opened(&full, &first, PasswordStatus::NotStored);
+    set_field(&mut s, FormField::Server, "evil.example.com");
+    assert!(s.update(SettingsMsg::Duplicate).is_empty());
+    assert!(s.prompt().is_none());
 }

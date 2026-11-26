@@ -79,20 +79,13 @@ pub trait CredentialStore: Send + Sync {
     /// exists → `Ok(true)` (also when its bytes break the password rule); no item →
     /// `Ok(false)`; every other store error → that error.
     ///
-    /// The default body calls [`CredentialStore::get`], so it loads the secret (and drops it,
-    /// zeroized, at once): it is for fakes only. A production store overrides it with a lookup
-    /// that loads no item data (the Keychain adapter searches attributes only).
+    /// The trait has no default body: every store states its lookup. The Keychain adapter
+    /// searches attributes only (no item data is loaded); fakes call [`has_password_by_get`].
     ///
     /// # Errors
     ///
     /// The store's error, other than `NotFound` and `InvalidInput`.
-    fn has_password(&self, id: ProfileId, username: &Username) -> Result<bool, CredentialError> {
-        match self.get(id, username) {
-            Ok(_) | Err(CredentialError::InvalidInput(_)) => Ok(true),
-            Err(CredentialError::NotFound) => Ok(false),
-            Err(e) => Err(e),
-        }
-    }
+    fn has_password(&self, id: ProfileId, username: &Username) -> Result<bool, CredentialError>;
 
     /// Removes every item whose account starts with `<id>:` (see [`belongs_to`]) and returns how
     /// many were removed (`0` when none).
@@ -181,6 +174,24 @@ pub enum CredentialError {
     /// Any other OS status code.
     #[error("keychain error {0}")]
     Other(i32),
+}
+
+/// [`CredentialStore::has_password`]'s closed table through [`CredentialStore::get`]: it loads
+/// the secret (and drops it, zeroized, at once), so it is for in-memory stores and fakes only.
+///
+/// # Errors
+///
+/// The store's error, other than `NotFound` and `InvalidInput`.
+pub fn has_password_by_get<S: CredentialStore + ?Sized>(
+    store: &S,
+    id: ProfileId,
+    username: &Username,
+) -> Result<bool, CredentialError> {
+    match store.get(id, username) {
+        Ok(_) | Err(CredentialError::InvalidInput(_)) => Ok(true),
+        Err(CredentialError::NotFound) => Ok(false),
+        Err(e) => Err(e),
+    }
 }
 
 /// The Security framework status codes [`map_status`] names (Apple's `SecBase.h` and
@@ -307,6 +318,9 @@ mod tests {
     struct CookieAnswer(Result<&'static str, CredentialError>);
 
     impl CredentialStore for CookieAnswer {
+        fn has_password(&self, i: ProfileId, u: &Username) -> Result<bool, CredentialError> {
+            has_password_by_get(self, i, u)
+        }
         fn get(&self, _: ProfileId, _: &Username) -> Result<Password, CredentialError> {
             Err(CredentialError::NotFound)
         }
@@ -364,6 +378,9 @@ mod tests {
     struct GetAnswer(Result<(), CredentialError>);
 
     impl CredentialStore for GetAnswer {
+        fn has_password(&self, i: ProfileId, u: &Username) -> Result<bool, CredentialError> {
+            has_password_by_get(self, i, u)
+        }
         fn get(&self, _: ProfileId, _: &Username) -> Result<Password, CredentialError> {
             self.0
                 .map(|()| Password::parse(SecretString::from("PLANTED-t39".to_owned())).unwrap())
@@ -388,7 +405,7 @@ mod tests {
         }
     }
 
-    /// Task 011 T39: the default `has_password` closed table.
+    /// Task 011 T39: `has_password_by_get`'s closed table (the fakes' `has_password`).
     #[test]
     fn has_password_default_table() {
         let id = ProfileId::parse("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1").unwrap();

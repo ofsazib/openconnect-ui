@@ -119,6 +119,9 @@ struct TestStore {
 }
 
 impl CredentialStore for TestStore {
+    fn has_password(&self, i: ProfileId, u: &Username) -> Result<bool, CredentialError> {
+        ocui_core::credentials::has_password_by_get(self, i, u)
+    }
     fn get(&self, i: ProfileId, u: &Username) -> Result<Password, CredentialError> {
         if let Some(g) = &self.gate {
             g.pass();

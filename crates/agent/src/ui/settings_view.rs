@@ -1,6 +1,8 @@
 //! The Settings window's egui view (task 011): draws a [`SettingsView`] and the editor's
-//! [`FormBuffers`], and returns the messages the user's input made. The text fields edit the
-//! buffers in place; every other input becomes a [`SettingsMsg`].
+//! [`FormEdit`], and returns the messages the user's input made. A text field edits its buffer
+//! in place only when the state hands it over as [`Text::Edit`] / [`Secret::Edit`]; a
+//! [`Text::Show`] / [`Secret::Show`] field gets egui a read-only `&str` (not mutable, not
+//! interactive, no AccessKit `SetValue`). Every other input becomes a [`SettingsMsg`].
 //!
 //! Every control has an AccessKit label (its visible label, through `labelled_by`, or its button
 //! text; `+` is labelled `Add Profile`). Return in a text field of the editor sends `Save`; in a
@@ -17,7 +19,7 @@ use egui::text::CharIndex;
 use egui::{Button, Id, Key, Modal, Panel, Response, RichText, ScrollArea, TextEdit, Ui};
 use ocui_core::profile::Protocol;
 use ocui_core::settings_model::{
-    FormBuffers, FormField, PasswordBuffer, PromptChoice, SettingsMsg, SettingsView,
+    FormEdit, FormField, PasswordBuffer, PromptChoice, Secret, SettingsMsg, SettingsView, Text,
 };
 
 /// The window title.
@@ -87,26 +89,60 @@ fn error_line(ui: &mut Ui, view: &SettingsView, field: FormField) {
     }
 }
 
+/// A single-line text field over `text`: editable for [`Text::Edit`]; for [`Text::Show`] egui
+/// gets a copy of the `&str` (immutable buffer), disabled and not interactive.
+fn text_field(ui: &mut Ui, id: Id, text: Text<'_>) -> Response {
+    match text {
+        Text::Edit(buffer) => ui.add(TextEdit::singleline(buffer).id(id)),
+        Text::Show(shown) => {
+            let mut shown = shown;
+            ui.add_enabled(
+                false,
+                TextEdit::singleline(&mut shown).id(id).interactive(false),
+            )
+        }
+    }
+}
+
 /// A labelled single-line text field; `true` when Return left it (submit).
 fn text_row(
     ui: &mut Ui,
     view: &SettingsView,
     label: &str,
     field: FormField,
-    text: &mut String,
+    text: Text<'_>,
 ) -> bool {
     let r = ui
         .horizontal(|ui| {
             let l = ui.label(label);
-            ui.add_enabled(
-                view.fields,
-                TextEdit::singleline(text).id(Id::unique(("settings_field", label))),
-            )
-            .labelled_by(l.id)
+            text_field(ui, Id::unique(("settings_field", label)), text).labelled_by(l.id)
         })
         .inner;
     error_line(ui, view, field);
     submitted(ui, &r)
+}
+
+/// The password field over `secret` (masked), by the same rule as [`text_field`].
+fn password_field(ui: &mut Ui, hint: &str, secret: Secret<'_>) -> Response {
+    match secret {
+        Secret::Edit(buffer) => ui.add(
+            TextEdit::singleline(&mut SecretText(buffer))
+                .password(true)
+                .id(password_id())
+                .hint_text(hint),
+        ),
+        Secret::Show(buffer) => {
+            let mut shown = buffer.as_str();
+            ui.add_enabled(
+                false,
+                TextEdit::singleline(&mut shown)
+                    .password(true)
+                    .id(password_id())
+                    .hint_text(hint)
+                    .interactive(false),
+            )
+        }
+    }
 }
 
 fn submitted(ui: &Ui, r: &Response) -> bool {
@@ -162,17 +198,27 @@ fn list_pane(ui: &mut Ui, view: &SettingsView, out: &mut Vec<SettingsMsg>) {
     clippy::too_many_lines,
     reason = "one editor, drawn top to bottom in tab order"
 )]
-fn editor(ui: &mut Ui, view: &SettingsView, form: &mut FormBuffers, out: &mut Vec<SettingsMsg>) {
+fn editor(ui: &mut Ui, view: &SettingsView, form: FormEdit<'_>, out: &mut Vec<SettingsMsg>) {
     if view.selected.is_none() {
         ui.label("Select a Profile, or add one with +.");
         return;
     }
-    let f = &mut form.fields;
-    let mut submit = text_row(ui, view, "Name", FormField::Name, &mut f.name);
-    submit |= text_row(ui, view, "Server", FormField::Server, &mut f.server);
+    let FormEdit {
+        name,
+        server,
+        username,
+        auth_group,
+        reconnect_timeout,
+        password,
+        protocol,
+        fingerprint,
+        remember,
+    } = form;
+    let mut submit = text_row(ui, view, "Name", FormField::Name, name);
+    submit |= text_row(ui, view, "Server", FormField::Server, server);
     ui.horizontal(|ui| {
         let l = ui.label("Protocol");
-        let mut chosen = f.protocol;
+        let mut chosen = protocol;
         let r = ui
             .add_enabled_ui(view.fields, |ui| {
                 egui::ComboBox::from_id_salt("settings_protocol")
@@ -187,28 +233,22 @@ fn editor(ui: &mut Ui, view: &SettingsView, form: &mut FormBuffers, out: &mut Ve
             .inner
             .labelled_by(l.id);
         let _ = r;
-        if chosen != f.protocol {
+        if chosen != protocol {
             out.push(SettingsMsg::SetProtocol(chosen));
         }
     });
-    submit |= text_row(ui, view, "Username", FormField::Username, &mut f.username);
-    submit |= text_row(
-        ui,
-        view,
-        "Auth group",
-        FormField::AuthGroup,
-        &mut f.auth_group,
-    );
+    submit |= text_row(ui, view, "Username", FormField::Username, username);
+    submit |= text_row(ui, view, "Auth group", FormField::AuthGroup, auth_group);
     submit |= text_row(
         ui,
         view,
         "Reconnect timeout (seconds)",
         FormField::ReconnectTimeout,
-        &mut f.reconnect_timeout,
+        reconnect_timeout,
     );
     ui.horizontal(|ui| {
         let l = ui.label("Server fingerprint");
-        let shown = f.fingerprint.as_deref().unwrap_or("None");
+        let shown = fingerprint.unwrap_or("None");
         ui.label(shown).labelled_by(l.id);
         if ui
             .add_enabled(view.clear_fingerprint, Button::new("Clear"))
@@ -218,7 +258,7 @@ fn editor(ui: &mut Ui, view: &SettingsView, form: &mut FormBuffers, out: &mut Ve
         }
     });
     ui.separator();
-    let mut remember = form.remember;
+    let mut remember = remember;
     if ui
         .add_enabled(
             view.remember,
@@ -231,14 +271,7 @@ fn editor(ui: &mut Ui, view: &SettingsView, form: &mut FormBuffers, out: &mut Ve
     let pw = ui
         .horizontal(|ui| {
             let l = ui.label("Password");
-            ui.add_enabled(
-                view.password,
-                TextEdit::singleline(&mut SecretText(&mut form.password))
-                    .password(true)
-                    .id(password_id())
-                    .hint_text(view.password_hint.unwrap_or("")),
-            )
-            .labelled_by(l.id)
+            password_field(ui, view.password_hint.unwrap_or(""), password).labelled_by(l.id)
         })
         .inner;
     if let Some(mut state) = egui::text_edit::TextEditState::load(ui.ctx(), password_id()) {
@@ -298,7 +331,7 @@ fn prompt(ui: &mut Ui, view: &SettingsView, out: &mut Vec<SettingsMsg>) {
 
 /// Draws the window into `ui` and returns the messages of this frame, in the order the user's
 /// input made them.
-pub fn draw(ui: &mut Ui, view: &SettingsView, form: &mut FormBuffers) -> Vec<SettingsMsg> {
+pub fn draw(ui: &mut Ui, view: &SettingsView, form: FormEdit<'_>) -> Vec<SettingsMsg> {
     let mut out = Vec::new();
     if let Some(banner) = &view.banner {
         Panel::top("settings_banner").show(ui, |ui| {
@@ -391,13 +424,21 @@ mod tests {
         }
     }
 
+    /// The Name buffer, as the window edits it (the state must allow edits).
+    fn edit_name(state: &mut SettingsState) -> &mut String {
+        match state.edit().name {
+            Text::Edit(name) => name,
+            Text::Show(_) => panic!("Name is not editable"),
+        }
+    }
+
     fn harness(ui1: Ui1) -> Harness<'static, Ui1> {
         let mut h = Harness::builder()
             .with_size(egui::vec2(SIZE[0], SIZE[1]))
             .build_ui_state(
                 |ui, s: &mut Ui1| {
                     let view = s.state.view();
-                    for m in draw(ui, &view, s.state.form_mut()) {
+                    for m in draw(ui, &view, s.state.edit()) {
                         s.sent.push(m.clone());
                         let fx = s.state.update(m);
                         assert!(fx.iter().all(|e| matches!(
@@ -485,7 +526,7 @@ mod tests {
         .map(|f| Profile::new(id(P1), f))
         .unwrap()];
         let mut ui1 = opened(&list, P1, PasswordStatus::Stored);
-        ui1.state.form_mut().fields.name.push('x'); // dirty: Save and Revert enabled
+        edit_name(&mut ui1.state).push('x'); // dirty: Save and Revert enabled
         let mut h = harness(ui1);
         h.get_by_label("Name").focus();
         h.run();
@@ -543,7 +584,7 @@ mod tests {
     #[test]
     fn return_saves_escape_cancels() {
         let mut ui1 = opened(&[profile(P1, "Work")], P1, PasswordStatus::NotStored);
-        ui1.state.form_mut().fields.name = "Work 2".into();
+        *edit_name(&mut ui1.state) = "Work 2".into();
         let mut h = harness(ui1);
         h.get_by_label("Name").focus();
         h.run();
@@ -583,7 +624,7 @@ mod tests {
         node.focus();
         node.type_text(PW);
         h.run();
-        assert_eq!(h.state_mut().state.form_mut().password.as_str(), PW);
+        assert_eq!(h.state().state.form().password.as_str(), PW);
         let n = h.get_by_label("Password");
         assert_eq!(n.accesskit_node().role(), Role::PasswordInput);
         let value = n.accesskit_node().value().unwrap_or_default();
@@ -746,5 +787,113 @@ mod tests {
             })
             .unwrap();
         assert!(row.rect().width() <= LIST_WIDTH + 1.0, "{:?}", row.rect());
+    }
+
+    /// Sends an AccessKit `SetValue` to the node labelled `label` (an assistive client's edit:
+    /// no focus, no key events).
+    fn set_value(h: &mut Harness<'_, Ui1>, label: &str, value: &str) {
+        use egui::accesskit::{Action, ActionData, ActionRequest};
+        let (node, tree) = h.get_by_label(label).accesskit_node().locate();
+        h.event(egui::Event::AccessKitActionRequest(ActionRequest {
+            action: Action::SetValue,
+            target_tree: tree,
+            target_node: node,
+            data: Some(ActionData::Value(value.into())),
+        }));
+        h.run();
+    }
+
+    /// Reads one buffer of the editor.
+    type Read = fn(&SettingsState) -> String;
+
+    /// The editor's text fields by label, and how to read each buffer.
+    const TEXT_FIELDS: [(&str, Read); 6] = [
+        ("Name", |s| s.form().fields.name.clone()),
+        ("Server", |s| s.form().fields.server.clone()),
+        ("Username", |s| s.form().fields.username.clone()),
+        ("Auth group", |s| s.form().fields.auth_group.clone()),
+        ("Reconnect timeout (seconds)", |s| {
+            s.form().fields.reconnect_timeout.clone()
+        }),
+        ("Password", |s| s.form().password.as_str().to_owned()),
+    ];
+
+    /// The window states for [`set_value_follows_state`]: name, state, and whether the text
+    /// fields and the password take an edit.
+    fn ax_states() -> Vec<(&'static str, Ui1, bool, bool)> {
+        let list = || [profile(P1, "Work"), profile(P2, "Home")];
+        let remember_on = || {
+            let mut u = opened(&list(), P1, PasswordStatus::NotStored);
+            let _ = u.state.update(SettingsMsg::SetRemember(true));
+            u
+        };
+        let mut read_only = remember_on();
+        let _ = read_only.state.update(SettingsMsg::Worker(JobResult {
+            list: list().to_vec(),
+            read_only: Some(ReadOnlyCause::Unavailable),
+            outcome: Outcome::Loaded,
+        }));
+        let mut busy_status = remember_on();
+        let _ = busy_status.state.update(SettingsMsg::Select(id(P2)));
+        let mut busy_save = remember_on();
+        *edit_name(&mut busy_save.state) = "Work 2".into();
+        let _ = busy_save.state.update(SettingsMsg::Save);
+        let mut delete_prompt = remember_on();
+        let _ = delete_prompt.state.update(SettingsMsg::DeleteClicked);
+        let mut forget_prompt = opened(&list(), P1, PasswordStatus::Stored);
+        let _ = forget_prompt.state.update(SettingsMsg::ForgetClicked);
+        let mut unsaved_prompt = remember_on();
+        *edit_name(&mut unsaved_prompt.state) = "Work 2".into();
+        let _ = unsaved_prompt.state.update(SettingsMsg::CloseRequested);
+        vec![
+            ("read-only", read_only, false, false),
+            ("busy: Status", busy_status, false, false),
+            ("busy: Save", busy_save, false, false),
+            ("prompt: Delete", delete_prompt, false, false),
+            ("prompt: Forget", forget_prompt, false, false),
+            ("prompt: unsaved", unsaved_prompt, false, false),
+            (
+                "Remember off",
+                opened(&list(), P1, PasswordStatus::NotStored),
+                true,
+                false,
+            ),
+            ("editable (control)", remember_on(), true, true),
+        ]
+    }
+
+    /// T49b (G4, review r1 F2): an AccessKit `SetValue` on each text field and the password
+    /// changes its buffer only in a state where the view enables that field; in every other
+    /// state the buffer is unchanged and the node is disabled.
+    #[test]
+    fn set_value_follows_state() {
+        let count = ax_states().len();
+        for i in 0..count {
+            for (label, read) in TEXT_FIELDS {
+                // A fresh state per field (the state has no `Clone`: it holds the password).
+                let (state, ui1, fields, password) = ax_states().swap_remove(i);
+                let mut h = harness(ui1);
+                let before = read(&h.state().state);
+                let value = "ZZ-AX-EDIT-011";
+                set_value(&mut h, label, value);
+                let after = read(&h.state().state);
+                let allowed = if label == "Password" {
+                    password
+                } else {
+                    fields
+                };
+                let node = h.get_by_label(label);
+                assert_eq!(
+                    node.accesskit_node().is_disabled(),
+                    !allowed,
+                    "{state} {label}"
+                );
+                if allowed {
+                    assert_eq!(after, value, "{state} {label}");
+                } else {
+                    assert_eq!(after, before, "{state} {label}: edited while disabled");
+                }
+            }
+        }
     }
 }

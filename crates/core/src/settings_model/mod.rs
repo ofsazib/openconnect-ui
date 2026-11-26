@@ -14,6 +14,14 @@
 //!
 //! When more than one state holds, a message must pass every one of them (the intersection).
 //!
+//! The text fields are the only input that is not a message: the window edits them in place,
+//! and only through [`SettingsState::edit`] ([`FormEdit`]), which hands a field over as
+//! editable only while the view enables it. No other method returns the buffers mutably.
+//!
+//! While the editor is dirty, each message that replaces its form (`Select` of another
+//! Profile, `Add`, `Duplicate`, `CloseRequested`) opens the `Save` / `Discard` / `Cancel`
+//! prompt first.
+//!
 //! The password typed lives only in [`PasswordBuffer`]; it is cleared after every Save result,
 //! on Revert, on a Profile switch and with the state on close.
 
@@ -32,7 +40,8 @@ use crate::profile::{
 };
 
 pub use form::{
-    FormBuffers, FormField, KeychainPlan, PlanInput, PlanKind, ValidForm, keychain_plan, validate,
+    FormBuffers, FormEdit, FormField, KeychainPlan, PlanInput, PlanKind, Secret, Text, ValidForm,
+    keychain_plan, validate,
 };
 pub use password_buffer::PasswordBuffer;
 
@@ -206,6 +215,8 @@ pub enum After {
     Select(ProfileId),
     /// Start a new Profile.
     Add,
+    /// Duplicate the selected Profile.
+    Duplicate,
 }
 
 /// An open prompt (closed list).
@@ -571,15 +582,23 @@ impl SettingsState {
         self.editable() && self.selected.is_some()
     }
 
-    /// The editor's buffers, to draw and edit (the text fields change in place).
-    pub const fn form_mut(&mut self) -> &mut FormBuffers {
-        &mut self.form
+    /// The editor's buffers (read).
+    #[must_use]
+    pub const fn form(&self) -> &FormBuffers {
+        &self.form
     }
 
-    /// The editor's buffers when they may be edited: `None` while read-only, busy, with no
-    /// selection or with a prompt open.
-    pub fn buffers_mut(&mut self) -> Option<&mut FormBuffers> {
-        self.fields_enabled().then_some(&mut self.form)
+    /// The editor's buffers as the renderer gets them ([`FormEdit`]): the text fields are
+    /// editable only while the view's `fields` flag is on, the password only while its
+    /// `password` flag is on (the same two functions decide both).
+    pub fn edit(&mut self) -> FormEdit<'_> {
+        let fields = self.fields_enabled();
+        let password = self.password_enabled();
+        FormEdit::new(&mut self.form, fields, password)
+    }
+
+    fn password_enabled(&self) -> bool {
+        self.fields_enabled() && self.form.remember
     }
 
     /// Applies `msg` (filtered by the module's allow-lists) and returns the effects.
@@ -702,6 +721,21 @@ impl SettingsState {
     }
 
     fn on_duplicate(&mut self) -> Vec<SettingsEffect> {
+        if self.selected_id().is_none() || self.profiles.len() >= MAX_PROFILES {
+            return Vec::new();
+        }
+        if self.is_dirty() {
+            self.prompt = Some(Prompt::Unsaved {
+                then: After::Duplicate,
+                can_save: self.can_save(),
+            });
+            return Vec::new();
+        }
+        self.duplicate()
+    }
+
+    /// Duplicates the selected saved Profile (the copy is selected when the result comes).
+    fn duplicate(&mut self) -> Vec<SettingsEffect> {
         match self.selected_id() {
             Some(id) if self.profiles.len() < MAX_PROFILES => {
                 self.busy = true;
@@ -820,6 +854,7 @@ impl SettingsState {
                 self.add();
                 Vec::new()
             }
+            After::Duplicate => self.duplicate(),
         }
     }
 
@@ -1048,7 +1083,7 @@ impl SettingsState {
             delete: editable && existing.is_some() && !delete_active,
             fields,
             remember: fields,
-            password: fields && self.form.remember,
+            password: self.password_enabled(),
             forget: editable && existing.is_some() && self.status != PasswordStatus::NotStored,
             clear_fingerprint: fields && self.form.fields.fingerprint.is_some(),
             save: fields && dirty,

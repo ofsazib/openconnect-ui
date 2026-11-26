@@ -19,7 +19,7 @@ use ocui_core::credentials::CredentialStore;
 use ocui_core::ipc::SocketPath;
 use ocui_core::profile::{Profile, ProfileId};
 use ocui_core::settings_model::{
-    FormBuffers, JobResult, SettingsEffect, SettingsMsg, SettingsState, SettingsView,
+    FormEdit, JobResult, SettingsEffect, SettingsMsg, SettingsState, SettingsView,
 };
 use ocui_core::ui_model::{
     ClickId, ConnectOutcome, Effect, MenuId, ProfileEntry, QuitChoice, UiModel, View,
@@ -235,9 +235,10 @@ impl Controller {
         self.settings.as_ref().map(SettingsState::view)
     }
 
-    /// The Settings window's buffers (the text fields edit them in place), while it is open.
-    pub fn settings_form(&mut self) -> Option<&mut FormBuffers> {
-        self.settings.as_mut().map(SettingsState::form_mut)
+    /// The Settings window's buffers as the renderer gets them ([`FormEdit`]: a text field is
+    /// editable only while the state allows it), while it is open.
+    pub fn settings_form(&mut self) -> Option<FormEdit<'_>> {
+        self.settings.as_mut().map(SettingsState::edit)
     }
 
     /// The Settings window's state, while it is open.

@@ -27,7 +27,9 @@ use fake_helper::FakeHelper;
 use ocui_core::credentials::CredentialError;
 use ocui_core::ipc::{Reply, SocketPath, TunnelState};
 use ocui_core::profile::ProfileId;
-use ocui_core::settings_model::{PromptChoice, Selected, SettingsMsg};
+use ocui_core::settings_model::{
+    PasswordBuffer, PromptChoice, Secret, Selected, SettingsMsg, Text,
+};
 use ocui_core::ui_model::{MenuId, QuitChoice};
 use recording::{Gate, Recording, RepoProbe, TempRepo, call};
 
@@ -165,11 +167,11 @@ fn settings_click_opens_one_window() {
         Vec::<String>::new(),
         "Load writes nothing"
     );
-    h.ctl().settings_form().unwrap().fields.name = "Typed".into();
+    *edit(h.ctl().settings_form().unwrap().name) = "Typed".into();
     h.handle(UiMsg::Menu("settings".into()));
     assert_eq!(h.ctl().take_window_wish(), WindowWish::Show);
     assert!(!h.ctl().settings().unwrap().is_busy(), "no second Load");
-    assert_eq!(h.ctl().settings_form().unwrap().fields.name, "Typed");
+    assert_eq!(h.ctl().settings().unwrap().form().fields.name, "Typed");
     h.shutdown();
 }
 
@@ -181,12 +183,12 @@ fn add_fill_save_refreshes_menu() {
     h.settings(SettingsMsg::Add);
     {
         let f = h.ctl().settings_form().unwrap();
-        f.fields.name = "Lab".into();
-        f.fields.server = "lab.example.com".into();
-        f.fields.username = "carol".into();
+        *edit(f.name) = "Lab".into();
+        *edit(f.server) = "lab.example.com".into();
+        *edit(f.username) = "carol".into();
     }
     h.settings(SettingsMsg::SetRemember(true));
-    h.ctl().settings_form().unwrap().password.insert_text(PW, 0);
+    typed(h.ctl().settings_form().unwrap().password).insert_text(PW, 0);
     h.creds.take_log();
     h.settings(SettingsMsg::Save);
     h.pump_until(|m| matches!(m, UiMsg::SettingsDone(_)));
@@ -239,13 +241,31 @@ fn deleted_profile_click_does_nothing() {
     h.shutdown();
 }
 
+/// A text field as the window edits it; panics when the state doesn't allow the edit.
+fn edit(t: Text<'_>) -> &mut String {
+    match t {
+        Text::Edit(b) => b,
+        Text::Show(_) => panic!("the field is not editable"),
+    }
+}
+
+/// The password field as the window edits it; panics when the state doesn't allow the edit.
+fn typed(s: Secret<'_>) -> &mut PasswordBuffer {
+    match s {
+        Secret::Edit(b) => b,
+        Secret::Show(_) => panic!("the password field is not editable"),
+    }
+}
+
 /// Runs one egui frame of the window from the controller's state; returns how long it took.
 fn frame(ctx: &egui::Context, h: &mut H) -> Duration {
     let start = Instant::now();
     let view = h.ctl().settings_view().unwrap();
-    let form = h.ctl().settings_form().unwrap();
+    let mut form = h.ctl().settings_form();
     ctx.run_ui(egui::RawInput::default(), |ui| {
-        let _ = settings_view::draw(ui, &view, form);
+        if let Some(form) = form.take() {
+            let _ = settings_view::draw(ui, &view, form);
+        }
     })
     .drop_without_applying_deltas();
     start.elapsed()
@@ -265,13 +285,9 @@ fn stalled_store_and_keychain_keep_frames() {
         } else {
             h.creds.stall("set", Arc::clone(&gate));
         }
-        h.ctl().settings_form().unwrap().fields.name = format!("Work {label}");
+        *edit(h.ctl().settings_form().unwrap().name) = format!("Work {label}");
         h.settings(SettingsMsg::SetRemember(true));
-        h.ctl()
-            .settings_form()
-            .unwrap()
-            .password
-            .insert_text("pw", 0);
+        typed(h.ctl().settings_form().unwrap().password).insert_text("pw", 0);
         h.settings(SettingsMsg::Save);
         gate.wait_entered();
         for _ in 0..20 {
@@ -291,9 +307,9 @@ fn stalled_store_and_keychain_keep_frames() {
 fn quit_with_window_open() {
     let (mut h, _) = harness(&[("Work", "alice")]);
     h.open();
-    h.ctl().settings_form().unwrap().fields.name = "Unsaved".into();
+    *edit(h.ctl().settings_form().unwrap().name) = "Unsaved".into();
     h.settings(SettingsMsg::SetRemember(true));
-    h.ctl().settings_form().unwrap().password.insert_text(PW, 0);
+    typed(h.ctl().settings_form().unwrap().password).insert_text(PW, 0);
     assert_eq!(h.handle(UiMsg::Menu("quit".into())), Control::Exit(0));
     assert_eq!(*h.desktop.asked.lock().unwrap(), 0);
     assert!(h.ctl().settings().is_none());
@@ -313,13 +329,13 @@ fn no_password_in_logs() {
     h.open();
     h.creds.fail("set", CredentialError::Locked);
     h.settings(SettingsMsg::SetRemember(true));
-    h.ctl().settings_form().unwrap().password.insert_text(PW, 0);
+    typed(h.ctl().settings_form().unwrap().password).insert_text(PW, 0);
     h.settings(SettingsMsg::Save);
     h.settle();
     h.creds.heal();
-    h.ctl().settings_form().unwrap().fields.username = "planteduser2".into();
+    *edit(h.ctl().settings_form().unwrap().username) = "planteduser2".into();
     h.settings(SettingsMsg::SetRemember(true));
-    h.ctl().settings_form().unwrap().password.insert_text(PW, 0);
+    typed(h.ctl().settings_form().unwrap().password).insert_text(PW, 0);
     h.settings(SettingsMsg::Save);
     h.settle();
     h.settings(SettingsMsg::ForgetClicked);
