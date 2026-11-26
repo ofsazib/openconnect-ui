@@ -56,3 +56,12 @@ origin/dev paths reported by `merge-recheck`: `.cargo/config.toml`, `Cargo.lock`
 | plan step 2 | `NoGrow` made `pub(crate)` and reused by `totp::record` (as planned) |
 | KF-004 | added to `docs/03-backlog/known-failures.md` (tracking task needed) |
 | merge | origin/dev moved; `tray.rs` (ControllerDeps literal) and `app.md` overlap |
+
+## Final runs (merged HEAD 6f20024)
+
+| command | exit | SHA |
+| --- | --- | --- |
+| `node scripts/merge-recheck.mjs --pre-review` | 0 → continue | 6f20024 |
+| `cargo fmt --all --check`, `clippy --workspace --all-targets --all-features -D warnings`, `cargo check --no-default-features` (via `make x`) | 0 | 6f20024 |
+| `cargo nextest run -p ocui-core -p agent` (same filter as above) | 100 (342 run, 341 pass; the 1 fail is `boundaries core_has_no_os_or_runtime_dependency` = KF-003) | 6f20024 |
+| `make test` (writing run) | not run: run level quick | n/a |
