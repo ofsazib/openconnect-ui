@@ -11,6 +11,7 @@
 //! | input | icon | status |
 //! | --- | --- | --- |
 //! | `Starting` | `Disconnected` | `Starting…` |
+//! | `AwaitingOtp` (any reconnect view; task 018) | `Connecting` | `Waiting for code — <name>` / `Waiting for code — unknown Profile` |
 //! | reconnect `Waiting` (any link state) | `Reconnecting` | `Reconnecting to <name> (attempt <n>) in <s> s…` |
 //! | reconnect `Attempting` (any link state) | `Reconnecting` | `Reconnecting to <name> (attempt <n>)…` |
 //! | `Down` | `Error` | `Helper not running` |
@@ -23,7 +24,7 @@
 //! | `Idle`/`Exited` otherwise | `Disconnected` | `Disconnected` |
 //!
 //! A Profile is active only when its id equals the Tunnel state's id (`Connecting`,
-//! `Connected`; for `Disconnecting`, which carries no id, the last active id); never by name.
+//! `AwaitingOtp`, `Connected`; for `Disconnecting`, which carries no id, the last active id); never by name.
 //! Profile items: all disabled while `Starting`, `Down`, a click is pending, a Quit waits, or the
 //! password prompt is open (task 012);
 //! while a Tunnel is connecting, connected or disconnecting only the active one is enabled, with
@@ -44,7 +45,7 @@
 //!
 //! | click | fresh states (can never be the state the click started from) |
 //! | --- | --- |
-//! | Connect of `p` | `Connecting` of `p`, `Connected` of `p` |
+//! | Connect of `p` | `Connecting` of `p`, `AwaitingOtp` of `p`, `Connected` of `p` |
 //! | Disconnect of `a` | `Idle`, `Exited` of `a` |
 //!
 //! A Connect is enabled only while the state is `Idle` or `Exited`, and a Disconnect only while
@@ -81,9 +82,15 @@
 //! The user attempt is set by a menu `Connect` click only (the prompt's own `Connect`, through
 //! [`UiModel::begin_prompt_connect`], is followed by the prompt itself). It is cleared by
 //! (closed list): `Connected` of any Profile; `Connecting` of another Profile; `Exited` of its
-//! Profile or `Idle` after its `Connecting` (an `Exited` / `Idle` before it is the start state
+//! Profile or `Idle` after its `Connecting` or `AwaitingOtp` (an `Exited` / `Idle` before it is the start state
 //! re-sent and is ignored); `Exited` of another Profile; `Disconnecting`; a `Disconnect` click;
 //! its click's outcome other than `Sent`.
+//!
+//! Task 018: each `AskPassword(p, AuthFailed)` of sources 2 and 3 is `AskPassword(p,
+//! CodeRejected)` instead when an `AwaitingOtp{p}` arrived since the last menu or prompt
+//! `Connect` and the last `Connected` (the gateway asked a code in that run). The code dialog's
+//! `Cancel` is [`UiModel::otp_cancel`]: one [`Effect::CancelOtp`] with a fresh click id that is
+//! not a pending click.
 //!
 //! While the prompt is open ([`UiModel::set_prompt_open`]) every Profile item that would
 //! connect or disconnect and the `Disconnect` item are disabled. A password the prompt could not
@@ -193,6 +200,9 @@ pub enum Cause {
     NoPassword,
     /// The gateway rejected the password.
     AuthFailed,
+    /// The gateway rejected the password or the one-time code of a run that asked a code
+    /// (task 018).
+    CodeRejected,
 }
 
 impl Cause {
@@ -202,6 +212,7 @@ impl Cause {
         match self {
             Self::NoPassword => "no_password",
             Self::AuthFailed => "auth_failed",
+            Self::CodeRejected => "code_rejected",
         }
     }
 }
@@ -250,7 +261,9 @@ fn is_fresh(what: Pending, state: &TunnelState) -> bool {
     match (what, state) {
         (
             Pending::Connect(p) | Pending::Started(p),
-            TunnelState::Connecting { profile_id } | TunnelState::Connected { profile_id, .. },
+            TunnelState::Connecting { profile_id }
+            | TunnelState::AwaitingOtp { profile_id }
+            | TunnelState::Connected { profile_id, .. },
         ) => *profile_id == p,
         (Pending::Disconnect(_) | Pending::Stopping(_), TunnelState::Idle {}) => true,
         (Pending::Disconnect(a) | Pending::Stopping(a), TunnelState::Exited { profile_id, .. }) => {
@@ -283,6 +296,9 @@ pub enum Effect {
     /// Open the password prompt for this Profile (task 012; the three sources in the module
     /// docs).
     AskPassword(ProfileId, Cause),
+    /// The code dialog was cancelled (task 018): send `Disconnect`; its `DisconnectDone`
+    /// carries the id, which is not a pending click.
+    CancelOtp(ProfileId, ClickId),
 }
 
 /// The answer to the Quit question (closed list).
@@ -331,6 +347,7 @@ pub struct UiModel {
     attempt: Option<UserAttempt>,
     prompt_open: Option<ProfileId>,
     note: Option<(ProfileId, CredentialError)>,
+    otp_seen: Option<ProfileId>,
 }
 
 impl UiModel {
@@ -354,6 +371,7 @@ impl UiModel {
             attempt: None,
             prompt_open: None,
             note: None,
+            otp_seen: None,
         };
         model.set_profiles(profiles, unreadable);
         model
@@ -394,7 +412,10 @@ impl UiModel {
             ..
         }) = self.state()
         {
-            return vec![Effect::AskPassword(*profile_id, Cause::AuthFailed)];
+            return vec![Effect::AskPassword(
+                *profile_id,
+                self.auth_cause(*profile_id),
+            )];
         }
         tracing::warn!(
             event = "password_prompt_skipped",
@@ -429,6 +450,7 @@ impl UiModel {
         self.last_error = None;
         self.notice = None;
         self.note = None;
+        self.otp_seen = None;
         Some(self.start_click(Pending::Connect(p)))
     }
 
@@ -441,6 +463,22 @@ impl UiModel {
         };
     }
 
+    /// `CodeRejected` when the run of `p` asked a code (task 018), else `AuthFailed`.
+    fn auth_cause(&self, p: ProfileId) -> Cause {
+        if self.otp_seen == Some(p) {
+            Cause::CodeRejected
+        } else {
+            Cause::AuthFailed
+        }
+    }
+
+    /// The code dialog of `p` was cancelled (task 018): `CancelOtp(p, fresh id)`; the user
+    /// attempt ends.
+    pub fn otp_cancel(&mut self, p: ProfileId) -> Vec<Effect> {
+        self.attempt = None;
+        vec![Effect::CancelOtp(p, self.click_id())]
+    }
+
     /// The user attempt's row of the module docs for a Tunnel state.
     fn attempt_on_state(&mut self, state: &TunnelState) -> Vec<Effect> {
         let Some(a) = &mut self.attempt else {
@@ -448,7 +486,9 @@ impl UiModel {
         };
         let p = a.profile;
         match state {
-            TunnelState::Connecting { profile_id } if *profile_id == p => {
+            TunnelState::Connecting { profile_id } | TunnelState::AwaitingOtp { profile_id }
+                if *profile_id == p =>
+            {
                 a.connecting_seen = true;
                 Vec::new()
             }
@@ -458,7 +498,12 @@ impl UiModel {
                 ..
             } if *profile_id == p && a.connecting_seen => {
                 self.attempt = None;
-                vec![Effect::AskPassword(p, Cause::AuthFailed)]
+                let cause = if self.otp_seen == Some(p) {
+                    Cause::CodeRejected
+                } else {
+                    Cause::AuthFailed
+                };
+                vec![Effect::AskPassword(p, cause)]
             }
             TunnelState::Exited { profile_id, .. } if *profile_id == p => {
                 if a.connecting_seen {
@@ -473,6 +518,7 @@ impl UiModel {
                 Vec::new()
             }
             TunnelState::Connecting { .. }
+            | TunnelState::AwaitingOtp { .. }
             | TunnelState::Connected { .. }
             | TunnelState::Exited { .. }
             | TunnelState::Disconnecting {} => {
@@ -540,7 +586,11 @@ impl UiModel {
     fn tunnel_up(&self) -> bool {
         matches!(
             self.state(),
-            Some(TunnelState::Connecting { .. } | TunnelState::Connected { .. })
+            Some(
+                TunnelState::Connecting { .. }
+                    | TunnelState::AwaitingOtp { .. }
+                    | TunnelState::Connected { .. }
+            )
         )
     }
 
@@ -559,9 +609,9 @@ impl UiModel {
     /// The active Profile id, by the state's id only.
     fn active(&self) -> Option<ProfileId> {
         match self.state()? {
-            TunnelState::Connecting { profile_id } | TunnelState::Connected { profile_id, .. } => {
-                Some(*profile_id)
-            }
+            TunnelState::Connecting { profile_id }
+            | TunnelState::AwaitingOtp { profile_id }
+            | TunnelState::Connected { profile_id, .. } => Some(*profile_id),
             TunnelState::Disconnecting {} => self.last_active,
             TunnelState::Idle {} | TunnelState::Exited { .. } => None,
         }
@@ -600,11 +650,18 @@ impl UiModel {
                     self.anchor = Some((*profile_id, *since, anchor(now, wall_now, *since)));
                 }
             }
+            TunnelState::AwaitingOtp { profile_id } => {
+                self.last_active = Some(*profile_id);
+                self.last_error = None;
+                self.otp_seen = Some(*profile_id);
+            }
             TunnelState::Disconnecting {} => self.last_error = None,
             TunnelState::Exited { reason, .. } => self.last_error = Some(reason.clone()),
             TunnelState::Idle {} => {}
         }
-        if !matches!(state, TunnelState::Connected { .. }) {
+        if matches!(state, TunnelState::Connected { .. }) {
+            self.otp_seen = None;
+        } else {
             self.anchor = None;
         }
         if !matches!(state, TunnelState::Connecting { .. }) {
@@ -665,6 +722,7 @@ impl UiModel {
                 self.last_error = None;
                 self.notice = None;
                 self.note = None;
+                self.otp_seen = None;
                 self.attempt = Some(UserAttempt {
                     profile: p,
                     connecting_seen: false,
@@ -828,6 +886,12 @@ impl UiModel {
             return (IconKind::Disconnected, "Starting…".to_owned());
         }
         let name_of = |id: ProfileId| self.name(id).unwrap_or("unknown Profile");
+        if let Link::Up(TunnelState::AwaitingOtp { profile_id }) = &self.link {
+            return (
+                IconKind::Connecting,
+                format!("Waiting for code — {}", name_of(*profile_id)),
+            );
+        }
         match self.reconnect {
             Some(ReconnectView::Waiting {
                 profile_id,
@@ -883,6 +947,10 @@ impl UiModel {
                 };
                 (IconKind::Connected, status)
             }
+            TunnelState::AwaitingOtp { profile_id } => (
+                IconKind::Connecting,
+                format!("Waiting for code — {}", name_of(*profile_id)),
+            ),
             TunnelState::Disconnecting {} => (IconKind::Disconnected, "Disconnecting…".to_owned()),
             TunnelState::Idle {} | TunnelState::Exited { .. } => {
                 if let Some(n) = self.notice {

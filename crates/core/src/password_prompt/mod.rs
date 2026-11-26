@@ -10,7 +10,7 @@
 //! | --- | --- | --- | --- |
 //! | hidden | `open(p, cause)` | `Editing(p, cause)`, field empty, Remember = the remembered choice for `p` (else off) | `Show`, `Probe` |
 //! | `Editing` | `open(q, cause)` | `Editing(q, cause)`, field and error cleared, Remember prefilled again | `Show`, `Probe` |
-//! | `Connecting(p)` | `open(p, AuthFailed)` | `Editing(p, AuthFailed)`, field empty, Remember kept, a new probe id (a late check answer changes nothing) | `Show` |
+//! | `Connecting(p)` | `open(p, AuthFailed)` or `open(p, CodeRejected)` | `Editing(p, AuthFailed)`, field empty, Remember kept, a new probe id (a late check answer changes nothing) | `Show` |
 //! | `Connecting(p)` | any other `open` | unchanged (logged `password_prompt_busy`) | — |
 //! | `Editing` | `Connect`, the password rule refuses | unchanged, inline error | — |
 //! | `Editing(p)` | `Connect`, valid | `Connecting(p)`, field cleared, the choice of Remember remembered for `p` | `Connect` |
@@ -18,15 +18,16 @@
 //! | `Editing`, `Connecting` | `CloseRequested` | hidden | `Close` |
 //! | `Editing` | `SetRemember(b)` | Remember = `b`, marked as touched | — |
 //! | `Editing` | probe answer `Ok(true)` of the current probe, Remember not touched | Remember on | — |
-//! | `Editing` | Tunnel state `Connecting`, `Connected` (any Profile), `Disconnecting` | hidden | `Close` |
+//! | `Editing` | Tunnel state `Connecting`, `AwaitingOtp`, `Connected` (any Profile), `Disconnecting` | hidden | `Close` |
 //! | `Connecting` | the start was refused | hidden | `Close` |
 //! | `Connecting` | its click's outcome other than `Sent` | hidden | `Close` |
 //! | `Connecting(p)` | `Connecting{p}` | `p`'s `Connecting` seen | — |
+//! | `Connecting(p)` | `AwaitingOtp{p}` (task 018) | `p`'s `Connecting` seen, the run asked a code (the code dialog opens beside it) | — |
 //! | `Connecting(p)` | `Connected{p}` | hidden | `Store` (only with Remember on), `Close` |
-//! | `Connecting(p)`, seen | `Exited{p, AuthFailed}` | `Editing(p, AuthFailed)` as the `open` row | `Show` |
+//! | `Connecting(p)`, seen | `Exited{p, AuthFailed}` | `Editing(p, AuthFailed)` as the `open` row (`CodeRejected` when the run asked a code) | `Show` |
 //! | `Connecting(p)`, seen | `Exited{p, other}`, `Idle` | hidden | `Close` |
 //! | `Connecting(p)`, not seen | `Idle`, `Exited` of any Profile (the start state re-sent) | unchanged | — |
-//! | `Connecting(p)` | `Connecting`/`Connected` of another Profile, `Exited` of another Profile after `p`'s `Connecting`, `Disconnecting` | hidden | `Close` |
+//! | `Connecting(p)` | `Connecting`/`AwaitingOtp`/`Connected` of another Profile, `Exited` of another Profile after `p`'s `Connecting`, `Disconnecting` | hidden | `Close` |
 //! | `Connecting` | the Helper went down | hidden | `Close` |
 //! | open for `p` | Profiles without `p` | hidden | `Close` |
 //! | open | its window could not be opened | hidden | `Close` |
@@ -60,6 +61,8 @@ use crate::ui_model::{ClickId, ConnectOutcome};
 
 /// The failure line after a rejection.
 pub const FAILED_TEXT: &str = "Authentication failed — try again";
+/// The failure line after a rejection in a run that asked a one-time code (task 018).
+pub const FAILED_CODE_TEXT: &str = "The password or code was rejected — try again";
 /// The text while the dialog's `Connect` is in flight.
 pub const CONNECTING_TEXT: &str = "Connecting…";
 
@@ -160,6 +163,7 @@ struct InFlight {
     remember: bool,
     click: Option<ClickId>,
     seen: bool,
+    otp: bool,
 }
 
 enum Phase {
@@ -192,6 +196,8 @@ pub struct PromptView {
     pub title: String,
     /// Whether the failure line is shown.
     pub failed: bool,
+    /// The failure line: [`FAILED_TEXT`], or [`FAILED_CODE_TEXT`] for `CodeRejected`.
+    pub failed_text: &'static str,
     /// `Password for <username>`, or `Connecting…`.
     pub body: String,
     /// The inline error.
@@ -313,8 +319,8 @@ impl PromptState {
         if let Some(o) = &self.open
             && let Phase::Connecting(_) = o.phase
         {
-            if o.profile_id == id && cause == Cause::AuthFailed {
-                return self.reopen_failed();
+            if o.profile_id == id && matches!(cause, Cause::AuthFailed | Cause::CodeRejected) {
+                return self.reopen_failed(cause);
             }
             tracing::info!(event = "password_prompt_busy", profile_id = %o.profile_id, cause = cause.kind());
             return Vec::new();
@@ -347,8 +353,9 @@ impl PromptState {
         ]
     }
 
-    /// `Connecting` → `Editing` with the failure text, an empty field and Remember kept.
-    fn reopen_failed(&mut self) -> Vec<PromptEffect> {
+    /// `Connecting` → `Editing` with the failure text of `cause`, an empty field and Remember
+    /// kept.
+    fn reopen_failed(&mut self, cause: Cause) -> Vec<PromptEffect> {
         let focus = self.focus_id();
         let probe = self.probe_id();
         let Some(o) = &mut self.open else {
@@ -360,11 +367,11 @@ impl PromptState {
         o.remember = f.remember;
         o.probe = probe;
         drop(f);
-        o.cause = Cause::AuthFailed;
+        o.cause = cause;
         o.buffer.clear();
         o.error = None;
         o.focus = focus;
-        tracing::info!(event = "password_prompt_opened", profile_id = %o.profile_id, cause = Cause::AuthFailed.kind(), reused = true);
+        tracing::info!(event = "password_prompt_opened", profile_id = %o.profile_id, cause = cause.kind(), reused = true);
         vec![PromptEffect::Show]
     }
 
@@ -417,6 +424,7 @@ impl PromptState {
             remember: o.remember,
             click: None,
             seen: false,
+            otp: false,
         });
         tracing::info!(event = "password_prompt_connect", profile_id = %o.profile_id);
         vec![PromptEffect::Connect {
@@ -494,6 +502,7 @@ impl PromptState {
             Phase::Editing => {
                 return match state {
                     TunnelState::Connecting { .. }
+                    | TunnelState::AwaitingOtp { .. }
                     | TunnelState::Connected { .. }
                     | TunnelState::Disconnecting {} => self.close(CloseReason::TunnelBusy),
                     TunnelState::Idle {} | TunnelState::Exited { .. } => Vec::new(),
@@ -506,12 +515,24 @@ impl PromptState {
                 f.seen = true;
                 Vec::new()
             }
+            TunnelState::AwaitingOtp { profile_id } if *profile_id == p => {
+                f.seen = true;
+                f.otp = true;
+                Vec::new()
+            }
             TunnelState::Connected { profile_id, .. } if *profile_id == p => self.connected(),
             TunnelState::Exited {
                 profile_id,
                 reason: ExitReason::AuthFailed,
                 ..
-            } if *profile_id == p && f.seen => self.reopen_failed(),
+            } if *profile_id == p && f.seen => {
+                let cause = if f.otp {
+                    Cause::CodeRejected
+                } else {
+                    Cause::AuthFailed
+                };
+                self.reopen_failed(cause)
+            }
             TunnelState::Idle {} | TunnelState::Exited { .. } if !f.seen => Vec::new(),
             TunnelState::Exited { profile_id, .. } if *profile_id == p => {
                 self.close(CloseReason::Outcome)
@@ -524,6 +545,7 @@ impl PromptState {
                 }
             }
             TunnelState::Connecting { .. }
+            | TunnelState::AwaitingOtp { .. }
             | TunnelState::Connected { .. }
             | TunnelState::Exited { .. }
             | TunnelState::Disconnecting {} => self.close(CloseReason::TunnelBusy),
@@ -603,7 +625,12 @@ impl PromptState {
         let editing = matches!(o.phase, Phase::Editing);
         Some(PromptView {
             title: title_text(o.name.as_str()),
-            failed: editing && o.cause == Cause::AuthFailed,
+            failed: editing && matches!(o.cause, Cause::AuthFailed | Cause::CodeRejected),
+            failed_text: if o.cause == Cause::CodeRejected {
+                FAILED_CODE_TEXT
+            } else {
+                FAILED_TEXT
+            },
             body: if editing {
                 format!("Password for {}", o.username.as_str())
             } else {

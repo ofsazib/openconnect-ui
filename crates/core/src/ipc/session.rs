@@ -19,6 +19,11 @@ pub enum TunnelCommand {
     Disconnect,
     /// Report the Tunnel's state.
     Status,
+    /// Answer the code prompt with this code (task 018).
+    ProvideOtp {
+        /// The code.
+        code: super::OtpCode,
+    },
 }
 
 /// What the server does with one input.
@@ -50,7 +55,7 @@ enum ServerState {
 /// Transitions (closed list; every other pair is refused with [`IpcError::OutOfOrder`] and closes):
 /// `AwaitHello` + `Hello{PROTOCOL_VERSION}` → ack, `Ready`; `AwaitHello` + `Hello{other}` →
 /// [`IpcError::UnsupportedVersion`], close; `Ready` + `Ping` → `Pong`, `Ready`; `Ready` +
-/// `Connect` / `Disconnect` / `Status` → [`Step::Tunnel`], `Ready`; `Ready` + `Subscribe` →
+/// `Connect` / `Disconnect` / `Status` / `ProvideOtp` → [`Step::Tunnel`], `Ready`; `Ready` + `Subscribe` →
 /// [`Step::Subscribe`], `Subscribed`; `Subscribed` + any request → [`IpcError::Malformed`], close;
 /// a decode error in any state → that error, close.
 #[derive(Debug, Clone)]
@@ -107,6 +112,10 @@ impl ServerSession {
             (ServerState::Ready, Ok(Request::Status {})) => {
                 (Step::Tunnel(TunnelCommand::Status), ServerState::Ready)
             }
+            (ServerState::Ready, Ok(Request::ProvideOtp { code })) => (
+                Step::Tunnel(TunnelCommand::ProvideOtp { code }),
+                ServerState::Ready,
+            ),
             (ServerState::Ready, Ok(Request::Subscribe {})) => {
                 (Step::Subscribe, ServerState::Subscribed)
             }
@@ -124,7 +133,8 @@ impl ServerSession {
                     | Request::Connect { .. }
                     | Request::Disconnect {}
                     | Request::Status {}
-                    | Request::Subscribe {},
+                    | Request::Subscribe {}
+                    | Request::ProvideOtp { .. },
                 ),
             )
             | (ServerState::Ready, Ok(Request::Hello { .. }))
@@ -292,7 +302,14 @@ mod tests {
             disconnect(),
             status(),
             subscribe(),
+            provide_otp(),
         ]
+    }
+
+    fn provide_otp() -> Input {
+        Ok(Request::ProvideOtp {
+            code: crate::ipc::OtpCode::parse("123456".to_owned().into()).unwrap(),
+        })
     }
 
     fn err(code: IpcError) -> Step {
@@ -555,5 +572,24 @@ mod tests {
             }
             assert_eq!(last, Some(want), "{name}");
         }
+    }
+
+    /// T16 (task 018): `ProvideOtp` only in `Ready`; before `Hello` out of order; in a
+    /// subscription malformed.
+    #[test]
+    fn provide_otp_rows() {
+        let mut s = ServerSession::new(V);
+        assert_eq!(s.handle(provide_otp()), err(IpcError::OutOfOrder));
+        let mut s = ServerSession::new(V);
+        assert_eq!(s.handle(hello(2)), ack());
+        let Ok(Request::ProvideOtp { code }) = provide_otp() else {
+            unreachable!()
+        };
+        assert_eq!(
+            s.handle(provide_otp()),
+            Step::Tunnel(TunnelCommand::ProvideOtp { code })
+        );
+        assert_eq!(s.handle(subscribe()), Step::Subscribe);
+        assert_eq!(s.handle(provide_otp()), err(IpcError::Malformed));
     }
 }

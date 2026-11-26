@@ -832,3 +832,54 @@ fn window_failed_closes() {
     assert_eq!(kinds(&s.on_window_failed()), ["Close"]);
     assert!(s.on_state(&connected(P1)).is_empty());
 }
+
+// Task 018 T57, T58.
+
+fn awaiting(i: &str) -> TunnelState {
+    TunnelState::AwaitingOtp { profile_id: id(i) }
+}
+
+/// T57: `CodeRejected` shows its own failure line; its own `Connecting` that asked a code
+/// reopens with it.
+#[test]
+fn code_rejected_text_and_reopen() {
+    let mut s = PromptState::new();
+    s.open(&work(), Cause::CodeRejected);
+    let v = s.view().unwrap();
+    assert!(v.failed);
+    assert_eq!(v.failed_text, FAILED_CODE_TEXT);
+    assert_eq!(
+        FAILED_CODE_TEXT,
+        "The password or code was rejected — try again"
+    );
+    let mut s = seen(false);
+    assert!(s.on_state(&awaiting(P1)).is_empty());
+    assert!(s.connecting());
+    assert!(s.on_state(&connecting(P1)).is_empty());
+    assert_eq!(
+        kinds(&s.on_state(&exited(P1, ExitReason::AuthFailed))),
+        ["Show"]
+    );
+    let v = s.view().unwrap();
+    assert!(v.failed && v.field);
+    assert_eq!(v.failed_text, FAILED_CODE_TEXT);
+    // Without a code prompt: the 012 text.
+    let mut s = seen(false);
+    let _ = s.on_state(&exited(P1, ExitReason::AuthFailed));
+    assert_eq!(s.view().unwrap().failed_text, FAILED_TEXT);
+}
+
+/// T58: `AwaitingOtp` closes an editing prompt, counts as its own `Connecting`, and closes
+/// for another Profile.
+#[test]
+fn awaiting_otp_rows() {
+    let mut s = editing(false);
+    assert_eq!(kinds(&s.on_state(&awaiting(P1))), ["Close"]);
+    let mut s = in_flight(false);
+    assert!(s.on_state(&awaiting(P1)).is_empty());
+    assert!(s.connecting());
+    // Seen: an `Idle` now closes (it is not the start state re-sent).
+    assert_eq!(kinds(&s.on_state(&TunnelState::Idle {})), ["Close"]);
+    let mut s = in_flight(false);
+    assert_eq!(kinds(&s.on_state(&awaiting(P2))), ["Close"]);
+}

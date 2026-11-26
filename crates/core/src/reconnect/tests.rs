@@ -1262,3 +1262,126 @@ fn cancelled_drop_blocks_only_that_drop() {
     assert_eq!(r.feed(Input::Cancel), vec![]);
     assert_eq!(r.policy.cancelled(), marker);
 }
+
+// Task 018 T50–T54.
+
+fn awaiting_otp(id: ProfileId) -> TunnelState {
+    TunnelState::AwaitingOtp { profile_id: id }
+}
+
+/// A run in `Attempting{p, 1, sent}` after a network drop.
+fn attempting_sent() -> (Run, AttemptId) {
+    let mut r = Run::new();
+    r.drop_net();
+    let id = r.fire();
+    r.feed(Input::Outcome {
+        id,
+        outcome: AttemptOutcome::Sent,
+    });
+    r.state(&TunnelState::Connecting { profile_id: p() });
+    (r, id)
+}
+
+/// T50: `AwaitingOtp` of the attempted Profile pauses the policy.
+#[test]
+fn awaiting_pauses_attempt() {
+    let (mut r, _) = attempting_sent();
+    let before = r.policy.state().clone();
+    let failures = r.policy.failures;
+    assert_eq!(r.state(&awaiting_otp(p())), vec![]);
+    assert_eq!(*r.policy.state(), before);
+    assert_eq!(r.policy.failures, failures);
+    assert_eq!(r.policy.deadline(), None);
+    r.advance(Duration::from_secs(120));
+    assert_eq!(r.tick(), vec![]);
+    assert_eq!(*r.policy.state(), before);
+}
+
+/// T51: the code timing out, an unexpected prompt, or the dialog's Cancel give up with
+/// `OtpNeeded`.
+#[test]
+fn otp_endings_give_up() {
+    for reason in [ExitReason::OtpTimeout, ExitReason::UnexpectedPrompt] {
+        let (mut r, _) = attempting_sent();
+        r.state(&awaiting_otp(p()));
+        let at = r.wall;
+        assert_eq!(r.state(&exited(p(), reason.clone(), at, false)), vec![]);
+        assert_eq!(
+            *r.policy.state(),
+            State::GaveUp {
+                reason: GiveUpReason::OtpNeeded,
+                attempts: 1
+            },
+            "{reason:?}"
+        );
+    }
+    let (mut r, id) = attempting_sent();
+    r.state(&awaiting_otp(p()));
+    assert_eq!(r.feed(Input::OtpCancelled), vec![Effect::CancelAttempt(id)]);
+    assert_eq!(
+        *r.policy.state(),
+        State::GaveUp {
+            reason: GiveUpReason::OtpNeeded,
+            attempts: 1
+        }
+    );
+    // The Disconnect the Cancel sends leaves the give-up in place.
+    assert_eq!(r.state(&TunnelState::Disconnecting {}), vec![]);
+    assert_eq!(r.state(&TunnelState::Idle {}), vec![]);
+    assert!(matches!(r.policy.state(), State::GaveUp { .. }));
+}
+
+/// T52: the other `AwaitingOtp` and `OtpCancelled` rows.
+#[test]
+fn awaiting_other_rows() {
+    // Waiting + AwaitingOtp → Idle.
+    let mut r = Run::new();
+    r.drop_net();
+    assert_eq!(r.state(&awaiting_otp(p())), vec![]);
+    assert_eq!(*r.policy.state(), State::Idle);
+    // Attempting{p} + AwaitingOtp{q} → Idle.
+    let (mut r, _) = attempting_sent();
+    r.state(&awaiting_otp(q()));
+    assert_eq!(*r.policy.state(), State::Idle);
+    // GaveUp + AwaitingOtp → Idle.
+    let (mut r, _) = attempting_sent();
+    r.feed(Input::OtpCancelled);
+    r.state(&awaiting_otp(p()));
+    assert_eq!(*r.policy.state(), State::Idle);
+    // Idle + AwaitingOtp → nothing.
+    let mut r = Run::new();
+    assert_eq!(r.state(&awaiting_otp(p())), vec![]);
+    assert_eq!(*r.policy.state(), State::Idle);
+    // OtpCancelled in Idle / Waiting / GaveUp → nothing.
+    let mut r = Run::new();
+    assert_eq!(r.feed(Input::OtpCancelled), vec![]);
+    r.drop_net();
+    let before = r.policy.state().clone();
+    assert_eq!(r.feed(Input::OtpCancelled), vec![]);
+    assert_eq!(*r.policy.state(), before);
+}
+
+/// T53: a drop from `Connected` that ended for the code gives up at once.
+#[test]
+fn drop_with_otp_reason() {
+    for reason in [ExitReason::OtpTimeout, ExitReason::UnexpectedPrompt] {
+        let mut r = Run::new();
+        r.state(&connected(p()));
+        let at = r.wall;
+        assert_eq!(r.state(&exited(p(), reason.clone(), at, true)), vec![]);
+        assert_eq!(
+            *r.policy.state(),
+            State::GaveUp {
+                reason: GiveUpReason::OtpNeeded,
+                attempts: 0
+            }
+        );
+    }
+}
+
+/// T54: the give-up reason's text and kind.
+#[test]
+fn otp_needed_text() {
+    assert_eq!(GiveUpReason::OtpNeeded.text(), "code needed");
+    assert_eq!(GiveUpReason::OtpNeeded.kind(), "OtpNeeded");
+}

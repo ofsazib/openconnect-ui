@@ -35,6 +35,11 @@
 //! Every other line, a table line whose IP, pin or cookie is refused, and a shape read on the
 //! other stream or mode yields `None` and adds one to [`Parser::unrecognized_lines`]. Nothing
 //! here logs.
+//!
+//! A stderr [`OutputParser`] also feeds a [`PromptTracker`] (task 018): [`OutputParser::prompt_armed`]
+//! reports a partial line ending in `:` / `: `, and [`OutputParser::take_prompt`] turns it into
+//! [`Signal::Prompt`] and drops the reader's pending partial line, so the output after the
+//! answer starts a new line. A stdout parser has no tracker and is never armed.
 
 use std::fmt;
 use std::net::{IpAddr, Ipv6Addr};
@@ -42,6 +47,7 @@ use std::net::{IpAddr, Ipv6Addr};
 use secrecy::zeroize::Zeroize;
 
 use super::AuthInput;
+use super::prompt::{Prompt, PromptTracker};
 use crate::credentials::SessionCookie;
 use crate::profile::Fingerprint;
 
@@ -139,6 +145,8 @@ pub enum Signal {
     CookieRejected,
     /// openconnect printed the Session cookie of this login (`--printcookie`).
     SessionCookie(SessionCookie),
+    /// A partial stderr line ending in `:` / `: ` stayed unchanged for the stall time (task 018).
+    Prompt(Prompt),
 }
 
 impl Signal {
@@ -152,6 +160,7 @@ impl Signal {
             Self::AuthFailed => "AuthFailed",
             Self::CookieRejected => "CookieRejected",
             Self::SessionCookie(_) => "SessionCookie",
+            Self::Prompt(_) => "Prompt",
         }
     }
 }
@@ -180,6 +189,7 @@ impl fmt::Debug for Signal {
                 .finish(),
             Self::AuthFailed | Self::CookieRejected => f.write_str(self.kind()),
             Self::SessionCookie(c) => fmt::Debug::fmt(c, f),
+            Self::Prompt(p) => fmt::Debug::fmt(p, f),
         }
     }
 }
@@ -246,6 +256,13 @@ impl LineReader {
                 rest = &[];
             }
         }
+    }
+
+    /// Drops the pending partial line (wiped) and ends any discarding: the next byte starts a
+    /// new line.
+    pub fn discard_partial(&mut self) {
+        self.wipe();
+        self.discarding = false;
     }
 
     /// At EOF: hands on a pending line that had no `\n` (as [`LineEnd::Eof`]).
@@ -418,6 +435,7 @@ fn stderr_shape(text: &str, hint_before: bool) -> Option<Signal> {
 pub struct OutputParser {
     reader: LineReader,
     parser: Parser,
+    prompts: Option<PromptTracker>,
 }
 
 impl OutputParser {
@@ -433,11 +451,22 @@ impl OutputParser {
         Self {
             reader: LineReader::new(),
             parser: Parser::with_mode(stream, mode),
+            prompts: (stream == Stream::Stderr).then(PromptTracker::new),
         }
     }
 
-    /// Feeds one read chunk; returns the signals of the lines it completed, in order.
+    /// Feeds one read chunk; returns the signals of the lines it completed, in order. The
+    /// prompt tracker counts the chunk as read after the secret write began.
     pub fn feed(&mut self, bytes: &[u8]) -> Vec<Signal> {
+        self.feed_gated(bytes, true)
+    }
+
+    /// As [`OutputParser::feed`]; `secret_started` = the Helper had begun writing the secret
+    /// when the chunk was read (task 018).
+    pub fn feed_gated(&mut self, bytes: &[u8], secret_started: bool) -> Vec<Signal> {
+        if let Some(t) = &mut self.prompts {
+            t.feed(bytes, secret_started);
+        }
         let mut out = Vec::new();
         let parser = &mut self.parser;
         self.reader
@@ -452,6 +481,19 @@ impl OutputParser {
         self.reader
             .finish(|line, end| out = parser.line_ended(line, end));
         out
+    }
+
+    /// Whether a stderr partial line ends in `:` / `: ` (always `false` on stdout).
+    #[must_use]
+    pub fn prompt_armed(&self) -> bool {
+        self.prompts.as_ref().is_some_and(PromptTracker::armed)
+    }
+
+    /// The armed partial line as [`Signal::Prompt`], which ends that line; `None` when not armed.
+    pub fn take_prompt(&mut self) -> Option<Signal> {
+        let prompt = self.prompts.as_mut()?.take()?;
+        self.reader.discard_partial();
+        Some(Signal::Prompt(prompt))
     }
 
     /// See [`Parser::unrecognized_lines`].
@@ -1057,5 +1099,28 @@ mod tests {
                 prop_assert_eq!(r.capacity(), MAX_LINE);
             }
         }
+    }
+
+    /// T10 (stdout part), T12: a stdout parser is never armed; after a long stderr prompt is
+    /// taken, the next output starts a new line.
+    #[test]
+    fn prompt_take_ends_the_partial_line() {
+        let mut out = OutputParser::with_mode(Stream::Stdout, OutputMode::PrintCookie);
+        out.feed(b"Code: ");
+        assert!(!out.prompt_armed());
+        assert!(out.take_prompt().is_none());
+
+        let mut err = OutputParser::with_mode(Stream::Stderr, OutputMode::PrintCookie);
+        let mut long = vec![b'a'; 10 * 1024];
+        long.extend_from_slice(b"code: ");
+        assert!(err.feed_gated(&long, true).is_empty());
+        assert!(err.prompt_armed());
+        match err.take_prompt() {
+            Some(Signal::Prompt(p)) => assert_eq!(p.label.as_str(), "a".repeat(80)),
+            other => panic!("not a prompt: {other:?}"),
+        }
+        assert!(!err.prompt_armed());
+        let got = err.feed(b"Configured as 10.0.0.5, with SSL\n");
+        assert_eq!(got, vec![Signal::Connected { ip: ip("10.0.0.5") }]);
     }
 }

@@ -376,3 +376,98 @@ fn note_id_round_trip() {
     assert_eq!(MenuId::parse("note"), Some(MenuId::Note));
     assert_eq!(MenuId::Note.to_string(), "note");
 }
+
+// Task 018 T56, T59, T60.
+
+fn awaiting(i: &str) -> TunnelState {
+    TunnelState::AwaitingOtp { profile_id: id(i) }
+}
+
+/// T56: an `AuthFailed` after the run asked a code asks with `CodeRejected`; without one,
+/// `AuthFailed`; a reconnect give-up after a code prompt too.
+#[test]
+fn code_rejected_cause() {
+    let (mut m, t) = sent_and_connecting();
+    assert!(m.on_state(awaiting(P1), t, 0).is_empty());
+    assert!(m.on_state(connecting(P1), t, 0).is_empty());
+    assert_eq!(
+        m.on_state(exited(P1, ExitReason::AuthFailed), t, 0),
+        ask(P1, Cause::CodeRejected)
+    );
+    let (mut m, t) = sent_and_connecting();
+    assert_eq!(
+        m.on_state(exited(P1, ExitReason::AuthFailed), t, 0),
+        ask(P1, Cause::AuthFailed)
+    );
+    // Source 3 after a code prompt.
+    let (mut m, t) = idle();
+    m.on_state(awaiting(P1), t, 0);
+    m.on_state(exited(P1, ExitReason::AuthFailed), t, 0);
+    assert_eq!(
+        m.on_reconnect(Some(gave_up(GiveUpReason::AuthFailed, 1))),
+        ask(P1, Cause::CodeRejected)
+    );
+    // `Connected` clears it.
+    let (mut m, t) = idle();
+    m.on_state(awaiting(P1), t, 0);
+    m.on_state(connected(P1), t, 0);
+    m.on_state(exited(P1, ExitReason::AuthFailed), t, 0);
+    assert_eq!(
+        m.on_reconnect(Some(gave_up(GiveUpReason::AuthFailed, 1))),
+        ask(P1, Cause::AuthFailed)
+    );
+    assert_eq!(Cause::CodeRejected.kind(), "code_rejected");
+}
+
+/// T59: the status line, icon and items while `AwaitingOtp`; it is a fresh state of the click.
+#[test]
+fn awaiting_status_and_items() {
+    let (mut m, t) = idle();
+    let c = click_p1(&mut m, t);
+    m.on_state(awaiting(P1), t, 0);
+    assert!(m.on_connect_outcome(c, ConnectOutcome::Sent).is_empty());
+    assert_eq!(m.pending(), None, "AwaitingOtp is fresh for the click");
+    let v = m.view(t);
+    assert_eq!(v.status, "Waiting for code — Work");
+    assert_eq!(v.icon, IconKind::Connecting);
+    let (enabled, checked, label) = v.item(MenuId::Profile(id(P1))).unwrap();
+    assert!(enabled && checked);
+    assert_eq!(label, "Disconnect Work");
+    assert!(!v.item(MenuId::Profile(id(P2))).unwrap().0);
+    assert_eq!(m.active_profile(), Some(id(P1)));
+    // Wins over a reconnect view.
+    m.on_reconnect(Some(ReconnectView::Attempting {
+        profile_id: id(P1),
+        attempt: 2,
+    }));
+    assert_eq!(m.view(t).status, "Waiting for code — Work");
+    // Unknown Profile.
+    let (mut m, t) = idle();
+    m.on_state(awaiting(UNKNOWN), t, 0);
+    assert_eq!(m.view(t).status, "Waiting for code — unknown Profile");
+    // Cancel: a fresh click id, no pending click.
+    let (mut m, t) = idle();
+    m.on_state(awaiting(P1), t, 0);
+    match m.otp_cancel(id(P1)).as_slice() {
+        [Effect::CancelOtp(p, _)] => assert_eq!(*p, id(P1)),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(m.pending(), None);
+}
+
+/// T60: no label reaches the menu; the two new reasons' texts.
+#[test]
+fn label_never_in_menu() {
+    let (mut m, t) = idle();
+    m.on_state(awaiting(P1), t, 0);
+    let v = m.view(t);
+    let text = format!("{v:?}");
+    assert!(!text.contains("PLANTED-label"), "{text}");
+    assert_eq!(
+        reason_text(&ExitReason::UnexpectedPrompt),
+        "server asked for more than a code"
+    );
+    assert_eq!(reason_text(&ExitReason::OtpTimeout), "code timed out");
+    m.on_state(exited(P1, ExitReason::OtpTimeout), t, 0);
+    assert_eq!(m.view(t).status, "Error: code timed out");
+}

@@ -40,6 +40,12 @@ pub enum ExitReason {
     },
     /// The server rejected the Session cookie.
     CookieRejected,
+    /// openconnect asked for a field the Helper does not answer (a second prompt, a prompt of
+    /// another kind than a code, a prompt in a cookie run; task 018); the Helper tore it down.
+    UnexpectedPrompt,
+    /// No `ProvideOtp` arrived within 60 s of the code prompt (task 018); the Helper tore it
+    /// down.
+    OtpTimeout,
     /// It printed none of the above before ending.
     Exited {
         /// How it ended.
@@ -56,6 +62,8 @@ impl ExitReason {
             Self::CertUntrusted { .. } => "CertUntrusted",
             Self::CertMismatch { .. } => "CertMismatch",
             Self::CookieRejected => "CookieRejected",
+            Self::UnexpectedPrompt => "UnexpectedPrompt",
+            Self::OtpTimeout => "OtpTimeout",
             Self::Exited { .. } => "Exited",
         }
     }
@@ -72,7 +80,9 @@ impl fmt::Debug for ExitReason {
                 .debug_struct("Exited")
                 .field("code_or_signal", code_or_signal)
                 .finish(),
-            Self::AuthFailed | Self::CookieRejected => f.write_str(self.kind()),
+            Self::AuthFailed | Self::CookieRejected | Self::UnexpectedPrompt | Self::OtpTimeout => {
+                f.write_str(self.kind())
+            }
         }
     }
 }
@@ -99,7 +109,13 @@ pub enum TunnelState {
         /// When that line was read, in seconds since the Unix epoch.
         since: u64,
     },
-    /// A teardown (`Disconnect` or Helper shutdown) is in progress.
+    /// openconnect asked for a one-time code and waits for `ProvideOtp` (task 018).
+    AwaitingOtp {
+        /// The Profile being connected.
+        profile_id: ProfileId,
+    },
+    /// A teardown (`Disconnect`, Helper shutdown, or a Helper-side teardown of task 018) is in
+    /// progress.
     Disconnecting {},
     /// openconnect ended without a `Disconnect`; `Status` reports it once, then `Idle`.
     Exited {
@@ -123,6 +139,7 @@ impl TunnelState {
             Self::Idle {} => "Idle",
             Self::Connecting { .. } => "Connecting",
             Self::Connected { .. } => "Connected",
+            Self::AwaitingOtp { .. } => "AwaitingOtp",
             Self::Disconnecting {} => "Disconnecting",
             Self::Exited { .. } => "Exited",
         }
@@ -133,8 +150,8 @@ impl fmt::Debug for TunnelState {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Idle {} | Self::Disconnecting {} => f.write_str(self.kind()),
-            Self::Connecting { profile_id } => f
-                .debug_struct("Connecting")
+            Self::Connecting { profile_id } | Self::AwaitingOtp { profile_id } => f
+                .debug_struct(self.kind())
                 .field("profile_id", profile_id)
                 .finish(),
             Self::Connected {
@@ -207,6 +224,9 @@ pub enum TunnelError {
     /// openconnect could not be started, or its stdin could not be written.
     #[error("openconnect could not be started")]
     SpawnFailed,
+    /// A `ProvideOtp` while the Tunnel is not `AwaitingOtp` (task 018); nothing was written.
+    #[error("no code is asked for")]
+    NotAwaitingOtp,
 }
 
 #[cfg(test)]

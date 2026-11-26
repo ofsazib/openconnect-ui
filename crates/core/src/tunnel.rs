@@ -21,19 +21,36 @@
 //! `Connecting`; `Running` with one → `Connected`; `Stopping` → `Disconnecting`; `Exited`. After
 //! each input whose transition changes the wire state, [`Machine::handle`] returns
 //! [`Effect::Publish`] with the new state as its last effect, and only then.
+//!
+//! The code prompt (task 018). A `Connect` carries its [`AuthInput`]. `Signal::Prompt` is
+//! answered in exactly one cell: `Running` of a password run with no prompt yet, no failure
+//! signal recorded and no address, and a prompt of kind [`PromptKind::Code`] whose line was not
+//! read before the secret write began → `RequestOtp { profile_id, label }`, `SetOtpTimer`, wire
+//! state `AwaitingOtp`. Every other prompt in `Running` starts a Helper-side teardown (`Stopping`
+//! with an exit reason: the recorded failure, else `UnexpectedPrompt`) that ends `Exited { reason }`
+//! instead of `Idle`; a prompt in `Starting` marks the run, which is torn down the same way once
+//! started; `Stopping`, `Idle` and `Exited` ignore it. `ProvideOtp` is taken only in
+//! `AwaitingOtp` (`CancelOtpTimer`, `WriteOtp`, reply `Connecting`, wire state back to
+//! `Connecting`); anywhere else it gets `Refused { NotAwaitingOtp }`. `OtpDeadline` in
+//! `AwaitingOtp` tears down with `OtpTimeout`; anywhere else it changes nothing. Leaving
+//! `AwaitingOtp` by `Disconnect`, `Shutdown` or the child's exit adds `CancelOtpTimer`.
 
 use std::net::IpAddr;
 use std::time::Duration;
 
 use crate::credentials::SessionCookie;
+use crate::ipc::OtpLabel;
 use crate::ipc::{
     ExitKind, ExitReason, Reply, Teardown, TunnelError, TunnelState, UnavailableReason,
 };
-use crate::openconnect::Signal;
+use crate::openconnect::{AuthInput, PromptKind, Signal};
 use crate::profile::ProfileId;
 
 /// How long the teardown waits after SIGINT before sending SIGTERM.
 pub const SIGINT_WAIT: Duration = Duration::from_secs(10);
+
+/// How long the Helper waits for `ProvideOtp` after the code prompt (task 018).
+pub const OTP_WAIT: Duration = Duration::from_secs(60);
 
 /// How long the teardown waits after SIGTERM before sending SIGKILL.
 pub const SIGTERM_WAIT: Duration = Duration::from_secs(5);
@@ -66,7 +83,8 @@ impl Stage {
 /// How the start of a `Connect` ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StartResult {
-    /// openconnect runs: the secret and `\n` were written, stdin closed.
+    /// openconnect runs: the secret and `\n` were written (stdin closed for a cookie run, held
+    /// for a password run's one OTP answer).
     Started,
     /// `verify()` refused.
     Unavailable(UnavailableReason),
@@ -85,6 +103,8 @@ pub enum Input {
         ticket: Ticket,
         /// The Profile.
         profile_id: ProfileId,
+        /// Which secret openconnect reads (task 018: only a password run is asked a code).
+        auth: AuthInput,
     },
     /// A `Disconnect`.
     Disconnect {
@@ -109,6 +129,13 @@ pub enum Input {
     },
     /// The teardown timer for this stage ran out.
     Deadline(Stage),
+    /// A `ProvideOtp` (task 018); the code stays with the actor.
+    ProvideOtp {
+        /// The caller.
+        ticket: Ticket,
+    },
+    /// The code prompt's timer ran out (task 018).
+    OtpDeadline,
     /// openconnect printed a line the parser recognized.
     Signal {
         /// What it means.
@@ -142,6 +169,19 @@ pub enum Effect {
     ShutdownDone,
     /// The wire state changed to this: send it to the subscribers.
     Publish(TunnelState),
+    /// openconnect asks for a one-time code: send `OtpRequested` to the subscribers (task 018).
+    RequestOtp {
+        /// The Profile the Tunnel runs.
+        profile_id: ProfileId,
+        /// The prompt's label.
+        label: OtpLabel,
+    },
+    /// Write the parked code and `\n` to openconnect's stdin, then close it (task 018).
+    WriteOtp,
+    /// Arm the code prompt's timer (task 018).
+    SetOtpTimer,
+    /// Disarm the code prompt's timer (task 018).
+    CancelOtpTimer,
     /// openconnect printed this Session cookie for the running Profile: send it to the
     /// subscribers as `CookieIssued`, then drop it.
     IssueCookie {
@@ -150,6 +190,14 @@ pub enum Effect {
         /// The cookie.
         cookie: SessionCookie,
     },
+}
+
+/// Where a run stands with the code prompt (task 018).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Otp {
+    None,
+    Awaiting,
+    Answered,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -161,17 +209,22 @@ enum Phase {
         waiters: Vec<Ticket>,
         shutdown: bool,
         failed: bool,
+        auth: AuthInput,
+        prompted: bool,
     },
     Running {
         profile_id: ProfileId,
         link: Option<(IpAddr, u64)>,
         failure: Option<ExitReason>,
+        auth: AuthInput,
+        otp: Otp,
     },
     Stopping {
         profile_id: ProfileId,
         stage: Stage,
         waiters: Vec<Ticket>,
         shutdown: bool,
+        exit: Option<(ExitReason, bool)>,
     },
     Exited {
         profile_id: ProfileId,
@@ -244,13 +297,22 @@ impl Machine {
         let phase = std::mem::replace(&mut self.phase, Phase::Idle);
         let (next, effects) = match (phase, input) {
             // Connect.
-            (Phase::Idle | Phase::Exited { .. }, Input::Connect { ticket, profile_id }) => (
+            (
+                Phase::Idle | Phase::Exited { .. },
+                Input::Connect {
+                    ticket,
+                    profile_id,
+                    auth,
+                },
+            ) => (
                 Phase::Starting {
                     profile_id,
                     connector: ticket,
                     waiters: Vec::new(),
                     shutdown: false,
                     failed: false,
+                    auth,
+                    prompted: false,
                 },
                 vec![Effect::Start],
             ),
@@ -267,16 +329,20 @@ impl Machine {
                     waiters,
                     shutdown,
                     failed: false,
+                    auth,
+                    prompted,
                 },
                 Input::StartFinished(StartResult::Started),
             ) => {
                 let mut effects = vec![reply(connector, Reply::Connecting { profile_id })];
-                if waiters.is_empty() && !shutdown {
+                if waiters.is_empty() && !shutdown && !prompted {
                     (
                         Phase::Running {
                             profile_id,
                             link: None,
                             failure: None,
+                            auth,
+                            otp: Otp::None,
                         },
                         effects,
                     )
@@ -289,6 +355,7 @@ impl Machine {
                             stage: Stage::Int,
                             waiters,
                             shutdown,
+                            exit: prompted.then_some((ExitReason::UnexpectedPrompt, false)),
                         },
                         effects,
                     )
@@ -326,6 +393,8 @@ impl Machine {
                     waiters,
                     shutdown,
                     failed: false,
+                    auth,
+                    prompted,
                 },
                 Input::StartFinished(StartResult::StdinFailed),
             ) => (
@@ -335,6 +404,8 @@ impl Machine {
                     waiters,
                     shutdown,
                     failed: true,
+                    auth,
+                    prompted,
                 },
                 vec![
                     refused(connector, TunnelError::SpawnFailed),
@@ -370,15 +441,25 @@ impl Machine {
             }
 
             // Disconnect.
-            (Phase::Running { profile_id, .. }, Input::Disconnect { ticket }) => (
-                Phase::Stopping {
-                    profile_id,
-                    stage: Stage::Int,
-                    waiters: vec![ticket],
-                    shutdown: false,
+            (
+                Phase::Running {
+                    profile_id, otp, ..
                 },
-                vec![Effect::Signal(Stage::Int), Effect::SetTimer(Stage::Int)],
-            ),
+                Input::Disconnect { ticket },
+            ) => {
+                let mut effects = cancel_otp_timer(otp);
+                effects.extend([Effect::Signal(Stage::Int), Effect::SetTimer(Stage::Int)]);
+                (
+                    Phase::Stopping {
+                        profile_id,
+                        stage: Stage::Int,
+                        waiters: vec![ticket],
+                        shutdown: false,
+                        exit: None,
+                    },
+                    effects,
+                )
+            }
             (
                 Phase::Starting {
                     profile_id,
@@ -386,6 +467,8 @@ impl Machine {
                     mut waiters,
                     shutdown,
                     failed,
+                    auth,
+                    prompted,
                 },
                 Input::Disconnect { ticket },
             ) => {
@@ -397,6 +480,8 @@ impl Machine {
                         waiters,
                         shutdown,
                         failed,
+                        auth,
+                        prompted,
                     },
                     vec![],
                 )
@@ -407,6 +492,7 @@ impl Machine {
                     stage,
                     mut waiters,
                     shutdown,
+                    exit,
                 },
                 Input::Disconnect { ticket },
             ) => {
@@ -417,6 +503,7 @@ impl Machine {
                         stage,
                         waiters,
                         shutdown,
+                        exit,
                     },
                     vec![],
                 )
@@ -431,6 +518,8 @@ impl Machine {
                     profile_id,
                     failure,
                     link,
+                    otp,
+                    ..
                 },
                 Input::ChildExited {
                     kind: code_or_signal,
@@ -443,16 +532,17 @@ impl Machine {
                     at,
                     was_connected: link.is_some(),
                 },
-                vec![],
+                cancel_otp_timer(otp),
             ),
             (
                 Phase::Stopping {
+                    profile_id,
                     stage,
                     waiters,
                     shutdown,
-                    ..
+                    exit,
                 },
-                Input::ChildExited { .. },
+                Input::ChildExited { at, .. },
             ) => {
                 let mut effects = vec![Effect::CancelTimer];
                 effects.extend(waiters.iter().map(|&t| {
@@ -466,7 +556,16 @@ impl Machine {
                 if shutdown {
                     effects.push(Effect::ShutdownDone);
                 }
-                (Phase::Idle, effects)
+                let next = match exit {
+                    Some((reason, was_connected)) => Phase::Exited {
+                        profile_id,
+                        reason,
+                        at,
+                        was_connected,
+                    },
+                    None => Phase::Idle,
+                };
+                (next, effects)
             }
 
             // Teardown deadlines.
@@ -476,6 +575,7 @@ impl Machine {
                     stage: Stage::Int,
                     waiters,
                     shutdown,
+                    exit,
                 },
                 Input::Deadline(Stage::Int),
             ) => (
@@ -484,6 +584,7 @@ impl Machine {
                     stage: Stage::Term,
                     waiters,
                     shutdown,
+                    exit,
                 },
                 vec![Effect::Signal(Stage::Term), Effect::SetTimer(Stage::Term)],
             ),
@@ -493,6 +594,7 @@ impl Machine {
                     stage: Stage::Term,
                     waiters,
                     shutdown,
+                    exit,
                 },
                 Input::Deadline(Stage::Term),
             ) => (
@@ -501,6 +603,7 @@ impl Machine {
                     stage: Stage::Kill,
                     waiters,
                     shutdown,
+                    exit,
                 },
                 vec![Effect::Signal(Stage::Kill), Effect::WarnKilled],
             ),
@@ -519,21 +622,33 @@ impl Machine {
             (p @ (Phase::Idle | Phase::Exited { .. }), Input::Shutdown) => {
                 (p, vec![Effect::ShutdownDone])
             }
-            (Phase::Running { profile_id, .. }, Input::Shutdown) => (
-                Phase::Stopping {
-                    profile_id,
-                    stage: Stage::Int,
-                    waiters: Vec::new(),
-                    shutdown: true,
+            (
+                Phase::Running {
+                    profile_id, otp, ..
                 },
-                vec![Effect::Signal(Stage::Int), Effect::SetTimer(Stage::Int)],
-            ),
+                Input::Shutdown,
+            ) => {
+                let mut effects = cancel_otp_timer(otp);
+                effects.extend([Effect::Signal(Stage::Int), Effect::SetTimer(Stage::Int)]);
+                (
+                    Phase::Stopping {
+                        profile_id,
+                        stage: Stage::Int,
+                        waiters: Vec::new(),
+                        shutdown: true,
+                        exit: None,
+                    },
+                    effects,
+                )
+            }
             (
                 Phase::Starting {
                     profile_id,
                     connector,
                     waiters,
                     failed,
+                    auth,
+                    prompted,
                     ..
                 },
                 Input::Shutdown,
@@ -544,6 +659,8 @@ impl Machine {
                     waiters,
                     shutdown: true,
                     failed,
+                    auth,
+                    prompted,
                 },
                 vec![],
             ),
@@ -552,6 +669,7 @@ impl Machine {
                     profile_id,
                     stage,
                     waiters,
+                    exit,
                     ..
                 },
                 Input::Shutdown,
@@ -561,8 +679,122 @@ impl Machine {
                     stage,
                     waiters,
                     shutdown: true,
+                    exit,
                 },
                 vec![],
+            ),
+
+            // The code prompt (task 018).
+            (
+                Phase::Running {
+                    profile_id,
+                    link,
+                    failure,
+                    auth,
+                    otp,
+                },
+                Input::Signal {
+                    signal: Signal::Prompt(prompt),
+                    ..
+                },
+            ) => {
+                let first_code_prompt = auth == AuthInput::Password
+                    && otp == Otp::None
+                    && failure.is_none()
+                    && link.is_none()
+                    && !prompt.before_secret;
+                match prompt.kind {
+                    PromptKind::Code if first_code_prompt => (
+                        Phase::Running {
+                            profile_id,
+                            link,
+                            failure,
+                            auth,
+                            otp: Otp::Awaiting,
+                        },
+                        vec![
+                            Effect::RequestOtp {
+                                profile_id,
+                                label: prompt.label,
+                            },
+                            Effect::SetOtpTimer,
+                        ],
+                    ),
+                    // Every other kind or cell refuses (Guard 1's default branch).
+                    _ => self_teardown(
+                        profile_id,
+                        link.is_some(),
+                        failure.unwrap_or(ExitReason::UnexpectedPrompt),
+                        otp,
+                    ),
+                }
+            }
+            (
+                Phase::Starting {
+                    profile_id,
+                    connector,
+                    waiters,
+                    shutdown,
+                    failed,
+                    auth,
+                    ..
+                },
+                Input::Signal {
+                    signal: Signal::Prompt(_),
+                    ..
+                },
+            ) => (
+                Phase::Starting {
+                    profile_id,
+                    connector,
+                    waiters,
+                    shutdown,
+                    failed,
+                    auth,
+                    prompted: true,
+                },
+                vec![],
+            ),
+            (
+                Phase::Running {
+                    profile_id,
+                    link,
+                    failure,
+                    auth,
+                    otp: Otp::Awaiting,
+                },
+                Input::ProvideOtp { ticket },
+            ) => (
+                Phase::Running {
+                    profile_id,
+                    link,
+                    failure,
+                    auth,
+                    otp: Otp::Answered,
+                },
+                vec![
+                    Effect::CancelOtpTimer,
+                    Effect::WriteOtp,
+                    reply(ticket, Reply::Connecting { profile_id }),
+                ],
+            ),
+            (p, Input::ProvideOtp { ticket }) => {
+                (p, vec![refused(ticket, TunnelError::NotAwaitingOtp)])
+            }
+            (
+                Phase::Running {
+                    profile_id,
+                    link,
+                    otp: Otp::Awaiting,
+                    ..
+                },
+                Input::OtpDeadline,
+            ) => self_teardown(
+                profile_id,
+                link.is_some(),
+                ExitReason::OtpTimeout,
+                // The timer has fired: nothing to cancel.
+                Otp::None,
             ),
 
             // openconnect's signals: only `Running` takes them.
@@ -571,6 +803,8 @@ impl Machine {
                     profile_id,
                     link,
                     failure,
+                    auth,
+                    otp,
                 },
                 Input::Signal {
                     signal: Signal::SessionCookie(cookie),
@@ -581,6 +815,8 @@ impl Machine {
                     profile_id,
                     link,
                     failure,
+                    auth,
+                    otp,
                 },
                 vec![Effect::IssueCookie { profile_id, cookie }],
             ),
@@ -589,30 +825,29 @@ impl Machine {
                     profile_id,
                     link,
                     failure,
+                    auth,
+                    otp,
                 },
                 Input::Signal { signal, at },
             ) => {
-                let next = match (signal, failure) {
-                    (Signal::Connected { ip }, failure) => Phase::Running {
-                        profile_id,
-                        link: Some((ip, at)),
-                        failure,
-                    },
-                    (signal, None) => Phase::Running {
-                        profile_id,
-                        link,
-                        failure: reason_of(signal),
-                    },
+                let (link, failure) = match (signal, failure) {
+                    (Signal::Connected { ip }, failure) => (Some((ip, at)), failure),
+                    (signal, None) => (link, reason_of(signal)),
                     (_, Some(first)) => {
                         self.ignored_signals = self.ignored_signals.saturating_add(1);
-                        Phase::Running {
-                            profile_id,
-                            link,
-                            failure: Some(first),
-                        }
+                        (link, Some(first))
                     }
                 };
-                (next, vec![])
+                (
+                    Phase::Running {
+                        profile_id,
+                        link,
+                        failure,
+                        auth,
+                        otp,
+                    },
+                    vec![],
+                )
             }
             (p, Input::Signal { .. }) => {
                 self.ignored_signals = self.ignored_signals.saturating_add(1);
@@ -620,19 +855,53 @@ impl Machine {
             }
 
             // Everything else (stale deadlines, start results or exits in another phase): ignored.
-            (p, Input::Deadline(_) | Input::StartFinished(_) | Input::ChildExited { .. }) => {
-                (p, vec![])
-            }
+            (
+                p,
+                Input::Deadline(_)
+                | Input::StartFinished(_)
+                | Input::ChildExited { .. }
+                | Input::OtpDeadline,
+            ) => (p, vec![]),
         };
         self.phase = next;
         effects
     }
 }
 
+/// `CancelOtpTimer` when a code is asked for, else nothing.
+fn cancel_otp_timer(otp: Otp) -> Vec<Effect> {
+    if otp == Otp::Awaiting {
+        vec![Effect::CancelOtpTimer]
+    } else {
+        Vec::new()
+    }
+}
+
+/// A Helper-side teardown of a running child (task 018): it ends `Exited { reason }`.
+fn self_teardown(
+    profile_id: ProfileId,
+    was_connected: bool,
+    reason: ExitReason,
+    otp: Otp,
+) -> (Phase, Vec<Effect>) {
+    let mut effects = cancel_otp_timer(otp);
+    effects.extend([Effect::Signal(Stage::Int), Effect::SetTimer(Stage::Int)]);
+    (
+        Phase::Stopping {
+            profile_id,
+            stage: Stage::Int,
+            waiters: Vec::new(),
+            shutdown: false,
+            exit: Some((reason, was_connected)),
+        },
+        effects,
+    )
+}
+
 /// The `Exited` reason a failure signal sets; `None` for `Connected` (closed: no default arm).
 fn reason_of(signal: Signal) -> Option<ExitReason> {
     match signal {
-        Signal::Connected { .. } | Signal::SessionCookie(_) => None,
+        Signal::Connected { .. } | Signal::SessionCookie(_) | Signal::Prompt(_) => None,
         Signal::AuthFailed => Some(ExitReason::AuthFailed),
         Signal::CookieRejected => Some(ExitReason::CookieRejected),
         Signal::CertUntrusted { pin } => Some(ExitReason::CertUntrusted { pin }),
@@ -643,6 +912,13 @@ fn reason_of(signal: Signal) -> Option<ExitReason> {
 fn state_of(phase: &Phase) -> TunnelState {
     match phase {
         Phase::Idle => TunnelState::Idle {},
+        Phase::Running {
+            profile_id,
+            otp: Otp::Awaiting,
+            ..
+        } => TunnelState::AwaitingOtp {
+            profile_id: *profile_id,
+        },
         Phase::Starting { profile_id, .. }
         | Phase::Running {
             profile_id,
@@ -683,6 +959,10 @@ fn not_connected(waiters: &[Ticket]) -> Vec<Effect> {
 }
 
 #[cfg(test)]
+#[path = "tunnel_otp_tests.rs"]
+mod otp_tests;
+
+#[cfg(test)]
 mod tests {
     use proptest::prelude::*;
 
@@ -711,6 +991,7 @@ mod tests {
         Input::Connect {
             ticket: t,
             profile_id: id(),
+            auth: AuthInput::Password,
         }
     }
 
@@ -1295,7 +1576,10 @@ mod tests {
                     Some(Signal::CertUntrusted { pin: pin.clone() })
                 }
                 ExitReason::CertMismatch { pin } => Some(Signal::CertMismatch { pin: pin.clone() }),
-                ExitReason::Exited { .. } => None,
+                // Not in `every_reason` (Helper-side teardowns, task 018's tests).
+                ExitReason::Exited { .. }
+                | ExitReason::UnexpectedPrompt
+                | ExitReason::OtpTimeout => None,
             } {
                 m.handle(sig(s, 1));
             }

@@ -14,6 +14,7 @@ use serde::de::{self, DeserializeSeed, Deserializer, IgnoredAny, MapAccess, Visi
 use serde::{Deserialize, Serialize};
 
 use super::IpcError;
+use super::otp::{OtpCode, OtpLabel};
 use super::secret::Secret;
 use super::tunnel::{Teardown, TunnelError, TunnelState};
 use super::wire::ProfileWire;
@@ -21,13 +22,14 @@ use crate::credentials::SessionCookie;
 use crate::profile::ProfileId;
 
 /// The `type` names of [`Request`], used to tell an unknown command from a malformed frame.
-pub const KNOWN_REQUESTS: [&str; 6] = [
+pub const KNOWN_REQUESTS: [&str; 7] = [
     "Hello",
     "Ping",
     "Connect",
     "Disconnect",
     "Status",
     "Subscribe",
+    "ProvideOtp",
 ];
 
 /// A message from the Agent to the Helper. `Serialize` writes `type` first; decoding is
@@ -53,8 +55,15 @@ pub enum Request {
     Disconnect {},
     /// Asks for the Tunnel's state.
     Status {},
-    /// Turns the connection into a stream of `StateChanged` and `CookieIssued` (task 008) events.
+    /// Turns the connection into a stream of `StateChanged`, `CookieIssued` (task 008) and
+    /// `OtpRequested` (task 018) events.
     Subscribe {},
+    /// Answers the gateway's one-time code prompt (task 018); accepted only while the Tunnel is
+    /// `AwaitingOtp`.
+    ProvideOtp {
+        /// The code openconnect reads on stdin.
+        code: OtpCode,
+    },
 }
 
 /// A message from the Helper to the Agent.
@@ -98,6 +107,14 @@ pub enum Reply {
         profile_id: ProfileId,
         /// The cookie.
         cookie: SessionCookie,
+    },
+    /// An event of a `Subscribe` stream (task 018): openconnect asks for a one-time code for
+    /// the running Profile; the Tunnel is `AwaitingOtp`. `label` is the field's filtered text.
+    OtpRequested {
+        /// The Profile the Tunnel runs.
+        profile_id: ProfileId,
+        /// The prompt's label.
+        label: OtpLabel,
     },
     /// Refuses a Tunnel command; the connection stays open.
     Refused {
@@ -190,6 +207,7 @@ enum Kind {
     Disconnect,
     Status,
     Subscribe,
+    ProvideOtp,
 }
 
 impl Kind {
@@ -201,6 +219,7 @@ impl Kind {
             "Disconnect" => Some(Self::Disconnect),
             "Status" => Some(Self::Status),
             "Subscribe" => Some(Self::Subscribe),
+            "ProvideOtp" => Some(Self::ProvideOtp),
             _ => None,
         }
     }
@@ -265,6 +284,12 @@ struct ConnectBody {
     secret: Secret,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ProvideOtpBody {
+    code: OtpCode,
+}
+
 /// Decodes one request object: `Ok(None)` = a well-formed object naming an unknown command.
 struct RequestSeed;
 
@@ -317,6 +342,10 @@ impl<'de> Visitor<'de> for RequestSeed {
             Kind::Subscribe => {
                 EmptyBody::deserialize(body)?;
                 Request::Subscribe {}
+            }
+            Kind::ProvideOtp => {
+                let ProvideOtpBody { code } = ProvideOtpBody::deserialize(body)?;
+                Request::ProvideOtp { code }
             }
         }))
     }
@@ -1315,6 +1344,9 @@ mod tests {
             proptest::strategy::LazyJust::new(|| Request::Disconnect {}),
             proptest::strategy::LazyJust::new(|| Request::Status {}),
             proptest::strategy::LazyJust::new(|| Request::Subscribe {}),
+            "[!-~]{1,64}".prop_map(|c| Request::ProvideOtp {
+                code: OtpCode::parse(c.into()).unwrap()
+            }),
             (any_profile(), any_password()).prop_map(|(profile, pw)| Request::Connect {
                 profile,
                 secret: Secret::Password(super::super::WirePassword::parse(pw.into()).unwrap()),
@@ -1342,6 +1374,8 @@ mod tests {
         prop_oneof![
             Just(ExitReason::AuthFailed),
             Just(ExitReason::CookieRejected),
+            Just(ExitReason::UnexpectedPrompt),
+            Just(ExitReason::OtpTimeout),
             any_pin().prop_map(|pin| ExitReason::CertUntrusted { pin }),
             any_pin().prop_map(|pin| ExitReason::CertMismatch { pin }),
             any_exit().prop_map(|code_or_signal| ExitReason::Exited { code_or_signal }),
@@ -1353,6 +1387,7 @@ mod tests {
             Just(TunnelState::Idle {}),
             Just(TunnelState::Disconnecting {}),
             any_profile_id().prop_map(|profile_id| TunnelState::Connecting { profile_id }),
+            any_profile_id().prop_map(|profile_id| TunnelState::AwaitingOtp { profile_id }),
             (any_profile_id(), any::<std::net::IpAddr>(), any::<u64>()).prop_map(
                 |(profile_id, ip, since)| TunnelState::Connected {
                     profile_id,
@@ -1377,6 +1412,7 @@ mod tests {
             Just(TunnelError::AlreadyConnected),
             Just(TunnelError::NotConnected),
             Just(TunnelError::SpawnFailed),
+            Just(TunnelError::NotAwaitingOtp),
             proptest::sample::select(vec![
                 R::Pin,
                 R::VersionSpawn,
@@ -1403,6 +1439,10 @@ mod tests {
             any_state().prop_map(|state| Reply::Status { state }),
             any_state().prop_map(|state| Reply::StateChanged { state }),
             any_tunnel_error().prop_map(|error| Reply::Refused { error }),
+            (any_profile_id(), "[ -~]{0,79}").prop_map(|(profile_id, l)| Reply::OtpRequested {
+                profile_id,
+                label: OtpLabel::from_line(format!("{l}:").as_bytes()).unwrap(),
+            }),
         ]
     }
 
@@ -1427,5 +1467,105 @@ mod tests {
         fn proptest_version_display_round_trip(version in any_version()) {
             prop_assert_eq!(version.to_string().parse::<Version>(), Ok(version));
         }
+    }
+
+    /// T15 (task 018): `ProvideOtp` decodes only with exactly one valid `code`.
+    #[test]
+    fn provide_otp_decode() {
+        assert_eq!(KNOWN_REQUESTS.len(), 7);
+        match decode_request(br#"{"type":"ProvideOtp","code":"123456"}"#) {
+            Ok(Request::ProvideOtp { code }) => {
+                assert_eq!(secrecy::ExposeSecret::expose_secret(&code), "123456");
+            }
+            other => panic!("{other:?}"),
+        }
+        let a65 = "a".repeat(65);
+        let bad: Vec<String> = vec![
+            r#"{"type":"ProvideOtp"}"#.into(),
+            r#"{"type":"ProvideOtp","code":""}"#.into(),
+            format!(r#"{{"type":"ProvideOtp","code":"{a65}"}}"#),
+            r#"{"type":"ProvideOtp","code":"12 34"}"#.into(),
+            r#"{"type":"ProvideOtp","code":"12\r"}"#.into(),
+            r#"{"type":"ProvideOtp","code":"12\n"}"#.into(),
+            r#"{"type":"ProvideOtp","code":"12\u0000"}"#.into(),
+            r#"{"type":"ProvideOtp","code":"12\u00e9"}"#.into(),
+            r#"{"type":"ProvideOtp","code":1}"#.into(),
+            r#"{"type":"ProvideOtp","code":"123456","field":"x"}"#.into(),
+            r#"{"type":"ProvideOtp","code":"123456","stdin":"x"}"#.into(),
+            r#"{"type":"ProvideOtp","code":"123456","code":"654321"}"#.into(),
+            r#"{"code":"123456","type":"ProvideOtp"}"#.into(),
+        ];
+        for b in bad {
+            let e = decode_request(b.as_bytes());
+            assert_eq!(e.as_ref().err(), Some(&IpcError::Malformed), "{b}");
+            let frame = encode(&Reply::Error {
+                code: IpcError::Malformed,
+            })
+            .unwrap();
+            assert!(!String::from_utf8_lossy(&frame).contains("12 34"));
+        }
+    }
+
+    /// T17: the task 018 messages' wire shapes.
+    #[test]
+    fn otp_wire_shapes() {
+        let id = ProfileId::parse("3f2b8c1e-9a4d-4b6e-8f10-2a3b4c5d6e7f").unwrap();
+        let label = OtpLabel::from_line(b"Verification code: ").unwrap();
+        let code = OtpCode::parse("123456".to_owned().into()).unwrap();
+        let cases: [(Vec<u8>, &str); 5] = [
+            (
+                encode(&Request::ProvideOtp { code }).unwrap(),
+                r#"{"type":"ProvideOtp","code":"123456"}"#,
+            ),
+            (
+                encode(&Reply::OtpRequested {
+                    profile_id: id,
+                    label,
+                })
+                .unwrap(),
+                r#"{"type":"OtpRequested","profile_id":"3f2b8c1e-9a4d-4b6e-8f10-2a3b4c5d6e7f","label":"Verification code: "}"#,
+            ),
+            (
+                encode(&Reply::StateChanged {
+                    state: TunnelState::AwaitingOtp { profile_id: id },
+                })
+                .unwrap(),
+                r#"{"type":"StateChanged","state":{"kind":"AwaitingOtp","profile_id":"3f2b8c1e-9a4d-4b6e-8f10-2a3b4c5d6e7f"}}"#,
+            ),
+            (
+                encode(&Reply::Refused {
+                    error: TunnelError::NotAwaitingOtp,
+                })
+                .unwrap(),
+                r#"{"type":"Refused","error":"NotAwaitingOtp"}"#,
+            ),
+            (
+                encode(&Reply::Status {
+                    state: TunnelState::Exited {
+                        profile_id: id,
+                        reason: crate::ipc::ExitReason::OtpTimeout,
+                        at: 1,
+                        was_connected: false,
+                    },
+                })
+                .unwrap(),
+                r#"{"type":"Status","state":{"kind":"Exited","profile_id":"3f2b8c1e-9a4d-4b6e-8f10-2a3b4c5d6e7f","reason":"OtpTimeout","at":1,"was_connected":false}}"#,
+            ),
+        ];
+        for (frame, want) in cases {
+            assert_eq!(String::from_utf8_lossy(body(&frame)), want);
+        }
+        // T06: `Debug` of the new messages holds no code or label text.
+        let text = format!(
+            "{:?} {:?}",
+            Request::ProvideOtp {
+                code: OtpCode::parse("PLANTED-otp-018".to_owned().into()).unwrap()
+            },
+            Reply::OtpRequested {
+                profile_id: id,
+                label: OtpLabel::from_line(b"PLANTED-label-018:").unwrap()
+            },
+        );
+        assert!(!text.contains("PLANTED"), "{text}");
     }
 }
