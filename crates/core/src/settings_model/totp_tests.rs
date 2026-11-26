@@ -378,6 +378,19 @@ fn forget_and_save_banners() {
     }
 }
 
+/// T12 (model side): the closed error-text tables place `InvalidTotp` in their generic bucket.
+#[test]
+fn invalid_totp_texts() {
+    assert_eq!(
+        text::keychain_error_text(CredentialError::InvalidTotp),
+        "Keychain error"
+    );
+    assert_eq!(
+        crate::ui_model::text::save_note_text(CredentialError::InvalidTotp),
+        "Password not saved: Keychain error"
+    );
+}
+
 /// T21: `RemoveTotpClicked` passes none of the busy, read-only, prompt and sheet filters.
 #[test]
 fn remove_totp_filtered() {
