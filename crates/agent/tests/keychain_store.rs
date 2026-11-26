@@ -558,3 +558,34 @@ fn stored_bad_cookie_bytes_are_invalid_cookie() {
         b" PLANTED-ck"
     );
 }
+
+/// Task 011 T55: `has_password` finds the password item of exactly this Profile and username;
+/// a cookie item, another username or another Profile is not a password; an item whose bytes
+/// break the password rule still counts as stored.
+#[test]
+fn has_password_items() {
+    let kc = Throwaway::new();
+    let store = kc.store();
+    let (a, b) = (id(), id());
+    on_worker(|| {
+        assert_eq!(store.has_password(a, &user("alice")), Ok(false));
+        store
+            .set_cookie(a, &SessionCookie::from_bytes(b"ck").unwrap())
+            .unwrap();
+        assert_eq!(
+            store.has_password(a, &user("alice")),
+            Ok(false),
+            "cookie only"
+        );
+        store.set(a, &user("alice"), &pw(PASSWORD)).unwrap();
+        assert_eq!(store.has_password(a, &user("alice")), Ok(true));
+        assert_eq!(store.has_password(a, &user("bob")), Ok(false));
+        assert_eq!(store.has_password(b, &user("alice")), Ok(false));
+    });
+    kc.add_raw(KEYCHAIN_SERVICE, &format!("{b}:carol"), b"bad\nbytes");
+    on_worker(|| {
+        assert_eq!(store.has_password(b, &user("carol")), Ok(true));
+        store.delete(a, &user("alice")).unwrap();
+        assert_eq!(store.has_password(a, &user("alice")), Ok(false));
+    });
+}

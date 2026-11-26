@@ -4,7 +4,8 @@
 //!
 //! The directory is created with mode 0700 when missing and set to 0700 when it exists with
 //! another mode; a symlink or a non-directory there is refused. Store and directory calls are
-//! synchronous file I/O: the Agent runs them once at start-up, before the event loop.
+//! synchronous file I/O: the Agent opens the store at start-up, before the event loop; later
+//! reads and writes run on the `settings-worker` thread (task 011).
 
 use std::fs::{self, DirBuilder, Permissions};
 use std::io;

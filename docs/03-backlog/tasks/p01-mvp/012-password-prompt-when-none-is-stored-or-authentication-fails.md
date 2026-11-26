@@ -159,5 +159,5 @@ not saved: Keychain locked`.
 - §F3: "Remember password" toggle; "Forget password"; prompt dialog when no password is stored or
   authentication fails.
 - §F5: give up on authentication rejection, and notify.
-- ADR 0002: windows with eframe/egui.
+- ADR 0005: windows with egui on the Agent's winit loop (`platform/egui_window.rs` from 011).
 - AGENTS.md: the password is stored only in the Keychain; held as SecretString.

@@ -6,7 +6,7 @@ Architecture map: `architecture.md`. Threat model: `../05-security/threat-model.
 ## 1. Stack
 
 - Rust stable (pinned in `rust-toolchain.toml`), one Cargo workspace.
-- Menu bar: `tray-icon` + `muda`. Windows: `eframe`/`egui` (ADR 0002).
+- Menu bar: `tray-icon` + `muda`. Windows: `egui` with `egui-winit` + `egui-wgpu` on the Agent's winit loop (ADR 0005).
 - macOS interop: `objc2` family (AppKit, Foundation, ServiceManagement, UserNotifications),
   `security-framework` (Keychain), `system-configuration` (network change).
 - Async: `tokio`. Config/IPC: `serde` + `toml`. Logs: `tracing` with a rolling file appender.

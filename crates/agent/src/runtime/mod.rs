@@ -6,6 +6,7 @@ pub mod cookies;
 pub mod helper_client;
 pub mod lazy_store;
 pub mod reconnect;
+pub mod settings_worker;
 
 use std::io::Write;
 use std::time::Duration;
@@ -35,6 +36,10 @@ pub enum UiMsg {
     Tick,
     /// The Reconnect policy driver's view changed (task 010).
     Reconnect(Option<ReconnectView>),
+    /// The Settings window sent this message (task 011).
+    Settings(ocui_core::settings_model::SettingsMsg),
+    /// The Settings worker finished a job (task 011).
+    SettingsDone(Box<ocui_core::settings_model::JobResult>),
 }
 
 /// Where workers send [`UiMsg`]s: the event-loop proxy in the app, a channel in tests.

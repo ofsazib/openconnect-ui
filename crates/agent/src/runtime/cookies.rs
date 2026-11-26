@@ -438,6 +438,9 @@ mod tests {
     }
 
     impl CredentialStore for ThreadRecorder {
+        fn has_password(&self, i: ProfileId, u: &Username) -> Result<bool, CredentialError> {
+            ocui_core::credentials::has_password_by_get(self, i, u)
+        }
         fn get(&self, i: ProfileId, u: &Username) -> Result<Password, CredentialError> {
             self.inner.get(i, u)
         }
@@ -487,6 +490,9 @@ mod tests {
     struct Failing(CredentialError);
 
     impl CredentialStore for Failing {
+        fn has_password(&self, i: ProfileId, u: &Username) -> Result<bool, CredentialError> {
+            ocui_core::credentials::has_password_by_get(self, i, u)
+        }
         fn get(&self, _: ProfileId, _: &Username) -> Result<Password, CredentialError> {
             Err(self.0)
         }

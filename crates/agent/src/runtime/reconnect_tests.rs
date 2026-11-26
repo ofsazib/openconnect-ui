@@ -103,6 +103,9 @@ impl CredentialStore for TestStore {
     fn set(&self, i: ProfileId, u: &Username, p: &Password) -> Result<(), CredentialError> {
         self.inner.set(i, u, p)
     }
+    fn has_password(&self, i: ProfileId, u: &Username) -> Result<bool, CredentialError> {
+        self.inner.has_password(i, u)
+    }
     fn delete(&self, i: ProfileId, u: &Username) -> Result<(), CredentialError> {
         self.inner.delete(i, u)
     }

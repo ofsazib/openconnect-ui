@@ -7,8 +7,9 @@ library or pattern needs an ADR in `docs/01-technical-specs/01-architecture/deci
 ## Stack
 
 A native desktop app in one Cargo workspace, macOS first: `tray-icon` + `muda` for the
-menu-bar item and its menus, `eframe`/`egui` for windows (Slint is the alternative when the
-windows need a declarative UI or a designer workflow; a webview UI such as Tauri is a different
+menu-bar item and its menus, `egui` for windows (`egui-winit` + `egui-wgpu` on the Agent's
+own winit loop, ADR 0005; `eframe` owns its loop, so the Agent doesn't use it) (Slint is the
+alternative when the windows need a declarative UI or a designer workflow; a webview UI such as Tauri is a different
 stack and needs its own pack), the `objc2` crates (`objc2-app-kit`, `objc2-foundation`, …) for
 AppKit and Foundation calls the cross-platform crates don't cover, `security-framework` for the
 Keychain, tokio for async work, `tracing` for logs, serde for config and messages. Packaging:
@@ -23,7 +24,7 @@ notarytool don't exist in a Linux container.
   Cargo.toml                 workspace: members, [workspace.dependencies], [workspace.lints]
   rust-toolchain.toml        pinned stable toolchain
   deny.toml                  licence allow-list, bans, advisory and source policy
-  crates/core/               OS-neutral library: domain types, state machines (incl. the menu view model), config, IPC messages, parsers
+  crates/core/               OS-neutral library: domain types, state machines (incl. the menu and Settings view models), config, IPC messages, parsers
                              (package `ocui-core`, imported as `ocui_core`: a crate named `core` would shadow Rust's own)
   crates/agent/              the menu-bar binary + lib: main.rs (event loop on the main thread), cli.rs, ui/ (tray, menus, windows),
                              platform/ (the only place with OS-specific code), runtime/ (tokio tasks, Helper client)

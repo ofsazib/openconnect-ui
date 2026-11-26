@@ -1,5 +1,6 @@
 //! Task 009 T42 (AC10): in debug builds the Helper socket and the lazily opened Keychain store
-//! panic when called on the process's real main thread.
+//! panic when called on the process's real main thread; task 011 T57 adds the Settings worker's
+//! Profile store calls and `has_password`.
 //!
 //! `harness = false`: `main` speaks nextest's custom-harness protocol itself. `--list` prints
 //! `off_main_thread_check: test` (nothing with `--ignored`); a positional filter other than
@@ -15,6 +16,10 @@
 )]
 
 const NAME: &str = "off_main_thread_check";
+
+/// One Settings-store call of the T57 table.
+#[cfg(target_os = "macos")]
+type StoreCall<'a> = Box<dyn FnOnce(&mut agent::runtime::settings_worker::StoreRepo) + 'a>;
 
 fn main() {
     // The test runner's own protocol flags, not a security decision.
@@ -110,6 +115,40 @@ fn check() -> Result<(), String> {
     }
     if opened.load(Ordering::SeqCst) != 0 {
         return Err("lazy_store: opener ran on the main thread".to_owned());
+    }
+    // Task 011 T57: `has_password` too.
+    let msg = panic_message(|| {
+        let _ = lazy.has_password(id, &user);
+    })
+    .ok_or("lazy_store has_password: no panic")?;
+    if !msg.contains("keychain on the main thread") {
+        return Err(format!(
+            "lazy_store has_password: wrong panic message {msg:?}"
+        ));
+    }
+
+    // Case `settings store` (task 011 T57): each Profile store call of the Settings worker.
+    {
+        use agent::runtime::settings_worker::{ProfileRepo, StoreRepo};
+        use ocui_core::profile::{ProfileInput, ProfileStore};
+        let store_dir = tempfile::tempdir().map_err(|e| e.to_string())?;
+        let mut repo = StoreRepo(ProfileStore::open(store_dir.path()));
+        let input = ProfileInput::default();
+        let calls: Vec<(&str, StoreCall<'_>)> = vec![
+            ("reload", Box::new(|r| drop(r.reload()))),
+            ("list", Box::new(|r| drop(r.list()))),
+            ("read_only", Box::new(|r| drop(r.read_only()))),
+            ("add", Box::new(|r| drop(r.add(&input)))),
+            ("update", Box::new(|r| drop(r.update(id, &input)))),
+            ("delete", Box::new(|r| drop(r.delete(id)))),
+            ("duplicate", Box::new(|r| drop(r.duplicate(id)))),
+        ];
+        for (name, f) in calls {
+            let msg = panic_message(|| f(&mut repo)).ok_or(format!("store {name}: no panic"))?;
+            if !msg.contains("profile store on the main thread") {
+                return Err(format!("store {name}: wrong panic message {msg:?}"));
+            }
+        }
     }
     let _ = std::panic::take_hook();
 

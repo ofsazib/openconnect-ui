@@ -11,6 +11,7 @@ publish.workspace = true
 ocui-core.workspace = true
 anyhow.workspace = true
 clap.workspace = true
+egui.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 tracing.workspace = true
@@ -18,14 +19,19 @@ tray-icon.workspace = true
 winit.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
+accesskit_winit.workspace = true
 core-foundation.workspace = true
+egui-wgpu.workspace = true
+egui-winit.workspace = true
 objc2.workspace = true
 # NSAlert (the Quit question) and NSWorkspace (View logs), task 009.
 objc2-app-kit = { workspace = true, features = ["std", "NSAlert", "NSApplication", "NSButton", "NSControl", "NSResponder", "NSView", "NSWorkspace"] }
 objc2-foundation = { workspace = true, features = ["std", "NSString", "NSURL"] }
 security-framework.workspace = true
+wgpu.workspace = true
 
 [dev-dependencies]
+egui_kittest.workspace = true
 ocui-test-support.workspace = true
 tempfile.workspace = true
 tracing-subscriber.workspace = true
