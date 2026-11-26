@@ -30,7 +30,7 @@ started finishes — once per episode, never once per retry — using macOS noti
   - `Connected` after a user-started connect → `Connected to <name>` (`<ip>` in the body);
   - an unexpected drop (policy starts) → `Connection to <name> lost — reconnecting`;
   - the policy reaches `Connected` again (after a drop, or after a wake from sleep, which posts no notice of its own) → `Reconnected to <name>` (the new `<ip>` in the body);
-  - the policy gives up, or a user connect fails (its Tunnel ends before `Connected`, or the Connect is refused before a Tunnel starts, see §8) → `Couldn't connect to <name>: <reason text>`;
+  - the policy gives up, or a user connect fails (its Tunnel ends before `Connected`, or the Connect is refused before a Tunnel starts, see §8) → `Couldn't connect to <name>: <reason text>`
     (reason from the same table as 009's status line);
   - nothing for: a user Disconnect, `Paused for sleep` (014), each retry attempt, `Connecting`.
 - Each notice uses the thread id `<profile-id>`, and the new one replaces the previous one for that
@@ -51,7 +51,7 @@ started finishes — once per episode, never once per retry — using macOS noti
 - Menus / windows: none new.
 - Platform code: `UNUserNotificationCenter` via objc2 in `platform/notifications`, behind a
   `Notifier` trait (fake in tests).
-- Threads: the rule runs in the runtime; posting goes through the main thread proxy as the API
+- Threads: the rule runs in the runtime; a user Connect refused before a Tunnel starts is classified on the main thread, where its outcome arrives (§8); posting goes through the main thread proxy as the API
   requires; authorization is asynchronous and never blocks.
 - Stored data: none (macOS keeps the permission).
 - Processes and IPC: none new.
@@ -83,14 +83,34 @@ started finishes — once per episode, never once per retry — using macOS noti
 
 ## 8. Edge Cases
 
-- A user connect that fails before `Connected` → one `Couldn't connect` notice (no "lost").
+- A user connect that fails before `Connected` (its Tunnel ends with an exit reason, or the Connect is refused before a Tunnel starts: Keychain locked, Keychain access denied, Keychain error, openconnect unavailable, openconnect could not start, Helper not running) → one `Couldn't connect` notice (no "lost"); `NoPassword` (the password prompt opens) and `AlreadyConnected` post none.
 - Give-up for `AuthFailed` (012 also opens the prompt) → the notice still posts once.
 - Reconnected to a different IP → body shows the new IP.
 - Profile deleted while a notice is shown → the old notice stays; nothing breaks.
 - Known limits:
   1. macOS notifications need the bundled app (`make bundle`); `cargo run` / `make dev` builds
-     post nothing.
+     post nothing (no bundle id → one info line).
   2. Notices are only posted while the Agent runs.
+  3. Clicking a notice activates the Agent (macOS's default action) but does not open the menu:
+     that needs a notification delegate. Revisit when QA asks for the menu to open.
+  4. While the Agent is the active app (Settings or password prompt window focused), macOS puts a
+     notice in Notification Center without a banner (no delegate). Same trigger.
+  5. Notifications turned off in System Settings while the Agent runs: macOS refuses each post;
+     each refusal logs one `notice_post_failed` info line.
+  6. A user Connect that ends `NoPassword` (the prompt opens) or `AlreadyConnected` posts no
+     notice; nor does a Connect the Agent could not start (while quitting, or for a Profile no
+     longer in its list).
+  7. A lost update (`Lagged`) that hides the user's `Connecting` state loses that connect's
+     `Connected` / `Couldn't connect` notice.
+  8. While the permission question is open only the latest notice is kept.
+  9. A Profile no longer in the Profile list when its notice is due posts nothing.
+  10. The notification post and authorization paths need the bundled app, so no automated test
+      runs them; QA (§11) covers them.
+  11. A network change with a live Tunnel (the Kick) posts nothing, even when openconnect comes
+      back with a new IP: the Tunnel never leaves `Connected` and no reconnect run starts.
+  12. A user Connect that fails for a Helper reason (not reachable, connection closed, timeout,
+      unexpected reply, an encode error, the connect task ended) shows `Helper not running` for
+      each of them.
 
 ## 8b. Hostile shapes
 
