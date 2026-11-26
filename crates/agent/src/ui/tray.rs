@@ -254,6 +254,8 @@ pub fn run(opts: TrayOptions) -> Result<u8> {
         now: Instant::now(),
         first_event_deadline: FIRST_EVENT_DEADLINE,
         backoff_unit: std::time::Duration::from_secs(1),
+        clock: crate::runtime::reconnect::SystemClock,
+        random: Box::new(crate::runtime::reconnect::StdRandom::new()),
     })?;
     let mut app = TrayApp {
         controller: Some(controller),

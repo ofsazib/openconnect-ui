@@ -11,11 +11,14 @@
 //! | input | icon | status |
 //! | --- | --- | --- |
 //! | `Starting` | `Disconnected` | `Starting…` |
+//! | reconnect `Waiting` (any link state) | `Reconnecting` | `Reconnecting to <name> (attempt <n>) in <s> s…` |
+//! | reconnect `Attempting` (any link state) | `Reconnecting` | `Reconnecting to <name> (attempt <n>)…` |
 //! | `Down` | `Error` | `Helper not running` |
 //! | `Connecting` | `Connecting` (animated) | `Connecting to <name>…` / `Connecting (unknown Profile)…` |
 //! | `Connected` | `Connected` | `<name> · <ip> · up 1h 23m` / `Connected (unknown Profile)` |
 //! | `Disconnecting` | `Disconnected` | `Disconnecting…` |
 //! | `Idle`/`Exited` with a notice | `Error` for `Error:` notices, else `Disconnected` | the notice text |
+//! | `Idle`/`Exited` with reconnect `GaveUp` | `Error` | `Error: <text> — gave up after <n> attempts` (`1 attempt`) |
 //! | `Idle`/`Exited` with a last exit reason | `Error` | `Error: <reason text>` |
 //! | `Idle`/`Exited` otherwise | `Disconnected` | `Disconnected` |
 //!
@@ -25,6 +28,12 @@
 //! while a Tunnel is connecting, connected or disconnecting only the active one is enabled, with
 //! a checkmark and the label `Disconnect <name>`; otherwise all are enabled. A click is checked
 //! against the current view: a disabled or absent item does nothing.
+//!
+//! The Reconnect policy (task 010) reaches the model as [`UiModel::on_reconnect`]; `<s>` is the
+//! time left until the attempt, rounded up to whole seconds. While the Reconnect policy is
+//! `Waiting` or `Attempting`, the reconnecting Profile's item reads `Cancel reconnect <name>`
+//! (unchecked; enabled unless a click is pending or a Quit waits; click → `CancelReconnect`);
+//! other Profiles are enabled while `Waiting` (by the rule above), disabled while `Attempting`.
 //!
 //! The click in flight (Guard 3). A Profile or `Disconnect` click records a [`Pending`] with a
 //! fresh [`ClickId`]; its effect carries that id and the worker sends it back with the click's
@@ -64,6 +73,8 @@ pub mod text;
 pub mod view;
 
 #[cfg(test)]
+mod reconnect_tests;
+#[cfg(test)]
 mod tests;
 
 use std::time::{Duration, Instant};
@@ -74,6 +85,7 @@ pub use view::{AnimFrame, IconKind, ItemSpec, View};
 
 use crate::ipc::{ExitReason, TunnelState};
 use crate::profile::{Profile, ProfileId, ProfileName};
+use crate::reconnect::ReconnectView;
 
 /// How long after start the tray item appears when the Helper has not answered yet.
 pub const TRAY_DEADLINE: Duration = Duration::from_secs(5);
@@ -83,6 +95,8 @@ pub const QUIT_WAIT: Duration = Duration::from_secs(20);
 pub const ANIM_STEP: Duration = Duration::from_millis(500);
 /// The uptime text's step.
 pub const UPTIME_STEP: Duration = Duration::from_secs(60);
+/// The reconnect countdown's step.
+pub const COUNTDOWN_STEP: Duration = Duration::from_secs(1);
 
 /// The placeholder label with zero Profiles.
 pub const NO_PROFILES: &str = "No Profiles — open Settings…";
@@ -179,6 +193,8 @@ pub enum Effect {
     Exit(u8),
     /// Log that `Disconnect and Quit` stopped waiting.
     WarnQuitTimeout,
+    /// Cancel the Reconnect policy of this Profile (task 010); nothing is deleted or sent.
+    CancelReconnect(ProfileId),
 }
 
 /// The answer to the Quit question (closed list).
@@ -220,6 +236,7 @@ pub struct UiModel {
     anim_start: Option<Instant>,
     quitting: Option<Instant>,
     started_at: Instant,
+    reconnect: Option<ReconnectView>,
 }
 
 impl UiModel {
@@ -239,6 +256,7 @@ impl UiModel {
             anim_start: None,
             quitting: None,
             started_at,
+            reconnect: None,
         };
         model.set_profiles(profiles, unreadable);
         model
@@ -255,6 +273,21 @@ impl UiModel {
     #[must_use]
     pub const fn link(&self) -> &Link {
         &self.link
+    }
+
+    /// The Reconnect policy's view, as the driver last reported it (task 010).
+    pub const fn on_reconnect(&mut self, view: Option<ReconnectView>) {
+        self.reconnect = view;
+    }
+
+    /// The Profile the Reconnect policy is waiting for or attempting, and whether it is
+    /// attempting.
+    const fn reconnecting(&self) -> Option<(ProfileId, bool)> {
+        match self.reconnect {
+            Some(ReconnectView::Waiting { profile_id, .. }) => Some((profile_id, false)),
+            Some(ReconnectView::Attempting { profile_id, .. }) => Some((profile_id, true)),
+            Some(ReconnectView::GaveUp { .. }) | None => None,
+        }
     }
 
     /// The click in flight.
@@ -403,6 +436,9 @@ impl UiModel {
             return Vec::new();
         }
         match id {
+            MenuId::Profile(p) if self.reconnecting().is_some_and(|(r, _)| r == p) => {
+                vec![Effect::CancelReconnect(p)]
+            }
             MenuId::Profile(p) if self.active() == Some(p) => {
                 let click = self.start_click(Pending::Disconnect(p));
                 vec![Effect::Disconnect(p, click)]
@@ -526,7 +562,16 @@ impl UiModel {
         let tray = (self.link == Link::Starting)
             .then_some(self.started_at + TRAY_DEADLINE)
             .filter(|t| *t > now);
-        [uptime, anim, self.quitting, tray]
+        let countdown = match self.reconnect {
+            Some(ReconnectView::Waiting { until, .. }) if until > now => {
+                let left = until - now;
+                let whole = left.as_nanos().div_ceil(COUNTDOWN_STEP.as_nanos()) - 1;
+                let k = u32::try_from(whole).unwrap_or(u32::MAX);
+                Some(until.checked_sub(COUNTDOWN_STEP * k).unwrap_or(until))
+            }
+            _ => None,
+        };
+        [uptime, anim, self.quitting, tray, countdown]
             .into_iter()
             .flatten()
             .min()
@@ -544,6 +589,40 @@ impl UiModel {
     }
 
     fn icon_and_status(&self, now: Instant) -> (IconKind, String) {
+        if self.link == Link::Starting {
+            return (IconKind::Disconnected, "Starting…".to_owned());
+        }
+        let name_of = |id: ProfileId| self.name(id).unwrap_or("unknown Profile");
+        match self.reconnect {
+            Some(ReconnectView::Waiting {
+                profile_id,
+                attempt,
+                until,
+            }) => {
+                let left = until.saturating_duration_since(now);
+                let secs = left.as_nanos().div_ceil(COUNTDOWN_STEP.as_nanos());
+                return (
+                    IconKind::Reconnecting,
+                    format!(
+                        "Reconnecting to {} (attempt {attempt}) in {secs} s…",
+                        name_of(profile_id)
+                    ),
+                );
+            }
+            Some(ReconnectView::Attempting {
+                profile_id,
+                attempt,
+            }) => {
+                return (
+                    IconKind::Reconnecting,
+                    format!(
+                        "Reconnecting to {} (attempt {attempt})…",
+                        name_of(profile_id)
+                    ),
+                );
+            }
+            Some(ReconnectView::GaveUp { .. }) | None => {}
+        }
         let state = match &self.link {
             Link::Starting => return (IconKind::Disconnected, "Starting…".to_owned()),
             Link::Down => return (IconKind::Error, "Helper not running".to_owned()),
@@ -582,6 +661,12 @@ impl UiModel {
                         IconKind::Disconnected
                     };
                     (icon, n.text(name))
+                } else if let Some(ReconnectView::GaveUp { reason, attempts }) = self.reconnect {
+                    let unit = if attempts == 1 { "attempt" } else { "attempts" };
+                    (
+                        IconKind::Error,
+                        format!("Error: {} — gave up after {attempts} {unit}", reason.text()),
+                    )
                 } else if let Some(reason) = &self.last_error {
                     (IconKind::Error, format!("Error: {}", reason_text(reason)))
                 } else {
@@ -616,14 +701,26 @@ impl UiModel {
             };
             items.push(ItemSpec::item(MenuId::NoProfiles, label, false, false));
         }
+        let reconnecting = self.reconnecting();
+        let cancel_frozen = self.pending.is_some() || self.quitting.is_some();
         for p in &self.profiles {
+            if reconnecting.is_some_and(|(r, _)| r == p.id) {
+                items.push(ItemSpec::item(
+                    MenuId::Profile(p.id),
+                    format!("Cancel reconnect {}", p.name.as_str()),
+                    !cancel_frozen,
+                    false,
+                ));
+                continue;
+            }
             let is_active = active == Some(p.id) && self.busy();
             let label = if is_active {
                 format!("Disconnect {}", p.name.as_str())
             } else {
                 p.name.as_str().to_owned()
             };
-            let enabled = !frozen && (if self.busy() { is_active } else { true });
+            let attempting = reconnecting.is_some_and(|(_, a)| a);
+            let enabled = !frozen && !attempting && (if self.busy() { is_active } else { true });
             items.push(ItemSpec::item(
                 MenuId::Profile(p.id),
                 label,

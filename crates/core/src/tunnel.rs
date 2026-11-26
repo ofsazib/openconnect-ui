@@ -3,9 +3,11 @@
 //! The Helper's Tunnel actor feeds it [`Input`]s and carries out the [`Effect`]s it returns; the
 //! machine decides every reply, signal, timer and published state. Phases: `Idle` → `Starting`
 //! (verify, spawn, stdin write) → `Running` → `Stopping` (SIGINT, then after [`SIGINT_WAIT`]
-//! SIGTERM, then after [`SIGTERM_WAIT`] SIGKILL) → `Idle`; `Running` → `Exited` when openconnect
-//! ends without a `Disconnect`, reported by one `Status`, then `Idle`. A [`Effect::Signal`] names
-//! no process: the actor sends it to the one child it holds.
+//! SIGTERM, then after [`SIGTERM_WAIT`] SIGKILL) → `Idle`; `Running` → `Exited` (with the Unix
+//! time the actor read when it reaped the child, and `was_connected` = whether openconnect had
+//! reported its address) when openconnect ends without a `Disconnect`, reported by one `Status`,
+//! then `Idle`. A [`Effect::Signal`] names no process: the actor sends it to the one child it
+//! holds.
 //!
 //! openconnect's output reaches the machine as [`Input::Signal`]s (task 007). Only `Running`
 //! takes them: `Connected { ip }` sets the reported address and its time; the first failure

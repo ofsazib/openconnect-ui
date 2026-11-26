@@ -4,8 +4,8 @@
 //! ([`ipc`]), log setup ([`logging`], Unix only), the redaction types ([`redact`]), the Profile
 //! model with its `profiles.toml` store ([`profile`], the store on Unix), the Keychain port
 //! with the `Password` type ([`credentials`]), the openconnect argument builder, pinned paths,
-//! version rule, pin rule and output parser ([`openconnect`]), and the Helper's Tunnel state machine
-//! ([`tunnel`]), and the menu-bar view model ([`ui_model`]). It depends on no OS
+//! version rule, pin rule and output parser ([`openconnect`]), the Helper's Tunnel state machine
+//! ([`tunnel`]), the Reconnect policy ([`reconnect`]) and the menu-bar view model ([`ui_model`]). It depends on no OS
 //! crate and no async runtime, so its tests run on any Unix machine.
 
 #![forbid(unsafe_code)]
