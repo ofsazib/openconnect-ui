@@ -17,6 +17,8 @@ task: 017 · branch: task/017-universal-macos-13-bundle-and-idle-budget-check-ma
 | 2026-11-27 00:49 | 3    | orchestrator                            | merge origin/dev               |          |                         | 5dade55 | task 018 (OTP); conflict in crates/agent/src/ui/tray.rs deadline list resolved (keep `otp_at` and `self.quit_at`); `cargo check --workspace --all-targets` clean |
 | 2026-11-27 00:52 | 4    | task-implementer (Sonnet, final-runs)   | blocked → green (orchestrator) | 2m 27s   |                         | 5dade55 | `make x` 22/22, check-x86 ok; `make security` red only on `gitleaks (commits)` for a4466e6 (only on task/016 branch, not in HEAD)                                |
 | 2026-11-27 00:52 | 4    | orchestrator                            | `--pre-review` continue        |          |                         |         | origin/dev not moved since the merge                                                                                                                             |
+| 2026-11-27 01:01 | 4    | task-reviewer (Opus, normal)            | FAIL                           | 8m 49s   | 017-log-rev-r1.md       | 7f6eef2 | F1 app-perf.sh G6 lets multi-line `ps` output through (needs permanent test); F2 [wording] README open-set claim (applied)                                       |
+| 2026-11-27 01:03 | 5    | orchestrator                            | `Changes Requested`, round 2   |          |                         |         | size full, approach: change, fresh implementer                                                                                                                   |
 
 ## Decisions
 
@@ -33,6 +35,18 @@ task: 017 · branch: task/017-universal-macos-13-bundle-and-idle-budget-check-ma
 - 2026-11-27 00:49 — `make perf` on the release universal bundle misses NFR-PERF-001 RSS (peak 66.8 MB vs 30 MB). Per task §8 Known limit 3 the check is this task's scope and the fix is a separate Bug task (needs a task at hand-off).
 - 2026-11-27 00:49 — implementer deviations accepted for review: quit wait `quit_after + 30 s`, 3 s settle in one setup-error case, D1 unit row corrected (1 ms past deadline is due).
 - 2026-11-27 00:52 — final runs counted green: `make security`'s only failure is `gitleaks git .` scanning every ref of the shared clone (`--all`), which reaches commit a4466e6 on the parallel task 016's unmerged branch (`git merge-base --is-ancestor a4466e6 HEAD` false). Re-ran on this branch: `gitleaks git --log-opts=HEAD .` → no leaks (507 commits); `app-security.sh worktree` → no leaks; cargo audit, cargo deny, osv-scanner, semgrep clean in the final-runs output. Needs a task: scope the commit scan to HEAD (or the branch) so parallel worktrees don't fail each other's gate.
+- 2026-11-27 01:03 — F2 [wording] applied to README.md as the reviewer wrote it.
+- 2026-11-27 01:03 — round 2 size: full — F1 is a guard finding (G6), which `small` excludes.
+- 2026-11-27 01:03 — approach: change — F1 is the first bypass of a guard (G6); the implementer picks safe-by-construction or a closed list before fixing.
+- 2026-11-27 01:03 — implementer: fresh (Opus, fix) — the build implementer's context passed ~150k tokens (242,943 reported).
+- 2026-11-27 01:03 — note N1 (accept): `app-perf.sh agent` without a slash resolves via PATH; `make perf` always passes a path with a slash.
+- 2026-11-27 01:03 — note N2 (accept): `--session-check` line doesn't clear the knobs; an inherited bad knob only makes the run exit 2, it can't shorten the measurement.
+- 2026-11-27 01:03 — note N3 (accept): "30.0 MB" printed at 30719 KiB beside "< 30 MB" — rounding in the report only.
+- 2026-11-27 01:03 — note N4 (accept): CPU control test under llvm-cov may start slower; plan Known limit 8 fallback applies if it flakes.
+- 2026-11-27 01:03 — note N5 (accept): probed bundle built at 3c9a691; arch and minos come from build config the merge didn't touch.
+- 2026-11-27 01:03 — note N6 (defer, needs a task): NFR-PERF-001 RSS miss, real `make perf` peak 66.8 MB vs 30 MB (task §8 Known limit 3) — Bug task at hand-off.
+- 2026-11-27 01:03 — note N7 (defer, needs a task): scope `make security`'s gitleaks commit scan to HEAD so parallel worktrees don't fail each other's gate.
+- 2026-11-27 01:03 — note N8 (accept): README "runs on … Intel" is the spec's support statement; Intel compiled only here (Known limit 1, QA step).
 
 ## Related logs
 

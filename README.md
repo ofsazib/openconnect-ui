@@ -66,13 +66,13 @@ make helper-uninstall   # boots the job out, removes the binary, the openconnect
 
 `make helper-install` writes:
 
-| Path | Owner, mode |
-| --- | --- |
-| `/Library/PrivilegedHelperTools/dev.ofsazib.openconnect-ui.helper` | root:wheel 0755 |
+| Path                                                                                                                                                                                                                                                    | Owner, mode     |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------- |
+| `/Library/PrivilegedHelperTools/dev.ofsazib.openconnect-ui.helper`                                                                                                                                                                                      | root:wheel 0755 |
 | `/Library/PrivilegedHelperTools/dev.ofsazib.openconnect-ui.openconnect` (copy of Homebrew's `openconnect` v9.x: `command -v openconnect` must be `/opt/homebrew/bin/openconnect` or `/usr/local/bin/openconnect`, resolving into `Cellar/openconnect/`) | root:wheel 0755 |
-| `/Library/PrivilegedHelperTools/dev.ofsazib.openconnect-ui.vpnc-script` (copy of `<Homebrew>/etc/vpnc/vpnc-script`) | root:wheel 0755 |
-| `/Library/LaunchDaemons/dev.ofsazib.openconnect-ui.helper.plist` (ProgramArguments: the Helper path, `--allowed-uid`, your uid; RunAtLoad, KeepAlive) | root:wheel 0644 |
-| `/Library/Logs/dev.ofsazib.openconnect-ui/` (the Helper's stdout and stderr go to `helper.log` here) | root:wheel 0755 |
+| `/Library/PrivilegedHelperTools/dev.ofsazib.openconnect-ui.vpnc-script` (copy of `<Homebrew>/etc/vpnc/vpnc-script`)                                                                                                                                     | root:wheel 0755 |
+| `/Library/LaunchDaemons/dev.ofsazib.openconnect-ui.helper.plist` (ProgramArguments: the Helper path, `--allowed-uid`, your uid; RunAtLoad, KeepAlive)                                                                                                   | root:wheel 0644 |
+| `/Library/Logs/dev.ofsazib.openconnect-ui/` (the Helper's stdout and stderr go to `helper.log` here)                                                                                                                                                    | root:wheel 0755 |
 
 The Helper creates `/var/run/dev.ofsazib.openconnect-ui/` (root:wheel 0755) at start and refuses to
 start when that path is a symlink, not a directory, or a directory owned by another user. Install
@@ -105,8 +105,7 @@ Makefile or the environment.
 The app runs on macOS 13 or later, on Apple Silicon and Intel, from one universal bundle: `make bundle`
 builds the Agent and the Helper for `aarch64-apple-darwin` and `x86_64-apple-darwin` (both targets are in
 `rust-toolchain.toml`; `.cargo/config.toml` sets `MACOSX_DEPLOYMENT_TARGET` to 13.0) and joins each pair
-with `lipo -create`. `packaging/check-bundle.sh` then checks the archs (`x86_64 arm64`) and `minos 13.0`
-of every Mach-O in the bundle. `make typecheck` (part of `make check`) also runs `cargo check` for
+with `lipo -create`. `packaging/check-bundle.sh` then checks the archs (`x86_64 arm64`) and `minos 13.0` of `Contents/MacOS/agent`, `Contents/MacOS/helper` and every other regular file in the bundle that `lipo` reads (symlinks are not followed). `make typecheck` (part of `make check`) also runs `cargo check` for
 `x86_64-apple-darwin`, so code that only compiles on arm64 fails the gate; tests run on the host only.
 
 ```sh

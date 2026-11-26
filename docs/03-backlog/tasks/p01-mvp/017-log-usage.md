@@ -8,3 +8,4 @@ pr:
 | 1     | task-reviewer    | Opus   | plan       | PASS    | 79,655  | 5         | 1m 04s   |
 | 1     | task-implementer | Opus   | build      | partial | 242,943 | 50        | 19m 13s  |
 | 1     | task-implementer | Sonnet | final-runs | blocked | 22,224  | 8         | 2m 27s   |
+| 1     | task-reviewer    | Opus   | normal     | FAIL    | 138,566 | 44        | 8m 49s   |
