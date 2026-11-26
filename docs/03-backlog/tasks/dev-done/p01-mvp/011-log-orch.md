@@ -21,6 +21,8 @@ task: 011 · branch: task/011-settings-window-to-manage-profiles-and-saved-passw
 | 2026-11-26 17:30 | 2    | orchestrator                                 | round 2 In Progress; pre-review `continue`        |          |                         |         |                                                                                                                                                                                                                                                                                             |
 | 2026-11-26 17:49 | 3    | task-implementer (Opus, fix full, fresh)     | green (no make security)                          | 18m      | 011-log-imp-r2.md       | fac6f1f | F1 retry `is_live` + `written(id,u)` drops entry; F2 `FormEdit` (read-only fields immutable, `.interactive(false)`); F3 Duplicate prompts when dirty; has_password default body removed; orchestrator sent back: green needs `make security`                                                |
 | 2026-11-26 17:49 | 3    | task-implementer (Opus, fix, resumed)        | green                                             |          | 011-log-imp-r2.md       | c2d3db1 | `make security` exit 0; claims-scan run; Known limit 15 proposed                                                                                                                                                                                                                            |
+| 2026-11-26 17:55 | 4    | task-reviewer (Opus, normal)                 | PASS                                              | 6m       | 011-log-rev-r2.md       |         | r1 F1/F2/F3 + sec F1 fixed with permanent tests; first verdict FAIL on a new finding (Delete + AfterRename orphans Keychain items) re-labelled non-blocking after orchestrator asked for its round-2 closed-list item (none applies; round 1 code, round 1 missed it)                       |
+| 2026-11-26 17:55 | 6    | orchestrator                                 | In Review; archived to dev-done                   |          |                         |         | pass_sha 092c27e; Known limits 15–16 added (doc-only)                                                                                                                                                                                                                                       |
 
 ## Decisions
 
@@ -40,6 +42,10 @@ task: 011 · branch: task/011-settings-window-to-manage-profiles-and-saved-passw
 - 2026-11-26 17:30 — note (sec) `Move{None}` with Remember off + Unknown moves the password — accept: G2 threat line and §2 "moved" already state it.
 - 2026-11-26 17:30 — note (sec) default `has_password` body loads the secret; a future production wrapper that forgets the override loads it silently — guard note: passed to round 2 (remove the default body if cheap); otherwise defer, needs a task.
 - 2026-11-26 17:30 — note (sec) cargo-deny warns `MPL-2.0` allow entry unmatched — accept: pre-existing allow-list entry, not this task's change.
+- 2026-11-26 17:55 — round 2 Known limit 15 applied as the reviewer wrote it (accepted with corrected text).
+- 2026-11-26 17:55 — note (r2) Delete with directory-fsync failure (`AfterRename`) orphans the Profile's Keychain items, banner says `Not changed` (also Duplicate banner) — defer: needs a task; secret-related, so written as task doc Known limit 16 and in the PR's human-review section.
+- 2026-11-26 17:55 — note (r2) `is_live` keeps an old password in the Known limit 15 cases — accept: guard-related, reason in Known limit 15.
+- 2026-11-26 17:55 — PASS at 092c27e; later commits are docs-only (Known limits 15–16, status, archive, logs).
 
 ## Related logs
 
@@ -51,3 +57,4 @@ task: 011 · branch: task/011-settings-window-to-manage-profiles-and-saved-passw
 - 011-log-rev-r1.md
 - 011-log-rev-r1-sec.md
 - 011-log-imp-r2.md
+- 011-log-rev-r2.md

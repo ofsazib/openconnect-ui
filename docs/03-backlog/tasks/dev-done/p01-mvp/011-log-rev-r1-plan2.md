@@ -33,10 +33,10 @@ asks for a test of `delete` + `delete_cookie`, so the §13 line and its test row
 
 - `docs/03-backlog/tasks/p01-mvp/011-settings-window-to-manage-profiles-and-saved-passwords.md:205-206`
   old: ``Given Remember on + password + Save / Remember off + Save / Forget confirmed, then `set` /
-  `delete` / `delete` + `delete_cookie`; and Remember off never calls `set`.``
+`delete` / `delete` + `delete_cookie`; and Remember off never calls `set`.``
   new: ``Given Remember on + password + Save / Remember off + Save / Forget confirmed, then `set` /
-  `delete` / `delete_all_for_profile(id)` (the password under any username of the Profile and
-  its Session cookie); and Remember off never calls `set`.``
+`delete` / `delete_all_for_profile(id)` (the password under any username of the Profile and
+its Session cookie); and Remember off never calls `set`.``
 - Add the matching _Doc fixes_ row in `011-log-plan.md`:
   `| DF22 task doc §13 :205-206 (orchestrator) | \`delete\` + \`delete_cookie\` | \`delete_all_for_profile(id)\` (the password under any username of the Profile and its Session cookie) |`
 

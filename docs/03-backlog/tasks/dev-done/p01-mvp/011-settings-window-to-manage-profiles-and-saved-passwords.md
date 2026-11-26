@@ -3,7 +3,7 @@ task: 011
 title: [Desktop] Settings window to manage Profiles and saved passwords
 type: Story
 priority: P1
-status: In Progress
+status: In Review
 epic: MVP: menu bar, Profiles, Keychain, connect and auto-reconnect
 parent:
 depends_on: [009]
@@ -146,6 +146,8 @@ first`).
   12. Quit joins the settings-worker thread (queued jobs run first); a job waiting on a Keychain prompt or a stalled profiles.toml write delays the exit until it returns.
   13. A retried StaleItem::Cookie(id) delete removes the Profile's current Session cookie, which may be one the cookie keeper stored after the failure; the next connect then runs full authentication.
   14. Profile names with characters outside egui's bundled fonts (for example CJK) are drawn as boxes in the Settings window (egui's default missing-glyph policy); the menu (AppKit) shows them.
+  15. An old username's password whose delete failed and that becomes the saved username again through a Save that stores no password under it (Remember off, no password typed, or a failed set) is kept: the retry drops the entry because the account is live, and the window shows it as stored (Forget password removes it).
+  16. A Delete whose `profiles.toml` write lands but whose directory fsync fails (001 `AfterRename`) removes the Profile yet skips `delete_all_for_profile`: its password and Session cookie stay in the Keychain with no retry, and the window shows `Not changed` (Duplicate shows the same wrong banner). Deferred to a follow-up task (code review r2 note, round 1 missed it).
 
 ## 8b. Hostile shapes
 
