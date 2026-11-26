@@ -928,11 +928,13 @@ mod tests {
                         reason: ExitReason::Exited {
                             code_or_signal: ExitKind::Code(2),
                         },
+                        at: 1_700_000_000,
+                        was_connected: true,
                     },
                 })
                 .unwrap(),
                 format!(
-                    r#"{{"type":"Status","state":{{"kind":"Exited","profile_id":"{ID}","reason":{{"Exited":{{"code_or_signal":{{"Code":2}}}}}}}}}}"#
+                    r#"{{"type":"Status","state":{{"kind":"Exited","profile_id":"{ID}","reason":{{"Exited":{{"code_or_signal":{{"Code":2}}}}}},"at":1700000000,"was_connected":true}}}}"#
                 ),
             ),
             (
@@ -942,11 +944,13 @@ mod tests {
                         reason: ExitReason::Exited {
                             code_or_signal: ExitKind::Signal(11),
                         },
+                        at: 1_700_000_000,
+                        was_connected: true,
                     },
                 })
                 .unwrap(),
                 format!(
-                    r#"{{"type":"Status","state":{{"kind":"Exited","profile_id":"{ID}","reason":{{"Exited":{{"code_or_signal":{{"Signal":11}}}}}}}}}}"#
+                    r#"{{"type":"Status","state":{{"kind":"Exited","profile_id":"{ID}","reason":{{"Exited":{{"code_or_signal":{{"Signal":11}}}}}},"at":1700000000,"was_connected":true}}}}"#
                 ),
             ),
             (
@@ -956,11 +960,13 @@ mod tests {
                         reason: ExitReason::Exited {
                             code_or_signal: ExitKind::Other,
                         },
+                        at: 1_700_000_000,
+                        was_connected: true,
                     },
                 })
                 .unwrap(),
                 format!(
-                    r#"{{"type":"Status","state":{{"kind":"Exited","profile_id":"{ID}","reason":{{"Exited":{{"code_or_signal":"Other"}}}}}}}}"#
+                    r#"{{"type":"Status","state":{{"kind":"Exited","profile_id":"{ID}","reason":{{"Exited":{{"code_or_signal":"Other"}}}},"at":1700000000,"was_connected":true}}}}"#
                 ),
             ),
             (
@@ -1042,6 +1048,8 @@ mod tests {
         let exited = |reason: ExitReason| TunnelState::Exited {
             profile_id: id,
             reason,
+            at: 7,
+            was_connected: false,
         };
         let cases: Vec<(String, String)> = vec![
             (
@@ -1085,25 +1093,25 @@ mod tests {
             (
                 state(exited(ExitReason::AuthFailed)),
                 format!(
-                    r#"{{"type":"StateChanged","state":{{"kind":"Exited","profile_id":"{ID}","reason":"AuthFailed"}}}}"#
+                    r#"{{"type":"StateChanged","state":{{"kind":"Exited","profile_id":"{ID}","reason":"AuthFailed","at":7,"was_connected":false}}}}"#
                 ),
             ),
             (
                 state(exited(ExitReason::CookieRejected)),
                 format!(
-                    r#"{{"type":"StateChanged","state":{{"kind":"Exited","profile_id":"{ID}","reason":"CookieRejected"}}}}"#
+                    r#"{{"type":"StateChanged","state":{{"kind":"Exited","profile_id":"{ID}","reason":"CookieRejected","at":7,"was_connected":false}}}}"#
                 ),
             ),
             (
                 state(exited(ExitReason::CertUntrusted { pin: pin() })),
                 format!(
-                    r#"{{"type":"StateChanged","state":{{"kind":"Exited","profile_id":"{ID}","reason":{{"CertUntrusted":{{"pin":"{PIN}"}}}}}}}}"#
+                    r#"{{"type":"StateChanged","state":{{"kind":"Exited","profile_id":"{ID}","reason":{{"CertUntrusted":{{"pin":"{PIN}"}}}},"at":7,"was_connected":false}}}}"#
                 ),
             ),
             (
                 state(exited(ExitReason::CertMismatch { pin: pin() })),
                 format!(
-                    r#"{{"type":"StateChanged","state":{{"kind":"Exited","profile_id":"{ID}","reason":{{"CertMismatch":{{"pin":"{PIN}"}}}}}}}}"#
+                    r#"{{"type":"StateChanged","state":{{"kind":"Exited","profile_id":"{ID}","reason":{{"CertMismatch":{{"pin":"{PIN}"}}}},"at":7,"was_connected":false}}}}"#
                 ),
             ),
             (
@@ -1111,7 +1119,7 @@ mod tests {
                     code_or_signal: ExitKind::Code(1),
                 })),
                 format!(
-                    r#"{{"type":"StateChanged","state":{{"kind":"Exited","profile_id":"{ID}","reason":{{"Exited":{{"code_or_signal":{{"Code":1}}}}}}}}}}"#
+                    r#"{{"type":"StateChanged","state":{{"kind":"Exited","profile_id":"{ID}","reason":{{"Exited":{{"code_or_signal":{{"Code":1}}}}}},"at":7,"was_connected":false}}}}"#
                 ),
             ),
             (
@@ -1167,19 +1175,38 @@ mod tests {
                 r#"{{"type":"StateChanged","state":{{"kind":"Connected","profile_id":"{ID}","ip":"10.0.0.5"}}}}"#
             ),
             format!(
-                r#"{{"type":"StateChanged","state":{{"kind":"Exited","profile_id":"{ID}","reason":{{"CertUntrusted":{{"pin":"{short}="}}}}}}}}"#
+                r#"{{"type":"StateChanged","state":{{"kind":"Exited","profile_id":"{ID}","reason":{{"CertUntrusted":{{"pin":"{short}="}}}},"at":7,"was_connected":false}}}}"#
             ),
             format!(
-                r#"{{"type":"StateChanged","state":{{"kind":"Exited","profile_id":"{ID}","reason":{{"CertUntrusted":{{"pin":"$(x)"}}}}}}}}"#
+                r#"{{"type":"StateChanged","state":{{"kind":"Exited","profile_id":"{ID}","reason":{{"CertUntrusted":{{"pin":"$(x)"}}}},"at":7,"was_connected":false}}}}"#
             ),
             format!(
-                r#"{{"type":"StateChanged","state":{{"kind":"Exited","profile_id":"{ID}","reason":{{"CertUntrusted":{{"pin":"{PIN}","x":1}}}}}}}}"#
+                r#"{{"type":"StateChanged","state":{{"kind":"Exited","profile_id":"{ID}","reason":{{"CertUntrusted":{{"pin":"{PIN}","x":1}}}},"at":7,"was_connected":false}}}}"#
             ),
             format!(
-                r#"{{"type":"StateChanged","state":{{"kind":"Exited","profile_id":"{ID}","reason":"Exited"}}}}"#
+                r#"{{"type":"StateChanged","state":{{"kind":"Exited","profile_id":"{ID}","reason":"Exited","at":7,"was_connected":false}}}}"#
             ),
             format!(
-                r#"{{"type":"StateChanged","state":{{"kind":"Exited","profile_id":"{ID}","reason":"TestOnlyReasonXyz"}}}}"#
+                r#"{{"type":"StateChanged","state":{{"kind":"Exited","profile_id":"{ID}","reason":"TestOnlyReasonXyz","at":7,"was_connected":false}}}}"#
+            ),
+            // Task 010: `at` and `was_connected` are required and typed.
+            format!(
+                r#"{{"type":"StateChanged","state":{{"kind":"Exited","profile_id":"{ID}","reason":"AuthFailed","was_connected":true}}}}"#
+            ),
+            format!(
+                r#"{{"type":"StateChanged","state":{{"kind":"Exited","profile_id":"{ID}","reason":"AuthFailed","at":7}}}}"#
+            ),
+            format!(
+                r#"{{"type":"StateChanged","state":{{"kind":"Exited","profile_id":"{ID}","reason":"AuthFailed","at":"x","was_connected":true}}}}"#
+            ),
+            format!(
+                r#"{{"type":"StateChanged","state":{{"kind":"Exited","profile_id":"{ID}","reason":"AuthFailed","at":-1,"was_connected":true}}}}"#
+            ),
+            format!(
+                r#"{{"type":"StateChanged","state":{{"kind":"Exited","profile_id":"{ID}","reason":"AuthFailed","at":7,"was_connected":1}}}}"#
+            ),
+            format!(
+                r#"{{"type":"StateChanged","state":{{"kind":"Exited","profile_id":"{ID}","reason":"AuthFailed","at":7,"was_connected":true,"x":1}}}}"#
             ),
             r#"{"type":"StateChanged","state":{"kind":"Running"}}"#.to_owned(),
             r#"{"type":"Error","code":"TestOnlyCodeXyz"}"#.to_owned(),
@@ -1333,8 +1360,14 @@ mod tests {
                     since
                 }
             ),
-            (any_profile_id(), any_reason())
-                .prop_map(|(profile_id, reason)| TunnelState::Exited { profile_id, reason }),
+            (any_profile_id(), any_reason(), any::<u64>(), any::<bool>()).prop_map(
+                |(profile_id, reason, at, was_connected)| TunnelState::Exited {
+                    profile_id,
+                    reason,
+                    at,
+                    was_connected,
+                }
+            ),
         ]
     }
 

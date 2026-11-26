@@ -99,7 +99,12 @@ pub enum Input {
     /// The start task ended.
     StartFinished(StartResult),
     /// The child exited and was reaped.
-    ChildExited(ExitKind),
+    ChildExited {
+        /// How it ended.
+        kind: ExitKind,
+        /// When it was reaped, in seconds since the Unix epoch.
+        at: u64,
+    },
     /// The teardown timer for this stage ran out.
     Deadline(Stage),
     /// openconnect printed a line the parser recognized.
@@ -169,6 +174,8 @@ enum Phase {
     Exited {
         profile_id: ProfileId,
         reason: ExitReason,
+        at: u64,
+        was_connected: bool,
     },
 }
 
@@ -340,7 +347,10 @@ impl Machine {
                     failed: true,
                     ..
                 },
-                Input::ChildExited(code_or_signal),
+                Input::ChildExited {
+                    kind: code_or_signal,
+                    at,
+                },
             ) => {
                 let mut effects = not_connected(&waiters);
                 if shutdown {
@@ -350,6 +360,8 @@ impl Machine {
                     Phase::Exited {
                         profile_id,
                         reason: ExitReason::Exited { code_or_signal },
+                        at,
+                        was_connected: false,
                     },
                     effects,
                 )
@@ -416,13 +428,18 @@ impl Machine {
                 Phase::Running {
                     profile_id,
                     failure,
-                    ..
+                    link,
                 },
-                Input::ChildExited(code_or_signal),
+                Input::ChildExited {
+                    kind: code_or_signal,
+                    at,
+                },
             ) => (
                 Phase::Exited {
                     profile_id,
                     reason: failure.unwrap_or(ExitReason::Exited { code_or_signal }),
+                    at,
+                    was_connected: link.is_some(),
                 },
                 vec![],
             ),
@@ -433,7 +450,7 @@ impl Machine {
                     shutdown,
                     ..
                 },
-                Input::ChildExited(_),
+                Input::ChildExited { .. },
             ) => {
                 let mut effects = vec![Effect::CancelTimer];
                 effects.extend(waiters.iter().map(|&t| {
@@ -601,7 +618,7 @@ impl Machine {
             }
 
             // Everything else (stale deadlines, start results or exits in another phase): ignored.
-            (p, Input::Deadline(_) | Input::StartFinished(_) | Input::ChildExited(_)) => {
+            (p, Input::Deadline(_) | Input::StartFinished(_) | Input::ChildExited { .. }) => {
                 (p, vec![])
             }
         };
@@ -642,9 +659,16 @@ fn state_of(phase: &Phase) -> TunnelState {
             since: *since,
         },
         Phase::Stopping { .. } => TunnelState::Disconnecting {},
-        Phase::Exited { profile_id, reason } => TunnelState::Exited {
+        Phase::Exited {
+            profile_id,
+            reason,
+            at,
+            was_connected,
+        } => TunnelState::Exited {
             profile_id: *profile_id,
             reason: reason.clone(),
+            at: *at,
+            was_connected: *was_connected,
         },
     }
 }
@@ -728,10 +752,30 @@ mod tests {
         }
     }
 
+    /// The Unix time every test's `ChildExited` carries.
+    const AT: u64 = 1_700_000_042;
+
+    fn gone(kind: ExitKind) -> Input {
+        Input::ChildExited { kind, at: AT }
+    }
+
+    /// `Exited` of a run that never reported its address.
     fn exited_with(reason: ExitReason) -> TunnelState {
         TunnelState::Exited {
             profile_id: id(),
             reason,
+            at: AT,
+            was_connected: false,
+        }
+    }
+
+    /// `Exited` of a run that had reported its address.
+    fn exited_up(reason: ExitReason) -> TunnelState {
+        TunnelState::Exited {
+            profile_id: id(),
+            reason,
+            at: AT,
+            was_connected: true,
         }
     }
 
@@ -878,7 +922,7 @@ mod tests {
                     (Input::Disconnect { ticket: T3 }, vec![]),
                     (started(), vec![]),
                     (
-                        Input::ChildExited(ExitKind::Code(7)),
+                        gone(ExitKind::Code(7)),
                         vec![
                             no(T3, TunnelError::NotConnected),
                             p(exited(ExitKind::Code(7))),
@@ -896,7 +940,7 @@ mod tests {
                         (Input::Status { ticket: T3 }, vec![status_reply(T3, DISC)]),
                         (connect(T3), vec![no(T3, TunnelError::AlreadyConnected)]),
                         (
-                            Input::ChildExited(ExitKind::Signal(2)),
+                            gone(ExitKind::Signal(2)),
                             vec![
                                 Effect::CancelTimer,
                                 disconnected(T2, Teardown::Clean),
@@ -916,7 +960,7 @@ mod tests {
                         (Input::Disconnect { ticket: T2 }, int_on()),
                         (Input::Disconnect { ticket: T3 }, vec![]),
                         (
-                            Input::ChildExited(ExitKind::Code(0)),
+                            gone(ExitKind::Code(0)),
                             vec![
                                 Effect::CancelTimer,
                                 disconnected(T2, Teardown::Clean),
@@ -941,7 +985,7 @@ mod tests {
                         ),
                         (Input::Deadline(Stage::Int), vec![]),
                         (
-                            Input::ChildExited(ExitKind::Code(0)),
+                            gone(ExitKind::Code(0)),
                             vec![
                                 Effect::CancelTimer,
                                 disconnected(T2, Teardown::Terminated),
@@ -970,7 +1014,7 @@ mod tests {
                         (Input::Deadline(Stage::Kill), vec![]),
                         (Input::Status { ticket: T3 }, vec![status_reply(T3, DISC)]),
                         (
-                            Input::ChildExited(ExitKind::Signal(9)),
+                            gone(ExitKind::Signal(9)),
                             vec![
                                 Effect::CancelTimer,
                                 disconnected(T2, Teardown::Killed),
@@ -986,10 +1030,7 @@ mod tests {
                 with_prefix(
                     run_from_running(),
                     vec![
-                        (
-                            Input::ChildExited(ExitKind::Code(2)),
-                            vec![p(exited(ExitKind::Code(2)))],
-                        ),
+                        (gone(ExitKind::Code(2)), vec![p(exited(ExitKind::Code(2)))]),
                         (Input::Deadline(Stage::Int), vec![]),
                         (
                             Input::Disconnect { ticket: T2 },
@@ -1010,7 +1051,7 @@ mod tests {
                     run_from_running(),
                     vec![
                         (
-                            Input::ChildExited(ExitKind::Signal(11)),
+                            gone(ExitKind::Signal(11)),
                             vec![p(exited(ExitKind::Signal(11)))],
                         ),
                         (connect(T2), vec![Effect::Start, p(conn())]),
@@ -1023,10 +1064,7 @@ mod tests {
                 with_prefix(
                     run_from_running(),
                     vec![
-                        (
-                            Input::ChildExited(ExitKind::Other),
-                            vec![p(exited(ExitKind::Other))],
-                        ),
+                        (gone(ExitKind::Other), vec![p(exited(ExitKind::Other))]),
                         (Input::Shutdown, vec![Effect::ShutdownDone]),
                     ],
                 ),
@@ -1047,7 +1085,7 @@ mod tests {
                         ],
                     ),
                     (
-                        Input::ChildExited(ExitKind::Code(0)),
+                        gone(ExitKind::Code(0)),
                         vec![
                             Effect::CancelTimer,
                             disconnected(T2, Teardown::Clean),
@@ -1089,7 +1127,7 @@ mod tests {
                         (Input::Disconnect { ticket: T2 }, vec![]),
                         (Input::Shutdown, vec![]),
                         (
-                            Input::ChildExited(ExitKind::Code(0)),
+                            gone(ExitKind::Code(0)),
                             vec![
                                 Effect::CancelTimer,
                                 disconnected(T2, Teardown::Clean),
@@ -1109,7 +1147,7 @@ mod tests {
                         (Input::Disconnect { ticket: T2 }, int_on()),
                         (Input::Shutdown, vec![]),
                         (
-                            Input::ChildExited(ExitKind::Code(0)),
+                            gone(ExitKind::Code(0)),
                             vec![
                                 Effect::CancelTimer,
                                 disconnected(T2, Teardown::Clean),
@@ -1136,7 +1174,7 @@ mod tests {
                         ],
                     ),
                     (
-                        Input::ChildExited(ExitKind::Code(0)),
+                        gone(ExitKind::Code(0)),
                         vec![Effect::CancelTimer, Effect::ShutdownDone, p(IDLE)],
                     ),
                 ],
@@ -1171,7 +1209,7 @@ mod tests {
                         ],
                     ),
                     (
-                        Input::ChildExited(ExitKind::Signal(9)),
+                        gone(ExitKind::Signal(9)),
                         vec![Effect::ShutdownDone, p(exited(ExitKind::Signal(9)))],
                     ),
                 ],
@@ -1182,7 +1220,7 @@ mod tests {
                 with_prefix(
                     vec![
                         (started(), vec![]),
-                        (Input::ChildExited(ExitKind::Code(1)), vec![]),
+                        (gone(ExitKind::Code(1)), vec![]),
                         (Input::Deadline(Stage::Int), vec![]),
                     ],
                     with_prefix(
@@ -1259,7 +1297,7 @@ mod tests {
             } {
                 m.handle(sig(s, 1));
             }
-            m.handle(Input::ChildExited(ExitKind::Code(1)));
+            m.handle(gone(ExitKind::Code(1)));
             assert_eq!(m.status(), exited_with(reason.clone()));
             out.push((format!("exited {}", reason.kind()), m));
         }
@@ -1313,12 +1351,14 @@ mod tests {
             let counted = u64::from(!matches!(signal, Signal::Connected { .. }));
             assert_eq!(f.ignored_signals(), counted, "{signal:?}");
             assert_eq!(effects.len(), usize::from(counted == 0), "{signal:?}");
-            f.handle(Input::ChildExited(ExitKind::Code(1)));
-            assert_eq!(
-                f.status(),
-                exited_with(ExitReason::AuthFailed),
-                "{signal:?}"
-            );
+            f.handle(gone(ExitKind::Code(1)));
+            // Task 010: an address reported after the failure still counts as connected.
+            let want = if matches!(signal, Signal::Connected { .. }) {
+                exited_up(ExitReason::AuthFailed)
+            } else {
+                exited_with(ExitReason::AuthFailed)
+            };
+            assert_eq!(f.status(), want, "{signal:?}");
         }
     }
 
@@ -1341,7 +1381,7 @@ mod tests {
                 (Input::Disconnect { ticket: T2 }, int_on()),
                 (up("10.0.0.3", 7), vec![]),
                 (
-                    Input::ChildExited(ExitKind::Code(0)),
+                    gone(ExitKind::Code(0)),
                     vec![
                         Effect::CancelTimer,
                         disconnected(T2, Teardown::Clean),
@@ -1383,10 +1423,12 @@ mod tests {
                     }
                 }
                 assert_eq!(m.ignored_signals(), 4, "{signal:?}");
-                assert_eq!(
-                    m.handle(Input::ChildExited(ExitKind::Code(1))),
-                    vec![p(exited_with(reason.clone()))]
-                );
+                let want = if connected_first {
+                    exited_up(reason.clone())
+                } else {
+                    exited_with(reason.clone())
+                };
+                assert_eq!(m.handle(gone(ExitKind::Code(1))), vec![p(want)]);
             }
             // A teardown ends in `Idle` whatever was recorded.
             let mut m = Machine::new();
@@ -1394,15 +1436,20 @@ mod tests {
             m.handle(started());
             m.handle(sig(signal.clone(), 2));
             m.handle(Input::Disconnect { ticket: T2 });
-            m.handle(Input::ChildExited(ExitKind::Code(1)));
+            m.handle(gone(ExitKind::Code(1)));
             assert_eq!(m.status(), IDLE);
         }
         let mut m = Machine::new();
         m.handle(connect(T1));
         m.handle(started());
         m.handle(up("10.0.0.1", 1));
-        m.handle(Input::ChildExited(ExitKind::Signal(11)));
-        assert_eq!(m.status(), exited(ExitKind::Signal(11)));
+        m.handle(gone(ExitKind::Signal(11)));
+        assert_eq!(
+            m.status(),
+            exited_up(ExitReason::Exited {
+                code_or_signal: ExitKind::Signal(11)
+            })
+        );
     }
 
     /// T14: `Configured as` before the password was written is ignored.
@@ -1423,9 +1470,9 @@ mod tests {
             Input::Disconnect { ticket: T1 },
             Input::Status { ticket: T1 },
             Input::Shutdown,
-            Input::ChildExited(ExitKind::Code(0)),
-            Input::ChildExited(ExitKind::Signal(9)),
-            Input::ChildExited(ExitKind::Other),
+            gone(ExitKind::Code(0)),
+            gone(ExitKind::Signal(9)),
+            gone(ExitKind::Other),
         ];
         for s in [Stage::Int, Stage::Term, Stage::Kill] {
             v.push(Input::Deadline(s));
@@ -1452,7 +1499,7 @@ mod tests {
             let mut ex = Machine::new();
             ex.handle(connect(T1));
             ex.handle(started());
-            ex.handle(Input::ChildExited(ExitKind::Code(2)));
+            ex.handle(gone(ExitKind::Code(2)));
             for m in [&mut idle, &mut ex] {
                 let effects = m.handle(input.clone());
                 assert!(
@@ -1524,7 +1571,7 @@ mod tests {
         m.handle(Input::Disconnect { ticket: T2 });
         phases.push(("stopping", m, false));
         let mut m = running();
-        m.handle(Input::ChildExited(ExitKind::Code(1)));
+        m.handle(gone(ExitKind::Code(1)));
         phases.push(("exited", m, false));
         for (name, mut m, issues) in phases {
             let before = m.clone();
@@ -1549,7 +1596,7 @@ mod tests {
         // A cookie never sets the failure reason: the child's exit stays `Exited { code }`.
         let mut m = running();
         m.handle(cookie_sig());
-        m.handle(Input::ChildExited(ExitKind::Code(0)));
+        m.handle(gone(ExitKind::Code(0)));
         assert_eq!(m.status(), exited(ExitKind::Code(0)));
     }
 
@@ -1572,6 +1619,68 @@ mod tests {
         ] {
             assert!(!text.contains("PLANTED"), "{text}");
             assert!(text.contains("SessionCookie([REDACTED])"), "{text}");
+        }
+    }
+
+    /// Task 010 T12b: `Exited` carries the reap time it was fed and `was_connected` = whether
+    /// the run had reported its address: `Running` with an address → `true`; `Running` without
+    /// one (also after an `AuthFailed` line) and a failed start → `false`.
+    #[test]
+    fn exited_carries_at_and_was_connected() {
+        type Setup = Box<dyn Fn(&mut Machine)>;
+        let feed = |setup: &dyn Fn(&mut Machine)| {
+            let mut m = Machine::new();
+            m.handle(connect(T1));
+            setup(&mut m);
+            m.handle(Input::ChildExited {
+                kind: ExitKind::Code(1),
+                at: 42,
+            });
+            m.status()
+        };
+        let state = |reason: ExitReason, was_connected: bool| TunnelState::Exited {
+            profile_id: id(),
+            reason,
+            at: 42,
+            was_connected,
+        };
+        let code1 = || ExitReason::Exited {
+            code_or_signal: ExitKind::Code(1),
+        };
+        let rows: Vec<(&str, Setup, TunnelState)> = vec![
+            (
+                "running with an address",
+                Box::new(|m| {
+                    m.handle(started());
+                    m.handle(up("10.0.0.1", 5));
+                }),
+                state(code1(), true),
+            ),
+            (
+                "running without an address",
+                Box::new(|m| {
+                    m.handle(started());
+                }),
+                state(code1(), false),
+            ),
+            (
+                "auth failed before an address",
+                Box::new(|m| {
+                    m.handle(started());
+                    m.handle(sig(Signal::AuthFailed, 3));
+                }),
+                state(ExitReason::AuthFailed, false),
+            ),
+            (
+                "failed start (stdin)",
+                Box::new(|m| {
+                    m.handle(Input::StartFinished(StartResult::StdinFailed));
+                }),
+                state(code1(), false),
+            ),
+        ];
+        for (name, setup, want) in rows {
+            assert_eq!(feed(&*setup), want, "{name}");
         }
     }
 }

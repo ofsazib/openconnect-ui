@@ -466,6 +466,8 @@ fn quit_cases_exit_codes_and_frames() {
         TunnelState::Exited {
             profile_id: id(P1),
             reason: ExitReason::AuthFailed,
+            at: 0,
+            was_connected: false,
         },
     ] {
         let (fake, store, mut h) =
@@ -967,6 +969,8 @@ fn exited(i: &str) -> TunnelState {
     TunnelState::Exited {
         profile_id: id(i),
         reason: ExitReason::AuthFailed,
+        at: 0,
+        was_connected: false,
     }
 }
 

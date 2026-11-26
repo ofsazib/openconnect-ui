@@ -414,7 +414,10 @@ impl Actor {
     fn finish_exit(&mut self) {
         if let Some(kind) = self.exit_pending.take() {
             self.grace = None;
-            self.feed(Input::ChildExited(kind));
+            self.feed(Input::ChildExited {
+                kind,
+                at: now_unix_secs(),
+            });
         }
     }
 

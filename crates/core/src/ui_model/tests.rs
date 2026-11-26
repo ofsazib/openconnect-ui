@@ -53,6 +53,8 @@ fn exited(i: &str, reason: ExitReason) -> TunnelState {
     TunnelState::Exited {
         profile_id: id(i),
         reason,
+        at: 0,
+        was_connected: false,
     }
 }
 

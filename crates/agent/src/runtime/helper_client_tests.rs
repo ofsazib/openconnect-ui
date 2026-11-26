@@ -413,6 +413,8 @@ async fn stream_forwards_keeper_msgs() {
     let rejected = TunnelState::Exited {
         profile_id: id(),
         reason: ExitReason::CookieRejected,
+        at: 0,
+        was_connected: false,
     };
     let state = rejected.clone();
     let (_d2, socket) = serve(vec![Box::new(move |s| {
