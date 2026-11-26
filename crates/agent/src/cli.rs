@@ -23,9 +23,10 @@ pub struct Cli {
     #[arg(long)]
     pub ping_helper: bool,
 
-    /// Helper socket path for --ping-helper (absolute, at most 103 bytes); default
+    /// Helper socket path (absolute, at most 103 bytes) for --ping-helper, and in debug builds
+    /// for the menu-bar app too (release builds refuse it without --ping-helper); default
     /// /var/run/<bundle id>/helper.sock.
-    #[arg(long, requires = "ping_helper")]
+    #[arg(long)]
     pub socket: Option<SocketPath>,
 
     /// Deadline for --ping-helper in milliseconds, 50..=60000 (test-only: tests use it to shorten the deadline).
@@ -45,6 +46,25 @@ pub struct Cli {
 /// `--log-level`'s parser: exactly the names in [`LOG_LEVEL_NAMES`], letter case included.
 fn log_level_parser() -> impl TypedValueParser<Value = LogLevel> {
     PossibleValuesParser::new(LOG_LEVEL_NAMES).try_map(|s| s.parse::<LogLevel>())
+}
+
+/// The `--socket` rule (task 009 Guard 6): in a release build (`release == true`), `--socket`
+/// without `--ping-helper` is refused with clap's `MissingRequiredArgument` error (exit 2), so a
+/// release menu-bar app sends the Keychain password only to the production socket. Every other
+/// combination passes. `main` calls it with `!cfg!(debug_assertions)` right after parsing,
+/// before anything connects.
+///
+/// # Errors
+/// The clap error above.
+pub fn check_socket_flag(cli: &Cli, release: bool) -> Result<(), clap::Error> {
+    if release && cli.socket.is_some() && !cli.ping_helper {
+        let mut cmd = <Cli as clap::CommandFactory>::command();
+        return Err(cmd.error(
+            clap::error::ErrorKind::MissingRequiredArgument,
+            "--socket requires --ping-helper in release builds",
+        ));
+    }
+    Ok(())
 }
 
 impl Cli {
@@ -75,7 +95,8 @@ mod tests {
 
     #[test]
     fn flag_combinations() {
-        let ok: [&[&str]; 4] = [
+        let ok: [&[&str]; 5] = [
+            &["agent", "--socket", "/tmp/a.sock"],
             &["agent", "--ping-helper", "--socket", "/tmp/a.sock"],
             &["agent", "--ping-helper", "--timeout-ms", "50"],
             &["agent", "--ping-helper", "--timeout-ms", "60000"],
@@ -85,7 +106,7 @@ mod tests {
             assert!(Cli::try_parse_from(args).is_ok(), "{args:?}");
         }
         let bad: [&[&str]; 7] = [
-            &["agent", "--socket", "/tmp/a.sock"],
+            &["agent", "--socket", "a.sock"],
             &["agent", "--ping-helper", "--socket", "a.sock"],
             &["agent", "--ping-helper", "--timeout-ms", "49"],
             &["agent", "--ping-helper", "--timeout-ms", "60001"],
@@ -95,6 +116,30 @@ mod tests {
         ];
         for args in bad {
             assert!(Cli::try_parse_from(args).is_err(), "{args:?}");
+        }
+    }
+
+    /// T44 (task 009 F9): the release `--socket` rule, both values of `release`, in the debug
+    /// suite.
+    #[test]
+    fn socket_flag_check_by_build() {
+        let parse = |args: &[&str]| Cli::try_parse_from(args).unwrap();
+        let alone = parse(&["agent", "--socket", "/tmp/a.sock"]);
+        let err = check_socket_flag(&alone, true).unwrap_err();
+        assert_eq!(err.exit_code(), 2);
+        assert_eq!(err.kind(), clap::error::ErrorKind::MissingRequiredArgument);
+        assert!(check_socket_flag(&alone, false).is_ok());
+        let ping = parse(&["agent", "--ping-helper", "--socket", "/tmp/a.sock"]);
+        assert!(check_socket_flag(&ping, true).is_ok());
+        assert!(check_socket_flag(&ping, false).is_ok());
+        for args in [
+            &["agent"][..],
+            &["agent", "--self-test-quit"],
+            &["agent", "--ping-helper"],
+        ] {
+            let cli = parse(args);
+            assert!(check_socket_flag(&cli, true).is_ok(), "{args:?}");
+            assert!(check_socket_flag(&cli, false).is_ok(), "{args:?}");
         }
     }
 

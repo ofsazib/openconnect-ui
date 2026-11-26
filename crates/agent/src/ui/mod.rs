@@ -1,5 +1,6 @@
-//! The menu-bar UI: one state model, the template icon, and the tray rendered from them.
+//! The menu-bar UI: the controller over `ocui_core::ui_model`, the template icons, and the tray
+//! rendered from them.
 
+pub mod controller;
 pub mod icon;
-pub mod state;
 pub mod tray;

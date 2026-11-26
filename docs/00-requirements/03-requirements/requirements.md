@@ -108,7 +108,7 @@ item n of its _Features_ list.
 | NFR-SEC-001 | Secrets flow Keychain → Agent → socket → Helper → openconnect stdin (`--passwd-on-stdin` / `--cookie-on-stdin`); never in argv, env, logs or files | §Architecture | p01-mvp | 006, 008 | Implemented |
 | NFR-SEC-002 | Helper socket owned by the allowed user with mode 0600, in a root-owned 0755 directory; peer UID (and code signature in release builds) checked on every connection | §Non-functional | p01-mvp | 002, 029, 030 | Planned |
 | NFR-SEC-003 | Helper accepts only its fixed command set with validated Profile fields (no arbitrary args or paths); openconnect path pinned and verified | §Non-functional | p01-mvp | 005, 006, 031 | Planned |
-| NFR-REL-001 | Helper survives Agent crashes; Agent reattaches to a running Tunnel on restart | §Non-functional | p01-mvp | 006, 009 | Planned |
+| NFR-REL-001 | Helper survives Agent crashes; Agent reattaches to a running Tunnel on restart | §Non-functional | p01-mvp | 006, 009 | Implemented |
 | NFR-REL-002 | Only one Agent runs per user; a second launch hands over to the first | app.md _Menu-bar app_ | p03-hardening-release | 037 | Planned |
 | NFR-PERF-001 | Idle Agent under 30 MB RSS and ~0 % CPU | §Non-functional | p01-mvp | 017 | Planned |
 | NFR-PKG-001 | `.app` bundle with the embedded Helper and its LaunchDaemon plist; Developer ID signing and notarization for release builds | §Non-functional | p03-hardening-release | 028, 029 | Planned |
@@ -125,21 +125,21 @@ item n of its _Features_ list.
 
 | ID | Requirement | Spec | Epic | Tasks | Status |
 | --- | --- | --- | --- | --- | --- |
-| FR-MENU-001 | Menu-bar icon reflects the Connection state: disconnected, connecting, connected, reconnecting, error | §F1 | p01-mvp | 007, 009 | Planned |
+| FR-MENU-001 | Menu-bar icon reflects the Connection state: disconnected, connecting, connected, reconnecting, error | §F1 | p01-mvp | 007, 009 | Implemented |
 | FR-MENU-002 | Menu: connect/disconnect per Profile, status line (Profile, assigned IP, uptime), "Settings…", "View logs", "Quit" | §F1 | p01-mvp | 009, 011 | Planned |
 | FR-PROF-001 | Add, edit, delete and duplicate Profiles (name, server URL, protocol, username, auth group, options) | §F2, §Vocabulary | p01-mvp | 001, 011 | Planned |
 | FR-PROF-002 | Profiles stored as TOML in `~/Library/Application Support/<app>/profiles.toml`, with no secrets in it | §F2 | p01-mvp | 001 | Implemented |
 | FR-CRED-001 | Password stored per Profile as a Keychain generic-password item (service = bundle id, account = `profile-id:username`) | §F3 | p01-mvp | 004 | Implemented |
 | FR-CRED-002 | "Remember password" toggle and "Forget password" action per Profile | §F3 | p01-mvp | 011 | Planned |
 | FR-CRED-003 | Password prompt dialog when none is stored or authentication fails | §F3 | p01-mvp | 012 | Planned |
-| FR-CONN-001 | Connect and disconnect through the Helper, with clean teardown (SIGINT → wait → SIGTERM) so routes and DNS are restored | §F4 | p01-mvp | 006, 009 | Planned |
+| FR-CONN-001 | Connect and disconnect through the Helper, with clean teardown (SIGINT → wait → SIGTERM) so routes and DNS are restored | §F4 | p01-mvp | 006, 009 | Implemented |
 | FR-RECON-001 | Short drops handled by openconnect's own `--reconnect-timeout` | §F5 | p01-mvp | 005 | Implemented |
 | FR-RECON-002 | On unexpected Tunnel exit, retry with exponential backoff and jitter (e.g. 2 s → 60 s cap), reusing the Session cookie first, then full authentication | §F5 | p01-mvp | 008, 010 | Planned |
 | FR-RECON-003 | Re-check on network change and on wake; disconnect cleanly before sleep | §F5 | p01-mvp | 014 | Planned |
 | FR-RECON-004 | Give up after N failures or on authentication rejection, and notify | §F5 | p01-mvp | 010, 015 | Planned |
 | FR-CERT-001 | First connect shows the Server fingerprint, stores it in the Profile and passes `--servercert`; a mismatch warns loudly | §F6 | p01-mvp | 007, 013 | Planned |
 | FR-NOTIF-001 | Notifications for connected, disconnected, reconnecting and failed (with reason) | §F7 | p01-mvp | 015 | Planned |
-| FR-LOG-001 | Rolling log file with secrets redacted, `tracing` levels; "View logs" opens it | §F8 | p01-mvp | 003, 009 | Planned |
+| FR-LOG-001 | Rolling log file with secrets redacted, `tracing` levels; "View logs" opens it | §F8 | p01-mvp | 003, 009 | Implemented |
 
 ## MFA, SSO, launch at login, Trusted networks, split tunnel
 

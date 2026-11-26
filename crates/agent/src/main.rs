@@ -1,5 +1,6 @@
 //! `agent` binary: the menu-bar app (exit 0 on Quit), or `--ping-helper` (exit 0 with the
-//! Helper's version, 1 when it can't be reached); 2 for bad flags (clap), before logging starts.
+//! Helper's version, 1 when it can't be reached); 2 for bad flags (clap, and in release builds
+//! `--socket` without `--ping-helper`), before logging starts.
 
 use std::process::ExitCode;
 
@@ -8,6 +9,9 @@ use ocui_core::logging::{self, LogConfig};
 
 fn main() -> ExitCode {
     let cli = agent::cli::Cli::parse();
+    if let Err(e) = agent::cli::check_socket_flag(&cli, !cfg!(debug_assertions)) {
+        e.exit();
+    }
     let sink = agent::log_sink(agent::classify_home(agent::home_var()));
     // Held until `main` returns: dropping it flushes the queued log lines.
     let _log = match logging::init(LogConfig {
@@ -30,9 +34,17 @@ fn main() -> ExitCode {
         );
         return ExitCode::from(code);
     }
-    // Start-up, before the event loop: the outcome is logged; 009/011 use the store.
-    let _profiles = agent::profiles::open_at_startup();
-    match agent::ui::tray::run(cli.self_test_quit) {
+    // Start-up, before the event loop: the outcome is logged; the menu lists its Profiles.
+    let (profiles, profiles_unreadable) =
+        agent::profiles::menu_profiles(&agent::profiles::open_at_startup());
+    let home = agent::classify_home(agent::home_var());
+    match agent::ui::tray::run(agent::ui::tray::TrayOptions {
+        socket: cli.socket(),
+        profiles,
+        profiles_unreadable,
+        log_dir: home.as_deref().map(logging::agent_log_dir),
+        self_test_quit: cli.self_test_quit,
+    }) {
         Ok(code) => ExitCode::from(code),
         Err(e) => {
             eprintln!("agent: {e:#}");
