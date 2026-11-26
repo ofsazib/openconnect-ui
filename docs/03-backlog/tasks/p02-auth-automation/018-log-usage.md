@@ -8,3 +8,5 @@ pr:
 | 1     | task-reviewer    | Opus  | plan (re-check, resumed)                        | FAIL                       | 101,630 | 6         | 1m 43s   |
 | 1     | task-implementer | Opus  | build (resumed)                                 | partial (origin/dev moved) | 557,458 | 117       | 28m 49s  |
 | 1     | task-implementer | Opus  | build (dev merge, D16/D17, final runs; resumed) | green                      | 666,069 | 64        | 14m 49s  |
+| 1     | task-reviewer    | Opus  | normal                                          | FAIL                       | 194,992 | 42        | 6m 26s   |
+| 1     | task-reviewer    | Opus  | security                                        | PASS                       | 156,440 | 35        | 6m 40s   |

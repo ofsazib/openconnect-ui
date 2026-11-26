@@ -3,7 +3,7 @@ task: 018
 title: [Desktop] Ask for a one-time code when the gateway prompts for it
 type: Story
 priority: P2
-status: In Progress
+status: Changes Requested
 epic: MFA, SSO, launch at login, Trusted networks, split tunnel
 parent:
 depends_on: [012]
@@ -119,6 +119,9 @@ field it belongs to.
   12. A code prompt whose label has none of K4's tokens, or also has a K1–K3 token, is refused: the run ends `UnexpectedPrompt` (as it ended `Exited` before 018). This includes every non-English label without `code`, `otp`, `pin`, `token` … as a separate word. K4's token list is the closed list to extend.
   13. "Before the password was written" means: the line's first byte was read by the Helper's stderr drain before the gate was set. A prompt openconnect wrote before the password but the drain read after the write began is taken as after it. The pinned openconnect reads `--passwd-on-stdin` before it connects, so only a non-openconnect binary shows this; K3 refuses `Username:` either way.
   14. A gateway field whose label holds a K4 token or the pair `second password` / `time password` but is not a code (for example `Enter the code word of your PIN letter:`, or an AnyConnect `Second Password:` field that holds a second static password) is answered through the dialog, unmasked; the label is shown.
+  15. Password and identity words are matched as ASCII words only: a fullwidth or look-alike `Password` next to a code word (`Ｐａｓｓｗｏｒｄ code:`) is answered as a code (gateway-written label, within item 14); a non-ASCII password label with no code word is still refused.
+  16. The label filter keeps some invisible or combining characters (U+3164, combining marks such as U+0345); they change only how the quoted hint looks in the dialog.
+  17. A failure signal that arrives while `AwaitingOtp` does not refuse a later `ProvideOtp`: the code is written once, to openconnect only (the real openconnect is blocked reading stdin then, so it can't produce this).
 - Only a prompt whose label names a code is answered (closed kinds, 018-log-plan.md D22): the untrusted-certificate question, any password or passphrase field (except where `password` directly follows `second` or `time`: `Second Password:`, `One-time password:`, `One Time Password:`), and username / login / group / realm / domain fields are refused, as is a label that names none of the code tokens. A refused prompt ends the run with the recorded failure's reason, else `UnexpectedPrompt`; the certificate question ends `Exited { CertUntrusted }`. openconnect runs with `LC_ALL=C`.
 
 ## 8b. Hostile shapes
