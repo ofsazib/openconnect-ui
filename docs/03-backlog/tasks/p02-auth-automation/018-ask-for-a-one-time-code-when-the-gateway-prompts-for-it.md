@@ -3,7 +3,7 @@ task: 018
 title: [Desktop] Ask for a one-time code when the gateway prompts for it
 type: Story
 priority: P2
-status: Changes Requested
+status: In Progress
 epic: MFA, SSO, launch at login, Trusted networks, split tunnel
 parent:
 depends_on: [012]
