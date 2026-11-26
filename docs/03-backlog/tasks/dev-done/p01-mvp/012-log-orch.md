@@ -1,6 +1,6 @@
 # 012 — orchestration log
 
-task: 012 · branch: task/012-password-prompt-when-none-is-stored-or-authentication-fails · security_sensitive: true · started: 2026-11-26 18:29 · pr:
+task: 012 · branch: task/012-password-prompt-when-none-is-stored-or-authentication-fails · security_sensitive: true · started: 2026-11-26 18:29 · pr: https://github.com/ofsazib/openconnect-ui/pull/25
 
 ## Timeline
 
@@ -24,6 +24,9 @@ task: 012 · branch: task/012-password-prompt-when-none-is-stored-or-authenticat
 | 2026-11-26 21:32 | 4    | orchestrator                                 | pre-review `continue`                         |          |                         |         |                                                                                                                                                                                                                                                                                                             |
 | 2026-11-26 21:34 | 4    | task-reviewer (Opus, scoped, resumed)        | PASS (scoped)                                 | 1m       | 012-log-rev-r2.md       |         | r1 F1, r1 N1, sec N2 fixed with permanent tests; closes small round 2                                                                                                                                                                                                                                       |
 | 2026-11-26 21:34 | 6    | orchestrator                                 | In Review; archived to dev-done               |          |                         |         | pass_sha 9f30080; later commits docs-only (status, archive, logs)                                                                                                                                                                                                                                           |
+| 2026-11-26 21:35 | 6    | orchestrator                                 | PR opened                                     |          |                         |         | https://github.com/ofsazib/openconnect-ui/pull/25                                                                                                                                                                                                                                                           |
+| 2026-11-26 21:35 | 6b   | orchestrator                                 | pre-mr `merge-dev`; merged origin/dev         |          |                         | 889abcb | task 033 (import) conflicts in settings_worker.rs, controller.rs, settings_view.rs, tests/settings_worker.rs, core lib.rs (additive, both kept; SecretText stays in secret_text module); test fakes given 033's `choose_xml_file` / `add_many`; cargo check + fmt clean; no doubled union-file rows         |
+| 2026-11-26 21:35 | 6b   | orchestrator                                 | merge re-check: `review`                      |          |                         |         | deciding paths: task files settings_worker.rs, controller.rs, settings_view.rs, menu_flow.rs, password_prompt_flow.rs, tests/settings_worker.rs, support/recording.rs, core lib.rs                                                                                                                          |
 
 ## Decisions
 
@@ -44,6 +47,7 @@ task: 012 · branch: task/012-password-prompt-when-none-is-stored-or-authenticat
 - 2026-11-26 19:15 — deviations accepted by the reviewer: Return/Escape consumed only without modifiers (T33); a Quit choice other than Cancel drops the dialog at once (T53).
 - 2026-11-26 21:34 — note (r2 scoped) plan's close-reason list lacks `window_failed` (code enum has it) — accept: plan text only.
 - 2026-11-26 21:34 — scoped PASS closes the small round 2 → counts as the task's PASS for step 6 (pass_sha 9f30080).
+- 2026-11-26 21:35 — usage Total row's tool uses should read 259 (sum of rows), not 265; the row is left as written (append-only).
 
 ## Related logs
 
