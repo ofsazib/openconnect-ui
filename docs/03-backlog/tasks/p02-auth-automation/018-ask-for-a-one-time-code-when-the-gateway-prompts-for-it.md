@@ -44,9 +44,7 @@ field it belongs to.
   gateway's label in quotes as a hint (`The server asks: "<label>"`), a code field (not masked,
   one-time), `Connect`/`Cancel`; `Cancel` → `Disconnect`. A countdown shows the 60 s.
 - Reconnect policy (010): an `OtpRequested` during a policy attempt pauses the policy (no
-  backoff, no failure count) and shows the dialog; `OtpTimeout`/`Cancel` → `GaveUp(OtpNeeded)`.
-- Notifications (015): `OtpRequested` while the app isn't in front → notice `Code needed for
-<name>`.
+  backoff, no failure count) and shows the dialog; `OtpTimeout`/`UnexpectedPrompt`/`Cancel` → `GaveUp(OtpNeeded)`, also for a drop from `Connected` (D13).
 
 ## 3. Out of Scope
 
@@ -59,13 +57,13 @@ field it belongs to.
 - Menus / windows: OTP dialog as above; Return = Connect, Escape = Cancel; one instance; the menu
   status line shows `Waiting for code — <name>`.
 - Platform code: none new (egui, Helper process I/O).
-- Threads: the Helper's drain task runs the 500 ms stall timer; the Agent shows the dialog on the
+- Threads: the Helper's stderr drain task runs the 500 ms stall timer; the Agent shows the dialog on the
   main thread and sends `ProvideOtp` from a worker.
 - Stored data: none. The code is never stored or logged.
 - Processes and IPC: `OtpRequested { profile_id, label }` event; `ProvideOtp { code }` command;
   `Exited` reasons `UnexpectedPrompt`, `OtpTimeout`; state `AwaitingOtp`. Peer check unchanged.
 - OS states: Agent quits while `AwaitingOtp` → the Helper times out at 60 s and tears down; sleep
-  while `AwaitingOtp` → 014's `Suspend` ends it.
+  while `AwaitingOtp` → handled by 014's `Suspend` when 014 lands (not merged).
 - Accessibility: the label hint and code field are labelled; focus starts in the code field.
 
 ## 5. Functional Requirements
@@ -88,8 +86,8 @@ field it belongs to.
   `Exited { UnexpectedPrompt }`; nothing is written for it (FR-AUTH-001).
 - The Agent shows the dialog on `OtpRequested`; `Connect` sends `ProvideOtp`; `Cancel` sends
   `Disconnect` (FR-AUTH-001).
-- During a reconnect attempt, `OtpRequested` pauses the policy (no failure counted); timeout or
-  cancel → `GaveUp(OtpNeeded)` (FR-AUTH-001).
+- During a reconnect attempt, `OtpRequested` pauses the policy (no failure counted); timeout, an unexpected
+  prompt or cancel → `GaveUp(OtpNeeded)` (FR-AUTH-001).
 - The code never appears in logs, errors, `Debug`, or any frame other than `ProvideOtp`; the label
   is shown only in the dialog and never logged (FR-AUTH-001).
 
@@ -111,6 +109,7 @@ field it belongs to.
      ends the connect safely).
   3. The label is gateway-supplied text shown in the dialog (escaped, cut); it is not trusted for
      anything else.
+- The untrusted-certificate question is never answered: the run ends `Exited { CertUntrusted }`; a prompt after any recorded failure ends with that failure's reason (D3).
 
 ## 8b. Hostile shapes
 
@@ -135,14 +134,14 @@ field it belongs to.
   secret" assertion changes to "closed after the last answer or on teardown".
 - 007's parser and state machine: `Prompt`, `AwaitingOtp`, `UnexpectedPrompt`, `OtpTimeout`.
 - 010's policy: pause on `OtpRequested`; new give-up reason `OtpNeeded`.
-- 015's notice table gains `Code needed for <name>`.
+- 015 (not merged): its notice table gains `Code needed for <name>` in 015's own task.
 - 016's `make it`: a scenario with ocserv configured for a second factor is added there later
   (out of scope here; noted for the P2 integration pass).
 
 ## 10. Implementation Notes (optional)
 
 - Non-binding: the implementer may choose another shape that meets the ACs.
-- The stall timer resets on every byte; only a partial line ending in `:`/`: ` arms it.
+- The stall timer resets on every byte; only a partial stderr line ending in `:`/`: ` arms it.
 
 ## 11. QA Notes
 
@@ -178,4 +177,4 @@ field it belongs to.
 - §Architecture: secrets reach openconnect only on stdin; never argv, env, logs or files.
 - AGENTS.md: the TOTP secret is one of the Keychain-only secrets (019).
 - openconnect: without `--non-inter`, it asks each extra form field on stdin, printing the
-  field's label without a newline.
+  field's label on stderr without a newline.

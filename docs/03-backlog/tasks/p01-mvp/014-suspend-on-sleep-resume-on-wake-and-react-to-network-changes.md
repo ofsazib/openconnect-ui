@@ -48,6 +48,7 @@ change, recover at once instead of waiting for a timeout.
 - 010's policy gains the inputs `Wake`, `NetworkChanged`, `NetworkLost`, `NetworkBack` and the
   rule that a `Suspended` state isn't a failure (it doesn't count toward the 8 attempts).
 - Menu (009): `Suspended` shows the disconnected icon and status `Paused for sleep — <name>`.
+- Sleep while `AwaitingOtp` (task 018) → `Suspend` ends the run.
 
 ## 3. Out of Scope
 

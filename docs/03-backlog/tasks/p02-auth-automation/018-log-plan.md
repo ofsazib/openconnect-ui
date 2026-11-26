@@ -370,7 +370,7 @@ Each is also a _Doc fixes_ row for the task doc's §8.
 | task doc §2 "Notifications (015)" bullet, §9b 015 line (orchestrator) | as written | moved to 015's task doc §2 (015 not merged, D15) |
 | task doc §4c OS states "sleep while `AwaitingOtp` → 014's `Suspend` ends it" (orchestrator) | as written | moved to 014's task doc (D16) |
 | task doc AC1 "cookie `Connect`s and the probe keep it" (orchestrator) | as written | "cookie `Connect`s keep it (013's probe keeps it when 013 lands)" (D17) |
-| task doc §8 Known limits (orchestrator) | items 1–3 | adds this plan's items 4–11 |
+| task doc §8 Known limits (orchestrator) | items 1–3 | appends items 4–11 of 018-log-plan.md _Known limits_ verbatim as items 4–11 (plus F1/F2 limits as ruled) |
 
 ## Step-by-Step Instructions
 
