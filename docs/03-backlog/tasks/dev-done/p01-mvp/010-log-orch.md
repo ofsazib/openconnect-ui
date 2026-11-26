@@ -1,6 +1,6 @@
 # 010 — orchestration log
 
-task: 010 · branch: task/010-reconnect-policy-with-backoff-session-cookie-first-and-give-up · security_sensitive: false · started: 2026-11-26 16:07 · pr:
+task: 010 · branch: task/010-reconnect-policy-with-backoff-session-cookie-first-and-give-up · security_sensitive: false · started: 2026-11-26 16:07 · pr: https://github.com/ofsazib/openconnect-ui/pull/22
 
 ## Timeline
 
@@ -31,6 +31,8 @@ task: 010 · branch: task/010-reconnect-policy-with-backoff-session-cookie-first
 | 2026-11-26 18:22 | 3    | task-implementer (Opus, fix small, resumed)  | green                                                |          | 010-log-imp-r4.md       | 379e845 | `Input::ProfileGone` → Idle, no marker, CancelAttempt for a running attempt; T8b, T27 4×16, T20m rows; 63 tests, `make security` 0                                                                                                                                                                                                                                        |
 | 2026-11-26 18:25 | 4    | task-reviewer (Opus, scoped, resumed)        | PASS (scoped)                                        | 11m      | 010-log-rev-r4.md       | fa11cb2 | r3 F1 fixed, siblings green, 3 extra probes pass; closes the small round → task PASS, pass_sha fa11cb2                                                                                                                                                                                                                                                                    |
 | 2026-11-26 18:25 | 6    | orchestrator                                 | In Review; archived to dev-done/p01-mvp              |          |                         |         |                                                                                                                                                                                                                                                                                                                                                                           |
+| 2026-11-26 18:26 | 6    | orchestrator                                 | PR opened                                            |          |                         |         | https://github.com/ofsazib/openconnect-ui/pull/22                                                                                                                                                                                                                                                                                                                         |
+| 2026-11-26 18:26 | 6b   | orchestrator                                 | auto-merged (pre-mr merge-as-is)                     |          |                         |         | Merged to dev; register FR-RECON-002 Implemented (008, 010 merged), FR-RECON-004 stays Planned (015 open)                                                                                                                                                                                                                                                                 |
 
 ## Decisions
 
