@@ -95,8 +95,9 @@ the user picks — never passwords, never options the app doesn't support.
   3. One command per paste. The line must start with `openconnect` (or a path ending in
      `/openconnect`), optionally after one `sudo`; anything else before it (environment
      assignments, `sudo`'s own options, `echo … |`) refuses the line, and so does a token that
-     starts or ends with `|`, `&`, `;`, `<` or `>` (pipes, redirections, here-strings,
-     separators), even inside a quoted value.
+     contains `|`, `;`, `<`, `>` or `&&`, or starts or ends with `&` (pipes, redirections,
+     here-strings, separators), even inside a quoted value (so a username or auth group can't
+     hold those characters).
   4. Abbreviated long options (`--prot=gp`) are not recognised; an option not in openconnect
      9.21's `--help` list is listed by name and assumed to take a value, so
      `--unknown vpn.example.com` is refused `no server`.
