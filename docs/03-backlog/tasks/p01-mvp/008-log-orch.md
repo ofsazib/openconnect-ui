@@ -12,6 +12,8 @@ task: 008 · branch: task/008-capture-store-and-reuse-the-session-cookie · secu
 | 2026-11-26 09:39 | 2 | task-reviewer (Opus, plan) | plan review: FAIL | 5m | 008-log-rev-r1-plan.md | | Q1=P, Q2 `<id>:-session-cookie`, Q3 NextAuth, Q4 ok, Q5 keep 2; F1 value rule must allow spaces (f5/nc), F2 T38 can't fail (add libc sed test), F3 keeper wiring siblings (009/011); F4–F7 wording applied by orchestrator |
 | 2026-11-26 10:34 | 2 | task-implementer (Opus, build, resumed) | plan | | 008-log-plan.md | 10c6662 | F1–F3 fixed (R1 allows inner spaces, T38b libc sed test, keeper siblings + 009 doc-fix rows, limit 10) |
 | 2026-11-26 10:36 | 2 | task-reviewer (Opus, plan, resumed) | plan review: PASS (with edits) | 1m | 008-log-rev-r1-plan2.md | | r1 F1–F7 closed; plan2 F1, F2 wording applied by orchestrator |
+| 2026-11-26 12:27 | 3 | task-implementer (Opus, build, resumed) | partial: origin/dev moved | | 008-log-imp-r1.md | 75cb8c0 | build done (623051a); filtered runs green; final runs skipped (merge-dev, 006.01) |
+| 2026-11-26 12:27 | 3 | orchestrator | merged origin/dev | | | 0745f22 | 2 conflicts (exact-env asserts) resolved as `env_without_coverage()` == PATH + STDBUF1=L; T27 cookie-run env assert aligned the same way; no union files touched |
 
 ## Decisions
 
@@ -23,4 +25,4 @@ task: 008 · branch: task/008-capture-store-and-reuse-the-session-cookie · secu
 
 ## Related logs
 
-- [008-log-plan.md](008-log-plan.md), [008-log-rev-r1-plan.md](008-log-rev-r1-plan.md), [008-log-rev-r1-plan2.md](008-log-rev-r1-plan2.md), [008-log-usage.md](008-log-usage.md)
+- [008-log-plan.md](008-log-plan.md), [008-log-rev-r1-plan.md](008-log-rev-r1-plan.md), [008-log-rev-r1-plan2.md](008-log-rev-r1-plan2.md), [008-log-imp-r1.md](008-log-imp-r1.md), [008-log-usage.md](008-log-usage.md)
