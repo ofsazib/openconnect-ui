@@ -1,7 +1,8 @@
 //! Task 009 T42 (AC10): in debug builds the Helper socket and the lazily opened Keychain store
 //! panic when called on the process's real main thread; task 011 T57 adds the Settings worker's
 //! Profile store calls and `has_password`; task 021 T28 adds the login-item adapter's `status`
-//! (the one call that changes nothing if the check were missing).
+//! (the one call that changes nothing if the check were missing); task 033 T61 adds `add_many`
+//! and the import read.
 //!
 //! `harness = false`: `main` speaks nextest's custom-harness protocol itself. `--list` prints
 //! `off_main_thread_check: test` (nothing with `--ignored`); a positional filter other than
@@ -61,7 +62,25 @@ fn panic_message(f: impl FnOnce()) -> Option<String> {
     )
 }
 
+/// Case `import read` (task 033 T61): the worker's file read of an import source panics on the
+/// main thread.
 #[cfg(target_os = "macos")]
+fn check_import_read() -> Result<(), String> {
+    use agent::runtime::settings_worker::read_import;
+    use ocui_core::import::{ImportSource, PastedText};
+    let source = ImportSource::Text(PastedText::new("openconnect vpn.example.com"));
+    let msg = panic_message(|| drop(read_import(&source))).ok_or("import read: no panic")?;
+    if !msg.contains("import read on the main thread") {
+        return Err(format!("import read: wrong panic message {msg:?}"));
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+#[allow(
+    clippy::too_many_lines,
+    reason = "one block per main-thread case, run in order on the one main thread"
+)]
 fn check() -> Result<(), String> {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::Duration;
@@ -144,6 +163,10 @@ fn check() -> Result<(), String> {
             ("update", Box::new(|r| drop(r.update(id, &input)))),
             ("delete", Box::new(|r| drop(r.delete(id)))),
             ("duplicate", Box::new(|r| drop(r.duplicate(id)))),
+            (
+                "add_many",
+                Box::new(|r| drop(r.add_many(std::slice::from_ref(&input)))),
+            ),
         ];
         for (name, f) in calls {
             let msg = panic_message(|| f(&mut repo)).ok_or(format!("store {name}: no panic"))?;
@@ -152,6 +175,7 @@ fn check() -> Result<(), String> {
             }
         }
     }
+    check_import_read()?;
     // Case `login item` (task 021 T28): `MacLoginItem::status` panics before any OS call.
     {
         use ocui_core::login_item::LoginItem as _;

@@ -810,6 +810,9 @@ impl ProfileRepo for KeepsListing {
     fn duplicate(&mut self, id: ProfileId) -> Result<ProfileId, StoreError> {
         self.0.duplicate(id)
     }
+    fn add_many(&mut self, inputs: &[ProfileInput]) -> Result<Vec<ProfileId>, StoreError> {
+        self.0.add_many(inputs)
+    }
 }
 
 /// T32c (G2, review r1 F1 class): every retry-entry kind against a live and a gone account:
@@ -913,6 +916,9 @@ impl ProfileRepo for ListOnly {
     fn add(&mut self, _: &ProfileInput) -> Result<ProfileId, StoreError> {
         Err(StoreError::ReadOnly)
     }
+    fn add_many(&mut self, _: &[ProfileInput]) -> Result<Vec<ProfileId>, StoreError> {
+        Err(StoreError::ReadOnly)
+    }
     fn update(&mut self, _: ProfileId, _: &ProfileInput) -> Result<(), StoreError> {
         Err(StoreError::ReadOnly)
     }
@@ -998,4 +1004,175 @@ fn store_password_checks_profile() {
         SaveOutcome::Skipped
     );
     assert_eq!(creds.take_log(), Vec::<String>::new());
+}
+
+/// T60 (task 033, §13 "nothing until Import", §2 one save): reads write nothing; `Import`
+/// clash-renames and calls `add_many` once; a refusal writes nothing; no Keychain call; the
+/// log lines carry counts, tags and ids only.
+#[test]
+#[allow(
+    clippy::too_many_lines,
+    reason = "one job sequence: two reads, an import, a refused import"
+)]
+fn worker_import_jobs() {
+    use ocui_core::import::{ImportSource, PastedText};
+    const S: &str = "PLANTED-SECRET-033";
+    let mut repo = TempRepo::new();
+    repo.seed("Work", "alice");
+    let creds = Recording::new();
+    let mut core = WorkerCore::new();
+    let logs = ocui_test_support::capture_logs();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("profile.xml");
+    std::fs::write(
+        &path,
+        "<AnyConnectProfile><ServerList>\
+         <HostEntry><HostName>Work</HostName><HostAddress>w.example.com</HostAddress></HostEntry>\
+         <HostEntry><HostName>Lab</HostName><HostAddress>l.example.com</HostAddress></HostEntry>\
+         </ServerList></AnyConnectProfile>",
+    )
+    .unwrap();
+    let r = core.run(
+        Job::ReadImport {
+            seq: 1,
+            source: ImportSource::File(path.clone()),
+        },
+        &mut repo,
+        creds.as_ref(),
+    );
+    let Outcome::ImportRead {
+        seq: 1,
+        result: Ok(report),
+    } = r.outcome
+    else {
+        panic!("{:?}", r.outcome)
+    };
+    assert_eq!(report.candidates().len(), 2);
+    let r = core.run(
+        Job::ReadImport {
+            seq: 2,
+            source: ImportSource::Text(PastedText::new(&format!(
+                "openconnect --cookie={S} -u bob vpn.example.com"
+            ))),
+        },
+        &mut repo,
+        creds.as_ref(),
+    );
+    let Outcome::ImportRead {
+        seq: 2,
+        result: Ok(pasted),
+    } = r.outcome
+    else {
+        panic!("{:?}", r.outcome)
+    };
+    assert!(!format!("{pasted:?}").contains(S));
+    assert_eq!(
+        repo.probe.take_log(),
+        Vec::<String>::new(),
+        "reads write nothing"
+    );
+    let mut inputs: Vec<ProfileInput> = report
+        .candidates()
+        .iter()
+        .map(|c| c.input().clone())
+        .collect();
+    for i in &mut inputs {
+        i.username = "bob".into();
+    }
+    let r = core.run(
+        Job::Import {
+            inputs: inputs.clone(),
+        },
+        &mut repo,
+        creds.as_ref(),
+    );
+    let Outcome::Imported(ids) = r.outcome else {
+        panic!("{:?}", r.outcome)
+    };
+    assert_eq!(ids.len(), 2);
+    assert_eq!(repo.probe.take_log(), ["add_many(2)"]);
+    let names: Vec<_> = r
+        .list
+        .iter()
+        .map(|p| p.fields().name().as_str().to_owned())
+        .collect();
+    assert_eq!(names, ["Work", "Work (imported)", "Lab"]);
+    let before = std::fs::read(repo.dir.path().join("profiles.toml")).unwrap();
+    *repo.probe.refuse.lock().unwrap() = Some(StoreError::Io(std::io::ErrorKind::Other));
+    let r = core.run(Job::Import { inputs }, &mut repo, creds.as_ref());
+    assert_eq!(
+        r.outcome,
+        Outcome::ImportRefused(StoreError::Io(std::io::ErrorKind::Other))
+    );
+    assert_eq!(
+        std::fs::read(repo.dir.path().join("profiles.toml")).unwrap(),
+        before
+    );
+    assert_eq!(creds.take_log(), Vec::<String>::new(), "no Keychain call");
+    let text = logs.text();
+    for want in [
+        "import_read",
+        "source=\"file\"",
+        "source=\"paste\"",
+        "import_saved",
+        "count=2",
+        "import_refused",
+    ] {
+        assert!(text.contains(want), "{want} in {text}");
+    }
+    for id in &ids {
+        assert!(text.contains(&id.to_string()));
+    }
+    for absent in [
+        S,
+        "bob",
+        "Lab",
+        "w.example.com",
+        "vpn.example.com",
+        dir.path().to_str().unwrap(),
+    ] {
+        assert!(!text.contains(absent), "{absent} in {text}");
+    }
+}
+
+/// T61 (task 033 §13 UI thread): the real worker thread runs a read and sends its result back.
+#[test]
+fn import_reads_run_off_main() {
+    use std::sync::{Arc, Mutex, mpsc};
+
+    use agent::runtime::settings_worker::{SettingsWorker, WORKER_THREAD};
+    use agent::runtime::{UiMsg, UiSink};
+    use ocui_core::import::{ImportSource, PastedText};
+
+    struct Sink(Mutex<mpsc::Sender<(UiMsg, Option<String>)>>);
+    impl UiSink for Sink {
+        fn send(&self, msg: UiMsg) -> bool {
+            let name = std::thread::current().name().map(str::to_owned);
+            self.0.lock().unwrap().send((msg, name)).is_ok()
+        }
+    }
+    let (tx, rx) = mpsc::channel();
+    let worker = SettingsWorker::spawn(
+        Box::new(TempRepo::new()),
+        Recording::new(),
+        Arc::new(Sink(Mutex::new(tx))),
+    )
+    .unwrap();
+    assert!(worker.send(Job::ReadImport {
+        seq: 7,
+        source: ImportSource::Text(PastedText::new("openconnect vpn.example.com")),
+    }));
+    let (msg, thread) = rx.recv_timeout(std::time::Duration::from_secs(10)).unwrap();
+    assert_eq!(thread.as_deref(), Some(WORKER_THREAD));
+    let UiMsg::SettingsDone(r) = msg else {
+        panic!()
+    };
+    assert!(matches!(
+        r.outcome,
+        Outcome::ImportRead {
+            seq: 7,
+            result: Ok(_)
+        }
+    ));
+    let _ = worker.finish();
 }

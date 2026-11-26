@@ -85,6 +85,8 @@ pub struct ProfileStore {
     state: State,
     #[cfg(test)]
     fail_at: Option<SaveStage>,
+    #[cfg(test)]
+    saves: usize,
 }
 
 impl fmt::Debug for ProfileStore {
@@ -151,6 +153,8 @@ impl ProfileStore {
             state: State::Writable(Vec::new()),
             #[cfg(test)]
             fail_at: None,
+            #[cfg(test)]
+            saves: 0,
         };
         let _ = store.reload();
         store
@@ -284,7 +288,43 @@ impl ProfileStore {
         Ok(new_id)
     }
 
+    /// Adds every input of `inputs`, each with a new v4 id, in one save (task 033's import):
+    /// every input is validated, names must be unused by the list and by each other (ignoring
+    /// case), and the list must stay within 100 Profiles, before anything is written. All or
+    /// nothing; an empty slice writes nothing.
+    ///
+    /// # Errors
+    ///
+    /// `ReadOnly`, `TooManyProfiles`, `Invalid` (the first refused field or name), `Io`,
+    /// `Encode`.
+    pub fn add_many(&mut self, inputs: &[ProfileInput]) -> Result<Vec<ProfileId>, StoreError> {
+        let list = self.writable()?;
+        if inputs.is_empty() {
+            return Ok(Vec::new());
+        }
+        if list.len() + inputs.len() > MAX_PROFILES {
+            return Err(StoreError::TooManyProfiles);
+        }
+        let mut new = list.to_vec();
+        let mut ids = Vec::with_capacity(inputs.len());
+        for input in inputs {
+            let fields = ProfileFields::parse(input)?;
+            if name_taken(&new, fields.name(), None) {
+                return Err(FieldError::new(Field::Name, Reason::NotUnique).into());
+            }
+            let id = ProfileId::new_v4();
+            ids.push(id);
+            new.push(Profile::new(id, fields));
+        }
+        self.commit(new)?;
+        Ok(ids)
+    }
+
     fn commit(&mut self, new: Vec<Profile>) -> Result<(), StoreError> {
+        #[cfg(test)]
+        {
+            self.saves += 1;
+        }
         let text = encode(&new).map_err(|_| StoreError::Encode)?;
         match self.write_atomic(text.as_bytes()) {
             Ok(()) => {
@@ -402,6 +442,80 @@ mod tests {
         );
         assert_eq!(store.list().len(), 2);
         assert_eq!(ProfileStore::open(dir.path()).list(), store.list());
+    }
+
+    /// T40: `add_many` saves once, all or nothing.
+    #[test]
+    fn add_many_is_one_save_all_or_nothing() {
+        let (dir, mut store, old) = store_with_one();
+        let saves = store.saves;
+        let ids = store
+            .add_many(&[input("A"), input("B"), input("C")])
+            .unwrap();
+        assert_eq!(ids.len(), 3);
+        assert_eq!(store.saves, saves + 1);
+        let names: Vec<_> = ProfileStore::open(dir.path())
+            .list()
+            .iter()
+            .map(|p| p.fields().name().as_str().to_owned())
+            .collect();
+        assert_eq!(names, ["Old", "A", "B", "C"]);
+        assert_ne!(fs::read(dir.path().join(FILE_NAME)).unwrap(), old);
+
+        let (dir, mut store, old) = store_with_one();
+        let old_list = store.list().to_vec();
+        store.fail_at = Some(SaveStage::Rename);
+        assert_eq!(
+            store.add_many(&[input("A"), input("B")]),
+            Err(StoreError::Io(io::ErrorKind::Other))
+        );
+        assert_eq!(fs::read(dir.path().join(FILE_NAME)).unwrap(), old);
+        assert_eq!(store.list(), old_list.as_slice());
+
+        let (dir, mut store, old) = store_with_one();
+        let saves = store.saves;
+        for (batch, err) in [
+            (
+                vec![input("old")],
+                StoreError::Invalid(FieldError::new(Field::Name, Reason::NotUnique)),
+            ),
+            (
+                vec![input("A"), input("a")],
+                StoreError::Invalid(FieldError::new(Field::Name, Reason::NotUnique)),
+            ),
+            (
+                vec![
+                    input("A"),
+                    ProfileInput {
+                        username: String::new(),
+                        ..input("B")
+                    },
+                ],
+                StoreError::Invalid(FieldError::new(Field::Username, Reason::Empty)),
+            ),
+        ] {
+            assert_eq!(store.add_many(&batch), Err(err));
+        }
+        assert_eq!(store.add_many(&[]), Ok(Vec::new()));
+        assert_eq!(store.saves, saves);
+        assert_eq!(fs::read(dir.path().join(FILE_NAME)).unwrap(), old);
+    }
+
+    /// T40: the cap and the empty slice.
+    #[test]
+    fn add_many_cap_and_empty() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = ProfileStore::open(dir.path());
+        assert_eq!(store.add_many(&[]), Ok(Vec::new()));
+        assert_eq!(store.saves, 0);
+        assert!(!dir.path().join(FILE_NAME).exists());
+        let first: Vec<_> = (0..98).map(|i| input(&format!("p{i}"))).collect();
+        store.add_many(&first).unwrap();
+        let three: Vec<_> = (0..3).map(|i| input(&format!("n{i}"))).collect();
+        assert_eq!(store.add_many(&three), Err(StoreError::TooManyProfiles));
+        assert_eq!(store.list().len(), 98);
+        assert_eq!(store.add_many(&three[..2]).unwrap().len(), 2);
+        assert_eq!(store.list().len(), 100);
     }
 
     #[test]

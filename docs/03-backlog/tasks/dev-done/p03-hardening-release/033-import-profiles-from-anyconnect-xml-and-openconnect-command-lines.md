@@ -3,7 +3,7 @@ task: 033
 title: [Desktop] Import Profiles from AnyConnect XML and openconnect command lines
 type: Story
 priority: P3
-status: Ready
+status: Merged to dev
 epic: Kill switch, import, signed and notarized releases
 parent:
 depends_on: [011]
@@ -29,15 +29,16 @@ the user picks — never passwords, never options the app doesn't support.
 - `ocui-core::import`: two parsers that produce candidate Profiles (validated through 001's
   types) plus a list of skipped items with a reason:
   - **AnyConnect XML** (`AnyConnectProfile`): each `ServerList/HostEntry` → name `HostName`,
-    server `HostAddress`, auth group `UserGroup` (if any), protocol `anyconnect`; everything
+    server `HostAddress` with `UserGroup` (if any) as its URL path (openconnect's `--usergroup`; a `HostAddress` that already has a path keeps it and `UserGroup` is listed as not imported), protocol `anyconnect`; everything
     else → skipped with its element name. Limits: file ≤ 1 MiB, ≤ 100 host entries; DTDs,
     entities and external references refused (no XXE); namespaces ignored.
-  - **openconnect command line**: split with shell-words rules (no expansion, no execution);
-    leading `sudo` and `openconnect` dropped; mapped flags (closed list): `--protocol`,
-    `-u/--user`, `-g/--authgroup`, `--servercert` (a `pin-sha256:` value), `--reconnect-timeout`,
-    the one positional server; every other flag → skipped with its name (values of
+  - **openconnect command line**: split by the import's own sh-style lexer (no expansion, no execution);
+    the line must start with `openconnect` (or a path ending in `/openconnect`), optionally after one `sudo`; both are dropped; a line starting with anything else, or holding a character outside the lexer's closed list (§8 Known limit 3: pipes, `&`, redirections, command separators, parentheses, a line break that is neither a `\` continuation nor trailing), is refused as a whole; mapped flags (closed list): `--protocol`,
+    `-u/--user`, `--authgroup` (→ auth group), `-g/--usergroup` (→ the server's URL path, as openconnect does; a server that already has a path keeps it and `--usergroup` is listed as not imported), `--servercert` (a `pin-sha256:` value), `--reconnect-timeout`,
+    the one server (positional or `--server`); every other flag → skipped with its name (values of
     `--passwd*`, `--cookie*`, `--token-secret`, `--script*` are never read or shown);
     ≤ 4 KiB input.
+  - A candidate without a username (every AnyConnect entry; a command line without `-u`) is checked field by field with 001's types except `username`; the sheet's `Username for Profiles without one` field fills it, `Import` is enabled only when every checked candidate has a valid username, and `Import` runs 001's full validation through `ProfileStore::add_many` (one save, all or nothing).
 - Settings: `Import…` → a sheet with `Choose AnyConnect file…`, `Find AnyConnect profiles` (reads
   `*.xml` in `/opt/cisco/secureclient/vpn/profile` and `/opt/cisco/anyconnect/profile`, if
   readable), and a paste box with `Read`; a preview list (checkbox, name, server, protocol, any
@@ -75,7 +76,7 @@ the user picks — never passwords, never options the app doesn't support.
 - No value of `--passwd*`, `--cookie*`, `--token-secret` or `--script*` is stored, shown or logged
   (FR-IMP-001).
 - Every candidate passes through 001's validation; a failing one is listed in `Not imported` with
-  the field (e.g. `server: http:// not allowed`) (FR-IMP-001).
+  the field (e.g. `server_url: scheme is not https`) (FR-IMP-001).
 - Nothing is written until `Import`; `Import` writes exactly the checked candidates in one save;
   name clashes are renamed as stated (FR-IMP-001).
 - XML with a DTD, an entity, an external reference, over 1 MiB, or over 100 entries is refused as a
@@ -91,6 +92,45 @@ the user picks — never passwords, never options the app doesn't support.
   1. Only the listed flags and XML elements are imported; anything else is listed as not
      imported.
   2. Imported Profiles have no stored password or pin; the first connect asks (012, 013).
+  3. One command per paste. The line must start with `openconnect` (or a path ending in
+     `/openconnect`), optionally after one `sudo`; anything else before it (environment
+     assignments, `sudo`'s own options) refuses the line. The text is split by the import's own
+     sh-style lexer, which passes only (closed list): unquoted ASCII letters and digits, the
+     characters `! # $ % * + , - . / : = ? @ [ ] ^ _ { } ~` and the backtick (`#` inside a
+     word; a `#` that starts a word begins a comment to the end of its line) and non-ASCII
+     characters; spaces and tabs between words; `'…'` and `"…"` quoted text and `\`-escaped
+     characters that hold no `|`, `;`, `<`, `>` or line break; a `\` line continuation; line
+     breaks, spaces and tabs after the last word. Anything else refuses the whole line
+     (`shell syntax`), in the `openconnect` token and `sudo` as in every argument: an unquoted
+     `|`, `&`, `;`, `<`, `>`, `(` or `)` (pipes, background and command separators,
+     redirections, here-strings, subshells), a line break that is neither a `\` continuation
+     nor trailing, and a quoted or escaped `|`, `;`, `<`, `>` or line break. So a username or
+     auth group can't hold `|`, `;`, `<`, `>` or a line break. `$`, backticks and glob
+     characters are kept as literal text (nothing is expanded or run).
+  4. Abbreviated long options (`--prot=gp`) are not recognised; an option not in openconnect
+     9.21's `--help` list is listed by name and assumed to take a value, so
+     `--unknown vpn.example.com` is refused `no server`.
+  5. XML: UTF-8 only; a DTD, a processing instruction, or an entity other than
+     `lt gt amp apos quot` and character references refuses the whole file; element depth ≤ 32.
+  6. The paste box and the read job's text are zeroized; the split tokens, the read's working copy of the text and egui's input events are not.
+  7. The file picker blocks the menu-bar event loop while it is open.
+  8. `Find AnyConnect profiles` reads at most 32 `.xml` regular files per folder (no symlinks,
+     no subfolders); at most 100 candidates per read; `Not imported` shows at most 200 rows, then one `… and N more` row, where N counts each row after the first 200 distinct ones (a row repeated after the 200th is counted again);
+     shown names are cut to 64 characters.
+  9. `--servercert` values other than `pin-sha256:` are not imported.
+  10. A command-line candidate is named after its server's `host[:port]` (cut to 64 chars); an
+      entry identical to an earlier one is listed as not imported (`same as an earlier entry`).
+  11. The preview and `Not imported` show names and servers from the input, in the window only,
+      never in logs.
+  12. A mapped option given more than once: the last one is imported (as openconnect does) and
+      the earlier ones are listed by name (`given again later`); `-g` and `--usergroup` count as
+      one option.
+  13. A user group (`-g`/`--usergroup`/`UserGroup`) is checked only by 001's URL path rules, so
+      `..` segments pass.
+  14. An unquoted `&` refuses the line (a shell background separator), so `-u alice&S` stores nothing; an auth group or username with `&` is pasted quoted (`'R&D'`, `"R&D"` or `R\&D`) (fix round 2; replaces the r1 N1 accepted risk).
+  15. `Find AnyConnect profiles` checks each file with `symlink_metadata` and then opens it; a
+      file swapped for a FIFO in between could stall the Settings worker. This needs write access
+      to the root-owned Cisco folders (accepted risk, review 033 r1-sec N2).
 
 ## 8b. Hostile shapes
 
@@ -98,8 +138,7 @@ the user picks — never passwords, never options the app doesn't support.
   exhaustion, external fetches, code execution, or values that bypass 001's rules. Allow-list:
   the mapped elements and flags; everything goes through 001's types. Refused, each a §13 test:
   billion-laughs XML, an external entity to `file:///etc/passwd`, a DTD fetch URL, a 2 MiB file,
-  101 entries, deeply nested elements, a command line with `$(id)` / backticks / `;` (kept as
-  literal text, then refused by 001 if it lands in a field), `--script=/tmp/x` (skipped by name),
+  101 entries, deeply nested elements, a command line with an unquoted `$(id)` or `;` (refused `shell syntax`), with backticks or a quoted `'$(id)'` (kept as literal text, then refused by 001 if it lands in a field), with a line break before a value (refused `shell syntax`), `--script=/tmp/x` (skipped by name),
   a 5 KiB paste, NUL bytes, a server `-x`.
 
 ## 9. Dependencies
@@ -115,7 +154,7 @@ the user picks — never passwords, never options the app doesn't support.
 ## 10. Implementation Notes (optional)
 
 - Non-binding: the implementer may choose another shape that meets the ACs.
-- `quick-xml` with DTD handling off; `shell-words` for splitting; both MIT/Apache.
+- `quick-xml` with DTD handling off (MIT); the command line is split by the import's own lexer (no crate).
 
 ## 11. QA Notes
 

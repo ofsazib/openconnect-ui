@@ -156,6 +156,8 @@ pub struct RepoProbe {
     pub log: Mutex<Vec<String>>,
     pub refuse: Mutex<Option<StoreError>>,
     pub gate: Mutex<Option<Arc<Gate>>>,
+    /// A gate `list` waits on (task 033: every job's result calls `list`).
+    pub list_gate: Mutex<Option<Arc<Gate>>>,
 }
 
 impl RepoProbe {
@@ -210,6 +212,10 @@ impl ProfileRepo for TempRepo {
         self.store.reload()
     }
     fn list(&self) -> Vec<Profile> {
+        let gate = self.probe.list_gate.lock().unwrap().take();
+        if let Some(g) = gate {
+            g.pass();
+        }
         self.store.list().to_vec()
     }
     fn read_only(&self) -> Option<ReadOnlyCause> {
@@ -230,5 +236,9 @@ impl ProfileRepo for TempRepo {
     fn duplicate(&mut self, id: ProfileId) -> Result<ProfileId, StoreError> {
         self.write(format!("duplicate({id})"))?;
         self.store.duplicate(id)
+    }
+    fn add_many(&mut self, inputs: &[ProfileInput]) -> Result<Vec<ProfileId>, StoreError> {
+        self.write(format!("add_many({})", inputs.len()))?;
+        self.store.add_many(inputs)
     }
 }

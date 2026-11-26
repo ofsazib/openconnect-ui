@@ -47,6 +47,9 @@ impl Desktop for FakeDesktop {
     fn open_folder(&self, _: &Path) -> bool {
         true
     }
+    fn choose_xml_file(&self) -> Option<std::path::PathBuf> {
+        None
+    }
 }
 
 /// A login item these tests never touch (no Settings window opens its worker's calls).

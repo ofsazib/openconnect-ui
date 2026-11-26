@@ -7,14 +7,16 @@
 //! openconnect argument builder, pinned paths, version rule, pin rule and output parser
 //! ([`openconnect`]), the Helper's Tunnel state machine ([`tunnel`]), the Reconnect policy
 //! ([`reconnect`]), the menu-bar view model ([`ui_model`]), the Settings window's view model
-//! ([`settings_model`], Unix: it carries the store's errors) and the password prompt's
-//! ([`password_prompt`], Unix). It depends on no OS
+//! ([`settings_model`], Unix: it carries the store's errors), the password prompt's
+//! ([`password_prompt`], Unix) and the Profile import parsers ([`import`]: `AnyConnect` XML and
+//! `openconnect` command lines; its file reader is Unix only). It depends on no OS
 //! crate and no async runtime, so its tests run on any Unix machine.
 
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
 
 pub mod credentials;
+pub mod import;
 pub mod ipc;
 #[cfg(unix)]
 pub mod logging;
