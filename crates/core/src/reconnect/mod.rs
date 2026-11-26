@@ -36,6 +36,8 @@
 //! | `Attempting{p, n, auth}` | `Exited{p, r}` | `CookieRejected` with `CookieFirst` → `Attempting{p, n, Password}`; `CookieRejected` with `Password` → `fail`; `AuthFailed` / `CertUntrusted` / `CertMismatch` → `GaveUp(r, n)`; `Exited{..}` → `fail` | `Attempt` (first case); per `fail` |
 //! | `Attempting{id}` | `UserConnect`, `UserDisconnect`, `Quit` | `Idle` | `CancelAttempt(id)` |
 //! | `Attempting{id}` | `Cancel` | `Idle`, `cancelled` = the run's drop | `CancelAttempt(id)`, `RememberCancel(drop)` |
+//! | `Waiting{p}` | `ProfileGone(p)` | `Idle` (no marker, `user_stopped` unchanged) | — |
+//! | `Attempting{p, id}` | `ProfileGone(p)` | `Idle` (no marker, `user_stopped` unchanged) | `CancelAttempt(id)` |
 //!
 //! `start(r)`: `Exited{..}` → `Waiting{p, 1}` after 2 s × factor; `CookieRejected` → an
 //! immediate `Attempting{p, 1, Password}`; `AuthFailed` / `CertUntrusted` / `CertMismatch` →
@@ -322,6 +324,8 @@ pub enum Input<'a> {
     Cancel,
     /// The timer at [`Policy::deadline`] fired (or any time passed).
     Tick,
+    /// This Profile is no longer in the Profile store (deleted in Settings).
+    ProfileGone(ProfileId),
     /// An attempt ended on the Agent's side.
     Outcome {
         /// The attempt.
@@ -395,6 +399,7 @@ enum Why {
     UserDisconnect,
     Quit,
     Cancel,
+    ProfileGone,
     OtherTunnel,
 }
 
@@ -414,6 +419,7 @@ impl Why {
             Self::UserDisconnect => "user_disconnect",
             Self::Quit => "quit",
             Self::Cancel => "cancel",
+            Self::ProfileGone => "profile_gone",
             Self::OtherTunnel => "other_tunnel",
         }
     }
@@ -563,6 +569,14 @@ impl Policy {
                 self.stop(Why::Quit, true)
             }
             Input::Cancel => self.cancel(),
+            Input::ProfileGone(gone) => match self.state {
+                State::Waiting { profile_id, .. } | State::Attempting { profile_id, .. }
+                    if profile_id == gone =>
+                {
+                    self.stop(Why::ProfileGone, false)
+                }
+                _ => NOTHING,
+            },
             Input::Tick => self.on_tick(now, wall),
             Input::Outcome { id, outcome } => self.on_outcome(id, outcome, now, wall, rng),
         }

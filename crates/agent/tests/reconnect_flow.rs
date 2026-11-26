@@ -711,10 +711,41 @@ fn settings_done(list: Vec<Profile>) -> UiMsg {
     }))
 }
 
-/// T20m (merge with task 011): a Settings job's list reaches the driver. While waiting, an
-/// edited Profile is connected as saved; a deleted one sends no Connect.
+/// The first `Connect` frame's Profile.
+fn connect_profile(fake: &FakeHelper) -> Profile {
+    let frames = fake.wait_for("Connect", 1);
+    let raw = &frames.iter().find(|f| f.kind == "Connect").unwrap().raw;
+    match decode_request(raw).unwrap() {
+        Request::Connect { profile, .. } => profile.profile().clone(),
+        other => panic!("not a Connect: {other:?}"),
+    }
+}
+
+/// Advances the clock 10 minutes in steps, feeding what arrives.
+fn ten_minutes(h: &mut Harness) {
+    for d in [2u64, 4, 8, 16, 32, 60, 60, 60, 60, 60, 60, 60, 60] {
+        h.clock.advance(Duration::from_secs(d));
+        h.drain_quiet();
+    }
+}
+
+/// Asserts the policy ended without a give-up: no view, no `Reconnecting` or give-up text.
+fn assert_ended(h: &Harness, name: &str) {
+    assert_eq!(h.view, None, "{name}");
+    let status = h.status();
+    assert!(!status.starts_with("Reconnecting"), "{name}: {status}");
+    assert!(!status.contains("gave up"), "{name}: {status}");
+}
+
+/// T20m (merge with task 011; r3 F1): a Settings job's list reaches the driver. While waiting,
+/// an edited Profile is connected as saved, a renamed one shows its new name, and deleting
+/// another Profile changes nothing. Deleting the reconnecting Profile (while waiting, or while
+/// its attempt runs) ends the policy: no view, no give-up text, no further `Connect` in
+/// 10 minutes. Deleting it after the give-up keeps the give-up error and sends nothing.
 #[test]
+#[allow(clippy::too_many_lines, reason = "one row per Settings change")]
 fn settings_change_reaches_the_driver() {
+    // Server edited while waiting.
     let p = work();
     let edited = profile(P1, "Work", "u", "vpn2.example.com");
     let (fake, mut h) = connected_then_drop(Arc::new(TestStore::with(&p, None)), vec![p.clone()]);
@@ -723,22 +754,72 @@ fn settings_change_reaches_the_driver() {
         Control::Continue
     );
     h.clock.advance(Duration::from_secs(2));
-    let frames = fake.wait_for("Connect", 1);
-    let raw = &frames.iter().find(|f| f.kind == "Connect").unwrap().raw;
-    match decode_request(raw).unwrap() {
-        Request::Connect { profile, .. } => {
-            assert_eq!(profile.profile(), &edited);
-            assert_ne!(profile.profile(), &p);
-        }
-        other => panic!("not a Connect: {other:?}"),
-    }
+    let sent = connect_profile(&fake);
+    assert_eq!(sent, edited);
+    assert_ne!(sent, p);
     h.shutdown();
 
+    // Renamed while waiting.
+    let p = work();
+    let (_fake, mut h) = connected_then_drop(Arc::new(TestStore::with(&p, None)), vec![p.clone()]);
+    h.handle(settings_done(vec![profile(
+        P1,
+        "Renamed",
+        "u",
+        "vpn.example.com",
+    )]));
+    assert_eq!(h.status(), "Reconnecting to Renamed (attempt 1) in 2 s…");
+    h.shutdown();
+
+    // Another Profile deleted while waiting.
+    let p = work();
+    let (fake, mut h) =
+        connected_then_drop(Arc::new(TestStore::with(&p, None)), vec![p.clone(), home()]);
+    h.handle(settings_done(vec![p.clone()]));
+    h.drain_quiet();
+    assert!(is_waiting(h.view, 1), "{:?}", h.view);
+    h.clock.advance(Duration::from_secs(2));
+    assert_eq!(connect_profile(&fake), p);
+    h.shutdown();
+
+    // The reconnecting Profile deleted while waiting.
     let p = work();
     let (fake, mut h) = connected_then_drop(Arc::new(TestStore::with(&p, None)), vec![p]);
     assert_eq!(h.handle(settings_done(Vec::new())), Control::Continue);
+    h.pump_view(|v| v.is_none());
+    assert_ended(&h, "deleted while waiting");
+    ten_minutes(&mut h);
+    assert_ended(&h, "deleted while waiting");
+    assert_eq!(fake.of_kind("Connect").len(), 0);
+    h.shutdown();
+
+    // The reconnecting Profile deleted while its attempt runs.
+    let p = work();
+    let (fake, mut h) = connected_then_drop(Arc::new(TestStore::with(&p, None)), vec![p]);
     h.clock.advance(Duration::from_secs(2));
-    h.drain_quiet();
+    fake.wait_for("Connect", 1);
+    h.pump_view(|v| is_attempting(v, 1));
+    h.handle(settings_done(Vec::new()));
+    h.pump_view(|v| v.is_none());
+    assert_ended(&h, "deleted while attempting");
+    ten_minutes(&mut h);
+    assert_ended(&h, "deleted while attempting");
+    assert_eq!(fake.of_kind("Connect").len(), 1);
+    h.shutdown();
+
+    // Deleted after the give-up.
+    let p = work();
+    let fake = FakeHelper::start(Some(exited(P1, ExitReason::AuthFailed, W - 300, true)));
+    let mut h = harness(&fake, vec![p.clone()], Arc::new(TestStore::with(&p, None)));
+    h.pump_view(|v| matches!(v, Some(ReconnectView::GaveUp { .. })));
+    h.handle(settings_done(Vec::new()));
+    ten_minutes(&mut h);
+    assert!(
+        matches!(h.view, Some(ReconnectView::GaveUp { .. })),
+        "{:?}",
+        h.view
+    );
+    assert!(h.status().contains("gave up"), "{}", h.status());
     assert_eq!(fake.of_kind("Connect").len(), 0);
     h.shutdown();
 }

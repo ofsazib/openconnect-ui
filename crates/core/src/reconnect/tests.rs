@@ -569,6 +569,33 @@ fn user_actions_stop_policy() {
     }
 }
 
+/// T8b (r3 F1): `ProfileGone` of the policy's Profile ends `Waiting` / `Attempting` without a
+/// marker and without `user_stopped` (a later drop of a Profile with that id starts again); of
+/// another Profile it changes nothing.
+#[test]
+fn profile_gone_ends_policy_without_marker() {
+    for attempting in [false, true] {
+        let mut r = Run::new();
+        r.drop_net();
+        let want = if attempting {
+            vec![Effect::CancelAttempt(r.fire())]
+        } else {
+            vec![]
+        };
+        assert_eq!(r.feed(Input::ProfileGone(q())), vec![], "{attempting}");
+        assert_ne!(*r.policy.state(), State::Idle, "{attempting}");
+        assert_eq!(r.feed(Input::ProfileGone(p())), want, "{attempting}");
+        assert_eq!(*r.policy.state(), State::Idle, "{attempting}");
+        assert_eq!(r.policy.cancelled(), None, "{attempting}");
+        r.advance(Duration::from_secs(300));
+        assert_eq!(r.tick(), vec![], "{attempting}");
+        r.state(&connected(p()));
+        let at = r.wall;
+        r.state(&exited(p(), net(), at, true));
+        assert_eq!(r.policy.state().kind(), "Waiting", "{attempting}");
+    }
+}
+
 /// T8 (AC7, §13-8, G1): live `Exited`s that start nothing, and the control that does.
 #[test]
 fn no_trigger_table() {
@@ -922,6 +949,8 @@ fn transition_matrix() {
         UserDisconnect,
         Quit,
         Cancel,
+        GoneOwn,
+        GoneOther,
         TickEarly,
         OutcomeOwnFailed,
         OutcomeStale,
@@ -959,6 +988,8 @@ fn transition_matrix() {
             In::UserDisconnect => r.feed(Input::UserDisconnect),
             In::Quit => r.feed(Input::Quit),
             In::Cancel => r.feed(Input::Cancel),
+            In::GoneOwn => r.feed(Input::ProfileGone(p())),
+            In::GoneOther => r.feed(Input::ProfileGone(q())),
             In::TickEarly => r.tick(),
             In::OutcomeOwnFailed => {
                 let id = if let State::Attempting { id, .. } = r.policy.state() {
@@ -998,6 +1029,8 @@ fn transition_matrix() {
             (S::Idle, I::UserDisconnect, "Idle", ""),
             (S::Idle, I::Quit, "Idle", ""),
             (S::Idle, I::Cancel, "Idle", ""),
+            (S::Idle, I::GoneOwn, "Idle", ""),
+            (S::Idle, I::GoneOther, "Idle", ""),
             (S::Idle, I::TickEarly, "Idle", ""),
             (S::Idle, I::OutcomeOwnFailed, "Idle", ""),
             (S::Idle, I::OutcomeStale, "Idle", ""),
@@ -1012,6 +1045,8 @@ fn transition_matrix() {
             (S::Waiting, I::UserDisconnect, "Idle", ""),
             (S::Waiting, I::Quit, "Idle", ""),
             (S::Waiting, I::Cancel, "Idle", "R"),
+            (S::Waiting, I::GoneOwn, "Idle", ""),
+            (S::Waiting, I::GoneOther, "Waiting", ""),
             (S::Waiting, I::TickEarly, "Waiting", ""),
             (S::Waiting, I::OutcomeOwnFailed, "Waiting", ""),
             (S::Waiting, I::OutcomeStale, "Waiting", ""),
@@ -1026,6 +1061,8 @@ fn transition_matrix() {
             (S::Attempting, I::UserDisconnect, "Idle", "C"),
             (S::Attempting, I::Quit, "Idle", "C"),
             (S::Attempting, I::Cancel, "Idle", "CR"),
+            (S::Attempting, I::GoneOwn, "Idle", "C"),
+            (S::Attempting, I::GoneOther, "Attempting", ""),
             (S::Attempting, I::TickEarly, "Attempting", ""),
             (S::Attempting, I::OutcomeOwnFailed, "Waiting", ""),
             (S::Attempting, I::OutcomeStale, "Attempting", ""),
@@ -1040,12 +1077,14 @@ fn transition_matrix() {
             (S::GaveUp, I::UserDisconnect, "Idle", ""),
             (S::GaveUp, I::Quit, "Idle", ""),
             (S::GaveUp, I::Cancel, "GaveUp", ""),
+            (S::GaveUp, I::GoneOwn, "GaveUp", ""),
+            (S::GaveUp, I::GoneOther, "GaveUp", ""),
             (S::GaveUp, I::TickEarly, "GaveUp", ""),
             (S::GaveUp, I::OutcomeOwnFailed, "GaveUp", ""),
             (S::GaveUp, I::OutcomeStale, "GaveUp", ""),
         ]
     };
-    assert_eq!(rows.len(), 4 * 14);
+    assert_eq!(rows.len(), 4 * 16);
     for (start, input, next, effect) in rows {
         let mut r = setup(start);
         let effects = feed(&mut r, input);

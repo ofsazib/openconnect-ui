@@ -6,8 +6,10 @@
 //! driver). The timer is [`Clock::sleep_until`] of `Policy::deadline` (async; the app's clock
 //! is [`SystemClock`]). Each `Attempt` effect spawns one [`attempt_task`] with its own cancel
 //! flag; a `CancelAttempt` sets that flag. `DriverMsg::Profiles` (sent after each Settings job,
-//! task 011) replaces the driver's Profile list without a policy step: the next attempt connects
-//! the Profile as saved, and a deleted Profile's attempt ends `Failed(TaskEnded)` with no socket.
+//! task 011) replaces the driver's Profile list: the next attempt connects the Profile as saved;
+//! when the list no longer holds the Profile the policy is `Waiting` / `Attempting` for, the
+//! driver feeds `Input::ProfileGone` (→ `Idle`, no marker, a running attempt cancelled); any
+//! other list change runs no policy step.
 //!
 //! The cancelled-drop marker (review r1 F1): before its first message the driver loads the
 //! marker from `marker_dir` in `spawn_blocking` and builds the policy with it; a
@@ -60,7 +62,7 @@ use ocui_core::ipc::{
 use ocui_core::profile::{Profile, ProfileId};
 use ocui_core::reconnect::{
     AttemptId, AttemptOutcome, Auth, CancelledDrop, Effect, Factor, FailKind, Input, Policy,
-    RandomSource, ReconnectView,
+    RandomSource, ReconnectView, State,
 };
 use tokio::sync::mpsc;
 use tracing::instrument::WithSubscriber as _;
@@ -154,7 +156,8 @@ pub enum DriverMsg {
     /// The user chose `Cancel reconnect`.
     Cancel,
     /// The Profile store changed (a Settings job ended, task 011): later attempts connect
-    /// these Profiles; a Profile no longer listed is unknown from now on.
+    /// these Profiles; a Profile no longer listed is unknown from now on, and the policy ends
+    /// when it was for that Profile (module docs).
     Profiles(Vec<Profile>),
     /// An attempt ended (sent by attempt tasks only).
     Outcome {
@@ -218,6 +221,16 @@ pub async fn save_marker(dir: Option<PathBuf>, marked: CancelledDrop) {
     }
 }
 
+/// The Profile a `Waiting` / `Attempting` policy is for.
+const fn policy_profile(state: &State) -> Option<ProfileId> {
+    match state {
+        State::Waiting { profile_id, .. } | State::Attempting { profile_id, .. } => {
+            Some(*profile_id)
+        }
+        State::Idle | State::GaveUp { .. } => None,
+    }
+}
+
 /// The Profile id a state names, if any.
 const fn state_profile(state: &TunnelState) -> Option<ProfileId> {
     match state {
@@ -273,10 +286,15 @@ pub async fn reconnect_driver<C: Clock>(
                 outcome: *outcome,
             },
             None => Input::Tick,
-            // Not a policy input: the list changes, no step runs.
+            // The list changes; the policy steps only when its own Profile is gone.
             Some(DriverMsg::Profiles(list)) => {
                 deps.profiles.clone_from(list);
-                continue;
+                match policy_profile(policy.state()) {
+                    Some(id) if !deps.profiles.iter().any(|p| p.id() == id) => {
+                        Input::ProfileGone(id)
+                    }
+                    _ => continue,
+                }
             }
         };
         let effects = policy.step(input, now, wall, deps.random.as_mut());
