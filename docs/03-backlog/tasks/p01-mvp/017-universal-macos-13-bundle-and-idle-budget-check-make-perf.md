@@ -39,7 +39,7 @@ near 0 % CPU.
 - `make perf` (human-run, outside `check`): build the bundle, launch the Agent from it (no
   Tunnel, no window), wait 30 s, then sample `ps -o rss=,%cpu=` every second for 60 s; pass if peak
   RSS < 30 MB and mean CPU ≤ 0.5 %; print a report (peak/mean RSS, mean/max CPU); quit the Agent
-  through Quit (no Tunnel → immediate). Exit 1 on a budget miss, 2 on a setup error.
+  through Quit (no Tunnel → immediate). `scripts/app-perf.sh` exits 1 on a budget miss and 2 on a setup error; `make perf` exits 2 on either (make's rule: `Error 1` / `Error 2`).
 - README: supported Macs, `make perf`.
 
 ## 3. Out of Scope
@@ -53,7 +53,7 @@ near 0 % CPU.
 
 - Design reference: none.
 - Menus / windows: [N/A]
-- Platform code: none in the product; build settings and scripts only.
+- Platform code: none in `platform/`; the Agent gains the hidden `--perf-quit-after-secs` flag (the Quit path) and the `perf-selftest` feature (off in the product).
 - Threads: [N/A]
 - Stored data: none.
 - Processes and IPC: `make perf` launches the bundled Agent and reads its stats with `ps`; it
@@ -76,17 +76,18 @@ near 0 % CPU.
 - Info.plist has `LSMinimumSystemVersion` `13.0` (NFR-PLAT-001).
 - `make check` fails on code that compiles on arm64 but not on x86_64 (planted `#[cfg(target_arch
 = "aarch64")]`-only item used unconditionally) (NFR-PLAT-001).
-- `make perf` on the current code prints the report and exits 0 when the budget holds; with an
-  injected busy loop (a test-only env var compiled only in a `perf-selftest` feature) it exits 1
-  (NFR-PERF-001).
+- `scripts/app-perf.sh` prints the report and exits 0 when the budget holds (stub `ps` in `make test`;
+  the release bundle's real numbers come from a human-run `make perf`, §3); on an Agent built with
+  the test-only `perf-selftest` feature and `OCUI_PERF_SELFTEST_BUSY=1` it exits 1 with CPU over
+  budget (NFR-PERF-001).
 - `make perf` over SSH (no GUI session) exits 2 with `needs a logged-in GUI session`
   (NFR-PERF-001).
 - `make help` lists `perf`; `check` doesn't run it (NFR-PERF-001).
 
 ## 8. Edge Cases
 
-- The x86_64 target not installed → `rustup` installs it from `rust-toolchain.toml` on first use;
-  `make host-tools` covers it.
+- The x86_64 target not installed → `scripts/check-x86.sh` exits 2 naming `make host-tools` (which
+  installs both targets listed in `rust-toolchain.toml`).
 - A crate with a build script that fails cross-compiling to x86_64 → fails the new check step
   (that's the point).
 - RSS spikes during the 30 s settle → ignored; only the 60 s window counts.
@@ -95,6 +96,16 @@ near 0 % CPU.
      step on an Intel Mac (or under Rosetta: `arch -x86_64`).
   2. `make perf` measures one idle scenario (no Tunnel, no window).
   3. The budget numbers come from the spec; `make perf` reports them, and a miss becomes a Bug.
+  4. `make perf` with a Tunnel already up through the installed Helper ends with `the agent did
+not quit through Quit` (Quit asks about the Tunnel); measure with no Tunnel up. A second
+     Agent already running shows a second menu-bar item during the run.
+  5. `make perf` exits 2 on any failure (make's rule); the script's own 1 / 2 show as `Error 1` /
+     `Error 2`.
+  6. `check-bundle.sh` checks regular files only: a symlinked Mach-O is not followed, and a file
+     `lipo` can't read is treated as not Mach-O (`Contents/MacOS/agent` and `helper` are always
+     checked).
+  7. `make test` checks the script's budget arithmetic and report against a stub `ps`; the release
+     Agent's real numbers come from a human-run `make perf`, not from `make test`.
 
 ## 8b. Hostile shapes
 
@@ -138,8 +149,8 @@ near 0 % CPU.
 - [ ] Given the bundle, then `check-bundle.sh` reports both archs and `minos 13.0` for each
       binary; given a planted single-arch binary or `minos 14.0`, then it fails.
 - [ ] Given the planted arm64-only code, then `make check`'s x86_64 step fails.
-- [ ] Given `make perf` with the `perf-selftest` busy loop, then exit 1; without it, exit 0 and
-      the report.
+- [ ] Given `scripts/app-perf.sh` on the `perf-selftest` Agent with `OCUI_PERF_SELFTEST_BUSY=1`, then
+      exit 1 (CPU over budget); given samples within the budget (stub `ps`), exit 0 and the report.
 - [ ] Given no GUI session (faked `launchctl managername` ≠ Aqua), then exit 2 with the message.
 - [ ] `make help` lists `perf`; `check`'s target list doesn't include it.
 - [ ] Core / UI thread / OS states / IPC: N/A — build and measurement only.
