@@ -1,9 +1,18 @@
 // The make it image pin check (task 016, plan G6), used by scripts/tests/it-dockerfile.test.mjs.
 //
-// checkDockerfile(text) parses a Dockerfile by its grammar (logical lines: comment and blank
-// lines dropped, a line ending in `\` joined to the next; each logical line is an instruction
-// keyword, case-insensitive, and its arguments) and returns one `line N: reason` string per
-// refusal ([] = passes). What passes (closed lists; everything else is refused):
+// checkDockerfile(text) parses a Dockerfile by its grammar and returns one `line N: reason`
+// string per refusal ([] = passes). The split into logical lines follows Docker's rules below;
+// where Docker would skip a line inside a continuation, the checker refuses it (fix round 2):
+//   - every character is printable ASCII (0x20-0x7e) or a tab; a CR only directly before the
+//     LF; any other character is refused (`character 0x..`);
+//   - a physical line continues into the next iff it ends in `\` (as in Docker, also `\\`; that
+//     one `\` is dropped); a `\` followed by spaces or tabs at the end of a line is refused, so
+//     the result never depends on how Docker treats that trailing whitespace;
+//   - outside a continuation, blank lines and comment lines are dropped; inside one, a blank,
+//     whitespace-only or comment line is refused (Docker would skip it and keep joining);
+//   - a file that ends inside a continuation is refused;
+//   - each logical line is an instruction keyword, case-insensitive, and its arguments.
+// What passes (closed lists; everything else is refused):
 //   - comments that are not parser directives (`# name=value`) and hold no `nosemgrep` (any
 //     case), except the one semgrep exemption: exactly
 //     `# nosemgrep: dockerfile.security.missing-user.missing-user` on the physical line directly
@@ -11,7 +20,7 @@
 //   - exactly one `FROM <name>[:<tag>]@sha256:<64 hex>` (the digest decides; the tag is a label), first, with nothing after the reference;
 //   - after it: `ARG NAME=<literal>` (literal: [0-9A-Za-z.+~:-]+);
 //   - `COPY <relative source> <absolute destination>`: two words, no flag, no `..` part;
-//   - `EXPOSE 443/tcp`; `CMD` as a JSON array of strings;
+//   - `EXPOSE 443/tcp`; `CMD` as a JSON array of strings, each one word of [A-Za-z0-9._/=:,+-];
 //   - `RUN` in shell form with no flag and none of ' " ` $( ; < > or a single & or ||, split into
 //     segments at `&&` and `|` words; each segment is one of:
 //       apt-get update
@@ -35,6 +44,9 @@ const ABS_PATH = /^\/[A-Za-z0-9._/*-]+$/;
 const COPY_SRC = /^[A-Za-z0-9_-][A-Za-z0-9._-]*$/;
 const COPY_DEST = /^\/[A-Za-z0-9._/-]*$/;
 const OPENSSL_WORD = /^[A-Za-z0-9._/=:,+-]+$/;
+const CMD_WORD = /^[A-Za-z0-9._/=:,+-]+$/;
+const CONTINUATION = /\\[ \t]*$/;
+const TRAILING_AFTER_ESCAPE = /\\[ \t]+$/;
 const DIRECTIVE = /^#\s*[A-Za-z_][A-Za-z0-9_]*\s*=/;
 const NOSEMGREP = '# nosemgrep: dockerfile.security.missing-user.missing-user';
 const FORBIDDEN = ["'", '"', '`', '$(', ';', '<', '>'];
@@ -45,20 +57,37 @@ const DOT = ['.', '/tmp/it-user.env'];
 const same = (a, b) => a.length === b.length && a.every((w, i) => w === b[i]);
 const noDotDot = (p) => !p.split('/').includes('..');
 
+/** Refusals for any character outside printable ASCII and tab, or a CR not directly before the LF. */
+function charsetErrors(physical) {
+  const errors = [];
+  physical.forEach((raw, i) => {
+    for (let j = 0; j < raw.length; j += 1) {
+      const c = raw.codePointAt(j);
+      const ok = (c >= 0x20 && c <= 0x7e) || c === 0x09 || (c === 0x0d && j === raw.length - 1);
+      if (!ok) {
+        errors.push(`line ${i + 1}: character 0x${c.toString(16).padStart(2, '0')} refused (printable ASCII, tab and CRLF only)`);
+        return;
+      }
+    }
+  });
+  return errors;
+}
+
 /** Logical lines: `{ line, text }`, `line` the 1-based number of its first physical line. */
 function logicalLines(text) {
   const out = [];
-  const errors = [];
   let current = null;
   const physical = text.split('\n');
-  physical.forEach((raw, i) => {
+  const errors = charsetErrors(physical);
+  physical.forEach((rawLine, i) => {
+    const raw = rawLine.endsWith('\r') ? rawLine.slice(0, -1) : rawLine;
     const trimmed = raw.trim();
     if (trimmed.startsWith('#') && /nosemgrep/i.test(trimmed)) {
       const next = (physical[i + 1] ?? '').trim();
       if (trimmed !== NOSEMGREP || !/^CMD\s/i.test(next)) {
         errors.push(`line ${i + 1}: nosemgrep refused (only the missing-user exemption, directly before CMD)`);
       }
-      return;
+      if (current === null) return;
     }
     if (current === null) {
       if (trimmed === '') return;
@@ -67,18 +96,26 @@ function logicalLines(text) {
         return;
       }
       current = { line: i + 1, text: '' };
-    } else if (trimmed.startsWith('#')) {
+    } else if (trimmed === '' || trimmed.startsWith('#')) {
+      // Docker skips this line and keeps joining; the checker refuses it and does the same.
+      errors.push(`line ${i + 1}: a blank or comment line inside a continuation refused`);
       return;
     }
-    if (trimmed.endsWith('\\') && !trimmed.endsWith('\\\\')) {
-      current.text += `${trimmed.slice(0, -1)} `;
+    if (TRAILING_AFTER_ESCAPE.test(raw)) {
+      errors.push(`line ${i + 1}: spaces or tabs after the continuation \\ refused`);
+    }
+    if (CONTINUATION.test(raw)) {
+      current.text += `${raw.replace(CONTINUATION, '').trim()} `;
     } else {
       current.text += trimmed;
       out.push(current);
       current = null;
     }
   });
-  if (current !== null) out.push(current);
+  if (current !== null) {
+    errors.push(`line ${physical.length}: the file ends inside a continuation`);
+    out.push(current);
+  }
   return { lines: out, errors };
 }
 
@@ -174,7 +211,7 @@ export function checkDockerfile(text) {
   const args = new Set();
   let froms = 0;
   for (const { line, text: logical } of lines) {
-    const m = /^(\S+)\s*(.*)$/.exec(logical);
+    const m = /^(\S+)\s*([\s\S]*)$/.exec(logical);
     const keyword = m[1].toUpperCase();
     const rest = m[2].trim();
     const words = rest.split(/\s+/).filter(Boolean);
@@ -210,11 +247,11 @@ export function checkDockerfile(text) {
         let ok = false;
         try {
           const v = JSON.parse(rest);
-          ok = Array.isArray(v) && v.length > 0 && v.every((x) => typeof x === 'string');
+          ok = Array.isArray(v) && v.length > 0 && v.every((x) => typeof x === 'string' && CMD_WORD.test(x));
         } catch {
           ok = false;
         }
-        if (!ok) refuse('CMD must be a JSON array of strings');
+        if (!ok) refuse('CMD must be a JSON array of words of [A-Za-z0-9._/=:,+-]');
         break;
       }
       case 'RUN': {

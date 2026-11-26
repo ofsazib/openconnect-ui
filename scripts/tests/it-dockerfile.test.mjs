@@ -180,3 +180,99 @@ test('semgrep: the real Dockerfile passes; without its exemption it fails on mis
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+// ---- review r1-sec F1: the logical-line split follows Docker's -----------------------------------
+// Docker skips a blank or comment line inside a `\` continuation and keeps joining, so such a line
+// once split one Docker instruction into two for the checker (a CMD line then ran `$(…)` inside
+// the RUN). Every gap line inside a continuation is now refused; the heads and gaps are defined here.
+const PAYLOAD = 'CMD ["$(apt-get install -y file)"]';
+
+test("the reviewer's probe (a blank line inside a continuation) is refused", () => {
+  const errors = checkDockerfile([FROM, 'RUN rm -f /x \\', '', PAYLOAD].join('\n'));
+  assert.ok(errors.length > 0);
+});
+
+const HEADS = [
+  ['rm', 'RUN rm -f /x \\'],
+  ['openssl', 'RUN openssl version \\'],
+  ['apt-get install', 'RUN apt-get install -y ocserv=${OCSERV_VERSION} \\'],
+];
+const GAPS = [
+  ['a blank line', ['']],
+  ['a spaces-only line', ['   ']],
+  ['a tab-only line', ['\t']],
+  ['a CRLF blank line', ['\r']],
+  ['a comment then a blank line', ['# c', '']],
+  ['two blank lines', ['', '']],
+  ['a comment line', ['# c']],
+  ['an indented comment', [' \t # x']],
+  ['a bare #', ['#']],
+];
+
+for (const [head, headLine] of HEADS) {
+  for (const [gap, gapLines] of GAPS) {
+    test(`refused: ${gap} inside a ${head} continuation`, () => {
+      const lines = [FROM, 'ARG OCSERV_VERSION=1', headLine, ...gapLines, PAYLOAD];
+      const errors = checkDockerfile(lines.join('\n'));
+      assert.ok(errors.some((e) => e.startsWith('line 4:') && e.includes('continuation')), errors.join('\n'));
+    });
+  }
+}
+
+test('a file that ends inside a continuation is refused', () => {
+  const errors = checkDockerfile([FROM, 'RUN apt-get update \\'].join('\n'));
+  assert.ok(errors.some((e) => e.startsWith('line 2:') && e.includes('ends inside a continuation')), errors.join('\n'));
+});
+
+test('a line ending in \\\\ continues, as in Docker (the joined \\ is refused in the path)', () => {
+  const errors = checkDockerfile([FROM, 'RUN rm -f /x\\\\', '&& rm -rf /y'].join('\n'));
+  assert.ok(errors.some((e) => e.startsWith('line 2:') && e.includes('rm path')), errors.join('\n'));
+  assert.ok(!errors.some((e) => e.startsWith('line 3:')), errors.join('\n'));
+});
+
+// Whether Docker continues after `\` plus trailing spaces is not relied on: such a line is refused.
+test('spaces or a tab after the continuation \\ are refused', () => {
+  for (const tail of [' ', '\t', ' \t ']) {
+    for (const next of ['  && rm -rf /var/lib/apt/lists/*', 'ADD http://x.y/z /z']) {
+      const errors = checkDockerfile([FROM, `RUN openssl version \\${tail}`, next].join('\n'));
+      assert.ok(
+        errors.some((e) => e.startsWith('line 2:') && e.includes('after the continuation')),
+        `${JSON.stringify(tail)}: ${errors.join('\n')}`,
+      );
+    }
+  }
+});
+
+test('the real Dockerfile with CRLF line ends passes', () => {
+  const text = readFileSync(join(ROOT, 'tests', 'it', 'ocserv', 'Dockerfile'), 'utf8').replaceAll('\n', '\r\n');
+  assert.deepEqual(checkDockerfile(text), []);
+});
+
+// Only printable ASCII, a tab, and a CR directly before the LF: JavaScript's trim and Docker's
+// whitespace rules differ outside ASCII, so no other character reaches the split.
+const BYTES = [
+  ['a no-break space after the continuation \\', [FROM, 'RUN openssl version \\\u00a0', 'ADD http://x.y/z /z'], 2],
+  ['a vertical tab', [FROM, 'RUN apt-get update\u000b'], 2],
+  ['a form feed', [FROM, '\u000cRUN apt-get update'], 2],
+  ['a byte-order mark', [`\ufeff${FROM}`], 1],
+  ['a non-ASCII letter in a comment', [FROM, '# caf\u00e9'], 2],
+  ['a CR inside a line', [FROM, 'RUN apt-get update\r&& rm -rf /x'], 2],
+  ['a NUL', [FROM, 'RUN apt-get update\u0000'], 2],
+];
+
+for (const [name, lines, lineNo] of BYTES) {
+  test(`refused character: ${name}`, () => {
+    const errors = checkDockerfile(lines.join('\n'));
+    assert.ok(errors.some((e) => e.startsWith(`line ${lineNo}: character 0x`)), errors.join('\n'));
+  });
+}
+
+// Defence in depth: each CMD string is one word of [A-Za-z0-9._/=:,+-].
+for (const cmd of ['CMD ["$(x)"]', 'CMD ["`x`"]', 'CMD ["a b"]', 'CMD ["a;b"]', 'CMD [""]']) {
+  test(`refused: ${cmd}`, () => {
+    const lines = [...BASE];
+    lines[CMD_INDEX] = cmd;
+    const errors = checkDockerfile(lines.join('\n'));
+    assert.ok(errors.some((e) => e.startsWith(`line ${CMD_INDEX + 1}:`)), errors.join('\n'));
+  });
+}

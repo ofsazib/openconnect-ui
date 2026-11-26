@@ -4,7 +4,8 @@
 # usage: bash scripts/it.sh --openconnect <absolute path> [--docker-timeout <secs 1..60>]
 #   --openconnect     the pinned openconnect copy `make helper-install` made (the Makefile passes
 #                     /Library/PrivilegedHelperTools/<bundle id>.openconnect)
-#   --docker-timeout  the `docker info` deadline, default 5 s (tests shorten it)
+#   --docker-timeout  the `docker info` deadline, default 5 s (tests shorten it): one or two of
+#                     the digits 0123456789, read in base 10, 1..60
 #
 # Steps (in order):
 #   1. prerequisites, each stopping with exit 2 and its fix before any container starts:
@@ -12,7 +13,9 @@
 #      Agent not running (`pgrep -x agent` finds nothing); crates/it formatted, clippy-clean and
 #      its unit tests green (a failure here exits 1); the Helper answering Ping with Status Idle
 #      (`it-preflight`: 0 Idle, 3 not reachable, 4 not Idle, any other status refused); `sudo -v`.
-#   2. cleanup on EXIT (and SIGINT → exit 130, SIGTERM → exit 143): first, when the run-profiles
+#   2. from the first granted `sudo -v` on, every exit but a SIGKILL runs `sudo -k` (ends sudo's
+#      timestamp, also one the terminal held before the run); cleanup on EXIT (and SIGINT → exit
+#      130, SIGTERM → exit 143) does that first; then, when the run-profiles
 #      file names any Profile, `it-preflight --disconnect-own` tears down a Tunnel this run started
 #      (a failure is reported and cleanup goes on); then every container labelled ocui-it=1, and
 #      no other, is removed (the ids come only from `docker ps -aq --filter label=ocui-it=1`).
@@ -55,8 +58,11 @@ while [ $# -gt 0 ]; do
 	esac
 done
 case "$openconnect" in /*) ;; *) usage ;; esac
-case "$docker_timeout" in '' | *[!0-9]*) usage ;; esac
-{ [ "$docker_timeout" -ge 1 ] && [ "$docker_timeout" -le 60 ]; } 2>/dev/null || usage
+# The digits named one by one: a bracket range would follow the caller's locale (review r1 F1).
+case "$docker_timeout" in '' | *[!0123456789]*) usage ;; esac
+[ "${#docker_timeout}" -le 2 ] || usage
+docker_timeout=$((10#$docker_timeout))
+{ [ "$docker_timeout" -ge 1 ] && [ "$docker_timeout" -le 60 ]; } || usage
 
 cd "$(dirname "$0")/.." || exit 2
 
@@ -105,6 +111,9 @@ esac
 
 # 1g: sudo for the kill step
 sudo -v || fail "sudo is needed for the kill step (sudo -v failed)"
+trap 'sudo -k' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 # 2: cleanup
 state=$(mktemp -d "${TMPDIR:-/tmp}/ocui-it.XXXXXX") || fail "cannot make a temp directory" 1
@@ -119,6 +128,7 @@ remove_containers() {
 cleanup() {
 	local code=$? dstatus
 	trap - EXIT INT TERM
+	sudo -k
 	if [ -s "$profiles" ]; then
 		cargo run -q "${IT[@]}" --bin it-preflight -- --disconnect-own "$profiles"
 		dstatus=$?
@@ -134,8 +144,6 @@ cleanup() {
 	exit "$code"
 }
 trap cleanup EXIT
-trap 'exit 130' INT
-trap 'exit 143' TERM
 
 # 3–5: leftovers, image, container
 remove_containers

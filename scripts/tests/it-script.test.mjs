@@ -118,7 +118,9 @@ function fakes({ docker = true, leftovers = [] } = {}) {
   return { dir, env, calls, rawCalls, containers, openconnect };
 }
 
-function runIt(f, extraEnv = {}, args = ['--openconnect', f.openconnect, '--docker-timeout', '1']) {
+// The default deadline is 5 s: a fresh fake's first exec can take over 1 s on a loaded Mac; the
+// hang row passes its own 1 s.
+function runIt(f, extraEnv = {}, args = ['--openconnect', f.openconnect, '--docker-timeout', '5']) {
   const r = spawnSync('bash', [SCRIPT, ...args], { cwd: ROOT, env: { ...f.env, ...extraEnv }, encoding: 'utf8' });
   return { code: r.status, out: r.stdout, err: r.stderr };
 }
@@ -156,7 +158,7 @@ test('docker not on PATH → exit 2, names Docker Desktop, no docker run', () =>
 test('docker info hangs → exit 2 within the timeout, the probe killed', () => {
   const f = fakes();
   const t0 = Date.now();
-  const r = runIt(f, { FAKE_DOCKER_INFO: 'hang' });
+  const r = runIt(f, { FAKE_DOCKER_INFO: 'hang' }, ['--openconnect', f.openconnect, '--docker-timeout', '1']);
   const took = Date.now() - t0;
   assert.equal(r.code, 2, r.err);
   assert.match(r.err, /start Docker Desktop/);
@@ -255,6 +257,29 @@ test('usage errors → exit 2', () => {
   assert.deepEqual(f.calls(), []);
 });
 
+// Review r1 F1 sibling (the same bracket-range class) and note N1: the digits are named one by
+// one, at most two, read in base 10, then 1..60; every shape is defined here.
+test('--docker-timeout: non-ASCII digits, more than two digits or out of range → usage, exit 2', () => {
+  const f = fakes();
+  const utf8 = { LC_ALL: 'en_US.UTF-8', LANG: 'en_US.UTF-8' };
+  for (const t of ['\u0663', '\uff15', '1\u0663', '100', '005', '000000000000000000005', '00', '-1', '+5', ' 5', '1e1', '0x5']) {
+    for (const env of [{}, utf8]) {
+      const r = runIt(f, env, ['--openconnect', f.openconnect, '--docker-timeout', t]);
+      assert.equal(r.code, 2, `${JSON.stringify(t)} ${JSON.stringify(env)}: ${r.err}`);
+      assert.match(r.err, /usage:/, JSON.stringify(t));
+    }
+  }
+  assert.deepEqual(f.calls(), []);
+});
+
+test('--docker-timeout 08, 09 and 60 are read in base 10 and accepted', () => {
+  for (const t of ['08', '09', '60', '1']) {
+    const f = fakes();
+    const r = runIt(f, {}, ['--openconnect', f.openconnect, '--docker-timeout', t]);
+    assert.equal(r.code, 0, `${t}: ${r.err}`);
+  }
+});
+
 // ---- the run ----------------------------------------------------------------------------------
 
 test('happy path: the call order, the run flags and the scenario env', () => {
@@ -283,6 +308,7 @@ test('happy path: the call order, the run flags and the scenario env', () => {
     'sudo -v',
     `cargo test ${it} --test scenarios -- --test-threads=1`,
     env,
+    'sudo -k',
     `docker ${LABEL_PS}`,
     'docker rm -f c00000000001',
   ]);
@@ -341,6 +367,7 @@ async function interrupt(signal, expected) {
   assert.ok(di >= 0 && ri > di, calls.join('\n'));
   assert.deepEqual(f.containers(), []);
   assertRmOnlyLabelled(f.rawCalls());
+  return f;
 }
 
 test('Ctrl-C (SIGINT to the process group) during the scenarios → exit 130, cleanup', () => interrupt('SIGINT', 130));
@@ -401,11 +428,59 @@ test('leftovers are removed by label before the build', () => {
   assertRmOnlyLabelled(f.rawCalls());
 });
 
+// ---- sudo -k (review r1-sec N1): every exit after a granted `sudo -v` ends sudo's timestamp ----
+
+// Exactly one `sudo -k`, after the last `sudo -v`; after it only the cleanup's own calls.
+function assertSudoK(f) {
+  const calls = f.calls().map(line);
+  const k = calls.filter((c) => c === 'sudo -k');
+  assert.equal(k.length, 1, calls.join('\n'));
+  const ki = calls.indexOf('sudo -k');
+  assert.ok(ki > calls.lastIndexOf('sudo -v'), calls.join('\n'));
+  for (const c of calls.slice(ki + 1)) {
+    assert.ok(c.includes('--disconnect-own') || c === `docker ${LABEL_PS}` || c.startsWith('docker rm -f '), c);
+  }
+}
+
+const SUDO_K_PATHS = [
+  ['happy path', {}, 0],
+  ['a failing scenario', { FAKE_SCEN_EXIT: '101', FAKE_SCEN_ID: '11111111-1111-4111-8111-111111111111' }, 1],
+  ['the second sudo -v fails', { FAKE_SUDO_FAIL_AT: '2' }, 1],
+  ['the image build fails', { FAKE_BUILD_EXIT: '1' }, 1],
+  ['five failed docker runs', { FAKE_RUN_FAILS: '5' }, 1],
+  ['the temp dir cannot be made', { TMPDIR: '/nonexistent-ocui-it/tmp' }, 1],
+];
+
+for (const [name, env, code] of SUDO_K_PATHS) {
+  test(`sudo -k on exit after sudo -v: ${name}`, () => {
+    const f = fakes();
+    const r = runIt(f, env);
+    assert.equal(r.code, code, r.err);
+    assertSudoK(f);
+  });
+}
+
+test('sudo -k on exit after sudo -v: SIGINT', async () => assertSudoK(await interrupt('SIGINT', 130)));
+test('sudo -k on exit after sudo -v: SIGTERM', async () => assertSudoK(await interrupt('SIGTERM', 143)));
+
+for (const [name, env] of [
+  ['the first sudo -v fails', { FAKE_SUDO_FAIL_AT: '1' }],
+  ['the Helper is busy', { FAKE_PREFLIGHT_EXIT: '4' }],
+]) {
+  test(`no sudo -k before a granted sudo -v: ${name}`, () => {
+    const f = fakes();
+    const r = runIt(f, env);
+    assert.equal(r.code, 2, r.err);
+    assert.ok(!f.calls().some((c) => line(c) === 'sudo -k'), f.calls().map(line).join('\n'));
+  });
+}
+
 // ---- the kill step (G5) -----------------------------------------------------------------------
 
-function runKill(arg) {
-  const f = fakes();
-  const r = spawnSync('bash', [KILL, arg], { env: f.env, encoding: 'utf8' });
+// `f` may be shared across calls (its log is emptied first): fresh fakes cost a first exec each.
+function runKill(arg, localeEnv = {}, f = fakes()) {
+  writeFileSync(f.env.FAKE_LOG, '');
+  const r = spawnSync('bash', [KILL, arg], { env: { ...f.env, ...localeEnv }, encoding: 'utf8' });
   return { code: r.status, err: r.stderr, calls: f.calls() };
 }
 
@@ -418,9 +493,62 @@ test('kill-openconnect sends SIGKILL with the anchored, escaped pattern', () => 
 });
 
 test('kill-openconnect refuses a path outside A-Za-z0-9/._- or not absolute', () => {
-  for (const bad of ['/a b', '/a;b', '/a*b', '/a$b', '/a|b', 'rel/x', '', '/a\nb']) {
+  for (const bad of ['/a b', '/a;b', '/a*b', '/a$b', '/a|b', 'rel/x', '', '/a\nb', '/a\tb', '/a\u0001b', '/a\u007fb']) {
     const r = runKill(bad);
     assert.equal(r.code, 2, JSON.stringify(bad));
     assert.deepEqual(r.calls, [], JSON.stringify(bad));
   }
 });
+
+// Review r1 F1: bash bracket ranges follow the caller's locale, so `A-Za-z` once let `é` through
+// under a UTF-8 locale. The allowed bytes are now named one by one and the script runs LC_ALL=C;
+// every shape and locale below is defined here.
+const LOCALES = [
+  ['no locale', {}],
+  ['LC_ALL=C', { LC_ALL: 'C' }],
+  ['LC_ALL=en_US.UTF-8', { LC_ALL: 'en_US.UTF-8', LANG: 'en_US.UTF-8' }],
+  ['LANG=en_US.UTF-8', { LANG: 'en_US.UTF-8' }],
+  ['LC_CTYPE=en_US.UTF-8', { LC_CTYPE: 'en_US.UTF-8', LC_COLLATE: 'en_US.UTF-8' }],
+  ['LC_ALL=de_DE.UTF-8', { LC_ALL: 'de_DE.UTF-8' }],
+];
+const NON_ASCII = ['/Library/\u00e9.openconnect', '/a\u00c0b', '/\u00df', '/\u01c5', '/\uff41', '/\u0663', '/a\u00a0b', '/a\u2010b'];
+const ALLOWED = new Set('ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789/._-');
+
+for (const [name, env] of LOCALES) {
+  test(`kill-openconnect refuses a non-ASCII path under ${name}`, () => {
+    const f = fakes();
+    for (const bad of NON_ASCII) {
+      const r = runKill(bad, env, f);
+      assert.equal(r.code, 2, `${JSON.stringify(bad)}: ${r.err}`);
+      assert.deepEqual(r.calls, [], JSON.stringify(bad));
+    }
+  });
+
+  test(`kill-openconnect refuses a raw non-UTF-8 byte under ${name}`, () => {
+    const f = fakes();
+    const r = spawnSync('bash', ['-c', 'exec bash "$0" "$(printf \'/a\\377b\')"', KILL], {
+      env: { ...f.env, ...env },
+      encoding: 'utf8',
+    });
+    assert.equal(r.status, 2, r.stderr);
+    assert.deepEqual(f.calls(), []);
+  });
+}
+
+for (const [name, env] of [LOCALES[1], LOCALES[2]]) {
+  test(`kill-openconnect printable-ASCII sweep under ${name}: only -./0-9A-Z_a-z pass`, () => {
+    const f = fakes();
+    for (let b = 0x20; b <= 0x7e; b += 1) {
+      const c = String.fromCharCode(b);
+      const path = `/a${c}b`;
+      const r = runKill(path, env, f);
+      if (ALLOWED.has(c)) {
+        assert.equal(r.code, 0, `${JSON.stringify(path)}: ${r.err}`);
+        assert.deepEqual(r.calls.map(line), [`sudo -n pkill -KILL -f ^${path.replaceAll('.', '\\.')}( |$)`]);
+      } else {
+        assert.equal(r.code, 2, JSON.stringify(path));
+        assert.deepEqual(r.calls, [], JSON.stringify(path));
+      }
+    }
+  });
+}

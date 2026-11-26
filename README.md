@@ -104,8 +104,9 @@ with SIGKILL for the reconnect scenario.
 While it runs it touches: one utun interface and a `10.217.66.0/24` route (ocserv pushes no
 default route and no DNS, so your own traffic is unchanged), a container labelled `ocui-it=1` on
 `127.0.0.1:<random port>`, and the `ocui-it-ocserv:local` image, which stays cached. On exit
-(pass, failure, Ctrl-C) it disconnects a Tunnel the run started, then removes the containers
-carrying that label and no others. If the run is killed outright (SIGKILL) or that disconnect
+(pass, failure, Ctrl-C) it ends sudo's timestamp (`sudo -k`, which also ends one your terminal
+held before the run), disconnects a Tunnel the run started, then removes the containers carrying
+that label and no others. If the run is killed outright (SIGKILL) or that disconnect
 fails, a test Tunnel can stay up: start OpenConnect UI and Disconnect, or run `make helper-install`.
 
 Exit codes: 0 every scenario passed; 1 a build, lint, unit test, image build, `docker run` (5
