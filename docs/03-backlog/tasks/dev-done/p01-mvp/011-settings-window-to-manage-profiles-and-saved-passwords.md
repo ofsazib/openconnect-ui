@@ -3,7 +3,7 @@ task: 011
 title: [Desktop] Settings window to manage Profiles and saved passwords
 type: Story
 priority: P1
-status: In Review
+status: Merged to dev
 epic: MVP: menu bar, Profiles, Keychain, connect and auto-reconnect
 parent:
 depends_on: [009]
