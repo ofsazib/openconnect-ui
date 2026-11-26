@@ -10,4 +10,4 @@ pr:
 | 1     | task-reviewer    | Opus  | security | PASS   | 111,648 | 34        | 4m 39s   |
 | 1     | task-reviewer    | Opus  | normal   | FAIL   | 153,455 | 45        | 6m 18s   |
 | 2     | task-implementer | Opus  | fix full | green  | 164,809 | 77        | 19m 11s  |
-| 2     | task-reviewer    | Opus  | normal   | FAIL   | pending | pending   | pending  |
+| 2     | task-reviewer    | Opus  | normal   | FAIL   | 97,123  | 31        | 13m 21s  |
