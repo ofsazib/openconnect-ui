@@ -27,6 +27,8 @@ task: 009 · branch: task/009-tray-menu-with-connection-state-per-profile-connec
 | 2026-11-26 16:00 | 6    | orchestrator                             | In Review; archived to dev-done                                      |          |                         |         | pass_sha f2f407f (scoped PASS with edits closing the human-decided class)                                                                                                                                                                                               |
 | 2026-11-26 16:01 | 6    | orchestrator                             | PR opened                                                            |          |                         |         | https://github.com/ofsazib/openconnect-ui/pull/18                                                                                                                                                                                                                       |
 | 2026-11-26 16:01 | 6b   | orchestrator                             | pre-mr: merge-as-is; status Merged to dev; auto-merged               |          |                         |         | NFR-REL-001, FR-MENU-001, FR-CONN-001, FR-LOG-001 → Implemented; FR-MENU-002 stays Planned (011)                                                                                                                                                                        |
+| 2026-11-26 16:03 | 6b   | orchestrator                             | merged origin/dev (pre-mr `merge-dev`: process-metrics conflict)     |          |                         | d285ce1 | conflict resolved by hand (dev's 000.01.04 row, then 009); merge-recheck `review` (a file the task changes)                                                                                                                                                             |
+| 2026-11-26 16:03 | 6b   | task-reviewer (Opus, merge, resumed)     | PASS (scoped)                                                        | 1m       | 009-log-rev-r3-merge.md |         | merge diff touches no 009 behaviour; new pass_sha d285ce1; pre-mr rerun: merge-as-is                                                                                                                                                                                    |
 
 ## Decisions
 
@@ -60,6 +62,7 @@ task: 009 · branch: task/009-tray-menu-with-connection-state-per-profile-connec
 - 2026-11-26 16:00 — r3 note Known limit 15 (`Failed` after the frame was written → a second `Connect`, password to the Helper only, refused `AlreadyConnected`) — defer to 010 (with its liveness check) — 010's doc doesn't carry it yet: hand-off lists it as "needs adding to 010"; guard + secret note, written in task doc §8 and the PR human-review section.
 - 2026-11-26 16:00 — r3 note Known limit 16 (controller no-spawn branch) — accept — unreachable in 009; 011 tests it.
 - 2026-11-26 16:02 — Prettier on the register and process-metrics re-padded whole tables and made PR #18 CONFLICTING before the merge try; reverted to dev's formatting with only the four register status cells and one metrics row changed.
+- 2026-11-26 16:03 — the repo has no `.gitattributes`, so the `merge=union` rule ORCHESTRATION/PARALLEL describe for roadmap, register, READMEs and process-metrics doesn't exist — needs a task (tooling).
 
 ## Related logs
 
@@ -74,3 +77,4 @@ task: 009 · branch: task/009-tray-menu-with-connection-state-per-profile-connec
 - [009-log-rev-r2.md](009-log-rev-r2.md)
 - [009-log-imp-r3.md](009-log-imp-r3.md)
 - [009-log-rev-r3.md](009-log-rev-r3.md)
+- [009-log-rev-r3-merge.md](009-log-rev-r3-merge.md)
