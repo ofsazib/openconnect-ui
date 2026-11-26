@@ -6,7 +6,7 @@ use std::sync::{Mutex, PoisonError};
 
 use secrecy::{ExposeSecret, SecretString};
 
-use super::{AccountName, CredentialError, CredentialStore, Password, belongs_to};
+use super::{AccountName, CredentialError, CredentialStore, Password, SessionCookie, belongs_to};
 use crate::profile::{ProfileId, Username};
 
 /// A [`CredentialStore`] held in memory, with the same account rule and the same `NotFound` /
@@ -75,6 +75,31 @@ impl CredentialStore for MemoryCredentialStore {
         let before = items.len();
         items.retain(|account, _| !belongs_to(account, id));
         Ok(before - items.len())
+    }
+
+    fn get_cookie(&self, id: ProfileId) -> Result<SessionCookie, CredentialError> {
+        let account = AccountName::session_cookie(id);
+        let items = self.items();
+        let stored = items
+            .get(account.as_str())
+            .ok_or(CredentialError::NotFound)?;
+        SessionCookie::from_bytes(stored.expose_secret().as_bytes())
+            .map_err(CredentialError::InvalidCookie)
+    }
+
+    fn set_cookie(&self, id: ProfileId, cookie: &SessionCookie) -> Result<(), CredentialError> {
+        let account = AccountName::session_cookie(id);
+        let value = SecretString::from(cookie.expose_secret().to_owned());
+        self.items().insert(account.as_str().to_owned(), value);
+        Ok(())
+    }
+
+    fn delete_cookie(&self, id: ProfileId) -> Result<(), CredentialError> {
+        let account = AccountName::session_cookie(id);
+        self.items()
+            .remove(account.as_str())
+            .map(drop)
+            .ok_or(CredentialError::NotFound)
     }
 }
 
@@ -172,6 +197,69 @@ mod tests {
         assert_eq!(s.len(), 2);
         assert_eq!(read(&s, A, "alice").unwrap(), "a");
         assert_eq!(read(&s, B, "alice").unwrap(), "b");
+    }
+
+    fn ck(s: &str) -> SessionCookie {
+        SessionCookie::from_bytes(s.as_bytes()).unwrap()
+    }
+
+    /// T11: one cookie item per Profile, replaced by a second set.
+    #[test]
+    fn cookie_set_get_replace_delete() {
+        let s = MemoryCredentialStore::new();
+        assert_eq!(s.get_cookie(id(A)), Err(CredentialError::NotFound));
+        s.set_cookie(id(A), &ck("A")).unwrap();
+        s.set_cookie(id(A), &ck("B")).unwrap();
+        assert_eq!(s.len(), 1);
+        assert!(s.items().contains_key(&format!("{A}:-session-cookie")));
+        assert_eq!(s.get_cookie(id(A)), Ok(ck("B")));
+        assert_eq!(s.get_cookie(id(B)), Err(CredentialError::NotFound));
+        s.delete_cookie(id(A)).unwrap();
+        assert_eq!(s.get_cookie(id(A)), Err(CredentialError::NotFound));
+        assert_eq!(s.delete_cookie(id(A)), Err(CredentialError::NotFound));
+    }
+
+    /// T12: `delete_all_for_profile` removes the cookie with the password, only for that Profile.
+    #[test]
+    fn delete_all_removes_cookie() {
+        let s = MemoryCredentialStore::new();
+        for i in [P1, P2] {
+            s.set(id(i), &user("u"), &pw("p")).unwrap();
+            s.set_cookie(id(i), &ck("c")).unwrap();
+        }
+        assert_eq!(s.delete_all_for_profile(id(P1)), Ok(2));
+        assert_eq!(s.get_cookie(id(P1)), Err(CredentialError::NotFound));
+        assert_eq!(s.get_cookie(id(P2)), Ok(ck("c")));
+        assert_eq!(read(&s, P2, "u").unwrap(), "p");
+        assert_eq!(s.len(), 2);
+    }
+
+    /// T13 / §8: password calls never reach the cookie item, whatever the username.
+    #[test]
+    fn password_calls_leave_the_cookie() {
+        let s = MemoryCredentialStore::new();
+        s.set_cookie(id(A), &ck("c")).unwrap();
+        for u in ["session-cookie", "alice"] {
+            s.set(id(A), &user(u), &pw("p")).unwrap();
+            assert_eq!(read(&s, A, u).unwrap(), "p");
+            s.delete(id(A), &user(u)).unwrap();
+        }
+        assert_eq!(s.get_cookie(id(A)), Ok(ck("c")));
+    }
+
+    #[test]
+    fn stored_bad_cookie_is_invalid_cookie() {
+        let s = MemoryCredentialStore::new();
+        s.items().insert(
+            format!("{A}:-session-cookie"),
+            SecretString::from(" PLANTED"),
+        );
+        let err = s.get_cookie(id(A)).unwrap_err();
+        assert_eq!(
+            err,
+            CredentialError::InvalidCookie(super::super::CookieRule::EdgeSpace)
+        );
+        assert!(!format!("{err} {err:?}").contains("PLANTED"));
     }
 
     #[test]

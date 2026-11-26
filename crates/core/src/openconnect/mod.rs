@@ -17,7 +17,9 @@ pub mod pin;
 pub mod version;
 
 pub use args::{AuthInput, build};
-pub use parser::{LineReader, MAX_LINE, OutputParser, Parser, Signal, Stream, TRUST_HINT};
+pub use parser::{
+    LineEnd, LineReader, MAX_LINE, OutputMode, OutputParser, Parser, Signal, Stream, TRUST_HINT,
+};
 pub use pin::{FileKind, FileMeta, PinReason, PinnedFile, check_pinned};
 pub use version::{
     MAX_VERSION_OUTPUT, OpenconnectVersion, VERSION_DEADLINE, VersionError, parse_version_output,

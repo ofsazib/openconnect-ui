@@ -113,7 +113,11 @@ fn refused_shapes() -> Vec<(&'static str, String)> {
             "secret empty password",
             connect_with(&p, &json!({"Password": ""})),
         ),
-        ("secret Cookie", connect_with(&p, &json!({"Cookie": "x"}))),
+        // Task 008 accepts `{"Cookie": <value>}`; a value its rule refuses stays refused.
+        (
+            "secret Cookie refused by the cookie rule",
+            connect_with(&p, &json!({"Cookie": " x"})),
+        ),
         (
             "missing secret",
             format!(r#"{{"type":"Connect","profile":{p}}}"#),
@@ -187,7 +191,7 @@ fn valid_connect_through_the_socket() {
     let pid = fake.wait_for("ready");
     let r = fake.record(pid);
     assert_eq!(r.stdin, format!("{PW}\n").into_bytes());
-    assert_eq!(r.env, ["PATH=/usr/bin:/bin:/usr/sbin:/sbin"]);
+    assert_eq!(r.env, ["PATH=/usr/bin:/bin:/usr/sbin:/sbin", "STDBUF1=L"]);
     assert_eq!(
         r.argv,
         [
@@ -195,6 +199,7 @@ fn valid_connect_through_the_socket() {
             "--user=alice",
             "--authgroup=Staff",
             "--passwd-on-stdin",
+            "--printcookie",
             "--non-inter",
             "--reconnect-timeout=60",
             "--script=/Library/PrivilegedHelperTools/dev.ofsazib.openconnect-ui.vpnc-script",

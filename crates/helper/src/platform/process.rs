@@ -1,14 +1,17 @@
 //! The openconnect child process: spawn, stdin write, signals and wait (task 006).
 //!
 //! [`spawn`] runs the program of a [`Verified`] handle (the only way to name it) without a shell:
-//! an empty environment plus `PATH=`[`TUNNEL_PATH`], working directory `/`, its own process
-//! group, stdin/stdout/stderr piped, not killed when the handle drops (so a Helper killed with
-//! SIGKILL leaves it running: task 006 Known limit 2). stdout and stderr each go to a drain task
-//! that reads to EOF through an [`OutputParser`] of its stream and sends the [`Signal`]s it yields,
+//! the environment [`apply_tunnel_env`] sets (exactly `PATH=`[`TUNNEL_PATH`] and
+//! `STDBUF1=L`, which makes libc line-buffer openconnect's stdout so the `--printcookie` line
+//! arrives at once; task 008), working directory `/`, its own process group, stdin/stdout/stderr
+//! piped, not killed when the handle drops (so a Helper killed with SIGKILL leaves it running:
+//! task 006 Known limit 2). stdout and stderr each go to a drain task that reads to EOF through an
+//! [`OutputParser`] of its stream in the run's [`OutputMode`], zeroizes each read chunk after
+//! parsing it, and sends the [`Signal`]s it yields,
 //! in order, on the channel [`Spawned::signals`] receives; once that receiver is gone it keeps
 //! reading and drops them, so the child never blocks on a full pipe. A drain logs only the signal
 //! kind and, at EOF, its stream and unrecognized-line count; never line text.
-//! [`write_secret`] writes the secret and `\n`, then closes stdin.
+//! [`write_secret`] writes the secret (password or Session cookie) and `\n`, then closes stdin.
 //! [`RunningChild::signal`] reaches only this child, and only while it is unreaped.
 
 use std::ffi::OsString;
@@ -19,8 +22,9 @@ use std::process::Stdio;
 use nix::sys::signal::{Signal as OsSignal, kill};
 use nix::unistd::Pid;
 use ocui_core::ipc::{ExitKind, Secret};
-use ocui_core::openconnect::{OutputParser, Signal, Stream};
+use ocui_core::openconnect::{OutputMode, OutputParser, Signal, Stream};
 use ocui_core::redact::ExposeSecret;
+use ocui_core::redact::Zeroizing;
 use ocui_core::tunnel::Stage;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::process::{Child, ChildStdin, Command};
@@ -31,6 +35,17 @@ use super::openconnect::Verified;
 /// openconnect's whole environment: this one variable (vpnc-script needs `route` and `ifconfig`
 /// from `/sbin` and `/usr/sbin`).
 pub const TUNNEL_PATH: &str = "/usr/bin:/bin:/usr/sbin:/sbin";
+
+/// The only other variable openconnect gets: `STDBUF1=L` (libc line-buffers stdout).
+pub const TUNNEL_STDBUF: (&str, &str) = ("STDBUF1", "L");
+
+/// Clears `cmd`'s environment and sets exactly `PATH=`[`TUNNEL_PATH`] and [`TUNNEL_STDBUF`]; the
+/// one place openconnect's environment is built.
+pub fn apply_tunnel_env(cmd: &mut Command) -> &mut Command {
+    cmd.env_clear()
+        .env("PATH", TUNNEL_PATH)
+        .env(TUNNEL_STDBUF.0, TUNNEL_STDBUF.1)
+}
 
 /// Whether a signal was sent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -61,16 +76,14 @@ pub struct Spawned {
     pub signals: mpsc::Receiver<Signal>,
 }
 
-/// Spawns `verified`'s openconnect with `argv`.
+/// Spawns `verified`'s openconnect with `argv`; its output is parsed in `mode`.
 ///
 /// # Errors
 ///
 /// The spawn's I/O error, or `BrokenPipe` when a pipe is missing.
-pub fn spawn(verified: &Verified, argv: Vec<OsString>) -> io::Result<Spawned> {
-    let mut child = Command::new(verified.openconnect())
-        .args(argv)
-        .env_clear()
-        .env("PATH", TUNNEL_PATH)
+pub fn spawn(verified: &Verified, argv: Vec<OsString>, mode: OutputMode) -> io::Result<Spawned> {
+    let mut cmd = Command::new(verified.openconnect());
+    let mut child = apply_tunnel_env(cmd.args(argv))
         .current_dir("/")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -80,10 +93,10 @@ pub fn spawn(verified: &Verified, argv: Vec<OsString>) -> io::Result<Spawned> {
         .spawn()?;
     let (tx, signals) = mpsc::channel(SIGNAL_QUEUE);
     if let Some(out) = child.stdout.take() {
-        tokio::spawn(drain(out, Stream::Stdout, tx.clone()));
+        tokio::spawn(drain(out, Stream::Stdout, mode, tx.clone()));
     }
     if let Some(err) = child.stderr.take() {
-        tokio::spawn(drain(err, Stream::Stderr, tx));
+        tokio::spawn(drain(err, Stream::Stderr, mode, tx));
     }
     let stdin = child.stdin.take();
     let running = RunningChild { child };
@@ -97,16 +110,24 @@ pub fn spawn(verified: &Verified, argv: Vec<OsString>) -> io::Result<Spawned> {
     }
 }
 
-/// Reads `from` to EOF through the parser of `stream` and sends each signal on `tx`.
-async fn drain(mut from: impl AsyncRead + Unpin, stream: Stream, tx: mpsc::Sender<Signal>) {
-    let mut parser = OutputParser::new(stream);
+/// Reads `from` to EOF through the parser of `stream` in `mode` and sends each signal on `tx`.
+/// The read buffer is zeroized after each chunk is parsed.
+async fn drain(
+    mut from: impl AsyncRead + Unpin,
+    stream: Stream,
+    mode: OutputMode,
+    tx: mpsc::Sender<Signal>,
+) {
+    let mut parser = OutputParser::with_mode(stream, mode);
     let mut tx = Some(tx);
-    let mut buf = [0u8; 8192];
-    while let Ok(n) = from.read(&mut buf).await {
+    let mut buf = Zeroizing::new([0u8; 8192]);
+    while let Ok(n) = from.read(&mut buf[..]).await {
         if n == 0 {
             break;
         }
-        for signal in parser.feed(&buf[..n]) {
+        let signals = parser.feed(&buf[..n]);
+        ocui_core::redact::Zeroize::zeroize(&mut buf[..n]);
+        for signal in signals {
             forward(&mut tx, stream, signal).await;
         }
     }
@@ -142,6 +163,7 @@ async fn forward(tx: &mut Option<mpsc::Sender<Signal>>, stream: Stream, signal: 
 pub async fn write_secret(mut stdin: ChildStdin, secret: &Secret) -> io::Result<()> {
     let bytes = match secret {
         Secret::Password(p) => p.expose_secret().as_bytes(),
+        Secret::Cookie(c) => c.expose_secret().as_bytes(),
         _ => return Err(io::Error::from(io::ErrorKind::InvalidInput)),
     };
     stdin.write_all(bytes).await?;
@@ -223,7 +245,7 @@ mod tests {
             child: mut sentinel,
             stdin,
             ..
-        } = spawn(&sentinel_v, vec![]).unwrap();
+        } = spawn(&sentinel_v, vec![], OutputMode::Plain).unwrap();
         drop(stdin);
         let sentinel_pid = sentinel.id().unwrap();
         ready(&sentinel_dir, sentinel_pid).await;
@@ -232,7 +254,7 @@ mod tests {
         let v = verify_in_unhurried(&fake.pins(), me()).unwrap();
         let Spawned {
             mut child, stdin, ..
-        } = spawn(&v, vec![]).unwrap();
+        } = spawn(&v, vec![], OutputMode::Plain).unwrap();
         drop(stdin);
         assert_eq!(child.wait().await, ExitKind::Code(0));
         assert_eq!(child.id(), None);
@@ -261,11 +283,94 @@ mod tests {
         let v = verify_in_unhurried(&fake.pins(), me()).unwrap();
         let Spawned {
             mut child, stdin, ..
-        } = spawn(&v, vec![]).unwrap();
+        } = spawn(&v, vec![], OutputMode::Plain).unwrap();
         // Reaping is fine here: only the read end matters, and it closed with the child.
         assert_eq!(child.wait().await, ExitKind::Code(7));
         let secret = Secret::Password(ocui_core::ipc::WirePassword::parse("pw".into()).unwrap());
         let err = write_secret(stdin, &secret).await.unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::BrokenPipe);
+    }
+
+    /// T35: `write_secret` writes a Session cookie + `\n`, like the password.
+    #[tokio::test]
+    async fn write_secret_cookie_arm() {
+        let fake = FakeDir::new(&[]);
+        let v = verify_in_unhurried(&fake.pins(), me()).unwrap();
+        let Spawned {
+            mut child, stdin, ..
+        } = spawn(&v, vec![], OutputMode::Plain).unwrap();
+        let cookie =
+            ocui_core::credentials::SessionCookie::from_bytes(b"DSID=a; DSFirst=b").unwrap();
+        write_secret(stdin, &Secret::Cookie(cookie)).await.unwrap();
+        let pid = child.id().unwrap();
+        ready(&fake, pid).await;
+        assert_eq!(fake.record(pid).stdin, b"DSID=a; DSFirst=b\n");
+        assert_eq!(child.signal(Stage::Kill), Signalled::Sent);
+        child.wait().await;
+    }
+
+    /// Reads one line from `out` within 2 s; `None` when nothing complete arrived.
+    async fn line_within_2s(out: &mut tokio::process::ChildStdout) -> Option<Vec<u8>> {
+        let mut got = Vec::new();
+        let read = async {
+            let mut b = [0u8; 64];
+            loop {
+                let n = out.read(&mut b).await.ok()?;
+                if n == 0 {
+                    return None;
+                }
+                got.extend_from_slice(&b[..n]);
+                if got.ends_with(b"\n") {
+                    return Some(());
+                }
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(2), read)
+            .await
+            .ok()
+            .flatten()
+            .map(|()| got)
+    }
+
+    /// Runs `/usr/bin/sed -e ''` (libc stdio) with `cmd`'s environment, writes `c\n` with stdin
+    /// held open, and returns what arrived within 2 s and whether sed was still running then.
+    async fn sed_echo(mut cmd: Command) -> (Option<Vec<u8>>, bool) {
+        let mut child = cmd
+            .args(["-e", ""])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let mut stdin = child.stdin.take().unwrap();
+        stdin.write_all(b"c\n").await.unwrap();
+        stdin.flush().await.unwrap();
+        let mut out = child.stdout.take().unwrap();
+        let got = line_within_2s(&mut out).await;
+        let alive = child.try_wait().unwrap().is_none();
+        drop(stdin);
+        let _ = child.kill().await;
+        (got, alive)
+    }
+
+    /// T38b (F3/F4): the environment `spawn` uses makes a libc-stdio child's stdout line-buffered
+    /// on a pipe; without `STDBUF1` (red control) the same child holds its line back.
+    #[tokio::test]
+    async fn tunnel_env_line_buffers_libc_stdout() {
+        let mut with = Command::new("/usr/bin/sed");
+        apply_tunnel_env(&mut with);
+        let (got, alive) = sed_echo(with).await;
+        assert_eq!(got.as_deref(), Some(&b"c\n"[..]));
+        assert!(
+            alive,
+            "sed must still run: the line came from line buffering, not exit"
+        );
+
+        let mut without = Command::new("/usr/bin/sed");
+        without.env_clear().env("PATH", TUNNEL_PATH);
+        let (got, alive) = sed_echo(without).await;
+        assert_eq!(got, None, "fully buffered on a pipe without STDBUF1");
+        assert!(alive);
     }
 }

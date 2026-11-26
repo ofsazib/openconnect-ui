@@ -1,5 +1,8 @@
 //! Length-prefixed frames: a 4-byte big-endian length, then that many bytes of JSON.
 
+use std::io;
+
+use secrecy::zeroize::Zeroizing;
 use serde::Serialize;
 
 use super::IpcError;
@@ -61,6 +64,45 @@ pub fn encode<T: Serialize>(msg: &T) -> Result<Vec<u8>, IpcError> {
     Ok(out)
 }
 
+/// A writer into a `Vec` that never grows it: a write past its capacity fails.
+struct NoGrow<'a>(&'a mut Vec<u8>);
+
+impl io::Write for NoGrow<'_> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        if self.0.len() + buf.len() > self.0.capacity() {
+            return Err(io::Error::other("frame body over the maximum"));
+        }
+        self.0.extend_from_slice(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// [`encode`] into one buffer that is zeroized when dropped (task 008: frames that carry a
+/// Session cookie or a password). The buffer is allocated once with room for the largest frame
+/// and never grows, so no reallocation leaves a copy of the body behind.
+///
+/// # Errors
+/// As [`encode`].
+pub fn encode_zeroizing<T: Serialize>(msg: &T) -> Result<Zeroizing<Vec<u8>>, IpcError> {
+    let max = HEADER_LEN + FrameLen(MAX_FRAME_LEN).get();
+    let mut out = Zeroizing::new(Vec::with_capacity(max));
+    out.extend_from_slice(&[0; HEADER_LEN]);
+    serde_json::to_writer(NoGrow(&mut out), msg).map_err(|e| {
+        if e.is_io() {
+            IpcError::FrameTooLarge
+        } else {
+            IpcError::Malformed
+        }
+    })?;
+    let len = u32::try_from(out.len() - HEADER_LEN).map_err(|_| IpcError::FrameTooLarge)?;
+    out[..HEADER_LEN].copy_from_slice(&len.to_be_bytes());
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -102,5 +144,28 @@ mod tests {
         let max = usize::try_from(MAX_FRAME_LEN).unwrap();
         assert!(encode(&"x".repeat(max - 2)).is_ok());
         assert_eq!(encode(&"x".repeat(max - 1)), Err(IpcError::FrameTooLarge));
+    }
+
+    /// T33: same bytes as `encode`, one allocation that never grows, the same maximum.
+    #[test]
+    fn encode_zeroizing_matches_encode_and_never_grows() {
+        let max = usize::try_from(MAX_FRAME_LEN).unwrap();
+        for value in ["ab".to_owned(), "x".repeat(max - 2), "é\\\"".to_owned()] {
+            let z = encode_zeroizing(&value).unwrap();
+            assert_eq!(&z[..], &encode(&value).unwrap()[..]);
+            assert_eq!(z.capacity(), HEADER_LEN + max);
+        }
+        assert_eq!(
+            encode_zeroizing(&"x".repeat(max - 1)),
+            Err(IpcError::FrameTooLarge)
+        );
+        let reply = crate::ipc::Reply::CookieIssued {
+            profile_id: crate::profile::ProfileId::parse(crate::ipc::test_fixtures::ID).unwrap(),
+            cookie: crate::credentials::SessionCookie::from_bytes(b"c").unwrap(),
+        };
+        assert_eq!(
+            &encode_zeroizing(&reply).unwrap()[..],
+            &encode(&reply).unwrap()[..]
+        );
     }
 }

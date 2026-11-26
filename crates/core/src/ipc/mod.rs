@@ -5,7 +5,8 @@
 //! unknown fields refused. A connection opens with [`Request::Hello`] carrying
 //! [`PROTOCOL_VERSION`]; the commands after it are `Ping`, `Connect`, `Disconnect`, `Status` and
 //! `Subscribe` (closed list, [`KNOWN_REQUESTS`]). `Subscribe` turns the connection into a one-way
-//! stream of [`Reply::StateChanged`] events, the current state first; at most [`MAX_SUBSCRIBERS`]
+//! stream of [`Reply::StateChanged`] events, the current state first, and of
+//! [`Reply::CookieIssued`] events (task 008); at most [`MAX_SUBSCRIBERS`]
 //! at once, and one more than [`SUBSCRIBER_QUEUE`] events behind is sent `Error { Lagged }`. A protocol refusal is a [`Reply::Error`] holding an
 //! [`IpcError`] code, after which the Helper closes the connection; a Tunnel refusal is a
 //! [`Reply::Refused`] holding a [`TunnelError`], and the connection stays open.
@@ -24,7 +25,7 @@ pub(crate) mod test_fixtures;
 pub mod tunnel;
 pub mod wire;
 
-pub use frame::{FrameLen, MAX_FRAME_LEN, encode};
+pub use frame::{FrameLen, MAX_FRAME_LEN, encode, encode_zeroizing};
 pub use message::{KNOWN_REQUESTS, Reply, Request, Version, decode_reply, decode_request};
 pub use peer::PeerPolicy;
 pub use secret::{Secret, WirePassword};

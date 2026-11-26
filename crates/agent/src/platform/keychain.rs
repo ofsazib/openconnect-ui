@@ -1,5 +1,7 @@
 //! The macOS Keychain adapter of [`CredentialStore`]: generic-password items through the
-//! Security framework's `SecItem*` calls (the safe API of `security-framework`).
+//! Security framework's `SecItem*` calls (the safe API of `security-framework`). Passwords and
+//! Session cookies (task 008) go through the same get / set / delete code; only the account,
+//! label and data rule differ.
 //!
 //! Every call names one keychain (search, update and delete through `kSecMatchSearchList`, add
 //! through `kSecUseKeychain`), so production ([`KeychainStore::login`]) and tests
@@ -30,8 +32,8 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use core_foundation::data::CFData;
 use objc2::MainThreadMarker;
 use ocui_core::credentials::{
-    AccountName, CredentialError, CredentialStore, KEYCHAIN_SERVICE, Password, belongs_to,
-    item_label, map_status, status,
+    AccountName, CredentialError, CredentialStore, KEYCHAIN_SERVICE, Password, SessionCookie,
+    belongs_to, cookie_label, item_label, map_status, status,
 };
 use ocui_core::profile::{ProfileId, Username};
 use ocui_core::redact::{ExposeSecret, SecretString};
@@ -120,15 +122,14 @@ impl KeychainStore {
         }
     }
 
-    fn get_inner(&self, account: &AccountName) -> Result<Password, Fail> {
+    /// The data of the one item of `account`.
+    fn get_inner(&self, account: &AccountName) -> Result<Vec<u8>, Fail> {
         let kc = self.keychain()?;
         let mut q = query(&kc, Some(account));
         q.load_data(true).limit(Limit::Max(1));
         let mut found = q.search().map_err(Fail::os)?;
         match (found.pop(), found.is_empty()) {
-            (Some(SearchResult::Data(bytes)), true) => {
-                Password::from_utf8(bytes).map_err(Fail::from)
-            }
+            (Some(SearchResult::Data(bytes)), true) => Ok(bytes),
             // Any other result shape: refused as an unknown OS answer.
             _ => Err(Fail::from(CredentialError::Other(0))),
         }
@@ -138,21 +139,15 @@ impl KeychainStore {
     /// an add that finds a duplicate is followed by an update; an add or update that finds the
     /// item gone (a delete by another process during the call; [`is_gone`]) is followed by an
     /// add. Any other status ends `set` with that status; so does the last call's conflict.
-    fn set_inner(
-        &self,
-        id: ProfileId,
-        account: &AccountName,
-        password: &Password,
-    ) -> Result<(), Fail> {
+    fn set_inner(&self, account: &AccountName, label: &str, data: &[u8]) -> Result<(), Fail> {
         let kc = self.keychain()?;
-        let data = password.expose_secret().as_bytes();
         let call = |step: Step| match step {
-            Step::Add => add_item(&kc, id, account, data),
+            Step::Add => add_item(&kc, label, account, data),
             Step::Update => {
                 let mut update = ItemUpdateOptions::new();
                 update
                     .set_value(ItemUpdateValue::Data(CFData::from_buffer(data)))
-                    .set_label(item_label(id));
+                    .set_label(label);
                 update_item(&query(&kc, Some(account)), &update)
             }
         };
@@ -241,7 +236,7 @@ fn query(keychain: &SecKeychain, account: Option<&AccountName>) -> ItemSearchOpt
 
 fn add_item(
     keychain: &SecKeychain,
-    id: ProfileId,
+    label: &str,
     account: &AccountName,
     data: &[u8],
 ) -> Result<(), SecError> {
@@ -251,7 +246,7 @@ fn add_item(
     });
     add.set_service(KEYCHAIN_SERVICE)
         .set_account_name(account.as_str())
-        .set_label(item_label(id))
+        .set_label(label)
         .set_location(Location::FileKeychain(keychain.clone()));
     add.add()
 }
@@ -321,6 +316,7 @@ const fn outcome(e: CredentialError) -> &'static str {
         CredentialError::Locked => "locked",
         CredentialError::AccessDenied => "access_denied",
         CredentialError::InvalidInput(_) => "invalid_input",
+        CredentialError::InvalidCookie(_) => "invalid_cookie",
         CredentialError::Other(_) => "other",
     }
 }
@@ -343,7 +339,9 @@ impl CredentialStore for KeychainStore {
     fn get(&self, id: ProfileId, username: &Username) -> Result<Password, CredentialError> {
         off_main_thread();
         let _one = one_call_at_a_time();
-        let r = self.get_inner(&AccountName::new(id, username));
+        let r = self
+            .get_inner(&AccountName::new(id, username))
+            .and_then(|bytes| Password::from_utf8(bytes).map_err(Fail::from));
         log_call("get", id, r.as_ref().map(|_| None));
         r.map_err(|f| f.error)
     }
@@ -356,7 +354,11 @@ impl CredentialStore for KeychainStore {
     ) -> Result<(), CredentialError> {
         off_main_thread();
         let _one = one_call_at_a_time();
-        let r = self.set_inner(id, &AccountName::new(id, username), password);
+        let r = self.set_inner(
+            &AccountName::new(id, username),
+            &item_label(id),
+            password.expose_secret().as_bytes(),
+        );
         log_call("set", id, r.as_ref().map(|()| None));
         r.map_err(|f| f.error)
     }
@@ -374,6 +376,39 @@ impl CredentialStore for KeychainStore {
         let _one = one_call_at_a_time();
         let r = self.delete_all_inner(id);
         log_call("delete_all", id, r.as_ref().map(|n| Some(*n)));
+        r.map_err(|f| f.error)
+    }
+
+    fn get_cookie(&self, id: ProfileId) -> Result<SessionCookie, CredentialError> {
+        off_main_thread();
+        let _one = one_call_at_a_time();
+        let r = self
+            .get_inner(&AccountName::session_cookie(id))
+            .and_then(|bytes| {
+                SessionCookie::from_vec(bytes)
+                    .map_err(|rule| Fail::from(CredentialError::InvalidCookie(rule)))
+            });
+        log_call("get_cookie", id, r.as_ref().map(|_| None));
+        r.map_err(|f| f.error)
+    }
+
+    fn set_cookie(&self, id: ProfileId, cookie: &SessionCookie) -> Result<(), CredentialError> {
+        off_main_thread();
+        let _one = one_call_at_a_time();
+        let r = self.set_inner(
+            &AccountName::session_cookie(id),
+            &cookie_label(id),
+            cookie.expose_secret().as_bytes(),
+        );
+        log_call("set_cookie", id, r.as_ref().map(|()| None));
+        r.map_err(|f| f.error)
+    }
+
+    fn delete_cookie(&self, id: ProfileId) -> Result<(), CredentialError> {
+        off_main_thread();
+        let _one = one_call_at_a_time();
+        let r = self.delete_inner(&AccountName::session_cookie(id));
+        log_call("delete_cookie", id, r.as_ref().map(|()| None));
         r.map_err(|f| f.error)
     }
 }

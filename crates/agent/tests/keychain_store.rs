@@ -12,7 +12,8 @@ use std::sync::Barrier;
 
 use agent::{KeychainOpenError, KeychainStore};
 use ocui_core::credentials::{
-    CredentialError, CredentialStore, KEYCHAIN_SERVICE, PasswordRule, status,
+    CookieRule, CredentialError, CredentialStore, KEYCHAIN_SERVICE, PasswordRule, SessionCookie,
+    status,
 };
 use ocui_core::profile::ProfileId;
 use ocui_core::redact::ExposeSecret;
@@ -138,7 +139,13 @@ fn delete_all_for_profile_removes_only_that_profile() {
         for (i, u, p) in items {
             store.set(i, &user(u), &pw(p)).unwrap();
         }
-        assert_eq!(store.delete_all_for_profile(a), Ok(3));
+        // Task 008 T12: the Session cookie item goes with its Profile's passwords.
+        store.set_cookie(a, &ck("a-cookie")).unwrap();
+        store.set_cookie(b, &ck("b-cookie")).unwrap();
+        assert_eq!(store.delete_all_for_profile(a), Ok(4));
+        assert_eq!(store.get_cookie(a), Err(CredentialError::NotFound));
+        assert_eq!(store.get_cookie(b), Ok(ck("b-cookie")));
+        store.delete_cookie(b).unwrap();
         for (i, u, p) in items {
             let expected = if i == a {
                 Err(CredentialError::NotFound)
@@ -464,4 +471,90 @@ fn status_constants_match_security_framework_sys() {
     assert_eq!(status::ITEM_NOT_FOUND, errSecItemNotFound);
     assert_eq!(status::AUTH_FAILED, errSecAuthFailed);
     assert_eq!(status::DUPLICATE_ITEM, errSecDuplicateItem);
+}
+
+#[allow(
+    clippy::unwrap_used,
+    reason = "test fixture: a bad literal is a failed test"
+)]
+fn ck(v: &str) -> SessionCookie {
+    SessionCookie::from_bytes(v.as_bytes()).unwrap()
+}
+
+/// Task 008 T14 (AC3): a second `set_cookie` replaces the first; one item with the exact
+/// service, account and label.
+#[test]
+fn cookie_set_twice_one_item_exact_attributes() {
+    let kc = Throwaway::new();
+    let store = kc.store();
+    let a = id();
+    on_worker(|| {
+        store.set_cookie(a, &ck("A")).unwrap();
+        store.set_cookie(a, &ck("MRHSession=b; F5_ST=c")).unwrap();
+    });
+    let items = kc.items(KEYCHAIN_SERVICE);
+    assert_eq!(items.len(), 1, "one item, not two");
+    let item = &items[0];
+    assert_eq!(item["svce"], "dev.ofsazib.openconnect-ui");
+    assert_eq!(item["acct"], format!("{a}:-session-cookie"));
+    assert_eq!(item["labl"], format!("OpenConnect UI session — {a}"));
+    assert_eq!(
+        kc.data(KEYCHAIN_SERVICE, &format!("{a}:-session-cookie"))
+            .unwrap(),
+        b"MRHSession=b; F5_ST=c"
+    );
+    on_worker(|| {
+        assert_eq!(store.get_cookie(a), Ok(ck("MRHSession=b; F5_ST=c")));
+        store.delete_cookie(a).unwrap();
+        assert_eq!(store.get_cookie(a), Err(CredentialError::NotFound));
+        assert_eq!(store.delete_cookie(a), Err(CredentialError::NotFound));
+    });
+}
+
+/// Task 008 T15 (§4c): a new store over the same keychain (an Agent restart) reads the cookie.
+#[test]
+fn cookie_survives_a_new_store() {
+    let kc = Throwaway::new();
+    let a = id();
+    let first = kc.store();
+    on_worker(|| first.set_cookie(a, &ck("kept")).unwrap());
+    drop(first);
+    let second = kc.store();
+    assert_eq!(on_worker(|| second.get_cookie(a)), Ok(ck("kept")));
+}
+
+/// Task 008 T16, T13: stored bytes that break the cookie rule are `InvalidCookie`, with no value
+/// in the error; password calls for the username `session-cookie` never reach the cookie item.
+#[test]
+fn stored_bad_cookie_bytes_are_invalid_cookie() {
+    let kc = Throwaway::new();
+    let store = kc.store();
+    let (a, b) = (id(), id());
+    kc.add_raw(
+        KEYCHAIN_SERVICE,
+        &format!("{a}:-session-cookie"),
+        b" PLANTED-ck",
+    );
+    kc.add_raw(
+        KEYCHAIN_SERVICE,
+        &format!("{b}:-session-cookie"),
+        &[0xff, b'P', b'L'],
+    );
+    on_worker(|| {
+        let err = store.get_cookie(a).unwrap_err();
+        assert_eq!(err, CredentialError::InvalidCookie(CookieRule::EdgeSpace));
+        assert!(!format!("{err} {err:?}").contains("PLANTED"));
+        assert_eq!(
+            store.get_cookie(b),
+            Err(CredentialError::InvalidCookie(CookieRule::ForbiddenByte))
+        );
+        store.set(a, &user("session-cookie"), &pw("pw")).unwrap();
+        assert_eq!(read(&store, a, "session-cookie").unwrap(), "pw");
+        store.delete(a, &user("session-cookie")).unwrap();
+    });
+    assert_eq!(
+        kc.data(KEYCHAIN_SERVICE, &format!("{a}:-session-cookie"))
+            .unwrap(),
+        b" PLANTED-ck"
+    );
 }

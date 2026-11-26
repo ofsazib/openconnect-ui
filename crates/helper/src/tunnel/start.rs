@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use ocui_core::ipc::{Secret, UnavailableReason};
-use ocui_core::openconnect::{AuthInput, Signal, args};
+use ocui_core::openconnect::{AuthInput, OutputMode, Signal, args};
 use ocui_core::profile::Profile;
 use tokio::sync::mpsc;
 
@@ -36,7 +36,10 @@ pub(crate) const fn reason_of(e: VerifyError) -> UnavailableReason {
 }
 
 /// Runs `verify()` on a blocking thread, then spawns openconnect with 005's argv and writes the
-/// secret to its stdin. `secret` is dropped (zeroized) when this returns, on every branch.
+/// secret to its stdin: a `Password` runs with `--passwd-on-stdin --printcookie` and its output in
+/// [`OutputMode::PrintCookie`], a `Cookie` with `--cookie-on-stdin` in [`OutputMode::Plain`]; any
+/// other `Secret` kind spawns nothing (`SpawnFailed`). `secret` is dropped (zeroized) when this
+/// returns, on every branch.
 pub(crate) async fn start(
     cfg: Arc<TunnelConfig>,
     profile: Profile,
@@ -44,6 +47,7 @@ pub(crate) async fn start(
 ) -> StartOutcome {
     let auth = match &secret {
         Secret::Password(_) => AuthInput::Password,
+        Secret::Cookie(_) => AuthInput::Cookie,
         _ => return StartOutcome::SpawnFailed,
     };
     let verify = Arc::clone(&cfg.verify);
@@ -57,7 +61,7 @@ pub(crate) async fn start(
         child,
         stdin,
         signals,
-    }) = process::spawn(&verified, argv)
+    }) = process::spawn(&verified, argv, OutputMode::of(auth))
     else {
         return StartOutcome::SpawnFailed;
     };

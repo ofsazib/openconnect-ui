@@ -1,7 +1,9 @@
 //! The secret a `Connect` carries to the Helper.
 //!
-//! [`Secret`] is a closed enum (externally tagged on the wire: `{"Password":"…"}`); task 008 adds
-//! the Session cookie. [`WirePassword`] holds a [`Password`] (task 004): it passes exactly
+//! [`Secret`] is a closed enum, externally tagged on the wire: `{"Password":"…"}` or
+//! `{"Cookie":"…"}` (the Session cookie, task 008, checked by [`SessionCookie`]'s rule). Any other
+//! key, two keys, or a value its rule refuses fails to decode. [`WirePassword`] holds a
+//! [`Password`] (task 004): it passes exactly
 //! [`Password::parse`]'s rule (non-empty, at most 1024 UTF-8 bytes, no CR, LF or NUL; spaces
 //! kept), which this module calls instead of keeping a rule of its own.
 
@@ -11,7 +13,7 @@ use secrecy::{ExposeSecret, SecretString};
 use serde::de::{self, Deserializer, Visitor};
 use serde::{Deserialize, Serialize, Serializer};
 
-use crate::credentials::{CredentialError, Password};
+use crate::credentials::{CredentialError, Password, SessionCookie};
 
 /// The VPN password as it travels from the Agent to the Helper.
 ///
@@ -103,6 +105,8 @@ impl<'de> Deserialize<'de> for WirePassword {
 pub enum Secret {
     /// The VPN password (`--passwd-on-stdin`).
     Password(WirePassword),
+    /// A Session cookie (`--cookie-on-stdin`).
+    Cookie(SessionCookie),
 }
 
 #[cfg(test)]
@@ -191,6 +195,38 @@ mod tests {
         }
         let s = Secret::Password(WirePassword::parse("x".into()).unwrap());
         assert_eq!(serde_json::to_string(&s).unwrap(), r#"{"Password":"x"}"#);
+    }
+
+    /// T30 (unit): the closed `Secret` shapes.
+    #[test]
+    fn secret_shapes() {
+        let ok: Secret = serde_json::from_str(r#"{"Cookie":"a; b=c"}"#).unwrap();
+        assert_eq!(
+            ok,
+            Secret::Cookie(SessionCookie::from_bytes(b"a; b=c").unwrap())
+        );
+        assert_eq!(
+            serde_json::to_string(&ok).unwrap(),
+            r#"{"Cookie":"a; b=c"}"#
+        );
+        assert_eq!(format!("{ok:?}"), "Cookie(SessionCookie([REDACTED]))");
+        let long = format!(r#"{{"Cookie":"{}"}}"#, "a".repeat(4097));
+        for bad in [
+            r#"{"Cookie":""}"#,
+            long.as_str(),
+            r#"{"Cookie":" v"}"#,
+            r#"{"Cookie":"a'b"}"#,
+            r#"{"Cookie":"é"}"#,
+            r#"{"Cookie":1}"#,
+            r#"{"Cookie":null}"#,
+            r#"{"Password":"x","Cookie":"y"}"#,
+            r#"{"Totp":"x"}"#,
+            r#"{"TestOnlyKind":"x"}"#,
+            "{}",
+            r#""Cookie""#,
+        ] {
+            assert!(serde_json::from_str::<Secret>(bad).is_err(), "{bad}");
+        }
     }
 
     #[test]

@@ -404,3 +404,96 @@ fn other_uid_subscribe_is_peer_rejected() {
     );
     assert_eof(&mut s);
 }
+
+/// T31, T40 (§13.7, §8b Guard 3): each refused cookie `Connect` shape gets `Malformed` (an oversize
+/// frame `FrameTooLarge`, a v1 `Hello` `UnsupportedVersion`), nothing is spawned, and the Helper
+/// keeps serving.
+#[test]
+fn cookie_connect_hostile_shapes() {
+    let fake = ocui_test_support::fake::FakeDir::new(&[]);
+    let helper = Helper::start_with_pins(&fake.pins(), &[]);
+    let p = common::profile_json();
+    let long = "a".repeat(4097);
+    let secrets = [
+        serde_json::json!({ "Cookie": "" }),
+        serde_json::json!({ "Cookie": long }),
+        serde_json::json!({ "Cookie": " v" }),
+        serde_json::json!({ "Cookie": "v " }),
+        serde_json::json!({ "Cookie": "a'b" }),
+        serde_json::json!({ "Cookie": "é" }),
+        serde_json::json!({ "Cookie": "a\u{1b}[0m" }),
+        serde_json::json!({ "Cookie": 1 }),
+        serde_json::json!({ "Cookie": null }),
+        serde_json::json!({ "Password": "x", "Cookie": "y" }),
+        serde_json::json!({ "Totp": "x" }),
+        serde_json::json!({ "TestOnlyKind": "x" }),
+    ];
+    for secret in secrets {
+        let mut s = helper.connect();
+        send_raw(&mut s, &hello_frame());
+        assert!(matches!(read_reply(&mut s), Some(Reply::Hello { .. })));
+        send_raw(&mut s, &frame(common::connect_with(&p, &secret).as_bytes()));
+        assert_eq!(
+            read_reply(&mut s),
+            Some(Reply::Error {
+                code: IpcError::Malformed
+            }),
+            "{secret}"
+        );
+        assert_eof(&mut s);
+    }
+    let pad = "a".repeat(usize::try_from(MAX_FRAME_LEN).unwrap());
+    let oversize = common::connect_with(&p, &serde_json::json!({ "Cookie": pad }));
+    let mut s = helper.connect();
+    // The header announces the whole body; the Helper refuses at the header, so only a prefix of
+    // the body is sent (a closed socket would refuse the rest).
+    let over = frame(oversize.as_bytes());
+    send_raw(&mut s, &[hello_frame(), over[..100].to_vec()].concat());
+    assert!(matches!(read_reply(&mut s), Some(Reply::Hello { .. })));
+    assert_eq!(
+        read_reply(&mut s),
+        Some(Reply::Error {
+            code: IpcError::FrameTooLarge
+        })
+    );
+    let mut s = helper.connect();
+    send_raw(
+        &mut s,
+        &[hello_v(1), frame(common::cookie_body("v").as_bytes())].concat(),
+    );
+    assert_eq!(
+        read_reply(&mut s),
+        Some(Reply::Error {
+            code: IpcError::UnsupportedVersion
+        })
+    );
+    helper.assert_serves();
+    assert_eq!(fake.spawned(), Vec::<u32>::new());
+}
+
+/// T32: a cookie `Connect` from another UID gets `PeerRejected`; nothing is spawned.
+#[test]
+fn other_uid_cookie_connect_is_peer_rejected() {
+    let fake = ocui_test_support::fake::FakeDir::new(&[]);
+    let other = (my_uid() + 1).to_string();
+    let pins = fake.pins();
+    let helper = Helper::start_raw(&[
+        "--allowed-uid",
+        &other,
+        "--test-openconnect-dir",
+        pins.to_str().unwrap(),
+    ]);
+    let mut s = helper.connect();
+    send_raw(
+        &mut s,
+        &[hello_frame(), frame(common::cookie_body("v").as_bytes())].concat(),
+    );
+    assert_eq!(
+        read_reply(&mut s),
+        Some(Reply::Error {
+            code: IpcError::PeerRejected
+        })
+    );
+    assert_eof(&mut s);
+    assert_eq!(fake.spawned(), Vec::<u32>::new());
+}

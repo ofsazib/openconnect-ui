@@ -1,19 +1,30 @@
-//! The Keychain port: where a Profile's VPN password is stored.
+//! The Keychain port: where a Profile's VPN password and Session cookie are stored.
 //!
 //! [`CredentialStore`] is the trait the Agent's macOS adapter (`agent::KeychainStore`) and the
-//! in-memory fake ([`MemoryCredentialStore`]) implement. One item per Profile and username:
-//! service [`KEYCHAIN_SERVICE`], account [`AccountName`] (`<profile id>:<username>`), label
-//! [`item_label`], data = the [`Password`] bytes. Errors are the closed [`CredentialError`] set;
-//! no variant can hold text.
+//! in-memory fake ([`MemoryCredentialStore`]) implement. Two kinds of item, both with service
+//! [`KEYCHAIN_SERVICE`]:
+//!
+//! - the password: one per Profile and username, account [`AccountName::new`]
+//!   (`<profile id>:<username>`), label [`item_label`], data = the [`Password`] bytes;
+//! - the Session cookie (task 008): one per Profile, account [`AccountName::session_cookie`]
+//!   (`<profile id>:-session-cookie`, which no username can produce: 001 refuses a leading `-`),
+//!   label [`cookie_label`], data = the [`SessionCookie`] bytes.
+//!
+//! Errors are the closed [`CredentialError`] set; no variant can hold text.
 
 mod account;
+mod cookie;
 mod memory;
 mod password;
 
-pub use account::{AccountName, belongs_to, profile_prefix};
+pub use account::{AccountName, SESSION_COOKIE_ACCOUNT, belongs_to, profile_prefix};
+#[cfg(any(test, feature = "test-counters"))]
+pub use cookie::live_cookies;
+pub use cookie::{CookieRule, MAX_COOKIE_BYTES, SessionCookie, check_cookie};
 pub use memory::MemoryCredentialStore;
 pub use password::{MAX_PASSWORD_BYTES, Password, PasswordRule};
 
+use crate::openconnect::AuthInput;
 use crate::profile::{ProfileId, Username};
 
 /// The Keychain service of every item: the bundle id.
@@ -25,7 +36,13 @@ pub fn item_label(id: ProfileId) -> String {
     format!("OpenConnect UI — {id}")
 }
 
-/// Where Profile passwords are stored.
+/// The Keychain item label of Profile `id`'s Session cookie: `OpenConnect UI session — <id>`.
+#[must_use]
+pub fn cookie_label(id: ProfileId) -> String {
+    format!("OpenConnect UI session — {id}")
+}
+
+/// Where Profile passwords and Session cookies are stored.
 ///
 /// A real store can block and can show a macOS prompt: callers run it on a worker thread, never
 /// the UI thread.
@@ -65,6 +82,59 @@ pub trait CredentialStore: Send + Sync {
     ///
     /// The store's error.
     fn delete_all_for_profile(&self, id: ProfileId) -> Result<usize, CredentialError>;
+
+    /// The Session cookie stored for `id`.
+    ///
+    /// # Errors
+    ///
+    /// `NotFound` when no item exists; `InvalidCookie` when the stored bytes fail the cookie
+    /// rule; otherwise the store's error.
+    fn get_cookie(&self, id: ProfileId) -> Result<SessionCookie, CredentialError>;
+
+    /// Stores `cookie` for `id`, replacing an existing one (one item, not two).
+    ///
+    /// # Errors
+    ///
+    /// As [`CredentialStore::set`].
+    fn set_cookie(&self, id: ProfileId, cookie: &SessionCookie) -> Result<(), CredentialError>;
+
+    /// Removes the Session cookie of `id`.
+    ///
+    /// # Errors
+    ///
+    /// `NotFound` when no item exists; otherwise the store's error.
+    fn delete_cookie(&self, id: ProfileId) -> Result<(), CredentialError>;
+}
+
+/// What the next `Connect` of a Profile presents (closed list).
+#[derive(Debug, PartialEq, Eq)]
+pub enum NextAuth {
+    /// The stored Session cookie (`--cookie-on-stdin`).
+    Cookie(SessionCookie),
+    /// Full authentication with the password (`--passwd-on-stdin`).
+    Password,
+}
+
+impl NextAuth {
+    /// The [`AuthInput`] this choice runs openconnect with.
+    #[must_use]
+    pub const fn input(&self) -> AuthInput {
+        match self {
+            Self::Cookie(_) => AuthInput::Cookie,
+            Self::Password => AuthInput::Password,
+        }
+    }
+}
+
+/// The Session cookie first, then full authentication (FR-RECON-002), by this closed table:
+/// `get_cookie` → `Ok(cookie)` gives [`NextAuth::Cookie`]; every error (`NotFound`,
+/// `InvalidCookie`, `Locked`, `AccessDenied`, `InvalidInput`, `Other`) gives
+/// [`NextAuth::Password`]. A blocking store call: run it on a worker thread.
+pub fn next_auth(id: ProfileId, store: &dyn CredentialStore) -> NextAuth {
+    match store.get_cookie(id) {
+        Ok(cookie) => NextAuth::Cookie(cookie),
+        Err(_) => NextAuth::Password,
+    }
 }
 
 /// A credential-store error (closed set). No variant holds a password, username, account name,
@@ -86,6 +156,9 @@ pub enum CredentialError {
     /// The password (given or stored) breaks the password rule.
     #[error("invalid password: {0}")]
     InvalidInput(PasswordRule),
+    /// The stored Session cookie breaks the cookie rule.
+    #[error("invalid session cookie: {0}")]
+    InvalidCookie(CookieRule),
     /// Any other OS status code.
     #[error("keychain error {0}")]
     Other(i32),
@@ -166,6 +239,10 @@ mod tests {
                 "invalid password: longer than 1024 bytes",
             ),
             (CredentialError::Other(-7), "keychain error -7"),
+            (
+                CredentialError::InvalidCookie(CookieRule::ForbiddenByte),
+                "invalid session cookie: contains a byte outside the cookie set",
+            ),
         ];
         for (e, text) in all {
             assert_eq!(e.to_string(), text);
@@ -200,5 +277,66 @@ mod tests {
             "OpenConnect UI — aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1"
         );
         assert!(!label.contains(':'));
+        assert_eq!(
+            cookie_label(id),
+            "OpenConnect UI session — aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1"
+        );
+    }
+
+    /// A store whose `get_cookie` answers with a chosen result (T10).
+    struct CookieAnswer(Result<&'static str, CredentialError>);
+
+    impl CredentialStore for CookieAnswer {
+        fn get(&self, _: ProfileId, _: &Username) -> Result<Password, CredentialError> {
+            Err(CredentialError::NotFound)
+        }
+        fn set(&self, _: ProfileId, _: &Username, _: &Password) -> Result<(), CredentialError> {
+            Ok(())
+        }
+        fn delete(&self, _: ProfileId, _: &Username) -> Result<(), CredentialError> {
+            Ok(())
+        }
+        fn delete_all_for_profile(&self, _: ProfileId) -> Result<usize, CredentialError> {
+            Ok(0)
+        }
+        fn get_cookie(&self, _: ProfileId) -> Result<SessionCookie, CredentialError> {
+            self.0
+                .map(|v| SessionCookie::from_bytes(v.as_bytes()).unwrap())
+        }
+        fn set_cookie(&self, _: ProfileId, _: &SessionCookie) -> Result<(), CredentialError> {
+            Ok(())
+        }
+        fn delete_cookie(&self, _: ProfileId) -> Result<(), CredentialError> {
+            Ok(())
+        }
+    }
+
+    /// T10: the `next_auth` closed table.
+    #[test]
+    fn next_auth_table() {
+        let id = ProfileId::parse("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1").unwrap();
+        let got = next_auth(id, &CookieAnswer(Ok("ck-1")));
+        assert_eq!(
+            got,
+            NextAuth::Cookie(SessionCookie::from_bytes(b"ck-1").unwrap())
+        );
+        assert_eq!(got.input(), AuthInput::Cookie);
+        for e in [
+            CredentialError::NotFound,
+            CredentialError::InvalidCookie(CookieRule::EdgeSpace),
+            CredentialError::InvalidInput(PasswordRule::Empty),
+            CredentialError::Locked,
+            CredentialError::AccessDenied,
+            CredentialError::Other(-1),
+        ] {
+            let got = next_auth(id, &CookieAnswer(Err(e)));
+            assert_eq!(got, NextAuth::Password, "{e:?}");
+            assert_eq!(got.input(), AuthInput::Password);
+        }
+        let store = MemoryCredentialStore::new();
+        assert_eq!(next_auth(id, &store), NextAuth::Password);
+        let c = SessionCookie::from_bytes(b"stored").unwrap();
+        store.set_cookie(id, &c).unwrap();
+        assert_eq!(next_auth(id, &store), NextAuth::Cookie(c));
     }
 }

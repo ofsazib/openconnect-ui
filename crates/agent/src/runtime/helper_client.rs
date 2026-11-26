@@ -92,7 +92,8 @@ async fn read_reply(stream: &mut UnixStream) -> Result<Reply, ClientError> {
     let mut header = [0u8; 4];
     read_exact(stream, &mut header).await?;
     let len = FrameLen::from_header(header).map_err(|_| ClientError::BadReply)?;
-    let mut body = len.buffer();
+    // Zeroized on drop: a `CookieIssued` body holds a Session cookie (task 008).
+    let mut body = ocui_core::redact::Zeroizing::new(len.buffer());
     read_exact(stream, &mut body).await?;
     decode_reply(&body).map_err(|_| ClientError::BadReply)
 }

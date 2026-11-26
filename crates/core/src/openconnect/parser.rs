@@ -1,14 +1,17 @@
-//! openconnect's output → typed [`Signal`]s (task 007).
+//! openconnect's output → typed [`Signal`]s (tasks 007, 008).
 //!
 //! [`LineReader`] reassembles lines from the chunks a pipe read returns. A line is the bytes
 //! before `\n`, at most [`MAX_LINE`] bytes: a longer line is cut, its first [`MAX_LINE`] bytes
-//! are handed on at once and the rest is dropped up to the next `\n`. The buffer is allocated
-//! once with [`MAX_LINE`] bytes and never grows.
+//! are handed on at once (as [`LineEnd::Cut`]) and the rest is dropped up to the next `\n`. The
+//! buffer is one fixed [`MAX_LINE`]-byte array, allocated once; after each line is handed on, the
+//! bytes it held are overwritten with zeros.
 //!
-//! [`Parser`] matches one line of one [`Stream`] against that stream's closed shape table
-//! (openconnect 9.21's message strings) with fixed prefixes, exact compares and the typed
-//! parsers of `std` ([`IpAddr`]) and task 001 ([`Fingerprint`]); there is no regex. The line is
-//! decoded with `String::from_utf8_lossy` and neither trimmed nor otherwise changed.
+//! [`Parser`] matches one line of one [`Stream`] against that stream's closed shape table for its
+//! [`OutputMode`] (openconnect 9.21's message strings) with fixed prefixes, exact compares and the
+//! typed parsers of `std` ([`IpAddr`]), task 001 ([`Fingerprint`]) and task 008
+//! ([`SessionCookie`]); there is no regex. The line is neither trimmed nor otherwise changed.
+//!
+//! [`OutputMode::Plain`] (a cookie run, `--cookie-on-stdin`; task 007's table):
 //!
 //! - stdout: `Configured as <ip>…` or `Connected as <ip>…` → [`Signal::Connected`]; the token
 //!   after the prefix up to the first `,`, space or line end is an [`IpAddr`], or an IPv6 address
@@ -20,13 +23,26 @@
 //!   authentication`, `Login failed` or `Login failed.` → [`Signal::AuthFailed`]; exactly
 //!   `Cookie was rejected by server; exiting.` → [`Signal::CookieRejected`].
 //!
+//! [`OutputMode::PrintCookie`] (a password run, `--printcookie`; task 008), where openconnect
+//! 9.21 prints the bare cookie on stdout and sends every progress line to stderr:
+//!
+//! - stdout: only the **first** line, when it ended with `\n` ([`LineEnd::Newline`]) and its bytes
+//!   pass [`SessionCookie`]'s rule → [`Signal::SessionCookie`]; every later stdout line yields
+//!   nothing (the vpnc-script writes there too).
+//! - stderr: the Plain stderr table, plus the Plain stdout `Configured as` / `Connected as` shape.
+//!
 //! A pin is the rest of the line, accepted only when [`Fingerprint::try_from`] accepts all of it.
-//! Every other line, a table line whose IP or pin is refused, and a shape read on the other
-//! stream yields `None` and adds one to [`Parser::unrecognized_lines`]. Nothing here logs.
+//! Every other line, a table line whose IP, pin or cookie is refused, and a shape read on the
+//! other stream or mode yields `None` and adds one to [`Parser::unrecognized_lines`]. Nothing
+//! here logs.
 
 use std::fmt;
 use std::net::{IpAddr, Ipv6Addr};
 
+use secrecy::zeroize::Zeroize;
+
+use super::AuthInput;
+use crate::credentials::SessionCookie;
 use crate::profile::Fingerprint;
 
 /// The longest line matched, in bytes (without the `\n`).
@@ -50,9 +66,9 @@ const COOKIE_REJECTED: &str = "Cookie was rejected by server; exiting.";
 /// Which pipe of openconnect a line came from (closed list).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Stream {
-    /// Its stdout: `Configured as` / `Connected as` only.
+    /// Its stdout.
     Stdout,
-    /// Its stderr: every other shape.
+    /// Its stderr.
     Stderr,
 }
 
@@ -67,7 +83,39 @@ impl Stream {
     }
 }
 
-/// What a recognized line means (closed list). `Debug` prints the kind and never the IP or pin.
+/// Which shape table a run's output is matched against (closed list); see the module docs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum OutputMode {
+    /// A cookie run: task 007's table.
+    Plain,
+    /// A password run with `--printcookie`.
+    PrintCookie,
+}
+
+impl OutputMode {
+    /// The mode of a run with `auth`: `Password` → `PrintCookie`, `Cookie` → `Plain`.
+    #[must_use]
+    pub const fn of(auth: AuthInput) -> Self {
+        match auth {
+            AuthInput::Password => Self::PrintCookie,
+            AuthInput::Cookie => Self::Plain,
+        }
+    }
+}
+
+/// How a line handed on by [`LineReader`] ended (closed list).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum LineEnd {
+    /// By `\n`.
+    Newline,
+    /// Cut at [`MAX_LINE`] bytes; the rest of the line was dropped.
+    Cut,
+    /// By the end of the stream, with no `\n`.
+    Eof,
+}
+
+/// What a recognized line means (closed list). `Debug` prints the kind and never the IP, pin or
+/// cookie.
 #[derive(Clone, PartialEq, Eq)]
 pub enum Signal {
     /// The Tunnel is configured with this address.
@@ -89,6 +137,8 @@ pub enum Signal {
     AuthFailed,
     /// The server rejected the Session cookie.
     CookieRejected,
+    /// openconnect printed the Session cookie of this login (`--printcookie`).
+    SessionCookie(SessionCookie),
 }
 
 impl Signal {
@@ -101,6 +151,7 @@ impl Signal {
             Self::CertMismatch { .. } => "CertMismatch",
             Self::AuthFailed => "AuthFailed",
             Self::CookieRejected => "CookieRejected",
+            Self::SessionCookie(_) => "SessionCookie",
         }
     }
 }
@@ -128,15 +179,25 @@ impl fmt::Debug for Signal {
                 .field("pin", &RedactedField)
                 .finish(),
             Self::AuthFailed | Self::CookieRejected => f.write_str(self.kind()),
+            Self::SessionCookie(c) => fmt::Debug::fmt(c, f),
         }
     }
 }
 
 /// Reassembles lines; see the module docs.
-#[derive(Debug)]
 pub struct LineReader {
-    buf: Vec<u8>,
+    buf: Box<[u8]>,
+    len: usize,
     discarding: bool,
+}
+
+impl fmt::Debug for LineReader {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("LineReader")
+            .field("len", &self.len)
+            .field("discarding", &self.discarding)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Default for LineReader {
@@ -150,7 +211,8 @@ impl LineReader {
     #[must_use]
     pub fn new() -> Self {
         Self {
-            buf: Vec::with_capacity(MAX_LINE),
+            buf: vec![0; MAX_LINE].into_boxed_slice(),
+            len: 0,
             discarding: false,
         }
     }
@@ -158,11 +220,17 @@ impl LineReader {
     /// The buffer's capacity (always [`MAX_LINE`]).
     #[must_use]
     pub fn capacity(&self) -> usize {
-        self.buf.capacity()
+        self.buf.len()
+    }
+
+    /// The whole buffer, for tests that check it was zeroed.
+    #[cfg(test)]
+    pub(crate) fn raw(&self) -> &[u8] {
+        &self.buf
     }
 
     /// Feeds one read chunk; calls `on_line` for each line it completes or cuts.
-    pub fn feed(&mut self, bytes: &[u8], mut on_line: impl FnMut(&[u8])) {
+    pub fn feed(&mut self, bytes: &[u8], mut on_line: impl FnMut(&[u8], LineEnd)) {
         let mut rest = bytes;
         while !rest.is_empty() {
             if let Some(i) = rest.iter().position(|&b| b == b'\n') {
@@ -170,8 +238,7 @@ impl LineReader {
                 if self.discarding {
                     self.discarding = false;
                 } else {
-                    on_line(&self.buf);
-                    self.buf.clear();
+                    self.hand_on(LineEnd::Newline, &mut on_line);
                 }
                 rest = &rest[i + 1..];
             } else {
@@ -181,26 +248,37 @@ impl LineReader {
         }
     }
 
-    /// At EOF: hands on a pending line that had no `\n`.
-    pub fn finish(&mut self, mut on_line: impl FnMut(&[u8])) {
-        if !self.discarding && !self.buf.is_empty() {
-            on_line(&self.buf);
+    /// At EOF: hands on a pending line that had no `\n` (as [`LineEnd::Eof`]).
+    pub fn finish(&mut self, mut on_line: impl FnMut(&[u8], LineEnd)) {
+        if !self.discarding && self.len > 0 {
+            self.hand_on(LineEnd::Eof, &mut on_line);
         }
-        self.buf.clear();
+        self.wipe();
         self.discarding = false;
     }
 
-    fn append(&mut self, seg: &[u8], on_line: &mut impl FnMut(&[u8])) {
+    fn hand_on(&mut self, end: LineEnd, on_line: &mut impl FnMut(&[u8], LineEnd)) {
+        on_line(&self.buf[..self.len], end);
+        self.wipe();
+    }
+
+    fn wipe(&mut self) {
+        self.buf[..self.len].zeroize();
+        self.len = 0;
+    }
+
+    fn append(&mut self, seg: &[u8], on_line: &mut impl FnMut(&[u8], LineEnd)) {
         if self.discarding {
             return;
         }
-        let room = MAX_LINE - self.buf.len();
+        let room = MAX_LINE - self.len;
         if seg.len() <= room {
-            self.buf.extend_from_slice(seg);
+            self.buf[self.len..self.len + seg.len()].copy_from_slice(seg);
+            self.len += seg.len();
         } else {
-            self.buf.extend_from_slice(&seg[..room]);
-            on_line(&self.buf);
-            self.buf.clear();
+            self.buf[self.len..].copy_from_slice(&seg[..room]);
+            self.len = MAX_LINE;
+            self.hand_on(LineEnd::Cut, on_line);
             self.discarding = true;
         }
     }
@@ -210,17 +288,27 @@ impl LineReader {
 #[derive(Debug)]
 pub struct Parser {
     stream: Stream,
+    mode: OutputMode,
     hint: bool,
+    lines_seen: u64,
     unrecognized_lines: u64,
 }
 
 impl Parser {
-    /// A parser for `stream`'s shape table.
+    /// A parser for `stream`'s [`OutputMode::Plain`] table.
     #[must_use]
     pub const fn new(stream: Stream) -> Self {
+        Self::with_mode(stream, OutputMode::Plain)
+    }
+
+    /// A parser for `stream`'s table in `mode`.
+    #[must_use]
+    pub const fn with_mode(stream: Stream, mode: OutputMode) -> Self {
         Self {
             stream,
+            mode,
             hint: false,
+            lines_seen: 0,
             unrecognized_lines: 0,
         }
     }
@@ -231,18 +319,39 @@ impl Parser {
         self.unrecognized_lines
     }
 
-    /// Matches one line (without its `\n`).
+    /// Matches one line (without its `\n`) that ended with `\n`.
     pub fn line(&mut self, line: &[u8]) -> Option<Signal> {
-        let text = String::from_utf8_lossy(line);
+        self.line_ended(line, LineEnd::Newline)
+    }
+
+    /// Matches one line that ended as `end`.
+    pub fn line_ended(&mut self, line: &[u8], end: LineEnd) -> Option<Signal> {
+        let first = self.lines_seen == 0;
+        self.lines_seen = self.lines_seen.saturating_add(1);
         let hint_before = std::mem::replace(&mut self.hint, false);
-        let signal = match self.stream {
-            Stream::Stdout => connected(&text).map(|ip| Signal::Connected { ip }),
-            Stream::Stderr => {
+        let signal = match (self.stream, self.mode) {
+            (Stream::Stdout, OutputMode::PrintCookie) => {
+                if first && end == LineEnd::Newline {
+                    SessionCookie::from_bytes(line)
+                        .ok()
+                        .map(Signal::SessionCookie)
+                } else {
+                    None
+                }
+            }
+            (Stream::Stdout, OutputMode::Plain) => {
+                connected(&String::from_utf8_lossy(line)).map(|ip| Signal::Connected { ip })
+            }
+            (Stream::Stderr, mode) => {
+                let text = String::from_utf8_lossy(line);
                 if text == TRUST_HINT {
                     self.hint = true;
                     return None;
                 }
-                stderr_shape(&text, hint_before)
+                stderr_shape(&text, hint_before).or_else(|| match mode {
+                    OutputMode::PrintCookie => connected(&text).map(|ip| Signal::Connected { ip }),
+                    OutputMode::Plain => None,
+                })
             }
         };
         if signal.is_none() {
@@ -312,12 +421,18 @@ pub struct OutputParser {
 }
 
 impl OutputParser {
-    /// A parser for `stream`.
+    /// A parser for `stream` in [`OutputMode::Plain`].
     #[must_use]
     pub fn new(stream: Stream) -> Self {
+        Self::with_mode(stream, OutputMode::Plain)
+    }
+
+    /// A parser for `stream` in `mode`.
+    #[must_use]
+    pub fn with_mode(stream: Stream, mode: OutputMode) -> Self {
         Self {
             reader: LineReader::new(),
-            parser: Parser::new(stream),
+            parser: Parser::with_mode(stream, mode),
         }
     }
 
@@ -326,7 +441,7 @@ impl OutputParser {
         let mut out = Vec::new();
         let parser = &mut self.parser;
         self.reader
-            .feed(bytes, |line| out.extend(parser.line(line)));
+            .feed(bytes, |line, end| out.extend(parser.line_ended(line, end)));
         out
     }
 
@@ -334,7 +449,8 @@ impl OutputParser {
     pub fn finish(&mut self) -> Option<Signal> {
         let mut out = None;
         let parser = &mut self.parser;
-        self.reader.finish(|line| out = parser.line(line));
+        self.reader
+            .finish(|line, end| out = parser.line_ended(line, end));
         out
     }
 
@@ -569,9 +685,9 @@ mod tests {
         let mut r = LineReader::new();
         let mut out = Vec::new();
         for c in chunks {
-            r.feed(c, |l| out.push(l.to_vec()));
+            r.feed(c, |l, _| out.push(l.to_vec()));
         }
-        r.finish(|l| out.push(l.to_vec()));
+        r.finish(|l, _| out.push(l.to_vec()));
         out
     }
 
@@ -683,6 +799,177 @@ mod tests {
         assert_eq!(format!("{:?}", Signal::CookieRejected), "CookieRejected");
     }
 
+    fn cookie(v: &[u8]) -> Signal {
+        Signal::SessionCookie(SessionCookie::from_bytes(v).unwrap())
+    }
+
+    /// Feeds `bytes` to a `PrintCookie` stdout parser; returns the signals (feed + finish) and the
+    /// unrecognized count.
+    fn print_cookie_stdout(bytes: &[u8]) -> (Vec<Signal>, u64) {
+        let mut op = OutputParser::with_mode(Stream::Stdout, OutputMode::PrintCookie);
+        let mut out = op.feed(bytes);
+        out.extend(op.finish());
+        (out, op.unrecognized_lines())
+    }
+
+    /// T03 (Guards rule 5: `TestOnly-\x7f` is a construct defined here).
+    #[test]
+    fn cookie_line_shapes() {
+        let mut all = Vec::new();
+        for b in 0x20..=0x7Eu8 {
+            if b != b'\'' && b != b'"' {
+                all.push(b);
+            }
+        }
+        let mut all_inner = vec![b'a'];
+        all_inner.extend(&all);
+        all_inner.push(b'z');
+        let accepted: Vec<Vec<u8>> = vec![
+            b"v".to_vec(),
+            vec![b'a'; 4096],
+            all_inner,
+            b"MRHSession=a; F5_ST=b".to_vec(),
+            b"DSID=a; DSFirst=b; DSLast=c".to_vec(),
+            b"v trailing".to_vec(),
+        ];
+        for v in accepted {
+            let mut line = v.clone();
+            line.push(b'\n');
+            assert_eq!(
+                print_cookie_stdout(&line),
+                (vec![cookie(&v)], 0),
+                "{}",
+                String::from_utf8_lossy(&v)
+            );
+        }
+        let refused: [&[u8]; 14] = [
+            b"",
+            b" v",
+            b"v ",
+            b"a'b",
+            b"\"v\"",
+            b"COOKIE='v'",
+            b"xCOOKIE='v'",
+            b"v\r",
+            b"v\0",
+            "vé".as_bytes(),
+            b"\x1b[0mv",
+            b"v\x7f",
+            b"v\xff",
+            b"TestOnly-\x7f",
+        ];
+        for v in refused {
+            let mut line = v.to_vec();
+            line.push(b'\n');
+            assert_eq!(print_cookie_stdout(&line), (vec![], 1), "{v:?}");
+        }
+    }
+
+    /// T04: the 4096-byte boundary, the cut, EOF without `\n`, and every chunk split.
+    #[test]
+    fn cookie_boundaries_and_line_end() {
+        let mut max = vec![b'c'; 4096];
+        max.push(b'\n');
+        assert_eq!(print_cookie_stdout(&max), (vec![cookie(&[b'c'; 4096])], 0));
+        let mut over = vec![b'c'; 4097];
+        over.push(b'\n');
+        assert_eq!(print_cookie_stdout(&over), (vec![], 1));
+        let mut ends = Vec::new();
+        let mut r = LineReader::new();
+        r.feed(&over, |_, e| ends.push(e));
+        assert_eq!(ends, vec![LineEnd::Cut]);
+        assert_eq!(print_cookie_stdout(b"valid-at-eof"), (vec![], 1));
+        let mut r = LineReader::new();
+        let mut ends = Vec::new();
+        r.feed(b"a\nb", |_, e| ends.push(e));
+        r.finish(|_, e| ends.push(e));
+        assert_eq!(ends, vec![LineEnd::Newline, LineEnd::Eof]);
+        let line = b"webvpn=0123456789abcdef0123456789abcdef; x=0123456789abcdef01\n";
+        for cut in 0..=line.len() {
+            let mut op = OutputParser::with_mode(Stream::Stdout, OutputMode::PrintCookie);
+            let mut out = op.feed(&line[..cut]);
+            out.extend(op.feed(&line[cut..]));
+            out.extend(op.finish());
+            assert_eq!(out, vec![cookie(&line[..line.len() - 1])], "cut {cut}");
+        }
+    }
+
+    /// T05: only stdout line 1 of a `PrintCookie` run.
+    #[test]
+    fn only_first_stdout_line_in_printcookie_mode() {
+        assert_eq!(print_cookie_stdout(b"a b \nvalid\n"), (vec![], 2));
+        assert_eq!(
+            print_cookie_stdout(b"first\nsecond\nadd net 10.0.0.0: gateway 10.0.0.1\n"),
+            (vec![cookie(b"first")], 2)
+        );
+        let mut err = Parser::with_mode(Stream::Stderr, OutputMode::PrintCookie);
+        assert_eq!(err.line(b"valid"), None);
+        assert_eq!(err.unrecognized_lines(), 1);
+        let mut plain = Parser::new(Stream::Stdout);
+        assert_eq!(plain.line(b"valid"), None);
+        assert_eq!(plain.unrecognized_lines(), 1);
+        assert_eq!(
+            OutputMode::of(super::super::AuthInput::Password),
+            OutputMode::PrintCookie
+        );
+        assert_eq!(
+            OutputMode::of(super::super::AuthInput::Cookie),
+            OutputMode::Plain
+        );
+    }
+
+    /// T06: with `--printcookie` openconnect writes progress to stderr.
+    #[test]
+    fn connected_on_stderr_in_printcookie_mode() {
+        let line = "Configured as 10.0.0.5, with SSL connected and DTLS in progress";
+        let mut pc = Parser::with_mode(Stream::Stderr, OutputMode::PrintCookie);
+        assert_eq!(
+            pc.line(line.as_bytes()),
+            Some(Signal::Connected { ip: ip("10.0.0.5") })
+        );
+        assert_eq!(
+            pc.line(b"Connected as 192.168.1.10, using SSL"),
+            Some(Signal::Connected {
+                ip: ip("192.168.1.10")
+            })
+        );
+        assert_eq!(pc.line(b"Login failed"), Some(Signal::AuthFailed));
+        assert_eq!(pc.line(b"Configured as 999.1.1.1, with SSL"), None);
+        assert_eq!(pc.unrecognized_lines(), 1);
+        assert_eq!(
+            one(Stream::Stderr, line),
+            (None, 1),
+            "Plain keeps 007's table"
+        );
+        let mut out = Parser::with_mode(Stream::Stdout, OutputMode::PrintCookie);
+        assert_eq!(out.line(b"x"), Some(cookie(b"x")));
+        assert_eq!(out.line(line.as_bytes()), None, "stdout line 2");
+    }
+
+    /// T07: the bytes of a handed-on line are zeroed; the capacity stays `MAX_LINE`.
+    #[test]
+    fn buffer_zeroized_after_line() {
+        let mut r = LineReader::new();
+        r.feed(b"PLANTED-cookie-1\npartial-PLANTED", |_, _| {});
+        assert!(r.raw()[..20].starts_with(b"partial-PLANTED"));
+        r.finish(|_, _| {});
+        assert!(r.raw().iter().all(|&b| b == 0));
+        let mut long = vec![b'k'; 5000];
+        long.push(b'\n');
+        r.feed(&long, |_, _| {});
+        assert!(r.raw().iter().all(|&b| b == 0));
+        assert_eq!(r.capacity(), MAX_LINE);
+    }
+
+    /// T08: the cookie signal's `Debug` hides the value.
+    #[test]
+    fn cookie_signal_debug_redacts() {
+        let s = cookie(b"PLANTED-cookie-77");
+        assert_eq!(format!("{s:?}"), "SessionCookie([REDACTED])");
+        assert_eq!(format!("{s:#?}"), "SessionCookie([REDACTED])");
+        assert_eq!(s.kind(), "SessionCookie");
+    }
+
     fn stream_bytes() -> impl Strategy<Value = Vec<u8>> {
         let line = prop_oneof![
             Just(b"Configured as 10.0.0.5, with SSL".to_vec()),
@@ -738,7 +1025,7 @@ mod tests {
                 let mut r = LineReader::new();
                 let mut p = Parser::new(stream);
                 let (mut lines, mut signals, mut hints) = (0u64, 0u64, 0u64);
-                let mut on_line = |l: &[u8]| {
+                let mut on_line = |l: &[u8], _: LineEnd| {
                     lines += 1;
                     if p.line(l).is_some() {
                         signals += 1;

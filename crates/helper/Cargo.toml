@@ -24,6 +24,8 @@ tokio.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
+# test-counters: `ocui_core::credentials::live_cookies` for the "no copy kept" tests (task 008).
+ocui-core = { workspace = true, features = ["test-counters"] }
 ocui-test-support.workspace = true
 nix.workspace = true
 serde_json.workspace = true
