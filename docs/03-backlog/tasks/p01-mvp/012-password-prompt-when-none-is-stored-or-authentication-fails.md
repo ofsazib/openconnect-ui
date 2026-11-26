@@ -118,6 +118,9 @@ not saved: Keychain locked`.
 - 010's `GaveUp(AuthFailed)` now also triggers the dialog; 010's tests unchanged.
 - 011's egui integration hosts the dialog; its one-loop rule holds.
 - 004's `Password` rule and `set` are reused.
+- 013 (if merged first): the dialog connect goes through `Controller::connect`
+  (`trust_model::route`), so a Profile with no `server_fingerprint` runs `ProbeFingerprint` and the
+  trust dialog before the password is read (013 §8, Known limit 7).
 
 ## 10. Implementation Notes (optional)
 
