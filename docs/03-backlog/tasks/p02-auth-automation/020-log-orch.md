@@ -25,6 +25,8 @@ task: 020 · branch: task/020-single-sign-on-through-the-default-browser-anyconn
 | 2026-11-27 09:58 | 5 | orchestrator | process fix applied; status Changes Requested | | 020-log-proc-r1.md | | round 2: small |
 | 2026-11-27 09:59 | 2 | orchestrator | round 2 status In Progress; pre-review: continue | | | | |
 | 2026-11-27 10:01 | 3 | task-implementer (Opus, fix small, resumed) | partial → green (known KF-004) | 3m | 020-log-imp-r2.md | 6ec9500 | T35b added; threat-model accepted risks; pre-review: continue |
+| 2026-11-27 10:03 | 4 | task-reviewer (Opus, scoped, resumed) | FAIL (process only) | 2m | 020-log-rev-r2.md | | F1 [process] two wrong rows in 020-log-proc-r1.md; 50 Agent SSO tests run, pass |
+| 2026-11-27 10:05 | 5 | orchestrator | PASS with edits (process) | | 020-log-proc-r2.md | | pass_sha c7c233e; task-doc fixes applied |
 
 ## Decisions
 
@@ -49,6 +51,9 @@ task: 020 · branch: task/020-single-sign-on-through-the-default-browser-anyconn
 - 2026-11-27 09:58 — note (022 connect-at-launch must not start a browser without a click): defer to 022 — needs a task (no doc yet).
 - 2026-11-27 09:58 — sec notes (`* ? ! { } ~ #` pass the cookie rule; `check_pinned_path` parent from path text): accept — cookie never reaches a shell (D6); production path is fixed, absolute, no `..`. Both go in the task doc's Known limits (a guard).
 - 2026-11-27 09:58 — the security reviewer's Agent test runs were refused by the permission system; the round-2 scoped review is asked to run the Agent SSO tests.
+- 2026-11-27 10:05 — round 2: PASS with edits — the only blocking finding is `process` (item 5); closed in 020-log-proc-r2.md; no command run beyond read-only checks and the claims list (cleared). Treated as the scoped PASS that closes the small round; pass_sha c7c233e.
+- 2026-11-27 10:05 — round 2 notes: wording (Known limit 17 "may end") applied in the task doc; accept, flagged — "cannot take the token" with the port held on all addresses is unverified: written as unverified in Known limit 17 and the PR human-review section, QA §11.
+- 2026-11-27 10:05 — task-doc fixes applied (orchestrator-owned doc): plan _Doc fixes_ rows for §2, §6 AC1/AC5, §8b Guard 2, §9b (019 merged), §8 Forget path, Known limits 4–19 (17 with the threat model's wording; 18–19 from the accepted lock/guard notes).
 
 ## Related logs
 
@@ -60,4 +65,6 @@ task: 020 · branch: task/020-single-sign-on-through-the-default-browser-anyconn
 - [020-log-rev-r1-sec.md](020-log-rev-r1-sec.md)
 - [020-log-proc-r1.md](020-log-proc-r1.md)
 - [020-log-imp-r2.md](020-log-imp-r2.md)
+- [020-log-rev-r2.md](020-log-rev-r2.md)
+- [020-log-proc-r2.md](020-log-proc-r2.md)
 - [020-log-usage.md](020-log-usage.md)

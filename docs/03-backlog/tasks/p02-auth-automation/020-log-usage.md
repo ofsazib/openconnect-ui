@@ -11,3 +11,4 @@ pr:
 | 1     | task-reviewer    | Opus  | normal | FAIL   | 161,778 | 32        | 34m 34s  |
 | 1     | task-reviewer    | Opus  | security | FAIL | 111,970 | 37        | 36m 28s  |
 | 2     | task-implementer | Opus  | fix (small) | green (known KF-004) | 196,686 | 17        | 2m 47s   |
+| 2     | task-reviewer    | Opus  | scoped | FAIL (process only → PASS with edits) | 186,416 | 8 | 1m 39s |
