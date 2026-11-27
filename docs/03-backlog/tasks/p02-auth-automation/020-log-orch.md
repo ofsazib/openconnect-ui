@@ -19,6 +19,10 @@ task: 020 · branch: task/020-single-sign-on-through-the-default-browser-anyconn
 | 2026-11-27 02:15 | 3 | orchestrator | merge origin/dev: 16 conflicted files, aborted | | | | conflicts are 019 TOTP vs 020 SSO code; resolution needs code → implementer |
 | 2026-11-27 04:23 | 2 | orchestrator | pre-review: merge-dev | | | | merge delegated to the fresh implementer (conflicts need code) |
 | 2026-11-27 09:18 | 3 | task-implementer (Opus, build, fresh) | partial → green (known KF-004) | 4h54m | 020-log-imp-r1.md | eb1536d | merge 2b7f4c1; 019 TOTP for SSO (D14 revised, D15); only red check is make security gitleaks (commits) = KF-004 |
+| 2026-11-27 09:18 | 4 | orchestrator | pre-review: continue | | | | origin/dev not moved |
+| 2026-11-27 09:53 | 4 | task-reviewer (Opus, normal) | FAIL | 35m | 020-log-rev-r1.md | | F1 no-pin trust-then-sign-in untested (test-only); F2 [process] plan test names |
+| 2026-11-27 09:55 | 4 | task-reviewer (Opus, security) | FAIL | 36m | 020-log-rev-r1-sec.md | | F1 threat model not updated: gateway-chosen URL via /usr/bin/open; 127.0.0.1:29786 listener |
+| 2026-11-27 09:58 | 5 | orchestrator | process fix applied; status Changes Requested | | 020-log-proc-r1.md | | round 2: small |
 
 ## Decisions
 
@@ -34,6 +38,15 @@ task: 020 · branch: task/020-single-sign-on-through-the-default-browser-anyconn
 - 2026-11-27 02:15 — `make security` exit 2: `gitleaks git .` scans every ref (`--all`), and flags `tests/it/ocserv/it-user.env` in a4466e6, which is only on `task/016-…`, not in this branch. Not this task's defect; for the human (hand-off).
 - 2026-11-27 02:14 — usage hold until 2026-11-27 03:52 (plan usage limit; gate blocked the merge implementer spawn); waiting with wait-for-reset.mjs, then continue at step 3 (fresh implementer: merge origin/dev + 019 TOTP for SSO).
 - 2026-11-27 09:18 — build treated as green: its only red check is `make security` → gitleaks (commits) on a4466e6 (task/016 only), listed as KF-004 in known-failures.md on dev; AGENT-RULES → _Known failures_ records it as `known (KF-004)`. Gitleaks over this branch's history is clean.
+- 2026-11-27 09:58 — round 2 size: small — 2 blocking non-process findings (normal F1 is test-only: the code path exists, only the permanent test is missing; security F1 is docs: threat model + Known limits); no route/table/contract change, nothing on concurrency, locks or a guard. Resume the same implementer; scoped re-review.
+- 2026-11-27 09:58 — security F1 (needs control-or-accept): orchestrator picks **accept, documented** — the SSO sign-in runs only after the Server fingerprint pin (013) is set, so only a gateway the user already trusts chooses the URL `open` gets; the 29786 listener's squatting blocks sign-in but cannot take the token. A pinned https-only `--external-browser` wrapper is a new privileged-path binary (more than V1 needs). Both go in threat-model.md (_Entry points_ + _Accepted risks_), the task doc §8 Known limits and the PR's human-review section; the human may overturn it in the post-merge security review.
+- 2026-11-27 09:58 — normal F2 [process] closed by the orchestrator in 020-log-proc-r1.md (item 5: missing Build notes rows).
+- 2026-11-27 09:58 — note (KillCell lock held across fork/exec; a lock): accept — bounded by one spawn; reason goes in the task doc's Known limits and the PR human-review section.
+- 2026-11-27 09:58 — note (`ConnectBuilt` posted before the post-cookie cancel check): accept — trust model doesn't use it for flow state.
+- 2026-11-27 09:58 — note (redundant `register` after `spawn_with`): accept — harmless; the fix round may drop it.
+- 2026-11-27 09:58 — note (022 connect-at-launch must not start a browser without a click): defer to 022 — needs a task (no doc yet).
+- 2026-11-27 09:58 — sec notes (`* ? ! { } ~ #` pass the cookie rule; `check_pinned_path` parent from path text): accept — cookie never reaches a shell (D6); production path is fixed, absolute, no `..`. Both go in the task doc's Known limits (a guard).
+- 2026-11-27 09:58 — the security reviewer's Agent test runs were refused by the permission system; the round-2 scoped review is asked to run the Agent SSO tests.
 
 ## Related logs
 
@@ -41,4 +54,7 @@ task: 020 · branch: task/020-single-sign-on-through-the-default-browser-anyconn
 - [020-log-rev-r1-plan.md](020-log-rev-r1-plan.md)
 - [020-log-rev-r1-plan2.md](020-log-rev-r1-plan2.md)
 - [020-log-imp-r1.md](020-log-imp-r1.md)
+- [020-log-rev-r1.md](020-log-rev-r1.md)
+- [020-log-rev-r1-sec.md](020-log-rev-r1-sec.md)
+- [020-log-proc-r1.md](020-log-proc-r1.md)
 - [020-log-usage.md](020-log-usage.md)

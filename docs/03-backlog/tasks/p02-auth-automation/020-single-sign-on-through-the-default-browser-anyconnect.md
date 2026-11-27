@@ -3,7 +3,7 @@ task: 020
 title: [Desktop] Single sign-on through the default browser (AnyConnect)
 type: Story
 priority: P2
-status: In Progress
+status: Changes Requested
 epic: MFA, SSO, launch at login, Trusted networks, split tunnel
 parent:
 depends_on: [012, 013]
