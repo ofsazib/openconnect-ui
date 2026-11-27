@@ -21,5 +21,7 @@ the pinned vpnc-script. Rejected: a per-Profile script path and `vpn-slice`.
 
 - Split tunnelling and extra routes work without root-run user code; excludes, per-host routing
   and `vpn-slice`'s other features are not available (task 025 Known limits 1 and 2).
+- Task 026 delivers the per-Profile DNS override through the same wrapper (`OCUI_DNS_*` and
+  `OCUI_SEARCH_*` variables, no new Helper command).
 - **Revisit trigger:** users need a routing feature the wrapper's `CISCO_SPLIT_*` variables can't
   express; it goes into the wrapper as new validated variables, never as a user script path.

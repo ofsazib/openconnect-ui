@@ -203,6 +203,7 @@ mod tests {
             server_fingerprint: Some(PIN.into()),
             auth: Some("sso".into()),
             routing: crate::profile::RoutingInput::default(),
+            dns: crate::profile::DnsInput::default(),
         })
         .unwrap();
         let pinned = PinnedProfile::try_from(Profile::new(ProfileId::new_v4(), fields)).unwrap();

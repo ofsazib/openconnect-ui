@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use ocui_core::ipc::{Secret, UnavailableReason};
-use ocui_core::openconnect::{AuthInput, OutputMode, RoutingEnv, Signal, args};
+use ocui_core::openconnect::{AuthInput, OutputMode, ProfileEnv, Signal, args};
 use ocui_core::profile::Profile;
 use tokio::sync::mpsc;
 
@@ -55,12 +55,12 @@ pub(crate) async fn start(
         Err(_) => return StartOutcome::SpawnFailed,
     };
     let argv = args::build(profile.fields(), auth);
-    let routing = RoutingEnv::of(profile.fields().routing());
+    let env = ProfileEnv::of(profile.fields());
     let Ok(Spawned {
         child,
         mut stdin,
         signals,
-    }) = process::spawn(&verified, argv, &routing, OutputMode::of(auth))
+    }) = process::spawn(&verified, argv, &env, OutputMode::of(auth))
     else {
         return StartOutcome::SpawnFailed;
     };

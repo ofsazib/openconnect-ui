@@ -3,7 +3,7 @@ task: 026
 title: [Desktop] Per-Profile DNS servers and search domains
 type: Story
 priority: P2
-status: Ready
+status: Merged to dev
 epic: MFA, SSO, launch at login, Trusted networks, split tunnel
 parent:
 depends_on: [025]
@@ -28,12 +28,12 @@ command set doesn't grow. This settles spec gap 10 for DNS.
 
 - Profile gains `dns` (closed list): `mode = "server" | "custom"` (default `server`),
   `servers` (1–4 IP addresses, IPv4 or IPv6, used in `custom`), `search_domains` (0–8 domain
-  names). `profiles.toml` `schema_version` 4 with a v3 → v4 migration (`mode = "server"`).
+  names, used in `custom`; both lists refused non-empty in `server`). `profiles.toml` `schema_version` 4 with a v3 → v4 migration (`mode = "server"`).
 - Rules: servers — a unicast IP, not loopback/unspecified/multicast/link-local, no duplicates;
   domains — LDH labels (letters, digits, `-`, not starting/ending with `-`), each label 1–63,
   total ≤ 253, lower-cased, no trailing dot, no duplicates, IDN stored as punycode.
 - 025's wrapper: in `custom` mode reads `OCUI_DNS_<n>` and `OCUI_SEARCH_<n>`, re-validates with a
-  strict pattern, and sets `INTERNAL_IP4_DNS` / `INTERNAL_IP6_DNS` (space-separated) and
+  strict pattern, and sets `INTERNAL_IP4_DNS` (every server, Profile order — vpnc-script's macOS branch reads only this one and takes IPv6 too), `INTERNAL_IP6_DNS` (the IPv6 servers), space-separated, and
   `CISCO_DEF_DOMAIN` before `exec`ing vpnc-script; `server` mode leaves openconnect's values
   untouched.
 - Helper: `ProfileWire.dns` validated; the child env gains the `OCUI_DNS_*`/`OCUI_SEARCH_*`
@@ -85,6 +85,17 @@ command set doesn't grow. This settles spec gap 10 for DNS.
   1. No per-domain split DNS: all names resolve through the custom servers while connected.
   2. Correct restore on disconnect depends on vpnc-script's disconnect phase running; a SIGKILL'd
      openconnect (006 Known limit 2) can leave DNS changed until the next connect/disconnect.
+  3. In a split tunnel a custom server outside the Tunnel's networks is queried outside the Tunnel
+     (vpnc-script adds no host route for DNS servers); a 025 `extra` route covers it.
+  4. vpnc-script's macOS branch gives `scutil` `d.add DomainName $CISCO_DEF_DOMAIN` unquoted, so
+     with several search domains `DomainName` is what `scutil` makes of several words;
+     `SearchDomains` gets them all (QA reads `scutil --dns`).
+  5. On disconnect vpnc-script runs `networksetup -setdnsservers <active service> Empty`, as it
+     already does for the gateway's DNS: a DNS server set by hand on that service is cleared.
+  6. The server reserved list is closed: private, CGNAT, ULA and documentation addresses, NAT64
+     `64:ff9b::/96` and the discard prefix `100::/64` are accepted (all outside `::/16`).
+  7. `scutil` `ServerAddresses` and resolv.conf get IPv6 servers in the expanded text form (e.g.
+     `2620:00fe:0000:0000:0000:0000:0000:00fe`); `scutil --dns` may show them compressed.
 
 ## 8b. Hostile shapes
 
@@ -133,7 +144,6 @@ command set doesn't grow. This settles spec gap 10 for DNS.
 ## 14. Spec Reference Summaries (Pre-fetched)
 
 - §F13: per-Profile DNS override.
-- vpnc-script: applies `INTERNAL_IP4_DNS`, `INTERNAL_IP6_DNS`, `CISCO_DEF_DOMAIN` on connect and
-  restores the previous DNS on disconnect (macOS via `scutil`).
+- vpnc-script: on macOS applies `INTERNAL_IP4_DNS` (IPv4 or IPv6 addresses) and `CISCO_DEF_DOMAIN` on connect and restores the previous DNS on disconnect (via `scutil`, resolv.conf and `networksetup`), both only when `INTERNAL_IP4_DNS` is non-empty; `INTERNAL_IP6_DNS` is read only by its BSD branch.
 - Register gap 10: DNS override and kill switch need Helper changes; this task delivers DNS
   through 025's wrapper with no new command; the kill switch is P3.

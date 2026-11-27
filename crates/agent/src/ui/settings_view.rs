@@ -19,15 +19,23 @@
 //! button labelled `Remove network <n> from <list>`; each list has an `Add network` button
 //! labelled `Add network to <list>`.
 //!
+//! The DNS section (task 026) follows Routing: a radio group (`DNS: Use the server's DNS` /
+//! `DNS: Use these DNS servers`); for `Use these DNS servers` only, the `DNS servers` list (rows
+//! `DNS servers, server <n>`, `Remove server <n> from DNS servers`, `Add server` labelled `Add
+//! server to DNS servers`), the `Search domains` list (rows `Search domains, domain <n>`,
+//! `Remove domain <n> from Search domains`, `Add domain` labelled `Add domain to Search
+//! domains`) and the help text [`text::DNS_HELP`]. A row's inline error is also its AccessKit
+//! description.
+//!
 //! The password and TOTP secret fields each edit a [`PasswordBuffer`] through [`SecretText`]
 //! (masked); after each frame their undo history is cleared, so egui keeps no earlier copy of the typed text in its memory
 //! (Known limit 3 of the task covers the transient input events).
 
 use egui::{Button, Id, Key, Modal, Panel, Response, RichText, ScrollArea, TextEdit, Ui};
-use ocui_core::profile::{Auth, Protocol, RoutingMode};
+use ocui_core::profile::{Auth, DnsMode, Protocol, RoutingMode};
 use ocui_core::settings_model::{
-    FormEdit, FormField, GeneralView, ImportEdit, ImportMsg, ImportView, PromptChoice, RouteList,
-    Secret, SettingsMsg, SettingsView, Text, text,
+    DnsList, FormEdit, FormField, GeneralView, ImportEdit, ImportMsg, ImportView, PromptChoice,
+    RouteList, Secret, SettingsMsg, SettingsView, Text, text,
 };
 
 /// The window title.
@@ -257,6 +265,9 @@ fn editor(ui: &mut Ui, view: &SettingsView, form: FormEdit<'_>, out: &mut Vec<Se
         routing_mode,
         include,
         extra,
+        dns_mode,
+        dns_servers,
+        search_domains,
     } = form;
     let mut submit = text_row(ui, view, "Name", FormField::Name, name);
     submit |= text_row(ui, view, "Server", FormField::Server, server);
@@ -308,6 +319,8 @@ fn editor(ui: &mut Ui, view: &SettingsView, form: FormEdit<'_>, out: &mut Vec<Se
         ui.separator();
     }
     submit |= routing_section(ui, view, routing_mode, include, extra, out);
+    ui.separator();
+    submit |= dns_section(ui, view, dns_mode, dns_servers, search_domains, out);
     ui.separator();
     ui.horizontal(|ui| {
         if ui.add_enabled(view.save, Button::new("Save")).clicked() {
@@ -423,6 +436,117 @@ fn route_list(
         .accesskit_node_builder(add_button.id, |b| b.set_label(add_label));
     if add_button.clicked() {
         out.push(SettingsMsg::AddNetwork(list));
+    }
+    submit
+}
+
+/// The DNS labels of each mode (task 026).
+pub const DNS_CHOICES: [(DnsMode, &str); 2] = [
+    (DnsMode::Server, "Use the server's DNS"),
+    (DnsMode::Custom, "Use these DNS servers"),
+];
+
+/// The title, row noun and add-button text of each DNS list (task 026).
+#[must_use]
+pub const fn dns_list_text(list: DnsList) -> (&'static str, &'static str, &'static str) {
+    match list {
+        DnsList::Servers => ("DNS servers", "server", "Add server"),
+        DnsList::SearchDomains => ("Search domains", "domain", "Add domain"),
+    }
+}
+
+/// The DNS section (task 026; module docs); `true` when Return left a row (submit).
+fn dns_section(
+    ui: &mut Ui,
+    view: &SettingsView,
+    mode: DnsMode,
+    servers: Vec<Text<'_>>,
+    domains: Vec<Text<'_>>,
+    out: &mut Vec<SettingsMsg>,
+) -> bool {
+    ui.label(RichText::new("DNS").strong());
+    ui.horizontal(|ui| {
+        for (choice, label) in DNS_CHOICES {
+            let r = ui.add_enabled(view.fields, egui::RadioButton::new(mode == choice, label));
+            // The accessible label names the group: `DNS: <choice>`.
+            r.widget_info(|| {
+                egui::WidgetInfo::selected(
+                    egui::Role::RadioButton,
+                    view.fields,
+                    mode == choice,
+                    format!("DNS: {label}"),
+                )
+            });
+            if r.clicked() && mode != choice {
+                out.push(SettingsMsg::SetDnsMode(choice));
+            }
+        }
+    });
+    let mut submit = false;
+    if mode == DnsMode::Custom {
+        submit |= dns_list(ui, view, DnsList::Servers, servers, out);
+        submit |= dns_list(ui, view, DnsList::SearchDomains, domains, out);
+        ui.label(text::DNS_HELP);
+    }
+    submit
+}
+
+/// One DNS list: its rows, its list-level error and its add button.
+fn dns_list(
+    ui: &mut Ui,
+    view: &SettingsView,
+    list: DnsList,
+    rows: Vec<Text<'_>>,
+    out: &mut Vec<SettingsMsg>,
+) -> bool {
+    let (title, noun, add_text) = dns_list_text(list);
+    let (whole, row_field, add): (FormField, fn(usize) -> FormField, bool) = match list {
+        DnsList::Servers => (
+            FormField::DnsServerList,
+            FormField::DnsServer,
+            view.add_dns_server,
+        ),
+        DnsList::SearchDomains => (
+            FormField::SearchDomainList,
+            FormField::SearchDomain,
+            view.add_search_domain,
+        ),
+    };
+    ui.label(title);
+    let mut submit = false;
+    for (i, row) in rows.into_iter().enumerate() {
+        let n = i + 1;
+        let error = view.error(row_field(i));
+        let r = ui
+            .horizontal(|ui| {
+                let field = text_field(ui, Id::unique(("settings_dns", title, i)), row);
+                let label = format!("{title}, {noun} {n}");
+                ui.ctx().accesskit_node_builder(field.id, |b| {
+                    b.set_label(label);
+                    if let Some(e) = error {
+                        b.set_description(e);
+                    }
+                });
+                let remove = ui.add_enabled(view.fields, Button::new("Remove"));
+                let remove_label = format!("Remove {noun} {n} from {title}");
+                ui.ctx()
+                    .accesskit_node_builder(remove.id, |b| b.set_label(remove_label));
+                if remove.clicked() {
+                    out.push(SettingsMsg::RemoveDnsEntry(list, i));
+                }
+                field
+            })
+            .inner;
+        error_line(ui, view, row_field(i));
+        submit |= submitted(ui, &r);
+    }
+    error_line(ui, view, whole);
+    let add_button = ui.add_enabled(add, Button::new(add_text));
+    let add_label = format!("{add_text} to {title}");
+    ui.ctx()
+        .accesskit_node_builder(add_button.id, |b| b.set_label(add_label));
+    if add_button.clicked() {
+        out.push(SettingsMsg::AddDnsEntry(list));
     }
     submit
 }
@@ -988,7 +1112,8 @@ mod tests {
         h.run();
         assert_eq!(focused_label(&h), "Name");
         let mut order = Vec::new();
-        for _ in 0..18 {
+        // Task 026: the two DNS radio buttons follow Routing.
+        for _ in 0..20 {
             h.key_press(Key::Tab);
             h.run();
             order.push(focused_label(&h));
@@ -1012,6 +1137,8 @@ mod tests {
                 "Routing: Use the server's routes",
                 "Routing: Only these networks",
                 "Add network to Also route these networks",
+                "DNS: Use the server's DNS",
+                "DNS: Use these DNS servers",
                 "Save",
                 "Revert"
             ]
@@ -1089,6 +1216,78 @@ mod tests {
             h.query_by_label("Also route these networks, network 1")
                 .is_none()
         );
+    }
+
+    /// T27 (task 026, §4c accessibility, D16): the DNS section's controls are labelled; the
+    /// lists and the help text are drawn only for `Use these DNS servers`; an invalid row's
+    /// error is its description; the clicks send the three messages.
+    #[test]
+    fn dns_section_is_labelled() {
+        use ocui_core::profile::DnsMode;
+        use ocui_core::settings_model::DnsList;
+        let list = [profile(P1, "Work")];
+        let mut h = harness_sized(
+            opened(&list, P1, PasswordStatus::NotStored),
+            egui::vec2(SIZE[0], 1600.0),
+        );
+        let server = h.get_by_label("DNS: Use the server's DNS");
+        assert_eq!(server.accesskit_node().role(), Role::RadioButton);
+        assert!(h.query_by_label("Add server to DNS servers").is_none());
+        assert!(h.query_by_label("Add domain to Search domains").is_none());
+        assert!(h.query_by_label_contains("These servers answer").is_none());
+        h.get_by_label("DNS: Use these DNS servers").click();
+        h.run();
+        h.run();
+        assert!(
+            h.state()
+                .sent
+                .contains(&SettingsMsg::SetDnsMode(DnsMode::Custom))
+        );
+        assert!(h.query_by_label(text::DNS_HELP).is_some());
+        h.get_by_label("Add server to DNS servers").click();
+        h.run();
+        h.run();
+        assert!(
+            h.state()
+                .sent
+                .contains(&SettingsMsg::AddDnsEntry(DnsList::Servers))
+        );
+        let row = h.get_by_label("DNS servers, server 1");
+        assert_eq!(row.accesskit_node().role(), Role::TextInput);
+        assert!(
+            h.query_by_label("Remove server 1 from DNS servers")
+                .is_some()
+        );
+        h.get_by_label("Add domain to Search domains").click();
+        h.run();
+        h.run();
+        assert!(
+            h.state()
+                .sent
+                .contains(&SettingsMsg::AddDnsEntry(DnsList::SearchDomains))
+        );
+        assert!(h.query_by_label("Search domains, domain 1").is_some());
+        // Save with empty rows: each row's error is its description.
+        h.state_mut().state.update(SettingsMsg::Save);
+        h.run();
+        h.run();
+        assert_eq!(
+            h.get_by_label("DNS servers, server 1")
+                .accesskit_node()
+                .description()
+                .as_deref(),
+            Some("Required")
+        );
+        h.get_by_label("Remove domain 1 from Search domains")
+            .click();
+        h.run();
+        h.run();
+        assert!(
+            h.state()
+                .sent
+                .contains(&SettingsMsg::RemoveDnsEntry(DnsList::SearchDomains, 0))
+        );
+        assert!(h.query_by_label("Search domains, domain 1").is_none());
     }
 
     /// T49: with a read-only store every control is disabled.

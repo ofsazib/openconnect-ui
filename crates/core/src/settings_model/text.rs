@@ -23,6 +23,10 @@ pub const STORED_HINT: &str = "••••••••";
 pub const SSO_ANYCONNECT_ONLY: &str = "Single sign-on is supported for AnyConnect only";
 /// The TOTP secret field's placeholder while a TOTP secret is stored (task 019).
 pub const TOTP_STORED_HINT: &str = "••••••";
+/// The help text of the DNS section (task 026), shown in `Use these DNS servers` mode.
+pub const DNS_HELP: &str = "These servers answer every name while connected. An IPv6 server is \
+unreachable on an IPv4-only Tunnel. In a split tunnel, a server outside the Tunnel's networks is \
+reached outside the Tunnel unless a route covers it.";
 /// The first new-Profile name.
 pub const NEW_PROFILE: &str = "New Profile";
 
@@ -34,12 +38,14 @@ pub const fn field_text(field: FormField, reason: Reason) -> &'static str {
         Reason::Empty => match field {
             FormField::Server => "Enter a server",
             FormField::IncludeList => "Add at least one network",
+            FormField::DnsServerList => "Add at least one DNS server",
             _ => "Required",
         },
         Reason::TooLong => match field {
             FormField::Name => "At most 64 characters",
             FormField::Username => "At most 256 characters",
             FormField::AuthGroup => "At most 128 characters",
+            FormField::SearchDomain(_) => "Labels at most 63 characters, the name at most 253",
             _ => "Too long",
         },
         Reason::ControlChar => "Contains a control character",
@@ -56,6 +62,8 @@ pub const fn field_text(field: FormField, reason: Reason) -> &'static str {
         Reason::BadFormat => match field {
             FormField::ReconnectTimeout => "Must be a whole number of seconds",
             FormField::Include(_) | FormField::Extra(_) => "Not a network (e.g. 10.0.0.0/8)",
+            FormField::DnsServer(_) => "Not an IP address (e.g. 9.9.9.9)",
+            FormField::SearchDomain(_) => "Not a domain name (e.g. corp.example, no trailing dot)",
             _ => "Bad format",
         },
         Reason::Scheme => "Only https:// is allowed",
@@ -69,13 +77,28 @@ pub const fn field_text(field: FormField, reason: Reason) -> &'static str {
         Reason::BadPath => "The path holds a character that is not allowed",
         Reason::NotSupported => match field {
             FormField::IncludeList => "Only used with \"Only these networks\"",
+            FormField::DnsServerList | FormField::SearchDomainList => {
+                "Only used with \"Use these DNS servers\""
+            }
             _ => SSO_ANYCONNECT_ONLY,
         },
         Reason::HostBits => "Host bits must be zero (e.g. 10.0.0.0/8, not 10.0.0.1/8)",
-        Reason::Reserved => "A loopback, link-local, multicast or unspecified range",
+        Reason::Reserved => match field {
+            FormField::DnsServer(_) => {
+                "Not a unicast address (loopback, link-local, multicast, reserved or unspecified)"
+            }
+            _ => "A loopback, link-local, multicast or unspecified range",
+        },
         Reason::NotCanonical => "Write it in short lowercase form (e.g. 2001:db8::/32)",
-        Reason::Duplicate => "Already in a route list",
-        Reason::TooMany => "At most 64 networks",
+        Reason::Duplicate => match field {
+            FormField::DnsServer(_) | FormField::SearchDomain(_) => "Already in the list",
+            _ => "Already in a route list",
+        },
+        Reason::TooMany => match field {
+            FormField::DnsServerList => "At most 4 DNS servers",
+            FormField::SearchDomainList => "At most 8 search domains",
+            _ => "At most 64 networks",
+        },
     }
 }
 

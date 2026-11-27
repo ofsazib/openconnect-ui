@@ -5,7 +5,9 @@
 //! `auth_group`, `reconnect_timeout_secs`, `server_fingerprint` (absent or `null` = not set);
 //! required `routing` (task 025), an object with exactly the required keys `mode`, `include` and
 //! `extra` (`deny_unknown_fields`), validated by `Routing::parse` inside
-//! [`ProfileFields::parse`]; never `auth` (task 020: the Helper doesn't use it, and a frame holding it is refused as an
+//! [`ProfileFields::parse`]; required `dns` (task 026), an object with exactly the required keys
+//! `mode`, `servers` and `search_domains` (`deny_unknown_fields`), validated by `Dns::parse`
+//! inside [`ProfileFields::parse`]; never `auth` (task 020: the Helper doesn't use it, and a frame holding it is refused as an
 //! unknown field), so a decoded Profile has `auth = password`.
 //! The values then go through 001's one validation path ([`ProfileId::parse`],
 //! [`ProfileFields::parse`]); a refusal drops the field error, so the decode error holds no value.
@@ -14,7 +16,7 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
-use crate::profile::{Profile, ProfileFields, ProfileId, ProfileInput, RoutingInput};
+use crate::profile::{DnsInput, Profile, ProfileFields, ProfileId, ProfileInput, RoutingInput};
 
 /// A Profile that passed 001's validation, as sent in `Connect`.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -62,6 +64,7 @@ struct RawProfileWire {
     #[serde(default)]
     server_fingerprint: Option<String>,
     routing: RawRouting,
+    dns: RawDns,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -70,6 +73,14 @@ struct RawRouting {
     mode: String,
     include: Vec<String>,
     extra: Vec<String>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawDns {
+    mode: String,
+    servers: Vec<String>,
+    search_domains: Vec<String>,
 }
 
 /// A wire Profile that failed 001's validation. Carries nothing.
@@ -101,6 +112,11 @@ impl TryFrom<RawProfileWire> for ProfileWire {
                 include: raw.routing.include,
                 extra: raw.routing.extra,
             },
+            dns: DnsInput {
+                mode: Some(raw.dns.mode),
+                servers: raw.dns.servers,
+                search_domains: raw.dns.search_domains,
+            },
         })
         .map_err(|_| InvalidProfile)?;
         Ok(Self(Profile::new(id, fields)))
@@ -125,6 +141,11 @@ impl From<ProfileWire> for RawProfileWire {
                 mode: p.0.fields().routing().mode().as_str().to_owned(),
                 include: input.routing.include,
                 extra: input.routing.extra,
+            },
+            dns: RawDns {
+                mode: p.0.fields().dns().mode().as_str().to_owned(),
+                servers: input.dns.servers,
+                search_domains: input.dns.search_domains,
             },
         }
     }

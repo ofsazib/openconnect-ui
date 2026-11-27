@@ -5,6 +5,7 @@ use std::fmt;
 use uuid::{Uuid, Variant};
 
 use super::auth::{Auth, ConnectKind, connect_kind};
+use super::dns::{Dns, DnsInput};
 use super::field::{Field, FieldError, Reason};
 use super::options::{Fingerprint, ProfileOptions, ReconnectTimeout};
 use super::protocol::Protocol;
@@ -108,6 +109,8 @@ pub struct ProfileInput {
     pub auth: Option<String>,
     /// `routing` (task 025); the default is `server` mode with empty lists.
     pub routing: RoutingInput,
+    /// `dns` (task 026); the default is `server` mode with empty lists.
+    pub dns: DnsInput,
 }
 
 impl fmt::Debug for ProfileInput {
@@ -125,6 +128,7 @@ impl fmt::Debug for ProfileInput {
             .field("server_fingerprint", &self.server_fingerprint)
             .field("auth", &self.auth)
             .field("routing", &self.routing)
+            .field("dns", &self.dns)
             .finish()
     }
 }
@@ -141,11 +145,13 @@ pub struct ProfileFields {
     server_fingerprint: Option<Fingerprint>,
     auth: Auth,
     routing: Routing,
+    dns: Dns,
 }
 
 impl ProfileFields {
     /// Validates every field of `input`, in the order of the file's keys (`auth` right after
-    /// `protocol`, `routing` last, through [`Routing::parse`]); the first refusal is returned. `auth = sso` with a protocol other than
+    /// `protocol`, then `routing` through [`Routing::parse`], `dns` last through [`Dns::parse`]);
+    /// the first refusal is returned. `auth = sso` with a protocol other than
     /// `anyconnect` is refused as `auth` / `NotSupported` (task 020).
     ///
     /// # Errors
@@ -191,6 +197,7 @@ impl ProfileFields {
                 .transpose()?,
             auth,
             routing: Routing::parse(&input.routing)?,
+            dns: Dns::parse(&input.dns)?,
         })
     }
 
@@ -262,6 +269,12 @@ impl ProfileFields {
         &self.routing
     }
 
+    /// `dns` (task 026).
+    #[must_use]
+    pub const fn dns(&self) -> &Dns {
+        &self.dns
+    }
+
     /// The fields back as raw input (what the codec writes).
     #[must_use]
     pub fn to_input(&self) -> ProfileInput {
@@ -281,6 +294,7 @@ impl ProfileFields {
                 .map(|f| f.as_str().to_owned()),
             auth: Some(self.auth.as_str().to_owned()),
             routing: self.routing.to_input(),
+            dns: self.dns.to_input(),
         }
     }
 }
@@ -431,7 +445,23 @@ mod tests {
             server_fingerprint: None,
             auth: None,
             routing: crate::profile::RoutingInput::default(),
+            // Task 026 (T6): a search domain holding a marker; `Debug` prints counts only.
+            dns: DnsInput {
+                mode: Some("custom".into()),
+                servers: vec!["9.9.9.9".into()],
+                search_domains: vec!["markerhost.example".into()],
+            },
         }
+    }
+
+    /// T31 (task 026): `to_input` carries `dns`, and parsing it gives the same fields.
+    #[test]
+    fn to_input_round_trips_dns() {
+        let fields = ProfileFields::parse(&marked()).unwrap();
+        let input = fields.to_input();
+        assert_eq!(input.dns, marked().dns);
+        assert_eq!(ProfileFields::parse(&input).unwrap(), fields);
+        assert_eq!(fields.dns().servers().len(), 1);
     }
 
     fn assert_no_markers(text: &str) {

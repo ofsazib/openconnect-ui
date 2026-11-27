@@ -37,6 +37,10 @@ pub enum TunnelCommand {
 
 /// What the server does with one input.
 #[derive(Debug, PartialEq, Eq)]
+#[allow(
+    clippy::large_enum_variant,
+    reason = "one Step per received frame, moved once; `Tunnel` carries the `Connect` Profile (task 026 added its DNS lists)"
+)]
 pub enum Step {
     /// Send `reply`; `close = true`: close the connection after it.
     Reply {

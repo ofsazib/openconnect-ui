@@ -224,6 +224,10 @@ fn save_valid_new_emits_one_job() {
                 mode: Some("server".into()),
                 ..Default::default()
             },
+            dns: crate::profile::DnsInput {
+                mode: Some("server".into()),
+                ..Default::default()
+            },
         }
     );
     assert_eq!(plan.kind(), PlanKind::Keep);
@@ -246,7 +250,11 @@ fn set_field(s: &mut SettingsState, field: FormField, value: &str) {
         | FormField::IncludeList
         | FormField::ExtraList
         | FormField::Include(_)
-        | FormField::Extra(_) => panic!("not a text field"),
+        | FormField::Extra(_)
+        | FormField::DnsServerList
+        | FormField::SearchDomainList
+        | FormField::DnsServer(_)
+        | FormField::SearchDomain(_) => panic!("not a text field"),
     };
     *text_mut(t) = value.into();
 }
