@@ -4,15 +4,20 @@ task: 026 · branch: task/026-per-profile-dns-servers-and-search-domains · secu
 
 ## Timeline
 
-| When             | Step | Agent (model, mode) | Result                         | Duration | Log | Commit | Note                                     |
-| ---------------- | ---- | ------------------- | ------------------------------ | -------- | --- | ------ | ---------------------------------------- |
-| 2026-11-27 12:32 | 0    | orchestrator        | pre-flight OK                  |          |     |        | dep 025 Merged to dev; no open PR/branch |
-| 2026-11-27 12:32 | 1    | orchestrator        | branch cut, status In Progress |          |     |        | from origin/dev f503a4d; linked worktree |
+| When             | Step | Agent (model, mode)                   | Result                         | Duration | Log                       | Commit  | Note                                                                                                                        |
+| ---------------- | ---- | ------------------------------------- | ------------------------------ | -------- | ------------------------- | ------- | --------------------------------------------------------------------------------------------------------------------------- |
+| 2026-11-27 12:32 | 0    | orchestrator                          | pre-flight OK                  |          |                           |         | dep 025 Merged to dev; no open PR/branch                                                                                    |
+| 2026-11-27 12:32 | 1    | orchestrator                          | branch cut, status In Progress |          |                           |         | from origin/dev f503a4d; linked worktree                                                                                    |
+| 2026-11-27 12:32 | 2    | orchestrator                          | pre-review: continue           |          |                           |         | origin/dev not moved                                                                                                        |
+| 2026-11-27 12:43 | 2    | task-implementer (Opus, build, fresh) | plan                           | 11m      | 026-log-plan.md           | 2ebf456 | plan review: yes; D1/D2 (macOS vpnc-script ignores INTERNAL_IP6_DNS) built per task doc as Known limits, for plan review    |
+| 2026-11-27 12:46 | 2    | task-reviewer (Opus, plan)            | plan review: FAIL              | 2m       | 026-log-rev-r1-plan.md    |         | normal F1 (D1 ruled option c: INTERNAL_IP4_DNS carries every server; D2 N/A); wording F2, F3, F4; D14 accepted              |
+| 2026-11-27 12:46 | 2    | orchestrator                          | plan review wording applied    |          | 026-log-plan.md, task doc |         | F2, F3 (§2, §14, Doc-fixes rows), F4; task-doc §2 Profile bullet clarification; §8 Known limits wait for the F1 renumbering |
 
 ## Decisions
 
 - 2026-11-27 12:32 — run level: quick — human did not say full
 - 2026-11-27 12:32 — plan review trigger: estimate 3 ≥ 3 fired (also a selection/classification rule: DNS server/domain refusal classes) — plan review: yes
+- 2026-11-27 12:46 — claims-scan lines on the two task-doc replacements (§2 wrapper, §14 vpnc-script) cleared by the plan reviewer's vpnc-script line evidence (630, 667/687, 712, 945, 1061, 1126)
 
 ## Related logs
 

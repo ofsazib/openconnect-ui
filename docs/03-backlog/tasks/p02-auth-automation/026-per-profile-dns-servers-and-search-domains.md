@@ -28,12 +28,12 @@ command set doesn't grow. This settles spec gap 10 for DNS.
 
 - Profile gains `dns` (closed list): `mode = "server" | "custom"` (default `server`),
   `servers` (1–4 IP addresses, IPv4 or IPv6, used in `custom`), `search_domains` (0–8 domain
-  names). `profiles.toml` `schema_version` 4 with a v3 → v4 migration (`mode = "server"`).
+  names, used in `custom`; both lists refused non-empty in `server`). `profiles.toml` `schema_version` 4 with a v3 → v4 migration (`mode = "server"`).
 - Rules: servers — a unicast IP, not loopback/unspecified/multicast/link-local, no duplicates;
   domains — LDH labels (letters, digits, `-`, not starting/ending with `-`), each label 1–63,
   total ≤ 253, lower-cased, no trailing dot, no duplicates, IDN stored as punycode.
 - 025's wrapper: in `custom` mode reads `OCUI_DNS_<n>` and `OCUI_SEARCH_<n>`, re-validates with a
-  strict pattern, and sets `INTERNAL_IP4_DNS` / `INTERNAL_IP6_DNS` (space-separated) and
+  strict pattern, and sets `INTERNAL_IP4_DNS` (every server, Profile order — vpnc-script's macOS branch reads only this one and takes IPv6 too), `INTERNAL_IP6_DNS` (the IPv6 servers), space-separated, and
   `CISCO_DEF_DOMAIN` before `exec`ing vpnc-script; `server` mode leaves openconnect's values
   untouched.
 - Helper: `ProfileWire.dns` validated; the child env gains the `OCUI_DNS_*`/`OCUI_SEARCH_*`
@@ -133,7 +133,6 @@ command set doesn't grow. This settles spec gap 10 for DNS.
 ## 14. Spec Reference Summaries (Pre-fetched)
 
 - §F13: per-Profile DNS override.
-- vpnc-script: applies `INTERNAL_IP4_DNS`, `INTERNAL_IP6_DNS`, `CISCO_DEF_DOMAIN` on connect and
-  restores the previous DNS on disconnect (macOS via `scutil`).
+- vpnc-script: on macOS applies `INTERNAL_IP4_DNS` (IPv4 or IPv6 addresses) and `CISCO_DEF_DOMAIN` on connect and restores the previous DNS on disconnect (via `scutil`, resolv.conf and `networksetup`), both only when `INTERNAL_IP4_DNS` is non-empty; `INTERNAL_IP6_DNS` is read only by its BSD branch.
 - Register gap 10: DNS override and kill switch need Helper changes; this task delivers DNS
   through 025's wrapper with no new command; the kill switch is P3.
