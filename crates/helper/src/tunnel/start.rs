@@ -1,9 +1,10 @@
-//! The start of a `Connect`: verify, build argv, spawn, write the secret (task 006).
+//! The start of a `Connect`: verify, build argv and the routing environment (task 025), spawn,
+//! write the secret (task 006).
 
 use std::sync::Arc;
 
 use ocui_core::ipc::{Secret, UnavailableReason};
-use ocui_core::openconnect::{AuthInput, OutputMode, Signal, args};
+use ocui_core::openconnect::{AuthInput, OutputMode, RoutingEnv, Signal, args};
 use ocui_core::profile::Profile;
 use tokio::sync::mpsc;
 
@@ -54,11 +55,12 @@ pub(crate) async fn start(
         Err(_) => return StartOutcome::SpawnFailed,
     };
     let argv = args::build(profile.fields(), auth);
+    let routing = RoutingEnv::of(profile.fields().routing());
     let Ok(Spawned {
         child,
         mut stdin,
         signals,
-    }) = process::spawn(&verified, argv, OutputMode::of(auth))
+    }) = process::spawn(&verified, argv, &routing, OutputMode::of(auth))
     else {
         return StartOutcome::SpawnFailed;
     };

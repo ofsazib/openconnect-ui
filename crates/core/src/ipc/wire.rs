@@ -3,7 +3,9 @@
 //! [`ProfileWire`] decodes through a private raw struct with `deny_unknown_fields` and the keys
 //! of `profiles.toml`: required `id`, `name`, `server_url`, `protocol`, `username`; optional
 //! `auth_group`, `reconnect_timeout_secs`, `server_fingerprint` (absent or `null` = not set);
-//! never `auth` (task 020: the Helper doesn't use it, and a frame holding it is refused as an
+//! required `routing` (task 025), an object with exactly the required keys `mode`, `include` and
+//! `extra` (`deny_unknown_fields`), validated by `Routing::parse` inside
+//! [`ProfileFields::parse`]; never `auth` (task 020: the Helper doesn't use it, and a frame holding it is refused as an
 //! unknown field), so a decoded Profile has `auth = password`.
 //! The values then go through 001's one validation path ([`ProfileId::parse`],
 //! [`ProfileFields::parse`]); a refusal drops the field error, so the decode error holds no value.
@@ -12,7 +14,7 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
-use crate::profile::{Profile, ProfileFields, ProfileId, ProfileInput};
+use crate::profile::{Profile, ProfileFields, ProfileId, ProfileInput, RoutingInput};
 
 /// A Profile that passed 001's validation, as sent in `Connect`.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -59,6 +61,15 @@ struct RawProfileWire {
     reconnect_timeout_secs: Option<i64>,
     #[serde(default)]
     server_fingerprint: Option<String>,
+    routing: RawRouting,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawRouting {
+    mode: String,
+    include: Vec<String>,
+    extra: Vec<String>,
 }
 
 /// A wire Profile that failed 001's validation. Carries nothing.
@@ -85,6 +96,11 @@ impl TryFrom<RawProfileWire> for ProfileWire {
             reconnect_timeout_secs: raw.reconnect_timeout_secs,
             server_fingerprint: raw.server_fingerprint,
             auth: None,
+            routing: RoutingInput {
+                mode: Some(raw.routing.mode),
+                include: raw.routing.include,
+                extra: raw.routing.extra,
+            },
         })
         .map_err(|_| InvalidProfile)?;
         Ok(Self(Profile::new(id, fields)))
@@ -105,6 +121,11 @@ impl From<ProfileWire> for RawProfileWire {
             auth_group: input.auth_group,
             reconnect_timeout_secs: input.reconnect_timeout_secs,
             server_fingerprint: input.server_fingerprint,
+            routing: RawRouting {
+                mode: p.0.fields().routing().mode().as_str().to_owned(),
+                include: input.routing.include,
+                extra: input.routing.extra,
+            },
         }
     }
 }

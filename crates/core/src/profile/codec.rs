@@ -2,15 +2,21 @@
 //!
 //! Reading parses the text into toml's spanned table (`toml::de::DeTable`) and walks it against
 //! closed key lists: top level `schema_version` and `profile`; in each `[[profile]]` table the
-//! nine keys of [`PROFILE_KEYS`] (`schema_version = 2`) or the eight of [`PROFILE_KEYS_V1`]
-//! (`schema_version = 1`, migrated: every Profile gets `auth = "password"`, task 020). Any other
-//! key fails with [`LoadError::UnknownKey`]. Values go
-//! through [`ProfileFields::parse`] and [`ProfileId::parse`]. Errors carry line numbers, field
+//! ten keys of [`PROFILE_KEYS`] (`schema_version = 3`), the nine of [`PROFILE_KEYS_V2`]
+//! (`schema_version = 2`) or the eight of [`PROFILE_KEYS_V1`] (`schema_version = 1`); a v1
+//! Profile gets `auth = "password"` (task 020) and a v1 or v2 Profile gets `routing` mode
+//! `server` with empty lists (task 025). A v3 Profile's `routing` value is a table (a
+//! `[profile.routing]` sub-table or an inline table) holding only the keys of [`ROUTING_KEYS`]:
+//! `mode` (a string), `include` and `extra` (arrays of strings); each is optional (absent:
+//! `server`, empty). Any other key fails with [`LoadError::UnknownKey`]. Values go
+//! through [`ProfileFields::parse`] and [`ProfileId::parse`]; a refused route entry is reported
+//! at its own line. Errors carry line numbers, field
 //! names, reasons and ids, and no value from the file (toml's own error messages are dropped,
 //! since they quote the source); an unknown key's name is kept only under the rule on
 //! [`LoadError`].
 //!
-//! Writing serialises a private struct holding exactly the v2 keys (`auth` on every Profile).
+//! Writing serialises a private struct holding exactly the v3 keys (`auth` and a `routing` table
+//! with all three of its keys on every Profile).
 
 use std::collections::HashSet;
 use std::ops::Range;
@@ -21,10 +27,33 @@ use toml::de::{DeTable, DeValue};
 
 use super::field::{Field, Reason};
 use super::model::{Profile, ProfileFields, ProfileId, ProfileInput};
+use super::routing::Routing;
 use super::{MAX_FILE_BYTES, MAX_PROFILES, SCHEMA_VERSION};
 
-/// The keys of a `[[profile]]` table of a `schema_version = 2` file (closed list).
-pub const PROFILE_KEYS: [Field; 9] = [
+/// The keys of a `[[profile]]` table of a `schema_version = 3` file (closed list).
+pub const PROFILE_KEYS: [Field; 10] = [
+    Field::Id,
+    Field::Name,
+    Field::ServerUrl,
+    Field::Protocol,
+    Field::Auth,
+    Field::Username,
+    Field::AuthGroup,
+    Field::ReconnectTimeoutSecs,
+    Field::ServerFingerprint,
+    Field::Routing,
+];
+
+/// The keys of a Profile's `routing` table (closed list, task 025).
+pub const ROUTING_KEYS: [Field; 3] = [
+    Field::RoutingMode,
+    Field::RoutingInclude,
+    Field::RoutingExtra,
+];
+
+/// The keys of a `[[profile]]` table of a `schema_version = 2` file (closed list): the v3 keys
+/// without `routing`.
+pub const PROFILE_KEYS_V2: [Field; 9] = [
     Field::Id,
     Field::Name,
     Field::ServerUrl,
@@ -287,9 +316,11 @@ pub fn decode(bytes: &[u8]) -> Result<Vec<Profile>, LoadError> {
     Ok(out)
 }
 
-/// The schema hook (closed): version 2 is read as is with [`PROFILE_KEYS`]; version 1 is
-/// migrated, read with [`PROFILE_KEYS_V1`] (an `auth` key is unknown there) and every Profile
-/// gets `auth = "password"` (the default of an absent `auth`); every other version is refused.
+/// The schema hook (closed): version 3 is read as is with [`PROFILE_KEYS`]; version 2 is
+/// migrated, read with [`PROFILE_KEYS_V2`] (a `routing` key is unknown there); version 1 is
+/// migrated, read with [`PROFILE_KEYS_V1`] (`auth` and `routing` are unknown there). An absent
+/// `auth` is `password` and an absent `routing` is `server` with empty lists, so every migrated
+/// Profile gets those; every other version is refused.
 /// Returns the Profile key list of the version. A migration for another older version goes here
 /// as its own arm.
 fn migrate(
@@ -300,6 +331,7 @@ fn migrate(
 ) -> Result<&'static [Field], LoadError> {
     let keys: &'static [Field] = match version {
         Some(SCHEMA_VERSION) => &PROFILE_KEYS,
+        Some(2) => &PROFILE_KEYS_V2,
         Some(1) => &PROFILE_KEYS_V1,
         _ => return Err(LoadError::UnsupportedSchemaVersion { line }),
     };
@@ -326,6 +358,7 @@ fn decode_profile(
     let mut input = ProfileInput::default();
     let mut id_raw: Option<(&str, usize)> = None;
     let mut seen: Vec<(Field, usize)> = Vec::new();
+    let mut route_lines = RouteLines::default();
     for (key, value) in entries(table) {
         let field = keys
             .iter()
@@ -338,6 +371,10 @@ fn decode_profile(
         let line = lines.of(&value.span());
         seen.push((field, line));
         let wrong = LoadError::WrongType { line, field };
+        if field == Field::Routing {
+            decode_routing(value, lines, &mut input, &mut seen, &mut route_lines)?;
+            continue;
+        }
         if field == Field::ReconnectTimeoutSecs {
             // Outside i64 → i64::MAX, which the field's rule refuses as OutOfRange.
             input.reconnect_timeout_secs = Some(match integer(value.get_ref()) {
@@ -379,14 +416,102 @@ fn decode_profile(
         field: e.field,
         reason: e.reason,
     })?;
-    let fields = ProfileFields::parse(&input).map_err(|e| LoadError::Invalid {
-        line: line_of(e.field).unwrap_or(table_line),
-        id: Some(id),
-        field: e.field,
-        reason: e.reason,
+    let fields = ProfileFields::parse(&input).map_err(|e| {
+        // A routing refusal is reported at the refused entry's own line when there is one.
+        let entry = match e.field {
+            Field::RoutingMode | Field::RoutingInclude | Field::RoutingExtra => {
+                Routing::check(&input.routing)
+                    .err()
+                    .and_then(|r| route_lines.line(r.error.field, r.index?))
+            }
+            _ => None,
+        };
+        LoadError::Invalid {
+            line: entry
+                .or_else(|| line_of(e.field))
+                .or_else(|| line_of(Field::Routing))
+                .unwrap_or(table_line),
+            id: Some(id),
+            field: e.field,
+            reason: e.reason,
+        }
     })?;
     let name_line = line_of(Field::Name).unwrap_or(table_line);
     Ok((Profile::new(id, fields), id_line, name_line))
+}
+
+/// The line of each `include` / `extra` entry of one Profile's `routing` table.
+#[derive(Default)]
+struct RouteLines {
+    include: Vec<usize>,
+    extra: Vec<usize>,
+}
+
+impl RouteLines {
+    fn line(&self, field: Field, index: usize) -> Option<usize> {
+        match field {
+            Field::RoutingInclude => self.include.get(index).copied(),
+            Field::RoutingExtra => self.extra.get(index).copied(),
+            _ => None,
+        }
+    }
+}
+
+/// Reads a Profile's `routing` table (closed keys [`ROUTING_KEYS`]) into `input.routing`.
+fn decode_routing(
+    value: &Spanned<DeValue<'_>>,
+    lines: &Lines<'_>,
+    input: &mut ProfileInput,
+    seen: &mut Vec<(Field, usize)>,
+    route_lines: &mut RouteLines,
+) -> Result<(), LoadError> {
+    let DeValue::Table(table) = value.get_ref() else {
+        return Err(LoadError::WrongType {
+            line: lines.of(&value.span()),
+            field: Field::Routing,
+        });
+    };
+    for (key, value) in entries(table) {
+        let field = ROUTING_KEYS
+            .iter()
+            .copied()
+            .find(|f| f.key() == key.get_ref().as_ref())
+            .ok_or_else(|| LoadError::UnknownKey {
+                line: lines.of(&key.span()),
+                key: safe_key(key.get_ref()),
+            })?;
+        let line = lines.of(&value.span());
+        seen.push((field, line));
+        let wrong = |line| LoadError::WrongType { line, field };
+        match field {
+            Field::RoutingMode => {
+                let s = value.get_ref().as_str().ok_or_else(|| wrong(line))?;
+                input.routing.mode = Some(s.to_owned());
+            }
+            Field::RoutingInclude | Field::RoutingExtra => {
+                let DeValue::Array(items) = value.get_ref() else {
+                    return Err(wrong(line));
+                };
+                let mut texts = Vec::with_capacity(items.len());
+                let mut at = Vec::with_capacity(items.len());
+                for item in &**items {
+                    let item_line = lines.of(&item.span());
+                    let s = item.get_ref().as_str().ok_or_else(|| wrong(item_line))?;
+                    texts.push(s.to_owned());
+                    at.push(item_line);
+                }
+                if field == Field::RoutingInclude {
+                    input.routing.include = texts;
+                    route_lines.include = at;
+                } else {
+                    input.routing.extra = texts;
+                    route_lines.extra = at;
+                }
+            }
+            _ => return Err(LoadError::UnknownKey { line, key: None }),
+        }
+    }
+    Ok(())
 }
 
 #[derive(Serialize)]
@@ -409,6 +534,14 @@ struct Record<'a> {
     reconnect_timeout_secs: Option<u16>,
     #[serde(skip_serializing_if = "Option::is_none")]
     server_fingerprint: Option<&'a str>,
+    routing: RoutingRecord,
+}
+
+#[derive(Serialize)]
+struct RoutingRecord {
+    mode: &'static str,
+    include: Vec<String>,
+    extra: Vec<String>,
 }
 
 /// The serialiser refused the document (no detail: its message could quote a value).
@@ -416,8 +549,9 @@ struct Record<'a> {
 #[error("cannot write profiles.toml")]
 pub struct EncodeError;
 
-/// Writes Profiles as `profiles.toml` text: `schema_version = 2`, then one `[[profile]]` table
-/// per Profile holding only the keys of [`PROFILE_KEYS`] (`auth` on every Profile).
+/// Writes Profiles as `profiles.toml` text: `schema_version = 3`, then one `[[profile]]` table
+/// per Profile holding only the keys of [`PROFILE_KEYS`] (`auth` and a `routing` table with
+/// `mode`, `include` and `extra` on every Profile).
 ///
 /// # Errors
 ///
@@ -444,6 +578,21 @@ pub fn encode(profiles: &[Profile]) -> Result<String, EncodeError> {
                     server_fingerprint: f
                         .server_fingerprint()
                         .map(super::options::Fingerprint::as_str),
+                    routing: RoutingRecord {
+                        mode: f.routing().mode().as_str(),
+                        include: f
+                            .routing()
+                            .include()
+                            .iter()
+                            .map(ToString::to_string)
+                            .collect(),
+                        extra: f
+                            .routing()
+                            .extra()
+                            .iter()
+                            .map(ToString::to_string)
+                            .collect(),
+                    },
                 }
             })
             .collect(),

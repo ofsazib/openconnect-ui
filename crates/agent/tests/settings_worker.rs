@@ -1838,3 +1838,68 @@ fn username_change_keeps_totp() {
         assert_eq!(creds.inner.has_totp(id), Ok(true));
     }
 }
+
+/// T33 (task 025, siblings): `Pin` keeps a Profile's routing, `Duplicate` copies it, and `Save`
+/// writes the form's routing.
+#[test]
+fn routing_survives_pin_duplicate_and_save() {
+    use ocui_core::profile::{RoutingInput, RoutingMode};
+    let only = RoutingInput {
+        mode: Some("only".into()),
+        include: vec!["10.0.0.0/8".into(), "2001:db8::/32".into()],
+        extra: vec!["172.16.0.0/12".into()],
+    };
+    let routing_of = |repo: &TempRepo, id: ProfileId| {
+        ProfileStore::open(repo.dir.path())
+            .list()
+            .iter()
+            .find(|p| p.id() == id)
+            .map(|p| p.fields().routing().to_input())
+            .unwrap()
+    };
+    let mut repo = TempRepo::new();
+    let id = repo.seed_input(&ProfileInput {
+        name: "Work".into(),
+        server_url: "vpn.example.com".into(),
+        username: "alice".into(),
+        routing: only.clone(),
+        ..ProfileInput::default()
+    });
+    let creds = Recording::new();
+    let r = WorkerCore::new().run(
+        pin_job(id, "vpn.example.com", None, PIN_P),
+        &mut repo,
+        creds.as_ref(),
+    );
+    assert_eq!(r.outcome, Outcome::Pinned { id, pin: fp(PIN_P) });
+    assert_eq!(routing_of(&repo, id), only);
+    let r = WorkerCore::new().run(Job::Duplicate(id), &mut repo, creds.as_ref());
+    let Outcome::Duplicated(copy) = r.outcome else {
+        panic!("{:?}", r.outcome)
+    };
+    assert_eq!(routing_of(&repo, copy), only);
+    let mut i = input("Work", "alice");
+    i.routing = RoutingInput {
+        mode: Some(RoutingMode::Server.as_str().into()),
+        include: Vec::new(),
+        extra: vec!["192.168.1.0/24".into()],
+    };
+    let r = WorkerCore::new().run(
+        Job::Save {
+            target: SaveTarget::Existing(id),
+            input: i.clone(),
+            keychain: KeychainPlan::Keep,
+            fingerprint: FingerprintPlan::Keep,
+            totp: None,
+        },
+        &mut repo,
+        creds.as_ref(),
+    );
+    assert!(
+        matches!(r.outcome, Outcome::Saved { .. }),
+        "{:?}",
+        r.outcome
+    );
+    assert_eq!(routing_of(&repo, id), i.routing);
+    assert_eq!(routing_of(&repo, copy), only, "the copy is untouched");
+}

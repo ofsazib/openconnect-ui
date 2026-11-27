@@ -4,7 +4,7 @@ use proptest::prelude::*;
 
 use super::*;
 use crate::profile::test_shapes::refused_field_shapes;
-use crate::profile::{Field, Reason};
+use crate::profile::{Field, Reason, RoutingInput};
 
 const ID1: &str = "3f2b8c1e-9a4d-4b6e-8f10-2a3b4c5d6e7f";
 const ID2: &str = "6a7b8c9d-0e1f-4a2b-9c3d-4e5f6a7b8c9d";
@@ -53,10 +53,11 @@ fn empty_and_schema_only_files() {
 }
 
 #[test]
-fn schema_version_other_than_1_or_2_is_refused() {
-    // T2 (task 020): 1 and 2 are read; 0, 3 and every other version are refused.
+fn schema_version_other_than_1_2_3_is_refused() {
+    // T2 (task 020), T6 (task 025): 1, 2 and 3 are read; 0, 4 and every other version are
+    // refused.
     for v in [
-        "3",
+        "4",
         "0",
         "999",
         "-1",
@@ -93,7 +94,7 @@ fn schema_version_other_than_1_or_2_is_refused() {
     }
     // A newer version is refused even when it carries keys this build does not know.
     assert_eq!(
-        err("schema_version = 3\nnew_key = 1\n"),
+        err("schema_version = 4\nnew_key = 1\n"),
         LoadError::UnsupportedSchemaVersion { line: 1 }
     );
 }
@@ -418,6 +419,7 @@ fn sample(id: &str, name: &str, all: bool) -> Profile {
         reconnect_timeout_secs: all.then_some(60),
         server_fingerprint: all.then(|| format!("pin-sha256:{}=", "A".repeat(43))),
         auth: None,
+        routing: crate::profile::RoutingInput::default(),
     };
     Profile::new(
         ProfileId::parse(id).unwrap(),
@@ -429,9 +431,10 @@ fn sample(id: &str, name: &str, all: bool) -> Profile {
 fn saved_file_holds_only_profile_keys() {
     let ps = vec![sample(ID1, "A", true), sample(ID2, "B", false)];
     let text = encode(&ps).unwrap();
-    assert!(text.starts_with("schema_version = 2\n"), "{text}");
+    assert!(text.starts_with("schema_version = 3\n"), "{text}");
     for t in text.split("[[profile]]").skip(1) {
         assert!(t.contains("\nauth = \"password\"\n"), "{t}");
+        assert!(t.contains(DEFAULT_ROUTING), "{t}");
     }
     let parsed: toml::Table = toml::from_str(&text).unwrap();
     let top: Vec<_> = parsed.keys().map(String::as_str).collect();
@@ -441,6 +444,8 @@ fn saved_file_holds_only_profile_keys() {
         for k in t.as_table().unwrap().keys() {
             assert!(allowed.contains(&k.as_str()), "{k}");
         }
+        let routing: Vec<_> = t["routing"].as_table().unwrap().keys().cloned().collect();
+        assert_eq!(routing, ["extra", "include", "mode"]);
     }
     assert_eq!(decode(text.as_bytes()).unwrap(), ps);
 }
@@ -457,6 +462,17 @@ fn largest_allowed_list_fits_in_the_cap() {
             reconnect_timeout_secs: Some(3600),
             server_fingerprint: Some(format!("pin-sha256:{}=", "A".repeat(43))),
             auth: None,
+            // T9 (task 025): both lists full of the longest canonical networks, outside the
+            // reserved ranges (first group 2fff).
+            routing: RoutingInput {
+                mode: Some("only".into()),
+                include: (0..64)
+                    .map(|n| format!("2fff:ffff:ffff:ffff:ffff:ffff:ffff:ff{n:02x}/128"))
+                    .collect(),
+                extra: (64..128)
+                    .map(|n| format!("2fff:ffff:ffff:ffff:ffff:ffff:ffff:ff{n:02x}/128"))
+                    .collect(),
+            },
         };
         Profile::new(
             ProfileId::parse(id).unwrap(),
@@ -491,9 +507,10 @@ fn arb_profile() -> impl Strategy<Value = ProfileInput> {
         prop::option::of(10i64..=3600),
         prop::option::of(Just(format!("pin-sha256:{}=", "Q".repeat(43)))),
         prop::sample::select(crate::profile::Auth::ALL.to_vec()),
+        arb_routing(),
     )
         .prop_map(
-            |(name, url, proto, user, group, timeout, fp, auth)| ProfileInput {
+            |(name, url, proto, user, group, timeout, fp, auth, routing)| ProfileInput {
                 name,
                 server_url: url,
                 protocol: Some(proto.as_str().to_owned()),
@@ -503,8 +520,32 @@ fn arb_profile() -> impl Strategy<Value = ProfileInput> {
                 server_fingerprint: fp,
                 // T5: both values; `sso` with a non-AnyConnect protocol is filtered out by parse.
                 auth: Some(auth.as_str().to_owned()),
+                routing,
             },
         )
+}
+
+/// T9 (task 025): both modes with 0–3 entries of each family (an `only` without include is
+/// filtered out by parse).
+fn arb_routing() -> impl Strategy<Value = RoutingInput> {
+    let net = prop_oneof![
+        (1u8..=126, 0u8..=255).prop_map(|(a, b)| format!("{a}.{b}.0.0/16")),
+        (0x2000u16..=0x2fff).prop_map(|g| format!("{g:x}::/16")),
+    ];
+    (
+        prop::sample::select(crate::profile::RoutingMode::ALL.to_vec()),
+        prop::collection::vec(net.clone(), 0..=3),
+        prop::collection::vec(net, 0..=3),
+    )
+        .prop_map(|(mode, include, extra)| RoutingInput {
+            mode: Some(mode.as_str().to_owned()),
+            include: if mode == crate::profile::RoutingMode::Only {
+                include
+            } else {
+                Vec::new()
+            },
+            extra,
+        })
 }
 
 use crate::profile::Protocol;
@@ -528,17 +569,19 @@ fn doc_v(version: u8, tables: &[String]) -> String {
     format!("schema_version = {version}\n\n{}", tables.join("\n"))
 }
 
-/// T1 (task 020): a v1 file loads with `auth = password` on every Profile and encodes as v2.
+/// T1 (task 020), T5 (task 025): a v1 file loads with `auth = password` and the default routing
+/// on every Profile and encodes as v3.
 #[test]
-fn v1_loads_with_password_auth_and_encodes_v2() {
+fn v1_loads_with_password_auth_and_encodes_v3() {
     let text = doc(&[table(ID1, "A", "protocol = \"gp\"\n"), table(ID2, "B", "")]);
     let ps = decode(text.as_bytes()).unwrap();
     assert_eq!(ps.len(), 2);
     for p in &ps {
         assert_eq!(p.fields().auth(), crate::profile::Auth::Password);
+        assert_eq!(p.fields().routing(), &crate::profile::Routing::default());
     }
     let out = encode(&ps).unwrap();
-    assert!(out.starts_with("schema_version = 2\n"), "{out}");
+    assert!(out.starts_with("schema_version = 3\n"), "{out}");
     assert_eq!(out.matches("auth = \"password\"").count(), 2, "{out}");
     assert_eq!(decode(out.as_bytes()).unwrap(), ps);
 }
@@ -591,5 +634,200 @@ fn v2_auth_key_rules() {
             },
             "{p}"
         );
+    }
+}
+
+const DEFAULT_ROUTING: &str = "\n[profile.routing]\nmode = \"server\"\ninclude = []\nextra = []\n";
+
+/// T5 (task 025, AC1): a v2 file loads with `server` routing and empty lists on every Profile
+/// and encodes as v3 with a full `routing` table on each.
+#[test]
+fn v2_loads_with_server_routing_and_encodes_v3() {
+    let text = doc_v(
+        2,
+        &[
+            table(ID1, "A", "auth = \"sso\"\n"),
+            table(ID2, "B", "protocol = \"gp\"\n"),
+        ],
+    );
+    let ps = decode(text.as_bytes()).unwrap();
+    assert_eq!(ps.len(), 2);
+    for p in &ps {
+        assert_eq!(p.fields().routing(), &crate::profile::Routing::default());
+    }
+    assert_eq!(ps[0].fields().auth(), crate::profile::Auth::Sso);
+    let out = encode(&ps).unwrap();
+    assert!(out.starts_with("schema_version = 3\n"), "{out}");
+    assert_eq!(out.matches(DEFAULT_ROUTING).count(), 2, "{out}");
+    assert_eq!(decode(out.as_bytes()).unwrap(), ps);
+}
+
+/// T6 (task 025): the `routing` key: unknown in v1 and v2; in v3 optional, a table of the
+/// closed keys `mode`, `include`, `extra`, each optional; wrong types and refused entries name
+/// their own line.
+#[test]
+#[allow(clippy::too_many_lines, reason = "one flat table")]
+fn v3_routing_key_rules() {
+    use crate::profile::{Routing, RoutingMode};
+    let id = Some(ProfileId::parse(ID1).unwrap());
+    // `table()` lines: 1 schema, 2 blank, 3 [[profile]], 4 id, 5 name, 6 url, 7 username; the
+    // extra text starts on line 8.
+    for v in [1u8, 2] {
+        assert_eq!(
+            err(&doc_v(v, &[table(ID1, "A", "routing = {}\n")])),
+            LoadError::UnknownKey {
+                line: 8,
+                key: Some("routing".into())
+            },
+            "v{v}"
+        );
+    }
+    let ok = |extra: &str| {
+        decode(doc_v(3, &[table(ID1, "A", extra)]).as_bytes())
+            .unwrap_or_else(|e| panic!("{extra}: {e:?}"))
+            .remove(0)
+    };
+    assert_eq!(ok("").fields().routing(), &Routing::default());
+    assert_eq!(ok("routing = {}\n").fields().routing(), &Routing::default());
+    let only = ok(
+        "[profile.routing]\nmode = \"only\"\ninclude = [\"10.0.0.0/8\", \"2001:db8::/32\"]\nextra = [\"172.16.0.0/12\"]\n",
+    );
+    let r = only.fields().routing();
+    assert_eq!(r.mode(), RoutingMode::Only);
+    assert_eq!(r.include().len(), 2);
+    assert_eq!(r.extra().len(), 1);
+    assert_eq!(
+        ok("routing = { extra = [\"10.0.0.0/8\"] }\n")
+            .fields()
+            .routing()
+            .extra()
+            .len(),
+        1
+    );
+    let wrong = |extra: &str, line, field| {
+        assert_eq!(
+            err(&doc_v(3, &[table(ID1, "A", extra)])),
+            LoadError::WrongType { line, field },
+            "{extra}"
+        );
+    };
+    wrong("routing = \"x\"\n", 8, Field::Routing);
+    wrong("routing = []\n", 8, Field::Routing);
+    wrong("routing = { mode = 1 }\n", 8, Field::RoutingMode);
+    wrong(
+        "routing = { include = \"10.0.0.0/8\" }\n",
+        8,
+        Field::RoutingInclude,
+    );
+    wrong(
+        "[profile.routing]\nmode = \"only\"\ninclude = [\n  \"10.0.0.0/8\",\n  1,\n]\n",
+        12,
+        Field::RoutingInclude,
+    );
+    wrong("routing = { extra = [true] }\n", 8, Field::RoutingExtra);
+    assert_eq!(
+        err(&doc_v(
+            3,
+            &[table(ID1, "A", "[profile.routing]\nexclude = []\n")]
+        )),
+        LoadError::UnknownKey {
+            line: 9,
+            key: Some("exclude".into())
+        }
+    );
+    let invalid = |extra: &str, line, field, reason| {
+        assert_eq!(
+            err(&doc_v(3, &[table(ID1, "A", extra)])),
+            LoadError::Invalid {
+                line,
+                id,
+                field,
+                reason
+            },
+            "{extra}"
+        );
+    };
+    invalid(
+        "[profile.routing]\nmode = \"only\"\ninclude = [\n  \"10.0.0.0/8\",\n  \"10.0.0.1/8\",\n]\n",
+        12,
+        Field::RoutingInclude,
+        Reason::HostBits,
+    );
+    invalid(
+        "[profile.routing]\nmode = \"only\"\ninclude = [\"10.0.0.0/8\"]\nextra = [\n  \"10.0.0.0/8\",\n]\n",
+        12,
+        Field::RoutingExtra,
+        Reason::Duplicate,
+    );
+    invalid(
+        "[profile.routing]\nmode = \"everything\"\n",
+        9,
+        Field::RoutingMode,
+        Reason::NotInList,
+    );
+    invalid(
+        "[profile.routing]\nmode = \"only\"\n",
+        8,
+        Field::RoutingInclude,
+        Reason::Empty,
+    );
+    invalid(
+        "[profile.routing]\ninclude = [\"10.0.0.0/8\"]\n",
+        9,
+        Field::RoutingInclude,
+        Reason::NotSupported,
+    );
+    let many: Vec<String> = (0..65).map(|i| format!("\"10.{i}.0.0/16\"")).collect();
+    invalid(
+        &format!("[profile.routing]\nextra = [{}]\n", many.join(", ")),
+        9,
+        Field::RoutingExtra,
+        Reason::TooMany,
+    );
+}
+
+/// T7 (task 025, §8b Guard 1 in the file): each refused network in a v3 file gives `Invalid`,
+/// and the error holds none of the value.
+#[test]
+fn routing_errors_hold_no_value() {
+    for shape in [
+        "10.0.0.0/8; rm -rf /",
+        "$(id)",
+        "`id`",
+        "10.0.0.1/8",
+        "0.0.0.0/0",
+        "::/0",
+        "127.0.0.0/8",
+        "169.254.0.0/16",
+        "fe80::/16",
+        "224.0.0.0/8",
+        "10.0.0.0/33",
+        "::ffff:0.0.0.0/96",
+        "10.0.0.0/\n8",
+    ] {
+        let value = toml::Value::String(shape.to_owned()).to_string();
+        let text = doc_v(
+            3,
+            &[table(
+                ID1,
+                "A",
+                &format!("[profile.routing]\nextra = [{value}]\n"),
+            )],
+        );
+        let e = err(&text);
+        assert!(
+            matches!(
+                e,
+                LoadError::Invalid {
+                    field: Field::RoutingExtra,
+                    ..
+                }
+            ),
+            "{shape:?}: {e:?}"
+        );
+        let needle = shape.split(['/', '\n']).next().unwrap();
+        for t in [e.to_string(), format!("{e:?}")] {
+            assert!(!t.contains(needle), "{shape:?} in {t}");
+        }
     }
 }

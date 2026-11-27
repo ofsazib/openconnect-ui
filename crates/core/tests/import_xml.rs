@@ -86,6 +86,12 @@ fn anyconnect_fixture_yields_three_candidates() {
         ]
     );
     assert!(r.candidates().iter().all(|c| !c.has_username()));
+    // T35 (task 025): an imported candidate has the default routing (`server`, no lists).
+    assert!(
+        inputs(&r)
+            .iter()
+            .all(|i| i.routing == ocui_core::profile::RoutingInput::default())
+    );
     assert_eq!(
         rows(&r),
         [

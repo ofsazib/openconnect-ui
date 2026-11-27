@@ -223,8 +223,8 @@ fn bad_files() -> Vec<(&'static str, String, LoadError)> {
             LoadError::Syntax { line: Some(2) },
         ),
         (
-            "schema 3",
-            valid_text().replace("schema_version = 1", "schema_version = 3"),
+            "schema 4",
+            valid_text().replace("schema_version = 1", "schema_version = 4"),
             LoadError::UnsupportedSchemaVersion { line: 1 },
         ),
         (
@@ -239,6 +239,32 @@ fn bad_files() -> Vec<(&'static str, String, LoadError)> {
             LoadError::UnknownKey {
                 line: 8,
                 key: Some("auth".into()),
+            },
+        ),
+        (
+            // T8 (task 025): a failing v2 migration (`routing` is not a v2 key).
+            "v2 with routing",
+            format!(
+                "{}routing = {{ mode = \"server\" }}\n",
+                valid_text().replace("schema_version = 1", "schema_version = 2")
+            ),
+            LoadError::UnknownKey {
+                line: 8,
+                key: Some("routing".into()),
+            },
+        ),
+        (
+            // T8 (task 025): a v3 Profile with a refused route.
+            "v3 with a refused route",
+            format!(
+                "{}routing = {{ extra = [\"127.0.0.0/8\"] }}\n",
+                valid_text().replace("schema_version = 1", "schema_version = 3")
+            ),
+            LoadError::Invalid {
+                line: 8,
+                id: Some(ProfileId::parse(ID).unwrap()),
+                field: ocui_core::profile::Field::RoutingExtra,
+                reason: ocui_core::profile::Reason::Reserved,
             },
         ),
         (
@@ -307,7 +333,7 @@ fn reload_failure_keeps_file_and_turns_read_only() {
     let dir = private_dir();
     let mut store = ProfileStore::open(dir.path());
     store.add(&input("Work")).unwrap();
-    let bad = "schema_version = 3\n";
+    let bad = "schema_version = 4\n";
     fs::write(dir.path().join(FILE_NAME), bad).unwrap();
     assert_eq!(
         store.reload(),
@@ -479,10 +505,10 @@ fn store_errors_carry_no_values() {
     }
 }
 
-/// T1 (task 020): a v1 file loads with no write, and the next save writes v2 with
-/// `auth = "password"` on every Profile.
+/// T1 (task 020), T5 (task 025): a v1 file loads with no write, and the next save writes v3
+/// with `auth = "password"` and the default routing on every Profile.
 #[test]
-fn v1_file_is_saved_back_as_v2() {
+fn v1_file_is_saved_back_as_v3() {
     let dir = private_dir();
     let text = format!(
         "{}\n[[profile]]\nid = \"6a7b8c9d-0e1f-4a2b-9c3d-4e5f6a7b8c9d\"\nname = \"Home\"\nserver_url = \"https://home.example\"\nusername = \"u\"\n",
@@ -498,7 +524,51 @@ fn v1_file_is_saved_back_as_v2() {
     changed.name = "Work 2".into();
     store.update(id, &changed).unwrap();
     let saved = String::from_utf8(file(dir.path())).unwrap();
-    assert!(saved.starts_with("schema_version = 2\n"), "{saved}");
+    assert!(saved.starts_with("schema_version = 3\n"), "{saved}");
     assert_eq!(saved.matches("auth = \"password\"").count(), 2, "{saved}");
+    assert_eq!(saved.matches(DEFAULT_ROUTING).count(), 2, "{saved}");
     assert_eq!(ProfileStore::open(dir.path()).list(), store.list());
+}
+
+const DEFAULT_ROUTING: &str = "[profile.routing]\nmode = \"server\"\ninclude = []\nextra = []\n";
+
+/// T5 (task 025, AC1): a v2 file loads with no write and the default routing, and the next save
+/// writes v3 with a `routing` table on every Profile; a routing change is kept.
+#[test]
+fn v2_file_is_saved_back_as_v3() {
+    let dir = private_dir();
+    let text = format!(
+        "{}auth = \"sso\"\n\n[[profile]]\nid = \"6a7b8c9d-0e1f-4a2b-9c3d-4e5f6a7b8c9d\"\nname = \"Home\"\nserver_url = \"https://home.example\"\nusername = \"u\"\n",
+        valid_text().replace("schema_version = 1", "schema_version = 2")
+    );
+    fs::write(dir.path().join(FILE_NAME), &text).unwrap();
+    let mut store = ProfileStore::open(dir.path());
+    assert!(store.load_error().is_none(), "{:?}", store.load_error());
+    assert_eq!(file(dir.path()), text.as_bytes(), "load never writes");
+    for p in store.list() {
+        assert_eq!(
+            p.fields().routing(),
+            &ocui_core::profile::Routing::default()
+        );
+    }
+    let id = ProfileId::parse(ID).unwrap();
+    let mut changed = store.get(id).unwrap().fields().to_input();
+    changed.routing.mode = Some("only".into());
+    changed.routing.include = vec!["10.0.0.0/8".into()];
+    store.update(id, &changed).unwrap();
+    let saved = String::from_utf8(file(dir.path())).unwrap();
+    assert!(saved.starts_with("schema_version = 3\n"), "{saved}");
+    assert_eq!(saved.matches(DEFAULT_ROUTING).count(), 1, "{saved}");
+    assert!(
+        saved.contains(
+            "[profile.routing]\nmode = \"only\"\ninclude = [\"10.0.0.0/8\"]\nextra = []\n"
+        ),
+        "{saved}"
+    );
+    let again = ProfileStore::open(dir.path());
+    assert_eq!(again.list(), store.list());
+    assert_eq!(
+        again.get(id).unwrap().fields().auth(),
+        ocui_core::profile::Auth::Sso
+    );
 }

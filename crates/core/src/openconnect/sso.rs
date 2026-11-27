@@ -202,6 +202,7 @@ mod tests {
             reconnect_timeout_secs: Some(30),
             server_fingerprint: Some(PIN.into()),
             auth: Some("sso".into()),
+            routing: crate::profile::RoutingInput::default(),
         })
         .unwrap();
         let pinned = PinnedProfile::try_from(Profile::new(ProfileId::new_v4(), fields)).unwrap();

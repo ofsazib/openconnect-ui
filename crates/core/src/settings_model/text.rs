@@ -33,6 +33,7 @@ pub const fn field_text(field: FormField, reason: Reason) -> &'static str {
         Reason::NotUnique => "Another Profile has this name",
         Reason::Empty => match field {
             FormField::Server => "Enter a server",
+            FormField::IncludeList => "Add at least one network",
             _ => "Required",
         },
         Reason::TooLong => match field {
@@ -47,10 +48,14 @@ pub const fn field_text(field: FormField, reason: Reason) -> &'static str {
         Reason::NotInList => "Not an allowed value",
         Reason::OutOfRange => match field {
             FormField::ReconnectTimeout => "Must be 10–3600 seconds",
+            FormField::Include(_) | FormField::Extra(_) => {
+                "The prefix must be /8–/32 (IPv4) or /16–/128 (IPv6)"
+            }
             _ => "Out of range",
         },
         Reason::BadFormat => match field {
             FormField::ReconnectTimeout => "Must be a whole number of seconds",
+            FormField::Include(_) | FormField::Extra(_) => "Not a network (e.g. 10.0.0.0/8)",
             _ => "Bad format",
         },
         Reason::Scheme => "Only https:// is allowed",
@@ -62,7 +67,15 @@ pub const fn field_text(field: FormField, reason: Reason) -> &'static str {
         Reason::UnclosedBracket => "Missing \"]\"",
         Reason::BadPort => "Port must be 1–65535",
         Reason::BadPath => "The path holds a character that is not allowed",
-        Reason::NotSupported => SSO_ANYCONNECT_ONLY,
+        Reason::NotSupported => match field {
+            FormField::IncludeList => "Only used with \"Only these networks\"",
+            _ => SSO_ANYCONNECT_ONLY,
+        },
+        Reason::HostBits => "Host bits must be zero (e.g. 10.0.0.0/8, not 10.0.0.1/8)",
+        Reason::Reserved => "A loopback, link-local, multicast or unspecified range",
+        Reason::NotCanonical => "Write it in short lowercase form (e.g. 2001:db8::/32)",
+        Reason::Duplicate => "Already in a route list",
+        Reason::TooMany => "At most 64 networks",
     }
 }
 

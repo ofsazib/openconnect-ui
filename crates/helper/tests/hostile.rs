@@ -634,3 +634,92 @@ fn other_uid_probe_is_peer_rejected() {
     assert_eof(&mut s);
     assert_eq!(fake.spawned(), Vec::<u32>::new());
 }
+
+/// T18 (task 025, AC2, §8b Guard 1 through the app): a `Connect` (password and cookie) or a
+/// `ProbeFingerprint` whose `routing` is refused gets `Malformed` and closes; nothing is spawned
+/// and no `--version` runs; the Helper keeps serving.
+#[test]
+fn connect_with_bad_routing_is_malformed_and_spawns_nothing() {
+    use serde_json::json;
+    let fake = ocui_test_support::fake::FakeDir::new(&[]);
+    let helper = Helper::start_with_pins(&fake.pins(), &[]);
+    let r = |mode: &str, include: &[&str], extra: &[&str]| json!({"mode": mode, "include": include, "extra": extra});
+    let many: Vec<String> = (0..65).map(|i| format!("10.{i}.0.0/16")).collect();
+    let many: Vec<&str> = many.iter().map(String::as_str).collect();
+    let mut shapes: Vec<(String, Option<serde_json::Value>)> = vec![
+        ("routing missing".into(), None),
+        ("routing null".into(), Some(serde_json::Value::Null)),
+        (
+            "routing script key".into(),
+            Some(json!({"mode": "server", "include": [], "extra": [], "script": "/tmp/x"})),
+        ),
+        (
+            "routing exclude key".into(),
+            Some(json!({"mode": "server", "include": [], "extra": [], "exclude": []})),
+        ),
+        (
+            "mode missing".into(),
+            Some(json!({"include": [], "extra": []})),
+        ),
+        ("mode all".into(), Some(r("all", &[], &[]))),
+        ("only without include".into(), Some(r("only", &[], &[]))),
+        (
+            "server with include".into(),
+            Some(r("server", &["10.0.0.0/8"], &[])),
+        ),
+        ("65 includes".into(), Some(r("only", &many, &[]))),
+        ("65 extras".into(), Some(r("server", &[], &many))),
+        (
+            "duplicate".into(),
+            Some(r("only", &["10.0.0.0/8"], &["10.0.0.0/8"])),
+        ),
+    ];
+    for s in [
+        "10.0.0.0/8; rm -rf /",
+        "$(id)",
+        "`id`",
+        "10.0.0.1/8",
+        "0.0.0.0/0",
+        "::/0",
+        "127.0.0.0/8",
+        "169.254.0.0/16",
+        "fe80::/10",
+        "224.0.0.0/4",
+        "10.0.0.0/\n8",
+        "10.0.0.0/33",
+        "::ffff:0.0.0.0/96",
+    ] {
+        shapes.push((format!("include {s:?}"), Some(r("only", &[s], &[]))));
+        shapes.push((format!("extra {s:?}"), Some(r("server", &[], &[s]))));
+    }
+    for (name, routing) in shapes {
+        let mut p = common::profile_json();
+        match routing {
+            Some(v) => p["routing"] = v,
+            None => {
+                p.as_object_mut().unwrap().remove("routing");
+            }
+        }
+        for body in [
+            common::connect_with(&p, &json!({ "Password": "pw" })),
+            common::connect_with(&p, &json!({ "Cookie": "abc" })),
+            common::probe_with(&p),
+        ] {
+            let mut s = helper.connect();
+            send_raw(&mut s, &hello_frame());
+            assert!(matches!(read_reply(&mut s), Some(Reply::Hello { .. })));
+            send_raw(&mut s, &frame(body.as_bytes()));
+            assert_eq!(
+                read_reply(&mut s),
+                Some(Reply::Error {
+                    code: IpcError::Malformed
+                }),
+                "{name}: {body}"
+            );
+            assert_eof(&mut s);
+        }
+    }
+    helper.assert_serves();
+    assert_eq!(fake.spawned(), Vec::<u32>::new());
+    assert_eq!(fake.version_runs(), 0);
+}

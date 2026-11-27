@@ -1,4 +1,5 @@
-//! The pin rule: what a pinned file (the openconnect or vpnc-script copy) and its parent
+//! The pin rule: what a pinned file (the openconnect copy, the vpnc-script copy or the
+//! vpnc-wrapper, task 025) and its parent
 //! directory must be before the root Helper runs anything.
 //!
 //! Passes only (closed list): the file is [`FileKind::Regular`], owned by the root uid, with no
@@ -48,15 +49,18 @@ pub enum PinnedFile {
     Openconnect,
     /// The vpnc-script copy.
     VpncScript,
+    /// The vpnc-wrapper (task 025).
+    VpncWrapper,
 }
 
 impl PinnedFile {
-    /// The log / error label: `openconnect` or `vpnc_script`.
+    /// The log / error label: `openconnect`, `vpnc_script` or `vpnc_wrapper`.
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Openconnect => "openconnect",
             Self::VpncScript => "vpnc_script",
+            Self::VpncWrapper => "vpnc_wrapper",
         }
     }
 }
@@ -442,6 +446,7 @@ mod tests {
     fn labels() {
         assert_eq!(PinnedFile::Openconnect.to_string(), "openconnect");
         assert_eq!(PinnedFile::VpncScript.to_string(), "vpnc_script");
+        assert_eq!(PinnedFile::VpncWrapper.to_string(), "vpnc_wrapper");
         let all = [
             (PinReason::Missing, "missing"),
             (PinReason::Stat, "stat"),

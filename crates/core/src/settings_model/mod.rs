@@ -43,6 +43,8 @@ mod import_tests;
 #[cfg(test)]
 mod login_tests;
 #[cfg(test)]
+mod routing_tests;
+#[cfg(test)]
 mod tests;
 #[cfg(test)]
 mod totp_tests;
@@ -53,14 +55,14 @@ use crate::credentials::CredentialError;
 use crate::import::{ImportError, ImportReport, ImportSource};
 use crate::login_item::{LoginItemRequest, LoginItemResult};
 use crate::profile::{
-    Auth, Fingerprint, LoadError, MAX_PROFILES, Profile, ProfileId, ProfileInput, Protocol,
-    ServerUrl, StoreError, Username,
+    Auth, Fingerprint, LoadError, MAX_PROFILES, MAX_ROUTES, Profile, ProfileId, ProfileInput,
+    Protocol, RoutingMode, ServerUrl, StoreError, Username,
 };
 use crate::totp::TotpSecret;
 
 pub use form::{
-    FormBuffers, FormEdit, FormField, KeychainPlan, PlanInput, PlanKind, Secret, Text, ValidForm,
-    keychain_plan, sso_keychain_plan, validate,
+    FormBuffers, FormEdit, FormField, KeychainPlan, PlanInput, PlanKind, RouteList, Secret, Text,
+    ValidForm, keychain_plan, sso_keychain_plan, validate,
 };
 pub use general::{GeneralView, LoginItemModel};
 pub use import::{
@@ -145,6 +147,10 @@ pub enum PinRefusal {
 /// Work for the store and Keychain worker (closed list). `Debug` prints no secret (the
 /// password's own `Debug` is redacted; usernames and the input redact themselves).
 #[derive(Debug)]
+#[allow(
+    clippy::large_enum_variant,
+    reason = "a Job travels boxed (`SettingsEffect::Run(Box<Job>)`); `Save` grew with task 025's routing lists"
+)]
 pub enum Job {
     /// Re-read `profiles.toml` and list the Profiles.
     Load,
@@ -402,6 +408,13 @@ pub enum SettingsMsg {
     /// The Authentication choice changed (task 020); `Sso` is ignored while the protocol isn't
     /// `AnyConnect`.
     SetAuth(crate::profile::Auth),
+    /// The Routing choice changed (task 025). The `Only these networks` rows are kept.
+    SetRoutingMode(RoutingMode),
+    /// `Add network` under a route list (task 025): one empty row; ignored at 64 rows.
+    AddNetwork(RouteList),
+    /// `Remove` on a route list's row (task 025); an index past the list is ignored. A removal
+    /// clears the inline errors (the rows after it move up).
+    RemoveNetwork(RouteList, usize),
     /// `Save` (or Return in the form).
     Save,
     /// `Revert`.
@@ -553,6 +566,13 @@ pub struct SettingsView {
     pub sheet: Option<ImportView>,
     /// The General section (task 021).
     pub general: GeneralView,
+    /// The Routing choice shown (task 025); the `Only these networks` list is drawn only for
+    /// `Only`.
+    pub routing_mode: RoutingMode,
+    /// `Add network` under `Only these networks` (task 025).
+    pub add_include: bool,
+    /// `Add network` under `Also route these networks` (task 025).
+    pub add_extra: bool,
 }
 
 impl SettingsView {
@@ -666,6 +686,9 @@ const fn busy_passes(msg: &SettingsMsg) -> bool {
         | SettingsMsg::SetRemember(_)
         | SettingsMsg::SetProtocol(_)
         | SettingsMsg::SetAuth(_)
+        | SettingsMsg::SetRoutingMode(_)
+        | SettingsMsg::AddNetwork(_)
+        | SettingsMsg::RemoveNetwork(..)
         | SettingsMsg::Save
         | SettingsMsg::Revert
         | SettingsMsg::Answer(PromptChoice::Save | PromptChoice::Confirm) => false,
@@ -702,6 +725,9 @@ const fn read_only_passes(msg: &SettingsMsg) -> bool {
         | SettingsMsg::SetRemember(_)
         | SettingsMsg::SetProtocol(_)
         | SettingsMsg::SetAuth(_)
+        | SettingsMsg::SetRoutingMode(_)
+        | SettingsMsg::AddNetwork(_)
+        | SettingsMsg::RemoveNetwork(..)
         | SettingsMsg::Save
         | SettingsMsg::Revert
         | SettingsMsg::Answer(PromptChoice::Save | PromptChoice::Confirm) => false,
@@ -727,6 +753,9 @@ const fn prompt_passes(msg: &SettingsMsg) -> bool {
         | SettingsMsg::SetRemember(_)
         | SettingsMsg::SetProtocol(_)
         | SettingsMsg::SetAuth(_)
+        | SettingsMsg::SetRoutingMode(_)
+        | SettingsMsg::AddNetwork(_)
+        | SettingsMsg::RemoveNetwork(..)
         | SettingsMsg::Save
         | SettingsMsg::Revert
         | SettingsMsg::CloseRequested
@@ -755,6 +784,9 @@ const fn sheet_passes(msg: &SettingsMsg) -> bool {
         | SettingsMsg::SetRemember(_)
         | SettingsMsg::SetProtocol(_)
         | SettingsMsg::SetAuth(_)
+        | SettingsMsg::SetRoutingMode(_)
+        | SettingsMsg::AddNetwork(_)
+        | SettingsMsg::RemoveNetwork(..)
         | SettingsMsg::Save
         | SettingsMsg::Revert
         | SettingsMsg::CloseRequested
@@ -915,6 +947,56 @@ impl SettingsState {
         }
     }
 
+    /// The Routing section's messages (task 025): `SetRoutingMode` while the fields are enabled;
+    /// `AddNetwork` while [`Self::add_network_enabled`]; `RemoveNetwork` of an existing row while
+    /// the fields are enabled (it clears the inline errors). Every other message does nothing.
+    fn on_routing(&mut self, msg: &SettingsMsg) {
+        match *msg {
+            SettingsMsg::SetRoutingMode(m) if self.fields_enabled() => {
+                self.form.fields.routing_mode = m;
+            }
+            SettingsMsg::AddNetwork(list) if self.add_network_enabled(list) => {
+                self.route_list(list).push(String::new());
+            }
+            SettingsMsg::RemoveNetwork(list, i)
+                if self.fields_enabled() && i < self.route_rows(list).len() =>
+            {
+                self.route_list(list).remove(i);
+                self.errors.clear();
+            }
+            _ => {}
+        }
+    }
+
+    /// The rows of `list` (task 025), read only.
+    fn route_rows(&self, list: RouteList) -> &[String] {
+        match list {
+            RouteList::Include => &self.form.fields.include,
+            RouteList::Extra => &self.form.fields.extra,
+        }
+    }
+
+    /// The rows of `list` (task 025).
+    fn route_list(&mut self, list: RouteList) -> &mut Vec<String> {
+        match list {
+            RouteList::Include => &mut self.form.fields.include,
+            RouteList::Extra => &mut self.form.fields.extra,
+        }
+    }
+
+    /// `Add network` under `list`: the fields are enabled, the list is shown (`Only these
+    /// networks` only in `Only` mode) and holds fewer than 64 rows (task 025).
+    fn add_network_enabled(&self, list: RouteList) -> bool {
+        let f = &self.form.fields;
+        self.fields_enabled()
+            && match list {
+                RouteList::Include => {
+                    f.routing_mode == RoutingMode::Only && f.include.len() < MAX_ROUTES
+                }
+                RouteList::Extra => f.extra.len() < MAX_ROUTES,
+            }
+    }
+
     /// `Forget password`: a selected saved Profile with a password status other than
     /// `NotStored`, editable, whose choice is `Password` (task 020).
     fn forget_enabled(&self) -> bool {
@@ -1021,6 +1103,12 @@ impl SettingsState {
             }
             SettingsMsg::SetAuth(a) => {
                 self.set_auth(a);
+                Vec::new()
+            }
+            m @ (SettingsMsg::SetRoutingMode(_)
+            | SettingsMsg::AddNetwork(_)
+            | SettingsMsg::RemoveNetwork(..)) => {
+                self.on_routing(&m);
                 Vec::new()
             }
             SettingsMsg::Save => {
@@ -1640,6 +1728,9 @@ impl SettingsState {
                 .as_ref()
                 .map(|s| s.view(&self.profiles, self.busy)),
             general: self.login.view(),
+            routing_mode: self.form.fields.routing_mode,
+            add_include: self.add_network_enabled(RouteList::Include),
+            add_extra: self.add_network_enabled(RouteList::Extra),
         }
     }
 }

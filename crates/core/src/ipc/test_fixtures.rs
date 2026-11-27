@@ -17,7 +17,8 @@ pub fn profile_json() -> Value {
         "username": "alice",
         "auth_group": "Staff",
         "reconnect_timeout_secs": 60,
-        "server_fingerprint": null
+        "server_fingerprint": null,
+        "routing": {"mode": "server", "include": [], "extra": []}
     })
 }
 
@@ -36,6 +37,7 @@ pub fn profile() -> Profile {
         reconnect_timeout_secs: Some(60),
         server_fingerprint: None,
         auth: None,
+        routing: crate::profile::RoutingInput::default(),
     })
     .unwrap();
     Profile::new(ProfileId::parse(ID).unwrap(), fields)

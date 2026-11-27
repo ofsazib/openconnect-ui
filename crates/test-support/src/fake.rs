@@ -131,7 +131,8 @@ fn split_nul(bytes: &[u8]) -> Vec<OsString> {
 }
 
 impl FakeDir {
-    /// `<tmp>/pins/` (0755) with the fake as `openconnect` (0755) and a `vpnc-script`, and the
+    /// `<tmp>/pins/` (0755) with the fake as `openconnect` (0755), a `vpnc-script` and a
+    /// `vpnc-wrapper` (task 025), and the
     /// modes in `<tmp>/mode`.
     ///
     /// # Panics
@@ -147,6 +148,8 @@ impl FakeDir {
             fs::set_permissions(dir.join("openconnect"), fs::Permissions::from_mode(0o755))?;
             fs::write(dir.join("vpnc-script"), "#!/bin/sh\nexit 0\n")?;
             fs::set_permissions(dir.join("vpnc-script"), fs::Permissions::from_mode(0o755))?;
+            fs::write(dir.join("vpnc-wrapper"), "#!/bin/sh\nexit 0\n")?;
+            fs::set_permissions(dir.join("vpnc-wrapper"), fs::Permissions::from_mode(0o755))?;
             fs::write(tmp.path().join("mode"), modes.join("\n"))?;
             fs::create_dir(tmp.path().join("records"))
         };

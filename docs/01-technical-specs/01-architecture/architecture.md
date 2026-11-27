@@ -42,7 +42,8 @@ crates/helper   → core          (root LaunchDaemon)
 ## Data
 
 - `profiles.toml` in `~/Library/Application Support/<bundle id>/` — owned by the Agent; versioned
-  serde (schema_version 2; the v1 → v2 migration adds `auth`, task 020) with a migration per old
+  serde (schema_version 3; the v1 → v2 migration adds `auth`, task 020; v2 → v3 adds `routing`,
+  task 025) with a migration per old
   version; written atomically; no secrets.
 - `reconnect.toml` in the same directory — owned by the Agent; the Reconnect policy's
   cancelled-drop marker (a Profile id and a drop time); versioned serde; written atomically; no

@@ -157,6 +157,10 @@ impl TunnelConfig {
     }
 }
 
+#[allow(
+    clippy::large_enum_variant,
+    reason = "one envelope per IPC command on a bounded channel; `Command` holds the Profile, which grew with task 025's routing lists"
+)]
 enum Envelope {
     Command {
         cmd: TunnelCommand,
