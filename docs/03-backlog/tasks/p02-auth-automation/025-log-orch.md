@@ -4,15 +4,24 @@ task: 025 · branch: task/025-per-profile-split-tunnel-and-extra-routes-through-
 
 ## Timeline
 
-| When             | Step | Agent (model, mode) | Result | Duration | Log | Commit | Note |
-| ---------------- | ---- | ------------------- | ------ | -------- | --- | ------ | ---- |
-| 2026-11-27 10:06 | 0    | orchestrator        | pre-flight OK |  |  |  | dep 020 Merged to dev; no open PR/branch |
-| 2026-11-27 10:06 | 1    | orchestrator        | branch cut, status In Progress |  |  |  | from origin/dev bfa19df; linked worktree |
+| When             | Step | Agent (model, mode)                   | Result                         | Duration | Log             | Commit  | Note                                     |
+| ---------------- | ---- | ------------------------------------- | ------------------------------ | -------- | --------------- | ------- | ---------------------------------------- |
+| 2026-11-27 10:06 | 0    | orchestrator                          | pre-flight OK                  |          |                 |         | dep 020 Merged to dev; no open PR/branch |
+| 2026-11-27 10:06 | 1    | orchestrator                          | branch cut, status In Progress |          |                 |         | from origin/dev bfa19df; linked worktree |
+| 2026-11-27 10:06 | 2    | orchestrator                          | pre-review: continue           |          |                 |         | origin/dev not moved                     |
+| 2026-11-27 10:18 | 2    | task-implementer (Opus, build, fresh) | plan                           | 11m      | 025-log-plan.md | 659515f | plan review: yes                         |
+
+| 2026-11-27 10:22 | 2 | task-reviewer (Opus, plan) | plan review: FAIL | 4m | 025-log-rev-r1-plan.md | | normal F1 (D9 printenv under set -e), F2 (only-mode IPv6 leak), F3 (hidden include rows in server mode); wording F4, F5 |
+| 2026-11-27 10:23 | 2 | orchestrator | plan review wording applied | | 025-log-plan.md, task doc | | F4, F5 + implementer's accepted task-doc fixes (child env, reserved list, Known limits 4–14) |
 
 ## Decisions
 
 - 2026-11-27 10:06 — run level: quick — human did not say full
 - 2026-11-27 10:06 — plan review trigger: estimate 5 ≥ 3 fired (also a selection/classification rule: CIDR refusal classes) — plan review: yes
+- 2026-11-27 10:23 — claims-scan lines in the task doc's new §2/§8/§8b text are the reviewer's verbatim F4 replacements (cleared by 025-log-rev-r1-plan.md F4); Prettier reformatted 025-log-plan.md tables (whitespace only)
 
 ## Related logs
 
+- 025-log-rev-r1-plan.md
+- 025-log-plan.md
+- 025-log-usage.md

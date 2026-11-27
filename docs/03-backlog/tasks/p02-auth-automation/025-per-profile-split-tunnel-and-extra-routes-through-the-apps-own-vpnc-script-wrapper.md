@@ -29,22 +29,25 @@ listed networks — and add extra networks, without ever running a user-chosen s
   `include` (CIDR list, used in `only` mode, 1–64 entries), `extra` (CIDR list, 0–64 entries,
   added in either mode). `profiles.toml` `schema_version` 3 with a v2 → v3 migration (every
   Profile gets `mode = "server"`, empty lists).
-- CIDR rule: IPv4 or IPv6 network in canonical form (host bits zero), prefix /8–/32 (IPv4) or
-  /16–/128 (IPv6); refused: `0.0.0.0/0`, `::/0`, loopback, link-local, multicast, unspecified,
-  duplicates.
+- CIDR rule: IPv4 or IPv6 network in canonical form (host bits zero; the text equals Rust std's own display
+  of the parsed address, so no leading zeros and lowercase compressed IPv6), prefix /8–/32 (IPv4) or
+  /16–/128 (IPv6); refused: `0.0.0.0/0`, `::/0`, any network overlapping the closed reserved list (IPv4
+  `0.0.0.0/8`, `127.0.0.0/8`, `169.254.0.0/16`, `224.0.0.0/4`; IPv6 `::/16`, `fe80::/10`,
+  `ff00::/8`), duplicates.
 - A root-owned wrapper `packaging/vpnc-wrapper.sh` installed by `make helper-install` (005's
   script) to `/Library/PrivilegedHelperTools/dev.ofsazib.openconnect-ui.vpnc-wrapper`
   (root:wheel 0755) and removed by uninstall; 005's `verify()` checks it like the binary.
-  It reads only `OCUI_ROUTING_MODE`, `OCUI_INCLUDE_<n>`, `OCUI_EXTRA_<n>`, re-validates each
-  value with a strict shell pattern (digits, `.`, `:`, hex, `/` only), sets
-  `CISCO_SPLIT_INC`/`CISCO_SPLIT_INC_<n>_ADDR/MASK/MASKLEN` (and the IPv6 equivalents) for
-  `only` mode, appends `extra` entries, then `exec`s the pinned vpnc-script with the same
-  arguments. Anything unexpected → exit non-zero, connection fails closed.
+  Of the app's variables it reads only `OCUI_ROUTING_MODE`, `OCUI_INCLUDE_<n>`, `OCUI_EXTRA_<n>`
+  (plus openconnect's `CISCO_SPLIT_INC`, `CISCO_IPV6_SPLIT_INC`, `INTERNAL_IP6_ADDRESS` and
+  `INTERNAL_IP6_NETMASK`, and its own `$0`), re-validates each value with case patterns and
+  arithmetic (digits, `.`, `:`, lowercase hex, `/` only; IPv6 as 8 four-digit groups), sets
+  `CISCO_SPLIT_INC`/`CISCO_SPLIT_INC_<n>_ADDR/MASK/MASKLEN` (and the IPv6 equivalents, only when the
+  gateway assigned IPv6) for `only` mode, appends `extra` entries to a server split list (on a full
+  tunnel nothing is added), then `exec`s the pinned vpnc-script beside it with the same arguments. Anything unexpected → exit non-zero, connection fails closed.
 - 005's argv closed list: `--script=` now always names the wrapper (the wrapper runs the pinned
   vpnc-script).
 - Helper (006): `Connect`'s `ProfileWire` carries `routing`; validated through the same types;
-  the Helper sets the `OCUI_*` variables in the child's environment (the only additions to its
-  fixed `PATH`-only env).
+  the Helper sets the `OCUI_*` variables in the child's environment (the only additions to its fixed env of `PATH`, `STDBUF1=L` and `LC_ALL=C`).
 - Settings (011): a `Routing` section — `Use the server's routes` / `Only these networks` (with a
   list editor) and `Also route these networks` (list editor); each entry validated inline.
 
@@ -78,7 +81,7 @@ listed networks — and add extra networks, without ever running a user-chosen s
   (FR-NET-001).
 - argv always has `--script=<wrapper path>`; no other script path can appear (exhaustive token
   test) (FR-NET-001).
-- The child's env is exactly `PATH` plus the `OCUI_*` variables for that Profile (FR-NET-001).
+- The child's env is exactly `PATH`, `STDBUF1=L` and `LC_ALL=C` plus the `OCUI_*` variables for that Profile (FR-NET-001).
 - The wrapper, given valid variables, sets exactly the `CISCO_SPLIT_INC*` variables for the lists
   and `exec`s the pinned vpnc-script with its arguments (shell test with a fake vpnc-script that
   records its env and argv) (FR-NET-001).
@@ -93,12 +96,33 @@ listed networks — and add extra networks, without ever running a user-chosen s
 
 - Overlapping CIDRs (10.0.0.0/8 and 10.1.0.0/16) → accepted (the routing table resolves them).
 - IPv6 entries on a gateway without IPv6 → vpnc-script skips them.
-- `server` mode with `extra` entries → server routes plus extras.
+- `server` mode with `extra` entries → the server's split routes plus the extras; on a full tunnel
+  (no server split list) nothing is added (Known limit 5).
 - Known limits:
   1. `vpn-slice` and other user scripts aren't supported: a user-chosen script would run as root.
   2. Excludes aren't supported yet.
   3. The wrapper depends on the vpnc-script's `CISCO_SPLIT_INC` variables (stable in Homebrew's
      vpnc-script).
+  4. In `only` mode the gateway's DNS servers go through the Tunnel only when an `include` entry
+     covers them (DNS is 026).
+  5. In `server` mode on a full tunnel (no `CISCO_SPLIT_INC` from the server) extras are not added:
+     the default route already sends them through the Tunnel, unless a server exclude covers them.
+  6. Fail closed relies on openconnect treating a non-zero vpnc-script exit at `pre-init` /
+     `connect` as fatal (openconnect 9.x; not verified here): checked in QA (016).
+  7. A wrapper refusal at `disconnect` would skip vpnc-script's route cleanup; the wrapper's checks
+     read the same `OCUI_*` and server values as at `connect`, so a run that passed `connect` passes
+     `disconnect`.
+  8. IPv6 entries are used only when the gateway assigned IPv6 (`INTERNAL_IP6_ADDRESS` /
+     `INTERNAL_IP6_NETMASK`); otherwise the wrapper drops them.
+  9. The reserved list is closed (D4); `240.0.0.0/4`, `255.255.255.255/32`, CGNAT and ULA ranges are
+     accepted.
+  10. `only` with no IPv4 entry sets `CISCO_SPLIT_INC=0`, which vpnc-script's macOS DNS branch
+      answers with `OverridePrimary` (the VPN's DNS becomes primary).
+  11. The wrapper finds vpnc-script from its own `$0` (D7): the sibling in the verified directory.
+  12. The wrapper runs up to 130 `printenv` processes per vpnc-script call.
+  13. A routing change applies at the next `Connect`; a running Tunnel (and its `Kick` reconnect)
+      keeps the env it was spawned with.
+  14. No IPC version bump (D11): an Agent older than this task gets `Malformed` on `Connect`.
 
 ## 8b. Hostile shapes
 
@@ -109,8 +133,8 @@ listed networks — and add extra networks, without ever running a user-chosen s
   newline inside, 65 entries, `10.0.0.0/33`, an IPv4-mapped IPv6 wildcard.
 - Guard 2, the wrapper. Threat model: a swapped wrapper or vpnc-script run as root; env injection
   beyond the `OCUI_*` names. Refused: wrapper symlink / user-owned / 0775; an extra env variable
-  (`OCUI_SCRIPT`, `PATH` override) — the wrapper ignores every name not in its list and uses an
-  absolute path for vpnc-script.
+  (`OCUI_SCRIPT`, `PATH` override) — the wrapper reads no `OCUI_*` name outside its list, resets `PATH` and `IFS`, and runs only
+  the vpnc-script beside its own absolute `$0` (refused otherwise).
 - Guard 3, argv. `--script=` can only be the wrapper (by construction in the builder).
 
 ## 9. Dependencies
@@ -123,7 +147,7 @@ listed networks — and add extra networks, without ever running a user-chosen s
 - 001/020's `profiles.toml`: v3; their migration tests gain rows.
 - 005's argv list and `verify()`: the wrapper replaces the vpnc-script in `--script=` and is
   verified the same way; 002/005's install/uninstall closed lists gain one path.
-- 006's child env: `PATH` plus `OCUI_*` (its env test changes from "only PATH").
+- 006's child env: `PATH`, `STDBUF1=L`, `LC_ALL=C` plus `OCUI_*` (its env test gains the `OCUI_*` rows).
 - 011's Settings gains the Routing section.
 
 ## 10. Implementation Notes (optional)
@@ -148,7 +172,7 @@ listed networks — and add extra networks, without ever running a user-chosen s
 - [ ] Migration v2 → v3; each Guard 1 shape refused in the Agent's type, the Helper's decode and
       the wrapper.
 - [ ] argv exhaustive test: `--script=` is the wrapper path.
-- [ ] Child env is exactly `PATH` + the `OCUI_*` set for each routing case.
+- [ ] Child env is exactly `PATH`, `STDBUF1=L`, `LC_ALL=C` + the `OCUI_*` set for each routing case.
 - [ ] Wrapper shell tests: valid inputs → exact `CISCO_SPLIT_INC*` env passed to a fake
       vpnc-script; invalid → non-zero exit, fake never run; unknown env names ignored.
 - [ ] `verify()` refuses each Guard 2 wrapper shape; install/uninstall handle the wrapper.
