@@ -3,7 +3,7 @@ task: 025
 title: [Desktop] Per-Profile split tunnel and extra routes through the app's own vpnc-script wrapper
 type: Story
 priority: P2
-status: In Progress
+status: In Review
 epic: MFA, SSO, launch at login, Trusted networks, split tunnel
 parent:
 depends_on: [020]
