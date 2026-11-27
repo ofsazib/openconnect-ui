@@ -148,6 +148,26 @@ impl CredentialStore for Recording {
         self.enter("delete_cookie", call("delete_cookie", id, None))?;
         self.inner.delete_cookie(id)
     }
+    fn get_totp(&self, id: ProfileId) -> Result<ocui_core::totp::TotpSecret, CredentialError> {
+        self.enter("get_totp", call("get_totp", id, None))?;
+        self.inner.get_totp(id)
+    }
+    fn set_totp(
+        &self,
+        id: ProfileId,
+        t: &ocui_core::totp::TotpSecret,
+    ) -> Result<(), CredentialError> {
+        self.enter("set_totp", call("set_totp", id, None))?;
+        self.inner.set_totp(id, t)
+    }
+    fn delete_totp(&self, id: ProfileId) -> Result<(), CredentialError> {
+        self.enter("delete_totp", call("delete_totp", id, None))?;
+        self.inner.delete_totp(id)
+    }
+    fn has_totp(&self, id: ProfileId) -> Result<bool, CredentialError> {
+        self.enter("has_totp", call("has_totp", id, None))?;
+        self.inner.has_totp(id)
+    }
 }
 
 /// Shared handles of a [`TempRepo`] the test keeps after moving the repo to the worker.

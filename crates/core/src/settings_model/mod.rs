@@ -24,7 +24,9 @@
 //! prompt first.
 //!
 //! The password typed lives only in [`PasswordBuffer`]; it is cleared after every Save result,
-//! on Revert, on a Profile switch and with the state on close.
+//! on Revert, on a Profile switch and with the state on close. The TOTP secret typed (task 019)
+//! lives in its own [`PasswordBuffer`] under the same rule; a stored TOTP secret is never read
+//! back: the window learns only whether one is stored ([`TotpStatus`]).
 //!
 //! The General section (Open at login, task 021) is a [`LoginItemModel`]: it sends a login-item
 //! call only for a known, toggleable status with nothing in flight, keeps at most one queued
@@ -42,6 +44,8 @@ mod import_tests;
 mod login_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod totp_tests;
 
 use std::fmt;
 
@@ -52,6 +56,7 @@ use crate::profile::{
     Auth, Fingerprint, LoadError, MAX_PROFILES, Profile, ProfileId, ProfileInput, Protocol,
     ServerUrl, StoreError, Username,
 };
+use crate::totp::TotpSecret;
 
 pub use form::{
     FormBuffers, FormEdit, FormField, KeychainPlan, PlanInput, PlanKind, Secret, Text, ValidForm,
@@ -76,6 +81,26 @@ pub enum PasswordStatus {
     NotStored,
     /// The probe failed (for example a locked Keychain).
     Unknown,
+}
+
+/// Whether a TOTP secret is stored for the selected Profile (task 019, closed list).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TotpStatus {
+    /// An item exists.
+    Stored,
+    /// No item exists (also every new draft).
+    NotStored,
+    /// The lookup failed (for example a locked Keychain).
+    Unknown,
+}
+
+/// How a Save's TOTP step ended (task 019).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TotpSave {
+    /// What is stored after the Save.
+    pub status: TotpStatus,
+    /// The `set_totp` error, when the form held a TOTP secret and storing it failed.
+    pub failed: Option<CredentialError>,
 }
 
 /// Why the store is read-only (closed list).
@@ -140,6 +165,8 @@ pub enum Job {
         keychain: KeychainPlan,
         /// What to write as the Server fingerprint (task 013).
         fingerprint: FingerprintPlan,
+        /// The TOTP secret to store after the Profile write (task 019), when one was typed.
+        totp: Option<TotpSecret>,
     },
     /// Store `pin` as Profile `id`'s Server fingerprint, only while its server is `server` and
     /// its stored pin is `expected` (task 013; the trust flow's job, not the window's).
@@ -157,8 +184,11 @@ pub enum Job {
     Duplicate(ProfileId),
     /// Delete a Profile and every Keychain item of its id.
     Delete(ProfileId),
-    /// Delete every Keychain item of a Profile's id (its passwords and Session cookie).
+    /// Delete every Keychain item of a Profile's id (its passwords, Session cookie and TOTP
+    /// secret).
     Forget(ProfileId),
+    /// Delete a Profile's TOTP secret (task 019).
+    RemoveTotp(ProfileId),
     /// Read an import source (task 033); no store or Keychain call.
     ReadImport {
         /// The read number (unique in the process).
@@ -213,6 +243,8 @@ pub enum Outcome {
         id: ProfileId,
         /// What is stored.
         status: PasswordStatus,
+        /// Whether a TOTP secret is stored (task 019).
+        totp: TotpStatus,
     },
     /// The Profile was saved.
     Saved {
@@ -222,6 +254,8 @@ pub enum Outcome {
         status: PasswordStatus,
         /// How the Keychain plan ended.
         keychain: KeychainOutcome,
+        /// How the TOTP step ended (task 019).
+        totp: TotpSave,
     },
     /// The store refused the Save; no Keychain call ran.
     SaveRefused(StoreError),
@@ -260,6 +294,17 @@ pub enum Outcome {
         result: Result<(), CredentialError>,
         /// What is stored afterwards.
         status: PasswordStatus,
+        /// Whether a TOTP secret is stored afterwards (task 019).
+        totp: TotpStatus,
+    },
+    /// `RemoveTotp` ran (task 019).
+    TotpRemoved {
+        /// The Profile.
+        id: ProfileId,
+        /// The Keychain delete's result (`NotFound` counts as done).
+        result: Result<(), CredentialError>,
+        /// Whether a TOTP secret is stored afterwards.
+        totp: TotpStatus,
     },
     /// `ReadImport` ran.
     ImportRead {
@@ -325,6 +370,8 @@ pub enum Prompt {
     ConfirmDelete(ProfileId),
     /// Confirm forgetting this Profile's saved password and session.
     ConfirmForget(ProfileId),
+    /// Confirm removing this Profile's TOTP secret (task 019).
+    ConfirmRemoveTotp(ProfileId),
 }
 
 /// A message to the state (closed list). Text edits happen in place in [`FormBuffers`], so no
@@ -341,6 +388,8 @@ pub enum SettingsMsg {
     DeleteClicked,
     /// `Forget password`.
     ForgetClicked,
+    /// `Remove TOTP` (task 019).
+    RemoveTotpClicked,
     /// The fingerprint's `Clear`.
     ClearFingerprint,
     /// `Remember password` changed.
@@ -488,6 +537,12 @@ pub struct SettingsView {
     pub prompt: Option<PromptView>,
     /// The password field's placeholder.
     pub password_hint: Option<&'static str>,
+    /// The TOTP secret field (task 019).
+    pub totp: bool,
+    /// `Remove TOTP` (task 019).
+    pub remove_totp: bool,
+    /// The TOTP secret field's placeholder (`••••••` while one is stored).
+    pub totp_hint: Option<&'static str>,
     /// `Import…`.
     pub import: bool,
     /// The tooltip of a disabled `Import…`.
@@ -539,6 +594,7 @@ pub struct SettingsState {
     baseline: Fields,
     baseline_remember: bool,
     status: PasswordStatus,
+    totp_status: TotpStatus,
     errors: Vec<(FormField, &'static str)>,
     banner: Option<String>,
     prompt: Option<Prompt>,
@@ -558,6 +614,7 @@ impl fmt::Debug for SettingsState {
             .field("selected", &self.selected)
             .field("form", &self.form)
             .field("status", &self.status)
+            .field("totp_status", &self.totp_status)
             .field("errors", &self.errors)
             .field("prompt", &self.prompt)
             .field("busy", &self.busy)
@@ -602,6 +659,7 @@ const fn busy_passes(msg: &SettingsMsg) -> bool {
         | SettingsMsg::Duplicate
         | SettingsMsg::DeleteClicked
         | SettingsMsg::ForgetClicked
+        | SettingsMsg::RemoveTotpClicked
         | SettingsMsg::ClearFingerprint
         | SettingsMsg::SetRemember(_)
         | SettingsMsg::SetProtocol(_)
@@ -637,6 +695,7 @@ const fn read_only_passes(msg: &SettingsMsg) -> bool {
         | SettingsMsg::Duplicate
         | SettingsMsg::DeleteClicked
         | SettingsMsg::ForgetClicked
+        | SettingsMsg::RemoveTotpClicked
         | SettingsMsg::ClearFingerprint
         | SettingsMsg::SetRemember(_)
         | SettingsMsg::SetProtocol(_)
@@ -661,6 +720,7 @@ const fn prompt_passes(msg: &SettingsMsg) -> bool {
         | SettingsMsg::Duplicate
         | SettingsMsg::DeleteClicked
         | SettingsMsg::ForgetClicked
+        | SettingsMsg::RemoveTotpClicked
         | SettingsMsg::ClearFingerprint
         | SettingsMsg::SetRemember(_)
         | SettingsMsg::SetProtocol(_)
@@ -688,6 +748,7 @@ const fn sheet_passes(msg: &SettingsMsg) -> bool {
         | SettingsMsg::Duplicate
         | SettingsMsg::DeleteClicked
         | SettingsMsg::ForgetClicked
+        | SettingsMsg::RemoveTotpClicked
         | SettingsMsg::ClearFingerprint
         | SettingsMsg::SetRemember(_)
         | SettingsMsg::SetProtocol(_)
@@ -714,6 +775,7 @@ impl SettingsState {
             baseline: Fields::default(),
             baseline_remember: false,
             status: PasswordStatus::NotStored,
+            totp_status: TotpStatus::NotStored,
             errors: Vec::new(),
             banner: None,
             prompt: None,
@@ -760,7 +822,8 @@ impl SettingsState {
         self.selected.is_some()
             && (self.form.fields != self.baseline
                 || self.form.remember != self.baseline_remember
-                || !self.form.password.is_empty())
+                || !self.form.password.is_empty()
+                || !self.form.totp.is_empty())
     }
 
     /// Whether a job is in flight.
@@ -872,6 +935,27 @@ impl SettingsState {
         self.fields_enabled() && self.form.fields.auth == Auth::Password
     }
 
+    /// `Forget password`: asks to confirm while a password may be stored and the Authentication
+    /// choice is `Password`.
+    fn on_forget_clicked(&mut self) {
+        if let Some(id) = self.selected_id()
+            && self.form.fields.auth == Auth::Password
+            && self.status != PasswordStatus::NotStored
+        {
+            self.prompt = Some(Prompt::ConfirmForget(id));
+        }
+    }
+
+    /// `Remove TOTP` (task 019): asks to confirm while a TOTP secret may be stored.
+    fn on_remove_totp_clicked(&mut self) {
+        if let Some(id) = self.selected_id()
+            && self.editable()
+            && self.totp_status != TotpStatus::NotStored
+        {
+            self.prompt = Some(Prompt::ConfirmRemoveTotp(id));
+        }
+    }
+
     /// Applies `msg` (filtered by the module's allow-lists) and returns the effects.
     pub fn update(&mut self, msg: SettingsMsg) -> Vec<SettingsEffect> {
         if (self.busy && !busy_passes(&msg))
@@ -894,12 +978,11 @@ impl SettingsState {
                 Vec::new()
             }
             SettingsMsg::ForgetClicked => {
-                if let Some(id) = self.selected_id()
-                    && self.form.fields.auth == Auth::Password
-                    && self.status != PasswordStatus::NotStored
-                {
-                    self.prompt = Some(Prompt::ConfirmForget(id));
-                }
+                self.on_forget_clicked();
+                Vec::new()
+            }
+            SettingsMsg::RemoveTotpClicked => {
+                self.on_remove_totp_clicked();
                 Vec::new()
             }
             SettingsMsg::ClearFingerprint => {
@@ -1003,6 +1086,7 @@ impl SettingsState {
             s.clear();
         }
         self.form.password.clear();
+        self.form.totp.clear();
         Vec::new()
     }
 
@@ -1074,9 +1158,11 @@ impl SettingsState {
             fields,
             remember: false,
             password: PasswordBuffer::new(),
+            totp: PasswordBuffer::new(),
         };
         self.baseline_remember = false;
         self.status = PasswordStatus::Unknown;
+        self.totp_status = TotpStatus::Unknown;
         self.errors.clear();
         if self.read_only.is_some() {
             return Vec::new();
@@ -1093,9 +1179,11 @@ impl SettingsState {
             fields,
             remember: false,
             password: PasswordBuffer::new(),
+            totp: PasswordBuffer::new(),
         };
         self.baseline_remember = false;
         self.status = PasswordStatus::NotStored;
+        self.totp_status = TotpStatus::NotStored;
         self.errors.clear();
         self.banner = None;
     }
@@ -1106,6 +1194,7 @@ impl SettingsState {
         self.baseline = Fields::default();
         self.baseline_remember = false;
         self.status = PasswordStatus::NotStored;
+        self.totp_status = TotpStatus::NotStored;
         self.errors.clear();
     }
 
@@ -1113,6 +1202,7 @@ impl SettingsState {
         self.form.fields = self.baseline.clone();
         self.form.remember = self.baseline_remember;
         self.form.password.clear();
+        self.form.totp.clear();
         self.errors.clear();
     }
 
@@ -1176,6 +1266,7 @@ impl SettingsState {
             input: valid.input,
             keychain,
             fingerprint,
+            totp: valid.totp,
         }))]
     }
 
@@ -1217,6 +1308,11 @@ impl SettingsState {
                 self.busy = true;
                 self.banner = None;
                 vec![SettingsEffect::Run(Box::new(Job::Forget(id)))]
+            }
+            (Prompt::ConfirmRemoveTotp(id), PromptChoice::Confirm) => {
+                self.busy = true;
+                self.banner = None;
+                vec![SettingsEffect::Run(Box::new(Job::RemoveTotp(id)))]
             }
             // A choice the prompt doesn't offer (or Delete of a Profile that became active):
             // the prompt stays open.
@@ -1264,16 +1360,18 @@ impl SettingsState {
                     (None, None) => self.deselect(),
                 }
             }
-            Outcome::Status { id, status } => {
+            Outcome::Status { id, status, totp } => {
                 if self.selected_id() == Some(id) {
                     self.set_status(status);
+                    self.totp_status = totp;
                 }
             }
             Outcome::Saved {
                 id,
                 status,
                 keychain,
-            } => effects = self.on_saved(id, status, keychain),
+                totp,
+            } => effects = self.on_saved(id, status, keychain, totp),
             Outcome::SaveRefused(e) => self.on_save_refused(&e),
             Outcome::Pinned { id, pin } => self.on_pinned(id, &pin),
             Outcome::Duplicated(id) => effects = self.select(id),
@@ -1305,22 +1403,13 @@ impl SettingsState {
                 Some(sheet) => sheet.on_refused(text::import_refused_text(&e)),
                 None => self.banner = Some(text::import_refused_text(&e)),
             },
-            Outcome::Forgot { id, result, status } => {
-                if self.selected_id() == Some(id) {
-                    self.status = status;
-                    self.baseline_remember = status == PasswordStatus::Stored;
-                    if !self.baseline_remember {
-                        self.form.remember = false;
-                        self.form.password.clear();
-                    }
-                }
-                if let Err(e) = result {
-                    self.banner = Some(format!(
-                        "Password not forgotten: {}",
-                        text::keychain_error_text(e)
-                    ));
-                }
-            }
+            Outcome::TotpRemoved { id, result, totp } => self.on_totp_removed(id, result, totp),
+            Outcome::Forgot {
+                id,
+                result,
+                status,
+                totp,
+            } => self.on_forgot(id, result, status, totp),
         }
         if self
             .selected_id()
@@ -1329,6 +1418,49 @@ impl SettingsState {
             self.deselect();
         }
         effects
+    }
+
+    /// A `RemoveTotp` result (task 019).
+    fn on_totp_removed(
+        &mut self,
+        id: ProfileId,
+        result: Result<(), CredentialError>,
+        totp: TotpStatus,
+    ) {
+        if self.selected_id() == Some(id) {
+            self.totp_status = totp;
+        }
+        if let Err(e) = result {
+            self.banner = Some(format!(
+                "TOTP secret not removed: {}",
+                text::keychain_error_text(e)
+            ));
+        }
+    }
+
+    /// A `Forget` result.
+    fn on_forgot(
+        &mut self,
+        id: ProfileId,
+        result: Result<(), CredentialError>,
+        status: PasswordStatus,
+        totp: TotpStatus,
+    ) {
+        if self.selected_id() == Some(id) {
+            self.totp_status = totp;
+            self.status = status;
+            self.baseline_remember = status == PasswordStatus::Stored;
+            if !self.baseline_remember {
+                self.form.remember = false;
+                self.form.password.clear();
+            }
+        }
+        if let Err(e) = result {
+            self.banner = Some(format!(
+                "Password not forgotten: {}",
+                text::keychain_error_text(e)
+            ));
+        }
     }
 
     /// A pin stored by the trust flow (task 013): the read-only field shows it and a later Save
@@ -1346,13 +1478,15 @@ impl SettingsState {
         id: ProfileId,
         status: PasswordStatus,
         keychain: KeychainOutcome,
+        totp: TotpSave,
     ) -> Vec<SettingsEffect> {
         self.selected = None;
         let _ = self.select(id);
         self.busy = false;
         self.set_status(status);
-        if let KeychainOutcome::Failed { op, error } = keychain {
-            self.banner = Some(keychain_banner(op, error));
+        self.totp_status = totp.status;
+        if let Some(banner) = saved_banner(keychain, totp.failed) {
+            self.banner = Some(banner);
         }
         self.after_save
             .take()
@@ -1362,6 +1496,7 @@ impl SettingsState {
     fn on_save_refused(&mut self, e: &StoreError) {
         self.after_save = None;
         self.form.password.clear();
+        self.form.totp.clear();
         if let StoreError::Invalid(fe) = e {
             match FormField::of(fe.field) {
                 Some(f) => self.errors = vec![(f, text::field_text(f, fe.reason))],
@@ -1372,28 +1507,13 @@ impl SettingsState {
         }
     }
 
-    /// What the window draws.
-    #[must_use]
-    pub fn view(&self) -> SettingsView {
-        let editable = self.editable();
-        let fields = self.fields_enabled();
-        let existing = self.selected_id();
-        let at_cap = self.profiles.len() >= MAX_PROFILES;
-        let rows = self
-            .profiles
-            .iter()
-            .map(|p| Row {
-                id: p.id(),
-                name: p.fields().name().as_str().to_owned(),
-                active: self.active == Some(p.id()),
-                selected: existing == Some(p.id()),
-            })
-            .collect();
+    /// The open prompt as drawn.
+    fn prompt_view(&self, p: Prompt) -> PromptView {
         let name = |id: ProfileId| {
             self.profile(id)
                 .map_or_else(String::new, |p| p.fields().name().as_str().to_owned())
         };
-        let prompt = self.prompt.map(|p| match p {
+        match p {
             Prompt::Unsaved { can_save, .. } => {
                 let shown = if self.form.fields.name.is_empty() {
                     "this Profile".to_owned()
@@ -1420,7 +1540,7 @@ impl SettingsState {
             }
             Prompt::ConfirmDelete(id) => PromptView {
                 text: format!(
-                    "Delete \"{}\"? Its saved password is removed too.",
+                    "Delete \"{}\"? Its saved password and TOTP secret are removed too.",
                     name(id)
                 ),
                 buttons: vec![
@@ -1431,7 +1551,7 @@ impl SettingsState {
             },
             Prompt::ConfirmForget(id) => PromptView {
                 text: format!(
-                    "Forget the saved password for \"{}\"? Its saved session is removed too.",
+                    "Forget the saved password for \"{}\"? Its saved session and TOTP secret are removed too.",
                     name(id)
                 ),
                 buttons: vec![
@@ -1440,7 +1560,35 @@ impl SettingsState {
                 ],
                 default: PromptChoice::Confirm,
             },
-        });
+            Prompt::ConfirmRemoveTotp(id) => PromptView {
+                text: format!("Remove the saved TOTP secret for \"{}\"?", name(id)),
+                buttons: vec![
+                    (PromptChoice::Confirm, "Remove"),
+                    (PromptChoice::Cancel, "Cancel"),
+                ],
+                default: PromptChoice::Confirm,
+            },
+        }
+    }
+
+    /// What the window draws.
+    #[must_use]
+    pub fn view(&self) -> SettingsView {
+        let editable = self.editable();
+        let fields = self.fields_enabled();
+        let existing = self.selected_id();
+        let at_cap = self.profiles.len() >= MAX_PROFILES;
+        let rows = self
+            .profiles
+            .iter()
+            .map(|p| Row {
+                id: p.id(),
+                name: p.fields().name().as_str().to_owned(),
+                active: self.active == Some(p.id()),
+                selected: existing == Some(p.id()),
+            })
+            .collect();
+        let prompt = self.prompt.map(|p| self.prompt_view(p));
         let dirty = self.is_dirty();
         let delete_active = existing.is_some() && existing == self.active;
         SettingsView {
@@ -1467,6 +1615,11 @@ impl SettingsState {
             note: (existing.is_some() && existing == self.active).then_some(text::ACTIVE_NOTE),
             prompt,
             password_hint: (self.status == PasswordStatus::Stored).then_some(text::STORED_HINT),
+            totp: fields,
+            remove_totp: editable
+                && existing.is_some()
+                && self.totp_status != TotpStatus::NotStored,
+            totp_hint: (self.totp_status == TotpStatus::Stored).then_some(text::TOTP_STORED_HINT),
             import: editable && !at_cap,
             import_tooltip: at_cap.then_some(text::IMPORT_AT_CAP),
             sheet: self
@@ -1481,6 +1634,20 @@ impl SettingsState {
 /// The effect of a login-item request, if any.
 fn login_effect(req: Option<LoginItemRequest>) -> Vec<SettingsEffect> {
     req.map(SettingsEffect::LoginItem).into_iter().collect()
+}
+
+/// The banner after a Save: the failed Keychain step's banner, the TOTP step's, both joined with
+/// `; `, or none.
+fn saved_banner(keychain: KeychainOutcome, totp: Option<CredentialError>) -> Option<String> {
+    let password = match keychain {
+        KeychainOutcome::Failed { op, error } => Some(keychain_banner(op, error)),
+        KeychainOutcome::Done => None,
+    };
+    let totp = totp.map(|e| format!("TOTP secret not saved: {}", text::keychain_error_text(e)));
+    match (password, totp) {
+        (Some(p), Some(t)) => Some(format!("{p}; {t}")),
+        (p, t) => p.or(t),
+    }
 }
 
 /// The banner of a failed Keychain step of a Save (closed table).

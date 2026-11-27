@@ -12,8 +12,8 @@
 //! checkbox, its status note, the Open Login Items… button (approval pending only) and the
 //! inline error (task 021).
 //!
-//! The password field edits a [`PasswordBuffer`] through [`SecretText`]; after each frame its
-//! undo history is cleared, so egui keeps no earlier copy of the typed text in its memory
+//! The password and TOTP secret fields each edit a [`PasswordBuffer`] through [`SecretText`]
+//! (masked); after each frame their undo history is cleared, so egui keeps no earlier copy of the typed text in its memory
 //! (Known limit 3 of the task covers the transient input events).
 
 use egui::{Button, Id, Key, Modal, Panel, Response, RichText, ScrollArea, TextEdit, Ui};
@@ -39,6 +39,12 @@ pub const LIST_WIDTH: f32 = 180.0;
 #[must_use]
 pub fn password_id() -> Id {
     Id::unique("settings_password")
+}
+
+/// The id of the TOTP secret field (task 019; its undo history is cleared each frame).
+#[must_use]
+pub fn totp_id() -> Id {
+    Id::unique("settings_totp")
 }
 
 /// The id of the import sheet's paste box (its undo history is cleared each frame).
@@ -114,13 +120,13 @@ fn text_row(
     submitted(ui, &r)
 }
 
-/// The password field over `secret` (masked), by the same rule as [`text_field`].
-fn password_field(ui: &mut Ui, hint: &str, secret: Secret<'_>) -> Response {
+/// A masked field over `secret` with egui id `id`, by the same rule as [`text_field`].
+fn password_field(ui: &mut Ui, id: Id, hint: &str, secret: Secret<'_>) -> Response {
     match secret {
         Secret::Edit(buffer) => ui.add(
             TextEdit::singleline(&mut SecretText(buffer))
                 .password(true)
-                .id(password_id())
+                .id(id)
                 .hint_text(hint),
         ),
         Secret::Show(buffer) => {
@@ -129,11 +135,19 @@ fn password_field(ui: &mut Ui, hint: &str, secret: Secret<'_>) -> Response {
                 false,
                 TextEdit::singleline(&mut shown)
                     .password(true)
-                    .id(password_id())
+                    .id(id)
                     .hint_text(hint)
                     .interactive(false),
             )
         }
+    }
+}
+
+/// Clears the undo history of the text field `id`, so egui keeps no earlier copy of its text.
+fn clear_undo(ui: &Ui, id: Id) {
+    if let Some(mut state) = egui::text_edit::TextEditState::load(ui.ctx(), id) {
+        state.clear_undoer();
+        state.store(ui.ctx(), id);
     }
 }
 
@@ -227,6 +241,7 @@ fn editor(ui: &mut Ui, view: &SettingsView, form: FormEdit<'_>, out: &mut Vec<Se
         auth_group,
         reconnect_timeout,
         password,
+        totp,
         protocol,
         auth,
         fingerprint,
@@ -279,7 +294,7 @@ fn editor(ui: &mut Ui, view: &SettingsView, form: FormEdit<'_>, out: &mut Vec<Se
     });
     ui.separator();
     if view.password_rows {
-        password_rows(ui, view, remember, password, &mut submit, out);
+        password_rows(ui, view, remember, password, totp, &mut submit, out);
         ui.separator();
     }
     ui.horizontal(|ui| {
@@ -327,12 +342,18 @@ fn auth_row(ui: &mut Ui, view: &SettingsView, auth: Auth, out: &mut Vec<Settings
     }
 }
 
-/// `Remember password`, the password field and `Forget password` (hidden for SSO, task 020).
+/// `Remember password`, the password field, `Forget password`, the TOTP secret field and
+/// `Remove TOTP` (all hidden for SSO, task 020).
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the editor's secret rows share its submit flag and message list"
+)]
 fn password_rows(
     ui: &mut Ui,
     view: &SettingsView,
     remember: bool,
     password: ocui_core::settings_model::Secret<'_>,
+    totp: ocui_core::settings_model::Secret<'_>,
     submit: &mut bool,
     out: &mut Vec<SettingsMsg>,
 ) {
@@ -349,13 +370,16 @@ fn password_rows(
     let pw = ui
         .horizontal(|ui| {
             let l = ui.label("Password");
-            password_field(ui, view.password_hint.unwrap_or(""), password).labelled_by(l.id)
+            password_field(
+                ui,
+                password_id(),
+                view.password_hint.unwrap_or(""),
+                password,
+            )
+            .labelled_by(l.id)
         })
         .inner;
-    if let Some(mut state) = egui::text_edit::TextEditState::load(ui.ctx(), password_id()) {
-        state.clear_undoer();
-        state.store(ui.ctx(), password_id());
-    }
+    clear_undo(ui, password_id());
     error_line(ui, view, FormField::Password);
     *submit |= submitted(ui, &pw);
     if ui
@@ -363,6 +387,21 @@ fn password_rows(
         .clicked()
     {
         out.push(SettingsMsg::ForgetClicked);
+    }
+    let totp = ui
+        .horizontal(|ui| {
+            let l = ui.label("TOTP secret");
+            password_field(ui, totp_id(), view.totp_hint.unwrap_or(""), totp).labelled_by(l.id)
+        })
+        .inner;
+    clear_undo(ui, totp_id());
+    error_line(ui, view, FormField::Totp);
+    *submit |= submitted(ui, &totp);
+    if ui
+        .add_enabled(view.remove_totp, Button::new("Remove TOTP"))
+        .clicked()
+    {
+        out.push(SettingsMsg::RemoveTotpClicked);
     }
 }
 
@@ -580,6 +619,7 @@ mod tests {
     use ocui_core::profile::{Profile, ProfileFields, ProfileId, ProfileInput};
     use ocui_core::settings_model::{
         JobResult, Outcome, PasswordStatus, ReadOnlyCause, SettingsEffect, SettingsState,
+        TotpStatus,
     };
 
     use super::*;
@@ -619,6 +659,15 @@ mod tests {
     }
 
     fn opened(list: &[Profile], select: &str, status: PasswordStatus) -> Ui1 {
+        opened_totp(list, select, status, TotpStatus::NotStored)
+    }
+
+    fn opened_totp(
+        list: &[Profile],
+        select: &str,
+        status: PasswordStatus,
+        totp: TotpStatus,
+    ) -> Ui1 {
         let (mut state, fx) = SettingsState::new(list.to_vec(), None);
         let login_read = fx
             .into_iter()
@@ -638,6 +687,7 @@ mod tests {
                 Outcome::Status {
                     id: f,
                     status: PasswordStatus::NotStored,
+                    totp: TotpStatus::NotStored,
                 },
             ));
             let _ = state.update(SettingsMsg::Select(id(select)));
@@ -647,6 +697,7 @@ mod tests {
             Outcome::Status {
                 id: id(select),
                 status,
+                totp,
             },
         ));
         Ui1 {
@@ -699,10 +750,11 @@ mod tests {
     /// T47: every control has an AccessKit label, and each named control is there.
     #[test]
     fn every_control_labelled() {
-        let mut ui1 = opened(
+        let mut ui1 = opened_totp(
             &[profile(P1, "Work"), profile(P2, "Home")],
             P1,
             PasswordStatus::Stored,
+            TotpStatus::Stored,
         );
         let _ = ui1.state.update(SettingsMsg::SetRemember(true));
         let h = harness(ui1);
@@ -715,7 +767,7 @@ mod tests {
                 assert!(!label.trim().is_empty(), "{:?} without a label", n.role());
             }
         }
-        assert!(seen >= 16, "{seen}");
+        assert!(seen >= 18, "{seen}");
         for label in [
             "Add Profile",
             "Duplicate",
@@ -730,12 +782,19 @@ mod tests {
             "Remember password",
             "Password",
             "Forget password",
+            "TOTP secret",
+            "Remove TOTP",
             "Save",
             "Revert",
             "Open at login",
         ] {
             assert!(h.query_by_label(label).is_some(), "{label}");
         }
+        // Task 019: the TOTP field is a password input (masked).
+        assert_eq!(
+            h.get_by_label("TOTP secret").accesskit_node().role(),
+            Role::PasswordInput
+        );
         assert!(h.query_by_label_contains("Server fingerprint").is_some());
     }
 
@@ -800,7 +859,8 @@ mod tests {
         })
         .map(|f| Profile::new(id(P1), f))
         .unwrap()];
-        let mut ui1 = opened(&list, P1, PasswordStatus::Stored);
+        // Task 019: a stored TOTP, so `Remove TOTP` is enabled and in the order.
+        let mut ui1 = opened_totp(&list, P1, PasswordStatus::Stored, TotpStatus::Stored);
         edit_name(&mut ui1.state).push('x'); // dirty: Save and Revert enabled
         let mut h = harness(ui1);
         h.get_by_label("Name").focus();
@@ -826,6 +886,8 @@ mod tests {
                 "Remember password",
                 "Password",
                 "Forget password",
+                "TOTP secret",
+                "Remove TOTP",
                 "Save",
                 "Revert"
             ]
@@ -924,6 +986,55 @@ mod tests {
         let n = h.get_by_label("Password");
         assert_eq!(n.accesskit_node().value().unwrap_or_default(), "");
         assert_eq!(n.accesskit_node().placeholder(), Some("••••••••"));
+    }
+
+    /// Task 019 T47: the typed TOTP secret is masked in the AccessKit tree, egui keeps no undo
+    /// copy, Return sends Save, and a stored secret shows only the `••••••` placeholder.
+    #[test]
+    fn totp_masked_undo_cleared() {
+        const KEY: &str = "PLANTEDKEYQQQQQQ";
+        let ui1 = opened(&[profile(P1, "Work")], P1, PasswordStatus::NotStored);
+        let mut h = harness(ui1);
+        let node = h.get_by_label("TOTP secret");
+        node.focus();
+        node.type_text(KEY);
+        h.run();
+        assert_eq!(h.state().state.form().totp.as_str(), KEY);
+        let n = h.get_by_label("TOTP secret");
+        assert_eq!(n.accesskit_node().role(), Role::PasswordInput);
+        for node in h.root().children_recursive() {
+            let n = node.accesskit_node();
+            for t in [n.label(), n.value(), n.description()]
+                .into_iter()
+                .flatten()
+            {
+                assert!(!t.contains("PLANTED"), "{t}");
+            }
+        }
+        let state = egui::text_edit::TextEditState::load(&h.ctx, totp_id()).unwrap();
+        let undoer = state.undoer();
+        assert!(!undoer.is_in_flux());
+        assert!(!undoer.has_undo(&(egui::text::CCursorRange::default(), String::new())));
+        h.key_press(Key::Enter);
+        h.run();
+        assert!(
+            h.state().sent.contains(&SettingsMsg::Save),
+            "{:?}",
+            h.state().sent
+        );
+        // Stored: the placeholder, an empty buffer, `Remove TOTP` sends its message.
+        let mut h = harness(opened_totp(
+            &[profile(P1, "Work")],
+            P1,
+            PasswordStatus::NotStored,
+            TotpStatus::Stored,
+        ));
+        let n = h.get_by_label("TOTP secret");
+        assert_eq!(n.accesskit_node().value().unwrap_or_default(), "");
+        assert_eq!(n.accesskit_node().placeholder(), Some("••••••"));
+        h.get_by_label("Remove TOTP").click();
+        h.run();
+        assert_eq!(h.state().sent, [SettingsMsg::RemoveTotpClicked]);
     }
 
     /// §2: the active Profile's row is marked `• connected` (r1 note N3).

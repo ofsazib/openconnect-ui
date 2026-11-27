@@ -146,6 +146,7 @@ fn harness(initial: TunnelState) -> H {
         monitors: Vec::new(),
         suspend_wait: Duration::from_secs(10),
         notifier: notifier.boxed(),
+        totp_clock: std::sync::Arc::new(agent::runtime::totp::SystemTotpClock),
         launcher: launcher::FakeLauncher::new(),
         sso_deadline: std::time::Duration::from_secs(300),
     })

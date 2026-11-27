@@ -38,6 +38,7 @@ fn ready(list: &[Profile]) -> SettingsState {
         let _ = s.update(result(
             list,
             Outcome::Status {
+                totp: crate::settings_model::TotpStatus::NotStored,
                 id,
                 status: PasswordStatus::NotStored,
             },
@@ -423,6 +424,7 @@ fn all_messages(list: &[Profile]) -> Vec<SettingsMsg> {
         SettingsMsg::Duplicate,
         SettingsMsg::DeleteClicked,
         SettingsMsg::ForgetClicked,
+        SettingsMsg::RemoveTotpClicked,
         SettingsMsg::ClearFingerprint,
         SettingsMsg::SetRemember(true),
         SettingsMsg::SetProtocol(crate::profile::Protocol::Gp),
@@ -667,6 +669,7 @@ fn sheet_passes_login_results_only() {
         let _ = s.update(result(
             &list,
             Outcome::Status {
+                totp: crate::settings_model::TotpStatus::NotStored,
                 id,
                 status: PasswordStatus::NotStored,
             },

@@ -13,6 +13,7 @@ pub mod reconnect;
 pub mod settings_worker;
 pub mod sso;
 pub mod system;
+pub mod totp;
 
 use std::io::Write;
 use std::time::Duration;
@@ -96,6 +97,14 @@ pub enum UiMsg {
     /// The SSO sign-in of this click started its process (task 020; sent by `sso::sso_task`
     /// only).
     SignInStarted(ClickId),
+    /// An automatic answer from a stored TOTP secret ended (task 019; sent by
+    /// `totp::totp_task` only). It carries no secret and no code.
+    TotpDone {
+        /// The attempt.
+        attempt: ocui_core::otp_auto::AttemptId,
+        /// How it ended.
+        outcome: ocui_core::otp_auto::TotpOutcome,
+    },
 }
 
 /// Where workers send [`UiMsg`]s: the event-loop proxy in the app, a channel in tests.

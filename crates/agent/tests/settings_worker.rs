@@ -21,7 +21,7 @@ use ocui_core::profile::{
 use ocui_core::redact::{ExposeSecret, SecretString};
 use ocui_core::settings_model::{
     FingerprintPlan, Job, KeychainOp, KeychainOutcome, KeychainPlan, Outcome, PasswordStatus,
-    ReadOnlyCause, SaveTarget,
+    ReadOnlyCause, SaveTarget, TotpSave, TotpStatus,
 };
 use recording::{Recording, TempRepo, call};
 
@@ -49,6 +49,7 @@ fn save(id: Option<ProfileId>, name: &str, user: &str, keychain: KeychainPlan) -
         input: input(name, user),
         keychain,
         fingerprint: FingerprintPlan::Keep,
+        totp: None,
     }
 }
 
@@ -80,6 +81,7 @@ fn set_then_status() {
         id,
         status,
         keychain,
+        ..
     } = r.outcome
     else {
         panic!("{:?}", r.outcome)
@@ -89,7 +91,8 @@ fn set_then_status() {
         creds.take_log(),
         [
             call("set", id, Some("alice")),
-            call("has_password", id, Some("alice"))
+            call("has_password", id, Some("alice")),
+            call("has_totp", id, None),
         ]
     );
     assert_eq!(
@@ -182,7 +185,13 @@ fn remember_off_never_sets() {
         &mut repo,
         creds.as_ref(),
     );
-    assert_eq!(creds.take_log(), [call("has_password", id, Some("alice"))]);
+    assert_eq!(
+        creds.take_log(),
+        [
+            call("has_password", id, Some("alice")),
+            call("has_totp", id, None)
+        ]
+    );
     let r = core.run(
         save(Some(id), "Work", "alice", KeychainPlan::Remove),
         &mut repo,
@@ -192,7 +201,8 @@ fn remember_off_never_sets() {
         creds.take_log(),
         [
             call("delete", id, Some("alice")),
-            call("has_password", id, Some("alice"))
+            call("has_password", id, Some("alice")),
+            call("has_totp", id, None),
         ]
     );
     assert!(matches!(
@@ -266,6 +276,7 @@ fn move_calls() {
             call("delete", id, Some("alice")),
             call("delete_cookie", id, None),
             call("has_password", id, Some("bob")),
+            call("has_totp", id, None),
         ]
     );
     assert!(matches!(
@@ -299,6 +310,7 @@ fn move_calls() {
             call("delete", id, Some("bob")),
             call("delete_cookie", id, None),
             call("has_password", id, Some("carol")),
+            call("has_totp", id, None),
         ]
     );
     assert_eq!(stored(&creds, id, "carol").as_deref(), Some("new-pw"));
@@ -323,6 +335,7 @@ fn move_calls() {
             call("delete", id, Some("erin")),
             call("delete_cookie", id, None),
             call("has_password", id, Some("dave")),
+            call("has_totp", id, None),
         ]
     );
     // A failed get keeps the old item; the cookie still goes.
@@ -346,6 +359,7 @@ fn move_calls() {
             call("get", id, Some("carol")),
             call("delete_cookie", id, None),
             call("has_password", id, Some("frank")),
+            call("has_totp", id, None),
         ]
     );
     assert!(matches!(
@@ -460,6 +474,7 @@ fn locked_set() {
         id,
         status,
         keychain,
+        ..
     } = r.outcome
     else {
         panic!()
@@ -569,7 +584,8 @@ fn forget_calls() {
         creds.take_log(),
         [
             call("delete_all", p1, None),
-            call("has_password", p1, Some("alice"))
+            call("has_password", p1, Some("alice")),
+            call("has_totp", p1, None),
         ]
     );
     assert_eq!(
@@ -577,7 +593,8 @@ fn forget_calls() {
         Outcome::Forgot {
             id: p1,
             result: Ok(()),
-            status: PasswordStatus::NotStored
+            status: PasswordStatus::NotStored,
+            totp: TotpStatus::NotStored,
         }
     );
     assert_eq!(stored(&creds, p1, "alice"), None);
@@ -1317,6 +1334,7 @@ fn save_keeps_the_stored_pin_unless_clear() {
                 input: i,
                 keychain: KeychainPlan::Keep,
                 fingerprint: plan,
+                totp: None,
             },
             &mut repo,
             creds.as_ref(),
@@ -1338,6 +1356,7 @@ fn save_keeps_the_stored_pin_unless_clear() {
             input: i,
             keychain: KeychainPlan::Keep,
             fingerprint: FingerprintPlan::Keep,
+            totp: None,
         },
         &mut repo,
         creds.as_ref(),
@@ -1369,6 +1388,7 @@ fn forget_deletes_password_keeps_cookie() {
         },
         keychain: KeychainPlan::Forget { old: u(old) },
         fingerprint: FingerprintPlan::Keep,
+        totp: None,
     };
     let r = core.run(job("alice"), &mut repo, creds.as_ref());
     assert_eq!(
@@ -1399,4 +1419,337 @@ fn forget_deletes_password_keeps_cookie() {
             ..
         }
     ));
+}
+
+// ---- Task 019 T26–T32: the TOTP secret's worker steps. ----
+
+const TOTP_KEY: &str = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ";
+
+fn totp() -> ocui_core::totp::TotpSecret {
+    ocui_core::totp::parse_input(TOTP_KEY).unwrap()
+}
+
+fn save_totp(id: Option<ProfileId>, name: &str, user: &str) -> Job {
+    Job::Save {
+        target: id.map_or(SaveTarget::New, SaveTarget::Existing),
+        input: input(name, user),
+        keychain: KeychainPlan::Keep,
+        fingerprint: FingerprintPlan::Keep,
+        totp: Some(totp()),
+    }
+}
+
+fn totp_saved(outcome: &Outcome) -> TotpSave {
+    match outcome {
+        Outcome::Saved { totp, .. } => *totp,
+        other => panic!("{other:?}"),
+    }
+}
+
+/// T26: `Status` asks `has_password`, then `has_totp`; a `has_totp` error is `Unknown`.
+#[test]
+fn status_reports_totp() {
+    let mut repo = TempRepo::new();
+    let id = repo.seed("Work", "alice");
+    let creds = Recording::new();
+    let mut core = WorkerCore::new();
+    let status = |core: &mut WorkerCore, repo: &mut TempRepo, creds: &Recording| {
+        core.run(
+            Job::Status {
+                id,
+                username: u("alice"),
+            },
+            repo,
+            creds,
+        )
+        .outcome
+    };
+    assert_eq!(
+        status(&mut core, &mut repo, &creds),
+        Outcome::Status {
+            id,
+            status: PasswordStatus::NotStored,
+            totp: TotpStatus::NotStored
+        }
+    );
+    assert_eq!(
+        creds.take_log(),
+        [
+            call("has_password", id, Some("alice")),
+            call("has_totp", id, None)
+        ]
+    );
+    creds.inner.set_totp(id, &totp()).unwrap();
+    assert!(matches!(
+        status(&mut core, &mut repo, &creds),
+        Outcome::Status {
+            totp: TotpStatus::Stored,
+            ..
+        }
+    ));
+    creds.fail("has_totp", CredentialError::Locked);
+    assert!(matches!(
+        status(&mut core, &mut repo, &creds),
+        Outcome::Status {
+            totp: TotpStatus::Unknown,
+            ..
+        }
+    ));
+}
+
+/// T27: a Save with a TOTP stores it after the Profile write and the plan; a refused Profile
+/// write makes no Keychain call; a failed `set_totp` is reported.
+#[test]
+fn save_stores_totp() {
+    let mut repo = TempRepo::new();
+    let creds = Recording::new();
+    let mut core = WorkerCore::new();
+    let r = core.run(save_totp(None, "Work", "alice"), &mut repo, creds.as_ref());
+    let Outcome::Saved { id, .. } = r.outcome else {
+        panic!("{:?}", r.outcome)
+    };
+    assert_eq!(
+        creds.take_log(),
+        [
+            call("set_totp", id, None),
+            call("has_password", id, Some("alice")),
+            call("has_totp", id, None),
+        ]
+    );
+    assert_eq!(
+        totp_saved(&r.outcome),
+        TotpSave {
+            status: TotpStatus::Stored,
+            failed: None
+        }
+    );
+    assert_eq!(creds.inner.has_totp(id), Ok(true));
+    // With a password plan: the password first, then the TOTP.
+    let r = core.run(
+        Job::Save {
+            target: SaveTarget::Existing(id),
+            input: input("Work", "alice"),
+            keychain: KeychainPlan::Set(pw("p")),
+            fingerprint: FingerprintPlan::Keep,
+            totp: Some(totp()),
+        },
+        &mut repo,
+        creds.as_ref(),
+    );
+    assert!(matches!(r.outcome, Outcome::Saved { .. }));
+    assert_eq!(
+        creds.take_log(),
+        [
+            call("set", id, Some("alice")),
+            call("set_totp", id, None),
+            call("has_password", id, Some("alice")),
+            call("has_totp", id, None),
+        ]
+    );
+    // A refused Profile write: no Keychain call at all.
+    *repo.probe.refuse.lock().unwrap() = Some(StoreError::Io(std::io::ErrorKind::Other));
+    let r = core.run(save_totp(None, "Other", "bob"), &mut repo, creds.as_ref());
+    assert!(
+        matches!(r.outcome, Outcome::SaveRefused(_)),
+        "{:?}",
+        r.outcome
+    );
+    assert_eq!(creds.take_log(), Vec::<String>::new());
+    *repo.probe.refuse.lock().unwrap() = None;
+    // `set_totp` locked: reported, the status from `has_totp`.
+    let creds = Recording::new();
+    creds.fail("set_totp", CredentialError::Locked);
+    let r = core.run(
+        save_totp(Some(id), "Work", "alice"),
+        &mut repo,
+        creds.as_ref(),
+    );
+    assert_eq!(
+        totp_saved(&r.outcome),
+        TotpSave {
+            status: TotpStatus::NotStored,
+            failed: Some(CredentialError::Locked)
+        }
+    );
+}
+
+/// T28: `Forget` removes the TOTP item with the rest and reports `NotStored`.
+#[test]
+fn forget_removes_totp() {
+    let mut repo = TempRepo::new();
+    let id = repo.seed("Work", "alice");
+    let creds = Recording::new();
+    creds.inner.set(id, &u("alice"), &pw("p")).unwrap();
+    creds.inner.set_totp(id, &totp()).unwrap();
+    let r = WorkerCore::new().run(Job::Forget(id), &mut repo, creds.as_ref());
+    assert_eq!(
+        r.outcome,
+        Outcome::Forgot {
+            id,
+            result: Ok(()),
+            status: PasswordStatus::NotStored,
+            totp: TotpStatus::NotStored,
+        }
+    );
+    assert_eq!(creds.inner.has_totp(id), Ok(false));
+    assert!(creds.inner.is_empty());
+}
+
+/// T29: `Delete` removes the Profile's TOTP and keeps another Profile's; a failed delete puts
+/// `AllOf(id)` on the retry list.
+#[test]
+fn delete_removes_totp() {
+    let mut repo = TempRepo::new();
+    let a = repo.seed("Work", "alice");
+    let b = repo.seed("Home", "bob");
+    let creds = Recording::new();
+    creds.inner.set_totp(a, &totp()).unwrap();
+    creds.inner.set_totp(b, &totp()).unwrap();
+    let r = WorkerCore::new().run(Job::Delete(a), &mut repo, creds.as_ref());
+    assert!(matches!(
+        r.outcome,
+        Outcome::Deleted {
+            keychain: Ok(()),
+            ..
+        }
+    ));
+    assert_eq!(creds.inner.has_totp(a), Ok(false));
+    assert_eq!(creds.inner.has_totp(b), Ok(true));
+    creds.fail("delete_all", CredentialError::Locked);
+    let mut core = WorkerCore::new();
+    let r = core.run(Job::Delete(b), &mut repo, creds.as_ref());
+    assert!(matches!(
+        r.outcome,
+        Outcome::Deleted {
+            keychain: Err(CredentialError::Locked),
+            ..
+        }
+    ));
+    assert_eq!(core.stale(), [StaleItem::AllOf(b)]);
+}
+
+/// T30: `RemoveTotp` deletes only the TOTP item; `NotFound` counts as done; other errors are
+/// reported with the status `has_totp` gives.
+#[test]
+fn remove_totp_job() {
+    let mut repo = TempRepo::new();
+    let id = repo.seed("Work", "alice");
+    let creds = Recording::new();
+    creds.inner.set(id, &u("alice"), &pw("p")).unwrap();
+    creds.inner.set_totp(id, &totp()).unwrap();
+    let mut core = WorkerCore::new();
+    let r = core.run(Job::RemoveTotp(id), &mut repo, creds.as_ref());
+    assert_eq!(
+        r.outcome,
+        Outcome::TotpRemoved {
+            id,
+            result: Ok(()),
+            totp: TotpStatus::NotStored
+        }
+    );
+    assert_eq!(
+        creds.take_log(),
+        [call("delete_totp", id, None), call("has_totp", id, None)]
+    );
+    assert_eq!(stored(&creds, id, "alice").as_deref(), Some("p"));
+    let r = core.run(Job::RemoveTotp(id), &mut repo, creds.as_ref());
+    assert!(matches!(
+        r.outcome,
+        Outcome::TotpRemoved { result: Ok(()), .. }
+    ));
+    creds.inner.set_totp(id, &totp()).unwrap();
+    creds.fail("delete_totp", CredentialError::AccessDenied);
+    let r = core.run(Job::RemoveTotp(id), &mut repo, creds.as_ref());
+    assert_eq!(
+        r.outcome,
+        Outcome::TotpRemoved {
+            id,
+            result: Err(CredentialError::AccessDenied),
+            totp: TotpStatus::Stored
+        }
+    );
+}
+
+/// T31 (G5): no job of the window reads a stored TOTP secret.
+#[test]
+fn no_job_reads_totp() {
+    use ocui_core::import::{ImportSource, PastedText};
+    let mut repo = TempRepo::new();
+    let id = repo.seed("Work", "alice");
+    let other = repo.seed("Home", "bob");
+    let creds = Recording::new();
+    creds.inner.set_totp(id, &totp()).unwrap();
+    creds.inner.set_totp(other, &totp()).unwrap();
+    let mut core = WorkerCore::new();
+    let jobs = vec![
+        Job::Load,
+        Job::Status {
+            id,
+            username: u("alice"),
+        },
+        save(Some(id), "Work", "alice", KeychainPlan::Set(pw("p"))),
+        save_totp(Some(id), "Work", "alice"),
+        Job::Save {
+            target: SaveTarget::Existing(id),
+            input: input("Work", "carol"),
+            keychain: KeychainPlan::Move {
+                old: u("alice"),
+                password: None,
+            },
+            fingerprint: FingerprintPlan::Keep,
+            totp: None,
+        },
+        pin_job(
+            id,
+            "vpn.example.com",
+            None,
+            "pin-sha256:47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU=",
+        ),
+        Job::Duplicate(id),
+        Job::Forget(other),
+        Job::RemoveTotp(id),
+        Job::ReadImport {
+            seq: 1,
+            source: ImportSource::Text(PastedText::new("openconnect vpn.example.com")),
+        },
+        Job::Import { inputs: vec![] },
+        Job::Delete(id),
+    ];
+    for job in jobs {
+        let kind = format!("{job:?}");
+        let _ = core.run(job, &mut repo, creds.as_ref());
+        let log = creds.take_log();
+        assert!(
+            !log.iter().any(|c| c.starts_with("get_totp")),
+            "{kind}: {log:?}"
+        );
+    }
+}
+
+/// T32: a username change (`Move`, `DropOld`) keeps the TOTP item (it is per Profile).
+#[test]
+fn username_change_keeps_totp() {
+    for plan in [
+        KeychainPlan::Move {
+            old: u("alice"),
+            password: None,
+        },
+        KeychainPlan::DropOld { old: u("alice") },
+    ] {
+        let mut repo = TempRepo::new();
+        let id = repo.seed("Work", "alice");
+        let creds = Recording::new();
+        creds.inner.set(id, &u("alice"), &pw("p")).unwrap();
+        creds.inner.set_totp(id, &totp()).unwrap();
+        let r = WorkerCore::new().run(
+            save(Some(id), "Work", "bob", plan),
+            &mut repo,
+            creds.as_ref(),
+        );
+        let Outcome::Saved { totp, .. } = r.outcome else {
+            panic!("{:?}", r.outcome)
+        };
+        assert_eq!(totp.status, TotpStatus::Stored);
+        assert_eq!(creds.inner.has_totp(id), Ok(true));
+    }
 }

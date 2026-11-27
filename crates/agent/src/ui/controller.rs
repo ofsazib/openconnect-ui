@@ -71,6 +71,16 @@
 //! `Cancel` sends the Reconnect policy driver `OtpCancelled` first, then a `Disconnect` with a
 //! fresh click id ([`UiModel::otp_cancel`]) and no `UserDisconnect` to the driver or the keeper;
 //! every Tunnel state, the Helper going down, each Settings result and Quit reach it.
+//!
+//! Task 019: `UiMsg::OtpRequested` goes first to the auto-answer state
+//! ([`ocui_core::otp_auto::AutoOtp`]). For a Profile not in its manual round it spawns
+//! `totp_task` on the runtime (the Keychain read on the blocking pool, the code, the 0–3 s wait
+//! and the `ProvideOtp`), with no notice and no dialog; `UiMsg::TotpDone` reports how it ended.
+//! The dialog path above runs for a Profile in its manual round, and after an answer that could
+//! not be made (`SendFailed`, or `Unavailable` for any Keychain error), its countdown from the
+//! request's arrival. Every Tunnel state reaches the auto-answer state before the Reconnect
+//! policy driver, so an attempt whose request ended is disarmed (its task sends nothing) before
+//! the driver can start another connect; the Helper going down and Quit disarm it too.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -83,6 +93,7 @@ use ocui_core::login_item::LoginItem;
 use ocui_core::notify::{
     AuthAnswer, Event as NoticeEvent, Gate, GateEffect, Notifier, refused_connect,
 };
+use ocui_core::otp_auto::{AutoEffect, AutoOtp, TotpOutcome};
 use ocui_core::otp_prompt::{OtpEffect, OtpOutcome, OtpState, OtpView};
 use ocui_core::password_prompt::{PromptEffect, PromptState, PromptView};
 use ocui_core::profile::{Auth, ConnectKind, Profile, ProfileId, SsoProfile, connect_kind};
@@ -114,6 +125,7 @@ use crate::runtime::reconnect::{
 use crate::runtime::settings_worker::{ProfileRepo, SettingsWorker};
 use crate::runtime::sso::{KillCell, Launcher, SignInDeps, sso_task};
 use crate::runtime::system::{MonitorGuard, SystemMonitor, SystemSink};
+use crate::runtime::totp::{TotpClock, TotpJob, totp_task};
 use crate::runtime::{UiMsg, UiSink, spawn_traced};
 
 /// An SSO Profile that is not an [`SsoProfile`] (unreachable through 001's parse): refused, no
@@ -202,11 +214,21 @@ pub struct ControllerDeps<C: Clock> {
     pub suspend_wait: Duration,
     /// Where notices are posted (task 015; `MacNotifier` in the app, a fake in tests).
     pub notifier: Box<dyn Notifier>,
+    /// The automatic TOTP answer's clock and timer (task 019; `SystemTotpClock` in the app).
+    pub totp_clock: Arc<dyn TotpClock>,
     /// The SSO sign-in launcher (task 020; `PinnedLauncher::production()` in the app, a fake in
     /// tests). Only the controller's user Connect gets it; the Reconnect policy driver doesn't.
     pub launcher: Arc<dyn Launcher>,
     /// The SSO sign-in deadline (`SSO_DEADLINE` in the app).
     pub sso_deadline: Duration,
+}
+
+/// The click outcome a probe's end stands for: a Server fingerprint to trust is `AwaitingTrust`.
+const fn probe_ended(outcome: &ProbeOutcome) -> ConnectOutcome {
+    match outcome {
+        ProbeOutcome::Pin { .. } => ConnectOutcome::AwaitingTrust,
+        ProbeOutcome::Ended(o) => *o,
+    }
 }
 
 /// The one sign-in that may run (task 020): its click, its cancel and its [`KillCell`].
@@ -244,6 +266,8 @@ pub struct Controller {
     prompt_wish: WindowWish,
     otp: OtpState,
     otp_wish: WindowWish,
+    auto: AutoOtp,
+    totp_clock: Arc<dyn TotpClock>,
     notifier: Box<dyn Notifier>,
     gate: Gate,
     connect_click: Option<(ClickId, ProfileId)>,
@@ -355,6 +379,8 @@ impl Controller {
             prompt_wish: WindowWish::None,
             otp: OtpState::new(),
             otp_wish: WindowWish::None,
+            auto: AutoOtp::new(),
+            totp_clock: deps.totp_clock,
             notifier: deps.notifier,
             gate: Gate::new(),
             connect_click: None,
@@ -394,11 +420,7 @@ impl Controller {
             },
             UiMsg::State(state) => self.on_tunnel_state(state, now, wall_now),
             UiMsg::ProbeDone(click, outcome) => {
-                let ended = match &outcome {
-                    ProbeOutcome::Pin { .. } => ConnectOutcome::AwaitingTrust,
-                    ProbeOutcome::Ended(o) => *o,
-                };
-                self.on_click_outcome(click, ended);
+                self.on_click_outcome(click, probe_ended(&outcome));
                 self.on_probe_done(click, outcome, now)
             }
             UiMsg::Notice(notice) => {
@@ -466,8 +488,12 @@ impl Controller {
                 Vec::new()
             }
             UiMsg::OtpRequested { profile_id, label } => {
-                self.on_otp_requested(profile_id, label, now);
-                Vec::new()
+                let fx = self.auto.on_requested(profile_id, label, now);
+                self.run_auto(fx)
+            }
+            UiMsg::TotpDone { attempt, outcome } => {
+                let fx = self.auto.on_done(attempt, outcome);
+                self.run_auto(fx)
             }
             UiMsg::Otp(msg) => {
                 let fx = self.otp.update(msg);
@@ -488,9 +514,10 @@ impl Controller {
         control
     }
 
-    /// A Tunnel state: to the Reconnect policy driver, the password prompt, the code dialog,
-    /// the menu model and the trust flow, in that order.
+    /// A Tunnel state: to the auto-answer state (task 019), the Reconnect policy driver, the
+    /// password prompt, the code dialog, the menu model and the trust flow, in that order.
     fn on_tunnel_state(&mut self, state: TunnelState, now: Instant, wall_now: u64) -> Vec<Effect> {
+        self.auto.on_state(&state);
         let first = !self.seen_state;
         self.seen_state = true;
         self.drive(DriverMsg::State {
@@ -508,6 +535,7 @@ impl Controller {
 
     /// The Helper went down: the menu model, the password prompt and the code dialog learn it.
     fn on_helper_down(&mut self, now: Instant) {
+        self.auto.on_helper_down();
         self.model.on_helper_down();
         let fx = self.prompt.on_helper_down();
         self.run_prompt(fx);
@@ -578,6 +606,40 @@ impl Controller {
                 }
             }
         }
+    }
+
+    /// Runs the auto-answer state's effects (task 019): `ReadTotp` spawns `totp_task` on the
+    /// runtime (with no runtime it ends at once as `SendFailed`); `Dialog` opens 018's dialog.
+    /// Returns no menu effect.
+    fn run_auto(&mut self, effects: Vec<AutoEffect>) -> Vec<Effect> {
+        for effect in effects {
+            match effect {
+                AutoEffect::ReadTotp { profile_id, token } => {
+                    if let Some(runtime) = &self.runtime {
+                        spawn_traced(
+                            runtime.handle(),
+                            totp_task(TotpJob {
+                                profile_id,
+                                token,
+                                store: Arc::clone(&self.store),
+                                socket: self.socket.clone(),
+                                clock: Arc::clone(&self.totp_clock),
+                                sink: Arc::clone(&self.sink),
+                            }),
+                        );
+                    } else {
+                        let fx = self.auto.on_done(token.attempt(), TotpOutcome::SendFailed);
+                        let _ = self.run_auto(fx);
+                    }
+                }
+                AutoEffect::Dialog {
+                    profile_id,
+                    label,
+                    requested_at,
+                } => self.on_otp_requested(profile_id, label, requested_at),
+            }
+        }
+        Vec::new()
     }
 
     /// The password prompt's view, while it is open (task 012).
@@ -925,6 +987,9 @@ impl Controller {
                     let choice = self.desktop.ask_quit();
                     // Leaving drops the code dialog (task 018) and the password prompt (and any
                     // password it holds) at once.
+                    if choice != QuitChoice::Cancel {
+                        self.auto.on_quit();
+                    }
                     if choice != QuitChoice::Cancel && self.otp.profile().is_some() {
                         self.otp.on_quit();
                         self.otp_wish = WindowWish::Close;
@@ -954,6 +1019,8 @@ impl Controller {
                         let _ = state.on_agent_quit();
                         self.window_wish = WindowWish::Close;
                     }
+                    // Quit disarms an automatic answer in flight (task 019).
+                    self.auto.on_quit();
                     // Quit drops the code dialog (task 018); the Helper times out at 60 s.
                     if self.otp.profile().is_some() {
                         self.otp.on_quit();
@@ -1207,6 +1274,7 @@ impl Controller {
         self.settings = None;
         self.prompt.on_quit();
         self.otp.on_quit();
+        self.auto.on_quit();
         if let Some(worker) = self.worker.take() {
             let _ = worker.finish();
         }

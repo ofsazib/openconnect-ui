@@ -55,6 +55,7 @@ const fn outcome_of_read(e: CredentialError) -> ConnectOutcome {
         CredentialError::AccessDenied => ConnectOutcome::Notice(Notice::KeychainDenied),
         CredentialError::InvalidInput(_)
         | CredentialError::InvalidCookie(_)
+        | CredentialError::InvalidTotp
         | CredentialError::Other(_) => ConnectOutcome::Notice(Notice::KeychainError),
     }
 }

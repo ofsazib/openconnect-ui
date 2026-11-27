@@ -15,6 +15,9 @@
 
 #[forbid(unsafe_code)]
 pub mod cli;
+#[cfg(feature = "perf-selftest")]
+#[forbid(unsafe_code)]
+pub mod perf_selftest;
 mod platform;
 #[forbid(unsafe_code)]
 pub mod profiles;

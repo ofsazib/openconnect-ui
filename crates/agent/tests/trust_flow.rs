@@ -162,6 +162,7 @@ fn harness(seed: &[(&str, &str, Option<&str>)]) -> (H, Vec<ProfileId>) {
         monitors: Vec::new(),
         suspend_wait: Duration::from_secs(10),
         notifier: notifier::RecordingNotifier::new(notifier::Mode::Grant).boxed(),
+        totp_clock: std::sync::Arc::new(agent::runtime::totp::SystemTotpClock),
         launcher: launcher::FakeLauncher::new(),
         sso_deadline: std::time::Duration::from_secs(300),
     })

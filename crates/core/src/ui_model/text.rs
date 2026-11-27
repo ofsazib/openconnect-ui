@@ -150,6 +150,7 @@ pub const fn save_note_text(e: CredentialError) -> &'static str {
         CredentialError::NotFound
         | CredentialError::InvalidInput(_)
         | CredentialError::InvalidCookie(_)
+        | CredentialError::InvalidTotp
         | CredentialError::Other(_) => "Password not saved: Keychain error",
     }
 }

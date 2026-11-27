@@ -272,6 +272,22 @@ impl CredentialStore for TestStore {
     fn delete_cookie(&self, i: ProfileId) -> Result<(), CredentialError> {
         self.inner.delete_cookie(i)
     }
+    fn get_totp(&self, i: ProfileId) -> Result<ocui_core::totp::TotpSecret, CredentialError> {
+        self.inner.get_totp(i)
+    }
+    fn set_totp(
+        &self,
+        i: ProfileId,
+        t: &ocui_core::totp::TotpSecret,
+    ) -> Result<(), CredentialError> {
+        self.inner.set_totp(i, t)
+    }
+    fn delete_totp(&self, i: ProfileId) -> Result<(), CredentialError> {
+        self.inner.delete_totp(i)
+    }
+    fn has_totp(&self, i: ProfileId) -> Result<bool, CredentialError> {
+        self.inner.has_totp(i)
+    }
 }
 
 struct NoDesktop;
@@ -409,6 +425,7 @@ fn harness_launcher(
         suspend_wait,
         login_item: Arc::new(NoLoginItem),
         notifier: notifier.boxed(),
+        totp_clock: std::sync::Arc::new(agent::runtime::totp::SystemTotpClock),
         launcher: launcher.clone(),
         sso_deadline: std::time::Duration::from_secs(300),
     })

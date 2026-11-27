@@ -69,7 +69,7 @@
 //! | `CookieFirst`, `get_cookie` → `Ok` | `Secret::Cookie` |
 //! | `CookieFirst`, `get_cookie` → `NotFound` / `InvalidCookie` | `SignInNeeded`, no socket |
 //! | `CookieFirst`, `get_cookie` → `Locked` / `AccessDenied` | `KeychainLocked` / `KeychainDenied`, no socket |
-//! | `CookieFirst`, `get_cookie` → `InvalidInput` / `Other`, or a blocking read failed | `Failed(KeychainError)`, no socket |
+//! | `CookieFirst`, `get_cookie` → `InvalidInput` / `InvalidTotp` / `Other`, or a blocking read failed | `Failed(KeychainError)`, no socket |
 //! | `Password` (after `CookieRejected`) | `SignInNeeded`, no Keychain call, no socket |
 //!
 //! Sleep, wake and network (task 014). The driver keeps the last Tunnel state and a
@@ -635,6 +635,7 @@ pub const fn outcome_of_read(e: CredentialError) -> AttemptOutcome {
         CredentialError::AccessDenied => AttemptOutcome::KeychainDenied,
         CredentialError::InvalidInput(_)
         | CredentialError::InvalidCookie(_)
+        | CredentialError::InvalidTotp
         | CredentialError::Other(_) => AttemptOutcome::Failed(FailKind::KeychainError),
     }
 }
@@ -707,9 +708,9 @@ pub const fn sso_outcome_of_read(e: CredentialError) -> AttemptOutcome {
         }
         CredentialError::Locked => AttemptOutcome::KeychainLocked,
         CredentialError::AccessDenied => AttemptOutcome::KeychainDenied,
-        CredentialError::InvalidInput(_) | CredentialError::Other(_) => {
-            AttemptOutcome::Failed(FailKind::KeychainError)
-        }
+        CredentialError::InvalidInput(_)
+        | CredentialError::InvalidTotp
+        | CredentialError::Other(_) => AttemptOutcome::Failed(FailKind::KeychainError),
     }
 }
 
