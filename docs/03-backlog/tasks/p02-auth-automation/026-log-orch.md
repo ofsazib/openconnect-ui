@@ -17,6 +17,8 @@ task: 026 · branch: task/026-per-profile-dns-servers-and-search-domains · secu
 | 2026-11-27 12:58 | 2    | task-reviewer (Opus, plan, resumed)     | plan review: PASS                  | 2m       | 026-log-rev-r1-plan2.md   |         | F1–F4 closed; note: dangling `same` label in Doc-fixes table, fixed by orchestrator                                         |
 | 2026-11-27 13:40 | 3    | task-implementer (Opus, build, resumed) | green (known KF-003, KF-004)       | 42m      | 026-log-imp-r1.md         | ecae096 | 593 tests pass                                                                                                              |
 | 2026-11-27 13:40 | 4    | orchestrator                            | pre-review: continue               |          |                           |         | origin/dev not moved; security pass triggered (root wrapper inputs, guard changes)                                          |
+| 2026-11-27 13:50 | 4    | task-reviewer (Opus, normal)            | PASS                               | 5m       | 026-log-rev-r1.md         |         | no blocking findings                                                                                                        |
+| 2026-11-27 13:50 | 4    | task-reviewer (Opus, security)          | PASS                               |          | 026-log-rev-r1-sec.md     |         | no blocking findings                                                                                                        |
 
 ## Decisions
 
@@ -24,6 +26,12 @@ task: 026 · branch: task/026-per-profile-dns-servers-and-search-domains · secu
 - 2026-11-27 12:32 — plan review trigger: estimate 3 ≥ 3 fired (also a selection/classification rule: DNS server/domain refusal classes) — plan review: yes
 - 2026-11-27 12:46 — claims-scan lines on the two task-doc replacements (§2 wrapper, §14 vpnc-script) cleared by the plan reviewer's vpnc-script line evidence (630, 667/687, 712, 945, 1061, 1126)
 - 2026-11-27 12:58 — plan re-check note (Doc-fixes row label `same`) — accept: label replaced with the task-doc path by the orchestrator
+- 2026-11-27 13:50 — note (normal): DnsInput Debug prints raw mode string — accept: same as 025 RoutingInput, not personal data
+- 2026-11-27 13:50 — note (normal): vpnc-script adds search domains as SupplementalMatchDomains — accept: Known limit 1 still holds with OverridePrimary; QA sees it in scutil --dns
+- 2026-11-27 13:50 — note (normal): FR-NET-002 register row still Planned — accept: orchestrator updates it at step 6b
+- 2026-11-27 13:50 — note (security): DnsEnv/ProfileEnv Debug prints server/domain values — accept: not secrets, not formatted outside tests, same as 025 RoutingEnv
+- 2026-11-27 13:50 — note (security): IPv6 like `1::` accepted — accept: closed reserved list, Known limit 6
+- 2026-11-27 13:50 — KF-003 (core boundaries quick-xml) still red on origin/dev, tracking task `needed` — needs a task
 
 ## Related logs
 
