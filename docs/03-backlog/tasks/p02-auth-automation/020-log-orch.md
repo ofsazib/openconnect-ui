@@ -23,6 +23,7 @@ task: 020 · branch: task/020-single-sign-on-through-the-default-browser-anyconn
 | 2026-11-27 09:53 | 4 | task-reviewer (Opus, normal) | FAIL | 35m | 020-log-rev-r1.md | | F1 no-pin trust-then-sign-in untested (test-only); F2 [process] plan test names |
 | 2026-11-27 09:55 | 4 | task-reviewer (Opus, security) | FAIL | 36m | 020-log-rev-r1-sec.md | | F1 threat model not updated: gateway-chosen URL via /usr/bin/open; 127.0.0.1:29786 listener |
 | 2026-11-27 09:58 | 5 | orchestrator | process fix applied; status Changes Requested | | 020-log-proc-r1.md | | round 2: small |
+| 2026-11-27 09:59 | 2 | orchestrator | round 2 status In Progress; pre-review: continue | | | | |
 
 ## Decisions
 
