@@ -15,6 +15,8 @@ task: 025 · branch: task/025-per-profile-split-tunnel-and-extra-routes-through-
 | 2026-11-27 10:23 | 2 | orchestrator | plan review wording applied | | 025-log-plan.md, task doc | | F4, F5 + implementer's accepted task-doc fixes (child env, reserved list, Known limits 4–14) |
 | 2026-11-27 10:24 | 2 | task-implementer (Opus, build, resumed) | plan | 1m | 025-log-plan.md | c7a4e9f | plan review fix: F1, F2, F3 |
 | 2026-11-27 10:26 | 2 | task-reviewer (Opus, plan, resumed) | plan review: PASS (with edits) | 1m | 025-log-rev-r1-plan2.md | | F1–F5 closed; wording F6 (T30a order) applied by orchestrator |
+| 2026-11-27 12:19 | 3 | task-implementer (Opus, build, resumed) | green (known KF-003, KF-004; perf flake rerun green) | 1h 53m | 025-log-imp-r1.md | c7381b2 | |
+| 2026-11-27 12:19 | 4 | orchestrator | pre-review: continue | | | | origin/dev not moved; security pass triggered (root script, guard changes) |
 
 ## Decisions
 
@@ -27,5 +29,6 @@ task: 025 · branch: task/025-per-profile-split-tunnel-and-extra-routes-through-
 
 - 025-log-rev-r1-plan.md
 - 025-log-rev-r1-plan2.md
+- 025-log-imp-r1.md
 - 025-log-plan.md
 - 025-log-usage.md
