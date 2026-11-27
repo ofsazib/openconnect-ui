@@ -15,6 +15,8 @@ task: 026 · branch: task/026-per-profile-dns-servers-and-search-domains · secu
 | 2026-11-27 12:57 | 2    | task-implementer (Opus, build, resumed) | plan                               | 10m      | 026-log-plan.md           | f186b99 | plan review fix: F1 (D1 option c)                                                                                           |
 | 2026-11-27 12:57 | 2    | orchestrator                            | task doc §8 Known limits 3–7 added |          | task doc                  |         | from the plan's Doc-fixes row                                                                                               |
 | 2026-11-27 12:58 | 2    | task-reviewer (Opus, plan, resumed)     | plan review: PASS                  | 2m       | 026-log-rev-r1-plan2.md   |         | F1–F4 closed; note: dangling `same` label in Doc-fixes table, fixed by orchestrator                                         |
+| 2026-11-27 13:40 | 3    | task-implementer (Opus, build, resumed) | green (known KF-003, KF-004)       | 42m      | 026-log-imp-r1.md         | ecae096 | 593 tests pass                                                                                                              |
+| 2026-11-27 13:40 | 4    | orchestrator                            | pre-review: continue               |          |                           |         | origin/dev not moved; security pass triggered (root wrapper inputs, guard changes)                                          |
 
 ## Decisions
 
