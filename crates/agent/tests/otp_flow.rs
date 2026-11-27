@@ -406,8 +406,9 @@ fn code_needed_notice_only_when_not_in_front() {
         profile_id: stranger,
         label: OtpLabel::from_line(b"Verification code: ").unwrap(),
     });
+    // Task 020 (D15): an id not in the list gets the dialog path at once (no automatic answer,
+    // no `TotpDone`); its notice renders nothing.
     h.pump_until(|m| matches!(m, UiMsg::OtpRequested { .. }));
-    h.pump_until(|m| matches!(m, UiMsg::TotpDone { .. }));
     assert_eq!(h.notifier.posts().len(), 1);
     h.shutdown();
 }

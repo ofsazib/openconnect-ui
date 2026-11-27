@@ -199,8 +199,13 @@ pub struct FormEdit<'a> {
 
 impl<'a> FormEdit<'a> {
     /// Splits `form` into its fields: text fields editable when `fields`, the password when
-    /// `password`.
-    pub(super) fn new(form: &'a mut FormBuffers, fields: bool, password: bool) -> Self {
+    /// `password`, the TOTP secret when `totp`.
+    pub(super) fn new(
+        form: &'a mut FormBuffers,
+        fields: bool,
+        password: bool,
+        totp_on: bool,
+    ) -> Self {
         let FormBuffers {
             fields: f,
             remember,
@@ -228,7 +233,7 @@ impl<'a> FormEdit<'a> {
             } else {
                 Secret::Show(typed)
             },
-            totp: if fields {
+            totp: if totp_on {
                 Secret::Edit(totp)
             } else {
                 Secret::Show(totp)
@@ -255,8 +260,8 @@ pub struct ValidForm {
 
 /// Checks every field through its own 001 constructor (the password through 004's rule when
 /// Remember is on, something was typed and the Authentication choice is `Password`, and a typed
-/// TOTP secret through [`crate::totp::parse_input`]), collecting every refusal in field order.
-/// An SSO form never yields a password (task 020).
+/// TOTP secret through [`crate::totp::parse_input`] when the choice is `Password`), collecting
+/// every refusal in field order. An SSO form never yields a password or a TOTP secret (task 020).
 ///
 /// # Errors
 ///
@@ -321,7 +326,7 @@ pub fn validate(form: &FormBuffers) -> Result<ValidForm, Vec<(FormField, &'stati
     } else {
         None
     };
-    let totp = if form.totp.is_empty() {
+    let totp = if f.auth == Auth::Sso || form.totp.is_empty() {
         None
     } else {
         match parse_input(form.totp.as_str()) {
@@ -374,8 +379,8 @@ pub enum KeychainPlan {
         /// The username before the Save.
         old: Username,
     },
-    /// Delete the password of `old`; the Session cookie stays (task 020: a Profile switched
-    /// from `Password` to `Sso`, 011's Forget path for the password only).
+    /// Delete the password of `old` and the Profile's TOTP secret; the Session cookie stays
+    /// (task 020: a Profile switched from `Password` to `Sso`).
     Forget {
         /// The username before the Save.
         old: Username,
@@ -430,8 +435,9 @@ impl KeychainPlan {
 
 /// The Keychain plan of a Save whose Authentication choice is `Sso` (task 020; closed table): an
 /// existing Profile whose saved `auth` is `Password` → [`KeychainPlan::Forget`] of its saved
-/// username (the password goes, the Session cookie stays); every other case (a new Profile, or
-/// one already `Sso`) → [`KeychainPlan::Keep`]. No password is ever stored for an SSO Profile.
+/// username (the password and the TOTP secret go, the Session cookie stays); every other case (a
+/// new Profile, or one already `Sso`) → [`KeychainPlan::Keep`]. No password or TOTP secret is
+/// ever stored for an SSO Profile.
 #[must_use]
 pub fn sso_keychain_plan(old: Option<&Username>, saved: Option<Auth>) -> KeychainPlan {
     match (old, saved) {

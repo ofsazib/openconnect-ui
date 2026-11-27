@@ -800,17 +800,20 @@ mod tests {
 
     /// T41 (task 020, accessibility): the Authentication choice is two labelled radio buttons;
     /// `Single sign-on (browser)` is disabled with the note for `gp`; choosing it sends `SetAuth`
-    /// and hides the password rows.
+    /// and hides the password rows and 019's TOTP rows (T45, D14).
     #[test]
     fn authentication_choice_is_labelled() {
         use ocui_core::profile::Protocol;
-        let ui1 = opened(&[profile(P1, "Work")], P1, PasswordStatus::Stored);
+        let list = [profile(P1, "Work")];
+        let ui1 = opened_totp(&list, P1, PasswordStatus::Stored, TotpStatus::Stored);
         let mut h = harness(ui1);
         let pw = h.get_by_label("Authentication: Password");
         assert_eq!(pw.accesskit_node().role(), Role::RadioButton);
         let sso = h.get_by_label("Authentication: Single sign-on (browser)");
         assert!(!sso.accesskit_node().is_disabled());
         assert!(h.query_by_label("Remember password").is_some());
+        assert!(h.query_by_label("TOTP secret").is_some());
+        assert!(h.query_by_label("Remove TOTP").is_some());
         sso.click();
         h.run();
         h.run();
@@ -818,6 +821,8 @@ mod tests {
         assert_eq!(h.state().state.form().fields.auth, Auth::Sso);
         assert!(h.query_by_label("Remember password").is_none());
         assert!(h.query_by_label("Forget password").is_none());
+        assert!(h.query_by_label("TOTP secret").is_none());
+        assert!(h.query_by_label("Remove TOTP").is_none());
         assert!(
             h.root()
                 .children_recursive()
@@ -867,7 +872,7 @@ mod tests {
         h.run();
         assert_eq!(focused_label(&h), "Name");
         let mut order = Vec::new();
-        for _ in 0..13 {
+        for _ in 0..15 {
             h.key_press(Key::Tab);
             h.run();
             order.push(focused_label(&h));

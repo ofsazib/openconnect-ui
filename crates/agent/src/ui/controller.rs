@@ -72,8 +72,10 @@
 //! fresh click id ([`UiModel::otp_cancel`]) and no `UserDisconnect` to the driver or the keeper;
 //! every Tunnel state, the Helper going down, each Settings result and Quit reach it.
 //!
-//! Task 019: `UiMsg::OtpRequested` goes first to the auto-answer state
-//! ([`ocui_core::otp_auto::AutoOtp`]). For a Profile not in its manual round it spawns
+//! Task 019: `UiMsg::OtpRequested` for a Profile listed with `Auth::Password` goes first to the
+//! auto-answer state ([`ocui_core::otp_auto::AutoOtp`]); for an SSO Profile or an id not in the
+//! list it opens the dialog at once and reads no TOTP secret (task 020). For a Profile not in
+//! its manual round it spawns
 //! `totp_task` on the runtime (the Keychain read on the blocking pool, the code, the 0–3 s wait
 //! and the `ProvideOtp`), with no notice and no dialog; `UiMsg::TotpDone` reports how it ended.
 //! The dialog path above runs for a Profile in its manual round, and after an answer that could
@@ -488,8 +490,7 @@ impl Controller {
                 Vec::new()
             }
             UiMsg::OtpRequested { profile_id, label } => {
-                let fx = self.auto.on_requested(profile_id, label, now);
-                self.run_auto(fx)
+                self.on_otp_request(profile_id, label, now)
             }
             UiMsg::TotpDone { attempt, outcome } => {
                 let fx = self.auto.on_done(attempt, outcome);
@@ -604,6 +605,33 @@ impl Controller {
                     let effects = self.model.otp_cancel(profile_id);
                     let _ = self.run(effects, now);
                 }
+            }
+        }
+    }
+
+    /// A code request (task 019, routed by task 020's D15): the automatic answer only for a
+    /// Profile listed with `Auth::Password`; an SSO Profile or an id not in the list gets 018's
+    /// dialog at once, with no Keychain read.
+    fn on_otp_request(
+        &mut self,
+        profile_id: ProfileId,
+        label: OtpLabel,
+        now: Instant,
+    ) -> Vec<Effect> {
+        let auth = self
+            .profiles
+            .iter()
+            .find(|p| p.id() == profile_id)
+            .map(|p| p.fields().auth());
+        match auth {
+            Some(Auth::Password) => {
+                let fx = self.auto.on_requested(profile_id, label, now);
+                self.run_auto(fx)
+            }
+            Some(Auth::Sso) | None => {
+                tracing::info!(event = "totp_auto_skipped", profile_id = %profile_id);
+                self.on_otp_requested(profile_id, label, now);
+                Vec::new()
             }
         }
     }

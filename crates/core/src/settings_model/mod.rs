@@ -216,6 +216,8 @@ pub enum KeychainOp {
     RemoveOld,
     /// Deleting the Session cookie.
     RemoveCookie,
+    /// Deleting the TOTP secret of a Profile switched to SSO (task 020).
+    RemoveTotp,
 }
 
 /// How a Save's Keychain plan ended.
@@ -388,7 +390,7 @@ pub enum SettingsMsg {
     DeleteClicked,
     /// `Forget password`.
     ForgetClicked,
-    /// `Remove TOTP` (task 019).
+    /// `Remove TOTP` (task 019; off for an SSO form, task 020).
     RemoveTotpClicked,
     /// The fingerprint's `Clear`.
     ClearFingerprint,
@@ -537,9 +539,9 @@ pub struct SettingsView {
     pub prompt: Option<PromptView>,
     /// The password field's placeholder.
     pub password_hint: Option<&'static str>,
-    /// The TOTP secret field (task 019).
+    /// The TOTP secret field (task 019; off for an SSO form, task 020).
     pub totp: bool,
-    /// `Remove TOTP` (task 019).
+    /// `Remove TOTP` (task 019; off for an SSO form, task 020).
     pub remove_totp: bool,
     /// The TOTP secret field's placeholder (`••••••` while one is stored).
     pub totp_hint: Option<&'static str>,
@@ -872,13 +874,15 @@ impl SettingsState {
 
     /// The editor's buffers as the renderer gets them ([`FormEdit`]): the text fields are
     /// editable only while the view's `fields` flag is on, the password only while its
-    /// `password` flag is on (the same two functions decide both); the import sheet's buffers
+    /// `password` flag is on, the TOTP secret only while its `totp` flag is on (the same
+    /// functions decide both); the import sheet's buffers
     /// (while it is open) only while no job runs.
     pub fn edit(&mut self) -> FormEdit<'_> {
         let fields = self.fields_enabled();
         let password = self.password_enabled();
+        let totp = self.password_rows();
         let controls = !self.busy;
-        let mut edit = FormEdit::new(&mut self.form, fields, password);
+        let mut edit = FormEdit::new(&mut self.form, fields, password, totp);
         edit.import = self.import.as_mut().map(|s| s.edit(controls));
         edit
     }
@@ -906,6 +910,7 @@ impl SettingsState {
             self.form.fields.auth = a;
             if a == Auth::Sso {
                 self.form.password.clear();
+                self.form.totp.clear();
             }
         }
     }
@@ -929,10 +934,20 @@ impl SettingsState {
         }
     }
 
-    /// The password rows (`Remember password`, the password, `Forget password`) are shown and
-    /// enabled only while the fields are and the Authentication choice is `Password` (task 020).
+    /// The password rows (`Remember password`, the password, `Forget password`) and 019's TOTP
+    /// rows (the TOTP secret, `Remove TOTP`) are shown and enabled only while the fields are and
+    /// the Authentication choice is `Password` (task 020).
     fn password_rows(&self) -> bool {
         self.fields_enabled() && self.form.fields.auth == Auth::Password
+    }
+
+    /// `Remove TOTP`: a selected saved Profile with a TOTP status other than `NotStored`,
+    /// editable, whose choice is `Password` (task 020).
+    fn remove_totp_enabled(&self) -> bool {
+        self.editable()
+            && self.selected_id().is_some()
+            && self.form.fields.auth == Auth::Password
+            && self.totp_status != TotpStatus::NotStored
     }
 
     /// `Forget password`: asks to confirm while a password may be stored and the Authentication
@@ -946,11 +961,11 @@ impl SettingsState {
         }
     }
 
-    /// `Remove TOTP` (task 019): asks to confirm while a TOTP secret may be stored.
+    /// `Remove TOTP` (task 019; off for an SSO form, task 020). asks to confirm while a TOTP secret may be stored and the
+    /// Authentication choice is `Password` (task 020).
     fn on_remove_totp_clicked(&mut self) {
         if let Some(id) = self.selected_id()
-            && self.editable()
-            && self.totp_status != TotpStatus::NotStored
+            && self.remove_totp_enabled()
         {
             self.prompt = Some(Prompt::ConfirmRemoveTotp(id));
         }
@@ -1615,10 +1630,8 @@ impl SettingsState {
             note: (existing.is_some() && existing == self.active).then_some(text::ACTIVE_NOTE),
             prompt,
             password_hint: (self.status == PasswordStatus::Stored).then_some(text::STORED_HINT),
-            totp: fields,
-            remove_totp: editable
-                && existing.is_some()
-                && self.totp_status != TotpStatus::NotStored,
+            totp: self.password_rows(),
+            remove_totp: self.remove_totp_enabled(),
             totp_hint: (self.totp_status == TotpStatus::Stored).then_some(text::TOTP_STORED_HINT),
             import: editable && !at_cap,
             import_tooltip: at_cap.then_some(text::IMPORT_AT_CAP),
@@ -1662,6 +1675,7 @@ pub fn keychain_banner(op: KeychainOp, error: CredentialError) -> String {
                 .to_owned();
         }
         KeychainOp::RemoveCookie => "Saved session not removed",
+        KeychainOp::RemoveTotp => "TOTP secret not removed",
     };
     format!("{what}: {}", text::keychain_error_text(error))
 }

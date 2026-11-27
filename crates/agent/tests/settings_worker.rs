@@ -1367,20 +1367,63 @@ fn save_keeps_the_stored_pin_unless_clear() {
     assert_eq!(pin_of(&repo, id), None);
 }
 
-/// T40 (§8, task 020): `Forget { old }` (a Profile switched to SSO) deletes the password of the
-/// old username only; the Session cookie stays; `NotFound` counts as done.
+/// T40 / T47 (§8, task 020): `Forget { old }` (a Profile switched to SSO) deletes the password of
+/// the old username and the Profile's TOTP secret; the Session cookie stays; `NotFound` counts as
+/// done.
 #[test]
 fn forget_deletes_password_keeps_cookie() {
     let mut repo = TempRepo::new();
     let id = repo.seed("Work", "alice");
     let creds = Recording::new();
     creds.inner.set(id, &u("alice"), &pw("old")).unwrap();
+    creds.inner.set_totp(id, &totp()).unwrap();
     creds
         .inner
         .set_cookie(id, &SessionCookie::from_bytes(b"ck").unwrap())
         .unwrap();
     let mut core = WorkerCore::new();
-    let job = |old: &str| Job::Save {
+    let r = core.run(sso_forget(id, "alice"), &mut repo, creds.as_ref());
+    assert_eq!(
+        creds.take_log(),
+        [
+            call("delete", id, Some("alice")),
+            call("delete_totp", id, None),
+            call("has_password", id, Some("carol")),
+            call("has_totp", id, None),
+        ]
+    );
+    let Outcome::Saved { keychain, totp, .. } = r.outcome else {
+        panic!("{:?}", r.outcome)
+    };
+    assert_eq!(keychain, KeychainOutcome::Done);
+    assert_eq!(
+        totp,
+        TotpSave {
+            status: TotpStatus::NotStored,
+            failed: None
+        }
+    );
+    assert!(creds.inner.get(id, &u("alice")).is_err());
+    assert_eq!(creds.inner.has_totp(id), Ok(false));
+    assert!(creds.inner.get_cookie(id).is_ok(), "the cookie stays");
+    assert_eq!(
+        repo.list()[0].fields().auth(),
+        ocui_core::profile::Auth::Sso
+    );
+    let r = core.run(sso_forget(id, "alice"), &mut repo, creds.as_ref());
+    assert!(matches!(
+        r.outcome,
+        Outcome::Saved {
+            keychain: KeychainOutcome::Done,
+            ..
+        }
+    ));
+    assert_eq!(core.stale(), Vec::<StaleItem>::new());
+}
+
+/// The Save of a Profile switched to SSO (`carol` after the switch).
+fn sso_forget(id: ProfileId, old: &str) -> Job {
+    Job::Save {
         target: SaveTarget::Existing(id),
         input: ProfileInput {
             auth: Some("sso".into()),
@@ -1389,36 +1432,78 @@ fn forget_deletes_password_keeps_cookie() {
         keychain: KeychainPlan::Forget { old: u(old) },
         fingerprint: FingerprintPlan::Keep,
         totp: None,
-    };
-    let r = core.run(job("alice"), &mut repo, creds.as_ref());
-    assert_eq!(
-        creds.take_log(),
-        [
-            call("delete", id, Some("alice")),
-            call("has_password", id, Some("carol"))
-        ]
+    }
+}
+
+/// T48 (§8, task 020): a failed TOTP delete of the switch to SSO is reported
+/// (`Failed { RemoveTotp }`) and kept on the retry list; the next Save retries it while the
+/// Profile is SSO, and drops it with no Keychain call once the Profile is saved as Password
+/// again (a TOTP stored since is never deleted).
+#[test]
+fn forget_totp_failure_reported_and_retried_only_while_sso() {
+    for e in [CredentialError::Locked, CredentialError::AccessDenied] {
+        let mut repo = TempRepo::new();
+        let id = repo.seed("Work", "alice");
+        let creds = Recording::new();
+        creds.inner.set_totp(id, &totp()).unwrap();
+        creds.fail("delete_totp", e);
+        let mut core = WorkerCore::new();
+        let r = core.run(sso_forget(id, "alice"), &mut repo, creds.as_ref());
+        let Outcome::Saved { keychain, totp, .. } = r.outcome else {
+            panic!("{:?}", r.outcome)
+        };
+        assert_eq!(
+            keychain,
+            KeychainOutcome::Failed {
+                op: KeychainOp::RemoveTotp,
+                error: e
+            }
+        );
+        assert_eq!(totp.status, TotpStatus::Stored);
+        assert_eq!(core.stale(), [StaleItem::Totp(id)]);
+        // The next Save while the Profile is SSO retries the delete.
+        creds.heal();
+        let _ = creds.take_log();
+        let keep = Job::Save {
+            target: SaveTarget::Existing(id),
+            input: ProfileInput {
+                auth: Some("sso".into()),
+                ..input("Work", "carol")
+            },
+            keychain: KeychainPlan::Keep,
+            fingerprint: FingerprintPlan::Keep,
+            totp: None,
+        };
+        let _ = core.run(keep, &mut repo, creds.as_ref());
+        assert_eq!(creds.take_log()[0], call("delete_totp", id, None), "{e:?}");
+        assert!(core.stale().is_empty(), "{e:?}");
+        assert_eq!(creds.inner.has_totp(id), Ok(false));
+    }
+    // Saved back as Password: that Save's retry still runs while the Profile is SSO (it fails
+    // again); the next Save finds it Password and drops the entry without a Keychain call.
+    let mut repo = TempRepo::new();
+    let id = repo.seed("Work", "alice");
+    let creds = Recording::new();
+    creds.fail("delete_totp", CredentialError::Locked);
+    let mut core = WorkerCore::new();
+    let _ = core.run(sso_forget(id, "alice"), &mut repo, creds.as_ref());
+    assert_eq!(core.stale(), [StaleItem::Totp(id)]);
+    let _ = core.run(
+        save(Some(id), "Work", "carol", KeychainPlan::Keep),
+        &mut repo,
+        creds.as_ref(),
     );
-    assert!(matches!(
-        r.outcome,
-        Outcome::Saved {
-            keychain: KeychainOutcome::Done,
-            ..
-        }
-    ));
-    assert!(creds.inner.get(id, &u("alice")).is_err());
-    assert!(creds.inner.get_cookie(id).is_ok(), "the cookie stays");
-    assert_eq!(
-        repo.list()[0].fields().auth(),
-        ocui_core::profile::Auth::Sso
+    assert_eq!(core.stale(), [StaleItem::Totp(id)]);
+    let _ = creds.take_log();
+    let _ = core.run(
+        save_totp(Some(id), "Work", "carol"),
+        &mut repo,
+        creds.as_ref(),
     );
-    let r = core.run(job("alice"), &mut repo, creds.as_ref());
-    assert!(matches!(
-        r.outcome,
-        Outcome::Saved {
-            keychain: KeychainOutcome::Done,
-            ..
-        }
-    ));
+    assert_eq!(core.stale(), Vec::<StaleItem>::new());
+    let log = creds.take_log();
+    assert!(!log.iter().any(|c| c.starts_with("delete_totp")), "{log:?}");
+    assert_eq!(creds.inner.has_totp(id), Ok(true), "the new TOTP stays");
 }
 
 // ---- Task 019 T26–T32: the TOTP secret's worker steps. ----
