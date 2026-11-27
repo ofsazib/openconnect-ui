@@ -76,3 +76,71 @@ helper: `platform/openconnect.rs`, `tunnel/tests.rs`; docs:
 | task doc rows (orchestrator-owned) | as planned in the plan's _Doc fixes_: §2 step 2 `(8 tokens)`; §2 step 4 (D6, D7, D8); §8b Guard 2 allow-list; AC1 (no write at load); AC5 (no notice); §2 Settings (D11); §2 Reconnect (D9); §9b (019 rows; now merged); §8 Known limits 4–15 |
 | red → green | tests were written in the same pass as the code; the three mutation rows in _Commands run_ show T12, T26 and T44 failing without their mechanism |
 | state-matrix rows changed | sign-in row wins over `Down` (T30); `Cancel sign-in` disabled while a Quit waits (T30) |
+
+## Build after the 019 merge (round 1, continued)
+
+run: quick
+
+### Commands run
+
+| command | exit | SHA |
+| --- | --- | --- |
+| `git fetch origin && git merge origin/dev` (16 conflicted files resolved, both behaviours kept) | 0 after resolution | merge commit 2b7f4c1 |
+| `make x CMD="cargo nextest run -p agent --test totp_flow"` (T50 before the code: red at the "dialog opens at once" assert) | 100 (as expected) | a778ca8 + T50 uncommitted |
+| mutation: `StaleItem::Totp` `is_live` → `Password => false` → T48 fails (restored) | 100 (as expected) | f84e110 + mutation |
+| `make x CMD="cargo fmt --all --check && cargo clippy --workspace --all-targets --all-features -- -D warnings && cargo check --workspace --all-targets --no-default-features && cargo build -p ocui-test-support --bin fake-openconnect && cargo nextest run -p ocui-core … (488 tests) && cargo nextest run -p agent … + binary(totp_flow) (257 tests) && cargo test -p agent --test off_main_thread && cargo nextest run -p helper … (79 tests)"` (filters as in the first table, plus `otp_auto::`, `totp::`, `credentials::` and `binary(totp_flow)`), clean tree | 0 | f84e110 |
+| `node scripts/merge-recheck.mjs --pre-review` | 0 (`continue`, origin/dev not moved) | f84e110 |
+| `make security` | 2 | f84e110 |
+| `gitleaks git --no-banner --redact --exit-code 1 --log-opts="HEAD" .` (this branch's history only, 548 commits) | 0 (no leaks found) | f84e110 |
+| `node scripts/claims-scan.mjs` | 0 (93 lines) | f84e110 |
+
+Files edited. Merge 2b7f4c1 (conflict resolution and fixes the merge needed):
+`crates/{agent,core}/Cargo.toml`, `runtime/mod.rs` (`SignInStarted` + `TotpDone`),
+`ui/controller.rs` (`ControllerDeps` has `totp_clock`, `launcher`, `sso_deadline`; `probe_ended` pulled out
+for the line limit), `ui/tray.rs`, `ui/settings_view.rs` (019's TOTP rows moved into
+`password_rows`), `runtime/reconnect.rs` + `reconnect_tests.rs` (`InvalidTotp` in
+`sso_outcome_of_read` and its table), `runtime/settings_worker.rs` (`WorkerMsg::Job(Box<Job>)`,
+for clippy `large_enum_variant`), `settings_model/{form.rs,text.rs,mod.rs}` (Forget and Remove TOTP
+click handlers pulled out for the line limit), `app.md`, agent tests (`ControllerDeps` fields;
+`totp: None` on Job::Save; `totp_flow` gets the fake launcher). f84e110:
+`settings_model/{mod.rs,form.rs,totp_tests.rs}`, `runtime/settings_worker.rs`,
+`ui/{controller.rs,settings_view.rs}`, `tests/{settings_worker,totp_flow,otp_flow}.rs`. Plan:
+a778ca8 (plan fix) plus this commit (statuses).
+
+### Not run
+
+| what | why |
+| --- | --- |
+| preflight, test-related | run level quick |
+| `make security` exit 0 | only `gitleaks (commits)` fails: it scans every local ref and flags `generic-api-key` in `tests/it/ocserv/it-user.env` of commit a4466e6 (only on `task/016-…`, not in this branch's history). cargo audit, cargo deny, osv-scanner, semgrep and the gitleaks working-tree scan pass, and gitleaks over this branch's history finds nothing |
+| QA §11 (real SSO gateway) | human-run |
+
+### Class sweep
+
+| finding / pattern | class | siblings checked | fixed / tested |
+| --- | --- | --- | --- |
+| TOTP rows shown for SSO (D14) | Settings flags that depend on the Authentication choice | `grep -n "password_rows()\|fields_enabled()" crates/core/src/settings_model/mod.rs`: `remember`, `password`, `forget`, `totp`, `remove_totp`, `FormEdit` password and TOTP, `ForgetClicked`, `RemoveTotpClicked` all now use the `Password` choice | T39, T45, kittest T41 |
+| TOTP stored for SSO | every write of a TOTP secret | `grep -rn "set_totp" crates/agent/src` → only `settings_worker` `save`, fed by `validate` (`Password` arm only) | T46 |
+| TOTP left after the switch to SSO | `KeychainPlan::Forget` steps and the retry list | `StaleItem` `match`es (compiler: `retry`, `is_live`); `KeychainOp` `match` (compiler: `keychain_banner`) | T47, T48, T49 |
+| automatic TOTP answer for SSO (D15) | every TOTP read | `grep -rn "get_totp\|totp_task(" crates/agent/src` → only `totp_task`, spawned only from `run_auto`'s `ReadTotp`, which only `AutoOtp::on_requested` emits, which only `on_otp_request`'s `Some(Auth::Password)` arm calls (`on_done` emits only `Dialog`) | T50 (Password / SSO / not-listed rows) |
+| new `CredentialError::InvalidTotp` (019) | every `match` on `CredentialError` in 020 code | compiler: `sso_outcome_of_read` (the only one that failed to build); `cookies.rs` and `connect.rs` came from 019 | T26 row |
+
+### Notes
+
+| line | cleared by |
+| --- | --- |
+| `settings_worker.rs` module docs: `Forget { old }` → `delete(id, old)`, `delete_totp(id)`, the cookie stays | T47 (exact call log) |
+| `settings_worker.rs`: "the worker's TOTP calls are `has_totp`, `set_totp`, `delete_totp` (…) and `delete_all_for_profile`" | class sweep row 2 + `grep -n "creds\.\w*totp\|delete_all_for_profile" settings_worker.rs`; T31 `no_job_reads_totp` |
+| `settings_worker.rs`: `Totp(id)` is live while Profile `id` is listed with `Auth::Password`, "so a TOTP secret stored after a switch back to Password is never deleted" | T48 (second part: no `delete_totp` call once the Profile is Password; the Save that switches back runs its retry first, before its `set_totp`) + the mutation row |
+| `controller.rs` module and `on_otp_request` docs: automatic answer only for `Auth::Password`; SSO or not listed → dialog, no Keychain read | T50 |
+| `form.rs` `validate` docs: "An SSO form never yields a password or a TOTP secret" | T39, T46 |
+| `form.rs` `KeychainPlan::Forget` / `sso_keychain_plan` docs: password and TOTP go, cookie stays | T40, T47 |
+| `mod.rs` `password_rows` docs: five rows shown only for `Password` | T39, T45, T41 kittest |
+| `reconnect.rs` closed table row `InvalidInput` / `InvalidTotp` / `Other` → `Failed(KeychainError)` | T26 row |
+
+| note for the orchestrator | detail |
+| --- | --- |
+| behaviour change in 019's code | `otp_flow::code_needed_notice_only_when_not_in_front`: an `OtpRequested` for an id not in the list no longer runs an automatic answer (`TotpDone`) first; it goes straight to the dialog path (D15, deny by default). The test's assertion (no notice for that id) is unchanged; the `TotpDone` pump line is gone |
+| tab order test | `settings_view::tests::tab_order` now presses Tab 15 times (two Authentication radios from 020 plus 019's two TOTP rows); the expected list is unchanged |
+| task-doc fixes (orchestrator-owned) | as in the first _Notes_ table; plus §9b "018/019's rows are hidden for SSO Profiles": 018 has no Settings rows, so this is 019's TOTP rows only; §8 "(011's Forget path)": the switch uses `KeychainPlan::Forget { old }` (password of the old username + `delete_totp`), not 011's `Forget` job, which would also delete the cookie |
+| state-matrix / probe rows added | plan _Plan fix (019 merged)_ → _Threat & Probe (added rows)_ (3 rows, each with its test) |
