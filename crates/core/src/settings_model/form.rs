@@ -322,7 +322,9 @@ pub struct ValidForm {
 /// Remember is on, something was typed and the Authentication choice is `Password`, and a typed
 /// TOTP secret through [`crate::totp::parse_input`] when the choice is `Password`), collecting
 /// every refusal in field order. An SSO form never yields a password or a TOTP secret (task 020).
-/// The Routing section (task 025) is checked by [`validate_routing`].
+/// The Routing section (task 025): in `Only` mode each `include` row through [`Cidr::parse`]
+/// (no row → `IncludeList`); in `Server` mode the `include` rows are skipped and written as none;
+/// then each `extra` row; a row equal to an earlier checked row is `Duplicate`.
 ///
 /// # Errors
 ///
