@@ -1,6 +1,6 @@
 # 025 — orchestration log
 
-task: 025 · branch: task/025-per-profile-split-tunnel-and-extra-routes-through-the-apps-own-vpnc-script-wrapper · security_sensitive: true · started: 2026-11-27 10:06 · pr:
+task: 025 · branch: task/025-per-profile-split-tunnel-and-extra-routes-through-the-apps-own-vpnc-script-wrapper · security_sensitive: true · started: 2026-11-27 10:06 · pr: https://github.com/ofsazib/openconnect-ui/pull/33
 
 ## Timeline
 
@@ -20,6 +20,9 @@ task: 025 · branch: task/025-per-profile-split-tunnel-and-extra-routes-through-
 | 2026-11-27 12:29 | 4 | task-reviewer (Opus, normal) | PASS | 10m | 025-log-rev-r1.md | | D9 else branch confirmed by probe |
 | 2026-11-27 12:29 | 4 | task-reviewer (Opus, security) | FAIL (wording only) | 8m | 025-log-rev-r1-sec.md | | F1 [wording] wrapper header overstates OCUI_* unset |
 | 2026-11-27 12:31 | 5 | orchestrator | PASS with edits | | packaging/vpnc-wrapper.sh | | sec F1 replacement applied; claims-scan flags no line of it; sh -n ok |
+| 2026-11-27 12:31 | 6 | orchestrator | status In Review, archived, PR opened | | | 6fd105b | https://github.com/ofsazib/openconnect-ui/pull/33 |
+| 2026-11-27 12:30 | 6b | orchestrator | pre-mr: merge-as-is | | | | origin/dev not moved |
+| 2026-11-27 12:30 | 6b | orchestrator | status Merged to dev, register FR-NET-001 Implemented, auto-merged | | | | gh pr merge --match-head-commit |
 
 ## Decisions
 
