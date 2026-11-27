@@ -2,21 +2,25 @@
 //!
 //! Reading parses the text into toml's spanned table (`toml::de::DeTable`) and walks it against
 //! closed key lists: top level `schema_version` and `profile`; in each `[[profile]]` table the
-//! ten keys of [`PROFILE_KEYS`] (`schema_version = 3`), the nine of [`PROFILE_KEYS_V2`]
-//! (`schema_version = 2`) or the eight of [`PROFILE_KEYS_V1`] (`schema_version = 1`); a v1
-//! Profile gets `auth = "password"` (task 020) and a v1 or v2 Profile gets `routing` mode
-//! `server` with empty lists (task 025). A v3 Profile's `routing` value is a table (a
-//! `[profile.routing]` sub-table or an inline table) holding only the keys of [`ROUTING_KEYS`]:
-//! `mode` (a string), `include` and `extra` (arrays of strings); each is optional (absent:
-//! `server`, empty). Any other key fails with [`LoadError::UnknownKey`]. Values go
-//! through [`ProfileFields::parse`] and [`ProfileId::parse`]; a refused route entry is reported
-//! at its own line. Errors carry line numbers, field
+//! eleven keys of [`PROFILE_KEYS`] (`schema_version = 4`), the ten of [`PROFILE_KEYS_V3`]
+//! (`schema_version = 3`), the nine of [`PROFILE_KEYS_V2`] (`schema_version = 2`) or the eight
+//! of [`PROFILE_KEYS_V1`] (`schema_version = 1`); a v1 Profile gets `auth = "password"` (task
+//! 020), a v1 or v2 Profile gets `routing` mode `server` with empty lists (task 025) and a v1, v2
+//! or v3 Profile gets `dns` mode `server` with empty lists (task 026). A v3 or v4 Profile's
+//! `routing` value is a table (a `[profile.routing]` sub-table or an inline table) holding only
+//! the keys of [`ROUTING_KEYS`]: `mode` (a string), `include` and `extra` (arrays of strings);
+//! each is optional (absent: `server`, empty). A v4 Profile's `dns` value is a table holding only
+//! the keys of [`DNS_KEYS`]: `mode` (a string), `servers` and `search_domains` (arrays of
+//! strings); each is optional (absent: `server`, empty). Any other key fails with
+//! [`LoadError::UnknownKey`]. Values go through [`ProfileFields::parse`] and
+//! [`ProfileId::parse`]; a refused route, DNS server or search domain entry is reported at its
+//! own line. Errors carry line numbers, field
 //! names, reasons and ids, and no value from the file (toml's own error messages are dropped,
 //! since they quote the source); an unknown key's name is kept only under the rule on
 //! [`LoadError`].
 //!
-//! Writing serialises a private struct holding exactly the v3 keys (`auth` and a `routing` table
-//! with all three of its keys on every Profile).
+//! Writing serialises a private struct holding exactly the v4 keys (`auth`, a `routing` table
+//! and a `dns` table, each table with all three of its keys, on every Profile).
 
 use std::collections::HashSet;
 use std::ops::Range;
@@ -25,13 +29,33 @@ use serde::Serialize;
 use toml::Spanned;
 use toml::de::{DeTable, DeValue};
 
+use super::dns::Dns;
 use super::field::{Field, Reason};
 use super::model::{Profile, ProfileFields, ProfileId, ProfileInput};
 use super::routing::Routing;
 use super::{MAX_FILE_BYTES, MAX_PROFILES, SCHEMA_VERSION};
 
-/// The keys of a `[[profile]]` table of a `schema_version = 3` file (closed list).
-pub const PROFILE_KEYS: [Field; 10] = [
+/// The keys of a `[[profile]]` table of a `schema_version = 4` file (closed list).
+pub const PROFILE_KEYS: [Field; 11] = [
+    Field::Id,
+    Field::Name,
+    Field::ServerUrl,
+    Field::Protocol,
+    Field::Auth,
+    Field::Username,
+    Field::AuthGroup,
+    Field::ReconnectTimeoutSecs,
+    Field::ServerFingerprint,
+    Field::Routing,
+    Field::Dns,
+];
+
+/// The keys of a Profile's `dns` table (closed list, task 026).
+pub const DNS_KEYS: [Field; 3] = [Field::DnsMode, Field::DnsServers, Field::DnsSearchDomains];
+
+/// The keys of a `[[profile]]` table of a `schema_version = 3` file (closed list): the v4 keys
+/// without `dns`.
+pub const PROFILE_KEYS_V3: [Field; 10] = [
     Field::Id,
     Field::Name,
     Field::ServerUrl,
@@ -83,8 +107,8 @@ pub const PROFILE_KEYS_V1: [Field; 8] = [
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum LoadError {
-    /// The file is larger than 1 MiB; it was not parsed.
-    #[error("profiles.toml is larger than 1 MiB")]
+    /// The file is larger than 2 MiB; it was not parsed.
+    #[error("profiles.toml is larger than 2 MiB")]
     TooLarge,
     /// The file could not be read.
     #[error("cannot read profiles.toml: {0}")]
@@ -316,11 +340,12 @@ pub fn decode(bytes: &[u8]) -> Result<Vec<Profile>, LoadError> {
     Ok(out)
 }
 
-/// The schema hook (closed): version 3 is read as is with [`PROFILE_KEYS`]; version 2 is
-/// migrated, read with [`PROFILE_KEYS_V2`] (a `routing` key is unknown there); version 1 is
-/// migrated, read with [`PROFILE_KEYS_V1`] (`auth` and `routing` are unknown there). An absent
-/// `auth` is `password` and an absent `routing` is `server` with empty lists, so every migrated
-/// Profile gets those; every other version is refused.
+/// The schema hook (closed): version 4 is read as is with [`PROFILE_KEYS`]; version 3 is
+/// migrated, read with [`PROFILE_KEYS_V3`] (a `dns` key is unknown there); version 2 is
+/// migrated, read with [`PROFILE_KEYS_V2`] (`routing` and `dns` are unknown there); version 1 is
+/// migrated, read with [`PROFILE_KEYS_V1`] (`auth`, `routing` and `dns` are unknown there). An
+/// absent `auth` is `password` and an absent `routing` or `dns` is `server` with empty lists, so
+/// every migrated Profile gets those; every other version is refused.
 /// Returns the Profile key list of the version. A migration for another older version goes here
 /// as its own arm.
 fn migrate(
@@ -331,6 +356,7 @@ fn migrate(
 ) -> Result<&'static [Field], LoadError> {
     let keys: &'static [Field] = match version {
         Some(SCHEMA_VERSION) => &PROFILE_KEYS,
+        Some(3) => &PROFILE_KEYS_V3,
         Some(2) => &PROFILE_KEYS_V2,
         Some(1) => &PROFILE_KEYS_V1,
         _ => return Err(LoadError::UnsupportedSchemaVersion { line }),
@@ -358,7 +384,7 @@ fn decode_profile(
     let mut input = ProfileInput::default();
     let mut id_raw: Option<(&str, usize)> = None;
     let mut seen: Vec<(Field, usize)> = Vec::new();
-    let mut route_lines = RouteLines::default();
+    let mut entry_lines = EntryLines::default();
     for (key, value) in entries(table) {
         let field = keys
             .iter()
@@ -372,7 +398,11 @@ fn decode_profile(
         seen.push((field, line));
         let wrong = LoadError::WrongType { line, field };
         if field == Field::Routing {
-            decode_routing(value, lines, &mut input, &mut seen, &mut route_lines)?;
+            decode_routing(value, lines, &mut input, &mut seen, &mut entry_lines)?;
+            continue;
+        }
+        if field == Field::Dns {
+            decode_dns(value, lines, &mut input, &mut seen, &mut entry_lines)?;
             continue;
         }
         if field == Field::ReconnectTimeoutSecs {
@@ -417,19 +447,26 @@ fn decode_profile(
         reason: e.reason,
     })?;
     let fields = ProfileFields::parse(&input).map_err(|e| {
-        // A routing refusal is reported at the refused entry's own line when there is one.
-        let entry = match e.field {
-            Field::RoutingMode | Field::RoutingInclude | Field::RoutingExtra => {
+        // A routing or DNS refusal is reported at the refused entry's own line when there is one.
+        let (entry, table) = match e.field {
+            Field::RoutingMode | Field::RoutingInclude | Field::RoutingExtra => (
                 Routing::check(&input.routing)
                     .err()
-                    .and_then(|r| route_lines.line(r.error.field, r.index?))
-            }
-            _ => None,
+                    .and_then(|r| entry_lines.line(r.error.field, r.index?)),
+                line_of(Field::Routing),
+            ),
+            Field::DnsMode | Field::DnsServers | Field::DnsSearchDomains => (
+                Dns::check(&input.dns)
+                    .err()
+                    .and_then(|r| entry_lines.line(r.error.field, r.index?)),
+                line_of(Field::Dns),
+            ),
+            _ => (None, None),
         };
         LoadError::Invalid {
             line: entry
                 .or_else(|| line_of(e.field))
-                .or_else(|| line_of(Field::Routing))
+                .or(table)
                 .unwrap_or(table_line),
             id: Some(id),
             field: e.field,
@@ -440,21 +477,106 @@ fn decode_profile(
     Ok((Profile::new(id, fields), id_line, name_line))
 }
 
-/// The line of each `include` / `extra` entry of one Profile's `routing` table.
+/// The line of each entry of one Profile's list keys (closed list): `routing.include`,
+/// `routing.extra`, `dns.servers`, `dns.search_domains`.
 #[derive(Default)]
-struct RouteLines {
+struct EntryLines {
     include: Vec<usize>,
     extra: Vec<usize>,
+    servers: Vec<usize>,
+    search_domains: Vec<usize>,
 }
 
-impl RouteLines {
+impl EntryLines {
     fn line(&self, field: Field, index: usize) -> Option<usize> {
         match field {
             Field::RoutingInclude => self.include.get(index).copied(),
             Field::RoutingExtra => self.extra.get(index).copied(),
+            Field::DnsServers => self.servers.get(index).copied(),
+            Field::DnsSearchDomains => self.search_domains.get(index).copied(),
             _ => None,
         }
     }
+
+    fn set(&mut self, field: Field, at: Vec<usize>) {
+        match field {
+            Field::RoutingInclude => self.include = at,
+            Field::RoutingExtra => self.extra = at,
+            Field::DnsServers => self.servers = at,
+            Field::DnsSearchDomains => self.search_domains = at,
+            _ => {}
+        }
+    }
+}
+
+/// Reads an array of strings: the texts and the line of each item; a value that is not an array
+/// or an item that is not a string is `WrongType` for `field` at its line.
+fn string_list(
+    value: &Spanned<DeValue<'_>>,
+    lines: &Lines<'_>,
+    field: Field,
+) -> Result<(Vec<String>, Vec<usize>), LoadError> {
+    let wrong = |line| LoadError::WrongType { line, field };
+    let DeValue::Array(items) = value.get_ref() else {
+        return Err(wrong(lines.of(&value.span())));
+    };
+    let mut texts = Vec::with_capacity(items.len());
+    let mut at = Vec::with_capacity(items.len());
+    for item in &**items {
+        let item_line = lines.of(&item.span());
+        let s = item.get_ref().as_str().ok_or_else(|| wrong(item_line))?;
+        texts.push(s.to_owned());
+        at.push(item_line);
+    }
+    Ok((texts, at))
+}
+
+/// Reads a Profile's `dns` table (closed keys [`DNS_KEYS`]) into `input.dns` (task 026).
+fn decode_dns(
+    value: &Spanned<DeValue<'_>>,
+    lines: &Lines<'_>,
+    input: &mut ProfileInput,
+    seen: &mut Vec<(Field, usize)>,
+    entry_lines: &mut EntryLines,
+) -> Result<(), LoadError> {
+    let DeValue::Table(table) = value.get_ref() else {
+        return Err(LoadError::WrongType {
+            line: lines.of(&value.span()),
+            field: Field::Dns,
+        });
+    };
+    for (key, value) in entries(table) {
+        let field = DNS_KEYS
+            .iter()
+            .copied()
+            .find(|f| f.key() == key.get_ref().as_ref())
+            .ok_or_else(|| LoadError::UnknownKey {
+                line: lines.of(&key.span()),
+                key: safe_key(key.get_ref()),
+            })?;
+        let line = lines.of(&value.span());
+        seen.push((field, line));
+        match field {
+            Field::DnsMode => {
+                let s = value
+                    .get_ref()
+                    .as_str()
+                    .ok_or(LoadError::WrongType { line, field })?;
+                input.dns.mode = Some(s.to_owned());
+            }
+            Field::DnsServers | Field::DnsSearchDomains => {
+                let (texts, at) = string_list(value, lines, field)?;
+                if field == Field::DnsServers {
+                    input.dns.servers = texts;
+                } else {
+                    input.dns.search_domains = texts;
+                }
+                entry_lines.set(field, at);
+            }
+            _ => return Err(LoadError::UnknownKey { line, key: None }),
+        }
+    }
+    Ok(())
 }
 
 /// Reads a Profile's `routing` table (closed keys [`ROUTING_KEYS`]) into `input.routing`.
@@ -463,7 +585,7 @@ fn decode_routing(
     lines: &Lines<'_>,
     input: &mut ProfileInput,
     seen: &mut Vec<(Field, usize)>,
-    route_lines: &mut RouteLines,
+    entry_lines: &mut EntryLines,
 ) -> Result<(), LoadError> {
     let DeValue::Table(table) = value.get_ref() else {
         return Err(LoadError::WrongType {
@@ -489,24 +611,13 @@ fn decode_routing(
                 input.routing.mode = Some(s.to_owned());
             }
             Field::RoutingInclude | Field::RoutingExtra => {
-                let DeValue::Array(items) = value.get_ref() else {
-                    return Err(wrong(line));
-                };
-                let mut texts = Vec::with_capacity(items.len());
-                let mut at = Vec::with_capacity(items.len());
-                for item in &**items {
-                    let item_line = lines.of(&item.span());
-                    let s = item.get_ref().as_str().ok_or_else(|| wrong(item_line))?;
-                    texts.push(s.to_owned());
-                    at.push(item_line);
-                }
+                let (texts, at) = string_list(value, lines, field)?;
                 if field == Field::RoutingInclude {
                     input.routing.include = texts;
-                    route_lines.include = at;
                 } else {
                     input.routing.extra = texts;
-                    route_lines.extra = at;
                 }
+                entry_lines.set(field, at);
             }
             _ => return Err(LoadError::UnknownKey { line, key: None }),
         }
@@ -535,6 +646,14 @@ struct Record<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     server_fingerprint: Option<&'a str>,
     routing: RoutingRecord,
+    dns: DnsRecord,
+}
+
+#[derive(Serialize)]
+struct DnsRecord {
+    mode: &'static str,
+    servers: Vec<String>,
+    search_domains: Vec<String>,
 }
 
 #[derive(Serialize)]
@@ -549,9 +668,10 @@ struct RoutingRecord {
 #[error("cannot write profiles.toml")]
 pub struct EncodeError;
 
-/// Writes Profiles as `profiles.toml` text: `schema_version = 3`, then one `[[profile]]` table
-/// per Profile holding only the keys of [`PROFILE_KEYS`] (`auth` and a `routing` table with
-/// `mode`, `include` and `extra` on every Profile).
+/// Writes Profiles as `profiles.toml` text: `schema_version = 4`, then one `[[profile]]` table
+/// per Profile holding only the keys of [`PROFILE_KEYS`] (`auth`, a `routing` table with
+/// `mode`, `include` and `extra`, and a `dns` table with `mode`, `servers` and `search_domains`
+/// on every Profile).
 ///
 /// # Errors
 ///
@@ -591,6 +711,16 @@ pub fn encode(profiles: &[Profile]) -> Result<String, EncodeError> {
                             .extra()
                             .iter()
                             .map(ToString::to_string)
+                            .collect(),
+                    },
+                    dns: DnsRecord {
+                        mode: f.dns().mode().as_str(),
+                        servers: f.dns().servers().iter().map(ToString::to_string).collect(),
+                        search_domains: f
+                            .dns()
+                            .search_domains()
+                            .iter()
+                            .map(|d| d.as_str().to_owned())
                             .collect(),
                     },
                 }

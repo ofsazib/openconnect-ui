@@ -415,10 +415,10 @@ fn idle_click_sends_one_connect_with_password() {
     }
 }
 
-/// T34 (task 025, sibling): the `Connect` frame carries the stored Profile's routing, raw on
-/// the wire and decoded.
+/// T34 (task 025, sibling) and T29 (task 026): the `Connect` frame carries the stored Profile's
+/// routing and DNS, raw on the wire and decoded.
 #[test]
-fn connect_frame_carries_routing() {
+fn connect_frame_carries_routing_and_dns() {
     let fake = FakeHelper::start(Some(TunnelState::Idle {}));
     let fields = ProfileFields::parse(&ProfileInput {
         name: "Work".into(),
@@ -429,6 +429,11 @@ fn connect_frame_carries_routing() {
             mode: Some("only".into()),
             include: vec!["10.0.0.0/8".into(), "2001:db8::/32".into()],
             extra: vec!["172.16.0.0/12".into()],
+        },
+        dns: ocui_core::profile::DnsInput {
+            mode: Some("custom".into()),
+            servers: vec!["9.9.9.9".into(), "2620:FE::FE".into()],
+            search_domains: vec!["Corp.Example".into()],
         },
         ..ProfileInput::default()
     })
@@ -458,6 +463,15 @@ fn connect_frame_carries_routing() {
         panic!("not a Connect")
     };
     assert_eq!(profile.profile().fields().routing(), p.fields().routing());
+    assert_eq!(
+        raw["profile"]["dns"],
+        serde_json::json!({
+            "mode": "custom",
+            "servers": ["9.9.9.9", "2620:fe::fe"],
+            "search_domains": ["corp.example"]
+        })
+    );
+    assert_eq!(profile.profile().fields().dns(), p.fields().dns());
 }
 
 /// T29 (changed by task 012 T56): no saved password → no frame; the password prompt opens and

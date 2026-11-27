@@ -1839,11 +1839,25 @@ fn username_change_keeps_totp() {
     }
 }
 
-/// T33 (task 025, siblings): `Pin` keeps a Profile's routing, `Duplicate` copies it, and `Save`
-/// writes the form's routing.
+/// T33 (task 025, siblings) and T28 (task 026): `Pin` keeps a Profile's routing and DNS,
+/// `Duplicate` copies them, and `Save` writes the form's.
 #[test]
-fn routing_survives_pin_duplicate_and_save() {
-    use ocui_core::profile::{RoutingInput, RoutingMode};
+#[allow(clippy::too_many_lines, reason = "one flow")]
+fn routing_and_dns_survive_pin_duplicate_and_save() {
+    use ocui_core::profile::{DnsInput, RoutingInput, RoutingMode};
+    let custom = DnsInput {
+        mode: Some("custom".into()),
+        servers: vec!["9.9.9.9".into(), "2620:fe::fe".into()],
+        search_domains: vec!["corp.example".into()],
+    };
+    let dns_of = |repo: &TempRepo, id: ProfileId| {
+        ProfileStore::open(repo.dir.path())
+            .list()
+            .iter()
+            .find(|p| p.id() == id)
+            .map(|p| p.fields().dns().to_input())
+            .unwrap()
+    };
     let only = RoutingInput {
         mode: Some("only".into()),
         include: vec!["10.0.0.0/8".into(), "2001:db8::/32".into()],
@@ -1863,6 +1877,7 @@ fn routing_survives_pin_duplicate_and_save() {
         server_url: "vpn.example.com".into(),
         username: "alice".into(),
         routing: only.clone(),
+        dns: custom.clone(),
         ..ProfileInput::default()
     });
     let creds = Recording::new();
@@ -1873,12 +1888,19 @@ fn routing_survives_pin_duplicate_and_save() {
     );
     assert_eq!(r.outcome, Outcome::Pinned { id, pin: fp(PIN_P) });
     assert_eq!(routing_of(&repo, id), only);
+    assert_eq!(dns_of(&repo, id), custom);
     let r = WorkerCore::new().run(Job::Duplicate(id), &mut repo, creds.as_ref());
     let Outcome::Duplicated(copy) = r.outcome else {
         panic!("{:?}", r.outcome)
     };
     assert_eq!(routing_of(&repo, copy), only);
+    assert_eq!(dns_of(&repo, copy), custom);
     let mut i = input("Work", "alice");
+    i.dns = DnsInput {
+        mode: Some("custom".into()),
+        servers: vec!["1.1.1.1".into()],
+        search_domains: Vec::new(),
+    };
     i.routing = RoutingInput {
         mode: Some(RoutingMode::Server.as_str().into()),
         include: Vec::new(),
@@ -1902,4 +1924,6 @@ fn routing_survives_pin_duplicate_and_save() {
     );
     assert_eq!(routing_of(&repo, id), i.routing);
     assert_eq!(routing_of(&repo, copy), only, "the copy is untouched");
+    assert_eq!(dns_of(&repo, id), i.dns);
+    assert_eq!(dns_of(&repo, copy), custom, "the copy is untouched");
 }

@@ -18,7 +18,8 @@ pub fn profile_json() -> Value {
         "auth_group": "Staff",
         "reconnect_timeout_secs": 60,
         "server_fingerprint": null,
-        "routing": {"mode": "server", "include": [], "extra": []}
+        "routing": {"mode": "server", "include": [], "extra": []},
+        "dns": {"mode": "server", "servers": [], "search_domains": []}
     })
 }
 
@@ -38,6 +39,7 @@ pub fn profile() -> Profile {
         server_fingerprint: None,
         auth: None,
         routing: crate::profile::RoutingInput::default(),
+        dns: crate::profile::DnsInput::default(),
     })
     .unwrap();
     Profile::new(ProfileId::parse(ID).unwrap(), fields)

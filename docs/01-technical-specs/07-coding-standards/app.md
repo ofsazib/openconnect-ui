@@ -112,7 +112,7 @@ binary, never the UI app:
   `StateChanged` events (the current state first), `CookieIssued` events (task 008) and `OtpRequested` events (task 018); at most 4
   subscribers (`TooManySubscribers`), one more than 64 events behind gets `Lagged`; any frame
   after it is refused and the connection closed. openconnect runs with an empty environment plus
-  `PATH=/usr/bin:/bin:/usr/sbin:/sbin`, `STDBUF1=L` and `LC_ALL=C` (task 018: its messages in the C locale), plus the Profile's `OCUI_ROUTING_MODE`, `OCUI_INCLUDE_<n>` and `OCUI_EXTRA_<n>` (task 025, `ocui_core::openconnect::RoutingEnv`), its own process group, the password or
+  `PATH=/usr/bin:/bin:/usr/sbin:/sbin`, `STDBUF1=L` and `LC_ALL=C` (task 018: its messages in the C locale), plus the Profile's `OCUI_ROUTING_MODE`, `OCUI_INCLUDE_<n>`, `OCUI_EXTRA_<n>` (task 025), `OCUI_DNS_MODE`, `OCUI_DNS_<n>` and `OCUI_SEARCH_<n>` (task 026; `ocui_core::openconnect::ProfileEnv`), its own process group, the password or
   Session cookie on stdin; a cookie run's stdin is then closed, a password run's stays open for one OTP answer and is closed after it, at teardown or at exit (task 018); teardown is SIGINT → 10 s → SIGTERM → 5 s → SIGKILL to that child only; `Suspend` sends SIGHUP → 5 s → SIGTERM → 5 s → SIGKILL, and `Kick` one SIGUSR2 (at most one per 2 s), to that child only (task 014).
   `ProbeFingerprint` (task 013) runs openconnect with no secret flag, the never-matching
   `--servercert` (`PROBE_PIN`) and its stdin closed unwritten, holds the Tunnel slot until it ends
@@ -122,7 +122,7 @@ binary, never the UI app:
   `/Library/PrivilegedHelperTools/<bundle id>.{openconnect,vpnc-script,vpnc-wrapper}` (`make helper-install`
   makes them; the vpnc-wrapper is `packaging/vpnc-wrapper.sh`, task 025), through the `helper::Verified` handle `helper::verify()` returns, with argv from
   `ocui_core::openconnect::args::build`, whose `--script=` is always the vpnc-wrapper (it re-validates the
-  `OCUI_*` routes and runs the pinned vpnc-script beside it). `verify()` passes a copy only when it is a regular file
+  `OCUI_*` routes and DNS values and runs the pinned vpnc-script beside it). `verify()` passes a copy only when it is a regular file
   and it and its parent directory are root-owned, have no group or world write bit and carry no
   extended ACL entry.
 - Each side survives the other restarting: the app reconnects with backoff and asks for the

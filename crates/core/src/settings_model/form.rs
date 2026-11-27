@@ -7,8 +7,9 @@ use secrecy::SecretString;
 
 use crate::credentials::{CredentialError, Password};
 use crate::profile::{
-    Auth, AuthGroup, Cidr, Field, FieldError, MAX_ROUTES, Profile, ProfileInput, ProfileName,
-    Protocol, Reason, ReconnectTimeout, RoutingInput, RoutingMode, ServerUrl, Username,
+    Auth, AuthGroup, Cidr, DnsInput, DnsMode, DnsServer, Field, FieldError, MAX_DNS_SERVERS,
+    MAX_ROUTES, MAX_SEARCH_DOMAINS, Profile, ProfileInput, ProfileName, Protocol, Reason,
+    ReconnectTimeout, RoutingInput, RoutingMode, SearchDomain, ServerUrl, Username,
 };
 
 use super::PasswordStatus;
@@ -43,6 +44,34 @@ pub enum FormField {
     Include(usize),
     /// One row of `Also route these networks`, by index (task 025).
     Extra(usize),
+    /// The `DNS servers` list as a whole (task 026).
+    DnsServerList,
+    /// The `Search domains` list as a whole (task 026).
+    SearchDomainList,
+    /// One row of `DNS servers`, by index (task 026).
+    DnsServer(usize),
+    /// One row of `Search domains`, by index (task 026).
+    SearchDomain(usize),
+}
+
+/// One of the two lists of the DNS section (task 026, closed list).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum DnsList {
+    /// `DNS servers` (`servers`).
+    Servers,
+    /// `Search domains` (`search_domains`).
+    SearchDomains,
+}
+
+impl DnsList {
+    /// The most rows the list holds.
+    #[must_use]
+    pub const fn max(self) -> usize {
+        match self {
+            Self::Servers => MAX_DNS_SERVERS,
+            Self::SearchDomains => MAX_SEARCH_DOMAINS,
+        }
+    }
 }
 
 /// One of the two route lists of the Routing section (task 025, closed list).
@@ -56,9 +85,11 @@ pub enum RouteList {
 
 impl FormField {
     /// The editor field of a `profiles.toml` key; `None` for keys the editor has no field for
-    /// (`schema_version`, `profile`, `id`, `server_fingerprint`, `routing`, `routing.mode`).
+    /// (`schema_version`, `profile`, `id`, `server_fingerprint`, `routing`, `routing.mode`, `dns`,
+    /// `dns.mode`).
     /// `auth` maps to the protocol field: its one refusal (`NotSupported`, task 020) is about the
-    /// protocol. `routing.include` / `routing.extra` map to their whole list (task 025).
+    /// protocol. `routing.include` / `routing.extra` map to their whole list (task 025), and
+    /// `dns.servers` / `dns.search_domains` to theirs (task 026).
     #[must_use]
     pub const fn of(field: Field) -> Option<Self> {
         match field {
@@ -70,12 +101,16 @@ impl FormField {
             Field::ReconnectTimeoutSecs => Some(Self::ReconnectTimeout),
             Field::RoutingInclude => Some(Self::IncludeList),
             Field::RoutingExtra => Some(Self::ExtraList),
+            Field::DnsServers => Some(Self::DnsServerList),
+            Field::DnsSearchDomains => Some(Self::SearchDomainList),
             Field::SchemaVersion
             | Field::Profile
             | Field::Id
             | Field::ServerFingerprint
             | Field::Routing
-            | Field::RoutingMode => None,
+            | Field::RoutingMode
+            | Field::Dns
+            | Field::DnsMode => None,
         }
     }
 }
@@ -107,6 +142,13 @@ pub struct Fields {
     pub include: Vec<String>,
     /// The `Also route these networks` rows, as typed.
     pub extra: Vec<String>,
+    /// The DNS choice (task 026).
+    pub dns_mode: DnsMode,
+    /// The `DNS servers` rows, as typed. Kept while the choice is `Server`; a Save in `Server`
+    /// mode writes none of them.
+    pub dns_servers: Vec<String>,
+    /// The `Search domains` rows, as typed (kept and written like `dns_servers`).
+    pub search_domains: Vec<String>,
 }
 
 impl Fields {
@@ -141,6 +183,14 @@ impl Fields {
                 .iter()
                 .map(ToString::to_string)
                 .collect(),
+            dns_mode: f.dns().mode(),
+            dns_servers: f.dns().servers().iter().map(ToString::to_string).collect(),
+            search_domains: f
+                .dns()
+                .search_domains()
+                .iter()
+                .map(|d| d.as_str().to_owned())
+                .collect(),
         }
     }
 
@@ -165,6 +215,9 @@ impl fmt::Debug for Fields {
             .field("routing_mode", &self.routing_mode)
             .field("include", &self.include.len())
             .field("extra", &self.extra.len())
+            .field("dns_mode", &self.dns_mode)
+            .field("dns_servers", &self.dns_servers.len())
+            .field("search_domains", &self.search_domains.len())
             .finish_non_exhaustive()
     }
 }
@@ -249,6 +302,12 @@ pub struct FormEdit<'a> {
     pub include: Vec<Text<'a>>,
     /// The `Also route these networks` rows.
     pub extra: Vec<Text<'a>>,
+    /// The DNS choice shown (changed only through `SetDnsMode`; task 026).
+    pub dns_mode: DnsMode,
+    /// The `DNS servers` rows (rows are added and removed only through messages).
+    pub dns_servers: Vec<Text<'a>>,
+    /// The `Search domains` rows.
+    pub search_domains: Vec<Text<'a>>,
 }
 
 impl<'a> FormEdit<'a> {
@@ -278,6 +337,9 @@ impl<'a> FormEdit<'a> {
             routing_mode,
             include,
             extra,
+            dns_mode,
+            dns_servers,
+            search_domains,
         } = f;
         Self {
             name: Text::of(name, fields),
@@ -303,6 +365,15 @@ impl<'a> FormEdit<'a> {
             routing_mode: *routing_mode,
             include: include.iter_mut().map(|t| Text::of(t, fields)).collect(),
             extra: extra.iter_mut().map(|t| Text::of(t, fields)).collect(),
+            dns_mode: *dns_mode,
+            dns_servers: dns_servers
+                .iter_mut()
+                .map(|t| Text::of(t, fields))
+                .collect(),
+            search_domains: search_domains
+                .iter_mut()
+                .map(|t| Text::of(t, fields))
+                .collect(),
         }
     }
 }
@@ -325,6 +396,10 @@ pub struct ValidForm {
 /// The Routing section (task 025): in `Only` mode each `include` row through [`Cidr::parse`]
 /// (no row → `IncludeList`); in `Server` mode the `include` rows are skipped and written as none;
 /// then each `extra` row; a row equal to an earlier checked row is `Duplicate`.
+/// The DNS section (task 026): in `Custom` mode no server row → `DnsServerList`, each server row
+/// through [`DnsServer::parse`] and each search-domain row through [`SearchDomain::parse`], a row
+/// equal to an earlier row of its list (as stored) → `Duplicate`; in `Server` mode both lists
+/// are skipped and written as none.
 ///
 /// # Errors
 ///
@@ -401,6 +476,7 @@ pub fn validate(form: &FormBuffers) -> Result<ValidForm, Vec<(FormField, &'stati
         }
     };
     let routing = validate_routing(f, &mut errors);
+    let dns = validate_dns(f, &mut errors);
     if !errors.is_empty() {
         return Err(errors);
     }
@@ -415,6 +491,7 @@ pub fn validate(form: &FormBuffers) -> Result<ValidForm, Vec<(FormField, &'stati
             server_fingerprint: f.fingerprint.clone(),
             auth: Some(f.auth.as_str().to_owned()),
             routing,
+            dns,
         },
         password,
         totp,
@@ -470,6 +547,76 @@ fn validate_routing(f: &Fields, errors: &mut Vec<(FormField, &'static str)>) -> 
         mode: Some(f.routing_mode.as_str().to_owned()),
         include,
         extra: f.extra.clone(),
+    }
+}
+
+/// The DNS section's checks (task 026), each refusal pushed to `errors`, in order: in `Custom`
+/// mode no server row → `DnsServerList` (`Empty`); each server row through [`DnsServer::parse`];
+/// each search-domain row through [`SearchDomain::parse`]; a row equal (as stored) to an earlier
+/// row of its list → that row (`Duplicate`); more rows than the cap → the list (`TooMany`; the add
+/// buttons stop at the cap, so only a hand-built form gets here). In `Server` mode both lists are
+/// skipped entirely (not checked, not written). Returns the input for the store.
+fn validate_dns(f: &Fields, errors: &mut Vec<(FormField, &'static str)>) -> DnsInput {
+    fn check<T: Eq + std::hash::Hash>(
+        rows: &[String],
+        whole: FormField,
+        row: fn(usize) -> FormField,
+        max: usize,
+        parse: fn(&str) -> Result<T, Reason>,
+        errors: &mut Vec<(FormField, &'static str)>,
+    ) {
+        if rows.len() > max {
+            errors.push((whole, field_text(whole, Reason::TooMany)));
+            return;
+        }
+        let mut seen = std::collections::HashSet::new();
+        for (i, text) in rows.iter().enumerate() {
+            let at = row(i);
+            match parse(text) {
+                Ok(v) => {
+                    if !seen.insert(v) {
+                        errors.push((at, field_text(at, Reason::Duplicate)));
+                    }
+                }
+                Err(reason) => errors.push((at, field_text(at, reason))),
+            }
+        }
+    }
+    match f.dns_mode {
+        DnsMode::Custom => {
+            if f.dns_servers.is_empty() {
+                errors.push((
+                    FormField::DnsServerList,
+                    field_text(FormField::DnsServerList, Reason::Empty),
+                ));
+            }
+            check(
+                &f.dns_servers,
+                FormField::DnsServerList,
+                FormField::DnsServer,
+                MAX_DNS_SERVERS,
+                DnsServer::parse,
+                errors,
+            );
+            check(
+                &f.search_domains,
+                FormField::SearchDomainList,
+                FormField::SearchDomain,
+                MAX_SEARCH_DOMAINS,
+                SearchDomain::parse,
+                errors,
+            );
+            DnsInput {
+                mode: Some(f.dns_mode.as_str().to_owned()),
+                servers: f.dns_servers.clone(),
+                search_domains: f.search_domains.clone(),
+            }
+        }
+        DnsMode::Server => DnsInput {
+            mode: Some(f.dns_mode.as_str().to_owned()),
+            servers: Vec::new(),
+            search_domains: Vec::new(),
+        },
     }
 }
 

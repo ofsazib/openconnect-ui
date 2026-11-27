@@ -46,13 +46,13 @@ pub const RESERVED: [&str; 7] = [
     "ff00::/8",
 ];
 
-const RESERVED_V4: [(u32, u8); 4] = [
+pub(super) const RESERVED_V4: [(u32, u8); 4] = [
     (0, 8),
     (0x7f00_0000, 8),
     (0xa9fe_0000, 16),
     (0xe000_0000, 4),
 ];
-const RESERVED_V6: [(u128, u8); 3] = [(0, 16), (0xfe80 << 112, 10), (0xff00 << 112, 8)];
+pub(super) const RESERVED_V6: [(u128, u8); 3] = [(0, 16), (0xfe80 << 112, 10), (0xff00 << 112, 8)];
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum Net {
@@ -79,7 +79,7 @@ const fn mask(width: u32, len: u8) -> u128 {
 }
 
 /// Two networks overlap iff their addresses agree on the shorter prefix.
-const fn overlaps(width: u32, a: u128, la: u8, b: u128, lb: u8) -> bool {
+pub(super) const fn overlaps(width: u32, a: u128, la: u8, b: u128, lb: u8) -> bool {
     let m = mask(width, if la < lb { la } else { lb });
     a & m == b & m
 }

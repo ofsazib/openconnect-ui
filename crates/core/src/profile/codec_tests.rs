@@ -53,11 +53,17 @@ fn empty_and_schema_only_files() {
 }
 
 #[test]
-fn schema_version_other_than_1_2_3_is_refused() {
-    // T2 (task 020), T6 (task 025): 1, 2 and 3 are read; 0, 4 and every other version are
-    // refused.
+fn schema_version_other_than_1_to_4_is_refused() {
+    // T2 (task 020), T6 (task 025), T8 (task 026): 1–4 are read; 0, 5 and every other version
+    // are refused.
+    for n in 1..=4 {
+        assert_eq!(
+            decode(format!("schema_version = {n}\n").as_bytes()),
+            Ok(Vec::new())
+        );
+    }
     for v in [
-        "4",
+        "5",
         "0",
         "999",
         "-1",
@@ -94,7 +100,7 @@ fn schema_version_other_than_1_2_3_is_refused() {
     }
     // A newer version is refused even when it carries keys this build does not know.
     assert_eq!(
-        err("schema_version = 4\nnew_key = 1\n"),
+        err("schema_version = 5\nnew_key = 1\n"),
         LoadError::UnsupportedSchemaVersion { line: 1 }
     );
 }
@@ -345,6 +351,12 @@ fn file_size_cap_is_checked_before_parsing() {
     let mut over = vec![b'['; usize::try_from(MAX_FILE_BYTES).unwrap() + 1];
     over[0] = b'=';
     assert_eq!(decode(&over), Err(LoadError::TooLarge));
+    // T10 (task 026, D14): the cap is 2 MiB, and the message says so.
+    assert_eq!(MAX_FILE_BYTES, 2 * 1024 * 1024);
+    assert_eq!(
+        LoadError::TooLarge.to_string(),
+        "profiles.toml is larger than 2 MiB"
+    );
 }
 
 #[test]
@@ -420,6 +432,7 @@ fn sample(id: &str, name: &str, all: bool) -> Profile {
         server_fingerprint: all.then(|| format!("pin-sha256:{}=", "A".repeat(43))),
         auth: None,
         routing: crate::profile::RoutingInput::default(),
+        dns: crate::profile::DnsInput::default(),
     };
     Profile::new(
         ProfileId::parse(id).unwrap(),
@@ -431,10 +444,11 @@ fn sample(id: &str, name: &str, all: bool) -> Profile {
 fn saved_file_holds_only_profile_keys() {
     let ps = vec![sample(ID1, "A", true), sample(ID2, "B", false)];
     let text = encode(&ps).unwrap();
-    assert!(text.starts_with("schema_version = 3\n"), "{text}");
+    assert!(text.starts_with("schema_version = 4\n"), "{text}");
     for t in text.split("[[profile]]").skip(1) {
         assert!(t.contains("\nauth = \"password\"\n"), "{t}");
         assert!(t.contains(DEFAULT_ROUTING), "{t}");
+        assert!(t.contains(DEFAULT_DNS), "{t}");
     }
     let parsed: toml::Table = toml::from_str(&text).unwrap();
     let top: Vec<_> = parsed.keys().map(String::as_str).collect();
@@ -446,6 +460,9 @@ fn saved_file_holds_only_profile_keys() {
         }
         let routing: Vec<_> = t["routing"].as_table().unwrap().keys().cloned().collect();
         assert_eq!(routing, ["extra", "include", "mode"]);
+        // T7 (task 026): the `dns` table holds exactly its three keys.
+        let dns: Vec<_> = t["dns"].as_table().unwrap().keys().cloned().collect();
+        assert_eq!(dns, ["mode", "search_domains", "servers"]);
     }
     assert_eq!(decode(text.as_bytes()).unwrap(), ps);
 }
@@ -473,6 +490,25 @@ fn largest_allowed_list_fits_in_the_cap() {
                     .map(|n| format!("2fff:ffff:ffff:ffff:ffff:ffff:ffff:ff{n:02x}/128"))
                     .collect(),
             },
+            // T9 (task 026, D14): 4 of the longest stored servers (first group 2fff, outside the
+            // reserved ranges) and 8 distinct 253-byte search domains.
+            dns: crate::profile::DnsInput {
+                mode: Some("custom".into()),
+                servers: (0..4)
+                    .map(|n| format!("2fff:ffff:ffff:ffff:ffff:ffff:ffff:fff{n:x}"))
+                    .collect(),
+                search_domains: (0..8)
+                    .map(|n| {
+                        format!(
+                            "{n}{}.{}.{}.{}",
+                            "a".repeat(62),
+                            "b".repeat(63),
+                            "c".repeat(63),
+                            "d".repeat(61)
+                        )
+                    })
+                    .collect(),
+            },
         };
         Profile::new(
             ProfileId::parse(id).unwrap(),
@@ -490,6 +526,9 @@ fn largest_allowed_list_fits_in_the_cap() {
         "{}",
         text.len()
     );
+    // D14: the same file would not fit the old 1 MiB cap.
+    assert!(text.len() > 1_048_576, "{}", text.len());
+    assert_eq!(ps[0].fields().dns().search_domains()[0].as_str().len(), 253);
     assert_eq!(decode(text.as_bytes()).unwrap(), ps);
 }
 
@@ -508,9 +547,10 @@ fn arb_profile() -> impl Strategy<Value = ProfileInput> {
         prop::option::of(Just(format!("pin-sha256:{}=", "Q".repeat(43)))),
         prop::sample::select(crate::profile::Auth::ALL.to_vec()),
         arb_routing(),
+        arb_dns(),
     )
         .prop_map(
-            |(name, url, proto, user, group, timeout, fp, auth, routing)| ProfileInput {
+            |(name, url, proto, user, group, timeout, fp, auth, routing, dns)| ProfileInput {
                 name,
                 server_url: url,
                 protocol: Some(proto.as_str().to_owned()),
@@ -521,8 +561,31 @@ fn arb_profile() -> impl Strategy<Value = ProfileInput> {
                 // T5: both values; `sso` with a non-AnyConnect protocol is filtered out by parse.
                 auth: Some(auth.as_str().to_owned()),
                 routing,
+                dns,
             },
         )
+}
+
+/// T9 (task 026): both modes; `custom` with 1–4 servers of each family and 0–8 domains
+/// (duplicates are filtered out by parse).
+fn arb_dns() -> impl Strategy<Value = crate::profile::DnsInput> {
+    let server = prop_oneof![
+        (1u8..=126, 0u8..=255).prop_map(|(a, b)| format!("{a}.{b}.0.53")),
+        (0x2000u16..=0x2fff).prop_map(|g| format!("{g:x}::53")),
+    ];
+    (
+        prop::sample::select(crate::profile::DnsMode::ALL.to_vec()),
+        prop::collection::vec(server, 1..=4),
+        prop::collection::vec("[a-z][a-z0-9-]{0,10}[a-z]\\.[a-z]{2,6}", 0..=8),
+    )
+        .prop_map(|(mode, servers, domains)| {
+            let custom = mode == crate::profile::DnsMode::Custom;
+            crate::profile::DnsInput {
+                mode: Some(mode.as_str().to_owned()),
+                servers: if custom { servers } else { Vec::new() },
+                search_domains: if custom { domains } else { Vec::new() },
+            }
+        })
 }
 
 /// T9 (task 025): both modes with 0–3 entries of each family (an `only` without include is
@@ -570,18 +633,19 @@ fn doc_v(version: u8, tables: &[String]) -> String {
 }
 
 /// T1 (task 020), T5 (task 025): a v1 file loads with `auth = password` and the default routing
-/// on every Profile and encodes as v3.
+/// on every Profile and encodes as v4 (task 026: with the default DNS).
 #[test]
-fn v1_loads_with_password_auth_and_encodes_v3() {
+fn v1_loads_with_password_auth_and_encodes_v4() {
     let text = doc(&[table(ID1, "A", "protocol = \"gp\"\n"), table(ID2, "B", "")]);
     let ps = decode(text.as_bytes()).unwrap();
     assert_eq!(ps.len(), 2);
     for p in &ps {
         assert_eq!(p.fields().auth(), crate::profile::Auth::Password);
         assert_eq!(p.fields().routing(), &crate::profile::Routing::default());
+        assert_eq!(p.fields().dns(), &crate::profile::Dns::default());
     }
     let out = encode(&ps).unwrap();
-    assert!(out.starts_with("schema_version = 3\n"), "{out}");
+    assert!(out.starts_with("schema_version = 4\n"), "{out}");
     assert_eq!(out.matches("auth = \"password\"").count(), 2, "{out}");
     assert_eq!(decode(out.as_bytes()).unwrap(), ps);
 }
@@ -638,11 +702,12 @@ fn v2_auth_key_rules() {
 }
 
 const DEFAULT_ROUTING: &str = "\n[profile.routing]\nmode = \"server\"\ninclude = []\nextra = []\n";
+const DEFAULT_DNS: &str = "\n[profile.dns]\nmode = \"server\"\nservers = []\nsearch_domains = []\n";
 
 /// T5 (task 025, AC1): a v2 file loads with `server` routing and empty lists on every Profile
-/// and encodes as v3 with a full `routing` table on each.
+/// and encodes as v4 with a full `routing` table on each.
 #[test]
-fn v2_loads_with_server_routing_and_encodes_v3() {
+fn v2_loads_with_server_routing_and_encodes_v4() {
     let text = doc_v(
         2,
         &[
@@ -657,7 +722,7 @@ fn v2_loads_with_server_routing_and_encodes_v3() {
     }
     assert_eq!(ps[0].fields().auth(), crate::profile::Auth::Sso);
     let out = encode(&ps).unwrap();
-    assert!(out.starts_with("schema_version = 3\n"), "{out}");
+    assert!(out.starts_with("schema_version = 4\n"), "{out}");
     assert_eq!(out.matches(DEFAULT_ROUTING).count(), 2, "{out}");
     assert_eq!(decode(out.as_bytes()).unwrap(), ps);
 }
@@ -829,5 +894,200 @@ fn routing_errors_hold_no_value() {
         for t in [e.to_string(), format!("{e:?}")] {
             assert!(!t.contains(needle), "{shape:?} in {t}");
         }
+    }
+}
+
+/// T8 (task 026, AC1): a v3 file loads with no write and `server` DNS with empty lists on every
+/// Profile (routing kept), and encodes as v4 with a full `dns` table on each; a v3 file holding
+/// `dns` is refused (`dns` is not a v3 key).
+#[test]
+fn v3_loads_with_server_dns_and_encodes_v4() {
+    let text = doc_v(
+        3,
+        &[
+            table(
+                ID1,
+                "A",
+                "[profile.routing]\nmode = \"only\"\ninclude = [\"10.0.0.0/8\"]\n",
+            ),
+            table(ID2, "B", ""),
+        ],
+    );
+    let ps = decode(text.as_bytes()).unwrap();
+    assert_eq!(ps.len(), 2);
+    for p in &ps {
+        assert_eq!(p.fields().dns(), &crate::profile::Dns::default());
+    }
+    assert_eq!(ps[0].fields().routing().include().len(), 1);
+    let out = encode(&ps).unwrap();
+    assert!(out.starts_with("schema_version = 4\n"), "{out}");
+    assert_eq!(out.matches(DEFAULT_DNS).count(), 2, "{out}");
+    assert_eq!(decode(out.as_bytes()).unwrap(), ps);
+    for v in [1u8, 2, 3] {
+        assert_eq!(
+            err(&doc_v(v, &[table(ID1, "A", "dns = {}\n")])),
+            LoadError::UnknownKey {
+                line: 8,
+                key: Some("dns".into())
+            },
+            "v{v}"
+        );
+    }
+}
+
+/// T7 (task 026, D3): the `dns` key in v4: optional, a table of the closed keys `mode`,
+/// `servers`, `search_domains`, each optional; wrong types and refused entries name their own
+/// line.
+#[test]
+#[allow(clippy::too_many_lines, reason = "one flat table")]
+fn v4_dns_key_rules() {
+    use crate::profile::{Dns, DnsMode};
+    let id = Some(ProfileId::parse(ID1).unwrap());
+    let ok = |extra: &str| {
+        decode(doc_v(4, &[table(ID1, "A", extra)]).as_bytes())
+            .unwrap_or_else(|e| panic!("{extra}: {e:?}"))
+            .remove(0)
+    };
+    assert_eq!(ok("").fields().dns(), &Dns::default());
+    assert_eq!(ok("dns = {}\n").fields().dns(), &Dns::default());
+    assert_eq!(
+        ok("dns = { mode = \"server\" }\n").fields().dns(),
+        &Dns::default()
+    );
+    let custom = ok(
+        "[profile.dns]\nmode = \"custom\"\nservers = [\"9.9.9.9\", \"2620:FE::FE\"]\nsearch_domains = [\"Corp.Example\"]\n",
+    );
+    let d = custom.fields().dns();
+    assert_eq!(d.mode(), DnsMode::Custom);
+    assert_eq!(d.servers()[1].to_string(), "2620:fe::fe");
+    assert_eq!(d.search_domains()[0].as_str(), "corp.example");
+    let inline = ok("dns = { mode = \"custom\", servers = [\"9.9.9.9\"] }\n");
+    assert_eq!(inline.fields().dns().servers().len(), 1);
+    // `table()` lines: 1 schema, 2 blank, 3 [[profile]], 4 id, 5 name, 6 url, 7 username; the
+    // extra text starts on line 8.
+    let cases: Vec<(&str, LoadError)> = vec![
+        (
+            "[profile.dns]\nmode = \"custom\"\nscript = \"/tmp/x\"\n",
+            LoadError::UnknownKey {
+                line: 10,
+                key: Some("script".into()),
+            },
+        ),
+        (
+            "dns = \"custom\"\n",
+            LoadError::WrongType {
+                line: 8,
+                field: Field::Dns,
+            },
+        ),
+        (
+            "[profile.dns]\nmode = 1\n",
+            LoadError::WrongType {
+                line: 9,
+                field: Field::DnsMode,
+            },
+        ),
+        (
+            "[profile.dns]\nmode = \"custom\"\nservers = \"9.9.9.9\"\n",
+            LoadError::WrongType {
+                line: 10,
+                field: Field::DnsServers,
+            },
+        ),
+        (
+            "[profile.dns]\nmode = \"custom\"\nservers = [\n\"9.9.9.9\",\n1,\n]\n",
+            LoadError::WrongType {
+                line: 12,
+                field: Field::DnsServers,
+            },
+        ),
+        (
+            "[profile.dns]\nmode = \"custom\"\nservers = [\"9.9.9.9\"]\nsearch_domains = [\n\"ok.example\",\n2,\n]\n",
+            LoadError::WrongType {
+                line: 13,
+                field: Field::DnsSearchDomains,
+            },
+        ),
+        (
+            "[profile.dns]\nmode = \"Custom\"\n",
+            LoadError::Invalid {
+                line: 9,
+                id,
+                field: Field::DnsMode,
+                reason: Reason::NotInList,
+            },
+        ),
+        (
+            "[profile.dns]\nmode = \"custom\"\nservers = [\n\"9.9.9.9\",\n\"127.0.0.1\",\n]\n",
+            LoadError::Invalid {
+                line: 12,
+                id,
+                field: Field::DnsServers,
+                reason: Reason::Reserved,
+            },
+        ),
+        (
+            "[profile.dns]\nmode = \"custom\"\nservers = [\"9.9.9.9\"]\nsearch_domains = [\n\"a.example\",\n\"a.com.\",\n]\n",
+            LoadError::Invalid {
+                line: 13,
+                id,
+                field: Field::DnsSearchDomains,
+                reason: Reason::BadFormat,
+            },
+        ),
+        (
+            // A whole-list refusal with no `servers` key: the `dns` table's line.
+            "[profile.dns]\nmode = \"custom\"\n",
+            LoadError::Invalid {
+                line: 8,
+                id,
+                field: Field::DnsServers,
+                reason: Reason::Empty,
+            },
+        ),
+        (
+            "[profile.dns]\nservers = [\"9.9.9.9\"]\n",
+            LoadError::Invalid {
+                line: 9,
+                id,
+                field: Field::DnsServers,
+                reason: Reason::NotSupported,
+            },
+        ),
+        (
+            "[profile.dns]\nmode = \"custom\"\nservers = [\"9.9.9.9\", \"1.1.1.1\", \"8.8.8.8\", \"8.8.4.4\", \"9.9.9.10\"]\n",
+            LoadError::Invalid {
+                line: 10,
+                id,
+                field: Field::DnsServers,
+                reason: Reason::TooMany,
+            },
+        ),
+    ];
+    for (extra, want) in cases {
+        assert_eq!(err(&doc_v(4, &[table(ID1, "A", extra)])), want, "{extra}");
+    }
+}
+
+/// T7 (task 026, no personal data in logs): no `LoadError` from a refused `dns` value holds the
+/// value.
+#[test]
+fn dns_errors_hold_no_value() {
+    for extra in [
+        "[profile.dns]\nmode = \"markerhost\"\n",
+        "[profile.dns]\nmode = \"custom\"\nservers = [\"markerhost\"]\n",
+        "[profile.dns]\nmode = \"custom\"\nservers = [\"9.9.9.9\"]\nsearch_domains = [\"markerhost.\"]\n",
+        "[profile.dns]\nmarkerhost = 1\n",
+    ] {
+        let e = err(&doc_v(4, &[table(ID1, "A", extra)]));
+        assert!(!format!("{e} {e:?}").contains("9.9.9.9"), "{e}");
+        assert!(matches!(
+            e,
+            LoadError::Invalid { .. } | LoadError::UnknownKey { .. }
+        ));
+        if let LoadError::UnknownKey { .. } = e {
+            continue;
+        }
+        assert_no_values(&e);
     }
 }

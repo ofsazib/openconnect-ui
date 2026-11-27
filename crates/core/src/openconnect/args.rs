@@ -20,8 +20,8 @@
 //! `--non-inter` is emitted for [`AuthInput::Cookie`] and [`AuthInput::None`] only: a password run
 //! answers one form field on stdin (task 018).
 //! `--script=` is the constant [`VPNC_WRAPPER`] and nothing else (task 025): the wrapper reads the
-//! Profile's routing from the `OCUI_*` environment the Helper sets, then runs the pinned
-//! vpnc-script; no Profile field reaches that token.
+//! Profile's routing and DNS (task 026) from the `OCUI_*` environment the Helper sets, then runs
+//! the pinned vpnc-script; no Profile field reaches that token.
 
 use std::ffi::OsString;
 
@@ -180,6 +180,7 @@ mod tests {
             server_fingerprint: pin.map(Into::into),
             auth: None,
             routing: crate::profile::RoutingInput::default(),
+            dns: crate::profile::DnsInput::default(),
         })
         .unwrap()
     }
@@ -193,6 +194,37 @@ mod tests {
             extra: vec!["2001:db8::/32".into()],
         };
         ProfileFields::parse(&input).unwrap()
+    }
+
+    /// T32 (task 026, G4): `build` reads no DNS value: the argv of two Profiles that differ only
+    /// in `dns` is the same for every `AuthInput`, and no DNS text appears in it.
+    #[test]
+    fn dns_never_reaches_argv() {
+        let plain = fields(
+            Protocol::Anyconnect,
+            "alice",
+            None,
+            Some(PIN),
+            None,
+            "vpn.example.com",
+        );
+        let mut input = plain.to_input();
+        input.dns = crate::profile::DnsInput {
+            mode: Some("custom".into()),
+            servers: vec!["9.9.9.9".into(), "2620:fe::fe".into()],
+            search_domains: vec!["corp.example".into()],
+        };
+        let custom = ProfileFields::parse(&input).unwrap();
+        for auth in AuthInput::ALL {
+            let a = strings(&build(&plain, auth));
+            let b = strings(&build(&custom, auth));
+            assert_eq!(a, b, "{auth:?}");
+            for t in &b {
+                for v in ["9.9.9.9", "2620", "corp.example"] {
+                    assert!(!t.contains(v), "{t}");
+                }
+            }
+        }
     }
 
     fn strings(argv: &[OsString]) -> Vec<String> {

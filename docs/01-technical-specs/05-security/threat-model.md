@@ -36,8 +36,10 @@ SSO); openconnect ⇄ gateway (TLS/DTLS); Agent ⇄ Keychain; Agent ⇄ `profile
   as the user (any URL `open` accepts, no click). Accepted risk below.
 - vpnc-wrapper (task 025): openconnect runs `/Library/PrivilegedHelperTools/<bundle id>.vpnc-wrapper`
   as root for every Tunnel; of the app's variables it reads only `OCUI_ROUTING_MODE`,
-  `OCUI_INCLUDE_<n>` and `OCUI_EXTRA_<n>` (a Profile's routes, validated in the Agent, at the
-  Helper's decode and again in the wrapper) and runs only the pinned vpnc-script beside it.
+  `OCUI_INCLUDE_<n>` and `OCUI_EXTRA_<n>` (a Profile's routes) and `OCUI_DNS_MODE`,
+  `OCUI_DNS_<n>` and `OCUI_SEARCH_<n>` (its DNS servers and search domains, task 026), each
+  validated in the Agent, at the Helper's decode and again in the wrapper, and runs only the
+  pinned vpnc-script beside it.
 - SSO sign-in (task 020): openconnect's `127.0.0.1:29786` listener for the browser's redirect,
   open to every local process and user while a sign-in runs. Accepted risk below.
 

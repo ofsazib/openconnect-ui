@@ -7,12 +7,14 @@
 # OCUI_* variables) plus openconnect's own variables.
 #
 # What it reads (closed list): OCUI_ROUTING_MODE (`server` or `only`), OCUI_INCLUDE_<n> and
-# OCUI_EXTRA_<n> for n = 0..64 (by /usr/bin/printenv: exit 0 present, 1 absent, any other status
-# refused), openconnect's CISCO_SPLIT_INC, CISCO_IPV6_SPLIT_INC, INTERNAL_IP6_ADDRESS and
-# INTERNAL_IP6_NETMASK, and its own $0. No other variable is read or changed, except the
-# CISCO_SPLIT_INC* / CISCO_IPV6_SPLIT_INC* entries below and OCUI_ROUTING_MODE, OCUI_INCLUDE_<n>
-# and OCUI_EXTRA_<n> for n = 0..64 (unset before vpnc-script runs; any other OCUI_* name passes
-# through unread). PATH and IFS are set here first.
+# OCUI_EXTRA_<n> for n = 0..64, OCUI_DNS_MODE (`server` or `custom`, task 026), OCUI_DNS_<n> for
+# n = 0..4 and OCUI_SEARCH_<n> for n = 0..8 (all by /usr/bin/printenv: exit 0 present, 1 absent,
+# any other status refused), openconnect's CISCO_SPLIT_INC, CISCO_IPV6_SPLIT_INC,
+# INTERNAL_IP6_ADDRESS and INTERNAL_IP6_NETMASK, and its own $0. No other variable is read or
+# changed, except the CISCO_SPLIT_INC* / CISCO_IPV6_SPLIT_INC* entries below, INTERNAL_IP4_DNS,
+# INTERNAL_IP6_DNS and CISCO_DEF_DOMAIN (`custom` only, below), and the OCUI_* names listed above
+# (unset before vpnc-script runs; any other OCUI_* name passes through unread). PATH and IFS are
+# set here first.
 #
 # Each OCUI_INCLUDE_<n> / OCUI_EXTRA_<n> value must be (closed list of what passes):
 #   IPv4  a.b.c.d/len   octets 0-255 without a leading zero, len 8-32
@@ -21,6 +23,18 @@
 # ::/16, fe80::/10 or ff00::/8, and not repeating an earlier value of either list. Present indices
 # run from 0 with no gap; index 64 present (more than 64) is refused; a present empty value is
 # refused; `only` needs at least one OCUI_INCLUDE_<n> and `server` allows none.
+#
+# Each OCUI_DNS_<n> value (a DNS server, task 026) must be (closed list of what passes):
+#   IPv4  a.b.c.d   octets 0-255 without a leading zero
+#   IPv6  8 groups of 4 lowercase hex digits joined by ":"
+# not inside 0.0.0.0/8, 127.0.0.0/8, 169.254.0.0/16, 224.0.0.0/4, 240.0.0.0/4, ::/16, fe80::/10
+# or ff00::/8, and not repeating an earlier server. Each OCUI_SEARCH_<n> value (a search domain)
+# must be 1-253 bytes of a-z 0-9 - and ".", in labels of 1-63 bytes that do not start or end with
+# "-" (no empty label: no leading, trailing or doubled "."), whose last label is not all digits,
+# and not repeating an earlier domain. Present indices run from 0 with no gap; OCUI_DNS_4 or
+# OCUI_SEARCH_8 present (over the caps of 4 and 8) is refused; a present empty value is refused;
+# `custom` needs at least one OCUI_DNS_<n>, and `server` allows no OCUI_DNS_<n> and no
+# OCUI_SEARCH_<n>.
 #
 # Then:
 #   only    the server's CISCO_SPLIT_INC entries are unset and replaced by the IPv4 entries
@@ -32,6 +46,16 @@
 #           to its list; when it did not (a full tunnel) nothing is added. The same for IPv6 with
 #           CISCO_IPV6_SPLIT_INC, and only when the gateway assigned IPv6.
 #   CISCO_SPLIT_EXC* is never touched.
+# DNS (task 026):
+#   custom  INTERNAL_IP4_DNS = every server in Profile order, joined by one space (IPv6 servers
+#           too: vpnc-script's macOS branch reads only this variable, and its sinks take IPv6);
+#           INTERNAL_IP6_DNS = the IPv6 servers joined by one space, or unset when there is none;
+#           CISCO_DEF_DOMAIN = the search domains joined by one space, or unset when there is
+#           none.
+#   server  INTERNAL_IP4_DNS, INTERNAL_IP6_DNS and CISCO_DEF_DOMAIN are left as openconnect set
+#           them. CISCO_SPLIT_DNS is never touched.
+# Routing and DNS run the same for every reason, so the disconnect phase restores from the same
+# values the connect phase applied.
 # Finally it runs ${0%vpnc-wrapper}vpnc-script (the pinned vpnc-script beside it) with the same
 # arguments. $0 must be absolute, hold only A-Z a-z 0-9 / . _ - and end in `vpnc-wrapper`.
 #
@@ -213,6 +237,94 @@ read_list() {
 	done
 }
 
+# check_server VALUE: an OCUI_DNS_<n> value (the rule in the header); sets family.
+check_server() {
+	case $1 in
+	*:*) check_net "$1/128" ;;
+	*)
+		check_net "$1/32" || return 1
+		[ "${1%%.*}" -lt 240 ] || return 1
+		;;
+	esac
+}
+
+# check_domain VALUE: an OCUI_SEARCH_<n> value (the rule in the header). The letters are listed
+# one by one so no locale's collation can widen a range.
+check_domain() {
+	case $1 in
+	'' | *[!abcdefghijklmnopqrstuvwxyz0123456789.-]* | .* | *. | *..* | -* | *- | *.-* | *-.*)
+		return 1
+		;;
+	esac
+	[ "${#1}" -le 253 ] || return 1
+	IFS=.
+	set -- $1
+	IFS=$ifs
+	last=''
+	for l in "$@"; do
+		[ "${#l}" -le 63 ] || return 1
+		last=$l
+	done
+	case $last in
+	*[!0123456789]*) ;;
+	*) return 1 ;;
+	esac
+}
+
+# read_dns: reads OCUI_DNS_0..4; appends every server to dns_all and the IPv6 ones to dns6; sets
+# nservers.
+read_dns() {
+	n=0
+	nservers=0
+	gap=0
+	dseen=''
+	while [ "$n" -le 4 ]; do
+		name=OCUI_DNS_$n
+		if present "$name"; then
+			[ "$gap" -eq 0 ] || refuse "$name"
+			[ "$n" -lt 4 ] || refuse "$name"
+			value "$name"
+			check_server "$v" || refuse "$name"
+			case " $dseen " in
+			*" $v "*) refuse "$name" ;;
+			esac
+			dseen="$dseen $v"
+			dns_all="$dns_all $v"
+			if [ "$family" = 6 ]; then
+				dns6="$dns6 $v"
+			fi
+			nservers=$((nservers + 1))
+		else
+			gap=1
+		fi
+		n=$((n + 1))
+	done
+}
+
+# read_search: reads OCUI_SEARCH_0..8; appends each domain to domains; sets nsearch.
+read_search() {
+	n=0
+	nsearch=0
+	gap=0
+	while [ "$n" -le 8 ]; do
+		name=OCUI_SEARCH_$n
+		if present "$name"; then
+			[ "$gap" -eq 0 ] || refuse "$name"
+			[ "$n" -lt 8 ] || refuse "$name"
+			value "$name"
+			check_domain "$v" || refuse "$name"
+			case " $domains " in
+			*" $v "*) refuse "$name" ;;
+			esac
+			domains="$domains $v"
+			nsearch=$((nsearch + 1))
+		else
+			gap=1
+		fi
+		n=$((n + 1))
+	done
+}
+
 # server_count NAME VALUE: a server count must be 0 or a number without a leading zero (≤ 4
 # digits).
 server_count() {
@@ -284,6 +396,29 @@ only) [ "$included" -gt 0 ] || refuse OCUI_INCLUDE_0 ;;
 server) [ "$included" -eq 0 ] || refuse OCUI_INCLUDE_0 ;;
 esac
 
+if present OCUI_DNS_MODE; then
+	value OCUI_DNS_MODE
+	dns_mode=$v
+else
+	refuse OCUI_DNS_MODE
+fi
+case $dns_mode in
+server | custom) ;;
+*) refuse OCUI_DNS_MODE ;;
+esac
+dns_all=''
+dns6=''
+domains=''
+read_dns
+read_search
+case $dns_mode in
+custom) [ "$nservers" -gt 0 ] || refuse OCUI_DNS_0 ;;
+server)
+	[ "$nservers" -eq 0 ] || refuse OCUI_DNS_0
+	[ "$nsearch" -eq 0 ] || refuse OCUI_SEARCH_0
+	;;
+esac
+
 old4=${CISCO_SPLIT_INC-}
 old6=${CISCO_IPV6_SPLIT_INC-}
 if [ -n "${CISCO_SPLIT_INC+set}" ]; then
@@ -319,10 +454,32 @@ else
 	fi
 fi
 
-unset OCUI_ROUTING_MODE
+if [ "$dns_mode" = custom ]; then
+	export "INTERNAL_IP4_DNS=${dns_all# }"
+	if [ -n "$dns6" ]; then
+		export "INTERNAL_IP6_DNS=${dns6# }"
+	else
+		unset INTERNAL_IP6_DNS
+	fi
+	if [ -n "$domains" ]; then
+		export "CISCO_DEF_DOMAIN=${domains# }"
+	else
+		unset CISCO_DEF_DOMAIN
+	fi
+fi
+
+unset OCUI_ROUTING_MODE OCUI_DNS_MODE
 n=0
 while [ "$n" -le 64 ]; do
 	unset "OCUI_INCLUDE_$n" "OCUI_EXTRA_$n"
+	n=$((n + 1))
+done
+n=0
+while [ "$n" -le 8 ]; do
+	unset "OCUI_SEARCH_$n"
+	if [ "$n" -le 4 ]; then
+		unset "OCUI_DNS_$n"
+	fi
 	n=$((n + 1))
 done
 

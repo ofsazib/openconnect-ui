@@ -39,6 +39,8 @@ pub mod password_buffer;
 pub mod text;
 
 #[cfg(test)]
+mod dns_tests;
+#[cfg(test)]
 mod import_tests;
 #[cfg(test)]
 mod login_tests;
@@ -55,14 +57,14 @@ use crate::credentials::CredentialError;
 use crate::import::{ImportError, ImportReport, ImportSource};
 use crate::login_item::{LoginItemRequest, LoginItemResult};
 use crate::profile::{
-    Auth, Fingerprint, LoadError, MAX_PROFILES, MAX_ROUTES, Profile, ProfileId, ProfileInput,
-    Protocol, RoutingMode, ServerUrl, StoreError, Username,
+    Auth, DnsMode, Fingerprint, LoadError, MAX_PROFILES, MAX_ROUTES, Profile, ProfileId,
+    ProfileInput, Protocol, RoutingMode, ServerUrl, StoreError, Username,
 };
 use crate::totp::TotpSecret;
 
 pub use form::{
-    FormBuffers, FormEdit, FormField, KeychainPlan, PlanInput, PlanKind, RouteList, Secret, Text,
-    ValidForm, keychain_plan, sso_keychain_plan, validate,
+    DnsList, FormBuffers, FormEdit, FormField, KeychainPlan, PlanInput, PlanKind, RouteList,
+    Secret, Text, ValidForm, keychain_plan, sso_keychain_plan, validate,
 };
 pub use general::{GeneralView, LoginItemModel};
 pub use import::{
@@ -415,6 +417,14 @@ pub enum SettingsMsg {
     /// `Remove` on a route list's row (task 025); an index past the list is ignored. A removal
     /// clears the inline errors (the rows after it move up).
     RemoveNetwork(RouteList, usize),
+    /// The DNS choice changed (task 026). The `DNS servers` and `Search domains` rows are kept.
+    SetDnsMode(DnsMode),
+    /// `Add server` / `Add domain` under a DNS list (task 026): one empty row; ignored in
+    /// `Server` mode and at the list's cap (4 servers, 8 domains).
+    AddDnsEntry(DnsList),
+    /// `Remove` on a DNS list's row (task 026); an index past the list is ignored. A removal
+    /// clears the inline errors (the rows after it move up).
+    RemoveDnsEntry(DnsList, usize),
     /// `Save` (or Return in the form).
     Save,
     /// `Revert`.
@@ -573,6 +583,13 @@ pub struct SettingsView {
     pub add_include: bool,
     /// `Add network` under `Also route these networks` (task 025).
     pub add_extra: bool,
+    /// The DNS choice shown (task 026); the two DNS lists and the help text are drawn only for
+    /// `Custom`.
+    pub dns_mode: DnsMode,
+    /// `Add server` under `DNS servers` (task 026).
+    pub add_dns_server: bool,
+    /// `Add domain` under `Search domains` (task 026).
+    pub add_search_domain: bool,
 }
 
 impl SettingsView {
@@ -689,6 +706,9 @@ const fn busy_passes(msg: &SettingsMsg) -> bool {
         | SettingsMsg::SetRoutingMode(_)
         | SettingsMsg::AddNetwork(_)
         | SettingsMsg::RemoveNetwork(..)
+        | SettingsMsg::SetDnsMode(_)
+        | SettingsMsg::AddDnsEntry(_)
+        | SettingsMsg::RemoveDnsEntry(..)
         | SettingsMsg::Save
         | SettingsMsg::Revert
         | SettingsMsg::Answer(PromptChoice::Save | PromptChoice::Confirm) => false,
@@ -728,6 +748,9 @@ const fn read_only_passes(msg: &SettingsMsg) -> bool {
         | SettingsMsg::SetRoutingMode(_)
         | SettingsMsg::AddNetwork(_)
         | SettingsMsg::RemoveNetwork(..)
+        | SettingsMsg::SetDnsMode(_)
+        | SettingsMsg::AddDnsEntry(_)
+        | SettingsMsg::RemoveDnsEntry(..)
         | SettingsMsg::Save
         | SettingsMsg::Revert
         | SettingsMsg::Answer(PromptChoice::Save | PromptChoice::Confirm) => false,
@@ -756,6 +779,9 @@ const fn prompt_passes(msg: &SettingsMsg) -> bool {
         | SettingsMsg::SetRoutingMode(_)
         | SettingsMsg::AddNetwork(_)
         | SettingsMsg::RemoveNetwork(..)
+        | SettingsMsg::SetDnsMode(_)
+        | SettingsMsg::AddDnsEntry(_)
+        | SettingsMsg::RemoveDnsEntry(..)
         | SettingsMsg::Save
         | SettingsMsg::Revert
         | SettingsMsg::CloseRequested
@@ -787,6 +813,9 @@ const fn sheet_passes(msg: &SettingsMsg) -> bool {
         | SettingsMsg::SetRoutingMode(_)
         | SettingsMsg::AddNetwork(_)
         | SettingsMsg::RemoveNetwork(..)
+        | SettingsMsg::SetDnsMode(_)
+        | SettingsMsg::AddDnsEntry(_)
+        | SettingsMsg::RemoveDnsEntry(..)
         | SettingsMsg::Save
         | SettingsMsg::Revert
         | SettingsMsg::CloseRequested
@@ -968,6 +997,54 @@ impl SettingsState {
         }
     }
 
+    /// The Routing (task 025) and DNS (task 026) messages: each handler acts only on its own
+    /// section's messages. No effect.
+    fn on_lists(&mut self, msg: &SettingsMsg) -> Vec<SettingsEffect> {
+        self.on_routing(msg);
+        self.on_dns(msg);
+        Vec::new()
+    }
+
+    /// The DNS section's messages (task 026): `SetDnsMode` while the fields are enabled;
+    /// `AddDnsEntry` while [`Self::add_dns_enabled`]; `RemoveDnsEntry` of an existing row while
+    /// the fields are enabled (it clears the inline errors). Every other message does nothing.
+    fn on_dns(&mut self, msg: &SettingsMsg) {
+        match *msg {
+            SettingsMsg::SetDnsMode(m) if self.fields_enabled() => {
+                self.form.fields.dns_mode = m;
+            }
+            SettingsMsg::AddDnsEntry(list) if self.add_dns_enabled(list) => {
+                self.dns_list(list).push(String::new());
+            }
+            SettingsMsg::RemoveDnsEntry(list, i)
+                if self.fields_enabled() && i < self.dns_list(list).len() =>
+            {
+                self.dns_list(list).remove(i);
+                self.errors.clear();
+            }
+            _ => {}
+        }
+    }
+
+    /// The rows of the DNS `list` (task 026).
+    fn dns_list(&mut self, list: DnsList) -> &mut Vec<String> {
+        match list {
+            DnsList::Servers => &mut self.form.fields.dns_servers,
+            DnsList::SearchDomains => &mut self.form.fields.search_domains,
+        }
+    }
+
+    /// `Add server` / `Add domain` under `list`: the fields are enabled, the choice is `Custom`
+    /// (the lists are shown only then) and the list holds fewer rows than its cap (task 026).
+    fn add_dns_enabled(&self, list: DnsList) -> bool {
+        let f = &self.form.fields;
+        let rows = match list {
+            DnsList::Servers => f.dns_servers.len(),
+            DnsList::SearchDomains => f.search_domains.len(),
+        };
+        self.fields_enabled() && f.dns_mode == DnsMode::Custom && rows < list.max()
+    }
+
     /// The rows of `list` (task 025), read only.
     fn route_rows(&self, list: RouteList) -> &[String] {
         match list {
@@ -1107,10 +1184,10 @@ impl SettingsState {
             }
             m @ (SettingsMsg::SetRoutingMode(_)
             | SettingsMsg::AddNetwork(_)
-            | SettingsMsg::RemoveNetwork(..)) => {
-                self.on_routing(&m);
-                Vec::new()
-            }
+            | SettingsMsg::RemoveNetwork(..)
+            | SettingsMsg::SetDnsMode(_)
+            | SettingsMsg::AddDnsEntry(_)
+            | SettingsMsg::RemoveDnsEntry(..)) => self.on_lists(&m),
             SettingsMsg::Save => {
                 if self.fields_enabled() && self.is_dirty() {
                     self.save(None)
@@ -1731,6 +1808,9 @@ impl SettingsState {
             routing_mode: self.form.fields.routing_mode,
             add_include: self.add_network_enabled(RouteList::Include),
             add_extra: self.add_network_enabled(RouteList::Extra),
+            dns_mode: self.form.fields.dns_mode,
+            add_dns_server: self.add_dns_enabled(DnsList::Servers),
+            add_search_domain: self.add_dns_enabled(DnsList::SearchDomains),
         }
     }
 }
