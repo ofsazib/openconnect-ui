@@ -337,6 +337,8 @@ IPC: no new message. The Agent sends 008's `Connect { profile, secret: Cookie }`
 13. The `HOST=` and `CONNECT_URL=` lines are ignored: the Connect goes to the Profile's server URL, so a gateway that load-balances the sign-in to another host may reject the cookie (`CookieRejected`).
 14. The cookie is stored before the Helper answers the Connect; when that Connect fails, the cookie stays in the Keychain until the next sign-in, Disconnect or `CookieRejected` replaces or deletes it.
 15. If the Agent is killed (SIGKILL, crash) during a sign-in, the `--authenticate` child, in its own process group, is not killed and runs until openconnect exits by itself.
+16. The gateway chooses the login URL that openconnect hands to `/usr/bin/open` as the user, so it can open any URL `open` accepts. A sign-in runs only after the Server fingerprint is pinned, so only a gateway the user trusted chooses it; an `https:`-only external-browser wrapper is deferred (accepted risk, threat model; review round 1 security finding 1).
+17. While a sign-in runs, openconnect listens on `127.0.0.1:29786`; any local process can connect to it or hold the port first, which makes the sign-in fail (a denial of service) but cannot take the token (accepted risk, threat model; review round 1 security finding 1).
 
 ## Doc fixes
 
@@ -495,3 +497,13 @@ Statuses: `pass` at f84e110 (round log, _Build after the 019 merge_). T45 also h
 1. Tests T45, T46, T49 (core), T47, T48 (worker), T50 (`totp_flow`, a third SSO Profile `Corp` in its harness), T26 row.
 2. Core: `KeychainOp::RemoveTotp` + banner row; `FormEdit::new` takes a `totp` flag; view flags and `on_remove_totp_clicked` gated by `password_rows()`; `set_auth` clears `form.totp`; `validate` reads the TOTP only for `Auth::Password`; `KeychainPlan::Forget` docs.
 3. Agent: worker `Forget` arm + `StaleItem::Totp` (+ `is_live`, retry); controller `on_otp_request` routing; module docs.
+
+## Fix Round 2
+
+| finding | rule it breaks | siblings checked | change | test |
+| --- | --- | --- | --- | --- |
+| normal F1: §8 "no pin → probe and trust first, then the browser flow" continuation untested; T35 `pass` overstated | each §8 case gets an asserting test; a `pass` row must assert what it says | the review's sibling table: SSO no pin → mismatch / cancel (013's generic trust tests, no SSO effect); Password no pin → trust → connect (013's existing tests); SSO pinned → sign-in (T35 click test) | `trust_flow.rs` harness gains `harness_auth(seed, auth)` and keeps its `FakeLauncher` | T35b `tests/trust_flow.rs::sso_without_pin_probes_then_trust_starts_sign_in`: unpinned SSO Profile → one probe, launcher 0 before the trust; `Trust` → pin stored, `SignInStarted`, launcher `entered_count == 1`, status `Signing in to Work in your browser…`, no `get(` in the store log, zero `Connect` frames (so none with a password) — pass |
+| security F1: threat model missing the gateway-chosen login URL and the `127.0.0.1:29786` listener | threat model updated by any task adding an entry point | the two capabilities the review lists; `--external-browser` and the listener are the only new ones the `--authenticate` child brings (stdin and stderr are null, stdout is the parsed pipe) | orchestrator decision: accept, documented. `threat-model.md` _Entry points_ gains both rows, _Accepted risks_ gains both entries with reason and owner; plan _Known limits_ 16, 17 | docs only (N/A — accepted risk, no new control) |
+
+T35's Test-table row: the "after `Pinned` → launcher count 1" half is now T35b (above), not the
+click test alone (the _Build notes_ row "T35 after `Pinned`: not driven end to end" is superseded).
