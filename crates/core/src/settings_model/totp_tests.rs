@@ -470,3 +470,67 @@ fn too_long_text_says_bytes() {
         Err(TotpInputError::TooLong)
     );
 }
+
+/// T45 (task 020, AC8, D14): an SSO form hides 019's TOTP rows and refuses them: no field, no
+/// `Remove TOTP`, the field only shown, a typed secret cleared, `RemoveTotpClicked` asks
+/// nothing; back to Password they return.
+#[test]
+fn sso_hides_totp_rows() {
+    use crate::profile::Auth;
+    let mut s = opened(TotpStatus::Stored);
+    let v = s.view();
+    assert!(v.totp && v.remove_totp);
+    type_totp(&mut s, KEY);
+    s.update(SettingsMsg::SetAuth(Auth::Sso));
+    let v = s.view();
+    assert!(!v.password_rows);
+    assert!(!v.totp, "the TOTP field is off for SSO");
+    assert!(!v.remove_totp, "Remove TOTP is off for SSO");
+    assert!(matches!(s.edit().totp, Secret::Show(b) if b.is_empty()));
+    assert_eq!(s.form().totp.as_str(), "", "a typed TOTP secret is cleared");
+    s.update(SettingsMsg::RemoveTotpClicked);
+    assert!(s.view().prompt.is_none(), "Remove TOTP is refused for SSO");
+    s.update(SettingsMsg::SetAuth(Auth::Password));
+    let v = s.view();
+    assert!(v.totp && v.remove_totp);
+    assert!(matches!(s.edit().totp, Secret::Edit(_)));
+}
+
+/// T46 (task 020, AC8, D14): `validate` never yields a TOTP secret for an SSO form, even with a
+/// valid key in the buffer; the same form with `Password` does.
+#[test]
+fn sso_form_never_yields_totp() {
+    use crate::profile::Auth;
+    let s = opened(TotpStatus::NotStored);
+    let mut form = FormBuffers {
+        fields: s.form().fields.clone(),
+        ..FormBuffers::default()
+    };
+    form.totp.insert_text(KEY, 0);
+    assert!(validate(&form).ok().unwrap().totp.is_some());
+    form.fields.auth = Auth::Sso;
+    let valid = validate(&form).ok().unwrap();
+    assert!(valid.totp.is_none());
+    assert_eq!(valid.input.auth.as_deref(), Some("sso"));
+    form.totp.clear();
+    form.totp.insert_text("not base32 !", 0);
+    assert!(
+        validate(&form).is_ok(),
+        "an SSO form doesn't check the TOTP buffer"
+    );
+}
+
+/// T49 (task 020): the banner of a failed TOTP delete on the switch to SSO.
+#[test]
+fn remove_totp_banner() {
+    for e in [
+        CredentialError::Locked,
+        CredentialError::AccessDenied,
+        CredentialError::Other(-1),
+    ] {
+        assert_eq!(
+            keychain_banner(KeychainOp::RemoveTotp, e),
+            format!("TOTP secret not removed: {}", text::keychain_error_text(e))
+        );
+    }
+}

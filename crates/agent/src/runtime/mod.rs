@@ -11,6 +11,7 @@ pub mod otp;
 pub mod probe;
 pub mod reconnect;
 pub mod settings_worker;
+pub mod sso;
 pub mod system;
 pub mod totp;
 
@@ -93,6 +94,9 @@ pub enum UiMsg {
     Otp(ocui_core::otp_prompt::OtpMsg),
     /// The code dialog's `ProvideOtp` ended (task 018).
     OtpSent(ocui_core::otp_prompt::OtpOutcome),
+    /// The SSO sign-in of this click started its process (task 020; sent by `sso::sso_task`
+    /// only).
+    SignInStarted(ClickId),
     /// An automatic answer from a stored TOTP secret ended (task 019; sent by
     /// `totp::totp_task` only). It carries no secret and no code.
     TotpDone {

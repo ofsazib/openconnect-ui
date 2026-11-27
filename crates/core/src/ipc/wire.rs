@@ -2,7 +2,9 @@
 //!
 //! [`ProfileWire`] decodes through a private raw struct with `deny_unknown_fields` and the keys
 //! of `profiles.toml`: required `id`, `name`, `server_url`, `protocol`, `username`; optional
-//! `auth_group`, `reconnect_timeout_secs`, `server_fingerprint` (absent or `null` = not set).
+//! `auth_group`, `reconnect_timeout_secs`, `server_fingerprint` (absent or `null` = not set);
+//! never `auth` (task 020: the Helper doesn't use it, and a frame holding it is refused as an
+//! unknown field), so a decoded Profile has `auth = password`.
 //! The values then go through 001's one validation path ([`ProfileId::parse`],
 //! [`ProfileFields::parse`]); a refusal drops the field error, so the decode error holds no value.
 
@@ -82,6 +84,7 @@ impl TryFrom<RawProfileWire> for ProfileWire {
             auth_group: raw.auth_group,
             reconnect_timeout_secs: raw.reconnect_timeout_secs,
             server_fingerprint: raw.server_fingerprint,
+            auth: None,
         })
         .map_err(|_| InvalidProfile)?;
         Ok(Self(Profile::new(id, fields)))
@@ -103,5 +106,35 @@ impl From<ProfileWire> for RawProfileWire {
             reconnect_timeout_secs: input.reconnect_timeout_secs,
             server_fingerprint: input.server_fingerprint,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// T7 (task 020, D5): `auth` is never on the wire; a wire Profile holding it is refused, and
+    /// a decoded Profile has `auth = password`.
+    #[test]
+    fn auth_is_not_on_the_wire() {
+        let fields = ProfileFields::parse(&ProfileInput {
+            name: "Work".into(),
+            server_url: "vpn.example.com".into(),
+            username: "u".into(),
+            auth: Some("sso".into()),
+            ..ProfileInput::default()
+        })
+        .unwrap();
+        let wire = ProfileWire::new(Profile::new(ProfileId::new_v4(), fields));
+        let json = serde_json::to_value(&wire).unwrap();
+        assert!(json.get("auth").is_none(), "{json}");
+        let back: ProfileWire = serde_json::from_value(json.clone()).unwrap();
+        assert_eq!(
+            back.profile().fields().auth(),
+            crate::profile::Auth::Password
+        );
+        let mut with_auth = json;
+        with_auth["auth"] = serde_json::Value::from("sso");
+        assert!(serde_json::from_value::<ProfileWire>(with_auth).is_err());
     }
 }

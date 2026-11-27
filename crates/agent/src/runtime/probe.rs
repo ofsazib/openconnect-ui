@@ -191,7 +191,15 @@ mod tests {
     fn click() -> ClickId {
         let t = Instant::now();
         let name = ocui_core::profile::ProfileName::try_from("Work").unwrap();
-        let mut m = UiModel::new(vec![ProfileEntry { id: id(), name }], false, t);
+        let mut m = UiModel::new(
+            vec![ProfileEntry {
+                id: id(),
+                name,
+                auth: ocui_core::profile::Auth::Password,
+            }],
+            false,
+            t,
+        );
         m.on_state(ocui_core::ipc::TunnelState::Idle {}, t, 0);
         match m.on_click(MenuId::Profile(id()), t).as_slice() {
             [Effect::Connect(_, c)] => *c,

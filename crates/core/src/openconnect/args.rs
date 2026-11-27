@@ -174,6 +174,7 @@ mod tests {
             auth_group: group.map(Into::into),
             reconnect_timeout_secs: timeout,
             server_fingerprint: pin.map(Into::into),
+            auth: None,
         })
         .unwrap()
     }

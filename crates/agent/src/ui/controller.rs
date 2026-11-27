@@ -31,6 +31,15 @@
 //! before the frame is written) and each user `Disconnect` of a Profile go to the flow, which
 //! pairs a certificate `Exited` only with the one server of that Profile's frames.
 //!
+//! SSO sign-in (task 020): an SSO Profile's Connect (`SsoProfile`; routed by
+//! `ocui_core::profile::connect_kind`) runs `sso_task` instead of `connect_task` and never reads a
+//! password; one sign-in runs at a time (the slot refuses a second, logged `sso_busy`);
+//! `Cancel sign-in` sends on the slot's cancel for its click; an `sso` Profile that is not an
+//! `SsoProfile` is refused (`Failed`, `sso_refused`); `Effect::Exit` and [`Controller::shutdown`]
+//! close the slot's `KillCell` first, which kills the sign-in child and stops a spawn that has not
+//! happened yet. `ask_password` refuses an SSO Profile. The Reconnect policy driver gets no
+//! launcher.
+//!
 //! Notifications (task 015): the Reconnect policy driver's `UiMsg::Notice`s and the
 //! `Couldn't connect` notices of user Connects refused before a Tunnel (table C,
 //! `ocui_core::notify::refused_connect`, for the click in the one `connect_click` slot, set when
@@ -63,8 +72,10 @@
 //! fresh click id ([`UiModel::otp_cancel`]) and no `UserDisconnect` to the driver or the keeper;
 //! every Tunnel state, the Helper going down, each Settings result and Quit reach it.
 //!
-//! Task 019: `UiMsg::OtpRequested` goes first to the auto-answer state
-//! ([`ocui_core::otp_auto::AutoOtp`]). For a Profile not in its manual round it spawns
+//! Task 019: `UiMsg::OtpRequested` for a Profile listed with `Auth::Password` goes first to the
+//! auto-answer state ([`ocui_core::otp_auto::AutoOtp`]); for an SSO Profile or an id not in the
+//! list it opens the dialog at once and reads no TOTP secret (task 020). For a Profile not in
+//! its manual round it spawns
 //! `totp_task` on the runtime (the Keychain read on the blocking pool, the code, the 0–3 s wait
 //! and the `ProvideOtp`), with no notice and no dialog; `UiMsg::TotpDone` reports how it ended.
 //! The dialog path above runs for a Profile in its manual round, and after an answer that could
@@ -87,7 +98,7 @@ use ocui_core::notify::{
 use ocui_core::otp_auto::{AutoEffect, AutoOtp, TotpOutcome};
 use ocui_core::otp_prompt::{OtpEffect, OtpOutcome, OtpState, OtpView};
 use ocui_core::password_prompt::{PromptEffect, PromptState, PromptView};
-use ocui_core::profile::{Profile, ProfileId};
+use ocui_core::profile::{Auth, ConnectKind, Profile, ProfileId, SsoProfile, connect_kind};
 use ocui_core::reconnect::RandomSource;
 use ocui_core::settings_model::{
     FormEdit, ImportMsg, Job, JobResult, Outcome, Secret, SettingsEffect, SettingsMsg,
@@ -114,9 +125,17 @@ use crate::runtime::reconnect::{
     Clock, DriverDeps, DriverMsg, DriverSender, reconnect_driver, render_notice,
 };
 use crate::runtime::settings_worker::{ProfileRepo, SettingsWorker};
+use crate::runtime::sso::{KillCell, Launcher, SignInDeps, sso_task};
 use crate::runtime::system::{MonitorGuard, SystemMonitor, SystemSink};
 use crate::runtime::totp::{TotpClock, TotpJob, totp_task};
 use crate::runtime::{UiMsg, UiSink, spawn_traced};
+
+/// An SSO Profile that is not an [`SsoProfile`] (unreachable through 001's parse): refused, no
+/// task, no Keychain read, no frame (task 020).
+fn refuse_sso(id: ProfileId) -> bool {
+    tracing::warn!(event = "sso_refused", profile_id = %id);
+    false
+}
 
 /// How long [`Controller::shutdown`] lets the runtime's tasks finish.
 const RUNTIME_SHUTDOWN: Duration = Duration::from_secs(1);
@@ -199,6 +218,26 @@ pub struct ControllerDeps<C: Clock> {
     pub notifier: Box<dyn Notifier>,
     /// The automatic TOTP answer's clock and timer (task 019; `SystemTotpClock` in the app).
     pub totp_clock: Arc<dyn TotpClock>,
+    /// The SSO sign-in launcher (task 020; `PinnedLauncher::production()` in the app, a fake in
+    /// tests). Only the controller's user Connect gets it; the Reconnect policy driver doesn't.
+    pub launcher: Arc<dyn Launcher>,
+    /// The SSO sign-in deadline (`SSO_DEADLINE` in the app).
+    pub sso_deadline: Duration,
+}
+
+/// The click outcome a probe's end stands for: a Server fingerprint to trust is `AwaitingTrust`.
+const fn probe_ended(outcome: &ProbeOutcome) -> ConnectOutcome {
+    match outcome {
+        ProbeOutcome::Pin { .. } => ConnectOutcome::AwaitingTrust,
+        ProbeOutcome::Ended(o) => *o,
+    }
+}
+
+/// The one sign-in that may run (task 020): its click, its cancel and its [`KillCell`].
+struct SignInSlot {
+    click: ClickId,
+    cancel: Option<tokio::sync::oneshot::Sender<()>>,
+    cell: Arc<KillCell>,
 }
 
 /// The menu's controller. See the module docs.
@@ -234,6 +273,9 @@ pub struct Controller {
     notifier: Box<dyn Notifier>,
     gate: Gate,
     connect_click: Option<(ClickId, ProfileId)>,
+    launcher: Arc<dyn Launcher>,
+    sso_deadline: Duration,
+    sign_in: Option<SignInSlot>,
 }
 
 /// The current Unix time in seconds (0 before the epoch).
@@ -344,6 +386,9 @@ impl Controller {
             notifier: deps.notifier,
             gate: Gate::new(),
             connect_click: None,
+            launcher: deps.launcher,
+            sso_deadline: deps.sso_deadline,
+            sign_in: None,
         })
     }
 
@@ -377,11 +422,7 @@ impl Controller {
             },
             UiMsg::State(state) => self.on_tunnel_state(state, now, wall_now),
             UiMsg::ProbeDone(click, outcome) => {
-                let ended = match &outcome {
-                    ProbeOutcome::Pin { .. } => ConnectOutcome::AwaitingTrust,
-                    ProbeOutcome::Ended(o) => *o,
-                };
-                self.on_click_outcome(click, ended);
+                self.on_click_outcome(click, probe_ended(&outcome));
                 self.on_probe_done(click, outcome, now)
             }
             UiMsg::Notice(notice) => {
@@ -405,6 +446,10 @@ impl Controller {
             UiMsg::Reconnect(view) => self.model.on_reconnect(view),
             UiMsg::HelperDown => {
                 self.on_helper_down(now);
+                Vec::new()
+            }
+            UiMsg::SignInStarted(click) => {
+                self.model.on_sign_in_started(click);
                 Vec::new()
             }
             UiMsg::ConnectOutcome(click, outcome) => {
@@ -445,8 +490,7 @@ impl Controller {
                 Vec::new()
             }
             UiMsg::OtpRequested { profile_id, label } => {
-                let fx = self.auto.on_requested(profile_id, label, now);
-                self.run_auto(fx)
+                self.on_otp_request(profile_id, label, now)
             }
             UiMsg::TotpDone { attempt, outcome } => {
                 let fx = self.auto.on_done(attempt, outcome);
@@ -561,6 +605,33 @@ impl Controller {
                     let effects = self.model.otp_cancel(profile_id);
                     let _ = self.run(effects, now);
                 }
+            }
+        }
+    }
+
+    /// A code request (task 019, routed by task 020's D15): the automatic answer only for a
+    /// Profile listed with `Auth::Password`; an SSO Profile or an id not in the list gets 018's
+    /// dialog at once, with no Keychain read.
+    fn on_otp_request(
+        &mut self,
+        profile_id: ProfileId,
+        label: OtpLabel,
+        now: Instant,
+    ) -> Vec<Effect> {
+        let auth = self
+            .profiles
+            .iter()
+            .find(|p| p.id() == profile_id)
+            .map(|p| p.fields().auth());
+        match auth {
+            Some(Auth::Password) => {
+                let fx = self.auto.on_requested(profile_id, label, now);
+                self.run_auto(fx)
+            }
+            Some(Auth::Sso) | None => {
+                tracing::info!(event = "totp_auto_skipped", profile_id = %profile_id);
+                self.on_otp_requested(profile_id, label, now);
+                Vec::new()
             }
         }
     }
@@ -685,6 +756,10 @@ impl Controller {
             tracing::warn!(event = "password_prompt_skipped", profile_id = %id, reason = "unknown_profile");
             return;
         };
+        if profile.fields().auth() == Auth::Sso {
+            tracing::warn!(event = "password_prompt_skipped", profile_id = %id, reason = "sso");
+            return;
+        }
         let fx = self.prompt.open(&profile, cause);
         self.run_prompt(fx);
     }
@@ -922,6 +997,14 @@ impl Controller {
                         self.model.on_disconnect_done(click);
                     }
                 }
+                Effect::CancelSignIn(click) => {
+                    if let Some(slot) = self.sign_in.as_mut().filter(|s| s.click == click)
+                        && let Some(cancel) = slot.cancel.take()
+                    {
+                        tracing::info!(event = "sso_cancel_requested");
+                        let _ = cancel.send(());
+                    }
+                }
                 Effect::CancelOtp(id, click) => {
                     if !self.spawn_disconnect(id, click) {
                         self.model.on_disconnect_done(click);
@@ -952,6 +1035,8 @@ impl Controller {
                 }
                 Effect::OpenSettings => self.open_settings(),
                 Effect::Exit(code) => {
+                    // Quit kills a running sign-in's child first (task 020, plan fix F1).
+                    self.close_sign_in();
                     self.drive(DriverMsg::Quit);
                     // Quit ends the trust flow: nothing is stored.
                     let _ = self.trust.step(TrustInput::Quit, &self.profiles);
@@ -986,6 +1071,10 @@ impl Controller {
     /// states; any other outcome tells the driver `UserConnectEnded`, and a table C outcome
     /// (`ocui_core::notify::refused_connect`) posts `Couldn't connect` through the gate.
     fn on_click_outcome(&mut self, click: ClickId, outcome: ConnectOutcome) {
+        // The click's outcome ends its sign-in slot (task 020).
+        if self.sign_in.as_ref().is_some_and(|s| s.click == click) {
+            self.sign_in = None;
+        }
         let Some((current, id)) = self.connect_click else {
             return;
         };
@@ -1063,7 +1152,7 @@ impl Controller {
     /// `trust_model::route`; `source` is then dropped unread: no Keychain read, the typed
     /// password zeroized); `false` when none was spawned (no runtime, or `id` is not a known
     /// Profile), so the caller applies the click's `Failed` itself.
-    fn connect(&self, id: ProfileId, click: ClickId, source: PasswordSource) -> bool {
+    fn connect(&mut self, id: ProfileId, click: ClickId, source: PasswordSource) -> bool {
         let (Some(runtime), Some(keeper)) = (&self.runtime, &self.keeper_tx) else {
             return false;
         };
@@ -1072,6 +1161,21 @@ impl Controller {
         };
         match route(profile) {
             Route::Connect(pinned) => {
+                let f = pinned.profile().fields();
+                match connect_kind(f.auth(), f.protocol()) {
+                    ConnectKind::Password => {}
+                    ConnectKind::Sso => {
+                        drop(source);
+                        return match SsoProfile::try_from(pinned) {
+                            Ok(sso) => self.spawn_sign_in(sso, click),
+                            Err(_) => refuse_sso(id),
+                        };
+                    }
+                    ConnectKind::Refused => {
+                        drop(source);
+                        return refuse_sso(id);
+                    }
+                }
                 tracing::info!(event = "connect_requested", profile_id = %id);
                 spawn_traced(
                     runtime.handle(),
@@ -1098,6 +1202,52 @@ impl Controller {
             }
         }
         true
+    }
+
+    /// Spawns the SSO sign-in of click `click` (task 020) into the one sign-in slot; `false`
+    /// when none was spawned (no runtime, or a sign-in already runs: `sso_busy`).
+    fn spawn_sign_in(&mut self, profile: SsoProfile, click: ClickId) -> bool {
+        let (Some(runtime), Some(keeper)) = (&self.runtime, &self.keeper_tx) else {
+            return false;
+        };
+        let id = profile.pinned().profile().id();
+        if self.sign_in.is_some() {
+            tracing::warn!(event = "sso_busy", profile_id = %id);
+            return false;
+        }
+        let (cancel_tx, cancel_rx) = tokio::sync::oneshot::channel();
+        let cell = KillCell::new();
+        tracing::info!(event = "sso_requested", profile_id = %id);
+        spawn_traced(
+            runtime.handle(),
+            sso_task(
+                SignInDeps {
+                    socket: self.socket.clone(),
+                    launcher: Arc::clone(&self.launcher),
+                    keeper: keeper.clone(),
+                    sink: Arc::clone(&self.sink),
+                    deadline: self.sso_deadline,
+                },
+                profile,
+                Arc::clone(&cell),
+                cancel_rx,
+                ClickResult::new(Arc::clone(&self.sink), click, ResultKind::Connect),
+            ),
+        );
+        self.sign_in = Some(SignInSlot {
+            click,
+            cancel: Some(cancel_tx),
+            cell,
+        });
+        true
+    }
+
+    /// Closes the running sign-in's [`KillCell`] (its child is killed; no later spawn runs).
+    fn close_sign_in(&self) {
+        if let Some(slot) = &self.sign_in {
+            tracing::info!(event = "sso_closed_on_quit");
+            slot.cell.close();
+        }
     }
 
     /// Queues the keeper's `UserDisconnect` and spawns the Disconnect task of click `click`;
@@ -1146,6 +1296,7 @@ impl Controller {
     /// Runs on the main thread at exit; a Keychain prompt raised by a queued delete holds it.
     /// Returns the keeper's state (`None` when its thread panicked).
     pub fn shutdown(mut self) -> Option<KeeperCore> {
+        self.close_sign_in();
         self.monitors.clear();
         let _ = self.shutdown_tx.send(true);
         self.settings = None;

@@ -53,8 +53,16 @@ fn empty_and_schema_only_files() {
 }
 
 #[test]
-fn schema_version_other_than_1_is_refused() {
-    for v in ["2", "0", "999", "-1", "99999999999999999999"] {
+fn schema_version_other_than_1_or_2_is_refused() {
+    // T2 (task 020): 1 and 2 are read; 0, 3 and every other version are refused.
+    for v in [
+        "3",
+        "0",
+        "999",
+        "-1",
+        "99999999999999999999",
+        "9223372036854775807",
+    ] {
         let e = err(&format!("schema_version = {v}\n"));
         assert!(
             matches!(
@@ -85,7 +93,7 @@ fn schema_version_other_than_1_is_refused() {
     }
     // A newer version is refused even when it carries keys this build does not know.
     assert_eq!(
-        err("schema_version = 2\nnew_key = 1\n"),
+        err("schema_version = 3\nnew_key = 1\n"),
         LoadError::UnsupportedSchemaVersion { line: 1 }
     );
 }
@@ -409,6 +417,7 @@ fn sample(id: &str, name: &str, all: bool) -> Profile {
         auth_group: all.then(|| "Staff".into()),
         reconnect_timeout_secs: all.then_some(60),
         server_fingerprint: all.then(|| format!("pin-sha256:{}=", "A".repeat(43))),
+        auth: None,
     };
     Profile::new(
         ProfileId::parse(id).unwrap(),
@@ -420,7 +429,10 @@ fn sample(id: &str, name: &str, all: bool) -> Profile {
 fn saved_file_holds_only_profile_keys() {
     let ps = vec![sample(ID1, "A", true), sample(ID2, "B", false)];
     let text = encode(&ps).unwrap();
-    assert!(text.starts_with("schema_version = 1\n"), "{text}");
+    assert!(text.starts_with("schema_version = 2\n"), "{text}");
+    for t in text.split("[[profile]]").skip(1) {
+        assert!(t.contains("\nauth = \"password\"\n"), "{t}");
+    }
     let parsed: toml::Table = toml::from_str(&text).unwrap();
     let top: Vec<_> = parsed.keys().map(String::as_str).collect();
     assert_eq!(top, ["profile", "schema_version"]);
@@ -444,6 +456,7 @@ fn largest_allowed_list_fits_in_the_cap() {
             auth_group: Some("\u{10FFFF}".repeat(128)),
             reconnect_timeout_secs: Some(3600),
             server_fingerprint: Some(format!("pin-sha256:{}=", "A".repeat(43))),
+            auth: None,
         };
         Profile::new(
             ProfileId::parse(id).unwrap(),
@@ -477,9 +490,10 @@ fn arb_profile() -> impl Strategy<Value = ProfileInput> {
         prop::option::of("[A-Za-z0-9][A-Za-z0-9 \"'-]{0,20}"),
         prop::option::of(10i64..=3600),
         prop::option::of(Just(format!("pin-sha256:{}=", "Q".repeat(43)))),
+        prop::sample::select(crate::profile::Auth::ALL.to_vec()),
     )
         .prop_map(
-            |(name, url, proto, user, group, timeout, fp)| ProfileInput {
+            |(name, url, proto, user, group, timeout, fp, auth)| ProfileInput {
                 name,
                 server_url: url,
                 protocol: Some(proto.as_str().to_owned()),
@@ -487,6 +501,8 @@ fn arb_profile() -> impl Strategy<Value = ProfileInput> {
                 auth_group: group,
                 reconnect_timeout_secs: timeout,
                 server_fingerprint: fp,
+                // T5: both values; `sso` with a non-AnyConnect protocol is filtered out by parse.
+                auth: Some(auth.as_str().to_owned()),
             },
         )
 }
@@ -505,5 +521,75 @@ proptest! {
             .collect();
         let text = encode(&ps).unwrap();
         prop_assert_eq!(decode(text.as_bytes()).unwrap(), ps);
+    }
+}
+
+fn doc_v(version: u8, tables: &[String]) -> String {
+    format!("schema_version = {version}\n\n{}", tables.join("\n"))
+}
+
+/// T1 (task 020): a v1 file loads with `auth = password` on every Profile and encodes as v2.
+#[test]
+fn v1_loads_with_password_auth_and_encodes_v2() {
+    let text = doc(&[table(ID1, "A", "protocol = \"gp\"\n"), table(ID2, "B", "")]);
+    let ps = decode(text.as_bytes()).unwrap();
+    assert_eq!(ps.len(), 2);
+    for p in &ps {
+        assert_eq!(p.fields().auth(), crate::profile::Auth::Password);
+    }
+    let out = encode(&ps).unwrap();
+    assert!(out.starts_with("schema_version = 2\n"), "{out}");
+    assert_eq!(out.matches("auth = \"password\"").count(), 2, "{out}");
+    assert_eq!(decode(out.as_bytes()).unwrap(), ps);
+}
+
+/// T3 / T4 (task 020): the `auth` key: unknown in v1; in v2 optional (`password`), `sso` only
+/// with `anyconnect`, every other value or type refused.
+#[test]
+fn v2_auth_key_rules() {
+    use crate::profile::Auth;
+    assert_eq!(
+        err(&doc(&[table(ID1, "A", "auth = \"sso\"\n")])),
+        LoadError::UnknownKey {
+            line: 8,
+            key: Some("auth".into())
+        }
+    );
+    let absent = decode(doc_v(2, &[table(ID1, "A", "")]).as_bytes()).unwrap();
+    assert_eq!(absent[0].fields().auth(), Auth::Password);
+    let sso = decode(doc_v(2, &[table(ID1, "A", "auth = \"sso\"\n")]).as_bytes()).unwrap();
+    assert_eq!(sso[0].fields().auth(), Auth::Sso);
+    let id = Some(ProfileId::parse(ID1).unwrap());
+    for bad in ["\"SSO\"", "\"\"", "\"oidc\"", "\"password \""] {
+        assert_eq!(
+            err(&doc_v(2, &[table(ID1, "A", &format!("auth = {bad}\n"))])),
+            LoadError::Invalid {
+                line: 8,
+                id,
+                field: Field::Auth,
+                reason: Reason::NotInList
+            },
+            "{bad}"
+        );
+    }
+    assert_eq!(
+        err(&doc_v(2, &[table(ID1, "A", "auth = 1\n")])),
+        LoadError::WrongType {
+            line: 8,
+            field: Field::Auth
+        }
+    );
+    for p in ["gp", "pulse", "nc", "f5", "fortinet", "array"] {
+        let extra = format!("protocol = \"{p}\"\nauth = \"sso\"\n");
+        assert_eq!(
+            err(&doc_v(2, &[table(ID1, "A", &extra)])),
+            LoadError::Invalid {
+                line: 9,
+                id,
+                field: Field::Auth,
+                reason: Reason::NotSupported
+            },
+            "{p}"
+        );
     }
 }

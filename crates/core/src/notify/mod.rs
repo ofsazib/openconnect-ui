@@ -10,7 +10,7 @@
 //! | row | input | before | after | other | event |
 //! | --- | --- | --- | --- | --- | --- |
 //! | R1 | `State(Exited{p, was_connected: true})` | not `run` | `run` | — | `Lost{p}` |
-//! | R2 | any | — | `GaveUp{reason}` | `before ≠ after`; `p` = the Profile of `before`, else of the input state; no `p` → none | `Failed{p}` with `reason.text()` |
+//! | R2 | any | — | `GaveUp{reason}` | `before ≠ after`; `p` = the Profile of `before`, else of the input state; no `p` → none | `SignInNeeded{p}` for `reason` = `SignInNeeded` (task 020), else `Failed{p}` with `reason.text()` |
 //! | R3 | `State(Connected{p, ip})` | `run` for `p` | not `run` | — | `Reconnected{p, ip}` |
 //! | R4 | `State(Connected{p, ip})` | not `run` | — | the user connect is bound to `p` | `Connected{p, ip}` |
 //! | R5 | `State(Exited{p, r, was_connected: false})` | not `run` | not `GaveUp` | the user connect is bound to `p` | `Failed{p}` with [`reason_text`] of `r` |
@@ -34,6 +34,7 @@
 //! | `Reconnected{p, ip}` | `Reconnected to <name>` | `<ip>` |
 //! | `Failed{p, text}` | `Couldn't connect to <name>: <text>` | empty |
 //! | `CodeNeeded{p}` | `Code needed for <name>` | empty |
+//! | `SignInNeeded{p}` | `Sign in again to <name>` | empty |
 //!
 //! Tables R and W never give `CodeNeeded`: its one builder is the Agent's controller, on the
 //! Helper's `OtpRequested` for `p` while the Agent is not the active app (task 018).
@@ -83,6 +84,8 @@ pub enum NoticeKind {
     Failed,
     /// The gateway asks for a one-time code (task 018).
     CodeNeeded,
+    /// The policy gave up on an SSO Profile: the user must sign in again (task 020).
+    SignInNeeded,
 }
 
 impl NoticeKind {
@@ -95,6 +98,7 @@ impl NoticeKind {
             Self::Reconnected => "reconnected",
             Self::Failed => "failed",
             Self::CodeNeeded => "code_needed",
+            Self::SignInNeeded => "sign_in_needed",
         }
     }
 }
@@ -135,6 +139,11 @@ pub enum Event {
         /// The Profile.
         profile_id: ProfileId,
     },
+    /// The policy gave up on SSO Profile `profile_id` for want of a Session cookie (task 020).
+    SignInNeeded {
+        /// The Profile.
+        profile_id: ProfileId,
+    },
 }
 
 impl Event {
@@ -146,7 +155,8 @@ impl Event {
             | Self::Lost { profile_id }
             | Self::Reconnected { profile_id, .. }
             | Self::Failed { profile_id, .. }
-            | Self::CodeNeeded { profile_id } => *profile_id,
+            | Self::CodeNeeded { profile_id }
+            | Self::SignInNeeded { profile_id } => *profile_id,
         }
     }
 
@@ -159,6 +169,7 @@ impl Event {
             Self::Reconnected { .. } => NoticeKind::Reconnected,
             Self::Failed { .. } => NoticeKind::Failed,
             Self::CodeNeeded { .. } => NoticeKind::CodeNeeded,
+            Self::SignInNeeded { .. } => NoticeKind::SignInNeeded,
         }
     }
 }
@@ -263,6 +274,9 @@ impl Watch {
             && before != after
         {
             let profile_id = run_profile(before).or_else(|| state.and_then(state_profile))?;
+            if *reason == crate::reconnect::GiveUpReason::SignInNeeded {
+                return Some(Event::SignInNeeded { profile_id });
+            }
             return Some(Event::Failed {
                 profile_id,
                 reason: reason.kind(),
@@ -346,7 +360,8 @@ impl Watch {
 /// Table C: the `Couldn't connect` reason of a user Connect that ended before a Tunnel started,
 /// as `(kind, text)`; `None` for the outcomes that post nothing (`Sent`: the Tunnel states
 /// decide; `AlreadyConnected`; `NoPassword`: the password prompt opens; `AwaitingTrust`: the
-/// trust window asks). Every `Notice` gives its [`Notice::reason`](crate::ui_model::Notice::reason);
+/// trust window asks; `SignInCancelled`: the user cancelled the sign-in, task 020). Every `Notice`
+/// gives its [`Notice::reason`](crate::ui_model::Notice::reason);
 /// `Failed` gives [`HELPER_DOWN_TEXT`].
 #[must_use]
 pub const fn refused_connect(outcome: ConnectOutcome) -> Option<(&'static str, &'static str)> {
@@ -354,7 +369,8 @@ pub const fn refused_connect(outcome: ConnectOutcome) -> Option<(&'static str, &
         ConnectOutcome::Sent
         | ConnectOutcome::AlreadyConnected
         | ConnectOutcome::NoPassword
-        | ConnectOutcome::AwaitingTrust => None,
+        | ConnectOutcome::AwaitingTrust
+        | ConnectOutcome::SignInCancelled => None,
         ConnectOutcome::Notice(n) => Some((n.kind(), n.reason())),
         ConnectOutcome::Failed => Some(("helper_unreachable", HELPER_DOWN_TEXT)),
     }
@@ -386,6 +402,7 @@ impl Notice {
                 (format!("Couldn't connect to {name}: {text}"), String::new())
             }
             Event::CodeNeeded { .. } => (format!("Code needed for {name}"), String::new()),
+            Event::SignInNeeded { .. } => (format!("Sign in again to {name}"), String::new()),
         };
         Self {
             profile_id: event.profile_id(),
@@ -413,7 +430,7 @@ impl Notice {
         &self.title
     }
 
-    /// The body (empty for `lost`, `Couldn't connect` and `Code needed`).
+    /// The body (empty for `lost`, `Couldn't connect`, `Code needed` and `Sign in again`).
     #[must_use]
     pub fn body(&self) -> &str {
         &self.body

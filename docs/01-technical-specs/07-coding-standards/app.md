@@ -153,7 +153,12 @@ part of `check`.
   without an ADR.
 - Any external program the app or helper runs is found at a pinned absolute path, checked
   (owner, permissions, signature where it has one) before use, and run with `Command` and an
-  argument list — never through a shell.
+  argument list — never through a shell. The Agent runs one: the pinned openconnect copy with
+  `--authenticate` for SSO (task 020, `platform::sso::PinnedLauncher`), after the same file check
+  as the Helper (`ocui_core::openconnect::check_pinned_path`), with `PATH` as its only
+  environment variable, stdin and stderr null, its own process group; it is killed when its task
+  ends, on `Cancel sign-in`, at the 5-minute deadline and on Quit (`Effect::Exit` and
+  `Controller::shutdown` close its `KillCell`), not when the Agent itself is `SIGKILL`ed.
 - URL schemes, files opened with the app and IPC messages are external input: parsed into types
   and validated before use.
 - Logs go through `ocui_core::logging` to a daily file in `~/Library/Logs/<bundle id>/` (Agent, `0600`) or `/Library/Logs/<bundle id>/` (Helper as root, `0644`; stderr otherwise), 7 kept, 10 MiB cap, with secrets redacted by type (see
@@ -167,7 +172,9 @@ the app's logic is tested through fakes of the platform traits; `platform/` has 
 throwaway keychain file the test creates in a temp dir, never the login keychain). Coverage 80 % lines, with `platform/` and `main.rs`
 excluded from the gate (`--ignore-filename-regex`) and kept thin enough that review can check
 them by reading. Doctests run in `make test` but outside the coverage count (`cargo llvm-cov
---doctests` needs nightly). Test-only hidden flags (closed list): `agent --self-test-quit`, `agent --perf-quit-after-secs <1..=3600>`
+--doctests` needs nightly). Test-only core builders: the `ocui-core` feature `test-builders`
+(`ProfileFields::with_auth_unchecked`, task 020) is enabled only in the Agent's
+`[dev-dependencies]`; release builds don't have it. Test-only hidden flags (closed list): `agent --self-test-quit`, `agent --perf-quit-after-secs <1..=3600>`
 (`make perf`: sends the existing Quit that many seconds after start), `agent --timeout-ms <50..=60000>`, `helper --read-timeout-ms <50..=60000>`, and in debug builds only `helper --test-openconnect-dir <absolute dir>` (verifies `<dir>/openconnect` and `<dir>/vpnc-script` with the Helper's own euid as the required owner) and `helper --test-version-deadline-secs <5..=120>` (needs `--test-openconnect-dir`; that verify's `--version` deadline in place of 5 s; tests use it to lengthen it), both compiled out of release builds; each of the first four sets a deadline within that range (default 5000 ms; tests use them to shorten it) or triggers the existing Quit path, and the Agent cannot set the Helper's flags.
 The `perf-selftest` feature (not default; `make build` and `make bundle` pass no feature) adds one env var, `OCUI_PERF_SELFTEST_BUSY=1`, which starts a busy thread for the `make perf` self-test.
 Integration tests that start the Helper stop it with SIGTERM, so its coverage data is written.

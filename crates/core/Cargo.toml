@@ -1,6 +1,6 @@
 [package]
 name = "ocui-core"
-description = "OS-neutral core of OpenConnect UI: IPC protocol types, session state machines, log setup, redaction types, the Profile model and store, the credential-store port, the TOTP code generator and secret parser, the openconnect argument builder and output parser, the Reconnect policy, the notification rule, and the Profile import parsers"
+description = "OS-neutral core of OpenConnect UI: IPC protocol types, session state machines, log setup, redaction types, the Profile model and store, the credential-store port, the TOTP code generator and secret parser, the openconnect argument builder and output parser, the SSO --authenticate argv and output rule, the Reconnect policy, the notification rule, and the Profile import parsers"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -34,6 +34,9 @@ zeroize.workspace = true
 # [dev-dependencies] turn it on; resolver 3 doesn't apply dev-dependency features to a build of
 # the binaries, so `make bundle` builds without it.
 test-counters = []
+# Test-only: builders for shapes 001's parse refuses (task 020: `ProfileFields::with_auth_unchecked`).
+# Only the Agent's [dev-dependencies] turn it on (resolver 3, as above).
+test-builders = []
 
 [build-dependencies]
 toml.workspace = true

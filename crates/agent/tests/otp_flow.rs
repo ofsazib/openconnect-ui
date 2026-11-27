@@ -11,6 +11,12 @@
 #[path = "support/fake_helper.rs"]
 #[allow(dead_code, reason = "this binary uses a part of the fake Helper")]
 mod fake_helper;
+#[path = "support/launcher.rs"]
+#[allow(
+    dead_code,
+    reason = "the support module is shared with reconnect_flow, which uses the rest"
+)]
+mod launcher;
 #[path = "support/notifier.rs"]
 #[allow(dead_code, reason = "this binary uses a part of the fake notifier")]
 mod notifier;
@@ -135,6 +141,8 @@ fn harness(initial: TunnelState) -> H {
         suspend_wait: Duration::from_secs(10),
         notifier: notifier.boxed(),
         totp_clock: std::sync::Arc::new(agent::runtime::totp::SystemTotpClock),
+        launcher: launcher::FakeLauncher::new(),
+        sso_deadline: std::time::Duration::from_secs(300),
     })
     .unwrap();
     let mut h = H {
@@ -398,8 +406,9 @@ fn code_needed_notice_only_when_not_in_front() {
         profile_id: stranger,
         label: OtpLabel::from_line(b"Verification code: ").unwrap(),
     });
+    // Task 020 (D15): an id not in the list gets the dialog path at once (no automatic answer,
+    // no `TotpDone`); its notice renders nothing.
     h.pump_until(|m| matches!(m, UiMsg::OtpRequested { .. }));
-    h.pump_until(|m| matches!(m, UiMsg::TotpDone { .. }));
     assert_eq!(h.notifier.posts().len(), 1);
     h.shutdown();
 }

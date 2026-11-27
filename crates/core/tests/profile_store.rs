@@ -223,9 +223,33 @@ fn bad_files() -> Vec<(&'static str, String, LoadError)> {
             LoadError::Syntax { line: Some(2) },
         ),
         (
-            "schema 2",
-            valid_text().replace("schema_version = 1", "schema_version = 2"),
+            "schema 3",
+            valid_text().replace("schema_version = 1", "schema_version = 3"),
             LoadError::UnsupportedSchemaVersion { line: 1 },
+        ),
+        (
+            "schema 0",
+            valid_text().replace("schema_version = 1", "schema_version = 0"),
+            LoadError::UnsupportedSchemaVersion { line: 1 },
+        ),
+        (
+            // Guard 3 (task 020): a failing v1 migration (`auth` is not a v1 key).
+            "v1 with auth",
+            format!("{}auth = \"sso\"\n", valid_text()),
+            LoadError::UnknownKey {
+                line: 8,
+                key: Some("auth".into()),
+            },
+        ),
+        (
+            "v1 with a bad server",
+            valid_text().replace("https://markerhost.example", "http://markerhost.example"),
+            LoadError::Invalid {
+                line: 6,
+                id: Some(ProfileId::parse(ID).unwrap()),
+                field: ocui_core::profile::Field::ServerUrl,
+                reason: ocui_core::profile::Reason::Scheme,
+            },
         ),
         (
             "unknown key",
@@ -283,7 +307,7 @@ fn reload_failure_keeps_file_and_turns_read_only() {
     let dir = private_dir();
     let mut store = ProfileStore::open(dir.path());
     store.add(&input("Work")).unwrap();
-    let bad = "schema_version = 2\n";
+    let bad = "schema_version = 3\n";
     fs::write(dir.path().join(FILE_NAME), bad).unwrap();
     assert_eq!(
         store.reload(),
@@ -453,4 +477,28 @@ fn store_errors_carry_no_values() {
             assert!(!text.contains(m), "{text}");
         }
     }
+}
+
+/// T1 (task 020): a v1 file loads with no write, and the next save writes v2 with
+/// `auth = "password"` on every Profile.
+#[test]
+fn v1_file_is_saved_back_as_v2() {
+    let dir = private_dir();
+    let text = format!(
+        "{}\n[[profile]]\nid = \"6a7b8c9d-0e1f-4a2b-9c3d-4e5f6a7b8c9d\"\nname = \"Home\"\nserver_url = \"https://home.example\"\nusername = \"u\"\n",
+        valid_text()
+    );
+    fs::write(dir.path().join(FILE_NAME), &text).unwrap();
+    let mut store = ProfileStore::open(dir.path());
+    assert!(store.load_error().is_none());
+    assert_eq!(store.list().len(), 2);
+    assert_eq!(file(dir.path()), text.as_bytes(), "load never writes");
+    let id = ProfileId::parse(ID).unwrap();
+    let mut changed = store.get(id).unwrap().fields().to_input();
+    changed.name = "Work 2".into();
+    store.update(id, &changed).unwrap();
+    let saved = String::from_utf8(file(dir.path())).unwrap();
+    assert!(saved.starts_with("schema_version = 2\n"), "{saved}");
+    assert_eq!(saved.matches("auth = \"password\"").count(), 2, "{saved}");
+    assert_eq!(ProfileStore::open(dir.path()).list(), store.list());
 }

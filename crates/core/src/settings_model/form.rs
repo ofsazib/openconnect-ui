@@ -7,7 +7,7 @@ use secrecy::SecretString;
 
 use crate::credentials::{CredentialError, Password};
 use crate::profile::{
-    AuthGroup, Field, FieldError, Profile, ProfileInput, ProfileName, Protocol, Reason,
+    Auth, AuthGroup, Field, FieldError, Profile, ProfileInput, ProfileName, Protocol, Reason,
     ReconnectTimeout, ServerUrl, Username,
 };
 
@@ -39,13 +39,14 @@ pub enum FormField {
 
 impl FormField {
     /// The editor field of a `profiles.toml` key; `None` for keys the editor has no field for
-    /// (`schema_version`, `profile`, `id`, `server_fingerprint`).
+    /// (`schema_version`, `profile`, `id`, `server_fingerprint`). `auth` maps to the protocol
+    /// field: its one refusal (`NotSupported`, task 020) is about the protocol.
     #[must_use]
     pub const fn of(field: Field) -> Option<Self> {
         match field {
             Field::Name => Some(Self::Name),
             Field::ServerUrl => Some(Self::Server),
-            Field::Protocol => Some(Self::Protocol),
+            Field::Protocol | Field::Auth => Some(Self::Protocol),
             Field::Username => Some(Self::Username),
             Field::AuthGroup => Some(Self::AuthGroup),
             Field::ReconnectTimeoutSecs => Some(Self::ReconnectTimeout),
@@ -63,6 +64,8 @@ pub struct Fields {
     pub server: String,
     /// Protocol (from the drop-down of [`Protocol::ALL`]).
     pub protocol: Protocol,
+    /// The Authentication choice (task 020).
+    pub auth: Auth,
     /// Username.
     pub username: String,
     /// Auth group (empty is none).
@@ -83,6 +86,7 @@ impl Fields {
             name: f.name().as_str().to_owned(),
             server: f.server_url().as_str().to_owned(),
             protocol: f.protocol(),
+            auth: f.auth(),
             username: f.username().as_str().to_owned(),
             auth_group: f
                 .auth_group()
@@ -111,6 +115,7 @@ impl fmt::Debug for Fields {
         f.debug_struct("Fields")
             .field("text", &"<redacted>")
             .field("protocol", &self.protocol)
+            .field("auth", &self.auth)
             .field("fingerprint", &self.fingerprint.is_some())
             .finish_non_exhaustive()
     }
@@ -182,6 +187,8 @@ pub struct FormEdit<'a> {
     pub totp: Secret<'a>,
     /// The protocol shown (changed only through `SetProtocol`).
     pub protocol: Protocol,
+    /// The Authentication choice shown (changed only through `SetAuth`; task 020).
+    pub auth: Auth,
     /// The Server fingerprint shown (cleared only through `ClearFingerprint`).
     pub fingerprint: Option<&'a str>,
     /// `Remember password` shown (changed only through `SetRemember`).
@@ -192,8 +199,13 @@ pub struct FormEdit<'a> {
 
 impl<'a> FormEdit<'a> {
     /// Splits `form` into its fields: text fields editable when `fields`, the password when
-    /// `password`.
-    pub(super) fn new(form: &'a mut FormBuffers, fields: bool, password: bool) -> Self {
+    /// `password`, the TOTP secret when `totp`.
+    pub(super) fn new(
+        form: &'a mut FormBuffers,
+        fields: bool,
+        password: bool,
+        totp_on: bool,
+    ) -> Self {
         let FormBuffers {
             fields: f,
             remember,
@@ -204,6 +216,7 @@ impl<'a> FormEdit<'a> {
             name,
             server,
             protocol,
+            auth,
             username,
             auth_group,
             reconnect_timeout,
@@ -220,12 +233,13 @@ impl<'a> FormEdit<'a> {
             } else {
                 Secret::Show(typed)
             },
-            totp: if fields {
+            totp: if totp_on {
                 Secret::Edit(totp)
             } else {
                 Secret::Show(totp)
             },
             protocol: *protocol,
+            auth: *auth,
             fingerprint: fingerprint.as_deref(),
             remember: *remember,
             import: None,
@@ -245,8 +259,9 @@ pub struct ValidForm {
 }
 
 /// Checks every field through its own 001 constructor (the password through 004's rule when
-/// Remember is on and something was typed, and a typed TOTP secret through
-/// [`crate::totp::parse_input`]), collecting every refusal in field order.
+/// Remember is on, something was typed and the Authentication choice is `Password`, and a typed
+/// TOTP secret through [`crate::totp::parse_input`] when the choice is `Password`), collecting
+/// every refusal in field order. An SSO form never yields a password or a TOTP secret (task 020).
 ///
 /// # Errors
 ///
@@ -296,7 +311,7 @@ pub fn validate(form: &FormBuffers) -> Result<ValidForm, Vec<(FormField, &'stati
         );
         None
     };
-    let password = if form.remember && !form.password.is_empty() {
+    let password = if f.auth == Auth::Password && form.remember && !form.password.is_empty() {
         match Password::parse(SecretString::from(form.password.as_str().to_owned())) {
             Ok(p) => Some(p),
             Err(e) => {
@@ -311,7 +326,7 @@ pub fn validate(form: &FormBuffers) -> Result<ValidForm, Vec<(FormField, &'stati
     } else {
         None
     };
-    let totp = if form.totp.is_empty() {
+    let totp = if f.auth == Auth::Sso || form.totp.is_empty() {
         None
     } else {
         match parse_input(form.totp.as_str()) {
@@ -334,6 +349,7 @@ pub fn validate(form: &FormBuffers) -> Result<ValidForm, Vec<(FormField, &'stati
             auth_group,
             reconnect_timeout_secs: timeout,
             server_fingerprint: f.fingerprint.clone(),
+            auth: Some(f.auth.as_str().to_owned()),
         },
         password,
         totp,
@@ -363,6 +379,12 @@ pub enum KeychainPlan {
         /// The username before the Save.
         old: Username,
     },
+    /// Delete the password of `old` and the Profile's TOTP secret; the Session cookie stays
+    /// (task 020: a Profile switched from `Password` to `Sso`).
+    Forget {
+        /// The username before the Save.
+        old: Username,
+    },
 }
 
 /// A [`KeychainPlan`] without its password, for comparisons.
@@ -386,6 +408,11 @@ pub enum PlanKind {
         /// The old username.
         old: Username,
     },
+    /// `Forget`.
+    Forget {
+        /// The old username.
+        old: Username,
+    },
 }
 
 impl KeychainPlan {
@@ -401,7 +428,21 @@ impl KeychainPlan {
                 typed: password.is_some(),
             },
             Self::DropOld { old } => PlanKind::DropOld { old: old.clone() },
+            Self::Forget { old } => PlanKind::Forget { old: old.clone() },
         }
+    }
+}
+
+/// The Keychain plan of a Save whose Authentication choice is `Sso` (task 020; closed table): an
+/// existing Profile whose saved `auth` is `Password` → [`KeychainPlan::Forget`] of its saved
+/// username (the password and the TOTP secret go, the Session cookie stays); every other case (a
+/// new Profile, or one already `Sso`) → [`KeychainPlan::Keep`]. No password or TOTP secret is
+/// ever stored for an SSO Profile.
+#[must_use]
+pub fn sso_keychain_plan(old: Option<&Username>, saved: Option<Auth>) -> KeychainPlan {
+    match (old, saved) {
+        (Some(old), Some(Auth::Password)) => KeychainPlan::Forget { old: old.clone() },
+        (Some(_), Some(Auth::Sso) | None) | (None, _) => KeychainPlan::Keep,
     }
 }
 

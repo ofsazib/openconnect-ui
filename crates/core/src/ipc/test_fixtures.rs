@@ -35,6 +35,7 @@ pub fn profile() -> Profile {
         auth_group: Some("Staff".into()),
         reconnect_timeout_secs: Some(60),
         server_fingerprint: None,
+        auth: None,
     })
     .unwrap();
     Profile::new(ProfileId::parse(ID).unwrap(), fields)

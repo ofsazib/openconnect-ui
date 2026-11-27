@@ -11,7 +11,8 @@
 //!   `set(id, saved username)`; `Remove` → `delete(id, saved username)`; `Move { old, password }`
 //!   → the password (the typed one, or `get(id, old)`; `NotFound` there means nothing to move),
 //!   `set` under the saved username, `delete(id, old)`, `delete_cookie(id)`; `DropOld { old }` →
-//!   `delete(id, old)`, `delete_cookie(id)`. A failed `get` (other than `NotFound`) or `set` of a
+//!   `delete(id, old)`, `delete_cookie(id)`; `Forget { old }` (task 020: a Profile switched to
+//!   SSO) → `delete(id, old)`, `delete_totp(id)`, the cookie stays. A failed `get` (other than `NotFound`) or `set` of a
 //!   move deletes nothing of `old` (it may be the only copy) but still deletes the cookie. Then
 //!   `has_password(id, saved username)` for the checkbox. When the form held a TOTP secret
 //!   (task 019), `set_totp(id)` after the plan (only after a successful Profile write); then
@@ -30,7 +31,7 @@
 //! - `Duplicate`: 001 `duplicate` only. `Load`: 001 `reload`. `Status`: `has_password`,
 //!   `has_totp`.
 //! - No job reads a stored TOTP secret: the worker's TOTP calls are `has_totp`, `set_totp`,
-//!   `delete_totp` and `delete_all_for_profile`.
+//!   `delete_totp` (`RemoveTotp`, `Forget { old }` and its retry) and `delete_all_for_profile`.
 //! - The prompt's `StorePassword { id, username, password }`: `set(id, username)` only while
 //!   Profile `id` is listed in the repo with that username (else `Skipped`, no Keychain call); a
 //!   successful `set` takes `Password(id, username)` off the retry list. The prompt's `Probe`:
@@ -44,7 +45,9 @@
 //! `Delete` and `Forget`; the list lives in this process only. The list never deletes a live
 //! account's password: a successful `set(id, u)` takes `Password(id, u)` off the list, and a
 //! retry takes off without a Keychain call each entry whose item is live (`Password(id, u)`
-//! while Profile `id` is saved with username `u`; `AllOf(id)` while Profile `id` is listed).
+//! while Profile `id` is saved with username `u`; `AllOf(id)` while Profile `id` is listed;
+//! `Totp(id)` while Profile `id` is listed with `Auth::Password`, so a TOTP secret stored after a
+//! switch back to Password is never deleted).
 //! `Cookie(id)` is always retried (Known limit 13). Log lines carry Profile ids and
 //! error kinds, never a name, username, server or password.
 
@@ -57,8 +60,8 @@ use ocui_core::credentials::{CredentialError, CredentialStore, Password};
 use ocui_core::import::{ImportError, ImportReport, ImportSource, files, import_names};
 use ocui_core::password_prompt::{ProbeId, SaveOutcome};
 use ocui_core::profile::{
-    Fingerprint, LoadError, Profile, ProfileId, ProfileInput, ProfileStore, ServerUrl, StoreError,
-    Username,
+    Auth, Fingerprint, LoadError, Profile, ProfileId, ProfileInput, ProfileStore, ServerUrl,
+    StoreError, Username,
 };
 use ocui_core::settings_model::{
     FingerprintPlan, Job, JobResult, KeychainOp, KeychainOutcome, KeychainPlan, Outcome,
@@ -205,6 +208,8 @@ pub enum StaleItem {
     Cookie(ProfileId),
     /// Every item of this (deleted) Profile.
     AllOf(ProfileId),
+    /// The TOTP secret of this Profile, switched to SSO (task 020).
+    Totp(ProfileId),
 }
 
 /// The error kind tag of a log line (closed list).
@@ -332,6 +337,7 @@ impl WorkerCore {
                 StaleItem::Password(id, u) => deleted(creds.delete(*id, u)),
                 StaleItem::Cookie(id) => deleted(creds.delete_cookie(*id)),
                 StaleItem::AllOf(id) => creds.delete_all_for_profile(*id).map(drop),
+                StaleItem::Totp(id) => deleted(creds.delete_totp(*id)),
             };
             r.is_err()
         });
@@ -568,6 +574,11 @@ impl WorkerCore {
                 let cookie = self.drop_cookie(id, creds);
                 first.or(cookie).unwrap_or(KeychainOutcome::Done)
             }
+            KeychainPlan::Forget { old } => {
+                let first = self.drop_old(id, &old, creds);
+                let totp = self.drop_totp(id, creds);
+                first.or(totp).unwrap_or(KeychainOutcome::Done)
+            }
         }
     }
 
@@ -596,6 +607,18 @@ impl WorkerCore {
         self.remember(StaleItem::Cookie(id));
         Some(KeychainOutcome::Failed {
             op: KeychainOp::RemoveCookie,
+            error,
+        })
+    }
+
+    /// Deletes the TOTP secret of a Profile switched to SSO (task 020); a failure goes on the
+    /// retry list.
+    fn drop_totp(&mut self, id: ProfileId, creds: &dyn CredentialStore) -> Option<KeychainOutcome> {
+        let error = deleted(creds.delete_totp(id)).err()?;
+        keychain_failed(id, "remove_totp", error);
+        self.remember(StaleItem::Totp(id));
+        Some(KeychainOutcome::Failed {
+            op: KeychainOp::RemoveTotp,
             error,
         })
     }
@@ -652,13 +675,19 @@ fn import(inputs: &[ProfileInput], repo: &mut dyn ProfileRepo) -> Outcome {
 
 /// Whether a retry entry's item belongs to a live account of `profiles` (closed table over
 /// [`StaleItem`]): `Password(id, u)` when Profile `id` is saved with username `u`; `AllOf(id)`
-/// when Profile `id` is still listed; `Cookie(id)` never (the worker can't tell an old Session
-/// cookie from one a later connect saved: Known limit 13).
+/// when Profile `id` is still listed; `Totp(id)` when Profile `id` is listed with
+/// `Auth::Password` (task 020: the user may have stored a new TOTP secret since); `Cookie(id)`
+/// never (the worker can't tell an old Session cookie from one a later connect saved: Known
+/// limit 13).
 fn is_live(item: &StaleItem, profiles: &[Profile]) -> bool {
     let saved = |id: ProfileId| profiles.iter().find(|p| p.id() == id);
     match item {
         StaleItem::Password(id, u) => saved(*id).is_some_and(|p| p.fields().username() == u),
         StaleItem::AllOf(id) => saved(*id).is_some(),
+        StaleItem::Totp(id) => saved(*id).is_some_and(|p| match p.fields().auth() {
+            Auth::Password => true,
+            Auth::Sso => false,
+        }),
         StaleItem::Cookie(_) => false,
     }
 }
@@ -672,8 +701,8 @@ fn saved_username(repo: &dyn ProfileRepo, id: ProfileId) -> Option<Username> {
 
 /// What the worker thread takes (closed list).
 enum WorkerMsg {
-    /// A Settings job.
-    Job(Job),
+    /// A Settings job (boxed: a Save carries the whole Profile input).
+    Job(Box<Job>),
     /// The prompt's `set` after `Connected`.
     StorePassword {
         id: ProfileId,
@@ -729,7 +758,7 @@ impl SettingsWorker {
                     for msg in rx {
                         let reply = match msg {
                             WorkerMsg::Job(job) => {
-                                let result = core.run(job, repo.as_mut(), creds.as_ref());
+                                let result = core.run(*job, repo.as_mut(), creds.as_ref());
                                 UiMsg::SettingsDone(Box::new(result))
                             }
                             WorkerMsg::StorePassword {
@@ -771,7 +800,7 @@ impl SettingsWorker {
     /// Queues `job` without blocking; `false` when the thread has ended.
     #[must_use]
     pub fn send(&self, job: Job) -> bool {
-        self.tx.send(WorkerMsg::Job(job)).is_ok()
+        self.tx.send(WorkerMsg::Job(Box::new(job))).is_ok()
     }
 
     /// Queues the prompt's `set` of `password` for `id` and `username` (task 012) without

@@ -4,6 +4,7 @@ use std::fmt;
 
 use uuid::{Uuid, Variant};
 
+use super::auth::{Auth, ConnectKind, connect_kind};
 use super::field::{Field, FieldError, Reason};
 use super::options::{Fingerprint, ProfileOptions, ReconnectTimeout};
 use super::protocol::Protocol;
@@ -102,6 +103,8 @@ pub struct ProfileInput {
     pub reconnect_timeout_secs: Option<i64>,
     /// `server_fingerprint`.
     pub server_fingerprint: Option<String>,
+    /// `auth` (task 020); `None` is `password`.
+    pub auth: Option<String>,
 }
 
 impl fmt::Debug for ProfileInput {
@@ -117,6 +120,7 @@ impl fmt::Debug for ProfileInput {
             )
             .field("reconnect_timeout_secs", &self.reconnect_timeout_secs)
             .field("server_fingerprint", &self.server_fingerprint)
+            .field("auth", &self.auth)
             .finish()
     }
 }
@@ -131,23 +135,38 @@ pub struct ProfileFields {
     auth_group: Option<AuthGroup>,
     options: ProfileOptions,
     server_fingerprint: Option<Fingerprint>,
+    auth: Auth,
 }
 
 impl ProfileFields {
-    /// Validates every field of `input`, in the order of the file's keys; the first refusal is
-    /// returned.
+    /// Validates every field of `input`, in the order of the file's keys (`auth` right after
+    /// `protocol`); the first refusal is returned. `auth = sso` with a protocol other than
+    /// `anyconnect` is refused as `auth` / `NotSupported` (task 020).
     ///
     /// # Errors
     ///
     /// The [`FieldError`] of the first refused field.
     pub fn parse(input: &ProfileInput) -> Result<Self, FieldError> {
+        let name = ProfileName::try_from(input.name.as_str())?;
+        let server_url = ServerUrl::try_from(input.server_url.as_str())?;
+        let protocol = input
+            .protocol
+            .as_deref()
+            .map_or(Ok(Protocol::default()), Protocol::try_from)?;
+        let auth = input
+            .auth
+            .as_deref()
+            .map_or(Ok(Auth::default()), Auth::try_from)?;
+        match connect_kind(auth, protocol) {
+            ConnectKind::Password | ConnectKind::Sso => {}
+            ConnectKind::Refused => {
+                return Err(FieldError::new(Field::Auth, Reason::NotSupported));
+            }
+        }
         Ok(Self {
-            name: ProfileName::try_from(input.name.as_str())?,
-            server_url: ServerUrl::try_from(input.server_url.as_str())?,
-            protocol: input
-                .protocol
-                .as_deref()
-                .map_or(Ok(Protocol::default()), Protocol::try_from)?,
+            name,
+            server_url,
+            protocol,
             username: Username::try_from(input.username.as_str())?,
             auth_group: input
                 .auth_group
@@ -165,7 +184,20 @@ impl ProfileFields {
                 .as_deref()
                 .map(Fingerprint::try_from)
                 .transpose()?,
+            auth,
         })
+    }
+
+    /// The same fields with `auth` set and no check against the protocol: builds the shape
+    /// [`ProfileFields::parse`] refuses (`sso` with a protocol other than `anyconnect`), for the
+    /// tests of the code that must refuse it. Only with the dev-only feature `test-builders`.
+    #[cfg(any(test, feature = "test-builders"))]
+    #[must_use]
+    pub fn with_auth_unchecked(&self, auth: Auth) -> Self {
+        Self {
+            auth,
+            ..self.clone()
+        }
     }
 
     /// The same fields with another name.
@@ -212,6 +244,11 @@ impl ProfileFields {
     pub const fn server_fingerprint(&self) -> Option<&Fingerprint> {
         self.server_fingerprint.as_ref()
     }
+    /// `auth` (task 020).
+    #[must_use]
+    pub const fn auth(&self) -> Auth {
+        self.auth
+    }
 
     /// The fields back as raw input (what the codec writes).
     #[must_use]
@@ -230,6 +267,7 @@ impl ProfileFields {
                 .server_fingerprint
                 .as_ref()
                 .map(|f| f.as_str().to_owned()),
+            auth: Some(self.auth.as_str().to_owned()),
         }
     }
 }
@@ -304,6 +342,53 @@ impl TryFrom<Profile> for PinnedProfile {
     }
 }
 
+/// A [`PinnedProfile`] whose `auth` is `sso` and whose protocol is `anyconnect` (task 020): by
+/// construction, the only way to get one is [`SsoProfile::try_from`], which passes exactly
+/// [`ConnectKind::Sso`] of [`connect_kind`]. The Agent's sign-in takes this type, so its
+/// `--authenticate` argv is built only for such a Profile.
+///
+/// ```compile_fail
+/// // The field is private: a password Profile can't be wrapped by hand.
+/// fn wrap(p: ocui_core::profile::PinnedProfile) -> ocui_core::profile::SsoProfile {
+///     ocui_core::profile::SsoProfile(p)
+/// }
+/// ```
+#[derive(Clone, PartialEq, Eq)]
+pub struct SsoProfile(PinnedProfile);
+
+impl SsoProfile {
+    /// The pinned Profile.
+    #[must_use]
+    pub const fn pinned(&self) -> &PinnedProfile {
+        &self.0
+    }
+
+    /// The pinned Profile, by value.
+    #[must_use]
+    pub fn into_pinned(self) -> PinnedProfile {
+        self.0
+    }
+}
+
+impl TryFrom<PinnedProfile> for SsoProfile {
+    /// The pinned Profile, handed back: it is not an `sso` + `anyconnect` Profile.
+    type Error = PinnedProfile;
+
+    fn try_from(pinned: PinnedProfile) -> Result<Self, PinnedProfile> {
+        let f = pinned.profile().fields();
+        match connect_kind(f.auth(), f.protocol()) {
+            ConnectKind::Sso => Ok(Self(pinned)),
+            ConnectKind::Password | ConnectKind::Refused => Err(pinned),
+        }
+    }
+}
+
+impl fmt::Debug for SsoProfile {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "SsoProfile({})", self.0.profile().id())
+    }
+}
+
 impl fmt::Debug for PinnedProfile {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "PinnedProfile({})", self.0.id)
@@ -331,6 +416,7 @@ mod tests {
             auth_group: Some("MarkerGroup".into()),
             reconnect_timeout_secs: Some(30),
             server_fingerprint: None,
+            auth: None,
         }
     }
 
@@ -382,6 +468,30 @@ mod tests {
         assert_eq!(
             ProfileFields::parse(&input).unwrap_err().field,
             Field::Protocol
+        );
+    }
+
+    /// T6 (AC2, task 020): `sso` with each non-AnyConnect protocol is refused as `auth` /
+    /// `NotSupported`; with `anyconnect` it parses; `auth` round-trips through the input.
+    #[test]
+    fn sso_needs_anyconnect() {
+        let mut input = marked();
+        input.auth = Some("sso".into());
+        assert_eq!(ProfileFields::parse(&input).unwrap().auth(), Auth::Sso);
+        for p in ["gp", "pulse", "nc", "f5", "fortinet", "array"] {
+            input.protocol = Some(p.into());
+            assert_eq!(
+                ProfileFields::parse(&input),
+                Err(FieldError::new(Field::Auth, Reason::NotSupported)),
+                "{p}"
+            );
+        }
+        input.protocol = Some("anyconnect".into());
+        let f = ProfileFields::parse(&input).unwrap();
+        assert_eq!(f.to_input().auth.as_deref(), Some("sso"));
+        assert_eq!(
+            ProfileFields::parse(&marked()).unwrap().auth(),
+            Auth::Password
         );
     }
 

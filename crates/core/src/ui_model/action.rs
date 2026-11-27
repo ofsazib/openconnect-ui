@@ -7,14 +7,16 @@ use crate::profile::ProfileId;
 const PROFILE_PREFIX: &str = "profile:";
 
 /// A menu item id (closed list). [`MenuId::parse`] reads exactly the strings [`fmt::Display`]
-/// writes: `status`, `note`, `no_profiles`, `profile:<uuid>`, `disconnect`, `settings`, `view_logs`,
-/// `quit`.
+/// writes: `status`, `note`, `cancel_sign_in`, `no_profiles`, `profile:<uuid>`, `disconnect`,
+/// `settings`, `view_logs`, `quit`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum MenuId {
     /// The status line (disabled).
     Status,
     /// The note under the status line (disabled; task 012).
     Note,
+    /// `Cancel sign-in`, shown while an SSO sign-in runs (task 020).
+    CancelSignIn,
     /// The placeholder shown with zero Profiles (disabled).
     NoProfiles,
     /// One Profile.
@@ -36,6 +38,7 @@ impl MenuId {
         match s {
             "status" => Some(Self::Status),
             "note" => Some(Self::Note),
+            "cancel_sign_in" => Some(Self::CancelSignIn),
             "no_profiles" => Some(Self::NoProfiles),
             "disconnect" => Some(Self::Disconnect),
             "settings" => Some(Self::Settings),
@@ -55,6 +58,7 @@ impl fmt::Display for MenuId {
         match self {
             Self::Status => f.write_str("status"),
             Self::Note => f.write_str("note"),
+            Self::CancelSignIn => f.write_str("cancel_sign_in"),
             Self::NoProfiles => f.write_str("no_profiles"),
             Self::Profile(id) => write!(f, "{PROFILE_PREFIX}{id}"),
             Self::Disconnect => f.write_str("disconnect"),

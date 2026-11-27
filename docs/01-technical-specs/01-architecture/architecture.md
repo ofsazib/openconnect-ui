@@ -25,7 +25,7 @@ crates/core     ← no OS crates, #![forbid(unsafe_code)]
   credentials/  the Keychain port (`CredentialStore`), `Password`, the account-name rule, an in-memory fake
   login_item    the login-item port (`LoginItem`), SMAppService status and error kinds, the worker rules
   ports/        traits: Notifier (`ocui_core::notify::Notifier`, task 015), TunnelRunner, Clock (sleep/wake and network change: the Agent's `runtime::system::SystemMonitor`, task 014)
-crates/agent    → core          (user process, main-thread event loop)
+crates/agent    → core          (user process, main-thread event loop; runs the pinned openconnect --authenticate as the user for SSO, task 020)
   ui/           tray + muda menu, egui windows, rendered from one state value
   runtime/      tokio tasks: Helper client, Reconnect policy driver, event fan-in
   platform/     macOS adapters for the ports (security-framework, objc2 incl. ServiceManagement, SystemConfiguration)
@@ -42,7 +42,8 @@ crates/helper   → core          (root LaunchDaemon)
 ## Data
 
 - `profiles.toml` in `~/Library/Application Support/<bundle id>/` — owned by the Agent; versioned
-  serde with a migration per old version; written atomically; no secrets.
+  serde (schema_version 2; the v1 → v2 migration adds `auth`, task 020) with a migration per old
+  version; written atomically; no secrets.
 - `reconnect.toml` in the same directory — owned by the Agent; the Reconnect policy's
   cancelled-drop marker (a Profile id and a drop time); versioned serde; written atomically; no
   secrets.
