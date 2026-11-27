@@ -3,7 +3,7 @@ task: 026
 title: [Desktop] Per-Profile DNS servers and search domains
 type: Story
 priority: P2
-status: In Progress
+status: In Review
 epic: MFA, SSO, launch at login, Trusted networks, split tunnel
 parent:
 depends_on: [025]
