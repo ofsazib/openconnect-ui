@@ -34,6 +34,10 @@ SSO); openconnect ⇄ gateway (TLS/DTLS); Agent ⇄ Keychain; Agent ⇄ `profile
 - SSO sign-in (task 020): the login URL the gateway chooses in its reply, which the Agent's
   `openconnect --authenticate --external-browser=/usr/bin/open` child hands to `/usr/bin/open`
   as the user (any URL `open` accepts, no click). Accepted risk below.
+- vpnc-wrapper (task 025): openconnect runs `/Library/PrivilegedHelperTools/<bundle id>.vpnc-wrapper`
+  as root for every Tunnel; of the app's variables it reads only `OCUI_ROUTING_MODE`,
+  `OCUI_INCLUDE_<n>` and `OCUI_EXTRA_<n>` (a Profile's routes, validated in the Agent, at the
+  Helper's decode and again in the wrapper) and runs only the pinned vpnc-script beside it.
 - SSO sign-in (task 020): openconnect's `127.0.0.1:29786` listener for the browser's redirect,
   open to every local process and user while a sign-in runs. Accepted risk below.
 
@@ -46,7 +50,7 @@ SSO); openconnect ⇄ gateway (TLS/DTLS); Agent ⇄ Keychain; Agent ⇄ `profile
 | Repudiation | Connect/disconnect actions | Local Agent and Helper logs with timestamps and Profile ids (no audit-trail decision needed for a single-user app) |
 | Information disclosure | argv/env of openconnect, logs, crash output, IPC errors | Project rule _VPN credentials only in the Keychain_; secure-storage; no-pii-in-logs; no-secrets-in-code; redacted `Debug` tests |
 | Denial of service | Helper socket floods, reconnect storms | Frame size limit, one active Tunnel, Reconnect policy backoff with a give-up limit (FR-RECON-004) |
-| Elevation of privilege | Helper running as root | authz-deny-by-default; fixed command set; pinned and checked openconnect path; `Command` with an argument list, never a shell |
+| Elevation of privilege | Helper running as root | authz-deny-by-default; fixed command set; pinned and checked openconnect, vpnc-script and vpnc-wrapper paths (`--script=` is always the wrapper, ADR 0008); Profile routes validated in the Agent, the Helper and the wrapper (task 025); `Command` with an argument list, never a shell |
 
 ## Accepted risks
 

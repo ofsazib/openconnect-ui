@@ -1,6 +1,9 @@
 //! What the root Helper runs and with which arguments (task 005).
 //!
-//! - [`paths`]: the two pinned, root-owned files under `/Library/PrivilegedHelperTools/`.
+//! - [`paths`]: the three pinned, root-owned files under `/Library/PrivilegedHelperTools/`
+//!   (openconnect, vpnc-script and the vpnc-wrapper, task 025).
+//! - [`routing_env`]: the `OCUI_*` variables the Helper gives openconnect for the wrapper
+//!   (task 025).
 //! - [`args`]: the argument builder; its only inputs are 001's validated Profile fields and an
 //!   [`AuthInput`] that carries no secret.
 //! - [`version`]: the `--version` first-line rule (`OpenConnect version v9.N`).
@@ -19,6 +22,7 @@ pub mod parser;
 pub mod paths;
 pub mod pin;
 pub mod prompt;
+pub mod routing_env;
 pub mod sso;
 pub mod version;
 
@@ -31,6 +35,7 @@ pub use pin::{FileKind, FileMeta, PinReason, PinnedFile, check_pinned};
 #[cfg(unix)]
 pub use pin::{check_pinned_path, file_meta};
 pub use prompt::{PROMPT_STALL, Prompt, PromptKind, PromptTracker};
+pub use routing_env::RoutingEnv;
 pub use version::{
     MAX_VERSION_OUTPUT, OpenconnectVersion, VERSION_DEADLINE, VersionError, parse_version_output,
 };

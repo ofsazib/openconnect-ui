@@ -297,9 +297,11 @@ async fn cookie_line_connects_with_the_cookie() {
     assert!(launcher.kills() >= 1);
 }
 
-/// T13b (Outbound order): the largest valid Profile plus a 4096-byte cookie fits one frame.
+/// T13b (Outbound order): the largest valid Profile plus a 4096-byte cookie fits one frame;
+/// task 025 T11: with both route lists full of the longest canonical networks (64 + 64).
 #[test]
 fn largest_cookie_frame_fits() {
+    let net = |n: usize| format!("2fff:ffff:ffff:ffff:ffff:ffff:ffff:ff{n:02x}/128");
     let fields = ProfileFields::parse(&ProfileInput {
         name: "N".repeat(64),
         server_url: format!("https://{}.example/{}", "h".repeat(60), "p".repeat(900)),
@@ -308,6 +310,11 @@ fn largest_cookie_frame_fits() {
         reconnect_timeout_secs: Some(3600),
         server_fingerprint: Some(PIN.into()),
         auth: Some("sso".into()),
+        routing: ocui_core::profile::RoutingInput {
+            mode: Some("only".into()),
+            include: (0..64).map(net).collect(),
+            extra: (64..128).map(net).collect(),
+        },
         ..ProfileInput::default()
     })
     .unwrap();

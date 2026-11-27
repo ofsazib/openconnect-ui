@@ -12,15 +12,22 @@
 //! checkbox, its status note, the Open Login Items… button (approval pending only) and the
 //! inline error (task 021).
 //!
+//! The Routing section (task 025) follows the password rows: a radio group (`Routing: Use the
+//! server's routes` / `Routing: Only these networks`), the `Only these networks` list (drawn only
+//! for `Only`) and the `Also route these networks` list. Each row is a text field labelled
+//! `<list>, network <n>` (its inline error is also its AccessKit description) with a `Remove`
+//! button labelled `Remove network <n> from <list>`; each list has an `Add network` button
+//! labelled `Add network to <list>`.
+//!
 //! The password and TOTP secret fields each edit a [`PasswordBuffer`] through [`SecretText`]
 //! (masked); after each frame their undo history is cleared, so egui keeps no earlier copy of the typed text in its memory
 //! (Known limit 3 of the task covers the transient input events).
 
 use egui::{Button, Id, Key, Modal, Panel, Response, RichText, ScrollArea, TextEdit, Ui};
-use ocui_core::profile::{Auth, Protocol};
+use ocui_core::profile::{Auth, Protocol, RoutingMode};
 use ocui_core::settings_model::{
-    FormEdit, FormField, GeneralView, ImportEdit, ImportMsg, ImportView, PromptChoice, Secret,
-    SettingsMsg, SettingsView, Text, text,
+    FormEdit, FormField, GeneralView, ImportEdit, ImportMsg, ImportView, PromptChoice, RouteList,
+    Secret, SettingsMsg, SettingsView, Text, text,
 };
 
 /// The window title.
@@ -247,6 +254,9 @@ fn editor(ui: &mut Ui, view: &SettingsView, form: FormEdit<'_>, out: &mut Vec<Se
         fingerprint,
         remember,
         import: _,
+        routing_mode,
+        include,
+        extra,
     } = form;
     let mut submit = text_row(ui, view, "Name", FormField::Name, name);
     submit |= text_row(ui, view, "Server", FormField::Server, server);
@@ -297,6 +307,8 @@ fn editor(ui: &mut Ui, view: &SettingsView, form: FormEdit<'_>, out: &mut Vec<Se
         password_rows(ui, view, remember, password, totp, &mut submit, out);
         ui.separator();
     }
+    submit |= routing_section(ui, view, routing_mode, include, extra, out);
+    ui.separator();
     ui.horizontal(|ui| {
         if ui.add_enabled(view.save, Button::new("Save")).clicked() {
             out.push(SettingsMsg::Save);
@@ -311,6 +323,108 @@ fn editor(ui: &mut Ui, view: &SettingsView, form: FormEdit<'_>, out: &mut Vec<Se
     if submit && view.prompt.is_none() {
         out.push(SettingsMsg::Save);
     }
+}
+
+/// The Routing labels of each mode (task 025).
+pub const ROUTING_CHOICES: [(RoutingMode, &str); 2] = [
+    (RoutingMode::Server, "Use the server's routes"),
+    (RoutingMode::Only, "Only these networks"),
+];
+
+/// The title of each route list (task 025).
+#[must_use]
+pub const fn route_list_title(list: RouteList) -> &'static str {
+    match list {
+        RouteList::Include => "Only these networks",
+        RouteList::Extra => "Also route these networks",
+    }
+}
+
+/// The Routing section (task 025; module docs); `true` when Return left a row (submit).
+fn routing_section(
+    ui: &mut Ui,
+    view: &SettingsView,
+    mode: RoutingMode,
+    include: Vec<Text<'_>>,
+    extra: Vec<Text<'_>>,
+    out: &mut Vec<SettingsMsg>,
+) -> bool {
+    ui.label(RichText::new("Routing").strong());
+    ui.horizontal(|ui| {
+        for (choice, label) in ROUTING_CHOICES {
+            let r = ui.add_enabled(view.fields, egui::RadioButton::new(mode == choice, label));
+            // The accessible label names the group: `Routing: <choice>`.
+            r.widget_info(|| {
+                egui::WidgetInfo::selected(
+                    egui::Role::RadioButton,
+                    view.fields,
+                    mode == choice,
+                    format!("Routing: {label}"),
+                )
+            });
+            if r.clicked() && mode != choice {
+                out.push(SettingsMsg::SetRoutingMode(choice));
+            }
+        }
+    });
+    let mut submit = false;
+    if mode == RoutingMode::Only {
+        submit |= route_list(ui, view, RouteList::Include, include, out);
+    }
+    submit |= route_list(ui, view, RouteList::Extra, extra, out);
+    submit
+}
+
+/// One route list: its rows, its list-level error and `Add network`.
+fn route_list(
+    ui: &mut Ui,
+    view: &SettingsView,
+    list: RouteList,
+    rows: Vec<Text<'_>>,
+    out: &mut Vec<SettingsMsg>,
+) -> bool {
+    let title = route_list_title(list);
+    let (whole, row_field, add): (FormField, fn(usize) -> FormField, bool) = match list {
+        RouteList::Include => (FormField::IncludeList, FormField::Include, view.add_include),
+        RouteList::Extra => (FormField::ExtraList, FormField::Extra, view.add_extra),
+    };
+    ui.label(title);
+    let mut submit = false;
+    for (i, row) in rows.into_iter().enumerate() {
+        let n = i + 1;
+        let error = view.error(row_field(i));
+        let r = ui
+            .horizontal(|ui| {
+                let field = text_field(ui, Id::unique(("settings_route", title, i)), row);
+                let label = format!("{title}, network {n}");
+                ui.ctx().accesskit_node_builder(field.id, |b| {
+                    b.set_label(label);
+                    if let Some(e) = error {
+                        b.set_description(e);
+                    }
+                });
+                let remove = ui.add_enabled(view.fields, Button::new("Remove"));
+                let remove_label = format!("Remove network {n} from {title}");
+                ui.ctx()
+                    .accesskit_node_builder(remove.id, |b| b.set_label(remove_label));
+                if remove.clicked() {
+                    out.push(SettingsMsg::RemoveNetwork(list, i));
+                }
+                field
+            })
+            .inner;
+        error_line(ui, view, row_field(i));
+        submit |= submitted(ui, &r);
+    }
+    error_line(ui, view, whole);
+    let add_button = ui.add_enabled(add, Button::new("Add network"));
+    let add_label = format!("Add network to {title}");
+    ui.ctx()
+        .accesskit_node_builder(add_button.id, |b| b.set_label(add_label));
+    if add_button.clicked() {
+        out.push(SettingsMsg::AddNetwork(list));
+    }
+    submit
 }
 
 /// The Authentication choice (task 020): a labelled group of two radio buttons; `Single sign-on
@@ -716,25 +830,27 @@ mod tests {
     }
 
     fn harness(ui1: Ui1) -> Harness<'static, Ui1> {
-        let mut h = Harness::builder()
-            .with_size(egui::vec2(SIZE[0], SIZE[1]))
-            .build_ui_state(
-                |ui, s: &mut Ui1| {
-                    let view = s.state.view();
-                    for m in draw(ui, &view, s.state.edit()) {
-                        s.sent.push(m.clone());
-                        let fx = s.state.update(m);
-                        assert!(fx.iter().all(|e| matches!(
-                            e,
-                            SettingsEffect::Run(_)
-                                | SettingsEffect::CloseWindow
-                                | SettingsEffect::ChooseFile
-                                | SettingsEffect::LoginItem(_)
-                        )));
-                    }
-                },
-                ui1,
-            );
+        harness_sized(ui1, egui::vec2(SIZE[0], SIZE[1]))
+    }
+
+    fn harness_sized(ui1: Ui1, size: egui::Vec2) -> Harness<'static, Ui1> {
+        let mut h = Harness::builder().with_size(size).build_ui_state(
+            |ui, s: &mut Ui1| {
+                let view = s.state.view();
+                for m in draw(ui, &view, s.state.edit()) {
+                    s.sent.push(m.clone());
+                    let fx = s.state.update(m);
+                    assert!(fx.iter().all(|e| matches!(
+                        e,
+                        SettingsEffect::Run(_)
+                            | SettingsEffect::CloseWindow
+                            | SettingsEffect::ChooseFile
+                            | SettingsEffect::LoginItem(_)
+                    )));
+                }
+            },
+            ui1,
+        );
         h.run();
         h
     }
@@ -872,7 +988,7 @@ mod tests {
         h.run();
         assert_eq!(focused_label(&h), "Name");
         let mut order = Vec::new();
-        for _ in 0..15 {
+        for _ in 0..18 {
             h.key_press(Key::Tab);
             h.run();
             order.push(focused_label(&h));
@@ -893,9 +1009,85 @@ mod tests {
                 "Forget password",
                 "TOTP secret",
                 "Remove TOTP",
+                "Routing: Use the server's routes",
+                "Routing: Only these networks",
+                "Add network to Also route these networks",
                 "Save",
                 "Revert"
             ]
+        );
+    }
+
+    /// T32 (task 025, §4c accessibility): the Routing section's controls are labelled; an
+    /// invalid row's error is its description; the clicks send the three messages.
+    #[test]
+    fn routing_section_is_labelled() {
+        let list = [profile(P1, "Work")];
+        // Tall enough that the whole editor is on screen without scrolling (clicks land).
+        let mut h = harness_sized(
+            opened(&list, P1, PasswordStatus::NotStored),
+            egui::vec2(SIZE[0], 1400.0),
+        );
+        let server = h.get_by_label("Routing: Use the server's routes");
+        assert_eq!(server.accesskit_node().role(), Role::RadioButton);
+        assert!(
+            h.query_by_label("Add network to Only these networks")
+                .is_none()
+        );
+        h.get_by_label("Routing: Only these networks").click();
+        h.run();
+        h.run();
+        assert!(
+            h.state()
+                .sent
+                .contains(&SettingsMsg::SetRoutingMode(RoutingMode::Only))
+        );
+        h.get_by_label("Add network to Only these networks").click();
+        h.run();
+        h.run();
+        assert!(
+            h.state()
+                .sent
+                .contains(&SettingsMsg::AddNetwork(RouteList::Include))
+        );
+        let row = h.get_by_label("Only these networks, network 1");
+        assert_eq!(row.accesskit_node().role(), Role::TextInput);
+        assert!(
+            h.query_by_label("Remove network 1 from Only these networks")
+                .is_some()
+        );
+        h.get_by_label("Add network to Also route these networks")
+            .click();
+        h.run();
+        h.run();
+        assert!(
+            h.state()
+                .sent
+                .contains(&SettingsMsg::AddNetwork(RouteList::Extra))
+        );
+        // Save with empty rows: each row's error is its description.
+        h.state_mut().state.update(SettingsMsg::Save);
+        h.run();
+        h.run();
+        assert_eq!(
+            h.get_by_label("Also route these networks, network 1")
+                .accesskit_node()
+                .description()
+                .as_deref(),
+            Some("Required")
+        );
+        h.get_by_label("Remove network 1 from Also route these networks")
+            .click();
+        h.run();
+        h.run();
+        assert!(
+            h.state()
+                .sent
+                .contains(&SettingsMsg::RemoveNetwork(RouteList::Extra, 0))
+        );
+        assert!(
+            h.query_by_label("Also route these networks, network 1")
+                .is_none()
         );
     }
 

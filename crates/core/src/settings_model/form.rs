@@ -7,8 +7,8 @@ use secrecy::SecretString;
 
 use crate::credentials::{CredentialError, Password};
 use crate::profile::{
-    Auth, AuthGroup, Field, FieldError, Profile, ProfileInput, ProfileName, Protocol, Reason,
-    ReconnectTimeout, ServerUrl, Username,
+    Auth, AuthGroup, Cidr, Field, FieldError, MAX_ROUTES, Profile, ProfileInput, ProfileName,
+    Protocol, Reason, ReconnectTimeout, RoutingInput, RoutingMode, ServerUrl, Username,
 };
 
 use super::PasswordStatus;
@@ -35,12 +35,30 @@ pub enum FormField {
     Password,
     /// TOTP secret (task 019).
     Totp,
+    /// The `Only these networks` list as a whole (task 025).
+    IncludeList,
+    /// The `Also route these networks` list as a whole (task 025).
+    ExtraList,
+    /// One row of `Only these networks`, by index (task 025).
+    Include(usize),
+    /// One row of `Also route these networks`, by index (task 025).
+    Extra(usize),
+}
+
+/// One of the two route lists of the Routing section (task 025, closed list).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum RouteList {
+    /// `Only these networks` (`include`).
+    Include,
+    /// `Also route these networks` (`extra`).
+    Extra,
 }
 
 impl FormField {
     /// The editor field of a `profiles.toml` key; `None` for keys the editor has no field for
-    /// (`schema_version`, `profile`, `id`, `server_fingerprint`). `auth` maps to the protocol
-    /// field: its one refusal (`NotSupported`, task 020) is about the protocol.
+    /// (`schema_version`, `profile`, `id`, `server_fingerprint`, `routing`, `routing.mode`).
+    /// `auth` maps to the protocol field: its one refusal (`NotSupported`, task 020) is about the
+    /// protocol. `routing.include` / `routing.extra` map to their whole list (task 025).
     #[must_use]
     pub const fn of(field: Field) -> Option<Self> {
         match field {
@@ -50,7 +68,14 @@ impl FormField {
             Field::Username => Some(Self::Username),
             Field::AuthGroup => Some(Self::AuthGroup),
             Field::ReconnectTimeoutSecs => Some(Self::ReconnectTimeout),
-            Field::SchemaVersion | Field::Profile | Field::Id | Field::ServerFingerprint => None,
+            Field::RoutingInclude => Some(Self::IncludeList),
+            Field::RoutingExtra => Some(Self::ExtraList),
+            Field::SchemaVersion
+            | Field::Profile
+            | Field::Id
+            | Field::ServerFingerprint
+            | Field::Routing
+            | Field::RoutingMode => None,
         }
     }
 }
@@ -75,6 +100,13 @@ pub struct Fields {
     /// The Server fingerprint (read-only, shown only: a Save writes the stored pin, or `None`
     /// after `Clear`; task 013's [`super::FingerprintPlan`]).
     pub fingerprint: Option<String>,
+    /// The Routing choice (task 025).
+    pub routing_mode: RoutingMode,
+    /// The `Only these networks` rows, as typed. Kept while the choice is `Server`; a Save in
+    /// `Server` mode writes none of them.
+    pub include: Vec<String>,
+    /// The `Also route these networks` rows, as typed.
+    pub extra: Vec<String>,
 }
 
 impl Fields {
@@ -96,6 +128,19 @@ impl Fields {
                 .reconnect_timeout_secs
                 .map_or_else(String::new, |t| t.secs().to_string()),
             fingerprint: f.server_fingerprint().map(|p| p.as_str().to_owned()),
+            routing_mode: f.routing().mode(),
+            include: f
+                .routing()
+                .include()
+                .iter()
+                .map(ToString::to_string)
+                .collect(),
+            extra: f
+                .routing()
+                .extra()
+                .iter()
+                .map(ToString::to_string)
+                .collect(),
         }
     }
 
@@ -117,6 +162,9 @@ impl fmt::Debug for Fields {
             .field("protocol", &self.protocol)
             .field("auth", &self.auth)
             .field("fingerprint", &self.fingerprint.is_some())
+            .field("routing_mode", &self.routing_mode)
+            .field("include", &self.include.len())
+            .field("extra", &self.extra.len())
             .finish_non_exhaustive()
     }
 }
@@ -195,6 +243,12 @@ pub struct FormEdit<'a> {
     pub remember: bool,
     /// The import sheet's buffers, while the sheet is open (task 033).
     pub import: Option<super::import::ImportEdit<'a>>,
+    /// The Routing choice shown (changed only through `SetRoutingMode`; task 025).
+    pub routing_mode: RoutingMode,
+    /// The `Only these networks` rows (rows are added and removed only through messages).
+    pub include: Vec<Text<'a>>,
+    /// The `Also route these networks` rows.
+    pub extra: Vec<Text<'a>>,
 }
 
 impl<'a> FormEdit<'a> {
@@ -221,6 +275,9 @@ impl<'a> FormEdit<'a> {
             auth_group,
             reconnect_timeout,
             fingerprint,
+            routing_mode,
+            include,
+            extra,
         } = f;
         Self {
             name: Text::of(name, fields),
@@ -243,6 +300,9 @@ impl<'a> FormEdit<'a> {
             fingerprint: fingerprint.as_deref(),
             remember: *remember,
             import: None,
+            routing_mode: *routing_mode,
+            include: include.iter_mut().map(|t| Text::of(t, fields)).collect(),
+            extra: extra.iter_mut().map(|t| Text::of(t, fields)).collect(),
         }
     }
 }
@@ -262,6 +322,7 @@ pub struct ValidForm {
 /// Remember is on, something was typed and the Authentication choice is `Password`, and a typed
 /// TOTP secret through [`crate::totp::parse_input`] when the choice is `Password`), collecting
 /// every refusal in field order. An SSO form never yields a password or a TOTP secret (task 020).
+/// The Routing section (task 025) is checked by [`validate_routing`].
 ///
 /// # Errors
 ///
@@ -337,6 +398,7 @@ pub fn validate(form: &FormBuffers) -> Result<ValidForm, Vec<(FormField, &'stati
             }
         }
     };
+    let routing = validate_routing(f, &mut errors);
     if !errors.is_empty() {
         return Err(errors);
     }
@@ -350,10 +412,63 @@ pub fn validate(form: &FormBuffers) -> Result<ValidForm, Vec<(FormField, &'stati
             reconnect_timeout_secs: timeout,
             server_fingerprint: f.fingerprint.clone(),
             auth: Some(f.auth.as_str().to_owned()),
+            routing,
         },
         password,
         totp,
     })
+}
+
+/// The Routing section's checks (task 025), each refusal pushed to `errors`, in order: in `Only`
+/// mode no row → `IncludeList` (`Empty`), and each `include` row through [`Cidr::parse`]; in
+/// `Server` mode the `include` rows are skipped entirely (not checked, not counted for
+/// duplicates, not written). Then each `extra` row. A row equal to an earlier checked row (of
+/// either list) → that row (`Duplicate`). More than [`MAX_ROUTES`] rows → the list (`TooMany`;
+/// `AddNetwork` stops at the limit, so only a hand-built form gets here). Returns the input
+/// for the store: `include` empty in `Server` mode.
+fn validate_routing(f: &Fields, errors: &mut Vec<(FormField, &'static str)>) -> RoutingInput {
+    let mut seen = std::collections::HashSet::new();
+    let mut check = |rows: &[String],
+                     whole: FormField,
+                     row: fn(usize) -> FormField,
+                     errors: &mut Vec<(FormField, &'static str)>| {
+        if rows.len() > MAX_ROUTES {
+            errors.push((whole, field_text(whole, Reason::TooMany)));
+            return;
+        }
+        for (i, text) in rows.iter().enumerate() {
+            let at = row(i);
+            match Cidr::parse(text) {
+                Ok(c) if seen.insert(c) => {}
+                Ok(_) => errors.push((at, field_text(at, Reason::Duplicate))),
+                Err(reason) => errors.push((at, field_text(at, reason))),
+            }
+        }
+    };
+    let include = match f.routing_mode {
+        RoutingMode::Only => {
+            if f.include.is_empty() {
+                errors.push((
+                    FormField::IncludeList,
+                    field_text(FormField::IncludeList, Reason::Empty),
+                ));
+            }
+            check(
+                &f.include,
+                FormField::IncludeList,
+                FormField::Include,
+                errors,
+            );
+            f.include.clone()
+        }
+        RoutingMode::Server => Vec::new(),
+    };
+    check(&f.extra, FormField::ExtraList, FormField::Extra, errors);
+    RoutingInput {
+        mode: Some(f.routing_mode.as_str().to_owned()),
+        include,
+        extra: f.extra.clone(),
+    }
 }
 
 /// The Keychain steps of a Save (closed list); the reducer builds it only through

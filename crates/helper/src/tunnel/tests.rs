@@ -54,6 +54,7 @@ fn profile_for(username: &str) -> Profile {
         reconnect_timeout_secs: Some(60),
         server_fingerprint: None,
         auth: None,
+        routing: ocui_core::profile::RoutingInput::default(),
     })
     .unwrap();
     Profile::new(ProfileId::parse(ID).unwrap(), fields)
@@ -200,6 +201,7 @@ async fn valid_connect_spawns_pinned_binary_with_005_argv() {
         r.env_without_coverage(),
         vec![
             OsString::from("LC_ALL=C"),
+            OsString::from("OCUI_ROUTING_MODE=server"),
             OsString::from(format!("PATH={TUNNEL_PATH}")),
             OsString::from("STDBUF1=L"),
         ]
@@ -1121,6 +1123,7 @@ async fn password_and_cookie_connects_record_their_argv() {
         r.env_without_coverage(),
         vec![
             OsString::from("LC_ALL=C"),
+            OsString::from("OCUI_ROUTING_MODE=server"),
             OsString::from(format!("PATH={TUNNEL_PATH}")),
             OsString::from("STDBUF1=L"),
         ]
@@ -1365,6 +1368,7 @@ async fn probe_spawns_with_dummy_pin_and_empty_stdin() {
         r.env_without_coverage(),
         vec![
             OsString::from("LC_ALL=C"),
+            OsString::from("OCUI_ROUTING_MODE=server"),
             OsString::from(format!("PATH={TUNNEL_PATH}")),
             OsString::from("STDBUF1=L"),
         ]

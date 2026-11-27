@@ -305,7 +305,8 @@ pub fn profile_json() -> serde_json::Value {
         "protocol": "anyconnect",
         "username": "alice",
         "auth_group": "Staff",
-        "reconnect_timeout_secs": 60
+        "reconnect_timeout_secs": 60,
+        "routing": {"mode": "server", "include": [], "extra": []}
     })
 }
 

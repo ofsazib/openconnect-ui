@@ -1000,7 +1000,14 @@ mod tests {
                 format!(r#"{{"type":"Connect","profile":{p},"secret":{pw},"type":"Exec"}}"#),
             ),
         ];
-        for key in ["id", "name", "server_url", "protocol", "username"] {
+        for key in [
+            "id",
+            "name",
+            "server_url",
+            "protocol",
+            "username",
+            "routing",
+        ] {
             rows.push(("profile missing a required key", without_profile_key(key)));
         }
         rows
@@ -1011,7 +1018,7 @@ mod tests {
     fn connect_refused_shapes() {
         assert!(decode_str(&with_profile("name", json!("ok"))).is_ok());
         let single = format!(
-            r#"{{"type":"Connect","profile":{{"id":"{ID}","name":"W","server_url":"h","protocol":"anyconnect","username":"alice"}},"secret":{{"Password":"pw"}}}}"#
+            r#"{{"type":"Connect","profile":{{"id":"{ID}","name":"W","server_url":"h","protocol":"anyconnect","username":"alice","routing":{{"mode":"server","include":[],"extra":[]}}}},"secret":{{"Password":"pw"}}}}"#
         );
         assert!(
             decode_str(&single).is_ok(),
@@ -1046,6 +1053,115 @@ mod tests {
             r#"{"type":"Status","type":"Status"}"#,
         ] {
             assert_eq!(decode_str(body), Err(IpcError::Malformed), "{body}");
+        }
+    }
+
+    /// The refused `routing` values of a wire Profile (task 025, §8b Guard 1): the `routing`
+    /// object's own shapes, then each refused network in `include` (`only` mode) and in `extra`.
+    pub(crate) fn refused_routing_shapes() -> Vec<(String, Value)> {
+        let r = |mode: &str, include: &[&str], extra: &[&str]| json!({"mode": mode, "include": include, "extra": extra});
+        let many: Vec<String> = (0..65).map(|i| format!("10.{i}.0.0/16")).collect();
+        let many: Vec<&str> = many.iter().map(String::as_str).collect();
+        let mut rows = vec![
+            ("not an object".to_owned(), json!("server")),
+            ("null".to_owned(), Value::Null),
+            (
+                "missing mode".to_owned(),
+                json!({"include": [], "extra": []}),
+            ),
+            (
+                "missing include".to_owned(),
+                json!({"mode": "server", "extra": []}),
+            ),
+            (
+                "missing extra".to_owned(),
+                json!({"mode": "server", "include": []}),
+            ),
+            (
+                "unknown key".to_owned(),
+                json!({"mode": "server", "include": [], "extra": [], "exclude": []}),
+            ),
+            (
+                "script key".to_owned(),
+                json!({"mode": "server", "include": [], "extra": [], "script": "/bin/sh"}),
+            ),
+            ("mode Only".to_owned(), r("Only", &[], &[])),
+            ("mode all".to_owned(), r("all", &[], &[])),
+            (
+                "mode number".to_owned(),
+                json!({"mode": 1, "include": [], "extra": []}),
+            ),
+            ("only without include".to_owned(), r("only", &[], &[])),
+            (
+                "server with include".to_owned(),
+                r("server", &["10.0.0.0/8"], &[]),
+            ),
+            ("65 includes".to_owned(), r("only", &many, &[])),
+            ("65 extras".to_owned(), r("server", &[], &many)),
+            (
+                "duplicate".to_owned(),
+                r("only", &["10.0.0.0/8"], &["10.0.0.0/8"]),
+            ),
+            (
+                "include not strings".to_owned(),
+                json!({"mode": "only", "include": [10], "extra": []}),
+            ),
+        ];
+        for shape in [
+            "10.0.0.0/8; rm -rf /",
+            "$(id)",
+            "`id`",
+            "10.0.0.1/8",
+            "0.0.0.0/0",
+            "::/0",
+            "127.0.0.0/8",
+            "169.254.0.0/16",
+            "fe80::/10",
+            "fe80::/16",
+            "224.0.0.0/4",
+            "224.0.0.0/8",
+            "10.0.0.0/\n8",
+            "10.0.0.0/8\n",
+            "10.0.0.0/33",
+            "::ffff:0.0.0.0/96",
+            "2001:0db8:0000:0000:0000:0000:0000:0000/32",
+        ] {
+            rows.push((format!("include {shape:?}"), r("only", &[shape], &[])));
+            rows.push((format!("extra {shape:?}"), r("server", &[], &[shape])));
+        }
+        rows
+    }
+
+    /// T10 (task 025, AC2, §8b Guard 1 at the Helper's decode): a `Connect` (password and
+    /// cookie) or a `ProbeFingerprint` whose `routing` is refused is `Malformed`; valid routing
+    /// round-trips.
+    #[test]
+    fn routing_shapes_on_the_wire() {
+        use crate::ipc::test_fixtures::probe_json;
+        let good = json!({"mode": "only", "include": ["10.0.0.0/8", "2001:db8::/32"], "extra": ["172.16.0.0/12"]});
+        let req = decode_str(&with_profile("routing", good.clone())).unwrap();
+        let Request::Connect { profile, .. } = &req else {
+            panic!("not a Connect");
+        };
+        let routing = profile.profile().fields().routing();
+        assert_eq!(routing.mode(), crate::profile::RoutingMode::Only);
+        assert_eq!(routing.include().len(), 2);
+        let back: Value = serde_json::from_slice(body(&encode(&req).unwrap())).unwrap();
+        assert_eq!(back["profile"]["routing"], good);
+        for (name, routing) in refused_routing_shapes() {
+            let mut p = profile_json();
+            p["routing"] = routing;
+            for body in [
+                connect_json(&p, &json!({"Password": "pw"})),
+                connect_json(&p, &json!({"Cookie": "abc"})),
+                probe_json(&p),
+            ] {
+                assert_eq!(
+                    decode_str(&body),
+                    Err(IpcError::Malformed),
+                    "{name}: {body}"
+                );
+            }
         }
     }
 
@@ -1172,7 +1288,7 @@ mod tests {
         assert_eq!(
             connect,
             format!(
-                r#"{{"type":"Connect","profile":{{"id":"{ID}","name":"Work","server_url":"https://vpn.example.com","protocol":"anyconnect","username":"alice","auth_group":"Staff","reconnect_timeout_secs":60,"server_fingerprint":null}},"secret":{{"Password":"pw"}}}}"#
+                r#"{{"type":"Connect","profile":{{"id":"{ID}","name":"Work","server_url":"https://vpn.example.com","protocol":"anyconnect","username":"alice","auth_group":"Staff","reconnect_timeout_secs":60,"server_fingerprint":null,"routing":{{"mode":"server","include":[],"extra":[]}}}},"secret":{{"Password":"pw"}}}}"#
             )
         );
         let cases: Vec<(Vec<u8>, String)> = vec![
@@ -1603,6 +1719,7 @@ mod tests {
                     reconnect_timeout_secs: timeout,
                     server_fingerprint: pin,
                     auth: None,
+                    routing: crate::profile::RoutingInput::default(),
                 })
                 .unwrap();
                 ProfileWire::new(crate::profile::Profile::new(id, fields))

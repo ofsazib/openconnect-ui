@@ -1,7 +1,8 @@
-//! The pinned openconnect: [`verify`] checks both pinned files, then runs the binary with
+//! The pinned openconnect: [`verify`] checks the three pinned files, then runs the binary with
 //! `--version`, and returns the [`Verified`] handle — the only way to get one.
 //!
 //! Checks, in order, before anything runs: for the openconnect copy, then the vpnc-script copy,
+//! then the vpnc-wrapper (task 025: openconnect's `--script=`, which runs the vpnc-script),
 //! `lstat` and the extended ACL (`acl_get_link_np`, through `exacl`) of the file and of its parent
 //! directory, through [`ocui_core::openconnect::check_pinned_path`] (shared with the Agent's SSO
 //! sign-in, task 020; regular file, owner
@@ -32,7 +33,7 @@ use ocui_core::openconnect::{
 /// How often the `--version` child is polled.
 const POLL: Duration = Duration::from_millis(20);
 
-/// A pinned openconnect and vpnc-script that passed every check of [`verify`]. Its fields are
+/// A pinned openconnect, vpnc-script and vpnc-wrapper that passed every check of [`verify`]. Its fields are
 /// private and [`verify`] is its only constructor, so code that spawns openconnect (task 006)
 /// can't name an unchecked path.
 ///
@@ -40,6 +41,7 @@ const POLL: Duration = Duration::from_millis(20);
 /// let v = helper::Verified {
 ///     openconnect: std::path::PathBuf::from("/tmp/x"),
 ///     vpnc_script: std::path::PathBuf::from("/tmp/y"),
+///     vpnc_wrapper: std::path::PathBuf::from("/tmp/z"),
 ///     version: ocui_core::openconnect::parse_version_output(b"OpenConnect version v9.21", false)
 ///         .unwrap(),
 /// };
@@ -48,6 +50,7 @@ const POLL: Duration = Duration::from_millis(20);
 pub struct Verified {
     openconnect: PathBuf,
     vpnc_script: PathBuf,
+    vpnc_wrapper: PathBuf,
     version: OpenconnectVersion,
 }
 
@@ -62,6 +65,12 @@ impl Verified {
     #[must_use]
     pub fn vpnc_script(&self) -> &Path {
         &self.vpnc_script
+    }
+
+    /// The checked vpnc-wrapper (task 025).
+    #[must_use]
+    pub fn vpnc_wrapper(&self) -> &Path {
+        &self.vpnc_wrapper
     }
 
     /// The version the copy printed.
@@ -98,7 +107,7 @@ pub enum VerifyError {
 }
 
 impl VerifyError {
-    /// The refused file's label: `openconnect` or `vpnc_script`.
+    /// The refused file's label: `openconnect`, `vpnc_script` or `vpnc_wrapper`.
     #[must_use]
     pub const fn file(&self) -> PinnedFile {
         match self {
@@ -121,14 +130,15 @@ impl VerifyError {
     }
 }
 
-/// The two pinned files.
+/// The three pinned files.
 struct Pins<'a> {
     openconnect: &'a Path,
     vpnc_script: &'a Path,
+    vpnc_wrapper: &'a Path,
 }
 
 /// Checks the production pinned files (`/Library/PrivilegedHelperTools/<bundle id>.openconnect`
-/// and `.vpnc-script`, owner uid 0) and runs `--version` with the 5 s deadline.
+/// `.vpnc-script` and `.vpnc-wrapper`, owner uid 0) and runs `--version` with the 5 s deadline.
 ///
 /// # Errors
 ///
@@ -137,6 +147,7 @@ pub fn verify() -> Result<Verified, VerifyError> {
     let pins = Pins {
         openconnect: Path::new(paths::OPENCONNECT),
         vpnc_script: Path::new(paths::VPNC_SCRIPT),
+        vpnc_wrapper: Path::new(paths::VPNC_WRAPPER),
     };
     verify_with(&pins, 0, VERSION_DEADLINE)
 }
@@ -154,7 +165,8 @@ pub(crate) fn verify_in_unhurried(dir: &Path, owner: u32) -> Result<Verified, Ve
     verify_in(dir, owner, NO_LOAD_DEADLINE)
 }
 
-/// [`verify`] for the two files `<dir>/openconnect` and `<dir>/vpnc-script`, with `owner` as the
+/// [`verify`] for the three files `<dir>/openconnect`, `<dir>/vpnc-script` and
+/// `<dir>/vpnc-wrapper`, with `owner` as the
 /// required owner instead of root and `deadline` as the `--version` deadline
 /// (`--test-version-deadline-secs`, else [`VERSION_DEADLINE`]). Debug builds and tests only
 /// (`--test-openconnect-dir`); a release build has no such function.
@@ -166,9 +178,11 @@ pub(crate) fn verify_in(
 ) -> Result<Verified, VerifyError> {
     let openconnect = dir.join("openconnect");
     let vpnc_script = dir.join("vpnc-script");
+    let vpnc_wrapper = dir.join("vpnc-wrapper");
     let pins = Pins {
         openconnect: &openconnect,
         vpnc_script: &vpnc_script,
+        vpnc_wrapper: &vpnc_wrapper,
     };
     verify_with(&pins, owner, deadline)
 }
@@ -196,10 +210,12 @@ fn check_and_run(
 ) -> Result<Verified, VerifyError> {
     check_file(pins.openconnect, PinnedFile::Openconnect, root_uid)?;
     check_file(pins.vpnc_script, PinnedFile::VpncScript, root_uid)?;
+    check_file(pins.vpnc_wrapper, PinnedFile::VpncWrapper, root_uid)?;
     let version = run_version(pins.openconnect, deadline)?;
     Ok(Verified {
         openconnect: pins.openconnect.to_path_buf(),
         vpnc_script: pins.vpnc_script.to_path_buf(),
+        vpnc_wrapper: pins.vpnc_wrapper.to_path_buf(),
         version,
     })
 }

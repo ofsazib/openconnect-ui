@@ -8,6 +8,7 @@ use super::auth::{Auth, ConnectKind, connect_kind};
 use super::field::{Field, FieldError, Reason};
 use super::options::{Fingerprint, ProfileOptions, ReconnectTimeout};
 use super::protocol::Protocol;
+use super::routing::{Routing, RoutingInput};
 use super::server_url::ServerUrl;
 use super::text::{AuthGroup, ProfileName, Username};
 
@@ -105,6 +106,8 @@ pub struct ProfileInput {
     pub server_fingerprint: Option<String>,
     /// `auth` (task 020); `None` is `password`.
     pub auth: Option<String>,
+    /// `routing` (task 025); the default is `server` mode with empty lists.
+    pub routing: RoutingInput,
 }
 
 impl fmt::Debug for ProfileInput {
@@ -121,6 +124,7 @@ impl fmt::Debug for ProfileInput {
             .field("reconnect_timeout_secs", &self.reconnect_timeout_secs)
             .field("server_fingerprint", &self.server_fingerprint)
             .field("auth", &self.auth)
+            .field("routing", &self.routing)
             .finish()
     }
 }
@@ -136,11 +140,12 @@ pub struct ProfileFields {
     options: ProfileOptions,
     server_fingerprint: Option<Fingerprint>,
     auth: Auth,
+    routing: Routing,
 }
 
 impl ProfileFields {
     /// Validates every field of `input`, in the order of the file's keys (`auth` right after
-    /// `protocol`); the first refusal is returned. `auth = sso` with a protocol other than
+    /// `protocol`, `routing` last, through [`Routing::parse`]); the first refusal is returned. `auth = sso` with a protocol other than
     /// `anyconnect` is refused as `auth` / `NotSupported` (task 020).
     ///
     /// # Errors
@@ -185,6 +190,7 @@ impl ProfileFields {
                 .map(Fingerprint::try_from)
                 .transpose()?,
             auth,
+            routing: Routing::parse(&input.routing)?,
         })
     }
 
@@ -250,6 +256,12 @@ impl ProfileFields {
         self.auth
     }
 
+    /// `routing` (task 025).
+    #[must_use]
+    pub const fn routing(&self) -> &Routing {
+        &self.routing
+    }
+
     /// The fields back as raw input (what the codec writes).
     #[must_use]
     pub fn to_input(&self) -> ProfileInput {
@@ -268,6 +280,7 @@ impl ProfileFields {
                 .as_ref()
                 .map(|f| f.as_str().to_owned()),
             auth: Some(self.auth.as_str().to_owned()),
+            routing: self.routing.to_input(),
         }
     }
 }
@@ -417,6 +430,7 @@ mod tests {
             reconnect_timeout_secs: Some(30),
             server_fingerprint: None,
             auth: None,
+            routing: crate::profile::RoutingInput::default(),
         }
     }
 

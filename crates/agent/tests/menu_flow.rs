@@ -415,6 +415,51 @@ fn idle_click_sends_one_connect_with_password() {
     }
 }
 
+/// T34 (task 025, sibling): the `Connect` frame carries the stored Profile's routing, raw on
+/// the wire and decoded.
+#[test]
+fn connect_frame_carries_routing() {
+    let fake = FakeHelper::start(Some(TunnelState::Idle {}));
+    let fields = ProfileFields::parse(&ProfileInput {
+        name: "Work".into(),
+        server_url: "vpn.example.com".into(),
+        username: "u".into(),
+        server_fingerprint: Some(PIN.into()),
+        routing: ocui_core::profile::RoutingInput {
+            mode: Some("only".into()),
+            include: vec!["10.0.0.0/8".into(), "2001:db8::/32".into()],
+            extra: vec!["172.16.0.0/12".into()],
+        },
+        ..ProfileInput::default()
+    })
+    .unwrap();
+    let p = Profile::new(id(P1), fields);
+    let mut h = harness(
+        fake.path(),
+        vec![p.clone()],
+        Arc::new(TestStore::with_password(&p, PW)),
+        None,
+    );
+    h.pump_state();
+    assert_eq!(h.handle(menu(&pid(P1))), Control::Continue);
+    let frames = fake.wait_for("Connect", 1);
+    h.pump_outcome();
+    h.shutdown();
+    let raw: serde_json::Value = serde_json::from_slice(&frames[0].raw).unwrap();
+    assert_eq!(
+        raw["profile"]["routing"],
+        serde_json::json!({
+            "mode": "only",
+            "include": ["10.0.0.0/8", "2001:db8::/32"],
+            "extra": ["172.16.0.0/12"]
+        })
+    );
+    let Request::Connect { profile, .. } = decode_request(&frames[0].raw).unwrap() else {
+        panic!("not a Connect")
+    };
+    assert_eq!(profile.profile().fields().routing(), p.fields().routing());
+}
+
 /// T29 (changed by task 012 T56): no saved password → no frame; the password prompt opens and
 /// the status line keeps its text.
 #[test]

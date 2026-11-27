@@ -61,7 +61,7 @@ launchctl print system/dev.ofsazib.openconnect-ui.helper   # state = running
 ls -ld /var/run/dev.ofsazib.openconnect-ui                 # drwxr-xr-x root wheel
 ls -l /var/run/dev.ofsazib.openconnect-ui/                 # helper.sock, owned by you, srw-------
 cargo run -p agent -- --ping-helper                        # no --socket: the installed Helper
-make helper-uninstall   # boots the job out, removes the binary, the openconnect and vpnc-script copies, the plist and the socket directory
+make helper-uninstall   # boots the job out, removes the binary, the openconnect and vpnc-script copies, the vpnc-wrapper, the plist and the socket directory
 ```
 
 `make helper-install` writes:
@@ -71,6 +71,7 @@ make helper-uninstall   # boots the job out, removes the binary, the openconnect
 | `/Library/PrivilegedHelperTools/dev.ofsazib.openconnect-ui.helper`                                                                                                                                                                                      | root:wheel 0755 |
 | `/Library/PrivilegedHelperTools/dev.ofsazib.openconnect-ui.openconnect` (copy of Homebrew's `openconnect` v9.x: `command -v openconnect` must be `/opt/homebrew/bin/openconnect` or `/usr/local/bin/openconnect`, resolving into `Cellar/openconnect/`) | root:wheel 0755 |
 | `/Library/PrivilegedHelperTools/dev.ofsazib.openconnect-ui.vpnc-script` (copy of `<Homebrew>/etc/vpnc/vpnc-script`)                                                                                                                                     | root:wheel 0755 |
+| `/Library/PrivilegedHelperTools/dev.ofsazib.openconnect-ui.vpnc-wrapper` (copy of `packaging/vpnc-wrapper.sh`: openconnect's `--script`, it runs the vpnc-script above)                                                                                 | root:wheel 0755 |
 | `/Library/LaunchDaemons/dev.ofsazib.openconnect-ui.helper.plist` (ProgramArguments: the Helper path, `--allowed-uid`, your uid; RunAtLoad, KeepAlive)                                                                                                   | root:wheel 0644 |
 | `/Library/Logs/dev.ofsazib.openconnect-ui/` (the Helper's stdout and stderr go to `helper.log` here)                                                                                                                                                    | root:wheel 0755 |
 
@@ -81,7 +82,8 @@ Helper refuses to run a pinned copy that carries an ACL entry, or one whose
 `/Library/PrivilegedHelperTools` does. Running
 `make helper-install` again replaces the files and restarts the job. Install refuses (exit 2, before any install path changes) when
 openconnect is not on your `PATH`, is not that Homebrew install, its `--version` fails, takes over
-5 s or isn't v9.x, or its vpnc-script is missing. After `brew upgrade openconnect`, run
+5 s or isn't v9.x, its vpnc-script is missing, or `packaging/vpnc-wrapper.sh` is missing, a symlink or
+not a regular file. After `brew upgrade openconnect`, run
 `make helper-install` again: the Helper runs only the pinned copy. The allowed uid is the one that ran
 `make helper-install`; another user on the same Mac needs a reinstall. Uninstall leaves the log
 directory. `packaging/helper-install.sh --prefix <dir> --dry-run` shows what it would do without

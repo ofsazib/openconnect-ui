@@ -232,6 +232,11 @@ impl TempRepo {
             })
             .unwrap()
     }
+    /// Adds this Profile input directly (task 025 set-up).
+    #[allow(dead_code, reason = "used by settings_worker.rs only")]
+    pub fn seed_input(&mut self, input: &ProfileInput) -> ProfileId {
+        self.store.add(input).unwrap()
+    }
     fn write(&self, entry: String) -> Result<(), StoreError> {
         self.probe.log.lock().unwrap().push(entry);
         let gate = self.probe.gate.lock().unwrap().clone();

@@ -220,6 +220,10 @@ fn save_valid_new_emits_one_job() {
             reconnect_timeout_secs: None,
             server_fingerprint: None,
             auth: Some("password".into()),
+            routing: crate::profile::RoutingInput {
+                mode: Some("server".into()),
+                ..Default::default()
+            },
         }
     );
     assert_eq!(plan.kind(), PlanKind::Keep);
@@ -236,7 +240,13 @@ fn set_field(s: &mut SettingsState, field: FormField, value: &str) {
         FormField::Username => f.username,
         FormField::AuthGroup => f.auth_group,
         FormField::ReconnectTimeout => f.reconnect_timeout,
-        FormField::Protocol | FormField::Password | FormField::Totp => panic!("not a text field"),
+        FormField::Protocol
+        | FormField::Password
+        | FormField::Totp
+        | FormField::IncludeList
+        | FormField::ExtraList
+        | FormField::Include(_)
+        | FormField::Extra(_) => panic!("not a text field"),
     };
     *text_mut(t) = value.into();
 }
@@ -745,6 +755,10 @@ fn every_msg() -> Vec<SettingsMsg> {
         SettingsMsg::SetRemember(false),
         SettingsMsg::SetRemember(true),
         SettingsMsg::SetProtocol(Protocol::Gp),
+        SettingsMsg::SetRoutingMode(crate::profile::RoutingMode::Only),
+        SettingsMsg::AddNetwork(RouteList::Include),
+        SettingsMsg::AddNetwork(RouteList::Extra),
+        SettingsMsg::RemoveNetwork(RouteList::Extra, 0),
         SettingsMsg::Save,
         SettingsMsg::Revert,
         SettingsMsg::CloseRequested,
