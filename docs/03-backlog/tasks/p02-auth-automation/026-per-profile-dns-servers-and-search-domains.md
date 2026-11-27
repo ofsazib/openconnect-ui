@@ -85,6 +85,17 @@ command set doesn't grow. This settles spec gap 10 for DNS.
   1. No per-domain split DNS: all names resolve through the custom servers while connected.
   2. Correct restore on disconnect depends on vpnc-script's disconnect phase running; a SIGKILL'd
      openconnect (006 Known limit 2) can leave DNS changed until the next connect/disconnect.
+  3. In a split tunnel a custom server outside the Tunnel's networks is queried outside the Tunnel
+     (vpnc-script adds no host route for DNS servers); a 025 `extra` route covers it.
+  4. vpnc-script's macOS branch gives `scutil` `d.add DomainName $CISCO_DEF_DOMAIN` unquoted, so
+     with several search domains `DomainName` is what `scutil` makes of several words;
+     `SearchDomains` gets them all (QA reads `scutil --dns`).
+  5. On disconnect vpnc-script runs `networksetup -setdnsservers <active service> Empty`, as it
+     already does for the gateway's DNS: a DNS server set by hand on that service is cleared.
+  6. The server reserved list is closed: private, CGNAT, ULA and documentation addresses, NAT64
+     `64:ff9b::/96` and the discard prefix `100::/64` are accepted (all outside `::/16`).
+  7. `scutil` `ServerAddresses` and resolv.conf get IPv6 servers in the expanded text form (e.g.
+     `2620:00fe:0000:0000:0000:0000:0000:00fe`); `scutil --dns` may show them compressed.
 
 ## 8b. Hostile shapes
 
