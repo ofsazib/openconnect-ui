@@ -255,7 +255,7 @@ IPC: no new message. The Agent sends 008's `Connect { profile, secret: Cookie }`
 | general: Validate at boundary | T4, T12, T33b | new inputs: `auth` key, `--authenticate` stdout, menu id | pass |
 | general: OS events sleep/wake | N/A — §4c: no Tunnel during sign-in, 014 doesn't apply | — | N/A — no Tunnel during sign-in |
 | general: second instance | N/A — unchanged | — | N/A — not touched |
-| §9b 019 rows | N/A — 019 not merged; no TOTP rows exist (D14) | — | N/A — 019 not merged |
+| §9b 019 rows | superseded by _Plan fix (019 merged)_: T45–T50 | — | see T45–T50 |
 | §8 MFA in the browser | N/A — happens in the user's browser; the Agent only reads stdout (T11, T13) | — | N/A — browser-side |
 | QA (§11) real gateway | human QA | — | N/A — needs a real SSO gateway (human-run) |
 | Claims | claims list in the round log | each line cleared | pass |
@@ -448,3 +448,48 @@ text above:
 | Settings | `ForgetClicked` is also refused for an SSO form (state-level, not only the hidden button); the radio buttons' accessible labels are `Authentication: Password` / `Authentication: Single sign-on (browser)` (the password field keeps its `Password` label) |
 | status row | `Connecting` icon with a static frame (the animation runs only on a `Connecting` Tunnel state) |
 | D14 | 019 merged to `dev` after this build (origin/dev 7c21004): its TOTP rows exist on `dev` and are not hidden for SSO by this build; see the round log _Notes_ |
+
+## Plan fix (019 merged)
+
+019 (TOTP secret, automatic TOTP answer) reached `dev` after the round 1 build; merge commit
+2b7f4c1 keeps both tasks' behaviour. D14 is revised; the rest of the plan stands.
+
+| item | what changes |
+| --- | --- |
+| D14 (revised) | 019's TOTP rows (the `TOTP secret` field, `Remove TOTP`) are hidden for SSO Profiles with the password rows (one `password_rows` flag, `settings_view::password_rows` draws all five rows); the model refuses them too: `view.totp` and `view.remove_totp` false, `FormEdit.totp` is `Show`, `RemoveTotpClicked` asks nothing, `SetAuth(Sso)` clears a typed TOTP secret, `validate` yields `totp: None` for an SSO form. Switching to SSO (`KeychainPlan::Forget { old }`) deletes the password of `old` and the Profile's TOTP item; the Session cookie stays |
+| D15 (new) | 019's automatic TOTP answer runs only for a Profile listed with `Auth::Password`: the controller routes `UiMsg::OtpRequested` by an exhaustive `match` on the listed Profile's `auth` (`Some(Password)` → `AutoOtp::on_requested`; `Some(Sso)` or not listed → 018's dialog at once, the pre-019 path). No TOTP read happens for an SSO Profile, whoever started the connect (menu or Reconnect policy: both reach the controller through the same `OtpRequested`) |
+| worker `Forget` | `drop_old` (password, as before), then `delete_totp(id)` (`NotFound` is done). A failed `delete_totp` → `KeychainOutcome::Failed { op: RemoveTotp, error }` (when the password step did not fail first) and `StaleItem::Totp(id)` on the retry list; the retry list drops it without a Keychain call while Profile `id` is listed with `Auth::Password` (the user may have stored a new TOTP since) |
+| `KeychainOp::RemoveTotp` (new) | banner `TOTP secret not removed: <keychain error text>` (`keychain_banner`'s closed table) |
+| `sso_outcome_of_read` | 019's new `CredentialError::InvalidTotp` → `Failed(KeychainError)` (merge: the `match` is exhaustive) |
+
+### Guards (added or changed)
+
+| guard | mechanism | invariant | threat line | allow-list (closed) | default branch / unknown-construct test |
+| --- | --- | --- | --- | --- | --- |
+| G4 widened: SSO never asks, reads or stores a TOTP secret | by construction + exhaustive `match`: the controller's `OtpRequested` routing on `Option<Auth>`; the model's TOTP flags built from `password_rows()`; `validate` reads the TOTP buffer only in the `Auth::Password` arm | no TOTP read, TOTP field or TOTP write for an SSO Profile | protects against 019's auto answer or Settings storing a TOTP for a Profile the user set to SSO; not against a hand-edited `profiles.toml` that changes `auth` while a TOTP item stays (no read happens: D15) | `Some(Auth::Password)` only | `Some(Sso)` and `None` (an id not in the list, made up in the test) → dialog, no `get_totp` (T50) |
+
+### Test Table (added rows)
+
+| source | test | red → green assertion | status |
+| --- | --- | --- | --- |
+| AC8 / §2 TOTP rows hidden, D14 | T45 `settings_model::tests::sso_hides_totp_rows` | with `totp_status` Stored: Password → `view.totp`, `view.remove_totp` true; `SetAuth(Sso)` → both false, `FormEdit.totp` is `Show`, typed TOTP cleared, `RemoveTotpClicked` → no prompt; back to Password → true again | planned |
+| AC8 no TOTP stored, D14 | T46 `settings_model::tests::sso_form_never_yields_totp` | `validate` of an SSO form whose TOTP buffer holds a valid key → `totp: None`, no error; the same form with `Auth::Password` → `Some` | planned |
+| §8 password → SSO deletes TOTP | T47 `settings_worker` `forget_deletes_password_keeps_cookie` (extended) | log `delete(id, alice)`, `delete_totp(id)`, `has_password`, `has_totp`; `has_totp == false`; cookie still `Ok`; outcome `Saved{keychain: Done, totp.status: NotStored}`; a second run (`NotFound`) → `Done` | planned |
+| §8 TOTP delete failure | T48 `settings_worker` `forget_totp_failure_reported_and_retried_only_while_sso` | `delete_totp` → `Locked`: `Failed{RemoveTotp, Locked}`, stale `[Totp(id)]`; next Save while the Profile is SSO → `delete_totp` called, list empty; again with the Profile saved back as Password → no `delete_totp` call, list empty | planned |
+| banner text | T49 `settings_model::tests::remove_totp_banner` | `keychain_banner(RemoveTotp, Locked)` == `TOTP secret not removed: ` + `keychain_error_text(Locked)` | planned |
+| D15, G4 widened | T50 `tests/totp_flow.rs::sso_profile_never_answers_automatically` (parametrized) | TOTP stored for each Profile; rows: Password Profile → `TotpDone(Sent)`, one `ProvideOtp`; SSO Profile → the dialog is open right after `OtpRequested` (`Code for Corp`), no `TotpDone`, no `get_totp` in the store log, no `ProvideOtp`; an id not listed → no `get_totp` | planned |
+| merge: `InvalidTotp` | T26 row `sso_attempt_closed_table` | `sso_outcome_of_read(InvalidTotp)` → `Failed(KeychainError)` | planned |
+
+### Threat & Probe (added rows)
+
+| probe | expected | test |
+| --- | --- | --- |
+| SSO Profile with a TOTP item left (failed delete, hand-edited file) gets `OtpRequested` | dialog; no Keychain read | T50 |
+| Profile switched back to Password after a failed TOTP delete, a new TOTP stored | the retry never deletes it | T48 |
+| `SetAuth(Sso)` with a typed TOTP, then Save | nothing stored (`totp: None`) | T45, T46 |
+
+### Steps
+
+1. Tests T45, T46, T49 (core), T47, T48 (worker), T50 (`totp_flow`, a third SSO Profile `Corp` in its harness), T26 row.
+2. Core: `KeychainOp::RemoveTotp` + banner row; `FormEdit::new` takes a `totp` flag; view flags and `on_remove_totp_clicked` gated by `password_rows()`; `set_auth` clears `form.totp`; `validate` reads the TOTP only for `Auth::Password`; `KeychainPlan::Forget` docs.
+3. Agent: worker `Forget` arm + `StaleItem::Totp` (+ `is_live`, retry); controller `on_otp_request` routing; module docs.
