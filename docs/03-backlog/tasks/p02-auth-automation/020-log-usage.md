@@ -7,3 +7,4 @@ pr:
 | 1     | task-implementer | Opus  | plan   | plan   | 237,206 | 10        | 2m 33s   |
 | 1     | task-reviewer    | Opus  | plan   | PASS   | 105,766 | 9         | 1m 39s   |
 | 1     | task-implementer | Opus  | build  | partial | 532,071 | 186       | 33m 18s  |
+| 1     | task-implementer | Opus  | build  | green (known KF-004) | 170,028 | 98        | 4h 54m 17s |
