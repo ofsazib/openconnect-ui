@@ -14,14 +14,14 @@ task: 026 · branch: task/026-per-profile-dns-servers-and-search-domains · secu
 | 2026-11-27 12:46 | 2    | orchestrator                            | plan review wording applied        |          | 026-log-plan.md, task doc |         | F2, F3 (§2, §14, Doc-fixes rows), F4; task-doc §2 Profile bullet clarification; §8 Known limits wait for the F1 renumbering |
 | 2026-11-27 12:57 | 2    | task-implementer (Opus, build, resumed) | plan                               | 10m      | 026-log-plan.md           | f186b99 | plan review fix: F1 (D1 option c)                                                                                           |
 | 2026-11-27 12:57 | 2    | orchestrator                            | task doc §8 Known limits 3–7 added |          | task doc                  |         | from the plan's Doc-fixes row                                                                                               |
-| 2026-11-27 13:01 | 2    | task-reviewer (Opus, plan, resumed)     | plan review: PASS                  | 2m       | 026-log-rev-r1-plan2.md   |         | F1–F4 closed; note: dangling `same` label in Doc-fixes table, fixed by orchestrator                                         |
+| 2026-11-27 12:58 | 2    | task-reviewer (Opus, plan, resumed)     | plan review: PASS                  | 2m       | 026-log-rev-r1-plan2.md   |         | F1–F4 closed; note: dangling `same` label in Doc-fixes table, fixed by orchestrator                                         |
 
 ## Decisions
 
 - 2026-11-27 12:32 — run level: quick — human did not say full
 - 2026-11-27 12:32 — plan review trigger: estimate 3 ≥ 3 fired (also a selection/classification rule: DNS server/domain refusal classes) — plan review: yes
 - 2026-11-27 12:46 — claims-scan lines on the two task-doc replacements (§2 wrapper, §14 vpnc-script) cleared by the plan reviewer's vpnc-script line evidence (630, 667/687, 712, 945, 1061, 1126)
-- 2026-11-27 13:01 — plan re-check note (Doc-fixes row label `same`) — accept: label replaced with the task-doc path by the orchestrator
+- 2026-11-27 12:58 — plan re-check note (Doc-fixes row label `same`) — accept: label replaced with the task-doc path by the orchestrator
 
 ## Related logs
 
