@@ -1,6 +1,6 @@
 # 020 — orchestration log
 
-task: 020 · branch: task/020-single-sign-on-through-the-default-browser-anyconnect · security_sensitive: true · started: 2026-11-27 01:18 · pr:
+task: 020 · branch: task/020-single-sign-on-through-the-default-browser-anyconnect · security_sensitive: true · started: 2026-11-27 01:18 · pr: https://github.com/ofsazib/openconnect-ui/pull/32
 
 ## Timeline
 
@@ -27,6 +27,9 @@ task: 020 · branch: task/020-single-sign-on-through-the-default-browser-anyconn
 | 2026-11-27 10:01 | 3 | task-implementer (Opus, fix small, resumed) | partial → green (known KF-004) | 3m | 020-log-imp-r2.md | 6ec9500 | T35b added; threat-model accepted risks; pre-review: continue |
 | 2026-11-27 10:03 | 4 | task-reviewer (Opus, scoped, resumed) | FAIL (process only) | 2m | 020-log-rev-r2.md | | F1 [process] two wrong rows in 020-log-proc-r1.md; 50 Agent SSO tests run, pass |
 | 2026-11-27 10:05 | 5 | orchestrator | PASS with edits (process) | | 020-log-proc-r2.md | | pass_sha c7c233e; task-doc fixes applied |
+| 2026-11-27 10:06 | 6 | orchestrator | status In Review; archived to dev-done | | | | |
+| 2026-11-27 10:08 | 6 | orchestrator | PR opened | | | | https://github.com/ofsazib/openconnect-ui/pull/32 |
+| 2026-11-27 10:08 | 6b | orchestrator | pre-mr: merge-as-is; status Merged to dev; auto-merged | | | | register FR-AUTH-002 Implemented (NFR-PLAT-002 waits on 031) |
 
 ## Decisions
 
