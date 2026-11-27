@@ -298,7 +298,9 @@ async fn cookie_line_connects_with_the_cookie() {
 }
 
 /// T13b (Outbound order): the largest valid Profile plus a 4096-byte cookie fits one frame;
-/// task 025 T11: with both route lists full of the longest canonical networks (64 + 64).
+/// task 025 T11: with both route lists full of the longest canonical networks (64 + 64); task
+/// 026 (sibling, Outbound order): with the DNS lists full too (4 of the longest servers, 8
+/// distinct 253-byte search domains).
 #[test]
 fn largest_cookie_frame_fits() {
     let net = |n: usize| format!("2fff:ffff:ffff:ffff:ffff:ffff:ffff:ff{n:02x}/128");
@@ -314,6 +316,23 @@ fn largest_cookie_frame_fits() {
             mode: Some("only".into()),
             include: (0..64).map(net).collect(),
             extra: (64..128).map(net).collect(),
+        },
+        dns: ocui_core::profile::DnsInput {
+            mode: Some("custom".into()),
+            servers: (0..4)
+                .map(|n| format!("2fff:ffff:ffff:ffff:ffff:ffff:ffff:fff{n:x}"))
+                .collect(),
+            search_domains: (0..8)
+                .map(|n| {
+                    format!(
+                        "{n}{}.{}.{}.{}",
+                        "a".repeat(62),
+                        "b".repeat(63),
+                        "c".repeat(63),
+                        "d".repeat(61)
+                    )
+                })
+                .collect(),
         },
         ..ProfileInput::default()
     })

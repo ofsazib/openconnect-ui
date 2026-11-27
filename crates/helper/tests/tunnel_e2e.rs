@@ -525,6 +525,7 @@ fn connect_frame_at_64k_is_accepted() {
         "reconnect_timeout_secs": 3600,
         "server_fingerprint": format!("pin-sha256:{}A=", &"abcdefghij".repeat(5)[..42]),
         "routing": {"mode": "server", "include": [], "extra": []},
+        "dns": {"mode": "server", "servers": [], "search_domains": []},
     });
     let mut body = connect_with(&profile, &json!({ "Password": "p".repeat(1024) })).into_bytes();
     assert!(body.len() < max);
