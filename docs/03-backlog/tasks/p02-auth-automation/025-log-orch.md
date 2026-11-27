@@ -13,6 +13,7 @@ task: 025 · branch: task/025-per-profile-split-tunnel-and-extra-routes-through-
 
 | 2026-11-27 10:22 | 2 | task-reviewer (Opus, plan) | plan review: FAIL | 4m | 025-log-rev-r1-plan.md | | normal F1 (D9 printenv under set -e), F2 (only-mode IPv6 leak), F3 (hidden include rows in server mode); wording F4, F5 |
 | 2026-11-27 10:23 | 2 | orchestrator | plan review wording applied | | 025-log-plan.md, task doc | | F4, F5 + implementer's accepted task-doc fixes (child env, reserved list, Known limits 4–14) |
+| 2026-11-27 10:24 | 2 | task-implementer (Opus, build, resumed) | plan | 1m | 025-log-plan.md | c7a4e9f | plan review fix: F1, F2, F3 |
 
 ## Decisions
 
