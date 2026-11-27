@@ -24,6 +24,7 @@ task: 020 · branch: task/020-single-sign-on-through-the-default-browser-anyconn
 | 2026-11-27 09:55 | 4 | task-reviewer (Opus, security) | FAIL | 36m | 020-log-rev-r1-sec.md | | F1 threat model not updated: gateway-chosen URL via /usr/bin/open; 127.0.0.1:29786 listener |
 | 2026-11-27 09:58 | 5 | orchestrator | process fix applied; status Changes Requested | | 020-log-proc-r1.md | | round 2: small |
 | 2026-11-27 09:59 | 2 | orchestrator | round 2 status In Progress; pre-review: continue | | | | |
+| 2026-11-27 10:01 | 3 | task-implementer (Opus, fix small, resumed) | partial → green (known KF-004) | 3m | 020-log-imp-r2.md | 6ec9500 | T35b added; threat-model accepted risks; pre-review: continue |
 
 ## Decisions
 
@@ -58,4 +59,5 @@ task: 020 · branch: task/020-single-sign-on-through-the-default-browser-anyconn
 - [020-log-rev-r1.md](020-log-rev-r1.md)
 - [020-log-rev-r1-sec.md](020-log-rev-r1-sec.md)
 - [020-log-proc-r1.md](020-log-proc-r1.md)
+- [020-log-imp-r2.md](020-log-imp-r2.md)
 - [020-log-usage.md](020-log-usage.md)
