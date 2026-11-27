@@ -10,8 +10,9 @@
 # OCUI_EXTRA_<n> for n = 0..64 (by /usr/bin/printenv: exit 0 present, 1 absent, any other status
 # refused), openconnect's CISCO_SPLIT_INC, CISCO_IPV6_SPLIT_INC, INTERNAL_IP6_ADDRESS and
 # INTERNAL_IP6_NETMASK, and its own $0. No other variable is read or changed, except the
-# CISCO_SPLIT_INC* / CISCO_IPV6_SPLIT_INC* entries below and the OCUI_* variables (unset before
-# vpnc-script runs). PATH and IFS are set here first.
+# CISCO_SPLIT_INC* / CISCO_IPV6_SPLIT_INC* entries below and OCUI_ROUTING_MODE, OCUI_INCLUDE_<n>
+# and OCUI_EXTRA_<n> for n = 0..64 (unset before vpnc-script runs; any other OCUI_* name passes
+# through unread). PATH and IFS are set here first.
 #
 # Each OCUI_INCLUDE_<n> / OCUI_EXTRA_<n> value must be (closed list of what passes):
 #   IPv4  a.b.c.d/len   octets 0-255 without a leading zero, len 8-32

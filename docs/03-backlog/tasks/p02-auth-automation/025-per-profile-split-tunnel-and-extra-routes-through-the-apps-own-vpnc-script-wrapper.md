@@ -123,6 +123,14 @@ listed networks — and add extra networks, without ever running a user-chosen s
   13. A routing change applies at the next `Connect`; a running Tunnel (and its `Kick` reconnect)
       keeps the env it was spawned with.
   14. No IPC version bump (D11): an Agent older than this task gets `Malformed` on `Connect`.
+  15. The wrapper's `$0` rule allows `..` path segments; `$0` only ever comes from the Helper's
+      `VPNC_WRAPPER` constant via `--script=`, never from a Profile (r1 review note).
+  16. `helper-install.sh` checks only the last path component of `packaging/vpnc-wrapper.sh` for
+      a symlink; the source is the admin's own checkout, trusted like the Helper binary it builds.
+  17. The wrapper's internal lowercase variable names would reach vpnc-script if present in its
+      incoming env; the Helper clears the env and openconnect's names are uppercase.
+  18. AC7's "not root-owned" wrapper case is covered through the shared pin rule (`NotRootOwned`,
+      same `check_file`), not a planted file (needs root).
 
 ## 8b. Hostile shapes
 
