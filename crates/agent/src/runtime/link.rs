@@ -5,12 +5,15 @@
 //! variant outside the `test-connector` feature is `Xpc`, holding the libxpc
 //! `crate::platform::XpcConnector`: however and wherever a shipped build makes a
 //! [`HelperEndpoint`], it holds that connector (G7, by construction; `tests/build_config.rs`
-//! parses both types). [`HelperEndpoint::from_cli`] builds it on the Helper's Mach service
-//! (`XPC_CONNECTION_MACH_SERVICE_PRIVILEGED`, the system-domain `LaunchDaemon`) or, in debug
-//! builds, on `--test-mach-service` (a per-user lookup). The `test-connector` feature (not
-//! default, named by no other feature, enabled only by the Agent's own `[dev-dependencies]`
-//! self-entry; `tests/build_config.rs` checks all three) adds the `Test` variant,
-//! [`HelperEndpoint::new`] and a socket connector for the tests' fake Helpers.
+//! parses both types). The same test pins this file's shipped code (closed lists: its `use`s,
+//! its items, its `impl` blocks and every method, compared as parsed syntax), so
+//! [`HelperEndpoint::open`] and [`HelperEndpoint::name`] dispatch only to that connector; a
+//! change here changes the pinned copy in the test too. [`HelperEndpoint::from_cli`] builds it
+//! on the Helper's Mach service (`XPC_CONNECTION_MACH_SERVICE_PRIVILEGED`, the system-domain
+//! `LaunchDaemon`) or, in debug builds, on `--test-mach-service` (a per-user lookup). The
+//! `test-connector` feature (not default, named by no other feature, enabled only by the Agent's
+//! own `[dev-dependencies]` self-entry; `tests/build_config.rs` checks all three) adds the `Test`
+//! variant, [`HelperEndpoint::new`] and a socket connector for the tests' fake Helpers.
 
 use std::sync::Arc;
 
@@ -64,7 +67,9 @@ impl Transport {
 
 impl std::fmt::Debug for HelperEndpoint {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "HelperEndpoint({})", self.0.connector().name())
+        f.write_str("HelperEndpoint(")?;
+        f.write_str(&self.0.connector().name())?;
+        f.write_str(")")
     }
 }
 
@@ -260,6 +265,28 @@ mod tests {
             Ok(())
         }
         fn cancel(&self) {}
+    }
+
+    struct Named;
+
+    impl Connector for Named {
+        fn open(&self) -> Result<Link, ClientError> {
+            Err(ClientError::NotRunning)
+        }
+        fn name(&self) -> String {
+            "dev.example.helper".to_owned()
+        }
+    }
+
+    /// An endpoint's `Debug` is `HelperEndpoint(<what it reaches>)`.
+    #[test]
+    fn endpoint_debug_names_its_connector() {
+        let endpoint = HelperEndpoint::new(Arc::new(Named));
+        assert_eq!(
+            format!("{endpoint:?}"),
+            "HelperEndpoint(dev.example.helper)"
+        );
+        assert_eq!(endpoint.name(), "dev.example.helper");
     }
 
     /// T24 (agent part): a link's `Debug` prints no frame.

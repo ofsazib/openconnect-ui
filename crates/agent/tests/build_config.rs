@@ -6,7 +6,8 @@
 //! `global-hotkey`. Task 030.01 (G7): the `test-connector` feature stays out of the product
 //! (Cargo.toml read as TOML), and outside it a `HelperEndpoint` holds only the libxpc
 //! `XpcConnector` (`runtime/link.rs`'s closed `Transport` enum and the module declarations that
-//! name it, read with `syn`).
+//! name it, read with `syn`), and `link.rs`'s shipped code is the pinned copy here (its `use`s,
+//! items, `impl` blocks and method bodies, compared as parsed syntax).
 
 #![forbid(unsafe_code)]
 #![allow(
@@ -308,12 +309,37 @@ fn test_connector_feature_is_dev_only() {
 /// Whether `attrs` hold exactly `#[cfg(feature = "test-connector")]` (cfg attributes all hold,
 /// so an item carrying it is compiled only with the feature, whatever else it carries).
 fn test_only(attrs: &[syn::Attribute]) -> bool {
-    attrs.iter().any(|a| {
-        a.path().is_ident("cfg")
-            && a.meta
-                .require_list()
-                .is_ok_and(|l| l.tokens.to_string() == "feature = \"test-connector\"")
-    })
+    attrs
+        .iter()
+        .any(|a| cfg_is(a, "feature = \"test-connector\""))
+}
+
+/// Whether `a` is exactly `#[cfg(<tokens>)]`.
+fn cfg_is(a: &syn::Attribute, tokens: &str) -> bool {
+    a.path().is_ident("cfg")
+        && a.meta
+            .require_list()
+            .is_ok_and(|l| l.tokens.to_string() == tokens)
+}
+
+/// Whether `a` is a test-scope cfg (closed list): `#[cfg(feature = "test-connector")]` or
+/// exactly `#[cfg(test)]`; a shipped build sets neither.
+fn test_cfg(a: &syn::Attribute) -> bool {
+    cfg_is(a, "feature = \"test-connector\"") || cfg_is(a, "test")
+}
+
+/// Whether `attrs` put their item in test scope (one [`test_cfg`] attribute: cfg attributes all
+/// hold, so the item is compiled only in a test build, whatever else it carries).
+fn test_scope(attrs: &[syn::Attribute]) -> bool {
+    attrs.iter().any(test_cfg)
+}
+
+/// The last segment of an attribute's path, for messages.
+fn attr_name(a: &syn::Attribute) -> String {
+    a.path()
+        .segments
+        .last()
+        .map_or_else(String::new, |s| s.ident.to_string())
 }
 
 /// A type written as a path (closed list: an optional leading `::`, identifiers, and only types
@@ -326,11 +352,16 @@ fn path_text(ty: &syn::Type) -> Option<String> {
     if p.qself.is_some() {
         return None;
     }
+    path_str(&p.path)
+}
+
+/// A path as [`path_text`] renders it; `None` for any argument that is not such a type.
+fn path_str(path: &syn::Path) -> Option<String> {
     let mut out = String::new();
-    if p.path.leading_colon.is_some() {
+    if path.leading_colon.is_some() {
         out.push_str("::");
     }
-    for (i, seg) in p.path.segments.iter().enumerate() {
+    for (i, seg) in path.segments.iter().enumerate() {
         if i > 0 {
             out.push_str("::");
         }
@@ -364,6 +395,29 @@ struct Decl {
     path: Option<String>,
 }
 
+/// Every leaf of a `use` tree as `(name it introduces, path it imports)`; a glob is
+/// `("*", "<path>::*")`.
+fn use_leaves(tree: &syn::UseTree, prefix: &str, out: &mut Vec<(String, String)>) {
+    let join = |s: &str| {
+        if prefix.is_empty() {
+            s.to_owned()
+        } else {
+            format!("{prefix}::{s}")
+        }
+    };
+    match tree {
+        syn::UseTree::Path(p) => use_leaves(&p.tree, &join(&p.ident.to_string()), out),
+        syn::UseTree::Name(n) => out.push((n.ident.to_string(), join(&n.ident.to_string()))),
+        syn::UseTree::Rename(r) => out.push((r.rename.to_string(), join(&r.ident.to_string()))),
+        syn::UseTree::Glob(_) => out.push(("*".to_owned(), join("*"))),
+        syn::UseTree::Group(g) => {
+            for t in &g.items {
+                use_leaves(t, prefix, out);
+            }
+        }
+    }
+}
+
 /// Every name the items of `file` introduce, at any depth (inline modules and function bodies
 /// included): structs, enums, unions, type aliases, traits, functions, consts, statics, modules,
 /// `extern crate`, `macro_rules!` and each `use` leaf (its rename when renamed).
@@ -373,40 +427,15 @@ fn declarations(file: &syn::File) -> Vec<Decl> {
         out: Vec<Decl>,
         depth: usize,
     }
-    fn uses(tree: &syn::UseTree, prefix: &str, depth: usize, out: &mut Vec<Decl>) {
-        let join = |s: &str| {
-            if prefix.is_empty() {
-                s.to_owned()
-            } else {
-                format!("{prefix}::{s}")
-            }
-        };
-        match tree {
-            syn::UseTree::Path(p) => uses(&p.tree, &join(&p.ident.to_string()), depth, out),
-            syn::UseTree::Name(n) => out.push(Decl {
-                name: n.ident.to_string(),
-                kind: "use",
-                depth,
-                path: Some(join(&n.ident.to_string())),
-            }),
-            syn::UseTree::Rename(r) => out.push(Decl {
-                name: r.rename.to_string(),
-                kind: "use",
-                depth,
-                path: Some(join(&r.ident.to_string())),
-            }),
-            syn::UseTree::Glob(_) => out.push(Decl {
-                name: "*".to_owned(),
-                kind: "use",
-                depth,
-                path: Some(join("*")),
-            }),
-            syn::UseTree::Group(g) => {
-                for t in &g.items {
-                    uses(t, prefix, depth, out);
-                }
-            }
-        }
+    fn uses(tree: &syn::UseTree, depth: usize, out: &mut Vec<Decl>) {
+        let mut leaves = Vec::new();
+        use_leaves(tree, "", &mut leaves);
+        out.extend(leaves.into_iter().map(|(name, path)| Decl {
+            name,
+            kind: "use",
+            depth,
+            path: Some(path),
+        }));
     }
     impl<'ast> Visit<'ast> for V {
         fn visit_item(&mut self, i: &'ast syn::Item) {
@@ -434,7 +463,7 @@ fn declarations(file: &syn::File) -> Vec<Decl> {
                 )),
                 syn::Item::Macro(x) => x.ident.as_ref().map(|id| named(id, "macro_rules")),
                 syn::Item::Use(x) => {
-                    uses(&x.tree, "", self.depth, &mut self.out);
+                    uses(&x.tree, self.depth, &mut self.out);
                     None
                 }
                 _ => None,
@@ -573,6 +602,408 @@ fn enum_violations(e: &syn::ItemEnum, out: &mut Vec<String>) {
     }
 }
 
+/// The file-level `use` leaves of shipped `link.rs` (closed list, G7 b): the pinned methods
+/// below resolve their names through these, so another import (a rename, a glob, a trait or a
+/// macro) is refused.
+const PINNED_USES: [&str; 10] = [
+    "std::sync::Arc",
+    "ocui_core::ipc::FrameTransport",
+    "ocui_core::ipc::IpcError",
+    "ocui_core::ipc::LinkEvent",
+    "ocui_core::ipc::MachServiceName",
+    "ocui_core::ipc::Reply",
+    "ocui_core::ipc::decode_reply",
+    "ocui_core::ipc::split_frame",
+    "tokio::sync::mpsc",
+    "super::helper_client::ClientError",
+];
+
+/// Every shipped `impl` block of `link.rs` and each of its methods (closed list, G7 b), compared
+/// with the real file as parsed syntax (spans and the methods' attributes aside): an endpoint
+/// dispatches only through this code. A change to `link.rs`'s shipped code is made here too.
+const PINNED_IMPLS: &str = r#"
+impl Transport {
+    fn connector(&self) -> &dyn Connector {
+        match self {
+            Self::Xpc(c) => c.as_ref(),
+            #[cfg(feature = "test-connector")]
+            Self::Test(c) => c.as_ref(),
+        }
+    }
+}
+
+impl std::fmt::Debug for HelperEndpoint {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("HelperEndpoint(")?;
+        f.write_str(&self.0.connector().name())?;
+        f.write_str(")")
+    }
+}
+
+impl HelperEndpoint {
+    pub fn from_cli(cli: &crate::cli::Cli) -> Self {
+        let (service, privileged) = match cli.test_mach_service() {
+            Some(name) => (name.clone(), false),
+            None => (MachServiceName::production(), true),
+        };
+        Self(Transport::Xpc(Arc::new(
+            crate::platform::XpcConnector::new(service, privileged),
+        )))
+    }
+
+    pub fn open(&self) -> Result<Link, ClientError> {
+        self.0.connector().open()
+    }
+
+    pub fn name(&self) -> String {
+        self.0.connector().name()
+    }
+}
+
+impl std::fmt::Debug for Link {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Link(..)")
+    }
+}
+
+impl Drop for Link {
+    fn drop(&mut self) {
+        self.out.cancel();
+    }
+}
+
+impl Link {
+    pub fn new(out: Box<dyn FrameTransport>, inbound: mpsc::Receiver<LinkEvent>) -> Self {
+        Link {
+            out,
+            inbound,
+            replied: false,
+        }
+    }
+
+    pub fn send(&self, frame: &[u8]) -> Result<(), ClientError> {
+        self.out.send(frame).map_err(|_| ClientError::Closed)
+    }
+
+    pub async fn recv(&mut self) -> Result<Reply, ClientError> {
+        match self.inbound.recv().await {
+            Some(LinkEvent::Frame(frame)) => {
+                self.replied = true;
+                let body = split_frame(&frame).map_err(|_| ClientError::BadReply)?;
+                decode_reply(body).map_err(|_| ClientError::BadReply)
+            }
+            Some(LinkEvent::Invalid) if !self.replied => Err(ClientError::NotRunning),
+            Some(LinkEvent::Invalid | LinkEvent::Interrupted) | None => Err(ClientError::Closed),
+            Some(LinkEvent::PeerRejected) => Err(ClientError::Refused(IpcError::PeerRejected)),
+        }
+    }
+}
+"#;
+
+/// The test-scope methods an `impl HelperEndpoint` may hold (closed list).
+const TEST_ENDPOINT_METHODS: [&str; 2] = ["new", "socket"];
+
+/// `impl <trait> for <type>` or `impl <type>`, rendered with [`path_str`] / [`path_text`]
+/// (`an unrecognised trait` / `an unrecognised type` otherwise; a negative impl gets `!`).
+fn impl_desc(imp: &syn::ItemImpl) -> String {
+    let ty = path_text(&imp.self_ty).unwrap_or_else(|| "an unrecognised type".to_owned());
+    match &imp.trait_ {
+        None => format!("impl {ty}"),
+        Some((bang, path, _)) => format!(
+            "impl {}{} for {ty}",
+            if bang.is_some() { "!" } else { "" },
+            path_str(path).unwrap_or_else(|| "an unrecognised trait".to_owned())
+        ),
+    }
+}
+
+/// An item's attributes, kind and name (`""` for an item without one).
+fn item_info(i: &syn::Item) -> (&[syn::Attribute], &'static str, String) {
+    let id = |x: &syn::Ident| x.to_string();
+    match i {
+        syn::Item::Const(x) => (&x.attrs, "const", id(&x.ident)),
+        syn::Item::Enum(x) => (&x.attrs, "enum", id(&x.ident)),
+        syn::Item::ExternCrate(x) => (&x.attrs, "extern crate", id(&x.ident)),
+        syn::Item::Fn(x) => (&x.attrs, "fn", id(&x.sig.ident)),
+        syn::Item::ForeignMod(x) => (&x.attrs, "extern block", String::new()),
+        syn::Item::Impl(x) => (&x.attrs, "impl", String::new()),
+        syn::Item::Macro(x) => (
+            &x.attrs,
+            "macro",
+            x.ident.as_ref().map_or_else(String::new, id),
+        ),
+        syn::Item::Mod(x) => (&x.attrs, "mod", id(&x.ident)),
+        syn::Item::Static(x) => (&x.attrs, "static", id(&x.ident)),
+        syn::Item::Struct(x) => (&x.attrs, "struct", id(&x.ident)),
+        syn::Item::Trait(x) => (&x.attrs, "trait", id(&x.ident)),
+        syn::Item::TraitAlias(x) => (&x.attrs, "trait alias", id(&x.ident)),
+        syn::Item::Type(x) => (&x.attrs, "type", id(&x.ident)),
+        syn::Item::Union(x) => (&x.attrs, "union", id(&x.ident)),
+        syn::Item::Use(x) => (&x.attrs, "use", String::new()),
+        _ => (&[], "unknown item", String::new()),
+    }
+}
+
+/// The shipped file-level items `link.rs` may hold (closed list, besides the pinned `use`s and
+/// `impl`s): `(kind, name)`.
+const LINK_ITEMS: [(&str, &str); 5] = [
+    ("const", "LINK_QUEUE"),
+    ("trait", "Connector"),
+    ("struct", "HelperEndpoint"),
+    ("enum", "Transport"),
+    ("struct", "Link"),
+];
+
+/// One method with its attributes removed, for the comparison with the pinned text.
+fn bare(f: &syn::ImplItemFn) -> syn::ImplItemFn {
+    let mut f = f.clone();
+    f.attrs.clear();
+    f
+}
+
+/// [`PINNED_IMPLS`] parsed: `(impl_desc, its methods without attributes)`.
+fn pinned_impls() -> Vec<(String, Vec<syn::ImplItemFn>)> {
+    syn::parse_file(PINNED_IMPLS)
+        .unwrap()
+        .items
+        .iter()
+        .filter_map(|i| match i {
+            syn::Item::Impl(imp) => Some((
+                impl_desc(imp),
+                imp.items
+                    .iter()
+                    .filter_map(|it| match it {
+                        syn::ImplItem::Fn(f) => Some(bare(f)),
+                        _ => None,
+                    })
+                    .collect(),
+            )),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The `impl` rules of [`code_violations`], applied by a visitor to every `impl` at any depth.
+struct ImplRules<'p> {
+    pinned: &'p [(String, Vec<syn::ImplItemFn>)],
+    /// The pinned methods found: `(impl_desc, name)`.
+    seen: Vec<(String, String)>,
+    /// The pinned blocks found.
+    blocks: Vec<String>,
+    /// Whether the visitor is inside a test-scope item.
+    test: bool,
+    out: Vec<String>,
+}
+
+impl ImplRules<'_> {
+    /// One `impl` block.
+    fn check(&mut self, imp: &syn::ItemImpl) {
+        let desc = impl_desc(imp);
+        let ty = path_text(&imp.self_ty).unwrap_or_default();
+        let test = self.test || test_scope(&imp.attrs);
+        if test && ty != "HelperEndpoint" && ty != "Transport" {
+            return;
+        }
+        if !imp.generics.params.is_empty() || imp.generics.where_clause.is_some() {
+            self.out.push(format!("{desc} is generic"));
+        }
+        if imp.unsafety.is_some() || imp.defaultness.is_some() {
+            self.out.push(format!("{desc} is unsafe or default"));
+        }
+        for a in imp
+            .attrs
+            .iter()
+            .filter(|a| !a.path().is_ident("doc") && !test_cfg(a))
+        {
+            self.out
+                .push(format!("{desc} has attribute {}", attr_name(a)));
+        }
+        let entry = if test && imp.trait_.is_none() {
+            None
+        } else {
+            let pinned = self.pinned;
+            match pinned.iter().find(|(d, _)| *d == desc) {
+                Some(e) if !test => Some(e),
+                _ => {
+                    self.out.push(format!("{desc} outside the pinned list"));
+                    return;
+                }
+            }
+        };
+        if let Some((d, _)) = entry {
+            if self.blocks.contains(d) {
+                self.out.push(format!("second {desc}"));
+                return;
+            }
+            self.blocks.push(d.clone());
+        }
+        for item in &imp.items {
+            let syn::ImplItem::Fn(f) = item else {
+                let kind = match item {
+                    syn::ImplItem::Const(_) => "const",
+                    syn::ImplItem::Type(_) => "type",
+                    syn::ImplItem::Macro(_) => "macro",
+                    _ => "unknown",
+                };
+                self.out.push(format!("{desc} has a {kind} item"));
+                continue;
+            };
+            if test || test_scope(&f.attrs) {
+                let name = f.sig.ident.to_string();
+                if ty != "HelperEndpoint" || !TEST_ENDPOINT_METHODS.contains(&name.as_str()) {
+                    self.out
+                        .push(format!("{ty}::{name} outside the closed list"));
+                }
+            } else if let Some(entry) = entry {
+                self.method(&ty, entry, f);
+            }
+        }
+    }
+
+    /// One shipped method of the pinned block `entry`.
+    fn method(&mut self, ty: &str, entry: &(String, Vec<syn::ImplItemFn>), f: &syn::ImplItemFn) {
+        let name = f.sig.ident.to_string();
+        for a in f
+            .attrs
+            .iter()
+            .filter(|a| !a.path().is_ident("doc") && !a.path().is_ident("must_use"))
+        {
+            self.out
+                .push(format!("{ty}::{name} has attribute {}", attr_name(a)));
+        }
+        let Some(want) = entry.1.iter().find(|m| m.sig.ident == name) else {
+            self.out
+                .push(format!("{ty}::{name} outside the pinned list"));
+            return;
+        };
+        let key = (entry.0.clone(), name.clone());
+        if self.seen.contains(&key) {
+            self.out.push(format!("second {ty}::{name}"));
+            return;
+        }
+        self.seen.push(key);
+        if bare(f) != *want {
+            self.out
+                .push(format!("{ty}::{name} differs from the pinned text"));
+        }
+    }
+}
+
+impl<'ast> syn::visit::Visit<'ast> for ImplRules<'_> {
+    fn visit_macro(&mut self, m: &'ast syn::Macro) {
+        if !self.test {
+            let name = m
+                .path
+                .segments
+                .last()
+                .map_or_else(String::new, |s| s.ident.to_string());
+            self.out.push(format!("macro {name} outside test scope"));
+        }
+    }
+
+    fn visit_item(&mut self, i: &'ast syn::Item) {
+        let saved = self.test;
+        if let syn::Item::Impl(imp) = i {
+            self.check(imp);
+        }
+        self.test |= test_scope(item_info(i).0);
+        syn::visit::visit_item(self, i);
+        self.test = saved;
+    }
+}
+
+/// The item and `use` rules of [`code_violations`].
+fn item_violations(file: &syn::File, out: &mut Vec<String>) {
+    for a in file.attrs.iter().filter(|a| !a.path().is_ident("doc")) {
+        out.push(format!("link.rs has inner attribute {}", attr_name(a)));
+    }
+    let mut leaves = Vec::new();
+    for item in &file.items {
+        let (attrs, kind, name) = item_info(item);
+        if test_scope(attrs) {
+            continue;
+        }
+        match item {
+            syn::Item::Impl(_) => continue,
+            syn::Item::Use(u) => use_leaves(&u.tree, "", &mut leaves),
+            _ if LINK_ITEMS.contains(&(kind, name.as_str())) => {}
+            _ => {
+                out.push(format!("item {kind} {name} outside the closed list"));
+                continue;
+            }
+        }
+        if !matches!(item, syn::Item::Struct(_) | syn::Item::Enum(_)) || name == "Link" {
+            let what = if name.is_empty() {
+                kind.to_owned()
+            } else {
+                format!("{kind} {name}")
+            };
+            for a in attrs.iter().filter(|a| !a.path().is_ident("doc")) {
+                out.push(format!("{what} has attribute {}", attr_name(a)));
+            }
+        }
+    }
+    let leaves: Vec<String> = leaves
+        .into_iter()
+        .map(|(name, path)| {
+            if name == "*" || path == name || path.ends_with(&format!("::{name}")) {
+                path
+            } else {
+                format!("{path} as {name}")
+            }
+        })
+        .collect();
+    for leaf in &leaves {
+        if !PINNED_USES.contains(&leaf.as_str()) {
+            out.push(format!("use {leaf} outside the pinned list"));
+        }
+    }
+    for want in PINNED_USES {
+        if !leaves.iter().any(|l| l == want) {
+            out.push(format!("no use {want}"));
+        }
+    }
+}
+
+/// [`endpoint_violations`]' rules on `link.rs`'s shipped code (G7 b, closed lists; each break is
+/// one line naming it). Test scope ([`test_scope`]) is what a shipped build does not compile.
+/// - the file's inner attributes are doc comments only;
+/// - each shipped file-level item is a `use` whose leaves are [`PINNED_USES`] exactly, one of
+///   [`LINK_ITEMS`], or an `impl`; every attribute on a shipped `use`, `const`, `trait` or
+///   `struct Link` is a doc comment;
+/// - every `impl` block at any depth (nested in a function, a `const` or a module included) is
+///   one of [`PINNED_IMPLS`], once, outside test scope; each holds only methods, and its methods
+///   are exactly the pinned ones, each once, carrying only doc and `#[must_use]` attributes and
+///   equal to the pinned text; the block is not generic, `unsafe` or `default` and carries only
+///   doc attributes;
+/// - no macro is invoked outside test scope (any position: a macro's expansion is not read);
+/// - in test scope, an `impl` of `HelperEndpoint` holds only the methods
+///   [`TEST_ENDPOINT_METHODS`], an `impl` of `Transport` none, and neither type has a trait impl;
+///   any other test-scope `impl` is not read.
+fn code_violations(file: &syn::File, out: &mut Vec<String>) {
+    use syn::visit::Visit;
+    item_violations(file, out);
+    let pinned = pinned_impls();
+    let mut rules = ImplRules {
+        pinned: &pinned,
+        seen: Vec::new(),
+        blocks: Vec::new(),
+        test: false,
+        out: Vec::new(),
+    };
+    rules.visit_file(file);
+    out.extend(rules.out);
+    for (desc, methods) in &pinned {
+        for m in methods {
+            let name = m.sig.ident.to_string();
+            if !rules.seen.contains(&(desc.clone(), name.clone())) {
+                let ty = desc.rsplit(' ').next().unwrap_or_default();
+                out.push(format!("no {ty}::{name}"));
+            }
+        }
+    }
+}
+
 /// The `link.rs` rules (G7 b, closed list; each break is one line naming it):
 /// - no item-position macro anywhere (`macro_rules!` included: a macro could write a type the
 ///   parse doesn't see);
@@ -584,7 +1015,8 @@ fn enum_violations(e: &syn::ItemEnum, out: &mut Vec<String>) {
 /// - `enum Transport`: private, no generics, attributes only doc and `derive(Clone)`; every
 ///   variant without `#[cfg(feature = "test-connector")]` carries only doc attributes, and those
 ///   variants are exactly one: `Xpc(std::sync::Arc<crate::platform::XpcConnector>)`, its field
-///   without attributes. Any other variant is refused.
+///   without attributes. Any other variant is refused;
+/// - its shipped code follows [`code_violations`]: the pinned `use`s, items and `impl` blocks.
 fn endpoint_violations(source: &str) -> Vec<String> {
     use syn::visit::Visit;
     struct Macros(Vec<String>);
@@ -625,6 +1057,7 @@ fn endpoint_violations(source: &str) -> Vec<String> {
             _ => {}
         }
     }
+    code_violations(&file, &mut out);
     out
 }
 
@@ -696,8 +1129,8 @@ fn xpc_connector_violations(platform_mod: &str, xpc: &str) -> Vec<String> {
 }
 
 /// T18b (G7 b): over the real Agent sources, a shipped `HelperEndpoint` holds only the libxpc
-/// connector: `link.rs` keeps the closed `Transport` enum, `runtime::link` and
-/// `crate::platform::XpcConnector` are the files read here.
+/// connector: `link.rs` keeps the closed `Transport` enum and its pinned shipped code, and
+/// `runtime::link` and `crate::platform::XpcConnector` are the files read here.
 #[test]
 fn shipped_helper_endpoint_holds_only_xpc() {
     let src = repo().join("crates/agent/src");
@@ -720,20 +1153,27 @@ fn shipped_helper_endpoint_holds_only_xpc() {
     );
 }
 
-/// The `link.rs` shape the rules accept, with `extra` items appended and `variant` added to
-/// `Transport` (the positive control when both are empty).
+/// The real `runtime/link.rs`.
+fn real_link() -> String {
+    fs::read_to_string(repo().join("crates/agent/src/runtime/link.rs")).unwrap()
+}
+
+/// `src` with `from` replaced by `to`, `from` occurring exactly once (a row whose anchor is gone
+/// fails here rather than testing the unchanged file).
+fn swap(src: &str, from: &str, to: &str) -> String {
+    assert_eq!(src.matches(from).count(), 1, "anchor {from:?}");
+    src.replacen(from, to, 1)
+}
+
+/// The real `link.rs` with `extra` items appended and `variant` added to `Transport` (the
+/// positive control when both are empty).
 fn link_source(variant: &str, extra: &str) -> String {
-    format!(
-        "use std::sync::Arc;
-         #[derive(Clone)] pub struct HelperEndpoint(Transport);
-         #[derive(Clone)] enum Transport {{
-             /// doc
-             Xpc(std::sync::Arc<crate::platform::XpcConnector>),
-             #[cfg(feature = \"test-connector\")] Test(Arc<dyn Connector>),
-             {variant}
-         }}
-         {extra}"
-    )
+    let src = swap(
+        &real_link(),
+        "    Test(Arc<dyn Connector>),\n}",
+        &format!("    Test(Arc<dyn Connector>),\n{variant}\n}}"),
+    );
+    format!("{src}\n{extra}")
 }
 
 /// T18b (G7, rule 5): each unknown construct, defined here, is refused naming it. The review's
@@ -741,26 +1181,58 @@ fn link_source(variant: &str, extra: &str) -> String {
 /// enum each needs a `Transport` variant other than `Xpc` to hold another connector (without one
 /// it does not compile), so each row adds the `Sock` variant it needs and is refused for it.
 #[test]
+#[allow(clippy::too_many_lines, reason = "one table row per refused construct")]
 fn unknown_endpoint_constructs_are_refused() {
     assert_eq!(
         endpoint_violations(&link_source("", "")),
         Vec::<String>::new()
     );
     let sock = "Sock(std::sync::Arc<Sock>),";
-    let refused_sock = ["Transport variant Sock outside test-connector"];
-    let review_shapes = [
-        "pub static ALT: LazyLock<HelperEndpoint> = LazyLock::new(|| HelperEndpoint(Transport::Sock(Arc::new(Sock))));",
-        "pub const MK: fn() -> HelperEndpoint = || HelperEndpoint(Transport::Sock(Arc::new(Sock)));",
-        "impl HelperEndpoint { pub fn set(&mut self, c: Arc<Sock>) { self.0 = Transport::Sock(c); } }",
-        "impl HelperEndpoint { pub fn transport_mut(&mut self) -> &mut Transport { &mut self.0 } }",
-        "type E = HelperEndpoint; pub fn mk() -> E { HelperEndpoint(Transport::Sock(Arc::new(Sock))) }",
-        "use self::HelperEndpoint as E; pub fn mk() -> E { HelperEndpoint(Transport::Sock(Arc::new(Sock))) }",
-        "pub fn fill(out: &mut Option<HelperEndpoint>) { *out = Some(HelperEndpoint(Transport::Sock(Arc::new(Sock)))); }",
+    let sock_line = "Transport variant Sock outside test-connector";
+    // Each shape is refused for the `Sock` variant it needs, and its new item or `impl` for the
+    // closed item list and the pinned `impl` list.
+    let review_shapes: [(&str, &[&str]); 7] = [
+        (
+            "pub static ALT: LazyLock<HelperEndpoint> = LazyLock::new(|| HelperEndpoint(Transport::Sock(Arc::new(Sock))));",
+            &["item static ALT outside the closed list"],
+        ),
+        (
+            "pub const MK: fn() -> HelperEndpoint = || HelperEndpoint(Transport::Sock(Arc::new(Sock)));",
+            &["item const MK outside the closed list"],
+        ),
+        (
+            "impl HelperEndpoint { pub fn set(&mut self, c: Arc<Sock>) { self.0 = Transport::Sock(c); } }",
+            &["second impl HelperEndpoint"],
+        ),
+        (
+            "impl HelperEndpoint { pub fn transport_mut(&mut self) -> &mut Transport { &mut self.0 } }",
+            &["second impl HelperEndpoint"],
+        ),
+        (
+            "type E = HelperEndpoint; pub fn mk() -> E { HelperEndpoint(Transport::Sock(Arc::new(Sock))) }",
+            &[
+                "item type E outside the closed list",
+                "item fn mk outside the closed list",
+            ],
+        ),
+        (
+            "use self::HelperEndpoint as E; pub fn mk() -> E { HelperEndpoint(Transport::Sock(Arc::new(Sock))) }",
+            &[
+                "item fn mk outside the closed list",
+                "use self::HelperEndpoint as E outside the pinned list",
+            ],
+        ),
+        (
+            "pub fn fill(out: &mut Option<HelperEndpoint>) { *out = Some(HelperEndpoint(Transport::Sock(Arc::new(Sock)))); }",
+            &["item fn fill outside the closed list"],
+        ),
     ];
-    for shape in review_shapes {
+    for (shape, more) in review_shapes {
+        let mut want = vec![sock_line];
+        want.extend_from_slice(more);
         assert_eq!(
             endpoint_violations(&link_source(sock, shape)),
-            refused_sock,
+            want,
             "{shape}"
         );
     }
@@ -817,11 +1289,388 @@ fn unknown_endpoint_constructs_are_refused() {
     }
 }
 
+/// T18b (G7 b, rule 5; review round 2 R2-F1): each change to `link.rs`'s shipped code, defined
+/// here, is refused naming it. The first six rows are the review's shapes (a shipped endpoint
+/// still holds `Xpc` but its dispatch opens a second transport); the rest are their siblings over
+/// every dimension of [`code_violations`]: method bodies, extra or missing methods, attributes,
+/// trait impls (on aliases, references, blanket and nested forms included), items and imports.
+#[test]
+#[allow(clippy::too_many_lines, reason = "one table row per refused change")]
+fn unknown_link_code_is_refused() {
+    let real = real_link();
+    assert_eq!(endpoint_violations(&real), Vec::<String>::new());
+    let open = "self.0.connector().open()";
+    let shipped_impl = "\nimpl HelperEndpoint {\n    /// The endpoint";
+    let sock_conn = "struct SockConn; impl Connector for SockConn { \
+        fn open(&self) -> Result<Link, ClientError> { Err(ClientError::NotRunning) } \
+        fn name(&self) -> String { String::new() } }";
+    let deref = |ty: &str| {
+        format!(
+            "impl core::ops::Deref for {ty} {{ type Target = dyn Connector; \
+             fn deref(&self) -> &Self::Target {{ self.0.connector() }} }}"
+        )
+    };
+    let with = |src: &str, extra: &str| format!("{src}\n{extra}");
+    let rows: Vec<(&str, String, &[&str])> = vec![
+        (
+            "R2-F1 1: open() also connects a Unix socket",
+            swap(
+                &real,
+                open,
+                "{ let _ = std::os::unix::net::UnixStream::connect(\"/var/run/ocui.sock\"); \
+                 self.0.connector().open() }",
+            ),
+            &["HelperEndpoint::open differs from the pinned text"],
+        ),
+        (
+            "R2-F1 2: a shipped SockConn used by open()",
+            with(&swap(&real, open, "SockConn.open()"), sock_conn),
+            &[
+                "item struct SockConn outside the closed list",
+                "HelperEndpoint::open differs from the pinned text",
+                "impl Connector for SockConn outside the pinned list",
+            ],
+        ),
+        (
+            "R2-F1 3: connector() maps Xpc(_) to a static socket connector",
+            with(
+                &swap(
+                    &real,
+                    "Self::Xpc(c) => c.as_ref(),",
+                    "Self::Xpc(_) => &SOCK,",
+                ),
+                &format!("{sock_conn} static SOCK: SockConn = SockConn;"),
+            ),
+            &[
+                "item struct SockConn outside the closed list",
+                "item static SOCK outside the closed list",
+                "Transport::connector differs from the pinned text",
+                "impl Connector for SockConn outside the pinned list",
+            ],
+        ),
+        (
+            "R2-F1 4: open() builds a Link over a UnixStream inline",
+            with(
+                &swap(
+                    &real,
+                    open,
+                    "{ let s = std::os::unix::net::UnixStream::connect(\"/var/run/ocui.sock\")\
+                     .map_err(|_| ClientError::NotRunning)?; \
+                     let (_tx, rx) = mpsc::channel(LINK_QUEUE); \
+                     Ok(Link::new(Box::new(Out(s)), rx)) }",
+                ),
+                "struct Out(std::os::unix::net::UnixStream); impl FrameTransport for Out { \
+                 fn send(&self, _: &[u8]) -> Result<(), ocui_core::ipc::LinkClosed> { Ok(()) } \
+                 fn cancel(&self) {} }",
+            ),
+            &[
+                "item struct Out outside the closed list",
+                "HelperEndpoint::open differs from the pinned text",
+                "impl FrameTransport for Out outside the pinned list",
+            ],
+        ),
+        (
+            "R2-F1 5: Deref<Target = dyn Connector> for HelperEndpoint",
+            with(&real, &deref("HelperEndpoint")),
+            &["impl core::ops::Deref for HelperEndpoint outside the pinned list"],
+        ),
+        (
+            "R2-F1 6: test_socket without its cfg, used by open()",
+            swap(
+                &swap(
+                    &real,
+                    "#[cfg(feature = \"test-connector\")]\npub mod test_socket",
+                    "pub mod test_socket",
+                ),
+                open,
+                "test_socket::SocketConnector { path: ocui_core::ipc::SocketPath::production() }\
+                 .open()",
+            ),
+            &[
+                "item mod test_socket outside the closed list",
+                "HelperEndpoint::open differs from the pinned text",
+                "impl FrameTransport for SocketOut outside the pinned list",
+                "impl Connector for SocketConnector outside the pinned list",
+            ],
+        ),
+        (
+            "Deref for &HelperEndpoint",
+            with(&real, &deref("&HelperEndpoint")),
+            &["impl core::ops::Deref for an unrecognised type outside the pinned list"],
+        ),
+        (
+            "Deref for an alias of HelperEndpoint",
+            with(&real, &format!("type E = HelperEndpoint; {}", deref("E"))),
+            &[
+                "item type E outside the closed list",
+                "impl core::ops::Deref for E outside the pinned list",
+            ],
+        ),
+        (
+            "Deref for Transport, nested in LINK_QUEUE's initialiser",
+            swap(
+                &real,
+                "ocui_core::ipc::SUBSCRIBER_QUEUE + 4;",
+                &format!(
+                    "{{ {} ocui_core::ipc::SUBSCRIBER_QUEUE + 4 }};",
+                    deref("Transport")
+                ),
+            ),
+            &["impl core::ops::Deref for Transport outside the pinned list"],
+        ),
+        (
+            "a trait impl on HelperEndpoint in test scope",
+            with(&real, &format!("#[cfg(test)] {}", deref("HelperEndpoint"))),
+            &["impl core::ops::Deref for HelperEndpoint outside the pinned list"],
+        ),
+        (
+            "a blanket impl",
+            with(
+                &real,
+                "trait Evil { fn open(&self); } impl<T> Evil for T { fn open(&self) {} }",
+            ),
+            &[
+                "item trait Evil outside the closed list",
+                "impl Evil for T is generic",
+                "impl Evil for T outside the pinned list",
+            ],
+        ),
+        (
+            "an inherent impl on dyn Connector",
+            with(&real, "impl dyn Connector { pub fn open_sock(&self) {} }"),
+            &["impl an unrecognised type outside the pinned list"],
+        ),
+        (
+            "unsafe impl Send for HelperEndpoint",
+            with(&real, "unsafe impl Send for HelperEndpoint {}"),
+            &[
+                "impl Send for HelperEndpoint is unsafe or default",
+                "impl Send for HelperEndpoint outside the pinned list",
+            ],
+        ),
+        (
+            "a negative impl",
+            with(&real, "impl !Sync for HelperEndpoint {}"),
+            &["impl !Sync for HelperEndpoint outside the pinned list"],
+        ),
+        (
+            "a second impl Transport",
+            with(&real, "impl Transport { fn other(&self) {} }"),
+            &["second impl Transport"],
+        ),
+        (
+            "an extra method in the shipped impl",
+            swap(
+                &real,
+                shipped_impl,
+                "\nimpl HelperEndpoint {\n    pub fn open_sock(&self) {}\n    /// The endpoint",
+            ),
+            &["HelperEndpoint::open_sock outside the pinned list"],
+        ),
+        (
+            "a const item in the shipped impl",
+            swap(
+                &real,
+                shipped_impl,
+                "\nimpl HelperEndpoint {\n    const X: u8 = 0;\n    /// The endpoint",
+            ),
+            &["impl HelperEndpoint has a const item"],
+        ),
+        (
+            "a test-scope method other than new / socket in the shipped impl",
+            swap(
+                &real,
+                shipped_impl,
+                "\nimpl HelperEndpoint {\n    #[cfg(test)] pub fn evil(&self) {}\n    /// The endpoint",
+            ),
+            &["HelperEndpoint::evil outside the closed list"],
+        ),
+        (
+            "a test-scope impl HelperEndpoint with another method",
+            with(
+                &real,
+                "#[cfg(feature = \"test-connector\")] impl HelperEndpoint { pub fn open_sock(&self) {} }",
+            ),
+            &["HelperEndpoint::open_sock outside the closed list"],
+        ),
+        (
+            "a test-scope impl Transport",
+            with(&real, "#[cfg(test)] impl Transport { fn x(&self) {} }"),
+            &["Transport::x outside the closed list"],
+        ),
+        (
+            "a cfg on a pinned method",
+            swap(
+                &real,
+                "    pub fn open(&self)",
+                "    #[cfg(not(test))]\n    pub fn open(&self)",
+            ),
+            &["HelperEndpoint::open has attribute cfg"],
+        ),
+        (
+            "a cfg on the shipped impl block",
+            swap(
+                &real,
+                shipped_impl,
+                "\n#[cfg(not(test))]\nimpl HelperEndpoint {\n    /// The endpoint",
+            ),
+            &["impl HelperEndpoint has attribute cfg"],
+        ),
+        (
+            "a pinned method removed",
+            swap(
+                &real,
+                "    /// What the endpoint reaches, for messages.\n    #[must_use]\n    pub fn name(&self) -> String {\n        self.0.connector().name()\n    }\n",
+                "",
+            ),
+            &["no HelperEndpoint::name"],
+        ),
+        (
+            "from_cli with a per-user lookup in every build",
+            swap(
+                &real,
+                "(MachServiceName::production(), true)",
+                "(MachServiceName::production(), false)",
+            ),
+            &["HelperEndpoint::from_cli differs from the pinned text"],
+        ),
+        (
+            "Debug for HelperEndpoint changed",
+            swap(&real, "\"HelperEndpoint(\"", "\"Endpoint(\""),
+            &["HelperEndpoint::fmt differs from the pinned text"],
+        ),
+        (
+            "a macro in Debug for HelperEndpoint",
+            swap(
+                &real,
+                "f.write_str(\"HelperEndpoint(\")?;",
+                "write!(f, \"HelperEndpoint(\")?;",
+            ),
+            &[
+                "HelperEndpoint::fmt differs from the pinned text",
+                "macro write outside test scope",
+            ],
+        ),
+        (
+            "a statement macro in LINK_QUEUE's initialiser",
+            swap(
+                &real,
+                "ocui_core::ipc::SUBSCRIBER_QUEUE + 4;",
+                "{ evil!(); ocui_core::ipc::SUBSCRIBER_QUEUE + 4 };",
+            ),
+            &["macro evil outside test scope"],
+        ),
+        (
+            "Link::send also connects a Unix socket",
+            swap(
+                &real,
+                "self.out.send(frame).map_err(|_| ClientError::Closed)",
+                "{ let _ = std::os::unix::net::UnixStream::connect(\"/x\"); \
+                 self.out.send(frame).map_err(|_| ClientError::Closed) }",
+            ),
+            &["Link::send differs from the pinned text"],
+        ),
+        (
+            "Link::new changed",
+            swap(&real, "replied: false", "replied: true"),
+            &["Link::new differs from the pinned text"],
+        ),
+        (
+            "an extra import",
+            with(&real, "use std::os::unix::net::UnixStream;"),
+            &["use std::os::unix::net::UnixStream outside the pinned list"],
+        ),
+        (
+            "an import swapped",
+            swap(
+                &real,
+                "\nuse tokio::sync::mpsc;",
+                "\nuse crate::evil::mpsc;",
+            ),
+            &[
+                "use crate::evil::mpsc outside the pinned list",
+                "no use tokio::sync::mpsc",
+            ],
+        ),
+        (
+            "an import renamed",
+            swap(
+                &real,
+                "decode_reply, split_frame,",
+                "decode_reply, decode_reply as split_frame,",
+            ),
+            &[
+                "use ocui_core::ipc::decode_reply as split_frame outside the pinned list",
+                "no use ocui_core::ipc::split_frame",
+            ],
+        ),
+        (
+            "a glob import",
+            with(&real, "use crate::evil::*;"),
+            &["use crate::evil::* outside the pinned list"],
+        ),
+        (
+            "a cfg on a pinned import",
+            swap(
+                &real,
+                "\nuse std::sync::Arc;",
+                "\n#[cfg(not(test))]\nuse std::sync::Arc;",
+            ),
+            &["use has attribute cfg"],
+        ),
+        (
+            "a cfg on the Connector trait",
+            swap(
+                &real,
+                "\npub trait Connector",
+                "\n#[cfg(not(test))]\npub trait Connector",
+            ),
+            &["trait Connector has attribute cfg"],
+        ),
+        (
+            "a file module, an extern crate and a free fn",
+            with(&real, "mod evil; extern crate evil2; pub fn f() {}"),
+            &[
+                "item mod evil outside the closed list",
+                "item extern crate evil2 outside the closed list",
+                "item fn f outside the closed list",
+            ],
+        ),
+        (
+            "an inner attribute",
+            swap(
+                &real,
+                "\nuse std::sync::Arc;",
+                "\n#![no_implicit_prelude]\nuse std::sync::Arc;",
+            ),
+            &["link.rs has inner attribute no_implicit_prelude"],
+        ),
+        (
+            "positive control: test-scope items and impls of other types are not read",
+            with(
+                &real,
+                "#[cfg(test)] struct X; #[cfg(test)] impl core::ops::Deref for X { \
+                 type Target = u8; fn deref(&self) -> &u8 { &0 } } \
+                 #[cfg(test)] fn helper() {}",
+            ),
+            &[],
+        ),
+    ];
+    for (label, src, want) in rows {
+        assert_eq!(endpoint_violations(&src), want, "{label}");
+    }
+}
+
 /// T18b (G7, rule 5): each unknown `Transport` enum shape, defined here, is refused naming it.
 #[test]
 fn unknown_transport_sources_are_refused() {
     let enum_ = |head: &str, xpc: &str| {
-        format!("#[derive(Clone)] pub struct HelperEndpoint(Transport); {head} {{ Xpc({xpc}) }}")
+        let src = swap(
+            &real_link(),
+            "#[derive(Clone)]\nenum Transport {",
+            &format!("{head} {{"),
+        );
+        swap(&src, &format!("Xpc({XPC_FIELD}),"), &format!("Xpc({xpc}),"))
     };
     let xpc = XPC_FIELD;
     let source_rows: [(String, &[&str]); 9] = [
@@ -851,20 +1700,27 @@ fn unknown_transport_sources_are_refused() {
             &["Transport has attribute rewrite"],
         ),
         (
-            "pub struct HelperEndpoint(Transport); enum Transport { Sock(Arc<Sock>) }".to_owned(),
+            swap(
+                &real_link(),
+                &format!("Xpc({XPC_FIELD}),"),
+                "Sock(Arc<Sock>),",
+            ),
             &[
                 "Transport variant Sock outside test-connector",
                 "no Transport variant Xpc",
             ],
         ),
         (
-            link_source("", "")
-                .replace("HelperEndpoint(Transport)", "HelperEndpoint(pub Transport)"),
+            swap(
+                &real_link(),
+                "HelperEndpoint(Transport)",
+                "HelperEndpoint(pub Transport)",
+            ),
             &["HelperEndpoint has a public field"],
         ),
     ];
     for (src, want) in source_rows {
-        assert_eq!(endpoint_violations(&src), want, "{src}");
+        assert_eq!(endpoint_violations(&src), want, "{want:?}");
     }
 }
 
@@ -874,28 +1730,32 @@ fn unknown_transport_sources_are_refused() {
 fn unknown_endpoint_names_are_refused() {
     let source_rows: [(String, &[&str]); 9] = [
         (
-            link_source("", "").replace(
+            swap(
+                &real_link(),
                 "HelperEndpoint(Transport)",
                 "HelperEndpoint(Arc<dyn Connector>)",
             ),
             &["HelperEndpoint holds an unrecognised type"],
         ),
         (
-            link_source("", "").replace(
+            swap(
+                &real_link(),
                 "HelperEndpoint(Transport)",
                 "HelperEndpoint(Transport, Option<Arc<dyn Connector>>)",
             ),
             &["HelperEndpoint is not a one-field tuple struct"],
         ),
         (
-            link_source("", "").replace(
+            swap(
+                &real_link(),
                 "HelperEndpoint(Transport);",
                 "HelperEndpoint { t: Transport }",
             ),
             &["HelperEndpoint is not a one-field tuple struct"],
         ),
         (
-            link_source("", "").replace(
+            swap(
+                &real_link(),
                 "HelperEndpoint(Transport)",
                 "HelperEndpoint<T>(Transport, T)",
             ),
@@ -905,15 +1765,19 @@ fn unknown_endpoint_names_are_refused() {
             ],
         ),
         (
-            link_source("", "").replace(
-                "#[derive(Clone)] pub struct",
-                "#[derive(Clone, Default)] pub struct",
+            swap(
+                &real_link(),
+                "#[derive(Clone)]\npub struct HelperEndpoint",
+                "#[derive(Clone, Default)]\npub struct HelperEndpoint",
             ),
             &["HelperEndpoint derives Default"],
         ),
         (
             link_source("", "type Transport = Arc<dyn Connector>;"),
-            &["Transport declared as type"],
+            &[
+                "Transport declared as type",
+                "item type Transport outside the closed list",
+            ],
         ),
         (
             link_source(
@@ -924,6 +1788,9 @@ fn unknown_endpoint_names_are_refused() {
                 "HelperEndpoint declared as struct",
                 "Transport declared as use",
                 "std declared as mod",
+                "item mod std outside the closed list",
+                "item fn f outside the closed list",
+                "use crate::evil::Sock as Transport outside the pinned list",
             ],
         ),
         (
@@ -931,12 +1798,22 @@ fn unknown_endpoint_names_are_refused() {
                 "",
                 "macro_rules! m { () => {} } impl HelperEndpoint { m!(); } trait T { m!(); }",
             ),
-            &["item macro macro_rules", "impl macro m", "trait macro m"],
+            &[
+                "item macro macro_rules",
+                "impl macro m",
+                "trait macro m",
+                "item macro m outside the closed list",
+                "item trait T outside the closed list",
+                "macro macro_rules outside test scope",
+                "second impl HelperEndpoint",
+                "macro m outside test scope",
+                "macro m outside test scope",
+            ],
         ),
         ("fn f() {".to_owned(), &["link.rs does not parse"]),
     ];
     for (src, want) in source_rows {
-        assert_eq!(endpoint_violations(&src), want, "{src}");
+        assert_eq!(endpoint_violations(&src), want, "{want:?}");
     }
 }
 

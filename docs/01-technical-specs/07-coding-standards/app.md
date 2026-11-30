@@ -153,7 +153,9 @@ binary, never the UI app:
   private enum `Transport`; outside the dev-only `test-connector` feature its only variant is
   `Xpc(std::sync::Arc<crate::platform::XpcConnector>)`, so a shipped endpoint holds only the
   libxpc connector however it is built (`tests/build_config.rs` parses both types, task 030.01
-  G7).
+  G7). The same test pins `runtime/link.rs`'s shipped code (its `use`s, items, `impl` blocks and
+  every method body, closed lists), so `HelperEndpoint::open` and `name` dispatch only to that
+  connector; a change to that code changes the pinned copy in the test too.
 - The Helper and Agent flags are parsed by clap into typed values (`SocketPath`, `u32`, bounded
   ranges); a bad value exits 2 before any socket is bound or connected, and a Helper that can't read
   the console user without `--allowed-uid` exits 1.
