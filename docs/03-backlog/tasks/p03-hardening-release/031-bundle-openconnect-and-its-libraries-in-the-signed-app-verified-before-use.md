@@ -3,7 +3,7 @@ task: 031
 title: [Desktop] Bundle openconnect and its libraries in the signed app, verified before use
 type: Story
 priority: P3
-status: Ready
+status: In Progress
 epic: Kill switch, import, signed and notarized releases
 parent:
 depends_on: [028, 030]
