@@ -1,7 +1,8 @@
 #!/bin/sh
-# vpnc-wrapper (task 025): openconnect's `--script=` for every Tunnel. `make helper-install`
-# copies this file to /Library/PrivilegedHelperTools/<bundle id>.vpnc-wrapper (root:wheel 0755);
-# the Helper's verify() checks it like the openconnect and vpnc-script copies. openconnect runs it
+# vpnc-wrapper (task 025): openconnect's `--script=` for every Tunnel. The bundle step copies this
+# file to the bundled tree's etc/vpnc-wrapper and `helper --install-openconnect` installs it as
+# /Library/PrivilegedHelperTools/<bundle id>/openconnect/etc/vpnc-wrapper (root:wheel 0755, task
+# 031); the Helper's copy check hashes it like every file of the copy. openconnect runs it
 # as root (`/bin/sh -c <path>`) for every reason (pre-init, connect, disconnect, reconnect,
 # attempt-reconnect), with the environment the Helper set (PATH, STDBUF1, LC_ALL and the Profile's
 # OCUI_* variables) plus openconnect's own variables.
