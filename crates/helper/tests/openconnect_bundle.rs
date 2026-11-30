@@ -1665,22 +1665,52 @@ fn bundled_paths_rows_and_tokens() {
             "const char *p = \"module: /.vol/16777233/130372979\";\n".to_string(),
             "module: /.vol/16777233/130372979",
         ),
-        ("const char p[] = \"x=/.vol/1/2\";\n".to_string(), "x=/.vol/1/2"),
-        (format!("{tx}const char p[] = \"/.vol/1/2\";\n"), "/.vol/1/2"),
-        ("const char p[] = \"\\x01/.vol/1/2\";\n".to_string(), "/.vol/1/2"),
-        ("const char *p = \"/ocui-test-defined-r4/x\";\n".to_string(), "/ocui-test-defined-r4/x"),
-        ("const char *p = \"a/ocui-test-defined-r4\";\n".to_string(), "a/ocui-test-defined-r4"),
-        ("const char p[] = \"x=/ocui-test-defined-r4\";\n".to_string(), "x=/ocui-test-defined-r4"),
+        (
+            "const char p[] = \"x=/.vol/1/2\";\n".to_string(),
+            "x=/.vol/1/2",
+        ),
+        (
+            format!("{tx}const char p[] = \"/.vol/1/2\";\n"),
+            "/.vol/1/2",
+        ),
+        (
+            "const char p[] = \"\\x01/.vol/1/2\";\n".to_string(),
+            "/.vol/1/2",
+        ),
+        (
+            "const char *p = \"/ocui-test-defined-r4/x\";\n".to_string(),
+            "/ocui-test-defined-r4/x",
+        ),
+        (
+            "const char *p = \"a/ocui-test-defined-r4\";\n".to_string(),
+            "a/ocui-test-defined-r4",
+        ),
+        (
+            "const char p[] = \"x=/ocui-test-defined-r4\";\n".to_string(),
+            "x=/ocui-test-defined-r4",
+        ),
         ("const char p[] = \"/ocui1\";\n".to_string(), "/ocui1"),
         ("const char *p = \"/TMP/x\";\n".to_string(), "/TMP/x"),
-        ("const char p[] = \"/.NOFOLLOW/x\";\n".to_string(), "/.NOFOLLOW/x"),
-        (format!("{tx}const char p[] = \"/.resolve/1/2\";\n"), "/.resolve/1/2"),
+        (
+            "const char p[] = \"/.NOFOLLOW/x\";\n".to_string(),
+            "/.NOFOLLOW/x",
+        ),
+        (
+            format!("{tx}const char p[] = \"/.resolve/1/2\";\n"),
+            "/.resolve/1/2",
+        ),
         (
             "const char *p = \"module: /usr/lib/libz.1.dylib\";\n".to_string(),
             "module: /usr/lib/libz.1.dylib",
         ),
-        ("const char *p = \"/System/ocui-none/x\";\n".to_string(), "/System/ocui-none/x"),
-        ("const char *p = \"/USR/LIB/libz.1.dylib\";\n".to_string(), "/USR/LIB/libz.1.dylib"),
+        (
+            "const char *p = \"/System/ocui-none/x\";\n".to_string(),
+            "/System/ocui-none/x",
+        ),
+        (
+            "const char *p = \"/USR/LIB/libz.1.dylib\";\n".to_string(),
+            "/USR/LIB/libz.1.dylib",
+        ),
     ] {
         let dir = tempfile::tempdir().unwrap();
         let out = lib_sh_c(dir.path(), &c, "", "check_paths tree list.txt");
@@ -1797,8 +1827,14 @@ fn p6_claim_fails(s: &str) -> Option<String> {
         }
         if b[i] == b'$' {
             let close = match b.get(i + 1) {
-                Some(b'{') => b[i + 1..].iter().position(|&c| c == b'}').map(|k| i + 1 + k),
-                Some(b'(') => b[i + 1..].iter().position(|&c| c == b')').map(|k| i + 1 + k),
+                Some(b'{') => b[i + 1..]
+                    .iter()
+                    .position(|&c| c == b'}')
+                    .map(|k| i + 1 + k),
+                Some(b'(') => b[i + 1..]
+                    .iter()
+                    .position(|&c| c == b')')
+                    .map(|k| i + 1 + k),
                 Some(c) if c.is_ascii_alphabetic() || *c == b'_' => {
                     let k = b[i + 1..]
                         .iter()
@@ -1808,10 +1844,8 @@ fn p6_claim_fails(s: &str) -> Option<String> {
                 }
                 _ => None,
             };
-            if let Some(e) = close {
-                if b.get(e + 1) == Some(&b'/') {
-                    return Some(format!("variable before / at {i}"));
-                }
+            if close.is_some_and(|e| b.get(e + 1) == Some(&b'/')) {
+                return Some(format!("variable before / at {i}"));
             }
         }
         if b[i] != b'/' {
@@ -1860,7 +1894,12 @@ fn bundled_paths_rows_are_justified() {
         ("${H}/ocui-r4", false),
         ("$(H)/ocui-r4", false),
     ] {
-        assert_eq!(p6_claim_fails(s).is_none(), ok, "{s}: {:?}", p6_claim_fails(s));
+        assert_eq!(
+            p6_claim_fails(s).is_none(),
+            ok,
+            "{s}: {:?}",
+            p6_claim_fails(s)
+        );
     }
     let list = fs::read_to_string(repo().join("packaging/bundled-paths.txt")).unwrap();
     let mut p6 = 0;
@@ -1871,7 +1910,11 @@ fn bundled_paths_rows_are_justified() {
         let f: Vec<&str> = line.split('\t').collect();
         assert_eq!(f.len(), 4, "line {}: {line}", n + 1);
         assert!(matches!(f[1], "patch" | "keep"), "line {}: {line}", n + 1);
-        assert!(!f[0].is_empty() && !f[2].is_empty(), "line {}: {line}", n + 1);
+        assert!(
+            !f[0].is_empty() && !f[2].is_empty(),
+            "line {}: {line}",
+            n + 1
+        );
         assert!(!f[3].trim().is_empty(), "line {}: no reason", n + 1);
         if f[3].starts_with("P6 ") {
             assert_eq!(f[1], "keep", "line {}", n + 1);

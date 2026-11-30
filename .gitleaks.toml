@@ -5,12 +5,15 @@
 # the planted test passwords `PLANTED-REVPW-91` to `PLANTED-REVPW-97` of task 030.01 (its review
 # log 030.01-log-rev-r1.md and crates/helper/tests/xpc_e2e.rs T34 / T35, which assert the Helper
 # never logs them), and the bundled library file name `libtomcrypt.1.dylib` (generic-api-key reads
-# `libstoken.1.dylib, ` before it as a token assignment; task 031 plan, commit 847d4e6).
+# `libstoken.1.dylib, ` before it as a token assignment; task 031 plan, commit 847d4e6), and the
+# three EC test keys of gnutls' self-tests (public, from its source) that are `keep` rows of
+# packaging/bundled-paths.txt (runs of libgnutls' __TEXT,__const; task 031 round 4, commit 0884923),
+# each matched by its first 16 base64 characters.
 [extend]
 useDefault = true
 
 [allowlist]
-description = "build output, fetched databases, the make it fixture user (task 016), the planted test passwords of tasks 030 and 030.01, a bundled library name (task 031)"
+description = "build output, fetched databases, the make it fixture user (task 016), the planted test passwords of tasks 030 and 030.01, a bundled library name and gnutls' self-test EC keys (task 031)"
 paths = ['''^target/''', '''^\.security-db/''', '''^tests/it/ocserv/it-user\.env$''']
 regexTarget = "secret"
-regexes = ['''^PLANTED-pw-030$''', '''^PLANTED-REVPW-9[1-7]$''', '''^libtomcrypt\.1\.dylib$''']
+regexes = ['''^PLANTED-pw-030$''', '''^PLANTED-REVPW-9[1-7]$''', '''^libtomcrypt\.1\.dylib$''', '''^-{5}BEGIN EC PRIVATE KEY-{5}(MF8CAQEEGLjezFcb|MGgCAQEEHOKWJFdW|MIGkAgEBBDDevshD)[A-Za-z0-9+/=]+-{5}END EC PRIVATE KEY-{5}$''']

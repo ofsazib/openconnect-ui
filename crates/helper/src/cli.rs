@@ -192,6 +192,8 @@ impl Cli {
     /// clap's message and exits (2 for a usage error).
     #[must_use]
     pub fn parse_checked() -> Self {
+        // argv[0] decides nothing: clap reads it only as the program name in its messages.
+        // nosemgrep: rust.lang.security.args-os.args-os
         Self::try_parse_checked_from(std::env::args_os()).unwrap_or_else(|e| e.exit())
     }
 
