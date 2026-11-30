@@ -77,3 +77,17 @@
 | `cargo nextest run -p ocui-core -E 'test(/settings_model::                     | history::                                                                                                                                | ui_model:: | traffic::/)'` | 0 (194 / 194) |
 | `cargo nextest run -p agent`                                                   | 100 (408 / 413; the same 5 as before the merge: 4 `platform::sso` needing `fake-openconnect`, `profiles::tests::menu_profiles_outcomes`) |
 | `cargo test --doc -p agent`                                                    | 0                                                                                                                                        |
+
+## Final runs (merged HEAD b906707)
+
+| command                                                    | exit | SHA     |
+| ---------------------------------------------------------- | ---- | ------- |
+| `node scripts/merge-recheck.mjs --pre-review`              | 0 — `continue` | b906707 |
+| `make test`                                                | 100 (1371 / 1374 pass; node tests 313 pass, 0 fail) | b906707 |
+| `make x CMD="cargo nextest run -p agent --test totp_flow"` (diagnostic rerun) | 0 (14 / 14) | b906707 |
+
+| failure in `make test`                                  | verdict |
+| ------------------------------------------------------- | ------- |
+| `agent profiles::tests::menu_profiles_outcomes`         | known: KF-005 (fails on origin/dev; `profiles.rs` untouched by 027) |
+| `ocui-core::boundaries core_has_no_os_or_runtime_dependency` | known: KF-003 (quick-xml, task 033) |
+| `agent::totp_flow keychain_errors_open_dialog` (10 s timeout at totp_flow.rs:266) | not in known-failures; passes alone (0.6 s); suspected load-timing flake, unconfirmed. `make security` not run (make test red) |
