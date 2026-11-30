@@ -85,17 +85,28 @@
 //! | message | driver action |
 //! | --- | --- |
 //! | `WillSleep` | policy `Sleep`; with the last state `Connected` / `Connecting`, spawns [`suspend_task`] (the driver goes on at once) |
-//! | `DidWake` | policy `Wake` |
+//! | `DidWake` | `TrustWatch::on_wake` (task 023), then policy `Wake` |
+//! | `WifiChanged` (task 023) | `TrustWatch::on_changed` |
+//! | `TrustSettings(s)` (task 023) | `TrustWatch::on_settings`; a read when the list went from empty to non-empty |
 //! | `Path(sample)` | `Debounce::sample`; an event goes through the rows below |
-//! | timer | policy `Tick`; `Debounce::poll` |
-//! | event `Changed` / `Back` | policy `NetworkChanged` / `NetworkBack`; with the last state `Connected`, spawns [`kick_task`] |
-//! | event `Lost` | policy `NetworkLost` |
+//! | timer | a read when `TrustWatch::poll` is due (task 023); `Debounce::poll`; policy `Tick` (after the turn's trust input, before its network input) |
+//! | event `Changed` / `Back` | a read first (task 023); policy `NetworkChanged` / `NetworkBack`; with the last state `Connected`, spawns [`kick_task`] |
+//! | event `Lost` | `TrustWatch::on_lost` first (task 023); policy `NetworkLost` |
 //!
 //! [`suspend_task`] sends `Suspend` and waits at most `suspend_wait` ([`SUSPEND_WAIT`]):
 //! `Suspended` → `suspend_done` (info); `Refused` → `suspend_refused` (info); no reply in time →
 //! `suspend_reply_timeout` (warn); a client error or another reply → `suspend_failed` (warn).
 //! [`kick_task`] sends `Kick`: `Kicked` → `kick_done`; `Refused { Busy }` → `kick_busy`
 //! (debug); another refusal → `kick_refused`; an error → `kick_failed` (warn). Neither retries.
+//!
+//! Trusted networks (task 023): the driver owns one `ocui_core::trust::TrustWatch`. A read is
+//! `WifiInfo::read` in `spawn_blocking`, awaited at most [`WIFI_READ_TIMEOUT`] (2 s), one at a
+//! time; a timeout, a failed task or a read asked while one is in flight is a failed read
+//! (`wifi_read_failed`, warn, with its kind), which keeps the verdict. The first read runs after
+//! the marker load, before the first message. Each report goes to the main thread as
+//! `UiMsg::TrustedNetwork` before the turn's `UiMsg::Reconnect`, and its `on` to the policy as
+//! `Input::TrustedNetwork` when it changed, before any network input of the same turn. Log lines
+//! carry `trusted`, the authorization kind and `disconnect`, never a Wi-Fi name.
 
 use std::collections::hash_map::RandomState;
 use std::hash::{BuildHasher, Hasher};
@@ -113,6 +124,8 @@ use ocui_core::reconnect::{
     AttemptId, AttemptOutcome, Auth, CancelledDrop, Effect, Factor, FailKind, Input, Policy,
     RandomSource, ReconnectView, State,
 };
+use ocui_core::settings::AppSettings;
+use ocui_core::trust::{TrustReport, TrustWatch, WifiInfo, WifiReading};
 use tokio::sync::mpsc;
 use tracing::instrument::WithSubscriber as _;
 
@@ -220,6 +233,11 @@ pub enum DriverMsg {
     /// A user Connect ended without starting a Tunnel (its click's outcome was not `Sent`;
     /// task 015, sent by the controller): the notification rule forgets it.
     UserConnectEnded,
+    /// The Wi-Fi name or the Location authorization changed (task 023, from `SystemSink`).
+    WifiChanged,
+    /// The trusted networks or `disconnect_on_trusted` changed (task 023, sent by the
+    /// controller).
+    TrustSettings(Box<AppSettings>),
     /// An attempt ended (sent by attempt tasks only).
     Outcome {
         /// The attempt.
@@ -251,6 +269,99 @@ pub struct DriverDeps<C: Clock> {
     pub marker_dir: Option<PathBuf>,
     /// How long a `Suspend` task waits for the Helper's reply ([`SUSPEND_WAIT`] in the app).
     pub suspend_wait: Duration,
+    /// The Wi-Fi port (task 023; `MacWifiInfo` in the app, a fake in tests).
+    pub wifi: Arc<dyn WifiInfo>,
+    /// How long a Wi-Fi read may take ([`WIFI_READ_TIMEOUT`] in the app).
+    pub wifi_timeout: Duration,
+    /// The settings read at start: the trusted networks and `disconnect_on_trusted` (task 023).
+    pub trust_settings: AppSettings,
+}
+
+/// How long a Wi-Fi read may take (task 023).
+pub const WIFI_READ_TIMEOUT: Duration = Duration::from_secs(2);
+
+// The launch rule waits for the start report longer than one read may take (plan PF4).
+const _: () =
+    assert!(ocui_core::launch::LAUNCH_TRUST_WAIT.as_millis() > WIFI_READ_TIMEOUT.as_millis());
+
+/// Why a Wi-Fi read gave no reading (closed list).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReadFailure {
+    /// It took longer than the timeout.
+    Timeout,
+    /// The blocking task failed (it panicked).
+    TaskFailed,
+    /// A read of this reader was still running.
+    InFlight,
+}
+
+impl ReadFailure {
+    /// The kind, for logs.
+    #[must_use]
+    pub const fn kind(self) -> &'static str {
+        match self {
+            Self::Timeout => "timeout",
+            Self::TaskFailed => "task_failed",
+            Self::InFlight => "in_flight",
+        }
+    }
+}
+
+/// Clears the in-flight flag when the blocking read ends (returns or panics).
+struct InFlightGuard(Arc<AtomicBool>);
+
+impl Drop for InFlightGuard {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
+}
+
+/// Reads [`WifiInfo`] on the blocking pool, one read at a time, with a timeout (task 023).
+#[derive(Clone)]
+pub struct WifiReader {
+    info: Arc<dyn WifiInfo>,
+    busy: Arc<AtomicBool>,
+    timeout: Duration,
+}
+
+impl std::fmt::Debug for WifiReader {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("WifiReader")
+    }
+}
+
+impl WifiReader {
+    /// A reader of `info` with its own in-flight flag.
+    #[must_use]
+    pub fn new(info: Arc<dyn WifiInfo>, timeout: Duration) -> Self {
+        Self {
+            info,
+            busy: Arc::new(AtomicBool::new(false)),
+            timeout,
+        }
+    }
+
+    /// One read (`want_ssid`: ask for the name) on the blocking pool.
+    ///
+    /// # Errors
+    ///
+    /// [`ReadFailure`]: a read still running, a timeout, or a failed task.
+    pub async fn read(&self, want_ssid: bool) -> Result<WifiReading, ReadFailure> {
+        if self.busy.swap(true, Ordering::SeqCst) {
+            return Err(ReadFailure::InFlight);
+        }
+        let guard = InFlightGuard(Arc::clone(&self.busy));
+        let info = Arc::clone(&self.info);
+        let task = spawn_blocking_traced(move || {
+            let _guard = guard;
+            info.read(want_ssid)
+        });
+        match tokio::time::timeout(self.timeout, task).await {
+            Err(_) => Err(ReadFailure::Timeout),
+            Ok(Err(_)) => Err(ReadFailure::TaskFailed),
+            Ok(Ok(reading)) => Ok(reading),
+        }
+    }
 }
 
 /// How long the will-sleep `Suspend` waits for the Helper's reply (task 014).
@@ -374,9 +485,46 @@ struct Driver<C: Clock> {
     deps: DriverDeps<C>,
     tx: DriverSender,
     running: Option<(AttemptId, Arc<AtomicBool>)>,
+    reader: WifiReader,
+    trust: TrustWatch,
+    trusted_on: bool,
 }
 
 impl<C: Clock> Driver<C> {
+    /// One Wi-Fi read into the trust watch (a failure is logged and keeps the verdict).
+    async fn trust_read(&mut self, now: Instant) -> Option<TrustReport> {
+        match self.reader.read(self.trust.want_ssid()).await {
+            Ok(reading) => self.trust.on_reading(reading, now),
+            Err(f) => {
+                tracing::warn!(event = "wifi_read_failed", kind = f.kind());
+                self.trust.on_read_failed()
+            }
+        }
+    }
+
+    /// Sends `report` to the main thread and returns the policy input when `on` changed;
+    /// `Err(())` when the `UiSink` is closed.
+    fn trust_report(&mut self, report: Option<TrustReport>) -> Result<Option<Input<'static>>, ()> {
+        let Some(report) = report else {
+            return Ok(None);
+        };
+        tracing::info!(
+            event = "trusted_network",
+            trusted = report.on(),
+            auth = report.auth.kind(),
+            disconnect = report.disconnect
+        );
+        let on = report.on();
+        if !self.deps.sink.send(UiMsg::TrustedNetwork(report)) {
+            return Err(());
+        }
+        if on == self.trusted_on {
+            return Ok(None);
+        }
+        self.trusted_on = on;
+        Ok(Some(Input::TrustedNetwork { on }))
+    }
+
     /// One policy step with its effects, then the notification rule's notice (task 015);
     /// `false` when the `UiSink` is closed.
     async fn step(
@@ -431,23 +579,46 @@ impl<C: Clock> Driver<C> {
 
 /// Runs the Reconnect policy until `rx` closes (or the runtime stops); see the module docs.
 /// `tx` is the sender of `rx`, given to attempt tasks for their outcomes.
+#[allow(
+    clippy::too_many_lines,
+    reason = "one select loop over the closed message table of the module docs (014's and 023's rows)"
+)]
 pub async fn reconnect_driver<C: Clock>(
     deps: DriverDeps<C>,
     mut rx: mpsc::UnboundedReceiver<DriverMsg>,
     tx: DriverSender,
 ) {
     let mut policy = Policy::new(load_marker(deps.marker_dir.clone()).await);
+    let reader = WifiReader::new(Arc::clone(&deps.wifi), deps.wifi_timeout);
+    let trust = TrustWatch::new(&deps.trust_settings);
     let mut d = Driver {
         deps,
         tx,
         running: None,
+        reader,
+        trust,
+        trusted_on: false,
     };
+    // The first read, before the first message (module docs).
+    let start_now = d.deps.clock.now();
+    let found = d.trust_read(start_now).await;
+    match d.trust_report(found) {
+        Err(()) => return,
+        Ok(Some(input)) => {
+            let wall = d.deps.clock.wall();
+            policy.step(input, start_now, wall, d.deps.random.as_mut());
+        }
+        Ok(None) => {}
+    }
     let mut shown: Option<ReconnectView> = None;
     let mut tunnel: Option<TunnelState> = None;
     let mut debounce = Debounce::new();
     let mut watch = Watch::new();
     loop {
-        let deadline = earlier(policy.deadline(), debounce.deadline());
+        let deadline = earlier(
+            earlier(policy.deadline(), debounce.deadline()),
+            d.trust.deadline(),
+        );
         // `biased`: a message queued before the deadline is taken before the timer's tick.
         let msg = tokio::select! {
             biased;
@@ -460,6 +631,7 @@ pub async fn reconnect_driver<C: Clock>(
         let (now, wall) = (d.deps.clock.now(), d.deps.clock.wall());
         let mut inputs: Vec<Input<'_>> = Vec::new();
         let mut net: Option<NetEvent> = None;
+        let mut tick = false;
         match &msg {
             Some(DriverMsg::State { state, first }) => {
                 tunnel = Some(state.clone());
@@ -495,14 +667,38 @@ pub async fn reconnect_driver<C: Clock>(
             }
             Some(DriverMsg::DidWake) => {
                 tracing::info!(event = "system_event", kind = "did_wake");
+                d.trust.on_wake(now);
                 inputs.push(Input::Wake);
+            }
+            Some(DriverMsg::WifiChanged) => {
+                tracing::debug!(event = "system_event", kind = "wifi_changed");
+                d.trust.on_changed(now);
+            }
+            Some(DriverMsg::TrustSettings(settings)) => {
+                let (found, read_now) = d.trust.on_settings(settings);
+                let found = if read_now {
+                    d.trust_read(now).await
+                } else {
+                    found
+                };
+                match d.trust_report(found) {
+                    Err(()) => return,
+                    Ok(input) => inputs.extend(input),
+                }
             }
             Some(DriverMsg::Path(sample)) => {
                 tracing::debug!(event = "network_sample", kind = sample.kind());
                 net = debounce.sample(sample.clone(), now);
             }
             None => {
-                inputs.push(Input::Tick);
+                if d.trust.poll(now) {
+                    let found = d.trust_read(now).await;
+                    match d.trust_report(found) {
+                        Err(()) => return,
+                        Ok(input) => inputs.extend(input),
+                    }
+                }
+                tick = true;
                 net = debounce.poll(now);
             }
             // The list changes; the policy steps only when its own Profile is gone.
@@ -517,6 +713,21 @@ pub async fn reconnect_driver<C: Clock>(
         }
         if let Some(event) = net {
             tracing::info!(event = "network_event", kind = event.kind());
+            // The trust verdict first, so its policy input comes before the network input.
+            let found = match event {
+                NetEvent::Lost => d.trust.on_lost(now),
+                NetEvent::Changed | NetEvent::Back => d.trust_read(now).await,
+            };
+            match d.trust_report(found) {
+                Err(()) => return,
+                Ok(input) => inputs.extend(input),
+            }
+        }
+        // The timer's `Tick` after the turn's trust input, before its network input.
+        if tick {
+            inputs.push(Input::Tick);
+        }
+        if let Some(event) = net {
             let (input, kicks) = net_input(event);
             inputs.push(input);
             if kicks && matches!(tunnel, Some(TunnelState::Connected { .. })) {

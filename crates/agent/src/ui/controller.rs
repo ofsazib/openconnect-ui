@@ -78,6 +78,16 @@
 //! `reason=not_idle` when the menu returns no effect. Every skip of the rule logs one
 //! `launch_connect_skipped` line with its reason tag.
 //!
+//! Task 023: each `UiMsg::TrustedNetwork` report sets the menu's trusted network
+//! (`UiModel::set_trusted`), goes to the [`LaunchRule`] (`on_trust`), gives the open Settings
+//! window the Location authorization and, when it says `disconnect`, runs
+//! `UiModel::on_trusted_disconnect` (the menu's `Disconnect`), logged `trusted_disconnect` with
+//! the Profile id, or `trusted_disconnect_skipped` with `reason` `no_tunnel` / `not_enabled`.
+//! Each `AppSettingsDone` whose trusted list or `disconnect_on_trusted` changed goes to the
+//! driver as `TrustSettings`. The Settings effects `RequestLocation` and `OpenPrivacySettings`
+//! call [`LocationAccess`] on the main thread; `ReadCurrentSsid` runs `WifiInfo::read` on the
+//! runtime's blocking pool (at most `WIFI_READ_TIMEOUT`) and answers with `UiMsg::CurrentSsid`.
+//!
 //! It also owns the one-time code dialog's state (task 018): `UiMsg::OtpRequested` opens it (or
 //! reuses the open one), and, when [`Desktop::app_in_front`] is `false`, first posts the
 //! `Code needed for <name>` notice through the gate; its `Send` runs `otp_task` on the runtime (never on the main thread); its
@@ -118,6 +128,8 @@ use ocui_core::settings_model::{
     AppSnapshot, FormEdit, ImportMsg, Job, JobResult, Outcome, Secret, SettingsEffect, SettingsMsg,
     SettingsState, SettingsView,
 };
+use ocui_core::settings_model::{CurrentSsid, CurrentSsidError};
+use ocui_core::trust::{LocationAccess, LocationAuth, SsidRead, TrustReport, WifiInfo};
 use ocui_core::trust_model::{
     MismatchChoice, PinResult, Route, TrustEffect, TrustInput, TrustModel, TrustView, route,
 };
@@ -136,7 +148,7 @@ use crate::runtime::login_item_worker::LoginItemWorker;
 use crate::runtime::otp::{OtpResult, otp_task};
 use crate::runtime::probe::{ProbeOutcome, probe_task};
 use crate::runtime::reconnect::{
-    Clock, DriverDeps, DriverMsg, DriverSender, reconnect_driver, render_notice,
+    Clock, DriverDeps, DriverMsg, DriverSender, WifiReader, reconnect_driver, render_notice,
 };
 use crate::runtime::settings_worker::{ProfileRepo, SettingsRepo, SettingsWorker};
 use crate::runtime::sso::{KillCell, Launcher, SignInDeps, sso_task};
@@ -241,6 +253,12 @@ pub struct ControllerDeps<C: Clock> {
     pub launcher: Arc<dyn Launcher>,
     /// The SSO sign-in deadline (`SSO_DEADLINE` in the app).
     pub sso_deadline: Duration,
+    /// The Wi-Fi port (task 023; `MacWifiInfo` in the app, a fake in tests).
+    pub wifi: Arc<dyn WifiInfo>,
+    /// How long a Wi-Fi read may take (`WIFI_READ_TIMEOUT` in the app).
+    pub wifi_timeout: Duration,
+    /// The Location port (task 023; main thread; `MacLocationAccess` in the app).
+    pub location: Box<dyn LocationAccess>,
 }
 
 /// The click outcome a probe's end stands for: a Server fingerprint to trust is `AwaitingTrust`.
@@ -296,6 +314,9 @@ pub struct Controller {
     launcher: Arc<dyn Launcher>,
     sso_deadline: Duration,
     sign_in: Option<SignInSlot>,
+    current_reader: WifiReader,
+    location: Box<dyn LocationAccess>,
+    auth: Option<LocationAuth>,
 }
 
 /// Starts each monitor with a sink to the driver; one that fails to start logs
@@ -321,7 +342,7 @@ fn start_monitors(
 /// The launch rule over the settings and Profiles read at start (task 022); a skip at once is
 /// logged.
 fn launch_rule(app: &AppSnapshot, profiles: &[Profile], now: Instant) -> LaunchRule {
-    let (launch, skip) = LaunchRule::new(app.settings, profiles.iter().map(Profile::id), now);
+    let (launch, skip) = LaunchRule::new(&app.settings, profiles.iter().map(Profile::id), now);
     if let Some(skip) = skip {
         log_skip(skip);
     }
@@ -393,6 +414,9 @@ impl Controller {
                     random: deps.random,
                     marker_dir: deps.marker_dir,
                     suspend_wait: deps.suspend_wait,
+                    wifi: Arc::clone(&deps.wifi),
+                    wifi_timeout: deps.wifi_timeout,
+                    trust_settings: deps.app_settings.settings.clone(),
                 },
                 driver_rx,
                 driver_tx.clone(),
@@ -440,6 +464,9 @@ impl Controller {
             launcher: deps.launcher,
             sso_deadline: deps.sso_deadline,
             sign_in: None,
+            current_reader: WifiReader::new(deps.wifi, deps.wifi_timeout),
+            location: deps.location,
+            auth: None,
         })
     }
 
@@ -517,16 +544,81 @@ impl Controller {
 
     /// The driver took the first state (task 022): the launch rule's verdict, and its `Connect`.
     fn on_first_taken(&mut self, policy_active: bool, now: Instant) -> Vec<Effect> {
-        match Self::launch_decided(self.launch.on_policy(policy_active)) {
+        match Self::launch_decided(self.launch.on_policy(policy_active, now)) {
             Some(p) => self.launch_connect(p, now),
             None => Vec::new(),
         }
+    }
+
+    /// A Trusted network report (task 023; module docs).
+    fn on_trusted(&mut self, report: &TrustReport, now: Instant) -> Vec<Effect> {
+        self.model.set_trusted(report.trusted.clone());
+        self.auth = Some(report.auth);
+        self.settings_update(SettingsMsg::Location(report.auth));
+        let mut effects = match Self::launch_decided(self.launch.on_trust(report.on(), now)) {
+            Some(p) => self.launch_connect(p, now),
+            None => Vec::new(),
+        };
+        if report.disconnect {
+            let fx = self.model.on_trusted_disconnect(now);
+            let ended = fx.iter().find_map(|e| match e {
+                Effect::Disconnect(p, _) => Some(*p),
+                _ => None,
+            });
+            if let Some(p) = ended {
+                tracing::info!(event = "trusted_disconnect", profile_id = %p);
+            } else {
+                let reason = if self.model.active_profile().is_some() {
+                    "not_enabled"
+                } else {
+                    "no_tunnel"
+                };
+                tracing::info!(event = "trusted_disconnect_skipped", reason);
+            }
+            effects.extend(fx);
+        }
+        effects
+    }
+
+    /// The answer to `Add current network` goes to the Settings window (task 023).
+    fn on_current_ssid(&mut self, current: CurrentSsid) -> Vec<Effect> {
+        self.settings_update(SettingsMsg::CurrentSsid(current));
+        Vec::new()
+    }
+
+    /// Reads the current Wi-Fi name for the Settings window on the runtime (task 023).
+    fn read_current_ssid(&self) {
+        let Some(runtime) = &self.runtime else {
+            return;
+        };
+        let reader = self.current_reader.clone();
+        let sink = Arc::clone(&self.sink);
+        spawn_traced(runtime.handle(), async move {
+            let current: CurrentSsid = match reader.read(true).await {
+                Ok(r) => match r.ssid {
+                    SsidRead::Read(Some(s)) => Ok(s),
+                    SsidRead::Read(None) => Err(CurrentSsidError::NoSsid),
+                    SsidRead::NotRead => Err(CurrentSsidError::NotAuthorized),
+                },
+                Err(f) => {
+                    tracing::warn!(event = "wifi_read_failed", kind = f.kind());
+                    Err(CurrentSsidError::Failed)
+                }
+            };
+            let _ = sink.send(UiMsg::CurrentSsid(current));
+        });
     }
 
     /// The app settings after a job (task 022): the menu's `★`, the held copy and the window.
     /// Returns no menu effect.
     fn on_app_settings(&mut self, snapshot: Box<AppSnapshot>) -> Vec<Effect> {
         self.model.set_default(snapshot.settings.default_profile());
+        let (old, new) = (&self.app.settings, &snapshot.settings);
+        if old.trusted() != new.trusted()
+            || old.disconnect_on_trusted() != new.disconnect_on_trusted()
+        {
+            self.drive(DriverMsg::TrustSettings(Box::new(new.clone())));
+        }
         self.app = (*snapshot).clone();
         self.settings_update(SettingsMsg::App(snapshot));
         Vec::new()
@@ -607,6 +699,8 @@ impl Controller {
             }
             UiMsg::FirstStateTaken { policy_active } => self.on_first_taken(policy_active, now),
             UiMsg::AppSettingsDone(snapshot) => self.on_app_settings(snapshot),
+            UiMsg::TrustedNetwork(report) => self.on_trusted(&report, now),
+            UiMsg::CurrentSsid(current) => self.on_current_ssid(current),
             UiMsg::OtpRequested { profile_id, label } => {
                 self.on_otp_request(profile_id, label, now)
             }
@@ -915,6 +1009,9 @@ impl Controller {
             self.last_active = active;
             self.settings = Some(state);
             self.settings_update(SettingsMsg::App(Box::new(self.app.clone())));
+            if let Some(auth) = self.auth {
+                self.settings_update(SettingsMsg::Location(auth));
+            }
             self.run_settings(effects);
         }
         if self.settings.is_some() {
@@ -956,6 +1053,16 @@ impl Controller {
                     let sent = self.login_worker.as_ref().is_some_and(|w| w.send(req));
                     if !sent {
                         tracing::error!(event = "login_item_worker_gone");
+                    }
+                }
+                SettingsEffect::RequestLocation => {
+                    tracing::info!(event = "location_requested");
+                    self.location.request();
+                }
+                SettingsEffect::ReadCurrentSsid => self.read_current_ssid(),
+                SettingsEffect::OpenPrivacySettings => {
+                    if !self.location.open_settings() {
+                        tracing::warn!(event = "privacy_settings_open_failed");
                     }
                 }
             }

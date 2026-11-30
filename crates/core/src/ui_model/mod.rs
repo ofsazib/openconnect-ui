@@ -22,8 +22,10 @@
 //! | `Connected` | `Connected` | `<name> · <ip> · up 1h 23m` / `Connected (unknown Profile)` |
 //! | `Disconnecting` | `Disconnected` | `Disconnecting…` |
 //! | `Suspended` with reconnect `GaveUp` (task 014 r1 F1) | `Error` | `Error: <text> — gave up after <n> attempts` (`1 attempt`) |
+//! | `Suspended` with a trusted network, reconnect view none (task 023) | `Disconnected` | `On trusted network — <ssid>` |
 //! | `Suspended` otherwise (task 014) | `Disconnected` | `Paused for sleep — <name>` / `Paused for sleep — unknown Profile` |
 //! | `Idle`/`Exited` with a notice | `Error` for `Error:` notices, else `Disconnected` | the notice text |
+//! | `Idle`/`Exited` with a trusted network, reconnect view none (task 023) | `Disconnected` | `On trusted network — <ssid>` |
 //! | `Idle`/`Exited` with reconnect `GaveUp` | `Error` | `Error: <text> — gave up after <n> attempts` (`1 attempt`) |
 //! | `Idle`/`Exited` with a last exit reason | `Error` | `Error: <reason text>` |
 //! | `Idle`/`Exited` otherwise | `Disconnected` | `Disconnected` |
@@ -83,7 +85,9 @@
 //! way in: it is the click of the Profile's item (so it sets task 012's user attempt), taken
 //! only while the link is `Up` with `Idle`, `Exited` or `Suspended`, the Reconnect policy's view
 //! is none or `GaveUp`, and the item is enabled (no click pending, no Quit wait, no password
-//! prompt open); in every other case it returns no effect.
+//! prompt open); in every other case it returns no effect. [`UiModel::on_trusted_disconnect`]
+//! (task 023) is the click of the menu item that disconnects the active Tunnel (`Disconnect
+//! <name>`, or `Disconnect` for an unknown Profile): its `Disconnect`, or no effect.
 //!
 //! The SSO sign-in (task 020). [`UiModel::on_sign_in_started`] marks the pending `Connect(p)`
 //! of that click id as signing in (any other click id, or no pending `Connect`, changes
@@ -136,6 +140,8 @@ mod prompt_tests;
 mod reconnect_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod trusted_tests;
 
 use std::time::{Duration, Instant};
 
@@ -147,6 +153,7 @@ use crate::credentials::CredentialError;
 use crate::ipc::{ExitReason, TunnelState};
 use crate::profile::{Auth, Profile, ProfileId, ProfileName};
 use crate::reconnect::{GiveUpReason, ReconnectView};
+use crate::trust::Ssid;
 
 /// How long after start the tray item appears when the Helper has not answered yet.
 pub const TRAY_DEADLINE: Duration = Duration::from_secs(5);
@@ -391,6 +398,7 @@ pub struct UiModel {
     note: Option<(ProfileId, CredentialError)>,
     otp_seen: Option<ProfileId>,
     signing_in: Option<(ProfileId, ClickId)>,
+    trusted: Option<Ssid>,
 }
 
 impl UiModel {
@@ -418,6 +426,7 @@ impl UiModel {
             note: None,
             otp_seen: None,
             signing_in: None,
+            trusted: None,
         };
         model.set_profiles(profiles, unreadable);
         model
@@ -428,6 +437,30 @@ impl UiModel {
         profiles.sort_by(|a, b| a.name.key().cmp(&b.name.key()).then(a.id.cmp(&b.id)));
         self.profiles = profiles;
         self.unreadable = unreadable;
+    }
+
+    /// Sets the trusted network the Mac is on (task 023; `None` when not on one).
+    pub fn set_trusted(&mut self, trusted: Option<Ssid>) {
+        self.trusted = trusted;
+    }
+
+    /// The trusted Disconnect (task 023): the click of the menu item that disconnects the
+    /// active Tunnel — its Profile's `Disconnect <name>` item, or the `Disconnect` item for an
+    /// unknown Profile — when that click gives `Disconnect`; no effect otherwise (no active
+    /// Tunnel, the item disabled, or the item reads `Cancel reconnect`).
+    pub fn on_trusted_disconnect(&mut self, now: Instant) -> Vec<Effect> {
+        let Some(a) = self.active_profile() else {
+            return Vec::new();
+        };
+        let item = if self.name(a).is_some() {
+            MenuId::Profile(a)
+        } else {
+            MenuId::Disconnect
+        };
+        if self.reconnecting().is_some_and(|(r, _)| r == a) {
+            return Vec::new();
+        }
+        self.on_click(item, now)
     }
 
     /// Sets the Default Profile the items mark with `★` (task 022).
@@ -1116,6 +1149,7 @@ impl UiModel {
             TunnelState::Disconnecting {} => (IconKind::Disconnected, "Disconnecting…".to_owned()),
             TunnelState::Suspended { profile_id, .. } => match self.reconnect {
                 Some(ReconnectView::GaveUp { reason, attempts }) => gave_up_row(reason, attempts),
+                None if self.trusted.is_some() => self.trusted_row(),
                 _ => (
                     IconKind::Disconnected,
                     format!("Paused for sleep — {}", name_of(*profile_id)),
@@ -1129,6 +1163,8 @@ impl UiModel {
                         IconKind::Disconnected
                     };
                     (icon, n.text().to_owned())
+                } else if self.reconnect.is_none() && self.trusted.is_some() {
+                    self.trusted_row()
                 } else if let Some(ReconnectView::GaveUp { reason, attempts }) = self.reconnect {
                     gave_up_row(reason, attempts)
                 } else if let Some(reason) = &self.last_error {
@@ -1138,6 +1174,15 @@ impl UiModel {
                 }
             }
         }
+    }
+
+    /// The trusted-network row of the status table (task 023).
+    fn trusted_row(&self) -> (IconKind, String) {
+        let text = self
+            .trusted
+            .as_ref()
+            .map_or_else(|| "Disconnected".to_owned(), crate::trust::status_text);
+        (IconKind::Disconnected, text)
     }
 
     /// What the tray renders at `now`.

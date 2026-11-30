@@ -44,10 +44,15 @@ objc2-app-kit = { workspace = true, features = ["std", "NSAlert", "NSApplication
 # notification adapter's bundle check (task 015).
 objc2-foundation = { workspace = true, features = ["std", "block2", "NSArray", "NSBundle", "NSError", "NSNotification", "NSOperation", "NSString", "NSURL"] }
 # SMAppService.mainApp (Open at login, task 021): unsafe calls allowed in platform/login_item.rs
-# (ADR 0006); the other module that allows unsafe is platform/power.rs (ADR 0007).
+# (ADR 0006); the other modules that allow unsafe are platform/power.rs (ADR 0007) and
+# platform/wifi.rs (ADR 0009).
 objc2-service-management = { workspace = true, features = ["std", "objc2", "objc2-foundation", "SMAppService"] }
 # platform::notifications (task 015): UNUserNotificationCenter, posting and authorization.
 objc2-user-notifications = { workspace = true, features = ["std", "block2", "UNUserNotificationCenter", "UNNotificationRequest", "UNNotificationContent", "UNNotificationSound", "UNNotificationTrigger"] }
+# platform::wifi (task 023, ADR 0009): the Wi-Fi name and its SSID-change events.
+objc2-core-wlan = { workspace = true, features = ["std", "CWWiFiClient", "CWInterface", "CoreWLANTypes"] }
+# platform::wifi (task 023, ADR 0009): the Location authorization, its request and its changes.
+objc2-core-location = { workspace = true, features = ["std", "CLLocationManager", "CLLocationManagerDelegate"] }
 security-framework.workspace = true
 # platform::network: the network path monitor (task 014).
 system-configuration.workspace = true
@@ -77,9 +82,10 @@ name = "off_main_thread"
 harness = false
 
 # A copy of [workspace.lints] with unsafe_code = "deny" instead of "forbid" (ADR 0006, task 021):
-# platform/login_item.rs allows it on the SMAppService calls and platform/power.rs on the
-# NSWorkspace observer calls (ADR 0007, task 014); main.rs, the tests/*.rs roots and
-# every module declared in lib.rs and platform/mod.rs other than platform, login_item and power forbid it
+# platform/login_item.rs allows it on the SMAppService calls, platform/power.rs on the
+# NSWorkspace observer calls (ADR 0007, task 014) and platform/wifi.rs on the CoreWLAN and
+# CoreLocation calls and delegates (ADR 0009, task 023); main.rs, the tests/*.rs roots and
+# every module declared in lib.rs and platform/mod.rs other than platform, login_item, power and wifi forbid it
 # (items written in those two files' bodies get deny: Known limit 8 of task 021). Keep the
 # entries in step with the workspace table.
 [lints.rust]

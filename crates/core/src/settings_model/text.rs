@@ -351,3 +351,32 @@ pub fn settings_unreadable(e: &crate::settings::SettingsLoadError) -> String {
 pub fn settings_not_saved(e: super::launch::AppJobError) -> String {
     format!("Settings not saved: {e}")
 }
+
+/// The heading of the Trusted networks section (task 023).
+pub const TRUSTED_NETWORKS: &str = "Trusted networks";
+/// The name field's label.
+pub const NETWORK_NAME: &str = "Network name";
+/// `+`'s accessible label.
+pub const ADD_TRUSTED: &str = "Add trusted network";
+/// The button that adds the current Wi-Fi network.
+pub const ADD_CURRENT: &str = "Add current network";
+/// The button that removes the selected network.
+pub const REMOVE: &str = "Remove";
+/// `Remove`'s accessible label.
+pub const REMOVE_TRUSTED: &str = "Remove trusted network";
+/// The checkbox's label.
+pub const DISCONNECT_ON_TRUSTED: &str = "Disconnect when I join a trusted network";
+/// The note while Location is denied, restricted or unknown.
+pub const LOCATION_NOTE: &str = "Needs Location access to see Wi-Fi names";
+/// The note's button.
+pub const OPEN_PRIVACY: &str = "Open Privacy Settings…";
+/// `Add current network` with no Wi-Fi name (or a failed read).
+pub const NOT_ON_WIFI: &str = "Not connected to a Wi-Fi network";
+/// `Add current network` before Location is authorized.
+pub const ALLOW_LOCATION: &str = "Allow Location access to add the current network";
+
+/// A row's accessible label: `Trusted network <n>` (1-based).
+#[must_use]
+pub fn trusted_row_label(n: usize) -> String {
+    format!("Trusted network {n}")
+}

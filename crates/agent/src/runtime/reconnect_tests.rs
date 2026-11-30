@@ -500,6 +500,18 @@ fn std_random_in_bounds_and_varies() {
     assert!(distinct.len() > 100, "{}", distinct.len());
 }
 
+/// A Wi-Fi port with Location not asked yet: nothing is read (task 023).
+struct NoWifi;
+
+impl ocui_core::trust::WifiInfo for NoWifi {
+    fn read(&self, _want_ssid: bool) -> ocui_core::trust::WifiReading {
+        ocui_core::trust::WifiReading {
+            auth: ocui_core::trust::LocationAuth::NotDetermined,
+            ssid: ocui_core::trust::SsidRead::NotRead,
+        }
+    }
+}
+
 /// A clock fixed at its start whose timer never fires.
 struct StillClock {
     at: Instant,
@@ -562,6 +574,9 @@ async fn first_taken(first: TunnelState, marker: Option<CancelledDrop>) -> Vec<b
             random: Box::new(Half),
             marker_dir: Some(dir.path().to_path_buf()),
             suspend_wait: std::time::Duration::from_secs(1),
+            wifi: Arc::new(NoWifi),
+            wifi_timeout: std::time::Duration::from_secs(2),
+            trust_settings: ocui_core::settings::AppSettings::default(),
         },
         drx,
         dtx.clone(),
@@ -798,4 +813,29 @@ async fn sso_attempt_closed_table() {
     ] {
         assert_eq!(sso_outcome_of_read(e), want);
     }
+}
+
+/// Task 023 T44 (PF4): the launch rule waits for the start report longer than one read may take
+/// (also a `const` assertion in the module).
+#[test]
+fn launch_wait_exceeds_read_timeout() {
+    assert_eq!(super::WIFI_READ_TIMEOUT, std::time::Duration::from_secs(2));
+    assert_eq!(
+        ocui_core::launch::LAUNCH_TRUST_WAIT,
+        std::time::Duration::from_secs(5)
+    );
+    assert!(ocui_core::launch::LAUNCH_TRUST_WAIT > super::WIFI_READ_TIMEOUT);
+}
+
+/// Task 023 T24: `WifiChanged` from a monitor queues `DriverMsg::WifiChanged` (no name).
+#[test]
+fn wifi_changed_is_forwarded() {
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let sink = super::super::system::SystemSink::new(tx);
+    assert!(sink.send(super::super::system::SystemEvent::WifiChanged));
+    assert_eq!(rx.try_recv().unwrap(), DriverMsg::WifiChanged);
+    assert_eq!(
+        super::super::system::SystemEvent::WifiChanged.kind(),
+        "wifi_changed"
+    );
 }

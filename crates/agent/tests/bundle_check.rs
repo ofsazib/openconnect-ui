@@ -144,6 +144,74 @@ fn check_bundle_refuses_each_missing_item() {
     refuse_each(cases);
 }
 
+/// Task 023 T26 (AC7): each Location key absent, with another text, or of another type is
+/// refused and named.
+#[test]
+fn check_bundle_refuses_wrong_location_keys() {
+    let cases: Vec<Case> = vec![
+        (
+            "NSLocationUsageDescription absent",
+            Box::new(plist_edit(&["-remove", "NSLocationUsageDescription"])),
+            true,
+            "NSLocationUsageDescription is not the Location text",
+        ),
+        (
+            "NSLocationUsageDescription other text",
+            Box::new(plist_edit(&[
+                "-replace",
+                "NSLocationUsageDescription",
+                "-string",
+                "Needs your location.",
+            ])),
+            true,
+            "NSLocationUsageDescription is not the Location text",
+        ),
+        (
+            "NSLocationUsageDescription a bool",
+            Box::new(plist_edit(&[
+                "-replace",
+                "NSLocationUsageDescription",
+                "-bool",
+                "true",
+            ])),
+            true,
+            "NSLocationUsageDescription is not the Location text",
+        ),
+        (
+            "NSLocationWhenInUseUsageDescription absent",
+            Box::new(plist_edit(&[
+                "-remove",
+                "NSLocationWhenInUseUsageDescription",
+            ])),
+            true,
+            "NSLocationWhenInUseUsageDescription is not the Location text",
+        ),
+        (
+            "NSLocationWhenInUseUsageDescription other text",
+            Box::new(plist_edit(&[
+                "-replace",
+                "NSLocationWhenInUseUsageDescription",
+                "-string",
+                "Needs your location.",
+            ])),
+            true,
+            "NSLocationWhenInUseUsageDescription is not the Location text",
+        ),
+        (
+            "NSLocationWhenInUseUsageDescription a bool",
+            Box::new(plist_edit(&[
+                "-replace",
+                "NSLocationWhenInUseUsageDescription",
+                "-bool",
+                "true",
+            ])),
+            true,
+            "NSLocationWhenInUseUsageDescription is not the Location text",
+        ),
+    ];
+    refuse_each(cases);
+}
+
 /// Each case's bundle fails `check-bundle.sh` with exit 1 and its message.
 fn refuse_each(cases: Vec<Case>) {
     for (name, edit, sign, message) in cases {
@@ -311,4 +379,45 @@ fn sign_and_notarize_name_what_they_need() {
         assert!(err.contains(needs), "{script}: {err}");
     }
     assert!(!marker.exists(), "a signing tool was called");
+}
+
+/// Task 023 T27 (D10): the agent's entitlements grant Location under the hardened runtime.
+#[test]
+fn agent_entitlements_location() {
+    let out = Command::new("plutil")
+        .args([
+            "-extract",
+            // plutil's key path splits on `.`; each dot of the key is escaped.
+            r"com\.apple\.security\.personal-information\.location",
+            "raw",
+            "-o",
+            "-",
+        ])
+        .arg(repo().join("packaging/agent.entitlements"))
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(String::from_utf8(out.stdout).unwrap().trim(), "true");
+}
+
+/// Task 023 T26 (AC7): `bundle.sh` writes both Location keys with the text `check-bundle.sh`
+/// checks (read from the scripts' own variable, not by a text search of the plist).
+#[test]
+fn bundle_script_location_text_matches_check() {
+    let text = packaging::LOCATION_TEXT;
+    for script in ["packaging/bundle.sh", "packaging/check-bundle.sh"] {
+        let out = Command::new("bash")
+            .arg("-c")
+            .arg(format!(
+                "eval \"$(grep -m1 '^[[:space:]]*LOCATION_TEXT=' {script})\"; printf %s \"$LOCATION_TEXT\""
+            ))
+            .current_dir(repo())
+            .output()
+            .unwrap();
+        assert_eq!(String::from_utf8(out.stdout).unwrap(), text, "{script}");
+    }
 }

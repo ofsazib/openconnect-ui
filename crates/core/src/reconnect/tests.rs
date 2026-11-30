@@ -1445,3 +1445,6 @@ fn sign_in_needed_gives_up() {
 
 #[path = "sleep_tests.rs"]
 mod sleep;
+
+#[path = "trusted_tests.rs"]
+mod trusted;

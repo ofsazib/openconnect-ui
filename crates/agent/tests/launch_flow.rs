@@ -18,6 +18,9 @@ mod launcher;
 #[path = "support/notifier.rs"]
 #[allow(dead_code, reason = "the support module is shared with menu_flow")]
 mod notifier;
+#[path = "support/wifi.rs"]
+#[allow(dead_code, reason = "the support module is shared with trusted_flow")]
+mod wifi;
 
 use std::path::Path;
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -242,6 +245,9 @@ fn harness_over(socket: &Path, app: AppSettings, list: Vec<Profile>) -> Harness 
         totp_clock: Arc::new(agent::runtime::totp::SystemTotpClock),
         launcher: fake_launcher.clone(),
         sso_deadline: Duration::from_secs(300),
+        wifi: wifi::none(),
+        wifi_timeout: std::time::Duration::from_secs(2),
+        location: wifi::no_location(),
     })
     .unwrap();
     Harness {

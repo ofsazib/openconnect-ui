@@ -1,9 +1,12 @@
-//! The OS events the Agent reacts to (task 014): sleep, wake and the network path, through the
-//! [`SystemMonitor`] port. The macOS adapters are `platform::power` (`NSWorkspace` sleep/wake)
-//! and `platform::network` (the `SystemConfiguration` dynamic store); tests use fakes.
+//! The OS events the Agent reacts to (task 014): sleep, wake, the network path and (task 023)
+//! Wi-Fi name and Location authorization changes, through the [`SystemMonitor`] port. The macOS
+//! adapters are `platform::power` (`NSWorkspace` sleep/wake), `platform::network` (the
+//! `SystemConfiguration` dynamic store) and `platform::wifi` (CoreWLAN SSID events, CoreLocation
+//! authorization changes); tests use fakes.
 //!
 //! A monitor calls [`SystemSink::send`] from whatever thread the OS calls it on (the main thread
-//! for `NSWorkspace`, the `network-monitor` thread for the dynamic store). `send` puts one
+//! for `NSWorkspace` and CoreLocation, the `network-monitor` thread for the dynamic store,
+//! CoreWLAN's own queue for its events). `send` puts one
 //! message on the Reconnect policy driver's unbounded channel: it takes no lock that is held
 //! across a wait and does no I/O, so a notification handler returns at once.
 
@@ -20,6 +23,8 @@ pub enum SystemEvent {
     DidWake,
     /// A reading of the network path (on start and on each change).
     Path(PathSample),
+    /// The Wi-Fi name or the Location authorization changed (task 023); carries no name.
+    WifiChanged,
 }
 
 impl SystemEvent {
@@ -30,6 +35,7 @@ impl SystemEvent {
             Self::WillSleep => "will_sleep",
             Self::DidWake => "did_wake",
             Self::Path(_) => "path",
+            Self::WifiChanged => "wifi_changed",
         }
     }
 }
@@ -52,6 +58,7 @@ impl SystemSink {
             SystemEvent::WillSleep => DriverMsg::WillSleep,
             SystemEvent::DidWake => DriverMsg::DidWake,
             SystemEvent::Path(sample) => DriverMsg::Path(sample),
+            SystemEvent::WifiChanged => DriverMsg::WifiChanged,
         };
         self.0.send(msg).is_ok()
     }

@@ -29,6 +29,7 @@ SSO); openconnect ⇄ gateway (TLS/DTLS); Agent ⇄ Keychain; Agent ⇄ `profile
 - Helper Unix socket (every IPC command).
 - openconnect stdout/stderr parsed by the Helper/Agent.
 - `profiles.toml`, `settings.toml` (and later, imported AnyConnect XML / command lines).
+- The Wi-Fi SSID from CoreWLAN and the Location authorization (task 023).
 - Keychain items read by the Agent.
 - OS events: network change, sleep/wake, notifications actions.
 - URL scheme and CLI companion (if added later).
