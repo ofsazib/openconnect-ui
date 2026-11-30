@@ -25,9 +25,11 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{UnixListener, UnixStream};
 
 use super::Settings;
-use super::signature::{AuditToken, PeerVerifier, SignatureCheck, check_signature};
+use super::signature::{AuditToken, PeerBinding, PeerVerifier, SignatureCheck, check_signature};
 use crate::platform::codesign::{SecVerifier, peer_audit_token, shared_verifier};
 use crate::tunnel::{self, TeardownTimers, TunnelConfig, TunnelHandle};
+
+mod binding;
 
 /// Upper bound for any single wait (a safety net, not a timing assumption).
 const WAIT: Duration = Duration::from_secs(10);
@@ -467,8 +469,9 @@ async fn wrong_uid_never_reaches_the_verifier() {
     );
 }
 
-/// The check itself: `Disabled` never reads the token; `Enforced` with an unreadable token is
-/// `TokenUnavailable` without calling the verifier.
+/// The check itself: `Disabled` never reads the token and binds nothing; `Enforced` with an
+/// unreadable token is `TokenUnavailable` without calling the verifier; a passed check binds the
+/// token it verified.
 #[tokio::test]
 async fn token_rules() {
     let read = AtomicUsize::new(0);
@@ -478,7 +481,7 @@ async fn token_rules() {
     };
     assert_eq!(
         check_signature(&SignatureCheck::Disabled, token).await,
-        Ok(())
+        Ok(PeerBinding::Unchecked)
     );
     assert_eq!(read.load(Ordering::SeqCst), 0);
     let fake = Fake::new(Ok(()));
@@ -488,6 +491,15 @@ async fn token_rules() {
         Err(SignatureFailure::TokenUnavailable)
     );
     assert_eq!(fake.gate.calls(), 0);
+    let words = [1, 2, 3, 4, 5, 6, 7, 8];
+    assert_eq!(
+        check_signature(&check, || Ok(AuditToken::from_raw(words))).await,
+        Ok(PeerBinding::Verified(AuditToken::from_raw(words)))
+    );
+    assert_eq!(
+        fake.tokens.lock().unwrap().clone(),
+        [AuditToken::from_raw(words)]
+    );
 }
 
 // ---------- concurrency and the blocking-pool bound ----------
@@ -787,7 +799,9 @@ fn real() -> SignatureCheck {
 /// Accepts one connection on `listener` and runs the real check on it.
 async fn real_check_of_next(listener: &StdListener) -> Result<(), SignatureFailure> {
     let (stream, _) = listener.accept().unwrap();
-    check_signature(&real(), || peer_audit_token(&stream)).await
+    check_signature(&real(), || peer_audit_token(&stream))
+        .await
+        .map(|_| ())
 }
 
 /// T19 (§8, §8b): a peer that exited before the check is refused by the real verifier.

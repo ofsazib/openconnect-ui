@@ -1,7 +1,9 @@
-//! The Helper's code-signature peer check (task 030): the peer's audit token, verified on the
-//! blocking pool within `timeout`, at most [`SIGNATURE_CHECK_PERMITS`] (4) checks at once; only a
-//! verifier `Ok` passes, every other outcome (each [`SignatureFailure`], a timeout, a panic)
-//! refuses.
+//! The Helper's code-signature peer check (task 030): the peer's audit token, read at accept
+//! before the permit wait, verified on the blocking pool within `timeout`, at most
+//! [`SIGNATURE_CHECK_PERMITS`] (4) checks at once; only a verifier `Ok` passes, every other
+//! outcome (each [`SignatureFailure`], a timeout, a panic) refuses. The verified token is the
+//! connection's [`PeerBinding`]: the token is read again before each frame is handled and each
+//! event is written, and only the same 8 words pass ([`PeerBinding::recheck`]).
 
 use std::fmt;
 use std::io;
@@ -86,24 +88,56 @@ impl fmt::Debug for SignatureCheck {
     }
 }
 
-/// Runs `check` for one peer. `Disabled` → `Ok` without reading the token. `Enforced` → the
-/// token (an error → `TokenUnavailable`), then a permit and the verifier on a blocking thread,
-/// both within `timeout` (past it → `Timeout`); the permit is held until the verifier returns,
-/// even after the timeout. Only the verifier's `Ok` passes; its panic → `VerifierFailed`.
+/// What a passed check bound the connection to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PeerBinding {
+    /// A dev build: nothing was checked, nothing is re-checked.
+    Unchecked,
+    /// The audit token the verifier accepted.
+    Verified(AuditToken),
+}
+
+impl PeerBinding {
+    /// Re-checks the peer against the binding. `Unchecked` → `Ok` without calling `current`.
+    /// `Verified(token)` → `Ok` only when `current` returns a token equal to `token` in all 8
+    /// words; a read error → `TokenUnavailable`; every other token → `PeerChanged`.
+    ///
+    /// # Errors
+    /// The [`SignatureFailure`] that refuses the peer.
+    pub fn recheck(
+        &self,
+        current: impl FnOnce() -> io::Result<AuditToken>,
+    ) -> Result<(), SignatureFailure> {
+        let Self::Verified(verified) = self else {
+            return Ok(());
+        };
+        match current() {
+            Ok(token) if token == *verified => Ok(()),
+            Ok(_) => Err(SignatureFailure::PeerChanged),
+            Err(_) => Err(SignatureFailure::TokenUnavailable),
+        }
+    }
+}
+
+/// Runs `check` for one peer. `Disabled` → `Unchecked` without reading the token. `Enforced` →
+/// the token first, before the permit wait (an error → `TokenUnavailable`), then a permit and the
+/// verifier on a blocking thread, both within `timeout` (past it → `Timeout`); the permit is held
+/// until the verifier returns, even after the timeout. Only the verifier's `Ok` passes, as
+/// `Verified` with the token it checked; its panic → `VerifierFailed`.
 ///
 /// # Errors
 /// The [`SignatureFailure`] that refuses the peer.
 pub async fn check_signature(
     check: &SignatureCheck,
     token: impl FnOnce() -> io::Result<AuditToken>,
-) -> Result<(), SignatureFailure> {
+) -> Result<PeerBinding, SignatureFailure> {
     let SignatureCheck::Enforced {
         verifier,
         timeout,
         permits,
     } = check
     else {
-        return Ok(());
+        return Ok(PeerBinding::Unchecked);
     };
     let Ok(token) = token() else {
         return Err(SignatureFailure::TokenUnavailable);
@@ -125,7 +159,7 @@ pub async fn check_signature(
         }
     };
     match tokio::time::timeout(*timeout, run).await {
-        Ok(Ok(())) => Ok(()),
+        Ok(Ok(())) => Ok(PeerBinding::Verified(token)),
         Ok(Err(failure)) => Err(failure),
         Err(_) => Err(SignatureFailure::Timeout),
     }

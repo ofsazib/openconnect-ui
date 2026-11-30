@@ -152,6 +152,10 @@ pub enum SignatureFailure {
     Timeout,
     /// The verifier failed without an answer (it panicked).
     VerifierFailed,
+    /// The peer's audit token, re-read before a frame is handled or an event written, differs
+    /// from the token the check verified (another process last used the socket, or the peer
+    /// exec'd).
+    PeerChanged,
 }
 
 impl SignatureFailure {
@@ -166,6 +170,7 @@ impl SignatureFailure {
             Self::Invalid { .. } => "invalid",
             Self::Timeout => "timeout",
             Self::VerifierFailed => "verifier_failed",
+            Self::PeerChanged => "peer_changed",
         }
     }
 
@@ -296,6 +301,7 @@ mod tests {
             (SignatureFailure::Invalid { status: 7 }, "invalid", Some(7)),
             (SignatureFailure::Timeout, "timeout", None),
             (SignatureFailure::VerifierFailed, "verifier_failed", None),
+            (SignatureFailure::PeerChanged, "peer_changed", None),
         ];
         for (failure, kind, status) in kinds {
             assert_eq!(failure.kind(), kind);
