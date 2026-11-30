@@ -21,3 +21,4 @@ pr:
 | 3     | task-implementer            | Opus   | fix             | green                 | 182,760      | 87           | 30m 55s      |
 | 3     | task-reviewer               | Opus   | scoped          | FAIL                  | 201,493      | 22           | 4m 46s       |
 | 4     | task-implementer            | Opus   | fix             | green                 | 226,685      | 89           | 25m 36s      |
+| 4     | task-reviewer               | Opus   | scoped          | FAIL (wording)        | 102,002      | 32           | 7m 01s       |

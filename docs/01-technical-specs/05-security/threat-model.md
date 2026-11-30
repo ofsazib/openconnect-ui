@@ -52,7 +52,7 @@ SSO); openconnect ⇄ gateway (TLS/DTLS); Agent ⇄ Keychain; Agent ⇄ `profile
   row of `packaging/bundled-paths.txt` or, as a whole, `/System/ocui-none` or a path under the
   sealed-volume prefixes `/usr/lib/` and `/System/Library/Frameworks/`; a dependency outside the
   copy must be under those two prefixes (task 031 rounds 2-4; paths built at run time, UTF-16 or
-  UTF-32 (`wchar_t`) text and the bytes after a non-printable byte that ends a passing run are
+  UTF-32 (`wchar_t`) text and bytes holding no `/` that continue a passing run past a non-printable byte (`/tmp\x01evil`) are
   not seen, task 031 Known limit 18); so the root openconnect loads no PKCS#11 module and maps images only from the copy,
   `/usr/lib/` and `/System/Library/` (shown by `DYLD_PRINT_LIBRARIES` with planted modules, task
   031 T71). It still reads `<brew>/share/locale` (not in the C locale) and
