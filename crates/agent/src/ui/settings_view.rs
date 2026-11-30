@@ -10,7 +10,10 @@
 //!
 //! The General section is drawn first, above the banner and the Profile list: the Open at login
 //! checkbox, its status note, the Open Login Items… button (approval pending only) and the
-//! inline error (task 021).
+//! inline error (task 021); then the Connect on launch checkbox, its `Connects <name> when the
+//! app starts` note and its inline error (task 022). The Default Profile's list row has a `★`
+//! label before it, with the AccessKit label `default`; the editor's `Make Default` button
+//! follows `Save` / `Revert`.
 //!
 //! The Routing section (task 025) follows the password rows: a radio group (`Routing: Use the
 //! server's routes` / `Routing: Only these networks`), the `Only these networks` list (drawn only
@@ -34,8 +37,8 @@
 use egui::{Button, Id, Key, Modal, Panel, Response, RichText, ScrollArea, TextEdit, Ui};
 use ocui_core::profile::{Auth, DnsMode, Protocol, RoutingMode};
 use ocui_core::settings_model::{
-    DnsList, FormEdit, FormField, GeneralView, ImportEdit, ImportMsg, ImportView, PromptChoice,
-    RouteList, Secret, SettingsMsg, SettingsView, Text, text,
+    DnsList, FormEdit, FormField, GeneralView, ImportEdit, ImportMsg, ImportView, LaunchView,
+    PromptChoice, RouteList, Secret, SettingsMsg, SettingsView, Text, text,
 };
 
 /// The window title.
@@ -178,7 +181,7 @@ fn tooltip(r: Response, text: Option<&'static str>) -> Response {
 }
 
 /// The General section: `Open at login`, its note, `Open Login Items…` and the inline error.
-fn general(ui: &mut Ui, g: &GeneralView, out: &mut Vec<SettingsMsg>) {
+fn general(ui: &mut Ui, g: &GeneralView, launch: &LaunchView, out: &mut Vec<SettingsMsg>) {
     ui.heading(text::GENERAL);
     let mut on = g.checked;
     if ui
@@ -196,6 +199,58 @@ fn general(ui: &mut Ui, g: &GeneralView, out: &mut Vec<SettingsMsg>) {
     if let Some(error) = &g.error {
         ui.label(RichText::new(error).color(ui.visuals().error_fg_color));
     }
+    let mut on = launch.checked;
+    if ui
+        .add_enabled(
+            launch.enabled,
+            egui::Checkbox::new(&mut on, text::CONNECT_ON_LAUNCH),
+        )
+        .changed()
+    {
+        out.push(SettingsMsg::SetConnectOnLaunch(on));
+    }
+    if let Some(note) = &launch.text {
+        ui.label(note);
+    }
+    if let Some(error) = &launch.error {
+        ui.label(RichText::new(error).color(ui.visuals().error_fg_color));
+    }
+}
+
+/// The Default Profile's `★`, painted (egui's bundled font has no U+2605), one text line high,
+/// with the AccessKit label `default`.
+fn default_star(ui: &mut Ui) -> Response {
+    let h = ui.text_style_height(&egui::TextStyle::Body);
+    let (rect, response) = ui.allocate_exact_size(egui::Vec2::splat(h), egui::Sense::hover());
+    let c = rect.center();
+    let (outer, inner) = (h * 0.48, h * 0.2);
+    let point = |i: u8, r: f32| {
+        let a = -std::f32::consts::FRAC_PI_2 + f32::from(i) * std::f32::consts::PI / 5.0;
+        c + egui::vec2(a.cos() * r, a.sin() * r)
+    };
+    let color = ui.visuals().text_color();
+    let painter = ui.painter();
+    let inner_ring: Vec<egui::Pos2> = (0..5).map(|k| point(2 * k + 1, inner)).collect();
+    for k in 0..5u8 {
+        let tip = point(2 * k, outer);
+        let left = point((2 * k + 9) % 10, inner);
+        let right = point(2 * k + 1, inner);
+        painter.add(egui::Shape::convex_polygon(
+            vec![tip, right, left],
+            color,
+            egui::Stroke::NONE,
+        ));
+    }
+    painter.add(egui::Shape::convex_polygon(
+        inner_ring,
+        color,
+        egui::Stroke::NONE,
+    ));
+    ui.ctx().accesskit_node_builder(response.id, |b| {
+        b.set_role(egui::accesskit::Role::Image);
+        b.set_label(text::DEFAULT_LABEL);
+    });
+    response
 }
 
 fn list_pane(ui: &mut Ui, view: &SettingsView, out: &mut Vec<SettingsMsg>) {
@@ -227,15 +282,20 @@ fn list_pane(ui: &mut Ui, view: &SettingsView, out: &mut Vec<SettingsMsg>) {
             } else {
                 row.name.clone()
             };
-            let r = ui.add_enabled(
-                view.list,
-                Button::selectable(row.selected, text)
-                    .truncate()
-                    .min_size(egui::vec2(ui.available_width(), 0.0)),
-            );
-            if r.clicked() {
-                out.push(SettingsMsg::Select(row.id));
-            }
+            ui.horizontal(|ui| {
+                if row.default {
+                    default_star(ui);
+                }
+                let r = ui.add_enabled(
+                    view.list,
+                    Button::selectable(row.selected, text)
+                        .truncate()
+                        .min_size(egui::vec2(ui.available_width(), 0.0)),
+                );
+                if r.clicked() {
+                    out.push(SettingsMsg::Select(row.id));
+                }
+            });
         }
     });
 }
@@ -328,6 +388,12 @@ fn editor(ui: &mut Ui, view: &SettingsView, form: FormEdit<'_>, out: &mut Vec<Se
         }
         if ui.add_enabled(view.revert, Button::new("Revert")).clicked() {
             out.push(SettingsMsg::Revert);
+        }
+        if ui
+            .add_enabled(view.make_default, Button::new(text::MAKE_DEFAULT))
+            .clicked()
+        {
+            out.push(SettingsMsg::MakeDefault);
         }
     });
     if let Some(note) = view.note {
@@ -825,7 +891,8 @@ pub fn draw(ui: &mut Ui, view: &SettingsView, form: FormEdit<'_>) -> Vec<Setting
     let mut form = form;
     let sheet_edit = form.import.take();
     let mut out = Vec::new();
-    Panel::top("settings_general").show(ui, |ui| general(ui, &view.general, &mut out));
+    Panel::top("settings_general")
+        .show(ui, |ui| general(ui, &view.general, &view.launch, &mut out));
     if let Some(banner) = &view.banner {
         Panel::top("settings_banner").show(ui, |ui| {
             ui.label(RichText::new(banner).color(ui.visuals().warn_fg_color));
@@ -970,6 +1037,7 @@ mod tests {
                             | SettingsEffect::CloseWindow
                             | SettingsEffect::ChooseFile
                             | SettingsEffect::LoginItem(_)
+                            | SettingsEffect::App(_)
                     )));
                 }
             },
@@ -1649,6 +1717,98 @@ mod tests {
         h.run();
     }
 
+    /// The window over Work and Home, Work selected, with `app` as the app settings.
+    fn with_app(app: ocui_core::settings::AppSettings) -> Ui1 {
+        let mut ui1 = opened(
+            &[profile(P1, "Work"), profile(P2, "Home")],
+            P1,
+            PasswordStatus::NotStored,
+        );
+        let _ = ui1.state.update(SettingsMsg::App(Box::new(
+            ocui_core::settings_model::AppSnapshot::of(app, None),
+        )));
+        ui1
+    }
+
+    /// T28 (task 022, §4c): the default row's `★` is labelled `default`; `Make Default` and
+    /// `Connect on launch` are labelled; the new texts have glyphs.
+    #[test]
+    fn star_label_default_and_controls_labelled() {
+        let h = harness(with_app(ocui_core::settings::AppSettings::new(
+            id(P2),
+            true,
+        )));
+        let stars: Vec<_> = h
+            .root()
+            .children_recursive()
+            .filter(|n| n.accesskit_node().label().as_deref() == Some(text::DEFAULT_LABEL))
+            .collect();
+        assert_eq!(stars.len(), 1);
+        assert!(h.query_by_label(text::MAKE_DEFAULT).is_some());
+        assert!(h.query_by_label(text::CONNECT_ON_LAUNCH).is_some());
+        assert!(
+            h.query_by_label_contains("Connects Home when the app starts")
+                .is_some()
+        );
+        let texts = [
+            text::connects_on_launch("Work"),
+            text::settings_not_saved(ocui_core::settings_model::AppJobError::NoDefault),
+            text::settings_unreadable(&ocui_core::settings::SettingsLoadError::TooLarge),
+        ];
+        let mut g = Harness::new_ui(|ui| {
+            for t in &texts {
+                ui.label(t);
+            }
+        });
+        g.run();
+    }
+
+    /// T29 (task 022): the button and checkbox follow the view and send their messages.
+    #[test]
+    fn launch_controls_follow_view() {
+        // Tall enough that the whole editor (with the Routing and DNS sections of tasks 025 /
+        // 026) is on screen without scrolling (clicks land).
+        let tall = egui::vec2(SIZE[0], 1400.0);
+        // No Default Profile: the checkbox is disabled, Make Default (Work) enabled.
+        let mut h = harness_sized(with_app(ocui_core::settings::AppSettings::default()), tall);
+        assert!(
+            h.get_by_label(text::CONNECT_ON_LAUNCH)
+                .accesskit_node()
+                .is_disabled()
+        );
+        assert!(
+            !h.get_by_label(text::MAKE_DEFAULT)
+                .accesskit_node()
+                .is_disabled()
+        );
+        h.get_by_label(text::MAKE_DEFAULT).click();
+        h.run();
+        assert!(h.state().sent.contains(&SettingsMsg::MakeDefault));
+
+        // Work is the default: its Make Default is disabled; the checkbox enabled.
+        let mut h = harness_sized(
+            with_app(ocui_core::settings::AppSettings::new(id(P1), false)),
+            tall,
+        );
+        assert!(
+            h.get_by_label(text::MAKE_DEFAULT)
+                .accesskit_node()
+                .is_disabled()
+        );
+        assert!(
+            !h.get_by_label(text::CONNECT_ON_LAUNCH)
+                .accesskit_node()
+                .is_disabled()
+        );
+        h.get_by_label(text::CONNECT_ON_LAUNCH).click();
+        h.run();
+        assert!(
+            h.state()
+                .sent
+                .contains(&SettingsMsg::SetConnectOnLaunch(true))
+        );
+    }
+
     /// T52: a 64-char name is cut in the list and whole in the Name field.
     #[test]
     fn long_name_truncated() {
@@ -1858,8 +2018,14 @@ mod tests {
             .collect();
         assert_eq!(
             boxes,
-            ["Open at login", "Remember password", "Alpha", "Gamma"],
-            "the window's two (General, editor), then one per row"
+            [
+                "Open at login",
+                "Connect on launch",
+                "Remember password",
+                "Alpha",
+                "Gamma"
+            ],
+            "the window's three (General two, editor one), then one per row"
         );
         assert!(
             h.query_by_label_contains("server_url: scheme is not https")
