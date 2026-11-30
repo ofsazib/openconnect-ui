@@ -104,10 +104,10 @@ network`, `Remove`; checkbox `Disconnect when I join a trusted network`; when Lo
   6. SSIDs match by exact bytes: no Unicode normalization (NFC ≠ NFD), case-sensitive.
   7. After granting Location from `Add current network`, the user presses it again (the first read ran before the answer).
   8. A stuck CoreWLAN read keeps one blocking-pool thread: the Reconnect policy driver and the Settings window's `Add current network` read each have at most one read in flight; a press while CoreWLAN is stuck fails at once with `Not connected to a Wi-Fi network`.
-  9. The trusted Disconnect is skipped while the menu's `Disconnect` is disabled (click pending, Quit waiting, password prompt open).
+  9. The trusted Disconnect is skipped while a click is pending, a Quit waits, or the password prompt or the trust flow is open (logged `trusted_disconnect_skipped` with that reason); a Tunnel a reconnect attempt started is ended like any other.
   10. Unverified constants: the Info.plist keys and the Location entitlement are checked by `check-bundle.sh` / plutil, but their effect only by §11 QA on a signed build; the CLAuthorizationStatus raw values 0–4 come from the SDK header.
   11. A non-empty list with Location `NotDetermined` (permission reset with `tccutil`, or a build with another signature) trusts nothing and shows no note; `+` doesn't ask (the list isn't empty); `Add current network` asks.
-  12. The `String`s `trust::status_text` / `trust::row_text` return (menu status, Settings rows) are plain text; the Agent code that gets them logs neither (T17), but the type does not stop it.
+  12. The `String`s `trust::status_text` / `trust::row_text` return (menu status, Settings rows) and the file text `settings::encode` returns (public; its only caller is `SettingsStore::save`) are plain text; the Agent code that gets them logs neither (T17), but the type does not stop it.
   13. A failed start read counts as untrusted: with Connect on launch on, on a trusted network, a CoreWLAN read that fails or takes over 2 s at start lets the launch connect run.
   14. For 10 s after wake (`WAKE_GRACE`) a "no Wi-Fi name" read and a `NetEvent::Lost` keep the pre-sleep verdict; Wi-Fi really off after wake is seen at the read at the grace's end.
   15. A failed read keeps the previous verdict: leaving a trusted network while reads fail keeps the hold until a read succeeds.
