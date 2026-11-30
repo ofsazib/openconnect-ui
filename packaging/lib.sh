@@ -53,9 +53,10 @@
 #                     LOADER_SYMBOLS or EXEC_SYMBOLS (closed lists) and whose (file name, symbol)
 #                     pair is not a row of <allow-list> (packaging/bundled-imports.txt); returns 1
 #                     when there is any.
-# path_strings / file_path_strings / patch_paths / check_paths  compiled-in path strings of the
-#                     bundled Mach-Os against packaging/bundled-paths.txt (task 031 round 2; each
-#                     described above its definition at the end of this file).
+# path_strings / file_path_strings / path_classify / patch_paths / check_paths  every run holding
+#                     a `/` in the sections of the bundled Mach-Os against
+#                     packaging/bundled-paths.txt (task 031 rounds 2-4; each described above its
+#                     definition at the end of this file).
 
 code_kind() {
 	local f=$1 mode

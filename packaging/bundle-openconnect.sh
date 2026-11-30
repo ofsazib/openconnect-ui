@@ -36,9 +36,9 @@
 # matches a `patch` row of packaging/bundled-paths.txt with /System/ocui-none (NUL padded: p11-kit's
 # config and module paths, gnutls' pkcs11.conf, openconnect's default vpnc-script); then each
 # Mach-O is ad-hoc signed (arm64 needs a signature to run). The tree must then pass lib.sh
-# check_load_graph, check_imports (packaging/bundled-imports.txt) and check_paths (every compiled-in
-# path string is a `keep` row of packaging/bundled-paths.txt or, holding no user-writable root of
-# lib.sh WRITABLE_ROOTS, /System/ocui-none or a lib.sh system_path).
+# check_load_graph, check_imports (packaging/bundled-imports.txt) and check_paths (every run holding
+# a `/` in any section of a bundled Mach-O, split at bytes outside 0x20-0x7e, is as a whole
+# /System/ocui-none or a lib.sh system_path, or a `keep` row of packaging/bundled-paths.txt).
 #
 # Notices <notices>: packaging/third-party-header.md, then one table row per bundled file:
 # `| <file> | <component> | <version> | <licence> | <source> |`. A Homebrew file's component is
