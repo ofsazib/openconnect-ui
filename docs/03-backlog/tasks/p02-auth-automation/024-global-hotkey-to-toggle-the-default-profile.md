@@ -3,7 +3,7 @@ task: 024
 title: [Desktop] Global hotkey to toggle the Default Profile
 type: Story
 priority: P2
-status: In Progress
+status: Changes Requested
 epic: MFA, SSO, launch at login, Trusted networks, split tunnel
 parent:
 depends_on: [023]
@@ -120,7 +120,8 @@ shortcut they choose.
      the automated test checks the event-loop setting.
   10. `Delete` in D1 is the forward-delete key (W3C `Delete`, Carbon 0x75; `words()` says
       `Forward Delete`, `symbols()` `⌦`). The key labelled delete on Mac keyboards is `Backspace`,
-      which is refused.
+      which is refused. The menu's key-equivalent hint for forward Delete shows ⌫ (muda maps it to
+      U+007F); display only.
   11. If macOS refuses an unregister, the old combination may stay registered until the Agent quits
       (logged hotkey_unregister_failed).
   12. The Settings field writes the shortcut with words for the modifiers (`Ctrl+Opt+Cmd+V`) and the refusal texts name Command, Option, Control and Shift: egui's bundled font has no ⌃ ⌥ ⇧ ⌘ glyphs. VoiceOver reads the words (`Control Option Command V`); the menu's key-equivalent hint, drawn by AppKit, shows the symbols.
