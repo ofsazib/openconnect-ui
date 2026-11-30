@@ -78,4 +78,4 @@ Merge of `origin/dev` (task 032 kill switch, eded98d) at d4fecdf. Known-failure 
 | `make x CMD="cargo nextest run -p agent --no-fail-fast -E 'binary(totp_flow)'"` (rerun once; 14 run, 14 pass) | 0 | d4fecdf |
 | `make security` | 2: only `gitleaks (commits)` on bd573f6, 16d8f7b, 1dbdc1a (task 030, not ancestors) = KF-015; other steps clean | d4fecdf |
 | `gitleaks git --no-banner --redact --exit-code 1 --log-opts="origin/dev..HEAD" .` (17 commits, no leaks) | 0 | d4fecdf |
-| `node scripts/claims-scan.mjs` | 0 (156 lines; the 4 new since r2 come from 032's merged text, no new 023 line) | d4fecdf |
+| `node scripts/claims-scan.mjs` | 0 (156 lines; the merge adds no 023 code or doc line beyond the conflict resolution above) | d4fecdf |
