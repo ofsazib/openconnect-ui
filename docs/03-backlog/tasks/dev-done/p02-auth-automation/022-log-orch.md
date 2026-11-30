@@ -25,6 +25,7 @@ task: 022 · branch: task/022-default-profile-and-connect-on-launch · security_
 | 2026-11-30 11:38 | 4 | orchestrator | final runs read as green | | | | menu_profiles_outcomes → KF-005 (fails at origin/dev 0574625); boundaries → KF-003 |
 | 2026-11-30 11:44 | 4 | task-reviewer (Opus, normal, fresh) | FAIL (wording + process only) | 5m | 022-log-rev-r1.md | | F1 wording; F2–F4 process |
 | 2026-11-30 11:44 | 5 | orchestrator | PASS (with edits) | | 022-log-proc-r1.md | eb64d8d | pass_sha 5051f99 (reviewed HEAD); wording e9ccef5 is comments/doc only |
+| 2026-11-30 11:44 | 6 | orchestrator | status In Review, archived to dev-done | | | | |
 
 ## Decisions
 
