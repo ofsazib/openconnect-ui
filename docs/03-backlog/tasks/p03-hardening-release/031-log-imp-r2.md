@@ -80,3 +80,12 @@ Task doc rows (orchestrator-owned; exact old → new):
 | §8 new KL18–20 | — | KL18, KL19, KL20 as in plan _Fix Round 2_ → _Known limits (round 2)_ |
 | §8b new bullet | — | "- a compiled-in path string of a bundled Mach-O outside `/usr/lib/`, `/System/` and its `keep` rows, or a `patch` string left in place (T72, T74, T82)." |
 | §11 QA plant bullet | "… connect → no marker (Known limit 7)." | "… connect → no marker (Known limit 7; automated by T71)." |
+
+## Final runs on merged HEAD (post 030.01 merge)
+
+| command | exit | SHA |
+|---|---|---|
+| helper openconnect_bundle (incl. ignored T71), install_script, signature, vpnc_wrapper, -j 2 | 0 (62/62). First run at default parallelism: T71 failed at 38 s under host load 60; alone 9.5 s pass | 7e97572 |
+| cargo nextest run -p helper --lib (cli + all unit tests) | 0 (209/209) after cargo build --workspace --all-targets; before it, 29+ fails: fake-openconnect older than its source (stale binary after merge, not a defect) | 7e97572 |
+| cargo nextest run -p agent --test release_check | 2 (29/30; check_release_item_15 TIMEOUT 120 s at load 60); -j 1 check_release_item_15 passes (19.5 s) | 7e97572 |
+| make security | 0, all scanners pass (KF-017 gone) | 7e97572 |
