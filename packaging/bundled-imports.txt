@@ -1,0 +1,12 @@
+# Imports of a runtime-loader or exec-family symbol that bundled Mach-Os may have (task 031, D9),
+# read by packaging/lib.sh check_imports: one row per (file, symbol) pair, TAB-separated:
+# <bundled file name>	<symbol>	<where the loaded or run program comes from>
+# Call sites from the openconnect 9.21 source (031-log-imp-r1.md); a pair not listed fails the copy step.
+openconnect	_fork	--background (openconnect.c); args::build never emits it; runs no new program
+libopenconnect.5.dylib	_execl	script.c /bin/sh -c <--script value>: always paths::VPNC_WRAPPER (args::build); tun.c --script-tun and auth-juniper.c --csd-wrapper: never emitted
+libopenconnect.5.dylib	_execv	auth.c and gpst.c --csd-wrapper: never emitted; ntlm.c the fixed SIP-protected /usr/bin/ntlm_auth (human ruling 2026-11-30)
+libopenconnect.5.dylib	_posix_spawn	hpke.c the external browser: always --external-browser=/usr/bin/false (args::build, human ruling 2026-11-30)
+libopenconnect.5.dylib	_fork	the child of the _execl / _execv calls above
+libp11-kit.0.dylib	_dlopen	PKCS#11 modules named in <brew>/etc/pkcs11 config, reached only for pkcs11: URLs args::build never emits (Known limit 7)
+libp11-kit.0.dylib	_execvp	the remote module command of <brew>/etc/pkcs11 config, reached as _dlopen above (Known limits 7, 16)
+libp11-kit.0.dylib	_fork	the child of the _execvp call above

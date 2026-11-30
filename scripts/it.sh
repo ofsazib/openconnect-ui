@@ -3,7 +3,7 @@
 #
 # usage: bash scripts/it.sh --openconnect <absolute path> [--docker-timeout <secs 1..60>]
 #   --openconnect     the pinned openconnect copy `make helper-install` made (the Makefile passes
-#                     /Library/PrivilegedHelperTools/<bundle id>.openconnect)
+#                     /Library/PrivilegedHelperTools/<bundle id>/openconnect/bin/openconnect, task 031)
 #   --docker-timeout  the `docker info` deadline, default 5 s (tests shorten it): one or two of
 #                     the digits 0123456789, read in base 10, 1..60
 #

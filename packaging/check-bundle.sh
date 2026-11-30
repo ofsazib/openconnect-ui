@@ -10,7 +10,9 @@
 #   Contents/MacOS/<CFBundleExecutable> is an executable file; Contents/MacOS/helper is
 #   an executable file; codesign --verify passes; and for Contents/MacOS/agent,
 #   Contents/MacOS/helper and every other regular file in the bundle that `lipo -archs` reads (a
-#   Mach-O): its archs are exactly x86_64 and arm64, and for each slice `vtool -show-build` lists
+#   Mach-O), except the files under Contents/Helpers/openconnect/ (task 031: the bundled
+#   openconnect is single-arch with Homebrew's minos; check-release.sh item 15 checks that tree):
+#   its archs are exactly x86_64 and arm64, and for each slice `vtool -show-build` lists
 #   exactly one LC_BUILD_VERSION, with platform MACOS and minos 13.0, and no LC_VERSION_MIN_*
 #   command. Another file lipo can't read is not a Mach-O and is skipped (Contents/MacOS/agent and
 #   helper fail instead); symlinks are not followed.
@@ -105,6 +107,7 @@ if [ -d "$APP" ]; then
 	while IFS= read -r -d '' file; do
 		rel=${file#"$APP"/}
 		case $rel in
+		Contents/Helpers/openconnect/*) continue ;;
 		Contents/MacOS/agent | Contents/MacOS/helper) required=1 ;;
 		*) required=0 ;;
 		esac

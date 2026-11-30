@@ -7,6 +7,13 @@
 #   Contents/MacOS/agent    the menu-bar app (CFBundleExecutable), universal (x86_64 arm64)
 #   Contents/MacOS/helper   the Helper, embedded (not installed), universal (x86_64 arm64)
 #   Contents/Resources/AppIcon.icns   from packaging/icon-1024.png (sips + iconutil)
+#   Contents/Helpers/openconnect/     the bundled openconnect tree (task 031): a copy (ditto) of
+#                           target/release/openconnect-bundle, which make bundle-openconnect writes
+#                           just before; each file in it is ad-hoc signed again here. When that
+#                           step was skipped (no Homebrew openconnect) there is no such tree and
+#                           the app has none (check-release.sh item 15 fails on such an app).
+#   Contents/Resources/THIRD-PARTY.md the notices make bundle-openconnect writes, with the tree
+#                           (codesign refuses a data file under Contents/Helpers)
 #   Contents/Info.plist     written key by key with plutil; the bundle id comes from
 #                           [workspace.metadata.app] bundle-id and the version from the workspace
 #                           (cargo metadata, read by packaging/app-meta.sh); CFBundleVersion is
@@ -66,7 +73,23 @@ LOCATION_TEXT="OpenConnect UI reads the Wi-Fi network name to recognise your tru
 plutil -insert NSLocationUsageDescription -string "$LOCATION_TEXT" "$PLIST"
 plutil -insert NSLocationWhenInUseUsageDescription -string "$LOCATION_TEXT" "$PLIST"
 
-# Ad-hoc signature, inside-out: the embedded Helper first, then the app.
+OC_TREE="$REL/openconnect-bundle"
+if [ -d "$OC_TREE" ]; then
+	[ -f "$REL/THIRD-PARTY.md" ] || { echo "bundle: $OC_TREE has no $REL/THIRD-PARTY.md: run make bundle-openconnect" >&2; exit 1; }
+	mkdir -p "$APP/Contents/Helpers"
+	ditto "$OC_TREE" "$APP/Contents/Helpers/openconnect"
+	cp "$REL/THIRD-PARTY.md" "$APP/Contents/Resources/THIRD-PARTY.md"
+else
+	echo "bundle: no $OC_TREE (make bundle-openconnect skipped): the app carries no openconnect" >&2
+fi
+
+# Ad-hoc signature, inside-out: the bundled openconnect files and the embedded Helper first, then
+# the app.
+if [ -d "$APP/Contents/Helpers/openconnect" ]; then
+	while IFS= read -r -d '' f; do
+		codesign --force --sign - --timestamp=none "$f"
+	done < <(find "$APP/Contents/Helpers/openconnect" -type f -print0)
+fi
 codesign --force --sign - --timestamp=none "$APP/Contents/MacOS/helper"
 codesign --force --sign - --timestamp=none "$APP"
 

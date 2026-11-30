@@ -170,3 +170,34 @@ test('check-tools names a tool at another version', () => {
   assert.equal(r.code, 1);
   assert.match(r.err, /^gitleaks \d+\.\d+\.\d+ is needed: .*\(found: 1\.0\.0\)\n$/);
 });
+
+// T55 (task 031): the bundled-openconnect wiring of the Makefile, read from make's own output
+// (`make -n` prints a recipe without running it; `$(MAKE)` lines recurse under -n too).
+test('make help and .PHONY list bundle-openconnect', () => {
+  const r = run('make', ['-s', 'help']);
+  assert.equal(r.code, 0, r.err);
+  assert.match(r.out, /^ {2}bundle-openconnect /m);
+  const db = run('make', ['-pn', 'help']);
+  const phony = db.out.split('\n').find((l) => l.startsWith('.PHONY:'));
+  assert.ok(phony && phony.split(/\s+/).includes('bundle-openconnect'), phony);
+});
+
+test('make bundle runs bundle-openconnect before bundle.sh', () => {
+  const r = run('make', ['-n', 'bundle']);
+  const oc = r.out.indexOf('packaging/bundle-openconnect.sh --out target/release/openconnect-bundle --notices target/release/THIRD-PARTY.md');
+  const bundle = r.out.indexOf('bash packaging/bundle.sh');
+  assert.ok(oc >= 0 && bundle > oc, r.out);
+});
+
+test('make helper-install bundles openconnect and passes --openconnect-dir', () => {
+  const r = run('make', ['-n', 'helper-install']);
+  const oc = r.out.indexOf('packaging/bundle-openconnect.sh');
+  const install = r.out.indexOf('helper-install.sh install');
+  assert.ok(oc >= 0 && install > oc, r.out);
+  assert.match(r.out, /--openconnect-dir "[^"]*\/target\/release\/openconnect-bundle"/);
+});
+
+test('make it passes the copy\'s bin/openconnect', () => {
+  const r = run('make', ['-n', 'it']);
+  assert.ok(r.out.includes('--openconnect "/Library/PrivilegedHelperTools/$id/openconnect/bin/openconnect"'), r.out);
+});
