@@ -12,7 +12,7 @@ run: quick · mode: build · plan review: passed (028-log-rev-r1-plan2.md)
 | `make x CMD="cargo fmt --all --check && cargo clippy -p agent --all-targets --all-features --locked -- -D warnings && cargo nextest run -p agent --all-features --locked -E 'binary(release_check) \| binary(bundle_check) \| (binary(perf_check) & test(/^make_/))' && for f in packaging/*.sh; do /bin/bash -n $f \|\| exit 1; done"` (29 passed) | 0 | 663dcaa |
 | `make x CMD="cargo nextest run -p agent --all-features --locked -E 'test(check_release_fails_on_each_planted_adhoc_defect) \| test(release_chain_order_and_stops)'"` (P12: second run of the parallel hdiutil tests) | 0 | 663dcaa |
 | `make security-db` (fresh worktree setup) | 0 | 663dcaa |
-| `make security` | 0 | see Notes N1 |
+| `make security` (clean tree; 00fd9f3 differs from 663dcaa only by this task's log files) | 0 | 00fd9f3 |
 | `node scripts/merge-recheck.mjs --pre-review` | 0 (`continue`) | 663dcaa |
 | `node scripts/claims-scan.mjs` | 0 | 663dcaa + plan log |
 
@@ -40,13 +40,11 @@ Files edited: `Makefile`, `README.md`, `docs/01-technical-specs/07-coding-standa
 
 | item | detail |
 | --- | --- |
-| N1 `make security` | ran at 663dcaa with only `028-log-plan.md` modified (a task log file); rerun at this log's commit is recorded below in N7 |
 | N2 build deviations | plan _Build deviations_ B1–B5 (HFS+, `-noverify` + EAGAIN retry, verify before label, late-file row on the DMG staging, order assert); none changes an AC or a guard's allow-list |
 | N3 Top-FAIL (1) claims | every added doc / comment sentence below names its closed list or mechanism |
 | N4 Top-FAIL (2) | every §13 line, §8 case and AC has its own test row, `pass (663dcaa)` or N/A with reason (plan Test table) |
 | N5 Top-FAIL (3) default branches | G1: `lib.sh walk_bundle` last `case` arm `*) REFUSED+=…` → RC-S3 test bytes `\x00OCUI-TEST-KIND\n`; G3: `notarize.sh` `[ "$state" != Accepted ]` → RC-N2 `OCUI-Test-Unknown`; G7: `check-release.sh` item 5 `*) fail "DMG holds an extra entry"` → RC-C1 `README.txt`; check-release usage `*) usage` → RC-C3 `beta`, `--bogus` |
 | N6 Top-FAIL (4) hostile findings probed | (a) "release signer check passes an ad-hoc DMG" → RC-C2 DMG ad-hoc / Apple Development rows red; (b) "a Mach-O in `Contents/Resources` escapes `--deep`" → P1 confirmed, RC-C1 / RC-C4 catch it; (c) "credentials checked after `cargo`" → RC-M1 records `cargo` / `node` stubs: no call |
-| N7 | `make security` rerun at the log commit: see the orchestrator's evidence or the next row if added |
 | Claims: `README.md:130` "`make release` runs bundle → sign → precheck … before any upload …" | cleared by RC-M3 (order + precheck rows assert no `xcrun` line) |
 | Claims: `app.md:143` "classifies every entry under the app (closed list …) … refused before anything is signed" | cleared by RC-S3 (no `--sign` call on refusal), RC-S2 |
 | Claims: `app.md:143` "refuses one left unsigned" | RC-S1 |
