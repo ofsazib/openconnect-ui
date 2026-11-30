@@ -27,6 +27,7 @@ task: 027 · branch: task/027-live-traffic-counters-and-connection-history · se
 | 2026-11-30 15:14 | 4    | task-reviewer (Opus, normal)                                      | FAIL (wording/process only)    | 6m       | 027-log-rev-r1.md       | 2909763 | F1 KL9 text; F2 tracker.rs doc row; F3 missing deviation row — all applied                                                                                          |
 | 2026-11-30 15:14 | 4    | task-reviewer (Opus, security)                                    | FAIL                           | 4m       | 027-log-rev-r1-sec.md   | 2909763 | F1 version guard fails open: a non-canonical `{"version":…}` header is read and rewritten as v1 (needs permanent test)                                              |
 | 2026-11-30 15:14 | 5    | orchestrator                                                      | status Changes Requested       | —        | —                       | —       | round 2: full, approach: change                                                                                                                                     |
+| 2026-11-30 15:16 | 2    | orchestrator                                                      | status In Progress (round 2)   | —        | —                       | —       | pre-review: continue                                                                                                                                                |
 
 ## Decisions
 
