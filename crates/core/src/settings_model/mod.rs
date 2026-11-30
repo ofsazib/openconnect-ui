@@ -987,7 +987,6 @@ const fn sheet_passes(msg: &SettingsMsg) -> bool {
     }
 }
 
-/// `true` when `msg` passes the History confirm's allow-list (task 027).
 /// Whether `msg` ends a running recording of the `Toggle VPN shortcut` recorder (task 024):
 /// every message except the recorder's own key, probe and status messages and the messages no
 /// user input makes (`Worker`, `Active`, `App`, `LoginItemDone`, `Location`, `CurrentSsid`,
@@ -1039,6 +1038,7 @@ const fn ends_recording(msg: &SettingsMsg) -> bool {
     }
 }
 
+/// `true` when `msg` passes the History confirm's allow-list (task 027).
 const fn confirm_passes(msg: &SettingsMsg) -> bool {
     match msg {
         SettingsMsg::History(

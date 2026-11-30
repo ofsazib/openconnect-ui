@@ -40,6 +40,7 @@
 //!
 //! A Profile is active only when its id equals the Tunnel state's id (`Connecting`,
 //! `AwaitingOtp`, `Connected`; for `Disconnecting`, which carries no id, the last active id); never by name.
+//!
 //! The global hotkey (task 024). [`UiModel::on_hotkey`] runs the toggle rule
 //! ([`crate::hotkey::toggle`]) over the model's own state (the Default Profile resolved against
 //! the listed Profiles, the link, the Reconnect policy's view, the running sign-in) and runs the

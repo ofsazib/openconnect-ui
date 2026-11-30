@@ -131,6 +131,22 @@ fn blocked_table() {
         assert_eq!(m.frozen_by(), Some(TrustedSkip::QuitWaiting));
         assert_eq!(m.on_hotkey(t0).1, Vec::<Effect>::new(), "{state:?}");
     }
+    // T11f (review r1 F1): a Quit wait blocks Cancel reconnect too (policy attempting, Tunnel
+    // connecting: the reachable Quit-wait shape of a running policy).
+    let (mut m, t0) = model(TunnelState::Connecting { profile_id: id(A) });
+    m.on_reconnect(Some(ReconnectView::Attempting {
+        profile_id: id(A),
+        attempt: 1,
+    }));
+    assert_ne!(
+        m.on_quit_answer(QuitChoice::DisconnectAndQuit, t0),
+        Vec::<Effect>::new()
+    );
+    assert_eq!(m.frozen_by(), Some(TrustedSkip::QuitWaiting));
+    assert_eq!(
+        m.on_hotkey(t0),
+        (ToggleAction::CancelReconnect(id(A)), Vec::<Effect>::new())
+    );
     // T11g: the trust flow does not block Cancel reconnect.
     let (mut m, t0) = model(TunnelState::Connecting { profile_id: id(A) });
     m.on_reconnect(Some(ReconnectView::Attempting {

@@ -538,3 +538,20 @@ Self-review (plan fix 2): items 1–9 as in _Self-review (plan fix)_. Item 1 cha
 `allowed(Save)` no longer decides the stale-`Tried` case; the `Tried(other, Ok)` row tests it.
 Item 4 changes: one T19 row added. Items 7 and 9 change: no new doc site (searched PF4 and T19
 for "read-only error" and "ignored"; only those two sites).
+
+## Fix Round 2
+
+| finding | rule it breaks | siblings checked | change | test |
+| --- | --- | --- | --- | --- |
+| F1 T11f cells | a matrix row claimed `pass` with cells not built (general.md test checklist) | every action × `QuitWaiting` cell of PF1's table: Connect(d) and Disconnect(a) with a busy Tunnel (tested), CancelReconnect(p) with `Attempting` + `Connecting` (reachable, added), CancelReconnect(p) with `Waiting` + Tunnel idle, CancelSignIn with Tunnel idle, Idle (unreachable) | new `blocked_table` row; T11f's unreachable cells marked N/A below | `ui_model::hotkey_tests::blocked_table` (T11f row `on_hotkey == (CancelReconnect(A), [])`) |
+| F2 moved doc line | docstring true to its item | the other filter fns' docs (`busy_passes`, `read_only_passes`, `prompt_passes`, `sheet_passes`, `ends_recording`, `confirm_passes`): each has its own line | the `confirm_passes` doc line moved back above it | N/A — doc only (clippy `missing_docs` doesn't cover private fns; read) |
+| N2 | rustdoc paragraph join | other task paragraphs of `ui_model/mod.rs` docs: each starts after a blank `//!` | blank `//!` added | N/A — doc only |
+
+| T11f cell | status |
+| --- | --- |
+| `Connected(a)`, `Connecting(a)` with a Quit waiting | pass (round 2) |
+| policy `Attempting(p)` + `Connecting(p)` with a Quit waiting | pass (round 2) |
+| `Idle` with a Quit waiting | N/A — unreachable: with the Tunnel idle, Quit exits at once (no Quit wait) |
+| policy `Waiting(p)` (Tunnel idle) with a Quit waiting | N/A — unreachable: with the Tunnel idle, Quit exits at once (no Quit wait) |
+| sign-in with a Quit waiting | N/A — unreachable: a sign-in runs with the Tunnel idle, so Quit exits at once (no Quit wait) |
+
