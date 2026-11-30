@@ -13,7 +13,8 @@
 //! `<dir>/pfctl`, `<dir>/sysctl`, `<dir>/state`, owner the Helper's euid, a 30 s operation
 //! budget) and `Unavailable` (a
 //! Helper not running as root without the test flag): there `Arm` fails with
-//! `KillSwitchError::Unavailable`, the other jobs do nothing and no program is run.
+//! `KillSwitchError::Unavailable`, the other jobs do nothing, no program is run and no worker
+//! thread is started (the handle answers each job itself).
 
 use std::path::PathBuf;
 use std::sync::mpsc as std_mpsc;
@@ -90,7 +91,8 @@ enum Job {
 /// The way to the worker; cheap to clone. The worker stops when every handle is dropped.
 #[derive(Debug, Clone)]
 pub struct KillSwitchHandle {
-    tx: std_mpsc::Sender<Job>,
+    /// `None`: the `Unavailable` config, answered here with no worker thread.
+    tx: Option<std_mpsc::Sender<Job>>,
     status: watch::Receiver<KillSwitchStatus>,
 }
 
@@ -111,35 +113,55 @@ impl KillSwitchHandle {
     #[must_use]
     pub fn arm(&self, req: ArmRequest) -> oneshot::Receiver<Result<ArmOutcome, KillSwitchError>> {
         let (tx, rx) = oneshot::channel();
-        let _ = self.tx.send(Job::Arm(req, tx));
+        match &self.tx {
+            Some(jobs) => {
+                let _ = jobs.send(Job::Arm(req, tx));
+            }
+            None => {
+                let _ = tx.send(Err(KillSwitchError::Unavailable));
+            }
+        }
+        rx
+    }
+
+    fn done(&self, job: fn(DoneReply) -> Job) -> oneshot::Receiver<Result<(), KillSwitchError>> {
+        let (tx, rx) = oneshot::channel();
+        match &self.tx {
+            Some(jobs) => {
+                let _ = jobs.send(job(tx));
+            }
+            None => {
+                let _ = tx.send(Ok(()));
+            }
+        }
         rx
     }
 
     /// Queues a disarm (clears an active switch only).
     #[must_use]
     pub fn disarm(&self) -> oneshot::Receiver<Result<(), KillSwitchError>> {
-        let (tx, rx) = oneshot::channel();
-        let _ = self.tx.send(Job::Disarm(tx));
-        rx
+        self.done(Job::Disarm)
     }
 
     /// Queues a clear.
     #[must_use]
     pub fn clear(&self) -> oneshot::Receiver<Result<(), KillSwitchError>> {
-        let (tx, rx) = oneshot::channel();
-        let _ = self.tx.send(Job::Clear(tx));
-        rx
+        self.done(Job::Clear)
     }
 
     /// Queues a reload (`Kick`).
     pub fn reload(&self) {
-        let _ = self.tx.send(Job::Reload);
+        if let Some(jobs) = &self.tx {
+            let _ = jobs.send(Job::Reload);
+        }
     }
 
     /// Runs the restore and waits for it.
     pub async fn restore(&self) {
         let (tx, rx) = oneshot::channel();
-        if self.tx.send(Job::Restore(tx)).is_ok() {
+        if let Some(jobs) = &self.tx
+            && jobs.send(Job::Restore(tx)).is_ok()
+        {
             let _ = rx.await;
         }
     }
@@ -154,15 +176,20 @@ impl KillSwitchHandle {
 /// Starts the worker thread for `config`.
 #[must_use]
 pub fn spawn(config: &KillSwitchConfig) -> KillSwitchHandle {
-    let (tx, rx) = std_mpsc::channel::<Job>();
     let (status_tx, status) = watch::channel(KillSwitchStatus::Inactive);
-    let ops = config.ops();
+    let Some(ops) = config.ops() else {
+        // `Unavailable`: no worker; the handle answers every job itself and the status stays
+        // `Inactive` (the sender is kept by the handle's receiver's channel only).
+        drop(status_tx);
+        return KillSwitchHandle { tx: None, status };
+    };
+    let (tx, rx) = std_mpsc::channel::<Job>();
     let budget = config.budget();
     let spawned = thread::Builder::new()
         .name("ocui-killswitch".into())
         .spawn(move || {
             worker(
-                ops.map(|o| Controller::new(o).with_budget(budget)),
+                Some(Controller::new(ops).with_budget(budget)),
                 &rx,
                 &status_tx,
             );
@@ -170,7 +197,10 @@ pub fn spawn(config: &KillSwitchConfig) -> KillSwitchHandle {
     if let Err(e) = spawned {
         tracing::error!(event = "killswitch_thread_failed", kind = ?e.kind());
     }
-    KillSwitchHandle { tx, status }
+    KillSwitchHandle {
+        tx: Some(tx),
+        status,
+    }
 }
 
 fn worker(
