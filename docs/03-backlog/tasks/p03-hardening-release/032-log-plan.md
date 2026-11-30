@@ -478,15 +478,15 @@ Stated limits (the closed list is the task's kill-switch tests): the fake openco
 
 | source | test | red → green | status |
 | --- | --- | --- | --- |
-| r3 F1 | `budget::tests::write_script_warms_without_running_the_body` | the warm run leaves no marker; mode 0755; the exact text; a later run writes `x` | planned |
-| r3 F1 | `budget::tests::warm_of_a_missing_program_panics`, `warm_of_a_failing_program_panics` | `should_panic("warm")` | planned |
-| r3 F1 | `budget::tests::wait_within_returns_or_names_what` | returns at the 3rd poll; a 50 ms bound panics with `never not within` | planned |
-| r3 F1 | `budget::tests::bounds`, `per_test_matches_nextest_config` | 120 / 20 / 42 / 60 / 110 s; the parsed nextest period × terminate-after = 120 s | planned |
-| r3 F1 | helper `killswitch::tests::budget_matches_the_test_support_bounds` | `TEST_BUDGET`, `TEST_ARM_WAIT`, `NO_LOAD_DEADLINE` equal the mirrors | planned |
-| r3 F1 | e2e `killswitch_e2e::e2e_waits_come_from_the_budget` | `NO_LOAD_DEADLINE_SECS` = "60", `READY_WAIT` = `TEST_WAIT` | planned |
-| r3 F1 | `platform::pf::tests::runner_fixed_argv_stdin_env`, `boot_id_runner`, `stalled_pfctl_times_out_and_is_reaped` | pass in the batch under 24 CPU burners × 3 | planned |
-| r2 F1 / r3 rows | `arm_wait_covers_two_budgets_per_config` (42 s / 20 s), `with_kill_switch_takes_the_workers_arm_wait` (42 s) | updated values | planned |
-| r3 F1 (class) | the helper batch (`kind(lib)` minus KF-007, `killswitch_e2e`, `hostile`, `tunnel_e2e`, `subscribe_e2e`) + `ocui-test-support` × 3 under 24 CPU burners | no failure | planned |
+| r3 F1 | `budget::tests::write_script_warms_without_running_the_body` | the warm run leaves no marker; mode 0755; the exact text; a later run writes `x` | pass (04adf6e) |
+| r3 F1 | `budget::tests::warm_of_a_missing_program_panics`, `warm_of_a_failing_program_panics` | `should_panic("warm")` | pass (04adf6e) |
+| r3 F1 | `budget::tests::wait_within_returns_or_names_what` | returns at the 3rd poll; a 50 ms bound panics with `never not within` | pass (04adf6e) |
+| r3 F1 | `budget::tests::bounds`, `per_test_matches_nextest_config` | 120 / 20 / 42 / 60 / 110 s; the parsed nextest period × terminate-after = 120 s | pass (04adf6e) |
+| r3 F1 | helper `killswitch::tests::budget_matches_the_test_support_bounds` | `TEST_BUDGET`, `TEST_ARM_WAIT`, `NO_LOAD_DEADLINE` equal the mirrors | pass (04adf6e) |
+| r3 F1 | e2e `killswitch_e2e::e2e_waits_come_from_the_budget` | `NO_LOAD_DEADLINE_SECS` = "60", `READY_WAIT` = `TEST_WAIT` | pass (04adf6e) |
+| r3 F1 | `platform::pf::tests::runner_fixed_argv_stdin_env`, `boot_id_runner`, `stalled_pfctl_times_out_and_is_reaped` | pass in the batch under 24 CPU burners × 3 | pass (04adf6e) |
+| r2 F1 / r3 rows | `arm_wait_covers_two_budgets_per_config` (42 s / 20 s), `with_kill_switch_takes_the_workers_arm_wait` (42 s) | updated values | pass (04adf6e) |
+| r3 F1 (class) | the helper batch (`kind(lib)` minus KF-007, `killswitch_e2e`, `hostile`, `tunnel_e2e`, `subscribe_e2e`) + `ocui-test-support` × 3 under 24 CPU burners | no failure | pass (04adf6e) |
 
 ### Doc fixes (the orchestrator applies them to the task doc if it names the budget)
 
