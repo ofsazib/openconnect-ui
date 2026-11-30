@@ -14,7 +14,7 @@ Merged base: origin/dev bfc9f99 (008–023, 025–028, 032, 033). The hotkey plu
 | --- | ------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | D1  | Which keys are "one non-modifier key"?                                                                                    | A closed list of 77 keys, `ocui_core::hotkey::Key` (W3C code names): `KeyA`–`KeyZ`, `Digit0`–`Digit9`, `F1`–`F20`, `Minus`, `Equal`, `BracketLeft`, `BracketRight`, `Backslash`, `Semicolon`, `Quote`, `Comma`, `Period`, `Slash`, `Backquote`, `Space`, `ArrowUp`, `ArrowDown`, `ArrowLeft`, `ArrowRight`, `Home`, `End`, `PageUp`, `PageDown`, `Delete`. Every other key (Tab, Enter, Backspace, keypad, media and volume keys, F21+, `IntlBackslash`, …) is refused with `This key can't be used in a shortcut`. Media keys are left out by construction: `global-hotkey` registers them through a `CGEventTap`, which needs the Accessibility permission (§2: "no Accessibility permission"). Doc fix DF1.                                                                                                                                                                                                                                                       |
 | D2  | ⌘Q-like combinations (§11 QA: "Set ⌘Q-like combos → refused"; §2's shape rule accepts ⌘Q).                                | **Ruled in plan review r1: (a) and (b) accepted.** (a) A closed reserved list in `ocui_core::hotkey::RESERVED`, refused with `Used by macOS — choose another`: `cmd+KeyQ`, `cmd+KeyW`, `cmd+KeyH`, `alt+cmd+KeyH`, `cmd+KeyM`, `cmd+KeyA`, `cmd+KeyC`, `cmd+KeyV`, `cmd+KeyX`, `cmd+KeyZ`, `shift+cmd+KeyZ`, `cmd+Space`, `ctrl+Space`. Carbon `RegisterEventHotKey` accepts all of these, and an exclusive registration would take them from every app. (b) The Agent's event loop is built with winit's `with_default_menu(false)`. winit's default app menu has the key equivalents ⌘Q (`terminate:`), ⌘H and ⌥⌘H. AppKit runs them before the Settings window sees the key, so pressing ⌘Q while recording would quit the Agent without the Quit question. The Agent is an accessory app with no visible menu bar, so this menu shows nowhere. Without it, ⌘Q, ⌘H and ⌥⌘H do nothing in the Settings window; Quit stays in the tray menu. Doc fixes DF2 and DF3. |
-| D3  | How does the recorder see a combination that is already registered (our own) or that egui would eat (⌘C → `Event::Copy`)? | While recording, the tray reads the Settings window's `WindowEvent::KeyboardInput` itself (physical key plus the modifiers tracked from `ModifiersChanged`) and does not pass it to egui. `crate::keys::record_input` turns it into a `RecordInput`. While recording, the controller unregisters the hotkey (wanted registration = none), so Carbon does not take the stored combination. A hotkey event already queued when recording starts is fed to the recorder as the stored shortcut (§8: "recorded, not executed").                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| D3  | How does the recorder see a combination that is already registered (our own) or that egui would eat (⌘C → `Event::Copy`)? | While recording, the tray reads the Settings window's `WindowEvent::KeyboardInput` itself (physical key plus the modifiers tracked from `ModifiersChanged`) and does not pass it to egui. `crate::keys::record_input` turns it into a `RecordInput`. While recording, the controller unregisters the hotkey (wanted registration = none), so Carbon does not take the stored combination. A hotkey event already queued when recording starts is fed to the recorder as the stored shortcut (§8: "recorded, not executed").                                                                                                                                                                                                                                                                                                                                                                                                                                          |
 | D4  | When is "the registration call rejects" checked?                                                                          | When a shape passes, the recorder sends `SettingsEffect::TryHotkey(s)`. The controller runs `Hotkeys::probe(s)` on the main thread: it registers `s` and unregisters it at once, two Carbon calls with no I/O. `Err` → `Shortcut unavailable — choose another`, and recording goes on. `Ok` → `AppJob::SetHotkey(Some(s))`, then recording ends. The real registration follows the saved snapshot (D5).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
 | D5  | Who registers?                                                                                                            | One reconciler, `Controller::sync_hotkey`, runs at the end of every `Controller::handle`. The wanted registration is none while the Settings recorder is recording; otherwise it is `app.settings.hotkey()`. When the wanted value differs from the last one attempted, the controller unregisters the current registration, then registers the wanted one. A failure sets the status `Unavailable(s)`, logs `hotkey_register_failed`, and is not retried until the wanted value changes again: another snapshot, or recording starting or ending. The first `handle` call is the first `Tick` after the loop starts, so this is the registration at launch (Carbon needs the running main-thread event target). `Controller::shutdown` unregisters.                                                                                                                                                                                                                 |
 | D6  | Toggle rule kinds (§2) and the closed order                                                                               | `ocui_core::hotkey::toggle` checks these rows in order, first match wins: 1 no resolved Default Profile → `NoDefault`; 2 a sign-in runs → `CancelSignIn`; 3 policy `Waiting`, `Offline` or `Attempting` of `p` → `CancelReconnect(p)`. `Offline` is included because the menu's `Cancel reconnect` item covers it (009/014). 4 link `Starting` or `Down` → `Nothing(HelperUnavailable)`; 5 Tunnel `Connecting`, `AwaitingOtp` or `Connected` of `a` → `Disconnect(a)` (any Profile, so a press always ends the running Tunnel); 6 `Disconnecting` → `Nothing(Disconnecting)`; 7 `Idle`, `Exited` or `Suspended` → `Connect(default)`. Policy `Suspended`, `GaveUp` or none → rows 4–7 decide, which is what a click on the Default Profile's item does. Inputs come from exhaustive matches over `TunnelState` and `ReconnectView` with no `_` arm, so a new variant fails to compile.                                                                               |
@@ -186,7 +186,7 @@ registration).
 | T27 §13-6 accessibility                           | `settings_view::tests::hotkey_recorder_accessible`                                       | kittest: node with label `Toggle VPN shortcut`, role `Button`, value `Control Option Command V` for `ctrl+alt+cmd+KeyV`; it supports `Action::Focus`; `Clear` labelled; field text `⌃⌥⌘V`; empty → `Click to record`                                                                                                                                                                                                                                                                                                                                                                                                     | planned                                                                               |
 | T28 D9/D10 menu                                   | `ui_model::hotkey_tests::menu_hint_and_ids`                                              | `MenuId::parse("hotkey_note")` round trip; `view.hint == Some((Profile(d), s))` with both set; `None` with no shortcut, or with a dangling default; `same_structure` false when only `hint` differs                                                                                                                                                                                                                                                                                                                                                                                                                      | planned                                                                               |
 | T29 `log_outcome` / worker job                    | `settings_worker` `set_hotkey_job`                                                       | `SetHotkey(Some(s))` → saved file has the line, snapshot answers seq; read-only → `ReadOnly`, file unchanged; `SetHotkey(None)` → line gone; log has `hotkey_set` and no combination text in the `app_settings_loaded` line                                                                                                                                                                                                                                                                                                                                                                                              | planned                                                                               |
-| T30 D2b | `tests/build_config.rs::event_loop_has_no_default_menu` | superseded by PF2: a `syn` 2 parse of `platform/macos.rs` finds one `with_default_menu(false)` in `event_loop`'s returned builder chain; red source strings fail | planned |
+| T30 D2b                                           | `tests/build_config.rs::event_loop_has_no_default_menu`                                  | superseded by PF2: a `syn` 2 parse of `platform/macos.rs` finds one `with_default_menu(false)` in `event_loop`'s returned builder chain; red source strings fail                                                                                                                                                                                                                                                                                                                                                                                                                                                         | planned                                                                               |
 | §13-2 human QA                                    | §11 QA notes (human)                                                                     | press from another app connects; again disconnects; Clear → nothing                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      | N/A — human-run on a desktop session; Carbon hotkeys need the real app's event target |
 | `make security` (§9b)                             | `make security`                                                                          | cargo deny accepts `global-hotkey` 0.10 (MIT OR Apache-2.0) and its tree                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 | planned                                                                               |
 
@@ -281,7 +281,7 @@ The registration error outcomes (`Unavailable`, `ManagerFailed`) each show the m
 | DF17 `crates/agent/src/platform/mod.rs` doc + `compile_error!` list                                                   | `… MacWifiMonitor, MacLocationAccess); add one for this OS`                                                                             | add `MacHotkeys, install_hotkey_handler`                                                                                                                                                                                                                                                                                                                                                                                            |
 | DF18 `crates/agent/src/ui/settings_view.rs` module docs                                                               | General section sentence ending `(task 022)`                                                                                            | add `then the Toggle VPN shortcut recorder, Clear and its message (task 024)`                                                                                                                                                                                                                                                                                                                                                       |
 | DF19 `crates/agent/src/app_settings.rs` `log_outcome` doc                                                             | `trusted_count and disconnect_on_trusted (never a Wi-Fi name)`                                                                          | `trusted_count, disconnect_on_trusted and hotkey_set (never a Wi-Fi name)`                                                                                                                                                                                                                                                                                                                                                          |
-| DF20 task doc §2 toggle rule (orchestrator)                                                                           | the five-line unordered list under `ocui-core::hotkey`                                                                                  | the 7 ordered rows plus the disabled-item sentence: the exact final text is in _Plan fix_ → PF5 below (row 5 and the last sentence follow PF1)                                                                                                                                                                                                                                                                                  |
+| DF20 task doc §2 toggle rule (orchestrator)                                                                           | the five-line unordered list under `ocui-core::hotkey`                                                                                  | the 7 ordered rows plus the disabled-item sentence: the exact final text is in _Plan fix_ → PF5 below (row 5 and the last sentence follow PF1)                                                                                                                                                                                                                                                                                      |
 
 ## Step-by-Step Instructions
 
@@ -346,12 +346,12 @@ Checked on dev: `UiModel::frozen_by` has five kinds: `LinkDown`, `QuitWaiting`, 
 The hotkey runs the matching item's click (D7), so it follows the same rules. This is the
 closed table. Each cell gives the effect, or `[]` with the `hotkey_skipped` reason:
 
-| action (D6) | effect when nothing blocks it | blocked by (closed) → `[]` |
-| --- | --- | --- |
-| `Connect(d)` | `Connect(d, click)` | `LinkDown`, `QuitWaiting`, `ClickPending`, `PromptOpen`, `TrustBusy` |
-| `Disconnect(a)` | `Disconnect(a, click)` | `QuitWaiting`, `ClickPending`, `PromptOpen`, `TrustBusy` (`LinkDown` can't hold: row 4 runs first) |
-| `CancelReconnect(p)` | `CancelReconnect(p)` | `QuitWaiting`, `ClickPending`; also `item_disabled` when `p` is not a listed Profile (no item) |
-| `CancelSignIn` | `CancelSignIn(click)` | `QuitWaiting` |
+| action (D6)          | effect when nothing blocks it | blocked by (closed) → `[]`                                                                         |
+| -------------------- | ----------------------------- | -------------------------------------------------------------------------------------------------- |
+| `Connect(d)`         | `Connect(d, click)`           | `LinkDown`, `QuitWaiting`, `ClickPending`, `PromptOpen`, `TrustBusy`                               |
+| `Disconnect(a)`      | `Disconnect(a, click)`        | `QuitWaiting`, `ClickPending`, `PromptOpen`, `TrustBusy` (`LinkDown` can't hold: row 4 runs first) |
+| `CancelReconnect(p)` | `CancelReconnect(p)`          | `QuitWaiting`, `ClickPending`; also `item_disabled` when `p` is not a listed Profile (no item)     |
+| `CancelSignIn`       | `CancelSignIn(click)`         | `QuitWaiting`                                                                                      |
 
 So:
 
@@ -367,18 +367,18 @@ New T11 rows (`ui_model::hotkey_tests::blocked_table`). This is a parametrized t
 action × blocking state, built through the model's own setters (`set_prompt_open`,
 `set_trust_busy`, `on_quit_answer(DisconnectAndQuit)`, a real pending click from `on_click`):
 
-| row | setup | expected |
-| --- | --- | --- |
+| row  | setup                                                                                   | expected                                                                                   |
+| ---- | --------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------ |
 | T11a | `AwaitingOtp(a)`, code dialog open (controller test with `OtpRequested` → dialog shown) | `tests/hotkey_flow.rs::press_during_code_dialog_disconnects`: a `Disconnect` frame for `a` |
-| T11b | `Connecting(a)` + password prompt open | `[]`, reason `prompt_open` |
-| T11c | `Idle` + password prompt open | `[]`, `prompt_open` |
-| T11d | `Idle` / `Connected(a)` each with `trust_busy` | `[]`, `trust_busy` |
-| T11e | `Idle` / `Connected(a)` each with a pending click | `[]`, `click_pending` |
-| T11f | `Idle` / `Connected(a)` / policy `Waiting(p)` / sign-in, each with a Quit waiting | `[]`, `quit_waiting` |
-| T11g | policy `Attempting(p)` + `trust_busy` | `[CancelReconnect(p)]` |
-| T11h | policy `Waiting(p)` + a pending click | `[]`, `click_pending` |
-| T11i | sign-in running (pending click) | `[CancelSignIn(click)]` |
-| T11j | policy `Waiting(p)` with `p` not listed | `[]`, `item_disabled` |
+| T11b | `Connecting(a)` + password prompt open                                                  | `[]`, reason `prompt_open`                                                                 |
+| T11c | `Idle` + password prompt open                                                           | `[]`, `prompt_open`                                                                        |
+| T11d | `Idle` / `Connected(a)` each with `trust_busy`                                          | `[]`, `trust_busy`                                                                         |
+| T11e | `Idle` / `Connected(a)` each with a pending click                                       | `[]`, `click_pending`                                                                      |
+| T11f | `Idle` / `Connected(a)` / policy `Waiting(p)` / sign-in, each with a Quit waiting       | `[]`, `quit_waiting`                                                                       |
+| T11g | policy `Attempting(p)` + `trust_busy`                                                   | `[CancelReconnect(p)]`                                                                     |
+| T11h | policy `Waiting(p)` + a pending click                                                   | `[]`, `click_pending`                                                                      |
+| T11i | sign-in running (pending click)                                                         | `[CancelSignIn(click)]`                                                                    |
+| T11j | policy `Waiting(p)` with `p` not listed                                                 | `[]`, `item_disabled`                                                                      |
 
 P5 now reads: `press while AwaitingOtp with the code dialog open | Disconnect(a) (the code dialog
 freezes nothing) | T11a`. Known limit: none (the behaviour matches §2).
@@ -390,16 +390,16 @@ freezes nothing) | T11a`. Known limit: none (the behaviour matches §2).
 - T30 `tests/build_config.rs::event_loop_has_no_default_menu`: the test parses
   `crates/agent/src/platform/macos.rs` with `syn` 2 (`features = ["full", "visit"]`; a new agent
   dev-dependency; `syn` 2.0.119 is already in `Cargo.lock`). In the body of the item `fn
-  event_loop` it visits every `ExprMethodCall`. It asserts exactly one call named
+event_loop` it visits every `ExprMethodCall`. It asserts exactly one call named
   `with_default_menu`, with one argument that is `Expr::Lit(LitBool(false))`, and that this call
   is in the receiver chain of the `.build()` call the function returns. Red cases built in the
   test from source strings parsed the same way: the call missing → fail; `with_default_menu(true)`
   → fail; `with_default_menu(x)` (not a literal) → fail; the call in a dead `let _ = …` statement
   outside the returned chain → fail.
 - P14: `⌘Q while recording | Reserved, the Agent keeps running | T1 (model) + T30 (setting) +
-  §11 QA (AppKit routing, Known limit 9)`.
+§11 QA (AppKit routing, Known limit 9)`.
 - DF2's new §11 text adds: `While recording, press ⌘Q → "Used by macOS — choose another", the
-  Agent keeps running. The same for ⌘H and ⌥⌘H.`
+Agent keeps running. The same for ⌘H and ⌥⌘H.`
 - Known limit 9 is added above.
 
 ### PF3 — F3: the platform error map is pure and tested (supersedes G5's test column and step 7)
@@ -417,21 +417,21 @@ freezes nothing) | T11a`. Known limit: none (the behaviour matches §2).
   combination anyway, and their own result decides the status. `sync_hotkey` logs nothing more
   and moves on: there is nothing to retry, since the crate has dropped or kept the Carbon ref,
   and a second unregister of the same ref fails the same way. Known limit 11 (added here): `11.
-  If macOS refuses an unregister, the old combination may stay registered until the Agent quits
-  (logged hotkey_unregister_failed).` (DF4 copies it.)
+If macOS refuses an unregister, the old combination may stay registered until the Agent quits
+(logged hotkey_unregister_failed).` (DF4 copies it.)
 - New test row T31 `platform::hotkey::tests::error_map` (macOS unit test, pure, no Carbon call):
 
-| input | expected |
-| --- | --- |
-| `(Register, AlreadyRegistered(HotKey::new(Some(Modifiers::META), Code::KeyK)))` | `Unavailable` |
-| `(Register, FailedToRegister(String::new()))` | `Unavailable` |
-| `(Start, OsError(io::Error::other("")))` | `ManagerFailed` |
-| `(Start, FailedToRegister(String::new()))` | `ManagerFailed` |
-| `(Unregister, FailedToUnRegister(hk))` | `UnregisterFailed` |
-| `(Register, OsError(io::Error::other("")))` | `Unavailable` (default arm) |
-| `(Register, FailedToUnRegister(hk))` | `Unavailable` (default arm) |
-| `(Register, FailedToWatchMediaKeyEvent)` | `Unavailable` (default arm) |
-| `(Register, HotKeyParseError(HotKeyParseError::EmptyToken(String::new())))` | `Unavailable` (default arm) |
+| input                                                                           | expected                    |
+| ------------------------------------------------------------------------------- | --------------------------- |
+| `(Register, AlreadyRegistered(HotKey::new(Some(Modifiers::META), Code::KeyK)))` | `Unavailable`               |
+| `(Register, FailedToRegister(String::new()))`                                   | `Unavailable`               |
+| `(Start, OsError(io::Error::other("")))`                                        | `ManagerFailed`             |
+| `(Start, FailedToRegister(String::new()))`                                      | `ManagerFailed`             |
+| `(Unregister, FailedToUnRegister(hk))`                                          | `UnregisterFailed`          |
+| `(Register, OsError(io::Error::other("")))`                                     | `Unavailable` (default arm) |
+| `(Register, FailedToUnRegister(hk))`                                            | `Unavailable` (default arm) |
+| `(Register, FailedToWatchMediaKeyEvent)`                                        | `Unavailable` (default arm) |
+| `(Register, HotKeyParseError(HotKeyParseError::EmptyToken(String::new())))`     | `Unavailable` (default arm) |
 
 - T32 `tests/hotkey_flow.rs::unregister_failure_still_registers_new`: the fake fails
   `unregister` → `hotkey_unregister_failed` is logged. A new `AppSettingsDone(s2)` still calls
@@ -459,14 +459,14 @@ job in flight implies recording is off, see the table).
 T19 gains the rows (`settings_model::hotkey_tests::refused_in_model`, a parametrized table over
 op × state):
 
-| op | state | expected |
-| --- | --- | --- |
-| `Record` | no snapshot / read-only / job in flight | `[]`, `recording == false` |
-| `Clear` | no snapshot / read-only / job in flight / nothing stored | `[]`, no `App(SetHotkey)` |
-| `Tried(s, Ok)` | recording, then `App(snapshot read-only)` arrives, then `Tried(s, Ok)` | `[]`, recording false, message = the read-only text |
-| `Tried(s, Ok)` | a job of its own in flight: reachable only when not recording, because `Clear` is not in `ends_recording`'s exceptions and ends the recording before its job is sent | covered by the `not recording` row below |
-| `Tried(s, Ok)` | not recording | `[]` |
-| each op | for each state above | view flag == `allowed(op)` (one assertion per pair) |
+| op             | state                                                                                                                                                                | expected                                            |
+| -------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------- |
+| `Record`       | no snapshot / read-only / job in flight                                                                                                                              | `[]`, `recording == false`                          |
+| `Clear`        | no snapshot / read-only / job in flight / nothing stored                                                                                                             | `[]`, no `App(SetHotkey)`                           |
+| `Tried(s, Ok)` | recording, then `App(snapshot read-only)` arrives, then `Tried(s, Ok)`                                                                                               | `[]`, recording false, message = the read-only text |
+| `Tried(s, Ok)` | a job of its own in flight: reachable only when not recording, because `Clear` is not in `ends_recording`'s exceptions and ends the recording before its job is sent | covered by the `not recording` row below            |
+| `Tried(s, Ok)` | not recording                                                                                                                                                        | `[]`                                                |
+| each op        | for each state above                                                                                                                                                 | view flag == `allowed(op)` (one assertion per pair) |
 
 ### PF5 — DF20: the exact final §2 text (task doc, orchestrator)
 
@@ -493,34 +493,34 @@ op × state):
 
 ### Test Table (plan fix rows)
 
-| source | test | red → green assertion | status |
-| --- | --- | --- | --- |
-| F1 | T11a–T11j (PF1) | as in PF1's table | planned |
-| F2 | T30 (PF2) | `syn` visit: one `with_default_menu(false)` in the returned chain; four red source strings fail | planned |
-| F3 | T31, T32 (PF3) | as in PF3's table | planned |
-| F4 | T19 `refused_in_model` (PF4) | as in PF4's table | planned |
-| N3 | T2 addition | `Key::Delete.words() == "Forward Delete"`, `glyph() == "⌦"` | planned |
+| source | test                         | red → green assertion                                                                           | status  |
+| ------ | ---------------------------- | ----------------------------------------------------------------------------------------------- | ------- |
+| F1     | T11a–T11j (PF1)              | as in PF1's table                                                                               | planned |
+| F2     | T30 (PF2)                    | `syn` visit: one `with_default_menu(false)` in the returned chain; four red source strings fail | planned |
+| F3     | T31, T32 (PF3)               | as in PF3's table                                                                               | planned |
+| F4     | T19 `refused_in_model` (PF4) | as in PF4's table                                                                               | planned |
+| N3     | T2 addition                  | `Key::Delete.words() == "Forward Delete"`, `glyph() == "⌦"`                                     | planned |
 
 ### Doc fixes (plan fix rows)
 
-| file:line | old | new |
-| --- | --- | --- |
-| DF4 (extends) | Known limits 2–8 | Known limits 2–11 of this plan (F5's text for 2 and 4, 9 from F2, 10 from N3, 11 from PF3) |
-| DF2 (extends) | — | add the ⌘Q / ⌘H / ⌥⌘H while-recording QA line (PF2) |
-| DF20 | the five-line list | PF5's exact text |
-| DF21 `crates/core/src/ui_model/mod.rs` module docs (the DF12 paragraph) | — | state the PF1 blocking table in prose: which items each `frozen_by` kind disables for the hotkey, and that the code dialog freezes nothing |
-| DF22 `crates/agent/Cargo.toml` `[dev-dependencies]` | — | `syn = { version = "2", default-features = false, features = ["full", "parsing", "visit"] }` with the comment `# tests/build_config.rs: parses platform/macos.rs (task 024 T30).` |
+| file:line                                                                                     | old                | new                                                                                                                                                                                                                                                                                                                                       |
+| --------------------------------------------------------------------------------------------- | ------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| DF4 (extends)                                                                                 | Known limits 2–8   | Known limits 2–11 of this plan (F5's text for 2 and 4, 9 from F2, 10 from N3, 11 from PF3)                                                                                                                                                                                                                                                |
+| DF2 (extends)                                                                                 | —                  | add the ⌘Q / ⌘H / ⌥⌘H while-recording QA line (PF2)                                                                                                                                                                                                                                                                                       |
+| DF20                                                                                          | the five-line list | PF5's exact text                                                                                                                                                                                                                                                                                                                          |
+| DF21 `crates/core/src/ui_model/mod.rs` module docs (the DF12 paragraph)                       | —                  | state the PF1 blocking table in prose: which items each `frozen_by` kind disables for the hotkey, and that the code dialog freezes nothing                                                                                                                                                                                                |
+| DF22 `Cargo.toml` `[workspace.dependencies]` + `crates/agent/Cargo.toml` `[dev-dependencies]` | —                  | workspace `Cargo.toml` `[workspace.dependencies]`: `syn = { version = "2", default-features = false, features = ["full", "parsing", "visit"] }`; `crates/agent/Cargo.toml` `[dev-dependencies]`: `syn.workspace = true` with the comment `# tests/build_config.rs: parses platform/macos.rs (task 024 T30).` (plan review r1 re-check G2) |
 
 ### Self-review (plan fix)
 
-| item | result | evidence |
-| --- | --- | --- |
-| 1 Guards and refusals | pass | G5 now has `map_error` with `_ => Unavailable` and T31's default-arm rows built from the crate's own variants. F4: Record / Clear / Save are refused in the handler by `allowed(op)`, which the view flags also use (T19 table). G6's allow-list is now PF1's table |
-| 2 Kinds | pass | `rg -n "fn frozen_by" -A18 crates/core/src/ui_model/mod.rs` → 5 kinds, all in PF1's table. `rg -n "set_prompt_open" crates/agent/src` → password prompt only, so the code dialog freezes nothing (PF1). `HotkeyError` is now `Unavailable`, `ManagerFailed`, `UnregisterFailed`; `Call` is `Start`, `Register`, `Unregister` |
-| 3 Locks | N/A — unchanged: no lock |
-| 4 Tests | pass | F1 → T11a–j; F2 → T30 with red source strings; F3 → T31, T32; F4 → T19 rows; N3 → T2 row. AC / §8 / §9b / §13 rows from the first self-review are unchanged |
-| 5 Known limits | pass | 9 (F2), 10 (N3), 11 (PF3) added and the Known limit 8 sentence (N2); DF4 now copies 2–11 |
-| 6 Siblings | pass | unchanged writers; the new `unregister` result is only read by `sync_hotkey` and `shutdown` (`rg -n "unregister" ` over the plan's agent paths: controller, platform/hotkey, the test fake) |
-| 7 Doc fixes | pass | DF20 exact text (PF5); DF21 for the ui_model docs (`rg -n "Task 022\|on_trusted_disconnect" crates/core/src/ui_model/mod.rs` → the paragraph DF12 extends); DF22 for the new dev-dependency; DF2/DF4 extended |
-| 8 Outbound order | N/A — no network call or job; T22 unchanged |
-| 9 Stale text | pass | D2 ruled (4283c42); step 7 and T30 now use PF2's literal and `syn` check; "while recording" used in D3 and Known limit 5 (N4) |
+| item                  | result                                      | evidence                                                                                                                                                                                                                                                                                                                     |
+| --------------------- | ------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1 Guards and refusals | pass                                        | G5 now has `map_error` with `_ => Unavailable` and T31's default-arm rows built from the crate's own variants. F4: Record / Clear / Save are refused in the handler by `allowed(op)`, which the view flags also use (T19 table). G6's allow-list is now PF1's table                                                          |
+| 2 Kinds               | pass                                        | `rg -n "fn frozen_by" -A18 crates/core/src/ui_model/mod.rs` → 5 kinds, all in PF1's table. `rg -n "set_prompt_open" crates/agent/src` → password prompt only, so the code dialog freezes nothing (PF1). `HotkeyError` is now `Unavailable`, `ManagerFailed`, `UnregisterFailed`; `Call` is `Start`, `Register`, `Unregister` |
+| 3 Locks               | N/A — unchanged: no lock                    |
+| 4 Tests               | pass                                        | F1 → T11a–j; F2 → T30 with red source strings; F3 → T31, T32; F4 → T19 rows; N3 → T2 row. AC / §8 / §9b / §13 rows from the first self-review are unchanged                                                                                                                                                                  |
+| 5 Known limits        | pass                                        | 9 (F2), 10 (N3), 11 (PF3) added and the Known limit 8 sentence (N2); DF4 now copies 2–11                                                                                                                                                                                                                                     |
+| 6 Siblings            | pass                                        | unchanged writers; the new `unregister` result is only read by `sync_hotkey` and `shutdown` (`rg -n "unregister" ` over the plan's agent paths: controller, platform/hotkey, the test fake)                                                                                                                                  |
+| 7 Doc fixes           | pass                                        | DF20 exact text (PF5); DF21 for the ui_model docs (`rg -n "Task 022\|on_trusted_disconnect" crates/core/src/ui_model/mod.rs` → the paragraph DF12 extends); DF22 for the new dev-dependency; DF2/DF4 extended                                                                                                                |
+| 8 Outbound order      | N/A — no network call or job; T22 unchanged |
+| 9 Stale text          | pass                                        | D2 ruled (4283c42); step 7 and T30 now use PF2's literal and `syn` check; "while recording" used in D3 and Known limit 5 (N4)                                                                                                                                                                                                |

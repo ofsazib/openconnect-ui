@@ -4,13 +4,14 @@ task: 024 · branch: task/024-global-hotkey-to-toggle-the-default-profile · sec
 
 ## Timeline
 
-| When             | Step | Agent (model, mode)                        | Result                         | Duration | Log                    | Commit  | Note                                                                                                                                           |
-| ---------------- | ---- | ------------------------------------------ | ------------------------------ | -------- | ---------------------- | ------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
-| 2026-11-30 17:28 | 0    | orchestrator                               | pre-flight OK                  |          |                        |         | worktree slot 1; 023 Merged to dev; no PR or branch for 024; doc on origin/dev                                                                 |
-| 2026-11-30 17:28 | 1    | orchestrator                               | branch cut, status In Progress |          |                        |         | from origin/dev bfc9f99                                                                                                                        |
-| 2026-11-30 17:39 | 2    | task-implementer (Opus, build, fresh)      | plan                           | 10m      | 024-log-plan.md        | aeeae54 | plan review: yes; D2 (reserved list ⌘Q etc. + no default menu) and D11 ADR 0011 flagged for the plan review                                    |
-| 2026-11-30 17:45 | 2    | task-reviewer (Opus, plan)                 | plan review: FAIL              | 4m       | 024-log-rev-r1-plan.md |         | F1–F4 normal; F5–F7 wording applied by orchestrator (F6 as DF20, applied to task doc after F1's outcome); D2a, D2b, DF1–DF4, ADR 0011 accepted |
-| 2026-11-30 17:45 | 2    | task-implementer (Opus, plan fix, resumed) | plan                           | 2m       | 024-log-plan.md        | a2770fd | PF1–PF5 for F1–F4 + DF20 final text; F1: code dialog does not freeze the menu → Disconnect; N2–N4 folded in                                    |
+| When             | Step | Agent (model, mode)                        | Result                                  | Duration | Log                     | Commit  | Note                                                                                                                                                          |
+| ---------------- | ---- | ------------------------------------------ | --------------------------------------- | -------- | ----------------------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 2026-11-30 17:28 | 0    | orchestrator                               | pre-flight OK                           |          |                         |         | worktree slot 1; 023 Merged to dev; no PR or branch for 024; doc on origin/dev                                                                                |
+| 2026-11-30 17:28 | 1    | orchestrator                               | branch cut, status In Progress          |          |                         |         | from origin/dev bfc9f99                                                                                                                                       |
+| 2026-11-30 17:39 | 2    | task-implementer (Opus, build, fresh)      | plan                                    | 10m      | 024-log-plan.md         | aeeae54 | plan review: yes; D2 (reserved list ⌘Q etc. + no default menu) and D11 ADR 0011 flagged for the plan review                                                   |
+| 2026-11-30 17:45 | 2    | task-reviewer (Opus, plan)                 | plan review: FAIL                       | 4m       | 024-log-rev-r1-plan.md  |         | F1–F4 normal; F5–F7 wording applied by orchestrator (F6 as DF20, applied to task doc after F1's outcome); D2a, D2b, DF1–DF4, ADR 0011 accepted                |
+| 2026-11-30 17:45 | 2    | task-implementer (Opus, plan fix, resumed) | plan                                    | 2m       | 024-log-plan.md         | a2770fd | PF1–PF5 for F1–F4 + DF20 final text; F1: code dialog does not freeze the menu → Disconnect; N2–N4 folded in                                                   |
+| 2026-11-30 17:48 | 2    | task-reviewer (Opus, plan, resumed)        | plan review: FAIL (fixes stated, build) | 2m       | 024-log-rev-r1-plan2.md |         | F1–F3 fixed, F4 partly (G1 normal: PF4 Save rule vs T19, fix stated); G2 wording applied (DF22 workspace dep); task doc DF1–DF4, DF20 applied by orchestrator |
 
 ## Decisions
 
@@ -18,6 +19,8 @@ task: 024 · branch: task/024-global-hotkey-to-toggle-the-default-profile · sec
 - 2026-11-30 17:28 — plan review: yes — trigger item fired: estimate 3 (≥ 3)
 - 2026-11-30 17:28 — no targeted security pass — no outbound call, no stored secret, no guard added or changed (a system shortcut triggering existing connect/disconnect paths)
 - 2026-11-30 17:45 — plan review notes N1–N4 — accept (reviewer: product choice / wording); N2, N3, N4 passed to the implementer for the plan fix
+- 2026-11-30 17:48 — second plan review FAIL not escalated — G1 has a stated fix and needs no decision; build goes on with `plan review: fix <log2>, then build`; round-1 code review checks G1 by id
+- 2026-11-30 17:48 — plan note N5 (one builder chain for T30) — accept, passed to the implementer
 
 ## Related logs
 

@@ -5,3 +5,4 @@ pr:
 | 1     | task-implementer | Opus  | build (plan)     | plan   | 206,683 | 50        | 10m 19s  |
 | 1     | task-reviewer    | Opus  | plan             | FAIL   | 80,592  | 17        | 3m 47s   |
 | 1     | task-implementer | Opus  | build (plan fix) | plan   | 228,435 | 11        | 2m 11s   |
+| 1     | task-reviewer    | Opus  | plan (re-check)  | FAIL   | 100,313 | 9         | 1m 30s   |
