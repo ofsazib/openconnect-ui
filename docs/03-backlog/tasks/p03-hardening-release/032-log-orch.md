@@ -33,6 +33,8 @@ task: 032 · branch: task/032-kill-switch-that-blocks-traffic-outside-the-tunnel
 | 2026-11-30 15:50 | 4    | orchestrator                                 | pre-review: merge-dev; merged origin/dev (conflicts resolved) |          |                           | 9a220a1 | 027 merged: Cargo, agent controller, core settings_model/ui_model, architecture.md, known-failures; merged tree fails `cargo check` (E0004, settings_model/mod.rs:879 match misses SetKillSwitch/SetAllowLan) |
 | 2026-11-30 15:58 | 4    | task-implementer (Opus, fix, fresh)          | green (known KF-003, KF-005)                                  | 8m       | 032-log-imp-r3b.md        | fdfb4ea | post-merge: sheet_passes refuses the toggles; too_many_lines helpers; notify table gains KillSwitchFailed (pre-merge 032 defect); KF-011 cross-ref                                                            |
 | 2026-11-30 15:58 | 4    | orchestrator                                 | pre-review: continue; reviewer spawned                        |          |                           | c7dff51 | round 3 full: fresh normal reviewer                                                                                                                                                                           |
+| 2026-11-30 16:08 | 4    | task-reviewer (Opus, normal)                 | FAIL                                                          | pending  | 032-log-rev-r3.md         |         | r2 F1 fixed (T45, T29 3/3 under load); merge with 027 checked; F1 pf_tests `soon()` 5 s deadline on unwarmed fresh scripts (runner_fixed_argv_stdin_env, boot_id_runner) times out under load                 |
+| 2026-11-30 16:08 | 5    | orchestrator                                 | status Changes Requested                                      |          |                           |         | round 4: full, approach: change, fresh implementer                                                                                                                                                            |
 
 ## Decisions
 
@@ -67,6 +69,9 @@ task: 032 · branch: task/032-kill-switch-that-blocks-traffic-outside-the-tunnel
 - 2026-11-30 15:50 — merge conflicts resolved keep-both: controller match arms, SettingsView fields, ui_model fields, action.rs write list (`traffic` and `kill_switch_off` both), architecture.md Data list (027's `history.jsonl` row kept under `settings.toml` for its "same directory", ours after it)
 - 2026-11-30 15:50 — known-failures.md id clash with 027's KF-006: 032's rows renumbered KF-006→KF-007, KF-007→KF-008, KF-008→KF-009, KF-009→KF-010, KF-010→KF-011, KF-011→KF-012 (earlier logs keep the old ids; append-only)
 - 2026-11-30 15:50 — Final runs (Sonnet) skipped: the merged tree doesn't compile, so it can only return blocked; went straight to the build implementer with the failing command (fresh Opus: the round-3 implementer is gone after the session restart)
+- 2026-11-30 16:08 — round 4 size full, approach: change: r3 F1 is the same class as r2 F1 (a wait shorter than the budget of the work it waits on), so a patch for the new shape is not enough; fresh Opus implementer (same-class rule); the fix must close the class across the helper's test waits (a shared helper or constant), not only pf_tests
+- 2026-11-30 16:08 — note (r3) `make security` exit 1 from gitleaks' commit scan of task/030 commits 16d8f7b, 1dbdc1a (not in HEAD or origin/dev; the scan walks every ref of the shared repo); this branch scanned alone is clean: defer → needs a task (030's commits or the scan's ref scope)
+- 2026-11-30 16:08 — note (r3) T30 uninstall now installs once, bootout-before-flush asserted once: accept — the order is still asserted
 
 ## Related logs
 
