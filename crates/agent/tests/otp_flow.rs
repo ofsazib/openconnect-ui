@@ -11,6 +11,8 @@
 #[path = "support/fake_helper.rs"]
 #[allow(dead_code, reason = "this binary uses a part of the fake Helper")]
 mod fake_helper;
+#[path = "support/hotkeys.rs"]
+mod hotkeys;
 #[path = "support/launcher.rs"]
 #[allow(
     dead_code,
@@ -157,6 +159,7 @@ fn harness(initial: TunnelState) -> H {
         wifi_timeout: std::time::Duration::from_secs(2),
         location: wifi::no_location(),
         history: agent::runtime::history_worker::HistoryDeps::none(),
+        hotkeys: hotkeys::FakeHotkeys::new().boxed(),
     })
     .unwrap();
     let mut h = H {

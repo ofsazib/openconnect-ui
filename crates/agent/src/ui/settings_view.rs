@@ -12,7 +12,8 @@
 //! `Profiles` and `History`. On `Profiles` the General section is drawn first, above the banner
 //! and the Profile list: the Open at login checkbox, its status note, the Open Login Items…
 //! button (approval pending only) and the inline error (task 021); then the Connect on launch
-//! checkbox, its `Connects <name> when the app starts` note and its inline error (task 022). The
+//! checkbox, its `Connects <name> when the app starts` note and its inline error (task 022); then
+//! the `Toggle VPN shortcut` recorder, its `Clear` and its message (task 024). The
 //! Default Profile's list row has a `★` label before it, with the AccessKit label `default`; the
 //! editor's `Make Default` button follows `Save` / `Revert`.
 //!
@@ -56,9 +57,9 @@
 use egui::{Button, Id, Key, Modal, Panel, Response, RichText, ScrollArea, TextEdit, Ui};
 use ocui_core::profile::{Auth, DnsMode, Protocol, RoutingMode};
 use ocui_core::settings_model::{
-    DnsList, FormEdit, FormField, GeneralView, HistoryMsg, HistoryView, ImportEdit, ImportMsg,
-    ImportView, LaunchView, PromptChoice, RouteList, Secret, SettingsMsg, SettingsTab,
-    SettingsView, Text, TrustedMsg, TrustedView, text,
+    DnsList, FormEdit, FormField, GeneralView, HistoryMsg, HistoryView, HotkeyMsg, HotkeyView,
+    ImportEdit, ImportMsg, ImportView, LaunchView, PromptChoice, RouteList, Secret, SettingsMsg,
+    SettingsTab, SettingsView, Text, TrustedMsg, TrustedView, text,
 };
 
 /// The window title.
@@ -278,7 +279,13 @@ fn clear_confirm(ui: &mut Ui, h: &HistoryView, out: &mut Vec<SettingsMsg>) {
 }
 
 /// The General section: `Open at login`, its note, `Open Login Items…` and the inline error.
-fn general(ui: &mut Ui, g: &GeneralView, launch: &LaunchView, out: &mut Vec<SettingsMsg>) {
+fn general(
+    ui: &mut Ui,
+    g: &GeneralView,
+    launch: &LaunchView,
+    hotkey: &HotkeyView,
+    out: &mut Vec<SettingsMsg>,
+) {
     ui.heading(text::GENERAL);
     let mut on = g.checked;
     if ui
@@ -311,6 +318,42 @@ fn general(ui: &mut Ui, g: &GeneralView, launch: &LaunchView, out: &mut Vec<Sett
     }
     if let Some(error) = &launch.error {
         ui.label(RichText::new(error).color(ui.visuals().error_fg_color));
+    }
+    recorder(ui, hotkey, out);
+}
+
+/// The `Toggle VPN shortcut` recorder (task 024): the label, the field (a button: click to
+/// record; AccessKit label `Toggle VPN shortcut`, value the stored shortcut in words), `Clear`
+/// (AccessKit label `Clear shortcut`) and the message.
+fn recorder(ui: &mut Ui, view: &HotkeyView, out: &mut Vec<SettingsMsg>) {
+    use ocui_core::settings_model::hotkey::{CLEAR, CLEAR_LABEL, LABEL};
+    ui.horizontal(|ui| {
+        let l = ui.label(LABEL);
+        let field = ui
+            .add_enabled(
+                view.record_enabled,
+                Button::selectable(view.recording, view.field.as_str()),
+            )
+            .labelled_by(l.id);
+        let value = view.accessible_value.clone();
+        ui.ctx().accesskit_node_builder(field.id, |b| {
+            b.set_label(LABEL);
+            if let Some(v) = value {
+                b.set_value(v);
+            }
+        });
+        if field.clicked() {
+            out.push(SettingsMsg::Hotkey(HotkeyMsg::Record));
+        }
+        let clear = ui.add_enabled(view.clear_enabled, Button::new(CLEAR));
+        ui.ctx()
+            .accesskit_node_builder(clear.id, |b| b.set_label(CLEAR_LABEL));
+        if clear.clicked() {
+            out.push(SettingsMsg::Hotkey(HotkeyMsg::Clear));
+        }
+    });
+    if let Some(m) = &view.message {
+        ui.label(RichText::new(m).color(ui.visuals().error_fg_color));
     }
 }
 
@@ -1113,8 +1156,9 @@ pub fn draw(ui: &mut Ui, view: &SettingsView, form: FormEdit<'_>) -> Vec<Setting
         clear_confirm(ui, &view.history, &mut out);
         return out;
     }
-    Panel::top("settings_general")
-        .show(ui, |ui| general(ui, &view.general, &view.launch, &mut out));
+    Panel::top("settings_general").show(ui, |ui| {
+        general(ui, &view.general, &view.launch, &view.hotkey, &mut out);
+    });
     Panel::top("settings_trusted").show(ui, |ui| trusted(ui, &view.trusted, &mut out));
     if let Some(banner) = &view.banner {
         Panel::top("settings_banner").show(ui, |ui| {
@@ -1265,6 +1309,7 @@ mod tests {
                             | SettingsEffect::RequestLocation
                             | SettingsEffect::ReadCurrentSsid
                             | SettingsEffect::OpenPrivacySettings
+                            | SettingsEffect::TryHotkey(_)
                     )));
                 }
             },
@@ -1991,6 +2036,65 @@ mod tests {
             }
         });
         h.run();
+    }
+
+    /// Task 024 T27: the recorder is labelled, reads the stored shortcut in words, is a
+    /// focusable button, and its texts (every key's glyph and the messages) have glyphs.
+    #[test]
+    fn hotkey_recorder_accessible() {
+        use ocui_core::hotkey::{Key, Modifiers, Refusal, Shortcut};
+        use ocui_core::settings_model::hotkey::{
+            CLEAR, CLEAR_LABEL, EMPTY_TEXT, LABEL, RECORDING_TEXT,
+        };
+        let s = Shortcut::parse("ctrl+alt+cmd+KeyV").unwrap();
+        let mut h = harness(with_app(
+            ocui_core::settings::AppSettings::default().with_hotkey(Some(s)),
+        ));
+        h.run();
+        let node = h.get_by_label(LABEL);
+        let ak = node.accesskit_node();
+        assert_eq!(ak.role(), egui::accesskit::Role::Button);
+        assert_eq!(ak.value().as_deref(), Some("Control Option Command V"));
+        assert!(h.query_by_label(CLEAR_LABEL).is_some());
+        assert_eq!(h.state().state.view().hotkey.field, "Ctrl+Opt+Cmd+V");
+        // Keyboard-reachable: focused, then Space presses it (Record).
+        h.get_by_label(LABEL).focus();
+        h.run();
+        assert!(h.get_by_label(LABEL).accesskit_node().is_focused());
+        h.key_press(egui::Key::Space);
+        h.run();
+        assert!(
+            h.state()
+                .sent
+                .contains(&SettingsMsg::Hotkey(HotkeyMsg::Record))
+        );
+        assert_eq!(h.state().state.view().hotkey.field, RECORDING_TEXT);
+        let h = harness(with_app(ocui_core::settings::AppSettings::default()));
+        assert_eq!(h.state().state.view().hotkey.field, EMPTY_TEXT);
+        assert_eq!(h.get_by_label(LABEL).accesskit_node().value(), None);
+        let mut texts: Vec<String> = [LABEL, CLEAR, CLEAR_LABEL, EMPTY_TEXT, RECORDING_TEXT]
+            .map(str::to_owned)
+            .to_vec();
+        for r in [
+            Refusal::NoModifier,
+            Refusal::OnlyShift,
+            Refusal::Reserved,
+            Refusal::UnsupportedKey,
+            Refusal::Unavailable,
+        ] {
+            texts.push(r.text().to_owned());
+        }
+        for k in Key::ALL {
+            let all = Shortcut::new(Modifiers::new(true, true, true, true), k).unwrap();
+            texts.push(all.label());
+            texts.push(all.words());
+        }
+        let mut g = Harness::new_ui(|ui| {
+            for t in &texts {
+                ui.label(t);
+            }
+        });
+        g.run();
     }
 
     /// The window over Work and Home, Work selected, with `app` as the app settings.

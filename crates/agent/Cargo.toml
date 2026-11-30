@@ -33,6 +33,8 @@ accesskit_winit.workspace = true
 block2.workspace = true
 core-foundation.workspace = true
 exacl.workspace = true
+# platform::hotkey (task 024, ADR 0011): the toggle shortcut through Carbon RegisterEventHotKey.
+global-hotkey.workspace = true
 # platform::ifstats: getifaddrs / if_data (task 027, ADR 0009).
 libc.workspace = true
 # platform::files: the cancelled-drop marker's open flags (O_NOFOLLOW, O_NONBLOCK; task 010 r2 F1).
@@ -66,6 +68,8 @@ ocui-core = { workspace = true, features = ["test-builders"] }
 egui_kittest.workspace = true
 ocui-test-support.workspace = true
 serde_json.workspace = true
+# tests/build_config.rs: parses platform/macos.rs (task 024 T30).
+syn.workspace = true
 tempfile.workspace = true
 toml.workspace = true
 tracing-subscriber.workspace = true

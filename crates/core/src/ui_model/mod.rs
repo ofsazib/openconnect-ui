@@ -40,6 +40,21 @@
 //!
 //! A Profile is active only when its id equals the Tunnel state's id (`Connecting`,
 //! `AwaitingOtp`, `Connected`; for `Disconnecting`, which carries no id, the last active id); never by name.
+//! The global hotkey (task 024). [`UiModel::on_hotkey`] runs the toggle rule
+//! ([`crate::hotkey::toggle`]) over the model's own state (the Default Profile resolved against
+//! the listed Profiles, the link, the Reconnect policy's view, the running sign-in) and runs the
+//! action as the click of its menu item: `Connect(d)` and `CancelReconnect(p)` → the item of
+//! that Profile, `Disconnect(a)` → `a`'s item (or `Disconnect` when `a` is not listed),
+//! `CancelSignIn` → `Cancel sign-in`. So a press does what that click does, and nothing while
+//! that item is disabled (Connect and Disconnect while a click is pending, the password prompt
+//! or the trust flow is open, or a Quit waits; `Cancel reconnect` while a click is pending or a
+//! Quit waits; `Cancel sign-in` while a Quit waits). The one-time code dialog disables nothing.
+//! `NoDefault` shows the disabled `hotkey_note` item ([`MenuId::HotkeyNote`],
+//! `No default Profile`) after the status, traffic and save-note items for 5 s
+//! ([`HOTKEY_NOTE_FOR`]); its end is one of [`UiModel::next_deadline`]'s instants.
+//! [`UiModel::set_hotkey`] sets the stored shortcut; [`View::hint`] names the Default Profile's
+//! item and the shortcut while both are set and the Default Profile is listed.
+//!
 //! Profile items: all disabled while `Starting`, `Down`, a click is pending, a Quit waits, or the
 //! password prompt is open (task 012), or the trust flow is open (task 013,
 //! [`UiModel::set_trust_busy`]);
@@ -150,6 +165,8 @@ pub mod view;
 #[cfg(test)]
 mod default_tests;
 #[cfg(test)]
+mod hotkey_tests;
+#[cfg(test)]
 mod kill_switch_tests;
 #[cfg(test)]
 mod prompt_tests;
@@ -169,6 +186,7 @@ pub use text::{HELPER_DOWN_TEXT, Notice, anchor, reason_text, save_note_text, up
 pub use view::{AnimFrame, IconKind, ItemSpec, View};
 
 use crate::credentials::CredentialError;
+use crate::hotkey::{PolicyPhase, Shortcut, ToggleAction, ToggleInput, TunnelPhase, toggle};
 use crate::ipc::{ExitReason, TunnelState};
 use crate::killswitch::KillSwitchStatus;
 use crate::profile::{Auth, Profile, ProfileId, ProfileName};
@@ -186,6 +204,10 @@ pub const ANIM_STEP: Duration = Duration::from_millis(500);
 pub const UPTIME_STEP: Duration = Duration::from_secs(60);
 /// The reconnect countdown's step.
 pub const COUNTDOWN_STEP: Duration = Duration::from_secs(1);
+/// How long the `No default Profile` note of a hotkey press stays (task 024).
+pub const HOTKEY_NOTE_FOR: Duration = Duration::from_secs(5);
+/// The hotkey note's text (task 024).
+pub const NO_DEFAULT_PROFILE: &str = "No default Profile";
 
 /// The placeholder label with zero Profiles.
 pub const NO_PROFILES: &str = "No Profiles — open Settings…";
@@ -458,6 +480,8 @@ pub struct UiModel {
     trusted: Option<Ssid>,
     kill_switch: KillSwitchStatus,
     traffic: Option<CounterLine>,
+    hotkey: Option<Shortcut>,
+    hotkey_note: Option<Instant>,
 }
 
 impl UiModel {
@@ -488,6 +512,8 @@ impl UiModel {
             trusted: None,
             kill_switch: KillSwitchStatus::Inactive,
             traffic: None,
+            hotkey: None,
+            hotkey_note: None,
         };
         model.set_profiles(profiles, unreadable);
         model
@@ -551,6 +577,47 @@ impl UiModel {
     /// Sets the Default Profile the items mark with `★` (task 022).
     pub const fn set_default(&mut self, default: Option<ProfileId>) {
         self.default = default;
+    }
+
+    /// The stored toggle shortcut (task 024): the menu shows it as the Default Profile's
+    /// key-equivalent hint ([`View::hint`]).
+    pub const fn set_hotkey(&mut self, hotkey: Option<Shortcut>) {
+        self.hotkey = hotkey;
+    }
+
+    /// The Default Profile when it names a listed Profile.
+    fn resolved_default(&self) -> Option<ProfileId> {
+        self.default
+            .filter(|d| self.profiles.iter().any(|p| p.id == *d))
+    }
+
+    /// One accepted hotkey press (task 024): the toggle rule over this model's state
+    /// ([`crate::hotkey::toggle`]), run as the menu click the matching item would get, so it
+    /// does what that click does and nothing while that item is disabled. `NoDefault` shows the
+    /// `No default Profile` note until `now + 5 s`. Returns the action and its effects.
+    pub fn on_hotkey(&mut self, now: Instant) -> (ToggleAction, Vec<Effect>) {
+        let action = toggle(ToggleInput {
+            default: self.resolved_default(),
+            tunnel: TunnelPhase::of(&self.link),
+            policy: PolicyPhase::of(self.reconnect),
+            signing_in: self.signing_in.is_some(),
+        });
+        let effects = match action {
+            ToggleAction::NoDefault => {
+                self.hotkey_note = Some(now + HOTKEY_NOTE_FOR);
+                Vec::new()
+            }
+            ToggleAction::CancelSignIn => self.on_click(MenuId::CancelSignIn, now),
+            ToggleAction::CancelReconnect(p) | ToggleAction::Connect(p) => {
+                self.on_click(MenuId::Profile(p), now)
+            }
+            ToggleAction::Disconnect(a) if self.name(a).is_some() => {
+                self.on_click(MenuId::Profile(a), now)
+            }
+            ToggleAction::Disconnect(_) => self.on_click(MenuId::Disconnect, now),
+            ToggleAction::Nothing(_) => Vec::new(),
+        };
+        (action, effects)
     }
 
     /// The launch connect of Profile `p` (task 022): the click of its item, only while the link
@@ -1023,7 +1090,11 @@ impl UiModel {
             MenuId::Quit if self.tunnel_up() => vec![Effect::AskQuit],
             MenuId::Quit => vec![Effect::Exit(0)],
             MenuId::Settings => vec![Effect::OpenSettings],
-            MenuId::Status | MenuId::Traffic | MenuId::Note | MenuId::NoProfiles => Vec::new(),
+            MenuId::Status
+            | MenuId::Traffic
+            | MenuId::Note
+            | MenuId::HotkeyNote
+            | MenuId::NoProfiles => Vec::new(),
         }
     }
 
@@ -1122,7 +1193,7 @@ impl UiModel {
 
     /// The next time the view or a deadline changes after `now`: the uptime step (while
     /// `Connected`), the animation step (while `Connecting`), the Quit deadline, the tray deadline
-    /// (while `Starting`).
+    /// (while `Starting`), the reconnect countdown step and the hotkey note's end (task 024).
     #[must_use]
     pub fn next_deadline(&self, now: Instant) -> Option<Instant> {
         let step = |start: Instant, unit: Duration| {
@@ -1150,7 +1221,8 @@ impl UiModel {
             }
             _ => None,
         };
-        [uptime, anim, self.quitting, tray, countdown]
+        let note = self.hotkey_note.filter(|t| *t > now);
+        [uptime, anim, self.quitting, tray, countdown, note]
             .into_iter()
             .flatten()
             .min()
@@ -1320,7 +1392,7 @@ impl UiModel {
 
     /// The menu's head before the first separator: the status line, then `Traffic`, the note,
     /// `Cancel sign-in` and `Turn Off Kill Switch`, each only while its condition holds.
-    fn head_items(&self, status: &str) -> Vec<ItemSpec> {
+    fn head_items(&self, status: &str, now: Instant) -> Vec<ItemSpec> {
         let mut items = vec![ItemSpec::item(
             MenuId::Status,
             status.to_owned(),
@@ -1334,6 +1406,14 @@ impl UiModel {
             items.push(ItemSpec::item(
                 MenuId::Note,
                 save_note_text(e),
+                false,
+                false,
+            ));
+        }
+        if self.hotkey_note.is_some_and(|until| now < until) {
+            items.push(ItemSpec::item(
+                MenuId::HotkeyNote,
+                NO_DEFAULT_PROFILE,
                 false,
                 false,
             ));
@@ -1366,7 +1446,7 @@ impl UiModel {
         } else {
             AnimFrame::A
         };
-        let mut items = self.head_items(&status);
+        let mut items = self.head_items(&status, now);
         items.push(ItemSpec::Separator);
         let active = self.active();
         let frozen = self.frozen_by().is_some();
@@ -1424,11 +1504,16 @@ impl UiModel {
             ItemSpec::item(MenuId::ViewLogs, "View logs", true, false),
             ItemSpec::item(MenuId::Quit, "Quit", true, false),
         ]);
+        let hint = self
+            .resolved_default()
+            .zip(self.hotkey)
+            .map(|(d, s)| (MenuId::Profile(d), s));
         View {
             icon,
             frame,
             status,
             items,
+            hint,
         }
     }
 }

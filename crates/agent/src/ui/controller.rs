@@ -119,6 +119,20 @@
 //! request's arrival. Every Tunnel state reaches the auto-answer state before the Reconnect
 //! policy driver, so an attempt whose request ended is disarmed (its task sends nothing) before
 //! the driver can start another connect; the Helper going down and Quit disarm it too.
+//!
+//! Task 024 (the global hotkey): each `UiMsg::HotkeyPressed` (sent by the tray's hotkey handler
+//! on the main thread) goes through the 500 ms [`Debounce`] first. While the Settings window's
+//! recorder records, an accepted press is the stored shortcut typed into the recorder (`Key`),
+//! not a toggle. Otherwise [`UiModel::on_hotkey`] gives the toggle rule's action and its menu
+//! click's effects, which run like a menu click's; it is logged `hotkey_pressed` with the action
+//! tag, or `hotkey_skipped` with the action and `reason` (the `TrustedSkip` kind, or
+//! `item_disabled`) when the item was disabled. `SettingsEffect::TryHotkey` runs
+//! [`Hotkeys::probe`] on the main thread and answers `Hotkey(Tried(_, _))`. At the end of every
+//! handled message (and so at the first `Tick`: the registration at launch) `sync_hotkey`
+//! registers the wanted shortcut: none while the recorder records, else the stored one; on a
+//! change it unregisters the previous one first; a failure is `HotkeyStatus::Unavailable` and is
+//! not retried until the wanted value changes. Each status change, and the status when the
+//! window opens, goes to the Settings window. [`Controller::shutdown`] unregisters it.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -127,6 +141,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use anyhow::{Context, Result};
 use ocui_core::credentials::CredentialStore;
 use ocui_core::history::{Tracker, TrackerEffect, UserStep};
+use ocui_core::hotkey::ToggleAction;
+use ocui_core::hotkey::{Debounce, HotkeyStatus, Hotkeys, RecordInput, Shortcut};
 use ocui_core::ipc::{OtpLabel, SocketPath, TunnelState};
 use ocui_core::launch::{Decision, LaunchRule, Skip};
 use ocui_core::login_item::LoginItem;
@@ -139,8 +155,8 @@ use ocui_core::password_prompt::{PromptEffect, PromptState, PromptView};
 use ocui_core::profile::{Auth, ConnectKind, Profile, ProfileId, SsoProfile, connect_kind};
 use ocui_core::reconnect::RandomSource;
 use ocui_core::settings_model::{
-    AppSnapshot, FormEdit, HistoryMsg, ImportMsg, Job, JobResult, Outcome, Secret, SettingsEffect,
-    SettingsMsg, SettingsState, SettingsView,
+    AppSnapshot, FormEdit, HistoryMsg, HotkeyMsg, ImportMsg, Job, JobResult, Outcome, Secret,
+    SettingsEffect, SettingsMsg, SettingsState, SettingsView,
 };
 use ocui_core::settings_model::{CurrentSsid, CurrentSsidError};
 use ocui_core::trust::{LocationAccess, LocationAuth, SsidRead, TrustReport, WifiInfo};
@@ -148,7 +164,7 @@ use ocui_core::trust_model::{
     MismatchChoice, PinResult, Route, TrustEffect, TrustInput, TrustModel, TrustView, route,
 };
 use ocui_core::ui_model::{
-    ClickId, ConnectOutcome, Effect, MenuId, ProfileEntry, QuitChoice, UiModel, View,
+    ClickId, ConnectOutcome, Effect, MenuId, ProfileEntry, QuitChoice, TrustedSkip, UiModel, View,
 };
 use tokio::runtime::Runtime;
 use tokio::sync::watch;
@@ -278,6 +294,8 @@ pub struct ControllerDeps<C: Clock> {
     /// The traffic counters' and the connection history's I/O (task 027; the macOS adapters
     /// and the data directory in the app, [`HistoryDeps::none`] in tests that don't use it).
     pub history: HistoryDeps,
+    /// The global hotkey (task 024; main thread; `MacHotkeys` in the app, a fake in tests).
+    pub hotkeys: Box<dyn Hotkeys>,
 }
 
 /// The click outcome a probe's end stands for: a Server fingerprint to trust is `AwaitingTrust`.
@@ -338,6 +356,11 @@ pub struct Controller {
     auth: Option<LocationAuth>,
     tracker: Tracker,
     history: Option<HistoryWorker>,
+    hotkeys: Box<dyn Hotkeys>,
+    hotkey_synced: bool,
+    hotkey_wanted: Option<Shortcut>,
+    hotkey_status: HotkeyStatus,
+    debounce: Debounce,
 }
 
 /// Starts the history worker (task 027) and queues its start-up prune (it creates a missing
@@ -460,6 +483,7 @@ impl Controller {
         let entries = deps.profiles.iter().map(ProfileEntry::of).collect();
         let mut model = UiModel::new(entries, deps.profiles_unreadable, deps.now);
         model.set_default(deps.app_settings.settings.default_profile());
+        model.set_hotkey(deps.app_settings.settings.hotkey());
         let launch = launch_rule(&deps.app_settings, &deps.profiles, deps.now);
         Ok(Self {
             history: Some(spawn_history(deps.history, &deps.sink)?),
@@ -503,6 +527,11 @@ impl Controller {
             location: deps.location,
             auth: None,
             tracker: Tracker::new(),
+            hotkeys: deps.hotkeys,
+            hotkey_synced: false,
+            hotkey_wanted: None,
+            hotkey_status: HotkeyStatus::None,
+            debounce: Debounce::new(),
         })
     }
 
@@ -643,6 +672,7 @@ impl Controller {
     /// Returns no menu effect.
     fn on_app_settings(&mut self, snapshot: Box<AppSnapshot>) -> Vec<Effect> {
         self.model.set_default(snapshot.settings.default_profile());
+        self.model.set_hotkey(snapshot.settings.hotkey());
         let (old, new) = (&self.app.settings, &snapshot.settings);
         if old.trusted() != new.trusted()
             || old.disconnect_on_trusted() != new.disconnect_on_trusted()
@@ -760,6 +790,7 @@ impl Controller {
                 self.run_otp(fx, now);
                 Vec::new()
             }
+            UiMsg::HotkeyPressed => self.on_hotkey(now),
         };
         let control = self.run(effects, now, wall_now);
         if control == Control::Continue {
@@ -767,7 +798,89 @@ impl Controller {
         }
         self.model.set_prompt_open(self.prompt.profile());
         self.model.set_traffic(self.tracker.traffic());
+        if control == Control::Continue {
+            self.sync_hotkey();
+        }
         control
+    }
+
+    /// Whether the Settings window's shortcut recorder records (task 024): the tray then reads
+    /// that window's key events itself.
+    #[must_use]
+    pub fn hotkey_recording(&self) -> bool {
+        self.settings
+            .as_ref()
+            .is_some_and(SettingsState::hotkey_recording)
+    }
+
+    /// A press of the toggle shortcut (task 024; module docs).
+    fn on_hotkey(&mut self, now: Instant) -> Vec<Effect> {
+        if !self.debounce.accept(now) {
+            tracing::debug!(event = "hotkey_debounced");
+            return Vec::new();
+        }
+        if self.hotkey_recording() {
+            if let Some(s) = self.app.settings.hotkey() {
+                let input = RecordInput::Combo {
+                    mods: s.mods(),
+                    key: s.key(),
+                };
+                self.settings_update(SettingsMsg::Hotkey(HotkeyMsg::Key(input)));
+            }
+            return Vec::new();
+        }
+        let (action, effects) = self.model.on_hotkey(now);
+        if effects.is_empty()
+            && !matches!(action, ToggleAction::NoDefault | ToggleAction::Nothing(_))
+        {
+            let reason = self
+                .model
+                .frozen_by()
+                .map_or("item_disabled", TrustedSkip::kind);
+            tracing::info!(event = "hotkey_skipped", action = action.tag(), reason);
+        } else {
+            tracing::info!(event = "hotkey_pressed", action = action.tag());
+        }
+        effects
+    }
+
+    /// The wanted registration (task 024): none while the recorder records, else the stored
+    /// shortcut. When it differs from the last one attempted, the current one is unregistered
+    /// and the wanted one registered; a failure sets `Unavailable` and is not retried until the
+    /// wanted value changes. Each status change goes to the open Settings window.
+    fn sync_hotkey(&mut self) {
+        let wanted = if self.hotkey_recording() {
+            None
+        } else {
+            self.app.settings.hotkey()
+        };
+        if self.hotkey_synced && self.hotkey_wanted == wanted {
+            return;
+        }
+        if matches!(self.hotkey_status, HotkeyStatus::Registered(_)) {
+            // The adapter logs a refused unregister and empties its slot either way.
+            let _ = self.hotkeys.unregister();
+            tracing::info!(event = "hotkey_unregistered");
+        }
+        self.hotkey_synced = true;
+        self.hotkey_wanted = wanted;
+        let status = match wanted {
+            None => HotkeyStatus::None,
+            Some(s) => match self.hotkeys.register(s) {
+                Ok(()) => {
+                    tracing::info!(event = "hotkey_registered", shortcut = %s);
+                    HotkeyStatus::Registered(s)
+                }
+                Err(e) => {
+                    tracing::warn!(event = "hotkey_register_failed", kind = e.kind());
+                    HotkeyStatus::Unavailable(s)
+                }
+            },
+        };
+        if status != self.hotkey_status {
+            self.hotkey_status = status;
+            self.settings_update(SettingsMsg::Hotkey(HotkeyMsg::Status(status)));
+        }
     }
 
     /// A Tunnel state: to the auto-answer state (task 019), the session tracker (task 027), the
@@ -1059,6 +1172,8 @@ impl Controller {
             if let Some(auth) = self.auth {
                 self.settings_update(SettingsMsg::Location(auth));
             }
+            let status = self.hotkey_status;
+            self.settings_update(SettingsMsg::Hotkey(HotkeyMsg::Status(status)));
             self.run_settings(effects);
         }
         if self.settings.is_some() {
@@ -1111,6 +1226,13 @@ impl Controller {
                     if !self.location.open_settings() {
                         tracing::warn!(event = "privacy_settings_open_failed");
                     }
+                }
+                SettingsEffect::TryHotkey(s) => {
+                    let result = self.hotkeys.probe(s);
+                    if let Err(e) = result {
+                        tracing::info!(event = "hotkey_probe_refused", kind = e.kind());
+                    }
+                    self.settings_update(SettingsMsg::Hotkey(HotkeyMsg::Tried(s, result)));
                 }
                 SettingsEffect::History(req) => {
                     let sent = self
@@ -1655,13 +1777,19 @@ impl Controller {
     /// dropped, with their keeper senders), then drains and joins the cookie keeper, so every queued
     /// cookie delete (the `UserDisconnect` of `Disconnect and Quit`) runs before this returns.
     /// Runs on the main thread at exit; a Keychain prompt raised by a queued delete holds it.
-    /// Returns the keeper's state (`None` when its thread panicked).
+    /// Returns the keeper's state (`None` when its thread panicked). Task 024: the toggle
+    /// shortcut is unregistered first.
     pub fn shutdown(mut self) -> Option<KeeperCore> {
         self.close_sign_in();
         // The open session's record (task 027): nothing when `Effect::Exit` already wrote it.
         let fx = self.tracker.on_quit(Instant::now());
         self.run_tracker(fx, wall_now());
         self.monitors.clear();
+        // Task 024: the toggle shortcut is unregistered at exit.
+        if matches!(self.hotkey_status, HotkeyStatus::Registered(_)) {
+            let _ = self.hotkeys.unregister();
+            self.hotkey_status = HotkeyStatus::None;
+        }
         let _ = self.shutdown_tx.send(true);
         self.settings = None;
         self.prompt.on_quit();

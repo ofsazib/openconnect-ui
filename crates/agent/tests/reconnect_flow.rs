@@ -16,6 +16,8 @@
     reason = "the support module is shared with menu_flow, which uses the rest"
 )]
 mod fake_helper;
+#[path = "support/hotkeys.rs"]
+mod hotkeys;
 #[path = "support/launcher.rs"]
 #[allow(
     dead_code,
@@ -472,6 +474,7 @@ fn harness_custom(
         wifi_timeout: std::time::Duration::from_secs(2),
         location: wifi::no_location(),
         history,
+        hotkeys: hotkeys::FakeHotkeys::new().boxed(),
     })
     .unwrap();
     Harness {

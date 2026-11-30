@@ -19,6 +19,14 @@
 //! dropped by the controller's trust wish; its title is the view's (`Trust this server?` /
 //! `Server identity changed`), its close button sends `TrustMsg::CloseRequested`. Window and
 //! AccessKit events are routed to the window whose id they carry.
+//!
+//! The global hotkey (task 024): `run` installs the hotkey handler next to the menu event
+//! handler; its closure ([`hotkey_forwarder`]) only sends `UiMsg::HotkeyPressed` through the
+//! proxy. While the controller's Settings recorder records, the Settings window's
+//! `KeyboardInput` events are not passed to egui: each press (not a repeat) becomes
+//! `Hotkey(Key(_))` through `keys::record_input`, with the modifiers tracked from
+//! `ModifiersChanged`. The menu item the view's `hint` names gets the shortcut as its muda
+//! accelerator.
 
 use std::io::Write as _;
 use std::path::PathBuf;
@@ -32,8 +40,9 @@ use ocui_core::ui_model::{ItemSpec, MenuId, View};
 use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem};
 use tray_icon::{Icon, TrayIcon, TrayIconBuilder};
 use winit::application::ApplicationHandler;
-use winit::event::WindowEvent;
+use winit::event::{ElementState, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoopProxy};
+use winit::keyboard::ModifiersState;
 use winit::window::WindowId;
 
 use super::controller::{Control, Controller, ControllerDeps, WindowWish, wall_now};
@@ -44,7 +53,7 @@ use crate::runtime::helper_client::FIRST_EVENT_DEADLINE;
 use crate::runtime::{UiMsg, UiSink};
 use ocui_core::otp_prompt::OtpMsg;
 use ocui_core::password_prompt::PromptMsg;
-use ocui_core::settings_model::SettingsMsg;
+use ocui_core::settings_model::{HotkeyMsg, SettingsMsg};
 use ocui_core::trust_model::TrustMsg;
 
 /// Events forwarded into the event loop (closed list).
@@ -133,6 +142,7 @@ struct TrayApp {
     trust_window: Option<EguiWindow>,
     otp_window: Option<(EguiWindow, String)>,
     otp_countdown: String,
+    key_mods: ModifiersState,
 }
 
 /// The Settings window's attributes: title, about 640×420, resizable, with a minimum size.
@@ -179,13 +189,26 @@ pub fn otp_window_attributes(title: &str) -> winit::window::WindowAttributes {
         .with_window_level(winit::window::WindowLevel::AlwaysOnTop)
 }
 
+/// The hotkey handler's closure (task 024): sends one `UiMsg::HotkeyPressed` to `sink` and
+/// returns; it runs on the main thread (Carbon's callback) and does nothing else.
+pub fn hotkey_forwarder(sink: Arc<dyn UiSink>) -> impl Fn() + Send + Sync + 'static {
+    move || {
+        let _ = sink.send(UiMsg::HotkeyPressed);
+    }
+}
+
 /// The menu of `view`, with the handles of its status and traffic items (their labels change in
-/// place).
+/// place). The item [`View::hint`] names gets the shortcut as its key equivalent (task 024).
 fn build_menu(view: &View) -> Result<(Menu, Option<MenuItem>, Option<MenuItem>)> {
     let menu = Menu::new();
     let mut status = None;
     let mut traffic = None;
     for item in &view.items {
+        let accel = |id: &MenuId| {
+            view.hint
+                .filter(|(hint_id, _)| hint_id == id)
+                .map(|(_, s)| crate::keys::accelerator_of(s))
+        };
         match item {
             ItemSpec::Separator => menu.append(&PredefinedMenuItem::separator()),
             ItemSpec::Item {
@@ -198,7 +221,7 @@ fn build_menu(view: &View) -> Result<(Menu, Option<MenuItem>, Option<MenuItem>)>
                 muda_text(label),
                 *enabled,
                 true,
-                None,
+                accel(id),
             )),
             ItemSpec::Item {
                 id,
@@ -206,7 +229,7 @@ fn build_menu(view: &View) -> Result<(Menu, Option<MenuItem>, Option<MenuItem>)>
                 enabled,
                 checked: false,
             } => {
-                let mi = MenuItem::with_id(id.to_string(), muda_text(label), *enabled, None);
+                let mi = MenuItem::with_id(id.to_string(), muda_text(label), *enabled, accel(id));
                 let r = menu.append(&mi);
                 if *id == MenuId::Status {
                     status = Some(mi);
@@ -589,9 +612,30 @@ impl ApplicationHandler<UserEvent> for TrayApp {
         let Some(window) = self.settings_window.as_mut().filter(|w| w.id() == id) else {
             return;
         };
+        let recording = self
+            .controller
+            .as_ref()
+            .is_some_and(Controller::hotkey_recording);
         match event {
             WindowEvent::CloseRequested => {
                 self.dispatch(event_loop, UiMsg::Settings(SettingsMsg::CloseRequested));
+            }
+            WindowEvent::ModifiersChanged(m) => {
+                self.key_mods = m.state();
+                window.on_event(&WindowEvent::ModifiersChanged(m));
+            }
+            // Task 024: while the recorder records, its key presses go to it, not to egui.
+            WindowEvent::KeyboardInput { event, .. } if recording => {
+                if event.state == ElementState::Pressed
+                    && !event.repeat
+                    && let Some(input) =
+                        crate::keys::record_input(event.physical_key, self.key_mods)
+                {
+                    self.dispatch(
+                        event_loop,
+                        UiMsg::Settings(SettingsMsg::Hotkey(HotkeyMsg::Key(input))),
+                    );
+                }
             }
             WindowEvent::RedrawRequested => self.draw_settings(event_loop),
             other => window.on_event(&other),
@@ -690,6 +734,11 @@ pub fn run(opts: TrayOptions) -> Result<u8> {
             let _ = proxy.send_event(UserEvent::Menu(event.id.0));
         }
     }));
+    // Task 024: the toggle shortcut's presses, forwarded like menu events.
+    crate::platform::install_hotkey_handler(hotkey_forwarder(Arc::new(ProxySink(Mutex::new(
+        proxy.clone(),
+    )))));
+    let hotkeys = crate::platform::main_hotkeys().context("not on the main thread")?;
     let store = Arc::new(crate::runtime::lazy_store::LazyStore::new(
         crate::KeychainStore::login,
     ));
@@ -729,6 +778,7 @@ pub fn run(opts: TrayOptions) -> Result<u8> {
             zone: Arc::new(crate::MacLocalZone),
             dir: opts.marker_dir,
         },
+        hotkeys: Box::new(hotkeys),
     })?;
     let mut app = TrayApp {
         controller: Some(controller),
@@ -743,6 +793,7 @@ pub fn run(opts: TrayOptions) -> Result<u8> {
         trust_window: None,
         otp_window: None,
         otp_countdown: String::new(),
+        key_mods: ModifiersState::empty(),
     };
     event_loop
         .run_app(&mut app)
@@ -816,6 +867,25 @@ mod tests {
             )))
         );
         assert_eq!(a.window_level, winit::window::WindowLevel::AlwaysOnTop);
+    }
+
+    /// T26: the hotkey handler's closure sends exactly one `HotkeyPressed` and returns.
+    #[test]
+    fn hotkey_forwarder_sends_one_message() {
+        struct Chan(Mutex<std::sync::mpsc::Sender<UiMsg>>);
+        impl UiSink for Chan {
+            fn send(&self, msg: UiMsg) -> bool {
+                self.0.lock().is_ok_and(|tx| tx.send(msg).is_ok())
+            }
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        let f = hotkey_forwarder(Arc::new(Chan(Mutex::new(tx))));
+        f();
+        assert_eq!(rx.try_recv().ok(), Some(UiMsg::HotkeyPressed));
+        assert!(rx.try_recv().is_err());
+        // With the receiver gone it still returns (the app is quitting).
+        drop(rx);
+        f();
     }
 
     /// T21: every `&` is doubled.

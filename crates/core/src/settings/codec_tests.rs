@@ -1,4 +1,4 @@
-//! Task 022 T1, T4, T5, T7, T8 and task 023 T6, T7: the `settings.toml` codec.
+//! Task 022 T1, T4, T5, T7, T8, task 023 T6, T7 and task 024 T4–T6: the `settings.toml` codec.
 
 use proptest::prelude::*;
 
@@ -18,31 +18,31 @@ fn list(names: &[&str]) -> TrustedList {
     TrustedList::new(names.iter().map(|n| Ssid::parse(n).unwrap()).collect()).unwrap()
 }
 
-/// T1 (task 023: written as v2): every shape round-trips, with the exact text.
+/// T1 (task 024: written as v3): every shape round-trips, with the exact text.
 #[test]
 fn round_trip_every_shape() {
     for (settings, text) in [
         (
             AppSettings::default(),
-            format!("schema_version = 2\nconnect_on_launch = false\n{TAIL}"),
+            format!("schema_version = 3\nconnect_on_launch = false\n{TAIL}"),
         ),
         (
             AppSettings::new(id(), false),
             format!(
-                "schema_version = 2\ndefault_profile = \"{ID}\"\nconnect_on_launch = false\n{TAIL}"
+                "schema_version = 3\ndefault_profile = \"{ID}\"\nconnect_on_launch = false\n{TAIL}"
             ),
         ),
         (
             AppSettings::new(id(), true),
             format!(
-                "schema_version = 2\ndefault_profile = \"{ID}\"\nconnect_on_launch = true\n{TAIL}"
+                "schema_version = 3\ndefault_profile = \"{ID}\"\nconnect_on_launch = true\n{TAIL}"
             ),
         ),
         (
             AppSettings::default()
                 .with_trusted(list(&["Home", "Café \"5G\""]))
                 .with_disconnect_on_trusted(true),
-            "schema_version = 2\nconnect_on_launch = false\ntrusted_ssids = [\"Home\", 'Café \"5G\"']\ndisconnect_on_trusted = true\n".to_owned(),
+            "schema_version = 3\nconnect_on_launch = false\ntrusted_ssids = [\"Home\", 'Café \"5G\"']\ndisconnect_on_trusted = true\n".to_owned(),
         ),
     ] {
         assert_eq!(encode(&settings), text);
@@ -90,10 +90,10 @@ proptest! {
     }
 }
 
-/// Task 023 T6: a v1 file is read as v2 (no trusted network, off) and written as v2; the
-/// migration round-trips.
+/// Task 023 T6 (task 024: as v3): a v1 file is read with no trusted network, off and no
+/// shortcut, and written as v3; the migration round-trips.
 #[test]
-fn v1_migrates_to_v2() {
+fn v1_migrates_to_v3() {
     let v1 = format!("schema_version = 1\ndefault_profile = \"{ID}\"\nconnect_on_launch = true\n");
     let s = decode(v1.as_bytes()).unwrap();
     assert_eq!(s, AppSettings::new(id(), true));
@@ -102,7 +102,7 @@ fn v1_migrates_to_v2() {
     let v2 = encode(&s);
     assert_eq!(
         v2,
-        format!("schema_version = 2\ndefault_profile = \"{ID}\"\nconnect_on_launch = true\n{TAIL}")
+        format!("schema_version = 3\ndefault_profile = \"{ID}\"\nconnect_on_launch = true\n{TAIL}")
     );
     assert_eq!(decode(v2.as_bytes()), Ok(s));
     assert_eq!(decode(b"schema_version = 1\n"), Ok(AppSettings::default()));
@@ -249,10 +249,10 @@ fn bad_types_are_refused() {
     }
 }
 
-/// T5 (task 023: and 2): only `schema_version` 1 and 2 are read.
+/// T5 (task 023: and 2; task 024: and 3): only `schema_version` 1, 2 and 3 are read.
 #[test]
 fn other_schema_versions_are_refused() {
-    for v in ["0", "3", "-1", "99999999999999999999"] {
+    for v in ["0", "4", "-1", "99999999999999999999"] {
         let text = format!("schema_version = {v}\nconnect_on_launch = false\n");
         assert_eq!(
             decode(text.as_bytes()),
@@ -320,7 +320,7 @@ fn unknown_key_is_refused() {
             key: Some("zz_test_key".to_owned())
         })
     );
-    assert_eq!(SETTINGS_KEYS.len(), 5);
+    assert_eq!(SETTINGS_KEYS.len(), 6);
 }
 
 /// A file with no keys is the defaults.
@@ -342,7 +342,7 @@ fn on_without_default_reads_off() {
     assert_eq!(s, AppSettings::default());
     assert_eq!(
         encode(&s),
-        format!("schema_version = 2\nconnect_on_launch = false\n{TAIL}")
+        format!("schema_version = 3\nconnect_on_launch = false\n{TAIL}")
     );
 }
 
@@ -357,4 +357,99 @@ fn cap_both_sides() {
     assert_eq!(decode(at_cap.as_bytes()), Ok(AppSettings::default()));
     at_cap.push('x');
     assert_eq!(decode(at_cap.as_bytes()), Err(SettingsLoadError::TooLarge));
+}
+
+fn hk(text: &str) -> Shortcut {
+    Shortcut::parse(text).unwrap()
+}
+
+/// Task 024 T4: a v2 file is read as v3 with no shortcut and written as v3 (no `toggle_hotkey`
+/// line while none is set).
+#[test]
+fn v2_migrates_to_v3() {
+    let v2 = format!(
+        "schema_version = 2\ndefault_profile = \"{ID}\"\nconnect_on_launch = true\ntrusted_ssids = [\"Home\"]\ndisconnect_on_trusted = true\n"
+    );
+    let s = decode(v2.as_bytes()).unwrap();
+    assert_eq!(s.hotkey(), None);
+    assert_eq!(s.default_profile(), Some(id()));
+    assert!(s.connect_on_launch());
+    assert_eq!(s.trusted(), &list(&["Home"]));
+    assert!(s.disconnect_on_trusted());
+    let v3 = encode(&s);
+    assert!(v3.starts_with("schema_version = 3\n"), "{v3}");
+    assert!(!v3.contains("toggle_hotkey"));
+    assert_eq!(decode(v3.as_bytes()), Ok(s));
+}
+
+/// Task 024 T5 (G3): each version's key set; the new key's type and value checks.
+#[test]
+fn version_key_sets() {
+    let unknown = |k: &str| SettingsLoadError::UnknownKey {
+        key: Some(k.to_owned()),
+    };
+    for text in [
+        "schema_version = 1\ntoggle_hotkey = \"ctrl+alt+cmd+KeyV\"\n",
+        "toggle_hotkey = \"ctrl+alt+cmd+KeyV\"\nschema_version = 2\n",
+    ] {
+        assert_eq!(
+            decode(text.as_bytes()),
+            Err(unknown("toggle_hotkey")),
+            "{text}"
+        );
+    }
+    assert_eq!(
+        decode(b"schema_version = 3\nzz_made_up = 1\n"),
+        Err(unknown("zz_made_up"))
+    );
+    assert_eq!(
+        decode(b"schema_version = 3\ntoggle_hotkey = 1\n"),
+        Err(SettingsLoadError::WrongType {
+            key: SettingsKey::ToggleHotkey
+        })
+    );
+    let planted = "PLANTEDkey9";
+    for (value, err) in [
+        (
+            "shift+KeyV",
+            ParseError::Shape(crate::hotkey::ShapeError::OnlyShift),
+        ),
+        (
+            "cmd+KeyQ",
+            ParseError::Shape(crate::hotkey::ShapeError::Reserved),
+        ),
+        ("cmd+ctrl+KeyV", ParseError::NotCanonical),
+        ("ctrl+MediaPlayPause", ParseError::UnknownKey),
+        (planted, ParseError::UnknownKey),
+    ] {
+        let text = format!("schema_version = 3\ntoggle_hotkey = \"{value}\"\n");
+        let want = SettingsLoadError::InvalidHotkey(err);
+        assert_eq!(decode(text.as_bytes()), Err(want.clone()), "{value}");
+        assert!(!want.to_string().contains(planted));
+    }
+    assert_eq!(decode(b"schema_version = 3\n"), Ok(AppSettings::default()));
+}
+
+/// Task 024 T6: the file round trip of every key and every modifier set, with the exact line.
+#[test]
+fn hotkey_round_trip() {
+    use crate::hotkey::{Key, Modifiers};
+    let s = AppSettings::new(id(), true).with_hotkey(Some(hk("ctrl+alt+cmd+KeyV")));
+    let text = encode(&s);
+    assert!(
+        text.ends_with("toggle_hotkey = \"ctrl+alt+cmd+KeyV\"\n"),
+        "{text}"
+    );
+    assert_eq!(decode(text.as_bytes()), Ok(s));
+    let mut n = 0;
+    for key in Key::ALL {
+        for mods in Modifiers::all() {
+            if let Ok(sc) = Shortcut::new(mods, key) {
+                let s = AppSettings::default().with_hotkey(Some(sc));
+                assert_eq!(decode(encode(&s).as_bytes()), Ok(s), "{sc}");
+                n += 1;
+            }
+        }
+    }
+    assert!(n > 1000);
 }

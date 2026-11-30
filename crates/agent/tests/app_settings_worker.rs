@@ -1,4 +1,4 @@
-//! Task 022 T18–T20, T19b, T27: the Settings worker's app-settings rules ([`AppCore`]) against a
+//! Task 022 T18–T20, T19b, T27 and task 024 T7, T29: the Settings worker's app-settings rules ([`AppCore`]) against a
 //! real `ProfileStore` and a real `settings.toml` in temp dirs, and the worker thread.
 
 #![forbid(unsafe_code)]
@@ -166,7 +166,7 @@ fn delete_default_clears_both() {
     assert_eq!(snap, AppSnapshot::of(AppSettings::default(), None));
     assert_eq!(
         fs::read_to_string(s.dir.path().join(FILE_NAME)).unwrap(),
-        "schema_version = 2\nconnect_on_launch = false\ntrusted_ssids = []\ndisconnect_on_trusted = false\n"
+        "schema_version = 3\nconnect_on_launch = false\ntrusted_ssids = []\ndisconnect_on_trusted = false\n"
     );
 }
 
@@ -464,4 +464,85 @@ fn save_log_has_no_name() {
     let text = logs.text();
     assert!(text.contains("trusted_count=1"), "{text}");
     assert!(!text.contains("PlantedHomeNet-7f3a"), "{text}");
+}
+
+fn hk(text: &str) -> ocui_core::hotkey::Shortcut {
+    ocui_core::hotkey::Shortcut::parse(text).unwrap()
+}
+
+fn set_hotkey(text: Option<&str>) -> AppJob {
+    AppJob::SetHotkey {
+        seq: AppSeq::next(),
+        shortcut: text.map(hk),
+    }
+}
+
+/// Task 024 T29: `SetHotkey` saves and removes the shortcut; a read-only file refuses it; the
+/// log line has `hotkey_set` and no combination.
+#[test]
+fn set_hotkey_job() {
+    let logs = ocui_test_support::capture_logs();
+    let mut s = setup();
+    let list = s.repo.list();
+    let job = set_hotkey(Some("ctrl+alt+cmd+KeyV"));
+    let snap = s.app.run(job.clone(), &list);
+    assert_eq!(snap.error, None);
+    assert_eq!(snap.answered, Some(job.seq()));
+    assert_eq!(snap.settings.hotkey(), Some(hk("ctrl+alt+cmd+KeyV")));
+    let text = fs::read_to_string(s.dir.path().join(FILE_NAME)).unwrap();
+    assert!(
+        text.contains("toggle_hotkey = \"ctrl+alt+cmd+KeyV\"\n"),
+        "{text}"
+    );
+    assert!(text.starts_with("schema_version = 3\n"));
+    assert_eq!(s.app.run(set_hotkey(None), &list).error, None);
+    let text = fs::read_to_string(s.dir.path().join(FILE_NAME)).unwrap();
+    assert!(!text.contains("toggle_hotkey"), "{text}");
+    let logs_text = logs.text();
+    assert!(logs_text.contains("hotkey_set=true"), "{logs_text}");
+    assert!(logs_text.contains("hotkey_set=false"), "{logs_text}");
+    assert!(!logs_text.contains("KeyV"), "{logs_text}");
+
+    let ro = "schema_version = 1\nzz_test_key = 1\n";
+    let mut s = setup_with(Some(ro));
+    let list = s.repo.list();
+    let snap = s.app.run(set_hotkey(Some("ctrl+KeyK")), &list);
+    assert_eq!(snap.error, Some(AppJobError::ReadOnly));
+    assert_eq!(bytes(s.dir.path()), ro.as_bytes());
+}
+
+/// Task 024 T7 (§9b, P12): every other app job and the dangling-default clean-up keep the
+/// stored shortcut.
+#[test]
+fn every_app_job_keeps_hotkey() {
+    let stored = "ctrl+alt+cmd+KeyV";
+    let mut s = setup();
+    let list = s.repo.list();
+    s.app.run(set_hotkey(Some(stored)), &list);
+    let jobs = [
+        set_default(s.work).1,
+        set_on(true).1,
+        set_on(false).1,
+        add("Home"),
+        remove("Home"),
+        AppJob::SetDisconnectOnTrusted {
+            seq: AppSeq::next(),
+            on: true,
+        },
+    ];
+    for job in jobs {
+        assert_eq!(s.app.run(job.clone(), &list).error, None, "{job:?}");
+        assert_eq!(
+            file_settings(s.dir.path()).hotkey(),
+            Some(hk(stored)),
+            "{job:?}"
+        );
+    }
+    // Deleting the Default Profile clears it and keeps the shortcut.
+    let (mut core, creds) = (WorkerCore::new(), Recording::new());
+    let r = core.run(Job::Delete(s.work), &mut s.repo, creds.as_ref());
+    let snap = s.app.after_job(&r).unwrap();
+    assert_eq!(snap.settings.default_profile(), None);
+    assert_eq!(snap.settings.hotkey(), Some(hk(stored)));
+    assert_eq!(file_settings(s.dir.path()).hotkey(), Some(hk(stored)));
 }

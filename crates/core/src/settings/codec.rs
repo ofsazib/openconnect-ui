@@ -1,29 +1,33 @@
 //! The `settings.toml` codec.
 //!
 //! Reading parses the text into toml's spanned table (`toml::de::DeTable`) and walks it against
-//! the closed key list [`SETTINGS_KEYS`](super::SETTINGS_KEYS): `schema_version` (integer 1 or
-//! 2), `default_profile` (a canonical v4 Profile id string), `connect_on_launch` (bool),
-//! `trusted_ssids` (an array of strings, task 023) and `disconnect_on_trusted` (bool, task 023).
-//! A version 1 file may hold only the first three keys ([`V1_KEYS`](super::V1_KEYS)); it is read
-//! as version 2 with no trusted networks and `disconnect_on_trusted = false`, and written as
-//! version 2 at the next save. Any other key, or a version 2 key in a version 1 file →
-//! [`SettingsLoadError::UnknownKey`]; a value of another TOML type (or a non-string element of
+//! the closed key list [`SETTINGS_KEYS`](super::SETTINGS_KEYS): `schema_version` (integer 1, 2
+//! or 3), `default_profile` (a canonical v4 Profile id string), `connect_on_launch` (bool),
+//! `trusted_ssids` (an array of strings, task 023), `disconnect_on_trusted` (bool, task 023) and
+//! `toggle_hotkey` (a canonical `hotkey::Shortcut` string, task 024). A version 1 file may hold
+//! only the first three keys ([`V1_KEYS`](super::V1_KEYS)), a version 2 file only the first five
+//! ([`V2_KEYS`](super::V2_KEYS)); either is read as version 3 with the missing keys at their
+//! defaults (no trusted networks, `disconnect_on_trusted = false`, no toggle shortcut), and
+//! written as version 3 at the next save. Any other key, or a key of a later version in an
+//! earlier version's file → [`SettingsLoadError::UnknownKey`]; a value of another TOML type (or a non-string element of
 //! `trusted_ssids`) → [`SettingsLoadError::WrongType`]; an element that fails `Ssid::parse`, a
 //! duplicate or a 51st element → [`SettingsLoadError::InvalidTrustedSsid`] with its index and
-//! kind. A missing key is its default (no Default Profile, off, no trusted networks, off). A
+//! kind; a `toggle_hotkey` string `Shortcut::parse` refuses →
+//! [`SettingsLoadError::InvalidHotkey`] with its kind. A missing key is its default (no Default Profile, off, no trusted networks, off). A
 //! file with no keys (empty, or comments only) is the defaults. `connect_on_launch = true`
 //! without `default_profile` is read as off. Errors hold no value from the file (toml's own
 //! messages are dropped, since they quote the source).
 //!
-//! Writing builds the text from the settings: `schema_version = 2`, `default_profile` (only
+//! Writing builds the text from the settings: `schema_version = 3`, `default_profile` (only
 //! when set), `connect_on_launch`, `trusted_ssids` (always; each name escaped by toml through
-//! `trust::toml_string`) and `disconnect_on_trusted`.
+//! `trust::toml_string`), `disconnect_on_trusted` and `toggle_hotkey` (only when set).
 
 use std::fmt::Write as _;
 
 use toml::de::DeTable;
 
-use super::{AppSettings, MAX_FILE_BYTES, SCHEMA_VERSION, V1_KEYS};
+use super::{AppSettings, MAX_FILE_BYTES, SCHEMA_VERSION, V1_KEYS, V2_KEYS};
+use crate::hotkey::{ParseError, Shortcut};
 use crate::profile::ProfileId;
 use crate::profile::codec::{Int, entries, integer, safe_key};
 use crate::trust::{Ssid, SsidError, TrustedList, toml_string};
@@ -41,6 +45,8 @@ pub enum SettingsKey {
     TrustedSsids,
     /// `disconnect_on_trusted` (task 023).
     DisconnectOnTrusted,
+    /// `toggle_hotkey` (task 024).
+    ToggleHotkey,
 }
 
 impl SettingsKey {
@@ -53,6 +59,7 @@ impl SettingsKey {
             Self::ConnectOnLaunch => "connect_on_launch",
             Self::TrustedSsids => "trusted_ssids",
             Self::DisconnectOnTrusted => "disconnect_on_trusted",
+            Self::ToggleHotkey => "toggle_hotkey",
         }
     }
 
@@ -116,6 +123,9 @@ pub enum SettingsLoadError {
         /// Why.
         error: SsidError,
     },
+    /// `toggle_hotkey` is not a canonical shortcut (task 024); holds no value.
+    #[error("settings.toml: field `toggle_hotkey`: {0}")]
+    InvalidHotkey(ParseError),
 }
 
 fn key_text(key: Option<&str>) -> String {
@@ -142,7 +152,9 @@ pub fn decode(bytes: &[u8]) -> Result<AppSettings, SettingsLoadError> {
     let mut on = false;
     let mut trusted = TrustedList::default();
     let mut disconnect = false;
+    let mut hotkey = None;
     let mut v2_key = None;
+    let mut v3_key = None;
     for (key, value) in entries(doc) {
         let name: &str = key.get_ref().as_ref();
         let Some(k) = SettingsKey::of(name) else {
@@ -152,6 +164,9 @@ pub fn decode(bytes: &[u8]) -> Result<AppSettings, SettingsLoadError> {
         };
         if !V1_KEYS.contains(&k) && v2_key.is_none() {
             v2_key = Some(k);
+        }
+        if !V2_KEYS.contains(&k) && v3_key.is_none() {
+            v3_key = Some(k);
         }
         let wrong = SettingsLoadError::WrongType { key: k };
         match k {
@@ -172,19 +187,26 @@ pub fn decode(bytes: &[u8]) -> Result<AppSettings, SettingsLoadError> {
             SettingsKey::DisconnectOnTrusted => {
                 disconnect = value.get_ref().as_bool().ok_or(wrong)?;
             }
+            SettingsKey::ToggleHotkey => {
+                let text = value.get_ref().as_str().ok_or(wrong)?;
+                hotkey = Some(Shortcut::parse(text).map_err(SettingsLoadError::InvalidHotkey)?);
+            }
         }
     }
+    let later = |k: SettingsKey| SettingsLoadError::UnknownKey {
+        key: Some(k.as_str().to_owned()),
+    };
+    let full = || {
+        base(default, on)
+            .with_trusted(trusted)
+            .with_disconnect_on_trusted(disconnect)
+            .with_hotkey(hotkey)
+    };
     match version {
         None => Err(SettingsLoadError::MissingSchemaVersion),
-        Some(Some(1)) => match v2_key {
-            Some(k) => Err(SettingsLoadError::UnknownKey {
-                key: Some(k.as_str().to_owned()),
-            }),
-            None => Ok(base(default, on)),
-        },
-        Some(Some(SCHEMA_VERSION)) => Ok(base(default, on)
-            .with_trusted(trusted)
-            .with_disconnect_on_trusted(disconnect)),
+        Some(Some(1)) => v2_key.map_or_else(|| Ok(full()), |k| Err(later(k))),
+        Some(Some(2)) => v3_key.map_or_else(|| Ok(full()), |k| Err(later(k))),
+        Some(Some(SCHEMA_VERSION)) => Ok(full()),
         Some(_) => Err(SettingsLoadError::UnsupportedSchemaVersion),
     }
 }
@@ -233,6 +255,9 @@ pub fn encode(settings: &AppSettings) -> String {
         "disconnect_on_trusted = {}",
         settings.disconnect_on_trusted()
     );
+    if let Some(s) = settings.hotkey() {
+        let _ = writeln!(out, "toggle_hotkey = \"{s}\"");
+    }
     out
 }
 
