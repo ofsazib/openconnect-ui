@@ -1,6 +1,7 @@
 pr:
 
-| Round | Agent                 | Model | Mode         | Result   | Tokens  | Tool uses | Duration |
-| ----- | --------------------- | ----- | ------------ | -------- | ------- | --------- | -------- |
-| 1     | task-implementer      | Opus  | build (plan) | plan     | 215,454 | 54        | 13m 34s  |
-| 1     | openconnect-ui-domain | Opus  | clarify      | answered | 50,646  | 6         | 59m 39s  |
+| Round | Agent                 | Model | Mode                 | Result   | Tokens  | Tool uses | Duration |
+| ----- | --------------------- | ----- | -------------------- | -------- | ------- | --------- | -------- |
+| 1     | task-implementer      | Opus  | build (plan)         | plan     | 215,454 | 54        | 13m 34s  |
+| 1     | openconnect-ui-domain | Opus  | clarify              | answered | 50,646  | 6         | 59m 39s  |
+| 1     | task-implementer      | Opus  | build (plan refresh) | plan     | pending | pending   | pending  |
