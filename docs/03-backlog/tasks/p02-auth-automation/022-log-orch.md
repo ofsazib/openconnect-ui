@@ -23,6 +23,8 @@ task: 022 · branch: task/022-default-profile-and-connect-on-launch · security_
 | 2026-11-30 11:21 | 3 | orchestrator | merged origin/dev | | | 45b9089 | task 016 (it target, scripts); no conflict |
 | 2026-11-30 11:38 | 4 | task-implementer (Sonnet, final-runs) | blocked (known failures only) | 15m | | d6ef4e1 | fmt, clippy, make security 0; scoped nextest 417/418, the 1 failure fails on origin/dev |
 | 2026-11-30 11:38 | 4 | orchestrator | final runs read as green | | | | menu_profiles_outcomes → KF-005 (fails at origin/dev 0574625); boundaries → KF-003 |
+| 2026-11-30 11:44 | 4 | task-reviewer (Opus, normal, fresh) | FAIL (wording + process only) | 5m | 022-log-rev-r1.md | | F1 wording; F2–F4 process |
+| 2026-11-30 11:44 | 5 | orchestrator | PASS (with edits) | | 022-log-proc-r1.md | eb64d8d | pass_sha 5051f99 (reviewed HEAD); wording e9ccef5 is comments/doc only |
 
 ## Decisions
 
@@ -37,6 +39,10 @@ task: 022 · branch: task/022-default-profile-and-connect-on-launch · security_
 - 2026-11-30 11:21 — task doc Known limit 5 rewritten (orchestrator, task doc): 012/013/018/019/020 are on dev and the launch connect shows the same prompt a click would (tested T21c, T32, T32b).
 - 2026-11-30 11:21 — implementer note: `totp_flow::keychain_errors_open_dialog` is flaky on dev without 022 code (1/25 at df68315; 019's `TotpDone` can beat the fake Helper's `AwaitingOtp`). Not this task's; needs a task (019 Bug). Recorded in the hand-off.
 - 2026-11-30 11:38 — Final runs "blocked" read as green: its only scoped failure, `agent profiles::tests::menu_profiles_outcomes`, fails at origin/dev 0574625 too (orchestrator ran it once in a scratch worktree), so per AGENT-RULES → _Known failures_ it is added as KF-005 (tracking task needed) and is not this task's. The agent's unasked full-workspace run also hit KF-003 (boundaries/quick-xml) and load-timeouts in helper vpnc_wrapper/openconnect tests and agent perf_check — outside the scope and unrelated to 022's diff; not triaged further (full suite runs only in /run-full-gate).
+- 2026-11-30 11:44 — review r1: every blocking finding `wording` or `process` → PASS with edits, no fix round. F1 replacements applied as written (launch.rs:6-8 rewrapped to 100 cols, runtime/mod.rs:87, task doc §2); `cargo fmt --check` 0, Prettier clean. F2 (final-runs rows), F3 (claims table, 97 lines, each `line | cleared by`), F4 (corrected T19b/T27 rows) closed in 022-log-proc-r1.md; no command was red, every claims line cleared → PASS for step 6.
+- 2026-11-30 11:44 — note (Known limit 4, a FIFO swapped in between the two checks could block the start-up read): accept — a wait, so the reason is written into task doc Known limit 4 (the user's own 0700 folder; same class as 001's file).
+- 2026-11-30 11:44 — note (an invalid hand edit of `settings.toml` while the app runs is overwritten by the next save): accept — same as 001's `profiles.toml`; read-only applies to the file as read at load.
+- 2026-11-30 11:44 — note (architecture.md calls `settings.toml` "versioned serde" though the codec walks the parsed table): accept — loose wording shared with the `reconnect.toml` line; not a behaviour claim.
 
 ## Related logs
 
@@ -44,3 +50,4 @@ task: 022 · branch: task/022-default-profile-and-connect-on-launch · security_
 - [022-log-rev-r1-plan.md](022-log-rev-r1-plan.md)
 - [022-log-rev-r1-plan2.md](022-log-rev-r1-plan2.md)
 - [022-log-imp-r1.md](022-log-imp-r1.md)
+- [022-log-rev-r1.md](022-log-rev-r1.md), [022-log-proc-r1.md](022-log-proc-r1.md)
