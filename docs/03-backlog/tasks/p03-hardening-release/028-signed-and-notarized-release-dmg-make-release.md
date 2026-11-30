@@ -29,7 +29,7 @@ stapled, and packed in a signed, notarized DMG — with one command, run by a hu
 - `make dmg`: a DMG (`hdiutil create -format UDZO`) holding `OpenConnect UI.app` and an
   `Applications` symlink, named `OpenConnect-UI-<version>.dmg`.
 - `make release` (human-run; needs `SIGN_IDENTITY` and `NOTARY_PROFILE`, as `sign`/`notarize`):
-  `bundle` → `sign` → `notarize` (app) → `dmg` → sign the DMG → notarize the DMG → staple both →
+  `bundle` → `sign` → precheck (the local checks of `check-release.sh --app`, before any upload) → `notarize` (app) → `dmg` → sign the DMG → notarize the DMG → staple both →
   verify. Each step's failure stops the chain with the step named.
 - `sign.sh` extended: signs every Mach-O and script inside the bundle inside-out (the Helper, the
   wrapper and pinned files that later tasks embed — 025, 031 — found by walking `Contents/`), each
