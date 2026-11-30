@@ -475,10 +475,8 @@ mod tests {
     fn debug_prints_no_payload() {
         // SAFETY: a new data object (+1) owned by `obj`.
         // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
-        let obj = XpcObject(
-            NonNull::new(unsafe { xpc_data_create(b"PLANTED-SECRET-7f3a".as_ptr().cast(), 19) })
-                .unwrap(),
-        );
+        let raw = unsafe { xpc_data_create(b"PLANTED-SECRET-7f3a".as_ptr().cast(), 19) };
+        let obj = XpcObject(NonNull::new(raw).unwrap());
         assert_eq!(format!("{obj:?}"), "XpcObject(..)");
         let c = XpcConnector::new("a.b".parse().unwrap(), false);
         assert!(!format!("{c:?}").contains("PLANTED"));

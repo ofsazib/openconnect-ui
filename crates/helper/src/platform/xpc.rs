@@ -729,8 +729,8 @@ pub mod test_client {
     pub fn view_of_string() -> String {
         // SAFETY: a new string object (+1) owned by `obj`.
         // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
-        let obj =
-            XpcObject::from_owned(unsafe { xpc_string_create(c"x".as_ptr()) }).expect("string");
+        let raw = unsafe { xpc_string_create(c"x".as_ptr()) };
+        let obj = XpcObject::from_owned(raw).expect("string");
         let r = XpcObjectRef(obj.as_ptr());
         format!("{:?}", view(&r))
     }
