@@ -15,7 +15,7 @@ task: 032 · branch: task/032-kill-switch-that-blocks-traffic-outside-the-tunnel
 | 2026-11-30 12:02 | 2    | task-implementer (Opus, build, resumed) | plan                                            | 4m       | 032-log-plan.md           | ba7157b | plan review fix: F1–F6, F9; new D23–D26                                                                                                  |
 | 2026-11-30 12:05 | 2    | task-reviewer (Opus, plan, resumed)     | plan review: FAIL                               | 2m       | 032-log-rev-r1-plan2.md   |         | F1–F9 closed; normal R1 (Degraded status vs Known limit 22), R2 (sysctl guard/tests); wording R3 applied                                 |
 | 2026-11-30 12:05 | 2    | orchestrator                            | status Blocked, escalated                       |          |                           |         | second plan FAIL; R1 needs a decision (two options; preferred one changes the IPC contract)                                              |
-| 2026-11-30 12:31 | 2    | orchestrator                            | human decision R1: option 1; status In Progress |          | task doc                  |         | KillSwitchStatus::Degraded on Status (versioned IPC change, §4c) + menu line; R2 stated fix applies; task doc §2/§4c updated             |
+| 2026-11-30 12:07 | 2    | orchestrator                            | human decision R1: option 1; status In Progress |          | task doc                  |         | KillSwitchStatus::Degraded on Status (versioned IPC change, §4c) + menu line; R2 stated fix applies; task doc §2/§4c updated             |
 
 ## Decisions
 
@@ -26,7 +26,7 @@ task: 032 · branch: task/032-kill-switch-that-blocks-traffic-outside-the-tunnel
 - 2026-11-30 12:05 — second plan review FAIL escalated: R1 gives two options (add KillSwitchStatus::Degraded to Status — a §4c/IPC contract change — or state Known limit 22); R2 has a stated fix; R3 wording applied
 - 2026-11-30 12:05 — note accepted: Known limit 19 (UDP any port to the gateway) is a guard widening; recorded for the task doc §8 and the PR's human-review section
 - 2026-11-30 12:05 — note deferred to the build: T9 row `host = ""` with non-empty gateways → Tampered
-- 2026-11-30 12:31 — human picked R1 option 1 (Degraded status, menu says the kill switch failed); R2's stated fix applies; no third plan review (both fixes now stated, per step 2's second-FAIL rule): implementer fixes the plan then builds, round-1 code review checks R1/R2 by id
+- 2026-11-30 12:07 — human picked R1 option 1 (Degraded status, menu says the kill switch failed); R2's stated fix applies; no third plan review (both fixes now stated, per step 2's second-FAIL rule): implementer fixes the plan then builds, round-1 code review checks R1/R2 by id
 
 ## Related logs
 
