@@ -30,7 +30,7 @@ if [ -n "$${HEAVY_LOCK_HELD:-}" ]; then $(1); else $(LOCK) $(2) -- $(1); fi
 endef
 
 .PHONY: help fmt fmt-check lint typecheck test test-related security security-db check preflight \
-	tools-up tools-down x dev host-tools build bundle perf sign notarize helper-install helper-uninstall
+	tools-up tools-down x dev host-tools build bundle perf sign notarize helper-install helper-uninstall it
 
 help: ## List targets
 	@awk 'BEGIN {FS = ":.*## "} /^[a-z][a-z-]*:.*## / {printf "  %-13s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -70,7 +70,7 @@ test-related: ## Tests of the workspace crates the branch changed plus the works
 		$(call locked,node scripts/write-test-evidence.mjs --app app --mode related --selection crates --runner nextest --raw .test-evidence-raw.xml --workers "$$threads" --files-from target/related-files.txt -- bash scripts/app-test.sh --related "$$expr",test-related); \
 	fi
 
-security: ## gitleaks, cargo audit (RustSec), cargo deny check (licences, advisories, bans, sources), osv-scanner (Cargo.lock), semgrep (p/owasp-top-ten + p/rust); offline, run from the host's pinned tools
+security: ## gitleaks, cargo audit (RustSec), cargo deny check (licences, advisories, bans, sources), osv-scanner (Cargo.lock, crates/it/Cargo.lock; cargo audit and cargo deny also over crates/it), semgrep (p/owasp-top-ten + p/rust); offline, run from the host's pinned tools
 	@$(TOOLS) rust gitleaks cargo-audit cargo-deny osv-scanner semgrep
 	@bash scripts/app-security.sh run
 
@@ -157,3 +157,8 @@ helper-uninstall: ## Boot out the Helper's LaunchDaemon and remove its binary, p
 	@$(TOOLS) rust node
 	@id=$$(bash packaging/bundle-id.sh) && \
 		sudo bash packaging/helper-install.sh uninstall --bundle-id "$$id"
+
+it: ## ocserv integration test: Docker, the installed Helper, sudo for the kill step (human-run, not part of check; scripts/it.sh)
+	@$(TOOLS) rust
+	@id=$$(bash packaging/bundle-id.sh) && \
+		bash scripts/it.sh --openconnect "/Library/PrivilegedHelperTools/$$id.openconnect"
