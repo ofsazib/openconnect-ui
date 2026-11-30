@@ -30,7 +30,7 @@ if [ -n "$${HEAVY_LOCK_HELD:-}" ]; then $(1); else $(LOCK) $(2) -- $(1); fi
 endef
 
 .PHONY: help fmt fmt-check lint typecheck test test-related security security-db check preflight \
-	tools-up tools-down x dev host-tools build bundle perf sign notarize helper-install helper-uninstall it
+	tools-up tools-down x dev host-tools build bundle perf sign notarize dmg release release-adhoc helper-install helper-uninstall it
 
 help: ## List targets
 	@awk 'BEGIN {FS = ":.*## "} /^[a-z][a-z-]*:.*## / {printf "  %-13s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -141,11 +141,23 @@ perf: ## Idle budget of the bundled Agent (no Tunnel, no window): 30 s settle, t
 	@$(MAKE) -s bundle
 	@env -u PERF_SETTLE_SECS -u PERF_WINDOW_SECS bash scripts/app-perf.sh "target/release/bundle/OpenConnect UI.app/Contents/MacOS/agent"
 
-sign: ## codesign the bundle with the Developer ID identity, hardened runtime and entitlements, inside-out; needs the release certificate in the keychain (human or release job; not part of check)
+sign: ## codesign every Mach-O and #! script in the bundle, then the bundle, with the Developer ID identity (SIGN_IDENTITY) and hardened runtime (packaging/sign.sh); human or release job (not part of check)
 	@bash packaging/sign.sh
 
-notarize: ## Submit the signed bundle with xcrun notarytool (keychain profile), wait, then staple; human or release job (not part of check)
+notarize: ## Submit the signed bundle with xcrun notarytool (NOTARY_PROFILE keychain profile), wait at most 2 h, staple only when Accepted; human or release job (not part of check)
 	@bash packaging/notarize.sh
+
+dmg: ## Pack the bundle and an Applications link into target/release/bundle/OpenConnect-UI-<version>.dmg (-adhoc when the bundle is ad-hoc signed; packaging/dmg.sh; not part of check)
+	@bash packaging/dmg.sh "target/release/bundle/OpenConnect UI.app"
+
+release: ## Human only, needs SIGN_IDENTITY and NOTARY_PROFILE (checked first): bundle, sign, precheck, notarize the app, DMG, sign and notarize the DMG, check-release (packaging/release.sh; not part of check)
+	@bash packaging/release.sh check-credentials
+	@$(MAKE) -s bundle || { echo "release: step bundle failed" >&2; exit 1; }
+	@bash packaging/release.sh release "target/release/bundle/OpenConnect UI.app"
+
+release-adhoc: ## bundle, ad-hoc sign, precheck, DMG (-adhoc), check-release; no credentials, no notarization (packaging/release.sh; not part of check)
+	@$(MAKE) -s bundle || { echo "release-adhoc: step bundle failed" >&2; exit 1; }
+	@bash packaging/release.sh adhoc "target/release/bundle/OpenConnect UI.app"
 
 helper-install: ## Build the Helper (release) as you, then, with sudo, copy Homebrew's openconnect (v9.x) and vpnc-script and packaging/vpnc-wrapper.sh to their pinned paths and install the Helper as a root LaunchDaemon (asks for your password; human-run, not part of check; packaging/helper-install.sh)
 	@$(TOOLS) rust node
