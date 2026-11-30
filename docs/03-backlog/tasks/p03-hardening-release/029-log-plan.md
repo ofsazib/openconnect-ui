@@ -93,77 +93,77 @@ No new Helper command. The check uses the existing `Hello` + `Ping`; Remove uses
 
 ## Test Table
 
-Status: all `planned` (plan review: yes; nothing built). Core tests: `crates/core/src/helper_setup/tests.rs` (`HS-`), `applescript_tests.rs` (`AS-`); `ui_model/helper_tests.rs` (`UM-`); Agent: `platform/helper_install.rs` tests (`PI-`, macOS), `tests/helper_setup_flow.rs` (`CF-`), `settings_view.rs` tests (`SV-`); script: `crates/helper/tests/install_script.rs` (`SC-`); `crates/agent/tests/bundle_check.rs` (`BC-`).
+Status: `pass` at 6c426d7 (round 1 build, `029-log-imp-r1.md` _Commands run_). Core tests: `crates/core/src/helper_setup/tests.rs` (`HS-`), `applescript_tests.rs` (`AS-`); `ui_model/helper_tests.rs` (`UM-`); Agent: `platform/helper_install.rs` tests (`PI-`, macOS), `tests/helper_setup_flow.rs` (`CF-`), `settings_view.rs` tests (`SV-`); script: `crates/helper/tests/install_script.rs` (`SC-`); `crates/agent/tests/bundle_check.rs` (`BC-`).
 
 | source | test | red / green assertion | status |
 | --- | --- | --- | --- |
-| AC 1, §13 AC 1 | UM-missing-menu | `on_helper_down`, `on_helper_check(Missing)` → view: status `Install the Helper to connect`, icon `Error`, item `helper_action` `Install Helper…` enabled, every Profile item disabled | planned |
-| AC 1 (Up but Missing impossible; Up + Outdated) | UM-outdated-blocks-connect | link `Up(Idle)` + `Outdated(Some(0.0.9))` → Profile items disabled, `Update Helper…` enabled; `Ok` → Profile items enabled | planned |
-| AC 2, §13 AC 2 | CF-install-argv | controller + `RecordingInstaller` (temp bundle `<tmp>/My App.app`, uid 501): `Install Helper…` click → the fake's `run` gets exactly one argv, == `["/usr/bin/osascript", "-e", <text written out by hand in the test for that path and uid>]` (3 elements); red: a 4th element or a different text fails | planned |
-| AC 2 | PI-argv | platform: `MacHelperInstaller::with(exe in a temp bundle, stub osascript)` → the stub's recorded argv after argv[0] == `["-e", <same text>]` | planned |
-| AC 2 | CF-install-enables-connect | fake installer `Done` → controller runs a check (fake Helper answers `Pong{app version}`) → `Ok`; menu Profile items enabled once the link is `Up`; nudge observed (subscription reattempts before its backoff) | planned |
-| AC 2 | UM-request-effects | `Missing` + click `helper_action` → `[Effect::HelperOp(Install)]`; item becomes `Installing…` disabled | planned |
-| AC 3, §13 AC 3 | SC-allowed-uid-plist | `helper-install.sh install --allowed-uid <getuid> --prefix <tmp>` (stub `id -u` → 0, no `SUDO_UID`) → plist `ProgramArguments` == `[<bin>, --allowed-uid, <getuid>]`; with `SUDO_UID=<other>` set too → still `<getuid>` | planned |
-| AC 3 | SC-wrapper-forwards-uid | fake bundle `<tmp>/A B'"$(x).app` with a recording stub `helper-install.sh` → `install.sh 501` records exactly `install --bundle-id <plist id> --helper-bin <app>/Contents/MacOS/helper --openconnect-dir <app>/Contents/Helpers/openconnect --allowed-uid 501` | planned |
-| AC 3 | PI-uid-is-getuid | `MacHelperInstaller` builds argv whose uid word == `nix::unistd::getuid()` | planned |
-| AC 3 / D6 | SC-allowed-uid-refused | `--allowed-uid` `0`, `4294967295`, `12a`, `` (empty), repeated, with `uninstall`; as non-root a uid ≠ own → each exit 2, tree unchanged | planned |
-| AC 4, §13 AC 4 | UM-mismatch-update | `on_helper_check(Outdated(Some(v)))` → `Update Helper…`; click → `HelperOp(Update)` | planned |
-| AC 4 | SC-update-replaces | install with Helper A + OC tree A under prefix, then install with Helper B + OC tree B → `<bin>` bytes == B, copy manifest lists B's hashes, A's extra lib gone; job booted out then bootstrapped (stub log order) | planned |
-| AC 4 / D2 | HS-check-mapping | `check_health`: `Ok(app)` → `Ok`; `Ok(other)` → `Outdated(Some)`; `UnsupportedVersion` → `Outdated(None)`; `NotRunning` → `Missing`; `Other` → `NotResponding` | planned |
-| AC 4 / D2 | CF-version-mismatch | fake Helper answers `Pong{0.0.1}` → menu shows `Update Helper…`, Profile items disabled; `Hello` refused `UnsupportedVersion` → same | planned |
-| AC 5, §13 AC 5 | SC-uninstall-leaves-nothing | the real `helper-install.sh uninstall --prefix <tmp>` after an install (the wrapper's argv is SC-wrapper-uninstall-argv): no plist, no Helper, no `<id>/` copy dir, no socket dir, no kill-switch state file; stub `launchctl print system/<id>.helper` exits 113 after; red: a planted `<id>/openconnect/` left → test fails | planned |
-| AC 5 | SC-wrapper-uninstall-argv | `uninstall.sh` records exactly `uninstall --bundle-id <id>`; `uninstall.sh x` → exit 2, stub not run | planned |
-| AC 5 / §9b 032 | CF-remove-sends-killswitch-off | Settings `Remove` → fake Helper records `KillSwitchOff` before the fake installer's `Uninstall` call (shared sequence log) | planned |
-| AC 6, §13 AC 6 | HS-cancel-maps | `map_outcome(Some(1), b"0:52: execution error: User canceled. (-128)\n")` → `Cancelled`; then model: health unchanged, no `helper_note`, no effect | planned |
-| AC 6 | HS-fail-maps | `map_outcome(Some(1), b"…/Users/other/x: … (3)\n")` → `Failed(FailCode(3))`; `Some(0)` → `Done`; no trailing number → `Failed(FailCode(1))`; `None` (signal) → `Failed(FailCode(-1))`; `(-60005)` → `Failed(-60005)` | planned |
-| AC 6 | UM-fail-note | `on_helper_done(Install, Failed(3))` → item `helper_note` `Helper install failed (exit 3)`; Remove → `Helper removal failed (exit 3)`; next request clears it | planned |
-| AC 6 | CF-fail-no-stderr | `capture_logs()` around a fake installer `Failed(3)` whose test stderr held `/Users/other`: no log line or view text contains `/Users/` | planned |
-| AC 7, §8b, §13 AC 7 | AS-outside-bundle | `CheckedScript::new` with: a script under another dir (`/tmp/x/install.sh`), a sibling app's same layout, `…/helper/../../../../x`, `…/helper/./install.sh`, the wrong kind's file, a relative path, a test-defined odd shape (`<bundle>/Contents/Resources/helper/install.sh/extra`) → each `OutsideBundle` | planned |
-| AC 7, §8b symlink out | PI-symlink-out | temp bundle whose `Resources/helper/install.sh` is a symlink to `<tmp>/evil.sh`; and one whose `helper` dir is a symlink out → `Refused(OutsideBundle)`, stub osascript never run (its log absent) | planned |
-| §8b special chars | AS-quoting-roundtrip | for app paths containing each of: space, `'`, `"`, `\`, `$(id)`, `` ` ``, `;`, non-ASCII `é` → the test's own AppleScript-literal decoder + sh word splitter (written in the test) parse `admin_argv[2]` back to exactly `["/bin/bash", path, uid]`; proptest over printable strings too | planned |
-| §8b special chars (real) | PI-osascript-real-quoting | macOS: run the real `/usr/bin/osascript -e` with the built text minus the constant ` with administrator privileges` suffix (string op in the test) on a temp script at a path with each special char that writes `$1`,`$2` to a file, the child started with the same cleared environment as `run` (`PATH` only) → bytes equal path / uid | planned |
-| §8b newline / control | AS-control-refused | path with `\n`, `\r`, `\t`, 0x00, 0x7f → `ControlChar`; 901-byte path → `TooLong`; 900 → passes; non-UTF-8 → `NotUtf8` | planned |
-| §8b non-numeric uid | AS-uid-bounds | `AllowedUid::new(0)`, `(u32::MAX)` → `None`; `1`, `4294967294` → `Some`, `Display` all ASCII digits. A non-numeric uid can't be built in Rust (`u32` input, no text parser: by construction); the script side refuses `12a` (SC-allowed-uid-refused) | planned |
-| G1 kind mismatch | AS-kind-mismatch | `admin_argv(<Uninstall script>, Install(uid))` and the reverse → `Err(OutsideBundle)` | planned |
-| §8b default branch | AS-default-refuses | a `PathBuf` built in the test from components no detector lists (`<bundle>/Contents/Resources/helper/install.sh.evil`) → `OutsideBundle` | planned |
-| §8 spaces / quotes | SC-src-path-quoting | `helper-install.sh install --helper-bin "<tmp>/A B'\"\$(x)/helper" --openconnect-dir "<tmp>/A B'…/openconnect" --prefix …` → exit 0, installed; `valid_src_path` refuses a newline, `..`, relative, `/` → exit 2 | planned |
-| §8 update while Tunnel up | AS-prompt-text | `admin_argv` text contains `with prompt "OpenConnect UI needs to install its Helper. Updating stops a VPN connection that is up."` | planned |
-| §8 two clicks | UM-second-click-ignored | `Missing` + two `helper_action` clicks → one `HelperOp` effect | planned |
-| §13 state: missing / Install → Installing → ok | UM-state-install | `Missing` → request → running `Install` (view `Installing…`) → `Done` → `[CheckHelper, NudgeLink]` → `on_helper_check(Ok)` → no helper item | planned |
-| §13 state: Installing / Install | UM-state-pending-install | running + `on_helper_request(Install)` → `[]` | planned |
-| §13 state: ok / mismatch | UM-state-ok-outdated | `Ok` → `on_helper_check(Outdated)` → `Update Helper…` | planned |
-| §13 state: outdated / Update | UM-state-update | `Outdated` → Update → `Done` → check `Ok` | planned |
-| §13 state: ok / Remove | UM-state-remove | `Ok` → Remove → `Done` → check `Missing` | planned |
-| §13 state: Installing / cancelled | UM-state-cancel | running Install from `Missing` → `Cancelled` → health `Missing`, item `Install Helper…` enabled, no note | planned |
-| §13 state matrix (whole table) | HS-request-table | parametrized over 5 healths × 3 ops × {idle, running}: effect iff the table says yes and idle | planned |
-| §13 concurrency | CF-tray-and-settings-once | two threads gated by a `Barrier` send `UiMsg::Menu("helper_action")` and `UiMsg::HelperRequest(Install)` into the sink while the fake installer holds its first call on a gate; controller drains both → fake installer call count == 1 after release | planned |
-| §13 UI thread | CF-stalled-installer | fake installer blocks on a gate; `controller.handle` of the request returns within 50 ms; a following `Menu("settings")` and `Tick` are handled while it is stalled; view shows `Installing…` | planned |
+| AC 1, §13 AC 1 | UM-missing-menu | `on_helper_down`, `on_helper_check(Missing)` → view: status `Install the Helper to connect`, icon `Error`, item `helper_action` `Install Helper…` enabled, every Profile item disabled | pass |
+| AC 1 (Up but Missing impossible; Up + Outdated) | UM-outdated-blocks-connect | link `Up(Idle)` + `Outdated(Some(0.0.9))` → Profile items disabled, `Update Helper…` enabled; `Ok` → Profile items enabled | pass |
+| AC 2, §13 AC 2 | CF-install-argv | controller + `RecordingInstaller` (temp bundle `<tmp>/My App.app`, uid 501): `Install Helper…` click → the fake's `run` gets exactly one argv, == `["/usr/bin/osascript", "-e", <text written out by hand in the test for that path and uid>]` (3 elements); red: a 4th element or a different text fails | pass |
+| AC 2 | PI-argv | platform: `MacHelperInstaller::with(exe in a temp bundle, stub osascript)` → the stub's recorded argv after argv[0] == `["-e", <same text>]` | pass |
+| AC 2 | CF-install-enables-connect | fake installer `Done` → controller runs a check (fake Helper answers `Pong{app version}`) → `Ok`; menu Profile items enabled once the link is `Up`; nudge observed (subscription reattempts before its backoff) | pass |
+| AC 2 | UM-request-effects | `Missing` + click `helper_action` → `[Effect::HelperOp(Install)]`; item becomes `Installing…` disabled | pass |
+| AC 3, §13 AC 3 | SC-allowed-uid-plist | `helper-install.sh install --allowed-uid <getuid> --prefix <tmp>` (stub `id -u` → 0, no `SUDO_UID`) → plist `ProgramArguments` == `[<bin>, --allowed-uid, <getuid>]`; with `SUDO_UID=<other>` set too → still `<getuid>` | pass |
+| AC 3 | SC-wrapper-forwards-uid | fake bundle `<tmp>/A B'"$(x).app` with a recording stub `helper-install.sh` → `install.sh 501` records exactly `install --bundle-id <plist id> --helper-bin <app>/Contents/MacOS/helper --openconnect-dir <app>/Contents/Helpers/openconnect --allowed-uid 501` | pass |
+| AC 3 | PI-uid-is-getuid | `MacHelperInstaller` builds argv whose uid word == `nix::unistd::getuid()` | pass |
+| AC 3 / D6 | SC-allowed-uid-refused | `--allowed-uid` `0`, `4294967295`, `12a`, `` (empty), repeated, with `uninstall`; as non-root a uid ≠ own → each exit 2, tree unchanged | pass |
+| AC 4, §13 AC 4 | UM-mismatch-update | `on_helper_check(Outdated(Some(v)))` → `Update Helper…`; click → `HelperOp(Update)` | pass |
+| AC 4 | SC-update-replaces | install with Helper A + OC tree A under prefix, then install with Helper B + OC tree B → `<bin>` bytes == B, copy manifest lists B's hashes, A's extra lib gone; job booted out then bootstrapped (stub log order) | pass |
+| AC 4 / D2 | HS-check-mapping | `check_health`: `Ok(app)` → `Ok`; `Ok(other)` → `Outdated(Some)`; `UnsupportedVersion` → `Outdated(None)`; `NotRunning` → `Missing`; `Other` → `NotResponding` | pass |
+| AC 4 / D2 | CF-version-mismatch | fake Helper answers `Pong{0.0.1}` → menu shows `Update Helper…`, Profile items disabled; `Hello` refused `UnsupportedVersion` → same | pass |
+| AC 5, §13 AC 5 | SC-uninstall-leaves-nothing | the real `helper-install.sh uninstall --prefix <tmp>` after an install (the wrapper's argv is SC-wrapper-uninstall-argv): no plist, no Helper, no `<id>/` copy dir, no socket dir, no kill-switch state file; stub `launchctl print system/<id>.helper` exits 113 after; red: a planted `<id>/openconnect/` left → test fails | pass |
+| AC 5 | SC-wrapper-uninstall-argv | `uninstall.sh` records exactly `uninstall --bundle-id <id>`; `uninstall.sh x` → exit 2, stub not run | pass |
+| AC 5 / §9b 032 | CF-remove-sends-killswitch-off | Settings `Remove` → fake Helper records `KillSwitchOff` before the fake installer's `Uninstall` call (shared sequence log) | pass |
+| AC 6, §13 AC 6 | HS-cancel-maps | `map_outcome(Some(1), b"0:52: execution error: User canceled. (-128)\n")` → `Cancelled`; then model: health unchanged, no `helper_note`, no effect | pass |
+| AC 6 | HS-fail-maps | `map_outcome(Some(1), b"…/Users/other/x: … (3)\n")` → `Failed(FailCode(3))`; `Some(0)` → `Done`; no trailing number → `Failed(FailCode(1))`; `None` (signal) → `Failed(FailCode(-1))`; `(-60005)` → `Failed(-60005)` | pass |
+| AC 6 | UM-fail-note | `on_helper_done(Install, Failed(3))` → item `helper_note` `Helper install failed (exit 3)`; Remove → `Helper removal failed (exit 3)`; next request clears it | pass |
+| AC 6 | CF-fail-no-stderr | `capture_logs()` around a fake installer `Failed(3)` whose test stderr held `/Users/other`: no log line or view text contains `/Users/` | pass |
+| AC 7, §8b, §13 AC 7 | AS-outside-bundle | `CheckedScript::new` with: a script under another dir (`/tmp/x/install.sh`), a sibling app's same layout, `…/helper/../../../../x`, `…/helper/./install.sh`, the wrong kind's file, a relative path, a test-defined odd shape (`<bundle>/Contents/Resources/helper/install.sh/extra`) → each `OutsideBundle` | pass |
+| AC 7, §8b symlink out | PI-symlink-out | temp bundle whose `Resources/helper/install.sh` is a symlink to `<tmp>/evil.sh`; and one whose `helper` dir is a symlink out → `Refused(OutsideBundle)`, stub osascript never run (its log absent) | pass |
+| §8b special chars | AS-quoting-roundtrip | for app paths containing each of: space, `'`, `"`, `\`, `$(id)`, `` ` ``, `;`, non-ASCII `é` → the test's own AppleScript-literal decoder + sh word splitter (written in the test) parse `admin_argv[2]` back to exactly `["/bin/bash", path, uid]`; proptest over printable strings too | pass |
+| §8b special chars (real) | PI-osascript-real-quoting | macOS: run the real `/usr/bin/osascript -e` with the built text minus the constant ` with administrator privileges` suffix (string op in the test) on a temp script at a path with each special char that writes `$1`,`$2` to a file, the child started with the same cleared environment as `run` (`PATH` only) → bytes equal path / uid | pass |
+| §8b newline / control | AS-control-refused | path with `\n`, `\r`, `\t`, 0x00, 0x7f → `ControlChar`; 901-byte path → `TooLong`; 900 → passes; non-UTF-8 → `NotUtf8` | pass |
+| §8b non-numeric uid | AS-uid-bounds | `AllowedUid::new(0)`, `(u32::MAX)` → `None`; `1`, `4294967294` → `Some`, `Display` all ASCII digits. A non-numeric uid can't be built in Rust (`u32` input, no text parser: by construction); the script side refuses `12a` (SC-allowed-uid-refused) | pass |
+| G1 kind mismatch | AS-kind-mismatch | `admin_argv(<Uninstall script>, Install(uid))` and the reverse → `Err(OutsideBundle)` | pass |
+| §8b default branch | AS-default-refuses | a `PathBuf` built in the test from components no detector lists (`<bundle>/Contents/Resources/helper/install.sh.evil`) → `OutsideBundle` | pass |
+| §8 spaces / quotes | SC-src-path-quoting | `helper-install.sh install --helper-bin "<tmp>/A B'\"\$(x)/helper" --openconnect-dir "<tmp>/A B'…/openconnect" --prefix …` → exit 0, installed; `valid_src_path` refuses a newline, `..`, relative, `/` → exit 2 | pass |
+| §8 update while Tunnel up | AS-prompt-text | `admin_argv` text contains `with prompt "OpenConnect UI needs to install its Helper. Updating stops a VPN connection that is up."` | pass |
+| §8 two clicks | UM-second-click-ignored | `Missing` + two `helper_action` clicks → one `HelperOp` effect | pass |
+| §13 state: missing / Install → Installing → ok | UM-state-install | `Missing` → request → running `Install` (view `Installing…`) → `Done` → `[CheckHelper, NudgeLink]` → `on_helper_check(Ok)` → no helper item | pass |
+| §13 state: Installing / Install | UM-state-pending-install | running + `on_helper_request(Install)` → `[]` | pass |
+| §13 state: ok / mismatch | UM-state-ok-outdated | `Ok` → `on_helper_check(Outdated)` → `Update Helper…` | pass |
+| §13 state: outdated / Update | UM-state-update | `Outdated` → Update → `Done` → check `Ok` | pass |
+| §13 state: ok / Remove | UM-state-remove | `Ok` → Remove → `Done` → check `Missing` | pass |
+| §13 state: Installing / cancelled | UM-state-cancel | running Install from `Missing` → `Cancelled` → health `Missing`, item `Install Helper…` enabled, no note | pass |
+| §13 state matrix (whole table) | HS-request-table | parametrized over 5 healths × 3 ops × {idle, running}: effect iff the table says yes and idle | pass |
+| §13 concurrency | CF-tray-and-settings-once | two threads gated by a `Barrier` send `UiMsg::Menu("helper_action")` and `UiMsg::HelperRequest(Install)` into the sink while the fake installer holds its first call on a gate; controller drains both → fake installer call count == 1 after release | pass |
+| §13 UI thread | CF-stalled-installer | fake installer blocks on a gate; `controller.handle` of the request returns within 50 ms; a following `Menu("settings")` and `Tick` are handled while it is stalled; view shows `Installing…` | pass |
 | §13 secret types | N/A — no secret-holding type is added; AS/PI tests assert argv holds only path and uid | N/A — none added | N/A — no secret type added |
-| OS state: app quit during install | CF-quit-while-installing | stalled installer; `Menu("quit")` with no Tunnel → `Control` exit returned without waiting for the installer | planned |
-| OS state: next launch detects | CF-start-check | controller `new` with `Some(setup)` → fake Helper sees `Hello`,`Ping`; menu reflects the result | planned |
+| OS state: app quit during install | CF-quit-while-installing | stalled installer; `Menu("quit")` with no Tunnel → `Control` exit returned without waiting for the installer | pass |
+| OS state: next launch detects | CF-start-check | controller `new` with `Some(setup)` → fake Helper sees `Hello`,`Ping`; menu reflects the result | pass |
 | OS state: second instance | N/A — 037 keeps one instance; no code here | N/A | N/A — task 037 |
-| G4 | PI-osascript-pinned | `check_pinned_path` on a test-made writable stub → `Refused(OsascriptUnpinned)`, stub not run (cfg(test) constructor) | planned |
-| not bundled | PI-not-bundled | exe `<tmp>/target/debug/agent` → `Refused(NotBundled)`; `<tmp>/X/Contents/MacOS/agent` (no `.app`) → `NotBundled` | planned |
-| Accessibility §4c | SV-helper-row-labels | kittest: row label `Helper: Not installed`; buttons `Install…` / `Update…` / `Remove…` with AccessKit labels equal to their text, reachable by Tab in order | planned |
-| Settings states | SV-helper-row-states | `HelperRowView` for each health and running op → status text `Installed, version x` / `Not installed` / `Outdated (x, app y)` / `Outdated (unknown, app y)` / `Not responding` / `Checking…` / `Installing…` / `Updating…` / `Removing…`; buttons per the request table; disabled while running | planned |
-| §9b 002 one install path | SC-make-recipe-unchanged | existing `make helper-install` recipe test still passes (no `--allowed-uid`, `SUDO_UID` path) | planned |
-| NFR-PKG-001 bundle | BC-scripts-bundled | `check-bundle.sh` on a fixture app: missing script, symlink, mode 0644, bytes differ → each fails with its message; correct → passes | planned |
-| D12 nudge | CF-nudge-ends-backoff | `TokioSleeper` with a 30 s wait; a nudge → returns `true` before 1 s | planned |
-| probe: stale op result | HS-stale-done | running `Update`; `on_done(Install, Done)` → ignored (running kept, no effect) | planned |
-| probe: check while running | HS-check-while-running | running `Install`; `on_check(Ok)` → health `Ok`, running kept, item `Installing…` disabled | planned |
-| probe: stderr flood | PI-stderr-bounded | stub osascript writes 1 MiB then `… (4)` and exits 1 → `Failed(FailCode(4))`, no hang | planned |
-| probe: env injection | PI-env-cleared | stub osascript records its environment → exactly `PATH=/usr/bin:/bin:/usr/sbin:/sbin` | planned |
-| F1 class: every model Connect entry | UM-connect-entries-gated | parametrized table: entries {`on_click(Profile)`, `on_hotkey` (Default Profile set), `on_launch_connect`, `begin_prompt_connect`, `on_click` as the trust flow's `TrustEffect::Connect` runs it} × blocking states {`Missing`, `Outdated(Some)`, `Outdated(None)`, running `Install`, `Update`, `Remove` (from `Ok`)} with link `Up(Idle)` → no `Effect::Connect` / `None`, pending click unchanged; red control rows: each entry with `Ok`, `Checking` and `NotResponding` → a `Connect` / `Some` | planned |
-| F1 prompt submit while Remove runs | CF-prompt-submit-while-remove | Helper `Ok`, password prompt open for P1, Settings `Remove…` (fake installer held on a gate) → prompt `Connect` → fake Helper records no `Connect` frame, the prompt closes (`StartRefused`), the fake installer still holds exactly one call | planned |
-| F1 trust accept while Missing | CF-trust-accept-while-missing | trust flow open with a probed pin; a check reports `Missing`; `Trust` accept → the pin is stored (Settings worker `Pin` job), then `TrustEffect::Connect` → no `Connect` / `ProbeFingerprint` frame at the fake Helper, logged `trusted_connect` and nothing else | planned |
-| sibling: hotkey while Missing | UM-hotkey-blocked | `Missing` + Default Profile + `on_hotkey` → no `Connect` effect | planned |
-| D3 not responding | UM-not-responding | `NotResponding` → tray adds no helper item; Settings offers `Install…` and `Remove…` | planned |
-| Validate at the boundary | AS-* / SC-* above | — | planned |
-| No personal data in logs | CF-fail-no-stderr; log lines `helper_check{health}`, `helper_op{op,outcome,code}` only | — | planned |
+| G4 | PI-osascript-pinned | `check_pinned_path` on a test-made writable stub → `Refused(OsascriptUnpinned)`, stub not run (cfg(test) constructor) | pass |
+| not bundled | PI-not-bundled | exe `<tmp>/target/debug/agent` → `Refused(NotBundled)`; `<tmp>/X/Contents/MacOS/agent` (no `.app`) → `NotBundled` | pass |
+| Accessibility §4c | SV-helper-row-labels | kittest: row label `Helper: Not installed`; buttons `Install…` / `Update…` / `Remove…` with AccessKit labels equal to their text, reachable by Tab in order | pass |
+| Settings states | SV-helper-row-states | `HelperRowView` for each health and running op → status text `Installed, version x` / `Not installed` / `Outdated (x, app y)` / `Outdated (unknown, app y)` / `Not responding` / `Checking…` / `Installing…` / `Updating…` / `Removing…`; buttons per the request table; disabled while running | pass |
+| §9b 002 one install path | SC-make-recipe-unchanged | existing `make helper-install` recipe test still passes (no `--allowed-uid`, `SUDO_UID` path) | pass |
+| NFR-PKG-001 bundle | BC-scripts-bundled | `check-bundle.sh` on a fixture app: missing script, symlink, mode 0644, bytes differ → each fails with its message; correct → passes | pass |
+| D12 nudge | CF-nudge-ends-backoff | built inside `install_from_missing_to_connect` (helper_setup_flow): a 60 s backoff unit; after `Done` the nudged subscription delivers `State` within the 10 s wait | pass |
+| probe: stale op result | HS-stale-done | running `Update`; `on_done(Install, Done)` → ignored (running kept, no effect) | pass |
+| probe: check while running | HS-check-while-running | running `Install`; `on_check(Ok)` → health `Ok`, running kept, item `Installing…` disabled | pass |
+| probe: stderr flood | PI-stderr-bounded | stub osascript writes 1 MiB then `… (4)` and exits 1 → `Failed(FailCode(4))`, no hang | pass |
+| probe: env injection | PI-env-cleared | stub osascript records its environment → exactly `PATH=/usr/bin:/bin:/usr/sbin:/sbin` | pass |
+| F1 class: every model Connect entry | UM-connect-entries-gated | parametrized table: entries {`on_click(Profile)`, `on_hotkey` (Default Profile set), `on_launch_connect`, `begin_prompt_connect`, `on_click` as the trust flow's `TrustEffect::Connect` runs it} × blocking states {`Missing`, `Outdated(Some)`, `Outdated(None)`, running `Install`, `Update`, `Remove` (from `Ok`)} with link `Up(Idle)` → no `Effect::Connect` / `None`, pending click unchanged; red control rows: each entry with `Ok`, `Checking` and `NotResponding` → a `Connect` / `Some` | pass |
+| F1 prompt submit while Remove runs | CF-prompt-submit-while-remove | Helper `Ok`, password prompt open for P1, Settings `Remove…` (fake installer held on a gate) → prompt `Connect` → fake Helper records no `Connect` frame, the prompt closes (`StartRefused`), the fake installer still holds exactly one call | pass |
+| F1 trust accept while Missing | CF-trust-accept-while-missing | trust flow open with a probed pin; a check reports `Missing`; `Trust` accept → the pin is stored (Settings worker `Pin` job), then `TrustEffect::Connect` → no `Connect` / `ProbeFingerprint` frame at the fake Helper, logged `trusted_connect` and nothing else | pass |
+| sibling: hotkey while Missing | UM-hotkey-blocked | `Missing` + Default Profile + `on_hotkey` → no `Connect` effect | pass |
+| D3 not responding | UM-not-responding | `NotResponding` → tray adds no helper item; Settings offers `Install…` and `Remove…` | pass |
+| Validate at the boundary | AS-* / SC-* above | — | pass |
+| No personal data in logs | CF-fail-no-stderr; log lines `helper_check{health}`, `helper_op{op,outcome,code}` only | — | pass |
 | Helper command set | N/A — no Helper command added or changed | N/A | N/A — no new command |
 | Deny by default | N/A — no new route; the only new entry points are UI clicks gated by the request table (HS-request-table) | — | N/A — single-user desktop, no roles |
 | Roles | N/A — one local user, no roles | — | N/A — no roles |
-| `make security` | run after the build | gitleaks clean | planned |
+| `make security` | run after the build | gitleaks clean | pass |
 
 ## Threat & Probe Matrix
 
@@ -282,3 +282,19 @@ Plan review `029-log-rev-r1-plan.md` (FAIL; normal: F1; F2 wording applied by th
 | Non-blocking notes | taken: one length limit (900 bytes) on both sides; PI-osascript-real-quoting runs with the cleared env; step 10's command rewritten as separate `cargo nextest run` calls; README sentence on a DMG-mounted / translocated app goes with the README Doc fixes row at build |
 
 Self-review redone in full (rows 4–7 updated above; rows 1–3, 8, 9 re-checked: unchanged).
+
+## Build notes (round 1)
+
+| item | what changed vs the plan | rows / doc fixes |
+| --- | --- | --- |
+| `MacHelperInstaller::locate` | names the app from `NSBundle.mainBundle.bundlePath` (must end `.app`, else `NotBundled`), not `std::env::current_exe()` (`make security`'s semgrep rule `current-exe` blocks it); the realpath checks are unchanged | PI-not-bundled (bundle paths), `the_test_binary_is_not_bundled` |
+| Known limit 11 (new) | the main bundle is the app the Agent was started from: a process running as the user that starts an Agent from another app gets that app's script offered to the administrator prompt; same trust as Known limit 1 | Doc fixes row below; written in `platform/helper_install.rs` module docs |
+| `RecordingInstaller` | `tests/support/installer_fake.rs`; `password_prompt_flow` and `trust_flow` got `harness_with` / `harness_setup` (existing harnesses pass `None`) | CF-prompt-submit-while-remove, CF-trust-accept-while-missing |
+| fake Helper | answers `Ping` (`set_version`) and can refuse `Hello` (`refuse_hello`) | CF-version-mismatch |
+
+### Doc fixes (round 1; the orchestrator applies the task-doc row)
+
+| file:line | old | new |
+| --- | --- | --- |
+| task doc §8 Known limits, after item 10 | (none) | `  11. The app is the main bundle the running Agent was started from: a process running as the user that starts an Agent from another app gets that app's install script offered to the administrator prompt (the same trust as item 1).` |
+
