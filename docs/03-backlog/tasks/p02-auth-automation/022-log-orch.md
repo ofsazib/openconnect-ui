@@ -17,6 +17,8 @@ task: 022 · branch: task/022-default-profile-and-connect-on-launch · security_
 | 2026-11-26 23:33 | 3 | orchestrator | merged origin/dev | | | d869275 | tasks 012, 014 in; 7 files conflicted, resolved textually (both sides kept; settings worker: one WorkerMsg enum with Job, App, StorePassword, Probe); build fails: launch.rs match lacks 014's `Suspended` |
 | 2026-11-26 23:40 | 3 | task-implementer (Opus, build, resumed) | green | 7m | 022-log-imp-r1.md | 63c2eec | post-merge fixes (Suspended, 012 prompt interaction); final runs green at b2efb6f |
 | 2026-11-26 23:40 | 4 | orchestrator | merge-recheck --pre-review: continue | | | | |
+| 2026-11-26 23:40 | 4 | task-reviewer (Opus, normal) | lost (session stopped) | | | | no verdict; review rerun after the merge below |
+| 2026-11-30 10:58 | 4 | orchestrator | merge-recheck --pre-review: merge-dev; merged origin/dev | | | 86e06fa | 168 commits (013, 015, 018, 019, 020, 025, 026); 9 files conflicted, resolved textually; build fails: launch.rs lacks 018's `AwaitingOtp`, test literals miss `totp`/`auth` |
 
 ## Decisions
 
@@ -27,6 +29,7 @@ task: 022 · branch: task/022-default-profile-and-connect-on-launch · security_
 - 2026-11-26 23:11 — plan re-check: only wording W1 (plan state table) and W2 (task doc §2 and AC3 name Known limit 6) → PASS with edits, applied as written; claims line task doc:110 cleared as before. Note N3 (first state at exactly start + 60 s skips in the app, 1 ns gap): accept — AC6 holds either way, no guard/secret.
 - 2026-11-26 23:33 — after the dev merge `cargo build` fails in `crates/core/src/launch.rs` (task 014's new `TunnelState::Suspended` not classified by the launch rule). That is a task-logic choice, not a conflict, so no Final runs spawn (it could only return blocked): resume the build implementer with the error, as step 4 does for a blocked Final runs.
 - 2026-11-26 23:40 — no round-1 security pass: the task makes no outbound call, stores no secret (`settings.toml` holds an id and a bool) and adds or changes no guard (`security_sensitive: false`).
+- 2026-11-30 10:58 — resumed after a stop (login expired). The round-1 reviewer was lost, no verdict. Per the human, origin/dev merged first; the build fallout goes to a fresh implementer (Opus, mode build, the previous one is gone with the session); a fresh normal reviewer follows its green.
 
 ## Related logs
 
