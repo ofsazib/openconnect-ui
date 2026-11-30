@@ -4,11 +4,12 @@ task: 029 · branch: task/029-install-and-update-the-helper-from-the-app-with-an
 
 ## Timeline
 
-| When             | Step | Agent (model, mode) | Result                    | Duration | Log | Commit | Note                                                                                |
-| ---------------- | ---- | ------------------- | ------------------------- | -------- | --- | ------ | ----------------------------------------------------------------------------------- |
-| 2026-12-01 00:57 | 0    | orchestrator        | pre-flight PASS           |          |     |        | doc Ready on origin/dev; 030, 030.01, 031 Merged to dev; no 029 PR or branch        |
-| 2026-12-01 00:57 | 1    | orchestrator        | branch cut, `In Progress` |          |     |        | parallel worktree task-029, from origin/dev 862d17c                                 |
-| 2026-12-01 00:57 | 2    | orchestrator        | plan review: yes          |          |     |        | trigger: estimate 5 ≥ 3 (also §13 concurrency case: install from tray and Settings) |
+| When             | Step | Agent (model, mode)                   | Result                    | Duration | Log             | Commit  | Note                                                                                                                                                                                 |
+| ---------------- | ---- | ------------------------------------- | ------------------------- | -------- | --------------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| 2026-12-01 00:57 | 0    | orchestrator                          | pre-flight PASS           |          |                 |         | doc Ready on origin/dev; 030, 030.01, 031 Merged to dev; no 029 PR or branch                                                                                                         |
+| 2026-12-01 00:57 | 1    | orchestrator                          | branch cut, `In Progress` |          |                 |         | parallel worktree task-029, from origin/dev 862d17c                                                                                                                                  |
+| 2026-12-01 00:57 | 2    | orchestrator                          | plan review: yes          |          |                 |         | trigger: estimate 5 ≥ 3 (also §13 concurrency case: install from tray and Settings)                                                                                                  |
+| 2026-12-01 01:07 | 2    | task-implementer (Opus, build, fresh) | plan                      | 9m 11s   | 029-log-plan.md | 7e6b945 | D1–D13; doc-fix rows for §2, AC 4, §8 known limits (orchestrator applies after plan review); D1 keeps `<id>.helper` path, D2 Pong version, D3 NotResponding, D8 no dialog on failure |
 
 ## Decisions
 
