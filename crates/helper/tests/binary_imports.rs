@@ -393,6 +393,8 @@ fn a_binary_with_a_listening_socket_is_refused() {
     for f in [std_tcp_listen, std_udp_bind, tokio_tcp_listen, unix_listen] {
         std::hint::black_box(f as fn());
     }
+    // The path whose imports this test reads (its own executable), not a security decision.
+    // nosemgrep: rust.lang.security.current-exe.current-exe
     let exe = std::env::current_exe().unwrap();
     let found = violations(&nm(&exe), &otool(&exe));
     for symbol in ["_socket", "_bind", "_listen"] {
