@@ -1,7 +1,7 @@
 //! The macOS Keychain adapter of [`CredentialStore`]: generic-password items through the
-//! Security framework's `SecItem*` calls (the safe API of `security-framework`). Passwords and
-//! Session cookies (task 008) go through the same get / set / delete code; only the account,
-//! label and data rule differ.
+//! Security framework's `SecItem*` calls (the safe API of `security-framework`). Passwords,
+//! Session cookies (task 008) and TOTP records (task 019) go through the same get / set / delete
+//! code; only the account, label and data rule differ.
 //!
 //! Every call names one keychain (search, update and delete through `kSecMatchSearchList`, add
 //! through `kSecUseKeychain`), so production ([`KeychainStore::login`]) and tests
@@ -33,10 +33,12 @@ use core_foundation::data::CFData;
 use objc2::MainThreadMarker;
 use ocui_core::credentials::{
     AccountName, CredentialError, CredentialStore, KEYCHAIN_SERVICE, Password, SessionCookie,
-    belongs_to, cookie_label, item_label, map_status, status,
+    belongs_to, cookie_label, item_label, map_status, status, totp_label,
 };
 use ocui_core::profile::{ProfileId, Username};
+use ocui_core::redact::Zeroizing;
 use ocui_core::redact::{ExposeSecret, SecretString};
+use ocui_core::totp::{TotpSecret, record};
 use security_framework::base::Error as SecError;
 use security_framework::item::{
     ItemAddOptions, ItemAddValue, ItemClass, ItemSearchOptions, ItemUpdateOptions, ItemUpdateValue,
@@ -330,6 +332,7 @@ const fn outcome(e: CredentialError) -> &'static str {
         CredentialError::AccessDenied => "access_denied",
         CredentialError::InvalidInput(_) => "invalid_input",
         CredentialError::InvalidCookie(_) => "invalid_cookie",
+        CredentialError::InvalidTotp => "invalid_totp",
         CredentialError::Other(_) => "other",
     }
 }
@@ -431,6 +434,45 @@ impl CredentialStore for KeychainStore {
         let _one = one_call_at_a_time();
         let r = self.delete_inner(&AccountName::session_cookie(id));
         log_call("delete_cookie", id, r.as_ref().map(|()| None));
+        r.map_err(|f| f.error)
+    }
+
+    /// Reads the item data into a zeroizing buffer and decodes the record (task 019).
+    fn get_totp(&self, id: ProfileId) -> Result<TotpSecret, CredentialError> {
+        off_main_thread();
+        let _one = one_call_at_a_time();
+        let r = self.get_inner(&AccountName::totp(id)).and_then(|bytes| {
+            let bytes = Zeroizing::new(bytes);
+            record::decode(&bytes).map_err(Fail::from)
+        });
+        log_call("get_totp", id, r.as_ref().map(|_| None));
+        r.map_err(|f| f.error)
+    }
+
+    fn set_totp(&self, id: ProfileId, secret: &TotpSecret) -> Result<(), CredentialError> {
+        off_main_thread();
+        let _one = one_call_at_a_time();
+        let r = record::encode(secret)
+            .map_err(Fail::from)
+            .and_then(|bytes| self.set_inner(&AccountName::totp(id), &totp_label(id), &bytes));
+        log_call("set_totp", id, r.as_ref().map(|()| None));
+        r.map_err(|f| f.error)
+    }
+
+    fn delete_totp(&self, id: ProfileId) -> Result<(), CredentialError> {
+        off_main_thread();
+        let _one = one_call_at_a_time();
+        let r = self.delete_inner(&AccountName::totp(id));
+        log_call("delete_totp", id, r.as_ref().map(|()| None));
+        r.map_err(|f| f.error)
+    }
+
+    /// The attribute-only lookup of `exists_inner`: no item data is loaded.
+    fn has_totp(&self, id: ProfileId) -> Result<bool, CredentialError> {
+        off_main_thread();
+        let _one = one_call_at_a_time();
+        let r = self.exists_inner(&AccountName::totp(id));
+        log_call("has_totp", id, r.as_ref().map(|_| None));
         r.map_err(|f| f.error)
     }
 }

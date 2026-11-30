@@ -38,6 +38,7 @@ fn ready(list: &[Profile]) -> SettingsState {
         let _ = s.update(result(
             list,
             Outcome::Status {
+                totp: crate::settings_model::TotpStatus::NotStored,
                 id,
                 status: PasswordStatus::NotStored,
             },
@@ -217,6 +218,14 @@ fn import_sends_exactly_the_checked() {
     let names: Vec<_> = inputs.iter().map(|i| i.name.as_str()).collect();
     assert_eq!(names, ["A", "Work"]);
     assert!(inputs.iter().all(|i| i.username == "bob"));
+    // T43 (task 020): imported Profiles sign in with a password.
+    for i in &inputs {
+        assert_eq!(i.auth, None);
+        assert_eq!(
+            crate::profile::ProfileFields::parse(i).unwrap().auth(),
+            crate::profile::Auth::Password
+        );
+    }
     assert!(s.is_busy());
     let mut s = previewed(&list);
     set_username(&mut s, "bob");
@@ -415,6 +424,7 @@ fn all_messages(list: &[Profile]) -> Vec<SettingsMsg> {
         SettingsMsg::Duplicate,
         SettingsMsg::DeleteClicked,
         SettingsMsg::ForgetClicked,
+        SettingsMsg::RemoveTotpClicked,
         SettingsMsg::ClearFingerprint,
         SettingsMsg::SetRemember(true),
         SettingsMsg::SetProtocol(crate::profile::Protocol::Gp),
@@ -659,6 +669,7 @@ fn sheet_passes_login_results_only() {
         let _ = s.update(result(
             &list,
             Outcome::Status {
+                totp: crate::settings_model::TotpStatus::NotStored,
                 id,
                 status: PasswordStatus::NotStored,
             },

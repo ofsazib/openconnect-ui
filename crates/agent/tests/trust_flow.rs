@@ -14,6 +14,12 @@
 #[path = "support/fake_helper.rs"]
 #[allow(dead_code, reason = "this binary uses a part of the fake Helper")]
 mod fake_helper;
+#[path = "support/launcher.rs"]
+#[allow(
+    dead_code,
+    reason = "the support module is shared with reconnect_flow, which uses the rest"
+)]
+mod launcher;
 #[path = "support/login_fake.rs"]
 #[allow(dead_code, reason = "this binary uses a part of the fake")]
 mod login_fake;
@@ -110,16 +116,33 @@ struct H {
     probe: Arc<RepoProbe>,
     fake: FakeHelper,
     dir: PathBuf,
+    launcher: Arc<launcher::FakeLauncher>,
 }
 
 /// A controller over a repo seeded with `(name, user, pin)` Profiles (each with a saved
 /// password), the fake Helper streaming `Idle`.
 fn harness(seed: &[(&str, &str, Option<&str>)]) -> (H, Vec<ProfileId>) {
+    harness_auth(seed, "password")
+}
+
+/// [`harness`] with every seeded Profile's `auth` set to `auth` (task 020: `"sso"`).
+fn harness_auth(seed: &[(&str, &str, Option<&str>)], auth: &str) -> (H, Vec<ProfileId>) {
     let fake = FakeHelper::start(Some(TunnelState::Idle {}));
     let mut repo = TempRepo::new();
     let ids: Vec<ProfileId> = seed
         .iter()
-        .map(|(n, u, pin)| repo.seed_with(n, u, SERVER, *pin))
+        .map(|(n, u, pin)| {
+            repo.store
+                .add(&ocui_core::profile::ProfileInput {
+                    name: (*n).into(),
+                    server_url: SERVER.into(),
+                    username: (*u).into(),
+                    server_fingerprint: pin.map(Into::into),
+                    auth: Some(auth.into()),
+                    ..ocui_core::profile::ProfileInput::default()
+                })
+                .unwrap()
+        })
         .collect();
     let profiles = repo.store.list().to_vec();
     let dir = repo.dir.path().to_owned();
@@ -137,6 +160,7 @@ fn harness(seed: &[(&str, &str, Option<&str>)]) -> (H, Vec<ProfileId>) {
     }
     let (tx, rx) = mpsc::channel();
     let desktop = FakeDesktop::default();
+    let fake_launcher = launcher::FakeLauncher::new();
     let ctl = Controller::new(ControllerDeps {
         socket: fake.path().to_str().unwrap().parse::<SocketPath>().unwrap(),
         profiles,
@@ -156,6 +180,9 @@ fn harness(seed: &[(&str, &str, Option<&str>)]) -> (H, Vec<ProfileId>) {
         monitors: Vec::new(),
         suspend_wait: Duration::from_secs(10),
         notifier: notifier::RecordingNotifier::new(notifier::Mode::Grant).boxed(),
+        totp_clock: std::sync::Arc::new(agent::runtime::totp::SystemTotpClock),
+        launcher: fake_launcher.clone(),
+        sso_deadline: std::time::Duration::from_secs(300),
     })
     .unwrap();
     let mut h = H {
@@ -166,6 +193,7 @@ fn harness(seed: &[(&str, &str, Option<&str>)]) -> (H, Vec<ProfileId>) {
         probe,
         fake,
         dir,
+        launcher: fake_launcher,
     };
     h.pump_until(|m| matches!(m, UiMsg::State(_)));
     (h, ids)
@@ -844,6 +872,39 @@ fn prompt_connect_of_a_pinless_profile_probes_first() {
             text: "Work · vpn.example.com".into(),
             pin: P.into()
         })
+    );
+    h.shutdown();
+}
+
+/// T35b (task 020 review round 1, normal finding 1; §8 "No pin yet → 013's probe and trust dialog
+/// run first, then the browser flow"): an unpinned SSO Profile probes, the trust dialog stores the
+/// pin, and the continuation starts the sign-in: the launcher is entered once, no password is
+/// read, no `Connect` with a password is sent, and the menu shows the sign-in status.
+#[test]
+fn sso_without_pin_probes_then_trust_starts_sign_in() {
+    let (mut h, ids) = harness_auth(&[("Work", "alice", None)], "sso");
+    let work = ids[0];
+    h.creds.take_log();
+    probe_to_dialog(&mut h, work, P);
+    assert_eq!(h.fake.of_kind("ProbeFingerprint").len(), 1);
+    assert_eq!(h.launcher.entered_count(), 0, "no sign-in before the trust");
+    assert!(matches!(
+        h.ctl().trust_view(),
+        Some(TrustView::FirstUse { .. })
+    ));
+    h.trust(TrustMsg::Trust);
+    h.pump_until(|m| matches!(m, UiMsg::SignInStarted(_)));
+    assert_eq!(h.stored_pin(work).as_deref(), Some(P));
+    assert_eq!(h.launcher.entered_count(), 1);
+    assert_eq!(h.status(), "Signing in to Work in your browser…");
+    let log = h.creds.take_log();
+    assert!(
+        !log.iter().any(|c| c.starts_with("get(")),
+        "no password read: {log:?}"
+    );
+    assert!(
+        h.fake.of_kind("Connect").is_empty(),
+        "no Connect frame (so none with a password); no cookie yet"
     );
     h.shutdown();
 }

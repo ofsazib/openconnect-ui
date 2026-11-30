@@ -1,5 +1,6 @@
 //! The Keychain account-name rule: `<profile id>:<username>` for a password, and
-//! `<profile id>:-session-cookie` for the Session cookie (task 008).
+//! `<profile id>:-session-cookie` for the Session cookie (task 008), and `<profile id>:-totp` for
+//! the TOTP secret (task 019).
 
 use std::fmt;
 
@@ -9,8 +10,13 @@ use crate::profile::{ProfileId, Username};
 /// `Username` refuses as a first byte, so no password account can equal a cookie account.
 pub const SESSION_COOKIE_ACCOUNT: &str = "-session-cookie";
 
+/// What follows `"<uuid>:"` in the TOTP secret's account (task 019). It starts with `-`, like
+/// [`SESSION_COOKIE_ACCOUNT`], so no password account can equal it.
+pub const TOTP_ACCOUNT: &str = "-totp";
+
 /// A Keychain account name: `<profile id>:<username>` ([`AccountName::new`]) or
-/// `<profile id>:-session-cookie` ([`AccountName::session_cookie`]). Both constructors take a
+/// `<profile id>:-session-cookie` ([`AccountName::session_cookie`]) or `<profile id>:-totp`
+/// ([`AccountName::totp`]). Every constructor takes a
 /// [`ProfileId`] (a canonical 36-char UUID), so every account starts with the 37 bytes `"<uuid>:"`
 /// of its own Profile. `Debug` prints the id and hides the rest.
 #[derive(Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -27,6 +33,12 @@ impl AccountName {
     #[must_use]
     pub fn session_cookie(id: ProfileId) -> Self {
         Self(format!("{}{SESSION_COOKIE_ACCOUNT}", profile_prefix(id)))
+    }
+
+    /// `"<id>:-totp"`: Profile `id`'s TOTP secret account (task 019).
+    #[must_use]
+    pub fn totp(id: ProfileId) -> Self {
+        Self(format!("{}{TOTP_ACCOUNT}", profile_prefix(id)))
     }
 
     /// The account name.
@@ -128,7 +140,38 @@ mod tests {
         assert_eq!(format!("{c:?}"), format!("AccountName({P1}:<redacted>)"));
     }
 
+    /// Task 019 T9: the TOTP account is outside every password account and is not the cookie's.
+    #[test]
+    fn totp_account_unreachable_from_usernames() {
+        let p1 = id(P1);
+        let t = AccountName::totp(p1);
+        assert_eq!(t.as_str(), format!("{P1}:-totp"));
+        assert!(belongs_to(t.as_str(), p1));
+        assert!(!belongs_to(t.as_str(), id(P2)));
+        assert_ne!(t, AccountName::session_cookie(p1));
+        assert_eq!(
+            Username::try_from("-totp").map(drop),
+            Err(crate::profile::FieldError::new(
+                crate::profile::Field::Username,
+                crate::profile::Reason::LeadingDash
+            ))
+        );
+        for u in ["totp", "x", "a-totp", ":-totp", "TOTP"] {
+            assert_ne!(AccountName::new(p1, &user(u)), t, "{u}");
+        }
+        assert_eq!(format!("{t:?}"), format!("AccountName({P1}:<redacted>)"));
+    }
+
     proptest! {
+        /// Task 019 T9: no valid username yields the TOTP account.
+        #[test]
+        fn prop_no_username_is_the_totp_account(name in "[ -~]{1,40}") {
+            if let Ok(u) = Username::try_from(name.as_str()) {
+                let p1 = id(P1);
+                prop_assert_ne!(AccountName::new(p1, &u), AccountName::totp(p1));
+            }
+        }
+
         /// No valid username yields the cookie account.
         #[test]
         fn prop_no_username_is_the_cookie_account(name in "[ -~]{1,40}") {

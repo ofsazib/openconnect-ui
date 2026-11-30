@@ -22,6 +22,8 @@ accesskit_winit = { version = "0.34.0", default-features = false }
 anyhow = "1.0.105"
 # The NSWorkspace sleep/wake observer's block (task 014, ADR 0007).
 block2 = "0.6.2"
+# TOTP (task 019): base32 keys.
+data-encoding = { version = "2.11.1", default-features = false, features = ["alloc"] }
 clap = { version = "4.6.10", features = ["derive"] }
 core-foundation = "0.10.1"
 # Windows (task 011, ADR 0005): egui on the Agent's own winit loop, drawn with wgpu (Metal).
@@ -30,6 +32,8 @@ egui-wgpu = { version = "0.37.0", default-features = false }
 egui-winit = { version = "0.37.0", default-features = false, features = ["accesskit", "clipboard"] }
 egui_kittest = { version = "0.37.0", default-features = false }
 exacl = "0.13.0"
+# TOTP (task 019): HMAC-SHA1/SHA256/SHA512 code generation (RustCrypto).
+hmac = { version = "0.13.0", default-features = false, features = ["zeroize"] }
 idna = "1.1.0"
 nix = { version = "0.32.0", default-features = false, features = ["fs", "signal", "user"] }
 objc2 = "0.6.5"
@@ -45,6 +49,8 @@ quick-xml = { version = "0.41.0", default-features = false }
 secrecy = "0.10.3"
 security-framework = { version = "3.7.0", default-features = false }
 security-framework-sys = { version = "2.17.0", default-features = false }
+sha1 = { version = "0.11.0", default-features = false, features = ["zeroize"] }
+sha2 = { version = "0.11.2", default-features = false, features = ["zeroize"] }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 # The network path monitor (SCDynamicStore), task 014; named by the technical spec.
@@ -60,6 +66,8 @@ tray-icon = "0.26.1"
 uuid = { version = "1.29.3", default-features = false, features = ["std", "v4"] }
 wgpu = { version = "30.0.2", default-features = false, features = ["metal", "wgsl", "std"] }
 winit = "0.30.13"
+# Zeroizing buffers that deserialize (task 019: the stored TOTP record).
+zeroize = { version = "1.9.2", default-features = false, features = ["alloc", "serde"] }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

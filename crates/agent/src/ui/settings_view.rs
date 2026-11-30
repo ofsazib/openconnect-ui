@@ -12,15 +12,30 @@
 //! checkbox, its status note, the Open Login Items… button (approval pending only) and the
 //! inline error (task 021).
 //!
-//! The password field edits a [`PasswordBuffer`] through [`SecretText`]; after each frame its
-//! undo history is cleared, so egui keeps no earlier copy of the typed text in its memory
+//! The Routing section (task 025) follows the password rows: a radio group (`Routing: Use the
+//! server's routes` / `Routing: Only these networks`), the `Only these networks` list (drawn only
+//! for `Only`) and the `Also route these networks` list. Each row is a text field labelled
+//! `<list>, network <n>` (its inline error is also its AccessKit description) with a `Remove`
+//! button labelled `Remove network <n> from <list>`; each list has an `Add network` button
+//! labelled `Add network to <list>`.
+//!
+//! The DNS section (task 026) follows Routing: a radio group (`DNS: Use the server's DNS` /
+//! `DNS: Use these DNS servers`); for `Use these DNS servers` only, the `DNS servers` list (rows
+//! `DNS servers, server <n>`, `Remove server <n> from DNS servers`, `Add server` labelled `Add
+//! server to DNS servers`), the `Search domains` list (rows `Search domains, domain <n>`,
+//! `Remove domain <n> from Search domains`, `Add domain` labelled `Add domain to Search
+//! domains`) and the help text [`text::DNS_HELP`]. A row's inline error is also its AccessKit
+//! description.
+//!
+//! The password and TOTP secret fields each edit a [`PasswordBuffer`] through [`SecretText`]
+//! (masked); after each frame their undo history is cleared, so egui keeps no earlier copy of the typed text in its memory
 //! (Known limit 3 of the task covers the transient input events).
 
 use egui::{Button, Id, Key, Modal, Panel, Response, RichText, ScrollArea, TextEdit, Ui};
-use ocui_core::profile::Protocol;
+use ocui_core::profile::{Auth, DnsMode, Protocol, RoutingMode};
 use ocui_core::settings_model::{
-    FormEdit, FormField, GeneralView, ImportEdit, ImportMsg, ImportView, PromptChoice, Secret,
-    SettingsMsg, SettingsView, Text, text,
+    DnsList, FormEdit, FormField, GeneralView, ImportEdit, ImportMsg, ImportView, PromptChoice,
+    RouteList, Secret, SettingsMsg, SettingsView, Text, text,
 };
 
 /// The window title.
@@ -39,6 +54,12 @@ pub const LIST_WIDTH: f32 = 180.0;
 #[must_use]
 pub fn password_id() -> Id {
     Id::unique("settings_password")
+}
+
+/// The id of the TOTP secret field (task 019; its undo history is cleared each frame).
+#[must_use]
+pub fn totp_id() -> Id {
+    Id::unique("settings_totp")
 }
 
 /// The id of the import sheet's paste box (its undo history is cleared each frame).
@@ -114,13 +135,13 @@ fn text_row(
     submitted(ui, &r)
 }
 
-/// The password field over `secret` (masked), by the same rule as [`text_field`].
-fn password_field(ui: &mut Ui, hint: &str, secret: Secret<'_>) -> Response {
+/// A masked field over `secret` with egui id `id`, by the same rule as [`text_field`].
+fn password_field(ui: &mut Ui, id: Id, hint: &str, secret: Secret<'_>) -> Response {
     match secret {
         Secret::Edit(buffer) => ui.add(
             TextEdit::singleline(&mut SecretText(buffer))
                 .password(true)
-                .id(password_id())
+                .id(id)
                 .hint_text(hint),
         ),
         Secret::Show(buffer) => {
@@ -129,11 +150,19 @@ fn password_field(ui: &mut Ui, hint: &str, secret: Secret<'_>) -> Response {
                 false,
                 TextEdit::singleline(&mut shown)
                     .password(true)
-                    .id(password_id())
+                    .id(id)
                     .hint_text(hint)
                     .interactive(false),
             )
         }
+    }
+}
+
+/// Clears the undo history of the text field `id`, so egui keeps no earlier copy of its text.
+fn clear_undo(ui: &Ui, id: Id) {
+    if let Some(mut state) = egui::text_edit::TextEditState::load(ui.ctx(), id) {
+        state.clear_undoer();
+        state.store(ui.ctx(), id);
     }
 }
 
@@ -227,10 +256,18 @@ fn editor(ui: &mut Ui, view: &SettingsView, form: FormEdit<'_>, out: &mut Vec<Se
         auth_group,
         reconnect_timeout,
         password,
+        totp,
         protocol,
+        auth,
         fingerprint,
         remember,
         import: _,
+        routing_mode,
+        include,
+        extra,
+        dns_mode,
+        dns_servers,
+        search_domains,
     } = form;
     let mut submit = text_row(ui, view, "Name", FormField::Name, name);
     submit |= text_row(ui, view, "Server", FormField::Server, server);
@@ -255,6 +292,7 @@ fn editor(ui: &mut Ui, view: &SettingsView, form: FormEdit<'_>, out: &mut Vec<Se
             out.push(SettingsMsg::SetProtocol(chosen));
         }
     });
+    auth_row(ui, view, auth, out);
     submit |= text_row(ui, view, "Username", FormField::Username, username);
     submit |= text_row(ui, view, "Auth group", FormField::AuthGroup, auth_group);
     submit |= text_row(
@@ -276,34 +314,13 @@ fn editor(ui: &mut Ui, view: &SettingsView, form: FormEdit<'_>, out: &mut Vec<Se
         }
     });
     ui.separator();
-    let mut remember = remember;
-    if ui
-        .add_enabled(
-            view.remember,
-            egui::Checkbox::new(&mut remember, "Remember password"),
-        )
-        .changed()
-    {
-        out.push(SettingsMsg::SetRemember(remember));
+    if view.password_rows {
+        password_rows(ui, view, remember, password, totp, &mut submit, out);
+        ui.separator();
     }
-    let pw = ui
-        .horizontal(|ui| {
-            let l = ui.label("Password");
-            password_field(ui, view.password_hint.unwrap_or(""), password).labelled_by(l.id)
-        })
-        .inner;
-    if let Some(mut state) = egui::text_edit::TextEditState::load(ui.ctx(), password_id()) {
-        state.clear_undoer();
-        state.store(ui.ctx(), password_id());
-    }
-    error_line(ui, view, FormField::Password);
-    submit |= submitted(ui, &pw);
-    if ui
-        .add_enabled(view.forget, Button::new("Forget password"))
-        .clicked()
-    {
-        out.push(SettingsMsg::ForgetClicked);
-    }
+    submit |= routing_section(ui, view, routing_mode, include, extra, out);
+    ui.separator();
+    submit |= dns_section(ui, view, dns_mode, dns_servers, search_domains, out);
     ui.separator();
     ui.horizontal(|ui| {
         if ui.add_enabled(view.save, Button::new("Save")).clicked() {
@@ -318,6 +335,311 @@ fn editor(ui: &mut Ui, view: &SettingsView, form: FormEdit<'_>, out: &mut Vec<Se
     }
     if submit && view.prompt.is_none() {
         out.push(SettingsMsg::Save);
+    }
+}
+
+/// The Routing labels of each mode (task 025).
+pub const ROUTING_CHOICES: [(RoutingMode, &str); 2] = [
+    (RoutingMode::Server, "Use the server's routes"),
+    (RoutingMode::Only, "Only these networks"),
+];
+
+/// The title of each route list (task 025).
+#[must_use]
+pub const fn route_list_title(list: RouteList) -> &'static str {
+    match list {
+        RouteList::Include => "Only these networks",
+        RouteList::Extra => "Also route these networks",
+    }
+}
+
+/// The Routing section (task 025; module docs); `true` when Return left a row (submit).
+fn routing_section(
+    ui: &mut Ui,
+    view: &SettingsView,
+    mode: RoutingMode,
+    include: Vec<Text<'_>>,
+    extra: Vec<Text<'_>>,
+    out: &mut Vec<SettingsMsg>,
+) -> bool {
+    ui.label(RichText::new("Routing").strong());
+    ui.horizontal(|ui| {
+        for (choice, label) in ROUTING_CHOICES {
+            let r = ui.add_enabled(view.fields, egui::RadioButton::new(mode == choice, label));
+            // The accessible label names the group: `Routing: <choice>`.
+            r.widget_info(|| {
+                egui::WidgetInfo::selected(
+                    egui::Role::RadioButton,
+                    view.fields,
+                    mode == choice,
+                    format!("Routing: {label}"),
+                )
+            });
+            if r.clicked() && mode != choice {
+                out.push(SettingsMsg::SetRoutingMode(choice));
+            }
+        }
+    });
+    let mut submit = false;
+    if mode == RoutingMode::Only {
+        submit |= route_list(ui, view, RouteList::Include, include, out);
+    }
+    submit |= route_list(ui, view, RouteList::Extra, extra, out);
+    submit
+}
+
+/// One route list: its rows, its list-level error and `Add network`.
+fn route_list(
+    ui: &mut Ui,
+    view: &SettingsView,
+    list: RouteList,
+    rows: Vec<Text<'_>>,
+    out: &mut Vec<SettingsMsg>,
+) -> bool {
+    let title = route_list_title(list);
+    let (whole, row_field, add): (FormField, fn(usize) -> FormField, bool) = match list {
+        RouteList::Include => (FormField::IncludeList, FormField::Include, view.add_include),
+        RouteList::Extra => (FormField::ExtraList, FormField::Extra, view.add_extra),
+    };
+    ui.label(title);
+    let mut submit = false;
+    for (i, row) in rows.into_iter().enumerate() {
+        let n = i + 1;
+        let error = view.error(row_field(i));
+        let r = ui
+            .horizontal(|ui| {
+                let field = text_field(ui, Id::unique(("settings_route", title, i)), row);
+                let label = format!("{title}, network {n}");
+                ui.ctx().accesskit_node_builder(field.id, |b| {
+                    b.set_label(label);
+                    if let Some(e) = error {
+                        b.set_description(e);
+                    }
+                });
+                let remove = ui.add_enabled(view.fields, Button::new("Remove"));
+                let remove_label = format!("Remove network {n} from {title}");
+                ui.ctx()
+                    .accesskit_node_builder(remove.id, |b| b.set_label(remove_label));
+                if remove.clicked() {
+                    out.push(SettingsMsg::RemoveNetwork(list, i));
+                }
+                field
+            })
+            .inner;
+        error_line(ui, view, row_field(i));
+        submit |= submitted(ui, &r);
+    }
+    error_line(ui, view, whole);
+    let add_button = ui.add_enabled(add, Button::new("Add network"));
+    let add_label = format!("Add network to {title}");
+    ui.ctx()
+        .accesskit_node_builder(add_button.id, |b| b.set_label(add_label));
+    if add_button.clicked() {
+        out.push(SettingsMsg::AddNetwork(list));
+    }
+    submit
+}
+
+/// The DNS labels of each mode (task 026).
+pub const DNS_CHOICES: [(DnsMode, &str); 2] = [
+    (DnsMode::Server, "Use the server's DNS"),
+    (DnsMode::Custom, "Use these DNS servers"),
+];
+
+/// The title, row noun and add-button text of each DNS list (task 026).
+#[must_use]
+pub const fn dns_list_text(list: DnsList) -> (&'static str, &'static str, &'static str) {
+    match list {
+        DnsList::Servers => ("DNS servers", "server", "Add server"),
+        DnsList::SearchDomains => ("Search domains", "domain", "Add domain"),
+    }
+}
+
+/// The DNS section (task 026; module docs); `true` when Return left a row (submit).
+fn dns_section(
+    ui: &mut Ui,
+    view: &SettingsView,
+    mode: DnsMode,
+    servers: Vec<Text<'_>>,
+    domains: Vec<Text<'_>>,
+    out: &mut Vec<SettingsMsg>,
+) -> bool {
+    ui.label(RichText::new("DNS").strong());
+    ui.horizontal(|ui| {
+        for (choice, label) in DNS_CHOICES {
+            let r = ui.add_enabled(view.fields, egui::RadioButton::new(mode == choice, label));
+            // The accessible label names the group: `DNS: <choice>`.
+            r.widget_info(|| {
+                egui::WidgetInfo::selected(
+                    egui::Role::RadioButton,
+                    view.fields,
+                    mode == choice,
+                    format!("DNS: {label}"),
+                )
+            });
+            if r.clicked() && mode != choice {
+                out.push(SettingsMsg::SetDnsMode(choice));
+            }
+        }
+    });
+    let mut submit = false;
+    if mode == DnsMode::Custom {
+        submit |= dns_list(ui, view, DnsList::Servers, servers, out);
+        submit |= dns_list(ui, view, DnsList::SearchDomains, domains, out);
+        ui.label(text::DNS_HELP);
+    }
+    submit
+}
+
+/// One DNS list: its rows, its list-level error and its add button.
+fn dns_list(
+    ui: &mut Ui,
+    view: &SettingsView,
+    list: DnsList,
+    rows: Vec<Text<'_>>,
+    out: &mut Vec<SettingsMsg>,
+) -> bool {
+    let (title, noun, add_text) = dns_list_text(list);
+    let (whole, row_field, add): (FormField, fn(usize) -> FormField, bool) = match list {
+        DnsList::Servers => (
+            FormField::DnsServerList,
+            FormField::DnsServer,
+            view.add_dns_server,
+        ),
+        DnsList::SearchDomains => (
+            FormField::SearchDomainList,
+            FormField::SearchDomain,
+            view.add_search_domain,
+        ),
+    };
+    ui.label(title);
+    let mut submit = false;
+    for (i, row) in rows.into_iter().enumerate() {
+        let n = i + 1;
+        let error = view.error(row_field(i));
+        let r = ui
+            .horizontal(|ui| {
+                let field = text_field(ui, Id::unique(("settings_dns", title, i)), row);
+                let label = format!("{title}, {noun} {n}");
+                ui.ctx().accesskit_node_builder(field.id, |b| {
+                    b.set_label(label);
+                    if let Some(e) = error {
+                        b.set_description(e);
+                    }
+                });
+                let remove = ui.add_enabled(view.fields, Button::new("Remove"));
+                let remove_label = format!("Remove {noun} {n} from {title}");
+                ui.ctx()
+                    .accesskit_node_builder(remove.id, |b| b.set_label(remove_label));
+                if remove.clicked() {
+                    out.push(SettingsMsg::RemoveDnsEntry(list, i));
+                }
+                field
+            })
+            .inner;
+        error_line(ui, view, row_field(i));
+        submit |= submitted(ui, &r);
+    }
+    error_line(ui, view, whole);
+    let add_button = ui.add_enabled(add, Button::new(add_text));
+    let add_label = format!("{add_text} to {title}");
+    ui.ctx()
+        .accesskit_node_builder(add_button.id, |b| b.set_label(add_label));
+    if add_button.clicked() {
+        out.push(SettingsMsg::AddDnsEntry(list));
+    }
+    submit
+}
+
+/// The Authentication choice (task 020): a labelled group of two radio buttons; `Single sign-on
+/// (browser)` is enabled only while the view says so, with the AnyConnect-only note otherwise.
+fn auth_row(ui: &mut Ui, view: &SettingsView, auth: Auth, out: &mut Vec<SettingsMsg>) {
+    ui.horizontal(|ui| {
+        ui.label("Authentication");
+        for (choice, text, enabled) in [
+            (Auth::Password, "Password", view.fields),
+            (Auth::Sso, "Single sign-on (browser)", view.auth.sso_enabled),
+        ] {
+            let r = ui.add_enabled(enabled, egui::RadioButton::new(auth == choice, text));
+            // The accessible label names the group: `Authentication: <choice>`.
+            r.widget_info(|| {
+                egui::WidgetInfo::selected(
+                    egui::Role::RadioButton,
+                    enabled,
+                    auth == choice,
+                    format!("Authentication: {text}"),
+                )
+            });
+            if r.clicked() && auth != choice {
+                out.push(SettingsMsg::SetAuth(choice));
+            }
+        }
+    });
+    if let Some(note) = view.auth.note {
+        ui.label(note);
+    }
+}
+
+/// `Remember password`, the password field, `Forget password`, the TOTP secret field and
+/// `Remove TOTP` (all hidden for SSO, task 020).
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the editor's secret rows share its submit flag and message list"
+)]
+fn password_rows(
+    ui: &mut Ui,
+    view: &SettingsView,
+    remember: bool,
+    password: ocui_core::settings_model::Secret<'_>,
+    totp: ocui_core::settings_model::Secret<'_>,
+    submit: &mut bool,
+    out: &mut Vec<SettingsMsg>,
+) {
+    let mut remember = remember;
+    if ui
+        .add_enabled(
+            view.remember,
+            egui::Checkbox::new(&mut remember, "Remember password"),
+        )
+        .changed()
+    {
+        out.push(SettingsMsg::SetRemember(remember));
+    }
+    let pw = ui
+        .horizontal(|ui| {
+            let l = ui.label("Password");
+            password_field(
+                ui,
+                password_id(),
+                view.password_hint.unwrap_or(""),
+                password,
+            )
+            .labelled_by(l.id)
+        })
+        .inner;
+    clear_undo(ui, password_id());
+    error_line(ui, view, FormField::Password);
+    *submit |= submitted(ui, &pw);
+    if ui
+        .add_enabled(view.forget, Button::new("Forget password"))
+        .clicked()
+    {
+        out.push(SettingsMsg::ForgetClicked);
+    }
+    let totp = ui
+        .horizontal(|ui| {
+            let l = ui.label("TOTP secret");
+            password_field(ui, totp_id(), view.totp_hint.unwrap_or(""), totp).labelled_by(l.id)
+        })
+        .inner;
+    clear_undo(ui, totp_id());
+    error_line(ui, view, FormField::Totp);
+    *submit |= submitted(ui, &totp);
+    if ui
+        .add_enabled(view.remove_totp, Button::new("Remove TOTP"))
+        .clicked()
+    {
+        out.push(SettingsMsg::RemoveTotpClicked);
     }
 }
 
@@ -535,6 +857,7 @@ mod tests {
     use ocui_core::profile::{Profile, ProfileFields, ProfileId, ProfileInput};
     use ocui_core::settings_model::{
         JobResult, Outcome, PasswordStatus, ReadOnlyCause, SettingsEffect, SettingsState,
+        TotpStatus,
     };
 
     use super::*;
@@ -574,6 +897,15 @@ mod tests {
     }
 
     fn opened(list: &[Profile], select: &str, status: PasswordStatus) -> Ui1 {
+        opened_totp(list, select, status, TotpStatus::NotStored)
+    }
+
+    fn opened_totp(
+        list: &[Profile],
+        select: &str,
+        status: PasswordStatus,
+        totp: TotpStatus,
+    ) -> Ui1 {
         let (mut state, fx) = SettingsState::new(list.to_vec(), None);
         let login_read = fx
             .into_iter()
@@ -593,6 +925,7 @@ mod tests {
                 Outcome::Status {
                     id: f,
                     status: PasswordStatus::NotStored,
+                    totp: TotpStatus::NotStored,
                 },
             ));
             let _ = state.update(SettingsMsg::Select(id(select)));
@@ -602,6 +935,7 @@ mod tests {
             Outcome::Status {
                 id: id(select),
                 status,
+                totp,
             },
         ));
         Ui1 {
@@ -620,25 +954,27 @@ mod tests {
     }
 
     fn harness(ui1: Ui1) -> Harness<'static, Ui1> {
-        let mut h = Harness::builder()
-            .with_size(egui::vec2(SIZE[0], SIZE[1]))
-            .build_ui_state(
-                |ui, s: &mut Ui1| {
-                    let view = s.state.view();
-                    for m in draw(ui, &view, s.state.edit()) {
-                        s.sent.push(m.clone());
-                        let fx = s.state.update(m);
-                        assert!(fx.iter().all(|e| matches!(
-                            e,
-                            SettingsEffect::Run(_)
-                                | SettingsEffect::CloseWindow
-                                | SettingsEffect::ChooseFile
-                                | SettingsEffect::LoginItem(_)
-                        )));
-                    }
-                },
-                ui1,
-            );
+        harness_sized(ui1, egui::vec2(SIZE[0], SIZE[1]))
+    }
+
+    fn harness_sized(ui1: Ui1, size: egui::Vec2) -> Harness<'static, Ui1> {
+        let mut h = Harness::builder().with_size(size).build_ui_state(
+            |ui, s: &mut Ui1| {
+                let view = s.state.view();
+                for m in draw(ui, &view, s.state.edit()) {
+                    s.sent.push(m.clone());
+                    let fx = s.state.update(m);
+                    assert!(fx.iter().all(|e| matches!(
+                        e,
+                        SettingsEffect::Run(_)
+                            | SettingsEffect::CloseWindow
+                            | SettingsEffect::ChooseFile
+                            | SettingsEffect::LoginItem(_)
+                    )));
+                }
+            },
+            ui1,
+        );
         h.run();
         h
     }
@@ -654,10 +990,11 @@ mod tests {
     /// T47: every control has an AccessKit label, and each named control is there.
     #[test]
     fn every_control_labelled() {
-        let mut ui1 = opened(
+        let mut ui1 = opened_totp(
             &[profile(P1, "Work"), profile(P2, "Home")],
             P1,
             PasswordStatus::Stored,
+            TotpStatus::Stored,
         );
         let _ = ui1.state.update(SettingsMsg::SetRemember(true));
         let h = harness(ui1);
@@ -670,7 +1007,7 @@ mod tests {
                 assert!(!label.trim().is_empty(), "{:?} without a label", n.role());
             }
         }
-        assert!(seen >= 16, "{seen}");
+        assert!(seen >= 18, "{seen}");
         for label in [
             "Add Profile",
             "Duplicate",
@@ -685,13 +1022,64 @@ mod tests {
             "Remember password",
             "Password",
             "Forget password",
+            "TOTP secret",
+            "Remove TOTP",
             "Save",
             "Revert",
             "Open at login",
         ] {
             assert!(h.query_by_label(label).is_some(), "{label}");
         }
+        // Task 019: the TOTP field is a password input (masked).
+        assert_eq!(
+            h.get_by_label("TOTP secret").accesskit_node().role(),
+            Role::PasswordInput
+        );
         assert!(h.query_by_label_contains("Server fingerprint").is_some());
+    }
+
+    /// T41 (task 020, accessibility): the Authentication choice is two labelled radio buttons;
+    /// `Single sign-on (browser)` is disabled with the note for `gp`; choosing it sends `SetAuth`
+    /// and hides the password rows and 019's TOTP rows (T45, D14).
+    #[test]
+    fn authentication_choice_is_labelled() {
+        use ocui_core::profile::Protocol;
+        let list = [profile(P1, "Work")];
+        let ui1 = opened_totp(&list, P1, PasswordStatus::Stored, TotpStatus::Stored);
+        let mut h = harness(ui1);
+        let pw = h.get_by_label("Authentication: Password");
+        assert_eq!(pw.accesskit_node().role(), Role::RadioButton);
+        let sso = h.get_by_label("Authentication: Single sign-on (browser)");
+        assert!(!sso.accesskit_node().is_disabled());
+        assert!(h.query_by_label("Remember password").is_some());
+        assert!(h.query_by_label("TOTP secret").is_some());
+        assert!(h.query_by_label("Remove TOTP").is_some());
+        sso.click();
+        h.run();
+        h.run();
+        assert!(h.state().sent.contains(&SettingsMsg::SetAuth(Auth::Sso)));
+        assert_eq!(h.state().state.form().fields.auth, Auth::Sso);
+        assert!(h.query_by_label("Remember password").is_none());
+        assert!(h.query_by_label("Forget password").is_none());
+        assert!(h.query_by_label("TOTP secret").is_none());
+        assert!(h.query_by_label("Remove TOTP").is_none());
+        assert!(
+            h.root()
+                .children_recursive()
+                .all(|n| n.accesskit_node().role() != Role::PasswordInput)
+        );
+        let mut ui1 = opened(&[profile(P1, "Work")], P1, PasswordStatus::Stored);
+        let _ = ui1.state.update(SettingsMsg::SetProtocol(Protocol::Gp));
+        let h = harness(ui1);
+        assert!(
+            h.get_by_label("Authentication: Single sign-on (browser)")
+                .accesskit_node()
+                .is_disabled()
+        );
+        assert!(
+            h.query_by_label_contains("Single sign-on is supported for AnyConnect only")
+                .is_some()
+        );
     }
 
     fn focused_label(h: &Harness<'_, Ui1>) -> String {
@@ -716,14 +1104,16 @@ mod tests {
         })
         .map(|f| Profile::new(id(P1), f))
         .unwrap()];
-        let mut ui1 = opened(&list, P1, PasswordStatus::Stored);
+        // Task 019: a stored TOTP, so `Remove TOTP` is enabled and in the order.
+        let mut ui1 = opened_totp(&list, P1, PasswordStatus::Stored, TotpStatus::Stored);
         edit_name(&mut ui1.state).push('x'); // dirty: Save and Revert enabled
         let mut h = harness(ui1);
         h.get_by_label("Name").focus();
         h.run();
         assert_eq!(focused_label(&h), "Name");
         let mut order = Vec::new();
-        for _ in 0..11 {
+        // Task 026: the two DNS radio buttons follow Routing.
+        for _ in 0..20 {
             h.key_press(Key::Tab);
             h.run();
             order.push(focused_label(&h));
@@ -733,6 +1123,8 @@ mod tests {
             [
                 "Server",
                 "Protocol",
+                "Authentication: Password",
+                "Authentication: Single sign-on (browser)",
                 "Username",
                 "Auth group",
                 "Reconnect timeout (seconds)",
@@ -740,10 +1132,162 @@ mod tests {
                 "Remember password",
                 "Password",
                 "Forget password",
+                "TOTP secret",
+                "Remove TOTP",
+                "Routing: Use the server's routes",
+                "Routing: Only these networks",
+                "Add network to Also route these networks",
+                "DNS: Use the server's DNS",
+                "DNS: Use these DNS servers",
                 "Save",
                 "Revert"
             ]
         );
+    }
+
+    /// T32 (task 025, §4c accessibility): the Routing section's controls are labelled; an
+    /// invalid row's error is its description; the clicks send the three messages.
+    #[test]
+    fn routing_section_is_labelled() {
+        let list = [profile(P1, "Work")];
+        // Tall enough that the whole editor is on screen without scrolling (clicks land).
+        let mut h = harness_sized(
+            opened(&list, P1, PasswordStatus::NotStored),
+            egui::vec2(SIZE[0], 1400.0),
+        );
+        let server = h.get_by_label("Routing: Use the server's routes");
+        assert_eq!(server.accesskit_node().role(), Role::RadioButton);
+        assert!(
+            h.query_by_label("Add network to Only these networks")
+                .is_none()
+        );
+        h.get_by_label("Routing: Only these networks").click();
+        h.run();
+        h.run();
+        assert!(
+            h.state()
+                .sent
+                .contains(&SettingsMsg::SetRoutingMode(RoutingMode::Only))
+        );
+        h.get_by_label("Add network to Only these networks").click();
+        h.run();
+        h.run();
+        assert!(
+            h.state()
+                .sent
+                .contains(&SettingsMsg::AddNetwork(RouteList::Include))
+        );
+        let row = h.get_by_label("Only these networks, network 1");
+        assert_eq!(row.accesskit_node().role(), Role::TextInput);
+        assert!(
+            h.query_by_label("Remove network 1 from Only these networks")
+                .is_some()
+        );
+        h.get_by_label("Add network to Also route these networks")
+            .click();
+        h.run();
+        h.run();
+        assert!(
+            h.state()
+                .sent
+                .contains(&SettingsMsg::AddNetwork(RouteList::Extra))
+        );
+        // Save with empty rows: each row's error is its description.
+        h.state_mut().state.update(SettingsMsg::Save);
+        h.run();
+        h.run();
+        assert_eq!(
+            h.get_by_label("Also route these networks, network 1")
+                .accesskit_node()
+                .description()
+                .as_deref(),
+            Some("Required")
+        );
+        h.get_by_label("Remove network 1 from Also route these networks")
+            .click();
+        h.run();
+        h.run();
+        assert!(
+            h.state()
+                .sent
+                .contains(&SettingsMsg::RemoveNetwork(RouteList::Extra, 0))
+        );
+        assert!(
+            h.query_by_label("Also route these networks, network 1")
+                .is_none()
+        );
+    }
+
+    /// T27 (task 026, §4c accessibility, D16): the DNS section's controls are labelled; the
+    /// lists and the help text are drawn only for `Use these DNS servers`; an invalid row's
+    /// error is its description; the clicks send the three messages.
+    #[test]
+    fn dns_section_is_labelled() {
+        use ocui_core::profile::DnsMode;
+        use ocui_core::settings_model::DnsList;
+        let list = [profile(P1, "Work")];
+        let mut h = harness_sized(
+            opened(&list, P1, PasswordStatus::NotStored),
+            egui::vec2(SIZE[0], 1600.0),
+        );
+        let server = h.get_by_label("DNS: Use the server's DNS");
+        assert_eq!(server.accesskit_node().role(), Role::RadioButton);
+        assert!(h.query_by_label("Add server to DNS servers").is_none());
+        assert!(h.query_by_label("Add domain to Search domains").is_none());
+        assert!(h.query_by_label_contains("These servers answer").is_none());
+        h.get_by_label("DNS: Use these DNS servers").click();
+        h.run();
+        h.run();
+        assert!(
+            h.state()
+                .sent
+                .contains(&SettingsMsg::SetDnsMode(DnsMode::Custom))
+        );
+        assert!(h.query_by_label(text::DNS_HELP).is_some());
+        h.get_by_label("Add server to DNS servers").click();
+        h.run();
+        h.run();
+        assert!(
+            h.state()
+                .sent
+                .contains(&SettingsMsg::AddDnsEntry(DnsList::Servers))
+        );
+        let row = h.get_by_label("DNS servers, server 1");
+        assert_eq!(row.accesskit_node().role(), Role::TextInput);
+        assert!(
+            h.query_by_label("Remove server 1 from DNS servers")
+                .is_some()
+        );
+        h.get_by_label("Add domain to Search domains").click();
+        h.run();
+        h.run();
+        assert!(
+            h.state()
+                .sent
+                .contains(&SettingsMsg::AddDnsEntry(DnsList::SearchDomains))
+        );
+        assert!(h.query_by_label("Search domains, domain 1").is_some());
+        // Save with empty rows: each row's error is its description.
+        h.state_mut().state.update(SettingsMsg::Save);
+        h.run();
+        h.run();
+        assert_eq!(
+            h.get_by_label("DNS servers, server 1")
+                .accesskit_node()
+                .description()
+                .as_deref(),
+            Some("Required")
+        );
+        h.get_by_label("Remove domain 1 from Search domains")
+            .click();
+        h.run();
+        h.run();
+        assert!(
+            h.state()
+                .sent
+                .contains(&SettingsMsg::RemoveDnsEntry(DnsList::SearchDomains, 0))
+        );
+        assert!(h.query_by_label("Search domains, domain 1").is_none());
     }
 
     /// T49: with a read-only store every control is disabled.
@@ -838,6 +1382,55 @@ mod tests {
         let n = h.get_by_label("Password");
         assert_eq!(n.accesskit_node().value().unwrap_or_default(), "");
         assert_eq!(n.accesskit_node().placeholder(), Some("••••••••"));
+    }
+
+    /// Task 019 T47: the typed TOTP secret is masked in the AccessKit tree, egui keeps no undo
+    /// copy, Return sends Save, and a stored secret shows only the `••••••` placeholder.
+    #[test]
+    fn totp_masked_undo_cleared() {
+        const KEY: &str = "PLANTEDKEYQQQQQQ";
+        let ui1 = opened(&[profile(P1, "Work")], P1, PasswordStatus::NotStored);
+        let mut h = harness(ui1);
+        let node = h.get_by_label("TOTP secret");
+        node.focus();
+        node.type_text(KEY);
+        h.run();
+        assert_eq!(h.state().state.form().totp.as_str(), KEY);
+        let n = h.get_by_label("TOTP secret");
+        assert_eq!(n.accesskit_node().role(), Role::PasswordInput);
+        for node in h.root().children_recursive() {
+            let n = node.accesskit_node();
+            for t in [n.label(), n.value(), n.description()]
+                .into_iter()
+                .flatten()
+            {
+                assert!(!t.contains("PLANTED"), "{t}");
+            }
+        }
+        let state = egui::text_edit::TextEditState::load(&h.ctx, totp_id()).unwrap();
+        let undoer = state.undoer();
+        assert!(!undoer.is_in_flux());
+        assert!(!undoer.has_undo(&(egui::text::CCursorRange::default(), String::new())));
+        h.key_press(Key::Enter);
+        h.run();
+        assert!(
+            h.state().sent.contains(&SettingsMsg::Save),
+            "{:?}",
+            h.state().sent
+        );
+        // Stored: the placeholder, an empty buffer, `Remove TOTP` sends its message.
+        let mut h = harness(opened_totp(
+            &[profile(P1, "Work")],
+            P1,
+            PasswordStatus::NotStored,
+            TotpStatus::Stored,
+        ));
+        let n = h.get_by_label("TOTP secret");
+        assert_eq!(n.accesskit_node().value().unwrap_or_default(), "");
+        assert_eq!(n.accesskit_node().placeholder(), Some("••••••"));
+        h.get_by_label("Remove TOTP").click();
+        h.run();
+        assert_eq!(h.state().sent, [SettingsMsg::RemoveTotpClicked]);
     }
 
     /// §2: the active Profile's row is marked `• connected` (r1 note N3).

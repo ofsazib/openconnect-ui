@@ -30,7 +30,7 @@ if [ -n "$${HEAVY_LOCK_HELD:-}" ]; then $(1); else $(LOCK) $(2) -- $(1); fi
 endef
 
 .PHONY: help fmt fmt-check lint typecheck test test-related security security-db check preflight \
-	tools-up tools-down x dev host-tools build bundle sign notarize helper-install helper-uninstall it
+	tools-up tools-down x dev host-tools build bundle perf sign notarize helper-install helper-uninstall it
 
 help: ## List targets
 	@awk 'BEGIN {FS = ":.*## "} /^[a-z][a-z-]*:.*## / {printf "  %-13s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -47,10 +47,11 @@ lint: ## cargo clippy --workspace --all-targets --all-features -- -D warnings, z
 	@$(TOOLS) rust
 	cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
 
-typecheck: ## cargo check --workspace --all-targets --all-features
+typecheck: ## cargo check --workspace --all-targets --all-features (and --no-default-features), then the same --all-features check for x86_64-apple-darwin (scripts/check-x86.sh)
 	@$(TOOLS) rust
 	cargo check --workspace --all-targets --all-features --locked
 	cargo check --workspace --all-targets --no-default-features --locked
+	bash scripts/check-x86.sh
 
 test: ## cargo nextest run (cargo test when nextest is absent) under cargo llvm-cov, coverage gated at 80 % lines, plus doctests (not counted in coverage)
 	@$(TOOLS) rust cargo-llvm-cov cargo-deny node
@@ -130,8 +131,15 @@ build: ## Release build of the workspace (cargo build --release --locked)
 	@$(TOOLS) rust
 	cargo build --release --locked --workspace
 
-bundle: build ## Assemble the .app bundle (Info.plist with LSUIElement, icons, embedded helpers) from the release build; ad-hoc signed so it launches locally (not part of check)
+bundle: ## Assemble the .app bundle (Info.plist with LSUIElement and LSMinimumSystemVersion 13.0, icons, embedded Helper) from release builds for aarch64-apple-darwin and x86_64-apple-darwin, joined with lipo into universal binaries; ad-hoc signed so it launches locally (not part of check)
+	@$(TOOLS) rust
+	cargo build --release --locked --workspace --target aarch64-apple-darwin --target x86_64-apple-darwin
 	@bash packaging/bundle.sh
+
+perf: ## Idle budget of the bundled Agent (no Tunnel, no window): 30 s settle, then 60 one-second ps samples; passes when peak RSS < 30 MB and mean CPU <= 0.5 %; human-run, needs a logged-in GUI session (not part of check)
+	@bash scripts/app-perf.sh --session-check
+	@$(MAKE) -s bundle
+	@env -u PERF_SETTLE_SECS -u PERF_WINDOW_SECS bash scripts/app-perf.sh "target/release/bundle/OpenConnect UI.app/Contents/MacOS/agent"
 
 sign: ## codesign the bundle with the Developer ID identity, hardened runtime and entitlements, inside-out; needs the release certificate in the keychain (human or release job; not part of check)
 	@bash packaging/sign.sh
@@ -139,13 +147,13 @@ sign: ## codesign the bundle with the Developer ID identity, hardened runtime an
 notarize: ## Submit the signed bundle with xcrun notarytool (keychain profile), wait, then staple; human or release job (not part of check)
 	@bash packaging/notarize.sh
 
-helper-install: ## Build the Helper (release) as you, then, with sudo, copy Homebrew's openconnect (v9.x) and vpnc-script to their pinned paths and install the Helper as a root LaunchDaemon (asks for your password; human-run, not part of check; packaging/helper-install.sh)
+helper-install: ## Build the Helper (release) as you, then, with sudo, copy Homebrew's openconnect (v9.x) and vpnc-script and packaging/vpnc-wrapper.sh to their pinned paths and install the Helper as a root LaunchDaemon (asks for your password; human-run, not part of check; packaging/helper-install.sh)
 	@$(TOOLS) rust node
 	cargo build --release --locked -p helper
 	@id=$$(bash packaging/bundle-id.sh) && \
 		sudo bash packaging/helper-install.sh install --bundle-id "$$id" --helper-bin "$(CURDIR)/target/release/helper"
 
-helper-uninstall: ## Boot out the Helper's LaunchDaemon and remove its binary, plist, openconnect and vpnc-script copies and socket directory with sudo (human-run, not part of check)
+helper-uninstall: ## Boot out the Helper's LaunchDaemon and remove its binary, plist, openconnect and vpnc-script copies, vpnc-wrapper and socket directory with sudo (human-run, not part of check)
 	@$(TOOLS) rust node
 	@id=$$(bash packaging/bundle-id.sh) && \
 		sudo bash packaging/helper-install.sh uninstall --bundle-id "$$id"

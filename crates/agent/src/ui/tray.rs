@@ -82,6 +82,15 @@ pub struct TrayOptions {
     pub marker_dir: Option<PathBuf>,
     /// Test-only: quit through the menu-event path once the item exists.
     pub self_test_quit: bool,
+    /// `make perf` (`--perf-quit-after-secs`): quit through the menu-event path this long after
+    /// start.
+    pub quit_after: Option<std::time::Duration>,
+}
+
+/// `true` when the `--perf-quit-after-secs` deadline is set and `now` has reached it.
+#[must_use]
+pub fn quit_due(quit_at: Option<Instant>, now: Instant) -> bool {
+    quit_at.is_some_and(|at| now >= at)
 }
 
 /// `label` as muda's text: muda strips a single `&` (a mnemonic marker) on macOS and writes `&&`
@@ -112,6 +121,7 @@ struct TrayApp {
     shown: Option<Shown>,
     proxy: EventLoopProxy<UserEvent>,
     self_test_quit: bool,
+    quit_at: Option<Instant>,
     exit_code: u8,
     settings_window: Option<EguiWindow>,
     prompt_window: Option<(EguiWindow, String)>,
@@ -594,6 +604,13 @@ impl ApplicationHandler<UserEvent> for TrayApp {
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         self.dispatch(event_loop, UiMsg::Tick);
         let now = Instant::now();
+        if quit_due(self.quit_at, now) {
+            self.quit_at = None;
+            // Through the same path a click on "Quit" takes.
+            let _ = self
+                .proxy
+                .send_event(UserEvent::Menu(MenuId::Quit.to_string()));
+        }
         let window_at = self.settings_window.as_ref().and_then(|w| {
             w.poll_repaint(now);
             w.repaint_at().filter(|at| *at > now)
@@ -617,6 +634,7 @@ impl ApplicationHandler<UserEvent> for TrayApp {
                 prompt_at,
                 trust_at,
                 otp_at,
+                self.quit_at,
             ]
             .into_iter()
             .flatten()
@@ -667,6 +685,9 @@ pub fn run(opts: TrayOptions) -> Result<u8> {
         ],
         suspend_wait: crate::runtime::reconnect::SUSPEND_WAIT,
         notifier: Box::new(crate::MacNotifier::new()),
+        launcher: Arc::new(crate::PinnedLauncher::production()),
+        sso_deadline: ocui_core::openconnect::sso::SSO_DEADLINE,
+        totp_clock: Arc::new(crate::runtime::totp::SystemTotpClock),
     })?;
     let mut app = TrayApp {
         controller: Some(controller),
@@ -674,6 +695,7 @@ pub fn run(opts: TrayOptions) -> Result<u8> {
         shown: None,
         proxy,
         self_test_quit: opts.self_test_quit,
+        quit_at: opts.quit_after.map(|d| Instant::now() + d),
         exit_code: 0,
         settings_window: None,
         prompt_window: None,
@@ -693,6 +715,17 @@ pub fn run(opts: TrayOptions) -> Result<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Task 017 D1: the `--perf-quit-after-secs` deadline fires at or after its instant only.
+    #[test]
+    fn quit_due_only_at_or_after_the_deadline() {
+        let now = Instant::now();
+        let ms = std::time::Duration::from_millis(1);
+        assert!(!quit_due(None, now));
+        assert!(!quit_due(Some(now + ms), now));
+        assert!(quit_due(Some(now), now));
+        assert!(quit_due(Some(now), now + ms));
+    }
 
     /// Task 011 (r1 note N3): the Settings window's title, size and resizability.
     #[test]

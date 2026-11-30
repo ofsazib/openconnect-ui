@@ -1386,5 +1386,62 @@ fn otp_needed_text() {
     assert_eq!(GiveUpReason::OtpNeeded.text(), "code needed");
     assert_eq!(GiveUpReason::OtpNeeded.kind(), "OtpNeeded");
 }
+/// T25 (task 020): `SignInNeeded` on a cookie-first attempt and on the password attempt after
+/// `CookieRejected` gives up with `SignInNeeded`, attempt number kept; text and kind.
+#[test]
+fn sign_in_needed_gives_up() {
+    // Cookie first (no stored cookie).
+    let mut r = Run::new();
+    r.drop_net();
+    let id = r.fire();
+    assert_eq!(
+        r.feed(Input::Outcome {
+            id,
+            outcome: AttemptOutcome::SignInNeeded
+        }),
+        vec![]
+    );
+    assert_eq!(
+        *r.policy.state(),
+        State::GaveUp {
+            reason: GiveUpReason::SignInNeeded,
+            attempts: 1
+        }
+    );
+    // The password attempt right after `CookieRejected` of a drop.
+    let mut r = Run::new();
+    r.state(&connected(p()));
+    let at = r.wall;
+    let effects = r.state(&exited(p(), ExitReason::CookieRejected, at, true));
+    let id = match effects.as_slice() {
+        [
+            Effect::Attempt {
+                id,
+                auth: Auth::Password,
+                attempt: 1,
+                ..
+            },
+        ] => *id,
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(
+        r.feed(Input::Outcome {
+            id,
+            outcome: AttemptOutcome::SignInNeeded
+        }),
+        vec![]
+    );
+    assert_eq!(
+        *r.policy.state(),
+        State::GaveUp {
+            reason: GiveUpReason::SignInNeeded,
+            attempts: 1
+        }
+    );
+    assert_eq!(GiveUpReason::SignInNeeded.text(), "sign-in needed");
+    assert_eq!(GiveUpReason::SignInNeeded.kind(), "SignInNeeded");
+    assert_eq!(AttemptOutcome::SignInNeeded.kind(), "sign_in_needed");
+}
+
 #[path = "sleep_tests.rs"]
 mod sleep;

@@ -42,6 +42,9 @@ fn main() -> ExitCode {
     // The store moves to the Settings worker thread (task 011).
     let profile_repo = agent::runtime::settings_worker::repo_of(opened);
     let home = agent::classify_home(agent::home_var());
+    // `make perf`'s self-test only (feature off in the product): `OCUI_PERF_SELFTEST_BUSY=1`.
+    #[cfg(feature = "perf-selftest")]
+    agent::perf_selftest::start_if_requested();
     match agent::ui::tray::run(agent::ui::tray::TrayOptions {
         socket: cli.socket(),
         profiles,
@@ -50,6 +53,7 @@ fn main() -> ExitCode {
         log_dir: home.as_deref().map(logging::agent_log_dir),
         marker_dir: agent::profiles::data_dir(),
         self_test_quit: cli.self_test_quit,
+        quit_after: cli.quit_after(),
     }) {
         Ok(code) => ExitCode::from(code),
         Err(e) => {

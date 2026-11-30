@@ -24,6 +24,9 @@
 //! Task 009 wires the callers: every user Connect sends `UserConnect` first, the Disconnect menu
 //! item and Disconnect and Quit send `UserDisconnect`, and the subscription reader forwards
 //! `keeper_msg(&reply)`.
+//!
+//! Task 020: an SSO sign-in sends `UserConnect`, then `Issued` with the cookie it read, before
+//! it writes its `Connect` frame.
 
 use std::collections::HashSet;
 use std::io;
@@ -34,6 +37,8 @@ use std::thread::{self, JoinHandle};
 use ocui_core::credentials::{CredentialError, CredentialStore, SessionCookie};
 use ocui_core::ipc::{ExitReason, Reply, TunnelState};
 use ocui_core::profile::ProfileId;
+#[cfg(test)]
+use ocui_core::totp::TotpSecret;
 
 /// The keeper thread's name.
 pub const KEEPER_THREAD: &str = "cookie-keeper";
@@ -157,6 +162,7 @@ const fn kind(e: CredentialError) -> &'static str {
         CredentialError::AccessDenied => "access_denied",
         CredentialError::InvalidInput(_) => "invalid_input",
         CredentialError::InvalidCookie(_) => "invalid_cookie",
+        CredentialError::InvalidTotp => "invalid_totp",
         CredentialError::Other(_) => "other",
     }
 }
@@ -174,6 +180,13 @@ impl KeeperSender {
     #[must_use]
     pub fn send(&self, msg: KeeperMsg) -> bool {
         self.0.send(msg).is_ok()
+    }
+
+    /// A sender with no keeper thread, and the receiving end (tests only).
+    #[cfg(test)]
+    pub(crate) fn test_channel() -> (Self, mpsc::Receiver<KeeperMsg>) {
+        let (tx, rx) = mpsc::channel();
+        (Self(tx), rx)
     }
 }
 
@@ -489,6 +502,18 @@ mod tests {
             self.note();
             self.inner.delete_cookie(i)
         }
+        fn get_totp(&self, i: ProfileId) -> Result<TotpSecret, CredentialError> {
+            self.inner.get_totp(i)
+        }
+        fn set_totp(&self, i: ProfileId, t: &TotpSecret) -> Result<(), CredentialError> {
+            self.inner.set_totp(i, t)
+        }
+        fn delete_totp(&self, i: ProfileId) -> Result<(), CredentialError> {
+            self.inner.delete_totp(i)
+        }
+        fn has_totp(&self, i: ProfileId) -> Result<bool, CredentialError> {
+            self.inner.has_totp(i)
+        }
     }
 
     /// T17: every store call runs on the keeper thread, never the sender's.
@@ -536,6 +561,18 @@ mod tests {
             Err(self.0)
         }
         fn delete_cookie(&self, _: ProfileId) -> Result<(), CredentialError> {
+            Err(self.0)
+        }
+        fn get_totp(&self, _: ProfileId) -> Result<TotpSecret, CredentialError> {
+            Err(self.0)
+        }
+        fn set_totp(&self, _: ProfileId, _: &TotpSecret) -> Result<(), CredentialError> {
+            Err(self.0)
+        }
+        fn delete_totp(&self, _: ProfileId) -> Result<(), CredentialError> {
+            Err(self.0)
+        }
+        fn has_totp(&self, _: ProfileId) -> Result<bool, CredentialError> {
             Err(self.0)
         }
     }

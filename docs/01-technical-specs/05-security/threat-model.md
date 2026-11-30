@@ -20,7 +20,8 @@ an integration or a role. The reviewer checks a `security_sensitive` task agains
   routes, DNS and vpnc-script environment.
 
 Boundaries: Agent (user) ⇄ Helper (root) over the Unix socket; Helper → openconnect (child,
-stdin/stdout); openconnect ⇄ gateway (TLS/DTLS); Agent ⇄ Keychain; Agent ⇄ `profiles.toml`.
+stdin/stdout); Agent → openconnect `--authenticate` (child, as the user, stdout only; task 020,
+SSO); openconnect ⇄ gateway (TLS/DTLS); Agent ⇄ Keychain; Agent ⇄ `profiles.toml`.
 
 ## Entry points
 
@@ -30,6 +31,17 @@ stdin/stdout); openconnect ⇄ gateway (TLS/DTLS); Agent ⇄ Keychain; Agent ⇄
 - Keychain items read by the Agent.
 - OS events: network change, sleep/wake, notifications actions.
 - URL scheme and CLI companion (if added later).
+- SSO sign-in (task 020): the login URL the gateway chooses in its reply, which the Agent's
+  `openconnect --authenticate --external-browser=/usr/bin/open` child hands to `/usr/bin/open`
+  as the user (any URL `open` accepts, no click). Accepted risk below.
+- vpnc-wrapper (task 025): openconnect runs `/Library/PrivilegedHelperTools/<bundle id>.vpnc-wrapper`
+  as root for every Tunnel; of the app's variables it reads only `OCUI_ROUTING_MODE`,
+  `OCUI_INCLUDE_<n>` and `OCUI_EXTRA_<n>` (a Profile's routes) and `OCUI_DNS_MODE`,
+  `OCUI_DNS_<n>` and `OCUI_SEARCH_<n>` (its DNS servers and search domains, task 026), each
+  validated in the Agent, at the Helper's decode and again in the wrapper, and runs only the
+  pinned vpnc-script beside it.
+- SSO sign-in (task 020): openconnect's `127.0.0.1:29786` listener for the browser's redirect,
+  open to every local process and user while a sign-in runs. Accepted risk below.
 
 ## Top threats (STRIDE) and the control for each
 
@@ -40,7 +52,7 @@ stdin/stdout); openconnect ⇄ gateway (TLS/DTLS); Agent ⇄ Keychain; Agent ⇄
 | Repudiation | Connect/disconnect actions | Local Agent and Helper logs with timestamps and Profile ids (no audit-trail decision needed for a single-user app) |
 | Information disclosure | argv/env of openconnect, logs, crash output, IPC errors | Project rule _VPN credentials only in the Keychain_; secure-storage; no-pii-in-logs; no-secrets-in-code; redacted `Debug` tests |
 | Denial of service | Helper socket floods, reconnect storms | Frame size limit, one active Tunnel, Reconnect policy backoff with a give-up limit (FR-RECON-004) |
-| Elevation of privilege | Helper running as root | authz-deny-by-default; fixed command set; pinned and checked openconnect path; `Command` with an argument list, never a shell |
+| Elevation of privilege | Helper running as root | authz-deny-by-default; fixed command set; pinned and checked openconnect, vpnc-script and vpnc-wrapper paths (`--script=` is always the wrapper, ADR 0008); Profile routes validated in the Agent, the Helper and the wrapper (task 025); `Command` with an argument list, never a shell |
 
 ## Accepted risks
 
@@ -49,3 +61,15 @@ stdin/stdout); openconnect ⇄ gateway (TLS/DTLS); Agent ⇄ Keychain; Agent ⇄
   access-control list naming only the Agent.
 - Development builds use an admin-prompt installer instead of `SMAppService` and skip the code
   signature peer check (UID check only). Release builds must not.
+- SSO login URL (task 020): during a sign-in the gateway picks the URL openconnect passes to
+  `/usr/bin/open`, so it could open any scheme `open` accepts (`file://`, app URL schemes,
+  `https` to any host). Accepted because a sign-in starts only after the Server fingerprint is
+  pinned (013's probe and trust run first), so only a gateway the user trusted chooses the URL;
+  an `https:`-only external-browser wrapper is deferred to a later task. Owner: the project
+  owner (decision at task 020's review).
+- SSO redirect listener (task 020): another local process can connect to, or hold first,
+  openconnect's `127.0.0.1:29786` listener during a sign-in. Holding the port makes openconnect
+  fail to listen, and a request it sends first may end that sign-in: either way the sign-in fails (a denial
+  of service). It cannot take the token: the browser's redirect carries it to openconnect, and
+  the Session cookie openconnect gets for it goes only to its stdout pipe, read by the Agent.
+  Accepted; owner: the project owner (decision at task 020's review).

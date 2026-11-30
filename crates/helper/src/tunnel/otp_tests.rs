@@ -539,6 +539,8 @@ async fn openconnect_env_pins_c_locale() {
         env,
         [
             "LC_ALL=C".to_owned(),
+            "OCUI_DNS_MODE=server".to_owned(),
+            "OCUI_ROUTING_MODE=server".to_owned(),
             format!("PATH={TUNNEL_PATH}"),
             "STDBUF1=L".to_owned(),
         ]

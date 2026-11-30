@@ -16,6 +16,12 @@
     reason = "the support module is shared with menu_flow, which uses the rest"
 )]
 mod fake_helper;
+#[path = "support/launcher.rs"]
+#[allow(
+    dead_code,
+    reason = "the support module is shared with the other flows, which use less of it"
+)]
+mod launcher;
 #[path = "support/notifier.rs"]
 #[allow(
     dead_code,
@@ -266,6 +272,22 @@ impl CredentialStore for TestStore {
     fn delete_cookie(&self, i: ProfileId) -> Result<(), CredentialError> {
         self.inner.delete_cookie(i)
     }
+    fn get_totp(&self, i: ProfileId) -> Result<ocui_core::totp::TotpSecret, CredentialError> {
+        self.inner.get_totp(i)
+    }
+    fn set_totp(
+        &self,
+        i: ProfileId,
+        t: &ocui_core::totp::TotpSecret,
+    ) -> Result<(), CredentialError> {
+        self.inner.set_totp(i, t)
+    }
+    fn delete_totp(&self, i: ProfileId) -> Result<(), CredentialError> {
+        self.inner.delete_totp(i)
+    }
+    fn has_totp(&self, i: ProfileId) -> Result<bool, CredentialError> {
+        self.inner.has_totp(i)
+    }
 }
 
 struct NoDesktop;
@@ -302,6 +324,7 @@ struct Harness {
     clock: FakeClock,
     view: Option<ReconnectView>,
     notifier: notifier::RecordingNotifier,
+    launcher: Arc<launcher::FakeLauncher>,
 }
 
 fn harness(fake: &FakeHelper, profiles: Vec<Profile>, store: Arc<dyn CredentialStore>) -> Harness {
@@ -353,6 +376,32 @@ fn harness_full(
     monitors: Vec<Box<dyn SystemMonitor>>,
     suspend_wait: Duration,
 ) -> Harness {
+    harness_launcher(
+        fake,
+        profiles,
+        store,
+        marker_dir,
+        wall0,
+        monitors,
+        suspend_wait,
+        launcher::FakeLauncher::new(),
+    )
+}
+
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the harness's inputs, each a test knob"
+)]
+fn harness_launcher(
+    fake: &FakeHelper,
+    profiles: Vec<Profile>,
+    store: Arc<dyn CredentialStore>,
+    marker_dir: Option<PathBuf>,
+    wall0: u64,
+    monitors: Vec<Box<dyn SystemMonitor>>,
+    suspend_wait: Duration,
+    launcher: Arc<launcher::FakeLauncher>,
+) -> Harness {
     let (tx, rx) = mpsc::channel();
     let clock = FakeClock::new(wall0);
     let notifier = notifier::RecordingNotifier::new(notifier::Mode::Grant);
@@ -376,6 +425,9 @@ fn harness_full(
         suspend_wait,
         login_item: Arc::new(NoLoginItem),
         notifier: notifier.boxed(),
+        totp_clock: std::sync::Arc::new(agent::runtime::totp::SystemTotpClock),
+        launcher: launcher.clone(),
+        sso_deadline: std::time::Duration::from_secs(300),
     })
     .unwrap();
     Harness {
@@ -384,6 +436,7 @@ fn harness_full(
         clock,
         view: None,
         notifier,
+        launcher,
     }
 }
 
@@ -2064,4 +2117,314 @@ fn rename_during_episode_uses_new_name() {
     h.drain_quiet();
     assert_eq!(h.titles(), [LOST, "Reconnected to Office"]);
     h.shutdown();
+}
+
+// ---- Task 020: SSO through the controller (`020-log-plan.md`). ----
+
+const SSO_CK: &str = "PLANTED-ck-020";
+
+/// `Work` as an SSO Profile (pinned unless `pinned` is false).
+fn sso_work(pinned: bool) -> Profile {
+    let mut input = if pinned { work() } else { work_pinless() }
+        .fields()
+        .to_input();
+    input.auth = Some("sso".into());
+    Profile::new(id(P1), ProfileFields::parse(&input).unwrap())
+}
+
+fn is_sign_in_needed(v: Option<ReconnectView>) -> bool {
+    matches!(
+        v,
+        Some(ReconnectView::GaveUp {
+            reason: ocui_core::reconnect::GiveUpReason::SignInNeeded,
+            attempts: 1
+        })
+    )
+}
+
+/// The checks every background SSO give-up shares (T27–T27d): the view, the status, the
+/// `Sign in again` notice, no `Connect` frame, no password read, no sign-in launch.
+fn assert_sign_in_needed(h: &mut Harness, fake: &FakeHelper, store: &TestStore) {
+    h.pump_view(is_sign_in_needed);
+    h.pump_posts(1);
+    h.drain_quiet();
+    assert!(
+        h.titles().contains(&"Sign in again to Work".to_owned()),
+        "{:?}",
+        h.titles()
+    );
+    assert_eq!(
+        h.status(),
+        "Error: sign-in needed — gave up after 1 attempt"
+    );
+    assert!(fake.of_kind("Connect").is_empty());
+    assert_eq!(store.gets.load(Ordering::SeqCst), 0, "no password read");
+    assert_eq!(h.launcher.args().len(), 0, "no sign-in started");
+    assert_eq!(h.launcher.launches(), 0);
+}
+
+/// T27 (AC7, §13): an SSO Profile dropped with `CookieRejected`: the policy gives up with
+/// `SignInNeeded`, posts `Sign in again to Work`, sends nothing and starts no sign-in.
+#[test]
+fn sso_cookie_rejected_gives_up_notifies_and_starts_nothing() {
+    let p = sso_work(true);
+    let store = Arc::new(TestStore::with(&p, Some(SSO_CK)));
+    let fake = FakeHelper::start(Some(connected(P1)));
+    let mut h = harness(&fake, vec![p], store.clone());
+    h.pump_state();
+    let at = h.clock.wall();
+    publish(&fake, exited(P1, ExitReason::CookieRejected, at, true));
+    assert_sign_in_needed(&mut h, &fake, &store);
+    h.shutdown();
+}
+
+/// T27b (AC7): no stored cookie: the first attempt gives up with `SignInNeeded`.
+#[test]
+fn sso_no_cookie_gives_up_and_starts_nothing() {
+    let p = sso_work(true);
+    let store = Arc::new(TestStore::with(&p, None));
+    let (fake, mut h) = connected_then_drop(store.clone(), vec![p]);
+    h.clock.advance(Duration::from_secs(2));
+    assert_sign_in_needed(&mut h, &fake, &store);
+    h.shutdown();
+}
+
+/// T27c (§13, 014 wake): a wake with no stored cookie gives up; no sign-in.
+#[test]
+fn sso_wake_with_no_cookie_starts_nothing() {
+    let p = sso_work(true);
+    let store = Arc::new(TestStore::with(&p, None));
+    let (fake, mut h, monitor) = sys_harness_with(
+        connected(P1),
+        vec![p],
+        store.clone(),
+        Duration::from_secs(10),
+    );
+    monitor.emit(SystemEvent::WillSleep);
+    fake.wait_for("Suspend", 1);
+    publish(&fake, TunnelState::Disconnecting {});
+    publish(&fake, suspended(P1, W));
+    h.pump_until(|m| matches!(m, UiMsg::State(TunnelState::Suspended { .. })));
+    monitor.emit(SystemEvent::DidWake);
+    assert_sign_in_needed(&mut h, &fake, &store);
+    h.shutdown();
+}
+
+/// T27d (§13, 014 network change): a network change while waiting attempts at once and gives
+/// up; no sign-in.
+#[test]
+fn sso_network_change_with_no_cookie_starts_nothing() {
+    let logs = ocui_test_support::capture_logs();
+    let p = sso_work(true);
+    let store = Arc::new(TestStore::with(&p, None));
+    let fake = FakeHelper::start(Some(connected(P1)));
+    let monitor = FakeMonitor::default();
+    let mut h = harness_full(
+        &fake,
+        vec![p],
+        store.clone(),
+        None,
+        W,
+        vec![Box::new(monitor.clone())],
+        Duration::from_secs(10),
+    );
+    h.pump_state();
+    monitor.emit(path("en0", "192.168.1.1"));
+    monitor.emit(path("en1", "192.168.9.1"));
+    wait_logged(&logs, "network_sample", 2);
+    h.clock.advance(Duration::from_secs(1));
+    let at = h.clock.wall();
+    publish(&fake, exited(P1, net(), at, true));
+    h.pump_view(|v| is_waiting(v, 1));
+    h.clock.advance(Duration::from_secs(1));
+    assert_sign_in_needed(&mut h, &fake, &store);
+    h.shutdown();
+}
+
+/// An idle SSO harness with `launcher`.
+fn sso_idle(
+    p: Profile,
+    launcher: Arc<launcher::FakeLauncher>,
+) -> (FakeHelper, Harness, Arc<TestStore>) {
+    let store = Arc::new(TestStore::with(&p, None));
+    let fake = FakeHelper::start(Some(TunnelState::Idle {}));
+    let mut h = harness_launcher(
+        &fake,
+        vec![p],
+        store.clone(),
+        None,
+        W,
+        Vec::new(),
+        Duration::from_secs(10),
+        launcher,
+    );
+    h.pump_state();
+    (fake, h, store)
+}
+
+/// T35 (AC3, AC4, D9) and T37b (UI thread): a menu click on a pinned SSO Profile starts one
+/// sign-in off the main thread (no password read), shows the sign-in status, and its cookie line
+/// sends one `Connect { Cookie }` and stores the cookie.
+#[test]
+fn sso_click_signs_in_off_the_main_thread_then_connects_with_the_cookie() {
+    let l = launcher::FakeLauncher::held();
+    let (fake, mut h, store) = sso_idle(sso_work(true), l.clone());
+    fake.script(Script::Reply(Reply::Connecting { profile_id: id(P1) }));
+    // `handle` returns while the launch is held on its gate.
+    h.handle(UiMsg::Menu(pid(P1)));
+    l.wait_entered(1);
+    let main = std::thread::current().name().unwrap_or("").to_owned();
+    assert_eq!(l.threads(), ["agent-runtime".to_owned()]);
+    assert_ne!(l.threads()[0], main);
+    // T31b: a second click while it runs starts nothing.
+    h.handle(UiMsg::Menu(pid(P1)));
+    l.open();
+    h.pump_until(|m| matches!(m, UiMsg::SignInStarted(_)));
+    assert_eq!(h.status(), "Signing in to Work in your browser…");
+    assert_eq!(l.launches(), 1);
+    assert_eq!(store.gets.load(Ordering::SeqCst), 0, "no password read");
+    l.write(
+        0,
+        format!("HOST='x'\nCOOKIE='{SSO_CK}'\n").as_bytes(),
+        false,
+    );
+    let (who, secret) = secret_of(&fake, 1);
+    assert_eq!(who, id(P1));
+    assert!(is_cookie(&secret, SSO_CK), "{secret:?}");
+    h.pump_until(|m| matches!(m, UiMsg::ConnectOutcome(..)));
+    assert!(
+        l.kills(0).count() >= 1,
+        "the child is killed after the cookie"
+    );
+    let end = Instant::now() + WAIT;
+    while store.inner.get_cookie(id(P1)).is_err() {
+        assert!(Instant::now() < end, "the cookie was not stored");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(
+        store.inner.get_cookie(id(P1)).unwrap().expose_secret(),
+        SSO_CK
+    );
+    assert_eq!(l.entered_count(), 1);
+    h.shutdown();
+}
+
+/// T35 (§8 no pin first): an SSO Profile without a pin runs the fingerprint probe, not the
+/// sign-in.
+#[test]
+fn sso_without_pin_probes_first() {
+    let l = launcher::FakeLauncher::new();
+    let (fake, mut h, store) = sso_idle(sso_work(false), l.clone());
+    h.handle(UiMsg::Menu(pid(P1)));
+    fake.wait_for("ProbeFingerprint", 1);
+    h.drain_quiet();
+    assert_eq!(l.entered_count(), 0);
+    assert!(fake.of_kind("Connect").is_empty());
+    assert_eq!(store.gets.load(Ordering::SeqCst), 0);
+    h.shutdown();
+}
+
+/// T35 (G4 routing default, plan fix F5): an `sso` Profile with a non-AnyConnect protocol
+/// (built past 001's parse) is refused: no sign-in, no password read, no frame.
+#[test]
+fn sso_profile_failing_try_from_is_refused() {
+    let logs = ocui_test_support::capture_logs();
+    let mut input = work().fields().to_input();
+    input.protocol = Some("gp".into());
+    let gp = ProfileFields::parse(&input)
+        .unwrap()
+        .with_auth_unchecked(ocui_core::profile::Auth::Sso);
+    let p = Profile::new(id(P1), gp);
+    let l = launcher::FakeLauncher::new();
+    let (fake, mut h, store) = sso_idle(p, l.clone());
+    h.handle(UiMsg::Menu(pid(P1)));
+    h.drain_quiet();
+    assert!(logs.text().contains("sso_refused"), "{}", logs.text());
+    assert_eq!(l.entered_count(), 0);
+    assert_eq!(store.gets.load(Ordering::SeqCst), 0);
+    assert!(fake.of_kind("Connect").is_empty());
+    assert!(fake.of_kind("ProbeFingerprint").is_empty());
+    h.shutdown();
+}
+
+/// T36 (AC5 via the menu): `Cancel sign-in` kills the child; nothing is sent; no notice.
+#[test]
+fn cancel_sign_in_item_kills_the_child() {
+    let l = launcher::FakeLauncher::new();
+    let (fake, mut h, _store) = sso_idle(sso_work(true), l.clone());
+    h.handle(UiMsg::Menu(pid(P1)));
+    h.pump_until(|m| matches!(m, UiMsg::SignInStarted(_)));
+    h.handle(UiMsg::Menu("cancel_sign_in".into()));
+    h.pump_until(|m| {
+        matches!(
+            m,
+            UiMsg::ConnectOutcome(_, ocui_core::ui_model::ConnectOutcome::SignInCancelled)
+        )
+    });
+    assert!(l.kills(0).count() >= 1);
+    h.drain_quiet();
+    assert!(fake.of_kind("Connect").is_empty());
+    assert_eq!(h.status(), "Disconnected");
+    assert!(h.notifier.posts().is_empty(), "no Couldn't connect notice");
+    h.shutdown();
+}
+
+/// T37 (AC8): an `AuthFailed` exit after an SSO Connect opens no password prompt.
+#[test]
+fn password_prompt_never_opens_for_sso() {
+    let l = launcher::FakeLauncher::new();
+    let (fake, mut h, _store) = sso_idle(sso_work(true), l.clone());
+    fake.script(Script::Reply(Reply::Connecting { profile_id: id(P1) }));
+    h.handle(UiMsg::Menu(pid(P1)));
+    h.pump_until(|m| matches!(m, UiMsg::SignInStarted(_)));
+    l.write(0, format!("COOKIE='{SSO_CK}'\n").as_bytes(), false);
+    h.pump_until(|m| matches!(m, UiMsg::ConnectOutcome(..)));
+    publish(&fake, connecting(P1));
+    h.pump_state();
+    publish(&fake, exited(P1, ExitReason::AuthFailed, W, false));
+    h.pump_exited();
+    h.drain_quiet();
+    assert!(h.ctl.as_ref().unwrap().prompt_view().is_none());
+    h.shutdown();
+}
+
+/// T44 (§4c, plan fix F1): Quit during a sign-in kills its child before the exit returns —
+/// `Menu(quit)` (the click path and `--self-test-quit`'s message) and `shutdown()` — and a
+/// launch still held when Quit comes spawns nothing.
+#[test]
+fn quit_during_sign_in_kills_the_child() {
+    // (a, b) `Menu(quit)` with no Tunnel: `Exit(0)`, the child killed at once.
+    let l = launcher::FakeLauncher::new();
+    let (fake, mut h, _store) = sso_idle(sso_work(true), l.clone());
+    h.handle(UiMsg::Menu(pid(P1)));
+    h.pump_until(|m| matches!(m, UiMsg::SignInStarted(_)));
+    assert_eq!(l.kills(0).count(), 0);
+    assert_eq!(h.handle(UiMsg::Menu("quit".into())), Control::Exit(0));
+    assert_eq!(
+        l.kills(0).count(),
+        1,
+        "killed before the runtime shuts down"
+    );
+    h.shutdown();
+    assert!(fake.of_kind("Connect").is_empty());
+
+    // (c) `shutdown()` directly (the tray's `finish` on a render error, the end of `run_app`).
+    let l = launcher::FakeLauncher::new();
+    let (fake, mut h, _store) = sso_idle(sso_work(true), l.clone());
+    h.handle(UiMsg::Menu(pid(P1)));
+    h.pump_until(|m| matches!(m, UiMsg::SignInStarted(_)));
+    h.shutdown();
+    assert!(l.kills(0).count() >= 1);
+    assert!(fake.of_kind("Connect").is_empty());
+
+    // The launch held on its gate when Quit comes: the closed cell spawns nothing.
+    let l = launcher::FakeLauncher::held();
+    let (fake, mut h, _store) = sso_idle(sso_work(true), l.clone());
+    h.handle(UiMsg::Menu(pid(P1)));
+    l.wait_entered(1);
+    assert_eq!(h.handle(UiMsg::Menu("quit".into())), Control::Exit(0));
+    l.open();
+    h.shutdown();
+    assert_eq!(l.launches(), 0, "no child after Quit");
+    assert!(fake.of_kind("Connect").is_empty());
 }

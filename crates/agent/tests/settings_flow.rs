@@ -14,6 +14,12 @@
 #[path = "support/fake_helper.rs"]
 #[allow(dead_code, reason = "this binary uses a part of the fake Helper")]
 mod fake_helper;
+#[path = "support/launcher.rs"]
+#[allow(
+    dead_code,
+    reason = "the support module is shared with reconnect_flow, which uses the rest"
+)]
+mod launcher;
 #[path = "support/login_fake.rs"]
 #[allow(dead_code, reason = "this binary uses a part of the fake")]
 mod login_fake;
@@ -130,6 +136,9 @@ fn harness_with(seed: &[(&str, &str)], login: Arc<FakeLoginItem>) -> (H, Vec<Pro
         monitors: Vec::new(),
         suspend_wait: Duration::from_secs(10),
         notifier: notifier::RecordingNotifier::new(notifier::Mode::Grant).boxed(),
+        totp_clock: std::sync::Arc::new(agent::runtime::totp::SystemTotpClock),
+        launcher: launcher::FakeLauncher::new(),
+        sso_deadline: std::time::Duration::from_secs(300),
     })
     .unwrap();
     let mut h = H {

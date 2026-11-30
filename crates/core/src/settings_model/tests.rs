@@ -96,6 +96,7 @@ fn opened(list: &[Profile], select: &str, status: PasswordStatus) -> SettingsSta
         s.update(result(
             list.to_vec(),
             Outcome::Status {
+                totp: crate::settings_model::TotpStatus::NotStored,
                 id: id(&first_id(&first)),
                 status: PasswordStatus::NotStored,
             },
@@ -106,6 +107,7 @@ fn opened(list: &[Profile], select: &str, status: PasswordStatus) -> SettingsSta
     s.update(result(
         list.to_vec(),
         Outcome::Status {
+            totp: crate::settings_model::TotpStatus::NotStored,
             id: id(select),
             status,
         },
@@ -217,6 +219,15 @@ fn save_valid_new_emits_one_job() {
             auth_group: None,
             reconnect_timeout_secs: None,
             server_fingerprint: None,
+            auth: Some("password".into()),
+            routing: crate::profile::RoutingInput {
+                mode: Some("server".into()),
+                ..Default::default()
+            },
+            dns: crate::profile::DnsInput {
+                mode: Some("server".into()),
+                ..Default::default()
+            },
         }
     );
     assert_eq!(plan.kind(), PlanKind::Keep);
@@ -233,7 +244,17 @@ fn set_field(s: &mut SettingsState, field: FormField, value: &str) {
         FormField::Username => f.username,
         FormField::AuthGroup => f.auth_group,
         FormField::ReconnectTimeout => f.reconnect_timeout,
-        FormField::Protocol | FormField::Password => panic!("not a text field"),
+        FormField::Protocol
+        | FormField::Password
+        | FormField::Totp
+        | FormField::IncludeList
+        | FormField::ExtraList
+        | FormField::Include(_)
+        | FormField::Extra(_)
+        | FormField::DnsServerList
+        | FormField::SearchDomainList
+        | FormField::DnsServer(_)
+        | FormField::SearchDomain(_) => panic!("not a text field"),
     };
     *text_mut(t) = value.into();
 }
@@ -363,7 +384,7 @@ fn delete_confirm_flow() {
     let p = s.view().prompt.unwrap();
     assert_eq!(
         p.text,
-        "Delete \"Work\"? Its saved password is removed too."
+        "Delete \"Work\"? Its saved password and TOTP secret are removed too."
     );
     assert_eq!(
         p.buttons,
@@ -586,7 +607,7 @@ fn forget_flow() {
     let p = s.view().prompt.unwrap();
     assert_eq!(
         p.text,
-        "Forget the saved password for \"Work\"? Its saved session is removed too."
+        "Forget the saved password for \"Work\"? Its saved session and TOTP secret are removed too."
     );
     assert!(matches!(
         one_job(s.update(SettingsMsg::Answer(PromptChoice::Confirm))),
@@ -595,6 +616,7 @@ fn forget_flow() {
     s.update(result(
         work(),
         Outcome::Forgot {
+            totp: crate::settings_model::TotpStatus::NotStored,
             id: id(P1),
             result: Ok(()),
             status: PasswordStatus::NotStored,
@@ -609,6 +631,7 @@ fn forget_flow() {
     s.update(result(
         work(),
         Outcome::Status {
+            totp: crate::settings_model::TotpStatus::NotStored,
             id: id(P2),
             status: PasswordStatus::NotStored,
         },
@@ -627,6 +650,7 @@ fn forget_flow() {
     s.update(result(
         work(),
         Outcome::Forgot {
+            totp: crate::settings_model::TotpStatus::NotStored,
             id: id(P1),
             result: Err(CredentialError::Locked),
             status: PasswordStatus::Unknown,
@@ -687,6 +711,10 @@ fn unsaved_prompt_matrix() {
     let fx = s.update(result(
         saved,
         Outcome::Saved {
+            totp: crate::settings_model::TotpSave {
+                status: crate::settings_model::TotpStatus::NotStored,
+                failed: None,
+            },
             id: id(P1),
             status: PasswordStatus::NotStored,
             keychain: KeychainOutcome::Done,
@@ -730,10 +758,15 @@ fn every_msg() -> Vec<SettingsMsg> {
         SettingsMsg::Duplicate,
         SettingsMsg::DeleteClicked,
         SettingsMsg::ForgetClicked,
+        SettingsMsg::RemoveTotpClicked,
         SettingsMsg::ClearFingerprint,
         SettingsMsg::SetRemember(false),
         SettingsMsg::SetRemember(true),
         SettingsMsg::SetProtocol(Protocol::Gp),
+        SettingsMsg::SetRoutingMode(crate::profile::RoutingMode::Only),
+        SettingsMsg::AddNetwork(RouteList::Include),
+        SettingsMsg::AddNetwork(RouteList::Extra),
+        SettingsMsg::RemoveNetwork(RouteList::Extra, 0),
         SettingsMsg::Save,
         SettingsMsg::Revert,
         SettingsMsg::CloseRequested,
@@ -869,6 +902,10 @@ fn keychain_locked_on_save() {
         s.update(result(
             list,
             Outcome::Saved {
+                totp: crate::settings_model::TotpSave {
+                    status: crate::settings_model::TotpStatus::NotStored,
+                    failed: None,
+                },
                 id: id(P3),
                 status: PasswordStatus::NotStored,
                 keychain: KeychainOutcome::Failed {
@@ -1181,6 +1218,10 @@ fn keychain_banners() {
     s.update(result(
         vec![profile(P1, "Work", "carol"), profile(P2, "Home", "bob")],
         Outcome::Saved {
+            totp: crate::settings_model::TotpSave {
+                status: crate::settings_model::TotpStatus::NotStored,
+                failed: None,
+            },
             id: id(P1),
             status: PasswordStatus::Stored,
             keychain: KeychainOutcome::Failed {
@@ -1354,6 +1395,10 @@ fn duplicate_while_dirty_prompt_answers() {
     let j = one_job(s.update(result(
         saved,
         Outcome::Saved {
+            totp: crate::settings_model::TotpSave {
+                status: crate::settings_model::TotpStatus::NotStored,
+                failed: None,
+            },
             id: id(P1),
             status: PasswordStatus::NotStored,
             keychain: KeychainOutcome::Done,
@@ -1512,4 +1557,101 @@ fn save_fingerprint_plan() {
     set_field(&mut s, FormField::Server, "vpn2.example.com");
     set_field(&mut s, FormField::Username, "carol");
     assert_eq!(save_plan(&mut s), FingerprintPlan::Keep);
+}
+
+fn sso_profile(i: &str, name: &str, user: &str) -> Profile {
+    let mut input = profile(i, name, user).fields().to_input();
+    input.auth = Some("sso".into());
+    Profile::new(id(i), ProfileFields::parse(&input).unwrap())
+}
+
+/// T38 (AC2, task 020): the Authentication choice by protocol: enabled with `AnyConnect`; for
+/// every other protocol disabled with the note, `SetAuth(Sso)` ignored; leaving `AnyConnect`
+/// while SSO is chosen sets it back to Password.
+#[test]
+fn auth_choice_by_protocol() {
+    use crate::profile::{Auth, Protocol};
+    let mut s = opened(&work(), P1, PasswordStatus::NotStored);
+    let v = s.view();
+    assert_eq!(v.auth.choice, Auth::Password);
+    assert!(v.auth.sso_enabled);
+    assert_eq!(v.auth.note, None);
+    for p in Protocol::ALL
+        .into_iter()
+        .filter(|p| *p != Protocol::Anyconnect)
+    {
+        let mut s = opened(&work(), P1, PasswordStatus::NotStored);
+        s.update(SettingsMsg::SetProtocol(p));
+        let v = s.view();
+        assert!(!v.auth.sso_enabled, "{p:?}");
+        assert_eq!(
+            v.auth.note,
+            Some("Single sign-on is supported for AnyConnect only"),
+            "{p:?}"
+        );
+        s.update(SettingsMsg::SetAuth(Auth::Sso));
+        assert_eq!(s.view().auth.choice, Auth::Password, "{p:?}");
+    }
+    s.update(SettingsMsg::SetAuth(Auth::Sso));
+    assert_eq!(s.view().auth.choice, Auth::Sso);
+    s.update(SettingsMsg::SetProtocol(Protocol::Gp));
+    assert_eq!(s.view().auth.choice, Auth::Password);
+    assert_eq!(s.form().fields.protocol, Protocol::Gp);
+}
+
+/// T39 (AC8, task 020): an SSO form hides the password rows, never edits or validates a
+/// password, and saves `auth = "sso"`.
+#[test]
+fn sso_hides_password_rows() {
+    use crate::profile::Auth;
+    let mut s = opened(&work(), P1, PasswordStatus::Stored);
+    assert!(s.view().password_rows);
+    assert!(s.view().forget);
+    s.update(SettingsMsg::SetRemember(true));
+    type_password(&mut s, PW);
+    s.update(SettingsMsg::SetAuth(Auth::Sso));
+    let v = s.view();
+    assert!(!v.password_rows);
+    assert!(!v.remember);
+    assert!(!v.password);
+    assert!(!v.forget);
+    assert!(matches!(s.edit().password, Secret::Show(b) if b.is_empty()));
+    assert_eq!(s.edit().auth, Auth::Sso);
+    let valid = validate(s.form()).ok().unwrap();
+    assert!(valid.password.is_none());
+    assert_eq!(valid.input.auth.as_deref(), Some("sso"));
+    s.update(SettingsMsg::ForgetClicked);
+    assert!(s.view().prompt.is_none(), "Forget is refused for SSO");
+}
+
+/// T40 (§8, task 020): switching a saved Profile from Password to SSO forgets its password
+/// (`Forget` of the saved username; the cookie stays); SSO to SSO keeps; a new SSO Profile
+/// keeps.
+#[test]
+fn switch_to_sso_forgets_password() {
+    use crate::profile::{Auth, Username};
+    let mut s = opened(&work(), P1, PasswordStatus::Stored);
+    s.update(SettingsMsg::SetAuth(Auth::Sso));
+    let (_, input, plan) = save_job(&mut s);
+    assert_eq!(input.auth.as_deref(), Some("sso"));
+    assert_eq!(
+        plan.kind(),
+        PlanKind::Forget {
+            old: Username::try_from("alice").unwrap()
+        }
+    );
+    let list = vec![sso_profile(P1, "Work", "alice"), profile(P2, "Home", "bob")];
+    let mut s = opened(&list, P1, PasswordStatus::NotStored);
+    assert_eq!(s.view().auth.choice, Auth::Sso);
+    s.edit();
+    if let Text::Edit(b) = s.edit().name {
+        b.push('2');
+    }
+    let (_, _, plan) = save_job(&mut s);
+    assert_eq!(plan.kind(), PlanKind::Keep);
+    assert_eq!(
+        sso_keychain_plan(None, None).kind(),
+        PlanKind::Keep,
+        "a new Profile"
+    );
 }

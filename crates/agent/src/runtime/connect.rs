@@ -55,6 +55,7 @@ const fn outcome_of_read(e: CredentialError) -> ConnectOutcome {
         CredentialError::AccessDenied => ConnectOutcome::Notice(Notice::KeychainDenied),
         CredentialError::InvalidInput(_)
         | CredentialError::InvalidCookie(_)
+        | CredentialError::InvalidTotp
         | CredentialError::Other(_) => ConnectOutcome::Notice(Notice::KeychainError),
     }
 }
@@ -77,7 +78,7 @@ impl std::fmt::Debug for PasswordSource {
 }
 
 /// The outcome of a `Connect` reply (closed table in the module docs).
-const fn outcome_of(reply: &Result<Reply, ClientError>) -> ConnectOutcome {
+pub(crate) const fn outcome_of(reply: &Result<Reply, ClientError>) -> ConnectOutcome {
     match reply {
         Ok(Reply::Connecting { .. }) => ConnectOutcome::Sent,
         Ok(Reply::Refused {
@@ -125,7 +126,7 @@ pub fn connect_frame(
     Ok(frame)
 }
 
-const fn outcome_kind(o: ConnectOutcome) -> &'static str {
+pub(crate) const fn outcome_kind(o: ConnectOutcome) -> &'static str {
     match o {
         ConnectOutcome::Sent => "sent",
         ConnectOutcome::AlreadyConnected => "already_connected",
@@ -138,8 +139,11 @@ const fn outcome_kind(o: ConnectOutcome) -> &'static str {
         ConnectOutcome::Notice(Notice::FingerprintUnavailable) => "fingerprint_unavailable",
         ConnectOutcome::Notice(Notice::PinNotSaved) => "pin_not_saved",
         ConnectOutcome::Notice(Notice::HelperBusy) => "helper_busy",
+        ConnectOutcome::Notice(Notice::SignInFailed) => "sign_in_failed",
+        ConnectOutcome::Notice(Notice::SignInTimedOut) => "sign_in_timed_out",
         ConnectOutcome::Failed => "failed",
         ConnectOutcome::AwaitingTrust => "awaiting_trust",
+        ConnectOutcome::SignInCancelled => "sign_in_cancelled",
     }
 }
 
@@ -173,6 +177,12 @@ impl ClickResult {
             kind,
             sent: false,
         }
+    }
+
+    /// The click this result belongs to.
+    #[must_use]
+    pub const fn click(&self) -> ClickId {
+        self.click
     }
 
     fn message(&self, outcome: ConnectOutcome) -> UiMsg {
@@ -309,7 +319,15 @@ mod tests {
         let t = Instant::now();
         let id = ocui_core::profile::ProfileId::parse(P1).unwrap();
         let name = ocui_core::profile::ProfileName::try_from("Work").unwrap();
-        let mut m = UiModel::new(vec![ProfileEntry { id, name }], false, t);
+        let mut m = UiModel::new(
+            vec![ProfileEntry {
+                id,
+                name,
+                auth: ocui_core::profile::Auth::Password,
+            }],
+            false,
+            t,
+        );
         m.on_state(TunnelState::Idle {}, t, 0);
         match m.on_click(MenuId::Profile(id), t).as_slice() {
             [Effect::Connect(_, c)] => *c,

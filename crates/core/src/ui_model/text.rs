@@ -48,6 +48,10 @@ pub enum Notice {
     PinNotSaved,
     /// The Helper refused with `Busy`: a fingerprint probe runs (task 013).
     HelperBusy,
+    /// The SSO sign-in process ended with no Session cookie (task 020).
+    SignInFailed,
+    /// The SSO sign-in ran past its 5-minute deadline (task 020).
+    SignInTimedOut,
 }
 
 impl Notice {
@@ -63,6 +67,8 @@ impl Notice {
             Self::FingerprintUnavailable => "Error: could not read the server fingerprint",
             Self::PinNotSaved => "Error: the server fingerprint could not be saved",
             Self::HelperBusy => "Error: the Helper is busy, try again",
+            Self::SignInFailed => "Error: sign-in failed",
+            Self::SignInTimedOut => "Error: sign-in timed out",
         }
     }
 
@@ -80,6 +86,8 @@ impl Notice {
             Self::FingerprintUnavailable => "could not read the server fingerprint",
             Self::PinNotSaved => "the server fingerprint could not be saved",
             Self::HelperBusy => "the Helper is busy, try again",
+            Self::SignInFailed => "sign-in failed",
+            Self::SignInTimedOut => "sign-in timed out",
         }
     }
 
@@ -95,11 +103,13 @@ impl Notice {
             Self::FingerprintUnavailable => "fingerprint_unavailable",
             Self::PinNotSaved => "pin_not_saved",
             Self::HelperBusy => "helper_busy",
+            Self::SignInFailed => "sign_in_failed",
+            Self::SignInTimedOut => "sign_in_timed_out",
         }
     }
 
     /// Every variant.
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 10] = [
         Self::KeychainLocked,
         Self::KeychainDenied,
         Self::KeychainError,
@@ -108,6 +118,8 @@ impl Notice {
         Self::FingerprintUnavailable,
         Self::PinNotSaved,
         Self::HelperBusy,
+        Self::SignInFailed,
+        Self::SignInTimedOut,
     ];
 
     /// `true` for the notices whose text starts with `Error:` (shown with the error icon).
@@ -120,6 +132,8 @@ impl Notice {
                 | Self::FingerprintUnavailable
                 | Self::PinNotSaved
                 | Self::HelperBusy
+                | Self::SignInFailed
+                | Self::SignInTimedOut
         )
     }
 }
@@ -136,6 +150,7 @@ pub const fn save_note_text(e: CredentialError) -> &'static str {
         CredentialError::NotFound
         | CredentialError::InvalidInput(_)
         | CredentialError::InvalidCookie(_)
+        | CredentialError::InvalidTotp
         | CredentialError::Other(_) => "Password not saved: Keychain error",
     }
 }

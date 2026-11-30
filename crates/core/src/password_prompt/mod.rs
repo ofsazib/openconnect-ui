@@ -490,7 +490,8 @@ impl PromptState {
             | ConnectOutcome::Notice(_)
             | ConnectOutcome::NoPassword
             | ConnectOutcome::Failed
-            | ConnectOutcome::AwaitingTrust => self.close(CloseReason::Outcome),
+            | ConnectOutcome::AwaitingTrust
+            | ConnectOutcome::SignInCancelled => self.close(CloseReason::Outcome),
         }
     }
 

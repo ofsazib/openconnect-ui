@@ -8,6 +8,7 @@ use secrecy::{ExposeSecret, SecretString};
 
 use super::{AccountName, CredentialError, CredentialStore, Password, SessionCookie, belongs_to};
 use crate::profile::{ProfileId, Username};
+use crate::totp::{TotpSecret, record};
 
 /// A [`CredentialStore`] held in memory, with the same account rule and the same `NotFound` /
 /// `Ok(0)` results as the Keychain adapter. `Debug` prints only the item count.
@@ -104,6 +105,47 @@ impl CredentialStore for MemoryCredentialStore {
             .remove(account.as_str())
             .map(drop)
             .ok_or(CredentialError::NotFound)
+    }
+
+    fn get_totp(&self, id: ProfileId) -> Result<TotpSecret, CredentialError> {
+        let account = AccountName::totp(id);
+        let items = self.items();
+        let stored = items
+            .get(account.as_str())
+            .ok_or(CredentialError::NotFound)?;
+        record::decode(stored.expose_secret().as_bytes())
+    }
+
+    fn set_totp(&self, id: ProfileId, secret: &TotpSecret) -> Result<(), CredentialError> {
+        let account = AccountName::totp(id);
+        let bytes = record::encode(secret)?;
+        let text = std::str::from_utf8(&bytes).map_err(|_| CredentialError::InvalidTotp)?;
+        let value = SecretString::from(text.to_owned());
+        self.items().insert(account.as_str().to_owned(), value);
+        Ok(())
+    }
+
+    fn delete_totp(&self, id: ProfileId) -> Result<(), CredentialError> {
+        let account = AccountName::totp(id);
+        self.items()
+            .remove(account.as_str())
+            .map(drop)
+            .ok_or(CredentialError::NotFound)
+    }
+
+    fn has_totp(&self, id: ProfileId) -> Result<bool, CredentialError> {
+        super::has_totp_by_get(self, id)
+    }
+}
+
+impl MemoryCredentialStore {
+    /// Stores `raw` as Profile `id`'s TOTP item data, unchecked (tests of a corrupt record).
+    #[cfg(test)]
+    pub(crate) fn put_raw_totp(&self, id: ProfileId, raw: &str) {
+        self.items().insert(
+            AccountName::totp(id).as_str().to_owned(),
+            SecretString::from(raw.to_owned()),
+        );
     }
 }
 
@@ -278,5 +320,65 @@ mod tests {
         let text = format!("{s:?} {s:#?}");
         assert_eq!(format!("{s:?}"), "MemoryCredentialStore { items: 1 }");
         assert!(!text.contains("PLANTED-SECRET-7f3a") && !text.contains("planted.user"));
+    }
+
+    const KEY: &str = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ";
+
+    fn totp(key: &str) -> TotpSecret {
+        crate::totp::parse_input(key).unwrap()
+    }
+
+    fn code(s: &TotpSecret) -> String {
+        crate::totp::code_at(s, 41_152_263)
+            .expose_secret()
+            .to_owned()
+    }
+
+    /// Task 019 T10: one TOTP item per Profile, replaced by a second set.
+    #[test]
+    fn totp_set_get_replace_delete() {
+        let s = MemoryCredentialStore::new();
+        assert_eq!(s.get_totp(id(A)).map(drop), Err(CredentialError::NotFound));
+        assert_eq!(s.has_totp(id(A)), Ok(false));
+        s.set_totp(id(A), &totp("JBSWY3DPEHPK3PXP")).unwrap();
+        s.set_totp(id(A), &totp(KEY)).unwrap();
+        assert_eq!(s.len(), 1);
+        assert!(s.items().contains_key(&format!("{A}:-totp")));
+        assert_eq!(code(&s.get_totp(id(A)).unwrap()), "005924");
+        assert_eq!(s.has_totp(id(A)), Ok(true));
+        assert_eq!(s.has_totp(id(B)), Ok(false));
+        s.delete_totp(id(A)).unwrap();
+        assert_eq!(s.get_totp(id(A)).map(drop), Err(CredentialError::NotFound));
+        assert_eq!(s.delete_totp(id(A)), Err(CredentialError::NotFound));
+        s.put_raw_totp(id(A), "PLANTED not json");
+        let err = s.get_totp(id(A)).map(drop).unwrap_err();
+        assert_eq!(err, CredentialError::InvalidTotp);
+        assert!(!format!("{err} {err:?}").contains("PLANTED"));
+        assert_eq!(s.has_totp(id(A)), Ok(true), "an invalid item exists");
+    }
+
+    /// Task 019 T11: `delete_all_for_profile` removes the TOTP with the password and cookie, only
+    /// for that Profile; password and cookie calls never touch it.
+    #[test]
+    fn delete_all_removes_totp() {
+        let s = MemoryCredentialStore::new();
+        for i in [P1, P2] {
+            s.set(id(i), &user("u"), &pw("p")).unwrap();
+            s.set(id(i), &user("totp"), &pw("pw-of-totp-user")).unwrap();
+            s.set_cookie(id(i), &ck("c")).unwrap();
+            s.set_totp(id(i), &totp(KEY)).unwrap();
+        }
+        s.delete(id(P1), &user("totp")).unwrap();
+        s.delete_cookie(id(P1)).unwrap();
+        assert_eq!(
+            s.has_totp(id(P1)),
+            Ok(true),
+            "password/cookie deletes keep it"
+        );
+        assert_eq!(read(&s, P2, "totp").unwrap(), "pw-of-totp-user");
+        assert_eq!(s.delete_all_for_profile(id(P1)), Ok(2));
+        assert_eq!(s.has_totp(id(P1)), Ok(false));
+        assert_eq!(code(&s.get_totp(id(P2)).unwrap()), "005924");
+        assert_eq!(s.len(), 4);
     }
 }

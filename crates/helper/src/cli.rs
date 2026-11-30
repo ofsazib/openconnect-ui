@@ -33,9 +33,9 @@ pub struct Cli {
     #[arg(long, hide = true, default_value_t = DEFAULT_READ_TIMEOUT_MS, value_parser = clap::value_parser!(u64).range(50..=60_000))]
     pub read_timeout_ms: u64,
 
-    /// Debug builds only (test-only): verify `<dir>/openconnect` and `<dir>/vpnc-script` instead
-    /// of the production pins, with the Helper's own euid as the required owner. Absent from
-    /// release builds.
+    /// Debug builds only (test-only): verify `<dir>/openconnect`, `<dir>/vpnc-script` and
+    /// `<dir>/vpnc-wrapper` instead of the production pins, with the Helper's own euid as the
+    /// required owner. Absent from release builds.
     #[cfg(debug_assertions)]
     #[arg(long, hide = true, value_parser = absolute_dir)]
     pub test_openconnect_dir: Option<std::path::PathBuf>,

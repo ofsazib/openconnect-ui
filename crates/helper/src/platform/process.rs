@@ -3,8 +3,11 @@
 //! [`spawn`] runs the program of a [`Verified`] handle (the only way to name it) without a shell:
 //! the environment [`apply_tunnel_env`] sets (exactly `PATH=`[`TUNNEL_PATH`], `STDBUF1=L`, which
 //! makes libc line-buffer openconnect's stdout so the `--printcookie` line arrives at once (task
-//! 008), and `LC_ALL=C`, which keeps openconnect's messages in the C locale the parser matches
-//! (task 018)), working directory `/`, its own process group, stdin/stdout/stderr
+//! 008), `LC_ALL=C`, which keeps openconnect's messages in the C locale the parser matches
+//! (task 018), and the Profile's [`ProfileEnv`] variables, which the vpnc-wrapper reads:
+//! `OCUI_ROUTING_MODE`, `OCUI_INCLUDE_<n>`, `OCUI_EXTRA_<n>` (task 025), `OCUI_DNS_MODE`,
+//! `OCUI_DNS_<n>`, `OCUI_SEARCH_<n>` (task 026)), working
+//! directory `/`, its own process group, stdin/stdout/stderr
 //! piped, not killed when the handle drops (so a Helper killed with SIGKILL leaves it running:
 //! task 006 Known limit 2). stdout and stderr each go to a drain task that reads to EOF through an
 //! [`OutputParser`] of its stream in the run's [`OutputMode`], zeroizes each read chunk after
@@ -32,7 +35,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use nix::sys::signal::{Signal as OsSignal, kill};
 use nix::unistd::Pid;
 use ocui_core::ipc::{ExitKind, OtpCode, Secret};
-use ocui_core::openconnect::{OutputMode, OutputParser, PROMPT_STALL, Signal, Stream};
+use ocui_core::openconnect::{OutputMode, OutputParser, PROMPT_STALL, ProfileEnv, Signal, Stream};
 use ocui_core::redact::ExposeSecret;
 use ocui_core::redact::Zeroizing;
 use ocui_core::tunnel::Stage;
@@ -43,24 +46,28 @@ use tokio::time::Sleep;
 
 use super::openconnect::Verified;
 
-/// openconnect's whole environment: this one variable (vpnc-script needs `route` and `ifconfig`
-/// from `/sbin` and `/usr/sbin`).
+/// openconnect's `PATH` (vpnc-script needs `route` and `ifconfig` from `/sbin` and `/usr/sbin`).
 pub const TUNNEL_PATH: &str = "/usr/bin:/bin:/usr/sbin:/sbin";
 
-/// The only other variable openconnect gets: `STDBUF1=L` (libc line-buffers stdout).
+/// `STDBUF1=L` (libc line-buffers openconnect's stdout).
 pub const TUNNEL_STDBUF: (&str, &str) = ("STDBUF1", "L");
 
 /// openconnect's locale: `LC_ALL=C`, so its own messages are the C-locale texts the parser and
 /// the prompt kinds match (task 018).
 pub const TUNNEL_LOCALE: (&str, &str) = ("LC_ALL", "C");
 
-/// Clears `cmd`'s environment and sets exactly `PATH=`[`TUNNEL_PATH`], [`TUNNEL_STDBUF`] and
-/// [`TUNNEL_LOCALE`] (`LC_ALL=C`); the one place openconnect's environment is built.
-pub fn apply_tunnel_env(cmd: &mut Command) -> &mut Command {
+/// Clears `cmd`'s environment and sets exactly `PATH=`[`TUNNEL_PATH`], [`TUNNEL_STDBUF`],
+/// [`TUNNEL_LOCALE`] (`LC_ALL=C`) and the pairs of `env` (the Profile's routing, task 025, and
+/// DNS, task 026); the one place openconnect's environment is built.
+pub fn apply_tunnel_env<'c>(cmd: &'c mut Command, env: &ProfileEnv) -> &'c mut Command {
     cmd.env_clear()
         .env("PATH", TUNNEL_PATH)
         .env(TUNNEL_STDBUF.0, TUNNEL_STDBUF.1)
-        .env(TUNNEL_LOCALE.0, TUNNEL_LOCALE.1)
+        .env(TUNNEL_LOCALE.0, TUNNEL_LOCALE.1);
+    for (name, value) in env.iter() {
+        cmd.env(name, value);
+    }
+    cmd
 }
 
 /// openconnect's stdin with the gate the stderr drain reads: [`write_secret`] sets it before the
@@ -100,14 +107,20 @@ pub struct Spawned {
     pub signals: mpsc::Receiver<Signal>,
 }
 
-/// Spawns `verified`'s openconnect with `argv`; its output is parsed in `mode`.
+/// Spawns `verified`'s openconnect with `argv` and the environment of [`apply_tunnel_env`] with
+/// `env`; its output is parsed in `mode`.
 ///
 /// # Errors
 ///
 /// The spawn's I/O error, or `BrokenPipe` when a pipe is missing.
-pub fn spawn(verified: &Verified, argv: Vec<OsString>, mode: OutputMode) -> io::Result<Spawned> {
+pub fn spawn(
+    verified: &Verified,
+    argv: Vec<OsString>,
+    env: &ProfileEnv,
+    mode: OutputMode,
+) -> io::Result<Spawned> {
     let mut cmd = Command::new(verified.openconnect());
-    let mut child = apply_tunnel_env(cmd.args(argv))
+    let mut child = apply_tunnel_env(cmd.args(argv), env)
         .current_dir("/")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -307,6 +320,26 @@ mod tests {
 
     use super::*;
     use crate::platform::openconnect::verify_in_unhurried;
+    use ocui_core::profile::{DnsInput, ProfileFields, ProfileInput, RoutingInput};
+
+    /// The env of a Profile with `routing` and `dns`.
+    fn env_of(routing: RoutingInput, dns: DnsInput) -> ProfileEnv {
+        ProfileEnv::of(
+            &ProfileFields::parse(&ProfileInput {
+                name: "W".into(),
+                server_url: "vpn.example.com".into(),
+                username: "u".into(),
+                routing,
+                dns,
+                ..ProfileInput::default()
+            })
+            .unwrap(),
+        )
+    }
+
+    fn no_routing() -> ProfileEnv {
+        env_of(RoutingInput::default(), DnsInput::default())
+    }
 
     fn me() -> u32 {
         nix::unistd::getuid().as_raw()
@@ -329,7 +362,7 @@ mod tests {
             child: mut sentinel,
             stdin,
             ..
-        } = spawn(&sentinel_v, vec![], OutputMode::Plain).unwrap();
+        } = spawn(&sentinel_v, vec![], &no_routing(), OutputMode::Plain).unwrap();
         drop(stdin);
         let sentinel_pid = sentinel.id().unwrap();
         ready(&sentinel_dir, sentinel_pid).await;
@@ -338,7 +371,7 @@ mod tests {
         let v = verify_in_unhurried(&fake.pins(), me()).unwrap();
         let Spawned {
             mut child, stdin, ..
-        } = spawn(&v, vec![], OutputMode::Plain).unwrap();
+        } = spawn(&v, vec![], &no_routing(), OutputMode::Plain).unwrap();
         drop(stdin);
         assert_eq!(child.wait().await, ExitKind::Code(0));
         assert_eq!(child.id(), None);
@@ -390,7 +423,7 @@ mod tests {
             mut child,
             mut stdin,
             ..
-        } = spawn(&v, vec![], OutputMode::Plain).unwrap();
+        } = spawn(&v, vec![], &no_routing(), OutputMode::Plain).unwrap();
         // Reaping is fine here: only the read end matters, and it closed with the child.
         assert_eq!(child.wait().await, ExitKind::Code(7));
         let secret = Secret::Password(ocui_core::ipc::WirePassword::parse("pw".into()).unwrap());
@@ -407,7 +440,7 @@ mod tests {
             mut child,
             mut stdin,
             ..
-        } = spawn(&v, vec![], OutputMode::Plain).unwrap();
+        } = spawn(&v, vec![], &no_routing(), OutputMode::Plain).unwrap();
         let cookie =
             ocui_core::credentials::SessionCookie::from_bytes(b"DSID=a; DSFirst=b").unwrap();
         write_secret(&mut stdin, &Secret::Cookie(cookie))
@@ -471,7 +504,7 @@ mod tests {
     #[tokio::test]
     async fn tunnel_env_line_buffers_libc_stdout() {
         let mut with = Command::new("/usr/bin/sed");
-        apply_tunnel_env(&mut with);
+        apply_tunnel_env(&mut with, &no_routing());
         let (got, alive) = sed_echo(with).await;
         assert_eq!(got.as_deref(), Some(&b"c\n"[..]));
         assert!(
@@ -598,7 +631,7 @@ mod tests {
     async fn tunnel_env_pins_c_locale_over_the_parent() {
         let mut cmd = Command::new("/usr/bin/env");
         cmd.env("LANG", "de_DE.UTF-8").env("LC_ALL", "de_DE.UTF-8");
-        apply_tunnel_env(&mut cmd);
+        apply_tunnel_env(&mut cmd, &no_routing());
         let out = cmd.output().await.unwrap();
         let mut lines: Vec<String> = String::from_utf8(out.stdout)
             .unwrap()
@@ -614,9 +647,114 @@ mod tests {
             lines,
             [
                 "LC_ALL=C",
+                "OCUI_DNS_MODE=server",
+                "OCUI_ROUTING_MODE=server",
                 "PATH=/usr/bin:/bin:/usr/sbin:/sbin",
                 "STDBUF1=L"
             ]
         );
+    }
+
+    fn routing(mode: &str, include: &[&str], extra: &[&str]) -> RoutingInput {
+        RoutingInput {
+            mode: Some(mode.into()),
+            include: include.iter().map(|s| (*s).to_owned()).collect(),
+            extra: extra.iter().map(|s| (*s).to_owned()).collect(),
+        }
+    }
+
+    fn dns(mode: &str, servers: &[&str], domains: &[&str]) -> DnsInput {
+        DnsInput {
+            mode: Some(mode.into()),
+            servers: servers.iter().map(|s| (*s).to_owned()).collect(),
+            search_domains: domains.iter().map(|s| (*s).to_owned()).collect(),
+        }
+    }
+
+    /// T15 (task 026, AC2, §13 each (routing, dns) combination, G3; task 025's T16): the
+    /// child's environment is exactly the three fixed variables plus the Profile's routing and
+    /// DNS `OCUI_*`, for each of the 3 × 3 cases; variables set on the command before
+    /// `apply_tunnel_env` (an `OCUI_SCRIPT`, an `OCUI_DNS_0`, an `INTERNAL_IP4_DNS`, a `PATH`)
+    /// never reach it.
+    #[tokio::test]
+    async fn tunnel_env_is_fixed_plus_profile() {
+        let fixed = [
+            "LC_ALL=C",
+            "PATH=/usr/bin:/bin:/usr/sbin:/sbin",
+            "STDBUF1=L",
+        ];
+        let routings: [(RoutingInput, &[&str]); 3] = [
+            (RoutingInput::default(), &["OCUI_ROUTING_MODE=server"]),
+            (
+                routing("server", &[], &["172.16.0.0/12"]),
+                &["OCUI_EXTRA_0=172.16.0.0/12", "OCUI_ROUTING_MODE=server"],
+            ),
+            (
+                routing(
+                    "only",
+                    &["10.0.0.0/8", "2001:db8::/32"],
+                    &["192.168.1.0/24"],
+                ),
+                &[
+                    "OCUI_EXTRA_0=192.168.1.0/24",
+                    "OCUI_INCLUDE_0=10.0.0.0/8",
+                    "OCUI_INCLUDE_1=2001:0db8:0000:0000:0000:0000:0000:0000/32",
+                    "OCUI_ROUTING_MODE=only",
+                ],
+            ),
+        ];
+        let dnses: [(DnsInput, &[&str]); 3] = [
+            (DnsInput::default(), &["OCUI_DNS_MODE=server"]),
+            (
+                dns("custom", &["9.9.9.9"], &[]),
+                &["OCUI_DNS_0=9.9.9.9", "OCUI_DNS_MODE=custom"],
+            ),
+            (
+                dns(
+                    "custom",
+                    &["9.9.9.9", "2620:fe::fe"],
+                    &["corp.example", "eng.corp.example"],
+                ),
+                &[
+                    "OCUI_DNS_0=9.9.9.9",
+                    "OCUI_DNS_1=2620:00fe:0000:0000:0000:0000:0000:00fe",
+                    "OCUI_DNS_MODE=custom",
+                    "OCUI_SEARCH_0=corp.example",
+                    "OCUI_SEARCH_1=eng.corp.example",
+                ],
+            ),
+        ];
+        for (r, r_vars) in &routings {
+            for (d, d_vars) in &dnses {
+                let mut cmd = Command::new("/usr/bin/env");
+                cmd.env("OCUI_SCRIPT", "/tmp/evil.sh")
+                    .env("OCUI_INCLUDE_5", "0.0.0.0/0")
+                    .env("OCUI_DNS_0", "127.0.0.1")
+                    .env("OCUI_SEARCH_9", "evil.example")
+                    .env("INTERNAL_IP4_DNS", "127.0.0.1")
+                    .env("PATH", "/tmp/evilbin")
+                    .env("LANG", "de_DE.UTF-8");
+                apply_tunnel_env(&mut cmd, &env_of(r.clone(), d.clone()));
+                let out = cmd.output().await.unwrap();
+                let mut lines: Vec<String> = String::from_utf8(out.stdout)
+                    .unwrap()
+                    .lines()
+                    .filter(|l| {
+                        !["__LLVM_PROFILE_RT_INIT_ONCE", "LLVM_PROFILE_FILE"]
+                            .contains(&l.split('=').next().unwrap_or(""))
+                    })
+                    .map(str::to_owned)
+                    .collect();
+                lines.sort();
+                let mut want: Vec<String> = fixed
+                    .iter()
+                    .chain(r_vars.iter())
+                    .chain(d_vars.iter())
+                    .map(|s| (*s).to_owned())
+                    .collect();
+                want.sort();
+                assert_eq!(lines, want, "{r:?} {d:?}");
+            }
+        }
     }
 }

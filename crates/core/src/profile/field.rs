@@ -2,7 +2,9 @@
 
 use std::fmt;
 
-/// A key of `profiles.toml` (closed list). `Display` prints the key as written in the file.
+/// A key of `profiles.toml` (closed list). `Display` prints the key as written in the file;
+/// the three keys of a Profile's `routing` table (task 025) print with a `routing.` prefix and
+/// the three keys of its `dns` table (task 026) with a `dns.` prefix.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum Field {
@@ -18,6 +20,8 @@ pub enum Field {
     ServerUrl,
     /// `protocol`.
     Protocol,
+    /// `auth` (task 020; `schema_version` 2).
+    Auth,
     /// `username`.
     Username,
     /// `auth_group`.
@@ -26,10 +30,28 @@ pub enum Field {
     ReconnectTimeoutSecs,
     /// `server_fingerprint`.
     ServerFingerprint,
+    /// `routing`: the Profile's routing table (task 025; `schema_version` 3).
+    Routing,
+    /// `mode` inside `routing` (task 025).
+    RoutingMode,
+    /// `include` inside `routing` (task 025).
+    RoutingInclude,
+    /// `extra` inside `routing` (task 025).
+    RoutingExtra,
+    /// `dns`: the Profile's DNS table (task 026; `schema_version` 4).
+    Dns,
+    /// `mode` inside `dns` (task 026).
+    DnsMode,
+    /// `servers` inside `dns` (task 026).
+    DnsServers,
+    /// `search_domains` inside `dns` (task 026).
+    DnsSearchDomains,
 }
 
 impl Field {
-    /// The key as written in `profiles.toml`.
+    /// The key as written in `profiles.toml` (inside the `routing` table for `RoutingMode`,
+    /// `RoutingInclude` and `RoutingExtra`; inside the `dns` table for `DnsMode`, `DnsServers`
+    /// and `DnsSearchDomains`).
     #[must_use]
     pub const fn key(self) -> &'static str {
         match self {
@@ -39,17 +61,33 @@ impl Field {
             Self::Name => "name",
             Self::ServerUrl => "server_url",
             Self::Protocol => "protocol",
+            Self::Auth => "auth",
             Self::Username => "username",
             Self::AuthGroup => "auth_group",
             Self::ReconnectTimeoutSecs => "reconnect_timeout_secs",
             Self::ServerFingerprint => "server_fingerprint",
+            Self::Routing => "routing",
+            Self::RoutingMode | Self::DnsMode => "mode",
+            Self::RoutingInclude => "include",
+            Self::RoutingExtra => "extra",
+            Self::Dns => "dns",
+            Self::DnsServers => "servers",
+            Self::DnsSearchDomains => "search_domains",
         }
     }
 }
 
 impl fmt::Display for Field {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.key())
+        f.write_str(match self {
+            Self::RoutingMode => "routing.mode",
+            Self::RoutingInclude => "routing.include",
+            Self::RoutingExtra => "routing.extra",
+            Self::DnsMode => "dns.mode",
+            Self::DnsServers => "dns.servers",
+            Self::DnsSearchDomains => "dns.search_domains",
+            other => other.key(),
+        })
     }
 }
 
@@ -93,6 +131,25 @@ pub enum Reason {
     BadPort,
     /// The URL path holds a character outside its allow-list.
     BadPath,
+    /// The value is not supported with the Profile's other fields (task 020: `auth = "sso"`
+    /// with a protocol other than `anyconnect`; task 025: `routing.include` entries with
+    /// `mode = "server"`; task 026: `dns.servers` or `dns.search_domains` entries with
+    /// `mode = "server"`).
+    NotSupported,
+    /// A network's address has bits set past its prefix length (task 025).
+    HostBits,
+    /// A network overlaps a reserved range: loopback, link-local, multicast or unspecified
+    /// (task 025, closed list in `profile::routing`); a DNS server lies in one of the ranges of
+    /// `profile::RESERVED_SERVERS` (task 026).
+    Reserved,
+    /// A network parses but is not written in its canonical form (task 025).
+    NotCanonical,
+    /// The value repeats an earlier entry (task 025: a network in both route lists, or twice in
+    /// one; task 026: a DNS server or a search domain twice in its list).
+    Duplicate,
+    /// The list holds more entries than its limit (task 025: 64 networks; task 026: 4 DNS
+    /// servers, 8 search domains).
+    TooMany,
 }
 
 impl fmt::Display for Reason {
@@ -116,6 +173,12 @@ impl fmt::Display for Reason {
             Self::UnclosedBracket => "unclosed '['",
             Self::BadPort => "bad port",
             Self::BadPath => "bad path",
+            Self::NotSupported => "not supported with the Profile's other fields",
+            Self::HostBits => "host bits set",
+            Self::Reserved => "reserved range",
+            Self::NotCanonical => "not in canonical form",
+            Self::Duplicate => "duplicate entry",
+            Self::TooMany => "too many entries",
         })
     }
 }

@@ -24,7 +24,9 @@
 //! prompt first.
 //!
 //! The password typed lives only in [`PasswordBuffer`]; it is cleared after every Save result,
-//! on Revert, on a Profile switch and with the state on close.
+//! on Revert, on a Profile switch and with the state on close. The TOTP secret typed (task 019)
+//! lives in its own [`PasswordBuffer`] under the same rule; a stored TOTP secret is never read
+//! back: the window learns only whether one is stored ([`TotpStatus`]).
 //!
 //! The General section (Open at login, task 021) is a [`LoginItemModel`]: it sends a login-item
 //! call only for a known, toggleable status with nothing in flight, keeps at most one queued
@@ -37,11 +39,17 @@ pub mod password_buffer;
 pub mod text;
 
 #[cfg(test)]
+mod dns_tests;
+#[cfg(test)]
 mod import_tests;
 #[cfg(test)]
 mod login_tests;
 #[cfg(test)]
+mod routing_tests;
+#[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod totp_tests;
 
 use std::fmt;
 
@@ -49,13 +57,14 @@ use crate::credentials::CredentialError;
 use crate::import::{ImportError, ImportReport, ImportSource};
 use crate::login_item::{LoginItemRequest, LoginItemResult};
 use crate::profile::{
-    Fingerprint, LoadError, MAX_PROFILES, Profile, ProfileId, ProfileInput, ServerUrl, StoreError,
-    Username,
+    Auth, DnsMode, Fingerprint, LoadError, MAX_PROFILES, MAX_ROUTES, Profile, ProfileId,
+    ProfileInput, Protocol, RoutingMode, ServerUrl, StoreError, Username,
 };
+use crate::totp::TotpSecret;
 
 pub use form::{
-    FormBuffers, FormEdit, FormField, KeychainPlan, PlanInput, PlanKind, Secret, Text, ValidForm,
-    keychain_plan, validate,
+    DnsList, FormBuffers, FormEdit, FormField, KeychainPlan, PlanInput, PlanKind, RouteList,
+    Secret, Text, ValidForm, keychain_plan, sso_keychain_plan, validate,
 };
 pub use general::{GeneralView, LoginItemModel};
 pub use import::{
@@ -76,6 +85,26 @@ pub enum PasswordStatus {
     NotStored,
     /// The probe failed (for example a locked Keychain).
     Unknown,
+}
+
+/// Whether a TOTP secret is stored for the selected Profile (task 019, closed list).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TotpStatus {
+    /// An item exists.
+    Stored,
+    /// No item exists (also every new draft).
+    NotStored,
+    /// The lookup failed (for example a locked Keychain).
+    Unknown,
+}
+
+/// How a Save's TOTP step ended (task 019).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TotpSave {
+    /// What is stored after the Save.
+    pub status: TotpStatus,
+    /// The `set_totp` error, when the form held a TOTP secret and storing it failed.
+    pub failed: Option<CredentialError>,
 }
 
 /// Why the store is read-only (closed list).
@@ -120,6 +149,10 @@ pub enum PinRefusal {
 /// Work for the store and Keychain worker (closed list). `Debug` prints no secret (the
 /// password's own `Debug` is redacted; usernames and the input redact themselves).
 #[derive(Debug)]
+#[allow(
+    clippy::large_enum_variant,
+    reason = "a Job travels boxed (`SettingsEffect::Run(Box<Job>)`); `Save` grew with task 025's routing lists"
+)]
 pub enum Job {
     /// Re-read `profiles.toml` and list the Profiles.
     Load,
@@ -140,6 +173,8 @@ pub enum Job {
         keychain: KeychainPlan,
         /// What to write as the Server fingerprint (task 013).
         fingerprint: FingerprintPlan,
+        /// The TOTP secret to store after the Profile write (task 019), when one was typed.
+        totp: Option<TotpSecret>,
     },
     /// Store `pin` as Profile `id`'s Server fingerprint, only while its server is `server` and
     /// its stored pin is `expected` (task 013; the trust flow's job, not the window's).
@@ -157,8 +192,11 @@ pub enum Job {
     Duplicate(ProfileId),
     /// Delete a Profile and every Keychain item of its id.
     Delete(ProfileId),
-    /// Delete every Keychain item of a Profile's id (its passwords and Session cookie).
+    /// Delete every Keychain item of a Profile's id (its passwords, Session cookie and TOTP
+    /// secret).
     Forget(ProfileId),
+    /// Delete a Profile's TOTP secret (task 019).
+    RemoveTotp(ProfileId),
     /// Read an import source (task 033); no store or Keychain call.
     ReadImport {
         /// The read number (unique in the process).
@@ -186,6 +224,8 @@ pub enum KeychainOp {
     RemoveOld,
     /// Deleting the Session cookie.
     RemoveCookie,
+    /// Deleting the TOTP secret of a Profile switched to SSO (task 020).
+    RemoveTotp,
 }
 
 /// How a Save's Keychain plan ended.
@@ -213,6 +253,8 @@ pub enum Outcome {
         id: ProfileId,
         /// What is stored.
         status: PasswordStatus,
+        /// Whether a TOTP secret is stored (task 019).
+        totp: TotpStatus,
     },
     /// The Profile was saved.
     Saved {
@@ -222,6 +264,8 @@ pub enum Outcome {
         status: PasswordStatus,
         /// How the Keychain plan ended.
         keychain: KeychainOutcome,
+        /// How the TOTP step ended (task 019).
+        totp: TotpSave,
     },
     /// The store refused the Save; no Keychain call ran.
     SaveRefused(StoreError),
@@ -260,6 +304,17 @@ pub enum Outcome {
         result: Result<(), CredentialError>,
         /// What is stored afterwards.
         status: PasswordStatus,
+        /// Whether a TOTP secret is stored afterwards (task 019).
+        totp: TotpStatus,
+    },
+    /// `RemoveTotp` ran (task 019).
+    TotpRemoved {
+        /// The Profile.
+        id: ProfileId,
+        /// The Keychain delete's result (`NotFound` counts as done).
+        result: Result<(), CredentialError>,
+        /// Whether a TOTP secret is stored afterwards.
+        totp: TotpStatus,
     },
     /// `ReadImport` ran.
     ImportRead {
@@ -325,6 +380,8 @@ pub enum Prompt {
     ConfirmDelete(ProfileId),
     /// Confirm forgetting this Profile's saved password and session.
     ConfirmForget(ProfileId),
+    /// Confirm removing this Profile's TOTP secret (task 019).
+    ConfirmRemoveTotp(ProfileId),
 }
 
 /// A message to the state (closed list). Text edits happen in place in [`FormBuffers`], so no
@@ -341,12 +398,33 @@ pub enum SettingsMsg {
     DeleteClicked,
     /// `Forget password`.
     ForgetClicked,
+    /// `Remove TOTP` (task 019; off for an SSO form, task 020).
+    RemoveTotpClicked,
     /// The fingerprint's `Clear`.
     ClearFingerprint,
     /// `Remember password` changed.
     SetRemember(bool),
-    /// The protocol drop-down changed.
+    /// The protocol drop-down changed. A protocol other than `AnyConnect` also sets the
+    /// Authentication choice back to `Password` (task 020).
     SetProtocol(crate::profile::Protocol),
+    /// The Authentication choice changed (task 020); `Sso` is ignored while the protocol isn't
+    /// `AnyConnect`.
+    SetAuth(crate::profile::Auth),
+    /// The Routing choice changed (task 025). The `Only these networks` rows are kept.
+    SetRoutingMode(RoutingMode),
+    /// `Add network` under a route list (task 025): one empty row; ignored at 64 rows.
+    AddNetwork(RouteList),
+    /// `Remove` on a route list's row (task 025); an index past the list is ignored. A removal
+    /// clears the inline errors (the rows after it move up).
+    RemoveNetwork(RouteList, usize),
+    /// The DNS choice changed (task 026). The `DNS servers` and `Search domains` rows are kept.
+    SetDnsMode(DnsMode),
+    /// `Add server` / `Add domain` under a DNS list (task 026): one empty row; ignored in
+    /// `Server` mode and at the list's cap (4 servers, 8 domains).
+    AddDnsEntry(DnsList),
+    /// `Remove` on a DNS list's row (task 026); an index past the list is ignored. A removal
+    /// clears the inline errors (the rows after it move up).
+    RemoveDnsEntry(DnsList, usize),
     /// `Save` (or Return in the form).
     Save,
     /// `Revert`.
@@ -418,6 +496,18 @@ pub struct PromptView {
     pub default: PromptChoice,
 }
 
+/// The Authentication choice as the window draws it (task 020).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AuthView {
+    /// The choice shown.
+    pub choice: Auth,
+    /// `Single sign-on (browser)` can be chosen: the fields are enabled and the protocol is
+    /// `AnyConnect`.
+    pub sso_enabled: bool,
+    /// [`text::SSO_ANYCONNECT_ONLY`] while the protocol isn't `AnyConnect`.
+    pub note: Option<&'static str>,
+}
+
 /// What the window draws.
 #[derive(Clone, PartialEq, Eq)]
 #[allow(
@@ -439,6 +529,11 @@ pub struct SettingsView {
     pub delete: bool,
     /// The text fields and the protocol drop-down.
     pub fields: bool,
+    /// The Authentication choice (task 020).
+    pub auth: AuthView,
+    /// The password rows (`Remember password`, the password, `Forget password`) are drawn: the
+    /// Authentication choice is `Password` (task 020). They are hidden for SSO.
+    pub password_rows: bool,
     /// `Remember password`.
     pub remember: bool,
     /// The password field.
@@ -467,6 +562,12 @@ pub struct SettingsView {
     pub prompt: Option<PromptView>,
     /// The password field's placeholder.
     pub password_hint: Option<&'static str>,
+    /// The TOTP secret field (task 019; off for an SSO form, task 020).
+    pub totp: bool,
+    /// `Remove TOTP` (task 019; off for an SSO form, task 020).
+    pub remove_totp: bool,
+    /// The TOTP secret field's placeholder (`••••••` while one is stored).
+    pub totp_hint: Option<&'static str>,
     /// `Import…`.
     pub import: bool,
     /// The tooltip of a disabled `Import…`.
@@ -475,6 +576,20 @@ pub struct SettingsView {
     pub sheet: Option<ImportView>,
     /// The General section (task 021).
     pub general: GeneralView,
+    /// The Routing choice shown (task 025); the `Only these networks` list is drawn only for
+    /// `Only`.
+    pub routing_mode: RoutingMode,
+    /// `Add network` under `Only these networks` (task 025).
+    pub add_include: bool,
+    /// `Add network` under `Also route these networks` (task 025).
+    pub add_extra: bool,
+    /// The DNS choice shown (task 026); the two DNS lists and the help text are drawn only for
+    /// `Custom`.
+    pub dns_mode: DnsMode,
+    /// `Add server` under `DNS servers` (task 026).
+    pub add_dns_server: bool,
+    /// `Add domain` under `Search domains` (task 026).
+    pub add_search_domain: bool,
 }
 
 impl SettingsView {
@@ -498,6 +613,7 @@ impl fmt::Debug for SettingsView {
             .field("duplicate", &self.duplicate)
             .field("delete", &self.delete)
             .field("fields", &self.fields)
+            .field("auth", &self.auth)
             .field("save", &self.save)
             .field("errors", &self.errors)
             .field("prompt", &self.prompt.is_some())
@@ -517,6 +633,7 @@ pub struct SettingsState {
     baseline: Fields,
     baseline_remember: bool,
     status: PasswordStatus,
+    totp_status: TotpStatus,
     errors: Vec<(FormField, &'static str)>,
     banner: Option<String>,
     prompt: Option<Prompt>,
@@ -536,6 +653,7 @@ impl fmt::Debug for SettingsState {
             .field("selected", &self.selected)
             .field("form", &self.form)
             .field("status", &self.status)
+            .field("totp_status", &self.totp_status)
             .field("errors", &self.errors)
             .field("prompt", &self.prompt)
             .field("busy", &self.busy)
@@ -580,9 +698,17 @@ const fn busy_passes(msg: &SettingsMsg) -> bool {
         | SettingsMsg::Duplicate
         | SettingsMsg::DeleteClicked
         | SettingsMsg::ForgetClicked
+        | SettingsMsg::RemoveTotpClicked
         | SettingsMsg::ClearFingerprint
         | SettingsMsg::SetRemember(_)
         | SettingsMsg::SetProtocol(_)
+        | SettingsMsg::SetAuth(_)
+        | SettingsMsg::SetRoutingMode(_)
+        | SettingsMsg::AddNetwork(_)
+        | SettingsMsg::RemoveNetwork(..)
+        | SettingsMsg::SetDnsMode(_)
+        | SettingsMsg::AddDnsEntry(_)
+        | SettingsMsg::RemoveDnsEntry(..)
         | SettingsMsg::Save
         | SettingsMsg::Revert
         | SettingsMsg::Answer(PromptChoice::Save | PromptChoice::Confirm) => false,
@@ -614,9 +740,17 @@ const fn read_only_passes(msg: &SettingsMsg) -> bool {
         | SettingsMsg::Duplicate
         | SettingsMsg::DeleteClicked
         | SettingsMsg::ForgetClicked
+        | SettingsMsg::RemoveTotpClicked
         | SettingsMsg::ClearFingerprint
         | SettingsMsg::SetRemember(_)
         | SettingsMsg::SetProtocol(_)
+        | SettingsMsg::SetAuth(_)
+        | SettingsMsg::SetRoutingMode(_)
+        | SettingsMsg::AddNetwork(_)
+        | SettingsMsg::RemoveNetwork(..)
+        | SettingsMsg::SetDnsMode(_)
+        | SettingsMsg::AddDnsEntry(_)
+        | SettingsMsg::RemoveDnsEntry(..)
         | SettingsMsg::Save
         | SettingsMsg::Revert
         | SettingsMsg::Answer(PromptChoice::Save | PromptChoice::Confirm) => false,
@@ -637,9 +771,17 @@ const fn prompt_passes(msg: &SettingsMsg) -> bool {
         | SettingsMsg::Duplicate
         | SettingsMsg::DeleteClicked
         | SettingsMsg::ForgetClicked
+        | SettingsMsg::RemoveTotpClicked
         | SettingsMsg::ClearFingerprint
         | SettingsMsg::SetRemember(_)
         | SettingsMsg::SetProtocol(_)
+        | SettingsMsg::SetAuth(_)
+        | SettingsMsg::SetRoutingMode(_)
+        | SettingsMsg::AddNetwork(_)
+        | SettingsMsg::RemoveNetwork(..)
+        | SettingsMsg::SetDnsMode(_)
+        | SettingsMsg::AddDnsEntry(_)
+        | SettingsMsg::RemoveDnsEntry(..)
         | SettingsMsg::Save
         | SettingsMsg::Revert
         | SettingsMsg::CloseRequested
@@ -663,9 +805,17 @@ const fn sheet_passes(msg: &SettingsMsg) -> bool {
         | SettingsMsg::Duplicate
         | SettingsMsg::DeleteClicked
         | SettingsMsg::ForgetClicked
+        | SettingsMsg::RemoveTotpClicked
         | SettingsMsg::ClearFingerprint
         | SettingsMsg::SetRemember(_)
         | SettingsMsg::SetProtocol(_)
+        | SettingsMsg::SetAuth(_)
+        | SettingsMsg::SetRoutingMode(_)
+        | SettingsMsg::AddNetwork(_)
+        | SettingsMsg::RemoveNetwork(..)
+        | SettingsMsg::SetDnsMode(_)
+        | SettingsMsg::AddDnsEntry(_)
+        | SettingsMsg::RemoveDnsEntry(..)
         | SettingsMsg::Save
         | SettingsMsg::Revert
         | SettingsMsg::CloseRequested
@@ -688,6 +838,7 @@ impl SettingsState {
             baseline: Fields::default(),
             baseline_remember: false,
             status: PasswordStatus::NotStored,
+            totp_status: TotpStatus::NotStored,
             errors: Vec::new(),
             banner: None,
             prompt: None,
@@ -734,7 +885,8 @@ impl SettingsState {
         self.selected.is_some()
             && (self.form.fields != self.baseline
                 || self.form.remember != self.baseline_remember
-                || !self.form.password.is_empty())
+                || !self.form.password.is_empty()
+                || !self.form.totp.is_empty())
     }
 
     /// Whether a job is in flight.
@@ -783,19 +935,199 @@ impl SettingsState {
 
     /// The editor's buffers as the renderer gets them ([`FormEdit`]): the text fields are
     /// editable only while the view's `fields` flag is on, the password only while its
-    /// `password` flag is on (the same two functions decide both); the import sheet's buffers
+    /// `password` flag is on, the TOTP secret only while its `totp` flag is on (the same
+    /// functions decide both); the import sheet's buffers
     /// (while it is open) only while no job runs.
     pub fn edit(&mut self) -> FormEdit<'_> {
         let fields = self.fields_enabled();
         let password = self.password_enabled();
+        let totp = self.password_rows();
         let controls = !self.busy;
-        let mut edit = FormEdit::new(&mut self.form, fields, password);
+        let mut edit = FormEdit::new(&mut self.form, fields, password, totp);
         edit.import = self.import.as_mut().map(|s| s.edit(controls));
         edit
     }
 
     fn password_enabled(&self) -> bool {
-        self.fields_enabled() && self.form.remember
+        self.password_rows() && self.form.remember
+    }
+
+    /// `SetProtocol`: a protocol other than `AnyConnect` also sets the choice back to
+    /// `Password` (task 020).
+    fn set_protocol(&mut self, p: Protocol) {
+        if self.fields_enabled() {
+            self.form.fields.protocol = p;
+            if p != Protocol::Anyconnect {
+                self.form.fields.auth = Auth::Password;
+            }
+        }
+    }
+
+    /// `SetAuth` (task 020): `Sso` only with `AnyConnect`; choosing it clears a typed password.
+    fn set_auth(&mut self, a: Auth) {
+        if self.fields_enabled()
+            && (a == Auth::Password || self.form.fields.protocol == Protocol::Anyconnect)
+        {
+            self.form.fields.auth = a;
+            if a == Auth::Sso {
+                self.form.password.clear();
+                self.form.totp.clear();
+            }
+        }
+    }
+
+    /// The Routing section's messages (task 025): `SetRoutingMode` while the fields are enabled;
+    /// `AddNetwork` while [`Self::add_network_enabled`]; `RemoveNetwork` of an existing row while
+    /// the fields are enabled (it clears the inline errors). Every other message does nothing.
+    fn on_routing(&mut self, msg: &SettingsMsg) {
+        match *msg {
+            SettingsMsg::SetRoutingMode(m) if self.fields_enabled() => {
+                self.form.fields.routing_mode = m;
+            }
+            SettingsMsg::AddNetwork(list) if self.add_network_enabled(list) => {
+                self.route_list(list).push(String::new());
+            }
+            SettingsMsg::RemoveNetwork(list, i)
+                if self.fields_enabled() && i < self.route_rows(list).len() =>
+            {
+                self.route_list(list).remove(i);
+                self.errors.clear();
+            }
+            _ => {}
+        }
+    }
+
+    /// The Routing (task 025) and DNS (task 026) messages: each handler acts only on its own
+    /// section's messages. No effect.
+    fn on_lists(&mut self, msg: &SettingsMsg) -> Vec<SettingsEffect> {
+        self.on_routing(msg);
+        self.on_dns(msg);
+        Vec::new()
+    }
+
+    /// The DNS section's messages (task 026): `SetDnsMode` while the fields are enabled;
+    /// `AddDnsEntry` while [`Self::add_dns_enabled`]; `RemoveDnsEntry` of an existing row while
+    /// the fields are enabled (it clears the inline errors). Every other message does nothing.
+    fn on_dns(&mut self, msg: &SettingsMsg) {
+        match *msg {
+            SettingsMsg::SetDnsMode(m) if self.fields_enabled() => {
+                self.form.fields.dns_mode = m;
+            }
+            SettingsMsg::AddDnsEntry(list) if self.add_dns_enabled(list) => {
+                self.dns_list(list).push(String::new());
+            }
+            SettingsMsg::RemoveDnsEntry(list, i)
+                if self.fields_enabled() && i < self.dns_list(list).len() =>
+            {
+                self.dns_list(list).remove(i);
+                self.errors.clear();
+            }
+            _ => {}
+        }
+    }
+
+    /// The rows of the DNS `list` (task 026).
+    fn dns_list(&mut self, list: DnsList) -> &mut Vec<String> {
+        match list {
+            DnsList::Servers => &mut self.form.fields.dns_servers,
+            DnsList::SearchDomains => &mut self.form.fields.search_domains,
+        }
+    }
+
+    /// `Add server` / `Add domain` under `list`: the fields are enabled, the choice is `Custom`
+    /// (the lists are shown only then) and the list holds fewer rows than its cap (task 026).
+    fn add_dns_enabled(&self, list: DnsList) -> bool {
+        let f = &self.form.fields;
+        let rows = match list {
+            DnsList::Servers => f.dns_servers.len(),
+            DnsList::SearchDomains => f.search_domains.len(),
+        };
+        self.fields_enabled() && f.dns_mode == DnsMode::Custom && rows < list.max()
+    }
+
+    /// The rows of `list` (task 025), read only.
+    fn route_rows(&self, list: RouteList) -> &[String] {
+        match list {
+            RouteList::Include => &self.form.fields.include,
+            RouteList::Extra => &self.form.fields.extra,
+        }
+    }
+
+    /// The rows of `list` (task 025).
+    fn route_list(&mut self, list: RouteList) -> &mut Vec<String> {
+        match list {
+            RouteList::Include => &mut self.form.fields.include,
+            RouteList::Extra => &mut self.form.fields.extra,
+        }
+    }
+
+    /// `Add network` under `list`: the fields are enabled, the list is shown (`Only these
+    /// networks` only in `Only` mode) and holds fewer than 64 rows (task 025).
+    fn add_network_enabled(&self, list: RouteList) -> bool {
+        let f = &self.form.fields;
+        self.fields_enabled()
+            && match list {
+                RouteList::Include => {
+                    f.routing_mode == RoutingMode::Only && f.include.len() < MAX_ROUTES
+                }
+                RouteList::Extra => f.extra.len() < MAX_ROUTES,
+            }
+    }
+
+    /// `Forget password`: a selected saved Profile with a password status other than
+    /// `NotStored`, editable, whose choice is `Password` (task 020).
+    fn forget_enabled(&self) -> bool {
+        self.editable()
+            && self.selected_id().is_some()
+            && self.form.fields.auth == Auth::Password
+            && self.status != PasswordStatus::NotStored
+    }
+
+    /// The Authentication choice as the window draws it (task 020).
+    fn auth_view(&self) -> AuthView {
+        let anyconnect = self.form.fields.protocol == Protocol::Anyconnect;
+        AuthView {
+            choice: self.form.fields.auth,
+            sso_enabled: self.fields_enabled() && anyconnect,
+            note: (!anyconnect).then_some(text::SSO_ANYCONNECT_ONLY),
+        }
+    }
+
+    /// The password rows (`Remember password`, the password, `Forget password`) and 019's TOTP
+    /// rows (the TOTP secret, `Remove TOTP`) are shown and enabled only while the fields are and
+    /// the Authentication choice is `Password` (task 020).
+    fn password_rows(&self) -> bool {
+        self.fields_enabled() && self.form.fields.auth == Auth::Password
+    }
+
+    /// `Remove TOTP`: a selected saved Profile with a TOTP status other than `NotStored`,
+    /// editable, whose choice is `Password` (task 020).
+    fn remove_totp_enabled(&self) -> bool {
+        self.editable()
+            && self.selected_id().is_some()
+            && self.form.fields.auth == Auth::Password
+            && self.totp_status != TotpStatus::NotStored
+    }
+
+    /// `Forget password`: asks to confirm while a password may be stored and the Authentication
+    /// choice is `Password`.
+    fn on_forget_clicked(&mut self) {
+        if let Some(id) = self.selected_id()
+            && self.form.fields.auth == Auth::Password
+            && self.status != PasswordStatus::NotStored
+        {
+            self.prompt = Some(Prompt::ConfirmForget(id));
+        }
+    }
+
+    /// `Remove TOTP` (task 019; off for an SSO form, task 020). asks to confirm while a TOTP secret may be stored and the
+    /// Authentication choice is `Password` (task 020).
+    fn on_remove_totp_clicked(&mut self) {
+        if let Some(id) = self.selected_id()
+            && self.remove_totp_enabled()
+        {
+            self.prompt = Some(Prompt::ConfirmRemoveTotp(id));
+        }
     }
 
     /// Applies `msg` (filtered by the module's allow-lists) and returns the effects.
@@ -820,11 +1152,11 @@ impl SettingsState {
                 Vec::new()
             }
             SettingsMsg::ForgetClicked => {
-                if let Some(id) = self.selected_id()
-                    && self.status != PasswordStatus::NotStored
-                {
-                    self.prompt = Some(Prompt::ConfirmForget(id));
-                }
+                self.on_forget_clicked();
+                Vec::new()
+            }
+            SettingsMsg::RemoveTotpClicked => {
+                self.on_remove_totp_clicked();
                 Vec::new()
             }
             SettingsMsg::ClearFingerprint => {
@@ -843,11 +1175,19 @@ impl SettingsState {
                 Vec::new()
             }
             SettingsMsg::SetProtocol(p) => {
-                if self.fields_enabled() {
-                    self.form.fields.protocol = p;
-                }
+                self.set_protocol(p);
                 Vec::new()
             }
+            SettingsMsg::SetAuth(a) => {
+                self.set_auth(a);
+                Vec::new()
+            }
+            m @ (SettingsMsg::SetRoutingMode(_)
+            | SettingsMsg::AddNetwork(_)
+            | SettingsMsg::RemoveNetwork(..)
+            | SettingsMsg::SetDnsMode(_)
+            | SettingsMsg::AddDnsEntry(_)
+            | SettingsMsg::RemoveDnsEntry(..)) => self.on_lists(&m),
             SettingsMsg::Save => {
                 if self.fields_enabled() && self.is_dirty() {
                     self.save(None)
@@ -926,6 +1266,7 @@ impl SettingsState {
             s.clear();
         }
         self.form.password.clear();
+        self.form.totp.clear();
         Vec::new()
     }
 
@@ -997,9 +1338,11 @@ impl SettingsState {
             fields,
             remember: false,
             password: PasswordBuffer::new(),
+            totp: PasswordBuffer::new(),
         };
         self.baseline_remember = false;
         self.status = PasswordStatus::Unknown;
+        self.totp_status = TotpStatus::Unknown;
         self.errors.clear();
         if self.read_only.is_some() {
             return Vec::new();
@@ -1016,9 +1359,11 @@ impl SettingsState {
             fields,
             remember: false,
             password: PasswordBuffer::new(),
+            totp: PasswordBuffer::new(),
         };
         self.baseline_remember = false;
         self.status = PasswordStatus::NotStored;
+        self.totp_status = TotpStatus::NotStored;
         self.errors.clear();
         self.banner = None;
     }
@@ -1029,6 +1374,7 @@ impl SettingsState {
         self.baseline = Fields::default();
         self.baseline_remember = false;
         self.status = PasswordStatus::NotStored;
+        self.totp_status = TotpStatus::NotStored;
         self.errors.clear();
     }
 
@@ -1036,6 +1382,7 @@ impl SettingsState {
         self.form.fields = self.baseline.clone();
         self.form.remember = self.baseline_remember;
         self.form.password.clear();
+        self.form.totp.clear();
         self.errors.clear();
     }
 
@@ -1063,16 +1410,25 @@ impl SettingsState {
             Some(Selected::New) => (SaveTarget::New, None),
             None => return Vec::new(),
         };
-        let keychain = keychain_plan(
-            PlanInput {
-                old: old.as_ref(),
-                new: &self.form.fields.username,
-                remember: self.form.remember,
-                baseline_remember: self.baseline_remember,
-                status: self.status,
-            },
-            valid.password,
-        );
+        let keychain = match self.form.fields.auth {
+            Auth::Password => keychain_plan(
+                PlanInput {
+                    old: old.as_ref(),
+                    new: &self.form.fields.username,
+                    remember: self.form.remember,
+                    baseline_remember: self.baseline_remember,
+                    status: self.status,
+                },
+                valid.password,
+            ),
+            Auth::Sso => {
+                let saved = match self.selected {
+                    Some(Selected::Existing(id)) => self.profile(id).map(|p| p.fields().auth()),
+                    _ => None,
+                };
+                sso_keychain_plan(old.as_ref(), saved)
+            }
+        };
         self.errors.clear();
         self.banner = None;
         self.busy = true;
@@ -1090,6 +1446,7 @@ impl SettingsState {
             input: valid.input,
             keychain,
             fingerprint,
+            totp: valid.totp,
         }))]
     }
 
@@ -1131,6 +1488,11 @@ impl SettingsState {
                 self.busy = true;
                 self.banner = None;
                 vec![SettingsEffect::Run(Box::new(Job::Forget(id)))]
+            }
+            (Prompt::ConfirmRemoveTotp(id), PromptChoice::Confirm) => {
+                self.busy = true;
+                self.banner = None;
+                vec![SettingsEffect::Run(Box::new(Job::RemoveTotp(id)))]
             }
             // A choice the prompt doesn't offer (or Delete of a Profile that became active):
             // the prompt stays open.
@@ -1178,16 +1540,18 @@ impl SettingsState {
                     (None, None) => self.deselect(),
                 }
             }
-            Outcome::Status { id, status } => {
+            Outcome::Status { id, status, totp } => {
                 if self.selected_id() == Some(id) {
                     self.set_status(status);
+                    self.totp_status = totp;
                 }
             }
             Outcome::Saved {
                 id,
                 status,
                 keychain,
-            } => effects = self.on_saved(id, status, keychain),
+                totp,
+            } => effects = self.on_saved(id, status, keychain, totp),
             Outcome::SaveRefused(e) => self.on_save_refused(&e),
             Outcome::Pinned { id, pin } => self.on_pinned(id, &pin),
             Outcome::Duplicated(id) => effects = self.select(id),
@@ -1219,22 +1583,13 @@ impl SettingsState {
                 Some(sheet) => sheet.on_refused(text::import_refused_text(&e)),
                 None => self.banner = Some(text::import_refused_text(&e)),
             },
-            Outcome::Forgot { id, result, status } => {
-                if self.selected_id() == Some(id) {
-                    self.status = status;
-                    self.baseline_remember = status == PasswordStatus::Stored;
-                    if !self.baseline_remember {
-                        self.form.remember = false;
-                        self.form.password.clear();
-                    }
-                }
-                if let Err(e) = result {
-                    self.banner = Some(format!(
-                        "Password not forgotten: {}",
-                        text::keychain_error_text(e)
-                    ));
-                }
-            }
+            Outcome::TotpRemoved { id, result, totp } => self.on_totp_removed(id, result, totp),
+            Outcome::Forgot {
+                id,
+                result,
+                status,
+                totp,
+            } => self.on_forgot(id, result, status, totp),
         }
         if self
             .selected_id()
@@ -1243,6 +1598,49 @@ impl SettingsState {
             self.deselect();
         }
         effects
+    }
+
+    /// A `RemoveTotp` result (task 019).
+    fn on_totp_removed(
+        &mut self,
+        id: ProfileId,
+        result: Result<(), CredentialError>,
+        totp: TotpStatus,
+    ) {
+        if self.selected_id() == Some(id) {
+            self.totp_status = totp;
+        }
+        if let Err(e) = result {
+            self.banner = Some(format!(
+                "TOTP secret not removed: {}",
+                text::keychain_error_text(e)
+            ));
+        }
+    }
+
+    /// A `Forget` result.
+    fn on_forgot(
+        &mut self,
+        id: ProfileId,
+        result: Result<(), CredentialError>,
+        status: PasswordStatus,
+        totp: TotpStatus,
+    ) {
+        if self.selected_id() == Some(id) {
+            self.totp_status = totp;
+            self.status = status;
+            self.baseline_remember = status == PasswordStatus::Stored;
+            if !self.baseline_remember {
+                self.form.remember = false;
+                self.form.password.clear();
+            }
+        }
+        if let Err(e) = result {
+            self.banner = Some(format!(
+                "Password not forgotten: {}",
+                text::keychain_error_text(e)
+            ));
+        }
     }
 
     /// A pin stored by the trust flow (task 013): the read-only field shows it and a later Save
@@ -1260,13 +1658,15 @@ impl SettingsState {
         id: ProfileId,
         status: PasswordStatus,
         keychain: KeychainOutcome,
+        totp: TotpSave,
     ) -> Vec<SettingsEffect> {
         self.selected = None;
         let _ = self.select(id);
         self.busy = false;
         self.set_status(status);
-        if let KeychainOutcome::Failed { op, error } = keychain {
-            self.banner = Some(keychain_banner(op, error));
+        self.totp_status = totp.status;
+        if let Some(banner) = saved_banner(keychain, totp.failed) {
+            self.banner = Some(banner);
         }
         self.after_save
             .take()
@@ -1276,6 +1676,7 @@ impl SettingsState {
     fn on_save_refused(&mut self, e: &StoreError) {
         self.after_save = None;
         self.form.password.clear();
+        self.form.totp.clear();
         if let StoreError::Invalid(fe) = e {
             match FormField::of(fe.field) {
                 Some(f) => self.errors = vec![(f, text::field_text(f, fe.reason))],
@@ -1286,28 +1687,13 @@ impl SettingsState {
         }
     }
 
-    /// What the window draws.
-    #[must_use]
-    pub fn view(&self) -> SettingsView {
-        let editable = self.editable();
-        let fields = self.fields_enabled();
-        let existing = self.selected_id();
-        let at_cap = self.profiles.len() >= MAX_PROFILES;
-        let rows = self
-            .profiles
-            .iter()
-            .map(|p| Row {
-                id: p.id(),
-                name: p.fields().name().as_str().to_owned(),
-                active: self.active == Some(p.id()),
-                selected: existing == Some(p.id()),
-            })
-            .collect();
+    /// The open prompt as drawn.
+    fn prompt_view(&self, p: Prompt) -> PromptView {
         let name = |id: ProfileId| {
             self.profile(id)
                 .map_or_else(String::new, |p| p.fields().name().as_str().to_owned())
         };
-        let prompt = self.prompt.map(|p| match p {
+        match p {
             Prompt::Unsaved { can_save, .. } => {
                 let shown = if self.form.fields.name.is_empty() {
                     "this Profile".to_owned()
@@ -1334,7 +1720,7 @@ impl SettingsState {
             }
             Prompt::ConfirmDelete(id) => PromptView {
                 text: format!(
-                    "Delete \"{}\"? Its saved password is removed too.",
+                    "Delete \"{}\"? Its saved password and TOTP secret are removed too.",
                     name(id)
                 ),
                 buttons: vec![
@@ -1345,7 +1731,7 @@ impl SettingsState {
             },
             Prompt::ConfirmForget(id) => PromptView {
                 text: format!(
-                    "Forget the saved password for \"{}\"? Its saved session is removed too.",
+                    "Forget the saved password for \"{}\"? Its saved session and TOTP secret are removed too.",
                     name(id)
                 ),
                 buttons: vec![
@@ -1354,7 +1740,35 @@ impl SettingsState {
                 ],
                 default: PromptChoice::Confirm,
             },
-        });
+            Prompt::ConfirmRemoveTotp(id) => PromptView {
+                text: format!("Remove the saved TOTP secret for \"{}\"?", name(id)),
+                buttons: vec![
+                    (PromptChoice::Confirm, "Remove"),
+                    (PromptChoice::Cancel, "Cancel"),
+                ],
+                default: PromptChoice::Confirm,
+            },
+        }
+    }
+
+    /// What the window draws.
+    #[must_use]
+    pub fn view(&self) -> SettingsView {
+        let editable = self.editable();
+        let fields = self.fields_enabled();
+        let existing = self.selected_id();
+        let at_cap = self.profiles.len() >= MAX_PROFILES;
+        let rows = self
+            .profiles
+            .iter()
+            .map(|p| Row {
+                id: p.id(),
+                name: p.fields().name().as_str().to_owned(),
+                active: self.active == Some(p.id()),
+                selected: existing == Some(p.id()),
+            })
+            .collect();
+        let prompt = self.prompt.map(|p| self.prompt_view(p));
         let dirty = self.is_dirty();
         let delete_active = existing.is_some() && existing == self.active;
         SettingsView {
@@ -1365,9 +1779,11 @@ impl SettingsState {
             duplicate: editable && existing.is_some() && !at_cap,
             delete: editable && existing.is_some() && !delete_active,
             fields,
-            remember: fields,
+            auth: self.auth_view(),
+            password_rows: self.form.fields.auth == Auth::Password,
+            remember: self.password_rows(),
             password: self.password_enabled(),
-            forget: editable && existing.is_some() && self.status != PasswordStatus::NotStored,
+            forget: self.forget_enabled(),
             clear_fingerprint: fields && self.form.fields.fingerprint.is_some(),
             save: fields && dirty,
             revert: fields && dirty,
@@ -1379,6 +1795,9 @@ impl SettingsState {
             note: (existing.is_some() && existing == self.active).then_some(text::ACTIVE_NOTE),
             prompt,
             password_hint: (self.status == PasswordStatus::Stored).then_some(text::STORED_HINT),
+            totp: self.password_rows(),
+            remove_totp: self.remove_totp_enabled(),
+            totp_hint: (self.totp_status == TotpStatus::Stored).then_some(text::TOTP_STORED_HINT),
             import: editable && !at_cap,
             import_tooltip: at_cap.then_some(text::IMPORT_AT_CAP),
             sheet: self
@@ -1386,6 +1805,12 @@ impl SettingsState {
                 .as_ref()
                 .map(|s| s.view(&self.profiles, self.busy)),
             general: self.login.view(),
+            routing_mode: self.form.fields.routing_mode,
+            add_include: self.add_network_enabled(RouteList::Include),
+            add_extra: self.add_network_enabled(RouteList::Extra),
+            dns_mode: self.form.fields.dns_mode,
+            add_dns_server: self.add_dns_enabled(DnsList::Servers),
+            add_search_domain: self.add_dns_enabled(DnsList::SearchDomains),
         }
     }
 }
@@ -1393,6 +1818,20 @@ impl SettingsState {
 /// The effect of a login-item request, if any.
 fn login_effect(req: Option<LoginItemRequest>) -> Vec<SettingsEffect> {
     req.map(SettingsEffect::LoginItem).into_iter().collect()
+}
+
+/// The banner after a Save: the failed Keychain step's banner, the TOTP step's, both joined with
+/// `; `, or none.
+fn saved_banner(keychain: KeychainOutcome, totp: Option<CredentialError>) -> Option<String> {
+    let password = match keychain {
+        KeychainOutcome::Failed { op, error } => Some(keychain_banner(op, error)),
+        KeychainOutcome::Done => None,
+    };
+    let totp = totp.map(|e| format!("TOTP secret not saved: {}", text::keychain_error_text(e)));
+    match (password, totp) {
+        (Some(p), Some(t)) => Some(format!("{p}; {t}")),
+        (p, t) => p.or(t),
+    }
 }
 
 /// The banner of a failed Keychain step of a Save (closed table).
@@ -1407,6 +1846,7 @@ pub fn keychain_banner(op: KeychainOp, error: CredentialError) -> String {
                 .to_owned();
         }
         KeychainOp::RemoveCookie => "Saved session not removed",
+        KeychainOp::RemoveTotp => "TOTP secret not removed",
     };
     format!("{what}: {}", text::keychain_error_text(error))
 }

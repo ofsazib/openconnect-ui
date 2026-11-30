@@ -1000,7 +1000,15 @@ mod tests {
                 format!(r#"{{"type":"Connect","profile":{p},"secret":{pw},"type":"Exec"}}"#),
             ),
         ];
-        for key in ["id", "name", "server_url", "protocol", "username"] {
+        for key in [
+            "id",
+            "name",
+            "server_url",
+            "protocol",
+            "username",
+            "routing",
+            "dns",
+        ] {
             rows.push(("profile missing a required key", without_profile_key(key)));
         }
         rows
@@ -1011,7 +1019,7 @@ mod tests {
     fn connect_refused_shapes() {
         assert!(decode_str(&with_profile("name", json!("ok"))).is_ok());
         let single = format!(
-            r#"{{"type":"Connect","profile":{{"id":"{ID}","name":"W","server_url":"h","protocol":"anyconnect","username":"alice"}},"secret":{{"Password":"pw"}}}}"#
+            r#"{{"type":"Connect","profile":{{"id":"{ID}","name":"W","server_url":"h","protocol":"anyconnect","username":"alice","routing":{{"mode":"server","include":[],"extra":[]}},"dns":{{"mode":"server","servers":[],"search_domains":[]}}}},"secret":{{"Password":"pw"}}}}"#
         );
         assert!(
             decode_str(&single).is_ok(),
@@ -1047,6 +1055,297 @@ mod tests {
         ] {
             assert_eq!(decode_str(body), Err(IpcError::Malformed), "{body}");
         }
+    }
+
+    /// The refused `routing` values of a wire Profile (task 025, §8b Guard 1): the `routing`
+    /// object's own shapes, then each refused network in `include` (`only` mode) and in `extra`.
+    pub(crate) fn refused_routing_shapes() -> Vec<(String, Value)> {
+        let r = |mode: &str, include: &[&str], extra: &[&str]| json!({"mode": mode, "include": include, "extra": extra});
+        let many: Vec<String> = (0..65).map(|i| format!("10.{i}.0.0/16")).collect();
+        let many: Vec<&str> = many.iter().map(String::as_str).collect();
+        let mut rows = vec![
+            ("not an object".to_owned(), json!("server")),
+            ("null".to_owned(), Value::Null),
+            (
+                "missing mode".to_owned(),
+                json!({"include": [], "extra": []}),
+            ),
+            (
+                "missing include".to_owned(),
+                json!({"mode": "server", "extra": []}),
+            ),
+            (
+                "missing extra".to_owned(),
+                json!({"mode": "server", "include": []}),
+            ),
+            (
+                "unknown key".to_owned(),
+                json!({"mode": "server", "include": [], "extra": [], "exclude": []}),
+            ),
+            (
+                "script key".to_owned(),
+                json!({"mode": "server", "include": [], "extra": [], "script": "/bin/sh"}),
+            ),
+            ("mode Only".to_owned(), r("Only", &[], &[])),
+            ("mode all".to_owned(), r("all", &[], &[])),
+            (
+                "mode number".to_owned(),
+                json!({"mode": 1, "include": [], "extra": []}),
+            ),
+            ("only without include".to_owned(), r("only", &[], &[])),
+            (
+                "server with include".to_owned(),
+                r("server", &["10.0.0.0/8"], &[]),
+            ),
+            ("65 includes".to_owned(), r("only", &many, &[])),
+            ("65 extras".to_owned(), r("server", &[], &many)),
+            (
+                "duplicate".to_owned(),
+                r("only", &["10.0.0.0/8"], &["10.0.0.0/8"]),
+            ),
+            (
+                "include not strings".to_owned(),
+                json!({"mode": "only", "include": [10], "extra": []}),
+            ),
+        ];
+        for shape in [
+            "10.0.0.0/8; rm -rf /",
+            "$(id)",
+            "`id`",
+            "10.0.0.1/8",
+            "0.0.0.0/0",
+            "::/0",
+            "127.0.0.0/8",
+            "169.254.0.0/16",
+            "fe80::/10",
+            "fe80::/16",
+            "224.0.0.0/4",
+            "224.0.0.0/8",
+            "10.0.0.0/\n8",
+            "10.0.0.0/8\n",
+            "10.0.0.0/33",
+            "::ffff:0.0.0.0/96",
+            "2001:0db8:0000:0000:0000:0000:0000:0000/32",
+        ] {
+            rows.push((format!("include {shape:?}"), r("only", &[shape], &[])));
+            rows.push((format!("extra {shape:?}"), r("server", &[], &[shape])));
+        }
+        rows
+    }
+
+    /// T10 (task 025, AC2, §8b Guard 1 at the Helper's decode): a `Connect` (password and
+    /// cookie) or a `ProbeFingerprint` whose `routing` is refused is `Malformed`; valid routing
+    /// round-trips.
+    #[test]
+    fn routing_shapes_on_the_wire() {
+        use crate::ipc::test_fixtures::probe_json;
+        let good = json!({"mode": "only", "include": ["10.0.0.0/8", "2001:db8::/32"], "extra": ["172.16.0.0/12"]});
+        let req = decode_str(&with_profile("routing", good.clone())).unwrap();
+        let Request::Connect { profile, .. } = &req else {
+            panic!("not a Connect");
+        };
+        let routing = profile.profile().fields().routing();
+        assert_eq!(routing.mode(), crate::profile::RoutingMode::Only);
+        assert_eq!(routing.include().len(), 2);
+        let back: Value = serde_json::from_slice(body(&encode(&req).unwrap())).unwrap();
+        assert_eq!(back["profile"]["routing"], good);
+        for (name, routing) in refused_routing_shapes() {
+            let mut p = profile_json();
+            p["routing"] = routing;
+            for body in [
+                connect_json(&p, &json!({"Password": "pw"})),
+                connect_json(&p, &json!({"Cookie": "abc"})),
+                probe_json(&p),
+            ] {
+                assert_eq!(
+                    decode_str(&body),
+                    Err(IpcError::Malformed),
+                    "{name}: {body}"
+                );
+            }
+        }
+    }
+
+    /// The §8b hostile shapes of task 026 (each refused as a server and as a search domain).
+    pub(crate) const HOSTILE_DNS: [&str; 15] = [
+        "1.1.1.1; id",
+        "$(id)",
+        "8.8.8.8\n",
+        "127.0.0.1",
+        "0.0.0.0",
+        "224.0.0.1",
+        "fe80::1",
+        "-x.com",
+        "x..com",
+        "a.com.",
+        "exa mple.com",
+        "*.com",
+        "`id`",
+        "255.255.255.255",
+        "::ffff:9.9.9.9",
+    ];
+
+    /// The refused `dns` values of a wire Profile (task 026, §8b Guard 1): the `dns` object's
+    /// own shapes, the list and mode rules, then each §8b shape as a server and as a search
+    /// domain (plus a 64-byte label and a 254-byte name as a domain).
+    pub(crate) fn refused_dns_shapes() -> Vec<(String, Value)> {
+        let d = |mode: &str, servers: &[&str], domains: &[&str]| json!({"mode": mode, "servers": servers, "search_domains": domains});
+        let label64 = format!("{}.example", "a".repeat(64));
+        let name254 = format!(
+            "{}.{}.{}.{}",
+            "a".repeat(63),
+            "b".repeat(63),
+            "c".repeat(63),
+            "d".repeat(62)
+        );
+        let nine: Vec<String> = (0..9).map(|i| format!("d{i}.example")).collect();
+        let nine: Vec<&str> = nine.iter().map(String::as_str).collect();
+        let mut rows = vec![
+            ("not an object".to_owned(), json!("custom")),
+            ("null".to_owned(), Value::Null),
+            ("a list".to_owned(), json!(["custom"])),
+            (
+                "missing mode".to_owned(),
+                json!({"servers": [], "search_domains": []}),
+            ),
+            (
+                "missing servers".to_owned(),
+                json!({"mode": "server", "search_domains": []}),
+            ),
+            (
+                "missing search_domains".to_owned(),
+                json!({"mode": "server", "servers": []}),
+            ),
+            (
+                "script key".to_owned(),
+                json!({"mode": "server", "servers": [], "search_domains": [], "script": "/bin/sh"}),
+            ),
+            ("mode Custom".to_owned(), d("Custom", &["9.9.9.9"], &[])),
+            (
+                "mode number".to_owned(),
+                json!({"mode": 1, "servers": [], "search_domains": []}),
+            ),
+            (
+                "servers a string".to_owned(),
+                json!({"mode": "custom", "servers": "9.9.9.9", "search_domains": []}),
+            ),
+            (
+                "servers not strings".to_owned(),
+                json!({"mode": "custom", "servers": [9], "search_domains": []}),
+            ),
+            (
+                "5 servers".to_owned(),
+                d(
+                    "custom",
+                    &["9.9.9.9", "1.1.1.1", "8.8.8.8", "8.8.4.4", "9.9.9.10"],
+                    &[],
+                ),
+            ),
+            ("9 domains".to_owned(), d("custom", &["9.9.9.9"], &nine)),
+            ("custom without a server".to_owned(), d("custom", &[], &[])),
+            (
+                "server with a server".to_owned(),
+                d("server", &["9.9.9.9"], &[]),
+            ),
+            (
+                "server with a domain".to_owned(),
+                d("server", &[], &["corp.example"]),
+            ),
+            (
+                "duplicate server".to_owned(),
+                d("custom", &["2001:db8::1", "2001:DB8::1"], &[]),
+            ),
+            (
+                "duplicate domain".to_owned(),
+                d("custom", &["9.9.9.9"], &["corp.example", "CORP.example"]),
+            ),
+            (
+                "64-byte label".to_owned(),
+                d("custom", &["9.9.9.9"], &[label64.as_str()]),
+            ),
+            (
+                "254-byte name".to_owned(),
+                d("custom", &["9.9.9.9"], &[name254.as_str()]),
+            ),
+        ];
+        for shape in HOSTILE_DNS {
+            rows.push((format!("server {shape:?}"), d("custom", &[shape], &[])));
+            rows.push((
+                format!("domain {shape:?}"),
+                d("custom", &["9.9.9.9"], &[shape]),
+            ));
+        }
+        rows
+    }
+
+    /// T13 (task 026, AC2, §8b Guard 1 at the Helper's decode): a `Connect` (password and
+    /// cookie) or a `ProbeFingerprint` whose `dns` is refused or missing is `Malformed`; a valid
+    /// `custom` value round-trips (as stored).
+    #[test]
+    fn dns_shapes_on_the_wire() {
+        use crate::ipc::test_fixtures::probe_json;
+        let good = json!({"mode": "custom", "servers": ["9.9.9.9", "2620:fe::fe"], "search_domains": ["corp.example"]});
+        let req = decode_str(&with_profile("dns", good.clone())).unwrap();
+        let Request::Connect { profile, .. } = &req else {
+            panic!("not a Connect");
+        };
+        let dns = profile.profile().fields().dns();
+        assert_eq!(dns.mode(), crate::profile::DnsMode::Custom);
+        assert_eq!(dns.servers().len(), 2);
+        assert_eq!(dns.search_domains().len(), 1);
+        let back: Value = serde_json::from_slice(body(&encode(&req).unwrap())).unwrap();
+        assert_eq!(back["profile"]["dns"], good);
+        let mut missing = profile_json();
+        missing.as_object_mut().unwrap().remove("dns");
+        let mut rows = refused_dns_shapes();
+        let shapes = rows.len();
+        rows.push(("dns missing".into(), Value::Null));
+        for (i, (name, dns)) in rows.into_iter().enumerate() {
+            let p = if i == shapes {
+                missing.clone()
+            } else {
+                let mut p = profile_json();
+                p["dns"] = dns;
+                p
+            };
+            for body in [
+                connect_json(&p, &json!({"Password": "pw"})),
+                connect_json(&p, &json!({"Cookie": "abc"})),
+                probe_json(&p),
+            ] {
+                assert_eq!(
+                    decode_str(&body),
+                    Err(IpcError::Malformed),
+                    "{name}: {body}"
+                );
+            }
+        }
+    }
+
+    /// T18 (task 026, AC4): the DNS override adds no command: the command set is exactly the ten
+    /// names it held before (task 018), none about DNS.
+    #[test]
+    fn command_set_is_unchanged() {
+        assert_eq!(
+            KNOWN_REQUESTS,
+            [
+                "Hello",
+                "Ping",
+                "Connect",
+                "Disconnect",
+                "Status",
+                "Subscribe",
+                "ProbeFingerprint",
+                "Suspend",
+                "Kick",
+                "ProvideOtp",
+            ]
+        );
+        assert!(
+            KNOWN_REQUESTS
+                .iter()
+                .all(|n| !n.to_lowercase().contains("dns"))
+        );
     }
 
     /// T30: a `Connect` with each `Secret` shape; every refused one is `Malformed`.
@@ -1172,7 +1471,7 @@ mod tests {
         assert_eq!(
             connect,
             format!(
-                r#"{{"type":"Connect","profile":{{"id":"{ID}","name":"Work","server_url":"https://vpn.example.com","protocol":"anyconnect","username":"alice","auth_group":"Staff","reconnect_timeout_secs":60,"server_fingerprint":null}},"secret":{{"Password":"pw"}}}}"#
+                r#"{{"type":"Connect","profile":{{"id":"{ID}","name":"Work","server_url":"https://vpn.example.com","protocol":"anyconnect","username":"alice","auth_group":"Staff","reconnect_timeout_secs":60,"server_fingerprint":null,"routing":{{"mode":"server","include":[],"extra":[]}},"dns":{{"mode":"server","servers":[],"search_domains":[]}}}},"secret":{{"Password":"pw"}}}}"#
             )
         );
         let cases: Vec<(Vec<u8>, String)> = vec![
@@ -1602,6 +1901,9 @@ mod tests {
                     auth_group: group,
                     reconnect_timeout_secs: timeout,
                     server_fingerprint: pin,
+                    auth: None,
+                    routing: crate::profile::RoutingInput::default(),
+                    dns: crate::profile::DnsInput::default(),
                 })
                 .unwrap();
                 ProfileWire::new(crate::profile::Profile::new(id, fields))

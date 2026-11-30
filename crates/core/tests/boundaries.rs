@@ -54,19 +54,25 @@ fn deps(meta: &Value, package: &str, kind: Option<&str>) -> BTreeSet<String> {
 fn core_has_no_os_or_runtime_dependency() {
     let meta = metadata();
     // The closed list: serde for the IPC messages, thiserror for typed errors, the pure-Rust
-    // logging and secret crates (no OS binding, no async runtime), and toml, uuid and idna for the
-    // Profile model and its profiles.toml codec.
+    // logging and secret crates (no OS binding, no async runtime), toml, uuid and idna for the
+    // Profile model and its profiles.toml codec, and the pure-Rust TOTP crates (task 019:
+    // data-encoding, hmac, sha1, sha2, zeroize).
     let allowed: BTreeSet<String> = [
+        "data-encoding",
+        "hmac",
         "idna",
         "secrecy",
         "serde",
         "serde_json",
+        "sha1",
+        "sha2",
         "thiserror",
         "toml",
         "tracing",
         "tracing-appender",
         "tracing-subscriber",
         "uuid",
+        "zeroize",
     ]
     .map(str::to_owned)
     .into();

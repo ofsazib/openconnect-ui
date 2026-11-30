@@ -14,7 +14,7 @@
 use std::sync::Arc;
 
 use ocui_core::ipc::ProbeFailure;
-use ocui_core::openconnect::{AuthInput, OutputMode, PROBE_PIN, Signal, args};
+use ocui_core::openconnect::{AuthInput, OutputMode, PROBE_PIN, ProfileEnv, Signal, args};
 use ocui_core::profile::Profile;
 use ocui_core::tunnel::{ProbeEnd, Stage};
 use tokio::sync::oneshot;
@@ -35,11 +35,13 @@ pub(crate) async fn run(
         Err(_) => return ProbeEnd::SpawnFailed,
     };
     let argv = args::build(profile.fields(), AuthInput::None);
+    // The same environment as a `Connect` (task 025, D10; task 026: with DNS): one spawn path.
+    let env = ProfileEnv::of(profile.fields());
     let Ok(Spawned {
         mut child,
         stdin,
         mut signals,
-    }) = process::spawn(&verified, argv, OutputMode::of(AuthInput::None))
+    }) = process::spawn(&verified, argv, &env, OutputMode::of(AuthInput::None))
     else {
         return ProbeEnd::SpawnFailed;
     };

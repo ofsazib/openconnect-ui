@@ -61,6 +61,17 @@
 //! task panicked or was dropped) sends `Failed(TaskEnded)`. An attempt doesn't send the cookie
 //! keeper's `UserConnect`. Log lines carry the attempt number and kinds only.
 //!
+//! An SSO Profile (task 020; `auth = sso`) never reads its password and never starts a browser
+//! (the driver has no sign-in launcher). Its secret, by this closed table:
+//!
+//! | auth / step result | outcome |
+//! | --- | --- |
+//! | `CookieFirst`, `get_cookie` → `Ok` | `Secret::Cookie` |
+//! | `CookieFirst`, `get_cookie` → `NotFound` / `InvalidCookie` | `SignInNeeded`, no socket |
+//! | `CookieFirst`, `get_cookie` → `Locked` / `AccessDenied` | `KeychainLocked` / `KeychainDenied`, no socket |
+//! | `CookieFirst`, `get_cookie` → `InvalidInput` / `InvalidTotp` / `Other`, or a blocking read failed | `Failed(KeychainError)`, no socket |
+//! | `Password` (after `CookieRejected`) | `SignInNeeded`, no Keychain call, no socket |
+//!
 //! Sleep, wake and network (task 014). The driver keeps the last Tunnel state and a
 //! `netwatch::Debounce`; its timer is the earlier of the policy's deadline and the debounce
 //! window. Messages (closed table):
@@ -91,7 +102,7 @@ use ocui_core::credentials::{CredentialError, CredentialStore, NextAuth, next_au
 use ocui_core::ipc::{Reply, Request, Secret, SocketPath, TunnelError, TunnelState, WirePassword};
 use ocui_core::netwatch::{Debounce, NetEvent, PathSample};
 use ocui_core::notify::{Event, Notice, Watch};
-use ocui_core::profile::{PinnedProfile, Profile, ProfileId};
+use ocui_core::profile::{Auth as ProfileAuth, PinnedProfile, Profile, ProfileId};
 use ocui_core::reconnect::{
     AttemptId, AttemptOutcome, Auth, CancelledDrop, Effect, Factor, FailKind, Input, Policy,
     RandomSource, ReconnectView, State,
@@ -624,6 +635,7 @@ pub const fn outcome_of_read(e: CredentialError) -> AttemptOutcome {
         CredentialError::AccessDenied => AttemptOutcome::KeychainDenied,
         CredentialError::InvalidInput(_)
         | CredentialError::InvalidCookie(_)
+        | CredentialError::InvalidTotp
         | CredentialError::Other(_) => AttemptOutcome::Failed(FailKind::KeychainError),
     }
 }
@@ -686,12 +698,48 @@ pub async fn attempt_task(
     }
 }
 
+/// The outcome of an SSO Profile's cookie read error (task 020; closed table in the module
+/// docs): no usable cookie → `SignInNeeded`.
+#[must_use]
+pub const fn sso_outcome_of_read(e: CredentialError) -> AttemptOutcome {
+    match e {
+        CredentialError::NotFound | CredentialError::InvalidCookie(_) => {
+            AttemptOutcome::SignInNeeded
+        }
+        CredentialError::Locked => AttemptOutcome::KeychainLocked,
+        CredentialError::AccessDenied => AttemptOutcome::KeychainDenied,
+        CredentialError::InvalidInput(_)
+        | CredentialError::InvalidTotp
+        | CredentialError::Other(_) => AttemptOutcome::Failed(FailKind::KeychainError),
+    }
+}
+
+/// An SSO Profile's secret (task 020): the stored Session cookie only, never the password.
+async fn read_sso_secret(
+    id: ProfileId,
+    store: Arc<dyn CredentialStore>,
+    auth: Auth,
+) -> Result<(Secret, &'static str), AttemptOutcome> {
+    match auth {
+        Auth::CookieFirst => match spawn_blocking_traced(move || store.get_cookie(id)).await {
+            Ok(Ok(cookie)) => Ok((Secret::Cookie(cookie), "cookie")),
+            Ok(Err(e)) => Err(sso_outcome_of_read(e)),
+            Err(_) => Err(AttemptOutcome::Failed(FailKind::KeychainError)),
+        },
+        Auth::Password => Err(AttemptOutcome::SignInNeeded),
+    }
+}
+
 async fn read_secret(
     profile: &Profile,
     store: Arc<dyn CredentialStore>,
     auth: Auth,
 ) -> Result<(Secret, &'static str), AttemptOutcome> {
     let id = profile.id();
+    match profile.fields().auth() {
+        ProfileAuth::Sso => return read_sso_secret(id, store, auth).await,
+        ProfileAuth::Password => {}
+    }
     if auth == Auth::CookieFirst {
         let s = Arc::clone(&store);
         match spawn_blocking_traced(move || next_auth(id, &*s)).await {
