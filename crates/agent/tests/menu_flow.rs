@@ -853,7 +853,7 @@ fn connect_refusals_and_failures() {
         (
             Script::Reply(Reply::Refused {
                 error: TunnelError::OpenconnectUnavailable {
-                    reason: UnavailableReason::Pin,
+                    reason: UnavailableReason::CopyInvalid,
                 },
             }),
             "Error: openconnect unavailable",
@@ -1388,7 +1388,7 @@ fn refused_connect_posts_one_notice_per_kind() {
         (
             Script::Reply(Reply::Refused {
                 error: TunnelError::OpenconnectUnavailable {
-                    reason: UnavailableReason::Pin,
+                    reason: UnavailableReason::CopyInvalid,
                 },
             }),
             "openconnect unavailable",

@@ -27,7 +27,8 @@ pub fn version_text_for(policy: SignaturePolicy) -> String {
     format!("{} (team-id {team})", env!("CARGO_PKG_VERSION"))
 }
 
-/// `helper` flags (closed list; none changes the peer checks).
+/// `helper` flags (closed list; none changes the peer checks). `--install-openconnect` (task 031)
+/// selects the one-shot install mode instead of the daemon; it conflicts with every daemon flag.
 #[derive(Debug, Clone, Parser)]
 #[command(
     name = "helper",
@@ -35,6 +36,24 @@ pub fn version_text_for(policy: SignaturePolicy) -> String {
     about = "OpenConnect UI Helper: answers the Agent over a Unix socket"
 )]
 pub struct Cli {
+    /// One-shot install (task 031, root only): copy the bundled openconnect tree at this absolute
+    /// directory into the root-owned copy `/Library/PrivilegedHelperTools/<bundle id>/openconnect/`
+    /// with its `manifest.sha256`, then exit (0 installed, 1 refused or failed, 2 usage or not
+    /// root). No socket is bound and no log is written.
+    #[arg(
+        long,
+        value_parser = absolute_path,
+        conflicts_with_all = ["socket", "allowed_uid", "read_timeout_ms", "log_level"]
+    )]
+    pub install_openconnect: Option<std::path::PathBuf>,
+
+    /// Debug builds only (test-only, task 031): with `--install-openconnect`, install under
+    /// `<dir>/Library/PrivilegedHelperTools/<bundle id>/openconnect` with the Helper's own euid and
+    /// egid as the owner, without root. Absent from release builds.
+    #[cfg(debug_assertions)]
+    #[arg(long, hide = true, value_parser = absolute_path, requires = "install_openconnect")]
+    pub test_install_root: Option<std::path::PathBuf>,
+
     /// Socket path (absolute, at most 103 bytes); default /var/run/<bundle id>/helper.sock, whose
     /// directory the Helper creates or checks at start (owned by its effective uid, mode 0755); the
     /// directory of a path given here is neither created, checked nor changed.
@@ -49,11 +68,12 @@ pub struct Cli {
     #[arg(long, hide = true, default_value_t = DEFAULT_READ_TIMEOUT_MS, value_parser = clap::value_parser!(u64).range(50..=60_000))]
     pub read_timeout_ms: u64,
 
-    /// Debug builds only (test-only): verify `<dir>/openconnect`, `<dir>/vpnc-script` and
-    /// `<dir>/vpnc-wrapper` instead of the production pins, with the Helper's own euid as the
-    /// required owner. Absent from release builds.
+    /// Debug builds only (test-only): check `<dir>` as the openconnect copy root (task 031: its
+    /// manifest, `bin/`, `etc/`, `lib/`) instead of the production copy, with the Helper's own
+    /// euid and egid as the required owner; the directories above `<dir>` are not checked. Absent
+    /// from release builds.
     #[cfg(debug_assertions)]
-    #[arg(long, hide = true, value_parser = absolute_dir)]
+    #[arg(long, hide = true, value_parser = absolute_dir, conflicts_with = "install_openconnect")]
     pub test_openconnect_dir: Option<std::path::PathBuf>,
 
     /// Debug builds only (test-only): the `--version` deadline, in seconds (5..=120), that
@@ -72,7 +92,7 @@ pub struct Cli {
     /// `<dir>/sysctl` and keeps its state file in `<dir>/state`, with the Helper's own euid as
     /// the required owner and a 20 s operation budget. Absent from release builds.
     #[cfg(debug_assertions)]
-    #[arg(long, hide = true, value_parser = absolute_dir)]
+    #[arg(long, hide = true, value_parser = absolute_dir, conflicts_with = "install_openconnect")]
     pub test_killswitch_dir: Option<std::path::PathBuf>,
 
     /// Lowest level written to the log: trace, debug, info, warn or error (default info; the
@@ -84,6 +104,16 @@ pub struct Cli {
 /// `--test-openconnect-dir`'s and `--test-killswitch-dir`'s parser: an absolute path.
 #[cfg(debug_assertions)]
 fn absolute_dir(s: &str) -> Result<std::path::PathBuf, String> {
+    let p = std::path::PathBuf::from(s);
+    if p.is_absolute() {
+        Ok(p)
+    } else {
+        Err("must be an absolute path".to_owned())
+    }
+}
+
+/// `--install-openconnect`'s and `--test-install-root`'s parser: an absolute path.
+fn absolute_path(s: &str) -> Result<std::path::PathBuf, String> {
     let p = std::path::PathBuf::from(s);
     if p.is_absolute() {
         Ok(p)
@@ -119,9 +149,16 @@ mod tests {
     /// (exit 2) in a release build (`cargo test --release -p helper --lib cli::`).
     #[test]
     fn test_flags_exist_only_in_debug_builds() {
-        let rows: [&[&str]; 3] = [
+        let rows: [&[&str]; 4] = [
             &["helper", "--test-openconnect-dir", "/tmp/p"],
             &["helper", "--test-killswitch-dir", "/tmp/k"],
+            &[
+                "helper",
+                "--install-openconnect",
+                "/tmp/src",
+                "--test-install-root",
+                "/tmp/r",
+            ],
             &[
                 "helper",
                 "--test-openconnect-dir",
@@ -215,6 +252,7 @@ mod tests {
         let mut want = vec![
             "allowed_uid",
             "help",
+            "install_openconnect",
             "log_level",
             "read_timeout_ms",
             "socket",
@@ -222,6 +260,7 @@ mod tests {
         ];
         if cfg!(debug_assertions) {
             want.extend([
+                "test_install_root",
                 "test_killswitch_dir",
                 "test_openconnect_dir",
                 "test_version_deadline_secs",
@@ -248,6 +287,81 @@ mod tests {
             Cli::try_parse_from(["helper"]).unwrap().test_killswitch_dir,
             None
         );
+    }
+
+    /// T44 (task 031): `--install-openconnect` takes an absolute path, conflicts with every
+    /// daemon flag, and `--test-install-root` needs it (debug builds).
+    #[test]
+    fn install_flag_parse() {
+        let cli = Cli::try_parse_from(["helper", "--install-openconnect", "/tmp/src"]).unwrap();
+        assert_eq!(
+            cli.install_openconnect,
+            Some(std::path::PathBuf::from("/tmp/src"))
+        );
+        assert_eq!(
+            Cli::try_parse_from(["helper"]).unwrap().install_openconnect,
+            None
+        );
+        let rows: Vec<Vec<&str>> = vec![
+            vec!["--install-openconnect", "rel/path"],
+            vec!["--install-openconnect", ""],
+            vec!["--install-openconnect", "/s", "--allowed-uid", "501"],
+            vec!["--install-openconnect", "/s", "--socket", "/tmp/x.sock"],
+            vec!["--install-openconnect", "/s", "--read-timeout-ms", "100"],
+            vec!["--install-openconnect", "/s", "--log-level", "info"],
+        ];
+        for extra in rows {
+            let mut argv = vec!["helper"];
+            argv.extend(&extra);
+            let err = Cli::try_parse_from(&argv).unwrap_err();
+            assert_eq!(err.exit_code(), 2, "{argv:?}");
+        }
+    }
+
+    /// T44 (task 031): the debug-only rows.
+    #[cfg(debug_assertions)]
+    #[test]
+    fn install_flag_parse_debug_rows() {
+        let ok = Cli::try_parse_from([
+            "helper",
+            "--install-openconnect",
+            "/s",
+            "--test-install-root",
+            "/r",
+        ])
+        .unwrap();
+        assert_eq!(ok.test_install_root, Some(std::path::PathBuf::from("/r")));
+        let rows: [&[&str]; 4] = [
+            &["helper", "--test-install-root", "/r"],
+            &[
+                "helper",
+                "--install-openconnect",
+                "/s",
+                "--test-install-root",
+                "r",
+            ],
+            &[
+                "helper",
+                "--install-openconnect",
+                "/s",
+                "--test-openconnect-dir",
+                "/p",
+            ],
+            &[
+                "helper",
+                "--install-openconnect",
+                "/s",
+                "--test-killswitch-dir",
+                "/k",
+            ],
+        ];
+        for argv in rows {
+            assert_eq!(
+                Cli::try_parse_from(argv).unwrap_err().exit_code(),
+                2,
+                "{argv:?}"
+            );
+        }
     }
 
     #[test]

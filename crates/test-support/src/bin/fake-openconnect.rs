@@ -46,7 +46,8 @@ fn tmp_root() -> PathBuf {
     // Locates the fake's own temp dir (test-only binary), not a security decision.
     // nosemgrep: rust.lang.security.current-exe.current-exe
     let exe = std::env::current_exe().unwrap();
-    exe.parent().unwrap().parent().unwrap().to_path_buf()
+    // <tmp>/copy/bin/openconnect (task 031) → <tmp>.
+    exe.ancestors().nth(3).unwrap().to_path_buf()
 }
 
 fn join_nul<I: IntoIterator<Item = OsString>>(items: I) -> Vec<u8> {

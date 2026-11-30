@@ -1821,6 +1821,7 @@ dependencies = [
  "ocui-test-support",
  "security-framework",
  "serde_json",
+ "sha2",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
@@ -2852,6 +2853,7 @@ name = "ocui-test-support"
 version = "0.1.0"
 dependencies = [
  "nix",
+ "sha2",
  "tempfile",
  "tokio",
  "toml 1.2.3+spec-1.1.0",

@@ -210,7 +210,8 @@ fn valid_connect_through_the_socket() {
             "--passwd-on-stdin",
             "--printcookie",
             "--reconnect-timeout=60",
-            "--script=/Library/PrivilegedHelperTools/dev.ofsazib.openconnect-ui.vpnc-wrapper",
+            "--external-browser=/usr/bin/false",
+            "--script=/Library/PrivilegedHelperTools/dev.ofsazib.openconnect-ui/openconnect/etc/vpnc-wrapper",
             "--",
             "https://vpn.example.com",
         ]
@@ -302,7 +303,7 @@ fn child_env_is_fixed_plus_profile() {
             assert_eq!(
                 scripts,
                 [&std::ffi::OsString::from(
-                    "--script=/Library/PrivilegedHelperTools/dev.ofsazib.openconnect-ui.vpnc-wrapper"
+                    "--script=/Library/PrivilegedHelperTools/dev.ofsazib.openconnect-ui/openconnect/etc/vpnc-wrapper"
                 )],
                 "{routing} {dns}"
             );
@@ -649,7 +650,7 @@ fn unavailable_through_the_socket_keeps_connection() {
         call(&mut s, &connect_body(PW)),
         Some(Reply::Refused {
             error: TunnelError::OpenconnectUnavailable {
-                reason: UnavailableReason::Pin
+                reason: UnavailableReason::CopyInvalid
             }
         })
     );

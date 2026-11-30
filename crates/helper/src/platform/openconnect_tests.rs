@@ -1,79 +1,68 @@
-//! Tests of `verify_with` on temp dirs (task 005 T10–T16). The tests don't run as root, so the
-//! required owner is passed in: the test user's uid for shapes past the owner check, another uid
-//! for the owner refusals.
+//! Tests of `verify` on temp dirs (task 005 T10–T16, rewritten by task 031): the `--version`
+//! rule run on a copy that passes the copy check. The copy-check shapes (task 005's pin shapes:
+//! missing, symlink, mode, owner, ACL, fifo) moved to `copy_check_tests.rs` (T11–T17); the
+//! owner is the test user (the Helper's euid and egid).
 
 use std::fs;
 use std::os::unix::fs::{PermissionsExt, symlink};
-use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use nix::sys::signal::kill;
 use nix::unistd::Pid;
+use ocui_core::openconnect::copy::CopyReason;
+use ocui_test_support::fake::FakeDir;
 
 use super::*;
+use crate::platform::copy_check::has_acl;
 
 /// How long the timeout tests' fakes (or the processes they start) hold stdout: far past
 /// [`VERSION_DEADLINE`], so a refusal well before it can only come from the deadline.
 const HOLD_SECS: u32 = 300;
 
 fn me() -> u32 {
-    nix::unistd::getuid().as_raw()
+    nix::unistd::geteuid().as_raw()
 }
 
-/// `<tmp>/pins/` (0755) with `openconnect`, `vpnc-script` and `vpnc-wrapper`; `<tmp>/marker` is
-/// written by a fake that runs.
+/// A `FakeDir` copy whose `bin/openconnect` is a shell script; `<tmp>/marker` is written by a
+/// fake that runs.
 struct Fixture {
-    tmp: tempfile::TempDir,
-    dir: PathBuf,
+    fake: FakeDir,
 }
 
 impl Fixture {
     fn new() -> Self {
-        let tmp = tempfile::tempdir().unwrap();
-        let dir = tmp.path().join("pins");
-        fs::create_dir(&dir).unwrap();
-        fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
-        let f = Self { tmp, dir };
+        let f = Self {
+            fake: FakeDir::new(&["exit=0"]),
+        };
         f.write_fake("echo 'OpenConnect version v9.21'");
-        Fixture::write_file(&f.script(), "#!/bin/sh\nexit 0\n", 0o755);
-        Fixture::write_file(&f.wrapper(), "#!/bin/sh\nexit 0\n", 0o755);
         f
     }
 
-    fn wrapper(&self) -> PathBuf {
-        self.dir.join("vpnc-wrapper")
+    fn root(&self) -> &Path {
+        self.fake.root()
     }
 
     fn oc(&self) -> PathBuf {
-        self.dir.join("openconnect")
-    }
-
-    fn script(&self) -> PathBuf {
-        self.dir.join("vpnc-script")
+        self.fake.openconnect()
     }
 
     fn marker(&self) -> PathBuf {
-        self.tmp.path().join("marker")
+        self.root().join("marker")
     }
 
     fn data(&self) -> PathBuf {
-        self.tmp.path().join("data")
+        self.root().join("data")
     }
 
-    fn write_file(path: &Path, body: &str, mode: u32) {
-        let _ = fs::remove_file(path);
-        fs::write(path, body).unwrap();
-        fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
-    }
-
-    /// A fake openconnect that writes the marker, then runs `body`.
+    /// A fake openconnect that writes the marker, then runs `body`; the manifest lists it.
     fn write_fake(&self, body: &str) {
         let text = format!(
             "#!/bin/sh\n/usr/bin/touch '{}'\n{body}\n",
             self.marker().display()
         );
-        Self::write_file(&self.oc(), &text, 0o755);
+        self.fake.plant("bin/openconnect", text.as_bytes(), 0o755);
+        self.fake.rewrite_manifest();
     }
 
     /// A fake that writes the marker and prints the data file.
@@ -82,26 +71,14 @@ impl Fixture {
         self.write_fake(&format!("/bin/cat '{}'", self.data().display()));
     }
 
-    fn pins(&self) -> Pins<'_> {
-        Pins {
-            openconnect: Box::leak(self.oc().into_boxed_path()),
-            vpnc_script: Box::leak(self.script().into_boxed_path()),
-            vpnc_wrapper: Box::leak(self.wrapper().into_boxed_path()),
-        }
-    }
-
     /// Verifies with [`NO_LOAD_DEADLINE`] in place of the 5 s one.
-    fn verify_as(&self, root_uid: u32) -> Result<Verified, VerifyError> {
-        verify_with(&self.pins(), root_uid, NO_LOAD_DEADLINE)
-    }
-
     fn verify(&self) -> Result<Verified, VerifyError> {
-        self.verify_as(me())
+        verify_in(&self.fake.pins(), me(), NO_LOAD_DEADLINE)
     }
 
     /// Verifies with the production [`VERSION_DEADLINE`]; for the timeout tests.
     fn verify_timed(&self) -> Result<Verified, VerifyError> {
-        verify_with(&self.pins(), me(), VERSION_DEADLINE)
+        verify_in(&self.fake.pins(), me(), VERSION_DEADLINE)
     }
 
     fn ran(&self) -> bool {
@@ -109,167 +86,8 @@ impl Fixture {
     }
 }
 
-fn pin(file: PinnedFile, reason: PinReason) -> Result<(), VerifyError> {
-    Err(VerifyError::Pin { file, reason })
-}
-
 fn refused(r: Result<Verified, VerifyError>) -> Result<(), VerifyError> {
     r.map(|_| ())
-}
-
-#[test]
-fn missing_file_is_refused() {
-    let f = Fixture::new();
-    fs::remove_file(f.oc()).unwrap();
-    assert_eq!(
-        refused(f.verify()),
-        pin(PinnedFile::Openconnect, PinReason::Missing)
-    );
-    let f = Fixture::new();
-    fs::remove_file(f.script()).unwrap();
-    assert_eq!(
-        refused(f.verify()),
-        pin(PinnedFile::VpncScript, PinReason::Missing)
-    );
-    assert!(!f.ran(), "openconnect ran with the vpnc-script missing");
-}
-
-type Plant = fn(&Fixture, &Path);
-
-/// §8b Guard 2 shapes, at each pinned path: the exact refusal, and the fake never ran.
-#[test]
-fn guard2_shapes_refused_without_running() {
-    let other = me() + 1;
-    let shapes: [(&str, Plant, u32, PinReason); 7] = [
-        (
-            "symlink to /bin/sh",
-            |_, p| {
-                fs::remove_file(p).unwrap();
-                symlink("/bin/sh", p).unwrap();
-            },
-            me(),
-            PinReason::Symlink,
-        ),
-        (
-            "symlink to a marker script",
-            |f, p| {
-                let target = f.tmp.path().join("target");
-                fs::copy(f.oc(), &target).unwrap();
-                fs::remove_file(p).unwrap();
-                symlink(&target, p).unwrap();
-            },
-            me(),
-            PinReason::Symlink,
-        ),
-        (
-            "hard link of a user-owned file",
-            |f, p| {
-                let src = f.tmp.path().join("user-file");
-                fs::copy(f.oc(), &src).unwrap();
-                fs::remove_file(p).unwrap();
-                fs::hard_link(&src, p).unwrap();
-            },
-            other,
-            PinReason::NotRootOwned,
-        ),
-        (
-            "mode 0775",
-            |_, p| fs::set_permissions(p, fs::Permissions::from_mode(0o775)).unwrap(),
-            me(),
-            PinReason::Writable,
-        ),
-        (
-            "mode 0757",
-            |_, p| fs::set_permissions(p, fs::Permissions::from_mode(0o757)).unwrap(),
-            me(),
-            PinReason::Writable,
-        ),
-        (
-            "parent 0777",
-            |f, _| fs::set_permissions(&f.dir, fs::Permissions::from_mode(0o777)).unwrap(),
-            me(),
-            PinReason::ParentWritable,
-        ),
-        (
-            "a directory",
-            |_, p| {
-                fs::remove_file(p).unwrap();
-                fs::create_dir(p).unwrap();
-            },
-            me(),
-            PinReason::NotRegular,
-        ),
-    ];
-    for which in [
-        PinnedFile::Openconnect,
-        PinnedFile::VpncScript,
-        PinnedFile::VpncWrapper,
-    ] {
-        for (name, plant, root_uid, reason) in shapes {
-            let f = Fixture::new();
-            let path = match which {
-                PinnedFile::Openconnect => f.oc(),
-                PinnedFile::VpncScript => f.script(),
-                PinnedFile::VpncWrapper => f.wrapper(),
-            };
-            plant(&f, &path);
-            // The openconnect file is checked first: the shared parent, and (with another owner
-            // required) the openconnect file's own owner, are reported against it. The
-            // vpnc-script's own owner refusal is in `vpnc_script_owner_refused`.
-            let want_file = if reason == PinReason::ParentWritable || root_uid == other {
-                PinnedFile::Openconnect
-            } else {
-                which
-            };
-            assert_eq!(
-                refused(f.verify_as(root_uid)),
-                pin(want_file, reason),
-                "{name} at {which}"
-            );
-            assert!(!f.ran(), "{name} at {which}: the fake ran");
-        }
-    }
-}
-
-/// With the openconnect copy passing, a refused vpnc-script is reported as `vpnc_script`. A
-/// vpnc-script owned by another uid next to an openconnect copy the required uid owns needs root
-/// to plant; the owner row is in the pure rule's table (`ocui_core::openconnect::pin`).
-#[test]
-fn vpnc_script_refusal_is_reported_against_it() {
-    let f = Fixture::new();
-    fs::set_permissions(f.script(), fs::Permissions::from_mode(0o775)).unwrap();
-    assert_eq!(
-        refused(f.verify()),
-        pin(PinnedFile::VpncScript, PinReason::Writable)
-    );
-    assert!(!f.ran());
-}
-
-/// Kinds the rule has no pass branch for: a fifo and a socket.
-#[test]
-fn fifo_and_socket_are_not_regular() {
-    let f = Fixture::new();
-    fs::remove_file(f.oc()).unwrap();
-    nix::unistd::mkfifo(&f.oc(), nix::sys::stat::Mode::from_bits_truncate(0o644)).unwrap();
-    assert_eq!(
-        refused(f.verify()),
-        pin(PinnedFile::Openconnect, PinReason::NotRegular)
-    );
-    // A socket path must fit sun_path: bind in a short dir that stands in as the pins dir.
-    let short = tempfile::tempdir_in("/tmp").unwrap();
-    fs::set_permissions(short.path(), fs::Permissions::from_mode(0o755)).unwrap();
-    let sock = short.path().join("s");
-    let _l = UnixListener::bind(&sock).unwrap();
-    let pins = Pins {
-        openconnect: &sock,
-        vpnc_script: &f.script(),
-        vpnc_wrapper: &f.wrapper(),
-    };
-    assert_eq!(
-        refused(verify_with(&pins, me(), NO_LOAD_DEADLINE)),
-        pin(PinnedFile::Openconnect, PinReason::NotRegular)
-    );
-    assert!(!f.ran());
 }
 
 #[test]
@@ -278,69 +96,9 @@ fn v9_fake_returns_the_handle() {
     let v = f.verify().unwrap();
     assert_eq!(v.version().minor(), 21);
     assert_eq!(v.openconnect(), f.oc());
-    assert_eq!(v.vpnc_script(), f.script());
-    assert_eq!(v.vpnc_wrapper(), f.wrapper());
+    assert_eq!(v.vpnc_script(), f.fake.pins().join("etc/vpnc-script"));
+    assert_eq!(v.vpnc_wrapper(), f.fake.pins().join("etc/vpnc-wrapper"));
     assert!(f.ran());
-}
-
-/// T15 (task 025, AC7, §8b Guard 2): with the openconnect copy and the vpnc-script passing, each
-/// refused vpnc-wrapper shape is reported as `vpnc_wrapper` and nothing runs. A wrapper owned by
-/// another uid next to an openconnect copy the required uid owns needs root to plant; that row
-/// is the pure rule's `NotRootOwned` row (`ocui_core::openconnect::pin`), which `check_file`
-/// applies to the wrapper unchanged.
-#[test]
-fn refused_wrapper_shapes_run_nothing() {
-    type Plant = fn(&Fixture);
-    let rows: [(&str, Plant, PinReason); 6] = [
-        (
-            "missing",
-            |f| fs::remove_file(f.wrapper()).unwrap(),
-            PinReason::Missing,
-        ),
-        (
-            "symlink to a user file",
-            |f| {
-                let target = f.tmp.path().join("evil-wrapper");
-                Fixture::write_file(&target, "#!/bin/sh\nexit 0\n", 0o755);
-                fs::remove_file(f.wrapper()).unwrap();
-                symlink(&target, f.wrapper()).unwrap();
-            },
-            PinReason::Symlink,
-        ),
-        (
-            "mode 0775",
-            |f| fs::set_permissions(f.wrapper(), fs::Permissions::from_mode(0o775)).unwrap(),
-            PinReason::Writable,
-        ),
-        (
-            "mode 0757",
-            |f| fs::set_permissions(f.wrapper(), fs::Permissions::from_mode(0o757)).unwrap(),
-            PinReason::Writable,
-        ),
-        (
-            "an ACL entry",
-            |f| add_acl(&f.wrapper(), "everyone allow write"),
-            PinReason::Acl,
-        ),
-        (
-            "a directory",
-            |f| {
-                fs::remove_file(f.wrapper()).unwrap();
-                fs::create_dir(f.wrapper()).unwrap();
-            },
-            PinReason::NotRegular,
-        ),
-    ];
-    for (name, plant, reason) in rows {
-        let f = Fixture::new();
-        plant(&f);
-        assert_eq!(
-            refused(f.verify()),
-            pin(PinnedFile::VpncWrapper, reason),
-            "{name}"
-        );
-        assert!(!f.ran(), "{name}: the fake ran");
-    }
 }
 
 fn line_of(len: usize) -> Vec<u8> {
@@ -374,12 +132,19 @@ fn bad_versions_refused() {
     let f = Fixture::new();
     f.write_fake("kill -9 $$");
     assert_eq!(refused(f.verify()), Err(VerifyError::VersionExit));
+    // A binary the copy check passes but the OS can't start (its interpreter is missing):
+    // `VersionSpawn`.
     let f = Fixture::new();
-    fs::set_permissions(f.oc(), fs::Permissions::from_mode(0o644)).unwrap();
-    assert_eq!(
-        refused(f.verify()),
-        Err(VerifyError::VersionSpawn(io::ErrorKind::PermissionDenied))
+    f.fake.plant(
+        "bin/openconnect",
+        b"#!/nonexistent/ocui-test-interp\n",
+        0o755,
     );
+    f.fake.rewrite_manifest();
+    assert!(matches!(
+        refused(f.verify()),
+        Err(VerifyError::VersionSpawn(_))
+    ));
     assert!(!f.ran());
 }
 
@@ -442,8 +207,8 @@ fn gone(pid: i32) -> bool {
 #[test]
 fn slow_version_times_out_and_is_killed() {
     let f = Fixture::new();
-    let pid = f.tmp.path().join("pid");
-    let gpid = f.tmp.path().join("gpid");
+    let pid = f.root().join("pid");
+    let gpid = f.root().join("gpid");
     f.write_fake(&format!(
         "echo $$ > '{}'; /bin/sleep {HOLD_SECS} & echo $! > '{}'; wait",
         pid.display(),
@@ -465,7 +230,7 @@ fn slow_version_times_out_and_is_killed() {
 #[test]
 fn exited_parent_with_a_child_holding_stdout_times_out() {
     let f = Fixture::new();
-    let gpid = f.tmp.path().join("gpid");
+    let gpid = f.root().join("gpid");
     f.write_fake(&format!(
         "echo 'OpenConnect version v9.21'; /bin/sleep {HOLD_SECS} & echo $! > '{}'; exit 0",
         gpid.display()
@@ -492,13 +257,16 @@ fn refusal_logs_reason_not_contents() {
     let text = logs.text();
     assert!(
         text.contains(
-            "event=\"openconnect_refused\" file=\"openconnect\" reason=\"version_unsupported\""
+            "event=\"openconnect_refused\" area=\"version\" reason=\"version_unsupported\""
         ),
         "{text}"
     );
-    assert!(text.contains("reason=\"writable\""), "{text}");
+    assert!(
+        text.contains("event=\"openconnect_refused\" area=\"file\" reason=\"file_mode\""),
+        "{text}"
+    );
     assert!(!text.contains("MARKER-out-91"), "{text}");
-    let tmp = f.tmp.path().to_str().unwrap();
+    let tmp = f.root().to_str().unwrap();
     assert!(!text.contains(tmp), "{text}");
     for e in [err, err2] {
         let shown = e.to_string();
@@ -511,273 +279,78 @@ fn reason_labels() {
     let rows = [
         (
             VerifyError::VersionSpawn(io::ErrorKind::NotFound),
+            "version",
             "version_spawn",
         ),
-        (VerifyError::VersionTimeout, "version_timeout"),
-        (VerifyError::VersionExit, "version_exit"),
-        (VerifyError::VersionUnsupported, "version_unsupported"),
+        (VerifyError::VersionTimeout, "version", "version_timeout"),
+        (VerifyError::VersionExit, "version", "version_exit"),
         (
-            VerifyError::Pin {
-                file: PinnedFile::VpncScript,
-                reason: PinReason::ParentNotRootOwned,
-            },
-            "parent_not_root_owned",
+            VerifyError::VersionUnsupported,
+            "version",
+            "version_unsupported",
         ),
+        (VerifyError::CopyTimeout, "copy", "copy_check_timeout"),
+        (
+            VerifyError::Copy(CopyReason::ChainOwner),
+            "chain",
+            "chain_owner",
+        ),
+        (
+            VerifyError::Copy(CopyReason::HashMismatch),
+            "file",
+            "hash_mismatch",
+        ),
+        (
+            VerifyError::Copy(CopyReason::ManifestMode),
+            "manifest",
+            "manifest_mode",
+        ),
+        (VerifyError::Copy(CopyReason::Unlisted), "dir", "unlisted"),
     ];
-    for (e, label) in rows {
-        assert_eq!(e.reason(), label);
+    for (e, area, label) in rows {
+        assert_eq!(e.area(), area, "{e:?}");
+        assert_eq!(e.reason(), label, "{e:?}");
     }
-    let e = VerifyError::Pin {
-        file: PinnedFile::VpncScript,
-        reason: PinReason::Writable,
-    };
-    assert_eq!(e.file(), PinnedFile::VpncScript);
-    assert_eq!(e.to_string(), "pinned vpnc_script refused: writable");
-    assert_eq!(VerifyError::VersionTimeout.file(), PinnedFile::Openconnect);
-}
-
-/// The production entry point checks the pinned paths: on a host without the root-owned copies
-/// (every test host) it is refused before anything runs.
-#[test]
-fn production_verify_reads_the_pinned_paths() {
-    let installed = Path::new(paths::OPENCONNECT).exists();
-    let r = verify();
-    if !installed {
-        assert_eq!(refused(r), pin(PinnedFile::Openconnect, PinReason::Missing));
-    }
-}
-
-/// Adds one ACL entry (`chmod +a`) to `path`; the test user owns it, so no root is needed.
-fn add_acl(path: &Path, entry: &str) {
-    let ok = std::process::Command::new("/bin/chmod")
-        .args(["+a", entry])
-        .arg(path)
-        .status()
-        .unwrap()
-        .success();
-    assert!(ok, "chmod +a {entry:?} {}", path.display());
-}
-
-/// Plants a shape in a fresh fixture and returns the openconnect and vpnc-script paths to check.
-type Shape = fn(&Fixture) -> (PathBuf, PathBuf);
-
-/// F1 (round 2): "writable by a non-root user, encoded outside the mode bits". Every extended ACL
-/// entry on either pinned file or on the parent is refused, whatever it allows or denies; the
-/// sibling shapes of the class (mode bits, a symlinked parent) stay refused; none of them runs.
-#[test]
-#[allow(
-    clippy::too_many_lines,
-    reason = "one table row per shape of the class"
-)]
-fn acl_and_sibling_shapes_refused_without_running() {
-    use PinReason::{Acl, ParentAcl, ParentNotDirectory, ParentWritable, Writable};
-    use PinnedFile::{Openconnect, VpncScript};
-    let both = |f: &Fixture| (f.oc(), f.script());
-    let rows: [(&str, Shape, PinnedFile, PinReason); 15] = [
-        (
-            "openconnect: everyone allow write",
-            |f| {
-                add_acl(&f.oc(), "everyone allow write");
-                (f.oc(), f.script())
-            },
-            Openconnect,
-            Acl,
-        ),
-        (
-            "openconnect: everyone allow append",
-            |f| {
-                add_acl(&f.oc(), "everyone allow append");
-                (f.oc(), f.script())
-            },
-            Openconnect,
-            Acl,
-        ),
-        (
-            "openconnect: group staff allow write",
-            |f| {
-                add_acl(&f.oc(), "group:staff allow write");
-                (f.oc(), f.script())
-            },
-            Openconnect,
-            Acl,
-        ),
-        (
-            "openconnect: a deny-only entry (grants nothing)",
-            |f| {
-                add_acl(&f.oc(), "everyone deny write");
-                (f.oc(), f.script())
-            },
-            Openconnect,
-            Acl,
-        ),
-        (
-            "openconnect: an allow read entry (grants no write)",
-            |f| {
-                add_acl(&f.oc(), "everyone allow read");
-                (f.oc(), f.script())
-            },
-            Openconnect,
-            Acl,
-        ),
-        (
-            "vpnc-script: everyone allow write",
-            |f| {
-                add_acl(&f.script(), "everyone allow write");
-                (f.oc(), f.script())
-            },
-            VpncScript,
-            Acl,
-        ),
-        (
-            "vpnc-script: a deny-only entry",
-            |f| {
-                add_acl(&f.script(), "everyone deny write");
-                (f.oc(), f.script())
-            },
-            VpncScript,
-            Acl,
-        ),
-        (
-            "parent: everyone allow add_file,delete_child",
-            |f| {
-                add_acl(&f.dir, "everyone allow add_file,delete_child");
-                (f.oc(), f.script())
-            },
-            Openconnect,
-            ParentAcl,
-        ),
-        (
-            "parent: a deny-only entry",
-            |f| {
-                add_acl(&f.dir, "everyone deny add_file");
-                (f.oc(), f.script())
-            },
-            Openconnect,
-            ParentAcl,
-        ),
-        (
-            "inherited: parent file_inherit, files written after it",
-            |f| {
-                add_acl(&f.dir, "everyone allow write,append,file_inherit");
-                f.write_fake("echo 'OpenConnect version v9.21'");
-                Fixture::write_file(&f.script(), "#!/bin/sh\nexit 0\n", 0o755);
-                (f.oc(), f.script())
-            },
-            Openconnect,
-            Acl,
-        ),
-        (
-            "mode 0775",
-            |f| {
-                fs::set_permissions(f.oc(), fs::Permissions::from_mode(0o775)).unwrap();
-                (f.oc(), f.script())
-            },
-            Openconnect,
-            Writable,
-        ),
-        (
-            "mode 0757",
-            |f| {
-                fs::set_permissions(f.script(), fs::Permissions::from_mode(0o757)).unwrap();
-                (f.oc(), f.script())
-            },
-            VpncScript,
-            Writable,
-        ),
-        (
-            "parent 0775",
-            |f| {
-                fs::set_permissions(&f.dir, fs::Permissions::from_mode(0o775)).unwrap();
-                (f.oc(), f.script())
-            },
-            Openconnect,
-            ParentWritable,
-        ),
-        (
-            "parent reached through a symlinked dir",
-            |f| {
-                let link = f.tmp.path().join("link");
-                symlink(&f.dir, &link).unwrap();
-                (link.join("openconnect"), link.join("vpnc-script"))
-            },
-            Openconnect,
-            ParentNotDirectory,
-        ),
-        (
-            "vpnc-script parent through a symlinked dir",
-            |f| {
-                let link = f.tmp.path().join("link");
-                symlink(&f.dir, &link).unwrap();
-                (f.oc(), link.join("vpnc-script"))
-            },
-            VpncScript,
-            ParentNotDirectory,
-        ),
-    ];
-    for (name, shape, file, reason) in rows {
-        let f = Fixture::new();
-        assert_eq!(
-            refused(f.verify()),
-            Ok(()),
-            "{name}: the fixture passes before the shape"
-        );
-        fs::remove_file(f.marker()).unwrap();
-        let (oc, script) = shape(&f);
-        let wrapper = f.wrapper();
-        let pins = Pins {
-            openconnect: &oc,
-            vpnc_script: &script,
-            vpnc_wrapper: &wrapper,
-        };
-        assert_eq!(
-            refused(verify_with(&pins, me(), NO_LOAD_DEADLINE)),
-            pin(file, reason),
-            "{name}"
-        );
-        assert!(!f.ran(), "{name}: the fake ran");
-    }
-    // The pass side of the ACL boundary: the same entries removed (`chmod -N`) → verified.
-    let f = Fixture::new();
-    for p in [f.oc(), f.script(), f.dir.clone()] {
-        add_acl(&p, "everyone allow write");
-        let ok = std::process::Command::new("/bin/chmod")
-            .arg("-N")
-            .arg(&p)
-            .status()
-            .unwrap()
-            .success();
-        assert!(ok);
-    }
-    let (oc, script) = both(&f);
-    let wrapper = f.wrapper();
-    let pins = Pins {
-        openconnect: &oc,
-        vpnc_script: &script,
-        vpnc_wrapper: &wrapper,
-    };
     assert_eq!(
-        verify_with(&pins, me(), NO_LOAD_DEADLINE).map(|v| v.version().minor()),
-        Ok(21)
+        VerifyError::Copy(CopyReason::FileOwner).to_string(),
+        "openconnect copy refused: file file_owner"
     );
 }
 
-/// The ACL read behind `FileMeta::acl`: `false` only for a path read with no entry; an entry,
-/// a missing path (the read fails) and a symlink's own (empty) ACL are told apart.
+/// The ACL read behind `CopyMeta::acl`: `false` only for a path read with no entry; an entry, a
+/// missing path (the read fails) and a symlink's own (empty) ACL are told apart.
 #[test]
 fn has_acl_reads_the_paths_own_acl() {
     let f = Fixture::new();
     assert!(!has_acl(&f.oc()));
-    assert!(!has_acl(&f.dir));
-    add_acl(&f.oc(), "everyone deny write");
+    assert!(!has_acl(&f.fake.pins()));
+    let ok = std::process::Command::new("/bin/chmod")
+        .args(["+a", "everyone deny write"])
+        .arg(f.oc())
+        .status()
+        .unwrap()
+        .success();
+    assert!(ok);
     assert!(has_acl(&f.oc()));
     assert!(
-        has_acl(&f.tmp.path().join("nothing-here")),
+        has_acl(&f.root().join("nothing-here")),
         "a read error counts as an ACL"
     );
-    // A symlink to a file with an ACL: its own ACL is read, not the target's.
-    let link = f.tmp.path().join("link");
+    let link = f.root().join("link");
     symlink(f.oc(), &link).unwrap();
     assert!(!has_acl(&link));
+}
+
+/// The copy check runs before `--version`: a failing copy never runs the binary.
+#[test]
+fn copy_refusal_runs_nothing() {
+    let f = Fixture::new();
+    f.fake.flip_byte("etc/vpnc-wrapper");
+    assert_eq!(
+        refused(f.verify()),
+        Err(VerifyError::Copy(CopyReason::HashMismatch))
+    );
+    assert!(!f.ran());
 }
 
 /// N4 (round 2): the `--version` child gets an empty environment plus `PATH=/usr/bin:/bin`. The
@@ -791,7 +364,7 @@ fn version_child_gets_a_cleared_environment() {
         "the parent has a variable to leak"
     );
     let f = Fixture::new();
-    let dump = f.tmp.path().join("env");
+    let dump = f.root().join("env");
     f.write_fake(&format!(
         "/usr/bin/env > '{}'; echo 'OpenConnect version v9.21'",
         dump.display()

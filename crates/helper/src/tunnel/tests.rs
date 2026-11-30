@@ -506,7 +506,7 @@ async fn verify_failure_is_unavailable_and_spawns_nothing() {
         h.connect().await,
         Reply::Refused {
             error: TunnelError::OpenconnectUnavailable {
-                reason: UnavailableReason::Pin
+                reason: UnavailableReason::CopyInvalid
             }
         }
     );
@@ -1460,7 +1460,7 @@ async fn probe_verify_refused_spawns_nothing() {
         h.call(probe_cmd()).await,
         Reply::Refused {
             error: TunnelError::OpenconnectUnavailable {
-                reason: UnavailableReason::Pin
+                reason: UnavailableReason::CopyInvalid
             }
         }
     );

@@ -410,7 +410,7 @@ async fn attempt_outcome_table() {
         (
             Answer::Reply(Reply::Refused {
                 error: TunnelError::OpenconnectUnavailable {
-                    reason: UnavailableReason::Pin,
+                    reason: UnavailableReason::CopyInvalid,
                 },
             }),
             AttemptOutcome::Failed(FailKind::OpenconnectUnavailable),

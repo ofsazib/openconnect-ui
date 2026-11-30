@@ -2,6 +2,8 @@
 
 #[cfg(target_os = "macos")]
 pub mod codesign;
+pub(crate) mod copy_check;
+pub(crate) mod copy_install;
 pub(crate) mod ifaces;
 #[cfg(target_os = "macos")]
 mod macos;
