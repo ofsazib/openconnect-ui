@@ -29,13 +29,12 @@ sessions — when, how long, how much, and how each ended.
   `Connected { ip }` (`getifaddrs`, no root) and read its `if_data` byte counters; counters
   are reset to zero at each `Connected`.
 - Menu (009): while connected, a disabled line `↓ 12.4 MB  ↑ 1.1 MB` under the status line,
-  refreshed every 5 s while connected (no timer when not connected); units B/KB/MB/GB, one
-  decimal.
+  refreshed every 5 s while connected (no timer when not connected); units B/KB/MB/GB (1000-based), one decimal (B as a whole number).
 - `ocui-core::history`: a session record (closed list): `profile_id`, `started_at`, `ended_at`,
   `bytes_in`, `bytes_out`, `end` (`Disconnected | Dropped | Reconnected | GaveUp(reason kind) |
 Suspended | AgentQuit`). Written when a session ends (and on Agent quit for an open session,
   marked `AgentQuit`); a reattached session (009) continues counting from the interface.
-- File `history.jsonl` in Application Support (0600), one JSON object per line, append-only;
+- File `history.jsonl` in Application Support (0600), one JSON object per line (a first `{"version":1}` header line, then one session per line), append-only;
   pruned to the last 200 sessions and 90 days on start and on each write (rewrite through
   temp + rename); a corrupt line is skipped (counted), never fatal.
 - Settings: a `History` tab — table (Profile name — or `deleted Profile` — start, duration,
@@ -49,7 +48,7 @@ Suspended | AgentQuit`). Written when a session ends (and on Agent quit for an o
 ## 4c. Technical Requirements — Desktop
 
 - Design reference: 009's menu; 011's Settings window.
-- Menus / windows: the counter line; the History tab with its table and button.
+- Menus / windows: the counter line; the Settings window gains a tab bar `Profiles` (everything it shows today) / `History`; the History tab: the table (columns and texts as D7 of 027-log-plan.md), `Clear History`, its confirm (`Clear all <n> sessions? This can't be undone.`, buttons `Clear History` / `Cancel`; Return and Escape cancel) and the notes `No sessions yet` / `History could not be read`.
 - Platform code: `getifaddrs` in `platform/ifstats` behind a trait (fake in tests).
 - Threads: counter reads and history writes on a worker; menu refresh through the proxy.
 - Stored data: `history.jsonl` — ids, timestamps, numbers and end kinds only (no IP, server,
@@ -74,7 +73,7 @@ Suspended | AgentQuit`). Written when a session ends (and on Agent quit for an o
 - The file keeps at most 200 records and none older than 90 days after pruning; a corrupt line is
   skipped and counted; a missing file is created (FR-STAT-001).
 - The History tab lists records newest first; a deleted Profile shows `deleted Profile`;
-  `Clear History` (after confirm) empties the file (FR-STAT-001).
+  `Clear History` (after confirm) removes every record from the file (only its `{"version":1}` header line stays) (FR-STAT-001).
 - No record contains an IP, server, username or SSID (schema test with `deny_unknown_fields`)
   (FR-STAT-001).
 
@@ -111,7 +110,7 @@ Suspended | AgentQuit`). Written when a session ends (and on Agent quit for an o
 ## 10. Implementation Notes (optional)
 
 - Non-binding: the implementer may choose another shape that meets the ACs.
-- `if_data64` via `getifaddrs` + `AF_LINK` entries gives 64-bit counters on macOS.
+- `getifaddrs` `AF_LINK` entries carry `if_data` with 32-bit byte counters on macOS; the Agent adds deltas modulo 2³² (§8).
 
 ## 11. QA Notes
 
