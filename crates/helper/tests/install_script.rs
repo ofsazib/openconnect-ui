@@ -7,10 +7,10 @@
 //! set. The stub `chown` appends its arguments to `$STUB_CHOWN_LOG`. The stub `id -u` prints
 //! `$STUB_EUID` when set (0 = "running as root"), else runs `/usr/bin/id`.
 //!
-//! Each `Env` plants a fake Homebrew under `<prefix>/opt/homebrew` (`bin/openconnect` → a
-//! relative symlink into `Cellar/openconnect/9.21/bin/`, printing `OpenConnect version v9.21`,
-//! and `etc/vpnc/vpnc-script`) with its `bin` on `PATH`, and sets `TMPDIR=<tmp>/t` so the
-//! script's staging dir can be checked.
+//! Each `Env` plants a bundled openconnect tree at `<tmp>/bundle` (`bin/openconnect` printing
+//! `OpenConnect version v9.21`, `etc/vpnc-script`, `etc/vpnc-wrapper` = packaging/vpnc-wrapper.sh,
+//! `lib/liba.1.dylib`) for `--openconnect-dir` (task 031); the real debug Helper installs the
+//! copy under the prefix with `--test-install-root`.
 
 #![allow(
     clippy::unwrap_used,
@@ -59,37 +59,14 @@ const CHOWN: &str = r#"#!/bin/bash
 printf '%s\n' "$*" >> "$STUB_CHOWN_LOG"
 "#;
 
-/// The `--version` limit, in seconds, of [`Env::install_args`]: 60 s, so a fake slowed by a loaded
-/// host still answers in time. The script's 5 s limit has its own tests
-/// (`install_version_deadline_refuses_and_kills_the_fake`).
-const NO_LOAD_WAIT: &str = "60";
-
 /// The default fake openconnect.
 const FAKE_OC: &str = "#!/bin/bash\nprintf 'OpenConnect version v9.21\\n'\n";
 const FAKE_SCRIPT: &str = "#!/bin/sh\n# fake vpnc-script\nexit 0\n";
-const CELLAR_BIN: &str = "Cellar/openconnect/9.21/bin";
 
 fn write_exec(path: &Path, body: &[u8]) {
     let _ = fs::remove_file(path);
     fs::write(path, body).unwrap();
     fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
-}
-
-/// A fake Homebrew at `brew` (Homebrew's layout): `bin/openconnect` → `../<CELLAR_BIN>/openconnect`.
-fn plant_brew(brew: &Path) {
-    fs::create_dir_all(brew.join(CELLAR_BIN)).unwrap();
-    fs::create_dir_all(brew.join("bin")).unwrap();
-    fs::create_dir_all(brew.join("etc/vpnc")).unwrap();
-    write_exec(
-        &brew.join(CELLAR_BIN).join("openconnect"),
-        FAKE_OC.as_bytes(),
-    );
-    symlink(
-        format!("../{CELLAR_BIN}/openconnect"),
-        brew.join("bin/openconnect"),
-    )
-    .unwrap();
-    write_exec(&brew.join("etc/vpnc/vpnc-script"), FAKE_SCRIPT.as_bytes());
 }
 
 const ID_STUB: &str = r#"#!/bin/bash
@@ -109,6 +86,7 @@ struct Env {
     prefix: PathBuf,
     stubs: PathBuf,
     helper: PathBuf,
+    bundle: PathBuf,
 }
 
 impl Env {
@@ -128,13 +106,29 @@ impl Env {
         let helper = src.join("helper");
         fs::copy(env!("CARGO_BIN_EXE_helper"), &helper).unwrap();
         fs::set_permissions(&helper, fs::Permissions::from_mode(0o755)).unwrap();
-        plant_brew(&prefix.join("opt/homebrew"));
+        let bundle = tmp.path().join("bundle");
+        for d in ["bin", "etc", "lib"] {
+            fs::create_dir_all(bundle.join(d)).unwrap();
+        }
+        write_exec(&bundle.join("bin/openconnect"), FAKE_OC.as_bytes());
+        write_exec(&bundle.join("etc/vpnc-script"), FAKE_SCRIPT.as_bytes());
+        write_exec(
+            &bundle.join("etc/vpnc-wrapper"),
+            &fs::read(repo().join("packaging/vpnc-wrapper.sh")).unwrap(),
+        );
+        fs::write(bundle.join("lib/liba.1.dylib"), b"liba").unwrap();
+        fs::set_permissions(
+            bundle.join("lib/liba.1.dylib"),
+            fs::Permissions::from_mode(0o644),
+        )
+        .unwrap();
         fs::create_dir(tmp.path().join("t")).unwrap();
         Env {
             tmp,
             prefix,
             stubs,
             helper,
+            bundle,
         }
     }
 
@@ -150,48 +144,36 @@ impl Env {
         self.path(&format!("Library/LaunchDaemons/{ID}.helper.plist"))
     }
 
+    /// `<id>/`: the directory holding the openconnect copy (task 031).
+    fn oc_root(&self) -> PathBuf {
+        self.path(&format!("Library/PrivilegedHelperTools/{ID}"))
+    }
+
+    /// The openconnect copy (task 031).
+    fn copy(&self) -> PathBuf {
+        self.oc_root().join("openconnect")
+    }
+
     fn oc_bin(&self) -> PathBuf {
-        self.path(&format!("Library/PrivilegedHelperTools/{ID}.openconnect"))
+        self.copy().join("bin/openconnect")
     }
 
     fn oc_script(&self) -> PathBuf {
-        self.path(&format!("Library/PrivilegedHelperTools/{ID}.vpnc-script"))
+        self.copy().join("etc/vpnc-script")
     }
 
     /// The installed vpnc-wrapper (task 025).
     fn oc_wrapper(&self) -> PathBuf {
-        self.path(&format!("Library/PrivilegedHelperTools/{ID}.vpnc-wrapper"))
+        self.copy().join("etc/vpnc-wrapper")
     }
 
-    fn brew(&self) -> PathBuf {
-        self.path("opt/homebrew")
-    }
-
-    /// The real file behind `<brew>/bin/openconnect`.
-    fn brew_oc(&self) -> PathBuf {
-        self.brew().join(CELLAR_BIN).join("openconnect")
-    }
-
-    /// Makes the fake openconnect print `bytes` (kept in a file next to it) after running `pre`.
-    fn fake_prints(&self, bytes: &[u8]) {
-        let data = self.brew().join("Cellar/openconnect/9.21/version.txt");
-        fs::write(&data, bytes).unwrap();
-        write_exec(
-            &self.brew_oc(),
-            format!("#!/bin/bash\n/bin/cat '{}'\n", data.display()).as_bytes(),
-        );
-    }
-
-    fn fake_runs(&self, body: &str) {
-        write_exec(&self.brew_oc(), format!("#!/bin/bash\n{body}\n").as_bytes());
+    /// A pre-031 flat copy: `<id>.<name>`.
+    fn legacy(&self, name: &str) -> PathBuf {
+        self.path(&format!("Library/PrivilegedHelperTools/{ID}.{name}"))
     }
 
     fn stage_root(&self) -> PathBuf {
         self.tmp.path().join("t")
-    }
-
-    fn stage_dirs(&self) -> usize {
-        fs::read_dir(self.stage_root()).unwrap().count()
     }
 
     fn sock_dir(&self) -> PathBuf {
@@ -232,11 +214,7 @@ impl Env {
         cmd.env_clear()
             .env(
                 "PATH",
-                format!(
-                    "{}:{}:/usr/bin:/bin:/usr/sbin:/sbin",
-                    self.stubs.display(),
-                    self.brew().join("bin").display()
-                ),
+                format!("{}:/usr/bin:/bin:/usr/sbin:/sbin", self.stubs.display()),
             )
             .env("TMPDIR", self.stage_root())
             .env("STUB_LOG", self.launchctl_log_path())
@@ -262,21 +240,15 @@ impl Env {
             .unwrap()
     }
 
-    /// [`Env::install_args_default_wait`] plus `--test-version-wait` [`NO_LOAD_WAIT`].
     fn install_args(&self) -> Vec<String> {
-        let mut args = self.install_args_default_wait();
-        args.extend(["--test-version-wait".into(), NO_LOAD_WAIT.into()]);
-        args
-    }
-
-    /// The install arguments with the script's own 5 s `--version` limit: for the deadline tests.
-    fn install_args_default_wait(&self) -> Vec<String> {
         vec![
             "install".into(),
             "--bundle-id".into(),
             ID.into(),
             "--helper-bin".into(),
             self.helper.to_str().unwrap().into(),
+            "--openconnect-dir".into(),
+            self.bundle.to_str().unwrap().into(),
             "--prefix".into(),
             self.prefix.to_str().unwrap().into(),
         ]
@@ -400,9 +372,19 @@ fn assert_installed_tree(env: &Env) {
         .map(|(k, v)| (k.as_str(), v.0, v.1))
         .collect();
     let bin = format!("Library/PrivilegedHelperTools/{ID}.helper");
-    let oc = format!("Library/PrivilegedHelperTools/{ID}.openconnect");
-    let oc_script = format!("Library/PrivilegedHelperTools/{ID}.vpnc-script");
-    let oc_wrapper = format!("Library/PrivilegedHelperTools/{ID}.vpnc-wrapper");
+    let root = format!("Library/PrivilegedHelperTools/{ID}");
+    let c = |rel: &str| format!("{root}/openconnect{rel}");
+    let (copy, cbin, coc, cetc, cscript, cwrapper, clib, cliba, cman) = (
+        c(""),
+        c("/bin"),
+        c("/bin/openconnect"),
+        c("/etc"),
+        c("/etc/vpnc-script"),
+        c("/etc/vpnc-wrapper"),
+        c("/lib"),
+        c("/lib/liba.1.dylib"),
+        c("/manifest.sha256"),
+    );
     let plist = format!("Library/LaunchDaemons/{ID}.helper.plist");
     let logs = format!("Library/Logs/{ID}");
     let mut want = vec![
@@ -413,9 +395,16 @@ fn assert_installed_tree(env: &Env) {
         (logs.as_str(), 'd', 0o755),
         ("Library/PrivilegedHelperTools", 'd', 0o755),
         (bin.as_str(), 'f', 0o755),
-        (oc.as_str(), 'f', 0o755),
-        (oc_script.as_str(), 'f', 0o755),
-        (oc_wrapper.as_str(), 'f', 0o755),
+        (root.as_str(), 'd', 0o755),
+        (copy.as_str(), 'd', 0o755),
+        (cbin.as_str(), 'd', 0o755),
+        (coc.as_str(), 'f', 0o755),
+        (cetc.as_str(), 'd', 0o755),
+        (cscript.as_str(), 'f', 0o755),
+        (cwrapper.as_str(), 'f', 0o755),
+        (clib.as_str(), 'd', 0o755),
+        (cliba.as_str(), 'f', 0o644),
+        (cman.as_str(), 'f', 0o644),
     ];
     want.sort_unstable();
     assert_eq!(keys, want);
@@ -424,21 +413,20 @@ fn assert_installed_tree(env: &Env) {
         fs::read(&env.helper).unwrap(),
         "the installed binary is the given one"
     );
-    assert_eq!(
-        fs::read(env.oc_bin()).unwrap(),
-        fs::read(env.brew_oc()).unwrap(),
-        "the pinned openconnect is Homebrew's"
-    );
-    assert_eq!(
-        fs::read(env.oc_script()).unwrap(),
-        fs::read(env.brew().join("etc/vpnc/vpnc-script")).unwrap(),
-        "the pinned vpnc-script is Homebrew's"
-    );
-    assert_eq!(
-        fs::read(env.oc_wrapper()).unwrap(),
-        fs::read(repo().join("packaging/vpnc-wrapper.sh")).unwrap(),
-        "the pinned vpnc-wrapper is packaging/vpnc-wrapper.sh (T28)"
-    );
+    for rel in [
+        "bin/openconnect",
+        "etc/vpnc-script",
+        "etc/vpnc-wrapper",
+        "lib/liba.1.dylib",
+    ] {
+        assert_eq!(
+            fs::read(env.copy().join(rel)).unwrap(),
+            fs::read(env.bundle.join(rel)).unwrap(),
+            "the copy's {rel} is the bundle's"
+        );
+    }
+    let manifest = fs::read_to_string(env.copy().join("manifest.sha256")).unwrap();
+    assert_eq!(manifest.lines().count(), 4, "{manifest}");
 }
 
 fn assert_plist(env: &Env, uid: &str) {
@@ -486,15 +474,6 @@ fn install_as_root_writes_tree_with_modes_and_owners() {
             p("Library/LaunchDaemons"),
             p("Library/Logs"),
             p(&format!("Library/Logs/{ID}")),
-            p(&format!(
-                "Library/PrivilegedHelperTools/{ID}.openconnect.new"
-            )),
-            p(&format!(
-                "Library/PrivilegedHelperTools/{ID}.vpnc-script.new"
-            )),
-            p(&format!(
-                "Library/PrivilegedHelperTools/{ID}.vpnc-wrapper.new"
-            )),
             p(&format!("Library/PrivilegedHelperTools/{ID}.helper.new")),
             p(&format!("Library/LaunchDaemons/{ID}.helper.plist.new")),
         ]
@@ -537,9 +516,9 @@ fn install_twice_is_idempotent() {
             bootstrap_call(&env)
         ]
     );
-    // On a second run the parents exist: only the log dir and the five new files (task 025: the
-    // vpnc-wrapper is the fifth) are chowned.
-    assert_eq!(env.take_chown().len(), 6);
+    // On a second run the parents exist: only the log dir and the two new files (the Helper and
+    // the plist; the Helper writes the openconnect copy itself, task 031) are chowned.
+    assert_eq!(env.take_chown().len(), 3);
 }
 
 #[test]
@@ -648,7 +627,7 @@ fn plant_socket(dest: &Path) {
 }
 
 #[test]
-fn uninstall_removes_exactly_six_paths() {
+fn uninstall_removes_exactly_its_paths() {
     let env = Env::new();
     assert_exit(&env.install(As::User), 0);
     plant_siblings(&env);
@@ -657,9 +636,16 @@ fn uninstall_removes_exactly_six_paths() {
     let mut want = env.snapshot();
     for rel in [
         format!("Library/PrivilegedHelperTools/{ID}.helper"),
-        format!("Library/PrivilegedHelperTools/{ID}.openconnect"),
-        format!("Library/PrivilegedHelperTools/{ID}.vpnc-script"),
-        format!("Library/PrivilegedHelperTools/{ID}.vpnc-wrapper"),
+        format!("Library/PrivilegedHelperTools/{ID}"),
+        format!("Library/PrivilegedHelperTools/{ID}/openconnect"),
+        format!("Library/PrivilegedHelperTools/{ID}/openconnect/bin"),
+        format!("Library/PrivilegedHelperTools/{ID}/openconnect/bin/openconnect"),
+        format!("Library/PrivilegedHelperTools/{ID}/openconnect/etc"),
+        format!("Library/PrivilegedHelperTools/{ID}/openconnect/etc/vpnc-script"),
+        format!("Library/PrivilegedHelperTools/{ID}/openconnect/etc/vpnc-wrapper"),
+        format!("Library/PrivilegedHelperTools/{ID}/openconnect/lib"),
+        format!("Library/PrivilegedHelperTools/{ID}/openconnect/lib/liba.1.dylib"),
+        format!("Library/PrivilegedHelperTools/{ID}/openconnect/manifest.sha256"),
         format!("Library/LaunchDaemons/{ID}.helper.plist"),
         format!("var/run/{ID}"),
         format!("var/run/{ID}/helper.sock"),
@@ -822,29 +808,16 @@ fn dry_run_changes_nothing_and_prints_every_write() {
     assert_eq!(env.snapshot(), before);
     assert_eq!(env.take_launchctl(), [print_call()]);
     let text = stdout(&out);
-    let staged = format!("+ cp {}/ocui-install.", env.stage_root().display());
-    assert!(text.contains(&staged), "{staged}: {text}");
-    assert_eq!(env.stage_dirs(), 0, "the staging dir is removed");
-    for path in [
-        env.oc_bin(),
-        env.oc_script(),
-        env.oc_wrapper(),
-        env.bin(),
-        env.plist(),
-    ] {
+    let oc = format!(
+        "+ /usr/bin/env -i PATH=/usr/bin:/bin {} --install-openconnect {} --test-install-root {}\n",
+        env.bin().display(),
+        env.bundle.display(),
+        env.prefix.display()
+    );
+    assert!(text.contains(&oc), "{oc}: {text}");
+    for path in [env.bin(), env.plist()] {
         assert!(
             text.contains(&format!("+ chmod -N {}.new\n", path.display())),
-            "{}: {text}",
-            path.display()
-        );
-    }
-    for path in [env.oc_bin(), env.oc_script(), env.oc_wrapper()] {
-        assert!(
-            text.contains(&format!(
-                "+ mv -f {}.new {}\n",
-                path.display(),
-                path.display()
-            )),
             "{}: {text}",
             path.display()
         );
@@ -890,11 +863,12 @@ fn dry_run_changes_nothing_and_prints_every_write() {
         text.contains(&format!("+ rm -f {}", env.plist().display())),
         "{text}"
     );
-    for path in [env.oc_bin(), env.oc_script(), env.oc_wrapper()] {
-        assert!(
-            text.contains(&format!("+ rm -f {}\n", path.display())),
-            "{text}"
-        );
+    // T53 (task 031): the copy is removed, then its empty `<id>/`.
+    for want in [
+        format!("+ rm -rf {}\n", env.copy().display()),
+        format!("+ rmdir {}\n", env.oc_root().display()),
+    ] {
+        assert!(text.contains(&want), "{want}: {text}");
     }
 }
 
@@ -919,6 +893,8 @@ fn refused_inputs_exit_2_and_change_nothing() {
     fs::create_dir(&bin_dir).unwrap();
     let bin_link = t.join("bin-link");
     symlink(&env.helper, &bin_link).unwrap();
+    let oc_link = t.join("oc-link");
+    symlink(&env.bundle, &oc_link).unwrap();
     let bin_noexec = t.join("bin-noexec");
     fs::copy(&env.helper, &bin_noexec).unwrap();
     fs::set_permissions(&bin_noexec, fs::Permissions::from_mode(0o644)).unwrap();
@@ -926,6 +902,7 @@ fn refused_inputs_exit_2_and_change_nothing() {
     let p = env.prefix.to_str().unwrap().to_owned();
     let h = env.helper.to_str().unwrap().to_owned();
     let s = |x: &Path| x.to_str().unwrap().to_owned();
+    let o = env.bundle.to_str().unwrap().to_owned();
     let install = |prefix: &str, bin: &str| -> Vec<String> {
         [
             "install",
@@ -933,6 +910,8 @@ fn refused_inputs_exit_2_and_change_nothing() {
             ID,
             "--helper-bin",
             bin,
+            "--openconnect-dir",
+            &o,
             "--prefix",
             prefix,
         ]
@@ -946,6 +925,8 @@ fn refused_inputs_exit_2_and_change_nothing() {
             id,
             "--helper-bin",
             &h,
+            "--openconnect-dir",
+            &o,
             "--prefix",
             &p,
         ]
@@ -955,7 +936,7 @@ fn refused_inputs_exit_2_and_change_nothing() {
     let v = |a: &[&str]| -> Vec<String> { a.iter().map(|x| (*x).to_owned()).collect() };
 
     let user = As::User;
-    let mut cases: Vec<(&str, Vec<String>, As<'_>, &str)> = vec![
+    let cases: Vec<(&str, Vec<String>, As<'_>, &str)> = vec![
         ("no subcommand", vec![], user, "missing subcommand"),
         (
             "unknown subcommand",
@@ -1172,108 +1153,110 @@ fn refused_inputs_exit_2_and_change_nothing() {
         ),
         (
             "user without --prefix",
-            v(&["install", "--bundle-id", ID, "--helper-bin", &h]),
+            v(&[
+                "install",
+                "--bundle-id",
+                ID,
+                "--helper-bin",
+                &h,
+                "--openconnect-dir",
+                &o,
+            ]),
             user,
             "run it with sudo",
         ),
+        // T50 / T54 (task 031): --openconnect-dir refusals and the removed --test-version-wait.
         (
-            "--test-version-wait, user, no --prefix",
+            "--openconnect-dir missing",
             v(&[
                 "install",
                 "--bundle-id",
                 ID,
                 "--helper-bin",
                 &h,
-                "--test-version-wait",
-                "60",
+                "--prefix",
+                &p,
             ]),
             user,
-            "--test-version-wait needs --prefix",
+            "missing option: --openconnect-dir",
         ),
         (
-            "--test-version-wait, root, no --prefix",
-            v(&[
-                "install",
-                "--bundle-id",
-                ID,
-                "--helper-bin",
-                &h,
-                "--test-version-wait",
-                "60",
-            ]),
-            As::Root(Some("501")),
-            "--test-version-wait needs --prefix",
-        ),
-        (
-            "--test-version-wait, user --dry-run, no --prefix",
-            v(&[
-                "install",
-                "--bundle-id",
-                ID,
-                "--helper-bin",
-                &h,
-                "--dry-run",
-                "--test-version-wait",
-                "60",
-            ]),
-            user,
-            "--test-version-wait needs --prefix",
-        ),
-        (
-            "--test-version-wait missing value",
+            "--openconnect-dir relative",
             {
                 let mut a = install(&p, &h);
-                a.push("--test-version-wait".into());
+                let i = a.iter().position(|x| x == "--openconnect-dir").unwrap();
+                a[i + 1] = "rel/bundle".into();
                 a
             },
             user,
-            "missing value for --test-version-wait",
+            "invalid --openconnect-dir",
         ),
         (
-            "repeated --test-version-wait",
+            "--openconnect-dir a symlink",
             {
                 let mut a = install(&p, &h);
-                a.extend(
-                    ["--test-version-wait", "60", "--test-version-wait", "60"].map(str::to_owned),
-                );
+                let i = a.iter().position(|x| x == "--openconnect-dir").unwrap();
+                a[i + 1] = s(&oc_link);
                 a
             },
             user,
-            "repeated option: --test-version-wait",
+            "invalid --openconnect-dir",
         ),
         (
-            "--test-version-wait on uninstall",
+            "--openconnect-dir missing dir",
+            {
+                let mut a = install(&p, &h);
+                let i = a.iter().position(|x| x == "--openconnect-dir").unwrap();
+                a[i + 1] = s(&t.join("no-such-bundle"));
+                a
+            },
+            user,
+            "invalid --openconnect-dir",
+        ),
+        (
+            "--openconnect-dir a file",
+            {
+                let mut a = install(&p, &h);
+                let i = a.iter().position(|x| x == "--openconnect-dir").unwrap();
+                a[i + 1] = s(&bin_noexec);
+                a
+            },
+            user,
+            "invalid --openconnect-dir",
+        ),
+        (
+            "--openconnect-dir on uninstall",
             v(&[
                 "uninstall",
                 "--bundle-id",
                 ID,
                 "--prefix",
                 &p,
-                "--test-version-wait",
-                "60",
+                "--openconnect-dir",
+                &o,
             ]),
             user,
-            "unknown option for uninstall: --test-version-wait",
+            "unknown option for uninstall: --openconnect-dir",
         ),
         (
-            "--test-version-wait=60",
+            "repeated --openconnect-dir",
             {
                 let mut a = install(&p, &h);
-                a.push("--test-version-wait=60".into());
+                a.extend(["--openconnect-dir".to_owned(), o.clone()]);
                 a
             },
             user,
-            "unknown option: --test-version-wait=60",
+            "repeated option: --openconnect-dir",
         ),
         (
-            "--test-version-wait before the subcommand",
+            "--test-version-wait is gone",
             {
-                let mut a = v(&["--test-version-wait", "60"]);
-                a.extend(install(&p, &h));
+                let mut a = install(&p, &h);
+                a.extend(["--test-version-wait".to_owned(), "60".to_owned()]);
                 a
             },
             user,
-            "unknown subcommand: --test-version-wait",
+            "unknown option: --test-version-wait",
         ),
         (
             "user uninstall without --prefix",
@@ -1282,19 +1265,6 @@ fn refused_inputs_exit_2_and_change_nothing() {
             "run it with sudo",
         ),
     ];
-    for (name, bad) in [
-        ("--test-version-wait 4", "4"),
-        ("--test-version-wait 121", "121"),
-        ("--test-version-wait 05", "05"),
-        ("--test-version-wait 0", "0"),
-        ("--test-version-wait abc", "abc"),
-        ("--test-version-wait empty", ""),
-        ("--test-version-wait -5", "-5"),
-    ] {
-        let mut a = install(&p, &h);
-        a.extend(["--test-version-wait".to_owned(), bad.to_owned()]);
-        cases.push((name, a, user, "invalid --test-version-wait"));
-    }
     let before = env.snapshot();
     for (name, args, who, want) in cases {
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
@@ -1310,554 +1280,139 @@ fn refused_inputs_exit_2_and_change_nothing() {
     }
 }
 
-/// T18: both copies and the vpnc-wrapper (task 025) land at the pinned paths (core's constants
-/// under the prefix), 0755, the copies with Homebrew's bytes; the fake Homebrew is left as it was.
+/// T52 (task 031): the pre-031 flat copies are removed by install and by uninstall (a file or a
+/// symlink, its target kept); a directory there is left in place with exit 1.
 #[test]
-fn install_copies_openconnect_and_vpnc_script() {
-    let env = Env::new();
-    let brew_before = snapshot(&env.brew());
-    assert_exit(&env.install(As::User), 0);
-    assert_installed_tree(&env);
-    for (path, pinned) in [
-        (env.oc_bin(), ocui_core::openconnect::paths::OPENCONNECT),
-        (env.oc_script(), ocui_core::openconnect::paths::VPNC_SCRIPT),
-        (
-            env.oc_wrapper(),
-            ocui_core::openconnect::paths::VPNC_WRAPPER,
-        ),
-    ] {
-        assert_eq!(path, env.path(pinned.trim_start_matches('/')));
-        let meta = fs::symlink_metadata(&path).unwrap();
-        assert!(meta.file_type().is_file());
-        assert_eq!(meta.permissions().mode() & 0o7777, 0o755);
-    }
-    assert_eq!(snapshot(&env.brew()), brew_before);
-    assert_eq!(env.stage_dirs(), 0, "the staging dir is removed");
-}
-
-/// T19: a symlink at the pinned openconnect path is unlinked (its target kept); a directory there
-/// is left in place with exit 1 while the other paths are still removed.
-#[test]
-fn uninstall_handles_odd_shapes_at_the_pinned_copies() {
-    let env = Env::new();
-    assert_exit(&env.install(As::User), 0);
-    let target = env.tmp.path().join("oc-target");
+fn legacy_flat_copies_are_removed() {
+    let target_dir = tempfile::tempdir().unwrap();
+    let target = target_dir.path().join("keep");
     fs::write(&target, b"keep").unwrap();
-    fs::remove_file(env.oc_bin()).unwrap();
-    symlink(&target, env.oc_bin()).unwrap();
-    assert_exit(&env.uninstall(), 0);
-    assert!(fs::symlink_metadata(env.oc_bin()).is_err());
-    assert_eq!(fs::read(&target).unwrap(), b"keep");
-
-    let env = Env::new();
-    assert_exit(&env.install(As::User), 0);
-    fs::remove_file(env.oc_script()).unwrap();
-    fs::create_dir(env.oc_script()).unwrap();
-    fs::write(env.oc_script().join("keep"), b"keep").unwrap();
-    let out = env.uninstall();
-    assert_exit(&out, 1);
-    assert!(stderr(&out).contains("is not a file"), "{}", stderr(&out));
-    assert_eq!(fs::read(env.oc_script().join("keep")).unwrap(), b"keep");
-    assert!(!env.oc_bin().exists());
-    assert!(!env.bin().exists());
-
-    // T28 (task 025): the same two shapes at the vpnc-wrapper path.
-    let env = Env::new();
-    assert_exit(&env.install(As::User), 0);
-    fs::remove_file(env.oc_wrapper()).unwrap();
-    symlink(&target, env.oc_wrapper()).unwrap();
-    assert_exit(&env.uninstall(), 0);
-    assert!(fs::symlink_metadata(env.oc_wrapper()).is_err());
-    assert_eq!(fs::read(&target).unwrap(), b"keep");
-
-    let env = Env::new();
-    assert_exit(&env.install(As::User), 0);
-    fs::remove_file(env.oc_wrapper()).unwrap();
-    fs::create_dir(env.oc_wrapper()).unwrap();
-    fs::write(env.oc_wrapper().join("keep"), b"keep").unwrap();
-    let out = env.uninstall();
-    assert_exit(&out, 1);
-    assert!(stderr(&out).contains("is not a file"), "{}", stderr(&out));
-    assert_eq!(fs::read(env.oc_wrapper().join("keep")).unwrap(), b"keep");
-    assert!(!env.oc_script().exists());
-    assert!(!env.bin().exists());
-}
-
-/// T29 (task 025, G5): the script copied with a missing, symlinked or directory
-/// `vpnc-wrapper.sh` beside it refuses install (exit 2, its message) with and without
-/// `--dry-run`, before any change: the tree unchanged, no `launchctl` or `chown` call, no
-/// staging dir.
-#[test]
-fn install_refuses_a_bad_wrapper_source() {
-    type Plant = fn(&Path);
-    let rows: [(&str, Plant); 3] = [
-        ("missing", |_| {}),
-        ("a symlink", |dir| {
-            let real = dir.join("real-wrapper.sh");
-            fs::copy(repo().join("packaging/vpnc-wrapper.sh"), &real).unwrap();
-            symlink(&real, dir.join("vpnc-wrapper.sh")).unwrap();
-        }),
-        ("a directory", |dir| {
-            fs::create_dir(dir.join("vpnc-wrapper.sh")).unwrap();
-        }),
-    ];
-    for (name, plant) in rows {
-        for dry in [false, true] {
-            let env = Env::new();
-            let dir = env.tmp.path().join("pkg");
-            fs::create_dir(&dir).unwrap();
-            fs::copy(script(), dir.join("helper-install.sh")).unwrap();
-            plant(&dir);
-            let before = env.snapshot();
-            let mut args = env.install_args();
-            if dry {
-                args.push("--dry-run".into());
-            }
-            let out = env
-                .command(As::User, &[])
-                .arg(dir.join("helper-install.sh"))
-                .args(&args)
-                .output()
-                .unwrap();
-            assert_exit(&out, 2);
-            assert!(
-                stderr(&out).contains("vpnc-wrapper missing, a symlink or not a regular file"),
-                "{name}: {}",
-                stderr(&out)
-            );
-            assert_eq!(env.snapshot(), before, "{name}");
-            assert!(env.take_launchctl().is_empty(), "{name}");
-            assert!(env.take_chown().is_empty(), "{name}");
-            assert_eq!(env.stage_dirs(), 0, "{name}");
-        }
-    }
-    // The pass side: the same copied script with a regular vpnc-wrapper.sh beside it installs.
-    let env = Env::new();
-    let dir = env.tmp.path().join("pkg");
-    fs::create_dir(&dir).unwrap();
-    fs::copy(script(), dir.join("helper-install.sh")).unwrap();
-    fs::copy(
-        repo().join("packaging/vpnc-wrapper.sh"),
-        dir.join("vpnc-wrapper.sh"),
-    )
-    .unwrap();
-    let out = env
-        .command(As::User, &[])
-        .arg(dir.join("helper-install.sh"))
-        .args(env.install_args())
-        .output()
-        .unwrap();
-    assert_exit(&out, 0);
-    assert_installed_tree(&env);
-}
-
-type Setup = Box<dyn Fn(&Env) -> Vec<(String, String)>>;
-
-/// T20: each refused openconnect / vpnc-script source exits 2 with its message, with and without
-/// `--dry-run`: the prefix tree unchanged (fake Homebrew included), no `launchctl` or `chown`
-/// call, the staging dir gone.
-#[test]
-#[allow(clippy::too_many_lines, reason = "one table row per refused source")]
-fn install_refuses_missing_or_wrong_openconnect() {
-    /// A full fake Homebrew-like tree at `dir` (bin/openconnect + etc/vpnc/vpnc-script) put first
-    /// on `PATH`; only its location differs from the valid one, which stays planted.
-    fn ahead(env: &Env, dir: &Path, path_entry: &str) -> Vec<(String, String)> {
-        plant_brew(dir);
-        vec![(
-            "PATH".into(),
-            format!(
-                "{}:{path_entry}:{}:/usr/bin:/bin",
-                env.stubs.display(),
-                env.brew().join("bin").display()
-            ),
-        )]
-    }
-    let no_path = |env: &Env| -> Vec<(String, String)> {
-        vec![(
-            "PATH".into(),
-            format!("{}:/usr/bin:/bin:/usr/sbin:/sbin", env.stubs.display()),
-        )]
+    let plant = |env: &Env| {
+        fs::create_dir_all(env.path("Library/PrivilegedHelperTools")).unwrap();
+        fs::write(env.legacy("openconnect"), b"old").unwrap();
+        fs::write(env.legacy("vpnc-script"), b"old").unwrap();
+        symlink(&target, env.legacy("vpnc-wrapper")).unwrap();
     };
-    let not_brew = "is not a Homebrew install (/opt/homebrew or /usr/local)";
-    let not_cellar = "does not resolve into";
-    let not_v9 = "is not v9.x";
-    let no_script = "vpnc-script missing or not a regular file";
-    let rows: Vec<(&str, Setup, &str)> = vec![
-        (
-            "no openconnect on PATH",
-            Box::new(no_path),
-            "openconnect not found on PATH",
-        ),
-        (
-            "prints v8.20",
-            Box::new(|e: &Env| {
-                e.fake_prints(b"OpenConnect version v8.20\n");
-                vec![]
-            }),
-            not_v9,
-        ),
-        (
-            "prints v10.0",
-            Box::new(|e: &Env| {
-                e.fake_prints(b"OpenConnect version v10.0\n");
-                vec![]
-            }),
-            not_v9,
-        ),
-        (
-            "prints nothing",
-            Box::new(|e: &Env| {
-                e.fake_prints(b"");
-                vec![]
-            }),
-            not_v9,
-        ),
-        (
-            "exits 3",
-            Box::new(|e: &Env| {
-                e.fake_runs("printf 'OpenConnect version v9.21\\n'; exit 3");
-                vec![]
-            }),
-            not_v9,
-        ),
-        (
-            "vpnc-script missing",
-            Box::new(|e: &Env| {
-                fs::remove_file(e.brew().join("etc/vpnc/vpnc-script")).unwrap();
-                vec![]
-            }),
-            no_script,
-        ),
-        (
-            "vpnc-script is a directory",
-            Box::new(|e: &Env| {
-                let p = e.brew().join("etc/vpnc/vpnc-script");
-                fs::remove_file(&p).unwrap();
-                fs::create_dir(&p).unwrap();
-                vec![]
-            }),
-            no_script,
-        ),
-        (
-            "vpnc-script symlink outside the prefix",
-            Box::new(|e: &Env| {
-                let outside = e.tmp.path().join("elsewhere");
-                fs::create_dir_all(&outside).unwrap();
-                write_exec(&outside.join("vpnc-script"), FAKE_SCRIPT.as_bytes());
-                let p = e.brew().join("etc/vpnc/vpnc-script");
-                fs::remove_file(&p).unwrap();
-                symlink(outside.join("vpnc-script"), &p).unwrap();
-                vec![]
-            }),
-            no_script,
-        ),
-        (
-            "~/bin ahead of Homebrew",
-            Box::new(|e: &Env| {
-                let home = e.tmp.path().join("home");
-                ahead(e, &home, &home.join("bin").display().to_string())
-            }),
-            not_brew,
-        ),
-        (
-            "MacPorts /opt/local",
-            Box::new(|e: &Env| {
-                let ports = e.path("opt/local");
-                ahead(e, &ports, &ports.join("bin").display().to_string())
-            }),
-            not_brew,
-        ),
-        (
-            "/tmp/x/bin",
-            Box::new(|e: &Env| {
-                let x = e.tmp.path().join("x");
-                ahead(e, &x, &x.join("bin").display().to_string())
-            }),
-            not_brew,
-        ),
-        (
-            "relative PATH entry",
-            Box::new(|e: &Env| {
-                // The script runs with the Env's tmp dir as cwd.
-                let x = e.tmp.path().join("rel");
-                let mut v = ahead(e, &x, "rel/bin");
-                v.push(("CWD".into(), e.tmp.path().display().to_string()));
-                v
-            }),
-            not_brew,
-        ),
-        (
-            "openconnect dir with a space",
-            Box::new(|e: &Env| {
-                let x = e.tmp.path().join("a b");
-                ahead(e, &x, &x.join("bin").display().to_string())
-            }),
-            not_brew,
-        ),
-        (
-            "bin/openconnect symlinked outside Cellar",
-            Box::new(|e: &Env| {
-                let outside = e.tmp.path().join("elsewhere");
-                fs::create_dir_all(&outside).unwrap();
-                write_exec(&outside.join("openconnect"), FAKE_OC.as_bytes());
-                let link = e.brew().join("bin/openconnect");
-                fs::remove_file(&link).unwrap();
-                symlink(outside.join("openconnect"), &link).unwrap();
-                vec![]
-            }),
-            not_cellar,
-        ),
-        (
-            "bin/openconnect symlinked into another Cellar formula",
-            Box::new(|e: &Env| {
-                let other = e.brew().join("Cellar/other/1/bin");
-                fs::create_dir_all(&other).unwrap();
-                write_exec(&other.join("openconnect"), FAKE_OC.as_bytes());
-                let link = e.brew().join("bin/openconnect");
-                fs::remove_file(&link).unwrap();
-                symlink("../Cellar/other/1/bin/openconnect", &link).unwrap();
-                vec![]
-            }),
-            not_cellar,
-        ),
-        (
-            "Cellar openconnect not executable",
-            Box::new(|e: &Env| {
-                fs::set_permissions(e.brew_oc(), fs::Permissions::from_mode(0o644)).unwrap();
-                vec![]
-            }),
-            not_cellar,
-        ),
-    ];
-    for (name, setup, want) in rows {
-        for dry in [false, true] {
-            let env = Env::new();
-            let extra = setup(&env);
-            let before = env.snapshot();
-            let mut args = env.install_args();
-            if dry {
-                args.push("--dry-run".into());
-            }
-            let mut cmd = env.command(As::Root(Some("501")), &[]);
-            for (k, v) in &extra {
-                if k == "CWD" {
-                    cmd.current_dir(v);
-                } else {
-                    cmd.env(k, v);
-                }
-            }
-            let start = std::time::Instant::now();
-            let out = cmd.arg(script()).args(&args).output().unwrap();
-            let label = format!("{name} (dry run {dry})");
-            assert_eq!(out.status.code(), Some(2), "{label}: {}", stderr(&out));
-            assert!(stderr(&out).contains(want), "{label}: {}", stderr(&out));
-            // Far below the 60 s `--test-version-wait`: no row waits on the version limit.
-            assert!(
-                start.elapsed() < std::time::Duration::from_secs(30),
-                "{label}: slow"
-            );
-            assert_eq!(env.snapshot(), before, "{label}: the tree changed");
-            assert!(
-                env.take_launchctl().is_empty(),
-                "{label}: launchctl was called"
-            );
-            assert!(env.take_chown().is_empty(), "{label}: chown was called");
-            assert_eq!(env.stage_dirs(), 0, "{label}: the staging dir is left");
-        }
-    }
-}
-
-/// Kills the `sleep 3600` a timed-out fake forked, when the test ends (also on a failed assert).
-struct KillOnDrop(PathBuf);
-
-impl Drop for KillOnDrop {
-    fn drop(&mut self) {
-        if let Some(pid) = fs::read_to_string(&self.0)
-            .ok()
-            .and_then(|t| t.trim().parse::<i32>().ok())
-        {
-            let _ = nix::sys::signal::kill(
-                nix::unistd::Pid::from_raw(pid),
-                nix::sys::signal::Signal::SIGKILL,
-            );
-        }
-    }
-}
-
-/// §13.7 (task 005.01): with the script's own 5 s limit, a `--version` that blocks is refused at
-/// the limit (exit 2, "did not finish within 5 s", ≥ 5 s and < 30 s), changes nothing, and the
-/// fake (one pid through `env -i` and `exec`) is killed and reaped. The "forks a child" row: the
-/// refusal still comes at the limit; the child is not killed by the script (known limit) and the
-/// test kills it. Both under `--dry-run` too. The hold (3600 s) can't end inside any load.
-#[test]
-fn install_version_deadline_refuses_and_kills_the_fake() {
-    for forks in [false, true] {
-        for dry in [false, true] {
-            let env = Env::new();
-            let vpid = env.tmp.path().join("vpid");
-            let gpid = env.tmp.path().join("gpid");
-            let _guard = KillOnDrop(gpid.clone());
-            let child = if forks {
-                format!("/bin/sleep 3600 & echo $! > '{}'; ", gpid.display())
-            } else {
-                String::new()
-            };
-            env.fake_runs(&format!(
-                "echo $$ > '{}'; {child}printf 'OpenConnect version v9.21\\n'; exec /bin/sleep 3600",
-                vpid.display()
-            ));
-            let before = env.snapshot();
-            let mut args = env.install_args_default_wait();
-            if dry {
-                args.push("--dry-run".into());
-            }
-            let args: Vec<&str> = args.iter().map(String::as_str).collect();
-            let label = format!("forks {forks}, dry run {dry}");
-            let start = std::time::Instant::now();
-            let out = env.run(&args, As::User, &[]);
-            let took = start.elapsed();
-            assert_eq!(out.status.code(), Some(2), "{label}: {}", stderr(&out));
-            assert!(
-                stderr(&out).contains("did not finish within 5 s"),
-                "{label}: {}",
-                stderr(&out)
-            );
-            assert!(
-                took >= std::time::Duration::from_secs(5),
-                "{label}: {took:?}"
-            );
-            assert!(
-                took < std::time::Duration::from_secs(30),
-                "{label}: {took:?}"
-            );
-            assert_eq!(env.snapshot(), before, "{label}: the tree changed");
-            assert!(
-                env.take_launchctl().is_empty(),
-                "{label}: launchctl was called"
-            );
-            assert_eq!(env.stage_dirs(), 0, "{label}: the staging dir is left");
-            let pid: i32 = fs::read_to_string(&vpid).unwrap().trim().parse().unwrap();
-            assert_eq!(
-                nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid), None),
-                Err(nix::errno::Errno::ESRCH),
-                "{label}: the timed-out fake {pid} still runs"
-            );
-        }
-    }
-}
-
-/// T9 (task 005.01): a `--version` that takes 7 s (past the script's own 5 s limit) installs
-/// under [`Env::install_args`]'s 60 s `--test-version-wait`. Red without it: exit 2 "did not
-/// finish within 5 s".
-#[test]
-fn slow_version_within_test_wait_installs() {
     let env = Env::new();
-    env.fake_runs("/bin/sleep 7; printf 'OpenConnect version v9.21\\n'");
+    plant(&env);
     assert_exit(&env.install(As::User), 0);
-    assert_installed_tree(&env);
+    for n in ["openconnect", "vpnc-script", "vpnc-wrapper"] {
+        assert!(fs::symlink_metadata(env.legacy(n)).is_err(), "{n}");
+    }
+    assert_eq!(fs::read(&target).unwrap(), b"keep");
+
+    let env = Env::new();
+    assert_exit(&env.install(As::User), 0);
+    plant(&env);
+    assert_exit(&env.uninstall(), 0);
+    for n in ["openconnect", "vpnc-script", "vpnc-wrapper"] {
+        assert!(fs::symlink_metadata(env.legacy(n)).is_err(), "{n}");
+    }
+    assert_eq!(fs::read(&target).unwrap(), b"keep");
+
+    let env = Env::new();
+    fs::create_dir_all(env.legacy("openconnect")).unwrap();
+    let out = env.install(As::User);
+    assert_exit(&out, 1);
+    assert!(env.legacy("openconnect").is_dir());
+    assert!(!env.state().exists(), "not bootstrapped");
 }
 
-/// T7 (task 005.01): `--test-version-wait` accepts both ends, 5 and 120, with `--prefix`.
+/// T53 (task 031): uninstall removes `<id>/openconnect`, a leftover `.new` and `.old`, then the
+/// empty `<id>/`; `<id>/` a symlink is unlinked with its target kept; `<id>/` holding anything
+/// else is left in place (exit 1).
 #[test]
-fn test_version_wait_bounds() {
-    for wait in ["5", "120"] {
-        let env = Env::new();
-        let mut args = env.install_args_default_wait();
-        args.extend(["--test-version-wait".to_owned(), wait.to_owned()]);
-        let args: Vec<&str> = args.iter().map(String::as_str).collect();
-        assert_exit(&env.run(&args, As::User, &[]), 0);
-        assert_installed_tree(&env);
-    }
+fn uninstall_removes_the_copy_dir() {
+    let env = Env::new();
+    assert_exit(&env.install(As::User), 0);
+    fs::create_dir(env.oc_root().join("openconnect.new")).unwrap();
+    fs::write(env.oc_root().join("openconnect.old"), b"x").unwrap();
+    let target_dir = tempfile::tempdir().unwrap();
+    let target = target_dir.path().join("keep");
+    fs::write(&target, b"keep").unwrap();
+    symlink(&target, env.copy().join("lib/link.dylib")).unwrap();
+    assert_exit(&env.uninstall(), 0);
+    assert!(fs::symlink_metadata(env.oc_root()).is_err());
+    assert_eq!(fs::read(&target).unwrap(), b"keep");
+
+    let env = Env::new();
+    fs::create_dir_all(env.path("Library/PrivilegedHelperTools")).unwrap();
+    let elsewhere = env.tmp.path().join("elsewhere");
+    fs::create_dir(&elsewhere).unwrap();
+    fs::write(elsewhere.join("keep"), b"keep").unwrap();
+    symlink(&elsewhere, env.oc_root()).unwrap();
+    assert_exit(&env.uninstall(), 0);
+    assert!(fs::symlink_metadata(env.oc_root()).is_err());
+    assert_eq!(fs::read(elsewhere.join("keep")).unwrap(), b"keep");
+
+    let env = Env::new();
+    assert_exit(&env.install(As::User), 0);
+    fs::write(env.oc_root().join("other"), b"other").unwrap();
+    let out = env.uninstall();
+    assert_exit(&out, 1);
+    assert!(stderr(&out).contains("left in place"), "{}", stderr(&out));
+    assert!(!env.copy().exists());
+    assert_eq!(fs::read(env.oc_root().join("other")).unwrap(), b"other");
+    assert!(!env.bin().exists());
 }
 
-/// T21: the script's first-line rule matches `ocui_core::openconnect::version` on the shared
-/// table, plus the flood and 4096-byte boundary rows.
+/// T40c / T51 (task 031): install runs the installed Helper's `--install-openconnect` with an
+/// `env -i PATH=/usr/bin:/bin` environment after the Helper copy and before `launchctl
+/// bootstrap`; its failure exits 1 and nothing is bootstrapped.
 #[test]
-fn version_rule_matches_core() {
-    fn line_of(len: usize) -> Vec<u8> {
-        let mut v = b"OpenConnect version v9.21 ".to_vec();
-        v.resize(len, b'x');
-        v
-    }
-    let mut rows: Vec<(Vec<u8>, bool)> = ocui_test_support::OPENCONNECT_VERSION_SHAPES
-        .iter()
-        .map(|(out, want)| (out.to_vec(), want.is_some()))
-        .collect();
-    let mut tail = b"OpenConnect version v9.21\n".to_vec();
-    tail.resize(1 << 20, b'x');
-    rows.push((tail, true));
-    rows.push((vec![b'x'; 8192], false));
-    let mut l4095 = line_of(4095);
-    l4095.push(b'\n');
-    rows.push((l4095, true));
-    rows.push((line_of(4096), true));
-    let mut l4096n = line_of(4096);
-    l4096n.push(b'\n');
-    rows.push((l4096n, false));
-    rows.push((line_of(4097), false));
-    for (out, ok) in rows {
-        let env = Env::new();
-        env.fake_prints(&out);
-        let mut args = env.install_args();
-        args.push("--dry-run".into());
-        let args: Vec<&str> = args.iter().map(String::as_str).collect();
-        let res = env.run(&args, As::User, &[]);
-        let shown = String::from_utf8_lossy(&out[..out.len().min(60)]).into_owned();
-        assert_eq!(
-            res.status.code(),
-            Some(if ok { 0 } else { 2 }),
-            "{shown:?} ({} bytes): {}",
-            out.len(),
-            stderr(&res)
+fn install_calls_helper_install_openconnect() {
+    let env = Env::new();
+    let log = env.tmp.path().join("helper-stub.log");
+    let stub = format!(
+        "#!/bin/bash\nprintf '%s\\n' \"$*\" > '{0}'\n/usr/bin/env >> '{0}'\n[ -e '{1}' ] && echo bootstrapped-before >> '{0}'\nexit ${{STUB_HELPER_EXIT:-0}}\n",
+        log.display(),
+        env.state().display()
+    );
+    write_exec(&env.helper, stub.as_bytes());
+    assert_exit(&env.install(As::User), 0);
+    let text = fs::read_to_string(&log).unwrap();
+    let mut lines = text.lines();
+    assert_eq!(
+        lines.next().unwrap(),
+        format!(
+            "--install-openconnect {} --test-install-root {}",
+            env.bundle.display(),
+            env.prefix.display()
+        )
+    );
+    let rest: Vec<&str> = lines.collect();
+    assert!(rest.contains(&"PATH=/usr/bin:/bin"), "{text}");
+    for l in &rest {
+        let name = l.split('=').next().unwrap();
+        assert!(
+            matches!(name, "PATH" | "PWD" | "SHLVL" | "_" | "OLDPWD"),
+            "{l}: {text}"
         );
     }
-}
+    assert!(env.state().exists(), "bootstrapped after");
 
-/// T22 (§8 Intel Mac): a Homebrew at `/usr/local` (and none at `/opt/homebrew`) is used.
-#[test]
-fn install_resolves_a_usr_local_layout() {
     let env = Env::new();
-    fs::remove_dir_all(env.brew()).unwrap();
-    let local = env.path("usr/local");
-    plant_brew(&local);
-    write_exec(
-        &local.join(CELLAR_BIN).join("openconnect"),
-        b"#!/bin/bash\nprintf 'OpenConnect version v9.12 intel\\n'\n",
+    let stub = "#!/bin/bash\necho 'helper: source layout refused' >&2\nexit 1\n";
+    write_exec(&env.helper, stub.as_bytes());
+    env.take_launchctl();
+    let out = env.install(As::User);
+    assert_exit(&out, 1);
+    assert!(
+        stderr(&out).contains("--install-openconnect failed"),
+        "{}",
+        stderr(&out)
     );
-    let path = format!(
-        "{}:{}:/usr/bin:/bin",
-        env.stubs.display(),
-        local.join("bin").display()
-    );
-    let args = env.install_args();
-    let args: Vec<&str> = args.iter().map(String::as_str).collect();
-    assert_exit(&env.run(&args, As::User, &[("PATH", &path)]), 0);
-    assert_eq!(
-        fs::read(env.oc_bin()).unwrap(),
-        fs::read(local.join(CELLAR_BIN).join("openconnect")).unwrap()
-    );
-    assert_eq!(fs::read(env.oc_script()).unwrap(), FAKE_SCRIPT.as_bytes());
-}
-
-/// T23: a reinstall copies the new Homebrew build; a refused one leaves the pinned copy as it was.
-#[test]
-fn reinstall_replaces_the_pinned_copy() {
-    let env = Env::new();
-    assert_exit(&env.install(As::User), 0);
-    env.fake_runs("printf 'OpenConnect version v9.22\\n' # upgraded");
-    assert_exit(&env.install(As::User), 0);
-    let upgraded = fs::read(env.brew_oc()).unwrap();
-    assert_eq!(fs::read(env.oc_bin()).unwrap(), upgraded);
-    env.fake_runs("printf 'OpenConnect version v8.20\\n'");
-    assert_exit(&env.install(As::User), 2);
-    assert_eq!(
-        fs::read(env.oc_bin()).unwrap(),
-        upgraded,
-        "kept after a refusal"
+    assert!(!env.state().exists(), "not bootstrapped");
+    assert!(
+        !env.take_launchctl()
+            .iter()
+            .any(|c| c.starts_with("bootstrap")),
+        "no bootstrap"
     );
 }
 
-/// `make helper-install` builds only the Helper (no bundle) and runs the script under sudo.
+/// `make helper-install` builds only the Helper (no app bundle), bundles openconnect (task 031)
+/// and runs the script under sudo with `--openconnect-dir`.
 #[test]
 fn make_helper_install_builds_only_the_helper() {
     let out = Command::new("make")
@@ -1880,7 +1435,22 @@ fn make_helper_install_builds_only_the_helper() {
         ),
         "{text}"
     );
-    for absent in ["bundle.sh", "codesign", "make bundle"] {
+    assert!(
+        text.contains(
+            "bash packaging/bundle-openconnect.sh --out target/release/openconnect-bundle"
+        ),
+        "{text}"
+    );
+    assert!(
+        text.contains("/target/release/openconnect-bundle\"\n"),
+        "{text}"
+    );
+    for absent in [
+        "packaging/bundle.sh",
+        "codesign",
+        "make bundle\n",
+        "make -s bundle\n",
+    ] {
         assert!(!text.contains(absent), "{absent}: {text}");
     }
 }
@@ -1920,8 +1490,8 @@ type AclPlant = fn(&Env);
 
 /// F1 (round 2): no path install writes carries an ACL entry, whichever ACL the tree had before:
 /// inheritable ACLs on the existing parents, on the dir above a parent install creates, on the
-/// Homebrew sources, or on the pinned copies of an earlier install. Existing parents are left as
-/// they were.
+/// bundled sources, or on the copy of an earlier install. Existing parents are left as they
+/// were.
 #[test]
 fn install_leaves_no_acl_on_any_path_it_writes() {
     let parents = |env: &Env| {
@@ -1958,18 +1528,15 @@ fn install_leaves_no_acl_on_any_path_it_writes() {
             false,
         ),
         (
-            "ACL on the Homebrew sources",
+            "ACL on the bundled sources",
             |env| {
-                add_acl(&env.brew_oc(), "everyone allow write");
-                add_acl(
-                    &env.brew().join("etc/vpnc/vpnc-script"),
-                    "everyone allow write",
-                );
+                add_acl(&env.bundle.join("bin/openconnect"), "everyone allow write");
+                add_acl(&env.bundle.join("etc/vpnc-script"), "everyone allow write");
             },
             false,
         ),
         (
-            "ACL on the pinned copies of an earlier install",
+            "ACL on the copy of an earlier install",
             |env| {
                 assert_exit(&env.install(As::User), 0);
                 for p in [
@@ -1993,9 +1560,12 @@ fn install_leaves_no_acl_on_any_path_it_writes() {
         assert_installed_tree(&env);
         for p in [
             env.bin(),
+            env.oc_root(),
+            env.copy(),
             env.oc_bin(),
             env.oc_script(),
             env.oc_wrapper(),
+            env.copy().join("manifest.sha256"),
             env.plist(),
             env.path(&format!("Library/Logs/{ID}")),
         ] {

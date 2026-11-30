@@ -1,6 +1,7 @@
-//! The pin rule: what a pinned file (the openconnect copy, the vpnc-script copy or the
-//! vpnc-wrapper, task 025) and its parent
-//! directory must be before the root Helper runs anything.
+//! The pin rule: what a pinned file and its parent directory must be before it runs. Since task
+//! 031 its one user is the Agent's SSO sign-in (task 020), on the root-owned copy's
+//! `bin/openconnect` and `bin/`; the root Helper checks the whole copy against its manifest
+//! instead (`copy`).
 //!
 //! Passes only (closed list): the file is [`FileKind::Regular`], owned by the root uid, with no
 //! group or world write bit (`mode & 0o022 == 0`) and no extended ACL ([`FileMeta::acl`] is

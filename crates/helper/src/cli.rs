@@ -28,7 +28,9 @@ pub fn version_text_for(policy: SignaturePolicy) -> String {
     format!("{} (team-id {team})", env!("CARGO_PKG_VERSION"))
 }
 
-/// `helper` flags (closed list; none changes the peer checks).
+/// `helper` flags (closed list; none changes the peer checks). `--install-openconnect` (task 031)
+/// selects the one-shot install mode instead of the daemon; through [`Cli::parse_checked`] it
+/// accepts beside it only the flags of [`INSTALL_MODE_FLAGS`].
 #[derive(Debug, Clone, Parser)]
 #[command(
     name = "helper",
@@ -36,6 +38,20 @@ pub fn version_text_for(policy: SignaturePolicy) -> String {
     about = "OpenConnect UI Helper: answers the Agent over its XPC Mach service (and, dev builds, a Unix socket)"
 )]
 pub struct Cli {
+    /// One-shot install (task 031, root only): copy the bundled openconnect tree at this absolute
+    /// directory into the root-owned copy `/Library/PrivilegedHelperTools/<bundle id>/openconnect/`
+    /// with its `manifest.sha256`, then exit (0 installed, 1 refused or failed, 2 usage or not
+    /// root). No socket is bound and no log is written.
+    #[arg(long, value_parser = absolute_path)]
+    pub install_openconnect: Option<std::path::PathBuf>,
+
+    /// Debug builds only (test-only, task 031): with `--install-openconnect`, install under
+    /// `<dir>/Library/PrivilegedHelperTools/<bundle id>/openconnect` with the Helper's own euid and
+    /// egid as the owner, without root. Absent from release builds.
+    #[cfg(debug_assertions)]
+    #[arg(long, hide = true, value_parser = absolute_path, requires = "install_openconnect")]
+    pub test_install_root: Option<std::path::PathBuf>,
+
     /// Dev builds only (a team-id build refuses it, exit 1): serve only this socket path (absolute,
     /// at most 103 bytes) instead of the XPC Mach service and the default socket
     /// /var/run/<bundle id>/helper.sock, whose directory the Helper creates or checks at start
@@ -52,11 +68,12 @@ pub struct Cli {
     #[arg(long, hide = true, default_value_t = DEFAULT_READ_TIMEOUT_MS, value_parser = clap::value_parser!(u64).range(50..=60_000))]
     pub read_timeout_ms: u64,
 
-    /// Debug builds only (test-only): verify `<dir>/openconnect`, `<dir>/vpnc-script` and
-    /// `<dir>/vpnc-wrapper` instead of the production pins, with the Helper's own euid as the
-    /// required owner. Absent from release builds.
+    /// Debug builds only (test-only): check `<dir>` as the openconnect copy root (task 031: its
+    /// manifest, `bin/`, `etc/`, `lib/`) instead of the production copy, with the Helper's own
+    /// euid and egid as the required owner; the directories above `<dir>` are not checked. Absent
+    /// from release builds.
     #[cfg(debug_assertions)]
-    #[arg(long, hide = true, value_parser = absolute_dir)]
+    #[arg(long, hide = true, value_parser = absolute_dir, conflicts_with = "install_openconnect")]
     pub test_openconnect_dir: Option<std::path::PathBuf>,
 
     /// Debug builds only (test-only): the `--version` deadline, in seconds (5..=120), that
@@ -75,7 +92,7 @@ pub struct Cli {
     /// `<dir>/sysctl` and keeps its state file in `<dir>/state`, with the Helper's own euid as
     /// the required owner and a 20 s operation budget. Absent from release builds.
     #[cfg(debug_assertions)]
-    #[arg(long, hide = true, value_parser = absolute_dir)]
+    #[arg(long, hide = true, value_parser = absolute_dir, conflicts_with = "install_openconnect")]
     pub test_killswitch_dir: Option<std::path::PathBuf>,
 
     /// Debug builds only (test-only, task 030.01): serve XPC on this Mach service name (1 to 128
@@ -109,6 +126,16 @@ fn absolute_dir(s: &str) -> Result<std::path::PathBuf, String> {
     }
 }
 
+/// `--install-openconnect`'s and `--test-install-root`'s parser: an absolute path.
+fn absolute_path(s: &str) -> Result<std::path::PathBuf, String> {
+    let p = std::path::PathBuf::from(s);
+    if p.is_absolute() {
+        Ok(p)
+    } else {
+        Err("must be an absolute path".to_owned())
+    }
+}
+
 /// The longest `--test-peer-requirement`, in bytes.
 #[cfg(debug_assertions)]
 pub const MAX_TEST_REQUIREMENT: usize = 1024;
@@ -127,7 +154,66 @@ fn log_level_parser() -> impl TypedValueParser<Value = LogLevel> {
     PossibleValuesParser::new(LOG_LEVEL_NAMES).try_map(|s| s.parse::<LogLevel>())
 }
 
+/// The arguments `--install-openconnect` accepts beside itself (closed list, task 031 round 3):
+/// any other argument of the command given on the command line is refused (exit 2).
+pub const INSTALL_MODE_FLAGS: [&str; 2] = ["install_openconnect", "test_install_root"];
+
+/// With `install_openconnect` given on the command line, refuses (`ArgumentConflict`, exit 2)
+/// every other argument of `cmd` whose value came from the command line and that is not in
+/// [`INSTALL_MODE_FLAGS`]; defaults are not counted.
+///
+/// # Errors
+/// The conflict, naming both flags.
+pub fn install_mode_conflict(
+    cmd: &mut clap::Command,
+    m: &clap::ArgMatches,
+) -> Result<(), clap::Error> {
+    use clap::parser::ValueSource;
+    if m.value_source("install_openconnect") != Some(ValueSource::CommandLine) {
+        return Ok(());
+    }
+    let given: Vec<String> = cmd
+        .get_arguments()
+        .filter(|a| !INSTALL_MODE_FLAGS.contains(&a.get_id().as_str()))
+        .filter(|a| m.value_source(a.get_id().as_str()) == Some(ValueSource::CommandLine))
+        .map(|a| a.get_long().unwrap_or(a.get_id().as_str()).to_owned())
+        .collect();
+    match given.first() {
+        None => Ok(()),
+        Some(flag) => Err(cmd.error(
+            clap::error::ErrorKind::ArgumentConflict,
+            format!("--install-openconnect cannot be used with --{flag}"),
+        )),
+    }
+}
+
 impl Cli {
+    /// Parses `std::env::args_os()` as [`Cli::try_parse_checked_from`] does; on an error prints
+    /// clap's message and exits (2 for a usage error).
+    #[must_use]
+    pub fn parse_checked() -> Self {
+        // argv[0] decides nothing: clap reads it only as the program name in its messages.
+        // nosemgrep: rust.lang.security.args-os.args-os
+        Self::try_parse_checked_from(std::env::args_os()).unwrap_or_else(|e| e.exit())
+    }
+
+    /// Parses `argv` (clap's checks), then refuses with [`install_mode_conflict`] any argument
+    /// beside `--install-openconnect` outside [`INSTALL_MODE_FLAGS`].
+    ///
+    /// # Errors
+    /// clap's parse error or the conflict (exit code 2).
+    pub fn try_parse_checked_from<I, T>(argv: I) -> Result<Self, clap::Error>
+    where
+        I: IntoIterator<Item = T>,
+        T: Into<std::ffi::OsString> + Clone,
+    {
+        use clap::{CommandFactory, FromArgMatches};
+        let mut cmd = Self::command();
+        let m = cmd.try_get_matches_from_mut(argv)?;
+        install_mode_conflict(&mut cmd, &m)?;
+        Self::from_arg_matches(&m).map_err(|e| e.format(&mut cmd))
+    }
+
     /// The socket path: the flag, else the production path.
     #[must_use]
     pub fn socket(&self) -> SocketPath {
@@ -167,11 +253,18 @@ mod tests {
     /// (exit 2) in a release build (`cargo test --release -p helper --lib cli::`).
     #[test]
     fn test_flags_exist_only_in_debug_builds() {
-        let rows: [&[&str]; 5] = [
+        let rows: [&[&str]; 6] = [
             &["helper", "--test-openconnect-dir", "/tmp/p"],
             &["helper", "--test-killswitch-dir", "/tmp/k"],
             &["helper", "--test-mach-service", "a.b"],
             &["helper", "--test-peer-requirement", "identifier \"x\""],
+            &[
+                "helper",
+                "--install-openconnect",
+                "/tmp/src",
+                "--test-install-root",
+                "/tmp/r",
+            ],
             &[
                 "helper",
                 "--test-openconnect-dir",
@@ -265,6 +358,7 @@ mod tests {
         let mut want = vec![
             "allowed_uid",
             "help",
+            "install_openconnect",
             "log_level",
             "read_timeout_ms",
             "socket",
@@ -272,6 +366,7 @@ mod tests {
         ];
         if cfg!(debug_assertions) {
             want.extend([
+                "test_install_root",
                 "test_killswitch_dir",
                 "test_mach_service",
                 "test_openconnect_dir",
@@ -300,6 +395,154 @@ mod tests {
             Cli::try_parse_from(["helper"]).unwrap().test_killswitch_dir,
             None
         );
+    }
+
+    /// T44 (task 031): `--install-openconnect` takes an absolute path, conflicts with every
+    /// other flag but `--test-install-root`, and `--test-install-root` needs it (debug builds).
+    #[test]
+    fn install_flag_parse() {
+        let cli =
+            Cli::try_parse_checked_from(["helper", "--install-openconnect", "/tmp/src"]).unwrap();
+        assert_eq!(
+            cli.install_openconnect,
+            Some(std::path::PathBuf::from("/tmp/src"))
+        );
+        assert_eq!(
+            Cli::try_parse_from(["helper"]).unwrap().install_openconnect,
+            None
+        );
+        let rows: Vec<Vec<&str>> = vec![
+            vec!["--install-openconnect", "rel/path"],
+            vec!["--install-openconnect", ""],
+            vec!["--install-openconnect", "/s", "--allowed-uid", "501"],
+            vec!["--install-openconnect", "/s", "--socket", "/tmp/x.sock"],
+            vec!["--install-openconnect", "/s", "--read-timeout-ms", "100"],
+            vec!["--install-openconnect", "/s", "--log-level", "info"],
+        ];
+        for extra in rows {
+            let mut argv = vec!["helper"];
+            argv.extend(&extra);
+            let err = Cli::try_parse_checked_from(&argv).unwrap_err();
+            assert_eq!(err.exit_code(), 2, "{argv:?}");
+        }
+        // The daemon still parses with any of them.
+        assert!(Cli::try_parse_checked_from(["helper", "--log-level", "info"]).is_ok());
+    }
+
+    /// T44b (task 031 round 3): the default branch of [`install_mode_conflict`] refuses an
+    /// argument it was never told about, on a command defined here.
+    #[test]
+    fn install_mode_conflict_refuses_unlisted_arguments() {
+        use clap::{Arg, Command};
+        let mut cmd = Command::new("t")
+            .arg(Arg::new("install_openconnect").long("install-openconnect"))
+            .arg(Arg::new("test_install_root").long("test-install-root"))
+            .arg(Arg::new("ocui_test_defined").long("ocui-test-defined"))
+            .arg(Arg::new("defaulted").long("defaulted").default_value("x"));
+        let parse = |cmd: &mut Command, argv: &[&str]| {
+            let m = cmd.clone().try_get_matches_from(argv).unwrap();
+            install_mode_conflict(cmd, &m)
+        };
+        let err = parse(
+            &mut cmd,
+            &[
+                "t",
+                "--install-openconnect",
+                "/s",
+                "--ocui-test-defined",
+                "v",
+            ],
+        )
+        .unwrap_err();
+        assert_eq!(err.kind(), clap::error::ErrorKind::ArgumentConflict);
+        assert_eq!(err.exit_code(), 2);
+        assert!(
+            err.to_string()
+                .contains("--install-openconnect cannot be used with --ocui-test-defined"),
+            "{err}"
+        );
+        // Listed flags, defaults, and the flag's absence pass.
+        parse(
+            &mut cmd,
+            &[
+                "t",
+                "--install-openconnect",
+                "/s",
+                "--test-install-root",
+                "/r",
+            ],
+        )
+        .unwrap();
+        parse(&mut cmd, &["t", "--install-openconnect", "/s"]).unwrap();
+        parse(&mut cmd, &["t", "--ocui-test-defined", "v"]).unwrap();
+    }
+
+    /// T44 (task 031): the debug-only rows.
+    #[cfg(debug_assertions)]
+    #[test]
+    fn install_flag_parse_debug_rows() {
+        let ok = Cli::try_parse_checked_from([
+            "helper",
+            "--install-openconnect",
+            "/s",
+            "--test-install-root",
+            "/r",
+        ])
+        .unwrap();
+        assert_eq!(ok.test_install_root, Some(std::path::PathBuf::from("/r")));
+        let rows: [&[&str]; 7] = [
+            &["helper", "--test-install-root", "/r"],
+            &[
+                "helper",
+                "--install-openconnect",
+                "/s",
+                "--test-install-root",
+                "r",
+            ],
+            &[
+                "helper",
+                "--install-openconnect",
+                "/s",
+                "--test-openconnect-dir",
+                "/p",
+            ],
+            &[
+                "helper",
+                "--install-openconnect",
+                "/s",
+                "--test-killswitch-dir",
+                "/k",
+            ],
+            // Review round 2 F2.
+            &[
+                "helper",
+                "--install-openconnect",
+                "/s",
+                "--test-mach-service",
+                "a.b",
+            ],
+            &[
+                "helper",
+                "--install-openconnect",
+                "/s",
+                "--test-peer-requirement",
+                "identifier \"x\"",
+            ],
+            &[
+                "helper",
+                "--install-openconnect",
+                "/s",
+                "--test-version-deadline-secs",
+                "5",
+            ],
+        ];
+        for argv in rows {
+            assert_eq!(
+                Cli::try_parse_checked_from(argv).unwrap_err().exit_code(),
+                2,
+                "{argv:?}"
+            );
+        }
     }
 
     /// T42: the two XPC test flags' values, both sides of each bound (debug builds).

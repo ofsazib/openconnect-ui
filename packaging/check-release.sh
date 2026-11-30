@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# Checks a release DMG (or, before any upload, the signed app). Every item that applies runs (items 5–10, 13 and 14 need the mounted DMG and are skipped when it does not mount); each failure is
+# Checks a release DMG (or, before any upload, the signed app). Every item that applies runs (items 5–10 and 13–15 need the mounted DMG and are skipped when it does not mount); each failure is
 # named on stderr as `check-release: <item>`.
 #
 # usage: bash packaging/check-release.sh <adhoc|release> <dmg> <bundle id> <version> <build>
 #        bash packaging/check-release.sh <adhoc|release> --app <app> <bundle id> <version> <build>
-# Items (closed list; the --app form runs 1, 6–9, 13 and 14 on <app>, with no mount and no network):
+# Items (closed list; the --app form runs 1, 6–9 and 13–15 on <app>, with no mount and no network):
 #   1  usage (exit 2)
 #   2  the DMG is named OpenConnect-UI-<version>-adhoc.dmg (adhoc) / OpenConnect-UI-<version>.dmg
 #   3  `codesign --verify --strict` of the DMG; release: its signature is not ad-hoc and its first
@@ -25,6 +25,16 @@
 #      no other code file is `<id>` or `<id>.cli`
 #   14 Helper team id: `Contents/MacOS/helper --version` is exactly `helper <version> (team-id <T>)`;
 #      release: `T` is 10 of A-Z0-9 and equals the app's TeamIdentifier; adhoc: `T` is `none`
+#   15 bundled openconnect (task 031, packaging/lib.sh check_bundled_openconnect):
+#      Contents/Helpers/openconnect has bin/openconnect, etc/vpnc-script, etc/vpnc-wrapper; its load
+#      graph stays inside it; its loader / exec imports are in packaging/bundled-imports.txt;
+#      every run holding a `/` in any section of a bundled Mach-O (split at bytes outside
+#      0x20-0x7e) is a `keep` row of packaging/bundled-paths.txt or, as a whole, /System/ocui-none
+#      or a lib.sh system_path (under /usr/lib/ or /System/Library/Frameworks/); anything else
+#      fails, a `patch` row's string left in place included;
+#      bin/openconnect's entitlements are exactly disable-library-validation and no other file
+#      there has any; Contents/Resources/THIRD-PARTY.md has the written offer and a row per file.
+#      Warnings, not failures: archs differ from the Agent's; a minos above LSMinimumSystemVersion.
 # Exit: 0 all pass (prints `check-release: ok`); 1 any fails; 2 usage.
 set -uo pipefail
 PACKAGING_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)

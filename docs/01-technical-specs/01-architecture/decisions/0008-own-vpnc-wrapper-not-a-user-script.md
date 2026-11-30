@@ -11,8 +11,8 @@ run as root with the user's choice of code.
 
 ## Decision
 
-`--script=` is always the root-owned `/Library/PrivilegedHelperTools/<bundle id>.vpnc-wrapper`
-(`packaging/vpnc-wrapper.sh`, installed and verified like the pinned openconnect copy, task 025);
+`--script=` is always the root-owned `/Library/PrivilegedHelperTools/<bundle id>/openconnect/etc/vpnc-wrapper`
+(`packaging/vpnc-wrapper.sh`, installed and checked against the copy's manifest, tasks 025, 031);
 a Profile carries only validated routing (`server` / `only` mode, `include` and `extra` CIDR
 lists), which the Helper passes as `OCUI_*` variables and the wrapper re-validates before it runs
 the pinned vpnc-script. Rejected: a per-Profile script path and `vpn-slice`.

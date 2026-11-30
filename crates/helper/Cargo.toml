@@ -25,9 +25,11 @@ exacl.workspace = true
 thiserror.workspace = true
 # socket: getsockopt(LOCAL_PEERTOKEN) for the peer's audit token (task 030); net: getifaddrs for
 # the kill switch's local subnets (task 032).
-nix = { workspace = true, features = ["socket", "net"] }
+nix = { workspace = true, features = ["socket", "net", "dir"] }
 # The peer signature check (task 030): SecCode / SecRequirement (os::macos::code_signing).
 security-framework.workspace = true
+# The openconnect copy check and install (task 031): SHA-256 of each file.
+sha2.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 

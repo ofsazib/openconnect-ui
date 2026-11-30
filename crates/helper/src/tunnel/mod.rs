@@ -139,7 +139,8 @@ impl fmt::Debug for TunnelConfig {
 }
 
 impl TunnelConfig {
-    /// The production pins (`/Library/PrivilegedHelperTools/…`, owner root) and 10 s / 5 s.
+    /// The production copy (`/Library/PrivilegedHelperTools/<bundle id>/openconnect/`, owner
+    /// root:wheel; task 031) and 10 s / 5 s.
     #[must_use]
     pub fn production() -> Self {
         Self::new(

@@ -7,7 +7,8 @@
 //! --protocol=<p>  --user=<username>  [--authgroup=<g>]
 //! (--passwd-on-stdin --printcookie | --cookie-on-stdin --non-inter | --non-inter, for AuthInput::None)
 //! [--servercert=<the Profile's pin>] | --servercert=<PROBE_PIN> (AuthInput::None)
-//! [--reconnect-timeout=<n>]  --script=<pinned vpnc-wrapper>  --  <server URL>
+//! [--reconnect-timeout=<n>]  --external-browser=/usr/bin/false  --script=<pinned vpnc-wrapper>
+//! --  <server URL>
 //! ```
 //!
 //! Each value is joined to its flag in one token (`--user=<v>`), so a value can't become a
@@ -22,9 +23,14 @@
 //! `--script=` is the constant [`VPNC_WRAPPER`] and nothing else (task 025): the wrapper reads the
 //! Profile's routing and DNS (task 026) from the `OCUI_*` environment the Helper sets, then runs
 //! the pinned vpnc-script; no Profile field reaches that token.
+//! `--external-browser=` is the constant [`EXTERNAL_BROWSER`] (`/usr/bin/false`) in every argv
+//! (task 031, human ruling): openconnect 9.21 spawns its external browser (compiled-in default
+//! `/usr/bin/open`) with a server-chosen URL when the gateway asks for `sso-v2-browser-mode`
+//! `external`; with this token the root Helper's openconnect spawns `/usr/bin/false` instead, so
+//! an external-browser SSO through the Helper fails (Known limit 17 of task 031).
 //!
 //! [`build_with_resolve`] (task 032, kill switch) adds one token before `--script=`:
-//! `--resolve=<host>:<address>`, only when the server URL's host is a DNS name and an address
+//! `--resolve=<host>:<address>` (before `--external-browser=`), only when the server URL's host is a DNS name and an address
 //! is given (the first gateway the kill switch passes; DNS is blocked while it is on). The host
 //! is the validated server-URL host and the address a typed `IpAddr`.
 
@@ -59,6 +65,10 @@ impl AuthInput {
 /// base64 shape; no real key's SHA-256 is all zero bits in practice).
 pub const PROBE_PIN: &str = "pin-sha256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
 
+/// The program openconnect gets as its external browser: `/usr/bin/false` (SIP-protected, exits
+/// 1, opens nothing). See the module docs.
+pub const EXTERNAL_BROWSER: &str = "/usr/bin/false";
+
 /// The flags `build` can emit (closed list).
 #[derive(Debug, Clone, Copy)]
 enum Flag {
@@ -72,6 +82,7 @@ enum Flag {
     ServerCert,
     ReconnectTimeout,
     Resolve,
+    ExternalBrowser,
     Script,
 }
 
@@ -88,6 +99,7 @@ impl Flag {
             Self::ServerCert => "--servercert",
             Self::ReconnectTimeout => "--reconnect-timeout",
             Self::Resolve => "--resolve",
+            Self::ExternalBrowser => "--external-browser",
             Self::Script => "--script",
         }
     }
@@ -113,7 +125,8 @@ pub fn build(profile: &ProfileFields, auth: AuthInput) -> Vec<OsString> {
 }
 
 /// [`build`] plus `--resolve=<host>:<resolve>` before `--script=` when `resolve` is given and
-/// the server host is a DNS name (task 032); otherwise exactly [`build`]'s argv.
+/// the server host is a DNS name (task 032); otherwise exactly [`build`]'s argv. The token goes
+/// before `--external-browser=`.
 #[must_use]
 pub fn build_with_resolve(
     profile: &ProfileFields,
@@ -151,6 +164,7 @@ pub fn build_with_resolve(
     if let (Some(ip), (ArmHost::Name(host), _)) = (resolve, profile.server_url().endpoint()) {
         argv.push(valued(Flag::Resolve, &format!("{host}:{ip}")));
     }
+    argv.push(valued(Flag::ExternalBrowser, EXTERNAL_BROWSER));
     argv.push(valued(Flag::Script, VPNC_WRAPPER));
     argv.push(OsString::from("--"));
     argv.push(OsString::from(profile.server_url().as_str()));
@@ -167,15 +181,19 @@ mod tests {
     /// The probe's pin, written here and not imported from `args.rs`.
     const DUMMY: &str = "pin-sha256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
     /// The wrapper path, written here and not imported from `paths.rs` (task 025).
-    const SCRIPT: &str = "/Library/PrivilegedHelperTools/dev.ofsazib.openconnect-ui.vpnc-wrapper";
+    const SCRIPT: &str =
+        "/Library/PrivilegedHelperTools/dev.ofsazib.openconnect-ui/openconnect/etc/vpnc-wrapper";
+    /// The external browser token (task 031), written here and not imported from `args.rs`.
+    const BROWSER: &str = "--external-browser=/usr/bin/false";
 
     /// The allow-list, written here and not imported from `args.rs`.
-    const VALUED: [&str; 6] = [
+    const VALUED: [&str; 7] = [
         "--protocol=",
         "--user=",
         "--authgroup=",
         "--servercert=",
         "--reconnect-timeout=",
+        "--external-browser=",
         "--script=",
     ];
     const BARE: [&str; 4] = [
@@ -312,6 +330,7 @@ mod tests {
                             if let Some(t) = timeout {
                                 want.push(format!("--reconnect-timeout={t}"));
                             }
+                            want.push(BROWSER.to_owned());
                             want.push(format!("--script={SCRIPT}"));
                             want.push("--".to_owned());
                             want.push(url.to_owned());
@@ -409,7 +428,8 @@ mod tests {
                 .iter()
                 .position(|t| t == &format!("--reconnect-timeout={secs}"))
                 .unwrap();
-            assert!(argv[i + 1].starts_with("--script="));
+            assert_eq!(argv[i + 1], BROWSER);
+            assert!(argv[i + 2].starts_with("--script="));
         }
         let f = fields(Protocol::Anyconnect, "u", None, None, None, "h");
         let argv = strings(&build(&f, AuthInput::Password));
@@ -526,6 +546,46 @@ mod tests {
         );
     }
 
+    /// T8 (task 031, human ruling on openconnect's `hpke.c` external-browser spawn): every argv,
+    /// for every `AuthInput`, with and without `--resolve`, holds exactly one
+    /// `--external-browser=/usr/bin/false`, directly before `--script=`.
+    #[test]
+    fn external_browser_pinned_for_every_auth_input() {
+        assert_eq!(EXTERNAL_BROWSER, "/usr/bin/false");
+        let v4: IpAddr = "203.0.113.7".parse().unwrap();
+        for auth in AuthInput::ALL {
+            for pin in [None, Some(PIN)] {
+                let f = fields(
+                    Protocol::Gp,
+                    "u",
+                    Some("g"),
+                    pin,
+                    Some(30),
+                    "vpn.example.com",
+                );
+                for argv in [
+                    build(&f, auth),
+                    build_with_resolve(&f, auth, Some(v4)),
+                    build_with_resolve(&f, auth, None),
+                ] {
+                    let argv = strings(&argv);
+                    let browsers: Vec<_> = argv
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, t)| t.starts_with("--external-browser"))
+                        .collect();
+                    assert_eq!(browsers.len(), 1, "{auth:?}");
+                    let (i, t) = browsers[0];
+                    assert_eq!(t, BROWSER, "{auth:?}");
+                    assert!(argv[i + 1].starts_with("--script="), "{auth:?}");
+                    if !argv.iter().any(|t| t.starts_with("--resolve=")) {
+                        assert_closed_list(&argv, "https://vpn.example.com");
+                    }
+                }
+            }
+        }
+    }
+
     /// T31 (task 032): `--resolve` only for a DNS-name host with an address.
     #[test]
     fn resolve_flag_rows() {
@@ -546,7 +606,8 @@ mod tests {
             .iter()
             .position(|t| t.to_str().unwrap().starts_with("--script="))
             .unwrap();
-        assert_eq!(with[script - 1], "--resolve=vpn.example.com:203.0.113.7");
+        assert_eq!(with[script - 1], BROWSER);
+        assert_eq!(with[script - 2], "--resolve=vpn.example.com:203.0.113.7");
         assert_eq!(with.len(), build(&dns, AuthInput::Password).len() + 1);
         let with6 = build_with_resolve(&dns, AuthInput::Cookie, Some(v6));
         assert!(
