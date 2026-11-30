@@ -47,6 +47,5 @@ Options for the human ruling (orchestrator):
 | hpke.c:71 | (b) accept `/usr/bin/open` as root with a server URL as a Known limit | rejected by N1 (no Known limit) unless the human rules otherwise |
 | hpke.c:71 | (c) refuse the Connect when the gateway asks for external SSO (parse openconnect's "Spawning external browser" line) | after the spawn; too late |
 | ntlm.c:210 | (a) allow-list with target source "constant SIP-protected `/usr/bin/ntlm_auth`" | no user-writable code; still a root exec of a fixed system program on a server's NTLM challenge |
-| ntlm.c:210 | (b) `--no-http-auth`? not an openconnect 9.21 flag for NTLM helper only; a human ruling may still choose (a) | — |
 
 Recommended: hpke.c:71 → (a) (a small change to `args::build`, task 005's argv; core tests T-argv); ntlm.c:210 → (a). Either is a scope change to the plan (D9 rows and an `args.rs` row) and needs the ruling before the build continues.
