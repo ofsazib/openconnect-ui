@@ -3,7 +3,7 @@ task: 027
 title: [Desktop] Live traffic counters and connection history
 type: Story
 priority: P2
-status: Ready
+status: Merged to dev
 epic: MFA, SSO, launch at login, Trusted networks, split tunnel
 parent:
 depends_on: [011, 014]
@@ -29,17 +29,16 @@ sessions — when, how long, how much, and how each ended.
   `Connected { ip }` (`getifaddrs`, no root) and read its `if_data` byte counters; counters
   are reset to zero at each `Connected`.
 - Menu (009): while connected, a disabled line `↓ 12.4 MB  ↑ 1.1 MB` under the status line,
-  refreshed every 5 s while connected (no timer when not connected); units B/KB/MB/GB, one
-  decimal.
+  refreshed every 5 s while connected (no timer when not connected); units B/KB/MB/GB (1000-based), one decimal (B as a whole number).
 - `ocui-core::history`: a session record (closed list): `profile_id`, `started_at`, `ended_at`,
   `bytes_in`, `bytes_out`, `end` (`Disconnected | Dropped | Reconnected | GaveUp(reason kind) |
 Suspended | AgentQuit`). Written when a session ends (and on Agent quit for an open session,
   marked `AgentQuit`); a reattached session (009) continues counting from the interface.
-- File `history.jsonl` in Application Support (0600), one JSON object per line, append-only;
+- File `history.jsonl` in Application Support (0600), one JSON object per line (a first `{"version":1}` header line, then one session per line), append-only;
   pruned to the last 200 sessions and 90 days on start and on each write (rewrite through
   temp + rename); a corrupt line is skipped (counted), never fatal.
 - Settings: a `History` tab — table (Profile name — or `deleted Profile` — start, duration,
-  ↓, ↑, end) newest first, `Clear History` (confirm).
+  Received, Sent (headers; the menu line keeps the arrows: AppKit draws it), end) newest first, `Clear History` (confirm).
 
 ## 3. Out of Scope
 
@@ -49,7 +48,7 @@ Suspended | AgentQuit`). Written when a session ends (and on Agent quit for an o
 ## 4c. Technical Requirements — Desktop
 
 - Design reference: 009's menu; 011's Settings window.
-- Menus / windows: the counter line; the History tab with its table and button.
+- Menus / windows: the counter line; the Settings window gains a tab bar `Profiles` (everything it shows today) / `History`; the History tab: the table (columns and texts as D7 of 027-log-plan.md), `Clear History`, its confirm (`Clear all <n> sessions? This can't be undone.`, buttons `Clear History` / `Cancel`; Return and Escape cancel) and the notes `No sessions yet` / `History could not be read`.
 - Platform code: `getifaddrs` in `platform/ifstats` behind a trait (fake in tests).
 - Threads: counter reads and history writes on a worker; menu refresh through the proxy.
 - Stored data: `history.jsonl` — ids, timestamps, numbers and end kinds only (no IP, server,
@@ -71,10 +70,10 @@ Suspended | AgentQuit`). Written when a session ends (and on Agent quit for an o
 - The interface is matched by the assigned IP; no match → the line shows `—` (FR-STAT-001).
 - Each session end writes exactly one record with the fields in §2 and the right `end` kind
   (table test over 009/010/014 transitions) (FR-STAT-001).
-- The file keeps at most 200 records and none older than 90 days after pruning; a corrupt line is
-  skipped and counted; a missing file is created (FR-STAT-001).
+- The file keeps at most 200 records and none older than 90 days after pruning; a corrupt session line is
+  skipped and counted (a first line: Known limit 12); a missing file is created (FR-STAT-001).
 - The History tab lists records newest first; a deleted Profile shows `deleted Profile`;
-  `Clear History` (after confirm) empties the file (FR-STAT-001).
+  `Clear History` (after confirm) removes every record from the file (only its `{"version":1}` header line stays) (FR-STAT-001).
 - No record contains an IP, server, username or SSID (schema test with `deny_unknown_fields`)
   (FR-STAT-001).
 
@@ -90,6 +89,24 @@ Suspended | AgentQuit`). Written when a session ends (and on Agent quit for an o
   2. Counters are for the whole utun interface (all traffic through the Tunnel).
   3. The menu library doesn't report when the menu opens, so the counter line refreshes every
      5 s while connected (017's idle budget is measured disconnected).
+  4. A record's bytes are those of the last reading, at most 5 s before the session ended.
+  5. The counters are 32 bit (macOS `getifaddrs`): more than 4 GiB in one direction between two readings (5 s) is undercounted by a multiple of 4 GiB, and a reattached session's first reading counts the interface's total modulo 4 GiB.
+  6. `Quit and Keep VPN Running` writes an `AgentQuit` record; the session reattached at the next start is a new record that counts again from the interface's start, so the two overlap.
+  7. An Agent crash, SIGKILL, or a SIGTERM / SIGINT (the Agent installs no signal handler) writes no record for the open session; the next start records it from the reattach (Known limit 1).
+  8. When the interface is replaced within a session (a new `utun`) or vanishes and comes back, the bytes between the last reading of the old one and the first of the new one are not counted.
+  9. The open History tab does not refresh when a session ends; selecting `Profiles` and then `History` again reloads it.
+  10. Durations use the monotonic clock, which doesn't advance while the Mac sleeps: a session that stays `Connected` across a sleep (its `Suspend` failed) shows a duration without the sleep time.
+  11. A drop's record is written when the Reconnect policy decides (up to its 10-minute budget); the Agent quitting before that writes it as `Dropped`.
+  12. A `history.jsonl` whose first line is neither the version 1 header `{"version":1}` nor a session record (another version, a header this Agent can't read, a corrupt first line), over 1 MiB, or not a regular file is neither read nor written (one `history_save_failed` warning / the tab shows `History could not be read`); `Clear History` replaces a file or symlink at the path.
+  13. Two `utun` interfaces holding the assigned IP: the first in `getifaddrs` order is counted.
+  14. When the user clicks Connect of the same Profile just as the policy's own immediate attempt (after `CookieRejected`) has already sent its `Connect` (the attempt's cancel flag is checked before the socket opens, not after), the Tunnel that comes up is the policy's but the dropped session is recorded `Dropped` (the user's step ended the run).
+  15. When a lost update (`Lagged`) hides the end of a teardown the user did not start, the next state ends the session `Dropped` (a sleep's `Suspended` lost this way is recorded `Dropped`); a user Disconnect that failed before its teardown (Helper unreachable) leaves `user_disconnect` set, so a later end of that session other than `Idle` / `Suspended` is recorded `Disconnected`.
+  16. The logout / restart / shutdown path (AppKit `terminate:` → winit `exiting`) is exercised only by QA (§11, DF17); the automated tests run the controller's `shutdown` it calls.
+  17. `UserStepMsg::record` feeds the `Tracker` passed to it, not necessarily the controller's; the ordering guarantee is by construction of the message, and the controller is the only production caller (plan review r1 N1, accepted).
+  18. `Tracker`, `Session` and `traffic::IfEntry` print the assigned IP in their `Debug` output; nothing logs them today, and a later task that logs them must redact it (security review r1 N1, accepted).
+  19. A directory at `.history.jsonl.tmp` makes every save fail, `Clear History` included; only a process running as the same user can place it, which is outside the threat model (security review r1 N2, accepted).
+  20. A version 1 `history.jsonl` left at a wider mode by someone else keeps that mode until the Agent next writes it; every file the Agent writes is 0600 (security review r1 N3, accepted).
+  21. A first line with a duplicate key, `{"version":2,"version":1}`, is read as version 1 (the JSON parser keeps the last key); no conforming writer produces it and only a same-user process could plant it, outside the threat model (review r2 N1, accepted).
 
 ## 8b. Hostile shapes
 
@@ -111,13 +128,16 @@ Suspended | AgentQuit`). Written when a session ends (and on Agent quit for an o
 ## 10. Implementation Notes (optional)
 
 - Non-binding: the implementer may choose another shape that meets the ACs.
-- `if_data64` via `getifaddrs` + `AF_LINK` entries gives 64-bit counters on macOS.
+- `getifaddrs` `AF_LINK` entries carry `if_data` with 32-bit byte counters on macOS; the Agent adds deltas modulo 2³² (§8).
 
 ## 11. QA Notes
 
 - Connect, download a large file → the counter line grows; disconnect → History shows the session
-  with sensible bytes and "Disconnected"; kill openconnect → a "Dropped" entry, then a new session
-  after reconnect.
+  with sensible bytes and "Disconnected"; kill openconnect (`sudo pkill -9 openconnect`) → once
+  the Reconnect policy reconnects, History shows the dropped session as "Reconnected" and the
+  reconnected Tunnel as a new session; cancel the reconnect instead → "Dropped"; let it give up
+  (network pulled) → "Gave up: <reason>".
+- log out (or restart) with a Tunnel connected → after logging back in, History shows that session as "Agent quit" with its bytes; kill the Agent instead (`kill <pid>`) → no record for it (Known limit 7).
 
 ## 12. Story Points / Estimate
 

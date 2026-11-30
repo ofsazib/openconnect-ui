@@ -52,6 +52,10 @@ crates/helper   → core          (root LaunchDaemon)
   secrets.
 - `settings.toml` in the same directory — owned by the Agent; the app settings (the Default
   Profile id and Connect on launch, task 022); versioned serde; written atomically; no secrets.
+- `history.jsonl` in the same directory — owned by the Agent; past sessions (Profile id, start,
+  end, bytes in/out, end kind), one JSON object per line after a `{"version":1}` header; at most
+  200 sessions and 90 days; rewritten atomically; 0600; no secrets, no IP, server, username or
+  SSID (task 027).
 - `killswitch.toml` in `/Library/Application Support/<bundle id>/` (dir 0700 root:wheel, shared
   with task 029) — owned by the Helper (root:wheel 0600); the active kill switch's Profile id,
   host, gateways, port, `allow_lan`, pf token and boot id (task 032); no secrets.

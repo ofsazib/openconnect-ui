@@ -86,7 +86,8 @@ impl View {
         })
     }
 
-    /// Everything but the status text, for telling a status-only change from a structural one.
+    /// Everything but the status and traffic texts (task 027), for telling a label-only change
+    /// from a structural one.
     #[must_use]
     pub fn same_structure(&self, other: &Self) -> bool {
         self.items.len() == other.items.len()
@@ -101,6 +102,16 @@ impl View {
                         },
                         ItemSpec::Item {
                             id: MenuId::Status, ..
+                        },
+                    )
+                    | (
+                        ItemSpec::Item {
+                            id: MenuId::Traffic,
+                            ..
+                        },
+                        ItemSpec::Item {
+                            id: MenuId::Traffic,
+                            ..
                         },
                     ) => true,
                     _ => a == b,
