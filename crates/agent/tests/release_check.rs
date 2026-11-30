@@ -2027,7 +2027,11 @@ fn check_release_item_15() {
         (
             "Data-volume path /System/Volumes/Data/private/tmp/x (review round 2 F1)",
             |app| {
-                add_lib(app, "libdata0.dylib", "const char *p = \"/System/Volumes/Data/private/tmp/x\";\n");
+                add_lib(
+                    app,
+                    "libdata0.dylib",
+                    "const char *p = \"/System/Volumes/Data/private/tmp/x\";\n",
+                );
             },
             |_| {},
             "lib/libdata0.dylib: compiled-in path /System/Volumes/Data/private/tmp/x is not in bundled-paths.txt",
@@ -2035,7 +2039,11 @@ fn check_release_item_15() {
         (
             "Data-volume path /System/Volumes/Data/Users/Shared/evil.module (review round 2 F1)",
             |app| {
-                add_lib(app, "libdata1.dylib", "const char *p = \"/System/Volumes/Data/Users/Shared/evil.module\";\n");
+                add_lib(
+                    app,
+                    "libdata1.dylib",
+                    "const char *p = \"/System/Volumes/Data/Users/Shared/evil.module\";\n",
+                );
             },
             |_| {},
             "lib/libdata1.dylib: compiled-in path /System/Volumes/Data/Users/Shared/evil.module is not in bundled-paths.txt",
@@ -2043,7 +2051,11 @@ fn check_release_item_15() {
         (
             "Data-volume path /System/Volumes/Data/opt/homebrew/etc/pkcs11/modules (review round 2 F1)",
             |app| {
-                add_lib(app, "libdata2.dylib", "const char *p = \"/System/Volumes/Data/opt/homebrew/etc/pkcs11/modules\";\n");
+                add_lib(
+                    app,
+                    "libdata2.dylib",
+                    "const char *p = \"/System/Volumes/Data/opt/homebrew/etc/pkcs11/modules\";\n",
+                );
             },
             |_| {},
             "lib/libdata2.dylib: compiled-in path /System/Volumes/Data/opt/homebrew/etc/pkcs11/modules is not in bundled-paths.txt",

@@ -6,11 +6,10 @@
 
 use std::process::ExitCode;
 
-use clap::Parser;
 use ocui_core::logging::{self, LogConfig};
 
 fn main() -> ExitCode {
-    let cli = helper::cli::Cli::parse();
+    let cli = helper::cli::Cli::parse_checked();
     if let Some(code) = helper::install_openconnect(&cli) {
         return ExitCode::from(code);
     }

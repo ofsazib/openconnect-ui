@@ -460,17 +460,16 @@ fn bundle_openconnect_refuses_outside_paths() {
         }),
         ("/System/./x", |fx, ocx| change(fx, ocx, "/System/./x")),
         // Review round 2 F1: the Data volume and firmlinked dirs are not the sealed system volume.
-        ("/System/Volumes/Data<tmp> (a real dylib there)", |fx, ocx| {
-            let evil = fx.tmp.path().join("evil/libevil.dylib");
-            fs::create_dir_all(evil.parent().unwrap()).unwrap();
-            fs::copy(fx.cellar("gmp", "6.3.0").join("lib/libc.1.dylib"), &evil).unwrap();
-            let real = fs::canonicalize(&evil).unwrap();
-            change(
-                fx,
-                ocx,
-                &format!("/System/Volumes/Data{}", real.display()),
-            )
-        }),
+        (
+            "/System/Volumes/Data<tmp> (a real dylib there)",
+            |fx, ocx| {
+                let evil = fx.tmp.path().join("evil/libevil.dylib");
+                fs::create_dir_all(evil.parent().unwrap()).unwrap();
+                fs::copy(fx.cellar("gmp", "6.3.0").join("lib/libc.1.dylib"), &evil).unwrap();
+                let real = fs::canonicalize(&evil).unwrap();
+                change(fx, ocx, &format!("/System/Volumes/Data{}", real.display()))
+            },
+        ),
         ("/System/Volumes/Data/Users/Shared", |fx, ocx| {
             change(fx, ocx, "/System/Volumes/Data/Users/Shared/x.dylib")
         }),
@@ -553,7 +552,10 @@ fn check_load_graph_refuses_data_volume_dependency() {
     Fx::dylib(
         &gmp,
         "@loader_path/libgmp.10.dylib",
-        Path::new(&src("g.c", "int evil(void); int g(void) { return evil(); }\n")),
+        Path::new(&src(
+            "g.c",
+            "int evil(void); int g(void) { return evil(); }\n",
+        )),
         &[evil.to_str().unwrap()],
     );
     let bin = w.join("tree/bin/openconnect");
@@ -1201,7 +1203,9 @@ fn bundle_openconnect_compiled_in_paths() {
                 a_extra: "const char *p = \"/System/Volumes/Data/private/tmp/x\";\n",
                 ..Opts::default()
             },
-            Some("lib/liba.1.dylib: compiled-in path /System/Volumes/Data/private/tmp/x is not in bundled-paths.txt"),
+            Some(
+                "lib/liba.1.dylib: compiled-in path /System/Volumes/Data/private/tmp/x is not in bundled-paths.txt",
+            ),
         ),
         (
             "Data volume /Users/Shared (review r2 F1)",
@@ -1209,7 +1213,9 @@ fn bundle_openconnect_compiled_in_paths() {
                 a_extra: "const char *p = \"/System/Volumes/Data/Users/Shared/evil.module\";\n",
                 ..Opts::default()
             },
-            Some("compiled-in path /System/Volumes/Data/Users/Shared/evil.module is not in bundled-paths.txt"),
+            Some(
+                "compiled-in path /System/Volumes/Data/Users/Shared/evil.module is not in bundled-paths.txt",
+            ),
         ),
         (
             "Data volume p11-kit module dir (review r2 F1)",
@@ -1217,7 +1223,9 @@ fn bundle_openconnect_compiled_in_paths() {
                 a_extra: "const char *p = \"/System/Volumes/Data/opt/homebrew/etc/pkcs11/modules\";\n",
                 ..Opts::default()
             },
-            Some("compiled-in path /System/Volumes/Data/opt/homebrew/etc/pkcs11/modules is not in bundled-paths.txt"),
+            Some(
+                "compiled-in path /System/Volumes/Data/opt/homebrew/etc/pkcs11/modules is not in bundled-paths.txt",
+            ),
         ),
         (
             "root after a prefix (review r2 F1)",
@@ -1241,7 +1249,9 @@ fn bundle_openconnect_compiled_in_paths() {
                 a_extra: "const char p[] = \"/Library/Application Support/x/evil.dylib\";\n",
                 ..Opts::default()
             },
-            Some("compiled-in path /Library/Application Support/x/evil.dylib is not in bundled-paths.txt"),
+            Some(
+                "compiled-in path /Library/Application Support/x/evil.dylib is not in bundled-paths.txt",
+            ),
         ),
         (
             "const array colon list (review r2 F1)",
@@ -1531,7 +1541,9 @@ fn bundled_paths_rows_and_tokens() {
         (
             "const char *p = \"file:///Users/Shared/evil.dylib\";\n",
             "",
-            Some(format!("compiled-in path file:///Users/Shared/evil.dylib {nf}")),
+            Some(format!(
+                "compiled-in path file:///Users/Shared/evil.dylib {nf}"
+            )),
         ),
         (
             "const char p[] = \"/Library/Application Support/x/evil.dylib\";\n",
@@ -1543,7 +1555,9 @@ fn bundled_paths_rows_and_tokens() {
         (
             "const char p[] = \"/Users/Shared/a:/Users/Shared/b\";\n",
             "",
-            Some(format!("compiled-in path /Users/Shared/a:/Users/Shared/b {nf}")),
+            Some(format!(
+                "compiled-in path /Users/Shared/a:/Users/Shared/b {nf}"
+            )),
         ),
         // Letter case: the file system is case-insensitive.
         (
@@ -1580,7 +1594,9 @@ fn bundled_paths_rows_and_tokens() {
         (
             "const char *p = \"ocui-test-defined /private/ocui\";\n",
             "",
-            Some(format!("compiled-in path ocui-test-defined /private/ocui {nf}")),
+            Some(format!(
+                "compiled-in path ocui-test-defined /private/ocui {nf}"
+            )),
         ),
         (
             "const char *p = \"ocui-test-defined /private/ocui\";\n",
@@ -1595,7 +1611,9 @@ fn bundled_paths_rows_and_tokens() {
         (
             "const char *p = \"/System/ocui-test-defined/x/y\";\n",
             "",
-            Some(format!("compiled-in path /System/ocui-test-defined/x/y {nf}")),
+            Some(format!(
+                "compiled-in path /System/ocui-test-defined/x/y {nf}"
+            )),
         ),
     ];
     for (c, list, want) in c_rows {
