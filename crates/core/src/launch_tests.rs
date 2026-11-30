@@ -34,6 +34,7 @@ fn first_states() -> Vec<(TunnelState, bool)> {
             },
             true,
         ),
+        (TunnelState::AwaitingOtp { profile_id: id(1) }, true),
         (TunnelState::Disconnecting {}, true),
         (
             TunnelState::Suspended {

@@ -14,7 +14,7 @@
 //! | (new) | the Default Profile's id not in the start list | `Done` | `Skip(DefaultUnknown)` |
 //! | (new) | the Default Profile listed, on | `WaitingFirst` | — |
 //! | `WaitingFirst` | first state at `now > deadline` | `Done` | `Skip(HelperLate)` |
-//! | `WaitingFirst` | first state `Connecting` / `Connected` / `Disconnecting` | `Done` | `Skip(TunnelRunning)` |
+//! | `WaitingFirst` | first state `Connecting` / `Connected` / `AwaitingOtp` / `Disconnecting` | `Done` | `Skip(TunnelRunning)` |
 //! | `WaitingFirst` | first state `Idle` / `Exited` / `Suspended` at `now ≤ deadline` | `WaitingPolicy` | — |
 //! | `WaitingFirst`, `WaitingPolicy` | tick at `now ≥ deadline` | `Done` | `Skip(HelperLate)` |
 //! | `WaitingPolicy{p}` | `policy_active = true` | `Done` | `Skip(PolicyResuming)` |
@@ -42,7 +42,8 @@ pub enum Skip {
     NoDefault,
     /// The Default Profile's id names no listed Profile.
     DefaultUnknown,
-    /// The first state shows a Tunnel connecting, connected or disconnecting.
+    /// The first state shows a Tunnel connecting, awaiting a one-time code, connected or
+    /// disconnecting.
     TunnelRunning,
     /// The Reconnect policy resumes the last drop (task 010).
     PolicyResuming,
@@ -162,8 +163,10 @@ impl LaunchRule {
             return self.finish(Skip::HelperLate);
         }
         match state {
+            // openconnect runs (an `AwaitingOtp` Tunnel waits for a one-time code, task 018).
             TunnelState::Connecting { .. }
             | TunnelState::Connected { .. }
+            | TunnelState::AwaitingOtp { .. }
             | TunnelState::Disconnecting {} => self.finish(Skip::TunnelRunning),
             // No openconnect runs; the Reconnect policy decides about a resume (task 014 wakes a
             // `Suspended` Tunnel through it).

@@ -42,6 +42,7 @@ fn ready() -> SettingsState {
         outcome: Outcome::Status {
             id: id(P2),
             status: PasswordStatus::NotStored,
+            totp: TotpStatus::NotStored,
         },
     }));
     assert!(!s.is_busy());
@@ -60,6 +61,7 @@ fn select(s: &mut SettingsState, i: &str) {
         outcome: Outcome::Status {
             id: id(i),
             status: PasswordStatus::NotStored,
+            totp: TotpStatus::NotStored,
         },
     }));
 }

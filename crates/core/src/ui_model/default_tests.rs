@@ -18,6 +18,7 @@ fn entry(i: &str, name: &str) -> ProfileEntry {
     ProfileEntry {
         id: id(i),
         name: ProfileName::try_from(name).unwrap(),
+        auth: crate::profile::Auth::Password,
     }
 }
 
@@ -92,7 +93,7 @@ fn one_star_in_every_label_form() {
 
 /// The rows of T14: a name, a set-up, and whether the launch connect is taken.
 #[allow(clippy::too_many_lines, reason = "one table row per state")]
-fn launch_rows() -> [(&'static str, Setup, bool); 16] {
+fn launch_rows() -> [(&'static str, Setup, bool); 17] {
     [
         (
             "suspended (task 014)",
@@ -168,6 +169,11 @@ fn launch_rows() -> [(&'static str, Setup, bool); 16] {
         (
             "disconnecting",
             |m, t| drop(m.on_state(TunnelState::Disconnecting {}, t, 0)),
+            false,
+        ),
+        (
+            "awaiting otp (task 018)",
+            |m, t| drop(m.on_state(TunnelState::AwaitingOtp { profile_id: id(P1) }, t, 0)),
             false,
         ),
         (

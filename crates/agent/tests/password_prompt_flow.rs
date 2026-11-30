@@ -169,6 +169,9 @@ fn harness(initial: TunnelState) -> H {
         notifier,
     };
     h.pump_until(|m| matches!(m, UiMsg::State(_)));
+    // The driver's one report on the first state (task 022) comes after it; taking it here keeps
+    // the messages each test then waits for in a fixed order.
+    h.pump_until(|m| matches!(m, UiMsg::FirstStateTaken { .. }));
     h
 }
 

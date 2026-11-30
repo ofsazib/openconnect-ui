@@ -326,9 +326,21 @@ fn first_taken(msg: Option<&DriverMsg>, policy: &Policy) -> Option<UiMsg> {
     })
 }
 
-/// Sends the `FirstStateTaken` report of `msg`, if it has one; `false` when the receiver is
-/// gone.
-fn send_first_taken(sink: &dyn UiSink, msg: Option<&DriverMsg>, policy: &Policy) -> bool {
+/// After a step: sends the policy's view when it differs from `shown`, then the
+/// `FirstStateTaken` report of `msg`, if it has one; `false` when the receiver is gone.
+fn report(
+    sink: &dyn UiSink,
+    shown: &mut Option<ReconnectView>,
+    msg: Option<&DriverMsg>,
+    policy: &Policy,
+) -> bool {
+    let view = policy.view();
+    if view != *shown {
+        *shown = view;
+        if !sink.send(UiMsg::Reconnect(view)) {
+            return false;
+        }
+    }
     first_taken(msg, policy).is_none_or(|taken| sink.send(taken))
 }
 
@@ -516,14 +528,7 @@ pub async fn reconnect_driver<C: Clock>(
                 return;
             }
         }
-        let view = policy.view();
-        if view != shown {
-            shown = view;
-            if !d.deps.sink.send(UiMsg::Reconnect(view)) {
-                return;
-            }
-        }
-        if !send_first_taken(d.deps.sink.as_ref(), msg.as_ref(), &policy) {
+        if !report(d.deps.sink.as_ref(), &mut shown, msg.as_ref(), &policy) {
             return;
         }
     }

@@ -1168,6 +1168,15 @@ impl SettingsState {
         }
     }
 
+    /// `Delete…`: asks to confirm the selected Profile's deletion unless it is the active one.
+    fn on_delete_clicked(&mut self) {
+        if let Some(id) = self.selected_id()
+            && self.active != Some(id)
+        {
+            self.prompt = Some(Prompt::ConfirmDelete(id));
+        }
+    }
+
     /// Applies `msg` (filtered by the module's allow-lists) and returns the effects.
     pub fn update(&mut self, msg: SettingsMsg) -> Vec<SettingsEffect> {
         if (self.busy && !busy_passes(&msg))
@@ -1182,11 +1191,7 @@ impl SettingsState {
             SettingsMsg::Add => self.on_add(),
             SettingsMsg::Duplicate => self.on_duplicate(),
             SettingsMsg::DeleteClicked => {
-                if let Some(id) = self.selected_id()
-                    && self.active != Some(id)
-                {
-                    self.prompt = Some(Prompt::ConfirmDelete(id));
-                }
+                self.on_delete_clicked();
                 Vec::new()
             }
             SettingsMsg::ForgetClicked => {

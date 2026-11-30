@@ -107,7 +107,7 @@ use ocui_core::ipc::{OtpLabel, SocketPath, TunnelState};
 use ocui_core::launch::{Decision, LaunchRule, Skip};
 use ocui_core::login_item::LoginItem;
 use ocui_core::notify::{
-    AuthAnswer, Event as NoticeEvent, Gate, GateEffect, Notifier, refused_connect,
+    AuthAnswer, Event as NoticeEvent, Gate, GateEffect, Notice, Notifier, refused_connect,
 };
 use ocui_core::otp_auto::{AutoEffect, AutoOtp, TotpOutcome};
 use ocui_core::otp_prompt::{OtpEffect, OtpOutcome, OtpState, OtpView};
@@ -298,6 +298,36 @@ pub struct Controller {
     sign_in: Option<SignInSlot>,
 }
 
+/// Starts each monitor with a sink to the driver; one that fails to start logs
+/// `system_monitor_failed` with its name and is left out.
+fn start_monitors(
+    monitors: Vec<Box<dyn SystemMonitor>>,
+    driver_tx: &DriverSender,
+) -> Vec<Box<dyn MonitorGuard>> {
+    let mut guards = Vec::new();
+    for monitor in monitors {
+        match monitor.start(SystemSink::new(driver_tx.clone())) {
+            Ok(guard) => guards.push(guard),
+            Err(e) => tracing::warn!(
+                event = "system_monitor_failed",
+                monitor = monitor.name(),
+                error = %e
+            ),
+        }
+    }
+    guards
+}
+
+/// The launch rule over the settings and Profiles read at start (task 022); a skip at once is
+/// logged.
+fn launch_rule(app: &AppSnapshot, profiles: &[Profile], now: Instant) -> LaunchRule {
+    let (launch, skip) = LaunchRule::new(app.settings, profiles.iter().map(Profile::id), now);
+    if let Some(skip) = skip {
+        log_skip(skip);
+    }
+    launch
+}
+
 /// Logs a launch rule's skip (one `launch_connect_skipped` line with its reason tag).
 fn log_skip(skip: Skip) {
     tracing::info!(event = "launch_connect_skipped", reason = skip.tag());
@@ -368,28 +398,11 @@ impl Controller {
                 driver_tx.clone(),
             ),
         );
-        let mut monitors = Vec::new();
-        for monitor in deps.monitors {
-            match monitor.start(SystemSink::new(driver_tx.clone())) {
-                Ok(guard) => monitors.push(guard),
-                Err(e) => tracing::warn!(
-                    event = "system_monitor_failed",
-                    monitor = monitor.name(),
-                    error = %e
-                ),
-            }
-        }
+        let monitors = start_monitors(deps.monitors, &driver_tx);
         let entries = deps.profiles.iter().map(ProfileEntry::of).collect();
         let mut model = UiModel::new(entries, deps.profiles_unreadable, deps.now);
         model.set_default(deps.app_settings.settings.default_profile());
-        let (launch, skip) = LaunchRule::new(
-            deps.app_settings.settings,
-            deps.profiles.iter().map(Profile::id),
-            deps.now,
-        );
-        if let Some(skip) = skip {
-            log_skip(skip);
-        }
+        let launch = launch_rule(&deps.app_settings, &deps.profiles, deps.now);
         Ok(Self {
             model,
             profiles: deps.profiles,
@@ -451,9 +464,9 @@ impl Controller {
             self.otp.next_deadline(now),
             launch,
         ]
-            .into_iter()
-            .flatten()
-            .min()
+        .into_iter()
+        .flatten()
+        .min()
     }
 
     /// The app settings the controller holds (task 022).
@@ -495,6 +508,30 @@ impl Controller {
         effects
     }
 
+    /// A notice from a worker (task 015) goes to the notification gate; no menu effect.
+    fn on_notice(&mut self, notice: Notice) -> Vec<Effect> {
+        let fx = self.gate.on_notice(notice);
+        self.run_gate(fx);
+        Vec::new()
+    }
+
+    /// The driver took the first state (task 022): the launch rule's verdict, and its `Connect`.
+    fn on_first_taken(&mut self, policy_active: bool, now: Instant) -> Vec<Effect> {
+        match Self::launch_decided(self.launch.on_policy(policy_active)) {
+            Some(p) => self.launch_connect(p, now),
+            None => Vec::new(),
+        }
+    }
+
+    /// The app settings after a job (task 022): the menu's `★`, the held copy and the window.
+    /// Returns no menu effect.
+    fn on_app_settings(&mut self, snapshot: Box<AppSnapshot>) -> Vec<Effect> {
+        self.model.set_default(snapshot.settings.default_profile());
+        self.app = (*snapshot).clone();
+        self.settings_update(SettingsMsg::App(snapshot));
+        Vec::new()
+    }
+
     /// Applies `msg` and runs its effects; never blocks (the Quit question is modal).
     pub fn handle(&mut self, msg: UiMsg, now: Instant, wall_now: u64) -> Control {
         let _ = Self::launch_decided(self.launch.on_tick(now));
@@ -508,11 +545,7 @@ impl Controller {
                 self.on_click_outcome(click, probe_ended(&outcome));
                 self.on_probe_done(click, outcome, now)
             }
-            UiMsg::Notice(notice) => {
-                let fx = self.gate.on_notice(notice);
-                self.run_gate(fx);
-                Vec::new()
-            }
+            UiMsg::Notice(notice) => self.on_notice(notice),
             UiMsg::NoticeAuth(answer) => {
                 let fx = self.gate.on_answer(answer);
                 self.run_gate(fx);
@@ -572,18 +605,8 @@ impl Controller {
                 self.settings_update(SettingsMsg::LoginItemDone(result));
                 Vec::new()
             }
-            UiMsg::FirstStateTaken { policy_active } => {
-                match Self::launch_decided(self.launch.on_policy(policy_active)) {
-                    Some(p) => self.launch_connect(p, now),
-                    None => Vec::new(),
-                }
-            }
-            UiMsg::AppSettingsDone(snapshot) => {
-                self.model.set_default(snapshot.settings.default_profile());
-                self.app = (*snapshot).clone();
-                self.settings_update(SettingsMsg::App(snapshot));
-                Vec::new()
-            }
+            UiMsg::FirstStateTaken { policy_active } => self.on_first_taken(policy_active, now),
+            UiMsg::AppSettingsDone(snapshot) => self.on_app_settings(snapshot),
             UiMsg::OtpRequested { profile_id, label } => {
                 self.on_otp_request(profile_id, label, now)
             }

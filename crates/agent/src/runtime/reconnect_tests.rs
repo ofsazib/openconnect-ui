@@ -611,8 +611,14 @@ async fn first_state_taken_reports_policy() {
     let net = ExitReason::Exited {
         code_or_signal: ocui_core::ipc::ExitKind::Code(1),
     };
-    let rows: [(&str, TunnelState, Option<CancelledDrop>, bool); 6] = [
+    let rows: [(&str, TunnelState, Option<CancelledDrop>, bool); 7] = [
         ("idle", TunnelState::Idle {}, None, false),
+        (
+            "awaiting otp (task 018: a Tunnel mid-connect, no drop)",
+            TunnelState::AwaitingOtp { profile_id: p },
+            None,
+            false,
+        ),
         ("waiting", exited(net.clone()), None, true),
         ("attempting", exited(ExitReason::CookieRejected), None, true),
         ("gave up", exited(ExitReason::AuthFailed), None, false),

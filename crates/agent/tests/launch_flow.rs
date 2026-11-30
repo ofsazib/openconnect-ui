@@ -1,5 +1,5 @@
-//! Task 022 T21–T26, T21b–T21d, T30: connect on launch through the controller, the Reconnect
-//! policy driver and a fake Helper, with an injected start time and a fake clock.
+//! Task 022 T21–T26, T21b–T21d, T30, T32, T32b: connect on launch through the controller, the
+//! Reconnect policy driver and a fake Helper, with an injected start time and a fake clock.
 
 #![forbid(unsafe_code)]
 #![allow(
@@ -12,6 +12,12 @@
 #[path = "support/fake_helper.rs"]
 #[allow(dead_code, reason = "the support module is shared with menu_flow")]
 mod fake_helper;
+#[path = "support/launcher.rs"]
+#[allow(dead_code, reason = "the support module is shared with menu_flow")]
+mod launcher;
+#[path = "support/notifier.rs"]
+#[allow(dead_code, reason = "the support module is shared with menu_flow")]
+mod notifier;
 
 use std::path::Path;
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -46,22 +52,33 @@ fn id(s: &str) -> ProfileId {
     ProfileId::parse(s).unwrap()
 }
 
-fn profile(i: &str, name: &str, server: &str) -> Profile {
+/// The Server fingerprint the Profiles are pinned to (task 013: a pinned Profile's Connect
+/// needs no probe).
+const PIN: &str = "pin-sha256:47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU=";
+
+fn profile(i: &str, name: &str, server: &str, auth: &str, pin: Option<&str>) -> Profile {
     let fields = ProfileFields::parse(&ProfileInput {
         name: name.into(),
         server_url: server.into(),
         username: "u".into(),
+        server_fingerprint: pin.map(Into::into),
+        auth: Some(auth.into()),
         ..ProfileInput::default()
     })
     .unwrap();
     Profile::new(id(i), fields)
 }
 
-fn profiles() -> Vec<Profile> {
+/// Work and Home, both signing in with `auth` and pinned to `pin`.
+fn profiles_with(auth: &str, pin: Option<&str>) -> Vec<Profile> {
     vec![
-        profile(P1, "Work", "vpn.example.com"),
-        profile(P2, "Home", "home.example.com"),
+        profile(P1, "Work", "vpn.example.com", auth, pin),
+        profile(P2, "Home", "home.example.com", auth, pin),
     ]
+}
+
+fn profiles() -> Vec<Profile> {
+    profiles_with("password", Some(PIN))
 }
 
 fn store() -> Arc<dyn CredentialStore> {
@@ -142,6 +159,12 @@ impl RandomSource for One {
 struct NoDesktop;
 
 impl Desktop for NoDesktop {
+    fn app_in_front(&self) -> bool {
+        true
+    }
+    fn mismatch_alert(&self, _name: &str) -> ocui_core::trust_model::MismatchChoice {
+        ocui_core::trust_model::MismatchChoice::Cancel
+    }
     fn ask_quit(&self) -> QuitChoice {
         QuitChoice::KeepRunning
     }
@@ -180,15 +203,22 @@ struct Harness {
     ctl: Option<Controller>,
     rx: Receiver<UiMsg>,
     clock: FakeClock,
+    launcher: Arc<launcher::FakeLauncher>,
 }
 
 fn harness(socket: &Path, app: AppSettings) -> Harness {
+    harness_over(socket, app, profiles())
+}
+
+/// [`harness`] over `list` (the credential store still holds a password for Work and Home).
+fn harness_over(socket: &Path, app: AppSettings, list: Vec<Profile>) -> Harness {
+    let fake_launcher = launcher::FakeLauncher::new();
     let (tx, rx) = mpsc::channel();
     let clock = FakeClock::new();
     let socket: SocketPath = socket.to_str().unwrap().parse().unwrap();
     let ctl = Controller::new(ControllerDeps {
         socket,
-        profiles: profiles(),
+        profiles: list,
         profiles_unreadable: false,
         store: store(),
         profile_repo: Box::new(agent::runtime::settings_worker::UnavailableRepo),
@@ -208,12 +238,17 @@ fn harness(socket: &Path, app: AppSettings) -> Harness {
         marker_dir: None,
         monitors: Vec::new(),
         suspend_wait: Duration::from_secs(10),
+        notifier: notifier::RecordingNotifier::new(notifier::Mode::Grant).boxed(),
+        totp_clock: Arc::new(agent::runtime::totp::SystemTotpClock),
+        launcher: fake_launcher.clone(),
+        sso_deadline: Duration::from_secs(300),
     })
     .unwrap();
     Harness {
         ctl: Some(ctl),
         rx,
         clock,
+        launcher: fake_launcher,
     }
 }
 
@@ -342,14 +377,21 @@ fn no_connect_when_tunnel_running() {
             since: W,
         },
         TunnelState::Connecting { profile_id: id(P2) },
+        TunnelState::AwaitingOtp { profile_id: id(P1) },
         TunnelState::Disconnecting {},
     ];
     for state in states {
+        let logs = ocui_test_support::capture_logs();
         let fake = FakeHelper::start(Some(state.clone()));
         let mut h = harness(fake.path(), on(P1));
         h.pump_first_taken();
         h.drain_quiet();
         assert_eq!(connects(&fake), Vec::<ProfileId>::new(), "{state:?}");
+        assert!(
+            logs.text().contains("reason=\"tunnel_running\""),
+            "{state:?}: {}",
+            logs.text()
+        );
         h.shutdown();
     }
 }
@@ -630,4 +672,58 @@ fn suspended_unknown_profile_launch_connects() {
     h.drain_quiet();
     assert_eq!(connects(&fake), [id(P1)]);
     h.shutdown();
+}
+
+/// T32 (§8 SSO at launch, task 020): a pinned SSO Default Profile at launch starts the browser
+/// sign-in through the click path: the launcher is entered once, no `Connect` frame is sent
+/// before a cookie, and the menu shows the sign-in status.
+#[test]
+fn sso_default_at_launch_starts_sign_in() {
+    let logs = ocui_test_support::capture_logs();
+    let fake = FakeHelper::start(Some(TunnelState::Idle {}));
+    let mut h = harness_over(fake.path(), on(P1), profiles_with("sso", Some(PIN)));
+    h.pump_first_taken();
+    h.pump_until(|m| matches!(m, UiMsg::SignInStarted(_)));
+    h.drain_quiet();
+    assert_eq!(h.launcher.entered_count(), 1);
+    assert_eq!(h.status(), "Signing in to Work in your browser…");
+    assert!(
+        fake.of_kind("Connect").is_empty(),
+        "no Connect before a cookie"
+    );
+    let text = logs.text();
+    assert!(
+        text.lines()
+            .any(|l| l.contains("event=\"launch_connect\"") && l.contains(P1)),
+        "{text}"
+    );
+    h.shutdown();
+}
+
+/// T32b (task 013): an unpinned Default Profile at launch probes first and opens the trust
+/// dialog, as its click does; no `Connect` and no sign-in before the user trusts the pin
+/// (rows: password, SSO).
+#[test]
+fn unpinned_default_at_launch_probes_first() {
+    for auth in ["password", "sso"] {
+        let fake = FakeHelper::start(Some(TunnelState::Idle {}));
+        fake.script(Script::Reply(Reply::Fingerprint {
+            pin: ocui_core::profile::Fingerprint::try_from(PIN).unwrap(),
+        }));
+        let mut h = harness_over(fake.path(), on(P1), profiles_with(auth, None));
+        h.pump_first_taken();
+        h.pump_until(|m| matches!(m, UiMsg::ProbeDone(..)));
+        h.drain_quiet();
+        assert_eq!(fake.of_kind("ProbeFingerprint").len(), 1, "{auth}");
+        assert!(fake.of_kind("Connect").is_empty(), "{auth}");
+        assert_eq!(h.launcher.entered_count(), 0, "{auth}");
+        assert!(
+            matches!(
+                h.ctl.as_ref().unwrap().trust_view(),
+                Some(ocui_core::trust_model::TrustView::FirstUse { .. })
+            ),
+            "{auth}"
+        );
+        h.shutdown();
+    }
 }
