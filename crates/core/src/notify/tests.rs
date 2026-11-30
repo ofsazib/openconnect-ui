@@ -1148,6 +1148,7 @@ fn refused_connect_table() {
         (UiNotice::HelperBusy, "the Helper is busy, try again"),
         (UiNotice::SignInFailed, "sign-in failed"),
         (UiNotice::SignInTimedOut, "sign-in timed out"),
+        (UiNotice::KillSwitchFailed, "kill switch could not be set up"),
     ];
     assert_eq!(want.len(), UiNotice::ALL.len());
     for (n, text) in want {
@@ -1313,7 +1314,7 @@ fn refused_connect_sign_in_rows() {
         refused_connect(ConnectOutcome::Notice(MenuNotice::SignInTimedOut)),
         Some(("sign_in_timed_out", "sign-in timed out"))
     );
-    assert_eq!(MenuNotice::ALL.len(), 10);
+    assert_eq!(MenuNotice::ALL.len(), 11);
     for n in [MenuNotice::SignInFailed, MenuNotice::SignInTimedOut] {
         assert!(n.is_error());
         assert_eq!(n.text(), format!("Error: {}", n.reason()));
