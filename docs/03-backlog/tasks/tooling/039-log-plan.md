@@ -27,15 +27,15 @@ Default branch: a target other than `None` or the macOS cfg is refused (the `Som
 
 | source | test | status |
 | --- | --- | --- |
-| AC 1, §13 line 1 (core) | `core_has_no_os_or_runtime_dependency`. Red on dev: `core depends on {("quick-xml", None)}`. Green: an empty set outside the list | planned |
-| AC 1, §13 line 1 (test-support) | `test_support_depends_only_on_its_closed_list`. Red on dev: `{block2, nix, sha2}` outside the list. Green: an empty set | planned |
-| AC 2 | `test_support_depends_only_on_its_closed_list` checks block2 only under `cfg(target_os = "macos")`, plus the shape rows (`block2`/None refused, `block2`/MACOS allowed) in `closed_list_check_refuses_each_unlisted_shape` | planned |
-| AC 3 | review of the reason comments in boundaries.rs (quick-xml → 033; block2 → 030.01; nix, sha2 → 031) and in the Cargo.toml comment | planned |
+| AC 1, §13 line 1 (core) | `core_has_no_os_or_runtime_dependency`. Red on dev: `core depends on {("quick-xml", None)}`. Green: an empty set outside the list | pass |
+| AC 1, §13 line 1 (test-support) | `test_support_depends_only_on_its_closed_list`. Red on dev: `{block2, nix, sha2}` outside the list. Green: an empty set | pass |
+| AC 2 | `test_support_depends_only_on_its_closed_list` checks block2 only under `cfg(target_os = "macos")`, plus the shape rows (`block2`/None refused, `block2`/MACOS allowed) in `closed_list_check_refuses_each_unlisted_shape` | pass |
+| AC 3 | review of the reason comments in boundaries.rs (quick-xml → 033; block2 → 030.01; nix, sha2 → 031) and in the Cargo.toml comment | pass |
 | §8 transitive dependency of quick-xml | `cargo tree -p ocui-core -e normal`: quick-xml → memchr only. The test reads direct dependencies (`--no-deps`), so a transitive one is not on its list. Known limit | N/A — the boundary test checks direct dependencies only; recorded under Known limits |
-| §13 line 2: XPC e2e still pass | `cargo nextest run -p helper --test xpc_e2e` (the probe source is unchanged; only its block2 dependency moves to the macOS table, which applies on this host) | planned |
+| §13 line 2: XPC e2e still pass | `cargo nextest run -p helper --test xpc_e2e` (the probe source is unchanged; only its block2 dependency moves to the macOS table, which applies on this host) | pass |
 | §13 state / concurrency / secret lines | — | N/A — the task doc marks them N/A: no state machine, shared state or secret type |
-| guard default branch | `closed_list_check_refuses_each_unlisted_shape`: rows (block2, None) ✗, (block2, cfg(unix)) ✗, (block2, MACOS) ✓, (tokio, None) ✓, (tokio, MACOS) ✗, (tokio, cfg(windows)) ✗, (unknown, None) ✗, (unknown, MACOS) ✗ | planned |
-| §9b | the two named tests plus the xpc_e2e row | planned |
+| guard default branch | `closed_list_check_refuses_each_unlisted_shape`: rows (block2, None) ✗, (block2, cfg(unix)) ✗, (block2, MACOS) ✓, (tokio, None) ✓, (tokio, MACOS) ✗, (tokio, cfg(windows)) ✗, (unknown, None) ✗, (unknown, MACOS) ✗ | pass |
+| §9b | the two named tests plus the xpc_e2e row | pass |
 
 ## Threat & Probe Matrix
 
