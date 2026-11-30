@@ -1,6 +1,6 @@
 # 022 — orchestration log
 
-task: 022 · branch: task/022-default-profile-and-connect-on-launch · security_sensitive: false · started: 2026-11-26 21:37 · pr:
+task: 022 · branch: task/022-default-profile-and-connect-on-launch · security_sensitive: false · started: 2026-11-26 21:37 · pr: https://github.com/ofsazib/openconnect-ui/pull/36
 
 ## Timeline
 
@@ -26,6 +26,8 @@ task: 022 · branch: task/022-default-profile-and-connect-on-launch · security_
 | 2026-11-30 11:44 | 4 | task-reviewer (Opus, normal, fresh) | FAIL (wording + process only) | 5m | 022-log-rev-r1.md | | F1 wording; F2–F4 process |
 | 2026-11-30 11:44 | 5 | orchestrator | PASS (with edits) | | 022-log-proc-r1.md | eb64d8d | pass_sha 5051f99 (reviewed HEAD); wording e9ccef5 is comments/doc only |
 | 2026-11-30 11:44 | 6 | orchestrator | status In Review, archived to dev-done | | | | |
+| 2026-11-30 11:45 | 6 | orchestrator | PR opened | | | | https://github.com/ofsazib/openconnect-ui/pull/36 |
+| 2026-11-30 11:45 | 6b | orchestrator | merge-recheck --pre-mr: merge-as-is; status Merged to dev; auto-merged | | | | |
 
 ## Decisions
 
@@ -44,6 +46,7 @@ task: 022 · branch: task/022-default-profile-and-connect-on-launch · security_
 - 2026-11-30 11:44 — note (Known limit 4, a FIFO swapped in between the two checks could block the start-up read): accept — a wait, so the reason is written into task doc Known limit 4 (the user's own 0700 folder; same class as 001's file).
 - 2026-11-30 11:44 — note (an invalid hand edit of `settings.toml` while the app runs is overwritten by the next save): accept — same as 001's `profiles.toml`; read-only applies to the file as read at load.
 - 2026-11-30 11:44 — note (architecture.md calls `settings.toml` "versioned serde" though the codec walks the parsed table): accept — loose wording shared with the `reconnect.toml` line; not a behaviour claim.
+- 2026-11-30 11:45 — register: FR-AUTO-002 → Implemented (its only task, 022, merged); FR-AUTO-004 stays Planned (024 not merged).
 
 ## Related logs
 

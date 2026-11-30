@@ -1,4 +1,4 @@
-pr:
+pr: https://github.com/ofsazib/openconnect-ui/pull/36
 
 | Round | Agent | Model | Mode | Result | Tokens | Tool uses | Duration |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -12,3 +12,4 @@ pr:
 | 1 | task-implementer | Opus | build (post-merge) | partial | 133,983 | 86 | 22m 02s |
 | 1 | task-implementer | Sonnet | final-runs | blocked (known) | 26,682 | 13 | 15m 15s |
 | 1 | task-reviewer | Opus | normal | FAIL (wording/process) | 154,524 | 36 | 5m 19s |
+| Total | | | | slowest: 1 task-implementer plan 87m | 1,598,433 | 325 | 161m 34s |
