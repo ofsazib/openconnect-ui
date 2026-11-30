@@ -4,12 +4,13 @@ task: 029 · branch: task/029-install-and-update-the-helper-from-the-app-with-an
 
 ## Timeline
 
-| When             | Step | Agent (model, mode)                   | Result                    | Duration | Log             | Commit  | Note                                                                                                                                                                                 |
-| ---------------- | ---- | ------------------------------------- | ------------------------- | -------- | --------------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| 2026-12-01 00:57 | 0    | orchestrator                          | pre-flight PASS           |          |                 |         | doc Ready on origin/dev; 030, 030.01, 031 Merged to dev; no 029 PR or branch                                                                                                         |
-| 2026-12-01 00:57 | 1    | orchestrator                          | branch cut, `In Progress` |          |                 |         | parallel worktree task-029, from origin/dev 862d17c                                                                                                                                  |
-| 2026-12-01 00:57 | 2    | orchestrator                          | plan review: yes          |          |                 |         | trigger: estimate 5 ≥ 3 (also §13 concurrency case: install from tray and Settings)                                                                                                  |
-| 2026-12-01 01:07 | 2    | task-implementer (Opus, build, fresh) | plan                      | 9m 11s   | 029-log-plan.md | 7e6b945 | D1–D13; doc-fix rows for §2, AC 4, §8 known limits (orchestrator applies after plan review); D1 keeps `<id>.helper` path, D2 Pong version, D3 NotResponding, D8 no dialog on failure |
+| When             | Step | Agent (model, mode)                   | Result                    | Duration | Log                    | Commit  | Note                                                                                                                                                                                                |
+| ---------------- | ---- | ------------------------------------- | ------------------------- | -------- | ---------------------- | ------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 2026-12-01 00:57 | 0    | orchestrator                          | pre-flight PASS           |          |                        |         | doc Ready on origin/dev; 030, 030.01, 031 Merged to dev; no 029 PR or branch                                                                                                                        |
+| 2026-12-01 00:57 | 1    | orchestrator                          | branch cut, `In Progress` |          |                        |         | parallel worktree task-029, from origin/dev 862d17c                                                                                                                                                 |
+| 2026-12-01 00:57 | 2    | orchestrator                          | plan review: yes          |          |                        |         | trigger: estimate 5 ≥ 3 (also §13 concurrency case: install from tray and Settings)                                                                                                                 |
+| 2026-12-01 01:07 | 2    | task-implementer (Opus, build, fresh) | plan                      | 9m 11s   | 029-log-plan.md        | 7e6b945 | D1–D13; doc-fix rows for §2, AC 4, §8 known limits (orchestrator applies after plan review); D1 keeps `<id>.helper` path, D2 Pong version, D3 NotResponding, D8 no dialog on failure                |
+| 2026-12-01 01:50 | 2    | task-reviewer (Opus, plan)            | plan review: FAIL         | 2m 42s   | 029-log-rev-r1-plan.md |         | F1 Connect siblings (password prompt submit, trust accept, launch connect while Checking) not gated or listed; F2 [wording] applied by the orchestrator (§2, §4c, AC 4, AC 6, §8 KL 5–9, plan KL 7) |
 
 ## Decisions
 
@@ -17,7 +18,10 @@ task: 029 · branch: task/029-install-and-update-the-helper-from-the-app-with-an
 - 2026-12-01 00:57 — plan review fires — `estimate` 5 ≥ 3; §13 also names a concurrency case.
 - 2026-12-01 00:57 — round-1 security pass planned — the task adds a guard (allow-list of what reaches the root install) and is `security_sensitive`.
 - 2026-12-01 01:08 — usage hold until 2026-12-01 01:42 — the usage gate blocked the plan-review spawn; waiting with `wait-for-reset.mjs`, then the loop continues.
+- 2026-12-01 01:50 — plan review F2 wording and the plan's task-doc _Doc fixes_ rows (§2 ×3, AC 4) applied by the orchestrator — wording with exact text; plan-review non-blocking notes: length-limit mismatch accept, env_clear accept (PI-osascript-real-quoting runs with the cleared env), translocated app accept (README sentence), step-10 command chain defer to build.
 
 ## Related logs
 
 - [029-log-usage.md](029-log-usage.md)
+- [029-log-plan.md](029-log-plan.md)
+- [029-log-rev-r1-plan.md](029-log-rev-r1-plan.md)

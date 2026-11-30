@@ -207,7 +207,7 @@ The one external write is the osascript run. Before it: exe → bundle root → 
 4. A Helper rebuilt with the same version string is `Ok` (no update offered); dev builds reinstall with `make helper-install`.
 5. The cask's `uninstall` stanza is 034's.
 6. The Reconnect policy driver's own reconnect attempts are not gated by helper health (a `Missing` Helper fails them anyway; an `Outdated` one with the same protocol serves them).
-7. `do shell script` runs `/bin/bash` (3.2 on macOS); `helper-install.sh` and the wrappers keep to bash 3.2 syntax; the SC tests run them with `/bin/bash`.
+7. `do shell script` runs its command with `/bin/sh`; that command is `/bin/bash <script> [uid]`, so `helper-install.sh` and the wrappers keep to bash 3.2 syntax; the SC tests run them with `/bin/bash`.
 8. (task §8 KL3, KL4) unchanged.
 9. The cancel mapping reads osascript's `(-128)` error number from its stderr's last line (osascript's documented error format); a localized or changed format maps a cancel to `Failed(1)` (the user sees `Helper install failed (exit 1)`, nothing else changes).
 

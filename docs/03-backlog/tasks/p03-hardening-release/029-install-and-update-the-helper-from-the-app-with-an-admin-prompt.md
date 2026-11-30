@@ -7,7 +7,10 @@ status: In Progress
 epic: Kill switch, import, signed and notarized releases
 parent:
 depends_on: [030, 031, 030.01]
-spec_refs: [docs/00-requirements/01-interface-specs/openconnect-ui-requirements-v1.md, docs/01-technical-specs/01-architecture/openconnect-ui-technical-specification-v01.md] # spec §Architecture (helper, amended A2), §Non-functional (Security, Packaging, amended A2); app.md _Privileged helper and IPC_, _Menu-bar app_
+spec_refs: [
+    docs/00-requirements/01-interface-specs/openconnect-ui-requirements-v1.md,
+    docs/01-technical-specs/01-architecture/openconnect-ui-technical-specification-v01.md,
+  ] # spec §Architecture (helper, amended A2), §Non-functional (Security, Packaging, amended A2); app.md _Privileged helper and IPC_, _Menu-bar app_
 adr_refs: [0001, 0012, 0013]
 fr_refs: [NFR-PKG-001, NFR-ARCH-001, NFR-SEC-002]
 security_sensitive: true # privileged install path; the Helper's allowed UID is set here
@@ -34,14 +37,14 @@ prompt. Settings can also remove the Helper.
   `MachServices` and 031's root-owned openconnect copy and manifest) into
   `Contents/Resources/helper/`, together with the Helper binary already embedded.
 - Detection in the Agent: the Helper is "missing" when the XPC connection to `<bundle id>.helper`
-  is invalid (no such service), "outdated" when its `Hello` version differs from the app's, "ok"
-  otherwise.
+  is invalid (no such service), "outdated" when its `Pong` version (after `Hello`) differs from the app's, or `Hello` is refused
+  `UnsupportedVersion`; "not responding" for the other client errors (D2, D3); "ok" otherwise.
 - Install: the Agent runs the bundled script with root through the standard macOS administrator
   authorization dialog
-  (`/usr/bin/osascript -e 'do shell script … with administrator privileges'`, the script path and
-  the allowed UID as the only arguments, both quoted and validated; Touch ID where macOS offers it
+  (`/usr/bin/osascript -e 'do shell script … with administrator privileges'`, `/bin/bash`, the script
+  path and (install) the allowed UID as the shell command's only words, both quoted and validated; Touch ID where macOS offers it
   in that dialog). The script copies the Helper to
-  `/Library/PrivilegedHelperTools/<bundle id>/helper` (root-owned), installs the LaunchDaemon plist
+  `/Library/PrivilegedHelperTools/<bundle id>.helper` (root-owned; D1), installs the LaunchDaemon plist
   with `--allowed-uid <current user's uid>`, runs
   `helper --install-openconnect <app>/Contents/Helpers/openconnect` (031) and bootstraps the job.
 - Update: an outdated Helper triggers the same flow ("Update Helper").
@@ -60,9 +63,15 @@ prompt. Settings can also remove the Helper.
 ## 4c. Technical Requirements — Desktop
 
 - Design reference: follows the tray menu (009) and Settings window (011).
-- Menus / windows: tray: "Install the Helper to connect" (disabled label) + "Install Helper…"
-  (missing), "Update Helper…" (outdated); Settings → Helper row: status text ("Installed, version
-  x", "Not installed", "Outdated (x, app y)"), buttons "Install…" / "Update…" / "Remove…".
+- Menus / windows: tray: status line "Install the Helper to connect" (disabled) + "Install Helper…"
+  (missing), "Update Helper…" (outdated), "Installing…" / "Updating…" / "Removing…" (disabled,
+  while an op runs), "Helper install failed (exit n)" / "Helper removal failed (exit n)"
+  (disabled, after a failed op, cleared by the next request or a healthy check); not responding
+  adds no tray item. Settings → Helper row, above the tabs: "Helper: " + status text ("Installed,
+  version x", "Not installed", "Outdated (x, app y)", "Outdated (unknown, app y)", "Not
+  responding", "Checking…", "Installing…", "Updating…", "Removing…"), buttons "Install…" (not
+  installed, not responding) / "Update…" (outdated) / "Remove…" (installed, outdated, not
+  responding), all disabled while an op runs; a failed op shows the same note as the tray.
 - Platform code: `crates/agent/src/platform/helper_install.rs` runs `/usr/bin/osascript` with a
   fixed argv (no shell string built from user input; the script path comes from the app's own
   bundle and is checked to be inside it, the UID is the current process's `getuid()`); core gets a
@@ -92,11 +101,12 @@ prompt. Settings can also remove the Helper.
    exactly `[/usr/bin/osascript, -e, <fixed AppleScript with the quoted script path and UID>]`;
    after success the Helper answers over XPC and Connect is enabled. (NFR-ARCH-001, NFR-PKG-001)
 3. The installed plist's `--allowed-uid` equals the installing user's UID. (NFR-SEC-002)
-4. A Helper whose `Hello` version differs from the app's shows "Update Helper…", and updating
+4. A Helper whose `Ping` version differs (or whose `Hello` is refused for its protocol version) from the app's shows "Update Helper…", and updating
    replaces the Helper and the openconnect copy. (NFR-PKG-001)
 5. "Remove Helper…" leaves no plist, Helper, openconnect copy or job behind. (NFR-ARCH-001)
-6. Cancelling the prompt changes nothing and shows no error dialog; a failed script shows "Helper
-   install failed" with the exit code, no stderr text with paths of other users. (NFR-PKG-001)
+6. Cancelling the prompt changes nothing and shows no error dialog; a failed script shows the disabled tray
+   item and Settings note "Helper install failed (exit <n>)" ("Helper removal failed (exit <n>)"
+   for Remove), no dialog and no stderr text. (NFR-PKG-001)
 7. The script path is refused unless it resolves (realpath) inside the running app's bundle; no
    other argument reaches `osascript`. (NFR-SEC-002)
 
@@ -118,6 +128,18 @@ prompt. Settings can also remove the Helper.
      user-owned `/Applications` copy under ADR 0013) and changes those files before an update's
      reinstall gets its code run as root; there is no signature to check the source against (031
      Known limit 14).
+  5. The admin prompt has no deadline; an install left at the prompt keeps the item `Installing…`
+     until it is answered. Quit does not wait for it and does not kill osascript.
+  6. A Helper rebuilt with the same version string is `Ok` (no update offered); dev builds
+     reinstall with `make helper-install`.
+  7. The Reconnect policy driver's own reconnect attempts are not gated by helper health (a
+     `Missing` Helper fails them anyway; an `Outdated` one with the same protocol serves them).
+  8. `do shell script` runs its command with `/bin/sh`; that command is `/bin/bash <script> [uid]`,
+     so `helper-install.sh` and the wrappers keep to bash 3.2 syntax (macOS `/bin/bash`); the SC
+     tests run them with `/bin/bash`.
+  9. The cancel mapping reads osascript's `(-128)` error number from its stderr's last line
+     (osascript's documented error format); a localized or changed format maps a cancel to
+     `Failed(1)` (the user sees `Helper install failed (exit 1)`, nothing else changes).
 
 ## 8b. Hostile shapes
 
