@@ -3,7 +3,7 @@ task: 039
 title: "[Bug] Core boundary allow-lists miss quick-xml (033) and block2 (030.01)"
 type: Bug
 priority: P3
-status: Ready
+status: In Progress
 epic: none — cross-cutting test defect found by the full gate
 parent:
 depends_on: []
