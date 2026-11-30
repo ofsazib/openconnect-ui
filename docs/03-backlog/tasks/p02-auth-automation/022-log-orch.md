@@ -21,6 +21,8 @@ task: 022 · branch: task/022-default-profile-and-connect-on-launch · security_
 | 2026-11-30 10:58 | 4 | orchestrator | merge-recheck --pre-review: merge-dev; merged origin/dev | | | 86e06fa | 168 commits (013, 015, 018, 019, 020, 025, 026); 9 files conflicted, resolved textually; build fails: launch.rs lacks 018's `AwaitingOtp`, test literals miss `totp`/`auth` |
 | 2026-11-30 11:21 | 3 | task-implementer (Opus, build, fresh) | partial (origin/dev moved) | 22m | 022-log-imp-r1.md | d43d1da | post-merge fixes (AwaitingOtp = running; 013/020 launch tests; harnesses) |
 | 2026-11-30 11:21 | 3 | orchestrator | merged origin/dev | | | 45b9089 | task 016 (it target, scripts); no conflict |
+| 2026-11-30 11:38 | 4 | task-implementer (Sonnet, final-runs) | blocked (known failures only) | 15m | | d6ef4e1 | fmt, clippy, make security 0; scoped nextest 417/418, the 1 failure fails on origin/dev |
+| 2026-11-30 11:38 | 4 | orchestrator | final runs read as green | | | | menu_profiles_outcomes → KF-005 (fails at origin/dev 0574625); boundaries → KF-003 |
 
 ## Decisions
 
@@ -34,6 +36,7 @@ task: 022 · branch: task/022-default-profile-and-connect-on-launch · security_
 - 2026-11-30 10:58 — resumed after a stop (login expired). The round-1 reviewer was lost, no verdict. Per the human, origin/dev merged first; the build fallout goes to a fresh implementer (Opus, mode build, the previous one is gone with the session); a fresh normal reviewer follows its green.
 - 2026-11-30 11:21 — task doc Known limit 5 rewritten (orchestrator, task doc): 012/013/018/019/020 are on dev and the launch connect shows the same prompt a click would (tested T21c, T32, T32b).
 - 2026-11-30 11:21 — implementer note: `totp_flow::keychain_errors_open_dialog` is flaky on dev without 022 code (1/25 at df68315; 019's `TotpDone` can beat the fake Helper's `AwaitingOtp`). Not this task's; needs a task (019 Bug). Recorded in the hand-off.
+- 2026-11-30 11:38 — Final runs "blocked" read as green: its only scoped failure, `agent profiles::tests::menu_profiles_outcomes`, fails at origin/dev 0574625 too (orchestrator ran it once in a scratch worktree), so per AGENT-RULES → _Known failures_ it is added as KF-005 (tracking task needed) and is not this task's. The agent's unasked full-workspace run also hit KF-003 (boundaries/quick-xml) and load-timeouts in helper vpnc_wrapper/openconnect tests and agent perf_check — outside the scope and unrelated to 022's diff; not triaged further (full suite runs only in /run-full-gate).
 
 ## Related logs
 
