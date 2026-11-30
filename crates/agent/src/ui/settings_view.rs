@@ -8,12 +8,18 @@
 //! text; `+` is labelled `Add Profile`). Return in a text field of the editor sends `Save`; in a
 //! prompt, Return answers its default button and Escape answers `Cancel`.
 //!
-//! The General section is drawn first, above the banner and the Profile list: the Open at login
-//! checkbox, its status note, the Open Login Items… button (approval pending only) and the
-//! inline error (task 021); then the Connect on launch checkbox, its `Connects <name> when the
-//! app starts` note and its inline error (task 022). The Default Profile's list row has a `★`
-//! label before it, with the AccessKit label `default`; the editor's `Make Default` button
-//! follows `Save` / `Revert`.
+//! The window has two tabs (task 027), drawn first as a tab bar of two selectable labels,
+//! `Profiles` and `History`. On `Profiles` the General section is drawn first, above the banner
+//! and the Profile list: the Open at login checkbox, its status note, the Open Login Items…
+//! button (approval pending only) and the inline error (task 021); then the Connect on launch
+//! checkbox, its `Connects <name> when the app starts` note and its inline error (task 022). The
+//! Default Profile's list row has a `★` label before it, with the AccessKit label `default`; the
+//! editor's `Make Default` button follows `Save` / `Revert`.
+//!
+//! The History tab (task 027): `Clear History`, the note, and a grid with the header row
+//! [`HISTORY_HEADERS`] and one row per session, newest first, in a vertical scroll area. The
+//! confirm is a modal with the question and the buttons `Clear History` and `Cancel`; Return and
+//! Escape answer `Cancel`.
 //!
 //! The Routing section (task 025) follows the password rows: a radio group (`Routing: Use the
 //! server's routes` / `Routing: Only these networks`), the `Only these networks` list (drawn only
@@ -37,8 +43,9 @@
 use egui::{Button, Id, Key, Modal, Panel, Response, RichText, ScrollArea, TextEdit, Ui};
 use ocui_core::profile::{Auth, DnsMode, Protocol, RoutingMode};
 use ocui_core::settings_model::{
-    DnsList, FormEdit, FormField, GeneralView, ImportEdit, ImportMsg, ImportView, LaunchView,
-    PromptChoice, RouteList, Secret, SettingsMsg, SettingsView, Text, text,
+    DnsList, FormEdit, FormField, GeneralView, HistoryMsg, HistoryView, ImportEdit, ImportMsg,
+    ImportView, LaunchView, PromptChoice, RouteList, Secret, SettingsMsg, SettingsTab,
+    SettingsView, Text, text,
 };
 
 /// The window title.
@@ -70,6 +77,13 @@ pub fn totp_id() -> Id {
 pub fn paste_id() -> Id {
     Id::unique("settings_import_paste")
 }
+
+/// The History table's headers, in column order (task 027). The task writes `↓` / `↑`; egui's
+/// bundled fonts have no `U+2193` / `U+2191`, so the headers are `Received` / `Sent` (the menu's
+/// counter line keeps the arrows: `AppKit` draws it).
+pub const HISTORY_HEADERS: [&str; 6] = ["Profile", "Start", "Duration", "Received", "Sent", "End"];
+/// `Clear History` (the button and the confirm's button).
+pub const CLEAR_HISTORY: &str = "Clear History";
 
 /// The import sheet's preview headers, in column order.
 pub const PREVIEW_HEADERS: [&str; 6] = [
@@ -177,6 +191,76 @@ fn tooltip(r: Response, text: Option<&'static str>) -> Response {
     match text {
         Some(t) => r.on_disabled_hover_text(t),
         None => r,
+    }
+}
+
+/// The tab bar (task 027).
+fn tabs(ui: &mut Ui, tab: SettingsTab, out: &mut Vec<SettingsMsg>) {
+    ui.horizontal(|ui| {
+        for (t, label) in [
+            (SettingsTab::Profiles, "Profiles"),
+            (SettingsTab::History, "History"),
+        ] {
+            if ui.selectable_label(tab == t, label).clicked() && tab != t {
+                out.push(SettingsMsg::Tab(t));
+            }
+        }
+    });
+}
+
+/// The History tab (task 027): `Clear History`, the note and the table.
+fn history(ui: &mut Ui, h: &HistoryView, out: &mut Vec<SettingsMsg>) {
+    if ui
+        .add_enabled(h.clear_enabled, Button::new(CLEAR_HISTORY))
+        .clicked()
+    {
+        out.push(SettingsMsg::History(HistoryMsg::ClearClicked));
+    }
+    if let Some(note) = h.note {
+        ui.label(note);
+    }
+    ui.separator();
+    ScrollArea::vertical().show(ui, |ui| {
+        egui::Grid::new("settings_history")
+            .striped(true)
+            .show(ui, |ui| {
+                headers(ui, &HISTORY_HEADERS);
+                for row in &h.rows {
+                    for cell in [
+                        &row.profile,
+                        &row.start,
+                        &row.duration,
+                        &row.bytes_in,
+                        &row.bytes_out,
+                        &row.end,
+                    ] {
+                        ui.label(cell);
+                    }
+                    ui.end_row();
+                }
+            });
+    });
+}
+
+/// The `Clear History` confirm (task 027): Return and Escape answer `Cancel`.
+fn clear_confirm(ui: &mut Ui, h: &HistoryView, out: &mut Vec<SettingsMsg>) {
+    let Some(question) = &h.confirm else {
+        return;
+    };
+    let modal = Modal::new(Id::unique("settings_history_confirm")).show(ui.ctx(), |ui| {
+        ui.label(question);
+        ui.horizontal(|ui| {
+            if ui.button(CLEAR_HISTORY).clicked() {
+                out.push(SettingsMsg::History(HistoryMsg::ConfirmClear));
+            }
+            if ui.button("Cancel").clicked() {
+                out.push(SettingsMsg::History(HistoryMsg::CancelClear));
+            }
+        });
+    });
+    let (enter, escape) = ui.input(|i| (i.key_pressed(Key::Enter), i.key_pressed(Key::Escape)));
+    if out.is_empty() && (escape || enter || modal.should_close()) {
+        out.push(SettingsMsg::History(HistoryMsg::CancelClear));
     }
 }
 
@@ -891,6 +975,12 @@ pub fn draw(ui: &mut Ui, view: &SettingsView, form: FormEdit<'_>) -> Vec<Setting
     let mut form = form;
     let sheet_edit = form.import.take();
     let mut out = Vec::new();
+    Panel::top("settings_tabs").show(ui, |ui| tabs(ui, view.history.tab, &mut out));
+    if view.history.tab == SettingsTab::History {
+        egui::CentralPanel::default().show(ui, |ui| history(ui, &view.history, &mut out));
+        clear_confirm(ui, &view.history, &mut out);
+        return out;
+    }
     Panel::top("settings_general")
         .show(ui, |ui| general(ui, &view.general, &view.launch, &mut out));
     if let Some(banner) = &view.banner {
@@ -1037,6 +1127,7 @@ mod tests {
                             | SettingsEffect::CloseWindow
                             | SettingsEffect::ChooseFile
                             | SettingsEffect::LoginItem(_)
+                            | SettingsEffect::History(_)
                             | SettingsEffect::App(_)
                     )));
                 }
@@ -1358,7 +1449,8 @@ mod tests {
         assert!(h.query_by_label("Search domains, domain 1").is_none());
     }
 
-    /// T49: with a read-only store every control is disabled.
+    /// T49: with a read-only store every control is disabled, except the tab bar (task 027: the
+    /// History tab only reads).
     #[test]
     fn read_only_nodes_disabled() {
         let mut ui1 = opened(&[profile(P1, "Work")], P1, PasswordStatus::Stored);
@@ -1371,9 +1463,13 @@ mod tests {
         let mut seen = 0;
         for node in h.root().children_recursive() {
             let n = node.accesskit_node();
-            if ROLES.contains(&n.role()) {
+            let tab = matches!(n.label().as_deref(), Some("Profiles" | "History"));
+            if ROLES.contains(&n.role()) && !tab {
                 seen += 1;
                 assert!(n.is_disabled(), "{:?} {:?}", n.role(), n.label());
+            }
+            if tab {
+                assert!(!n.is_disabled(), "{:?}", n.label());
             }
         }
         assert!(seen >= 3, "{seen}");
@@ -2159,5 +2255,196 @@ mod tests {
         h.key_press(Key::Tab);
         h.run();
         assert_eq!(focused_label(&h), "Open Login Items…");
+    }
+
+    /// A window over Work (P1) on the History tab with three sessions loaded (one of a deleted
+    /// Profile).
+    fn on_history() -> Ui1 {
+        use ocui_core::history::{EndKind, GiveUpKind, SessionRecord};
+        use ocui_core::settings_model::{HistoryMsg, HistoryOutcome, HistoryResult, SettingsTab};
+        let mut ui1 = opened(&[profile(P1, "Work")], P1, PasswordStatus::NotStored);
+        let req = match ui1
+            .state
+            .update(SettingsMsg::Tab(SettingsTab::History))
+            .pop()
+        {
+            Some(SettingsEffect::History(r)) => r,
+            other => panic!("{other:?}"),
+        };
+        let rec = |p: &str, ended_at: u64, end: EndKind| SessionRecord {
+            profile_id: id(p),
+            started_at: 0,
+            ended_at,
+            bytes_in: 12_400_000,
+            bytes_out: 1_100_000,
+            end,
+        };
+        let records = vec![
+            (rec(P1, 10, EndKind::Disconnected), 0),
+            (
+                rec("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa9", 30, EndKind::Dropped),
+                0,
+            ),
+            (
+                rec(
+                    P1,
+                    5000,
+                    EndKind::GaveUp {
+                        reason: GiveUpKind::SignInNeeded,
+                    },
+                ),
+                0,
+            ),
+        ];
+        let fx = ui1
+            .state
+            .update(SettingsMsg::History(HistoryMsg::Done(HistoryResult {
+                epoch: req.epoch,
+                job: req.job,
+                outcome: HistoryOutcome::Loaded {
+                    records,
+                    skipped: 0,
+                },
+            })));
+        assert!(fx.is_empty());
+        ui1
+    }
+
+    /// T58 (AC5, §4c accessibility): the tab bar, the table's headers, the rows newest first, `Clear History` and its confirm.
+    #[test]
+    fn history_tab_draws_table() {
+        use ocui_core::settings_model::{HistoryMsg, SettingsTab};
+        // The Profiles tab: the tab bar is there and `History` sends `Tab(History)`.
+        let mut h = harness(opened(
+            &[profile(P1, "Work")],
+            P1,
+            PasswordStatus::NotStored,
+        ));
+        assert!(h.query_by_label("Profiles").is_some());
+        h.get_by_label("History").click();
+        h.run();
+        assert!(
+            h.state()
+                .sent
+                .contains(&SettingsMsg::Tab(SettingsTab::History))
+        );
+        assert!(
+            h.query_by_label("Name").is_none(),
+            "the editor is not drawn on History"
+        );
+
+        let mut h = harness(on_history());
+        for label in HISTORY_HEADERS {
+            assert!(h.query_by_label(label).is_some(), "{label}");
+        }
+        let texts: Vec<String> = h
+            .root()
+            .children_recursive()
+            .filter_map(|n| {
+                let n = n.accesskit_node();
+                n.label().or_else(|| n.value())
+            })
+            .collect();
+        let pos = |t: &str| {
+            texts
+                .iter()
+                .position(|x| x == t)
+                .unwrap_or_else(|| panic!("{t}"))
+        };
+        // Newest first: the give-up (ended 5000), the deleted Profile's (30), the disconnect (10).
+        assert!(pos("Gave up: sign-in needed") < pos("deleted Profile"));
+        assert!(pos("deleted Profile") < pos("Disconnected"));
+        assert!(texts.iter().any(|t| t == "1h 23m"));
+        assert!(texts.iter().any(|t| t == "12.4 MB"));
+        assert!(texts.iter().any(|t| t == "1970-01-01 00:00"));
+        assert!(h.query_by_label("Name").is_none());
+
+        h.get_by_label(CLEAR_HISTORY).click();
+        h.run();
+        assert!(
+            h.state()
+                .sent
+                .contains(&SettingsMsg::History(HistoryMsg::ClearClicked))
+        );
+        assert!(
+            h.query_by_label("Clear all 3 sessions? This can't be undone.")
+                .is_some()
+        );
+        h.get_by_label("Cancel").click();
+        h.run();
+        assert!(
+            h.state()
+                .sent
+                .contains(&SettingsMsg::History(HistoryMsg::CancelClear))
+        );
+        assert!(h.query_by_label_contains("Clear all").is_none());
+
+        // Escape and Return answer `Cancel`.
+        for key in [Key::Escape, Key::Enter] {
+            let mut h = harness(on_history());
+            h.get_by_label(CLEAR_HISTORY).click();
+            h.run();
+            h.state_mut().sent.clear();
+            h.key_press(key);
+            h.run();
+            assert_eq!(
+                h.state().sent,
+                vec![SettingsMsg::History(HistoryMsg::CancelClear)],
+                "{key:?}"
+            );
+        }
+
+        // The confirm's `Clear History` sends `ConfirmClear`.
+        let mut h = harness(on_history());
+        h.get_by_label(CLEAR_HISTORY).click();
+        h.run();
+        let confirm = h
+            .get_all_by_label(CLEAR_HISTORY)
+            .last()
+            .unwrap()
+            .accesskit_node()
+            .id();
+        h.get_by(|n| n.id() == confirm).click();
+        h.run();
+        assert!(
+            h.state()
+                .sent
+                .contains(&SettingsMsg::History(HistoryMsg::ConfirmClear))
+        );
+    }
+
+    /// T59: every fixed text of the History tab has glyphs in egui's bundled fonts (the harness
+    /// panics on a missing glyph); `↓` / `↑` have none, so the headers are words.
+    #[test]
+    fn history_texts_have_glyphs() {
+        use ocui_core::settings_model::history::{
+            CONFIRM_UNREADABLE, DELETED_PROFILE, NO_SESSIONS, UNREADABLE,
+        };
+        let mut texts: Vec<String> = HISTORY_HEADERS
+            .iter()
+            .chain(&[
+                CLEAR_HISTORY,
+                "Cancel",
+                "Profiles",
+                "History",
+                NO_SESSIONS,
+                UNREADABLE,
+                DELETED_PROFILE,
+                CONFIRM_UNREADABLE,
+                "Clear all 200 sessions? This can't be undone.",
+                "Agent quit",
+                "Reconnected",
+                "Suspended",
+                "Dropped",
+            ])
+            .map(|s| (*s).to_owned())
+            .collect();
+        texts.push("12.4 MB 999 B 1h 23m 59s 1970-01-01 00:00".to_owned());
+        let mut h = Harness::new_ui(|ui| {
+            for t in &texts {
+                ui.label(t);
+            }
+        });
+        h.run();
     }
 }

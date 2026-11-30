@@ -190,6 +190,7 @@ fn harness_auth(seed: &[(&str, &str, Option<&str>)], auth: &str) -> (H, Vec<Prof
         totp_clock: std::sync::Arc::new(agent::runtime::totp::SystemTotpClock),
         launcher: fake_launcher.clone(),
         sso_deadline: std::time::Duration::from_secs(300),
+        history: agent::runtime::history_worker::HistoryDeps::none(),
     })
     .unwrap();
     let mut h = H {

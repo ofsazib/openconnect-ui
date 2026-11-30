@@ -7,11 +7,13 @@
 //! and its login-item adapter ([`MacLoginItem`], which allows unsafe — ADR 0006), and its
 //! sleep/wake and network monitors ([`MacPowerMonitor`], which allows unsafe — ADR 0007;
 //! [`MacNetworkMonitor`]; task 014), and its notification adapter ([`MacNotifier`], task 015),
-//! and its SSO sign-in launcher ([`PinnedLauncher`], task 020).
+//! and its SSO sign-in launcher ([`PinnedLauncher`], task 020), and its interface counter reader
+//! ([`MacInterfaceTable`], which allows unsafe — ADR 0009) and time-zone adapter
+//! ([`MacLocalZone`]; task 027).
 //!
 //! The crate's lint level for `unsafe_code` is `deny` (its own lint table); every module below
-//! forbids it except `platform`, which forbids it in every submodule except `login_item` and
-//! `power`.
+//! forbids it except `platform`, which forbids it in every submodule except `login_item`,
+//! `power` and `ifstats` (ADR 0009).
 
 #[forbid(unsafe_code)]
 pub mod app_settings;
@@ -29,8 +31,8 @@ pub mod runtime;
 pub mod ui;
 
 pub use platform::{
-    KeychainOpenError, KeychainStore, MacLoginItem, MacNetworkMonitor, MacNotifier,
-    MacPowerMonitor, PinnedLauncher,
+    KeychainOpenError, KeychainStore, MacInterfaceTable, MacLocalZone, MacLoginItem,
+    MacNetworkMonitor, MacNotifier, MacPowerMonitor, PinnedLauncher,
 };
 
 use std::ffi::OsString;

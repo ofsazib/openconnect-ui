@@ -218,6 +218,7 @@ fn harness() -> H {
         totp_clock: clock.clone(),
         launcher: launcher::FakeLauncher::new(),
         sso_deadline: Duration::from_secs(300),
+        history: agent::runtime::history_worker::HistoryDeps::none(),
     })
     .unwrap();
     let mut h = H {

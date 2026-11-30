@@ -35,6 +35,8 @@ exacl = "0.13.0"
 # TOTP (task 019): HMAC-SHA1/SHA256/SHA512 code generation (RustCrypto).
 hmac = { version = "0.13.0", default-features = false, features = ["zeroize"] }
 idna = "1.1.0"
+# The interface counters (task 027, ADR 0009): getifaddrs and struct if_data.
+libc = "0.2.191"
 nix = { version = "0.32.0", default-features = false, features = ["fs", "signal", "user"] }
 objc2 = "0.6.5"
 objc2-app-kit = { version = "0.3.2", default-features = false }
