@@ -4,14 +4,18 @@ task: 032 · branch: task/032-kill-switch-that-blocks-traffic-outside-the-tunnel
 
 ## Timeline
 
-| When             | Step | Agent (model, mode) | Result                         | Duration | Log | Commit | Note                                     |
-| ---------------- | ---- | ------------------- | ------------------------------ | -------- | --- | ------ | ---------------------------------------- |
-| 2026-11-30 11:40 | 0    | orchestrator        | pre-flight OK                  |          |     |        | dep 026 Merged to dev; no open PR/branch |
-| 2026-11-30 11:40 | 1    | orchestrator        | branch cut, status In Progress |          |     |        | from origin/dev 0574625; linked worktree |
+| When             | Step | Agent (model, mode)                   | Result                         | Duration | Log                       | Commit  | Note                                                                                         |
+| ---------------- | ---- | ------------------------------------- | ------------------------------ | -------- | ------------------------- | ------- | -------------------------------------------------------------------------------------------- |
+| 2026-11-30 11:40 | 0    | orchestrator                          | pre-flight OK                  |          |                           |         | dep 026 Merged to dev; no open PR/branch                                                     |
+| 2026-11-30 11:40 | 1    | orchestrator                          | branch cut, status In Progress |          |                           |         | from origin/dev 0574625; linked worktree                                                     |
+| 2026-11-30 11:53 | 2    | task-implementer (Opus, build, fresh) | plan                           | 13m      | 032-log-plan.md           | a2a1a2c | plan review: yes; D1–D22 for plan review; 029 not merged (Known limit 10)                    |
+| 2026-11-30 11:58 | 2    | task-reviewer (Opus, plan)            | plan review: FAIL              | 4m       | 032-log-rev-r1-plan.md    |         | normal F1–F6, F9; wording F7, F8; D21 rejected                                               |
+| 2026-11-30 12:00 | 2    | orchestrator                          | plan review wording applied    |          | 032-log-plan.md, task doc |         | F7 (plan Known limits 15–18), F8 (task doc §2, §4c, §8b, AC8; 029 doc row in plan Doc fixes) |
 
 ## Decisions
 
 - 2026-11-30 11:40 — run level: quick — human did not say full
 - 2026-11-30 11:40 — plan review trigger: estimate 5 ≥ 3 fired (also a selection/classification rule: Guard 1/2 refusal classes) — plan review: yes
+- 2026-11-30 12:00 — plan review F8's 029 doc row recorded in the plan's Doc fixes, not applied: 029 is another task's doc (status Ready); carried to the hand-off
 
 ## Related logs

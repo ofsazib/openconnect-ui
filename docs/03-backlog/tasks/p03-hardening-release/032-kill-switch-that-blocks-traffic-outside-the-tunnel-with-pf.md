@@ -32,9 +32,8 @@ rules the root Helper installs and removes. This settles the rest of spec gap 10
   by macOS's default `pf.conf` without editing it) via `pfctl -a <anchor> -f -` (rules on stdin,
   no temp file), and pf enabled with a reference token (`pfctl -E`, released with `pfctl -X
 <token>`):
-  - pass on `lo0`; pass on `utun*` interfaces; pass out to each resolved gateway address on the
-    Profile's port (TCP and UDP, for DTLS); pass DHCP (UDP 67/68); with `allow_lan`, pass to/from
-    the local subnets of the active non-tunnel interfaces (and multicast 224.0.0.0/4, ff02::/16
+  - pass on `lo0`; pass on `utun0`–`utun63`; pass out to each resolved gateway address on the
+    Profile's port (TCP and UDP, for DTLS); pass DHCP (UDP 67/68); with `allow_lan`, pass out to and in from the local subnets of the active non-tunnel interfaces (and multicast 224.0.0.0/4, ff02::/16
     for discovery); block everything else out and in (IPv4 and IPv6) on non-tunnel interfaces.
 - Helper: when `Connect`'s `ProfileWire.kill_switch` is true, before spawning openconnect:
   resolve the server host (`getaddrinfo`, before rules go up), build the rules, load them, write
@@ -48,10 +47,8 @@ rules the root Helper installs and removes. This settles the rest of spec gap 10
   Helper start: state `active` → reload the rules (fail closed) and report `KillSwitchActive` in
   `Status`; no state → flush any leftover anchor.
 - Agent: Settings (011) Profile toggles `Kill switch` and `Allow local network` (with a one-line
-  explanation); menu: while active and not connected, status `Kill switch on — internet blocked`
-  and an item `Turn Off Kill Switch` (sends `KillSwitchOff`); icon uses the error variant.
-- `make helper-uninstall` (002) and `Remove Helper` (029) flush the anchor and delete the state
-  file before unregistering.
+  explanation); menu: while active and idle, exited, suspended or disconnecting (no reconnect, sign-in or connecting row), status `Kill switch on — internet blocked`; whenever active and not connected, an item `Turn Off Kill Switch` (sends `KillSwitchOff` and cancels the Reconnect policy); icon uses the error variant.
+- `make helper-uninstall` (002) and `Remove Helper` (029) flush the anchor and delete the state file before unregistering (Remove Helper: when 029 merges; Known limit 10).
 
 ## 3. Out of Scope
 
@@ -64,7 +61,7 @@ rules the root Helper installs and removes. This settles the rest of spec gap 10
 - Menus / windows: the two Profile toggles; the menu status and `Turn Off Kill Switch` item.
 - Platform code: `pfctl` run by the Helper with a fixed argv (no shell), rules on stdin, built by a
   pure `ocui-core::killswitch` rule builder from typed addresses.
-- Threads: rule load runs in the Tunnel task before spawn (5 s bound).
+- Threads: rule load runs on the Helper's kill-switch worker thread before spawn (5 s per operation; the start task waits at most 12 s).
 - Stored data: the root-owned state file (addresses and a token; no secrets).
 - Processes and IPC: `ProfileWire.kill_switch`/`allow_lan`; `KillSwitchOff {}` command;
   `KillSwitchCleared` reply; `Status` gains `kill_switch: Active | Inactive`.
@@ -96,7 +93,7 @@ rules the root Helper installs and removes. This settles the rest of spec gap 10
 - With a real gateway (QA): while connected, `curl` to an outside IP over the physical interface
   fails and through the Tunnel works; kill openconnect → outside traffic stays blocked until
   reconnect; `Turn Off Kill Switch` restores normal traffic (FR-NET-003).
-- Uninstall / Remove Helper leave no anchor rules and no state file (FR-NET-003).
+- Uninstall / Remove Helper leave no anchor rules and no state file (Remove Helper: when 029 merges; Known limit 10) (FR-NET-003).
 
 ## 8. Edge Cases
 
@@ -118,13 +115,12 @@ rules the root Helper installs and removes. This settles the rest of spec gap 10
 - Guard 1, rule content. Threat model: a Profile value or gateway response injecting pf syntax
   (opening the firewall) into a root `pfctl`. Allow-list: rules built from typed `IpAddr`,
   `IpNet`, port `u16` and the fixed templates. Refused / neutralized, each a §13 test: a server
-  host resolving to `0.0.0.0` or `::` (refused), a hostname with pf syntax (never reaches rules:
+  host resolving to `0.0.0.0` or `::` (refused; also IPv4-mapped, broadcast and multicast addresses), a hostname with pf syntax (never reaches rules:
   only resolved addresses do), a LAN subnet of `0.0.0.0/0` from a misconfigured interface
-  (refused; LAN pass skipped with a warning), 64+ gateway addresses (capped at 16).
+  (refused: that subnet alone is skipped with a warning; IPv4 prefixes below /8 and IPv6 below /16 are refused too), 64+ gateway addresses (capped at 16).
 - Guard 2, fail-closed state. Threat model: a crash or restart opening a leak, or a tampered state
   file. Refused: a state file that's a symlink, not root-owned, mode 0644, or has extra keys →
-  treated as `active` with the last safe rules (block all but loopback, DHCP and utun) until
-  `KillSwitchOff`; a leftover anchor without a state file → flushed.
+  treated as `active` with the safe rules (block all but loopback, DHCP and utun0–utun63) under a fresh pf token (the file's token is never released) and the file replaced by a safe record, until `KillSwitchOff`; a leftover anchor without a state file → flushed.
 - Guard 3, `KillSwitchOff`. Only the allowed peer (and 030's signature in release builds); no
   fields.
 
