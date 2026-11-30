@@ -107,11 +107,11 @@ impl InterfaceTable for MacInterfaceTable {
                         .push(IpAddr::V6(Ipv6Addr::from(sin6.sin6_addr.s6_addr)));
                 }
                 libc::AF_LINK if !node.ifa_data.is_null() => {
+                    let ptr = node.ifa_data.cast::<libc::if_data>();
                     // SAFETY: an `AF_LINK` entry's non-null `ifa_data` is its `struct if_data`;
                     // copied out unaligned.
                     // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
-                    let data =
-                        unsafe { std::ptr::read_unaligned(node.ifa_data.cast::<libc::if_data>()) };
+                    let data = unsafe { std::ptr::read_unaligned(ptr) };
                     out[at].counters = Some(RawCounters {
                         rx: data.ifi_ibytes,
                         tx: data.ifi_obytes,
