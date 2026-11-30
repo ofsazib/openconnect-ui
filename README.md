@@ -64,13 +64,16 @@ shows `Update Helper…` (the same install; a running Tunnel drops). Cancelling 
 nothing; a failed install shows `Helper install failed (exit <n>)` in the menu.
 Settings → `Helper:` shows the status (`Installed, version x`, `Not installed`,
 `Outdated (x, app y)`, `Not responding`, `Checking…`) with `Install…`, `Update…` and `Remove…`;
-`Remove…` turns the kill switch off, then runs `Contents/Resources/helper/uninstall.sh` through the
-same prompt.
+`Remove…` runs `Contents/Resources/helper/uninstall.sh` through the same prompt; once the job is
+stopped it flushes the kill switch's pf anchor and removes its state file (a cancelled or failed
+Remove leaves the kill switch as it was).
 
 To remove the Helper by hand:
 
 ```sh
 sudo launchctl bootout system/dev.ofsazib.openconnect-ui.helper
+sudo pfctl -a com.apple/250.dev.ofsazib.openconnect-ui -F rules     # the kill switch's pf anchor
+sudo rm -f "/Library/Application Support/dev.ofsazib.openconnect-ui/killswitch.toml"
 sudo rm -f /Library/LaunchDaemons/dev.ofsazib.openconnect-ui.helper.plist /Library/PrivilegedHelperTools/dev.ofsazib.openconnect-ui.helper
 sudo rm -rf /Library/PrivilegedHelperTools/dev.ofsazib.openconnect-ui
 ```

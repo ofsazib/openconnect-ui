@@ -385,10 +385,11 @@ fn install_from_missing_to_connect() {
     drop(dir);
 }
 
-/// CF-remove-sends-killswitch-off (§9b 032, AC 5): Settings `Remove…` sends `KillSwitchOff`
-/// before the uninstall runs; the uninstall argv names `uninstall.sh` with no uid.
+/// CF-remove-runs-uninstall (AC 5): Settings `Remove…` runs `uninstall.sh` with no uid and sends
+/// the Helper no `KillSwitchOff` (the uninstall script releases the kill switch after bootout;
+/// task 029 round 2, sec F1).
 #[test]
-fn remove_sends_kill_switch_off_first() {
+fn remove_runs_uninstall_without_kill_switch_off() {
     let fake = Arc::new(FakeHelper::start(Some(TunnelState::Idle {})));
     let installer = RecordingInstaller::new(BUNDLE, InstallOutcome::Done);
     let seen: Arc<Mutex<Vec<usize>>> = Arc::default();
@@ -398,7 +399,7 @@ fn remove_sends_kill_switch_off_first() {
     h.pump_checked();
     h.handle(UiMsg::HelperRequest(HelperOp::Remove));
     h.pump_until(|m| matches!(m, UiMsg::HelperOpDone(..)));
-    assert_eq!(*seen.lock().unwrap(), [1]);
+    assert_eq!(*seen.lock().unwrap(), [0]);
     let runs = h.installer.runs();
     assert_eq!(runs.len(), 1);
     assert!(
@@ -408,7 +409,34 @@ fn remove_sends_kill_switch_off_first() {
         "{}",
         runs[0][2]
     );
+    h.drain_quiet();
+    assert_eq!(fake.of_kind("KillSwitchOff").len(), 0);
     h.shutdown();
+}
+
+/// Sec F1 (round 2, the reviewer's probe): a Remove of every outcome sends no `KillSwitchOff`,
+/// so one that is cancelled, refused or fails leaves the kill switch as it was.
+#[test]
+fn rev_remove_not_done_keeps_kill_switch() {
+    use ocui_core::helper_setup::Refusal;
+    for outcome in [
+        InstallOutcome::Cancelled,
+        InstallOutcome::Refused(Refusal::NotBundled),
+        InstallOutcome::Refused(Refusal::OutsideBundle),
+        InstallOutcome::Refused(Refusal::OsascriptUnpinned),
+        InstallOutcome::Failed(FailCode(2)),
+        InstallOutcome::Done,
+    ] {
+        let fake = Arc::new(FakeHelper::start(Some(TunnelState::Idle {})));
+        let installer = RecordingInstaller::new(BUNDLE, outcome);
+        let mut h = harness(fake.path(), installer, Duration::from_millis(1));
+        h.pump_checked();
+        h.handle(UiMsg::HelperRequest(HelperOp::Remove));
+        h.pump_until(|m| matches!(m, UiMsg::HelperOpDone(..)));
+        h.drain_quiet();
+        assert_eq!(fake.of_kind("KillSwitchOff").len(), 0, "{outcome:?}");
+        h.shutdown();
+    }
 }
 
 /// CF-tray-and-settings-once (§13 concurrency): the tray click and the Settings request sent at

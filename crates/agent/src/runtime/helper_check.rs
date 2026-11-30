@@ -6,9 +6,12 @@
 //! `NotRunning`; a `Refused(UnsupportedVersion)` → `UnsupportedVersion`; every other
 //! [`ClientError`] → `Other`).
 //!
-//! [`install_task`] runs one op: for `Remove`, `KillSwitchOff` first (task 032's hand-off; its
-//! result is only logged), then [`run_op`] on the blocking pool (the administrator prompt and
-//! the script), and sends one [`UiMsg::HelperOpDone`]. It logs the op, the outcome kind and,
+//! [`install_task`] runs one op: [`run_op`] on the blocking pool (the administrator prompt and
+//! the script), and sends one [`UiMsg::HelperOpDone`]. It sends the Helper nothing: a `Remove`
+//! leaves the kill switch to the uninstall script, which flushes its pf anchor and releases its
+//! token only after the job is booted out (`helper-install.sh` `release_kill_switch`), so a
+//! Remove that ends `Cancelled`, `Refused` or `Failed` before the script ran leaves the kill
+//! switch as it was (task 029 round 2, sec F1). It logs the op, the outcome kind and,
 //! for a failure, the code or the refusal kind; never `osascript`'s stderr.
 
 use std::sync::Arc;
@@ -16,7 +19,6 @@ use std::sync::Arc;
 use ocui_core::helper_setup::{CheckError, HelperInstaller, HelperOp, InstallOutcome, run_op};
 use ocui_core::ipc::{IpcError, Version};
 
-use super::connect::kill_switch_off_task;
 use super::helper_client::{self, ClientError, HANDSHAKE_DEADLINE};
 use super::link::HelperEndpoint;
 use super::{UiMsg, UiSink, spawn_blocking_traced};
@@ -53,13 +55,9 @@ pub async fn check_task(helper: HelperEndpoint, sink: Arc<dyn UiSink>) {
 /// Runs `op` and sends [`UiMsg::HelperOpDone`] (module docs).
 pub async fn install_task(
     installer: Arc<dyn HelperInstaller>,
-    helper: HelperEndpoint,
     op: HelperOp,
     sink: Arc<dyn UiSink>,
 ) {
-    if op == HelperOp::Remove {
-        kill_switch_off_task(helper).await;
-    }
     let outcome = spawn_blocking_traced(move || run_op(installer.as_ref(), op))
         .await
         .unwrap_or(InstallOutcome::Failed(ocui_core::helper_setup::FailCode(

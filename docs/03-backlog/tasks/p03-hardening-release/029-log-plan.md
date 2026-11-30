@@ -23,7 +23,7 @@ plan review rules otherwise. Each one that changes a task-doc sentence has a _Do
 | D10 | Settings Helper row placement | Drawn above the tab bar (both tabs) by a new `settings_view::helper_row(ui, &HelperRowView) -> Option<HelperOp>`; its clicks go to the controller as `UiMsg::HelperRequest(op)`, not through `SettingsState` (whose filter tables don't change) | A `SettingsMsg::Helper` variant in every filter table | The row reads the one install model (`UiModel`), so the tray and Settings can never disagree |
 | D11 | The admin prompt's text | AppleScript `with prompt` constants: install/update `OpenConnect UI needs to install its Helper. Updating stops a VPN connection that is up.`; remove `OpenConnect UI needs to remove its Helper. A VPN connection that is up stops.` | No custom prompt | §8 "the dialog text says so" |
 | D12 | Reconnect after install | After an op ends `Done`, the controller re-runs the check and nudges the subscription loop: `TokioSleeper` gains `nudge: watch::Receiver<u64>`; a change ends the current backoff sleep early (returns `true`) | Wait for the backoff (up to 30 s) | After 5 failed attempts the next one is 30 s away |
-| D13 | Remove and the kill switch (§9b 032) | `HelperOp::Remove` runs `kill_switch_off_task` first (its result only logged, bounded by `COMMAND_DEADLINE`), then the uninstall script | Uninstall script only (it flushes the anchor too) | §9b says Remove first sends `KillSwitchOff` |
+| D13 | Remove and the kill switch (§9b 032) | Superseded in Fix Round 2 (sec F1): `HelperOp::Remove` sends the Helper nothing; the uninstall script's `release_kill_switch` flushes the anchor and releases the token after bootout | (round 1 built: `kill_switch_off_task` first) | a cancelled, refused or failed Remove must leave the kill switch as it was (AC 6) |
 
 ## Architecture & Design
 
@@ -113,7 +113,8 @@ Status: `pass` at 6c426d7 (round 1 build, `029-log-imp-r1.md` _Commands run_). C
 | AC 4 / D2 | CF-version-mismatch | fake Helper answers `Pong{0.0.1}` → menu shows `Update Helper…`, Profile items disabled; `Hello` refused `UnsupportedVersion` → same | pass |
 | AC 5, §13 AC 5 | SC-uninstall-leaves-nothing | the real `helper-install.sh uninstall --prefix <tmp>` after an install (the wrapper's argv is SC-wrapper-uninstall-argv): no plist, no Helper, no `<id>/` copy dir, no socket dir, no kill-switch state file; stub `launchctl print system/<id>.helper` exits 113 after; red: a planted `<id>/openconnect/` left → test fails | pass |
 | AC 5 | SC-wrapper-uninstall-argv | `uninstall.sh` records exactly `uninstall --bundle-id <id>`; `uninstall.sh x` → exit 2, stub not run | pass |
-| AC 5 / §9b 032 | CF-remove-sends-killswitch-off | Settings `Remove` → fake Helper records `KillSwitchOff` before the fake installer's `Uninstall` call (shared sequence log) | pass |
+| AC 5 / §9b 032 | CF-remove-runs-uninstall (`remove_runs_uninstall_without_kill_switch_off`) | Settings `Remove` → the fake installer runs `uninstall.sh` once; the fake Helper records 0 `KillSwitchOff` at the run and after it | pass |
+| sec F1 | `rev_remove_not_done_keeps_kill_switch` (helper_setup_flow) | Remove ending `Cancelled`, `Refused(NotBundled)`, `Refused(OutsideBundle)`, `Refused(OsascriptUnpinned)`, `Failed(2)`, `Done` → 0 `KillSwitchOff` frames each (red on round 1: 1 each) | pass |
 | AC 6, §13 AC 6 | HS-cancel-maps | `map_outcome(Some(1), b"0:52: execution error: User canceled. (-128)\n")` → `Cancelled`; then model: health unchanged, no `helper_note`, no effect | pass |
 | AC 6 | HS-fail-maps | `map_outcome(Some(1), b"…/Users/other/x: … (3)\n")` → `Failed(FailCode(3))`; `Some(0)` → `Done`; no trailing number → `Failed(FailCode(1))`; `None` (signal) → `Failed(FailCode(-1))`; `(-60005)` → `Failed(-60005)` | pass |
 | AC 6 | UM-fail-note | `on_helper_done(Install, Failed(3))` → item `helper_note` `Helper install failed (exit 3)`; Remove → `Helper removal failed (exit 3)`; next request clears it | pass |
@@ -180,7 +181,7 @@ Status: `pass` at 6c426d7 (round 1 build, `029-log-imp-r1.md` _Commands run_). C
 | double click, tray + Settings together | one run | UM-second-click-ignored, CF-tray-and-settings-once |
 | result of an old op arriving after a new one started | ignored (op mismatch) | HS-stale-done |
 | check result arrives while an op runs | health updated, running kept, no item enabled | HS-check-while-running |
-| Remove while a Tunnel is up | `KillSwitchOff` then uninstall; Tunnel drops by bootout; reconnect policy sees `HelperDown` | CF-remove-sends-killswitch-off |
+| Remove while a Tunnel is up | uninstall only (no `KillSwitchOff` from the Agent); Tunnel drops by bootout; the script releases the kill switch; reconnect policy sees `HelperDown` | CF-remove-runs-uninstall, `rev_remove_not_done_keeps_kill_switch` |
 | stderr floods 10 MiB | read bounded at 64 KiB, the rest drained, outcome from last line | PI-stderr-bounded (stub osascript writes 1 MiB then `(4)`) |
 | osascript killed by signal | `Failed(-1)` | HS-fail-maps |
 | env injection (`DYLD_*`, `BASH_ENV`) into osascript / bash | `env_clear()`; PATH only | PI-env-cleared (stub records `env`) |
@@ -297,4 +298,10 @@ Self-review redone in full (rows 4–7 updated above; rows 1–3, 8, 9 re-checke
 | file:line | old | new |
 | --- | --- | --- |
 | task doc §8 Known limits, after item 10 | (none) | `  11. The app is the main bundle the running Agent was started from: a process running as the user that starts an Agent from another app gets that app's install script offered to the administrator prompt (the same trust as item 1).` |
+
+## Fix Round 2
+
+| finding | rule it breaks | siblings checked | change | test |
+| --- | --- | --- | --- | --- |
+| sec F1 — Remove sent `KillSwitchOff` before the administrator prompt was answered | a side effect committed before the authorization it depends on (AC 6: cancel changes nothing) | `install_task` (the only op runner: now `run_op` only, no Helper I/O); `run_op` (`locate` → `uid` → `admin_argv` → `run`: no write before `run`); the controller on a request (`UiModel::on_helper_request`: UI state only, the running flag and the cleared failure note; nothing sent); Install/Update (no Helper message before the prompt); `check_task` (read-only `Hello` + `Ping`, after `Done`/`Failed` only) | dropped the pre-send and `install_task`'s `helper` parameter; `helper_check.rs` and controller module docs; README Remove text and manual removal (`pfctl -a com.apple/250.<id> -F rules`, `rm` of `/Library/Application Support/<id>/killswitch.toml`, as `helper-install.sh` `release_kill_switch` uses) | `rev_remove_not_done_keeps_kill_switch` (6 outcomes), `remove_runs_uninstall_without_kill_switch_off` |
 

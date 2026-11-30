@@ -22,8 +22,8 @@
 //! (`runtime::helper_check::check_task`, one at a time, one more queued) at start, on each
 //! `UiMsg::HelperDown`, on the first `UiMsg::State` after one and on `Effect::CheckHelper`; each
 //! `UiMsg::HelperChecked` sets the menu model's Helper health. `Effect::HelperOp` runs
-//! `install_task` on the runtime (the administrator prompt on the blocking pool; for `Remove`,
-//! `KillSwitchOff` first); `UiMsg::HelperOpDone` and `UiMsg::HelperRequest` (the Settings Helper
+//! `install_task` on the runtime (the administrator prompt on the blocking pool; nothing is sent
+//! to the Helper first: the uninstall script releases the kill switch); `UiMsg::HelperOpDone` and `UiMsg::HelperRequest` (the Settings Helper
 //! row) go to the model; `Effect::NudgeLink` ends the subscription's backoff wait. Quit does not
 //! wait for an op.
 //!
@@ -618,12 +618,7 @@ impl Controller {
         tracing::info!(event = "helper_op_started", op = op.kind());
         spawn_traced(
             runtime.handle(),
-            install_task(
-                Arc::clone(&setup.installer),
-                self.helper.clone(),
-                op,
-                Arc::clone(&self.sink),
-            ),
+            install_task(Arc::clone(&setup.installer), op, Arc::clone(&self.sink)),
         );
     }
 
