@@ -23,6 +23,7 @@ task: 036 · branch: task/036-command-line-companion-ocui · security_sensitive:
 | 2026-12-01 00:26 | 5    | orchestrator                                               | status Blocked; escalated to the human                                                |          |                         |         | class survived approach change                                                                                                             |
 | 2026-12-01 00:31 | 5    | human                                                      | decision on r2 F1: option 1 (default branch refuses)                                  |          | 036-log-rev-r2.md       |         |                                                                                                                                            |
 | 2026-12-01 00:31 | 2    | orchestrator                                               | status In Progress; round 3                                                           |          |                         |         |                                                                                                                                            |
+| 2026-12-01 00:48 | 3    | task-implementer (Opus, fix full, fresh, approach: change) | green                                                                                 | 16m 24s  | 036-log-imp-r3.md       | 447b8d2 | r2 F1 per human option 1: parsed serde allow-list, path-keyed rows, struct proof; KL14 replaced                                            |
 
 ## Decisions
 
@@ -42,6 +43,7 @@ task: 036 · branch: task/036-command-line-companion-ocui · security_sensitive:
 - 2026-12-01 00:26 — run level quick: `.run-level` deleted at hand-back; developer to run `/run-full-gate` on dev soon.
 - 2026-12-01 00:31 — human pick for r2 F1: option 1. G1-6 becomes a closed allow-list of serde attributes permitted on control types; a struct_row must prove its type is a struct; rows keyed by full type path, not bare name; any construct outside the list fails the test (general.md _Guards_ rule 5); the reviewer's shapes (skip_deserializing variant, tag≠type enum on a struct_row, same-named types) become tests that fail before the fix. This is round 3's brief; closed by a scoped review of that class (ORCHESTRATION step 5).
 - 2026-12-01 00:31 — round 3 implementer: fresh (Opus, fix) — same class as earlier rounds and the round-2 implementer's context passed 150k (166k). Size `full` (a guard). Run level quick: `.run-level` rewritten.
+- 2026-12-01 00:48 — round 3 `make security`: gitleaks (commits) also flags 0884923 (task 031, now on origin/dev, not on this branch's history) besides 847d4e6 (KF-017); both are other tasks' commits, so not this task's failure; branch-scoped scan `origin/dev..HEAD` exit 0. Rechecked after the origin/dev merge by the final runs.
 
 ## Related logs
 

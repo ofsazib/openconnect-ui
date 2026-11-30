@@ -112,7 +112,7 @@ connecting` (exit 1).
   11. `sudo ocui status` (euid 0): the Helper drops the message of a uid other than the allowed one and cancels the XPC connection, which `ocui` reports as exit 4 `the Helper is not running` (T-H4 row; accepted note).
   12. `TooManyClients` is written to a 5th connection before its uid is checked; it is a fixed reply with no data, and a peer of another uid cannot reach the 0700 directory (review r1-sec N5).
   13. Team-id builds only: a signature verifier that hits its 2 s deadline leaves its blocking thread running until `SecCodeCheckValidity` returns; the connection is refused at the deadline (review r1-sec N6).
-  14. The schema test reads enum variants from serde's derived `Deserialize` and the reached types from the derived `Serialize`: a hand-written `Serialize` impl or an `#[serde(untagged)]` enum added to a control message is checked only on the samples given (its variants are not read from the type). Every control message type derives both today (review r1-sec F1).
+  14. The schema test (G1-6, ocui_core::control schema_tests) checks the shape of the control messages: the Rust types they reach (a closed table, by full path), every enum variant (serde's derived Deserialize list, equal to the parsed source's), the serde attributes on those types (a closed allow-list, parsed) and the JSON keys. It does not check values: a name, reason text, host, Profile id, IP address or version a message holds is data, not a key; and a type outside control/mod.rs that serializes as a string or number (ProfileId, IpAddr today) is not parsed (review r1-sec F1, r2 F1).
 
 ## 8b. Hostile shapes
 
