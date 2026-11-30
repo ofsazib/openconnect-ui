@@ -11,6 +11,12 @@ publish.workspace = true
 # `make perf`'s self-test (task 017): OCUI_PERF_SELFTEST_BUSY=1 starts a busy thread. Not a default
 # feature; make build and make bundle pass no feature flag, so the bundled Agent is built without it.
 perf-selftest = []
+# Test only (task 030.01): `HelperEndpoint::new` and the socket connector the tests' fake Helpers
+# use. Not default, named by no other feature; only the self-entry in [dev-dependencies] below
+# turns it on (resolver 3 applies dev-dependency features to test builds only), so make build and
+# make bundle, which pass no feature flag, build the Agent without it. tests/build_config.rs
+# checks all three.
+test-connector = []
 
 [package.metadata.app]
 # The platform::sso tests run the fake-openconnect binary (task 020).
@@ -64,6 +70,8 @@ system-configuration.workspace = true
 wgpu.workspace = true
 
 [dev-dependencies]
+# Task 030.01: the Agent's own test-connector feature, for its unit and integration tests only.
+agent = { path = ".", features = ["test-connector"] }
 ocui-core = { workspace = true, features = ["test-builders"] }
 egui_kittest.workspace = true
 ocui-test-support.workspace = true
@@ -91,9 +99,10 @@ harness = false
 # A copy of [workspace.lints] with unsafe_code = "deny" instead of "forbid" (ADR 0006, task 021):
 # platform/login_item.rs allows it on the SMAppService calls, platform/power.rs on the
 # NSWorkspace observer calls (ADR 0007, task 014), platform/ifstats.rs on the getifaddrs calls
-# (ADR 0009, task 027) and platform/wifi.rs on the CoreWLAN and CoreLocation calls and delegates
-# (ADR 0010, task 023); main.rs, the tests/*.rs roots and every module declared in lib.rs and
-# platform/mod.rs other than platform, login_item, power, ifstats and wifi forbid it
+# (ADR 0009, task 027), platform/wifi.rs on the CoreWLAN and CoreLocation calls and delegates
+# (ADR 0010, task 023) and platform/xpc.rs on the libxpc calls (ADR 0012, task 030.01); main.rs,
+# the tests/*.rs roots and every module declared in lib.rs and
+# platform/mod.rs other than platform, login_item, power, ifstats, wifi and xpc forbid it
 # (items written in those two files' bodies get deny: Known limit 8 of task 021). Keep the
 # entries in step with the workspace table.
 [lints.rust]

@@ -1,4 +1,4 @@
-//! The Agent's log file end to end: `agent --ping-helper` against a socket nobody serves (exit 1,
+//! The Agent's log file end to end: `agent --ping-helper` against a Mach service nobody serves (exit 1,
 //! no GUI needed), with `HOME` set to a temp dir.
 
 #![forbid(unsafe_code)]
@@ -17,19 +17,23 @@ use std::process::{Command, Output};
 use ocui_core::logging::{Date, agent_log_dir};
 use tempfile::TempDir;
 
-/// `agent --ping-helper --socket <absent> <extra>` with `HOME`, `RUST_LOG` and cwd as given.
+/// `agent --ping-helper --test-mach-service <absent> <extra>` with `HOME`, `RUST_LOG` and cwd as
+/// given.
 fn run(
     home: Option<&std::ffi::OsStr>,
     cwd: &Path,
     rust_log: Option<&str>,
     extra: &[&str],
 ) -> Output {
-    let sockets = tempfile::tempdir().unwrap();
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_agent"));
     cmd.current_dir(cwd)
         .arg("--ping-helper")
-        .arg("--socket")
-        .arg(sockets.path().join("absent.sock"))
+        .arg("--test-mach-service")
+        .arg(format!(
+            "{}.test.absent.{}",
+            ocui_core::BUNDLE_ID,
+            std::process::id()
+        ))
         .args(extra)
         .env_remove("RUST_LOG");
     match home {

@@ -34,11 +34,12 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use agent::runtime::link::HelperEndpoint;
 use agent::runtime::{UiMsg, UiSink};
 use agent::ui::controller::{Control, Controller, ControllerDeps, Desktop, WindowWish, wall_now};
 use fake_helper::{FakeHelper, Script};
 use ocui_core::credentials::{CredentialStore as _, Password};
-use ocui_core::ipc::{ExitKind, ExitReason, OtpLabel, Reply, SocketPath, TunnelState};
+use ocui_core::ipc::{ExitKind, ExitReason, OtpLabel, Reply, TunnelState};
 use ocui_core::otp_prompt::{OtpMsg, OtpView};
 use ocui_core::profile::{ProfileId, Username};
 use ocui_core::reconnect::{GiveUpReason, ReconnectView};
@@ -125,7 +126,7 @@ fn harness(initial: TunnelState) -> H {
     let front = Arc::new(AtomicBool::new(true));
     let notifier = notifier::RecordingNotifier::new(notifier::Mode::Grant);
     let ctl = Controller::new(ControllerDeps {
-        socket: fake.path().to_str().unwrap().parse::<SocketPath>().unwrap(),
+        helper: HelperEndpoint::socket(fake.path().to_str().unwrap().parse().unwrap()),
         profiles,
         profiles_unreadable: false,
         store: creds.clone(),

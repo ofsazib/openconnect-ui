@@ -438,18 +438,21 @@ fn perf_setup_errors() {
     }
 }
 
-/// Runs the script on the real (test-build) Agent: temp `HOME`, a socket nothing listens on.
+/// Runs the script on the real (test-build) Agent: temp `HOME`, a Mach service nothing serves.
 fn run_real_agent(busy: bool, settle: &str, window: &str) -> Output {
     let home = tempfile::tempdir().unwrap();
     let fakes = Fakes::new("Aqua", &[]);
     // The real ps, behind the fake launchctl only.
     fs::remove_file(fakes.dir.path().join("ps")).unwrap();
-    let socket = home.path().join("none.sock");
     let mut cmd = Command::new("/bin/bash");
     cmd.arg(script("app-perf.sh"))
         .arg(env!("CARGO_BIN_EXE_agent"))
-        .arg("--socket")
-        .arg(&socket)
+        .arg("--test-mach-service")
+        .arg(format!(
+            "{}.test.absent.{}",
+            ocui_core::BUNDLE_ID,
+            std::process::id()
+        ))
         .env("HOME", home.path())
         .env("PATH", fakes.path_var())
         .env("PERF_SETTLE_SECS", settle)
@@ -511,8 +514,12 @@ fn agent_quits_after_perf_quit_after_secs() {
     let home = tempfile::tempdir().unwrap();
     let mut child = Command::new(env!("CARGO_BIN_EXE_agent"))
         .env("HOME", home.path())
-        .args(["--perf-quit-after-secs", "1", "--socket"])
-        .arg(home.path().join("none.sock"))
+        .args(["--perf-quit-after-secs", "1", "--test-mach-service"])
+        .arg(format!(
+            "{}.test.absent.{}",
+            ocui_core::BUNDLE_ID,
+            std::process::id()
+        ))
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .spawn()

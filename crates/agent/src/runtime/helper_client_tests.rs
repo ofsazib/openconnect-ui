@@ -100,7 +100,7 @@ type Script = Box<dyn FnOnce(&mut StdStream) + Send>;
 
 /// A server on `<tmp>/s.sock` that serves one connection per script, in order, and keeps every
 /// connection open until the test ends.
-fn serve(scripts: Vec<Script>) -> (tempfile::TempDir, SocketPath) {
+fn serve(scripts: Vec<Script>) -> (tempfile::TempDir, HelperEndpoint) {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("s.sock");
     let listener = UnixListener::bind(&path).unwrap();
@@ -115,8 +115,8 @@ fn serve(scripts: Vec<Script>) -> (tempfile::TempDir, SocketPath) {
         std::thread::park();
         drop((held, listener));
     });
-    let socket = path.to_str().unwrap().parse().unwrap();
-    (dir, socket)
+    let helper = HelperEndpoint::socket(path.to_str().unwrap().parse().unwrap());
+    (dir, helper)
 }
 
 fn idle() -> Reply {
@@ -140,12 +140,12 @@ struct Run {
     rec: Rec,
 }
 
-fn start(socket: SocketPath, store: Arc<dyn CredentialStore>, deadline: Duration) -> Run {
+fn start(helper: HelperEndpoint, store: Arc<dyn CredentialStore>, deadline: Duration) -> Run {
     let (tx, rx) = mpsc::unbounded_channel();
     let keeper = CookieKeeper::spawn(store).unwrap();
     let rec = Rec::new(usize::MAX);
     let task = tokio::spawn(subscribe_loop(
-        socket,
+        helper,
         Arc::new(ChanSink(tx)),
         keeper.sender(),
         rec.clone(),
@@ -193,18 +193,19 @@ fn backoff_sequence() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn subscribe_without_socket_retries_with_backoff() {
     let dir = tempfile::tempdir().unwrap();
-    let socket: SocketPath = dir
-        .path()
-        .join("none.sock")
-        .to_str()
-        .unwrap()
-        .parse()
-        .unwrap();
+    let helper = HelperEndpoint::socket(
+        dir.path()
+            .join("none.sock")
+            .to_str()
+            .unwrap()
+            .parse()
+            .unwrap(),
+    );
     let (tx, mut rx) = mpsc::unbounded_channel();
     let keeper = CookieKeeper::spawn(Arc::new(MemoryCredentialStore::new())).unwrap();
     let rec = Rec::new(7);
     subscribe_loop(
-        socket,
+        helper,
         Arc::new(ChanSink(tx)),
         keeper.sender(),
         rec.clone(),
@@ -223,7 +224,7 @@ async fn subscribe_without_socket_retries_with_backoff() {
 /// T24: the Helper closes after `Idle`; the next subscription's first event is delivered.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn resubscribes_after_helper_restart() {
-    let (_dir, socket) = serve(vec![
+    let (_dir, helper) = serve(vec![
         Box::new(|s| {
             handshake(s);
             write(s, &idle());
@@ -234,7 +235,7 @@ async fn resubscribes_after_helper_restart() {
             write(s, &Reply::StateChanged { state: connected() });
         }),
     ]);
-    let mut run = start(socket, Arc::new(MemoryCredentialStore::new()), WAIT);
+    let mut run = start(helper, Arc::new(MemoryCredentialStore::new()), WAIT);
     assert_eq!(
         run.take(3).await,
         [
@@ -256,7 +257,7 @@ async fn lagged_and_too_many_subscribers_resubscribe_without_helper_down() {
             write(s, &Reply::StateChanged { state: connected() });
         })
     };
-    let (_d1, socket) = serve(vec![
+    let (_d1, helper) = serve(vec![
         Box::new(|s| {
             handshake(s);
             write(s, &idle());
@@ -269,7 +270,7 @@ async fn lagged_and_too_many_subscribers_resubscribe_without_helper_down() {
         }),
         second(),
     ]);
-    let mut run = start(socket, Arc::new(MemoryCredentialStore::new()), WAIT);
+    let mut run = start(helper, Arc::new(MemoryCredentialStore::new()), WAIT);
     assert_eq!(
         run.take(2).await,
         [
@@ -280,7 +281,7 @@ async fn lagged_and_too_many_subscribers_resubscribe_without_helper_down() {
     assert_eq!(run.rec.delays(), [Duration::from_secs(1)]);
     run.stop().await;
 
-    let (_d2, socket) = serve(vec![
+    let (_d2, helper) = serve(vec![
         Box::new(|s| {
             handshake(s);
             write(
@@ -292,7 +293,7 @@ async fn lagged_and_too_many_subscribers_resubscribe_without_helper_down() {
         }),
         second(),
     ]);
-    let mut run = start(socket, Arc::new(MemoryCredentialStore::new()), WAIT);
+    let mut run = start(helper, Arc::new(MemoryCredentialStore::new()), WAIT);
     assert_eq!(run.take(1).await, [UiMsg::State(connected())]);
     assert_eq!(run.rec.delays(), [Duration::from_secs(1)]);
     assert!(run.rx.try_recv().is_err());
@@ -364,7 +365,7 @@ async fn hostile_stream_frames_reconnect_without_ui_change() {
         ),
     ];
     for (name, bytes) in rows {
-        let (_dir, socket) = serve(vec![
+        let (_dir, helper) = serve(vec![
             Box::new(move |s| {
                 handshake(s);
                 write(s, &idle());
@@ -375,7 +376,7 @@ async fn hostile_stream_frames_reconnect_without_ui_change() {
                 write(s, &Reply::StateChanged { state: connected() });
             }),
         ]);
-        let mut run = start(socket, Arc::new(MemoryCredentialStore::new()), WAIT);
+        let mut run = start(helper, Arc::new(MemoryCredentialStore::new()), WAIT);
         assert_eq!(
             run.take(3).await,
             [
@@ -395,7 +396,7 @@ async fn hostile_stream_frames_reconnect_without_ui_change() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn stream_forwards_keeper_msgs() {
     let store = Arc::new(MemoryCredentialStore::new());
-    let (_d1, socket) = serve(vec![Box::new(|s| {
+    let (_d1, helper) = serve(vec![Box::new(|s| {
         handshake(s);
         write(
             s,
@@ -406,7 +407,7 @@ async fn stream_forwards_keeper_msgs() {
         );
         write(s, &idle());
     })]);
-    let mut run = start(socket, store.clone(), WAIT);
+    let mut run = start(helper, store.clone(), WAIT);
     assert_eq!(run.take(1).await, [UiMsg::State(TunnelState::Idle {})]);
     run.stop().await;
     assert_eq!(store.get_cookie(id()).unwrap().expose_secret(), "A");
@@ -418,11 +419,11 @@ async fn stream_forwards_keeper_msgs() {
         was_connected: false,
     };
     let state = rejected.clone();
-    let (_d2, socket) = serve(vec![Box::new(move |s| {
+    let (_d2, helper) = serve(vec![Box::new(move |s| {
         handshake(s);
         write(s, &Reply::StateChanged { state });
     })]);
-    let mut run = start(socket, store.clone(), WAIT);
+    let mut run = start(helper, store.clone(), WAIT);
     assert_eq!(run.take(1).await, [UiMsg::State(rejected)]);
     run.stop().await;
     assert!(store.get_cookie(id()).is_err());
@@ -432,7 +433,7 @@ async fn stream_forwards_keeper_msgs() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn hello_ack_wrong_version_is_refused() {
     let (got_tx, got_rx) = std::sync::mpsc::channel();
-    let (_dir, socket) = serve(vec![
+    let (_dir, helper) = serve(vec![
         Box::new(move |s| {
             let _ = read_frame(s);
             write(
@@ -448,7 +449,7 @@ async fn hello_ack_wrong_version_is_refused() {
             write(s, &idle());
         }),
     ]);
-    let mut run = start(socket, Arc::new(MemoryCredentialStore::new()), WAIT);
+    let mut run = start(helper, Arc::new(MemoryCredentialStore::new()), WAIT);
     assert_eq!(
         run.take(2).await,
         [UiMsg::HelperDown, UiMsg::State(TunnelState::Idle {})]
@@ -488,7 +489,7 @@ async fn silent_subscription_counts_as_failed_attempt() {
         ),
     ];
     for (name, first) in rows {
-        let (_dir, socket) = serve(vec![
+        let (_dir, helper) = serve(vec![
             first,
             Box::new(|s| {
                 handshake(s);
@@ -496,7 +497,7 @@ async fn silent_subscription_counts_as_failed_attempt() {
             }),
         ]);
         let mut run = start(
-            socket,
+            helper,
             Arc::new(MemoryCredentialStore::new()),
             Duration::from_millis(100),
         );
@@ -517,7 +518,7 @@ async fn stream_forwards_otp_requested() {
     let store = Arc::new(MemoryCredentialStore::new());
     let label = ocui_core::ipc::OtpLabel::from_line(b"Verification code: ").unwrap();
     let sent = label.clone();
-    let (_d, socket) = serve(vec![Box::new(move |s| {
+    let (_d, helper) = serve(vec![Box::new(move |s| {
         handshake(s);
         write(s, &idle());
         write(
@@ -534,7 +535,7 @@ async fn stream_forwards_otp_requested() {
             },
         );
     })]);
-    let mut run = start(socket, store, WAIT);
+    let mut run = start(helper, store, WAIT);
     assert_eq!(
         run.take(3).await,
         [
@@ -581,7 +582,7 @@ fn stream_step_table_covers_suspend_and_kick_replies() {
 async fn kill_switch_changed_reaches_ui() {
     use ocui_core::killswitch::KillSwitchStatus as K;
     let store = Arc::new(MemoryCredentialStore::new());
-    let (_d, socket) = serve(vec![Box::new(move |s| {
+    let (_d, helper) = serve(vec![Box::new(move |s| {
         handshake(s);
         write(s, &idle());
         write(
@@ -597,7 +598,7 @@ async fn kill_switch_changed_reaches_ui() {
             },
         );
     })]);
-    let mut run = start(socket, store, WAIT);
+    let mut run = start(helper, store, WAIT);
     assert_eq!(
         run.take(3).await,
         [

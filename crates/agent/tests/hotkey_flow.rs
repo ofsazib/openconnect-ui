@@ -32,6 +32,7 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use agent::runtime::link::HelperEndpoint;
 use agent::runtime::reconnect::Clock;
 use agent::runtime::settings_worker::{SettingsStoreRepo, UnavailableRepo};
 use agent::runtime::{UiMsg, UiSink};
@@ -40,7 +41,7 @@ use fake_helper::FakeHelper;
 use hotkeys::{Call, FakeHotkeys};
 use ocui_core::credentials::{CredentialStore, MemoryCredentialStore, Password, SessionCookie};
 use ocui_core::hotkey::{HotkeyError, Shortcut};
-use ocui_core::ipc::{Reply, SocketPath, TunnelState};
+use ocui_core::ipc::{Reply, TunnelState};
 use ocui_core::profile::{Profile, ProfileFields, ProfileId, ProfileInput};
 use ocui_core::reconnect::{Factor, RandomSource};
 use ocui_core::redact::SecretString;
@@ -221,9 +222,9 @@ fn harness_with(
     let dir = tempfile::tempdir().unwrap();
     let mut settings_store = SettingsStore::open(dir.path());
     settings_store.save(app.clone()).unwrap();
-    let socket: SocketPath = socket.to_str().unwrap().parse().unwrap();
+    let helper = HelperEndpoint::socket(socket.to_str().unwrap().parse().unwrap());
     let ctl = Controller::new(ControllerDeps {
-        socket,
+        helper,
         profiles: vec![work()],
         profiles_unreadable: false,
         store,

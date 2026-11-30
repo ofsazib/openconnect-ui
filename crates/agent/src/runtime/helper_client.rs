@@ -1,8 +1,10 @@
 //! The Agent's Helper client: `--ping-helper`'s `Hello` + `Ping`, one-shot commands, and the
 //! long-lived `Subscribe` stream with reconnect and backoff.
 //!
-//! Every connection opens through `connect_stream`, which in debug builds panics on the main
-//! thread (the socket is never touched there).
+//! Every connection opens through `connect`, which in debug builds panics on the main thread
+//! (the Helper connection is never touched there), from a [`HelperEndpoint`] (task 030.01: the
+//! XPC Mach service; [`Link::recv`] maps the connection's events, `Interrupted` and `Invalid`
+//! included, to [`ClientError`]s).
 //!
 //! [`subscribe_loop`]: one attempt = connect + `Hello` + ack + `Subscribe` + the first
 //! `StateChanged`, all within its first-event deadline (one timeout around the whole sequence);
@@ -16,7 +18,7 @@
 //! | `KillSwitchChanged{kill_switch}` (task 032) | — | `KillSwitch(kill_switch)` | no |
 //! | `Error{Lagged}`, `Error{TooManySubscribers}` | — | none | yes, after backoff |
 //! | any other reply (`Error` with another code, `Hello`, `Pong`, `Connecting`, `Disconnected`, `Status`, `Refused`, `Fingerprint`, `ProbeFailed`, `Suspended`, `Kicked`, `KillSwitchCleared`) | — | `HelperDown` | yes, after backoff |
-//! | a decode error, an ack other than `Hello{2}`, EOF, an I/O error, a connect failure, the deadline | — | `HelperDown` | yes, after backoff |
+//! | a decode error, an ack other than `Hello{2}`, the connection ending (`XPC_ERROR_CONNECTION_INTERRUPTED` / `_INVALID`, EOF), an I/O error, a connect failure, the deadline | — | `HelperDown` | yes, after backoff |
 //!
 //! `HelperDown` is sent once per outage (not again until a `StateChanged` was delivered). Each
 //! reconnect waits [`backoff`] of the attempt count, which resets to 0 after a delivered
@@ -27,14 +29,13 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use ocui_core::ipc::{
-    ClientSession, ClientStep, FrameLen, IpcError, PROTOCOL_VERSION, Reply, Request,
-    SessionFailure, SocketPath, Version, decode_reply, encode_zeroizing,
+    ClientSession, ClientStep, IpcError, PROTOCOL_VERSION, Reply, Request, SessionFailure, Version,
+    encode_zeroizing,
 };
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::UnixStream;
 use tokio::time::timeout;
 
 use super::cookies::{KeeperSender, keeper_msg};
+use super::link::{HelperEndpoint, Link};
 use super::{UiMsg, UiSink};
 
 /// The deadline of connect + `Hello` + ack.
@@ -47,7 +48,8 @@ pub const FIRST_EVENT_DEADLINE: Duration = Duration::from_secs(5);
 /// Why a client exchange failed (closed list).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum ClientError {
-    /// Nothing listens on the socket (no file, or a dead socket).
+    /// No Helper answered: the Mach service is not available (the connection was invalid before
+    /// any reply), or the test socket is absent or dead.
     #[error("the Helper is not running")]
     NotRunning,
     /// Another I/O error.
@@ -56,7 +58,7 @@ pub enum ClientError {
     /// The exchange did not finish within the deadline.
     #[error("the Helper did not answer in time")]
     TimedOut,
-    /// The Helper closed the connection before answering.
+    /// The Helper closed the connection before answering (an interrupted or ended connection).
     #[error("the Helper closed the connection")]
     Closed,
     /// The Helper refused with this code.
@@ -133,26 +135,25 @@ impl Sleeper for TokioSleeper {
 ///
 /// # Errors
 /// One [`ClientError`] per failure kind.
-pub async fn ping(socket: &SocketPath, deadline: Duration) -> Result<Version, ClientError> {
-    timeout(deadline, exchange(socket))
+pub async fn ping(helper: &HelperEndpoint, deadline: Duration) -> Result<Version, ClientError> {
+    timeout(deadline, exchange(helper))
         .await
         .map_err(|_| ClientError::TimedOut)?
 }
 
-/// Opens the socket. The one place the Agent connects to the Helper; panics on the main thread
+/// Opens a connection. The one place the Agent connects to the Helper; panics on the main thread
 /// in debug builds.
-async fn connect_stream(socket: &SocketPath) -> Result<UnixStream, ClientError> {
-    crate::platform::debug_assert_off_main("helper socket");
-    UnixStream::connect(socket.as_path())
-        .await
-        .map_err(|e| match e.kind() {
-            io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused => ClientError::NotRunning,
-            kind => ClientError::Io(kind),
-        })
+#[allow(
+    clippy::unused_async,
+    reason = "kept async: every caller awaits it on a runtime worker"
+)]
+async fn connect(helper: &HelperEndpoint) -> Result<Link, ClientError> {
+    crate::platform::debug_assert_off_main("helper connection");
+    helper.open()
 }
 
-async fn exchange(socket: &SocketPath) -> Result<Version, ClientError> {
-    let mut stream = connect_stream(socket).await?;
+async fn exchange(helper: &HelperEndpoint) -> Result<Version, ClientError> {
+    let mut stream = connect(helper).await?;
     let [hello, ping] = ClientSession::opening();
     let mut session = ClientSession::new();
     send(&mut stream, &hello).await?;
@@ -175,8 +176,8 @@ async fn exchange(socket: &SocketPath) -> Result<Version, ClientError> {
 
 /// Connect + `Hello` + ack (`Hello{2}`; an `Error{code}` → `Refused`, anything else →
 /// `BadReply`).
-async fn open_session(socket: &SocketPath) -> Result<UnixStream, ClientError> {
-    let mut stream = connect_stream(socket).await?;
+async fn open_session(helper: &HelperEndpoint) -> Result<Link, ClientError> {
+    let mut stream = connect(helper).await?;
     send(
         &mut stream,
         &Request::Hello {
@@ -195,18 +196,18 @@ async fn open_session(socket: &SocketPath) -> Result<UnixStream, ClientError> {
 ///
 /// # Errors
 /// One [`ClientError`] per failure kind.
-pub async fn command(socket: &SocketPath, request: &Request) -> Result<Reply, ClientError> {
+pub async fn command(helper: &HelperEndpoint, request: &Request) -> Result<Reply, ClientError> {
     let frame = encode_zeroizing(request).map_err(|_| ClientError::BadReply)?;
-    command_frame(socket, &frame).await
+    command_frame(helper, &frame).await
 }
 
-/// As [`command`], with the request already encoded (a `Connect` is encoded before the socket is
-/// opened, so a refusal writes nothing).
+/// As [`command`], with the request already encoded (a `Connect` is encoded before the
+/// connection is opened, so a refusal sends nothing).
 ///
 /// # Errors
 /// One [`ClientError`] per failure kind.
-pub async fn command_frame(socket: &SocketPath, frame: &[u8]) -> Result<Reply, ClientError> {
-    command_frame_within(socket, frame, COMMAND_DEADLINE).await
+pub async fn command_frame(helper: &HelperEndpoint, frame: &[u8]) -> Result<Reply, ClientError> {
+    command_frame_within(helper, frame, COMMAND_DEADLINE).await
 }
 
 /// As [`command_frame`], within `deadline` in place of [`COMMAND_DEADLINE`] (task 013's probe
@@ -215,12 +216,12 @@ pub async fn command_frame(socket: &SocketPath, frame: &[u8]) -> Result<Reply, C
 /// # Errors
 /// One [`ClientError`] per failure kind.
 pub async fn command_frame_within(
-    socket: &SocketPath,
+    helper: &HelperEndpoint,
     frame: &[u8],
     deadline: Duration,
 ) -> Result<Reply, ClientError> {
     let run = async {
-        let mut stream = timeout(HANDSHAKE_DEADLINE, open_session(socket))
+        let mut stream = timeout(HANDSHAKE_DEADLINE, open_session(helper))
             .await
             .map_err(|_| ClientError::TimedOut)??;
         send_frame(&mut stream, frame).await?;
@@ -280,7 +281,7 @@ const fn step_of(reply: &Reply) -> Step {
 
 /// Runs subscriptions until `sink` refuses or `sleeper` returns `false`; see the module docs.
 pub async fn subscribe_loop<S: Sleeper>(
-    socket: SocketPath,
+    helper: HelperEndpoint,
     sink: Arc<dyn UiSink>,
     keeper: KeeperSender,
     mut sleeper: S,
@@ -289,7 +290,7 @@ pub async fn subscribe_loop<S: Sleeper>(
     let mut attempt = 0u32;
     let mut down_sent = false;
     loop {
-        match subscription(&socket, sink.as_ref(), &keeper, first_event_deadline).await {
+        match subscription(&helper, sink.as_ref(), &keeper, first_event_deadline).await {
             End::SinkClosed => return,
             End::Dropped { delivered, down } => {
                 if delivered {
@@ -313,13 +314,13 @@ pub async fn subscribe_loop<S: Sleeper>(
 }
 
 async fn subscription(
-    socket: &SocketPath,
+    helper: &HelperEndpoint,
     sink: &dyn UiSink,
     keeper: &KeeperSender,
     deadline: Duration,
 ) -> End {
     let opening = async {
-        let mut stream = open_session(socket).await?;
+        let mut stream = open_session(helper).await?;
         send(&mut stream, &Request::Subscribe {}).await?;
         loop {
             let reply = read_reply(&mut stream).await?;
@@ -405,41 +406,30 @@ fn forward(keeper: &KeeperSender, reply: &Reply) {
     }
 }
 
-/// Writes one request from a frame buffer zeroized on drop (a `Connect` carries a password or
+/// Sends one request from a frame buffer zeroized on drop (a `Connect` carries a password or
 /// Session cookie).
-async fn send(stream: &mut UnixStream, request: &Request) -> Result<(), ClientError> {
+async fn send(stream: &mut Link, request: &Request) -> Result<(), ClientError> {
     let frame = encode_zeroizing(request).map_err(|_| ClientError::BadReply)?;
     send_frame(stream, &frame).await
 }
 
-/// Writes an encoded frame. When the write fails (the Helper may have refused and closed before
-/// reading it, e.g. `PeerRejected`), the refusal it sent first is read and returned instead.
-async fn send_frame(stream: &mut UnixStream, frame: &[u8]) -> Result<(), ClientError> {
-    let Err(write_error) = stream.write_all(frame).await else {
+/// Sends an encoded frame. When the send fails (the Helper may have refused and closed before
+/// reading it, e.g. a socket `PeerRejected`), a refusal it sent first is read and returned
+/// instead, or `NotRunning` when the connection was invalid before any reply.
+async fn send_frame(stream: &mut Link, frame: &[u8]) -> Result<(), ClientError> {
+    let Err(send_error) = stream.send(frame) else {
         return Ok(());
     };
-    match read_reply(stream).await {
+    match stream.recv().await {
         Ok(Reply::Error { code }) => Err(ClientError::Refused(code)),
-        _ => Err(ClientError::Io(write_error.kind())),
+        // The connection was invalid before any reply: no Helper answered.
+        Err(ClientError::NotRunning) => Err(ClientError::NotRunning),
+        _ => Err(send_error),
     }
 }
 
-async fn read_reply(stream: &mut UnixStream) -> Result<Reply, ClientError> {
-    let mut header = [0u8; 4];
-    read_exact(stream, &mut header).await?;
-    let len = FrameLen::from_header(header).map_err(|_| ClientError::BadReply)?;
-    // Zeroized on drop: a `CookieIssued` body holds a Session cookie (task 008).
-    let mut body = ocui_core::redact::Zeroizing::new(len.buffer());
-    read_exact(stream, &mut body).await?;
-    decode_reply(&body).map_err(|_| ClientError::BadReply)
-}
-
-async fn read_exact(stream: &mut UnixStream, buf: &mut [u8]) -> Result<(), ClientError> {
-    match stream.read_exact(buf).await {
-        Ok(_) => Ok(()),
-        Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => Err(ClientError::Closed),
-        Err(e) => Err(ClientError::Io(e.kind())),
-    }
+async fn read_reply(stream: &mut Link) -> Result<Reply, ClientError> {
+    stream.recv().await
 }
 
 #[cfg(test)]
