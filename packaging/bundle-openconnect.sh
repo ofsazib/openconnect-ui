@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# `make bundle-openconnect` (task 031): copies Homebrew's openconnect, every non-system dylib it
-# loads, its vpnc-script and packaging/vpnc-wrapper.sh into a self-contained tree, and writes the
-# third-party notices. Written for bash 3.2 and macOS tools; never run as root.
+# `make bundle-openconnect` (task 031): copies Homebrew's openconnect, every non-system dylib its
+# load commands name (recursively), its vpnc-script and packaging/vpnc-wrapper.sh into a self-contained tree, and writes the
+# third-party notices. Written for bash 3.2 and macOS tools; make runs it as the build user (it
+# needs no root; make helper-install runs it before sudo).
 #
 # usage: bash packaging/bundle-openconnect.sh --out <dir> --notices <file> [--prefix <dir>]
 #

@@ -6,7 +6,7 @@
 ## Context
 
 The root Helper must not run Homebrew's user-writable openconnect (task 031), so the app carries
-its own copy of openconnect and every library it loads. They are LGPL or GPL (openconnect
+its own copy of openconnect and every library its load commands name. They are LGPL or GPL (openconnect
 LGPL-2.1-only; gnutls, nettle, gmp, libtasn1, libidn2, libunistring, gettext, stoken: LGPL or
 dual LGPL/GPL; p11-kit BSD-3-Clause; libtomcrypt, libtommath Unlicense; vpnc-script GPL-2.0, run as
 a separate program), all outside app.md's licence allow-list.
