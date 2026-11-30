@@ -29,6 +29,7 @@ task: 032 · branch: task/032-kill-switch-that-blocks-traffic-outside-the-tunnel
 | 2026-11-30 15:17 | 4    | orchestrator                                 | round 2 task-doc Doc-fixes applied; pre-review  |          | task doc                  |         | §2 rules, §8 Known limits 11, 22–27, §8b Guards 1–2                                                                                                       |
 | 2026-11-30 15:30 | 4    | task-reviewer (Opus, normal)                 | FAIL                                            | 13m      | 032-log-rev-r2.md         |         | round-1 normal F1–F3 and sec F1–F3 closed; F1 race test T45 failed in batch (test-mode ARM_WAIT 12 s < pf TEST_BUDGET 30 s)                               |
 | 2026-11-30 15:30 | 5    | orchestrator                                 | status Changes Requested                        |          |                           |         | round 3: full (race test / deadline); implementer resumed                                                                                                 |
+| 2026-11-30 15:42 | 2    | task-implementer (Opus, fix, resumed)        | green                                           | 12m      | 032-log-imp-r3.md         | 4275f62 | r2 F1: arm wait from config covers the pf budget; KF-009–KF-011 added (need tracking tasks); reports merge-dev                                            |
 
 ## Decisions
 
@@ -59,6 +60,7 @@ task: 032 · branch: task/032-kill-switch-that-blocks-traffic-outside-the-tunnel
 - 2026-11-30 15:30 — note (r2) hostile network hands out a private subnet overlapping the VPN's networks: accept — guard threat line excludes it; Known limit 23 extended; PR human-review section
 - 2026-11-30 15:30 — note (r2) inbound DHCP 67→68 from any host: accept — inbound only, no state; Known limit 28; PR human-review section
 - 2026-11-30 15:30 — note (r2) flakes under load (install_script version_deadline / missing_openconnect, T29): defer → round 3 implementer adds known-failures rows (T29 checked with the T45 fix first)
+- 2026-11-30 15:48 — session resumed after a usage-limit stop; round-3 implementer row and usage written from its committed log (usage figures not reported: pending)
 
 ## Related logs
 
