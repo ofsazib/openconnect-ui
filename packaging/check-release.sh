@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Checks a release DMG (or, before any upload, the signed app). Every item runs; each failure is
+# Checks a release DMG (or, before any upload, the signed app). Every item that applies runs (items 5–10 need the mounted DMG and are skipped when it does not mount); each failure is
 # named on stderr as `check-release: <item>`.
 #
 # usage: bash packaging/check-release.sh <adhoc|release> <dmg> <bundle id> <version> <build>

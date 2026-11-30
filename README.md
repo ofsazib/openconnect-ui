@@ -132,7 +132,7 @@ DMG (staple) → `packaging/check-release.sh`, and stops at the first failing st
 checks both credentials before anything runs. `SIGN_IDENTITY` is the name of a Developer ID
 Application identity in your login keychain (`-`, the ad-hoc identity, is refused: use
 `make release-adhoc`); `NOTARY_PROFILE` is a notarytool keychain profile, made once with
-`xcrun notarytool store-credentials`. No password goes in the Makefile or the environment. Each notarization waits at most 2 hours; a rejected or timed-out one prints the `xcrun notarytool log <id> --keychain-profile <p>` command.
+`xcrun notarytool store-credentials`. No password goes in the Makefile or the environment. Each notarization waits at most 2 hours; a rejected or timed-out one prints the `xcrun notarytool log <id> --keychain-profile <p>` command (or `xcrun notarytool history --keychain-profile <p>` when the answer has no UUID-shaped id).
 `sign` and `notarize` print what they need and stop when `SIGN_IDENTITY` / `NOTARY_PROFILE` is not
 set.
 

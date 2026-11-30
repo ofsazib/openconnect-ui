@@ -7,4 +7,6 @@ pr:
 | 1     | task-implementer | Opus   | build      | plan              | 170,235 | 48        | 2m 07s   |
 | 1     | task-reviewer    | Opus   | plan       | PASS (with edits) | 78,303  | 6         | 0m 46s   |
 | 1     | task-implementer | Opus   | build      | green             | 308,276 | 120       | 41m 50s  |
-| 1     | task-implementer | Sonnet | final-runs | green             | pending | pending   | pending  |
+| 1     | task-implementer | Sonnet | final-runs | green             | 24,084  | 13        | 16m 04s  |
+| 1     | task-reviewer    | Opus   | security   | PASS              | 68,721  | 21        | 11m 20s  |
+| 1     | task-reviewer    | Opus   | normal     | FAIL              | 127,068 | 49        | 21m 55s  |

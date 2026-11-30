@@ -3,7 +3,7 @@ task: 028
 title: [Desktop] Signed and notarized release DMG (make release)
 type: Task
 priority: P3
-status: In Progress
+status: Changes Requested
 epic: Kill switch, import, signed and notarized releases
 parent:
 depends_on: [017]
@@ -108,6 +108,10 @@ execute` (app), `spctl --assess --type open --context context:primary-signature`
   9. The ad-hoc DMG's app opens with a Gatekeeper prompt (right-click → Open).
   10. A notarization id that is not UUID-shaped is not printed; the human gets
       `xcrun notarytool history --keychain-profile <p>` instead of the `log` command.
+  11. `check-release.sh` item 9 checks that every nested file is signed by a `Developer ID
+Application:` identity, not that all come from the same team: `sign.sh` signs everything with
+      one `SIGN_IDENTITY`. Code that arrives already signed by another team (029, 034) needs a
+      same-team check then.
 
 ## 8b. Hostile shapes
 
