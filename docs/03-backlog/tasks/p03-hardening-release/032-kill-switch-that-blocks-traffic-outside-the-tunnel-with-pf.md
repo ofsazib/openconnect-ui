@@ -32,7 +32,7 @@ rules the root Helper installs and removes. This settles the rest of spec gap 10
   by macOS's default `pf.conf` without editing it) via `pfctl -a <anchor> -f -` (rules on stdin,
   no temp file), and pf enabled with a reference token (`pfctl -E`, released with `pfctl -X
 <token>`):
-  - pass on `lo0`; pass on `utun0`–`utun63`; pass out to each resolved gateway address: TCP on the Profile's port, UDP on any port (DTLS); pass DHCP (UDP 67/68), DHCPv6 (UDP 546/547) and IPv6 router/neighbour solicitation and advertisement (link scope); with `allow_lan`, pass out to and in from the local subnets of the active non-tunnel interfaces (and multicast 224.0.0.0/4, ff02::/16
+  - pass on `lo0`; pass on `utun0`–`utun63`; pass out to each resolved gateway address: TCP on the Profile's port, UDP on any port (DTLS); pass DHCP (out UDP 68 → 255.255.255.255 port 67 only; in UDP 67 → 68), DHCPv6 (out UDP fe80::/10 port 546 → ff02::1:2 port 547 only; in fe80::/10 port 547 → fe80::/10 port 546), each with no state, and IPv6 router/neighbour solicitation and advertisement (link scope); with `allow_lan`, pass out to and in from the local subnets of the active non-tunnel interfaces that lie inside 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 169.254.0.0/16, fe80::/10 or fc00::/7 (prefix 16 or longer for IPv6; any other subnet is refused, Known limit 23) (and multicast 224.0.0.0/4, ff02::/16
     for discovery); block everything else out and in (IPv4 and IPv6) on non-tunnel interfaces.
 - Helper: when `Connect`'s `ProfileWire.kill_switch` is true, before spawning openconnect:
   resolve the server host (`getaddrinfo`, before rules go up; a Connect of the Profile that holds the active switch reuses its stored addresses when host and port match), build the rules, enable pf (token), write the state file, load the rules, then verify and connect (openconnect gets `--resolve=<host>:<address>` for a DNS-name host). A Connect of a Profile without the kill switch clears an active one first; every Disconnect clears it (the Agent sends it for the user's Disconnect, Quit-and-disconnect and OTP Cancel; 023/024/036 will too). The rules stay through `Exited`, reconnects (010/014) and
@@ -112,7 +112,7 @@ rules the root Helper installs and removes. This settles the rest of spec gap 10
   8. `utun0`–`utun63` all pass (another VPN app's tunnel too); a tunnel on `utun64` or above is blocked.
   9. A Helper crash between `pfctl -E` and the state write leaves one pf enable reference (pf stays enabled with Apple's rules) until reboot; the next start flushes our anchor.
   10. 029's `Remove Helper` is not merged; its closed delete list must gain the anchor flush and the state file (note for the orchestrator).
-  11. A fingerprint probe (013) of a server other than the armed gateway is blocked while the switch is active.
+  11. A fingerprint probe (013) of a server other than the armed gateway, or of the armed gateway by its DNS name (the probe gets no `--resolve`, and DNS is blocked), is blocked while the switch is active.
   12. Unverified constants (QA, §11): `kern.bootsessionuuid` is a UUID that changes on every boot; pfctl `-E` prints `Token : <n>`; pf loads rules naming absent `utunN` interfaces; `--resolve=<host>:<ipv6>` without brackets; `com.apple/*` evaluates our sub-anchor.
   13. A `Connect` whose `verify()` or spawn fails after a fresh arm leaves the rules up (fail closed; the menu offers `Turn Off Kill Switch`).
   14. The `0.0.0.0/0`-style refused LAN subnet is skipped alone; the device behind it stays unreachable.
@@ -123,6 +123,12 @@ rules the root Helper installs and removes. This settles the rest of spec gap 10
   19. UDP to the gateway addresses passes on every port (D23), so any app can send UDP to the VPN server outside the Tunnel.
   20. ICMPv6 router/neighbour solicitation and advertisement pass on every non-tunnel interface (link-scoped; they carry no application data).
   21. Uninstall runs pfctl only after launchd no longer lists the Helper (20 × 0.25 s); a bootout that does not finish exits 1 and leaves the rules and the state file for a rerun.
+  22. When the state directory fails its check, every Helper start loads the safe rules (internet blocked); `KillSwitchOff` clears them only until the next start, until the directory is fixed (0700 root:wheel, no symlink).
+  23. With `allow_lan`, only local subnets inside `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `169.254.0.0/16`, `fe80::/10` or `fc00::/7` pass; a LAN with public addresses (or CGNAT `100.64.0.0/10`) stays blocked; that user turns the switch off.
+  24. A `KillSwitchOff` sent while a kill-switch Connect is arming clears the rules after the arm; that Connect goes on and its Tunnel runs without the kill switch (the later command wins).
+  25. After a `Lagged` resubscribe (no `HelperDown`) a lost `Inactive` event leaves the menu saying `Kill switch on — internet blocked` until the next kill-switch event or Helper reconnect.
+  26. DHCP: a unicast lease renewal passes only to an `allow_lan` subnet; without `allow_lan` (and in the safe rules) the client renews by broadcast in its rebinding phase. Any process can still send to UDP 67 on the local broadcast address and to `ff02::1:2` port 547 (link scope only).
+  27. If the Helper cannot start its kill-switch thread, every Connect of a kill-switch Profile and every `KillSwitchOff` fails, and the status stays `Degraded` (state file present) or `Inactive` until the Helper restarts.
 
 ## 8b. Hostile shapes
 
@@ -130,11 +136,10 @@ rules the root Helper installs and removes. This settles the rest of spec gap 10
   (opening the firewall) into a root `pfctl`. Allow-list: rules built from typed `IpAddr`,
   `IpNet`, port `u16` and the fixed templates. Refused / neutralized, each a §13 test: a server
   host resolving to `0.0.0.0` or `::` (refused; also IPv4-mapped, broadcast and multicast addresses), a hostname with pf syntax (never reaches rules:
-  only resolved addresses do), a LAN subnet of `0.0.0.0/0` from a misconfigured interface
-  (refused: that subnet alone is skipped with a warning; IPv4 prefixes below /8 and IPv6 below /16 are refused too), 64+ gateway addresses (capped at 16).
+  only resolved addresses do), a LAN subnet outside the closed private / link-local list (10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 169.254.0.0/16, fe80::/10, fc00::/7; IPv6 prefix 16 or longer), e.g. `0.0.0.0/0` from a misconfigured interface or a public `8.0.0.0/8` handed out by a hostile network (refused: that subnet alone is skipped with a warning), a user process sending from UDP port 68 or 546 to an internet host (no rule passes it: DHCP passes out only to 255.255.255.255 port 67 and ff02::1:2 port 547), 64+ gateway addresses (capped at 16).
 - Guard 2, fail-closed state. Threat model: a crash or restart opening a leak, or a tampered state
   file. Refused: a state file that's a symlink, not root-owned, mode 0644, or has extra keys →
-  treated as `active` with the safe rules (block all but loopback, DHCP and utun0–utun63) under a fresh pf token (the file's token is never released) and the file replaced by a safe record, until `KillSwitchOff`; a leftover anchor without a state file → flushed.
+  treated as `active` with the safe rules (block all but loopback, utun0–utun63, and DHCP, DHCPv6 and NDP as in §2) under a fresh pf token (the file's token is never released) and the file replaced by a safe record, until `KillSwitchOff`; a leftover anchor without a state file → flushed.
 - Guard 3, `KillSwitchOff`. Only the allowed peer (and 030's signature in release builds); no
   fields.
 

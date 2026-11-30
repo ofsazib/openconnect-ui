@@ -25,6 +25,8 @@ task: 032 · branch: task/032-kill-switch-that-blocks-traffic-outside-the-tunnel
 | 2026-11-30 15:03 | 4    | task-reviewer (Opus, security)               | FAIL                                            | 7m       | 032-log-rev-r1-sec.md     |         | F1 allow_lan accepts public ranges (TunnelCrack LocalNet); F2 DHCP/DHCPv6 rules pass UDP anywhere; F3 uninstall boot-id case mismatch                     |
 | 2026-11-30 15:04 | 4    | task-reviewer (Opus, normal)                 | FAIL                                            | 7m       | 032-log-rev-r1.md         |         | R1/R2 closed; F1 uninstall boot-id case (= sec F3); F2 crates/it doesn't compile; F3 process (test names)                                                 |
 | 2026-11-30 15:05 | 5    | orchestrator                                 | status Changes Requested; process F3 applied    |          | 032-log-proc-r1.md        |         | round 2: full, approach: change                                                                                                                           |
+| 2026-11-30 15:16 | 2    | task-implementer (Opus, fix, fresh)          | green                                           | 11m      | 032-log-imp-r2.md         | b1ca9c0 | approach change: LAN closed private/link-local list; DHCP narrowed; boot-id canon; crates/it compiles; spawn-fail Degraded; KF-008                        |
+| 2026-11-30 15:17 | 4    | orchestrator                                 | round 2 task-doc Doc-fixes applied; pre-review  |          | task doc                  |         | §2 rules, §8 Known limits 11, 22–27, §8b Guards 1–2                                                                                                       |
 
 ## Decisions
 
@@ -50,6 +52,7 @@ task: 032 · branch: task/032-kill-switch-that-blocks-traffic-outside-the-tunnel
 - 2026-11-30 15:05 — note (sec) ocui-killswitch thread spawn failure leaves Status Inactive not Degraded: defer → fixed in round 2 (a guard/wait note is not accepted silently; cheap to fix)
 - 2026-11-30 15:05 — note (sec) KillSwitchOff during an arming Connect proceeds unarmed: accept — 'later command wins' (P1); recorded in task doc Known limits (round 2) and the PR's human-review section
 - 2026-11-30 15:05 — note (sec) hostile::other_uid_cookie_connect_is_peer_rejected BrokenPipe once: defer → known-failures row (round 2 implementer adds it, tracking needed)
+- 2026-11-30 15:17 — implementer deviation accepted: DHCPv4 unicast renewal not passed to local subnets without allow_lan (Known limit 26) — narrower than asked, fails safe (renewal falls back to broadcast); avoids getifaddrs on every arm
 
 ## Related logs
 
