@@ -10,14 +10,14 @@ use std::net::IpAddr;
 use std::time::Duration;
 
 use ocui_core::credentials::SessionCookie;
-use ocui_core::ipc::{ProfileWire, Reply, Request, Secret, SocketPath, TunnelState};
+use ocui_core::ipc::{ProfileWire, Reply, Request, Secret, TunnelState};
 use ocui_core::profile::{
     DnsInput, Fingerprint, Profile, ProfileFields, ProfileId, ProfileInput, RoutingInput,
 };
 use tokio::io::AsyncWriteExt;
 use tokio::time::{Instant, sleep};
 
-use crate::client::{Conn, Events, ItError, STATE_WAIT};
+use crate::client::{Conn, Events, ItError, STATE_WAIT, helper_endpoint};
 use crate::env::{self, ItEnv};
 use crate::fixture::{self, Fixture, USER};
 use crate::host;
@@ -287,8 +287,8 @@ async fn record(env: &ItEnv, id: ProfileId) -> Outcome {
 pub async fn run(body: impl AsyncFnOnce(&mut Ctx) -> Outcome) -> Outcome {
     let env = env::from_env().map_err(|e| format!("environment: {e:?}"))?;
     let fixture = fixture::load().map_err(|e| format!("fixture: {e:?}"))?;
-    let socket = SocketPath::production();
-    let mut conn = Conn::open(&socket).await.map_err(it_err("Helper"))?;
+    let helper = helper_endpoint();
+    let mut conn = Conn::open(&helper).await.map_err(it_err("Helper"))?;
     match conn
         .request(&Request::Status {})
         .await
@@ -306,7 +306,7 @@ pub async fn run(body: impl AsyncFnOnce(&mut Ctx) -> Outcome) -> Outcome {
     }
     let id = ProfileId::new_v4();
     record(&env, id).await?;
-    let events = Events::subscribe(&socket)
+    let events = Events::subscribe(&helper)
         .await
         .map_err(it_err("Subscribe"))?;
     let mut ctx = Ctx {
@@ -321,7 +321,7 @@ pub async fn run(body: impl AsyncFnOnce(&mut Ctx) -> Outcome) -> Outcome {
         Ok(_) => body(&mut ctx).await,
         Err(e) => Err(e),
     };
-    let torn = match Conn::open(&socket).await {
+    let torn = match Conn::open(&helper).await {
         Ok(mut c) => teardown(&mut c, &[id])
             .await
             .map_err(|e| format!("teardown: {e:?}")),

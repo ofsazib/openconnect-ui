@@ -1,17 +1,22 @@
-//! One connection to the Helper: connect, `Hello` + its `Hello{2}` ack, then requests and their
+//! One connection to the Helper over its XPC Mach service (task 030.02; the Agent library's
+//! `HelperEndpoint` and `Link`): open, `Hello` + its `Hello{2}` ack, then requests and their
 //! replies, or a `Subscribe` stream of events. Every exchange runs under a deadline.
 
 use std::io;
 use std::time::Duration;
 
-use ocui_core::ipc::{
-    FrameLen, IpcError, PROTOCOL_VERSION, Reply, Request, SocketPath, decode_reply,
-    encode_zeroizing,
-};
-use ocui_core::redact::Zeroizing;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::UnixStream;
+use agent::runtime::helper_client::ClientError;
+use agent::runtime::link::{HelperEndpoint, Link};
+use ocui_core::ipc::{IpcError, PROTOCOL_VERSION, Reply, Request, encode_zeroizing};
 use tokio::time::{Instant, timeout, timeout_at};
+
+/// The installed Helper's endpoint, reached as the Agent reaches it (task 030.02): its XPC Mach
+/// service `<bundle id>.helper` with the privileged (system-domain) lookup of
+/// `HelperEndpoint::from_cli` given no flag.
+#[must_use]
+pub fn helper_endpoint() -> HelperEndpoint {
+    HelperEndpoint::from_cli(&<agent::cli::Cli as clap::Parser>::parse_from(["agent"]))
+}
 
 /// The deadline of connect + `Hello` + ack.
 pub const HANDSHAKE: Duration = Duration::from_secs(5);
@@ -23,7 +28,7 @@ pub const STATE_WAIT: Duration = Duration::from_secs(60);
 /// Why an exchange failed (closed list).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ItError {
-    /// Nothing listens on the socket.
+    /// No Helper answered on the Mach service.
     NotRunning,
     /// Another I/O error.
     Io(io::ErrorKind),
@@ -37,34 +42,46 @@ pub enum ItError {
     Protocol(IpcError),
 }
 
+/// The `ItError` of a link's `ClientError` (one-to-one, closed list).
+#[must_use]
+pub fn it_error(e: ClientError) -> ItError {
+    match e {
+        ClientError::NotRunning => ItError::NotRunning,
+        ClientError::Io(kind) => ItError::Io(kind),
+        ClientError::TimedOut => ItError::TimedOut,
+        ClientError::Closed => ItError::Closed,
+        ClientError::Refused(code) => ItError::Protocol(code),
+        ClientError::BadReply => ItError::BadReply,
+    }
+}
+
 /// One session with the Helper, after the `Hello` exchange.
 #[derive(Debug)]
 pub struct Conn {
-    stream: UnixStream,
+    link: Link,
 }
 
 impl Conn {
-    /// Connects to `socket` and exchanges `Hello`, within [`HANDSHAKE`].
+    /// Opens a connection on `endpoint` and exchanges `Hello`, within [`HANDSHAKE`].
     ///
     /// # Errors
-    /// [`ItError`]: `NotRunning` (no socket or nobody listening), `Protocol` (a refused
-    /// `Hello`, e.g. an older Helper's `UnsupportedVersion`), `BadReply`, `TimedOut`, `Io`, `Closed`.
-    pub async fn open(socket: &SocketPath) -> Result<Self, ItError> {
+    /// [`ItError`]: `NotRunning` (no Helper answered), `Protocol` (a refused `Hello`, e.g. an
+    /// older Helper's `UnsupportedVersion`), `BadReply`, `TimedOut`, `Io`, `Closed`.
+    pub async fn open(endpoint: &HelperEndpoint) -> Result<Self, ItError> {
+        let link = endpoint.open().map_err(it_error)?;
+        Self::over(link).await
+    }
+
+    /// The `Hello` exchange on an open `link`, within [`HANDSHAKE`].
+    ///
+    /// # Errors
+    /// As [`Conn::open`].
+    pub async fn over(link: Link) -> Result<Self, ItError> {
         timeout(HANDSHAKE, async {
-            let stream =
-                UnixStream::connect(socket.as_path())
-                    .await
-                    .map_err(|e| match e.kind() {
-                        io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused => {
-                            ItError::NotRunning
-                        }
-                        kind => ItError::Io(kind),
-                    })?;
-            let mut conn = Self { stream };
+            let mut conn = Self { link };
             conn.send(&Request::Hello {
                 protocol_version: PROTOCOL_VERSION,
-            })
-            .await?;
+            })?;
             match conn.read().await? {
                 Reply::Hello { protocol_version } if protocol_version == PROTOCOL_VERSION => {
                     Ok(conn)
@@ -88,7 +105,7 @@ impl Conn {
         deadline: Duration,
     ) -> Result<Reply, ItError> {
         timeout(deadline, async {
-            self.send(request).await?;
+            self.send(request)?;
             match self.read().await? {
                 Reply::Error { code } => Err(ItError::Protocol(code)),
                 reply => Ok(reply),
@@ -106,31 +123,14 @@ impl Conn {
         self.request_within(request, COMMAND).await
     }
 
-    async fn send(&mut self, request: &Request) -> Result<(), ItError> {
+    fn send(&self, request: &Request) -> Result<(), ItError> {
         // Zeroized on drop: a `Connect` frame holds the password or the Session cookie.
         let frame = encode_zeroizing(request).map_err(|_| ItError::BadReply)?;
-        self.stream
-            .write_all(&frame)
-            .await
-            .map_err(|e| ItError::Io(e.kind()))
+        self.link.send(&frame).map_err(it_error)
     }
 
     async fn read(&mut self) -> Result<Reply, ItError> {
-        let mut header = [0u8; 4];
-        self.read_exact(&mut header).await?;
-        let len = FrameLen::from_header(header).map_err(|_| ItError::BadReply)?;
-        // Zeroized on drop: a `CookieIssued` body holds a Session cookie.
-        let mut body = Zeroizing::new(len.buffer());
-        self.read_exact(&mut body).await?;
-        decode_reply(&body).map_err(|_| ItError::BadReply)
-    }
-
-    async fn read_exact(&mut self, buf: &mut [u8]) -> Result<(), ItError> {
-        match self.stream.read_exact(buf).await {
-            Ok(_) => Ok(()),
-            Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => Err(ItError::Closed),
-            Err(e) => Err(ItError::Io(e.kind())),
-        }
+        self.link.recv().await.map_err(it_error)
     }
 }
 
@@ -141,15 +141,13 @@ pub struct Events {
 }
 
 impl Events {
-    /// Opens a connection and sends `Subscribe`.
+    /// Opens a connection on `endpoint` and sends `Subscribe`.
     ///
     /// # Errors
     /// As [`Conn::open`].
-    pub async fn subscribe(socket: &SocketPath) -> Result<Self, ItError> {
-        let mut conn = Conn::open(socket).await?;
-        timeout(COMMAND, conn.send(&Request::Subscribe {}))
-            .await
-            .map_err(|_| ItError::TimedOut)??;
+    pub async fn subscribe(endpoint: &HelperEndpoint) -> Result<Self, ItError> {
+        let conn = Conn::open(endpoint).await?;
+        conn.send(&Request::Subscribe {})?;
         Ok(Self { conn })
     }
 
@@ -183,6 +181,47 @@ impl Events {
                 return Ok(reply);
             }
             seen(&reply);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(
+        clippy::unwrap_used,
+        reason = "test code: a failed unwrap is a failed test"
+    )]
+
+    use super::*;
+
+    /// T2c (task 030.02): the `make it` client reaches the production Mach service.
+    #[test]
+    fn endpoint_is_the_production_service() {
+        assert_eq!(
+            format!("{:?}", helper_endpoint()),
+            format!("HelperEndpoint({})", ocui_core::ipc::MACH_SERVICE_NAME)
+        );
+    }
+
+    /// T2a (task 030.02): each `ClientError` maps to its `ItError` (closed list).
+    #[test]
+    fn client_errors_map_one_to_one() {
+        let rows = [
+            (ClientError::NotRunning, ItError::NotRunning),
+            (
+                ClientError::Io(io::ErrorKind::BrokenPipe),
+                ItError::Io(io::ErrorKind::BrokenPipe),
+            ),
+            (ClientError::TimedOut, ItError::TimedOut),
+            (ClientError::Closed, ItError::Closed),
+            (
+                ClientError::Refused(IpcError::PeerRejected),
+                ItError::Protocol(IpcError::PeerRejected),
+            ),
+            (ClientError::BadReply, ItError::BadReply),
+        ];
+        for (from, want) in rows {
+            assert_eq!(it_error(from), want);
         }
     }
 }
