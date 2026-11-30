@@ -3,7 +3,7 @@ task: 029
 title: "[Desktop] Install and update the Helper from the app with an admin prompt"
 type: Story
 priority: P3
-status: In Progress
+status: Merged to dev
 epic: Kill switch, import, signed and notarized releases
 parent:
 depends_on: [030, 031, 030.01]
