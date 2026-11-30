@@ -1,7 +1,7 @@
 //! The real menu-bar loop: `agent --self-test-quit` creates the menu-bar item after the loop
-//! starts (here on the first Helper answer: no Helper listens on the test socket), then quits
+//! starts (here on the first Helper answer: no Helper serves the test Mach service), then quits
 //! through the same menu-event path a click on "Quit" takes. Needs a logged-in GUI session
-//! (`WindowServer`) and a debug build (`--socket` for the menu-bar app is debug-only).
+//! (`WindowServer`) and a debug build (`--test-mach-service` is debug-only).
 
 #![forbid(unsafe_code)]
 #![allow(
@@ -17,14 +17,17 @@ use std::time::{Duration, Instant};
 #[test]
 fn agent_quits_from_its_tray_menu_with_status_0() {
     // HOME is a temp dir, so the Profile store and the log files never touch the real home; the
-    // socket is a path nothing listens on, so an installed Helper is never asked.
+    // Mach service is a name nothing registers, so an installed Helper is never asked.
     let home = tempfile::tempdir().unwrap();
-    let socket = home.path().join("none.sock");
     let mut child = Command::new(env!("CARGO_BIN_EXE_agent"))
         .env("HOME", home.path())
         .arg("--self-test-quit")
-        .arg("--socket")
-        .arg(&socket)
+        .arg("--test-mach-service")
+        .arg(format!(
+            "{}.test.absent.{}",
+            ocui_core::BUNDLE_ID,
+            std::process::id()
+        ))
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()

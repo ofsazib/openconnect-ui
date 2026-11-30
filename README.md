@@ -29,14 +29,12 @@ cargo run -p agent             # the menu-bar app: a tray item with "Quit" (no D
 make dev                       # the same, restarted on every change (bacon)
 ```
 
-The Helper, on a socket you choose (the production path `/var/run/dev.ofsazib.openconnect-ui/helper.sock`
-is what `make helper-install` sets up; see _Install the Helper_ below):
+A dev Helper on a socket you choose (for `make it` and the socket tests until task 030.02). The Agent has no `--socket`: it reaches the Helper only over XPC, on the Mach service `dev.ofsazib.openconnect-ui.helper` that `make helper-install` registers (see _Install the Helper_ below; debug builds' hidden `--test-mach-service` names another one for tests):
 
 ```sh
 cargo run -p helper -- --socket /tmp/ocui-test.sock     # prints "ready"; Ctrl-C removes the socket
-cargo run -p agent -- --ping-helper --socket /tmp/ocui-test.sock
-# helper 0.1.0                                            exit 0; exit 1 naming the socket when no Helper runs
-cargo run -p agent -- --socket /tmp/ocui-test.sock     # the menu bar against that Helper (debug builds only)
+cargo run -p agent -- --ping-helper                      # the installed Helper over XPC
+# helper 0.1.0                                            exit 0; exit 1 "agent: cannot reach the Helper at dev.ofsazib.openconnect-ui.helper: …"
 ```
 
 `helper --allowed-uid <uid>` sets the only UID allowed to connect (default: the console user).
@@ -60,7 +58,7 @@ make helper-install     # builds the Helper (release) as you, then installs and 
 launchctl print system/dev.ofsazib.openconnect-ui.helper   # state = running
 ls -ld /var/run/dev.ofsazib.openconnect-ui                 # drwxr-xr-x root wheel
 ls -l /var/run/dev.ofsazib.openconnect-ui/                 # helper.sock, owned by you, srw-------
-cargo run -p agent -- --ping-helper                        # no --socket: the installed Helper
+cargo run -p agent -- --ping-helper                        # over XPC: the installed Helper
 make helper-uninstall   # boots the job out, removes the binary, the openconnect and vpnc-script copies, the vpnc-wrapper, the plist and the socket directory
 ```
 
@@ -141,24 +139,15 @@ development Mac does not have yet: they are QA steps. The ad-hoc DMG's app opens
 with right-click → Open.
 
 `[workspace.metadata.app] team-id` in `Cargo.toml` is the Developer ID team (10 characters, A-Z
-and 0-9). A Helper built with it set checks each peer at accept: the process its audit token
-names must be signed by that team as the app (`<bundle id>`) or the `ocui` CLI (`<bundle id>.cli`).
-After updating to such a Helper, an older unsigned or ad-hoc signed Agent is refused. After that
-check the Helper cannot tell which process on the client side sends or reads a frame: the audit
-token names the socket's last user. It reads the token again before it handles each frame sent
-before `Subscribe` and before each write to a subscribed connection (a frame sent after
-`Subscribe` is answered only with an error, by that write), and refuses (`PeerRejected`) when it changed: that catches the peer after an exec
-and another process (a forked holder of the socket) that writes or reads with the usual
-write/send/recv calls. Not covered (task 030 Known limit 10): a peer that execs an allowed binary
-after connecting but before the Helper reads its token at accept is checked as that binary, and
-the frames it queued before the exec are served; a holder that writes with `sendfile(2)` is never
-the last user, so its frames are served; another holder's frame followed by the checked process's
-own socket use before the Helper's next token read is not seen; a holder that only reads (waiting
-with `select` or `poll`) reads everything written since its last use of the socket, Session
-cookies included. Follow-up task 030.01 (a redesign: the identity is not taken from the socket's
-last user, the Helper speaks first with a nonce, and the `sendfile` writer and the `select`/`poll`
-reader are in its scope) must land before any release with a team id; until then none of these
-cases is closed. A release needs it set (`check-release.sh` refuses a
+and 0-9). A Helper built with it set serves only its XPC Mach service (task 030.01): it creates no
+socket directory and binds no Unix socket (it refuses `--socket`, exit 1); libxpc checks every
+message against the code requirement (signed by that team as the app, `<bundle id>`, or the
+`ocui` CLI, `<bundle id>.cli`) and the Helper checks each message's audit-token uid; a
+message that fails is dropped and the connection cancelled. The check names the sender of each
+message, so a process that sent before it exec'd an allowed binary and a forked holder of the
+connection are refused (task 030 Known limit 10 is closed for these builds). After updating to
+such a Helper, an older unsigned or ad-hoc signed Agent is refused. A dev build (empty team id)
+checks the uid only, on XPC and on its Unix socket, which it serves until task 030.02. A release needs it set (`check-release.sh` refuses a
 Helper built without it); an ad-hoc build needs it empty. Keep it empty for development (the
 Helper then logs `signature check disabled: dev build` and checks the uid only).
 

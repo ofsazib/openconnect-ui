@@ -7,6 +7,7 @@ pub mod helper_client;
 pub mod history_file;
 pub mod history_worker;
 pub mod lazy_store;
+pub mod link;
 pub mod login_item_worker;
 pub mod marker_file;
 pub mod otp;
@@ -21,7 +22,7 @@ use std::io::Write;
 use std::time::Duration;
 
 use anyhow::{Context, Result};
-use ocui_core::ipc::{SocketPath, TunnelState};
+use ocui_core::ipc::TunnelState;
 use ocui_core::reconnect::ReconnectView;
 use ocui_core::ui_model::{ClickId, ConnectOutcome};
 use tokio::runtime::Handle;
@@ -193,14 +194,14 @@ where
 }
 
 /// `agent --ping-helper`: prints `helper <version>` to `out` and returns 0, or prints
-/// `agent: cannot reach the Helper at <socket>: <reason>` to `err` and returns 1.
+/// `agent: cannot reach the Helper at <service name>: <reason>` to `err` and returns 1.
 pub fn ping_cli(
-    socket: &SocketPath,
+    helper: &link::HelperEndpoint,
     deadline: Duration,
     out: &mut impl Write,
     err: &mut impl Write,
 ) -> u8 {
-    let target = socket.clone();
+    let target = helper.clone();
     let result = run_off_main(async move { helper_client::ping(&target, deadline).await });
     let reason = match result {
         Ok(Ok(version)) => match writeln!(out, "helper {version}") {
@@ -210,13 +211,18 @@ pub fn ping_cli(
         Ok(Err(e)) => e.to_string(),
         Err(e) => format!("{e:#}"),
     };
-    let _ = writeln!(err, "agent: cannot reach the Helper at {socket}: {reason}");
+    let _ = writeln!(
+        err,
+        "agent: cannot reach the Helper at {}: {reason}",
+        helper.name()
+    );
     1
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use clap::Parser as _;
 
     #[test]
     fn ping_runs_on_a_runtime_worker_thread() {
@@ -226,20 +232,25 @@ mod tests {
     }
 
     #[test]
-    fn ping_cli_names_the_socket_when_no_helper_runs() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("none.sock");
-        let socket: SocketPath = path.to_str().unwrap().parse().unwrap();
+    fn ping_cli_names_the_service_when_no_helper_runs() {
+        let name = format!(
+            "{}.test.absent.{}",
+            ocui_core::BUNDLE_ID,
+            std::process::id()
+        );
+        let cli = crate::cli::Cli::try_parse_from(["agent", "--test-mach-service", &name]);
+        let Ok(cli) = cli else {
+            // Release test builds have no --test-mach-service.
+            return;
+        };
+        let helper = link::HelperEndpoint::from_cli(&cli);
         let (mut out, mut err) = (Vec::new(), Vec::new());
-        let code = ping_cli(&socket, Duration::from_secs(5), &mut out, &mut err);
+        let code = ping_cli(&helper, Duration::from_secs(5), &mut out, &mut err);
         assert_eq!(code, 1);
         assert_eq!(out, b"");
         assert_eq!(
             String::from_utf8(err).unwrap(),
-            format!(
-                "agent: cannot reach the Helper at {}: the Helper is not running\n",
-                path.display()
-            )
+            format!("agent: cannot reach the Helper at {name}: the Helper is not running\n")
         );
     }
 }

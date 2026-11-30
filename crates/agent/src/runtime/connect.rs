@@ -3,7 +3,7 @@
 //! [`connect_task`]: takes the password from its [`PasswordSource`] (`Keychain`: reads it with
 //! `CredentialStore::get` in `spawn_blocking`; `Typed`: the password prompt's, task 012, no
 //! Keychain read); builds
-//! and encodes the whole `Connect { profile, secret: Password }` frame **before** the socket is
+//! and encodes the whole `Connect { profile, secret: Password }` frame **before** the Helper connection is
 //! opened; queues the keeper's `UserConnect`; writes the frame. Outcomes (closed table):
 //!
 //! | step result | outcome |
@@ -33,10 +33,10 @@
 
 use std::sync::Arc;
 
+use crate::runtime::link::HelperEndpoint;
 use ocui_core::credentials::{CredentialError, CredentialStore, Password};
 use ocui_core::ipc::{
-    IpcError, ProfileWire, Reply, Request, Secret, SocketPath, TunnelError, WirePassword,
-    encode_zeroizing,
+    IpcError, ProfileWire, Reply, Request, Secret, TunnelError, WirePassword, encode_zeroizing,
 };
 use ocui_core::profile::{PinnedProfile, ProfileId};
 use ocui_core::redact::Zeroizing;
@@ -232,7 +232,7 @@ impl Drop for ClickResult {
 
 /// Runs a user Connect of `profile` and sends its [`UiMsg::ConnectOutcome`] through `result`.
 pub async fn connect_task(
-    socket: SocketPath,
+    helper: HelperEndpoint,
     profile: PinnedProfile,
     source: PasswordSource,
     keeper: KeeperSender,
@@ -240,13 +240,13 @@ pub async fn connect_task(
 ) {
     let id = profile.profile().id();
     let sink = Arc::clone(&result.sink);
-    let outcome = connect(&socket, profile, source, &keeper, &*sink).await;
+    let outcome = connect(&helper, profile, source, &keeper, &*sink).await;
     tracing::info!(event = "connect_outcome", profile_id = %id, outcome = outcome_kind(outcome));
     result.send(outcome);
 }
 
 async fn connect(
-    socket: &SocketPath,
+    helper: &HelperEndpoint,
     profile: PinnedProfile,
     source: PasswordSource,
     keeper: &KeeperSender,
@@ -273,7 +273,7 @@ async fn connect(
     };
     let _ = keeper.send(KeeperMsg::UserConnect { profile_id: id });
     tracing::info!(event = "connect_sent", profile_id = %id);
-    let reply = helper_client::command_frame(socket, &frame).await;
+    let reply = helper_client::command_frame(helper, &frame).await;
     if let Err(e) = &reply {
         tracing::warn!(event = "connect_failed", profile_id = %id, error = e.kind());
     }
@@ -282,8 +282,8 @@ async fn connect(
 
 /// Sends `KillSwitchOff {}` (task 032, the menu's `Turn Off Kill Switch`) and logs the result by
 /// kind; the stream reports the kill switch's new status.
-pub async fn kill_switch_off_task(socket: SocketPath) {
-    let reply = helper_client::command(&socket, &Request::KillSwitchOff {}).await;
+pub async fn kill_switch_off_task(helper: HelperEndpoint) {
+    let reply = helper_client::command(&helper, &Request::KillSwitchOff {}).await;
     let kind = match &reply {
         Ok(Reply::KillSwitchCleared {}) => "cleared",
         Ok(Reply::Refused {
@@ -297,8 +297,8 @@ pub async fn kill_switch_off_task(socket: SocketPath) {
 
 /// Sends `Disconnect {}` and then [`UiMsg::DisconnectDone`] through `result`, whatever the reply
 /// (the stream reports the state).
-pub async fn disconnect_task(socket: SocketPath, result: ClickResult) {
-    let reply = helper_client::command(&socket, &Request::Disconnect {}).await;
+pub async fn disconnect_task(helper: HelperEndpoint, result: ClickResult) {
+    let reply = helper_client::command(&helper, &Request::Disconnect {}).await;
     let kind = match &reply {
         Ok(Reply::Disconnected { .. }) => "disconnected",
         Ok(Reply::Refused {

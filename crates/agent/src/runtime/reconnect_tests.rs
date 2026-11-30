@@ -155,7 +155,7 @@ enum Answer {
 /// the `Hello` exchange, and answers it.
 struct Server {
     _dir: tempfile::TempDir,
-    socket: SocketPath,
+    helper: HelperEndpoint,
     accepted: Arc<AtomicUsize>,
     requests: Arc<Mutex<Vec<Request>>>,
 }
@@ -199,7 +199,7 @@ impl Server {
             }
         });
         Self {
-            socket: path.to_str().unwrap().parse().unwrap(),
+            helper: HelperEndpoint::socket(path.to_str().unwrap().parse().unwrap()),
             _dir: dir,
             accepted,
             requests,
@@ -230,17 +230,17 @@ impl UiSink for Announced {
 
 /// Runs one attempt to its end; returns what it sent to the driver.
 async fn run(
-    socket: &SocketPath,
+    helper: &HelperEndpoint,
     store: Arc<dyn CredentialStore>,
     auth: Auth,
     cancelled: bool,
 ) -> Vec<DriverMsg> {
-    run_announced(socket, store, auth, cancelled).await.0
+    run_announced(helper, store, auth, cancelled).await.0
 }
 
 /// [`run`], with what the attempt announced on the UI sink.
 async fn run_announced(
-    socket: &SocketPath,
+    helper: &HelperEndpoint,
     store: Arc<dyn CredentialStore>,
     auth: Auth,
     cancelled: bool,
@@ -250,7 +250,7 @@ async fn run_announced(
     let flag = Arc::new(AtomicBool::new(cancelled));
     let sink = Arc::new(Announced::default());
     attempt_task(
-        socket.clone(),
+        helper.clone(),
         ocui_core::profile::PinnedProfile::try_from(profile()).unwrap(),
         store,
         auth,
@@ -293,7 +293,7 @@ async fn attempt_secret_follows_next_auth() {
     for (name, cookie, auth, want_cookie, cookie_reads) in rows {
         let server = Server::start(connecting());
         let store = Arc::new(TestStore::with(true, cookie));
-        let (msgs, announced) = run_announced(&server.socket, store.clone(), auth, false).await;
+        let (msgs, announced) = run_announced(&server.helper, store.clone(), auth, false).await;
         assert_eq!(outcome_only(&msgs), AttemptOutcome::Sent, "{name}");
         // Task 013 round 2 (F1): the frame was announced with the Profile's server.
         assert_eq!(
@@ -370,7 +370,7 @@ async fn attempt_outcome_table() {
             get_error: Some(error),
             ..TestStore::with(true, false)
         };
-        let msgs = run(&server.socket, Arc::new(store), Auth::CookieFirst, false).await;
+        let msgs = run(&server.helper, Arc::new(store), Auth::CookieFirst, false).await;
         assert_eq!(outcome_only(&msgs), want, "{error:?}");
         assert_eq!(server.accepted(), 0, "{error:?}");
     }
@@ -380,7 +380,7 @@ async fn attempt_outcome_table() {
         get_panics: true,
         ..TestStore::with(true, false)
     };
-    let msgs = run(&server.socket, Arc::new(store), Auth::Password, false).await;
+    let msgs = run(&server.helper, Arc::new(store), Auth::Password, false).await;
     assert_eq!(
         outcome_only(&msgs),
         AttemptOutcome::Failed(FailKind::KeychainError)
@@ -389,7 +389,7 @@ async fn attempt_outcome_table() {
     // The cancel flag set before the task runs: no outcome, no connection.
     let server = Server::start(connecting());
     let msgs = run(
-        &server.socket,
+        &server.helper,
         Arc::new(TestStore::with(true, true)),
         Auth::CookieFirst,
         true,
@@ -438,7 +438,7 @@ async fn attempt_outcome_table() {
     for (answer, want) in replies {
         let server = Server::start(answer);
         let msgs = run(
-            &server.socket,
+            &server.helper,
             Arc::new(TestStore::with(true, false)),
             Auth::CookieFirst,
             false,
@@ -449,13 +449,14 @@ async fn attempt_outcome_table() {
     }
     // No Helper at all.
     let dir = tempfile::tempdir().unwrap();
-    let none: SocketPath = dir
-        .path()
-        .join("none.sock")
-        .to_str()
-        .unwrap()
-        .parse()
-        .unwrap();
+    let none = HelperEndpoint::socket(
+        dir.path()
+            .join("none.sock")
+            .to_str()
+            .unwrap()
+            .parse()
+            .unwrap(),
+    );
     let msgs = run(
         &none,
         Arc::new(TestStore::with(true, false)),
@@ -554,16 +555,17 @@ async fn first_taken(first: TunnelState, marker: Option<CancelledDrop>) -> Vec<b
     }
     let (tx, rx) = std::sync::mpsc::channel();
     let (dtx, drx) = mpsc::unbounded_channel();
-    let missing: SocketPath = dir
-        .path()
-        .join("none.sock")
-        .to_str()
-        .unwrap()
-        .parse()
-        .unwrap();
+    let missing = HelperEndpoint::socket(
+        dir.path()
+            .join("none.sock")
+            .to_str()
+            .unwrap()
+            .parse()
+            .unwrap(),
+    );
     let driver = tokio::spawn(reconnect_driver(
         DriverDeps {
-            socket: missing,
+            helper: missing,
             profiles: vec![profile()],
             store: Arc::new(TestStore::with(true, false)),
             sink: Arc::new(ChanSink(Mutex::new(tx))),
@@ -691,20 +693,21 @@ fn refused_busy_is_unreachable() {
 fn suspend_and_kick_failures_are_logged_and_change_nothing() {
     let logs = ocui_test_support::capture_logs();
     let dir = tempfile::tempdir().unwrap();
-    let socket: SocketPath = dir
-        .path()
-        .join("none.sock")
-        .to_str()
-        .unwrap()
-        .parse()
-        .unwrap();
+    let helper = HelperEndpoint::socket(
+        dir.path()
+            .join("none.sock")
+            .to_str()
+            .unwrap()
+            .parse()
+            .unwrap(),
+    );
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .unwrap();
     rt.block_on(async {
-        suspend_task(socket.clone(), std::time::Duration::from_secs(10)).await;
-        kick_task(socket).await;
+        suspend_task(helper.clone(), std::time::Duration::from_secs(10)).await;
+        kick_task(helper).await;
     });
     let text = logs.text();
     assert!(
@@ -772,7 +775,7 @@ async fn sso_attempt_closed_table() {
         });
         let (tx, mut rx) = mpsc::unbounded_channel();
         attempt_task(
-            server.socket.clone(),
+            server.helper.clone(),
             PinnedProfile::try_from(sso_profile()).unwrap(),
             store.clone(),
             auth,

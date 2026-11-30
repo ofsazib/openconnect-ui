@@ -62,7 +62,7 @@ fn click() -> ClickId {
 /// `Connecting`.
 struct Server {
     _dir: tempfile::TempDir,
-    socket: SocketPath,
+    helper: HelperEndpoint,
     requests: Arc<Mutex<Vec<Request>>>,
 }
 
@@ -103,7 +103,7 @@ impl Server {
             }
         });
         Self {
-            socket: path.to_str().unwrap().parse().unwrap(),
+            helper: HelperEndpoint::socket(path.to_str().unwrap().parse().unwrap()),
             _dir: dir,
             requests,
         }
@@ -204,7 +204,7 @@ async fn run_with(
     let c = click();
     sso_task(
         SignInDeps {
-            socket: server.socket.clone(),
+            helper: server.helper.clone(),
             launcher,
             keeper,
             sink: sink.clone(),
@@ -553,7 +553,7 @@ fn runtime_shutdown_kills_the_child() {
     let (_cancel_tx, cancel_rx) = oneshot::channel();
     rt.spawn(sso_task(
         SignInDeps {
-            socket: server.socket.clone(),
+            helper: server.helper.clone(),
             launcher: launcher.clone(),
             keeper,
             sink: Arc::clone(&sink),

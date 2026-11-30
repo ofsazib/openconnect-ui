@@ -428,7 +428,7 @@ async fn serve_subscriber(
     }
 }
 
-async fn recv_cookie(
+pub(super) async fn recv_cookie(
     cookies: &mut Option<tokio::sync::mpsc::Receiver<CookieIssued>>,
 ) -> Option<CookieIssued> {
     match cookies {
@@ -446,7 +446,8 @@ async fn send(stream: &mut (impl AsyncWrite + Unpin), reply: &Reply) -> bool {
     stream.write_all(&frame).await.is_ok()
 }
 
-fn log_reply(peer_uid: u32, reply: &Reply) {
+/// Logs one sent reply (ids and kinds only).
+pub(super) fn log_reply(peer_uid: u32, reply: &Reply) {
     match reply {
         Reply::Hello { .. } => tracing::info!(event = "hello_accepted", peer_uid),
         Reply::Pong { .. } => tracing::info!(event = "pong", peer_uid),

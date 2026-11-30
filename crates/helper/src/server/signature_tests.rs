@@ -661,9 +661,11 @@ async fn dev_build_logs_once_and_checks_uid_only() {
     );
 }
 
-/// T39 (F4 b): a verifier that can't be built stops the start; nothing is bound.
+/// T39 (F4 b, task 030.01): a team-id build no longer serves the socket, so its start builds no
+/// socket verifier: `--socket` is refused (TR2) before the verifier factory runs; nothing is
+/// bound.
 #[test]
-fn verifier_build_error_fails_start() {
+fn team_id_start_builds_no_socket_verifier() {
     let dir = tempfile::tempdir().unwrap();
     let socket = dir.path().join("h.sock");
     let unused = tempfile::tempdir().unwrap();
@@ -674,10 +676,13 @@ fn verifier_build_error_fails_start() {
         me(),
         &default,
         SignaturePolicy::Enforced(team()),
-        |_| Err(anyhow::anyhow!("x")),
+        |_| panic!("no socket verifier in a team-id build"),
     )
     .unwrap_err();
-    assert_eq!(err.to_string(), "cannot build the code requirement: x");
+    assert_eq!(
+        err.to_string(),
+        "a team-id build serves only the XPC Mach service"
+    );
     assert!(!socket.exists());
     assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
     assert_eq!(std::fs::read_dir(unused.path()).unwrap().count(), 0);
@@ -706,15 +711,19 @@ async fn child_enforced_server_refuses_this_process() {
     }
     std::fs::write(dir.path().join("helper.toml"), "codesign = false\n").unwrap();
     let socket = dir.path().join("h.sock");
-    let unused = tempfile::tempdir().unwrap();
-    let default = unused.path().join("d.sock").as_os_str().try_into().unwrap();
-    let bound = crate::start_with(
-        &cli_on(&socket),
-        || panic!("not read"),
+    // A team-id build serves no socket (task 030.01), so the enforced socket check is bound
+    // directly, as task 030's code still serves it in this test.
+    let path: ocui_core::ipc::SocketPath = socket.as_os_str().try_into().unwrap();
+    let bound = super::listener::bind(
+        &path,
         me(),
-        &default,
-        SignaturePolicy::Enforced(team()),
-        shared_verifier,
+        me(),
+        crate::helper_version().unwrap(),
+        Duration::from_secs(5),
+        enforced(
+            shared_verifier(team()).unwrap(),
+            ocui_core::ipc::SIGNATURE_CHECK_TIMEOUT,
+        ),
     )
     .unwrap();
     assert!(matches!(

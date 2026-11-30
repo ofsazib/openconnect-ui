@@ -39,12 +39,13 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use agent::runtime::link::HelperEndpoint;
 use agent::runtime::totp::TotpClock;
 use agent::runtime::{UiMsg, UiSink};
 use agent::ui::controller::{Control, Controller, ControllerDeps, Desktop, WindowWish, wall_now};
 use fake_helper::{FakeHelper, Script};
 use ocui_core::credentials::{CredentialError, CredentialStore as _};
-use ocui_core::ipc::{ExitKind, ExitReason, OtpLabel, Reply, SocketPath, TunnelError, TunnelState};
+use ocui_core::ipc::{ExitKind, ExitReason, OtpLabel, Reply, TunnelError, TunnelState};
 use ocui_core::otp_auto::TotpOutcome;
 use ocui_core::otp_prompt::{OtpMsg, OtpView};
 use ocui_core::profile::ProfileId;
@@ -168,6 +169,10 @@ struct H {
     /// An SSO Profile (task 020).
     corp: ProfileId,
     handled: Vec<String>,
+    /// Messages a pump handled while it waited for another kind (task 030.01: the job's result
+    /// and the Helper's stream arrive in either order); a later pump for their kind takes them
+    /// from here, without handling them twice.
+    skipped: Vec<UiMsg>,
     notifier: notifier::RecordingNotifier,
 }
 
@@ -193,7 +198,7 @@ fn harness() -> H {
     let notifier = notifier::RecordingNotifier::new(notifier::Mode::Grant);
     let clock = Arc::new(FakeClock::default());
     let ctl = Controller::new(ControllerDeps {
-        socket: fake.path().to_str().unwrap().parse::<SocketPath>().unwrap(),
+        helper: HelperEndpoint::socket(fake.path().to_str().unwrap().parse().unwrap()),
         profiles,
         profiles_unreadable: false,
         store: creds.clone(),
@@ -240,6 +245,7 @@ fn harness() -> H {
         home,
         corp,
         handled: Vec::new(),
+        skipped: Vec::new(),
         notifier,
     };
     h.pump_until(|m| matches!(m, UiMsg::State(_)));
@@ -275,6 +281,9 @@ impl H {
         self.rx.recv_timeout(WAIT).expect("no message within 10 s")
     }
     fn pump_until(&mut self, pred: impl Fn(&UiMsg) -> bool) -> UiMsg {
+        if let Some(i) = self.skipped.iter().position(&pred) {
+            return self.skipped.remove(i);
+        }
         loop {
             let msg = self.next();
             let hit = pred(&msg);
@@ -283,6 +292,7 @@ impl H {
             if hit {
                 return copy;
             }
+            self.skipped.push(copy);
         }
     }
     /// Pumps until the next `TotpDone` and returns its outcome.

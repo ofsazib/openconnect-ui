@@ -14,9 +14,9 @@ readable by the same holders.
 ## Decision
 
 Agent–Helper IPC moves to an XPC Mach service `<bundle id>.helper`, through the libxpc C API in one
-`platform/xpc.rs` module per binary (the only `unsafe` for it). Release builds set
+`platform/xpc.rs` module per shipped binary (the only `unsafe` for it; the dev-only test probe in `ocui-test-support` has its own). Release builds set
 `xpc_connection_set_peer_code_signing_requirement` (030's requirement) on every accepted
-connection; every message's audit token (`xpc_connection_get_audit_token`) is checked against the
+connection (a non-zero return cancels that connection); every message's audit token (`xpc_dictionary_get_audit_token` on the message, SPI; euid by `audit_token_to_euid`) is checked against the
 allowed UID in all builds. Each message is a dictionary with one `data` field carrying the
 unchanged `crates/core` frame. Rejected: `NSXPCConnection` through objc2 (a second message model,
 Objective-C protocols from Rust); a MAC-and-encrypt channel over the socket (own crypto, key

@@ -29,13 +29,14 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use agent::runtime::link::HelperEndpoint;
 use agent::runtime::reconnect::Clock;
 use agent::runtime::{UiMsg, UiSink};
 use agent::ui::controller::{Control, Controller, ControllerDeps, Desktop};
 use fake_helper::{FakeHelper, Script};
 use ocui_core::credentials::{CredentialStore, MemoryCredentialStore, Password};
 use ocui_core::ipc::{
-    ExitKind, ExitReason, Reply, Request, SocketPath, TunnelError, TunnelState, decode_request,
+    ExitKind, ExitReason, Reply, Request, TunnelError, TunnelState, decode_request,
 };
 use ocui_core::launch::LAUNCH_DEADLINE;
 use ocui_core::profile::{Profile, ProfileFields, ProfileId, ProfileInput};
@@ -220,9 +221,9 @@ fn harness_over(socket: &Path, app: AppSettings, list: Vec<Profile>) -> Harness 
     let fake_launcher = launcher::FakeLauncher::new();
     let (tx, rx) = mpsc::channel();
     let clock = FakeClock::new();
-    let socket: SocketPath = socket.to_str().unwrap().parse().unwrap();
+    let helper = HelperEndpoint::socket(socket.to_str().unwrap().parse().unwrap());
     let ctl = Controller::new(ControllerDeps {
-        socket,
+        helper,
         profiles: list,
         profiles_unreadable: false,
         store: store(),
