@@ -233,6 +233,7 @@ fn harness() -> H {
         location: wifi::no_location(),
         history: agent::runtime::history_worker::HistoryDeps::none(),
         hotkeys: hotkeys::FakeHotkeys::new().boxed(),
+        helper_setup: None,
     })
     .unwrap();
     let mut h = H {

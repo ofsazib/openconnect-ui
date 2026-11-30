@@ -3,6 +3,7 @@
 
 pub mod connect;
 pub mod cookies;
+pub mod helper_check;
 pub mod helper_client;
 pub mod history_file;
 pub mod history_worker;
@@ -148,6 +149,16 @@ pub enum UiMsg {
     /// The toggle shortcut was pressed (task 024; sent by the hotkey handler on the main
     /// thread).
     HotkeyPressed,
+    /// The Helper check (`Hello` + `Ping`) ended (task 029; sent by `helper_check::check_task`
+    /// only).
+    HelperChecked(Result<ocui_core::ipc::Version, ocui_core::helper_setup::CheckError>),
+    /// A Helper op ended (task 029; sent by `helper_check::install_task` only).
+    HelperOpDone(
+        ocui_core::helper_setup::HelperOp,
+        ocui_core::helper_setup::InstallOutcome,
+    ),
+    /// The Settings window's Helper row asked for this op (task 029).
+    HelperRequest(ocui_core::helper_setup::HelperOp),
 }
 
 /// Where workers send [`UiMsg`]s: the event-loop proxy in the app, a channel in tests.

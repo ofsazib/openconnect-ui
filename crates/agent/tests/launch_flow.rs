@@ -253,6 +253,7 @@ fn harness_over(socket: &Path, app: AppSettings, list: Vec<Profile>) -> Harness 
         location: wifi::no_location(),
         history: agent::runtime::history_worker::HistoryDeps::none(),
         hotkeys: hotkeys::FakeHotkeys::new().boxed(),
+        helper_setup: None,
     })
     .unwrap();
     Harness {

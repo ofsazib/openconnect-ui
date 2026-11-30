@@ -77,8 +77,9 @@ SSO); openconnect ⇄ gateway (TLS/DTLS); Agent ⇄ Keychain; Agent ⇄ `profile
 - A process running as the same user can still ask the Keychain for the password (macOS shows
   the access prompt unless the item's ACL allows it). Owner: the user; mitigated by the item's
   access-control list naming only the Agent.
-- Development builds use an admin-prompt installer instead of `SMAppService` and skip the code
-  signature peer check (UID check only). Release builds must not.
+- Every build installs the Helper through the administrator prompt running the bundled script
+  (task 029, ADR 0013); with no team id the Helper checks the peer UID only. A user-level process
+  that can write the app can change the script before the user approves (task 029 Known limit 1).
 - SSO login URL (task 020): during a sign-in the gateway picks the URL openconnect passes to
   `/usr/bin/open`, so it could open any scheme `open` accepts (`file://`, app URL schemes,
   `https` to any host). Accepted because a sign-in starts only after the Server fingerprint is

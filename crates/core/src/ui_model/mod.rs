@@ -17,6 +17,7 @@
 //! | reconnect `Attempting` (any link state) | `Reconnecting` | `Reconnecting to <name> (attempt <n>)…` |
 //! | reconnect `Suspended` (any link state, task 014) | `Disconnected` | `Paused for sleep — <name>` |
 //! | reconnect `Offline` (any link state, task 014) | `Reconnecting` | `Waiting for network — <name>` |
+//! | `Down` with the Helper missing (task 029) | `Error` | `Install the Helper to connect` ([`INSTALL_HELPER_TEXT`]) |
 //! | `Down` | `Error` | `Helper not running` ([`HELPER_DOWN_TEXT`]) |
 //! | `Connecting` | `Connecting` (animated) | `Connecting to <name>…` / `Connecting (unknown Profile)…` |
 //! | `Connected` | `Connected` | `<name> · <ip> · up 1h 23m` / `Connected (unknown Profile)` |
@@ -58,7 +59,8 @@
 //!
 //! Profile items: all disabled while `Starting`, `Down`, a click is pending, a Quit waits, or the
 //! password prompt is open (task 012), or the trust flow is open (task 013,
-//! [`UiModel::set_trust_busy`]);
+//! [`UiModel::set_trust_busy`]), or, for an item that would connect, the Helper is missing or
+//! outdated or an install, update or removal runs (task 029, [`UiModel::connect_allowed`]);
 //! while a Tunnel is connecting, connected or disconnecting only the active one is enabled, with
 //! a checkmark and the label `Disconnect <name>`; otherwise all are enabled. A click is checked
 //! against the current view: a disabled or absent item does nothing.
@@ -121,6 +123,13 @@
 //! gives [`Effect::CancelSignIn`] with the click id. The Profile items stay disabled (the click
 //! is pending), so a second click starts nothing.
 //!
+//! The Helper install model (task 029, [`crate::helper_setup`]): [`UiModel::on_helper_check`]
+//! sets the health, [`UiModel::on_helper_request`] (Settings) and the `helper_action` click
+//! (tray: `Install` while missing, `Update` while outdated) start an op through its request
+//! table, [`UiModel::on_helper_done`] ends it. The status line follows with `helper_action`
+//! (`Install Helper…`, `Update Helper…`, or the running op's text, disabled) and `helper_note`
+//! (`Helper install failed (exit <n>)` / `Helper removal failed (exit <n>)`, disabled).
+//!
 //! The traffic counter line (task 027). [`UiModel::set_traffic`] takes the session tracker's
 //! counter; while the link is `Up(Connected)` and that counter is `Some`, a disabled `Traffic`
 //! item ([`MenuId::Traffic`]) follows the status line with `↓ <in>  ↑ <out>`
@@ -166,6 +175,8 @@ pub mod view;
 #[cfg(test)]
 mod default_tests;
 #[cfg(test)]
+mod helper_tests;
+#[cfg(test)]
 mod hotkey_tests;
 #[cfg(test)]
 mod kill_switch_tests;
@@ -183,10 +194,15 @@ mod trusted_tests;
 use std::time::{Duration, Instant};
 
 pub use action::MenuId;
-pub use text::{HELPER_DOWN_TEXT, Notice, anchor, reason_text, save_note_text, uptime_text};
+pub use text::{
+    HELPER_DOWN_TEXT, INSTALL_HELPER_TEXT, Notice, anchor, reason_text, save_note_text, uptime_text,
+};
 pub use view::{AnimFrame, IconKind, ItemSpec, View};
 
 use crate::credentials::CredentialError;
+use crate::helper_setup::{
+    HelperHealth, HelperOp, HelperRowView, HelperSetup, InstallOutcome, SetupEffect,
+};
 use crate::hotkey::{PolicyPhase, Shortcut, ToggleAction, ToggleInput, TunnelPhase, toggle};
 use crate::ipc::{ExitReason, TunnelState};
 use crate::killswitch::KillSwitchStatus;
@@ -420,6 +436,12 @@ pub enum Effect {
     CancelSignIn(ClickId),
     /// `Turn Off Kill Switch` (task 032): send `KillSwitchOff` off the UI thread.
     KillSwitchOff,
+    /// Run this Helper op on a worker (task 029).
+    HelperOp(HelperOp),
+    /// Check the Helper again (task 029).
+    CheckHelper,
+    /// End the Helper subscription's backoff wait early (task 029).
+    NudgeLink,
 }
 
 /// The answer to the Quit question (closed list).
@@ -483,6 +505,7 @@ pub struct UiModel {
     traffic: Option<CounterLine>,
     hotkey: Option<Shortcut>,
     hotkey_note: Option<Instant>,
+    helper: HelperSetup,
 }
 
 impl UiModel {
@@ -515,6 +538,7 @@ impl UiModel {
             traffic: None,
             hotkey: None,
             hotkey_note: None,
+            helper: HelperSetup::new(),
         };
         model.set_profiles(profiles, unreadable);
         model
@@ -690,7 +714,8 @@ impl UiModel {
     /// Starts the password prompt's `Connect` of `p` as a click (task 012): `Some(id)` when a
     /// menu `Connect` of `p` would be allowed now (link up with `Idle`, `Exited` or `Suspended`
     /// (task 014), no click in flight, no Quit wait, the Reconnect policy not attempting, `p`
-    /// known); `None` otherwise. It records the pending click only, not a user attempt.
+    /// known, and the Helper neither missing nor outdated nor being installed, updated or
+    /// removed ([`UiModel::connect_allowed`], task 029)); `None` otherwise. It records the pending click only, not a user attempt.
     pub fn begin_prompt_connect(&mut self, p: ProfileId) -> Option<ClickId> {
         let allowed = self.quitting.is_none()
             && self.pending.is_none()
@@ -705,7 +730,8 @@ impl UiModel {
             && !self
                 .reconnecting()
                 .is_some_and(|(_, attempting)| attempting)
-            && self.name(p).is_some();
+            && self.name(p).is_some()
+            && self.connect_allowed();
         if !allowed {
             return None;
         }
@@ -1037,6 +1063,49 @@ impl UiModel {
             && matches!(&self.link, Link::Up(s) if !matches!(s, TunnelState::Connected { .. }))
     }
 
+    /// The Helper part of the user-Connect rule (task 029): `false` while the Helper is missing
+    /// or outdated or an install, update or removal runs. The Profile items that would connect
+    /// and [`UiModel::begin_prompt_connect`] both check it.
+    #[must_use]
+    pub const fn connect_allowed(&self) -> bool {
+        !self.helper.blocks_connect()
+    }
+
+    /// The Helper install model (task 029).
+    #[must_use]
+    pub const fn helper(&self) -> &HelperSetup {
+        &self.helper
+    }
+
+    /// A Helper check answered (task 029).
+    pub const fn on_helper_check(&mut self, health: HelperHealth) {
+        self.helper.on_check(health);
+    }
+
+    /// A request for a Helper op from the tray or Settings (task 029): `[HelperOp(op)]` when the
+    /// install model's request table allows it and no Quit waits; nothing otherwise.
+    pub fn on_helper_request(&mut self, op: HelperOp) -> Vec<Effect> {
+        if self.quitting.is_some() {
+            return Vec::new();
+        }
+        self.helper.request(op).into_iter().map(effect_of).collect()
+    }
+
+    /// A Helper op ended (task 029).
+    pub fn on_helper_done(&mut self, op: HelperOp, outcome: InstallOutcome) -> Vec<Effect> {
+        self.helper
+            .on_done(op, outcome)
+            .into_iter()
+            .map(effect_of)
+            .collect()
+    }
+
+    /// The Settings window's Helper row (task 029).
+    #[must_use]
+    pub fn helper_row(&self) -> HelperRowView {
+        self.helper.row()
+    }
+
     /// A menu click, checked against the current view.
     pub fn on_click(&mut self, id: MenuId, now: Instant) -> Vec<Effect> {
         if self.quitting.is_some() {
@@ -1091,7 +1160,12 @@ impl UiModel {
             MenuId::Quit if self.tunnel_up() => vec![Effect::AskQuit],
             MenuId::Quit => vec![Effect::Exit(0)],
             MenuId::Settings => vec![Effect::OpenSettings],
-            MenuId::Status
+            MenuId::HelperAction => self
+                .helper
+                .tray_op()
+                .map_or_else(Vec::new, |op| self.on_helper_request(op)),
+            MenuId::HelperNote
+            | MenuId::Status
             | MenuId::Traffic
             | MenuId::Note
             | MenuId::HotkeyNote
@@ -1308,6 +1382,9 @@ impl UiModel {
         }
         let state = match &self.link {
             Link::Starting => return (IconKind::Disconnected, "Starting…".to_owned()),
+            Link::Down if self.helper.health() == HelperHealth::Missing => {
+                return (IconKind::Error, text::INSTALL_HELPER_TEXT.to_owned());
+            }
             Link::Down => return (IconKind::Error, HELPER_DOWN_TEXT.to_owned()),
             Link::Up(s) => s,
         };
@@ -1391,8 +1468,9 @@ impl UiModel {
         (IconKind::Disconnected, text)
     }
 
-    /// The menu's head before the first separator: the status line, then `Traffic`, the note,
-    /// `Cancel sign-in` and `Turn Off Kill Switch`, each only while its condition holds.
+    /// The menu's head before the first separator: the status line, then `helper_action` and
+    /// `helper_note` (task 029), `Traffic`, the note, `Cancel sign-in` and `Turn Off Kill
+    /// Switch`, each only while its condition holds.
     fn head_items(&self, status: &str, now: Instant) -> Vec<ItemSpec> {
         let mut items = vec![ItemSpec::item(
             MenuId::Status,
@@ -1400,6 +1478,17 @@ impl UiModel {
             false,
             false,
         )];
+        if let Some((label, enabled)) = self.helper.tray_action() {
+            items.push(ItemSpec::item(
+                MenuId::HelperAction,
+                label,
+                enabled && self.quitting.is_none(),
+                false,
+            ));
+        }
+        if let Some(note) = self.helper.failure_text() {
+            items.push(ItemSpec::item(MenuId::HelperNote, note, false, false));
+        }
         if let (Link::Up(TunnelState::Connected { .. }), Some(line)) = (&self.link, self.traffic) {
             items.push(ItemSpec::item(MenuId::Traffic, line.text(), false, false));
         }
@@ -1483,7 +1572,10 @@ impl UiModel {
                 shown
             };
             let attempting = reconnecting.is_some_and(|(_, a)| a);
-            let enabled = !frozen && !attempting && (if self.busy() { is_active } else { true });
+            let enabled = !frozen
+                && !attempting
+                && (if self.busy() { is_active } else { true })
+                && (is_active || self.connect_allowed());
             items.push(ItemSpec::item(
                 MenuId::Profile(p.id),
                 label,
@@ -1516,6 +1608,15 @@ impl UiModel {
             items,
             hint,
         }
+    }
+}
+
+/// The menu effect of an install-model effect.
+const fn effect_of(e: SetupEffect) -> Effect {
+    match e {
+        SetupEffect::Run(op) => Effect::HelperOp(op),
+        SetupEffect::Check => Effect::CheckHelper,
+        SetupEffect::Nudge => Effect::NudgeLink,
     }
 }
 

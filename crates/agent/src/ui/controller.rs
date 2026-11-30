@@ -18,6 +18,15 @@
 //! worker; its counter is the menu's `Traffic` line after each message; its next poll is one of
 //! [`Controller::next_deadline`]'s deadlines. The History tab's requests go to the same worker.
 //!
+//! Task 029: with [`ControllerDeps::helper_setup`] set, the controller checks the Helper
+//! (`runtime::helper_check::check_task`, one at a time, one more queued) at start, on each
+//! `UiMsg::HelperDown`, on the first `UiMsg::State` after one and on `Effect::CheckHelper`; each
+//! `UiMsg::HelperChecked` sets the menu model's Helper health. `Effect::HelperOp` runs
+//! `install_task` on the runtime (the administrator prompt on the blocking pool; for `Remove`,
+//! `KillSwitchOff` first); `UiMsg::HelperOpDone` and `UiMsg::HelperRequest` (the Settings Helper
+//! row) go to the model; `Effect::NudgeLink` ends the subscription's backoff wait. Quit does not
+//! wait for an op.
+//!
 //! It runs on the main thread and never blocks: Keychain reads and Helper I/O are spawned on the
 //! runtime; their results come back as [`UiMsg`]s through the [`UiSink`]. The Quit question and
 //! the log folder go through [`Desktop`] (`AppKit` in the app, a fake in tests).
@@ -174,6 +183,7 @@ use crate::runtime::connect::{
     ClickResult, PasswordSource, ResultKind, connect_task, disconnect_task,
 };
 use crate::runtime::cookies::{CookieKeeper, KeeperCore, KeeperMsg, KeeperSender};
+use crate::runtime::helper_check::{check_task, install_task};
 use crate::runtime::helper_client::{TokioSleeper, subscribe_loop};
 use crate::runtime::history_worker::{HistoryDeps, HistoryJob, HistoryWorker};
 use crate::runtime::login_item_worker::LoginItemWorker;
@@ -297,6 +307,17 @@ pub struct ControllerDeps<C: Clock> {
     pub history: HistoryDeps,
     /// The global hotkey (task 024; main thread; `MacHotkeys` in the app, a fake in tests).
     pub hotkeys: Box<dyn Hotkeys>,
+    /// The Helper install (task 029; `MacHelperInstaller` and the Agent's version in the app):
+    /// `None` runs no Helper check and shows no Settings Helper row.
+    pub helper_setup: Option<HelperSetupDeps>,
+}
+
+/// What the Helper install needs (task 029).
+pub struct HelperSetupDeps {
+    /// The install port.
+    pub installer: Arc<dyn ocui_core::helper_setup::HelperInstaller>,
+    /// The app's version: a Helper of another version is outdated.
+    pub app_version: ocui_core::ipc::Version,
 }
 
 /// The click outcome a probe's end stands for: a Server fingerprint to trust is `AwaitingTrust`.
@@ -362,6 +383,18 @@ pub struct Controller {
     hotkey_wanted: Option<Shortcut>,
     hotkey_status: HotkeyStatus,
     debounce: Debounce,
+    helper_setup: Option<HelperSetupDeps>,
+    check: CheckSlot,
+    nudge_tx: watch::Sender<u64>,
+}
+
+/// The Helper check's slot (task 029): one runs at a time; `again` starts one more after it;
+/// `was_down` asks for one at the next Tunnel state after a `HelperDown`.
+#[derive(Debug, Default)]
+struct CheckSlot {
+    running: bool,
+    again: bool,
+    was_down: bool,
 }
 
 /// Starts the history worker (task 027) and queues its start-up prune (it creates a missing
@@ -445,9 +478,11 @@ impl Controller {
             .context("cannot start the login-item worker")?;
         let keeper_tx = keeper.sender();
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
+        let (nudge_tx, nudge_rx) = watch::channel(0u64);
         let sleeper = TokioSleeper {
             shutdown: shutdown_rx,
             unit: deps.backoff_unit,
+            nudge: Some(nudge_rx),
         };
         spawn_traced(
             runtime.handle(),
@@ -486,7 +521,7 @@ impl Controller {
         model.set_default(deps.app_settings.settings.default_profile());
         model.set_hotkey(deps.app_settings.settings.hotkey());
         let launch = launch_rule(&deps.app_settings, &deps.profiles, deps.now);
-        Ok(Self {
+        let mut controller = Self {
             history: Some(spawn_history(deps.history, &deps.sink)?),
             model,
             profiles: deps.profiles,
@@ -533,7 +568,69 @@ impl Controller {
             hotkey_wanted: None,
             hotkey_status: HotkeyStatus::None,
             debounce: Debounce::new(),
-        })
+            helper_setup: deps.helper_setup,
+            check: CheckSlot::default(),
+            nudge_tx,
+        };
+        controller.check_helper();
+        Ok(controller)
+    }
+
+    /// Starts a Helper check (task 029) when the install is set up: one at a time; a request
+    /// while one runs starts one more after it.
+    fn check_helper(&mut self) {
+        if self.helper_setup.is_none() {
+            return;
+        }
+        if self.check.running {
+            self.check.again = true;
+            return;
+        }
+        if let Some(runtime) = &self.runtime {
+            self.check.running = true;
+            spawn_traced(
+                runtime.handle(),
+                check_task(self.helper.clone(), Arc::clone(&self.sink)),
+            );
+        }
+    }
+
+    /// A Helper check ended (task 029).
+    fn on_helper_checked(
+        &mut self,
+        result: Result<ocui_core::ipc::Version, ocui_core::helper_setup::CheckError>,
+    ) {
+        self.check.running = false;
+        if let Some(setup) = &self.helper_setup {
+            let health = ocui_core::helper_setup::check_health(result, setup.app_version);
+            self.model.on_helper_check(health);
+        }
+        if std::mem::take(&mut self.check.again) {
+            self.check_helper();
+        }
+    }
+
+    /// Starts a Helper op on the runtime (task 029).
+    fn run_helper_op(&self, op: ocui_core::helper_setup::HelperOp) {
+        let (Some(setup), Some(runtime)) = (&self.helper_setup, &self.runtime) else {
+            return;
+        };
+        tracing::info!(event = "helper_op_started", op = op.kind());
+        spawn_traced(
+            runtime.handle(),
+            install_task(
+                Arc::clone(&setup.installer),
+                self.helper.clone(),
+                op,
+                Arc::clone(&self.sink),
+            ),
+        );
+    }
+
+    /// The Settings window's Helper row (task 029), when the install is set up.
+    #[must_use]
+    pub fn helper_row(&self) -> Option<ocui_core::helper_setup::HelperRowView> {
+        self.helper_setup.as_ref().map(|_| self.model.helper_row())
     }
 
     /// What the tray renders at `now`.
@@ -694,7 +791,12 @@ impl Controller {
                 Some(id) => self.model.on_click(id, now),
                 None => Vec::new(),
             },
-            UiMsg::State(state) => self.on_tunnel_state(state, now, wall_now),
+            UiMsg::State(state) => {
+                if std::mem::take(&mut self.check.was_down) {
+                    self.check_helper();
+                }
+                self.on_tunnel_state(state, now, wall_now)
+            }
             UiMsg::ProbeDone(click, outcome) => {
                 self.on_click_outcome(click, probe_ended(&outcome));
                 self.on_probe_done(click, outcome, now)
@@ -724,8 +826,16 @@ impl Controller {
             UiMsg::KillSwitch(status) => self.on_kill_switch(status),
             UiMsg::HelperDown => {
                 self.on_helper_down(now);
+                self.check.was_down = true;
+                self.check_helper();
                 Vec::new()
             }
+            UiMsg::HelperChecked(result) => {
+                self.on_helper_checked(result);
+                Vec::new()
+            }
+            UiMsg::HelperOpDone(op, outcome) => self.model.on_helper_done(op, outcome),
+            UiMsg::HelperRequest(op) => self.model.on_helper_request(op),
             UiMsg::SignInStarted(click) => {
                 self.model.on_sign_in_started(click);
                 Vec::new()
@@ -1464,6 +1574,11 @@ impl Controller {
                     }
                 }
                 Effect::OpenSettings => self.open_settings(),
+                Effect::HelperOp(op) => self.run_helper_op(op),
+                Effect::CheckHelper => self.check_helper(),
+                Effect::NudgeLink => {
+                    self.nudge_tx.send_modify(|n| *n = n.wrapping_add(1));
+                }
                 Effect::Exit(code) => {
                     // Quit kills a running sign-in's child first (task 020, plan fix F1).
                     self.close_sign_in();

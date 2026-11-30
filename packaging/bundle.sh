@@ -12,6 +12,10 @@
 #                           just before; each file in it is ad-hoc signed again here. When that
 #                           step was skipped (no Homebrew openconnect) there is no such tree and
 #                           the app has none (check-release.sh item 15 fails on such an app).
+#   Contents/Resources/helper/        the Helper's install scripts (task 029), each 0755:
+#                           install.sh (packaging/app-helper-install.sh), uninstall.sh
+#                           (packaging/app-helper-uninstall.sh) and helper-install.sh (a copy of
+#                           packaging/helper-install.sh, which both exec)
 #   Contents/Resources/THIRD-PARTY.md the notices make bundle-openconnect writes, with the tree
 #                           (codesign refuses a data file under Contents/Helpers)
 #   Contents/Info.plist     written key by key with plutil; the bundle id comes from
@@ -82,6 +86,14 @@ if [ -d "$OC_TREE" ]; then
 else
 	echo "bundle: no $OC_TREE (make bundle-openconnect skipped): the app carries no openconnect" >&2
 fi
+
+# The Helper's install scripts (task 029).
+HELPER_RES="$APP/Contents/Resources/helper"
+mkdir -p "$HELPER_RES"
+cp packaging/app-helper-install.sh "$HELPER_RES/install.sh"
+cp packaging/app-helper-uninstall.sh "$HELPER_RES/uninstall.sh"
+cp packaging/helper-install.sh "$HELPER_RES/helper-install.sh"
+chmod 0755 "$HELPER_RES/install.sh" "$HELPER_RES/uninstall.sh" "$HELPER_RES/helper-install.sh"
 
 # Ad-hoc signature, inside-out: the bundled openconnect files and the embedded Helper first, then
 # the app.

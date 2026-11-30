@@ -16,6 +16,8 @@
 mod fake_helper;
 #[path = "support/hotkeys.rs"]
 mod hotkeys;
+#[path = "support/installer_fake.rs"]
+mod installer_fake;
 #[path = "support/launcher.rs"]
 #[allow(
     dead_code,
@@ -131,6 +133,15 @@ fn harness(seed: &[(&str, &str, Option<&str>)]) -> (H, Vec<ProfileId>) {
 
 /// [`harness`] with every seeded Profile's `auth` set to `auth` (task 020: `"sso"`).
 fn harness_auth(seed: &[(&str, &str, Option<&str>)], auth: &str) -> (H, Vec<ProfileId>) {
+    harness_setup(seed, auth, None)
+}
+
+/// [`harness_auth`] with the Helper install set up (task 029).
+fn harness_setup(
+    seed: &[(&str, &str, Option<&str>)],
+    auth: &str,
+    helper_setup: Option<agent::ui::controller::HelperSetupDeps>,
+) -> (H, Vec<ProfileId>) {
     let fake = FakeHelper::start(Some(TunnelState::Idle {}));
     let mut repo = TempRepo::new();
     let ids: Vec<ProfileId> = seed
@@ -199,6 +210,7 @@ fn harness_auth(seed: &[(&str, &str, Option<&str>)], auth: &str) -> (H, Vec<Prof
         location: wifi::no_location(),
         history: agent::runtime::history_worker::HistoryDeps::none(),
         hotkeys: hotkeys::FakeHotkeys::new().boxed(),
+        helper_setup,
     })
     .unwrap();
     let mut h = H {
@@ -925,5 +937,46 @@ fn sso_without_pin_probes_then_trust_starts_sign_in() {
         h.fake.of_kind("Connect").is_empty(),
         "no Connect frame (so none with a password); no cookie yet"
     );
+    h.shutdown();
+}
+
+/// Task 029 CF-trust-accept-while-missing (plan fix F1): `Trust and Connect` while the Helper is
+/// missing stores the pin, and its continued Connect (the menu click) sends no `Connect`.
+#[test]
+fn trust_accept_while_helper_missing_sends_no_connect() {
+    use ocui_core::helper_setup::{CheckError, InstallOutcome};
+    let logs = capture_logs();
+    let installer =
+        installer_fake::RecordingInstaller::new("/Applications/A.app", InstallOutcome::Done);
+    let (mut h, ids) = harness_setup(
+        &[("Work", "alice", None)],
+        "password",
+        Some(agent::ui::controller::HelperSetupDeps {
+            installer,
+            app_version: env!("CARGO_PKG_VERSION").parse().unwrap(),
+        }),
+    );
+    let work = ids[0];
+    probe_to_dialog(&mut h, work, P);
+    // Let the start-up check land, then report the Helper missing.
+    let end = Instant::now() + Duration::from_millis(300);
+    while let Some(left) = end.checked_duration_since(Instant::now()) {
+        if let Ok(msg) = h.rx.recv_timeout(left) {
+            h.handle(msg);
+        }
+    }
+    h.handle(UiMsg::HelperChecked(Err(CheckError::NotRunning)));
+    h.trust(TrustMsg::Trust);
+    h.pump_until(|m| matches!(m, UiMsg::SettingsDone(_)));
+    let end = Instant::now() + Duration::from_millis(300);
+    while let Some(left) = end.checked_duration_since(Instant::now()) {
+        if let Ok(msg) = h.rx.recv_timeout(left) {
+            h.handle(msg);
+        }
+    }
+    assert_eq!(h.stored_pin(work).as_deref(), Some(P));
+    assert!(h.fake.of_kind("Connect").is_empty());
+    assert_eq!(h.fake.of_kind("ProbeFingerprint").len(), 1);
+    assert!(logs.text().contains("trusted_connect"), "{}", logs.text());
     h.shutdown();
 }

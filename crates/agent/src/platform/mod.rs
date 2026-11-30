@@ -10,6 +10,9 @@ pub mod egui_window;
 pub mod files;
 #[cfg(target_os = "macos")]
 #[forbid(unsafe_code)]
+mod helper_install;
+#[cfg(target_os = "macos")]
+#[forbid(unsafe_code)]
 mod hotkey;
 #[cfg(target_os = "macos")]
 mod ifstats;
@@ -36,6 +39,8 @@ mod sso;
 mod wifi;
 #[cfg(target_os = "macos")]
 mod xpc;
+#[cfg(target_os = "macos")]
+pub use helper_install::MacHelperInstaller;
 #[cfg(target_os = "macos")]
 pub use hotkey::{MacHotkeys, install_handler as install_hotkey_handler, main_hotkeys};
 #[cfg(target_os = "macos")]
@@ -64,5 +69,5 @@ pub use xpc::XpcConnector;
 
 #[cfg(not(target_os = "macos"))]
 compile_error!(
-    "the agent's platform module has only a macOS adapter (event_loop, home_var, app_support_dir, files, debug_assert_off_main, activate_app, MacDesktop, KeychainStore, MacLoginItem, EguiWindow, MacPowerMonitor, MacNetworkMonitor, MacNotifier, PinnedLauncher, MacInterfaceTable, MacLocalZone, MacWifiInfo, MacWifiMonitor, MacLocationAccess, MacHotkeys, install_hotkey_handler, main_hotkeys, XpcConnector); add one for this OS"
+    "the agent's platform module has only a macOS adapter (event_loop, home_var, app_support_dir, files, debug_assert_off_main, activate_app, MacDesktop, KeychainStore, MacLoginItem, EguiWindow, MacPowerMonitor, MacNetworkMonitor, MacNotifier, PinnedLauncher, MacInterfaceTable, MacLocalZone, MacWifiInfo, MacWifiMonitor, MacLocationAccess, MacHotkeys, install_hotkey_handler, main_hotkeys, XpcConnector, MacHelperInstaller); add one for this OS"
 );
