@@ -716,6 +716,8 @@ async fn child_enforced_server_refuses_this_process() {
 
 /// Runs the child test with `env`; asserts it passed.
 fn run_child(env: &[(&str, &std::ffi::OsStr)]) {
+    // The test re-runs its own binary as the child process (T14/T15), not a security decision.
+    // nosemgrep: rust.lang.security.current-exe.current-exe
     let mut cmd = Command::new(std::env::current_exe().unwrap());
     cmd.args([
         "--exact",
