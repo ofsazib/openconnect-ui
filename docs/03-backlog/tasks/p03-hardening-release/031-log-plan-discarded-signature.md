@@ -1,5 +1,7 @@
 # 031 — development plan
 
+> **Discarded 2026-11-30**: task 031 was rescoped on dev (PR #44, spec amendment A2, ADR 0013). This signature-based plan and its plan review (`031-log-rev-r1-plan.md`) no longer apply; the new plan is `031-log-plan.md`.
+
 run: quick · round 1 · mode: build · plan review: yes
 
 Probed on this Mac (arm64, macOS 26.5) before writing, nothing committed:
