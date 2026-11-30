@@ -20,8 +20,6 @@ name = "xpc-probe"
 path = "src/bin/xpc-probe.rs"
 
 [dependencies]
-# xpc-probe's libxpc handlers and barriers (task 030.01).
-block2.workspace = true
 # FakeDir: the copy's group (getegid) and its manifest's SHA-256 (task 031).
 nix.workspace = true
 sha2.workspace = true
@@ -29,6 +27,11 @@ tempfile.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
+
+# Apple-only: xpc-probe's libxpc handlers and barriers (task 030.01). Kept out of the untargeted
+# table above; crates/core/tests/boundaries.rs allows block2 only under this target.
+[target.'cfg(target_os = "macos")'.dependencies]
+block2.workspace = true
 
 [dev-dependencies]
 nix.workspace = true
