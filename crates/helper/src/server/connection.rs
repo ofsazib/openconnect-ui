@@ -20,9 +20,9 @@ use crate::tunnel::{CookieIssued, StreamEvent, Subscription, TunnelHandle};
 /// Serves one connection. A peer of another UID, or one the signature check refuses
 /// (`settings.signature`, run after the uid check), gets `Error{PeerRejected}` before anything is
 /// read; a peer whose credentials can't be read is closed without a reply. In a team-id build each
-/// frame, once read, is handled only when the peer's audit token, read again then, equals the
-/// verified one ([`PeerBinding::recheck`]); otherwise the peer gets `Error{PeerRejected}` and the
-/// connection closes. A frame not read in
+/// frame read before `Subscribe` succeeds is handled only when the peer's audit token, read again
+/// then, equals the verified one ([`PeerBinding::recheck`]); otherwise the peer gets
+/// `Error{PeerRejected}` and the connection closes. A frame not read in
 /// full within `settings.read_timeout`, or EOF, closes the connection without a reply. Each frame
 /// body is held in a buffer zeroized when dropped (after decoding). `Connect`, `Disconnect`,
 /// `Status`, `ProbeFingerprint` (task 013) and `ProvideOtp` (task 018) go to the Tunnel actor; its reply is sent and the connection stays open. `Subscribe`
@@ -75,7 +75,8 @@ pub async fn handle(mut stream: UnixStream, settings: Settings, tunnel: TunnelHa
                             uid: peer_uid,
                             binding,
                         };
-                        serve_subscriber(stream, session, subscription, &settings, peer).await;
+                        let halves = subscriber::split(stream, peer, settings.read_timeout);
+                        serve_subscriber(halves, session, subscription, &settings, peer_uid).await;
                     }
                     Some(Err(code)) => {
                         log_reply(peer_uid, &Reply::Error { code });
@@ -142,18 +143,60 @@ struct Peer {
 }
 
 mod subscriber {
-    //! The write half of a subscribed connection. Its one write, [`Writer::write`], re-checks the
-    //! peer first; the half is a private field here, so `serve_subscriber` (which keeps only the
-    //! read half) has no other way to write.
+    //! A subscribed connection's two halves. [`split`] consumes the `UnixStream` and is the only
+    //! way to build them. [`Reader`] holds the read half in a private field and implements only
+    //! `AsyncRead` (plus the auto traits): no `AsRef`, `AsFd`, `AsRawFd`, `Deref` or write trait,
+    //! so code outside this module that holds a `Reader` has no handle to the socket that can
+    //! write. [`Writer`] holds the write half in a private field; its one write,
+    //! [`Writer::write`], re-checks the peer first. `serve_subscriber` gets only these two, so
+    //! every write it makes goes through [`Writer::write`]. The `const _` block below fails the
+    //! build if either type gains one of the traits it names.
 
+    use std::io;
+    use std::pin::Pin;
+    use std::task::{Context, Poll};
     use std::time::Duration;
 
     use ocui_core::ipc::{IpcError, Reply};
-    use tokio::net::unix::OwnedWriteHalf;
+    use tokio::io::{AsyncRead, ReadBuf};
+    use tokio::net::UnixStream;
+    use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
     use tokio::time::timeout;
 
     use super::{Peer, log_rejection, log_reply, send};
     use crate::platform::codesign::peer_audit_token;
+
+    /// Splits a subscribed connection's `stream` into its [`Reader`] and its [`Writer`].
+    pub(super) fn split(
+        stream: UnixStream,
+        peer: Peer,
+        read_timeout: Duration,
+    ) -> (Reader, Writer) {
+        let (read, write) = stream.into_split();
+        (
+            Reader { half: read },
+            Writer {
+                half: write,
+                peer,
+                read_timeout,
+            },
+        )
+    }
+
+    /// The read side of a subscribed connection: reads only.
+    pub(super) struct Reader {
+        half: OwnedReadHalf,
+    }
+
+    impl AsyncRead for Reader {
+        fn poll_read(
+            mut self: Pin<&mut Self>,
+            cx: &mut Context<'_>,
+            buf: &mut ReadBuf<'_>,
+        ) -> Poll<io::Result<()>> {
+            Pin::new(&mut self.half).poll_read(cx, buf)
+        }
+    }
 
     /// The only writer of a subscribed connection.
     pub(super) struct Writer {
@@ -163,14 +206,6 @@ mod subscriber {
     }
 
     impl Writer {
-        pub(super) const fn new(half: OwnedWriteHalf, peer: Peer, read_timeout: Duration) -> Self {
-            Self {
-                half,
-                peer,
-                read_timeout,
-            }
-        }
-
         /// Re-checks the peer ([`super::PeerBinding::recheck`]), then writes `reply` within the
         /// read timeout and logs it. `false` when `reply` was not written: the re-check refused
         /// (logged; `Error{PeerRejected}` is written instead), or the write failed or ran past
@@ -201,6 +236,47 @@ mod subscriber {
             }
         }
     }
+
+    /// Fails the build when `$ty` implements `$tr` (two impls of `NotImpl<_>` make the call
+    /// ambiguous; with one, `_` is `()`).
+    macro_rules! assert_not_impl {
+        ($ty:ty: $($tr:path),+ $(,)?) => {
+            const _: fn() = || {
+                trait NotImpl<A> {
+                    fn check() {}
+                }
+                impl<T: ?Sized> NotImpl<()> for T {}
+                $({
+                    struct Has;
+                    impl<T: ?Sized + $tr> NotImpl<Has> for T {}
+                })+
+                <$ty as NotImpl<_>>::check();
+            };
+        };
+    }
+
+    assert_not_impl!(Reader:
+        AsRef<UnixStream>,
+        AsRef<OwnedReadHalf>,
+        AsRef<OwnedWriteHalf>,
+        AsRef<std::os::unix::net::UnixStream>,
+        std::os::fd::AsFd,
+        std::os::fd::AsRawFd,
+        std::ops::Deref,
+        tokio::io::AsyncWrite,
+        std::io::Write,
+    );
+    assert_not_impl!(Writer:
+        AsRef<UnixStream>,
+        AsRef<OwnedReadHalf>,
+        AsRef<OwnedWriteHalf>,
+        AsRef<std::os::unix::net::UnixStream>,
+        std::os::fd::AsFd,
+        std::os::fd::AsRawFd,
+        std::ops::Deref,
+        tokio::io::AsyncWrite,
+        std::io::Write,
+    );
 }
 
 /// Reads the body the 4-byte `header` announces (within `settings.read_timeout`) and decodes it;
@@ -231,25 +307,25 @@ async fn read_body(
 /// when it is not `Inactive`, `KillSwitchChanged` with its first kill-switch status (task 032),
 /// then one per published state, one `OtpRequested` per code request (task 018) and one
 /// `KillSwitchChanged` per kill-switch change (task 032), in order, and one `CookieIssued` per
-/// Session cookie the actor queued for it (task 008). Every write goes through
+/// Session cookie the actor queued for it (task 008). It holds only the connection's
+/// [`subscriber::Reader`] and [`subscriber::Writer`], so every write goes through
 /// [`subscriber::Writer::write`]: in a team-id build it re-checks the peer
 /// ([`PeerBinding::recheck`]) first, and a refused re-check writes `Error{PeerRejected}` instead
 /// and closes. Each write has `settings.read_timeout` as its deadline; a write past it closes the
 /// connection without a reply. A subscriber more than `SUBSCRIBER_QUEUE` events behind gets
 /// `Error { Lagged }` and is closed. Any byte the peer sends starts a frame read (header rest and
-/// body within the read timeout) that goes through `session` (state `Subscribed`): the reply is
-/// its `Error`, then the connection closes. EOF, or the Tunnel actor stopping, closes it without a
-/// reply. The receiver drops on return, freeing the slot.
+/// body within the read timeout) that goes through `session` (state `Subscribed`) with no re-check
+/// before it: in that state the session answers every frame with an `Error` and serves nothing;
+/// that reply goes through [`subscriber::Writer::write`] (re-checked), then the connection closes.
+/// EOF, or the Tunnel actor stopping, closes it without a reply. The receiver drops on return,
+/// freeing the slot.
 async fn serve_subscriber(
-    stream: UnixStream,
+    (mut reader, mut writer): (subscriber::Reader, subscriber::Writer),
     mut session: ServerSession,
     subscription: Subscription,
     settings: &Settings,
-    peer: Peer,
+    peer_uid: u32,
 ) {
-    let peer_uid = peer.uid;
-    let (mut reader, half) = stream.into_split();
-    let mut writer = subscriber::Writer::new(half, peer, settings.read_timeout);
     let Subscription {
         first,
         first_kill_switch,

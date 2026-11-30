@@ -145,8 +145,9 @@ and 0-9). A Helper built with it set checks each peer at accept: the process its
 names must be signed by that team as the app (`<bundle id>`) or the `ocui` CLI (`<bundle id>.cli`).
 After updating to such a Helper, an older unsigned or ad-hoc signed Agent is refused. After that
 check the Helper cannot tell which process on the client side sends or reads a frame: the audit
-token names the socket's last user. It reads the token again before each frame it handles and each
-event it writes, and refuses (`PeerRejected`) when it changed: that catches the peer after an exec
+token names the socket's last user. It reads the token again before it handles each frame sent
+before `Subscribe` and before each write to a subscribed connection (a frame sent after
+`Subscribe` is answered only with an error, by that write), and refuses (`PeerRejected`) when it changed: that catches the peer after an exec
 and another process (a forked holder of the socket) that writes or reads with the usual
 write/send/recv calls. Not covered (task 030 Known limit 10): a peer that execs an allowed binary
 after connecting but before the Helper reads its token at accept is checked as that binary, and

@@ -2,8 +2,10 @@
 //! before the permit wait, verified on the blocking pool within `timeout`, at most
 //! [`SIGNATURE_CHECK_PERMITS`] (4) checks at once; only a verifier `Ok` passes, every other
 //! outcome (each [`SignatureFailure`], a timeout, a panic) refuses. The verified token is the
-//! connection's [`PeerBinding`]: the token is read again before each frame is handled and each
-//! event is written, and only the same 8 words pass ([`PeerBinding::recheck`]).
+//! connection's [`PeerBinding`]: the token is read again before each frame read before
+//! `Subscribe` is handled and before each write to a subscribed connection, and only the same 8
+//! words pass ([`PeerBinding::recheck`]). A frame on a subscribed connection is answered only with
+//! an `Error`, written by that re-checked write.
 
 use std::fmt;
 use std::io;

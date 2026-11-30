@@ -1,6 +1,6 @@
 //! Task 030 fix round 2: the peer binding. The audit token is read at accept, before the permit
-//! wait (T41); the verified token is re-read before each frame is handled and each subscriber
-//! write, and only the same 8 words pass (T42–T47). T48 and T49 pin what passes today (Known
+//! wait (T41); the verified token is re-read before each frame read before `Subscribe` is
+//! handled and before each subscriber write, and only the same 8 words pass (T42–T47). T48 and T49 pin what passes today (Known
 //! limit 10): a `sendfile(2)` writer and a `select` reader are never the socket's last user.
 //! Real peers are `/usr/bin/perl` scripts (Apple-signed, `com.apple.perl`) and a compiled C
 //! holder (T48); Apple's `/bin/sleep` and `/bin/cat` stand in for the signed Agent, with a
