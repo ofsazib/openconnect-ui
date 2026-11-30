@@ -5,8 +5,11 @@ allow-panic-in-tests = true
 allow-print-in-tests = true
 # The product name is prose, not an identifier.
 doc-valid-idents = ["OpenConnect", ".."]
-# Task 030: the Helper looks a peer's code up by its audit token only (G3, closed list). Each of
-# these finds a process by pid or code by path, which a pid reuse or a file swap can redirect.
+# Task 030 (G3, closed list): the Helper looks a peer's code up by its audit token
+# (`GuestAttributes::set_audit_token`). Each entry below finds a process by pid or code by path,
+# which a pid reuse or a file swap can redirect. The methods are refused at every call; the type is
+# refused where it is imported or named as a type, not as a fully qualified value (task Known
+# limit 9).
 disallowed-methods = [
     { path = "security_framework::os::macos::code_signing::GuestAttributes::set_pid", reason = "task 030: look the peer up by audit token (set_audit_token), never by pid" },
     { path = "security_framework::os::macos::code_signing::GuestAttributes::set_other", reason = "task 030: a free-form guest attribute can name a pid; use set_audit_token" },
