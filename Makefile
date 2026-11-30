@@ -30,7 +30,7 @@ if [ -n "$${HEAVY_LOCK_HELD:-}" ]; then $(1); else $(LOCK) $(2) -- $(1); fi
 endef
 
 .PHONY: help fmt fmt-check lint typecheck test test-related security security-db check preflight \
-	tools-up tools-down x dev host-tools build bundle helper-imports perf sign notarize dmg release release-adhoc helper-install helper-uninstall it
+	tools-up tools-down x dev host-tools build bundle bundle-openconnect helper-imports perf sign notarize dmg release release-adhoc helper-install helper-uninstall it
 
 help: ## List targets
 	@awk 'BEGIN {FS = ":.*## "} /^[a-z][a-z-]*:.*## / {printf "  %-13s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -131,11 +131,15 @@ build: ## Release build of the workspace (cargo build --release --locked)
 	@$(TOOLS) rust
 	cargo build --release --locked --workspace
 
-bundle: ## Assemble the .app bundle (Info.plist with LSUIElement and LSMinimumSystemVersion 13.0, icons, embedded Helper) from release builds for aarch64-apple-darwin and x86_64-apple-darwin, joined with lipo into universal binaries once both Helper slices pass scripts/helper-imports.sh --no-build (G5); ad-hoc signed so it launches locally (not part of check)
+bundle: ## Assemble the .app bundle (Info.plist with LSUIElement and LSMinimumSystemVersion 13.0, icons, embedded Helper, the bundled openconnect of make bundle-openconnect) from release builds for aarch64-apple-darwin and x86_64-apple-darwin, joined with lipo into universal binaries once both Helper slices pass scripts/helper-imports.sh --no-build (G5); ad-hoc signed so it launches locally (not part of check)
 	@$(TOOLS) rust
 	cargo build --release --locked --workspace --target aarch64-apple-darwin --target x86_64-apple-darwin
 	@bash scripts/helper-imports.sh --no-build
+	@$(MAKE) -s bundle-openconnect
 	@bash packaging/bundle.sh
+
+bundle-openconnect: ## Copy Homebrew's openconnect, every non-system dylib it loads (rewritten to @loader_path), its vpnc-script and packaging/vpnc-wrapper.sh into target/release/openconnect-bundle and write target/release/THIRD-PARTY.md (task 031; skipped with a notice without Homebrew openconnect; packaging/bundle-openconnect.sh; not part of check)
+	@bash packaging/bundle-openconnect.sh --out target/release/openconnect-bundle --notices target/release/THIRD-PARTY.md
 
 helper-imports: ## G5 (task 030.02): release build of the Helper for aarch64-apple-darwin and x86_64-apple-darwin, then each slice against its closed import and library lists (scripts/helper-imports.sh; a check step)
 	@$(TOOLS) rust
@@ -164,13 +168,14 @@ release-adhoc: ## bundle, ad-hoc sign, precheck, DMG (-adhoc), check-release; no
 	@$(MAKE) -s bundle || { echo "release-adhoc: step bundle failed" >&2; exit 1; }
 	@bash packaging/release.sh adhoc "target/release/bundle/OpenConnect UI.app"
 
-helper-install: ## Build the Helper (release) as you, then, with sudo, copy Homebrew's openconnect (v9.x) and vpnc-script and packaging/vpnc-wrapper.sh to their pinned paths, remove a 030-era socket directory, and install the Helper as a root LaunchDaemon (asks for your password; human-run, not part of check; packaging/helper-install.sh)
+helper-install: ## Build the Helper (release) and bundle openconnect (make bundle-openconnect) as you, then, with sudo, install the Helper as a root LaunchDaemon and the root-owned openconnect copy and manifest (helper --install-openconnect), and remove a 030-era socket directory (asks for your password; human-run, not part of check; packaging/helper-install.sh)
 	@$(TOOLS) rust node
 	cargo build --release --locked -p helper
+	@$(MAKE) -s bundle-openconnect
 	@id=$$(bash packaging/bundle-id.sh) && \
-		sudo bash packaging/helper-install.sh install --bundle-id "$$id" --helper-bin "$(CURDIR)/target/release/helper"
+		sudo bash packaging/helper-install.sh install --bundle-id "$$id" --helper-bin "$(CURDIR)/target/release/helper" --openconnect-dir "$(CURDIR)/target/release/openconnect-bundle"
 
-helper-uninstall: ## Boot out the Helper's LaunchDaemon and remove its binary, plist, openconnect and vpnc-script copies, vpnc-wrapper and a 030-era socket directory, then (once the Helper has exited) flush its pf anchor and remove the kill-switch state file, with sudo (human-run, not part of check)
+helper-uninstall: ## Boot out the Helper's LaunchDaemon and remove its binary, plist, the openconnect copy directory (and the pre-031 copies) and a 030-era socket directory, then (once the Helper has exited) flush its pf anchor and remove the kill-switch state file, with sudo (human-run, not part of check)
 	@$(TOOLS) rust node
 	@id=$$(bash packaging/bundle-id.sh) && \
 		sudo bash packaging/helper-install.sh uninstall --bundle-id "$$id"
@@ -178,4 +183,4 @@ helper-uninstall: ## Boot out the Helper's LaunchDaemon and remove its binary, p
 it: ## ocserv integration test: Docker, the installed Helper, sudo for the kill step (human-run, not part of check; scripts/it.sh)
 	@$(TOOLS) rust
 	@id=$$(bash packaging/bundle-id.sh) && \
-		bash scripts/it.sh --openconnect "/Library/PrivilegedHelperTools/$$id.openconnect"
+		bash scripts/it.sh --openconnect "/Library/PrivilegedHelperTools/$$id/openconnect/bin/openconnect"

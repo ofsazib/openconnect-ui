@@ -37,11 +37,13 @@ prompt. Settings can also remove the Helper.
   is invalid (no such service), "outdated" when its `Hello` version differs from the app's, "ok"
   otherwise.
 - Install: the Agent runs the bundled script with root through the standard macOS administrator
-  authorization dialog (`/usr/bin/osascript -e 'do shell script … with administrator
-  privileges'`, the script path and the allowed UID as the only arguments, both quoted and
-  validated; Touch ID where macOS offers it in that dialog). The script copies the Helper to
+  authorization dialog
+  (`/usr/bin/osascript -e 'do shell script … with administrator privileges'`, the script path and
+  the allowed UID as the only arguments, both quoted and validated; Touch ID where macOS offers it
+  in that dialog). The script copies the Helper to
   `/Library/PrivilegedHelperTools/<bundle id>/helper` (root-owned), installs the LaunchDaemon plist
-  with `--allowed-uid <current user's uid>`, copies openconnect (031) and bootstraps the job.
+  with `--allowed-uid <current user's uid>`, runs
+  `helper --install-openconnect <app>/Contents/Helpers/openconnect` (031) and bootstraps the job.
 - Update: an outdated Helper triggers the same flow ("Update Helper").
 - Remove: Settings → "Remove Helper…" runs the bundled uninstall script the same way (bootout,
   delete plist, Helper, openconnect copy).
@@ -110,6 +112,12 @@ prompt. Settings can also remove the Helper.
      the user runs.
   2. Touch ID in the administrator dialog depends on macOS; a password always works.
   3. A dev build (no team id) checks the peer UID only (030.01 Known limit 2).
+  4. The in-app install runs `helper --install-openconnect` on the app's
+     `Contents/Helpers/openconnect` as root after the administrator prompt and copies the bytes the
+     bundle holds at that moment. A process running as the user that can write the app (a
+     user-owned `/Applications` copy under ADR 0013) and changes those files before an update's
+     reinstall gets its code run as root; there is no signature to check the source against (031
+     Known limit 14).
 
 ## 8b. Hostile shapes
 

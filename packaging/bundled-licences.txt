@@ -1,0 +1,17 @@
+# Licence map of the bundled openconnect (task 031, ADR 0014), read by bundle-openconnect.sh:
+# <component>	<licence expression, exactly as Homebrew states it>	[<source URL, components outside Homebrew only>]
+# A bundled file whose Homebrew formula has no row, or whose expression differs, fails the copy step.
+openconnect	LGPL-2.1-only
+gnutls	LGPL-2.1-or-later AND GPL-3.0-only
+nettle	GPL-2.0-or-later OR LGPL-3.0-or-later
+gmp	LGPL-3.0-or-later OR GPL-2.0-or-later
+p11-kit	BSD-3-Clause
+stoken	LGPL-2.1-or-later
+libtomcrypt	Unlicense
+libtommath	Unlicense
+libtasn1	LGPL-2.1-or-later
+libidn2	(GPL-2.0-or-later OR LGPL-3.0-or-later) AND (Unicode-TOU AND Unicode-DFS-2016) AND GPL-3.0-or-later AND LGPL-2.1-or-later AND FSFAP-no-warranty-disclaimer
+libunistring	GPL-2.0-or-later OR LGPL-3.0-or-later
+gettext	GPL-3.0-or-later AND LGPL-2.1-or-later
+vpnc-script	GPL-2.0-or-later	https://gitlab.com/openconnect/vpnc-scripts
+openconnect-ui	MIT	https://github.com/ofsazib/openconnect-ui

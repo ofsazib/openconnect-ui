@@ -1,15 +1,18 @@
 //! `helper` binary: exit 0 after a clean shutdown (SIGINT/SIGTERM), 1 when it refuses to start,
-//! 2 for bad flags (clap), before logging starts.
+//! 2 for bad flags (clap), before logging starts. With `--install-openconnect` (task 031) it
+//! installs the openconnect copy and exits (0 / 1 / 2) before any log or XPC setup.
 
 #![forbid(unsafe_code)]
 
 use std::process::ExitCode;
 
-use clap::Parser;
 use ocui_core::logging::{self, LogConfig};
 
 fn main() -> ExitCode {
-    let cli = helper::cli::Cli::parse();
+    let cli = helper::cli::Cli::parse_checked();
+    if let Some(code) = helper::install_openconnect(&cli) {
+        return ExitCode::from(code);
+    }
     // Held until `main` returns: dropping it flushes the queued log lines.
     let _log = match logging::init(LogConfig {
         level: cli.log_level,

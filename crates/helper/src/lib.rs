@@ -6,10 +6,14 @@
 //! requirement text; what it serves: [`server::xpc_plan`]). It answers the fixed command set of
 //! `ocui_core::ipc` (`Hello`, then `Ping`, `Connect`, `Disconnect`, `Status`, `Subscribe`,
 //! `ProbeFingerprint`, `Suspend`, `Kick`, `ProvideOtp`, `KillSwitchOff`). It spawns three
-//! programs: the pinned openconnect copy (with `--version` inside [`verify`], and for `Connect`
+//! programs: the root-owned openconnect copy (task 031: after its copy check, with `--version`
+//! inside [`verify`], and for `Connect`
 //! and `ProbeFingerprint` (task 013) with the argv of `ocui_core::openconnect::args`, after
 //! `verify` passes), `/sbin/pfctl` with a `PfCommand` argv, and `/usr/sbin/sysctl -n
 //! kern.bootsessionuuid` (task 032, [`killswitch`]).
+//!
+//! `helper --install-openconnect <dir>` (task 031, [`install_openconnect`]) is a one-shot mode:
+//! it writes the root-owned openconnect copy and exits, before any XPC or log setup.
 
 #[forbid(unsafe_code)]
 pub mod cli;
@@ -28,6 +32,62 @@ use std::io;
 use anyhow::{Result, anyhow, bail};
 use ocui_core::ipc::{BUILD_SIGNATURE_POLICY, PeerPolicy, SignaturePolicy, Version};
 use ocui_core::logging::{FileSpec, LogLevel, Sink};
+
+/// The one-shot install mode (`--install-openconnect`, task 031): `None` when the flag is
+/// absent (the daemon runs). Otherwise the exit status after writing one line: `0` with
+/// `helper: openconnect copy installed (<n> files)` on stdout; `1` with `helper: <reason>` on
+/// stderr when the install refused or failed; `2` with `helper: --install-openconnect must run
+/// as root` when the effective uid is not 0 (in a debug build, `--test-install-root <dir>`
+/// installs under `<dir>` with the euid and egid as owner instead, without root).
+#[must_use]
+pub fn install_openconnect(cli: &cli::Cli) -> Option<u8> {
+    use std::io::Write as _;
+    let src = cli.install_openconnect.as_deref()?;
+    let target = install_target(cli);
+    let Some((root, owner)) = target else {
+        let _ = writeln!(
+            io::stderr(),
+            "helper: --install-openconnect must run as root"
+        );
+        return Some(2);
+    };
+    match platform::copy_install::install_copy(src, &root, owner) {
+        Ok(n) => {
+            let _ = writeln!(
+                io::stdout(),
+                "helper: openconnect copy installed ({n} files)"
+            );
+            Some(0)
+        }
+        Err(e) => {
+            let _ = writeln!(io::stderr(), "helper: {e}");
+            Some(1)
+        }
+    }
+}
+
+/// Where and as whom the install writes: `/` and root:wheel as root; in a debug build
+/// `--test-install-root` and the euid / egid; else `None` (not root).
+fn install_target(
+    cli: &cli::Cli,
+) -> Option<(std::path::PathBuf, ocui_core::openconnect::copy::Expect)> {
+    #[cfg(debug_assertions)]
+    if let Some(root) = cli.test_install_root.clone() {
+        let owner = ocui_core::openconnect::copy::Expect {
+            uid: platform::euid(),
+            gid: nix::unistd::getegid().as_raw(),
+        };
+        return Some((root, owner));
+    }
+    #[cfg(not(debug_assertions))]
+    let _ = cli;
+    platform::is_root().then(|| {
+        (
+            std::path::PathBuf::from("/"),
+            ocui_core::openconnect::copy::Expect::ROOT,
+        )
+    })
+}
 
 /// The Helper's version, sent in `Pong`.
 ///
@@ -121,8 +181,8 @@ fn probe_requirement(check: &server::xpc::XpcPeerCheck) -> Result<()> {
     Ok(())
 }
 
-/// The Tunnel config: the production pins, or in a debug build `--test-openconnect-dir`'s
-/// directory with `euid` as the required owner and `--test-version-deadline-secs`'s deadline
+/// The Tunnel config: the production copy, or in a debug build `--test-openconnect-dir`'s
+/// copy root with `euid` (and the egid) as the required owner and `--test-version-deadline-secs`'s deadline
 /// (else [`VERSION_DEADLINE`](ocui_core::openconnect::VERSION_DEADLINE)).
 #[cfg_attr(
     not(debug_assertions),

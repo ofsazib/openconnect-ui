@@ -21,8 +21,11 @@ block2.workspace = true
 clap.workspace = true
 exacl.workspace = true
 thiserror.workspace = true
-# net: getifaddrs for the kill switch's local subnets (task 032).
-nix = { workspace = true, features = ["net"] }
+# net: getifaddrs for the kill switch's local subnets (task 032); dir: the directory reads of the
+# openconnect copy check and install (task 031).
+nix = { workspace = true, features = ["net", "dir"] }
+# The openconnect copy check and install (task 031): SHA-256 of each file.
+sha2.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 

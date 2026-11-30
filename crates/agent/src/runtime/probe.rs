@@ -250,7 +250,7 @@ mod tests {
             ),
             (
                 refused(TunnelError::OpenconnectUnavailable {
-                    reason: UnavailableReason::Pin,
+                    reason: UnavailableReason::CopyInvalid,
                 }),
                 ended(ConnectOutcome::Notice(Notice::OpenconnectUnavailable)),
             ),

@@ -29,8 +29,34 @@
 #                     exactly `helper <version> (team-id <T>)`, `<T>` 10 characters of A-Z and 0-9
 #                     or `none` (printed as `none`); exit 1 for any other line (task 030).
 # check_app <adhoc|release> <app> <bundle id> <version> <build>
-#                     the app items of check-release.sh (6–9, 13–14), each failure through the
+#                     the app items of check-release.sh (6–9, 13–15), each failure through the
 #                     caller's `fail <message>`.
+# Bundled openconnect (task 031):
+# macho_commands <file>  one line per load command of every slice (`otool -arch all -l`, parsed
+#                     per `Load command N` block): `<cmd><TAB><value>`, the value being the dylib
+#                     name / rpath path / dylinker name of those commands and empty for the rest.
+# system_path <path>  exit 0 when <path> starts with one of SEALED_PREFIXES (/usr/lib/,
+#                     /System/Library/Frameworks/: the sealed system volume, letter case exact),
+#                     every component is [A-Za-z0-9._+-]+ and not `.` or `..` (so no `//`), and
+#                     there is no trailing `/`; exit 1 for anything else.
+# lib_name_ok <name>  exit 0 for a bundled dylib name: [A-Za-z0-9][A-Za-z0-9._+-]{0,127}, ending
+#                     .dylib (the manifest's LibName grammar, ocui_core::openconnect::copy).
+# check_load_graph <tree>  prints one line per problem of a bundled tree (bin/openconnect,
+#                     lib/*.dylib) and returns 1 when there is any: every load command of every
+#                     slice is in BUNDLE_LOAD_CMDS (closed list; LC_RPATH is not in it); each
+#                     LC_LOAD_DYLIB / LC_LOAD_WEAK_DYLIB / LC_REEXPORT_DYLIB is a system_path or
+#                     `@loader_path/../lib/<n>` (bin/) / `@loader_path/<n>` (lib/) with <n> a
+#                     lib_name_ok file in <tree>/lib; each dylib's LC_ID_DYLIB is
+#                     `@loader_path/<its name>`; LC_LOAD_DYLINKER is /usr/lib/dyld.
+# check_imports <tree> <allow-list>  prints one line per bundled Mach-O import (`nm -u -arch all`,
+#                     one symbol per line, a `$<variant>` suffix stripped) that is in
+#                     LOADER_SYMBOLS or EXEC_SYMBOLS (closed lists) and whose (file name, symbol)
+#                     pair is not a row of <allow-list> (packaging/bundled-imports.txt); returns 1
+#                     when there is any.
+# path_strings / file_path_strings / path_classify / patch_paths / check_paths  every run holding
+#                     a `/` in the sections of the bundled Mach-Os against
+#                     packaging/bundled-paths.txt (task 031 rounds 2-4; each described above its
+#                     definition at the end of this file).
 
 code_kind() {
 	local f=$1 mode
@@ -222,4 +248,396 @@ check_app() {
 	done
 	check_identifiers "$app" "$id"
 	check_helper_team "$mode" "$app" "$version"
+	check_bundled_openconnect "$app"
+}
+
+# The entitlements a code file is signed with, as compact JSON (`{}` for none).
+entitlements_json() {
+	local xml
+	xml=$(codesign -d --entitlements - --xml "$1" 2>/dev/null) || xml=""
+	if [ -z "$xml" ]; then
+		echo '{}'
+		return 0
+	fi
+	printf '%s' "$xml" | plutil -convert json -o - - 2>/dev/null || echo 'unreadable'
+}
+
+# The highest `minos` of any slice of <file> (`vtool -show-build`), or nothing.
+minos_of() {
+	vtool -show-build "$1" 2>/dev/null | awk '$1 == "minos" { print $2 }' | sort -t. -k1,1n -k2,2n | tail -n 1
+}
+
+# 1 when version $1 (major.minor) is above $2.
+version_above() {
+	awk -v a="$1" -v b="$2" 'BEGIN { split(a, x, "."); split(b, y, "."); exit !((x[1] + 0 > y[1] + 0) || (x[1] + 0 == y[1] + 0 && x[2] + 0 > y[2] + 0)) }'
+}
+
+# check_bundled_openconnect <app>: item 15 (task 031). Contents/Helpers/openconnect holds
+# bin/openconnect, etc/vpnc-script and etc/vpnc-wrapper; check_load_graph, check_imports and
+# check_paths pass on it; bin/openconnect's entitlements are exactly {com.apple.security.cs.disable-library-validation:
+# true} and no other file there has any; Contents/Resources/THIRD-PARTY.md has the `## Written
+# offer` heading and a row for each file of the tree. Warnings only (stderr, not failures): the
+# bundled openconnect's archs differ from the Agent's; a bundled file's minos is above the app's
+# LSMinimumSystemVersion.
+check_bundled_openconnect() {
+	local app=$1 tree=$1/Contents/Helpers/openconnect notices=$1/Contents/Resources/THIRD-PARTY.md
+	local rel f problems ents want oc_archs app_archs min m
+	if [ ! -d "$tree" ] || [ -L "$tree" ]; then
+		fail "15 bundled openconnect: Contents/Helpers/openconnect is missing"
+		return
+	fi
+	for rel in bin/openconnect etc/vpnc-script etc/vpnc-wrapper; do
+		[ -f "$tree/$rel" ] && [ ! -L "$tree/$rel" ] || fail "15 bundled openconnect: $rel is missing"
+	done
+	if ! problems=$(check_load_graph "$tree"); then
+		while IFS= read -r f; do fail "15 bundled openconnect: $f"; done <<<"$problems"
+	fi
+	if ! problems=$(check_imports "$tree" "$PACKAGING_DIR/bundled-imports.txt"); then
+		while IFS= read -r f; do fail "15 bundled openconnect: $f"; done <<<"$problems"
+	fi
+	if ! problems=$(check_paths "$tree" "$PACKAGING_DIR/bundled-paths.txt"); then
+		while IFS= read -r f; do fail "15 bundled openconnect: $f"; done <<<"$problems"
+	fi
+	want='{"com.apple.security.cs.disable-library-validation":true}'
+	while IFS= read -r -d '' f; do
+		rel=${f#"$tree"/}
+		ents=$(entitlements_json "$f")
+		if [ "$rel" = bin/openconnect ]; then
+			[ "$ents" = "$want" ] || fail "15 bundled openconnect: bin/openconnect entitlements are $ents, not $want"
+		else
+			[ "$ents" = '{}' ] || fail "15 bundled openconnect: $rel has entitlements ($ents)"
+		fi
+	done < <(find "$tree" -type f -print0)
+	if [ ! -f "$notices" ]; then
+		fail "15 bundled openconnect: Contents/Resources/THIRD-PARTY.md is missing"
+	else
+		grep -qx '## Written offer' "$notices" || fail "15 bundled openconnect: THIRD-PARTY.md has no written offer"
+		while IFS= read -r -d '' f; do
+			rel=${f#"$tree"/}
+			awk -F' [|] ' -v r="$rel" '$1 == "| " r { found = 1 } END { exit found ? 0 : 1 }' "$notices" ||
+				fail "15 bundled openconnect: THIRD-PARTY.md has no row for $rel"
+		done < <(find "$tree" -type f -print0)
+	fi
+	oc_archs=$(lipo -archs "$tree/bin/openconnect" 2>/dev/null | tr ' ' '\n' | sort | tr '\n' ' ')
+	app_archs=$(lipo -archs "$app/Contents/MacOS/agent" 2>/dev/null | tr ' ' '\n' | sort | tr '\n' ' ')
+	if [ "$oc_archs" != "$app_archs" ]; then
+		echo "check-release: warning: bundled openconnect is ${oc_archs% }; the app is ${app_archs% }" >&2
+	fi
+	min=$(plutil -extract LSMinimumSystemVersion raw -o - "$app/Contents/Info.plist" 2>/dev/null) || min=13.0
+	while IFS= read -r -d '' f; do
+		m=$(minos_of "$f")
+		[ -n "$m" ] || continue
+		if version_above "$m" "$min"; then
+			echo "check-release: warning: ${f#"$tree"/} needs macOS $m; the app says $min" >&2
+		fi
+	done < <(find "$tree" -type f -print0)
+}
+
+# Load commands a bundled Mach-O may carry after the rewrite (closed list, task 031).
+BUNDLE_LOAD_CMDS="LC_SEGMENT_64 LC_DYLD_INFO LC_DYLD_INFO_ONLY LC_DYLD_CHAINED_FIXUPS LC_DYLD_EXPORTS_TRIE LC_SYMTAB LC_DYSYMTAB LC_LOAD_DYLINKER LC_UUID LC_BUILD_VERSION LC_VERSION_MIN_MACOSX LC_SOURCE_VERSION LC_MAIN LC_LOAD_DYLIB LC_LOAD_WEAK_DYLIB LC_REEXPORT_DYLIB LC_ID_DYLIB LC_FUNCTION_STARTS LC_DATA_IN_CODE LC_CODE_SIGNATURE LC_ENCRYPTION_INFO_64 LC_LINKER_OPTIMIZATION_HINT LC_ATOM_INFO LC_NOTE"
+# Runtime loaders and the exec family (closed lists, task 031 D9).
+LOADER_SYMBOLS="_dlopen _dlopen_from _dlopen_preflight _dlopen_audited _NSAddImage _NSLinkModule _NSCreateObjectFileImageFromFile _NSCreateObjectFileImageFromMemory _CFBundleLoadExecutable _CFBundleLoadExecutableAndReturnError"
+EXEC_SYMBOLS="_execve _execv _execvp _execvP _execl _execlp _execle _execvpe _posix_spawn _posix_spawnp _system _popen _fork _vfork"
+
+macho_commands() {
+	otool -arch all -l "$1" 2>/dev/null | awk '
+		/^Load command [0-9]+$/ { if (n) print cmd "\t" val; n = 1; cmd = ""; val = ""; next }
+		n && $1 == "cmd" { cmd = $2; next }
+		n && ($1 == "name" || $1 == "path") && cmd ~ /(DYLIB|RPATH|DYLINKER)$/ {
+			v = $0; sub(/^ *(name|path) /, "", v); sub(/ \(offset [0-9]+\)$/, "", v); val = v
+		}
+		END { if (n) print cmd "\t" val }'
+}
+
+# Prefixes on the sealed system volume a bundled Mach-O may name as "system" (closed list, task 031
+# round 3): no firmlink (/usr/share/firmlinks) and no user-writable directory is under either; two kinds of
+# symlink lead off the system volume: /usr/lib/cron → /private/var/at (root and daemon owned) and some
+# /System/Library/Frameworks/*.framework → /System/Volumes/Preboot/Cryptexes/OS (sealed cryptex).
+SEALED_PREFIXES="/usr/lib/ /System/Library/Frameworks/"
+# The one definition of system_path, as an awk function (used by system_path for load commands and
+# by path_classify for path strings): `sealed(p)` is 1 when p starts with one of SEALED_PREFIXES
+# (variable `prefixes`) and has more after it, has no trailing `/`, and every component is
+# [A-Za-z0-9._+-]+ and not `.` or `..`; 0 for anything else. Run with LC_ALL=C.
+SEALED_AWK='
+function sealed(p,   n, i, part, pre, ok) {
+	ok = 0
+	n = split(prefixes, pre, " ")
+	for (i = 1; i <= n; i++) if (index(p, pre[i]) == 1 && length(p) > length(pre[i])) ok = 1
+	if (!ok || substr(p, length(p)) == "/") return 0
+	n = split(substr(p, 2), part, "/")
+	for (i = 1; i <= n; i++) {
+		if (part[i] == "" || part[i] == "." || part[i] == "..") return 0
+		if (part[i] !~ /^[A-Za-z0-9._+-]+$/) return 0
+	}
+	return 1
+}'
+
+system_path() {
+	OCUI_P=$1 LC_ALL=C awk -v prefixes="$SEALED_PREFIXES" "$SEALED_AWK"'
+		BEGIN { exit sealed(ENVIRON["OCUI_P"]) ? 0 : 1 }'
+}
+
+lib_name_ok() {
+	[[ $1 =~ ^[A-Za-z0-9][A-Za-z0-9._+-]{0,127}$ ]] && [[ $1 == *.dylib ]]
+}
+
+check_load_graph() {
+	local tree=$1 f rel name prefix cmd val bad=0
+	for f in "$tree/bin/openconnect" "$tree"/lib/*; do
+		[ -e "$f" ] || [ -L "$f" ] || continue
+		rel=${f#"$tree"/}
+		name=${f##*/}
+		if [ -L "$f" ] || [ ! -f "$f" ]; then
+			echo "$rel: not a regular file"
+			bad=1
+			continue
+		fi
+		if ! otool -arch all -l "$f" >/dev/null 2>&1 || ! lipo -archs "$f" >/dev/null 2>&1; then
+			echo "$rel: not a Mach-O"
+			bad=1
+			continue
+		fi
+		case $rel in
+		bin/*) prefix='@loader_path/../lib/' ;;
+		*)
+			prefix='@loader_path/'
+			lib_name_ok "$name" || { echo "$rel: not a dylib name"; bad=1; }
+			;;
+		esac
+		while IFS=$'\t' read -r cmd val; do
+			case " $BUNDLE_LOAD_CMDS " in
+			*" $cmd "*) ;;
+			*)
+				echo "$rel: load command $cmd is not allowed"
+				bad=1
+				continue
+				;;
+			esac
+			case $cmd in
+			LC_LOAD_DYLIB | LC_LOAD_WEAK_DYLIB | LC_REEXPORT_DYLIB)
+				if system_path "$val"; then
+					:
+				elif [[ $val == "$prefix"* ]] && lib_name_ok "${val#"$prefix"}" && [ -f "$tree/lib/${val#"$prefix"}" ]; then
+					:
+				else
+					echo "$rel: loads $val (outside the bundle)"
+					bad=1
+				fi
+				;;
+			LC_ID_DYLIB)
+				if [ "$rel" = bin/openconnect ] || [ "$val" != "@loader_path/$name" ]; then
+					echo "$rel: install name $val is not @loader_path/$name"
+					bad=1
+				fi
+				;;
+			LC_LOAD_DYLINKER)
+				[ "$val" = /usr/lib/dyld ] || { echo "$rel: dylinker $val is not /usr/lib/dyld"; bad=1; }
+				;;
+			esac
+		done < <(macho_commands "$f")
+	done
+	return $bad
+}
+
+allowed_import() {
+	awk -F'\t' -v f="$2" -v s="$3" '$1 !~ /^#/ && $1 == f && $2 == s { found = 1 } END { exit found ? 0 : 1 }' "$1"
+}
+
+check_imports() {
+	local tree=$1 allow=$2 f name sym base bad=0
+	for f in "$tree/bin/openconnect" "$tree"/lib/*; do
+		[ -f "$f" ] && [ ! -L "$f" ] || continue
+		name=${f##*/}
+		while IFS= read -r sym; do
+			base=${sym%%\$*}
+			case " $LOADER_SYMBOLS $EXEC_SYMBOLS " in *" $base "*) ;; *) continue ;; esac
+			if ! allowed_import "$allow" "$name" "$base"; then
+				echo "${f#"$tree"/}: imports $sym (not in bundled-imports.txt)"
+				bad=1
+			fi
+		done < <(nm -u -arch all "$f" 2>/dev/null | awk 'NF == 1 && $1 !~ /:$/ { print $1 }')
+	done
+	return $bad
+}
+
+# Compiled-in paths (task 031 rounds 2-4, G9). NEUTRAL_PATH is on the sealed system volume: it
+# does not exist and nobody, root included, can create it. PATHS_BREW is the bundle step's Homebrew
+# prefix (empty in check-release); a `<brew>` template token stands for /opt/homebrew, /usr/local
+# or PATHS_BREW.
+NEUTRAL_PATH=/System/ocui-none
+PATHS_BREW=${PATHS_BREW-}
+
+# macho_sections <thin Mach-O>: `<file offset> <size>` per section that holds file bytes (every
+# section of every segment but the zerofill types 1, 12, 18 and those of size or offset 0).
+macho_sections() {
+	local o z fl t
+	otool -l "$1" 2>/dev/null | awk '
+		$1 == "Section" && NF == 1 { s = 1; next }
+		/^Load command/ { s = 0 }
+		s && $1 == "size" { z = $2 }
+		s && $1 == "offset" { o = $2 }
+		s && $1 == "flags" { print o, z, $2; s = 0 }' |
+		while read -r o z fl; do
+			t=$((fl & 0xff))
+			case $t in 1 | 12 | 18) continue ;; esac
+			if ((z <= 0 || o <= 0)); then continue; fi
+			echo "$o $((z))"
+		done
+}
+
+# path_strings <thin Mach-O>: `<file offset><TAB><run>` per path string: each section of
+# macho_sections is split at every byte outside printable ASCII (0x20-0x7e), so each run is
+# printable; every run that contains a `/` (anywhere: a `/` starts an absolute path wherever it is)
+# is a path string. Code sections are read like the others.
+path_strings() {
+	local f=$1 o z
+	while read -r o z; do
+		tail -c +$((o + 1)) "$f" | head -c "$z" | LC_ALL=C tr -c ' -~' '\n' |
+			LC_ALL=C awk -v base="$o" '
+				{ off = base + pos; pos += length($0) + 1 }
+				index($0, "/") { printf "%d\t%s\n", off, $0 }'
+	done < <(macho_sections "$f")
+}
+
+# file_path_strings <Mach-O>: path_strings of each slice (a universal file's slices are thinned
+# into a temp directory first; the offsets are then the slice's). A slice lipo cannot thin
+# prints `-<TAB><unreadable slice <arch>>`, which no row allows.
+file_path_strings() {
+	local f=$1 archs a tmp
+	archs=$(lipo -archs "$f" 2>/dev/null) || return 0
+	case $archs in
+	*' '*)
+		tmp=$(/usr/bin/mktemp -d "${TMPDIR:-/tmp}/ocui-paths.XXXXXX")
+		for a in $archs; do
+			if lipo -thin "$a" -output "$tmp/$a" "$f" 2>/dev/null; then
+				path_strings "$tmp/$a"
+			else
+				printf -- '-\t<unreadable slice %s>\n' "$a"
+			fi
+		done
+		rm -rf -- "$tmp"
+		;;
+	*) path_strings "$f" ;;
+	esac
+}
+
+# path_classify <list> <file name>: reads `<offset><TAB><string>` lines (file_path_strings) and
+# prints `<offset><TAB><kind><TAB><string>` for each, <kind> being (closed list, first that holds):
+#   sealed  the whole string is NEUTRAL_PATH or a system_path (SEALED_AWK);
+#   patch / keep  the kind of the first row of <list> (packaging/bundled-paths.txt:
+#           `<file name><TAB><kind><TAB><template><TAB><why>`, `#` lines skipped) for <file name>
+#           whose template matches the whole string; a row of a kind other than patch or keep
+#           matches nothing. A template matches when it equals the string with `<brew>` replaced by
+#           /opt/homebrew, /usr/local or PATHS_BREW and its first `<v>` (if any) by one component
+#           [A-Za-z0-9][A-Za-z0-9._+-]*;
+#   none    anything else.
+path_classify() {
+	LC_ALL=C awk -F'\t' -v list="$1" -v name="$2" -v neutral="$NEUTRAL_PATH" \
+		-v brew="$PATHS_BREW" -v prefixes="$SEALED_PREFIXES" "$SEALED_AWK"'
+		function lit(t, a, b,   out, k) {
+			out = ""
+			while ((k = index(t, a)) > 0) { out = out substr(t, 1, k - 1) b; t = substr(t, k + length(a)) }
+			return out t
+		}
+		function tmatch(t, s,   nb, bs, i, e, k, pre, suf, mid) {
+			nb = split("/opt/homebrew /usr/local" (brew != "" ? " " brew : ""), bs, " ")
+			for (i = 1; i <= nb; i++) {
+				e = lit(t, "<brew>", bs[i])
+				if ((k = index(e, "<v>")) == 0) { if (s == e) return 1; continue }
+				pre = substr(e, 1, k - 1); suf = substr(e, k + 3)
+				if (length(s) <= length(pre) + length(suf)) continue
+				if (substr(s, 1, length(pre)) != pre) continue
+				if (substr(s, length(s) - length(suf) + 1) != suf) continue
+				mid = substr(s, length(pre) + 1, length(s) - length(pre) - length(suf))
+				if (mid ~ /^[A-Za-z0-9][A-Za-z0-9._+-]*$/) return 1
+			}
+			return 0
+		}
+		BEGIN {
+			while ((getline line < list) > 0) {
+				if (line == "" || substr(line, 1, 1) == "#") continue
+				split(line, c, "\t")
+				if (c[1] != name || (c[2] != "patch" && c[2] != "keep")) continue
+				n++
+				if (index(c[3], "<brew>") || index(c[3], "<v>")) { tk[++nt] = c[2]; tt[nt] = c[3]; ti[nt] = n }
+				else if (!(c[3] in ek)) { ek[c[3]] = c[2]; ei[c[3]] = n }
+			}
+			close(list)
+		}
+		{
+			off = $1; s = substr($0, length($1) + 2)
+			if (s == neutral || sealed(s)) { print off "\tsealed\t" s; next }
+			best = 0; kind = "none"
+			if (s in ek) { best = ei[s]; kind = ek[s] }
+			for (i = 1; i <= nt; i++) {
+				if (best && ti[i] > best) break
+				if (tmatch(tt[i], s)) { kind = tk[i]; break }
+			}
+			print off "\t" kind "\t" s
+		}'
+}
+
+# patch_paths <file> <rel> <list>: overwrites in place each path string of <file> that
+# path_classify gives the kind `patch` with NEUTRAL_PATH and NUL bytes up to the string's length
+# (the bytes at the offset are re-read first and must equal the string). Prints one line per
+# problem and returns 1: a universal file holding such a string, a string shorter than
+# NEUTRAL_PATH, bytes that differ. Nothing is changed for a file without a match.
+patch_paths() {
+	local f=$1 rel=$2 list=$3 name=${1##*/} off s kind got i
+	local -a offs=() strs=()
+	while IFS=$'\t' read -r off kind s; do
+		[ "$kind" = patch ] || continue
+		offs+=("$off")
+		strs+=("$s")
+	done < <(file_path_strings "$f" | path_classify "$list" "$name")
+	[ "${#offs[@]}" -gt 0 ] || return 0
+	case $(lipo -archs "$f" 2>/dev/null) in
+	*' '*)
+		echo "$rel: cannot patch a universal file"
+		return 1
+		;;
+	esac
+	for ((i = 0; i < ${#offs[@]}; i++)); do
+		off=${offs[$i]}
+		s=${strs[$i]}
+		if [ "${#s}" -lt "${#NEUTRAL_PATH}" ]; then
+			echo "$rel: $s is shorter than $NEUTRAL_PATH"
+			return 1
+		fi
+		got=$(tail -c +$((off + 1)) "$f" | head -c "${#s}")
+		if [ "$got" != "$s" ]; then
+			echo "$rel: bytes at $off are not $s"
+			return 1
+		fi
+		{
+			printf '%s' "$NEUTRAL_PATH"
+			head -c $((${#s} - ${#NEUTRAL_PATH})) /dev/zero
+		} | dd of="$f" bs=1 seek="$off" conv=notrunc 2>/dev/null || {
+			echo "$rel: writing at $off failed"
+			return 1
+		}
+	done
+	return 0
+}
+
+# check_paths <tree> <list>: prints one line per path string of a bundled Mach-O (bin/openconnect,
+# lib/*) by its path_classify kind: sealed or keep → nothing; patch → `<rel>: compiled-in path <s>
+# is not neutralised`; any other kind → `<rel>: compiled-in path <s> is not in
+# bundled-paths.txt`. Returns 1 when it printed any.
+check_paths() {
+	local tree=$1 list=$2 f rel name off s kind bad=0
+	for f in "$tree/bin/openconnect" "$tree"/lib/*; do
+		[ -f "$f" ] && [ ! -L "$f" ] || continue
+		rel=${f#"$tree"/}
+		name=${f##*/}
+		while IFS=$'\t' read -r off kind s; do
+			case $kind in
+			sealed | keep) continue ;;
+			patch) echo "$rel: compiled-in path $s is not neutralised" ;;
+			*) echo "$rel: compiled-in path $s is not in bundled-paths.txt" ;;
+			esac
+			bad=1
+		done < <(file_path_strings "$f" | path_classify "$list" "$name")
+	done
+	return $bad
 }

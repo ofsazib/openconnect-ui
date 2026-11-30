@@ -58,7 +58,8 @@ async fn kill_switch(ks: KsWait, wait: std::time::Duration) -> Result<Option<IpA
 /// The kind of a `verify()` refusal (exhaustive: no default arm).
 pub(crate) const fn reason_of(e: VerifyError) -> UnavailableReason {
     match e {
-        VerifyError::Pin { .. } => UnavailableReason::Pin,
+        VerifyError::Copy(_) => UnavailableReason::CopyInvalid,
+        VerifyError::CopyTimeout => UnavailableReason::CopyCheckTimeout,
         VerifyError::VersionSpawn(_) => UnavailableReason::VersionSpawn,
         VerifyError::VersionTimeout => UnavailableReason::VersionTimeout,
         VerifyError::VersionExit => UnavailableReason::VersionExit,
@@ -117,12 +118,17 @@ pub(crate) async fn start(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ocui_core::openconnect::{PinReason, PinnedFile};
+    use ocui_core::openconnect::copy::CopyReason;
 
-    /// T13: each `VerifyError` maps to its kind; the encoded reply holds no path.
+    /// T13 (task 005), T22 (task 031): each `VerifyError` maps to its kind; the encoded reply
+    /// holds no path.
     #[test]
     fn reason_of_each_verify_error() {
         let mut cases = vec![
+            (
+                VerifyError::CopyTimeout,
+                UnavailableReason::CopyCheckTimeout,
+            ),
             (
                 VerifyError::VersionSpawn(std::io::ErrorKind::NotFound),
                 UnavailableReason::VersionSpawn,
@@ -137,23 +143,10 @@ mod tests {
                 UnavailableReason::VersionUnsupported,
             ),
         ];
-        for file in [PinnedFile::Openconnect, PinnedFile::VpncScript] {
-            for reason in [
-                PinReason::Missing,
-                PinReason::Stat,
-                PinReason::Symlink,
-                PinReason::NotRegular,
-                PinReason::NotRootOwned,
-                PinReason::Writable,
-                PinReason::ParentNotDirectory,
-                PinReason::ParentNotRootOwned,
-                PinReason::ParentWritable,
-                PinReason::Acl,
-                PinReason::ParentAcl,
-            ] {
-                cases.push((VerifyError::Pin { file, reason }, UnavailableReason::Pin));
-            }
+        for reason in CopyReason::ALL {
+            cases.push((VerifyError::Copy(*reason), UnavailableReason::CopyInvalid));
         }
+        assert_eq!(cases.len(), 5 + CopyReason::ALL.len());
         for (e, want) in cases {
             assert_eq!(reason_of(e), want, "{e:?}");
             let frame = ocui_core::ipc::encode(&ocui_core::ipc::Reply::Refused {
