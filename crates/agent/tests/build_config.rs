@@ -7,7 +7,11 @@
 //! (Cargo.toml read as TOML), and outside it a `HelperEndpoint` holds only the libxpc
 //! `XpcConnector` (`runtime/link.rs`'s closed `Transport` enum and the module declarations that
 //! name it, read with `syn`), and `link.rs`'s shipped code is the pinned copy here (its `use`s,
-//! item names, `impl` blocks and their method bodies, compared as parsed syntax).
+//! item names, `impl` blocks and their method bodies, compared as parsed syntax). Task 030.02
+//! (G4, AC 5): `.cargo/config.toml` holds only `[env] MACOSX_DEPLOYMENT_TARGET` (a closed list of
+//! keys, read as TOML), so no `rustflags` (`--cfg feature="test-connector"` among them) reaches a
+//! build through the repo's cargo config; the environment (`RUSTFLAGS` and its siblings),
+//! `cargo --config` and configs outside the repo are not checked (task 030.02 Known limit 10).
 
 #![forbid(unsafe_code)]
 #![allow(
@@ -1910,4 +1914,147 @@ fn unknown_manifest_shapes_are_refused() {
         .parse()
         .unwrap();
     assert_eq!(test_connector_violations(&normal).len(), 1);
+}
+
+/// The keys `.cargo/config.toml` may hold (closed list, task 030.02 G4): top level `env`, and
+/// under it `MACOSX_DEPLOYMENT_TARGET`.
+const CARGO_CONFIG_TOP: [&str; 1] = ["env"];
+const CARGO_CONFIG_ENV: [&str; 1] = ["MACOSX_DEPLOYMENT_TARGET"];
+
+/// Every `rustflags` key at any depth under `table`, as dotted paths.
+fn rustflags_paths(table: &toml::Table, prefix: &str, out: &mut Vec<String>) {
+    for (key, value) in table {
+        let path = if prefix.is_empty() {
+            key.clone()
+        } else {
+            format!("{prefix}.{key}")
+        };
+        if key == "rustflags" {
+            out.push(path.clone());
+        }
+        if let Some(t) = value.as_table() {
+            rustflags_paths(t, &path, out);
+        }
+    }
+}
+
+/// G4 (task 030.02, AC 5): the breaks of a parsed `.cargo/config.toml` (`None`: the file is
+/// absent, which passes), one line each: `rustflags at <path>` for every `rustflags` key at any
+/// depth; `key <path> outside the allow-list` for every top-level key but `env`, every `env` key
+/// but `MACOSX_DEPLOYMENT_TARGET`, and an `env` that is not a table.
+fn cargo_config_violations(config: Option<&toml::Table>) -> Vec<String> {
+    let Some(config) = config else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    let mut flags = Vec::new();
+    rustflags_paths(config, "", &mut flags);
+    out.extend(flags.into_iter().map(|p| format!("rustflags at {p}")));
+    for (key, value) in config {
+        if !CARGO_CONFIG_TOP.contains(&key.as_str()) {
+            out.push(format!("key {key} outside the allow-list"));
+            continue;
+        }
+        let Some(env) = value.as_table() else {
+            out.push(format!("key {key} outside the allow-list"));
+            continue;
+        };
+        for name in env.keys() {
+            if !CARGO_CONFIG_ENV.contains(&name.as_str()) {
+                out.push(format!("key {key}.{name} outside the allow-list"));
+            }
+        }
+    }
+    out
+}
+
+/// T14 (task 030.02, AC 5, G4): each shape, defined here as TOML text, gets exactly its lines.
+#[test]
+fn cargo_config_violations_table() {
+    let rows: [(&str, &[&str]); 12] = [
+        (
+            "[build]\nrustflags = \"--cfg x\"\n",
+            &[
+                "rustflags at build.rustflags",
+                "key build outside the allow-list",
+            ],
+        ),
+        (
+            "[build]\nrustflags = [\"--cfg\", \"feature=\\\"test-connector\\\"\"]\n",
+            &[
+                "rustflags at build.rustflags",
+                "key build outside the allow-list",
+            ],
+        ),
+        (
+            "[target.aarch64-apple-darwin]\nrustflags = [\"--cfg\", \"x\"]\n",
+            &[
+                "rustflags at target.aarch64-apple-darwin.rustflags",
+                "key target outside the allow-list",
+            ],
+        ),
+        (
+            "[target.'cfg(target_os = \"macos\")']\nrustflags = \"--cfg x\"\n",
+            &[
+                "rustflags at target.cfg(target_os = \"macos\").rustflags",
+                "key target outside the allow-list",
+            ],
+        ),
+        (
+            "[profile.release]\nrustflags = [\"--cfg\", \"x\"]\n",
+            &[
+                "rustflags at profile.release.rustflags",
+                "key profile outside the allow-list",
+            ],
+        ),
+        (
+            "[env]\nRUSTFLAGS = \"--cfg x\"\n",
+            &["key env.RUSTFLAGS outside the allow-list"],
+        ),
+        (
+            "[env]\nCARGO_ENCODED_RUSTFLAGS = \"--cfg\"\n",
+            &["key env.CARGO_ENCODED_RUSTFLAGS outside the allow-list"],
+        ),
+        (
+            "[zz_test_defined_table]\nx = 1\n",
+            &["key zz_test_defined_table outside the allow-list"],
+        ),
+        (
+            "[build]\nrustc-wrapper = \"/tmp/w\"\n",
+            &["key build outside the allow-list"],
+        ),
+        ("env = 1\n", &["key env outside the allow-list"]),
+        (
+            "[env]\nMACOSX_DEPLOYMENT_TARGET = { value = \"13.0\", force = true }\n",
+            &[],
+        ),
+        ("", &[]),
+    ];
+    for (text, want) in rows {
+        let config: toml::Table = text.parse().unwrap();
+        assert_eq!(cargo_config_violations(Some(&config)), want, "{text}");
+    }
+    assert_eq!(cargo_config_violations(None), Vec::<String>::new());
+}
+
+/// T14b (task 030.02, AC 5, G4): the repo's `.cargo/config.toml` passes; the legacy
+/// `.cargo/config` and any `crates/*/.cargo` directory (cargo reads both) do not exist.
+#[test]
+fn cargo_config_holds_no_rustflags() {
+    let path = repo().join(".cargo/config.toml");
+    let config: Option<toml::Table> = path
+        .exists()
+        .then(|| fs::read_to_string(&path).unwrap().parse().unwrap());
+    assert_eq!(
+        cargo_config_violations(config.as_ref()),
+        Vec::<String>::new()
+    );
+    assert!(
+        !repo().join(".cargo/config").exists(),
+        "legacy .cargo/config"
+    );
+    for member in fs::read_dir(repo().join("crates")).unwrap() {
+        let dir = member.unwrap().path().join(".cargo");
+        assert!(!dir.exists(), "{}", dir.display());
+    }
 }
