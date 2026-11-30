@@ -3,7 +3,10 @@
 //! listener and its clients can be tested across processes. [`LaunchdJob`]'s `Drop` boots the job
 //! out. Each job's label and service name is `<bundle id>.test.<pid>.<n>`; [`LaunchdJob::start`]
 //! first boots out every job of that prefix whose `<pid>` is no longer running (a test process
-//! killed with SIGKILL leaves its job until then).
+//! killed with SIGKILL leaves its job until then). Task 030.02: [`LaunchdJob::start_with`] adds
+//! environment variables and a working directory ([`JobOptions`]); [`LaunchdJob::stdout`],
+//! [`LaunchdJob::pid`] and [`LaunchdJob::last_exit`] read the job's output file and its
+//! `launchctl print` state.
 
 #![allow(
     clippy::panic,
@@ -90,6 +93,28 @@ fn sweep(domain: &str, bundle_id: &str) {
     }
 }
 
+/// What [`LaunchdJob::start_with`] adds to a job.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct JobOptions<'a> {
+    /// Started at once, else on demand (the first message to its service).
+    pub run_at_load: bool,
+    /// Extra `EnvironmentVariables` entries.
+    pub env: &'a [(&'a str, &'a OsStr)],
+    /// The job's `WorkingDirectory`.
+    pub cwd: Option<&'a Path>,
+}
+
+/// How a job's last process ended (closed list).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum JobExit {
+    /// It exited with this code.
+    Code(i32),
+    /// A signal ended it (launchd's description, e.g. `Killed: 9`).
+    Signal(String),
+    /// launchd reports no exit yet.
+    Never,
+}
+
 /// One test launchd job.
 pub struct LaunchdJob {
     label: String,
@@ -113,6 +138,32 @@ impl LaunchdJob {
         service: &str,
         run_at_load: bool,
     ) -> LaunchdJob {
+        Self::start_with(
+            bundle_id,
+            program,
+            args,
+            service,
+            &JobOptions {
+                run_at_load,
+                ..JobOptions::default()
+            },
+        )
+    }
+
+    /// [`LaunchdJob::start`] with `options`: `env` goes into the job's `EnvironmentVariables`
+    /// (after `LLVM_PROFILE_FILE`), `cwd` is its `WorkingDirectory`.
+    ///
+    /// # Panics
+    /// When `launchctl bootstrap` fails.
+    #[must_use]
+    pub fn start_with<S: AsRef<OsStr>>(
+        bundle_id: &str,
+        program: &Path,
+        args: &[S],
+        service: &str,
+        options: &JobOptions<'_>,
+    ) -> LaunchdJob {
+        let run_at_load = options.run_at_load;
         let domain = domain();
         sweep(&domain, bundle_id);
         let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("temp dir: {e}"));
@@ -124,12 +175,31 @@ impl LaunchdJob {
                 xml(&arg.as_ref().to_string_lossy())
             );
         }
-        let mut env = String::new();
+        let mut vars = String::new();
         if let Some(v) = std::env::var_os("LLVM_PROFILE_FILE") {
             let _ = write!(
-                env,
-                "<key>EnvironmentVariables</key><dict><key>LLVM_PROFILE_FILE</key><string>{}</string></dict>",
+                vars,
+                "<key>LLVM_PROFILE_FILE</key><string>{}</string>",
                 xml(&v.to_string_lossy())
+            );
+        }
+        for (k, v) in options.env {
+            let _ = write!(
+                vars,
+                "<key>{}</key><string>{}</string>",
+                xml(k),
+                xml(&v.to_string_lossy())
+            );
+        }
+        let mut env = String::new();
+        if !vars.is_empty() {
+            let _ = write!(env, "<key>EnvironmentVariables</key><dict>{vars}</dict>");
+        }
+        if let Some(cwd) = options.cwd {
+            let _ = write!(
+                env,
+                "<key>WorkingDirectory</key><string>{}</string>",
+                xml(&cwd.to_string_lossy())
             );
         }
         let plist = format!(
@@ -206,6 +276,67 @@ impl LaunchdJob {
             "kickstart: {}",
             String::from_utf8_lossy(&out.stderr)
         );
+    }
+
+    /// The `launchctl print` text of the job (empty when it can't be printed).
+    fn print(&self) -> String {
+        let out = launchctl(&["print", &self.target()]);
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    }
+
+    /// The pid launchd reports for the running job (`pid = N`), if any.
+    #[must_use]
+    pub fn pid(&self) -> Option<u32> {
+        self.print()
+            .lines()
+            .find_map(|l| l.trim().strip_prefix("pid = ")?.trim().parse().ok())
+    }
+
+    /// How the job's last process ended (`last exit code = N` or `last terminating signal = …`).
+    #[must_use]
+    pub fn last_exit(&self) -> JobExit {
+        let text = self.print();
+        for line in text.lines().map(str::trim) {
+            if let Some(sig) = line.strip_prefix("last terminating signal = ") {
+                return JobExit::Signal(sig.to_owned());
+            }
+        }
+        for line in text.lines().map(str::trim) {
+            if let Some(code) = line.strip_prefix("last exit code = ")
+                && let Ok(code) = code.trim().parse()
+            {
+                return JobExit::Code(code);
+            }
+        }
+        JobExit::Never
+    }
+
+    /// Waits up to `limit` for the job to stop running, then returns [`LaunchdJob::last_exit`];
+    /// `None` when it is still running at `limit`.
+    #[must_use]
+    pub fn wait_exit(&self, limit: Duration) -> Option<JobExit> {
+        self.wait_running(false, limit).then(|| self.last_exit())
+    }
+
+    /// The job's stdout so far.
+    #[must_use]
+    pub fn stdout(&self) -> String {
+        std::fs::read_to_string(self.dir.path().join("stdout")).unwrap_or_default()
+    }
+
+    /// Waits up to `wait` for the job's stdout to contain `needle`.
+    #[must_use]
+    pub fn wait_stdout(&self, needle: &str, wait: Duration) -> bool {
+        let end = Instant::now() + wait;
+        loop {
+            if self.stdout().contains(needle) {
+                return true;
+            }
+            if Instant::now() > end {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
     }
 
     /// The job's stderr so far.

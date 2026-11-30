@@ -38,6 +38,27 @@ pub fn xpc_probe_bin() -> std::path::PathBuf {
         })
 }
 
+/// Plants a stale Unix socket file at `path` (task 030.02): binds a std `UnixListener` in a fresh
+/// temp dir under `/tmp` (`path` may be too long for `sun_path`), drops it, then renames the file
+/// to `path`. Nothing listens on it: a connect gets `ConnectionRefused`. The Helper's crate refuses
+/// Unix-socket binding APIs (`crates/helper/clippy.toml`), so its tests plant socket files here.
+///
+/// # Panics
+/// When the temp dir, the bind or the rename fails (a failed test setup).
+pub fn plant_socket_file(path: &std::path::Path) {
+    #[allow(
+        clippy::panic,
+        reason = "test support: a failed setup is a failed test"
+    )]
+    fn fail(what: &str, e: &std::io::Error) -> ! {
+        panic!("plant_socket_file: {what}: {e}")
+    }
+    let short = tempfile::tempdir_in("/tmp").unwrap_or_else(|e| fail("temp dir", &e));
+    let bound = short.path().join("s");
+    drop(std::os::unix::net::UnixListener::bind(&bound).unwrap_or_else(|e| fail("bind", &e)));
+    std::fs::rename(&bound, path).unwrap_or_else(|e| fail("rename", &e));
+}
+
 use std::io;
 use std::sync::{Arc, Mutex, PoisonError};
 

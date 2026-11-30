@@ -185,3 +185,24 @@ fn prompt_modes() {
     drop(stdin);
     assert!(child.wait().unwrap().success());
 }
+
+/// T12 (task 030.02): `plant_socket_file` leaves a socket-type file nobody listens on.
+#[test]
+fn plant_socket_file_makes_a_stale_socket() {
+    use std::os::unix::fs::FileTypeExt;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir
+        .path()
+        .join("a-long-enough-directory-name")
+        .join("helper.sock");
+    std::fs::create_dir(path.parent().unwrap()).unwrap();
+    ocui_test_support::plant_socket_file(&path);
+    assert!(
+        std::fs::symlink_metadata(&path)
+            .unwrap()
+            .file_type()
+            .is_socket()
+    );
+    let err = std::os::unix::net::UnixStream::connect(&path).unwrap_err();
+    assert_eq!(err.kind(), std::io::ErrorKind::ConnectionRefused);
+}
