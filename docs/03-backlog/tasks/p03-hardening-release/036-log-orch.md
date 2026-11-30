@@ -4,11 +4,12 @@ task: 036 · branch: task/036-command-line-companion-ocui · security_sensitive:
 
 ## Timeline
 
-| When             | Step | Agent (model, mode) | Result                                                                                | Duration | Log | Commit  | Note                                 |
-| ---------------- | ---- | ------------------- | ------------------------------------------------------------------------------------- | -------- | --- | ------- | ------------------------------------ |
-| 2026-11-30 18:36 | 0    | orchestrator        | pre-flight OK (deps 022, 030 Merged to dev; no PR/branch)                             |          |     |         | worktree task-036                    |
-| 2026-11-30 18:36 | 1    | orchestrator        | branch cut from origin/dev; status In Progress                                        |          |     |         |                                      |
-| 2026-11-30 22:47 | 2    | orchestrator        | resumed; pre-review merge-dev → merged origin/dev (task doc, 030.01 amendments A1/A2) |          |     | ae2cffc | union files checked: no doubled rows |
+| When             | Step | Agent (model, mode)                   | Result                                                                                | Duration | Log             | Commit  | Note                                     |
+| ---------------- | ---- | ------------------------------------- | ------------------------------------------------------------------------------------- | -------- | --------------- | ------- | ---------------------------------------- |
+| 2026-11-30 18:36 | 0    | orchestrator                          | pre-flight OK (deps 022, 030 Merged to dev; no PR/branch)                             |          |                 |         | worktree task-036                        |
+| 2026-11-30 18:36 | 1    | orchestrator                          | branch cut from origin/dev; status In Progress                                        |          |                 |         |                                          |
+| 2026-11-30 22:47 | 2    | orchestrator                          | resumed; pre-review merge-dev → merged origin/dev (task doc, 030.01 amendments A1/A2) |          |                 | ae2cffc | union files checked: no doubled rows     |
+| 2026-11-30 22:58 | 2    | task-implementer (Opus, build, fresh) | plan                                                                                  | 10m 32s  | 036-log-plan.md | fe803a3 | 6 open decisions (Q1–Q6) for plan review |
 
 ## Decisions
 
