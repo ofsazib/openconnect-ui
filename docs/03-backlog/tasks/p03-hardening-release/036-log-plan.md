@@ -423,3 +423,31 @@ Exit codes: 0 ok (also `connect` when that Profile is already connected, `discon
 | 7 Doc fixes           | pass                                                                                                                          | F8 rows copied from the review; exact text for the README, app.md IPC bullet and ADR 0014; `grep -n "three crates\|only internal contract" docs/01-technical-specs/01-architecture/openconnect-ui-technical-specification-v01.md` → :17, :22 (rows)                                                                                                                                                                                                                                                                                                       |
 | 8 Outbound order      | N/A — no outbound call or job                                                                                                 |
 | 9 Stale text          | pass                                                                                                                          | Q5's T-D3 → T-D4; T-C8 now exists; "covered if" removed from S3; superseded `on_cli_disconnect` sentence points to F1                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+
+## Plan fix 2
+
+Review: `036-log-rev-r1-plan2.md` (normal finding 1; wording findings 2–4 applied by the orchestrator in `c12e099`).
+
+| finding | what changed |
+| --- | --- |
+| plan2 F1 — a `Busy` from `start_cli_disconnect` had undefined partial effects | The Disconnect decision is made first and is atomic: `on_cli_disconnect` checks, before any row that emits an effect, whether it may act at all (row 2b below). A refusal returns `Refused{Busy}` with an empty effect list and the model unchanged (`pending`, Reconnect view, prompt, sign-in, trust flow, `attempt`, `note`). Rows 3–5 and 7 are reached only when no refusal can follow: `start_cli_disconnect` is then infallible by construction (it is called only after 2b, and its own check is a `debug_assert`-free re-check that returns `None` → the caller turns that into the same atomic `Busy`, built before any effect is pushed). T-D1i extended, T-D1j added. |
+
+### F1 (revised) — `on_cli_disconnect`, first matching row
+
+| # | condition | effects | reply now |
+| --- | --- | --- | --- |
+| 1 | a Quit waits | `[]` | `Refused{Quitting}` |
+| 2 | link `Starting` / `Down` | `[]` | `Refused{AgentStarting}` / `HelperDown` |
+| 2b | a click is pending and it is not the running sign-in's own click (`signing_in = (p, c)` with `pending.click == c`) | `[]`, model unchanged | `Refused{Busy}` (Known limit 9) |
+| 3 | Reconnect view `Waiting` / `Offline` / `Attempting` / `Suspended` / `Resuming` of `p` | `CancelReconnect(p)`; `CloseUserPrompts(p)` when the password prompt, the OTP dialog or the trust flow is open; `CancelSignIn(c)` when a sign-in runs; a Disconnect click of `a` when a Tunnel is active | `Stopping{ReconnectCancelled}` |
+| 4 | a sign-in runs (`signing_in = (p, c)`) | `CancelSignIn(c)` | `Stopping{ConnectCancelled}` |
+| 5 | the password prompt, the OTP dialog or the trust flow is open for `p` | `CloseUserPrompts(p)`; a Disconnect click when a Tunnel is active | `Stopping{ConnectCancelled}` / `Stopping{Disconnect}` |
+| 7 | a Tunnel is active | a Disconnect click | `Stopping{Disconnect}` |
+| 8 | otherwise | `[]` | `NotConnected` |
+
+Row 6 of the first F1 table is now row 2b (checked before rows 3–7). A Disconnect click in rows 3, 5 and 7 needs a Tunnel without a pending click, which 2b guarantees (the one exception, a sign-in click, has no active Tunnel: a sign-in runs before the `Connect`); if the re-check in `start_cli_disconnect` still finds a pending click, the whole call returns row 2b's atomic `Busy`.
+
+| source | test | red → green assertion | status |
+| --- | --- | --- | --- |
+| plan2 F1 default | T-D1i (extended) a model frozen by a pending click made in the test (a `Connect(q)` click via `on_click`), with a prompt open for `p` → `Refused{Busy}`, effects `[]`, and `model` equal (`Debug` snapshot and `view(now)`) before and after | planned |
+| plan2 F1 shape | T-D1j view `Attempting{p}` + pending `Started(p)` + Tunnel `Connecting{p}` + OTP dialog open (and, second row, password prompt open) → `Refused{Busy}`, effects `[]`, model unchanged (same snapshot check); row 3 with view `Waiting{p}` + pending `Disconnect(a)` → same; row 7 Tunnel active + pending `Started(a)` → same | planned |
