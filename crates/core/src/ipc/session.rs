@@ -351,6 +351,7 @@ mod tests {
             Ok(Request::Suspend {}),
             Ok(Request::Kick {}),
             provide_otp(),
+            Ok(Request::KillSwitchOff {}),
         ]
     }
 
@@ -682,5 +683,21 @@ mod tests {
         );
         assert_eq!(s.handle(subscribe()), Step::Subscribe);
         assert_eq!(s.handle(provide_otp()), err(IpcError::Malformed));
+    }
+
+    /// T13 (task 032, AC5): `KillSwitchOff` before `Hello` → `OutOfOrder` and close; after it →
+    /// the Tunnel; after `Subscribe` → `Malformed` and close.
+    #[test]
+    fn kill_switch_off_session_rows() {
+        let off = || Ok(Request::KillSwitchOff {});
+        let mut s = ServerSession::new(V);
+        assert_eq!(s.handle(off()), err(IpcError::OutOfOrder));
+        assert_eq!(s.handle(hello(2)), err(IpcError::OutOfOrder));
+        let mut s = ServerSession::new(V);
+        assert_eq!(s.handle(hello(2)), ack());
+        assert_eq!(s.handle(off()), Step::Tunnel(TunnelCommand::KillSwitchOff));
+        assert_eq!(s.handle(off()), Step::Tunnel(TunnelCommand::KillSwitchOff));
+        assert_eq!(s.handle(subscribe()), Step::Subscribe);
+        assert_eq!(s.handle(off()), err(IpcError::Malformed));
     }
 }

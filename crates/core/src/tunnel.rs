@@ -2555,4 +2555,87 @@ mod tests {
             assert_eq!(feed(&*setup), want, "{name}");
         }
     }
+
+    /// T11 (task 032): the kill-switch rows of the machine.
+    #[test]
+    fn kill_switch_rows() {
+        use crate::killswitch::KillSwitchStatus as K;
+        // StartFinished(KillSwitchFailed) → Refused, Idle, publish.
+        let mut m = Machine::new();
+        m.handle(connect(T1));
+        assert_eq!(
+            m.handle(Input::StartFinished(StartResult::KillSwitchFailed)),
+            vec![
+                r(T1, Reply::Refused { error: TunnelError::KillSwitchFailed }),
+                Effect::Publish(TunnelState::Idle {}),
+            ]
+        );
+        // a waiter of the failed start is refused NotConnected
+        let mut m = Machine::new();
+        m.handle(connect(T1));
+        m.handle(Input::Disconnect { ticket: T2 });
+        let fx = m.handle(Input::StartFinished(StartResult::KillSwitchFailed));
+        assert!(fx.contains(&r(T1, Reply::Refused { error: TunnelError::KillSwitchFailed })));
+        assert_eq!(m.status(), TunnelState::Idle {});
+
+        // Status carries the kill switch; each change publishes once, a repeat nothing.
+        let mut m = Machine::new();
+        assert_eq!(
+            m.handle(Input::Status { ticket: T1 }),
+            vec![r(T1, Reply::Status { state: TunnelState::Idle {}, kill_switch: K::Inactive })]
+        );
+        assert_eq!(m.handle(Input::KillSwitch(K::Inactive)), vec![]);
+        assert_eq!(
+            m.handle(Input::KillSwitch(K::Active)),
+            vec![Effect::PublishKillSwitch(K::Active)]
+        );
+        assert_eq!(m.handle(Input::KillSwitch(K::Active)), vec![]);
+        assert_eq!(
+            m.handle(Input::KillSwitch(K::Degraded)),
+            vec![Effect::PublishKillSwitch(K::Degraded)]
+        );
+        assert_eq!(
+            m.handle(Input::Status { ticket: T2 }),
+            vec![r(T2, Reply::Status { state: TunnelState::Idle {}, kill_switch: K::Degraded })]
+        );
+        assert_eq!(
+            m.handle(Input::KillSwitch(K::Active)),
+            vec![Effect::PublishKillSwitch(K::Active)]
+        );
+
+        // KillSwitchOff in each phase → ClearKillSwitch, phase unchanged.
+        type Setup = fn(&mut Machine);
+        let phases: [(&str, Setup); 5] = [
+            ("idle", |_| {}),
+            ("starting", |m| {
+                m.handle(connect(T1));
+            }),
+            ("running", |m| {
+                m.handle(connect(T1));
+                m.handle(started());
+            }),
+            ("stopping", |m| {
+                m.handle(connect(T1));
+                m.handle(started());
+                m.handle(Input::Disconnect { ticket: T2 });
+            }),
+            ("suspended", |m| {
+                m.handle(connect(T1));
+                m.handle(started());
+                m.handle(Input::Suspend { ticket: T2 });
+                m.handle(Input::ChildExited { kind: ExitKind::Code(0), at: 9 });
+            }),
+        ];
+        for (name, setup) in phases {
+            let mut m = Machine::new();
+            setup(&mut m);
+            let before = m.clone();
+            assert_eq!(
+                m.handle(Input::KillSwitchOff { ticket: T3 }),
+                vec![Effect::ClearKillSwitch { ticket: T3 }],
+                "{name}"
+            );
+            assert_eq!(m, before, "{name}");
+        }
+    }
 }

@@ -19,7 +19,9 @@ pub fn profile_json() -> Value {
         "reconnect_timeout_secs": 60,
         "server_fingerprint": null,
         "routing": {"mode": "server", "include": [], "extra": []},
-        "dns": {"mode": "server", "servers": [], "search_domains": []}
+        "dns": {"mode": "server", "servers": [], "search_domains": []},
+        "kill_switch": false,
+        "allow_lan": false
     })
 }
 

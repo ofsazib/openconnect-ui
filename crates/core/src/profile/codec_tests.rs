@@ -53,17 +53,17 @@ fn empty_and_schema_only_files() {
 }
 
 #[test]
-fn schema_version_other_than_1_to_4_is_refused() {
-    // T2 (task 020), T6 (task 025), T8 (task 026): 1–4 are read; 0, 5 and every other version
-    // are refused.
-    for n in 1..=4 {
+fn schema_version_other_than_1_to_5_is_refused() {
+    // T2 (task 020), T6 (task 025), T8 (task 026), T15 (task 032): 1–5 are read; 0, 6 and every
+    // other version are refused.
+    for n in 1..=5 {
         assert_eq!(
             decode(format!("schema_version = {n}\n").as_bytes()),
             Ok(Vec::new())
         );
     }
     for v in [
-        "5",
+        "6",
         "0",
         "999",
         "-1",
@@ -100,7 +100,7 @@ fn schema_version_other_than_1_to_4_is_refused() {
     }
     // A newer version is refused even when it carries keys this build does not know.
     assert_eq!(
-        err("schema_version = 5\nnew_key = 1\n"),
+        err("schema_version = 6\nnew_key = 1\n"),
         LoadError::UnsupportedSchemaVersion { line: 1 }
     );
 }
@@ -446,11 +446,14 @@ fn sample(id: &str, name: &str, all: bool) -> Profile {
 fn saved_file_holds_only_profile_keys() {
     let ps = vec![sample(ID1, "A", true), sample(ID2, "B", false)];
     let text = encode(&ps).unwrap();
-    assert!(text.starts_with("schema_version = 4\n"), "{text}");
+    assert!(text.starts_with("schema_version = 5\n"), "{text}");
     for t in text.split("[[profile]]").skip(1) {
         assert!(t.contains("\nauth = \"password\"\n"), "{t}");
         assert!(t.contains(DEFAULT_ROUTING), "{t}");
         assert!(t.contains(DEFAULT_DNS), "{t}");
+        // T15 (task 032): both kill-switch keys on every Profile.
+        assert!(t.contains("\nkill_switch = false\n"), "{t}");
+        assert!(t.contains("\nallow_lan = false\n"), "{t}");
     }
     let parsed: toml::Table = toml::from_str(&text).unwrap();
     let top: Vec<_> = parsed.keys().map(String::as_str).collect();
@@ -538,6 +541,7 @@ fn largest_allowed_list_fits_in_the_cap() {
 
 fn arb_profile() -> impl Strategy<Value = ProfileInput> {
     (
+        (any::<bool>(), any::<bool>()),
         "[A-Za-z0-9 é_.-]{1,64}",
         prop_oneof![
             Just("vpn.example.com".to_owned()),
@@ -554,7 +558,7 @@ fn arb_profile() -> impl Strategy<Value = ProfileInput> {
         arb_dns(),
     )
         .prop_map(
-            |(name, url, proto, user, group, timeout, fp, auth, routing, dns)| ProfileInput {
+            |((kill_switch, allow_lan), name, url, proto, user, group, timeout, fp, auth, routing, dns)| ProfileInput {
                 name,
                 server_url: url,
                 protocol: Some(proto.as_str().to_owned()),
@@ -566,8 +570,8 @@ fn arb_profile() -> impl Strategy<Value = ProfileInput> {
                 auth: Some(auth.as_str().to_owned()),
                 routing,
                 dns,
-                allow_lan: false,
-                kill_switch: false,
+                kill_switch,
+                allow_lan,
             },
         )
 }
@@ -651,7 +655,7 @@ fn v1_loads_with_password_auth_and_encodes_v4() {
         assert_eq!(p.fields().dns(), &crate::profile::Dns::default());
     }
     let out = encode(&ps).unwrap();
-    assert!(out.starts_with("schema_version = 4\n"), "{out}");
+    assert!(out.starts_with("schema_version = 5\n"), "{out}");
     assert_eq!(out.matches("auth = \"password\"").count(), 2, "{out}");
     assert_eq!(decode(out.as_bytes()).unwrap(), ps);
 }
@@ -728,7 +732,7 @@ fn v2_loads_with_server_routing_and_encodes_v4() {
     }
     assert_eq!(ps[0].fields().auth(), crate::profile::Auth::Sso);
     let out = encode(&ps).unwrap();
-    assert!(out.starts_with("schema_version = 4\n"), "{out}");
+    assert!(out.starts_with("schema_version = 5\n"), "{out}");
     assert_eq!(out.matches(DEFAULT_ROUTING).count(), 2, "{out}");
     assert_eq!(decode(out.as_bytes()).unwrap(), ps);
 }
@@ -926,7 +930,7 @@ fn v3_loads_with_server_dns_and_encodes_v4() {
     }
     assert_eq!(ps[0].fields().routing().include().len(), 1);
     let out = encode(&ps).unwrap();
-    assert!(out.starts_with("schema_version = 4\n"), "{out}");
+    assert!(out.starts_with("schema_version = 5\n"), "{out}");
     assert_eq!(out.matches(DEFAULT_DNS).count(), 2, "{out}");
     assert_eq!(decode(out.as_bytes()).unwrap(), ps);
     for v in [1u8, 2, 3] {
@@ -1096,4 +1100,60 @@ fn dns_errors_hold_no_value() {
         }
         assert_no_values(&e);
     }
+}
+
+/// T15 (task 032, §9b): a v4 file loads with `kill_switch` and `allow_lan` off on every
+/// Profile (no write on load) and encodes as v5 with both keys on each; a v1–v4 file holding
+/// either key is refused (they are not keys of those versions).
+#[test]
+fn v4_loads_with_both_false_and_encodes_v5() {
+    let text = doc_v(4, &[table(ID1, "A", ""), table(ID2, "B", "")]);
+    let ps = decode(text.as_bytes()).unwrap();
+    for p in &ps {
+        assert!(!p.fields().kill_switch());
+        assert!(!p.fields().allow_lan());
+    }
+    let out = encode(&ps).unwrap();
+    assert!(out.starts_with("schema_version = 5\n"), "{out}");
+    assert_eq!(out.matches("\nkill_switch = false\n").count(), 2, "{out}");
+    assert_eq!(out.matches("\nallow_lan = false\n").count(), 2, "{out}");
+    assert_eq!(decode(out.as_bytes()).unwrap(), ps);
+    for v in [1u8, 2, 3, 4] {
+        for key in ["kill_switch", "allow_lan"] {
+            assert_eq!(
+                err(&doc_v(v, &[table(ID1, "A", &format!("{key} = true\n"))])),
+                LoadError::UnknownKey {
+                    line: 8,
+                    key: Some(key.into())
+                },
+                "v{v} {key}"
+            );
+        }
+    }
+}
+
+/// T15 (task 032): in v5 each kill-switch key is optional (absent: off) and a boolean; any
+/// other type is `WrongType` at its own line.
+#[test]
+fn v5_bool_key_rules() {
+    let one = |extra: &str| decode(doc_v(5, &[table(ID1, "A", extra)]).as_bytes());
+    let absent = one("").unwrap().remove(0);
+    assert!(!absent.fields().kill_switch() && !absent.fields().allow_lan());
+    let on = one("kill_switch = true\nallow_lan = true\n").unwrap().remove(0);
+    assert!(on.fields().kill_switch() && on.fields().allow_lan());
+    let only = one("kill_switch = true\n").unwrap().remove(0);
+    assert!(only.fields().kill_switch() && !only.fields().allow_lan());
+    for (key, field) in [("kill_switch", Field::KillSwitch), ("allow_lan", Field::AllowLan)] {
+        for bad in ["\"yes\"", "1", "\"true\"", "[]", "{}"] {
+            assert_eq!(
+                err(&doc_v(5, &[table(ID1, "A", &format!("auth = \"password\"\n{key} = {bad}\n"))])),
+                LoadError::WrongType { line: 9, field },
+                "{key} = {bad}"
+            );
+        }
+    }
+    let text = encode(&[on.clone()]).unwrap();
+    assert!(text.contains("\nkill_switch = true\n"), "{text}");
+    assert!(text.contains("\nallow_lan = true\n"), "{text}");
+    assert_eq!(decode(text.as_bytes()).unwrap(), vec![on]);
 }

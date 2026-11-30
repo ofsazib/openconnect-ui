@@ -816,6 +816,7 @@ fn attempt_outcome_table() {
         FailKind::KeychainError,
         FailKind::OpenconnectUnavailable,
         FailKind::SpawnFailed,
+        FailKind::KillSwitchFailed,
         FailKind::TaskEnded,
     ] {
         let mut r = Run::new();

@@ -223,9 +223,9 @@ fn bad_files() -> Vec<(&'static str, String, LoadError)> {
             LoadError::Syntax { line: Some(2) },
         ),
         (
-            // Task 026: 4 is now read; 5 is the first unsupported version.
-            "schema 5",
-            valid_text().replace("schema_version = 1", "schema_version = 5"),
+            // Task 032: 5 is now read; 6 is the first unsupported version.
+            "schema 6",
+            valid_text().replace("schema_version = 1", "schema_version = 6"),
             LoadError::UnsupportedSchemaVersion { line: 1 },
         ),
         (
@@ -360,7 +360,7 @@ fn reload_failure_keeps_file_and_turns_read_only() {
     let dir = private_dir();
     let mut store = ProfileStore::open(dir.path());
     store.add(&input("Work")).unwrap();
-    let bad = "schema_version = 5\n";
+    let bad = "schema_version = 6\n";
     fs::write(dir.path().join(FILE_NAME), bad).unwrap();
     assert_eq!(
         store.reload(),
@@ -553,7 +553,7 @@ fn v1_file_is_saved_back_as_v4() {
     changed.name = "Work 2".into();
     store.update(id, &changed).unwrap();
     let saved = String::from_utf8(file(dir.path())).unwrap();
-    assert!(saved.starts_with("schema_version = 4\n"), "{saved}");
+    assert!(saved.starts_with("schema_version = 5\n"), "{saved}");
     assert_eq!(saved.matches("auth = \"password\"").count(), 2, "{saved}");
     assert_eq!(saved.matches(DEFAULT_ROUTING).count(), 2, "{saved}");
     assert_eq!(saved.matches(DEFAULT_DNS).count(), 2, "{saved}");
@@ -588,7 +588,7 @@ fn v2_file_is_saved_back_as_v4() {
     changed.routing.include = vec!["10.0.0.0/8".into()];
     store.update(id, &changed).unwrap();
     let saved = String::from_utf8(file(dir.path())).unwrap();
-    assert!(saved.starts_with("schema_version = 4\n"), "{saved}");
+    assert!(saved.starts_with("schema_version = 5\n"), "{saved}");
     assert_eq!(saved.matches(DEFAULT_ROUTING).count(), 1, "{saved}");
     assert!(
         saved.contains(
@@ -626,7 +626,7 @@ fn v3_file_is_saved_back_as_v4() {
     changed.name = "Work 2".into();
     store.update(id, &changed).unwrap();
     let saved = String::from_utf8(file(dir.path())).unwrap();
-    assert!(saved.starts_with("schema_version = 4\n"), "{saved}");
+    assert!(saved.starts_with("schema_version = 5\n"), "{saved}");
     assert_eq!(saved.matches(DEFAULT_DNS).count(), 2, "{saved}");
     assert_eq!(ProfileStore::open(dir.path()).list(), store.list());
 }
@@ -659,4 +659,47 @@ fn dns_change_survives_save_and_reload() {
         saved.contains("[profile.dns]\nmode = \"custom\"\nservers = [\"9.9.9.9\", \"2620:fe::fe\"]\nsearch_domains = [\"corp.example\"]\n"),
         "{saved}"
     );
+}
+
+/// T16 (task 032, §9b): a v4 file loads with the kill switch off and no write; the next save
+/// writes v5 with both keys.
+#[test]
+fn v4_file_is_saved_back_as_v5() {
+    let dir = private_dir();
+    let v4 = valid_text().replace("schema_version = 1", "schema_version = 4");
+    fs::write(dir.path().join(FILE_NAME), &v4).unwrap();
+    let mut store = ProfileStore::open(dir.path());
+    let id = ProfileId::parse(ID).unwrap();
+    let p = store.get(id).unwrap();
+    assert!(!p.fields().kill_switch() && !p.fields().allow_lan());
+    assert_eq!(file(dir.path()), v4.as_bytes(), "no write on load");
+    store.add(&input("Home")).unwrap();
+    let text = String::from_utf8(file(dir.path())).unwrap();
+    assert!(text.starts_with("schema_version = 5\n"), "{text}");
+    assert_eq!(text.matches("\nkill_switch = false\n").count(), 2, "{text}");
+    assert_eq!(text.matches("\nallow_lan = false\n").count(), 2, "{text}");
+}
+
+/// T16 (task 032): both flags survive a save and a reload.
+#[test]
+fn kill_switch_survives_save_and_reload() {
+    let dir = private_dir();
+    let mut store = ProfileStore::open(dir.path());
+    let on = ProfileInput {
+        kill_switch: true,
+        allow_lan: true,
+        ..input("Work")
+    };
+    let id = store.add(&on).unwrap();
+    let only = ProfileInput {
+        kill_switch: true,
+        ..input("Home")
+    };
+    let home = store.add(&only).unwrap();
+    let reopened = ProfileStore::open(dir.path());
+    let f = reopened.get(id).unwrap().fields();
+    assert!(f.kill_switch() && f.allow_lan());
+    let h = reopened.get(home).unwrap().fields();
+    assert!(h.kill_switch() && !h.allow_lan());
+    assert_eq!(reopened.list(), store.list());
 }

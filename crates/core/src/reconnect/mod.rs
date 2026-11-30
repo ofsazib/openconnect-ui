@@ -268,6 +268,9 @@ pub enum FailKind {
     OpenconnectUnavailable,
     /// The Helper refused with `SpawnFailed`.
     SpawnFailed,
+    /// The Helper refused with `KillSwitchFailed` (task 032): counted and retried like
+    /// `SpawnFailed`.
+    KillSwitchFailed,
     /// The attempt task ended without an outcome (it panicked or was dropped).
     TaskEnded,
 }
@@ -310,6 +313,7 @@ impl AttemptOutcome {
             Self::Failed(FailKind::KeychainError) => "keychain_error",
             Self::Failed(FailKind::OpenconnectUnavailable) => "openconnect_unavailable",
             Self::Failed(FailKind::SpawnFailed) => "spawn_failed",
+            Self::Failed(FailKind::KillSwitchFailed) => "kill_switch_failed",
             Self::Failed(FailKind::TaskEnded) => "task_ended",
         }
     }
