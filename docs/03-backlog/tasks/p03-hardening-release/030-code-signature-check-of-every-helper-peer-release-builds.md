@@ -150,10 +150,16 @@ before any release with a team id.
       `select`/`poll` reader shapes are in its scope; ADR) must land before any release with a
       team id.
   11. The construction removes every handle to the subscribed socket from `serve_subscriber`
-      except `Reader` (reads only) and `Writer` (re-checked write). Safe code anywhere in the
-      Helper can still name a descriptor by its number (`nix::sys::socket::send` takes a
-      `RawFd`; opening `/dev/fd/<n>`); no such call exists in `crates/helper/src` today, and a
-      new one is caught only in review.
+      except `Reader` (reads only) and `Writer` (re-checked write). Its compile-time check fails
+      the build if either type gains one of the named traits (`AsRef`, `AsMut`, `Borrow`,
+      `BorrowMut` or `Into` of the tokio or std `UnixStream`, `OwnedReadHalf`, `OwnedWriteHalf`
+      or `OwnedFd`; `AsFd`, `AsRawFd`, `IntoRawFd`, `Deref`, `AsyncWrite`, `io::Write`) and
+      checks nothing else: an inherent accessor, an impl on `&Reader` or `&Writer` (such as
+      `From<&Reader> for BorrowedFd`), or any other way back to the socket written inside the
+      `subscriber` module is caught only in review. Safe code anywhere in the Helper can also
+      name a descriptor by its number (`nix::sys::socket::send` takes a `RawFd`; opening
+      `/dev/fd/<n>`); no such call exists in `crates/helper/src` today, and a new one is caught
+      only in review.
 
 ## 8b. Hostile shapes
 
