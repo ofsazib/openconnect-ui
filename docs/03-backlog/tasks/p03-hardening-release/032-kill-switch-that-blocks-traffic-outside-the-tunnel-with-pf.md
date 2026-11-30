@@ -3,7 +3,7 @@ task: 032
 title: [Desktop] Kill switch that blocks traffic outside the Tunnel with pf
 type: Story
 priority: P3
-status: In Progress
+status: Changes Requested
 epic: Kill switch, import, signed and notarized releases
 parent:
 depends_on: [026]
@@ -124,11 +124,12 @@ rules the root Helper installs and removes. This settles the rest of spec gap 10
   20. ICMPv6 router/neighbour solicitation and advertisement pass on every non-tunnel interface (link-scoped; they carry no application data).
   21. Uninstall runs pfctl only after launchd no longer lists the Helper (20 × 0.25 s); a bootout that does not finish exits 1 and leaves the rules and the state file for a rerun.
   22. When the state directory fails its check, every Helper start loads the safe rules (internet blocked); `KillSwitchOff` clears them only until the next start, until the directory is fixed (0700 root:wheel, no symlink).
-  23. With `allow_lan`, only local subnets inside `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `169.254.0.0/16`, `fe80::/10` or `fc00::/7` pass; a LAN with public addresses (or CGNAT `100.64.0.0/10`) stays blocked; that user turns the switch off.
+  23. With `allow_lan`, only local subnets inside `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `169.254.0.0/16`, `fe80::/10` or `fc00::/7` pass; a LAN with public addresses (or CGNAT `100.64.0.0/10`) stays blocked; that user turns the switch off. A hostile network can also hand out a private subnet that overlaps the VPN's internal networks (e.g. 10.0.0.0/8); with `allow_lan` on, traffic to those addresses leaves outside the Tunnel.
   24. A `KillSwitchOff` sent while a kill-switch Connect is arming clears the rules after the arm; that Connect goes on and its Tunnel runs without the kill switch (the later command wins).
   25. After a `Lagged` resubscribe (no `HelperDown`) a lost `Inactive` event leaves the menu saying `Kill switch on — internet blocked` until the next kill-switch event or Helper reconnect.
   26. DHCP: a unicast lease renewal passes only to an `allow_lan` subnet; without `allow_lan` (and in the safe rules) the client renews by broadcast in its rebinding phase. Any process can still send to UDP 67 on the local broadcast address and to `ff02::1:2` port 547 (link scope only).
   27. If the Helper cannot start its kill-switch thread, every Connect of a kill-switch Profile and every `KillSwitchOff` fails, and the status stays `Degraded` (state file present) or `Inactive` until the Helper restarts.
+  28. The inbound DHCP rule (`pass in` from any host port 67 to port 68, no state) admits unsolicited UDP to port 68; it is inbound only and opens no state, so nothing leaves through it.
 
 ## 8b. Hostile shapes
 
