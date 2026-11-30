@@ -144,9 +144,16 @@ openconnect path>` (SIGKILL: SIGTERM would log the session off; a step `make it`
   18. `kill-openconnect.sh` accepts `/` and `/.` as a path; harmless because `make it` always
       passes the pinned constant (review r1-sec N3).
   19. The gitleaks path allow-list exempts the whole `tests/it/ocserv/it-user.env` from every rule;
-      only `fixture::parse` limits what that file may hold (review r1-sec N4).
+      `fixture::parse` (at scenario time) and G6's `fixtureErrors` (in `make test`, also refusing
+      a CR) limit what that file may hold (review r1-sec N4, r2 N1).
   20. The Dockerfile pin check (G6) allows `openssl s_client`: outbound traffic during the build,
       not a package install (review r1-sec N5).
+  21. G6 runs in `make test` (node tests), not inside `make it` before `docker build`; a local edit
+      that fails G6 still builds under `make it` until `make test` / `make check` runs.
+  22. G6 reads `it-user.env` through the filesystem (a symlink is followed); git tracks it as a
+      regular file (mode 100644).
+  23. G6 does not read `ocserv.conf`: it is config read when the container starts, not run during
+      the build.
 
 ## 8b. Hostile shapes
 
@@ -164,6 +171,8 @@ help` lists 23 targets (22 before, with dev's `perf`; no automated count test ex
 - 000.01's gitleaks allow-list: one path added for `tests/it/`.
 - `deny.toml`: `crates/it` is a separate workspace (root `exclude`); `make security` scans its
   `Cargo.lock`, so its dependencies still pass `make security`.
+- 020 / 025 / 026 (`ProfileInput.auth`, `routing`, `dns`): the scenarios' Profile is
+  `auth = password`, `server` routing (the gateway's one route) and `server` DNS (unchanged).
 
 ## 10. Implementation Notes (optional)
 
