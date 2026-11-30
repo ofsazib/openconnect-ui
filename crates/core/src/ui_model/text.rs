@@ -32,6 +32,9 @@ pub const fn reason_text(reason: &ExitReason) -> &'static str {
 /// The status line while the Helper can't be reached (the `Down` row of the status table).
 pub const HELPER_DOWN_TEXT: &str = "Helper not running";
 
+/// The status line while the link is down and no Helper is installed (task 029).
+pub const INSTALL_HELPER_TEXT: &str = "Install the Helper to connect";
+
 /// What a user Connect ended with, shown in the status line while no Tunnel runs (closed list).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Notice {
