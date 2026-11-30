@@ -117,6 +117,7 @@ impl UiSink for ProxySink {
 struct Shown {
     view: View,
     status: Option<MenuItem>,
+    traffic: Option<MenuItem>,
 }
 
 struct TrayApp {
@@ -178,9 +179,12 @@ pub fn otp_window_attributes(title: &str) -> winit::window::WindowAttributes {
         .with_window_level(winit::window::WindowLevel::AlwaysOnTop)
 }
 
-fn build_menu(view: &View) -> Result<(Menu, Option<MenuItem>)> {
+/// The menu of `view`, with the handles of its status and traffic items (their labels change in
+/// place).
+fn build_menu(view: &View) -> Result<(Menu, Option<MenuItem>, Option<MenuItem>)> {
     let menu = Menu::new();
     let mut status = None;
+    let mut traffic = None;
     for item in &view.items {
         match item {
             ItemSpec::Separator => menu.append(&PredefinedMenuItem::separator()),
@@ -206,13 +210,15 @@ fn build_menu(view: &View) -> Result<(Menu, Option<MenuItem>)> {
                 let r = menu.append(&mi);
                 if *id == MenuId::Status {
                     status = Some(mi);
+                } else if *id == MenuId::Traffic {
+                    traffic = Some(mi);
                 }
                 r
             }
         }
         .context("cannot add a menu item")?;
     }
-    Ok((menu, status))
+    Ok((menu, status, traffic))
 }
 
 fn icon_of(view: &View) -> Result<Icon> {
@@ -484,7 +490,7 @@ impl TrayApp {
         }
         let view = controller.view(now);
         let Some(tray) = &self.tray else {
-            let (menu, status) = build_menu(&view)?;
+            let (menu, status, traffic) = build_menu(&view)?;
             let tray = TrayIconBuilder::new()
                 .with_icon_templated(icon_of(&view)?)
                 .with_tooltip("OpenConnect UI")
@@ -492,7 +498,11 @@ impl TrayApp {
                 .build()
                 .context("cannot create the menu-bar item")?;
             self.tray = Some(tray);
-            self.shown = Some(Shown { view, status });
+            self.shown = Some(Shown {
+                view,
+                status,
+                traffic,
+            });
             if self.self_test_quit {
                 let mut out = std::io::stdout().lock();
                 let _ = writeln!(out, "tray-ready").and_then(|()| out.flush());
@@ -516,10 +526,16 @@ impl TrayApp {
             {
                 status.set_text(muda_text(&view.status));
             }
+            if let (Some(item), Some((_, _, label))) = (&shown.traffic, view.item(MenuId::Traffic))
+                && shown.view.item(MenuId::Traffic).map(|(_, _, l)| l) != Some(label)
+            {
+                item.set_text(muda_text(label));
+            }
         } else {
-            let (menu, status) = build_menu(&view)?;
+            let (menu, status, traffic) = build_menu(&view)?;
             tray.set_menu(Some(Box::new(menu)));
             shown.status = status;
+            shown.traffic = traffic;
         }
         shown.view = view;
         Ok(())
@@ -528,6 +544,16 @@ impl TrayApp {
 
 impl ApplicationHandler<UserEvent> for TrayApp {
     fn resumed(&mut self, _event_loop: &ActiveEventLoop) {}
+
+    /// The loop ends (task 027). At logout, restart or shutdown `AppKit` asks the app to quit;
+    /// winit runs this from `applicationWillTerminate:`, after which `AppKit` ends the process.
+    /// So the controller shuts down here when it is still there, writing the open session.
+    fn exiting(&mut self, event_loop: &ActiveEventLoop) {
+        if self.controller.is_some() {
+            tracing::info!(event = "app_terminating");
+            self.finish(event_loop, self.exit_code);
+        }
+    }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
         if let Some((window, _)) = self.otp_window.as_mut().filter(|(w, _)| w.id() == id) {
@@ -684,7 +710,7 @@ pub fn run(opts: TrayOptions) -> Result<u8> {
         backoff_unit: std::time::Duration::from_secs(1),
         clock: crate::runtime::reconnect::SystemClock,
         random: Box::new(crate::runtime::reconnect::StdRandom::new()),
-        marker_dir: opts.marker_dir,
+        marker_dir: opts.marker_dir.clone(),
         monitors: vec![
             Box::new(crate::MacPowerMonitor),
             Box::new(crate::MacNetworkMonitor),
@@ -694,6 +720,11 @@ pub fn run(opts: TrayOptions) -> Result<u8> {
         launcher: Arc::new(crate::PinnedLauncher::production()),
         sso_deadline: ocui_core::openconnect::sso::SSO_DEADLINE,
         totp_clock: Arc::new(crate::runtime::totp::SystemTotpClock),
+        history: crate::runtime::history_worker::HistoryDeps {
+            table: Arc::new(crate::MacInterfaceTable),
+            zone: Arc::new(crate::MacLocalZone),
+            dir: opts.marker_dir,
+        },
     })?;
     let mut app = TrayApp {
         controller: Some(controller),

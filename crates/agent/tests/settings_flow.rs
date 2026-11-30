@@ -146,6 +146,7 @@ fn harness_with(seed: &[(&str, &str)], login: Arc<FakeLoginItem>) -> (H, Vec<Pro
         totp_clock: std::sync::Arc::new(agent::runtime::totp::SystemTotpClock),
         launcher: launcher::FakeLauncher::new(),
         sso_deadline: std::time::Duration::from_secs(300),
+        history: agent::runtime::history_worker::HistoryDeps::none(),
     })
     .unwrap();
     let mut h = H {

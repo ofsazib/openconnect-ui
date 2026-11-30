@@ -7,12 +7,14 @@ use crate::profile::ProfileId;
 const PROFILE_PREFIX: &str = "profile:";
 
 /// A menu item id (closed list). [`MenuId::parse`] reads exactly the strings [`fmt::Display`]
-/// writes: `status`, `note`, `cancel_sign_in`, `no_profiles`, `profile:<uuid>`, `disconnect`,
-/// `settings`, `view_logs`, `quit`.
+/// writes: `status`, `traffic`, `note`, `cancel_sign_in`, `no_profiles`, `profile:<uuid>`,
+/// `disconnect`, `settings`, `view_logs`, `quit`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum MenuId {
     /// The status line (disabled).
     Status,
+    /// The traffic counter line under the status line (disabled; task 027).
+    Traffic,
     /// The note under the status line (disabled; task 012).
     Note,
     /// `Cancel sign-in`, shown while an SSO sign-in runs (task 020).
@@ -37,6 +39,7 @@ impl MenuId {
     pub fn parse(s: &str) -> Option<Self> {
         match s {
             "status" => Some(Self::Status),
+            "traffic" => Some(Self::Traffic),
             "note" => Some(Self::Note),
             "cancel_sign_in" => Some(Self::CancelSignIn),
             "no_profiles" => Some(Self::NoProfiles),
@@ -57,6 +60,7 @@ impl fmt::Display for MenuId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Status => f.write_str("status"),
+            Self::Traffic => f.write_str("traffic"),
             Self::Note => f.write_str("note"),
             Self::CancelSignIn => f.write_str("cancel_sign_in"),
             Self::NoProfiles => f.write_str("no_profiles"),

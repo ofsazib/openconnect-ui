@@ -3,9 +3,20 @@
 //! driver, and the cookie keeper).
 //!
 //! Task 010: every `StateChanged` goes to the Reconnect policy driver (with `first` for the
-//! first since start) before the model applies it; a user Connect sends the driver
-//! `UserConnect`, a Disconnect `UserDisconnect`, `Cancel reconnect` `Cancel`, and leaving the
-//! app `Quit`. Sends to the driver never wait.
+//! first since start) before the model applies it; a user Connect, a Disconnect and `Cancel
+//! reconnect` send the driver a `DriverMsg::User` step, and leaving the app `Quit`. Sends to the
+//! driver never wait.
+//!
+//! Task 027: the controller owns the session tracker (`ocui_core::history::Tracker`) and the
+//! `history-worker` thread. Each Tunnel state reaches the tracker after the auto-answer state and
+//! before the driver; the driver's `UiMsg::Reconnect` views and `UiMsg::DropDecision`s, the
+//! worker's `UiMsg::Counters`, each `Tick` and the Agent's quit (`Effect::Exit`, and again in
+//! [`Controller::shutdown`], where it writes nothing the second time) reach it too. A user step
+//! goes through `user_step`, which builds the driver's message with
+//! `UserStepMsg::record(step, &mut self.tracker)`: that constructor feeds the `Tracker` passed to
+//! it, and the controller passes its own. The tracker's writes and reads are jobs of the history
+//! worker; its counter is the menu's `Traffic` line after each message; its next poll is one of
+//! [`Controller::next_deadline`]'s deadlines. The History tab's requests go to the same worker.
 //!
 //! It runs on the main thread and never blocks: Keychain reads and socket I/O are spawned on the
 //! runtime; their results come back as [`UiMsg`]s through the [`UiSink`]. The Quit question and
@@ -103,6 +114,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result};
 use ocui_core::credentials::CredentialStore;
+use ocui_core::history::{Tracker, TrackerEffect, UserStep};
 use ocui_core::ipc::{OtpLabel, SocketPath, TunnelState};
 use ocui_core::launch::{Decision, LaunchRule, Skip};
 use ocui_core::login_item::LoginItem;
@@ -115,8 +127,8 @@ use ocui_core::password_prompt::{PromptEffect, PromptState, PromptView};
 use ocui_core::profile::{Auth, ConnectKind, Profile, ProfileId, SsoProfile, connect_kind};
 use ocui_core::reconnect::RandomSource;
 use ocui_core::settings_model::{
-    AppSnapshot, FormEdit, ImportMsg, Job, JobResult, Outcome, Secret, SettingsEffect, SettingsMsg,
-    SettingsState, SettingsView,
+    AppSnapshot, FormEdit, HistoryMsg, ImportMsg, Job, JobResult, Outcome, Secret, SettingsEffect,
+    SettingsMsg, SettingsState, SettingsView,
 };
 use ocui_core::trust_model::{
     MismatchChoice, PinResult, Route, TrustEffect, TrustInput, TrustModel, TrustView, route,
@@ -132,11 +144,12 @@ use crate::runtime::connect::{
 };
 use crate::runtime::cookies::{CookieKeeper, KeeperCore, KeeperMsg, KeeperSender};
 use crate::runtime::helper_client::{TokioSleeper, subscribe_loop};
+use crate::runtime::history_worker::{HistoryDeps, HistoryJob, HistoryWorker};
 use crate::runtime::login_item_worker::LoginItemWorker;
 use crate::runtime::otp::{OtpResult, otp_task};
 use crate::runtime::probe::{ProbeOutcome, probe_task};
 use crate::runtime::reconnect::{
-    Clock, DriverDeps, DriverMsg, DriverSender, reconnect_driver, render_notice,
+    Clock, DriverDeps, DriverMsg, DriverSender, UserStepMsg, reconnect_driver, render_notice,
 };
 use crate::runtime::settings_worker::{ProfileRepo, SettingsRepo, SettingsWorker};
 use crate::runtime::sso::{KillCell, Launcher, SignInDeps, sso_task};
@@ -241,6 +254,9 @@ pub struct ControllerDeps<C: Clock> {
     pub launcher: Arc<dyn Launcher>,
     /// The SSO sign-in deadline (`SSO_DEADLINE` in the app).
     pub sso_deadline: Duration,
+    /// The traffic counters' and the connection history's I/O (task 027; the macOS adapters
+    /// and the data directory in the app, [`HistoryDeps::none`] in tests that don't use it).
+    pub history: HistoryDeps,
 }
 
 /// The click outcome a probe's end stands for: a Server fingerprint to trust is `AwaitingTrust`.
@@ -296,6 +312,17 @@ pub struct Controller {
     launcher: Arc<dyn Launcher>,
     sso_deadline: Duration,
     sign_in: Option<SignInSlot>,
+    tracker: Tracker,
+    history: Option<HistoryWorker>,
+}
+
+/// Starts the history worker (task 027) and queues its start-up prune (it creates a missing
+/// file).
+fn spawn_history(deps: HistoryDeps, sink: &Arc<dyn UiSink>) -> Result<HistoryWorker> {
+    let history =
+        HistoryWorker::spawn(deps, Arc::clone(sink)).context("cannot start the history worker")?;
+    let _ = history.send(HistoryJob::Prune { wall: wall_now() });
+    Ok(history)
 }
 
 /// Starts each monitor with a sink to the driver; one that fails to start logs
@@ -404,6 +431,7 @@ impl Controller {
         model.set_default(deps.app_settings.settings.default_profile());
         let launch = launch_rule(&deps.app_settings, &deps.profiles, deps.now);
         Ok(Self {
+            history: Some(spawn_history(deps.history, &deps.sink)?),
             model,
             profiles: deps.profiles,
             runtime: Some(runtime),
@@ -440,6 +468,7 @@ impl Controller {
             launcher: deps.launcher,
             sso_deadline: deps.sso_deadline,
             sign_in: None,
+            tracker: Tracker::new(),
         })
     }
 
@@ -463,6 +492,7 @@ impl Controller {
             self.model.next_deadline(now),
             self.otp.next_deadline(now),
             launch,
+            self.tracker.next_poll(),
         ]
         .into_iter()
         .flatten()
@@ -533,6 +563,7 @@ impl Controller {
     }
 
     /// Applies `msg` and runs its effects; never blocks (the Quit question is modal).
+    #[allow(clippy::too_many_lines, reason = "one arm per `UiMsg` variant")]
     pub fn handle(&mut self, msg: UiMsg, now: Instant, wall_now: u64) -> Control {
         let _ = Self::launch_decided(self.launch.on_tick(now));
         let effects = match msg {
@@ -559,7 +590,14 @@ impl Controller {
                 now,
             ),
             UiMsg::Trust(msg) => self.trust_step(TrustInput::Msg(msg), now),
-            UiMsg::Reconnect(view) => self.model.on_reconnect(view),
+            UiMsg::Reconnect(view) => {
+                self.on_history_msg(UiMsg::Reconnect(view), now, wall_now);
+                self.model.on_reconnect(view)
+            }
+            m @ (UiMsg::DropDecision { .. } | UiMsg::Counters { .. } | UiMsg::HistoryDone(_)) => {
+                self.on_history_msg(m, now, wall_now);
+                Vec::new()
+            }
             UiMsg::HelperDown => {
                 self.on_helper_down(now);
                 Vec::new()
@@ -579,7 +617,10 @@ impl Controller {
                 self.model.on_disconnect_done(click);
                 Vec::new()
             }
-            UiMsg::Tick => self.model.on_tick(now),
+            UiMsg::Tick => {
+                self.on_history_msg(UiMsg::Tick, now, wall_now);
+                self.model.on_tick(now)
+            }
             UiMsg::Settings(msg) => {
                 self.settings_update(msg);
                 Vec::new()
@@ -625,20 +666,25 @@ impl Controller {
                 Vec::new()
             }
         };
-        let control = self.run(effects, now);
+        let control = self.run(effects, now, wall_now);
         if control == Control::Continue {
             self.sync_active();
         }
         self.model.set_prompt_open(self.prompt.profile());
+        self.model.set_traffic(self.tracker.traffic());
         control
     }
 
-    /// A Tunnel state: to the auto-answer state (task 019), the Reconnect policy driver, the
-    /// password prompt, the code dialog, the menu model and the trust flow, in that order.
+    /// A Tunnel state: to the auto-answer state (task 019), the session tracker (task 027), the
+    /// Reconnect policy driver, the password prompt, the code dialog, the menu model and the
+    /// trust flow, in that order. The tracker gets it before the driver, so a view the driver
+    /// derives from it reaches the tracker after it.
     fn on_tunnel_state(&mut self, state: TunnelState, now: Instant, wall_now: u64) -> Vec<Effect> {
         self.auto.on_state(&state);
         let first = !self.seen_state;
         self.seen_state = true;
+        let fx = self.tracker.on_state(&state, first, now, wall_now);
+        self.run_tracker(fx, wall_now);
         if first {
             let _ = Self::launch_decided(self.launch.on_first_state(&state, now));
         }
@@ -724,7 +770,7 @@ impl Controller {
                     tracing::info!(event = "otp_cancel_requested", profile_id = %profile_id);
                     self.drive(DriverMsg::OtpCancelled);
                     let effects = self.model.otp_cancel(profile_id);
-                    let _ = self.run(effects, now);
+                    let _ = self.run(effects, now, wall_now());
                 }
             }
         }
@@ -857,7 +903,7 @@ impl Controller {
             return;
         };
         self.prompt.on_click_started(click);
-        self.drive(DriverMsg::UserConnect);
+        self.user_step(UserStep::Connect, wall_now());
         if self.connect(id, click, PasswordSource::Typed(password)) {
             self.connect_click = Some((click, id));
         } else {
@@ -956,6 +1002,15 @@ impl Controller {
                     let sent = self.login_worker.as_ref().is_some_and(|w| w.send(req));
                     if !sent {
                         tracing::error!(event = "login_item_worker_gone");
+                    }
+                }
+                SettingsEffect::History(req) => {
+                    let sent = self
+                        .history
+                        .as_ref()
+                        .is_some_and(|w| w.send(HistoryJob::Tab(req)));
+                    if !sent {
+                        tracing::error!(event = "history_worker_gone");
                     }
                 }
             }
@@ -1103,12 +1158,12 @@ impl Controller {
         }
     }
 
-    fn run(&mut self, effects: Vec<Effect>, now: Instant) -> Control {
+    fn run(&mut self, effects: Vec<Effect>, now: Instant, wall_now: u64) -> Control {
         let mut queue = std::collections::VecDeque::from(effects);
         while let Some(effect) = queue.pop_front() {
             match effect {
                 Effect::Connect(id, click) => {
-                    self.drive(DriverMsg::UserConnect);
+                    self.user_step(UserStep::Connect, wall_now);
                     let source = PasswordSource::Keychain(Arc::clone(&self.store));
                     if self.connect(id, click, source) {
                         self.connect_click = Some((click, id));
@@ -1119,7 +1174,7 @@ impl Controller {
                 }
                 Effect::AskPassword(id, cause) => self.ask_password(id, cause),
                 Effect::Disconnect(id, click) => {
-                    self.drive(DriverMsg::UserDisconnect);
+                    self.user_step(UserStep::Disconnect, wall_now);
                     queue.extend(self.trust_step(TrustInput::UserDisconnect(id), now));
                     if !self.disconnect(id, click) {
                         self.model.on_disconnect_done(click);
@@ -1159,12 +1214,15 @@ impl Controller {
                 Effect::WarnQuitTimeout => tracing::warn!(event = "quit_wait_timeout"),
                 Effect::CancelReconnect(id) => {
                     tracing::info!(event = "reconnect_cancel_requested", profile_id = %id);
-                    self.drive(DriverMsg::Cancel);
+                    self.user_step(UserStep::Cancel, wall_now);
                 }
                 Effect::OpenSettings => self.open_settings(),
                 Effect::Exit(code) => {
                     // Quit kills a running sign-in's child first (task 020, plan fix F1).
                     self.close_sign_in();
+                    // The open session's record (task 027); `shutdown` drains the worker.
+                    let fx = self.tracker.on_quit(now);
+                    self.run_tracker(fx, wall_now);
                     self.drive(DriverMsg::Quit);
                     // Quit ends the trust flow: nothing is stored.
                     let _ = self.trust.step(TrustInput::Quit, &self.profiles);
@@ -1273,6 +1331,57 @@ impl Controller {
     /// Sends `msg` to the Reconnect policy driver (never waits; a gone driver drops it).
     fn drive(&self, msg: DriverMsg) {
         let _ = self.driver_tx.send(msg);
+    }
+
+    /// A message for the session tracker or the History tab (task 027): a view, a drop
+    /// decision, a reading, a tick (a due poll) or a History job's result.
+    fn on_history_msg(&mut self, msg: UiMsg, now: Instant, wall_now: u64) {
+        let fx = match msg {
+            UiMsg::Reconnect(view) => self.tracker.on_view(view),
+            UiMsg::DropDecision {
+                profile_id,
+                at,
+                view,
+            } => self.tracker.on_decision(profile_id, at, view),
+            UiMsg::Counters { token, sample } => {
+                self.tracker.on_sample(token, sample.ok().flatten());
+                Vec::new()
+            }
+            UiMsg::Tick => self.tracker.on_tick(now),
+            UiMsg::HistoryDone(result) => {
+                self.settings_update(SettingsMsg::History(HistoryMsg::Done(*result)));
+                Vec::new()
+            }
+            _ => Vec::new(),
+        };
+        self.run_tracker(fx, wall_now);
+    }
+
+    /// A user step (task 027): [`UserStepMsg::record`] feeds the controller's own tracker, then
+    /// the message goes to the driver.
+    fn user_step(&mut self, step: UserStep, wall_now: u64) {
+        let (msg, fx) = UserStepMsg::record(step, &mut self.tracker);
+        self.run_tracker(fx, wall_now);
+        self.drive(DriverMsg::User(msg));
+    }
+
+    /// Sends the tracker's effects to the history worker (never waits).
+    fn run_tracker(&self, effects: Vec<TrackerEffect>, wall_now: u64) {
+        for effect in effects {
+            let job = match effect {
+                TrackerEffect::Write(record) => HistoryJob::Append {
+                    record,
+                    wall: wall_now,
+                },
+                TrackerEffect::Read(req) => HistoryJob::Read {
+                    token: req.token,
+                    ip: req.ip,
+                },
+            };
+            if !self.history.as_ref().is_some_and(|w| w.send(job)) {
+                tracing::error!(event = "history_worker_gone");
+            }
+        }
     }
 
     /// Spawns the Connect task of click `click` with the password from `source` for a Profile
@@ -1425,6 +1534,9 @@ impl Controller {
     /// Returns the keeper's state (`None` when its thread panicked).
     pub fn shutdown(mut self) -> Option<KeeperCore> {
         self.close_sign_in();
+        // The open session's record (task 027): nothing when `Effect::Exit` already wrote it.
+        let fx = self.tracker.on_quit(Instant::now());
+        self.run_tracker(fx, wall_now());
         self.monitors.clear();
         let _ = self.shutdown_tx.send(true);
         self.settings = None;
@@ -1435,6 +1547,9 @@ impl Controller {
             let _ = worker.finish();
         }
         if let Some(worker) = self.login_worker.take() {
+            let _ = worker.finish();
+        }
+        if let Some(worker) = self.history.take() {
             let _ = worker.finish();
         }
         if let Some(runtime) = self.runtime.take() {

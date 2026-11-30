@@ -242,6 +242,7 @@ fn harness_over(socket: &Path, app: AppSettings, list: Vec<Profile>) -> Harness 
         totp_clock: Arc::new(agent::runtime::totp::SystemTotpClock),
         launcher: fake_launcher.clone(),
         sso_deadline: Duration::from_secs(300),
+        history: agent::runtime::history_worker::HistoryDeps::none(),
     })
     .unwrap();
     Harness {
