@@ -17,6 +17,9 @@ task: 027 · branch: task/027-live-traffic-counters-and-connection-history · se
 | 2026-11-30 11:14 | 2    | task-reviewer (Opus, plan, resumed)                               | plan review: PASS (with edits) | 2m       | 027-log-rev-r1-plan2.md | —       | F1–F7 closed; F1 (Threat row) and F2 (DF line refs) wording applied; DF4 (Known limits 4–16) and DF17 (§11 QA line) applied                                         |
 | 2026-11-30 11:47 | 3    | task-implementer (Opus, build, resumed)                           | partial (origin/dev moved)     | 30m      | 027-log-imp-r1.md       | 0ae0b46 | built; final runs skipped; dev gained 022                                                                                                                           |
 | 2026-11-30 11:52 | 3    | orchestrator + task-implementer (Opus, merge resolution, resumed) | merged origin/dev              | 5m       | 027-log-imp-r1.md       | bbf1460 | 9 conflicted files (022) resolved keeping both sides; union files checked, no doubled rows                                                                          |
+| 2026-11-30 12:05 | 4    | task-implementer (Sonnet, final-runs)                             | blocked                        | 10m      | 027-log-imp-r1.md       | 9286ae8 | make test 1371/1374: KF-003, KF-005, new totp_flow timeout (passes alone)                                                                                           |
+| 2026-11-30 13:28 | 3    | task-implementer (Opus, build, resumed)                           | blocked (host load)            | 85m      | 027-log-imp-r1.md       | 6666c74 | semgrep fix in ifstats.rs; make security green; make test 1366/1374 — KF-003/005/006 + timing tests in untouched code; load avg 300–416                             |
+| 2026-11-30 13:28 | 3    | orchestrator                                                      | status Blocked                 | —        | —                       | —       | escalated to the human: host load makes make test untrustworthy                                                                                                     |
 
 ## Decisions
 
@@ -38,6 +41,9 @@ task: 027 · branch: task/027-live-traffic-counters-and-connection-history · se
 - 2026-11-30 11:52 — the orchestrator started the merge and the implementer resolved the code conflicts (staged, not committed); the orchestrator checked no markers remain and committed — the conflicts were in the task's own code and the orchestrator writes no production code
 - 2026-11-30 11:52 — DF8b applied (§2 History headers `Received, Sent`) — T59 found no ↓/↑ glyph in egui's bundled fonts
 - 2026-11-30 11:52 — 022's Connect at launch goes through `Effect::Connect` → `user_step` → `UserStepMsg::record` (implementer's resolution); the reviewer checks it
+- 2026-11-30 13:28 — status Blocked, no review spawned — step 3: a `blocked` build is never reviewed; checked: uptime load 416, three openAndSavePanelService processes at 220–310 % CPU (up 5–18 days), Finder 187 %; not killed — they are the user's processes
+- 2026-11-30 13:28 — KF-006 added by the implementer (helper vpnc_wrapper DNS timeouts at origin/dev); needs a task. Flake follow-ups needed: totp_flow keychain_errors_open_dialog, settings_flow stalled_store_and_keychain_keep_frames, install_script install_version_deadline_refuses_and_kills_the_fake (filed after a clean-load rerun confirms them)
+- 2026-11-30 13:28 — resume: once the load is down, rerun the final runs (`make test`, `make security`) at HEAD with a final-runs spawn; green with only KF-003/005/006 → step 4 (normal + security review)
 
 ## Related logs
 
