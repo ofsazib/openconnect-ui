@@ -121,3 +121,15 @@
 | host         | note                                                                                                                                                                                                                      |
 | ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | load average | 300–390 during these runs; three `com.apple.appkit.xpc.openAndSavePanelService` processes running for 5, 9 and 18 days use ~200–265 % CPU each (`ps -Ao pid,etime,pcpu,comm`); not stopped by this agent (user processes) |
+
+## Final runs 2 (HEAD c6dee6c, clean tree)
+
+| command | exit | SHA | uptime before / after |
+|---|---|---|---|
+| `make test` | 100 (2 accepted reds only; 321 node tests pass; KF-006 helper tests pass) | c6dee6c | 25.08 265.39 492.84 / 7.96 30.18 216.53 |
+| `make security` | 0 | c6dee6c | 8.89 28.94 211.76 / 14.76 29.19 208.65 |
+
+| red | status |
+|---|---|
+| `agent profiles::tests::menu_profiles_outcomes` | KF-005, accepted |
+| `ocui-core boundaries core_has_no_os_or_runtime_dependency` | KF-003, accepted |
