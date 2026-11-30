@@ -89,3 +89,23 @@ Files edited: `Cargo.toml`, `Cargo.lock`, `clippy.toml`, `README.md`, `crates/co
 | Final-runs rule: failures not fixed here; the build implementer fixes them (existing repo pattern: `// nosemgrep: <rule>` comments; `.gitleaks.toml` allowlist for the fixture, since the commits scan keeps seeing 1dbdc1a). |
 | KF-004's commit a4466e6 was not reported by this gitleaks commits scan (763 commits). |
 | `make test` (writing run) not run: blocked before it by `make security`. |
+
+## Security fix (847b500)
+
+| command | exit | SHA |
+| --- | --- | --- |
+| `make security` | 0 (gitleaks commits + working tree: no leaks; semgrep: no issues; cargo audit, cargo deny, osv-scanner pass) | 847b500 + uncommitted (same code) |
+| probe: literal changed to `PLANTED-pw-031`, `gitleaks dir -c .gitleaks.toml` on the file (reverted) | leaks found: 1 (allowlist matches only the exact `PLANTED-pw-030`) | uncommitted, reverted |
+| `make x CMD="cargo fmt --all -- --check && cargo clippy --workspace --all-targets --all-features --locked -- -D warnings"` | 0 | 847b500 |
+| `make x CMD="cargo nextest run -p helper --lib -E 'test(/signature_tests/)'"` | 0 (20/20) | 847b500 |
+
+Files edited: `.gitleaks.toml` (`regexTarget = "secret"`, `regexes = ['''^PLANTED-pw-030$''']`, header closed list), `crates/helper/src/server/signature_tests.rs` (`// nosemgrep: rust.lang.security.current-exe.current-exe` + reason in `run_child`).
+
+| not run | why |
+| --- | --- |
+| `make test` (writing run) | run level quick (blocked by run-level-guard) |
+
+| claim line | cleared by |
+| --- | --- |
+| `.gitleaks.toml:4-5` secrets ignored closed list, matched whole | `make security` pass + the `PLANTED-pw-031` probe |
+| `signature_tests.rs` "re-runs its own binary as the child process (T14/T15)" | `run_child` callers T14/T15 (20/20 pass) |
