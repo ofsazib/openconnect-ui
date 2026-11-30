@@ -123,6 +123,7 @@ shortcut they choose.
       which is refused.
   11. If macOS refuses an unregister, the old combination may stay registered until the Agent quits
       (logged hotkey_unregister_failed).
+  12. The Settings field writes the shortcut with words for the modifiers (`Ctrl+Opt+Cmd+V`) and the refusal texts name Command, Option, Control and Shift: egui's bundled font has no ⌃ ⌥ ⇧ ⌘ glyphs. VoiceOver reads the words (`Control Option Command V`); the menu's key-equivalent hint, drawn by AppKit, shows the symbols.
 
 ## 8b. Hostile shapes
 
