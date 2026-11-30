@@ -49,6 +49,13 @@ fn fixture(dir: &Path) -> PathBuf {
     bundle(dir, add_release_extras, false)
 }
 
+/// An unsigned fixture app with only the agent and the Helper (and a data file): the chain tests
+/// check call order and stops, which need no more nested code, and each nested file costs a
+/// dozen stubbed `codesign` runs.
+fn minimal_fixture(dir: &Path) -> PathBuf {
+    bundle(dir, |_| {}, false)
+}
+
 /// Runs `script args` under /bin/bash with the real tools (no stubs).
 fn script(script: &str, args: &[&str], env: &[(&str, &str)]) -> Output {
     let mut cmd = Command::new("/bin/bash");
@@ -887,117 +894,115 @@ fn release_fixture(dir: &Path, stubs: &Stubs) -> PathBuf {
     reason = "one table row per release-only branch"
 )]
 fn check_release_release_mode() {
-    type Case<'a> = (&'a str, &'a PathBuf, Vec<(&'a str, &'a str)>, &'a str);
+    type Run<'a> = (&'a str, &'a str, Vec<(&'a str, &'a str)>, Vec<&'a str>);
     let dir = spaced_dir();
     let stubs = Stubs::new();
     stubs.codesign().xcrun().spctl().passthrough("hdiutil");
     let dmg = release_fixture(dir.path(), &stubs);
-    let adhoc_named = dir.path().join(adhoc_dmg_name());
-    fs::copy(&dmg, &adhoc_named).unwrap();
-    let app_name = "OpenConnect UI.app";
+    let app = "OpenConnect UI.app";
     let dmg_name = release_dmg_name();
-    let base = [("OCUI_STUB_RELEASE", "1")];
-
-    let run = |path: &Path, env: &[(&str, &str)]| {
-        let mut all: Vec<(&str, &str)> = base.to_vec();
-        all.extend_from_slice(env);
-        check_release(
-            &["release", path.to_str().unwrap(), ID, VERSION, "1"],
-            Some(&stubs),
-            &all,
-        )
-    };
-
-    let out = run(&dmg, &[]);
-    ok(&out, "release green");
-    let calls = stubs.calls();
-    for want in [
-        "spctl --assess --type execute ".to_owned(),
-        format!(
-            "spctl --assess --type open --context context:primary-signature {}",
-            dmg.display()
-        ),
-        "xcrun stapler validate ".to_owned(),
-        format!("xcrun stapler validate {}", dmg.display()),
-    ] {
-        assert!(
-            calls.iter().any(|l| l.starts_with(&want)),
-            "{want}: {calls:?}"
-        );
-    }
-    assert!(
-        calls
-            .iter()
-            .any(|l| l.starts_with("spctl --assess --type execute") && l.ends_with(app_name)),
-        "{calls:?}"
-    );
-
+    let adhoc_name = adhoc_dmg_name();
     let name_message = format!("DMG name is not {dmg_name}");
-    let cases: Vec<Case> = vec![
+    // Every release-only failure message; each run below must print exactly its own subset.
+    let all: Vec<&str> = vec![
+        "app: no stapled ticket",
+        "DMG: no stapled ticket",
+        "spctl rejected the app",
+        "spctl rejected the DMG",
+        "Contents/MacOS/helper: ad-hoc signature in a release",
+        "Contents/Helpers/tool: not signed with a Developer ID and a timestamp",
+        "Contents/Helpers/wrap.sh: not signed with a Developer ID and a timestamp",
+        "DMG: not signed with a Developer ID",
+        &name_message,
+    ];
+    // (name, DMG file name, stub env, expected messages). Each run plants defects on distinct
+    // targets (the app, the DMG, three different nested files), so every release-only branch has
+    // a red row; the green run shows none of the messages appears unplanted.
+    let runs: Vec<Run> = vec![
+        ("green", &dmg_name, vec![], vec![]),
         (
-            "app not stapled",
-            &dmg,
-            vec![("OCUI_UNSTAPLED", app_name)],
-            "app: no stapled ticket",
+            "app unstapled, DMG rejected by spctl, DMG by Apple Development, three nested signers",
+            &dmg_name,
+            vec![
+                ("OCUI_UNSTAPLED", app),
+                ("OCUI_SPCTL_REJECT", &dmg_name),
+                ("OCUI_STUB_AUTHORITY", "Apple Development: T (X)"),
+                ("OCUI_STUB_ADHOC", "helper"),
+                ("OCUI_STUB_NO_TIMESTAMP", "tool"),
+                ("OCUI_STUB_NO_AUTHORITY", "wrap.sh"),
+            ],
+            vec![
+                "app: no stapled ticket",
+                "spctl rejected the DMG",
+                "DMG: not signed with a Developer ID",
+                "Contents/MacOS/helper: ad-hoc signature in a release",
+                "Contents/Helpers/tool: not signed with a Developer ID and a timestamp",
+                "Contents/Helpers/wrap.sh: not signed with a Developer ID and a timestamp",
+            ],
         ),
         (
-            "DMG not stapled",
-            &dmg,
-            vec![("OCUI_UNSTAPLED", &dmg_name)],
-            "DMG: no stapled ticket",
-        ),
-        (
-            "spctl rejects the app",
-            &dmg,
-            vec![("OCUI_SPCTL_REJECT", app_name)],
-            "spctl rejected the app",
-        ),
-        (
-            "spctl rejects the DMG",
-            &dmg,
-            vec![("OCUI_SPCTL_REJECT", &dmg_name)],
-            "spctl rejected the DMG",
-        ),
-        (
-            "helper ad-hoc",
-            &dmg,
-            vec![("OCUI_STUB_ADHOC", "helper")],
-            "Contents/MacOS/helper: ad-hoc signature in a release",
-        ),
-        (
-            "helper without a timestamp",
-            &dmg,
-            vec![("OCUI_STUB_NO_TIMESTAMP", "helper")],
-            "Contents/MacOS/helper: not signed with a Developer ID and a timestamp",
-        ),
-        (
-            "helper without a Developer ID authority",
-            &dmg,
-            vec![("OCUI_STUB_NO_AUTHORITY", "helper")],
-            "Contents/MacOS/helper: not signed with a Developer ID and a timestamp",
-        ),
-        (
-            "DMG ad-hoc",
-            &dmg,
-            vec![("OCUI_STUB_ADHOC", &dmg_name)],
-            "DMG: not signed with a Developer ID",
-        ),
-        (
-            "DMG signed by Apple Development",
-            &dmg,
-            vec![("OCUI_STUB_AUTHORITY", "Apple Development: T (X)")],
-            "DMG: not signed with a Developer ID",
-        ),
-        (
-            "DMG named -adhoc in a release",
-            &adhoc_named,
-            vec![],
-            &name_message,
+            "DMG unstapled, ad-hoc and named -adhoc, app rejected by spctl",
+            &adhoc_name,
+            vec![
+                ("OCUI_UNSTAPLED", &adhoc_name),
+                ("OCUI_SPCTL_REJECT", app),
+                ("OCUI_STUB_ADHOC", &adhoc_name),
+            ],
+            vec![
+                "DMG: no stapled ticket",
+                "spctl rejected the app",
+                "DMG: not signed with a Developer ID",
+                &name_message,
+            ],
         ),
     ];
-    for (name, path, env, message) in cases {
-        refused(&run(path, &env), name, message);
-    }
+    // Each run checks its own copy of the DMG (no two mounts of one image) with its own stubs.
+    parallel(runs, |(name, file, env, want)| {
+        let row = tempfile::tempdir().unwrap();
+        let copy = row.path().join(file);
+        fs::copy(&dmg, &copy).unwrap();
+        let stubs = Stubs::new();
+        stubs.codesign().xcrun().spctl().passthrough("hdiutil");
+        let mut vars: Vec<(&str, &str)> = vec![("OCUI_STUB_RELEASE", "1")];
+        vars.extend(env.iter().copied());
+        let out = check_release(
+            &["release", copy.to_str().unwrap(), ID, VERSION, "1"],
+            Some(&stubs),
+            &vars,
+        );
+        let err = text(&out.stderr);
+        let want_exit = i32::from(!want.is_empty());
+        assert_eq!(out.status.code(), Some(want_exit), "{name}: {err}");
+        for message in &all {
+            assert_eq!(
+                err.contains(message),
+                want.contains(message),
+                "{name}: {message:?} in: {err}"
+            );
+        }
+        if !want.is_empty() {
+            return;
+        }
+        assert_eq!(text(&out.stdout), "check-release: ok\n");
+        let calls = stubs.calls();
+        for want in [
+            format!(
+                "spctl --assess --type open --context context:primary-signature {}",
+                copy.display()
+            ),
+            format!("xcrun stapler validate {}", copy.display()),
+        ] {
+            assert!(calls.contains(&want), "{want}: {calls:?}");
+        }
+        for prefix in ["spctl --assess --type execute ", "xcrun stapler validate "] {
+            assert!(
+                calls
+                    .iter()
+                    .any(|l| l.starts_with(prefix) && l.ends_with(app)),
+                "{prefix}<app>: {calls:?}"
+            );
+        }
+    });
 }
 
 /// RC-C3: usage errors exit 2.
@@ -1179,17 +1184,17 @@ type StopCase = (
     &'static str,
 );
 
-/// RC-M3 (§8 rejected, F1 precheck, outbound order): the release chain's call order, and each
-/// failing step stops it before any later call.
+/// RC-M3 (outbound order): the release chain's call order; no env value reaches an argv.
+/// RC-M3 is split into four tests (this one and the three `release_chain_stops_*` below) so each
+/// stays well inside nextest's 120 s budget.
 #[test]
 #[allow(
-    clippy::too_many_lines,
     clippy::case_sensitive_file_extension_comparisons,
-    reason = "one table row per stop; the matches are on recorded argv lines, not file names"
+    reason = "the matches are on recorded argv lines, not file names"
 )]
-fn release_chain_order_and_stops() {
+fn release_chain_runs_in_order() {
     let dir = spaced_dir();
-    let app = fixture(dir.path());
+    let app = minimal_fixture(dir.path());
     let stubs = chain_stubs();
     let out = release_chain(&stubs, "release", &app, &[]);
     ok(&out, "release chain");
@@ -1242,9 +1247,15 @@ fn release_chain_order_and_stops() {
         !calls.iter().any(|l| l.contains("s3cr3t-probe-value")),
         "an env value reached an argv"
     );
+}
 
-    let none: Plant = |_| {};
-    let cases: Vec<StopCase> = vec![
+const NO_PLANT: Plant = |_| {};
+
+/// RC-M3 (§8 rejected): a rejected notarization stops the chain at its step.
+#[test]
+fn release_chain_stops_at_a_rejected_notarization() {
+    let none = NO_PLANT;
+    stop_cases(vec![
         (
             "app rejected",
             "release",
@@ -1261,14 +1272,29 @@ fn release_chain_order_and_stops() {
             "release: step notarize-dmg failed",
             "xcrun stapler staple /",
         ),
-        (
-            "sign fails",
-            "release",
-            none,
-            vec![("OCUI_STUB_FAIL_SIGN", "Test.app")],
-            "release: step sign failed",
-            "xcrun",
-        ),
+    ]);
+}
+
+/// RC-M3: a failing sign stops the chain before any `xcrun` call.
+#[test]
+fn release_chain_stops_when_signing_fails() {
+    let none = NO_PLANT;
+    stop_cases(vec![(
+        "sign fails",
+        "release",
+        none,
+        vec![("OCUI_STUB_FAIL_SIGN", "Test.app")],
+        "release: step sign failed",
+        "xcrun",
+    )]);
+}
+
+/// RC-M3 (F1 precheck, outbound order): the local checks stop the chain before any upload (and,
+/// ad-hoc, before the DMG).
+#[test]
+fn release_chain_stops_at_the_precheck_before_any_upload() {
+    let none = NO_PLANT;
+    stop_cases(vec![
         (
             "precheck: minos",
             "release",
@@ -1301,10 +1327,19 @@ fn release_chain_order_and_stops() {
             "minos is '14.0', not 13.0",
             "hdiutil create",
         ),
-    ];
+    ]);
+}
+
+/// Runs each stop case's chain on its own fixture (in parallel) and asserts its message, and that
+/// no recorded call starts with its forbidden prefix.
+#[allow(
+    clippy::case_sensitive_file_extension_comparisons,
+    reason = "the matches are on recorded argv lines, not file names"
+)]
+fn stop_cases(cases: Vec<StopCase>) {
     parallel(cases, |(name, mode, plant, env, message, forbidden)| {
         let dir = spaced_dir();
-        let app = fixture(dir.path());
+        let app = minimal_fixture(dir.path());
         plant(&app);
         let stubs = chain_stubs();
         let out = release_chain(&stubs, mode, &app, &env);
