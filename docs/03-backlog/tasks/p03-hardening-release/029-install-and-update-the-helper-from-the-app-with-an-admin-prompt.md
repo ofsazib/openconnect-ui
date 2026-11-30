@@ -164,8 +164,7 @@ prompt. Settings can also remove the Helper.
   same script (one install path).
 - 009 tray menu and 011 Settings: new items and Helper row; existing menu tests updated.
 - 032 kill switch: "Remove Helper…" leaves the kill switch alone until the removal runs; the
-  uninstall script releases it after bootout (`release_kill_switch`), so a cancelled, refused or
-  failed Remove changes nothing (AC 6). Supersedes the "first sends `KillSwitchOff`" note from
+  uninstall script releases it after bootout (`release_kill_switch`), so a cancelled or refused Remove, or one that fails before the bootout, leaves the kill switch as it was (AC 6). Supersedes the "first sends `KillSwitchOff`" note from
   032's hand-off (029 round 1 security F1).
 - 023 trusted networks: no interaction beyond Connect being disabled while the Helper is missing.
 

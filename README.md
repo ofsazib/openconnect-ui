@@ -65,8 +65,8 @@ nothing; a failed install shows `Helper install failed (exit <n>)` in the menu.
 Settings → `Helper:` shows the status (`Installed, version x`, `Not installed`,
 `Outdated (x, app y)`, `Not responding`, `Checking…`) with `Install…`, `Update…` and `Remove…`;
 `Remove…` runs `Contents/Resources/helper/uninstall.sh` through the same prompt; once the job is
-stopped it flushes the kill switch's pf anchor and removes its state file (a cancelled or failed
-Remove leaves the kill switch as it was).
+stopped it flushes the kill switch's pf anchor and removes its state file (a cancelled Remove,
+or one that fails before the job is stopped, leaves the kill switch as it was).
 
 To remove the Helper by hand:
 
@@ -95,12 +95,12 @@ make helper-uninstall   # boots the job out, removes the binary, the openconnect
 
 `make helper-install` writes:
 
-| Path                                                                                                                                                                                                                                                    | Owner, mode     |
-| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------- |
-| `/Library/PrivilegedHelperTools/dev.ofsazib.openconnect-ui.helper`                                                                                                                                                                                      | root:wheel 0755 |
+| Path                                                                                                                                                                                                                                                                                     | Owner, mode                                                                              |
+| ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------- |
+| `/Library/PrivilegedHelperTools/dev.ofsazib.openconnect-ui.helper`                                                                                                                                                                                                                       | root:wheel 0755                                                                          |
 | `/Library/PrivilegedHelperTools/dev.ofsazib.openconnect-ui/openconnect/` (task 031: a copy of `target/release/openconnect-bundle` written by the installed Helper's `--install-openconnect`: `bin/openconnect`, `lib/*.dylib`, `etc/vpnc-script`, `etc/vpnc-wrapper`, `manifest.sha256`) | root:wheel; directories and `bin/`, `etc/` files 0755, dylibs and `manifest.sha256` 0644 |
-| `/Library/LaunchDaemons/dev.ofsazib.openconnect-ui.helper.plist` (ProgramArguments: the Helper path, `--allowed-uid`, your uid; RunAtLoad, KeepAlive)                                                                                                   | root:wheel 0644 |
-| `/Library/Logs/dev.ofsazib.openconnect-ui/` (the Helper's stdout and stderr go to `helper.log` here)                                                                                                                                                    | root:wheel 0755 |
+| `/Library/LaunchDaemons/dev.ofsazib.openconnect-ui.helper.plist` (ProgramArguments: the Helper path, `--allowed-uid`, your uid; RunAtLoad, KeepAlive)                                                                                                                                    | root:wheel 0644                                                                          |
+| `/Library/Logs/dev.ofsazib.openconnect-ui/` (the Helper's stdout and stderr go to `helper.log` here)                                                                                                                                                                                     | root:wheel 0755                                                                          |
 
 The Helper creates `/var/run/dev.ofsazib.openconnect-ui/` (root:wheel 0755) at start and refuses to
 start when that path is a symlink, not a directory, or a directory owned by another user. Install

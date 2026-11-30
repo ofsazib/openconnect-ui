@@ -20,6 +20,7 @@ task: 029 · branch: task/029-install-and-update-the-helper-from-the-app-with-an
 | 2026-12-01 03:14 | 5    | orchestrator                            | `Changes Requested`       |          |                         |         | round 1 FAIL (security F1); round 2 size small                                                                                                                                                                                                                          |
 | 2026-12-01 03:14 | 2    | task-implementer (Opus, fix, resumed)   | started                   |          |                         |         | round 2, size small; merge-recheck --pre-review: continue                                                                                                                                                                                                               |
 | 2026-12-01 03:17 | 3    | task-implementer (Opus, fix, resumed)   | partial → green (KF-017)  | 2m 32s   | 029-log-imp-r2.md       | 4ff9f48 | sec F1 fixed: early `KillSwitchOff` dropped; `rev_remove_not_done_keeps_kill_switch` permanent; README pf flush + state-file rm; 78 flow tests pass; `make security` red only on yanked sha2 (pre-existing)                                                             |
+| 2026-12-01 03:19 | 4    | task-reviewer (Opus, scoped, resumed)   | PASS (with edits)         | 1m 24s   | 029-log-rev-r2.md       |         | sec F1 fixed; sec note 2 done; F1 [wording] (failed-after-bootout Remove) applied by the orchestrator to README and task doc §9b; pass_sha 20463e3                                                                                                                      |
 
 ## Decisions
 
@@ -39,6 +40,7 @@ task: 029 · branch: task/029-install-and-update-the-helper-from-the-app-with-an
 - 2026-12-01 03:14 — sec note 1 (`make security` exits 2: yanked `sha2 0.11.2`, Cargo.lock identical to origin/dev) — defer: needs a task (dev-side `cargo update -p sha2`); in the hand-off report.
 - 2026-12-01 03:14 — sec note 2 (README manual removal leaves the kill switch pf anchor and state file) — fix in round 2: README gains the `pfctl` flush and state-file `rm` steps (kill-switch note is never accepted silently).
 - 2026-12-01 03:17 — round 2 implementer `partial` (reason: `make security` exit 2) read as green — the only red is `cargo audit`/`cargo deny` on the yanked `sha2 0.11.2`; both Cargo.lock files are byte-identical to origin/dev (`git diff origin/dev --stat` empty), so it fails on dev too; added as KF-017 in known-failures.md (tracking task needed); every other scanner and all scoped tests green. Not a task-scope failure.
+- 2026-12-01 03:19 — round 2 PASS with edits — the scoped review closing a `small` round had only a `wording` finding with exact text; applied, claims list run (no new line from the edit), Prettier run (it also realigned the README helper-install table); counts as the task PASS for step 6.
 
 ## Related logs
 
@@ -50,3 +52,4 @@ task: 029 · branch: task/029-install-and-update-the-helper-from-the-app-with-an
 - [029-log-rev-r1.md](029-log-rev-r1.md)
 - [029-log-rev-r1-sec.md](029-log-rev-r1-sec.md)
 - [029-log-imp-r2.md](029-log-imp-r2.md)
+- [029-log-rev-r2.md](029-log-rev-r2.md)

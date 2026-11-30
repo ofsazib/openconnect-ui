@@ -10,3 +10,4 @@ pr:
 | 1     | task-reviewer    | Opus  | normal           | PASS                   | 157,550 | 49        | 5m 15s   |
 | 1     | task-reviewer    | Opus  | security         | FAIL                   | 124,785 | 41        | 6m 41s   |
 | 2     | task-implementer | Opus  | fix (small)      | partial (known KF-017) | 480,572 | 15        | 2m 32s   |
+| 2     | task-reviewer    | Opus  | scoped           | PASS (with edits)      | 144,438 | 10        | 1m 24s   |
