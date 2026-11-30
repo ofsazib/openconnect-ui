@@ -3,7 +3,7 @@ task: 038
 title: "[Bug] Agent Profile tests assert stale limits (2 MiB file cap, schema v5)"
 type: Bug
 priority: P3
-status: In Progress
+status: Changes Requested
 epic: none — cross-cutting test defect found by the full gate
 parent:
 depends_on: []
