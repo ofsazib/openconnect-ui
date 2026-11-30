@@ -38,7 +38,7 @@ Suspended | AgentQuit`). Written when a session ends (and on Agent quit for an o
   pruned to the last 200 sessions and 90 days on start and on each write (rewrite through
   temp + rename); a corrupt line is skipped (counted), never fatal.
 - Settings: a `History` tab — table (Profile name — or `deleted Profile` — start, duration,
-  ↓, ↑, end) newest first, `Clear History` (confirm).
+  Received, Sent (headers; the menu line keeps the arrows: AppKit draws it), end) newest first, `Clear History` (confirm).
 
 ## 3. Out of Scope
 
