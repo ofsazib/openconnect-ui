@@ -8,3 +8,5 @@ pr:
 | 1     | task-reviewer    | Opus  | plan (resumed)              | PASS                            | 55,188  | 2         | 2m 09s   |
 | 1     | task-implementer | Opus  | build (resumed)             | partial (origin/dev moved)      | 295,257 | 169       | 43m 38s  |
 | 1     | task-implementer | Opus  | build, post-merge (resumed) | partial (make security: KF-008) | 65,025  | 39        | 15m 11s  |
+| 1     | task-reviewer    | Opus  | security                    | PASS                            | 140,308 | 46        | 10m 51s  |
+| 1     | task-reviewer    | Opus  | normal                      | FAIL                            | 230,255 | 61        | 15m 08s  |

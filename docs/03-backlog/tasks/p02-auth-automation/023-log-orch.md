@@ -17,6 +17,9 @@ task: 023 · branch: task/023-trusted-networks-by-wi-fi-name · security_sensiti
 | 2026-11-30 16:12 | 3    | task-implementer (Opus, build post-merge, resumed) | partial (make security)              | 15m      | 023-log-imp-r1.md       | 86d9230, d078ec8, 6ba8d18, 94eaa03 | merge resolved keeping 023 + 027; ADR renumbered 0010; KF-007, KF-008; final runs green except KF-005, KF-007, KF-008                                                                               |
 | 2026-11-30 16:12 | 3    | orchestrator                                       | final runs read as green             |          |                         |                                    | make security red only on gitleaks findings in task 030's commits 1dbdc1a, 16d8f7b (not ancestors of HEAD; branch-scoped gitleaks exit 0) → KF-008, KF-004 class; KF-005, KF-007 fail on origin/dev |
 | 2026-11-30 16:12 | 4    | orchestrator                                       | merge-recheck --pre-review: continue |          |                         |                                    |                                                                                                                                                                                                     |
+| 2026-11-30 16:24 | 4    | task-reviewer (Opus, security, fresh)              | PASS                                 | 11m      | 023-log-rev-r1-sec.md   |                                    | probes: clamp proptest, SSID privacy, codec boundary; N1–N6 non-blocking                                                                                                                            |
+| 2026-11-30 16:28 | 4    | task-reviewer (Opus, normal, fresh)                | FAIL                                 | 15m      | 023-log-rev-r1.md       |                                    | F1 trusted Disconnect skipped while a reconnect attempt is in flight; F2 T16 flow / T41 rows not built (Lost/Back driver rows untested)                                                             |
+| 2026-11-30 16:28 | 5    | orchestrator                                       | status Changes Requested             |          |                         |                                    | round 2, size full                                                                                                                                                                                  |
 
 ## Decisions
 
@@ -29,6 +32,19 @@ task: 023 · branch: task/023-trusted-networks-by-wi-fi-name · security_sensiti
 - 2026-11-30 16:12 — make security red read as green: the only failure is gitleaks on commits reachable only from task 030's branch (`git merge-base --is-ancestor` 1 for both; scoped `--log-opts=origin/dev..HEAD` exit 0); KF-008 row amended with 16d8f7b.
 - 2026-11-30 16:12 — accept deviations for review: Trusted networks section under a collapsing header (window size); trusted Disconnect uses the active `Disconnect <name>` item. Task doc §8: KL8 narrowed, KL16 (tofu glyphs) added, ADR 0009 → 0010.
 - 2026-11-30 16:12 — security pass: yes — the task adds guards (policy clamp, SSID privacy by construction).
+- 2026-11-30 16:28 — round 2 size: full — F1 is about ordering inside a driver turn and an attempt in flight (concurrency, excluded from small); F2 alone is test-only.
+- 2026-11-30 16:28 — round 2 implementer: fresh (Opus, mode fix) — the round-1 implementer's context is far past 150k tokens (≈630k across its runs). Handoff: review logs + 023-log-plan.md.
+- 2026-11-30 16:28 — F1 fix direction: the flag also ends a Tunnel a reconnect attempt started (not accepted as a known limit: KL4/KL9 and §2 promise the disconnect).
+- 2026-11-30 16:28 — sec N1 / normal note (format characters U+200B/U+202E/U+FEFF accepted in SSIDs, can reorder the status line): defer — needs a task (refuse Unicode format characters Cf in `Ssid::parse`).
+- 2026-11-30 16:28 — sec N2 (unknown-key error repeats a hand-edited key name in the load-failed log): accept — 022's design; a key, not an SSID value.
+- 2026-11-30 16:28 — sec N3 (KL12 omits `settings::encode`): accept as wording — fold into the round-2 doc edits (KL12 also names `settings::encode`, whose only caller is the store's save).
+- 2026-11-30 16:28 — sec N4 (`unsafe impl` lines inside `define_class!` lack `// SAFETY:`): fix in round 2 (comment only).
+- 2026-11-30 16:28 — sec N5 (`Network name` field has no `char_limit`): accept — refused at Add (`TooLong`).
+- 2026-11-30 16:28 — sec N6 (open network with a trusted name ends the Tunnel when the flag is on): accept — Known limit 1, a convenience not a security control.
+- 2026-11-30 16:28 — normal note (trusted status row hides a failed manual connect's error text): accept — plan D6.
+- 2026-11-30 16:28 — normal note (SSIDs in settings.toml 0600): accept — task §4c.
+- 2026-11-30 16:28 — normal note (`Remove` by list index could remove another name if the list changes between Select and Remove): defer — needs a task (low risk; only this window writes the list).
+- 2026-11-30 16:28 — normal note (KF-007 passed in the reviewer's run): accept — keep KF-007 open as possibly flaky; the full gate decides.
 
 ## Related logs
 
@@ -37,3 +53,5 @@ task: 023 · branch: task/023-trusted-networks-by-wi-fi-name · security_sensiti
 - [023-log-rev-r1-plan.md](023-log-rev-r1-plan.md)
 - [023-log-rev-r1-plan2.md](023-log-rev-r1-plan2.md)
 - [023-log-imp-r1.md](023-log-imp-r1.md)
+- [023-log-rev-r1.md](023-log-rev-r1.md)
+- [023-log-rev-r1-sec.md](023-log-rev-r1-sec.md)

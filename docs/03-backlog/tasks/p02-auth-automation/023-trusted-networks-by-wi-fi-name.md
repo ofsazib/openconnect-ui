@@ -3,7 +3,7 @@ task: 023
 title: [Desktop] Trusted networks by Wi-Fi name
 type: Story
 priority: P2
-status: In Progress
+status: Changes Requested
 epic: MFA, SSO, launch at login, Trusted networks, split tunnel
 parent:
 depends_on: [014, 022]
