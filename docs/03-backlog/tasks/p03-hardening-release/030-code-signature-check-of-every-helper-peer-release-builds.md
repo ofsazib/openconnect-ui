@@ -112,7 +112,8 @@ checked on every connection, before anything is read.
      limit 2 holds for `make release` artifacts only.
   9. The no-pid lint (`clippy.toml`) covers six named APIs (`GuestAttributes::set_pid`,
      `GuestAttributes::set_other`, `tokio` `UCred::pid`, `SecStaticCode::from_path`, `SecCode::path`,
-     `sockopt::LocalPeerPid`); a pid or path lookup through another crate's API is not linted (a new
+     `sockopt::LocalPeerPid`, caught in imports and type positions only, not a fully qualified
+     value use); a pid or path lookup through another crate's API is not linted (a new
      dependency is reviewed); raw FFI needs `unsafe`, which the Helper forbids.
 
 ## 8b. Hostile shapes
