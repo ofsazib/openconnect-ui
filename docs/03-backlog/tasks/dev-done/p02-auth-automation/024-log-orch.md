@@ -20,6 +20,8 @@ task: 024 · branch: task/024-global-hotkey-to-toggle-the-default-profile · sec
 | 2026-11-30 18:24 | 2    | orchestrator                                 | merge-recheck --pre-review: continue; status In Progress |          |                         |                           | round 2                                                                                                                                                                                              |
 | 2026-11-30 18:26 | 3    | task-implementer (Opus, fix small, resumed)  | green                                                    | 1m       | 024-log-imp-r2.md       | 00922c0                   | F1 row added, T11f cells N/A; F2 moved; N2; make security red only on KF-015                                                                                                                         |
 | 2026-11-30 18:26 | 4    | orchestrator                                 | merge-recheck --pre-review: continue                     |          |                         |                           |                                                                                                                                                                                                      |
+| 2026-11-30 18:27 | 4    | task-reviewer (Opus, scoped, resumed)        | PASS (scoped)                                            | 3m       | 024-log-rev-r2.md       |                           | pass_sha 8b56279; r1 F1, F2, N2 fixed; closes the small round                                                                                                                                        |
+| 2026-11-30 18:27 | 6    | orchestrator                                 | status In Review, archived to dev-done                   |          |                         |                           |                                                                                                                                                                                                      |
 
 ## Decisions
 
@@ -35,7 +37,11 @@ task: 024 · branch: task/024-global-hotkey-to-toggle-the-default-profile · sec
 - 2026-11-30 18:24 — r1 N2 (rustdoc paragraph break in ui_model docs) — accept; passed to the round-2 implementer as a trivial doc fix
 - 2026-11-30 18:24 — r1 N3 (Space release while recording) — accept; no effect found by reading, §11 QA covers it
 - 2026-11-30 18:24 — r1 N4 (T26 reads direct deps only) — accept; transitive case is the boundaries test (KF-003, needs a task)
+- 2026-11-30 18:27 — r2 N5 (Quit wait also during Disconnecting) — accept; listed cells still unreachable, `on_click` returns [] first
+- 2026-11-30 18:27 — r1 N1 (⌫ hint for forward Delete) — needs a task (display only; Known limit 10 states it)
 
 ## Related logs
 
 - [024-log-usage.md](024-log-usage.md)
+- [024-log-plan.md](024-log-plan.md), [024-log-rev-r1-plan.md](024-log-rev-r1-plan.md), [024-log-rev-r1-plan2.md](024-log-rev-r1-plan2.md)
+- [024-log-imp-r1.md](024-log-imp-r1.md), [024-log-rev-r1.md](024-log-rev-r1.md), [024-log-imp-r2.md](024-log-imp-r2.md), [024-log-rev-r2.md](024-log-rev-r2.md)
