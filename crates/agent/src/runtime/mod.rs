@@ -2,6 +2,7 @@
 //! the main thread ([`UiMsg`] through a [`UiSink`]).
 
 pub mod connect;
+pub mod control;
 pub mod cookies;
 pub mod helper_client;
 pub mod history_file;
@@ -148,6 +149,11 @@ pub enum UiMsg {
     /// The toggle shortcut was pressed (task 024; sent by the hotkey handler on the main
     /// thread).
     HotkeyPressed,
+    /// An `ocui` command arrived on the control socket (task 036; sent by `control::serve`
+    /// only). `Debug` prints no Profile name (`ControlName`'s own `Debug` is redacted).
+    Control(control::ControlTicket, ocui_core::control::ControlCommand),
+    /// That control connection closed before its final reply (task 036).
+    ControlGone(control::ControlTicket),
 }
 
 /// Where workers send [`UiMsg`]s: the event-loop proxy in the app, a channel in tests.

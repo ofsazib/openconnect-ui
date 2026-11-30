@@ -278,7 +278,8 @@ fn clear_confirm(ui: &mut Ui, h: &HistoryView, out: &mut Vec<SettingsMsg>) {
     }
 }
 
-/// The General section: `Open at login`, its note, `Open Login Items…` and the inline error.
+/// The General section: `Open at login`, its note, `Open Login Items…` and the inline error
+/// (the `Command-line tool` row follows it, [`cli_tool`]).
 fn general(
     ui: &mut Ui,
     g: &GeneralView,
@@ -320,6 +321,26 @@ fn general(
         ui.label(RichText::new(error).color(ui.visuals().error_fg_color));
     }
     recorder(ui, hotkey, out);
+}
+
+/// The `Command-line tool` row (task 036): the label, the `ln -s` command (selectable text) and
+/// `Copy`, which puts the command on the clipboard; without a command, the note and no button.
+fn cli_tool(ui: &mut Ui, command: Option<&str>) {
+    use ocui_core::settings_model::text::{CLI_COPY, CLI_TOOL, CLI_TOOL_NOTE};
+    ui.label(CLI_TOOL);
+    match command {
+        Some(cmd) => {
+            ui.horizontal(|ui| {
+                ui.add(egui::Label::new(RichText::new(cmd).monospace()).selectable(true));
+                if ui.button(CLI_COPY).clicked() {
+                    ui.ctx().copy_text(cmd.to_owned());
+                }
+            });
+        }
+        None => {
+            ui.label(CLI_TOOL_NOTE);
+        }
+    }
 }
 
 /// The `Toggle VPN shortcut` recorder (task 024): the label, the field (a button: click to
@@ -1158,6 +1179,7 @@ pub fn draw(ui: &mut Ui, view: &SettingsView, form: FormEdit<'_>) -> Vec<Setting
     }
     Panel::top("settings_general").show(ui, |ui| {
         general(ui, &view.general, &view.launch, &view.hotkey, &mut out);
+        cli_tool(ui, view.cli_command.as_deref());
     });
     Panel::top("settings_trusted").show(ui, |ui| trusted(ui, &view.trusted, &mut out));
     if let Some(banner) = &view.banner {
@@ -2529,6 +2551,42 @@ mod tests {
         h.get_by_label("Open at login").click();
         h.run();
         assert!(h.state().sent.is_empty(), "disabled");
+    }
+
+    /// Task 036 T-V2: the `Command-line tool` row shows the command and `Copy` puts it on the
+    /// clipboard; without a command it shows the note and no `Copy` button.
+    #[test]
+    fn cli_tool_row_copies_the_command() {
+        use ocui_core::settings_model::text::{CLI_TOOL, CLI_TOOL_NOTE};
+        let cmd =
+            r#"ln -s "/Applications/OpenConnect UI.app/Contents/MacOS/ocui" ~/.local/bin/ocui"#;
+        let mut ui1 = with_login(Ok(LoginItemStatus::Enabled));
+        ui1.state.set_cli_command(Some(cmd.to_owned()));
+        let mut h = harness(ui1);
+        assert!(h.query_by_label(CLI_TOOL).is_some());
+        assert!(h.query_by_label(cmd).is_some());
+        assert!(h.query_by_label(CLI_TOOL_NOTE).is_none());
+        h.get_by_role_and_label(Role::Button, "Copy")
+            .click_accesskit();
+        let mut copied = Vec::new();
+        for _ in 0..4 {
+            h.step();
+            copied.extend(
+                h.output()
+                    .platform_output
+                    .commands
+                    .iter()
+                    .filter(|c| matches!(c, egui::OutputCommand::CopyText(_)))
+                    .cloned(),
+            );
+        }
+        assert_eq!(copied, [egui::OutputCommand::CopyText(cmd.to_owned())]);
+        assert!(h.state().sent.is_empty(), "Copy sends no Settings message");
+
+        let h = harness(with_login(Ok(LoginItemStatus::Enabled)));
+        assert!(h.query_by_label(CLI_TOOL).is_some());
+        assert!(h.query_by_label(CLI_TOOL_NOTE).is_some());
+        assert!(h.query_by_role_and_label(Role::Button, "Copy").is_none());
     }
 
     /// T16: Tab from `Open at login` reaches `Open Login Items…`.

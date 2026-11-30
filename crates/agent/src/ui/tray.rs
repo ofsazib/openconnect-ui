@@ -742,6 +742,7 @@ pub fn run(opts: TrayOptions) -> Result<u8> {
     let store = Arc::new(crate::runtime::lazy_store::LazyStore::new(
         crate::KeychainStore::login,
     ));
+    let control_dir = opts.marker_dir.clone();
     let controller = Controller::new(ControllerDeps {
         helper: opts.helper,
         profiles: opts.profiles,
@@ -780,6 +781,9 @@ pub fn run(opts: TrayOptions) -> Result<u8> {
         },
         hotkeys: Box::new(hotkeys),
     })?;
+    // Task 036: the `ocui` control socket in the same data directory.
+    let mut controller = controller;
+    controller.start_control_socket(control_dir.as_deref());
     let mut app = TrayApp {
         controller: Some(controller),
         tray: None,

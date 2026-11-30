@@ -2,7 +2,7 @@
 
 Style: **hexagonal**. Patterns: ports and adapters, state machine, message passing.
 
-One Cargo workspace: crates/core (OS-neutral domain: Profile, Connection state machine, Reconnect policy, IPC messages, openconnect argument builder and log parser), crates/agent (menu-bar app: tray-icon + muda, egui windows, macOS adapters in platform/), crates/helper (root LaunchDaemon that owns the Tunnel). OS services (Keychain, launchd/SMAppService, notifications, network change, sleep/wake, the openconnect process) are ports owned by core/agent and implemented in platform/; logic is tested against fakes. Logs stay local (rolling tracing file, secrets redacted); no telemetry.
+One Cargo workspace: crates/core (OS-neutral domain: Profile, Connection state machine, Reconnect policy, IPC messages, openconnect argument builder and log parser), crates/agent (menu-bar app: tray-icon + muda, egui windows, macOS adapters in platform/), crates/helper (root LaunchDaemon that owns the Tunnel), crates/cli (the ocui command-line companion: Helper status/disconnect, connects through the Agent's control socket). OS services (Keychain, launchd/SMAppService, notifications, network change, sleep/wake, the openconnect process) are ports owned by core/agent and implemented in platform/; logic is tested against fakes. Logs stay local (rolling tracing file, secrets redacted); no telemetry.
 
 This file is the map every task follows. `/keel-init` fills the sections below from the interview;
 keep it short and change it only with an ADR in `docs/01-technical-specs/01-architecture/decisions/`.
@@ -35,9 +35,11 @@ crates/agent    → core          (user process, main-thread event loop; runs th
 crates/helper   → core          (root LaunchDaemon)
   server/       XPC listener (per-message peer check) and, dev builds until 030.02, the socket listener; command dispatch
   platform/     TunnelRunner adapter: spawns pinned openconnect, writes secrets to stdin, signals
+crates/cli      → agent, core   (the ocui command-line companion, user process; ADR 0014)
 ```
 
 - `agent` and `helper` never depend on each other; they share only `ocui_core::ipc` (the `crates/core` package `ocui-core`).
+- `cli` imports from the `agent` library its Helper transport (`runtime::link::HelperEndpoint`, `runtime::helper_client`) and `runtime::run_off_main` (ADR 0014); `agent` cannot depend on `cli` (Cargo refuses the cycle), and `tests/build_config.rs` allows `cli`'s normal dependency on `agent` with no feature as the one `agent` dependent besides the Agent's own dev self-entry.
 - Only `platform/` modules touch the OS; everything else is tested against fakes of `core::ports`.
 - The Helper never reads the Keychain or a config file the Agent writes; it gets one validated
   command at a time.
@@ -59,6 +61,9 @@ crates/helper   → core          (root LaunchDaemon)
   end, bytes in/out, end kind), one JSON object per line after a `{"version":1}` header; at most
   200 sessions and 90 days; rewritten atomically; 0600; no secrets, no IP, server, username or
   SSID (task 027).
+- `agent.sock` in the same directory — the Agent's control socket for `ocui` (task 036), mode
+  0600; removed at quit when it is still the one the Agent bound, replaced at start by the
+  stale-socket rule; no file content, no secrets cross it.
 - `killswitch.toml` in `/Library/Application Support/<bundle id>/` (dir 0700 root:wheel, shared
   with task 029) — owned by the Helper (root:wheel 0600); the active kill switch's Profile id,
   host, gateways, port, `allow_lan`, pf token and boot id (task 032); no secrets.

@@ -7,13 +7,14 @@
 #   CFBundleVersion non-empty; LSUIElement is the boolean true; LSMinimumSystemVersion is the
 #   string 13.0; NSLocationUsageDescription and NSLocationWhenInUseUsageDescription are each the string
 #   "OpenConnect UI reads the Wi-Fi network name to recognise your trusted networks." (task 023);
-#   Contents/MacOS/<CFBundleExecutable> is an executable file; Contents/MacOS/helper is
-#   an executable file; codesign --verify passes; and for Contents/MacOS/agent,
-#   Contents/MacOS/helper and every other regular file in the bundle that `lipo -archs` reads (a
+#   Contents/MacOS/<CFBundleExecutable> is an executable file; Contents/MacOS/helper and
+#   Contents/MacOS/ocui (task 036) are executable files; codesign --verify passes; and for
+#   Contents/MacOS/agent, Contents/MacOS/helper, Contents/MacOS/ocui (each required) and every
+#   other regular file in the bundle that `lipo -archs` reads (a
 #   Mach-O): its archs are exactly x86_64 and arm64, and for each slice `vtool -show-build` lists
 #   exactly one LC_BUILD_VERSION, with platform MACOS and minos 13.0, and no LC_VERSION_MIN_*
-#   command. Another file lipo can't read is not a Mach-O and is skipped (Contents/MacOS/agent and
-#   helper fail instead); symlinks are not followed.
+#   command. Another file lipo can't read is not a Mach-O and is skipped (Contents/MacOS/agent,
+#   helper and ocui fail instead); symlinks are not followed.
 # Exit: 0 all pass; 1 any fails; 2 usage.
 set -uo pipefail
 
@@ -55,6 +56,9 @@ else
 fi
 if [ ! -f "$APP/Contents/MacOS/helper" ] || [ ! -x "$APP/Contents/MacOS/helper" ]; then
 	fail "Contents/MacOS/helper is not an executable (the embedded Helper)"
+fi
+if [ ! -f "$APP/Contents/MacOS/ocui" ] || [ ! -x "$APP/Contents/MacOS/ocui" ]; then
+	fail "Contents/MacOS/ocui is not an executable (the command-line tool)"
 fi
 
 # One line per load command of one slice: `<cmd>|<platform>|<minos>` (empty when the command has
@@ -105,7 +109,7 @@ if [ -d "$APP" ]; then
 	while IFS= read -r -d '' file; do
 		rel=${file#"$APP"/}
 		case $rel in
-		Contents/MacOS/agent | Contents/MacOS/helper) required=1 ;;
+		Contents/MacOS/agent | Contents/MacOS/helper | Contents/MacOS/ocui) required=1 ;;
 		*) required=0 ;;
 		esac
 		check_macho "$file" "$rel" "$required"

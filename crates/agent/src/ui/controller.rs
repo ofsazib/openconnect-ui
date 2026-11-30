@@ -173,6 +173,7 @@ use tokio::sync::watch;
 use crate::runtime::connect::{
     ClickResult, PasswordSource, ResultKind, connect_task, disconnect_task,
 };
+use crate::runtime::control::{BoundSocket, ControlReplies, ControlTicket};
 use crate::runtime::cookies::{CookieKeeper, KeeperCore, KeeperMsg, KeeperSender};
 use crate::runtime::helper_client::{TokioSleeper, subscribe_loop};
 use crate::runtime::history_worker::{HistoryDeps, HistoryJob, HistoryWorker};
@@ -188,6 +189,13 @@ use crate::runtime::sso::{KillCell, Launcher, SignInDeps, sso_task};
 use crate::runtime::system::{MonitorGuard, SystemMonitor, SystemSink};
 use crate::runtime::totp::{TotpClock, TotpJob, totp_task};
 use crate::runtime::{UiMsg, UiSink, spawn_traced};
+use ocui_core::control::watch::{WatchStep, connect_step, disconnect_step};
+use ocui_core::control::{
+    CliRefusal, ControlCommand, ControlName, ControlReply, HostText, ListedProfile, StopKind,
+    Target,
+};
+use ocui_core::password_prompt::PromptMsg;
+use ocui_core::ui_model::{CliConnect, CliDisconnect};
 
 /// An SSO Profile that is not an [`SsoProfile`] (unreachable through 001's parse): refused, no
 /// task, no Keychain read, no frame (task 020).
@@ -314,6 +322,22 @@ struct SignInSlot {
     cell: Arc<KillCell>,
 }
 
+/// What a control watch waits for (task 036; closed list).
+#[derive(Debug)]
+enum WatchKind {
+    /// The connect of this Profile, named so.
+    Connect(ProfileId, ControlName),
+    /// A disconnect that stops this.
+    Disconnect(StopKind),
+}
+
+/// One `ocui` command waiting for its final reply (task 036).
+#[derive(Debug)]
+struct CliWatch {
+    ticket: ControlTicket,
+    kind: WatchKind,
+}
+
 /// The menu's controller. See the module docs.
 pub struct Controller {
     model: UiModel,
@@ -362,6 +386,10 @@ pub struct Controller {
     hotkey_wanted: Option<Shortcut>,
     hotkey_status: HotkeyStatus,
     debounce: Debounce,
+    control_replies: Option<Arc<dyn ControlReplies>>,
+    control_socket: Option<BoundSocket>,
+    watches: Vec<CliWatch>,
+    cli_command: Option<String>,
 }
 
 /// Starts the history worker (task 027) and queues its start-up prune (it creates a missing
@@ -533,6 +561,12 @@ impl Controller {
             hotkey_wanted: None,
             hotkey_status: HotkeyStatus::None,
             debounce: Debounce::new(),
+            control_replies: None,
+            control_socket: None,
+            watches: Vec::new(),
+            cli_command: std::env::current_exe()
+                .ok()
+                .and_then(|exe| ocui_core::control::install::ln_command(&exe)),
         })
     }
 
@@ -792,6 +826,11 @@ impl Controller {
                 Vec::new()
             }
             UiMsg::HotkeyPressed => self.on_hotkey(now),
+            UiMsg::Control(ticket, command) => self.on_control(ticket, command, now),
+            UiMsg::ControlGone(ticket) => {
+                self.watches.retain(|w| w.ticket != ticket);
+                Vec::new()
+            }
         };
         let control = self.run(effects, now, wall_now);
         if control == Control::Continue {
@@ -801,8 +840,254 @@ impl Controller {
         self.model.set_traffic(self.tracker.traffic());
         if control == Control::Continue {
             self.sync_hotkey();
+            self.step_watches(now);
         }
         control
+    }
+
+    /// Where the replies to `ocui` commands go (task 036): the control socket's router in the
+    /// app, a fake in tests.
+    pub fn attach_control(&mut self, replies: Arc<dyn ControlReplies>) {
+        self.control_replies = Some(replies);
+    }
+
+    /// Binds the control socket in `dir` and serves it on the runtime (task 036); a refusal is
+    /// logged `control_socket_unavailable` with its kind and the Agent runs without it.
+    pub fn start_control_socket(&mut self, dir: Option<&Path>) {
+        let Some(runtime) = &self.runtime else {
+            return;
+        };
+        let bound = match dir {
+            None => Err(crate::runtime::control::BindRefusal::NoHome),
+            Some(dir) => crate::runtime::control::bind(dir),
+        };
+        let (listener, socket) = match bound {
+            Ok(b) => b,
+            Err(r) => {
+                tracing::warn!(event = "control_socket_unavailable", kind = r.kind());
+                return;
+            }
+        };
+        let Some(signature) = crate::platform::control_signature() else {
+            tracing::error!(event = "control_socket_unavailable", kind = "requirement");
+            let mut socket = socket;
+            socket.remove_if_ours();
+            return;
+        };
+        let router = Arc::new(crate::runtime::control::Router::new());
+        let config = crate::runtime::control::ServerConfig {
+            policy: ocui_core::ipc::PeerPolicy {
+                allowed_uid: nix::unistd::geteuid().as_raw(),
+            },
+            signature,
+            peers: Arc::new(crate::runtime::control::OsPeers),
+            deadline: crate::runtime::control::FRAME_DEADLINE,
+        };
+        spawn_traced(
+            runtime.handle(),
+            crate::runtime::control::serve(
+                listener,
+                config,
+                Arc::clone(&self.sink),
+                Arc::clone(&router),
+            ),
+        );
+        tracing::info!(event = "control_socket_serving");
+        self.control_replies = Some(router);
+        self.control_socket = Some(socket);
+    }
+
+    /// Removes the control socket this Agent bound (both quit paths; at most once).
+    fn remove_control_socket(&mut self) {
+        if let Some(socket) = self.control_socket.as_mut() {
+            socket.remove_if_ours();
+        }
+    }
+
+    fn reply(&self, ticket: ControlTicket, reply: ControlReply) {
+        tracing::info!(
+            event = "control_reply",
+            ticket = ticket.get(),
+            kind = reply.kind()
+        );
+        if let Some(r) = &self.control_replies {
+            let _ = r.send(ticket, reply);
+        }
+    }
+
+    fn control_name(&self, id: ProfileId) -> Option<ControlName> {
+        self.profiles
+            .iter()
+            .find(|p| p.id() == id)
+            .map(|p| ControlName::from(p.fields().name().clone()))
+    }
+
+    /// An `ocui` command (task 036): `List` answers at once; `Connect` and `Disconnect` go
+    /// through the menu model's closed tables (`UiModel::on_cli_connect` /
+    /// `UiModel::on_cli_disconnect`), and a started one is watched until its final reply.
+    fn on_control(
+        &mut self,
+        ticket: ControlTicket,
+        command: ControlCommand,
+        now: Instant,
+    ) -> Vec<Effect> {
+        match command {
+            ControlCommand::List => {
+                self.reply(ticket, self.list_reply());
+                Vec::new()
+            }
+            ControlCommand::Connect(target) => self.cli_connect(ticket, &target, now),
+            ControlCommand::Disconnect => self.cli_disconnect(ticket),
+        }
+    }
+
+    fn list_reply(&self) -> ControlReply {
+        let default = self.model.default_profile();
+        let mut profiles: Vec<&Profile> = self.profiles.iter().collect();
+        profiles.sort_by(|a, b| {
+            a.fields()
+                .name()
+                .key()
+                .cmp(&b.fields().name().key())
+                .then(a.id().cmp(&b.id()))
+        });
+        let profiles = profiles
+            .into_iter()
+            .filter_map(|p| {
+                let host = HostText::try_from(p.fields().server_url().host().to_owned()).ok()?;
+                Some(ListedProfile {
+                    id: p.id(),
+                    name: ControlName::from(p.fields().name().clone()),
+                    host,
+                    default: default == Some(p.id()),
+                })
+            })
+            .collect();
+        ControlReply::Profiles {
+            profiles,
+            helper: self.model.link_kind(),
+        }
+    }
+
+    fn refused(refusal: CliRefusal) -> ControlReply {
+        ControlReply::Refused {
+            refusal,
+            name: None,
+        }
+    }
+
+    fn cli_connect(&mut self, ticket: ControlTicket, target: &Target, now: Instant) -> Vec<Effect> {
+        let resolved = match target {
+            Target::Default => self
+                .model
+                .default_profile()
+                .ok_or(CliRefusal::NoDefaultProfile),
+            Target::Name(name) => self
+                .model
+                .profile_by_key(&name.key())
+                .ok_or(CliRefusal::NoSuchProfile),
+        };
+        let (p, name) = match resolved.and_then(|p| {
+            self.control_name(p)
+                .map(|n| (p, n))
+                .ok_or(CliRefusal::NoSuchProfile)
+        }) {
+            Ok(found) => found,
+            Err(r) => {
+                self.reply(ticket, Self::refused(r));
+                return Vec::new();
+            }
+        };
+        match self.model.on_cli_connect(p, now) {
+            CliConnect::Start(_, effects) => {
+                tracing::info!(event = "cli_connect", ticket = ticket.get(), profile_id = %p);
+                self.reply(
+                    ticket,
+                    ControlReply::Started {
+                        profile_id: p,
+                        name: name.clone(),
+                    },
+                );
+                self.watches.push(CliWatch {
+                    ticket,
+                    kind: WatchKind::Connect(p, name),
+                });
+                effects
+            }
+            CliConnect::AlreadyConnected(ip) => {
+                self.reply(
+                    ticket,
+                    ControlReply::Connected {
+                        profile_id: p,
+                        name,
+                        ip,
+                        already: true,
+                    },
+                );
+                Vec::new()
+            }
+            CliConnect::HelperDown => {
+                self.reply(ticket, ControlReply::HelperDown {});
+                Vec::new()
+            }
+            CliConnect::Refused(refusal, other) => {
+                let name = other.and_then(|q| self.control_name(q));
+                self.reply(ticket, ControlReply::Refused { refusal, name });
+                Vec::new()
+            }
+        }
+    }
+
+    fn cli_disconnect(&mut self, ticket: ControlTicket) -> Vec<Effect> {
+        match self.model.on_cli_disconnect() {
+            CliDisconnect::Stopping(what, effects) => {
+                tracing::info!(event = "cli_disconnect", ticket = ticket.get());
+                self.reply(ticket, ControlReply::Stopping { what });
+                self.watches.push(CliWatch {
+                    ticket,
+                    kind: WatchKind::Disconnect(what),
+                });
+                effects
+            }
+            CliDisconnect::NotConnected => {
+                self.reply(ticket, ControlReply::NotConnected {});
+                Vec::new()
+            }
+            CliDisconnect::HelperDown => {
+                self.reply(ticket, ControlReply::HelperDown {});
+                Vec::new()
+            }
+            CliDisconnect::Refused(r) => {
+                self.reply(ticket, Self::refused(r));
+                Vec::new()
+            }
+        }
+    }
+
+    /// Each waiting `ocui` command's watch (`ocui_core::control::watch`) on the model as it is now;
+    /// a final reply ends its watch.
+    fn step_watches(&mut self, now: Instant) {
+        if self.watches.is_empty() {
+            return;
+        }
+        let input = self.model.watch_input(now);
+        let mut done = Vec::new();
+        self.watches.retain(|w| {
+            let step = match &w.kind {
+                WatchKind::Connect(p, name) => connect_step(&input, *p, name),
+                WatchKind::Disconnect(what) => disconnect_step(&input, *what),
+            };
+            match step {
+                WatchStep::Pending => true,
+                WatchStep::Done(reply) => {
+                    done.push((w.ticket, reply));
+                    false
+                }
+            }
+        });
+        for (ticket, reply) in done {
+            self.reply(ticket, reply);
+        }
     }
 
     /// Whether the Settings window's shortcut recorder records (task 024): the tray then reads
@@ -1166,7 +1451,8 @@ impl Controller {
     fn open_settings(&mut self) {
         if self.settings.is_none() {
             let active = self.model.active_profile();
-            let (state, effects) = SettingsState::new(self.profiles.clone(), active);
+            let (mut state, effects) = SettingsState::new(self.profiles.clone(), active);
+            state.set_cli_command(self.cli_command.clone());
             self.last_active = active;
             self.settings = Some(state);
             self.settings_update(SettingsMsg::App(Box::new(self.app.clone())));
@@ -1453,6 +1739,7 @@ impl Controller {
                     tracing::info!(event = "reconnect_cancel_requested", profile_id = %id);
                     self.user_step(UserStep::Cancel, wall_now);
                 }
+                Effect::CloseUserPrompts => self.close_user_prompts(),
                 Effect::KillSwitchOff => {
                     // Task 032: sent on the runtime, never on the UI thread.
                     tracing::info!(event = "kill_switch_off_requested");
@@ -1492,6 +1779,8 @@ impl Controller {
                         self.prompt.on_quit();
                         self.prompt_wish = WindowWish::Close;
                     }
+                    // Task 036: the control socket this Agent bound goes.
+                    self.remove_control_socket();
                     return Control::Exit(code);
                 }
             }
@@ -1727,6 +2016,30 @@ impl Controller {
     }
 
     /// Closes the running sign-in's [`KillCell`] (its child is killed; no later spawn runs).
+    /// `Effect::CloseUserPrompts` (task 036): the password prompt closes as its `Cancel` (the
+    /// window's own close when it is past editing), the code dialog and the trust flow close as
+    /// at Quit; nothing is stored or sent.
+    fn close_user_prompts(&mut self) {
+        if self.prompt.profile().is_some() {
+            let fx = self.prompt.update(PromptMsg::Cancel);
+            self.run_prompt(fx);
+            if self.prompt.profile().is_some() {
+                self.prompt.on_quit();
+            }
+            self.prompt_wish = WindowWish::Close;
+        }
+        if self.otp.profile().is_some() {
+            self.otp.on_quit();
+            self.otp_wish = WindowWish::Close;
+        }
+        if self.trust.busy() {
+            let _ = self.trust.step(TrustInput::Quit, &self.profiles);
+            self.model.set_trust_busy(false);
+            self.sync_trust_window();
+        }
+        tracing::info!(event = "user_prompts_closed");
+    }
+
     fn close_sign_in(&self) {
         if let Some(slot) = &self.sign_in {
             tracing::info!(event = "sso_closed_on_quit");
@@ -1781,6 +2094,7 @@ impl Controller {
     /// Returns the keeper's state (`None` when its thread panicked). Task 024: the toggle
     /// shortcut is unregistered first.
     pub fn shutdown(mut self) -> Option<KeeperCore> {
+        self.remove_control_socket();
         self.close_sign_in();
         // The open session's record (task 027): nothing when `Effect::Exit` already wrote it.
         let fx = self.tracker.on_quit(Instant::now());

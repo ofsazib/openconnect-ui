@@ -6,6 +6,8 @@
 # check-bundle.sh on it.
 #   Contents/MacOS/agent    the menu-bar app (CFBundleExecutable), universal (x86_64 arm64)
 #   Contents/MacOS/helper   the Helper, embedded (not installed), universal (x86_64 arm64)
+#   Contents/MacOS/ocui     the command-line tool (task 036), universal, signed
+#                           `--identifier <bundle id>.cli`
 #   Contents/Resources/AppIcon.icns   from packaging/icon-1024.png (sips + iconutil)
 #   Contents/Info.plist     written key by key with plutil; the bundle id comes from
 #                           [workspace.metadata.app] bundle-id and the version from the workspace
@@ -22,7 +24,7 @@ REL=target/release
 APP="$REL/bundle/OpenConnect UI.app"
 TRIPLES=(x86_64-apple-darwin aarch64-apple-darwin)
 
-for bin in agent helper; do
+for bin in agent helper ocui; do
 	for triple in "${TRIPLES[@]}"; do
 		slice="target/$triple/release/$bin"
 		[ -x "$slice" ] || { echo "bundle: $slice is missing: run make bundle" >&2; exit 1; }
@@ -31,7 +33,7 @@ done
 
 rm -rf -- "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
-for bin in agent helper; do
+for bin in agent helper ocui; do
 	lipo -create -output "$APP/Contents/MacOS/$bin" \
 		"target/x86_64-apple-darwin/release/$bin" "target/aarch64-apple-darwin/release/$bin"
 done
@@ -66,8 +68,10 @@ LOCATION_TEXT="OpenConnect UI reads the Wi-Fi network name to recognise your tru
 plutil -insert NSLocationUsageDescription -string "$LOCATION_TEXT" "$PLIST"
 plutil -insert NSLocationWhenInUseUsageDescription -string "$LOCATION_TEXT" "$PLIST"
 
-# Ad-hoc signature, inside-out: the embedded Helper first, then the app.
+# Ad-hoc signature, inside-out: the embedded Helper and ocui (as <bundle id>.cli, task 036)
+# first, then the app.
 codesign --force --sign - --timestamp=none "$APP/Contents/MacOS/helper"
+codesign --force --sign - --timestamp=none --identifier "$BUNDLE_ID.cli" "$APP/Contents/MacOS/ocui"
 codesign --force --sign - --timestamp=none "$APP"
 
 bash packaging/check-bundle.sh "$APP" "$BUNDLE_ID" "$VERSION"
