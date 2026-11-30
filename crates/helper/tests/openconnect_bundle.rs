@@ -703,7 +703,8 @@ fn lgpl_adr_present_and_linked() {
 /// T66 (D9, G5): a loader or exec import is refused unless its (file, symbol) pair is listed.
 #[test]
 fn bundle_openconnect_loader_imports() {
-    const DLOPEN: &str = "#include <dlfcn.h>\nvoid *l(void) { return dlopen((const char *)0, 0); }\n";
+    const DLOPEN: &str =
+        "#include <dlfcn.h>\nvoid *l(void) { return dlopen((const char *)0, 0); }\n";
     const PREFLIGHT: &str =
         "#include <dlfcn.h>\nint l(void) { return dlopen_preflight(\"/x\"); }\n";
     const SPAWN: &str = "#include <spawn.h>\nint l(char **a) { pid_t p; return posix_spawn(&p, \"/x\", 0, 0, a, a); }\n";
@@ -1105,7 +1106,10 @@ fn bundle_openconnect_compiled_in_paths() {
     exit(&fx.run(), 0, "keep");
     let lib = fs::read(fx.out().join("lib/libopenconnect.5.dylib")).unwrap();
     assert_eq!(
-        count(&lib, b"/opt/homebrew/Cellar/openconnect/9.21/share/locale\0"),
+        count(
+            &lib,
+            b"/opt/homebrew/Cellar/openconnect/9.21/share/locale\0"
+        ),
         1
     );
 }
@@ -1134,7 +1138,11 @@ fn bundle_openconnect_neutralises_p11kit_paths() {
         ..Opts::default()
     };
     let fx = Fx::new(&o);
-    let src = fs::read(fx.cellar("openconnect", "9.21").join("lib/libp11-kit.0.dylib")).unwrap();
+    let src = fs::read(
+        fx.cellar("openconnect", "9.21")
+            .join("lib/libp11-kit.0.dylib"),
+    )
+    .unwrap();
     for p in P11_PATHS {
         assert_eq!(count(&src, p.as_bytes()), 1, "fixture holds {p}");
     }
@@ -1157,7 +1165,9 @@ fn bundle_openconnect_neutralises_p11kit_paths() {
 
     // The same library built universal (arm64 + x86_64): refused.
     let fx = Fx::new(&o);
-    let x_out = fx.cellar("openconnect", "9.21").join("lib/libp11-kit.0.dylib");
+    let x_out = fx
+        .cellar("openconnect", "9.21")
+        .join("lib/libp11-kit.0.dylib");
     let x86 = fx.tmp.path().join("x86.dylib");
     sh(
         "cc",
@@ -1187,7 +1197,10 @@ fn bundle_openconnect_neutralises_p11kit_paths() {
         ],
     );
     fs::copy(&fat, &x_out).unwrap();
-    sh("codesign", &["--force", "--sign", "-", x_out.to_str().unwrap()]);
+    sh(
+        "codesign",
+        &["--force", "--sign", "-", x_out.to_str().unwrap()],
+    );
     let out = fx.run();
     exit(&out, 1, "universal");
     assert!(
@@ -1445,12 +1458,22 @@ fn assert_only_copy_images(out: &str, copy: &str, name: &str) {
 /// only images under the installed copy, `/usr/lib/` or `/System/`, and never a PKCS#11 module
 /// planted in p11-kit's Homebrew and home module directories (while Homebrew's own openconnect
 /// does load it), for `--version` (the Helper's environment), the probe argv of every protocol
-/// against a local TLS server, and a password argv pinned to that server's key until the TLS
-/// session is up.
+/// against a local TLS server (array stops at its login form, before TLS), and a password argv
+/// pinned to that server's key until the TLS session is up.
 #[test]
 #[ignore = "needs Homebrew openconnect; run with --run-ignored"]
 fn real_homebrew_openconnect_loads_only_the_copy() {
-    const PROTOCOLS: [&str; 7] = ["anyconnect", "nc", "gp", "pulse", "f5", "fortinet", "array"];
+    // (protocol, a line its probe run prints): array asks its login form (an auth group) before
+    // any TLS, so its run ends at that form; every other protocol reaches the server's TLS.
+    const PROTOCOLS: [(&str, &str); 7] = [
+        ("anyconnect", "SSL negotiation with 127.0.0.1"),
+        ("nc", "SSL negotiation with 127.0.0.1"),
+        ("gp", "SSL negotiation with 127.0.0.1"),
+        ("pulse", "SSL negotiation with 127.0.0.1"),
+        ("f5", "SSL negotiation with 127.0.0.1"),
+        ("fortinet", "SSL negotiation with 127.0.0.1"),
+        ("array", "User input required in non-interactive mode"),
+    ];
     const PROBE_PIN: &str = "pin-sha256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
     let brew = ["/opt/homebrew", "/usr/local"]
         .into_iter()
@@ -1515,7 +1538,10 @@ fn real_homebrew_openconnect_loads_only_the_copy() {
         .output()
         .unwrap();
     exit(&control, 0, "control --version");
-    assert!(marker.exists(), "the plant is not loaded by Homebrew's openconnect");
+    assert!(
+        marker.exists(),
+        "the plant is not loaded by Homebrew's openconnect"
+    );
     fs::remove_file(&marker).unwrap();
 
     // (1) --version with the Helper's environment.
@@ -1561,7 +1587,12 @@ fn real_homebrew_openconnect_loads_only_the_copy() {
     let _server = Killed(
         Command::new("/usr/bin/openssl")
             .args(["s_server", "-accept", &port.to_string()])
-            .args(["-cert", cert.to_str().unwrap(), "-key", key.to_str().unwrap()])
+            .args([
+                "-cert",
+                cert.to_str().unwrap(),
+                "-key",
+                key.to_str().unwrap(),
+            ])
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -1584,7 +1615,7 @@ fn real_homebrew_openconnect_loads_only_the_copy() {
 
     // (2) The probe argv, every protocol.
     let mut pin = String::new();
-    for p in PROTOCOLS {
+    for (p, line) in PROTOCOLS {
         let mut c = Command::new(&bin);
         c.args([
             format!("--protocol={p}"),
@@ -1598,7 +1629,7 @@ fn real_homebrew_openconnect_loads_only_the_copy() {
         ]);
         tunnel(&mut c);
         let o = run_until(&mut c, b"", None);
-        assert!(o.contains("SSL negotiation with 127.0.0.1"), "{p}: {o}");
+        assert!(o.contains(line), "{p}: {o}");
         assert_only_copy_images(&o, &copy, p);
         assert!(!marker.exists(), "{p} loaded the planted module");
         if let Some(l) = o
@@ -1633,7 +1664,11 @@ fn real_homebrew_openconnect_loads_only_the_copy() {
     assert_only_copy_images(&o, &copy, "password, pinned");
     assert!(!marker.exists(), "the pinned run loaded the planted module");
 
-    assert_eq!(fs::read(&trust).ok(), trust_before, "p11-kit-trust.module changed");
+    assert_eq!(
+        fs::read(&trust).ok(),
+        trust_before,
+        "p11-kit-trust.module changed"
+    );
     drop(planted);
     for d in [
         brew.join("etc/pkcs11/modules"),
