@@ -16,6 +16,8 @@ task: 032 · branch: task/032-kill-switch-that-blocks-traffic-outside-the-tunnel
 | 2026-11-30 12:05 | 2    | task-reviewer (Opus, plan, resumed)     | plan review: FAIL                               | 2m       | 032-log-rev-r1-plan2.md   |         | F1–F9 closed; normal R1 (Degraded status vs Known limit 22), R2 (sysctl guard/tests); wording R3 applied                                 |
 | 2026-11-30 12:05 | 2    | orchestrator                            | status Blocked, escalated                       |          |                           |         | second plan FAIL; R1 needs a decision (two options; preferred one changes the IPC contract)                                              |
 | 2026-11-30 12:07 | 2    | orchestrator                            | human decision R1: option 1; status In Progress |          | task doc                  |         | KillSwitchStatus::Degraded on Status (versioned IPC change, §4c) + menu line; R2 stated fix applies; task doc §2/§4c updated             |
+| 2026-11-30 14:46 | 3    | task-implementer (Opus, build, fresh)   | green                                           | 159m     | 032-log-imp-r1.md         | b910576 | plan fix R1/R2 (58abd18) then build; code HEAD 0b904c4; crates/it edited, not built; T46 QA                                              |
+| 2026-11-30 14:50 | 2    | orchestrator                            | task doc Doc-fixes applied                      |          | task doc                  |         | plan Doc-fixes rows for §2, §4c, §8 (Known limits 4–21), §9b, §13                                                                        |
 
 ## Decisions
 
@@ -27,7 +29,9 @@ task: 032 · branch: task/032-kill-switch-that-blocks-traffic-outside-the-tunnel
 - 2026-11-30 12:05 — note accepted: Known limit 19 (UDP any port to the gateway) is a guard widening; recorded for the task doc §8 and the PR's human-review section
 - 2026-11-30 12:05 — note deferred to the build: T9 row `host = ""` with non-empty gateways → Tampered
 - 2026-11-30 12:07 — human picked R1 option 1 (Degraded status, menu says the kill switch failed); R2's stated fix applies; no third plan review (both fixes now stated, per step 2's second-FAIL rule): implementer fixes the plan then builds, round-1 code review checks R1/R2 by id
+- 2026-11-30 12:08 — fresh Opus implementer for the R1/R2 plan fix and build: the previous implementer could not be resumed (session restarted); handoff = plan + both plan review logs
+- 2026-11-30 14:50 — security pass triggered for round 1: adds/changes guards (pf rule content, state file, Helper command set) and a root program
 
 ## Related logs
 
-- 032-log-plan.md, 032-log-rev-r1-plan.md, 032-log-rev-r1-plan2.md, 032-log-usage.md
+- 032-log-plan.md, 032-log-rev-r1-plan.md, 032-log-rev-r1-plan2.md, 032-log-imp-r1.md, 032-log-usage.md

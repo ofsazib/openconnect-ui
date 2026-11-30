@@ -32,23 +32,19 @@ rules the root Helper installs and removes. This settles the rest of spec gap 10
   by macOS's default `pf.conf` without editing it) via `pfctl -a <anchor> -f -` (rules on stdin,
   no temp file), and pf enabled with a reference token (`pfctl -E`, released with `pfctl -X
 <token>`):
-  - pass on `lo0`; pass on `utun0`–`utun63`; pass out to each resolved gateway address on the
-    Profile's port (TCP and UDP, for DTLS); pass DHCP (UDP 67/68); with `allow_lan`, pass out to and in from the local subnets of the active non-tunnel interfaces (and multicast 224.0.0.0/4, ff02::/16
+  - pass on `lo0`; pass on `utun0`–`utun63`; pass out to each resolved gateway address: TCP on the Profile's port, UDP on any port (DTLS); pass DHCP (UDP 67/68), DHCPv6 (UDP 546/547) and IPv6 router/neighbour solicitation and advertisement (link scope); with `allow_lan`, pass out to and in from the local subnets of the active non-tunnel interfaces (and multicast 224.0.0.0/4, ff02::/16
     for discovery); block everything else out and in (IPv4 and IPv6) on non-tunnel interfaces.
 - Helper: when `Connect`'s `ProfileWire.kill_switch` is true, before spawning openconnect:
-  resolve the server host (`getaddrinfo`, before rules go up), build the rules, load them, write
-  the state file, then connect. The rules stay through `Exited`, reconnects (010/014) and
-  `Suspend`; they're removed on the user's `Disconnect` (the Agent sends it only for user
-  actions) and on `KillSwitchOff {}`.
-- New command `KillSwitchOff {}` (escape hatch): flush the anchor, release the token, delete the
+  resolve the server host (`getaddrinfo`, before rules go up; a Connect of the Profile that holds the active switch reuses its stored addresses when host and port match), build the rules, enable pf (token), write the state file, load the rules, then verify and connect (openconnect gets `--resolve=<host>:<address>` for a DNS-name host). A Connect of a Profile without the kill switch clears an active one first; every Disconnect clears it (the Agent sends it for the user's Disconnect, Quit-and-disconnect and OTP Cancel; 023/024/036 will too). The rules stay through `Exited`, reconnects (010/014) and
+  `Suspend`; they're removed on the user's `Disconnect` (see above) and on `KillSwitchOff {}`.
+- New command `KillSwitchOff {}` (escape hatch): flush the anchor, release the token (only one taken in the current boot), delete the
   state file; reply `KillSwitchCleared`.
 - State file `/Library/Application Support/dev.ofsazib.openconnect-ui/killswitch.toml`
-  (root:wheel 0600): `active`, `profile_id`, gateway addresses, `allow_lan`, the pf token. On
-  Helper start: state `active` → reload the rules (fail closed) and report `KillSwitchActive` in
-  `Status`; no state → flush any leftover anchor.
+  (root:wheel 0600): `schema_version`, `active`, `profile_id`, `host`, `gateways`, `port`, `allow_lan`, `token` (a decimal string), `boot_id`; the directory is 0700 root:wheel (shared with 029). On
+  Helper start: state `active` → reload the rules (fail closed) and report `kill_switch: Active` in `Status` (`Degraded` when the restore fails); a pfctl failure there still serves peers and is retried on the next Kick or Connect; no state → flush any leftover anchor.
 - Agent: Settings (011) Profile toggles `Kill switch` and `Allow local network` (with a one-line
   explanation); menu: while active and idle, exited, suspended or disconnecting (no reconnect, sign-in or connecting row), status `Kill switch on — internet blocked`; whenever active and not connected, an item `Turn Off Kill Switch` (sends `KillSwitchOff` and cancels the Reconnect policy); when the Helper reports `Degraded` (the rules could not be restored), status `Kill switch not applied — traffic may leak` instead of the blocked line, with the same item; icon uses the error variant.
-- `make helper-uninstall` (002) and `Remove Helper` (029) flush the anchor and delete the state file before unregistering (Remove Helper: when 029 merges; Known limit 10).
+- `make helper-uninstall` (002) and `Remove Helper` (029) unregister first, then (once the Helper has exited) flush the anchor, release a same-boot token and delete the state file (Remove Helper: when 029 merges; Known limit 10).
 
 ## 3. Out of Scope
 
@@ -64,7 +60,7 @@ rules the root Helper installs and removes. This settles the rest of spec gap 10
 - Threads: rule load runs on the Helper's kill-switch worker thread before spawn (5 s per operation; the start task waits at most 12 s).
 - Stored data: the root-owned state file (addresses and a token; no secrets).
 - Processes and IPC: `ProfileWire.kill_switch`/`allow_lan`; `KillSwitchOff {}` command;
-  `KillSwitchCleared` reply; `Status` gains `kill_switch: Active | Inactive | Degraded` (`Degraded`: the state file says active but restoring the rules failed; human decision on plan review R1, 2026-11-30).
+  `KillSwitchCleared` reply; `Status` gains `kill_switch: Active | Inactive | Degraded` (`Degraded`: the state file says active but restoring the rules failed; human decision on plan review R1, 2026-11-30); `KillSwitchChanged { kill_switch }` stream event; `TunnelError::KillSwitchFailed`.
 - OS states: sleep (014 `Suspend`) → rules stay; wake → reconnect through the gateway pass rule;
   network change → the LAN subnets are recomputed and the rules reloaded (on `Kick`); Helper
   crash → rules stay (fail closed), restored on restart; reboot → the Helper restores them from the
@@ -97,7 +93,7 @@ rules the root Helper installs and removes. This settles the rest of spec gap 10
 
 ## 8. Edge Cases
 
-- Gateway hostname resolves to several addresses → all allowed; re-resolved on each user connect.
+- Gateway hostname resolves to several addresses → all allowed; re-resolved on each Connect made while the switch is off or held by another Profile.
 - The gateway's address changes while blocked (DNS change) → reconnect fails; the escape hatch is
   needed (Known limit 1).
 - A captive portal (hotel Wi-Fi) can't load while blocked → the user turns the kill switch off.
@@ -109,6 +105,24 @@ rules the root Helper installs and removes. This settles the rest of spec gap 10
   2. Traffic before the user's first connect is not blocked (the switch covers "connected is
      desired" only).
   3. Captive portals need the kill switch turned off.
+  4. pf evaluates anchors in order; a `quick` pass rule in an anchor sorted before `com.apple/250.dev.ofsazib.openconnect-ui` (e.g. `com.apple/200.*`, `com.apple/250.ApplicationFirewall`) or in the main ruleset passes its traffic before our `block`.
+  5. Connections whose pf state existed before the rules loaded keep flowing until they close (no state kill). Unverified on macOS → QA.
+  6. A gateway that redirects to another host or address (AnyConnect load balancing) is blocked; that Connect fails.
+  7. An SSO sign-in (020) while blocked fails unless the identity provider is at the gateway's address.
+  8. `utun0`–`utun63` all pass (another VPN app's tunnel too); a tunnel on `utun64` or above is blocked.
+  9. A Helper crash between `pfctl -E` and the state write leaves one pf enable reference (pf stays enabled with Apple's rules) until reboot; the next start flushes our anchor.
+  10. 029's `Remove Helper` is not merged; its closed delete list must gain the anchor flush and the state file (note for the orchestrator).
+  11. A fingerprint probe (013) of a server other than the armed gateway is blocked while the switch is active.
+  12. Unverified constants (QA, §11): `kern.bootsessionuuid` is a UUID that changes on every boot; pfctl `-E` prints `Token : <n>`; pf loads rules naming absent `utunN` interfaces; `--resolve=<host>:<ipv6>` without brackets; `com.apple/*` evaluates our sub-anchor.
+  13. A `Connect` whose `verify()` or spawn fails after a fresh arm leaves the rules up (fail closed; the menu offers `Turn Off Kill Switch`).
+  14. The `0.0.0.0/0`-style refused LAN subnet is skipped alone; the device behind it stays unreachable.
+  15. A Connect of a different kill-switch Profile while the switch is active must resolve its host with DNS blocked; unless the name is cached or an IP literal, it fails with KillSwitchFailed and the old rules stay (turn the switch off first).
+  16. If the arm finishes after the start task's ARM_WAIT (12 s), Connect reports KillSwitchFailed while the rules and state file are up (fail closed; the menu offers Turn Off Kill Switch).
+  17. While the Helper is down the menu shows Helper not running and no Turn Off Kill Switch item; the rules stay until launchd restarts the Helper (which restores them) or the Mac reboots.
+  18. (dropped: UDP to the gateway passes on any port, so DTLS is not blocked)
+  19. UDP to the gateway addresses passes on every port (D23), so any app can send UDP to the VPN server outside the Tunnel.
+  20. ICMPv6 router/neighbour solicitation and advertisement pass on every non-tunnel interface (link-scoped; they carry no application data).
+  21. Uninstall runs pfctl only after launchd no longer lists the Helper (20 × 0.25 s); a bootout that does not finish exits 1 and leaves the rules and the state file for a rerun.
 
 ## 8b. Hostile shapes
 
@@ -133,7 +147,7 @@ rules the root Helper installs and removes. This settles the rest of spec gap 10
 
 - 006's command set gains `KillSwitchOff`; `Status` gains `kill_switch`; refusal table rows.
 - 010/014: reconnects and suspend run with the rules up; the gateway pass rule makes them work.
-- 002/029 uninstall paths flush the anchor (their closed delete lists gain the state file).
+- 002/029 uninstall paths unregister first, then flush the anchor (their closed delete lists gain the state file).
 - 001→026's `profiles.toml` chain: v5.
 - Register gap 10: kill switch part settled here (new command `KillSwitchOff`, fail closed).
 
@@ -164,7 +178,7 @@ rules the root Helper installs and removes. This settles the rest of spec gap 10
       `KillSwitchOff`.
 - [ ] Helper restart with / without state file; each Guard 2 state-file shape → fail closed.
 - [ ] `pfctl` argv fixed, rules on stdin (fake records them).
-- [ ] Uninstall/Remove flush the anchor and delete the state file.
+- [ ] Uninstall/Remove flush the anchor and delete the state file (after the Helper stops).
 - [ ] Real pf behaviour: QA steps (root and a real gateway).
 
 ## 14. Spec Reference Summaries (Pre-fetched)
