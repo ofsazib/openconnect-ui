@@ -75,6 +75,10 @@ pub struct TrayOptions {
     pub profiles_unreadable: bool,
     /// The Profile store for the Settings window's worker.
     pub profile_repo: Box<dyn crate::runtime::settings_worker::ProfileRepo>,
+    /// The app settings read at start (task 022).
+    pub app_settings: ocui_core::settings_model::AppSnapshot,
+    /// The app settings store for the Settings window's worker (task 022).
+    pub settings_repo: Box<dyn crate::runtime::settings_worker::SettingsRepo>,
     /// The log folder `View logs` opens.
     pub log_dir: Option<PathBuf>,
     /// The directory of the Reconnect policy's cancelled-drop marker (the Profile directory);
@@ -695,6 +699,8 @@ pub fn run(opts: TrayOptions) -> Result<u8> {
         profiles_unreadable: opts.profiles_unreadable,
         store,
         profile_repo: opts.profile_repo,
+        app_settings: opts.app_settings,
+        settings_repo: opts.settings_repo,
         login_item: Arc::new(crate::MacLoginItem),
         desktop: Box::new(desktop),
         sink: Arc::new(ProxySink(Mutex::new(proxy.clone()))),

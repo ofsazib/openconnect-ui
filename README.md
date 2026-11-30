@@ -89,6 +89,32 @@ not a regular file. After `brew upgrade openconnect`, run
 directory. `packaging/helper-install.sh --prefix <dir> --dry-run` shows what it would do without
 root.
 
+## Integration test (make it)
+
+`make it` drives the installed Helper, as the Agent would, against a throwaway ocserv in Docker:
+eight scenarios for connect, disconnect, reconnect with the Session cookie, a rejected cookie, a
+wrong password, a wrong pin, and Suspend / Kick (`crates/it/tests/scenarios.rs`). It is human-run
+and never part of `make check` (ADR 0003).
+
+Before it, have Docker Desktop running, run `make helper-install`, quit OpenConnect UI (its
+cookie keeper would store the test cookies in your Keychain) and have no Tunnel up. `make it`
+checks each of these and stops with exit 2, naming the fix, before any container starts. It asks
+for your password once with `sudo -v` (a second prompt only when the image build outlasts sudo's
+timeout): its one root step is `tests/it/kill-openconnect.sh`, which ends the Helper's openconnect
+with SIGKILL for the reconnect scenario.
+
+While it runs it touches: one utun interface and a `10.217.66.0/24` route (ocserv pushes no
+default route and no DNS, so your own traffic is unchanged), a container labelled `ocui-it=1` on
+`127.0.0.1:<random port>`, and the `ocui-it-ocserv:local` image, which stays cached. On exit
+(pass, failure, Ctrl-C) it ends sudo's timestamp (`sudo -k`, which also ends one your terminal
+held before the run), disconnects a Tunnel the run started, then removes the containers carrying
+that label and no others. If the run is killed outright (SIGKILL) or that disconnect
+fails, a test Tunnel can stay up: start OpenConnect UI and Disconnect, or run `make helper-install`.
+
+Exit codes: 0 every scenario passed; 1 a build, lint, unit test, image build, `docker run` (5
+ports tried) or scenario failed; 2 a usage error or a prerequisite; 130 / 143 interrupted. The
+fixture user lives in `tests/it/ocserv/it-user.env`, the one path gitleaks allows it at.
+
 ## Bundle, sign, notarize
 
 ```sh
@@ -126,7 +152,7 @@ measures 30 s + 60 s. Measure with no Tunnel up.
 
 `make help` lists them: `help`, `fmt`, `lint`, `typecheck`, `test`, `test-related`, `security`,
 `security-db`, `check`, `preflight`, `tools-up`, `tools-down`, `x`, `dev`, `host-tools`, `build`,
-`bundle`, `perf`, `sign`, `notarize`. `make check` (fmt check, clippy, cargo check on the host and for
+`bundle`, `perf`, `sign`, `notarize`, `helper-install`, `helper-uninstall`, `it`. `make check` (fmt check, clippy, cargo check on the host and for
 `x86_64-apple-darwin`, tests with coverage, security) must pass before every push.
 
 The Keychain adapter tests (`crates/agent/tests/keychain_*.rs`) create a throwaway keychain file in

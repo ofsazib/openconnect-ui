@@ -4,11 +4,13 @@
 # usage: bash scripts/app-security.sh run     offline: gitleaks (every commit + the working tree
 #                                             as git lists it, see worktree),
 #                                             cargo audit, cargo deny check, osv-scanner
-#                                             (Cargo.lock), semgrep (p/owasp-top-ten + p/rust)
+#                                             (each over Cargo.lock and crates/it/Cargo.lock,
+#                                             the make it client's own workspace, task 016),
+#                                             semgrep (p/owasp-top-ten + p/rust)
 #        bash scripts/app-security.sh fetch   network: the RustSec advisory database (for cargo
 #                                             audit and cargo deny), the osv-scanner offline
 #                                             database, the two semgrep rule packs, and every
-#                                             crate in Cargo.lock (cargo fetch, all targets)
+#                                             crate in both lock files (cargo fetch, all targets)
 #        bash scripts/app-security.sh worktree offline: gitleaks over a copy of the files
 #                                             git ls-files --cached --others --exclude-standard
 #                                             lists (tracked, and untracked not ignored)
@@ -38,6 +40,7 @@ fetch() {
 	fi
 	cargo deny --locked fetch db || return 1
 	cargo fetch --locked || return 1
+	cargo fetch --locked --manifest-path crates/it/Cargo.toml || return 1
 	osv-scanner scan source --lockfile Cargo.lock --offline-vulnerabilities --download-offline-databases >/dev/null
 	[ $? -le 1 ] || return 1
 	for pack in owasp-top-ten rust; do
@@ -75,8 +78,10 @@ run() {
 	gitleaks git --no-banner --redact --verbose --exit-code 1 . || failed+=("gitleaks (commits)")
 	worktree || failed+=("gitleaks (working tree)")
 	cargo audit --db "$ADVISORY" --no-fetch --deny warnings || failed+=("cargo audit")
+	cargo audit --db "$ADVISORY" --no-fetch --deny warnings --file crates/it/Cargo.lock || failed+=("cargo audit (crates/it)")
 	cargo deny --locked --offline check || failed+=("cargo deny")
-	osv-scanner scan source --lockfile Cargo.lock --offline-vulnerabilities || failed+=("osv-scanner")
+	cargo deny --manifest-path crates/it/Cargo.toml --locked --offline check || failed+=("cargo deny (crates/it)")
+	osv-scanner scan source --lockfile Cargo.lock --lockfile crates/it/Cargo.lock --offline-vulnerabilities || failed+=("osv-scanner")
 	semgrep scan --metrics=off --disable-version-check --error --quiet \
 		--config "$SEMGREP_DIR/owasp-top-ten.yml" --config "$SEMGREP_DIR/rust.yml" . || failed+=("semgrep")
 	if [ ${#failed[@]} -gt 0 ]; then

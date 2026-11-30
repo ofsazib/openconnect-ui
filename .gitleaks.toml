@@ -1,8 +1,8 @@
 # gitleaks with its default rules. Paths skipped (closed list): build output and the security
-# databases `make security-db` fetches; both are git-ignored.
+# databases `make security-db` fetches (both git-ignored), and the committed make it fixture tests/it/ocserv/it-user.env.
 [extend]
 useDefault = true
 
 [allowlist]
-description = "build output and fetched databases"
-paths = ['''^target/''', '''^\.security-db/''']
+description = "build output, fetched databases, the make it fixture user (task 016)"
+paths = ['''^target/''', '''^\.security-db/''', '''^tests/it/ocserv/it-user\.env$''']

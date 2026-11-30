@@ -8,3 +8,4 @@ pr:
 | 1     | task-reviewer         | Opus  | plan                                                    | FAIL              | 79,726  | 14        | 3m 34s   |
 | 1     | task-implementer      | Opus  | plan fix (resumed; figures cumulative with the refresh) | plan              | 206,185 | 76        | 14m 54s  |
 | 1     | task-reviewer         | Opus  | plan (re-check, resumed; figures cumulative)            | PASS (with edits) | 129,071 | 11        | 1m 41s   |
+| 1     | task-implementer | Opus  | build (resumed; figures cumulative) | partial (origin/dev moved) | 494,216 | 199 | 49m 44s |

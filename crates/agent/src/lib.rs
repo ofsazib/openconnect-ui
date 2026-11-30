@@ -3,17 +3,20 @@
 //! from `ocui_core::ui_model`, and opens the Settings window and the password prompt: egui on
 //! the same loop, tasks 011 and 012) and
 //! its Helper client and Reconnect policy driver (on the tokio runtime, off the main thread), the
-//! opening of its Profile store, its Keychain adapter ([`KeychainStore`]), and its login-item
-//! adapter ([`MacLoginItem`], which allows unsafe — ADR 0006), and its sleep/wake and network
-//! monitors ([`MacPowerMonitor`], which allows unsafe — ADR 0007; [`MacNetworkMonitor`]; task 014),
-//! and its notification adapter ([`MacNotifier`], task 015), and its SSO sign-in launcher
-//! ([`PinnedLauncher`], task 020), and its interface counter reader ([`MacInterfaceTable`],
-//! which allows unsafe — ADR 0009) and time-zone adapter ([`MacLocalZone`]; task 027).
+//! opening of its Profile store and app settings file, its Keychain adapter ([`KeychainStore`]),
+//! and its login-item adapter ([`MacLoginItem`], which allows unsafe — ADR 0006), and its
+//! sleep/wake and network monitors ([`MacPowerMonitor`], which allows unsafe — ADR 0007;
+//! [`MacNetworkMonitor`]; task 014), and its notification adapter ([`MacNotifier`], task 015),
+//! and its SSO sign-in launcher ([`PinnedLauncher`], task 020), and its interface counter reader
+//! ([`MacInterfaceTable`], which allows unsafe — ADR 0009) and time-zone adapter
+//! ([`MacLocalZone`]; task 027).
 //!
 //! The crate's lint level for `unsafe_code` is `deny` (its own lint table); every module below
 //! forbids it except `platform`, which forbids it in every submodule except `login_item`,
 //! `power` and `ifstats` (ADR 0009).
 
+#[forbid(unsafe_code)]
+pub mod app_settings;
 #[forbid(unsafe_code)]
 pub mod cli;
 #[cfg(feature = "perf-selftest")]

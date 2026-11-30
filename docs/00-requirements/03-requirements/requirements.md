@@ -114,7 +114,7 @@ item n of its _Features_ list.
 | NFR-PERF-001 | Idle Agent under 30 MB RSS and ~0 % CPU                                                                                                                                                           | §Non-functional       | p01-mvp               | 017               | Planned     |
 | NFR-PKG-001  | `.app` bundle with the embedded Helper and its LaunchDaemon plist; Developer ID signing and notarization for release builds                                                                       | §Non-functional       | p03-hardening-release | 028, 029          | Planned     |
 | NFR-TEST-001 | Gate: `cargo fmt`, `cargo clippy -D warnings`, `cargo test`, `cargo deny`, run natively on macOS; `core` stays platform-neutral so most logic is tested off macOS                                 | §Build and test       | p00-foundation        | 000.01, 000.01.01 | Implemented |
-| NFR-TEST-002 | Integration test against a local `ocserv` (Docker) for connect, reconnect and Session cookie reuse, as a separate `make` target outside `check`                                                   | §Build and test       | p01-mvp               | 016               | Planned     |
+| NFR-TEST-002 | Integration test against a local `ocserv` (Docker) for connect, reconnect and Session cookie reuse, as a separate `make` target outside `check`                                                   | §Build and test       | p01-mvp               | 016               | Implemented |
 
 ## Foundation
 
@@ -149,7 +149,7 @@ item n of its _Features_ list.
 | FR-AUTH-001 | Prompt for an OTP; optionally store a TOTP secret in the Keychain and use `--token-mode=totp` | §F9  | p02-auth-automation | 018, 019 | Implemented |
 | FR-AUTH-002 | SAML/SSO login through `--external-browser` for gateways that need web login                  | §F10 | p02-auth-automation | 020      | Implemented |
 | FR-AUTO-001 | Launch at login (`SMAppService.mainApp`)                                                      | §F11 | p02-auth-automation | 021      | Implemented |
-| FR-AUTO-002 | Connect on launch, per Profile                                                                | §F11 | p02-auth-automation | 022      | Planned     |
+| FR-AUTO-002 | Connect on launch, per Profile                                                                | §F11 | p02-auth-automation | 022      | Implemented |
 | FR-AUTO-003 | Trusted networks: no auto-connect (or disconnect) on listed SSIDs                             | §F12 | p02-auth-automation | 023      | Planned     |
 | FR-AUTO-004 | Global hotkey toggles the default Profile                                                     | §F15 | p02-auth-automation | 022, 024 | Planned     |
 | FR-NET-001  | Per-Profile vpnc-script path (e.g. `vpn-slice`) and extra routes                              | §F13 | p02-auth-automation | 025      | Implemented |

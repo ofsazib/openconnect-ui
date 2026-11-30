@@ -324,3 +324,30 @@ pub fn login_item_error_text(e: LoginItemError) -> String {
 pub fn unknown_status_text(u: UnknownStatus) -> String {
     format!("Open at login status not recognised (code {})", u.0)
 }
+
+/// The Connect on launch checkbox's label (task 022).
+pub const CONNECT_ON_LAUNCH: &str = "Connect on launch";
+/// The editor's button that makes the selected Profile the Default Profile.
+pub const MAKE_DEFAULT: &str = "Make Default";
+/// The Default Profile's mark on its list row.
+pub const DEFAULT_MARK: &str = "★";
+/// The mark's accessible label.
+pub const DEFAULT_LABEL: &str = "default";
+
+/// The note under the Connect on launch checkbox: `Connects <name> when the app starts`.
+#[must_use]
+pub fn connects_on_launch(name: &str) -> String {
+    format!("Connects {name} when the app starts")
+}
+
+/// The General section's error while `settings.toml` can't be read.
+#[must_use]
+pub fn settings_unreadable(e: &crate::settings::SettingsLoadError) -> String {
+    format!("Settings not changed: {e}")
+}
+
+/// The General section's error after a refused or failed settings write.
+#[must_use]
+pub fn settings_not_saved(e: super::launch::AppJobError) -> String {
+    format!("Settings not saved: {e}")
+}

@@ -76,6 +76,19 @@
 //! login-item-worker thread, separate from the Settings worker; results come back as
 //! `UiMsg::LoginItemDone` and are dropped when no Settings window is open (task 021).
 //!
+//! Task 022: the controller holds the app settings ([`AppSnapshot`], from start-up, then from
+//! each `UiMsg::AppSettingsDone`), marks the Default Profile in the menu and passes each snapshot
+//! to the open Settings window (and the current one to a window it opens); the window's
+//! `SettingsEffect::App` jobs go to the Settings worker. It owns the [`LaunchRule`], built from
+//! the start-up settings and Profiles: every handled message first ticks it with that message's
+//! `now`; the first `StateChanged` goes to it before the Reconnect policy driver; the driver's
+//! `UiMsg::FirstStateTaken` gives its verdict. On `Connect(p)` the controller re-checks that `p`
+//! is still listed and is still the Default Profile with Connect on launch on (else
+//! `settings_changed`), then runs `UiModel::on_launch_connect` — the menu's own Connect path —
+//! and logs `launch_connect` with the Profile id, or `launch_connect_skipped` with
+//! `reason=not_idle` when the menu returns no effect. Every skip of the rule logs one
+//! `launch_connect_skipped` line with its reason tag.
+//!
 //! It also owns the one-time code dialog's state (task 018): `UiMsg::OtpRequested` opens it (or
 //! reuses the open one), and, when [`Desktop::app_in_front`] is `false`, first posts the
 //! `Code needed for <name>` notice through the gate; its `Send` runs `otp_task` on the runtime (never on the main thread); its
@@ -103,9 +116,10 @@ use anyhow::{Context, Result};
 use ocui_core::credentials::CredentialStore;
 use ocui_core::history::{Tracker, TrackerEffect, UserStep};
 use ocui_core::ipc::{OtpLabel, SocketPath, TunnelState};
+use ocui_core::launch::{Decision, LaunchRule, Skip};
 use ocui_core::login_item::LoginItem;
 use ocui_core::notify::{
-    AuthAnswer, Event as NoticeEvent, Gate, GateEffect, Notifier, refused_connect,
+    AuthAnswer, Event as NoticeEvent, Gate, GateEffect, Notice, Notifier, refused_connect,
 };
 use ocui_core::otp_auto::{AutoEffect, AutoOtp, TotpOutcome};
 use ocui_core::otp_prompt::{OtpEffect, OtpOutcome, OtpState, OtpView};
@@ -113,8 +127,8 @@ use ocui_core::password_prompt::{PromptEffect, PromptState, PromptView};
 use ocui_core::profile::{Auth, ConnectKind, Profile, ProfileId, SsoProfile, connect_kind};
 use ocui_core::reconnect::RandomSource;
 use ocui_core::settings_model::{
-    FormEdit, HistoryMsg, ImportMsg, Job, JobResult, Outcome, Secret, SettingsEffect, SettingsMsg,
-    SettingsState, SettingsView,
+    AppSnapshot, FormEdit, HistoryMsg, ImportMsg, Job, JobResult, Outcome, Secret, SettingsEffect,
+    SettingsMsg, SettingsState, SettingsView,
 };
 use ocui_core::trust_model::{
     MismatchChoice, PinResult, Route, TrustEffect, TrustInput, TrustModel, TrustView, route,
@@ -137,7 +151,7 @@ use crate::runtime::probe::{ProbeOutcome, probe_task};
 use crate::runtime::reconnect::{
     Clock, DriverDeps, DriverMsg, DriverSender, UserStepMsg, reconnect_driver, render_notice,
 };
-use crate::runtime::settings_worker::{ProfileRepo, SettingsWorker};
+use crate::runtime::settings_worker::{ProfileRepo, SettingsRepo, SettingsWorker};
 use crate::runtime::sso::{KillCell, Launcher, SignInDeps, sso_task};
 use crate::runtime::system::{MonitorGuard, SystemMonitor, SystemSink};
 use crate::runtime::totp::{TotpClock, TotpJob, totp_task};
@@ -201,6 +215,10 @@ pub struct ControllerDeps<C: Clock> {
     pub store: Arc<dyn CredentialStore>,
     /// The Profile store, moved to the Settings worker thread.
     pub profile_repo: Box<dyn ProfileRepo>,
+    /// The app settings read at start (task 022).
+    pub app_settings: AppSnapshot,
+    /// The app settings store, moved to the Settings worker thread (task 022).
+    pub settings_repo: Box<dyn SettingsRepo>,
     /// The app's login item, moved to the login-item worker thread (task 021).
     pub login_item: Arc<dyn LoginItem>,
     /// The main-thread OS side.
@@ -276,6 +294,8 @@ pub struct Controller {
     login_worker: Option<LoginItemWorker>,
     window_wish: WindowWish,
     last_active: Option<ProfileId>,
+    app: AppSnapshot,
+    launch: LaunchRule,
     trust: TrustModel,
     trust_wish: WindowWish,
     trust_shown: bool,
@@ -305,6 +325,41 @@ fn spawn_history(deps: HistoryDeps, sink: &Arc<dyn UiSink>) -> Result<HistoryWor
     Ok(history)
 }
 
+/// Starts each monitor with a sink to the driver; one that fails to start logs
+/// `system_monitor_failed` with its name and is left out.
+fn start_monitors(
+    monitors: Vec<Box<dyn SystemMonitor>>,
+    driver_tx: &DriverSender,
+) -> Vec<Box<dyn MonitorGuard>> {
+    let mut guards = Vec::new();
+    for monitor in monitors {
+        match monitor.start(SystemSink::new(driver_tx.clone())) {
+            Ok(guard) => guards.push(guard),
+            Err(e) => tracing::warn!(
+                event = "system_monitor_failed",
+                monitor = monitor.name(),
+                error = %e
+            ),
+        }
+    }
+    guards
+}
+
+/// The launch rule over the settings and Profiles read at start (task 022); a skip at once is
+/// logged.
+fn launch_rule(app: &AppSnapshot, profiles: &[Profile], now: Instant) -> LaunchRule {
+    let (launch, skip) = LaunchRule::new(app.settings, profiles.iter().map(Profile::id), now);
+    if let Some(skip) = skip {
+        log_skip(skip);
+    }
+    launch
+}
+
+/// Logs a launch rule's skip (one `launch_connect_skipped` line with its reason tag).
+fn log_skip(skip: Skip) {
+    tracing::info!(event = "launch_connect_skipped", reason = skip.tag());
+}
+
 /// The current Unix time in seconds (0 before the epoch).
 #[must_use]
 pub fn wall_now() -> u64 {
@@ -329,6 +384,7 @@ impl Controller {
             .context("cannot start the cookie keeper")?;
         let worker = SettingsWorker::spawn(
             deps.profile_repo,
+            deps.settings_repo,
             Arc::clone(&deps.store),
             Arc::clone(&deps.sink),
         )
@@ -369,21 +425,14 @@ impl Controller {
                 driver_tx.clone(),
             ),
         );
-        let mut monitors = Vec::new();
-        for monitor in deps.monitors {
-            match monitor.start(SystemSink::new(driver_tx.clone())) {
-                Ok(guard) => monitors.push(guard),
-                Err(e) => tracing::warn!(
-                    event = "system_monitor_failed",
-                    monitor = monitor.name(),
-                    error = %e
-                ),
-            }
-        }
+        let monitors = start_monitors(deps.monitors, &driver_tx);
         let entries = deps.profiles.iter().map(ProfileEntry::of).collect();
+        let mut model = UiModel::new(entries, deps.profiles_unreadable, deps.now);
+        model.set_default(deps.app_settings.settings.default_profile());
+        let launch = launch_rule(&deps.app_settings, &deps.profiles, deps.now);
         Ok(Self {
             history: Some(spawn_history(deps.history, &deps.sink)?),
-            model: UiModel::new(entries, deps.profiles_unreadable, deps.now),
+            model,
             profiles: deps.profiles,
             runtime: Some(runtime),
             socket: deps.socket,
@@ -401,6 +450,8 @@ impl Controller {
             login_worker: Some(login_worker),
             window_wish: WindowWish::None,
             last_active: None,
+            app: deps.app_settings,
+            launch,
             trust: TrustModel::new(),
             trust_wish: WindowWish::None,
             trust_shown: false,
@@ -436,9 +487,11 @@ impl Controller {
     /// The next time the event loop must wake up.
     #[must_use]
     pub fn next_deadline(&self, now: Instant) -> Option<Instant> {
+        let launch = self.launch.deadline().filter(|d| *d > now);
         [
             self.model.next_deadline(now),
             self.otp.next_deadline(now),
+            launch,
             self.tracker.next_poll(),
         ]
         .into_iter()
@@ -446,9 +499,73 @@ impl Controller {
         .min()
     }
 
+    /// The app settings the controller holds (task 022).
+    #[must_use]
+    pub const fn app_settings(&self) -> &AppSnapshot {
+        &self.app
+    }
+
+    /// Logs a launch decision that is a skip; returns the Profile of a `Connect`.
+    fn launch_decided(decision: Decision) -> Option<ProfileId> {
+        match decision {
+            Decision::Connect(p) => Some(p),
+            Decision::Skip(skip) => {
+                log_skip(skip);
+                None
+            }
+            Decision::Nothing => None,
+        }
+    }
+
+    /// The launch rule's `Connect(p)`: re-checked against the current settings and Profiles,
+    /// then the menu's Connect path (module docs).
+    fn launch_connect(&mut self, p: ProfileId, now: Instant) -> Vec<Effect> {
+        let still = self
+            .app
+            .settings
+            .resolved(self.profiles.iter().map(Profile::id))
+            .is_some_and(|d| d.profile() == p && d.connect_on_launch());
+        if !still {
+            log_skip(Skip::SettingsChanged);
+            return Vec::new();
+        }
+        let effects = self.model.on_launch_connect(p, now);
+        if effects.is_empty() {
+            log_skip(Skip::NotIdle);
+        } else {
+            tracing::info!(event = "launch_connect", profile_id = %p);
+        }
+        effects
+    }
+
+    /// A notice from a worker (task 015) goes to the notification gate; no menu effect.
+    fn on_notice(&mut self, notice: Notice) -> Vec<Effect> {
+        let fx = self.gate.on_notice(notice);
+        self.run_gate(fx);
+        Vec::new()
+    }
+
+    /// The driver took the first state (task 022): the launch rule's verdict, and its `Connect`.
+    fn on_first_taken(&mut self, policy_active: bool, now: Instant) -> Vec<Effect> {
+        match Self::launch_decided(self.launch.on_policy(policy_active)) {
+            Some(p) => self.launch_connect(p, now),
+            None => Vec::new(),
+        }
+    }
+
+    /// The app settings after a job (task 022): the menu's `★`, the held copy and the window.
+    /// Returns no menu effect.
+    fn on_app_settings(&mut self, snapshot: Box<AppSnapshot>) -> Vec<Effect> {
+        self.model.set_default(snapshot.settings.default_profile());
+        self.app = (*snapshot).clone();
+        self.settings_update(SettingsMsg::App(snapshot));
+        Vec::new()
+    }
+
     /// Applies `msg` and runs its effects; never blocks (the Quit question is modal).
     #[allow(clippy::too_many_lines, reason = "one arm per `UiMsg` variant")]
     pub fn handle(&mut self, msg: UiMsg, now: Instant, wall_now: u64) -> Control {
+        let _ = Self::launch_decided(self.launch.on_tick(now));
         let effects = match msg {
             UiMsg::Menu(id) => match MenuId::parse(&id) {
                 Some(id) => self.model.on_click(id, now),
@@ -459,11 +576,7 @@ impl Controller {
                 self.on_click_outcome(click, probe_ended(&outcome));
                 self.on_probe_done(click, outcome, now)
             }
-            UiMsg::Notice(notice) => {
-                let fx = self.gate.on_notice(notice);
-                self.run_gate(fx);
-                Vec::new()
-            }
+            UiMsg::Notice(notice) => self.on_notice(notice),
             UiMsg::NoticeAuth(answer) => {
                 let fx = self.gate.on_answer(answer);
                 self.run_gate(fx);
@@ -533,6 +646,8 @@ impl Controller {
                 self.settings_update(SettingsMsg::LoginItemDone(result));
                 Vec::new()
             }
+            UiMsg::FirstStateTaken { policy_active } => self.on_first_taken(policy_active, now),
+            UiMsg::AppSettingsDone(snapshot) => self.on_app_settings(snapshot),
             UiMsg::OtpRequested { profile_id, label } => {
                 self.on_otp_request(profile_id, label, now)
             }
@@ -570,6 +685,9 @@ impl Controller {
         self.seen_state = true;
         let fx = self.tracker.on_state(&state, first, now, wall_now);
         self.run_tracker(fx, wall_now);
+        if first {
+            let _ = Self::launch_decided(self.launch.on_first_state(&state, now));
+        }
         self.drive(DriverMsg::State {
             state: state.clone(),
             first,
@@ -842,6 +960,7 @@ impl Controller {
             let (state, effects) = SettingsState::new(self.profiles.clone(), active);
             self.last_active = active;
             self.settings = Some(state);
+            self.settings_update(SettingsMsg::App(Box::new(self.app.clone())));
             self.run_settings(effects);
         }
         if self.settings.is_some() {
@@ -872,6 +991,12 @@ impl Controller {
                 SettingsEffect::ChooseFile => {
                     let chosen = self.desktop.choose_xml_file();
                     self.settings_update(SettingsMsg::Import(ImportMsg::FileChosen(chosen)));
+                }
+                SettingsEffect::App(job) => {
+                    let sent = self.worker.as_ref().is_some_and(|w| w.send_app(job));
+                    if !sent {
+                        tracing::error!(event = "settings_worker_gone");
+                    }
                 }
                 SettingsEffect::LoginItem(req) => {
                     let sent = self.login_worker.as_ref().is_some_and(|w| w.send(req));

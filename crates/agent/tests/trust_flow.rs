@@ -167,6 +167,13 @@ fn harness_auth(seed: &[(&str, &str, Option<&str>)], auth: &str) -> (H, Vec<Prof
         profiles_unreadable: false,
         store: creds.clone(),
         profile_repo: Box::new(repo),
+        app_settings: ocui_core::settings_model::AppSnapshot::of(
+            ocui_core::settings::AppSettings::default(),
+            None,
+        ),
+        settings_repo: Box::new(agent::runtime::settings_worker::UnavailableSettingsRepo(
+            std::io::ErrorKind::NotFound,
+        )),
         login_item: FakeLoginItem::new(0),
         desktop: Box::new(desktop.clone()),
         sink: Arc::new(ChanSink(Mutex::new(tx))),
@@ -197,6 +204,9 @@ fn harness_auth(seed: &[(&str, &str, Option<&str>)], auth: &str) -> (H, Vec<Prof
         launcher: fake_launcher,
     };
     h.pump_until(|m| matches!(m, UiMsg::State(_)));
+    // The driver's one report on the first state (task 022) comes after it; taking it here keeps
+    // the messages each test then waits for in a fixed order.
+    h.pump_until(|m| matches!(m, UiMsg::FirstStateTaken { .. }));
     (h, ids)
 }
 
