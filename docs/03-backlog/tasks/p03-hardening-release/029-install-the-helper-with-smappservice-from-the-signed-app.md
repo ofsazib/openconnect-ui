@@ -6,7 +6,7 @@ priority: P3
 status: Ready
 epic: Kill switch, import, signed and notarized releases
 parent:
-depends_on: [030, 031]
+depends_on: [030, 031, 030.01]
 spec_refs: [docs/00-requirements/01-interface-specs/openconnect-ui-requirements-v1.md, docs/01-technical-specs/01-architecture/openconnect-ui-technical-specification-v01.md] # spec §Architecture (Helper installed once via SMAppService), §Non-functional (Security, Packaging); app.md _Privileged helper and IPC_; ADR 0001
 adr_refs: [0001]
 fr_refs: [NFR-PKG-001, NFR-ARCH-001, NFR-SEC-002]
