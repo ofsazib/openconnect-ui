@@ -16,8 +16,9 @@
 //! newtypes, derives both traits, carries only allow-listed serde attributes (`tag = "type"`,
 //! `deny_unknown_fields`; `try_from`/`into = "String"` on the newtypes) and declares exactly the
 //! variants serde lists, and no serde impl here is hand-written (T-SC3, T-SC7). Not checked
-//! (Known limit 14): the value of a field whose type lives outside this file and serializes as a
-//! string or number (`ProfileId`, `IpAddr`).
+//! (Known limit 14): values (a name, reason text, host, id, address or version is data, not a
+//! key), and the source of a type outside this file that serializes as a string or number
+//! (`ProfileId`, `IpAddr`).
 
 pub mod install;
 pub mod session;

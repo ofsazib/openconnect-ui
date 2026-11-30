@@ -37,9 +37,10 @@
 //! 4. The JSON of every sample has only keys in [`ALLOWED_KEYS`].
 //!
 //! Threat line: a new variant, field or nested type of a control message that carries a secret.
-//! Not covered (Known limit 14): a type outside `control/mod.rs` that a control message holds and
-//! that serializes as a string or number without a named serde call (`ProfileId`, `IpAddr`
-//! today): its value is data, not a key, and is not checked. The row paths come from
+//! Not covered (Known limit 14): values. A string or number a message holds (a `ControlName`,
+//! `ReasonText` or `HostText`, a `ProfileId`, an `IpAddr`, a version) is data, not a key, and is
+//! not checked; a type outside `control/mod.rs` that serializes as one without a named serde call
+//! (`ProfileId`, `IpAddr` today) is not parsed. The row paths come from
 //! `std::any::type_name`, whose format Rust does not promise to keep: a format that no longer
 //! names the module path leaves the rows unresolved in [`sources`], so the check fails.
 
