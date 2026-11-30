@@ -14,7 +14,7 @@ a separate program), all outside app.md's licence allow-list.
 ## Decision
 
 Ship them as unmodified Homebrew builds, each a separate dynamically linked file in
-`Contents/Helpers/openconnect/` (only install names rewritten to `@loader_path`), never statically
+`Contents/Helpers/openconnect/` (only install names and load commands rewritten to `@loader_path`, and each file re-signed ad-hoc), never statically
 linked into our binaries. `packaging/bundled-licences.txt` is the closed map of accepted licence
 expressions (the copy step fails on any other); `Contents/Resources/THIRD-PARTY.md` lists every
 file with version, licence and source archive, says how to replace a library, and carries a

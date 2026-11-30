@@ -12,3 +12,5 @@ pr:
 | 1     | task-implementer            | Opus  | build           | blocked | 274,093 | 8         | 1m 42s   |
 | 1     | task-implementer            | Opus  | build           | green   | 544,225 | 230       | 62m 54s  |
 | 1     | general-purpose (doc fixes) | Opus  | docs            | done    | 99,961  | 32        | 2m 35s   |
+| 1     | task-reviewer               | Opus  | security        | FAIL    | 123,886 | 42        | 6m 09s   |
+| 1     | task-reviewer               | Opus  | normal          | FAIL    | 245,632 | 68        | 11m 12s  |
