@@ -1,11 +1,12 @@
 pr:
 
-| Round | Agent            | Model | Mode            | Result | Tokens  | Tool uses | Duration |
-| ----- | ---------------- | ----- | --------------- | ------ | ------- | --------- | -------- |
-| 1     | task-implementer | Opus  | build           | plan   | 181,633 | 41        | 12m 21s  |
-| 1     | task-reviewer    | Opus  | plan            | FAIL   | 82,005  | 14        | 4m 28s   |
-| 1     | task-implementer | Opus  | build           | plan   | 214,362 | 16        | 2m 47s   |
-| 1     | task-implementer | Opus  | build (re-plan) | plan   | 220,959 | 62        | 80m 54s  |
-| 1     | task-reviewer    | Opus  | plan            | FAIL   | 96,207  | 17        | 5m 39s   |
-| 1     | task-implementer | Opus  | build (re-plan) | plan   | 257,536 | 13        | 3m 07s   |
-| 1     | task-reviewer    | Opus  | plan            | PASS   | 129,857 | 28        | 11m 06s  |
+| Round | Agent            | Model | Mode            | Result  | Tokens  | Tool uses | Duration |
+| ----- | ---------------- | ----- | --------------- | ------- | ------- | --------- | -------- |
+| 1     | task-implementer | Opus  | build           | plan    | 181,633 | 41        | 12m 21s  |
+| 1     | task-reviewer    | Opus  | plan            | FAIL    | 82,005  | 14        | 4m 28s   |
+| 1     | task-implementer | Opus  | build           | plan    | 214,362 | 16        | 2m 47s   |
+| 1     | task-implementer | Opus  | build (re-plan) | plan    | 220,959 | 62        | 80m 54s  |
+| 1     | task-reviewer    | Opus  | plan            | FAIL    | 96,207  | 17        | 5m 39s   |
+| 1     | task-implementer | Opus  | build (re-plan) | plan    | 257,536 | 13        | 3m 07s   |
+| 1     | task-reviewer    | Opus  | plan            | PASS    | 129,857 | 28        | 11m 06s  |
+| 1     | task-implementer | Opus  | build           | blocked | pending | pending   | pending  |

@@ -3,7 +3,7 @@ task: 031
 title: "[Desktop] Bundle openconnect and its libraries in the app; the Helper runs only a root-owned copy checked against a hash manifest"
 type: Story
 priority: P3
-status: In Progress
+status: Blocked
 epic: Kill switch, import, signed and notarized releases
 parent:
 depends_on: [028, 030]
