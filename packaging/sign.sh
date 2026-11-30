@@ -11,8 +11,9 @@
 # symlinks, Mach-O files, #! scripts and data files without an execute bit pass; a nested bundle,
 # an executable of unknown kind, a special file or an entry outside Contents is refused, exit 1,
 # before anything is signed); sign each Mach-O and script except the main executable with
-# `--force --options runtime` (Contents/MacOS/helper with packaging/helper.entitlements, the others
-# with none); Contents/MacOS/helper with `--identifier <bundle id>.helper` and Contents/MacOS/ocui
+# `--force --options runtime` (Contents/MacOS/helper with packaging/helper.entitlements,
+# Contents/Helpers/openconnect/bin/openconnect with packaging/openconnect.entitlements (task 031,
+# ADR 0015), the others with none); Contents/MacOS/helper with `--identifier <bundle id>.helper` and Contents/MacOS/ocui
 # with `--identifier <bundle id>.cli` (a closed map, task 030; other code keeps codesign's default); refuse (exit 1, naming it) one that `codesign --verify --strict` then finds unsigned;
 # sign the app with packaging/agent.entitlements; `codesign --verify --strict --deep` it.
 # Exit: 0 signed; 1 refused or a codesign failure; 2 usage.
@@ -88,6 +89,9 @@ for rel in ${CODE_FILES[@]+"${CODE_FILES[@]}"}; do
 		identifier=(--identifier "$bundle_id.helper")
 		;;
 	Contents/MacOS/ocui) identifier=(--identifier "$bundle_id.cli") ;;
+	Contents/Helpers/openconnect/bin/openconnect)
+		entitlements=(--entitlements "$PACKAGING_DIR/openconnect.entitlements")
+		;;
 	esac
 	codesign --force --options runtime ${entitlements[@]+"${entitlements[@]}"} ${identifier[@]+"${identifier[@]}"} "${identity[@]}" "$app/$rel"
 	nested+=("$rel")

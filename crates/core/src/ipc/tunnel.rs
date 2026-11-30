@@ -214,11 +214,14 @@ pub enum SuspendHow {
     Killed,
 }
 
-/// Why `verify()` refused the pinned openconnect: the kind only (closed list).
+/// Why `verify()` refused the openconnect copy: the kind only (closed list).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum UnavailableReason {
-    /// A pinned file or its directory failed the pin rule.
-    Pin,
+    /// The copy failed the copy check (task 031): a directory, the manifest or a listed file
+    /// failed its owner, mode, kind or hash rule, or an unlisted entry is there.
+    CopyInvalid,
+    /// The copy check did not finish within 5 s, or 4 earlier checks are still stalled (task 031).
+    CopyCheckTimeout,
     /// `--version` could not start.
     VersionSpawn,
     /// `--version` ran past its deadline.
@@ -240,7 +243,7 @@ pub enum TunnelError {
     /// No Tunnel runs.
     #[error("not connected")]
     NotConnected,
-    /// The pinned openconnect failed `verify()`.
+    /// The openconnect copy failed `verify()`.
     #[error("openconnect unavailable ({reason:?})")]
     OpenconnectUnavailable {
         /// The kind of refusal.

@@ -1,6 +1,8 @@
-//! The SSO sign-in process (task 020): [`PinnedLauncher`] checks the pinned openconnect copy
-//! with the Helper's pin rule (`ocui_core::openconnect::check_pinned_path`, the ACL read through
-//! `exacl`) and spawns it as the user.
+//! The SSO sign-in process (task 020): [`PinnedLauncher`] checks the root-owned copy's
+//! `bin/openconnect` (task 031) and its directory `bin/` with the pin rule
+//! (`ocui_core::openconnect::check_pinned_path`, the ACL read through `exacl`) and spawns it as
+//! the user. The Helper's manifest check is not run here: the Agent runs it as the user (task
+//! 031 Known limit 10).
 //!
 //! The spawn: `tokio::process::Command` on the checked path (no shell), the 8 `AuthArgs` tokens,
 //! an empty environment plus `PATH=/usr/bin:/bin:/usr/sbin:/sbin`, working directory `/`, stdin
@@ -28,8 +30,8 @@ pub struct PinnedLauncher {
 }
 
 impl PinnedLauncher {
-    /// The production copy: `/Library/PrivilegedHelperTools/<bundle id>.openconnect`, owner
-    /// root.
+    /// The production copy: `/Library/PrivilegedHelperTools/<bundle id>/openconnect/bin/openconnect`
+    /// ([`paths::OPENCONNECT`]), owner root.
     #[must_use]
     pub fn production() -> Self {
         Self {
@@ -38,11 +40,12 @@ impl PinnedLauncher {
         }
     }
 
-    /// `<dir>/openconnect` with `owner` as the required owner (tests only).
+    /// `<dir>/bin/openconnect` (a copy root's layout) with `owner` as the required owner (tests
+    /// only).
     #[cfg(test)]
     pub(crate) fn in_dir(dir: &Path, owner: u32) -> Self {
         Self {
-            path: dir.join("openconnect"),
+            path: dir.join("bin").join("openconnect"),
             owner,
         }
     }

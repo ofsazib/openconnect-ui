@@ -212,7 +212,39 @@ int main(int argc, char **argv) {
 pub const LOCATION_TEXT: &str =
     "OpenConnect UI reads the Wi-Fi network name to recognise your trusted networks.";
 
-/// Builds a complete bundle in `dir`; `edit` changes it before the ad-hoc signature (when `sign`).
+/// The bundled openconnect tree's files (task 031), relative to the app.
+pub const BUNDLED_OC: [&str; 3] = [
+    "Contents/Helpers/openconnect/bin/openconnect",
+    "Contents/Helpers/openconnect/etc/vpnc-script",
+    "Contents/Helpers/openconnect/etc/vpnc-wrapper",
+];
+
+/// Puts a minimal bundled openconnect tree (task 031) in an (unsigned) app: `bin/openconnect` (a
+/// universal Mach-O loading only system libraries), the two `#!` scripts under `etc/`, an empty
+/// `lib/`, and `Contents/Resources/THIRD-PARTY.md` with the written offer and one row per file.
+pub fn add_bundled_openconnect(app: &Path) {
+    let tree = app.join("Contents/Helpers/openconnect");
+    for d in ["bin", "etc", "lib"] {
+        fs::create_dir_all(tree.join(d)).unwrap();
+    }
+    let bin = tree.join("bin/openconnect");
+    fs::copy(macho(Macho::Universal13), &bin).unwrap();
+    fs::set_permissions(&bin, fs::Permissions::from_mode(0o755)).unwrap();
+    for name in ["vpnc-script", "vpnc-wrapper"] {
+        let f = tree.join("etc").join(name);
+        fs::write(&f, "#!/bin/sh\nexit 0\n").unwrap();
+        fs::set_permissions(&f, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    fs::create_dir_all(app.join("Contents/Resources")).unwrap();
+    fs::write(
+        app.join("Contents/Resources/THIRD-PARTY.md"),
+        "# Third-party software\n\n## Written offer\n\nAsk.\n\n| File | Component | Version | Licence | Source |\n| --- | --- | --- | --- | --- |\n| bin/openconnect | openconnect | 9.21 | LGPL-2.1-only | https://example.invalid/oc |\n| etc/vpnc-script | vpnc-script | r | GPL-2.0-or-later | https://example.invalid/vs |\n| etc/vpnc-wrapper | openconnect-ui | 0 | MIT | https://example.invalid/ui |\n",
+    )
+    .unwrap();
+}
+
+/// Builds a complete bundle in `dir` (with the bundled openconnect of
+/// [`add_bundled_openconnect`]); `edit` changes it before the ad-hoc signature (when `sign`).
 pub fn bundle(dir: &Path, edit: impl FnOnce(&Path), sign: bool) -> PathBuf {
     let app = dir.join("Test.app");
     let macos = app.join("Contents/MacOS");
@@ -244,8 +276,24 @@ pub fn bundle(dir: &Path, edit: impl FnOnce(&Path), sign: bool) -> PathBuf {
     ] {
         sh("plutil", &["-insert", key, kind, value, p]);
     }
+    add_bundled_openconnect(&app);
     edit(&app);
     if sign {
+        for rel in BUNDLED_OC {
+            let f = app.join(rel);
+            if f.is_file() {
+                sh(
+                    "codesign",
+                    &[
+                        "--force",
+                        "--sign",
+                        "-",
+                        "--timestamp=none",
+                        f.to_str().unwrap(),
+                    ],
+                );
+            }
+        }
         sh(
             "codesign",
             &[
@@ -304,7 +352,8 @@ pub fn spaced_dir() -> tempfile::TempDir {
 /// - signing (`--sign X`): `X` other than `-` becomes `-`, `--timestamp` becomes
 ///   `--timestamp=none` (no Developer ID on this Mac); `OCUI_SKIP` → exit 0 without signing;
 ///   `OCUI_STUB_FAIL_SIGN` → exit 1; `OCUI_STUB_NORUNTIME` → signed without `--options runtime`;
-/// - display (`-d`), only when `OCUI_STUB_RELEASE` is set: the ad-hoc output is rewritten as a
+/// - display (`-d`) with `--entitlements`: passed through unchanged (task 031);
+/// - other display (`-d`), only when `OCUI_STUB_RELEASE` is set: the ad-hoc output is rewritten as a
 ///   Developer ID one (flags without the ad-hoc bit, `Authority=…`, `Timestamp=…`), except
 ///   `OCUI_STUB_ADHOC` (left ad-hoc), `OCUI_STUB_NO_AUTHORITY` (no `Authority=` line),
 ///   `OCUI_STUB_NO_TIMESTAMP` (no `Timestamp=` line); a `.dmg` gets `OCUI_STUB_AUTHORITY` when set;
@@ -347,6 +396,9 @@ if [ "$display" -eq 0 ]; then
 	done
 	exec /usr/bin/codesign "${out[@]}"
 fi
+for a in "$@"; do
+	case $a in --entitlements) exec /usr/bin/codesign "$@" ;; esac
+done
 info=$(/usr/bin/codesign "$@" 2>&1)
 status=$?
 if [ -z "${OCUI_STUB_RELEASE:-}" ] || [ "$name" = "${OCUI_STUB_ADHOC:-}" ]; then
@@ -602,9 +654,12 @@ pub fn add_release_extras(app: &Path) {
 }
 
 /// The code files of the release fixture (relative to the app).
-pub const RELEASE_CODE_FILES: [&str; 6] = [
+pub const RELEASE_CODE_FILES: [&str; 9] = [
     "Contents/MacOS/agent",
     "Contents/MacOS/helper",
+    "Contents/Helpers/openconnect/bin/openconnect",
+    "Contents/Helpers/openconnect/etc/vpnc-script",
+    "Contents/Helpers/openconnect/etc/vpnc-wrapper",
     "Contents/Helpers/tool",
     "Contents/Helpers/lib/libx.dylib",
     "Contents/Helpers/wrap.sh",

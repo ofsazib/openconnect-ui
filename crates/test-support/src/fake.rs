@@ -1,5 +1,6 @@
-//! A temp directory holding the `fake-openconnect` binary at `<tmp>/pins/openconnect`, its
-//! modes and what it recorded (task 006). See `src/bin/fake-openconnect.rs` for the modes.
+//! A temp directory holding the `fake-openconnect` binary at `<tmp>/copy/bin/openconnect` (the
+//! layout of the root-owned openconnect copy, task 031), its modes and what it recorded (task
+//! 006). See `src/bin/fake-openconnect.rs` for the modes.
 //! Test-only: a set-up failure panics, which fails the calling test.
 
 #![allow(
@@ -131,30 +132,34 @@ fn split_nul(bytes: &[u8]) -> Vec<OsString> {
 }
 
 impl FakeDir {
-    /// `<tmp>/pins/` (0755) with the fake as `openconnect` (0755), a `vpnc-script` and a
-    /// `vpnc-wrapper` (task 025), and the
-    /// modes in `<tmp>/mode`.
+    /// `<tmp>/copy/`: the layout of the root-owned openconnect copy (task 031), owned by the
+    /// test user (files with the user's egid as group): `bin/openconnect` (the fake, 0755),
+    /// `etc/vpnc-script` and `etc/vpnc-wrapper` (task 025, 0755), an empty `lib/`, every
+    /// directory 0755, and `manifest.sha256` (0644) listing the three files with their SHA-256.
+    /// The modes go in `<tmp>/mode`.
     ///
     /// # Panics
     /// When the temp directory can't be set up.
     #[must_use]
     pub fn new(modes: &[&str]) -> Self {
         let tmp = tempfile::tempdir().unwrap_or_else(|e| panic!("tempdir: {e}"));
-        let dir = tmp.path().join("pins");
+        let fake = Self { tmp };
+        let dir = fake.pins();
         let setup = || -> std::io::Result<()> {
-            fs::create_dir(&dir)?;
-            fs::set_permissions(&dir, fs::Permissions::from_mode(0o755))?;
-            fs::copy(fake_bin(), dir.join("openconnect"))?;
-            fs::set_permissions(dir.join("openconnect"), fs::Permissions::from_mode(0o755))?;
-            fs::write(dir.join("vpnc-script"), "#!/bin/sh\nexit 0\n")?;
-            fs::set_permissions(dir.join("vpnc-script"), fs::Permissions::from_mode(0o755))?;
-            fs::write(dir.join("vpnc-wrapper"), "#!/bin/sh\nexit 0\n")?;
-            fs::set_permissions(dir.join("vpnc-wrapper"), fs::Permissions::from_mode(0o755))?;
-            fs::write(tmp.path().join("mode"), modes.join("\n"))?;
-            fs::create_dir(tmp.path().join("records"))
+            for d in [&dir, &dir.join("bin"), &dir.join("etc"), &dir.join("lib")] {
+                fs::create_dir(d)?;
+                fs::set_permissions(d, fs::Permissions::from_mode(0o755))?;
+            }
+            fs::copy(fake_bin(), dir.join("bin/openconnect"))?;
+            Self::own(&dir.join("bin/openconnect"), 0o755);
+            fake.plant("etc/vpnc-script", b"#!/bin/sh\nexit 0\n", 0o755);
+            fake.plant("etc/vpnc-wrapper", b"#!/bin/sh\nexit 0\n", 0o755);
+            fake.rewrite_manifest();
+            fs::write(fake.root().join("mode"), modes.join("\n"))?;
+            fs::create_dir(fake.root().join("records"))
         };
         setup().unwrap_or_else(|e| panic!("fake setup: {e}"));
-        Self { tmp }
+        fake
     }
 
     /// `<tmp>`.
@@ -163,16 +168,97 @@ impl FakeDir {
         self.tmp.path()
     }
 
-    /// `<tmp>/pins`: the directory to verify.
+    /// `<tmp>/copy`: the copy root to check (`--test-openconnect-dir`).
     #[must_use]
     pub fn pins(&self) -> PathBuf {
-        self.root().join("pins")
+        self.root().join("copy")
     }
 
-    /// `<tmp>/pins/openconnect`.
+    /// `<tmp>/copy/bin/openconnect`.
     #[must_use]
     pub fn openconnect(&self) -> PathBuf {
-        self.pins().join("openconnect")
+        self.pins().join("bin").join("openconnect")
+    }
+
+    /// `<tmp>/copy/manifest.sha256`.
+    #[must_use]
+    pub fn manifest(&self) -> PathBuf {
+        self.pins().join("manifest.sha256")
+    }
+
+    /// Sets `path`'s mode and its group to the test process's egid (a file created in a
+    /// directory takes that directory's group on macOS).
+    fn own(path: &Path, mode: u32) {
+        let egid = nix::unistd::getegid().as_raw();
+        std::os::unix::fs::chown(path, None, Some(egid))
+            .and_then(|()| fs::set_permissions(path, fs::Permissions::from_mode(mode)))
+            .unwrap_or_else(|e| panic!("own {}: {e}", path.display()));
+    }
+
+    /// Writes `bytes` to `<copy>/<rel>` (replacing a file there) with `mode` and the egid as
+    /// group. The manifest is left as it is ([`FakeDir::rewrite_manifest`] lists it).
+    ///
+    /// # Panics
+    /// When the file can't be written.
+    pub fn plant(&self, rel: &str, bytes: &[u8], mode: u32) {
+        let path = self.pins().join(rel);
+        let _ = fs::remove_file(&path);
+        fs::write(&path, bytes).unwrap_or_else(|e| panic!("plant {rel}: {e}"));
+        Self::own(&path, mode);
+    }
+
+    /// Flips the low bit of the last byte of `<copy>/<rel>` in place (same inode, mode and
+    /// owner), so its SHA-256 no longer matches the manifest.
+    ///
+    /// # Panics
+    /// When the file can't be read or written.
+    pub fn flip_byte(&self, rel: &str) {
+        use std::io::{Seek, SeekFrom, Write};
+        let path = self.pins().join(rel);
+        let mut bytes = fs::read(&path).unwrap_or_else(|e| panic!("read {rel}: {e}"));
+        let last = bytes
+            .len()
+            .checked_sub(1)
+            .unwrap_or_else(|| panic!("{rel} is empty"));
+        bytes[last] ^= 1;
+        let mut f = fs::OpenOptions::new()
+            .write(true)
+            .open(&path)
+            .unwrap_or_else(|e| panic!("open {rel}: {e}"));
+        f.seek(SeekFrom::Start(last as u64))
+            .and_then(|_| f.write_all(&bytes[last..]))
+            .unwrap_or_else(|e| panic!("write {rel}: {e}"));
+    }
+
+    /// Rewrites `manifest.sha256` (0644, egid group) to list every regular file now in `bin/`,
+    /// `etc/` and `lib/`, sorted by path, with its SHA-256 (`<hex>  <rel>` lines).
+    ///
+    /// # Panics
+    /// When a file can't be read or the manifest written.
+    pub fn rewrite_manifest(&self) {
+        use sha2::Digest;
+        use std::fmt::Write as _;
+        let mut rels = Vec::new();
+        for d in ["bin", "etc", "lib"] {
+            let rd = fs::read_dir(self.pins().join(d)).unwrap_or_else(|e| panic!("{d}: {e}"));
+            for e in rd.filter_map(Result::ok) {
+                if e.file_type().is_ok_and(|t| t.is_file()) {
+                    rels.push(format!("{d}/{}", e.file_name().to_string_lossy()));
+                }
+            }
+        }
+        rels.sort();
+        let mut text = String::new();
+        for rel in rels {
+            let bytes = fs::read(self.pins().join(&rel)).unwrap_or_else(|e| panic!("{rel}: {e}"));
+            for b in sha2::Sha256::digest(&bytes) {
+                let _ = write!(text, "{b:02x}");
+            }
+            text.push_str("  ");
+            text.push_str(&rel);
+            text.push('\n');
+        }
+        self.plant("manifest.sha256", text.as_bytes(), 0o644);
     }
 
     /// Releases a `version-gate` fake.

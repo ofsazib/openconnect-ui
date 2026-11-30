@@ -112,7 +112,8 @@ async fn refused_binary_shapes_start_nothing() {
         (
             "parent group-writable",
             |f| {
-                fs::set_permissions(f.pins(), fs::Permissions::from_mode(0o775)).unwrap();
+                fs::set_permissions(f.pins().join("bin"), fs::Permissions::from_mode(0o775))
+                    .unwrap();
                 euid()
             },
             PinReason::ParentWritable,
@@ -221,4 +222,17 @@ async fn dropping_the_child_or_closing_the_cell_kills_it() {
     cell.close();
     assert!(gone(pid).await, "the child outlived close");
     drop(child);
+}
+
+/// T24 (task 031, D13): the production launcher checks the copy's `bin/openconnect`, owner root.
+#[test]
+fn production_launcher_names_the_copy() {
+    let p = PinnedLauncher::production();
+    assert_eq!(
+        p.path,
+        Path::new(
+            "/Library/PrivilegedHelperTools/dev.ofsazib.openconnect-ui/openconnect/bin/openconnect"
+        )
+    );
+    assert_eq!(p.owner, 0);
 }

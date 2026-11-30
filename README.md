@@ -2,7 +2,7 @@
 
 A native macOS menu-bar app, written in Rust, that manages OpenConnect VPN connections. This is the
 walking skeleton: the menu-bar Agent (a tray item with "Quit"), the Helper (answers `Ping`, `Connect`, `Disconnect`, `Status`, `Subscribe`, `ProbeFingerprint`, `Suspend`, `Kick`, `ProvideOtp` and `KillSwitchOff` on its Unix
-socket and runs the pinned openconnect) and the OS-neutral `core` crate with the Agent ⇄ Helper protocol.
+socket and runs the root-owned openconnect copy, task 031) and the OS-neutral `core` crate with the Agent ⇄ Helper protocol.
 
 ## Host needs
 
@@ -75,12 +75,12 @@ Mac, before Developer ID signing exists, install it by hand; both targets ask fo
 (`sudo`):
 
 ```sh
-make helper-install     # builds the Helper (release) as you, then installs and starts it
+make helper-install     # builds the Helper (release) and bundles openconnect as you, then installs and starts it
 launchctl print system/dev.ofsazib.openconnect-ui.helper   # state = running
 ls -ld /var/run/dev.ofsazib.openconnect-ui                 # drwxr-xr-x root wheel
 ls -l /var/run/dev.ofsazib.openconnect-ui/                 # helper.sock, owned by you, srw-------
 cargo run -p agent -- --ping-helper                        # over XPC: the installed Helper
-make helper-uninstall   # boots the job out, removes the binary, the openconnect and vpnc-script copies, the vpnc-wrapper, the plist and the socket directory
+make helper-uninstall   # boots the job out, removes the binary, the openconnect copy directory (and pre-031 copies), the plist and the socket directory
 ```
 
 `make helper-install` writes:
@@ -88,22 +88,23 @@ make helper-uninstall   # boots the job out, removes the binary, the openconnect
 | Path                                                                                                                                                                                                                                                    | Owner, mode     |
 | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------- |
 | `/Library/PrivilegedHelperTools/dev.ofsazib.openconnect-ui.helper`                                                                                                                                                                                      | root:wheel 0755 |
-| `/Library/PrivilegedHelperTools/dev.ofsazib.openconnect-ui.openconnect` (copy of Homebrew's `openconnect` v9.x: `command -v openconnect` must be `/opt/homebrew/bin/openconnect` or `/usr/local/bin/openconnect`, resolving into `Cellar/openconnect/`) | root:wheel 0755 |
-| `/Library/PrivilegedHelperTools/dev.ofsazib.openconnect-ui.vpnc-script` (copy of `<Homebrew>/etc/vpnc/vpnc-script`)                                                                                                                                     | root:wheel 0755 |
-| `/Library/PrivilegedHelperTools/dev.ofsazib.openconnect-ui.vpnc-wrapper` (copy of `packaging/vpnc-wrapper.sh`: openconnect's `--script`, it runs the vpnc-script above)                                                                                 | root:wheel 0755 |
+| `/Library/PrivilegedHelperTools/dev.ofsazib.openconnect-ui/openconnect/` (task 031: a copy of `target/release/openconnect-bundle` written by the installed Helper's `--install-openconnect`: `bin/openconnect`, `lib/*.dylib`, `etc/vpnc-script`, `etc/vpnc-wrapper`, `manifest.sha256`) | root:wheel; directories and `bin/`, `etc/` files 0755, dylibs and `manifest.sha256` 0644 |
 | `/Library/LaunchDaemons/dev.ofsazib.openconnect-ui.helper.plist` (ProgramArguments: the Helper path, `--allowed-uid`, your uid; RunAtLoad, KeepAlive)                                                                                                   | root:wheel 0644 |
 | `/Library/Logs/dev.ofsazib.openconnect-ui/` (the Helper's stdout and stderr go to `helper.log` here)                                                                                                                                                    | root:wheel 0755 |
 
 The Helper creates `/var/run/dev.ofsazib.openconnect-ui/` (root:wheel 0755) at start and refuses to
 start when that path is a symlink, not a directory, or a directory owned by another user. Install
-removes every ACL entry (`chmod -N`) from each file in the table and from the log directory; the
-Helper refuses to run a pinned copy that carries an ACL entry, or one whose
-`/Library/PrivilegedHelperTools` does. Running
-`make helper-install` again replaces the files and restarts the job. Install refuses (exit 2, before any install path changes) when
-openconnect is not on your `PATH`, is not that Homebrew install, its `--version` fails, takes over
-5 s or isn't v9.x, its vpnc-script is missing, or `packaging/vpnc-wrapper.sh` is missing, a symlink or
-not a regular file. After `brew upgrade openconnect`, run
-`make helper-install` again: the Helper runs only the pinned copy. The allowed uid is the one that ran
+removes every ACL entry (`chmod -N`) from the Helper, the plist and the log directory, and
+`--install-openconnect` writes the copy without any; before each run the Helper checks the copy
+against its manifest (owners, modes, ACLs, SHA-256 of each file, no unlisted entry) and refuses
+it otherwise. `make helper-install` first runs `make bundle-openconnect` (Homebrew openconnect is
+needed on this Mac only), then installs the copy; running it again replaces the files and restarts
+the job. Install refuses (exit 2, before any install path changes) when there is no bundled tree
+(`make bundle-openconnect` skipped: no Homebrew openconnect). After `brew upgrade openconnect`, run
+`make helper-install` again: the Helper runs only the installed copy; its compiled-in p11-kit
+config and module paths are overwritten at bundle time, so no PKCS#11 module from Homebrew is
+loaded, and it still reads Homebrew's gnutls CA file and priority settings (data,
+`packaging/bundled-paths.txt`). The allowed uid is the one that ran
 `make helper-install`; another user on the same Mac needs a reinstall. Uninstall leaves the log
 directory. `packaging/helper-install.sh --prefix <dir> --dry-run` shows what it would do without
 root.

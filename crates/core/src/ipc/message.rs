@@ -1625,7 +1625,8 @@ mod tests {
             assert_eq!(String::from_utf8(body(&frame).to_vec()).unwrap(), want);
         }
         for (reason, name) in [
-            (UnavailableReason::Pin, "Pin"),
+            (UnavailableReason::CopyInvalid, "CopyInvalid"),
+            (UnavailableReason::CopyCheckTimeout, "CopyCheckTimeout"),
             (UnavailableReason::VersionSpawn, "VersionSpawn"),
             (UnavailableReason::VersionTimeout, "VersionTimeout"),
             (UnavailableReason::VersionExit, "VersionExit"),
@@ -1650,9 +1651,11 @@ mod tests {
             r#"{"type":"Status","state":{"kind":"Idle","x":1},"kill_switch":"Inactive"}"#
                 .to_owned(),
             r#"{"type":"Refused","error":"NotConnected","x":1}"#.to_owned(),
-            r#"{"type":"Refused","error":{"OpenconnectUnavailable":{"reason":"Pin","x":1}}}"#
+            r#"{"type":"Refused","error":{"OpenconnectUnavailable":{"reason":"CopyInvalid","x":1}}}"#
                 .to_owned(),
             r#"{"type":"Connecting","profile_id":"not-a-uuid"}"#.to_owned(),
+            // T6 (task 031): the pre-031 `Pin` reason no longer decodes.
+            r#"{"type":"Refused","error":{"OpenconnectUnavailable":{"reason":"Pin"}}}"#.to_owned(),
         ] {
             assert_eq!(
                 decode_reply(extra.as_bytes()),
@@ -2030,7 +2033,8 @@ mod tests {
             Just(TunnelError::NotAwaitingOtp),
             Just(TunnelError::KillSwitchFailed),
             proptest::sample::select(vec![
-                R::Pin,
+                R::CopyInvalid,
+                R::CopyCheckTimeout,
                 R::VersionSpawn,
                 R::VersionTimeout,
                 R::VersionExit,

@@ -1,17 +1,17 @@
-//! The pinned openconnect: [`verify`] checks the three pinned files, then runs the binary with
-//! `--version`, and returns the [`Verified`] handle — the only way to get one.
+//! The openconnect copy: [`verify`] runs the copy check (task 031, `platform::copy_check`), then
+//! runs the copy's binary with `--version`, and returns the [`Verified`] handle — the only way
+//! to get one.
 //!
-//! Checks, in order, before anything runs: for the openconnect copy, then the vpnc-script copy,
-//! then the vpnc-wrapper (task 025: openconnect's `--script=`, which runs the vpnc-script),
-//! `lstat` and the extended ACL (`acl_get_link_np`, through `exacl`) of the file and of its parent
-//! directory, through [`ocui_core::openconnect::check_pinned_path`] (shared with the Agent's SSO
-//! sign-in, task 020; regular file, owner
-//! root, no group/world write bit, no ACL entry; parent a directory, owner root, no group/world
-//! write bit, no ACL entry; an ACL that can't be read counts as one). Then the openconnect copy runs with
+//! First the copy check, bounded at 5 s (`CopyCheckTimeout` past it, or when 4 earlier checks
+//! are still stalled): every directory from `/` down to
+//! `/Library/PrivilegedHelperTools/<bundle id>/openconnect` root-owned without group/world write
+//! or ACL entry; the manifest root:wheel 0644, one link, no ACL, well-formed; each listed file
+//! regular, root:wheel, its exact mode, one link, no ACL, its SHA-256 equal to the manifest; no
+//! entry the layout and manifest do not list. Then the copy's `bin/openconnect` runs with
 //! `--version`: no shell, an empty environment plus `PATH=/usr/bin:/bin`, stdin and stderr null,
-//! its own process group, a 5 s deadline; it must exit 0 and print `OpenConnect version v9.N` as
-//! its first line (`ocui_core::openconnect::version`). Each refusal logs one `warn` line with the
-//! file label and the reason label only.
+//! its own process group, a 5 s deadline of its own; it must exit 0 and print
+//! `OpenConnect version v9.N` as its first line (`ocui_core::openconnect::version`). Each
+//! refusal logs one `warn` line with the area label and the reason label only.
 //!
 //! Blocking: the Helper's async code calls it through `tokio::task::spawn_blocking`.
 
@@ -25,17 +25,19 @@ use std::time::{Duration, Instant};
 
 use nix::sys::signal::{Signal, killpg};
 use nix::unistd::Pid;
+use ocui_core::openconnect::copy::{COPY_CHECK_DEADLINE, CopyReason, Expect};
 use ocui_core::openconnect::{
-    MAX_VERSION_OUTPUT, OpenconnectVersion, PinReason, PinnedFile, VERSION_DEADLINE,
-    check_pinned_path, parse_version_output, paths,
+    MAX_VERSION_OUTPUT, OpenconnectVersion, VERSION_DEADLINE, parse_version_output,
 };
+
+use super::copy_check::{CheckError, CopyLayout, CopyPaths, RealFs, STALLED, check_bounded};
 
 /// How often the `--version` child is polled.
 const POLL: Duration = Duration::from_millis(20);
 
-/// A pinned openconnect, vpnc-script and vpnc-wrapper that passed every check of [`verify`]. Its fields are
-/// private and [`verify`] is its only constructor, so code that spawns openconnect (task 006)
-/// can't name an unchecked path.
+/// An openconnect copy that passed every check of [`verify`]. Its fields are private and
+/// [`verify`] is its only constructor, so code that spawns openconnect (task 006) can't name an
+/// unchecked path.
 ///
 /// ```compile_fail
 /// let v = helper::Verified {
@@ -55,19 +57,19 @@ pub struct Verified {
 }
 
 impl Verified {
-    /// The checked openconnect copy.
+    /// The checked copy's `bin/openconnect`.
     #[must_use]
     pub fn openconnect(&self) -> &Path {
         &self.openconnect
     }
 
-    /// The checked vpnc-script copy.
+    /// The checked copy's `etc/vpnc-script`.
     #[must_use]
     pub fn vpnc_script(&self) -> &Path {
         &self.vpnc_script
     }
 
-    /// The checked vpnc-wrapper (task 025).
+    /// The checked copy's `etc/vpnc-wrapper` (task 025).
     #[must_use]
     pub fn vpnc_wrapper(&self) -> &Path {
         &self.vpnc_wrapper
@@ -80,48 +82,53 @@ impl Verified {
     }
 }
 
-/// Why [`verify`] refused (closed list). `Display` names the file label and the reason only:
-/// never a path, file contents or `--version` output.
+/// Why [`verify`] refused (closed list). `Display` names the area and reason labels only: never
+/// a path, a file name, file contents or `--version` output.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum VerifyError {
-    /// A pinned file or its parent failed the pin rule.
-    #[error("pinned {file} refused: {reason}")]
-    Pin {
-        /// Which file.
-        file: PinnedFile,
-        /// The rule it failed.
-        reason: PinReason,
-    },
+    /// The copy failed the copy check (task 031).
+    #[error("openconnect copy refused: {} {}", .0.area().as_str(), .0.as_str())]
+    Copy(CopyReason),
+    /// The copy check ran past its 5 s deadline, or 4 earlier checks are still stalled.
+    #[error("openconnect copy check did not finish within the deadline")]
+    CopyTimeout,
     /// `--version` could not be started.
-    #[error("pinned openconnect --version could not start ({0:?})")]
+    #[error("openconnect --version could not start ({0:?})")]
     VersionSpawn(io::ErrorKind),
     /// `--version` (or a process it started holding its output) ran past the 5 s deadline.
-    #[error("pinned openconnect --version did not finish within the deadline")]
+    #[error("openconnect --version did not finish within the deadline")]
     VersionTimeout,
     /// `--version` exited non-zero or by a signal.
-    #[error("pinned openconnect --version failed")]
+    #[error("openconnect --version failed")]
     VersionExit,
     /// `--version` printed no `OpenConnect version v9.N` first line.
-    #[error("pinned openconnect is not OpenConnect version v9.N")]
+    #[error("openconnect is not OpenConnect version v9.N")]
     VersionUnsupported,
 }
 
 impl VerifyError {
-    /// The refused file's label: `openconnect`, `vpnc_script` or `vpnc_wrapper`.
+    /// The area label: a `CopyArea` label (`chain`, `manifest`, `dir`, `file`), `copy` for
+    /// [`VerifyError::CopyTimeout`], `version` for the `--version` refusals.
     #[must_use]
-    pub const fn file(&self) -> PinnedFile {
+    pub const fn area(&self) -> &'static str {
         match self {
-            Self::Pin { file, .. } => *file,
-            _ => PinnedFile::Openconnect,
+            Self::Copy(reason) => reason.area().as_str(),
+            Self::CopyTimeout => "copy",
+            Self::VersionSpawn(_)
+            | Self::VersionTimeout
+            | Self::VersionExit
+            | Self::VersionUnsupported => "version",
         }
     }
 
-    /// The reason label (`snake_case`, closed list): a [`PinReason`] label, or `version_spawn`,
-    /// `version_timeout`, `version_exit`, `version_unsupported`.
+    /// The reason label (`snake_case`, closed list): a `CopyReason` label, or
+    /// `copy_check_timeout`, `version_spawn`, `version_timeout`, `version_exit`,
+    /// `version_unsupported`.
     #[must_use]
     pub const fn reason(&self) -> &'static str {
         match self {
-            Self::Pin { reason, .. } => reason.as_str(),
+            Self::Copy(reason) => reason.as_str(),
+            Self::CopyTimeout => "copy_check_timeout",
             Self::VersionSpawn(_) => "version_spawn",
             Self::VersionTimeout => "version_timeout",
             Self::VersionExit => "version_exit",
@@ -130,26 +137,25 @@ impl VerifyError {
     }
 }
 
-/// The three pinned files.
-struct Pins<'a> {
-    openconnect: &'a Path,
-    vpnc_script: &'a Path,
-    vpnc_wrapper: &'a Path,
-}
-
-/// Checks the production pinned files (`/Library/PrivilegedHelperTools/<bundle id>.openconnect`
-/// `.vpnc-script` and `.vpnc-wrapper`, owner uid 0) and runs `--version` with the 5 s deadline.
+/// Checks the production copy (owner root:wheel) within [`COPY_CHECK_DEADLINE`], then runs
+/// `--version` with its own 5 s deadline.
 ///
 /// # Errors
 ///
-/// The first refusal, as a [`VerifyError`]; nothing runs after a file check fails.
+/// The first refusal, as a [`VerifyError`]; nothing runs after the copy check fails.
 pub fn verify() -> Result<Verified, VerifyError> {
-    let pins = Pins {
-        openconnect: Path::new(paths::OPENCONNECT),
-        vpnc_script: Path::new(paths::VPNC_SCRIPT),
-        vpnc_wrapper: Path::new(paths::VPNC_WRAPPER),
-    };
-    verify_with(&pins, 0, VERSION_DEADLINE)
+    verify_with(
+        || {
+            check_bounded(
+                RealFs,
+                CopyLayout::production(),
+                Expect::ROOT,
+                COPY_CHECK_DEADLINE,
+                &STALLED,
+            )
+        },
+        VERSION_DEADLINE,
+    )
 }
 
 /// A 60 s `--version` deadline, 20 times the slowest fake spawn seen on a loaded test host
@@ -165,38 +171,38 @@ pub(crate) fn verify_in_unhurried(dir: &Path, owner: u32) -> Result<Verified, Ve
     verify_in(dir, owner, NO_LOAD_DEADLINE)
 }
 
-/// [`verify`] for the three files `<dir>/openconnect`, `<dir>/vpnc-script` and
-/// `<dir>/vpnc-wrapper`, with `owner` as the
-/// required owner instead of root and `deadline` as the `--version` deadline
-/// (`--test-version-deadline-secs`, else [`VERSION_DEADLINE`]). Debug builds and tests only
-/// (`--test-openconnect-dir`); a release build has no such function.
+/// [`verify`] for the copy root `dir` (its directories above are not checked), with `owner` as
+/// the required uid and the Helper's egid as the required gid instead of root:wheel, and
+/// `deadline` as the `--version` deadline (`--test-version-deadline-secs`, else
+/// [`VERSION_DEADLINE`]). Debug builds and tests only (`--test-openconnect-dir`); a release build
+/// has no such function.
 #[cfg(any(debug_assertions, test))]
 pub(crate) fn verify_in(
     dir: &Path,
     owner: u32,
     deadline: Duration,
 ) -> Result<Verified, VerifyError> {
-    let openconnect = dir.join("openconnect");
-    let vpnc_script = dir.join("vpnc-script");
-    let vpnc_wrapper = dir.join("vpnc-wrapper");
-    let pins = Pins {
-        openconnect: &openconnect,
-        vpnc_script: &vpnc_script,
-        vpnc_wrapper: &vpnc_wrapper,
+    let expect = Expect {
+        uid: owner,
+        gid: nix::unistd::getegid().as_raw(),
     };
-    verify_with(&pins, owner, deadline)
+    let layout = CopyLayout::at(dir);
+    verify_with(
+        move || check_bounded(RealFs, layout, expect, COPY_CHECK_DEADLINE, &STALLED),
+        deadline,
+    )
 }
 
-fn verify_with(
-    pins: &Pins<'_>,
-    root_uid: u32,
+/// Runs `check`, then `--version` with `deadline`; logs a refusal's labels.
+pub(crate) fn verify_with(
+    check: impl FnOnce() -> Result<CopyPaths, CheckError>,
     deadline: Duration,
 ) -> Result<Verified, VerifyError> {
-    let result = check_and_run(pins, root_uid, deadline);
+    let result = check_and_run(check, deadline);
     if let Err(e) = &result {
         tracing::warn!(
             event = "openconnect_refused",
-            file = e.file().as_str(),
+            area = e.area(),
             reason = e.reason()
         );
     }
@@ -204,33 +210,20 @@ fn verify_with(
 }
 
 fn check_and_run(
-    pins: &Pins<'_>,
-    root_uid: u32,
+    check: impl FnOnce() -> Result<CopyPaths, CheckError>,
     deadline: Duration,
 ) -> Result<Verified, VerifyError> {
-    check_file(pins.openconnect, PinnedFile::Openconnect, root_uid)?;
-    check_file(pins.vpnc_script, PinnedFile::VpncScript, root_uid)?;
-    check_file(pins.vpnc_wrapper, PinnedFile::VpncWrapper, root_uid)?;
-    let version = run_version(pins.openconnect, deadline)?;
+    let paths = check().map_err(|e| match e {
+        CheckError::Copy(reason) => VerifyError::Copy(reason),
+        CheckError::Timeout => VerifyError::CopyTimeout,
+    })?;
+    let version = run_version(&paths.openconnect, deadline)?;
     Ok(Verified {
-        openconnect: pins.openconnect.to_path_buf(),
-        vpnc_script: pins.vpnc_script.to_path_buf(),
-        vpnc_wrapper: pins.vpnc_wrapper.to_path_buf(),
+        openconnect: paths.openconnect,
+        vpnc_script: paths.vpnc_script,
+        vpnc_wrapper: paths.vpnc_wrapper,
         version,
     })
-}
-
-fn check_file(path: &Path, file: PinnedFile, root_uid: u32) -> Result<(), VerifyError> {
-    check_pinned_path(path, root_uid, &has_acl).map_err(|reason| VerifyError::Pin { file, reason })
-}
-
-/// `false` only when the path's own extended ACL (a symlink's own, never its target's) was read
-/// and has no entry; any entry, or any read error, is `true`.
-fn has_acl(path: &Path) -> bool {
-    !matches!(
-        exacl::getfacl(path, exacl::AclOption::SYMLINK_ACL),
-        Ok(entries) if entries.is_empty()
-    )
 }
 
 /// Runs `<path> --version` and applies the version rule; see the module docs.

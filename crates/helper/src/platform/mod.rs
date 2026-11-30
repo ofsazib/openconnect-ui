@@ -5,6 +5,10 @@
 #[forbid(unsafe_code)]
 pub mod codesign;
 #[forbid(unsafe_code)]
+pub(crate) mod copy_check;
+#[forbid(unsafe_code)]
+pub(crate) mod copy_install;
+#[forbid(unsafe_code)]
 pub(crate) mod ifaces;
 #[cfg(target_os = "macos")]
 #[forbid(unsafe_code)]

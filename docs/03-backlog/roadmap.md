@@ -21,6 +21,8 @@ P0 → P1 → P2 → P3
 Work that belongs to no epic (tooling, process, a cross-cutting defect) sits outside the epic
 table; list those task ids here.
 
+- 038, 039 — test defects found by the full gate on 2026-11-30.
+
 Task docs and their logs are grouped by phase: an open task sits in `docs/03-backlog/tasks/<phase>/`,
 and at its PR (ORCHESTRATION step 6) its doc and every `<id>-log-*.md` move to
 `docs/03-backlog/tasks/dev-done/<phase>/`, where `<phase>` is the epic's _Phase id_ above (e.g.

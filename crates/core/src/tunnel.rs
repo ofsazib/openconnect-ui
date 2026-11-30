@@ -1590,12 +1590,14 @@ mod tests {
                 vec![
                     (connect(T1), vec![Effect::Start, p(conn())]),
                     (
-                        Input::StartFinished(StartResult::Unavailable(UnavailableReason::Pin)),
+                        Input::StartFinished(StartResult::Unavailable(
+                            UnavailableReason::CopyInvalid,
+                        )),
                         vec![
                             no(
                                 T1,
                                 TunnelError::OpenconnectUnavailable {
-                                    reason: UnavailableReason::Pin,
+                                    reason: UnavailableReason::CopyInvalid,
                                 },
                             ),
                             p(IDLE),
@@ -2191,7 +2193,7 @@ mod tests {
         }
         for r in [
             StartResult::Started,
-            StartResult::Unavailable(UnavailableReason::Pin),
+            StartResult::Unavailable(UnavailableReason::CopyInvalid),
             StartResult::SpawnFailed,
             StartResult::StdinFailed,
         ] {
@@ -2220,7 +2222,7 @@ mod tests {
             ProbeEnd::Failed(ProbeFailure::Network),
             ProbeEnd::Failed(ProbeFailure::Timeout),
             ProbeEnd::Failed(ProbeFailure::Shutdown),
-            ProbeEnd::Unavailable(UnavailableReason::Pin),
+            ProbeEnd::Unavailable(UnavailableReason::CopyInvalid),
             ProbeEnd::SpawnFailed,
         ]
     }
