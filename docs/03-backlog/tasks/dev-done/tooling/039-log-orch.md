@@ -1,19 +1,21 @@
 # 039 — orchestration log
 
-task: 039 · branch: task/039-core-boundary-allow-lists-miss-quick-xml-and-block2 · security_sensitive: false · started: 2026-12-01 03:21 · pr:
+task: 039 · branch: task/039-core-boundary-allow-lists-miss-quick-xml-and-block2 · security_sensitive: false · started: 2026-12-01 03:21 · pr: https://github.com/ofsazib/openconnect-ui/pull/50
 
 ## Timeline
 
-| When             | Step | Agent (model, mode)                     | Result                                    | Duration | Log               | Commit  | Note                                                                                                                 |
-| ---------------- | ---- | --------------------------------------- | ----------------------------------------- | -------- | ----------------- | ------- | -------------------------------------------------------------------------------------------------------------------- |
-| 2026-12-01 03:21 | 0    | orchestrator                            | pre-flight PASS                           |          |                   |         | doc Ready on origin/dev; depends_on none; no 039 branch/PR                                                           |
-| 2026-12-01 03:21 | 1    | orchestrator                            | branch cut, `In Progress`                 |          |                   |         | parallel worktree task-039                                                                                           |
-| 2026-12-01 03:21 | 2    | orchestrator                            | plan review: skipped (no item)            |          |                   |         | estimate 1; no lock, concurrency or classification rule                                                              |
-| 2026-12-01 03:42 | 3    | task-implementer (Opus, build, fresh)   | partial                                   | 20m 49s  | 039-log-imp-r1.md | 82ed00c | `make security` red on yanked sha2 — already KF-019                                                                  |
-| 2026-12-01 03:43 | 3    | task-implementer (Opus, build, resumed) | green                                     | 30s      | 039-log-imp-r1.md | 888d4a3 | recorded known (KF-019); boundaries 5/5, xpc_e2e 12/12                                                               |
-| 2026-12-01 03:43 | 4    | orchestrator                            | `--pre-review` continue                   |          |                   |         |                                                                                                                      |
-| 2026-12-01 03:45 | 4    | task-reviewer (Opus, normal)            | PASS                                      | 1m 31s   | 039-log-rev-r1.md | 888d4a3 | pass_sha 888d4a3; xpc_e2e not rerun by reviewer (classifier refused), implementer 12/12 at e7c6288, xpc-probe builds |
-| 2026-12-01 03:46 | 6    | orchestrator                            | `In Review`, archived to dev-done/tooling |          |                   |         |                                                                                                                      |
+| When             | Step | Agent (model, mode)                     | Result                                               | Duration | Log               | Commit  | Note                                                                                                                 |
+| ---------------- | ---- | --------------------------------------- | ---------------------------------------------------- | -------- | ----------------- | ------- | -------------------------------------------------------------------------------------------------------------------- |
+| 2026-12-01 03:21 | 0    | orchestrator                            | pre-flight PASS                                      |          |                   |         | doc Ready on origin/dev; depends_on none; no 039 branch/PR                                                           |
+| 2026-12-01 03:21 | 1    | orchestrator                            | branch cut, `In Progress`                            |          |                   |         | parallel worktree task-039                                                                                           |
+| 2026-12-01 03:21 | 2    | orchestrator                            | plan review: skipped (no item)                       |          |                   |         | estimate 1; no lock, concurrency or classification rule                                                              |
+| 2026-12-01 03:42 | 3    | task-implementer (Opus, build, fresh)   | partial                                              | 20m 49s  | 039-log-imp-r1.md | 82ed00c | `make security` red on yanked sha2 — already KF-019                                                                  |
+| 2026-12-01 03:43 | 3    | task-implementer (Opus, build, resumed) | green                                                | 30s      | 039-log-imp-r1.md | 888d4a3 | recorded known (KF-019); boundaries 5/5, xpc_e2e 12/12                                                               |
+| 2026-12-01 03:43 | 4    | orchestrator                            | `--pre-review` continue                              |          |                   |         |                                                                                                                      |
+| 2026-12-01 03:45 | 4    | task-reviewer (Opus, normal)            | PASS                                                 | 1m 31s   | 039-log-rev-r1.md | 888d4a3 | pass_sha 888d4a3; xpc_e2e not rerun by reviewer (classifier refused), implementer 12/12 at e7c6288, xpc-probe builds |
+| 2026-12-01 03:46 | 6    | orchestrator                            | `In Review`, archived to dev-done/tooling            |          |                   |         |                                                                                                                      |
+| 2026-12-01 03:45 | 6    | orchestrator                            | PR opened                                            |          |                   | 91e225c | https://github.com/ofsazib/openconnect-ui/pull/50                                                                    |
+| 2026-12-01 03:45 | 6b   | orchestrator                            | `--pre-mr` merge-as-is; `Merged to dev`, auto-merged |          |                   |         | fr_refs none; process-metrics row added                                                                              |
 
 ## Decisions
 
@@ -28,6 +30,7 @@ task: 039 · branch: task/039-core-boundary-allow-lists-miss-quick-xml-and-block
 - 2026-12-01 03:45 — note plan line 35 xpc_e2e command lacks `--workspace`: accept — log only; impl log states the working command
 - 2026-12-01 03:45 — note clippy warning `clippy.toml:21` (`LocalPeerPid` unreachable): defer — needs a task (pre-existing, not from this diff)
 - 2026-12-01 03:45 — note helper's own block2 dependency has no target restriction: defer — needs a task (out of scope)
+- 2026-12-01 03:45 — timestamp correction: the step-6 archive row marked 03:46 was estimated, not read from `date`; the real time was 03:45
 
 ## Related logs
 
