@@ -29,14 +29,12 @@ cargo run -p agent             # the menu-bar app: a tray item with "Quit" (no D
 make dev                       # the same, restarted on every change (bacon)
 ```
 
-The Helper, on a socket you choose (the production path `/var/run/dev.ofsazib.openconnect-ui/helper.sock`
-is what `make helper-install` sets up; see _Install the Helper_ below):
+A dev Helper on a socket you choose (for `make it` and the socket tests until task 030.02); the Agent reaches only the Helper `make helper-install` sets up, over the XPC Mach service `dev.ofsazib.openconnect-ui.helper` (see _Install the Helper_ below):
 
 ```sh
 cargo run -p helper -- --socket /tmp/ocui-test.sock     # prints "ready"; Ctrl-C removes the socket
-cargo run -p agent -- --ping-helper --socket /tmp/ocui-test.sock
-# helper 0.1.0                                            exit 0; exit 1 naming the socket when no Helper runs
-cargo run -p agent -- --socket /tmp/ocui-test.sock     # the menu bar against that Helper (debug builds only)
+cargo run -p agent -- --ping-helper                      # the installed Helper over XPC
+# helper 0.1.0                                            exit 0; exit 1 "agent: cannot reach the Helper at dev.ofsazib.openconnect-ui.helper: …"
 ```
 
 `helper --allowed-uid <uid>` sets the only UID allowed to connect (default: the console user).
@@ -60,7 +58,7 @@ make helper-install     # builds the Helper (release) as you, then installs and 
 launchctl print system/dev.ofsazib.openconnect-ui.helper   # state = running
 ls -ld /var/run/dev.ofsazib.openconnect-ui                 # drwxr-xr-x root wheel
 ls -l /var/run/dev.ofsazib.openconnect-ui/                 # helper.sock, owned by you, srw-------
-cargo run -p agent -- --ping-helper                        # no --socket: the installed Helper
+cargo run -p agent -- --ping-helper                        # over XPC: the installed Helper
 make helper-uninstall   # boots the job out, removes the binary, the openconnect and vpnc-script copies, the vpnc-wrapper, the plist and the socket directory
 ```
 

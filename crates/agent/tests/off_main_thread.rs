@@ -1,4 +1,4 @@
-//! Task 009 T42 (AC10): in debug builds the Helper socket and the lazily opened Keychain store
+//! Task 009 T42 (AC10): in debug builds the Helper connection and the lazily opened Keychain store
 //! panic when called on the process's real main thread; task 011 T57 adds the Settings worker's
 //! Profile store calls and `has_password`; task 021 T28 adds the login-item adapter's `status`
 //! (the one call that changes nothing if the check were missing); task 033 T61 adds `add_many`
