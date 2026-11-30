@@ -16,3 +16,4 @@ pr:
 | 1     | task-implementer      | Sonnet | final-runs                                              | green                      | 24,934  | 12        | 11m 15s  |
 | 1     | task-reviewer         | Opus   | normal                                                  | FAIL                       | 200,605 | 55        | 6m 19s   |
 | 1     | task-reviewer         | Opus   | security                                                | FAIL                       | 90,392  | 28        | 3m 45s   |
+| 2     | task-implementer      | Opus   | fix full (resumed; figures cumulative)                  | green                      | 586,036 | 272       | 17m 21s  |

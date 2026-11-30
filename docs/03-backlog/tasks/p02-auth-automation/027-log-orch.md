@@ -28,6 +28,7 @@ task: 027 · branch: task/027-live-traffic-counters-and-connection-history · se
 | 2026-11-30 15:14 | 4    | task-reviewer (Opus, security)                                    | FAIL                           | 4m       | 027-log-rev-r1-sec.md   | 2909763 | F1 version guard fails open: a non-canonical `{"version":…}` header is read and rewritten as v1 (needs permanent test)                                              |
 | 2026-11-30 15:14 | 5    | orchestrator                                                      | status Changes Requested       | —        | —                       | —       | round 2: full, approach: change                                                                                                                                     |
 | 2026-11-30 15:16 | 2    | orchestrator                                                      | status In Progress (round 2)   | —        | —                       | —       | pre-review: continue                                                                                                                                                |
+| 2026-11-30 15:35 | 3    | task-implementer (Opus, fix full, resumed)                        | green                          | 17m      | 027-log-imp-r2.md       | cc30249 | approach: closed list, default refuses (`UnknownHeader`); T43 16 rows, T45b 10 shapes through the worker; make test reds KF-003/005/006 only; make security 0       |
 
 ## Decisions
 
@@ -67,6 +68,10 @@ task: 027 · branch: task/027-live-traffic-counters-and-connection-history · se
 - 2026-11-30 15:14 — note: confirm reads "Clear all 1 sessions?" — accept: §4c fixes the text; a plural rule is out of scope
 - 2026-11-30 15:14 — note: a Helper restart that comes back `Idle` ends the open session `Disconnected` — accept: the reviewed plan table says so
 - 2026-11-30 15:14 — T60b covering the menu-reachable sites only, app rows in reconnect_flow.rs — accepted by the reviewer; `prompt_connect`'s `user_step` line is protected by construction (T60d) only
+- 2026-11-30 15:35 — round 2 approach recorded: closed list for the first line (exact `{"version":1}` or a record), default branch refuses the file; next reviewer prompt names it
+- 2026-11-30 15:35 — Known limit 12 replaced with the implementer's text (matches the code at b955e9a)
+- 2026-11-30 15:35 — the fix refuses a file whose first line is corrupt (was: skipped and rewritten); asked the reviewer to judge it against §2/AC4 "a corrupt line is skipped (counted), never fatal"
+- 2026-11-30 15:35 — (the 15:16 round-2 status row was written at 15:14)
 
 ## Related logs
 
@@ -78,3 +83,4 @@ task: 027 · branch: task/027-live-traffic-counters-and-connection-history · se
 - [027-log-rev-r1.md](027-log-rev-r1.md)
 - [027-log-rev-r1-sec.md](027-log-rev-r1-sec.md)
 - [027-log-proc-r1.md](027-log-proc-r1.md)
+- [027-log-imp-r2.md](027-log-imp-r2.md)
