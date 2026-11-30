@@ -50,17 +50,89 @@ fn deps(meta: &Value, package: &str, kind: Option<&str>) -> BTreeSet<String> {
         .collect()
 }
 
+/// `cargo metadata`'s `target` string for a `[target.'cfg(target_os = "macos")'.…]` table.
+const MACOS: &str = "cfg(target_os = \"macos\")";
+
+/// One dependency of a package: its name and its target (`None` for an untargeted table).
+type Dep = (String, Option<String>);
+
+/// The `(name, target)` pairs of `package`'s dependencies of `kind`.
+fn deps_by_target(meta: &Value, package: &str, kind: Option<&str>) -> BTreeSet<Dep> {
+    let pkg = meta["packages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["name"] == package)
+        .unwrap();
+    pkg["dependencies"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|d| d["kind"].as_str() == kind)
+        .map(|d| {
+            (
+                d["name"].as_str().unwrap().to_owned(),
+                d["target"].as_str().map(str::to_owned),
+            )
+        })
+        .collect()
+}
+
+/// The entries of `deps` outside the closed lists. Three target kinds: untargeted (`None`), kept
+/// only if the name is in `any`; the macOS table ([`MACOS`]), kept only if the name is in
+/// `macos_only`; every other target string, refused.
+fn outside_closed_list(deps: &BTreeSet<Dep>, any: &[&str], macos_only: &[&str]) -> BTreeSet<Dep> {
+    deps.iter()
+        .filter(|(name, target)| match target.as_deref() {
+            None => !any.contains(&name.as_str()),
+            Some(MACOS) => !macos_only.contains(&name.as_str()),
+            Some(_) => true,
+        })
+        .cloned()
+        .collect()
+}
+
+#[test]
+fn closed_list_check_refuses_each_unlisted_shape() {
+    let any = ["tokio"];
+    let macos_only = ["block2"];
+    // (name, target, allowed)
+    let table: [(&str, Option<&str>, bool); 8] = [
+        ("tokio", None, true),
+        ("block2", Some(MACOS), true),
+        ("block2", None, false),
+        ("block2", Some("cfg(unix)"), false),
+        ("tokio", Some(MACOS), false),
+        ("tokio", Some("cfg(windows)"), false),
+        ("unlisted", None, false),
+        ("unlisted", Some(MACOS), false),
+    ];
+    for (name, target, allowed) in table {
+        let dep: Dep = (name.to_owned(), target.map(str::to_owned));
+        let deps: BTreeSet<Dep> = [dep.clone()].into();
+        let outside = outside_closed_list(&deps, &any, &macos_only);
+        assert_eq!(
+            outside.is_empty(),
+            allowed,
+            "{dep:?}: outside the closed list = {outside:?}"
+        );
+    }
+}
+
 #[test]
 fn core_has_no_os_or_runtime_dependency() {
     let meta = metadata();
     // The closed list: serde for the IPC messages, thiserror for typed errors, the pure-Rust
     // logging and secret crates (no OS binding, no async runtime), toml, uuid and idna for the
-    // Profile model and its profiles.toml codec, and the pure-Rust TOTP crates (task 019:
-    // data-encoding, hmac, sha1, sha2, zeroize).
-    let allowed: BTreeSet<String> = [
+    // Profile model and its profiles.toml codec, the pure-Rust TOTP crates (task 019:
+    // data-encoding, hmac, sha1, sha2, zeroize) and quick-xml for the AnyConnect XML Profile
+    // import (task 033; pure Rust, default features off, its one normal dependency is memchr).
+    // No target-specific dependency is allowed in core.
+    let any = [
         "data-encoding",
         "hmac",
         "idna",
+        "quick-xml",
         "secrecy",
         "serde",
         "serde_json",
@@ -73,11 +145,10 @@ fn core_has_no_os_or_runtime_dependency() {
         "tracing-subscriber",
         "uuid",
         "zeroize",
-    ]
-    .map(str::to_owned)
-    .into();
-    let normal = deps(&meta, "ocui-core", None);
-    assert!(normal.is_subset(&allowed), "core depends on {normal:?}");
+    ];
+    let normal = deps_by_target(&meta, "ocui-core", None);
+    let outside = outside_closed_list(&normal, &any, &[]);
+    assert!(outside.is_empty(), "core depends on {outside:?}");
 }
 
 #[test]
@@ -118,15 +189,21 @@ fn test_support_is_only_a_dev_dependency() {
 fn test_support_depends_only_on_its_closed_list() {
     let meta = metadata();
     // The closed list: tracing for capture_logs(); tempfile and tokio (signal handlers) for the
-    // fake-openconnect binary and its FakeDir fixture (task 006). test-support stays a
-    // dev-dependency only (test_support_is_only_a_dev_dependency).
-    let allowed: BTreeSet<String> = ["tempfile", "tokio", "tracing", "tracing-subscriber"]
-        .map(str::to_owned)
-        .into();
-    let normal = deps(&meta, "ocui-test-support", None);
-    assert!(
-        normal.is_subset(&allowed),
-        "test-support depends on {normal:?}"
-    );
+    // fake-openconnect binary and its FakeDir fixture (task 006); nix (getegid) and sha2 (the
+    // manifest's SHA-256) for FakeDir's openconnect copy (task 031). Apple-only, in the
+    // `cfg(target_os = "macos")` table only: block2 for xpc-probe's libxpc handlers (task
+    // 030.01). test-support stays a dev-dependency only (test_support_is_only_a_dev_dependency).
+    let any = [
+        "nix",
+        "sha2",
+        "tempfile",
+        "tokio",
+        "tracing",
+        "tracing-subscriber",
+    ];
+    let macos_only = ["block2"];
+    let normal = deps_by_target(&meta, "ocui-test-support", None);
+    let outside = outside_closed_list(&normal, &any, &macos_only);
+    assert!(outside.is_empty(), "test-support depends on {outside:?}");
     assert!(deps(&meta, "ocui-test-support", Some("build")).is_empty());
 }
