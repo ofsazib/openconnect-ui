@@ -5,9 +5,10 @@ use std::sync::{Mutex, OnceLock, PoisonError};
 
 use ocui_core::credentials::{CredentialError, CredentialStore, Password, SessionCookie};
 use ocui_core::profile::{ProfileId, Username};
+use ocui_core::totp::TotpSecret;
 
 /// A [`CredentialStore`] that calls `open` on its first store call and keeps the store; an
-/// `open` error is that call's error and the next call opens again. Each of its eight methods
+/// `open` error is that call's error and the next call opens again. Each of its twelve methods
 /// panics on the main thread in debug builds (`keychain on the main thread`), before `open`.
 pub struct LazyStore<S, F> {
     open: F,
@@ -72,6 +73,18 @@ where
     fn delete_cookie(&self, id: ProfileId) -> Result<(), CredentialError> {
         self.store()?.delete_cookie(id)
     }
+    fn get_totp(&self, id: ProfileId) -> Result<TotpSecret, CredentialError> {
+        self.store()?.get_totp(id)
+    }
+    fn set_totp(&self, id: ProfileId, secret: &TotpSecret) -> Result<(), CredentialError> {
+        self.store()?.set_totp(id, secret)
+    }
+    fn delete_totp(&self, id: ProfileId) -> Result<(), CredentialError> {
+        self.store()?.delete_totp(id)
+    }
+    fn has_totp(&self, id: ProfileId) -> Result<bool, CredentialError> {
+        self.store()?.has_totp(id)
+    }
 }
 
 #[cfg(test)]
@@ -107,6 +120,14 @@ mod tests {
         assert_eq!(lazy.get(id, &user).unwrap().expose_secret(), "pw");
         assert_eq!(lazy.has_password(id, &user), Ok(true));
         assert_eq!(lazy.delete_cookie(id), Err(CredentialError::NotFound));
+        // Task 019: the TOTP calls go through the same opened store.
+        let totp = ocui_core::totp::parse_input("GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ").unwrap();
+        assert_eq!(lazy.has_totp(id), Ok(false));
+        lazy.set_totp(id, &totp).unwrap();
+        assert_eq!(lazy.has_totp(id), Ok(true));
+        assert_eq!(lazy.get_totp(id).map(|t| t.digits().count()), Ok(6));
+        assert_eq!(lazy.delete_totp(id), Ok(()));
+        assert_eq!(lazy.delete_totp(id), Err(CredentialError::NotFound));
         assert_eq!(lazy.delete_all_for_profile(id), Ok(1));
         assert_eq!(calls.load(Ordering::SeqCst), 2);
     }

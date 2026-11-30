@@ -66,8 +66,10 @@ const fn kind(r: &Request) -> &'static str {
         Request::Disconnect {} => "Disconnect",
         Request::Status {} => "Status",
         Request::Subscribe {} => "Subscribe",
+        Request::ProbeFingerprint { .. } => "ProbeFingerprint",
         Request::Suspend {} => "Suspend",
         Request::Kick {} => "Kick",
+        Request::ProvideOtp { .. } => "ProvideOtp",
     }
 }
 
@@ -114,7 +116,9 @@ impl FakeHelper {
         &self.path
     }
 
-    /// The answer to the next `Connect` or `Disconnect` (default: `Connecting` / `Disconnected`).
+    /// The answer to the next `Connect`, `Disconnect`, `ProbeFingerprint` or `ProvideOtp`
+    /// (default: `Connecting` / `Disconnected` / `ProbeFailed { Network }` /
+    /// `Refused { NotAwaitingOtp }`).
     pub fn script(&self, s: Script) {
         self.shared.replies.lock().unwrap().push_back(s);
     }
@@ -224,56 +228,75 @@ fn serve(mut s: UnixStream, shared: &Shared) {
     let Some(raw) = read_frame(&mut s) else {
         return;
     };
-    let reply = match record(shared, raw) {
-        Some(Request::Subscribe {}) => {
-            if let Some(state) = shared.initial.lock().unwrap().clone() {
-                let _ = s.write_all(&encode(&Reply::StateChanged { state }).unwrap());
+    let reply =
+        match record(shared, raw) {
+            Some(Request::Subscribe {}) => {
+                if let Some(state) = shared.initial.lock().unwrap().clone() {
+                    let _ = s.write_all(&encode(&Reply::StateChanged { state }).unwrap());
+                }
+                shared
+                    .subscribers
+                    .lock()
+                    .unwrap()
+                    .push(s.try_clone().unwrap());
+                // Keep the stream open until the Agent closes it.
+                let _ = read_frame(&mut s);
+                return;
             }
-            shared
-                .subscribers
-                .lock()
-                .unwrap()
-                .push(s.try_clone().unwrap());
-            // Keep the stream open until the Agent closes it.
-            let _ = read_frame(&mut s);
-            return;
-        }
-        Some(Request::Connect { profile, .. }) => {
-            let default = Reply::Connecting {
-                profile_id: profile.profile().id(),
-            };
-            shared
+            Some(Request::Connect { profile, .. }) => {
+                let default = Reply::Connecting {
+                    profile_id: profile.profile().id(),
+                };
+                shared
+                    .replies
+                    .lock()
+                    .unwrap()
+                    .pop_front()
+                    .unwrap_or(Script::Reply(default))
+            }
+            // Task 013: no default pin; an unscripted probe gets `ProbeFailed { Network }`.
+            Some(Request::ProbeFingerprint { .. }) => shared
                 .replies
                 .lock()
                 .unwrap()
                 .pop_front()
-                .unwrap_or(Script::Reply(default))
-        }
-        Some(Request::Disconnect {}) => {
-            shared
+                .unwrap_or(Script::Reply(Reply::ProbeFailed {
+                    reason: ocui_core::ipc::ProbeFailure::Network,
+                })),
+            Some(Request::Disconnect {}) => {
+                shared
+                    .replies
+                    .lock()
+                    .unwrap()
+                    .pop_front()
+                    .unwrap_or(Script::Reply(Reply::Disconnected {
+                        how: Teardown::Clean,
+                    }))
+            }
+            // Task 018: an unscripted `ProvideOtp` is refused.
+            Some(Request::ProvideOtp { .. }) => shared
                 .replies
                 .lock()
                 .unwrap()
                 .pop_front()
-                .unwrap_or(Script::Reply(Reply::Disconnected {
-                    how: Teardown::Clean,
-                }))
-        }
-        Some(request @ (Request::Suspend {} | Request::Kick {})) => {
-            let mut held = shared.reply_hold.lock().unwrap();
-            while *held {
-                held = shared.reply_cv.wait(held).unwrap();
+                .unwrap_or(Script::Reply(Reply::Refused {
+                    error: ocui_core::ipc::TunnelError::NotAwaitingOtp,
+                })),
+            Some(request @ (Request::Suspend {} | Request::Kick {})) => {
+                let mut held = shared.reply_hold.lock().unwrap();
+                while *held {
+                    held = shared.reply_cv.wait(held).unwrap();
+                }
+                drop(held);
+                Script::Reply(match request {
+                    Request::Suspend {} => Reply::Suspended {
+                        how: ocui_core::ipc::SuspendHow::Hangup,
+                    },
+                    _ => Reply::Kicked {},
+                })
             }
-            drop(held);
-            Script::Reply(match request {
-                Request::Suspend {} => Reply::Suspended {
-                    how: ocui_core::ipc::SuspendHow::Hangup,
-                },
-                _ => Reply::Kicked {},
-            })
-        }
-        _ => Script::Close,
-    };
+            _ => Script::Close,
+        };
     if let Script::Reply(r) = reply {
         let _ = s.write_all(&encode(&r).unwrap());
     }

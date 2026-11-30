@@ -20,6 +20,7 @@ fn entry(i: &str, name: &str) -> ProfileEntry {
     ProfileEntry {
         id: id(i),
         name: ProfileName::try_from(name).unwrap(),
+        auth: crate::profile::Auth::Password,
     }
 }
 
@@ -377,6 +378,104 @@ fn note_id_round_trip() {
     assert_eq!(MenuId::Note.to_string(), "note");
 }
 
+// Task 018 T56, T59, T60.
+
+fn awaiting(i: &str) -> TunnelState {
+    TunnelState::AwaitingOtp { profile_id: id(i) }
+}
+
+/// T56: an `AuthFailed` after the run asked a code asks with `CodeRejected`; without one,
+/// `AuthFailed`; a reconnect give-up after a code prompt too.
+#[test]
+fn code_rejected_cause() {
+    let (mut m, t) = sent_and_connecting();
+    assert_eq!(m.on_state(awaiting(P1), t, 0), Vec::<Effect>::new());
+    assert_eq!(m.on_state(connecting(P1), t, 0), Vec::<Effect>::new());
+    assert_eq!(
+        m.on_state(exited(P1, ExitReason::AuthFailed), t, 0),
+        ask(P1, Cause::CodeRejected)
+    );
+    let (mut m, t) = sent_and_connecting();
+    assert_eq!(
+        m.on_state(exited(P1, ExitReason::AuthFailed), t, 0),
+        ask(P1, Cause::AuthFailed)
+    );
+    // Source 3 after a code prompt.
+    let (mut m, t) = idle();
+    m.on_state(awaiting(P1), t, 0);
+    m.on_state(exited(P1, ExitReason::AuthFailed), t, 0);
+    assert_eq!(
+        m.on_reconnect(Some(gave_up(GiveUpReason::AuthFailed, 1))),
+        ask(P1, Cause::CodeRejected)
+    );
+    // `Connected` clears it.
+    let (mut m, t) = idle();
+    m.on_state(awaiting(P1), t, 0);
+    m.on_state(connected(P1), t, 0);
+    m.on_state(exited(P1, ExitReason::AuthFailed), t, 0);
+    assert_eq!(
+        m.on_reconnect(Some(gave_up(GiveUpReason::AuthFailed, 1))),
+        ask(P1, Cause::AuthFailed)
+    );
+    assert_eq!(Cause::CodeRejected.kind(), "code_rejected");
+}
+
+/// T59: the status line, icon and items while `AwaitingOtp`; it is a fresh state of the click.
+#[test]
+fn awaiting_status_and_items() {
+    let (mut m, t) = idle();
+    let click = click_p1(&mut m, t);
+    m.on_state(awaiting(P1), t, 0);
+    assert_eq!(
+        m.on_connect_outcome(click, ConnectOutcome::Sent),
+        Vec::<Effect>::new()
+    );
+    assert_eq!(m.pending(), None, "AwaitingOtp is fresh for the click");
+    let view = m.view(t);
+    assert_eq!(view.status, "Waiting for code — Work");
+    assert_eq!(view.icon, IconKind::Connecting);
+    let (enabled, checked, label) = view.item(MenuId::Profile(id(P1))).unwrap();
+    assert!(enabled && checked);
+    assert_eq!(label, "Disconnect Work");
+    assert!(!view.item(MenuId::Profile(id(P2))).unwrap().0);
+    assert_eq!(m.active_profile(), Some(id(P1)));
+    // Wins over a reconnect view.
+    m.on_reconnect(Some(ReconnectView::Attempting {
+        profile_id: id(P1),
+        attempt: 2,
+    }));
+    assert_eq!(m.view(t).status, "Waiting for code — Work");
+    // Unknown Profile.
+    let (mut m, t) = idle();
+    m.on_state(awaiting(UNKNOWN), t, 0);
+    assert_eq!(m.view(t).status, "Waiting for code — unknown Profile");
+    // Cancel: a fresh click id, no pending click.
+    let (mut m, t) = idle();
+    m.on_state(awaiting(P1), t, 0);
+    match m.otp_cancel(id(P1)).as_slice() {
+        [Effect::CancelOtp(p, _)] => assert_eq!(*p, id(P1)),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(m.pending(), None);
+}
+
+/// T60: no label reaches the menu; the two new reasons' texts.
+#[test]
+fn label_never_in_menu() {
+    let (mut m, t) = idle();
+    m.on_state(awaiting(P1), t, 0);
+    let v = m.view(t);
+    let text = format!("{v:?}");
+    assert!(!text.contains("PLANTED-label"), "{text}");
+    assert_eq!(
+        reason_text(&ExitReason::UnexpectedPrompt),
+        "server asked for more than a code"
+    );
+    assert_eq!(reason_text(&ExitReason::OtpTimeout), "code timed out");
+    m.on_state(exited(P1, ExitReason::OtpTimeout), t, 0);
+    assert_eq!(m.view(t).status, "Error: code timed out");
+}
+
 fn suspended(i: &str) -> TunnelState {
     TunnelState::Suspended {
         profile_id: id(i),
@@ -464,4 +563,39 @@ fn begin_prompt_connect_in_suspended() {
         }));
         assert_eq!(m.begin_prompt_connect(id(P1)), None, "{st:?}");
     }
+}
+
+/// T33 (AC8): no password prompt for an SSO Profile, from an `AuthFailed` exit after its menu
+/// Connect (source 2) or a `GaveUp{AuthFailed}` view (source 3).
+#[test]
+fn no_password_prompt_for_sso() {
+    let t = Instant::now();
+    let p = ProfileId::parse(P1).unwrap();
+    let sso = ProfileEntry {
+        id: p,
+        name: crate::profile::ProfileName::try_from("Work").unwrap(),
+        auth: crate::profile::Auth::Sso,
+    };
+    let mut m = UiModel::new(vec![sso], false, t);
+    m.on_state(TunnelState::Idle {}, t, 0);
+    let c = match m.on_click(MenuId::Profile(p), t).as_slice() {
+        [Effect::Connect(_, c)] => *c,
+        other => panic!("{other:?}"),
+    };
+    m.on_connect_outcome(c, ConnectOutcome::Sent);
+    m.on_state(TunnelState::Connecting { profile_id: p }, t, 0);
+    let exit = TunnelState::Exited {
+        profile_id: p,
+        reason: ExitReason::AuthFailed,
+        at: 0,
+        was_connected: false,
+    };
+    assert_eq!(m.on_state(exit, t, 0), vec![]);
+    assert_eq!(
+        m.on_reconnect(Some(ReconnectView::GaveUp {
+            reason: GiveUpReason::AuthFailed,
+            attempts: 1
+        })),
+        vec![]
+    );
 }

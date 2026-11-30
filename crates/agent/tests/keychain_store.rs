@@ -590,3 +590,92 @@ fn has_password_items() {
         assert_eq!(store.has_password(a, &user("alice")), Ok(false));
     });
 }
+
+/// The RFC 6238 SHA1 test key in base32 (`12345678901234567890`; a published test vector).
+const RFC_B32: &str = concat!("GEZDGNBVGY3TQOJQ", "GEZDGNBVGY3TQOJQ");
+
+/// Task 019 T23: the TOTP item: one item under `<id>:-totp` with its label, read back to the same
+/// codes, found by `has_totp`, removed by `delete_totp` and by `delete_all_for_profile`; foreign
+/// bytes under its account read as `InvalidTotp`.
+#[test]
+fn totp_item_one_account_and_delete_all() {
+    use ocui_core::totp::{code_at, parse_input};
+    let kc = Throwaway::new();
+    let store = kc.store();
+    let (a, b) = (id(), id());
+    // The RFC 6238 SHA1 test key (`12345678901234567890`), public.
+    let key = RFC_B32;
+    let link = format!("otpauth://totp/x?secret={key}&algorithm=SHA256&digits=8");
+    let want = code_at(&parse_input(&link).unwrap(), 41_152_263)
+        .expose_secret()
+        .to_owned();
+    on_worker(|| {
+        assert_eq!(store.has_totp(a), Ok(false));
+        assert_eq!(store.get_totp(a).map(drop), Err(CredentialError::NotFound));
+        store
+            .set_totp(a, &parse_input("JBSWY3DPEHPK3PXP").unwrap())
+            .unwrap();
+        store.set_totp(a, &parse_input(&link).unwrap()).unwrap();
+        store.set(a, &user("totp"), &pw("pw-of-user-totp")).unwrap();
+    });
+    let items = kc.items(KEYCHAIN_SERVICE);
+    let totp_items: Vec<_> = items
+        .iter()
+        .filter(|i| i["acct"] == format!("{a}:-totp"))
+        .collect();
+    assert_eq!(totp_items.len(), 1, "one item, not two");
+    assert_eq!(totp_items[0]["svce"], "dev.ofsazib.openconnect-ui");
+    assert_eq!(totp_items[0]["labl"], format!("OpenConnect UI TOTP — {a}"));
+    assert_eq!(
+        String::from_utf8(kc.data(KEYCHAIN_SERVICE, &format!("{a}:-totp")).unwrap()).unwrap(),
+        format!(r#"{{"v":1,"secret":"{key}","algorithm":"SHA256","digits":8}}"#)
+    );
+    on_worker(|| {
+        let back = store.get_totp(a).unwrap();
+        assert_eq!(code_at(&back, 41_152_263).expose_secret(), want);
+        assert_eq!(store.has_totp(a), Ok(true));
+        assert_eq!(read(&store, a, "totp").unwrap(), "pw-of-user-totp");
+        assert_eq!(store.delete_totp(a), Ok(()));
+        assert_eq!(store.delete_totp(a), Err(CredentialError::NotFound));
+        assert_eq!(read(&store, a, "totp").unwrap(), "pw-of-user-totp");
+        store.set_totp(a, &parse_input(key).unwrap()).unwrap();
+        store.set_totp(b, &parse_input(key).unwrap()).unwrap();
+        assert_eq!(store.delete_all_for_profile(a), Ok(2));
+        assert_eq!(store.has_totp(a), Ok(false));
+        assert_eq!(store.has_totp(b), Ok(true));
+    });
+    kc.add_raw(KEYCHAIN_SERVICE, &format!("{a}:-totp"), b"PLANTED not json");
+    on_worker(|| {
+        assert_eq!(
+            store.get_totp(a).map(drop),
+            Err(CredentialError::InvalidTotp)
+        );
+        assert_eq!(store.has_totp(a), Ok(true));
+    });
+}
+
+/// Task 019 T25: TOTP calls log the op, the Profile id and the outcome; never the key or a code.
+#[test]
+fn totp_logs_carry_no_secret() {
+    use ocui_core::totp::{code_at, counter_at, parse_input};
+    let kc = Throwaway::new();
+    let store = kc.store();
+    let a = id();
+    let key = "PLANTEDKEYQQQQQQ";
+    let code = code_at(&parse_input(key).unwrap(), counter_at(1_234_567_890))
+        .expose_secret()
+        .to_owned();
+    let text = on_worker(|| {
+        let logs = capture_logs();
+        store.set_totp(a, &parse_input(key).unwrap()).unwrap();
+        let _ = store.get_totp(a).unwrap();
+        let _ = store.has_totp(a);
+        let _ = store.delete_totp(a);
+        logs.text()
+    });
+    for op in ["set_totp", "get_totp", "has_totp", "delete_totp"] {
+        assert!(text.contains(&format!("op=\"{op}\"")), "{op}: {text}");
+    }
+    assert!(text.contains(&a.to_string()));
+    assert!(!text.contains("PLANTED") && !text.contains(&code), "{text}");
+}

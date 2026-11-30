@@ -1,21 +1,23 @@
-//! The start of a `Connect`: verify, build argv, spawn, write the secret (task 006).
+//! The start of a `Connect`: verify, build argv and the routing environment (task 025), spawn,
+//! write the secret (task 006).
 
 use std::sync::Arc;
 
 use ocui_core::ipc::{Secret, UnavailableReason};
-use ocui_core::openconnect::{AuthInput, OutputMode, Signal, args};
+use ocui_core::openconnect::{AuthInput, OutputMode, ProfileEnv, Signal, args};
 use ocui_core::profile::Profile;
 use tokio::sync::mpsc;
 
 use super::TunnelConfig;
 use crate::platform::openconnect::VerifyError;
-use crate::platform::process::{self, RunningChild, Spawned};
+use crate::platform::process::{self, GatedStdin, RunningChild, Spawned};
 
 /// How a start ended.
 #[derive(Debug)]
 pub(crate) enum StartOutcome {
-    /// openconnect runs; the secret and `\n` were written and stdin closed.
-    Started(RunningChild, mpsc::Receiver<Signal>),
+    /// openconnect runs; the secret and `\n` were written; a password run's stdin is returned
+    /// for the OTP answer (a cookie run's was closed).
+    Started(RunningChild, mpsc::Receiver<Signal>, Option<GatedStdin>),
     /// `verify()` refused.
     Unavailable(UnavailableReason),
     /// No child was started.
@@ -37,19 +39,15 @@ pub(crate) const fn reason_of(e: VerifyError) -> UnavailableReason {
 
 /// Runs `verify()` on a blocking thread, then spawns openconnect with 005's argv and writes the
 /// secret to its stdin: a `Password` runs with `--passwd-on-stdin --printcookie` and its output in
-/// [`OutputMode::PrintCookie`], a `Cookie` with `--cookie-on-stdin` in [`OutputMode::Plain`]; any
-/// other `Secret` kind spawns nothing (`SpawnFailed`). `secret` is dropped (zeroized) when this
-/// returns, on every branch.
+/// [`OutputMode::PrintCookie`] and keeps its stdin open for one answer (task 018), a `Cookie` with
+/// `--cookie-on-stdin` in [`OutputMode::Plain`], its stdin closed after the cookie. `secret` is
+/// dropped (zeroized) when this returns, on every branch.
 pub(crate) async fn start(
     cfg: Arc<TunnelConfig>,
     profile: Profile,
     secret: Secret,
 ) -> StartOutcome {
-    let auth = match &secret {
-        Secret::Password(_) => AuthInput::Password,
-        Secret::Cookie(_) => AuthInput::Cookie,
-        _ => return StartOutcome::SpawnFailed,
-    };
+    let auth = secret.auth();
     let verify = Arc::clone(&cfg.verify);
     let verified = match tokio::task::spawn_blocking(move || verify()).await {
         Ok(Ok(v)) => v,
@@ -57,11 +55,12 @@ pub(crate) async fn start(
         Err(_) => return StartOutcome::SpawnFailed,
     };
     let argv = args::build(profile.fields(), auth);
+    let env = ProfileEnv::of(profile.fields());
     let Ok(Spawned {
         child,
-        stdin,
+        mut stdin,
         signals,
-    }) = process::spawn(&verified, argv, OutputMode::of(auth))
+    }) = process::spawn(&verified, argv, &env, OutputMode::of(auth))
     else {
         return StartOutcome::SpawnFailed;
     };
@@ -70,8 +69,12 @@ pub(crate) async fn start(
         let pid = child.id().unwrap_or(0);
         let _ = tokio::task::spawn_blocking(move || hook(pid)).await;
     }
-    match process::write_secret(stdin, &secret).await {
-        Ok(()) => StartOutcome::Started(child, signals),
+    match process::write_secret(&mut stdin, &secret).await {
+        Ok(()) => {
+            // Only a password run answers a code; any other run's stdin closes here.
+            let kept = (auth == AuthInput::Password).then_some(stdin);
+            StartOutcome::Started(child, signals, kept)
+        }
         Err(_) => StartOutcome::StdinFailed(child, signals),
     }
 }

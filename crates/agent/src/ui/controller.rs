@@ -18,6 +18,37 @@
 //! [`Desktop::choose_xml_file`] on the main thread; its answer goes back to the window as
 //! `Import(FileChosen(_))`.
 //!
+//! It also owns the Server fingerprint trust flow (task 013, [`TrustModel`]): a user connect of
+//! a Profile with no stored pin (`trust_model::route`, in `Controller::connect`, which the menu's
+//! `Connect` and the password prompt's `Connect` both go through) runs the probe task instead of
+//! the connect task, so no password is read or sent for it; the probe's pin opens the trust
+//! window; an `Exited` with a certificate reason goes to the flow after the menu model, and a
+//! mismatch alert is shown through [`Desktop::mismatch_alert`] (modal); `StorePin` is a `Pin` job
+//! on the Settings worker; its `Pinned` result continues the connect as a menu click of that
+//! Profile (the menu's own checks apply). While the flow is open the menu's Profile items are
+//! frozen; Quit ends it with nothing stored. The flow's presenter inputs (round 2, F1): a probe's
+//! pin carries the server it was probed from; each `UiMsg::ConnectBuilt` (sent by `connect_frame`
+//! before the frame is written) and each user `Disconnect` of a Profile go to the flow, which
+//! pairs a certificate `Exited` only with the one server of that Profile's frames.
+//!
+//! SSO sign-in (task 020): an SSO Profile's Connect (`SsoProfile`; routed by
+//! `ocui_core::profile::connect_kind`) runs `sso_task` instead of `connect_task` and never reads a
+//! password; one sign-in runs at a time (the slot refuses a second, logged `sso_busy`);
+//! `Cancel sign-in` sends on the slot's cancel for its click; an `sso` Profile that is not an
+//! `SsoProfile` is refused (`Failed`, `sso_refused`); `Effect::Exit` and [`Controller::shutdown`]
+//! close the slot's `KillCell` first, which kills the sign-in child and stops a spawn that has not
+//! happened yet. `ask_password` refuses an SSO Profile. The Reconnect policy driver gets no
+//! launcher.
+//!
+//! Notifications (task 015): the Reconnect policy driver's `UiMsg::Notice`s and the
+//! `Couldn't connect` notices of user Connects refused before a Tunnel (table C,
+//! `ocui_core::notify::refused_connect`, for the click in the one `connect_click` slot, set when
+//! a menu or prompt Connect starts its task) go through the authorization gate
+//! (`ocui_core::notify::Gate`) to the [`Notifier`], all on the main thread. A click outcome
+//! other than `Sent` also sends the driver `UserConnectEnded`. The authorization answer comes
+//! back as `UiMsg::NoticeAuth` through the [`UiSink`]; a refusing answer logs one
+//! `notifications_off` info line, and nothing is posted after it.
+//!
 //! Task 014: [`Controller::new`] starts each [`SystemMonitor`] (sleep/wake, network path) with a
 //! [`SystemSink`] to the Reconnect policy driver; [`Controller::shutdown`] drops their guards
 //! first. A monitor that fails to start is logged (`system_monitor_failed`) and the app runs
@@ -25,10 +56,11 @@
 //!
 //! It also owns the password prompt's state (task 012): an [`Effect::AskPassword`] opens it
 //! (or reuses the open one); its `Connect` becomes a click of the menu model
-//! ([`UiModel::begin_prompt_connect`]) sent through `connect_task` with the typed password; its
-//! Keychain check and its `set` after `Connected` go to the `settings-worker` thread; every
-//! Tunnel state, the Helper going down, each click outcome and each Settings result reach it;
-//! the menu's Profile items are frozen while it is open; Quit drops it (nothing is stored).
+//! ([`UiModel::begin_prompt_connect`]) sent through `Controller::connect` with the typed
+//! password; its Keychain check and its `set` after `Connected` go to the `settings-worker`
+//! thread; every Tunnel state, the Helper going down, each click outcome (a probe's too) and each
+//! Settings result reach it; the menu's Profile items are frozen while it is open; Quit drops it
+//! (nothing is stored).
 //! Login-item calls (status, register, unregister, Open Login Items) run on their own
 //! login-item-worker thread, separate from the Settings worker; results come back as
 //! `UiMsg::LoginItemDone` and are dropped when no Settings window is open (task 021).
@@ -45,6 +77,25 @@
 //! and logs `launch_connect` with the Profile id, or `launch_connect_skipped` with
 //! `reason=not_idle` when the menu returns no effect. Every skip of the rule logs one
 //! `launch_connect_skipped` line with its reason tag.
+//!
+//! It also owns the one-time code dialog's state (task 018): `UiMsg::OtpRequested` opens it (or
+//! reuses the open one), and, when [`Desktop::app_in_front`] is `false`, first posts the
+//! `Code needed for <name>` notice through the gate; its `Send` runs `otp_task` on the runtime (never on the main thread); its
+//! `Cancel` sends the Reconnect policy driver `OtpCancelled` first, then a `Disconnect` with a
+//! fresh click id ([`UiModel::otp_cancel`]) and no `UserDisconnect` to the driver or the keeper;
+//! every Tunnel state, the Helper going down, each Settings result and Quit reach it.
+//!
+//! Task 019: `UiMsg::OtpRequested` for a Profile listed with `Auth::Password` goes first to the
+//! auto-answer state ([`ocui_core::otp_auto::AutoOtp`]); for an SSO Profile or an id not in the
+//! list it opens the dialog at once and reads no TOTP secret (task 020). For a Profile not in
+//! its manual round it spawns
+//! `totp_task` on the runtime (the Keychain read on the blocking pool, the code, the 0–3 s wait
+//! and the `ProvideOtp`), with no notice and no dialog; `UiMsg::TotpDone` reports how it ended.
+//! The dialog path above runs for a Profile in its manual round, and after an answer that could
+//! not be made (`SendFailed`, or `Unavailable` for any Keychain error), its countdown from the
+//! request's arrival. Every Tunnel state reaches the auto-answer state before the Reconnect
+//! policy driver, so an attempt whose request ended is disarmed (its task sends nothing) before
+//! the driver can start another connect; the Helper going down and Quit disarm it too.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -52,15 +103,23 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result};
 use ocui_core::credentials::CredentialStore;
-use ocui_core::ipc::SocketPath;
+use ocui_core::ipc::{OtpLabel, SocketPath, TunnelState};
 use ocui_core::launch::{Decision, LaunchRule, Skip};
 use ocui_core::login_item::LoginItem;
+use ocui_core::notify::{
+    AuthAnswer, Event as NoticeEvent, Gate, GateEffect, Notifier, refused_connect,
+};
+use ocui_core::otp_auto::{AutoEffect, AutoOtp, TotpOutcome};
+use ocui_core::otp_prompt::{OtpEffect, OtpOutcome, OtpState, OtpView};
 use ocui_core::password_prompt::{PromptEffect, PromptState, PromptView};
-use ocui_core::profile::{Profile, ProfileId};
+use ocui_core::profile::{Auth, ConnectKind, Profile, ProfileId, SsoProfile, connect_kind};
 use ocui_core::reconnect::RandomSource;
 use ocui_core::settings_model::{
-    AppSnapshot, FormEdit, ImportMsg, JobResult, Secret, SettingsEffect, SettingsMsg,
+    AppSnapshot, FormEdit, ImportMsg, Job, JobResult, Outcome, Secret, SettingsEffect, SettingsMsg,
     SettingsState, SettingsView,
+};
+use ocui_core::trust_model::{
+    MismatchChoice, PinResult, Route, TrustEffect, TrustInput, TrustModel, TrustView, route,
 };
 use ocui_core::ui_model::{
     ClickId, ConnectOutcome, Effect, MenuId, ProfileEntry, QuitChoice, UiModel, View,
@@ -74,10 +133,23 @@ use crate::runtime::connect::{
 use crate::runtime::cookies::{CookieKeeper, KeeperCore, KeeperMsg, KeeperSender};
 use crate::runtime::helper_client::{TokioSleeper, subscribe_loop};
 use crate::runtime::login_item_worker::LoginItemWorker;
-use crate::runtime::reconnect::{Clock, DriverDeps, DriverMsg, DriverSender, reconnect_driver};
+use crate::runtime::otp::{OtpResult, otp_task};
+use crate::runtime::probe::{ProbeOutcome, probe_task};
+use crate::runtime::reconnect::{
+    Clock, DriverDeps, DriverMsg, DriverSender, reconnect_driver, render_notice,
+};
 use crate::runtime::settings_worker::{ProfileRepo, SettingsRepo, SettingsWorker};
+use crate::runtime::sso::{KillCell, Launcher, SignInDeps, sso_task};
 use crate::runtime::system::{MonitorGuard, SystemMonitor, SystemSink};
+use crate::runtime::totp::{TotpClock, TotpJob, totp_task};
 use crate::runtime::{UiMsg, UiSink, spawn_traced};
+
+/// An SSO Profile that is not an [`SsoProfile`] (unreachable through 001's parse): refused, no
+/// task, no Keychain read, no frame (task 020).
+fn refuse_sso(id: ProfileId) -> bool {
+    tracing::warn!(event = "sso_refused", profile_id = %id);
+    false
+}
 
 /// How long [`Controller::shutdown`] lets the runtime's tasks finish.
 const RUNTIME_SHUTDOWN: Duration = Duration::from_secs(1);
@@ -88,8 +160,13 @@ pub trait Desktop {
     fn ask_quit(&self) -> QuitChoice;
     /// Opens `dir` in Finder; `false` when it could not.
     fn open_folder(&self, dir: &Path) -> bool;
+    /// Shows the critical `Server identity changed` alert for the Profile named `name` and
+    /// returns the answer (task 013): `Cancel` is the default (Return and Escape).
+    fn mismatch_alert(&self, name: &str) -> MismatchChoice;
     /// Asks for one `.xml` file to import (modal); `None` when cancelled.
     fn choose_xml_file(&self) -> Option<PathBuf>;
+    /// `true` while the Agent is the active app (task 018: no `Code needed` notice then).
+    fn app_in_front(&self) -> bool;
 }
 
 /// What the event loop does next (closed list).
@@ -155,6 +232,30 @@ pub struct ControllerDeps<C: Clock> {
     pub monitors: Vec<Box<dyn SystemMonitor>>,
     /// How long the will-sleep `Suspend` waits for its reply (`SUSPEND_WAIT` in the app).
     pub suspend_wait: Duration,
+    /// Where notices are posted (task 015; `MacNotifier` in the app, a fake in tests).
+    pub notifier: Box<dyn Notifier>,
+    /// The automatic TOTP answer's clock and timer (task 019; `SystemTotpClock` in the app).
+    pub totp_clock: Arc<dyn TotpClock>,
+    /// The SSO sign-in launcher (task 020; `PinnedLauncher::production()` in the app, a fake in
+    /// tests). Only the controller's user Connect gets it; the Reconnect policy driver doesn't.
+    pub launcher: Arc<dyn Launcher>,
+    /// The SSO sign-in deadline (`SSO_DEADLINE` in the app).
+    pub sso_deadline: Duration,
+}
+
+/// The click outcome a probe's end stands for: a Server fingerprint to trust is `AwaitingTrust`.
+const fn probe_ended(outcome: &ProbeOutcome) -> ConnectOutcome {
+    match outcome {
+        ProbeOutcome::Pin { .. } => ConnectOutcome::AwaitingTrust,
+        ProbeOutcome::Ended(o) => *o,
+    }
+}
+
+/// The one sign-in that may run (task 020): its click, its cancel and its [`KillCell`].
+struct SignInSlot {
+    click: ClickId,
+    cancel: Option<tokio::sync::oneshot::Sender<()>>,
+    cell: Arc<KillCell>,
 }
 
 /// The menu's controller. See the module docs.
@@ -179,9 +280,22 @@ pub struct Controller {
     last_active: Option<ProfileId>,
     app: AppSnapshot,
     launch: LaunchRule,
+    trust: TrustModel,
+    trust_wish: WindowWish,
+    trust_shown: bool,
     monitors: Vec<Box<dyn MonitorGuard>>,
     prompt: PromptState,
     prompt_wish: WindowWish,
+    otp: OtpState,
+    otp_wish: WindowWish,
+    auto: AutoOtp,
+    totp_clock: Arc<dyn TotpClock>,
+    notifier: Box<dyn Notifier>,
+    gate: Gate,
+    connect_click: Option<(ClickId, ProfileId)>,
+    launcher: Arc<dyn Launcher>,
+    sso_deadline: Duration,
+    sign_in: Option<SignInSlot>,
 }
 
 /// Logs a launch rule's skip (one `launch_connect_skipped` line with its reason tag).
@@ -297,9 +411,22 @@ impl Controller {
             last_active: None,
             app: deps.app_settings,
             launch,
+            trust: TrustModel::new(),
+            trust_wish: WindowWish::None,
+            trust_shown: false,
             monitors,
             prompt: PromptState::new(),
             prompt_wish: WindowWish::None,
+            otp: OtpState::new(),
+            otp_wish: WindowWish::None,
+            auto: AutoOtp::new(),
+            totp_clock: deps.totp_clock,
+            notifier: deps.notifier,
+            gate: Gate::new(),
+            connect_click: None,
+            launcher: deps.launcher,
+            sso_deadline: deps.sso_deadline,
+            sign_in: None,
         })
     }
 
@@ -319,7 +446,11 @@ impl Controller {
     #[must_use]
     pub fn next_deadline(&self, now: Instant) -> Option<Instant> {
         let launch = self.launch.deadline().filter(|d| *d > now);
-        [self.model.next_deadline(now), launch]
+        [
+            self.model.next_deadline(now),
+            self.otp.next_deadline(now),
+            launch,
+        ]
             .into_iter()
             .flatten()
             .min()
@@ -372,28 +503,40 @@ impl Controller {
                 Some(id) => self.model.on_click(id, now),
                 None => Vec::new(),
             },
-            UiMsg::State(state) => {
-                let first = !self.seen_state;
-                self.seen_state = true;
-                if first {
-                    let _ = Self::launch_decided(self.launch.on_first_state(&state, now));
-                }
-                self.drive(DriverMsg::State {
-                    state: state.clone(),
-                    first,
-                });
-                let fx = self.prompt.on_state(&state);
-                self.run_prompt(fx);
-                self.model.on_state(state, now, wall_now)
+            UiMsg::State(state) => self.on_tunnel_state(state, now, wall_now),
+            UiMsg::ProbeDone(click, outcome) => {
+                self.on_click_outcome(click, probe_ended(&outcome));
+                self.on_probe_done(click, outcome, now)
             }
+            UiMsg::Notice(notice) => {
+                let fx = self.gate.on_notice(notice);
+                self.run_gate(fx);
+                Vec::new()
+            }
+            UiMsg::NoticeAuth(answer) => {
+                let fx = self.gate.on_answer(answer);
+                self.run_gate(fx);
+                Vec::new()
+            }
+            UiMsg::ConnectBuilt { profile_id, server } => self.trust_step(
+                TrustInput::ConnectBuilt {
+                    id: profile_id,
+                    server,
+                },
+                now,
+            ),
+            UiMsg::Trust(msg) => self.trust_step(TrustInput::Msg(msg), now),
             UiMsg::Reconnect(view) => self.model.on_reconnect(view),
             UiMsg::HelperDown => {
-                self.model.on_helper_down();
-                let fx = self.prompt.on_helper_down();
-                self.run_prompt(fx);
+                self.on_helper_down(now);
+                Vec::new()
+            }
+            UiMsg::SignInStarted(click) => {
+                self.model.on_sign_in_started(click);
                 Vec::new()
             }
             UiMsg::ConnectOutcome(click, outcome) => {
+                self.on_click_outcome(click, outcome);
                 let effects = self.model.on_connect_outcome(click, outcome);
                 let fx = self.prompt.on_connect_outcome(click, outcome);
                 self.run_prompt(fx);
@@ -408,10 +551,7 @@ impl Controller {
                 self.settings_update(msg);
                 Vec::new()
             }
-            UiMsg::SettingsDone(result) => {
-                self.on_settings_done(*result);
-                Vec::new()
-            }
+            UiMsg::SettingsDone(result) => self.on_settings_done(*result, now),
             UiMsg::Prompt(msg) => {
                 let fx = self.prompt.update(msg);
                 self.run_prompt(fx);
@@ -444,6 +584,23 @@ impl Controller {
                 self.settings_update(SettingsMsg::App(snapshot));
                 Vec::new()
             }
+            UiMsg::OtpRequested { profile_id, label } => {
+                self.on_otp_request(profile_id, label, now)
+            }
+            UiMsg::TotpDone { attempt, outcome } => {
+                let fx = self.auto.on_done(attempt, outcome);
+                self.run_auto(fx)
+            }
+            UiMsg::Otp(msg) => {
+                let fx = self.otp.update(msg);
+                self.run_otp(fx, now);
+                Vec::new()
+            }
+            UiMsg::OtpSent(outcome) => {
+                let fx = self.otp.on_sent(outcome);
+                self.run_otp(fx, now);
+                Vec::new()
+            }
         };
         let control = self.run(effects, now);
         if control == Control::Continue {
@@ -453,6 +610,38 @@ impl Controller {
         control
     }
 
+    /// A Tunnel state: to the auto-answer state (task 019), the Reconnect policy driver, the
+    /// password prompt, the code dialog, the menu model and the trust flow, in that order.
+    fn on_tunnel_state(&mut self, state: TunnelState, now: Instant, wall_now: u64) -> Vec<Effect> {
+        self.auto.on_state(&state);
+        let first = !self.seen_state;
+        self.seen_state = true;
+        if first {
+            let _ = Self::launch_decided(self.launch.on_first_state(&state, now));
+        }
+        self.drive(DriverMsg::State {
+            state: state.clone(),
+            first,
+        });
+        let fx = self.prompt.on_state(&state);
+        self.run_prompt(fx);
+        let fx = self.otp.on_state(&state);
+        self.run_otp(fx, now);
+        let mut effects = self.model.on_state(state.clone(), now, wall_now);
+        effects.extend(self.trust_step(TrustInput::State(state), now));
+        effects
+    }
+
+    /// The Helper went down: the menu model, the password prompt and the code dialog learn it.
+    fn on_helper_down(&mut self, now: Instant) {
+        self.auto.on_helper_down();
+        self.model.on_helper_down();
+        let fx = self.prompt.on_helper_down();
+        self.run_prompt(fx);
+        let fx = self.otp.on_helper_down();
+        self.run_otp(fx, now);
+    }
+
     /// The password prompt's window could not be opened (task 012): the prompt closes, nothing
     /// is sent or stored, and the menu's Profile items are enabled again.
     pub fn prompt_window_failed(&mut self) {
@@ -460,6 +649,123 @@ impl Controller {
         self.run_prompt(fx);
         self.prompt_wish = WindowWish::None;
         self.model.set_prompt_open(self.prompt.profile());
+    }
+
+    /// The code dialog's window could not be opened (task 018): as its `Cancel`.
+    pub fn otp_window_failed(&mut self, now: Instant) {
+        let fx = self.otp.on_window_failed();
+        self.run_otp(fx, now);
+        self.otp_wish = WindowWish::None;
+    }
+
+    /// The code dialog's view at `now`, while it is open (task 018).
+    #[must_use]
+    pub fn otp_view(&self, now: Instant) -> Option<OtpView> {
+        self.otp.view(now)
+    }
+
+    /// The code dialog's field as the renderer gets it, while it is open (task 018).
+    pub fn otp_edit(&mut self) -> Option<Secret<'_>> {
+        self.otp.edit()
+    }
+
+    /// What the tray should do with the code dialog's window since the last call (task 018).
+    pub const fn take_otp_wish(&mut self) -> WindowWish {
+        std::mem::replace(&mut self.otp_wish, WindowWish::None)
+    }
+
+    /// Runs the code dialog's effects (see the module docs).
+    fn run_otp(&mut self, effects: Vec<OtpEffect>, now: Instant) {
+        for effect in effects {
+            match effect {
+                OtpEffect::Show => self.otp_wish = WindowWish::Show,
+                OtpEffect::Close => self.otp_wish = WindowWish::Close,
+                OtpEffect::Send { profile_id, code } => {
+                    tracing::info!(event = "otp_send_requested", profile_id = %profile_id);
+                    if let Some(runtime) = &self.runtime {
+                        spawn_traced(
+                            runtime.handle(),
+                            otp_task(
+                                self.socket.clone(),
+                                code,
+                                OtpResult::new(Arc::clone(&self.sink)),
+                            ),
+                        );
+                    } else {
+                        drop(code);
+                        let fx = self.otp.on_sent(OtpOutcome::Failed);
+                        self.run_otp(fx, now);
+                    }
+                }
+                OtpEffect::Cancel { profile_id } => {
+                    tracing::info!(event = "otp_cancel_requested", profile_id = %profile_id);
+                    self.drive(DriverMsg::OtpCancelled);
+                    let effects = self.model.otp_cancel(profile_id);
+                    let _ = self.run(effects, now);
+                }
+            }
+        }
+    }
+
+    /// A code request (task 019, routed by task 020's D15): the automatic answer only for a
+    /// Profile listed with `Auth::Password`; an SSO Profile or an id not in the list gets 018's
+    /// dialog at once, with no Keychain read.
+    fn on_otp_request(
+        &mut self,
+        profile_id: ProfileId,
+        label: OtpLabel,
+        now: Instant,
+    ) -> Vec<Effect> {
+        let auth = self
+            .profiles
+            .iter()
+            .find(|p| p.id() == profile_id)
+            .map(|p| p.fields().auth());
+        match auth {
+            Some(Auth::Password) => {
+                let fx = self.auto.on_requested(profile_id, label, now);
+                self.run_auto(fx)
+            }
+            Some(Auth::Sso) | None => {
+                tracing::info!(event = "totp_auto_skipped", profile_id = %profile_id);
+                self.on_otp_requested(profile_id, label, now);
+                Vec::new()
+            }
+        }
+    }
+
+    /// Runs the auto-answer state's effects (task 019): `ReadTotp` spawns `totp_task` on the
+    /// runtime (with no runtime it ends at once as `SendFailed`); `Dialog` opens 018's dialog.
+    /// Returns no menu effect.
+    fn run_auto(&mut self, effects: Vec<AutoEffect>) -> Vec<Effect> {
+        for effect in effects {
+            match effect {
+                AutoEffect::ReadTotp { profile_id, token } => {
+                    if let Some(runtime) = &self.runtime {
+                        spawn_traced(
+                            runtime.handle(),
+                            totp_task(TotpJob {
+                                profile_id,
+                                token,
+                                store: Arc::clone(&self.store),
+                                socket: self.socket.clone(),
+                                clock: Arc::clone(&self.totp_clock),
+                                sink: Arc::clone(&self.sink),
+                            }),
+                        );
+                    } else {
+                        let fx = self.auto.on_done(token.attempt(), TotpOutcome::SendFailed);
+                        let _ = self.run_auto(fx);
+                    }
+                }
+                AutoEffect::Dialog {
+                    profile_id,
+                    label,
+                    requested_at,
+                } => self.on_otp_requested(profile_id, label, requested_at),
+            }
+        }
+        Vec::new()
     }
 
     /// The password prompt's view, while it is open (task 012).
@@ -529,7 +835,10 @@ impl Controller {
         };
         self.prompt.on_click_started(click);
         self.drive(DriverMsg::UserConnect);
-        if !self.spawn_connect(id, click, PasswordSource::Typed(password)) {
+        if self.connect(id, click, PasswordSource::Typed(password)) {
+            self.connect_click = Some((click, id));
+        } else {
+            self.drive(DriverMsg::UserConnectEnded);
             let effects = self.model.on_connect_outcome(click, ConnectOutcome::Failed);
             debug_assert!(effects.is_empty(), "Failed asks nothing");
             let fx = self
@@ -545,6 +854,10 @@ impl Controller {
             tracing::warn!(event = "password_prompt_skipped", profile_id = %id, reason = "unknown_profile");
             return;
         };
+        if profile.fields().auth() == Auth::Sso {
+            tracing::warn!(event = "password_prompt_skipped", profile_id = %id, reason = "sso");
+            return;
+        }
         let fx = self.prompt.open(&profile, cause);
         self.run_prompt(fx);
     }
@@ -626,15 +939,137 @@ impl Controller {
         }
     }
 
-    /// A job's result: the menu's Profiles first, then the password prompt, then the window.
-    fn on_settings_done(&mut self, result: JobResult) {
+    /// A job's result: the menu's Profiles first, then the password prompt, then the window,
+    /// then (a `Pin` job's result, task 013) the trust flow.
+    fn on_settings_done(&mut self, result: JobResult, now: Instant) -> Vec<Effect> {
         let entries = result.list.iter().map(ProfileEntry::of).collect();
         self.model.set_profiles(entries, result.read_only.is_some());
         self.profiles.clone_from(&result.list);
         self.drive(DriverMsg::Profiles(result.list.clone()));
         let fx = self.prompt.on_profiles(&result.list);
         self.run_prompt(fx);
+        self.otp.on_profiles(&result.list);
+        let pin = match &result.outcome {
+            Outcome::Pinned { id, pin } => Some(PinResult::Pinned {
+                id: *id,
+                pin: pin.clone(),
+            }),
+            Outcome::PinRefused { id, .. } => Some(PinResult::Refused { id: *id }),
+            _ => None,
+        };
         self.settings_update(SettingsMsg::Worker(result));
+        pin.map_or_else(Vec::new, |r| self.trust_step(TrustInput::PinResult(r), now))
+    }
+
+    /// The fingerprint probe of click `click` ended (task 013): the click's outcome reaches the
+    /// menu model and the password prompt (`AwaitingTrust` for a pin), then a pin goes to the
+    /// trust flow.
+    fn on_probe_done(
+        &mut self,
+        click: ClickId,
+        outcome: ProbeOutcome,
+        now: Instant,
+    ) -> Vec<Effect> {
+        let (connect_outcome, pin) = match outcome {
+            ProbeOutcome::Pin { id, server, pin } => (
+                ConnectOutcome::AwaitingTrust,
+                Some(TrustInput::ProbePin { id, server, pin }),
+            ),
+            ProbeOutcome::Ended(o) => (o, None),
+        };
+        let mut effects = self.model.on_connect_outcome(click, connect_outcome);
+        let fx = self.prompt.on_connect_outcome(click, connect_outcome);
+        self.run_prompt(fx);
+        if let Some(input) = pin {
+            effects.extend(self.trust_step(input, now));
+        }
+        effects
+    }
+
+    /// What the trust window shows, while it is open (task 013).
+    #[must_use]
+    pub fn trust_view(&self) -> Option<TrustView> {
+        self.trust.view()
+    }
+
+    /// What the tray should do with the trust window since the last call (task 013).
+    pub const fn take_trust_wish(&mut self) -> WindowWish {
+        std::mem::replace(&mut self.trust_wish, WindowWish::None)
+    }
+
+    /// Feeds the trust flow and runs its effects; returns the menu effects they caused (a
+    /// continued connect).
+    fn trust_step(&mut self, input: TrustInput, now: Instant) -> Vec<Effect> {
+        let request = matches!(
+            input,
+            TrustInput::ProbePin { .. }
+                | TrustInput::State(ocui_core::ipc::TunnelState::Exited {
+                    reason: ocui_core::ipc::ExitReason::CertMismatch { .. }
+                        | ocui_core::ipc::ExitReason::CertUntrusted { .. },
+                    ..
+                })
+        );
+        let was_busy = self.trust.busy();
+        let effects = self.trust.step(input, &self.profiles);
+        if request && was_busy && effects.is_empty() {
+            tracing::info!(event = "trust_request_dropped");
+        }
+        self.model.set_trust_busy(self.trust.busy());
+        let mut menu = Vec::new();
+        for effect in effects {
+            match effect {
+                TrustEffect::StorePin {
+                    id,
+                    server,
+                    expected,
+                    pin,
+                } => {
+                    tracing::info!(event = "pin_requested", profile_id = %id);
+                    let job = Job::Pin {
+                        id,
+                        server,
+                        expected,
+                        pin,
+                    };
+                    if !self.worker.as_ref().is_some_and(|w| w.send(job)) {
+                        tracing::error!(event = "settings_worker_gone");
+                        menu.extend(
+                            self.trust_step(TrustInput::PinResult(PinResult::Refused { id }), now),
+                        );
+                    }
+                }
+                TrustEffect::Connect(id) => {
+                    tracing::info!(event = "trusted_connect", profile_id = %id);
+                    menu.extend(self.model.on_click(MenuId::Profile(id), now));
+                }
+                TrustEffect::Alert { id, name } => {
+                    tracing::warn!(event = "server_fingerprint_mismatch", profile_id = %id);
+                    let choice = self.desktop.mismatch_alert(&name);
+                    let kind = match choice {
+                        MismatchChoice::Cancel => "cancel",
+                        MismatchChoice::ShowDetails => "show_details",
+                    };
+                    tracing::info!(event = "mismatch_alert_answer", profile_id = %id, choice = kind);
+                    menu.extend(self.trust_step(TrustInput::Alert(choice), now));
+                }
+                TrustEffect::Notice(n) => self.model.set_notice(n),
+            }
+        }
+        self.model.set_trust_busy(self.trust.busy());
+        self.sync_trust_window();
+        menu
+    }
+
+    /// Asks the tray to show the trust window while the flow has a view, and to close it when the
+    /// view goes away.
+    fn sync_trust_window(&mut self) {
+        let has_view = self.trust.view().is_some();
+        if has_view && !self.trust_shown {
+            self.trust_wish = WindowWish::Show;
+        } else if self.trust_shown {
+            self.trust_wish = WindowWish::Close;
+        }
+        self.trust_shown = has_view;
     }
 
     fn sync_active(&mut self) {
@@ -652,21 +1087,46 @@ impl Controller {
                 Effect::Connect(id, click) => {
                     self.drive(DriverMsg::UserConnect);
                     let source = PasswordSource::Keychain(Arc::clone(&self.store));
-                    if !self.spawn_connect(id, click, source) {
+                    if self.connect(id, click, source) {
+                        self.connect_click = Some((click, id));
+                    } else {
+                        self.drive(DriverMsg::UserConnectEnded);
                         queue.extend(self.model.on_connect_outcome(click, ConnectOutcome::Failed));
                     }
                 }
                 Effect::AskPassword(id, cause) => self.ask_password(id, cause),
                 Effect::Disconnect(id, click) => {
                     self.drive(DriverMsg::UserDisconnect);
+                    queue.extend(self.trust_step(TrustInput::UserDisconnect(id), now));
                     if !self.disconnect(id, click) {
+                        self.model.on_disconnect_done(click);
+                    }
+                }
+                Effect::CancelSignIn(click) => {
+                    if let Some(slot) = self.sign_in.as_mut().filter(|s| s.click == click)
+                        && let Some(cancel) = slot.cancel.take()
+                    {
+                        tracing::info!(event = "sso_cancel_requested");
+                        let _ = cancel.send(());
+                    }
+                }
+                Effect::CancelOtp(id, click) => {
+                    if !self.spawn_disconnect(id, click) {
                         self.model.on_disconnect_done(click);
                     }
                 }
                 Effect::OpenLogs => self.open_logs(),
                 Effect::AskQuit => {
                     let choice = self.desktop.ask_quit();
-                    // Leaving drops the password prompt (and any password it holds) at once.
+                    // Leaving drops the code dialog (task 018) and the password prompt (and any
+                    // password it holds) at once.
+                    if choice != QuitChoice::Cancel {
+                        self.auto.on_quit();
+                    }
+                    if choice != QuitChoice::Cancel && self.otp.profile().is_some() {
+                        self.otp.on_quit();
+                        self.otp_wish = WindowWish::Close;
+                    }
                     if choice != QuitChoice::Cancel && self.prompt.profile().is_some() {
                         self.prompt.on_quit();
                         self.prompt_wish = WindowWish::Close;
@@ -680,11 +1140,24 @@ impl Controller {
                 }
                 Effect::OpenSettings => self.open_settings(),
                 Effect::Exit(code) => {
+                    // Quit kills a running sign-in's child first (task 020, plan fix F1).
+                    self.close_sign_in();
                     self.drive(DriverMsg::Quit);
+                    // Quit ends the trust flow: nothing is stored.
+                    let _ = self.trust.step(TrustInput::Quit, &self.profiles);
+                    self.model.set_trust_busy(false);
+                    self.sync_trust_window();
                     // Quit discards unsaved Settings edits without a prompt.
                     if let Some(mut state) = self.settings.take() {
                         let _ = state.on_agent_quit();
                         self.window_wish = WindowWish::Close;
+                    }
+                    // Quit disarms an automatic answer in flight (task 019).
+                    self.auto.on_quit();
+                    // Quit drops the code dialog (task 018); the Helper times out at 60 s.
+                    if self.otp.profile().is_some() {
+                        self.otp.on_quit();
+                        self.otp_wish = WindowWish::Close;
                     }
                     // Quit drops the password prompt (and any password it holds).
                     if self.prompt.profile().is_some() {
@@ -698,33 +1171,188 @@ impl Controller {
         Control::Continue
     }
 
+    /// The outcome of a user Connect click (task 015): only the click in the `connect_click`
+    /// slot counts (any other click changes nothing). `Sent` leaves the notice to the Tunnel
+    /// states; any other outcome tells the driver `UserConnectEnded`, and a table C outcome
+    /// (`ocui_core::notify::refused_connect`) posts `Couldn't connect` through the gate.
+    fn on_click_outcome(&mut self, click: ClickId, outcome: ConnectOutcome) {
+        // The click's outcome ends its sign-in slot (task 020).
+        if self.sign_in.as_ref().is_some_and(|s| s.click == click) {
+            self.sign_in = None;
+        }
+        let Some((current, id)) = self.connect_click else {
+            return;
+        };
+        if current != click {
+            return;
+        }
+        self.connect_click = None;
+        if outcome == ConnectOutcome::Sent {
+            return;
+        }
+        self.drive(DriverMsg::UserConnectEnded);
+        if let Some((reason, text)) = refused_connect(outcome) {
+            let event = NoticeEvent::Failed {
+                profile_id: id,
+                reason,
+                text,
+            };
+            self.post_event(&event);
+        }
+    }
+
+    /// The Helper asks a code for `profile_id` (task 018): while the Agent is not the active app
+    /// the `Code needed for <name>` notice goes to the gate first; then the dialog opens.
+    fn on_otp_requested(&mut self, profile_id: ProfileId, label: OtpLabel, now: Instant) {
+        if !self.desktop.app_in_front() {
+            self.post_event(&NoticeEvent::CodeNeeded { profile_id });
+        }
+        let profile = self.profiles.iter().find(|p| p.id() == profile_id);
+        let fx = self.otp.on_requested(profile_id, profile, label, now);
+        self.run_otp(fx, now);
+    }
+
+    /// Renders `event` with its Profile's name and hands it to the gate; an event for a Profile
+    /// not in the list posts nothing (`render_notice`).
+    fn post_event(&mut self, event: &NoticeEvent) {
+        if let Some(notice) = render_notice(&self.profiles, event) {
+            let fx = self.gate.on_notice(notice);
+            self.run_gate(fx);
+        }
+    }
+
+    /// Runs the notification gate's effects (task 015) on the main thread.
+    fn run_gate(&self, effects: Vec<GateEffect>) {
+        for effect in effects {
+            match effect {
+                GateEffect::RequestAuth => {
+                    let sink = Arc::clone(&self.sink);
+                    self.notifier
+                        .request_authorization(Box::new(move |answer: AuthAnswer| {
+                            let _ = sink.send(UiMsg::NoticeAuth(answer));
+                        }));
+                }
+                GateEffect::Post(notice) => {
+                    tracing::debug!(
+                        event = "notice_posted",
+                        kind = notice.kind().kind(),
+                        profile_id = %notice.profile_id()
+                    );
+                    self.notifier.post(&notice);
+                }
+                GateEffect::LogOff(answer) => {
+                    tracing::info!(event = "notifications_off", reason = answer.kind());
+                }
+            }
+        }
+    }
+
     /// Sends `msg` to the Reconnect policy driver (never waits; a gone driver drops it).
     fn drive(&self, msg: DriverMsg) {
         let _ = self.driver_tx.send(msg);
     }
 
-    /// Spawns the Connect task of click `click` with the password from `source`; `false` when
-    /// none was spawned (no runtime, or `id` is not a known Profile), so the caller applies the
-    /// click's `Failed` itself.
-    fn spawn_connect(&self, id: ProfileId, click: ClickId, source: PasswordSource) -> bool {
+    /// Spawns the Connect task of click `click` with the password from `source` for a Profile
+    /// with a stored pin, or its fingerprint probe for one without (task 013,
+    /// `trust_model::route`; `source` is then dropped unread: no Keychain read, the typed
+    /// password zeroized); `false` when none was spawned (no runtime, or `id` is not a known
+    /// Profile), so the caller applies the click's `Failed` itself.
+    fn connect(&mut self, id: ProfileId, click: ClickId, source: PasswordSource) -> bool {
         let (Some(runtime), Some(keeper)) = (&self.runtime, &self.keeper_tx) else {
             return false;
         };
         let Some(profile) = self.profiles.iter().find(|p| p.id() == id).cloned() else {
             return false;
         };
-        tracing::info!(event = "connect_requested", profile_id = %id);
+        match route(profile) {
+            Route::Connect(pinned) => {
+                let f = pinned.profile().fields();
+                match connect_kind(f.auth(), f.protocol()) {
+                    ConnectKind::Password => {}
+                    ConnectKind::Sso => {
+                        drop(source);
+                        return match SsoProfile::try_from(pinned) {
+                            Ok(sso) => self.spawn_sign_in(sso, click),
+                            Err(_) => refuse_sso(id),
+                        };
+                    }
+                    ConnectKind::Refused => {
+                        drop(source);
+                        return refuse_sso(id);
+                    }
+                }
+                tracing::info!(event = "connect_requested", profile_id = %id);
+                spawn_traced(
+                    runtime.handle(),
+                    connect_task(
+                        self.socket.clone(),
+                        pinned,
+                        source,
+                        keeper.clone(),
+                        ClickResult::new(Arc::clone(&self.sink), click, ResultKind::Connect),
+                    ),
+                );
+            }
+            Route::Probe(profile) => {
+                drop(source);
+                tracing::info!(event = "probe_requested", profile_id = %id);
+                spawn_traced(
+                    runtime.handle(),
+                    probe_task(
+                        self.socket.clone(),
+                        profile,
+                        ClickResult::new(Arc::clone(&self.sink), click, ResultKind::Probe),
+                    ),
+                );
+            }
+        }
+        true
+    }
+
+    /// Spawns the SSO sign-in of click `click` (task 020) into the one sign-in slot; `false`
+    /// when none was spawned (no runtime, or a sign-in already runs: `sso_busy`).
+    fn spawn_sign_in(&mut self, profile: SsoProfile, click: ClickId) -> bool {
+        let (Some(runtime), Some(keeper)) = (&self.runtime, &self.keeper_tx) else {
+            return false;
+        };
+        let id = profile.pinned().profile().id();
+        if self.sign_in.is_some() {
+            tracing::warn!(event = "sso_busy", profile_id = %id);
+            return false;
+        }
+        let (cancel_tx, cancel_rx) = tokio::sync::oneshot::channel();
+        let cell = KillCell::new();
+        tracing::info!(event = "sso_requested", profile_id = %id);
         spawn_traced(
             runtime.handle(),
-            connect_task(
-                self.socket.clone(),
+            sso_task(
+                SignInDeps {
+                    socket: self.socket.clone(),
+                    launcher: Arc::clone(&self.launcher),
+                    keeper: keeper.clone(),
+                    sink: Arc::clone(&self.sink),
+                    deadline: self.sso_deadline,
+                },
                 profile,
-                source,
-                keeper.clone(),
+                Arc::clone(&cell),
+                cancel_rx,
                 ClickResult::new(Arc::clone(&self.sink), click, ResultKind::Connect),
             ),
         );
+        self.sign_in = Some(SignInSlot {
+            click,
+            cancel: Some(cancel_tx),
+            cell,
+        });
         true
+    }
+
+    /// Closes the running sign-in's [`KillCell`] (its child is killed; no later spawn runs).
+    fn close_sign_in(&self) {
+        if let Some(slot) = &self.sign_in {
+            tracing::info!(event = "sso_closed_on_quit");
+            slot.cell.close();
+        }
     }
 
     /// Queues the keeper's `UserDisconnect` and spawns the Disconnect task of click `click`;
@@ -735,6 +1363,13 @@ impl Controller {
         if let Some(keeper) = &self.keeper_tx {
             let _ = keeper.send(KeeperMsg::UserDisconnect { profile_id: id });
         }
+        self.spawn_disconnect(id, click)
+    }
+
+    /// Spawns the Disconnect task of click `click` (no keeper message); `false` when no task was
+    /// spawned (no runtime).
+    fn spawn_disconnect(&self, id: ProfileId, click: ClickId) -> bool {
+        tracing::debug!(event = "disconnect_spawned", profile_id = %id);
         let Some(runtime) = &self.runtime else {
             return false;
         };
@@ -766,10 +1401,13 @@ impl Controller {
     /// Runs on the main thread at exit; a Keychain prompt raised by a queued delete holds it.
     /// Returns the keeper's state (`None` when its thread panicked).
     pub fn shutdown(mut self) -> Option<KeeperCore> {
+        self.close_sign_in();
         self.monitors.clear();
         let _ = self.shutdown_tx.send(true);
         self.settings = None;
         self.prompt.on_quit();
+        self.otp.on_quit();
+        self.auto.on_quit();
         if let Some(worker) = self.worker.take() {
             let _ = worker.finish();
         }

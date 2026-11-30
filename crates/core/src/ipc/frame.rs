@@ -65,7 +65,7 @@ pub fn encode<T: Serialize>(msg: &T) -> Result<Vec<u8>, IpcError> {
 }
 
 /// A writer into a `Vec` that never grows it: a write past its capacity fails.
-struct NoGrow<'a>(&'a mut Vec<u8>);
+pub(crate) struct NoGrow<'a>(pub(crate) &'a mut Vec<u8>);
 
 impl io::Write for NoGrow<'_> {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {

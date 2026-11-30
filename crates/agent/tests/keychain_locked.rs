@@ -98,3 +98,28 @@ fn locked_keychain_without_prompt_refuses_read_and_write_allows_delete() {
     }
     assert!(lines[4].contains("removed=2"), "{}", lines[4]);
 }
+
+/// Task 019 T24: on a locked keychain the TOTP read is refused (`AccessDenied`, so the Agent
+/// opens the dialog), the attribute lookup still answers, and the delete removes the item.
+#[test]
+fn locked_keychain_totp_read_refused_delete_allowed() {
+    let kc = Throwaway::new();
+    let store = kc.store();
+    let a = ProfileId::new_v4();
+    let secret = ocui_core::totp::parse_input("GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ").unwrap();
+    on_worker(|| store.set_totp(a, &secret).unwrap());
+    kc.lock();
+    on_worker(|| {
+        assert_eq!(
+            store.get_totp(a).map(drop),
+            Err(CredentialError::AccessDenied)
+        );
+        assert_eq!(
+            store.set_totp(a, &secret),
+            Err(CredentialError::AccessDenied)
+        );
+        assert_eq!(store.has_totp(a), Ok(true));
+        assert_eq!(store.delete_totp(a), Ok(()));
+        assert_eq!(store.has_totp(a), Ok(false));
+    });
+}

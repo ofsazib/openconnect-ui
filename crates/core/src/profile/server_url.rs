@@ -32,6 +32,14 @@ impl ServerUrl {
     pub fn as_str(&self) -> &str {
         &self.0
     }
+
+    /// The authority of the stored form: `<host>[:<port>]` (a bracketed IPv6 host keeps its
+    /// brackets), for display (task 013's trust dialog).
+    #[must_use]
+    pub fn host(&self) -> &str {
+        let rest = self.0.strip_prefix("https://").unwrap_or(&self.0);
+        rest.find('/').map_or(rest, |i| &rest[..i])
+    }
 }
 
 impl fmt::Debug for ServerUrl {
@@ -293,6 +301,20 @@ mod tests {
             let first = stored(&input);
             prop_assert!(first.starts_with("https://"));
             prop_assert_eq!(stored(&first), first);
+        }
+    }
+
+    /// Task 013: `host()` is the authority of the stored form.
+    #[test]
+    fn host_is_the_authority() {
+        for (input, host) in [
+            ("vpn.example.com", "vpn.example.com"),
+            ("HTTPS://VPN.Example.com:8443/a/b", "vpn.example.com:8443"),
+            ("https://10.0.0.1/x", "10.0.0.1"),
+            ("https://[2001:db8::1]:443/p", "[2001:db8::1]:443"),
+            ("https://h:1", "h:1"),
+        ] {
+            assert_eq!(ServerUrl::try_from(input).unwrap().host(), host, "{input}");
         }
     }
 }

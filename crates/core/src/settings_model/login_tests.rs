@@ -488,6 +488,7 @@ fn login_item_messages_filter_table() {
         list: vec![p.clone()],
         read_only: None,
         outcome: Outcome::Status {
+            totp: crate::settings_model::TotpStatus::NotStored,
             id: p.id(),
             status: PasswordStatus::NotStored,
         },

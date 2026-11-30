@@ -17,6 +17,7 @@ fn entry(i: &str, name: &str) -> ProfileEntry {
     ProfileEntry {
         id: id(i),
         name: ProfileName::try_from(name).unwrap(),
+        auth: crate::profile::Auth::Password,
     }
 }
 
@@ -177,6 +178,17 @@ fn reconnect_rows_and_items() {
             GiveUpReason::KeychainDenied,
             1,
             "Error: Keychain access denied — gave up after 1 attempt",
+        ),
+        (
+            // T29 (task 020).
+            GiveUpReason::SignInNeeded,
+            1,
+            "Error: sign-in needed — gave up after 1 attempt",
+        ),
+        (
+            GiveUpReason::NoFingerprint,
+            1,
+            "Error: no server fingerprint stored — gave up after 1 attempt",
         ),
     ];
     for (reason, attempts, text) in rows {

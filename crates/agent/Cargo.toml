@@ -7,6 +7,15 @@ rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[features]
+# `make perf`'s self-test (task 017): OCUI_PERF_SELFTEST_BUSY=1 starts a busy thread. Not a default
+# feature; make build and make bundle pass no feature flag, so the bundled Agent is built without it.
+perf-selftest = []
+
+[package.metadata.app]
+# The platform::sso tests run the fake-openconnect binary (task 020).
+test-uses-bins = ["ocui-test-support"]
+
 [dependencies]
 ocui-core.workspace = true
 anyhow.workspace = true
@@ -23,6 +32,7 @@ accesskit_winit.workspace = true
 # platform::power: the NSWorkspace sleep/wake observer's block (task 014, ADR 0007).
 block2.workspace = true
 core-foundation.workspace = true
+exacl.workspace = true
 # platform::files: the cancelled-drop marker's open flags (O_NOFOLLOW, O_NONBLOCK; task 010 r2 F1).
 nix.workspace = true
 egui-wgpu.workspace = true
@@ -30,20 +40,26 @@ egui-winit.workspace = true
 objc2.workspace = true
 # NSAlert (the Quit question) and NSWorkspace (View logs), task 009; NSOpenPanel (import file picker), task 033.
 objc2-app-kit = { workspace = true, features = ["std", "NSAlert", "NSApplication", "NSButton", "NSControl", "NSOpenPanel", "NSPanel", "NSResponder", "NSSavePanel", "NSView", "NSWindow", "NSWorkspace"] }
-# NSNotification / NSOperation / block2: the sleep/wake observer (task 014).
-objc2-foundation = { workspace = true, features = ["std", "block2", "NSArray", "NSError", "NSNotification", "NSOperation", "NSString", "NSURL"] }
+# NSNotification / NSOperation / block2: the sleep/wake observer (task 014); NSBundle: the
+# notification adapter's bundle check (task 015).
+objc2-foundation = { workspace = true, features = ["std", "block2", "NSArray", "NSBundle", "NSError", "NSNotification", "NSOperation", "NSString", "NSURL"] }
 # SMAppService.mainApp (Open at login, task 021): unsafe calls allowed in platform/login_item.rs
 # (ADR 0006); the other module that allows unsafe is platform/power.rs (ADR 0007).
 objc2-service-management = { workspace = true, features = ["std", "objc2", "objc2-foundation", "SMAppService"] }
+# platform::notifications (task 015): UNUserNotificationCenter, posting and authorization.
+objc2-user-notifications = { workspace = true, features = ["std", "block2", "UNUserNotificationCenter", "UNNotificationRequest", "UNNotificationContent", "UNNotificationSound", "UNNotificationTrigger"] }
 security-framework.workspace = true
 # platform::network: the network path monitor (task 014).
 system-configuration.workspace = true
 wgpu.workspace = true
 
 [dev-dependencies]
+ocui-core = { workspace = true, features = ["test-builders"] }
 egui_kittest.workspace = true
 ocui-test-support.workspace = true
+serde_json.workspace = true
 tempfile.workspace = true
+toml.workspace = true
 tracing-subscriber.workspace = true
 uuid.workspace = true
 

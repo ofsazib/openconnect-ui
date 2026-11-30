@@ -19,7 +19,13 @@ mod macos;
 #[forbid(unsafe_code)]
 mod network;
 #[cfg(target_os = "macos")]
+#[forbid(unsafe_code)]
+mod notifications;
+#[cfg(target_os = "macos")]
 mod power;
+#[cfg(target_os = "macos")]
+#[forbid(unsafe_code)]
+mod sso;
 #[cfg(target_os = "macos")]
 pub use keychain::{KeychainOpenError, KeychainStore};
 #[cfg(target_os = "macos")]
@@ -32,9 +38,13 @@ pub use macos::{
 #[cfg(target_os = "macos")]
 pub use network::MacNetworkMonitor;
 #[cfg(target_os = "macos")]
+pub use notifications::MacNotifier;
+#[cfg(target_os = "macos")]
 pub use power::MacPowerMonitor;
+#[cfg(target_os = "macos")]
+pub use sso::PinnedLauncher;
 
 #[cfg(not(target_os = "macos"))]
 compile_error!(
-    "the agent's platform module has only a macOS adapter (event_loop, home_var, app_support_dir, files, debug_assert_off_main, activate_app, MacDesktop, KeychainStore, MacLoginItem, EguiWindow, MacPowerMonitor, MacNetworkMonitor); add one for this OS"
+    "the agent's platform module has only a macOS adapter (event_loop, home_var, app_support_dir, files, debug_assert_off_main, activate_app, MacDesktop, KeychainStore, MacLoginItem, EguiWindow, MacPowerMonitor, MacNetworkMonitor, MacNotifier, PinnedLauncher); add one for this OS"
 );

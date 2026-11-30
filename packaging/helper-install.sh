@@ -10,11 +10,13 @@
 #   <prefix>/Library/PrivilegedHelperTools/<id>.helper        the Helper, root:wheel 0755
 #   <prefix>/Library/PrivilegedHelperTools/<id>.openconnect   Homebrew's openconnect (copy), root:wheel 0755
 #   <prefix>/Library/PrivilegedHelperTools/<id>.vpnc-script   Homebrew's vpnc-script (copy), root:wheel 0755
+#   <prefix>/Library/PrivilegedHelperTools/<id>.vpnc-wrapper  packaging/vpnc-wrapper.sh (copy, task 025), root:wheel 0755
 #   <prefix>/Library/LaunchDaemons/<id>.helper.plist          the job, root:wheel 0644
 #   <prefix>/Library/Logs/<id>/helper.log                     the job's stdout and stderr (dir 0755)
 #   <prefix>/var/run/<id>/                                    the socket directory (the Helper makes it)
 # ACLs: every extended ACL entry (an inherited one too) is removed with `chmod -N` from each file
-# install writes (the Helper, both copies, the plist: on the .new file, before the move) and from
+# install writes (the Helper, the openconnect and vpnc-script copies, the vpnc-wrapper, the plist:
+# on the .new file, before the move) and from
 # the directories it sets the mode of (the log dir, and a missing PrivilegedHelperTools,
 # LaunchDaemons or Logs dir it creates; not the dirs `mkdir -p` makes above those, which exist on
 # macOS). A parent directory that already exists is left as it is; the Helper's verify() refuses
@@ -32,6 +34,10 @@
 # must end within the first 4096 bytes unless the whole output is at most 4096 bytes). The
 # installed copies are those checked bytes.
 #
+# vpnc-wrapper source (install, task 025): vpnc-wrapper.sh in this script's own directory
+# (packaging/); it must be a regular file and not a symlink. It is copied into the same private
+# temp dir and installed from there.
+#
 # --prefix <dir>  installs under <dir> instead of / (tests; with a stub launchctl on PATH).
 # --dry-run       prints each changing command as "+ <command>" and runs none of them; the
 #                 read-only `launchctl print` still runs.
@@ -42,7 +48,8 @@
 # root without a valid SUDO_UID (install), a run as another user without --prefix or --dry-run;
 # install: openconnect not on PATH, not one of the two Homebrew paths, not resolving to a regular
 # executable under <brew>/Cellar/openconnect/, a --version that fails, takes over the limit or isn't
-# v9.x, a vpnc-script missing or not a regular file under <brew>/; under --dry-run too);
+# v9.x, a vpnc-script missing or not a regular file under <brew>/, a vpnc-wrapper.sh beside this
+# script that is missing, a symlink or not a regular file; under --dry-run too);
 # 1 a failed step (a path in the way, bootout or bootstrap failure, uninstall leaving a path).
 # chown runs only when the effective uid (`id -u`) is 0.
 set -euo pipefail
@@ -201,6 +208,7 @@ paths() {
 	SOCK_DIR=$PREFIX/var/run/$BUNDLE_ID
 	OC_BIN=$HELPER_DIR/$BUNDLE_ID.openconnect
 	OC_SCRIPT=$HELPER_DIR/$BUNDLE_ID.vpnc-script
+	OC_WRAPPER=$HELPER_DIR/$BUNDLE_ID.vpnc-wrapper
 }
 paths
 
@@ -257,7 +265,8 @@ replace() {
 	run mv -f "$src" "$dest"
 }
 
-# A staged openconnect or vpnc-script onto its pinned path: root:wheel 0755, no ACL entry.
+# A staged openconnect, vpnc-script or vpnc-wrapper onto its pinned path: root:wheel 0755, no ACL
+# entry.
 install_pinned() {
 	local src=$1 dest=$2
 	clear_tmp "$dest.new"
@@ -301,6 +310,7 @@ do_install() {
 
 	install_pinned "$STAGE/openconnect" "$OC_BIN"
 	install_pinned "$STAGE/vpnc-script" "$OC_SCRIPT"
+	install_pinned "$STAGE/vpnc-wrapper" "$OC_WRAPPER"
 
 	clear_tmp "$BIN.new"
 	run cp "$HELPER_BIN" "$BIN.new"
@@ -338,7 +348,7 @@ do_install() {
 
 LEFT=0
 
-# BIN, OC_BIN, OC_SCRIPT or PLIST: a file or symlink is unlinked (a symlink's target is untouched); anything else is
+# BIN, OC_BIN, OC_SCRIPT, OC_WRAPPER or PLIST: a file or symlink is unlinked (a symlink's target is untouched); anything else is
 # left in place.
 remove_file() {
 	local p=$1
@@ -387,6 +397,7 @@ do_uninstall() {
 	remove_file "$BIN"
 	remove_file "$OC_BIN"
 	remove_file "$OC_SCRIPT"
+	remove_file "$OC_WRAPPER"
 	remove_file "$PLIST"
 	remove_sock_dir
 	[ $LEFT = 0 ] || exit 1
@@ -418,7 +429,8 @@ version_ok() {
 	[[ $line =~ $re ]]
 }
 
-# Finds Homebrew's openconnect and vpnc-script (closed list above), stages them in $STAGE and
+# Finds Homebrew's openconnect and vpnc-script (closed list above) and this checkout's
+# vpnc-wrapper.sh, stages them in $STAGE and
 # checks the staged openconnect's --version. Every refusal exits 2 before any change.
 stage_openconnect() {
 	local hit brew brew_real real script_src script_real pid i status
@@ -450,9 +462,16 @@ stage_openconnect() {
 		refuse "$no_script"
 	fi
 
+	local wrapper_src
+	wrapper_src=$(/usr/bin/dirname "${BASH_SOURCE[0]}")/vpnc-wrapper.sh
+	if [ -L "$wrapper_src" ] || [ ! -f "$wrapper_src" ]; then
+		refuse "vpnc-wrapper missing, a symlink or not a regular file ($wrapper_src)"
+	fi
+
 	STAGE=$(/usr/bin/mktemp -d "${TMPDIR:-/tmp}/ocui-install.XXXXXX") || fail "cannot create a temp dir"
 	/bin/cp "$real" "$STAGE/openconnect" || fail "cannot copy $real"
 	/bin/cp "$script_real" "$STAGE/vpnc-script" || fail "cannot copy $script_real"
+	/bin/cp "$wrapper_src" "$STAGE/vpnc-wrapper" || fail "cannot copy $wrapper_src"
 	/usr/bin/env -i PATH=/usr/bin:/bin "$STAGE/openconnect" --version </dev/null >"$STAGE/version.out" 2>/dev/null &
 	pid=$!
 	for ((i = 0; i < VERSION_WAIT * 10; i++)); do

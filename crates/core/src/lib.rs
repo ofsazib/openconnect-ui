@@ -6,10 +6,12 @@
 //! with the `Password` type ([`credentials`]), the login-item port ([`login_item`]), the
 //! openconnect argument builder, pinned paths, version rule, pin rule and output parser
 //! ([`openconnect`]), the Helper's Tunnel state machine ([`tunnel`]), the Reconnect policy
-//! ([`reconnect`]), the menu-bar view model ([`ui_model`]), the Settings window's view model
+//! ([`reconnect`]), the notification rule, texts and authorization gate ([`notify`]), the
+//! menu-bar view model ([`ui_model`]), the Settings window's view model
 //! ([`settings_model`], Unix: it carries the store's errors), the password prompt's
-//! ([`password_prompt`], Unix), the Profile import parsers ([`import`]: `AnyConnect` XML and
-//! `openconnect` command lines; its file reader is Unix only), the app settings file
+//! ([`password_prompt`], Unix), the one-time code dialog's ([`otp_prompt`], Unix), the Profile
+//! import parsers ([`import`]: `AnyConnect` XML and `openconnect` command lines; its file reader
+//! is Unix only), the Server fingerprint trust flow ([`trust_model`]), the app settings file
 //! ([`settings`]: the Default Profile and Connect on launch; its store on Unix) and the
 //! connect-on-launch rule ([`launch`]). It depends on no OS
 //! crate and no async runtime, so its tests run on any Unix machine.
@@ -25,7 +27,11 @@ pub mod launch;
 pub mod logging;
 pub mod login_item;
 pub mod netwatch;
+pub mod notify;
 pub mod openconnect;
+pub mod otp_auto;
+#[cfg(unix)]
+pub mod otp_prompt;
 #[cfg(unix)]
 pub mod password_prompt;
 pub mod profile;
@@ -34,6 +40,8 @@ pub mod redact;
 pub mod settings;
 #[cfg(unix)]
 pub mod settings_model;
+pub mod totp;
+pub mod trust_model;
 pub mod tunnel;
 pub mod ui_model;
 

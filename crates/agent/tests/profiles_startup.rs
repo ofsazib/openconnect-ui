@@ -78,7 +78,7 @@ fn agent_start_logs_profile_load_failure_without_values() {
             "line 8: unknown key `password`",
         ),
         (
-            format!("schema_version = 2\n{}", profile(ID, "Work", "")),
+            format!("schema_version = 5\n{}", profile(ID, "Work", "")),
             "line 1: field `schema_version`",
         ),
         (

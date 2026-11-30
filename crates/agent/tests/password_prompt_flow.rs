@@ -12,6 +12,18 @@
 #[path = "support/fake_helper.rs"]
 #[allow(dead_code, reason = "this binary uses a part of the fake Helper")]
 mod fake_helper;
+#[path = "support/launcher.rs"]
+#[allow(
+    dead_code,
+    reason = "the support module is shared with reconnect_flow, which uses the rest"
+)]
+mod launcher;
+#[path = "support/notifier.rs"]
+#[allow(
+    dead_code,
+    reason = "the support module is shared with menu_flow, which uses the rest"
+)]
+mod notifier;
 #[path = "support/recording.rs"]
 mod recording;
 
@@ -50,6 +62,12 @@ impl Desktop for FakeDesktop {
     fn choose_xml_file(&self) -> Option<std::path::PathBuf> {
         None
     }
+    fn app_in_front(&self) -> bool {
+        true
+    }
+    fn mismatch_alert(&self, _name: &str) -> ocui_core::trust_model::MismatchChoice {
+        ocui_core::trust_model::MismatchChoice::Cancel
+    }
 }
 
 /// A login item these tests never touch (no Settings window opens its worker's calls).
@@ -84,6 +102,7 @@ struct H {
     work: ProfileId,
     home: ProfileId,
     handled: Vec<String>,
+    notifier: notifier::RecordingNotifier,
 }
 
 fn pw(s: &str) -> Password {
@@ -94,14 +113,19 @@ fn user(s: &str) -> Username {
     Username::try_from(s).unwrap()
 }
 
-/// A controller over Work (alice) and Home (bob), the fake Helper starting at `initial`.
+/// A stored Server fingerprint (task 013: a Profile with one connects without a probe).
+const PIN: &str = "pin-sha256:47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU=";
+
+/// A controller over Work (alice) and Home (bob), both with a stored pin, the fake Helper
+/// starting at `initial`.
 fn harness(initial: TunnelState) -> H {
     let fake = FakeHelper::start(Some(initial));
     let mut repo = TempRepo::new();
-    let work = repo.seed("Work", "alice");
-    let home = repo.seed("Home", "bob");
+    let work = repo.seed_with("Work", "alice", "vpn.example.com", Some(PIN));
+    let home = repo.seed_with("Home", "bob", "vpn.example.com", Some(PIN));
     let profiles = repo.store.list().to_vec();
     let creds = Recording::new();
+    let notifier = notifier::RecordingNotifier::new(notifier::Mode::Grant);
     let (tx, rx) = mpsc::channel();
     let ctl = Controller::new(ControllerDeps {
         socket: fake.path().to_str().unwrap().parse::<SocketPath>().unwrap(),
@@ -128,6 +152,10 @@ fn harness(initial: TunnelState) -> H {
         login_item: Arc::new(NoLoginItem),
         monitors: Vec::new(),
         suspend_wait: Duration::from_secs(10),
+        notifier: notifier.boxed(),
+        totp_clock: std::sync::Arc::new(agent::runtime::totp::SystemTotpClock),
+        launcher: launcher::FakeLauncher::new(),
+        sso_deadline: std::time::Duration::from_secs(300),
     })
     .unwrap();
     let mut h = H {
@@ -138,6 +166,7 @@ fn harness(initial: TunnelState) -> H {
         work,
         home,
         handled: Vec::new(),
+        notifier,
     };
     h.pump_until(|m| matches!(m, UiMsg::State(_)));
     h
@@ -908,4 +937,35 @@ fn prompt_connect_from_suspended() {
     assert!(h.view().is_none(), "no reopen after the suspend");
     h.shutdown();
     assert!(h.sets().is_empty(), "nothing stored");
+}
+
+/// Task 015 T30: the prompt's Connect refused by the Helper (`SpawnFailed`) posts exactly one
+/// `Couldn't connect` notice.
+#[test]
+fn prompt_connect_refused_posts_one_notice() {
+    let mut h = harness(TunnelState::Idle {});
+    h.open_by_click();
+    assert_eq!(h.notifier.posts().len(), 0);
+    h.fake.script(fake_helper::Script::Reply(Reply::Refused {
+        error: ocui_core::ipc::TunnelError::SpawnFailed,
+    }));
+    h.connect_typed(PW, false);
+    while h.notifier.posts().is_empty() {
+        let msg = h.rx.recv_timeout(WAIT).expect("no message within 10 s");
+        h.handle(msg);
+    }
+    let end = Instant::now() + Duration::from_millis(300);
+    while let Some(left) = end.checked_duration_since(Instant::now()) {
+        match h.rx.recv_timeout(left) {
+            Ok(msg) => {
+                h.handle(msg);
+            }
+            Err(_) => break,
+        }
+    }
+    assert_eq!(
+        h.notifier.titles(),
+        ["Couldn't connect to Work: openconnect could not start"]
+    );
+    h.shutdown();
 }

@@ -12,8 +12,9 @@
 //! | --- | --- | --- | --- |
 //! | `StateChanged{state}` | `keeper_msg` when `Some` | `State(state)` | no |
 //! | `CookieIssued` | `Issued` | none | no |
+//! | `OtpRequested` (task 018) | — | `OtpRequested{profile_id, label}` | no |
 //! | `Error{Lagged}`, `Error{TooManySubscribers}` | — | none | yes, after backoff |
-//! | any other reply (`Error` with another code, `Hello`, `Pong`, `Connecting`, `Disconnected`, `Status`, `Refused`, `Suspended`, `Kicked`) | — | `HelperDown` | yes, after backoff |
+//! | any other reply (`Error` with another code, `Hello`, `Pong`, `Connecting`, `Disconnected`, `Status`, `Refused`, `Fingerprint`, `ProbeFailed`, `Suspended`, `Kicked`) | — | `HelperDown` | yes, after backoff |
 //! | a decode error, an ack other than `Hello{2}`, EOF, an I/O error, a connect failure, the deadline | — | `HelperDown` | yes, after backoff |
 //!
 //! `HelperDown` is sent once per outage (not again until a `StateChanged` was delivered). Each
@@ -204,6 +205,19 @@ pub async fn command(socket: &SocketPath, request: &Request) -> Result<Reply, Cl
 /// # Errors
 /// One [`ClientError`] per failure kind.
 pub async fn command_frame(socket: &SocketPath, frame: &[u8]) -> Result<Reply, ClientError> {
+    command_frame_within(socket, frame, COMMAND_DEADLINE).await
+}
+
+/// As [`command_frame`], within `deadline` in place of [`COMMAND_DEADLINE`] (task 013's probe
+/// waits longer).
+///
+/// # Errors
+/// One [`ClientError`] per failure kind.
+pub async fn command_frame_within(
+    socket: &SocketPath,
+    frame: &[u8],
+    deadline: Duration,
+) -> Result<Reply, ClientError> {
     let run = async {
         let mut stream = timeout(HANDSHAKE_DEADLINE, open_session(socket))
             .await
@@ -211,7 +225,7 @@ pub async fn command_frame(socket: &SocketPath, frame: &[u8]) -> Result<Reply, C
         send_frame(&mut stream, frame).await?;
         read_reply(&mut stream).await
     };
-    timeout(COMMAND_DEADLINE, run)
+    timeout(deadline, run)
         .await
         .map_err(|_| ClientError::TimedOut)?
 }
@@ -233,6 +247,7 @@ enum End {
 enum Step {
     State,
     Cookie,
+    Otp,
     Resubscribe,
     Down,
 }
@@ -241,6 +256,7 @@ const fn step_of(reply: &Reply) -> Step {
     match reply {
         Reply::StateChanged { .. } => Step::State,
         Reply::CookieIssued { .. } => Step::Cookie,
+        Reply::OtpRequested { .. } => Step::Otp,
         Reply::Error {
             code: IpcError::Lagged | IpcError::TooManySubscribers,
         } => Step::Resubscribe,
@@ -251,6 +267,8 @@ const fn step_of(reply: &Reply) -> Step {
         | Reply::Disconnected { .. }
         | Reply::Status { .. }
         | Reply::Refused { .. }
+        | Reply::Fingerprint { .. }
+        | Reply::ProbeFailed { .. }
         | Reply::Suspended { .. }
         | Reply::Kicked {} => Step::Down,
     }
@@ -336,14 +354,24 @@ async fn subscription(
                 delivered = true;
             }
             (Step::Cookie, _) => forward(keeper, &reply),
+            (Step::Otp, Reply::OtpRequested { profile_id, label }) => {
+                let msg = UiMsg::OtpRequested {
+                    profile_id: *profile_id,
+                    label: label.clone(),
+                };
+                if !sink.send(msg) {
+                    return End::SinkClosed;
+                }
+            }
             (Step::Resubscribe, _) => {
                 return End::Dropped {
                     delivered,
                     down: false,
                 };
             }
-            // `Step::State` is only given for a `StateChanged` (matched above).
-            (Step::State | Step::Down, _) => {
+            // `Step::State` / `Step::Otp` are only given for a `StateChanged` / an
+            // `OtpRequested` (matched above).
+            (Step::State | Step::Otp | Step::Down, _) => {
                 return End::Dropped {
                     delivered,
                     down: true,

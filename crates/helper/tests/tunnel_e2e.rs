@@ -193,7 +193,13 @@ fn valid_connect_through_the_socket() {
     assert_eq!(r.stdin, format!("{PW}\n").into_bytes());
     assert_eq!(
         r.env_without_coverage(),
-        ["PATH=/usr/bin:/bin:/usr/sbin:/sbin", "STDBUF1=L"]
+        [
+            "LC_ALL=C",
+            "OCUI_DNS_MODE=server",
+            "OCUI_ROUTING_MODE=server",
+            "PATH=/usr/bin:/bin:/usr/sbin:/sbin",
+            "STDBUF1=L"
+        ]
     );
     assert_eq!(
         r.argv,
@@ -203,9 +209,8 @@ fn valid_connect_through_the_socket() {
             "--authgroup=Staff",
             "--passwd-on-stdin",
             "--printcookie",
-            "--non-inter",
             "--reconnect-timeout=60",
-            "--script=/Library/PrivilegedHelperTools/dev.ofsazib.openconnect-ui.vpnc-script",
+            "--script=/Library/PrivilegedHelperTools/dev.ofsazib.openconnect-ui.vpnc-wrapper",
             "--",
             "https://vpn.example.com",
         ]
@@ -213,6 +218,97 @@ fn valid_connect_through_the_socket() {
     assert!(r.argv.iter().all(|a| !a.to_string_lossy().contains(PW)));
     assert!(matches!(status(&mut s), TunnelState::Connecting { .. }));
     stop(helper, &fake);
+}
+
+/// T17 (task 025, AC3, AC4) and T16 (task 026, AC2, §9b 006's child-env test): for each of the
+/// 3 × 3 (routing, dns) combinations the child's environment is exactly the three fixed
+/// variables plus the Profile's routing and DNS `OCUI_*` (IPv6 expanded), and `--script=` is the
+/// wrapper.
+#[test]
+fn child_env_is_fixed_plus_profile() {
+    let routings: [(serde_json::Value, &[&str]); 3] = [
+        (
+            json!({"mode": "server", "include": [], "extra": []}),
+            &["OCUI_ROUTING_MODE=server"],
+        ),
+        (
+            json!({"mode": "server", "include": [], "extra": ["172.16.0.0/12"]}),
+            &["OCUI_EXTRA_0=172.16.0.0/12", "OCUI_ROUTING_MODE=server"],
+        ),
+        (
+            json!({"mode": "only", "include": ["10.0.0.0/8", "2001:db8::/32"], "extra": ["192.168.1.0/24"]}),
+            &[
+                "OCUI_EXTRA_0=192.168.1.0/24",
+                "OCUI_INCLUDE_0=10.0.0.0/8",
+                "OCUI_INCLUDE_1=2001:0db8:0000:0000:0000:0000:0000:0000/32",
+                "OCUI_ROUTING_MODE=only",
+            ],
+        ),
+    ];
+    let dnses: [(serde_json::Value, &[&str]); 3] = [
+        (
+            json!({"mode": "server", "servers": [], "search_domains": []}),
+            &["OCUI_DNS_MODE=server"],
+        ),
+        (
+            json!({"mode": "custom", "servers": ["9.9.9.9"], "search_domains": []}),
+            &["OCUI_DNS_0=9.9.9.9", "OCUI_DNS_MODE=custom"],
+        ),
+        (
+            json!({"mode": "custom", "servers": ["9.9.9.9", "2620:fe::fe"], "search_domains": ["corp.example", "Eng.Corp.Example"]}),
+            &[
+                "OCUI_DNS_0=9.9.9.9",
+                "OCUI_DNS_1=2620:00fe:0000:0000:0000:0000:0000:00fe",
+                "OCUI_DNS_MODE=custom",
+                "OCUI_SEARCH_0=corp.example",
+                "OCUI_SEARCH_1=eng.corp.example",
+            ],
+        ),
+    ];
+    for (routing, r_vars) in &routings {
+        for (dns, d_vars) in &dnses {
+            let fake = FakeDir::new(&[]);
+            let helper = Helper::start_with_pins(&fake.pins(), &[]);
+            let mut p = common::profile_json();
+            p["routing"] = routing.clone();
+            p["dns"] = dns.clone();
+            let mut s = helper.session();
+            assert_eq!(
+                call(&mut s, &connect_with(&p, &json!({ "Password": PW }))),
+                Some(connecting()),
+                "{routing} {dns}"
+            );
+            let pid = fake.wait_for("ready");
+            let r = fake.record(pid);
+            let mut want: Vec<std::ffi::OsString> = [
+                "LC_ALL=C",
+                "PATH=/usr/bin:/bin:/usr/sbin:/sbin",
+                "STDBUF1=L",
+            ]
+            .iter()
+            .chain(r_vars.iter())
+            .chain(d_vars.iter())
+            .map(std::ffi::OsString::from)
+            .collect();
+            want.sort();
+            let mut got = r.env_without_coverage();
+            got.sort();
+            assert_eq!(got, want, "{routing} {dns}");
+            let scripts: Vec<_> = r
+                .argv
+                .iter()
+                .filter(|a| a.to_string_lossy().starts_with("--script="))
+                .collect();
+            assert_eq!(
+                scripts,
+                [&std::ffi::OsString::from(
+                    "--script=/Library/PrivilegedHelperTools/dev.ofsazib.openconnect-ui.vpnc-wrapper"
+                )],
+                "{routing} {dns}"
+            );
+            stop(helper, &fake);
+        }
+    }
 }
 
 /// T8 (task 005.01): a `--version` that takes 7 s (past the 5 s production deadline) still
@@ -428,6 +524,8 @@ fn connect_frame_at_64k_is_accepted() {
         "auth_group": "g".repeat(128),
         "reconnect_timeout_secs": 3600,
         "server_fingerprint": format!("pin-sha256:{}A=", &"abcdefghij".repeat(5)[..42]),
+        "routing": {"mode": "server", "include": [], "extra": []},
+        "dns": {"mode": "server", "servers": [], "search_domains": []},
     });
     let mut body = connect_with(&profile, &json!({ "Password": "p".repeat(1024) })).into_bytes();
     assert!(body.len() < max);
@@ -556,6 +654,87 @@ fn unavailable_through_the_socket_keeps_connection() {
     assert_eq!(status(&mut s), TunnelState::Idle {});
     assert_eq!(fake.version_runs(), 0);
     assert_eq!(fake.spawned(), Vec::<u32>::new());
+}
+
+// ---- Task 013: the fingerprint probe through the binary ----
+
+const SERVER_PIN: &str = "pin-sha256:cHJlc2VudGVkLWJ5LXRoZS1zZXJ2ZXItdDAxMy10c3Q=";
+
+fn mismatch_line() -> String {
+    format!(
+        "None of the 1 fingerprint(s) specified via --servercert match server's certificate: {SERVER_PIN}\n"
+    )
+}
+
+fn fingerprint() -> Reply {
+    Reply::Fingerprint {
+        pin: ocui_core::profile::Fingerprint::try_from(SERVER_PIN).unwrap(),
+    }
+}
+
+/// Task 013 T34 (AC1 end to end): `ProbeFingerprint` over the socket → `Fingerprint`; the
+/// Helper's log names the reply but never holds the pin.
+#[test]
+fn probe_through_the_binary() {
+    let fake = FakeDir::new(&["output", "exit=1"]);
+    fake.set_output(b"", mismatch_line().as_bytes());
+    let helper = Helper::start_with_pins(&fake.pins(), &[]);
+    let mut s = helper.session();
+    assert_eq!(
+        call(&mut s, &common::probe_with(&profile_json())),
+        Some(fingerprint())
+    );
+    let pid = fake.spawned()[0];
+    assert_eq!(fake.record(pid).stdin, b"");
+    assert_eq!(status(&mut s), TunnelState::Idle {});
+    let text = helper.stderr_with("fingerprint_sent");
+    assert!(!text.contains(SERVER_PIN), "{text}");
+    assert_eq!(fake.spawned().len(), 1);
+}
+
+/// Task 013 T29, socket level (plan review note N1): ten probes on ten real connections, released
+/// by one barrier while the first probe holds the slot → nine `Busy`, then one `Fingerprint`, one
+/// spawn.
+#[test]
+fn ten_probes_on_ten_connections() {
+    let fake = FakeDir::new(&["output-gate", "exit=1"]);
+    fake.set_output(b"", mismatch_line().as_bytes());
+    let helper = Arc::new(Helper::start_with_pins(&fake.pins(), &[]));
+    let barrier = Arc::new(Barrier::new(10));
+    let (tx, rx) = mpsc::channel();
+    let mut threads = Vec::new();
+    for _ in 0..10 {
+        let mut s = helper.session();
+        let barrier = Arc::clone(&barrier);
+        let tx = tx.clone();
+        threads.push(std::thread::spawn(move || {
+            barrier.wait();
+            let reply = call(&mut s, &common::probe_with(&profile_json()));
+            tx.send(reply).unwrap();
+            s
+        }));
+    }
+    let mut first_nine = Vec::new();
+    for _ in 0..9 {
+        first_nine.push(rx.recv_timeout(WAIT).unwrap());
+    }
+    assert_eq!(
+        first_nine,
+        vec![
+            Some(Reply::Refused {
+                error: TunnelError::Busy
+            });
+            9
+        ]
+    );
+    let _ = fake.wait_for("ready");
+    assert_eq!(fake.spawned().len(), 1);
+    fake.open_output_gate();
+    assert_eq!(rx.recv_timeout(WAIT).unwrap(), Some(fingerprint()));
+    for t in threads {
+        drop(t.join().unwrap());
+    }
+    assert_eq!(fake.spawned().len(), 1);
 }
 
 // ---- Task 014: `Suspend` and `Kick` through the socket (`014-log-plan.md`) ----

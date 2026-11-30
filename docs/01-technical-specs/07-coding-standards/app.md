@@ -22,16 +22,17 @@ notarytool don't exist in a Linux container.
 ```text
 ./
   Cargo.toml                 workspace: members, [workspace.dependencies], [workspace.lints]
-  rust-toolchain.toml        pinned stable toolchain
+  rust-toolchain.toml        pinned stable toolchain, with the aarch64-apple-darwin and x86_64-apple-darwin targets
+  .cargo/config.toml         MACOSX_DEPLOYMENT_TARGET = 13.0 (forced) for every build
   deny.toml                  licence allow-list, bans, advisory and source policy
-  crates/core/               OS-neutral library: domain types, state machines (incl. the menu, Settings and password prompt view models), config, IPC messages, parsers
+  crates/core/               OS-neutral library: domain types, state machines (incl. the menu, Settings, password prompt and OTP dialog view models, and the TOTP auto-answer state), config, IPC messages, parsers, the TOTP code generator
                              (package `ocui-core`, imported as `ocui_core`: a crate named `core` would shadow Rust's own)
   crates/agent/              the menu-bar binary + lib: main.rs (event loop on the main thread), cli.rs, ui/ (tray, menus, windows),
                              platform/ (the only place with OS-specific code), runtime/ (tokio tasks, Helper client)
   crates/helper/             the Helper binary + lib: main.rs, cli.rs, server/ (listener, connection), tunnel/ (the Tunnel actor), platform/
   crates/test-support/       dev-only: capture_logs() for log assertions, the fake-openconnect binary and its FakeDir fixture (package ocui-test-support)
   packaging/                 bundle.sh, check-bundle.sh, sign.sh, notarize.sh, entitlements, icon-1024.png
-  scripts/                   check-tools.sh, check-workers.sh, app-test.sh, app-related.mjs, app-security.sh,
+  scripts/                   check-tools.sh, check-workers.sh, check-x86.sh, app-test.sh, app-related.mjs, app-security.sh, app-perf.sh,
                              tests/ (node --test) (plus the workflow scripts)
   tools.versions             pinned host-tool versions, read by the Makefile and scripts/check-tools.sh
   .config/nextest.toml       nextest profile (JUnit output)
@@ -60,7 +61,7 @@ another member's binary).
 
 - **Thin platform module.** Every OS call (AppKit, Keychain, launchd, notifications, network
   reachability, sleep/wake) lives in `platform/`, behind a trait the rest of the app owns
-  (`ocui_core::credentials::CredentialStore`, `trait Notifier`, …). `core` never depends on a platform crate and its tests
+  (`ocui_core::credentials::CredentialStore`, `ocui_core::notify::Notifier`, …). `core` never depends on a platform crate and its tests
   run on any OS; app logic is tested against fakes of those traits. Platform-specific items are
   gated with `#[cfg(target_os = "macos")]` in `platform/` only, with a compile-time stub or error
   for other targets, so `cargo check` on another OS still explains what is missing.
@@ -106,17 +107,22 @@ binary, never the UI app:
   reply and closes the connection; a peer of another UID gets `PeerRejected` before anything is read.
   The helper accepts only its fixed command set with validated fields — never a path, a program
   or free-form arguments from the app. A command the Helper refuses for the Tunnel's state
-  (`AlreadyConnected`, `NotConnected`, `OpenconnectUnavailable`, `SpawnFailed`, `Busy`) gets `Refused` and
+  (`AlreadyConnected`, `NotConnected`, `OpenconnectUnavailable`, `SpawnFailed`, `Busy`, `NotAwaitingOtp`) gets `Refused` and
   the connection stays open. `Subscribe` turns the connection into a one-way stream of
-  `StateChanged` events (the current state first) and `CookieIssued` events (task 008); at most 4
+  `StateChanged` events (the current state first), `CookieIssued` events (task 008) and `OtpRequested` events (task 018); at most 4
   subscribers (`TooManySubscribers`), one more than 64 events behind gets `Lagged`; any frame
   after it is refused and the connection closed. openconnect runs with an empty environment plus
-  `PATH=/usr/bin:/bin:/usr/sbin:/sbin` and `STDBUF1=L`, its own process group, the password or
-  Session cookie on stdin then stdin closed; teardown is SIGINT → 10 s → SIGTERM → 5 s → SIGKILL to that child only; `Suspend` sends SIGHUP → 5 s → SIGTERM → 5 s → SIGKILL, and `Kick` one SIGUSR2 (at most one per 2 s), to that child only (task 014).
+  `PATH=/usr/bin:/bin:/usr/sbin:/sbin`, `STDBUF1=L` and `LC_ALL=C` (task 018: its messages in the C locale), plus the Profile's `OCUI_ROUTING_MODE`, `OCUI_INCLUDE_<n>`, `OCUI_EXTRA_<n>` (task 025), `OCUI_DNS_MODE`, `OCUI_DNS_<n>` and `OCUI_SEARCH_<n>` (task 026; `ocui_core::openconnect::ProfileEnv`), its own process group, the password or
+  Session cookie on stdin; a cookie run's stdin is then closed, a password run's stays open for one OTP answer and is closed after it, at teardown or at exit (task 018); teardown is SIGINT → 10 s → SIGTERM → 5 s → SIGKILL to that child only; `Suspend` sends SIGHUP → 5 s → SIGTERM → 5 s → SIGKILL, and `Kick` one SIGUSR2 (at most one per 2 s), to that child only (task 014).
+  `ProbeFingerprint` (task 013) runs openconnect with no secret flag, the never-matching
+  `--servercert` (`PROBE_PIN`) and its stdin closed unwritten, holds the Tunnel slot until it ends
+  (20 s deadline from the spawn; a `Connect` or second probe meanwhile gets `Busy`; `Suspend`,
+  `Kick` and `Disconnect` get `NotConnected`), then SIGKILLs its child if still unreaped.
 - The Helper runs openconnect only from the root-owned copies
-  `/Library/PrivilegedHelperTools/<bundle id>.{openconnect,vpnc-script}` (`make helper-install`
-  makes them), through the `helper::Verified` handle `helper::verify()` returns, with argv from
-  `ocui_core::openconnect::args::build`. `verify()` passes a copy only when it is a regular file
+  `/Library/PrivilegedHelperTools/<bundle id>.{openconnect,vpnc-script,vpnc-wrapper}` (`make helper-install`
+  makes them; the vpnc-wrapper is `packaging/vpnc-wrapper.sh`, task 025), through the `helper::Verified` handle `helper::verify()` returns, with argv from
+  `ocui_core::openconnect::args::build`, whose `--script=` is always the vpnc-wrapper (it re-validates the
+  `OCUI_*` routes and DNS values and runs the pinned vpnc-script beside it). `verify()` passes a copy only when it is a regular file
   and it and its parent directory are root-owned, have no group or world write bit and carry no
   extended ACL entry.
 - Each side survives the other restarting: the app reconnects with backoff and asks for the
@@ -132,7 +138,7 @@ binary, never the UI app:
 
 ## Packaging and release
 
-`make bundle` builds a launchable `.app` (ad-hoc signed) from the release build; `make sign`
+`make bundle` builds a launchable `.app` (ad-hoc signed) from release builds for `aarch64-apple-darwin` and `x86_64-apple-darwin`, joined with `lipo -create` into universal binaries; the deployment target is macOS 13.0 (`.cargo/config.toml` `[env]`, Info.plist `LSMinimumSystemVersion`) and `check-bundle.sh` checks, for `Contents/MacOS/agent`, `Contents/MacOS/helper` and every other regular file in the bundle that `lipo` reads, that the archs are exactly `x86_64 arm64` and each slice has one `LC_BUILD_VERSION` with `minos 13.0`; `make perf` (human-run, not in `check`) measures the bundled Agent's idle RSS and CPU; `make sign`
 signs it inside-out with the Developer ID certificate, `--options runtime` and the entitlements in
 `packaging/`; `make notarize` submits it with `xcrun notarytool submit --wait` and staples
 the ticket. Bundle id, version and build number come from one place (`[workspace.metadata.app] bundle-id` in
@@ -148,7 +154,12 @@ part of `check`.
   without an ADR.
 - Any external program the app or helper runs is found at a pinned absolute path, checked
   (owner, permissions, signature where it has one) before use, and run with `Command` and an
-  argument list — never through a shell.
+  argument list — never through a shell. The Agent runs one: the pinned openconnect copy with
+  `--authenticate` for SSO (task 020, `platform::sso::PinnedLauncher`), after the same file check
+  as the Helper (`ocui_core::openconnect::check_pinned_path`), with `PATH` as its only
+  environment variable, stdin and stderr null, its own process group; it is killed when its task
+  ends, on `Cancel sign-in`, at the 5-minute deadline and on Quit (`Effect::Exit` and
+  `Controller::shutdown` close its `KillCell`), not when the Agent itself is `SIGKILL`ed.
 - URL schemes, files opened with the app and IPC messages are external input: parsed into types
   and validated before use.
 - Logs go through `ocui_core::logging` to a daily file in `~/Library/Logs/<bundle id>/` (Agent, `0600`) or `/Library/Logs/<bundle id>/` (Helper as root, `0644`; stderr otherwise), 7 kept, 10 MiB cap, with secrets redacted by type (see
@@ -162,8 +173,11 @@ the app's logic is tested through fakes of the platform traits; `platform/` has 
 throwaway keychain file the test creates in a temp dir, never the login keychain). Coverage 80 % lines, with `platform/` and `main.rs`
 excluded from the gate (`--ignore-filename-regex`) and kept thin enough that review can check
 them by reading. Doctests run in `make test` but outside the coverage count (`cargo llvm-cov
---doctests` needs nightly). Test-only hidden flags (closed list): `agent --self-test-quit`,
-`agent --timeout-ms <50..=60000>`, `helper --read-timeout-ms <50..=60000>`, and in debug builds only `helper --test-openconnect-dir <absolute dir>` (verifies `<dir>/openconnect` and `<dir>/vpnc-script` with the Helper's own euid as the required owner) and `helper --test-version-deadline-secs <5..=120>` (needs `--test-openconnect-dir`; that verify's `--version` deadline in place of 5 s; tests use it to lengthen it), both compiled out of release builds; each of the first three sets a deadline within that range (default 5000 ms; tests use them to shorten it) or triggers the existing Quit path, and the Agent cannot set the Helper's flags.
+--doctests` needs nightly). Test-only core builders: the `ocui-core` feature `test-builders`
+(`ProfileFields::with_auth_unchecked`, task 020) is enabled only in the Agent's
+`[dev-dependencies]`; release builds don't have it. Test-only hidden flags (closed list): `agent --self-test-quit`, `agent --perf-quit-after-secs <1..=3600>`
+(`make perf`: sends the existing Quit that many seconds after start), `agent --timeout-ms <50..=60000>`, `helper --read-timeout-ms <50..=60000>`, and in debug builds only `helper --test-openconnect-dir <absolute dir>` (verifies `<dir>/openconnect`, `<dir>/vpnc-script` and `<dir>/vpnc-wrapper` with the Helper's own euid as the required owner) and `helper --test-version-deadline-secs <5..=120>` (needs `--test-openconnect-dir`; that verify's `--version` deadline in place of 5 s; tests use it to lengthen it), both compiled out of release builds; each of the first four sets a deadline within that range (default 5000 ms; tests use them to shorten it) or triggers the existing Quit path, and the Agent cannot set the Helper's flags.
+The `perf-selftest` feature (not default; `make build` and `make bundle` pass no feature) adds one env var, `OCUI_PERF_SELFTEST_BUSY=1`, which starts a busy thread for the `make perf` self-test.
 Integration tests that start the Helper stop it with SIGTERM, so its coverage data is written.
 
 ## Rust baseline (all Rust components)

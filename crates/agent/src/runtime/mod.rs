@@ -7,9 +7,13 @@ pub mod helper_client;
 pub mod lazy_store;
 pub mod login_item_worker;
 pub mod marker_file;
+pub mod otp;
+pub mod probe;
 pub mod reconnect;
 pub mod settings_worker;
+pub mod sso;
 pub mod system;
+pub mod totp;
 
 use std::io::Write;
 use std::time::Duration;
@@ -39,10 +43,28 @@ pub enum UiMsg {
     Tick,
     /// The Reconnect policy driver's view changed (task 010).
     Reconnect(Option<ReconnectView>),
+    /// The Reconnect policy driver's notification rule produced this notice (task 015; sent
+    /// by the driver only). `Debug` prints its kind and Profile id only.
+    Notice(ocui_core::notify::Notice),
+    /// The answer to the notification authorization request (task 015; sent by the callback
+    /// the controller gives `Notifier::request_authorization` only).
+    NoticeAuth(ocui_core::notify::AuthAnswer),
     /// The Settings window sent this message (task 011).
     Settings(ocui_core::settings_model::SettingsMsg),
     /// The Settings worker finished a job (task 011).
     SettingsDone(Box<ocui_core::settings_model::JobResult>),
+    /// The fingerprint probe of this click ended (task 013).
+    ProbeDone(ClickId, probe::ProbeOutcome),
+    /// The Agent built a `Connect` frame of this Profile for this server, before writing it to
+    /// the Helper (task 013 round 2; sent by `connect::connect_frame` only).
+    ConnectBuilt {
+        /// The Profile.
+        profile_id: ocui_core::profile::ProfileId,
+        /// The frame's server.
+        server: ocui_core::profile::ServerUrl,
+    },
+    /// The trust window sent this message (task 013).
+    Trust(ocui_core::trust_model::TrustMsg),
     /// The password prompt sent this message (task 012).
     Prompt(ocui_core::password_prompt::PromptMsg),
     /// The answer of the password prompt's Keychain check (task 012).
@@ -69,6 +91,28 @@ pub enum UiMsg {
     },
     /// The Settings worker reported the app settings (task 022).
     AppSettingsDone(Box<ocui_core::settings_model::AppSnapshot>),
+    /// The `Subscribe` stream reported a code request (task 018). `Debug` prints no label.
+    OtpRequested {
+        /// The Profile the Tunnel runs.
+        profile_id: ocui_core::profile::ProfileId,
+        /// The prompt's label.
+        label: ocui_core::ipc::OtpLabel,
+    },
+    /// The code dialog sent this message (task 018).
+    Otp(ocui_core::otp_prompt::OtpMsg),
+    /// The code dialog's `ProvideOtp` ended (task 018).
+    OtpSent(ocui_core::otp_prompt::OtpOutcome),
+    /// The SSO sign-in of this click started its process (task 020; sent by `sso::sso_task`
+    /// only).
+    SignInStarted(ClickId),
+    /// An automatic answer from a stored TOTP secret ended (task 019; sent by
+    /// `totp::totp_task` only). It carries no secret and no code.
+    TotpDone {
+        /// The attempt.
+        attempt: ocui_core::otp_auto::AttemptId,
+        /// How it ended.
+        outcome: ocui_core::otp_auto::TotpOutcome,
+    },
 }
 
 /// Where workers send [`UiMsg`]s: the event-loop proxy in the app, a channel in tests.

@@ -46,6 +46,9 @@ fn main() -> ExitCode {
     let app_settings = agent::app_settings::start_snapshot(&settings_opened);
     let settings_repo = agent::app_settings::repo_of(settings_opened);
     let home = agent::classify_home(agent::home_var());
+    // `make perf`'s self-test only (feature off in the product): `OCUI_PERF_SELFTEST_BUSY=1`.
+    #[cfg(feature = "perf-selftest")]
+    agent::perf_selftest::start_if_requested();
     match agent::ui::tray::run(agent::ui::tray::TrayOptions {
         socket: cli.socket(),
         profiles,
@@ -56,6 +59,7 @@ fn main() -> ExitCode {
         log_dir: home.as_deref().map(logging::agent_log_dir),
         marker_dir: agent::profiles::data_dir(),
         self_test_quit: cli.self_test_quit,
+        quit_after: cli.quit_after(),
     }) {
         Ok(code) => ExitCode::from(code),
         Err(e) => {

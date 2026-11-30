@@ -22,12 +22,12 @@ crates/core     ← no OS crates, #![forbid(unsafe_code)]
   redact        SecretString/SecretBox re-exports, Redacted<T>
   domain/       Connection state, Reconnect policy
   ipc/          versioned, length-prefixed serde messages (Agent ⇄ Helper)
-  tunnel        the Helper's Tunnel state machine (Idle → Starting → Running → Stopping → Exited/Idle/Suspended; Suspended → Starting or Idle), pure
+  tunnel        the Helper's Tunnel state machine (Idle → Starting → Running → Stopping → Exited/Idle/Suspended; Suspended → Starting or Idle; Idle/Exited/Suspended → Probing → Idle for a fingerprint probe), pure
   openconnect/  argument builder (never takes a secret) and output/log parser
   credentials/  the Keychain port (`CredentialStore`), `Password`, the account-name rule, an in-memory fake
   login_item    the login-item port (`LoginItem`), SMAppService status and error kinds, the worker rules
-  ports/        traits: Notifier, TunnelRunner, Clock (sleep/wake and network change: the Agent's `runtime::system::SystemMonitor`, task 014)
-crates/agent    → core          (user process, main-thread event loop)
+  ports/        traits: Notifier (`ocui_core::notify::Notifier`, task 015), TunnelRunner, Clock (sleep/wake and network change: the Agent's `runtime::system::SystemMonitor`, task 014)
+crates/agent    → core          (user process, main-thread event loop; runs the pinned openconnect --authenticate as the user for SSO, task 020)
   ui/           tray + muda menu, egui windows, rendered from one state value
   runtime/      tokio tasks: Helper client, Reconnect policy driver, event fan-in
   platform/     macOS adapters for the ports (security-framework, objc2 incl. ServiceManagement, SystemConfiguration)
@@ -44,7 +44,9 @@ crates/helper   → core          (root LaunchDaemon)
 ## Data
 
 - `profiles.toml` in `~/Library/Application Support/<bundle id>/` — owned by the Agent; versioned
-  serde with a migration per old version; written atomically; no secrets.
+  serde (schema_version 4; the v1 → v2 migration adds `auth`, task 020; v2 → v3 adds `routing`,
+  task 025; v3 → v4 adds `dns`, task 026) with a migration per old
+  version; written atomically; no secrets.
 - `reconnect.toml` in the same directory — owned by the Agent; the Reconnect policy's
   cancelled-drop marker (a Profile id and a drop time); versioned serde; written atomically; no
   secrets.

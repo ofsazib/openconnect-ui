@@ -48,8 +48,10 @@ Full text in `AGENTS.md`.
 
 ## 8. Testing
 
-- `make check`: fmt, clippy `-D warnings`, `cargo check`, nextest + doctests under `cargo llvm-cov`
+- `make check`: fmt, clippy `-D warnings`, `cargo check` (host and `x86_64-apple-darwin`), nextest + doctests under `cargo llvm-cov`
   (80 % lines, `platform/` and `main.rs` excluded), security (gitleaks, cargo audit, cargo deny,
   osv-scanner, semgrep). Host toolchain, no Docker.
+- `make perf` (human-run, not in `check`): idle budget of the bundled Agent (peak RSS < 30 MB,
+  mean CPU ≤ 0.5 % over 60 s after a 30 s settle).
 - `make it` (separate, not in `check`): starts `ocserv` in Docker and drives the Helper against it
   for connect, reconnect and Session cookie reuse; needs Docker and root. ADR 0003.

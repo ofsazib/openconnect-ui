@@ -11,6 +11,14 @@
 //!
 //! The password prompt (task 012) is a second egui window on the same loop, in one slot (so at
 //! most one exists), made, focused and dropped the same way; its title follows the view.
+//!
+//! The one-time code dialog (task 018) is a third egui window in its own slot, handled like the
+//! password prompt; it is redrawn when its countdown text changes.
+//!
+//! The trust window (task 013) is another egui window (one instance), opened, focused and
+//! dropped by the controller's trust wish; its title is the view's (`Trust this server?` /
+//! `Server identity changed`), its close button sends `TrustMsg::CloseRequested`. Window and
+//! AccessKit events are routed to the window whose id they carry.
 
 use std::io::Write as _;
 use std::path::PathBuf;
@@ -30,12 +38,14 @@ use winit::window::WindowId;
 
 use super::controller::{Control, Controller, ControllerDeps, WindowWish, wall_now};
 use super::icon::icon_rgba;
-use super::{prompt_view, settings_view};
+use super::{otp_view, prompt_view, settings_view, trust_view};
 use crate::platform::egui_window::EguiWindow;
 use crate::runtime::helper_client::FIRST_EVENT_DEADLINE;
 use crate::runtime::{UiMsg, UiSink};
+use ocui_core::otp_prompt::OtpMsg;
 use ocui_core::password_prompt::PromptMsg;
 use ocui_core::settings_model::SettingsMsg;
+use ocui_core::trust_model::TrustMsg;
 
 /// Events forwarded into the event loop (closed list).
 #[derive(Debug)]
@@ -44,7 +54,8 @@ pub enum UserEvent {
     Menu(String),
     /// A worker's message.
     Ui(UiMsg),
-    /// An AccessKit event of the Settings window (task 011) or the password prompt (task 012).
+    /// An AccessKit event of the Settings window (task 011), the password prompt (task 012) or
+    /// the trust window (task 013).
     AccessKit(accesskit_winit::Event),
 }
 
@@ -75,6 +86,15 @@ pub struct TrayOptions {
     pub marker_dir: Option<PathBuf>,
     /// Test-only: quit through the menu-event path once the item exists.
     pub self_test_quit: bool,
+    /// `make perf` (`--perf-quit-after-secs`): quit through the menu-event path this long after
+    /// start.
+    pub quit_after: Option<std::time::Duration>,
+}
+
+/// `true` when the `--perf-quit-after-secs` deadline is set and `now` has reached it.
+#[must_use]
+pub fn quit_due(quit_at: Option<Instant>, now: Instant) -> bool {
+    quit_at.is_some_and(|at| now >= at)
 }
 
 /// `label` as muda's text: muda strips a single `&` (a mnemonic marker) on macOS and writes `&&`
@@ -105,9 +125,13 @@ struct TrayApp {
     shown: Option<Shown>,
     proxy: EventLoopProxy<UserEvent>,
     self_test_quit: bool,
+    quit_at: Option<Instant>,
     exit_code: u8,
     settings_window: Option<EguiWindow>,
     prompt_window: Option<(EguiWindow, String)>,
+    trust_window: Option<EguiWindow>,
+    otp_window: Option<(EguiWindow, String)>,
+    otp_countdown: String,
 }
 
 /// The Settings window's attributes: title, about 640×420, resizable, with a minimum size.
@@ -126,6 +150,27 @@ pub fn settings_window_attributes() -> winit::window::WindowAttributes {
 #[must_use]
 pub fn prompt_window_attributes(title: &str) -> winit::window::WindowAttributes {
     let [w, h] = prompt_view::SIZE;
+    winit::window::WindowAttributes::default()
+        .with_title(title)
+        .with_inner_size(winit::dpi::LogicalSize::new(f64::from(w), f64::from(h)))
+        .with_resizable(false)
+        .with_window_level(winit::window::WindowLevel::AlwaysOnTop)
+}
+
+/// The trust window's attributes: the view's title, about 560×280, not resizable (task 013).
+#[must_use]
+pub fn trust_window_attributes(title: &str) -> winit::window::WindowAttributes {
+    let [w, h] = trust_view::SIZE;
+    winit::window::WindowAttributes::default()
+        .with_title(title)
+        .with_inner_size(winit::dpi::LogicalSize::new(f64::from(w), f64::from(h)))
+        .with_resizable(false)
+}
+
+/// The code dialog's attributes: `title`, 380×200, not resizable, always on top (task 018).
+#[must_use]
+pub fn otp_window_attributes(title: &str) -> winit::window::WindowAttributes {
+    let [w, h] = otp_view::SIZE;
     winit::window::WindowAttributes::default()
         .with_title(title)
         .with_inner_size(winit::dpi::LogicalSize::new(f64::from(w), f64::from(h)))
@@ -180,6 +225,8 @@ impl TrayApp {
         self.exit_code = code;
         self.settings_window = None;
         self.prompt_window = None;
+        self.trust_window = None;
+        self.otp_window = None;
         self.tray = None;
         self.shown = None;
         if let Some(controller) = self.controller.take() {
@@ -236,6 +283,8 @@ impl TrayApp {
             w.request_redraw();
         }
         self.apply_prompt_wish(event_loop, redraw);
+        self.apply_trust_wish(event_loop, redraw);
+        self.apply_otp_wish(event_loop, redraw);
     }
 
     /// Opens, focuses or drops the password prompt's window as the controller asked; keeps its
@@ -278,6 +327,97 @@ impl TrayApp {
         }
     }
 
+    /// Opens, focuses or drops the code dialog's window as the controller asked (task 018); keeps
+    /// its title in step with the view; with `redraw`, an open window is redrawn.
+    fn apply_otp_wish(&mut self, event_loop: &ActiveEventLoop, redraw: bool) {
+        let Some(controller) = self.controller.as_mut() else {
+            return;
+        };
+        let now = Instant::now();
+        let view = controller.otp_view(now);
+        // The countdown changes on a Tick too: redraw when its text changed.
+        let countdown = view
+            .as_ref()
+            .map_or_else(String::new, |v| v.countdown.clone());
+        let redraw = redraw || countdown != self.otp_countdown;
+        self.otp_countdown = countdown;
+        let title = view.map(|v| v.title);
+        match controller.take_otp_wish() {
+            WindowWish::None => {}
+            WindowWish::Close => self.otp_window = None,
+            WindowWish::Show => match (&self.otp_window, &title) {
+                (Some((w, _)), _) => w.focus(),
+                (None, Some(t)) => {
+                    match EguiWindow::open(event_loop, otp_window_attributes(t), self.proxy.clone())
+                    {
+                        Ok(w) => self.otp_window = Some((w, t.clone())),
+                        Err(e) => {
+                            tracing::error!(event = "otp_prompt_window_failed", reason = %e);
+                            // No window to answer: cancel the code, so nothing waits on it.
+                            controller.otp_window_failed(now);
+                        }
+                    }
+                }
+                (None, None) => {}
+            },
+        }
+        if let (Some((w, shown)), Some(t)) = (&mut self.otp_window, title)
+            && *shown != t
+        {
+            w.set_title(&t);
+            *shown = t;
+        }
+        if redraw && let Some((w, _)) = &self.otp_window {
+            w.request_redraw();
+        }
+    }
+
+    /// Draws one code dialog frame and sends its messages to the controller (task 018).
+    fn draw_otp(&mut self, event_loop: &ActiveEventLoop) {
+        let (Some((window, _)), Some(controller)) = (&mut self.otp_window, &mut self.controller)
+        else {
+            return;
+        };
+        let Some(view) = controller.otp_view(Instant::now()) else {
+            self.otp_window = None;
+            return;
+        };
+        let mut msgs = Vec::new();
+        window.frame(|ui| {
+            msgs = otp_view::draw(ui, &view, controller.otp_edit());
+        });
+        for msg in msgs {
+            self.dispatch(event_loop, UiMsg::Otp(msg));
+        }
+    }
+
+    /// Opens, focuses or drops the trust window as the controller asked (task 013).
+    fn apply_trust_wish(&mut self, event_loop: &ActiveEventLoop, redraw: bool) {
+        let Some(controller) = self.controller.as_mut() else {
+            return;
+        };
+        let title = controller.trust_view().map(|v| v.title());
+        match (controller.take_trust_wish(), title) {
+            (WindowWish::None, _) => {}
+            (WindowWish::Close, _) | (WindowWish::Show, None) => self.trust_window = None,
+            (WindowWish::Show, Some(title)) => {
+                // A new view (first use, or the replace view after the alert): a fresh window.
+                self.trust_window = None;
+                match EguiWindow::open(
+                    event_loop,
+                    trust_window_attributes(title),
+                    self.proxy.clone(),
+                ) {
+                    Ok(w) => self.trust_window = Some(w),
+                    Err(e) => tracing::error!(event = "trust_window_failed", reason = %e),
+                }
+            }
+        }
+        if redraw && let Some(w) = &self.trust_window {
+            w.request_redraw();
+        }
+    }
+
     /// Draws one password prompt frame and sends its messages to the controller.
     fn draw_prompt(&mut self, event_loop: &ActiveEventLoop) {
         let (Some((window, _)), Some(controller)) = (&mut self.prompt_window, &mut self.controller)
@@ -294,6 +434,23 @@ impl TrayApp {
         });
         for msg in msgs {
             self.dispatch(event_loop, UiMsg::Prompt(msg));
+        }
+    }
+
+    /// Draws one trust window frame and sends its messages to the controller.
+    fn draw_trust(&mut self, event_loop: &ActiveEventLoop) {
+        let (Some(window), Some(controller)) = (&mut self.trust_window, &mut self.controller)
+        else {
+            return;
+        };
+        let Some(view) = controller.trust_view() else {
+            self.trust_window = None;
+            return;
+        };
+        let mut msgs = Vec::new();
+        window.frame(|ui| msgs = trust_view::draw(ui, &view));
+        for msg in msgs {
+            self.dispatch(event_loop, UiMsg::Trust(msg));
         }
     }
 
@@ -373,12 +530,32 @@ impl ApplicationHandler<UserEvent> for TrayApp {
     fn resumed(&mut self, _event_loop: &ActiveEventLoop) {}
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
+        if let Some((window, _)) = self.otp_window.as_mut().filter(|(w, _)| w.id() == id) {
+            match event {
+                WindowEvent::CloseRequested => {
+                    self.dispatch(event_loop, UiMsg::Otp(OtpMsg::CloseRequested));
+                }
+                WindowEvent::RedrawRequested => self.draw_otp(event_loop),
+                other => window.on_event(&other),
+            }
+            return;
+        }
         if let Some((window, _)) = self.prompt_window.as_mut().filter(|(w, _)| w.id() == id) {
             match event {
                 WindowEvent::CloseRequested => {
                     self.dispatch(event_loop, UiMsg::Prompt(PromptMsg::CloseRequested));
                 }
                 WindowEvent::RedrawRequested => self.draw_prompt(event_loop),
+                other => window.on_event(&other),
+            }
+            return;
+        }
+        if let Some(window) = self.trust_window.as_mut().filter(|w| w.id() == id) {
+            match event {
+                WindowEvent::CloseRequested => {
+                    self.dispatch(event_loop, UiMsg::Trust(TrustMsg::CloseRequested));
+                }
+                WindowEvent::RedrawRequested => self.draw_trust(event_loop),
                 other => window.on_event(&other),
             }
             return;
@@ -412,6 +589,15 @@ impl ApplicationHandler<UserEvent> for TrayApp {
                     .filter(|(w, _)| w.id() == e.window_id)
                 {
                     w.on_accesskit(&e.window_event);
+                } else if let Some(w) = self.trust_window.as_mut().filter(|w| w.id() == e.window_id)
+                {
+                    w.on_accesskit(&e.window_event);
+                } else if let Some((w, _)) = self
+                    .otp_window
+                    .as_mut()
+                    .filter(|(w, _)| w.id() == e.window_id)
+                {
+                    w.on_accesskit(&e.window_event);
                 }
                 return;
             }
@@ -422,6 +608,13 @@ impl ApplicationHandler<UserEvent> for TrayApp {
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         self.dispatch(event_loop, UiMsg::Tick);
         let now = Instant::now();
+        if quit_due(self.quit_at, now) {
+            self.quit_at = None;
+            // Through the same path a click on "Quit" takes.
+            let _ = self
+                .proxy
+                .send_event(UserEvent::Menu(MenuId::Quit.to_string()));
+        }
         let window_at = self.settings_window.as_ref().and_then(|w| {
             w.poll_repaint(now);
             w.repaint_at().filter(|at| *at > now)
@@ -430,11 +623,26 @@ impl ApplicationHandler<UserEvent> for TrayApp {
             w.poll_repaint(now);
             w.repaint_at().filter(|at| *at > now)
         });
+        let trust_at = self.trust_window.as_ref().and_then(|w| {
+            w.poll_repaint(now);
+            w.repaint_at().filter(|at| *at > now)
+        });
+        let otp_at = self.otp_window.as_ref().and_then(|(w, _)| {
+            w.poll_repaint(now);
+            w.repaint_at().filter(|at| *at > now)
+        });
         if let Some(controller) = &self.controller {
-            let next = [controller.next_deadline(now), window_at, prompt_at]
-                .into_iter()
-                .flatten()
-                .min();
+            let next = [
+                controller.next_deadline(now),
+                window_at,
+                prompt_at,
+                trust_at,
+                otp_at,
+                self.quit_at,
+            ]
+            .into_iter()
+            .flatten()
+            .min();
             event_loop.set_control_flow(next.map_or(ControlFlow::Wait, ControlFlow::WaitUntil));
         }
     }
@@ -482,6 +690,10 @@ pub fn run(opts: TrayOptions) -> Result<u8> {
             Box::new(crate::MacNetworkMonitor),
         ],
         suspend_wait: crate::runtime::reconnect::SUSPEND_WAIT,
+        notifier: Box::new(crate::MacNotifier::new()),
+        launcher: Arc::new(crate::PinnedLauncher::production()),
+        sso_deadline: ocui_core::openconnect::sso::SSO_DEADLINE,
+        totp_clock: Arc::new(crate::runtime::totp::SystemTotpClock),
     })?;
     let mut app = TrayApp {
         controller: Some(controller),
@@ -489,9 +701,13 @@ pub fn run(opts: TrayOptions) -> Result<u8> {
         shown: None,
         proxy,
         self_test_quit: opts.self_test_quit,
+        quit_at: opts.quit_after.map(|d| Instant::now() + d),
         exit_code: 0,
         settings_window: None,
         prompt_window: None,
+        trust_window: None,
+        otp_window: None,
+        otp_countdown: String::new(),
     };
     event_loop
         .run_app(&mut app)
@@ -505,6 +721,17 @@ pub fn run(opts: TrayOptions) -> Result<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Task 017 D1: the `--perf-quit-after-secs` deadline fires at or after its instant only.
+    #[test]
+    fn quit_due_only_at_or_after_the_deadline() {
+        let now = Instant::now();
+        let ms = std::time::Duration::from_millis(1);
+        assert!(!quit_due(None, now));
+        assert!(!quit_due(Some(now + ms), now));
+        assert!(quit_due(Some(now), now));
+        assert!(quit_due(Some(now), now + ms));
+    }
 
     /// Task 011 (r1 note N3): the Settings window's title, size and resizability.
     #[test]
@@ -531,6 +758,21 @@ mod tests {
     fn prompt_window_attributes_match_the_task() {
         let a = prompt_window_attributes("Connect to Work");
         assert_eq!(a.title, "Connect to Work");
+        assert!(!a.resizable);
+        assert_eq!(
+            a.inner_size,
+            Some(winit::dpi::Size::Logical(winit::dpi::LogicalSize::new(
+                380.0, 200.0
+            )))
+        );
+        assert_eq!(a.window_level, winit::window::WindowLevel::AlwaysOnTop);
+    }
+
+    /// Task 018: the code dialog's title, size, fixed size and level.
+    #[test]
+    fn otp_window_attributes_match_the_task() {
+        let a = otp_window_attributes("Code for Work");
+        assert_eq!(a.title, "Code for Work");
         assert!(!a.resizable);
         assert_eq!(
             a.inner_size,

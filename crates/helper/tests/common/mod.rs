@@ -305,7 +305,9 @@ pub fn profile_json() -> serde_json::Value {
         "protocol": "anyconnect",
         "username": "alice",
         "auth_group": "Staff",
-        "reconnect_timeout_secs": 60
+        "reconnect_timeout_secs": 60,
+        "routing": {"mode": "server", "include": [], "extra": []},
+        "dns": {"mode": "server", "servers": [], "search_domains": []}
     })
 }
 
@@ -317,6 +319,11 @@ pub fn connect_with(profile: &serde_json::Value, secret: &serde_json::Value) -> 
 /// A `Connect` with a Session cookie secret (task 008).
 pub fn cookie_body(cookie: &str) -> String {
     connect_with(&profile_json(), &serde_json::json!({ "Cookie": cookie }))
+}
+
+/// A `ProbeFingerprint` body (task 013), `type` first.
+pub fn probe_with(profile: &serde_json::Value) -> String {
+    format!(r#"{{"type":"ProbeFingerprint","profile":{profile}}}"#)
 }
 
 /// A valid `Connect` body with this password.

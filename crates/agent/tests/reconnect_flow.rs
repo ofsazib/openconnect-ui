@@ -16,6 +16,18 @@
     reason = "the support module is shared with menu_flow, which uses the rest"
 )]
 mod fake_helper;
+#[path = "support/launcher.rs"]
+#[allow(
+    dead_code,
+    reason = "the support module is shared with the other flows, which use less of it"
+)]
+mod launcher;
+#[path = "support/notifier.rs"]
+#[allow(
+    dead_code,
+    reason = "the support module is shared with menu_flow, which uses the rest"
+)]
+mod notifier;
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -63,11 +75,16 @@ fn profile(i: &str, name: &str, user: &str, server: &str) -> Profile {
         name: name.into(),
         server_url: server.into(),
         username: user.into(),
+        // Task 013: a stored pin, so a click connects (no fingerprint probe).
+        server_fingerprint: Some(PIN.into()),
         ..ProfileInput::default()
     })
     .unwrap();
     Profile::new(id(i), fields)
 }
+
+/// The Server fingerprint the Profiles of these tests have stored (task 013).
+const PIN: &str = "pin-sha256:47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU=";
 
 fn work() -> Profile {
     profile(P1, "Work", "u", "vpn.example.com")
@@ -255,11 +272,33 @@ impl CredentialStore for TestStore {
     fn delete_cookie(&self, i: ProfileId) -> Result<(), CredentialError> {
         self.inner.delete_cookie(i)
     }
+    fn get_totp(&self, i: ProfileId) -> Result<ocui_core::totp::TotpSecret, CredentialError> {
+        self.inner.get_totp(i)
+    }
+    fn set_totp(
+        &self,
+        i: ProfileId,
+        t: &ocui_core::totp::TotpSecret,
+    ) -> Result<(), CredentialError> {
+        self.inner.set_totp(i, t)
+    }
+    fn delete_totp(&self, i: ProfileId) -> Result<(), CredentialError> {
+        self.inner.delete_totp(i)
+    }
+    fn has_totp(&self, i: ProfileId) -> Result<bool, CredentialError> {
+        self.inner.has_totp(i)
+    }
 }
 
 struct NoDesktop;
 
 impl Desktop for NoDesktop {
+    fn app_in_front(&self) -> bool {
+        true
+    }
+    fn mismatch_alert(&self, _name: &str) -> ocui_core::trust_model::MismatchChoice {
+        ocui_core::trust_model::MismatchChoice::Cancel
+    }
     fn ask_quit(&self) -> QuitChoice {
         QuitChoice::Cancel
     }
@@ -284,6 +323,8 @@ struct Harness {
     rx: Receiver<UiMsg>,
     clock: FakeClock,
     view: Option<ReconnectView>,
+    notifier: notifier::RecordingNotifier,
+    launcher: Arc<launcher::FakeLauncher>,
 }
 
 fn harness(fake: &FakeHelper, profiles: Vec<Profile>, store: Arc<dyn CredentialStore>) -> Harness {
@@ -335,8 +376,35 @@ fn harness_full(
     monitors: Vec<Box<dyn SystemMonitor>>,
     suspend_wait: Duration,
 ) -> Harness {
+    harness_launcher(
+        fake,
+        profiles,
+        store,
+        marker_dir,
+        wall0,
+        monitors,
+        suspend_wait,
+        launcher::FakeLauncher::new(),
+    )
+}
+
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the harness's inputs, each a test knob"
+)]
+fn harness_launcher(
+    fake: &FakeHelper,
+    profiles: Vec<Profile>,
+    store: Arc<dyn CredentialStore>,
+    marker_dir: Option<PathBuf>,
+    wall0: u64,
+    monitors: Vec<Box<dyn SystemMonitor>>,
+    suspend_wait: Duration,
+    launcher: Arc<launcher::FakeLauncher>,
+) -> Harness {
     let (tx, rx) = mpsc::channel();
     let clock = FakeClock::new(wall0);
+    let notifier = notifier::RecordingNotifier::new(notifier::Mode::Grant);
     let socket: SocketPath = fake.path().to_str().unwrap().parse().unwrap();
     let ctl = Controller::new(ControllerDeps {
         socket,
@@ -363,6 +431,10 @@ fn harness_full(
         monitors,
         suspend_wait,
         login_item: Arc::new(NoLoginItem),
+        notifier: notifier.boxed(),
+        totp_clock: std::sync::Arc::new(agent::runtime::totp::SystemTotpClock),
+        launcher: launcher.clone(),
+        sso_deadline: std::time::Duration::from_secs(300),
     })
     .unwrap();
     Harness {
@@ -370,6 +442,8 @@ fn harness_full(
         rx,
         clock,
         view: None,
+        notifier,
+        launcher,
     }
 }
 
@@ -432,6 +506,22 @@ impl Harness {
 
     fn shutdown(&mut self) {
         let _ = self.ctl.take().unwrap().shutdown();
+    }
+
+    /// Feeds worker messages until the fake notifier holds `n` posts (task 015).
+    fn pump_posts(&mut self, n: usize) {
+        while self.notifier.posts().len() < n {
+            let msg = self
+                .rx
+                .recv_timeout(WAIT)
+                .expect("no worker message within 10 s");
+            self.handle(msg);
+        }
+    }
+
+    /// The titles posted so far (task 015).
+    fn titles(&self) -> Vec<String> {
+        self.notifier.titles()
     }
 }
 
@@ -1166,6 +1256,52 @@ fn marker_write_failure_keeps_cancel_for_this_run() {
     assert!(!line.contains(P1), "{line}");
 }
 
+/// `Work` without a stored Server fingerprint (task 013).
+fn work_pinless() -> Profile {
+    let fields = ProfileFields::parse(&ProfileInput {
+        name: "Work".into(),
+        server_url: "vpn.example.com".into(),
+        username: "u".into(),
+        ..ProfileInput::default()
+    })
+    .unwrap();
+    Profile::new(id(P1), fields)
+}
+
+/// Task 013 T50 (R6, §6): a reconnect of a Profile with no stored pin sends no `Connect`, reads
+/// no secret and gives up with `NoFingerprint`.
+#[test]
+fn reconnect_without_pin_gives_up() {
+    let p = work_pinless();
+    let store = Arc::new(TestStore::with(&p, None));
+    let (fake, mut h) = connected_then_drop(store.clone(), vec![p]);
+    h.clock.advance(Duration::from_secs(2));
+    h.pump_view(|v| matches!(v, Some(ReconnectView::GaveUp { .. })));
+    assert_eq!(
+        h.status(),
+        "Error: no server fingerprint stored — gave up after 1 attempt"
+    );
+    h.clock.advance(Duration::from_secs(600));
+    h.drain_quiet();
+    assert!(fake.of_kind("Connect").is_empty());
+    assert_eq!(store.gets.load(Ordering::SeqCst), 0, "no Keychain read");
+    h.shutdown();
+}
+
+/// Task 013 T64 (F3): an attempt refused with `Busy` (a probe holds the slot) is a counted
+/// failure: the policy waits for attempt 2.
+#[test]
+fn attempt_refused_busy_counts_and_retries() {
+    let p = work();
+    let (fake, mut h) = connected_then_drop(Arc::new(TestStore::with(&p, None)), vec![p]);
+    fake.script(Script::Reply(Reply::Refused {
+        error: ocui_core::ipc::TunnelError::Busy,
+    }));
+    h.clock.advance(Duration::from_secs(2));
+    fake.wait_for("Connect", 1);
+    h.pump_view(|v| is_waiting(v, 2));
+    h.shutdown();
+}
 // ---- Task 014: sleep, wake and network events (`014-log-plan.md`, Test Table A rows) ----
 
 /// A monitor the test drives: it keeps the sink it was started with.
@@ -1217,11 +1353,21 @@ fn sys_harness(
     store: Arc<dyn CredentialStore>,
     suspend_wait: Duration,
 ) -> (FakeHelper, Harness, FakeMonitor) {
+    sys_harness_with(initial, vec![work()], store, suspend_wait)
+}
+
+/// [`sys_harness`] over `profiles`.
+fn sys_harness_with(
+    initial: TunnelState,
+    profiles: Vec<Profile>,
+    store: Arc<dyn CredentialStore>,
+    suspend_wait: Duration,
+) -> (FakeHelper, Harness, FakeMonitor) {
     let fake = FakeHelper::start(Some(initial));
     let monitor = FakeMonitor::default();
     let mut h = harness_full(
         &fake,
-        vec![work()],
+        profiles,
         store,
         None,
         W,
@@ -1606,4 +1752,686 @@ fn sleep_and_network_logs_carry_kinds_only() {
     for planted in ["en0", "en7", "192.168.77.1", "192.168.88.1", CK1, PW] {
         assert!(!text.contains(planted), "{planted} in {text}");
     }
+}
+
+/// Task 013 × 014 (merge with 014): the wake's resume goes through `PinnedProfile` and
+/// `connect_frame`. A suspended Profile with a stored pin resumes with one `Connect` carrying
+/// the pin, announced (`ConnectBuilt`) for its server before the frame; one with no stored pin
+/// sends no `Connect`, reads no secret and gives up with `NoFingerprint`.
+#[test]
+fn wake_resume_needs_a_stored_pin() {
+    for pinned in [true, false] {
+        let p = if pinned { work() } else { work_pinless() };
+        let store = Arc::new(TestStore::with(&p, Some(CK1)));
+        let (fake, mut h, monitor) = sys_harness_with(
+            connected(P1),
+            vec![p.clone()],
+            store.clone(),
+            Duration::from_secs(10),
+        );
+        monitor.emit(SystemEvent::WillSleep);
+        fake.wait_for("Suspend", 1);
+        publish(&fake, TunnelState::Disconnecting {});
+        publish(&fake, suspended(P1, W));
+        h.pump_until(|m| matches!(m, UiMsg::State(TunnelState::Suspended { .. })));
+        monitor.emit(SystemEvent::DidWake);
+        if pinned {
+            h.pump_until(|m| {
+                matches!(m, UiMsg::ConnectBuilt { profile_id, server }
+                    if *profile_id == id(P1) && server == p.fields().server_url())
+            });
+            let frames = fake.wait_for("Connect", 1);
+            match decode_request(&frames[0].raw).unwrap() {
+                Request::Connect { profile, .. } => assert_eq!(
+                    profile.profile().fields().server_fingerprint(),
+                    p.fields().server_fingerprint()
+                ),
+                other => panic!("{other:?}"),
+            }
+        } else {
+            h.pump_view(|v| matches!(v, Some(ReconnectView::GaveUp { .. })));
+            assert_eq!(
+                h.status(),
+                "Error: no server fingerprint stored — gave up after 1 attempt"
+            );
+            h.drain_quiet();
+            assert!(fake.of_kind("Connect").is_empty());
+            assert_eq!(store.gets.load(Ordering::SeqCst), 0, "no Keychain read");
+        }
+        h.shutdown();
+    }
+}
+
+// ---- Task 015: notifications through the driver (`015-log-plan.md`). ----
+
+const LOST: &str = "Connection to Work lost — reconnecting";
+
+fn connected_ip(i: &str, ip: &str, since: u64) -> TunnelState {
+    TunnelState::Connected {
+        profile_id: id(i),
+        ip: ip.parse().unwrap(),
+        since,
+    }
+}
+
+/// Runs attempt `n` (its delay `d` first) to a Tunnel that ends while connecting.
+fn fail_attempt(h: &mut Harness, fake: &FakeHelper, n: u32, d: u64) {
+    h.clock.advance(Duration::from_secs(d));
+    fake.wait_for("Connect", usize::try_from(n).unwrap());
+    h.pump_view(|v| is_attempting(v, n));
+    publish(fake, connecting(P1));
+    let at = h.clock.wall();
+    publish(fake, exited(P1, net(), at, false));
+}
+
+/// Runs attempt `n` (its delay `d` first) to `Connected` with `ip`.
+fn recover(h: &mut Harness, fake: &FakeHelper, n: u32, d: u64, ip: &str) {
+    h.clock.advance(Duration::from_secs(d));
+    fake.wait_for("Connect", usize::try_from(n).unwrap());
+    h.pump_view(|v| is_attempting(v, n));
+    publish(fake, connecting(P1));
+    publish(fake, connected_ip(P1, ip, h.clock.wall()));
+}
+
+/// T3 / T11 / T14 (AC2, AC6): drop, 5 failed attempts, recovery → exactly `lost` and
+/// `Reconnected`, identifier P1, the new IP in the body; no stored secret in any post or
+/// notice log line.
+#[test]
+fn episode_posts_lost_then_reconnected() {
+    let logs = ocui_test_support::capture_logs();
+    let p = work();
+    let (fake, mut h) = connected_then_drop(Arc::new(TestStore::with(&p, Some(CK1))), vec![p]);
+    h.pump_posts(1);
+    let delays = [2u64, 4, 8, 16, 32];
+    for (i, d) in delays.iter().enumerate() {
+        let n = u32::try_from(i + 1).unwrap();
+        fail_attempt(&mut h, &fake, n, *d);
+        h.pump_view(|v| is_waiting(v, n + 1));
+    }
+    recover(&mut h, &fake, 6, 60, "10.0.0.9");
+    h.pump_posts(2);
+    h.drain_quiet();
+    h.shutdown();
+    let posts = h.notifier.posts();
+    assert_eq!(h.titles(), [LOST, "Reconnected to Work"]);
+    assert!(
+        posts
+            .iter()
+            .all(|x| x.identifier == P1 && x.thread_id == P1)
+    );
+    assert_eq!(posts[1].body, "10.0.0.9");
+    for x in &posts {
+        for planted in [PW, CK1, "vpn.example.com"] {
+            assert!(!x.title.contains(planted) && !x.body.contains(planted));
+        }
+    }
+    let text = logs.text();
+    let lines: Vec<_> = text
+        .lines()
+        .filter(|l| l.contains("notice_emitted") || l.contains("notice_posted"))
+        .collect();
+    assert_eq!(lines.len(), 4, "{text}");
+    for l in lines {
+        assert!(l.contains(P1), "{l}");
+        for absent in ["Work", "10.0.0.9", PW, CK1] {
+            assert!(!l.contains(absent), "{l}");
+        }
+    }
+}
+
+/// T5 (AC3): 8 failures → `lost`, then one `Couldn't connect … reconnect failed`; nothing
+/// more later.
+#[test]
+fn give_up_posts_one_couldnt_connect() {
+    let p = work();
+    let (fake, mut h) = connected_then_drop(Arc::new(TestStore::with(&p, None)), vec![p]);
+    let delays = [2u64, 4, 8, 16, 32, 60, 60, 60];
+    for (i, d) in delays.iter().enumerate() {
+        let n = u32::try_from(i + 1).unwrap();
+        fail_attempt(&mut h, &fake, n, *d);
+        if n < 8 {
+            h.pump_view(|v| is_waiting(v, n + 1));
+        }
+    }
+    h.pump_posts(2);
+    h.clock.advance(Duration::from_secs(3600));
+    let at = h.clock.wall();
+    publish(&fake, exited(P1, net(), at, false));
+    h.drain_quiet();
+    assert_eq!(
+        h.titles(),
+        [LOST, "Couldn't connect to Work: reconnect failed"]
+    );
+    h.shutdown();
+}
+
+/// T7 (§8, §9b 012): a give-up for `AuthFailed` posts once, and the password prompt opens.
+#[test]
+fn give_up_auth_failed_posts_once_and_prompts() {
+    let p = work();
+    let (fake, mut h) = connected_then_drop(Arc::new(TestStore::with(&p, None)), vec![p]);
+    h.clock.advance(Duration::from_secs(2));
+    fake.wait_for("Connect", 1);
+    h.pump_view(|v| is_attempting(v, 1));
+    publish(&fake, connecting(P1));
+    let at = h.clock.wall();
+    publish(&fake, exited(P1, ExitReason::AuthFailed, at, false));
+    h.pump_posts(2);
+    h.drain_quiet();
+    assert_eq!(
+        h.titles(),
+        [LOST, "Couldn't connect to Work: authentication failed"]
+    );
+    assert!(h.ctl.as_ref().unwrap().prompt_view().is_some());
+    h.shutdown();
+}
+
+/// T15 (§8): the Profile deleted during the run → nothing more is posted (`lost` stays).
+#[test]
+fn profile_deleted_during_run_posts_nothing_more() {
+    let p = work();
+    let (fake, mut h) = connected_then_drop(Arc::new(TestStore::with(&p, None)), vec![p]);
+    h.pump_posts(1);
+    h.handle(settings_done(Vec::new()));
+    h.pump_view(|v| v.is_none());
+    h.clock.advance(Duration::from_secs(3600));
+    h.drain_quiet();
+    assert_eq!(h.titles(), [LOST]);
+    assert_eq!(fake.of_kind("Connect").len(), 0);
+    h.shutdown();
+}
+
+/// T17 (D3): the sleep pause posts nothing; the wake run's `Connected` posts `Reconnected`.
+#[test]
+fn sleep_posts_nothing_wake_posts_reconnected() {
+    let p = work();
+    let (fake, mut h, monitor) = sys_harness(
+        connected(P1),
+        Arc::new(TestStore::with(&p, None)),
+        Duration::from_secs(10),
+    );
+    monitor.emit(SystemEvent::WillSleep);
+    fake.wait_for("Suspend", 1);
+    publish(&fake, TunnelState::Disconnecting {});
+    publish(&fake, suspended(P1, W));
+    h.pump_view(|v| matches!(v, Some(ReconnectView::Suspended { .. })));
+    h.pump_until(|m| matches!(m, UiMsg::State(TunnelState::Suspended { .. })));
+    h.drain_quiet();
+    assert_eq!(h.titles().len(), 0);
+    monitor.emit(SystemEvent::DidWake);
+    fake.wait_for("Connect", 1);
+    h.pump_view(|v| is_attempting(v, 1));
+    publish(&fake, connecting(P1));
+    publish(&fake, connected_ip(P1, "10.0.0.4", W + 10));
+    h.pump_posts(1);
+    h.drain_quiet();
+    assert_eq!(h.titles(), ["Reconnected to Work"]);
+    h.shutdown();
+}
+
+/// T18: the first state `Connected` at start posts nothing; a later drop posts exactly `lost`
+/// (positive control).
+#[test]
+fn start_connected_is_silent_then_drop_posts_lost() {
+    let p = work();
+    let fake = FakeHelper::start(Some(connected(P1)));
+    let mut h = harness(&fake, vec![p.clone()], Arc::new(TestStore::with(&p, None)));
+    h.pump_state();
+    h.drain_quiet();
+    assert_eq!(h.titles().len(), 0);
+    let at = h.clock.wall();
+    publish(&fake, exited(P1, net(), at, true));
+    h.pump_posts(1);
+    h.drain_quiet();
+    assert_eq!(h.titles(), [LOST]);
+    h.shutdown();
+}
+
+/// T19 (D9): a user connect of a Profile deleted before its `Connected` posts nothing; one
+/// `notice_skipped` debug line with the kind.
+#[test]
+fn unknown_profile_posts_nothing() {
+    let logs = ocui_test_support::capture_logs();
+    let p = work();
+    let fake = FakeHelper::start(Some(TunnelState::Idle {}));
+    let mut h = harness(&fake, vec![p.clone()], Arc::new(TestStore::with(&p, None)));
+    h.pump_state();
+    h.handle(UiMsg::Menu(pid(P1)));
+    h.pump_until(|m| matches!(m, UiMsg::ConnectOutcome(..)));
+    h.handle(settings_done(Vec::new()));
+    publish(&fake, connecting(P1));
+    publish(&fake, connected(P1));
+    h.pump_until(|m| matches!(m, UiMsg::State(TunnelState::Connected { .. })));
+    wait_logged(&logs, "notice_skipped", 1);
+    h.drain_quiet();
+    assert_eq!(h.titles().len(), 0);
+    let text = logs.text();
+    let line = text.lines().find(|l| l.contains("notice_skipped")).unwrap();
+    assert!(
+        line.contains("DEBUG") && line.contains("kind=\"connected\"") && line.contains(P1),
+        "{line}"
+    );
+    h.shutdown();
+}
+
+/// T23 (F2): network lost while connected, the Tunnel ends (run starts offline), network back,
+/// recovery → exactly `lost` and `Reconnected` with the new IP.
+#[test]
+fn network_loss_episode_posts_lost_then_reconnected() {
+    let logs = ocui_test_support::capture_logs();
+    let p = work();
+    let (fake, mut h, monitor) = sys_harness(
+        connected(P1),
+        Arc::new(TestStore::with(&p, None)),
+        Duration::from_secs(10),
+    );
+    monitor.emit(no_path());
+    wait_logged(&logs, "network_sample", 1);
+    let at = h.clock.wall();
+    publish(&fake, exited(P1, net(), at, true));
+    h.pump_view(|v| matches!(v, Some(ReconnectView::Offline { attempt: 1, .. })));
+    h.pump_posts(1);
+    monitor.emit(path("en0", "192.168.1.1"));
+    wait_logged(&logs, "network_sample", 2);
+    h.clock.advance(Duration::from_secs(2));
+    fake.wait_for("Connect", 1);
+    h.pump_view(|v| is_attempting(v, 1));
+    publish(&fake, connecting(P1));
+    publish(&fake, connected_ip(P1, "10.0.0.8", W + 5));
+    h.pump_posts(2);
+    h.drain_quiet();
+    assert_eq!(h.titles(), [LOST, "Reconnected to Work"]);
+    assert_eq!(h.notifier.posts()[1].body, "10.0.0.8");
+    h.shutdown();
+}
+
+/// T24 (F2, D10): a network change with a live Tunnel (the `Kick`) and its new `Connected`
+/// post nothing; a later drop posts exactly `lost` (positive control).
+#[test]
+fn network_change_kick_posts_nothing() {
+    let logs = ocui_test_support::capture_logs();
+    let p = work();
+    let (fake, mut h, monitor) = sys_harness(
+        connected(P1),
+        Arc::new(TestStore::with(&p, None)),
+        Duration::from_secs(10),
+    );
+    monitor.emit(path("en0", "192.168.1.1"));
+    monitor.emit(path("en1", "192.168.2.1"));
+    wait_logged(&logs, "network_sample", 2);
+    h.clock.advance(Duration::from_secs(2));
+    fake.wait_for("Kick", 1);
+    publish(&fake, connected_ip(P1, "10.0.0.6", W + 3));
+    h.pump_until(|m| matches!(m, UiMsg::State(TunnelState::Connected { .. })));
+    h.drain_quiet();
+    assert_eq!(h.titles().len(), 0);
+    let at = h.clock.wall();
+    publish(&fake, exited(P1, net(), at, true));
+    h.pump_posts(1);
+    h.drain_quiet();
+    assert_eq!(h.titles(), [LOST]);
+    h.shutdown();
+}
+
+/// T25 (F4): a Profile added in Settings after start is notified by its name.
+#[test]
+fn profile_added_after_start_is_notified() {
+    let (w, home) = (work(), home());
+    let store = Arc::new(TestStore::with(&w, None));
+    store.add(&home);
+    let fake = FakeHelper::start(Some(TunnelState::Idle {}));
+    let mut h = harness(&fake, vec![w.clone()], store);
+    h.pump_state();
+    h.handle(settings_done(vec![w, home]));
+    h.handle(UiMsg::Menu(pid(P2)));
+    h.pump_until(|m| matches!(m, UiMsg::ConnectOutcome(..)));
+    publish(&fake, connecting(P2));
+    publish(&fake, connected(P2));
+    h.pump_posts(1);
+    h.drain_quiet();
+    assert_eq!(h.titles(), ["Connected to Home"]);
+    assert_eq!(h.notifier.posts()[0].identifier, P2);
+    h.shutdown();
+}
+
+/// T26 (F4): a Profile renamed before a drop is notified by its new name.
+#[test]
+fn rename_before_drop_uses_new_name() {
+    let p = work();
+    let office = profile(P1, "Office", "u", "vpn.example.com");
+    let fake = FakeHelper::start(Some(connected(P1)));
+    let mut h = harness(&fake, vec![p.clone()], Arc::new(TestStore::with(&p, None)));
+    h.pump_state();
+    h.handle(settings_done(vec![office]));
+    let at = h.clock.wall();
+    publish(&fake, exited(P1, net(), at, true));
+    h.pump_posts(1);
+    assert_eq!(h.titles(), ["Connection to Office lost — reconnecting"]);
+    h.shutdown();
+}
+
+/// T27 (F4): a Profile renamed during an episode → `lost` with the old name, `Reconnected`
+/// with the new one.
+#[test]
+fn rename_during_episode_uses_new_name() {
+    let p = work();
+    let office = profile(P1, "Office", "u", "vpn.example.com");
+    let (fake, mut h) = connected_then_drop(Arc::new(TestStore::with(&p, None)), vec![p]);
+    h.pump_posts(1);
+    h.handle(settings_done(vec![office]));
+    recover(&mut h, &fake, 1, 2, "10.0.0.2");
+    h.pump_posts(2);
+    h.drain_quiet();
+    assert_eq!(h.titles(), [LOST, "Reconnected to Office"]);
+    h.shutdown();
+}
+
+// ---- Task 020: SSO through the controller (`020-log-plan.md`). ----
+
+const SSO_CK: &str = "PLANTED-ck-020";
+
+/// `Work` as an SSO Profile (pinned unless `pinned` is false).
+fn sso_work(pinned: bool) -> Profile {
+    let mut input = if pinned { work() } else { work_pinless() }
+        .fields()
+        .to_input();
+    input.auth = Some("sso".into());
+    Profile::new(id(P1), ProfileFields::parse(&input).unwrap())
+}
+
+fn is_sign_in_needed(v: Option<ReconnectView>) -> bool {
+    matches!(
+        v,
+        Some(ReconnectView::GaveUp {
+            reason: ocui_core::reconnect::GiveUpReason::SignInNeeded,
+            attempts: 1
+        })
+    )
+}
+
+/// The checks every background SSO give-up shares (T27–T27d): the view, the status, the
+/// `Sign in again` notice, no `Connect` frame, no password read, no sign-in launch.
+fn assert_sign_in_needed(h: &mut Harness, fake: &FakeHelper, store: &TestStore) {
+    h.pump_view(is_sign_in_needed);
+    h.pump_posts(1);
+    h.drain_quiet();
+    assert!(
+        h.titles().contains(&"Sign in again to Work".to_owned()),
+        "{:?}",
+        h.titles()
+    );
+    assert_eq!(
+        h.status(),
+        "Error: sign-in needed — gave up after 1 attempt"
+    );
+    assert!(fake.of_kind("Connect").is_empty());
+    assert_eq!(store.gets.load(Ordering::SeqCst), 0, "no password read");
+    assert_eq!(h.launcher.args().len(), 0, "no sign-in started");
+    assert_eq!(h.launcher.launches(), 0);
+}
+
+/// T27 (AC7, §13): an SSO Profile dropped with `CookieRejected`: the policy gives up with
+/// `SignInNeeded`, posts `Sign in again to Work`, sends nothing and starts no sign-in.
+#[test]
+fn sso_cookie_rejected_gives_up_notifies_and_starts_nothing() {
+    let p = sso_work(true);
+    let store = Arc::new(TestStore::with(&p, Some(SSO_CK)));
+    let fake = FakeHelper::start(Some(connected(P1)));
+    let mut h = harness(&fake, vec![p], store.clone());
+    h.pump_state();
+    let at = h.clock.wall();
+    publish(&fake, exited(P1, ExitReason::CookieRejected, at, true));
+    assert_sign_in_needed(&mut h, &fake, &store);
+    h.shutdown();
+}
+
+/// T27b (AC7): no stored cookie: the first attempt gives up with `SignInNeeded`.
+#[test]
+fn sso_no_cookie_gives_up_and_starts_nothing() {
+    let p = sso_work(true);
+    let store = Arc::new(TestStore::with(&p, None));
+    let (fake, mut h) = connected_then_drop(store.clone(), vec![p]);
+    h.clock.advance(Duration::from_secs(2));
+    assert_sign_in_needed(&mut h, &fake, &store);
+    h.shutdown();
+}
+
+/// T27c (§13, 014 wake): a wake with no stored cookie gives up; no sign-in.
+#[test]
+fn sso_wake_with_no_cookie_starts_nothing() {
+    let p = sso_work(true);
+    let store = Arc::new(TestStore::with(&p, None));
+    let (fake, mut h, monitor) = sys_harness_with(
+        connected(P1),
+        vec![p],
+        store.clone(),
+        Duration::from_secs(10),
+    );
+    monitor.emit(SystemEvent::WillSleep);
+    fake.wait_for("Suspend", 1);
+    publish(&fake, TunnelState::Disconnecting {});
+    publish(&fake, suspended(P1, W));
+    h.pump_until(|m| matches!(m, UiMsg::State(TunnelState::Suspended { .. })));
+    monitor.emit(SystemEvent::DidWake);
+    assert_sign_in_needed(&mut h, &fake, &store);
+    h.shutdown();
+}
+
+/// T27d (§13, 014 network change): a network change while waiting attempts at once and gives
+/// up; no sign-in.
+#[test]
+fn sso_network_change_with_no_cookie_starts_nothing() {
+    let logs = ocui_test_support::capture_logs();
+    let p = sso_work(true);
+    let store = Arc::new(TestStore::with(&p, None));
+    let fake = FakeHelper::start(Some(connected(P1)));
+    let monitor = FakeMonitor::default();
+    let mut h = harness_full(
+        &fake,
+        vec![p],
+        store.clone(),
+        None,
+        W,
+        vec![Box::new(monitor.clone())],
+        Duration::from_secs(10),
+    );
+    h.pump_state();
+    monitor.emit(path("en0", "192.168.1.1"));
+    monitor.emit(path("en1", "192.168.9.1"));
+    wait_logged(&logs, "network_sample", 2);
+    h.clock.advance(Duration::from_secs(1));
+    let at = h.clock.wall();
+    publish(&fake, exited(P1, net(), at, true));
+    h.pump_view(|v| is_waiting(v, 1));
+    h.clock.advance(Duration::from_secs(1));
+    assert_sign_in_needed(&mut h, &fake, &store);
+    h.shutdown();
+}
+
+/// An idle SSO harness with `launcher`.
+fn sso_idle(
+    p: Profile,
+    launcher: Arc<launcher::FakeLauncher>,
+) -> (FakeHelper, Harness, Arc<TestStore>) {
+    let store = Arc::new(TestStore::with(&p, None));
+    let fake = FakeHelper::start(Some(TunnelState::Idle {}));
+    let mut h = harness_launcher(
+        &fake,
+        vec![p],
+        store.clone(),
+        None,
+        W,
+        Vec::new(),
+        Duration::from_secs(10),
+        launcher,
+    );
+    h.pump_state();
+    (fake, h, store)
+}
+
+/// T35 (AC3, AC4, D9) and T37b (UI thread): a menu click on a pinned SSO Profile starts one
+/// sign-in off the main thread (no password read), shows the sign-in status, and its cookie line
+/// sends one `Connect { Cookie }` and stores the cookie.
+#[test]
+fn sso_click_signs_in_off_the_main_thread_then_connects_with_the_cookie() {
+    let l = launcher::FakeLauncher::held();
+    let (fake, mut h, store) = sso_idle(sso_work(true), l.clone());
+    fake.script(Script::Reply(Reply::Connecting { profile_id: id(P1) }));
+    // `handle` returns while the launch is held on its gate.
+    h.handle(UiMsg::Menu(pid(P1)));
+    l.wait_entered(1);
+    let main = std::thread::current().name().unwrap_or("").to_owned();
+    assert_eq!(l.threads(), ["agent-runtime".to_owned()]);
+    assert_ne!(l.threads()[0], main);
+    // T31b: a second click while it runs starts nothing.
+    h.handle(UiMsg::Menu(pid(P1)));
+    l.open();
+    h.pump_until(|m| matches!(m, UiMsg::SignInStarted(_)));
+    assert_eq!(h.status(), "Signing in to Work in your browser…");
+    assert_eq!(l.launches(), 1);
+    assert_eq!(store.gets.load(Ordering::SeqCst), 0, "no password read");
+    l.write(
+        0,
+        format!("HOST='x'\nCOOKIE='{SSO_CK}'\n").as_bytes(),
+        false,
+    );
+    let (who, secret) = secret_of(&fake, 1);
+    assert_eq!(who, id(P1));
+    assert!(is_cookie(&secret, SSO_CK), "{secret:?}");
+    h.pump_until(|m| matches!(m, UiMsg::ConnectOutcome(..)));
+    assert!(
+        l.kills(0).count() >= 1,
+        "the child is killed after the cookie"
+    );
+    let end = Instant::now() + WAIT;
+    while store.inner.get_cookie(id(P1)).is_err() {
+        assert!(Instant::now() < end, "the cookie was not stored");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(
+        store.inner.get_cookie(id(P1)).unwrap().expose_secret(),
+        SSO_CK
+    );
+    assert_eq!(l.entered_count(), 1);
+    h.shutdown();
+}
+
+/// T35 (§8 no pin first): an SSO Profile without a pin runs the fingerprint probe, not the
+/// sign-in.
+#[test]
+fn sso_without_pin_probes_first() {
+    let l = launcher::FakeLauncher::new();
+    let (fake, mut h, store) = sso_idle(sso_work(false), l.clone());
+    h.handle(UiMsg::Menu(pid(P1)));
+    fake.wait_for("ProbeFingerprint", 1);
+    h.drain_quiet();
+    assert_eq!(l.entered_count(), 0);
+    assert!(fake.of_kind("Connect").is_empty());
+    assert_eq!(store.gets.load(Ordering::SeqCst), 0);
+    h.shutdown();
+}
+
+/// T35 (G4 routing default, plan fix F5): an `sso` Profile with a non-AnyConnect protocol
+/// (built past 001's parse) is refused: no sign-in, no password read, no frame.
+#[test]
+fn sso_profile_failing_try_from_is_refused() {
+    let logs = ocui_test_support::capture_logs();
+    let mut input = work().fields().to_input();
+    input.protocol = Some("gp".into());
+    let gp = ProfileFields::parse(&input)
+        .unwrap()
+        .with_auth_unchecked(ocui_core::profile::Auth::Sso);
+    let p = Profile::new(id(P1), gp);
+    let l = launcher::FakeLauncher::new();
+    let (fake, mut h, store) = sso_idle(p, l.clone());
+    h.handle(UiMsg::Menu(pid(P1)));
+    h.drain_quiet();
+    assert!(logs.text().contains("sso_refused"), "{}", logs.text());
+    assert_eq!(l.entered_count(), 0);
+    assert_eq!(store.gets.load(Ordering::SeqCst), 0);
+    assert!(fake.of_kind("Connect").is_empty());
+    assert!(fake.of_kind("ProbeFingerprint").is_empty());
+    h.shutdown();
+}
+
+/// T36 (AC5 via the menu): `Cancel sign-in` kills the child; nothing is sent; no notice.
+#[test]
+fn cancel_sign_in_item_kills_the_child() {
+    let l = launcher::FakeLauncher::new();
+    let (fake, mut h, _store) = sso_idle(sso_work(true), l.clone());
+    h.handle(UiMsg::Menu(pid(P1)));
+    h.pump_until(|m| matches!(m, UiMsg::SignInStarted(_)));
+    h.handle(UiMsg::Menu("cancel_sign_in".into()));
+    h.pump_until(|m| {
+        matches!(
+            m,
+            UiMsg::ConnectOutcome(_, ocui_core::ui_model::ConnectOutcome::SignInCancelled)
+        )
+    });
+    assert!(l.kills(0).count() >= 1);
+    h.drain_quiet();
+    assert!(fake.of_kind("Connect").is_empty());
+    assert_eq!(h.status(), "Disconnected");
+    assert!(h.notifier.posts().is_empty(), "no Couldn't connect notice");
+    h.shutdown();
+}
+
+/// T37 (AC8): an `AuthFailed` exit after an SSO Connect opens no password prompt.
+#[test]
+fn password_prompt_never_opens_for_sso() {
+    let l = launcher::FakeLauncher::new();
+    let (fake, mut h, _store) = sso_idle(sso_work(true), l.clone());
+    fake.script(Script::Reply(Reply::Connecting { profile_id: id(P1) }));
+    h.handle(UiMsg::Menu(pid(P1)));
+    h.pump_until(|m| matches!(m, UiMsg::SignInStarted(_)));
+    l.write(0, format!("COOKIE='{SSO_CK}'\n").as_bytes(), false);
+    h.pump_until(|m| matches!(m, UiMsg::ConnectOutcome(..)));
+    publish(&fake, connecting(P1));
+    h.pump_state();
+    publish(&fake, exited(P1, ExitReason::AuthFailed, W, false));
+    h.pump_exited();
+    h.drain_quiet();
+    assert!(h.ctl.as_ref().unwrap().prompt_view().is_none());
+    h.shutdown();
+}
+
+/// T44 (§4c, plan fix F1): Quit during a sign-in kills its child before the exit returns —
+/// `Menu(quit)` (the click path and `--self-test-quit`'s message) and `shutdown()` — and a
+/// launch still held when Quit comes spawns nothing.
+#[test]
+fn quit_during_sign_in_kills_the_child() {
+    // (a, b) `Menu(quit)` with no Tunnel: `Exit(0)`, the child killed at once.
+    let l = launcher::FakeLauncher::new();
+    let (fake, mut h, _store) = sso_idle(sso_work(true), l.clone());
+    h.handle(UiMsg::Menu(pid(P1)));
+    h.pump_until(|m| matches!(m, UiMsg::SignInStarted(_)));
+    assert_eq!(l.kills(0).count(), 0);
+    assert_eq!(h.handle(UiMsg::Menu("quit".into())), Control::Exit(0));
+    assert_eq!(
+        l.kills(0).count(),
+        1,
+        "killed before the runtime shuts down"
+    );
+    h.shutdown();
+    assert!(fake.of_kind("Connect").is_empty());
+
+    // (c) `shutdown()` directly (the tray's `finish` on a render error, the end of `run_app`).
+    let l = launcher::FakeLauncher::new();
+    let (fake, mut h, _store) = sso_idle(sso_work(true), l.clone());
+    h.handle(UiMsg::Menu(pid(P1)));
+    h.pump_until(|m| matches!(m, UiMsg::SignInStarted(_)));
+    h.shutdown();
+    assert!(l.kills(0).count() >= 1);
+    assert!(fake.of_kind("Connect").is_empty());
+
+    // The launch held on its gate when Quit comes: the closed cell spawns nothing.
+    let l = launcher::FakeLauncher::held();
+    let (fake, mut h, _store) = sso_idle(sso_work(true), l.clone());
+    h.handle(UiMsg::Menu(pid(P1)));
+    l.wait_entered(1);
+    assert_eq!(h.handle(UiMsg::Menu("quit".into())), Control::Exit(0));
+    l.open();
+    h.shutdown();
+    assert_eq!(l.launches(), 0, "no child after Quit");
+    assert!(fake.of_kind("Connect").is_empty());
 }

@@ -47,6 +47,7 @@ fn up(m: &mut Machine) {
     m.handle(Input::Connect {
         ticket: T1,
         profile_id: id(),
+        auth: crate::openconnect::AuthInput::Password,
     });
     m.handle(Input::StartFinished(StartResult::Started));
 }
@@ -73,9 +74,11 @@ enum From {
     StoppingShutdown,
     Exited,
     Suspended,
+    /// A fingerprint probe holds the slot (task 013, merge with 014).
+    Probing,
 }
 
-const ALL: [From; 9] = [
+const ALL: [From; 10] = [
     From::Idle,
     From::Starting,
     From::RunningNoLink,
@@ -85,6 +88,7 @@ const ALL: [From; 9] = [
     From::StoppingShutdown,
     From::Exited,
     From::Suspended,
+    From::Probing,
 ];
 
 fn machine(from: From) -> Machine {
@@ -95,6 +99,7 @@ fn machine(from: From) -> Machine {
             m.handle(Input::Connect {
                 ticket: T1,
                 profile_id: id(),
+                auth: crate::openconnect::AuthInput::Password,
             });
         }
         From::RunningNoLink => up(&mut m),
@@ -119,6 +124,9 @@ fn machine(from: From) -> Machine {
             linked(&mut m);
             m.handle(Input::Suspend { ticket: T2 });
             m.handle(gone());
+        }
+        From::Probing => {
+            m.handle(Input::Probe { ticket: T1 });
         }
     }
     m
@@ -145,7 +153,8 @@ fn suspend_and_kick_state_matrix() {
             | From::StoppingDisconnect
             | From::StoppingShutdown
             | From::Exited
-            | From::Suspended => vec![no(T3, TunnelError::NotConnected)],
+            | From::Suspended
+            | From::Probing => vec![no(T3, TunnelError::NotConnected)],
         };
         assert_eq!(effects, want, "Suspend from {from:?}");
         if want.len() == 1 {
@@ -333,7 +342,8 @@ fn suspended_rows() {
     assert_eq!(
         m.handle(Input::Connect {
             ticket: T3,
-            profile_id: id()
+            profile_id: id(),
+            auth: crate::openconnect::AuthInput::Password,
         }),
         vec![
             Effect::Start,
@@ -382,4 +392,66 @@ fn kick_rate_limit_boundaries() {
         })
         .count();
     assert_eq!(busy, 100);
+}
+
+/// Task 013 × 014 (merge with 014): the fingerprint probe in every phase of the matrix. A probe
+/// starts only from `Idle`, `Exited` or `Suspended` (a parked session is left as by a `Connect`,
+/// and the wire state becomes `Idle`); every phase with a child refuses it `AlreadyConnected`;
+/// `Probing` refuses it `Busy`. While probing, `Suspend`, `Kick` and `Disconnect` are refused
+/// `NotConnected` and `Connect` `Busy`, each changing nothing; the probe's end gives `Idle`.
+#[test]
+fn probe_and_suspend_share_the_slot() {
+    for from in ALL {
+        let mut m = machine(from);
+        let before = m.status();
+        let effects = m.handle(Input::Probe { ticket: T3 });
+        let want: Vec<Effect> = match from {
+            From::Idle => vec![Effect::StartProbe],
+            From::Exited | From::Suspended => {
+                vec![Effect::StartProbe, Effect::Publish(TunnelState::Idle {})]
+            }
+            From::Probing => vec![no(T3, TunnelError::Busy)],
+            From::Starting
+            | From::RunningNoLink
+            | From::RunningLink
+            | From::StoppingDisconnect
+            | From::StoppingSuspend
+            | From::StoppingShutdown => vec![no(T3, TunnelError::AlreadyConnected)],
+        };
+        assert_eq!(effects, want, "Probe from {from:?}");
+        if want.len() == 1 {
+            assert_eq!(m.status(), before, "Probe from {from:?} changed the state");
+        }
+    }
+    let now = Instant::now();
+    let mut m = machine(From::Suspended);
+    m.handle(Input::Probe { ticket: T3 });
+    for (input, want) in [
+        (Input::Suspend { ticket: T2 }, TunnelError::NotConnected),
+        (Input::Kick { ticket: T2, now }, TunnelError::NotConnected),
+        (Input::Disconnect { ticket: T2 }, TunnelError::NotConnected),
+        (
+            Input::Connect {
+                ticket: T2,
+                profile_id: id(),
+                auth: crate::openconnect::AuthInput::Password,
+            },
+            TunnelError::Busy,
+        ),
+    ] {
+        assert_eq!(m.handle(input.clone()), vec![no(T2, want)], "{input:?}");
+        assert_eq!(m.status(), TunnelState::Idle {}, "{input:?}");
+    }
+    assert_eq!(
+        m.handle(Input::ProbeFinished(ProbeEnd::Failed(
+            crate::ipc::ProbeFailure::Network
+        ))),
+        vec![Effect::Reply {
+            ticket: T3,
+            reply: Reply::ProbeFailed {
+                reason: crate::ipc::ProbeFailure::Network
+            },
+        }]
+    );
+    assert_eq!(m.status(), TunnelState::Idle {});
 }

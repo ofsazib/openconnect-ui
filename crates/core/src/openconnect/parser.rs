@@ -31,10 +31,24 @@
 //!   nothing (the vpnc-script writes there too).
 //! - stderr: the Plain stderr table, plus the Plain stdout `Configured as` / `Connected as` shape.
 //!
+//! The TLS latch (task 013, Guard 3): a line that starts with [`TLS_PASSED`] (`Connected to HTTPS
+//! on `, which openconnect prints once its TLS handshake, and so its certificate check, passed)
+//! yields no signal, is not counted, and sets the latch of that [`Parser`] (that stream) for the
+//! rest of the run. While it is set, the hint line, the `--servercert` suggestion and the mismatch
+//! line yield `None` (counted): after the TLS check, such a line can only be text the server sent
+//! (an auth-form banner), never openconnect's own verdict. Every other shape is unchanged. The latch
+//! covers the stream that carries the TLS-passed line: stderr in a `--printcookie` run, stdout in a
+//! cookie run or a probe (where the cert lines on stderr are not latched; task 013 Known limits 4–6).
+//!
 //! A pin is the rest of the line, accepted only when [`Fingerprint::try_from`] accepts all of it.
 //! Every other line, a table line whose IP, pin or cookie is refused, and a shape read on the
 //! other stream or mode yields `None` and adds one to [`Parser::unrecognized_lines`]. Nothing
 //! here logs.
+//!
+//! A stderr [`OutputParser`] also feeds a [`PromptTracker`] (task 018): [`OutputParser::prompt_armed`]
+//! reports a partial line ending in `:` / `: `, and [`OutputParser::take_prompt`] turns it into
+//! [`Signal::Prompt`] and drops the reader's pending partial line, so the output after the
+//! answer starts a new line. A stdout parser has no tracker and is never armed.
 
 use std::fmt;
 use std::net::{IpAddr, Ipv6Addr};
@@ -42,6 +56,7 @@ use std::net::{IpAddr, Ipv6Addr};
 use secrecy::zeroize::Zeroize;
 
 use super::AuthInput;
+use super::prompt::{Prompt, PromptTracker};
 use crate::credentials::SessionCookie;
 use crate::profile::Fingerprint;
 
@@ -51,6 +66,10 @@ pub const MAX_LINE: usize = 4096;
 /// The stderr line openconnect prints just before its `--servercert <pin>` suggestion.
 pub const TRUST_HINT: &str =
     "To trust this server in future, perhaps add this to your command line:";
+
+/// The prefix of openconnect's line after a passed TLS handshake (`Connected to HTTPS on <host>
+/// with ciphersuite …`): the TLS latch (module docs).
+pub const TLS_PASSED: &str = "Connected to HTTPS on ";
 
 const SERVERCERT: &str = "    --servercert ";
 const MISMATCH_HEAD: &str = "None of the ";
@@ -93,12 +112,13 @@ pub enum OutputMode {
 }
 
 impl OutputMode {
-    /// The mode of a run with `auth`: `Password` → `PrintCookie`, `Cookie` → `Plain`.
+    /// The mode of a run with `auth`: `Password` → `PrintCookie`, `Cookie` and `None` (the
+    /// fingerprint probe) → `Plain`.
     #[must_use]
     pub const fn of(auth: AuthInput) -> Self {
         match auth {
             AuthInput::Password => Self::PrintCookie,
-            AuthInput::Cookie => Self::Plain,
+            AuthInput::Cookie | AuthInput::None => Self::Plain,
         }
     }
 }
@@ -139,6 +159,8 @@ pub enum Signal {
     CookieRejected,
     /// openconnect printed the Session cookie of this login (`--printcookie`).
     SessionCookie(SessionCookie),
+    /// A partial stderr line ending in `:` / `: ` stayed unchanged for the stall time (task 018).
+    Prompt(Prompt),
 }
 
 impl Signal {
@@ -152,6 +174,7 @@ impl Signal {
             Self::AuthFailed => "AuthFailed",
             Self::CookieRejected => "CookieRejected",
             Self::SessionCookie(_) => "SessionCookie",
+            Self::Prompt(_) => "Prompt",
         }
     }
 }
@@ -180,6 +203,7 @@ impl fmt::Debug for Signal {
                 .finish(),
             Self::AuthFailed | Self::CookieRejected => f.write_str(self.kind()),
             Self::SessionCookie(c) => fmt::Debug::fmt(c, f),
+            Self::Prompt(p) => fmt::Debug::fmt(p, f),
         }
     }
 }
@@ -248,6 +272,13 @@ impl LineReader {
         }
     }
 
+    /// Drops the pending partial line (wiped) and ends any discarding: the next byte starts a
+    /// new line.
+    pub fn discard_partial(&mut self) {
+        self.wipe();
+        self.discarding = false;
+    }
+
     /// At EOF: hands on a pending line that had no `\n` (as [`LineEnd::Eof`]).
     pub fn finish(&mut self, mut on_line: impl FnMut(&[u8], LineEnd)) {
         if !self.discarding && self.len > 0 {
@@ -290,6 +321,7 @@ pub struct Parser {
     stream: Stream,
     mode: OutputMode,
     hint: bool,
+    tls_passed: bool,
     lines_seen: u64,
     unrecognized_lines: u64,
 }
@@ -308,6 +340,7 @@ impl Parser {
             stream,
             mode,
             hint: false,
+            tls_passed: false,
             lines_seen: 0,
             unrecognized_lines: 0,
         }
@@ -329,6 +362,11 @@ impl Parser {
         let first = self.lines_seen == 0;
         self.lines_seen = self.lines_seen.saturating_add(1);
         let hint_before = std::mem::replace(&mut self.hint, false);
+        if line.starts_with(TLS_PASSED.as_bytes()) {
+            self.tls_passed = true;
+            return None;
+        }
+        let tls_passed = self.tls_passed;
         let signal = match (self.stream, self.mode) {
             (Stream::Stdout, OutputMode::PrintCookie) => {
                 if first && end == LineEnd::Newline {
@@ -344,11 +382,11 @@ impl Parser {
             }
             (Stream::Stderr, mode) => {
                 let text = String::from_utf8_lossy(line);
-                if text == TRUST_HINT {
+                if text == TRUST_HINT && !tls_passed {
                     self.hint = true;
                     return None;
                 }
-                stderr_shape(&text, hint_before).or_else(|| match mode {
+                stderr_shape(&text, hint_before, tls_passed).or_else(|| match mode {
                     OutputMode::PrintCookie => connected(&text).map(|ip| Signal::Connected { ip }),
                     OutputMode::Plain => None,
                 })
@@ -386,7 +424,10 @@ fn parse_ip(token: &str) -> Option<IpAddr> {
     }
 }
 
-fn stderr_shape(text: &str, hint_before: bool) -> Option<Signal> {
+fn stderr_shape(text: &str, hint_before: bool, tls_passed: bool) -> Option<Signal> {
+    if tls_passed && (text == TRUST_HINT || text.starts_with(MISMATCH_HEAD)) {
+        return None;
+    }
     if hint_before && let Some(pin) = text.strip_prefix(SERVERCERT) {
         return Fingerprint::try_from(pin)
             .ok()
@@ -418,6 +459,7 @@ fn stderr_shape(text: &str, hint_before: bool) -> Option<Signal> {
 pub struct OutputParser {
     reader: LineReader,
     parser: Parser,
+    prompts: Option<PromptTracker>,
 }
 
 impl OutputParser {
@@ -433,11 +475,22 @@ impl OutputParser {
         Self {
             reader: LineReader::new(),
             parser: Parser::with_mode(stream, mode),
+            prompts: (stream == Stream::Stderr).then(PromptTracker::new),
         }
     }
 
-    /// Feeds one read chunk; returns the signals of the lines it completed, in order.
+    /// Feeds one read chunk; returns the signals of the lines it completed, in order. The
+    /// prompt tracker counts the chunk as read after the secret write began.
     pub fn feed(&mut self, bytes: &[u8]) -> Vec<Signal> {
+        self.feed_gated(bytes, true)
+    }
+
+    /// As [`OutputParser::feed`]; `secret_started` = the Helper had begun writing the secret
+    /// when the chunk was read (task 018).
+    pub fn feed_gated(&mut self, bytes: &[u8], secret_started: bool) -> Vec<Signal> {
+        if let Some(t) = &mut self.prompts {
+            t.feed(bytes, secret_started);
+        }
         let mut out = Vec::new();
         let parser = &mut self.parser;
         self.reader
@@ -452,6 +505,19 @@ impl OutputParser {
         self.reader
             .finish(|line, end| out = parser.line_ended(line, end));
         out
+    }
+
+    /// Whether a stderr partial line ends in `:` / `: ` (always `false` on stdout).
+    #[must_use]
+    pub fn prompt_armed(&self) -> bool {
+        self.prompts.as_ref().is_some_and(PromptTracker::armed)
+    }
+
+    /// The armed partial line as [`Signal::Prompt`], which ends that line; `None` when not armed.
+    pub fn take_prompt(&mut self) -> Option<Signal> {
+        let prompt = self.prompts.as_mut()?.take()?;
+        self.reader.discard_partial();
+        Some(Signal::Prompt(prompt))
     }
 
     /// See [`Parser::unrecognized_lines`].
@@ -546,11 +612,18 @@ mod tests {
             "configured as 1.2.3.4",
             " Configured as 1.2.3.4",
             "Configured  as 1.2.3.4",
-            "Connected to HTTPS on vpn.example.com with ciphersuite TLS1.3",
         ];
         for line in refused {
             assert_eq!(one(Stream::Stdout, line), (None, 1), "{line:?}");
         }
+        // The TLS-passed line is no `Connected` either; it sets the task 013 latch (not counted).
+        assert_eq!(
+            one(
+                Stream::Stdout,
+                "Connected to HTTPS on vpn.example.com with ciphersuite TLS1.3"
+            ),
+            (None, 0)
+        );
     }
 
     /// T03.
@@ -988,6 +1061,108 @@ mod tests {
         assert_eq!(s.kind(), "SessionCookie");
     }
 
+    /// Task 013 T04 (Guard 3): after the TLS-passed line, a stream yields no cert signal; before
+    /// it, the real mismatch line still does. The spoofed pin is defined here.
+    #[test]
+    #[allow(clippy::too_many_lines, reason = "one row per shape")]
+    fn tls_latch_table() {
+        const SPOOF: &str = "pin-sha256:c3Bvb2ZlZC1ieS10aGUtYmFubmVyLWxpbmUtdDA0LXg=";
+        let spoof = pin(SPOOF);
+        let tls = "Connected to HTTPS on vpn.example.com with ciphersuite (TLS1.3)-(AES-256-GCM)";
+        let run = |mode: OutputMode, stream: Stream, lines: &[String]| {
+            let mut p = Parser::with_mode(stream, mode);
+            let got: Vec<Option<Signal>> = lines.iter().map(|l| p.line(l.as_bytes())).collect();
+            (got, p.unrecognized_lines())
+        };
+        let s = |t: &str| t.to_owned();
+        for mode in [OutputMode::Plain, OutputMode::PrintCookie] {
+            // The spoof after the TLS line: ignored and counted.
+            assert_eq!(
+                run(mode, Stream::Stderr, &[s(tls), mismatch("1", SPOOF)]),
+                (vec![None, None], 1),
+                "{mode:?} spoof after TLS"
+            );
+            // The real mismatch (no TLS line before it) still yields.
+            assert_eq!(
+                run(mode, Stream::Stderr, &[mismatch("1", SPOOF)]),
+                (vec![Some(Signal::CertMismatch { pin: spoof.clone() })], 0),
+                "{mode:?} real mismatch"
+            );
+            assert_eq!(
+                run(mode, Stream::Stderr, &[mismatch("1", SPOOF), s(tls)]),
+                (
+                    vec![Some(Signal::CertMismatch { pin: spoof.clone() }), None],
+                    0
+                ),
+                "{mode:?} mismatch then TLS"
+            );
+            // Hint + suggestion after the TLS line: no CertUntrusted.
+            assert_eq!(
+                run(
+                    mode,
+                    Stream::Stderr,
+                    &[s(tls), s(TRUST_HINT), format!("    --servercert {SPOOF}")]
+                ),
+                (vec![None, None, None], 2),
+                "{mode:?} untrusted after TLS"
+            );
+            // A hint before the TLS line does not carry over it.
+            assert_eq!(
+                run(
+                    mode,
+                    Stream::Stderr,
+                    &[s(TRUST_HINT), s(tls), format!("    --servercert {SPOOF}")]
+                ),
+                (vec![None, None, None], 1),
+                "{mode:?} hint, TLS, suggestion"
+            );
+            // Other shapes are unchanged after the latch.
+            assert_eq!(
+                run(mode, Stream::Stderr, &[s(tls), s("Login failed")]),
+                (vec![None, Some(Signal::AuthFailed)], 0),
+                "{mode:?} auth failed after TLS"
+            );
+            // Near-misses of the prefix don't latch.
+            for near in [
+                "Connected to HTTP on vpn.example.com",
+                " Connected to HTTPS on vpn.example.com",
+                "connected to HTTPS on vpn.example.com",
+                "Connected to HTTPS",
+            ] {
+                assert_eq!(
+                    run(mode, Stream::Stderr, &[s(near), mismatch("1", SPOOF)]),
+                    (
+                        vec![None, Some(Signal::CertMismatch { pin: spoof.clone() })],
+                        1
+                    ),
+                    "{mode:?} near miss {near:?}"
+                );
+            }
+        }
+        // PrintCookie: the TLS line on stderr also leaves `Connected` working.
+        assert_eq!(
+            run(
+                OutputMode::PrintCookie,
+                Stream::Stderr,
+                &[s(tls), s("Configured as 10.0.0.5, with SSL")]
+            ),
+            (
+                vec![None, Some(Signal::Connected { ip: ip("10.0.0.5") })],
+                0
+            )
+        );
+        // The latch is per parser: the TLS line on stdout doesn't latch the stderr parser.
+        let mut out = Parser::new(Stream::Stdout);
+        let mut err = Parser::new(Stream::Stderr);
+        assert_eq!(out.line(tls.as_bytes()), None);
+        assert_eq!(out.unrecognized_lines(), 0);
+        assert_eq!(
+            err.line(mismatch("1", SPOOF).as_bytes()),
+            Some(Signal::CertMismatch { pin: spoof })
+        );
+        assert_eq!(TLS_PASSED, "Connected to HTTPS on ");
+    }
+
     fn stream_bytes() -> impl Strategy<Value = Vec<u8>> {
         let line = prop_oneof![
             Just(b"Configured as 10.0.0.5, with SSL".to_vec()),
@@ -1057,5 +1232,30 @@ mod tests {
                 prop_assert_eq!(r.capacity(), MAX_LINE);
             }
         }
+    }
+
+    /// T10 (stdout part), T12: a stdout parser is never armed; after a long stderr prompt is
+    /// taken, the next output starts a new line.
+    #[test]
+    fn prompt_take_ends_the_partial_line() {
+        let mut out = OutputParser::with_mode(Stream::Stdout, OutputMode::PrintCookie);
+        out.feed(b"Code: ");
+        assert!(!out.prompt_armed());
+        assert!(out.take_prompt().is_none());
+
+        let mut err = OutputParser::with_mode(Stream::Stderr, OutputMode::PrintCookie);
+        let mut long = vec![b'a'; 10 * 1024];
+        long.extend_from_slice(b"code: ");
+        assert_eq!(err.feed_gated(&long, true), Vec::<Signal>::new());
+        assert!(err.prompt_armed());
+        match err.take_prompt() {
+            Some(Signal::Prompt(p)) => {
+                assert_eq!(p.label.as_ref().unwrap().as_str(), "a".repeat(80));
+            }
+            other => panic!("not a prompt: {other:?}"),
+        }
+        assert!(!err.prompt_armed());
+        let got = err.feed(b"Configured as 10.0.0.5, with SSL\n");
+        assert_eq!(got, vec![Signal::Connected { ip: ip("10.0.0.5") }]);
     }
 }

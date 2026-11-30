@@ -21,8 +21,8 @@ fn me() -> u32 {
     nix::unistd::getuid().as_raw()
 }
 
-/// `<tmp>/pins/` (0755) with `openconnect` and `vpnc-script`; `<tmp>/marker` is written by a fake
-/// that runs.
+/// `<tmp>/pins/` (0755) with `openconnect`, `vpnc-script` and `vpnc-wrapper`; `<tmp>/marker` is
+/// written by a fake that runs.
 struct Fixture {
     tmp: tempfile::TempDir,
     dir: PathBuf,
@@ -37,7 +37,12 @@ impl Fixture {
         let f = Self { tmp, dir };
         f.write_fake("echo 'OpenConnect version v9.21'");
         Fixture::write_file(&f.script(), "#!/bin/sh\nexit 0\n", 0o755);
+        Fixture::write_file(&f.wrapper(), "#!/bin/sh\nexit 0\n", 0o755);
         f
+    }
+
+    fn wrapper(&self) -> PathBuf {
+        self.dir.join("vpnc-wrapper")
     }
 
     fn oc(&self) -> PathBuf {
@@ -81,6 +86,7 @@ impl Fixture {
         Pins {
             openconnect: Box::leak(self.oc().into_boxed_path()),
             vpnc_script: Box::leak(self.script().into_boxed_path()),
+            vpnc_wrapper: Box::leak(self.wrapper().into_boxed_path()),
         }
     }
 
@@ -194,12 +200,17 @@ fn guard2_shapes_refused_without_running() {
             PinReason::NotRegular,
         ),
     ];
-    for which in [PinnedFile::Openconnect, PinnedFile::VpncScript] {
+    for which in [
+        PinnedFile::Openconnect,
+        PinnedFile::VpncScript,
+        PinnedFile::VpncWrapper,
+    ] {
         for (name, plant, root_uid, reason) in shapes {
             let f = Fixture::new();
             let path = match which {
                 PinnedFile::Openconnect => f.oc(),
                 PinnedFile::VpncScript => f.script(),
+                PinnedFile::VpncWrapper => f.wrapper(),
             };
             plant(&f, &path);
             // The openconnect file is checked first: the shared parent, and (with another owner
@@ -252,6 +263,7 @@ fn fifo_and_socket_are_not_regular() {
     let pins = Pins {
         openconnect: &sock,
         vpnc_script: &f.script(),
+        vpnc_wrapper: &f.wrapper(),
     };
     assert_eq!(
         refused(verify_with(&pins, me(), NO_LOAD_DEADLINE)),
@@ -267,7 +279,68 @@ fn v9_fake_returns_the_handle() {
     assert_eq!(v.version().minor(), 21);
     assert_eq!(v.openconnect(), f.oc());
     assert_eq!(v.vpnc_script(), f.script());
+    assert_eq!(v.vpnc_wrapper(), f.wrapper());
     assert!(f.ran());
+}
+
+/// T15 (task 025, AC7, §8b Guard 2): with the openconnect copy and the vpnc-script passing, each
+/// refused vpnc-wrapper shape is reported as `vpnc_wrapper` and nothing runs. A wrapper owned by
+/// another uid next to an openconnect copy the required uid owns needs root to plant; that row
+/// is the pure rule's `NotRootOwned` row (`ocui_core::openconnect::pin`), which `check_file`
+/// applies to the wrapper unchanged.
+#[test]
+fn refused_wrapper_shapes_run_nothing() {
+    type Plant = fn(&Fixture);
+    let rows: [(&str, Plant, PinReason); 6] = [
+        (
+            "missing",
+            |f| fs::remove_file(f.wrapper()).unwrap(),
+            PinReason::Missing,
+        ),
+        (
+            "symlink to a user file",
+            |f| {
+                let target = f.tmp.path().join("evil-wrapper");
+                Fixture::write_file(&target, "#!/bin/sh\nexit 0\n", 0o755);
+                fs::remove_file(f.wrapper()).unwrap();
+                symlink(&target, f.wrapper()).unwrap();
+            },
+            PinReason::Symlink,
+        ),
+        (
+            "mode 0775",
+            |f| fs::set_permissions(f.wrapper(), fs::Permissions::from_mode(0o775)).unwrap(),
+            PinReason::Writable,
+        ),
+        (
+            "mode 0757",
+            |f| fs::set_permissions(f.wrapper(), fs::Permissions::from_mode(0o757)).unwrap(),
+            PinReason::Writable,
+        ),
+        (
+            "an ACL entry",
+            |f| add_acl(&f.wrapper(), "everyone allow write"),
+            PinReason::Acl,
+        ),
+        (
+            "a directory",
+            |f| {
+                fs::remove_file(f.wrapper()).unwrap();
+                fs::create_dir(f.wrapper()).unwrap();
+            },
+            PinReason::NotRegular,
+        ),
+    ];
+    for (name, plant, reason) in rows {
+        let f = Fixture::new();
+        plant(&f);
+        assert_eq!(
+            refused(f.verify()),
+            pin(PinnedFile::VpncWrapper, reason),
+            "{name}"
+        );
+        assert!(!f.ran(), "{name}: the fake ran");
+    }
 }
 
 fn line_of(len: usize) -> Vec<u8> {
@@ -650,9 +723,11 @@ fn acl_and_sibling_shapes_refused_without_running() {
         );
         fs::remove_file(f.marker()).unwrap();
         let (oc, script) = shape(&f);
+        let wrapper = f.wrapper();
         let pins = Pins {
             openconnect: &oc,
             vpnc_script: &script,
+            vpnc_wrapper: &wrapper,
         };
         assert_eq!(
             refused(verify_with(&pins, me(), NO_LOAD_DEADLINE)),
@@ -674,9 +749,11 @@ fn acl_and_sibling_shapes_refused_without_running() {
         assert!(ok);
     }
     let (oc, script) = both(&f);
+    let wrapper = f.wrapper();
     let pins = Pins {
         openconnect: &oc,
         vpnc_script: &script,
+        vpnc_wrapper: &wrapper,
     };
     assert_eq!(
         verify_with(&pins, me(), NO_LOAD_DEADLINE).map(|v| v.version().minor()),

@@ -158,6 +158,11 @@ impl Env {
         self.path(&format!("Library/PrivilegedHelperTools/{ID}.vpnc-script"))
     }
 
+    /// The installed vpnc-wrapper (task 025).
+    fn oc_wrapper(&self) -> PathBuf {
+        self.path(&format!("Library/PrivilegedHelperTools/{ID}.vpnc-wrapper"))
+    }
+
     fn brew(&self) -> PathBuf {
         self.path("opt/homebrew")
     }
@@ -386,7 +391,7 @@ fn bootstrap_call(env: &Env) -> String {
 }
 
 /// The installed tree: the three parents, the log dir, the binary, the openconnect and
-/// vpnc-script copies and the plist, nothing else (the planted fake Homebrew under `opt/` aside).
+/// vpnc-script copies, the vpnc-wrapper (task 025) and the plist, nothing else (the planted fake Homebrew under `opt/` aside).
 fn assert_installed_tree(env: &Env) {
     let tree = env.snapshot();
     let keys: Vec<(&str, char, u32)> = tree
@@ -397,6 +402,7 @@ fn assert_installed_tree(env: &Env) {
     let bin = format!("Library/PrivilegedHelperTools/{ID}.helper");
     let oc = format!("Library/PrivilegedHelperTools/{ID}.openconnect");
     let oc_script = format!("Library/PrivilegedHelperTools/{ID}.vpnc-script");
+    let oc_wrapper = format!("Library/PrivilegedHelperTools/{ID}.vpnc-wrapper");
     let plist = format!("Library/LaunchDaemons/{ID}.helper.plist");
     let logs = format!("Library/Logs/{ID}");
     let mut want = vec![
@@ -409,6 +415,7 @@ fn assert_installed_tree(env: &Env) {
         (bin.as_str(), 'f', 0o755),
         (oc.as_str(), 'f', 0o755),
         (oc_script.as_str(), 'f', 0o755),
+        (oc_wrapper.as_str(), 'f', 0o755),
     ];
     want.sort_unstable();
     assert_eq!(keys, want);
@@ -426,6 +433,11 @@ fn assert_installed_tree(env: &Env) {
         fs::read(env.oc_script()).unwrap(),
         fs::read(env.brew().join("etc/vpnc/vpnc-script")).unwrap(),
         "the pinned vpnc-script is Homebrew's"
+    );
+    assert_eq!(
+        fs::read(env.oc_wrapper()).unwrap(),
+        fs::read(repo().join("packaging/vpnc-wrapper.sh")).unwrap(),
+        "the pinned vpnc-wrapper is packaging/vpnc-wrapper.sh (T28)"
     );
 }
 
@@ -478,6 +490,9 @@ fn install_as_root_writes_tree_with_modes_and_owners() {
             p(&format!(
                 "Library/PrivilegedHelperTools/{ID}.vpnc-script.new"
             )),
+            p(&format!(
+                "Library/PrivilegedHelperTools/{ID}.vpnc-wrapper.new"
+            )),
             p(&format!("Library/PrivilegedHelperTools/{ID}.helper.new")),
             p(&format!("Library/LaunchDaemons/{ID}.helper.plist.new")),
         ]
@@ -520,8 +535,9 @@ fn install_twice_is_idempotent() {
             bootstrap_call(&env)
         ]
     );
-    // On a second run the parents exist: only the log dir and the four new files are chowned.
-    assert_eq!(env.take_chown().len(), 5);
+    // On a second run the parents exist: only the log dir and the five new files (task 025: the
+    // vpnc-wrapper is the fifth) are chowned.
+    assert_eq!(env.take_chown().len(), 6);
 }
 
 #[test]
@@ -630,7 +646,7 @@ fn plant_socket(dest: &Path) {
 }
 
 #[test]
-fn uninstall_removes_exactly_five_paths() {
+fn uninstall_removes_exactly_six_paths() {
     let env = Env::new();
     assert_exit(&env.install(As::User), 0);
     plant_siblings(&env);
@@ -641,6 +657,7 @@ fn uninstall_removes_exactly_five_paths() {
         format!("Library/PrivilegedHelperTools/{ID}.helper"),
         format!("Library/PrivilegedHelperTools/{ID}.openconnect"),
         format!("Library/PrivilegedHelperTools/{ID}.vpnc-script"),
+        format!("Library/PrivilegedHelperTools/{ID}.vpnc-wrapper"),
         format!("Library/LaunchDaemons/{ID}.helper.plist"),
         format!("var/run/{ID}"),
         format!("var/run/{ID}/helper.sock"),
@@ -806,14 +823,20 @@ fn dry_run_changes_nothing_and_prints_every_write() {
     let staged = format!("+ cp {}/ocui-install.", env.stage_root().display());
     assert!(text.contains(&staged), "{staged}: {text}");
     assert_eq!(env.stage_dirs(), 0, "the staging dir is removed");
-    for path in [env.oc_bin(), env.oc_script(), env.bin(), env.plist()] {
+    for path in [
+        env.oc_bin(),
+        env.oc_script(),
+        env.oc_wrapper(),
+        env.bin(),
+        env.plist(),
+    ] {
         assert!(
             text.contains(&format!("+ chmod -N {}.new\n", path.display())),
             "{}: {text}",
             path.display()
         );
     }
-    for path in [env.oc_bin(), env.oc_script()] {
+    for path in [env.oc_bin(), env.oc_script(), env.oc_wrapper()] {
         assert!(
             text.contains(&format!(
                 "+ mv -f {}.new {}\n",
@@ -865,7 +888,7 @@ fn dry_run_changes_nothing_and_prints_every_write() {
         text.contains(&format!("+ rm -f {}", env.plist().display())),
         "{text}"
     );
-    for path in [env.oc_bin(), env.oc_script()] {
+    for path in [env.oc_bin(), env.oc_script(), env.oc_wrapper()] {
         assert!(
             text.contains(&format!("+ rm -f {}\n", path.display())),
             "{text}"
@@ -1285,8 +1308,8 @@ fn refused_inputs_exit_2_and_change_nothing() {
     }
 }
 
-/// T18: both copies land at the pinned paths (core's constants under the prefix), 0755, with
-/// Homebrew's bytes; the fake Homebrew is left as it was.
+/// T18: both copies and the vpnc-wrapper (task 025) land at the pinned paths (core's constants
+/// under the prefix), 0755, the copies with Homebrew's bytes; the fake Homebrew is left as it was.
 #[test]
 fn install_copies_openconnect_and_vpnc_script() {
     let env = Env::new();
@@ -1296,6 +1319,10 @@ fn install_copies_openconnect_and_vpnc_script() {
     for (path, pinned) in [
         (env.oc_bin(), ocui_core::openconnect::paths::OPENCONNECT),
         (env.oc_script(), ocui_core::openconnect::paths::VPNC_SCRIPT),
+        (
+            env.oc_wrapper(),
+            ocui_core::openconnect::paths::VPNC_WRAPPER,
+        ),
     ] {
         assert_eq!(path, env.path(pinned.trim_start_matches('/')));
         let meta = fs::symlink_metadata(&path).unwrap();
@@ -1331,6 +1358,95 @@ fn uninstall_handles_odd_shapes_at_the_pinned_copies() {
     assert_eq!(fs::read(env.oc_script().join("keep")).unwrap(), b"keep");
     assert!(!env.oc_bin().exists());
     assert!(!env.bin().exists());
+
+    // T28 (task 025): the same two shapes at the vpnc-wrapper path.
+    let env = Env::new();
+    assert_exit(&env.install(As::User), 0);
+    fs::remove_file(env.oc_wrapper()).unwrap();
+    symlink(&target, env.oc_wrapper()).unwrap();
+    assert_exit(&env.uninstall(), 0);
+    assert!(fs::symlink_metadata(env.oc_wrapper()).is_err());
+    assert_eq!(fs::read(&target).unwrap(), b"keep");
+
+    let env = Env::new();
+    assert_exit(&env.install(As::User), 0);
+    fs::remove_file(env.oc_wrapper()).unwrap();
+    fs::create_dir(env.oc_wrapper()).unwrap();
+    fs::write(env.oc_wrapper().join("keep"), b"keep").unwrap();
+    let out = env.uninstall();
+    assert_exit(&out, 1);
+    assert!(stderr(&out).contains("is not a file"), "{}", stderr(&out));
+    assert_eq!(fs::read(env.oc_wrapper().join("keep")).unwrap(), b"keep");
+    assert!(!env.oc_script().exists());
+    assert!(!env.bin().exists());
+}
+
+/// T29 (task 025, G5): the script copied with a missing, symlinked or directory
+/// `vpnc-wrapper.sh` beside it refuses install (exit 2, its message) with and without
+/// `--dry-run`, before any change: the tree unchanged, no `launchctl` or `chown` call, no
+/// staging dir.
+#[test]
+fn install_refuses_a_bad_wrapper_source() {
+    type Plant = fn(&Path);
+    let rows: [(&str, Plant); 3] = [
+        ("missing", |_| {}),
+        ("a symlink", |dir| {
+            let real = dir.join("real-wrapper.sh");
+            fs::copy(repo().join("packaging/vpnc-wrapper.sh"), &real).unwrap();
+            symlink(&real, dir.join("vpnc-wrapper.sh")).unwrap();
+        }),
+        ("a directory", |dir| {
+            fs::create_dir(dir.join("vpnc-wrapper.sh")).unwrap();
+        }),
+    ];
+    for (name, plant) in rows {
+        for dry in [false, true] {
+            let env = Env::new();
+            let dir = env.tmp.path().join("pkg");
+            fs::create_dir(&dir).unwrap();
+            fs::copy(script(), dir.join("helper-install.sh")).unwrap();
+            plant(&dir);
+            let before = env.snapshot();
+            let mut args = env.install_args();
+            if dry {
+                args.push("--dry-run".into());
+            }
+            let out = env
+                .command(As::User, &[])
+                .arg(dir.join("helper-install.sh"))
+                .args(&args)
+                .output()
+                .unwrap();
+            assert_exit(&out, 2);
+            assert!(
+                stderr(&out).contains("vpnc-wrapper missing, a symlink or not a regular file"),
+                "{name}: {}",
+                stderr(&out)
+            );
+            assert_eq!(env.snapshot(), before, "{name}");
+            assert!(env.take_launchctl().is_empty(), "{name}");
+            assert!(env.take_chown().is_empty(), "{name}");
+            assert_eq!(env.stage_dirs(), 0, "{name}");
+        }
+    }
+    // The pass side: the same copied script with a regular vpnc-wrapper.sh beside it installs.
+    let env = Env::new();
+    let dir = env.tmp.path().join("pkg");
+    fs::create_dir(&dir).unwrap();
+    fs::copy(script(), dir.join("helper-install.sh")).unwrap();
+    fs::copy(
+        repo().join("packaging/vpnc-wrapper.sh"),
+        dir.join("vpnc-wrapper.sh"),
+    )
+    .unwrap();
+    let out = env
+        .command(As::User, &[])
+        .arg(dir.join("helper-install.sh"))
+        .args(env.install_args())
+        .output()
+        .unwrap();
+    assert_exit(&out, 0);
+    assert_installed_tree(&env);
 }
 
 type Setup = Box<dyn Fn(&Env) -> Vec<(String, String)>>;
@@ -1854,7 +1970,13 @@ fn install_leaves_no_acl_on_any_path_it_writes() {
             "ACL on the pinned copies of an earlier install",
             |env| {
                 assert_exit(&env.install(As::User), 0);
-                for p in [env.bin(), env.oc_bin(), env.oc_script(), env.plist()] {
+                for p in [
+                    env.bin(),
+                    env.oc_bin(),
+                    env.oc_script(),
+                    env.oc_wrapper(),
+                    env.plist(),
+                ] {
                     add_acl(&p, "everyone allow write");
                 }
                 add_acl(&env.path(&format!("Library/Logs/{ID}")), INHERITED_WRITE);
@@ -1871,6 +1993,7 @@ fn install_leaves_no_acl_on_any_path_it_writes() {
             env.bin(),
             env.oc_bin(),
             env.oc_script(),
+            env.oc_wrapper(),
             env.plist(),
             env.path(&format!("Library/Logs/{ID}")),
         ] {

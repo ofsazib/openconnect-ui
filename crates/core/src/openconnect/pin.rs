@@ -1,4 +1,5 @@
-//! The pin rule: what a pinned file (the openconnect or vpnc-script copy) and its parent
+//! The pin rule: what a pinned file (the openconnect copy, the vpnc-script copy or the
+//! vpnc-wrapper, task 025) and its parent
 //! directory must be before the root Helper runs anything.
 //!
 //! Passes only (closed list): the file is [`FileKind::Regular`], owned by the root uid, with no
@@ -48,15 +49,18 @@ pub enum PinnedFile {
     Openconnect,
     /// The vpnc-script copy.
     VpncScript,
+    /// The vpnc-wrapper (task 025).
+    VpncWrapper,
 }
 
 impl PinnedFile {
-    /// The log / error label: `openconnect` or `vpnc_script`.
+    /// The log / error label: `openconnect`, `vpnc_script` or `vpnc_wrapper`.
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Openconnect => "openconnect",
             Self::VpncScript => "vpnc_script",
+            Self::VpncWrapper => "vpnc_wrapper",
         }
     }
 }
@@ -164,6 +168,68 @@ pub fn check_pinned(
         return Err(PinReason::ParentAcl);
     }
     Ok(())
+}
+
+/// [`FileMeta`] of `lstat` metadata (`m` must come from `symlink_metadata`, so a symlink is
+/// [`FileKind::Symlink`]) and the ACL answer `acl` (task 020).
+#[cfg(unix)]
+#[must_use]
+pub fn file_meta(m: &std::fs::Metadata, acl: bool) -> FileMeta {
+    use std::os::unix::fs::MetadataExt as _;
+    let t = m.file_type();
+    let kind = if t.is_symlink() {
+        FileKind::Symlink
+    } else if t.is_dir() {
+        FileKind::Directory
+    } else if t.is_file() {
+        FileKind::Regular
+    } else {
+        FileKind::Other
+    };
+    FileMeta {
+        kind,
+        uid: m.uid(),
+        mode: m.mode(),
+        acl,
+    }
+}
+
+/// `lstat` of `path` plus its ACL answer: `Ok(None)` when nothing is there, `Err(())` on any
+/// other `lstat` error.
+#[cfg(unix)]
+fn lstat(
+    path: &std::path::Path,
+    has_acl: &dyn Fn(&std::path::Path) -> bool,
+) -> Result<Option<FileMeta>, ()> {
+    match std::fs::symlink_metadata(path) {
+        Ok(m) => Ok(Some(file_meta(&m, has_acl(path)))),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(_) => Err(()),
+    }
+}
+
+/// The pin check of a path, shared by the Helper (task 005) and the Agent's SSO sign-in (task
+/// 020): `lstat`s `path` and its parent directory (never following a symlink), reads each one's
+/// extended ACL through `has_acl` (the caller's OS adapter: `true` when the path's own ACL has
+/// an entry or could not be read), and applies [`check_pinned`] with `root_uid` as the required
+/// owner. An `lstat` error of the file is [`PinReason::Stat`]; of the parent,
+/// [`PinReason::ParentNotDirectory`].
+///
+/// # Errors
+///
+/// The first [`PinReason`] the shape hits.
+#[cfg(unix)]
+pub fn check_pinned_path(
+    path: &std::path::Path,
+    root_uid: u32,
+    has_acl: &dyn Fn(&std::path::Path) -> bool,
+) -> Result<(), PinReason> {
+    let meta = lstat(path, has_acl).map_err(|()| PinReason::Stat)?;
+    let parent = match path.parent() {
+        Some(dir) => lstat(dir, has_acl).map_err(|()| PinReason::ParentNotDirectory)?,
+        None => None,
+    };
+    check_pinned(meta, parent, root_uid)
 }
 
 #[cfg(test)]
@@ -380,6 +446,7 @@ mod tests {
     fn labels() {
         assert_eq!(PinnedFile::Openconnect.to_string(), "openconnect");
         assert_eq!(PinnedFile::VpncScript.to_string(), "vpnc_script");
+        assert_eq!(PinnedFile::VpncWrapper.to_string(), "vpnc_wrapper");
         let all = [
             (PinReason::Missing, "missing"),
             (PinReason::Stat, "stat"),
