@@ -37,13 +37,12 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use agent::runtime::link::HelperEndpoint;
 use agent::runtime::{UiMsg, UiSink};
 use agent::ui::controller::{Control, Controller, ControllerDeps, Desktop, WindowWish, wall_now};
 use fake_helper::FakeHelper;
 use ocui_core::credentials::{CredentialError, CredentialStore as _, Password};
-use ocui_core::ipc::{
-    ExitKind, ExitReason, Reply, Request, Secret, SocketPath, TunnelState, decode_request,
-};
+use ocui_core::ipc::{ExitKind, ExitReason, Reply, Request, Secret, TunnelState, decode_request};
 use ocui_core::password_prompt::{PromptMsg, PromptView};
 use ocui_core::profile::{ProfileId, Username};
 use ocui_core::redact::{ExposeSecret, SecretString};
@@ -133,7 +132,7 @@ fn harness(initial: TunnelState) -> H {
     let notifier = notifier::RecordingNotifier::new(notifier::Mode::Grant);
     let (tx, rx) = mpsc::channel();
     let ctl = Controller::new(ControllerDeps {
-        socket: fake.path().to_str().unwrap().parse::<SocketPath>().unwrap(),
+        helper: HelperEndpoint::socket(fake.path().to_str().unwrap().parse().unwrap()),
         profiles,
         profiles_unreadable: false,
         store: creds.clone(),

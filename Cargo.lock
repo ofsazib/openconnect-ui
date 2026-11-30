@@ -137,6 +137,7 @@ name = "agent"
 version = "0.1.0"
 dependencies = [
  "accesskit_winit",
+ "agent",
  "anyhow",
  "block2 0.6.2",
  "clap",
@@ -1813,6 +1814,7 @@ name = "helper"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "block2 0.6.2",
  "clap",
  "core-foundation 0.10.1",
  "exacl",
@@ -2852,6 +2854,7 @@ dependencies = [
 name = "ocui-test-support"
 version = "0.1.0"
 dependencies = [
+ "block2 0.6.2",
  "nix",
  "sha2",
  "tempfile",

@@ -19,7 +19,7 @@ use crate::ui::controller::Desktop;
 use crate::ui::tray::UserEvent;
 
 /// In debug builds, panics with `<what> on the main thread` when called on the main thread
-/// (the socket and the Keychain block; task 009 AC10). Release builds check nothing.
+/// (the Helper connection and the Keychain block; task 009 AC10). Release builds check nothing.
 pub fn debug_assert_off_main(what: &str) {
     debug_assert!(
         MainThreadMarker::new().is_none(),

@@ -33,8 +33,8 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
+use crate::runtime::link::HelperEndpoint;
 use anyhow::{Context, Result};
-use ocui_core::ipc::SocketPath;
 use ocui_core::profile::Profile;
 use ocui_core::ui_model::{ItemSpec, MenuId, View};
 use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem};
@@ -76,8 +76,8 @@ impl From<accesskit_winit::Event> for UserEvent {
 
 /// What [`run`] needs.
 pub struct TrayOptions {
-    /// The Helper socket.
-    pub socket: SocketPath,
+    /// The Helper endpoint.
+    pub helper: HelperEndpoint,
     /// The Profiles read at start.
     pub profiles: Vec<Profile>,
     /// `true` when they could not be read.
@@ -743,7 +743,7 @@ pub fn run(opts: TrayOptions) -> Result<u8> {
         crate::KeychainStore::login,
     ));
     let controller = Controller::new(ControllerDeps {
-        socket: opts.socket,
+        helper: opts.helper,
         profiles: opts.profiles,
         profiles_unreadable: opts.profiles_unreadable,
         store,

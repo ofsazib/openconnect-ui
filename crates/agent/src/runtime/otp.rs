@@ -1,7 +1,7 @@
 //! The code dialog's `ProvideOtp`, run on the tokio runtime (task 018).
 //!
 //! [`otp_task`] encodes the whole `ProvideOtp { code }` frame (in a zeroizing buffer) **before**
-//! the socket is opened, sends it as one command and sends [`UiMsg::OtpSent`] exactly once:
+//! the Helper connection is opened, sends it as one command and sends [`UiMsg::OtpSent`] exactly once:
 //! through [`OtpResult::send`], or on drop (the task panicked or was dropped) as `Failed`. Reply
 //! outcomes (closed table):
 //!
@@ -16,7 +16,8 @@
 
 use std::sync::Arc;
 
-use ocui_core::ipc::{OtpCode, Reply, Request, SocketPath, TunnelError, encode_zeroizing};
+use crate::runtime::link::HelperEndpoint;
+use ocui_core::ipc::{OtpCode, Reply, Request, TunnelError, encode_zeroizing};
 use ocui_core::otp_prompt::OtpOutcome;
 
 use super::helper_client::{self, ClientError};
@@ -64,12 +65,12 @@ impl Drop for OtpResult {
 }
 
 /// Sends `ProvideOtp { code }` and reports its outcome through `result`.
-pub async fn otp_task(socket: SocketPath, code: OtpCode, result: OtpResult) {
+pub async fn otp_task(helper: HelperEndpoint, code: OtpCode, result: OtpResult) {
     let request = Request::ProvideOtp { code };
     let frame = encode_zeroizing(&request);
     drop(request);
     let outcome = match frame {
-        Ok(frame) => outcome_of(&helper_client::command_frame(&socket, &frame).await),
+        Ok(frame) => outcome_of(&helper_client::command_frame(&helper, &frame).await),
         Err(_) => OtpOutcome::Failed,
     };
     tracing::info!(event = "otp_outcome", outcome = outcome.kind());

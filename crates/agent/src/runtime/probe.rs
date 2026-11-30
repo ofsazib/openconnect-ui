@@ -1,6 +1,6 @@
 //! The user connect's fingerprint probe (task 013), run on the tokio runtime.
 //!
-//! [`probe_task`] encodes `ProbeFingerprint { profile }` before the socket opens (the request has
+//! [`probe_task`] encodes `ProbeFingerprint { profile }` before the Helper connection opens (the request has
 //! no secret field; no Keychain call is made), sends it with [`PROBE_COMMAND_DEADLINE`] and sends
 //! the click's [`UiMsg::ProbeDone`] exactly once through its [`ClickResult`]. Outcomes (closed
 //! table; the last row is the `_` arm):
@@ -22,7 +22,8 @@
 
 use std::time::Duration;
 
-use ocui_core::ipc::{ProbeFailure, ProfileWire, Reply, Request, SocketPath, TunnelError};
+use crate::runtime::link::HelperEndpoint;
+use ocui_core::ipc::{ProbeFailure, ProfileWire, Reply, Request, TunnelError};
 use ocui_core::openconnect::PROBE_PIN;
 use ocui_core::profile::{Fingerprint, Profile, ProfileId, ServerUrl};
 use ocui_core::ui_model::{ConnectOutcome, Notice};
@@ -103,13 +104,13 @@ const fn kind(o: &ProbeOutcome) -> &'static str {
 /// Probes `profile`'s server and sends the click's [`UiMsg::ProbeDone`] through `result`.
 ///
 /// [`UiMsg::ProbeDone`]: super::UiMsg::ProbeDone
-pub async fn probe_task(socket: SocketPath, profile: Profile, result: ClickResult) {
-    probe_task_within(socket, profile, result, PROBE_COMMAND_DEADLINE).await;
+pub async fn probe_task(helper: HelperEndpoint, profile: Profile, result: ClickResult) {
+    probe_task_within(helper, profile, result, PROBE_COMMAND_DEADLINE).await;
 }
 
 /// [`probe_task`] with the reply deadline `deadline` (tests shorten it).
 pub async fn probe_task_within(
-    socket: SocketPath,
+    helper: HelperEndpoint,
     profile: Profile,
     result: ClickResult,
     deadline: Duration,
@@ -122,7 +123,7 @@ pub async fn probe_task_within(
     let outcome = match ocui_core::ipc::encode(&request) {
         Ok(frame) => {
             tracing::info!(event = "probe_sent", profile_id = %id);
-            let reply = helper_client::command_frame_within(&socket, &frame, deadline).await;
+            let reply = helper_client::command_frame_within(&helper, &frame, deadline).await;
             if let Err(e) = &reply {
                 tracing::warn!(event = "probe_failed", profile_id = %id, error = e.kind());
             }
@@ -283,7 +284,7 @@ mod tests {
     /// A one-connection server: acks `Hello`, records the request body, then runs `answer`.
     fn serve(
         answer: fn(&mut std::os::unix::net::UnixStream),
-    ) -> (tempfile::TempDir, SocketPath, Arc<Mutex<Vec<u8>>>) {
+    ) -> (tempfile::TempDir, HelperEndpoint, Arc<Mutex<Vec<u8>>>) {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("h.sock");
         let listener = UnixListener::bind(&path).unwrap();
@@ -310,14 +311,18 @@ mod tests {
             answer(&mut s);
             std::thread::sleep(Duration::from_secs(2));
         });
-        (dir, path.to_str().unwrap().parse().unwrap(), got)
+        (
+            dir,
+            HelperEndpoint::socket(path.to_str().unwrap().parse().unwrap()),
+            got,
+        )
     }
 
     /// Task 013 T35/AC2: the request is `{type, profile}` with no secret; the pin comes back as
     /// the click's `ProbeDone`.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn probe_task_sends_no_secret_and_returns_the_pin() {
-        let (_dir, socket, got) = serve(|s| {
+        let (_dir, helper, got) = serve(|s| {
             s.write_all(
                 &encode(&Reply::Fingerprint {
                     pin: Fingerprint::try_from(PIN).unwrap(),
@@ -329,7 +334,7 @@ mod tests {
         let sink = Arc::new(Recorder::default());
         let c = click();
         probe_task(
-            socket,
+            helper,
             profile(),
             ClickResult::new(sink.clone(), c, ResultKind::Probe),
         )
@@ -369,11 +374,11 @@ mod tests {
             "{PROBE_COMMAND_DEADLINE:?} < {sum:?}"
         );
         assert_eq!(PROBE_COMMAND_DEADLINE, Duration::from_secs(35));
-        let (_dir, socket, _got) = serve(|_| {});
+        let (_dir, helper, _got) = serve(|_| {});
         let sink = Arc::new(Recorder::default());
         let c = click();
         probe_task_within(
-            socket,
+            helper,
             profile(),
             ClickResult::new(sink.clone(), c, ResultKind::Probe),
             Duration::from_millis(300),

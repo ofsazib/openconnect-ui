@@ -2,6 +2,8 @@
 //! 2 for bad flags (clap), before logging starts. With `--install-openconnect` (task 031) it
 //! installs the openconnect copy and exits (0 / 1 / 2) before any log or socket setup.
 
+#![forbid(unsafe_code)]
+
 use std::process::ExitCode;
 
 use clap::Parser;

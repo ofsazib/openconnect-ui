@@ -13,20 +13,20 @@ an integration or a role. The reviewer checks a `security_sensitive` task agains
 ## Actors and trust boundaries
 
 - **Logged-in user** — trusted; drives the Agent.
-- **Other local processes and users on the Mac** — untrusted; may connect to the Helper socket,
+- **Other local processes and users on the Mac** — untrusted; may connect to the Helper's XPC Mach service (or, dev builds until 030.02, its socket),
   read argv/env of processes, read world-readable files.
 - **Network attacker** — untrusted; may impersonate the VPN gateway or intercept traffic.
 - **Malicious or compromised VPN server** — untrusted; controls openconnect's output, pushed
   routes, DNS and vpnc-script environment.
 
-Boundaries: Agent (user) ⇄ Helper (root) over the Unix socket; Helper → openconnect (child,
+Boundaries: Agent (user) ⇄ Helper (root) over the XPC Mach service `<bundle id>.helper` (dev builds until 030.02 also the Unix socket); Helper → openconnect (child,
 stdin/stdout); Agent → openconnect `--authenticate` (child, as the user, stdout only; task 020,
 SSO); openconnect ⇄ gateway (TLS/DTLS); Agent ⇄ Keychain; Agent ⇄ `profiles.toml` and
 `settings.toml`.
 
 ## Entry points
 
-- Helper Unix socket (every IPC command).
+- Helper XPC Mach service and, dev builds until 030.02, the Helper Unix socket (every IPC command).
 - openconnect stdout/stderr parsed by the Helper/Agent.
 - `profiles.toml`, `settings.toml` (and later, imported AnyConnect XML / command lines).
 - The Wi-Fi SSID from CoreWLAN and the Location authorization (task 023).
@@ -61,11 +61,11 @@ SSO); openconnect ⇄ gateway (TLS/DTLS); Agent ⇄ Keychain; Agent ⇄ `profile
 
 | Threat | Where | Control (invariant, standard or test) |
 |---|---|---|
-| Spoofing | Helper socket (another local process poses as the Agent); gateway impersonation | Project rule _Helper command set_ (peer UID + code signature check); Server fingerprint pinning with `--servercert` (FR-CERT-001) |
+| Spoofing | Helper XPC Mach service and dev-build socket (another local process poses as the Agent); gateway impersonation | Project rule _Helper command set_ (XPC: per-message audit-token UID and, release builds, libxpc's code-signing requirement; dev-build socket: peer UID + code signature per connection); Server fingerprint pinning with `--servercert` (FR-CERT-001) |
 | Tampering | IPC frames, `profiles.toml`, `settings.toml`, openconnect output, pushed routes | validate-at-boundary; versioned length-limited IPC with refusal tests; Helper never takes a path, program or free-form argument |
 | Repudiation | Connect/disconnect actions | Local Agent and Helper logs with timestamps and Profile ids (no audit-trail decision needed for a single-user app) |
 | Information disclosure | argv/env of openconnect, logs, crash output, IPC errors | Project rule _VPN credentials only in the Keychain_; secure-storage; no-pii-in-logs; no-secrets-in-code; redacted `Debug` tests |
-| Denial of service | Helper socket floods, reconnect storms | Frame size limit, one active Tunnel, Reconnect policy backoff with a give-up limit (FR-RECON-004) |
+| Denial of service | Helper XPC and dev-build socket floods, reconnect storms | Frame size limit, one active Tunnel, Reconnect policy backoff with a give-up limit (FR-RECON-004) |
 | Elevation of privilege | Helper running as root | authz-deny-by-default; fixed command set; openconnect, its dylibs, vpnc-script and vpnc-wrapper run only from the root-owned copy checked against its root-owned SHA-256 manifest (task 031, ADR 0013; `--script=` is always the wrapper, ADR 0008); the copy step refuses bundled files importing a loader or exec call outside `packaging/bundled-imports.txt` and neutralises or refuses every compiled-in path outside `/usr/lib/`, `/System/` and the `keep` rows of `packaging/bundled-paths.txt` (task 031); Profile routes validated in the Agent, the Helper and the wrapper (task 025); `Command` with an argument list, never a shell |
 
 ## Accepted risks

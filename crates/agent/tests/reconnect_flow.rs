@@ -40,6 +40,7 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
+use agent::runtime::link::HelperEndpoint;
 use agent::runtime::marker_file;
 use agent::runtime::reconnect::Clock;
 use agent::runtime::system::{MonitorError, MonitorGuard, SystemEvent, SystemMonitor, SystemSink};
@@ -50,8 +51,7 @@ use ocui_core::credentials::{
     CredentialError, CredentialStore, MemoryCredentialStore, Password, SessionCookie,
 };
 use ocui_core::ipc::{
-    ExitKind, ExitReason, Reply, Request, Secret, SocketPath, TunnelError, TunnelState,
-    decode_request,
+    ExitKind, ExitReason, Reply, Request, Secret, TunnelError, TunnelState, decode_request,
 };
 use ocui_core::profile::{Profile, ProfileFields, ProfileId, ProfileInput, Username};
 use ocui_core::reconnect::marker::{self, MARKER_FILE_NAME};
@@ -440,9 +440,9 @@ fn harness_custom(
     let (tx, rx) = mpsc::channel();
     let clock = FakeClock::new(wall0);
     let notifier = notifier::RecordingNotifier::new(notifier::Mode::Grant);
-    let socket: SocketPath = fake.path().to_str().unwrap().parse().unwrap();
+    let helper = HelperEndpoint::socket(fake.path().to_str().unwrap().parse().unwrap());
     let ctl = Controller::new(ControllerDeps {
-        socket,
+        helper,
         profiles,
         profiles_unreadable: false,
         store,

@@ -18,7 +18,7 @@
 //! worker; its counter is the menu's `Traffic` line after each message; its next poll is one of
 //! [`Controller::next_deadline`]'s deadlines. The History tab's requests go to the same worker.
 //!
-//! It runs on the main thread and never blocks: Keychain reads and socket I/O are spawned on the
+//! It runs on the main thread and never blocks: Keychain reads and Helper I/O are spawned on the
 //! runtime; their results come back as [`UiMsg`]s through the [`UiSink`]. The Quit question and
 //! the log folder go through [`Desktop`] (`AppKit` in the app, a fake in tests).
 //!
@@ -138,12 +138,13 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use crate::runtime::link::HelperEndpoint;
 use anyhow::{Context, Result};
 use ocui_core::credentials::CredentialStore;
 use ocui_core::history::{Tracker, TrackerEffect, UserStep};
 use ocui_core::hotkey::ToggleAction;
 use ocui_core::hotkey::{Debounce, HotkeyStatus, Hotkeys, RecordInput, Shortcut};
-use ocui_core::ipc::{OtpLabel, SocketPath, TunnelState};
+use ocui_core::ipc::{OtpLabel, TunnelState};
 use ocui_core::launch::{Decision, LaunchRule, Skip};
 use ocui_core::login_item::LoginItem;
 use ocui_core::notify::{
@@ -235,8 +236,8 @@ pub enum WindowWish {
 
 /// What [`Controller::new`] needs.
 pub struct ControllerDeps<C: Clock> {
-    /// The Helper socket.
-    pub socket: SocketPath,
+    /// The Helper endpoint.
+    pub helper: HelperEndpoint,
     /// The Profiles read at start.
     pub profiles: Vec<Profile>,
     /// `true` when the Profiles could not be read (see `profiles::menu_profiles`).
@@ -318,7 +319,7 @@ pub struct Controller {
     model: UiModel,
     profiles: Vec<Profile>,
     runtime: Option<Runtime>,
-    socket: SocketPath,
+    helper: HelperEndpoint,
     store: Arc<dyn CredentialStore>,
     keeper: Option<CookieKeeper>,
     keeper_tx: Option<KeeperSender>,
@@ -451,7 +452,7 @@ impl Controller {
         spawn_traced(
             runtime.handle(),
             subscribe_loop(
-                deps.socket.clone(),
+                deps.helper.clone(),
                 Arc::clone(&deps.sink),
                 keeper_tx.clone(),
                 sleeper,
@@ -463,7 +464,7 @@ impl Controller {
             runtime.handle(),
             reconnect_driver(
                 DriverDeps {
-                    socket: deps.socket.clone(),
+                    helper: deps.helper.clone(),
                     profiles: deps.profiles.clone(),
                     store: Arc::clone(&deps.store),
                     sink: Arc::clone(&deps.sink),
@@ -490,7 +491,7 @@ impl Controller {
             model,
             profiles: deps.profiles,
             runtime: Some(runtime),
-            socket: deps.socket,
+            helper: deps.helper,
             store: deps.store,
             keeper: Some(keeper),
             keeper_tx: Some(keeper_tx),
@@ -963,7 +964,7 @@ impl Controller {
                         spawn_traced(
                             runtime.handle(),
                             otp_task(
-                                self.socket.clone(),
+                                self.helper.clone(),
                                 code,
                                 OtpResult::new(Arc::clone(&self.sink)),
                             ),
@@ -1025,7 +1026,7 @@ impl Controller {
                                 profile_id,
                                 token,
                                 store: Arc::clone(&self.store),
-                                socket: self.socket.clone(),
+                                helper: self.helper.clone(),
                                 clock: Arc::clone(&self.totp_clock),
                                 sink: Arc::clone(&self.sink),
                             }),
@@ -1458,7 +1459,7 @@ impl Controller {
                     if let Some(runtime) = &self.runtime {
                         spawn_traced(
                             runtime.handle(),
-                            crate::runtime::connect::kill_switch_off_task(self.socket.clone()),
+                            crate::runtime::connect::kill_switch_off_task(self.helper.clone()),
                         );
                     }
                 }
@@ -1663,7 +1664,7 @@ impl Controller {
                 spawn_traced(
                     runtime.handle(),
                     connect_task(
-                        self.socket.clone(),
+                        self.helper.clone(),
                         pinned,
                         source,
                         keeper.clone(),
@@ -1677,7 +1678,7 @@ impl Controller {
                 spawn_traced(
                     runtime.handle(),
                     probe_task(
-                        self.socket.clone(),
+                        self.helper.clone(),
                         profile,
                         ClickResult::new(Arc::clone(&self.sink), click, ResultKind::Probe),
                     ),
@@ -1705,7 +1706,7 @@ impl Controller {
             runtime.handle(),
             sso_task(
                 SignInDeps {
-                    socket: self.socket.clone(),
+                    helper: self.helper.clone(),
                     launcher: Arc::clone(&self.launcher),
                     keeper: keeper.clone(),
                     sink: Arc::clone(&self.sink),
@@ -1754,7 +1755,7 @@ impl Controller {
         spawn_traced(
             runtime.handle(),
             disconnect_task(
-                self.socket.clone(),
+                self.helper.clone(),
                 ClickResult::new(Arc::clone(&self.sink), click, ResultKind::Disconnect),
             ),
         );

@@ -35,7 +35,8 @@
 # already exists is left as it is; the Helper's copy check refuses a copy whose directories carry
 # an ACL.
 # The job label is <id>.helper; its ProgramArguments are exactly the Helper path, --allowed-uid
-# and the installing user's uid (SUDO_UID under sudo; the caller's own uid when not root).
+# and the installing user's uid (SUDO_UID under sudo; the caller's own uid when not root); its
+# MachServices holds exactly <id>.helper → true, the Helper's XPC Mach service (task 030.01).
 #
 # openconnect (install, task 031): --openconnect-dir is the bundled tree `make bundle-openconnect`
 # wrote (target/release/openconnect-bundle) or an app's Contents/Helpers/openconnect: an absolute
@@ -329,6 +330,7 @@ do_install() {
 	run plutil -insert ProgramArguments -string "$BIN" -append "$new"
 	run plutil -insert ProgramArguments -string --allowed-uid -append "$new"
 	run plutil -insert ProgramArguments -string "$ALLOWED_UID" -append "$new"
+	run plutil -insert MachServices -json "{\"$LABEL\":true}" "$new"
 	run plutil -insert RunAtLoad -bool true "$new"
 	run plutil -insert KeepAlive -bool true "$new"
 	run plutil -insert StandardOutPath -string "$LOG" "$new"

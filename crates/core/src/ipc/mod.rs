@@ -11,10 +11,17 @@
 //! [`IpcError`] code, after which the Helper closes the connection; a Tunnel refusal is a
 //! [`Reply::Refused`] holding a [`TunnelError`], and the connection stays open.
 //!
+//! Transport (task 030.01, ADR 0012): each frame travels as an XPC dictionary `{data: <frame>}`
+//! ([`envelope`]) on the Helper's Mach service [`MACH_SERVICE_NAME`], checked per message by
+//! [`link::gate`]; a dev build's Helper also serves the same frames on its Unix socket until
+//! task 030.02.
+//!
 //! The protocol logic is sans-IO ([`session`]): the Helper and the Agent drive the same state
-//! machines over their own sockets.
+//! machines over either transport.
 
+pub mod envelope;
 pub mod frame;
+pub mod link;
 pub mod message;
 pub mod otp;
 pub mod peer;
@@ -26,11 +33,18 @@ pub(crate) mod test_fixtures;
 pub mod tunnel;
 pub mod wire;
 
-pub use frame::{FrameLen, MAX_FRAME_LEN, encode, encode_zeroizing};
+pub use envelope::{
+    DATA_KEY, DataView, EnvelopeRefusal, EnvelopeView, MAX_ENVELOPE_LEN, open_envelope, split_frame,
+};
+pub use frame::{FrameLen, HEADER_LEN, MAX_FRAME_LEN, encode, encode_zeroizing};
+pub use link::{
+    FrameTransport, GateAction, GateRefusal, Inbound, LinkClosed, LinkEvent, XpcErrorKind, gate,
+};
 pub use message::{KNOWN_REQUESTS, Reply, Request, Version, decode_reply, decode_request};
 pub use otp::{OtpCode, OtpLabel, OtpRule};
 pub use peer::{
-    ALLOWED_IDENTIFIERS, BUILD_SIGNATURE_POLICY, PeerPolicy, SIGNATURE_CHECK_PERMITS,
+    ALLOWED_IDENTIFIERS, BUILD_SIGNATURE_POLICY, MACH_SERVICE_NAME, MAX_MACH_SERVICE_NAME,
+    MachServiceName, MachServiceNameError, PeerPolicy, SIGNATURE_CHECK_PERMITS,
     SIGNATURE_CHECK_TIMEOUT, SignatureFailure, SignaturePolicy, TeamId, TeamIdError,
     classify_check_status, requirement,
 };

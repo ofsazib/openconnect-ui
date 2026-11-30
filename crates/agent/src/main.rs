@@ -1,6 +1,7 @@
 //! `agent` binary: the menu-bar app (exit 0 on Quit), or `--ping-helper` (exit 0 with the
-//! Helper's version, 1 when it can't be reached); 2 for bad flags (clap, and in release builds
-//! `--socket` without `--ping-helper`), before logging starts.
+//! Helper's version, 1 when it can't be reached); 2 for bad flags (clap), before logging starts.
+//! Both reach the Helper through the one `HelperEndpoint` built here by `from_cli` (its XPC Mach
+//! service).
 
 #![forbid(unsafe_code)]
 
@@ -11,9 +12,7 @@ use ocui_core::logging::{self, LogConfig};
 
 fn main() -> ExitCode {
     let cli = agent::cli::Cli::parse();
-    if let Err(e) = agent::cli::check_socket_flag(&cli, !cfg!(debug_assertions)) {
-        e.exit();
-    }
+    let helper = agent::runtime::link::HelperEndpoint::from_cli(&cli);
     let sink = agent::log_sink(agent::classify_home(agent::home_var()));
     // Held until `main` returns: dropping it flushes the queued log lines.
     let _log = match logging::init(LogConfig {
@@ -29,7 +28,7 @@ fn main() -> ExitCode {
     agent::log_startup(cli.log_level);
     if cli.ping_helper {
         let code = agent::runtime::ping_cli(
-            &cli.socket(),
+            &helper,
             cli.timeout(),
             &mut std::io::stdout(),
             &mut std::io::stderr(),
@@ -50,7 +49,7 @@ fn main() -> ExitCode {
     #[cfg(feature = "perf-selftest")]
     agent::perf_selftest::start_if_requested();
     match agent::ui::tray::run(agent::ui::tray::TrayOptions {
-        socket: cli.socket(),
+        helper,
         profiles,
         profiles_unreadable,
         profile_repo,

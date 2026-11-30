@@ -9,7 +9,7 @@
 //!    the next period starts and uses that period's counter;
 //! 3. computes the code and drops the secret;
 //! 4. checks the attempt's [`LiveToken`]: not live → `Stale`, nothing is encoded or sent;
-//! 5. encodes `ProvideOtp { code }` in a zeroizing buffer before the socket opens and sends it;
+//! 5. encodes `ProvideOtp { code }` in a zeroizing buffer before the Helper connection opens and sends it;
 //!    the reply maps by 018's table (`Connecting` → `Sent`, `Refused{NotAwaitingOtp}` →
 //!    `NotAwaiting`, anything else → `SendFailed`).
 //!
@@ -21,8 +21,9 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use crate::runtime::link::HelperEndpoint;
 use ocui_core::credentials::CredentialStore;
-use ocui_core::ipc::{Request, SocketPath, encode_zeroizing};
+use ocui_core::ipc::{Request, encode_zeroizing};
 use ocui_core::otp_auto::{AttemptId, LiveToken, TotpOutcome};
 use ocui_core::otp_prompt::OtpOutcome;
 use ocui_core::profile::ProfileId;
@@ -103,8 +104,8 @@ pub struct TotpJob {
     pub token: LiveToken,
     /// The credential store (read on the blocking pool).
     pub store: Arc<dyn CredentialStore>,
-    /// The Helper socket.
-    pub socket: SocketPath,
+    /// The Helper endpoint.
+    pub helper: HelperEndpoint,
     /// The clock and timer.
     pub clock: Arc<dyn TotpClock>,
     /// Where `TotpDone` goes.
@@ -147,7 +148,7 @@ async fn answer(job: &TotpJob) -> (TotpOutcome, bool) {
     let frame = encode_zeroizing(&request);
     drop(request);
     let outcome = match frame {
-        Ok(frame) => match outcome_of(&helper_client::command_frame(&job.socket, &frame).await) {
+        Ok(frame) => match outcome_of(&helper_client::command_frame(&job.helper, &frame).await) {
             OtpOutcome::Sent => TotpOutcome::Sent,
             OtpOutcome::NotAwaiting => TotpOutcome::NotAwaiting,
             OtpOutcome::Failed => TotpOutcome::SendFailed,

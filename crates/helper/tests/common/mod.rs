@@ -16,6 +16,8 @@ use std::time::{Duration, Instant};
 use ocui_core::ipc::{PROTOCOL_VERSION, Reply, Request, Version, decode_reply, encode};
 use tempfile::TempDir;
 
+pub mod xpc;
+
 /// Upper bound for any single wait in these tests (a safety net, not a timing assumption).
 pub const WAIT: Duration = Duration::from_secs(10);
 

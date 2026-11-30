@@ -22,6 +22,7 @@
 //! waits for `<tmp>/prompt-go-0` before prompt 1; `prompt-split` writes each prompt in two writes,
 //! split at its middle byte.
 
+#![forbid(unsafe_code)]
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,

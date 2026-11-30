@@ -1,5 +1,6 @@
 //! The Helper's command-line flags. clap refuses an unknown flag or a value outside each flag's
-//! type or range with exit status 2, before any socket work.
+//! type or range with exit status 2, before any socket or XPC work. Which flag combinations the
+//! Helper serves is [`crate::server::transports`]'s table.
 
 use std::sync::LazyLock;
 use std::time::Duration;
@@ -33,7 +34,7 @@ pub fn version_text_for(policy: SignaturePolicy) -> String {
 #[command(
     name = "helper",
     version = VERSION_TEXT.as_str(),
-    about = "OpenConnect UI Helper: answers the Agent over a Unix socket"
+    about = "OpenConnect UI Helper: answers the Agent over its XPC Mach service (and, dev builds, a Unix socket)"
 )]
 pub struct Cli {
     /// One-shot install (task 031, root only): copy the bundled openconnect tree at this absolute
@@ -54,9 +55,11 @@ pub struct Cli {
     #[arg(long, hide = true, value_parser = absolute_path, requires = "install_openconnect")]
     pub test_install_root: Option<std::path::PathBuf>,
 
-    /// Socket path (absolute, at most 103 bytes); default /var/run/<bundle id>/helper.sock, whose
-    /// directory the Helper creates or checks at start (owned by its effective uid, mode 0755); the
-    /// directory of a path given here is neither created, checked nor changed.
+    /// Dev builds only (a team-id build refuses it, exit 1): serve only this socket path (absolute,
+    /// at most 103 bytes) instead of the XPC Mach service and the default socket
+    /// /var/run/<bundle id>/helper.sock, whose directory the Helper creates or checks at start
+    /// (owned by its effective uid, mode 0755); the directory of a path given here is neither
+    /// created, checked nor changed.
     #[arg(long)]
     pub socket: Option<SocketPath>,
 
@@ -95,6 +98,20 @@ pub struct Cli {
     #[arg(long, hide = true, value_parser = absolute_dir, conflicts_with = "install_openconnect")]
     pub test_killswitch_dir: Option<std::path::PathBuf>,
 
+    /// Debug builds only (test-only, task 030.01): serve XPC on this Mach service name (1 to 128
+    /// characters of A-Z, a-z, 0-9, '.' and '-') instead of `<bundle id>.helper`. Absent from
+    /// release builds.
+    #[cfg(debug_assertions)]
+    #[arg(long, hide = true)]
+    pub test_mach_service: Option<ocui_core::ipc::MachServiceName>,
+
+    /// Debug builds only (test-only, task 030.01): the code requirement (at most 1024 bytes, no
+    /// NUL) libxpc checks on every XPC message, in place of the build's; needs an XPC listener.
+    /// Absent from release builds.
+    #[cfg(debug_assertions)]
+    #[arg(long, hide = true, value_parser = requirement_text)]
+    pub test_peer_requirement: Option<std::ffi::CString>,
+
     /// Lowest level written to the log: trace, debug, info, warn or error (default info; the
     /// `RUST_LOG` environment variable is ignored).
     #[arg(long, default_value = "info", value_parser = log_level_parser())]
@@ -122,6 +139,19 @@ fn absolute_path(s: &str) -> Result<std::path::PathBuf, String> {
     }
 }
 
+/// The longest `--test-peer-requirement`, in bytes.
+#[cfg(debug_assertions)]
+pub const MAX_TEST_REQUIREMENT: usize = 1024;
+
+/// `--test-peer-requirement`'s parser: 1..=[`MAX_TEST_REQUIREMENT`] bytes, no NUL.
+#[cfg(debug_assertions)]
+fn requirement_text(s: &str) -> Result<std::ffi::CString, String> {
+    if s.is_empty() || s.len() > MAX_TEST_REQUIREMENT {
+        return Err(format!("must be 1 to {MAX_TEST_REQUIREMENT} bytes"));
+    }
+    std::ffi::CString::new(s).map_err(|_| "must not contain NUL".to_owned())
+}
+
 /// `--log-level`'s parser: exactly the names in [`LOG_LEVEL_NAMES`], letter case included.
 fn log_level_parser() -> impl TypedValueParser<Value = LogLevel> {
     PossibleValuesParser::new(LOG_LEVEL_NAMES).try_map(|s| s.parse::<LogLevel>())
@@ -139,6 +169,24 @@ impl Cli {
     pub fn read_timeout(&self) -> Duration {
         Duration::from_millis(self.read_timeout_ms)
     }
+
+    /// `--test-mach-service` (debug builds; always `None` in release builds).
+    #[must_use]
+    pub fn test_mach_service(&self) -> Option<&ocui_core::ipc::MachServiceName> {
+        #[cfg(debug_assertions)]
+        return self.test_mach_service.as_ref();
+        #[cfg(not(debug_assertions))]
+        None
+    }
+
+    /// `--test-peer-requirement` (debug builds; always `None` in release builds).
+    #[must_use]
+    pub fn test_peer_requirement(&self) -> Option<&std::ffi::CString> {
+        #[cfg(debug_assertions)]
+        return self.test_peer_requirement.as_ref();
+        #[cfg(not(debug_assertions))]
+        None
+    }
 }
 
 #[cfg(test)]
@@ -149,9 +197,11 @@ mod tests {
     /// (exit 2) in a release build (`cargo test --release -p helper --lib cli::`).
     #[test]
     fn test_flags_exist_only_in_debug_builds() {
-        let rows: [&[&str]; 4] = [
+        let rows: [&[&str]; 6] = [
             &["helper", "--test-openconnect-dir", "/tmp/p"],
             &["helper", "--test-killswitch-dir", "/tmp/k"],
+            &["helper", "--test-mach-service", "a.b"],
+            &["helper", "--test-peer-requirement", "identifier \"x\""],
             &[
                 "helper",
                 "--install-openconnect",
@@ -262,7 +312,9 @@ mod tests {
             want.extend([
                 "test_install_root",
                 "test_killswitch_dir",
+                "test_mach_service",
                 "test_openconnect_dir",
+                "test_peer_requirement",
                 "test_version_deadline_secs",
             ]);
         }
@@ -362,6 +414,30 @@ mod tests {
                 "{argv:?}"
             );
         }
+    }
+
+    /// T42: the two XPC test flags' values, both sides of each bound (debug builds).
+    #[cfg(debug_assertions)]
+    #[test]
+    fn xpc_test_flag_values() {
+        let cli = Cli::try_parse_from(["helper", "--test-mach-service", "a.b-c"]).unwrap();
+        assert_eq!(cli.test_mach_service().unwrap().as_str(), "a.b-c");
+        let max = "r".repeat(MAX_TEST_REQUIREMENT);
+        let cli = Cli::try_parse_from(["helper", "--test-peer-requirement", &max]).unwrap();
+        assert_eq!(cli.test_peer_requirement().unwrap().as_bytes().len(), 1024);
+        let over = "r".repeat(MAX_TEST_REQUIREMENT + 1);
+        for (flag, bad) in [
+            ("--test-mach-service", ""),
+            ("--test-mach-service", "a/b"),
+            ("--test-peer-requirement", ""),
+            ("--test-peer-requirement", over.as_str()),
+        ] {
+            let err = Cli::try_parse_from(["helper", flag, bad]).unwrap_err();
+            assert_eq!(err.exit_code(), 2, "{flag} {bad:?}");
+        }
+        let plain = Cli::try_parse_from(["helper"]).unwrap();
+        assert_eq!(plain.test_mach_service(), None);
+        assert_eq!(plain.test_peer_requirement(), None);
     }
 
     #[test]

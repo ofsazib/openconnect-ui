@@ -440,6 +440,8 @@ fn assert_plist(env: &Env, uid: &str) {
     let want = serde_json::json!({
         "Label": label(),
         "ProgramArguments": [env.bin().to_str().unwrap(), "--allowed-uid", uid],
+        // T37 (task 030.01): the Helper's XPC Mach service, exactly one name.
+        "MachServices": { label(): true },
         "RunAtLoad": true,
         "KeepAlive": true,
         "StandardOutPath": log.to_str().unwrap(),

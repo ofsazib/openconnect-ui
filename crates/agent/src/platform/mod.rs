@@ -1,6 +1,6 @@
 //! The Agent's OS calls. Only this module touches the OS directly. Every submodule forbids
-//! `unsafe` except `login_item` (ADR 0006), `power` (ADR 0007), `ifstats` (ADR 0009) and `wifi`
-//! (ADR 0010).
+//! `unsafe` except `login_item` (ADR 0006), `power` (ADR 0007), `ifstats` (ADR 0009), `wifi`
+//! (ADR 0010) and `xpc` (ADR 0012).
 
 #[cfg(target_os = "macos")]
 #[forbid(unsafe_code)]
@@ -35,6 +35,8 @@ mod sso;
 #[cfg(target_os = "macos")]
 mod wifi;
 #[cfg(target_os = "macos")]
+mod xpc;
+#[cfg(target_os = "macos")]
 pub use hotkey::{MacHotkeys, install_handler as install_hotkey_handler, main_hotkeys};
 #[cfg(target_os = "macos")]
 pub use ifstats::MacInterfaceTable;
@@ -57,8 +59,10 @@ pub use power::MacPowerMonitor;
 pub use sso::PinnedLauncher;
 #[cfg(target_os = "macos")]
 pub use wifi::{MacLocationAccess, MacWifiInfo, MacWifiMonitor};
+#[cfg(target_os = "macos")]
+pub use xpc::XpcConnector;
 
 #[cfg(not(target_os = "macos"))]
 compile_error!(
-    "the agent's platform module has only a macOS adapter (event_loop, home_var, app_support_dir, files, debug_assert_off_main, activate_app, MacDesktop, KeychainStore, MacLoginItem, EguiWindow, MacPowerMonitor, MacNetworkMonitor, MacNotifier, PinnedLauncher, MacInterfaceTable, MacLocalZone, MacWifiInfo, MacWifiMonitor, MacLocationAccess, MacHotkeys, install_hotkey_handler, main_hotkeys); add one for this OS"
+    "the agent's platform module has only a macOS adapter (event_loop, home_var, app_support_dir, files, debug_assert_off_main, activate_app, MacDesktop, KeychainStore, MacLoginItem, EguiWindow, MacPowerMonitor, MacNetworkMonitor, MacNotifier, PinnedLauncher, MacInterfaceTable, MacLocalZone, MacWifiInfo, MacWifiMonitor, MacLocationAccess, MacHotkeys, install_hotkey_handler, main_hotkeys, XpcConnector); add one for this OS"
 );

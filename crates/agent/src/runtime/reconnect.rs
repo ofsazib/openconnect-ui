@@ -41,22 +41,22 @@
 //!
 //! Task 013: the driver converts the Profile into a `PinnedProfile` before it spawns
 //! [`attempt_task`]; a Profile without a stored pin gets `NoFingerprint` with no task, no Keychain
-//! read and no socket (the policy gives up). `attempt_task` builds its frame with
+//! read and no Helper connection (the policy gives up). `attempt_task` builds its frame with
 //! `connect::connect_frame`.
 //!
 //! [`attempt_task`]: reads the secret in `spawn_blocking` — `Auth::CookieFirst` asks
 //! `next_auth` (a stored Session cookie → `Secret::Cookie`, else the password);
 //! `Auth::Password` reads only the password — then builds and encodes the whole
-//! `Connect { profile, secret }` frame, checks the cancel flag, and only then opens the socket.
+//! `Connect { profile, secret }` frame, checks the cancel flag, and only then opens the Helper connection.
 //! Outcomes (closed table):
 //!
 //! | step result | outcome |
 //! | --- | --- |
-//! | password `get` → `NotFound` | `NoPassword`, no socket |
-//! | password `get` → `Locked` / `AccessDenied` | `KeychainLocked` / `KeychainDenied`, no socket |
-//! | password `get` → `InvalidInput` / `InvalidCookie` / `Other`, or a blocking read failed | `Failed(KeychainError)`, no socket |
-//! | encode error | `Failed(Unreachable)`, no socket |
-//! | cancel flag set | no outcome, no socket |
+//! | password `get` → `NotFound` | `NoPassword`, no Helper connection |
+//! | password `get` → `Locked` / `AccessDenied` | `KeychainLocked` / `KeychainDenied`, no Helper connection |
+//! | password `get` → `InvalidInput` / `InvalidCookie` / `Other`, or a blocking read failed | `Failed(KeychainError)`, no Helper connection |
+//! | encode error | `Failed(Unreachable)`, no Helper connection |
+//! | cancel flag set | no outcome, no Helper connection |
 //! | reply `Connecting` | `Sent` |
 //! | reply `Refused{AlreadyConnected}` | `AlreadyConnected` |
 //! | reply `Refused{OpenconnectUnavailable}` / `Refused{SpawnFailed}` | `Failed(OpenconnectUnavailable / SpawnFailed)` |
@@ -73,10 +73,10 @@
 //! | auth / step result | outcome |
 //! | --- | --- |
 //! | `CookieFirst`, `get_cookie` → `Ok` | `Secret::Cookie` |
-//! | `CookieFirst`, `get_cookie` → `NotFound` / `InvalidCookie` | `SignInNeeded`, no socket |
-//! | `CookieFirst`, `get_cookie` → `Locked` / `AccessDenied` | `KeychainLocked` / `KeychainDenied`, no socket |
-//! | `CookieFirst`, `get_cookie` → `InvalidInput` / `InvalidTotp` / `Other`, or a blocking read failed | `Failed(KeychainError)`, no socket |
-//! | `Password` (after `CookieRejected`) | `SignInNeeded`, no Keychain call, no socket |
+//! | `CookieFirst`, `get_cookie` → `NotFound` / `InvalidCookie` | `SignInNeeded`, no Helper connection |
+//! | `CookieFirst`, `get_cookie` → `Locked` / `AccessDenied` | `KeychainLocked` / `KeychainDenied`, no Helper connection |
+//! | `CookieFirst`, `get_cookie` → `InvalidInput` / `InvalidTotp` / `Other`, or a blocking read failed | `Failed(KeychainError)`, no Helper connection |
+//! | `Password` (after `CookieRejected`) | `SignInNeeded`, no Keychain call, no Helper connection |
 //!
 //! Connection history (task 027): after each turn whose message is a `State(Exited { profile_id,
 //! at, was_connected: true, .. })`, the driver sends [`UiMsg::DropDecision`] with that drop and
@@ -120,9 +120,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use crate::runtime::link::HelperEndpoint;
 use ocui_core::credentials::{CredentialError, CredentialStore, NextAuth, next_auth};
 use ocui_core::history::{Tracker, TrackerEffect, UserStep};
-use ocui_core::ipc::{Reply, Request, Secret, SocketPath, TunnelError, TunnelState, WirePassword};
+use ocui_core::ipc::{Reply, Request, Secret, TunnelError, TunnelState, WirePassword};
 use ocui_core::netwatch::{Debounce, NetEvent, PathSample};
 use ocui_core::notify::{Event, Notice, Watch};
 use ocui_core::profile::{Auth as ProfileAuth, PinnedProfile, Profile, ProfileId};
@@ -293,8 +294,8 @@ pub type DriverSender = mpsc::UnboundedSender<DriverMsg>;
 
 /// What [`reconnect_driver`] needs.
 pub struct DriverDeps<C: Clock> {
-    /// The Helper socket.
-    pub socket: SocketPath,
+    /// The Helper endpoint.
+    pub helper: HelperEndpoint,
     /// The Profiles an attempt can connect.
     pub profiles: Vec<Profile>,
     /// The credential store (cookie and password reads).
@@ -699,7 +700,7 @@ pub async fn reconnect_driver<C: Clock>(
                     Some(TunnelState::Connected { .. } | TunnelState::Connecting { .. })
                 ) {
                     tokio::spawn(
-                        suspend_task(d.deps.socket.clone(), d.deps.suspend_wait)
+                        suspend_task(d.deps.helper.clone(), d.deps.suspend_wait)
                             .with_current_subscriber(),
                     );
                 }
@@ -770,7 +771,7 @@ pub async fn reconnect_driver<C: Clock>(
             let (input, kicks) = net_input(event);
             inputs.push(input);
             if kicks && matches!(tunnel, Some(TunnelState::Connected { .. })) {
-                tokio::spawn(kick_task(d.deps.socket.clone()).with_current_subscriber());
+                tokio::spawn(kick_task(d.deps.helper.clone()).with_current_subscriber());
             }
         }
         for input in inputs {
@@ -839,7 +840,7 @@ pub fn render_notice(profiles: &[Profile], event: &Event) -> Option<Notice> {
 }
 
 /// Spawns the attempt of `profile_id` with a `PinnedProfile`; a Profile without a stored pin
-/// gets `NoFingerprint` with no task, no Keychain read and no socket (task 013); an unknown one
+/// gets `NoFingerprint` with no task, no Keychain read and no Helper connection (task 013); an unknown one
 /// drops `result` (`Failed(TaskEnded)`; the policy starts only for known Profiles).
 fn start_attempt<C: Clock>(
     deps: &DriverDeps<C>,
@@ -862,7 +863,7 @@ fn start_attempt<C: Clock>(
         Some(Ok(profile)) => {
             tokio::spawn(
                 attempt_task(
-                    deps.socket.clone(),
+                    deps.helper.clone(),
                     profile,
                     Arc::clone(&deps.store),
                     auth,
@@ -880,8 +881,8 @@ fn start_attempt<C: Clock>(
 
 /// The will-sleep `Suspend` (task 014): one command, its reply awaited at most `wait`; logs the
 /// outcome by kind (closed table in the module docs). Never retried.
-pub async fn suspend_task(socket: SocketPath, wait: Duration) {
-    match tokio::time::timeout(wait, helper_client::command(&socket, &Request::Suspend {})).await {
+pub async fn suspend_task(helper: HelperEndpoint, wait: Duration) {
+    match tokio::time::timeout(wait, helper_client::command(&helper, &Request::Suspend {})).await {
         Err(_) => tracing::warn!(event = "suspend_reply_timeout"),
         Ok(Ok(Reply::Suspended { how })) => tracing::info!(event = "suspend_done", how = ?how),
         Ok(Ok(Reply::Refused { error })) => {
@@ -893,8 +894,8 @@ pub async fn suspend_task(socket: SocketPath, wait: Duration) {
 }
 
 /// The network-change `Kick` (task 014): one command; logs the outcome by kind. Never retried.
-pub async fn kick_task(socket: SocketPath) {
-    match helper_client::command(&socket, &Request::Kick {}).await {
+pub async fn kick_task(helper: HelperEndpoint) {
+    match helper_client::command(&helper, &Request::Kick {}).await {
         Ok(Reply::Kicked {}) => tracing::info!(event = "kick_done"),
         Ok(Reply::Refused {
             error: TunnelError::Busy,
@@ -1001,7 +1002,7 @@ pub const fn outcome_of_reply(reply: &Result<Reply, ClientError>) -> AttemptOutc
     reason = "the attempt's inputs, each owned by the spawned task"
 )]
 pub async fn attempt_task(
-    socket: SocketPath,
+    helper: HelperEndpoint,
     profile: PinnedProfile,
     store: Arc<dyn CredentialStore>,
     auth: Auth,
@@ -1011,7 +1012,7 @@ pub async fn attempt_task(
     result: AttemptResult,
 ) {
     if let Some(outcome) =
-        run_attempt(&socket, profile, store, auth, attempt, &cancel, &*sink).await
+        run_attempt(&helper, profile, store, auth, attempt, &cancel, &*sink).await
     {
         tracing::info!(
             event = "reconnect_attempt_outcome",
@@ -1084,7 +1085,7 @@ async fn read_secret(
 }
 
 async fn run_attempt(
-    socket: &SocketPath,
+    helper: &HelperEndpoint,
     profile: PinnedProfile,
     store: Arc<dyn CredentialStore>,
     auth: Auth,
@@ -1106,7 +1107,7 @@ async fn run_attempt(
     if cancel.load(Ordering::SeqCst) {
         return None;
     }
-    let reply = helper_client::command_frame(socket, &frame).await;
+    let reply = helper_client::command_frame(helper, &frame).await;
     Some(outcome_of_reply(&reply))
 }
 
