@@ -1,4 +1,5 @@
-//! The real `agent --ping-helper` against the real Helper. The agent binary is the one built next
+//! The real `agent --ping-helper` against the real Helper, run as a test launchd job (task
+//! 030.01: the agent reaches the Helper only over XPC). The agent binary is the one built next
 //! to this crate's `helper` (`cargo nextest run --workspace` builds both; `test-related` selects
 //! this crate whenever `agent` changes through `test-uses-bins`).
 
@@ -14,7 +15,7 @@ mod common;
 use std::path::PathBuf;
 use std::process::Command;
 
-use common::{Helper, helper_bin};
+use common::helper_bin;
 
 /// The agent with `HOME` set to a fresh temp dir, so its log files never go to the real
 /// `~/Library/Logs`.
@@ -34,38 +35,45 @@ fn agent_bin() -> PathBuf {
     path
 }
 
+/// T38 (D7, task 030.01): the agent reaches a Helper run by launchd over its (test) Mach service.
 #[test]
-fn agent_ping_helper_prints_version_and_exits_0() {
-    let helper = Helper::start(&[]);
+fn agent_ping_helper_over_xpc_prints_version() {
+    let j = common::xpc::job(&[]);
     let home = tempfile::tempdir().unwrap();
     let out = agent(&home)
-        .arg("--ping-helper")
-        .arg("--socket")
-        .arg(&helper.socket)
+        .args(["--ping-helper", "--test-mach-service", &j.service])
         .output()
         .unwrap();
     assert_eq!(
         out.status.code(),
         Some(0),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
+        "{}{}",
+        String::from_utf8_lossy(&out.stderr),
+        j.job.stderr()
     );
     assert_eq!(String::from_utf8(out.stdout).unwrap(), "helper 0.1.0\n");
 }
 
+/// T38: a Helper allowing another uid refuses the agent: exit 1 naming the service; the Helper's
+/// log names the uid check.
 #[test]
 fn agent_ping_helper_refused_by_another_uid_exits_1() {
-    let other = (common::my_uid() + 1).to_string();
-    let helper = Helper::start_raw(&["--allowed-uid", &other]);
+    let j = common::xpc::job_with(common::my_uid() + 1, &[], true);
     let home = tempfile::tempdir().unwrap();
     let out = agent(&home)
-        .arg("--ping-helper")
-        .arg("--socket")
-        .arg(&helper.socket)
+        .args(["--ping-helper", "--timeout-ms", "3000", "--test-mach-service", &j.service])
         .output()
         .unwrap();
     assert_eq!(out.status.code(), Some(1));
     assert_eq!(out.stdout, b"");
     let err = String::from_utf8_lossy(&out.stderr);
-    assert!(err.contains("PeerRejected"), "{err}");
+    assert!(
+        err.starts_with(&format!("agent: cannot reach the Helper at {}: ", j.service)),
+        "{err}"
+    );
+    assert!(
+        j.job.wait_stderr("check=\"uid\"", std::time::Duration::from_secs(10)),
+        "{}",
+        j.job.stderr()
+    );
 }

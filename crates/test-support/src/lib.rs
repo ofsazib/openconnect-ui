@@ -3,13 +3,37 @@
 //! [`capture_logs`] records the `tracing` events of a test so it can assert that a planted secret
 //! or personal value never appears. [`fake`] sets up the `fake-openconnect` binary the Helper's
 //! Tunnel tests run, [`fake_pf`] the kill switch's fake pfctl and sysctl, and [`budget`] the
-//! kill-switch tests' time bounds and their fake-script writer (task 032).
+//! kill-switch tests' time bounds and their fake-script writer (task 032), and [`launchd`] the
+//! XPC tests' launchd jobs and [`xpc_probe_bin`] their test client (task 030.01).
 
 #![forbid(unsafe_code)]
 
 pub mod budget;
 pub mod fake;
 pub mod fake_pf;
+pub mod launchd;
+
+/// The built `xpc-probe` in the cargo profile directory that holds the running test binary (the
+/// nearest ancestor of `current_exe()` with that file).
+///
+/// # Panics
+/// When none is found (run the tests with `--workspace`).
+#[must_use]
+pub fn xpc_probe_bin() -> std::path::PathBuf {
+    // Finds the cargo profile dir of the running test binary (test-only), not a security decision.
+    // nosemgrep: rust.lang.security.current-exe.current-exe
+    let exe = std::env::current_exe().unwrap_or_default();
+    exe.ancestors()
+        .skip(1)
+        .map(|dir| dir.join("xpc-probe"))
+        .find(|p| p.is_file())
+        .unwrap_or_else(|| {
+            #[allow(clippy::panic, reason = "test support: a missing binary fails the test")]
+            {
+                panic!("xpc-probe not built: run the tests with --workspace")
+            }
+        })
+}
 
 use std::io;
 use std::sync::{Arc, Mutex, PoisonError};
