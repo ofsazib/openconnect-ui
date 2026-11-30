@@ -1,6 +1,7 @@
 //! `agent` binary: the menu-bar app (exit 0 on Quit), or `--ping-helper` (exit 0 with the
 //! Helper's version, 1 when it can't be reached); 2 for bad flags (clap), before logging starts.
-//! Both reach the Helper only through `HelperEndpoint::from_cli` (its XPC Mach service).
+//! Both reach the Helper through the one `HelperEndpoint` built here by `from_cli` (its XPC Mach
+//! service).
 
 #![forbid(unsafe_code)]
 

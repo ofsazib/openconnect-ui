@@ -1,13 +1,16 @@
 //! The Agent's link to the Helper (task 030.01, ADR 0012): [`HelperEndpoint`], the only value
 //! [`helper_client`](super::helper_client) connects through, and [`Link`], one open connection.
 //!
-//! [`HelperEndpoint`]'s one field is private, so only this module builds one. Outside the
-//! `test-connector` feature its only constructor is [`HelperEndpoint::from_cli`], which builds
-//! the XPC connector on the Helper's Mach service (`XPC_CONNECTION_MACH_SERVICE_PRIVILEGED`, the
-//! system-domain `LaunchDaemon`) or, in debug builds, on `--test-mach-service` (a per-user
-//! lookup). The `test-connector` feature (not default, named by no other feature, enabled only by
-//! the Agent's own `[dev-dependencies]` self-entry; `tests/build_config.rs` checks all three)
-//! adds [`HelperEndpoint::new`] and a socket connector for the tests' fake Helpers.
+//! [`HelperEndpoint`]'s one private field is a `Transport`, a private closed enum whose only
+//! variant outside the `test-connector` feature is `Xpc`, holding the libxpc
+//! `crate::platform::XpcConnector`: however and wherever a shipped build makes a
+//! [`HelperEndpoint`], it holds that connector (G7, by construction; `tests/build_config.rs`
+//! parses both types). [`HelperEndpoint::from_cli`] builds it on the Helper's Mach service
+//! (`XPC_CONNECTION_MACH_SERVICE_PRIVILEGED`, the system-domain `LaunchDaemon`) or, in debug
+//! builds, on `--test-mach-service` (a per-user lookup). The `test-connector` feature (not
+//! default, named by no other feature, enabled only by the Agent's own `[dev-dependencies]`
+//! self-entry; `tests/build_config.rs` checks all three) adds the `Test` variant,
+//! [`HelperEndpoint::new`] and a socket connector for the tests' fake Helpers.
 
 use std::sync::Arc;
 
@@ -36,11 +39,32 @@ pub trait Connector: Send + Sync {
 
 /// Where the Agent reaches the Helper. Clones share the connector.
 #[derive(Clone)]
-pub struct HelperEndpoint(Arc<dyn Connector>);
+pub struct HelperEndpoint(Transport);
+
+/// What a [`HelperEndpoint`] holds (closed list): outside the `test-connector` feature only the
+/// libxpc connector.
+#[derive(Clone)]
+enum Transport {
+    /// The Helper's XPC Mach service.
+    Xpc(std::sync::Arc<crate::platform::XpcConnector>),
+    /// Test only (`test-connector` feature): any connector (the tests' fake Helpers).
+    #[cfg(feature = "test-connector")]
+    Test(Arc<dyn Connector>),
+}
+
+impl Transport {
+    fn connector(&self) -> &dyn Connector {
+        match self {
+            Self::Xpc(c) => c.as_ref(),
+            #[cfg(feature = "test-connector")]
+            Self::Test(c) => c.as_ref(),
+        }
+    }
+}
 
 impl std::fmt::Debug for HelperEndpoint {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "HelperEndpoint({})", self.0.name())
+        write!(f, "HelperEndpoint({})", self.0.connector().name())
     }
 }
 
@@ -53,8 +77,8 @@ impl HelperEndpoint {
             Some(name) => (name.clone(), false),
             None => (MachServiceName::production(), true),
         };
-        Self(Arc::new(crate::platform::XpcConnector::new(
-            service, privileged,
+        Self(Transport::Xpc(Arc::new(
+            crate::platform::XpcConnector::new(service, privileged),
         )))
     }
 
@@ -63,13 +87,13 @@ impl HelperEndpoint {
     /// # Errors
     /// The connector's [`ClientError`].
     pub fn open(&self) -> Result<Link, ClientError> {
-        self.0.open()
+        self.0.connector().open()
     }
 
     /// What the endpoint reaches, for messages.
     #[must_use]
     pub fn name(&self) -> String {
-        self.0.name()
+        self.0.connector().name()
     }
 }
 
@@ -78,14 +102,16 @@ impl HelperEndpoint {
     /// Test only (`test-connector` feature): an endpoint over any connector.
     #[must_use]
     pub fn new(connector: Arc<dyn Connector>) -> Self {
-        Self(connector)
+        Self(Transport::Test(connector))
     }
 
     /// Test only (`test-connector` feature): an endpoint over a Unix socket at `path` (the
     /// tests' fake Helpers).
     #[must_use]
     pub fn socket(path: ocui_core::ipc::SocketPath) -> Self {
-        Self(Arc::new(test_socket::SocketConnector { path }))
+        Self(Transport::Test(Arc::new(test_socket::SocketConnector {
+            path,
+        })))
     }
 }
 

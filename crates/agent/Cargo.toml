@@ -11,11 +11,11 @@ publish.workspace = true
 # `make perf`'s self-test (task 017): OCUI_PERF_SELFTEST_BUSY=1 starts a busy thread. Not a default
 # feature; make build and make bundle pass no feature flag, so the bundled Agent is built without it.
 perf-selftest = []
-# Test only (task 030.01): `HelperEndpoint::new` and the socket connector the tests' fake Helpers
-# use. Not default, named by no other feature; only the self-entry in [dev-dependencies] below
-# turns it on (resolver 3 applies dev-dependency features to test builds only), so make build and
-# make bundle, which pass no feature flag, build the Agent without it. tests/build_config.rs
-# checks all three.
+# Test only (task 030.01): `runtime::link`'s `Transport::Test` variant, `HelperEndpoint::new` and
+# the socket connector the tests' fake Helpers use. Not default, named by no other feature; only
+# the self-entry in [dev-dependencies] below turns it on (resolver 3 applies dev-dependency
+# features to test builds only), so make build and make bundle, which pass no feature flag, build
+# the Agent without it. tests/build_config.rs checks all three.
 test-connector = []
 
 [package.metadata.app]

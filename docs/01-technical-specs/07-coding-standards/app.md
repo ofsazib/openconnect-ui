@@ -149,7 +149,11 @@ binary, never the UI app:
   refuses `--socket` (exit 1); a dev build started by launchd serves XPC and the default socket, a
   dev Helper started with `--socket` only that socket; debug-only `--test-peer-requirement`
   replaces the XPC requirement and needs an XPC listener. The Agent has no `--socket`: it reaches
-  the Helper only through `runtime::link::HelperEndpoint::from_cli`.
+  the Helper only through `runtime::link::HelperEndpoint`, whose one private field is the closed
+  private enum `Transport`; outside the dev-only `test-connector` feature its only variant is
+  `Xpc(std::sync::Arc<crate::platform::XpcConnector>)`, so a shipped endpoint holds only the
+  libxpc connector however it is built (`tests/build_config.rs` parses both types, task 030.01
+  G7).
 - The Helper and Agent flags are parsed by clap into typed values (`SocketPath`, `u32`, bounded
   ranges); a bad value exits 2 before any socket is bound or connected, and a Helper that can't read
   the console user without `--allowed-uid` exits 1.
@@ -191,7 +195,7 @@ excluded from the gate (`--ignore-filename-regex`) and kept thin enough that rev
 them by reading. Doctests run in `make test` but outside the coverage count (`cargo llvm-cov
 --doctests` needs nightly). Test-only core builders: the `ocui-core` feature `test-builders`
 (`ProfileFields::with_auth_unchecked`, task 020) is enabled only in the Agent's
-`[dev-dependencies]`; release builds don't have it. The Agent's own feature `test-connector` (task 030.01: `HelperEndpoint::new`, the tests' socket `Connector`) is not default, named by no other feature, and enabled only by the Agent's `[dev-dependencies]` self-entry; `tests/build_config.rs` checks all three. Test-only hidden flags (closed list): `agent --self-test-quit`, `agent --perf-quit-after-secs <1..=3600>`
+`[dev-dependencies]`; release builds don't have it. The Agent's own feature `test-connector` (task 030.01: the `Transport::Test` variant, `HelperEndpoint::new`, the tests' socket `Connector`) is not default, named by no other feature, and enabled only by the Agent's `[dev-dependencies]` self-entry; `tests/build_config.rs` checks all three. Test-only hidden flags (closed list): `agent --self-test-quit`, `agent --perf-quit-after-secs <1..=3600>`
 (`make perf`: sends the existing Quit that many seconds after start), `agent --timeout-ms <50..=60000>`, `helper --read-timeout-ms <50..=60000>`, in debug builds only `agent --test-mach-service <name>`, `helper --test-mach-service <name>` and `helper --test-peer-requirement <text>` (task 030.01), and in debug builds only `helper --test-openconnect-dir <absolute dir>` (verifies `<dir>/openconnect`, `<dir>/vpnc-script` and `<dir>/vpnc-wrapper` with the Helper's own euid as the required owner), `helper --test-killswitch-dir <absolute dir>` (task 032: pfctl `<dir>/pfctl`, sysctl `<dir>/sysctl`, state dir `<dir>/state`, the Helper's euid as owner, a 20 s kill-switch operation budget in place of 5 s) and `helper --test-version-deadline-secs <5..=120>` (needs `--test-openconnect-dir`; that verify's `--version` deadline in place of 5 s; tests use it to lengthen it), all three compiled out of release builds; each of the first four sets a deadline within that range (default 5000 ms; tests use them to shorten it) or triggers the existing Quit path, and the Agent cannot set the Helper's flags.
 The `perf-selftest` feature (not default; `make build` and `make bundle` pass no feature) adds one env var, `OCUI_PERF_SELFTEST_BUSY=1`, which starts a busy thread for the `make perf` self-test.
 Integration tests that start the Helper stop it with SIGTERM, so its coverage data is written.

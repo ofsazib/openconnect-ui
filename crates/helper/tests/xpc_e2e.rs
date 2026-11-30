@@ -381,17 +381,30 @@ fn wrong_identifier_is_refused() {
     assert!(!text(&out).contains("reply Hello"), "{}", text(&out));
 }
 
-/// T34 (§9b 006 commands over XPC): `Ping`, `Status`, `Connect` (fake openconnect) and
-/// `Disconnect` get the same replies over XPC as over the socket.
+/// The planted values and personal data of [`common::profile_json`] that no Helper log line may
+/// hold (AC 6, §13 "no secret in logs"): the `PLANTED-` prefix of every planted password,
+/// Session cookie and frame, the username, the server host and the auth group.
+const NEVER_LOGGED: [&str; 4] = ["PLANTED", "alice", "vpn.example.com", "Staff"];
+
+fn assert_log_clean(log: &str) {
+    for value in NEVER_LOGGED {
+        assert!(!log.contains(value), "{value} in the Helper log: {log}");
+    }
+}
+
+/// T34 (§9b 006 commands over XPC; AC 6 / F2): `Ping`, `Status`, `Connect` (fake openconnect)
+/// and `Disconnect` get the same replies over XPC as over the socket; over XPC each row below
+/// gets its reply, and afterwards the Helper's log (`--log-level debug`) holds none of
+/// [`NEVER_LOGGED`]: a served password `Connect`, a served Session-cookie `Connect`, a `Connect`
+/// with an unknown field (`Malformed`), an unknown command and a `Ping` with an extra field
+/// carrying a planted value, and a 65 537-byte body (envelope oversize, no reply; its log line is
+/// `envelope_refused kind="oversize"`).
 #[test]
 fn commands_over_xpc() {
     let fake = ocui_test_support::fake::FakeDir::new(&[]);
     let pins = fake.pins();
     let j = job(&["--test-openconnect-dir", pins.to_str().unwrap()]);
-    let connect = common::connect_with(
-        &common::profile_json(),
-        &serde_json::json!({"Password": "pw"}),
-    );
+    let connect = common::connect_body("PLANTED-REVPW-91");
     let requests = [
         r#"{"type":"Ping"}"#.to_owned(),
         r#"{"type":"Status"}"#.to_owned(),
@@ -412,12 +425,64 @@ fn commands_over_xpc() {
             "reply Disconnected"
         ]
     );
+
+    let head = r#"{"type":"Connect","secret":{"Password":"PLANTED-REVPW-94"},"pad":""#;
+    let oversize = format!("{head}{}\"}}", "p".repeat(65_537 - head.len() - 2));
+    assert_eq!(oversize.len(), 65_537);
+    let rows: [(Vec<String>, &[&str], bool); 5] = [
+        (
+            vec![
+                common::cookie_body("PLANTED-REVCK-92"),
+                r#"{"type":"Disconnect"}"#.to_owned(),
+            ],
+            &["reply Hello", "reply Connecting", "reply Disconnected"],
+            true,
+        ),
+        (
+            vec![format!(
+                r#"{{"type":"Connect","profile":{},"secret":{{"Password":"PLANTED-REVPW-93"}},"x":1}}"#,
+                common::profile_json()
+            )],
+            &["reply Hello", "reply Error Malformed"],
+            true,
+        ),
+        (
+            vec![r#"{"type":"PLANTED-CMD-95","secret":"PLANTED-REVPW-95"}"#.to_owned()],
+            &["reply Hello", "reply Error UnknownCommand"],
+            true,
+        ),
+        (
+            vec![r#"{"type":"Ping","x":"PLANTED-REVPW-96"}"#.to_owned()],
+            &["reply Hello", "reply Error Malformed"],
+            true,
+        ),
+        (vec![oversize], &["reply Hello"], false),
+    ];
+    for (sent, want, ok) in rows {
+        assert!(sent[0].contains("PLANTED"));
+        let args: Vec<&str> = sent.iter().map(String::as_str).collect();
+        let out = run(&xpc_probe_bin(), "send", &j.service, &args);
+        let lines: Vec<String> = text(&out)
+            .lines()
+            .filter(|l| l.starts_with("reply "))
+            .map(str::to_owned)
+            .collect();
+        assert_eq!(lines, want, "{}", j.job.stderr());
+        assert_eq!(out.status.success(), ok, "{lines:?}");
+    }
+    let log = j.job.stderr();
+    assert!(
+        log.contains("envelope_refused") && log.contains("kind=\"oversize\""),
+        "{log}"
+    );
+    assert_log_clean(&log);
     assert_eq!(socket_session(&j.socket, &requests), xpc);
 }
 
 /// Subscribes over XPC (`xpc-probe listen`) to a job started with `extra`, sends `connect` once
-/// the first state arrived, and returns every line the subscriber printed in `secs` seconds.
-fn events_after_connect(extra: &[&str], connect: &str, secs: &str) -> Vec<String> {
+/// the first state arrived, and returns every line the subscriber printed in `secs` seconds and
+/// the job's log after a final `Disconnect`.
+fn events_after_connect(extra: &[&str], connect: &str, secs: &str) -> (Vec<String>, String) {
     let j = job(extra);
     let mut listener = Command::new(xpc_probe_bin())
         .args(["listen", &j.service, secs])
@@ -438,15 +503,17 @@ fn events_after_connect(extra: &[&str], connect: &str, secs: &str) -> Vec<String
         &j.service,
         &[r#"{"type":"Disconnect"}"#],
     );
-    seen
+    (seen, j.job.stderr())
 }
 
 /// T35 (§9b 008, 027 / 032, 018: subscriber events over XPC): the first `StateChanged`, then a
 /// password run's `CookieIssued` and state changes; a prompting run's `OtpRequested`; a kill-switch
-/// Profile's `KillSwitchChanged` — each as over the socket.
+/// Profile's `KillSwitchChanged` — each as over the socket. AC 6 / F2: each run's Helper log holds
+/// none of [`NEVER_LOGGED`] (the planted password, the Session cookie the fake prints) nor the
+/// kill-switch server's address.
 #[test]
 fn subscriber_events_over_xpc() {
-    let pw = serde_json::json!({"Password": "pw"});
+    let pw = serde_json::json!({"Password": "PLANTED-REVPW-97"});
     let fake = ocui_test_support::fake::FakeDir::new(&["output"]);
     fake.set_output(
         b"PLANTED-xpc-ck; F5_ST=x\n",
@@ -454,11 +521,12 @@ fn subscriber_events_over_xpc() {
     );
     let pins = fake.pins();
     let connect = common::connect_with(&common::profile_json(), &pw);
-    let lines = events_after_connect(
+    let (lines, log) = events_after_connect(
         &["--test-openconnect-dir", pins.to_str().unwrap()],
         &connect,
         "6",
     );
+    assert_log_clean(&log);
     assert_eq!(
         lines[..2],
         ["reply Hello", "reply StateChanged"],
@@ -479,11 +547,12 @@ fn subscriber_events_over_xpc() {
     let otp = ocui_test_support::fake::FakeDir::new(&["prompt"]);
     otp.set_prompts(&[b"Verification code: "]);
     let pins = otp.pins();
-    let lines = events_after_connect(
+    let (lines, log) = events_after_connect(
         &["--test-openconnect-dir", pins.to_str().unwrap()],
         &connect,
         "6",
     );
+    assert_log_clean(&log);
     assert!(lines.iter().any(|l| l == "reply OtpRequested"), "{lines:?}");
 
     let ks = ocui_test_support::fake::FakeDir::new(&[]);
@@ -492,7 +561,7 @@ fn subscriber_events_over_xpc() {
     profile["server_url"] = serde_json::json!("https://203.0.113.7");
     profile["kill_switch"] = serde_json::json!(true);
     let pins = ks.pins();
-    let lines = events_after_connect(
+    let (lines, log) = events_after_connect(
         &[
             "--test-openconnect-dir",
             pins.to_str().unwrap(),
@@ -502,6 +571,8 @@ fn subscriber_events_over_xpc() {
         &common::connect_with(&profile, &pw),
         "8",
     );
+    assert_log_clean(&log);
+    assert!(!log.contains("203.0.113.7"), "{log}");
     assert!(
         lines.iter().any(|l| l == "reply KillSwitchChanged"),
         "{lines:?}"
