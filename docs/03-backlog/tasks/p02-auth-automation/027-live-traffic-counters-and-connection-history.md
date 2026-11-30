@@ -116,8 +116,10 @@ Suspended | AgentQuit`). Written when a session ends (and on Agent quit for an o
 ## 11. QA Notes
 
 - Connect, download a large file → the counter line grows; disconnect → History shows the session
-  with sensible bytes and "Disconnected"; kill openconnect → a "Dropped" entry, then a new session
-  after reconnect.
+  with sensible bytes and "Disconnected"; kill openconnect (`sudo pkill -9 openconnect`) → once
+  the Reconnect policy reconnects, History shows the dropped session as "Reconnected" and the
+  reconnected Tunnel as a new session; cancel the reconnect instead → "Dropped"; let it give up
+  (network pulled) → "Gave up: <reason>".
 
 ## 12. Story Points / Estimate
 
