@@ -3,7 +3,7 @@ task: 036
 title: [Desktop] Command-line companion ocui
 type: Story
 priority: P3
-status: In Progress
+status: Changes Requested
 epic: Kill switch, import, signed and notarized releases
 parent:
 depends_on: [022, 030, 030.01]
@@ -110,6 +110,8 @@ connecting` (exit 1).
   9. `ocui disconnect` during the window a menu or CLI Connect / Disconnect command is in flight with no prompt open (until that command's task ends and the Helper's next state arrives: a Keychain access dialog macOS shows has no deadline; the Helper session then has its 5 s handshake and 30 s `COMMAND_DEADLINE`) exits 1 `busy`; a retry after it succeeds (plan fix F1).
   10. An Agent that runs but bound no control socket and left no file at the path (a bind error other than the refused shapes) looks "not running" to `ocui`: `connect` / `list` exit 3 and `disconnect` goes to the Helper, with no cookie delete and no user mark, so the running Agent's Reconnect policy may treat the stop as a drop (plan fix F2).
   11. `sudo ocui status` (euid 0): the Helper drops the message of a uid other than the allowed one and cancels the XPC connection, which `ocui` reports as exit 4 `the Helper is not running` (T-H4 row; accepted note).
+  12. `TooManyClients` is written to a 5th connection before its uid is checked; it is a fixed reply with no data, and a peer of another uid cannot reach the 0700 directory (review r1-sec N5).
+  13. Team-id builds only: a signature verifier that hits its 2 s deadline leaves its blocking thread running until `SecCodeCheckValidity` returns; the connection is refused at the deadline (review r1-sec N6).
 
 ## 8b. Hostile shapes
 

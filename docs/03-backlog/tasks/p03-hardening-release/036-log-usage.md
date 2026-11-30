@@ -7,3 +7,5 @@ pr:
 | 1     | task-implementer | Opus  | plan fix        | plan                          | 214,706 | 10        | 3m 26s   |
 | 1     | task-reviewer    | Opus  | plan (re-check) | FAIL                          | 129,023 | 12        | 1m 55s   |
 | 1     | task-implementer | Opus  | build           | partial (KF-017 only → green) | 561,613 | 165       | 42m 45s  |
+| 1     | task-reviewer    | Opus  | normal          | FAIL (wording only)           | 231,609 | 71        | 9m 14s   |
+| 1     | task-reviewer    | Opus  | security        | FAIL                          | 170,718 | 68        | 14m 31s  |

@@ -2018,7 +2018,6 @@ impl Controller {
         true
     }
 
-    /// Closes the running sign-in's [`KillCell`] (its child is killed; no later spawn runs).
     /// `Effect::CloseUserPrompts` (task 036): the password prompt closes as its `Cancel` (the
     /// window's own close when it is past editing), the code dialog and the trust flow close as
     /// at Quit; nothing is stored or sent.
@@ -2043,6 +2042,7 @@ impl Controller {
         tracing::info!(event = "user_prompts_closed");
     }
 
+    /// Closes the running sign-in's [`KillCell`] (its child is killed; no later spawn runs).
     fn close_sign_in(&self) {
         if let Some(slot) = &self.sign_in {
             tracing::info!(event = "sso_closed_on_quit");
