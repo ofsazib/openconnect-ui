@@ -926,3 +926,86 @@ fn unknown_version_then_new_commands_start_nothing() {
     }
     assert_eq!(fake.spawned(), Vec::<u32>::new());
 }
+
+/// T31 (task 031, AC4 / §8b through the full app): a copy with a flipped byte, an extra dylib, a
+/// file replaced by a symlink (to identical bytes) or a listed file missing gets
+/// `Refused{OpenconnectUnavailable{CopyInvalid}}`; nothing is spawned and `--version` never runs.
+#[test]
+fn hostile_copy_shapes_are_refused_through_the_socket() {
+    type Plant = fn(&FakeDir);
+    let rows: [(&str, Plant); 5] = [
+        ("flipped byte in bin/openconnect", |f| {
+            f.flip_byte("bin/openconnect")
+        }),
+        ("flipped byte in etc/vpnc-wrapper", |f| {
+            f.flip_byte("etc/vpnc-wrapper")
+        }),
+        ("extra dylib", |f| {
+            f.plant("lib/extra.dylib", b"planted", 0o644)
+        }),
+        ("symlink to identical bytes", |f| {
+            let script = f.pins().join("etc/vpnc-script");
+            let same = f.root().join("same-script");
+            std::fs::copy(&script, &same).unwrap();
+            std::fs::remove_file(&script).unwrap();
+            std::os::unix::fs::symlink(&same, &script).unwrap();
+        }),
+        ("listed file missing", |f| {
+            std::fs::remove_file(f.pins().join("etc/vpnc-wrapper")).unwrap();
+        }),
+    ];
+    for (name, plant) in rows {
+        let fake = FakeDir::new(&[]);
+        plant(&fake);
+        let helper = Helper::start_with_pins(&fake.pins(), &[]);
+        let mut s = helper.session();
+        assert_eq!(
+            call(&mut s, &connect_body(PW)),
+            Some(Reply::Refused {
+                error: TunnelError::OpenconnectUnavailable {
+                    reason: UnavailableReason::CopyInvalid
+                }
+            }),
+            "{name}"
+        );
+        assert_eq!(status(&mut s), TunnelState::Idle {}, "{name}");
+        assert_eq!(fake.version_runs(), 0, "{name}");
+        assert_eq!(fake.spawned(), Vec::<u32>::new(), "{name}");
+    }
+}
+
+/// T32 (task 031, §8b `DYLD_*`): a Helper started with `DYLD_INSERT_LIBRARIES`,
+/// `DYLD_LIBRARY_PATH` and `DYLD_FALLBACK_LIBRARY_PATH` in its environment passes none of them to
+/// openconnect (the Connect run's recorded environment).
+#[test]
+fn dyld_env_not_passed() {
+    let fake = FakeDir::new(&[]);
+    let dir = tempfile::tempdir().unwrap();
+    let socket = dir.path().join("h.sock");
+    let uid = common::my_uid().to_string();
+    let mut cmd = Command::new(common::helper_bin());
+    cmd.arg("--socket")
+        .arg(&socket)
+        .args(["--allowed-uid", &uid])
+        .arg("--test-openconnect-dir")
+        .arg(fake.pins())
+        .args([
+            "--test-version-deadline-secs",
+            common::NO_LOAD_DEADLINE_SECS,
+        ])
+        .env("DYLD_INSERT_LIBRARIES", "/usr/lib/libz.1.dylib")
+        .env("DYLD_LIBRARY_PATH", "/nonexistent-ocui-test")
+        .env("DYLD_FALLBACK_LIBRARY_PATH", "/nonexistent-ocui-test")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let helper = Helper::from_command(dir, socket, cmd);
+    let mut s = helper.session();
+    assert_eq!(call(&mut s, &connect_body(PW)), Some(connecting()));
+    let pid = fake.wait_for("ready");
+    let r = fake.record(pid);
+    assert!(!r.env.is_empty());
+    for e in &r.env {
+        assert!(!e.to_string_lossy().starts_with("DYLD_"), "{e:?}");
+    }
+    stop(helper, &fake);
+}

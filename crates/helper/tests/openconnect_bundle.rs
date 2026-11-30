@@ -1117,3 +1117,56 @@ fn real_homebrew_openconnect_runs_hidden() {
         text(&run.stdout)
     );
 }
+
+/// T44 (task 031): `--install-openconnect` without root and without `--test-install-root` exits
+/// 2 with `must run as root`, writing nothing; a refused source exits 1 naming the reason; a
+/// relative path or a daemon flag beside it exits 2 (clap).
+#[test]
+fn install_cli_exit_codes() {
+    if nix::unistd::geteuid().is_root() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let run = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_helper"))
+            .args(args)
+            .env_clear()
+            .output()
+            .unwrap()
+    };
+    let out = run(&["--install-openconnect", tmp.path().to_str().unwrap()]);
+    exit(&out, 2, "not root");
+    assert_eq!(
+        text(&out.stderr),
+        "helper: --install-openconnect must run as root\n"
+    );
+    let root = tmp.path().join("root");
+    fs::create_dir_all(root.join("Library/PrivilegedHelperTools")).unwrap();
+    let empty = tmp.path().join("empty");
+    fs::create_dir(&empty).unwrap();
+    let out = run(&[
+        "--install-openconnect",
+        empty.to_str().unwrap(),
+        "--test-install-root",
+        root.to_str().unwrap(),
+    ]);
+    exit(&out, 1, "empty source");
+    assert!(
+        text(&out.stderr).starts_with("helper: source layout refused"),
+        "{}",
+        text(&out.stderr)
+    );
+    assert_eq!(
+        fs::read_dir(root.join("Library/PrivilegedHelperTools"))
+            .unwrap()
+            .count(),
+        0,
+        "nothing written: the source is checked first"
+    );
+    exit(&run(&["--install-openconnect", "rel"]), 2, "relative");
+    exit(
+        &run(&["--install-openconnect", "/x", "--allowed-uid", "501"]),
+        2,
+        "daemon flag",
+    );
+}
