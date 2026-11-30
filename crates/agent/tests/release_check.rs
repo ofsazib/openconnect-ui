@@ -2024,6 +2024,35 @@ fn check_release_item_15() {
             |_| {},
             "lib/libp11-kit.0.dylib: compiled-in path /opt/homebrew/etc/pkcs11/modules is not neutralised",
         ),
+        (
+            "compiled-in path in a universal file's slices (round 2, G9)",
+            |app| {
+                let c = app.parent().unwrap().join("libfat.c");
+                fs::write(&c, "const char *p = \"/ocui-test-outside/fat/x\";\n").unwrap();
+                let out = app.join("Contents/Helpers/openconnect/lib/libfat.dylib");
+                sh(
+                    "cc",
+                    &[
+                        "-arch",
+                        "arm64",
+                        "-arch",
+                        "x86_64",
+                        "-dynamiclib",
+                        "-install_name",
+                        "@loader_path/libfat.dylib",
+                        c.to_str().unwrap(),
+                        "-o",
+                        out.to_str().unwrap(),
+                    ],
+                );
+                let p = app.join("Contents/Resources/THIRD-PARTY.md");
+                let t =
+                    fs::read_to_string(&p).unwrap() + "| lib/libfat.dylib | x | 1 | MIT | s |\n";
+                fs::write(&p, t).unwrap();
+            },
+            |_| {},
+            "lib/libfat.dylib: compiled-in path /ocui-test-outside/fat/x is not in bundled-paths.txt",
+        ),
     ];
     for (name, before, after, message) in fails {
         let dir = spaced_dir();

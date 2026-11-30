@@ -1008,6 +1008,30 @@ fn bundle_openconnect_compiled_in_paths() {
             Some("compiled-in path /opt/homebrew/var/evil/x is not in bundled-paths.txt"),
         ),
         (
+            "two-component path in a __TEXT,__const array (rule b)",
+            Opts {
+                a_extra: "const char p[] = \"/ocui-test-defined/const/x\";\n",
+                ..Opts::default()
+            },
+            Some("compiled-in path /ocui-test-defined/const/x is not in bundled-paths.txt"),
+        ),
+        (
+            "one-component path in cstrings (rule a)",
+            Opts {
+                a_extra: "const char *p = \"/ocui1\";\n",
+                ..Opts::default()
+            },
+            Some("compiled-in path /ocui1 is not in bundled-paths.txt"),
+        ),
+        (
+            "one-component run in a __TEXT,__const array (not a path string: Known limit 18)",
+            Opts {
+                a_extra: "const char p[] = \"/ocui1\";\n",
+                ..Opts::default()
+            },
+            None,
+        ),
+        (
             "home path",
             Opts {
                 a_extra: "const char *p = \"~/.config/ocui-test/x\";\n",
@@ -1209,6 +1233,181 @@ fn bundle_openconnect_neutralises_p11kit_paths() {
         text(&out.stderr)
     );
     assert!(!fx.out().exists());
+}
+
+/// Builds `<tree>/lib/libx.dylib` holding `strings` (cstrings), writes `list` (a test-defined
+/// `bundled-paths.txt`) and runs `lib.sh <function> <args…>` with `PATHS_BREW=/ocui-brew`.
+fn lib_sh(dir: &Path, strings: &[&str], list: &str, call: &str) -> Output {
+    let tree = dir.join("tree");
+    fs::create_dir_all(tree.join("lib")).unwrap();
+    use std::fmt::Write as _;
+    let mut body = String::new();
+    for (i, s) in strings.iter().enumerate() {
+        writeln!(body, "const char *s{i} = \"{s}\";").unwrap();
+    }
+    let c = dir.join("x.c");
+    fs::write(&c, body).unwrap();
+    sh(
+        "cc",
+        &[
+            "-dynamiclib",
+            c.to_str().unwrap(),
+            "-o",
+            tree.join("lib/libx.dylib").to_str().unwrap(),
+        ],
+    );
+    fs::write(dir.join("list.txt"), list).unwrap();
+    Command::new("bash")
+        .arg("-c")
+        .arg(format!(
+            ". '{}'; {call}",
+            repo().join("packaging/lib.sh").display()
+        ))
+        .current_dir(dir)
+        .env("PATHS_BREW", "/ocui-brew")
+        .output()
+        .unwrap()
+}
+
+/// T74 (round 2, G9 lib.sh): the row kinds and template tokens of `bundled-paths.txt`, with
+/// test-defined lists: a kind other than `patch` / `keep` matches nothing; `<brew>` stands for
+/// `/opt/homebrew`, `/usr/local` and `PATHS_BREW`; `<v>` is one component; `patch_paths` refuses a
+/// `patch` string shorter than /System/ocui-none and leaves a file without a match unchanged.
+#[test]
+fn bundled_paths_rows_and_tokens() {
+    // (strings, list rows, want: None = check_paths passes, Some(line) = that line, exit 1)
+    let rows: Vec<(&str, Vec<&str>, &str, Option<&str>)> = vec![
+        (
+            "unknown kind matches nothing",
+            vec!["/ocui-test/x/y"],
+            "libx.dylib\tallow\t/ocui-test/x/y\twhy\n",
+            Some("lib/libx.dylib: compiled-in path /ocui-test/x/y is not in bundled-paths.txt"),
+        ),
+        (
+            "keep row passes",
+            vec!["/ocui-test/x/y"],
+            "libx.dylib\tkeep\t/ocui-test/x/y\twhy\n",
+            None,
+        ),
+        (
+            "comment row is not a row",
+            vec!["/ocui-test/x/y"],
+            "# libx.dylib\tkeep\t/ocui-test/x/y\twhy\n",
+            Some("compiled-in path /ocui-test/x/y is not in bundled-paths.txt"),
+        ),
+        (
+            "<brew> = PATHS_BREW",
+            vec!["/ocui-brew/Cellar/f/1.0/share"],
+            "libx.dylib\tkeep\t<brew>/Cellar/f/<v>/share\twhy\n",
+            None,
+        ),
+        (
+            "<brew> = /usr/local",
+            vec!["/usr/local/etc/gnutls/cert.pem"],
+            "libx.dylib\tkeep\t<brew>/etc/gnutls/cert.pem\twhy\n",
+            None,
+        ),
+        (
+            "<brew> = /opt/homebrew",
+            vec!["/opt/homebrew/etc/gnutls/cert.pem"],
+            "libx.dylib\tkeep\t<brew>/etc/gnutls/cert.pem\twhy\n",
+            None,
+        ),
+        (
+            "<brew> is no other prefix",
+            vec!["/ocui-other/etc/gnutls/cert.pem"],
+            "libx.dylib\tkeep\t<brew>/etc/gnutls/cert.pem\twhy\n",
+            Some("compiled-in path /ocui-other/etc/gnutls/cert.pem is not in bundled-paths.txt"),
+        ),
+        (
+            "<v> of two components",
+            vec!["/ocui-brew/Cellar/f/1.0/x/share"],
+            "libx.dylib\tkeep\t<brew>/Cellar/f/<v>/share\twhy\n",
+            Some("compiled-in path /ocui-brew/Cellar/f/1.0/x/share is not in bundled-paths.txt"),
+        ),
+        (
+            "<v> empty",
+            vec!["/ocui-brew/Cellar/f//share"],
+            "libx.dylib\tkeep\t<brew>/Cellar/f/<v>/share\twhy\n",
+            Some("compiled-in path /ocui-brew/Cellar/f//share is not in bundled-paths.txt"),
+        ),
+        (
+            "row of another file",
+            vec!["/ocui-test/x/y"],
+            "liby.dylib\tkeep\t/ocui-test/x/y\twhy\n",
+            Some("compiled-in path /ocui-test/x/y is not in bundled-paths.txt"),
+        ),
+        (
+            "patch row left in place",
+            vec!["/ocui-test/config/dir"],
+            "libx.dylib\tpatch\t/ocui-test/config/dir\twhy\n",
+            Some("lib/libx.dylib: compiled-in path /ocui-test/config/dir is not neutralised"),
+        ),
+    ];
+    for (name, strings, list, want) in rows {
+        let dir = tempfile::tempdir().unwrap();
+        let out = lib_sh(dir.path(), &strings, list, "check_paths tree list.txt");
+        match want {
+            None => exit(&out, 0, name),
+            Some(w) => {
+                exit(&out, 1, name);
+                assert!(
+                    text(&out.stdout).contains(w),
+                    "{name}: {}",
+                    text(&out.stdout)
+                );
+            }
+        }
+    }
+    // patch_paths: a patch string shorter than /System/ocui-none (17 bytes) is refused.
+    let dir = tempfile::tempdir().unwrap();
+    let out = lib_sh(
+        dir.path(),
+        &["/ocui-short/x"],
+        "libx.dylib\tpatch\t/ocui-short/x\twhy\n",
+        "patch_paths tree/lib/libx.dylib lib/libx.dylib list.txt",
+    );
+    exit(&out, 1, "short");
+    assert!(
+        text(&out.stdout)
+            .contains("lib/libx.dylib: /ocui-short/x is shorter than /System/ocui-none"),
+        "{}",
+        text(&out.stdout)
+    );
+    // patch_paths: a patch row overwrites; no match leaves the bytes as they are.
+    let dir = tempfile::tempdir().unwrap();
+    let out = lib_sh(
+        dir.path(),
+        &["/ocui-test/config/dir/long", "/ocui-test/kept/x"],
+        "libx.dylib\tpatch\t/ocui-test/config/dir/long\twhy\nlibx.dylib\tkeep\t/ocui-test/kept/x\twhy\n",
+        "cp tree/lib/libx.dylib before && patch_paths tree/lib/libx.dylib lib/libx.dylib list.txt && check_paths tree list.txt",
+    );
+    exit(&out, 0, "patch then check");
+    let before = fs::read(dir.path().join("before")).unwrap();
+    let after = fs::read(dir.path().join("tree/lib/libx.dylib")).unwrap();
+    assert_eq!(before.len(), after.len());
+    assert_eq!(count(&after, b"/ocui-test/config/dir/long"), 0);
+    // 26 bytes become /System/ocui-none (17) + 9 NUL, then the string's own NUL.
+    let mut want = b"/System/ocui-none".to_vec();
+    want.extend([0u8; 10]);
+    assert_eq!(count(&after, &want), 1);
+    assert_eq!(count(&after, b"/ocui-test/kept/x\0"), 1);
+    let diff: Vec<usize> = (0..before.len())
+        .filter(|&i| before[i] != after[i])
+        .collect();
+    assert!(diff.len() <= "/ocui-test/config/dir/long".len(), "{diff:?}");
+    let dir = tempfile::tempdir().unwrap();
+    let out = lib_sh(
+        dir.path(),
+        &["/ocui-test/kept/x"],
+        "libx.dylib\tkeep\t/ocui-test/kept/x\twhy\n",
+        "cp tree/lib/libx.dylib before && patch_paths tree/lib/libx.dylib lib/libx.dylib list.txt",
+    );
+    exit(&out, 0, "no patch match");
+    assert_eq!(
+        fs::read(dir.path().join("before")).unwrap(),
+        fs::read(dir.path().join("tree/lib/libx.dylib")).unwrap()
+    );
 }
 
 /// Installs `tree` with the debug Helper into `<root>/Library/PrivilegedHelperTools/<id>/openconnect`
@@ -1457,8 +1656,8 @@ fn assert_only_copy_images(out: &str, copy: &str, name: &str) {
 /// only images under the installed copy, `/usr/lib/` or `/System/`, and never a PKCS#11 module
 /// planted in p11-kit's Homebrew and home module directories (while Homebrew's own openconnect
 /// does load it), for `--version` (the Helper's environment), the probe argv of every protocol
-/// against a local TLS server (array stops at its login form, before TLS), and a password argv
-/// pinned to that server's key until the TLS session is up.
+/// against a local TLS server (array stops at its login form, before TLS), and a password and a
+/// cookie argv pinned to that server's key until the TLS session is up.
 #[test]
 #[ignore = "needs Homebrew openconnect; run with --run-ignored"]
 fn real_homebrew_openconnect_loads_only_the_copy() {
@@ -1651,7 +1850,7 @@ fn real_homebrew_openconnect_loads_only_the_copy() {
         "--external-browser=/usr/bin/false".to_owned(),
         format!("--script={wrapper}"),
         "--".to_owned(),
-        url,
+        url.clone(),
     ]);
     tunnel(&mut c);
     let o = run_until(
@@ -1662,6 +1861,29 @@ fn real_homebrew_openconnect_loads_only_the_copy() {
     assert!(o.contains("Connected to HTTPS on 127.0.0.1"), "{o}");
     assert_only_copy_images(&o, &copy, "password, pinned");
     assert!(!marker.exists(), "the pinned run loaded the planted module");
+
+    // (4) A cookie argv pinned to the server: the TLS session comes up.
+    let mut c = Command::new(&bin);
+    c.args([
+        "--protocol=anyconnect".to_owned(),
+        "--user=ocui-test".to_owned(),
+        "--cookie-on-stdin".to_owned(),
+        "--non-inter".to_owned(),
+        format!("--servercert={pin}"),
+        "--external-browser=/usr/bin/false".to_owned(),
+        format!("--script={wrapper}"),
+        "--".to_owned(),
+        url,
+    ]);
+    tunnel(&mut c);
+    let o = run_until(
+        &mut c,
+        b"webvpn=ocui-test-not-a-secret\n",
+        Some("Connected to HTTPS on 127.0.0.1"),
+    );
+    assert!(o.contains("Connected to HTTPS on 127.0.0.1"), "{o}");
+    assert_only_copy_images(&o, &copy, "cookie, pinned");
+    assert!(!marker.exists(), "the cookie run loaded the planted module");
 
     assert_eq!(
         fs::read(&trust).ok(),
