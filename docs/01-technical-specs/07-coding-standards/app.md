@@ -193,9 +193,9 @@ password in the Makefile or env) and run only by a human or the release job; non
   (owner, permissions, signature where it has one) before use, and run with `Command` and an
   argument list — never through a shell. The Agent runs two: `/usr/bin/osascript` (task 029,
   `platform::helper_install`: pin-checked with `check_pinned_path`, the 3-element argv
-  `ocui_core::helper_setup::admin_argv` builds, an environment of `PATH` only; the only shell is
-  the `/bin/bash` command line inside that AppleScript, whose words after `/bin/bash` (the
-  script path and, for an install, the uid) are single-quoted) and the pinned openconnect copy with
+  `ocui_core::helper_setup::admin_argv` builds, an environment of `PATH` only; the command line `do shell script` hands to
+  `/bin/sh` is `/bin/bash` followed by the single-quoted script path and, for an install, the
+  single-quoted uid) and the pinned openconnect copy with
   `--authenticate` for SSO (task 020, `platform::sso::PinnedLauncher`), after 020's file check
   (`ocui_core::openconnect::check_pinned_path` on the copy's `bin/openconnect` and `bin/`; the
   Helper's manifest check is not run: the Agent runs it as the user), with `PATH` as its only

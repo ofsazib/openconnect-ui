@@ -55,7 +55,7 @@ offers `Install Helper…`; the Profile items that connect are disabled while no
 installed, while the installed one's version differs from the app's, and while an install, update
 or removal runs. `Install Helper…` shows the macOS administrator prompt ("OpenConnect UI
 needs to install its Helper. Updating stops a VPN connection that is up."; Touch ID where macOS
-offers it there, a password always works) and runs the app's
+offers it in that dialog) and runs the app's
 `Contents/Resources/helper/install.sh <your uid>` as root, which installs the files listed below
 (the Helper from `Contents/MacOS/helper`, the openconnect copy from `Contents/Helpers/openconnect`,
 the plist with `--allowed-uid <your uid>`) and starts the job. The install copies these files out of
