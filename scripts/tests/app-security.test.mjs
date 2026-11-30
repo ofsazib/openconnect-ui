@@ -208,10 +208,17 @@ function shims() {
       'if [ "$1" = dir ]; then find . \\( -type f -o -type l \\) -print0 > "$SHIM_FIND"; exit "${SHIM_DIR_EXIT:-0}"; fi\n' +
       'exit "${SHIM_GIT_EXIT:-0}"\n',
   );
-  for (const tool of ['cargo', 'osv-scanner', 'semgrep']) writeFileSync(join(dir, tool), '#!/bin/bash\nexit 0\n');
+  // cargo and osv-scanner log `<tool> <argv>` to SHIM_TOOLS_LOG (task 016: the crates/it lock file).
+  for (const tool of ['cargo', 'osv-scanner']) {
+    writeFileSync(join(dir, tool), `#!/bin/bash\nprintf '%s %s\\n' ${tool} "$*" >> "$SHIM_TOOLS_LOG"\nexit 0\n`);
+  }
+  writeFileSync(join(dir, 'semgrep'), '#!/bin/bash\nexit 0\n');
   for (const f of readdirSync(dir)) chmodSync(join(dir, f), 0o755);
   writeFileSync(log, '');
-  const env = scanEnv({ PATH: `${dir}:${process.env.PATH}`, SHIM_LOG: log, SHIM_FIND: found });
+  const toolsLog = join(dir, 'tools.log');
+  writeFileSync(toolsLog, '');
+  const env = scanEnv({ PATH: `${dir}:${process.env.PATH}`, SHIM_LOG: log, SHIM_FIND: found, SHIM_TOOLS_LOG: toolsLog });
+  const tools = () => readFileSync(toolsLog, 'utf8').split('\n').filter(Boolean);
   const calls = () =>
     readFileSync(log, 'utf8')
       .split('\n')
@@ -226,7 +233,7 @@ function shims() {
       .filter(Boolean)
       .map((p) => p.replace(/^\.\//, ''))
       .sort();
-  return { env, calls, copied };
+  return { env, calls, copied, tools };
 }
 
 // The database paths `run` requires before it starts (empty stand-ins; every scanner is a shim).
@@ -405,4 +412,42 @@ test('run: all scanners pass; gitleaks git argv unchanged, gitleaks dir runs in 
   assert.equal(calls[0].cwd, repo);
   assert.ok(calls[1].cwd.startsWith(join(r.env.TMPDIR, 'ocui-gitleaks.')), calls[1].cwd);
   assertCopyRemoved(r.env);
+});
+
+// ---------------------------------------------------------------------------------------------
+// Task 016: the make it client (crates/it) is its own workspace with its own Cargo.lock; `run`
+// scans that lock file too (plan R2), and the fixture password is allowed by gitleaks only at
+// tests/it/ocserv/it-user.env (plan G7, R8).
+
+test('run: cargo audit, cargo deny and osv-scanner also scan crates/it/Cargo.lock', () => {
+  const repo = tempRepo();
+  fakeDatabases(repo);
+  const s = shims();
+  const r = scan(repo, s.env, 'run');
+  assert.equal(r.code, 0, r.out);
+  assert.deepEqual(s.tools(), [
+    'cargo audit --db .security-db/advisory-db --no-fetch --deny warnings',
+    'cargo audit --db .security-db/advisory-db --no-fetch --deny warnings --file crates/it/Cargo.lock',
+    'cargo deny --locked --offline check',
+    'cargo deny --manifest-path crates/it/Cargo.toml --locked --offline check',
+    'osv-scanner scan source --lockfile Cargo.lock --lockfile crates/it/Cargo.lock --offline-vulnerabilities',
+  ]);
+});
+
+const FIXTURE = readFileSync(join(ROOT, 'tests', 'it', 'ocserv', 'it-user.env'), 'utf8');
+
+test('the make it fixture passes only at tests/it/ocserv/it-user.env', { skip: needGitleaks }, () => {
+  const repo = tempRepo();
+  plant(repo, 'tests/it/ocserv/it-user.env', { content: FIXTURE });
+  const ok = scan(repo);
+  assert.equal(ok.code, 0, ok.out);
+  for (const rel of ['src/it-user.env', 'tests/it/other.env', 'tests/it/ocserv/it-user.env.bak', 'it-user.env']) {
+    const other = tempRepo();
+    plant(other, 'tests/it/ocserv/it-user.env', { content: FIXTURE });
+    plant(other, rel, { content: FIXTURE });
+    const r = scan(other);
+    assert.equal(r.code, 1, `${rel}: ${r.out}`);
+    assert.match(r.out, /RuleID:\s+generic-api-key/, rel);
+    assert.ok(r.out.includes('leaks found: 1'), `${rel}: ${r.out}`);
+  }
 });

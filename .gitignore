@@ -18,6 +18,9 @@
 
 # app: build output, fetched security databases, test evidence (untracked by design), coverage
 /target/
+# crates/it is its own workspace (task 016); scripts/it.sh builds it into /target/it, a plain
+# cargo run inside the folder into this one
+/crates/it/target/
 /.security-db/
 /.test-evidence*
 *.profraw
