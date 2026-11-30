@@ -34,6 +34,7 @@ fn kind(request: &Request) -> &'static str {
         Request::Suspend {} => "Suspend",
         Request::Kick {} => "Kick",
         Request::ProvideOtp { .. } => "ProvideOtp",
+        Request::KillSwitchOff {} => "KillSwitchOff",
     }
 }
 

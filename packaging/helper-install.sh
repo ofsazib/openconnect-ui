@@ -18,8 +18,8 @@
 # Uninstall, after the job is booted out (task 032): <prefix>/sbin/pfctl -a com.apple/250.<id> -F rules
 # (skipped with a warning when that pfctl is missing); <prefix>/sbin/pfctl -X <token> only when the
 # state file holds exactly one `token = "<1-20 digits>"` line and one `boot_id = "<uuid>"` line
-# whose uuid equals `<prefix>/usr/sbin/sysctl -n kern.bootsessionuuid` (else `stale_token` on
-# stderr, nothing released); then the state file is removed, and its directory when empty.
+# whose uuid equals `<prefix>/usr/sbin/sysctl -n kern.bootsessionuuid`, both lower-cased and each
+# a well-formed 8-4-4-4-12 hex UUID (else `stale_token` on stderr, nothing released); then the state file is removed, and its directory when empty.
 # ACLs: every extended ACL entry (an inherited one too) is removed with `chmod -N` from each file
 # install writes (the Helper, the openconnect and vpnc-script copies, the vpnc-wrapper, the plist:
 # on the .new file, before the move) and from
@@ -402,6 +402,16 @@ remove_sock_dir() {
 	fi
 }
 
+# A boot id in the one form the Helper's `BootId::parse` stores: 8-4-4-4-12 hex digits (either case
+# accepted) printed lower-case; empty for every other text. Both sides of the uninstall's boot
+# comparison (the state file's `boot_id` and macOS's upper-case `kern.bootsessionuuid`) go through it.
+canon_boot_id() {
+	local hex='[0-9a-fA-F]'
+	if [[ $1 =~ ^$hex{8}-$hex{4}-$hex{4}-$hex{4}-$hex{12}$ ]]; then
+		printf '%s' "$1" | tr 'A-F' 'a-f'
+	fi
+}
+
 # The kill switch (task 032), run only after unload (the Helper has exited, so it can't load the
 # anchor again): flush the anchor, release a token taken in this boot, delete the state file and
 # its directory when empty.
@@ -418,14 +428,14 @@ release_kill_switch() {
 			if [[ $line =~ ^token\ =\ \"([0-9]{1,20})\"$ ]]; then
 				token=${BASH_REMATCH[1]}
 				tokens=$((tokens + 1))
-			elif [[ $line =~ ^boot_id\ =\ \"([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\"$ ]]; then
-				boot=${BASH_REMATCH[1]}
+			elif [[ $line =~ ^boot_id\ =\ \"(.*)\"$ ]]; then
+				boot=$(canon_boot_id "${BASH_REMATCH[1]}")
 				boots=$((boots + 1))
 			fi
 		done <"$KS_STATE"
 		now=""
 		if [ -x "$SYSCTL" ]; then
-			now=$("$SYSCTL" -n kern.bootsessionuuid 2>/dev/null || true)
+			now=$(canon_boot_id "$("$SYSCTL" -n kern.bootsessionuuid 2>/dev/null || true)")
 		fi
 		if [ $tokens = 1 ] && [ $boots = 1 ] && [ -n "$now" ] && [ "$now" = "$boot" ]; then
 			run "$PFCTL" -X "$token" || echo "helper-install: pfctl -X failed" >&2

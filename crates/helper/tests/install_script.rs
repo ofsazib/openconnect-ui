@@ -2045,47 +2045,84 @@ fn flush_call() -> String {
     format!("pfctl -a com.apple/250.{ID} -F rules")
 }
 
-/// T30 (AC8, F1): bootout comes before the flush; a same-boot token is released; the state file
-/// and its empty directory are gone.
+/// The real Mac's form of [`BOOT`]: `kern.bootsessionuuid` prints upper-case hex.
+const BOOT_UPPER: &str = "0D4A3C4E-8B1F-4C2A-9E3D-5F6A7B8C9D0E";
+
+/// T30 (AC8, F1; sec F3 / review F1): bootout comes before the flush; a same-boot token is
+/// released whatever the case of either side (the Helper writes the file lower-case, macOS
+/// prints upper-case); the state file and its empty directory are gone.
 #[test]
 fn uninstall_flushes_anchor_and_deletes_state() {
-    let env = Env::new();
-    assert_exit(&env.install(As::User), 0);
-    plant_pf_stubs(&env);
-    plant_state(&env, "token = \"123\"", Some(BOOT));
-    env.take_launchctl();
-    let out = env.run(
-        &env.uninstall_args()
-            .iter()
-            .map(String::as_str)
-            .collect::<Vec<_>>(),
-        As::User,
-        &[("STUB_BOOT", BOOT)],
-    );
-    assert_exit(&out, 0);
-    let log = env.take_launchctl();
-    let bootout = log.iter().position(|l| *l == bootout_call()).unwrap();
-    let flush = log.iter().position(|l| *l == flush_call()).unwrap();
-    assert!(bootout < flush, "{log:?}");
-    assert!(log.contains(&"pfctl -X 123".to_owned()), "{log:?}");
-    assert!(
-        log.contains(&"sysctl -n kern.bootsessionuuid".to_owned()),
-        "{log:?}"
-    );
-    assert!(!ks_dir(&env).exists());
+    let rows: [(&str, &str); 4] = [
+        (BOOT, BOOT_UPPER),
+        (BOOT, BOOT),
+        (BOOT, "0d4A3c4E-8b1F-4c2A-9e3D-5f6A7b8C9d0E"),
+        (BOOT_UPPER, BOOT_UPPER),
+    ];
+    for (file_boot, sysctl_out) in rows {
+        let env = Env::new();
+        assert_exit(&env.install(As::User), 0);
+        plant_pf_stubs(&env);
+        plant_state(&env, "token = \"123\"", Some(file_boot));
+        env.take_launchctl();
+        let out = env.run(
+            &env.uninstall_args()
+                .iter()
+                .map(String::as_str)
+                .collect::<Vec<_>>(),
+            As::User,
+            &[("STUB_BOOT", sysctl_out)],
+        );
+        assert_exit(&out, 0);
+        let log = env.take_launchctl();
+        let bootout = log.iter().position(|l| *l == bootout_call()).unwrap();
+        let flush = log.iter().position(|l| *l == flush_call()).unwrap();
+        assert!(bootout < flush, "{sysctl_out}: {log:?}");
+        assert!(
+            log.contains(&"pfctl -X 123".to_owned()),
+            "{file_boot} / {sysctl_out}: {log:?}"
+        );
+        assert!(
+            log.contains(&"sysctl -n kern.bootsessionuuid".to_owned()),
+            "{log:?}"
+        );
+        assert!(!stderr(&out).contains("stale_token"), "{sysctl_out}");
+        assert!(!ks_dir(&env).exists());
+    }
 }
 
-/// T30 (F9): no `-X` (and `stale_token`) for another boot, a missing `boot_id`, a token that is
-/// not 1–20 digits or a missing token; a directory holding another file is kept.
+/// T30 (F9; sec F3): no `-X` (and `stale_token`) for another boot (either case), a missing,
+/// empty or malformed `boot_id`, a sysctl output that is empty or not exactly one UUID, a token
+/// that is not 1–20 digits or a missing token; a directory holding another file is kept.
 #[test]
 fn uninstall_releases_only_a_well_formed_token() {
-    let rows: [(&str, Option<&str>, &str); 5] = [
+    let rows: [(&str, Option<&str>, &str); 13] = [
         (
             "token = \"123\"",
             Some("11111111-2222-4333-8444-555555555555"),
             BOOT,
         ),
+        (
+            "token = \"123\"",
+            Some("11111111-2222-4333-8444-555555555555"),
+            BOOT_UPPER,
+        ),
         ("token = \"123\"", None, BOOT),
+        ("token = \"123\"", Some(""), BOOT),
+        ("token = \"123\"", Some("not-a-uuid"), BOOT),
+        ("token = \"123\"", Some(&BOOT[..35]), BOOT),
+        ("token = \"123\"", Some(BOOT), ""),
+        ("token = \"123\"", Some(BOOT), "not-a-uuid"),
+        (
+            "token = \"123\"",
+            Some(BOOT),
+            "0D4A3C4E-8B1F-4C2A-9E3D-5F6A7B8C9D0E x",
+        ),
+        (
+            "token = \"123\"",
+            Some(BOOT),
+            "0D4A3C4E8B1F4C2A9E3D5F6A7B8C9D0E",
+        ),
         ("token = \"1;2\"", Some(BOOT), BOOT),
         ("x = 1", Some(BOOT), BOOT),
         ("token = \"123\"\ntoken = \"456\"", Some(BOOT), BOOT),
@@ -2107,13 +2144,14 @@ fn uninstall_releases_only_a_well_formed_token() {
         );
         assert_exit(&out, 0);
         let log = env.take_launchctl();
-        assert!(log.contains(&flush_call()), "{token}: {log:?}");
+        let row = format!("{token} / {boot:?} / {current}");
+        assert!(log.contains(&flush_call()), "{row}: {log:?}");
         assert!(
             !log.iter().any(|l| l.starts_with("pfctl -X")),
-            "{token}: {log:?}"
+            "{row}: {log:?}"
         );
-        assert!(stderr(&out).contains("stale_token"), "{token}");
-        assert!(!ks_dir(&env).join("killswitch.toml").exists(), "{token}");
+        assert!(stderr(&out).contains("stale_token"), "{row}");
+        assert!(!ks_dir(&env).join("killswitch.toml").exists(), "{row}");
         assert_eq!(fs::read(ks_dir(&env).join("helper.toml")).unwrap(), b"keep");
     }
 }

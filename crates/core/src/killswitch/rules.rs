@@ -6,10 +6,14 @@
 //! 1. `pass quick on lo0 all`
 //! 2. `pass quick on { utun0 … utun63 } all`
 //! 3. per gateway: TCP out to it on the Profile's port; UDP out to it on any port (DTLS)
-//! 4. DHCP (UDP 68 → 67 and 67 → 68); 4b. `ICMPv6` router and neighbour solicitation and
-//!    advertisement at link scope; 4c. `DHCPv6` (UDP 546 → 547 and 547 → 546)
-//! 5. with `allow_lan`: per local subnet `pass out … to <net>` and `pass in … from <net>`, then
-//!    multicast `224.0.0.0/4` and `ff02::/16` both ways
+//! 4. DHCP: out UDP 68 → `255.255.255.255` port 67 only, and in UDP 67 → 68 (no state);
+//!    4b. `ICMPv6` router and neighbour solicitation and advertisement at link scope;
+//!    4c. `DHCPv6`: out UDP `fe80::/10` port 546 → `ff02::1:2` port 547 only, and in UDP
+//!    `fe80::/10` port 547 → `fe80::/10` port 546 (no state). No DHCP line passes a packet out
+//!    to a unicast address: a unicast DHCP renewal passes only through a line-5 subnet rule.
+//! 5. with `allow_lan`: per local subnet (private or link-local only, see `addr`)
+//!    `pass out … to <net>` and `pass in … from <net>`, then multicast `224.0.0.0/4` and
+//!    `ff02::/16` both ways
 //! 6. `block drop quick all`
 //!
 //! Safe mode (a tampered or unreadable state file) has lines 1, 2, 4, 4b, 4c and 6 only.
@@ -56,6 +60,15 @@ impl std::fmt::Debug for Rules {
 
 const NDP_TYPES: &str = "icmp6-type { routersol routeradv neighbrsol neighbradv } no state";
 
+/// DHCP client → server by broadcast only; server → client inbound only, creating no state.
+const DHCP4: &str = "pass out quick inet proto udp from any port 68 to 255.255.255.255 port 67 no state\n\
+pass in quick inet proto udp from any port 67 to any port 68 no state\n";
+
+/// `DHCPv6` client → All DHCP Relay Agents and Servers (link scope) only; replies inbound only,
+/// link-local to link-local, creating no state.
+const DHCP6: &str = "pass out quick inet6 proto udp from fe80::/10 port 546 to ff02::1:2 port 547 no state\n\
+pass in quick inet6 proto udp from fe80::/10 port 547 to fe80::/10 port 546 no state\n";
+
 fn af(addr: IpAddr) -> &'static str {
     if addr.is_ipv4() { "inet" } else { "inet6" }
 }
@@ -84,8 +97,7 @@ pub fn build(input: &RuleInput) -> Rules {
             );
         }
     }
-    out.push_str("pass quick inet proto udp from any port 68 to any port 67 keep state\n");
-    out.push_str("pass quick inet proto udp from any port 67 to any port 68 keep state\n");
+    out.push_str(DHCP4);
     let _ = writeln!(
         out,
         "pass quick inet6 proto icmp6 from fe80::/10 to any {NDP_TYPES}"
@@ -94,8 +106,7 @@ pub fn build(input: &RuleInput) -> Rules {
         out,
         "pass quick inet6 proto icmp6 from any to {{ fe80::/10 ff02::/16 }} {NDP_TYPES}"
     );
-    out.push_str("pass quick inet6 proto udp from any port 546 to any port 547 keep state\n");
-    out.push_str("pass quick inet6 proto udp from any port 547 to any port 546 keep state\n");
+    out.push_str(DHCP6);
     if let RuleInput::Armed {
         lan: Some(nets), ..
     } = input
@@ -132,12 +143,12 @@ mod tests {
     }
 
     const HEAD: &str = "pass quick on lo0 all\n";
-    const DHCP_NDP: &str = "pass quick inet proto udp from any port 68 to any port 67 keep state\n\
-pass quick inet proto udp from any port 67 to any port 68 keep state\n\
+    const DHCP_NDP: &str = "pass out quick inet proto udp from any port 68 to 255.255.255.255 port 67 no state\n\
+pass in quick inet proto udp from any port 67 to any port 68 no state\n\
 pass quick inet6 proto icmp6 from fe80::/10 to any icmp6-type { routersol routeradv neighbrsol neighbradv } no state\n\
 pass quick inet6 proto icmp6 from any to { fe80::/10 ff02::/16 } icmp6-type { routersol routeradv neighbrsol neighbradv } no state\n\
-pass quick inet6 proto udp from any port 546 to any port 547 keep state\n\
-pass quick inet6 proto udp from any port 547 to any port 546 keep state\n";
+pass out quick inet6 proto udp from fe80::/10 port 546 to ff02::1:2 port 547 no state\n\
+pass in quick inet6 proto udp from fe80::/10 port 547 to fe80::/10 port 546 no state\n";
     const MCAST: &str = "pass out quick inet from any to 224.0.0.0/4 keep state\n\
 pass in quick inet from any to 224.0.0.0/4 keep state\n\
 pass out quick inet6 from any to ff02::/16 keep state\n\
@@ -212,13 +223,54 @@ pass in quick inet6 from fd00::/64 to any keep state\n";
         }
     }
 
+    /// T1 (sec F2): in every input, each DHCP / `DHCPv6` line is directional and keeps no
+    /// state; an outbound one passes only to `255.255.255.255` port 67 or `ff02::1:2` port 547,
+    /// never to `any`.
+    #[test]
+    fn dhcp_lines_never_pass_out_to_any() {
+        let lan = LanNet::from_iface(ip("192.168.1.37"), ip("255.255.255.0")).unwrap();
+        let inputs = [
+            RuleInput::Safe,
+            armed(&["203.0.113.7"], 443, None),
+            armed(&["203.0.113.7", "2001:db8::7"], 443, Some(vec![lan])),
+            armed(&["203.0.113.7"], 443, Some(vec![])),
+        ];
+        let ports = ["port 67", "port 68", "port 546", "port 547"];
+        for input in inputs {
+            let r = build(&input);
+            let dhcp: Vec<&str> = r
+                .as_str()
+                .lines()
+                .filter(|l| ports.iter().any(|p| l.contains(p)))
+                .collect();
+            assert_eq!(dhcp.len(), 4, "{input:?}");
+            for line in dhcp {
+                assert!(
+                    line.starts_with("pass out ") || line.starts_with("pass in "),
+                    "{line}"
+                );
+                assert!(line.ends_with(" no state"), "{line}");
+                if line.starts_with("pass out ") {
+                    assert!(!line.contains(" to any"), "{line}");
+                    assert!(
+                        line.contains(" to 255.255.255.255 port 67 ")
+                            || line.contains(" to ff02::1:2 port 547 "),
+                        "{line}"
+                    );
+                }
+            }
+        }
+    }
+
     /// P3: no LAN rule passes all egress (`pass out … from <lan>`).
     #[test]
     fn lan_rules_never_pass_out_from_the_lan() {
         let lan = LanNet::from_iface(ip("192.168.1.37"), ip("255.255.255.0")).unwrap();
         let r = build(&armed(&["203.0.113.7"], 443, Some(vec![lan])));
+        let dhcp6_out = super::DHCP6.lines().next().unwrap();
         for line in r.as_str().lines().filter(|l| l.starts_with("pass out")) {
-            assert!(line.contains("from any"), "{line}");
+            assert!(line.contains("from any") || line == dhcp6_out, "{line}");
+            assert!(!line.contains("from 192.168.1.0/24"), "{line}");
         }
     }
 

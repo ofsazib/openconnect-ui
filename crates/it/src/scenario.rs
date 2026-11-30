@@ -296,6 +296,7 @@ pub async fn run(body: impl AsyncFnOnce(&mut Ctx) -> Outcome) -> Outcome {
     {
         Reply::Status {
             state: TunnelState::Idle {},
+            ..
         } => {}
         other => {
             return fail(format!(

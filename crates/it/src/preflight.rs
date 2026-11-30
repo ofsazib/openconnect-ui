@@ -57,6 +57,8 @@ pub fn verdict(result: Result<Reply, ItError>) -> Verdict {
             | Reply::Suspended { .. }
             | Reply::Kicked {}
             | Reply::OtpRequested { .. }
+            | Reply::KillSwitchCleared {}
+            | Reply::KillSwitchChanged { .. }
             | Reply::Refused { .. }
             | Reply::Error { .. },
         )
@@ -146,6 +148,13 @@ mod tests {
             (
                 Ok(Reply::StateChanged {
                     state: TunnelState::Idle {},
+                }),
+                5,
+            ),
+            (Ok(Reply::KillSwitchCleared {}), 5),
+            (
+                Ok(Reply::KillSwitchChanged {
+                    kill_switch: ocui_core::killswitch::KillSwitchStatus::Active,
                 }),
                 5,
             ),

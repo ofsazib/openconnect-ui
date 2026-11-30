@@ -4,9 +4,11 @@
 //!
 //! Gateway allow-list (closed): after an IPv4-mapped IPv6 address is turned into its IPv4
 //! address, an IPv4 address that is not unspecified, broadcast or multicast, or an IPv6
-//! address that is not unspecified or multicast. LAN allow-list (closed): an IPv4 network of
-//! prefix 8 to 32 or an IPv6 network of prefix 16 to 128 whose netmask is contiguous and whose
-//! network address is not multicast; the host bits are cleared.
+//! address that is not unspecified or multicast. LAN allow-list (closed): a network whose
+//! netmask is contiguous and that lies wholly inside one of [`LAN_RANGES_V4`] (`10.0.0.0/8`,
+//! `172.16.0.0/12`, `192.168.0.0/16`, `169.254.0.0/16`) or [`LAN_RANGES_V6`] (`fe80::/10`,
+//! `fc00::/7`, prefix 16 or longer); every other network is refused, a public-address LAN
+//! included. The host bits are cleared.
 
 use std::fmt;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
@@ -153,24 +155,30 @@ impl LanNet {
             (IpAddr::V4(a), IpAddr::V4(m)) => {
                 let mask = u32::from(m);
                 let prefix = contiguous_prefix_u32(mask).ok_or(AddrRefusal::LanNet)?;
-                let net = Ipv4Addr::from(u32::from(a) & mask);
-                if !(8..=32).contains(&prefix) || net.is_multicast() {
+                let net = u32::from(a) & mask;
+                let inside = LAN_RANGES_V4.iter().any(|&(base, len)| {
+                    prefix >= len && net & prefix_mask_u32(len) == u32::from(base)
+                });
+                if !inside {
                     return Err(AddrRefusal::LanNet);
                 }
                 Ok(Self {
-                    addr: IpAddr::V4(net),
+                    addr: IpAddr::V4(Ipv4Addr::from(net)),
                     prefix,
                 })
             }
             (IpAddr::V6(a), IpAddr::V6(m)) => {
                 let mask = u128::from(m);
                 let prefix = contiguous_prefix_u128(mask).ok_or(AddrRefusal::LanNet)?;
-                let net = Ipv6Addr::from(u128::from(a) & mask);
-                if !(16..=128).contains(&prefix) || net.is_multicast() {
+                let net = u128::from(a) & mask;
+                let inside = LAN_RANGES_V6.iter().any(|&(base, len)| {
+                    prefix >= len && net & prefix_mask_u128(len) == u128::from(base)
+                });
+                if prefix < MIN_LAN_PREFIX_V6 || !inside {
                     return Err(AddrRefusal::LanNet);
                 }
                 Ok(Self {
-                    addr: IpAddr::V6(net),
+                    addr: IpAddr::V6(Ipv6Addr::from(net)),
                     prefix,
                 })
             }
@@ -195,6 +203,37 @@ impl fmt::Debug for LanNet {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let family = if self.addr.is_ipv4() { "v4" } else { "v6" };
         write!(f, "LanNet({family}/{})", self.prefix)
+    }
+}
+
+/// The IPv4 ranges a local subnet must lie inside (closed list): RFC 1918 and link-local.
+pub const LAN_RANGES_V4: [(Ipv4Addr, u8); 4] = [
+    (Ipv4Addr::new(10, 0, 0, 0), 8),
+    (Ipv4Addr::new(172, 16, 0, 0), 12),
+    (Ipv4Addr::new(192, 168, 0, 0), 16),
+    (Ipv4Addr::new(169, 254, 0, 0), 16),
+];
+
+/// The IPv6 ranges a local subnet must lie inside (closed list): link-local and unique local.
+pub const LAN_RANGES_V6: [(Ipv6Addr, u8); 2] = [
+    (Ipv6Addr::new(0xfe80, 0, 0, 0, 0, 0, 0, 0), 10),
+    (Ipv6Addr::new(0xfc00, 0, 0, 0, 0, 0, 0, 0), 7),
+];
+
+/// The shortest IPv6 local-subnet prefix allowed.
+const MIN_LAN_PREFIX_V6: u8 = 16;
+
+/// The mask of a `len`-bit prefix (`len` ≤ 32).
+const fn prefix_mask_u32(len: u8) -> u32 {
+    if len == 0 { 0 } else { u32::MAX << (32 - len) }
+}
+
+/// The mask of a `len`-bit prefix (`len` ≤ 128).
+const fn prefix_mask_u128(len: u8) -> u128 {
+    if len == 0 {
+        0
+    } else {
+        u128::MAX << (128 - len)
     }
 }
 
@@ -368,34 +407,94 @@ mod tests {
         }
     }
 
-    /// T4: the LAN allow-list, both sides.
+    /// T4 (sec F1): the LAN allow-list, both sides: only networks wholly inside the closed
+    /// private / link-local ranges pass; the reviewer's public shapes and every range edge are
+    /// refused.
     #[test]
     fn lan_net_allow_list() {
         let net = |a: &str, m: &str| LanNet::from_iface(ip(a), ip(m));
         for (a, m) in [
+            // reviewer probes (public LANs)
+            ("8.8.4.4", "255.0.0.0"),
+            ("17.1.2.3", "255.0.0.0"),
+            ("1.1.1.2", "255.255.255.0"),
+            ("2001:4860::5", "ffff::"),
+            ("2a00:1450::1", "ffff:ffff::"),
+            ("::ffff:1.2.3.4", "ffff::"),
+            // IPv4 range edges and other classes
             ("0.0.0.0", "0.0.0.0"),
             ("10.0.0.0", "254.0.0.0"),
-            ("::", "::"),
-            ("2001::", "fffe::"),
+            ("11.0.0.1", "255.0.0.0"),
+            ("9.255.255.255", "255.0.0.0"),
+            ("172.15.255.1", "255.255.255.0"),
+            ("172.32.0.1", "255.255.255.0"),
+            ("172.16.0.1", "255.224.0.0"),
+            ("192.169.0.1", "255.255.255.0"),
+            ("192.167.255.1", "255.255.255.0"),
+            ("192.168.0.1", "255.254.0.0"),
+            ("169.255.0.1", "255.255.255.0"),
+            ("169.254.0.1", "255.254.0.0"),
+            ("100.64.0.1", "255.192.0.0"),
+            ("127.0.0.1", "255.0.0.0"),
+            ("203.0.113.7", "255.255.255.255"),
             ("224.0.0.5", "255.255.255.0"),
+            ("255.255.255.255", "255.255.255.255"),
             ("10.0.0.1", "255.0.255.0"),
             ("10.0.0.1", "ffff:ffff::"),
+            // IPv6 range edges and other classes
+            ("::", "::"),
+            ("::1", "ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff"),
+            ("2001::", "fffe::"),
+            ("2001:db8::5", "ffff::"),
+            ("2001:db8::1", "ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff"),
+            ("64:ff9b::1", "ffff:ffff:ffff:ffff:ffff:ffff::"),
+            ("fec0::1", "ffff:ffff:ffff:ffff::"),
+            ("fe00::1", "ffff:ffff:ffff:ffff::"),
+            ("fbff::1", "ffff:ffff:ffff:ffff::"),
+            ("fd00::1", "fffe::"),
+            ("fe80::1", "ffc0::"),
             ("ff02::1", "ffff:ffff:ffff:ffff::"),
+            ("fd00::1", "ffff:ff00:ffff::"),
+            ("fe80::1", "255.255.255.0"),
         ] {
             assert_eq!(net(a, m), Err(AddrRefusal::LanNet), "{a}/{m}");
         }
-        let ok = net("10.1.2.3", "255.0.0.0").unwrap();
-        assert_eq!((ok.addr(), ok.prefix()), (ip("10.0.0.0"), 8));
-        let ok = net("2001:db8::5", "ffff::").unwrap();
-        assert_eq!((ok.addr(), ok.prefix()), (ip("2001::"), 16));
-        let ok = net("192.168.1.37", "255.255.255.0").unwrap();
-        assert_eq!((ok.addr(), ok.prefix()), (ip("192.168.1.0"), 24));
-        let ok = net("192.168.1.37", "255.255.255.255").unwrap();
-        assert_eq!((ok.addr(), ok.prefix()), (ip("192.168.1.37"), 32));
-        let ok = net("fe80::1", "ffff:ffff:ffff:ffff::").unwrap();
-        assert_eq!((ok.addr(), ok.prefix()), (ip("fe80::"), 64));
-        let ok = net("2001:db8::1", "ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff").unwrap();
-        assert_eq!(ok.prefix(), 128);
+        for (a, m, want, prefix) in [
+            ("10.1.2.3", "255.0.0.0", "10.0.0.0", 8),
+            ("10.255.255.254", "255.255.255.252", "10.255.255.252", 30),
+            ("172.16.0.1", "255.240.0.0", "172.16.0.0", 12),
+            ("172.31.255.1", "255.255.255.0", "172.31.255.0", 24),
+            ("192.168.1.37", "255.255.0.0", "192.168.0.0", 16),
+            ("192.168.1.37", "255.255.255.0", "192.168.1.0", 24),
+            ("192.168.1.37", "255.255.255.255", "192.168.1.37", 32),
+            ("169.254.7.9", "255.255.0.0", "169.254.0.0", 16),
+            ("fe80::1", "ffff:ffff:ffff:ffff::", "fe80::", 64),
+            ("febf::1", "ffff:ffff:ffff:ffff::", "febf::", 64),
+            ("fc00::1", "ffff:ffff:ffff:ffff::", "fc00::", 64),
+            ("fdff::1", "ffff::", "fdff::", 16),
+            (
+                "fd12:3456::1",
+                "ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff",
+                "fd12:3456::1",
+                128,
+            ),
+        ] {
+            let ok = net(a, m).unwrap_or_else(|e| panic!("{a}/{m}: {e}"));
+            assert_eq!((ok.addr(), ok.prefix()), (ip(want), prefix), "{a}/{m}");
+        }
+    }
+
+    /// T4 (sec F1): the reviewer's public shapes reach no rule through `lan_set`.
+    #[test]
+    fn lan_set_drops_public_networks() {
+        let out = lan_set([
+            (ip("8.8.4.4"), ip("255.0.0.0")),
+            (ip("2001:4860::5"), ip("ffff::")),
+            (ip("::ffff:1.2.3.4"), ip("ffff::")),
+            (ip("192.168.1.5"), ip("255.255.255.0")),
+        ]);
+        assert_eq!(out.len(), 1);
+        assert_eq!((out[0].addr(), out[0].prefix()), (ip("192.168.1.0"), 24));
     }
 
     #[test]

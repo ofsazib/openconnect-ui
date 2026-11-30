@@ -4,7 +4,7 @@ use ocui_core::killswitch::{ArmHost, ArmRequest, KillSwitchError, KillSwitchStat
 use ocui_core::profile::ProfileId;
 use ocui_test_support::fake_pf::FakePf;
 
-use super::{KillSwitchConfig, spawn};
+use super::{KillSwitchConfig, spawn, spawn_with};
 
 fn me() -> u32 {
     nix::unistd::geteuid().as_raw()
@@ -94,5 +94,50 @@ async fn unavailable_config_runs_no_pfctl() {
     assert_eq!(h.clear().await.unwrap(), Ok(()));
     assert_eq!(h.disarm().await.unwrap(), Ok(()));
     h.reload();
+    assert_eq!(*h.status_rx().borrow(), KillSwitchStatus::Inactive);
+}
+
+/// Sec note (round 2): a worker thread that fails to start reports `Degraded` while a state
+/// file (an armed record or a tampered one) is there and `Inactive` without one; every job
+/// then fails (no program runs) and `restore` returns.
+#[tokio::test]
+async fn failed_worker_start_reports_the_state_file() {
+    let refuse = |_run: Box<dyn FnOnce() + Send>| Err(std::io::Error::other("no thread"));
+
+    // an armed record left by an earlier worker
+    let fake = FakePf::new();
+    {
+        let h = spawn(&config(&fake));
+        h.arm(req()).await.unwrap().unwrap();
+    }
+    assert!(fake.state_file().exists());
+    let before = pf_lines(&fake);
+    let h = spawn_with(&config(&fake), refuse);
+    h.restore().await;
+    assert_eq!(*h.status_rx().borrow(), KillSwitchStatus::Degraded);
+    assert!(h.arm(req()).await.is_err());
+    assert!(h.clear().await.is_err());
+    assert!(h.disarm().await.is_err());
+    h.reload();
+    assert_eq!(*h.status_rx().borrow(), KillSwitchStatus::Degraded);
+    assert_eq!(pf_lines(&fake), before);
+
+    // a tampered file
+    std::fs::write(fake.state_file(), "x = 1\n").unwrap();
+    let h = spawn_with(&config(&fake), refuse);
+    assert_eq!(*h.status_rx().borrow(), KillSwitchStatus::Degraded);
+
+    // no file
+    let fake = FakePf::new();
+    let h = spawn_with(&config(&fake), refuse);
+    h.restore().await;
+    assert_eq!(*h.status_rx().borrow(), KillSwitchStatus::Inactive);
+    assert!(h.arm(req()).await.is_err());
+    assert_eq!(pf_lines(&fake), Vec::<String>::new());
+
+    // the `Unavailable` config never starts a thread, so `start` is not called
+    let h = spawn_with(&KillSwitchConfig::Unavailable, |_| {
+        panic!("Unavailable started a thread")
+    });
     assert_eq!(*h.status_rx().borrow(), KillSwitchStatus::Inactive);
 }

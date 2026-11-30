@@ -14,14 +14,17 @@
 //! budget) and `Unavailable` (a
 //! Helper not running as root without the test flag): there `Arm` fails with
 //! `KillSwitchError::Unavailable`, the other jobs do nothing, no program is run and no worker
-//! thread is started (the handle answers each job itself).
+//! thread is started (the handle answers each job itself). A worker thread that fails to start
+//! leaves a handle whose jobs all fail and whose status is `Degraded` when a state file (or a
+//! refused state directory) is there, else `Inactive` (`spawn_with`).
 
 use std::path::PathBuf;
 use std::sync::mpsc as std_mpsc;
 use std::thread;
 
 use ocui_core::killswitch::{
-    ArmOutcome, ArmRequest, Controller, KillSwitchError, KillSwitchStatus, PFCTL, SYSCTL,
+    ArmOutcome, ArmRequest, Controller, KillSwitchError, KillSwitchStatus, PFCTL, PfOps, SYSCTL,
+    StateRead,
 };
 use tokio::sync::{oneshot, watch};
 
@@ -176,6 +179,23 @@ impl KillSwitchHandle {
 /// Starts the worker thread for `config`.
 #[must_use]
 pub fn spawn(config: &KillSwitchConfig) -> KillSwitchHandle {
+    spawn_with(config, |run| {
+        thread::Builder::new()
+            .name("ocui-killswitch".into())
+            .spawn(run)
+            .map(drop)
+    })
+}
+
+/// [`spawn`] with the thread start as a parameter. When `start` fails no job ever runs (each
+/// reply sender is dropped, so `arm`, `clear` and `disarm` receivers get an error and `restore`
+/// returns at once), and the status is fixed at what the state file says: `Inactive` when there
+/// is no file, `Degraded` for every other read (a record, a tampered file or a refused
+/// directory: rules may be up, or meant to be, and nothing can restore or clear them).
+fn spawn_with(
+    config: &KillSwitchConfig,
+    start: impl FnOnce(Box<dyn FnOnce() + Send>) -> std::io::Result<()>,
+) -> KillSwitchHandle {
     let (status_tx, status) = watch::channel(KillSwitchStatus::Inactive);
     let Some(ops) = config.ops() else {
         // `Unavailable`: no worker; the handle answers every job itself and the status stays
@@ -185,17 +205,26 @@ pub fn spawn(config: &KillSwitchConfig) -> KillSwitchHandle {
     };
     let (tx, rx) = std_mpsc::channel::<Job>();
     let budget = config.budget();
-    let spawned = thread::Builder::new()
-        .name("ocui-killswitch".into())
-        .spawn(move || {
-            worker(
-                Some(Controller::new(ops).with_budget(budget)),
-                &rx,
-                &status_tx,
-            );
-        });
+    let spawned = start(Box::new(move || {
+        worker(
+            Some(Controller::new(ops).with_budget(budget)),
+            &rx,
+            &status_tx,
+        );
+    }));
     if let Err(e) = spawned {
         tracing::error!(event = "killswitch_thread_failed", kind = ?e.kind());
+        let on_file = match config.ops().map(|mut o| o.read_state()) {
+            Some(StateRead::Absent) | None => KillSwitchStatus::Inactive,
+            Some(StateRead::Valid(_) | StateRead::Tampered | StateRead::DirRefused) => {
+                KillSwitchStatus::Degraded
+            }
+        };
+        let status = watch::channel(on_file).1;
+        return KillSwitchHandle {
+            tx: Some(tx),
+            status,
+        };
     }
     KillSwitchHandle {
         tx: Some(tx),
