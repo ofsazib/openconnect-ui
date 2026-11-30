@@ -564,6 +564,9 @@ impl Controller {
             control_replies: None,
             control_socket: None,
             watches: Vec::new(),
+            // Display only (task 036): the path becomes the Settings row's `ln -s` text, and only
+            // when every byte is in `ln_command`'s allow-list; nothing is opened, run or trusted.
+            // nosemgrep: rust.lang.security.current-exe.current-exe
             cli_command: std::env::current_exe()
                 .ok()
                 .and_then(|exe| ocui_core::control::install::ln_command(&exe)),
