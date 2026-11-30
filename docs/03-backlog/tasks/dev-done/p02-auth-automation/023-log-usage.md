@@ -13,4 +13,4 @@ pr:
 | 2     | task-implementer | Opus  | fix (fresh)                 | green                                 | 148,123   | 67        | 19m 22s  |
 | 2     | task-implementer | Opus  | fix post-merge (resumed)    | green                                 | 14,265    | 14        | 4m 18s   |
 | 2     | task-reviewer    | Opus  | normal                      | PASS                                  | 116,878   | 39        | 8m 32s   |
-| Total |                  |       |                             | slowest: 1 task-implementer build 44m | 1,411,092 | 570       | 145m     |
+| Total |                  |       |                             | slowest: 1 task-implementer build 44m | 1,411,092 | 510       | 145m     |
