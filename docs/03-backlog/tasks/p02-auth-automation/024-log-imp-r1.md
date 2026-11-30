@@ -67,3 +67,26 @@
 | The debounce runs before the recording check (D8); a press while recording is recorded as the stored shortcut | reviewer |
 | Quit-waiting rows of PF1 are built with a busy Tunnel only (a Quit wait needs one); `Idle` + Quit wait is not reachable | reviewer (T11f) |
 | Task doc §8 Known limits should also gain the font note: "The Settings field writes modifiers as words (`Ctrl+Opt+Cmd+V`): egui's bundled font has no ⌃ ⌥ ⇧ ⌘ glyphs." | orchestrator (doc fix) |
+
+## Round 1, addendum (coordinator: security run, known failures)
+
+| command | exit | SHA |
+| --- | --- | --- |
+| `make security-db` | 0 | 6fb60b5 (code unchanged since d71d344) |
+| `make security` | 2: only `gitleaks (commits)` failed = known (KF-015); gitleaks working tree, cargo audit (both lockfiles), cargo deny, osv-scanner and semgrep passed | 6fb60b5 |
+| `git branch -a --contains bd573f6 / 16d8f7b / 1dbdc1a`; `git merge-base --is-ancestor <c> HEAD` | 0 | each is on `task/030-…` only; none is in this branch's history |
+| `cargo nextest run --workspace -E 'package(agent) & test(/platform::sso::tests::/)'` | 0 (4/4) | 6fb60b5 |
+| `cargo nextest run -p agent --test profiles_startup` in a scratch worktree at `origin/dev` bfc9f99 | 100: `agent_start_logs_profile_load_failure_without_values` fails there too → new row KF-016 | bfc9f99 |
+| `node scripts/claims-scan.mjs` | 0 (code/doc lines as in _Notes_; the rest are task-log lines) | 6fb60b5 |
+
+| not run / known | why |
+| --- | --- |
+| `make test` | on the quick run level's never-run list |
+| `boundaries::core_has_no_os_or_runtime_dependency` | known (KF-003) |
+| `profiles::tests::menu_profiles_outcomes` | known (KF-005) |
+| `profiles_startup::agent_start_logs_profile_load_failure_without_values` | known (KF-016, added in this commit) |
+| `platform::sso::tests::*` (4) | pass when run with `--workspace` (it builds `fake-openconnect`); not failures |
+
+| note | for |
+| --- | --- |
+| Task doc §8 Known limit 12: "The Settings field writes the shortcut with words for the modifiers (`Ctrl+Opt+Cmd+V`) and the refusal texts name Command, Option, Control and Shift: egui's bundled font has no ⌃ ⌥ ⇧ ⌘ glyphs. VoiceOver reads the words (`Control Option Command V`); the menu's key-equivalent hint, drawn by AppKit, shows the symbols." | orchestrator |
