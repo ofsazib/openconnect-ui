@@ -5,7 +5,10 @@
 //! first boots out every job of that prefix whose `<pid>` is no longer running (a test process
 //! killed with SIGKILL leaves its job until then).
 
-#![allow(clippy::panic, reason = "test support: a failed setup is a failed test")]
+#![allow(
+    clippy::panic,
+    reason = "test support: a failed setup is a failed test"
+)]
 
 use std::ffi::OsStr;
 use std::fmt::Write as _;
@@ -113,12 +116,12 @@ impl LaunchdJob {
         let domain = domain();
         sweep(&domain, bundle_id);
         let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("temp dir: {e}"));
-        let mut argv = format!("<string>{}</string>", xml(&program.to_string_lossy()));
-        for a in args {
+        let mut program_args = format!("<string>{}</string>", xml(&program.to_string_lossy()));
+        for arg in args {
             let _ = write!(
-                argv,
+                program_args,
                 "<string>{}</string>",
-                xml(&a.as_ref().to_string_lossy())
+                xml(&arg.as_ref().to_string_lossy())
             );
         }
         let mut env = String::new();
@@ -134,7 +137,7 @@ impl LaunchdJob {
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
 <key>Label</key><string>{label}</string>
-<key>ProgramArguments</key><array>{argv}</array>
+<key>ProgramArguments</key><array>{program_args}</array>
 <key>MachServices</key><dict><key>{label}</key><true/></dict>
 <key>StandardOutPath</key><string>{out}</string>
 <key>StandardErrorPath</key><string>{err}</string>
@@ -177,12 +180,12 @@ impl LaunchdJob {
             .any(|l| l.trim() == "state = running")
     }
 
-    /// Waits up to `wait` for [`is_running`](Self::is_running) to be `want`.
+    /// Waits up to `limit` for [`is_running`](Self::is_running) to be `running`.
     #[must_use]
-    pub fn wait_running(&self, want: bool, wait: Duration) -> bool {
-        let end = Instant::now() + wait;
+    pub fn wait_running(&self, running: bool, limit: Duration) -> bool {
+        let end = Instant::now() + limit;
         loop {
-            if self.is_running() == want {
+            if self.is_running() == running {
                 return true;
             }
             if Instant::now() > end {
@@ -193,6 +196,9 @@ impl LaunchdJob {
     }
 
     /// `launchctl kickstart -k`: kills the running process and starts it again.
+    ///
+    /// # Panics
+    /// When `launchctl kickstart` fails.
     pub fn kickstart_kill(&self) {
         let out = launchctl(&["kickstart", "-k", &self.target()]);
         assert!(

@@ -33,15 +33,18 @@
 
 use std::ffi::{CString, c_char, c_int, c_void};
 use std::io::Write as _;
+use std::sync::Mutex;
 use std::sync::mpsc;
-use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use block2::{Block, RcBlock};
 
 type XpcObj = *mut c_void;
 
-#[allow(unsafe_code, reason = "libxpc / libc declarations of the dev-only probe (ADR 0012)")]
+#[allow(
+    unsafe_code,
+    reason = "libxpc / libc declarations of the dev-only probe (ADR 0012)"
+)]
 unsafe extern "C" {
     static _xpc_type_dictionary: u8;
     static _xpc_type_data: u8;
@@ -104,7 +107,7 @@ struct Conn {
 }
 
 #[allow(unsafe_code, reason = "dev-only probe: libxpc client (ADR 0012)")]
-fn connect(service: &str) -> Arc<Conn> {
+fn connect(service: &str) -> Conn {
     let name = CString::new(service).unwrap_or_default();
     let (tx, rx) = mpsc::channel();
     let tx = Mutex::new(tx);
@@ -158,16 +161,19 @@ fn connect(service: &str) -> Arc<Conn> {
         xpc_connection_resume(c);
         c
     };
-    Arc::new(Conn {
+    Conn {
         ptr,
         rx: Mutex::new(rx),
-    })
+    }
 }
 
 impl Conn {
     #[allow(unsafe_code, reason = "dev-only probe: libxpc send (ADR 0012)")]
     fn send_json(&self, json: &str) {
-        let mut frame = u32::try_from(json.len()).unwrap_or(0).to_be_bytes().to_vec();
+        let mut frame = u32::try_from(json.len())
+            .unwrap_or(0)
+            .to_be_bytes()
+            .to_vec();
         frame.extend_from_slice(json.as_bytes());
         // SAFETY: a new dictionary (+1) filled with a copy of `frame`, sent, released.
         // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
@@ -263,16 +269,16 @@ fn send_then_exec(service: &str, n: usize, program: &str, args: &[String]) -> i3
         c.send_json(HELLO);
     }
     c.flush();
-    let prog = CString::new(program).unwrap_or_default();
+    let exe = CString::new(program).unwrap_or_default();
     let owned: Vec<CString> = std::iter::once(program.to_owned())
         .chain(args.iter().cloned())
         .map(|a| CString::new(a).unwrap_or_default())
         .collect();
-    let mut argv: Vec<*const c_char> = owned.iter().map(|a| a.as_ptr()).collect();
-    argv.push(std::ptr::null());
-    // SAFETY: `prog` and `argv` (NULL-terminated) are valid C strings for the call.
+    let mut c_argv: Vec<*const c_char> = owned.iter().map(|a| a.as_ptr()).collect();
+    c_argv.push(std::ptr::null());
+    // SAFETY: `exe` and `c_argv` (NULL-terminated) are valid C strings for the call.
     // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
-    unsafe { execv(prog.as_ptr(), argv.as_ptr()) };
+    unsafe { execv(exe.as_ptr(), c_argv.as_ptr()) };
     println!("exec-failed");
     1
 }
@@ -284,7 +290,7 @@ static EVENTS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::
 /// prints `child reply` when the handler counted an event meanwhile, else `child none`, then
 /// `_exit(0)`. The parent returns the child's pid.
 #[allow(unsafe_code, reason = "dev-only probe: fork and _exit (ADR 0012)")]
-fn fork_child(c: &Arc<Conn>, child_send: Option<&str>, secs: u64) -> c_int {
+fn fork_child(c: &Conn, child_send: Option<&str>, secs: u64) -> c_int {
     // SAFETY: fork(); the child only sends on the inherited connection, sleeps, reads an atomic,
     // prints and calls `_exit`.
     // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage

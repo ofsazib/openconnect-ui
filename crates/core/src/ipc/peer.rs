@@ -41,7 +41,7 @@ pub const ALLOWED_IDENTIFIERS: [&str; 2] = [
 ];
 
 /// The Helper's XPC Mach service name, `<bundle id>.helper` (task 030.01): the Helper's
-/// LaunchDaemon plist registers it under `MachServices`, and the Agent looks it up.
+/// `LaunchDaemon` plist registers it under `MachServices`, and the Agent looks it up.
 pub const MACH_SERVICE_NAME: &str = concat!(env!("OCUI_BUNDLE_ID"), ".helper");
 
 /// The longest [`MachServiceName`], in bytes.

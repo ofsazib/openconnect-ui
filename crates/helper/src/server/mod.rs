@@ -252,7 +252,7 @@ async fn serve(bound: Bound) -> Result<()> {
     let (errors_tx, mut errors) = mpsc::channel::<XpcErrorKind>(4);
     let xpc_listener = bound.xpc.as_ref().map(|plan| {
         xpc::start_listener(
-            ListenOn::Service(&plan.name),
+            &ListenOn::Service(&plan.name),
             &plan.check,
             bound.settings.policy,
             peers_tx.clone(),
@@ -276,7 +276,7 @@ async fn serve(bound: Bound) -> Result<()> {
             }
             Some(kind) = errors.recv() => {
                 if kind == XpcErrorKind::Invalid {
-                    let name = bound.xpc.as_ref().map(|p| p.name.to_string()).unwrap_or_default();
+                    let name = bound.xpc.as_ref().map_or_else(String::new, |p| p.name.to_string());
                     result = Err(anyhow!("the Mach service {name} is not available from launchd"));
                     break;
                 }
@@ -338,7 +338,16 @@ mod tests {
     /// T11 (AC 4, D4): all 16 combinations of team id × `--socket` × `--test-mach-service` ×
     /// `--test-peer-requirement`, each to its row TR1–TR10; team-id rows have no socket.
     #[test]
+    #[expect(clippy::too_many_lines, reason = "one table of the 16 combinations")]
     fn transports_table() {
+        type Row = (
+            &'static str,
+            bool,
+            bool,
+            bool,
+            bool,
+            Result<Transports, TransportRefusal>,
+        );
         let team = TeamId::parse("TESTTEAM01").unwrap();
         let path: SocketPath = "/tmp/ocui-t11.sock".parse().unwrap();
         let svc: MachServiceName = "dev.ofsazib.openconnect-ui.test.t11".parse().unwrap();
@@ -354,14 +363,6 @@ mod tests {
         let dev = |socket, xpc| Ok(Transports::Dev { socket, xpc });
         let given_socket = || SocketPlan::Given(path.clone());
         let uid = XpcPeerCheck::UidOnly;
-        type Row = (
-            &'static str,
-            bool,
-            bool,
-            bool,
-            bool,
-            Result<Transports, TransportRefusal>,
-        );
         let rows: Vec<Row> = vec![
             (
                 "TR1",

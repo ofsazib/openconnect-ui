@@ -28,7 +28,10 @@ pub fn xpc_probe_bin() -> std::path::PathBuf {
         .map(|dir| dir.join("xpc-probe"))
         .find(|p| p.is_file())
         .unwrap_or_else(|| {
-            #[allow(clippy::panic, reason = "test support: a missing binary fails the test")]
+            #[allow(
+                clippy::panic,
+                reason = "test support: a missing binary fails the test"
+            )]
             {
                 panic!("xpc-probe not built: run the tests with --workspace")
             }

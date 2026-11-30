@@ -18,7 +18,11 @@ use std::process::Command;
 fn unregistered_mach_service_exits_1() {
     let dir = tempfile::tempdir().unwrap();
     let socket = dir.path().join("h.sock");
-    let name = format!("{}.test.unregistered.{}", ocui_core::BUNDLE_ID, std::process::id());
+    let name = format!(
+        "{}.test.unregistered.{}",
+        ocui_core::BUNDLE_ID,
+        std::process::id()
+    );
     let out = Command::new(common::helper_bin())
         .args(["--allowed-uid", &common::my_uid().to_string(), "--socket"])
         .arg(&socket)
@@ -41,7 +45,11 @@ fn unregistered_mach_service_exits_1() {
 fn invalid_test_requirement_exits_1() {
     let dir = tempfile::tempdir().unwrap();
     let socket = dir.path().join("h.sock");
-    let name = format!("{}.test.badreq.{}", ocui_core::BUNDLE_ID, std::process::id());
+    let name = format!(
+        "{}.test.badreq.{}",
+        ocui_core::BUNDLE_ID,
+        std::process::id()
+    );
     let out = Command::new(common::helper_bin())
         .args(["--allowed-uid", &common::my_uid().to_string(), "--socket"])
         .arg(&socket)

@@ -499,8 +499,7 @@ fn link_violations(source: &str) -> Vec<String> {
                     .path
                     .segments
                     .last()
-                    .map(|s| s.ident.to_string())
-                    .unwrap_or_default()
+                    .map_or_else(String::new, |s| s.ident.to_string())
             ));
         }
         fn visit_impl_item_macro(&mut self, m: &'ast syn::ImplItemMacro) {
@@ -510,8 +509,7 @@ fn link_violations(source: &str) -> Vec<String> {
                     .path
                     .segments
                     .last()
-                    .map(|s| s.ident.to_string())
-                    .unwrap_or_default()
+                    .map_or_else(String::new, |s| s.ident.to_string())
             ));
         }
         fn visit_item_struct(&mut self, s: &'ast syn::ItemStruct) {
@@ -529,8 +527,7 @@ fn link_violations(source: &str) -> Vec<String> {
                                     "HelperEndpoint derives {}",
                                     meta.path
                                         .get_ident()
-                                        .map(ToString::to_string)
-                                        .unwrap_or_default()
+                                        .map_or_else(String::new, ToString::to_string)
                                 ));
                             }
                             Ok(())

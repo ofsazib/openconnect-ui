@@ -19,8 +19,9 @@ perf-selftest = []
 test-connector = []
 
 [package.metadata.app]
-# The platform::sso tests run the fake-openconnect binary (task 020).
-test-uses-bins = ["ocui-test-support"]
+# The platform::sso tests run the fake-openconnect binary (task 020); tests/xpc_helper_e2e.rs runs
+# the helper binary as a launchd job (task 030.01).
+test-uses-bins = ["helper", "ocui-test-support"]
 
 [dependencies]
 ocui-core.workspace = true

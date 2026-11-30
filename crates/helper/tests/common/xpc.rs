@@ -6,14 +6,14 @@ use ocui_test_support::launchd::{LaunchdJob, unique_service};
 use tempfile::TempDir;
 
 /// A test job of the real Helper on `<tmp>/h.sock` and a unique Mach service, plus `extra`.
-pub struct Job {
+pub struct Launched {
     pub job: LaunchdJob,
     pub service: String,
     pub socket: PathBuf,
     _dir: TempDir,
 }
 
-pub fn job_with(allowed_uid: u32, extra: &[&str], run_at_load: bool) -> Job {
+pub fn job_with(allowed_uid: u32, extra: &[&str], run_at_load: bool) -> Launched {
     let dir = tempfile::tempdir().unwrap();
     let socket = dir.path().join("h.sock");
     let service = unique_service(ocui_core::BUNDLE_ID);
@@ -36,7 +36,7 @@ pub fn job_with(allowed_uid: u32, extra: &[&str], run_at_load: bool) -> Job {
         &service,
         run_at_load,
     );
-    Job {
+    Launched {
         job,
         service,
         socket,
@@ -44,7 +44,6 @@ pub fn job_with(allowed_uid: u32, extra: &[&str], run_at_load: bool) -> Job {
     }
 }
 
-pub fn job(extra: &[&str]) -> Job {
+pub fn job(extra: &[&str]) -> Launched {
     job_with(super::my_uid(), extra, true)
 }
-

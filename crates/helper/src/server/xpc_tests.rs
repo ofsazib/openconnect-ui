@@ -227,7 +227,13 @@ fn server(check: &XpcPeerCheck) -> Server {
 fn server_with(check: &XpcPeerCheck, peer_policy: PeerPolicy, tunnel: TunnelHandle) -> Server {
     let (peers_tx, mut peers) = mpsc::channel(NEW_PEERS);
     let (errors_tx, _errors) = mpsc::channel(4);
-    let listener = start_listener(ListenOn::Anonymous, check, peer_policy, peers_tx, errors_tx);
+    let listener = start_listener(
+        &ListenOn::Anonymous,
+        check,
+        peer_policy,
+        peers_tx,
+        errors_tx,
+    );
     let served = Arc::new(AtomicUsize::new(0));
     let count = Arc::clone(&served);
     let mut s = settings();
@@ -531,6 +537,10 @@ async fn other_uid_is_refused_in_process() {
 /// T31 (§13 concurrency, §8 two clients at once): two XPC clients and one socket client on one
 /// Tunnel send at once; each gets only its own replies, and both XPC subscribers get each event.
 #[tokio::test(flavor = "multi_thread")]
+#[expect(
+    clippy::many_single_char_names,
+    reason = "a, b: the two XPC clients; the rest their halves"
+)]
 async fn two_clients_get_only_their_own_replies_and_both_get_events() {
     use tokio::io::AsyncWriteExt;
 

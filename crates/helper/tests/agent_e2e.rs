@@ -61,18 +61,28 @@ fn agent_ping_helper_refused_by_another_uid_exits_1() {
     let j = common::xpc::job_with(common::my_uid() + 1, &[], true);
     let home = tempfile::tempdir().unwrap();
     let out = agent(&home)
-        .args(["--ping-helper", "--timeout-ms", "3000", "--test-mach-service", &j.service])
+        .args([
+            "--ping-helper",
+            "--timeout-ms",
+            "3000",
+            "--test-mach-service",
+            &j.service,
+        ])
         .output()
         .unwrap();
     assert_eq!(out.status.code(), Some(1));
     assert_eq!(out.stdout, b"");
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(
-        err.starts_with(&format!("agent: cannot reach the Helper at {}: ", j.service)),
+        err.starts_with(&format!(
+            "agent: cannot reach the Helper at {}: ",
+            j.service
+        )),
         "{err}"
     );
     assert!(
-        j.job.wait_stderr("check=\"uid\"", std::time::Duration::from_secs(10)),
+        j.job
+            .wait_stderr("check=\"uid\"", std::time::Duration::from_secs(10)),
         "{}",
         j.job.stderr()
     );

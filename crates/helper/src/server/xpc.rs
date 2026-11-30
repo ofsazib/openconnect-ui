@@ -122,8 +122,9 @@ fn log_refusal(refusal: GateRefusal) {
 /// Starts the XPC listener of `plan`: each accepted connection gets [`on_event`] as its handler
 /// and is handed to `peers` (full → that connection is cancelled, logged `new_peer_dropped`);
 /// each listener error kind goes to `errors` (`try_send`).
+#[must_use]
 pub fn start_listener(
-    on: ListenOn<'_>,
+    on: &ListenOn<'_>,
     check: &XpcPeerCheck,
     policy: PeerPolicy,
     peers: mpsc::Sender<NewConnection>,

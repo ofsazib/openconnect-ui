@@ -312,7 +312,7 @@ pub struct XpcConnector {
 
 impl XpcConnector {
     /// A connector to `service`; `privileged`: the system-domain lookup (the installed
-    /// LaunchDaemon), else the per-user lookup (debug builds' `--test-mach-service`).
+    /// `LaunchDaemon`), else the per-user lookup (debug builds' `--test-mach-service`).
     #[must_use]
     pub fn new(service: MachServiceName, privileged: bool) -> Self {
         Self {

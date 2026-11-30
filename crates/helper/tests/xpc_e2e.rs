@@ -46,7 +46,11 @@ fn signed_probe(dir: &Path, identifier: &str) -> PathBuf {
         .arg(&copy)
         .output()
         .unwrap();
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     copy
 }
 
@@ -59,6 +63,10 @@ fn requirement_for(identifier: &str) -> String {
 }
 
 /// `Hello` + `request` on the job's socket: the reply types.
+#[expect(
+    clippy::many_single_char_names,
+    reason = "s, h, b, f, v: one frame's parts"
+)]
 fn socket_session(socket: &Path, requests: &[String]) -> Vec<String> {
     let mut s = UnixStream::connect(socket).unwrap();
     s.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
@@ -126,7 +134,11 @@ fn other_uid_allowed_refuses_every_message() {
     let out = run(&xpc_probe_bin(), "ping", &j.service, &[]);
     assert!(!out.status.success());
     assert!(!text(&out).contains("reply"), "{}", text(&out));
-    assert!(j.job.wait_stderr("peer_rejected", WAIT), "{}", j.job.stderr());
+    assert!(
+        j.job.wait_stderr("peer_rejected", WAIT),
+        "{}",
+        j.job.stderr()
+    );
     let log = j.job.stderr();
     assert!(log.contains("check=\"uid\""), "{log}");
     assert!(!log.contains("Hello"), "{log}");
@@ -154,7 +166,11 @@ fn exec_after_send_is_refused() {
         "{}",
         j.job.stderr()
     );
-    assert!(!j.job.stderr().contains("hello_accepted"), "{}", j.job.stderr());
+    assert!(
+        !j.job.stderr().contains("hello_accepted"),
+        "{}",
+        j.job.stderr()
+    );
     let ok = run(&good, "ping", &j.service, &[]);
     assert!(ok.status.success(), "{}{}", text(&ok), j.job.stderr());
 }
@@ -174,7 +190,12 @@ fn forked_child_is_not_served() {
     assert!(t.contains("child none"), "{t}");
     assert!(!t.contains("child reply"), "{t}");
     std::thread::sleep(Duration::from_millis(500));
-    assert_eq!(j.job.stderr().matches("event=\"pong\"").count(), 1, "{}", j.job.stderr());
+    assert_eq!(
+        j.job.stderr().matches("event=\"pong\"").count(),
+        1,
+        "{}",
+        j.job.stderr()
+    );
 }
 
 /// T28 (AC 7 c): a forked child of a subscriber receives no event; the parent gets the change.
@@ -230,7 +251,7 @@ fn lines_of(out: impl Read + Send + 'static) -> std::sync::mpsc::Receiver<String
     rx
 }
 
-/// The x86_64 probe, built once per test process (T29b), with a clean environment.
+/// The `x86_64` probe (T29b), built with a clean environment in its own target dir.
 fn x86_probe() -> PathBuf {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let target_dir = root.join("target/xpc-probe-x86_64");
@@ -267,11 +288,15 @@ fn x86_probe() -> PathBuf {
         }
     }
     let out = cmd.output().unwrap();
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     target_dir.join("x86_64-apple-darwin/debug/xpc-probe")
 }
 
-/// T29b (8b unsigned peer, F3): an unsigned x86_64 probe (Rosetta 2 on Apple Silicon) is
+/// T29b (8b unsigned peer, F3): an unsigned `x86_64` probe (Rosetta 2 on Apple Silicon) is
 /// refused by 030's release requirement.
 #[test]
 fn unsigned_x86_64_peer_is_refused() {
@@ -279,7 +304,10 @@ fn unsigned_x86_64_peer_is_refused() {
         .args(["-x86_64", "/usr/bin/true"])
         .status()
         .is_ok_and(|s| s.success());
-    assert!(rosetta, "this test runs an x86_64 probe: Rosetta 2 is not installed");
+    assert!(
+        rosetta,
+        "this test runs an x86_64 probe: Rosetta 2 is not installed"
+    );
     let tmp = tempfile::tempdir().unwrap();
     let copy = tmp.path().join("unsigned-probe");
     std::fs::copy(x86_probe(), &copy).unwrap();
@@ -288,8 +316,16 @@ fn unsigned_x86_64_peer_is_refused() {
         .arg(&copy)
         .output()
         .unwrap();
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
-    let dv = Command::new("/usr/bin/codesign").arg("-dv").arg(&copy).output().unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let dv = Command::new("/usr/bin/codesign")
+        .arg("-dv")
+        .arg(&copy)
+        .output()
+        .unwrap();
     assert!(
         String::from_utf8_lossy(&dv.stderr).contains("code object is not signed at all"),
         "{}",
@@ -407,7 +443,15 @@ fn subscriber_events_over_xpc() {
     let lines: Vec<&str> = t.lines().collect();
     assert_eq!(lines.first(), Some(&"reply Hello"), "{t}");
     assert_eq!(lines.get(1), Some(&"reply StateChanged"), "{t}");
-    assert!(lines.iter().skip(2).any(|l| *l == "reply StateChanged"), "{t}");
+    assert!(
+        lines.iter().skip(2).any(|l| *l == "reply StateChanged"),
+        "{t}"
+    );
     assert!(lines.iter().all(|l| l.starts_with("reply ")), "{t}");
-    let _ = run(&xpc_probe_bin(), "send", &j.service, &[r#"{"type":"Disconnect"}"#]);
+    let _ = run(
+        &xpc_probe_bin(),
+        "send",
+        &j.service,
+        &[r#"{"type":"Disconnect"}"#],
+    );
 }

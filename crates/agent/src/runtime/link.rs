@@ -4,7 +4,7 @@
 //! [`HelperEndpoint`]'s one field is private, so only this module builds one. Outside the
 //! `test-connector` feature its only constructor is [`HelperEndpoint::from_cli`], which builds
 //! the XPC connector on the Helper's Mach service (`XPC_CONNECTION_MACH_SERVICE_PRIVILEGED`, the
-//! system-domain LaunchDaemon) or, in debug builds, on `--test-mach-service` (a per-user
+//! system-domain `LaunchDaemon`) or, in debug builds, on `--test-mach-service` (a per-user
 //! lookup). The `test-connector` feature (not default, named by no other feature, enabled only by
 //! the Agent's own `[dev-dependencies]` self-entry; `tests/build_config.rs` checks all three)
 //! adds [`HelperEndpoint::new`] and a socket connector for the tests' fake Helpers.

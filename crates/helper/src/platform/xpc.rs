@@ -288,7 +288,7 @@ fn error_kind(object: XpcObj) -> XpcErrorKind {
 /// dictionary → [`Inbound::Message`] with the sender's euid from the message's own audit token
 /// and its key count and `data` value; any other type → [`Inbound::NotDictionary`].
 #[allow(unsafe_code, reason = "libxpc reads of a received object (ADR 0012)")]
-pub fn view<'a>(object: &'a XpcObjectRef) -> Inbound<'a> {
+pub fn view(object: &XpcObjectRef) -> Inbound<'_> {
     let obj = object.0;
     // SAFETY: `obj` is a live object for the borrow's lifetime.
     // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
@@ -486,7 +486,7 @@ impl Listener {
     /// (`Invalid` when the name is not available from launchd) until the listener is dropped.
     #[allow(unsafe_code, reason = "libxpc listener (ADR 0012)")]
     pub fn start(
-        on: ListenOn<'_>,
+        on: &ListenOn<'_>,
         requirement: Option<CString>,
         on_peer: impl Fn(NewPeer) + Send + Sync + 'static,
         on_error: impl Fn(XpcErrorKind) + Send + Sync + 'static,
@@ -550,9 +550,9 @@ impl Listener {
         }
         #[cfg(test)]
         let endpoint = match on {
-            // SAFETY: `ptr` is a live anonymous listener; returns +1.
-            // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
             ListenOn::Anonymous => {
+                // SAFETY: `ptr` is a live anonymous listener; returns +1.
+                // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
                 XpcObject::from_owned(unsafe { xpc_endpoint_create(ptr.as_ptr()) })
             }
             ListenOn::Service(_) => None,
@@ -744,7 +744,7 @@ pub mod test_client {
             xpc_data_create(b"PLANTED-SECRET-7f3a".as_ptr().cast(), 19)
         })
         .expect("data");
-        let listener = Listener::start(ListenOn::Anonymous, None, |_| {}, |_| {});
+        let listener = Listener::start(&ListenOn::Anonymous, None, |_| {}, |_| {});
         let client = listener.client();
         (
             format!("{obj:?}"),
