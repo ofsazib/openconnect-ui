@@ -148,14 +148,73 @@ pub fn put(rel: &'static str, kind: Macho) -> impl FnOnce(&Path) {
     }
 }
 
+/// The fixture Helper (task 030): universal, minos 13.0; `--version` prints
+/// `OCUI_FIXTURE_HELPER_OUT` verbatim when set, else `helper <VERSION> (team-id <T>)\n` with `T` =
+/// `OCUI_FIXTURE_TEAM` when set, else `TESTTEAM01` when `OCUI_STUB_RELEASE` is set (the stub
+/// codesign's team), else `none`; it exits `OCUI_FIXTURE_HELPER_EXIT` (default 0).
+pub fn fixture_helper() -> PathBuf {
+    static HELPER: OnceLock<PathBuf> = OnceLock::new();
+    HELPER
+        .get_or_init(|| {
+            let _guard = COMPILE
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let dir = fixture_dir();
+            let src = dir.join("helper.c");
+            fs::write(
+                &src,
+                r#"#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+int main(int argc, char **argv) {
+    const char *code = getenv("OCUI_FIXTURE_HELPER_EXIT");
+    if (argc > 1 && strcmp(argv[1], "--version") == 0) {
+        const char *out = getenv("OCUI_FIXTURE_HELPER_OUT");
+        const char *team = getenv("OCUI_FIXTURE_TEAM");
+        if (out) { fputs(out, stdout); }
+        else {
+            if (!team) team = getenv("OCUI_STUB_RELEASE") ? "TESTTEAM01" : "none";
+            printf("helper %s (team-id %s)\n", OCUI_VERSION, team);
+        }
+    }
+    return code ? atoi(code) : 0;
+}
+"#,
+            )
+            .unwrap();
+            let out = dir.join("fixture-helper");
+            let res = Command::new("cc")
+                .args([
+                    "-arch",
+                    "x86_64",
+                    "-arch",
+                    "arm64",
+                    "-mmacosx-version-min=13.0",
+                ])
+                .arg(format!("-DOCUI_VERSION=\"{VERSION}\""))
+                .arg(&src)
+                .arg("-o")
+                .arg(&out)
+                .stderr(Stdio::piped())
+                .output()
+                .unwrap();
+            assert!(
+                res.status.success(),
+                "cc helper: {}",
+                String::from_utf8_lossy(&res.stderr)
+            );
+            out
+        })
+        .clone()
+}
+
 /// Builds a complete bundle in `dir`; `edit` changes it before the ad-hoc signature (when `sign`).
 pub fn bundle(dir: &Path, edit: impl FnOnce(&Path), sign: bool) -> PathBuf {
     let app = dir.join("Test.app");
     let macos = app.join("Contents/MacOS");
     fs::create_dir_all(&macos).unwrap();
-    for bin in ["agent", "helper"] {
-        fs::copy(macho(Macho::Universal13), macos.join(bin)).unwrap();
-    }
+    fs::copy(macho(Macho::Universal13), macos.join("agent")).unwrap();
+    fs::copy(fixture_helper(), macos.join("helper")).unwrap();
     // A file in the bundle that is not a Mach-O: lipo can't read it, so it is skipped.
     fs::create_dir_all(app.join("Contents/Resources")).unwrap();
     fs::write(app.join("Contents/Resources/notes.txt"), "not code\n").unwrap();
@@ -223,7 +282,8 @@ pub fn spaced_dir() -> tempfile::TempDir {
 /// - display (`-d`), only when `OCUI_STUB_RELEASE` is set: the ad-hoc output is rewritten as a
 ///   Developer ID one (flags without the ad-hoc bit, `Authority=…`, `Timestamp=…`), except
 ///   `OCUI_STUB_ADHOC` (left ad-hoc), `OCUI_STUB_NO_AUTHORITY` (no `Authority=` line),
-///   `OCUI_STUB_NO_TIMESTAMP` (no `Timestamp=` line); a `.dmg` gets `OCUI_STUB_AUTHORITY` when set.
+///   `OCUI_STUB_NO_TIMESTAMP` (no `Timestamp=` line); a `.dmg` gets `OCUI_STUB_AUTHORITY` when set;
+///   `TeamIdentifier=` becomes `OCUI_STUB_TEAM` (default `TESTTEAM01`, task 030).
 const CODESIGN_STUB: &str = r#"#!/bin/bash
 echo "codesign $*" >> "$OCUI_CALLS"
 argv=("$@")
@@ -273,7 +333,8 @@ case $name in *.dmg) [ -n "${OCUI_STUB_AUTHORITY:-}" ] && auth=$OCUI_STUB_AUTHOR
 [ "$name" = "${OCUI_STUB_NO_AUTHORITY:-}" ] && auth=""
 ts=1
 [ "$name" = "${OCUI_STUB_NO_TIMESTAMP:-}" ] && ts=0
-printf '%s\n' "$info" | awk -v auth="$auth" -v ts="$ts" '
+printf '%s\n' "$info" | awk -v auth="$auth" -v ts="$ts" -v team="${OCUI_STUB_TEAM:-TESTTEAM01}" '
+	/^TeamIdentifier=/ { print "TeamIdentifier=" team; next }
 	/^CodeDirectory / { sub(/flags=0x10002\(adhoc,runtime\)/, "flags=0x10000(runtime)"); sub(/flags=0x2\(adhoc\)/, "flags=0x0(none)") }
 	$0 == "Signature=adhoc" {
 		if (auth != "") { print "Authority=" auth; print "Authority=Developer ID Certification Authority" }

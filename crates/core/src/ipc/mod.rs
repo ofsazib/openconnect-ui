@@ -29,7 +29,11 @@ pub mod wire;
 pub use frame::{FrameLen, MAX_FRAME_LEN, encode, encode_zeroizing};
 pub use message::{KNOWN_REQUESTS, Reply, Request, Version, decode_reply, decode_request};
 pub use otp::{OtpCode, OtpLabel, OtpRule};
-pub use peer::PeerPolicy;
+pub use peer::{
+    ALLOWED_IDENTIFIERS, BUILD_SIGNATURE_POLICY, PeerPolicy, SIGNATURE_CHECK_PERMITS,
+    SIGNATURE_CHECK_TIMEOUT, SignatureFailure, SignaturePolicy, TeamId, TeamIdError,
+    classify_check_status, requirement,
+};
 pub use secret::{Secret, WirePassword};
 pub use session::{ClientSession, ClientStep, ServerSession, SessionFailure, Step, TunnelCommand};
 pub use socket_path::{MAX_SOCKET_PATH_BYTES, SocketPath, SocketPathError};
@@ -70,7 +74,8 @@ pub enum IpcError {
     /// A well-formed object whose first key `type` names no command in [`KNOWN_REQUESTS`].
     #[error("unknown command")]
     UnknownCommand,
-    /// The connecting process's UID is not the allowed one.
+    /// The connecting process's UID is not the allowed one, or (team-id build) its code signature
+    /// failed the check.
     #[error("peer rejected")]
     PeerRejected,
     /// A message valid on its own but not in this session state (a command before `Hello`, `Hello`

@@ -1,21 +1,37 @@
 //! The Helper's command-line flags. clap refuses an unknown flag or a value outside each flag's
 //! type or range with exit status 2, before any socket work.
 
+use std::sync::LazyLock;
 use std::time::Duration;
 
 use clap::Parser;
 use clap::builder::{PossibleValuesParser, TypedValueParser};
-use ocui_core::ipc::SocketPath;
+use ocui_core::ipc::{BUILD_SIGNATURE_POLICY, SignaturePolicy, SocketPath};
 use ocui_core::logging::{LOG_LEVEL_NAMES, LogLevel};
 
 /// Default per-frame read deadline, in milliseconds.
 pub const DEFAULT_READ_TIMEOUT_MS: u64 = 5000;
 
-/// `helper` flags.
+/// The `--version` text after `helper `: `<crate version> (team-id <team id or none>)`, from
+/// this build's [`BUILD_SIGNATURE_POLICY`] (task 030; `packaging/check-release.sh` reads it).
+pub static VERSION_TEXT: LazyLock<String> =
+    LazyLock::new(|| version_text_for(BUILD_SIGNATURE_POLICY));
+
+/// The `--version` text of a build with `policy`.
+#[must_use]
+pub fn version_text_for(policy: SignaturePolicy) -> String {
+    let team = match policy {
+        SignaturePolicy::Enforced(team) => team.as_str(),
+        SignaturePolicy::DevBuild => "none",
+    };
+    format!("{} (team-id {team})", env!("CARGO_PKG_VERSION"))
+}
+
+/// `helper` flags (closed list; none changes the peer checks).
 #[derive(Debug, Clone, Parser)]
 #[command(
     name = "helper",
-    version,
+    version = VERSION_TEXT.as_str(),
     about = "OpenConnect UI Helper: answers the Agent over a Unix socket"
 )]
 pub struct Cli {
@@ -159,6 +175,48 @@ mod tests {
                 .test_openconnect_dir,
             None
         );
+    }
+
+    /// T40: the version text comes from the policy, not from a second read of the team id.
+    #[test]
+    fn version_text_names_the_team() {
+        let v = env!("CARGO_PKG_VERSION");
+        let team = ocui_core::ipc::TeamId::parse("TESTTEAM01").unwrap();
+        assert_eq!(
+            version_text_for(SignaturePolicy::Enforced(team)),
+            format!("{v} (team-id TESTTEAM01)")
+        );
+        assert_eq!(
+            version_text_for(SignaturePolicy::DevBuild),
+            format!("{v} (team-id none)")
+        );
+        assert_eq!(*VERSION_TEXT, version_text_for(BUILD_SIGNATURE_POLICY));
+    }
+
+    /// T13: the flag set is a closed list; no flag touches the signature check.
+    #[test]
+    fn flag_set_is_closed() {
+        use clap::CommandFactory;
+        let mut cmd = Cli::command();
+        cmd.build();
+        let mut ids: Vec<String> = cmd
+            .get_arguments()
+            .map(|a| a.get_id().to_string())
+            .collect();
+        ids.sort();
+        let mut want = vec![
+            "allowed_uid",
+            "help",
+            "log_level",
+            "read_timeout_ms",
+            "socket",
+            "version",
+        ];
+        if cfg!(debug_assertions) {
+            want.extend(["test_openconnect_dir", "test_version_deadline_secs"]);
+        }
+        want.sort_unstable();
+        assert_eq!(ids, want);
     }
 
     #[test]

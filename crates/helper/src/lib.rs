@@ -1,6 +1,7 @@
 //! The OpenConnect UI Helper.
 //!
-//! Listens on a Unix domain socket, checks each peer's UID, and answers the fixed command set of
+//! Listens on a Unix domain socket, checks each peer's UID and, in a team-id build, its code
+//! signature (task 030), and answers the fixed command set of
 //! `ocui_core::ipc` (`Hello`, then `Ping`, `Connect`, `Disconnect`, `Status`, `Subscribe`,
 //! `ProbeFingerprint`, `Suspend`, `Kick`). It spawns one program, the pinned openconnect copy:
 //! with `--version` inside [`verify`], and for `Connect` and `ProbeFingerprint` (task 013) with the
@@ -14,10 +15,14 @@ pub mod tunnel;
 pub use platform::openconnect::{Verified, VerifyError, verify};
 
 use std::io;
+use std::sync::Arc;
 
 use anyhow::{Context, Result, anyhow, bail};
-use ocui_core::ipc::{SocketPath, Version};
+use ocui_core::ipc::{
+    BUILD_SIGNATURE_POLICY, SIGNATURE_CHECK_TIMEOUT, SignaturePolicy, SocketPath, TeamId, Version,
+};
 use ocui_core::logging::{FileSpec, LogLevel, Sink};
+use server::signature::{PeerVerifier, SignatureCheck};
 
 /// The Helper's version, sent in `Pong`.
 ///
@@ -54,14 +59,16 @@ pub fn resolve_allowed_uid(
     Ok(uid)
 }
 
-/// Starts the Helper from parsed flags: resolves the allowed UID first; then, on the default
+/// Starts the Helper from parsed flags: resolves the allowed UID first; then builds the signature
+/// check of this build's [`BUILD_SIGNATURE_POLICY`] (a dev build logs
+/// `signature check disabled: dev build` once); then, on the default
 /// socket path only (no `--socket`), creates or checks its directory
 /// ([`server::socket_dir::ensure`]); then prepares, binds and chowns the socket; then, on the
 /// default path, checks the directory is unchanged. A refusal at any step leaves nothing bound.
 ///
 /// # Errors
-/// An unreadable console user, a refused allowed uid, a refused socket directory, or a socket
-/// path the stale-socket rule refuses.
+/// An unreadable console user, a refused allowed uid, a code requirement the Security framework
+/// refuses, a refused socket directory, or a socket path the stale-socket rule refuses.
 pub fn start(
     cli: &cli::Cli,
     console_uid: impl FnOnce() -> io::Result<u32>,
@@ -71,23 +78,61 @@ pub fn start(
         console_uid,
         platform::euid(),
         &SocketPath::production(),
+        BUILD_SIGNATURE_POLICY,
+        platform::codesign::shared_verifier,
     )
 }
 
-/// [`start`] with the effective uid and the default socket path passed in (tests use a temp path
-/// and a stand-in euid).
+/// The signature check of `policy`: `DevBuild` → `Disabled`, after the one
+/// `signature check disabled: dev build` line; `Enforced(team)` → `make_verifier(team)` under
+/// [`SIGNATURE_CHECK_TIMEOUT`].
+///
+/// # Errors
+/// `cannot build the code requirement: …` when `make_verifier` fails.
+fn signature_check(
+    policy: SignaturePolicy,
+    make_verifier: impl FnOnce(TeamId) -> Result<Arc<dyn PeerVerifier>>,
+) -> Result<SignatureCheck> {
+    match policy {
+        SignaturePolicy::DevBuild => {
+            tracing::warn!(
+                event = "signature_check_disabled",
+                "signature check disabled: dev build"
+            );
+            Ok(SignatureCheck::Disabled)
+        }
+        SignaturePolicy::Enforced(team) => {
+            let verifier = make_verifier(team)
+                .map_err(|e| anyhow!("cannot build the code requirement: {e}"))?;
+            Ok(SignatureCheck::enforced(verifier, SIGNATURE_CHECK_TIMEOUT))
+        }
+    }
+}
+
+/// [`start`] with the effective uid, the default socket path, the signature policy and the
+/// verifier factory passed in (tests use a temp path, a stand-in euid, a test team and fakes).
 fn start_with(
     cli: &cli::Cli,
     console_uid: impl FnOnce() -> io::Result<u32>,
     euid: u32,
     default_socket: &SocketPath,
+    policy: SignaturePolicy,
+    make_verifier: impl FnOnce(TeamId) -> Result<Arc<dyn PeerVerifier>>,
 ) -> Result<server::Bound> {
     let allowed_uid = resolve_allowed_uid(cli.allowed_uid, console_uid)?;
     let version = helper_version()?;
+    let signature = signature_check(policy, make_verifier)?;
     let bind = |socket: &SocketPath| {
-        server::listener::bind(socket, allowed_uid, euid, version, cli.read_timeout())
-            .map(|bound| bound.with_tunnel(tunnel_config(cli, euid)))
-            .with_context(|| format!("cannot listen on {socket}"))
+        server::listener::bind(
+            socket,
+            allowed_uid,
+            euid,
+            version,
+            cli.read_timeout(),
+            signature.clone(),
+        )
+        .map(|bound| bound.with_tunnel(tunnel_config(cli, euid)))
+        .with_context(|| format!("cannot listen on {socket}"))
     };
     if let Some(socket) = &cli.socket {
         return bind(socket);
@@ -188,6 +233,13 @@ mod tests {
         nix::unistd::getuid().as_raw()
     }
 
+    const DEV: SignaturePolicy = SignaturePolicy::DevBuild;
+
+    /// The verifier factory of a dev build: never called.
+    fn no_verifier(_: TeamId) -> Result<Arc<dyn PeerVerifier>> {
+        panic!("a dev build builds no verifier")
+    }
+
     fn cli_without_socket() -> cli::Cli {
         cli::Cli::try_parse_from(["helper", "--allowed-uid", &me().to_string()]).unwrap()
     }
@@ -258,8 +310,15 @@ mod tests {
     fn start_managed_creates_dir_and_serves() {
         let tmp = tempfile::tempdir().unwrap();
         let (dir, socket) = managed(&tmp);
-        let bound =
-            start_with(&cli_without_socket(), || panic!("not read"), me(), &socket).unwrap();
+        let bound = start_with(
+            &cli_without_socket(),
+            || panic!("not read"),
+            me(),
+            &socket,
+            DEV,
+            no_verifier,
+        )
+        .unwrap();
         let dir_meta = fs::symlink_metadata(&dir).unwrap();
         assert!(dir_meta.is_dir());
         assert_eq!(dir_meta.mode() & 0o7777, 0o755);
@@ -280,8 +339,15 @@ mod tests {
             let (dir, socket) = managed(&tmp);
             fs::create_dir(&dir).unwrap();
             fs::set_permissions(&dir, fs::Permissions::from_mode(mode)).unwrap();
-            let bound =
-                start_with(&cli_without_socket(), || panic!("not read"), me(), &socket).unwrap();
+            let bound = start_with(
+                &cli_without_socket(),
+                || panic!("not read"),
+                me(),
+                &socket,
+                DEV,
+                no_verifier,
+            )
+            .unwrap();
             assert_eq!(
                 fs::metadata(&dir).unwrap().mode() & 0o7777,
                 0o755,
@@ -353,8 +419,15 @@ mod tests {
             let (dir, socket) = managed(&tmp);
             plant(tmp.path(), &dir);
             let before = fs::symlink_metadata(&dir).unwrap();
-            let err = start_with(&cli_without_socket(), || panic!("not read"), euid, &socket)
-                .unwrap_err();
+            let err = start_with(
+                &cli_without_socket(),
+                || panic!("not read"),
+                euid,
+                &socket,
+                DEV,
+                no_verifier,
+            )
+            .unwrap_err();
             let msg = err.to_string();
             assert!(
                 msg.starts_with(&format!("socket directory {} {want}", dir.display())),
@@ -400,7 +473,15 @@ mod tests {
             &me().to_string(),
         ])
         .unwrap();
-        let bound = start_with(&cli, || panic!("not read"), me(), &managed_socket).unwrap();
+        let bound = start_with(
+            &cli,
+            || panic!("not read"),
+            me(),
+            &managed_socket,
+            DEV,
+            no_verifier,
+        )
+        .unwrap();
         assert_eq!(fs::metadata(tmp.path()).unwrap().mode() & 0o7777, 0o700);
         assert!(
             !managed_dir.exists(),

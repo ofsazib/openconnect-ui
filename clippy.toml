@@ -5,3 +5,15 @@ allow-panic-in-tests = true
 allow-print-in-tests = true
 # The product name is prose, not an identifier.
 doc-valid-idents = ["OpenConnect", ".."]
+# Task 030: the Helper looks a peer's code up by its audit token only (G3, closed list). Each of
+# these finds a process by pid or code by path, which a pid reuse or a file swap can redirect.
+disallowed-methods = [
+    { path = "security_framework::os::macos::code_signing::GuestAttributes::set_pid", reason = "task 030: look the peer up by audit token (set_audit_token), never by pid" },
+    { path = "security_framework::os::macos::code_signing::GuestAttributes::set_other", reason = "task 030: a free-form guest attribute can name a pid; use set_audit_token" },
+    { path = "tokio::net::unix::UCred::pid", reason = "task 030: a peer pid can be reused; the signature check uses the audit token" },
+    { path = "security_framework::os::macos::code_signing::SecStaticCode::from_path", reason = "task 030: a path can be swapped after the check; check the running code by audit token" },
+    { path = "security_framework::os::macos::code_signing::SecCode::path", reason = "task 030: a path can be swapped after the check; check the running code by audit token" },
+]
+disallowed-types = [
+    { path = "nix::sys::socket::sockopt::LocalPeerPid", reason = "task 030: a peer pid can be reused; use sockopt::LocalPeerToken" },
+]

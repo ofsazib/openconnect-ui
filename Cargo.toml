@@ -12,8 +12,11 @@ license = "MIT"
 publish = false
 
 # The one place the bundle id lives: core/build.rs and packaging/bundle.sh read it.
+# team-id: the Developer ID team (10 characters, A-Z and 0-9) the Helper's peer signature check
+# requires; empty = dev build (no signature check, uid only). core/build.rs reads it (task 030).
 [workspace.metadata.app]
 bundle-id = "dev.ofsazib.openconnect-ui"
+team-id = ""
 
 [workspace.dependencies]
 ocui-core = { path = "crates/core" }

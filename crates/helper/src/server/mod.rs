@@ -3,6 +3,9 @@
 
 pub mod connection;
 pub mod listener;
+pub mod signature;
+#[cfg(test)]
+mod signature_tests;
 pub mod socket_dir;
 
 use std::time::Duration;
@@ -15,10 +18,12 @@ use tokio::task::JoinSet;
 use crate::tunnel::{self, TunnelConfig};
 
 /// What every connection task needs (besides the Tunnel handle).
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct Settings {
-    /// The peer check.
+    /// The peer uid check.
     pub policy: PeerPolicy,
+    /// The peer signature check, run after the uid check (task 030).
+    pub signature: signature::SignatureCheck,
     /// The version `Pong` carries.
     pub version: Version,
     /// Deadline for each frame read (header, then body) and each event write to a subscriber; a
@@ -78,7 +83,7 @@ async fn serve(bound: Bound) -> Result<()> {
         tokio::select! {
             accepted = listener.accept() => match accepted {
                 Ok((stream, _)) => {
-                    connections.spawn(connection::handle(stream, bound.settings, tunnel.clone()));
+                    connections.spawn(connection::handle(stream, bound.settings.clone(), tunnel.clone()));
                 }
                 Err(e) => tracing::warn!(event = "accept_failed", kind = ?e.kind()),
             },

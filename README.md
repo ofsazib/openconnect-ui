@@ -140,6 +140,13 @@ Real signing, notarization and the Gatekeeper check need a Developer ID certific
 development Mac does not have yet: they are QA steps. The ad-hoc DMG's app opens the first time
 with right-click → Open.
 
+`[workspace.metadata.app] team-id` in `Cargo.toml` is the Developer ID team (10 characters, A-Z
+and 0-9). A Helper built with it set serves only peers signed by that team as the app
+(`<bundle id>`) or the `ocui` CLI (`<bundle id>.cli`): after updating to such a Helper, an older
+unsigned or ad-hoc signed Agent is refused. A release needs it set (`check-release.sh` refuses a
+Helper built without it); an ad-hoc build needs it empty. Keep it empty for development (the
+Helper then logs `signature check disabled: dev build` and checks the uid only).
+
 ## Supported Macs and the idle budget
 
 The app runs on macOS 13 or later, on Apple Silicon and Intel, from one universal bundle: `make bundle`

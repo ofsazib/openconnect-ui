@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# Checks a release DMG (or, before any upload, the signed app). Every item that applies runs (items 5–10 need the mounted DMG and are skipped when it does not mount); each failure is
+# Checks a release DMG (or, before any upload, the signed app). Every item that applies runs (items 5–10, 13 and 14 need the mounted DMG and are skipped when it does not mount); each failure is
 # named on stderr as `check-release: <item>`.
 #
 # usage: bash packaging/check-release.sh <adhoc|release> <dmg> <bundle id> <version> <build>
 #        bash packaging/check-release.sh <adhoc|release> --app <app> <bundle id> <version> <build>
-# Items (closed list; the --app form runs 1 and 6–9 on <app>, with no mount and no network):
+# Items (closed list; the --app form runs 1, 6–9, 13 and 14 on <app>, with no mount and no network):
 #   1  usage (exit 2)
 #   2  the DMG is named OpenConnect-UI-<version>-adhoc.dmg (adhoc) / OpenConnect-UI-<version>.dmg
 #   3  `codesign --verify --strict` of the DMG; release: its signature is not ad-hoc and its first
@@ -21,6 +21,10 @@
 #   10 release: `spctl --assess --type execute` accepts the app
 #   11 release: `spctl --assess --type open --context context:primary-signature` accepts the DMG
 #   12 release: `xcrun stapler validate` passes for the app and for the DMG
+#   13 signing identifiers: the app is `<id>`, `Contents/MacOS/ocui` (when present) is `<id>.cli`,
+#      no other code file is `<id>` or `<id>.cli`
+#   14 Helper team id: `Contents/MacOS/helper --version` is exactly `helper <version> (team-id <T>)`;
+#      release: `T` is 10 of A-Z0-9 and equals the app's TeamIdentifier; adhoc: `T` is `none`
 # Exit: 0 all pass (prints `check-release: ok`); 1 any fails; 2 usage.
 set -uo pipefail
 PACKAGING_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)

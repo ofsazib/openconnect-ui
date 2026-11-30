@@ -29,7 +29,7 @@ notarytool don't exist in a Linux container.
                              (package `ocui-core`, imported as `ocui_core`: a crate named `core` would shadow Rust's own)
   crates/agent/              the menu-bar binary + lib: main.rs (event loop on the main thread), cli.rs, ui/ (tray, menus, windows),
                              platform/ (the only place with OS-specific code), runtime/ (tokio tasks, Helper client)
-  crates/helper/             the Helper binary + lib: main.rs, cli.rs, server/ (listener, connection), tunnel/ (the Tunnel actor), platform/
+  crates/helper/             the Helper binary + lib: main.rs, cli.rs, server/ (listener, connection, signature), tunnel/ (the Tunnel actor), platform/ (incl. codesign: audit token and SecCode check, task 030)
   crates/test-support/       dev-only: capture_logs() for log assertions, the fake-openconnect binary and its FakeDir fixture (package ocui-test-support)
   crates/it/                 test-only, its own workspace (not built by make check): the make it ocserv client (package ocui-it)
   tests/it/                  make it fixtures: ocserv Dockerfile and conf, the fixture user, kill-openconnect.sh
@@ -102,11 +102,10 @@ binary, never the UI app:
   sends it only what one operation needs.
 - They talk over a Unix domain socket owned by the allowed user with mode `0600`, in a
   root:wheel `0755` directory the helper creates and checks at start; on every connection the helper checks the peer with `getpeereid` /
-  `LOCAL_PEERCRED` (uid) and, for release builds, the peer's code signature (team id and
-  bundle id through the Security framework's code-signing APIs).
+  `LOCAL_PEERCRED` (uid) and then, in a Helper built with `[workspace.metadata.app] team-id` set (task 030), the peer's code signature: its audit token (`LOCAL_PEERTOKEN`) → `SecCodeCopyGuestWithAttributes` → `SecCodeCheckValidity` against `anchor apple generic and certificate leaf[subject.OU] = "<team id>" and (identifier "<bundle id>" or identifier "<bundle id>.cli")`, within 2 s, at most 4 checks at once (a peer still waiting for one at 2 s is refused); a Helper built with an empty team id logs `signature check disabled: dev build` once and checks the uid only. `clippy.toml` refuses the pid and path lookups (`GuestAttributes::set_pid`, `GuestAttributes::set_other`, `UCred::pid`, `SecStaticCode::from_path`, `SecCode::path`, `sockopt::LocalPeerPid`).
 - Messages are serde types in `core`, length-prefixed, with a protocol version in the first
   message; an unknown version, an oversize frame or an unknown command gets its typed `IpcError`
-  reply and closes the connection; a peer of another UID gets `PeerRejected` before anything is read.
+  reply and closes the connection; a peer of another UID, or (team-id build) one whose signature check fails or times out, gets `PeerRejected` before anything is read.
   The helper accepts only its fixed command set with validated fields — never a path, a program
   or free-form arguments from the app. A command the Helper refuses for the Tunnel's state
   (`AlreadyConnected`, `NotConnected`, `OpenconnectUnavailable`, `SpawnFailed`, `Busy`, `NotAwaitingOtp`) gets `Refused` and

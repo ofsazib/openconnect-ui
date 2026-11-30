@@ -10,9 +10,12 @@ use tokio::sync::broadcast::error::RecvError;
 use tokio::time::timeout;
 
 use super::Settings;
+use super::signature::check_signature;
+use crate::platform::codesign::peer_audit_token;
 use crate::tunnel::{CookieIssued, StreamEvent, Subscription, TunnelHandle};
 
-/// Serves one connection. A peer of another UID gets `Error{PeerRejected}` before anything is
+/// Serves one connection. A peer of another UID, or one the signature check refuses
+/// (`settings.signature`, run after the uid check), gets `Error{PeerRejected}` before anything is
 /// read; a peer whose credentials can't be read is closed without a reply. A frame not read in
 /// full within `settings.read_timeout`, or EOF, closes the connection without a reply. Each frame
 /// body is held in a buffer zeroized when dropped (after decoding). `Connect`, `Disconnect`,
@@ -28,8 +31,34 @@ pub async fn handle(mut stream: UnixStream, settings: Settings, tunnel: TunnelHa
         }
     };
     if let Err(code) = settings.policy.check(peer_uid) {
-        tracing::warn!(event = "peer_rejected", peer_uid);
+        tracing::warn!(event = "peer_rejected", check = "uid", peer_uid);
         send(&mut stream, &Reply::Error { code }).await;
+        return;
+    }
+    if let Err(failure) = check_signature(&settings.signature, || peer_audit_token(&stream)).await {
+        if let Some(status) = failure.status() {
+            tracing::warn!(
+                event = "peer_rejected",
+                check = "signature",
+                kind = failure.kind(),
+                status,
+                peer_uid
+            );
+        } else {
+            tracing::warn!(
+                event = "peer_rejected",
+                check = "signature",
+                kind = failure.kind(),
+                peer_uid
+            );
+        }
+        send(
+            &mut stream,
+            &Reply::Error {
+                code: IpcError::PeerRejected,
+            },
+        )
+        .await;
         return;
     }
     let mut session = ServerSession::new(settings.version);
