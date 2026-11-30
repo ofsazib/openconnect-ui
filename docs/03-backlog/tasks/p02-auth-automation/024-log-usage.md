@@ -1,0 +1,6 @@
+pr:
+
+| Round | Agent            | Model | Mode         | Result | Tokens  | Tool uses | Duration |
+| ----- | ---------------- | ----- | ------------ | ------ | ------- | --------- | -------- |
+| 1     | task-implementer | Opus  | build (plan) | plan   | 206,683 | 50        | 10m 19s  |
+| 1     | task-reviewer    | Opus  | plan         | FAIL   | 80,592  | 17        | 3m 47s   |
