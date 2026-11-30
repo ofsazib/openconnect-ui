@@ -29,7 +29,7 @@ cargo run -p agent             # the menu-bar app: a tray item with "Quit" (no D
 make dev                       # the same, restarted on every change (bacon)
 ```
 
-A dev Helper on a socket you choose (for `make it` and the socket tests until task 030.02); the Agent reaches only the Helper `make helper-install` sets up, over the XPC Mach service `dev.ofsazib.openconnect-ui.helper` (see _Install the Helper_ below):
+A dev Helper on a socket you choose (for `make it` and the socket tests until task 030.02). The Agent has no `--socket`: it reaches the Helper only over XPC, on the Mach service `dev.ofsazib.openconnect-ui.helper` that `make helper-install` registers (see _Install the Helper_ below; debug builds' hidden `--test-mach-service` names another one for tests):
 
 ```sh
 cargo run -p helper -- --socket /tmp/ocui-test.sock     # prints "ready"; Ctrl-C removes the socket
