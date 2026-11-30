@@ -78,12 +78,8 @@ impl Fixture {
         }
     }
 
-    fn exe(&self) -> PathBuf {
-        self.app.join("Contents/MacOS/agent")
-    }
-
     fn installer(&self) -> MacHelperInstaller {
-        MacHelperInstaller::with(self.exe(), self.stub.clone(), me())
+        MacHelperInstaller::with(self.app.clone(), self.stub.clone(), me())
     }
 
     fn recorded(&self) -> Option<Vec<String>> {
@@ -196,10 +192,22 @@ fn an_app_reached_through_a_symlink_uses_the_real_path() {
     let f = Fixture::new("Real.app", 0, "", 0);
     let link = f.tmp.path().join("Link.app");
     symlink(&f.app, &link).unwrap();
-    let inst = MacHelperInstaller::with(link.join("Contents/MacOS/agent"), f.stub.clone(), me());
+    let inst = MacHelperInstaller::with(link, f.stub.clone(), me());
     assert_eq!(run_op(&inst, HelperOp::Install), InstallOutcome::Done);
     let real = fs::canonicalize(&f.app).unwrap();
     assert_eq!(f.recorded().unwrap()[1], expected_text(&real, me()));
+}
+
+/// The test process's main bundle is not an app: refused unrun.
+#[test]
+fn the_test_binary_is_not_bundled() {
+    let f = Fixture::new("A.app", 0, "", 0);
+    let inst = MacHelperInstaller {
+        bundle: None,
+        program: f.stub.clone(),
+        owner: me(),
+    };
+    assert_eq!(inst.locate(ScriptKind::Install), Err(Refusal::NotBundled));
 }
 
 /// PI-not-bundled.
@@ -207,10 +215,12 @@ fn an_app_reached_through_a_symlink_uses_the_real_path() {
 fn not_bundled_is_refused() {
     let f = Fixture::new("A.app", 0, "", 0);
     for exe in [
-        f.tmp.path().join("target/debug/agent"),
-        f.tmp.path().join("X/Contents/MacOS/agent"),
-        f.tmp.path().join("A.app/Contents/Other/agent"),
-        PathBuf::from("/agent"),
+        f.tmp.path().join("target/debug"),
+        f.tmp.path().join("X"),
+        f.tmp.path().join(".app"),
+        f.tmp.path().join("A.App"),
+        PathBuf::from("A.app"),
+        PathBuf::from("/"),
     ] {
         let inst = MacHelperInstaller::with(exe.clone(), f.stub.clone(), me());
         assert_eq!(
@@ -235,7 +245,7 @@ fn osascript_pin_check() {
     assert_eq!(f.recorded(), None);
     // Another owner than the required one.
     let g = Fixture::new("B.app", 0, "", 0);
-    let inst = MacHelperInstaller::with(g.exe(), g.stub.clone(), me() + 1);
+    let inst = MacHelperInstaller::with(g.app.clone(), g.stub.clone(), me() + 1);
     assert_eq!(
         run_op(&inst, HelperOp::Install),
         InstallOutcome::Refused(Refusal::OsascriptUnpinned)

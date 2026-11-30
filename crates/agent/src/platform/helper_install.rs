@@ -1,12 +1,16 @@
 //! The Helper install port's macOS adapter (task 029, [`ocui_core::helper_setup::HelperInstaller`]).
 //!
-//! `locate` finds the bundled script of the running app: the executable's parents must be
-//! `MacOS`, `Contents` and a directory whose name ends in `.app` (else `NotBundled`); the app
+//! `locate` finds the bundled script of the running app: the main bundle's path
+//! (`NSBundle.mainBundle.bundlePath`) must name a directory whose name ends in `.app` (else
+//! `NotBundled`); the app
 //! and `<app>/Contents/Resources/helper/<install.sh | uninstall.sh>` are resolved with
 //! `realpath` (`fs::canonicalize`; a script that can't be resolved is `OutsideBundle`) and
 //! checked by [`CheckedScript::new`] (the resolved script must be exactly that path inside the
 //! resolved app, so a symlink out of the bundle is refused); the script must then be a regular
-//! file (`NotRegularFile`). `uid` is `getuid()` as an [`AllowedUid`].
+//! file (`NotRegularFile`). `uid` is `getuid()` as an [`AllowedUid`]. The main bundle is the
+//! app the running Agent was started from: a process running as the user that starts an Agent
+//! from another app gets that app's script offered to the administrator prompt (task 029 Known
+//! limit 11; the same trust as Known limit 1, a user-writable bundle).
 //!
 //! `run` starts only `/usr/bin/osascript`, after `check_pinned_path` (root-owned, not writable by
 //! group or others, no ACL, in a root-owned parent of the same kind; else
@@ -34,8 +38,8 @@ pub const OSASCRIPT_PATH_VAR: &str = "/usr/bin:/bin:/usr/sbin:/sbin";
 /// The macOS installer.
 #[derive(Debug, Clone)]
 pub struct MacHelperInstaller {
-    /// The executable whose app is used; `None`: the running process's.
-    exe: Option<PathBuf>,
+    /// The app used; `None`: the running process's main bundle.
+    bundle: Option<PathBuf>,
     /// The program run in place of argv[0] (`/usr/bin/osascript` outside tests).
     program: PathBuf,
     /// The owner the pin check requires (root outside tests).
@@ -47,18 +51,18 @@ impl MacHelperInstaller {
     #[must_use]
     pub fn production() -> Self {
         Self {
-            exe: None,
+            bundle: None,
             program: PathBuf::from(OSASCRIPT),
             owner: 0,
         }
     }
 
-    /// Tests only: `exe` as the running executable, `program` in place of `/usr/bin/osascript`,
+    /// Tests only: `bundle` as the running app, `program` in place of `/usr/bin/osascript`,
     /// `owner` as the pin check's required owner.
     #[cfg(test)]
-    pub(crate) fn with(exe: PathBuf, program: PathBuf, owner: u32) -> Self {
+    pub(crate) fn with(bundle: PathBuf, program: PathBuf, owner: u32) -> Self {
         Self {
-            exe: Some(exe),
+            bundle: Some(bundle),
             program,
             owner,
         }
@@ -73,21 +77,28 @@ fn has_acl(path: &Path) -> bool {
     )
 }
 
-/// The app directory of `exe`: `<app>.app/Contents/MacOS/<exe>`.
-fn app_root(exe: &Path) -> Result<PathBuf, Refusal> {
-    let macos = exe.parent().ok_or(Refusal::NotBundled)?;
-    let contents = macos.parent().ok_or(Refusal::NotBundled)?;
-    let app = contents.parent().ok_or(Refusal::NotBundled)?;
-    let named = |p: &Path, n: &str| p.file_name().is_some_and(|f| f == n);
-    let is_app = app.file_name().is_some_and(|f| {
-        let f = Path::new(f);
-        f.extension().is_some_and(|e| e == "app") && f.file_stem().is_some_and(|s| !s.is_empty())
-    });
-    if named(macos, "MacOS") && named(contents, "Contents") && is_app {
-        Ok(app.to_path_buf())
+/// `bundle` when it is an absolute path whose last component is `<name>.app`.
+fn app_root(bundle: &Path) -> Result<PathBuf, Refusal> {
+    let is_app = bundle.is_absolute()
+        && bundle.file_name().is_some_and(|f| {
+            let f = Path::new(f);
+            f.extension().is_some_and(|e| e == "app")
+                && f.file_stem().is_some_and(|s| !s.is_empty())
+        });
+    if is_app {
+        Ok(bundle.to_path_buf())
     } else {
         Err(Refusal::NotBundled)
     }
+}
+
+/// The running process's main bundle path.
+fn main_bundle() -> PathBuf {
+    PathBuf::from(
+        objc2_foundation::NSBundle::mainBundle()
+            .bundlePath()
+            .to_string(),
+    )
 }
 
 /// Reads `r` to its end, keeping only the last [`MAX_STDERR`] bytes.
@@ -109,11 +120,8 @@ fn read_tail(mut r: impl Read) -> Vec<u8> {
 
 impl HelperInstaller for MacHelperInstaller {
     fn locate(&self, kind: ScriptKind) -> Result<CheckedScript, Refusal> {
-        let exe = match &self.exe {
-            Some(e) => e.clone(),
-            None => std::env::current_exe().map_err(|_| Refusal::NotBundled)?,
-        };
-        let root = app_root(&exe)?;
+        let bundle = self.bundle.clone().unwrap_or_else(main_bundle);
+        let root = app_root(&bundle)?;
         let bundle_real = fs::canonicalize(&root).map_err(|_| Refusal::NotBundled)?;
         let script = root
             .join("Contents/Resources/helper")
