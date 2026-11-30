@@ -21,7 +21,7 @@
 //! | state | input | next | effects |
 //! | --- | --- | --- | --- |
 //! | `None` | `Connected{p}` | `Open` (new; counted from the interface's start when it is the first state since start) | `Read` |
-//! | `Open{p}` | `Connected{p}` | `Open` (IP and anchor kept from the first; the next read asks the new IP) | — |
+//! | `Open{p}` | `Connected{p}` | `Open` (`started_at` and anchor kept from the first; the IP is the new one, which the next read asks) | — |
 //! | `Open{p, user_disconnect}` | `Connected{q ≠ p}` | `Open` (new) | `Write(Disconnected)` if `user_disconnect` else `Write(Dropped)`; `Read` |
 //! | `Open` | `User(Disconnect)` | `Open`, `user_disconnect = true` | — |
 //! | `Open{user_disconnect}` | `Disconnecting` | `Closing(User)` if `user_disconnect` else `Closing(Other)` | — |

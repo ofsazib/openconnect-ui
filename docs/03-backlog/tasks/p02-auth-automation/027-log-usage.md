@@ -13,4 +13,6 @@ pr:
 | 1     | task-implementer      | Sonnet | final-runs                                              | blocked                    | 26,661  | 10        | 9m 48s   |
 | 1     | task-implementer      | Opus   | build fix (resumed; figures cumulative)                 | blocked (host load)        | 562,294 | 257       | 85m 17s  |
 | 1     | task-implementer      | Sonnet | final-runs                                              | green                      | 25,077  | 12        | 13m 04s  |
-| 1     | task-implementer      | Sonnet | final-runs                                              | green                      | pending | pending   | pending  |
+| 1     | task-implementer      | Sonnet | final-runs                                              | green                      | 24,934  | 12        | 11m 15s  |
+| 1     | task-reviewer         | Opus   | normal                                                  | FAIL                       | 200,605 | 55        | 6m 19s   |
+| 1     | task-reviewer         | Opus   | security                                                | FAIL                       | 90,392  | 28        | 3m 45s   |

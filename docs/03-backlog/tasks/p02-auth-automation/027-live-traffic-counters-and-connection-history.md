@@ -3,7 +3,7 @@ task: 027
 title: [Desktop] Live traffic counters and connection history
 type: Story
 priority: P2
-status: In Progress
+status: Changes Requested
 epic: MFA, SSO, launch at login, Trusted networks, split tunnel
 parent:
 depends_on: [011, 014]
@@ -94,7 +94,7 @@ Suspended | AgentQuit`). Written when a session ends (and on Agent quit for an o
   6. `Quit and Keep VPN Running` writes an `AgentQuit` record; the session reattached at the next start is a new record that counts again from the interface's start, so the two overlap.
   7. An Agent crash, SIGKILL, or a SIGTERM / SIGINT (the Agent installs no signal handler) writes no record for the open session; the next start records it from the reattach (Known limit 1).
   8. When the interface is replaced within a session (a new `utun`) or vanishes and comes back, the bytes between the last reading of the old one and the first of the new one are not counted.
-  9. The open History tab does not refresh when a session ends; selecting the tab again reloads it.
+  9. The open History tab does not refresh when a session ends; selecting `Profiles` and then `History` again reloads it.
   10. Durations use the monotonic clock, which doesn't advance while the Mac sleeps: a session that stays `Connected` across a sleep (its `Suspend` failed) shows a duration without the sleep time.
   11. A drop's record is written when the Reconnect policy decides (up to its 10-minute budget); the Agent quitting before that writes it as `Dropped`.
   12. A `history.jsonl` of another version, over 1 MiB, or not a regular file is neither read nor written (one `history_save_failed` / tab `History could not be read`); `Clear History` replaces it.
@@ -103,6 +103,9 @@ Suspended | AgentQuit`). Written when a session ends (and on Agent quit for an o
   15. When a lost update (`Lagged`) hides the end of a teardown the user did not start, the next state ends the session `Dropped` (a sleep's `Suspended` lost this way is recorded `Dropped`); a user Disconnect that failed before its teardown (Helper unreachable) leaves `user_disconnect` set, so a later end of that session other than `Idle` / `Suspended` is recorded `Disconnected`.
   16. The logout / restart / shutdown path (AppKit `terminate:` → winit `exiting`) is exercised only by QA (§11, DF17); the automated tests run the controller's `shutdown` it calls.
   17. `UserStepMsg::record` feeds the `Tracker` passed to it, not necessarily the controller's; the ordering guarantee is by construction of the message, and the controller is the only production caller (plan review r1 N1, accepted).
+  18. `Tracker`, `Session` and `traffic::IfEntry` print the assigned IP in their `Debug` output; nothing logs them today, and a later task that logs them must redact it (security review r1 N1, accepted).
+  19. A directory at `.history.jsonl.tmp` makes every save fail, `Clear History` included; only a process running as the same user can place it, which is outside the threat model (security review r1 N2, accepted).
+  20. A version 1 `history.jsonl` left at a wider mode by someone else keeps that mode until the Agent next writes it; every file the Agent writes is 0600 (security review r1 N3, accepted).
 
 ## 8b. Hostile shapes
 

@@ -23,7 +23,10 @@ task: 027 · branch: task/027-live-traffic-counters-and-connection-history · se
 | 2026-11-30 14:42 | 3    | orchestrator                                                      | status In Progress (resume)    | —        | —                       | —       | human cleared the host load (load 27, falling); final runs again                                                                                                    |
 | 2026-11-30 14:56 | 4    | task-implementer (Sonnet, final-runs)                             | green (quick)                  | 13m      | 027-log-imp-r1.md       | 290eb16 | make test: only KF-003, KF-005; make security 0; load 25 → 8                                                                                                        |
 | 2026-11-30 14:56 | 4    | orchestrator                                                      | merged origin/dev              | —        | —                       | 623c854 | pre-review merge-dev (packaging/release scripts, app.md); clean merge; union files checked                                                                          |
-| 2026-11-30 15:12 | 4    | task-implementer (Sonnet, final-runs)                             | green (quick)                  | pending  | 027-log-imp-r1.md       | 3f142e4 | make test 1396/1398: KF-003, KF-005 only; make security 0                                                                                                           |
+| 2026-11-30 15:07 | 4    | task-implementer (Sonnet, final-runs)                             | green (quick)                  | pending  | 027-log-imp-r1.md       | 3f142e4 | make test 1396/1398: KF-003, KF-005 only; make security 0                                                                                                           |
+| 2026-11-30 15:14 | 4    | task-reviewer (Opus, normal)                                      | FAIL (wording/process only)    | 6m       | 027-log-rev-r1.md       | 2909763 | F1 KL9 text; F2 tracker.rs doc row; F3 missing deviation row — all applied                                                                                          |
+| 2026-11-30 15:14 | 4    | task-reviewer (Opus, security)                                    | FAIL                           | 4m       | 027-log-rev-r1-sec.md   | 2909763 | F1 version guard fails open: a non-canonical `{"version":…}` header is read and rewritten as v1 (needs permanent test)                                              |
+| 2026-11-30 15:14 | 5    | orchestrator                                                      | status Changes Requested       | —        | —                       | —       | round 2: full, approach: change                                                                                                                                     |
 
 ## Decisions
 
@@ -51,6 +54,18 @@ task: 027 · branch: task/027-live-traffic-counters-and-connection-history · se
 - 2026-11-30 14:42 — resumed on the human's "try now" after the openAndSavePanelService processes were stopped; `.run-level` quick restored
 - 2026-11-30 14:56 — the totp_flow, settings_flow, install_script and vpnc_wrapper timeouts all passed under normal load: host-load flakes, no follow-up task filed; KF-006 stays as the implementer recorded it (passed this run) and is listed for the hand-off
 - 2026-11-30 14:56 — step 4: normal + security reviewers in one message (security pass: yes, guards G1–G5)
+- 2026-11-30 15:14 — fixed the timestamp of the 15:07 final-runs row (was written 15:12 by mistake)
+- 2026-11-30 15:14 — normal r1 F1 (task doc KL9), F2 (tracker.rs module doc) wording applied as written; F3 process closed in 027-log-proc-r1.md (item 5)
+- 2026-11-30 15:14 — round 2 size: full — sec F1 is a guard finding (G3, the version check), which `small` excludes
+- 2026-11-30 15:14 — approach: change — sec F1 is the first bypass of a guard; the implementer picks safe-by-construction or a closed list (the reviewer's "Fixed looks like" is the closed-list shape: any first line with a `version` key is `UnknownVersion` unless it is exactly the integer 1 with no other keys)
+- 2026-11-30 15:14 — implementer: resume (alive, same session) for the full round; reviewer: fresh normal + the security reviewer re-checks sec F1 inside it
+- 2026-11-30 15:14 — note sec N1 (Debug prints the IP) — accept: nothing logs those types; task doc Known limit 18
+- 2026-11-30 15:14 — note sec N2 (directory at the temp name blocks saves) — accept: needs a same-user process, outside the threat model; Known limit 19
+- 2026-11-30 15:14 — note sec N3 (a foreign v1 file keeps a wider mode until the next write) — accept: every Agent write is 0600; Known limit 20
+- 2026-11-30 15:14 — note: every History row reads `deleted Profile` when the Profile store can't be read — accept: T65 asserts it, no name to show
+- 2026-11-30 15:14 — note: confirm reads "Clear all 1 sessions?" — accept: §4c fixes the text; a plural rule is out of scope
+- 2026-11-30 15:14 — note: a Helper restart that comes back `Idle` ends the open session `Disconnected` — accept: the reviewed plan table says so
+- 2026-11-30 15:14 — T60b covering the menu-reachable sites only, app rows in reconnect_flow.rs — accepted by the reviewer; `prompt_connect`'s `user_step` line is protected by construction (T60d) only
 
 ## Related logs
 
@@ -59,3 +74,6 @@ task: 027 · branch: task/027-live-traffic-counters-and-connection-history · se
 - [027-log-rev-r1-plan.md](027-log-rev-r1-plan.md)
 - [027-log-rev-r1-plan2.md](027-log-rev-r1-plan2.md)
 - [027-log-imp-r1.md](027-log-imp-r1.md)
+- [027-log-rev-r1.md](027-log-rev-r1.md)
+- [027-log-rev-r1-sec.md](027-log-rev-r1-sec.md)
+- [027-log-proc-r1.md](027-log-proc-r1.md)
