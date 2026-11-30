@@ -935,13 +935,13 @@ fn hostile_copy_shapes_are_refused_through_the_socket() {
     type Plant = fn(&FakeDir);
     let rows: [(&str, Plant); 5] = [
         ("flipped byte in bin/openconnect", |f| {
-            f.flip_byte("bin/openconnect")
+            f.flip_byte("bin/openconnect");
         }),
         ("flipped byte in etc/vpnc-wrapper", |f| {
-            f.flip_byte("etc/vpnc-wrapper")
+            f.flip_byte("etc/vpnc-wrapper");
         }),
         ("extra dylib", |f| {
-            f.plant("lib/extra.dylib", b"planted", 0o644)
+            f.plant("lib/extra.dylib", b"planted", 0o644);
         }),
         ("symlink to identical bytes", |f| {
             let script = f.pins().join("etc/vpnc-script");
@@ -1003,7 +1003,7 @@ fn dyld_env_not_passed() {
     assert_eq!(call(&mut s, &connect_body(PW)), Some(connecting()));
     let pid = fake.wait_for("ready");
     let r = fake.record(pid);
-    assert!(!r.env.is_empty());
+    assert!(r.env.iter().any(|e| e.to_string_lossy().starts_with("PATH=")));
     for e in &r.env {
         assert!(!e.to_string_lossy().starts_with("DYLD_"), "{e:?}");
     }
