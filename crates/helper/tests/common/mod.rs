@@ -19,6 +19,12 @@ use tempfile::TempDir;
 /// Upper bound for any single wait in these tests (a safety net, not a timing assumption).
 pub const WAIT: Duration = Duration::from_secs(10);
 
+/// Upper bound for a Helper's `ready` line: [`WAIT`] plus one kill-switch operation budget of the
+/// `Test` config (`helper::killswitch::TEST_BUDGET`), since under `--test-killswitch-dir` the
+/// restore runs before `ready` (a safety net, not a timing assumption).
+pub const READY_WAIT: Duration =
+    Duration::from_secs(WAIT.as_secs() + helper::killswitch::TEST_BUDGET.as_secs());
+
 /// The `--version` deadline, in seconds, of a Helper started by [`Helper::start_with_pins`]: 60 s,
 /// the same value as the unit tests' `NO_LOAD_DEADLINE`, so a fake slowed by a loaded host
 /// (coverage on) still answers in time. A blocking fake still ends in `VersionTimeout`; the 5 s
@@ -83,7 +89,7 @@ impl Helper {
             let _ = BufReader::new(stdout).read_line(&mut line);
             let _ = tx.send(line);
         });
-        let line = rx.recv_timeout(WAIT).unwrap_or_default();
+        let line = rx.recv_timeout(READY_WAIT).unwrap_or_default();
         let helper = Helper {
             child,
             dir,

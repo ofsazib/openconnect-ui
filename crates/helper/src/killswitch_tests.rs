@@ -4,7 +4,7 @@ use ocui_core::killswitch::{ArmHost, ArmRequest, KillSwitchError, KillSwitchStat
 use ocui_core::profile::ProfileId;
 use ocui_test_support::fake_pf::FakePf;
 
-use super::{KillSwitchConfig, spawn, spawn_with};
+use super::{KillSwitchConfig, TEST_ARM_WAIT, TEST_BUDGET, spawn, spawn_with};
 
 fn me() -> u32 {
     nix::unistd::geteuid().as_raw()
@@ -140,4 +140,47 @@ async fn failed_worker_start_reports_the_state_file() {
         panic!("Unavailable started a thread")
     });
     assert_eq!(*h.status_rx().borrow(), KillSwitchStatus::Inactive);
+}
+
+/// Round 3 (review r2 F1): every config's arm wait covers two of its operation budgets (one
+/// queued ahead plus the arm), production values unchanged; the handle carries it whether the
+/// worker starts, fails to start or is not needed; the fake pf's wait bound outlasts it.
+#[test]
+fn arm_wait_covers_two_budgets_per_config() {
+    use std::time::Duration;
+    let fake = FakePf::new();
+    let rows = [
+        (
+            KillSwitchConfig::Production,
+            Duration::from_secs(12),
+            Duration::from_secs(5),
+        ),
+        (
+            KillSwitchConfig::Unavailable,
+            Duration::from_secs(12),
+            Duration::from_secs(5),
+        ),
+        (config(&fake), Duration::from_secs(62), TEST_BUDGET),
+    ];
+    for (c, wait, budget) in rows {
+        assert_eq!(c.arm_wait(), wait, "{c:?}");
+        assert_eq!(c.budget(), budget, "{c:?}");
+        assert!(c.arm_wait() >= c.budget() * 2, "{c:?}");
+    }
+    assert_eq!(ocui_core::killswitch::ARM_WAIT, Duration::from_secs(12));
+    assert_eq!(TEST_ARM_WAIT, Duration::from_secs(62));
+    assert_eq!(spawn(&config(&fake)).arm_wait(), TEST_ARM_WAIT);
+    assert_eq!(
+        spawn(&KillSwitchConfig::Unavailable).arm_wait(),
+        ocui_core::killswitch::ARM_WAIT
+    );
+    let failed = spawn_with(&config(&fake), |_| Err(std::io::Error::other("no thread")));
+    assert_eq!(failed.arm_wait(), TEST_ARM_WAIT);
+}
+
+/// Round 3: the fake pf's wait bound (and so every test wait built on it) outlasts the test arm
+/// wait.
+#[test]
+fn pf_wait_outlasts_the_test_arm_wait() {
+    assert!(ocui_test_support::fake_pf::PF_WAIT > TEST_ARM_WAIT);
 }

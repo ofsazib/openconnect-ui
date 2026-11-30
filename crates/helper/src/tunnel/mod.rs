@@ -165,9 +165,12 @@ impl TunnelConfig {
         }
     }
 
-    /// This config with the kill-switch worker `handle` (task 032; the default has none).
+    /// This config with the kill-switch worker `handle` (task 032; the default has none) and
+    /// its arm wait ([`KillSwitchHandle::arm_wait`]), so the start task never gives up before
+    /// the worker's own operation budgets run out.
     #[must_use]
     pub fn with_kill_switch(mut self, handle: KillSwitchHandle) -> Self {
+        self.arm_wait = handle.arm_wait();
         self.kill_switch = handle;
         self
     }

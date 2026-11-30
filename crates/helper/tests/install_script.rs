@@ -2059,10 +2059,12 @@ fn uninstall_flushes_anchor_and_deletes_state() {
         (BOOT, "0d4A3c4E-8b1F-4c2A-9e3D-5f6A7b8C9d0E"),
         (BOOT_UPPER, BOOT_UPPER),
     ];
-    for (file_boot, sysctl_out) in rows {
-        let env = Env::new();
-        assert_exit(&env.install(As::User), 0);
-        plant_pf_stubs(&env);
+    // One install: the first row checks bootout → flush; later rows rerun the uninstall on
+    // the same prefix (the job is gone, so only the kill-switch steps differ).
+    let env = Env::new();
+    assert_exit(&env.install(As::User), 0);
+    plant_pf_stubs(&env);
+    for (i, (file_boot, sysctl_out)) in rows.into_iter().enumerate() {
         plant_state(&env, "token = \"123\"", Some(file_boot));
         env.take_launchctl();
         let out = env.run(
@@ -2075,9 +2077,11 @@ fn uninstall_flushes_anchor_and_deletes_state() {
         );
         assert_exit(&out, 0);
         let log = env.take_launchctl();
-        let bootout = log.iter().position(|l| *l == bootout_call()).unwrap();
         let flush = log.iter().position(|l| *l == flush_call()).unwrap();
-        assert!(bootout < flush, "{sysctl_out}: {log:?}");
+        if i == 0 {
+            let bootout = log.iter().position(|l| *l == bootout_call()).unwrap();
+            assert!(bootout < flush, "{sysctl_out}: {log:?}");
+        }
         assert!(
             log.contains(&"pfctl -X 123".to_owned()),
             "{file_boot} / {sysctl_out}: {log:?}"

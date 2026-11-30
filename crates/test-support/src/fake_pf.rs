@@ -19,9 +19,13 @@ use std::fs;
 use std::io::Write as _;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
-use crate::fake::FAKE_WAIT;
+/// Upper bound for each wait on a kill-switch step (a safety net, not a timing assumption):
+/// longer than the Helper's `Test`-config arm wait (`helper::killswitch::TEST_ARM_WAIT`, 62 s)
+/// so a loaded host fails a test on the order of events, not on this bound; the helper's
+/// `pf_wait_outlasts_the_test_arm_wait` test checks the relation.
+pub const PF_WAIT: Duration = Duration::from_secs(75);
 
 /// The boot id the fake sysctl prints by default.
 pub const FAKE_BOOT_ID: &str = "0d4a3c4e-8b1f-4c2a-9e3d-5f6a7b8c9d0e";
@@ -135,7 +139,7 @@ impl FakePf {
         let _ = fs::remove_file(&p);
     }
 
-    /// Waits until the log holds `line` (at most [`FAKE_WAIT`]).
+    /// Waits until the log holds `line` (at most [`PF_WAIT`]).
     ///
     /// # Panics
     /// When the set-up step fails (the calling test then fails).
@@ -143,7 +147,7 @@ impl FakePf {
         let start = Instant::now();
         while !self.log().iter().any(|l| l == line) {
             assert!(
-                start.elapsed() <= FAKE_WAIT,
+                start.elapsed() <= PF_WAIT,
                 "no `{line}` in {:?}",
                 self.log()
             );

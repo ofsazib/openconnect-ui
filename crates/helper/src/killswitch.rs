@@ -51,7 +51,23 @@ pub enum KillSwitchConfig {
 /// fake program; the deadline's own behaviour is tested on the core controller and the runners.
 pub const TEST_BUDGET: std::time::Duration = std::time::Duration::from_secs(30);
 
+/// How long a `Connect`'s start task waits for its arm reply under the `Test` config: like
+/// `ARM_WAIT` (one queued operation ahead plus its own, with margin), over [`TEST_BUDGET`]:
+/// 2 × 30 s + 2 s.
+pub const TEST_ARM_WAIT: std::time::Duration =
+    std::time::Duration::from_secs(TEST_BUDGET.as_secs() * 2 + 2);
+
 impl KillSwitchConfig {
+    /// The start task's arm wait: [`TEST_ARM_WAIT`] for `Test`, else `ARM_WAIT` (12 s). Each
+    /// is at least two operation budgets ([`KillSwitchConfig::budget`]).
+    #[must_use]
+    pub const fn arm_wait(&self) -> std::time::Duration {
+        match self {
+            Self::Test { .. } => TEST_ARM_WAIT,
+            Self::Production | Self::Unavailable => ocui_core::killswitch::ARM_WAIT,
+        }
+    }
+
     /// `KILLSWITCH_DEADLINE` (5 s), or [`TEST_BUDGET`] for `Test`.
     const fn budget(&self) -> std::time::Duration {
         match self {
@@ -97,6 +113,8 @@ pub struct KillSwitchHandle {
     /// `None`: the `Unavailable` config, answered here with no worker thread.
     tx: Option<std_mpsc::Sender<Job>>,
     status: watch::Receiver<KillSwitchStatus>,
+    /// The config's [`KillSwitchConfig::arm_wait`].
+    arm_wait: std::time::Duration,
 }
 
 impl std::fmt::Debug for Job {
@@ -169,6 +187,13 @@ impl KillSwitchHandle {
         }
     }
 
+    /// How long a start task waits for this worker's arm reply (the config's
+    /// [`KillSwitchConfig::arm_wait`]).
+    #[must_use]
+    pub const fn arm_wait(&self) -> std::time::Duration {
+        self.arm_wait
+    }
+
     /// The status channel.
     #[must_use]
     pub fn status_rx(&self) -> watch::Receiver<KillSwitchStatus> {
@@ -197,11 +222,16 @@ fn spawn_with(
     start: impl FnOnce(Box<dyn FnOnce() + Send>) -> std::io::Result<()>,
 ) -> KillSwitchHandle {
     let (status_tx, status) = watch::channel(KillSwitchStatus::Inactive);
+    let arm_wait = config.arm_wait();
     let Some(ops) = config.ops() else {
         // `Unavailable`: no worker; the handle answers every job itself and the status stays
         // `Inactive` (the sender is kept by the handle's receiver's channel only).
         drop(status_tx);
-        return KillSwitchHandle { tx: None, status };
+        return KillSwitchHandle {
+            tx: None,
+            status,
+            arm_wait,
+        };
     };
     let (tx, rx) = std_mpsc::channel::<Job>();
     let budget = config.budget();
@@ -224,11 +254,13 @@ fn spawn_with(
         return KillSwitchHandle {
             tx: Some(tx),
             status,
+            arm_wait,
         };
     }
     KillSwitchHandle {
         tx: Some(tx),
         status,
+        arm_wait,
     }
 }
 

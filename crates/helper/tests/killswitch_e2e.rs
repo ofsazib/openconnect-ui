@@ -12,8 +12,12 @@ mod common;
 
 use std::fs;
 use std::os::unix::fs::{PermissionsExt, symlink};
+use std::os::unix::net::UnixStream;
 
-use common::{Helper, PROFILE_ID, connect_with, frame, profile_json, read_reply, send, send_raw};
+use common::{
+    Helper, PROFILE_ID, WAIT, connect_with, frame, profile_json, read_reply, send, send_raw,
+};
+use helper::killswitch::TEST_ARM_WAIT;
 use ocui_core::ipc::{Reply, Request, TunnelState};
 use ocui_core::killswitch::state::encode;
 use ocui_core::killswitch::{
@@ -27,6 +31,15 @@ use serde_json::json;
 fn start(fake: &FakeDir, pf: &FakePf) -> Helper {
     let dir = pf.dir().to_str().unwrap().to_owned();
     Helper::start_with_pins(&fake.pins(), &["--test-killswitch-dir", &dir])
+}
+
+/// A session whose reads wait out the Helper's `Test`-config arm wait plus [`WAIT`]: a reply
+/// that follows an arm or a clear comes within it on any host load, so these tests fail on
+/// the order of events, not on a read timeout.
+fn session(h: &Helper) -> UnixStream {
+    let s = h.session();
+    s.set_read_timeout(Some(TEST_ARM_WAIT + WAIT)).unwrap();
+    s
 }
 
 fn record(token: u64) -> StateRecord {
@@ -52,7 +65,7 @@ fn plant(pf: &FakePf, text: &str) {
 }
 
 fn status(h: &Helper) -> (TunnelState, KillSwitchStatus) {
-    let mut s = h.session();
+    let mut s = session(h);
     send(&mut s, &Request::Status {});
     match read_reply(&mut s) {
         Some(Reply::Status { state, kill_switch }) => (state, kill_switch),
@@ -61,7 +74,7 @@ fn status(h: &Helper) -> (TunnelState, KillSwitchStatus) {
 }
 
 fn kill_switch_off(h: &Helper) -> Option<Reply> {
-    let mut s = h.session();
+    let mut s = session(h);
     send(&mut s, &Request::KillSwitchOff {});
     read_reply(&mut s)
 }
@@ -151,7 +164,7 @@ fn restart_with_failing_pfctl_still_serves() {
         pf.fail(key, true);
         let h = start(&fake, &pf);
         assert_eq!(status(&h).1, KillSwitchStatus::Degraded, "{key}");
-        let mut sub = h.session();
+        let mut sub = session(&h);
         send(&mut sub, &Request::Subscribe {});
         assert!(matches!(
             read_reply(&mut sub),
@@ -238,7 +251,7 @@ fn kill_switch_off_clears() {
     let pf = FakePf::new();
     plant(&pf, &encode(&record(7)));
     let h = start(&fake, &pf);
-    let mut sub = h.session();
+    let mut sub = session(&h);
     send(&mut sub, &Request::Subscribe {});
     assert!(matches!(
         read_reply(&mut sub),
@@ -292,14 +305,19 @@ fn pfctl_argv_holds_no_profile_value() {
     let fake = FakeDir::new(&[]);
     let pf = FakePf::new();
     let h = start(&fake, &pf);
-    let mut s = h.session();
+    let mut s = session(&h);
     let body = connect_with(
         &ks_profile("PlantedName", "planted-user"),
         &json!({"Password": "pw"}),
     );
     send_raw(&mut s, &frame(body.as_bytes()));
-    assert!(matches!(read_reply(&mut s), Some(Reply::Connecting { .. })));
-    let mut d = h.session();
+    let r = read_reply(&mut s);
+    assert!(
+        matches!(r, Some(Reply::Connecting { .. })),
+        "got {r:?}; pf log {:?}",
+        pf.log()
+    );
+    let mut d = session(&h);
     send(&mut d, &Request::Disconnect {});
     let _ = read_reply(&mut d);
     let allowed = ["pfctl -E".to_owned(), load(), flush()];
@@ -326,17 +344,19 @@ fn off_during_arm_on_a_second_connection() {
     let pf = FakePf::new();
     let helper = start(&fake, &pf);
     pf.gate("f");
-    let mut conn_a = helper.session();
+    let mut conn_a = session(&helper);
     let body = connect_with(&ks_profile("Work", "alice"), &json!({"Password": "pw"}));
     send_raw(&mut conn_a, &frame(body.as_bytes()));
     pf.wait_for_line("stalled f");
-    let mut conn_b = helper.session();
+    let mut conn_b = session(&helper);
     send(&mut conn_b, &Request::KillSwitchOff {});
     pf.open_gate("f");
-    assert!(matches!(
-        read_reply(&mut conn_a),
-        Some(Reply::Connecting { .. })
-    ));
+    let a = read_reply(&mut conn_a);
+    assert!(
+        matches!(a, Some(Reply::Connecting { .. })),
+        "conn A got {a:?}; pf log {:?}",
+        pf.log()
+    );
     assert_eq!(read_reply(&mut conn_b), Some(Reply::KillSwitchCleared {}));
     let lines = pf_lines(&pf);
     let l = lines.iter().position(|x| *x == load()).unwrap();
