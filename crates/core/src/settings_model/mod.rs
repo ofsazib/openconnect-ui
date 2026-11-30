@@ -8,10 +8,10 @@
 //!
 //! | state | messages that pass | every other message |
 //! | --- | --- | --- |
-//! | busy | `Worker`, `Active`, `CloseRequested`, `Answer(Cancel)`, `Answer(Discard)`, `SetOpenAtLogin(_)`, `OpenLoginItems`, `LoginItemDone(_)` | ignored |
-//! | read-only | `Select`, `CloseRequested`, `Answer(Cancel)`, `Answer(Discard)`, `Worker`, `Active`, `SetOpenAtLogin(_)`, `OpenLoginItems`, `LoginItemDone(_)`, `Import(Cancel)` | ignored |
-//! | a prompt is open | `Answer(_)`, `Worker`, `Active`, `LoginItemDone(_)` | ignored |
-//! | the import sheet is open | `Import(_)`, `Worker`, `Active`, `LoginItemDone(_)` | ignored |
+//! | busy | `Worker`, `Active`, `CloseRequested`, `Answer(Cancel)`, `Answer(Discard)`, `SetOpenAtLogin(_)`, `OpenLoginItems`, `LoginItemDone(_)`, `SetConnectOnLaunch(_)`, `App(_)` | ignored |
+//! | read-only | `Select`, `CloseRequested`, `Answer(Cancel)`, `Answer(Discard)`, `Worker`, `Active`, `SetOpenAtLogin(_)`, `OpenLoginItems`, `LoginItemDone(_)`, `Import(Cancel)`, `SetConnectOnLaunch(_)`, `App(_)` | ignored |
+//! | a prompt is open | `Answer(_)`, `Worker`, `Active`, `LoginItemDone(_)`, `App(_)` | ignored |
+//! | the import sheet is open | `Import(_)`, `Worker`, `Active`, `LoginItemDone(_)`, `App(_)` | ignored |
 //!
 //! When more than one state holds, a message must pass every one of them (the intersection).
 //!
@@ -31,13 +31,22 @@
 //! The General section (Open at login, task 021) is a [`LoginItemModel`]: it sends a login-item
 //! call only for a known, toggleable status with nothing in flight, keeps at most one queued
 //! intent, and applies only results that carry its own `WindowEpoch` and in-flight job.
+//!
+//! The Default Profile controls (task 022) are a [`DefaultSection`]: `MakeDefault` and
+//! `SetConnectOnLaunch` become [`SettingsEffect::App`] jobs only while `settings.toml` is
+//! writable and no app job is in flight; `App` carries the worker's [`AppSnapshot`].
+//! `MakeDefault` also needs the editor to be editable with a saved Profile selected that is not
+//! already the Default Profile.
 
 pub mod form;
 pub mod general;
 pub mod import;
+pub mod launch;
 pub mod password_buffer;
 pub mod text;
 
+#[cfg(test)]
+mod default_tests;
 #[cfg(test)]
 mod dns_tests;
 #[cfg(test)]
@@ -70,6 +79,7 @@ pub use general::{GeneralView, LoginItemModel};
 pub use import::{
     ImportEdit, ImportMsg, ImportRow, ImportSheet, ImportView, NotImportedRow, SheetStatus,
 };
+pub use launch::{AppJob, AppJobError, AppSeq, AppSnapshot, DefaultSection, LaunchView};
 pub use password_buffer::PasswordBuffer;
 
 use import::SheetOut;
@@ -447,6 +457,12 @@ pub enum SettingsMsg {
     OpenLoginItems,
     /// A login-item job's result.
     LoginItemDone(LoginItemResult),
+    /// `Make Default` for the selected Profile (task 022).
+    MakeDefault,
+    /// The Connect on launch checkbox was set (task 022).
+    SetConnectOnLaunch(bool),
+    /// The Settings worker reported the app settings (task 022).
+    App(Box<AppSnapshot>),
 }
 
 /// What the caller does after a message (closed list).
@@ -461,6 +477,8 @@ pub enum SettingsEffect {
     ChooseFile,
     /// Send this request to the login-item worker (task 021).
     LoginItem(LoginItemRequest),
+    /// Send this app-settings job to the Settings worker (task 022).
+    App(AppJob),
 }
 
 /// The selection.
@@ -483,6 +501,8 @@ pub struct Row {
     pub active: bool,
     /// Whether it is selected.
     pub selected: bool,
+    /// Whether it is the Default Profile (`★`, task 022).
+    pub default: bool,
 }
 
 /// An open prompt as drawn.
@@ -576,6 +596,10 @@ pub struct SettingsView {
     pub sheet: Option<ImportView>,
     /// The General section (task 021).
     pub general: GeneralView,
+    /// `Make Default` (task 022).
+    pub make_default: bool,
+    /// The General section's Connect on launch (task 022).
+    pub launch: LaunchView,
     /// The Routing choice shown (task 025); the `Only these networks` list is drawn only for
     /// `Only`.
     pub routing_mode: RoutingMode,
@@ -641,6 +665,7 @@ pub struct SettingsState {
     after_save: Option<After>,
     import: Option<ImportSheet>,
     login: LoginItemModel,
+    defaults: DefaultSection,
 }
 
 impl fmt::Debug for SettingsState {
@@ -690,8 +715,11 @@ const fn busy_passes(msg: &SettingsMsg) -> bool {
         | SettingsMsg::Answer(PromptChoice::Cancel | PromptChoice::Discard)
         | SettingsMsg::SetOpenAtLogin(_)
         | SettingsMsg::OpenLoginItems
-        | SettingsMsg::LoginItemDone(_) => true,
+        | SettingsMsg::LoginItemDone(_)
+        | SettingsMsg::SetConnectOnLaunch(_)
+        | SettingsMsg::App(_) => true,
         SettingsMsg::OpenImport
+        | SettingsMsg::MakeDefault
         | SettingsMsg::Import(_)
         | SettingsMsg::Select(_)
         | SettingsMsg::Add
@@ -726,8 +754,11 @@ const fn read_only_passes(msg: &SettingsMsg) -> bool {
         | SettingsMsg::Import(ImportMsg::Cancel)
         | SettingsMsg::SetOpenAtLogin(_)
         | SettingsMsg::OpenLoginItems
-        | SettingsMsg::LoginItemDone(_) => true,
+        | SettingsMsg::LoginItemDone(_)
+        | SettingsMsg::SetConnectOnLaunch(_)
+        | SettingsMsg::App(_) => true,
         SettingsMsg::OpenImport
+        | SettingsMsg::MakeDefault
         | SettingsMsg::Import(
             ImportMsg::ChooseFile
             | ImportMsg::FileChosen(_)
@@ -763,8 +794,11 @@ const fn prompt_passes(msg: &SettingsMsg) -> bool {
         SettingsMsg::Answer(_)
         | SettingsMsg::Worker(_)
         | SettingsMsg::Active(_)
-        | SettingsMsg::LoginItemDone(_) => true,
+        | SettingsMsg::LoginItemDone(_)
+        | SettingsMsg::App(_) => true,
         SettingsMsg::OpenImport
+        | SettingsMsg::MakeDefault
+        | SettingsMsg::SetConnectOnLaunch(_)
         | SettingsMsg::Import(_)
         | SettingsMsg::Select(_)
         | SettingsMsg::Add
@@ -796,8 +830,11 @@ const fn sheet_passes(msg: &SettingsMsg) -> bool {
         SettingsMsg::Import(_)
         | SettingsMsg::Worker(_)
         | SettingsMsg::Active(_)
-        | SettingsMsg::LoginItemDone(_) => true,
+        | SettingsMsg::LoginItemDone(_)
+        | SettingsMsg::App(_) => true,
         SettingsMsg::OpenImport
+        | SettingsMsg::MakeDefault
+        | SettingsMsg::SetConnectOnLaunch(_)
         | SettingsMsg::SetOpenAtLogin(_)
         | SettingsMsg::OpenLoginItems
         | SettingsMsg::Select(_)
@@ -846,6 +883,7 @@ impl SettingsState {
             after_save: None,
             import: None,
             login,
+            defaults: DefaultSection::default(),
         };
         state.set_list(profiles);
         (
@@ -1130,6 +1168,15 @@ impl SettingsState {
         }
     }
 
+    /// `Delete…`: asks to confirm the selected Profile's deletion unless it is the active one.
+    fn on_delete_clicked(&mut self) {
+        if let Some(id) = self.selected_id()
+            && self.active != Some(id)
+        {
+            self.prompt = Some(Prompt::ConfirmDelete(id));
+        }
+    }
+
     /// Applies `msg` (filtered by the module's allow-lists) and returns the effects.
     pub fn update(&mut self, msg: SettingsMsg) -> Vec<SettingsEffect> {
         if (self.busy && !busy_passes(&msg))
@@ -1144,11 +1191,7 @@ impl SettingsState {
             SettingsMsg::Add => self.on_add(),
             SettingsMsg::Duplicate => self.on_duplicate(),
             SettingsMsg::DeleteClicked => {
-                if let Some(id) = self.selected_id()
-                    && self.active != Some(id)
-                {
-                    self.prompt = Some(Prompt::ConfirmDelete(id));
-                }
+                self.on_delete_clicked();
                 Vec::new()
             }
             SettingsMsg::ForgetClicked => {
@@ -1221,6 +1264,9 @@ impl SettingsState {
             SettingsMsg::SetOpenAtLogin(on) => login_effect(self.login.on_set(on)),
             SettingsMsg::OpenLoginItems => login_effect(self.login.on_open_login_items()),
             SettingsMsg::LoginItemDone(r) => login_effect(self.login.on_result(r)),
+            SettingsMsg::MakeDefault | SettingsMsg::SetConnectOnLaunch(_) | SettingsMsg::App(_) => {
+                self.on_defaults(msg)
+            }
             SettingsMsg::OpenImport => {
                 if self.editable() && self.profiles.len() < MAX_PROFILES {
                     self.import = Some(ImportSheet::new());
@@ -1229,6 +1275,24 @@ impl SettingsState {
                 Vec::new()
             }
             SettingsMsg::Import(msg) => self.on_import(msg),
+        }
+    }
+
+    /// The Default Profile messages (task 022); every other message → no effect.
+    fn on_defaults(&mut self, msg: SettingsMsg) -> Vec<SettingsEffect> {
+        match msg {
+            SettingsMsg::MakeDefault => {
+                let selected = self.selected_id().filter(|_| self.editable());
+                app_effect(self.defaults.on_make_default(selected, &self.profiles))
+            }
+            SettingsMsg::SetConnectOnLaunch(on) => {
+                app_effect(self.defaults.on_set(on, &self.profiles))
+            }
+            SettingsMsg::App(snapshot) => {
+                self.defaults.on_snapshot(*snapshot);
+                Vec::new()
+            }
+            _ => Vec::new(),
         }
     }
 
@@ -1687,6 +1751,21 @@ impl SettingsState {
         }
     }
 
+    /// The list rows, sorted like the menu.
+    fn rows(&self, existing: Option<ProfileId>) -> Vec<Row> {
+        let default = self.defaults.default_of(&self.profiles);
+        self.profiles
+            .iter()
+            .map(|p| Row {
+                id: p.id(),
+                name: p.fields().name().as_str().to_owned(),
+                active: self.active == Some(p.id()),
+                selected: existing == Some(p.id()),
+                default: default == Some(p.id()),
+            })
+            .collect()
+    }
+
     /// The open prompt as drawn.
     fn prompt_view(&self, p: Prompt) -> PromptView {
         let name = |id: ProfileId| {
@@ -1758,16 +1837,7 @@ impl SettingsState {
         let fields = self.fields_enabled();
         let existing = self.selected_id();
         let at_cap = self.profiles.len() >= MAX_PROFILES;
-        let rows = self
-            .profiles
-            .iter()
-            .map(|p| Row {
-                id: p.id(),
-                name: p.fields().name().as_str().to_owned(),
-                active: self.active == Some(p.id()),
-                selected: existing == Some(p.id()),
-            })
-            .collect();
+        let rows = self.rows(existing);
         let prompt = self.prompt.map(|p| self.prompt_view(p));
         let dirty = self.is_dirty();
         let delete_active = existing.is_some() && existing == self.active;
@@ -1805,6 +1875,8 @@ impl SettingsState {
                 .as_ref()
                 .map(|s| s.view(&self.profiles, self.busy)),
             general: self.login.view(),
+            make_default: editable && self.defaults.can_make_default(existing, &self.profiles),
+            launch: self.defaults.view(&self.profiles),
             routing_mode: self.form.fields.routing_mode,
             add_include: self.add_network_enabled(RouteList::Include),
             add_extra: self.add_network_enabled(RouteList::Extra),
@@ -1813,6 +1885,11 @@ impl SettingsState {
             add_search_domain: self.add_dns_enabled(DnsList::SearchDomains),
         }
     }
+}
+
+/// The effect of an app-settings job, if any.
+fn app_effect(job: Option<AppJob>) -> Vec<SettingsEffect> {
+    job.map(SettingsEffect::App).into_iter().collect()
 }
 
 /// The effect of a login-item request, if any.

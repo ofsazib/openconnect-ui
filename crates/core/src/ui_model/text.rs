@@ -8,6 +8,9 @@ use std::time::{Duration, Instant};
 use crate::credentials::CredentialError;
 use crate::ipc::ExitReason;
 
+/// The Default Profile's mark in its item label (task 022).
+pub const DEFAULT_MARK: &str = "★";
+
 /// The status-line text of an exit reason, by variant only (closed table): `AuthFailed` →
 /// `authentication failed`; `CertUntrusted` → `server certificate not trusted`; `CertMismatch` →
 /// `server fingerprint mismatch`; `CookieRejected` → `session cookie rejected`; `UnexpectedPrompt` →

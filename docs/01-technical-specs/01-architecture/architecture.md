@@ -16,6 +16,8 @@ keep it short and change it only with an ADR in `docs/01-technical-specs/01-arch
 ```text
 crates/core     ← no OS crates, #![forbid(unsafe_code)]
   profile/      Profile model, field types (incl. Server fingerprint), profiles.toml codec and store
+  settings/     settings.toml codec and store (Default Profile, Connect on launch)
+  launch        the connect-on-launch rule, pure
   logging/      level, log paths, daily rolling file writer, subscriber setup
   redact        SecretString/SecretBox re-exports, Redacted<T>
   domain/       Connection state, Reconnect policy
@@ -48,6 +50,8 @@ crates/helper   → core          (root LaunchDaemon)
 - `reconnect.toml` in the same directory — owned by the Agent; the Reconnect policy's
   cancelled-drop marker (a Profile id and a drop time); versioned serde; written atomically; no
   secrets.
+- `settings.toml` in the same directory — owned by the Agent; the app settings (the Default
+  Profile id and Connect on launch, task 022); versioned serde; written atomically; no secrets.
 - Keychain generic-password items (service = bundle id): VPN password, TOTP secret, Session cookie
   — owned by the Agent; removed by "Forget password" or Profile deletion.
 - Logs in `~/Library/Logs/<bundle id>/` (Agent) and a root-owned log for the Helper; rolling, a few

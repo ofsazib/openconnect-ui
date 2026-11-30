@@ -11,7 +11,9 @@
 //! ([`settings_model`], Unix: it carries the store's errors), the password prompt's
 //! ([`password_prompt`], Unix), the one-time code dialog's ([`otp_prompt`], Unix), the Profile
 //! import parsers ([`import`]: `AnyConnect` XML and `openconnect` command lines; its file reader
-//! is Unix only) and the Server fingerprint trust flow ([`trust_model`]). It depends on no OS
+//! is Unix only), the Server fingerprint trust flow ([`trust_model`]), the app settings file
+//! ([`settings`]: the Default Profile and Connect on launch; its store on Unix) and the
+//! connect-on-launch rule ([`launch`]). It depends on no OS
 //! crate and no async runtime, so its tests run on any Unix machine.
 
 #![forbid(unsafe_code)]
@@ -20,6 +22,7 @@
 pub mod credentials;
 pub mod import;
 pub mod ipc;
+pub mod launch;
 #[cfg(unix)]
 pub mod logging;
 pub mod login_item;
@@ -34,6 +37,7 @@ pub mod password_prompt;
 pub mod profile;
 pub mod reconnect;
 pub mod redact;
+pub mod settings;
 #[cfg(unix)]
 pub mod settings_model;
 pub mod totp;
