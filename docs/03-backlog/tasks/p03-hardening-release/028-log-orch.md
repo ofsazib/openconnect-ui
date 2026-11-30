@@ -11,7 +11,7 @@ task: 028 · branch: task/028-signed-and-notarized-release-dmg-make-release · s
 | 2026-11-30 11:50 | 2    | task-implementer (Opus, build, fresh)   | plan                           | 10m 02s  | 028-log-plan.md         | 2940bee | plan review: yes; D1–D10; DF1 AC3 wording, DF2 Known limits 2–9 for the orchestrator                                                                               |
 | 2026-11-30 11:56 | 2    | task-reviewer (Opus, plan)              | plan review: FAIL              | 2m 46s   | 028-log-rev-r1-plan.md  |         | F1 local checks after uploads (precheck step); F2 notarytool `--timeout` exists; F3 RC-C2 red rows missing; F4–F9 wording applied (F7/F8 text handed to the build) |
 | 2026-11-30 11:56 | 2    | task-implementer (Opus, build, resumed) | plan                           | 2m 07s   | 028-log-plan.md         | 9d941fe | plan fix F1 precheck step, F2 `--timeout 2h`, F3 RC-C2 red rows; DF10 §2 chain applied by the orchestrator                                                         |
-| 2026-11-30 11:57 | 2    | task-reviewer (Opus, plan, resumed)     | plan review: PASS (with edits) | pending  | 028-log-rev-r1-plan2.md |         | F1–F3 fixed; W1 [wording] applied by the orchestrator                                                                                                              |
+| 2026-11-30 11:57 | 2    | task-reviewer (Opus, plan, resumed)     | plan review: PASS (with edits) | 0m 46s   | 028-log-rev-r1-plan2.md |         | F1–F3 fixed; W1 [wording] applied by the orchestrator                                                                                                              |
 
 ## Decisions
 
