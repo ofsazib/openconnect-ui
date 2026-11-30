@@ -16,6 +16,7 @@ task: 029 · branch: task/029-install-and-update-the-helper-from-the-app-with-an
 - 2026-12-01 00:57 — run level: quick — no `full` in the launch message; `.run-level` written in the worktree.
 - 2026-12-01 00:57 — plan review fires — `estimate` 5 ≥ 3; §13 also names a concurrency case.
 - 2026-12-01 00:57 — round-1 security pass planned — the task adds a guard (allow-list of what reaches the root install) and is `security_sensitive`.
+- 2026-12-01 01:08 — usage hold until 2026-12-01 01:42 — the usage gate blocked the plan-review spawn; waiting with `wait-for-reset.mjs`, then the loop continues.
 
 ## Related logs
 
