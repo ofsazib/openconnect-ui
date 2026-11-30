@@ -1,6 +1,6 @@
 [package]
 name = "ocui-core"
-description = "OS-neutral core of OpenConnect UI: IPC protocol types, session state machines, log setup, redaction types, the Profile model and store, the credential-store port, the TOTP code generator and secret parser, the openconnect argument builder and output parser, the SSO --authenticate argv and output rule, the Reconnect policy, the notification rule, the Profile import parsers, the traffic counters and the session history"
+description = "OS-neutral core of OpenConnect UI: IPC protocol types, session state machines, log setup, redaction types, the Profile model and store, the credential-store port, the TOTP code generator and secret parser, the openconnect argument builder and output parser, the SSO --authenticate argv and output rule, the Reconnect policy, the notification rule, the Profile import parsers, the traffic counters, the session history and the global hotkey's shortcut type and toggle rule"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

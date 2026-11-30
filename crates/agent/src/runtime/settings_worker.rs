@@ -48,12 +48,13 @@
 //! `UnknownProfile`; a read-only file → `ReadOnly`; a failed save → `Io`. Task 023: `AddTrusted`
 //! saves the stored list plus the name (refused `Duplicate`, or `ListFull` at 50, with nothing
 //! written); `RemoveTrusted` saves the list without the name (a name not in the list writes
-//! nothing, no error); `SetDisconnectOnTrusted` saves the flag. The settings an app
+//! nothing, no error); `SetDisconnectOnTrusted` saves the flag. Task 024: `SetHotkey` saves the
+//! toggle shortcut (or removes it). The settings an app
 //! job saves start from the stored ones with a dangling Default Profile cleared. After each
 //! Profile job (its `SettingsDone` first): `Load` re-reads `settings.toml` and reports it;
 //! `Saved`, `Duplicated`, `Deleted` and `Imported` with `profiles.toml` writable clear a stored
 //! Default Profile that names no listed Profile (no `default_profile`, `connect_on_launch =
-//! false`; the trusted networks and `disconnect_on_trusted` are kept) and report it; every other outcome reports nothing. While `settings.toml` is
+//! false`; the trusted networks, `disconnect_on_trusted` and the toggle shortcut are kept) and report it; every other outcome reports nothing. While `settings.toml` is
 //! read-only nothing is cleared (the store reads as the defaults and refuses writes).
 //!
 //! A `NotFound` from a delete means done. A Keychain delete that fails for another reason is
@@ -994,6 +995,7 @@ impl AppCore {
         let connect_on_launch = settings.connect_on_launch();
         let trusted_count = settings.trusted().len();
         let disconnect_on_trusted = settings.disconnect_on_trusted();
+        let hotkey_set = settings.hotkey().is_some();
         match self.repo.save(settings) {
             Ok(()) => {
                 tracing::info!(
@@ -1001,7 +1003,8 @@ impl AppCore {
                     default_profile,
                     connect_on_launch,
                     trusted_count,
-                    disconnect_on_trusted
+                    disconnect_on_trusted,
+                    hotkey_set
                 );
                 None
             }
@@ -1052,6 +1055,10 @@ impl AppCore {
             AppJob::SetDisconnectOnTrusted { seq, on } => {
                 let base = self.sanitized(profiles);
                 (seq, self.save(base.with_disconnect_on_trusted(on)))
+            }
+            AppJob::SetHotkey { seq, shortcut } => {
+                let base = self.sanitized(profiles);
+                (seq, self.save(base.with_hotkey(shortcut)))
             }
         };
         self.snapshot(Some(seq), error)

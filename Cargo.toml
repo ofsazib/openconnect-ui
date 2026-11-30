@@ -32,6 +32,8 @@ egui-wgpu = { version = "0.37.0", default-features = false }
 egui-winit = { version = "0.37.0", default-features = false, features = ["accesskit", "clipboard"] }
 egui_kittest = { version = "0.37.0", default-features = false }
 exacl = "0.13.0"
+# The toggle shortcut (task 024, ADR 0011): Carbon RegisterEventHotKey, no Accessibility permission.
+global-hotkey = { version = "0.10.0", default-features = false }
 # TOTP (task 019): HMAC-SHA1/SHA256/SHA512 code generation (RustCrypto).
 hmac = { version = "0.13.0", default-features = false, features = ["zeroize"] }
 idna = "1.1.0"
@@ -61,6 +63,8 @@ serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 # The network path monitor (SCDynamicStore), task 014; named by the technical spec.
 system-configuration = "0.8.0"
+# Test-only (task 024 T30): parses platform/macos.rs to check the event-loop builder chain.
+syn = { version = "2.0.119", default-features = false, features = ["full", "parsing", "visit", "clone-impls"] }
 tempfile = "3.27.0"
 thiserror = "2.0.21"
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "net", "io-util", "signal", "time", "macros", "sync", "process"] }

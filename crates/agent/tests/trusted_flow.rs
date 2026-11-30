@@ -12,6 +12,8 @@
 #[path = "support/fake_helper.rs"]
 #[allow(dead_code, reason = "the support module is shared with menu_flow")]
 mod fake_helper;
+#[path = "support/hotkeys.rs"]
+mod hotkeys;
 #[path = "support/launcher.rs"]
 #[allow(dead_code, reason = "the support module is shared with menu_flow")]
 mod launcher;
@@ -299,6 +301,7 @@ fn harness_timeout(
         wifi_timeout,
         location: Box::new(location.clone()),
         history: agent::runtime::history_worker::HistoryDeps::none(),
+        hotkeys: hotkeys::FakeHotkeys::new().boxed(),
     })
     .unwrap();
     Harness {

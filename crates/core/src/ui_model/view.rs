@@ -1,6 +1,7 @@
 //! What the tray renders: the icon kind and frame, and the menu items in order.
 
 use super::MenuId;
+use crate::hotkey::Shortcut;
 
 /// The menu-bar icon (closed list, FR-MENU-001).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -69,6 +70,9 @@ pub struct View {
     pub status: String,
     /// The menu items, in order.
     pub items: Vec<ItemSpec>,
+    /// The item that shows the toggle shortcut as its key-equivalent hint, and the shortcut
+    /// (task 024; display only).
+    pub hint: Option<(MenuId, Shortcut)>,
 }
 
 impl View {
@@ -87,10 +91,11 @@ impl View {
     }
 
     /// Everything but the status and traffic texts (task 027), for telling a label-only change
-    /// from a structural one.
+    /// from a structural one; a change of [`View::hint`] is structural (task 024).
     #[must_use]
     pub fn same_structure(&self, other: &Self) -> bool {
-        self.items.len() == other.items.len()
+        self.hint == other.hint
+            && self.items.len() == other.items.len()
             && self
                 .items
                 .iter()

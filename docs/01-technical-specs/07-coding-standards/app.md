@@ -12,7 +12,9 @@ own winit loop, ADR 0005; `eframe` owns its loop, so the Agent doesn't use it) (
 alternative when the windows need a declarative UI or a designer workflow; a webview UI such as Tauri is a different
 stack and needs its own pack), the `objc2` crates (`objc2-app-kit`, `objc2-foundation`, …) for
 AppKit and Foundation calls the cross-platform crates don't cover, `security-framework` for the
-Keychain, tokio for async work, `tracing` for logs, serde for config and messages. Packaging:
+Keychain, tokio for async work, `tracing` for logs, serde for config and messages, `global-hotkey`
+for the toggle shortcut (Carbon `RegisterEventHotKey`, no Accessibility permission; task 024,
+ADR 0011). Packaging:
 a `.app` bundle (`packaging/bundle.sh`), `codesign` with the hardened runtime, `notarytool`.
 The toolchain runs on macOS itself (`process.docker_toolchain: false`): AppKit, codesign and
 notarytool don't exist in a Linux container.
@@ -25,10 +27,11 @@ notarytool don't exist in a Linux container.
   rust-toolchain.toml        pinned stable toolchain, with the aarch64-apple-darwin and x86_64-apple-darwin targets
   .cargo/config.toml         MACOSX_DEPLOYMENT_TARGET = 13.0 (forced) for every build
   deny.toml                  licence allow-list, bans, advisory and source policy
-  crates/core/               OS-neutral library: domain types, state machines (incl. the menu, Settings, password prompt and OTP dialog view models, and the TOTP auto-answer state), config, IPC messages, parsers, the TOTP code generator, the traffic counters and the session history
+  crates/core/               OS-neutral library: domain types, state machines (incl. the menu, Settings, password prompt and OTP dialog view models, and the TOTP auto-answer state), config, IPC messages, parsers, the TOTP code generator, the traffic counters, the session history and the global hotkey's shortcut type, toggle rule and debounce
                              (package `ocui-core`, imported as `ocui_core`: a crate named `core` would shadow Rust's own)
   crates/agent/              the menu-bar binary + lib: main.rs (event loop on the main thread), cli.rs, ui/ (tray, menus, windows),
-                             platform/ (the only place with OS-specific code), runtime/ (tokio tasks, Helper client)
+                             platform/ (the only place with OS-specific code), runtime/ (tokio tasks, Helper client),
+                             keys.rs (the toggle shortcut's key tables for winit, muda and global-hotkey; task 024)
   crates/helper/             the Helper binary + lib: main.rs, cli.rs, server/ (listener, connection), tunnel/ (the Tunnel actor), platform/
   crates/test-support/       dev-only: capture_logs() for log assertions, the fake-openconnect binary and its FakeDir fixture (package ocui-test-support)
   crates/it/                 test-only, its own workspace (not built by make check): the make it ocserv client (package ocui-it)

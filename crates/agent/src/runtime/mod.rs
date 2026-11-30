@@ -144,6 +144,9 @@ pub enum UiMsg {
     },
     /// A History tab job ended (task 027; sent by `history_worker` only).
     HistoryDone(Box<ocui_core::settings_model::HistoryResult>),
+    /// The toggle shortcut was pressed (task 024; sent by the hotkey handler on the main
+    /// thread).
+    HotkeyPressed,
 }
 
 /// Where workers send [`UiMsg`]s: the event-loop proxy in the app, a channel in tests.
