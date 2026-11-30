@@ -395,6 +395,10 @@ impl Controller {
     ///
     /// # Errors
     /// When the runtime or the keeper thread can't start.
+    #[allow(
+        clippy::too_many_lines,
+        reason = "the workers' start-up and one line per field of the controller (023's and 027's added)"
+    )]
     pub fn new<C: Clock>(deps: ControllerDeps<C>) -> Result<Self> {
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)

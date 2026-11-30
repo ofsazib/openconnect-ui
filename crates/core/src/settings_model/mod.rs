@@ -1298,14 +1298,18 @@ impl SettingsState {
         }
     }
 
+    /// `true` when a filter of the module docs' table refuses `msg` (the intersection).
+    fn filtered(&self, msg: &SettingsMsg) -> bool {
+        (self.busy && !busy_passes(msg))
+            || (self.read_only.is_some() && !read_only_passes(msg))
+            || (self.prompt.is_some() && !prompt_passes(msg))
+            || (self.import.is_some() && !sheet_passes(msg))
+            || (self.history.confirm_open() && !confirm_passes(msg))
+    }
+
     /// Applies `msg` (filtered by the module's allow-lists) and returns the effects.
     pub fn update(&mut self, msg: SettingsMsg) -> Vec<SettingsEffect> {
-        if (self.busy && !busy_passes(&msg))
-            || (self.read_only.is_some() && !read_only_passes(&msg))
-            || (self.prompt.is_some() && !prompt_passes(&msg))
-            || (self.import.is_some() && !sheet_passes(&msg))
-            || (self.history.confirm_open() && !confirm_passes(&msg))
-        {
+        if self.filtered(&msg) {
             return Vec::new();
         }
         match msg {

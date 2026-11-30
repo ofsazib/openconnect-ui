@@ -298,6 +298,7 @@ fn harness_timeout(
         wifi,
         wifi_timeout,
         location: Box::new(location.clone()),
+        history: agent::runtime::history_worker::HistoryDeps::none(),
     })
     .unwrap();
     Harness {
