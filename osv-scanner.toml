@@ -1,4 +1,5 @@
-# osv-scanner reads the whole Cargo.lock, including dependencies only the Linux targets build.
+# osv-scanner reads the whole Cargo.lock (and crates/it/Cargo.lock, which links the Agent library
+# since task 030.02; scripts/app-security.sh passes this file with --config for both), including dependencies only the Linux targets build.
 # Each ignored entry (closed list) is only in the Linux dependency tree. The fallback is
 # `cargo deny check` over the macOS graph (deny.toml: targets = the two macOS triples): its
 # [bans] deny list names each ignored entry's crate, so that crate in a macOS build fails
