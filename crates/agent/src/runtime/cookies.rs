@@ -93,6 +93,7 @@ pub fn keeper_msg(reply: &Reply) -> Option<KeeperMsg> {
                     reason: ExitReason::CookieRejected,
                     ..
                 },
+            ..
         } => Some(KeeperMsg::Rejected {
             profile_id: *profile_id,
         }),
@@ -365,7 +366,13 @@ mod tests {
             }),
             None
         );
-        assert_eq!(keeper_msg(&Reply::Status { state }), None);
+        assert_eq!(
+            keeper_msg(&Reply::Status {
+                state,
+                kill_switch: ocui_core::killswitch::KillSwitchStatus::Inactive
+            }),
+            None
+        );
         assert_eq!(
             keeper_msg(&Reply::Suspended {
                 how: ocui_core::ipc::SuspendHow::Hangup
@@ -421,7 +428,10 @@ mod tests {
             none.push(Reply::StateChanged {
                 state: state.clone(),
             });
-            none.push(Reply::Status { state });
+            none.push(Reply::Status {
+                state,
+                kill_switch: ocui_core::killswitch::KillSwitchStatus::Inactive,
+            });
         }
         for reply in none {
             assert_eq!(keeper_msg(&reply), None, "{reply:?}");
@@ -432,6 +442,7 @@ mod tests {
             },
             Reply::Status {
                 state: exited(ExitReason::CookieRejected),
+                kill_switch: ocui_core::killswitch::KillSwitchStatus::Inactive,
             },
         ] {
             assert_eq!(

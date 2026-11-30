@@ -1930,3 +1930,28 @@ fn routing_and_dns_survive_pin_duplicate_and_save() {
     assert_eq!(dns_of(&repo, id), i.dns);
     assert_eq!(dns_of(&repo, copy), custom, "the copy is untouched");
 }
+
+/// T42 (task 032, sibling 013): a pin save keeps the Profile's `kill_switch` and `allow_lan`.
+#[test]
+fn pin_save_keeps_kill_switch_flags() {
+    let mut repo = TempRepo::new();
+    let id = repo.seed_input(&ProfileInput {
+        name: "Work".into(),
+        server_url: "vpn.example.com".into(),
+        username: "alice".into(),
+        kill_switch: true,
+        allow_lan: true,
+        ..ProfileInput::default()
+    });
+    let creds = Recording::new();
+    let r = WorkerCore::new().run(
+        pin_job(id, "vpn.example.com", None, PIN_P),
+        &mut repo,
+        creds.as_ref(),
+    );
+    assert_eq!(r.outcome, Outcome::Pinned { id, pin: fp(PIN_P) });
+    let store = ProfileStore::open(repo.dir.path());
+    let f = store.list().iter().find(|p| p.id() == id).unwrap().fields();
+    assert!(f.kill_switch() && f.allow_lan());
+    assert_eq!(pin_of(&repo, id).as_deref(), Some(PIN_P));
+}

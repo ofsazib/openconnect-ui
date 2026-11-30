@@ -344,6 +344,7 @@ async fn hostile_stream_frames_reconnect_without_ui_change() {
                 state: TunnelState::Connecting {
                     profile_id: unknown,
                 },
+                kill_switch: ocui_core::killswitch::KillSwitchStatus::Inactive,
             })
             .unwrap(),
         ),
@@ -571,5 +572,46 @@ fn stream_step_table_covers_suspend_and_kick_replies() {
     assert!(matches!(
         step_of(&Reply::StateChanged { state }),
         Step::State
+    ));
+}
+
+/// T34 (task 032): `KillSwitchChanged` reaches the UI as `KillSwitch` in stream order, with no
+/// reconnect; a `KillSwitchCleared` on the stream ends it like any command reply.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn kill_switch_changed_reaches_ui() {
+    use ocui_core::killswitch::KillSwitchStatus as K;
+    let store = Arc::new(MemoryCredentialStore::new());
+    let (_d, socket) = serve(vec![Box::new(move |s| {
+        handshake(s);
+        write(s, &idle());
+        write(
+            s,
+            &Reply::KillSwitchChanged {
+                kill_switch: K::Degraded,
+            },
+        );
+        write(
+            s,
+            &Reply::KillSwitchChanged {
+                kill_switch: K::Inactive,
+            },
+        );
+    })]);
+    let mut run = start(socket, store, WAIT);
+    assert_eq!(
+        run.take(3).await,
+        [
+            UiMsg::State(TunnelState::Idle {}),
+            UiMsg::KillSwitch(K::Degraded),
+            UiMsg::KillSwitch(K::Inactive),
+        ]
+    );
+    run.stop().await;
+    assert!(matches!(step_of(&Reply::KillSwitchCleared {}), Step::Down));
+    assert!(matches!(
+        step_of(&Reply::KillSwitchChanged {
+            kill_switch: K::Active
+        }),
+        Step::KillSwitch
     ));
 }

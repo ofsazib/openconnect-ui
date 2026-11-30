@@ -2009,3 +2009,203 @@ fn install_leaves_no_acl_on_any_path_it_writes() {
         }
     }
 }
+
+/// Task 032: the uninstall's kill-switch steps against stub `<prefix>/sbin/pfctl` and
+/// `<prefix>/usr/sbin/sysctl` that log into the `launchctl` stub's log.
+const PFCTL_STUB: &str = "#!/bin/bash\nprintf 'pfctl %s\\n' \"$*\" >> \"$STUB_LOG\"\n";
+const SYSCTL_STUB: &str = "#!/bin/bash\nprintf 'sysctl %s\\n' \"$*\" >> \"$STUB_LOG\"\nprintf '%s\\n' \"${STUB_BOOT:-}\"\n";
+const BOOT: &str = "0d4a3c4e-8b1f-4c2a-9e3d-5f6a7b8c9d0e";
+
+fn plant_pf_stubs(env: &Env) {
+    for (rel, body) in [("sbin/pfctl", PFCTL_STUB), ("usr/sbin/sysctl", SYSCTL_STUB)] {
+        let p = env.path(rel);
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        write_exec(&p, body.as_bytes());
+    }
+}
+
+fn ks_dir(env: &Env) -> PathBuf {
+    env.path(&format!("Library/Application Support/{ID}"))
+}
+
+fn plant_state(env: &Env, token: &str, boot: Option<&str>) {
+    fs::create_dir_all(ks_dir(env)).unwrap();
+    let mut text = format!(
+        "schema_version = 1\nactive = true\nprofile_id = \"\"\nhost = \"\"\ngateways = []\nport = 0\nallow_lan = false\n{token}\n"
+    );
+    if let Some(b) = boot {
+        text.push_str("boot_id = \"");
+        text.push_str(b);
+        text.push_str("\"\n");
+    }
+    fs::write(ks_dir(env).join("killswitch.toml"), text).unwrap();
+}
+
+fn flush_call() -> String {
+    format!("pfctl -a com.apple/250.{ID} -F rules")
+}
+
+/// The real Mac's form of [`BOOT`]: `kern.bootsessionuuid` prints upper-case hex.
+const BOOT_UPPER: &str = "0D4A3C4E-8B1F-4C2A-9E3D-5F6A7B8C9D0E";
+
+/// T30 (AC8, F1; sec F3 / review F1): bootout comes before the flush; a same-boot token is
+/// released whatever the case of either side (the Helper writes the file lower-case, macOS
+/// prints upper-case); the state file and its empty directory are gone.
+#[test]
+fn uninstall_flushes_anchor_and_deletes_state() {
+    let rows: [(&str, &str); 4] = [
+        (BOOT, BOOT_UPPER),
+        (BOOT, BOOT),
+        (BOOT, "0d4A3c4E-8b1F-4c2A-9e3D-5f6A7b8C9d0E"),
+        (BOOT_UPPER, BOOT_UPPER),
+    ];
+    // One install: the first row checks bootout → flush; later rows rerun the uninstall on
+    // the same prefix (the job is gone, so only the kill-switch steps differ).
+    let env = Env::new();
+    assert_exit(&env.install(As::User), 0);
+    plant_pf_stubs(&env);
+    for (i, (file_boot, sysctl_out)) in rows.into_iter().enumerate() {
+        plant_state(&env, "token = \"123\"", Some(file_boot));
+        env.take_launchctl();
+        let out = env.run(
+            &env.uninstall_args()
+                .iter()
+                .map(String::as_str)
+                .collect::<Vec<_>>(),
+            As::User,
+            &[("STUB_BOOT", sysctl_out)],
+        );
+        assert_exit(&out, 0);
+        let log = env.take_launchctl();
+        let flush = log.iter().position(|l| *l == flush_call()).unwrap();
+        if i == 0 {
+            let bootout = log.iter().position(|l| *l == bootout_call()).unwrap();
+            assert!(bootout < flush, "{sysctl_out}: {log:?}");
+        }
+        assert!(
+            log.contains(&"pfctl -X 123".to_owned()),
+            "{file_boot} / {sysctl_out}: {log:?}"
+        );
+        assert!(
+            log.contains(&"sysctl -n kern.bootsessionuuid".to_owned()),
+            "{log:?}"
+        );
+        assert!(!stderr(&out).contains("stale_token"), "{sysctl_out}");
+        assert!(!ks_dir(&env).exists());
+    }
+}
+
+/// T30 (F9; sec F3): no `-X` (and `stale_token`) for another boot (either case), a missing,
+/// empty or malformed `boot_id`, a sysctl output that is empty or not exactly one UUID, a token
+/// that is not 1–20 digits or a missing token; a directory holding another file is kept.
+#[test]
+fn uninstall_releases_only_a_well_formed_token() {
+    let rows: [(&str, Option<&str>, &str); 13] = [
+        (
+            "token = \"123\"",
+            Some("11111111-2222-4333-8444-555555555555"),
+            BOOT,
+        ),
+        (
+            "token = \"123\"",
+            Some("11111111-2222-4333-8444-555555555555"),
+            BOOT_UPPER,
+        ),
+        ("token = \"123\"", None, BOOT),
+        ("token = \"123\"", Some(""), BOOT),
+        ("token = \"123\"", Some("not-a-uuid"), BOOT),
+        ("token = \"123\"", Some(&BOOT[..35]), BOOT),
+        ("token = \"123\"", Some(BOOT), ""),
+        ("token = \"123\"", Some(BOOT), "not-a-uuid"),
+        (
+            "token = \"123\"",
+            Some(BOOT),
+            "0D4A3C4E-8B1F-4C2A-9E3D-5F6A7B8C9D0E x",
+        ),
+        (
+            "token = \"123\"",
+            Some(BOOT),
+            "0D4A3C4E8B1F4C2A9E3D5F6A7B8C9D0E",
+        ),
+        ("token = \"1;2\"", Some(BOOT), BOOT),
+        ("x = 1", Some(BOOT), BOOT),
+        ("token = \"123\"\ntoken = \"456\"", Some(BOOT), BOOT),
+    ];
+    let env = Env::new();
+    assert_exit(&env.install(As::User), 0);
+    plant_pf_stubs(&env);
+    for (token, boot, current) in rows {
+        plant_state(&env, token, boot);
+        fs::write(ks_dir(&env).join("helper.toml"), "keep").unwrap();
+        env.take_launchctl();
+        let out = env.run(
+            &env.uninstall_args()
+                .iter()
+                .map(String::as_str)
+                .collect::<Vec<_>>(),
+            As::User,
+            &[("STUB_BOOT", current)],
+        );
+        assert_exit(&out, 0);
+        let log = env.take_launchctl();
+        let row = format!("{token} / {boot:?} / {current}");
+        assert!(log.contains(&flush_call()), "{row}: {log:?}");
+        assert!(
+            !log.iter().any(|l| l.starts_with("pfctl -X")),
+            "{row}: {log:?}"
+        );
+        assert!(stderr(&out).contains("stale_token"), "{row}");
+        assert!(!ks_dir(&env).join("killswitch.toml").exists(), "{row}");
+        assert_eq!(fs::read(ks_dir(&env).join("helper.toml")).unwrap(), b"keep");
+    }
+}
+
+/// T30 (F1): a bootout that leaves the job loaded exits 1 and runs no pfctl.
+#[test]
+fn uninstall_with_a_failed_bootout_runs_no_pfctl() {
+    let env = Env::new();
+    assert_exit(&env.install(As::User), 0);
+    plant_pf_stubs(&env);
+    plant_state(&env, "token = \"123\"", Some(BOOT));
+    env.take_launchctl();
+    let out = env.run(
+        &env.uninstall_args()
+            .iter()
+            .map(String::as_str)
+            .collect::<Vec<_>>(),
+        As::User,
+        &[("STUB_BOOT", BOOT), ("STUB_STICKY", "1")],
+    );
+    assert_exit(&out, 1);
+    let log = env.take_launchctl();
+    assert!(!log.iter().any(|l| l.starts_with("pfctl")), "{log:?}");
+    assert!(ks_dir(&env).join("killswitch.toml").exists());
+}
+
+/// T30: `--dry-run` prints the kill-switch commands and changes nothing.
+#[test]
+fn uninstall_dry_run_prints_kill_switch_steps() {
+    let env = Env::new();
+    assert_exit(&env.install(As::User), 0);
+    plant_pf_stubs(&env);
+    plant_state(&env, "token = \"123\"", Some(BOOT));
+    env.take_launchctl();
+    let before = env.snapshot();
+    let mut args = env.uninstall_args();
+    args.push("--dry-run".into());
+    let out = env.run(
+        &args.iter().map(String::as_str).collect::<Vec<_>>(),
+        As::User,
+        &[("STUB_BOOT", BOOT)],
+    );
+    assert_exit(&out, 0);
+    assert_eq!(env.snapshot(), before);
+    let printed = stdout(&out);
+    assert!(
+        printed.contains(&format!("-a com.apple/250.{ID} -F rules")),
+        "{printed}"
+    );
+    assert!(printed.contains("-X 123"), "{printed}");
+    assert!(printed.contains("killswitch.toml"), "{printed}");
+    assert!(!env.take_launchctl().iter().any(|l| l.starts_with("pfctl")));
+}

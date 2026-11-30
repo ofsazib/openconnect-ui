@@ -44,6 +44,11 @@
 //! domains`) and the help text [`text::DNS_HELP`]. A row's inline error is also its AccessKit
 //! description.
 //!
+//! The kill-switch section (task 032) follows DNS: the `Kill switch` checkbox with the note
+//! [`KILL_SWITCH_NOTE`] and the `Allow local network` checkbox (enabled only while `Kill switch`
+//! is checked) with the note [`ALLOW_LAN_NOTE`]; each checkbox's AccessKit label is its visible
+//! text.
+//!
 //! The password and TOTP secret fields each edit a [`PasswordBuffer`] through [`SecretText`]
 //! (masked); after each frame their undo history is cleared, so egui keeps no earlier copy of the typed text in its memory
 //! (Known limit 3 of the task covers the transient input events).
@@ -559,6 +564,8 @@ fn editor(ui: &mut Ui, view: &SettingsView, form: FormEdit<'_>, out: &mut Vec<Se
     ui.separator();
     submit |= dns_section(ui, view, dns_mode, dns_servers, search_domains, out);
     ui.separator();
+    kill_switch_section(ui, view, out);
+    ui.separator();
     ui.horizontal(|ui| {
         if ui.add_enabled(view.save, Button::new("Save")).clicked() {
             out.push(SettingsMsg::Save);
@@ -681,6 +688,38 @@ fn route_list(
         out.push(SettingsMsg::AddNetwork(list));
     }
     submit
+}
+
+/// The note under `Kill switch` (task 032).
+pub const KILL_SWITCH_NOTE: &str =
+    "Blocks traffic outside the VPN from Connect until you disconnect.";
+/// The note under `Allow local network` (task 032).
+pub const ALLOW_LAN_NOTE: &str = "Lets this Mac reach devices on the local network while blocked.";
+
+/// The kill-switch section (task 032; module docs).
+fn kill_switch_section(ui: &mut Ui, view: &SettingsView, out: &mut Vec<SettingsMsg>) {
+    let mut on = view.kill_switch;
+    if ui
+        .add_enabled(
+            view.kill_switch_enabled,
+            egui::Checkbox::new(&mut on, "Kill switch"),
+        )
+        .changed()
+    {
+        out.push(SettingsMsg::SetKillSwitch(on));
+    }
+    ui.label(RichText::new(KILL_SWITCH_NOTE).weak());
+    let mut lan = view.allow_lan;
+    if ui
+        .add_enabled(
+            view.allow_lan_enabled,
+            egui::Checkbox::new(&mut lan, "Allow local network"),
+        )
+        .changed()
+    {
+        out.push(SettingsMsg::SetAllowLan(lan));
+    }
+    ui.label(RichText::new(ALLOW_LAN_NOTE).weak());
 }
 
 /// The DNS labels of each mode (task 026).
@@ -1368,8 +1407,9 @@ mod tests {
         h.run();
         assert_eq!(focused_label(&h), "Name");
         let mut order = Vec::new();
-        // Task 026: the two DNS radio buttons follow Routing.
-        for _ in 0..20 {
+        // Task 026: the two DNS radio buttons follow Routing; task 032: `Kill switch` follows
+        // DNS (`Allow local network` is disabled while it is off, so not in the order).
+        for _ in 0..21 {
             h.key_press(Key::Tab);
             h.run();
             order.push(focused_label(&h));
@@ -1395,6 +1435,7 @@ mod tests {
                 "Add network to Also route these networks",
                 "DNS: Use the server's DNS",
                 "DNS: Use these DNS servers",
+                "Kill switch",
                 "Save",
                 "Revert"
             ]
@@ -1472,6 +1513,43 @@ mod tests {
             h.query_by_label("Also route these networks, network 1")
                 .is_none()
         );
+    }
+
+    /// T36 (task 032, §4c accessibility): the kill-switch checkboxes are labelled with their
+    /// visible text; `Allow local network` is disabled until `Kill switch` is checked; the clicks
+    /// send their messages.
+    #[test]
+    fn kill_switch_toggles_are_labelled() {
+        let list = [profile(P1, "Work")];
+        let mut h = harness_sized(
+            opened(&list, P1, PasswordStatus::NotStored),
+            egui::vec2(SIZE[0], 1600.0),
+        );
+        let ks = h.get_by_label("Kill switch");
+        assert_eq!(ks.accesskit_node().role(), Role::CheckBox);
+        assert!(!ks.accesskit_node().is_disabled());
+        assert!(
+            h.get_by_label("Allow local network")
+                .accesskit_node()
+                .is_disabled()
+        );
+        assert!(h.query_by_label(KILL_SWITCH_NOTE).is_some());
+        assert!(h.query_by_label(ALLOW_LAN_NOTE).is_some());
+        h.get_by_label("Kill switch").click();
+        h.run();
+        h.run();
+        assert!(h.state().sent.contains(&SettingsMsg::SetKillSwitch(true)));
+        assert!(
+            !h.get_by_label("Allow local network")
+                .accesskit_node()
+                .is_disabled()
+        );
+        h.get_by_label("Allow local network").click();
+        h.run();
+        h.run();
+        assert!(h.state().sent.contains(&SettingsMsg::SetAllowLan(true)));
+        let f = &h.state().state.form().fields;
+        assert!(f.kill_switch && f.allow_lan);
     }
 
     /// T27 (task 026, §4c accessibility, D16): the DNS section's controls are labelled; the
@@ -2220,10 +2298,12 @@ mod tests {
                 "Open at login",
                 "Connect on launch",
                 "Remember password",
+                "Kill switch",
+                "Allow local network",
                 "Alpha",
                 "Gamma"
             ],
-            "the window's three (General two, editor one), then one per row"
+            "the window's five (General two, editor three: task 032 adds the kill-switch two), then one per row"
         );
         assert!(
             h.query_by_label_contains("server_url: scheme is not https")

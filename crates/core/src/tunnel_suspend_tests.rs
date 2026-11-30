@@ -327,7 +327,8 @@ fn suspended_rows() {
             vec![Effect::Reply {
                 ticket: T3,
                 reply: Reply::Status {
-                    state: suspended_state()
+                    state: suspended_state(),
+                    kill_switch: crate::killswitch::KillSwitchStatus::Inactive,
                 },
             }]
         );

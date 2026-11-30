@@ -7,8 +7,8 @@ use crate::profile::ProfileId;
 const PROFILE_PREFIX: &str = "profile:";
 
 /// A menu item id (closed list). [`MenuId::parse`] reads exactly the strings [`fmt::Display`]
-/// writes: `status`, `traffic`, `note`, `cancel_sign_in`, `no_profiles`, `profile:<uuid>`,
-/// `disconnect`, `settings`, `view_logs`, `quit`.
+/// writes: `status`, `traffic`, `note`, `cancel_sign_in`, `kill_switch_off`, `no_profiles`,
+/// `profile:<uuid>`, `disconnect`, `settings`, `view_logs`, `quit`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum MenuId {
     /// The status line (disabled).
@@ -19,6 +19,9 @@ pub enum MenuId {
     Note,
     /// `Cancel sign-in`, shown while an SSO sign-in runs (task 020).
     CancelSignIn,
+    /// `Turn Off Kill Switch`, shown while the kill switch is on and the Tunnel is not
+    /// connected (task 032).
+    KillSwitchOff,
     /// The placeholder shown with zero Profiles (disabled).
     NoProfiles,
     /// One Profile.
@@ -42,6 +45,7 @@ impl MenuId {
             "traffic" => Some(Self::Traffic),
             "note" => Some(Self::Note),
             "cancel_sign_in" => Some(Self::CancelSignIn),
+            "kill_switch_off" => Some(Self::KillSwitchOff),
             "no_profiles" => Some(Self::NoProfiles),
             "disconnect" => Some(Self::Disconnect),
             "settings" => Some(Self::Settings),
@@ -63,6 +67,7 @@ impl fmt::Display for MenuId {
             Self::Traffic => f.write_str("traffic"),
             Self::Note => f.write_str("note"),
             Self::CancelSignIn => f.write_str("cancel_sign_in"),
+            Self::KillSwitchOff => f.write_str("kill_switch_off"),
             Self::NoProfiles => f.write_str("no_profiles"),
             Self::Profile(id) => write!(f, "{PROFILE_PREFIX}{id}"),
             Self::Disconnect => f.write_str("disconnect"),

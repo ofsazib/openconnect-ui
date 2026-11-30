@@ -844,3 +844,79 @@ fn connect_with_bad_dns_is_malformed_and_spawns_nothing() {
     assert_eq!(fake.spawned(), Vec::<u32>::new());
     assert_eq!(fake.version_runs(), 0);
 }
+
+/// T27 (task 032, AC5, Helper command set): `KillSwitchOff` with an extra field → `Malformed`;
+/// before `Hello` → `OutOfOrder`; a frame of 64 KiB + 1 → `FrameTooLarge`; `Hello` v3 →
+/// `UnsupportedVersion`; another uid → `PeerRejected`. Each closes, and the fake pfctl ran
+/// nothing.
+#[test]
+fn kill_switch_off_refusals() {
+    let pf = ocui_test_support::fake_pf::FakePf::new();
+    let dir = pf.dir().to_str().unwrap().to_owned();
+    let helper = Helper::start(&["--test-killswitch-dir", &dir]);
+    let after_start = pf.log();
+    for extra in [
+        r#""x":1"#,
+        r#""profile_id":"3f2b8c1e-9a4d-4b6e-8f10-2a3b4c5d6e7f""#,
+        r#""kill_switch":false"#,
+        r#""token":"1""#,
+    ] {
+        let body = format!(r#"{{"type":"KillSwitchOff",{extra}}}"#);
+        let mut s = helper.connect();
+        send_raw(&mut s, &hello_frame());
+        assert!(read_reply(&mut s).is_some());
+        send_raw(&mut s, &frame(body.as_bytes()));
+        assert_eq!(
+            read_reply(&mut s),
+            Some(Reply::Error {
+                code: IpcError::Malformed
+            }),
+            "{body}"
+        );
+        assert_eof(&mut s);
+    }
+    let mut s = helper.connect();
+    send_raw(&mut s, &frame(br#"{"type":"KillSwitchOff"}"#));
+    assert_eq!(
+        read_reply(&mut s),
+        Some(Reply::Error {
+            code: IpcError::OutOfOrder
+        })
+    );
+    assert_eof(&mut s);
+    let mut s = helper.connect();
+    send_raw(&mut s, &hello_frame());
+    assert!(read_reply(&mut s).is_some());
+    send_raw(&mut s, &(MAX_FRAME_LEN + 1).to_be_bytes());
+    assert_eq!(
+        read_reply(&mut s),
+        Some(Reply::Error {
+            code: IpcError::FrameTooLarge
+        })
+    );
+    let mut s = helper.connect();
+    send_raw(&mut s, &hello_v(3));
+    assert_eq!(
+        read_reply(&mut s),
+        Some(Reply::Error {
+            code: IpcError::UnsupportedVersion
+        })
+    );
+    assert_eq!(pf.log(), after_start, "nothing run by a refused frame");
+    helper.assert_serves();
+
+    let pf2 = ocui_test_support::fake_pf::FakePf::new();
+    let dir2 = pf2.dir().to_str().unwrap().to_owned();
+    let other = (my_uid() + 1).to_string();
+    let helper = Helper::start_raw(&["--allowed-uid", &other, "--test-killswitch-dir", &dir2]);
+    let after_start = pf2.log();
+    let mut s = helper.connect();
+    assert_eq!(
+        read_reply(&mut s),
+        Some(Reply::Error {
+            code: IpcError::PeerRejected
+        })
+    );
+    assert_eof(&mut s);
+    assert_eq!(pf2.log(), after_start);
+}

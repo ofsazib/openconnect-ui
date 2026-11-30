@@ -69,6 +69,8 @@ mod history_tests;
 #[cfg(test)]
 mod import_tests;
 #[cfg(test)]
+mod kill_switch_tests;
+#[cfg(test)]
 mod login_tests;
 #[cfg(test)]
 mod routing_tests;
@@ -459,6 +461,10 @@ pub enum SettingsMsg {
     /// `Remove` on a DNS list's row (task 026); an index past the list is ignored. A removal
     /// clears the inline errors (the rows after it move up).
     RemoveDnsEntry(DnsList, usize),
+    /// The `Kill switch` checkbox changed (task 032).
+    SetKillSwitch(bool),
+    /// The `Allow local network` checkbox changed (task 032); kept while the kill switch is off.
+    SetAllowLan(bool),
     /// `Save` (or Return in the form).
     Save,
     /// `Revert`.
@@ -659,6 +665,15 @@ pub struct SettingsView {
     pub add_dns_server: bool,
     /// `Add domain` under `Search domains` (task 026).
     pub add_search_domain: bool,
+    /// `Kill switch` shown checked (task 032).
+    pub kill_switch: bool,
+    /// `Allow local network` shown checked (task 032).
+    pub allow_lan: bool,
+    /// `Kill switch` enabled: the fields are enabled (task 032).
+    pub kill_switch_enabled: bool,
+    /// `Allow local network` enabled: the fields are enabled and `Kill switch` is checked
+    /// (task 032).
+    pub allow_lan_enabled: bool,
     /// The tab bar and the History tab (task 027).
     pub history: HistoryView,
 }
@@ -791,6 +806,8 @@ const fn busy_passes(msg: &SettingsMsg) -> bool {
         | SettingsMsg::SetDnsMode(_)
         | SettingsMsg::AddDnsEntry(_)
         | SettingsMsg::RemoveDnsEntry(..)
+        | SettingsMsg::SetKillSwitch(_)
+        | SettingsMsg::SetAllowLan(_)
         | SettingsMsg::Save
         | SettingsMsg::Revert
         | SettingsMsg::Answer(PromptChoice::Save | PromptChoice::Confirm) => false,
@@ -841,6 +858,8 @@ const fn read_only_passes(msg: &SettingsMsg) -> bool {
         | SettingsMsg::SetDnsMode(_)
         | SettingsMsg::AddDnsEntry(_)
         | SettingsMsg::RemoveDnsEntry(..)
+        | SettingsMsg::SetKillSwitch(_)
+        | SettingsMsg::SetAllowLan(_)
         | SettingsMsg::Save
         | SettingsMsg::Revert
         | SettingsMsg::Answer(PromptChoice::Save | PromptChoice::Confirm) => false,
@@ -883,6 +902,8 @@ const fn prompt_passes(msg: &SettingsMsg) -> bool {
         | SettingsMsg::SetDnsMode(_)
         | SettingsMsg::AddDnsEntry(_)
         | SettingsMsg::RemoveDnsEntry(..)
+        | SettingsMsg::SetKillSwitch(_)
+        | SettingsMsg::SetAllowLan(_)
         | SettingsMsg::Save
         | SettingsMsg::Revert
         | SettingsMsg::CloseRequested
@@ -928,6 +949,8 @@ const fn sheet_passes(msg: &SettingsMsg) -> bool {
         | SettingsMsg::SetDnsMode(_)
         | SettingsMsg::AddDnsEntry(_)
         | SettingsMsg::RemoveDnsEntry(..)
+        | SettingsMsg::SetKillSwitch(_)
+        | SettingsMsg::SetAllowLan(_)
         | SettingsMsg::Save
         | SettingsMsg::Revert
         | SettingsMsg::CloseRequested
@@ -972,6 +995,8 @@ const fn confirm_passes(msg: &SettingsMsg) -> bool {
         | SettingsMsg::SetDnsMode(_)
         | SettingsMsg::AddDnsEntry(_)
         | SettingsMsg::RemoveDnsEntry(..)
+        | SettingsMsg::SetKillSwitch(_)
+        | SettingsMsg::SetAllowLan(_)
         | SettingsMsg::Save
         | SettingsMsg::Revert
         | SettingsMsg::CloseRequested
@@ -1161,7 +1186,22 @@ impl SettingsState {
     fn on_lists(&mut self, msg: &SettingsMsg) -> Vec<SettingsEffect> {
         self.on_routing(msg);
         self.on_dns(msg);
+        self.on_kill_switch(msg);
         Vec::new()
+    }
+
+    /// The kill-switch checkboxes (task 032): `SetKillSwitch` and `SetAllowLan` while the fields
+    /// are enabled. Every other message does nothing.
+    fn on_kill_switch(&mut self, msg: &SettingsMsg) {
+        match *msg {
+            SettingsMsg::SetKillSwitch(on) if self.fields_enabled() => {
+                self.form.fields.kill_switch = on;
+            }
+            SettingsMsg::SetAllowLan(on) if self.fields_enabled() => {
+                self.form.fields.allow_lan = on;
+            }
+            _ => {}
+        }
     }
 
     /// The DNS section's messages (task 026): `SetDnsMode` while the fields are enabled;
@@ -1307,6 +1347,19 @@ impl SettingsState {
             || (self.history.confirm_open() && !confirm_passes(msg))
     }
 
+    /// The close button: the Unsaved prompt while the form is dirty, else `CloseWindow`.
+    fn on_close_requested(&mut self) -> Vec<SettingsEffect> {
+        if self.is_dirty() {
+            self.prompt = Some(Prompt::Unsaved {
+                then: After::Close,
+                can_save: self.can_save(),
+            });
+            Vec::new()
+        } else {
+            vec![SettingsEffect::CloseWindow]
+        }
+    }
+
     /// Applies `msg` (filtered by the module's allow-lists) and returns the effects.
     pub fn update(&mut self, msg: SettingsMsg) -> Vec<SettingsEffect> {
         if self.filtered(&msg) {
@@ -1356,7 +1409,9 @@ impl SettingsState {
             | SettingsMsg::RemoveNetwork(..)
             | SettingsMsg::SetDnsMode(_)
             | SettingsMsg::AddDnsEntry(_)
-            | SettingsMsg::RemoveDnsEntry(..)) => self.on_lists(&m),
+            | SettingsMsg::RemoveDnsEntry(..)
+            | SettingsMsg::SetKillSwitch(_)
+            | SettingsMsg::SetAllowLan(_)) => self.on_lists(&m),
             SettingsMsg::Save => {
                 if self.fields_enabled() && self.is_dirty() {
                     self.save(None)
@@ -1370,17 +1425,7 @@ impl SettingsState {
                 }
                 Vec::new()
             }
-            SettingsMsg::CloseRequested => {
-                if self.is_dirty() {
-                    self.prompt = Some(Prompt::Unsaved {
-                        then: After::Close,
-                        can_save: self.can_save(),
-                    });
-                    Vec::new()
-                } else {
-                    vec![SettingsEffect::CloseWindow]
-                }
-            }
+            SettingsMsg::CloseRequested => self.on_close_requested(),
             SettingsMsg::Answer(choice) => self.on_answer(choice),
             SettingsMsg::Worker(result) => self.on_result(result),
             SettingsMsg::Active(active) => {
@@ -2038,6 +2083,10 @@ impl SettingsState {
             dns_mode: self.form.fields.dns_mode,
             add_dns_server: self.add_dns_enabled(DnsList::Servers),
             add_search_domain: self.add_dns_enabled(DnsList::SearchDomains),
+            kill_switch: self.form.fields.kill_switch,
+            allow_lan: self.form.fields.allow_lan,
+            kill_switch_enabled: self.fields_enabled(),
+            allow_lan_enabled: self.fields_enabled() && self.form.fields.kill_switch,
             history: self.history.view(&self.profiles),
         }
     }

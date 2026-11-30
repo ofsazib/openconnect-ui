@@ -37,6 +37,8 @@ pub enum UiMsg {
     State(TunnelState),
     /// The Helper could not be reached, or its stream failed (once per outage).
     HelperDown,
+    /// The `Subscribe` stream reported this kill-switch status (task 032).
+    KillSwitch(ocui_core::killswitch::KillSwitchStatus),
     /// The user Connect of this click ended with this outcome.
     ConnectOutcome(ClickId, ConnectOutcome),
     /// The Disconnect command of this click returned.

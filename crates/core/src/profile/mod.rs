@@ -27,7 +27,7 @@ mod text;
 pub use auth::{Auth, ConnectKind, connect_kind};
 pub use codec::{
     DNS_KEYS, EncodeError, LoadError, PROFILE_KEYS, PROFILE_KEYS_V1, PROFILE_KEYS_V2,
-    PROFILE_KEYS_V3, ROUTING_KEYS, decode, encode,
+    PROFILE_KEYS_V3, PROFILE_KEYS_V4, ROUTING_KEYS, decode, encode,
 };
 pub use dns::{
     Dns, DnsError, DnsInput, DnsMode, DnsServer, MAX_DNS_SERVERS, MAX_DOMAIN_BYTES,
@@ -41,6 +41,7 @@ pub use protocol::Protocol;
 pub use routing::{
     Cidr, MAX_CIDR_BYTES, MAX_ROUTES, RESERVED, Routing, RoutingError, RoutingInput, RoutingMode,
 };
+pub(crate) use server_url::dns_host;
 pub use server_url::{MAX_SERVER_URL_BYTES, ServerUrl};
 #[cfg(unix)]
 pub use store::{ProfileStore, StoreError, TEMP_FILE_NAME};
@@ -61,4 +62,4 @@ pub const FILE_NAME: &str = "profiles.toml";
 /// on load (a v1 Profile gets `auth = "password"`, task 020; every v1 and v2 Profile gets
 /// `routing` mode `server` with empty lists, task 025; every v1, v2 and v3 Profile gets `dns`
 /// mode `server` with empty lists, task 026).
-pub const SCHEMA_VERSION: i64 = 4;
+pub const SCHEMA_VERSION: i64 = 5;

@@ -19,7 +19,8 @@ anyhow.workspace = true
 clap.workspace = true
 exacl.workspace = true
 thiserror.workspace = true
-nix.workspace = true
+# net: getifaddrs for the kill switch's local subnets (task 032).
+nix = { workspace = true, features = ["net"] }
 tokio.workspace = true
 tracing.workspace = true
 

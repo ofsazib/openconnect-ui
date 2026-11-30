@@ -26,6 +26,7 @@ pub mod credentials;
 pub mod history;
 pub mod import;
 pub mod ipc;
+pub mod killswitch;
 pub mod launch;
 #[cfg(unix)]
 pub mod logging;

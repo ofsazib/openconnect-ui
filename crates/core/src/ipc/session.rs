@@ -33,6 +33,8 @@ pub enum TunnelCommand {
         /// The code.
         code: super::OtpCode,
     },
+    /// Turn the kill switch off (task 032).
+    KillSwitchOff,
 }
 
 /// What the server does with one input.
@@ -68,7 +70,7 @@ enum ServerState {
 /// Transitions (closed list; every other pair is refused with [`IpcError::OutOfOrder`] and closes):
 /// `AwaitHello` + `Hello{PROTOCOL_VERSION}` → ack, `Ready`; `AwaitHello` + `Hello{other}` →
 /// [`IpcError::UnsupportedVersion`], close; `Ready` + `Ping` → `Pong`, `Ready`; `Ready` +
-/// `Connect` / `Disconnect` / `Status` / `ProbeFingerprint` / `Suspend` / `Kick` / `ProvideOtp` → [`Step::Tunnel`], `Ready`; `Ready` + `Subscribe` →
+/// `Connect` / `Disconnect` / `Status` / `ProbeFingerprint` / `Suspend` / `Kick` / `ProvideOtp` / `KillSwitchOff` → [`Step::Tunnel`], `Ready`; `Ready` + `Subscribe` →
 /// [`Step::Subscribe`], `Subscribed`; `Subscribed` + any request → [`IpcError::Malformed`], close;
 /// a decode error in any state → that error, close.
 #[derive(Debug, Clone)]
@@ -141,6 +143,10 @@ impl ServerSession {
                 Step::Tunnel(TunnelCommand::ProvideOtp { code }),
                 ServerState::Ready,
             ),
+            (ServerState::Ready, Ok(Request::KillSwitchOff {})) => (
+                Step::Tunnel(TunnelCommand::KillSwitchOff),
+                ServerState::Ready,
+            ),
             (ServerState::Ready, Ok(Request::Subscribe {})) => {
                 (Step::Subscribe, ServerState::Subscribed)
             }
@@ -162,7 +168,8 @@ impl ServerSession {
                     | Request::ProbeFingerprint { .. }
                     | Request::Suspend {}
                     | Request::Kick {}
-                    | Request::ProvideOtp { .. },
+                    | Request::ProvideOtp { .. }
+                    | Request::KillSwitchOff {},
                 ),
             )
             | (ServerState::Ready, Ok(Request::Hello { .. }))
@@ -345,6 +352,7 @@ mod tests {
             Ok(Request::Suspend {}),
             Ok(Request::Kick {}),
             provide_otp(),
+            Ok(Request::KillSwitchOff {}),
         ]
     }
 
@@ -676,5 +684,21 @@ mod tests {
         );
         assert_eq!(s.handle(subscribe()), Step::Subscribe);
         assert_eq!(s.handle(provide_otp()), err(IpcError::Malformed));
+    }
+
+    /// T13 (task 032, AC5): `KillSwitchOff` before `Hello` → `OutOfOrder` and close; after it →
+    /// the Tunnel; after `Subscribe` → `Malformed` and close.
+    #[test]
+    fn kill_switch_off_session_rows() {
+        let off = || Ok(Request::KillSwitchOff {});
+        let mut s = ServerSession::new(V);
+        assert_eq!(s.handle(off()), err(IpcError::OutOfOrder));
+        assert_eq!(s.handle(hello(2)), err(IpcError::OutOfOrder));
+        let mut s = ServerSession::new(V);
+        assert_eq!(s.handle(hello(2)), ack());
+        assert_eq!(s.handle(off()), Step::Tunnel(TunnelCommand::KillSwitchOff));
+        assert_eq!(s.handle(off()), Step::Tunnel(TunnelCommand::KillSwitchOff));
+        assert_eq!(s.handle(subscribe()), Step::Subscribe);
+        assert_eq!(s.handle(off()), err(IpcError::Malformed));
     }
 }

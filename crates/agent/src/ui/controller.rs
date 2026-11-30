@@ -690,6 +690,7 @@ impl Controller {
                 self.on_history_msg(m, now, wall_now);
                 Vec::new()
             }
+            UiMsg::KillSwitch(status) => self.on_kill_switch(status),
             UiMsg::HelperDown => {
                 self.on_helper_down(now);
                 Vec::new()
@@ -1257,6 +1258,12 @@ impl Controller {
         self.trust_shown = has_view;
     }
 
+    /// The stream's kill-switch status (task 032) reaches the menu model.
+    fn on_kill_switch(&mut self, status: ocui_core::killswitch::KillSwitchStatus) -> Vec<Effect> {
+        self.model.on_kill_switch(status);
+        Vec::new()
+    }
+
     fn sync_active(&mut self) {
         let active = self.model.active_profile();
         if active != self.last_active {
@@ -1322,6 +1329,16 @@ impl Controller {
                 Effect::CancelReconnect(id) => {
                     tracing::info!(event = "reconnect_cancel_requested", profile_id = %id);
                     self.user_step(UserStep::Cancel, wall_now);
+                }
+                Effect::KillSwitchOff => {
+                    // Task 032: sent on the runtime, never on the UI thread.
+                    tracing::info!(event = "kill_switch_off_requested");
+                    if let Some(runtime) = &self.runtime {
+                        spawn_traced(
+                            runtime.handle(),
+                            crate::runtime::connect::kill_switch_off_task(self.socket.clone()),
+                        );
+                    }
                 }
                 Effect::OpenSettings => self.open_settings(),
                 Effect::Exit(code) => {

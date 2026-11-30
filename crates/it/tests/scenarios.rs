@@ -106,7 +106,8 @@ async fn disconnect_clean() {
                 matches!(
                     r,
                     Reply::Status {
-                        state: TunnelState::Idle {}
+                        state: TunnelState::Idle {},
+                        ..
                     }
                 )
             })
@@ -278,7 +279,7 @@ async fn suspend_and_kick() {
                 }
             }
             expect(ctx, &Request::Status {}, "Status after Kick", |r| {
-                matches!(r, Reply::Status { state: TunnelState::Connected { profile_id, .. } } if *profile_id == id)
+                matches!(r, Reply::Status { state: TunnelState::Connected { profile_id, .. }, .. } if *profile_id == id)
             })
             .await?;
             if route_default().await? != before {

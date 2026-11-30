@@ -45,8 +45,8 @@ crates/helper   → core          (root LaunchDaemon)
 ## Data
 
 - `profiles.toml` in `~/Library/Application Support/<bundle id>/` — owned by the Agent; versioned
-  serde (schema_version 4; the v1 → v2 migration adds `auth`, task 020; v2 → v3 adds `routing`,
-  task 025; v3 → v4 adds `dns`, task 026) with a migration per old
+  serde (schema_version 5; the v1 → v2 migration adds `auth`, task 020; v2 → v3 adds `routing`,
+  task 025; v3 → v4 adds `dns`, task 026; v4 → v5 adds `kill_switch` and `allow_lan`, task 032) with a migration per old
   version; written atomically; no secrets.
 - `reconnect.toml` in the same directory — owned by the Agent; the Reconnect policy's
   cancelled-drop marker (a Profile id and a drop time); versioned serde; written atomically; no
@@ -59,6 +59,9 @@ crates/helper   → core          (root LaunchDaemon)
   end, bytes in/out, end kind), one JSON object per line after a `{"version":1}` header; at most
   200 sessions and 90 days; rewritten atomically; 0600; no secrets, no IP, server, username or
   SSID (task 027).
+- `killswitch.toml` in `/Library/Application Support/<bundle id>/` (dir 0700 root:wheel, shared
+  with task 029) — owned by the Helper (root:wheel 0600); the active kill switch's Profile id,
+  host, gateways, port, `allow_lan`, pf token and boot id (task 032); no secrets.
 - Keychain generic-password items (service = bundle id): VPN password, TOTP secret, Session cookie
   — owned by the Agent; removed by "Forget password" or Profile deletion.
 - Logs in `~/Library/Logs/<bundle id>/` (Agent) and a root-owned log for the Helper; rolling, a few
