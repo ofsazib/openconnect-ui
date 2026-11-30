@@ -370,3 +370,73 @@ D14 **Compiled-in paths (G9).** `packaging/bundled-paths.txt` rows `<file name>\
 3. `bundled-paths.txt` (rows above).
 4. Tests T72, T73 (`openconnect_bundle.rs`), T71 rewritten, T82 rows (`release_check.rs`). Red first: T72/T73 fail before step 1.
 5. Docs per the table; T83.
+
+## Fix Round 3
+
+Mode fix, size full, approach change. Inputs: `031-log-rev-r2.md` (F1, F2), human ruling (2026-11-30, `031-log-orch.md`): the guard's default branch refuses.
+
+### Probes (round 3, before writing)
+
+| # | probe | result |
+| - | - | - |
+| P1 | `/usr/share/firmlinks`, `mount` | Data volume at `/System/Volumes/Data`; firmlinks `/AppleInternal`, `/Applications`, `/Library`, `/System/Library/{Caches,Assets,PreinstalledAssets,AssetsV2,PreinstalledAssetsV2,Speech}`, `/System/Library/CoreServices/CoreTypes.bundle/Contents/Library`, `/Users`, `/Volumes`, `/cores`, `/opt`, `/pkg`, `/private`, `/usr/local`, `/usr/libexec/cups`, `/usr/share/snmp`; none under `/usr/lib/` or `/System/Library/Frameworks/`; `/` is `sealed` |
+| P2 | absolute symlinks under `/usr/lib`, `/System/Library/Frameworks` (depth 4) | three, all to `/System/Library/…` (sealed) |
+| P3 | load commands of the shipped tree (`target/release/openconnect-bundle`) | system deps only `/usr/lib/<x>` and `/System/Library/Frameworks/<x>.framework/Versions/A/<x>`; dylinker `/usr/lib/dyld` |
+| P4 | path strings of the shipped tree under `/System` or `/usr/lib` | only `/System/ocui-none` (×8) |
+| P5 | every run (split at each non-printable byte) of every data section of the shipped tree containing a writable root (case-insensitive) | rows already in `bundled-paths.txt` plus: openconnect `Can't open ~/.stokenrc file` (cstring); table bytes in `__TEXT,__const` / `__ustring` holding `~/`: libgmp `~/`; libgnutls `~/t`, `~/`, `%%@%~/`, `~)~+~/~5~A~C~G~U~a~g~k~q~s~y~}~`; libtomcrypt `l~/`; libunistring `Y~/`, `~/` |
+
+### Class and decision
+
+| finding | rule broken | class | fix kind |
+| - | - | - | - |
+| F1 (`system_path`) | guard default refuses (`general.md` _Guards_) | an allow-list entry wider than the sealed system volume (`/System/*` includes `/System/Volumes/Data/…`, firmlinked dirs) | **closed list**: `system_path` allows only `SEALED_PREFIXES` = `/usr/lib/`, `/System/Library/Frameworks/` (P1: no firmlink, P3: all the tree needs), every component `[A-Za-z0-9._+-]+` and not `.` / `..`, no trailing `/`; anything else (other `/System/` dirs, `/System/Volumes/`, case variants, `:` lists) returns 1. One function, used by `check_load_graph`, `check_paths` and the bundle step's split (a dep outside it and outside `<brew>` → `loads <x> (not a system path or a Homebrew path)`) |
+| F1 (detector) | fail-open detection | a compiled-in string naming a user-writable location in a shape the detector does not recognise | **closed list plus stated limits**: (1) a section is split at every non-printable byte (not only NUL / newline), so no run is skipped for a junk byte; (2) a run is a path string also when it contains, case-insensitive, anywhere, one of `WRITABLE_ROOTS` = `~/ /tmp /private /var /etc /users /library /applications /opt /usr/local /volumes /cores /pkg /appleinternal /home /net /usr/libexec/cups /usr/share/snmp` (the ruling's ten plus P1's other firmlink roots and the `/etc`, `/home`, `/net` links); (3) `check_paths` passes a string that contains a writable root only by a `keep` row of its file: `NEUTRAL_PATH` and `system_path` apply only to strings without one (so `/System/Library/…` text, holding `/library`, needs a row). Default: no row → `… is not in bundled-paths.txt` (exit 1) |
+| F2 | Validate at the boundary (Helper CLI); closed flag set | install mode accepting a flag it ignores | **closed list**: `INSTALL_MODE_FLAGS` = {`install_openconnect`, `test_install_root`}; `Cli::try_parse_checked_from` / `parse_checked` (used by `main`) refuse, exit 2 (`ArgumentConflict`), any other argument of the command given on the command line beside `--install-openconnect` (`install_mode_conflict`, iterating `Command::get_arguments()`, so a flag added later is refused without an edit); `conflicts_with_all` on the flag is removed (one mechanism) |
+
+### Guards
+
+| guard | mechanism | invariant | threat line | closed allow-list | default branch |
+| - | - | - | - | - | - |
+| `system_path` (changed) | parsed: prefix + component split | a load command or path string passes as "system" only when it is on the sealed system volume | protects: a bundled Mach-O loading or naming a Data-volume / firmlinked location (`/System/Volumes/Data/…`) as system; not: paths built at run time (KL18) | `/usr/lib/`, `/System/Library/Frameworks/` | `lib.sh system_path` `return 1` after the prefix loop; T72 row `/System/Volumes/Data/private/tmp/x`, T61 row, T74 row `/System/ocui-test-defined/x/y` |
+| G9 detector + `check_paths` (changed) | parsed: section bytes split at non-printable bytes; substring match of a closed root list; row lookup | no compiled-in string of a bundled Mach-O contains a user-writable root unless a justified `keep` row of its file names it | protects: F1's four missed shapes (prefix text, URL, space, `:` list) and Data-volume strings; not: UTF-16 text, strings built at run time, a root split by a non-printable byte, a writable location outside the root list (KL18) | `bundled-paths.txt` `keep` rows | `check_paths` `else` arm `… is not in bundled-paths.txt`; T74 row with a test-defined root-holding string |
+| install-mode flags (G-CLI, new) | parsed: clap `ArgMatches` value sources | `--install-openconnect` runs with no daemon or test flag but `--test-install-root` | protects: a flag silently ignored in install mode; not: release builds' flag set (unchanged) | `install_openconnect`, `test_install_root` | `install_mode_conflict` `return Err(ArgumentConflict)`; unit test with a test-defined `Command` holding `--ocui-test-defined` |
+
+### Test Table (round 3 rows)
+
+| source | test | status |
+| - | - | - |
+| F1 load command (needs permanent test, review probe) | T61 rows: dep changed to `/System/Volumes/Data<tmp>/…/libevil.dylib`, `/System/Volumes/Data/Users/Shared/x.dylib`, `/System/Volumes/Data/opt/homebrew/lib/x.dylib`, `/System/Library/Caches/x.dylib` (firmlink) → bundle exit 1 naming each; T60b `check_load_graph` on a test-defined tree (review probe: libgmp with `LC_LOAD_DYLIB /System/Volumes/Data<W>/dep/libevil.dylib`) → exit 1 `loads /System/Volumes/Data… (outside the bundle)`, and the same tree's `bin/openconnect` is not run | planned |
+| F1 string, three Data-volume shapes | T72 rows: cstrings `/System/Volumes/Data/private/tmp/x`, `/System/Volumes/Data/Users/Shared/evil.module`, `/System/Volumes/Data/opt/homebrew/etc/pkcs11/modules` → exit 1 `not in bundled-paths.txt`; T82 rows (check-release) for the same three → exit 1 | planned |
+| F1 detector, four shapes | T72 rows: cstring `module: /tmp/x/evil.dylib`, cstring `file:///Users/Shared/evil.dylib`, `__TEXT,__const` `/Library/Application Support/x/evil.dylib`, `__TEXT,__const` `/Users/Shared/a:/Users/Shared/b` → exit 1; T74 rows for the four through `check_paths` | planned |
+| detector: case and junk byte | T74 rows: `/USERS/Shared/x` (case), `\x01/Users/Shared/x` in a const array (junk byte before), `/System/Library/Frameworks/X.framework/X` as a string (root `/library`, no row → refused; with a keep row → passes) | planned |
+| `system_path` closed list | T74 `system_path` rows: pass `/usr/lib/libz.1.dylib`, `/System/Library/Frameworks/Security.framework/Versions/A/Security`; refuse `/System/ocui-test-defined/x/y` (default), `/System/Volumes/Data/x/y`, `/system/library/frameworks/x`, `/System/Library/Caches/x`, `/usr/lib/a:/tmp/b`, `/usr/lib/`, `/usr/lib/./x`, `/usr/lib/../x`, `/usr/libexec/cups/x`, `/usr/local/lib/x` | planned |
+| shipped tree still passes | T83 `make release-adhoc` → `check-release: ok`; T71 rerun | planned |
+| F2 | T44 `install_flag_parse` / `install_flag_parse_debug_rows` through `try_parse_checked_from`: rows `--test-mach-service a.b`, `--test-peer-requirement 'identifier "x"'`, `--test-version-deadline-secs 5`, plus the existing daemon rows → exit 2; `--install-openconnect /s --test-install-root /r` → ok; T44b `install_mode_conflict` on a test-defined `Command` with `--ocui-test-defined` → `ArgumentConflict`; T44 integration (`install_cli_exit_codes`) rows `--test-mach-service a.b`, `--test-version-deadline-secs 5` → binary exit 2 | planned |
+
+### Known limits (round 3)
+
+- KL18 (replaced): G9 reads every data section of each bundled Mach-O as single-byte text split at each non-printable byte. It does not see: a path built at run time (`getenv("HOME")` + a suffix, format strings such as `/dev/%s`), UTF-16 text, a writable root split by a non-printable byte, or a user-writable location that does not contain one of the `WRITABLE_ROOTS` (none exists on a default macOS install besides those, P1). A string that contains a root passes only by a `keep` row of its file, which also lets the same string pass elsewhere in that file. T71 (loaded images, planted modules) is the runtime backstop on the build Mac.
+- KL21 (new): `system_path` allows only `/usr/lib/` and `/System/Library/Frameworks/`; a future Homebrew dylib linking another system location (e.g. `/System/Library/PrivateFrameworks/`) fails the bundle step until the list grows (fails closed).
+- KL22 (new): the `keep` rows for table bytes (P5) are tied to these bottles' builds; another build may hold other such runs and fail the step until rows are added (fails closed).
+
+### Doc fixes (round 3)
+
+| file | old | new |
+| - | - | - |
+| `packaging/lib.sh` header `system_path` | under /usr/lib/ or /System/ | under /usr/lib/ or /System/Library/Frameworks/ (sealed volume) |
+| `packaging/bundle-openconnect.sh:18`, `:38-39` | under /usr/lib/ or /System/ | sealed prefixes; strings with a writable root only by `keep` rows |
+| `packaging/check-release.sh:31` | every compiled-in path string is under /usr/lib/ or /System/ or a `keep` row | every compiled-in path string is a `keep` row, or (holding no user-writable root) /System/ocui-none or under /usr/lib/ or /System/Library/Frameworks/ |
+| `packaging/bundled-paths.txt` header | outside /usr/lib/ and /System/ | same rule as check-release; P5 rows |
+| `threat-model.md:48-53`, `:69` | `/usr/lib/`, `/System/` | sealed prefixes + writable-root rule |
+| `app.md:136-140` | same | same |
+| ADR 0015:20 | `/usr/lib` and `/System` | `/usr/lib/` and `/System/Library/Frameworks/` |
+| `cli.rs:31-32` doc, `main.rs` | conflicts with every daemon flag | closed list `INSTALL_MODE_FLAGS`, any other flag refused (exit 2) |
+| task doc §1, §2 (lines 37-38, 44), §8 KL18 + KL21-22, §8b (orchestrator) | exact old → new in the round log _Notes_ | |
+
+### Steps
+
+1. Tests first (red): T61 / T60b rows, T72 rows, T74 rows, T82 rows, cli unit rows, T44 integration rows.
+2. `lib.sh`: `SEALED_PREFIXES`, `system_path`, `WRITABLE_ROOTS`, `writable_root`, `path_strings` split, `check_paths` order; headers.
+3. `bundled-paths.txt`: P5 rows.
+4. `cli.rs`: `INSTALL_MODE_FLAGS`, `install_mode_conflict`, `try_parse_checked_from`, `parse_checked`; `main.rs`.
+5. Docs; T83, T71.
