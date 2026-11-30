@@ -1219,8 +1219,9 @@ mod tests {
         h.run();
         assert_eq!(focused_label(&h), "Name");
         let mut order = Vec::new();
-        // Task 026: the two DNS radio buttons follow Routing.
-        for _ in 0..20 {
+        // Task 026: the two DNS radio buttons follow Routing; task 032: `Kill switch` follows
+        // DNS (`Allow local network` is disabled while it is off, so not in the order).
+        for _ in 0..21 {
             h.key_press(Key::Tab);
             h.run();
             order.push(focused_label(&h));
@@ -1246,6 +1247,7 @@ mod tests {
                 "Add network to Also route these networks",
                 "DNS: Use the server's DNS",
                 "DNS: Use these DNS servers",
+                "Kill switch",
                 "Save",
                 "Revert"
             ]
@@ -2098,10 +2100,12 @@ mod tests {
                 "Open at login",
                 "Connect on launch",
                 "Remember password",
+                "Kill switch",
+                "Allow local network",
                 "Alpha",
                 "Gamma"
             ],
-            "the window's three (General two, editor one), then one per row"
+            "the window's five (General two, editor three: task 032 adds the kill-switch two), then one per row"
         );
         assert!(
             h.query_by_label_contains("server_url: scheme is not https")

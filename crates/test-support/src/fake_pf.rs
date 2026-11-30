@@ -1,5 +1,5 @@
 //! A temp directory standing in for the kill switch's programs (task 032): `<dir>/pfctl` and
-//! `<dir>/sysctl` are symlinks to two shared `/bin/sh` scripts that append each call to `<dir>/log` (`pfctl <args>` /
+//! `<dir>/sysctl` are symlinks to two shared `/bin/sh` scripts (under the workspace `target/`) that append each call to `<dir>/log` (`pfctl <args>` /
 //! `sysctl <args>`, in order), and `<dir>/state` is where the Helper keeps its state file under
 //! `--test-killswitch-dir <dir>`.
 //!
@@ -162,9 +162,13 @@ impl FakePf {
 
 /// The two scripts, written once into one directory every test process shares (a new
 /// executable's first run can be slow on macOS while it is checked, so each test reuses the same
-/// files). Each script finds its test directory from `$0` (the symlink it was run through).
+/// files). The directory is under the workspace's own `target/` (owned by the user who builds),
+/// not the shared temp dir. Each script finds its test directory from `$0` (the symlink it was
+/// run through).
 fn shared_scripts() -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("ocui-fake-pf-{SCRIPTS_VERSION}"));
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../target")
+        .join(format!("ocui-fake-pf-{SCRIPTS_VERSION}"));
     let _ = fs::create_dir_all(&dir);
     for (name, body) in [("pfctl", PFCTL), ("sysctl", SYSCTL)] {
         let path = dir.join(name);

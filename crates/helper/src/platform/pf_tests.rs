@@ -87,23 +87,32 @@ fn runner_fixed_argv_stdin_env() {
     ));
 }
 
-/// The deadline of a stalled run: long enough for a fresh script's first exec (macOS checks a
-/// new executable before it runs) to reach its blocking read.
-const STALL_DEADLINE: Duration = Duration::from_secs(3);
+/// The deadline of a stalled run (after the script's first exec, see [`staller`]).
+const STALL_DEADLINE: Duration = Duration::from_secs(8);
 
-/// Blocks on a FIFO nobody writes after recording its pid.
+/// Blocks on a FIFO nobody writes after recording its pid; it is run once with `warm` first (it
+/// exits at once), so the stalled run is not the script's first exec (macOS checks a new
+/// executable on its first run, which can take seconds on a loaded host).
 fn staller(dir: &Path, name: &str) -> PathBuf {
     let fifo = dir.join(format!("{name}.fifo"));
     nix::unistd::mkfifo(&fifo, nix::sys::stat::Mode::from_bits_truncate(0o600)).unwrap();
     let d = dir.display();
-    script(
+    let p = script(
         dir,
         name,
         &format!(
-            "echo $$ > '{d}/{name}.pid'\nread x < '{}'\n",
+            "[ \"$1\" = warm ] && exit 0\necho $$ > '{d}/{name}.pid'\nread x < '{}'\n",
             fifo.display()
         ),
-    )
+    );
+    let warm = super::run_fixed(
+        &p,
+        &["warm".to_owned()],
+        None,
+        Instant::now() + Duration::from_secs(60),
+    );
+    assert!(warm.is_ok_and(|f| f.status.success()));
+    p
 }
 
 fn assert_reaped(dir: &Path, name: &str) {
