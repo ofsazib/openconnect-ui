@@ -56,6 +56,14 @@
 //! `AwaitingOtp` by `Disconnect`, `Suspend` (task 014: the suspend runs as from `Running`), `Shutdown`
 //! or the child's exit adds `CancelOtpTimer`.
 //!
+//! Kill switch (task 032). [`StartResult::KillSwitchFailed`] (the arm before the spawn failed)
+//! ends a start like `SpawnFailed`: `Refused { KillSwitchFailed }`, `Idle`. The machine holds the
+//! kill switch's [`KillSwitchStatus`] (initially `Inactive`), carried by every `Status` reply;
+//! [`Input::KillSwitch`] in any phase sets it and yields one [`Effect::PublishKillSwitch`] only
+//! when it changed (no tunnel-state publish); [`Input::KillSwitchOff`] in any phase yields
+//! [`Effect::ClearKillSwitch`] and changes nothing else (the actor answers from the kill-switch
+//! worker's result).
+//!
 //! Wire states ([`Machine::status`]): `Idle`; `Starting` and `Running` without an address →
 //! `Connecting`; `Running` with one → `Connected`; `Running` awaiting a code → `AwaitingOtp` (task 018); `Stopping` → `Disconnecting`; `Exited`;
 //! `Suspended`. After
@@ -67,6 +75,7 @@ use std::time::{Duration, Instant};
 
 use crate::credentials::SessionCookie;
 use crate::ipc::OtpLabel;
+use crate::killswitch::KillSwitchStatus;
 use crate::ipc::{
     ExitKind, ExitReason, ProbeFailure, Reply, SuspendHow, Teardown, TunnelError, TunnelState,
     UnavailableReason,
@@ -153,6 +162,8 @@ pub enum StartResult {
     SpawnFailed,
     /// The child was spawned but its stdin could not be written; the child exists.
     StdinFailed,
+    /// The kill switch could not be armed before the spawn (task 032); no child exists.
+    KillSwitchFailed,
 }
 
 /// What the machine reacts to (closed list).
@@ -223,6 +234,13 @@ pub enum Input {
         /// When it was read, in seconds since the Unix epoch.
         at: u64,
     },
+    /// The kill-switch worker reports this status (task 032).
+    KillSwitch(KillSwitchStatus),
+    /// A `KillSwitchOff` (task 032).
+    KillSwitchOff {
+        /// The caller.
+        ticket: Ticket,
+    },
 }
 
 /// What the actor does (closed list).
@@ -279,6 +297,13 @@ pub enum Effect {
         profile_id: ProfileId,
         /// The cookie.
         cookie: SessionCookie,
+    },
+    /// The kill switch changed to this: send `KillSwitchChanged` to the subscribers (task 032).
+    PublishKillSwitch(KillSwitchStatus),
+    /// Turn the kill switch off and answer `ticket` from the result (task 032).
+    ClearKillSwitch {
+        /// The caller.
+        ticket: Ticket,
     },
 }
 
@@ -340,6 +365,7 @@ pub struct Machine {
     phase: Phase,
     ignored_signals: u64,
     last_kick: Option<Instant>,
+    kill_switch: KillSwitchStatus,
 }
 
 impl Default for Machine {
@@ -364,6 +390,7 @@ impl Machine {
             phase: Phase::Idle,
             ignored_signals: 0,
             last_kick: None,
+            kill_switch: KillSwitchStatus::Inactive,
         }
     }
 
@@ -382,6 +409,17 @@ impl Machine {
     /// Feeds one input; returns the effects in the order the actor carries them out, with
     /// [`Effect::Publish`] last when the wire state changed.
     pub fn handle(&mut self, input: Input) -> Vec<Effect> {
+        match input {
+            Input::KillSwitch(status) => {
+                if status == self.kill_switch {
+                    return Vec::new();
+                }
+                self.kill_switch = status;
+                return vec![Effect::PublishKillSwitch(status)];
+            }
+            Input::KillSwitchOff { ticket } => return vec![Effect::ClearKillSwitch { ticket }],
+            _ => {}
+        }
         let before = state_of(&self.phase);
         let mut effects = self.transition(input);
         let after = state_of(&self.phase);
@@ -542,13 +580,16 @@ impl Machine {
                     ..
                 },
                 Input::StartFinished(
-                    result @ (StartResult::Unavailable(_) | StartResult::SpawnFailed),
+                    result @ (StartResult::Unavailable(_)
+                    | StartResult::SpawnFailed
+                    | StartResult::KillSwitchFailed),
                 ),
             ) => {
                 let error = match result {
                     StartResult::Unavailable(reason) => {
                         TunnelError::OpenconnectUnavailable { reason }
                     }
+                    StartResult::KillSwitchFailed => TunnelError::KillSwitchFailed,
                     _ => TunnelError::SpawnFailed,
                 };
                 let mut effects = vec![refused(connector, error)];
@@ -947,12 +988,19 @@ impl Machine {
             // Status.
             (p @ Phase::Exited { .. }, Input::Status { ticket }) => {
                 let state = state_of(&p);
-                (Phase::Idle, vec![reply(ticket, Reply::Status { state })])
+                let kill_switch = self.kill_switch;
+                (
+                    Phase::Idle,
+                    vec![reply(ticket, Reply::Status { state, kill_switch })],
+                )
             }
             (p, Input::Status { ticket }) => {
                 let state = state_of(&p);
-                (p, vec![reply(ticket, Reply::Status { state })])
+                let kill_switch = self.kill_switch;
+                (p, vec![reply(ticket, Reply::Status { state, kill_switch })])
             }
+            // Taken by `handle` before the phase table (task 032).
+            (p, Input::KillSwitch(_) | Input::KillSwitchOff { .. }) => (p, Vec::new()),
 
             // Shutdown.
             (
@@ -1382,7 +1430,7 @@ mod tests {
     }
 
     fn status_reply(t: Ticket, state: TunnelState) -> Effect {
-        r(t, Reply::Status { state })
+        r(t, Reply::Status { state, kill_switch: crate::killswitch::KillSwitchStatus::Inactive  })
     }
 
     fn connecting(t: Ticket) -> Effect {

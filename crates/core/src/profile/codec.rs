@@ -2,14 +2,17 @@
 //!
 //! Reading parses the text into toml's spanned table (`toml::de::DeTable`) and walks it against
 //! closed key lists: top level `schema_version` and `profile`; in each `[[profile]]` table the
-//! eleven keys of [`PROFILE_KEYS`] (`schema_version = 4`), the ten of [`PROFILE_KEYS_V3`]
+//! thirteen keys of [`PROFILE_KEYS`] (`schema_version = 5`), the eleven of [`PROFILE_KEYS_V4`]
+//! (`schema_version = 4`), the ten of [`PROFILE_KEYS_V3`]
 //! (`schema_version = 3`), the nine of [`PROFILE_KEYS_V2`] (`schema_version = 2`) or the eight
 //! of [`PROFILE_KEYS_V1`] (`schema_version = 1`); a v1 Profile gets `auth = "password"` (task
 //! 020), a v1 or v2 Profile gets `routing` mode `server` with empty lists (task 025) and a v1, v2
-//! or v3 Profile gets `dns` mode `server` with empty lists (task 026). A v3 or v4 Profile's
+//! or v3 Profile gets `dns` mode `server` with empty lists (task 026); a v1–v4 Profile gets
+//! `kill_switch = false` and `allow_lan = false` (task 032), and in a v5 Profile each of those
+//! two keys is optional (absent: `false`) and must be a boolean. A v3, v4 or v5 Profile's
 //! `routing` value is a table (a `[profile.routing]` sub-table or an inline table) holding only
 //! the keys of [`ROUTING_KEYS`]: `mode` (a string), `include` and `extra` (arrays of strings);
-//! each is optional (absent: `server`, empty). A v4 Profile's `dns` value is a table holding only
+//! each is optional (absent: `server`, empty). A v4 or v5 Profile's `dns` value is a table holding only
 //! the keys of [`DNS_KEYS`]: `mode` (a string), `servers` and `search_domains` (arrays of
 //! strings); each is optional (absent: `server`, empty). Any other key fails with
 //! [`LoadError::UnknownKey`]. Values go through [`ProfileFields::parse`] and
@@ -19,8 +22,9 @@
 //! since they quote the source); an unknown key's name is kept only under the rule on
 //! [`LoadError`].
 //!
-//! Writing serialises a private struct holding exactly the v4 keys (`auth`, a `routing` table
-//! and a `dns` table, each table with all three of its keys, on every Profile).
+//! Writing serialises a private struct holding exactly the v5 keys (`auth`, `kill_switch`,
+//! `allow_lan`, a `routing` table and a `dns` table, each table with all three of its keys, on
+//! every Profile).
 
 use std::collections::HashSet;
 use std::ops::Range;
@@ -35,8 +39,26 @@ use super::model::{Profile, ProfileFields, ProfileId, ProfileInput};
 use super::routing::Routing;
 use super::{MAX_FILE_BYTES, MAX_PROFILES, SCHEMA_VERSION};
 
-/// The keys of a `[[profile]]` table of a `schema_version = 4` file (closed list).
-pub const PROFILE_KEYS: [Field; 11] = [
+/// The keys of a `[[profile]]` table of a `schema_version = 5` file (closed list).
+pub const PROFILE_KEYS: [Field; 13] = [
+    Field::Id,
+    Field::Name,
+    Field::ServerUrl,
+    Field::Protocol,
+    Field::Auth,
+    Field::Username,
+    Field::AuthGroup,
+    Field::ReconnectTimeoutSecs,
+    Field::ServerFingerprint,
+    Field::Routing,
+    Field::Dns,
+    Field::KillSwitch,
+    Field::AllowLan,
+];
+
+/// The keys of a `[[profile]]` table of a `schema_version = 4` file (closed list): the v5 keys
+/// without `kill_switch` and `allow_lan`.
+pub const PROFILE_KEYS_V4: [Field; 11] = [
     Field::Id,
     Field::Name,
     Field::ServerUrl,
@@ -340,7 +362,9 @@ pub fn decode(bytes: &[u8]) -> Result<Vec<Profile>, LoadError> {
     Ok(out)
 }
 
-/// The schema hook (closed): version 4 is read as is with [`PROFILE_KEYS`]; version 3 is
+/// The schema hook (closed): version 5 is read as is with [`PROFILE_KEYS`]; version 4 is
+/// migrated, read with [`PROFILE_KEYS_V4`] (`kill_switch` and `allow_lan` are unknown there, and
+/// every Profile gets both `false`); version 3 is
 /// migrated, read with [`PROFILE_KEYS_V3`] (a `dns` key is unknown there); version 2 is
 /// migrated, read with [`PROFILE_KEYS_V2`] (`routing` and `dns` are unknown there); version 1 is
 /// migrated, read with [`PROFILE_KEYS_V1`] (`auth`, `routing` and `dns` are unknown there). An
@@ -356,6 +380,7 @@ fn migrate(
 ) -> Result<&'static [Field], LoadError> {
     let keys: &'static [Field] = match version {
         Some(SCHEMA_VERSION) => &PROFILE_KEYS,
+        Some(4) => &PROFILE_KEYS_V4,
         Some(3) => &PROFILE_KEYS_V3,
         Some(2) => &PROFILE_KEYS_V2,
         Some(1) => &PROFILE_KEYS_V1,
@@ -403,6 +428,15 @@ fn decode_profile(
         }
         if field == Field::Dns {
             decode_dns(value, lines, &mut input, &mut seen, &mut entry_lines)?;
+            continue;
+        }
+        if matches!(field, Field::KillSwitch | Field::AllowLan) {
+            let b = value.get_ref().as_bool().ok_or(wrong)?;
+            if field == Field::KillSwitch {
+                input.kill_switch = b;
+            } else {
+                input.allow_lan = b;
+            }
             continue;
         }
         if field == Field::ReconnectTimeoutSecs {
@@ -645,6 +679,8 @@ struct Record<'a> {
     reconnect_timeout_secs: Option<u16>,
     #[serde(skip_serializing_if = "Option::is_none")]
     server_fingerprint: Option<&'a str>,
+    kill_switch: bool,
+    allow_lan: bool,
     routing: RoutingRecord,
     dns: DnsRecord,
 }
@@ -668,8 +704,9 @@ struct RoutingRecord {
 #[error("cannot write profiles.toml")]
 pub struct EncodeError;
 
-/// Writes Profiles as `profiles.toml` text: `schema_version = 4`, then one `[[profile]]` table
-/// per Profile holding only the keys of [`PROFILE_KEYS`] (`auth`, a `routing` table with
+/// Writes Profiles as `profiles.toml` text: `schema_version = 5`, then one `[[profile]]` table
+/// per Profile holding only the keys of [`PROFILE_KEYS`] (`auth`, `kill_switch`, `allow_lan`,
+/// a `routing` table with
 /// `mode`, `include` and `extra`, and a `dns` table with `mode`, `servers` and `search_domains`
 /// on every Profile).
 ///
@@ -698,6 +735,8 @@ pub fn encode(profiles: &[Profile]) -> Result<String, EncodeError> {
                     server_fingerprint: f
                         .server_fingerprint()
                         .map(super::options::Fingerprint::as_str),
+                    kill_switch: f.kill_switch(),
+                    allow_lan: f.allow_lan(),
                     routing: RoutingRecord {
                         mode: f.routing().mode().as_str(),
                         include: f

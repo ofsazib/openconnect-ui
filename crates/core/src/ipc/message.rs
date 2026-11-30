@@ -19,10 +19,11 @@ use super::secret::Secret;
 use super::tunnel::{ProbeFailure, SuspendHow, Teardown, TunnelError, TunnelState};
 use super::wire::ProfileWire;
 use crate::credentials::SessionCookie;
+use crate::killswitch::KillSwitchStatus;
 use crate::profile::{Fingerprint, ProfileId};
 
 /// The `type` names of [`Request`], used to tell an unknown command from a malformed frame.
-pub const KNOWN_REQUESTS: [&str; 10] = [
+pub const KNOWN_REQUESTS: [&str; 11] = [
     "Hello",
     "Ping",
     "Connect",
@@ -33,6 +34,7 @@ pub const KNOWN_REQUESTS: [&str; 10] = [
     "Suspend",
     "Kick",
     "ProvideOtp",
+    "KillSwitchOff",
 ];
 
 /// A message from the Agent to the Helper. `Serialize` writes `type` first; decoding is
@@ -78,6 +80,9 @@ pub enum Request {
         /// The code openconnect reads on stdin.
         code: OtpCode,
     },
+    /// The kill switch's escape hatch (task 032): flush the pf anchor, release the Helper's pf
+    /// token and delete the state file. Has no fields.
+    KillSwitchOff {},
 }
 
 /// A message from the Helper to the Agent.
@@ -108,6 +113,8 @@ pub enum Reply {
     Status {
         /// The Tunnel's state.
         state: TunnelState,
+        /// The kill switch (task 032).
+        kill_switch: KillSwitchStatus,
     },
     /// An event of a `Subscribe` stream: the current state (first), then each change.
     StateChanged {
@@ -148,6 +155,14 @@ pub enum Reply {
         profile_id: ProfileId,
         /// The prompt's label.
         label: OtpLabel,
+    },
+    /// Answers a `KillSwitchOff` (task 032): the anchor is flushed and the state file gone.
+    KillSwitchCleared {},
+    /// An event of a `Subscribe` stream (task 032): the kill switch, right after the first
+    /// `StateChanged` and on each change.
+    KillSwitchChanged {
+        /// The kill switch.
+        kill_switch: KillSwitchStatus,
     },
     /// Refuses a Tunnel command; the connection stays open.
     Refused {
@@ -244,6 +259,7 @@ enum Kind {
     Suspend,
     Kick,
     ProvideOtp,
+    KillSwitchOff,
 }
 
 impl Kind {
@@ -259,6 +275,7 @@ impl Kind {
             "Suspend" => Some(Self::Suspend),
             "Kick" => Some(Self::Kick),
             "ProvideOtp" => Some(Self::ProvideOtp),
+            "KillSwitchOff" => Some(Self::KillSwitchOff),
             _ => None,
         }
     }
@@ -403,6 +420,10 @@ impl<'de> Visitor<'de> for RequestSeed {
             Kind::ProvideOtp => {
                 let ProvideOtpBody { code } = ProvideOtpBody::deserialize(body)?;
                 Request::ProvideOtp { code }
+            }
+            Kind::KillSwitchOff => {
+                EmptyBody::deserialize(body)?;
+                Request::KillSwitchOff {}
             }
         }))
     }
@@ -1322,8 +1343,8 @@ mod tests {
         }
     }
 
-    /// T18 (task 026, AC4): the DNS override adds no command: the command set is exactly the ten
-    /// names it held before (task 018), none about DNS.
+    /// T18 (task 026, AC4) and T12 (task 032): the command set is exactly these eleven names
+    /// (task 032 added `KillSwitchOff`), none about DNS.
     #[test]
     fn command_set_is_unchanged() {
         assert_eq!(
@@ -1339,6 +1360,7 @@ mod tests {
                 "Suspend",
                 "Kick",
                 "ProvideOtp",
+                "KillSwitchOff",
             ]
         );
         assert!(
@@ -1511,6 +1533,7 @@ mod tests {
             (
                 encode(&Reply::Status {
                     state: TunnelState::Idle {},
+                    kill_switch: crate::killswitch::KillSwitchStatus::Inactive,
                 })
                 .unwrap(),
                 r#"{"type":"Status","state":{"kind":"Idle"}}"#.into(),
@@ -1518,6 +1541,7 @@ mod tests {
             (
                 encode(&Reply::Status {
                     state: TunnelState::Connecting { profile_id: id },
+                    kill_switch: crate::killswitch::KillSwitchStatus::Inactive,
                 })
                 .unwrap(),
                 format!(
@@ -1534,6 +1558,7 @@ mod tests {
                         at: 1_700_000_000,
                         was_connected: true,
                     },
+                    kill_switch: crate::killswitch::KillSwitchStatus::Inactive,
                 })
                 .unwrap(),
                 format!(
@@ -1550,6 +1575,7 @@ mod tests {
                         at: 1_700_000_000,
                         was_connected: true,
                     },
+                    kill_switch: crate::killswitch::KillSwitchStatus::Inactive,
                 })
                 .unwrap(),
                 format!(
@@ -1566,6 +1592,7 @@ mod tests {
                         at: 1_700_000_000,
                         was_connected: true,
                     },
+                    kill_switch: crate::killswitch::KillSwitchStatus::Inactive,
                 })
                 .unwrap(),
                 format!(
@@ -1904,6 +1931,8 @@ mod tests {
                     auth: None,
                     routing: crate::profile::RoutingInput::default(),
                     dns: crate::profile::DnsInput::default(),
+                    allow_lan: false,
+                    kill_switch: false,
                 })
                 .unwrap();
                 ProfileWire::new(crate::profile::Profile::new(id, fields))
@@ -2019,7 +2048,7 @@ mod tests {
                 Teardown::Killed
             ])
             .prop_map(|how| Reply::Disconnected { how }),
-            any_state().prop_map(|state| Reply::Status { state }),
+            any_state().prop_map(|state| Reply::Status { state, kill_switch: crate::killswitch::KillSwitchStatus::Inactive  }),
             any_state().prop_map(|state| Reply::StateChanged { state }),
             any_tunnel_error().prop_map(|error| Reply::Refused { error }),
             any_pin().prop_map(|pin| Reply::Fingerprint { pin }),
@@ -2140,6 +2169,7 @@ mod tests {
                         at: 1,
                         was_connected: false,
                     },
+                    kill_switch: crate::killswitch::KillSwitchStatus::Inactive,
                 })
                 .unwrap(),
                 r#"{"type":"Status","state":{"kind":"Exited","profile_id":"3f2b8c1e-9a4d-4b6e-8f10-2a3b4c5d6e7f","reason":"OtpTimeout","at":1,"was_connected":false}}"#,

@@ -7,7 +7,8 @@
 //! `extra` (`deny_unknown_fields`), validated by `Routing::parse` inside
 //! [`ProfileFields::parse`]; required `dns` (task 026), an object with exactly the required keys
 //! `mode`, `servers` and `search_domains` (`deny_unknown_fields`), validated by `Dns::parse`
-//! inside [`ProfileFields::parse`]; never `auth` (task 020: the Helper doesn't use it, and a frame holding it is refused as an
+//! inside [`ProfileFields::parse`]; required `kill_switch` and `allow_lan` (task 032), each a
+//! JSON boolean; never `auth` (task 020: the Helper doesn't use it, and a frame holding it is refused as an
 //! unknown field), so a decoded Profile has `auth = password`.
 //! The values then go through 001's one validation path ([`ProfileId::parse`],
 //! [`ProfileFields::parse`]); a refusal drops the field error, so the decode error holds no value.
@@ -65,6 +66,8 @@ struct RawProfileWire {
     server_fingerprint: Option<String>,
     routing: RawRouting,
     dns: RawDns,
+    kill_switch: bool,
+    allow_lan: bool,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -117,6 +120,8 @@ impl TryFrom<RawProfileWire> for ProfileWire {
                 servers: raw.dns.servers,
                 search_domains: raw.dns.search_domains,
             },
+            kill_switch: raw.kill_switch,
+            allow_lan: raw.allow_lan,
         })
         .map_err(|_| InvalidProfile)?;
         Ok(Self(Profile::new(id, fields)))
@@ -147,6 +152,8 @@ impl From<ProfileWire> for RawProfileWire {
                 servers: input.dns.servers,
                 search_domains: input.dns.search_domains,
             },
+            kill_switch: input.kill_switch,
+            allow_lan: input.allow_lan,
         }
     }
 }
@@ -178,5 +185,40 @@ mod tests {
         let mut with_auth = json;
         with_auth["auth"] = serde_json::Value::from("sso");
         assert!(serde_json::from_value::<ProfileWire>(with_auth).is_err());
+    }
+
+    /// T14 (task 032): `kill_switch` and `allow_lan` are required JSON booleans on the wire.
+    #[test]
+    fn kill_switch_fields_on_the_wire() {
+        let fields = ProfileFields::parse(&ProfileInput {
+            name: "Work".into(),
+            server_url: "vpn.example.com".into(),
+            username: "u".into(),
+            kill_switch: true,
+            allow_lan: true,
+            ..ProfileInput::default()
+        })
+        .unwrap();
+        let wire = ProfileWire::new(Profile::new(ProfileId::new_v4(), fields));
+        let json = serde_json::to_value(&wire).unwrap();
+        assert_eq!(json["kill_switch"], serde_json::Value::Bool(true));
+        assert_eq!(json["allow_lan"], serde_json::Value::Bool(true));
+        let back: ProfileWire = serde_json::from_value(json.clone()).unwrap();
+        assert!(back.profile().fields().kill_switch());
+        assert!(back.profile().fields().allow_lan());
+        for key in ["kill_switch", "allow_lan"] {
+            let mut missing = json.clone();
+            missing.as_object_mut().unwrap().remove(key);
+            assert!(serde_json::from_value::<ProfileWire>(missing).is_err(), "{key} missing");
+            for bad in [
+                serde_json::json!("true"),
+                serde_json::json!(1),
+                serde_json::Value::Null,
+            ] {
+                let mut v = json.clone();
+                v[key] = bad.clone();
+                assert!(serde_json::from_value::<ProfileWire>(v).is_err(), "{key} = {bad}");
+            }
+        }
     }
 }

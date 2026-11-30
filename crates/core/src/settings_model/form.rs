@@ -110,7 +110,9 @@ impl FormField {
             | Field::Routing
             | Field::RoutingMode
             | Field::Dns
-            | Field::DnsMode => None,
+            | Field::DnsMode
+            | Field::KillSwitch
+            | Field::AllowLan => None,
         }
     }
 }
@@ -149,6 +151,10 @@ pub struct Fields {
     pub dns_servers: Vec<String>,
     /// The `Search domains` rows, as typed (kept and written like `dns_servers`).
     pub search_domains: Vec<String>,
+    /// `Kill switch` (task 032).
+    pub kill_switch: bool,
+    /// `Allow local network` (task 032).
+    pub allow_lan: bool,
 }
 
 impl Fields {
@@ -191,6 +197,8 @@ impl Fields {
                 .iter()
                 .map(|d| d.as_str().to_owned())
                 .collect(),
+            kill_switch: f.kill_switch(),
+            allow_lan: f.allow_lan(),
         }
     }
 
@@ -218,6 +226,8 @@ impl fmt::Debug for Fields {
             .field("dns_mode", &self.dns_mode)
             .field("dns_servers", &self.dns_servers.len())
             .field("search_domains", &self.search_domains.len())
+            .field("kill_switch", &self.kill_switch)
+            .field("allow_lan", &self.allow_lan)
             .finish_non_exhaustive()
     }
 }
@@ -340,6 +350,8 @@ impl<'a> FormEdit<'a> {
             dns_mode,
             dns_servers,
             search_domains,
+            kill_switch: _,
+            allow_lan: _,
         } = f;
         Self {
             name: Text::of(name, fields),
@@ -492,6 +504,8 @@ pub fn validate(form: &FormBuffers) -> Result<ValidForm, Vec<(FormField, &'stati
             auth: Some(f.auth.as_str().to_owned()),
             routing,
             dns,
+            kill_switch: f.kill_switch,
+            allow_lan: f.allow_lan,
         },
         password,
         totp,

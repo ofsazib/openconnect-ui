@@ -204,6 +204,8 @@ mod tests {
             auth: Some("sso".into()),
             routing: crate::profile::RoutingInput::default(),
             dns: crate::profile::DnsInput::default(),
+            allow_lan: false,
+            kill_switch: false,
         })
         .unwrap();
         let pinned = PinnedProfile::try_from(Profile::new(ProfileId::new_v4(), fields)).unwrap();

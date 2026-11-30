@@ -433,6 +433,8 @@ fn sample(id: &str, name: &str, all: bool) -> Profile {
         auth: None,
         routing: crate::profile::RoutingInput::default(),
         dns: crate::profile::DnsInput::default(),
+        allow_lan: false,
+        kill_switch: false,
     };
     Profile::new(
         ProfileId::parse(id).unwrap(),
@@ -509,6 +511,8 @@ fn largest_allowed_list_fits_in_the_cap() {
                     })
                     .collect(),
             },
+            allow_lan: false,
+            kill_switch: false,
         };
         Profile::new(
             ProfileId::parse(id).unwrap(),
@@ -562,6 +566,8 @@ fn arb_profile() -> impl Strategy<Value = ProfileInput> {
                 auth: Some(auth.as_str().to_owned()),
                 routing,
                 dns,
+                allow_lan: false,
+                kill_switch: false,
             },
         )
 }
