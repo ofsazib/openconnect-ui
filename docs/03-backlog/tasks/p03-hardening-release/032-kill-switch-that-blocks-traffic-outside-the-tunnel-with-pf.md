@@ -3,7 +3,7 @@ task: 032
 title: [Desktop] Kill switch that blocks traffic outside the Tunnel with pf
 type: Story
 priority: P3
-status: Ready
+status: In Progress
 epic: Kill switch, import, signed and notarized releases
 parent:
 depends_on: [026]
