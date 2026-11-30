@@ -21,8 +21,9 @@ created: 2026-11-25
 ## 1. Objective
 
 Close the gap every earlier Helper task left open ("UID-only until P3"): in release builds, the
-Helper serves a connection only if the process on the other end is our own signed Agent or CLI,
-checked on every connection, before anything is read.
+Helper serves a connection only if the process its audit token names at accept is our own signed
+Agent or CLI, checked on every connection before anything is read, and handles each frame only
+while that token is unchanged (Known limit 10 names what this does not cover).
 
 ## 2. Scope
 
@@ -96,7 +97,13 @@ checked on every connection, before anything is read.
   2. A process running as the allowed user that injects into the signed Agent (if the hardened
      runtime allowed it) would pass; the hardened runtime (028) without the
      `get-task-allow`/library-validation exceptions blocks that.
-  3. Pid reuse is closed by the audit token (pid version) by construction; no deterministic test.
+  3. The audit token carries the pid version, so a token read before the peer's pid is reused
+     names no code afterwards (`NoGuest`), and a token re-read after a reuse differs from the
+     checked one (`PeerChanged`, Fix Round 2). The token itself is looked up by pid when the
+     Helper reads it (`LOCAL_PEERTOKEN` names the socket's last user): if the connecting process
+     exits while another process keeps the socket and its pid is reused by an allowed binary
+     before the accept-time read, that binary is checked (the window of Known limit 10 a); no
+     deterministic test (needs a pid wrap).
   4. At most 4 (`SIGNATURE_CHECK_PERMITS`) signature checks hold blocking threads; while 4 are hung, every further peer (the
      Agent included) is refused at 2 s until one returns.
   5. A team-id build refuses unsigned/ad-hoc peers: the `make it` client (016 Known limit 14) and a
@@ -115,6 +122,22 @@ checked on every connection, before anything is read.
      `sockopt::LocalPeerPid`, caught in imports and type positions only, not a fully qualified
      value use); a pid or path lookup through another crate's API is not linted (a new
      dependency is reviewed); raw FFI needs `unsafe`, which the Helper forbids.
+  10. The peer's audit token names the socket's last user, looked up by pid when the Helper
+      reads it, not the process that connected or wrote the bytes. The Helper reads it at
+      accept, before the wait for a check permit (T41), and again before each frame it handles
+      and each event it writes; another token → `PeerRejected`, the connection closes (T42,
+      T45–T47). Still open: (a) a peer that execs an allowed binary after connecting but before
+      the accept-time read is checked as that binary, and the frames it queued before the exec
+      are served (review r1: 4/60 under load, 0/40 on an idle host); (b) a frame another holder
+      of the socket writes is refused only if that holder is still the socket's last user when
+      the Helper reads the token after the frame: the checked process using the socket in
+      between hides it; (c) a holder that only reads can read what the Helper writes after its
+      last token read (a reply to the checked process's frame, or the one event that read let
+      through); (d) a dev build reads no token. Follow-up task 030.01 (the Helper speaks first,
+      with a nonce, after the check and refuses bytes sent before it; ADR) closes (a) and must
+      land before the first release with a team id; (b) and (c) need the checked process (by
+      then the allowed binary) to use the socket in step with the holder, and 030.01 does not
+      change them.
 
 ## 8b. Hostile shapes
 
