@@ -103,7 +103,7 @@ network`, `Remove`; checkbox `Disconnect when I join a trusted network`; when Lo
   5. The first reading after start is never a join: launching with a Tunnel up on a trusted network doesn't disconnect.
   6. SSIDs match by exact bytes: no Unicode normalization (NFC ≠ NFD), case-sensitive.
   7. After granting Location from `Add current network`, the user presses it again (the first read ran before the answer).
-  8. A stuck CoreWLAN read keeps a blocking-pool thread: the driver has at most one read in flight; each `Add current network` press while CoreWLAN is stuck holds one more until it returns.
+  8. A stuck CoreWLAN read keeps one blocking-pool thread: the Reconnect policy driver and the Settings window's `Add current network` read each have at most one read in flight; a press while CoreWLAN is stuck fails at once with `Not connected to a Wi-Fi network`.
   9. The trusted Disconnect is skipped while the menu's `Disconnect` is disabled (click pending, Quit waiting, password prompt open).
   10. Unverified constants: the Info.plist keys and the Location entitlement are checked by `check-bundle.sh` / plutil, but their effect only by §11 QA on a signed build; the CLAuthorizationStatus raw values 0–4 come from the SDK header.
   11. A non-empty list with Location `NotDetermined` (permission reset with `tccutil`, or a build with another signature) trusts nothing and shows no note; `+` doesn't ask (the list isn't empty); `Add current network` asks.
@@ -111,6 +111,7 @@ network`, `Remove`; checkbox `Disconnect when I join a trusted network`; when Lo
   13. A failed start read counts as untrusted: with Connect on launch on, on a trusted network, a CoreWLAN read that fails or takes over 2 s at start lets the launch connect run.
   14. For 10 s after wake (`WAKE_GRACE`) a "no Wi-Fi name" read and a `NetEvent::Lost` keep the pre-sleep verdict; Wi-Fi really off after wake is seen at the read at the grace's end.
   15. A failed read keeps the previous verdict: leaving a trusted network while reads fail keeps the hold until a read succeeds.
+  16. Settings rows draw a Wi-Fi name with characters outside egui's bundled font (CJK, emoji) as boxes ("tofu"); the name is stored and matched exactly, and the menu status line shows it.
 
 ## 8b. Hostile shapes
 
