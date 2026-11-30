@@ -6,7 +6,8 @@
 //! `crate::platform::XpcConnector`: however and wherever a shipped build makes a
 //! [`HelperEndpoint`], it holds that connector (G7, by construction; `tests/build_config.rs`
 //! parses both types). The same test pins this file's shipped code (closed lists: its `use`s,
-//! its items, its `impl` blocks and every method, compared as parsed syntax), so
+//! its item names, its `impl` blocks and every method in them, compared as parsed syntax; the
+//! `Connector` trait's body, `LINK_QUEUE`'s value and `Link`'s fields are not compared), so
 //! [`HelperEndpoint::open`] and [`HelperEndpoint::name`] dispatch only to that connector; a
 //! change here changes the pinned copy in the test too. [`HelperEndpoint::from_cli`] builds it
 //! on the Helper's Mach service (`XPC_CONNECTION_MACH_SERVICE_PRIVILEGED`, the system-domain

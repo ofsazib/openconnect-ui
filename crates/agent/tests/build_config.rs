@@ -7,7 +7,7 @@
 //! (Cargo.toml read as TOML), and outside it a `HelperEndpoint` holds only the libxpc
 //! `XpcConnector` (`runtime/link.rs`'s closed `Transport` enum and the module declarations that
 //! name it, read with `syn`), and `link.rs`'s shipped code is the pinned copy here (its `use`s,
-//! items, `impl` blocks and method bodies, compared as parsed syntax).
+//! item names, `impl` blocks and their method bodies, compared as parsed syntax).
 
 #![forbid(unsafe_code)]
 #![allow(
