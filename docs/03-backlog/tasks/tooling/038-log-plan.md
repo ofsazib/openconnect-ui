@@ -19,12 +19,12 @@ None added or changed.
 
 | source | test | status |
 |---|---|---|
-| AC1 / §13 line 1: file of `MAX_FILE_BYTES + 1` bytes → `(0, true)` | `profiles::tests::menu_profiles_outcomes` (`with_file(MAX+1 '#' bytes) == (0, true)`) | planned |
+| AC1 / §13 line 1: file of `MAX_FILE_BYTES + 1` bytes → `(0, true)` | `profiles::tests::menu_profiles_outcomes` (`with_file(MAX+1 '#' bytes) == (0, true)`) | pass (e56f152) |
 | AC2 boundary: file of exactly `MAX_FILE_BYTES` comment bytes is not refused for size → `(0, false)`?  | N/A — a file of only `#` comments has no `schema_version` and fails as a missing field, so the lower side gives `(0, true)` too; the lower boundary is asserted in core `codec_tests.rs:349` | N/A — covered in core |
-| AC1 / §13 line 2: `schema_version = SCHEMA_VERSION + 1` → `profiles_load_failed`, `line 1: field \`schema_version\``, no markers, file unchanged | `agent_start_logs_profile_load_failure_without_values` (row 2) | planned |
-| AC1: unsupported version in the menu outcome | `menu_profiles_outcomes` (`SCHEMA_VERSION + 1` → `(0, true)`) | planned |
-| AC1: current version still loads | `menu_profiles_outcomes` (`schema_version = 1` file → `(3, false)`, existing) | planned |
-| §8 overflow of `SCHEMA_VERSION + 1` | `const _: () = assert!(SCHEMA_VERSION < i64::MAX)` in both files (compile-time) | planned |
+| AC1 / §13 line 2: `schema_version = SCHEMA_VERSION + 1` → `profiles_load_failed`, `line 1: field \`schema_version\``, no markers, file unchanged | `agent_start_logs_profile_load_failure_without_values` (row 2) | pass (e56f152) |
+| AC1: unsupported version in the menu outcome | `menu_profiles_outcomes` (`SCHEMA_VERSION + 1` → `(0, true)`) | pass (e56f152) |
+| AC1: current version still loads | `menu_profiles_outcomes` (`schema_version = 1` file → `(3, false)`, existing) | pass (e56f152) |
+| §8 overflow of `SCHEMA_VERSION + 1` | `const _: () = assert!(SCHEMA_VERSION < i64::MAX)` in both files (compile-time) | pass (e56f152) |
 | §13 (state, event), concurrency, secret types | N/A — none touched | N/A — test-only |
 
 ## Threat & Probe Matrix
