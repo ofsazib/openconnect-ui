@@ -27,8 +27,8 @@ task: 032 · branch: task/032-kill-switch-that-blocks-traffic-outside-the-tunnel
 | 2026-11-30 15:05 | 5    | orchestrator                                 | status Changes Requested; process F3 applied    |          | 032-log-proc-r1.md        |         | round 2: full, approach: change                                                                                                                           |
 | 2026-11-30 15:16 | 2    | task-implementer (Opus, fix, fresh)          | green                                           | 11m      | 032-log-imp-r2.md         | b1ca9c0 | approach change: LAN closed private/link-local list; DHCP narrowed; boot-id canon; crates/it compiles; spawn-fail Degraded; KF-008                        |
 | 2026-11-30 15:17 | 4    | orchestrator                                 | round 2 task-doc Doc-fixes applied; pre-review  |          | task doc                  |         | §2 rules, §8 Known limits 11, 22–27, §8b Guards 1–2                                                                                                       |
-| 2026-11-30 15:31 | 4    | task-reviewer (Opus, normal)                 | FAIL                                            | 13m      | 032-log-rev-r2.md         |         | round-1 normal F1–F3 and sec F1–F3 closed; F1 race test T45 failed in batch (test-mode ARM_WAIT 12 s < pf TEST_BUDGET 30 s)                               |
-| 2026-11-30 15:32 | 5    | orchestrator                                 | status Changes Requested                        |          |                           |         | round 3: full (race test / deadline); implementer resumed                                                                                                 |
+| 2026-11-30 15:30 | 4    | task-reviewer (Opus, normal)                 | FAIL                                            | 13m      | 032-log-rev-r2.md         |         | round-1 normal F1–F3 and sec F1–F3 closed; F1 race test T45 failed in batch (test-mode ARM_WAIT 12 s < pf TEST_BUDGET 30 s)                               |
+| 2026-11-30 15:30 | 5    | orchestrator                                 | status Changes Requested                        |          |                           |         | round 3: full (race test / deadline); implementer resumed                                                                                                 |
 
 ## Decisions
 
@@ -55,10 +55,10 @@ task: 032 · branch: task/032-kill-switch-that-blocks-traffic-outside-the-tunnel
 - 2026-11-30 15:05 — note (sec) KillSwitchOff during an arming Connect proceeds unarmed: accept — 'later command wins' (P1); recorded in task doc Known limits (round 2) and the PR's human-review section
 - 2026-11-30 15:05 — note (sec) hostile::other_uid_cookie_connect_is_peer_rejected BrokenPipe once: defer → known-failures row (round 2 implementer adds it, tracking needed)
 - 2026-11-30 15:17 — implementer deviation accepted: DHCPv4 unicast renewal not passed to local subnets without allow_lan (Known limit 26) — narrower than asked, fails safe (renewal falls back to broadcast); avoids getifaddrs on every arm
-- 2026-11-30 15:32 — round 3 size full: the one blocking finding is a race test / wait deadline (small excludes concurrency and waits); implementer resumed (context ~150k, at the limit), not the same class as an earlier review finding
-- 2026-11-30 15:32 — note (r2) hostile network hands out a private subnet overlapping the VPN's networks: accept — guard threat line excludes it; Known limit 23 extended; PR human-review section
-- 2026-11-30 15:32 — note (r2) inbound DHCP 67→68 from any host: accept — inbound only, no state; Known limit 28; PR human-review section
-- 2026-11-30 15:32 — note (r2) flakes under load (install_script version_deadline / missing_openconnect, T29): defer → round 3 implementer adds known-failures rows (T29 checked with the T45 fix first)
+- 2026-11-30 15:30 — round 3 size full: the one blocking finding is a race test / wait deadline (small excludes concurrency and waits); implementer resumed (context ~150k, at the limit), not the same class as an earlier review finding
+- 2026-11-30 15:30 — note (r2) hostile network hands out a private subnet overlapping the VPN's networks: accept — guard threat line excludes it; Known limit 23 extended; PR human-review section
+- 2026-11-30 15:30 — note (r2) inbound DHCP 67→68 from any host: accept — inbound only, no state; Known limit 28; PR human-review section
+- 2026-11-30 15:30 — note (r2) flakes under load (install_script version_deadline / missing_openconnect, T29): defer → round 3 implementer adds known-failures rows (T29 checked with the T45 fix first)
 
 ## Related logs
 
