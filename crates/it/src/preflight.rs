@@ -36,7 +36,7 @@ impl Verdict {
 #[must_use]
 pub fn verdict(result: Result<Reply, ItError>) -> Verdict {
     match result {
-        Ok(Reply::Status { state }) => match state {
+        Ok(Reply::Status { state, .. }) => match state {
             TunnelState::Idle {} => Verdict::Idle,
             TunnelState::Connecting { .. }
             | TunnelState::Connected { .. }
@@ -83,7 +83,7 @@ mod tests {
 
     #[allow(clippy::unnecessary_wraps)] // the table's inputs are Results
     fn status(state: TunnelState) -> Result<Reply, ItError> {
-        Ok(Reply::Status { state })
+        Ok(Reply::Status { state, kill_switch: ocui_core::killswitch::KillSwitchStatus::Inactive })
     }
 
     #[test]

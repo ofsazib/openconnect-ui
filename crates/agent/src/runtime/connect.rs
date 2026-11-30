@@ -93,6 +93,9 @@ pub(crate) const fn outcome_of(reply: &Result<Reply, ClientError>) -> ConnectOut
         Ok(Reply::Refused {
             error: TunnelError::Busy,
         }) => ConnectOutcome::Notice(Notice::HelperBusy),
+        Ok(Reply::Refused {
+            error: TunnelError::KillSwitchFailed,
+        }) => ConnectOutcome::Notice(Notice::KillSwitchFailed),
         _ => ConnectOutcome::Failed,
     }
 }
@@ -141,6 +144,7 @@ pub(crate) const fn outcome_kind(o: ConnectOutcome) -> &'static str {
         ConnectOutcome::Notice(Notice::HelperBusy) => "helper_busy",
         ConnectOutcome::Notice(Notice::SignInFailed) => "sign_in_failed",
         ConnectOutcome::Notice(Notice::SignInTimedOut) => "sign_in_timed_out",
+        ConnectOutcome::Notice(Notice::KillSwitchFailed) => "kill_switch_failed",
         ConnectOutcome::Failed => "failed",
         ConnectOutcome::AwaitingTrust => "awaiting_trust",
         ConnectOutcome::SignInCancelled => "sign_in_cancelled",
@@ -274,6 +278,21 @@ async fn connect(
         tracing::warn!(event = "connect_failed", profile_id = %id, error = e.kind());
     }
     outcome_of(&reply)
+}
+
+/// Sends `KillSwitchOff {}` (task 032, the menu's `Turn Off Kill Switch`) and logs the result by
+/// kind; the stream reports the kill switch's new status.
+pub async fn kill_switch_off_task(socket: SocketPath) {
+    let reply = helper_client::command(&socket, &Request::KillSwitchOff {}).await;
+    let kind = match &reply {
+        Ok(Reply::KillSwitchCleared {}) => "cleared",
+        Ok(Reply::Refused {
+            error: TunnelError::KillSwitchFailed,
+        }) => "kill_switch_failed",
+        Ok(_) => "unexpected_reply",
+        Err(e) => e.kind(),
+    };
+    tracing::info!(event = "kill_switch_off_outcome", outcome = kind);
 }
 
 /// Sends `Disconnect {}` and then [`UiMsg::DisconnectDone`] through `result`, whatever the reply

@@ -307,7 +307,9 @@ pub fn profile_json() -> serde_json::Value {
         "auth_group": "Staff",
         "reconnect_timeout_secs": 60,
         "routing": {"mode": "server", "include": [], "extra": []},
-        "dns": {"mode": "server", "servers": [], "search_domains": []}
+        "dns": {"mode": "server", "servers": [], "search_domains": []},
+        "kill_switch": false,
+        "allow_lan": false
     })
 }
 

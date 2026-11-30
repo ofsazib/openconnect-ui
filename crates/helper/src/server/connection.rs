@@ -10,6 +10,8 @@ use tokio::sync::broadcast::error::RecvError;
 use tokio::time::timeout;
 
 use super::Settings;
+use ocui_core::killswitch::KillSwitchStatus;
+
 use crate::tunnel::{CookieIssued, StreamEvent, Subscription, TunnelHandle};
 
 /// Serves one connection. A peer of another UID gets `Error{PeerRejected}` before anything is
@@ -99,8 +101,9 @@ async fn read_body(
     }
 }
 
-/// Serves a subscribed connection: `StateChanged` with the subscription's first state and
-/// `KillSwitchChanged` with its first kill-switch status (task 032), then one
+/// Serves a subscribed connection: `StateChanged` with the subscription's first state and,
+/// when it is not `Inactive`, `KillSwitchChanged` with its first kill-switch status (task 032),
+/// then one
 /// per published state, one `OtpRequested` per code request (task 018) and one
 /// `KillSwitchChanged` per kill-switch change (task 032), in order, and one
 /// `CookieIssued` per Session cookie the actor queued for
@@ -128,7 +131,19 @@ async fn serve_subscriber(
     if !send_event(&mut stream, first, settings, peer_uid).await {
         return;
     }
-    if !send_reply(&mut stream, &Reply::KillSwitchChanged { kill_switch: first_kill_switch }, settings, peer_uid).await {
+    // Task 032: the first kill-switch status follows only when the switch is on (an Agent
+    // starts, and restarts after a lost link, at `Inactive`).
+    if first_kill_switch != KillSwitchStatus::Inactive
+        && !send_reply(
+            &mut stream,
+            &Reply::KillSwitchChanged {
+                kill_switch: first_kill_switch,
+            },
+            settings,
+            peer_uid,
+        )
+        .await
+    {
         return;
     }
     loop {

@@ -2,11 +2,12 @@
 //!
 //! [`capture_logs`] records the `tracing` events of a test so it can assert that a planted secret
 //! or personal value never appears. [`fake`] sets up the `fake-openconnect` binary the Helper's
-//! Tunnel tests run.
+//! Tunnel tests run, and [`fake_pf`] the kill switch's fake pfctl and sysctl (task 032).
 
 #![forbid(unsafe_code)]
 
 pub mod fake;
+pub mod fake_pf;
 
 use std::io;
 use std::sync::{Arc, Mutex, PoisonError};

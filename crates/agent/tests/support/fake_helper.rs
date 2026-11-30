@@ -70,6 +70,7 @@ const fn kind(r: &Request) -> &'static str {
         Request::Suspend {} => "Suspend",
         Request::Kick {} => "Kick",
         Request::ProvideOtp { .. } => "ProvideOtp",
+        Request::KillSwitchOff {} => "KillSwitchOff",
     }
 }
 
@@ -282,7 +283,7 @@ fn serve(mut s: UnixStream, shared: &Shared) {
                 .unwrap_or(Script::Reply(Reply::Refused {
                     error: ocui_core::ipc::TunnelError::NotAwaitingOtp,
                 })),
-            Some(request @ (Request::Suspend {} | Request::Kick {})) => {
+            Some(request @ (Request::Suspend {} | Request::Kick {} | Request::KillSwitchOff {})) => {
                 let mut held = shared.reply_hold.lock().unwrap();
                 while *held {
                     held = shared.reply_cv.wait(held).unwrap();
@@ -292,6 +293,8 @@ fn serve(mut s: UnixStream, shared: &Shared) {
                     Request::Suspend {} => Reply::Suspended {
                         how: ocui_core::ipc::SuspendHow::Hangup,
                     },
+                    // Task 032: `KillSwitchOff` is answered `KillSwitchCleared`.
+                    Request::KillSwitchOff {} => Reply::KillSwitchCleared {},
                     _ => Reply::Kicked {},
                 })
             }

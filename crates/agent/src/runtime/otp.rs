@@ -116,6 +116,7 @@ mod tests {
             (
                 Ok(Reply::Status {
                     state: TunnelState::Idle {},
+                    kill_switch: ocui_core::killswitch::KillSwitchStatus::Inactive,
                 }),
                 OtpOutcome::Failed,
             ),

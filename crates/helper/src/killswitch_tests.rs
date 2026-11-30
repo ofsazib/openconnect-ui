@@ -1,0 +1,95 @@
+//! T19, T43 (task 032): the worker's job order and the `Unavailable` config.
+
+use ocui_core::killswitch::{ArmHost, ArmRequest, KillSwitchError, KillSwitchStatus};
+use ocui_core::profile::ProfileId;
+use ocui_test_support::fake_pf::FakePf;
+
+use super::{KillSwitchConfig, spawn};
+
+fn me() -> u32 {
+    nix::unistd::geteuid().as_raw()
+}
+
+fn req() -> ArmRequest {
+    ArmRequest {
+        profile_id: ProfileId::parse("6f1c2d3e-4a5b-4c6d-8e7f-0a1b2c3d4e5f").unwrap(),
+        host: ArmHost::parse("203.0.113.7").unwrap(),
+        port: 443,
+        allow_lan: false,
+    }
+}
+
+fn pf_lines(fake: &FakePf) -> Vec<String> {
+    fake.log()
+        .into_iter()
+        .filter(|l| l.starts_with("pfctl"))
+        .collect()
+}
+
+fn config(fake: &FakePf) -> KillSwitchConfig {
+    KillSwitchConfig::Test {
+        dir: fake.dir().to_owned(),
+        owner: me(),
+    }
+}
+
+/// T19 (D2): jobs run in send order: an arm then a clear sent back-to-back end `Inactive`; a
+/// clear then an arm end `Active`.
+#[tokio::test]
+async fn jobs_run_in_send_order() {
+    let fake = FakePf::new();
+    let h = spawn(&config(&fake));
+    h.restore().await;
+    let arm = h.arm(req());
+    let clear = h.clear();
+    assert!(arm.await.unwrap().is_ok());
+    assert!(clear.await.unwrap().is_ok());
+    let mut status = h.status_rx();
+    assert_eq!(*status.borrow_and_update(), KillSwitchStatus::Inactive);
+    let anchor = ocui_core::killswitch::ANCHOR;
+    assert_eq!(
+        pf_lines(&fake),
+        [
+            format!("pfctl -a {anchor} -F rules"),
+            "pfctl -E".to_owned(),
+            format!("pfctl -a {anchor} -f -"),
+            format!("pfctl -a {anchor} -F rules"),
+            "pfctl -X 101".to_owned(),
+        ]
+    );
+    assert!(!fake.state_file().exists());
+
+    let fake = FakePf::new();
+    let h = spawn(&config(&fake));
+    let clear = h.clear();
+    let arm = h.arm(req());
+    assert!(clear.await.unwrap().is_ok());
+    assert!(arm.await.unwrap().is_ok());
+    assert_eq!(*h.status_rx().borrow(), KillSwitchStatus::Active);
+    assert!(fake.state_file().exists());
+}
+
+/// D5: a disarm clears only an active switch.
+#[tokio::test]
+async fn disarm_clears_only_an_active_switch() {
+    let fake = FakePf::new();
+    let h = spawn(&config(&fake));
+    assert!(h.disarm().await.unwrap().is_ok());
+    assert!(pf_lines(&fake).is_empty());
+    h.arm(req()).await.unwrap().unwrap();
+    assert!(h.disarm().await.unwrap().is_ok());
+    assert!(pf_lines(&fake).contains(&"pfctl -X 101".to_owned()));
+    assert_eq!(*h.status_rx().borrow(), KillSwitchStatus::Inactive);
+}
+
+/// T43 (D13): `Unavailable` runs no program: arm → `Unavailable`, the rest do nothing.
+#[tokio::test]
+async fn unavailable_config_runs_no_pfctl() {
+    let h = spawn(&KillSwitchConfig::Unavailable);
+    h.restore().await;
+    assert_eq!(h.arm(req()).await.unwrap(), Err(KillSwitchError::Unavailable));
+    assert_eq!(h.clear().await.unwrap(), Ok(()));
+    assert_eq!(h.disarm().await.unwrap(), Ok(()));
+    h.reload();
+    assert_eq!(*h.status_rx().borrow(), KillSwitchStatus::Inactive);
+}

@@ -344,6 +344,7 @@ async fn hostile_stream_frames_reconnect_without_ui_change() {
                 state: TunnelState::Connecting {
                     profile_id: unknown,
                 },
+                kill_switch: ocui_core::killswitch::KillSwitchStatus::Inactive,
             })
             .unwrap(),
         ),

@@ -560,6 +560,10 @@ impl Controller {
             ),
             UiMsg::Trust(msg) => self.trust_step(TrustInput::Msg(msg), now),
             UiMsg::Reconnect(view) => self.model.on_reconnect(view),
+            UiMsg::KillSwitch(status) => {
+                self.model.on_kill_switch(status);
+                Vec::new()
+            }
             UiMsg::HelperDown => {
                 self.on_helper_down(now);
                 Vec::new()
@@ -1160,6 +1164,16 @@ impl Controller {
                 Effect::CancelReconnect(id) => {
                     tracing::info!(event = "reconnect_cancel_requested", profile_id = %id);
                     self.drive(DriverMsg::Cancel);
+                }
+                Effect::KillSwitchOff => {
+                    // Task 032: sent on the runtime, never on the UI thread.
+                    tracing::info!(event = "kill_switch_off_requested");
+                    if let Some(runtime) = &self.runtime {
+                        spawn_traced(
+                            runtime.handle(),
+                            crate::runtime::connect::kill_switch_off_task(self.socket.clone()),
+                        );
+                    }
                 }
                 Effect::OpenSettings => self.open_settings(),
                 Effect::Exit(code) => {

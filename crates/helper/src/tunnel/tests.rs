@@ -56,6 +56,8 @@ fn profile_for(username: &str) -> Profile {
         auth: None,
         routing: ocui_core::profile::RoutingInput::default(),
         dns: ocui_core::profile::DnsInput::default(),
+        allow_lan: false,
+        kill_switch: false,
     })
     .unwrap();
     Profile::new(ProfileId::parse(ID).unwrap(), fields)
@@ -113,7 +115,7 @@ impl H {
 
     async fn status(&self) -> TunnelState {
         match self.call(TunnelCommand::Status).await {
-            Reply::Status { state } => state,
+            Reply::Status { state, .. } => state,
             other => panic!("not a status: {other:?}"),
         }
     }
@@ -471,7 +473,9 @@ async fn next(events: &mut tokio::sync::broadcast::Receiver<StreamEvent>) -> Tun
         .unwrap()
     {
         StreamEvent::State(state) => state,
-        other @ StreamEvent::OtpRequested { .. } => panic!("not a state: {other:?}"),
+        other @ (StreamEvent::OtpRequested { .. } | StreamEvent::KillSwitch(_)) => {
+            panic!("not a state: {other:?}")
+        }
     }
 }
 

@@ -41,6 +41,8 @@
 //! task from its result. The worker's status reaches the machine as `Input::KillSwitch`, and each
 //! [`Effect::PublishKillSwitch`] goes to the `broadcast` channel as [`StreamEvent::KillSwitch`].
 
+#[cfg(test)]
+mod killswitch_tests;
 mod probe;
 mod start;
 #[cfg(test)]

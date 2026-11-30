@@ -14,6 +14,12 @@
 #   <prefix>/Library/LaunchDaemons/<id>.helper.plist          the job, root:wheel 0644
 #   <prefix>/Library/Logs/<id>/helper.log                     the job's stdout and stderr (dir 0755)
 #   <prefix>/var/run/<id>/                                    the socket directory (the Helper makes it)
+#   <prefix>/Library/Application Support/<id>/killswitch.toml the kill switch's state file (task 032; the Helper writes it, dir 0700)
+# Uninstall, after the job is booted out (task 032): <prefix>/sbin/pfctl -a com.apple/250.<id> -F rules
+# (skipped with a warning when that pfctl is missing); <prefix>/sbin/pfctl -X <token> only when the
+# state file holds exactly one `token = "<1-20 digits>"` line and one `boot_id = "<uuid>"` line
+# whose uuid equals `<prefix>/usr/sbin/sysctl -n kern.bootsessionuuid` (else `stale_token` on
+# stderr, nothing released); then the state file is removed, and its directory when empty.
 # ACLs: every extended ACL entry (an inherited one too) is removed with `chmod -N` from each file
 # install writes (the Helper, the openconnect and vpnc-script copies, the vpnc-wrapper, the plist:
 # on the .new file, before the move) and from
@@ -209,6 +215,10 @@ paths() {
 	OC_BIN=$HELPER_DIR/$BUNDLE_ID.openconnect
 	OC_SCRIPT=$HELPER_DIR/$BUNDLE_ID.vpnc-script
 	OC_WRAPPER=$HELPER_DIR/$BUNDLE_ID.vpnc-wrapper
+	KS_DIR="$PREFIX/Library/Application Support/$BUNDLE_ID"
+	KS_STATE=$KS_DIR/killswitch.toml
+	PFCTL=$PREFIX/sbin/pfctl
+	SYSCTL=$PREFIX/usr/sbin/sysctl
 }
 paths
 
@@ -392,8 +402,51 @@ remove_sock_dir() {
 	fi
 }
 
+# The kill switch (task 032), run only after unload (the Helper has exited, so it can't load the
+# anchor again): flush the anchor, release a token taken in this boot, delete the state file and
+# its directory when empty.
+release_kill_switch() {
+	local anchor="com.apple/250.$BUNDLE_ID" token="" boot="" tokens=0 boots=0 line now entry
+	local -a entries
+	if [ -x "$PFCTL" ]; then
+		run "$PFCTL" -a "$anchor" -F rules || { echo "helper-install: pfctl -F rules failed" >&2; LEFT=1; }
+	else
+		echo "helper-install: $PFCTL missing; the pf anchor was not flushed" >&2
+	fi
+	if [ -f "$KS_STATE" ] && [ ! -L "$KS_STATE" ]; then
+		while IFS= read -r line || [ -n "$line" ]; do
+			if [[ $line =~ ^token\ =\ \"([0-9]{1,20})\"$ ]]; then
+				token=${BASH_REMATCH[1]}
+				tokens=$((tokens + 1))
+			elif [[ $line =~ ^boot_id\ =\ \"([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\"$ ]]; then
+				boot=${BASH_REMATCH[1]}
+				boots=$((boots + 1))
+			fi
+		done <"$KS_STATE"
+		now=""
+		if [ -x "$SYSCTL" ]; then
+			now=$("$SYSCTL" -n kern.bootsessionuuid 2>/dev/null || true)
+		fi
+		if [ $tokens = 1 ] && [ $boots = 1 ] && [ -n "$now" ] && [ "$now" = "$boot" ]; then
+			run "$PFCTL" -X "$token" || echo "helper-install: pfctl -X failed" >&2
+		else
+			echo "helper-install: stale_token: the kill switch's pf token is not from this boot; not released" >&2
+		fi
+	fi
+	remove_file "$KS_STATE"
+	if [ -d "$KS_DIR" ] && [ ! -L "$KS_DIR" ]; then
+		shopt -s nullglob dotglob
+		entries=("$KS_DIR"/*)
+		shopt -u nullglob dotglob
+		if [ ${#entries[@]} = 0 ] || { [ $DRY = 1 ] && [ ${#entries[@]} = 1 ] && [ "${entries[0]}" = "$KS_STATE" ]; }; then
+			run rmdir "$KS_DIR"
+		fi
+	fi
+}
+
 do_uninstall() {
 	unload
+	release_kill_switch
 	remove_file "$BIN"
 	remove_file "$OC_BIN"
 	remove_file "$OC_SCRIPT"
