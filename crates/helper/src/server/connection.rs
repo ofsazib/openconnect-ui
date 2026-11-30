@@ -149,8 +149,11 @@ mod subscriber {
     //! so code outside this module that holds a `Reader` has no handle to the socket that can
     //! write. [`Writer`] holds the write half in a private field; its one write,
     //! [`Writer::write`], re-checks the peer first. `serve_subscriber` gets only these two, so
-    //! every write it makes goes through [`Writer::write`]. The `const _` block below fails the
-    //! build if either type gains one of the traits it names.
+    //! every write it makes goes through [`Writer::write`]. The `const _` assertions below fail
+    //! the build if either type gains one of the named traits (`assert_no_socket_handle!`); they
+    //! check only those names. An inherent accessor, an impl on `&Reader` / `&Writer` (such as
+    //! `From<&Reader> for BorrowedFd`) or any other way back to the socket written inside this
+    //! module is not caught by them, only in review (task 030 Known limit 11).
 
     use std::io;
     use std::pin::Pin;
@@ -255,28 +258,48 @@ mod subscriber {
         };
     }
 
-    assert_not_impl!(Reader:
-        AsRef<UnixStream>,
-        AsRef<OwnedReadHalf>,
-        AsRef<OwnedWriteHalf>,
-        AsRef<std::os::unix::net::UnixStream>,
-        std::os::fd::AsFd,
-        std::os::fd::AsRawFd,
-        std::ops::Deref,
-        tokio::io::AsyncWrite,
-        std::io::Write,
-    );
-    assert_not_impl!(Writer:
-        AsRef<UnixStream>,
-        AsRef<OwnedReadHalf>,
-        AsRef<OwnedWriteHalf>,
-        AsRef<std::os::unix::net::UnixStream>,
-        std::os::fd::AsFd,
-        std::os::fd::AsRawFd,
-        std::ops::Deref,
-        tokio::io::AsyncWrite,
-        std::io::Write,
-    );
+    /// The traits neither half may implement: each one would hand a handle to the socket to code
+    /// outside this module. Only these names are checked (task 030 Known limit 11).
+    macro_rules! assert_no_socket_handle {
+        ($ty:ty) => {
+            assert_not_impl!($ty:
+                AsRef<UnixStream>,
+                AsRef<OwnedReadHalf>,
+                AsRef<OwnedWriteHalf>,
+                AsRef<std::os::unix::net::UnixStream>,
+                AsRef<std::os::fd::OwnedFd>,
+                AsMut<UnixStream>,
+                AsMut<OwnedReadHalf>,
+                AsMut<OwnedWriteHalf>,
+                AsMut<std::os::unix::net::UnixStream>,
+                AsMut<std::os::fd::OwnedFd>,
+                std::borrow::Borrow<UnixStream>,
+                std::borrow::Borrow<OwnedReadHalf>,
+                std::borrow::Borrow<OwnedWriteHalf>,
+                std::borrow::Borrow<std::os::unix::net::UnixStream>,
+                std::borrow::Borrow<std::os::fd::OwnedFd>,
+                std::borrow::BorrowMut<UnixStream>,
+                std::borrow::BorrowMut<OwnedReadHalf>,
+                std::borrow::BorrowMut<OwnedWriteHalf>,
+                std::borrow::BorrowMut<std::os::unix::net::UnixStream>,
+                std::borrow::BorrowMut<std::os::fd::OwnedFd>,
+                Into<UnixStream>,
+                Into<OwnedReadHalf>,
+                Into<OwnedWriteHalf>,
+                Into<std::os::unix::net::UnixStream>,
+                Into<std::os::fd::OwnedFd>,
+                std::os::fd::AsFd,
+                std::os::fd::AsRawFd,
+                std::os::fd::IntoRawFd,
+                std::ops::Deref,
+                tokio::io::AsyncWrite,
+                std::io::Write,
+            );
+        };
+    }
+
+    assert_no_socket_handle!(Reader);
+    assert_no_socket_handle!(Writer);
 }
 
 /// Reads the body the 4-byte `header` announces (within `settings.read_timeout`) and decodes it;
