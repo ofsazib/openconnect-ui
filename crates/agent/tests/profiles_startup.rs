@@ -16,6 +16,10 @@ use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
 use ocui_core::logging::agent_log_dir;
+use ocui_core::profile::SCHEMA_VERSION;
+
+// `SCHEMA_VERSION + 1` (the first unsupported version) cannot overflow.
+const _: () = assert!(SCHEMA_VERSION < i64::MAX);
 
 const ID: &str = "3f2b8c1e-9a4d-4b6e-8f10-2a3b4c5d6e7f";
 const ID2: &str = "6a7b8c9d-0e1f-4a2b-9c3d-4e5f6a7b8c9d";
@@ -78,7 +82,11 @@ fn agent_start_logs_profile_load_failure_without_values() {
             "line 8: unknown key `password`",
         ),
         (
-            format!("schema_version = 5\n{}", profile(ID, "Work", "")),
+            format!(
+                "schema_version = {}\n{}",
+                SCHEMA_VERSION + 1,
+                profile(ID, "Work", "")
+            ),
             "line 1: field `schema_version`",
         ),
         (

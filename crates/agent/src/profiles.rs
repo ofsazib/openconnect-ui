@@ -122,7 +122,10 @@ mod tests {
     use std::fmt::Write as _;
     use std::sync::{Arc, Mutex};
 
-    use ocui_core::profile::{FILE_NAME, ProfileInput};
+    use ocui_core::profile::{FILE_NAME, MAX_FILE_BYTES, ProfileInput, SCHEMA_VERSION};
+
+    // `SCHEMA_VERSION + 1` (the first unsupported version) cannot overflow.
+    const _: () = assert!(SCHEMA_VERSION < i64::MAX);
 
     use super::*;
 
@@ -257,8 +260,9 @@ mod tests {
         assert_eq!(with_file(Some(b"schema_version = = 1")), (0, true));
         let bad_field = "schema_version = 1\n[[profile]]\nid = \"3f2b8c1e-9a4d-4b6e-8f10-2a3b4c5d6e7f\"\nname = \"A\"\nusername = \"u\"\nserver_url = \"http://x.example\"\n";
         assert_eq!(with_file(Some(bad_field.as_bytes())), (0, true));
-        assert_eq!(with_file(Some(b"schema_version = 99\n")), (0, true));
-        let big = vec![b'#'; 1024 * 1024 + 1];
+        let newer = format!("schema_version = {}\n", SCHEMA_VERSION + 1);
+        assert_eq!(with_file(Some(newer.as_bytes())), (0, true));
+        let big = vec![b'#'; usize::try_from(MAX_FILE_BYTES).unwrap() + 1];
         assert_eq!(with_file(Some(&big)), (0, true));
 
         let base = tempfile::tempdir().unwrap();
