@@ -82,7 +82,7 @@ fn load_outcomes() {
     assert_eq!(load(d), Err(HistoryError::TooLarge), "cap + 1");
 
     fs::write(&path, "{\"version\":2}\n").unwrap();
-    assert_eq!(load(d), Err(HistoryError::UnknownVersion(2)));
+    assert_eq!(load(d), Err(HistoryError::UnknownHeader));
 }
 
 /// T46 (AC4): `save` is atomic and 0600; a leftover temp and a symlink at the path are replaced

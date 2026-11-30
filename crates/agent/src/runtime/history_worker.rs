@@ -10,11 +10,11 @@
 //! | `Append { record, wall }` | load (missing → empty); push; prune; write | — |
 //! | `Read { token, ip }` | `InterfaceTable::entries` → `find_sample` | [`UiMsg::Counters`] |
 //! | `Tab(Load)` | load (missing → empty); each record with its zone offset | [`UiMsg::HistoryDone`] |
-//! | `Tab(Clear)` | write an empty history (replacing any file there) | [`UiMsg::HistoryDone`] |
+//! | `Tab(Clear)` | write an empty history (the rename replaces a file or symlink at the path) | [`UiMsg::HistoryDone`] |
 //!
-//! A load error (not a regular file, too large, another version, I/O) makes `Prune` and `Append`
-//! write nothing (one `history_save_failed` warning with the error kind) and `Tab(Load)` answer
-//! `Failed`. Without a data directory `Prune` and `Append` do nothing and `Tab` answers
+//! A load error (not a regular file, too large, a first line outside the codec's closed list,
+//! I/O) makes `Prune` and `Append` write nothing (one `history_save_failed` warning with the
+//! error kind) and `Tab(Load)` answer `Failed`. Without a data directory `Prune` and `Append` do nothing and `Tab` answers
 //! `Unavailable`. Skipped lines are logged as a count (`history_lines_skipped`). Log lines carry
 //! kinds and counts only: no IP, no path.
 

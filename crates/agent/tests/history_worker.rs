@@ -173,6 +173,48 @@ fn append_prunes_and_rewrites() {
     assert_eq!(file(dir.path()), "{\"version\":2}\n");
 }
 
+/// T45 / review r1 security F1 (needs permanent test): a first line outside the codec's closed
+/// list refuses the file: neither `Prune` nor `Append` rewrites it, and the tab answers
+/// `Failed`. The last row is a construct defined only here.
+#[test]
+fn unknown_headers_leave_the_file_untouched() {
+    let v1 = serde_json::to_string(&rec(WALL)).unwrap();
+    for header in [
+        r#"{"version":2}"#,
+        r#"{"version":2,"compat":1}"#,
+        r#"{"version":"2"}"#,
+        r#"{"version":4294967296}"#,
+        r#"{"version":2.0}"#,
+        r#"{"version":1,"x":1}"#,
+        r#"{"schema":2}"#,
+        r#"{"version":2"#,
+        "garbage",
+        r#"{"zz_test_header":1}"#,
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(HISTORY_FILE_NAME);
+        // A skipped line too, so `Prune` would write if it read the file.
+        let content = format!("{header}\n{v1}\nnot a record\n");
+        std::fs::write(&path, &content).unwrap();
+        let (w, rx) = worker(dir.path(), Arc::new(HeldTable::default()));
+        assert!(w.send(HistoryJob::Prune { wall: WALL }));
+        assert!(w.send(HistoryJob::Append {
+            record: rec(WALL + 1),
+            wall: WALL
+        }));
+        assert!(w.send(HistoryJob::Tab(HistoryRequest {
+            epoch: WindowEpoch::next(),
+            job: TabJob::Load
+        })));
+        assert!(w.finish());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), content, "{header}");
+        let UiMsg::HistoryDone(r) = rx.recv_timeout(WAIT).unwrap() else {
+            panic!("{header}")
+        };
+        assert!(matches!(r.outcome, HistoryOutcome::Failed(_)), "{header}");
+    }
+}
+
 /// T49 (concurrency, §4c single writer): jobs run in send order on one thread: a `Clear` queued
 /// between two `Append`s, behind a held read, leaves only the second record.
 #[test]

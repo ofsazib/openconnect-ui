@@ -215,26 +215,58 @@ fn corrupt_lines_are_skipped_and_counted() {
     assert_eq!((d.records.len(), d.skipped), (1, 0));
 }
 
-/// T43 (D4): the header rules.
+/// First lines outside the closed list (review r1 security F1): each refuses the whole file.
+/// The last row is a construct defined only here.
+const REFUSED_HEADERS: [&[u8]; 16] = [
+    br#"{"version":2}"#,
+    br#"{"version":0}"#,
+    br#"{ "version" : 2 }"#,
+    br#"{"version":2,"compat":1}"#,
+    br#"{"version":1,"x":1}"#,
+    br#"{"version":"2"}"#,
+    br#"{"version":"1"}"#,
+    br#"{"version":4294967296}"#,
+    br#"{"version":2.0}"#,
+    br#"{"version":1.0}"#,
+    br#"{"version":null}"#,
+    br#"{"schema":2}"#,
+    br#"{"version":2"#,
+    b"garbage",
+    b"\xff\xfe",
+    br#"{"zz_test_header":1}"#,
+];
+
+/// T43 (D4, review r1 security F1): the first line's closed list: the exact v1 header reads on;
+/// a valid record stands in for a missing header (counted once); every other first line refuses
+/// the file.
 #[test]
 fn header_rules() {
     let good = line(&rec(100));
-    // No header, line 1 a valid record: read, the missing header counted once.
     let d = decode(format!("{good}\n{good}\n").as_bytes()).unwrap();
-    assert_eq!((d.records.len(), d.skipped), (2, 1));
-    // No header, line 1 neither header nor record: counted once.
-    let d = decode(format!("garbage\n{good}\n").as_bytes()).unwrap();
-    assert_eq!((d.records.len(), d.skipped), (1, 1));
+    assert_eq!((d.records.len(), d.skipped), (2, 1), "missing header");
+    for header in [r#"{"version":1}"#, r#"{ "version" : 1 }"#] {
+        let d = decode(format!("{header}\n{good}\n").as_bytes()).unwrap();
+        assert_eq!((d.records.len(), d.skipped), (1, 0), "{header}");
+    }
+    for header in REFUSED_HEADERS {
+        let mut text = header.to_vec();
+        text.extend_from_slice(format!("\n{good}\n").as_bytes());
+        assert_eq!(
+            decode(&text),
+            Err(HistoryError::UnknownHeader),
+            "{}",
+            String::from_utf8_lossy(header)
+        );
+    }
+    // Over the line cap: refused too.
+    let long = format!("{{\"version\":1{}}}", " ".repeat(MAX_LINE_BYTES));
     assert_eq!(
-        decode(format!("{{\"version\":2}}\n{good}\n").as_bytes()),
-        Err(HistoryError::UnknownVersion(2))
+        decode(format!("{long}\n{good}\n").as_bytes()),
+        Err(HistoryError::UnknownHeader)
     );
-    assert_eq!(
-        decode(b"{\"version\":0}\n"),
-        Err(HistoryError::UnknownVersion(0))
-    );
-    let d = decode(format!("{{\"version\":1,\"x\":1}}\n{good}\n").as_bytes()).unwrap();
-    assert_eq!((d.records.len(), d.skipped), (1, 1));
+    // Empty lines before the header are not the first line.
+    let d = decode(format!("\n\n{{\"version\":1}}\n{good}\n").as_bytes()).unwrap();
+    assert_eq!((d.records.len(), d.skipped), (1, 0));
     assert_eq!(decode(b"").unwrap(), Decoded::default());
     assert_eq!(encode(&[]), "{\"version\":1}\n");
     assert_eq!(decode(encode(&[]).as_bytes()).unwrap(), Decoded::default());

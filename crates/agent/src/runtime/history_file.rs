@@ -47,7 +47,7 @@ use crate::platform::files;
 ///
 /// [`HistoryError::NotRegularFile`] for a symlink or a non-regular file at the path,
 /// [`HistoryError::TooLarge`] for a file over the cap, an [`HistoryError::Io`] of a failed open or
-/// read, and [`HistoryError::UnknownVersion`] from `decode`.
+/// read, and [`HistoryError::UnknownHeader`] from `decode`.
 pub fn load(dir: &Path) -> Result<Option<Decoded>, HistoryError> {
     let path = dir.join(HISTORY_FILE_NAME);
     let file = match files::open_read_nofollow(&path) {

@@ -2,19 +2,21 @@
 //! [`SessionRecord`] per line, each line ending in `\n`.
 //!
 //! [`decode`] (closed rules): lines are split on `\n`; empty lines are ignored and not counted.
-//! The first non-empty line is the header when it parses as exactly `{"version":<n>}`: `n = 1`
-//! reads on, any other `n` refuses the whole file ([`HistoryError::UnknownVersion`]). A first
-//! line that is not a header counts as one skipped line (the missing header) and is then read
-//! like every other line, so a valid record there is kept. Every other line is skipped and
-//! counted when it is over [`MAX_LINE_BYTES`], not UTF-8, not a [`SessionRecord`] (an unknown
-//! field included), or has `ended_at < started_at`.
+//! The first non-empty line passes in exactly two shapes (closed list):
+//!
+//! | first line | result |
+//! | --- | --- |
+//! | exactly the version 1 header: a JSON object whose only key is `version`, whose value is the integer `1` | read on |
+//! | a valid [`SessionRecord`] (the header is missing) | read as a record; the missing header counts as one skipped line |
+//! | anything else (another version or value type, an extra key, not JSON, not UTF-8, over the line cap) | the whole file is refused: [`HistoryError::UnknownHeader`] (nothing read, so nothing written) |
+//!
+//! Every other line is skipped and counted when it is over [`MAX_LINE_BYTES`], not UTF-8, not a
+//! [`SessionRecord`] (an unknown field included), or has `ended_at < started_at`.
 //!
 //! [`prune`] drops the records with `wall − ended_at > MAX_AGE_SECS` (saturating: an end in the
 //! future is age 0; exactly 90 days stays), then keeps the last [`MAX_RECORDS`] in file order.
 
 use std::io;
-
-use serde::{Deserialize, Serialize};
 
 use super::SessionRecord;
 
@@ -31,8 +33,6 @@ pub const MAX_AGE_SECS: u64 = 90 * 86_400;
 /// The largest file read, in bytes (201 lines of at most 4096 bytes and their newlines fit).
 pub const MAX_FILE_BYTES: u64 = 1024 * 1024;
 
-const VERSION: u32 = 1;
-
 /// Why the file was not read or written (closed list); carries no path.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum HistoryError {
@@ -42,9 +42,10 @@ pub enum HistoryError {
     /// The path is not a regular file (a symlink, directory, FIFO, …).
     #[error("the history file is not a regular file")]
     NotRegularFile,
-    /// The header names another version.
-    #[error("the history file has version {0}")]
-    UnknownVersion(u32),
+    /// The first line is neither the version 1 header nor a record (another version, or a
+    /// header this Agent can't read).
+    #[error("the history file has an unknown header")]
+    UnknownHeader,
     /// An I/O error of this kind.
     #[error("the history file could not be read or written ({0:?})")]
     Io(io::ErrorKind),
@@ -57,7 +58,7 @@ impl HistoryError {
         match self {
             Self::TooLarge => "too_large",
             Self::NotRegularFile => "not_regular_file",
-            Self::UnknownVersion(_) => "unknown_version",
+            Self::UnknownHeader => "unknown_header",
             Self::Io(_) => "io",
         }
     }
@@ -72,10 +73,17 @@ pub struct Decoded {
     pub skipped: u32,
 }
 
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Header {
-    version: u32,
+/// Whether `line` is exactly the version 1 header: a JSON object with the one key `version`
+/// whose value is the integer 1 (`1.0`, `"1"` and any other key are not).
+fn is_v1_header(line: &[u8]) -> bool {
+    if line.len() > MAX_LINE_BYTES {
+        return false;
+    }
+    let Ok(serde_json::Value::Object(map)) = serde_json::from_slice::<serde_json::Value>(line)
+    else {
+        return false;
+    };
+    map.len() == 1 && map.get("version").and_then(serde_json::Value::as_u64) == Some(1)
 }
 
 /// One line as a record, or `None` (module docs).
@@ -91,7 +99,7 @@ fn record_of(line: &[u8]) -> Option<SessionRecord> {
 /// Reads the file's bytes (module docs).
 ///
 /// # Errors
-/// [`HistoryError::UnknownVersion`] for a header of another version.
+/// [`HistoryError::UnknownHeader`] for a first line outside the module's closed list.
 pub fn decode(bytes: &[u8]) -> Result<Decoded, HistoryError> {
     let mut out = Decoded::default();
     let mut first = true;
@@ -100,22 +108,16 @@ pub fn decode(bytes: &[u8]) -> Result<Decoded, HistoryError> {
             continue;
         }
         if std::mem::take(&mut first) {
-            let header = (line.len() <= MAX_LINE_BYTES)
-                .then(|| std::str::from_utf8(line).ok())
-                .flatten()
-                .and_then(|t| serde_json::from_str::<Header>(t).ok());
-            match header {
-                Some(Header { version: VERSION }) => continue,
-                Some(Header { version }) => return Err(HistoryError::UnknownVersion(version)),
-                None => {
-                    // The missing header counts once; the line itself is read as a record.
-                    out.skipped = out.skipped.saturating_add(1);
-                    if let Some(r) = record_of(line) {
-                        out.records.push(r);
-                    }
-                    continue;
-                }
+            if is_v1_header(line) {
+                continue;
             }
+            // The default branch refuses: only a record may stand in for the missing header.
+            let Some(r) = record_of(line) else {
+                return Err(HistoryError::UnknownHeader);
+            };
+            out.skipped = out.skipped.saturating_add(1);
+            out.records.push(r);
+            continue;
         }
         match record_of(line) {
             Some(r) => out.records.push(r),
