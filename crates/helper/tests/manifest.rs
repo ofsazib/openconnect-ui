@@ -87,9 +87,10 @@ fn root_clippy_bans_pid_and_path_lookups() {
 }
 
 /// T1 (task 030.02, AC 1): `crates/helper/clippy.toml` holds every key of the root file with an
-/// equal value (except the two ban lists), the root bans (with `allow-invalid = true`: the Helper
-/// does not link `security-framework`), and exactly the Helper's 5 Unix-socket types and 11
-/// binding functions, each with a task 030.02 reason.
+/// equal value (except the two ban lists), every root method and type ban (the four root
+/// methods with `allow-invalid = true`: the Helper does not link `security-framework`), and
+/// exactly the Helper's 5 Unix-socket types and 11 binding functions, each with a task 030.02
+/// reason.
 #[test]
 fn helper_clippy_toml_bans_unix_socket_binding() {
     let root = workspace_toml("clippy.toml");
@@ -159,5 +160,11 @@ fn helper_clippy_toml_bans_unix_socket_binding() {
     }
     for path in ban_paths(&root, "disallowed-methods") {
         assert!(methods.contains(&path.as_str()), "root ban {path} missing");
+    }
+    for path in ban_paths(&root, "disallowed-types") {
+        assert!(
+            types.contains(&path.as_str()),
+            "root type ban {path} missing"
+        );
     }
 }
