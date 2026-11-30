@@ -51,6 +51,9 @@
 #                     LOADER_SYMBOLS or EXEC_SYMBOLS (closed lists) and whose (file name, symbol)
 #                     pair is not a row of <allow-list> (packaging/bundled-imports.txt); returns 1
 #                     when there is any.
+# path_strings / file_path_strings / patch_paths / check_paths  compiled-in path strings of the
+#                     bundled Mach-Os against packaging/bundled-paths.txt (task 031 round 2; each
+#                     described above its definition at the end of this file).
 
 code_kind() {
 	local f=$1 mode
@@ -267,8 +270,8 @@ version_above() {
 }
 
 # check_bundled_openconnect <app>: item 15 (task 031). Contents/Helpers/openconnect holds
-# bin/openconnect, etc/vpnc-script and etc/vpnc-wrapper; check_load_graph and check_imports pass on
-# it; bin/openconnect's entitlements are exactly {com.apple.security.cs.disable-library-validation:
+# bin/openconnect, etc/vpnc-script and etc/vpnc-wrapper; check_load_graph, check_imports and
+# check_paths pass on it; bin/openconnect's entitlements are exactly {com.apple.security.cs.disable-library-validation:
 # true} and no other file there has any; Contents/Resources/THIRD-PARTY.md has the `## Written
 # offer` heading and a row for each file of the tree. Warnings only (stderr, not failures): the
 # bundled openconnect's archs differ from the Agent's; a bundled file's minos is above the app's
@@ -287,6 +290,9 @@ check_bundled_openconnect() {
 		while IFS= read -r f; do fail "15 bundled openconnect: $f"; done <<<"$problems"
 	fi
 	if ! problems=$(check_imports "$tree" "$PACKAGING_DIR/bundled-imports.txt"); then
+		while IFS= read -r f; do fail "15 bundled openconnect: $f"; done <<<"$problems"
+	fi
+	if ! problems=$(check_paths "$tree" "$PACKAGING_DIR/bundled-paths.txt"); then
 		while IFS= read -r f; do fail "15 bundled openconnect: $f"; done <<<"$problems"
 	fi
 	want='{"com.apple.security.cs.disable-library-validation":true}'
@@ -431,6 +437,181 @@ check_imports() {
 				bad=1
 			fi
 		done < <(nm -u -arch all "$f" 2>/dev/null | awk 'NF == 1 && $1 !~ /:$/ { print $1 }')
+	done
+	return $bad
+}
+
+# Compiled-in paths (task 031 round 2, G9). NEUTRAL_PATH is on the sealed system volume: it does
+# not exist and nobody, root included, can create it. PATHS_BREW is the bundle step's Homebrew
+# prefix (empty in check-release); a `<brew>` template token stands for /opt/homebrew, /usr/local
+# or PATHS_BREW.
+NEUTRAL_PATH=/System/ocui-none
+PATHS_BREW=${PATHS_BREW-}
+
+# macho_sections <thin Mach-O>: `<file offset> <size> <1 when S_CSTRING_LITERALS, else 0>` per
+# section that holds file bytes: code sections (flags & 0x80000400) and zerofill types (1, 12,
+# 18) are skipped.
+macho_sections() {
+	local o z fl t
+	otool -l "$1" 2>/dev/null | awk '
+		$1 == "Section" && NF == 1 { s = 1; next }
+		/^Load command/ { s = 0 }
+		s && $1 == "size" { z = $2 }
+		s && $1 == "offset" { o = $2 }
+		s && $1 == "flags" { print o, z, $2; s = 0 }' |
+		while read -r o z fl; do
+			if (((fl & 0x80000400) != 0)); then continue; fi
+			t=$((fl & 0xff))
+			case $t in 1 | 12 | 18) continue ;; esac
+			if ((z <= 0 || o <= 0)); then continue; fi
+			if ((t == 2)); then echo "$o $((z)) 1"; else echo "$o $((z)) 0"; fi
+		done
+}
+
+# path_strings <thin Mach-O>: `<file offset><TAB><string>` per path string: each section of
+# macho_sections split at NUL and newline bytes; a run of printable ASCII (0x20-0x7e) only that
+# (a) starts with `/` or `~/` in a cstring section, (b) is `~?(/[A-Za-z0-9._+-]+){2,}/?` in any
+# other section, or (c) contains /opt/homebrew, /usr/local or PATHS_BREW in any section.
+path_strings() {
+	local f=$1 o z c
+	while read -r o z c; do
+		tail -c +$((o + 1)) "$f" | head -c "$z" | LC_ALL=C tr '\0' '\n' |
+			LC_ALL=C awk -v base="$o" -v cstr="$c" -v brew="$PATHS_BREW" '
+				{ off = base + pos; pos += length($0) + 1 }
+				$0 == "" || $0 ~ /[^ -~]/ { next }
+				(cstr == 1 && $0 ~ /^(\/|~\/)/) ||
+				$0 ~ /^~?\/[A-Za-z0-9._+-]+(\/[A-Za-z0-9._+-]+)+\/?$/ ||
+				index($0, "/opt/homebrew") || index($0, "/usr/local") ||
+				(brew != "" && index($0, brew)) { printf "%d\t%s\n", off, $0 }'
+	done < <(macho_sections "$f")
+}
+
+# file_path_strings <Mach-O>: path_strings of each slice (a universal file's slices are thinned
+# into a temp directory first; the offsets are then the slice's). A slice lipo cannot thin
+# prints `-<TAB><unreadable slice <arch>>`, which no row allows.
+file_path_strings() {
+	local f=$1 archs a tmp
+	archs=$(lipo -archs "$f" 2>/dev/null) || return 0
+	case $archs in
+	*' '*)
+		tmp=$(/usr/bin/mktemp -d "${TMPDIR:-/tmp}/ocui-paths.XXXXXX")
+		for a in $archs; do
+			if lipo -thin "$a" -output "$tmp/$a" "$f" 2>/dev/null; then
+				path_strings "$tmp/$a"
+			else
+				printf -- '-\t<unreadable slice %s>\n' "$a"
+			fi
+		done
+		rm -rf -- "$tmp"
+		;;
+	*) path_strings "$f" ;;
+	esac
+}
+
+# path_template_match <template> <string>: exit 0 when <string> equals <template> with `<brew>`
+# replaced by /opt/homebrew, /usr/local or PATHS_BREW and its one `<v>` (if any) by one component
+# [A-Za-z0-9][A-Za-z0-9._+-]*.
+path_template_match() {
+	local t=$1 s=$2 b e pre suf mid
+	for b in /opt/homebrew /usr/local ${PATHS_BREW:+"$PATHS_BREW"}; do
+		e=${t//<brew>/$b}
+		case $e in
+		*'<v>'*)
+			pre=${e%%<v>*}
+			suf=${e#*<v>}
+			if [ "${#s}" -le $((${#pre} + ${#suf})) ]; then continue; fi
+			case $s in "$pre"*) ;; *) continue ;; esac
+			case $s in *"$suf") ;; *) continue ;; esac
+			mid=${s:${#pre}:$((${#s} - ${#pre} - ${#suf}))}
+			if [[ $mid =~ ^[A-Za-z0-9][A-Za-z0-9._+-]*$ ]]; then return 0; fi
+			;;
+		*) if [ "$s" = "$e" ]; then return 0; fi ;;
+		esac
+	done
+	return 1
+}
+
+# path_kind <list> <file name> <string>: prints the kind (`patch` or `keep`) of the first row of
+# <list> (packaging/bundled-paths.txt: `<file name><TAB><kind><TAB><template><TAB><why>`) for
+# <file name> whose template matches; a row of any other kind matches nothing. Exit 1: no row.
+path_kind() {
+	local list=$1 name=$2 s=$3 file kind tmpl why
+	while IFS=$'\t' read -r file kind tmpl why; do
+		case $file in '#'* | '') continue ;; esac
+		[ "$file" = "$name" ] || continue
+		case $kind in patch | keep) ;; *) continue ;; esac
+		if path_template_match "$tmpl" "$s"; then
+			echo "$kind"
+			return 0
+		fi
+	done <"$list"
+	return 1
+}
+
+# patch_paths <file> <rel> <list>: overwrites in place each path string of <file> that matches a
+# `patch` row of its name with NEUTRAL_PATH and NUL bytes up to the string's length (the bytes at
+# the offset are re-read first and must equal the string). Prints one line per problem and
+# returns 1: a universal file holding such a string, a string shorter than NEUTRAL_PATH, bytes
+# that differ. Nothing is changed for a file without a match.
+patch_paths() {
+	local f=$1 rel=$2 list=$3 name=${1##*/} off s kind got i
+	local -a offs=() strs=()
+	while IFS=$'\t' read -r off s; do
+		kind=$(path_kind "$list" "$name" "$s") || continue
+		[ "$kind" = patch ] || continue
+		offs+=("$off")
+		strs+=("$s")
+	done < <(file_path_strings "$f")
+	[ "${#offs[@]}" -gt 0 ] || return 0
+	case $(lipo -archs "$f" 2>/dev/null) in
+	*' '*)
+		echo "$rel: cannot patch a universal file"
+		return 1
+		;;
+	esac
+	for ((i = 0; i < ${#offs[@]}; i++)); do
+		off=${offs[$i]}
+		s=${strs[$i]}
+		if [ "${#s}" -lt "${#NEUTRAL_PATH}" ]; then
+			echo "$rel: $s is shorter than $NEUTRAL_PATH"
+			return 1
+		fi
+		got=$(tail -c +$((off + 1)) "$f" | head -c "${#s}")
+		if [ "$got" != "$s" ]; then
+			echo "$rel: bytes at $off are not $s"
+			return 1
+		fi
+		{
+			printf '%s' "$NEUTRAL_PATH"
+			head -c $((${#s} - ${#NEUTRAL_PATH})) /dev/zero
+		} | dd of="$f" bs=1 seek="$off" conv=notrunc 2>/dev/null || {
+			echo "$rel: writing at $off failed"
+			return 1
+		}
+	done
+	return 0
+}
+
+# check_paths <tree> <list>: prints one line per path string of a bundled Mach-O (bin/openconnect,
+# lib/*) that is neither a system_path nor a `keep` row of its file in <list>: a `patch` row
+# match → `<rel>: compiled-in path <s> is not neutralised`; no row → `<rel>: compiled-in path <s>
+# is not in bundled-paths.txt`. Returns 1 when there is any.
+check_paths() {
+	local tree=$1 list=$2 f rel name off s kind bad=0
+	for f in "$tree/bin/openconnect" "$tree"/lib/*; do
+		[ -f "$f" ] && [ ! -L "$f" ] || continue
+		rel=${f#"$tree"/}
+		name=${f##*/}
+		while IFS=$'\t' read -r off s; do
+			if system_path "$s"; then continue; fi
+			if kind=$(path_kind "$list" "$name" "$s"); then
+				[ "$kind" != keep ] || continue
+				echo "$rel: compiled-in path $s is not neutralised"
+			else
+				echo "$rel: compiled-in path $s is not in bundled-paths.txt"
+			fi
+			bad=1
+		done < <(file_path_strings "$f")
 	done
 	return $bad
 }

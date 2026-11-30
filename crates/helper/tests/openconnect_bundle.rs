@@ -703,7 +703,7 @@ fn lgpl_adr_present_and_linked() {
 /// T66 (D9, G5): a loader or exec import is refused unless its (file, symbol) pair is listed.
 #[test]
 fn bundle_openconnect_loader_imports() {
-    const DLOPEN: &str = "#include <dlfcn.h>\nvoid *l(void) { return dlopen(\"/x\", 0); }\n";
+    const DLOPEN: &str = "#include <dlfcn.h>\nvoid *l(void) { return dlopen((const char *)0, 0); }\n";
     const PREFLIGHT: &str =
         "#include <dlfcn.h>\nint l(void) { return dlopen_preflight(\"/x\"); }\n";
     const SPAWN: &str = "#include <spawn.h>\nint l(char **a) { pid_t p; return posix_spawn(&p, \"/x\", 0, 0, a, a); }\n";
@@ -969,6 +969,235 @@ fn bundle_openconnect_vpnc_script_shapes() {
     }
 }
 
+/// Occurrences of `needle` in `hay`.
+fn count(hay: &[u8], needle: &[u8]) -> usize {
+    hay.windows(needle.len()).filter(|w| *w == needle).count()
+}
+
+/// T72 (round 2, G9): a compiled-in path string of a bundled Mach-O fails the step unless it is a
+/// system path or a `keep` row of its own file in `packaging/bundled-paths.txt`; every section
+/// kind that holds data is read (cstring, `__TEXT,__const`, `__DATA,__data`).
+#[test]
+fn bundle_openconnect_compiled_in_paths() {
+    let rows: Vec<(&str, Opts, Option<&str>)> = vec![
+        (
+            "test-defined path in liba's cstrings (default branch)",
+            Opts {
+                a_extra: "const char *p = \"/ocui-test-defined/never/listed\";\n",
+                ..Opts::default()
+            },
+            Some(
+                "lib/liba.1.dylib: compiled-in path /ocui-test-defined/never/listed is not in bundled-paths.txt",
+            ),
+        ),
+        (
+            "brew path in a __TEXT,__const array",
+            Opts {
+                a_extra: "const char p[] = \"/opt/homebrew/etc/evil/x\";\n",
+                ..Opts::default()
+            },
+            Some("compiled-in path /opt/homebrew/etc/evil/x is not in bundled-paths.txt"),
+        ),
+        (
+            "brew path in a __DATA,__data array",
+            Opts {
+                a_extra: "char p[] = \"/opt/homebrew/var/evil/x\";\n",
+                ..Opts::default()
+            },
+            Some("compiled-in path /opt/homebrew/var/evil/x is not in bundled-paths.txt"),
+        ),
+        (
+            "home path",
+            Opts {
+                a_extra: "const char *p = \"~/.config/ocui-test/x\";\n",
+                ..Opts::default()
+            },
+            Some("compiled-in path ~/.config/ocui-test/x is not in bundled-paths.txt"),
+        ),
+        (
+            "brew inside a longer string",
+            Opts {
+                a_extra: "const char *p = \"PATH=/opt/homebrew/bin\";\n",
+                ..Opts::default()
+            },
+            Some("compiled-in path PATH=/opt/homebrew/bin is not in bundled-paths.txt"),
+        ),
+        (
+            "path after a newline",
+            Opts {
+                a_extra: "const char *p = \"abc\\n/ocui-test-defined/x/y\";\n",
+                ..Opts::default()
+            },
+            Some("compiled-in path /ocui-test-defined/x/y is not in bundled-paths.txt"),
+        ),
+        (
+            "system prefix with ..",
+            Opts {
+                a_extra: "const char *p = \"/usr/lib/../../tmp/x\";\n",
+                ..Opts::default()
+            },
+            Some("compiled-in path /usr/lib/../../tmp/x is not in bundled-paths.txt"),
+        ),
+        (
+            "keep row of another file",
+            Opts {
+                a_extra: "const char *p = \"/dev/urandom\";\n",
+                ..Opts::default()
+            },
+            Some("lib/liba.1.dylib: compiled-in path /dev/urandom is not in bundled-paths.txt"),
+        ),
+        (
+            "patch row of another file",
+            Opts {
+                a_extra: "const char *p = \"/opt/homebrew/etc/pkcs11/modules\";\n",
+                ..Opts::default()
+            },
+            Some("compiled-in path /opt/homebrew/etc/pkcs11/modules is not in bundled-paths.txt"),
+        ),
+        (
+            "<v> that is ..",
+            Opts {
+                ocx_extra: "const char *l = \"/opt/homebrew/Cellar/openconnect/../share/locale\";\n",
+                ..Opts::default()
+            },
+            Some(
+                "lib/libopenconnect.5.dylib: compiled-in path /opt/homebrew/Cellar/openconnect/../share/locale is not in bundled-paths.txt",
+            ),
+        ),
+        (
+            "system paths",
+            Opts {
+                a_extra: "const char *p = \"/usr/lib/libz.1.dylib\";\nconst char *q = \"/System/Library/x\";\n",
+                ..Opts::default()
+            },
+            None,
+        ),
+        (
+            "keep row of its own file",
+            Opts {
+                ocx_extra: "const char *l = \"/opt/homebrew/Cellar/openconnect/9.21/share/locale\";\n",
+                ..Opts::default()
+            },
+            None,
+        ),
+    ];
+    for (name, o, want) in rows {
+        let fx = Fx::new(&o);
+        let out = fx.run();
+        match want {
+            Some(w) => {
+                exit(&out, 1, name);
+                assert!(
+                    text(&out.stderr).contains(w),
+                    "{name}: {}",
+                    text(&out.stderr)
+                );
+                assert!(!fx.out().exists(), "{name}");
+            }
+            None => exit(&out, 0, name),
+        }
+    }
+    // A keep row leaves the bytes as they are.
+    let fx = Fx::new(&Opts {
+        ocx_extra: "const char *l = \"/opt/homebrew/Cellar/openconnect/9.21/share/locale\";\n",
+        ..Opts::default()
+    });
+    exit(&fx.run(), 0, "keep");
+    let lib = fs::read(fx.out().join("lib/libopenconnect.5.dylib")).unwrap();
+    assert_eq!(
+        count(&lib, b"/opt/homebrew/Cellar/openconnect/9.21/share/locale\0"),
+        1
+    );
+}
+
+/// The six compiled-in config and module paths of p11-kit 0.26.6 (probe R3), written here.
+const P11_PATHS: [&str; 6] = [
+    "/opt/homebrew/etc/pkcs11.conf",
+    "~/.config/pkcs11/pkcs11.conf",
+    "/opt/homebrew/etc/pkcs11/modules",
+    "/opt/homebrew/etc/modules",
+    "~/.config/pkcs11/modules",
+    "/opt/homebrew/Cellar/p11-kit/0.26.6/lib/pkcs11",
+];
+
+const P11_SRC: &str = "const char *p11[] = {\"/opt/homebrew/etc/pkcs11.conf\", \"~/.config/pkcs11/pkcs11.conf\", \"/opt/homebrew/etc/pkcs11/modules\", \"/opt/homebrew/etc/modules\", \"~/.config/pkcs11/modules\", \"/opt/homebrew/Cellar/p11-kit/0.26.6/lib/pkcs11\"};\n";
+
+/// T73 (round 2, F1): the `patch` rows of a library named `libp11-kit.0.dylib` are overwritten
+/// with `/System/ocui-none` (NUL padded); the file still verifies and loads; a universal file
+/// holding a `patch` string fails the step.
+#[test]
+fn bundle_openconnect_neutralises_p11kit_paths() {
+    assert!(!Path::new("/System/ocui-none").exists());
+    let o = Opts {
+        ocx_name: "libp11-kit.0.dylib",
+        ocx_extra: P11_SRC,
+        ..Opts::default()
+    };
+    let fx = Fx::new(&o);
+    let src = fs::read(fx.cellar("openconnect", "9.21").join("lib/libp11-kit.0.dylib")).unwrap();
+    for p in P11_PATHS {
+        assert_eq!(count(&src, p.as_bytes()), 1, "fixture holds {p}");
+    }
+    let out = fx.run();
+    exit(&out, 0, "bundle");
+    let lib = fx.out().join("lib/libp11-kit.0.dylib");
+    let bytes = fs::read(&lib).unwrap();
+    for p in P11_PATHS {
+        assert_eq!(count(&bytes, p.as_bytes()), 0, "{p} left");
+    }
+    assert_eq!(count(&bytes, b"/System/ocui-none\0"), 6);
+    sh("codesign", &["--verify", "--strict", lib.to_str().unwrap()]);
+    let run = Command::new(fx.out().join("bin/openconnect"))
+        .arg("--version")
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .output()
+        .unwrap();
+    exit(&run, 0, "--version");
+
+    // The same library built universal (arm64 + x86_64): refused.
+    let fx = Fx::new(&o);
+    let x_out = fx.cellar("openconnect", "9.21").join("lib/libp11-kit.0.dylib");
+    let x86 = fx.tmp.path().join("x86.dylib");
+    sh(
+        "cc",
+        &[
+            "-arch",
+            "x86_64",
+            "-dynamiclib",
+            "-mmacosx-version-min=13.0",
+            "-Wl,-headerpad_max_install_names",
+            "-Wl,-undefined,dynamic_lookup",
+            "-install_name",
+            "@rpath/libp11-kit.0.dylib",
+            fx.tmp.path().join("x.c").to_str().unwrap(),
+            "-o",
+            x86.to_str().unwrap(),
+        ],
+    );
+    let fat = fx.tmp.path().join("fat.dylib");
+    sh(
+        "lipo",
+        &[
+            "-create",
+            x_out.to_str().unwrap(),
+            x86.to_str().unwrap(),
+            "-output",
+            fat.to_str().unwrap(),
+        ],
+    );
+    fs::copy(&fat, &x_out).unwrap();
+    sh("codesign", &["--force", "--sign", "-", x_out.to_str().unwrap()]);
+    let out = fx.run();
+    exit(&out, 1, "universal");
+    assert!(
+        text(&out.stderr).contains("lib/libp11-kit.0.dylib: cannot patch a universal file"),
+        "{}",
+        text(&out.stderr)
+    );
+    assert!(!fx.out().exists());
+}
+
 /// Installs `tree` with the debug Helper into `<root>/Library/PrivilegedHelperTools/<id>/openconnect`
 /// (owner: the test user) and returns the installed `bin/openconnect`.
 fn install(tree: &Path, root: &Path) -> PathBuf {
@@ -1076,46 +1305,348 @@ fn runtime_signed_copy_needs_library_validation_off() {
     exit(&run(), 0, "with disable-library-validation");
 }
 
-/// T71 (AC5, real Homebrew; run explicitly): the host's Homebrew openconnect, bundled and
-/// installed, runs `--version` 9.x with an empty environment plus PATH while `sandbox-exec`
-/// denies every read under /opt/homebrew and /usr/local, the bundle tree deleted.
+/// What T71 planted or created outside its temp dir; removed on drop (files first, then the
+/// directories it created, deepest first). Homebrew's own files are never touched.
+#[derive(Default)]
+struct Planted {
+    files: Vec<PathBuf>,
+    dirs: Vec<PathBuf>,
+}
+
+impl Planted {
+    /// Writes `<dir>/zz-ocui031-<pid>.module` with `body`, creating `dir` (and each missing
+    /// parent) when absent.
+    fn module(&mut self, dir: &Path, body: &str) {
+        let mut missing = Vec::new();
+        let mut d = dir.to_path_buf();
+        while !d.exists() {
+            missing.push(d.clone());
+            d = d.parent().unwrap().to_path_buf();
+        }
+        for m in missing.iter().rev() {
+            fs::create_dir(m).unwrap();
+            self.dirs.push(m.clone());
+        }
+        let f = dir.join(format!("zz-ocui031-{}.module", std::process::id()));
+        assert!(!f.exists(), "{} exists", f.display());
+        fs::write(&f, body).unwrap();
+        self.files.push(f);
+    }
+}
+
+impl Drop for Planted {
+    fn drop(&mut self) {
+        for f in &self.files {
+            let _ = fs::remove_file(f);
+        }
+        for d in self.dirs.iter().rev() {
+            let _ = fs::remove_dir(d);
+        }
+    }
+}
+
+/// A child killed on drop (the local TLS server).
+struct Killed(std::process::Child);
+
+impl Drop for Killed {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// Runs `cmd` with `input` on its stdin (then closed) until it exits, or until its stdout +
+/// stderr contain `stop` (then SIGKILL); fails after 30 s. Returns stdout + stderr.
+fn run_until(cmd: &mut Command, input: &[u8], stop: Option<&str>) -> String {
+    use std::io::{Read, Write};
+    use std::sync::{Arc, Mutex};
+    let mut child = cmd
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    {
+        let mut stdin = child.stdin.take().unwrap();
+        let _ = stdin.write_all(input);
+    }
+    let buf = Arc::new(Mutex::new(Vec::<u8>::new()));
+    let mut readers = Vec::new();
+    let outs: Vec<Box<dyn Read + Send>> = vec![
+        Box::new(child.stdout.take().unwrap()),
+        Box::new(child.stderr.take().unwrap()),
+    ];
+    for mut r in outs {
+        let b = Arc::clone(&buf);
+        readers.push(std::thread::spawn(move || {
+            let mut chunk = [0u8; 4096];
+            while let Ok(n) = r.read(&mut chunk) {
+                if n == 0 {
+                    break;
+                }
+                b.lock().unwrap().extend_from_slice(&chunk[..n]);
+            }
+        }));
+    }
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    loop {
+        if child.try_wait().unwrap().is_some() {
+            break;
+        }
+        if stop.is_some_and(|s| text(&buf.lock().unwrap()).contains(s)) {
+            let _ = child.kill();
+            let _ = child.wait();
+            break;
+        }
+        if std::time::Instant::now() > deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("no exit after 30 s: {}", text(&buf.lock().unwrap()));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    for r in readers {
+        r.join().unwrap();
+    }
+    let out = text(&buf.lock().unwrap());
+    out
+}
+
+/// The image paths of a `DYLD_PRINT_LIBRARIES=1` run: lines `dyld[<pid>]: <<uuid>> <path>`.
+fn images(out: &str) -> Vec<String> {
+    out.lines()
+        .filter_map(|l| {
+            let rest = l.strip_prefix("dyld[")?;
+            let (_, rest) = rest.split_once("]: <")?;
+            let (_, path) = rest.split_once("> ")?;
+            path.starts_with('/').then(|| path.to_owned())
+        })
+        .collect()
+}
+
+/// Every image of `out` is under `copy` (canonical, with a trailing `/`), `/usr/lib/` or
+/// `/System/`, and at least one is under `copy`.
+fn assert_only_copy_images(out: &str, copy: &str, name: &str) {
+    let imgs = images(out);
+    assert!(
+        imgs.iter().any(|i| i.starts_with(copy)),
+        "{name}: no image under {copy}: {out}"
+    );
+    for i in &imgs {
+        assert!(
+            i.starts_with(copy) || i.starts_with("/usr/lib/") || i.starts_with("/System/"),
+            "{name}: loaded {i}"
+        );
+    }
+}
+
+/// T71 (AC5 and review round 1 F1, real Homebrew; run explicitly, no sandbox): the host's
+/// Homebrew openconnect, bundled, installed with the debug Helper and its tree deleted, loads
+/// only images under the installed copy, `/usr/lib/` or `/System/`, and never a PKCS#11 module
+/// planted in p11-kit's Homebrew and home module directories (while Homebrew's own openconnect
+/// does load it), for `--version` (the Helper's environment), the probe argv of every protocol
+/// against a local TLS server, and a password argv pinned to that server's key until the TLS
+/// session is up.
 #[test]
 #[ignore = "needs Homebrew openconnect; run with --run-ignored"]
-fn real_homebrew_openconnect_runs_hidden() {
+fn real_homebrew_openconnect_loads_only_the_copy() {
+    const PROTOCOLS: [&str; 7] = ["anyconnect", "nc", "gp", "pulse", "f5", "fortinet", "array"];
+    const PROBE_PIN: &str = "pin-sha256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
+    let brew = ["/opt/homebrew", "/usr/local"]
+        .into_iter()
+        .map(PathBuf::from)
+        .find(|b| b.join("bin/openconnect").exists())
+        .expect("no Homebrew openconnect");
     let tmp = tempfile::tempdir().unwrap();
-    let out_dir = tmp.path().join("tree");
+    let base = fs::canonicalize(tmp.path()).unwrap();
+    let out_dir = base.join("tree");
     let out = Command::new("bash")
         .arg(repo().join("packaging/bundle-openconnect.sh"))
         .args(["--out", out_dir.to_str().unwrap()])
-        .args(["--notices", tmp.path().join("N.md").to_str().unwrap()])
+        .args(["--notices", base.join("N.md").to_str().unwrap()])
         .output()
         .unwrap();
     exit(&out, 0, "bundle");
-    assert!(
-        out_dir.join("bin/openconnect").is_file(),
-        "skipped: {}",
-        text(&out.stdout)
-    );
-    let root = tmp.path().join("root");
+    let root = base.join("root");
     let bin = install(&out_dir, &root);
     fs::remove_dir_all(&out_dir).unwrap();
-    let profile = tmp.path().join("deny.sb");
-    fs::write(&profile, "(version 1)\n(allow default)\n(deny file-read* (subpath \"/opt/homebrew\") (subpath \"/usr/local\"))\n").unwrap();
-    let run = Command::new("/usr/bin/sandbox-exec")
-        .arg("-f")
-        .arg(&profile)
-        .arg(&bin)
+    let copy = format!("{}/", bin.parent().unwrap().parent().unwrap().display());
+    let wrapper = format!("{copy}etc/vpnc-wrapper");
+
+    // The marker module and its plants.
+    let marker = base.join("MARKER");
+    let c = base.join("marker.c");
+    fs::write(
+        &c,
+        format!(
+            "#include <stdio.h>\n__attribute__((constructor)) static void m(void) {{ FILE *f = fopen(\"{}\", \"a\"); if (f) {{ fputs(\"loaded\\n\", f); fclose(f); }} }}\n",
+            marker.display()
+        ),
+    )
+    .unwrap();
+    let dylib = base.join("marker.dylib");
+    sh(
+        "cc",
+        &[
+            "-dynamiclib",
+            c.to_str().unwrap(),
+            "-o",
+            dylib.to_str().unwrap(),
+        ],
+    );
+    let body = format!("module: {}\n", dylib.display());
+    let home = PathBuf::from(std::env::var_os("HOME").unwrap());
+    let mut planted = Planted::default();
+    for d in [
+        brew.join("etc/pkcs11/modules"),
+        brew.join("etc/modules"),
+        home.join(".config/pkcs11/modules"),
+    ] {
+        planted.module(&d, &body);
+    }
+    let trust = brew.join("etc/pkcs11/modules/p11-kit-trust.module");
+    let trust_before = fs::read(&trust).ok();
+
+    // Control: Homebrew's own openconnect loads the planted module.
+    let control = Command::new(brew.join("bin/openconnect"))
         .arg("--version")
         .env_clear()
         .env("PATH", "/usr/bin:/bin")
         .output()
         .unwrap();
-    exit(&run, 0, "--version");
-    assert!(
-        text(&run.stdout).starts_with("OpenConnect version v9."),
-        "{}",
-        text(&run.stdout)
+    exit(&control, 0, "control --version");
+    assert!(marker.exists(), "the plant is not loaded by Homebrew's openconnect");
+    fs::remove_file(&marker).unwrap();
+
+    // (1) --version with the Helper's environment.
+    let v = run_until(
+        Command::new(&bin)
+            .arg("--version")
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .env("DYLD_PRINT_LIBRARIES", "1"),
+        b"",
+        None,
     );
+    assert!(v.contains("OpenConnect version v9."), "{v}");
+    assert_only_copy_images(&v, &copy, "--version");
+    assert!(!marker.exists(), "--version loaded the planted module");
+
+    // A local TLS server (LibreSSL s_server; stdin held open so it keeps serving).
+    let key = base.join("k.pem");
+    let cert = base.join("c.pem");
+    sh(
+        "/usr/bin/openssl",
+        &[
+            "req",
+            "-x509",
+            "-newkey",
+            "rsa:2048",
+            "-nodes",
+            "-keyout",
+            key.to_str().unwrap(),
+            "-out",
+            cert.to_str().unwrap(),
+            "-days",
+            "1",
+            "-subj",
+            "/CN=localhost",
+        ],
+    );
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let _server = Killed(
+        Command::new("/usr/bin/openssl")
+            .args(["s_server", "-accept", &port.to_string()])
+            .args(["-cert", cert.to_str().unwrap(), "-key", key.to_str().unwrap()])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    let up = std::time::Instant::now();
+    while std::net::TcpStream::connect(("127.0.0.1", port)).is_err() {
+        assert!(up.elapsed().as_secs() < 10, "s_server did not start");
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    let url = format!("https://127.0.0.1:{port}");
+    let tunnel = |c: &mut Command| {
+        c.env_clear()
+            .env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
+            .env("STDBUF1", "L")
+            .env("LC_ALL", "C")
+            .env("DYLD_PRINT_LIBRARIES", "1");
+    };
+
+    // (2) The probe argv, every protocol.
+    let mut pin = String::new();
+    for p in PROTOCOLS {
+        let mut c = Command::new(&bin);
+        c.args([
+            format!("--protocol={p}"),
+            "--user=ocui-test".to_owned(),
+            "--non-inter".to_owned(),
+            format!("--servercert={PROBE_PIN}"),
+            "--external-browser=/usr/bin/false".to_owned(),
+            format!("--script={wrapper}"),
+            "--".to_owned(),
+            url.clone(),
+        ]);
+        tunnel(&mut c);
+        let o = run_until(&mut c, b"", None);
+        assert!(o.contains("SSL negotiation with 127.0.0.1"), "{p}: {o}");
+        assert_only_copy_images(&o, &copy, p);
+        assert!(!marker.exists(), "{p} loaded the planted module");
+        if let Some(l) = o
+            .lines()
+            .find(|l| l.contains("match server's certificate: pin-sha256:"))
+        {
+            pin = l.rsplit(": ").next().unwrap().to_owned();
+        }
+    }
+    assert!(pin.starts_with("pin-sha256:"), "no server pin printed");
+
+    // (3) A password argv pinned to the server: the TLS session comes up.
+    let mut c = Command::new(&bin);
+    c.args([
+        "--protocol=anyconnect".to_owned(),
+        "--user=ocui-test".to_owned(),
+        "--passwd-on-stdin".to_owned(),
+        "--printcookie".to_owned(),
+        format!("--servercert={pin}"),
+        "--external-browser=/usr/bin/false".to_owned(),
+        format!("--script={wrapper}"),
+        "--".to_owned(),
+        url,
+    ]);
+    tunnel(&mut c);
+    let o = run_until(
+        &mut c,
+        b"ocui-test-not-a-secret\n",
+        Some("Connected to HTTPS on 127.0.0.1"),
+    );
+    assert!(o.contains("Connected to HTTPS on 127.0.0.1"), "{o}");
+    assert_only_copy_images(&o, &copy, "password, pinned");
+    assert!(!marker.exists(), "the pinned run loaded the planted module");
+
+    assert_eq!(fs::read(&trust).ok(), trust_before, "p11-kit-trust.module changed");
+    drop(planted);
+    for d in [
+        brew.join("etc/pkcs11/modules"),
+        brew.join("etc/modules"),
+        home.join(".config/pkcs11/modules"),
+    ] {
+        assert!(
+            !d.join(format!("zz-ocui031-{}.module", std::process::id()))
+                .exists(),
+            "plant left in {}",
+            d.display()
+        );
+    }
 }
 
 /// T44 (task 031): `--install-openconnect` without root and without `--test-install-root` exits

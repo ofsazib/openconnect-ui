@@ -1,0 +1,46 @@
+# Compiled-in path strings bundled Mach-Os may hold (task 031 round 2, G9), read by packaging/lib.sh
+# patch_paths and check_paths: one row per string, TAB-separated:
+# <bundled file name>	<kind>	<template>	<why>
+# kind (closed): patch = the bundle step overwrites the string with /System/ocui-none (a path on the
+# sealed system volume that does not exist), so the file reads or runs nothing there; keep = the
+# string stays, for the reason given. <brew> = /opt/homebrew, /usr/local or the bundle step's
+# Homebrew prefix; <v> = one version component. Any other path string outside /usr/lib/ and
+# /System/ fails the bundle step and check-release item 15. Strings from openconnect 9.21,
+# p11-kit 0.26.6 and gnutls 3.8.14 (031-log-plan.md, Fix Round 2, probes R2-R4, R8).
+openconnect	patch	<brew>/etc/vpnc/vpnc-script	default --script (a program); args::build always passes --script=paths::VPNC_WRAPPER
+openconnect	keep	/dev/null	device
+openconnect	keep	<brew>/Cellar/openconnect/<v>/share/locale	message catalogues (data), read only with a locale set; the Helper sets LC_ALL=C or none (Known limit 15)
+libopenconnect.5.dylib	keep	/	a separator, not a file path
+libopenconnect.5.dylib	keep	/%d	a printf format (prefix length), not a file path
+libopenconnect.5.dylib	keep	/dev/null	device
+libopenconnect.5.dylib	keep	/dev/%s	tun device node (root-owned devfs)
+libopenconnect.5.dylib	keep	/dev/tun%d	tun device node (root-owned devfs)
+libopenconnect.5.dylib	keep	/tmp	auth.c CSD temp directory: --csd-wrapper only, which args::build never emits
+libopenconnect.5.dylib	keep	/var/tmp	auth.c CSD temp directory: --csd-wrapper only, which args::build never emits
+libopenconnect.5.dylib	keep	/ssl-tunnel-connect.sslvpn	a URL path sent to the server, not a file path
+libopenconnect.5.dylib	keep	/global-protect</HostAddress></HostEntry>	XML text sent to the server, not a file path
+libopenconnect.5.dylib	keep	<brew>/Cellar/openconnect/<v>/share/locale	message catalogues (data), as for openconnect (Known limit 15)
+libopenconnect.5.dylib	keep	/bin/sh	SIP-protected program: script.c runs the pinned wrapper with it (bundled-imports.txt)
+libopenconnect.5.dylib	keep	/usr/bin/open	SIP-protected program: hpke.c default external browser, replaced by --external-browser=/usr/bin/false in every argv (bundled-imports.txt)
+libopenconnect.5.dylib	keep	/usr/bin/ntlm_auth	SIP-protected program: ntlm.c (human ruling 2026-11-30, bundled-imports.txt)
+libgnutls.30.dylib	patch	/etc/gnutls/pkcs11.conf	gnutls_pkcs11_init legacy config: its load= lines name PKCS#11 modules to load (code)
+libgnutls.30.dylib	keep	/	a separator, not a file path
+libgnutls.30.dylib	keep	<brew>/etc/gnutls/cert.pem	CA file (data, Known limit 8)
+libgnutls.30.dylib	keep	<brew>/etc/gnutls/config	priority settings (data, Known limit 9)
+libgnutls.30.dylib	keep	<brew>/Cellar/gnutls/<v>/share/locale	message catalogues (data, Known limit 15)
+libp11-kit.0.dylib	patch	<brew>/etc/pkcs11.conf	p11-kit system config (names modules and remote commands: code)
+libp11-kit.0.dylib	patch	~/.config/pkcs11/pkcs11.conf	p11-kit user config (names modules and remote commands: code)
+libp11-kit.0.dylib	patch	<brew>/etc/pkcs11/modules	p11-kit package module configs (each names a module to load: code)
+libp11-kit.0.dylib	patch	<brew>/etc/modules	p11-kit system module configs (code)
+libp11-kit.0.dylib	patch	~/.config/pkcs11/modules	p11-kit user module configs (code)
+libp11-kit.0.dylib	patch	<brew>/Cellar/p11-kit/<v>/lib/pkcs11	p11-kit module directory (relative module names load from it: code)
+libp11-kit.0.dylib	keep	/	a separator, not a file path
+libidn2.0.dylib	keep	/.libs/	gnulib progname: compared with argv[0], never opened
+libintl.8.dylib	keep	//TRANSLIT	iconv conversion suffix, not a file path
+libintl.8.dylib	keep	<brew>/Cellar/gettext/<v>/share/locale	message catalogues (data, Known limit 15)
+libunistring.5.dylib	keep	//TRANSLIT	iconv conversion suffix, not a file path
+libstoken.1.dylib	keep	/dev/random	device
+libstoken.1.dylib	keep	/dev/urandom	device
+libtomcrypt.1.dylib	keep	/dev/random	device
+libtomcrypt.1.dylib	keep	/dev/urandom	device
+libtommath.1.dylib	keep	/dev/urandom	device

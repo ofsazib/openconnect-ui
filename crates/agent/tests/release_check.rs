@@ -2000,6 +2000,30 @@ fn check_release_item_15() {
             |_| {},
             "lib/libex.dylib: imports _execve (not in bundled-imports.txt)",
         ),
+        (
+            "compiled-in path outside the closed list (round 2, G9)",
+            |app| {
+                add_lib(
+                    app,
+                    "libpath.dylib",
+                    "const char *p = \"/ocui-test-outside/evil.module\";\n",
+                );
+            },
+            |_| {},
+            "lib/libpath.dylib: compiled-in path /ocui-test-outside/evil.module is not in bundled-paths.txt",
+        ),
+        (
+            "p11-kit module dir not neutralised (round 2, G9)",
+            |app| {
+                add_lib(
+                    app,
+                    "libp11-kit.0.dylib",
+                    "const char *p = \"/opt/homebrew/etc/pkcs11/modules\";\n",
+                );
+            },
+            |_| {},
+            "lib/libp11-kit.0.dylib: compiled-in path /opt/homebrew/etc/pkcs11/modules is not neutralised",
+        ),
     ];
     for (name, before, after, message) in fails {
         let dir = spaced_dir();

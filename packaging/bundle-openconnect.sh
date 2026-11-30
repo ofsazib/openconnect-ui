@@ -31,8 +31,12 @@
 # vpnc-script, realpath a regular file under <brew>/; 0755), etc/vpnc-wrapper
 # (packaging/vpnc-wrapper.sh; 0755). install_name_tool rewrites each bundled dependency to
 # @loader_path/../lib/<n> (binary) or @loader_path/<n> (dylib), each dylib id to @loader_path/<n>,
-# and deletes every LC_RPATH; then each Mach-O is ad-hoc signed (arm64 needs a signature to run).
-# The tree must then pass lib.sh check_load_graph and check_imports (packaging/bundled-imports.txt).
+# and deletes every LC_RPATH; lib.sh patch_paths overwrites each compiled-in path string that
+# matches a `patch` row of packaging/bundled-paths.txt with /System/ocui-none (NUL padded: p11-kit's
+# config and module paths, gnutls' pkcs11.conf, openconnect's default vpnc-script); then each
+# Mach-O is ad-hoc signed (arm64 needs a signature to run). The tree must then pass lib.sh
+# check_load_graph, check_imports (packaging/bundled-imports.txt) and check_paths (every compiled-in
+# path string is under /usr/lib/ or /System/ or a `keep` row of packaging/bundled-paths.txt).
 #
 # Notices <notices>: packaging/third-party-header.md, then one table row per bundled file:
 # `| <file> | <component> | <version> | <licence> | <source> |`. A Homebrew file's component is
@@ -101,6 +105,7 @@ if [ -z "$BREW" ]; then
 	exit 0
 fi
 BREW_REAL=$(/bin/realpath "$BREW") || die "cannot resolve $BREW"
+PATHS_BREW=$BREW
 CELLAR="$BREW_REAL/Cellar/"
 
 OC_REAL=$(/bin/realpath "$BREW/bin/openconnect" 2>/dev/null) || die "$BREW/bin/openconnect does not resolve"
@@ -258,6 +263,10 @@ for ((i = 0; i < ${#REALS[@]}; i++)); do
 		}
 	fi
 	[ "$i" -eq 0 ] || chmod 0644 "$dest"
+	if ! problems=$(patch_paths "$dest" "${dest#"$OUT"/}" "$PACKAGING_DIR/bundled-paths.txt"); then
+		printf '%s\n' "$problems" >&2
+		die "a compiled-in path of ${dest#"$OUT"/} cannot be neutralised"
+	fi
 	codesign --force --sign - --timestamp=none "$dest" 2>/dev/null || die "codesign failed on ${dest#"$OUT"/}"
 done
 
@@ -279,6 +288,10 @@ fi
 if ! problems=$(check_imports "$OUT" "$PACKAGING_DIR/bundled-imports.txt"); then
 	printf '%s\n' "$problems" >&2
 	die "a bundled file imports a runtime loader or exec call outside packaging/bundled-imports.txt"
+fi
+if ! problems=$(check_paths "$OUT" "$PACKAGING_DIR/bundled-paths.txt"); then
+	printf '%s\n' "$problems" >&2
+	die "a bundled file names a compiled-in path outside packaging/bundled-paths.txt"
 fi
 
 # Licences and notices.
