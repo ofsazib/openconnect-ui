@@ -908,6 +908,8 @@ const fn sheet_passes(msg: &SettingsMsg) -> bool {
         | SettingsMsg::SetDnsMode(_)
         | SettingsMsg::AddDnsEntry(_)
         | SettingsMsg::RemoveDnsEntry(..)
+        | SettingsMsg::SetKillSwitch(_)
+        | SettingsMsg::SetAllowLan(_)
         | SettingsMsg::Save
         | SettingsMsg::Revert
         | SettingsMsg::CloseRequested
@@ -1291,6 +1293,19 @@ impl SettingsState {
         }
     }
 
+    /// The close button: the Unsaved prompt while the form is dirty, else `CloseWindow`.
+    fn on_close_requested(&mut self) -> Vec<SettingsEffect> {
+        if self.is_dirty() {
+            self.prompt = Some(Prompt::Unsaved {
+                then: After::Close,
+                can_save: self.can_save(),
+            });
+            Vec::new()
+        } else {
+            vec![SettingsEffect::CloseWindow]
+        }
+    }
+
     /// Applies `msg` (filtered by the module's allow-lists) and returns the effects.
     pub fn update(&mut self, msg: SettingsMsg) -> Vec<SettingsEffect> {
         if (self.busy && !busy_passes(&msg))
@@ -1361,17 +1376,7 @@ impl SettingsState {
                 }
                 Vec::new()
             }
-            SettingsMsg::CloseRequested => {
-                if self.is_dirty() {
-                    self.prompt = Some(Prompt::Unsaved {
-                        then: After::Close,
-                        can_save: self.can_save(),
-                    });
-                    Vec::new()
-                } else {
-                    vec![SettingsEffect::CloseWindow]
-                }
-            }
+            SettingsMsg::CloseRequested => self.on_close_requested(),
             SettingsMsg::Answer(choice) => self.on_answer(choice),
             SettingsMsg::Worker(result) => self.on_result(result),
             SettingsMsg::Active(active) => {

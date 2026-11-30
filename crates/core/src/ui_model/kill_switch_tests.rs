@@ -247,3 +247,41 @@ fn menu_id_round_trip() {
         assert_eq!(MenuId::parse(bad), None, "{bad}");
     }
 }
+
+/// T33 (merge with task 027): the `Traffic` line and `Turn Off Kill Switch` never show together;
+/// whichever shows sits right under the status line.
+#[test]
+fn kill_switch_item_and_traffic_line_exclusive() {
+    let traffic = Some(crate::traffic::CounterLine::Dash);
+    let connected = TunnelState::Connected {
+        profile_id: id(P1),
+        ip: "10.0.0.1".parse().unwrap(),
+        since: WALL,
+    };
+    let mut rows = states();
+    rows.push(("connected", connected));
+    for status in [K::Active, K::Degraded] {
+        for (name, state) in rows.clone() {
+            let (mut m, t) = model();
+            m.on_kill_switch(status);
+            m.on_state(state, t, WALL);
+            m.set_traffic(traffic);
+            let v = m.view(t + Duration::from_millis(1));
+            let want = if name == "connected" {
+                MenuId::Traffic
+            } else {
+                MenuId::KillSwitchOff
+            };
+            let other = if want == MenuId::Traffic {
+                MenuId::KillSwitchOff
+            } else {
+                MenuId::Traffic
+            };
+            assert!(
+                matches!(&v.items[1], ItemSpec::Item { id, .. } if *id == want),
+                "{status:?} {name}"
+            );
+            assert_eq!(v.item(other), None, "{status:?} {name}");
+        }
+    }
+}

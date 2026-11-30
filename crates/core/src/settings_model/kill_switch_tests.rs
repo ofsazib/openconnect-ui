@@ -111,3 +111,25 @@ fn kill_switch_toggles_ignored_while_fields_disabled() {
     let f = &s.form().fields;
     assert!(f.kill_switch && !f.allow_lan);
 }
+
+/// T35 (merge with task 027): each modal filter × each kill-switch message. Every filter refuses
+/// both, like the other Profile edits; the import sheet open, a toggle leaves the form unchanged.
+#[test]
+fn kill_switch_toggles_refused_by_every_filter() {
+    for msg in [
+        SettingsMsg::SetKillSwitch(true),
+        SettingsMsg::SetAllowLan(true),
+    ] {
+        assert!(!busy_passes(&msg), "busy × {msg:?}");
+        assert!(!read_only_passes(&msg), "read-only × {msg:?}");
+        assert!(!prompt_passes(&msg), "prompt × {msg:?}");
+        assert!(!sheet_passes(&msg), "sheet × {msg:?}");
+        assert!(!confirm_passes(&msg), "confirm × {msg:?}");
+    }
+    let mut s = opened(false, false);
+    let _ = s.update(SettingsMsg::OpenImport);
+    assert!(s.view().sheet.is_some());
+    assert!(s.update(SettingsMsg::SetKillSwitch(true)).is_empty());
+    let f = &s.form().fields;
+    assert!(!f.kill_switch && !f.allow_lan);
+}

@@ -1214,16 +1214,15 @@ impl UiModel {
         }
     }
 
-    /// What the tray renders at `now`.
-    #[must_use]
-    pub fn view(&self, now: Instant) -> View {
-        let (icon, status) = self.icon_and_status(now);
-        let frame = if icon == IconKind::Connecting {
-            self.frame(now)
-        } else {
-            AnimFrame::A
-        };
-        let mut items = vec![ItemSpec::item(MenuId::Status, status.clone(), false, false)];
+    /// The menu's head before the first separator: the status line, then `Traffic`, the note,
+    /// `Cancel sign-in` and `Turn Off Kill Switch`, each only while its condition holds.
+    fn head_items(&self, status: &str) -> Vec<ItemSpec> {
+        let mut items = vec![ItemSpec::item(
+            MenuId::Status,
+            status.to_owned(),
+            false,
+            false,
+        )];
         if let (Link::Up(TunnelState::Connected { .. }), Some(line)) = (&self.link, self.traffic) {
             items.push(ItemSpec::item(MenuId::Traffic, line.text(), false, false));
         }
@@ -1251,6 +1250,19 @@ impl UiModel {
                 false,
             ));
         }
+        items
+    }
+
+    /// What the tray renders at `now`.
+    #[must_use]
+    pub fn view(&self, now: Instant) -> View {
+        let (icon, status) = self.icon_and_status(now);
+        let frame = if icon == IconKind::Connecting {
+            self.frame(now)
+        } else {
+            AnimFrame::A
+        };
+        let mut items = self.head_items(&status);
         items.push(ItemSpec::Separator);
         let active = self.active();
         let frozen = matches!(self.link, Link::Starting | Link::Down)
