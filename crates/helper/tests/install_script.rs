@@ -913,13 +913,25 @@ const SOCK_DIR_SHAPES: &[SockDirShape] = &[
 /// symlink target is unchanged.
 #[test]
 fn socket_dir_shapes_on_install_and_uninstall() {
-    // One thread per (row, op): each runs in its own `Env`, and the 36 runs in a row would take
-    // over a minute.
+    // The 36 (row, op) runs, each in its own `Env`, on 4 worker threads: one by one they take
+    // over a minute, all at once they starve this file's timing tests (the 5 s `--version` limit).
+    let runs: Vec<_> = SOCK_DIR_SHAPES
+        .iter()
+        .flat_map(|&(name, plant, want)| {
+            ["install", "uninstall"].map(move |op| (name, plant, want, op))
+        })
+        .collect();
+    assert_eq!(runs.len(), 36);
+    let next = std::sync::atomic::AtomicUsize::new(0);
     std::thread::scope(|scope| {
-        for &(name, plant, want) in SOCK_DIR_SHAPES {
-            for op in ["install", "uninstall"] {
-                scope.spawn(move || check_sock_dir_shape(name, plant, want, op));
-            }
+        for _ in 0..4 {
+            scope.spawn(|| {
+                while let Some(&(name, plant, want, op)) =
+                    runs.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
+                {
+                    check_sock_dir_shape(name, plant, want, op);
+                }
+            });
         }
     });
 }
