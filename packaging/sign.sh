@@ -1,20 +1,91 @@
 #!/usr/bin/env bash
-# `make sign`: signs the bundle with the Developer ID identity, hardened runtime and the
-# entitlements here, inside-out (the Helper, then the app). Human or release job only.
-# Needs SIGN_IDENTITY (the certificate's name in your keychain); without it, prints what it needs
-# and exits 1 before calling codesign.
+# `make sign` (Developer ID) and the sign step of `make release` / `release-adhoc`: signs the code
+# inside the app alone, then the app, all with the hardened runtime.
+#
+# usage: bash packaging/sign.sh [--adhoc] [<app>]     (default app: target/release/bundle/OpenConnect UI.app)
+#   release mode (default): needs SIGN_IDENTITY (the certificate's name in your keychain); without
+#     it, or with `-` (the ad-hoc identity), prints what it needs and exits 1 before calling
+#     codesign. Signs with `--sign "$SIGN_IDENTITY" --timestamp`.
+#   --adhoc: `--sign - --timestamp=none` (no secure timestamp exists for ad-hoc signatures).
+# Steps: classify every entry under the app (packaging/lib.sh walk_bundle: plain directories,
+# symlinks, Mach-O files, #! scripts and data files without an execute bit pass; a nested bundle,
+# an executable of unknown kind, a special file or an entry outside Contents is refused, exit 1,
+# before anything is signed); sign each Mach-O and script except the main executable with
+# `--force --options runtime` (Contents/MacOS/helper with packaging/helper.entitlements, the others
+# with none); refuse (exit 1, naming it) one that `codesign --verify --strict` then finds unsigned;
+# sign the app with packaging/agent.entitlements; `codesign --verify --strict --deep` it.
+# Exit: 0 signed; 1 refused or a codesign failure; 2 usage.
 set -euo pipefail
-cd "$(dirname "${BASH_SOURCE[0]}")/.."
+ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+PACKAGING_DIR="$ROOT/packaging"
+# shellcheck source=packaging/lib.sh
+. "$PACKAGING_DIR/lib.sh"
 
-APP="target/release/bundle/OpenConnect UI.app"
-if [ -z "${SIGN_IDENTITY:-}" ]; then
-	echo 'sign needs SIGN_IDENTITY="Developer ID Application: <name> (<team id>)" (a certificate in your keychain), e.g. make sign SIGN_IDENTITY="…"' >&2
+usage() {
+	echo "usage: bash packaging/sign.sh [--adhoc] [<app>]" >&2
+	exit 2
+}
+
+adhoc=0 app=""
+while [ $# -gt 0 ]; do
+	case $1 in
+	--adhoc) adhoc=1 ;;
+	-*) usage ;;
+	*)
+		[ -z "$app" ] || usage
+		app=$1
+		;;
+	esac
+	shift
+done
+[ -n "$app" ] || app="$ROOT/target/release/bundle/OpenConnect UI.app"
+app=${app%/}
+
+if [ "$adhoc" -eq 1 ]; then
+	identity=(--sign - --timestamp=none)
+else
+	if [ -z "${SIGN_IDENTITY:-}" ]; then
+		echo 'sign needs SIGN_IDENTITY="Developer ID Application: <name> (<team id>)" (a certificate in your keychain), e.g. make sign SIGN_IDENTITY="…"' >&2
+		exit 1
+	fi
+	if [ "$SIGN_IDENTITY" = - ]; then
+		echo 'sign: SIGN_IDENTITY "-" is the ad-hoc identity; a release needs a Developer ID (for an ad-hoc build: make release-adhoc)' >&2
+		exit 1
+	fi
+	identity=(--sign "$SIGN_IDENTITY" --timestamp)
+fi
+[ -d "$app" ] || { echo "sign: $app is missing: run make bundle first" >&2; exit 1; }
+exe=$(plutil -extract CFBundleExecutable raw -o - "$app/Contents/Info.plist" 2>/dev/null) || exe=""
+if [ -z "$exe" ] || [ "$exe" != "${exe##*/}" ]; then
+	echo "sign: $app/Contents/Info.plist has no CFBundleExecutable" >&2
 	exit 1
 fi
-[ -d "$APP" ] || { echo "sign: $APP is missing: run make bundle first" >&2; exit 1; }
 
-codesign --force --options runtime --timestamp --entitlements packaging/helper.entitlements \
-	--sign "$SIGN_IDENTITY" "$APP/Contents/MacOS/helper"
-codesign --force --options runtime --timestamp --entitlements packaging/agent.entitlements \
-	--sign "$SIGN_IDENTITY" "$APP"
-codesign --verify --strict --deep --verbose=2 "$APP"
+walk_bundle "$app"
+if [ ${#REFUSED[@]} -gt 0 ]; then
+	for message in "${REFUSED[@]}"; do
+		echo "sign: $message" >&2
+	done
+	exit 1
+fi
+
+# The app's old seal goes: the app signature below writes a new one.
+rm -rf -- "$app/Contents/_CodeSignature"
+nested=()
+for rel in ${CODE_FILES[@]+"${CODE_FILES[@]}"}; do
+	[ "$rel" != "Contents/MacOS/$exe" ] || continue
+	entitlements=()
+	if [ "$rel" = Contents/MacOS/helper ]; then
+		entitlements=(--entitlements "$PACKAGING_DIR/helper.entitlements")
+	fi
+	codesign --force --options runtime ${entitlements[@]+"${entitlements[@]}"} "${identity[@]}" "$app/$rel"
+	nested+=("$rel")
+done
+for rel in ${nested[@]+"${nested[@]}"}; do
+	if ! codesign --verify --strict "$app/$rel" >/dev/null 2>&1; then
+		echo "sign: $rel is not signed (left unsigned)" >&2
+		exit 1
+	fi
+done
+codesign --force --options runtime --entitlements "$PACKAGING_DIR/agent.entitlements" "${identity[@]}" "$app"
+codesign --verify --strict --deep --verbose=2 "$app"

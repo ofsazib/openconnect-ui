@@ -9,16 +9,13 @@
 #   Contents/Resources/AppIcon.icns   from packaging/icon-1024.png (sips + iconutil)
 #   Contents/Info.plist     written key by key with plutil; the bundle id comes from
 #                           [workspace.metadata.app] bundle-id and the version from the workspace
-#                           (cargo metadata); CFBundleVersion is BUILD_NUMBER (default 1)
+#                           (cargo metadata, read by packaging/app-meta.sh); CFBundleVersion is
+#                           BUILD_NUMBER (default 1)
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
-read -r BUNDLE_ID VERSION < <(cargo metadata --format-version 1 --no-deps --locked |
-	node -e 'const m = JSON.parse(require("fs").readFileSync(0, "utf8"));
-const agent = m.packages.find((p) => p.name === "agent");
-const id = m.metadata && m.metadata.app && m.metadata.app["bundle-id"];
-if (!agent || !id) { console.error("bundle: no agent package or bundle-id in cargo metadata"); process.exit(1); }
-console.log(id, agent.version);')
+read -r BUNDLE_ID VERSION < <(bash packaging/app-meta.sh)
+[ -n "${VERSION:-}" ] || { echo "bundle: packaging/app-meta.sh printed no bundle id and version" >&2; exit 1; }
 BUILD=${BUILD_NUMBER:-1}
 REL=target/release
 APP="$REL/bundle/OpenConnect UI.app"

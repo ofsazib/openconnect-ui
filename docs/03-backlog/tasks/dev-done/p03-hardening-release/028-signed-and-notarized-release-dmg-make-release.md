@@ -3,7 +3,7 @@ task: 028
 title: [Desktop] Signed and notarized release DMG (make release)
 type: Task
 priority: P3
-status: Ready
+status: Merged to dev
 epic: Kill switch, import, signed and notarized releases
 parent:
 depends_on: [017]
@@ -29,7 +29,7 @@ stapled, and packed in a signed, notarized DMG — with one command, run by a hu
 - `make dmg`: a DMG (`hdiutil create -format UDZO`) holding `OpenConnect UI.app` and an
   `Applications` symlink, named `OpenConnect-UI-<version>.dmg`.
 - `make release` (human-run; needs `SIGN_IDENTITY` and `NOTARY_PROFILE`, as `sign`/`notarize`):
-  `bundle` → `sign` → `notarize` (app) → `dmg` → sign the DMG → notarize the DMG → staple both →
+  `bundle` → `sign` → precheck (the local checks of `check-release.sh --app`, before any upload) → `notarize` (app) → `dmg` → sign the DMG → notarize the DMG → staple both →
   verify. Each step's failure stops the chain with the step named.
 - `sign.sh` extended: signs every Mach-O and script inside the bundle inside-out (the Helper, the
   wrapper and pinned files that later tasks embed — 025, 031 — found by walking `Contents/`), each
@@ -73,8 +73,9 @@ execute` (app), `spctl --assess --type open --context context:primary-signature`
   (NFR-PKG-001).
 - `sign.sh` refuses (exit 1, names the file) when any Mach-O or script inside the bundle is left
   unsigned (planted test) (NFR-PKG-001).
-- `make release` without `SIGN_IDENTITY` or `NOTARY_PROFILE` exits 1 before any `codesign` or
-  `xcrun` call, naming what's missing (NFR-PKG-001).
+- `make release` without `SIGN_IDENTITY` or `NOTARY_PROFILE` (or with `SIGN_IDENTITY=-`) stops
+  with `Error 1` (`release.sh` exits 1; make itself exits 2) before any `codesign`, `xcrun` or
+  `cargo` call, naming what's missing (NFR-PKG-001).
 - `check-release.sh` fails on each planted defect: an unsigned nested binary, a missing hardened
   runtime flag, a missing staple (for a real release), a wrong `minos` (NFR-PKG-001).
 - With a Developer ID (QA): `spctl` accepts the app and the DMG, and both are stapled
@@ -87,6 +88,30 @@ execute` (app), `spctl --assess --type open --context context:primary-signature`
 - Known limits:
   1. No Developer ID certificate exists on the development Mac yet (checked 2026-11-25); agents
      verify the ad-hoc path; real signing and notarization are QA steps once one exists.
+  2. The `notarytool submit --output-format json` shape (`id`, `status`, value `Accepted`) and its
+     exit codes come from Apple's help text, unverified until the first real submission; any other
+     shape stops the chain. `submit --wait` uses a fixed `--timeout`; on timeout the chain stops and
+     the submission keeps running at Apple (`xcrun notarytool history`).
+  3. Code that is neither a Mach-O (`lipo -archs` reads it) nor a `#!` script and has no execute
+     bit (e.g. a `0644` `.py` module) is data: sealed by the app's signature, not signed alone.
+  4. Nested bundles (a directory with a `.` in its name other than `*.lproj`) and executables of
+     unknown kind are refused by `sign.sh` and `check-release.sh`, not signed; a task that needs
+     one extends the walk.
+  5. Two `make release` / `make release-adhoc` runs at once in one checkout share
+     `target/release/bundle/` and its `dmg-staging`: not supported.
+  6. A `check-release.sh` killed with SIGKILL leaves its read-only mount (`hdiutil detach <mnt>`).
+  7. `packaging/bundle-id.sh` keeps its own cargo-metadata read (it runs before `sudo` for
+     `helper-install`); `bundle.sh` and `release.sh` use `packaging/app-meta.sh`.
+  8. `check-release.sh` reuses `check-bundle.sh`'s universal rule (`x86_64 arm64`, `minos 13.0`):
+     single-arch files (031's dylibs, 034's per-architecture DMGs) fail it until those tasks change
+     the rule.
+  9. The ad-hoc DMG's app opens with a Gatekeeper prompt (right-click → Open).
+  10. A notarization id that is not UUID-shaped is not printed; the human gets
+      `xcrun notarytool history --keychain-profile <p>` instead of the `log` command.
+  11. `check-release.sh` item 9 checks that every nested file is signed by a `Developer ID
+Application:` identity, not that all come from the same team: `sign.sh` signs everything with
+      one `SIGN_IDENTITY`. Code that arrives already signed by another team (029, 034) needs a
+      same-team check then.
 
 ## 8b. Hostile shapes
 
@@ -124,7 +149,8 @@ execute` (app), `spctl --assess --type open --context context:primary-signature`
 
 - [ ] `make release-adhoc` → DMG contents and `codesign --verify` pass.
 - [ ] Planted unsigned nested binary → `sign.sh` exit 1 naming it.
-- [ ] Missing credentials → exit 1 before any `codesign`/`xcrun` (stub tools record calls).
+- [ ] Missing credentials (or `SIGN_IDENTITY=-`) → `release.sh` exit 1, `make release` exit 2 with
+      `[release] Error 1`, before any `codesign`/`xcrun`/`cargo` (stub tools record calls).
 - [ ] `check-release.sh` fails on each planted defect.
 - [ ] Real signing / notarization / `spctl`: QA with a Developer ID (Known limit 1).
 
