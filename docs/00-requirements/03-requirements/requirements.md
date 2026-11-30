@@ -160,7 +160,7 @@ item n of its _Features_ list.
 
 | ID         | Requirement                                                                           | Spec | Epic                  | Tasks    | Status      |
 | ---------- | ------------------------------------------------------------------------------------- | ---- | --------------------- | -------- | ----------- |
-| FR-NET-003 | Kill switch: pf rules block non-Tunnel traffic while "connected" is the desired state | §F16 | p03-hardening-release | 032      | Implemented |
+| FR-NET-003 | Kill switch: pf rules block non-Tunnel traffic while "connected" is the desired state | §F16 | p03-hardening-release | 032      | Planned     |
 | FR-IMP-001 | Import Profiles from AnyConnect XML and from openconnect command lines                | §F17 | p03-hardening-release | 033      | Implemented |
 | FR-UPD-001 | Auto-update from a Sparkle-compatible appcast; signed and notarized DMG built by CI   | §F18 | p03-hardening-release | 034, 035 | Planned     |
 | FR-CLI-001 | CLI companion (`ocui connect work`) talking to the same Helper                        | §F19 | p03-hardening-release | 036      | Planned     |
