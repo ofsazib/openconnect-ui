@@ -1,11 +1,11 @@
 //! One connection: the peer check, then frames through `ServerSession` until it closes.
 
 use ocui_core::ipc::{
-    FrameLen, IpcError, Reply, ServerSession, SignatureFailure, Step, TunnelState, decode_request,
+    FrameLen, IpcError, Reply, ServerSession, SignatureFailure, Step, decode_request,
     encode_zeroizing,
 };
 use ocui_core::redact::Zeroizing;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::UnixStream;
 use tokio::sync::broadcast::error::RecvError;
 use tokio::time::timeout;
@@ -100,14 +100,8 @@ pub async fn handle(mut stream: UnixStream, settings: Settings, tunnel: TunnelHa
     }
 }
 
-/// Logs a signature refusal (kind, and status when it has one; never a pid or a path) and sends
-/// `Error{PeerRejected}` within the read timeout.
-async fn reject_signature(
-    stream: &mut UnixStream,
-    failure: SignatureFailure,
-    settings: &Settings,
-    peer_uid: u32,
-) {
+/// Logs a signature refusal (kind, and status when it has one; never a pid or a path).
+fn log_rejection(failure: SignatureFailure, peer_uid: u32) {
     if let Some(status) = failure.status() {
         tracing::warn!(
             event = "peer_rejected",
@@ -124,6 +118,16 @@ async fn reject_signature(
             peer_uid
         );
     }
+}
+
+/// Logs a signature refusal and sends `Error{PeerRejected}` within the read timeout.
+async fn reject_signature(
+    stream: &mut UnixStream,
+    failure: SignatureFailure,
+    settings: &Settings,
+    peer_uid: u32,
+) {
+    log_rejection(failure, peer_uid);
     let reply = Reply::Error {
         code: IpcError::PeerRejected,
     };
@@ -137,14 +141,64 @@ struct Peer {
     binding: PeerBinding,
 }
 
-/// Re-checks a subscribed peer before a write: `true` when it may be written to; otherwise the
-/// refusal is logged and sent and the caller closes the connection.
-async fn subscriber_still_bound(stream: &mut UnixStream, peer: Peer, settings: &Settings) -> bool {
-    match peer.binding.recheck(|| peer_audit_token(&*stream)) {
-        Ok(()) => true,
-        Err(failure) => {
-            reject_signature(stream, failure, settings, peer.uid).await;
-            false
+mod subscriber {
+    //! The write half of a subscribed connection. Its one write, [`Writer::write`], re-checks the
+    //! peer first; the half is a private field here, so `serve_subscriber` (which keeps only the
+    //! read half) has no other way to write.
+
+    use std::time::Duration;
+
+    use ocui_core::ipc::{IpcError, Reply};
+    use tokio::net::unix::OwnedWriteHalf;
+    use tokio::time::timeout;
+
+    use super::{Peer, log_rejection, log_reply, send};
+    use crate::platform::codesign::peer_audit_token;
+
+    /// The only writer of a subscribed connection.
+    pub(super) struct Writer {
+        half: OwnedWriteHalf,
+        peer: Peer,
+        read_timeout: Duration,
+    }
+
+    impl Writer {
+        pub(super) const fn new(half: OwnedWriteHalf, peer: Peer, read_timeout: Duration) -> Self {
+            Self {
+                half,
+                peer,
+                read_timeout,
+            }
+        }
+
+        /// Re-checks the peer ([`super::PeerBinding::recheck`]), then writes `reply` within the
+        /// read timeout and logs it. `false` when `reply` was not written: the re-check refused
+        /// (logged; `Error{PeerRejected}` is written instead), or the write failed or ran past
+        /// the timeout.
+        pub(super) async fn write(&mut self, reply: &Reply) -> bool {
+            let uid = self.peer.uid;
+            if let Err(failure) = self
+                .peer
+                .binding
+                .recheck(|| peer_audit_token(self.half.as_ref()))
+            {
+                log_rejection(failure, uid);
+                let rejected = Reply::Error {
+                    code: IpcError::PeerRejected,
+                };
+                let _ = timeout(self.read_timeout, send(&mut self.half, &rejected)).await;
+                return false;
+            }
+            if matches!(
+                timeout(self.read_timeout, send(&mut self.half, reply)).await,
+                Ok(true)
+            ) {
+                log_reply(uid, reply);
+                true
+            } else {
+                tracing::info!(event = "subscriber_write_failed", peer_uid = uid);
+                false
+            }
         }
     }
 }
@@ -152,7 +206,7 @@ async fn subscriber_still_bound(stream: &mut UnixStream, peer: Peer, settings: &
 /// Reads the body the 4-byte `header` announces (within `settings.read_timeout`) and decodes it;
 /// `None` when the connection closed or timed out mid-frame.
 async fn read_body(
-    stream: &mut UnixStream,
+    stream: &mut (impl AsyncRead + Unpin),
     header: [u8; 4],
     settings: &Settings,
     peer_uid: u32,
@@ -175,26 +229,27 @@ async fn read_body(
 
 /// Serves a subscribed connection: `StateChanged` with the subscription's first state and,
 /// when it is not `Inactive`, `KillSwitchChanged` with its first kill-switch status (task 032),
-/// then one
-/// per published state, one `OtpRequested` per code request (task 018) and one
-/// `KillSwitchChanged` per kill-switch change (task 032), in order, and one
-/// `CookieIssued` per Session cookie the actor queued for
-/// it (task 008). Each write has `settings.read_timeout` as its deadline; a write
-/// past it closes the connection without a reply. A subscriber more than `SUBSCRIBER_QUEUE` events
-/// behind gets `Error { Lagged }` and is closed. Any byte the peer sends starts a frame read
-/// (header rest and body within the read timeout) that goes through `session` (state
-/// `Subscribed`): the reply is its `Error`, then the connection closes. EOF, or the Tunnel actor
-/// stopping, closes it without a reply. The receiver drops on return, freeing the slot. In a
-/// team-id build the peer is re-checked ([`PeerBinding::recheck`]) before each write and before a
-/// frame it sent is handled; a refused re-check sends `Error{PeerRejected}` and closes.
+/// then one per published state, one `OtpRequested` per code request (task 018) and one
+/// `KillSwitchChanged` per kill-switch change (task 032), in order, and one `CookieIssued` per
+/// Session cookie the actor queued for it (task 008). Every write goes through
+/// [`subscriber::Writer::write`]: in a team-id build it re-checks the peer
+/// ([`PeerBinding::recheck`]) first, and a refused re-check writes `Error{PeerRejected}` instead
+/// and closes. Each write has `settings.read_timeout` as its deadline; a write past it closes the
+/// connection without a reply. A subscriber more than `SUBSCRIBER_QUEUE` events behind gets
+/// `Error { Lagged }` and is closed. Any byte the peer sends starts a frame read (header rest and
+/// body within the read timeout) that goes through `session` (state `Subscribed`): the reply is
+/// its `Error`, then the connection closes. EOF, or the Tunnel actor stopping, closes it without a
+/// reply. The receiver drops on return, freeing the slot.
 async fn serve_subscriber(
-    mut stream: UnixStream,
+    stream: UnixStream,
     mut session: ServerSession,
     subscription: Subscription,
     settings: &Settings,
     peer: Peer,
 ) {
     let peer_uid = peer.uid;
+    let (mut reader, half) = stream.into_split();
+    let mut writer = subscriber::Writer::new(half, peer, settings.read_timeout);
     let Subscription {
         first,
         first_kill_switch,
@@ -203,101 +258,67 @@ async fn serve_subscriber(
     } = subscription;
     let mut cookies = Some(cookies);
     tracing::info!(event = "subscribed", peer_uid, state = first.kind());
-    if !subscriber_still_bound(&mut stream, peer, settings).await
-        || !send_event(&mut stream, first, settings, peer_uid).await
-    {
+    if !writer.write(&Reply::StateChanged { state: first }).await {
         return;
     }
     // Task 032: the first kill-switch status follows only when the switch is on (an Agent
     // starts, and restarts after a lost link, at `Inactive`).
     if first_kill_switch != KillSwitchStatus::Inactive
-        && !send_reply(
-            &mut stream,
-            &Reply::KillSwitchChanged {
+        && !writer
+            .write(&Reply::KillSwitchChanged {
                 kill_switch: first_kill_switch,
-            },
-            settings,
-            peer_uid,
-        )
-        .await
+            })
+            .await
     {
         return;
     }
     loop {
         let mut byte = [0u8; 1];
         tokio::select! {
-            event = events.recv() => match event {
-                Ok(StreamEvent::State(state)) => {
-                    if !subscriber_still_bound(&mut stream, peer, settings).await
-                        || !send_event(&mut stream, state, settings, peer_uid).await
-                    {
+            event = events.recv() => {
+                let (reply, close) = match event {
+                    Ok(StreamEvent::State(state)) => (Reply::StateChanged { state }, false),
+                    Ok(StreamEvent::KillSwitch(kill_switch)) => {
+                        (Reply::KillSwitchChanged { kill_switch }, false)
+                    }
+                    Ok(StreamEvent::OtpRequested { profile_id, label }) => {
+                        (Reply::OtpRequested { profile_id, label }, false)
+                    }
+                    Err(RecvError::Lagged(_)) => (Reply::Error { code: IpcError::Lagged }, true),
+                    Err(RecvError::Closed) => {
+                        tracing::info!(event = "subscriber_closed_by_helper", peer_uid);
                         return;
                     }
-                }
-                Ok(StreamEvent::KillSwitch(kill_switch)) => {
-                    let reply = Reply::KillSwitchChanged { kill_switch };
-                    if !send_reply(&mut stream, &reply, settings, peer_uid).await {
-                        return;
-                    }
-                }
-                Ok(StreamEvent::OtpRequested { profile_id, label }) => {
-                    if !subscriber_still_bound(&mut stream, peer, settings).await {
-                        return;
-                    }
-                    let reply = Reply::OtpRequested { profile_id, label };
-                    if !matches!(
-                        timeout(settings.read_timeout, send(&mut stream, &reply)).await,
-                        Ok(true)
-                    ) {
-                        tracing::info!(event = "subscriber_write_failed", peer_uid);
-                        return;
-                    }
-                    log_reply(peer_uid, &reply);
-                }
-                Err(RecvError::Lagged(_)) => {
-                    if !subscriber_still_bound(&mut stream, peer, settings).await {
-                        return;
-                    }
-                    let reply = Reply::Error { code: IpcError::Lagged };
-                    log_reply(peer_uid, &reply);
-                    let _ = timeout(settings.read_timeout, send(&mut stream, &reply)).await;
-                    return;
-                }
-                Err(RecvError::Closed) => {
-                    tracing::info!(event = "subscriber_closed_by_helper", peer_uid);
+                };
+                if !writer.write(&reply).await || close {
                     return;
                 }
             },
             cookie = recv_cookie(&mut cookies) => match cookie {
-                Some(issued) => {
-                    if !subscriber_still_bound(&mut stream, peer, settings).await
-                        || !send_cookie(&mut stream, issued, settings, peer_uid).await
-                    {
+                // The reply, and the cookie in it, is dropped (zeroized) after the write.
+                Some(CookieIssued { profile_id, cookie }) => {
+                    if !writer.write(&Reply::CookieIssued { profile_id, cookie }).await {
                         return;
                     }
                 }
                 None => cookies = None,
             },
-            read = stream.read(&mut byte) => {
+            read = reader.read(&mut byte) => {
                 if let Ok(1) = read {
                     let mut header = [byte[0], 0, 0, 0];
                     if !matches!(
-                        timeout(settings.read_timeout, stream.read_exact(&mut header[1..])).await,
+                        timeout(settings.read_timeout, reader.read_exact(&mut header[1..])).await,
                         Ok(Ok(_))
                     ) {
                         tracing::info!(event = "closed_mid_frame", peer_uid);
                         return;
                     }
-                    let Some(input) = read_body(&mut stream, header, settings, peer_uid).await
+                    let Some(input) = read_body(&mut reader, header, settings, peer_uid).await
                     else {
                         return;
                     };
-                    if !subscriber_still_bound(&mut stream, peer, settings).await {
-                        return;
-                    }
                     if let Step::Reply { reply, .. } = session.handle(input) {
-                        log_reply(peer_uid, &reply);
-                        let _ = timeout(settings.read_timeout, send(&mut stream, &reply)).await;
+                        let _ = writer.write(&reply).await;
                     }
                     return;
                 }
@@ -317,70 +338,8 @@ async fn recv_cookie(
     }
 }
 
-/// Writes one `CookieIssued` within the read timeout; `false` when it was not written. The cookie
-/// is dropped (zeroized) on return, and the frame buffer with it.
-async fn send_cookie(
-    stream: &mut UnixStream,
-    issued: CookieIssued,
-    settings: &Settings,
-    peer_uid: u32,
-) -> bool {
-    let CookieIssued { profile_id, cookie } = issued;
-    let reply = Reply::CookieIssued { profile_id, cookie };
-    if matches!(
-        timeout(settings.read_timeout, send(stream, &reply)).await,
-        Ok(true)
-    ) {
-        tracing::debug!(event = "cookie_sent", peer_uid, profile_id = %profile_id);
-        true
-    } else {
-        tracing::info!(event = "subscriber_write_failed", peer_uid);
-        false
-    }
-}
-
-/// Writes one `StateChanged` within the read timeout; `false` when it was not written.
-async fn send_event(
-    stream: &mut UnixStream,
-    state: TunnelState,
-    settings: &Settings,
-    peer_uid: u32,
-) -> bool {
-    let kind = state.kind();
-    let reply = Reply::StateChanged { state };
-    if matches!(
-        timeout(settings.read_timeout, send(stream, &reply)).await,
-        Ok(true)
-    ) {
-        tracing::debug!(event = "state_sent", peer_uid, state = kind);
-        true
-    } else {
-        tracing::info!(event = "subscriber_write_failed", peer_uid);
-        false
-    }
-}
-
-/// Writes one stream event within the read timeout and logs it; `false` when it was not written.
-async fn send_reply(
-    stream: &mut UnixStream,
-    reply: &Reply,
-    settings: &Settings,
-    peer_uid: u32,
-) -> bool {
-    if matches!(
-        timeout(settings.read_timeout, send(stream, reply)).await,
-        Ok(true)
-    ) {
-        log_reply(peer_uid, reply);
-        true
-    } else {
-        tracing::info!(event = "subscriber_write_failed", peer_uid);
-        false
-    }
-}
-
 /// Writes one reply frame from a buffer zeroized on drop; `false` when it could not be written.
-async fn send(stream: &mut UnixStream, reply: &Reply) -> bool {
+async fn send(stream: &mut (impl AsyncWrite + Unpin), reply: &Reply) -> bool {
     let Ok(frame) = encode_zeroizing(reply) else {
         tracing::error!(event = "encode_failed");
         return false;

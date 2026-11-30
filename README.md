@@ -143,16 +143,21 @@ with right-click → Open.
 `[workspace.metadata.app] team-id` in `Cargo.toml` is the Developer ID team (10 characters, A-Z
 and 0-9). A Helper built with it set checks each peer at accept: the process its audit token
 names must be signed by that team as the app (`<bundle id>`) or the `ocui` CLI (`<bundle id>.cli`).
-After updating to such a Helper, an older unsigned or ad-hoc signed Agent is refused. Each frame
-is then handled, and each event written, only while the socket's audit token is still the checked
-one; another process that uses the same socket (a forked holder), or the peer after an exec, gets
-`PeerRejected`. Not covered (task 030 Known limit 10): a peer that execs an allowed binary after
-connecting but before the Helper reads its token at accept is checked as that binary, and the
-frames it queued before the exec are served; another holder's frame followed by the checked
-process's own socket use before the Helper's next token read is not seen; a holder that only
-reads can read what the Helper writes before that next token read. Follow-up task 030.01
-(the Helper speaks first, with a nonce) closes this and must land before the first release with a
-team id. A release needs it set (`check-release.sh` refuses a
+After updating to such a Helper, an older unsigned or ad-hoc signed Agent is refused. After that
+check the Helper cannot tell which process on the client side sends or reads a frame: the audit
+token names the socket's last user. It reads the token again before each frame it handles and each
+event it writes, and refuses (`PeerRejected`) when it changed: that catches the peer after an exec
+and another process (a forked holder of the socket) that writes or reads with the usual
+write/send/recv calls. Not covered (task 030 Known limit 10): a peer that execs an allowed binary
+after connecting but before the Helper reads its token at accept is checked as that binary, and
+the frames it queued before the exec are served; a holder that writes with `sendfile(2)` is never
+the last user, so its frames are served; another holder's frame followed by the checked process's
+own socket use before the Helper's next token read is not seen; a holder that only reads (waiting
+with `select` or `poll`) reads everything written since its last use of the socket, Session
+cookies included. Follow-up task 030.01 (a redesign: the identity is not taken from the socket's
+last user, the Helper speaks first with a nonce, and the `sendfile` writer and the `select`/`poll`
+reader are in its scope) must land before any release with a team id; until then none of these
+cases is closed. A release needs it set (`check-release.sh` refuses a
 Helper built without it); an ad-hoc build needs it empty. Keep it empty for development (the
 Helper then logs `signature check disabled: dev build` and checks the uid only).
 

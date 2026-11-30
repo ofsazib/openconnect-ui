@@ -1,8 +1,10 @@
 //! Task 030 fix round 2: the peer binding. The audit token is read at accept, before the permit
 //! wait (T41); the verified token is re-read before each frame is handled and each subscriber
-//! write, and only the same 8 words pass (T42–T47). Real peers are `/usr/bin/perl` scripts
-//! (Apple-signed, `com.apple.perl`); Apple's `/bin/sleep` and `/bin/cat` stand in for the signed
-//! Agent, with a test-defined requirement they meet.
+//! write, and only the same 8 words pass (T42–T47). T48 and T49 pin what passes today (Known
+//! limit 10): a `sendfile(2)` writer and a `select` reader are never the socket's last user.
+//! Real peers are `/usr/bin/perl` scripts (Apple-signed, `com.apple.perl`) and a compiled C
+//! holder (T48); Apple's `/bin/sleep` and `/bin/cat` stand in for the signed Agent, with a
+//! test-defined requirement they meet.
 
 use std::io::{BufRead, BufReader, Write};
 use std::process::ChildStdin;
@@ -311,8 +313,10 @@ async fn exec_after_a_passed_check_is_peer_rejected() {
 
 /// A perl peer P that connects, sends `p_frames` (hex, `-` for none) and prints each of
 /// `p_replies` replies (`P <hex>`), then forks K holding the same socket. K prints `F <pid>`,
-/// waits for a line on stdin, sends `k_frames` (`-` for none), prints `R`, then reads one reply
-/// (`K <hex>` or `K EOF`). P then sleeps.
+/// waits for a line on stdin, sends `k_frames` (`-` for none), prints `R`, then reads: in
+/// [`KRead::Recv`] one reply with blocking `sysread`s (`K <hex>` or `K EOF`); in
+/// [`KRead::Select`] it waits with `select` until the socket is readable, waits 0.5 s more, then
+/// reads everything buffered in one `sysread` (`K <hex>`). P then sleeps.
 struct Holder {
     child: Child,
     stdin: ChildStdin,
@@ -322,8 +326,18 @@ struct Holder {
 
 impl Holder {
     fn spawn(socket: &Path, p_frames: &str, p_replies: usize, k_frames: &str) -> Self {
-        const SCRIPT: &str = r"use Socket; use IO::Handle; STDOUT->autoflush(1); $SIG{PIPE} = 'IGNORE';
-my ($path, $pfr, $pn, $kfr) = @ARGV;
+        Self::spawn_reading(socket, p_frames, p_replies, k_frames, KRead::Recv)
+    }
+
+    fn spawn_reading(
+        socket: &Path,
+        p_frames: &str,
+        p_replies: usize,
+        k_frames: &str,
+        k_read: KRead,
+    ) -> Self {
+        const SCRIPT: &str = r"use Socket; use IO::Handle; use IO::Select; STDOUT->autoflush(1); $SIG{PIPE} = 'IGNORE';
+my ($path, $pfr, $pn, $kfr, $kread) = @ARGV;
 socket(S, PF_UNIX, SOCK_STREAM, 0) or die;
 connect(S, pack_sockaddr_un($path)) or die;
 sub reply { my ($h, $b, $t) = ('', '', '');
@@ -337,18 +351,31 @@ my $k = fork(); die unless defined $k;
 if ($k == 0) {
   print qq(F $$\n); my $go = <STDIN>;
   syswrite(S, pack('H*', $kfr)) if $kfr ne '-';
-  print qq(R\n); print 'K ', reply(), qq(\n); exit 0; }
+  print qq(R\n);
+  if ($kread eq 'select') {
+    IO::Select->new(\*S)->can_read(10); select(undef, undef, undef, 0.5);
+    my $b = ''; sysread(S, $b, 65536); print 'K ', unpack('H*', $b), qq(\n); exit 0; }
+  print 'K ', reply(), qq(\n); exit 0; }
 sleep 30;
 ";
-        let mut child = Command::new("/usr/bin/perl")
+        let child = Command::new("/usr/bin/perl")
             .args(["-e", SCRIPT])
             .arg(socket)
             .args([p_frames, &p_replies.to_string(), k_frames])
+            .arg(match k_read {
+                KRead::Recv => "recv",
+                KRead::Select => "select",
+            })
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .spawn()
             .unwrap();
+        Self::attach(child)
+    }
+
+    /// Reads `child`'s stdout lines (it must print `F <pid>` for its holder) and keeps its stdin.
+    fn attach(mut child: Child) -> Self {
         let stdin = child.stdin.take().unwrap();
         let stdout = child.stdout.take().unwrap();
         let (tx, lines) = mpsc::channel();
@@ -424,9 +451,19 @@ enum KShape {
     SubscribedFrame,
 }
 
+/// How K reads.
+#[derive(Debug, Clone, Copy)]
+enum KRead {
+    /// Blocking `sysread`s: the read makes K the socket's last user.
+    Recv,
+    /// `select` first, then one `sysread`: waiting does not make K the last user.
+    Select,
+}
+
 /// T46 (security F1 fork-holder, permanent): the verifier accepts P (a stand-in for a passed
-/// check). Every frame K sends on P's socket is refused with `PeerRejected` (logged
-/// `peer_changed`) and never handled; P alone is served (control).
+/// check). Each frame K sends with `write` on P's socket is refused with `PeerRejected` (logged
+/// `peer_changed`) and never handled; P alone is served (control). A frame K sends with
+/// `sendfile` is served (T48, Known limit 10).
 #[tokio::test]
 async fn frames_from_another_holder_are_peer_rejected() {
     for shape in [
@@ -542,4 +579,149 @@ async fn events_are_not_written_once_another_holder_used_the_socket() {
     peer.stop();
     drop(other);
     other_task.await.unwrap();
+}
+
+/// All frames in one hex-encoded read.
+fn replies_of_hex(text: &str) -> Vec<Reply> {
+    let bytes: Vec<u8> = (0..text.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&text[i..i + 2], 16).unwrap())
+        .collect();
+    let mut rest = &bytes[..];
+    let mut out = Vec::new();
+    while rest.len() >= 4 {
+        let len = usize::try_from(u32::from_be_bytes(rest[..4].try_into().unwrap())).unwrap();
+        assert!(rest.len() >= 4 + len, "a whole frame");
+        out.push(decode_reply(&rest[4..4 + len]).unwrap());
+        rest = &rest[4 + len..];
+    }
+    assert!(rest.is_empty(), "whole frames only");
+    out
+}
+
+/// A C peer: P connects and forks K, then never uses the socket. K prints `F <pid>`, waits for a
+/// line on stdin, writes the file `frames` to the socket with `sendfile(2)`, prints `S <bytes>`
+/// and sleeps.
+fn sendfile_holder(socket: &Path, frames: &Path, bins: &Path) -> Holder {
+    let src = bins.join("sendfile_holder.c");
+    std::fs::write(
+        &src,
+        r#"#include <fcntl.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <sys/types.h>
+#include <sys/uio.h>
+#include <sys/un.h>
+#include <unistd.h>
+int main(int argc, char **argv) {
+    struct sockaddr_un a; memset(&a, 0, sizeof a); a.sun_family = AF_UNIX;
+    strncpy(a.sun_path, argv[1], sizeof a.sun_path - 1);
+    int s = socket(AF_UNIX, SOCK_STREAM, 0);
+    if (connect(s, (struct sockaddr *)&a, sizeof a) != 0) return 3;
+    if (fork() != 0) { sleep(30); return 0; }
+    printf("F %d\n", getpid()); fflush(stdout);
+    char line[16]; if (!fgets(line, sizeof line, stdin)) return 4;
+    int f = open(argv[2], O_RDONLY); off_t len = 0;
+    if (f < 0 || sendfile(f, s, 0, &len, NULL, 0) != 0) return 5;
+    printf("S %lld\n", (long long)len); fflush(stdout);
+    sleep(30); return 0;
+}
+"#,
+    )
+    .unwrap();
+    let bin = bins.join("sendfile_holder");
+    let st = Command::new("cc")
+        .arg(&src)
+        .arg("-o")
+        .arg(&bin)
+        .status()
+        .unwrap();
+    assert!(st.success(), "cc failed");
+    let child = Command::new(&bin)
+        .arg(socket)
+        .arg(frames)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    Holder::attach(child)
+}
+
+/// T48 (review r2 security F1, Known limit 10 pinned): a holder K that writes with `sendfile(2)`
+/// does not become the socket's last user, so its `Hello` + `Ping` pass the re-check and are
+/// served (`pong` logged, no `peer_changed`) while P never touches the socket. This pins today's
+/// behaviour; follow-up 030.01 must flip it.
+#[tokio::test]
+async fn known_limit_sendfile_holder_frames_are_served() {
+    let logs = capture_logs();
+    let fake = Fake::new(Ok(()));
+    let rig = rig(enforced(fake.clone(), WAIT), me());
+    let bins = tempfile::tempdir().unwrap();
+    let frames_file = bins.path().join("frames");
+    let mut bytes = encode(&hello()).unwrap();
+    bytes.extend(encode(&Request::Ping {}).unwrap());
+    std::fs::write(&frames_file, &bytes).unwrap();
+    let mut peer = sendfile_holder(&rig.path, &frames_file, bins.path());
+    let task = rig.serve_one().await;
+    fake.gate.wait_calls(1).await;
+    assert!(peer.line().await.starts_with("F "));
+    peer.go();
+    assert_eq!(peer.line().await, format!("S {}", bytes.len()));
+    let deadline = std::time::Instant::now() + WAIT;
+    while !logs.text().contains("event=\"pong\"") {
+        assert!(std::time::Instant::now() < deadline, "{}", logs.text());
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let text = logs.text();
+    assert!(text.contains("hello_accepted"), "{text}");
+    assert!(!text.contains("peer_changed"), "{text}");
+    peer.stop();
+    task.await.unwrap();
+}
+
+/// T49 (review r2 normal F1, Known limit 10 pinned): P subscribed; K waits with `select` (which
+/// does not make it the socket's last user), then reads: it gets the events written meanwhile,
+/// never `PeerRejected`. This pins today's behaviour; follow-up 030.01 must flip it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn known_limit_select_reader_gets_the_events() {
+    let fake = Fake::new(Ok(()));
+    let rig = rig(enforced(fake.clone(), WAIT), me());
+    let mut peer = Holder::spawn_reading(
+        &rig.path,
+        &frames(&[hello(), Request::Subscribe {}]),
+        2,
+        "-",
+        KRead::Select,
+    );
+    let task = rig.serve_one().await;
+    assert!(matches!(peer.reply("P").await, Some(Reply::Hello { .. })));
+    assert!(matches!(
+        peer.reply("P").await,
+        Some(Reply::StateChanged { .. })
+    ));
+    assert!(peer.line().await.starts_with("F "));
+    peer.go();
+    assert_eq!(peer.line().await, "R");
+    // Publish an event: a `Connect` from another peer.
+    let mut other = rig.client().await;
+    let other_task = rig.serve_one().await;
+    send(&mut other, &hello()).await;
+    assert!(matches!(
+        read_reply(&mut other).await,
+        Some(Reply::Hello { .. })
+    ));
+    send_body(&mut other, &connect_body()).await;
+    assert!(read_reply(&mut other).await.is_some());
+    let line = peer.line().await;
+    let got = replies_of_hex(line.strip_prefix("K ").unwrap());
+    assert!(!got.is_empty(), "{line}");
+    for reply in &got {
+        assert!(matches!(reply, Reply::StateChanged { .. }), "{got:?}");
+    }
+    peer.stop();
+    drop(other);
+    other_task.await.unwrap();
+    task.abort();
 }

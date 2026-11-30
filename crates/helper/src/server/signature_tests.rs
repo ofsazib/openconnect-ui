@@ -256,7 +256,9 @@ fn connect_body() -> String {
         "auth_group": "Staff",
         "reconnect_timeout_secs": 60,
         "routing": {"mode": "server", "include": [], "extra": []},
-        "dns": {"mode": "server", "servers": [], "search_domains": []}
+        "dns": {"mode": "server", "servers": [], "search_domains": []},
+        "kill_switch": false,
+        "allow_lan": false
     });
     format!(r#"{{"type":"Connect","profile":{profile},"secret":{{"Password":"PLANTED-pw-030"}}}}"#)
 }
