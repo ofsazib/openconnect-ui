@@ -21,6 +21,7 @@ fn entry(i: &str, name: &str) -> ProfileEntry {
     ProfileEntry {
         id: id(i),
         name: ProfileName::try_from(name).unwrap(),
+        auth: crate::profile::Auth::Password,
     }
 }
 
@@ -1445,4 +1446,124 @@ fn awaiting_trust_and_trust_busy() {
         m.view(t0).item(MenuId::Profile(id(P1))).map(|i| i.0),
         Some(false)
     );
+}
+
+fn sso_entry(i: &str, name: &str) -> ProfileEntry {
+    ProfileEntry {
+        auth: crate::profile::Auth::Sso,
+        ..entry(i, name)
+    }
+}
+
+/// An SSO model, idle, with its sign-in started for a click of `Work`.
+fn signing_in() -> (UiModel, Instant, ClickId) {
+    let (mut m, t) = model(vec![sso_entry(P1, "Work"), entry(P2, "Home")]);
+    m.on_state(TunnelState::Idle {}, t, WALL);
+    let (_, c) = connect_of(&m.on_click(MenuId::Profile(id(P1)), t));
+    m.on_sign_in_started(c);
+    (m, t, c)
+}
+
+/// T30 (§4c): the sign-in status, the `Cancel sign-in` item and the end of each outcome; the
+/// sign-in row wins over every link state.
+#[test]
+fn sign_in_status_and_cancel_item() {
+    let (mut m, t, c) = signing_in();
+    let v = m.view(t);
+    assert_eq!(v.status, "Signing in to Work in your browser…");
+    assert_eq!(v.icon, IconKind::Connecting);
+    assert_eq!(
+        v.item(MenuId::CancelSignIn),
+        Some((true, false, "Cancel sign-in"))
+    );
+    for p in [P1, P2] {
+        assert_eq!(
+            v.item(MenuId::Profile(id(p))).map(|i| i.0),
+            Some(false),
+            "{p}"
+        );
+    }
+    assert_eq!(m.signing_in(), Some(id(P1)));
+    assert_eq!(
+        m.on_click(MenuId::CancelSignIn, t),
+        vec![Effect::CancelSignIn(c)]
+    );
+    // The sign-in row wins over a Helper outage.
+    m.on_helper_down();
+    assert_eq!(m.view(t).status, "Signing in to Work in your browser…");
+    m.on_state(TunnelState::Idle {}, t, WALL);
+    assert_eq!(
+        m.on_connect_outcome(c, ConnectOutcome::SignInCancelled),
+        vec![]
+    );
+    let v = m.view(t);
+    assert_eq!(v.status, "Disconnected");
+    assert_eq!(v.item(MenuId::CancelSignIn), None);
+    assert_eq!(m.signing_in(), None);
+    assert_eq!(m.on_click(MenuId::CancelSignIn, t), vec![]);
+    for (notice, text) in [
+        (Notice::SignInFailed, "Error: sign-in failed"),
+        (Notice::SignInTimedOut, "Error: sign-in timed out"),
+    ] {
+        let (mut m, t, c) = signing_in();
+        m.on_connect_outcome(c, ConnectOutcome::Notice(notice));
+        let v = m.view(t);
+        assert_eq!((v.status.as_str(), v.icon), (text, IconKind::Error));
+        assert_eq!(v.item(MenuId::CancelSignIn), None);
+    }
+    // A sign-in ending in `Sent` leaves the status to the Tunnel states.
+    let (mut m, t, c) = signing_in();
+    m.on_connect_outcome(c, ConnectOutcome::Sent);
+    m.on_state(connecting(P1), t, WALL);
+    assert_eq!(m.view(t).status, "Connecting to Work…");
+}
+
+/// T30: `Cancel sign-in` is disabled while a Quit waits (no click is taken then).
+#[test]
+fn cancel_sign_in_disabled_while_quit_waits() {
+    let (mut m, t, _c) = signing_in();
+    m.quitting = Some(t + QUIT_WAIT);
+    assert_eq!(
+        m.view(t).item(MenuId::CancelSignIn),
+        Some((false, false, "Cancel sign-in"))
+    );
+    assert_eq!(m.on_click(MenuId::CancelSignIn, t), vec![]);
+}
+
+/// T31 (§8): a second click while signing in does nothing.
+#[test]
+fn second_click_while_signing_in_does_nothing() {
+    let (mut m, t, _c) = signing_in();
+    assert_eq!(m.on_click(MenuId::Profile(id(P1)), t), vec![]);
+    assert_eq!(m.on_click(MenuId::Profile(id(P2)), t), vec![]);
+}
+
+/// T32: a `SignInStarted` of another click, or with no pending Connect, changes nothing.
+#[test]
+fn sign_in_started_of_another_click_is_ignored() {
+    let (mut m, t) = model(vec![sso_entry(P1, "Work")]);
+    m.on_state(TunnelState::Idle {}, t, WALL);
+    m.on_sign_in_started(ClickId::for_test(99));
+    assert_eq!(m.signing_in(), None);
+    let (_, c) = connect_of(&m.on_click(MenuId::Profile(id(P1)), t));
+    m.on_sign_in_started(ClickId::for_test(99));
+    assert_eq!(m.signing_in(), None);
+    assert_eq!(m.view(t).item(MenuId::CancelSignIn), None);
+    m.on_sign_in_started(c);
+    assert_eq!(m.signing_in(), Some(id(P1)));
+}
+
+/// T33b: the `cancel_sign_in` id both ways; look-alikes refused.
+#[test]
+fn cancel_sign_in_menu_id() {
+    assert_eq!(MenuId::parse("cancel_sign_in"), Some(MenuId::CancelSignIn));
+    assert_eq!(MenuId::CancelSignIn.to_string(), "cancel_sign_in");
+    for bad in [
+        "cancel_sign_in ",
+        "Cancel_sign_in",
+        "cancel-sign-in",
+        "cancel_sign_in:x",
+    ] {
+        assert_eq!(MenuId::parse(bad), None, "{bad}");
+    }
 }

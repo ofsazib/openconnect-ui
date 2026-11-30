@@ -195,6 +195,8 @@ fn valid_connect_through_the_socket() {
         r.env_without_coverage(),
         [
             "LC_ALL=C",
+            "OCUI_DNS_MODE=server",
+            "OCUI_ROUTING_MODE=server",
             "PATH=/usr/bin:/bin:/usr/sbin:/sbin",
             "STDBUF1=L"
         ]
@@ -208,7 +210,7 @@ fn valid_connect_through_the_socket() {
             "--passwd-on-stdin",
             "--printcookie",
             "--reconnect-timeout=60",
-            "--script=/Library/PrivilegedHelperTools/dev.ofsazib.openconnect-ui.vpnc-script",
+            "--script=/Library/PrivilegedHelperTools/dev.ofsazib.openconnect-ui.vpnc-wrapper",
             "--",
             "https://vpn.example.com",
         ]
@@ -216,6 +218,97 @@ fn valid_connect_through_the_socket() {
     assert!(r.argv.iter().all(|a| !a.to_string_lossy().contains(PW)));
     assert!(matches!(status(&mut s), TunnelState::Connecting { .. }));
     stop(helper, &fake);
+}
+
+/// T17 (task 025, AC3, AC4) and T16 (task 026, AC2, §9b 006's child-env test): for each of the
+/// 3 × 3 (routing, dns) combinations the child's environment is exactly the three fixed
+/// variables plus the Profile's routing and DNS `OCUI_*` (IPv6 expanded), and `--script=` is the
+/// wrapper.
+#[test]
+fn child_env_is_fixed_plus_profile() {
+    let routings: [(serde_json::Value, &[&str]); 3] = [
+        (
+            json!({"mode": "server", "include": [], "extra": []}),
+            &["OCUI_ROUTING_MODE=server"],
+        ),
+        (
+            json!({"mode": "server", "include": [], "extra": ["172.16.0.0/12"]}),
+            &["OCUI_EXTRA_0=172.16.0.0/12", "OCUI_ROUTING_MODE=server"],
+        ),
+        (
+            json!({"mode": "only", "include": ["10.0.0.0/8", "2001:db8::/32"], "extra": ["192.168.1.0/24"]}),
+            &[
+                "OCUI_EXTRA_0=192.168.1.0/24",
+                "OCUI_INCLUDE_0=10.0.0.0/8",
+                "OCUI_INCLUDE_1=2001:0db8:0000:0000:0000:0000:0000:0000/32",
+                "OCUI_ROUTING_MODE=only",
+            ],
+        ),
+    ];
+    let dnses: [(serde_json::Value, &[&str]); 3] = [
+        (
+            json!({"mode": "server", "servers": [], "search_domains": []}),
+            &["OCUI_DNS_MODE=server"],
+        ),
+        (
+            json!({"mode": "custom", "servers": ["9.9.9.9"], "search_domains": []}),
+            &["OCUI_DNS_0=9.9.9.9", "OCUI_DNS_MODE=custom"],
+        ),
+        (
+            json!({"mode": "custom", "servers": ["9.9.9.9", "2620:fe::fe"], "search_domains": ["corp.example", "Eng.Corp.Example"]}),
+            &[
+                "OCUI_DNS_0=9.9.9.9",
+                "OCUI_DNS_1=2620:00fe:0000:0000:0000:0000:0000:00fe",
+                "OCUI_DNS_MODE=custom",
+                "OCUI_SEARCH_0=corp.example",
+                "OCUI_SEARCH_1=eng.corp.example",
+            ],
+        ),
+    ];
+    for (routing, r_vars) in &routings {
+        for (dns, d_vars) in &dnses {
+            let fake = FakeDir::new(&[]);
+            let helper = Helper::start_with_pins(&fake.pins(), &[]);
+            let mut p = common::profile_json();
+            p["routing"] = routing.clone();
+            p["dns"] = dns.clone();
+            let mut s = helper.session();
+            assert_eq!(
+                call(&mut s, &connect_with(&p, &json!({ "Password": PW }))),
+                Some(connecting()),
+                "{routing} {dns}"
+            );
+            let pid = fake.wait_for("ready");
+            let r = fake.record(pid);
+            let mut want: Vec<std::ffi::OsString> = [
+                "LC_ALL=C",
+                "PATH=/usr/bin:/bin:/usr/sbin:/sbin",
+                "STDBUF1=L",
+            ]
+            .iter()
+            .chain(r_vars.iter())
+            .chain(d_vars.iter())
+            .map(std::ffi::OsString::from)
+            .collect();
+            want.sort();
+            let mut got = r.env_without_coverage();
+            got.sort();
+            assert_eq!(got, want, "{routing} {dns}");
+            let scripts: Vec<_> = r
+                .argv
+                .iter()
+                .filter(|a| a.to_string_lossy().starts_with("--script="))
+                .collect();
+            assert_eq!(
+                scripts,
+                [&std::ffi::OsString::from(
+                    "--script=/Library/PrivilegedHelperTools/dev.ofsazib.openconnect-ui.vpnc-wrapper"
+                )],
+                "{routing} {dns}"
+            );
+            stop(helper, &fake);
+        }
+    }
 }
 
 /// T8 (task 005.01): a `--version` that takes 7 s (past the 5 s production deadline) still
@@ -431,6 +524,8 @@ fn connect_frame_at_64k_is_accepted() {
         "auth_group": "g".repeat(128),
         "reconnect_timeout_secs": 3600,
         "server_fingerprint": format!("pin-sha256:{}A=", &"abcdefghij".repeat(5)[..42]),
+        "routing": {"mode": "server", "include": [], "extra": []},
+        "dns": {"mode": "server", "servers": [], "search_domains": []},
     });
     let mut body = connect_with(&profile, &json!({ "Password": "p".repeat(1024) })).into_bytes();
     assert!(body.len() < max);

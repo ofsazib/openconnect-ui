@@ -13,6 +13,12 @@
 #[path = "support/fake_helper.rs"]
 #[allow(dead_code, reason = "this binary uses a part of the fake Helper")]
 mod fake_helper;
+#[path = "support/launcher.rs"]
+#[allow(
+    dead_code,
+    reason = "the support module is shared with reconnect_flow, which uses the rest"
+)]
+mod launcher;
 #[path = "support/notifier.rs"]
 #[allow(dead_code, reason = "this binary uses a part of the fake notifier")]
 mod notifier;
@@ -154,6 +160,8 @@ struct H {
     clock: Arc<FakeClock>,
     work: ProfileId,
     home: ProfileId,
+    /// An SSO Profile (task 020).
+    corp: ProfileId,
     handled: Vec<String>,
     notifier: notifier::RecordingNotifier,
 }
@@ -163,6 +171,17 @@ fn harness() -> H {
     let mut repo = TempRepo::new();
     let work = repo.seed_with("Work", "alice", "vpn.example.com", Some(PIN));
     let home = repo.seed_with("Home", "bob", "home.example.com", Some(PIN));
+    let corp = repo
+        .store
+        .add(&ocui_core::profile::ProfileInput {
+            name: "Corp".into(),
+            server_url: "corp.example.com".into(),
+            username: "carol".into(),
+            server_fingerprint: Some(PIN.into()),
+            auth: Some("sso".into()),
+            ..ocui_core::profile::ProfileInput::default()
+        })
+        .unwrap();
     let profiles = repo.store.list().to_vec();
     let creds = Recording::new();
     let (tx, rx) = mpsc::channel();
@@ -190,6 +209,8 @@ fn harness() -> H {
         suspend_wait: Duration::from_secs(10),
         notifier: notifier.boxed(),
         totp_clock: clock.clone(),
+        launcher: launcher::FakeLauncher::new(),
+        sso_deadline: Duration::from_secs(300),
     })
     .unwrap();
     let mut h = H {
@@ -200,6 +221,7 @@ fn harness() -> H {
         clock,
         work,
         home,
+        corp,
         handled: Vec::new(),
         notifier,
     };
@@ -683,4 +705,53 @@ fn helper_down_while_waiting_sends_nothing() {
     assert_eq!(h.provided(), Vec::<String>::new());
     assert!(h.view().is_none());
     h.shutdown();
+}
+
+/// T50 (task 020, D15, G4 widened): the automatic answer runs only for a Profile listed with
+/// `Password`; an SSO Profile (or an id not listed) gets 018's dialog at once, with no Keychain
+/// read of its TOTP secret and no code sent, even with a TOTP item stored for it.
+#[test]
+fn sso_profile_never_answers_automatically() {
+    // Password: the automatic answer (019).
+    let mut h = harness();
+    let w = h.work;
+    h.store_totp(w, SHA1_KEY);
+    h.clock.at(&[1_234_567_890_000]);
+    h.fake
+        .script(Script::Reply(Reply::Connecting { profile_id: w }));
+    h.request(w);
+    assert_eq!(h.done(), TotpOutcome::Sent);
+    assert_eq!(h.provided(), [provide("005924")]);
+    h.shutdown();
+    // SSO, and an id not in the list: the dialog, no TOTP read.
+    let stranger = ProfileId::parse("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa9").unwrap();
+    for (row, sso) in [("sso", true), ("not listed", false)] {
+        let mut h = harness();
+        let p = if sso { h.corp } else { stranger };
+        h.store_totp(p, SHA1_KEY);
+        let _ = h.creds.take_log();
+        h.request(p);
+        if sso {
+            let v = h.view().expect("the dialog opens at once");
+            assert_eq!(v.title, "Code for Corp", "{row}");
+        }
+        // Anything the controller spawned would have sent its `TotpDone` by now: give it time,
+        // then check nothing arrived.
+        std::thread::sleep(Duration::from_millis(200));
+        while let Ok(msg) = h.rx.try_recv() {
+            assert!(!matches!(msg, UiMsg::TotpDone { .. }), "{row}: {msg:?}");
+            h.handle(msg);
+        }
+        assert!(
+            !h.handled.iter().any(|m| m.starts_with("TotpDone")),
+            "{row}"
+        );
+        let log = h.creds.take_log();
+        assert!(
+            !log.iter().any(|c| c.starts_with("get_totp")),
+            "{row}: {log:?}"
+        );
+        assert_eq!(h.provided(), Vec::<String>::new(), "{row}");
+        h.shutdown();
+    }
 }

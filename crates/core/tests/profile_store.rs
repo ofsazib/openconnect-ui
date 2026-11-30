@@ -223,9 +223,86 @@ fn bad_files() -> Vec<(&'static str, String, LoadError)> {
             LoadError::Syntax { line: Some(2) },
         ),
         (
-            "schema 2",
-            valid_text().replace("schema_version = 1", "schema_version = 2"),
+            // Task 026: 4 is now read; 5 is the first unsupported version.
+            "schema 5",
+            valid_text().replace("schema_version = 1", "schema_version = 5"),
             LoadError::UnsupportedSchemaVersion { line: 1 },
+        ),
+        (
+            "schema 0",
+            valid_text().replace("schema_version = 1", "schema_version = 0"),
+            LoadError::UnsupportedSchemaVersion { line: 1 },
+        ),
+        (
+            // Guard 3 (task 020): a failing v1 migration (`auth` is not a v1 key).
+            "v1 with auth",
+            format!("{}auth = \"sso\"\n", valid_text()),
+            LoadError::UnknownKey {
+                line: 8,
+                key: Some("auth".into()),
+            },
+        ),
+        (
+            // T8 (task 025): a failing v2 migration (`routing` is not a v2 key).
+            "v2 with routing",
+            format!(
+                "{}routing = {{ mode = \"server\" }}\n",
+                valid_text().replace("schema_version = 1", "schema_version = 2")
+            ),
+            LoadError::UnknownKey {
+                line: 8,
+                key: Some("routing".into()),
+            },
+        ),
+        (
+            // T8 (task 026): a failing v3 migration (`dns` is not a v3 key).
+            "v3 with dns",
+            format!(
+                "{}dns = {{ mode = \"server\" }}\n",
+                valid_text().replace("schema_version = 1", "schema_version = 3")
+            ),
+            LoadError::UnknownKey {
+                line: 8,
+                key: Some("dns".into()),
+            },
+        ),
+        (
+            // T8 (task 026): a v4 Profile with a refused DNS server.
+            "v4 with a refused server",
+            format!(
+                "{}dns = {{ mode = \"custom\", servers = [\"127.0.0.1\"] }}\n",
+                valid_text().replace("schema_version = 1", "schema_version = 4")
+            ),
+            LoadError::Invalid {
+                line: 8,
+                id: Some(ProfileId::parse(ID).unwrap()),
+                field: ocui_core::profile::Field::DnsServers,
+                reason: ocui_core::profile::Reason::Reserved,
+            },
+        ),
+        (
+            // T8 (task 025): a v3 Profile with a refused route.
+            "v3 with a refused route",
+            format!(
+                "{}routing = {{ extra = [\"127.0.0.0/8\"] }}\n",
+                valid_text().replace("schema_version = 1", "schema_version = 3")
+            ),
+            LoadError::Invalid {
+                line: 8,
+                id: Some(ProfileId::parse(ID).unwrap()),
+                field: ocui_core::profile::Field::RoutingExtra,
+                reason: ocui_core::profile::Reason::Reserved,
+            },
+        ),
+        (
+            "v1 with a bad server",
+            valid_text().replace("https://markerhost.example", "http://markerhost.example"),
+            LoadError::Invalid {
+                line: 6,
+                id: Some(ProfileId::parse(ID).unwrap()),
+                field: ocui_core::profile::Field::ServerUrl,
+                reason: ocui_core::profile::Reason::Scheme,
+            },
         ),
         (
             "unknown key",
@@ -283,7 +360,7 @@ fn reload_failure_keeps_file_and_turns_read_only() {
     let dir = private_dir();
     let mut store = ProfileStore::open(dir.path());
     store.add(&input("Work")).unwrap();
-    let bad = "schema_version = 2\n";
+    let bad = "schema_version = 5\n";
     fs::write(dir.path().join(FILE_NAME), bad).unwrap();
     assert_eq!(
         store.reload(),
@@ -297,12 +374,14 @@ fn reload_failure_keeps_file_and_turns_read_only() {
 fn oversize_file_is_refused_before_parse() {
     let dir = private_dir();
     let path = dir.path().join(FILE_NAME);
-    fs::write(&path, vec![b'['; 2 * 1024 * 1024]).unwrap();
+    // T10 (task 026): the cap is `MAX_FILE_BYTES` (2 MiB); one byte past it is refused.
+    let cap = usize::try_from(ocui_core::profile::MAX_FILE_BYTES).unwrap();
+    fs::write(&path, vec![b'['; cap + 1]).unwrap();
     let store = ProfileStore::open(dir.path());
     assert_eq!(store.load_error(), Some(&LoadError::TooLarge));
     let mut exact = valid_text().into_bytes();
     exact.push(b'#');
-    exact.resize(1_048_576, b'x');
+    exact.resize(cap, b'x');
     fs::write(&path, &exact).unwrap();
     assert_eq!(ProfileStore::open(dir.path()).list().len(), 1);
     exact.push(b'x');
@@ -453,4 +532,131 @@ fn store_errors_carry_no_values() {
             assert!(!text.contains(m), "{text}");
         }
     }
+}
+
+/// T1 (task 020), T5 (task 025), T8 (task 026): a v1 file loads with no write, and the next save
+/// writes v4 with `auth = "password"`, the default routing and the default DNS on every Profile.
+#[test]
+fn v1_file_is_saved_back_as_v4() {
+    let dir = private_dir();
+    let text = format!(
+        "{}\n[[profile]]\nid = \"6a7b8c9d-0e1f-4a2b-9c3d-4e5f6a7b8c9d\"\nname = \"Home\"\nserver_url = \"https://home.example\"\nusername = \"u\"\n",
+        valid_text()
+    );
+    fs::write(dir.path().join(FILE_NAME), &text).unwrap();
+    let mut store = ProfileStore::open(dir.path());
+    assert!(store.load_error().is_none());
+    assert_eq!(store.list().len(), 2);
+    assert_eq!(file(dir.path()), text.as_bytes(), "load never writes");
+    let id = ProfileId::parse(ID).unwrap();
+    let mut changed = store.get(id).unwrap().fields().to_input();
+    changed.name = "Work 2".into();
+    store.update(id, &changed).unwrap();
+    let saved = String::from_utf8(file(dir.path())).unwrap();
+    assert!(saved.starts_with("schema_version = 4\n"), "{saved}");
+    assert_eq!(saved.matches("auth = \"password\"").count(), 2, "{saved}");
+    assert_eq!(saved.matches(DEFAULT_ROUTING).count(), 2, "{saved}");
+    assert_eq!(saved.matches(DEFAULT_DNS).count(), 2, "{saved}");
+    assert_eq!(ProfileStore::open(dir.path()).list(), store.list());
+}
+
+const DEFAULT_ROUTING: &str = "[profile.routing]\nmode = \"server\"\ninclude = []\nextra = []\n";
+const DEFAULT_DNS: &str = "[profile.dns]\nmode = \"server\"\nservers = []\nsearch_domains = []\n";
+
+/// T5 (task 025, AC1): a v2 file loads with no write and the default routing, and the next save
+/// writes v4 with a `routing` table on every Profile; a routing change is kept.
+#[test]
+fn v2_file_is_saved_back_as_v4() {
+    let dir = private_dir();
+    let text = format!(
+        "{}auth = \"sso\"\n\n[[profile]]\nid = \"6a7b8c9d-0e1f-4a2b-9c3d-4e5f6a7b8c9d\"\nname = \"Home\"\nserver_url = \"https://home.example\"\nusername = \"u\"\n",
+        valid_text().replace("schema_version = 1", "schema_version = 2")
+    );
+    fs::write(dir.path().join(FILE_NAME), &text).unwrap();
+    let mut store = ProfileStore::open(dir.path());
+    assert!(store.load_error().is_none(), "{:?}", store.load_error());
+    assert_eq!(file(dir.path()), text.as_bytes(), "load never writes");
+    for p in store.list() {
+        assert_eq!(
+            p.fields().routing(),
+            &ocui_core::profile::Routing::default()
+        );
+    }
+    let id = ProfileId::parse(ID).unwrap();
+    let mut changed = store.get(id).unwrap().fields().to_input();
+    changed.routing.mode = Some("only".into());
+    changed.routing.include = vec!["10.0.0.0/8".into()];
+    store.update(id, &changed).unwrap();
+    let saved = String::from_utf8(file(dir.path())).unwrap();
+    assert!(saved.starts_with("schema_version = 4\n"), "{saved}");
+    assert_eq!(saved.matches(DEFAULT_ROUTING).count(), 1, "{saved}");
+    assert!(
+        saved.contains(
+            "[profile.routing]\nmode = \"only\"\ninclude = [\"10.0.0.0/8\"]\nextra = []\n"
+        ),
+        "{saved}"
+    );
+    let again = ProfileStore::open(dir.path());
+    assert_eq!(again.list(), store.list());
+    assert_eq!(
+        again.get(id).unwrap().fields().auth(),
+        ocui_core::profile::Auth::Sso
+    );
+}
+
+/// T8 (task 026, AC1, §9b): a v3 file loads with no write and the default DNS (its routing
+/// kept), and the next save writes v4 with a `dns` table on every Profile.
+#[test]
+fn v3_file_is_saved_back_as_v4() {
+    let dir = private_dir();
+    let text = format!(
+        "{}[profile.routing]\nmode = \"only\"\ninclude = [\"10.0.0.0/8\"]\n\n[[profile]]\nid = \"6a7b8c9d-0e1f-4a2b-9c3d-4e5f6a7b8c9d\"\nname = \"Home\"\nserver_url = \"https://home.example\"\nusername = \"u\"\n",
+        valid_text().replace("schema_version = 1", "schema_version = 3")
+    );
+    fs::write(dir.path().join(FILE_NAME), &text).unwrap();
+    let mut store = ProfileStore::open(dir.path());
+    assert!(store.load_error().is_none(), "{:?}", store.load_error());
+    assert_eq!(file(dir.path()), text.as_bytes(), "load never writes");
+    for p in store.list() {
+        assert_eq!(p.fields().dns(), &ocui_core::profile::Dns::default());
+    }
+    let id = ProfileId::parse(ID).unwrap();
+    assert_eq!(store.get(id).unwrap().fields().routing().include().len(), 1);
+    let mut changed = store.get(id).unwrap().fields().to_input();
+    changed.name = "Work 2".into();
+    store.update(id, &changed).unwrap();
+    let saved = String::from_utf8(file(dir.path())).unwrap();
+    assert!(saved.starts_with("schema_version = 4\n"), "{saved}");
+    assert_eq!(saved.matches(DEFAULT_DNS).count(), 2, "{saved}");
+    assert_eq!(ProfileStore::open(dir.path()).list(), store.list());
+}
+
+/// T11 (task 026, AC1): a `custom` DNS change survives save and reload, stored normalised.
+#[test]
+fn dns_change_survives_save_and_reload() {
+    let dir = private_dir();
+    let mut store = ProfileStore::open(dir.path());
+    let mut i = input("Work");
+    i.dns = ocui_core::profile::DnsInput {
+        mode: Some("custom".into()),
+        servers: vec!["9.9.9.9".into(), "2620:FE::FE".into()],
+        search_domains: vec!["Corp.Example".into()],
+    };
+    let id = store.add(&i).unwrap();
+    let again = ProfileStore::open(dir.path());
+    assert_eq!(again.list(), store.list());
+    let dns = again.get(id).unwrap().fields().dns().to_input();
+    assert_eq!(
+        dns,
+        ocui_core::profile::DnsInput {
+            mode: Some("custom".into()),
+            servers: vec!["9.9.9.9".into(), "2620:fe::fe".into()],
+            search_domains: vec!["corp.example".into()],
+        }
+    );
+    let saved = String::from_utf8(file(dir.path())).unwrap();
+    assert!(
+        saved.contains("[profile.dns]\nmode = \"custom\"\nservers = [\"9.9.9.9\", \"2620:fe::fe\"]\nsearch_domains = [\"corp.example\"]\n"),
+        "{saved}"
+    );
 }

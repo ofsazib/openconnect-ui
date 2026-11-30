@@ -28,6 +28,9 @@ fn profile(i: &str, name: &str, pin: Option<&str>) -> Profile {
         auth_group: None,
         reconnect_timeout_secs: None,
         server_fingerprint: pin.map(Into::into),
+        auth: None,
+        routing: crate::profile::RoutingInput::default(),
+        dns: crate::profile::DnsInput::default(),
     })
     .unwrap();
     Profile::new(id(i), fields)

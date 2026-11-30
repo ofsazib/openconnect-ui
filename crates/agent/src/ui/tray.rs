@@ -685,6 +685,8 @@ pub fn run(opts: TrayOptions) -> Result<u8> {
         ],
         suspend_wait: crate::runtime::reconnect::SUSPEND_WAIT,
         notifier: Box::new(crate::MacNotifier::new()),
+        launcher: Arc::new(crate::PinnedLauncher::production()),
+        sso_deadline: ocui_core::openconnect::sso::SSO_DEADLINE,
         totp_clock: Arc::new(crate::runtime::totp::SystemTotpClock),
     })?;
     let mut app = TrayApp {

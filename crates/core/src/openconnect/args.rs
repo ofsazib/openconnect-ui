@@ -7,7 +7,7 @@
 //! --protocol=<p>  --user=<username>  [--authgroup=<g>]
 //! (--passwd-on-stdin --printcookie | --cookie-on-stdin --non-inter | --non-inter, for AuthInput::None)
 //! [--servercert=<the Profile's pin>] | --servercert=<PROBE_PIN> (AuthInput::None)
-//! [--reconnect-timeout=<n>]  --script=<pinned vpnc-script>  --  <server URL>
+//! [--reconnect-timeout=<n>]  --script=<pinned vpnc-wrapper>  --  <server URL>
 //! ```
 //!
 //! Each value is joined to its flag in one token (`--user=<v>`), so a value can't become a
@@ -19,10 +19,13 @@
 //! Profile's own pin, so that run never passes the TLS check and openconnect prints the server's pin.
 //! `--non-inter` is emitted for [`AuthInput::Cookie`] and [`AuthInput::None`] only: a password run
 //! answers one form field on stdin (task 018).
+//! `--script=` is the constant [`VPNC_WRAPPER`] and nothing else (task 025): the wrapper reads the
+//! Profile's routing and DNS (task 026) from the `OCUI_*` environment the Helper sets, then runs
+//! the pinned vpnc-script; no Profile field reaches that token.
 
 use std::ffi::OsString;
 
-use super::paths::VPNC_SCRIPT;
+use super::paths::VPNC_WRAPPER;
 use crate::profile::ProfileFields;
 
 /// Which secret openconnect reads on stdin. Carries no value: the secret itself never passes
@@ -125,7 +128,7 @@ pub fn build(profile: &ProfileFields, auth: AuthInput) -> Vec<OsString> {
     if let Some(t) = profile.options().reconnect_timeout_secs {
         argv.push(valued(Flag::ReconnectTimeout, &t.secs().to_string()));
     }
-    argv.push(valued(Flag::Script, VPNC_SCRIPT));
+    argv.push(valued(Flag::Script, VPNC_WRAPPER));
     argv.push(OsString::from("--"));
     argv.push(OsString::from(profile.server_url().as_str()));
     argv
@@ -140,7 +143,8 @@ mod tests {
     const PIN: &str = "pin-sha256:47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU=";
     /// The probe's pin, written here and not imported from `args.rs`.
     const DUMMY: &str = "pin-sha256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
-    const SCRIPT: &str = "/Library/PrivilegedHelperTools/dev.ofsazib.openconnect-ui.vpnc-script";
+    /// The wrapper path, written here and not imported from `paths.rs` (task 025).
+    const SCRIPT: &str = "/Library/PrivilegedHelperTools/dev.ofsazib.openconnect-ui.vpnc-wrapper";
 
     /// The allow-list, written here and not imported from `args.rs`.
     const VALUED: [&str; 6] = [
@@ -174,8 +178,53 @@ mod tests {
             auth_group: group.map(Into::into),
             reconnect_timeout_secs: timeout,
             server_fingerprint: pin.map(Into::into),
+            auth: None,
+            routing: crate::profile::RoutingInput::default(),
+            dns: crate::profile::DnsInput::default(),
         })
         .unwrap()
+    }
+
+    /// The same fields with `only` routing (an include and an extra network).
+    fn with_routing(f: &ProfileFields) -> ProfileFields {
+        let mut input = f.to_input();
+        input.routing = crate::profile::RoutingInput {
+            mode: Some("only".into()),
+            include: vec!["10.0.0.0/8".into()],
+            extra: vec!["2001:db8::/32".into()],
+        };
+        ProfileFields::parse(&input).unwrap()
+    }
+
+    /// T32 (task 026, G4): `build` reads no DNS value: the argv of two Profiles that differ only
+    /// in `dns` is the same for every `AuthInput`, and no DNS text appears in it.
+    #[test]
+    fn dns_never_reaches_argv() {
+        let plain = fields(
+            Protocol::Anyconnect,
+            "alice",
+            None,
+            Some(PIN),
+            None,
+            "vpn.example.com",
+        );
+        let mut input = plain.to_input();
+        input.dns = crate::profile::DnsInput {
+            mode: Some("custom".into()),
+            servers: vec!["9.9.9.9".into(), "2620:fe::fe".into()],
+            search_domains: vec!["corp.example".into()],
+        };
+        let custom = ProfileFields::parse(&input).unwrap();
+        for auth in AuthInput::ALL {
+            let a = strings(&build(&plain, auth));
+            let b = strings(&build(&custom, auth));
+            assert_eq!(a, b, "{auth:?}");
+            for t in &b {
+                for v in ["9.9.9.9", "2620", "corp.example"] {
+                    assert!(!t.contains(v), "{t}");
+                }
+            }
+        }
     }
 
     fn strings(argv: &[OsString]) -> Vec<String> {
@@ -205,8 +254,12 @@ mod tests {
             for group in [None, Some("Group A")] {
                 for pin in [None, Some(PIN)] {
                     for timeout in [None, Some(60)] {
-                        for auth in AuthInput::ALL {
+                        for (auth, routed) in AuthInput::ALL
+                            .into_iter()
+                            .flat_map(|a| [(a, false), (a, true)])
+                        {
                             let f = fields(protocol, "alice", group, pin, timeout, url);
+                            let f = if routed { with_routing(&f) } else { f };
                             let got = strings(&build(&f, auth));
                             let mut want = vec![
                                 format!("--protocol={}", protocol.as_str()),
@@ -243,13 +296,20 @@ mod tests {
                             // in 013's probe (`AuthInput::None`); never in a password run.
                             let n = got.iter().filter(|t| *t == "--non-inter").count();
                             assert_eq!(n, usize::from(auth != AuthInput::Password), "{auth:?}");
+                            // T12 (task 025, Guard 3): one `--script=`, the wrapper; no token
+                            // names the vpnc-script or carries a route.
+                            let scripts: Vec<_> =
+                                got.iter().filter(|t| t.starts_with("--script=")).collect();
+                            assert_eq!(scripts, [&format!("--script={SCRIPT}")]);
+                            assert!(got.iter().all(|t| !t.contains("vpnc-script")));
+                            assert!(got.iter().all(|t| !t.contains("10.0.0.0")));
                             cases += 1;
                         }
                     }
                 }
             }
         }
-        assert_eq!(cases, 168);
+        assert_eq!(cases, 336);
     }
 
     /// T01: `--printcookie` only with the password, never with the cookie.
@@ -342,8 +402,8 @@ mod tests {
             "HTTPS://VPN.Example.com:8443/a/b",
         );
         let argv = strings(&build(&f, AuthInput::Cookie));
-        assert!(argv.contains(&format!("--script={VPNC_SCRIPT}")));
-        assert_eq!(VPNC_SCRIPT, SCRIPT);
+        assert!(argv.contains(&format!("--script={VPNC_WRAPPER}")));
+        assert_eq!(VPNC_WRAPPER, SCRIPT);
         assert_eq!(argv.last().unwrap(), "https://vpn.example.com:8443/a/b");
         assert_closed_list(&argv, "https://vpn.example.com:8443/a/b");
     }

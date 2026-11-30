@@ -24,6 +24,9 @@
 //! Task 009 wires the callers: every user Connect sends `UserConnect` first, the Disconnect menu
 //! item and Disconnect and Quit send `UserDisconnect`, and the subscription reader forwards
 //! `keeper_msg(&reply)`.
+//!
+//! Task 020: an SSO sign-in sends `UserConnect`, then `Issued` with the cookie it read, before
+//! it writes its `Connect` frame.
 
 use std::collections::HashSet;
 use std::io;
@@ -177,6 +180,13 @@ impl KeeperSender {
     #[must_use]
     pub fn send(&self, msg: KeeperMsg) -> bool {
         self.0.send(msg).is_ok()
+    }
+
+    /// A sender with no keeper thread, and the receiving end (tests only).
+    #[cfg(test)]
+    pub(crate) fn test_channel() -> (Self, mpsc::Receiver<KeeperMsg>) {
+        let (tx, rx) = mpsc::channel();
+        (Self(tx), rx)
     }
 }
 

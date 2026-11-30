@@ -235,7 +235,11 @@ fn check_probe_and_pin(
         let t = std::time::Instant::now();
         let name = ocui_core::profile::ProfileName::try_from("Work").map_err(|e| e.to_string())?;
         let mut m = ocui_core::ui_model::UiModel::new(
-            vec![ocui_core::ui_model::ProfileEntry { id, name }],
+            vec![ocui_core::ui_model::ProfileEntry {
+                id,
+                name,
+                auth: ocui_core::profile::Auth::Password,
+            }],
             false,
             t,
         );
