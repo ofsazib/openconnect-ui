@@ -32,8 +32,8 @@ app never connects on its own, and — if the user wants — it disconnects when
   and change events (`CWEventDelegate` SSID change, plus 014's network monitor); Location
   authorization via `CLLocationManager` (`requestWhenInUseAuthorization`), requested only when
   the user adds the first trusted network or presses `Add current network`.
-- Bundle (017's `bundle.sh`): `NSLocationUsageDescription` = `OpenConnect UI reads the Wi-Fi
-network name to recognise your trusted networks.`
+- Bundle (017's `bundle.sh`): `NSLocationUsageDescription` and `NSLocationWhenInUseUsageDescription` = `OpenConnect UI reads the Wi-Fi
+network name to recognise your trusted networks.`; `packaging/agent.entitlements`: `com.apple.security.personal-information.location` = true (hardened runtime).
 - Settings (011): a `Trusted networks` section: list with `+` (type a name), `Add current
 network`, `Remove`; checkbox `Disconnect when I join a trusted network`; when Location isn't
   authorized: `Needs Location access to see Wi-Fi names` + `Open Privacy Settings…`, and the list
@@ -87,7 +87,7 @@ network`, `Remove`; checkbox `Disconnect when I join a trusted network`; when Lo
   as trusted and the Settings note shows; the list is kept (FR-AUTO-003).
 - SSIDs never appear in logs, errors or notifications other than the menu status line and Settings
   (`capture_logs()`) (FR-AUTO-003).
-- The bundle's Info.plist has the `NSLocationUsageDescription` text (FR-AUTO-003).
+- The bundle's Info.plist has the `NSLocationUsageDescription` and `NSLocationWhenInUseUsageDescription` text, and `packaging/agent.entitlements` has `com.apple.security.personal-information.location` = true (FR-AUTO-003).
 
 ## 8. Edge Cases
 
@@ -113,7 +113,7 @@ network`, `Remove`; checkbox `Disconnect when I join a trusted network`; when Lo
 
 - 022's `settings.toml`: v2 and its first migration; 022's tests gain rows.
 - 010's policy and 014's resume get a "trusted → hold" input; their tables gain rows.
-- 017's `bundle.sh`/`check-bundle.sh`: the Info.plist key and a check for it.
+- 017's `bundle.sh`/`check-bundle.sh`: the two Info.plist keys and a check for each; 028's `sign.sh` signs the app with `agent.entitlements`, which gains the Location entitlement.
 - 015's notices: none added (the hold is shown in the menu only).
 
 ## 10. Implementation Notes (optional)
@@ -142,7 +142,7 @@ network`, `Remove`; checkbox `Disconnect when I join a trusted network`; when Lo
       launch / policy / resume / disconnect behaviour (table test of `on_trusted` + runtime).
 - [ ] Manual connect on a trusted network works.
 - [ ] Planted SSID absent from `capture_logs()` and notices.
-- [ ] Info.plist key checked by `check-bundle.sh`.
+- [ ] Info.plist keys checked by `check-bundle.sh`; the Location entitlement read from `agent.entitlements`.
 - [ ] Core rule tested in `ocui-core`; CoreWLAN/CoreLocation behind trait fakes; UI thread:
       callbacks forwarded, reads on a worker.
 
