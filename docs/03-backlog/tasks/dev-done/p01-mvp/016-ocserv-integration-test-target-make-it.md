@@ -3,7 +3,7 @@ task: 016
 title: [Desktop] ocserv integration test target (make it)
 type: Task
 priority: P1
-status: In Progress
+status: In Review
 epic: MVP: menu bar, Profiles, Keychain, connect and auto-reconnect
 parent:
 depends_on: [013, 014]
