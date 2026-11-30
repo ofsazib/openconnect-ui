@@ -1941,7 +1941,7 @@ fn images(out: &str) -> Vec<String> {
 }
 
 /// Every image of `out` is under `copy` (canonical, with a trailing `/`), `/usr/lib/` or
-/// `/System/`, and at least one is under `copy`.
+/// `/System/Library/` (so never `/System/Volumes/…`), and at least one is under `copy`.
 fn assert_only_copy_images(out: &str, copy: &str, name: &str) {
     let imgs = images(out);
     assert!(
@@ -1950,7 +1950,7 @@ fn assert_only_copy_images(out: &str, copy: &str, name: &str) {
     );
     for i in &imgs {
         assert!(
-            i.starts_with(copy) || i.starts_with("/usr/lib/") || i.starts_with("/System/"),
+            i.starts_with(copy) || i.starts_with("/usr/lib/") || i.starts_with("/System/Library/"),
             "{name}: loaded {i}"
         );
     }
@@ -1958,7 +1958,7 @@ fn assert_only_copy_images(out: &str, copy: &str, name: &str) {
 
 /// T71 (AC5 and review round 1 F1, real Homebrew; run explicitly, no sandbox): the host's
 /// Homebrew openconnect, bundled, installed with the debug Helper and its tree deleted, loads
-/// only images under the installed copy, `/usr/lib/` or `/System/`, and never a PKCS#11 module
+/// only images under the installed copy, `/usr/lib/` or `/System/Library/`, and never a PKCS#11 module
 /// planted in p11-kit's Homebrew and home module directories (while Homebrew's own openconnect
 /// does load it), for `--version` (the Helper's environment), the probe argv of every protocol
 /// against a local TLS server (array stops at its login form, before TLS), and a password and a

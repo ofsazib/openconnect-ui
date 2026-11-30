@@ -48,10 +48,14 @@ SSO); openconnect ⇄ gateway (TLS/DTLS); Agent ⇄ Keychain; Agent ⇄ `profile
   (task 031 Known limit 14). The bundle step overwrites the copy's compiled-in p11-kit config and
   module paths, gnutls' `/etc/gnutls/pkcs11.conf` and openconnect's default vpnc-script path
   with `/System/ocui-none` (a path that cannot exist), and fails on any other compiled-in path
-  string outside `/usr/lib/`, `/System/` and the `keep` rows of `packaging/bundled-paths.txt`
-  (task 031 round 2); so the root openconnect loads no PKCS#11 module and maps images only from
-  the copy, `/usr/lib/` and `/System/` (shown by `DYLD_PRINT_LIBRARIES` with planted modules,
-  task 031 T71). It still reads `<brew>/share/locale` (not in the C locale) and
+  string that is not a `keep` row of `packaging/bundled-paths.txt`, except, when the string
+  holds no user-writable root (`packaging/lib.sh` `WRITABLE_ROOTS`, any letter case, anywhere in
+  it), `/System/ocui-none` and paths under the sealed-volume prefixes `/usr/lib/` and
+  `/System/Library/Frameworks/`; a dependency outside the copy must be under those two prefixes
+  (task 031 rounds 2-3; strings built at run time and UTF-16 text are not seen, task 031 Known
+  limit 18); so the root openconnect loads no PKCS#11 module and maps images only from the copy,
+  `/usr/lib/` and `/System/Library/` (shown by `DYLD_PRINT_LIBRARIES` with planted modules, task
+  031 T71). It still reads `<brew>/share/locale` (not in the C locale) and
   `<brew>/etc/gnutls/{cert.pem,config}` (data, task 031 Known limits 8, 9, 15); its external
   browser is always `/usr/bin/false` (`--external-browser=`, task 031 Known limit 17).
 - SSO sign-in (task 020): openconnect's `127.0.0.1:29786` listener for the browser's redirect,
@@ -66,7 +70,7 @@ SSO); openconnect ⇄ gateway (TLS/DTLS); Agent ⇄ Keychain; Agent ⇄ `profile
 | Repudiation | Connect/disconnect actions | Local Agent and Helper logs with timestamps and Profile ids (no audit-trail decision needed for a single-user app) |
 | Information disclosure | argv/env of openconnect, logs, crash output, IPC errors | Project rule _VPN credentials only in the Keychain_; secure-storage; no-pii-in-logs; no-secrets-in-code; redacted `Debug` tests |
 | Denial of service | Helper XPC and dev-build socket floods, reconnect storms | Frame size limit, one active Tunnel, Reconnect policy backoff with a give-up limit (FR-RECON-004) |
-| Elevation of privilege | Helper running as root | authz-deny-by-default; fixed command set; openconnect, its dylibs, vpnc-script and vpnc-wrapper run only from the root-owned copy checked against its root-owned SHA-256 manifest (task 031, ADR 0013; `--script=` is always the wrapper, ADR 0008); the copy step refuses bundled files importing a loader or exec call outside `packaging/bundled-imports.txt` and neutralises or refuses every compiled-in path outside `/usr/lib/`, `/System/` and the `keep` rows of `packaging/bundled-paths.txt` (task 031); Profile routes validated in the Agent, the Helper and the wrapper (task 025); `Command` with an argument list, never a shell |
+| Elevation of privilege | Helper running as root | authz-deny-by-default; fixed command set; openconnect, its dylibs, vpnc-script and vpnc-wrapper run only from the root-owned copy checked against its root-owned SHA-256 manifest (task 031, ADR 0013; `--script=` is always the wrapper, ADR 0008); the copy step refuses bundled files importing a loader or exec call outside `packaging/bundled-imports.txt` and neutralises or refuses every compiled-in path string outside the `keep` rows of `packaging/bundled-paths.txt`, `/System/ocui-none` and the sealed-volume prefixes `/usr/lib/`, `/System/Library/Frameworks/` (a string holding a user-writable root passes only by a `keep` row; task 031 Known limit 18); Profile routes validated in the Agent, the Helper and the wrapper (task 025); `Command` with an argument list, never a shell |
 
 ## Accepted risks
 

@@ -136,8 +136,11 @@ binary, never the UI app:
   (`CopyCheckTimeout`), then `--version` with its own 5 s. The copy's compiled-in path strings are a
   closed list (`packaging/bundled-paths.txt`, task 031 round 2): the bundle step overwrites
   p11-kit's config and module paths, gnutls' `pkcs11.conf` and the default vpnc-script with
-  `/System/ocui-none` and fails on any other string outside `/usr/lib/`, `/System/` and the
-  `keep` rows; check-release item 15 repeats the check.
+  `/System/ocui-none` and fails on any other string that is not a `keep` row, except, when it
+  holds no user-writable root (`packaging/lib.sh` `WRITABLE_ROOTS`, any letter case, anywhere),
+  `/System/ocui-none` and paths under the sealed-volume prefixes `/usr/lib/` and
+  `/System/Library/Frameworks/` (`lib.sh system_path`, also the only system dependencies the
+  load graph accepts); check-release item 15 repeats the check.
 - The Helper runs two other programs (task 032): `/usr/sbin/sysctl -n kern.bootsessionuuid`
   (fixed argv, empty environment; its output is used only when it is exactly one UUID) and
   `/sbin/pfctl`, with argv from `ocui_core::killswitch::PfCommand` (closed list of four shapes),
