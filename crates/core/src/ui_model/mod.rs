@@ -20,6 +20,8 @@
 //! | `Down` | `Error` | `Helper not running` ([`HELPER_DOWN_TEXT`]) |
 //! | `Connecting` | `Connecting` (animated) | `Connecting to <name>…` / `Connecting (unknown Profile)…` |
 //! | `Connected` | `Connected` | `<name> · <ip> · up 1h 23m` / `Connected (unknown Profile)` |
+//! | `Idle`/`Exited`/`Suspended`/`Disconnecting` with the kill switch `Active` (task 032) | `Error` | `Kill switch on — internet blocked` |
+//! | `Idle`/`Exited`/`Suspended`/`Disconnecting` with the kill switch `Degraded` (task 032) | `Error` | `Kill switch not applied — traffic may leak` |
 //! | `Disconnecting` | `Disconnected` | `Disconnecting…` |
 //! | `Suspended` with reconnect `GaveUp` (task 014 r1 F1) | `Error` | `Error: <text> — gave up after <n> attempts` (`1 attempt`) |
 //! | `Suspended` otherwise (task 014) | `Disconnected` | `Paused for sleep — <name>` / `Paused for sleep — unknown Profile` |
@@ -27,6 +29,12 @@
 //! | `Idle`/`Exited` with reconnect `GaveUp` | `Error` | `Error: <text> — gave up after <n> attempts` (`1 attempt`) |
 //! | `Idle`/`Exited` with a last exit reason | `Error` | `Error: <reason text>` |
 //! | `Idle`/`Exited` otherwise | `Disconnected` | `Disconnected` |
+//!
+//! `Turn Off Kill Switch` ([`MenuId::KillSwitchOff`], task 032) follows the status line while
+//! the link is `Up` with a state other than `Connected` and the kill switch ([`UiModel::on_kill_switch`])
+//! is `Active` or `Degraded`; it is enabled unless a Quit waits; its click gives
+//! [`Effect::KillSwitchOff`], plus [`Effect::CancelReconnect`] while the Reconnect policy is
+//! `Waiting`, `Offline` or `Attempting`. `HelperDown` resets the kill switch to `Inactive`.
 //!
 //! A Profile is active only when its id equals the Tunnel state's id (`Connecting`,
 //! `AwaitingOtp`, `Connected`; for `Disconnecting`, which carries no id, the last active id); never by name.
@@ -137,6 +145,8 @@ pub mod view;
 #[cfg(test)]
 mod default_tests;
 #[cfg(test)]
+mod kill_switch_tests;
+#[cfg(test)]
 mod prompt_tests;
 #[cfg(test)]
 mod reconnect_tests;
@@ -153,6 +163,7 @@ pub use view::{AnimFrame, IconKind, ItemSpec, View};
 
 use crate::credentials::CredentialError;
 use crate::ipc::{ExitReason, TunnelState};
+use crate::killswitch::KillSwitchStatus;
 use crate::profile::{Auth, Profile, ProfileId, ProfileName};
 use crate::reconnect::{GiveUpReason, ReconnectView};
 use crate::traffic::CounterLine;
@@ -342,6 +353,8 @@ pub enum Effect {
     CancelOtp(ProfileId, ClickId),
     /// `Cancel sign-in` (task 020): stop the sign-in of this click; nothing is sent.
     CancelSignIn(ClickId),
+    /// `Turn Off Kill Switch` (task 032): send `KillSwitchOff` off the UI thread.
+    KillSwitchOff,
 }
 
 /// The answer to the Quit question (closed list).
@@ -400,6 +413,7 @@ pub struct UiModel {
     note: Option<(ProfileId, CredentialError)>,
     otp_seen: Option<ProfileId>,
     signing_in: Option<(ProfileId, ClickId)>,
+    kill_switch: KillSwitchStatus,
     traffic: Option<CounterLine>,
 }
 
@@ -428,6 +442,7 @@ impl UiModel {
             note: None,
             otp_seen: None,
             signing_in: None,
+            kill_switch: KillSwitchStatus::Inactive,
             traffic: None,
         };
         model.set_profiles(profiles, unreadable);
@@ -832,6 +847,7 @@ impl UiModel {
     /// own result, so the next subscription's states are newer than the Helper's answer).
     pub fn on_helper_down(&mut self) {
         self.link = Link::Down;
+        self.kill_switch = KillSwitchStatus::Inactive;
         if matches!(
             self.pending,
             Some(f) if matches!(f.what, Pending::Started(_) | Pending::Stopping(_))
@@ -840,6 +856,25 @@ impl UiModel {
         }
         self.anchor = None;
         self.anim_start = None;
+    }
+
+    /// The kill switch as the Helper reports it (task 032): `Status` at start, then each
+    /// `KillSwitchChanged` of the stream. Reset to `Inactive` by [`UiModel::on_helper_down`].
+    pub const fn on_kill_switch(&mut self, status: KillSwitchStatus) {
+        self.kill_switch = status;
+    }
+
+    /// The kill switch as last reported (task 032).
+    #[must_use]
+    pub const fn kill_switch(&self) -> KillSwitchStatus {
+        self.kill_switch
+    }
+
+    /// `Turn Off Kill Switch` is shown (task 032): the link is `Up` with a state other than
+    /// `Connected` and the kill switch is `Active` or `Degraded`.
+    fn kill_switch_item(&self) -> bool {
+        self.kill_switch != KillSwitchStatus::Inactive
+            && matches!(&self.link, Link::Up(s) if !matches!(s, TunnelState::Connected { .. }))
     }
 
     /// A menu click, checked against the current view.
@@ -882,6 +917,11 @@ impl UiModel {
                 }
                 None => Vec::new(),
             },
+            MenuId::KillSwitchOff => {
+                let mut fx = vec![Effect::KillSwitchOff];
+                fx.extend(self.reconnecting().map(|(p, _)| Effect::CancelReconnect(p)));
+                fx
+            }
             MenuId::CancelSignIn => self
                 .signing_in
                 .map(|(_, click)| Effect::CancelSignIn(click))
@@ -1106,6 +1146,23 @@ impl UiModel {
             Link::Down => return (IconKind::Error, HELPER_DOWN_TEXT.to_owned()),
             Link::Up(s) => s,
         };
+        if matches!(
+            state,
+            TunnelState::Idle {}
+                | TunnelState::Exited { .. }
+                | TunnelState::Suspended { .. }
+                | TunnelState::Disconnecting {}
+        ) {
+            match self.kill_switch {
+                KillSwitchStatus::Active => {
+                    return (IconKind::Error, text::KILL_SWITCH_ON.to_owned());
+                }
+                KillSwitchStatus::Degraded => {
+                    return (IconKind::Error, text::KILL_SWITCH_DEGRADED.to_owned());
+                }
+                KillSwitchStatus::Inactive => {}
+            }
+        }
         match state {
             TunnelState::Connecting { profile_id } => (
                 IconKind::Connecting,
@@ -1157,16 +1214,15 @@ impl UiModel {
         }
     }
 
-    /// What the tray renders at `now`.
-    #[must_use]
-    pub fn view(&self, now: Instant) -> View {
-        let (icon, status) = self.icon_and_status(now);
-        let frame = if icon == IconKind::Connecting {
-            self.frame(now)
-        } else {
-            AnimFrame::A
-        };
-        let mut items = vec![ItemSpec::item(MenuId::Status, status.clone(), false, false)];
+    /// The menu's head before the first separator: the status line, then `Traffic`, the note,
+    /// `Cancel sign-in` and `Turn Off Kill Switch`, each only while its condition holds.
+    fn head_items(&self, status: &str) -> Vec<ItemSpec> {
+        let mut items = vec![ItemSpec::item(
+            MenuId::Status,
+            status.to_owned(),
+            false,
+            false,
+        )];
         if let (Link::Up(TunnelState::Connected { .. }), Some(line)) = (&self.link, self.traffic) {
             items.push(ItemSpec::item(MenuId::Traffic, line.text(), false, false));
         }
@@ -1186,6 +1242,27 @@ impl UiModel {
                 false,
             ));
         }
+        if self.kill_switch_item() {
+            items.push(ItemSpec::item(
+                MenuId::KillSwitchOff,
+                text::TURN_OFF_KILL_SWITCH,
+                self.quitting.is_none(),
+                false,
+            ));
+        }
+        items
+    }
+
+    /// What the tray renders at `now`.
+    #[must_use]
+    pub fn view(&self, now: Instant) -> View {
+        let (icon, status) = self.icon_and_status(now);
+        let frame = if icon == IconKind::Connecting {
+            self.frame(now)
+        } else {
+            AnimFrame::A
+        };
+        let mut items = self.head_items(&status);
         items.push(ItemSpec::Separator);
         let active = self.active();
         let frozen = matches!(self.link, Link::Starting | Link::Down)

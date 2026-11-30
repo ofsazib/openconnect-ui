@@ -116,7 +116,8 @@ fn status_reports_awaiting() {
         vec![Effect::Reply {
             ticket: T2,
             reply: Reply::Status {
-                state: TunnelState::AwaitingOtp { profile_id: id() }
+                state: TunnelState::AwaitingOtp { profile_id: id() },
+                kill_switch: crate::killswitch::KillSwitchStatus::Inactive,
             }
         }]
     );

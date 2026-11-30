@@ -36,7 +36,7 @@ impl Verdict {
 #[must_use]
 pub fn verdict(result: Result<Reply, ItError>) -> Verdict {
     match result {
-        Ok(Reply::Status { state }) => match state {
+        Ok(Reply::Status { state, .. }) => match state {
             TunnelState::Idle {} => Verdict::Idle,
             TunnelState::Connecting { .. }
             | TunnelState::Connected { .. }
@@ -57,6 +57,8 @@ pub fn verdict(result: Result<Reply, ItError>) -> Verdict {
             | Reply::Suspended { .. }
             | Reply::Kicked {}
             | Reply::OtpRequested { .. }
+            | Reply::KillSwitchCleared {}
+            | Reply::KillSwitchChanged { .. }
             | Reply::Refused { .. }
             | Reply::Error { .. },
         )
@@ -83,7 +85,10 @@ mod tests {
 
     #[allow(clippy::unnecessary_wraps)] // the table's inputs are Results
     fn status(state: TunnelState) -> Result<Reply, ItError> {
-        Ok(Reply::Status { state })
+        Ok(Reply::Status {
+            state,
+            kill_switch: ocui_core::killswitch::KillSwitchStatus::Inactive,
+        })
     }
 
     #[test]
@@ -143,6 +148,13 @@ mod tests {
             (
                 Ok(Reply::StateChanged {
                     state: TunnelState::Idle {},
+                }),
+                5,
+            ),
+            (Ok(Reply::KillSwitchCleared {}), 5),
+            (
+                Ok(Reply::KillSwitchChanged {
+                    kill_switch: ocui_core::killswitch::KillSwitchStatus::Active,
                 }),
                 5,
             ),

@@ -55,6 +55,8 @@ pub enum Notice {
     SignInFailed,
     /// The SSO sign-in ran past its 5-minute deadline (task 020).
     SignInTimedOut,
+    /// The Helper refused with `KillSwitchFailed` (task 032).
+    KillSwitchFailed,
 }
 
 impl Notice {
@@ -72,6 +74,7 @@ impl Notice {
             Self::HelperBusy => "Error: the Helper is busy, try again",
             Self::SignInFailed => "Error: sign-in failed",
             Self::SignInTimedOut => "Error: sign-in timed out",
+            Self::KillSwitchFailed => "Error: kill switch could not be set up",
         }
     }
 
@@ -91,6 +94,7 @@ impl Notice {
             Self::HelperBusy => "the Helper is busy, try again",
             Self::SignInFailed => "sign-in failed",
             Self::SignInTimedOut => "sign-in timed out",
+            Self::KillSwitchFailed => "kill switch could not be set up",
         }
     }
 
@@ -108,11 +112,12 @@ impl Notice {
             Self::HelperBusy => "helper_busy",
             Self::SignInFailed => "sign_in_failed",
             Self::SignInTimedOut => "sign_in_timed_out",
+            Self::KillSwitchFailed => "kill_switch_failed",
         }
     }
 
     /// Every variant.
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 11] = [
         Self::KeychainLocked,
         Self::KeychainDenied,
         Self::KeychainError,
@@ -123,6 +128,7 @@ impl Notice {
         Self::HelperBusy,
         Self::SignInFailed,
         Self::SignInTimedOut,
+        Self::KillSwitchFailed,
     ];
 
     /// `true` for the notices whose text starts with `Error:` (shown with the error icon).
@@ -137,6 +143,7 @@ impl Notice {
                 | Self::HelperBusy
                 | Self::SignInFailed
                 | Self::SignInTimedOut
+                | Self::KillSwitchFailed
         )
     }
 }
@@ -177,6 +184,15 @@ pub fn anchor(now: Instant, wall_now: u64, since: u64) -> Instant {
     now.checked_sub(Duration::from_secs(wall_now.saturating_sub(since)))
         .unwrap_or(now)
 }
+
+/// The status line while the kill switch blocks and the Tunnel is not up (task 032).
+pub const KILL_SWITCH_ON: &str = "Kill switch on — internet blocked";
+
+/// The status line while the Helper could not restore the kill switch's rules (task 032).
+pub const KILL_SWITCH_DEGRADED: &str = "Kill switch not applied — traffic may leak";
+
+/// The escape item's label (task 032).
+pub const TURN_OFF_KILL_SWITCH: &str = "Turn Off Kill Switch";
 
 #[cfg(test)]
 mod tests {

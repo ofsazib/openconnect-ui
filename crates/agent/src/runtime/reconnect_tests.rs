@@ -643,6 +643,17 @@ async fn first_state_taken_reports_policy() {
     }
 }
 
+/// T38 (task 032): `Refused { KillSwitchFailed }` is a counted failure retried like `SpawnFailed`.
+#[test]
+fn refused_kill_switch_failed_is_counted() {
+    assert_eq!(
+        outcome_of_reply(&Ok(Reply::Refused {
+            error: TunnelError::KillSwitchFailed
+        })),
+        AttemptOutcome::Failed(FailKind::KillSwitchFailed)
+    );
+}
+
 /// Task 014 sibling: a `Refused { Busy }` reply to a `Connect` (never sent by the Helper) maps
 /// to `Failed(Unreachable)` like any unlisted reply.
 #[test]

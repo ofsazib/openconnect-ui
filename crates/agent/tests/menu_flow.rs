@@ -1618,3 +1618,39 @@ fn user_disconnect_posts_nothing() {
     assert_eq!(h.notifier.titles(), ["Connected to Work"]);
     h.shutdown();
 }
+
+/// T37 (task 032, UI thread): `Turn Off Kill Switch` appears with the stream's `Active`, its
+/// click sends exactly `{"type":"KillSwitchOff"}` from the runtime, and the controller answers
+/// at once while the Helper's reply is held.
+#[test]
+fn turn_off_sends_kill_switch_off_off_the_ui_thread() {
+    use ocui_core::killswitch::KillSwitchStatus;
+    let fake = FakeHelper::start(Some(TunnelState::Idle {}));
+    let p = work();
+    let mut h = harness(
+        fake.path(),
+        vec![p.clone()],
+        Arc::new(TestStore::with_password(&p, PW)),
+        None,
+    );
+    h.pump_state();
+    fake.wait_subscribers(1);
+    fake.publish(&Reply::KillSwitchChanged {
+        kill_switch: KillSwitchStatus::Active,
+    });
+    h.pump_until(|m| matches!(m, UiMsg::KillSwitch(_)));
+    assert_eq!(h.status(), "Kill switch on — internet blocked");
+    assert_eq!(
+        h.item("kill_switch_off"),
+        Some((true, false, "Turn Off Kill Switch".into()))
+    );
+    fake.hold_replies();
+    let start = Instant::now();
+    assert_eq!(h.handle(menu("kill_switch_off")), Control::Continue);
+    assert_eq!(h.handle(UiMsg::Tick), Control::Continue);
+    assert!(start.elapsed() < Duration::from_secs(1));
+    let frames = fake.wait_for("KillSwitchOff", 1);
+    assert_eq!(frames[0].raw, br#"{"type":"KillSwitchOff"}"#);
+    fake.release_replies();
+    h.shutdown();
+}

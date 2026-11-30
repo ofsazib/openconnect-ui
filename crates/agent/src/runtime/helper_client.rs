@@ -13,8 +13,9 @@
 //! | `StateChanged{state}` | `keeper_msg` when `Some` | `State(state)` | no |
 //! | `CookieIssued` | `Issued` | none | no |
 //! | `OtpRequested` (task 018) | — | `OtpRequested{profile_id, label}` | no |
+//! | `KillSwitchChanged{kill_switch}` (task 032) | — | `KillSwitch(kill_switch)` | no |
 //! | `Error{Lagged}`, `Error{TooManySubscribers}` | — | none | yes, after backoff |
-//! | any other reply (`Error` with another code, `Hello`, `Pong`, `Connecting`, `Disconnected`, `Status`, `Refused`, `Fingerprint`, `ProbeFailed`, `Suspended`, `Kicked`) | — | `HelperDown` | yes, after backoff |
+//! | any other reply (`Error` with another code, `Hello`, `Pong`, `Connecting`, `Disconnected`, `Status`, `Refused`, `Fingerprint`, `ProbeFailed`, `Suspended`, `Kicked`, `KillSwitchCleared`) | — | `HelperDown` | yes, after backoff |
 //! | a decode error, an ack other than `Hello{2}`, EOF, an I/O error, a connect failure, the deadline | — | `HelperDown` | yes, after backoff |
 //!
 //! `HelperDown` is sent once per outage (not again until a `StateChanged` was delivered). Each
@@ -248,6 +249,7 @@ enum Step {
     State,
     Cookie,
     Otp,
+    KillSwitch,
     Resubscribe,
     Down,
 }
@@ -257,6 +259,7 @@ const fn step_of(reply: &Reply) -> Step {
         Reply::StateChanged { .. } => Step::State,
         Reply::CookieIssued { .. } => Step::Cookie,
         Reply::OtpRequested { .. } => Step::Otp,
+        Reply::KillSwitchChanged { .. } => Step::KillSwitch,
         Reply::Error {
             code: IpcError::Lagged | IpcError::TooManySubscribers,
         } => Step::Resubscribe,
@@ -270,6 +273,7 @@ const fn step_of(reply: &Reply) -> Step {
         | Reply::Fingerprint { .. }
         | Reply::ProbeFailed { .. }
         | Reply::Suspended { .. }
+        | Reply::KillSwitchCleared {}
         | Reply::Kicked {} => Step::Down,
     }
 }
@@ -363,15 +367,20 @@ async fn subscription(
                     return End::SinkClosed;
                 }
             }
+            (Step::KillSwitch, Reply::KillSwitchChanged { kill_switch }) => {
+                if !sink.send(UiMsg::KillSwitch(*kill_switch)) {
+                    return End::SinkClosed;
+                }
+            }
             (Step::Resubscribe, _) => {
                 return End::Dropped {
                     delivered,
                     down: false,
                 };
             }
-            // `Step::State` / `Step::Otp` are only given for a `StateChanged` / an
-            // `OtpRequested` (matched above).
-            (Step::State | Step::Otp | Step::Down, _) => {
+            // `Step::State` / `Step::Otp` / `Step::KillSwitch` are only given for a
+            // `StateChanged` / an `OtpRequested` / a `KillSwitchChanged` (matched above).
+            (Step::State | Step::Otp | Step::KillSwitch | Step::Down, _) => {
                 return End::Dropped {
                     delivered,
                     down: true,

@@ -230,6 +230,8 @@ fn save_valid_new_emits_one_job() {
                 mode: Some("server".into()),
                 ..Default::default()
             },
+            allow_lan: false,
+            kill_switch: false,
         }
     );
     assert_eq!(plan.kind(), PlanKind::Keep);

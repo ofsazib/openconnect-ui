@@ -46,6 +46,10 @@ pub enum Field {
     DnsServers,
     /// `search_domains` inside `dns` (task 026).
     DnsSearchDomains,
+    /// `kill_switch` (task 032; `schema_version` 5).
+    KillSwitch,
+    /// `allow_lan` (task 032; `schema_version` 5).
+    AllowLan,
 }
 
 impl Field {
@@ -73,6 +77,8 @@ impl Field {
             Self::Dns => "dns",
             Self::DnsServers => "servers",
             Self::DnsSearchDomains => "search_domains",
+            Self::KillSwitch => "kill_switch",
+            Self::AllowLan => "allow_lan",
         }
     }
 }

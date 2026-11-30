@@ -100,7 +100,7 @@ async fn status(conn: &mut Conn) -> Result<TunnelState, TeardownError> {
         .await
         .map_err(TeardownError::Helper)?
     {
-        Reply::Status { state } => Ok(state),
+        Reply::Status { state, .. } => Ok(state),
         _ => Err(TeardownError::Unexpected(
             "a reply to Status that is not Status",
         )),
@@ -233,7 +233,10 @@ mod tests {
     }
 
     fn st(state: TunnelState) -> Reply {
-        Reply::Status { state }
+        Reply::Status {
+            state,
+            kill_switch: ocui_core::killswitch::KillSwitchStatus::Inactive,
+        }
     }
 
     async fn run(

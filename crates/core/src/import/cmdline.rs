@@ -542,6 +542,8 @@ fn build(w: Walk) -> Result<ImportReport, ImportError> {
         auth: None,
         routing: crate::profile::RoutingInput::default(),
         dns: crate::profile::DnsInput::default(),
+        kill_switch: false,
+        allow_lan: false,
     };
     match check_candidate(&input) {
         Ok(()) => report.push_candidate(input, Shown::new(&name)),

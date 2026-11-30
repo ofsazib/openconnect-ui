@@ -93,6 +93,9 @@ pub(crate) const fn outcome_of(reply: &Result<Reply, ClientError>) -> ConnectOut
         Ok(Reply::Refused {
             error: TunnelError::Busy,
         }) => ConnectOutcome::Notice(Notice::HelperBusy),
+        Ok(Reply::Refused {
+            error: TunnelError::KillSwitchFailed,
+        }) => ConnectOutcome::Notice(Notice::KillSwitchFailed),
         _ => ConnectOutcome::Failed,
     }
 }
@@ -141,6 +144,7 @@ pub(crate) const fn outcome_kind(o: ConnectOutcome) -> &'static str {
         ConnectOutcome::Notice(Notice::HelperBusy) => "helper_busy",
         ConnectOutcome::Notice(Notice::SignInFailed) => "sign_in_failed",
         ConnectOutcome::Notice(Notice::SignInTimedOut) => "sign_in_timed_out",
+        ConnectOutcome::Notice(Notice::KillSwitchFailed) => "kill_switch_failed",
         ConnectOutcome::Failed => "failed",
         ConnectOutcome::AwaitingTrust => "awaiting_trust",
         ConnectOutcome::SignInCancelled => "sign_in_cancelled",
@@ -274,6 +278,21 @@ async fn connect(
         tracing::warn!(event = "connect_failed", profile_id = %id, error = e.kind());
     }
     outcome_of(&reply)
+}
+
+/// Sends `KillSwitchOff {}` (task 032, the menu's `Turn Off Kill Switch`) and logs the result by
+/// kind; the stream reports the kill switch's new status.
+pub async fn kill_switch_off_task(socket: SocketPath) {
+    let reply = helper_client::command(&socket, &Request::KillSwitchOff {}).await;
+    let kind = match &reply {
+        Ok(Reply::KillSwitchCleared {}) => "cleared",
+        Ok(Reply::Refused {
+            error: TunnelError::KillSwitchFailed,
+        }) => "kill_switch_failed",
+        Ok(_) => "unexpected_reply",
+        Err(e) => e.kind(),
+    };
+    tracing::info!(event = "kill_switch_off_outcome", outcome = kind);
 }
 
 /// Sends `Disconnect {}` and then [`UiMsg::DisconnectDone`] through `result`, whatever the reply
@@ -529,5 +548,44 @@ mod tests {
             outcome_kind(ConnectOutcome::Notice(Notice::HelperBusy)),
             "helper_busy"
         );
+    }
+
+    /// T38 (task 032): `Refused { KillSwitchFailed }` → the `KillSwitchFailed` notice, an error
+    /// notice with its own text.
+    #[test]
+    fn kill_switch_failed_maps_to_its_notice() {
+        let o = outcome_of(&Ok(Reply::Refused {
+            error: TunnelError::KillSwitchFailed,
+        }));
+        assert_eq!(o, ConnectOutcome::Notice(Notice::KillSwitchFailed));
+        assert_eq!(outcome_kind(o), "kill_switch_failed");
+        assert!(Notice::KillSwitchFailed.is_error());
+        assert_eq!(
+            Notice::KillSwitchFailed.text(),
+            "Error: kill switch could not be set up"
+        );
+    }
+
+    /// T39 (task 032): the `Connect` frame carries the Profile's `kill_switch` and `allow_lan`.
+    #[test]
+    fn connect_frame_carries_kill_switch() {
+        for (ks, lan) in [(true, true), (true, false), (false, false)] {
+            let fields =
+                ocui_core::profile::ProfileFields::parse(&ocui_core::profile::ProfileInput {
+                    name: "Work".into(),
+                    server_url: "vpn.example.com".into(),
+                    username: "u".into(),
+                    kill_switch: ks,
+                    allow_lan: lan,
+                    ..ocui_core::profile::ProfileInput::default()
+                })
+                .unwrap();
+            let p =
+                ocui_core::profile::Profile::new(ocui_core::profile::ProfileId::new_v4(), fields);
+            let wire = ocui_core::ipc::ProfileWire::new(p);
+            let json = serde_json::to_value(&wire).unwrap();
+            assert_eq!(json["kill_switch"], serde_json::Value::Bool(ks));
+            assert_eq!(json["allow_lan"], serde_json::Value::Bool(lan));
+        }
     }
 }

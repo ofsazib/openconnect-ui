@@ -1,9 +1,12 @@
 //! The Helper's OS calls. Only this module touches the OS directly.
 
+pub(crate) mod ifaces;
 #[cfg(target_os = "macos")]
 mod macos;
 pub mod openconnect;
+pub(crate) mod pf;
 pub mod process;
+pub(crate) mod state_file;
 #[cfg(target_os = "macos")]
 pub use macos::{console_uid, euid, fchown_root_wheel, is_root, lchown, open_dir_nofollow};
 

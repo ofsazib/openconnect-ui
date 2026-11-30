@@ -772,6 +772,9 @@ pub const fn outcome_of_reply(reply: &Result<Reply, ClientError>) -> AttemptOutc
         Ok(Reply::Refused {
             error: TunnelError::SpawnFailed,
         }) => AttemptOutcome::Failed(FailKind::SpawnFailed),
+        Ok(Reply::Refused {
+            error: TunnelError::KillSwitchFailed,
+        }) => AttemptOutcome::Failed(FailKind::KillSwitchFailed),
         // A fingerprint probe holds the slot (task 013): a counted failure, retried after the
         // next delay (a probe ends within 20 s).
         Ok(Reply::Refused {

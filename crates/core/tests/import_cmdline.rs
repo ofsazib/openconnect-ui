@@ -887,3 +887,20 @@ proptest! {
         let _ = parse_command_line(&line);
     }
 }
+
+/// T41 (task 032): every imported Profile has the kill switch and `Allow local network` off.
+#[test]
+fn imported_profiles_have_kill_switch_off() {
+    let xml = br#"<?xml version="1.0"?><AnyConnectProfile><ServerList><HostEntry><HostName>Work</HostName><HostAddress>vpn.example.com</HostAddress></HostEntry></ServerList></AnyConnectProfile>"#;
+    let reports = [
+        parse_command_line("openconnect --user alice vpn.example.com").unwrap(),
+        ocui_core::import::xml::parse_anyconnect(xml).unwrap(),
+    ];
+    for r in &reports {
+        assert_ne!(r.candidates().len(), 0);
+        for c in r.candidates() {
+            assert!(!c.input().kill_switch);
+            assert!(!c.input().allow_lan);
+        }
+    }
+}
