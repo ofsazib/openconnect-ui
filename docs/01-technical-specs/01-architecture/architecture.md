@@ -33,7 +33,7 @@ crates/agent    → core          (user process, main-thread event loop; runs th
   runtime/      tokio tasks: Helper client, Reconnect policy driver, event fan-in
   platform/     macOS adapters for the ports (security-framework, objc2 incl. ServiceManagement, SystemConfiguration)
 crates/helper   → core          (root LaunchDaemon)
-  server/       XPC listener (per-message peer check) and, dev builds until 030.02, the socket listener; command dispatch
+  server/       XPC listener (per-message peer check); command dispatch
   platform/     TunnelRunner adapter: spawns pinned openconnect, writes secrets to stdin, signals
 ```
 

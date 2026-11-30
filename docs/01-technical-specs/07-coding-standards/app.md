@@ -32,7 +32,7 @@ notarytool don't exist in a Linux container.
   crates/agent/              the menu-bar binary + lib: main.rs (event loop on the main thread), cli.rs, ui/ (tray, menus, windows),
                              platform/ (the only place with OS-specific code), runtime/ (tokio tasks, Helper client over link.rs's HelperEndpoint),
                              keys.rs (the toggle shortcut's key tables for winit, muda and global-hotkey; task 024)
-  crates/helper/             the Helper binary + lib: main.rs, cli.rs, server/ (listener, connection, signature, xpc), tunnel/ (the Tunnel actor), platform/ (incl. codesign: audit token and SecCode check, task 030; xpc.rs: libxpc, the Helper's only unsafe, task 030.01)
+  crates/helper/             the Helper binary + lib: main.rs, cli.rs, server/ (xpc: listener and connections), tunnel/ (the Tunnel actor), platform/ (incl. xpc.rs: libxpc, the Helper's only unsafe, task 030.01)
   crates/test-support/       dev-only: capture_logs() for log assertions, the fake-openconnect binary and its FakeDir fixture (package ocui-test-support)
   crates/it/                 test-only, its own workspace (not built by make check): the make it ocserv client (package ocui-it)
   tests/it/                  make it fixtures: ocserv Dockerfile and conf, the fixture user, kill-openconnect.sh
@@ -42,7 +42,8 @@ notarytool don't exist in a Linux container.
   tools.versions             pinned host-tool versions, read by the Makefile and scripts/check-tools.sh
   .config/nextest.toml       nextest profile (JUnit output)
   bacon.toml                 the make dev job
-  clippy.toml                test code may unwrap/expect/panic; doc idents
+  clippy.toml                test code may unwrap/expect/panic; doc idents; task 030's security-framework pid and path bans
+  crates/helper/clippy.toml  the root file's keys plus the Unix-socket binding bans (task 030.02)
   .cargo/audit.toml, osv-scanner.toml   the scanners' advisory exceptions (closed lists, each with its reason;
                                         each excepted crate is in deny.toml [bans] deny: in the macOS graph it fails make security)
 ```
@@ -83,7 +84,7 @@ another member's binary).
   tested on the state model, not by driving the UI.
 - **Menu-bar app.** `LSUIElement = true` in Info.plist (no Dock icon) or the accessory
   activation policy; a single instance (a second launch hands over to the first and exits);
-  "Quit" always present and exits cleanly (stops workers, closes the IPC socket, restores what
+  "Quit" always present and exits cleanly (stops workers, closes its Helper connection, restores what
   the app changed).
 - **Config and data** in the platform's directories (`~/Library/Application Support/<bundle id>/`,
   from `$HOME` in the Agent's `platform/` module), as versioned serde files with a migration for each old version;
@@ -103,13 +104,10 @@ binary, never the UI app:
 - The helper is a LaunchDaemon installed through `SMAppService` (or an installer that asks for
   admin rights in development builds); it never shows UI and never reads the Keychain — the app
   sends it only what one operation needs.
-- They talk over the XPC Mach service `<bundle id>.helper` (task 030.01, ADR 0012): each frame is a dictionary with exactly one key `data` holding one encoded frame (1..=65 540 bytes); a team-id build sets 030's requirement with `xpc_connection_set_peer_code_signing_requirement` on each accepted connection before it is resumed (a non-zero return cancels it), and every build checks each message's audit-token euid against the allowed uid; a refused message is dropped and the connection cancelled. A dev build (empty team id) also serves the Unix socket below until task 030.02; a team-id build creates no socket directory and binds no socket.
-  The dev-build socket: a Unix domain socket owned by the allowed user with mode `0600`, in a
-  root:wheel `0755` directory the helper creates and checks at start; on every connection the helper checks the peer with `getpeereid` /
-  `LOCAL_PEERCRED` (uid) and then, in a Helper built with `[workspace.metadata.app] team-id` set (task 030), the peer's code signature: its audit token (`LOCAL_PEERTOKEN`) → `SecCodeCopyGuestWithAttributes` → `SecCodeCheckValidity` against `anchor apple generic and certificate leaf[subject.OU] = "<team id>" and (identifier "<bundle id>" or identifier "<bundle id>.cli")`, within 2 s, at most 4 checks at once (a peer still waiting for one at 2 s is refused); the token is read at accept, before the wait for a check, and read again before each frame sent before `Subscribe` is handled and before each write to a subscribed connection (the only handles `serve_subscriber` holds are a read-only `Reader` and the `Writer` whose one write re-checks; a frame sent after `Subscribe` is answered only with an error, by that write): a token other than the checked one gets `PeerRejected` and the connection closes. After the accept-time check the Helper cannot tell which process on the client side sends or reads a frame: the token names the socket's last user, so the re-read catches only another process that uses write/send-family or recv-family calls on the socket; a peer that execs an allowed binary before the accept-time read, a `sendfile(2)` writer and a reader that waits with `select`/`poll` pass (task 030 Known limit 10). Task 030.01 replaces this check for release builds: a team-id build serves only the XPC Mach service above (per-message audit token and libxpc's code-signing requirement) and binds no socket; a Helper built with an empty team id logs `signature check disabled: dev build` once and checks the uid only. `clippy.toml` refuses these pid and path lookups: every call of `GuestAttributes::set_pid`, `GuestAttributes::set_other`, `UCred::pid`, `SecStaticCode::from_path` and `SecCode::path`, and `sockopt::LocalPeerPid` where it is imported or named as a type.
+- They talk over the XPC Mach service `<bundle id>.helper` (task 030.01, ADR 0012): each frame is a dictionary with exactly one key `data` holding one encoded frame (1..=65 540 bytes); a team-id build sets 030's requirement with `xpc_connection_set_peer_code_signing_requirement` on each accepted connection before it is resumed (a non-zero return cancels it), and every build checks each message's audit-token euid against the allowed uid; a refused message is dropped and the connection cancelled. Every build serves only this Mach service (task 030.02): the Helper has no socket code, no `--socket` flag and creates no socket directory; `crates/helper/clippy.toml` refuses the std, tokio and nix Unix-socket binding types and calls (5 types, 11 functions, listed there). A dev build (empty team id) logs `signature check disabled: dev build` once and checks the uid only. The root `clippy.toml` (copied into the Helper's) still refuses `GuestAttributes::set_pid`, `GuestAttributes::set_other`, `SecStaticCode::from_path` and `SecCode::path`.
 - Messages are serde types in `core`, length-prefixed, with a protocol version in the first
   message; an unknown version, an oversize frame or an unknown command gets its typed `IpcError`
-  reply and closes the connection; on the dev-build socket, a peer of another UID gets `PeerRejected` before anything is read; over XPC, a message from another UID, or (team-id build) one libxpc's code-signing requirement refuses, is dropped and the connection cancelled with no reply (task 030.01, D14).
+  reply and closes the connection; a message from another UID, or (team-id build) one libxpc's code-signing requirement refuses, is dropped and the connection cancelled with no reply (task 030.01, D14).
   The helper accepts only its fixed command set with validated fields — never a path, a program
   or free-form arguments from the app. A command the Helper refuses for the Tunnel's state
   (`AlreadyConnected`, `NotConnected`, `OpenconnectUnavailable`, `SpawnFailed`, `Busy`, `NotAwaitingOtp`, `KillSwitchFailed` (task 032)) gets `Refused` and
@@ -141,14 +139,10 @@ binary, never the UI app:
   the helper keeps running when the app quits.
 - Wire format: each frame is a 4-byte big-endian length (1..=`ocui_core::ipc::frame::MAX_FRAME_LEN`,
   64 KiB) followed by one serde JSON object, internally tagged by `type` (requests: `type` is the first key), with `deny_unknown_fields`;
-  field-less commands are empty struct variants (`Ping {}`) so extra fields are refused. Production
-  socket path: `/var/run/<bundle id>/helper.sock` (`ocui_core::ipc::SocketPath::production()`);
-  `--socket` overrides it in development and tests. Mach service: `ocui_core::ipc::MACH_SERVICE_NAME`;
+  field-less commands are empty struct variants (`Ping {}`) so extra fields are refused. Mach service: `ocui_core::ipc::MACH_SERVICE_NAME`;
   debug-only `--test-mach-service` overrides it for tests (both binaries). What the Helper serves
-  is the closed table of `server::transports` (task 030.01): a team-id build serves only XPC and
-  refuses `--socket` (exit 1); a dev build started by launchd serves XPC and the default socket, a
-  dev Helper started with `--socket` only that socket; debug-only `--test-peer-requirement`
-  replaces the XPC requirement and needs an XPC listener. The Agent has no `--socket`: it reaches
+  is `server::xpc_plan`'s closed table (8 rows): the Mach service, and libxpc's requirement in a
+  team-id build (debug-only `--test-peer-requirement` replaces it). The Agent has no `--socket`: it reaches
   the Helper only through `runtime::link::HelperEndpoint`, whose one private field is the closed
   private enum `Transport`; outside the dev-only `test-connector` feature its only variant is
   `Xpc(std::sync::Arc<crate::platform::XpcConnector>)`, so a shipped endpoint holds only the
@@ -157,8 +151,8 @@ binary, never the UI app:
   blocks with every method body in them, closed lists; the `Connector` trait's body,
   `LINK_QUEUE`'s value and `Link`'s fields are not compared), so `HelperEndpoint::open` and `name` dispatch only to that
   connector; a change to that code changes the pinned copy in the test too.
-- The Helper and Agent flags are parsed by clap into typed values (`SocketPath`, `u32`, bounded
-  ranges); a bad value exits 2 before any socket is bound or connected, and a Helper that can't read
+- The Helper and Agent flags are parsed by clap into typed values (`MachServiceName`, `u32`, bounded
+  ranges); a bad value or an unknown flag (`--socket` included) exits 2 before any XPC work, and a Helper that can't read
   the console user without `--allowed-uid` exits 1.
 
 ## Packaging and release
@@ -198,7 +192,7 @@ excluded from the gate (`--ignore-filename-regex`) and kept thin enough that rev
 them by reading. Doctests run in `make test` but outside the coverage count (`cargo llvm-cov
 --doctests` needs nightly). Test-only core builders: the `ocui-core` feature `test-builders`
 (`ProfileFields::with_auth_unchecked`, task 020) is enabled only in the Agent's
-`[dev-dependencies]`; release builds don't have it. The Agent's own feature `test-connector` (task 030.01: the `Transport::Test` variant, `HelperEndpoint::new`, the tests' socket `Connector`) is not default, named by no other feature, and enabled only by the Agent's `[dev-dependencies]` self-entry; `tests/build_config.rs` checks all three. Test-only hidden flags (closed list): `agent --self-test-quit`, `agent --perf-quit-after-secs <1..=3600>`
+`[dev-dependencies]`; release builds don't have it. The Agent's own feature `test-connector` (task 030.01: the `Transport::Test` variant, `HelperEndpoint::new`, the tests' socket `Connector`) is not default, named by no other feature, and enabled only by the Agent's `[dev-dependencies]` self-entry; `tests/build_config.rs` checks all three, and refuses any `.cargo/config.toml` key outside `[env] MACOSX_DEPLOYMENT_TARGET` (any `rustflags` included; task 030.02; the `RUSTFLAGS` environment is not checked). Test-only hidden flags (closed list): `agent --self-test-quit`, `agent --perf-quit-after-secs <1..=3600>`
 (`make perf`: sends the existing Quit that many seconds after start), `agent --timeout-ms <50..=60000>`, `helper --read-timeout-ms <50..=60000>`, in debug builds only `agent --test-mach-service <name>`, `helper --test-mach-service <name>` and `helper --test-peer-requirement <text>` (task 030.01), and in debug builds only `helper --test-openconnect-dir <absolute dir>` (verifies `<dir>/openconnect`, `<dir>/vpnc-script` and `<dir>/vpnc-wrapper` with the Helper's own euid as the required owner), `helper --test-killswitch-dir <absolute dir>` (task 032: pfctl `<dir>/pfctl`, sysctl `<dir>/sysctl`, state dir `<dir>/state`, the Helper's euid as owner, a 20 s kill-switch operation budget in place of 5 s) and `helper --test-version-deadline-secs <5..=120>` (needs `--test-openconnect-dir`; that verify's `--version` deadline in place of 5 s; tests use it to lengthen it), all three compiled out of release builds; each of the first four sets a deadline within that range (default 5000 ms; tests use them to shorten it) or triggers the existing Quit path, and the Agent cannot set the Helper's flags.
 The `perf-selftest` feature (not default; `make build` and `make bundle` pass no feature) adds one env var, `OCUI_PERF_SELFTEST_BUSY=1`, which starts a busy thread for the `make perf` self-test.
 Integration tests that start the Helper stop it with SIGTERM, so its coverage data is written.
