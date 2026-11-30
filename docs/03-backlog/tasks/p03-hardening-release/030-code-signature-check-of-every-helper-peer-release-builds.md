@@ -97,7 +97,7 @@ checked on every connection, before anything is read.
      runtime allowed it) would pass; the hardened runtime (028) without the
      `get-task-allow`/library-validation exceptions blocks that.
   3. Pid reuse is closed by the audit token (pid version) by construction; no deterministic test.
-  4. At most 4 signature checks hold blocking threads; while 4 are hung, every further peer (the
+  4. At most 4 (`SIGNATURE_CHECK_PERMITS`) signature checks hold blocking threads; while 4 are hung, every further peer (the
      Agent included) is refused at 2 s until one returns.
   5. A team-id build refuses unsigned/ad-hoc peers: the `make it` client (016 Known limit 14) and a
      debug Agent against a `make helper-install` Helper built with a team id. Keep `team-id` empty
@@ -110,8 +110,10 @@ checked on every connection, before anything is read.
      certificate type or the hardened-runtime flag: a binary the team signs with an allowed
      identifier under an Apple Development certificate, or an older signed release, passes; Known
      limit 2 holds for `make release` artifacts only.
-  9. G3's lint covers the six named APIs; a lookup by pid or path through another crate's API is
-     not linted (a new dependency is reviewed); raw FFI needs `unsafe`, which the Helper forbids.
+  9. The no-pid lint (`clippy.toml`) covers six named APIs (`GuestAttributes::set_pid`,
+     `GuestAttributes::set_other`, `tokio` `UCred::pid`, `SecStaticCode::from_path`, `SecCode::path`,
+     `sockopt::LocalPeerPid`); a pid or path lookup through another crate's API is not linted (a new
+     dependency is reviewed); raw FFI needs `unsafe`, which the Helper forbids.
 
 ## 8b. Hostile shapes
 
