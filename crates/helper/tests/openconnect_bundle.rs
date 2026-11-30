@@ -1421,8 +1421,7 @@ fn run_until(cmd: &mut Command, input: &[u8], stop: Option<&str>) -> String {
     for r in readers {
         r.join().unwrap();
     }
-    let out = text(&buf.lock().unwrap());
-    out
+    text(&buf.lock().unwrap())
 }
 
 /// The image paths of a `DYLD_PRINT_LIBRARIES=1` run: lines `dyld[<pid>]: <<uuid>> <path>`.
