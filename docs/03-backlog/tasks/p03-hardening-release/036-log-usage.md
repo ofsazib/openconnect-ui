@@ -1,8 +1,9 @@
 pr:
 
-| Round | Agent            | Model | Mode            | Result | Tokens  | Tool uses | Duration |
-| ----- | ---------------- | ----- | --------------- | ------ | ------- | --------- | -------- |
-| 1     | task-implementer | Opus  | build           | plan   | 173,291 | 47        | 10m 32s  |
-| 1     | task-reviewer    | Opus  | plan            | FAIL   | 85,679  | 21        | 4m 35s   |
-| 1     | task-implementer | Opus  | plan fix        | plan   | 214,706 | 10        | 3m 26s   |
-| 1     | task-reviewer    | Opus  | plan (re-check) | FAIL   | 129,023 | 12        | 1m 55s   |
+| Round | Agent            | Model | Mode            | Result                        | Tokens  | Tool uses | Duration |
+| ----- | ---------------- | ----- | --------------- | ----------------------------- | ------- | --------- | -------- |
+| 1     | task-implementer | Opus  | build           | plan                          | 173,291 | 47        | 10m 32s  |
+| 1     | task-reviewer    | Opus  | plan            | FAIL                          | 85,679  | 21        | 4m 35s   |
+| 1     | task-implementer | Opus  | plan fix        | plan                          | 214,706 | 10        | 3m 26s   |
+| 1     | task-reviewer    | Opus  | plan (re-check) | FAIL                          | 129,023 | 12        | 1m 55s   |
+| 1     | task-implementer | Opus  | build           | partial (KF-017 only → green) | 561,613 | 165       | 42m 45s  |
