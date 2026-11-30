@@ -1148,7 +1148,10 @@ fn refused_connect_table() {
         (UiNotice::HelperBusy, "the Helper is busy, try again"),
         (UiNotice::SignInFailed, "sign-in failed"),
         (UiNotice::SignInTimedOut, "sign-in timed out"),
-        (UiNotice::KillSwitchFailed, "kill switch could not be set up"),
+        (
+            UiNotice::KillSwitchFailed,
+            "kill switch could not be set up",
+        ),
     ];
     assert_eq!(want.len(), UiNotice::ALL.len());
     for (n, text) in want {
