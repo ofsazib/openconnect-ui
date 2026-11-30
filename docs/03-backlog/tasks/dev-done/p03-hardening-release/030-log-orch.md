@@ -1,6 +1,6 @@
 # 030 — orchestration log
 
-task: 030 · branch: task/030-code-signature-check-of-every-helper-peer-release-builds · security_sensitive: true · started: 2026-11-30 14:49 · pr:
+task: 030 · branch: task/030-code-signature-check-of-every-helper-peer-release-builds · security_sensitive: true · started: 2026-11-30 14:49 · pr: https://github.com/ofsazib/openconnect-ui/pull/42
 
 ## Timeline
 
@@ -46,6 +46,8 @@ task: 030 · branch: task/030-code-signature-check-of-every-helper-peer-release-
 | 2026-11-30 18:26 | 4    | orchestrator                                           | `--pre-review` continue                 |          |                         |         | task doc §8 Known limit 11 from the plan's Fix Round 5                                                                                                                                                                                                                                                                                                                                                    |
 | 2026-11-30 18:28 | 4    | task-reviewer (Opus, scoped, resumed)                  | PASS (scoped)                           | 1m 47s   | 030-log-rev-r5.md       | f2a8020 | closes small round 5: r4 F1 fixed per the human's pick; 31 entries each red, claims narrowed, Known limit 11 → step 6                                                                                                                                                                                                                                                                                     |
 | 2026-11-30 18:28 | 6    | orchestrator                                           | `In Review`, archived to dev-done       |          |                         |         | PASS = r5 scoped (closes small round 5) at f2a8020                                                                                                                                                                                                                                                                                                                                                        |
+| 2026-11-30 18:29 | 6    | orchestrator                                           | PR opened                               |          |                         |         | https://github.com/ofsazib/openconnect-ui/pull/42                                                                                                                                                                                                                                                                                                                                                         |
+| 2026-11-30 18:29 | 6b   | orchestrator                                           | merge origin/dev                        |          |                         | 052f9f6 | `--pre-mr` merge-dev (app.md conflict; task 024 landed); app.md layout lines resolved by hand; union files: no doubled rows; merge re-check verdict `review` (Cargo.lock, Cargo.toml, core lib.rs) → scoped merge review                                                                                                                                                                                  |
 
 ## Decisions
 
