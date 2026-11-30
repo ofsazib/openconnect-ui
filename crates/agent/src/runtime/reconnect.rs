@@ -11,6 +11,12 @@
 //! driver feeds `Input::ProfileGone` (→ `Idle`, no marker, a running attempt cancelled); any
 //! other list change runs no policy step.
 //!
+//! After the step of the first state since start (`DriverMsg::State { first: true }`), the
+//! driver sends [`UiMsg::FirstStateTaken`] once, after that step's [`UiMsg::Reconnect`]:
+//! `policy_active` is `true` while the policy has a run for a Profile (`Waiting`, `Attempting`,
+//! and task 014's `Suspended`, `Resuming`, `Offline`) and `false` for `Idle` and `GaveUp`
+//! (task 022: the launch rule connects only when it is `false`).
+//!
 //! The cancelled-drop marker (review r1 F1): before its first message the driver loads the
 //! marker from `marker_dir` in `spawn_blocking` and builds the policy with it; a
 //! `RememberCancel` effect writes it there in `spawn_blocking`, awaited before the driver takes
@@ -305,6 +311,39 @@ const fn state_profile(state: &TunnelState) -> Option<ProfileId> {
     }
 }
 
+/// The `FirstStateTaken` report after the step of `msg`: only for the first state since start
+/// (module docs).
+fn first_taken(msg: Option<&DriverMsg>, policy: &Policy) -> Option<UiMsg> {
+    matches!(msg, Some(DriverMsg::State { first: true, .. })).then(|| UiMsg::FirstStateTaken {
+        policy_active: match policy.state() {
+            State::Waiting { .. }
+            | State::Attempting { .. }
+            | State::Suspended { .. }
+            | State::Resuming { .. }
+            | State::Offline { .. } => true,
+            State::Idle | State::GaveUp { .. } => false,
+        },
+    })
+}
+
+/// After a step: sends the policy's view when it differs from `shown`, then the
+/// `FirstStateTaken` report of `msg`, if it has one; `false` when the receiver is gone.
+fn report(
+    sink: &dyn UiSink,
+    shown: &mut Option<ReconnectView>,
+    msg: Option<&DriverMsg>,
+    policy: &Policy,
+) -> bool {
+    let view = policy.view();
+    if view != *shown {
+        *shown = view;
+        if !sink.send(UiMsg::Reconnect(view)) {
+            return false;
+        }
+    }
+    first_taken(msg, policy).is_none_or(|taken| sink.send(taken))
+}
+
 async fn sleep_opt<C: Clock>(clock: &C, deadline: Option<Instant>) {
     match deadline {
         Some(at) => clock.sleep_until(at).await,
@@ -489,12 +528,8 @@ pub async fn reconnect_driver<C: Clock>(
                 return;
             }
         }
-        let view = policy.view();
-        if view != shown {
-            shown = view;
-            if !d.deps.sink.send(UiMsg::Reconnect(view)) {
-                return;
-            }
+        if !report(d.deps.sink.as_ref(), &mut shown, msg.as_ref(), &policy) {
+            return;
         }
     }
 }

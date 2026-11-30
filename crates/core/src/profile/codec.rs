@@ -209,7 +209,7 @@ fn of_profile(id: Option<ProfileId>) -> String {
 }
 
 /// The key as reported in [`LoadError::UnknownKey`]: itself when 1–32 chars of `[A-Za-z0-9_-]`.
-fn safe_key(key: &str) -> Option<String> {
+pub(crate) fn safe_key(key: &str) -> Option<String> {
     let ok = (1..=32).contains(&key.len())
         && key
             .bytes()
@@ -229,7 +229,7 @@ impl Lines<'_> {
 }
 
 /// A TOML value read as an integer.
-enum Int {
+pub(crate) enum Int {
     /// Not a TOML integer.
     Other,
     /// An integer that fits `i64`.
@@ -239,7 +239,7 @@ enum Int {
 }
 
 /// Converts a TOML integer (any form toml accepts: sign, `_`, `0x`, `0o`, `0b`) to `i64`.
-fn integer(value: &DeValue<'_>) -> Int {
+pub(crate) fn integer(value: &DeValue<'_>) -> Int {
     match value {
         DeValue::Integer(i) => {
             i64::from_str_radix(i.as_str(), i.radix()).map_or(Int::TooBig, Int::Fits)
@@ -249,7 +249,7 @@ fn integer(value: &DeValue<'_>) -> Int {
 }
 
 /// The entries of a table, in file order.
-fn entries<'t, 'i>(
+pub(crate) fn entries<'t, 'i>(
     table: &'t DeTable<'i>,
 ) -> Vec<(
     &'t Spanned<std::borrow::Cow<'i, str>>,

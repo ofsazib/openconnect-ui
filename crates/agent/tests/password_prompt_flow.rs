@@ -133,6 +133,13 @@ fn harness(initial: TunnelState) -> H {
         profiles_unreadable: false,
         store: creds.clone(),
         profile_repo: Box::new(repo),
+        app_settings: ocui_core::settings_model::AppSnapshot::of(
+            ocui_core::settings::AppSettings::default(),
+            None,
+        ),
+        settings_repo: Box::new(agent::runtime::settings_worker::UnavailableSettingsRepo(
+            std::io::ErrorKind::NotFound,
+        )),
         desktop: Box::new(FakeDesktop),
         sink: Arc::new(ChanSink(Mutex::new(tx))),
         log_dir: None,
@@ -162,6 +169,9 @@ fn harness(initial: TunnelState) -> H {
         notifier,
     };
     h.pump_until(|m| matches!(m, UiMsg::State(_)));
+    // The driver's one report on the first state (task 022) comes after it; taking it here keeps
+    // the messages each test then waits for in a fixed order.
+    h.pump_until(|m| matches!(m, UiMsg::FirstStateTaken { .. }));
     h
 }
 

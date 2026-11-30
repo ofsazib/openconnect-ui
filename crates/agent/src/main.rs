@@ -41,6 +41,10 @@ fn main() -> ExitCode {
     let (profiles, profiles_unreadable) = agent::profiles::menu_profiles(&opened);
     // The store moves to the Settings worker thread (task 011).
     let profile_repo = agent::runtime::settings_worker::repo_of(opened);
+    // Task 022: the app settings, read at start-up too; the store then moves to the worker.
+    let settings_opened = agent::app_settings::open_at_startup();
+    let app_settings = agent::app_settings::start_snapshot(&settings_opened);
+    let settings_repo = agent::app_settings::repo_of(settings_opened);
     let home = agent::classify_home(agent::home_var());
     // `make perf`'s self-test only (feature off in the product): `OCUI_PERF_SELFTEST_BUSY=1`.
     #[cfg(feature = "perf-selftest")]
@@ -50,6 +54,8 @@ fn main() -> ExitCode {
         profiles,
         profiles_unreadable,
         profile_repo,
+        app_settings,
+        settings_repo,
         log_dir: home.as_deref().map(logging::agent_log_dir),
         marker_dir: agent::profiles::data_dir(),
         self_test_quit: cli.self_test_quit,

@@ -76,6 +76,15 @@
 //! If a lost update (`Lagged`) hides every fresh state, the Profile items stay disabled until
 //! the next fresh state or `HelperDown`.
 //!
+//! The Default Profile (task 022, [`UiModel::set_default`]): the item whose id equals it writes
+//! the name as `★ <name>` ([`text::DEFAULT_MARK`]) in each label form (`★ Work`,
+//! `Disconnect ★ Work`, `Cancel reconnect ★ Work`); an id that names no listed Profile marks
+//! nothing. The status line is unchanged. [`UiModel::on_launch_connect`] is the launch connect's
+//! way in: it is the click of the Profile's item (so it sets task 012's user attempt), taken
+//! only while the link is `Up` with `Idle`, `Exited` or `Suspended`, the Reconnect policy's view
+//! is none or `GaveUp`, and the item is enabled (no click pending, no Quit wait, no password
+//! prompt open); in every other case it returns no effect.
+//!
 //! The SSO sign-in (task 020). [`UiModel::on_sign_in_started`] marks the pending `Connect(p)`
 //! of that click id as signing in (any other click id, or no pending `Connect`, changes
 //! nothing); the click's own outcome (any) ends it. While it runs, the `Cancel sign-in` item
@@ -119,6 +128,8 @@ pub mod action;
 pub mod text;
 pub mod view;
 
+#[cfg(test)]
+mod default_tests;
 #[cfg(test)]
 mod prompt_tests;
 #[cfg(test)]
@@ -373,6 +384,7 @@ pub struct UiModel {
     quitting: Option<Instant>,
     started_at: Instant,
     reconnect: Option<ReconnectView>,
+    default: Option<ProfileId>,
     trust_busy: bool,
     attempt: Option<UserAttempt>,
     prompt_open: Option<ProfileId>,
@@ -399,6 +411,7 @@ impl UiModel {
             quitting: None,
             started_at,
             reconnect: None,
+            default: None,
             trust_busy: false,
             attempt: None,
             prompt_open: None,
@@ -415,6 +428,28 @@ impl UiModel {
         profiles.sort_by(|a, b| a.name.key().cmp(&b.name.key()).then(a.id.cmp(&b.id)));
         self.profiles = profiles;
         self.unreadable = unreadable;
+    }
+
+    /// Sets the Default Profile the items mark with `★` (task 022).
+    pub const fn set_default(&mut self, default: Option<ProfileId>) {
+        self.default = default;
+    }
+
+    /// The launch connect of Profile `p` (task 022): the click of its item, only while the link
+    /// is `Up` with `Idle`, `Exited` or `Suspended` and the Reconnect policy's view is none or
+    /// `GaveUp`; no effect otherwise (module docs).
+    pub fn on_launch_connect(&mut self, p: ProfileId, now: Instant) -> Vec<Effect> {
+        let idle = matches!(
+            self.link,
+            Link::Up(
+                TunnelState::Idle {} | TunnelState::Exited { .. } | TunnelState::Suspended { .. }
+            )
+        );
+        let policy_quiet = matches!(self.reconnect, None | Some(ReconnectView::GaveUp { .. }));
+        if !idle || !policy_quiet {
+            return Vec::new();
+        }
+        self.on_click(MenuId::Profile(p), now)
     }
 
     /// The link.
@@ -1149,10 +1184,15 @@ impl UiModel {
         let reconnecting = self.reconnecting();
         let cancel_frozen = self.pending.is_some() || self.quitting.is_some();
         for p in &self.profiles {
+            let shown = if self.default == Some(p.id) {
+                format!("{} {}", text::DEFAULT_MARK, p.name.as_str())
+            } else {
+                p.name.as_str().to_owned()
+            };
             if reconnecting.is_some_and(|(r, _)| r == p.id) {
                 items.push(ItemSpec::item(
                     MenuId::Profile(p.id),
-                    format!("Cancel reconnect {}", p.name.as_str()),
+                    format!("Cancel reconnect {shown}"),
                     !cancel_frozen,
                     false,
                 ));
@@ -1160,9 +1200,9 @@ impl UiModel {
             }
             let is_active = active == Some(p.id) && self.busy();
             let label = if is_active {
-                format!("Disconnect {}", p.name.as_str())
+                format!("Disconnect {shown}")
             } else {
-                p.name.as_str().to_owned()
+                shown
             };
             let attempting = reconnecting.is_some_and(|(_, a)| a);
             let enabled = !frozen && !attempting && (if self.busy() { is_active } else { true });

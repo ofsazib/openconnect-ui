@@ -3,7 +3,7 @@ task: 022
 title: [Desktop] Default Profile and connect on launch
 type: Story
 priority: P2
-status: Ready
+status: Merged to dev
 epic: MFA, SSO, launch at login, Trusted networks, split tunnel
 parent:
 depends_on: [021]
@@ -31,13 +31,20 @@ gap 8.
   (closed list): `default_profile` (a Profile id, optional), `connect_on_launch` (bool, default
   false). Same rules as 001: `deny_unknown_fields`, atomic write, mode 0600, an unreadable file →
   read-only with an error (never overwritten), a missing file → defaults.
+  `connect_on_launch = true` with no `default_profile` is read as off and written `false` on the
+  next save; a `default_profile` that matches no Profile is cleared after the next write of
+  `profiles.toml` or `settings.toml`.
 - Settings (011): each Profile in the list has `Make Default` (in the editor); the Default
   Profile is marked `★`; the General section (021) gains `Connect on launch` (checkbox), enabled
   only when a Default Profile is set, with the text `Connects <name> when the app starts`.
-- Menu (009): the Default Profile's item shows `★ <name>`.
-- Deleting the Default Profile clears `default_profile` and turns `connect_on_launch` off.
+- Menu (009): the Default Profile's item writes its name `★ <name>` in each label form
+  (`★ Work`, `Disconnect ★ Work`, `Cancel reconnect ★ Work`).
+- Deleting the Default Profile clears `default_profile` and turns `connect_on_launch` off
+  (while `settings.toml` is writable; Known limit 6).
 - On Agent start (after the first `Subscribe` state):
-  - a Tunnel already running or a policy resuming (010) → do nothing;
+  - a Tunnel already running (first state Connecting, AwaitingOtp, Connected or Disconnecting)
+    or a policy resuming (010/014: the Reconnect policy is Waiting, Attempting, Suspended,
+    Resuming or Offline after it took the first state) → do nothing;
   - `connect_on_launch` and a Default Profile → start a normal user connect for it (the same path
     as clicking it: password, 018 code prompt, 020 SSO browser, 013 pin dialog as needed);
   - otherwise → nothing.
@@ -60,7 +67,8 @@ gap 8.
   over as for any connect; Helper not running at launch → `Helper not running`, no retry loop of
   its own (009's client retries the socket; the connect is attempted once the Helper answers,
   within 60 s, then dropped).
-- Accessibility: the `★` has the accessible label `default`; checkbox and button labelled.
+- Accessibility: the Settings list's `★` has the accessible label `default`; the menu's `★` is
+  part of the muda item text (Known limit 3); checkbox and button labelled.
 
 ## 5. Functional Requirements
 
@@ -76,7 +84,7 @@ gap 8.
 - `Make Default` sets `default_profile`; exactly one Profile shows `★` in Settings and the menu
   (FR-AUTO-004).
 - `Connect on launch` is disabled without a Default Profile; deleting the Default Profile clears
-  both settings (FR-AUTO-002).
+  both settings while `settings.toml` is writable (Known limit 6) (FR-AUTO-002).
 - With `connect_on_launch` on and no Tunnel running at start, exactly one user connect for the
   Default Profile starts after the first `Subscribe` state; with a Tunnel running or a policy
   resuming, none (FR-AUTO-002).
@@ -96,6 +104,18 @@ gap 8.
      mode.
   2. The spec says "connect on launch per Profile"; with one Tunnel at a time this is one Default
      Profile.
+  3. The menu's ★ has no separate accessible label (muda item text, no platform code); VoiceOver
+     reads the glyph's name.
+  4. The settings.toml read checks symlink_metadata, then the opened handle; a swap between the
+     two is followed once (the user's own 0700 folder); a FIFO swapped in there could block the
+     start-up read on the main thread. Writes never follow a link.
+  5. A launch connect that needs a prompt shows the same one a click would: 012 password,
+     013 trust dialog, 018 code dialog (or 019 auto answer), 020 browser sign-in.
+  6. With settings.toml read-only or its write failing, deleting the Default Profile leaves
+     settings.toml unchanged; the id is read as unset and cleared at the first save after the
+     file is fixed.
+  7. Two Agent instances both write settings.toml; each write is a whole-file rename, the last
+     one wins.
 
 ## 8b. Hostile shapes
 
