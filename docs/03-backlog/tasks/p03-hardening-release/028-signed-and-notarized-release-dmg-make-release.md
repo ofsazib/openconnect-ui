@@ -3,7 +3,7 @@ task: 028
 title: [Desktop] Signed and notarized release DMG (make release)
 type: Task
 priority: P3
-status: In Progress
+status: Blocked
 epic: Kill switch, import, signed and notarized releases
 parent:
 depends_on: [017]
