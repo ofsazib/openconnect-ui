@@ -1679,13 +1679,18 @@ mod tests {
             "{:?}",
             h.state().sent
         );
-        // Stored: the placeholder, an empty buffer, `Remove TOTP` sends its message.
-        let mut h = harness(opened_totp(
-            &[profile(P1, "Work")],
-            P1,
-            PasswordStatus::NotStored,
-            TotpStatus::Stored,
-        ));
+        // Stored: the placeholder, an empty buffer, `Remove TOTP` sends its message. A tall
+        // harness: with 027's tab bar and 023's Trusted networks header above the editor,
+        // `Remove TOTP` is below the 420 px window's scrolled-to-top editor.
+        let mut h = harness_sized(
+            opened_totp(
+                &[profile(P1, "Work")],
+                P1,
+                PasswordStatus::NotStored,
+                TotpStatus::Stored,
+            ),
+            egui::vec2(SIZE[0], 1400.0),
+        );
         let n = h.get_by_label("TOTP secret");
         assert_eq!(n.accesskit_node().value().unwrap_or_default(), "");
         assert_eq!(n.accesskit_node().placeholder(), Some("••••••"));
