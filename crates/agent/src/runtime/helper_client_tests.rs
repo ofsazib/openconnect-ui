@@ -616,3 +616,105 @@ async fn kill_switch_changed_reaches_ui() {
         Step::KillSwitch
     ));
 }
+
+/// One scripted connection of [`FakeConnector`]: the events its handler hands on, and what the
+/// Agent sent on it.
+struct ScriptedLink {
+    events: Vec<ocui_core::ipc::LinkEvent>,
+    sent: Arc<Mutex<Vec<Vec<u8>>>>,
+}
+
+struct Out(Arc<Mutex<Vec<Vec<u8>>>>);
+
+impl ocui_core::ipc::FrameTransport for Out {
+    fn send(&self, frame: &[u8]) -> Result<(), ocui_core::ipc::LinkClosed> {
+        self.0.lock().unwrap().push(frame.to_vec());
+        Ok(())
+    }
+    fn cancel(&self) {}
+}
+
+/// A connector whose `open` hands out the scripted links in order; then `NotRunning`.
+struct FakeConnector(Mutex<std::collections::VecDeque<ScriptedLink>>);
+
+impl super::super::link::Connector for FakeConnector {
+    fn open(&self) -> Result<super::super::link::Link, ClientError> {
+        let Some(link) = self.0.lock().unwrap().pop_front() else {
+            return Err(ClientError::NotRunning);
+        };
+        let (tx, rx) = mpsc::channel(16);
+        for e in link.events {
+            tx.try_send(e).unwrap();
+        }
+        // The sender stays open: the link ends only on its scripted event.
+        std::mem::forget(tx);
+        Ok(super::super::link::Link::new(Box::new(Out(link.sent)), rx))
+    }
+
+    fn name(&self) -> String {
+        "fake".to_owned()
+    }
+}
+
+fn frame_event(reply: &Reply) -> ocui_core::ipc::LinkEvent {
+    ocui_core::ipc::LinkEvent::Frame(ocui_core::redact::Zeroizing::new(encode(reply).unwrap()))
+}
+
+/// T16 (AC 5, fake transport, task 030.01): link 1 acks, reports `Connected`, then is
+/// interrupted (the Helper restarted); the loop reports `HelperDown` once, opens link 2, sends
+/// `Hello` then `Subscribe`, and its first `StateChanged` is the state the UI ends with.
+#[tokio::test]
+async fn interrupted_subscription_resubscribes_and_restores_state() {
+    let ack = Reply::Hello {
+        protocol_version: ocui_core::ipc::PROTOCOL_VERSION,
+    };
+    let (sent1, sent2) = (Arc::default(), Arc::default());
+    let connector = FakeConnector(Mutex::new(
+        [
+            ScriptedLink {
+                events: vec![
+                    frame_event(&ack),
+                    frame_event(&Reply::StateChanged { state: connected() }),
+                    ocui_core::ipc::LinkEvent::Interrupted,
+                ],
+                sent: Arc::clone(&sent1),
+            },
+            ScriptedLink {
+                events: vec![frame_event(&ack), frame_event(&idle())],
+                sent: Arc::clone(&sent2),
+            },
+        ]
+        .into(),
+    ));
+    let helper = HelperEndpoint::new(Arc::new(connector));
+    let mut run = start(helper, Arc::new(MemoryCredentialStore::new()), WAIT);
+    assert_eq!(
+        run.take(3).await,
+        [
+            UiMsg::State(connected()),
+            UiMsg::HelperDown,
+            UiMsg::State(TunnelState::Idle {})
+        ]
+    );
+    let requests: Vec<Request> = sent2
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|f: &Vec<u8>| decode_request(&f[4..]).unwrap())
+        .collect();
+    assert_eq!(
+        requests,
+        [
+            Request::Hello {
+                protocol_version: ocui_core::ipc::PROTOCOL_VERSION
+            },
+            Request::Subscribe {}
+        ]
+    );
+    assert_eq!(
+        sent1.lock().unwrap().len(),
+        2,
+        "Hello + Subscribe on link 1"
+    );
+    run.stop().await;
+}

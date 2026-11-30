@@ -415,15 +415,12 @@ fn commands_over_xpc() {
     assert_eq!(socket_session(&j.socket, &requests), xpc);
 }
 
-/// T35 (§9b 027 / 032 / 008 / 018 subscriber events over XPC): the first `StateChanged`, then the
-/// state changes of a `Connect`, in order.
-#[test]
-fn subscriber_events_over_xpc() {
-    let fake = ocui_test_support::fake::FakeDir::new(&[]);
-    let pins = fake.pins();
-    let j = job(&["--test-openconnect-dir", pins.to_str().unwrap()]);
+/// Subscribes over XPC (`xpc-probe listen`) to a job started with `extra`, sends `connect` once
+/// the first state arrived, and returns every line the subscriber printed in `secs` seconds.
+fn events_after_connect(extra: &[&str], connect: &str, secs: &str) -> Vec<String> {
+    let j = job(extra);
     let mut listener = Command::new(xpc_probe_bin())
-        .args(["listen", &j.service, "5"])
+        .args(["listen", &j.service, secs])
         .stdout(std::process::Stdio::piped())
         .spawn()
         .unwrap();
@@ -432,26 +429,81 @@ fn subscriber_events_over_xpc() {
     while seen.len() < 2 {
         seen.push(lines.recv_timeout(WAIT).expect("no first state"));
     }
-    let connect = common::connect_with(
-        &common::profile_json(),
-        &serde_json::json!({"Password": "pw"}),
-    );
-    let _ = run(&xpc_probe_bin(), "send", &j.service, &[&connect]);
+    let _ = run(&xpc_probe_bin(), "send", &j.service, &[connect]);
     assert!(listener.wait().unwrap().success());
     seen.extend(lines.iter());
-    let t = seen.join("\n");
-    let lines: Vec<&str> = t.lines().collect();
-    assert_eq!(lines.first(), Some(&"reply Hello"), "{t}");
-    assert_eq!(lines.get(1), Some(&"reply StateChanged"), "{t}");
-    assert!(
-        lines.iter().skip(2).any(|l| *l == "reply StateChanged"),
-        "{t}"
-    );
-    assert!(lines.iter().all(|l| l.starts_with("reply ")), "{t}");
     let _ = run(
         &xpc_probe_bin(),
         "send",
         &j.service,
         &[r#"{"type":"Disconnect"}"#],
+    );
+    seen
+}
+
+/// T35 (§9b 008, 027 / 032, 018: subscriber events over XPC): the first `StateChanged`, then a
+/// password run's `CookieIssued` and state changes; a prompting run's `OtpRequested`; a kill-switch
+/// Profile's `KillSwitchChanged` — each as over the socket.
+#[test]
+fn subscriber_events_over_xpc() {
+    let pw = serde_json::json!({"Password": "pw"});
+    let fake = ocui_test_support::fake::FakeDir::new(&["output"]);
+    fake.set_output(
+        b"PLANTED-xpc-ck; F5_ST=x\n",
+        b"Configured as 10.0.0.3, with SSL connected and DTLS in progress\n",
+    );
+    let pins = fake.pins();
+    let connect = common::connect_with(&common::profile_json(), &pw);
+    let lines = events_after_connect(
+        &["--test-openconnect-dir", pins.to_str().unwrap()],
+        &connect,
+        "6",
+    );
+    assert_eq!(
+        lines[..2],
+        ["reply Hello", "reply StateChanged"],
+        "{lines:?}"
+    );
+    assert!(lines.iter().any(|l| l == "reply CookieIssued"), "{lines:?}");
+    assert!(
+        lines
+            .iter()
+            .skip(2)
+            .filter(|l| *l == "reply StateChanged")
+            .count()
+            >= 2,
+        "{lines:?}"
+    );
+    assert!(lines.iter().all(|l| l.starts_with("reply ")), "{lines:?}");
+
+    let otp = ocui_test_support::fake::FakeDir::new(&["prompt"]);
+    otp.set_prompts(&[b"Verification code: "]);
+    let pins = otp.pins();
+    let lines = events_after_connect(
+        &["--test-openconnect-dir", pins.to_str().unwrap()],
+        &connect,
+        "6",
+    );
+    assert!(lines.iter().any(|l| l == "reply OtpRequested"), "{lines:?}");
+
+    let ks = ocui_test_support::fake::FakeDir::new(&[]);
+    let pf = ocui_test_support::fake_pf::FakePf::new();
+    let mut profile = common::profile_json();
+    profile["server_url"] = serde_json::json!("https://203.0.113.7");
+    profile["kill_switch"] = serde_json::json!(true);
+    let pins = ks.pins();
+    let lines = events_after_connect(
+        &[
+            "--test-openconnect-dir",
+            pins.to_str().unwrap(),
+            "--test-killswitch-dir",
+            pf.dir().to_str().unwrap(),
+        ],
+        &common::connect_with(&profile, &pw),
+        "8",
+    );
+    assert!(
+        lines.iter().any(|l| l == "reply KillSwitchChanged"),
+        "{lines:?}"
     );
 }
