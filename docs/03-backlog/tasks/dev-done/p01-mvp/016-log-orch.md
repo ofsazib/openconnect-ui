@@ -1,6 +1,6 @@
 # 016 — orchestration log
 
-task: 016 · branch: task/016-ocserv-integration-test-target-make-it · security_sensitive: false · started: 2026-11-26 23:47 · pr:
+task: 016 · branch: task/016-ocserv-integration-test-target-make-it · security_sensitive: false · started: 2026-11-26 23:47 · pr: https://github.com/ofsazib/openconnect-ui/pull/35
 
 ## Timeline
 
@@ -32,6 +32,8 @@ task: 016 · branch: task/016-ocserv-integration-test-target-make-it · security
 | 2026-11-30 11:11 | 2    | task-implementer (Opus, fix full, fresh, approach: change) | green                             | 13m 28s  | 016-log-imp-r3.md       | e0193f1 | G6 Docker-exact join + refuse unless ws before `\` and indented next line; sourced `it-user.env` checked, only the one COPY writes it; crates/it builds on dev (`ProfileInput` auth/routing/dns, lock regenerated)   |
 | 2026-11-30 11:15 | 4    | task-reviewer (Opus, scoped)                               | PASS (scoped)                     | 3m 54s   | 016-log-rev-r3.md       | 6e11b48 | closes the escalated G6 class (human option 1) + r2 N1 + post-merge fix → step 6                                                                                                                                     |
 | 2026-11-30 11:16 | 6    | orchestrator                                               | `In Review`, archived to dev-done |          |                         |         | PASS = r3 scoped (closes the escalated class) at 6e11b48                                                                                                                                                             |
+| 2026-11-30 11:16 | 6    | orchestrator                                               | PR opened                         |          |                         |         | https://github.com/ofsazib/openconnect-ui/pull/35                                                                                                                                                                    |
+| 2026-11-30 11:16 | 6b   | orchestrator                                               | `Merged to dev`, auto-merge       |          |                         |         | `--pre-mr` merge-as-is; NFR-TEST-002 → Implemented                                                                                                                                                                   |
 
 ## Decisions
 
