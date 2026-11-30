@@ -22,6 +22,9 @@ task: 032 · branch: task/032-kill-switch-that-blocks-traffic-outside-the-tunnel
 | 2026-11-30 14:51 | 4    | task-implementer (Sonnet, final-runs, fresh) | blocked                                         | 4m       |                           |         | totp_flow keychain_errors_open_dialog FAIL; tunnel each_failure_line_sets_the_exit_reason TIMEOUT; resumed build implementer                              |
 | 2026-11-30 14:56 | 4    | task-implementer (Opus, build, resumed)      | green                                           | 6m       | 032-log-imp-r1.md         | 0b99800 | post-merge failures triaged as load flakes (KF-006 tunnel timeout, KF-007 totp dialog); Unavailable handle answers jobs inline (7858b26); make security 0 |
 | 2026-11-30 14:57 | 4    | orchestrator                                 | pre-review: continue; reviewers spawned         |          |                           |         | normal + security (round 1)                                                                                                                               |
+| 2026-11-30 15:03 | 4    | task-reviewer (Opus, security)               | FAIL                                            | 7m       | 032-log-rev-r1-sec.md     |         | F1 allow_lan accepts public ranges (TunnelCrack LocalNet); F2 DHCP/DHCPv6 rules pass UDP anywhere; F3 uninstall boot-id case mismatch                     |
+| 2026-11-30 15:04 | 4    | task-reviewer (Opus, normal)                 | FAIL                                            | 7m       | 032-log-rev-r1.md         |         | R1/R2 closed; F1 uninstall boot-id case (= sec F3); F2 crates/it doesn't compile; F3 process (test names)                                                 |
+| 2026-11-30 15:05 | 5    | orchestrator                                 | status Changes Requested; process F3 applied    |          | 032-log-proc-r1.md        |         | round 2: full, approach: change                                                                                                                           |
 
 ## Decisions
 
@@ -35,7 +38,19 @@ task: 032 · branch: task/032-kill-switch-that-blocks-traffic-outside-the-tunnel
 - 2026-11-30 12:07 — human picked R1 option 1 (Degraded status, menu says the kill switch failed); R2's stated fix applies; no third plan review (both fixes now stated, per step 2's second-FAIL rule): implementer fixes the plan then builds, round-1 code review checks R1/R2 by id
 - 2026-11-30 12:08 — fresh Opus implementer for the R1/R2 plan fix and build: the previous implementer could not be resumed (session restarted); handoff = plan + both plan review logs
 - 2026-11-30 14:50 — security pass triggered for round 1: adds/changes guards (pf rule content, state file, Helper command set) and a root program
+- 2026-11-30 15:05 — round 2 size full: guard findings (Guard 1 LAN subnet bypass, DHCP rule widening), 4 blocking findings
+- 2026-11-30 15:05 — approach: change — sec F1 is a bypass of Guard 1 (LAN subnets); pick: safe by construction — `LanNet` accepts only subnets inside a closed list of private/link-local ranges (10/8, 172.16/12, 192.168/16, 169.254/16, fe80::/10, fc00::/7), default refuses; public-address LANs become a stated Known limit; DHCP rules narrowed per sec F2's first option (not a Known limit)
+- 2026-11-30 15:05 — fresh Opus implementer for round 2: previous implementer's context ~650k tokens (> 150k)
+- 2026-11-30 15:05 — note (normal) DHCP widening 'accept' superseded by sec F2 (blocking)
+- 2026-11-30 15:05 — note (normal) DirRefused state dir with no state file brings up safe rules every start: defer → round 2 adds Known limit 22 (or a fix) — passed to the implementer
+- 2026-11-30 15:05 — note (normal) lost `Inactive` event after Lagged resubscribe leaves 'internet blocked' shown: accept — errs on the safe side; recorded in task doc Known limits (round 2) and the PR's human-review section
+- 2026-11-30 15:05 — note (normal) fingerprint probe of the armed gateway's DNS host fails too: accept — Known limit 11 wording widened in round 2
+- 2026-11-30 15:05 — note (normal) Status can briefly lag KillSwitchCleared: accept — event stream is authoritative; next Status catches up
+- 2026-11-30 15:05 — note (normal) KF-006/KF-007 as load flakes: accept
+- 2026-11-30 15:05 — note (sec) ocui-killswitch thread spawn failure leaves Status Inactive not Degraded: defer → fixed in round 2 (a guard/wait note is not accepted silently; cheap to fix)
+- 2026-11-30 15:05 — note (sec) KillSwitchOff during an arming Connect proceeds unarmed: accept — 'later command wins' (P1); recorded in task doc Known limits (round 2) and the PR's human-review section
+- 2026-11-30 15:05 — note (sec) hostile::other_uid_cookie_connect_is_peer_rejected BrokenPipe once: defer → known-failures row (round 2 implementer adds it, tracking needed)
 
 ## Related logs
 
-- 032-log-plan.md, 032-log-rev-r1-plan.md, 032-log-rev-r1-plan2.md, 032-log-imp-r1.md, 032-log-usage.md
+- 032-log-plan.md, 032-log-rev-r1-plan.md, 032-log-rev-r1-plan2.md, 032-log-imp-r1.md, 032-log-rev-r1.md, 032-log-rev-r1-sec.md, 032-log-proc-r1.md, 032-log-usage.md

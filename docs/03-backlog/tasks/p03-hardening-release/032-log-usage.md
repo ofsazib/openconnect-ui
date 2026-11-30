@@ -9,3 +9,5 @@ pr:
 | 1     | task-implementer | Opus   | build                           | green   | 643,236               | 378               | 158m 46s |
 | 1     | task-implementer | Sonnet | final-runs                      | blocked | 21,582                | 8                 | 3m 37s   |
 | 1     | task-implementer | Opus   | build (resumed, post-merge fix) | green   | 648,245 (agent total) | 386 (agent total) | 5m 36s   |
+| 1     | task-reviewer    | Opus   | security                        | FAIL    | 164,861               | 39                | 6m 50s   |
+| 1     | task-reviewer    | Opus   | normal                          | FAIL    | 196,796               | 57                | 7m 14s   |
