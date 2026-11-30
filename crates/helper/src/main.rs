@@ -1,6 +1,8 @@
 //! `helper` binary: exit 0 after a clean shutdown (SIGINT/SIGTERM), 1 when it refuses to start,
 //! 2 for bad flags (clap), before logging starts.
 
+#![forbid(unsafe_code)]
+
 use std::process::ExitCode;
 
 use clap::Parser;

@@ -1813,6 +1813,7 @@ name = "helper"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "block2 0.6.2",
  "clap",
  "core-foundation 0.10.1",
  "exacl",

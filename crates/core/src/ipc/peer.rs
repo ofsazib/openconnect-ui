@@ -40,6 +40,60 @@ pub const ALLOWED_IDENTIFIERS: [&str; 2] = [
     concat!(env!("OCUI_BUNDLE_ID"), ".cli"),
 ];
 
+/// The Helper's XPC Mach service name, `<bundle id>.helper` (task 030.01): the Helper's
+/// LaunchDaemon plist registers it under `MachServices`, and the Agent looks it up.
+pub const MACH_SERVICE_NAME: &str = concat!(env!("OCUI_BUNDLE_ID"), ".helper");
+
+/// The longest [`MachServiceName`], in bytes.
+pub const MAX_MACH_SERVICE_NAME: usize = 128;
+
+/// An XPC Mach service name: 1..=[`MAX_MACH_SERVICE_NAME`] bytes, each `A-Z`, `a-z`, `0-9`, `.`
+/// or `-` (so it holds no NUL and no path separator). The production name is
+/// [`MACH_SERVICE_NAME`]; the debug-only `--test-mach-service` flags of both binaries parse
+/// another one.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct MachServiceName(String);
+
+/// Why a Mach service name was refused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("a Mach service name is 1 to 128 characters of A-Z, a-z, 0-9, '.' and '-'")]
+pub struct MachServiceNameError;
+
+impl MachServiceName {
+    /// [`MACH_SERVICE_NAME`].
+    #[must_use]
+    pub fn production() -> Self {
+        Self(MACH_SERVICE_NAME.to_owned())
+    }
+
+    /// The name.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::str::FromStr for MachServiceName {
+    type Err = MachServiceNameError;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        let ok = (1..=MAX_MACH_SERVICE_NAME).contains(&s.len())
+            && s.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-');
+        if ok {
+            Ok(Self(s.to_owned()))
+        } else {
+            Err(MachServiceNameError)
+        }
+    }
+}
+
+impl std::fmt::Display for MachServiceName {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
 /// A Developer ID team id: exactly 10 characters of `A-Z0-9`, so no character of it can change
 /// the meaning of the requirement text it is put into.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -306,6 +360,31 @@ mod tests {
         for (failure, kind, status) in kinds {
             assert_eq!(failure.kind(), kind);
             assert_eq!(failure.status(), status);
+        }
+    }
+
+    /// T41: the Mach service name's alphabet and length, both sides.
+    #[test]
+    fn mach_service_name_table() {
+        assert_eq!(MACH_SERVICE_NAME, format!("{}.helper", crate::BUNDLE_ID));
+        assert_eq!(MachServiceName::production().as_str(), MACH_SERVICE_NAME);
+        let max = "a".repeat(128);
+        for ok in [
+            "a.b-c",
+            "A",
+            "dev.ofsazib.openconnect-ui.test.42.1",
+            &max[..],
+        ] {
+            assert_eq!(ok.parse::<MachServiceName>().unwrap().as_str(), ok);
+            assert_eq!(ok.parse::<MachServiceName>().unwrap().to_string(), ok);
+        }
+        let over = "a".repeat(129);
+        for bad in ["", &over[..], "a/b", "a b", "a\0b", "a_b", "é", "a:b"] {
+            assert_eq!(
+                bad.parse::<MachServiceName>(),
+                Err(MachServiceNameError),
+                "{bad:?}"
+            );
         }
     }
 
