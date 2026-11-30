@@ -66,46 +66,46 @@ Files edited: `Cargo.toml`, `Cargo.lock`, `clippy.toml`, `README.md`, `crates/co
 
 ## Final runs (merged HEAD 60e8af2)
 
-| command | exit | SHA |
-| --- | --- | --- |
-| `make x CMD="cargo nextest run --workspace --no-fail-fast -E 'package(helper)'"` (final-runs agent, `/tmp/t030-helper.log`) | 2: 254 passed, 5 timed out (120 s, load avg 3.5–6) | 60e8af2 |
-| ↳ `vpnc_wrapper custom_dns_sets_exactly_three_variables`, `refused_dns_env_never_runs_vpnc_script` | known (KF-006) | 60e8af2 |
-| ↳ `install_script version_rule_matches_core` alone | 0 (53 s): flake, load-sensitive, not a race test | 60e8af2 |
-| ↳ `vpnc_wrapper refused_env_never_runs_vpnc_script` alone | 0 (75 s): flake, load-sensitive, not a race test | 60e8af2 |
-| ↳ `make x CMD="cargo nextest run -p helper --lib -E 'test(=tunnel::tests::each_failure_line_sets_the_exit_reason)'"` | 0 (31.9 s): flake, load-sensitive table test, not a race test | 60e8af2 |
-| `make x CMD="cargo fmt --all -- --check && cargo clippy --workspace --all-targets --all-features --locked -- -D warnings && cargo nextest run -p agent --test release_check --test bundle_check"` | 0 (33/33) | 60e8af2 |
-| `make security-db` (worktree had no `.security-db/`) | 0 | 60e8af2 |
-| `make security` | 2: gitleaks (commits), gitleaks (working tree), semgrep fail; cargo audit, cargo deny, osv-scanner pass | 60e8af2 |
+| command                                                                                                                                                                                           | exit                                                                                                    | SHA     |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------- | ------- |
+| `make x CMD="cargo nextest run --workspace --no-fail-fast -E 'package(helper)'"` (final-runs agent, `/tmp/t030-helper.log`)                                                                       | 2: 254 passed, 5 timed out (120 s, load avg 3.5–6)                                                      | 60e8af2 |
+| ↳ `vpnc_wrapper custom_dns_sets_exactly_three_variables`, `refused_dns_env_never_runs_vpnc_script`                                                                                                | known (KF-006)                                                                                          | 60e8af2 |
+| ↳ `install_script version_rule_matches_core` alone                                                                                                                                                | 0 (53 s): flake, load-sensitive, not a race test                                                        | 60e8af2 |
+| ↳ `vpnc_wrapper refused_env_never_runs_vpnc_script` alone                                                                                                                                         | 0 (75 s): flake, load-sensitive, not a race test                                                        | 60e8af2 |
+| ↳ `make x CMD="cargo nextest run -p helper --lib -E 'test(=tunnel::tests::each_failure_line_sets_the_exit_reason)'"`                                                                              | 0 (31.9 s): flake, load-sensitive table test, not a race test                                           | 60e8af2 |
+| `make x CMD="cargo fmt --all -- --check && cargo clippy --workspace --all-targets --all-features --locked -- -D warnings && cargo nextest run -p agent --test release_check --test bundle_check"` | 0 (33/33)                                                                                               | 60e8af2 |
+| `make security-db` (worktree had no `.security-db/`)                                                                                                                                              | 0                                                                                                       | 60e8af2 |
+| `make security`                                                                                                                                                                                   | 2: gitleaks (commits), gitleaks (working tree), semgrep fail; cargo audit, cargo deny, osv-scanner pass | 60e8af2 |
 
 ## Final runs — failures (task code, not known)
 
-| check | finding | file:line | introduced by |
-| --- | --- | --- | --- |
-| gitleaks (commits + working tree) | `generic-api-key` on the test fixture `"Password":"PLANTED-pw-030"` | `crates/helper/src/server/signature_tests.rs:259` | 1dbdc1a (task 030) |
-| semgrep | `rust.lang.security.current-exe.current-exe` (blocking) on `Command::new(std::env::current_exe().unwrap())` in `run_child` | `crates/helper/src/server/signature_tests.rs:719` | 1dbdc1a (task 030) |
+| check                             | finding                                                                                                                    | file:line                                         | introduced by      |
+| --------------------------------- | -------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------- | ------------------ |
+| gitleaks (commits + working tree) | `generic-api-key` on the test fixture `"Password":"PLANTED-pw-030"`                                                        | `crates/helper/src/server/signature_tests.rs:259` | 1dbdc1a (task 030) |
+| semgrep                           | `rust.lang.security.current-exe.current-exe` (blocking) on `Command::new(std::env::current_exe().unwrap())` in `run_child` | `crates/helper/src/server/signature_tests.rs:719` | 1dbdc1a (task 030) |
 
-| note for the orchestrator |
-| --- |
+| note for the orchestrator                                                                                                                                                                                                     |
+| ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Final-runs rule: failures not fixed here; the build implementer fixes them (existing repo pattern: `// nosemgrep: <rule>` comments; `.gitleaks.toml` allowlist for the fixture, since the commits scan keeps seeing 1dbdc1a). |
-| KF-004's commit a4466e6 was not reported by this gitleaks commits scan (763 commits). |
-| `make test` (writing run) not run: blocked before it by `make security`. |
+| KF-004's commit a4466e6 was not reported by this gitleaks commits scan (763 commits).                                                                                                                                         |
+| `make test` (writing run) not run: blocked before it by `make security`.                                                                                                                                                      |
 
 ## Security fix (847b500)
 
-| command | exit | SHA |
-| --- | --- | --- |
-| `make security` | 0 (gitleaks commits + working tree: no leaks; semgrep: no issues; cargo audit, cargo deny, osv-scanner pass) | 847b500 + uncommitted (same code) |
-| probe: literal changed to `PLANTED-pw-031`, `gitleaks dir -c .gitleaks.toml` on the file (reverted) | leaks found: 1 (allowlist matches only the exact `PLANTED-pw-030`) | uncommitted, reverted |
-| `make x CMD="cargo fmt --all -- --check && cargo clippy --workspace --all-targets --all-features --locked -- -D warnings"` | 0 | 847b500 |
-| `make x CMD="cargo nextest run -p helper --lib -E 'test(/signature_tests/)'"` | 0 (20/20) | 847b500 |
+| command                                                                                                                    | exit                                                                                                         | SHA                               |
+| -------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------ | --------------------------------- |
+| `make security`                                                                                                            | 0 (gitleaks commits + working tree: no leaks; semgrep: no issues; cargo audit, cargo deny, osv-scanner pass) | 847b500 + uncommitted (same code) |
+| probe: literal changed to `PLANTED-pw-031`, `gitleaks dir -c .gitleaks.toml` on the file (reverted)                        | leaks found: 1 (allowlist matches only the exact `PLANTED-pw-030`)                                           | uncommitted, reverted             |
+| `make x CMD="cargo fmt --all -- --check && cargo clippy --workspace --all-targets --all-features --locked -- -D warnings"` | 0                                                                                                            | 847b500                           |
+| `make x CMD="cargo nextest run -p helper --lib -E 'test(/signature_tests/)'"`                                              | 0 (20/20)                                                                                                    | 847b500                           |
 
 Files edited: `.gitleaks.toml` (`regexTarget = "secret"`, `regexes = ['''^PLANTED-pw-030$''']`, header closed list), `crates/helper/src/server/signature_tests.rs` (`// nosemgrep: rust.lang.security.current-exe.current-exe` + reason in `run_child`).
 
-| not run | why |
-| --- | --- |
+| not run                   | why                                          |
+| ------------------------- | -------------------------------------------- |
 | `make test` (writing run) | run level quick (blocked by run-level-guard) |
 
-| claim line | cleared by |
-| --- | --- |
-| `.gitleaks.toml:4-5` secrets ignored closed list, matched whole | `make security` pass + the `PLANTED-pw-031` probe |
-| `signature_tests.rs` "re-runs its own binary as the child process (T14/T15)" | `run_child` callers T14/T15 (20/20 pass) |
+| claim line                                                                   | cleared by                                        |
+| ---------------------------------------------------------------------------- | ------------------------------------------------- |
+| `.gitleaks.toml:4-5` secrets ignored closed list, matched whole              | `make security` pass + the `PLANTED-pw-031` probe |
+| `signature_tests.rs` "re-runs its own binary as the child process (T14/T15)" | `run_child` callers T14/T15 (20/20 pass)          |
