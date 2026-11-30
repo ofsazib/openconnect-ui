@@ -89,6 +89,20 @@ Suspended | AgentQuit`). Written when a session ends (and on Agent quit for an o
   2. Counters are for the whole utun interface (all traffic through the Tunnel).
   3. The menu library doesn't report when the menu opens, so the counter line refreshes every
      5 s while connected (017's idle budget is measured disconnected).
+  4. A record's bytes are those of the last reading, at most 5 s before the session ended.
+  5. The counters are 32 bit (macOS `getifaddrs`): more than 4 GiB in one direction between two readings (5 s) is undercounted by a multiple of 4 GiB, and a reattached session's first reading counts the interface's total modulo 4 GiB.
+  6. `Quit and Keep VPN Running` writes an `AgentQuit` record; the session reattached at the next start is a new record that counts again from the interface's start, so the two overlap.
+  7. An Agent crash, SIGKILL, or a SIGTERM / SIGINT (the Agent installs no signal handler) writes no record for the open session; the next start records it from the reattach (Known limit 1).
+  8. When the interface is replaced within a session (a new `utun`) or vanishes and comes back, the bytes between the last reading of the old one and the first of the new one are not counted.
+  9. The open History tab does not refresh when a session ends; selecting the tab again reloads it.
+  10. Durations use the monotonic clock, which doesn't advance while the Mac sleeps: a session that stays `Connected` across a sleep (its `Suspend` failed) shows a duration without the sleep time.
+  11. A drop's record is written when the Reconnect policy decides (up to its 10-minute budget); the Agent quitting before that writes it as `Dropped`.
+  12. A `history.jsonl` of another version, over 1 MiB, or not a regular file is neither read nor written (one `history_save_failed` / tab `History could not be read`); `Clear History` replaces it.
+  13. Two `utun` interfaces holding the assigned IP: the first in `getifaddrs` order is counted.
+  14. When the user clicks Connect of the same Profile just as the policy's own immediate attempt (after `CookieRejected`) has already sent its `Connect` (the attempt's cancel flag is checked before the socket opens, not after), the Tunnel that comes up is the policy's but the dropped session is recorded `Dropped` (the user's step ended the run).
+  15. When a lost update (`Lagged`) hides the end of a teardown the user did not start, the next state ends the session `Dropped` (a sleep's `Suspended` lost this way is recorded `Dropped`); a user Disconnect that failed before its teardown (Helper unreachable) leaves `user_disconnect` set, so a later end of that session other than `Idle` / `Suspended` is recorded `Disconnected`.
+  16. The logout / restart / shutdown path (AppKit `terminate:` → winit `exiting`) is exercised only by QA (§11, DF17); the automated tests run the controller's `shutdown` it calls.
+  17. `UserStepMsg::record` feeds the `Tracker` passed to it, not necessarily the controller's; the ordering guarantee is by construction of the message, and the controller is the only production caller (plan review r1 N1, accepted).
 
 ## 8b. Hostile shapes
 
@@ -119,6 +133,7 @@ Suspended | AgentQuit`). Written when a session ends (and on Agent quit for an o
   the Reconnect policy reconnects, History shows the dropped session as "Reconnected" and the
   reconnected Tunnel as a new session; cancel the reconnect instead → "Dropped"; let it give up
   (network pulled) → "Gave up: <reason>".
+- log out (or restart) with a Tunnel connected → after logging back in, History shows that session as "Agent quit" with its bytes; kill the Agent instead (`kill <pid>`) → no record for it (Known limit 7).
 
 ## 12. Story Points / Estimate
 

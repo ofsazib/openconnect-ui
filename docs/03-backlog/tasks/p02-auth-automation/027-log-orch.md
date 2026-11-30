@@ -4,16 +4,17 @@ task: 027 · branch: task/027-live-traffic-counters-and-connection-history · se
 
 ## Timeline
 
-| When             | Step | Agent (model, mode)                     | Result                         | Duration | Log                    | Commit  | Note                                                                                                                                                                |
-| ---------------- | ---- | --------------------------------------- | ------------------------------ | -------- | ---------------------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 2026-11-27 01:55 | 0    | orchestrator                            | pre-flight OK                  | —        | —                      | —       | 011, 014 Merged to dev; no open PR or task branch                                                                                                                   |
-| 2026-11-27 01:55 | 1    | orchestrator                            | branch cut, status In Progress | —        | —                      | —       | from origin/dev (worktree); doc was on origin/dev                                                                                                                   |
-| 2026-11-27 02:09 | 2    | task-implementer (Opus, build, fresh)   | plan                           | 14m      | 027-log-plan.md        | 4aef267 | plan review: yes; D1 needs a domain ruling                                                                                                                          |
-| 2026-11-30 10:56 | 2    | openconnect-ui-domain (Opus, clarify)   | answered                       | 60m      | —                      | —       | D1 right; §11 reworded (DF1); test row: drop → user Connect same Profile → Dropped                                                                                  |
-| 2026-11-30 10:58 | 2    | orchestrator                            | merged origin/dev              | —        | —                      | 3648a26 | requested by human after stall; dev gained 013–020, 025, 026; clean merge, union files checked                                                                      |
-| 2026-11-30 11:03 | 2    | task-implementer (Opus, build, fresh)   | plan                           | 6m       | 027-log-plan.md        | 68a1c73 | plan refreshed vs merged dev; ADR → 0009; D1 user-step rule (T39, T60b); GiveUpKind 11                                                                              |
-| 2026-11-30 11:08 | 2    | task-reviewer (Opus, plan)              | plan review: FAIL              | 4m       | 027-log-rev-r1-plan.md | —       | F1 Exited during an Agent teardown read as a drop; F2 user-step ordering by convention; F3 AgentQuit only on Effect::Exit; F4–F6 wording applied; F7 process closed |
-| 2026-11-30 11:12 | 2    | task-implementer (Opus, build, resumed) | plan                           | 9m       | 027-log-plan.md        | f5f9813 | plan fix F1 (Closing cause), F2 (UserStepMsg::record, T60b table, T60d), F3 (shutdown Quit, exiting, T60c); KL 15–16; DF17                                          |
+| When             | Step | Agent (model, mode)                     | Result                         | Duration | Log                     | Commit  | Note                                                                                                                                                                |
+| ---------------- | ---- | --------------------------------------- | ------------------------------ | -------- | ----------------------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 2026-11-27 01:55 | 0    | orchestrator                            | pre-flight OK                  | —        | —                       | —       | 011, 014 Merged to dev; no open PR or task branch                                                                                                                   |
+| 2026-11-27 01:55 | 1    | orchestrator                            | branch cut, status In Progress | —        | —                       | —       | from origin/dev (worktree); doc was on origin/dev                                                                                                                   |
+| 2026-11-27 02:09 | 2    | task-implementer (Opus, build, fresh)   | plan                           | 14m      | 027-log-plan.md         | 4aef267 | plan review: yes; D1 needs a domain ruling                                                                                                                          |
+| 2026-11-30 10:56 | 2    | openconnect-ui-domain (Opus, clarify)   | answered                       | 60m      | —                       | —       | D1 right; §11 reworded (DF1); test row: drop → user Connect same Profile → Dropped                                                                                  |
+| 2026-11-30 10:58 | 2    | orchestrator                            | merged origin/dev              | —        | —                       | 3648a26 | requested by human after stall; dev gained 013–020, 025, 026; clean merge, union files checked                                                                      |
+| 2026-11-30 11:03 | 2    | task-implementer (Opus, build, fresh)   | plan                           | 6m       | 027-log-plan.md         | 68a1c73 | plan refreshed vs merged dev; ADR → 0009; D1 user-step rule (T39, T60b); GiveUpKind 11                                                                              |
+| 2026-11-30 11:08 | 2    | task-reviewer (Opus, plan)              | plan review: FAIL              | 4m       | 027-log-rev-r1-plan.md  | —       | F1 Exited during an Agent teardown read as a drop; F2 user-step ordering by convention; F3 AgentQuit only on Effect::Exit; F4–F6 wording applied; F7 process closed |
+| 2026-11-30 11:12 | 2    | task-implementer (Opus, build, resumed) | plan                           | 9m       | 027-log-plan.md         | f5f9813 | plan fix F1 (Closing cause), F2 (UserStepMsg::record, T60b table, T60d), F3 (shutdown Quit, exiting, T60c); KL 15–16; DF17                                          |
+| 2026-11-30 11:14 | 2    | task-reviewer (Opus, plan, resumed)     | plan review: PASS (with edits) | 2m       | 027-log-rev-r1-plan2.md | —       | F1–F7 closed; F1 (Threat row) and F2 (DF line refs) wording applied; DF4 (Known limits 4–16) and DF17 (§11 QA line) applied                                         |
 
 ## Decisions
 
@@ -29,9 +30,13 @@ task: 027 · branch: task/027-live-traffic-counters-and-connection-history · se
 - 2026-11-30 11:08 — plan review F4, F5 (task doc §2, §4c, AC5) and F6 (plan DF8b) applied as written; DF2 (§10) and DF3 (§2 units) applied — reviewer confirmed both; DF4 (Known limits) waits for the F1/F3 plan fix
 - 2026-11-30 11:08 — F7: security pass: yes (replaces the 2026-11-27 01:55 row) — the plan adds guards G1–G5, so the round-1 code review runs a `mode: security` reviewer too
 - 2026-11-30 11:08 — plan review notes (T43 header-less line 1; Closing + Quit kind) — passed to the implementer with the fix; decided at the re-check
+- 2026-11-30 11:14 — plan re-check: both findings wording → PASS with edits, applied as written; no second-FAIL escalation
+- 2026-11-30 11:14 — note N1 (guard: `UserStepMsg::record` takes any `&mut Tracker`) — accept: the controller is the only production caller and the message can only be built through `record`; reason written as task doc §8 Known limit 17; implementer to word DF16 and the docstring as "feeds the `Tracker` passed to it"
+- 2026-11-30 11:14 — note N2 (`compile_fail` passes on any error) — accept with a build instruction: pair T60d with a compiling doc test that builds `UserStepMsg` through `record` from the same path
 
 ## Related logs
 
 - [027-log-usage.md](027-log-usage.md)
 
 - [027-log-rev-r1-plan.md](027-log-rev-r1-plan.md)
+- [027-log-rev-r1-plan2.md](027-log-rev-r1-plan2.md)
