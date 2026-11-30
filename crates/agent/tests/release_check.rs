@@ -2061,6 +2061,14 @@ fn check_release_item_15() {
             "lib/libdata2.dylib: compiled-in path /System/Volumes/Data/opt/homebrew/etc/pkcs11/modules is not in bundled-paths.txt",
         ),
         (
+            "volfs path in a __TEXT,__const array (review round 3 F1)",
+            |app| {
+                add_lib(app, "libvol.dylib", "const char p[] = \"x=/.vol/1/2\";\n");
+            },
+            |_| {},
+            "lib/libvol.dylib: compiled-in path x=/.vol/1/2 is not in bundled-paths.txt",
+        ),
+        (
             "compiled-in path in a universal file's slices (round 2, G9)",
             |app| {
                 let c = app.parent().unwrap().join("libfat.c");

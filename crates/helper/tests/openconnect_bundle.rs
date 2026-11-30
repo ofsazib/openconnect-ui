@@ -1067,9 +1067,10 @@ fn count(hay: &[u8], needle: &[u8]) -> usize {
     hay.windows(needle.len()).filter(|w| *w == needle).count()
 }
 
-/// T72 (round 2, G9): a compiled-in path string of a bundled Mach-O fails the step unless it is a
-/// system path or a `keep` row of its own file in `packaging/bundled-paths.txt`; every section
-/// kind that holds data is read (cstring, `__TEXT,__const`, `__DATA,__data`).
+/// T72 (rounds 2-4, G9): a run holding a `/` in a bundled Mach-O fails the step unless it is, as a
+/// whole, /System/ocui-none or a system path, or a `keep` row of its own file in
+/// `packaging/bundled-paths.txt`; every section that holds file bytes is read (cstring,
+/// `__TEXT,__const`, `__DATA,__data`, code).
 #[test]
 fn bundle_openconnect_compiled_in_paths() {
     let rows: Vec<(&str, Opts, Option<&str>)> = vec![
@@ -1116,12 +1117,30 @@ fn bundle_openconnect_compiled_in_paths() {
             Some("compiled-in path /ocui1 is not in bundled-paths.txt"),
         ),
         (
-            "one-component run in a __TEXT,__const array (not a path string: Known limit 18)",
+            "one-component run in a __TEXT,__const array (round 4: every run holding a /)",
             Opts {
                 a_extra: "const char p[] = \"/ocui1\";\n",
                 ..Opts::default()
             },
-            None,
+            Some("lib/liba.1.dylib: compiled-in path /ocui1 is not in bundled-paths.txt"),
+        ),
+        (
+            "volfs path after a prefix in cstrings (review r3 F1)",
+            Opts {
+                a_extra: "const char *p = \"module: /.vol/16777233/130372979\";\n",
+                ..Opts::default()
+            },
+            Some(
+                "lib/liba.1.dylib: compiled-in path module: /.vol/16777233/130372979 is not in bundled-paths.txt",
+            ),
+        ),
+        (
+            "volfs path in a __TEXT,__const array (review r3 F1)",
+            Opts {
+                a_extra: "const char p[] = \"x=/.vol/1/2\";\n",
+                ..Opts::default()
+            },
+            Some("lib/liba.1.dylib: compiled-in path x=/.vol/1/2 is not in bundled-paths.txt"),
         ),
         (
             "home path",
@@ -1182,7 +1201,7 @@ fn bundle_openconnect_compiled_in_paths() {
             ),
         ),
         (
-            "sealed system paths without a writable root",
+            "whole-run sealed system paths",
             Opts {
                 a_extra: "const char *p = \"/usr/lib/libz.1.dylib\";\nconst char *q = \"/System/ocui-none\";\n",
                 ..Opts::default()
@@ -1190,7 +1209,7 @@ fn bundle_openconnect_compiled_in_paths() {
             None,
         ),
         (
-            "/System/Library text holds /library: refused without a row",
+            "/System/Library/x is no system_path: refused without a row",
             Opts {
                 a_extra: "const char *q = \"/System/Library/x\";\n",
                 ..Opts::default()
@@ -1528,9 +1547,9 @@ fn bundled_paths_rows_and_tokens() {
             }
         }
     }
-    // Round 3 (review round 2 F1): a string holding a user-writable root, anywhere, in any
-    // section, passes only by a `keep` row of its file; /System/ocui-none and system_path apply
-    // only to strings without one. (C source, list, want)
+    // Rounds 3-4 (review rounds 2-3 F1): a run holding a `/`, anywhere, in any section, passes
+    // only by a `keep` row of its file or as a whole-run /System/ocui-none or system_path.
+    // (C source, list, want)
     let nf = "is not in bundled-paths.txt";
     let c_rows: Vec<(&str, &str, Option<String>)> = vec![
         (
@@ -1578,19 +1597,18 @@ fn bundled_paths_rows_and_tokens() {
                 "compiled-in path /System/Volumes/Data/private/tmp/x {nf}"
             )),
         ),
+        // Round 4: a whole-run system_path passes without a row.
         (
             "const char *p = \"/System/Library/Frameworks/X.framework/X\";\n",
             "",
-            Some(format!(
-                "compiled-in path /System/Library/Frameworks/X.framework/X {nf}"
-            )),
+            None,
         ),
         (
             "const char *p = \"/System/Library/Frameworks/X.framework/X\";\n",
             "libx.dylib\tkeep\t/System/Library/Frameworks/X.framework/X\twhy\n",
             None,
         ),
-        // A code section is read for writable roots (rule d), not for rule (b) paths.
+        // A code section is read like any other (round 4: every run holding a `/`).
         (
             "__attribute__((section(\"__TEXT,__text\"))) const char p[] = \"/Users/Shared/evil\";\n",
             "",
@@ -1599,7 +1617,7 @@ fn bundled_paths_rows_and_tokens() {
         (
             "__attribute__((section(\"__TEXT,__text\"))) const char p[] = \"/ocui-test/a/b\";\n",
             "",
-            None,
+            Some(format!("compiled-in path /ocui-test/a/b {nf}")),
         ),
         // The default arm: a test-defined root-holding string, no row / a keep row.
         (
@@ -1637,6 +1655,38 @@ fn bundled_paths_rows_and_tokens() {
                 assert!(text(&out.stdout).contains(&w), "{c}: {}", text(&out.stdout));
             }
         }
+    }
+    // Round 4 (review round 3 F1, human ruling A): every run holding a `/`, in any section,
+    // passes only as a whole-run /System/ocui-none or system_path, or by a `keep` row of its
+    // file. The review's volfs shapes first, then the default arm with test-defined paths.
+    let tx = "__attribute__((section(\"__TEXT,__text\"))) ";
+    for (c, run) in [
+        (
+            "const char *p = \"module: /.vol/16777233/130372979\";\n".to_string(),
+            "module: /.vol/16777233/130372979",
+        ),
+        ("const char p[] = \"x=/.vol/1/2\";\n".to_string(), "x=/.vol/1/2"),
+        (format!("{tx}const char p[] = \"/.vol/1/2\";\n"), "/.vol/1/2"),
+        ("const char p[] = \"\\x01/.vol/1/2\";\n".to_string(), "/.vol/1/2"),
+        ("const char *p = \"/ocui-test-defined-r4/x\";\n".to_string(), "/ocui-test-defined-r4/x"),
+        ("const char *p = \"a/ocui-test-defined-r4\";\n".to_string(), "a/ocui-test-defined-r4"),
+        ("const char p[] = \"x=/ocui-test-defined-r4\";\n".to_string(), "x=/ocui-test-defined-r4"),
+        ("const char p[] = \"/ocui1\";\n".to_string(), "/ocui1"),
+        ("const char *p = \"/TMP/x\";\n".to_string(), "/TMP/x"),
+        ("const char p[] = \"/.NOFOLLOW/x\";\n".to_string(), "/.NOFOLLOW/x"),
+        (format!("{tx}const char p[] = \"/.resolve/1/2\";\n"), "/.resolve/1/2"),
+        (
+            "const char *p = \"module: /usr/lib/libz.1.dylib\";\n".to_string(),
+            "module: /usr/lib/libz.1.dylib",
+        ),
+        ("const char *p = \"/System/ocui-none/x\";\n".to_string(), "/System/ocui-none/x"),
+        ("const char *p = \"/USR/LIB/libz.1.dylib\";\n".to_string(), "/USR/LIB/libz.1.dylib"),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let out = lib_sh_c(dir.path(), &c, "", "check_paths tree list.txt");
+        exit(&out, 1, &c);
+        let w = format!("lib/libx.dylib: compiled-in path {run} {nf}");
+        assert!(text(&out.stdout).contains(&w), "{c}: {}", text(&out.stdout));
     }
     // system_path: the closed list of sealed-volume prefixes (/usr/lib/, /System/Library/
     // Frameworks/), every component [A-Za-z0-9._+-]+ and not . or ..
@@ -1724,6 +1774,114 @@ fn bundled_paths_rows_and_tokens() {
         fs::read(dir.path().join("before")).unwrap(),
         fs::read(dir.path().join("tree/lib/libx.dylib")).unwrap()
     );
+}
+
+/// The first part of the P6 claim (`packaging/bundled-paths.txt` header) that `s` breaks, or
+/// `None`: no printf conversion; no `$NAME/`, `${…}/` or `$(…)/`; no `~/`; for each `/`, neither
+/// the component after it nor the `[A-Za-z0-9._+-]` word before it names an entry of `/` (the
+/// Helper runs openconnect with cwd `/`, so a relative word resolves there too).
+fn p6_claim_fails(s: &str) -> Option<String> {
+    let b = s.as_bytes();
+    for i in 0..b.len() {
+        if b[i] == b'%' {
+            let mut j = i + 1;
+            while j < b.len() && b"-#0 +'0123456789.*".contains(&b[j]) {
+                j += 1;
+            }
+            while j < b.len() && b"hlLqjzt".contains(&b[j]) {
+                j += 1;
+            }
+            if j < b.len() && b"diouxXeEfFgGaAcspnCS@".contains(&b[j]) {
+                return Some(format!("printf conversion at {i}"));
+            }
+        }
+        if b[i] == b'$' {
+            let close = match b.get(i + 1) {
+                Some(b'{') => b[i + 1..].iter().position(|&c| c == b'}').map(|k| i + 1 + k),
+                Some(b'(') => b[i + 1..].iter().position(|&c| c == b')').map(|k| i + 1 + k),
+                Some(c) if c.is_ascii_alphabetic() || *c == b'_' => {
+                    let k = b[i + 1..]
+                        .iter()
+                        .position(|c| !(c.is_ascii_alphanumeric() || *c == b'_'))
+                        .unwrap_or(b.len() - i - 1);
+                    Some(i + k)
+                }
+                _ => None,
+            };
+            if let Some(e) = close {
+                if b.get(e + 1) == Some(&b'/') {
+                    return Some(format!("variable before / at {i}"));
+                }
+            }
+        }
+        if b[i] != b'/' {
+            continue;
+        }
+        if i > 0 && b[i - 1] == b'~' {
+            return Some(format!("~/ at {}", i - 1));
+        }
+        let after = s[i + 1..].split('/').next().unwrap_or("");
+        let word_start = s[..i]
+            .rfind(|c: char| !(c.is_ascii_alphanumeric() || "._+-".contains(c)))
+            .map_or(0, |k| k + 1);
+        let before = &s[word_start..i];
+        for c in [after, before] {
+            if !c.is_empty() && Path::new("/").join(c).symlink_metadata().is_ok() {
+                return Some(format!("/{c} exists"));
+            }
+        }
+    }
+    None
+}
+
+/// T84 (round 4, G9 rows): every row of `packaging/bundled-paths.txt` has four TAB-separated
+/// fields, a kind of the closed list (`patch`, `keep`), a file name and a reason; every row whose
+/// reason starts `P6 ` is a `keep` row whose string meets the P6 claim on this Mac
+/// ([`p6_claim_fails`]), which is itself checked on test-defined strings first.
+#[test]
+fn bundled_paths_rows_are_justified() {
+    for (s, ok) in [
+        ("/ocui-test-defined-r4/x", true),
+        ("/ocui-test-defined-r4/", true),
+        ("a$/b", true),
+        ("100%/ocui-r4", true),
+        ("/tmp/x", false),
+        ("/TMP/x", false),
+        ("x=/.vol/1/2", false),
+        ("/.", false),
+        ("./", false),
+        ("../x", false),
+        ("tmp/ocui-r4", false),
+        ("~/ocui-r4", false),
+        ("%s/ocui-r4", false),
+        ("/ocui-r4/%d", false),
+        ("%-2.3ld", false),
+        ("$HOME/ocui-r4", false),
+        ("${H}/ocui-r4", false),
+        ("$(H)/ocui-r4", false),
+    ] {
+        assert_eq!(p6_claim_fails(s).is_none(), ok, "{s}: {:?}", p6_claim_fails(s));
+    }
+    let list = fs::read_to_string(repo().join("packaging/bundled-paths.txt")).unwrap();
+    let mut p6 = 0;
+    for (n, line) in list.lines().enumerate() {
+        if line.starts_with('#') {
+            continue;
+        }
+        let f: Vec<&str> = line.split('\t').collect();
+        assert_eq!(f.len(), 4, "line {}: {line}", n + 1);
+        assert!(matches!(f[1], "patch" | "keep"), "line {}: {line}", n + 1);
+        assert!(!f[0].is_empty() && !f[2].is_empty(), "line {}: {line}", n + 1);
+        assert!(!f[3].trim().is_empty(), "line {}: no reason", n + 1);
+        if f[3].starts_with("P6 ") {
+            assert_eq!(f[1], "keep", "line {}", n + 1);
+            if let Some(why) = p6_claim_fails(f[2]) {
+                panic!("line {}: {:?} fails the P6 claim: {why}", n + 1, f[2]);
+            }
+            p6 += 1;
+        }
+    }
+    assert!(p6 > 0, "no P6 rows");
 }
 
 /// Installs `tree` with the debug Helper into `<root>/Library/PrivilegedHelperTools/<id>/openconnect`

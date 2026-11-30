@@ -353,21 +353,27 @@ macho_commands() {
 # symlink lead off the system volume: /usr/lib/cron → /private/var/at (root and daemon owned) and some
 # /System/Library/Frameworks/*.framework → /System/Volumes/Preboot/Cryptexes/OS (sealed cryptex).
 SEALED_PREFIXES="/usr/lib/ /System/Library/Frameworks/"
+# The one definition of system_path, as an awk function (used by system_path for load commands and
+# by path_classify for path strings): `sealed(p)` is 1 when p starts with one of SEALED_PREFIXES
+# (variable `prefixes`) and has more after it, has no trailing `/`, and every component is
+# [A-Za-z0-9._+-]+ and not `.` or `..`; 0 for anything else. Run with LC_ALL=C.
+SEALED_AWK='
+function sealed(p,   n, i, part, pre, ok) {
+	ok = 0
+	n = split(prefixes, pre, " ")
+	for (i = 1; i <= n; i++) if (index(p, pre[i]) == 1 && length(p) > length(pre[i])) ok = 1
+	if (!ok || substr(p, length(p)) == "/") return 0
+	n = split(substr(p, 2), part, "/")
+	for (i = 1; i <= n; i++) {
+		if (part[i] == "" || part[i] == "." || part[i] == "..") return 0
+		if (part[i] !~ /^[A-Za-z0-9._+-]+$/) return 0
+	}
+	return 1
+}'
 
 system_path() {
-	local p=$1 pre part ok=1
-	for pre in $SEALED_PREFIXES; do
-		case $p in "$pre"?*) ok=0 ;; esac
-	done
-	[ "$ok" = 0 ] || return 1
-	case $p in */) return 1 ;; esac
-	local -a parts
-	IFS=/ read -r -a parts <<<"${p#/}"
-	for part in "${parts[@]}"; do
-		case $part in "" | . | ..) return 1 ;; esac
-		[[ $part =~ ^[A-Za-z0-9._+-]+$ ]] || return 1
-	done
-	return 0
+	OCUI_P=$1 LC_ALL=C awk -v prefixes="$SEALED_PREFIXES" "$SEALED_AWK"'
+		BEGIN { exit sealed(ENVIRON["OCUI_P"]) ? 0 : 1 }'
 }
 
 lib_name_ok() {
@@ -453,29 +459,15 @@ check_imports() {
 	return $bad
 }
 
-# Compiled-in paths (task 031 round 2, G9). NEUTRAL_PATH is on the sealed system volume: it does
-# not exist and nobody, root included, can create it. PATHS_BREW is the bundle step's Homebrew
+# Compiled-in paths (task 031 rounds 2-4, G9). NEUTRAL_PATH is on the sealed system volume: it
+# does not exist and nobody, root included, can create it. PATHS_BREW is the bundle step's Homebrew
 # prefix (empty in check-release); a `<brew>` template token stands for /opt/homebrew, /usr/local
 # or PATHS_BREW.
 NEUTRAL_PATH=/System/ocui-none
 PATHS_BREW=${PATHS_BREW-}
-# Roots of locations a process running as the user can write or that are not on the sealed system
-# volume (closed list, lower case, matched case-insensitively anywhere in a string; task 031
-# round 3): home, the Data volume and its firmlinks (/usr/share/firmlinks), and the /tmp, /var,
-# /etc, /home, /net links into it.
-WRITABLE_ROOTS="~/ /tmp /private /var /etc /users /library /applications /opt /usr/local /volumes /cores /pkg /appleinternal /home /net /usr/libexec/cups /usr/share/snmp"
 
-# writable_root <string>: exit 0 when <string> contains, in any letter case, one of WRITABLE_ROOTS.
-writable_root() {
-	OCUI_S=$1 LC_ALL=C awk -v roots="$WRITABLE_ROOTS" 'BEGIN {
-		n = split(roots, r, " "); l = tolower(ENVIRON["OCUI_S"])
-		for (i = 1; i <= n; i++) if (index(l, r[i])) exit 0
-		exit 1 }'
-}
-
-# macho_sections <thin Mach-O>: `<file offset> <size> <kind>` per section that holds file bytes
-# (zerofill types 1, 12, 18 are skipped); kind 2 = code (flags & 0x80000400), 1 =
-# S_CSTRING_LITERALS, 0 = any other.
+# macho_sections <thin Mach-O>: `<file offset> <size>` per section that holds file bytes (every
+# section of every segment but the zerofill types 1, 12, 18 and those of size or offset 0).
 macho_sections() {
 	local o z fl t
 	otool -l "$1" 2>/dev/null | awk '
@@ -488,34 +480,21 @@ macho_sections() {
 			t=$((fl & 0xff))
 			case $t in 1 | 12 | 18) continue ;; esac
 			if ((z <= 0 || o <= 0)); then continue; fi
-			if (((fl & 0x80000400) != 0)); then
-				echo "$o $((z)) 2"
-			elif ((t == 2)); then echo "$o $((z)) 1"; else echo "$o $((z)) 0"; fi
+			echo "$o $((z))"
 		done
 }
 
-# path_strings <thin Mach-O>: `<file offset><TAB><string>` per path string: each section of
-# macho_sections split at every byte outside printable ASCII (0x20-0x7e), so each run is printable;
-# a non-empty run that (a) starts with `/` or `~/` in a cstring section, (b) is
-# `~?(/[A-Za-z0-9._+-]+){2,}/?` in a non-code section, (c) contains PATHS_BREW, or (d) contains a
-# WRITABLE_ROOTS entry in any letter case, anywhere; (c) and (d) apply to every section, code
-# included.
+# path_strings <thin Mach-O>: `<file offset><TAB><run>` per path string: each section of
+# macho_sections is split at every byte outside printable ASCII (0x20-0x7e), so each run is
+# printable; every run that contains a `/` (anywhere: a `/` starts an absolute path wherever it is)
+# is a path string. Code sections are read like the others.
 path_strings() {
-	local f=$1 o z c
-	while read -r o z c; do
+	local f=$1 o z
+	while read -r o z; do
 		tail -c +$((o + 1)) "$f" | head -c "$z" | LC_ALL=C tr -c ' -~' '\n' |
-			LC_ALL=C awk -v base="$o" -v cstr="$c" -v brew="$PATHS_BREW" -v roots="$WRITABLE_ROOTS" '
-				BEGIN { n = split(roots, r, " ") }
+			LC_ALL=C awk -v base="$o" '
 				{ off = base + pos; pos += length($0) + 1 }
-				$0 == "" { next }
-				{
-					hit = (cstr == 1 && $0 ~ /^(\/|~\/)/) ||
-						(cstr != 2 && $0 ~ /^~?\/[A-Za-z0-9._+-]+(\/[A-Za-z0-9._+-]+)+\/?$/) ||
-						(brew != "" && index($0, brew))
-					l = tolower($0)
-					for (i = 1; !hit && i <= n; i++) if (index(l, r[i])) hit = 1
-					if (hit) printf "%d\t%s\n", off, $0
-				}'
+				index($0, "/") { printf "%d\t%s\n", off, $0 }'
 	done < <(macho_sections "$f")
 }
 
@@ -541,60 +520,75 @@ file_path_strings() {
 	esac
 }
 
-# path_template_match <template> <string>: exit 0 when <string> equals <template> with `<brew>`
-# replaced by /opt/homebrew, /usr/local or PATHS_BREW and its one `<v>` (if any) by one component
-# [A-Za-z0-9][A-Za-z0-9._+-]*.
-path_template_match() {
-	local t=$1 s=$2 b e pre suf mid
-	for b in /opt/homebrew /usr/local ${PATHS_BREW:+"$PATHS_BREW"}; do
-		e=${t//<brew>/$b}
-		case $e in
-		*'<v>'*)
-			pre=${e%%<v>*}
-			suf=${e#*<v>}
-			if [ "${#s}" -le $((${#pre} + ${#suf})) ]; then continue; fi
-			case $s in "$pre"*) ;; *) continue ;; esac
-			case $s in *"$suf") ;; *) continue ;; esac
-			mid=${s:${#pre}:$((${#s} - ${#pre} - ${#suf}))}
-			if [[ $mid =~ ^[A-Za-z0-9][A-Za-z0-9._+-]*$ ]]; then return 0; fi
-			;;
-		*) if [ "$s" = "$e" ]; then return 0; fi ;;
-		esac
-	done
-	return 1
-}
-
-# path_kind <list> <file name> <string>: prints the kind (`patch` or `keep`) of the first row of
-# <list> (packaging/bundled-paths.txt: `<file name><TAB><kind><TAB><template><TAB><why>`) for
-# <file name> whose template matches; a row of any other kind matches nothing. Exit 1: no row.
-path_kind() {
-	local list=$1 name=$2 s=$3 file kind tmpl why
-	while IFS=$'\t' read -r file kind tmpl why; do
-		case $file in '#'* | '') continue ;; esac
-		[ "$file" = "$name" ] || continue
-		case $kind in patch | keep) ;; *) continue ;; esac
-		if path_template_match "$tmpl" "$s"; then
-			echo "$kind"
+# path_classify <list> <file name>: reads `<offset><TAB><string>` lines (file_path_strings) and
+# prints `<offset><TAB><kind><TAB><string>` for each, <kind> being (closed list, first that holds):
+#   sealed  the whole string is NEUTRAL_PATH or a system_path (SEALED_AWK);
+#   patch / keep  the kind of the first row of <list> (packaging/bundled-paths.txt:
+#           `<file name><TAB><kind><TAB><template><TAB><why>`, `#` lines skipped) for <file name>
+#           whose template matches the whole string; a row of a kind other than patch or keep
+#           matches nothing. A template matches when it equals the string with `<brew>` replaced by
+#           /opt/homebrew, /usr/local or PATHS_BREW and its first `<v>` (if any) by one component
+#           [A-Za-z0-9][A-Za-z0-9._+-]*;
+#   none    anything else.
+path_classify() {
+	LC_ALL=C awk -F'\t' -v list="$1" -v name="$2" -v neutral="$NEUTRAL_PATH" \
+		-v brew="$PATHS_BREW" -v prefixes="$SEALED_PREFIXES" "$SEALED_AWK"'
+		function lit(t, a, b,   out, k) {
+			out = ""
+			while ((k = index(t, a)) > 0) { out = out substr(t, 1, k - 1) b; t = substr(t, k + length(a)) }
+			return out t
+		}
+		function tmatch(t, s,   nb, bs, i, e, k, pre, suf, mid) {
+			nb = split("/opt/homebrew /usr/local" (brew != "" ? " " brew : ""), bs, " ")
+			for (i = 1; i <= nb; i++) {
+				e = lit(t, "<brew>", bs[i])
+				if ((k = index(e, "<v>")) == 0) { if (s == e) return 1; continue }
+				pre = substr(e, 1, k - 1); suf = substr(e, k + 3)
+				if (length(s) <= length(pre) + length(suf)) continue
+				if (substr(s, 1, length(pre)) != pre) continue
+				if (substr(s, length(s) - length(suf) + 1) != suf) continue
+				mid = substr(s, length(pre) + 1, length(s) - length(pre) - length(suf))
+				if (mid ~ /^[A-Za-z0-9][A-Za-z0-9._+-]*$/) return 1
+			}
 			return 0
-		fi
-	done <"$list"
-	return 1
+		}
+		BEGIN {
+			while ((getline line < list) > 0) {
+				if (line == "" || substr(line, 1, 1) == "#") continue
+				split(line, c, "\t")
+				if (c[1] != name || (c[2] != "patch" && c[2] != "keep")) continue
+				n++
+				if (index(c[3], "<brew>") || index(c[3], "<v>")) { tk[++nt] = c[2]; tt[nt] = c[3]; ti[nt] = n }
+				else if (!(c[3] in ek)) { ek[c[3]] = c[2]; ei[c[3]] = n }
+			}
+			close(list)
+		}
+		{
+			off = $1; s = substr($0, length($1) + 2)
+			if (s == neutral || sealed(s)) { print off "\tsealed\t" s; next }
+			best = 0; kind = "none"
+			if (s in ek) { best = ei[s]; kind = ek[s] }
+			for (i = 1; i <= nt; i++) {
+				if (best && ti[i] > best) break
+				if (tmatch(tt[i], s)) { kind = tk[i]; break }
+			}
+			print off "\t" kind "\t" s
+		}'
 }
 
-# patch_paths <file> <rel> <list>: overwrites in place each path string of <file> that matches a
-# `patch` row of its name with NEUTRAL_PATH and NUL bytes up to the string's length (the bytes at
-# the offset are re-read first and must equal the string). Prints one line per problem and
-# returns 1: a universal file holding such a string, a string shorter than NEUTRAL_PATH, bytes
-# that differ. Nothing is changed for a file without a match.
+# patch_paths <file> <rel> <list>: overwrites in place each path string of <file> that
+# path_classify gives the kind `patch` with NEUTRAL_PATH and NUL bytes up to the string's length
+# (the bytes at the offset are re-read first and must equal the string). Prints one line per
+# problem and returns 1: a universal file holding such a string, a string shorter than
+# NEUTRAL_PATH, bytes that differ. Nothing is changed for a file without a match.
 patch_paths() {
 	local f=$1 rel=$2 list=$3 name=${1##*/} off s kind got i
 	local -a offs=() strs=()
-	while IFS=$'\t' read -r off s; do
-		kind=$(path_kind "$list" "$name" "$s") || continue
+	while IFS=$'\t' read -r off kind s; do
 		[ "$kind" = patch ] || continue
 		offs+=("$off")
 		strs+=("$s")
-	done < <(file_path_strings "$f")
+	done < <(file_path_strings "$f" | path_classify "$list" "$name")
 	[ "${#offs[@]}" -gt 0 ] || return 0
 	case $(lipo -archs "$f" 2>/dev/null) in
 	*' '*)
@@ -626,28 +620,23 @@ patch_paths() {
 }
 
 # check_paths <tree> <list>: prints one line per path string of a bundled Mach-O (bin/openconnect,
-# lib/*) that is not a `keep` row of its file in <list> and is not, holding no writable_root,
-# NEUTRAL_PATH or a system_path: a `patch` row match → `<rel>: compiled-in path <s> is not
-# neutralised`; no row → `<rel>: compiled-in path <s> is not in bundled-paths.txt`. Returns 1
-# when there is any.
+# lib/*) by its path_classify kind: sealed or keep → nothing; patch → `<rel>: compiled-in path <s>
+# is not neutralised`; any other kind → `<rel>: compiled-in path <s> is not in
+# bundled-paths.txt`. Returns 1 when it printed any.
 check_paths() {
 	local tree=$1 list=$2 f rel name off s kind bad=0
 	for f in "$tree/bin/openconnect" "$tree"/lib/*; do
 		[ -f "$f" ] && [ ! -L "$f" ] || continue
 		rel=${f#"$tree"/}
 		name=${f##*/}
-		while IFS=$'\t' read -r off s; do
-			if ! writable_root "$s" && { [ "$s" = "$NEUTRAL_PATH" ] || system_path "$s"; }; then
-				continue
-			fi
-			if kind=$(path_kind "$list" "$name" "$s"); then
-				[ "$kind" != keep ] || continue
-				echo "$rel: compiled-in path $s is not neutralised"
-			else
-				echo "$rel: compiled-in path $s is not in bundled-paths.txt"
-			fi
+		while IFS=$'\t' read -r off kind s; do
+			case $kind in
+			sealed | keep) continue ;;
+			patch) echo "$rel: compiled-in path $s is not neutralised" ;;
+			*) echo "$rel: compiled-in path $s is not in bundled-paths.txt" ;;
+			esac
 			bad=1
-		done < <(file_path_strings "$f")
+		done < <(file_path_strings "$f" | path_classify "$list" "$name")
 	done
 	return $bad
 }
