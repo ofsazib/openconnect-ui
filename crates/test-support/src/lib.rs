@@ -2,10 +2,12 @@
 //!
 //! [`capture_logs`] records the `tracing` events of a test so it can assert that a planted secret
 //! or personal value never appears. [`fake`] sets up the `fake-openconnect` binary the Helper's
-//! Tunnel tests run, and [`fake_pf`] the kill switch's fake pfctl and sysctl (task 032).
+//! Tunnel tests run, [`fake_pf`] the kill switch's fake pfctl and sysctl, and [`budget`] the
+//! kill-switch tests' time bounds and their fake-script writer (task 032).
 
 #![forbid(unsafe_code)]
 
+pub mod budget;
 pub mod fake;
 pub mod fake_pf;
 

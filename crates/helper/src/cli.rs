@@ -54,7 +54,7 @@ pub struct Cli {
 
     /// Debug builds only (test-only, task 032): the kill switch runs `<dir>/pfctl` and
     /// `<dir>/sysctl` and keeps its state file in `<dir>/state`, with the Helper's own euid as
-    /// the required owner and a 30 s operation budget. Absent from release builds.
+    /// the required owner and a 20 s operation budget. Absent from release builds.
     #[cfg(debug_assertions)]
     #[arg(long, hide = true, value_parser = absolute_dir)]
     pub test_killswitch_dir: Option<std::path::PathBuf>,

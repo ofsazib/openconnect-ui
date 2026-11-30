@@ -1,36 +1,40 @@
 //! T17, T17b (task 032): the fixed-argv runners against fake programs.
 
 use std::fs;
-use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use ocui_core::killswitch::{PfCommand, PfError, RuleInput, rules};
+use ocui_test_support::budget::{self, deadline};
 
 use super::{run_boot_id, run_pfctl};
 
-/// Writes an executable `/bin/sh` script `name` in `dir` with `body`.
+/// Writes and warms the `/bin/sh` script `name` in `dir` ([`budget::write_script`]): no timed
+/// run below is a script's first run.
 fn script(dir: &Path, name: &str, body: &str) -> PathBuf {
     let p = dir.join(name);
-    fs::write(&p, format!("#!/bin/sh\n{body}")).unwrap();
-    fs::set_permissions(&p, fs::Permissions::from_mode(0o755)).unwrap();
+    budget::write_script(&p, body);
     p
 }
 
-/// A recorder: argv, the environment the shell got, and stdin, each to its own file.
-fn recorder(dir: &Path, name: &str, tail: &str) -> PathBuf {
+/// A recorder: argv, the environment the shell got, and stdin, each to its own file, then the
+/// shell text in `<dir>/tail` ([`set_tail`]; read by the shell, not run as a new program, so one
+/// warmed script serves every row of a test).
+fn recorder(dir: &Path, name: &str) -> PathBuf {
     let d = dir.display();
+    set_tail(dir, "");
     script(
         dir,
         name,
         &format!(
-            "printf '%s\\n' \"$@\" > '{d}/argv'\n/usr/bin/env > '{d}/env'\n/bin/cat > '{d}/stdin'\n{tail}"
+            "printf '%s\\n' \"$@\" > '{d}/argv'\n/usr/bin/env > '{d}/env'\n/bin/cat > '{d}/stdin'\n. '{d}/tail'\n"
         ),
     )
 }
 
-fn soon() -> Instant {
-    Instant::now() + Duration::from_secs(5)
+/// Sets what the recorder runs after recording.
+fn set_tail(dir: &Path, tail: &str) {
+    fs::write(dir.join("tail"), tail).unwrap();
 }
 
 /// The variables a `/bin/sh` started with an empty environment sets itself.
@@ -50,7 +54,8 @@ fn env_keys(dir: &Path) -> Vec<String> {
 fn runner_fixed_argv_stdin_env() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path();
-    let pfctl = recorder(dir, "pfctl", "exit 0\n");
+    let pfctl = recorder(dir, "pfctl");
+    set_tail(dir, "exit 0\n");
     let rules = rules::build(&RuleInput::Safe);
     for cmd in [
         PfCommand::Enable,
@@ -59,7 +64,7 @@ fn runner_fixed_argv_stdin_env() {
         PfCommand::Release(ocui_core::killswitch::Token::parse_decimal("42").unwrap()),
     ] {
         let stdin = cmd.stdin().then_some(&rules);
-        run_pfctl(&pfctl, cmd, stdin, soon()).unwrap();
+        run_pfctl(&pfctl, cmd, stdin, deadline()).unwrap();
         let argv: Vec<String> = fs::read_to_string(dir.join("argv"))
             .unwrap()
             .lines()
@@ -76,43 +81,33 @@ fn runner_fixed_argv_stdin_env() {
             assert!(SHELL_OWN.contains(&k.as_str()), "{cmd:?}: {k}");
         }
     }
-    let failing = script(dir, "fail", "exit 3\n");
+    set_tail(dir, "exit 3\n");
     assert_eq!(
-        run_pfctl(&failing, PfCommand::Flush, None, soon()),
+        run_pfctl(&pfctl, PfCommand::Flush, None, deadline()),
         Err(PfError::Exit(Some(3)))
     );
     assert!(matches!(
-        run_pfctl(&dir.join("absent"), PfCommand::Flush, None, soon()),
+        run_pfctl(&dir.join("absent"), PfCommand::Flush, None, deadline()),
         Err(PfError::Spawn(_))
     ));
 }
 
-/// The deadline of a stalled run (after the script's first exec, see [`staller`]).
+/// The deadline of a stalled run (the script is warmed, so the stalled run is not its first).
 const STALL_DEADLINE: Duration = Duration::from_secs(8);
 
-/// Blocks on a FIFO nobody writes after recording its pid; it is run once with `warm` first (it
-/// exits at once), so the stalled run is not the script's first exec (macOS checks a new
-/// executable on its first run, which can take seconds on a loaded host).
+/// Blocks on a FIFO nobody writes after recording its pid.
 fn staller(dir: &Path, name: &str) -> PathBuf {
     let fifo = dir.join(format!("{name}.fifo"));
     nix::unistd::mkfifo(&fifo, nix::sys::stat::Mode::from_bits_truncate(0o600)).unwrap();
     let d = dir.display();
-    let p = script(
+    script(
         dir,
         name,
         &format!(
-            "[ \"$1\" = warm ] && exit 0\necho $$ > '{d}/{name}.pid'\nread x < '{}'\n",
+            "echo $$ > '{d}/{name}.pid'\nread x < '{}'\n",
             fifo.display()
         ),
-    );
-    let warm = super::run_fixed(
-        &p,
-        &["warm".to_owned()],
-        None,
-        Instant::now() + Duration::from_secs(60),
-    );
-    assert!(warm.is_ok_and(|f| f.status.success()));
-    p
+    )
 }
 
 fn assert_reaped(dir: &Path, name: &str) {
@@ -147,15 +142,16 @@ const UUID: &str = "0d4a3c4e-8b1f-4c2a-9e3d-5f6a7b8c9d0e";
 fn boot_id_runner() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path();
-    let ok = recorder(dir, "sysctl", &format!("printf '{UUID}\\n'\n"));
-    assert_eq!(run_boot_id(&ok, soon()).unwrap().as_str(), UUID);
+    let sysctl = recorder(dir, "sysctl");
+    set_tail(dir, &format!("printf '{UUID}\\n'\n"));
+    assert_eq!(run_boot_id(&sysctl, deadline()).unwrap().as_str(), UUID);
     let argv = fs::read_to_string(dir.join("argv")).unwrap();
     assert_eq!(argv, "-n\nkern.bootsessionuuid\n");
     for k in env_keys(dir) {
         assert!(SHELL_OWN.contains(&k.as_str()), "{k}");
     }
-    let no_newline = script(dir, "s0", &format!("printf '{UUID}'\n"));
-    assert!(run_boot_id(&no_newline, soon()).is_some());
+    set_tail(dir, &format!("printf '{UUID}'\n"));
+    assert!(run_boot_id(&sysctl, deadline()).is_some());
     let rows = [
         ("empty", String::new()),
         ("abc", "printf 'abc\\n'\n".to_owned()),
@@ -168,12 +164,12 @@ fn boot_id_runner() {
         ),
         ("exit 1", format!("printf '{UUID}\\n'\nexit 1\n")),
     ];
-    for (i, (name, body)) in rows.iter().enumerate() {
-        let p = script(dir, &format!("s{}", i + 1), body);
-        assert!(run_boot_id(&p, soon()).is_none(), "{name}");
+    for (name, tail) in &rows {
+        set_tail(dir, tail);
+        assert!(run_boot_id(&sysctl, deadline()).is_none(), "{name}");
     }
     let stall = staller(dir, "sysctl-stall");
     assert!(run_boot_id(&stall, Instant::now() + STALL_DEADLINE).is_none());
     assert_reaped(dir, "sysctl-stall");
-    assert!(run_boot_id(&dir.join("absent"), soon()).is_none());
+    assert!(run_boot_id(&dir.join("absent"), deadline()).is_none());
 }

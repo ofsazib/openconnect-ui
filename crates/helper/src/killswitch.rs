@@ -10,7 +10,7 @@
 //!
 //! Configs (closed list): `Production` (`/sbin/pfctl`, `/usr/sbin/sysctl`, the state directory
 //! under `/Library/Application Support/<bundle id>/`, owner root), `Test` (debug builds:
-//! `<dir>/pfctl`, `<dir>/sysctl`, `<dir>/state`, owner the Helper's euid, a 30 s operation
+//! `<dir>/pfctl`, `<dir>/sysctl`, `<dir>/state`, owner the Helper's euid, a 20 s operation
 //! budget) and `Unavailable` (a
 //! Helper not running as root without the test flag): there `Arm` fails with
 //! `KillSwitchError::Unavailable`, the other jobs do nothing, no program is run and no worker
@@ -49,11 +49,13 @@ pub enum KillSwitchConfig {
 
 /// The operation budget of the `Test` config: a loaded test host can take seconds to start each
 /// fake program; the deadline's own behaviour is tested on the core controller and the runners.
-pub const TEST_BUDGET: std::time::Duration = std::time::Duration::from_secs(30);
+/// It equals `ocui_test_support::budget::PF_OPERATION`, from which the tests' waits are derived
+/// (`budget_matches_the_test_support_bounds`).
+pub const TEST_BUDGET: std::time::Duration = std::time::Duration::from_secs(20);
 
 /// How long a `Connect`'s start task waits for its arm reply under the `Test` config: like
 /// `ARM_WAIT` (one queued operation ahead plus its own, with margin), over [`TEST_BUDGET`]:
-/// 2 × 30 s + 2 s.
+/// 2 × 20 s + 2 s.
 pub const TEST_ARM_WAIT: std::time::Duration =
     std::time::Duration::from_secs(TEST_BUDGET.as_secs() * 2 + 2);
 

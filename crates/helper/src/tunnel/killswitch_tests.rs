@@ -2,13 +2,14 @@
 //! real `fake-openconnect`.
 
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use ocui_core::ipc::{Reply, Secret, TunnelCommand, TunnelError, TunnelState, WirePassword};
 use ocui_core::killswitch::{ANCHOR, KillSwitchStatus};
 use ocui_core::profile::{Profile, ProfileFields, ProfileId, ProfileInput};
-use ocui_test_support::fake::{FAKE_WAIT, FakeDir};
-use ocui_test_support::fake_pf::{FakePf, PF_WAIT};
+use ocui_test_support::budget::wait_until_async;
+use ocui_test_support::fake::FakeDir;
+use ocui_test_support::fake_pf::FakePf;
 
 use super::{StreamEvent, TeardownTimers, TunnelConfig, TunnelHandle, spawn};
 use crate::killswitch::{self, KillSwitchConfig};
@@ -91,44 +92,40 @@ impl K {
     }
 
     /// Waits until `Status` reports `want` as the kill switch (the worker's status reaches the
-    /// actor through a channel).
+    /// actor through a channel); at most `budget::TEST_WAIT`.
     async fn kill_switch_is(&self, want: KillSwitchStatus) {
-        let end = Instant::now() + PF_WAIT;
-        loop {
-            if let Reply::Status { kill_switch, .. } = self.call(TunnelCommand::Status).await
-                && kill_switch == want
-            {
-                return;
-            }
-            assert!(Instant::now() < end, "kill switch never {want:?}");
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
+        wait_until_async(&format!("kill switch {want:?}"), async || {
+            matches!(
+                self.call(TunnelCommand::Status).await,
+                Reply::Status { kill_switch, .. } if kill_switch == want
+            )
+        })
+        .await;
     }
 
+    /// The newest run's pid once it wrote `ready`; at most `budget::TEST_WAIT`.
     async fn spawned_ready(&self) -> u32 {
-        let end = Instant::now() + FAKE_WAIT;
-        loop {
-            if let Some(&pid) = self.fake.spawned().last()
-                && self.fake.has(pid, "ready")
-            {
-                return pid;
+        let mut pid = 0;
+        wait_until_async("a run ready", async || match self.fake.spawned().last() {
+            Some(&p) if self.fake.has(p, "ready") => {
+                pid = p;
+                true
             }
-            assert!(Instant::now() < end, "no run became ready");
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
+            _ => false,
+        })
+        .await;
+        pid
     }
 
+    /// Waits until `Status` reports a state `pred` holds for; at most `budget::TEST_WAIT`.
     async fn wait_state(&self, pred: impl Fn(&TunnelState) -> bool) {
-        let end = Instant::now() + PF_WAIT;
-        loop {
-            if let Reply::Status { state, .. } = self.call(TunnelCommand::Status).await
-                && pred(&state)
-            {
-                return;
-            }
-            assert!(Instant::now() < end, "state never reached");
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
+        wait_until_async("the state", async || {
+            matches!(
+                self.call(TunnelCommand::Status).await,
+                Reply::Status { state, .. } if pred(&state)
+            )
+        })
+        .await;
     }
 
     async fn finish(self) {
@@ -310,11 +307,7 @@ async fn kick_reloads_lan_nets() {
     k.kill_switch_is(KillSwitchStatus::Active).await;
     assert_eq!(k.count(&load()), 1);
     let _ = k.call(TunnelCommand::Kick).await;
-    let end = Instant::now() + PF_WAIT;
-    while k.count(&load()) < 2 {
-        assert!(Instant::now() < end, "no reload after the Kick");
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
+    wait_until_async("a reload after the Kick", async || k.count(&load()) >= 2).await;
     let rules = k.pf.loads().pop().unwrap();
     assert!(rules.contains("224.0.0.0/4"), "{rules}");
     // Without allow_lan a Kick loads nothing.
@@ -409,7 +402,7 @@ async fn disconnect_in_every_phase_clears() {
 }
 
 /// Round 3 (review r2 F1): a config given a kill-switch worker takes that worker's arm wait, so
-/// the start task never gives up before the worker's budgets: `Test` → `TEST_ARM_WAIT` (62 s),
+/// the start task never gives up before the worker's budgets: `Test` → `TEST_ARM_WAIT` (42 s),
 /// `Unavailable` → `ARM_WAIT` (12 s); a later `with_arm_wait` still wins.
 #[test]
 fn with_kill_switch_takes_the_workers_arm_wait() {
@@ -421,7 +414,7 @@ fn with_kill_switch_takes_the_workers_arm_wait() {
     let verify = || Arc::new(|| verify_in_unhurried(std::path::Path::new("/nonexistent"), me()));
     let c = TunnelConfig::new(verify(), FAST).with_kill_switch(killswitch::spawn(&test));
     assert_eq!(c.arm_wait, killswitch::TEST_ARM_WAIT);
-    assert_eq!(c.arm_wait, Duration::from_secs(62));
+    assert_eq!(c.arm_wait, Duration::from_secs(42));
     let c = TunnelConfig::new(verify(), FAST)
         .with_kill_switch(killswitch::spawn(&KillSwitchConfig::Unavailable));
     assert_eq!(c.arm_wait, ocui_core::killswitch::ARM_WAIT);

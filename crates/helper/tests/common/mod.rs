@@ -19,11 +19,10 @@ use tempfile::TempDir;
 /// Upper bound for any single wait in these tests (a safety net, not a timing assumption).
 pub const WAIT: Duration = Duration::from_secs(10);
 
-/// Upper bound for a Helper's `ready` line: [`WAIT`] plus one kill-switch operation budget of the
-/// `Test` config (`helper::killswitch::TEST_BUDGET`), since under `--test-killswitch-dir` the
-/// restore runs before `ready` (a safety net, not a timing assumption).
-pub const READY_WAIT: Duration =
-    Duration::from_secs(WAIT.as_secs() + helper::killswitch::TEST_BUDGET.as_secs());
+/// Upper bound for a Helper's `ready` line: `ocui_test_support::budget::TEST_WAIT`, since under
+/// `--test-killswitch-dir` the restore (one kill-switch operation of the `Test` config) runs
+/// before `ready` (a safety net, not a timing assumption).
+pub const READY_WAIT: Duration = ocui_test_support::budget::TEST_WAIT;
 
 /// The `--version` deadline, in seconds, of a Helper started by [`Helper::start_with_pins`]: 60 s,
 /// the same value as the unit tests' `NO_LOAD_DEADLINE`, so a fake slowed by a loaded host

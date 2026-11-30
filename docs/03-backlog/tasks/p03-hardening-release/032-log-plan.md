@@ -436,3 +436,61 @@ Review log: `032-log-rev-r2.md` (F1). `approach`: safe by construction: the arm 
 | r2 F1             | `tunnel::killswitch_tests::with_kill_switch_takes_the_workers_arm_wait` | red: `arm_wait` 12 s with a `Test` worker. green: 62 s; `Unavailable` → 12 s; a later `with_arm_wait(300 ms)` wins                                                                 | pass (round 3) |
 | r2 F1 (race test) | T45 `killswitch_e2e::off_during_arm_on_a_second_connection`             | `Connecting` for A (failure message names the reply and the pf log), `KillSwitchCleared` for B, flush after load                                                                   | pass (round 3) |
 | r2 F1 sibling     | T29 `killswitch_e2e::pfctl_argv_holds_no_profile_value`                 | `Connecting` (failure names the reply), argv shapes                                                                                                                                | pass (round 3) |
+
+## Fix Round 4
+
+Review log: `032-log-rev-r3.md` (F1; class history r2 F1, `032-log-imp-r3.md`). `approach: change` pick: **safe by construction**. One test-support module, `ocui_test_support::budget`, owns every time bound of the kill-switch tests and the only writer of their fake `/bin/sh` programs:
+
+- Bounds come from `PER_TEST` (120 s, nextest's `slow-timeout` 30 s × `terminate-after` 4, parsed from `.config/nextest.toml` by a test). `PF_OPERATION` 20 s (= helper `TEST_BUDGET`, lowered from 30 s), `ARM_WAIT` 42 s (= helper `TEST_ARM_WAIT`, 2 × 20 + 2), `VERSION_RUN` 60 s (= helper `NO_LOAD_DEADLINE` and `common::NO_LOAD_DEADLINE_SECS`), `TEST_WAIT` = `PER_TEST` − 10 s = 110 s. A `const` assert fails the build unless `ARM_WAIT + VERSION_RUN < TEST_WAIT < PER_TEST`: every wait outlasts the longest work it covers (a kill-switch `Connect`: arm, then `--version`) and still fails before nextest kills the test. Why 30 → 20 s: with 30 s, arm (62 s) + `--version` (60 s) = 122 s, over the 120 s test budget.
+- `budget::write_script` writes a script with the line `[ "$1" = --ocui-warm ] && exit 0` before its body and runs it once with that argument (empty env, bounded by `TEST_WAIT`) before returning; a failed warm run panics. So no timed call runs a fresh script for the first time. `FakePf`'s shared scripts go through it (warmed once per process, `SCRIPTS_VERSION` 2); `pf_tests`' `script`, `recorder` and `staller` go through it. `pf_tests` keeps one recorder per test and switches each row's output through a `tail` file the shell sources (`. file`), not a new program, so a test warms at most 2 scripts.
+- Every test wait in the task's helper tests uses `budget::deadline()` / `wait_until` / `wait_until_async` / `TEST_WAIT`. Stall rows keep `STALL_DEADLINE` (8 s) on a warmed staller plus `assert_reaped`; the 300 ms `with_arm_wait` row waits on a held gate (stall row).
+- Mirrors: helper `budget_matches_the_test_support_bounds` (`TEST_BUDGET`, `TEST_ARM_WAIT`, `NO_LOAD_DEADLINE`); e2e `e2e_waits_come_from_the_budget` (`NO_LOAD_DEADLINE_SECS`, `READY_WAIT`).
+
+Stated limits (the closed list is the task's kill-switch tests): the fake openconnect (`FakeDir`, task 006) is copied fresh per test and not warmed; its first run is the Helper's `--version` under `VERSION_RUN`, which `TEST_WAIT` covers. `FAKE_WAIT` (10 s) and `common::WAIT` (10 s) stay for waits on non-kill-switch work (task 006 machinery). The uninstall stubs (`install_script`) run with no deadline.
+
+### Siblings (every test caller of `run_fixed` / `run_pfctl` / `run_boot_id`, every fake-script deadline and wait in the task's tests)
+
+| site | waits on | before | after |
+| --- | --- | --- | --- |
+| `pf_tests::runner_fixed_argv_stdin_env` × 4 `run_pfctl` (recorder) | fresh script, first exec | `soon()` 5 s, unwarmed | warmed recorder, `deadline()` 110 s |
+| `pf_tests::runner_fixed_argv_stdin_env` `run_pfctl` exit 3 | fresh `fail` script | `soon()` 5 s, unwarmed | same warmed recorder, `tail` `exit 3` |
+| `pf_tests::runner_fixed_argv_stdin_env` `run_pfctl` absent path | spawn error | `soon()` | `deadline()` |
+| `pf_tests::boot_id_runner` `run_boot_id` ok + no-newline + 7 rows | 9 fresh scripts | `soon()` 5 s, unwarmed | one warmed recorder, `tail` per row, `deadline()` |
+| `pf_tests::boot_id_runner` stall row | warmed staller | `STALL_DEADLINE` 8 s | kept; staller warmed by `write_script` |
+| `pf_tests::boot_id_runner` absent path | spawn error | `soon()` | `deadline()` |
+| `pf_tests::stalled_pfctl_times_out_and_is_reaped` | warmed staller | `STALL_DEADLINE`, own warm run (60 s) | kept; warm by `write_script` |
+| `pf_tests::staller` warm `run_fixed` | first exec | 60 s literal | `budget::warm` (`TEST_WAIT`) |
+| `FakePf` shared `pfctl` / `sysctl` first run | first exec by the worker | `TEST_BUDGET` 30 s, unwarmed | warmed per process |
+| `FakePf::wait_for_line` / `open_gate` | pf call reaching the log | `PF_WAIT` 75 s | `wait_until` (`TEST_WAIT`) |
+| `tunnel::killswitch_tests` `kill_switch_is`, `wait_state` | arm / clear | `PF_WAIT` | `wait_until_async` |
+| `tunnel::killswitch_tests` `spawned_ready` | fake openconnect `ready` after verify (first exec under `VERSION_RUN`) | `FAKE_WAIT` 10 s | `wait_until_async` |
+| `tunnel::killswitch_tests::kick_reloads_lan_nets` reload loop | reload | `PF_WAIT` | `wait_until_async` |
+| `tunnel::killswitch_tests::arm_failure_spawns_nothing` 300 ms arm wait | held gate | stall row | kept |
+| `killswitch_e2e::session` read timeout | Connect reply: arm + `--version` | `TEST_ARM_WAIT + WAIT` 72 s (< 62 + 60) | `TEST_WAIT` |
+| `common::READY_WAIT` | restore before `ready` | `WAIT + TEST_BUDGET` | `TEST_WAIT` |
+| `killswitch_e2e::sigkill_keeps_rules_and_restart_reloads` `h.wait()` | Helper exit after SIGTERM/SIGKILL, no pf work | `WAIT` | kept (no kill-switch work) |
+| `killswitch_tests` (worker) awaits | worker reply | no test deadline (worker budget, nextest) | kept |
+| `hostile::kill_switch_off_refusals` | `ready` (READY_WAIT); refused frames run nothing | — | via `READY_WAIT` |
+| `install_script` uninstall stubs | bash stubs | no deadline | kept |
+| core `killswitch` controller tests | injected clock | no real time | kept |
+
+### Test Table (round 4 rows)
+
+| source | test | red → green | status |
+| --- | --- | --- | --- |
+| r3 F1 | `budget::tests::write_script_warms_without_running_the_body` | the warm run leaves no marker; mode 0755; the exact text; a later run writes `x` | planned |
+| r3 F1 | `budget::tests::warm_of_a_missing_program_panics`, `warm_of_a_failing_program_panics` | `should_panic("warm")` | planned |
+| r3 F1 | `budget::tests::wait_within_returns_or_names_what` | returns at the 3rd poll; a 50 ms bound panics with `never not within` | planned |
+| r3 F1 | `budget::tests::bounds`, `per_test_matches_nextest_config` | 120 / 20 / 42 / 60 / 110 s; the parsed nextest period × terminate-after = 120 s | planned |
+| r3 F1 | helper `killswitch::tests::budget_matches_the_test_support_bounds` | `TEST_BUDGET`, `TEST_ARM_WAIT`, `NO_LOAD_DEADLINE` equal the mirrors | planned |
+| r3 F1 | e2e `killswitch_e2e::e2e_waits_come_from_the_budget` | `NO_LOAD_DEADLINE_SECS` = "60", `READY_WAIT` = `TEST_WAIT` | planned |
+| r3 F1 | `platform::pf::tests::runner_fixed_argv_stdin_env`, `boot_id_runner`, `stalled_pfctl_times_out_and_is_reaped` | pass in the batch under 24 CPU burners × 3 | planned |
+| r2 F1 / r3 rows | `arm_wait_covers_two_budgets_per_config` (42 s / 20 s), `with_kill_switch_takes_the_workers_arm_wait` (42 s) | updated values | planned |
+| r3 F1 (class) | the helper batch (`kind(lib)` minus KF-007, `killswitch_e2e`, `hostile`, `tunnel_e2e`, `subscribe_e2e`) + `ocui-test-support` × 3 under 24 CPU burners | no failure | planned |
+
+### Doc fixes (the orchestrator applies them to the task doc if it names the budget)
+
+| where | was | now |
+| --- | --- | --- |
+| `docs/01-technical-specs/07-coding-standards/app.md` (`--test-killswitch-dir`) | 30 s operation budget | 20 s (done in the fix commit) |
+| `crates/helper/src/cli.rs`, `killswitch.rs` docs | 30 s, 2 × 30 s + 2 s | 20 s, 2 × 20 s + 2 s |

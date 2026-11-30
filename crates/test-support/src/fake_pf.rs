@@ -17,15 +17,10 @@
 
 use std::fs;
 use std::io::Write as _;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::sync::OnceLock;
 
-/// Upper bound for each wait on a kill-switch step (a safety net, not a timing assumption):
-/// longer than the Helper's `Test`-config arm wait (`helper::killswitch::TEST_ARM_WAIT`, 62 s)
-/// so a loaded host fails a test on the order of events, not on this bound; the helper's
-/// `pf_wait_outlasts_the_test_arm_wait` test checks the relation.
-pub const PF_WAIT: Duration = Duration::from_secs(75);
+use crate::budget;
 
 /// The boot id the fake sysctl prints by default.
 pub const FAKE_BOOT_ID: &str = "0d4a3c4e-8b1f-4c2a-9e3d-5f6a7b8c9d0e";
@@ -34,15 +29,6 @@ pub const FAKE_BOOT_ID: &str = "0d4a3c4e-8b1f-4c2a-9e3d-5f6a7b8c9d0e";
 #[derive(Debug)]
 pub struct FakePf {
     dir: tempfile::TempDir,
-}
-
-fn write_script(path: &Path, body: &str) {
-    if let Err(e) = fs::write(path, format!("#!/bin/sh\n{body}")) {
-        panic!("cannot write {}: {e}", path.display());
-    }
-    if let Err(e) = fs::set_permissions(path, fs::Permissions::from_mode(0o755)) {
-        panic!("cannot chmod {}: {e}", path.display());
-    }
 }
 
 impl FakePf {
@@ -139,20 +125,14 @@ impl FakePf {
         let _ = fs::remove_file(&p);
     }
 
-    /// Waits until the log holds `line` (at most [`PF_WAIT`]).
+    /// Waits until the log holds `line` (at most [`budget::TEST_WAIT`]).
     ///
     /// # Panics
-    /// When the set-up step fails (the calling test then fails).
+    /// When the line is not there in time (the calling test then fails).
     pub fn wait_for_line(&self, line: &str) {
-        let start = Instant::now();
-        while !self.log().iter().any(|l| l == line) {
-            assert!(
-                start.elapsed() <= PF_WAIT,
-                "no `{line}` in {:?}",
-                self.log()
-            );
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
+        budget::wait_until(&format!("`{line}` in the fake pf log"), || {
+            self.log().iter().any(|l| l == line)
+        });
     }
 
     /// Sets what sysctl prints.
@@ -164,32 +144,38 @@ impl FakePf {
     }
 }
 
-/// The two scripts, written once into one directory every test process shares (a new
-/// executable's first run can be slow on macOS while it is checked, so each test reuses the same
-/// files). The directory is under the workspace's own `target/` (owned by the user who builds),
-/// not the shared temp dir. Each script finds its test directory from `$0` (the symlink it was
-/// run through).
+/// The two scripts, written once into one directory every test process shares and warmed once
+/// per process ([`budget::warm`]: a new executable's first run can be slow on macOS while it is
+/// checked, so no Helper call is a script's first run). The directory is under the workspace's
+/// own `target/` (owned by the user who builds), not the shared temp dir. Each script finds its
+/// test directory from `$0` (the symlink it was run through).
 fn shared_scripts() -> PathBuf {
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../target")
-        .join(format!("ocui-fake-pf-{SCRIPTS_VERSION}"));
-    let _ = fs::create_dir_all(&dir);
-    for (name, body) in [("pfctl", PFCTL), ("sysctl", SYSCTL)] {
-        let path = dir.join(name);
-        if fs::read_to_string(&path).is_ok_and(|t| t == format!("#!/bin/sh\n{body}")) {
-            continue;
+    static DIR: OnceLock<PathBuf> = OnceLock::new();
+    DIR.get_or_init(|| {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target")
+            .join(format!("ocui-fake-pf-{SCRIPTS_VERSION}"));
+        let _ = fs::create_dir_all(&dir);
+        for (name, body) in [("pfctl", PFCTL), ("sysctl", SYSCTL)] {
+            let path = dir.join(name);
+            if fs::read_to_string(&path).is_ok_and(|t| t == budget::script_text(body)) {
+                budget::warm(&path);
+                continue;
+            }
+            let tmp = dir.join(format!("{name}.{}", std::process::id()));
+            budget::write_script(&tmp, body);
+            if let Err(e) = fs::rename(&tmp, &path) {
+                panic!("rename {}: {e}", path.display());
+            }
+            budget::warm(&path);
         }
-        let tmp = dir.join(format!("{name}.{}", std::process::id()));
-        write_script(&tmp, body);
-        if let Err(e) = fs::rename(&tmp, &path) {
-            panic!("rename {}: {e}", path.display());
-        }
-    }
-    dir
+        dir
+    })
+    .clone()
 }
 
 /// Bumped whenever a script changes.
-const SCRIPTS_VERSION: u32 = 1;
+const SCRIPTS_VERSION: u32 = 2;
 
 const PFCTL: &str = r#"D=${0%/*}
 echo "pfctl $*" >> "$D/log"

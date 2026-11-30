@@ -144,7 +144,7 @@ async fn failed_worker_start_reports_the_state_file() {
 
 /// Round 3 (review r2 F1): every config's arm wait covers two of its operation budgets (one
 /// queued ahead plus the arm), production values unchanged; the handle carries it whether the
-/// worker starts, fails to start or is not needed; the fake pf's wait bound outlasts it.
+/// worker starts, fails to start or is not needed.
 #[test]
 fn arm_wait_covers_two_budgets_per_config() {
     use std::time::Duration;
@@ -160,7 +160,7 @@ fn arm_wait_covers_two_budgets_per_config() {
             Duration::from_secs(12),
             Duration::from_secs(5),
         ),
-        (config(&fake), Duration::from_secs(62), TEST_BUDGET),
+        (config(&fake), Duration::from_secs(42), TEST_BUDGET),
     ];
     for (c, wait, budget) in rows {
         assert_eq!(c.arm_wait(), wait, "{c:?}");
@@ -168,7 +168,8 @@ fn arm_wait_covers_two_budgets_per_config() {
         assert!(c.arm_wait() >= c.budget() * 2, "{c:?}");
     }
     assert_eq!(ocui_core::killswitch::ARM_WAIT, Duration::from_secs(12));
-    assert_eq!(TEST_ARM_WAIT, Duration::from_secs(62));
+    assert_eq!(TEST_ARM_WAIT, Duration::from_secs(42));
+    assert_eq!(TEST_BUDGET, Duration::from_secs(20));
     assert_eq!(spawn(&config(&fake)).arm_wait(), TEST_ARM_WAIT);
     assert_eq!(
         spawn(&KillSwitchConfig::Unavailable).arm_wait(),
@@ -178,9 +179,19 @@ fn arm_wait_covers_two_budgets_per_config() {
     assert_eq!(failed.arm_wait(), TEST_ARM_WAIT);
 }
 
-/// Round 3: the fake pf's wait bound (and so every test wait built on it) outlasts the test arm
-/// wait.
+/// Round 4 (review r3 F1): the test-support bounds every kill-switch test wait is derived from
+/// mirror this crate's values: the `Test` operation budget, the `Test` arm wait and the tests'
+/// `--version` deadline; the wait bound outlasts an arm plus a `--version` run and ends within
+/// the test's nextest budget.
 #[test]
-fn pf_wait_outlasts_the_test_arm_wait() {
-    assert!(ocui_test_support::fake_pf::PF_WAIT > TEST_ARM_WAIT);
+fn budget_matches_the_test_support_bounds() {
+    use ocui_test_support::budget;
+    assert_eq!(TEST_BUDGET, budget::PF_OPERATION);
+    assert_eq!(TEST_ARM_WAIT, budget::ARM_WAIT);
+    assert_eq!(
+        crate::platform::openconnect::NO_LOAD_DEADLINE,
+        budget::VERSION_RUN
+    );
+    assert!(TEST_ARM_WAIT + budget::VERSION_RUN < budget::TEST_WAIT);
+    assert!(budget::TEST_WAIT < budget::PER_TEST);
 }

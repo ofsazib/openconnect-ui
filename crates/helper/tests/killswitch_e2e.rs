@@ -15,15 +15,16 @@ use std::os::unix::fs::{PermissionsExt, symlink};
 use std::os::unix::net::UnixStream;
 
 use common::{
-    Helper, PROFILE_ID, WAIT, connect_with, frame, profile_json, read_reply, send, send_raw,
+    Helper, NO_LOAD_DEADLINE_SECS, PROFILE_ID, READY_WAIT, connect_with, frame, profile_json,
+    read_reply, send, send_raw,
 };
-use helper::killswitch::TEST_ARM_WAIT;
 use ocui_core::ipc::{Reply, Request, TunnelState};
 use ocui_core::killswitch::state::encode;
 use ocui_core::killswitch::{
     ANCHOR, ArmHost, BootId, GatewaySet, KillSwitchStatus, RuleInput, StateRecord, Token, rules,
 };
 use ocui_core::profile::ProfileId;
+use ocui_test_support::budget;
 use ocui_test_support::fake::FakeDir;
 use ocui_test_support::fake_pf::{FAKE_BOOT_ID, FakePf};
 use serde_json::json;
@@ -33,13 +34,25 @@ fn start(fake: &FakeDir, pf: &FakePf) -> Helper {
     Helper::start_with_pins(&fake.pins(), &["--test-killswitch-dir", &dir])
 }
 
-/// A session whose reads wait out the Helper's `Test`-config arm wait plus [`WAIT`]: a reply
-/// that follows an arm or a clear comes within it on any host load, so these tests fail on
-/// the order of events, not on a read timeout.
+/// A session whose reads wait [`budget::TEST_WAIT`]: longer than the Helper's `Test`-config arm
+/// wait plus the fake's `--version` deadline (the longest work before a reply here), so these
+/// tests fail on the order of events, not on a read timeout.
 fn session(h: &Helper) -> UnixStream {
     let s = h.session();
-    s.set_read_timeout(Some(TEST_ARM_WAIT + WAIT)).unwrap();
+    s.set_read_timeout(Some(budget::TEST_WAIT)).unwrap();
     s
+}
+
+/// Round 4 (review r3 F1): the waits of these tests come from `budget`: the `--version`
+/// deadline a Helper started with pins gets is `budget::VERSION_RUN`, and the `ready` wait is
+/// `budget::TEST_WAIT`.
+#[test]
+fn e2e_waits_come_from_the_budget() {
+    assert_eq!(
+        NO_LOAD_DEADLINE_SECS,
+        budget::VERSION_RUN.as_secs().to_string()
+    );
+    assert_eq!(READY_WAIT, budget::TEST_WAIT);
 }
 
 fn record(token: u64) -> StateRecord {
