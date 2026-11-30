@@ -1,4 +1,4 @@
-//! Task 036 T-C1, T-C3, T-C6..T-C10, T-D1 (flow), T-D2..T-D4, T-L1, T-R1, T-S25, T-S26, T-UT1:
+//! Task 036 T-C1, T-C3, T-C6..T-C10, T-D1 (flow), T-D1d and T-D1f (flow), T-D2..T-D4, T-L1, T-R1, T-S25, T-S26, T-UT1:
 //! the controller's `ocui` commands against a fake Helper, a fake credential store and recorded
 //! replies, driven message by message on the test thread.
 
@@ -35,19 +35,19 @@ use std::time::{Duration, Instant};
 use agent::runtime::control::{ControlReplies, ControlTicket};
 use agent::runtime::link::HelperEndpoint;
 use agent::runtime::{UiMsg, UiSink};
-use agent::ui::controller::{Control, Controller, ControllerDeps, Desktop, wall_now};
-use fake_helper::FakeHelper;
+use agent::ui::controller::{Control, Controller, ControllerDeps, Desktop, WindowWish, wall_now};
+use fake_helper::{FakeHelper, Script};
 use ocui_core::control::{
     CliRefusal, ControlCommand, ControlName, ControlReply, HelperLink, StopKind, Target,
     decode_reply,
 };
 use ocui_core::credentials::{CredentialStore, MemoryCredentialStore, Password, SessionCookie};
-use ocui_core::ipc::{ExitReason, Reply, TunnelState, encode};
+use ocui_core::ipc::{ExitReason, OtpLabel, Reply, TunnelState, encode};
 use ocui_core::password_prompt::PromptMsg;
-use ocui_core::profile::{Profile, ProfileFields, ProfileId, ProfileInput};
+use ocui_core::profile::{Fingerprint, Profile, ProfileFields, ProfileId, ProfileInput};
 use ocui_core::reconnect::ReconnectView;
 use ocui_core::redact::SecretString;
-use ocui_core::ui_model::QuitChoice;
+use ocui_core::ui_model::{MenuId, QuitChoice};
 
 const P1: &str = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1";
 const P2: &str = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2";
@@ -238,6 +238,17 @@ impl Harness {
 
     fn pump_state(&mut self) {
         self.pump_until(|m| matches!(m, UiMsg::State(_)));
+    }
+
+    fn ctl(&mut self) -> &mut Controller {
+        self.ctl.as_mut().unwrap()
+    }
+
+    fn item_enabled(&mut self, i: &str) -> bool {
+        self.ctl()
+            .view(Instant::now())
+            .item(MenuId::Profile(id(i)))
+            .is_some_and(|(e, _, _)| e)
     }
 
     fn cmd(&mut self, n: u64, c: ControlCommand) -> ControlTicket {
@@ -564,6 +575,112 @@ fn disconnect_closes_the_password_prompt() {
             reason: ocui_core::control::ReasonText::lossy("cancelled")
         })
     );
+    assert!(fake.of_kind("Connect").is_empty());
+}
+
+/// T-D1d (flow, review r1 note): the OTP dialog open (`AwaitingOtp`): the CLI disconnect closes
+/// it (`close_user_prompts`' OTP branch), sends the Helper one `Disconnect` and no `ProvideOtp`.
+#[test]
+fn disconnect_closes_the_otp_dialog() {
+    let fake = FakeHelper::start(Some(TunnelState::Idle {}));
+    let mut h = harness(&fake, vec![work()], store_with_password(), None);
+    h.pump_state();
+    let c = h.cmd(1, connect_name("work"));
+    h.pump_until(|m| matches!(m, UiMsg::ConnectOutcome(..)));
+    h.state(&fake, TunnelState::Connecting { profile_id: id(P1) });
+    fake.publish(&Reply::OtpRequested {
+        profile_id: id(P1),
+        label: OtpLabel::from_line(b"Verification code: ").unwrap(),
+    });
+    h.pump_until(|m| matches!(m, UiMsg::OtpRequested { .. }));
+    h.pump_until(|m| matches!(m, UiMsg::TotpDone { .. }));
+    h.state(&fake, TunnelState::AwaitingOtp { profile_id: id(P1) });
+    assert!(h.ctl().otp_view(Instant::now()).is_some(), "dialog open");
+    assert_eq!(h.ctl().take_otp_wish(), WindowWish::Show);
+    let t = h.cmd(2, ControlCommand::Disconnect);
+    assert_eq!(
+        h.replies.of(t),
+        [ControlReply::Stopping {
+            what: StopKind::Disconnect
+        }]
+    );
+    assert!(h.ctl().otp_view(Instant::now()).is_none(), "closed");
+    assert_eq!(h.ctl().take_otp_wish(), WindowWish::Close);
+    assert_eq!(fake.wait_for("Disconnect", 1).len(), 1);
+    h.pump_until(|m| matches!(m, UiMsg::DisconnectDone(_)));
+    h.state(&fake, TunnelState::Idle {});
+    assert_eq!(
+        h.replies.of(t).last(),
+        Some(&ControlReply::Disconnected {
+            what: StopKind::Disconnect
+        })
+    );
+    assert!(fake.of_kind("ProvideOtp").is_empty());
+    assert_eq!(
+        h.replies.of(c).last(),
+        Some(&ControlReply::Failed {
+            reason: ocui_core::control::ReasonText::lossy("cancelled")
+        })
+    );
+}
+
+/// T-D1f (flow, review r1 note): the first-use trust dialog open: the CLI disconnect closes it
+/// (`close_user_prompts`' trust branch), frees the menu, stores no pin and sends no `Connect`.
+#[test]
+fn disconnect_closes_the_trust_dialog() {
+    let fake = FakeHelper::start(Some(TunnelState::Idle {}));
+    let fields = ProfileFields::parse(&ProfileInput {
+        name: "Work".into(),
+        server_url: "vpn.example.com".into(),
+        username: "u".into(),
+        server_fingerprint: None,
+        ..ProfileInput::default()
+    })
+    .unwrap();
+    let mut h = harness(
+        &fake,
+        vec![Profile::new(id(P1), fields)],
+        store_with_password(),
+        None,
+    );
+    h.pump_state();
+    fake.script(Script::Reply(Reply::Fingerprint {
+        pin: Fingerprint::try_from(PIN).unwrap(),
+    }));
+    let c = h.cmd(1, connect_name("work"));
+    h.pump_until(|m| matches!(m, UiMsg::ProbeDone(..)));
+    assert!(h.ctl().trust_view().is_some(), "dialog open");
+    assert_eq!(h.ctl().take_trust_wish(), WindowWish::Show);
+    assert!(!h.item_enabled(P1), "frozen while the dialog is open");
+    let t = h.cmd(2, ControlCommand::Disconnect);
+    assert_eq!(
+        h.replies.of(t),
+        [
+            ControlReply::Stopping {
+                what: StopKind::ConnectCancelled
+            },
+            ControlReply::Disconnected {
+                what: StopKind::ConnectCancelled
+            }
+        ]
+    );
+    assert_eq!(h.ctl().trust_view(), None);
+    assert_eq!(h.ctl().take_trust_wish(), WindowWish::Close);
+    assert!(h.item_enabled(P1), "the menu is free again");
+    assert_eq!(
+        h.replies.of(c).last(),
+        Some(&ControlReply::Failed {
+            reason: ocui_core::control::ReasonText::lossy("cancelled")
+        })
+    );
+    assert!(fake.of_kind("Connect").is_empty());
+    // No pin was kept: the next connect probes again.
+    fake.script(Script::Reply(Reply::Fingerprint {
+        pin: Fingerprint::try_from(PIN).unwrap(),
+    }));
+    h.cmd(3, connect_name("work"));
+    h.pump_until(|m| matches!(m, UiMsg::ProbeDone(..)));
+    assert_eq!(fake.of_kind("ProbeFingerprint").len(), 2);
     assert!(fake.of_kind("Connect").is_empty());
 }
 

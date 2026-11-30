@@ -9,13 +9,17 @@
 //! [`ControlReply::Error`], after which the Agent closes the connection.
 //!
 //! No message has a field of a secret type: the control socket carries Profile ids, names,
-//! server hosts, IP addresses and short status texts only (task 036 T-SC1 checks the closed set
-//! of object keys of every message).
+//! server hosts, IP addresses and short status texts only. `schema_tests` checks it: the JSON
+//! keys of the samples are a closed set (T-SC1), and the samples meet every variant serde's derived
+//! `Deserialize` lists for each enum the messages reach, with the reached types a closed table
+//! (T-SC3); a hand-written `Serialize` impl or an untagged enum is outside that check.
 
 pub mod install;
 pub mod session;
 pub mod watch;
 
+#[cfg(test)]
+mod schema_tests;
 #[cfg(test)]
 mod tests;
 
