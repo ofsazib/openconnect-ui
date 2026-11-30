@@ -21,6 +21,7 @@ task: 027 · branch: task/027-live-traffic-counters-and-connection-history · se
 | 2026-11-30 13:28 | 3    | task-implementer (Opus, build, resumed)                           | blocked (host load)            | 85m      | 027-log-imp-r1.md       | 6666c74 | semgrep fix in ifstats.rs; make security green; make test 1366/1374 — KF-003/005/006 + timing tests in untouched code; load avg 300–416                             |
 | 2026-11-30 13:28 | 3    | orchestrator                                                      | status Blocked                 | —        | —                       | —       | escalated to the human: host load makes make test untrustworthy                                                                                                     |
 | 2026-11-30 14:42 | 3    | orchestrator                                                      | status In Progress (resume)    | —        | —                       | —       | human cleared the host load (load 27, falling); final runs again                                                                                                    |
+| 2026-11-30 14:56 | 4    | task-implementer (Sonnet, final-runs)                             | green (quick)                  | 13m      | 027-log-imp-r1.md       | 290eb16 | make test: only KF-003, KF-005; make security 0; load 25 → 8                                                                                                        |
 
 ## Decisions
 
@@ -46,6 +47,8 @@ task: 027 · branch: task/027-live-traffic-counters-and-connection-history · se
 - 2026-11-30 13:28 — KF-006 added by the implementer (helper vpnc_wrapper DNS timeouts at origin/dev); needs a task. Flake follow-ups needed: totp_flow keychain_errors_open_dialog, settings_flow stalled_store_and_keychain_keep_frames, install_script install_version_deadline_refuses_and_kills_the_fake (filed after a clean-load rerun confirms them)
 - 2026-11-30 13:28 — resume: once the load is down, rerun the final runs (`make test`, `make security`) at HEAD with a final-runs spawn; green with only KF-003/005/006 → step 4 (normal + security review)
 - 2026-11-30 14:42 — resumed on the human's "try now" after the openAndSavePanelService processes were stopped; `.run-level` quick restored
+- 2026-11-30 14:56 — the totp_flow, settings_flow, install_script and vpnc_wrapper timeouts all passed under normal load: host-load flakes, no follow-up task filed; KF-006 stays as the implementer recorded it (passed this run) and is listed for the hand-off
+- 2026-11-30 14:56 — step 4: normal + security reviewers in one message (security pass: yes, guards G1–G5)
 
 ## Related logs
 

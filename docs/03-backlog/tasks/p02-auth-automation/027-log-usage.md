@@ -12,3 +12,4 @@ pr:
 | 1     | task-implementer      | Opus   | merge resolution (resumed; figures cumulative)          | merge-resolved             | 519,324 | 215       | 54m 44s  |
 | 1     | task-implementer      | Sonnet | final-runs                                              | blocked                    | 26,661  | 10        | 9m 48s   |
 | 1     | task-implementer      | Opus   | build fix (resumed; figures cumulative)                 | blocked (host load)        | 562,294 | 257       | 85m 17s  |
+| 1     | task-implementer      | Sonnet | final-runs                                              | green                      | 25,077  | 12        | 13m 04s  |
