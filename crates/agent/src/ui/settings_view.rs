@@ -1766,8 +1766,11 @@ mod tests {
     /// T29 (task 022): the button and checkbox follow the view and send their messages.
     #[test]
     fn launch_controls_follow_view() {
+        // Tall enough that the whole editor (with the Routing and DNS sections of tasks 025 /
+        // 026) is on screen without scrolling (clicks land).
+        let tall = egui::vec2(SIZE[0], 1400.0);
         // No Default Profile: the checkbox is disabled, Make Default (Work) enabled.
-        let mut h = harness(with_app(ocui_core::settings::AppSettings::default()));
+        let mut h = harness_sized(with_app(ocui_core::settings::AppSettings::default()), tall);
         assert!(
             h.get_by_label(text::CONNECT_ON_LAUNCH)
                 .accesskit_node()
@@ -1783,10 +1786,10 @@ mod tests {
         assert!(h.state().sent.contains(&SettingsMsg::MakeDefault));
 
         // Work is the default: its Make Default is disabled; the checkbox enabled.
-        let mut h = harness(with_app(ocui_core::settings::AppSettings::new(
-            id(P1),
-            false,
-        )));
+        let mut h = harness_sized(
+            with_app(ocui_core::settings::AppSettings::new(id(P1), false)),
+            tall,
+        );
         assert!(
             h.get_by_label(text::MAKE_DEFAULT)
                 .accesskit_node()
