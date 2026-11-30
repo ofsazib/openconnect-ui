@@ -35,8 +35,10 @@
 # macho_commands <file>  one line per load command of every slice (`otool -arch all -l`, parsed
 #                     per `Load command N` block): `<cmd><TAB><value>`, the value being the dylib
 #                     name / rpath path / dylinker name of those commands and empty for the rest.
-# system_path <path>  exit 0 when <path> is absolute, under /usr/lib/ or /System/, with no empty,
-#                     `.` or `..` component (so no `//`) and no trailing `/`.
+# system_path <path>  exit 0 when <path> starts with one of SEALED_PREFIXES (/usr/lib/,
+#                     /System/Library/Frameworks/: the sealed system volume, letter case exact),
+#                     every component is [A-Za-z0-9._+-]+ and not `.` or `..` (so no `//`), and
+#                     there is no trailing `/`; exit 1 for anything else.
 # lib_name_ok <name>  exit 0 for a bundled dylib name: [A-Za-z0-9][A-Za-z0-9._+-]{0,127}, ending
 #                     .dylib (the manifest's LibName grammar, ocui_core::openconnect::copy).
 # check_load_graph <tree>  prints one line per problem of a bundled tree (bin/openconnect,
@@ -346,14 +348,22 @@ macho_commands() {
 		END { if (n) print cmd "\t" val }'
 }
 
+# Prefixes on the sealed system volume a bundled Mach-O may name as "system" (closed list, task 031
+# round 3): no firmlink, mount point or Data-volume directory is under either (/usr/share/firmlinks).
+SEALED_PREFIXES="/usr/lib/ /System/Library/Frameworks/"
+
 system_path() {
-	local p=$1 part
-	case $p in /usr/lib/* | /System/*) ;; *) return 1 ;; esac
+	local p=$1 pre part ok=1
+	for pre in $SEALED_PREFIXES; do
+		case $p in "$pre"?*) ok=0 ;; esac
+	done
+	[ "$ok" = 0 ] || return 1
 	case $p in */) return 1 ;; esac
 	local -a parts
 	IFS=/ read -r -a parts <<<"${p#/}"
 	for part in "${parts[@]}"; do
 		case $part in "" | . | ..) return 1 ;; esac
+		[[ $part =~ ^[A-Za-z0-9._+-]+$ ]] || return 1
 	done
 	return 0
 }
@@ -447,6 +457,19 @@ check_imports() {
 # or PATHS_BREW.
 NEUTRAL_PATH=/System/ocui-none
 PATHS_BREW=${PATHS_BREW-}
+# Roots of locations a process running as the user can write or that are not on the sealed system
+# volume (closed list, lower case, matched case-insensitively anywhere in a string; task 031
+# round 3): home, the Data volume and its firmlinks (/usr/share/firmlinks), and the /tmp, /var,
+# /etc, /home, /net links into it.
+WRITABLE_ROOTS="~/ /tmp /private /var /etc /users /library /applications /opt /usr/local /volumes /cores /pkg /appleinternal /home /net /usr/libexec/cups /usr/share/snmp"
+
+# writable_root <string>: exit 0 when <string> contains, in any letter case, one of WRITABLE_ROOTS.
+writable_root() {
+	OCUI_S=$1 LC_ALL=C awk -v roots="$WRITABLE_ROOTS" 'BEGIN {
+		n = split(roots, r, " "); l = tolower(ENVIRON["OCUI_S"])
+		for (i = 1; i <= n; i++) if (index(l, r[i])) exit 0
+		exit 1 }'
+}
 
 # macho_sections <thin Mach-O>: `<file offset> <size> <1 when S_CSTRING_LITERALS, else 0>` per
 # section that holds file bytes: code sections (flags & 0x80000400) and zerofill types (1, 12,
@@ -469,20 +492,26 @@ macho_sections() {
 }
 
 # path_strings <thin Mach-O>: `<file offset><TAB><string>` per path string: each section of
-# macho_sections split at NUL and newline bytes; a run of printable ASCII (0x20-0x7e) only that
-# (a) starts with `/` or `~/` in a cstring section, (b) is `~?(/[A-Za-z0-9._+-]+){2,}/?` in any
-# other section, or (c) contains /opt/homebrew, /usr/local or PATHS_BREW in any section.
+# macho_sections split at every byte outside printable ASCII (0x20-0x7e), so each run is printable;
+# a non-empty run that (a) starts with `/` or `~/` in a cstring section, (b) is
+# `~?(/[A-Za-z0-9._+-]+){2,}/?` in any section, (c) contains PATHS_BREW, or (d) contains a
+# WRITABLE_ROOTS entry in any letter case, anywhere, in any section.
 path_strings() {
 	local f=$1 o z c
 	while read -r o z c; do
-		tail -c +$((o + 1)) "$f" | head -c "$z" | LC_ALL=C tr '\0' '\n' |
-			LC_ALL=C awk -v base="$o" -v cstr="$c" -v brew="$PATHS_BREW" '
+		tail -c +$((o + 1)) "$f" | head -c "$z" | LC_ALL=C tr -c ' -~' '\n' |
+			LC_ALL=C awk -v base="$o" -v cstr="$c" -v brew="$PATHS_BREW" -v roots="$WRITABLE_ROOTS" '
+				BEGIN { n = split(roots, r, " ") }
 				{ off = base + pos; pos += length($0) + 1 }
-				$0 == "" || $0 ~ /[^ -~]/ { next }
-				(cstr == 1 && $0 ~ /^(\/|~\/)/) ||
-				$0 ~ /^~?\/[A-Za-z0-9._+-]+(\/[A-Za-z0-9._+-]+)+\/?$/ ||
-				index($0, "/opt/homebrew") || index($0, "/usr/local") ||
-				(brew != "" && index($0, brew)) { printf "%d\t%s\n", off, $0 }'
+				$0 == "" { next }
+				{
+					hit = (cstr == 1 && $0 ~ /^(\/|~\/)/) ||
+						$0 ~ /^~?\/[A-Za-z0-9._+-]+(\/[A-Za-z0-9._+-]+)+\/?$/ ||
+						(brew != "" && index($0, brew))
+					l = tolower($0)
+					for (i = 1; !hit && i <= n; i++) if (index(l, r[i])) hit = 1
+					if (hit) printf "%d\t%s\n", off, $0
+				}'
 	done < <(macho_sections "$f")
 }
 
@@ -593,9 +622,10 @@ patch_paths() {
 }
 
 # check_paths <tree> <list>: prints one line per path string of a bundled Mach-O (bin/openconnect,
-# lib/*) that is neither a system_path nor a `keep` row of its file in <list>: a `patch` row
-# match → `<rel>: compiled-in path <s> is not neutralised`; no row → `<rel>: compiled-in path <s>
-# is not in bundled-paths.txt`. Returns 1 when there is any.
+# lib/*) that is not a `keep` row of its file in <list> and is not, holding no writable_root,
+# NEUTRAL_PATH or a system_path: a `patch` row match → `<rel>: compiled-in path <s> is not
+# neutralised`; no row → `<rel>: compiled-in path <s> is not in bundled-paths.txt`. Returns 1
+# when there is any.
 check_paths() {
 	local tree=$1 list=$2 f rel name off s kind bad=0
 	for f in "$tree/bin/openconnect" "$tree"/lib/*; do
@@ -603,7 +633,9 @@ check_paths() {
 		rel=${f#"$tree"/}
 		name=${f##*/}
 		while IFS=$'\t' read -r off s; do
-			if system_path "$s"; then continue; fi
+			if ! writable_root "$s" && { [ "$s" = "$NEUTRAL_PATH" ] || system_path "$s"; }; then
+				continue
+			fi
 			if kind=$(path_kind "$list" "$name" "$s"); then
 				[ "$kind" != keep ] || continue
 				echo "$rel: compiled-in path $s is not neutralised"

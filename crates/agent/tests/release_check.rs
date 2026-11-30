@@ -2025,6 +2025,30 @@ fn check_release_item_15() {
             "lib/libp11-kit.0.dylib: compiled-in path /opt/homebrew/etc/pkcs11/modules is not neutralised",
         ),
         (
+            "Data-volume path /System/Volumes/Data/private/tmp/x (review round 2 F1)",
+            |app| {
+                add_lib(app, "libdata0.dylib", "const char *p = \"/System/Volumes/Data/private/tmp/x\";\n");
+            },
+            |_| {},
+            "lib/libdata0.dylib: compiled-in path /System/Volumes/Data/private/tmp/x is not in bundled-paths.txt",
+        ),
+        (
+            "Data-volume path /System/Volumes/Data/Users/Shared/evil.module (review round 2 F1)",
+            |app| {
+                add_lib(app, "libdata1.dylib", "const char *p = \"/System/Volumes/Data/Users/Shared/evil.module\";\n");
+            },
+            |_| {},
+            "lib/libdata1.dylib: compiled-in path /System/Volumes/Data/Users/Shared/evil.module is not in bundled-paths.txt",
+        ),
+        (
+            "Data-volume path /System/Volumes/Data/opt/homebrew/etc/pkcs11/modules (review round 2 F1)",
+            |app| {
+                add_lib(app, "libdata2.dylib", "const char *p = \"/System/Volumes/Data/opt/homebrew/etc/pkcs11/modules\";\n");
+            },
+            |_| {},
+            "lib/libdata2.dylib: compiled-in path /System/Volumes/Data/opt/homebrew/etc/pkcs11/modules is not in bundled-paths.txt",
+        ),
+        (
             "compiled-in path in a universal file's slices (round 2, G9)",
             |app| {
                 let c = app.parent().unwrap().join("libfat.c");

@@ -15,7 +15,8 @@
 # Load graph: each Mach-O's load commands are read per slice (packaging/lib.sh macho_commands);
 # a command kind outside BUNDLE_LOAD_CMDS plus LC_RPATH fails. Each dependency path is one of
 # (closed list):
-#   system      lib.sh system_path (absolute, under /usr/lib/ or /System/, no ./../empty part) → kept;
+#   system      lib.sh system_path (under /usr/lib/ or /System/Library/Frameworks/, components
+#               [A-Za-z0-9._+-]+, no ./.. part) → kept;
 #   brew        an absolute path under <brew>/ whose realpath is under <brew>/Cellar/<f>/<v>/ → bundled;
 #   @rpath/<x>  each LC_RPATH of the loading file in order (an absolute path under <brew>/,
 #               @loader_path/… or @executable_path/…, resolved against the original file); the
@@ -36,7 +37,8 @@
 # config and module paths, gnutls' pkcs11.conf, openconnect's default vpnc-script); then each
 # Mach-O is ad-hoc signed (arm64 needs a signature to run). The tree must then pass lib.sh
 # check_load_graph, check_imports (packaging/bundled-imports.txt) and check_paths (every compiled-in
-# path string is under /usr/lib/ or /System/ or a `keep` row of packaging/bundled-paths.txt).
+# path string is a `keep` row of packaging/bundled-paths.txt or, holding no user-writable root of
+# lib.sh WRITABLE_ROOTS, /System/ocui-none or a lib.sh system_path).
 #
 # Notices <notices>: packaging/third-party-header.md, then one table row per bundled file:
 # `| <file> | <component> | <version> | <licence> | <source> |`. A Homebrew file's component is

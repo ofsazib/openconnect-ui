@@ -459,6 +459,30 @@ fn bundle_openconnect_refuses_outside_paths() {
             change(fx, ocx, "/usr/lib//x.dylib")
         }),
         ("/System/./x", |fx, ocx| change(fx, ocx, "/System/./x")),
+        // Review round 2 F1: the Data volume and firmlinked dirs are not the sealed system volume.
+        ("/System/Volumes/Data<tmp> (a real dylib there)", |fx, ocx| {
+            let evil = fx.tmp.path().join("evil/libevil.dylib");
+            fs::create_dir_all(evil.parent().unwrap()).unwrap();
+            fs::copy(fx.cellar("gmp", "6.3.0").join("lib/libc.1.dylib"), &evil).unwrap();
+            let real = fs::canonicalize(&evil).unwrap();
+            change(
+                fx,
+                ocx,
+                &format!("/System/Volumes/Data{}", real.display()),
+            )
+        }),
+        ("/System/Volumes/Data/Users/Shared", |fx, ocx| {
+            change(fx, ocx, "/System/Volumes/Data/Users/Shared/x.dylib")
+        }),
+        ("/System/Volumes/Data/opt/homebrew", |fx, ocx| {
+            change(fx, ocx, "/System/Volumes/Data/opt/homebrew/lib/x.dylib")
+        }),
+        ("/System/Library/Caches (firmlink)", |fx, ocx| {
+            change(fx, ocx, "/System/Library/Caches/x.dylib")
+        }),
+        ("/System outside Library/Frameworks", |fx, ocx| {
+            change(fx, ocx, "/System/ocui-test-defined/x.dylib")
+        }),
     ];
     for (name, plant) in rows {
         let fx = Fx::new(&Opts::default());
@@ -500,6 +524,72 @@ fn change(fx: &Fx, file: &Path, to: &str) -> String {
         &["--force", "--sign", "-", file.to_str().unwrap()],
     );
     to.to_owned()
+}
+
+/// T60b (review round 2 F1, the reviewer's probe): `check_load_graph` refuses a bundled dylib
+/// whose `LC_LOAD_DYLIB` names a file on the Data volume through `/System/Volumes/Data/…`.
+#[test]
+fn check_load_graph_refuses_data_volume_dependency() {
+    let tmp = tempfile::tempdir().unwrap();
+    let w = fs::canonicalize(tmp.path()).unwrap();
+    let wd = w.display();
+    for d in ["tree/bin", "tree/lib", "dep"] {
+        fs::create_dir_all(w.join(d)).unwrap();
+    }
+    let src = |n: &str, body: &str| {
+        let p = w.join(n);
+        fs::write(&p, body).unwrap();
+        p.to_str().unwrap().to_owned()
+    };
+    let evil_id = format!("/System/Volumes/Data{wd}/dep/libevil.dylib");
+    let evil = w.join("dep/libevil.dylib");
+    Fx::dylib(
+        &evil,
+        &evil_id,
+        Path::new(&src("evil.c", "int evil(void) { return 1; }\n")),
+        &[],
+    );
+    let gmp = w.join("tree/lib/libgmp.10.dylib");
+    Fx::dylib(
+        &gmp,
+        "@loader_path/libgmp.10.dylib",
+        Path::new(&src("g.c", "int evil(void); int g(void) { return evil(); }\n")),
+        &[evil.to_str().unwrap()],
+    );
+    let bin = w.join("tree/bin/openconnect");
+    Fx::cc(&[
+        &src("m.c", "int g(void); int main(void) { return g() - 1; }\n"),
+        gmp.to_str().unwrap(),
+        "-o",
+        bin.to_str().unwrap(),
+    ]);
+    sh(
+        "install_name_tool",
+        &[
+            "-change",
+            "@loader_path/libgmp.10.dylib",
+            "@loader_path/../lib/libgmp.10.dylib",
+            bin.to_str().unwrap(),
+        ],
+    );
+    let out = Command::new("bash")
+        .arg("-c")
+        .arg(format!(
+            ". '{}'; check_load_graph \"$1\"",
+            repo().join("packaging/lib.sh").display()
+        ))
+        .arg("_")
+        .arg(w.join("tree"))
+        .output()
+        .unwrap();
+    exit(&out, 1, "check_load_graph");
+    assert!(
+        text(&out.stdout).contains(&format!(
+            "lib/libgmp.10.dylib: loads {evil_id} (outside the bundle)"
+        )),
+        "{}",
+        text(&out.stdout)
+    );
 }
 
 /// T62 (§8 rpath): `@rpath` resolves through `@loader_path/../lib` and an absolute brew rpath
@@ -1090,12 +1180,76 @@ fn bundle_openconnect_compiled_in_paths() {
             ),
         ),
         (
-            "system paths",
+            "sealed system paths without a writable root",
             Opts {
-                a_extra: "const char *p = \"/usr/lib/libz.1.dylib\";\nconst char *q = \"/System/Library/x\";\n",
+                a_extra: "const char *p = \"/usr/lib/libz.1.dylib\";\nconst char *q = \"/System/ocui-none\";\n",
                 ..Opts::default()
             },
             None,
+        ),
+        (
+            "/System/Library text holds /library: refused without a row",
+            Opts {
+                a_extra: "const char *q = \"/System/Library/x\";\n",
+                ..Opts::default()
+            },
+            Some("compiled-in path /System/Library/x is not in bundled-paths.txt"),
+        ),
+        (
+            "Data volume /private/tmp (review r2 F1)",
+            Opts {
+                a_extra: "const char *p = \"/System/Volumes/Data/private/tmp/x\";\n",
+                ..Opts::default()
+            },
+            Some("lib/liba.1.dylib: compiled-in path /System/Volumes/Data/private/tmp/x is not in bundled-paths.txt"),
+        ),
+        (
+            "Data volume /Users/Shared (review r2 F1)",
+            Opts {
+                a_extra: "const char *p = \"/System/Volumes/Data/Users/Shared/evil.module\";\n",
+                ..Opts::default()
+            },
+            Some("compiled-in path /System/Volumes/Data/Users/Shared/evil.module is not in bundled-paths.txt"),
+        ),
+        (
+            "Data volume p11-kit module dir (review r2 F1)",
+            Opts {
+                a_extra: "const char *p = \"/System/Volumes/Data/opt/homebrew/etc/pkcs11/modules\";\n",
+                ..Opts::default()
+            },
+            Some("compiled-in path /System/Volumes/Data/opt/homebrew/etc/pkcs11/modules is not in bundled-paths.txt"),
+        ),
+        (
+            "root after a prefix (review r2 F1)",
+            Opts {
+                a_extra: "const char *p = \"module: /tmp/x/evil.dylib\";\n",
+                ..Opts::default()
+            },
+            Some("compiled-in path module: /tmp/x/evil.dylib is not in bundled-paths.txt"),
+        ),
+        (
+            "file URL (review r2 F1)",
+            Opts {
+                a_extra: "const char *p = \"file:///Users/Shared/evil.dylib\";\n",
+                ..Opts::default()
+            },
+            Some("compiled-in path file:///Users/Shared/evil.dylib is not in bundled-paths.txt"),
+        ),
+        (
+            "const array with a space (review r2 F1)",
+            Opts {
+                a_extra: "const char p[] = \"/Library/Application Support/x/evil.dylib\";\n",
+                ..Opts::default()
+            },
+            Some("compiled-in path /Library/Application Support/x/evil.dylib is not in bundled-paths.txt"),
+        ),
+        (
+            "const array colon list (review r2 F1)",
+            Opts {
+                a_extra: "const char p[] = \"/Users/Shared/a:/Users/Shared/b\";\n",
+                ..Opts::default()
+            },
+            Some("compiled-in path /Users/Shared/a:/Users/Shared/b is not in bundled-paths.txt"),
         ),
         (
             "keep row of its own file",
@@ -1238,13 +1392,18 @@ fn bundle_openconnect_neutralises_p11kit_paths() {
 /// Builds `<tree>/lib/libx.dylib` holding `strings` (cstrings), writes `list` (a test-defined
 /// `bundled-paths.txt`) and runs `lib.sh <function> <args…>` with `PATHS_BREW=/ocui-brew`.
 fn lib_sh(dir: &Path, strings: &[&str], list: &str, call: &str) -> Output {
-    let tree = dir.join("tree");
-    fs::create_dir_all(tree.join("lib")).unwrap();
     use std::fmt::Write as _;
     let mut body = String::new();
     for (i, s) in strings.iter().enumerate() {
         writeln!(body, "const char *s{i} = \"{s}\";").unwrap();
     }
+    lib_sh_c(dir, &body, list, call)
+}
+
+/// As [`lib_sh`], with `body` as the whole C source of `libx.dylib`.
+fn lib_sh_c(dir: &Path, body: &str, list: &str, call: &str) -> Output {
+    let tree = dir.join("tree");
+    fs::create_dir_all(tree.join("lib")).unwrap();
     let c = dir.join("x.c");
     fs::write(&c, body).unwrap();
     sh(
@@ -1358,6 +1517,134 @@ fn bundled_paths_rows_and_tokens() {
                 );
             }
         }
+    }
+    // Round 3 (review round 2 F1): a string holding a user-writable root, anywhere, in any
+    // section, passes only by a `keep` row of its file; /System/ocui-none and system_path apply
+    // only to strings without one. (C source, list, want)
+    let nf = "is not in bundled-paths.txt";
+    let c_rows: Vec<(&str, &str, Option<String>)> = vec![
+        (
+            "const char *p = \"module: /tmp/x/evil.dylib\";\n",
+            "",
+            Some(format!("compiled-in path module: /tmp/x/evil.dylib {nf}")),
+        ),
+        (
+            "const char *p = \"file:///Users/Shared/evil.dylib\";\n",
+            "",
+            Some(format!("compiled-in path file:///Users/Shared/evil.dylib {nf}")),
+        ),
+        (
+            "const char p[] = \"/Library/Application Support/x/evil.dylib\";\n",
+            "",
+            Some(format!(
+                "compiled-in path /Library/Application Support/x/evil.dylib {nf}"
+            )),
+        ),
+        (
+            "const char p[] = \"/Users/Shared/a:/Users/Shared/b\";\n",
+            "",
+            Some(format!("compiled-in path /Users/Shared/a:/Users/Shared/b {nf}")),
+        ),
+        // Letter case: the file system is case-insensitive.
+        (
+            "const char *p = \"x=/USERS/Shared/x\";\n",
+            "",
+            Some(format!("compiled-in path x=/USERS/Shared/x {nf}")),
+        ),
+        // A non-printable byte before the path splits the run; it is not skipped.
+        (
+            "const char p[] = \"\\x01/Users/Shared/x\";\n",
+            "",
+            Some(format!("compiled-in path /Users/Shared/x {nf}")),
+        ),
+        (
+            "const char *p = \"/System/Volumes/Data/private/tmp/x\";\n",
+            "",
+            Some(format!(
+                "compiled-in path /System/Volumes/Data/private/tmp/x {nf}"
+            )),
+        ),
+        (
+            "const char *p = \"/System/Library/Frameworks/X.framework/X\";\n",
+            "",
+            Some(format!(
+                "compiled-in path /System/Library/Frameworks/X.framework/X {nf}"
+            )),
+        ),
+        (
+            "const char *p = \"/System/Library/Frameworks/X.framework/X\";\n",
+            "libx.dylib\tkeep\t/System/Library/Frameworks/X.framework/X\twhy\n",
+            None,
+        ),
+        // The default arm: a test-defined root-holding string, no row / a keep row.
+        (
+            "const char *p = \"ocui-test-defined /private/ocui\";\n",
+            "",
+            Some(format!("compiled-in path ocui-test-defined /private/ocui {nf}")),
+        ),
+        (
+            "const char *p = \"ocui-test-defined /private/ocui\";\n",
+            "libx.dylib\tkeep\tocui-test-defined /private/ocui\twhy\n",
+            None,
+        ),
+        (
+            "const char *p = \"/System/ocui-none\";\nconst char *q = \"/usr/lib/libz.1.dylib\";\n",
+            "",
+            None,
+        ),
+        (
+            "const char *p = \"/System/ocui-test-defined/x/y\";\n",
+            "",
+            Some(format!("compiled-in path /System/ocui-test-defined/x/y {nf}")),
+        ),
+    ];
+    for (c, list, want) in c_rows {
+        let dir = tempfile::tempdir().unwrap();
+        let out = lib_sh_c(dir.path(), c, list, "check_paths tree list.txt");
+        match want {
+            None => exit(&out, 0, c),
+            Some(w) => {
+                exit(&out, 1, c);
+                assert!(text(&out.stdout).contains(&w), "{c}: {}", text(&out.stdout));
+            }
+        }
+    }
+    // system_path: the closed list of sealed-volume prefixes (/usr/lib/, /System/Library/
+    // Frameworks/), every component [A-Za-z0-9._+-]+ and not . or ..
+    for (p, ok) in [
+        ("/usr/lib/libz.1.dylib", true),
+        (
+            "/System/Library/Frameworks/Security.framework/Versions/A/Security",
+            true,
+        ),
+        ("/System/ocui-test-defined/x/y", false),
+        ("/System/Volumes/Data/x/y", false),
+        ("/System/Volumes/Data/usr/lib/x", false),
+        ("/system/library/frameworks/x", false),
+        ("/System/Library/Caches/x", false),
+        ("/System/Library/x", false),
+        ("/usr/lib/a:/tmp/b", false),
+        ("/usr/lib/a b", false),
+        ("/usr/lib/", false),
+        ("/usr/lib/x/", false),
+        ("/usr/lib//x", false),
+        ("/usr/lib/./x", false),
+        ("/usr/lib/../x", false),
+        ("/usr/libexec/cups/x", false),
+        ("/usr/local/lib/x", false),
+        ("usr/lib/x", false),
+    ] {
+        let out = Command::new("bash")
+            .arg("-c")
+            .arg(format!(
+                ". '{}'; system_path \"$1\"",
+                repo().join("packaging/lib.sh").display()
+            ))
+            .arg("_")
+            .arg(p)
+            .output()
+            .unwrap();
+        assert_eq!(out.status.success(), ok, "system_path {p}");
     }
     // patch_paths: a patch string shorter than /System/ocui-none (17 bytes) is refused.
     let dir = tempfile::tempdir().unwrap();
@@ -1956,4 +2243,27 @@ fn install_cli_exit_codes() {
         2,
         "daemon flag",
     );
+    // Review round 2 F2: every flag but --test-install-root is refused beside the install flag
+    // (closed list); without the refusal these rows reach the empty-source check (exit 1).
+    for extra in [
+        &["--test-mach-service", "a.b"][..],
+        &["--test-peer-requirement", "identifier \"x\""],
+        &["--test-version-deadline-secs", "5"],
+        &["--log-level", "info"],
+    ] {
+        let mut argv = vec![
+            "--install-openconnect",
+            empty.to_str().unwrap(),
+            "--test-install-root",
+            root.to_str().unwrap(),
+        ];
+        argv.extend(extra);
+        let out = run(&argv);
+        exit(&out, 2, extra[0]);
+        assert!(
+            text(&out.stderr).contains("cannot be used with"),
+            "{extra:?}: {}",
+            text(&out.stderr)
+        );
+    }
 }

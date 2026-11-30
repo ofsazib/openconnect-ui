@@ -4,9 +4,11 @@
 # kind (closed): patch = the bundle step overwrites the string with /System/ocui-none (a path on the
 # sealed system volume that does not exist), so the file reads or runs nothing there; keep = the
 # string stays, for the reason given. <brew> = /opt/homebrew, /usr/local or the bundle step's
-# Homebrew prefix; <v> = one version component. Any other path string outside /usr/lib/ and
-# /System/ fails the bundle step and check-release item 15. Strings from openconnect 9.21,
-# p11-kit 0.26.6 and gnutls 3.8.14 (031-log-plan.md, Fix Round 2, probes R2-R4, R8).
+# Homebrew prefix; <v> = one version component. Any other path string fails the bundle step and
+# check-release item 15, except, when it contains no user-writable root (lib.sh WRITABLE_ROOTS),
+# /System/ocui-none and lib.sh system_path strings (under /usr/lib/ or /System/Library/Frameworks/).
+# Strings from openconnect 9.21, p11-kit 0.26.6 and gnutls 3.8.14 (031-log-plan.md, Fix Round 2,
+# probes R2-R4, R8; Fix Round 3, probe P5: runs of table bytes, each between non-printable bytes).
 openconnect	patch	<brew>/etc/vpnc/vpnc-script	default --script (a program); args::build always passes --script=paths::VPNC_WRAPPER
 openconnect	keep	/dev/null	device
 openconnect	keep	<brew>/Cellar/openconnect/<v>/share/locale	message catalogues (data), read only with a locale set; the Helper sets LC_ALL=C or none (Known limit 15)
@@ -44,3 +46,20 @@ libstoken.1.dylib	keep	/dev/urandom	device
 libtomcrypt.1.dylib	keep	/dev/random	device
 libtomcrypt.1.dylib	keep	/dev/urandom	device
 libtommath.1.dylib	keep	/dev/urandom	device
+openconnect	keep	Can't open ~/.stokenrc file	a message printed when libstoken fails; libstoken reads $HOME/.stokenrc only with HOME set, which the Helper's openconnect env never has
+libgmp.10.dylib	keep	~/	table bytes in __TEXT,__const (P5), not a string
+libgnutls.30.dylib	keep	~/	table bytes in __TEXT,__const (P5), not a string
+libgnutls.30.dylib	keep	~/t	table bytes in __TEXT,__const (P5), not a string
+libgnutls.30.dylib	keep	%%@%~/	table bytes in __TEXT,__const (P5), not a string
+libgnutls.30.dylib	keep	/l/n	table bytes in __TEXT,__const (P5), not a string
+libgnutls.30.dylib	keep	~)~+~/~5~A~C~G~U~a~g~k~q~s~y~}~	UTF-16 table bytes in __TEXT,__ustring (P5), not a path
+libgnutls.30.dylib	keep	/1	binary bytes in __TEXT,__cstring (P5), not a path
+libgnutls.30.dylib	keep	//	binary bytes in __TEXT,__cstring (P5), not a path
+libgnutls.30.dylib	keep	/K	binary bytes in __TEXT,__cstring (P5), not a path
+libgnutls.30.dylib	keep	/c8(g	binary bytes in __TEXT,__cstring (P5), not a path
+libgnutls.30.dylib	keep	/{	binary bytes in __TEXT,__cstring (P5), not a path
+libtomcrypt.1.dylib	keep	/	binary bytes in __TEXT,__cstring (P5), not a path
+libtomcrypt.1.dylib	keep	/ 	binary bytes in __TEXT,__cstring (P5), not a path
+libtomcrypt.1.dylib	keep	l~/	table bytes in __TEXT,__const (P5), not a string
+libunistring.5.dylib	keep	~/	table bytes in __TEXT,__const (P5), not a string
+libunistring.5.dylib	keep	Y~/	table bytes in __TEXT,__const (P5), not a string

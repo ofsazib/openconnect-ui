@@ -28,8 +28,9 @@
 #   15 bundled openconnect (task 031, packaging/lib.sh check_bundled_openconnect):
 #      Contents/Helpers/openconnect has bin/openconnect, etc/vpnc-script, etc/vpnc-wrapper; its load
 #      graph stays inside it; its loader / exec imports are in packaging/bundled-imports.txt;
-#      every compiled-in path string is under /usr/lib/ or /System/ or a `keep` row of
-#      packaging/bundled-paths.txt (a `patch` row's string left in place fails);
+#      every compiled-in path string is a `keep` row of packaging/bundled-paths.txt or, holding no
+#      user-writable root (lib.sh WRITABLE_ROOTS), /System/ocui-none or under /usr/lib/ or
+#      /System/Library/Frameworks/ (a `patch` row's string left in place fails);
 #      bin/openconnect's entitlements are exactly disable-library-validation and no other file
 #      there has any; Contents/Resources/THIRD-PARTY.md has the written offer and a row per file.
 #      Warnings, not failures: archs differ from the Agent's; a minos above LSMinimumSystemVersion.
