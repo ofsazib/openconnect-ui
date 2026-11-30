@@ -307,7 +307,7 @@ do_install() {
 	unload
 	# Task 030.02: the Helper has no socket; a 030-era install left /var/run/<id>/ (its old
 	# Helper is booted out above). A shape remove_sock_dir leaves is reported and install goes on:
-	# LEFT is reset, so only the pre-031 copies below can fail the install.
+	# LEFT is reset, so a left socket directory does not fail the pre-031 copy check below.
 	remove_sock_dir
 	LEFT=0
 

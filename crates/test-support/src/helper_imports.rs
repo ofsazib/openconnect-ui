@@ -130,6 +130,7 @@ pub const IMPORTS: &[&str] = &[
     "_gai_strerror",
     "_getaddrinfo",
     "_getcwd",
+    "_getegid",
     "_getenv",
     "_geteuid",
     "_getgrgid_r",
