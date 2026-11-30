@@ -3,7 +3,7 @@ task: 032
 title: [Desktop] Kill switch that blocks traffic outside the Tunnel with pf
 type: Story
 priority: P3
-status: Blocked
+status: In Progress
 epic: Kill switch, import, signed and notarized releases
 parent:
 depends_on: [026]
@@ -47,7 +47,7 @@ rules the root Helper installs and removes. This settles the rest of spec gap 10
   Helper start: state `active` → reload the rules (fail closed) and report `KillSwitchActive` in
   `Status`; no state → flush any leftover anchor.
 - Agent: Settings (011) Profile toggles `Kill switch` and `Allow local network` (with a one-line
-  explanation); menu: while active and idle, exited, suspended or disconnecting (no reconnect, sign-in or connecting row), status `Kill switch on — internet blocked`; whenever active and not connected, an item `Turn Off Kill Switch` (sends `KillSwitchOff` and cancels the Reconnect policy); icon uses the error variant.
+  explanation); menu: while active and idle, exited, suspended or disconnecting (no reconnect, sign-in or connecting row), status `Kill switch on — internet blocked`; whenever active and not connected, an item `Turn Off Kill Switch` (sends `KillSwitchOff` and cancels the Reconnect policy); when the Helper reports `Degraded` (the rules could not be restored), status `Kill switch not applied — traffic may leak` instead of the blocked line, with the same item; icon uses the error variant.
 - `make helper-uninstall` (002) and `Remove Helper` (029) flush the anchor and delete the state file before unregistering (Remove Helper: when 029 merges; Known limit 10).
 
 ## 3. Out of Scope
@@ -64,7 +64,7 @@ rules the root Helper installs and removes. This settles the rest of spec gap 10
 - Threads: rule load runs on the Helper's kill-switch worker thread before spawn (5 s per operation; the start task waits at most 12 s).
 - Stored data: the root-owned state file (addresses and a token; no secrets).
 - Processes and IPC: `ProfileWire.kill_switch`/`allow_lan`; `KillSwitchOff {}` command;
-  `KillSwitchCleared` reply; `Status` gains `kill_switch: Active | Inactive`.
+  `KillSwitchCleared` reply; `Status` gains `kill_switch: Active | Inactive | Degraded` (`Degraded`: the state file says active but restoring the rules failed; human decision on plan review R1, 2026-11-30).
 - OS states: sleep (014 `Suspend`) → rules stay; wake → reconnect through the gateway pass rule;
   network change → the LAN subnets are recomputed and the rules reloaded (on `Kick`); Helper
   crash → rules stay (fail closed), restored on restart; reboot → the Helper restores them from the
