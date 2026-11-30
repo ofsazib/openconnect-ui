@@ -141,6 +141,7 @@ prompt. Settings can also remove the Helper.
      (osascript's documented error format); a localized or changed format maps a cancel to
      `Failed(1)` (the user sees `Helper install failed (exit 1)`, nothing else changes).
   10. While the app's first Helper check has not answered, Connect follows only the existing link rules: a launch connect, a hotkey press or a click in that window reaches an outdated Helper that still speaks the protocol (it serves the Tunnel, as in item 7); a missing Helper refuses it.
+  11. The app is the main bundle the running Agent was started from: a process running as the user that starts an Agent from another app gets that app's install script offered to the administrator prompt (the same trust as item 1).
 
 ## 8b. Hostile shapes
 

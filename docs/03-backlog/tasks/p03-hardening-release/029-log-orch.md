@@ -14,6 +14,7 @@ task: 029 · branch: task/029-install-and-update-the-helper-from-the-app-with-an
 | 2026-12-01 01:52 | 2    | task-implementer (Opus, build, resumed) | plan                      | 1m 39s   | 029-log-plan.md         | 3bc338e | F1: `UiModel::connect_allowed()` gates menu + `begin_prompt_connect`; trust/hotkey/launch/SSO via on_click listed; pre-first-check window = KL 10 (applied by the orchestrator); notes taken (900-byte limit both sides, cleared-env quoting test, README DMG sentence) |
 | 2026-12-01 01:53 | 2    | task-reviewer (Opus, plan, resumed)     | plan review: PASS         | 40s      | 029-log-rev-r1-plan2.md |         | F1, F2 fixed; pass_sha 4ee24f6                                                                                                                                                                                                                                          |
 | 2026-12-01 01:53 | 2    | task-implementer (Opus, build, resumed) | started                   |          |                         |         | plan review: passed 029-log-rev-r1-plan2.md; merge-recheck --pre-review: continue                                                                                                                                                                                       |
+| 2026-12-01 03:06 | 3    | task-implementer (Opus, build, resumed) | green                     | pending  | 029-log-imp-r1.md       | 3daab99 | `locate` via NSBundle mainBundle (semgrep blocks current_exe) → KL 11 applied by the orchestrator; 3 release_check tests time out only under parallel nextest load (pass alone); 3 trusted_flow tests flaked only in that parallel run                                  |
 
 ## Decisions
 
@@ -30,3 +31,4 @@ task: 029 · branch: task/029-install-and-update-the-helper-from-the-app-with-an
 - [029-log-plan.md](029-log-plan.md)
 - [029-log-rev-r1-plan.md](029-log-rev-r1-plan.md)
 - [029-log-rev-r1-plan2.md](029-log-rev-r1-plan2.md)
+- [029-log-imp-r1.md](029-log-imp-r1.md)
