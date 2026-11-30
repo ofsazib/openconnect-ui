@@ -63,3 +63,29 @@ Files edited: `Cargo.toml`, `Cargo.lock`, `clippy.toml`, `README.md`, `crates/co
 | Real verifier on this Mac: this test process → `RequirementNotMet`; ad-hoc client signed `<id>` / `<id>.helper` → `PeerRejected`; `/usr/bin/nc` (Apple) → `RequirementNotMet`; peer exited before accept → `TokenUnavailable` (getsockopt fails), after the token read → `NoGuest`. |
 | `codesign` default identifier of a linker-signed nested file is `<name>-<hash>` (T28 asserts the `tool-` prefix).                                                                                                                                                                   |
 | The fixture Helper prints `TESTTEAM01` when `OCUI_STUB_RELEASE` is set, so the 028 release-mode rows needed no change.                                                                                                                                                              |
+
+## Final runs (merged HEAD 60e8af2)
+
+| command | exit | SHA |
+| --- | --- | --- |
+| `make x CMD="cargo nextest run --workspace --no-fail-fast -E 'package(helper)'"` (final-runs agent, `/tmp/t030-helper.log`) | 2: 254 passed, 5 timed out (120 s, load avg 3.5–6) | 60e8af2 |
+| ↳ `vpnc_wrapper custom_dns_sets_exactly_three_variables`, `refused_dns_env_never_runs_vpnc_script` | known (KF-006) | 60e8af2 |
+| ↳ `install_script version_rule_matches_core` alone | 0 (53 s): flake, load-sensitive, not a race test | 60e8af2 |
+| ↳ `vpnc_wrapper refused_env_never_runs_vpnc_script` alone | 0 (75 s): flake, load-sensitive, not a race test | 60e8af2 |
+| ↳ `make x CMD="cargo nextest run -p helper --lib -E 'test(=tunnel::tests::each_failure_line_sets_the_exit_reason)'"` | 0 (31.9 s): flake, load-sensitive table test, not a race test | 60e8af2 |
+| `make x CMD="cargo fmt --all -- --check && cargo clippy --workspace --all-targets --all-features --locked -- -D warnings && cargo nextest run -p agent --test release_check --test bundle_check"` | 0 (33/33) | 60e8af2 |
+| `make security-db` (worktree had no `.security-db/`) | 0 | 60e8af2 |
+| `make security` | 2: gitleaks (commits), gitleaks (working tree), semgrep fail; cargo audit, cargo deny, osv-scanner pass | 60e8af2 |
+
+## Final runs — failures (task code, not known)
+
+| check | finding | file:line | introduced by |
+| --- | --- | --- | --- |
+| gitleaks (commits + working tree) | `generic-api-key` on the test fixture `"Password":"PLANTED-pw-030"` | `crates/helper/src/server/signature_tests.rs:259` | 1dbdc1a (task 030) |
+| semgrep | `rust.lang.security.current-exe.current-exe` (blocking) on `Command::new(std::env::current_exe().unwrap())` in `run_child` | `crates/helper/src/server/signature_tests.rs:719` | 1dbdc1a (task 030) |
+
+| note for the orchestrator |
+| --- |
+| Final-runs rule: failures not fixed here; the build implementer fixes them (existing repo pattern: `// nosemgrep: <rule>` comments; `.gitleaks.toml` allowlist for the fixture, since the commits scan keeps seeing 1dbdc1a). |
+| KF-004's commit a4466e6 was not reported by this gitleaks commits scan (763 commits). |
+| `make test` (writing run) not run: blocked before it by `make security`. |
