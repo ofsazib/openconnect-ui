@@ -1,14 +1,14 @@
 ---
 task: 031
-title: [Desktop] Bundle openconnect and its libraries in the signed app, verified before use
+title: "[Desktop] Bundle openconnect and its libraries in the app; the Helper runs only a root-owned copy checked against a hash manifest"
 type: Story
 priority: P3
 status: Ready
 epic: Kill switch, import, signed and notarized releases
 parent:
 depends_on: [028, 030]
-spec_refs: [docs/00-requirements/01-interface-specs/openconnect-ui-requirements-v1.md, docs/01-technical-specs/01-architecture/openconnect-ui-technical-specification-v01.md] # spec §Users and scope (wraps openconnect), §Non-functional (Security: openconnect path pinned and verified; Packaging); app.md _Packaging and release_, licence rule
-adr_refs: [0001]
+spec_refs: [docs/00-requirements/01-interface-specs/openconnect-ui-requirements-v1.md, docs/01-technical-specs/01-architecture/openconnect-ui-technical-specification-v01.md] # spec §Users and scope (wraps openconnect), §Non-functional (Security: openconnect path pinned and verified; Packaging, amended A2); app.md _Packaging and release_, licence rule
+adr_refs: [0001, 0013]
 fr_refs: [NFR-SEC-003, NFR-PLAT-002]
 security_sensitive: true # guard: what the root Helper is allowed to run; third-party code shipped in the app
 data_loss: false
@@ -16,126 +16,151 @@ estimate: 5
 created: 2026-11-25
 ---
 
-# 031 — [Desktop] Bundle openconnect and its libraries in the signed app, verified before use
+# 031 — [Desktop] Bundle openconnect and its libraries in the app; the Helper runs only a root-owned copy checked against a hash manifest
+
+Rescoped 2026-11-30 (spec amendment A2, ADR 0013): no Developer ID, so the root trust comes from a
+root-owned copy and a SHA-256 manifest instead of code signatures. The earlier plan on the task
+branch (signature checks) is discarded.
 
 ## 1. Objective
 
-Close the last user-to-root path (005 Known limit 1): release builds carry their own openconnect,
-vpnc-script and every library openconnect loads, all signed with our team id, and the root Helper
-runs them only after checking those signatures. Dev builds keep 005's Homebrew-based pinned copy.
+Close the last user-to-root path (005 Known limit 1: the root Helper runs Homebrew's openconnect,
+which loads user-writable libraries). The app carries its own openconnect, vpnc-script and every
+library openconnect loads; the Helper install copies them into a root-owned directory with a
+root-owned SHA-256 manifest, and the Helper runs openconnect only from that copy after checking
+ownership, modes and hashes. Nothing the user can write runs as root.
 
 ## 2. Scope
 
-- `make bundle-openconnect` (part of `make bundle` for release; skipped with a notice when
-  Homebrew openconnect is missing): copy the resolved Homebrew openconnect binary, its
-  `vpnc-script`, and every non-system dylib in its load graph (`otool -L`, recursively; system =
+- `make bundle-openconnect` (part of `make bundle`; skipped with a notice when Homebrew openconnect
+  is missing): copy the resolved Homebrew openconnect binary, its `vpnc-script`, 025's wrapper and
+  every non-system dylib in its load graph (`otool -L`, recursively, rpaths included; system =
   `/usr/lib` and `/System`) into `Contents/Helpers/openconnect/` (`bin/`, `lib/`, `etc/`); rewrite
   each install name and load command with `install_name_tool` to `@loader_path/…`; fail if any
-  non-system load path still points outside the bundle.
-- 028's signing walk signs them all with the team id (hardened runtime for the binary).
-- Helper (release build, team id set): the pinned openconnect, vpnc-script and 025's wrapper paths
-  point inside the app bundle (resolved from the Helper's own `BundleProgram` location). Before
-  each run, verify with `SecStaticCode` + `SecStaticCodeCheckValidity` (requirement: our team id,
-  identifier prefix `dev.ofsazib.openconnect-ui.openconnect`), including
-  `kSecCSCheckNestedCode`, for the binary and every bundled dylib, and the vpnc-script/wrapper
-  scripts' signatures. Any failure → `OpenconnectUnavailable { reason: SignatureInvalid }`,
-  nothing run. Dev builds keep 005's root-owned-copy check.
+  non-system load path still points outside the bundle. 028's ad-hoc signing walk re-signs the
+  rewritten files (arm64 needs a signature to run).
+- An install step (run as root by `make helper-install` now, and by 029's in-app installer
+  later): copy `Contents/Helpers/openconnect/` to
+  `/Library/PrivilegedHelperTools/<bundle id>/openconnect/` (every directory up from it root-owned,
+  not group- or world-writable; files root:wheel, binaries 0755, others 0644) and write
+  `manifest.sha256` there (root:wheel 0644): one line per file, relative path and SHA-256.
+- Helper: the pinned openconnect, vpnc-script and wrapper paths point into that directory. Before
+  each run (Connect and the fingerprint probe), it checks, with `O_NOFOLLOW` opens and `fstat` on
+  the opened descriptor: every directory in the chain root-owned and not group/world-writable;
+  every file listed in the manifest present, a regular file, root-owned, not group/world-writable,
+  and its SHA-256 equal to the manifest; no file in `bin/` or `lib/` that the manifest does not
+  list; the manifest itself root-owned and 0644. Any failure → `OpenconnectUnavailable { reason:
+  CopyInvalid }`, nothing run. Dev builds use the same check (no separate dev path once installed).
 - `THIRD-PARTY.md`: each bundled component, its version and licence (openconnect LGPL-2.1, GnuTLS
-  LGPL-2.1+, nettle LGPL-3.0+/GPL-2.0+, gmp LGPL-3.0+/GPL-2.0+, and the rest found by the copy
-  step), and a written source offer; generated by the copy step from Homebrew's metadata and
-  checked by `check-release.sh`.
-- ADR 0004 (`docs/01-technical-specs/01-architecture/decisions/0004-bundle-lgpl-openconnect.md`):
-  release builds ship dynamically linked LGPL openconnect and its libraries with notices and a
-  source offer; dev builds use Homebrew.
-- Spec follow-up recorded: §Users and scope / NFR-PLAT-002 ("wraps the installed openconnect
-  (Homebrew)") changes to "bundles openconnect for release builds" in the spec's next version.
+  LGPL-2.1+, nettle LGPL-3.0+/GPL-2.0+, gmp LGPL-3.0+/GPL-2.0+, and the rest the copy step finds),
+  and a written source offer; generated by the copy step from Homebrew's metadata.
+- A new ADR (next free number) on shipping dynamically linked LGPL openconnect and its libraries
+  with notices and a source offer.
 
 ## 3. Out of Scope
 
 - Building openconnect from source; a universal openconnect (Known limit 1).
-- Updating the bundled openconnect independently of the app.
+- The in-app Helper installer (029); this task provides the install step it calls.
+- Code-signature verification (no Developer ID, ADR 0013).
 
 ## 4c. Technical Requirements — Desktop
 
 - Design reference: none.
-- Menus / windows: [N/A]
-- Platform code: `SecStaticCode*` in the Helper's `platform/codesign` (shared with 030).
-- Threads: verification runs in the Tunnel task before spawn, bounded at 5 s.
-- Stored data: none (the bundle is read-only at runtime).
-- Processes and IPC: unchanged; `OpenconnectUnavailable` gains the `SignatureInvalid` reason.
-- OS states: app moved after install → the Helper (launched from the bundle, 029) follows it;
-  the app modified on disk → signature check fails, nothing runs.
-- Accessibility: [N/A]
+- Menus / windows: [N/A — no UI]
+- Platform code: file checks and SHA-256 in the Helper's `platform/openconnect` (005's module);
+  hashing with a vetted crate (`sha2`, licence on the allow-list) — core gets a manifest parser
+  (pure, tested on any OS).
+- Threads: the check runs in the Tunnel task before spawn, bounded at 5 s (`OpenconnectUnavailable
+  { reason: CopyCheckTimeout }` past it).
+- Stored data: `/Library/PrivilegedHelperTools/<bundle id>/openconnect/` and its
+  `manifest.sha256`, root-owned; no secrets.
+- Processes and IPC: unchanged; `OpenconnectUnavailable` gains `CopyInvalid` and
+  `CopyCheckTimeout`.
+- OS states: app moved or deleted after install → the root-owned copy keeps working; a newer app
+  → 029 reinstalls the copy and manifest; the copy modified by root → refused until reinstalled.
+- Accessibility: [N/A — no UI]
 
 ## 5. Functional Requirements
 
-- NFR-SEC-003 — release part: openconnect path pinned inside the signed app and verified (by code
-  signature) before every use.
-- NFR-PLAT-002 — release part: the app wraps a bundled openconnect 9.x (spec amendment noted).
+- NFR-SEC-003 — openconnect part: openconnect and its libraries run only from the root-owned copy,
+  checked against the root-owned manifest before every use.
+- NFR-PLAT-002 — the app wraps a bundled openconnect 9.x, copied at Helper install; Homebrew is
+  needed only on the build machine.
 
 ## 6. Acceptance Criteria
 
-- After `make bundle-openconnect`, every non-system load command of the binary and its dylibs
-  points inside the bundle; a planted outside path fails the step (NFR-SEC-003).
-- `make release-adhoc` (028) signs every bundled file; `codesign --verify --strict --deep` passes
-  (NFR-SEC-003).
-- A release Helper refuses to run openconnect, with `SignatureInvalid` and nothing spawned, when:
-  the binary is modified, any bundled dylib is modified or replaced, the vpnc-script or wrapper is
-  edited, or a file is re-signed by another team (fake verifier table + a local real-verifier test
-  with a test team id) (NFR-SEC-003).
-- The bundled openconnect runs (`--version` v9.x) with `DYLD_*` environment cleared (006's
-  `env_clear`) and no Homebrew path present at runtime (test with `PATH` and Homebrew hidden)
-  (NFR-PLAT-002).
-- `THIRD-PARTY.md` lists every bundled component with version and licence and the source offer;
-  `check-release.sh` fails if a bundled dylib has no entry (NFR-PLAT-002).
-- ADR 0004 exists and is linked from `THIRD-PARTY.md` (NFR-PLAT-002).
-- Dev builds (no team id) keep 005's behaviour unchanged (NFR-SEC-003).
+1. After `make bundle-openconnect`, every non-system load command and rpath of the binary and its
+   dylibs points inside the bundle; a planted outside path fails the step. (NFR-SEC-003)
+2. `make release-adhoc` signs every bundled file and `codesign --verify --strict --deep` passes.
+   (NFR-PLAT-002)
+3. The install step creates the directory and manifest with the owners and modes in Section 2; the
+   manifest lists exactly the copied files. (NFR-SEC-003)
+4. The Helper refuses with `CopyInvalid` and spawns nothing for each shape in Section 8b; the
+   check is a closed allow-list (manifest entries, root:wheel, the stated modes, matching hash) and
+   its default branch refuses. (NFR-SEC-003)
+5. The copied openconnect runs (`--version` 9.x) with 006's `env_clear` and Homebrew hidden (no
+   Homebrew path on disk or in `PATH` in the test). (NFR-PLAT-002)
+6. `THIRD-PARTY.md` lists every bundled component with version and licence and the source offer;
+   the copy step fails if a bundled dylib has no entry; the LGPL ADR exists and is linked.
+   (NFR-PLAT-002)
 
 ## 8. Edge Cases
 
-- A dylib loaded via `@rpath` → rpaths rewritten too; a missing rpath target fails the step.
-- Homebrew upgraded between builds → the next bundle picks up the new versions; `THIRD-PARTY.md`
+- A dylib via `@rpath` → rewritten; a missing rpath target fails the step.
+- Homebrew upgraded between builds → the next bundle picks up new versions; `THIRD-PARTY.md`
   regenerates.
+- Manifest with a blank line, a duplicate path, a path with `..`, an absolute path, or a malformed
+  hash → refused (parser test).
+- Check exceeds 5 s (stalled filesystem fake) → `CopyCheckTimeout`, nothing run.
 - Known limits:
-  1. Homebrew installs one architecture, so the bundled openconnect matches the build machine; a
-     release built on Apple Silicon can't connect on Intel. 034 can build per-architecture DMGs.
-  2. Real signatures need a Developer ID (028 Known limit 1); agents test with ad-hoc signing and a
-     test team id.
-  3. LGPL compliance relies on dynamic linking and the source offer staying accurate.
+  1. Homebrew installs one architecture, so the bundled openconnect matches the build machine; 034
+     builds one app per architecture.
+  2. The check trusts root: a process already running as root can rewrite copy and manifest
+     together.
+  3. Between the check and `exec` the files are root-owned, so only root can swap them (Known
+     limit 2); the check does not re-hash after spawn.
+  4. LGPL compliance relies on dynamic linking and the source offer staying accurate.
 
 ## 8b. Hostile shapes
 
-- Guard: what the root Helper runs. Threat model: a process running as the user modifying the app
-  bundle (user-writable in /Applications) to get code run as root. Allow-list: the bundled files
-  valid for our team-id requirement. Refused, each a §13 test: a byte flipped in the binary; a
-  dylib replaced with another signed by Apple; a dylib with a load command pointing to `/tmp`; the
-  vpnc-script edited; the wrapper (025) replaced by a symlink; `DYLD_INSERT_LIBRARIES` in the
-  Helper's environment (cleared; hardened runtime refuses it anyway); a whole re-signed bundle
-  from another team.
+- Guard: what the root Helper runs. Threat model: a process running as the user getting code run
+  as root through openconnect, its libraries or scripts; not a process that is already root (Known
+  limit 2). Closed allow-list: the files the root-owned manifest lists, each root:wheel, not
+  group/world-writable, a regular file, hash equal. Refused, each a §13 test:
+  - a byte flipped in the binary, in a dylib, in the vpnc-script, in the wrapper;
+  - an extra dylib dropped into `lib/` (not in the manifest);
+  - a manifest-listed file missing;
+  - a file replaced by a symlink (to a root-owned file elsewhere, and to a user-owned file);
+  - a file owned by the user, or group/world-writable;
+  - a directory in the chain owned by the user or group/world-writable;
+  - the manifest owned by the user, writable by group/world, or edited to match a planted file
+    while user-owned;
+  - a manifest entry with `..` or an absolute path;
+  - `DYLD_*` in the Helper's environment (cleared by 006's `env_clear`).
 
 ## 9. Dependencies
 
-- 028 (signing walk), 030 (signature verification code and team id).
+- 028 (ad-hoc signing walk), 030 (merged Helper layout).
 
 ## 9b. Interactions with merged work
 
-- 005's pinned paths and `verify()`: release builds switch to in-bundle paths and signature
-  checks; dev builds unchanged (both paths tested).
-- 025's wrapper is bundled and verified the same way.
-- 017's universal bundle: the bundled openconnect is host-arch (Known limit 1); `check-release.sh`
-  warns when its architectures differ from the Agent's.
-- 002's dev install keeps copying from Homebrew for dev builds.
+- 005's pinned paths and `verify()`: replaced by the copy check; 005's tests updated (listed in the
+  impl log).
+- 025's wrapper is bundled, copied and checked the same way.
+- 002's `make helper-install`: copies from the bundle instead of Homebrew and writes the manifest.
+- 017's universal bundle: `check-release.sh` warns when the bundled openconnect's architecture
+  differs from the Agent's.
 
 ## 10. Implementation Notes (optional)
 
-- Non-binding: the implementer may choose another shape that meets the ACs.
-- The copy step is like `dylibbundler`, written as a small script so it can be tested.
+- Non-binding: the implementer may choose another shape that meets the ACs. The copy step is like
+  `dylibbundler`, written as a small testable script.
 
 ## 11. QA Notes
 
-- Build a release (ad-hoc), `brew uninstall openconnect`, install the app with the Helper (029) →
-  connect still works from the bundled copy. Edit the bundled vpnc-script → the next connect is
-  refused with "openconnect unavailable (signature)".
+- `make release-adhoc`, `make helper-install`, then `brew uninstall openconnect` → connect still
+  works from the root-owned copy. `sudo` append a byte to the copied vpnc-script → the next connect
+  shows "openconnect unavailable"; reinstall the Helper → works again.
 
 ## 12. Story Points / Estimate
 
@@ -145,16 +170,27 @@ runs them only after checking those signatures. Dev builds keep 005's Homebrew-b
 
 ### Desktop
 
-- [ ] Copy step: load graph resolved, all paths inside the bundle, planted outside path fails.
-- [ ] Signing walk covers every bundled file; `codesign --verify` passes.
-- [ ] Each Guard shape → `SignatureInvalid`, nothing spawned.
-- [ ] Bundled openconnect runs with Homebrew hidden and `env_clear`.
-- [ ] `THIRD-PARTY.md` completeness check; ADR 0004 present.
-- [ ] Dev build path (005) unchanged.
+- [ ] AC 1: load graph resolved, all paths inside the bundle; a planted outside path fails.
+- [ ] AC 2: `codesign --verify --strict --deep` passes after `make release-adhoc`.
+- [ ] AC 3: Given the install step into a temp root (test prefix), then owners, modes and manifest
+      lines match exactly.
+- [ ] AC 4 / 8b: one test per refused shape → `CopyInvalid`, nothing spawned (fake filesystem for
+      ownership; real files for hashes and symlinks).
+- [ ] AC 5: copied openconnect runs with Homebrew hidden and `env_clear`.
+- [ ] AC 6: `THIRD-PARTY.md` completeness check; LGPL ADR present.
+- [ ] Manifest parser: each malformed shape in Section 8 refused.
+- [ ] Error path: check over 5 s → `CopyCheckTimeout`, nothing run.
+- [ ] (state, event): Idle / Connect with a valid copy → Starting; Idle / Connect with an invalid
+      copy → stays Idle with `OpenconnectUnavailable`; fingerprint probe with an invalid copy →
+      refused the same way; Connect while already Starting → unchanged 006 behaviour.
+- [ ] Concurrency: two Connect checks racing on the same copy → both read-only, same result.
+- [ ] Secret-holding types: N/A — none added.
 
 ## 14. Spec Reference Summaries (Pre-fetched)
 
-- §Users and scope / NFR-PLAT-002: wraps the installed openconnect (Homebrew, v9.x) — amended by
-  this task for release builds (bundled), recorded for the spec's next version.
-- §Non-functional / NFR-SEC-003: openconnect path pinned and verified.
-- app.md: licences outside the allow-list need an ADR (ADR 0004 here).
+- §Users and scope / NFR-PLAT-002: wraps openconnect 9.x; now bundled in the app and copied at
+  Helper install.
+- §Non-functional Security / NFR-SEC-003 (amended A2): fixed command set; openconnect and its
+  libraries run only from a root-owned copy checked against a root-owned SHA-256 manifest.
+- ADR 0013: no Developer ID; ad-hoc signing; root trust from a root-owned copy and hash manifest.
+- app.md: licences outside the allow-list need an ADR (the LGPL ADR here).

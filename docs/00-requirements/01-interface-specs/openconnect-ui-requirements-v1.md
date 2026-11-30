@@ -30,7 +30,8 @@ Two Rust binaries in one Cargo workspace, plus a shared crate:
   (`LSUIElement` / accessory activation policy).
 - **`helper`** (root, LaunchDaemon): the only component that runs `openconnect`. Accepts
   commands over an XPC Mach service, verifies the peer's UID/code signature on every message, never
-  touches the Keychain. _Amended (A1, 2026-11-30)._ Installed once via `SMAppService` (or an admin-prompt installer in dev builds).
+  touches the Keychain. _Amended (A1, 2026-11-30)._ Installed and updated by the app on first launch through the macOS administrator prompt
+  _(Amended A2, 2026-11-30)_.
 - **`core`** (lib): profile model, IPC protocol (serde, versioned), openconnect argument
   builder, log parser, reconnect state machine. All pure Rust, unit-tested on any OS.
 
@@ -83,7 +84,8 @@ SMAppService, UserNotifications), `system-configuration` (network change), `toki
 
 16. Kill switch (pf rules blocking non-tunnel traffic while "connected" is desired).
 17. Import profiles from AnyConnect XML / openconnect command lines.
-18. Auto-update (Sparkle-compatible appcast), signed + notarized DMG via CI.
+18. Ad-hoc signed app per architecture, published by CI to a GitHub release and the Homebrew tap
+    `ofsazib/tap` (cask); updates through `brew upgrade` _(Amended A2, 2026-11-30)_.
 19. CLI companion (`ocui connect work`) talking to the same helper.
 
 ## Non-functional
@@ -95,8 +97,9 @@ SMAppService, UserNotifications), `system-configuration` (network change), `toki
 - **Reliability:** helper survives agent crashes; agent reattaches to a running session on
   restart.
 - **Performance:** idle agent < 30 MB RSS, ~0% CPU.
-- **Packaging:** `.app` bundle with embedded helper and LaunchDaemon plist; Developer ID
-  signing + notarization for release builds.
+- **Packaging:** `.app` bundle with embedded helper and LaunchDaemon plist; ad-hoc signing, no
+  Developer ID or notarization (no paid Apple Developer account; the Developer ID path in
+  `make release` stays unused) _(Amended A2, 2026-11-30)_.
 
 ## Build and test
 
@@ -118,3 +121,4 @@ listens on its socket and answers `ping`; `core` has the IPC types with a round-
 | Id | Date       | Change | Why | Sections |
 | -- | ---------- | ------ | --- | -------- |
 | A1 | 2026-11-30 | The Agent–Helper transport is an XPC Mach service (`<bundle id>.helper`); the Helper checks the peer's code signature (release) / UID (dev) on every message, not once per Unix-socket connection | A Unix socket cannot name the sender of a frame: a process sharing the socket passes the check (task 030 Known limit 10); ADR 0012 | §Architecture (`helper`, Secrets path), §Non-functional (Security) |
+| A2 | 2026-11-30 | Distribution without an Apple Developer account: ad-hoc signed app per architecture via CI to a GitHub release and the Homebrew tap `ofsazib/tap` (cask), updates through `brew upgrade` (no Sparkle); the app installs and updates the Helper on first launch through the administrator prompt (no SMAppService); no Developer ID or notarization | No paid Apple Developer account; the official homebrew/cask requires signed and notarized apps; ADR 0013 | §Architecture (`helper`), §Features F18, §Non-functional (Packaging) |
