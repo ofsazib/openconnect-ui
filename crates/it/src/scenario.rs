@@ -99,6 +99,8 @@ pub fn profile_input(port: u16, pin: Option<&Fingerprint>) -> ProfileInput {
         auth: Some("password".into()),
         routing: RoutingInput::default(),
         dns: DnsInput::default(),
+        kill_switch: false,
+        allow_lan: false,
     }
 }
 
@@ -294,6 +296,7 @@ pub async fn run(body: impl AsyncFnOnce(&mut Ctx) -> Outcome) -> Outcome {
     {
         Reply::Status {
             state: TunnelState::Idle {},
+            ..
         } => {}
         other => {
             return fail(format!(

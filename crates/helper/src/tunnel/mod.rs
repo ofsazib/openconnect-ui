@@ -32,7 +32,17 @@
 //! task), any teardown signal sent, the child reaped. A `ProvideOtp`'s code is parked for the one
 //! machine step and dropped (zeroized) right after it unless `WriteOtp` took it. The code timer is
 //! its own slot of [`TunnelConfig`]'s `otp_wait` ([`OTP_WAIT`] in production).
+//!
+//! The kill switch (task 032): the actor sends the kill-switch worker
+//! ([`crate::killswitch::KillSwitchHandle`]) an `Arm` (a Profile with `kill_switch`) or a
+//! `Disarm` (one without) at [`Effect::Start`], whose reply the start task awaits before
+//! `verify()`; a `Clear` before feeding each `Disconnect`; a `Reload` before feeding each
+//! `Kick`; and a `Clear` for [`Effect::ClearKillSwitch`] (`KillSwitchOff`), answered by a spawned
+//! task from its result. The worker's status reaches the machine as `Input::KillSwitch`, and each
+//! [`Effect::PublishKillSwitch`] goes to the `broadcast` channel as [`StreamEvent::KillSwitch`].
 
+#[cfg(test)]
+mod killswitch_tests;
 mod probe;
 mod start;
 #[cfg(test)]
@@ -52,19 +62,21 @@ use ocui_core::ipc::{
     ExitKind, IpcError, MAX_SUBSCRIBERS, OtpCode, OtpLabel, Reply, SUBSCRIBER_QUEUE, Secret,
     TunnelCommand, TunnelState,
 };
+use ocui_core::killswitch::{ARM_WAIT, ArmRequest, KillSwitchStatus};
 use ocui_core::openconnect::Signal;
 use ocui_core::profile::{Profile, ProfileId};
 use ocui_core::tunnel::{
     Effect, Input, Machine, OTP_WAIT, PROBE_DEADLINE, ProbeEnd, SIGHUP_WAIT, SIGINT_WAIT,
     SIGTERM_WAIT, Stage, StartResult, Ticket,
 };
-use tokio::sync::{broadcast, mpsc, oneshot};
+use tokio::sync::{broadcast, mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 use tokio::time::Sleep;
 
+use crate::killswitch::{KillSwitchConfig, KillSwitchHandle};
 use crate::platform::openconnect::{Verified, VerifyError};
 use crate::platform::process::{self, GatedStdin, RunningChild, Signalled};
-use start::StartOutcome;
+use start::{KsWait, StartOutcome};
 
 /// How long each teardown stage waits.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -109,6 +121,8 @@ pub struct TunnelConfig {
     drain_grace: Duration,
     otp_wait: Duration,
     probe_deadline: Duration,
+    kill_switch: KillSwitchHandle,
+    arm_wait: Duration,
     #[cfg(test)]
     before_stdin: Option<Arc<dyn Fn(u32) + Send + Sync>>,
 }
@@ -144,9 +158,34 @@ impl TunnelConfig {
             drain_grace: DRAIN_GRACE,
             otp_wait: OTP_WAIT,
             probe_deadline: PROBE_DEADLINE,
+            kill_switch: crate::killswitch::spawn(&KillSwitchConfig::Unavailable),
+            arm_wait: ARM_WAIT,
             #[cfg(test)]
             before_stdin: None,
         }
+    }
+
+    /// This config with the kill-switch worker `handle` (task 032; the default has none) and
+    /// its arm wait ([`KillSwitchHandle::arm_wait`]), so the start task never gives up before
+    /// the worker's own operation budgets run out.
+    #[must_use]
+    pub fn with_kill_switch(mut self, handle: KillSwitchHandle) -> Self {
+        self.arm_wait = handle.arm_wait();
+        self.kill_switch = handle;
+        self
+    }
+
+    /// The kill-switch worker.
+    #[must_use]
+    pub const fn kill_switch(&self) -> &KillSwitchHandle {
+        &self.kill_switch
+    }
+
+    /// This config with the arm wait `d` (tests shorten it).
+    #[cfg(test)]
+    pub(crate) const fn with_arm_wait(mut self, d: Duration) -> Self {
+        self.arm_wait = d;
+        self
     }
 
     /// This config with the probe deadline `d` (tests shorten it).
@@ -198,6 +237,8 @@ pub enum StreamEvent {
         /// The prompt's label.
         label: OtpLabel,
     },
+    /// The kill switch changed to this (task 032).
+    KillSwitch(KillSwitchStatus),
 }
 
 /// A subscription: the state when it was taken, then every published state in order, and every
@@ -206,6 +247,8 @@ pub enum StreamEvent {
 pub struct Subscription {
     /// The state when the subscription was taken.
     pub first: TunnelState,
+    /// The kill switch when the subscription was taken (task 032).
+    pub first_kill_switch: KillSwitchStatus,
     /// Each state and code request published after it; `Lagged` once more than
     /// [`SUBSCRIBER_QUEUE`] are unread.
     pub events: broadcast::Receiver<StreamEvent>,
@@ -303,6 +346,10 @@ fn now_unix_secs() -> u64 {
         .map_or(0, |d| d.as_secs())
 }
 
+#[allow(
+    clippy::too_many_lines,
+    reason = "one select loop over every event source of the actor (task 032 added the kill switch's)"
+)]
 async fn run(
     cfg: Arc<TunnelConfig>,
     mut rx: mpsc::Receiver<Envelope>,
@@ -333,8 +380,17 @@ async fn run(
         shutdown_waiters: Vec::new(),
         finished: false,
     };
+    let mut ks_status = Some(a.cfg.kill_switch.status_rx());
+    if let Some(rx) = ks_status.as_mut() {
+        let first = *rx.borrow_and_update();
+        a.feed(Input::KillSwitch(first));
+    }
     while !a.finished {
         tokio::select! {
+            changed = wait_kill_switch(&mut ks_status) => match changed {
+                Some(status) => a.feed(Input::KillSwitch(status)),
+                None => ks_status = None,
+            },
             envelope = rx.recv() => match envelope {
                 Some(Envelope::Command { cmd, reply }) => a.on_command(cmd, reply),
                 Some(Envelope::Subscribe { reply }) => {
@@ -397,6 +453,16 @@ async fn run(
     }
     for done in a.shutdown_waiters.drain(..) {
         let _ = done.send(());
+    }
+}
+
+/// The kill switch's next status; `None` once the worker is gone.
+async fn wait_kill_switch(
+    rx: &mut Option<watch::Receiver<KillSwitchStatus>>,
+) -> Option<KillSwitchStatus> {
+    match rx {
+        Some(rx) => rx.changed().await.ok().map(|()| *rx.borrow_and_update()),
+        None => std::future::pending().await,
     }
 }
 
@@ -467,6 +533,7 @@ impl Actor {
         self.cookie_queues.push(queue);
         Ok(Subscription {
             first: self.machine.status(),
+            first_kill_switch: self.machine.kill_switch(),
             events: self.events.subscribe(),
             cookies,
         })
@@ -540,7 +607,11 @@ impl Actor {
                     auth,
                 }
             }
-            TunnelCommand::Disconnect => Input::Disconnect { ticket },
+            TunnelCommand::Disconnect => {
+                // D6 (task 032): every Disconnect clears the kill switch, queued before it.
+                drop(self.cfg.kill_switch.clear());
+                Input::Disconnect { ticket }
+            }
             TunnelCommand::Status => Input::Status { ticket },
             TunnelCommand::Probe { profile } => {
                 // Parked for `Effect::StartProbe`; dropped below when the machine refuses.
@@ -548,10 +619,16 @@ impl Actor {
                 Input::Probe { ticket }
             }
             TunnelCommand::Suspend => Input::Suspend { ticket },
-            TunnelCommand::Kick => Input::Kick {
-                ticket,
-                now: std::time::Instant::now(),
-            },
+            TunnelCommand::Kick => {
+                // Task 032: a network change recomputes the local subnets (or retries a
+                // degraded switch).
+                self.cfg.kill_switch.reload();
+                Input::Kick {
+                    ticket,
+                    now: std::time::Instant::now(),
+                }
+            }
+            TunnelCommand::KillSwitchOff => Input::KillSwitchOff { ticket },
             TunnelCommand::ProvideOtp { code } => {
                 // Parked for `Effect::WriteOtp`; dropped (zeroized) below when refused.
                 self.otp_code = Some(code);
@@ -584,6 +661,10 @@ impl Actor {
                 StartResult::StdinFailed
             }
             StartOutcome::Unavailable(reason) => StartResult::Unavailable(reason),
+            StartOutcome::KillSwitchFailed => {
+                tracing::warn!(event = "kill_switch_failed", profile_id = ?self.profile_id);
+                StartResult::KillSwitchFailed
+            }
             StartOutcome::SpawnFailed => {
                 tracing::warn!(event = "tunnel_spawn_failed", profile_id = ?self.profile_id);
                 StartResult::SpawnFailed
@@ -621,6 +702,10 @@ impl Actor {
         }
     }
 
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one flat match: an arm per machine effect (closed list)"
+    )]
     fn apply(&mut self, effect: Effect) {
         match effect {
             Effect::Reply { ticket, reply } => {
@@ -631,8 +716,9 @@ impl Actor {
             Effect::Start => match self.parked.take() {
                 Some((profile, secret)) => {
                     self.profile_id = Some(profile.id());
+                    let ks = self.kill_switch_step(&profile);
                     let cfg = Arc::clone(&self.cfg);
-                    self.start = Some(tokio::spawn(start::start(cfg, profile, secret)));
+                    self.start = Some(tokio::spawn(start::start(cfg, profile, secret, ks)));
                 }
                 // Only a `Connect` parks a request and only a `Connect` yields `Start`; should
                 // that ever not hold, the start fails instead of leaving the machine `Starting`.
@@ -729,6 +815,41 @@ impl Actor {
             }
             Effect::CancelOtpTimer => self.otp_timer = None,
             Effect::WriteOtp => self.write_otp(),
+            Effect::PublishKillSwitch(status) => {
+                tracing::info!(event = "kill_switch_changed", status = ?status);
+                let _ = self.events.send(StreamEvent::KillSwitch(status));
+            }
+            Effect::ClearKillSwitch { ticket } => {
+                let rx = self.cfg.kill_switch.clear();
+                if let Some(tx) = self.waiting.remove(&ticket) {
+                    tokio::spawn(async move {
+                        let reply = match rx.await {
+                            Ok(Ok(())) => Reply::KillSwitchCleared {},
+                            _ => Reply::Refused {
+                                error: ocui_core::ipc::TunnelError::KillSwitchFailed,
+                            },
+                        };
+                        let _ = tx.send(reply);
+                    });
+                }
+            }
+        }
+    }
+
+    /// The kill-switch step of a start (task 032): an `Arm` for a Profile with `kill_switch`,
+    /// else a `Disarm`; sent now, in this actor step, so it is queued before any later command.
+    fn kill_switch_step(&self, profile: &Profile) -> KsWait {
+        let f = profile.fields();
+        if f.kill_switch() {
+            let (host, port) = f.server_url().endpoint();
+            KsWait::Arm(self.cfg.kill_switch.arm(ArmRequest {
+                profile_id: profile.id(),
+                host,
+                port,
+                allow_lan: f.allow_lan(),
+            }))
+        } else {
+            KsWait::Disarm(self.cfg.kill_switch.disarm())
         }
     }
 }

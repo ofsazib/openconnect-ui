@@ -714,12 +714,16 @@ pub fn run(opts: TrayOptions) -> Result<u8> {
         monitors: vec![
             Box::new(crate::MacPowerMonitor),
             Box::new(crate::MacNetworkMonitor),
+            Box::new(crate::MacWifiMonitor),
         ],
         suspend_wait: crate::runtime::reconnect::SUSPEND_WAIT,
         notifier: Box::new(crate::MacNotifier::new()),
         launcher: Arc::new(crate::PinnedLauncher::production()),
         sso_deadline: ocui_core::openconnect::sso::SSO_DEADLINE,
         totp_clock: Arc::new(crate::runtime::totp::SystemTotpClock),
+        wifi: Arc::new(crate::MacWifiInfo),
+        wifi_timeout: crate::runtime::reconnect::WIFI_READ_TIMEOUT,
+        location: Box::new(crate::MacLocationAccess::default()),
         history: crate::runtime::history_worker::HistoryDeps {
             table: Arc::new(crate::MacInterfaceTable),
             zone: Arc::new(crate::MacLocalZone),

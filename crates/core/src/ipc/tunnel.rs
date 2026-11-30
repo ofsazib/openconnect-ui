@@ -257,6 +257,10 @@ pub enum TunnelError {
     /// A `ProvideOtp` while the Tunnel is not `AwaitingOtp` (task 018); nothing was written.
     #[error("no code is asked for")]
     NotAwaitingOtp,
+    /// The kill switch could not be set up (a `Connect`; nothing was spawned) or turned off (a
+    /// `KillSwitchOff`) (task 032).
+    #[error("the kill switch could not be set up")]
+    KillSwitchFailed,
 }
 
 /// Why a fingerprint probe read no pin (closed list, task 013).

@@ -10,7 +10,8 @@
 #   Contents/Info.plist     written key by key with plutil; the bundle id comes from
 #                           [workspace.metadata.app] bundle-id and the version from the workspace
 #                           (cargo metadata, read by packaging/app-meta.sh); CFBundleVersion is
-#                           BUILD_NUMBER (default 1)
+#                           BUILD_NUMBER (default 1); NSLocationUsageDescription and
+#                           NSLocationWhenInUseUsageDescription carry the Location text (task 023)
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
@@ -59,6 +60,11 @@ plutil -insert CFBundleInfoDictionaryVersion -string 6.0 "$PLIST"
 plutil -insert LSMinimumSystemVersion -string 13.0 "$PLIST"
 plutil -insert LSUIElement -bool true "$PLIST"
 plutil -insert NSHighResolutionCapable -bool true "$PLIST"
+# Trusted networks (task 023): the Location prompt's text (macOS 14+ shows Wi-Fi names only to
+# apps with Location access). requestWhenInUseAuthorization reads the WhenInUse key.
+LOCATION_TEXT="OpenConnect UI reads the Wi-Fi network name to recognise your trusted networks."
+plutil -insert NSLocationUsageDescription -string "$LOCATION_TEXT" "$PLIST"
+plutil -insert NSLocationWhenInUseUsageDescription -string "$LOCATION_TEXT" "$PLIST"
 
 # Ad-hoc signature, inside-out: the embedded Helper first, then the app.
 codesign --force --sign - --timestamp=none "$APP/Contents/MacOS/helper"

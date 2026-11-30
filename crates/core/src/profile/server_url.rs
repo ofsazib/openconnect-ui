@@ -9,11 +9,12 @@
 //! bytes. Every input outside that grammar is refused with a [`Reason`] for `server_url`.
 
 use std::fmt;
-use std::net::{Ipv4Addr, Ipv6Addr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 use idna::AsciiDenyList;
 
 use super::field::{Field, FieldError, Reason};
+use crate::killswitch::ArmHost;
 
 /// Most bytes in a server URL, raw input and stored form alike.
 pub const MAX_SERVER_URL_BYTES: usize = 2048;
@@ -40,6 +41,50 @@ impl ServerUrl {
         let rest = self.0.strip_prefix("https://").unwrap_or(&self.0);
         rest.find('/').map_or(rest, |i| &rest[..i])
     }
+}
+
+impl ServerUrl {
+    /// The host and port openconnect connects to (task 032): the host without brackets as an
+    /// [`ArmHost`] (a DNS name or an IP address) and the port, 443 when the URL has none.
+    #[must_use]
+    pub fn endpoint(&self) -> (ArmHost, u16) {
+        let authority = self.host();
+        let (host, port) = if let Some(inner) = authority.strip_prefix('[') {
+            let (v6, after) = inner.split_once(']').unwrap_or((inner, ""));
+            (v6, after.strip_prefix(':'))
+        } else {
+            match authority.split_once(':') {
+                Some((h, p)) => (h, Some(p)),
+                None => (authority, None),
+            }
+        };
+        let port = port
+            .and_then(|p| p.parse::<u16>().ok())
+            .unwrap_or(DEFAULT_PORT);
+        let host = match host.parse::<IpAddr>() {
+            Ok(ip) => ArmHost::Ip(ip),
+            Err(_) => ArmHost::Name(host.to_owned()),
+        };
+        (host, port)
+    }
+}
+
+/// The port of a URL without one.
+const DEFAULT_PORT: u16 = 443;
+
+/// `Some(text)` when `text` is a DNS name of this module's host grammar that the grammar keeps
+/// unchanged (already lower-case ASCII; not an IPv4 address), else `None`.
+pub(crate) fn dns_host(text: &str) -> Option<String> {
+    if text.is_empty() || text.parse::<Ipv4Addr>().is_ok() {
+        return None;
+    }
+    if !text
+        .bytes()
+        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'.')
+    {
+        return None;
+    }
+    parse_host(text).ok().filter(|h| h == text)
 }
 
 impl fmt::Debug for ServerUrl {
@@ -315,6 +360,43 @@ mod tests {
             ("https://h:1", "h:1"),
         ] {
             assert_eq!(ServerUrl::try_from(input).unwrap().host(), host, "{input}");
+        }
+    }
+
+    /// Task 032: `endpoint()` gives the host without brackets and the port (443 by default).
+    #[test]
+    fn endpoint_is_host_and_port() {
+        use crate::killswitch::ArmHost;
+        for (input, host, port) in [
+            (
+                "vpn.example.com",
+                ArmHost::Name("vpn.example.com".into()),
+                443,
+            ),
+            (
+                "HTTPS://VPN.Example.com:8443/a/b",
+                ArmHost::Name("vpn.example.com".into()),
+                8443,
+            ),
+            (
+                "https://10.0.0.1/x",
+                ArmHost::Ip("10.0.0.1".parse().unwrap()),
+                443,
+            ),
+            (
+                "https://[2001:db8::1]:444/p",
+                ArmHost::Ip("2001:db8::1".parse().unwrap()),
+                444,
+            ),
+            (
+                "https://[2001:db8::1]",
+                ArmHost::Ip("2001:db8::1".parse().unwrap()),
+                443,
+            ),
+        ] {
+            let url = ServerUrl::try_from(input).unwrap();
+            assert_eq!(url.endpoint(), (host.clone(), port), "{input}");
+            assert_eq!(ArmHost::parse(&host.to_text()), Some(host), "{input}");
         }
     }
 }

@@ -816,6 +816,7 @@ fn attempt_outcome_table() {
         FailKind::KeychainError,
         FailKind::OpenconnectUnavailable,
         FailKind::SpawnFailed,
+        FailKind::KillSwitchFailed,
         FailKind::TaskEnded,
     ] {
         let mut r = Run::new();
@@ -1445,3 +1446,6 @@ fn sign_in_needed_gives_up() {
 
 #[path = "sleep_tests.rs"]
 mod sleep;
+
+#[path = "trusted_tests.rs"]
+mod trusted;

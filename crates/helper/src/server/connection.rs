@@ -13,6 +13,8 @@ use tokio::time::timeout;
 use super::Settings;
 use super::signature::{PeerBinding, check_signature};
 use crate::platform::codesign::peer_audit_token;
+use ocui_core::killswitch::KillSwitchStatus;
+
 use crate::tunnel::{CookieIssued, StreamEvent, Subscription, TunnelHandle};
 
 /// Serves one connection. A peer of another UID, or one the signature check refuses
@@ -171,8 +173,11 @@ async fn read_body(
     }
 }
 
-/// Serves a subscribed connection: `StateChanged` with the subscription's first state, then one
-/// per published state and one `OtpRequested` per code request (task 018), in order, and one
+/// Serves a subscribed connection: `StateChanged` with the subscription's first state and,
+/// when it is not `Inactive`, `KillSwitchChanged` with its first kill-switch status (task 032),
+/// then one
+/// per published state, one `OtpRequested` per code request (task 018) and one
+/// `KillSwitchChanged` per kill-switch change (task 032), in order, and one
 /// `CookieIssued` per Session cookie the actor queued for
 /// it (task 008). Each write has `settings.read_timeout` as its deadline; a write
 /// past it closes the connection without a reply. A subscriber more than `SUBSCRIBER_QUEUE` events
@@ -192,6 +197,7 @@ async fn serve_subscriber(
     let peer_uid = peer.uid;
     let Subscription {
         first,
+        first_kill_switch,
         mut events,
         cookies,
     } = subscription;
@@ -199,6 +205,21 @@ async fn serve_subscriber(
     tracing::info!(event = "subscribed", peer_uid, state = first.kind());
     if !subscriber_still_bound(&mut stream, peer, settings).await
         || !send_event(&mut stream, first, settings, peer_uid).await
+    {
+        return;
+    }
+    // Task 032: the first kill-switch status follows only when the switch is on (an Agent
+    // starts, and restarts after a lost link, at `Inactive`).
+    if first_kill_switch != KillSwitchStatus::Inactive
+        && !send_reply(
+            &mut stream,
+            &Reply::KillSwitchChanged {
+                kill_switch: first_kill_switch,
+            },
+            settings,
+            peer_uid,
+        )
+        .await
     {
         return;
     }
@@ -210,6 +231,12 @@ async fn serve_subscriber(
                     if !subscriber_still_bound(&mut stream, peer, settings).await
                         || !send_event(&mut stream, state, settings, peer_uid).await
                     {
+                        return;
+                    }
+                }
+                Ok(StreamEvent::KillSwitch(kill_switch)) => {
+                    let reply = Reply::KillSwitchChanged { kill_switch };
+                    if !send_reply(&mut stream, &reply, settings, peer_uid).await {
                         return;
                     }
                 }
@@ -333,6 +360,25 @@ async fn send_event(
     }
 }
 
+/// Writes one stream event within the read timeout and logs it; `false` when it was not written.
+async fn send_reply(
+    stream: &mut UnixStream,
+    reply: &Reply,
+    settings: &Settings,
+    peer_uid: u32,
+) -> bool {
+    if matches!(
+        timeout(settings.read_timeout, send(stream, reply)).await,
+        Ok(true)
+    ) {
+        log_reply(peer_uid, reply);
+        true
+    } else {
+        tracing::info!(event = "subscriber_write_failed", peer_uid);
+        false
+    }
+}
+
 /// Writes one reply frame from a buffer zeroized on drop; `false` when it could not be written.
 async fn send(stream: &mut UnixStream, reply: &Reply) -> bool {
     let Ok(frame) = encode_zeroizing(reply) else {
@@ -350,7 +396,13 @@ fn log_reply(peer_uid: u32, reply: &Reply) {
             tracing::info!(event = "connecting", peer_uid, profile_id = %profile_id);
         }
         Reply::Disconnected { how } => tracing::info!(event = "disconnected", peer_uid, how = ?how),
-        Reply::Status { state } => tracing::info!(event = "status", peer_uid, state = state.kind()),
+        Reply::Status { state, kill_switch } => {
+            tracing::info!(event = "status", peer_uid, state = state.kind(), kill_switch = ?kill_switch);
+        }
+        Reply::KillSwitchCleared {} => tracing::info!(event = "kill_switch_cleared", peer_uid),
+        Reply::KillSwitchChanged { kill_switch } => {
+            tracing::debug!(event = "kill_switch_sent", peer_uid, kill_switch = ?kill_switch);
+        }
         Reply::StateChanged { state } => {
             tracing::debug!(event = "state_sent", peer_uid, state = state.kind());
         }

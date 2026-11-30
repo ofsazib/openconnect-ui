@@ -132,7 +132,7 @@ fn read_only_file_refuses_app_jobs() {
     let mut s = setup_with(Some(text));
     let list = s.repo.list();
     for job in [set_default(s.work).1, set_on(false).1, set_on(true).1] {
-        let snap = s.app.run(job, &list);
+        let snap = s.app.run(job.clone(), &list);
         assert_eq!(snap.error, Some(AppJobError::ReadOnly), "{job:?}");
         assert_eq!(
             snap.read_only,
@@ -166,7 +166,7 @@ fn delete_default_clears_both() {
     assert_eq!(snap, AppSnapshot::of(AppSettings::default(), None));
     assert_eq!(
         fs::read_to_string(s.dir.path().join(FILE_NAME)).unwrap(),
-        "schema_version = 1\nconnect_on_launch = false\n"
+        "schema_version = 2\nconnect_on_launch = false\ntrusted_ssids = []\ndisconnect_on_trusted = false\n"
     );
 }
 
@@ -178,7 +178,7 @@ impl SettingsRepo for FailingRepo {
         Ok(())
     }
     fn get(&self) -> AppSettings {
-        self.0
+        self.0.clone()
     }
     fn read_only(&self) -> Option<SettingsLoadError> {
         None
@@ -330,4 +330,138 @@ fn app_job_runs_on_worker_and_ui_stays_responsive() {
     let msg = rx.recv_timeout(Duration::from_secs(10)).unwrap();
     assert!(matches!(msg, UiMsg::SettingsDone(_)), "{msg:?}");
     let _ = worker.finish();
+}
+
+fn ssid(t: &str) -> ocui_core::trust::Ssid {
+    ocui_core::trust::Ssid::parse(t).unwrap()
+}
+
+fn add(t: &str) -> AppJob {
+    AppJob::AddTrusted {
+        seq: AppSeq::next(),
+        ssid: ssid(t),
+    }
+}
+
+fn remove(t: &str) -> AppJob {
+    AppJob::RemoveTrusted {
+        seq: AppSeq::next(),
+        ssid: ssid(t),
+    }
+}
+
+fn names(s: &AppSettings) -> Vec<ocui_core::trust::Ssid> {
+    s.trusted().iter().cloned().collect()
+}
+
+/// Task 023 T29: `AddTrusted`, `RemoveTrusted`, `SetDisconnectOnTrusted`; refusals write
+/// nothing; a removal of an absent name writes nothing; a read-only file refuses each.
+#[test]
+fn trusted_jobs() {
+    let mut s = setup();
+    let list = s.repo.list();
+    assert_eq!(s.app.run(add("Home"), &list).error, None);
+    assert_eq!(names(&file_settings(s.dir.path())), [ssid("Home")]);
+    let before = bytes(s.dir.path());
+    assert_eq!(
+        s.app.run(add("Home"), &list).error,
+        Some(AppJobError::Duplicate)
+    );
+    assert_eq!(bytes(s.dir.path()), before);
+    let before = bytes(s.dir.path());
+    assert_eq!(s.app.run(remove("absent"), &list).error, None);
+    assert_eq!(bytes(s.dir.path()), before);
+    let job = AppJob::SetDisconnectOnTrusted {
+        seq: AppSeq::next(),
+        on: true,
+    };
+    assert_eq!(s.app.run(job, &list).error, None);
+    assert!(file_settings(s.dir.path()).disconnect_on_trusted());
+    assert_eq!(s.app.run(remove("Home"), &list).error, None);
+    assert!(file_settings(s.dir.path()).trusted().is_empty());
+
+    // 50 names: the 50th add works, the 51st is refused with nothing written.
+    for i in 0..50 {
+        assert_eq!(s.app.run(add(&format!("n{i}")), &list).error, None, "{i}");
+    }
+    let before = bytes(s.dir.path());
+    assert_eq!(
+        s.app.run(add("n50"), &list).error,
+        Some(AppJobError::ListFull)
+    );
+    assert_eq!(bytes(s.dir.path()), before);
+
+    // Read-only: every trusted job is refused.
+    let mut s = setup_with(Some("schema_version = 1\nzz_test_key = 1\n"));
+    let list = s.repo.list();
+    for job in [
+        add("Home"),
+        remove("Home"),
+        AppJob::SetDisconnectOnTrusted {
+            seq: AppSeq::next(),
+            on: true,
+        },
+    ] {
+        assert_eq!(
+            s.app.run(job.clone(), &list).error,
+            Some(AppJobError::ReadOnly),
+            "{job:?}"
+        );
+    }
+}
+
+/// Task 023 T28 (§9b, 022 sibling): clearing a dangling Default Profile, `SetDefault` and
+/// `SetConnectOnLaunch` keep the trusted networks and `disconnect_on_trusted`.
+#[test]
+fn dangling_default_keeps_trusted() {
+    let mut s = setup();
+    let list = s.repo.list();
+    s.app.run(add("Home"), &list);
+    s.app.run(
+        AppJob::SetDisconnectOnTrusted {
+            seq: AppSeq::next(),
+            on: true,
+        },
+        &list,
+    );
+    s.app.run(set_default(s.work).1, &list);
+    s.app.run(set_on(true).1, &list);
+    let stored = file_settings(s.dir.path());
+    assert_eq!(names(&stored), [ssid("Home")]);
+    assert!(stored.disconnect_on_trusted());
+    assert!(stored.connect_on_launch());
+
+    let creds = Recording::new();
+    let mut core = WorkerCore::new();
+    let r = core.run(Job::Delete(s.work), &mut s.repo, creds.as_ref());
+    let snap = s.app.after_job(&r).unwrap();
+    assert_eq!(snap.settings.default_profile(), None);
+    let stored = file_settings(s.dir.path());
+    assert_eq!(stored.default_profile(), None);
+    assert!(!stored.connect_on_launch());
+    assert_eq!(names(&stored), [ssid("Home")]);
+    assert!(stored.disconnect_on_trusted());
+
+    // An app job over a dangling default (written by hand) also keeps them.
+    let mut s = setup_with(Some(&format!(
+        "schema_version = 2\ndefault_profile = \"{UNKNOWN}\"\nconnect_on_launch = true\ntrusted_ssids = [\"Home\"]\ndisconnect_on_trusted = true\n"
+    )));
+    let list = s.repo.list();
+    s.app.run(set_on(false).1, &list);
+    let stored = file_settings(s.dir.path());
+    assert_eq!(names(&stored), [ssid("Home")]);
+    assert!(stored.disconnect_on_trusted());
+}
+
+/// Task 023 T17: the worker's save log carries the count, never a name.
+#[test]
+fn save_log_has_no_name() {
+    let logs = ocui_test_support::capture_logs();
+    let mut s = setup();
+    let list = s.repo.list();
+    s.app.run(add("PlantedHomeNet-7f3a"), &list);
+    s.app.run(remove("PlantedHomeNet-7f3a"), &list);
+    let text = logs.text();
+    assert!(text.contains("trusted_count=1"), "{text}");
+    assert!(!text.contains("PlantedHomeNet-7f3a"), "{text}");
 }

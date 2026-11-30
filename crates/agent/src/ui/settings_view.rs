@@ -21,6 +21,14 @@
 //! confirm is a modal with the question and the buttons `Clear History` and `Cancel`; Return and
 //! Escape answer `Cancel`.
 //!
+//! The Trusted networks section (task 023) follows the General section, under a collapsing
+//! header (closed at first) labelled `Trusted networks`: the rows (AccessKit
+//! `Trusted network <n>`), the `Network name` field with `+` (labelled `Add trusted network`; its
+//! inline error is the field's AccessKit description), `Add current network`, `Remove` (labelled
+//! `Remove trusted network`) and the `Disconnect when I join a trusted network` checkbox.
+//! `Needs Location access to see Wi-Fi names` with `Open Privacy Settings…` are drawn under the
+//! header whenever the view has a note, open or closed; greyed rows are drawn disabled.
+//!
 //! The Routing section (task 025) follows the password rows: a radio group (`Routing: Use the
 //! server's routes` / `Routing: Only these networks`), the `Only these networks` list (drawn only
 //! for `Only`) and the `Also route these networks` list. Each row is a text field labelled
@@ -36,6 +44,11 @@
 //! domains`) and the help text [`text::DNS_HELP`]. A row's inline error is also its AccessKit
 //! description.
 //!
+//! The kill-switch section (task 032) follows DNS: the `Kill switch` checkbox with the note
+//! [`KILL_SWITCH_NOTE`] and the `Allow local network` checkbox (enabled only while `Kill switch`
+//! is checked) with the note [`ALLOW_LAN_NOTE`]; each checkbox's AccessKit label is its visible
+//! text.
+//!
 //! The password and TOTP secret fields each edit a [`PasswordBuffer`] through [`SecretText`]
 //! (masked); after each frame their undo history is cleared, so egui keeps no earlier copy of the typed text in its memory
 //! (Known limit 3 of the task covers the transient input events).
@@ -45,7 +58,7 @@ use ocui_core::profile::{Auth, DnsMode, Protocol, RoutingMode};
 use ocui_core::settings_model::{
     DnsList, FormEdit, FormField, GeneralView, HistoryMsg, HistoryView, ImportEdit, ImportMsg,
     ImportView, LaunchView, PromptChoice, RouteList, Secret, SettingsMsg, SettingsTab,
-    SettingsView, Text, text,
+    SettingsView, Text, TrustedMsg, TrustedView, text,
 };
 
 /// The window title.
@@ -301,6 +314,91 @@ fn general(ui: &mut Ui, g: &GeneralView, launch: &LaunchView, out: &mut Vec<Sett
     }
 }
 
+/// The Trusted networks section (task 023; module docs).
+fn trusted(ui: &mut Ui, view: &TrustedView, out: &mut Vec<SettingsMsg>) {
+    egui::CollapsingHeader::new(text::TRUSTED_NETWORKS)
+        .id_salt("settings_trusted")
+        .default_open(false)
+        .show(ui, |ui| trusted_body(ui, view, out));
+    // The note shows with the section closed too.
+    if let Some(note) = view.note {
+        ui.horizontal(|ui| {
+            ui.label(note);
+            if ui.button(text::OPEN_PRIVACY).clicked() {
+                out.push(SettingsMsg::Trusted(TrustedMsg::OpenPrivacy));
+            }
+        });
+    }
+}
+
+/// The section's controls (rows, name field, buttons, checkbox).
+fn trusted_body(ui: &mut Ui, view: &TrustedView, out: &mut Vec<SettingsMsg>) {
+    for (i, row) in view.rows.iter().enumerate() {
+        let r = ui.add_enabled(
+            view.rows_enabled,
+            egui::Button::selectable(view.selected == Some(i), row.as_str()),
+        );
+        let label = text::trusted_row_label(i + 1);
+        ui.ctx()
+            .accesskit_node_builder(r.id, |b| b.set_label(label));
+        if r.clicked() {
+            out.push(SettingsMsg::Trusted(TrustedMsg::Select(i)));
+        }
+    }
+    ui.horizontal(|ui| {
+        let l = ui.label(text::NETWORK_NAME);
+        let mut input = view.input.clone();
+        let field = ui
+            .add_enabled(
+                view.add,
+                TextEdit::singleline(&mut input).id(Id::unique("settings_trusted_name")),
+            )
+            .labelled_by(l.id);
+        if let Some(e) = &view.error {
+            let e = e.clone();
+            ui.ctx()
+                .accesskit_node_builder(field.id, |b| b.set_description(e));
+        }
+        if field.changed() {
+            out.push(SettingsMsg::Trusted(TrustedMsg::Edit(input)));
+        }
+        let add = ui.add_enabled(view.add, Button::new("+"));
+        ui.ctx()
+            .accesskit_node_builder(add.id, |b| b.set_label(text::ADD_TRUSTED));
+        let add = tooltip(add, view.add_tooltip);
+        if add.clicked() || submitted(ui, &field) {
+            out.push(SettingsMsg::Trusted(TrustedMsg::Add));
+        }
+    });
+    ui.horizontal(|ui| {
+        if ui
+            .add_enabled(view.add_current, Button::new(text::ADD_CURRENT))
+            .clicked()
+        {
+            out.push(SettingsMsg::Trusted(TrustedMsg::AddCurrent));
+        }
+        let remove = ui.add_enabled(view.remove, Button::new(text::REMOVE));
+        ui.ctx()
+            .accesskit_node_builder(remove.id, |b| b.set_label(text::REMOVE_TRUSTED));
+        if remove.clicked() {
+            out.push(SettingsMsg::Trusted(TrustedMsg::Remove));
+        }
+    });
+    if let Some(error) = &view.error {
+        ui.label(RichText::new(error).color(ui.visuals().error_fg_color));
+    }
+    let mut on = view.checked;
+    if ui
+        .add_enabled(
+            view.checkbox,
+            egui::Checkbox::new(&mut on, text::DISCONNECT_ON_TRUSTED),
+        )
+        .changed()
+    {
+        out.push(SettingsMsg::Trusted(TrustedMsg::SetDisconnect(on)));
+    }
+}
+
 /// The Default Profile's `★`, painted (egui's bundled font has no U+2605), one text line high,
 /// with the AccessKit label `default`.
 fn default_star(ui: &mut Ui) -> Response {
@@ -466,6 +564,8 @@ fn editor(ui: &mut Ui, view: &SettingsView, form: FormEdit<'_>, out: &mut Vec<Se
     ui.separator();
     submit |= dns_section(ui, view, dns_mode, dns_servers, search_domains, out);
     ui.separator();
+    kill_switch_section(ui, view, out);
+    ui.separator();
     ui.horizontal(|ui| {
         if ui.add_enabled(view.save, Button::new("Save")).clicked() {
             out.push(SettingsMsg::Save);
@@ -588,6 +688,38 @@ fn route_list(
         out.push(SettingsMsg::AddNetwork(list));
     }
     submit
+}
+
+/// The note under `Kill switch` (task 032).
+pub const KILL_SWITCH_NOTE: &str =
+    "Blocks traffic outside the VPN from Connect until you disconnect.";
+/// The note under `Allow local network` (task 032).
+pub const ALLOW_LAN_NOTE: &str = "Lets this Mac reach devices on the local network while blocked.";
+
+/// The kill-switch section (task 032; module docs).
+fn kill_switch_section(ui: &mut Ui, view: &SettingsView, out: &mut Vec<SettingsMsg>) {
+    let mut on = view.kill_switch;
+    if ui
+        .add_enabled(
+            view.kill_switch_enabled,
+            egui::Checkbox::new(&mut on, "Kill switch"),
+        )
+        .changed()
+    {
+        out.push(SettingsMsg::SetKillSwitch(on));
+    }
+    ui.label(RichText::new(KILL_SWITCH_NOTE).weak());
+    let mut lan = view.allow_lan;
+    if ui
+        .add_enabled(
+            view.allow_lan_enabled,
+            egui::Checkbox::new(&mut lan, "Allow local network"),
+        )
+        .changed()
+    {
+        out.push(SettingsMsg::SetAllowLan(lan));
+    }
+    ui.label(RichText::new(ALLOW_LAN_NOTE).weak());
 }
 
 /// The DNS labels of each mode (task 026).
@@ -983,6 +1115,7 @@ pub fn draw(ui: &mut Ui, view: &SettingsView, form: FormEdit<'_>) -> Vec<Setting
     }
     Panel::top("settings_general")
         .show(ui, |ui| general(ui, &view.general, &view.launch, &mut out));
+    Panel::top("settings_trusted").show(ui, |ui| trusted(ui, &view.trusted, &mut out));
     if let Some(banner) = &view.banner {
         Panel::top("settings_banner").show(ui, |ui| {
             ui.label(RichText::new(banner).color(ui.visuals().warn_fg_color));
@@ -1129,6 +1262,9 @@ mod tests {
                             | SettingsEffect::LoginItem(_)
                             | SettingsEffect::History(_)
                             | SettingsEffect::App(_)
+                            | SettingsEffect::RequestLocation
+                            | SettingsEffect::ReadCurrentSsid
+                            | SettingsEffect::OpenPrivacySettings
                     )));
                 }
             },
@@ -1271,8 +1407,9 @@ mod tests {
         h.run();
         assert_eq!(focused_label(&h), "Name");
         let mut order = Vec::new();
-        // Task 026: the two DNS radio buttons follow Routing.
-        for _ in 0..20 {
+        // Task 026: the two DNS radio buttons follow Routing; task 032: `Kill switch` follows
+        // DNS (`Allow local network` is disabled while it is off, so not in the order).
+        for _ in 0..21 {
             h.key_press(Key::Tab);
             h.run();
             order.push(focused_label(&h));
@@ -1298,6 +1435,7 @@ mod tests {
                 "Add network to Also route these networks",
                 "DNS: Use the server's DNS",
                 "DNS: Use these DNS servers",
+                "Kill switch",
                 "Save",
                 "Revert"
             ]
@@ -1375,6 +1513,43 @@ mod tests {
             h.query_by_label("Also route these networks, network 1")
                 .is_none()
         );
+    }
+
+    /// T36 (task 032, §4c accessibility): the kill-switch checkboxes are labelled with their
+    /// visible text; `Allow local network` is disabled until `Kill switch` is checked; the clicks
+    /// send their messages.
+    #[test]
+    fn kill_switch_toggles_are_labelled() {
+        let list = [profile(P1, "Work")];
+        let mut h = harness_sized(
+            opened(&list, P1, PasswordStatus::NotStored),
+            egui::vec2(SIZE[0], 1600.0),
+        );
+        let ks = h.get_by_label("Kill switch");
+        assert_eq!(ks.accesskit_node().role(), Role::CheckBox);
+        assert!(!ks.accesskit_node().is_disabled());
+        assert!(
+            h.get_by_label("Allow local network")
+                .accesskit_node()
+                .is_disabled()
+        );
+        assert!(h.query_by_label(KILL_SWITCH_NOTE).is_some());
+        assert!(h.query_by_label(ALLOW_LAN_NOTE).is_some());
+        h.get_by_label("Kill switch").click();
+        h.run();
+        h.run();
+        assert!(h.state().sent.contains(&SettingsMsg::SetKillSwitch(true)));
+        assert!(
+            !h.get_by_label("Allow local network")
+                .accesskit_node()
+                .is_disabled()
+        );
+        h.get_by_label("Allow local network").click();
+        h.run();
+        h.run();
+        assert!(h.state().sent.contains(&SettingsMsg::SetAllowLan(true)));
+        let f = &h.state().state.form().fields;
+        assert!(f.kill_switch && f.allow_lan);
     }
 
     /// T27 (task 026, §4c accessibility, D16): the DNS section's controls are labelled; the
@@ -1582,13 +1757,18 @@ mod tests {
             "{:?}",
             h.state().sent
         );
-        // Stored: the placeholder, an empty buffer, `Remove TOTP` sends its message.
-        let mut h = harness(opened_totp(
-            &[profile(P1, "Work")],
-            P1,
-            PasswordStatus::NotStored,
-            TotpStatus::Stored,
-        ));
+        // Stored: the placeholder, an empty buffer, `Remove TOTP` sends its message. A tall
+        // harness: with 027's tab bar and 023's Trusted networks header above the editor,
+        // `Remove TOTP` is below the 420 px window's scrolled-to-top editor.
+        let mut h = harness_sized(
+            opened_totp(
+                &[profile(P1, "Work")],
+                P1,
+                PasswordStatus::NotStored,
+                TotpStatus::Stored,
+            ),
+            egui::vec2(SIZE[0], 1400.0),
+        );
         let n = h.get_by_label("TOTP secret");
         assert_eq!(n.accesskit_node().value().unwrap_or_default(), "");
         assert_eq!(n.accesskit_node().placeholder(), Some("••••••"));
@@ -2118,10 +2298,12 @@ mod tests {
                 "Open at login",
                 "Connect on launch",
                 "Remember password",
+                "Kill switch",
+                "Allow local network",
                 "Alpha",
                 "Gamma"
             ],
-            "the window's three (General two, editor one), then one per row"
+            "the window's five (General two, editor three: task 032 adds the kill-switch two), then one per row"
         );
         assert!(
             h.query_by_label_contains("server_url: scheme is not https")
@@ -2255,6 +2437,132 @@ mod tests {
         h.key_press(Key::Tab);
         h.run();
         assert_eq!(focused_label(&h), "Open Login Items…");
+    }
+
+    /// The window with `names` trusted and Location `auth` (task 023).
+    fn with_trusted(names: &[&str], auth: ocui_core::trust::LocationAuth) -> Ui1 {
+        use ocui_core::trust::{Ssid, TrustedList};
+        let list = TrustedList::new(names.iter().map(|n| Ssid::parse(n).unwrap()).collect());
+        let mut ui1 =
+            with_app(ocui_core::settings::AppSettings::default().with_trusted(list.unwrap()));
+        let _ = ui1.state.update(SettingsMsg::Location(auth));
+        ui1
+    }
+
+    fn open_trusted(h: &mut Harness<'_, Ui1>) {
+        h.get_by_label(text::TRUSTED_NETWORKS).click();
+        h.run();
+    }
+
+    /// T32 (task 023, §4c): the section's controls are labelled, the field's error is its
+    /// description; clicks send their messages; the texts have glyphs.
+    #[test]
+    fn trusted_section_labels() {
+        use ocui_core::trust::LocationAuth;
+        let mut h = harness_sized(
+            with_trusted(&["Home", "Office"], LocationAuth::Authorized),
+            egui::vec2(SIZE[0], 1400.0),
+        );
+        assert!(
+            h.query_by_label(text::ADD_CURRENT).is_none(),
+            "closed at first"
+        );
+        open_trusted(&mut h);
+        for label in [
+            "Trusted network 1",
+            "Trusted network 2",
+            text::NETWORK_NAME,
+            text::ADD_TRUSTED,
+            text::ADD_CURRENT,
+            text::REMOVE_TRUSTED,
+            text::DISCONNECT_ON_TRUSTED,
+        ] {
+            assert!(h.query_by_label(label).is_some(), "{label}");
+        }
+        assert!(h.query_by_label(text::LOCATION_NOTE).is_none());
+        h.get_by_label("Trusted network 2").click();
+        h.run();
+        h.get_by_label(text::ADD_TRUSTED).click();
+        h.run();
+        // `+` with an empty name: the error is the field's description and a label.
+        let field = h.get_by_label(text::NETWORK_NAME);
+        assert_eq!(
+            field.accesskit_node().description(),
+            Some("Enter a network name".to_owned())
+        );
+        assert!(h.query_by_label("Enter a network name").is_some());
+        h.get_by_label(text::DISCONNECT_ON_TRUSTED).click();
+        h.run();
+        assert_eq!(
+            h.state().sent,
+            [
+                SettingsMsg::Trusted(TrustedMsg::Select(1)),
+                SettingsMsg::Trusted(TrustedMsg::Add),
+                SettingsMsg::Trusted(TrustedMsg::SetDisconnect(true)),
+            ]
+        );
+        let mut texts = vec![
+            text::TRUSTED_NETWORKS,
+            text::NETWORK_NAME,
+            text::ADD_CURRENT,
+            text::REMOVE,
+            text::DISCONNECT_ON_TRUSTED,
+            text::LOCATION_NOTE,
+            text::OPEN_PRIVACY,
+            text::NOT_ON_WIFI,
+            text::ALLOW_LOCATION,
+        ];
+        texts.extend([
+            ocui_core::trust::SsidError::TooLong.text(),
+            ocui_core::trust::SsidError::ControlChar.text(),
+            ocui_core::trust::SsidError::Duplicate.text(),
+            ocui_core::trust::SsidError::TooMany.text(),
+        ]);
+        let mut g = Harness::new_ui(|ui| {
+            for t in &texts {
+                ui.label(*t);
+            }
+        });
+        g.run();
+    }
+
+    /// T32, AC5: Location denied → the note and `Open Privacy Settings…` show (closed section
+    /// too); rows are greyed; the button sends its message.
+    #[test]
+    fn trusted_note_and_greyed_rows() {
+        use ocui_core::trust::LocationAuth;
+        for auth in [
+            LocationAuth::Denied,
+            LocationAuth::Restricted,
+            LocationAuth::Unknown,
+        ] {
+            let mut h = harness_sized(with_trusted(&["Home"], auth), egui::vec2(SIZE[0], 1400.0));
+            assert!(h.query_by_label(text::LOCATION_NOTE).is_some(), "{auth:?}");
+            open_trusted(&mut h);
+            let row = h.get_by_label("Trusted network 1");
+            assert!(row.accesskit_node().is_disabled());
+            for label in [text::ADD_TRUSTED, text::ADD_CURRENT, text::REMOVE_TRUSTED] {
+                assert!(
+                    h.get_by_label(label).accesskit_node().is_disabled(),
+                    "{label}"
+                );
+            }
+            assert!(
+                !h.get_by_label(text::DISCONNECT_ON_TRUSTED)
+                    .accesskit_node()
+                    .is_disabled()
+            );
+            h.get_by_label(text::OPEN_PRIVACY).click();
+            h.run();
+            assert_eq!(
+                h.state().sent,
+                [SettingsMsg::Trusted(TrustedMsg::OpenPrivacy)]
+            );
+        }
+        for auth in [LocationAuth::NotDetermined, LocationAuth::Authorized] {
+            let h = harness(with_trusted(&["Home"], auth));
+            assert!(h.query_by_label(text::LOCATION_NOTE).is_none(), "{auth:?}");
+        }
     }
 
     /// A window over Work (P1) on the History tab with three sessions loaded (one of a deleted

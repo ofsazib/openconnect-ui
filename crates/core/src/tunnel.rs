@@ -56,6 +56,14 @@
 //! `AwaitingOtp` by `Disconnect`, `Suspend` (task 014: the suspend runs as from `Running`), `Shutdown`
 //! or the child's exit adds `CancelOtpTimer`.
 //!
+//! Kill switch (task 032). [`StartResult::KillSwitchFailed`] (the arm before the spawn failed)
+//! ends a start like `SpawnFailed`: `Refused { KillSwitchFailed }`, `Idle`. The machine holds the
+//! kill switch's [`KillSwitchStatus`] (initially `Inactive`), carried by every `Status` reply;
+//! [`Input::KillSwitch`] in any phase sets it and yields one [`Effect::PublishKillSwitch`] only
+//! when it changed (no tunnel-state publish); [`Input::KillSwitchOff`] in any phase yields
+//! [`Effect::ClearKillSwitch`] and changes nothing else (the actor answers from the kill-switch
+//! worker's result).
+//!
 //! Wire states ([`Machine::status`]): `Idle`; `Starting` and `Running` without an address →
 //! `Connecting`; `Running` with one → `Connected`; `Running` awaiting a code → `AwaitingOtp` (task 018); `Stopping` → `Disconnecting`; `Exited`;
 //! `Suspended`. After
@@ -71,6 +79,7 @@ use crate::ipc::{
     ExitKind, ExitReason, ProbeFailure, Reply, SuspendHow, Teardown, TunnelError, TunnelState,
     UnavailableReason,
 };
+use crate::killswitch::KillSwitchStatus;
 use crate::openconnect::{AuthInput, PromptKind, Signal};
 use crate::profile::{Fingerprint, ProfileId};
 
@@ -153,6 +162,8 @@ pub enum StartResult {
     SpawnFailed,
     /// The child was spawned but its stdin could not be written; the child exists.
     StdinFailed,
+    /// The kill switch could not be armed before the spawn (task 032); no child exists.
+    KillSwitchFailed,
 }
 
 /// What the machine reacts to (closed list).
@@ -223,6 +234,13 @@ pub enum Input {
         /// When it was read, in seconds since the Unix epoch.
         at: u64,
     },
+    /// The kill-switch worker reports this status (task 032).
+    KillSwitch(KillSwitchStatus),
+    /// A `KillSwitchOff` (task 032).
+    KillSwitchOff {
+        /// The caller.
+        ticket: Ticket,
+    },
 }
 
 /// What the actor does (closed list).
@@ -279,6 +297,13 @@ pub enum Effect {
         profile_id: ProfileId,
         /// The cookie.
         cookie: SessionCookie,
+    },
+    /// The kill switch changed to this: send `KillSwitchChanged` to the subscribers (task 032).
+    PublishKillSwitch(KillSwitchStatus),
+    /// Turn the kill switch off and answer `ticket` from the result (task 032).
+    ClearKillSwitch {
+        /// The caller.
+        ticket: Ticket,
     },
 }
 
@@ -340,6 +365,7 @@ pub struct Machine {
     phase: Phase,
     ignored_signals: u64,
     last_kick: Option<Instant>,
+    kill_switch: KillSwitchStatus,
 }
 
 impl Default for Machine {
@@ -364,6 +390,7 @@ impl Machine {
             phase: Phase::Idle,
             ignored_signals: 0,
             last_kick: None,
+            kill_switch: KillSwitchStatus::Inactive,
         }
     }
 
@@ -371,6 +398,12 @@ impl Machine {
     #[must_use]
     pub const fn ignored_signals(&self) -> u64 {
         self.ignored_signals
+    }
+
+    /// The kill switch as last reported to the machine (task 032).
+    #[must_use]
+    pub const fn kill_switch(&self) -> KillSwitchStatus {
+        self.kill_switch
     }
 
     /// What `Status` would report now (without the read-once effect of `Exited`).
@@ -382,6 +415,17 @@ impl Machine {
     /// Feeds one input; returns the effects in the order the actor carries them out, with
     /// [`Effect::Publish`] last when the wire state changed.
     pub fn handle(&mut self, input: Input) -> Vec<Effect> {
+        match input {
+            Input::KillSwitch(status) => {
+                if status == self.kill_switch {
+                    return Vec::new();
+                }
+                self.kill_switch = status;
+                return vec![Effect::PublishKillSwitch(status)];
+            }
+            Input::KillSwitchOff { ticket } => return vec![Effect::ClearKillSwitch { ticket }],
+            _ => {}
+        }
         let before = state_of(&self.phase);
         let mut effects = self.transition(input);
         let after = state_of(&self.phase);
@@ -542,13 +586,16 @@ impl Machine {
                     ..
                 },
                 Input::StartFinished(
-                    result @ (StartResult::Unavailable(_) | StartResult::SpawnFailed),
+                    result @ (StartResult::Unavailable(_)
+                    | StartResult::SpawnFailed
+                    | StartResult::KillSwitchFailed),
                 ),
             ) => {
                 let error = match result {
                     StartResult::Unavailable(reason) => {
                         TunnelError::OpenconnectUnavailable { reason }
                     }
+                    StartResult::KillSwitchFailed => TunnelError::KillSwitchFailed,
                     _ => TunnelError::SpawnFailed,
                 };
                 let mut effects = vec![refused(connector, error)];
@@ -947,12 +994,19 @@ impl Machine {
             // Status.
             (p @ Phase::Exited { .. }, Input::Status { ticket }) => {
                 let state = state_of(&p);
-                (Phase::Idle, vec![reply(ticket, Reply::Status { state })])
+                let kill_switch = self.kill_switch;
+                (
+                    Phase::Idle,
+                    vec![reply(ticket, Reply::Status { state, kill_switch })],
+                )
             }
             (p, Input::Status { ticket }) => {
                 let state = state_of(&p);
-                (p, vec![reply(ticket, Reply::Status { state })])
+                let kill_switch = self.kill_switch;
+                (p, vec![reply(ticket, Reply::Status { state, kill_switch })])
             }
+            // Taken by `handle` before the phase table (task 032).
+            (p, Input::KillSwitch(_) | Input::KillSwitchOff { .. }) => (p, Vec::new()),
 
             // Shutdown.
             (
@@ -1382,7 +1436,13 @@ mod tests {
     }
 
     fn status_reply(t: Ticket, state: TunnelState) -> Effect {
-        r(t, Reply::Status { state })
+        r(
+            t,
+            Reply::Status {
+                state,
+                kill_switch: crate::killswitch::KillSwitchStatus::Inactive,
+            },
+        )
     }
 
     fn connecting(t: Ticket) -> Effect {
@@ -2505,6 +2565,114 @@ mod tests {
         ];
         for (name, setup, want) in rows {
             assert_eq!(feed(&*setup), want, "{name}");
+        }
+    }
+
+    /// T11 (task 032): the kill-switch rows of the machine.
+    #[test]
+    fn kill_switch_rows() {
+        use crate::killswitch::KillSwitchStatus as K;
+        type Setup = fn(&mut Machine);
+        // StartFinished(KillSwitchFailed) → Refused, Idle, publish.
+        let mut m = Machine::new();
+        m.handle(connect(T1));
+        assert_eq!(
+            m.handle(Input::StartFinished(StartResult::KillSwitchFailed)),
+            vec![
+                r(
+                    T1,
+                    Reply::Refused {
+                        error: TunnelError::KillSwitchFailed
+                    }
+                ),
+                Effect::Publish(TunnelState::Idle {}),
+            ]
+        );
+        // a waiter of the failed start is refused NotConnected
+        let mut m = Machine::new();
+        m.handle(connect(T1));
+        m.handle(Input::Disconnect { ticket: T2 });
+        let fx = m.handle(Input::StartFinished(StartResult::KillSwitchFailed));
+        assert!(fx.contains(&r(
+            T1,
+            Reply::Refused {
+                error: TunnelError::KillSwitchFailed
+            }
+        )));
+        assert_eq!(m.status(), TunnelState::Idle {});
+
+        // Status carries the kill switch; each change publishes once, a repeat nothing.
+        let mut m = Machine::new();
+        assert_eq!(
+            m.handle(Input::Status { ticket: T1 }),
+            vec![r(
+                T1,
+                Reply::Status {
+                    state: TunnelState::Idle {},
+                    kill_switch: K::Inactive
+                }
+            )]
+        );
+        assert_eq!(m.handle(Input::KillSwitch(K::Inactive)), vec![]);
+        assert_eq!(
+            m.handle(Input::KillSwitch(K::Active)),
+            vec![Effect::PublishKillSwitch(K::Active)]
+        );
+        assert_eq!(m.handle(Input::KillSwitch(K::Active)), vec![]);
+        assert_eq!(
+            m.handle(Input::KillSwitch(K::Degraded)),
+            vec![Effect::PublishKillSwitch(K::Degraded)]
+        );
+        assert_eq!(
+            m.handle(Input::Status { ticket: T2 }),
+            vec![r(
+                T2,
+                Reply::Status {
+                    state: TunnelState::Idle {},
+                    kill_switch: K::Degraded
+                }
+            )]
+        );
+        assert_eq!(
+            m.handle(Input::KillSwitch(K::Active)),
+            vec![Effect::PublishKillSwitch(K::Active)]
+        );
+
+        // KillSwitchOff in each phase → ClearKillSwitch, phase unchanged.
+        let phases: [(&str, Setup); 5] = [
+            ("idle", |_| {}),
+            ("starting", |m| {
+                m.handle(connect(T1));
+            }),
+            ("running", |m| {
+                m.handle(connect(T1));
+                m.handle(started());
+            }),
+            ("stopping", |m| {
+                m.handle(connect(T1));
+                m.handle(started());
+                m.handle(Input::Disconnect { ticket: T2 });
+            }),
+            ("suspended", |m| {
+                m.handle(connect(T1));
+                m.handle(started());
+                m.handle(Input::Suspend { ticket: T2 });
+                m.handle(Input::ChildExited {
+                    kind: ExitKind::Code(0),
+                    at: 9,
+                });
+            }),
+        ];
+        for (name, setup) in phases {
+            let mut m = Machine::new();
+            setup(&mut m);
+            let before = m.clone();
+            assert_eq!(
+                m.handle(Input::KillSwitchOff { ticket: T3 }),
+                vec![Effect::ClearKillSwitch { ticket: T3 }],
+                "{name}"
+            );
+            assert_eq!(m, before, "{name}");
         }
     }
 }

@@ -1,8 +1,8 @@
 //! The interface counter reader (task 027): [`MacInterfaceTable`] implements
 //! `ocui_core::traffic::InterfaceTable` with one `getifaddrs` call.
 //!
-//! One of the three modules of the workspace that allow `unsafe` (ADR 0009; the others are
-//! `login_item`, ADR 0006, and `power`, ADR 0007): `getifaddrs` / `freeifaddrs` are C calls and
+//! One of the four modules of the workspace that allow `unsafe` (ADR 0009; the others are
+//! `login_item`, ADR 0006, `power`, ADR 0007, and `wifi`, ADR 0010): `getifaddrs` / `freeifaddrs` are C calls and
 //! the list they return is raw pointers. Each `unsafe` block makes one such call or one read
 //! through a pointer of that list. The list is freed by a drop guard on every path.
 //!

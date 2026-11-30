@@ -19,6 +19,11 @@ use tempfile::TempDir;
 /// Upper bound for any single wait in these tests (a safety net, not a timing assumption).
 pub const WAIT: Duration = Duration::from_secs(10);
 
+/// Upper bound for a Helper's `ready` line: `ocui_test_support::budget::TEST_WAIT`, since under
+/// `--test-killswitch-dir` the restore (one kill-switch operation of the `Test` config) runs
+/// before `ready` (a safety net, not a timing assumption).
+pub const READY_WAIT: Duration = ocui_test_support::budget::TEST_WAIT;
+
 /// The `--version` deadline, in seconds, of a Helper started by [`Helper::start_with_pins`]: 60 s,
 /// the same value as the unit tests' `NO_LOAD_DEADLINE`, so a fake slowed by a loaded host
 /// (coverage on) still answers in time. A blocking fake still ends in `VersionTimeout`; the 5 s
@@ -83,7 +88,7 @@ impl Helper {
             let _ = BufReader::new(stdout).read_line(&mut line);
             let _ = tx.send(line);
         });
-        let line = rx.recv_timeout(WAIT).unwrap_or_default();
+        let line = rx.recv_timeout(READY_WAIT).unwrap_or_default();
         let helper = Helper {
             child,
             dir,
@@ -307,7 +312,9 @@ pub fn profile_json() -> serde_json::Value {
         "auth_group": "Staff",
         "reconnect_timeout_secs": 60,
         "routing": {"mode": "server", "include": [], "extra": []},
-        "dns": {"mode": "server", "servers": [], "search_domains": []}
+        "dns": {"mode": "server", "servers": [], "search_domains": []},
+        "kill_switch": false,
+        "allow_lan": false
     })
 }
 

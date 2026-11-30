@@ -4,9 +4,9 @@
 //! by one JSON object, internally tagged by `type` (in a request, `type` is the first key), with
 //! unknown fields refused. A connection opens with [`Request::Hello`] carrying
 //! [`PROTOCOL_VERSION`]; the commands after it are `Ping`, `Connect`, `Disconnect`, `Status`,
-//! `Subscribe`, `ProbeFingerprint` (task 013), `Suspend` and `Kick` (task 014) and `ProvideOtp` (task 018) (closed list, [`KNOWN_REQUESTS`]). `Subscribe` turns the connection into a one-way
+//! `Subscribe`, `ProbeFingerprint` (task 013), `Suspend` and `Kick` (task 014), `ProvideOtp` (task 018) and `KillSwitchOff` (task 032) (closed list, [`KNOWN_REQUESTS`]). `Subscribe` turns the connection into a one-way
 //! stream of [`Reply::StateChanged`] events, the current state first, and of
-//! [`Reply::CookieIssued`] events (task 008) and of [`Reply::OtpRequested`] events (task 018); at most [`MAX_SUBSCRIBERS`]
+//! [`Reply::CookieIssued`] events (task 008), of [`Reply::OtpRequested`] events (task 018) and of [`Reply::KillSwitchChanged`] events (task 032); at most [`MAX_SUBSCRIBERS`]
 //! at once, and one more than [`SUBSCRIBER_QUEUE`] events behind is sent `Error { Lagged }`. A protocol refusal is a [`Reply::Error`] holding an
 //! [`IpcError`] code, after which the Helper closes the connection; a Tunnel refusal is a
 //! [`Reply::Refused`] holding a [`TunnelError`], and the connection stays open.

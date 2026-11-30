@@ -165,7 +165,7 @@ helper-install: ## Build the Helper (release) as you, then, with sudo, copy Home
 	@id=$$(bash packaging/bundle-id.sh) && \
 		sudo bash packaging/helper-install.sh install --bundle-id "$$id" --helper-bin "$(CURDIR)/target/release/helper"
 
-helper-uninstall: ## Boot out the Helper's LaunchDaemon and remove its binary, plist, openconnect and vpnc-script copies, vpnc-wrapper and socket directory with sudo (human-run, not part of check)
+helper-uninstall: ## Boot out the Helper's LaunchDaemon and remove its binary, plist, openconnect and vpnc-script copies, vpnc-wrapper and socket directory, then (once the Helper has exited) flush its pf anchor and remove the kill-switch state file, with sudo (human-run, not part of check)
 	@$(TOOLS) rust node
 	@id=$$(bash packaging/bundle-id.sh) && \
 		sudo bash packaging/helper-install.sh uninstall --bundle-id "$$id"

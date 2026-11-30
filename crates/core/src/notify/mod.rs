@@ -352,6 +352,7 @@ impl Watch {
             | Input::NetworkLost
             | Input::NetworkBack
             | Input::OtpCancelled
+            | Input::TrustedNetwork { .. }
             | Input::Outcome { .. } => {}
         }
     }

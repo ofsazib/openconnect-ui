@@ -12,9 +12,10 @@
 //! ([`password_prompt`], Unix), the one-time code dialog's ([`otp_prompt`], Unix), the Profile
 //! import parsers ([`import`]: `AnyConnect` XML and `openconnect` command lines; its file reader
 //! is Unix only), the Server fingerprint trust flow ([`trust_model`]), the app settings file
-//! ([`settings`]: the Default Profile and Connect on launch; its store on Unix), the
-//! connect-on-launch rule ([`launch`]), the traffic counters ([`traffic`]) and the session
-//! history ([`history`], Unix: it reads log dates). It depends on no OS
+//! ([`settings`]: the Default Profile, Connect on launch and the Trusted networks; its store on
+//! Unix), the connect-on-launch rule ([`launch`]), the Trusted network rule ([`trust`]), the
+//! traffic counters ([`traffic`]) and the session history ([`history`], Unix: it reads log
+//! dates). It depends on no OS
 //! crate and no async runtime, so its tests run on any Unix machine.
 
 #![forbid(unsafe_code)]
@@ -25,6 +26,7 @@ pub mod credentials;
 pub mod history;
 pub mod import;
 pub mod ipc;
+pub mod killswitch;
 pub mod launch;
 #[cfg(unix)]
 pub mod logging;
@@ -45,6 +47,7 @@ pub mod settings;
 pub mod settings_model;
 pub mod totp;
 pub mod traffic;
+pub mod trust;
 pub mod trust_model;
 pub mod tunnel;
 pub mod ui_model;

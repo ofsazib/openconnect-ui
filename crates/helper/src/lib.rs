@@ -3,11 +3,14 @@
 //! Listens on a Unix domain socket, checks each peer's UID and, in a team-id build, its code
 //! signature (task 030), and answers the fixed command set of
 //! `ocui_core::ipc` (`Hello`, then `Ping`, `Connect`, `Disconnect`, `Status`, `Subscribe`,
-//! `ProbeFingerprint`, `Suspend`, `Kick`). It spawns one program, the pinned openconnect copy:
-//! with `--version` inside [`verify`], and for `Connect` and `ProbeFingerprint` (task 013) with the
-//! argv of `ocui_core::openconnect::args::build`, after `verify` passes.
+//! `ProbeFingerprint`, `Suspend`, `Kick`, `ProvideOtp`, `KillSwitchOff`). It spawns three
+//! programs: the pinned openconnect copy (with `--version` inside [`verify`], and for `Connect`
+//! and `ProbeFingerprint` (task 013) with the argv of `ocui_core::openconnect::args`, after
+//! `verify` passes), `/sbin/pfctl` with a `PfCommand` argv, and `/usr/sbin/sysctl -n
+//! kern.bootsessionuuid` (task 032, [`killswitch`]).
 
 pub mod cli;
+pub mod killswitch;
 mod platform;
 pub mod server;
 pub mod tunnel;
@@ -131,7 +134,12 @@ fn start_with(
             cli.read_timeout(),
             signature.clone(),
         )
-        .map(|bound| bound.with_tunnel(tunnel_config(cli, euid)))
+        .map(|bound| {
+            bound.with_tunnel(
+                tunnel_config(cli, euid)
+                    .with_kill_switch(killswitch::spawn(&kill_switch_config(cli, euid))),
+            )
+        })
         .with_context(|| format!("cannot listen on {socket}"))
     };
     if let Some(socket) = &cli.socket {
@@ -167,6 +175,24 @@ fn tunnel_config(cli: &cli::Cli, euid: u32) -> tunnel::TunnelConfig {
         );
     }
     tunnel::TunnelConfig::production()
+}
+
+/// The kill switch's config (task 032): in a debug build `--test-killswitch-dir`'s directory
+/// with `euid` as the owner; else `Production` when `euid` is 0; else `Unavailable`.
+#[cfg_attr(
+    not(debug_assertions),
+    allow(unused_variables, reason = "cli is read only by the debug-build flag")
+)]
+fn kill_switch_config(cli: &cli::Cli, euid: u32) -> killswitch::KillSwitchConfig {
+    #[cfg(debug_assertions)]
+    if let Some(dir) = cli.test_killswitch_dir.clone() {
+        return killswitch::KillSwitchConfig::Test { dir, owner: euid };
+    }
+    if euid == 0 {
+        killswitch::KillSwitchConfig::Production
+    } else {
+        killswitch::KillSwitchConfig::Unavailable
+    }
 }
 
 /// The `--version` deadline of `--test-openconnect-dir`'s verify: `--test-version-deadline-secs`,
@@ -263,6 +289,33 @@ mod tests {
             }
         }
         n
+    }
+
+    /// T43 (task 032, D13): the kill switch is `Unavailable` for a non-root Helper without the
+    /// test flag, `Production` as root, `Test` with the flag.
+    #[test]
+    fn non_root_without_flag_has_no_kill_switch() {
+        let plain = cli::Cli::try_parse_from(["helper"]).unwrap();
+        assert_eq!(
+            kill_switch_config(&plain, 501),
+            killswitch::KillSwitchConfig::Unavailable
+        );
+        assert_eq!(
+            kill_switch_config(&plain, 0),
+            killswitch::KillSwitchConfig::Production
+        );
+        #[cfg(debug_assertions)]
+        {
+            let flagged =
+                cli::Cli::try_parse_from(["helper", "--test-killswitch-dir", "/tmp/k"]).unwrap();
+            assert_eq!(
+                kill_switch_config(&flagged, 501),
+                killswitch::KillSwitchConfig::Test {
+                    dir: PathBuf::from("/tmp/k"),
+                    owner: 501
+                }
+            );
+        }
     }
 
     /// T5 (task 005.01): `--test-openconnect-dir`'s verify uses the 5 s production deadline unless

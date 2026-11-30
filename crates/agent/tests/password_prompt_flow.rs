@@ -26,6 +26,9 @@ mod launcher;
 mod notifier;
 #[path = "support/recording.rs"]
 mod recording;
+#[path = "support/wifi.rs"]
+#[allow(dead_code, reason = "the support module is shared with trusted_flow")]
+mod wifi;
 
 use std::path::Path;
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -156,6 +159,9 @@ fn harness(initial: TunnelState) -> H {
         totp_clock: std::sync::Arc::new(agent::runtime::totp::SystemTotpClock),
         launcher: launcher::FakeLauncher::new(),
         sso_deadline: std::time::Duration::from_secs(300),
+        wifi: wifi::none(),
+        wifi_timeout: std::time::Duration::from_secs(2),
+        location: wifi::no_location(),
         history: agent::runtime::history_worker::HistoryDeps::none(),
     })
     .unwrap();

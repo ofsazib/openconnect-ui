@@ -8,11 +8,11 @@
 //!
 //! | state | messages that pass | every other message |
 //! | --- | --- | --- |
-//! | busy | `Worker`, `Active`, `CloseRequested`, `Answer(Cancel)`, `Answer(Discard)`, `SetOpenAtLogin(_)`, `OpenLoginItems`, `LoginItemDone(_)`, `SetConnectOnLaunch(_)`, `App(_)`, `Tab(_)`, `History(_)` | ignored |
-//! | read-only | `Select`, `CloseRequested`, `Answer(Cancel)`, `Answer(Discard)`, `Worker`, `Active`, `SetOpenAtLogin(_)`, `OpenLoginItems`, `LoginItemDone(_)`, `Import(Cancel)`, `SetConnectOnLaunch(_)`, `App(_)`, `Tab(_)`, `History(_)` | ignored |
-//! | a prompt is open | `Answer(_)`, `Worker`, `Active`, `LoginItemDone(_)`, `App(_)`, `History(Done(_))` | ignored |
-//! | the import sheet is open | `Import(_)`, `Worker`, `Active`, `LoginItemDone(_)`, `App(_)`, `History(Done(_))` | ignored |
-//! | the History confirm is open (task 027) | `History(ConfirmClear)`, `History(CancelClear)`, `History(Done(_))`, `Worker`, `Active`, `LoginItemDone(_)`, `App(_)` | ignored |
+//! | busy | `Worker`, `Active`, `CloseRequested`, `Answer(Cancel)`, `Answer(Discard)`, `SetOpenAtLogin(_)`, `OpenLoginItems`, `LoginItemDone(_)`, `SetConnectOnLaunch(_)`, `App(_)`, `Tab(_)`, `History(_)`, `Trusted(_)`, `Location(_)`, `CurrentSsid(_)` | ignored |
+//! | read-only | `Select`, `CloseRequested`, `Answer(Cancel)`, `Answer(Discard)`, `Worker`, `Active`, `SetOpenAtLogin(_)`, `OpenLoginItems`, `LoginItemDone(_)`, `Import(Cancel)`, `SetConnectOnLaunch(_)`, `App(_)`, `Tab(_)`, `History(_)`, `Trusted(_)`, `Location(_)`, `CurrentSsid(_)` | ignored |
+//! | a prompt is open | `Answer(_)`, `Worker`, `Active`, `LoginItemDone(_)`, `App(_)`, `History(Done(_))`, `Location(_)`, `CurrentSsid(_)` | ignored |
+//! | the import sheet is open | `Import(_)`, `Worker`, `Active`, `LoginItemDone(_)`, `App(_)`, `History(Done(_))`, `Location(_)`, `CurrentSsid(_)` | ignored |
+//! | the History confirm is open (task 027) | `History(ConfirmClear)`, `History(CancelClear)`, `History(Done(_))`, `Worker`, `Active`, `LoginItemDone(_)`, `App(_)`, `Location(_)`, `CurrentSsid(_)` | ignored |
 //!
 //! When more than one state holds, a message must pass every one of them (the intersection).
 //!
@@ -41,6 +41,15 @@
 //! writable and no app job is in flight; `App` carries the worker's [`AppSnapshot`].
 //! `MakeDefault` also needs the editor to be editable with a saved Profile selected that is not
 //! already the Default Profile.
+//!
+//! The Trusted networks section (task 023) is a [`TrustedSection`]: `Add`, `AddCurrent`,
+//! `Remove` and `SetDisconnect` become [`SettingsEffect::App`] jobs only while `settings.toml` is
+//! writable and no job of its own is in flight; `RequestLocation` is made only by `Add` to an
+//! empty list and by `AddCurrent`, each while the Location authorization is `NotDetermined` or
+//! not yet known; `ReadCurrentSsid` only by `AddCurrent`; `OpenPrivacySettings` only by the
+//! note's button. `Trusted(_)`, `Location(_)` and `CurrentSsid(_)` pass the busy and read-only
+//! filters (they touch no Profile); only `Location(_)` and `CurrentSsid(_)` pass while a prompt or
+//! the import sheet is open.
 
 pub mod form;
 pub mod general;
@@ -49,6 +58,7 @@ pub mod import;
 pub mod launch;
 pub mod password_buffer;
 pub mod text;
+pub mod trusted;
 
 #[cfg(test)]
 mod default_tests;
@@ -59,6 +69,8 @@ mod history_tests;
 #[cfg(test)]
 mod import_tests;
 #[cfg(test)]
+mod kill_switch_tests;
+#[cfg(test)]
 mod login_tests;
 #[cfg(test)]
 mod routing_tests;
@@ -66,6 +78,8 @@ mod routing_tests;
 mod tests;
 #[cfg(test)]
 mod totp_tests;
+#[cfg(test)]
+mod trusted_tests;
 
 use std::fmt;
 
@@ -92,6 +106,7 @@ pub use import::{
 };
 pub use launch::{AppJob, AppJobError, AppSeq, AppSnapshot, DefaultSection, LaunchView};
 pub use password_buffer::PasswordBuffer;
+pub use trusted::{CurrentSsid, CurrentSsidError, TrustedMsg, TrustedSection, TrustedView};
 
 use import::SheetOut;
 
@@ -446,6 +461,10 @@ pub enum SettingsMsg {
     /// `Remove` on a DNS list's row (task 026); an index past the list is ignored. A removal
     /// clears the inline errors (the rows after it move up).
     RemoveDnsEntry(DnsList, usize),
+    /// The `Kill switch` checkbox changed (task 032).
+    SetKillSwitch(bool),
+    /// The `Allow local network` checkbox changed (task 032); kept while the kill switch is off.
+    SetAllowLan(bool),
     /// `Save` (or Return in the form).
     Save,
     /// `Revert`.
@@ -474,6 +493,12 @@ pub enum SettingsMsg {
     SetConnectOnLaunch(bool),
     /// The Settings worker reported the app settings (task 022).
     App(Box<AppSnapshot>),
+    /// A message of the Trusted networks section (task 023).
+    Trusted(TrustedMsg),
+    /// The Location authorization the Agent reported (task 023).
+    Location(crate::trust::LocationAuth),
+    /// The answer to `ReadCurrentSsid` (task 023).
+    CurrentSsid(CurrentSsid),
     /// A tab was selected (task 027).
     Tab(SettingsTab),
     /// A message of the History tab (task 027).
@@ -494,6 +519,13 @@ pub enum SettingsEffect {
     LoginItem(LoginItemRequest),
     /// Send this app-settings job to the Settings worker (task 022).
     App(AppJob),
+    /// Ask for Location authorization on the main thread (task 023).
+    RequestLocation,
+    /// Read the current Wi-Fi name on a worker; the answer comes back as `CurrentSsid(_)`
+    /// (task 023).
+    ReadCurrentSsid,
+    /// Open Privacy & Security → Location Services (task 023).
+    OpenPrivacySettings,
     /// Send this request to the history worker (task 027).
     History(HistoryRequest),
 }
@@ -617,6 +649,8 @@ pub struct SettingsView {
     pub make_default: bool,
     /// The General section's Connect on launch (task 022).
     pub launch: LaunchView,
+    /// The Trusted networks section (task 023).
+    pub trusted: TrustedView,
     /// The Routing choice shown (task 025); the `Only these networks` list is drawn only for
     /// `Only`.
     pub routing_mode: RoutingMode,
@@ -631,6 +665,15 @@ pub struct SettingsView {
     pub add_dns_server: bool,
     /// `Add domain` under `Search domains` (task 026).
     pub add_search_domain: bool,
+    /// `Kill switch` shown checked (task 032).
+    pub kill_switch: bool,
+    /// `Allow local network` shown checked (task 032).
+    pub allow_lan: bool,
+    /// `Kill switch` enabled: the fields are enabled (task 032).
+    pub kill_switch_enabled: bool,
+    /// `Allow local network` enabled: the fields are enabled and `Kill switch` is checked
+    /// (task 032).
+    pub allow_lan_enabled: bool,
     /// The tab bar and the History tab (task 027).
     pub history: HistoryView,
 }
@@ -685,6 +728,7 @@ pub struct SettingsState {
     import: Option<ImportSheet>,
     login: LoginItemModel,
     defaults: DefaultSection,
+    trusted: TrustedSection,
     history: HistoryTab,
 }
 
@@ -738,6 +782,9 @@ const fn busy_passes(msg: &SettingsMsg) -> bool {
         | SettingsMsg::LoginItemDone(_)
         | SettingsMsg::SetConnectOnLaunch(_)
         | SettingsMsg::App(_)
+        | SettingsMsg::Trusted(_)
+        | SettingsMsg::Location(_)
+        | SettingsMsg::CurrentSsid(_)
         | SettingsMsg::Tab(_)
         | SettingsMsg::History(_) => true,
         SettingsMsg::OpenImport
@@ -759,6 +806,8 @@ const fn busy_passes(msg: &SettingsMsg) -> bool {
         | SettingsMsg::SetDnsMode(_)
         | SettingsMsg::AddDnsEntry(_)
         | SettingsMsg::RemoveDnsEntry(..)
+        | SettingsMsg::SetKillSwitch(_)
+        | SettingsMsg::SetAllowLan(_)
         | SettingsMsg::Save
         | SettingsMsg::Revert
         | SettingsMsg::Answer(PromptChoice::Save | PromptChoice::Confirm) => false,
@@ -779,6 +828,9 @@ const fn read_only_passes(msg: &SettingsMsg) -> bool {
         | SettingsMsg::LoginItemDone(_)
         | SettingsMsg::SetConnectOnLaunch(_)
         | SettingsMsg::App(_)
+        | SettingsMsg::Trusted(_)
+        | SettingsMsg::Location(_)
+        | SettingsMsg::CurrentSsid(_)
         | SettingsMsg::Tab(_)
         | SettingsMsg::History(_) => true,
         SettingsMsg::OpenImport
@@ -806,6 +858,8 @@ const fn read_only_passes(msg: &SettingsMsg) -> bool {
         | SettingsMsg::SetDnsMode(_)
         | SettingsMsg::AddDnsEntry(_)
         | SettingsMsg::RemoveDnsEntry(..)
+        | SettingsMsg::SetKillSwitch(_)
+        | SettingsMsg::SetAllowLan(_)
         | SettingsMsg::Save
         | SettingsMsg::Revert
         | SettingsMsg::Answer(PromptChoice::Save | PromptChoice::Confirm) => false,
@@ -820,7 +874,9 @@ const fn prompt_passes(msg: &SettingsMsg) -> bool {
         | SettingsMsg::Active(_)
         | SettingsMsg::LoginItemDone(_)
         | SettingsMsg::App(_)
-        | SettingsMsg::History(HistoryMsg::Done(_)) => true,
+        | SettingsMsg::History(HistoryMsg::Done(_))
+        | SettingsMsg::Location(_)
+        | SettingsMsg::CurrentSsid(_) => true,
         SettingsMsg::Tab(_)
         | SettingsMsg::History(
             HistoryMsg::ClearClicked | HistoryMsg::ConfirmClear | HistoryMsg::CancelClear,
@@ -828,6 +884,7 @@ const fn prompt_passes(msg: &SettingsMsg) -> bool {
         | SettingsMsg::OpenImport
         | SettingsMsg::MakeDefault
         | SettingsMsg::SetConnectOnLaunch(_)
+        | SettingsMsg::Trusted(_)
         | SettingsMsg::Import(_)
         | SettingsMsg::Select(_)
         | SettingsMsg::Add
@@ -845,6 +902,8 @@ const fn prompt_passes(msg: &SettingsMsg) -> bool {
         | SettingsMsg::SetDnsMode(_)
         | SettingsMsg::AddDnsEntry(_)
         | SettingsMsg::RemoveDnsEntry(..)
+        | SettingsMsg::SetKillSwitch(_)
+        | SettingsMsg::SetAllowLan(_)
         | SettingsMsg::Save
         | SettingsMsg::Revert
         | SettingsMsg::CloseRequested
@@ -861,10 +920,13 @@ const fn sheet_passes(msg: &SettingsMsg) -> bool {
         | SettingsMsg::Active(_)
         | SettingsMsg::LoginItemDone(_)
         | SettingsMsg::App(_)
-        | SettingsMsg::History(HistoryMsg::Done(_)) => true,
+        | SettingsMsg::History(HistoryMsg::Done(_))
+        | SettingsMsg::Location(_)
+        | SettingsMsg::CurrentSsid(_) => true,
         SettingsMsg::Tab(_)
         | SettingsMsg::MakeDefault
         | SettingsMsg::SetConnectOnLaunch(_)
+        | SettingsMsg::Trusted(_)
         | SettingsMsg::History(
             HistoryMsg::ClearClicked | HistoryMsg::ConfirmClear | HistoryMsg::CancelClear,
         )
@@ -887,6 +949,8 @@ const fn sheet_passes(msg: &SettingsMsg) -> bool {
         | SettingsMsg::SetDnsMode(_)
         | SettingsMsg::AddDnsEntry(_)
         | SettingsMsg::RemoveDnsEntry(..)
+        | SettingsMsg::SetKillSwitch(_)
+        | SettingsMsg::SetAllowLan(_)
         | SettingsMsg::Save
         | SettingsMsg::Revert
         | SettingsMsg::CloseRequested
@@ -903,10 +967,13 @@ const fn confirm_passes(msg: &SettingsMsg) -> bool {
         | SettingsMsg::Worker(_)
         | SettingsMsg::Active(_)
         | SettingsMsg::LoginItemDone(_)
-        | SettingsMsg::App(_) => true,
+        | SettingsMsg::App(_)
+        | SettingsMsg::Location(_)
+        | SettingsMsg::CurrentSsid(_) => true,
         SettingsMsg::History(HistoryMsg::ClearClicked)
         | SettingsMsg::MakeDefault
         | SettingsMsg::SetConnectOnLaunch(_)
+        | SettingsMsg::Trusted(_)
         | SettingsMsg::Tab(_)
         | SettingsMsg::OpenImport
         | SettingsMsg::Import(_)
@@ -928,6 +995,8 @@ const fn confirm_passes(msg: &SettingsMsg) -> bool {
         | SettingsMsg::SetDnsMode(_)
         | SettingsMsg::AddDnsEntry(_)
         | SettingsMsg::RemoveDnsEntry(..)
+        | SettingsMsg::SetKillSwitch(_)
+        | SettingsMsg::SetAllowLan(_)
         | SettingsMsg::Save
         | SettingsMsg::Revert
         | SettingsMsg::CloseRequested
@@ -959,6 +1028,7 @@ impl SettingsState {
             import: None,
             login,
             defaults: DefaultSection::default(),
+            trusted: TrustedSection::default(),
             history: HistoryTab::new(),
         };
         state.set_list(profiles);
@@ -1116,7 +1186,22 @@ impl SettingsState {
     fn on_lists(&mut self, msg: &SettingsMsg) -> Vec<SettingsEffect> {
         self.on_routing(msg);
         self.on_dns(msg);
+        self.on_kill_switch(msg);
         Vec::new()
+    }
+
+    /// The kill-switch checkboxes (task 032): `SetKillSwitch` and `SetAllowLan` while the fields
+    /// are enabled. Every other message does nothing.
+    fn on_kill_switch(&mut self, msg: &SettingsMsg) {
+        match *msg {
+            SettingsMsg::SetKillSwitch(on) if self.fields_enabled() => {
+                self.form.fields.kill_switch = on;
+            }
+            SettingsMsg::SetAllowLan(on) if self.fields_enabled() => {
+                self.form.fields.allow_lan = on;
+            }
+            _ => {}
+        }
     }
 
     /// The DNS section's messages (task 026): `SetDnsMode` while the fields are enabled;
@@ -1253,14 +1338,31 @@ impl SettingsState {
         }
     }
 
+    /// `true` when a filter of the module docs' table refuses `msg` (the intersection).
+    fn filtered(&self, msg: &SettingsMsg) -> bool {
+        (self.busy && !busy_passes(msg))
+            || (self.read_only.is_some() && !read_only_passes(msg))
+            || (self.prompt.is_some() && !prompt_passes(msg))
+            || (self.import.is_some() && !sheet_passes(msg))
+            || (self.history.confirm_open() && !confirm_passes(msg))
+    }
+
+    /// The close button: the Unsaved prompt while the form is dirty, else `CloseWindow`.
+    fn on_close_requested(&mut self) -> Vec<SettingsEffect> {
+        if self.is_dirty() {
+            self.prompt = Some(Prompt::Unsaved {
+                then: After::Close,
+                can_save: self.can_save(),
+            });
+            Vec::new()
+        } else {
+            vec![SettingsEffect::CloseWindow]
+        }
+    }
+
     /// Applies `msg` (filtered by the module's allow-lists) and returns the effects.
     pub fn update(&mut self, msg: SettingsMsg) -> Vec<SettingsEffect> {
-        if (self.busy && !busy_passes(&msg))
-            || (self.read_only.is_some() && !read_only_passes(&msg))
-            || (self.prompt.is_some() && !prompt_passes(&msg))
-            || (self.import.is_some() && !sheet_passes(&msg))
-            || (self.history.confirm_open() && !confirm_passes(&msg))
-        {
+        if self.filtered(&msg) {
             return Vec::new();
         }
         match msg {
@@ -1307,7 +1409,9 @@ impl SettingsState {
             | SettingsMsg::RemoveNetwork(..)
             | SettingsMsg::SetDnsMode(_)
             | SettingsMsg::AddDnsEntry(_)
-            | SettingsMsg::RemoveDnsEntry(..)) => self.on_lists(&m),
+            | SettingsMsg::RemoveDnsEntry(..)
+            | SettingsMsg::SetKillSwitch(_)
+            | SettingsMsg::SetAllowLan(_)) => self.on_lists(&m),
             SettingsMsg::Save => {
                 if self.fields_enabled() && self.is_dirty() {
                     self.save(None)
@@ -1321,17 +1425,7 @@ impl SettingsState {
                 }
                 Vec::new()
             }
-            SettingsMsg::CloseRequested => {
-                if self.is_dirty() {
-                    self.prompt = Some(Prompt::Unsaved {
-                        then: After::Close,
-                        can_save: self.can_save(),
-                    });
-                    Vec::new()
-                } else {
-                    vec![SettingsEffect::CloseWindow]
-                }
-            }
+            SettingsMsg::CloseRequested => self.on_close_requested(),
             SettingsMsg::Answer(choice) => self.on_answer(choice),
             SettingsMsg::Worker(result) => self.on_result(result),
             SettingsMsg::Active(active) => {
@@ -1353,6 +1447,22 @@ impl SettingsState {
             }
             SettingsMsg::Import(msg) => self.on_import(msg),
             m @ (SettingsMsg::Tab(_) | SettingsMsg::History(_)) => self.on_history(m),
+            m @ (SettingsMsg::Trusted(_)
+            | SettingsMsg::Location(_)
+            | SettingsMsg::CurrentSsid(_)) => self.on_trusted(m),
+        }
+    }
+
+    /// The Trusted networks messages (task 023); every other message → no effect.
+    fn on_trusted(&mut self, msg: SettingsMsg) -> Vec<SettingsEffect> {
+        match msg {
+            SettingsMsg::Trusted(msg) => self.trusted.update(msg),
+            SettingsMsg::Location(auth) => {
+                self.trusted.on_location(auth);
+                Vec::new()
+            }
+            SettingsMsg::CurrentSsid(current) => self.trusted.on_current(current),
+            _ => Vec::new(),
         }
     }
 
@@ -1377,6 +1487,7 @@ impl SettingsState {
                 app_effect(self.defaults.on_set(on, &self.profiles))
             }
             SettingsMsg::App(snapshot) => {
+                self.trusted.on_snapshot((*snapshot).clone());
                 self.defaults.on_snapshot(*snapshot);
                 Vec::new()
             }
@@ -1965,12 +2076,17 @@ impl SettingsState {
             general: self.login.view(),
             make_default: editable && self.defaults.can_make_default(existing, &self.profiles),
             launch: self.defaults.view(&self.profiles),
+            trusted: self.trusted.view(),
             routing_mode: self.form.fields.routing_mode,
             add_include: self.add_network_enabled(RouteList::Include),
             add_extra: self.add_network_enabled(RouteList::Extra),
             dns_mode: self.form.fields.dns_mode,
             add_dns_server: self.add_dns_enabled(DnsList::Servers),
             add_search_domain: self.add_dns_enabled(DnsList::SearchDomains),
+            kill_switch: self.form.fields.kill_switch,
+            allow_lan: self.form.fields.allow_lan,
+            kill_switch_enabled: self.fields_enabled(),
+            allow_lan_enabled: self.fields_enabled() && self.form.fields.kill_switch,
             history: self.history.view(&self.profiles),
         }
     }

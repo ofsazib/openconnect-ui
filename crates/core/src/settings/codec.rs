@@ -1,23 +1,32 @@
 //! The `settings.toml` codec.
 //!
 //! Reading parses the text into toml's spanned table (`toml::de::DeTable`) and walks it against
-//! the closed key list [`SETTINGS_KEYS`](super::SETTINGS_KEYS): `schema_version` (integer 1),
-//! `default_profile` (a canonical v4 Profile id string), `connect_on_launch` (bool). Any other
-//! key → [`SettingsLoadError::UnknownKey`]; a value of another TOML type →
-//! [`SettingsLoadError::WrongType`]. A file with no keys (empty, or comments only) is the
-//! defaults. `connect_on_launch = true` without `default_profile` is read as off. Errors hold
-//! no value from the file (toml's own messages are dropped, since they quote the source).
+//! the closed key list [`SETTINGS_KEYS`](super::SETTINGS_KEYS): `schema_version` (integer 1 or
+//! 2), `default_profile` (a canonical v4 Profile id string), `connect_on_launch` (bool),
+//! `trusted_ssids` (an array of strings, task 023) and `disconnect_on_trusted` (bool, task 023).
+//! A version 1 file may hold only the first three keys ([`V1_KEYS`](super::V1_KEYS)); it is read
+//! as version 2 with no trusted networks and `disconnect_on_trusted = false`, and written as
+//! version 2 at the next save. Any other key, or a version 2 key in a version 1 file →
+//! [`SettingsLoadError::UnknownKey`]; a value of another TOML type (or a non-string element of
+//! `trusted_ssids`) → [`SettingsLoadError::WrongType`]; an element that fails `Ssid::parse`, a
+//! duplicate or a 51st element → [`SettingsLoadError::InvalidTrustedSsid`] with its index and
+//! kind. A missing key is its default (no Default Profile, off, no trusted networks, off). A
+//! file with no keys (empty, or comments only) is the defaults. `connect_on_launch = true`
+//! without `default_profile` is read as off. Errors hold no value from the file (toml's own
+//! messages are dropped, since they quote the source).
 //!
-//! Writing builds the text from the two values: `schema_version = 1`, `default_profile` (only
-//! when set) and `connect_on_launch` (always).
+//! Writing builds the text from the settings: `schema_version = 2`, `default_profile` (only
+//! when set), `connect_on_launch`, `trusted_ssids` (always; each name escaped by toml through
+//! `trust::toml_string`) and `disconnect_on_trusted`.
 
 use std::fmt::Write as _;
 
 use toml::de::DeTable;
 
-use super::{AppSettings, MAX_FILE_BYTES, SCHEMA_VERSION};
+use super::{AppSettings, MAX_FILE_BYTES, SCHEMA_VERSION, V1_KEYS};
 use crate::profile::ProfileId;
 use crate::profile::codec::{Int, entries, integer, safe_key};
+use crate::trust::{Ssid, SsidError, TrustedList, toml_string};
 
 /// A key of `settings.toml` (closed list).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -28,6 +37,10 @@ pub enum SettingsKey {
     DefaultProfile,
     /// `connect_on_launch`.
     ConnectOnLaunch,
+    /// `trusted_ssids` (task 023).
+    TrustedSsids,
+    /// `disconnect_on_trusted` (task 023).
+    DisconnectOnTrusted,
 }
 
 impl SettingsKey {
@@ -38,6 +51,8 @@ impl SettingsKey {
             Self::SchemaVersion => "schema_version",
             Self::DefaultProfile => "default_profile",
             Self::ConnectOnLaunch => "connect_on_launch",
+            Self::TrustedSsids => "trusted_ssids",
+            Self::DisconnectOnTrusted => "disconnect_on_trusted",
         }
     }
 
@@ -93,6 +108,14 @@ pub enum SettingsLoadError {
     /// `default_profile` is not a canonical v4 Profile id.
     #[error("settings.toml: field `default_profile`: not a Profile id")]
     InvalidProfileId,
+    /// An element of `trusted_ssids` was refused (task 023); holds no name.
+    #[error("settings.toml: field `trusted_ssids`: entry {index}: {error}")]
+    InvalidTrustedSsid {
+        /// The element's index (0-based).
+        index: usize,
+        /// Why.
+        error: SsidError,
+    },
 }
 
 fn key_text(key: Option<&str>) -> String {
@@ -117,6 +140,9 @@ pub fn decode(bytes: &[u8]) -> Result<AppSettings, SettingsLoadError> {
     let mut version = None;
     let mut default = None;
     let mut on = false;
+    let mut trusted = TrustedList::default();
+    let mut disconnect = false;
+    let mut v2_key = None;
     for (key, value) in entries(doc) {
         let name: &str = key.get_ref().as_ref();
         let Some(k) = SettingsKey::of(name) else {
@@ -124,6 +150,9 @@ pub fn decode(bytes: &[u8]) -> Result<AppSettings, SettingsLoadError> {
                 key: safe_key(name),
             });
         };
+        if !V1_KEYS.contains(&k) && v2_key.is_none() {
+            v2_key = Some(k);
+        }
         let wrong = SettingsLoadError::WrongType { key: k };
         match k {
             SettingsKey::SchemaVersion => {
@@ -139,15 +168,54 @@ pub fn decode(bytes: &[u8]) -> Result<AppSettings, SettingsLoadError> {
                     Some(ProfileId::parse(s).map_err(|_| SettingsLoadError::InvalidProfileId)?);
             }
             SettingsKey::ConnectOnLaunch => on = value.get_ref().as_bool().ok_or(wrong)?,
+            SettingsKey::TrustedSsids => trusted = trusted_list(value.get_ref())?,
+            SettingsKey::DisconnectOnTrusted => {
+                disconnect = value.get_ref().as_bool().ok_or(wrong)?;
+            }
         }
     }
     match version {
         None => Err(SettingsLoadError::MissingSchemaVersion),
-        Some(Some(SCHEMA_VERSION)) => {
-            Ok(default.map_or_else(AppSettings::default, |id| AppSettings::new(id, on)))
-        }
+        Some(Some(1)) => match v2_key {
+            Some(k) => Err(SettingsLoadError::UnknownKey {
+                key: Some(k.as_str().to_owned()),
+            }),
+            None => Ok(base(default, on)),
+        },
+        Some(Some(SCHEMA_VERSION)) => Ok(base(default, on)
+            .with_trusted(trusted)
+            .with_disconnect_on_trusted(disconnect)),
         Some(_) => Err(SettingsLoadError::UnsupportedSchemaVersion),
     }
+}
+
+fn base(default: Option<ProfileId>, on: bool) -> AppSettings {
+    default.map_or_else(AppSettings::default, |id| AppSettings::new(id, on))
+}
+
+/// `trusted_ssids`: an array of strings, each a valid name, at most 50, unique.
+fn trusted_list(value: &toml::de::DeValue<'_>) -> Result<TrustedList, SettingsLoadError> {
+    let wrong = SettingsLoadError::WrongType {
+        key: SettingsKey::TrustedSsids,
+    };
+    let toml::de::DeValue::Array(items) = value else {
+        return Err(wrong);
+    };
+    let mut names: Vec<Ssid> = Vec::new();
+    for (index, item) in items.iter().enumerate() {
+        let text = item.get_ref().as_str().ok_or_else(|| wrong.clone())?;
+        let invalid = |error| SettingsLoadError::InvalidTrustedSsid { index, error };
+        let ssid = Ssid::parse(text).map_err(invalid)?;
+        if names.contains(&ssid) {
+            return Err(invalid(SsidError::Duplicate));
+        }
+        if names.len() >= crate::trust::MAX_TRUSTED {
+            return Err(invalid(SsidError::TooMany));
+        }
+        names.push(ssid);
+    }
+    TrustedList::new(names)
+        .map_err(|error| SettingsLoadError::InvalidTrustedSsid { index: 0, error })
 }
 
 /// Writes `settings` as `settings.toml` text (see the module docs).
@@ -158,6 +226,13 @@ pub fn encode(settings: &AppSettings) -> String {
         let _ = writeln!(out, "default_profile = \"{id}\"");
     }
     let _ = writeln!(out, "connect_on_launch = {}", settings.connect_on_launch());
+    let names: Vec<String> = settings.trusted().iter().map(toml_string).collect();
+    let _ = writeln!(out, "trusted_ssids = [{}]", names.join(", "));
+    let _ = writeln!(
+        out,
+        "disconnect_on_trusted = {}",
+        settings.disconnect_on_trusted()
+    );
     out
 }
 

@@ -45,7 +45,7 @@ fn call(s: &mut std::os::unix::net::UnixStream, body: &str) -> Option<Reply> {
 
 fn status(s: &mut std::os::unix::net::UnixStream) -> TunnelState {
     match call(s, r#"{"type":"Status"}"#) {
-        Some(Reply::Status { state }) => state,
+        Some(Reply::Status { state, .. }) => state,
         other => panic!("not a status: {other:?}"),
     }
 }
@@ -526,6 +526,8 @@ fn connect_frame_at_64k_is_accepted() {
         "server_fingerprint": format!("pin-sha256:{}A=", &"abcdefghij".repeat(5)[..42]),
         "routing": {"mode": "server", "include": [], "extra": []},
         "dns": {"mode": "server", "servers": [], "search_domains": []},
+        "kill_switch": false,
+        "allow_lan": false,
     });
     let mut body = connect_with(&profile, &json!({ "Password": "p".repeat(1024) })).into_bytes();
     assert!(body.len() < max);

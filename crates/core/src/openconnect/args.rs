@@ -22,10 +22,17 @@
 //! `--script=` is the constant [`VPNC_WRAPPER`] and nothing else (task 025): the wrapper reads the
 //! Profile's routing and DNS (task 026) from the `OCUI_*` environment the Helper sets, then runs
 //! the pinned vpnc-script; no Profile field reaches that token.
+//!
+//! [`build_with_resolve`] (task 032, kill switch) adds one token before `--script=`:
+//! `--resolve=<host>:<address>`, only when the server URL's host is a DNS name and an address
+//! is given (the first gateway the kill switch passes; DNS is blocked while it is on). The host
+//! is the validated server-URL host and the address a typed `IpAddr`.
 
 use std::ffi::OsString;
+use std::net::IpAddr;
 
 use super::paths::VPNC_WRAPPER;
+use crate::killswitch::ArmHost;
 use crate::profile::ProfileFields;
 
 /// Which secret openconnect reads on stdin. Carries no value: the secret itself never passes
@@ -64,6 +71,7 @@ enum Flag {
     NonInter,
     ServerCert,
     ReconnectTimeout,
+    Resolve,
     Script,
 }
 
@@ -79,6 +87,7 @@ impl Flag {
             Self::NonInter => "--non-inter",
             Self::ServerCert => "--servercert",
             Self::ReconnectTimeout => "--reconnect-timeout",
+            Self::Resolve => "--resolve",
             Self::Script => "--script",
         }
     }
@@ -100,6 +109,17 @@ fn bare(flag: Flag) -> OsString {
 /// See the module docs for the closed token list and its order.
 #[must_use]
 pub fn build(profile: &ProfileFields, auth: AuthInput) -> Vec<OsString> {
+    build_with_resolve(profile, auth, None)
+}
+
+/// [`build`] plus `--resolve=<host>:<resolve>` before `--script=` when `resolve` is given and
+/// the server host is a DNS name (task 032); otherwise exactly [`build`]'s argv.
+#[must_use]
+pub fn build_with_resolve(
+    profile: &ProfileFields,
+    auth: AuthInput,
+    resolve: Option<IpAddr>,
+) -> Vec<OsString> {
     let mut argv = vec![
         valued(Flag::Protocol, profile.protocol().as_str()),
         valued(Flag::User, profile.username().as_str()),
@@ -127,6 +147,9 @@ pub fn build(profile: &ProfileFields, auth: AuthInput) -> Vec<OsString> {
     }
     if let Some(t) = profile.options().reconnect_timeout_secs {
         argv.push(valued(Flag::ReconnectTimeout, &t.secs().to_string()));
+    }
+    if let (Some(ip), (ArmHost::Name(host), _)) = (resolve, profile.server_url().endpoint()) {
+        argv.push(valued(Flag::Resolve, &format!("{host}:{ip}")));
     }
     argv.push(valued(Flag::Script, VPNC_WRAPPER));
     argv.push(OsString::from("--"));
@@ -181,6 +204,8 @@ mod tests {
             auth: None,
             routing: crate::profile::RoutingInput::default(),
             dns: crate::profile::DnsInput::default(),
+            allow_lan: false,
+            kill_switch: false,
         })
         .unwrap()
     }
@@ -498,6 +523,48 @@ mod tests {
         assert_eq!(
             crate::openconnect::OutputMode::of(AuthInput::None),
             crate::openconnect::OutputMode::Plain
+        );
+    }
+
+    /// T31 (task 032): `--resolve` only for a DNS-name host with an address.
+    #[test]
+    fn resolve_flag_rows() {
+        let fields = |url: &str| {
+            ProfileFields::parse(&ProfileInput {
+                name: "Work".into(),
+                server_url: url.into(),
+                username: "u".into(),
+                ..ProfileInput::default()
+            })
+            .unwrap()
+        };
+        let dns = fields("vpn.example.com:8443");
+        let v4: IpAddr = "203.0.113.7".parse().unwrap();
+        let v6: IpAddr = "2001:db8::7".parse().unwrap();
+        let with = build_with_resolve(&dns, AuthInput::Password, Some(v4));
+        let script = with
+            .iter()
+            .position(|t| t.to_str().unwrap().starts_with("--script="))
+            .unwrap();
+        assert_eq!(with[script - 1], "--resolve=vpn.example.com:203.0.113.7");
+        assert_eq!(with.len(), build(&dns, AuthInput::Password).len() + 1);
+        let with6 = build_with_resolve(&dns, AuthInput::Cookie, Some(v6));
+        assert!(
+            with6
+                .iter()
+                .any(|t| t == "--resolve=vpn.example.com:2001:db8::7")
+        );
+        for ip_host in ["203.0.113.9", "[2001:db8::9]"] {
+            let f = fields(ip_host);
+            assert_eq!(
+                build_with_resolve(&f, AuthInput::Password, Some(v4)),
+                build(&f, AuthInput::Password),
+                "{ip_host}"
+            );
+        }
+        assert_eq!(
+            build_with_resolve(&dns, AuthInput::Password, None),
+            build(&dns, AuthInput::Password)
         );
     }
 }

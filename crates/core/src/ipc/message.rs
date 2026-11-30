@@ -19,10 +19,11 @@ use super::secret::Secret;
 use super::tunnel::{ProbeFailure, SuspendHow, Teardown, TunnelError, TunnelState};
 use super::wire::ProfileWire;
 use crate::credentials::SessionCookie;
+use crate::killswitch::KillSwitchStatus;
 use crate::profile::{Fingerprint, ProfileId};
 
 /// The `type` names of [`Request`], used to tell an unknown command from a malformed frame.
-pub const KNOWN_REQUESTS: [&str; 10] = [
+pub const KNOWN_REQUESTS: [&str; 11] = [
     "Hello",
     "Ping",
     "Connect",
@@ -33,6 +34,7 @@ pub const KNOWN_REQUESTS: [&str; 10] = [
     "Suspend",
     "Kick",
     "ProvideOtp",
+    "KillSwitchOff",
 ];
 
 /// A message from the Agent to the Helper. `Serialize` writes `type` first; decoding is
@@ -78,6 +80,9 @@ pub enum Request {
         /// The code openconnect reads on stdin.
         code: OtpCode,
     },
+    /// The kill switch's escape hatch (task 032): flush the pf anchor, release the Helper's pf
+    /// token and delete the state file. Has no fields.
+    KillSwitchOff {},
 }
 
 /// A message from the Helper to the Agent.
@@ -108,6 +113,8 @@ pub enum Reply {
     Status {
         /// The Tunnel's state.
         state: TunnelState,
+        /// The kill switch (task 032).
+        kill_switch: KillSwitchStatus,
     },
     /// An event of a `Subscribe` stream: the current state (first), then each change.
     StateChanged {
@@ -148,6 +155,14 @@ pub enum Reply {
         profile_id: ProfileId,
         /// The prompt's label.
         label: OtpLabel,
+    },
+    /// Answers a `KillSwitchOff` (task 032): the anchor is flushed and the state file gone.
+    KillSwitchCleared {},
+    /// An event of a `Subscribe` stream (task 032): the kill switch, right after the first
+    /// `StateChanged` and on each change.
+    KillSwitchChanged {
+        /// The kill switch.
+        kill_switch: KillSwitchStatus,
     },
     /// Refuses a Tunnel command; the connection stays open.
     Refused {
@@ -244,6 +259,7 @@ enum Kind {
     Suspend,
     Kick,
     ProvideOtp,
+    KillSwitchOff,
 }
 
 impl Kind {
@@ -259,6 +275,7 @@ impl Kind {
             "Suspend" => Some(Self::Suspend),
             "Kick" => Some(Self::Kick),
             "ProvideOtp" => Some(Self::ProvideOtp),
+            "KillSwitchOff" => Some(Self::KillSwitchOff),
             _ => None,
         }
     }
@@ -404,6 +421,10 @@ impl<'de> Visitor<'de> for RequestSeed {
                 let ProvideOtpBody { code } = ProvideOtpBody::deserialize(body)?;
                 Request::ProvideOtp { code }
             }
+            Kind::KillSwitchOff => {
+                EmptyBody::deserialize(body)?;
+                Request::KillSwitchOff {}
+            }
         }))
     }
 }
@@ -510,7 +531,7 @@ mod tests {
     /// shapes of the new requests and replies.
     #[test]
     fn suspend_and_kick_refuse_every_extra_field() {
-        assert_eq!(KNOWN_REQUESTS.len(), 10);
+        assert_eq!(KNOWN_REQUESTS.len(), 11);
         assert_eq!(
             decode_request(br#"{"type":"Suspend"}"#),
             Ok(Request::Suspend {})
@@ -806,7 +827,7 @@ mod tests {
                 "{name}"
             );
         }
-        assert_eq!(KNOWN_REQUESTS.len(), 10);
+        assert_eq!(KNOWN_REQUESTS.len(), 11);
         assert!(KNOWN_REQUESTS.contains(&"ProbeFingerprint"));
         // The encoded request has exactly the keys `type` and `profile`.
         let frame = encode(&test_fixtures::probe_request()).unwrap();
@@ -1019,7 +1040,7 @@ mod tests {
     fn connect_refused_shapes() {
         assert!(decode_str(&with_profile("name", json!("ok"))).is_ok());
         let single = format!(
-            r#"{{"type":"Connect","profile":{{"id":"{ID}","name":"W","server_url":"h","protocol":"anyconnect","username":"alice","routing":{{"mode":"server","include":[],"extra":[]}},"dns":{{"mode":"server","servers":[],"search_domains":[]}}}},"secret":{{"Password":"pw"}}}}"#
+            r#"{{"type":"Connect","profile":{{"id":"{ID}","name":"W","server_url":"h","protocol":"anyconnect","username":"alice","routing":{{"mode":"server","include":[],"extra":[]}},"dns":{{"mode":"server","servers":[],"search_domains":[]}},"kill_switch":false,"allow_lan":false}},"secret":{{"Password":"pw"}}}}"#
         );
         assert!(
             decode_str(&single).is_ok(),
@@ -1322,8 +1343,8 @@ mod tests {
         }
     }
 
-    /// T18 (task 026, AC4): the DNS override adds no command: the command set is exactly the ten
-    /// names it held before (task 018), none about DNS.
+    /// T18 (task 026, AC4) and T12 (task 032): the command set is exactly these eleven names
+    /// (task 032 added `KillSwitchOff`), none about DNS.
     #[test]
     fn command_set_is_unchanged() {
         assert_eq!(
@@ -1339,6 +1360,7 @@ mod tests {
                 "Suspend",
                 "Kick",
                 "ProvideOtp",
+                "KillSwitchOff",
             ]
         );
         assert!(
@@ -1471,7 +1493,7 @@ mod tests {
         assert_eq!(
             connect,
             format!(
-                r#"{{"type":"Connect","profile":{{"id":"{ID}","name":"Work","server_url":"https://vpn.example.com","protocol":"anyconnect","username":"alice","auth_group":"Staff","reconnect_timeout_secs":60,"server_fingerprint":null,"routing":{{"mode":"server","include":[],"extra":[]}},"dns":{{"mode":"server","servers":[],"search_domains":[]}}}},"secret":{{"Password":"pw"}}}}"#
+                r#"{{"type":"Connect","profile":{{"id":"{ID}","name":"Work","server_url":"https://vpn.example.com","protocol":"anyconnect","username":"alice","auth_group":"Staff","reconnect_timeout_secs":60,"server_fingerprint":null,"routing":{{"mode":"server","include":[],"extra":[]}},"dns":{{"mode":"server","servers":[],"search_domains":[]}},"kill_switch":false,"allow_lan":false}},"secret":{{"Password":"pw"}}}}"#
             )
         );
         let cases: Vec<(Vec<u8>, String)> = vec![
@@ -1511,17 +1533,19 @@ mod tests {
             (
                 encode(&Reply::Status {
                     state: TunnelState::Idle {},
+                    kill_switch: crate::killswitch::KillSwitchStatus::Inactive,
                 })
                 .unwrap(),
-                r#"{"type":"Status","state":{"kind":"Idle"}}"#.into(),
+                r#"{"type":"Status","state":{"kind":"Idle"},"kill_switch":"Inactive"}"#.into(),
             ),
             (
                 encode(&Reply::Status {
                     state: TunnelState::Connecting { profile_id: id },
+                    kill_switch: crate::killswitch::KillSwitchStatus::Inactive,
                 })
                 .unwrap(),
                 format!(
-                    r#"{{"type":"Status","state":{{"kind":"Connecting","profile_id":"{ID}"}}}}"#
+                    r#"{{"type":"Status","state":{{"kind":"Connecting","profile_id":"{ID}"}},"kill_switch":"Inactive"}}"#
                 ),
             ),
             (
@@ -1534,10 +1558,11 @@ mod tests {
                         at: 1_700_000_000,
                         was_connected: true,
                     },
+                    kill_switch: crate::killswitch::KillSwitchStatus::Inactive,
                 })
                 .unwrap(),
                 format!(
-                    r#"{{"type":"Status","state":{{"kind":"Exited","profile_id":"{ID}","reason":{{"Exited":{{"code_or_signal":{{"Code":2}}}}}},"at":1700000000,"was_connected":true}}}}"#
+                    r#"{{"type":"Status","state":{{"kind":"Exited","profile_id":"{ID}","reason":{{"Exited":{{"code_or_signal":{{"Code":2}}}}}},"at":1700000000,"was_connected":true}},"kill_switch":"Inactive"}}"#
                 ),
             ),
             (
@@ -1550,10 +1575,11 @@ mod tests {
                         at: 1_700_000_000,
                         was_connected: true,
                     },
+                    kill_switch: crate::killswitch::KillSwitchStatus::Inactive,
                 })
                 .unwrap(),
                 format!(
-                    r#"{{"type":"Status","state":{{"kind":"Exited","profile_id":"{ID}","reason":{{"Exited":{{"code_or_signal":{{"Signal":11}}}}}},"at":1700000000,"was_connected":true}}}}"#
+                    r#"{{"type":"Status","state":{{"kind":"Exited","profile_id":"{ID}","reason":{{"Exited":{{"code_or_signal":{{"Signal":11}}}}}},"at":1700000000,"was_connected":true}},"kill_switch":"Inactive"}}"#
                 ),
             ),
             (
@@ -1566,10 +1592,11 @@ mod tests {
                         at: 1_700_000_000,
                         was_connected: true,
                     },
+                    kill_switch: crate::killswitch::KillSwitchStatus::Inactive,
                 })
                 .unwrap(),
                 format!(
-                    r#"{{"type":"Status","state":{{"kind":"Exited","profile_id":"{ID}","reason":{{"Exited":{{"code_or_signal":"Other"}}}},"at":1700000000,"was_connected":true}}}}"#
+                    r#"{{"type":"Status","state":{{"kind":"Exited","profile_id":"{ID}","reason":{{"Exited":{{"code_or_signal":"Other"}}}},"at":1700000000,"was_connected":true}},"kill_switch":"Inactive"}}"#
                 ),
             ),
             (
@@ -1618,8 +1645,10 @@ mod tests {
         for extra in [
             format!(r#"{{"type":"Connecting","profile_id":"{ID}","x":1}}"#),
             r#"{"type":"Disconnected","how":"Clean","x":1}"#.to_owned(),
-            r#"{"type":"Status","state":{"kind":"Idle"},"x":1}"#.to_owned(),
-            r#"{"type":"Status","state":{"kind":"Idle","x":1}}"#.to_owned(),
+            r#"{"type":"Status","state":{"kind":"Idle"},"kill_switch":"Inactive","x":1}"#
+                .to_owned(),
+            r#"{"type":"Status","state":{"kind":"Idle","x":1},"kill_switch":"Inactive"}"#
+                .to_owned(),
             r#"{"type":"Refused","error":"NotConnected","x":1}"#.to_owned(),
             r#"{"type":"Refused","error":{"OpenconnectUnavailable":{"reason":"Pin","x":1}}}"#
                 .to_owned(),
@@ -1904,6 +1933,8 @@ mod tests {
                     auth: None,
                     routing: crate::profile::RoutingInput::default(),
                     dns: crate::profile::DnsInput::default(),
+                    allow_lan: false,
+                    kill_switch: false,
                 })
                 .unwrap();
                 ProfileWire::new(crate::profile::Profile::new(id, fields))
@@ -1924,6 +1955,7 @@ mod tests {
             any_profile().prop_map(|profile| Request::ProbeFingerprint { profile }),
             proptest::strategy::LazyJust::new(|| Request::Suspend {}),
             proptest::strategy::LazyJust::new(|| Request::Kick {}),
+            proptest::strategy::LazyJust::new(|| Request::KillSwitchOff {}),
             "[!-~]{1,64}".prop_map(|c| Request::ProvideOtp {
                 code: OtpCode::parse(c.into()).unwrap()
             }),
@@ -1996,6 +2028,7 @@ mod tests {
             Just(TunnelError::SpawnFailed),
             Just(TunnelError::Busy),
             Just(TunnelError::NotAwaitingOtp),
+            Just(TunnelError::KillSwitchFailed),
             proptest::sample::select(vec![
                 R::Pin,
                 R::VersionSpawn,
@@ -2005,6 +2038,11 @@ mod tests {
             ])
             .prop_map(|reason| TunnelError::OpenconnectUnavailable { reason }),
         ]
+    }
+
+    fn any_kill_switch() -> impl Strategy<Value = crate::killswitch::KillSwitchStatus> {
+        use crate::killswitch::KillSwitchStatus as K;
+        proptest::sample::select(vec![K::Active, K::Inactive, K::Degraded])
     }
 
     fn any_reply() -> impl Strategy<Value = Reply> {
@@ -2019,7 +2057,10 @@ mod tests {
                 Teardown::Killed
             ])
             .prop_map(|how| Reply::Disconnected { how }),
-            any_state().prop_map(|state| Reply::Status { state }),
+            (any_state(), any_kill_switch())
+                .prop_map(|(state, kill_switch)| Reply::Status { state, kill_switch }),
+            Just(Reply::KillSwitchCleared {}),
+            any_kill_switch().prop_map(|kill_switch| Reply::KillSwitchChanged { kill_switch }),
             any_state().prop_map(|state| Reply::StateChanged { state }),
             any_tunnel_error().prop_map(|error| Reply::Refused { error }),
             any_pin().prop_map(|pin| Reply::Fingerprint { pin }),
@@ -2065,7 +2106,7 @@ mod tests {
     /// T15 (task 018): `ProvideOtp` decodes only with exactly one valid `code`.
     #[test]
     fn provide_otp_decode() {
-        assert_eq!(KNOWN_REQUESTS.len(), 10);
+        assert_eq!(KNOWN_REQUESTS.len(), 11);
         match decode_request(br#"{"type":"ProvideOtp","code":"123456"}"#) {
             Ok(Request::ProvideOtp { code }) => {
                 assert_eq!(secrecy::ExposeSecret::expose_secret(&code), "123456");
@@ -2140,9 +2181,10 @@ mod tests {
                         at: 1,
                         was_connected: false,
                     },
+                    kill_switch: crate::killswitch::KillSwitchStatus::Inactive,
                 })
                 .unwrap(),
-                r#"{"type":"Status","state":{"kind":"Exited","profile_id":"3f2b8c1e-9a4d-4b6e-8f10-2a3b4c5d6e7f","reason":"OtpTimeout","at":1,"was_connected":false}}"#,
+                r#"{"type":"Status","state":{"kind":"Exited","profile_id":"3f2b8c1e-9a4d-4b6e-8f10-2a3b4c5d6e7f","reason":"OtpTimeout","at":1,"was_connected":false},"kill_switch":"Inactive"}"#,
             ),
         ];
         for (frame, want) in cases {
@@ -2160,5 +2202,102 @@ mod tests {
             },
         );
         assert!(!text.contains("PLANTED"), "{text}");
+    }
+
+    /// T12 (task 032, AC5): `KillSwitchOff` decodes only bare; every extra field is
+    /// `Malformed`; the wire text of its reply, the stream event, `Status` with each kill-switch
+    /// value and `Refused { KillSwitchFailed }`; a kill-switch value outside the closed list is
+    /// refused on decode.
+    #[test]
+    fn kill_switch_off_decode() {
+        use crate::killswitch::KillSwitchStatus as K;
+        assert_eq!(
+            decode_request(br#"{"type":"KillSwitchOff"}"#),
+            Ok(Request::KillSwitchOff {})
+        );
+        for body in [
+            r#"{"type":"KillSwitchOff","x":1}"#.to_owned(),
+            format!(r#"{{"type":"KillSwitchOff","profile_id":"{ID}"}}"#),
+            r#"{"type":"KillSwitchOff","kill_switch":false}"#.to_owned(),
+            r#"{"type":"KillSwitchOff","token":"1"}"#.to_owned(),
+            r#"{"type":"KillSwitchOff","anchor":"com.apple/x"}"#.to_owned(),
+            r#"{"type":"KillSwitchOff","kill":null}"#.to_owned(),
+            r#"{"KillSwitchOff":{},"type":"KillSwitchOff"}"#.to_owned(),
+            r#"{"type":"KillSwitchOff"} "#.to_owned() + "1",
+        ] {
+            assert_eq!(
+                decode_request(body.as_bytes()),
+                Err(IpcError::Malformed),
+                "{body}"
+            );
+        }
+        assert_eq!(
+            String::from_utf8_lossy(body(&encode(&Request::KillSwitchOff {}).unwrap())),
+            r#"{"type":"KillSwitchOff"}"#
+        );
+        let cases: Vec<(Reply, String)> = vec![
+            (
+                Reply::KillSwitchCleared {},
+                r#"{"type":"KillSwitchCleared"}"#.into(),
+            ),
+            (
+                Reply::KillSwitchChanged {
+                    kill_switch: K::Active,
+                },
+                r#"{"type":"KillSwitchChanged","kill_switch":"Active"}"#.into(),
+            ),
+            (
+                Reply::KillSwitchChanged {
+                    kill_switch: K::Inactive,
+                },
+                r#"{"type":"KillSwitchChanged","kill_switch":"Inactive"}"#.into(),
+            ),
+            (
+                Reply::KillSwitchChanged {
+                    kill_switch: K::Degraded,
+                },
+                r#"{"type":"KillSwitchChanged","kill_switch":"Degraded"}"#.into(),
+            ),
+            (
+                Reply::Status {
+                    state: TunnelState::Idle {},
+                    kill_switch: K::Active,
+                },
+                r#"{"type":"Status","state":{"kind":"Idle"},"kill_switch":"Active"}"#.into(),
+            ),
+            (
+                Reply::Status {
+                    state: TunnelState::Idle {},
+                    kill_switch: K::Degraded,
+                },
+                r#"{"type":"Status","state":{"kind":"Idle"},"kill_switch":"Degraded"}"#.into(),
+            ),
+            (
+                Reply::Refused {
+                    error: TunnelError::KillSwitchFailed,
+                },
+                r#"{"type":"Refused","error":"KillSwitchFailed"}"#.into(),
+            ),
+        ];
+        for (reply, want) in cases {
+            let frame = encode(&reply).unwrap();
+            assert_eq!(String::from_utf8_lossy(body(&frame)), want);
+            assert_eq!(decode_reply(want.as_bytes()), Ok(reply));
+        }
+        for bad in [
+            r#"{"type":"KillSwitchChanged","kill_switch":"Blocked"}"#,
+            r#"{"type":"KillSwitchChanged","kill_switch":"degraded"}"#,
+            r#"{"type":"KillSwitchChanged","kill_switch":null}"#,
+            r#"{"type":"KillSwitchChanged"}"#,
+            r#"{"type":"KillSwitchCleared","x":1}"#,
+            r#"{"type":"Status","state":{"kind":"Idle"}}"#,
+            r#"{"type":"Status","state":{"kind":"Idle"},"kill_switch":"Blocked"}"#,
+        ] {
+            assert_eq!(
+                decode_reply(bad.as_bytes()),
+                Err(IpcError::Malformed),
+                "{bad}"
+            );
+        }
     }
 }

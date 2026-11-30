@@ -111,6 +111,10 @@ pub struct ProfileInput {
     pub routing: RoutingInput,
     /// `dns` (task 026); the default is `server` mode with empty lists.
     pub dns: DnsInput,
+    /// `kill_switch` (task 032); the default is off.
+    pub kill_switch: bool,
+    /// `allow_lan` (task 032); the default is off.
+    pub allow_lan: bool,
 }
 
 impl fmt::Debug for ProfileInput {
@@ -129,6 +133,8 @@ impl fmt::Debug for ProfileInput {
             .field("auth", &self.auth)
             .field("routing", &self.routing)
             .field("dns", &self.dns)
+            .field("kill_switch", &self.kill_switch)
+            .field("allow_lan", &self.allow_lan)
             .finish()
     }
 }
@@ -146,6 +152,8 @@ pub struct ProfileFields {
     auth: Auth,
     routing: Routing,
     dns: Dns,
+    kill_switch: bool,
+    allow_lan: bool,
 }
 
 impl ProfileFields {
@@ -198,6 +206,8 @@ impl ProfileFields {
             auth,
             routing: Routing::parse(&input.routing)?,
             dns: Dns::parse(&input.dns)?,
+            kill_switch: input.kill_switch,
+            allow_lan: input.allow_lan,
         })
     }
 
@@ -275,6 +285,19 @@ impl ProfileFields {
         &self.dns
     }
 
+    /// `kill_switch` (task 032): pf rules block traffic outside the Tunnel while this Profile
+    /// is meant to be connected.
+    #[must_use]
+    pub const fn kill_switch(&self) -> bool {
+        self.kill_switch
+    }
+
+    /// `allow_lan` (task 032): local subnets pass while the kill switch blocks.
+    #[must_use]
+    pub const fn allow_lan(&self) -> bool {
+        self.allow_lan
+    }
+
     /// The fields back as raw input (what the codec writes).
     #[must_use]
     pub fn to_input(&self) -> ProfileInput {
@@ -295,6 +318,8 @@ impl ProfileFields {
             auth: Some(self.auth.as_str().to_owned()),
             routing: self.routing.to_input(),
             dns: self.dns.to_input(),
+            kill_switch: self.kill_switch,
+            allow_lan: self.allow_lan,
         }
     }
 }
@@ -451,6 +476,8 @@ mod tests {
                 servers: vec!["9.9.9.9".into()],
                 search_domains: vec!["markerhost.example".into()],
             },
+            allow_lan: false,
+            kill_switch: false,
         }
     }
 

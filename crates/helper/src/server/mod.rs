@@ -75,6 +75,9 @@ async fn serve(bound: Bound) -> Result<()> {
     let mut sigterm = signal(SignalKind::terminate()).context("cannot handle SIGTERM")?;
     let listener = tokio::net::UnixListener::from_std(bound.listener)
         .context("cannot register the listener")?;
+    // Task 032: the kill switch is restored (or a leftover anchor flushed) before any peer is
+    // served and before `ready`.
+    bound.tunnel.kill_switch().restore().await;
     let (tunnel, actor) = tunnel::spawn(bound.tunnel);
     let mut connections = JoinSet::new();
     announce_ready()?;

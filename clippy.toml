@@ -3,8 +3,8 @@ allow-unwrap-in-tests = true
 allow-expect-in-tests = true
 allow-panic-in-tests = true
 allow-print-in-tests = true
-# The product name is prose, not an identifier.
-doc-valid-idents = ["OpenConnect", ".."]
+# The product name and the Apple framework names (task 023) are prose, not identifiers.
+doc-valid-idents = ["OpenConnect", "CoreWLAN", "CoreLocation", ".."]
 # Task 030 (G3, closed list): the Helper looks a peer's code up by its audit token
 # (`GuestAttributes::set_audit_token`). Each entry below finds a process by pid or code by path,
 # which a pid reuse or a file swap can redirect. The methods are refused at every call; the type is

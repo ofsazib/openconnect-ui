@@ -31,6 +31,8 @@ fn profile(i: &str, name: &str, pin: Option<&str>) -> Profile {
         auth: None,
         routing: crate::profile::RoutingInput::default(),
         dns: crate::profile::DnsInput::default(),
+        allow_lan: false,
+        kill_switch: false,
     })
     .unwrap();
     Profile::new(id(i), fields)

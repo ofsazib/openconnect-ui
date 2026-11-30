@@ -131,12 +131,12 @@ impl SettingsStore {
         }
     }
 
-    /// The settings; the defaults while read-only.
+    /// The settings (a copy); the defaults while read-only.
     #[must_use]
-    pub const fn get(&self) -> AppSettings {
+    pub fn get(&self) -> AppSettings {
         match &self.state {
-            State::Writable(s) => *s,
-            State::ReadOnly(_) => AppSettings { default: None },
+            State::Writable(s) => s.clone(),
+            State::ReadOnly(_) => AppSettings::default(),
         }
     }
 

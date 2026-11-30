@@ -65,7 +65,7 @@ fn status(helper: &Helper) -> TunnelState {
     let mut s = helper.session();
     send(&mut s, &Request::Status {});
     match read_reply(&mut s) {
-        Some(Reply::Status { state }) => state,
+        Some(Reply::Status { state, .. }) => state,
         other => panic!("not a status: {other:?}"),
     }
 }
