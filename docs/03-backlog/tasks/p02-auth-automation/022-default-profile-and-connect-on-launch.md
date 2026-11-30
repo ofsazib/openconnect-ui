@@ -42,9 +42,9 @@ gap 8.
 - Deleting the Default Profile clears `default_profile` and turns `connect_on_launch` off
   (while `settings.toml` is writable; Known limit 6).
 - On Agent start (after the first `Subscribe` state):
-  - a Tunnel already running (first state Connecting, Connected or Disconnecting) or a policy
-    resuming (010: the Reconnect policy is Waiting or Attempting after it took the first state) →
-    do nothing;
+  - a Tunnel already running (first state Connecting, AwaitingOtp, Connected or Disconnecting)
+    or a policy resuming (010/014: the Reconnect policy is Waiting, Attempting, Suspended,
+    Resuming or Offline after it took the first state) → do nothing;
   - `connect_on_launch` and a Default Profile → start a normal user connect for it (the same path
     as clicking it: password, 018 code prompt, 020 SSO browser, 013 pin dialog as needed);
   - otherwise → nothing.
@@ -107,7 +107,8 @@ gap 8.
   3. The menu's ★ has no separate accessible label (muda item text, no platform code); VoiceOver
      reads the glyph's name.
   4. The settings.toml read checks symlink_metadata, then the opened handle; a swap between the
-     two is followed once (the user's own 0700 folder). Writes never follow a link.
+     two is followed once (the user's own 0700 folder); a FIFO swapped in there could block the
+     start-up read on the main thread. Writes never follow a link.
   5. A launch connect that needs a prompt shows the same one a click would: 012 password,
      013 trust dialog, 018 code dialog (or 019 auto answer), 020 browser sign-in.
   6. With settings.toml read-only or its write failing, deleting the Default Profile leaves

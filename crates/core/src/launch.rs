@@ -3,8 +3,9 @@
 //!
 //! The Agent builds one [`LaunchRule`] at start from the settings read at start-up and the
 //! Profile ids then listed, feeds it the first `Subscribe` state, the Reconnect policy's verdict
-//! on that state ([`LaunchRule::on_policy`]: `policy_active` is `true` while the policy is
-//! `Waiting` or `Attempting`) and time ([`LaunchRule::on_tick`]). States (closed):
+//! on that state ([`LaunchRule::on_policy`]: `policy_active` is `true` while the policy has a
+//! run for a Profile: `Waiting`, `Attempting`, or task 014's `Suspended`, `Resuming`,
+//! `Offline`) and time ([`LaunchRule::on_tick`]). States (closed):
 //! `WaitingFirst { profile, deadline }`, `WaitingPolicy { profile, deadline }`, `Done`; the
 //! deadline is the start time + [`LAUNCH_DEADLINE`].
 //!

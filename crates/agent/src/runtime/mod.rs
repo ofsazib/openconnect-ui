@@ -84,7 +84,7 @@ pub enum UiMsg {
     /// The login-item worker finished a job (task 021).
     LoginItemDone(ocui_core::login_item::LoginItemResult),
     /// The Reconnect policy driver took the first state since start (task 022); `policy_active`
-    /// while the policy is `Waiting` or `Attempting` after it.
+    /// while the policy is `Waiting`, `Attempting`, `Suspended`, `Resuming` or `Offline` after it.
     FirstStateTaken {
         /// The policy resumes the last drop.
         policy_active: bool,
