@@ -1814,10 +1814,12 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "clap",
+ "core-foundation 0.10.1",
  "exacl",
  "nix",
  "ocui-core",
  "ocui-test-support",
+ "security-framework",
  "serde_json",
  "tempfile",
  "thiserror 2.0.21",

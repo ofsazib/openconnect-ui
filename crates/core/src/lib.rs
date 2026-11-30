@@ -57,6 +57,11 @@ pub mod ui_model;
 /// workspace `Cargo.toml` (the one place it is written).
 pub const BUNDLE_ID: &str = env!("OCUI_BUNDLE_ID");
 
+/// The Developer ID team id, read at build time from `[workspace.metadata.app] team-id` in the
+/// workspace `Cargo.toml`: empty (a dev build) or 10 characters of `A-Z0-9` (`build.rs` refuses
+/// anything else).
+pub const TEAM_ID: &str = env!("OCUI_TEAM_ID");
+
 #[cfg(test)]
 mod tests {
     use super::BUNDLE_ID;

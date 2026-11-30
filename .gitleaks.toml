@@ -1,8 +1,12 @@
 # gitleaks with its default rules. Paths skipped (closed list): build output and the security
 # databases `make security-db` fetches (both git-ignored), and the committed make it fixture tests/it/ocserv/it-user.env.
+# Secrets ignored (closed list, each matched whole against the found secret): the planted test
+# password `PLANTED-pw-030` in crates/helper/src/server/signature_tests.rs (task 030, commit 1dbdc1a).
 [extend]
 useDefault = true
 
 [allowlist]
-description = "build output, fetched databases, the make it fixture user (task 016)"
+description = "build output, fetched databases, the make it fixture user (task 016), the planted test password of task 030"
 paths = ['''^target/''', '''^\.security-db/''', '''^tests/it/ocserv/it-user\.env$''']
+regexTarget = "secret"
+regexes = ['''^PLANTED-pw-030$''']

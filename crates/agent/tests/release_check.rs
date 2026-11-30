@@ -1513,3 +1513,236 @@ fn make_help_lists_the_release_targets_and_check_runs_none() {
     assert!(!stdout.contains("release"), "{stdout}");
     assert!(!stdout.contains("dmg"), "{stdout}");
 }
+
+// --- task 030: signing identifiers (item 13) and the Helper's team id (item 14) ---------------
+
+/// The `Identifier=` value of `codesign -d` output.
+fn identifier(file: &Path) -> String {
+    let (_, info) = display(file);
+    info.lines()
+        .find_map(|l| l.strip_prefix("Identifier="))
+        .unwrap_or_default()
+        .to_owned()
+}
+
+/// `check-release.sh <mode> --app <app>` (no DMG): runs items 1, 6–9, 13 and 14.
+fn check_app_form(mode: &str, app: &Path, stubs: Option<&Stubs>, env: &[(&str, &str)]) -> Output {
+    check_release(
+        &[mode, "--app", app.to_str().unwrap(), ID, VERSION, "1"],
+        stubs,
+        env,
+    )
+}
+
+/// T23–T25 (AC5, §13.5, G4 item 14 and its default branch), release mode through the stubs: a
+/// Helper built without a team id, with another team, or printing any other `--version` shape
+/// (each defined here) is refused; the matching team passes.
+#[test]
+fn check_release_refuses_a_release_helper_without_a_matching_team_id() {
+    type Row<'a> = (String, Vec<(&'a str, String)>, Option<String>);
+    let dir = spaced_dir();
+    let stubs = Stubs::new();
+    stubs.codesign().xcrun().spctl();
+    let app = fixture(dir.path());
+    let out = stubs
+        .script("packaging/sign.sh")
+        .arg(&app)
+        .env("SIGN_IDENTITY", "Test")
+        .output()
+        .unwrap();
+    ok(&out, "sign.sh (stub release)");
+    let line_msg =
+        format!("Helper: --version line is not 'helper {VERSION} (team-id <team id or none>)'");
+    let good = format!("helper {VERSION} (team-id TESTTEAM01)\n");
+    let rows: Vec<Row> = vec![
+        ("green".into(), vec![], None),
+        (
+            "no team id".into(),
+            vec![("OCUI_FIXTURE_TEAM", "none".into())],
+            Some("Helper: built without a team id (a dev build) in a release".into()),
+        ),
+        (
+            "another team".into(),
+            vec![("OCUI_FIXTURE_TEAM", "TESTTEAM02".into())],
+            Some("Helper: team id TESTTEAM02 is not the app's TESTTEAM01".into()),
+        ),
+        (
+            "app of another team".into(),
+            vec![("OCUI_STUB_TEAM", "OTHERTEAM1".into())],
+            Some("Helper: team id TESTTEAM01 is not the app's OTHERTEAM1".into()),
+        ),
+        (
+            "exits 1".into(),
+            vec![("OCUI_FIXTURE_HELPER_EXIT", "1".into())],
+            Some(line_msg.clone()),
+        ),
+    ]
+    .into_iter()
+    .chain(
+        [
+            String::new(),
+            format!("helper {VERSION}\n"),
+            format!("helper {VERSION} (team-id abc)\n"),
+            format!("helper {VERSION} (team-id testteam01)\n"),
+            format!("helper {VERSION} (team-id TESTTEAM0)\n"),
+            format!("helper {VERSION} (team-id TESTTEAM011)\n"),
+            format!("helper {VERSION} (team-id TEST\"EAM01)\n"),
+            format!("helper {VERSION} (team-id TESTTEAM01) \n"),
+            format!(" helper {VERSION} (team-id TESTTEAM01)\n"),
+            format!("{good}extra\n"),
+            "helper 9.9.9 (team-id TESTTEAM01)\n".to_owned(),
+            format!("helper {VERSION} (team-id TESTTEAM01)\r\n"),
+            format!("helper {VERSION} (team-id NONE)\n"),
+        ]
+        .into_iter()
+        .map(|line| {
+            (
+                format!("line {line:?}"),
+                vec![("OCUI_FIXTURE_HELPER_OUT", line)],
+                Some(line_msg.clone()),
+            )
+        }),
+    )
+    .collect();
+    for (name, env, want) in rows {
+        let mut vars: Vec<(&str, &str)> = vec![("OCUI_STUB_RELEASE", "1")];
+        vars.extend(env.iter().map(|(k, v)| (*k, v.as_str())));
+        let out = check_app_form("release", &app, Some(&stubs), &vars);
+        match want {
+            None => {
+                ok(&out, &name);
+                assert_eq!(text(&out.stdout), "check-release: ok\n", "{name}");
+            }
+            Some(message) => {
+                refused(&out, &name, &format!("check-release: {message}"));
+                assert_eq!(
+                    text(&out.stderr)
+                        .lines()
+                        .filter(|l| l.starts_with("check-release: Helper"))
+                        .count(),
+                    1,
+                    "{name}: {}",
+                    text(&out.stderr)
+                );
+            }
+        }
+    }
+}
+
+/// T26 (G4 item 14, adhoc): an ad-hoc release's Helper must be a dev build.
+#[test]
+fn check_release_adhoc_needs_a_dev_build_helper() {
+    let dir = spaced_dir();
+    let app = signed_fixture(dir.path(), |_| {});
+    ok(
+        &check_app_form("adhoc", &app, None, &[]),
+        "adhoc, team-id none",
+    );
+    refused(
+        &check_app_form("adhoc", &app, None, &[("OCUI_FIXTURE_TEAM", "TESTTEAM01")]),
+        "adhoc, team id",
+        "check-release: Helper: an ad-hoc release's Helper must be a dev build (team-id none)",
+    );
+}
+
+fn adhoc_with_identifier(path: &Path, identifier: &str) {
+    sh(
+        "/usr/bin/codesign",
+        &[
+            "--force",
+            "--sign",
+            "-",
+            "--timestamp=none",
+            "--options",
+            "runtime",
+            "--identifier",
+            identifier,
+            path.to_str().unwrap(),
+        ],
+    );
+}
+
+/// T27 (G4 item 13): the app must be `<id>`, `ocui` must be `<id>.cli`, and no other code file
+/// may carry either allowed identifier.
+#[test]
+fn check_release_checks_signing_identifiers() {
+    type Plant = Box<dyn Fn(&Path)>;
+    let cli = format!("{ID}.cli");
+    let ocui_wrong = format!("{ID}.ocui");
+    let rows: Vec<(&str, Plant, Option<String>)> = vec![
+        ("ocui signed by sign.sh", Box::new(|_| {}), None),
+        (
+            "app with another identifier",
+            Box::new(|app: &Path| adhoc_with_identifier(app, "dev.example.other")),
+            Some(format!(
+                "app: signing identifier is 'dev.example.other', not {ID}"
+            )),
+        ),
+        (
+            "ocui with another identifier",
+            Box::new({
+                let id = ocui_wrong.clone();
+                move |app: &Path| {
+                    adhoc_with_identifier(&app.join("Contents/MacOS/ocui"), &id);
+                    codesign_adhoc(app, true);
+                }
+            }),
+            Some(format!(
+                "Contents/MacOS/ocui: signing identifier is '{ocui_wrong}', not {cli}"
+            )),
+        ),
+        (
+            "a nested tool carrying the Agent's identifier",
+            Box::new(|app: &Path| {
+                adhoc_with_identifier(&app.join("Contents/Helpers/tool"), ID);
+                codesign_adhoc(app, true);
+            }),
+            Some(format!(
+                "Contents/Helpers/tool: carries an allowed peer identifier ({ID})"
+            )),
+        ),
+        (
+            "a nested tool carrying the CLI's identifier",
+            Box::new({
+                let id = cli.clone();
+                move |app: &Path| {
+                    adhoc_with_identifier(&app.join("Contents/Helpers/tool"), &id);
+                    codesign_adhoc(app, true);
+                }
+            }),
+            Some(format!(
+                "Contents/Helpers/tool: carries an allowed peer identifier ({cli})"
+            )),
+        ),
+    ];
+    for (name, plant, want) in rows {
+        let dir = spaced_dir();
+        let app = signed_fixture(dir.path(), put("Contents/MacOS/ocui", Macho::Universal13));
+        plant(&app);
+        let out = check_app_form("adhoc", &app, None, &[]);
+        match want {
+            None => ok(&out, name),
+            Some(message) => refused(&out, name, &format!("check-release: {message}")),
+        }
+    }
+}
+
+/// T28 (D8): `sign.sh` signs the Helper as `<id>.helper` and `ocui` as `<id>.cli`; other code
+/// keeps codesign's default identifier.
+#[test]
+fn sign_signs_helper_and_cli_with_their_identifiers() {
+    let dir = spaced_dir();
+    let app = signed_fixture(dir.path(), put("Contents/MacOS/ocui", Macho::Universal13));
+    assert_eq!(identifier(&app), ID);
+    assert_eq!(
+        identifier(&app.join("Contents/MacOS/helper")),
+        format!("{ID}.helper")
+    );
+    assert_eq!(
+        identifier(&app.join("Contents/MacOS/ocui")),
+        format!("{ID}.cli")
+    );
+    // codesign's default for a linker-signed file: its own `<name>-<hash>` identifier.
+    let tool = identifier(&app.join("Contents/Helpers/tool"));
+    assert!(tool.starts_with("tool-"), "{tool}");
+}

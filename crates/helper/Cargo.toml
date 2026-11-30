@@ -17,10 +17,15 @@ test-uses-bins = ["agent", "ocui-test-support"]
 ocui-core.workspace = true
 anyhow.workspace = true
 clap.workspace = true
+# The peer signature check (task 030): CFData for the audit token.
+core-foundation.workspace = true
 exacl.workspace = true
 thiserror.workspace = true
-# net: getifaddrs for the kill switch's local subnets (task 032).
-nix = { workspace = true, features = ["net"] }
+# socket: getsockopt(LOCAL_PEERTOKEN) for the peer's audit token (task 030); net: getifaddrs for
+# the kill switch's local subnets (task 032).
+nix = { workspace = true, features = ["socket", "net"] }
+# The peer signature check (task 030): SecCode / SecRequirement (os::macos::code_signing).
+security-framework.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 

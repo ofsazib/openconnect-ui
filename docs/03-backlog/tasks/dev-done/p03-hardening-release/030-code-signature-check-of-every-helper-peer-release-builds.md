@@ -3,7 +3,7 @@ task: 030
 title: [Desktop] Code-signature check of every Helper peer (release builds)
 type: Story
 priority: P3
-status: Ready
+status: Merged to dev
 epic: Kill switch, import, signed and notarized releases
 parent:
 depends_on: [028]
@@ -21,8 +21,10 @@ created: 2026-11-25
 ## 1. Objective
 
 Close the gap every earlier Helper task left open ("UID-only until P3"): in release builds, the
-Helper serves a connection only if the process on the other end is our own signed Agent or CLI,
-checked on every connection, before anything is read.
+Helper serves a connection only if the process its audit token names at accept is our own signed
+Agent or CLI, checked on every connection before anything is read; after that check it cannot tell
+which client-side process sends or reads a frame (Known limit 10), which follow-up 030.01 must fix
+before any release with a team id.
 
 ## 2. Scope
 
@@ -40,6 +42,9 @@ checked on every connection, before anything is read.
   → `PeerRejected`, close, a log line with the failure kind (no path, no pid).
 - `check-release.sh` (028): refuses a release whose Helper was built without a team id, and checks
   the Agent's and CLI's signing identifiers match the list.
+- `helper --version` prints `helper <version> (team-id <T or none>)`; `check-release.sh` reads that
+  line; an ad-hoc release needs a dev-build Helper (`none`); `sign.sh` signs `Contents/MacOS/helper`
+  as `<id>.helper` and `Contents/MacOS/ocui` as `<id>.cli`.
 - Verifier behind a `PeerVerifier` trait so the decision logic is tested with fakes; the real
   verifier is exercised in QA with a Developer ID.
 
@@ -93,6 +98,68 @@ checked on every connection, before anything is read.
   2. A process running as the allowed user that injects into the signed Agent (if the hardened
      runtime allowed it) would pass; the hardened runtime (028) without the
      `get-task-allow`/library-validation exceptions blocks that.
+  3. The audit token carries the pid version, so a token read before the peer's pid is reused
+     names no code afterwards (`NoGuest`), and a token re-read after a reuse differs from the
+     checked one (`PeerChanged`, Fix Round 2). The token itself is looked up by pid when the
+     Helper reads it (`LOCAL_PEERTOKEN` names the socket's last user): if the connecting process
+     exits while another process keeps the socket and its pid is reused by an allowed binary
+     before the accept-time read, that binary is checked (the window of Known limit 10 a); no
+     deterministic test (needs a pid wrap).
+  4. At most 4 (`SIGNATURE_CHECK_PERMITS`) signature checks hold blocking threads; while 4 are hung, every further peer (the
+     Agent included) is refused at 2 s until one returns.
+  5. A team-id build refuses unsigned/ad-hoc peers: the `make it` client (016 Known limit 14) and a
+     debug Agent against a `make helper-install` Helper built with a team id. Keep `team-id` empty
+     for development (README).
+  6. `check-release.sh` item 14 runs the bundled Helper (`--version`); a host that can't run the
+     Helper's architecture fails the item (fail closed).
+  7. The check authenticates the peer's binary, not who launched it: any process of the allowed
+     user can run the signed Agent or `ocui` (036) and drive the Helper through their own commands.
+  8. The requirement pins the team and the identifier only (task §2), not the Developer ID
+     certificate type or the hardened-runtime flag: a binary the team signs with an allowed
+     identifier under an Apple Development certificate, or an older signed release, passes; Known
+     limit 2 holds for `make release` artifacts only.
+  9. The no-pid lint (`clippy.toml`) covers six named APIs (`GuestAttributes::set_pid`,
+     `GuestAttributes::set_other`, `tokio` `UCred::pid`, `SecStaticCode::from_path`, `SecCode::path`,
+     `sockopt::LocalPeerPid`, caught in imports and type positions only, not a fully qualified
+     value use); a pid or path lookup through another crate's API is not linted (a new
+     dependency is reviewed); raw FFI needs `unsafe`, which the Helper forbids.
+  10. After the accept-time check the Helper cannot tell which process on the client side sends
+      or reads a frame: the audit token names the socket's last user, looked up by pid when the
+      Helper reads it, not the process that connected, wrote the bytes or reads the replies. The
+      Helper reads it at accept, before the wait for a check permit (T41), and again before it
+      handles each frame read before `Subscribe` and before each write to a subscribed
+      connection (`serve_subscriber` holds only a read-only `subscriber::Reader` and the
+      `subscriber::Writer` whose one write re-checks; a frame after `Subscribe` is answered only
+      with an `Error`, by that write); another token → `PeerRejected`, the connection closes
+      (T42, T45–T47). That catches only a holder of the socket that uses a write/send-family or
+      recv- family call on it. Still open: (a) a peer that execs an allowed binary after
+      connecting but before the accept-time read is checked as that binary, and the frames it
+      queued before the exec are served (a queued `Subscribe` then streams every event, Session
+      cookies included, to any holder of the socket) (review r1: 4/60 under load, 0/40 on an
+      idle host); (b) a holder that writes with `sendfile(2)` never becomes the socket's last
+      user, so its frames pass every re-read at any time after the check, with nothing done by
+      the checked process (T48); a frame another holder writes with `write`/`send` is also
+      missed when the checked process uses the socket between that frame and the Helper's token
+      read; (c) a holder that only reads, waiting with `select`/`poll` (which do not make it the
+      socket's last user), reads everything the Helper wrote since its last use of the socket in
+      one read, every reply and event (Session cookies included) up to the first token read
+      after that read (T49); (d) a dev build reads no token. (b) and (c) need a socket whose
+      accept- time check passed: (a), Known limit 3, or a checked process that shares its
+      socket. Follow-up task 030.01 (a redesign: the peer's identity is not taken from the
+      socket's last user; the Helper speaks first with a nonce; the `sendfile` writer and the
+      `select`/`poll` reader shapes are in its scope; ADR) must land before any release with a
+      team id.
+  11. The construction removes every handle to the subscribed socket from `serve_subscriber`
+      except `Reader` (reads only) and `Writer` (re-checked write). Its compile-time check fails
+      the build if either type gains one of the named traits (`AsRef`, `AsMut`, `Borrow`,
+      `BorrowMut` or `Into` of the tokio or std `UnixStream`, `OwnedReadHalf`, `OwnedWriteHalf`
+      or `OwnedFd`; `AsFd`, `AsRawFd`, `IntoRawFd`, `Deref`, `AsyncWrite`, `io::Write`) and
+      checks nothing else: an inherent accessor, an impl on `&Reader` or `&Writer` (such as
+      `From<&Reader> for BorrowedFd`), or any other way back to the socket written inside the
+      `subscriber` module is caught only in review. Safe code anywhere in the Helper can also
+      name a descriptor by its number (`nix::sys::socket::send` takes a `RawFd`; opening
+      `/dev/fd/<n>`); no such call exists in `crates/helper/src` today, and a new one is caught
+      only in review.
 
 ## 8b. Hostile shapes
 

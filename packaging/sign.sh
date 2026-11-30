@@ -12,7 +12,8 @@
 # an executable of unknown kind, a special file or an entry outside Contents is refused, exit 1,
 # before anything is signed); sign each Mach-O and script except the main executable with
 # `--force --options runtime` (Contents/MacOS/helper with packaging/helper.entitlements, the others
-# with none); refuse (exit 1, naming it) one that `codesign --verify --strict` then finds unsigned;
+# with none); Contents/MacOS/helper with `--identifier <bundle id>.helper` and Contents/MacOS/ocui
+# with `--identifier <bundle id>.cli` (a closed map, task 030; other code keeps codesign's default); refuse (exit 1, naming it) one that `codesign --verify --strict` then finds unsigned;
 # sign the app with packaging/agent.entitlements; `codesign --verify --strict --deep` it.
 # Exit: 0 signed; 1 refused or a codesign failure; 2 usage.
 set -euo pipefail
@@ -60,6 +61,11 @@ if [ -z "$exe" ] || [ "$exe" != "${exe##*/}" ]; then
 	echo "sign: $app/Contents/Info.plist has no CFBundleExecutable" >&2
 	exit 1
 fi
+bundle_id=$(plutil -extract CFBundleIdentifier raw -o - "$app/Contents/Info.plist" 2>/dev/null) || bundle_id=""
+if [ -z "$bundle_id" ]; then
+	echo "sign: $app/Contents/Info.plist has no CFBundleIdentifier" >&2
+	exit 1
+fi
 
 walk_bundle "$app"
 if [ ${#REFUSED[@]} -gt 0 ]; then
@@ -75,10 +81,15 @@ nested=()
 for rel in ${CODE_FILES[@]+"${CODE_FILES[@]}"}; do
 	[ "$rel" != "Contents/MacOS/$exe" ] || continue
 	entitlements=()
-	if [ "$rel" = Contents/MacOS/helper ]; then
+	identifier=()
+	case $rel in
+	Contents/MacOS/helper)
 		entitlements=(--entitlements "$PACKAGING_DIR/helper.entitlements")
-	fi
-	codesign --force --options runtime ${entitlements[@]+"${entitlements[@]}"} "${identity[@]}" "$app/$rel"
+		identifier=(--identifier "$bundle_id.helper")
+		;;
+	Contents/MacOS/ocui) identifier=(--identifier "$bundle_id.cli") ;;
+	esac
+	codesign --force --options runtime ${entitlements[@]+"${entitlements[@]}"} ${identifier[@]+"${identifier[@]}"} "${identity[@]}" "$app/$rel"
 	nested+=("$rel")
 done
 for rel in ${nested[@]+"${nested[@]}"}; do

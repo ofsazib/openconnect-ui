@@ -11,6 +11,7 @@ use anyhow::{Context, Result, anyhow, bail};
 use nix::sys::stat::{Mode, umask};
 use ocui_core::ipc::{PeerPolicy, SocketPath, Version};
 
+use super::signature::SignatureCheck;
 use super::{Bound, Settings};
 use crate::platform;
 use crate::tunnel::TunnelConfig;
@@ -59,7 +60,7 @@ pub fn socket_owner(euid: u32, allowed_uid: u32) -> Option<u32> {
 }
 
 /// Prepares `path`, then binds it with mode `0600` (umask `0177` around `bind`, then `chmod`) and
-/// gives it to the UID [`socket_owner`] names. A failure after the bind removes the socket file
+/// gives it to the UID [`socket_owner`] names; connections then run `signature` after the uid check. A failure after the bind removes the socket file
 /// before returning, so a refusal leaves nothing bound. Call before any other thread starts: the
 /// umask is process-wide.
 ///
@@ -72,6 +73,7 @@ pub fn bind(
     euid: u32,
     version: Version,
     read_timeout: Duration,
+    signature: SignatureCheck,
 ) -> Result<Bound> {
     prepare_socket(path)?;
     let p = path.as_path();
@@ -112,6 +114,7 @@ pub fn bind(
         file_id,
         settings: Settings {
             policy: PeerPolicy { allowed_uid },
+            signature,
             version,
             read_timeout,
         },
@@ -185,6 +188,7 @@ mod tests {
             me(),
             crate::helper_version().unwrap(),
             Duration::from_secs(1),
+            SignatureCheck::Disabled,
         )
         .unwrap();
         let meta = fs::symlink_metadata(socket.as_path()).unwrap();
@@ -206,6 +210,7 @@ mod tests {
             0,
             crate::helper_version().unwrap(),
             Duration::from_secs(1),
+            SignatureCheck::Disabled,
         )
         .unwrap_err();
         assert_eq!(
