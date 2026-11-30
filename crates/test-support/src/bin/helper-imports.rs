@@ -15,6 +15,8 @@ use std::process::ExitCode;
 use ocui_test_support::helper_imports::{Build, file_violations};
 
 fn main() -> ExitCode {
+    // argv[0] is skipped and decides nothing; the rest are the files G5 reads, as the caller.
+    // nosemgrep: rust.lang.security.args.args
     let files: Vec<String> = std::env::args().skip(1).collect();
     if files.is_empty() || files.iter().any(|f| f.starts_with('-')) {
         eprintln!("usage: helper-imports <helper binary>...");
