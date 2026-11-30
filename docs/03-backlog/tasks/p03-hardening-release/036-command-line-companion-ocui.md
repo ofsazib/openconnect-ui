@@ -3,7 +3,7 @@ task: 036
 title: [Desktop] Command-line companion ocui
 type: Story
 priority: P3
-status: In Progress
+status: Blocked
 epic: Kill switch, import, signed and notarized releases
 parent:
 depends_on: [022, 030, 030.01]
