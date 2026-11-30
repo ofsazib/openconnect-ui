@@ -40,6 +40,9 @@ checked on every connection, before anything is read.
   → `PeerRejected`, close, a log line with the failure kind (no path, no pid).
 - `check-release.sh` (028): refuses a release whose Helper was built without a team id, and checks
   the Agent's and CLI's signing identifiers match the list.
+- `helper --version` prints `helper <version> (team-id <T or none>)`; `check-release.sh` reads that
+  line; an ad-hoc release needs a dev-build Helper (`none`); `sign.sh` signs `Contents/MacOS/helper`
+  as `<id>.helper` and `Contents/MacOS/ocui` as `<id>.cli`.
 - Verifier behind a `PeerVerifier` trait so the decision logic is tested with fakes; the real
   verifier is exercised in QA with a Developer ID.
 
@@ -93,6 +96,20 @@ checked on every connection, before anything is read.
   2. A process running as the allowed user that injects into the signed Agent (if the hardened
      runtime allowed it) would pass; the hardened runtime (028) without the
      `get-task-allow`/library-validation exceptions blocks that.
+  3. Pid reuse is closed by the audit token (pid version) by construction; no deterministic test.
+  4. At most N signature checks hold blocking threads; while N are hung, every further peer (the
+     Agent included) is refused at 2 s until one returns.
+  5. A team-id build refuses unsigned/ad-hoc peers: the `make it` client (016 Known limit 14) and a
+     debug Agent against a `make helper-install` Helper built with a team id. Keep `team-id` empty
+     for development (README).
+  6. `check-release.sh` item 14 runs the bundled Helper (`--version`); a host that can't run the
+     Helper's architecture fails the item (fail closed).
+  7. The check authenticates the peer's binary, not who launched it: any process of the allowed
+     user can run the signed Agent or `ocui` (036) and drive the Helper through their own commands.
+  8. The requirement pins the team and the identifier only (task §2), not the Developer ID
+     certificate type or the hardened-runtime flag: a binary the team signs with an allowed
+     identifier under an Apple Development certificate, or an older signed release, passes; Known
+     limit 2 holds for `make release` artifacts only.
 
 ## 8b. Hostile shapes
 

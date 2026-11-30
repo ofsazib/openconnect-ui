@@ -4,16 +4,21 @@ task: 030 · branch: task/030-code-signature-check-of-every-helper-peer-release-
 
 ## Timeline
 
-| When             | Step | Agent (model, mode) | Result                    | Duration | Log | Commit | Note                                                  |
-| ---------------- | ---- | ------------------- | ------------------------- | -------- | --- | ------ | ----------------------------------------------------- |
-| 2026-11-30 14:49 | 0    | orchestrator        | pre-flight PASS           |          |     |        | doc Ready on origin/dev; 028 Merged to dev; no 030 PR |
-| 2026-11-30 14:49 | 1    | orchestrator        | branch cut, `In Progress` |          |     |        | parallel worktree task-030                            |
+| When             | Step | Agent (model, mode)                   | Result                    | Duration | Log                    | Commit  | Note                                                                                                                          |
+| ---------------- | ---- | ------------------------------------- | ------------------------- | -------- | ---------------------- | ------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| 2026-11-30 14:49 | 0    | orchestrator                          | pre-flight PASS           |          |                        |         | doc Ready on origin/dev; 028 Merged to dev; no 030 PR                                                                         |
+| 2026-11-30 14:49 | 1    | orchestrator                          | branch cut, `In Progress` |          |                        |         | parallel worktree task-030                                                                                                    |
+| 2026-11-30 14:58 | 2    | task-implementer (Opus, build, fresh) | plan                      | 8m 37s   | 030-log-plan.md        | e049772 | plan review: yes; D1–D9; notes: Known limits 3–6 for the task doc                                                             |
+| 2026-11-30 15:05 | 2    | task-reviewer (Opus, plan)            | plan review: FAIL         | 5m 20s   | 030-log-rev-r1-plan.md |         | F1 blocking-pool bound; F2 pid/path API ban list; F3 limits 7–8; F4 missing rows; F5–F6 [wording] applied by the orchestrator |
 
 ## Decisions
 
 - 2026-11-30 14:49 — run level: quick — the launch message did not say `full`.
 - 2026-11-30 14:49 — plan review: yes — trigger item `estimate` ≥ 3 (estimate 5).
 - 2026-11-30 14:49 — round-1 security pass: yes — the task adds a guard (the Helper's peer signature check).
+- 2026-11-30 15:05 — plan review FAIL: F5, F6 [wording] applied as written (plan + task doc §2 row, §8 Known limits 3–8 with 4 as rewritten in F1 and 7–8 from F3's stated text); claims lines on those edits are the reviewer's verbatim text, re-checked by the plan re-check; implementer resumed with `plan review: fix` for F1–F4.
+- 2026-11-30 15:05 — note: before any claim exists, a signed `ocui` run by another local user passes 030's check and could make 029's first claim — defer to 029.
+- 2026-11-30 15:05 — note: measure the real `SecCodeCheckValidity` time on a Developer ID Agent against the 2 s timeout — accept for QA (task doc §11 / Known limit 1; the guard refuses on timeout, fail closed).
 
 ## Related logs
 
