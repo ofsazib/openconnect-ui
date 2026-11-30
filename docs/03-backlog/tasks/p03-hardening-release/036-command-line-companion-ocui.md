@@ -39,7 +39,7 @@ same way.
     appear as usual on screen;
   - `ocui disconnect` → Agent if running (user Disconnect semantics, cookie deleted), else
     Helper `Disconnect`.
-    Exit codes: 0 ok; 1 failed (reason printed); 2 usage; 3 Agent not running (for `connect` and
+    Exit codes: 0 ok (also `connect` when that Profile is already connected, `disconnect` with nothing to stop: `not connected`); 1 failed (reason printed); 2 usage; 3 Agent not running (for `connect` and
     `list`); 4 Helper not running.
 - Agent control socket `~/Library/Application Support/dev.ofsazib.openconnect-ui/agent.sock`
   (mode 0600, dir 0700): the same framing as the Helper IPC (length-prefixed, `deny_unknown_fields`,
@@ -47,7 +47,7 @@ same way.
   `Disconnect {}`); peer uid must equal the Agent's uid; in release builds the peer must also pass
   030's signature check (identifier `…cli`). No secret ever crosses this socket.
 - Settings General: `Command-line tool` shows the `ln -s "<app>/Contents/MacOS/ocui"
-~/.local/bin/ocui` command with a `Copy` button; README documents it.
+~/.local/bin/ocui` command with a `Copy` button; README documents it. Outside an app bundle the row shows `Available when run from the app bundle` and no `Copy` button.
 
 ## 3. Out of Scope
 
@@ -103,7 +103,7 @@ connecting` (exit 1).
   2. `ocui disconnect` without the Agent can't delete the stored Session cookie (only the Agent
      can); the next Agent start sees an `Exited` with no user mark and may resume the policy within
      the 10-minute budget (010).
-  3. Spec deviation: connects go through the Agent rather than straight to the Helper (see §14).
+  3. Spec deviation: connects go through the Agent rather than straight to the Helper (see §14). The bundle ships a third binary (`ocui`), beyond the interface spec's "Two Rust binaries" (§Architecture); F19 requires it.
 
 ## 8b. Hostile shapes
 
