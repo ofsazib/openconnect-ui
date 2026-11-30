@@ -1003,7 +1003,11 @@ fn dyld_env_not_passed() {
     assert_eq!(call(&mut s, &connect_body(PW)), Some(connecting()));
     let pid = fake.wait_for("ready");
     let r = fake.record(pid);
-    assert!(r.env.iter().any(|e| e.to_string_lossy().starts_with("PATH=")));
+    assert!(
+        r.env
+            .iter()
+            .any(|e| e.to_string_lossy().starts_with("PATH="))
+    );
     for e in &r.env {
         assert!(!e.to_string_lossy().starts_with("DYLD_"), "{e:?}");
     }
