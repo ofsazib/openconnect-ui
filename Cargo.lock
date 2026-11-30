@@ -2854,6 +2854,7 @@ dependencies = [
  "serde_json",
  "sha1",
  "sha2",
+ "syn 2.0.119",
  "tempfile",
  "thiserror 2.0.21",
  "toml 1.2.3+spec-1.1.0",

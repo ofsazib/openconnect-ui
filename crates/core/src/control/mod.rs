@@ -10,9 +10,14 @@
 //!
 //! No message has a field of a secret type: the control socket carries Profile ids, names,
 //! server hosts, IP addresses and short status texts only. `schema_tests` checks it: the JSON
-//! keys of the samples are a closed set (T-SC1), and the samples meet every variant serde's derived
-//! `Deserialize` lists for each enum the messages reach, with the reached types a closed table
-//! (T-SC3); a hand-written `Serialize` impl or an untagged enum is outside that check.
+//! keys of the samples are a closed set (T-SC1); the samples reach exactly a closed table of Rust
+//! types (by full path) and meet every variant serde's derived `Deserialize` lists for each enum
+//! (T-SC3); every serde-deriving item in this file is a table row or one of three `String`
+//! newtypes, derives both traits, carries only allow-listed serde attributes (`tag = "type"`,
+//! `deny_unknown_fields`; `try_from`/`into = "String"` on the newtypes) and declares exactly the
+//! variants serde lists, and no serde impl here is hand-written (T-SC3, T-SC7). Not checked
+//! (Known limit 14): the value of a field whose type lives outside this file and serializes as a
+//! string or number (`ProfileId`, `IpAddr`).
 
 pub mod install;
 pub mod session;
