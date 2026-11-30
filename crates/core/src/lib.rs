@@ -14,8 +14,8 @@
 //! is Unix only), the Server fingerprint trust flow ([`trust_model`]), the app settings file
 //! ([`settings`]: the Default Profile, Connect on launch and the Trusted networks; its store on
 //! Unix), the connect-on-launch rule ([`launch`]), the Trusted network rule ([`trust`]), the
-//! traffic counters ([`traffic`]) and the session history ([`history`], Unix: it reads log
-//! dates). It depends on no OS
+//! traffic counters ([`traffic`]), the session history ([`history`], Unix: it reads log
+//! dates) and the global hotkey's shortcut type, toggle rule and debounce ([`hotkey`]). It depends on no OS
 //! crate and no async runtime, so its tests run on any Unix machine.
 
 #![forbid(unsafe_code)]
@@ -24,6 +24,7 @@
 pub mod credentials;
 #[cfg(unix)]
 pub mod history;
+pub mod hotkey;
 pub mod import;
 pub mod ipc;
 pub mod killswitch;

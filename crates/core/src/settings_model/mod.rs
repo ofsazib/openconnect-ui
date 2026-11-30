@@ -8,13 +8,20 @@
 //!
 //! | state | messages that pass | every other message |
 //! | --- | --- | --- |
-//! | busy | `Worker`, `Active`, `CloseRequested`, `Answer(Cancel)`, `Answer(Discard)`, `SetOpenAtLogin(_)`, `OpenLoginItems`, `LoginItemDone(_)`, `SetConnectOnLaunch(_)`, `App(_)`, `Tab(_)`, `History(_)`, `Trusted(_)`, `Location(_)`, `CurrentSsid(_)` | ignored |
-//! | read-only | `Select`, `CloseRequested`, `Answer(Cancel)`, `Answer(Discard)`, `Worker`, `Active`, `SetOpenAtLogin(_)`, `OpenLoginItems`, `LoginItemDone(_)`, `Import(Cancel)`, `SetConnectOnLaunch(_)`, `App(_)`, `Tab(_)`, `History(_)`, `Trusted(_)`, `Location(_)`, `CurrentSsid(_)` | ignored |
-//! | a prompt is open | `Answer(_)`, `Worker`, `Active`, `LoginItemDone(_)`, `App(_)`, `History(Done(_))`, `Location(_)`, `CurrentSsid(_)` | ignored |
-//! | the import sheet is open | `Import(_)`, `Worker`, `Active`, `LoginItemDone(_)`, `App(_)`, `History(Done(_))`, `Location(_)`, `CurrentSsid(_)` | ignored |
-//! | the History confirm is open (task 027) | `History(ConfirmClear)`, `History(CancelClear)`, `History(Done(_))`, `Worker`, `Active`, `LoginItemDone(_)`, `App(_)`, `Location(_)`, `CurrentSsid(_)` | ignored |
+//! | busy | `Worker`, `Active`, `CloseRequested`, `Answer(Cancel)`, `Answer(Discard)`, `SetOpenAtLogin(_)`, `OpenLoginItems`, `LoginItemDone(_)`, `SetConnectOnLaunch(_)`, `App(_)`, `Tab(_)`, `History(_)`, `Trusted(_)`, `Location(_)`, `CurrentSsid(_)`, `Hotkey(_)` | ignored |
+//! | read-only | `Select`, `CloseRequested`, `Answer(Cancel)`, `Answer(Discard)`, `Worker`, `Active`, `SetOpenAtLogin(_)`, `OpenLoginItems`, `LoginItemDone(_)`, `Import(Cancel)`, `SetConnectOnLaunch(_)`, `App(_)`, `Tab(_)`, `History(_)`, `Trusted(_)`, `Location(_)`, `CurrentSsid(_)`, `Hotkey(_)` | ignored |
+//! | a prompt is open | `Answer(_)`, `Worker`, `Active`, `LoginItemDone(_)`, `App(_)`, `History(Done(_))`, `Location(_)`, `CurrentSsid(_)`, `Hotkey(Status(_))` | ignored |
+//! | the import sheet is open | `Import(_)`, `Worker`, `Active`, `LoginItemDone(_)`, `App(_)`, `History(Done(_))`, `Location(_)`, `CurrentSsid(_)`, `Hotkey(Status(_))` | ignored |
+//! | the History confirm is open (task 027) | `History(ConfirmClear)`, `History(CancelClear)`, `History(Done(_))`, `Worker`, `Active`, `LoginItemDone(_)`, `App(_)`, `Location(_)`, `CurrentSsid(_)`, `Hotkey(Status(_))` | ignored |
 //!
 //! When more than one state holds, a message must pass every one of them (the intersection).
+//!
+//! The `Toggle VPN shortcut` recorder (task 024) is a [`HotkeySection`] (module `hotkey`): a
+//! message that passes the filters ends a running recording first, except the recorder's own
+//! `Key`, `Tried` and `Status` messages and `Worker`, `Active`, `App`, `LoginItemDone`,
+//! `Location`, `CurrentSsid` and `History(Done)` (`ends_recording`, an exhaustive match). The
+//! recorder asks for a probe with [`SettingsEffect::TryHotkey`] and saves with
+//! `AppJob::SetHotkey`.
 //!
 //! The text fields are the only input that is not a message: the window edits them in place,
 //! and only through [`SettingsState::edit`] ([`FormEdit`]), which hands a field over as
@@ -54,6 +61,7 @@
 pub mod form;
 pub mod general;
 pub mod history;
+pub mod hotkey;
 pub mod import;
 pub mod launch;
 pub mod password_buffer;
@@ -66,6 +74,8 @@ mod default_tests;
 mod dns_tests;
 #[cfg(test)]
 mod history_tests;
+#[cfg(test)]
+mod hotkey_tests;
 #[cfg(test)]
 mod import_tests;
 #[cfg(test)]
@@ -101,6 +111,7 @@ pub use history::{
     HistoryJob, HistoryMsg, HistoryOutcome, HistoryRequest, HistoryResult, HistoryRow, HistoryTab,
     HistoryView, SettingsTab,
 };
+pub use hotkey::{HotkeyMsg, HotkeySection, HotkeyView};
 pub use import::{
     ImportEdit, ImportMsg, ImportRow, ImportSheet, ImportView, NotImportedRow, SheetStatus,
 };
@@ -503,6 +514,8 @@ pub enum SettingsMsg {
     Tab(SettingsTab),
     /// A message of the History tab (task 027).
     History(HistoryMsg),
+    /// A message of the `Toggle VPN shortcut` recorder (task 024).
+    Hotkey(HotkeyMsg),
 }
 
 /// What the caller does after a message (closed list).
@@ -528,6 +541,9 @@ pub enum SettingsEffect {
     OpenPrivacySettings,
     /// Send this request to the history worker (task 027).
     History(HistoryRequest),
+    /// Probe this shortcut on the main thread (register, then unregister); the answer comes
+    /// back as `Hotkey(Tried(_, _))` (task 024).
+    TryHotkey(crate::hotkey::Shortcut),
 }
 
 /// The selection.
@@ -651,6 +667,8 @@ pub struct SettingsView {
     pub launch: LaunchView,
     /// The Trusted networks section (task 023).
     pub trusted: TrustedView,
+    /// The `Toggle VPN shortcut` recorder (task 024).
+    pub hotkey: HotkeyView,
     /// The Routing choice shown (task 025); the `Only these networks` list is drawn only for
     /// `Only`.
     pub routing_mode: RoutingMode,
@@ -730,6 +748,7 @@ pub struct SettingsState {
     defaults: DefaultSection,
     trusted: TrustedSection,
     history: HistoryTab,
+    hotkey: HotkeySection,
 }
 
 impl fmt::Debug for SettingsState {
@@ -786,7 +805,8 @@ const fn busy_passes(msg: &SettingsMsg) -> bool {
         | SettingsMsg::Location(_)
         | SettingsMsg::CurrentSsid(_)
         | SettingsMsg::Tab(_)
-        | SettingsMsg::History(_) => true,
+        | SettingsMsg::History(_)
+        | SettingsMsg::Hotkey(_) => true,
         SettingsMsg::OpenImport
         | SettingsMsg::MakeDefault
         | SettingsMsg::Import(_)
@@ -832,7 +852,8 @@ const fn read_only_passes(msg: &SettingsMsg) -> bool {
         | SettingsMsg::Location(_)
         | SettingsMsg::CurrentSsid(_)
         | SettingsMsg::Tab(_)
-        | SettingsMsg::History(_) => true,
+        | SettingsMsg::History(_)
+        | SettingsMsg::Hotkey(_) => true,
         SettingsMsg::OpenImport
         | SettingsMsg::MakeDefault
         | SettingsMsg::Import(
@@ -876,8 +897,12 @@ const fn prompt_passes(msg: &SettingsMsg) -> bool {
         | SettingsMsg::App(_)
         | SettingsMsg::History(HistoryMsg::Done(_))
         | SettingsMsg::Location(_)
-        | SettingsMsg::CurrentSsid(_) => true,
+        | SettingsMsg::CurrentSsid(_)
+        | SettingsMsg::Hotkey(HotkeyMsg::Status(_)) => true,
         SettingsMsg::Tab(_)
+        | SettingsMsg::Hotkey(
+            HotkeyMsg::Record | HotkeyMsg::Key(_) | HotkeyMsg::Tried(..) | HotkeyMsg::Clear,
+        )
         | SettingsMsg::History(
             HistoryMsg::ClearClicked | HistoryMsg::ConfirmClear | HistoryMsg::CancelClear,
         )
@@ -922,8 +947,12 @@ const fn sheet_passes(msg: &SettingsMsg) -> bool {
         | SettingsMsg::App(_)
         | SettingsMsg::History(HistoryMsg::Done(_))
         | SettingsMsg::Location(_)
-        | SettingsMsg::CurrentSsid(_) => true,
+        | SettingsMsg::CurrentSsid(_)
+        | SettingsMsg::Hotkey(HotkeyMsg::Status(_)) => true,
         SettingsMsg::Tab(_)
+        | SettingsMsg::Hotkey(
+            HotkeyMsg::Record | HotkeyMsg::Key(_) | HotkeyMsg::Tried(..) | HotkeyMsg::Clear,
+        )
         | SettingsMsg::MakeDefault
         | SettingsMsg::SetConnectOnLaunch(_)
         | SettingsMsg::Trusted(_)
@@ -958,6 +987,57 @@ const fn sheet_passes(msg: &SettingsMsg) -> bool {
     }
 }
 
+/// Whether `msg` ends a running recording of the `Toggle VPN shortcut` recorder (task 024):
+/// every message except the recorder's own key, probe and status messages and the messages no
+/// user input makes (`Worker`, `Active`, `App`, `LoginItemDone`, `Location`, `CurrentSsid`,
+/// `History(Done)`).
+const fn ends_recording(msg: &SettingsMsg) -> bool {
+    match msg {
+        SettingsMsg::Hotkey(HotkeyMsg::Key(_) | HotkeyMsg::Tried(..) | HotkeyMsg::Status(_))
+        | SettingsMsg::Worker(_)
+        | SettingsMsg::Active(_)
+        | SettingsMsg::App(_)
+        | SettingsMsg::LoginItemDone(_)
+        | SettingsMsg::Location(_)
+        | SettingsMsg::CurrentSsid(_)
+        | SettingsMsg::History(HistoryMsg::Done(_)) => false,
+        SettingsMsg::Hotkey(HotkeyMsg::Record | HotkeyMsg::Clear)
+        | SettingsMsg::History(
+            HistoryMsg::ClearClicked | HistoryMsg::ConfirmClear | HistoryMsg::CancelClear,
+        )
+        | SettingsMsg::Tab(_)
+        | SettingsMsg::Trusted(_)
+        | SettingsMsg::MakeDefault
+        | SettingsMsg::SetConnectOnLaunch(_)
+        | SettingsMsg::OpenImport
+        | SettingsMsg::Import(_)
+        | SettingsMsg::SetOpenAtLogin(_)
+        | SettingsMsg::OpenLoginItems
+        | SettingsMsg::Select(_)
+        | SettingsMsg::Add
+        | SettingsMsg::Duplicate
+        | SettingsMsg::DeleteClicked
+        | SettingsMsg::ForgetClicked
+        | SettingsMsg::RemoveTotpClicked
+        | SettingsMsg::ClearFingerprint
+        | SettingsMsg::SetRemember(_)
+        | SettingsMsg::SetProtocol(_)
+        | SettingsMsg::SetAuth(_)
+        | SettingsMsg::SetRoutingMode(_)
+        | SettingsMsg::AddNetwork(_)
+        | SettingsMsg::RemoveNetwork(..)
+        | SettingsMsg::SetDnsMode(_)
+        | SettingsMsg::AddDnsEntry(_)
+        | SettingsMsg::RemoveDnsEntry(..)
+        | SettingsMsg::SetKillSwitch(_)
+        | SettingsMsg::SetAllowLan(_)
+        | SettingsMsg::Save
+        | SettingsMsg::Revert
+        | SettingsMsg::CloseRequested
+        | SettingsMsg::Answer(_) => true,
+    }
+}
+
 /// `true` when `msg` passes the History confirm's allow-list (task 027).
 const fn confirm_passes(msg: &SettingsMsg) -> bool {
     match msg {
@@ -969,8 +1049,12 @@ const fn confirm_passes(msg: &SettingsMsg) -> bool {
         | SettingsMsg::LoginItemDone(_)
         | SettingsMsg::App(_)
         | SettingsMsg::Location(_)
-        | SettingsMsg::CurrentSsid(_) => true,
+        | SettingsMsg::CurrentSsid(_)
+        | SettingsMsg::Hotkey(HotkeyMsg::Status(_)) => true,
         SettingsMsg::History(HistoryMsg::ClearClicked)
+        | SettingsMsg::Hotkey(
+            HotkeyMsg::Record | HotkeyMsg::Key(_) | HotkeyMsg::Tried(..) | HotkeyMsg::Clear,
+        )
         | SettingsMsg::MakeDefault
         | SettingsMsg::SetConnectOnLaunch(_)
         | SettingsMsg::Trusted(_)
@@ -1030,6 +1114,7 @@ impl SettingsState {
             defaults: DefaultSection::default(),
             trusted: TrustedSection::default(),
             history: HistoryTab::new(),
+            hotkey: HotkeySection::default(),
         };
         state.set_list(profiles);
         (
@@ -1365,6 +1450,9 @@ impl SettingsState {
         if self.filtered(&msg) {
             return Vec::new();
         }
+        if ends_recording(&msg) {
+            self.hotkey.cancel();
+        }
         match msg {
             SettingsMsg::Select(id) => self.on_select(id),
             SettingsMsg::Add => self.on_add(),
@@ -1450,7 +1538,14 @@ impl SettingsState {
             m @ (SettingsMsg::Trusted(_)
             | SettingsMsg::Location(_)
             | SettingsMsg::CurrentSsid(_)) => self.on_trusted(m),
+            SettingsMsg::Hotkey(m) => self.hotkey.update(m),
         }
+    }
+
+    /// Whether the `Toggle VPN shortcut` recorder records (task 024).
+    #[must_use]
+    pub const fn hotkey_recording(&self) -> bool {
+        self.hotkey.recording()
     }
 
     /// The Trusted networks messages (task 023); every other message → no effect.
@@ -1487,6 +1582,7 @@ impl SettingsState {
                 app_effect(self.defaults.on_set(on, &self.profiles))
             }
             SettingsMsg::App(snapshot) => {
+                self.hotkey.on_snapshot((*snapshot).clone());
                 self.trusted.on_snapshot((*snapshot).clone());
                 self.defaults.on_snapshot(*snapshot);
                 Vec::new()
@@ -2077,6 +2173,7 @@ impl SettingsState {
             make_default: editable && self.defaults.can_make_default(existing, &self.profiles),
             launch: self.defaults.view(&self.profiles),
             trusted: self.trusted.view(),
+            hotkey: self.hotkey.view(),
             routing_mode: self.form.fields.routing_mode,
             add_include: self.add_network_enabled(RouteList::Include),
             add_extra: self.add_network_enabled(RouteList::Extra),

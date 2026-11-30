@@ -10,7 +10,8 @@
 //! and its SSO sign-in launcher ([`PinnedLauncher`], task 020), and its interface counter reader
 //! ([`MacInterfaceTable`], which allows unsafe — ADR 0009) and time-zone adapter
 //! ([`MacLocalZone`]; task 027), and its Wi-Fi and Location adapters ([`MacWifiInfo`],
-//! [`MacWifiMonitor`], [`MacLocationAccess`], which allow unsafe — ADR 0010; task 023).
+//! [`MacWifiMonitor`], [`MacLocationAccess`], which allow unsafe — ADR 0010; task 023), and its
+//! global hotkey adapter ([`MacHotkeys`], task 024, ADR 0011) with its key tables ([`keys`]).
 //!
 //! The crate's lint level for `unsafe_code` is `deny` (its own lint table); every module below
 //! forbids it except `platform`, which forbids it in every submodule except `login_item`,
@@ -20,6 +21,8 @@
 pub mod app_settings;
 #[forbid(unsafe_code)]
 pub mod cli;
+#[forbid(unsafe_code)]
+pub mod keys;
 #[cfg(feature = "perf-selftest")]
 #[forbid(unsafe_code)]
 pub mod perf_selftest;
@@ -32,9 +35,9 @@ pub mod runtime;
 pub mod ui;
 
 pub use platform::{
-    KeychainOpenError, KeychainStore, MacInterfaceTable, MacLocalZone, MacLocationAccess,
-    MacLoginItem, MacNetworkMonitor, MacNotifier, MacPowerMonitor, MacWifiInfo, MacWifiMonitor,
-    PinnedLauncher,
+    KeychainOpenError, KeychainStore, MacHotkeys, MacInterfaceTable, MacLocalZone,
+    MacLocationAccess, MacLoginItem, MacNetworkMonitor, MacNotifier, MacPowerMonitor, MacWifiInfo,
+    MacWifiMonitor, PinnedLauncher,
 };
 
 use std::ffi::OsString;

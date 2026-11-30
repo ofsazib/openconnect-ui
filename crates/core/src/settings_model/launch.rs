@@ -67,6 +67,13 @@ pub enum AppJob {
         /// The new value.
         on: bool,
     },
+    /// Store this toggle shortcut, or none (task 024).
+    SetHotkey {
+        /// The job's id.
+        seq: AppSeq,
+        /// The shortcut; `None` removes it.
+        shortcut: Option<crate::hotkey::Shortcut>,
+    },
 }
 
 impl AppJob {
@@ -78,7 +85,8 @@ impl AppJob {
             | Self::SetConnectOnLaunch { seq, .. }
             | Self::AddTrusted { seq, .. }
             | Self::RemoveTrusted { seq, .. }
-            | Self::SetDisconnectOnTrusted { seq, .. } => *seq,
+            | Self::SetDisconnectOnTrusted { seq, .. }
+            | Self::SetHotkey { seq, .. } => *seq,
         }
     }
 }

@@ -147,10 +147,15 @@ impl Desktop for MacDesktop {
 }
 
 /// The main-thread event loop, with the accessory activation policy (no Dock icon when run
-/// outside the bundle; the bundle's `LSUIElement` does the same inside it).
+/// outside the bundle; the bundle's `LSUIElement` does the same inside it) and no default app
+/// menu (task 024): winit's default menu has the key equivalents ⌘Q, ⌘H and ⌥⌘H, which `AppKit`
+/// runs before a window sees the key, so the shortcut recorder could not see them and ⌘Q would
+/// quit without the Quit question. The Agent shows no menu bar (accessory app), so this menu is
+/// shown nowhere. The builder is one chain (`tests/build_config.rs` checks it with `syn`).
 pub fn event_loop() -> Result<EventLoop<UserEvent>, EventLoopError> {
     EventLoop::with_user_event()
         .with_activation_policy(ActivationPolicy::Accessory)
+        .with_default_menu(false)
         .build()
 }
 
