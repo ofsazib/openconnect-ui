@@ -3,7 +3,7 @@ task: 030
 title: [Desktop] Code-signature check of every Helper peer (release builds)
 type: Story
 priority: P3
-status: In Progress
+status: In Review
 epic: Kill switch, import, signed and notarized releases
 parent:
 depends_on: [028]
