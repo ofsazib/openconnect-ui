@@ -1,5 +1,6 @@
 //! The Agent's OS calls. Only this module touches the OS directly. Every submodule forbids
-//! `unsafe` except `login_item` (ADR 0006), `power` (ADR 0007) and `wifi` (ADR 0009).
+//! `unsafe` except `login_item` (ADR 0006), `power` (ADR 0007), `ifstats` (ADR 0009) and `wifi`
+//! (ADR 0010).
 
 #[cfg(target_os = "macos")]
 #[forbid(unsafe_code)]
@@ -7,6 +8,8 @@ pub mod egui_window;
 #[cfg(target_os = "macos")]
 #[forbid(unsafe_code)]
 pub mod files;
+#[cfg(target_os = "macos")]
+mod ifstats;
 #[cfg(target_os = "macos")]
 #[forbid(unsafe_code)]
 mod keychain;
@@ -29,13 +32,15 @@ mod sso;
 #[cfg(target_os = "macos")]
 mod wifi;
 #[cfg(target_os = "macos")]
+pub use ifstats::MacInterfaceTable;
+#[cfg(target_os = "macos")]
 pub use keychain::{KeychainOpenError, KeychainStore};
 #[cfg(target_os = "macos")]
 pub use login_item::MacLoginItem;
 #[cfg(target_os = "macos")]
 pub use macos::{
-    HomeError, activate_app, app_support_dir, debug_assert_off_main, event_loop, home_var,
-    main_desktop,
+    HomeError, MacLocalZone, activate_app, app_support_dir, debug_assert_off_main, event_loop,
+    home_var, main_desktop,
 };
 #[cfg(target_os = "macos")]
 pub use network::MacNetworkMonitor;
@@ -50,5 +55,5 @@ pub use wifi::{MacLocationAccess, MacWifiInfo, MacWifiMonitor};
 
 #[cfg(not(target_os = "macos"))]
 compile_error!(
-    "the agent's platform module has only a macOS adapter (event_loop, home_var, app_support_dir, files, debug_assert_off_main, activate_app, MacDesktop, KeychainStore, MacLoginItem, EguiWindow, MacPowerMonitor, MacNetworkMonitor, MacNotifier, PinnedLauncher, MacWifiInfo, MacWifiMonitor, MacLocationAccess); add one for this OS"
+    "the agent's platform module has only a macOS adapter (event_loop, home_var, app_support_dir, files, debug_assert_off_main, activate_app, MacDesktop, KeychainStore, MacLoginItem, EguiWindow, MacPowerMonitor, MacNetworkMonitor, MacNotifier, PinnedLauncher, MacInterfaceTable, MacLocalZone, MacWifiInfo, MacWifiMonitor, MacLocationAccess); add one for this OS"
 );

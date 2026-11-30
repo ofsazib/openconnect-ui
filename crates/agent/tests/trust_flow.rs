@@ -196,6 +196,7 @@ fn harness_auth(seed: &[(&str, &str, Option<&str>)], auth: &str) -> (H, Vec<Prof
         wifi: wifi::none(),
         wifi_timeout: std::time::Duration::from_secs(2),
         location: wifi::no_location(),
+        history: agent::runtime::history_worker::HistoryDeps::none(),
     })
     .unwrap();
     let mut h = H {

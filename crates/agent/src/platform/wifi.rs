@@ -1,8 +1,8 @@
 //! The Wi-Fi and Location adapter (task 023): CoreWLAN for the current Wi-Fi name and its change
 //! events, CoreLocation for the Location authorization, its request and its change events.
 //!
-//! One of the three modules of the Agent that allow `unsafe` (ADR 0009; the others are
-//! `login_item`, ADR 0006, and `power`, ADR 0007): objc2-core-wlan and objc2-core-location 0.3.2
+//! One of the four modules of the Agent that allow `unsafe` (ADR 0010; the others are
+//! `login_item`, ADR 0006, `power`, ADR 0007, and `ifstats`, ADR 0009): objc2-core-wlan and objc2-core-location 0.3.2
 //! expose these methods as `unsafe fn`, and the two delegate classes are declared with
 //! `define_class!` and an `unsafe impl` of their protocol. Each `unsafe` block makes one call.
 //!
@@ -21,7 +21,7 @@
 
 #![allow(
     unsafe_code,
-    reason = "CoreWLAN / CoreLocation calls and their delegate classes (ADR 0009)"
+    reason = "CoreWLAN / CoreLocation calls and their delegate classes (ADR 0010)"
 )]
 
 use std::cell::OnceCell;
@@ -44,7 +44,7 @@ fn authorization() -> LocationAuth {
     )]
     // SAFETY: a class method with no arguments that returns a plain integer; CoreLocation
     // allows it on any thread.
-    // Reviewed per ADR 0009; the SAFETY comment above holds.
+    // Reviewed per ADR 0010; the SAFETY comment above holds.
     // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
     let raw = unsafe { CLLocationManager::authorizationStatus_class() };
     LocationAuth::from_raw(raw.0)
@@ -65,15 +65,15 @@ impl WifiInfo for MacWifiInfo {
         }
         // SAFETY: the shared client is a process-wide singleton CoreWLAN documents as usable
         // from any thread.
-        // Reviewed per ADR 0009; the SAFETY comment above holds.
+        // Reviewed per ADR 0010; the SAFETY comment above holds.
         // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
         let client = unsafe { CWWiFiClient::sharedWiFiClient() };
         // SAFETY: a getter on the live client above; `None` without a Wi-Fi interface.
-        // Reviewed per ADR 0009; the SAFETY comment above holds.
+        // Reviewed per ADR 0010; the SAFETY comment above holds.
         // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
         let name = unsafe { client.interface() }.and_then(|iface| {
             // SAFETY: a getter on the live interface; `None` when not associated or not allowed.
-            // Reviewed per ADR 0009; the SAFETY comment above holds.
+            // Reviewed per ADR 0010; the SAFETY comment above holds.
             // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
             unsafe { iface.ssid() }
         });
@@ -127,7 +127,7 @@ impl WifiDelegate {
     fn new(sink: SystemSink) -> Retained<Self> {
         let this = Self::alloc().set_ivars(Ivars { sink });
         // SAFETY: `NSObject`'s `init` on a freshly allocated object with its ivars set.
-        // Reviewed per ADR 0009; the SAFETY comment above holds.
+        // Reviewed per ADR 0010; the SAFETY comment above holds.
         // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
         unsafe { msg_send![super(this), init] }
     }
@@ -137,7 +137,7 @@ impl LocationDelegate {
     fn new(sink: SystemSink) -> Retained<Self> {
         let this = Self::alloc().set_ivars(Ivars { sink });
         // SAFETY: `NSObject`'s `init` on a freshly allocated object with its ivars set.
-        // Reviewed per ADR 0009; the SAFETY comment above holds.
+        // Reviewed per ADR 0010; the SAFETY comment above holds.
         // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
         unsafe { msg_send![super(this), init] }
     }
@@ -160,15 +160,15 @@ impl MonitorGuard for WifiGuard {}
 impl Drop for WifiGuard {
     fn drop(&mut self) {
         // SAFETY: stops this client's monitoring; an error only means nothing was monitored.
-        // Reviewed per ADR 0009; the SAFETY comment above holds.
+        // Reviewed per ADR 0010; the SAFETY comment above holds.
         // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
         let _ = unsafe { self.client.stopMonitoringAllEventsAndReturnError() };
         // SAFETY: clearing a weak delegate property on the live client.
-        // Reviewed per ADR 0009; the SAFETY comment above holds.
+        // Reviewed per ADR 0010; the SAFETY comment above holds.
         // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
         unsafe { self.client.setDelegate(None) };
         // SAFETY: clearing the weak delegate property on the live manager.
-        // Reviewed per ADR 0009; the SAFETY comment above holds.
+        // Reviewed per ADR 0010; the SAFETY comment above holds.
         // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
         unsafe { self.manager.setDelegate(None) };
     }
@@ -181,26 +181,26 @@ impl SystemMonitor for MacWifiMonitor {
         }
         let location = LocationDelegate::new(sink.clone());
         // SAFETY: a new manager on the main thread, whose run loop delivers its delegate calls.
-        // Reviewed per ADR 0009; the SAFETY comment above holds.
+        // Reviewed per ADR 0010; the SAFETY comment above holds.
         // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
         let manager = unsafe { CLLocationManager::new() };
         // SAFETY: the delegate conforms to `CLLocationManagerDelegate`; the guard keeps it alive
         // for as long as it is set (the property is weak).
-        // Reviewed per ADR 0009; the SAFETY comment above holds.
+        // Reviewed per ADR 0010; the SAFETY comment above holds.
         // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
         unsafe { manager.setDelegate(Some(ProtocolObject::from_ref(&*location))) };
         let wifi = WifiDelegate::new(sink);
         // SAFETY: the process-wide shared client.
-        // Reviewed per ADR 0009; the SAFETY comment above holds.
+        // Reviewed per ADR 0010; the SAFETY comment above holds.
         // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
         let client = unsafe { CWWiFiClient::sharedWiFiClient() };
         // SAFETY: the delegate conforms to `CWEventDelegate`; the guard keeps it alive while set.
-        // Reviewed per ADR 0009; the SAFETY comment above holds.
+        // Reviewed per ADR 0010; the SAFETY comment above holds.
         // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
         unsafe { client.setDelegate(Some(&wifi)) };
         // SAFETY: registers for SSID-change events on the live client.
         let started =
-            // Reviewed per ADR 0009; the SAFETY comment above holds.
+            // Reviewed per ADR 0010; the SAFETY comment above holds.
             // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
             unsafe { client.startMonitoringEventWithType_error(CWEventType::SSIDDidChange) };
         if started.is_err() {
@@ -242,12 +242,12 @@ impl LocationAccess for MacLocationAccess {
         }
         let manager = self.manager.get_or_init(|| {
             // SAFETY: a new manager on the main thread; kept so the request can be answered.
-            // Reviewed per ADR 0009; the SAFETY comment above holds.
+            // Reviewed per ADR 0010; the SAFETY comment above holds.
             // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
             unsafe { CLLocationManager::new() }
         });
         // SAFETY: asks for when-in-use authorization on the live manager (main thread).
-        // Reviewed per ADR 0009; the SAFETY comment above holds.
+        // Reviewed per ADR 0010; the SAFETY comment above holds.
         // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
         unsafe { manager.requestWhenInUseAuthorization() };
     }

@@ -55,6 +55,10 @@ crates/helper   → core          (root LaunchDaemon)
   Profile id and Connect on launch, task 022; the trusted Wi-Fi names and `disconnect_on_trusted`,
   task 023); versioned serde (v1 → v2 migration); written atomically, mode 0600; no secrets; the
   Wi-Fi names are personal data and are never logged.
+- `history.jsonl` in the same directory — owned by the Agent; past sessions (Profile id, start,
+  end, bytes in/out, end kind), one JSON object per line after a `{"version":1}` header; at most
+  200 sessions and 90 days; rewritten atomically; 0600; no secrets, no IP, server, username or
+  SSID (task 027).
 - Keychain generic-password items (service = bundle id): VPN password, TOTP secret, Session cookie
   — owned by the Agent; removed by "Forget password" or Profile deletion.
 - Logs in `~/Library/Logs/<bundle id>/` (Agent) and a root-owned log for the Helper; rolling, a few

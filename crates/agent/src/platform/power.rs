@@ -1,8 +1,8 @@
 //! The sleep/wake adapter (task 014): `NSWorkspace` notifications through
 //! `objc2-foundation`'s block observer.
 //!
-//! One of the two modules of the workspace that allow `unsafe` (ADR 0007; the other is
-//! `login_item`, ADR 0006): `addObserverForName:object:queue:usingBlock:` and `removeObserver:`
+//! One of the four modules of the workspace that allow `unsafe` (ADR 0007; the others are
+//! `login_item`, ADR 0006, `ifstats`, ADR 0009, and `wifi`, ADR 0010): `addObserverForName:object:queue:usingBlock:` and `removeObserver:`
 //! are `unsafe fn` in objc2-foundation 0.3.2, and the notification names are extern statics.
 //! Each `unsafe` block makes one such call or read.
 //!

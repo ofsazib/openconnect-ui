@@ -78,6 +78,11 @@
 //! | `CookieFirst`, `get_cookie` → `InvalidInput` / `InvalidTotp` / `Other`, or a blocking read failed | `Failed(KeychainError)`, no socket |
 //! | `Password` (after `CookieRejected`) | `SignInNeeded`, no Keychain call, no socket |
 //!
+//! Connection history (task 027): after each turn whose message is a `State(Exited { profile_id,
+//! at, was_connected: true, .. })`, the driver sends [`UiMsg::DropDecision`] with that drop and
+//! the policy's view after the turn, behind that turn's [`UiMsg::Reconnect`] in the sink's order.
+//! User steps arrive as [`DriverMsg::User`], built only by [`UserStepMsg::record`].
+//!
 //! Sleep, wake and network (task 014). The driver keeps the last Tunnel state and a
 //! `netwatch::Debounce`; its timer is the earlier of the policy's deadline and the debounce
 //! window. Messages (closed table):
@@ -116,6 +121,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use ocui_core::credentials::{CredentialError, CredentialStore, NextAuth, next_auth};
+use ocui_core::history::{Tracker, TrackerEffect, UserStep};
 use ocui_core::ipc::{Reply, Request, Secret, SocketPath, TunnelError, TunnelState, WirePassword};
 use ocui_core::netwatch::{Debounce, NetEvent, PathSample};
 use ocui_core::notify::{Event, Notice, Watch};
@@ -210,14 +216,11 @@ pub enum DriverMsg {
         /// The first state since the Agent started.
         first: bool,
     },
-    /// The user started a Connect.
-    UserConnect,
-    /// The user disconnected.
-    UserDisconnect,
+    /// A user Connect, Disconnect or `Cancel reconnect` (task 027: built only by
+    /// [`UserStepMsg::record`], which feeds the `Tracker` passed to it first).
+    User(UserStepMsg),
     /// The app is quitting.
     Quit,
-    /// The user chose `Cancel reconnect`.
-    Cancel,
     /// The user cancelled the code dialog (task 018).
     OtpCancelled,
     /// The Profile store changed (a Settings job ended, task 011): later attempts connect
@@ -245,6 +248,44 @@ pub enum DriverMsg {
         /// How it ended.
         outcome: AttemptOutcome,
     },
+}
+
+/// A user step for the driver (task 027). Its field is private: [`UserStepMsg::record`] is its
+/// only constructor, and it feeds the `Tracker` passed to it the step before it returns the
+/// message; the controller passes its own tracker.
+///
+/// ```
+/// use agent::runtime::reconnect::UserStepMsg;
+/// use ocui_core::history::{Tracker, UserStep};
+/// let mut tracker = Tracker::new();
+/// let (msg, effects) = UserStepMsg::record(UserStep::Connect, &mut tracker);
+/// assert_eq!(msg.step(), UserStep::Connect);
+/// assert!(effects.is_empty());
+/// ```
+///
+/// ```compile_fail
+/// use agent::runtime::reconnect::UserStepMsg;
+/// use ocui_core::history::UserStep;
+/// let msg = UserStepMsg { step: UserStep::Connect };
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UserStepMsg {
+    step: UserStep,
+}
+
+impl UserStepMsg {
+    /// Feeds `tracker` the step, then returns the driver's message and the tracker's effects.
+    #[must_use]
+    pub fn record(step: UserStep, tracker: &mut Tracker) -> (Self, Vec<TrackerEffect>) {
+        let effects = tracker.on_user(step);
+        (Self { step }, effects)
+    }
+
+    /// The step.
+    #[must_use]
+    pub const fn step(&self) -> UserStep {
+        self.step
+    }
 }
 
 /// The driver's sending side.
@@ -581,7 +622,7 @@ impl<C: Clock> Driver<C> {
 /// `tx` is the sender of `rx`, given to attempt tasks for their outcomes.
 #[allow(
     clippy::too_many_lines,
-    reason = "one select loop over the closed message table of the module docs (014's and 023's rows)"
+    reason = "one select loop with one arm per `DriverMsg` variant (014's, 023's and 027's rows)"
 )]
 pub async fn reconnect_driver<C: Clock>(
     deps: DriverDeps<C>,
@@ -642,11 +683,9 @@ pub async fn reconnect_driver<C: Clock>(
                     first: *first,
                 });
             }
-            Some(DriverMsg::UserConnect) => inputs.push(Input::UserConnect),
+            Some(DriverMsg::User(m)) => inputs.push(user_input(*m)),
             Some(DriverMsg::UserConnectEnded) => watch.disarm(),
-            Some(DriverMsg::UserDisconnect) => inputs.push(Input::UserDisconnect),
             Some(DriverMsg::Quit) => inputs.push(Input::Quit),
-            Some(DriverMsg::Cancel) => inputs.push(Input::Cancel),
             Some(DriverMsg::OtpCancelled) => inputs.push(Input::OtpCancelled),
             Some(DriverMsg::Outcome { id, outcome }) => inputs.push(Input::Outcome {
                 id: *id,
@@ -742,6 +781,45 @@ pub async fn reconnect_driver<C: Clock>(
         if !report(d.deps.sink.as_ref(), &mut shown, msg.as_ref(), &policy) {
             return;
         }
+        // Task 027: the answer to a drop, after this turn's view (the sink keeps the order).
+        if !send_drop_decision(d.deps.sink.as_ref(), msg.as_ref(), policy.view()) {
+            return;
+        }
+    }
+}
+
+/// The policy input of a user step.
+const fn user_input(m: UserStepMsg) -> Input<'static> {
+    match m.step() {
+        UserStep::Connect => Input::UserConnect,
+        UserStep::Disconnect => Input::UserDisconnect,
+        UserStep::Cancel => Input::Cancel,
+    }
+}
+
+/// After a turn whose message was a drop (`Exited { was_connected: true }`), sends
+/// [`UiMsg::DropDecision`] with the policy's `view`; `false` when the sink is gone.
+fn send_drop_decision(
+    sink: &dyn UiSink,
+    msg: Option<&DriverMsg>,
+    view: Option<ReconnectView>,
+) -> bool {
+    match msg {
+        Some(DriverMsg::State {
+            state:
+                TunnelState::Exited {
+                    profile_id,
+                    at,
+                    was_connected: true,
+                    ..
+                },
+            ..
+        }) => sink.send(UiMsg::DropDecision {
+            profile_id: *profile_id,
+            at: *at,
+            view,
+        }),
+        _ => true,
     }
 }
 

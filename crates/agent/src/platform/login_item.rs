@@ -1,7 +1,7 @@
 //! The login-item adapter (task 021): `SMAppService.mainApp` through `objc2-service-management`.
 //!
-//! One of the two modules of the workspace that allow `unsafe` (ADR 0006; the other is `power`,
-//! ADR 0007): its five methods each make
+//! One of the four modules of the workspace that allow `unsafe` (ADR 0006; the others are
+//! `power`, ADR 0007, `ifstats`, ADR 0009, and `wifi`, ADR 0010): its five methods each make
 //! one `ServiceManagement` call that the binding declares `unsafe fn`. Each call panics on the main
 //! thread in debug builds (`login item on the main thread`) before any OS call: they are XPC
 //! calls and may block.

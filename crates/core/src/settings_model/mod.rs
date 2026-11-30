@@ -8,10 +8,11 @@
 //!
 //! | state | messages that pass | every other message |
 //! | --- | --- | --- |
-//! | busy | `Worker`, `Active`, `CloseRequested`, `Answer(Cancel)`, `Answer(Discard)`, `SetOpenAtLogin(_)`, `OpenLoginItems`, `LoginItemDone(_)`, `SetConnectOnLaunch(_)`, `App(_)`, `Trusted(_)`, `Location(_)`, `CurrentSsid(_)` | ignored |
-//! | read-only | `Select`, `CloseRequested`, `Answer(Cancel)`, `Answer(Discard)`, `Worker`, `Active`, `SetOpenAtLogin(_)`, `OpenLoginItems`, `LoginItemDone(_)`, `Import(Cancel)`, `SetConnectOnLaunch(_)`, `App(_)`, `Trusted(_)`, `Location(_)`, `CurrentSsid(_)` | ignored |
-//! | a prompt is open | `Answer(_)`, `Worker`, `Active`, `LoginItemDone(_)`, `App(_)`, `Location(_)`, `CurrentSsid(_)` | ignored |
-//! | the import sheet is open | `Import(_)`, `Worker`, `Active`, `LoginItemDone(_)`, `App(_)`, `Location(_)`, `CurrentSsid(_)` | ignored |
+//! | busy | `Worker`, `Active`, `CloseRequested`, `Answer(Cancel)`, `Answer(Discard)`, `SetOpenAtLogin(_)`, `OpenLoginItems`, `LoginItemDone(_)`, `SetConnectOnLaunch(_)`, `App(_)`, `Tab(_)`, `History(_)`, `Trusted(_)`, `Location(_)`, `CurrentSsid(_)` | ignored |
+//! | read-only | `Select`, `CloseRequested`, `Answer(Cancel)`, `Answer(Discard)`, `Worker`, `Active`, `SetOpenAtLogin(_)`, `OpenLoginItems`, `LoginItemDone(_)`, `Import(Cancel)`, `SetConnectOnLaunch(_)`, `App(_)`, `Tab(_)`, `History(_)`, `Trusted(_)`, `Location(_)`, `CurrentSsid(_)` | ignored |
+//! | a prompt is open | `Answer(_)`, `Worker`, `Active`, `LoginItemDone(_)`, `App(_)`, `History(Done(_))`, `Location(_)`, `CurrentSsid(_)` | ignored |
+//! | the import sheet is open | `Import(_)`, `Worker`, `Active`, `LoginItemDone(_)`, `App(_)`, `History(Done(_))`, `Location(_)`, `CurrentSsid(_)` | ignored |
+//! | the History confirm is open (task 027) | `History(ConfirmClear)`, `History(CancelClear)`, `History(Done(_))`, `Worker`, `Active`, `LoginItemDone(_)`, `App(_)`, `Location(_)`, `CurrentSsid(_)` | ignored |
 //!
 //! When more than one state holds, a message must pass every one of them (the intersection).
 //!
@@ -27,6 +28,9 @@
 //! on Revert, on a Profile switch and with the state on close. The TOTP secret typed (task 019)
 //! lives in its own [`PasswordBuffer`] under the same rule; a stored TOTP secret is never read
 //! back: the window learns only whether one is stored ([`TotpStatus`]).
+//!
+//! The History tab (task 027) is a [`HistoryTab`] (module `history`): `Tab(_)` and `History(_)`
+//! messages; its requests carry its own `WindowEpoch`.
 //!
 //! The General section (Open at login, task 021) is a [`LoginItemModel`]: it sends a login-item
 //! call only for a known, toggleable status with nothing in flight, keeps at most one queued
@@ -49,6 +53,7 @@
 
 pub mod form;
 pub mod general;
+pub mod history;
 pub mod import;
 pub mod launch;
 pub mod password_buffer;
@@ -59,6 +64,8 @@ pub mod trusted;
 mod default_tests;
 #[cfg(test)]
 mod dns_tests;
+#[cfg(test)]
+mod history_tests;
 #[cfg(test)]
 mod import_tests;
 #[cfg(test)]
@@ -88,6 +95,10 @@ pub use form::{
     Secret, Text, ValidForm, keychain_plan, sso_keychain_plan, validate,
 };
 pub use general::{GeneralView, LoginItemModel};
+pub use history::{
+    HistoryJob, HistoryMsg, HistoryOutcome, HistoryRequest, HistoryResult, HistoryRow, HistoryTab,
+    HistoryView, SettingsTab,
+};
 pub use import::{
     ImportEdit, ImportMsg, ImportRow, ImportSheet, ImportView, NotImportedRow, SheetStatus,
 };
@@ -482,6 +493,10 @@ pub enum SettingsMsg {
     Location(crate::trust::LocationAuth),
     /// The answer to `ReadCurrentSsid` (task 023).
     CurrentSsid(CurrentSsid),
+    /// A tab was selected (task 027).
+    Tab(SettingsTab),
+    /// A message of the History tab (task 027).
+    History(HistoryMsg),
 }
 
 /// What the caller does after a message (closed list).
@@ -505,6 +520,8 @@ pub enum SettingsEffect {
     ReadCurrentSsid,
     /// Open Privacy & Security → Location Services (task 023).
     OpenPrivacySettings,
+    /// Send this request to the history worker (task 027).
+    History(HistoryRequest),
 }
 
 /// The selection.
@@ -642,6 +659,8 @@ pub struct SettingsView {
     pub add_dns_server: bool,
     /// `Add domain` under `Search domains` (task 026).
     pub add_search_domain: bool,
+    /// The tab bar and the History tab (task 027).
+    pub history: HistoryView,
 }
 
 impl SettingsView {
@@ -695,6 +714,7 @@ pub struct SettingsState {
     login: LoginItemModel,
     defaults: DefaultSection,
     trusted: TrustedSection,
+    history: HistoryTab,
 }
 
 impl fmt::Debug for SettingsState {
@@ -749,7 +769,9 @@ const fn busy_passes(msg: &SettingsMsg) -> bool {
         | SettingsMsg::App(_)
         | SettingsMsg::Trusted(_)
         | SettingsMsg::Location(_)
-        | SettingsMsg::CurrentSsid(_) => true,
+        | SettingsMsg::CurrentSsid(_)
+        | SettingsMsg::Tab(_)
+        | SettingsMsg::History(_) => true,
         SettingsMsg::OpenImport
         | SettingsMsg::MakeDefault
         | SettingsMsg::Import(_)
@@ -791,7 +813,9 @@ const fn read_only_passes(msg: &SettingsMsg) -> bool {
         | SettingsMsg::App(_)
         | SettingsMsg::Trusted(_)
         | SettingsMsg::Location(_)
-        | SettingsMsg::CurrentSsid(_) => true,
+        | SettingsMsg::CurrentSsid(_)
+        | SettingsMsg::Tab(_)
+        | SettingsMsg::History(_) => true,
         SettingsMsg::OpenImport
         | SettingsMsg::MakeDefault
         | SettingsMsg::Import(
@@ -831,9 +855,14 @@ const fn prompt_passes(msg: &SettingsMsg) -> bool {
         | SettingsMsg::Active(_)
         | SettingsMsg::LoginItemDone(_)
         | SettingsMsg::App(_)
+        | SettingsMsg::History(HistoryMsg::Done(_))
         | SettingsMsg::Location(_)
         | SettingsMsg::CurrentSsid(_) => true,
-        SettingsMsg::OpenImport
+        SettingsMsg::Tab(_)
+        | SettingsMsg::History(
+            HistoryMsg::ClearClicked | HistoryMsg::ConfirmClear | HistoryMsg::CancelClear,
+        )
+        | SettingsMsg::OpenImport
         | SettingsMsg::MakeDefault
         | SettingsMsg::SetConnectOnLaunch(_)
         | SettingsMsg::Trusted(_)
@@ -870,12 +899,61 @@ const fn sheet_passes(msg: &SettingsMsg) -> bool {
         | SettingsMsg::Active(_)
         | SettingsMsg::LoginItemDone(_)
         | SettingsMsg::App(_)
+        | SettingsMsg::History(HistoryMsg::Done(_))
         | SettingsMsg::Location(_)
         | SettingsMsg::CurrentSsid(_) => true,
-        SettingsMsg::OpenImport
+        SettingsMsg::Tab(_)
         | SettingsMsg::MakeDefault
         | SettingsMsg::SetConnectOnLaunch(_)
         | SettingsMsg::Trusted(_)
+        | SettingsMsg::History(
+            HistoryMsg::ClearClicked | HistoryMsg::ConfirmClear | HistoryMsg::CancelClear,
+        )
+        | SettingsMsg::OpenImport
+        | SettingsMsg::SetOpenAtLogin(_)
+        | SettingsMsg::OpenLoginItems
+        | SettingsMsg::Select(_)
+        | SettingsMsg::Add
+        | SettingsMsg::Duplicate
+        | SettingsMsg::DeleteClicked
+        | SettingsMsg::ForgetClicked
+        | SettingsMsg::RemoveTotpClicked
+        | SettingsMsg::ClearFingerprint
+        | SettingsMsg::SetRemember(_)
+        | SettingsMsg::SetProtocol(_)
+        | SettingsMsg::SetAuth(_)
+        | SettingsMsg::SetRoutingMode(_)
+        | SettingsMsg::AddNetwork(_)
+        | SettingsMsg::RemoveNetwork(..)
+        | SettingsMsg::SetDnsMode(_)
+        | SettingsMsg::AddDnsEntry(_)
+        | SettingsMsg::RemoveDnsEntry(..)
+        | SettingsMsg::Save
+        | SettingsMsg::Revert
+        | SettingsMsg::CloseRequested
+        | SettingsMsg::Answer(_) => false,
+    }
+}
+
+/// `true` when `msg` passes the History confirm's allow-list (task 027).
+const fn confirm_passes(msg: &SettingsMsg) -> bool {
+    match msg {
+        SettingsMsg::History(
+            HistoryMsg::ConfirmClear | HistoryMsg::CancelClear | HistoryMsg::Done(_),
+        )
+        | SettingsMsg::Worker(_)
+        | SettingsMsg::Active(_)
+        | SettingsMsg::LoginItemDone(_)
+        | SettingsMsg::App(_)
+        | SettingsMsg::Location(_)
+        | SettingsMsg::CurrentSsid(_) => true,
+        SettingsMsg::History(HistoryMsg::ClearClicked)
+        | SettingsMsg::MakeDefault
+        | SettingsMsg::SetConnectOnLaunch(_)
+        | SettingsMsg::Trusted(_)
+        | SettingsMsg::Tab(_)
+        | SettingsMsg::OpenImport
+        | SettingsMsg::Import(_)
         | SettingsMsg::SetOpenAtLogin(_)
         | SettingsMsg::OpenLoginItems
         | SettingsMsg::Select(_)
@@ -926,6 +1004,7 @@ impl SettingsState {
             login,
             defaults: DefaultSection::default(),
             trusted: TrustedSection::default(),
+            history: HistoryTab::new(),
         };
         state.set_list(profiles);
         (
@@ -1225,6 +1304,7 @@ impl SettingsState {
             || (self.read_only.is_some() && !read_only_passes(&msg))
             || (self.prompt.is_some() && !prompt_passes(&msg))
             || (self.import.is_some() && !sheet_passes(&msg))
+            || (self.history.confirm_open() && !confirm_passes(&msg))
         {
             return Vec::new();
         }
@@ -1317,6 +1397,7 @@ impl SettingsState {
                 Vec::new()
             }
             SettingsMsg::Import(msg) => self.on_import(msg),
+            m @ (SettingsMsg::Tab(_) | SettingsMsg::History(_)) => self.on_history(m),
             m @ (SettingsMsg::Trusted(_)
             | SettingsMsg::Location(_)
             | SettingsMsg::CurrentSsid(_)) => self.on_trusted(m),
@@ -1334,6 +1415,16 @@ impl SettingsState {
             SettingsMsg::CurrentSsid(current) => self.trusted.on_current(current),
             _ => Vec::new(),
         }
+    }
+
+    /// A tab or History message (task 027).
+    fn on_history(&mut self, msg: SettingsMsg) -> Vec<SettingsEffect> {
+        let req = match msg {
+            SettingsMsg::Tab(tab) => self.history.on_tab(tab),
+            SettingsMsg::History(m) => self.history.update(m),
+            _ => None,
+        };
+        req.map(SettingsEffect::History).into_iter().collect()
     }
 
     /// The Default Profile messages (task 022); every other message → no effect.
@@ -1943,6 +2034,7 @@ impl SettingsState {
             dns_mode: self.form.fields.dns_mode,
             add_dns_server: self.add_dns_enabled(DnsList::Servers),
             add_search_domain: self.add_dns_enabled(DnsList::SearchDomains),
+            history: self.history.view(&self.profiles),
         }
     }
 }

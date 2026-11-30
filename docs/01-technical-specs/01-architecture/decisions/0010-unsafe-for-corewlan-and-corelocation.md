@@ -1,4 +1,4 @@
-# 9. `unsafe` also for CoreWLAN and CoreLocation
+# 10. `unsafe` also for CoreWLAN and CoreLocation
 
 - Status: accepted
 - Date: 2026-11-30
@@ -23,7 +23,8 @@ access, and the authorization would still need CoreLocation); third-party wrappe
 
 ## Consequences
 
-- ADR 0006's module list, as ADR 0007 extended it, now reads "in `platform/login_item.rs`,
-  `platform/power.rs` and `platform/wifi.rs` only"; their decisions are otherwise unchanged.
+- ADR 0006's module list, as ADRs 0007 and 0009 extended it, now reads "in
+  `platform/login_item.rs`, `platform/power.rs`, `platform/ifstats.rs` and `platform/wifi.rs`
+  only"; their decisions are otherwise unchanged.
 - **Revisit trigger:** objc2-core-wlan / objc2-core-location mark these methods safe (drop the
   `unsafe`).

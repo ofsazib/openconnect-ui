@@ -4,6 +4,8 @@
 pub mod connect;
 pub mod cookies;
 pub mod helper_client;
+pub mod history_file;
+pub mod history_worker;
 pub mod lazy_store;
 pub mod login_item_worker;
 pub mod marker_file;
@@ -119,6 +121,27 @@ pub enum UiMsg {
         /// How it ended.
         outcome: ocui_core::otp_auto::TotpOutcome,
     },
+    /// A counter read of the history worker ended (task 027; sent by `history_worker` only):
+    /// the Tunnel interface's reading, `None` when none holds the IP, or the OS error.
+    Counters {
+        /// The read.
+        token: ocui_core::history::ReadToken,
+        /// Its reading.
+        sample: Result<Option<ocui_core::traffic::IfSample>, ocui_core::traffic::IfError>,
+    },
+    /// The Reconnect policy driver's answer to the drop `(profile_id, at)` (task 027; sent by
+    /// the driver only, after the turn that took that drop's `Exited{was_connected: true}`):
+    /// its view after that turn.
+    DropDecision {
+        /// The dropped Profile.
+        profile_id: ocui_core::profile::ProfileId,
+        /// The `Exited`'s `at`.
+        at: u64,
+        /// The policy's view.
+        view: Option<ReconnectView>,
+    },
+    /// A History tab job ended (task 027; sent by `history_worker` only).
+    HistoryDone(Box<ocui_core::settings_model::HistoryResult>),
 }
 
 /// Where workers send [`UiMsg`]s: the event-loop proxy in the app, a channel in tests.
