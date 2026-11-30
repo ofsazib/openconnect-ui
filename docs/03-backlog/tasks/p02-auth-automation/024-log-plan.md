@@ -448,13 +448,13 @@ disagree.
 
 - `Record` needs a snapshot, `settings.toml` writable, and no own job in flight.
 - `Clear` needs the same, plus a stored shortcut.
-- `Save` (applying `Tried(s, Ok)`) needs a snapshot, the file writable, no own job in flight,
-  recording on, and `s` equal to the last tried shortcut.
+- A `Tried(s, _)` for an `s` that is not the last tried shortcut, or that arrives while not
+  recording → `[]`, state unchanged (T19's "`Tried(other,_)` → ignored").
+- `Save` (applying `Tried(s, Ok)` for the last tried `s` while recording) needs a snapshot, the
+  file writable and no own job in flight. Refused → `[]`, recording ends, and the message is the
+  section's read-only error (022's `settings_unreadable` text).
 
-A refused `Record` / `Clear` → `[]` with the state unchanged. A refused `Tried(s, Ok)` while
-recording → `[]`. Recording ends, and the message is the section's read-only error. This is
-022's `settings_unreadable` text (the only state that can refuse `Save` while recording: an own
-job in flight implies recording is off, see the table).
+A refused `Record` / `Clear` → `[]` with the state unchanged.
 
 T19 gains the rows (`settings_model::hotkey_tests::refused_in_model`, a parametrized table over
 op × state):
@@ -465,6 +465,7 @@ op × state):
 | `Clear`        | no snapshot / read-only / job in flight / nothing stored                                                                                                             | `[]`, no `App(SetHotkey)`                           |
 | `Tried(s, Ok)` | recording, then `App(snapshot read-only)` arrives, then `Tried(s, Ok)`                                                                                               | `[]`, recording false, message = the read-only text |
 | `Tried(s, Ok)` | a job of its own in flight: reachable only when not recording, because `Clear` is not in `ends_recording`'s exceptions and ends the recording before its job is sent | covered by the `not recording` row below            |
+| `Tried(other, Ok)` | recording, writable, `other` ≠ last tried | `[]`, still recording, message unchanged, no `App(SetHotkey)` |
 | `Tried(s, Ok)` | not recording                                                                                                                                                        | `[]`                                                |
 | each op        | for each state above                                                                                                                                                 | view flag == `allowed(op)` (one assertion per pair) |
 
@@ -524,3 +525,16 @@ op × state):
 | 7 Doc fixes           | pass                                        | DF20 exact text (PF5); DF21 for the ui_model docs (`rg -n "Task 022\|on_trusted_disconnect" crates/core/src/ui_model/mod.rs` → the paragraph DF12 extends); DF22 for the new dev-dependency; DF2/DF4 extended                                                                                                                |
 | 8 Outbound order      | N/A — no network call or job; T22 unchanged |
 | 9 Stale text          | pass                                        | D2 ruled (4283c42); step 7 and T30 now use PF2's literal and `syn` check; "while recording" used in D3 and Known limit 5 (N4)                                                                                                                                                                                                |
+
+### Plan fix 2 (`024-log-rev-r1-plan2.md`)
+
+| finding | what changed |
+| --- | --- |
+| G1 | PF4: the `Save` bullet and the refused-`Tried` sentence are replaced by the review's two bullets; a `Tried(other, Ok)` row is added to PF4's table (still recording, no job) |
+| G2 | DF22 already uses the workspace dependency form (orchestrator, dd9e3d5) |
+| N5 | Step 7: `event_loop` is one builder chain, `EventLoop::with_user_event().with_activation_policy(..).with_default_menu(false).build()`, so T30's chain check matches the real code |
+
+Self-review (plan fix 2): items 1–9 as in _Self-review (plan fix)_. Item 1 changes:
+`allowed(Save)` no longer decides the stale-`Tried` case; the `Tried(other, Ok)` row tests it.
+Item 4 changes: one T19 row added. Items 7 and 9 change: no new doc site (searched PF4 and T19
+for "read-only error" and "ignored"; only those two sites).
