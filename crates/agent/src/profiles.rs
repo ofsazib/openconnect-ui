@@ -262,6 +262,8 @@ mod tests {
         assert_eq!(with_file(Some(bad_field.as_bytes())), (0, true));
         let newer = format!("schema_version = {}\n", SCHEMA_VERSION + 1);
         assert_eq!(with_file(Some(newer.as_bytes())), (0, true));
+        let at_cap = vec![b'#'; usize::try_from(MAX_FILE_BYTES).unwrap()];
+        assert_eq!(with_file(Some(&at_cap)), (0, false));
         let big = vec![b'#'; usize::try_from(MAX_FILE_BYTES).unwrap() + 1];
         assert_eq!(with_file(Some(&big)), (0, true));
 
