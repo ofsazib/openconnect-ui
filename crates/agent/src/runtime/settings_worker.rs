@@ -45,12 +45,15 @@
 //! jobs. An [`AppJob`] sends one [`UiMsg::AppSettingsDone`] answering it: `SetDefault` of a
 //! listed Profile and `SetConnectOnLaunch(false)` save; `SetConnectOnLaunch(true)` saves only
 //! with a listed Default Profile (else `NoDefault`); `SetDefault` of an unlisted id →
-//! `UnknownProfile`; a read-only file → `ReadOnly`; a failed save → `Io`. The settings an app
+//! `UnknownProfile`; a read-only file → `ReadOnly`; a failed save → `Io`. Task 023: `AddTrusted`
+//! saves the stored list plus the name (refused `Duplicate`, or `ListFull` at 50, with nothing
+//! written); `RemoveTrusted` saves the list without the name (a name not in the list writes
+//! nothing, no error); `SetDisconnectOnTrusted` saves the flag. The settings an app
 //! job saves start from the stored ones with a dangling Default Profile cleared. After each
 //! Profile job (its `SettingsDone` first): `Load` re-reads `settings.toml` and reports it;
 //! `Saved`, `Duplicated`, `Deleted` and `Imported` with `profiles.toml` writable clear a stored
 //! Default Profile that names no listed Profile (no `default_profile`, `connect_on_launch =
-//! false`) and report it; every other outcome reports nothing. While `settings.toml` is
+//! false`; the trusted networks and `disconnect_on_trusted` are kept) and report it; every other outcome reports nothing. While `settings.toml` is
 //! read-only nothing is cleared (the store reads as the defaults and refuses writes).
 //!
 //! A `NotFound` from a delete means done. A Keychain delete that fails for another reason is
@@ -83,6 +86,7 @@ use ocui_core::settings_model::{
     TotpSave, TotpStatus,
 };
 use ocui_core::totp::TotpSecret;
+use ocui_core::trust::SsidError;
 
 use super::{UiMsg, UiSink};
 
@@ -974,23 +978,30 @@ impl AppCore {
         }
     }
 
-    /// The stored settings with a Default Profile that names no listed Profile cleared.
+    /// The stored settings with a Default Profile that names no listed Profile cleared; the
+    /// trust fields are kept (task 023).
     fn sanitized(&self, profiles: &[Profile]) -> AppSettings {
         let stored = self.repo.get();
         if stored.resolved(profiles.iter().map(Profile::id)).is_some() {
             stored
         } else {
-            AppSettings::default()
+            stored.without_default()
         }
     }
 
     fn save(&mut self, settings: AppSettings) -> Option<AppJobError> {
+        let default_profile = settings.default_profile().map(|id| id.to_string());
+        let connect_on_launch = settings.connect_on_launch();
+        let trusted_count = settings.trusted().len();
+        let disconnect_on_trusted = settings.disconnect_on_trusted();
         match self.repo.save(settings) {
             Ok(()) => {
                 tracing::info!(
                     event = "app_settings_saved",
-                    default_profile = settings.default_profile().map(|id| id.to_string()),
-                    connect_on_launch = settings.connect_on_launch()
+                    default_profile,
+                    connect_on_launch,
+                    trusted_count,
+                    disconnect_on_trusted
                 );
                 None
             }
@@ -1005,11 +1016,7 @@ impl AppCore {
     pub fn run(&mut self, job: AppJob, profiles: &[Profile]) -> AppSnapshot {
         let listed = |id: ProfileId| profiles.iter().any(|p| p.id() == id);
         let (seq, error) = match job {
-            AppJob::SetDefault { seq, .. } | AppJob::SetConnectOnLaunch { seq, .. }
-                if self.repo.read_only().is_some() =>
-            {
-                (seq, Some(AppJobError::ReadOnly))
-            }
+            job if self.repo.read_only().is_some() => (job.seq(), Some(AppJobError::ReadOnly)),
             AppJob::SetDefault { seq, id } if !listed(id) => {
                 (seq, Some(AppJobError::UnknownProfile))
             }
@@ -1024,6 +1031,27 @@ impl AppCore {
                 } else {
                     (seq, self.save(base.with_connect_on_launch(on)))
                 }
+            }
+            AppJob::AddTrusted { seq, ssid } => {
+                let base = self.sanitized(profiles);
+                match base.trusted().with(ssid) {
+                    Ok(list) => (seq, self.save(base.with_trusted(list))),
+                    Err(SsidError::Duplicate) => (seq, Some(AppJobError::Duplicate)),
+                    Err(_) => (seq, Some(AppJobError::ListFull)),
+                }
+            }
+            AppJob::RemoveTrusted { seq, ssid } => {
+                let base = self.sanitized(profiles);
+                if base.trusted().contains(&ssid) {
+                    let list = base.trusted().without(&ssid);
+                    (seq, self.save(base.with_trusted(list)))
+                } else {
+                    (seq, None)
+                }
+            }
+            AppJob::SetDisconnectOnTrusted { seq, on } => {
+                let base = self.sanitized(profiles);
+                (seq, self.save(base.with_disconnect_on_trusted(on)))
             }
         };
         self.snapshot(Some(seq), error)
@@ -1049,7 +1077,7 @@ impl AppCore {
                     return None;
                 }
                 tracing::info!(event = "app_settings_default_cleared", profile_id = %stored);
-                let error = self.save(AppSettings::default());
+                let error = self.save(self.repo.get().without_default());
                 Some(self.snapshot(None, error))
             }
             _ => None,

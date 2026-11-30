@@ -16,7 +16,8 @@ keep it short and change it only with an ADR in `docs/01-technical-specs/01-arch
 ```text
 crates/core     ← no OS crates, #![forbid(unsafe_code)]
   profile/      Profile model, field types (incl. Server fingerprint), profiles.toml codec and store
-  settings/     settings.toml codec and store (Default Profile, Connect on launch)
+  settings/     settings.toml codec and store (Default Profile, Connect on launch, Trusted networks)
+  trust         the Trusted network rule and the Wi-Fi / Location ports, pure
   launch        the connect-on-launch rule, pure
   logging/      level, log paths, daily rolling file writer, subscriber setup
   redact        SecretString/SecretBox re-exports, Redacted<T>
@@ -51,7 +52,9 @@ crates/helper   → core          (root LaunchDaemon)
   cancelled-drop marker (a Profile id and a drop time); versioned serde; written atomically; no
   secrets.
 - `settings.toml` in the same directory — owned by the Agent; the app settings (the Default
-  Profile id and Connect on launch, task 022); versioned serde; written atomically; no secrets.
+  Profile id and Connect on launch, task 022; the trusted Wi-Fi names and `disconnect_on_trusted`,
+  task 023); versioned serde (v1 → v2 migration); written atomically, mode 0600; no secrets; the
+  Wi-Fi names are personal data and are never logged.
 - `history.jsonl` in the same directory — owned by the Agent; past sessions (Profile id, start,
   end, bytes in/out, end kind), one JSON object per line after a `{"version":1}` header; at most
   200 sessions and 90 days; rewritten atomically; 0600; no secrets, no IP, server, username or

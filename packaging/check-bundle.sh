@@ -5,7 +5,9 @@
 # Items (closed list; every one is checked and each failure is named):
 #   Info.plist parses; CFBundleIdentifier = <bundle id>; CFBundleShortVersionString = <version>;
 #   CFBundleVersion non-empty; LSUIElement is the boolean true; LSMinimumSystemVersion is the
-#   string 13.0; Contents/MacOS/<CFBundleExecutable> is an executable file; Contents/MacOS/helper is
+#   string 13.0; NSLocationUsageDescription and NSLocationWhenInUseUsageDescription are each the string
+#   "OpenConnect UI reads the Wi-Fi network name to recognise your trusted networks." (task 023);
+#   Contents/MacOS/<CFBundleExecutable> is an executable file; Contents/MacOS/helper is
 #   an executable file; codesign --verify passes; and for Contents/MacOS/agent,
 #   Contents/MacOS/helper and every other regular file in the bundle that `lipo -archs` reads (a
 #   Mach-O): its archs are exactly x86_64 and arm64, and for each slice `vtool -show-build` lists
@@ -40,6 +42,12 @@ else
 	if [ "$(key_type LSMinimumSystemVersion)" != string ] || [ "$(key LSMinimumSystemVersion)" != 13.0 ]; then
 		fail "LSMinimumSystemVersion is not 13.0"
 	fi
+	LOCATION_TEXT="OpenConnect UI reads the Wi-Fi network name to recognise your trusted networks."
+	for k in NSLocationUsageDescription NSLocationWhenInUseUsageDescription; do
+		if [ "$(key_type "$k")" != string ] || [ "$(key "$k")" != "$LOCATION_TEXT" ]; then
+			fail "$k is not the Location text"
+		fi
+	done
 	exe=$(key CFBundleExecutable)
 	if [ -z "$exe" ] || [ ! -f "$APP/Contents/MacOS/$exe" ] || [ ! -x "$APP/Contents/MacOS/$exe" ]; then
 		fail "CFBundleExecutable is not an executable in Contents/MacOS"

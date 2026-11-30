@@ -30,7 +30,7 @@ impl AppSeq {
 }
 
 /// An app-settings job for the Settings worker (closed list).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AppJob {
     /// Make this Profile the Default Profile.
     SetDefault {
@@ -46,6 +46,41 @@ pub enum AppJob {
         /// The new value.
         on: bool,
     },
+    /// Add this trusted network (task 023).
+    AddTrusted {
+        /// The job's id.
+        seq: AppSeq,
+        /// The name.
+        ssid: crate::trust::Ssid,
+    },
+    /// Remove this trusted network (task 023).
+    RemoveTrusted {
+        /// The job's id.
+        seq: AppSeq,
+        /// The name.
+        ssid: crate::trust::Ssid,
+    },
+    /// Turn `disconnect_on_trusted` on or off (task 023).
+    SetDisconnectOnTrusted {
+        /// The job's id.
+        seq: AppSeq,
+        /// The new value.
+        on: bool,
+    },
+}
+
+impl AppJob {
+    /// The job's id.
+    #[must_use]
+    pub const fn seq(&self) -> AppSeq {
+        match self {
+            Self::SetDefault { seq, .. }
+            | Self::SetConnectOnLaunch { seq, .. }
+            | Self::AddTrusted { seq, .. }
+            | Self::RemoveTrusted { seq, .. }
+            | Self::SetDisconnectOnTrusted { seq, .. } => *seq,
+        }
+    }
 }
 
 /// Why an app-settings write was refused or failed (closed list).
@@ -63,6 +98,12 @@ pub enum AppJobError {
     /// The write failed with this I/O error kind.
     #[error("cannot write settings.toml: {0}")]
     Io(std::io::ErrorKind),
+    /// The trusted network is already listed (task 023).
+    #[error("the network is already listed")]
+    Duplicate,
+    /// 50 trusted networks are listed (task 023).
+    #[error("50 trusted networks are listed")]
+    ListFull,
 }
 
 /// What the Settings worker reports after an app-settings job, after a Profile job's clean-up
@@ -132,7 +173,7 @@ impl DefaultSection {
         self.snapshot
             .as_ref()
             .filter(|s| s.read_only.is_none())
-            .map(|s| s.settings)
+            .map(|s| s.settings.clone())
     }
 
     /// The Default Profile when it names a listed Profile.

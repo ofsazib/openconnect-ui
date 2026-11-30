@@ -56,6 +56,9 @@ fn jobs(effects: Vec<SettingsEffect>) -> Vec<Job> {
             SettingsEffect::LoginItem(r) => panic!("unexpected login-item request {r:?}"),
             SettingsEffect::History(r) => panic!("unexpected history request {r:?}"),
             SettingsEffect::App(j) => panic!("unexpected app job {j:?}"),
+            e @ (SettingsEffect::RequestLocation
+            | SettingsEffect::ReadCurrentSsid
+            | SettingsEffect::OpenPrivacySettings) => panic!("unexpected {e:?}"),
         })
         .collect()
 }

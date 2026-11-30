@@ -59,7 +59,7 @@ fn saved_file_round_trips() {
         AppSettings::new(id(), false),
         AppSettings::default(),
     ] {
-        store.save(s).unwrap();
+        store.save(s.clone()).unwrap();
         assert_eq!(SettingsStore::open(dir.path()).get(), s);
     }
 }
@@ -103,7 +103,7 @@ fn bad_type_read_only_file_unchanged() {
 /// T5: an unknown `schema_version` → read-only, the file unchanged.
 #[test]
 fn unknown_schema_version_read_only() {
-    for v in ["0", "2", "99999999999999999999"] {
+    for v in ["0", "3", "99999999999999999999"] {
         let dir = tempfile::tempdir().unwrap();
         assert_read_only(
             dir.path(),

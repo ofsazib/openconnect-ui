@@ -3,5 +3,5 @@ allow-unwrap-in-tests = true
 allow-expect-in-tests = true
 allow-panic-in-tests = true
 allow-print-in-tests = true
-# The product name is prose, not an identifier.
-doc-valid-idents = ["OpenConnect", ".."]
+# The product name and the Apple framework names (task 023) are prose, not identifiers.
+doc-valid-idents = ["OpenConnect", "CoreWLAN", "CoreLocation", ".."]

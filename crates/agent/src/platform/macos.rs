@@ -179,6 +179,17 @@ pub fn home_var() -> Option<OsString> {
     std::env::var_os("HOME")
 }
 
+/// Opens System Settings → Privacy & Security → Location Services (task 023) through
+/// `NSWorkspace openURL:`; `false` when `AppKit` refuses.
+pub fn open_location_settings() -> bool {
+    let Some(url) = NSURL::URLWithString(&NSString::from_str(
+        "x-apple.systempreferences:com.apple.preference.security?Privacy_LocationServices",
+    )) else {
+        return false;
+    };
+    NSWorkspace::sharedWorkspace().openURL(&url)
+}
+
 /// The Mac's time zone for the History table (task 027): the offset of `NSTimeZone`'s
 /// `localTimeZone` at each record's start.
 #[derive(Debug, Default, Clone, Copy)]

@@ -1,7 +1,12 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<!-- Entitlements of the agent binary under the hardened runtime (make sign). None are needed yet:
-     each one added here gets a comment saying why (app.md → Security). -->
+<!-- Entitlements of the agent binary under the hardened runtime (make sign); each one has a
+     comment saying why (app.md → Security). -->
 <plist version="1.0">
-<dict/>
+<dict>
+	<!-- Location (task 023): macOS 14+ gives CoreWLAN the Wi-Fi name only to an app with Location
+	     access; under the hardened runtime that needs this entitlement. -->
+	<key>com.apple.security.personal-information.location</key>
+	<true/>
+</dict>
 </plist>

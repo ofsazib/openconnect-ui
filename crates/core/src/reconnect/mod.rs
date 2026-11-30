@@ -81,6 +81,19 @@
 //! | `Waiting{p, n}` | `NetworkLost` | `Offline{p, n}` | — |
 //! | `Offline{p, n}` | `NetworkBack` | `Attempting{p, n, run_auth}`; `dropped_at` moved on by the offline time | `Attempt` |
 //!
+//! Trusted networks (task 023). Flag `trusted`, set and cleared by `TrustedNetwork { on }`. Rows
+//! (closed; checked before the tables above):
+//!
+//! | state | input | next | effects |
+//! | --- | --- | --- | --- |
+//! | `Attempting{id}` | `TrustedNetwork{on: true}` | `Idle` | `CancelAttempt(id)` |
+//! | `Waiting`, `Suspended`, `Resuming`, `Offline`, `GaveUp` | `TrustedNetwork{on: true}` | `Idle` | — |
+//! | any | `TrustedNetwork{on: false}` | unchanged | — |
+//!
+//! The clamp: while `trusted`, after every step a state other than `Idle` becomes `Idle` (logged
+//! with reason `trusted_network`) and the step's effects keep only `CancelAttempt` and
+//! `RememberCancel` (an exhaustive `match`; `Attempt` is dropped).
+//!
 //! `fail` and `start` go to `Offline` in place of `Waiting` while offline. `Suspended` and
 //! `Offline` have no deadline; `Resuming` has the budget hint. `Suspended` never counts as a
 //! failure.
@@ -437,6 +450,12 @@ pub enum Input<'a> {
     NetworkBack,
     /// The user cancelled the code dialog (task 018).
     OtpCancelled,
+    /// The Trusted network verdict changed (task 023): `on` while the Mac is on a trusted
+    /// network.
+    TrustedNetwork {
+        /// On a trusted network.
+        on: bool,
+    },
     /// An attempt ended on the Agent's side.
     Outcome {
         /// The attempt.
@@ -531,6 +550,7 @@ enum Why {
     NetworkChanged,
     NetworkLost,
     NetworkBack,
+    Trusted,
 }
 
 impl Why {
@@ -558,11 +578,21 @@ impl Why {
             Self::NetworkChanged => "network_changed",
             Self::NetworkLost => "network_lost",
             Self::NetworkBack => "network_back",
+            Self::Trusted => "trusted_network",
         }
     }
 }
 
 type Step = (Option<Why>, Vec<Effect>);
+
+/// The effects a step keeps while the policy is on a trusted network (task 023; closed list,
+/// an exhaustive `match`: a new [`Effect`] variant fails to compile until it is placed).
+const fn kept_while_trusted(effect: &Effect) -> bool {
+    match effect {
+        Effect::CancelAttempt(_) | Effect::RememberCancel(_) => true,
+        Effect::Attempt { .. } => false,
+    }
+}
 
 const NOTHING: Step = (None, Vec::new());
 
@@ -588,6 +618,7 @@ pub struct Policy {
     cookie_rejected: bool,
     suspend_handled: Option<(ProfileId, u64)>,
     suspend_cancelled: bool,
+    trusted: bool,
 }
 
 impl Policy {
@@ -611,6 +642,7 @@ impl Policy {
             cookie_rejected: false,
             suspend_handled: None,
             suspend_cancelled: false,
+            trusted: false,
         }
     }
 
@@ -690,7 +722,16 @@ impl Policy {
         rng: &mut dyn RandomSource,
     ) -> Vec<Effect> {
         let from = self.state.clone();
-        let (why, effects) = self.apply(input, now, wall, rng);
+        let (mut why, mut effects) = self.apply(input, now, wall, rng);
+        // The clamp (task 023): while on a trusted network the policy stays `Idle` and only the
+        // effects of `kept_while_trusted` pass.
+        if self.trusted {
+            if self.state != State::Idle {
+                self.state = State::Idle;
+                why = Some(Why::Trusted);
+            }
+            effects.retain(kept_while_trusted);
+        }
         if let Some(why) = why {
             let attempt = self.state.attempt().or(from.attempt()).unwrap_or(0);
             tracing::info!(
@@ -789,6 +830,14 @@ impl Policy {
                 | State::Resuming { .. }
                 | State::Offline { .. } => NOTHING,
             },
+            Input::TrustedNetwork { on } => {
+                self.trusted = on;
+                if on {
+                    self.stop(Why::Trusted, true)
+                } else {
+                    NOTHING
+                }
+            }
             Input::Tick => self.on_tick(now, wall),
             Input::Outcome { id, outcome } => self.on_outcome(id, outcome, now, wall, rng),
             Input::Sleep => self.on_sleep(),

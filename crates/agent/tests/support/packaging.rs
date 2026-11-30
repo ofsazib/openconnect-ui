@@ -148,6 +148,10 @@ pub fn put(rel: &'static str, kind: Macho) -> impl FnOnce(&Path) {
     }
 }
 
+/// The Location usage text of both Info.plist keys (task 023).
+pub const LOCATION_TEXT: &str =
+    "OpenConnect UI reads the Wi-Fi network name to recognise your trusted networks.";
+
 /// Builds a complete bundle in `dir`; `edit` changes it before the ad-hoc signature (when `sign`).
 pub fn bundle(dir: &Path, edit: impl FnOnce(&Path), sign: bool) -> PathBuf {
     let app = dir.join("Test.app");
@@ -170,6 +174,12 @@ pub fn bundle(dir: &Path, edit: impl FnOnce(&Path), sign: bool) -> PathBuf {
         ("CFBundleVersion", "-string", "1"),
         ("LSUIElement", "-bool", "true"),
         ("LSMinimumSystemVersion", "-string", "13.0"),
+        ("NSLocationUsageDescription", "-string", LOCATION_TEXT),
+        (
+            "NSLocationWhenInUseUsageDescription",
+            "-string",
+            LOCATION_TEXT,
+        ),
     ] {
         sh("plutil", &["-insert", key, kind, value, p]);
     }

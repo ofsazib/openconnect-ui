@@ -95,6 +95,12 @@ pub enum UiMsg {
     },
     /// The Settings worker reported the app settings (task 022).
     AppSettingsDone(Box<ocui_core::settings_model::AppSnapshot>),
+    /// The Reconnect policy driver's Trusted network report (task 023; sent by the driver
+    /// only). `Debug` prints no Wi-Fi name.
+    TrustedNetwork(ocui_core::trust::TrustReport),
+    /// The answer to the Settings window's `Add current network` read (task 023). `Debug`
+    /// prints no Wi-Fi name.
+    CurrentSsid(ocui_core::settings_model::CurrentSsid),
     /// The `Subscribe` stream reported a code request (task 018). `Debug` prints no label.
     OtpRequested {
         /// The Profile the Tunnel runs.

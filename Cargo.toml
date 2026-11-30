@@ -41,6 +41,10 @@ nix = { version = "0.32.0", default-features = false, features = ["fs", "signal"
 objc2 = "0.6.5"
 objc2-app-kit = { version = "0.3.2", default-features = false }
 objc2-foundation = { version = "0.3.2", default-features = false }
+# Trusted networks (task 023, ADR 0010): the current Wi-Fi name and its change events (CoreWLAN).
+objc2-core-wlan = { version = "0.3.2", default-features = false }
+# Trusted networks (task 023, ADR 0010): the Location authorization and its changes (CoreLocation).
+objc2-core-location = { version = "0.3.2", default-features = false }
 # UNUserNotificationCenter for the notifications (task 015): safe bindings, no `unsafe` needed.
 objc2-user-notifications = { version = "0.3.2", default-features = false }
 # SMAppService.mainApp for Open at login (task 021, ADR 0006).
