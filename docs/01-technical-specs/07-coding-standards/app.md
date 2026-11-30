@@ -33,7 +33,7 @@ notarytool don't exist in a Linux container.
   crates/test-support/       dev-only: capture_logs() for log assertions, the fake-openconnect binary and its FakeDir fixture (package ocui-test-support)
   crates/it/                 test-only, its own workspace (not built by make check): the make it ocserv client (package ocui-it)
   tests/it/                  make it fixtures: ocserv Dockerfile and conf, the fixture user, kill-openconnect.sh
-  packaging/                 bundle.sh, check-bundle.sh, sign.sh, notarize.sh, entitlements, icon-1024.png
+  packaging/                 bundle.sh, bundle-id.sh, app-meta.sh, check-bundle.sh, sign.sh, notarize.sh, dmg.sh, release.sh, check-release.sh, lib.sh, helper-install.sh, vpnc-wrapper.sh, entitlements, icon-1024.png
   scripts/                   check-tools.sh, check-workers.sh, check-x86.sh, app-test.sh, app-related.mjs, app-security.sh, app-perf.sh, it.sh,
                              tests/ (node --test) (plus the workflow scripts)
   tools.versions             pinned host-tool versions, read by the Makefile and scripts/check-tools.sh
@@ -146,14 +146,12 @@ binary, never the UI app:
 
 ## Packaging and release
 
-`make bundle` builds a launchable `.app` (ad-hoc signed) from release builds for `aarch64-apple-darwin` and `x86_64-apple-darwin`, joined with `lipo -create` into universal binaries; the deployment target is macOS 13.0 (`.cargo/config.toml` `[env]`, Info.plist `LSMinimumSystemVersion`) and `check-bundle.sh` checks, for `Contents/MacOS/agent`, `Contents/MacOS/helper` and every other regular file in the bundle that `lipo` reads, that the archs are exactly `x86_64 arm64` and each slice has one `LC_BUILD_VERSION` with `minos 13.0`; `make perf` (human-run, not in `check`) measures the bundled Agent's idle RSS and CPU; `make sign`
-signs it inside-out with the Developer ID certificate, `--options runtime` and the entitlements in
-`packaging/`; `make notarize` submits it with `xcrun notarytool submit --wait` and staples
-the ticket. Bundle id, version and build number come from one place (`[workspace.metadata.app] bundle-id` in
-the root `Cargo.toml`, read by `core/build.rs` and `packaging/bundle.sh`; the workspace version plus
-a build number, `BUILD_NUMBER`). `sign` and `notarize` need release credentials (a keychain profile, never a
-password in the Makefile or env) and run only by a human or the release job; none of them is
-part of `check`.
+`make bundle` builds a launchable `.app` (ad-hoc signed) from release builds for `aarch64-apple-darwin` and `x86_64-apple-darwin`, joined with `lipo -create` into universal binaries; the deployment target is macOS 13.0 (`.cargo/config.toml` `[env]`, Info.plist `LSMinimumSystemVersion`) and `check-bundle.sh` checks, for `Contents/MacOS/agent`, `Contents/MacOS/helper` and every other regular file in the bundle that `lipo` reads, that the archs are exactly `x86_64 arm64` and each slice has one `LC_BUILD_VERSION` with `minos 13.0`; `make perf` (human-run, not in `check`) measures the bundled Agent's idle RSS and CPU; `make sign` (`packaging/sign.sh`) classifies every entry under the app (closed list: plain directories, symlinks, Mach-O files, `#!` scripts, data files without an execute bit; any other entry, a nested bundle or an executable of unknown kind is refused before anything is signed), signs each Mach-O and script alone with `--options runtime` (the Helper with `helper.entitlements`), refuses one left unsigned, then signs the app with `agent.entitlements`; `make notarize` submits the app or a DMG with `xcrun notarytool submit --wait --timeout 2h --output-format json`, continues only on status `Accepted` and staples the ticket. `make dmg` packs the app and an `Applications` link into `OpenConnect-UI-<version>.dmg` (`-adhoc` when the app's signature is ad-hoc); `make release` (human: `SIGN_IDENTITY` and `NOTARY_PROFILE`, checked before anything runs) is bundle → sign → precheck (`packaging/check-release.sh --app`: plist, archs, `minos`, build, every nested signature and runtime flag, before anything is uploaded) → notarize the app → dmg → sign the DMG → notarize the DMG → `packaging/check-release.sh`; `make release-adhoc` is the same chain with ad-hoc signatures and no notarization.
+Bundle id, version and build number come from one place (`[workspace.metadata.app] bundle-id` in
+the root `Cargo.toml`, read by `core/build.rs` and `packaging/app-meta.sh`; the workspace version plus
+a build number, `BUILD_NUMBER`). `sign`, `notarize` and `release` need release credentials (a keychain profile, never a
+password in the Makefile or env) and run only by a human or the release job; none of `sign`, `notarize`,
+`dmg`, `release` and `release-adhoc` is part of `check`.
 
 ## Security
 

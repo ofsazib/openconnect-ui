@@ -115,18 +115,30 @@ Exit codes: 0 every scenario passed; 1 a build, lint, unit test, image build, `d
 ports tried) or scenario failed; 2 a usage error or a prerequisite; 130 / 143 interrupted. The
 fixture user lives in `tests/it/ocserv/it-user.env`, the one path gitleaks allows it at.
 
-## Bundle, sign, notarize
+## Bundle, sign, notarize, release
 
 ```sh
 make bundle      # target/release/bundle/OpenConnect UI.app: universal (arm64 + x86_64), macOS 13+, ad-hoc signed; checks its Info.plist, archs and minos
 open "target/release/bundle/OpenConnect UI.app"
 make sign SIGN_IDENTITY="Developer ID Application: <name> (<team id>)"   # human or release job
 make notarize NOTARY_PROFILE=<keychain profile>                          # human or release job
+make dmg            # OpenConnect-UI-<version>.dmg next to the app (-adhoc when the app is ad-hoc signed)
+make release-adhoc  # bundle, ad-hoc sign, DMG, check: no credentials, for local testing
+make release SIGN_IDENTITY="Developer ID Application: <name> (<team id>)" NOTARY_PROFILE=<keychain profile>   # human only
 ```
 
-`sign` and `notarize` print what they need and stop when `SIGN_IDENTITY` / `NOTARY_PROFILE` is not set.
-The notary profile is made once with `xcrun notarytool store-credentials`; no password goes in the
-Makefile or the environment.
+`make release` runs bundle → sign → precheck (the local checks of `packaging/check-release.sh --app`, before any upload) → notarize the app (staple) → DMG → sign the DMG → notarize the
+DMG (staple) → `packaging/check-release.sh`, and stops at the first failing step, naming it. It
+checks both credentials before anything runs. `SIGN_IDENTITY` is the name of a Developer ID
+Application identity in your login keychain (`-`, the ad-hoc identity, is refused: use
+`make release-adhoc`); `NOTARY_PROFILE` is a notarytool keychain profile, made once with
+`xcrun notarytool store-credentials`. No password goes in the Makefile or the environment. Each notarization waits at most 2 hours; a rejected or timed-out one prints the `xcrun notarytool log <id> --keychain-profile <p>` command (or `xcrun notarytool history --keychain-profile <p>` when the answer has no UUID-shaped id).
+`sign` and `notarize` print what they need and stop when `SIGN_IDENTITY` / `NOTARY_PROFILE` is not
+set.
+
+Real signing, notarization and the Gatekeeper check need a Developer ID certificate, which the
+development Mac does not have yet: they are QA steps. The ad-hoc DMG's app opens the first time
+with right-click → Open.
 
 ## Supported Macs and the idle budget
 
@@ -152,7 +164,7 @@ measures 30 s + 60 s. Measure with no Tunnel up.
 
 `make help` lists them: `help`, `fmt`, `lint`, `typecheck`, `test`, `test-related`, `security`,
 `security-db`, `check`, `preflight`, `tools-up`, `tools-down`, `x`, `dev`, `host-tools`, `build`,
-`bundle`, `perf`, `sign`, `notarize`, `helper-install`, `helper-uninstall`, `it`. `make check` (fmt check, clippy, cargo check on the host and for
+`bundle`, `perf`, `sign`, `notarize`, `dmg`, `release`, `release-adhoc`, `helper-install`, `helper-uninstall`, `it`. `make check` (fmt check, clippy, cargo check on the host and for
 `x86_64-apple-darwin`, tests with coverage, security) must pass before every push.
 
 The Keychain adapter tests (`crates/agent/tests/keychain_*.rs`) create a throwaway keychain file in
