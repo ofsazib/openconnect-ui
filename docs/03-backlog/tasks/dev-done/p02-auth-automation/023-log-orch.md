@@ -25,6 +25,8 @@ task: 023 · branch: task/023-trusted-networks-by-wi-fi-name · security_sensiti
 | 2026-11-30 16:50 | 4    | orchestrator                                       | merge-recheck --pre-review: merge-dev; merge of origin/dev started |          |                         |                                    | eded98d (task 032 kill switch); 3 files conflicted; known-failures.md resolved by orchestrator (023 KF-007 = 032 KF-008, dropped; gitleaks row → KF-015); code hunks handed to the round-2 implementer         |
 | 2026-11-30 16:55 | 4    | task-implementer (Opus, fix post-merge, resumed)   | green                                                              | 4m       | 023-log-imp-r2.md       | d4fecdf, f045d04, 56a42f9          | both behaviours kept (`filtered` + `on_close_requested`; `trusted` + `kill_switch`; `head_items` + `frozen_by`); 394/395, the 1 = KF-008; make security red only on KF-015                                     |
 | 2026-11-30 16:55 | 4    | orchestrator                                       | merge-recheck --pre-review: continue                               |          |                         |                                    |                                                                                                                                                                                                                |
+| 2026-11-30 17:04 | 4    | task-reviewer (Opus, normal, fresh)                | PASS                                                               | 9m       | 023-log-rev-r2.md       |                                    | pass_sha 95608b3; r1 F1, F2 fixed; 032 merge kept the kill switch; notes 1–4                                                                                                                                   |
+| 2026-11-30 17:04 | 6    | orchestrator                                       | status In Review, archived to dev-done                             |          |                         |                                    |                                                                                                                                                                                                                |
 
 ## Decisions
 
@@ -52,6 +54,10 @@ task: 023 · branch: task/023-trusted-networks-by-wi-fi-name · security_sensiti
 - 2026-11-30 16:28 — normal note (KF-007 passed in the reviewer's run): accept — keep KF-007 open as possibly flaky; the full gate decides.
 - 2026-11-30 16:49 — task doc §8 KL9 and KL12 replaced with the round-2 implementer's text (r1 KL9 no longer matched the code; sec N3).
 - 2026-11-30 16:55 — post-merge runs done by the resumed round-2 implementer instead of a Sonnet final-runs spawn: the merge had code conflicts in files this task changes. Known-failure ids after the 032 merge: KF-008 (totp test, 032's row; was 023's KF-007 in earlier logs), KF-015 (gitleaks on task 030's commits; was 023's KF-008 in earlier logs).
+- 2026-11-30 17:04 — r2 note 1 (Tunnel can stay up on a trusted network when the policy's Connect was sent and the trusted reading lands before the Agent sees `Connecting`; skip logged `no_tunnel`): accept — Known limit 4 in the task doc names it; ms window against the 2 s debounce; a follow-up (re-check the join on the first Tunnel state while trusted) is filed only if QA sees it.
+- 2026-11-30 17:04 — r2 note 2 (`TrustedSkip::LinkDown` unreachable; `NoTunnel` wins): accept — harmless dead log tag; the closed enum stays exhaustive.
+- 2026-11-30 17:04 — r2 note 3 (process: plan T7 names `settings::codec_tests::proptest_round_trip`, built as `settings::codec::tests::trusted_round_trip`): accept — the test asserts the row; recorded here, the plan is the implementer's log.
+- 2026-11-30 17:04 — r2 note 4: the PR description flags the `unsafe` in `platform/wifi.rs` (ADR 0010).
 
 ## Related logs
 
@@ -63,3 +69,4 @@ task: 023 · branch: task/023-trusted-networks-by-wi-fi-name · security_sensiti
 - [023-log-rev-r1.md](023-log-rev-r1.md)
 - [023-log-rev-r1-sec.md](023-log-rev-r1-sec.md)
 - [023-log-imp-r2.md](023-log-imp-r2.md)
+- [023-log-rev-r2.md](023-log-rev-r2.md)
