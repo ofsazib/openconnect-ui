@@ -19,6 +19,8 @@ task: 022 · branch: task/022-default-profile-and-connect-on-launch · security_
 | 2026-11-26 23:40 | 4 | orchestrator | merge-recheck --pre-review: continue | | | | |
 | 2026-11-26 23:40 | 4 | task-reviewer (Opus, normal) | lost (session stopped) | | | | no verdict; review rerun after the merge below |
 | 2026-11-30 10:58 | 4 | orchestrator | merge-recheck --pre-review: merge-dev; merged origin/dev | | | 86e06fa | 168 commits (013, 015, 018, 019, 020, 025, 026); 9 files conflicted, resolved textually; build fails: launch.rs lacks 018's `AwaitingOtp`, test literals miss `totp`/`auth` |
+| 2026-11-30 11:21 | 3 | task-implementer (Opus, build, fresh) | partial (origin/dev moved) | 22m | 022-log-imp-r1.md | d43d1da | post-merge fixes (AwaitingOtp = running; 013/020 launch tests; harnesses) |
+| 2026-11-30 11:21 | 3 | orchestrator | merged origin/dev | | | 45b9089 | task 016 (it target, scripts); no conflict |
 
 ## Decisions
 
@@ -30,6 +32,8 @@ task: 022 · branch: task/022-default-profile-and-connect-on-launch · security_
 - 2026-11-26 23:33 — after the dev merge `cargo build` fails in `crates/core/src/launch.rs` (task 014's new `TunnelState::Suspended` not classified by the launch rule). That is a task-logic choice, not a conflict, so no Final runs spawn (it could only return blocked): resume the build implementer with the error, as step 4 does for a blocked Final runs.
 - 2026-11-26 23:40 — no round-1 security pass: the task makes no outbound call, stores no secret (`settings.toml` holds an id and a bool) and adds or changes no guard (`security_sensitive: false`).
 - 2026-11-30 10:58 — resumed after a stop (login expired). The round-1 reviewer was lost, no verdict. Per the human, origin/dev merged first; the build fallout goes to a fresh implementer (Opus, mode build, the previous one is gone with the session); a fresh normal reviewer follows its green.
+- 2026-11-30 11:21 — task doc Known limit 5 rewritten (orchestrator, task doc): 012/013/018/019/020 are on dev and the launch connect shows the same prompt a click would (tested T21c, T32, T32b).
+- 2026-11-30 11:21 — implementer note: `totp_flow::keychain_errors_open_dialog` is flaky on dev without 022 code (1/25 at df68315; 019's `TotpDone` can beat the fake Helper's `AwaitingOtp`). Not this task's; needs a task (019 Bug). Recorded in the hand-off.
 
 ## Related logs
 

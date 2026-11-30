@@ -108,7 +108,8 @@ gap 8.
      reads the glyph's name.
   4. The settings.toml read checks symlink_metadata, then the opened handle; a swap between the
      two is followed once (the user's own 0700 folder). Writes never follow a link.
-  5. Prompts of 012/013/018/020 at launch arrive when those tasks hook the connect path.
+  5. A launch connect that needs a prompt shows the same one a click would: 012 password,
+     013 trust dialog, 018 code dialog (or 019 auto answer), 020 browser sign-in.
   6. With settings.toml read-only or its write failing, deleting the Default Profile leaves
      settings.toml unchanged; the id is read as unset and cleared at the first save after the
      file is fixed.
