@@ -6,7 +6,9 @@
   loads its ad-hoc signed dylibs from lib/ through @loader_path; with the hardened runtime, library
   validation refuses a dylib signed by another (or no) team, so dyld aborts without it. The Helper
   runs this binary only after the copy check (every dylib's SHA-256 against the root-owned
-  manifest), which is what pins the libraries it may load.
+  manifest); the bundle step keeps every dependency inside the copy and overwrites p11-kit's
+  compiled-in config and module paths (packaging/bundled-paths.txt), so no module loads from
+  outside it.
 -->
 <plist version="1.0">
 <dict>

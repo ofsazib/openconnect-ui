@@ -2,10 +2,14 @@
 
 OpenConnect UI ships its own copy of [OpenConnect](https://www.infradead.org/openconnect/) and the
 libraries it loads, in `Contents/Helpers/openconnect/` (`bin/openconnect`, `lib/*.dylib`,
-`etc/vpnc-script`, `etc/vpnc-wrapper`). They are taken unmodified from Homebrew's builds on the
-build machine; the only change is that each library's install name and load commands are
-rewritten to `@loader_path/…` (with `install_name_tool`) and each file is re-signed. The table
-below lists every bundled file, its component, version and licence, and where its source code is.
+`etc/vpnc-script`, `etc/vpnc-wrapper`). They are taken from Homebrew's builds on the build
+machine with three changes: each library's install name and load commands are rewritten to
+`@loader_path/…` (with `install_name_tool`); the compiled-in paths marked `patch` in
+`packaging/bundled-paths.txt` (p11-kit's configuration and module paths, gnutls' `pkcs11.conf`,
+openconnect's default vpnc-script) are overwritten in place with `/System/ocui-none`, a path that
+does not exist, which has the effect of building with those paths set to it; and each file is
+re-signed. The table below lists every bundled file, its component, version and licence, and
+where its source code is.
 The licence texts are in each component's source archive.
 
 ## Dynamic linking and replacing a library
@@ -16,7 +20,8 @@ To use a modified version of an LGPL library, build it for the same architecture
 file of the same name in `Contents/Helpers/openconnect/lib/` (or `bin/openconnect`), re-sign the
 app ad-hoc (`codesign --force --deep --sign - "OpenConnect UI.app"`), and reinstall the Helper:
 the install copies the files into `/Library/PrivilegedHelperTools/<bundle id>/openconnect/` and
-records their SHA-256 in its manifest, which the Helper checks before each run.
+records their SHA-256 in its manifest, which the Helper checks before each run. A file replaced
+this way is installed as it is: the path overwrite above is applied only by the bundle step.
 
 ## Written offer
 

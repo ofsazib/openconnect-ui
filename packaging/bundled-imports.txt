@@ -7,6 +7,6 @@ libopenconnect.5.dylib	_execl	script.c /bin/sh -c <--script value>: always paths
 libopenconnect.5.dylib	_execv	auth.c and gpst.c --csd-wrapper: never emitted; ntlm.c the fixed SIP-protected /usr/bin/ntlm_auth (human ruling 2026-11-30)
 libopenconnect.5.dylib	_posix_spawn	hpke.c the external browser: always --external-browser=/usr/bin/false (args::build, human ruling 2026-11-30)
 libopenconnect.5.dylib	_fork	the child of the _execl / _execv calls above
-libp11-kit.0.dylib	_dlopen	PKCS#11 modules named in <brew>/etc/pkcs11 config, reached only for pkcs11: URLs args::build never emits (Known limit 7)
-libp11-kit.0.dylib	_execvp	the remote module command of <brew>/etc/pkcs11 config, reached as _dlopen above (Known limits 7, 16)
+libp11-kit.0.dylib	_dlopen	PKCS#11 modules named in p11-kit config: every compiled-in config and module path is overwritten with /System/ocui-none (bundled-paths.txt, patch rows), so no config is read and no module named
+libp11-kit.0.dylib	_execvp	the remote module command of p11-kit config: none is read, as for _dlopen above
 libp11-kit.0.dylib	_fork	the child of the _execvp call above

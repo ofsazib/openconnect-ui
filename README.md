@@ -82,7 +82,10 @@ it otherwise. `make helper-install` first runs `make bundle-openconnect` (Homebr
 needed on this Mac only), then installs the copy; running it again replaces the files and restarts
 the job. Install refuses (exit 2, before any install path changes) when there is no bundled tree
 (`make bundle-openconnect` skipped: no Homebrew openconnect). After `brew upgrade openconnect`, run
-`make helper-install` again: the Helper runs only the installed copy. The allowed uid is the one that ran
+`make helper-install` again: the Helper runs only the installed copy; its compiled-in p11-kit
+config and module paths are overwritten at bundle time, so no PKCS#11 module from Homebrew is
+loaded, and it still reads Homebrew's gnutls CA file and priority settings (data,
+`packaging/bundled-paths.txt`). The allowed uid is the one that ran
 `make helper-install`; another user on the same Mac needs a reinstall. Uninstall leaves the log
 directory. `packaging/helper-install.sh --prefix <dir> --dry-run` shows what it would do without
 root.

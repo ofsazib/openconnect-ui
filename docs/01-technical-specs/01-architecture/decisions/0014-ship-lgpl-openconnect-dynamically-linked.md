@@ -13,8 +13,10 @@ a separate program), all outside app.md's licence allow-list.
 
 ## Decision
 
-Ship them as unmodified Homebrew builds, each a separate dynamically linked file in
-`Contents/Helpers/openconnect/` (only install names and load commands rewritten to `@loader_path`, and each file re-signed ad-hoc), never statically
+Ship them as Homebrew builds, each a separate dynamically linked file in
+`Contents/Helpers/openconnect/` (install names and load commands rewritten to `@loader_path`, the
+compiled-in paths of `packaging/bundled-paths.txt`'s `patch` rows overwritten with
+`/System/ocui-none` (task 031 round 2), and each file re-signed ad-hoc), never statically
 linked into our binaries. `packaging/bundled-licences.txt` is the closed map of accepted licence
 expressions (the copy step fails on any other); `Contents/Resources/THIRD-PARTY.md` lists every
 file with version, licence and source archive, says how to replace a library, and carries a

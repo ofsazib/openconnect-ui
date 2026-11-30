@@ -36,7 +36,7 @@ notarytool don't exist in a Linux container.
   crates/test-support/       dev-only: capture_logs() for log assertions, the fake-openconnect binary and its FakeDir fixture (package ocui-test-support)
   crates/it/                 test-only, its own workspace (not built by make check): the make it ocserv client (package ocui-it)
   tests/it/                  make it fixtures: ocserv Dockerfile and conf, the fixture user, kill-openconnect.sh
-  packaging/                 bundle.sh, bundle-id.sh, app-meta.sh, check-bundle.sh, sign.sh, notarize.sh, dmg.sh, release.sh, check-release.sh, lib.sh, helper-install.sh, vpnc-wrapper.sh, bundle-openconnect.sh, bundled-licences.txt, bundled-imports.txt, third-party-header.md, entitlements (incl. openconnect.entitlements), icon-1024.png
+  packaging/                 bundle.sh, bundle-id.sh, app-meta.sh, check-bundle.sh, sign.sh, notarize.sh, dmg.sh, release.sh, check-release.sh, lib.sh, helper-install.sh, vpnc-wrapper.sh, bundle-openconnect.sh, bundled-licences.txt, bundled-imports.txt, bundled-paths.txt, third-party-header.md, entitlements (incl. openconnect.entitlements), icon-1024.png
   scripts/                   check-tools.sh, check-workers.sh, check-x86.sh, app-test.sh, app-related.mjs, app-security.sh, app-perf.sh, it.sh,
                              tests/ (node --test) (plus the workflow scripts)
   tools.versions             pinned host-tool versions, read by the Makefile and scripts/check-tools.sh
@@ -132,7 +132,11 @@ binary, never the UI app:
   (`platform/copy_check.rs`: every directory from `/` down root-owned without group/world write or
   ACL entry; the manifest root:wheel 0644, one link, no ACL, well-formed; each listed file regular,
   root:wheel, its exact mode, one link, no ACL, SHA-256 equal; no unlisted entry), bounded at 5 s
-  (`CopyCheckTimeout`), then `--version` with its own 5 s.
+  (`CopyCheckTimeout`), then `--version` with its own 5 s. The copy's compiled-in path strings are a
+  closed list (`packaging/bundled-paths.txt`, task 031 round 2): the bundle step overwrites
+  p11-kit's config and module paths, gnutls' `pkcs11.conf` and the default vpnc-script with
+  `/System/ocui-none` and fails on any other string outside `/usr/lib/`, `/System/` and the
+  `keep` rows; check-release item 15 repeats the check.
 - The Helper runs two other programs (task 032): `/usr/sbin/sysctl -n kern.bootsessionuuid`
   (fixed argv, empty environment; its output is used only when it is exactly one UUID) and
   `/sbin/pfctl`, with argv from `ocui_core::killswitch::PfCommand` (closed list of four shapes),
