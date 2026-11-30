@@ -28,9 +28,7 @@ Close the last user-to-root path (005 Known limit 1: the root Helper runs Homebr
 which loads user-writable libraries). The app carries its own openconnect, vpnc-script and every
 library openconnect loads; the Helper install copies them into a root-owned directory with a
 root-owned SHA-256 manifest, and the Helper runs openconnect only from that copy after checking
-ownership, modes and hashes. Once installed, the root Helper runs openconnect only from files of
-the root-owned copy that match its manifest; the user-writable inputs left are Section 8 Known
-limits 7–9, 14 and 15.
+ownership, modes and hashes. Once installed, the root Helper runs openconnect only from files of the root-owned copy that match its manifest, and that openconnect maps code only from the copy, `/usr/lib` and `/System`: the bundle step overwrites the compiled-in paths that name code outside it (p11-kit's config and module paths, gnutls' `pkcs11.conf`, the default vpnc-script) with `/System/ocui-none` and refuses any other compiled-in path outside `packaging/bundled-paths.txt`; the user-writable inputs left are data (Section 8 Known limits 8, 9, 15) and the install source (Known limit 14).
 
 ## 2. Scope
 
@@ -43,7 +41,7 @@ limits 7–9, 14 and 15.
   rewritten files (arm64 needs a signature to run). The step also fails when a bundled Mach-O
   imports a runtime-loader (`dlopen` family, `NSAddImage`, `NSLinkModule`, CFBundle load) or
   exec-family (`exec*`, `posix_spawn*`, `system`, `popen`, `fork`, `vfork`) symbol outside
-  `packaging/bundled-imports.txt` (Known limits 7, 16).
+  `packaging/bundled-imports.txt` (Known limits 7, 16). It overwrites each compiled-in path string matching a `patch` row of `packaging/bundled-paths.txt` with `/System/ocui-none` and fails when any other compiled-in path string of a bundled Mach-O is outside `/usr/lib/`, `/System/` and that file's `keep` rows (round 2, human ruling; Known limit 18).
 - An install step, `helper --install-openconnect <app>/Contents/Helpers/openconnect` (run as root
   by `make helper-install` now, and by 029's in-app installer later), reading the source through
   `O_NOFOLLOW` fds only (regular, one link, world-readable, the closed layout): copy
@@ -136,11 +134,7 @@ limits 7–9, 14 and 15.
      there cannot run openconnect below that macOS; `check-release.sh` warns (H1).
   6. A reinstall renames the old copy away and the new one in (two renames); a check in that
      window refuses with `CopyInvalid`.
-  7. Runtime loads outside the manifest: `libp11-kit` may `dlopen` modules, or exec a `remote`
-     command, named in `<brew>/etc/pkcs11/…` (user-writable); gnutls reaches p11-kit only for
-     `pkcs11:` certificate URLs, which `args::build` never emits — checked by the Section 11 QA
-     step, not by an automated test. The copy step's loader-symbol list is closed; a loader API
-     outside it passes.
+  7. PKCS#11 config: the bundled `libp11-kit`'s compiled-in config and module paths (`<brew>/etc/pkcs11.conf`, `<brew>/etc/pkcs11/modules`, `<brew>/etc/modules`, `<brew>/Cellar/p11-kit/<v>/lib/pkcs11`, `~/.config/pkcs11/…`) and gnutls' `/etc/gnutls/pkcs11.conf` are overwritten at bundle time with `/System/ocui-none`, so the root openconnect reads no PKCS#11 config and loads no module; proven on the build Mac by T71 (planted modules, `DYLD_PRINT_LIBRARIES`). The copy step's loader-symbol list is closed; a loader API outside it passes.
   8. gnutls reads its CA file from `<brew>/etc/gnutls/cert.pem` (user-writable; missing without
      Homebrew gnutls): data, not code; follow-up task (H5).
   9. gnutls reads `<brew>/etc/gnutls/config` (user-writable priority settings): data, not code;
@@ -162,14 +156,15 @@ limits 7–9, 14 and 15.
       an automated test.
   16. The copy step allow-lists the exec calls of the bundled files
       (`packaging/bundled-imports.txt`): `libopenconnect`'s `/bin/sh -c` runs the pinned wrapper;
-      its other exec targets come from flags the Helper never passes; p11-kit's `remote` command
-      comes from `<brew>/etc/pkcs11/…` config, reached only as in item 7.
+      its other exec targets come from flags the Helper never passes; p11-kit's `remote` command would come from p11-kit config, which is no longer read (item 7).
   17. External-browser SSO through the root Helper fails closed: `args::build` always passes
       `--external-browser=/usr/bin/false` (human ruling, D9), so a gateway that asks for
       `sso-v2-browser-mode=external` makes the root openconnect spawn `/usr/bin/false` and the
       login fails; SSO runs through the Agent's `--authenticate` (020) instead. `ntlm.c`'s
-      `/usr/bin/ntlm_auth` (absent on stock macOS, SIP-protected) is the one fixed exec target not
-      named by a flag.
+      `/usr/bin/ntlm_auth` (absent on stock macOS, SIP-protected) is the one fixed exec target not named by a flag.
+  18. G9 sees compiled-in strings only: a path built at run time (format strings such as `/dev/%s`), in UTF-16, single-component outside a cstring section, or with non-ASCII bytes is not checked; T71 (loaded images, planted module) is the runtime backstop on the build Mac.
+  19. The bundled `libp11-kit`, `libgnutls` and `openconnect` are no longer byte-identical to Homebrew's: the `patch` strings of `bundled-paths.txt` are overwritten (equivalent to building with those paths set to `/System/ocui-none`); `THIRD-PARTY.md` and ADR 0014 say so.
+  20. `/usr/local` Homebrew (Intel) bottles are not probed; their strings may differ from the arm64 rows and then fail the step until rows are added.
 
 ## 8b. Hostile shapes
 
@@ -186,7 +181,8 @@ limits 7–9, 14 and 15.
   - the manifest owned by the user, writable by group/world, or edited to match a planted file
     while user-owned;
   - a manifest entry with `..` or an absolute path;
-  - `DYLD_*` in the Helper's environment (cleared by 006's `env_clear`).
+  - `DYLD_*` in the Helper's environment (cleared by 006's `env_clear`);
+  - a compiled-in path string of a bundled Mach-O outside `/usr/lib/`, `/System/` and its `keep` rows, or a `patch` string left in place (T72, T74, T82).
 
 ## 9. Dependencies
 
@@ -215,7 +211,7 @@ limits 7–9, 14 and 15.
   works from the root-owned copy. `sudo` append a byte to the copied vpnc-script → the next connect
   shows "openconnect unavailable"; reinstall the Helper → works again.
 - Plant `<brew>/etc/pkcs11/modules/x.module` naming a module that writes a marker file; connect →
-  no marker (Known limit 7).
+  no marker (Known limit 7; automated by T71).
 
 ## 12. Story Points / Estimate
 
