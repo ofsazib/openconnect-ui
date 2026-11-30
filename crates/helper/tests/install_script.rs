@@ -22,7 +22,6 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::os::unix::fs::{FileTypeExt, PermissionsExt, symlink};
-use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
@@ -638,13 +637,151 @@ fn plant_siblings(env: &Env) {
     fs::write(env.path(&format!("Library/Logs/{ID}/helper.log")), b"log").unwrap();
 }
 
-/// Binds a socket in a short temp dir (the prefix path is too long for `sun_path`) and moves it
-/// to `dest`.
+/// A stale socket file at `dest` (`ocui_test_support::plant_socket_file`: this crate refuses
+/// Unix-socket binding APIs, task 030.02).
 fn plant_socket(dest: &Path) {
-    let short = tempfile::tempdir_in("/tmp").unwrap();
-    let path = short.path().join("s");
-    drop(UnixListener::bind(&path).unwrap());
-    fs::rename(&path, dest).unwrap();
+    ocui_test_support::plant_socket_file(dest);
+}
+
+/// A 030-era socket directory: `var/run/<id>/` (0755) holding `helper.sock` of `kind`
+/// (`socket`, `file`, `symlink` to an outside file whose bytes the test checks, or `none`).
+fn plant_030_dir(env: &Env, kind: &str) -> Option<PathBuf> {
+    fs::create_dir_all(env.sock_dir()).unwrap();
+    fs::set_permissions(env.sock_dir(), fs::Permissions::from_mode(0o755)).unwrap();
+    let sock = env.sock_dir().join("helper.sock");
+    match kind {
+        "socket" => plant_socket(&sock),
+        "file" => fs::write(&sock, b"old").unwrap(),
+        "symlink" => {
+            let outside = env.tmp.path().join("outside-target");
+            fs::write(&outside, b"keep").unwrap();
+            symlink(&outside, &sock).unwrap();
+            return Some(outside);
+        }
+        _ => {}
+    }
+    None
+}
+
+/// T4a, T4b (task 030.02, AC 4, §8): install over a 030-era install removes `/var/run/<id>/`
+/// for each shape the rule removes (a stale socket, a file, a symlink, nothing inside); the
+/// installed tree is exactly the usual one; a symlink's target is untouched. T6a (§8b): the old
+/// socket path then gives `NotFound` (ENOENT), not `ConnectionRefused` (a stale socket).
+#[test]
+fn install_over_030_era_install_removes_socket_dir() {
+    for kind in ["socket", "file", "symlink", "none"] {
+        let env = Env::new();
+        assert_exit(&env.install(As::User), 0);
+        let outside = plant_030_dir(&env, kind);
+        // The prefix path is too long for `sun_path`: connect through a short link in /tmp to
+        // the socket directory (followed as a path component).
+        let short = tempfile::tempdir_in("/tmp").unwrap();
+        symlink(env.sock_dir(), short.path().join("d")).unwrap();
+        let sock = short.path().join("d/helper.sock");
+        if kind == "socket" {
+            let before = std::os::unix::net::UnixStream::connect(&sock).unwrap_err();
+            assert_eq!(before.kind(), std::io::ErrorKind::ConnectionRefused);
+        }
+        let out = env.install(As::User);
+        assert_exit(&out, 0);
+        assert!(
+            !stderr(&out).contains("left in place"),
+            "{kind}: {}",
+            stderr(&out)
+        );
+        assert!(
+            fs::symlink_metadata(env.sock_dir()).is_err(),
+            "{kind}: dir left"
+        );
+        // `var/run` stands in for the system's own /var/run (planted by this test): it is left
+        // empty, and removing it (fails when not empty) leaves the usual installed tree.
+        fs::remove_dir(env.path("var/run")).unwrap();
+        fs::remove_dir(env.path("var")).unwrap();
+        assert_installed_tree(&env);
+        let after = std::os::unix::net::UnixStream::connect(&sock).unwrap_err();
+        assert_eq!(after.kind(), std::io::ErrorKind::NotFound, "{kind}");
+        if let Some(target) = outside {
+            assert_eq!(fs::read(target).unwrap(), b"keep", "{kind}");
+        }
+    }
+}
+
+/// T4c (task 030.02, G2): install over `var/run/<id>` that is a symlink to an outside directory
+/// unlinks the link and leaves the directory and its content.
+#[test]
+fn install_unlinks_a_symlinked_socket_dir() {
+    let env = Env::new();
+    let outside = env.tmp.path().join("outside");
+    fs::create_dir(&outside).unwrap();
+    fs::write(outside.join("keep"), b"keep").unwrap();
+    fs::create_dir_all(env.path("var/run")).unwrap();
+    symlink(&outside, env.sock_dir()).unwrap();
+    assert_exit(&env.install(As::User), 0);
+    assert!(fs::symlink_metadata(env.sock_dir()).is_err());
+    assert_eq!(fs::read(outside.join("keep")).unwrap(), b"keep");
+}
+
+/// T4d (task 030.02, §8 upgrade with the old Helper running): a dry-run install over a loaded
+/// job and a 030-era directory prints the bootout, then the removal, then the first copy; it
+/// changes nothing.
+#[test]
+fn install_dry_run_boots_out_before_removing_the_socket_dir() {
+    let env = Env::new();
+    assert_exit(&env.install(As::User), 0);
+    plant_030_dir(&env, "socket");
+    let before = env.snapshot();
+    let mut args = env.install_args();
+    args.push("--dry-run".into());
+    let args_ref: Vec<&str> = args.iter().map(String::as_str).collect();
+    let out = env.run(&args_ref, As::User, &[]);
+    assert_exit(&out, 0);
+    assert_eq!(env.snapshot(), before);
+    let text = stdout(&out);
+    let at = |needle: &str| {
+        text.lines()
+            .position(|l| l.starts_with(needle))
+            .unwrap_or_else(|| panic!("{needle}: {text}"))
+    };
+    let bootout = at(&format!("+ launchctl bootout system/{}", label()));
+    let rm = at(&format!(
+        "+ rm -f {}",
+        env.sock_dir().join("helper.sock").display()
+    ));
+    let rmdir = at(&format!("+ rmdir {}", env.sock_dir().display()));
+    let cp = at("+ cp ");
+    assert!(bootout < rm && rm < rmdir && rmdir < cp, "{text}");
+}
+
+/// T4e (task 030.02, §8 directory already gone): install and uninstall with no socket directory
+/// both exit 0 and report nothing left.
+#[test]
+fn install_and_uninstall_without_a_socket_dir() {
+    let env = Env::new();
+    let out = env.install(As::User);
+    assert_exit(&out, 0);
+    assert!(!stderr(&out).contains("left in place"), "{}", stderr(&out));
+    let out = env.uninstall();
+    assert_exit(&out, 0);
+    assert!(!stderr(&out).contains("left in place"), "{}", stderr(&out));
+    assert!(fs::symlink_metadata(env.sock_dir()).is_err());
+}
+
+/// T4f (task 030.02, G2 default branch): install over a socket directory holding another entry
+/// reports it, leaves it and installs (exit 0).
+#[test]
+fn install_leaves_a_socket_dir_with_other_content() {
+    let env = Env::new();
+    fs::create_dir_all(env.sock_dir()).unwrap();
+    fs::write(env.sock_dir().join("other"), b"keep").unwrap();
+    let out = env.install(As::User);
+    assert_exit(&out, 0);
+    assert!(
+        stderr(&out).contains("holds more than helper.sock"),
+        "{}",
+        stderr(&out)
+    );
+    assert_eq!(fs::read(env.sock_dir().join("other")).unwrap(), b"keep");
+    assert!(env.bin().exists() && env.plist().exists());
 }
 
 #[test]

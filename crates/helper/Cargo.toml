@@ -1,6 +1,6 @@
 [package]
 name = "helper"
-description = "OpenConnect UI Helper: listens on its XPC Mach service (and, dev builds, its Unix socket) and answers the Agent's fixed command set"
+description = "OpenConnect UI Helper: listens on its XPC Mach service and answers the Agent's fixed command set"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -19,15 +19,10 @@ anyhow.workspace = true
 # platform::xpc (task 030.01, ADR 0012): the libxpc event handlers and barriers as blocks.
 block2.workspace = true
 clap.workspace = true
-# The peer signature check (task 030): CFData for the audit token.
-core-foundation.workspace = true
 exacl.workspace = true
 thiserror.workspace = true
-# socket: getsockopt(LOCAL_PEERTOKEN) for the peer's audit token (task 030); net: getifaddrs for
-# the kill switch's local subnets (task 032).
-nix = { workspace = true, features = ["socket", "net"] }
-# The peer signature check (task 030): SecCode / SecRequirement (os::macos::code_signing).
-security-framework.workspace = true
+# net: getifaddrs for the kill switch's local subnets (task 032).
+nix = { workspace = true, features = ["net"] }
 tokio.workspace = true
 tracing.workspace = true
 

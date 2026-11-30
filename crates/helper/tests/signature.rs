@@ -17,7 +17,8 @@ use std::process::Command;
 
 use common::{Helper, helper_bin, run_helper};
 
-/// T13 (AC4 flag, §8b): each disable-looking flag is an unknown flag (exit 2), nothing is bound.
+/// T13 (AC4 flag, §8b): each disable-looking flag is an unknown flag (exit 2) before the Helper
+/// starts.
 #[test]
 fn runtime_disable_flags_are_refused() {
     for flag in [
@@ -27,13 +28,10 @@ fn runtime_disable_flags_are_refused() {
         "--skip-codesign",
         "--dev-build",
     ] {
-        let dir = tempfile::tempdir().unwrap();
-        let socket = dir.path().join("h.sock");
-        let (status, err) =
-            run_helper(&[OsStr::new("--socket"), socket.as_os_str(), OsStr::new(flag)]);
+        let (status, err) = run_helper(&[OsStr::new(flag)]);
         assert_eq!(status.code(), Some(2), "{flag}: {err}");
         assert!(err.contains("unexpected argument"), "{flag}: {err}");
-        assert!(!socket.exists(), "{flag}: a socket was bound");
+        assert!(!err.contains("event="), "{flag}: it started: {err}");
     }
 }
 

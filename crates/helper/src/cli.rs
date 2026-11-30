@@ -1,16 +1,16 @@
-//! The Helper's command-line flags. clap refuses an unknown flag or a value outside each flag's
-//! type or range with exit status 2, before any socket or XPC work. Which flag combinations the
-//! Helper serves is [`crate::server::transports`]'s table.
+//! The Helper's command-line flags. clap refuses an unknown flag (`--socket` included, task
+//! 030.02) or a value outside each flag's type or range with exit status 2, before any XPC work.
+//! What the Helper serves is [`crate::server::xpc_plan`]'s table.
 
 use std::sync::LazyLock;
 use std::time::Duration;
 
 use clap::Parser;
 use clap::builder::{PossibleValuesParser, TypedValueParser};
-use ocui_core::ipc::{BUILD_SIGNATURE_POLICY, SignaturePolicy, SocketPath};
+use ocui_core::ipc::{BUILD_SIGNATURE_POLICY, SignaturePolicy};
 use ocui_core::logging::{LOG_LEVEL_NAMES, LogLevel};
 
-/// Default per-frame read deadline, in milliseconds.
+/// Default wait for the next frame, in milliseconds.
 pub const DEFAULT_READ_TIMEOUT_MS: u64 = 5000;
 
 /// The `--version` text after `helper `: `<crate version> (team-id <team id or none>)`, from
@@ -33,22 +33,15 @@ pub fn version_text_for(policy: SignaturePolicy) -> String {
 #[command(
     name = "helper",
     version = VERSION_TEXT.as_str(),
-    about = "OpenConnect UI Helper: answers the Agent over its XPC Mach service (and, dev builds, a Unix socket)"
+    about = "OpenConnect UI Helper: answers the Agent over its XPC Mach service"
 )]
 pub struct Cli {
-    /// Dev builds only (a team-id build refuses it, exit 1): serve only this socket path (absolute,
-    /// at most 103 bytes) instead of the XPC Mach service and the default socket
-    /// /var/run/<bundle id>/helper.sock, whose directory the Helper creates or checks at start
-    /// (owned by its effective uid, mode 0755); the directory of a path given here is neither
-    /// created, checked nor changed.
-    #[arg(long)]
-    pub socket: Option<SocketPath>,
-
     /// The only UID allowed to connect; default the console user (owner of /dev/console).
     #[arg(long)]
     pub allowed_uid: Option<u32>,
 
-    /// Per-frame read deadline in milliseconds, 50..=60000 (test-only: tests use it to shorten the deadline).
+    /// How long an XPC connection that is not subscribed waits for its next frame, in milliseconds,
+    /// 50..=60000 (test-only: tests use it to shorten the deadline).
     #[arg(long, hide = true, default_value_t = DEFAULT_READ_TIMEOUT_MS, value_parser = clap::value_parser!(u64).range(50..=60_000))]
     pub read_timeout_ms: u64,
 
@@ -128,13 +121,7 @@ fn log_level_parser() -> impl TypedValueParser<Value = LogLevel> {
 }
 
 impl Cli {
-    /// The socket path: the flag, else the production path.
-    #[must_use]
-    pub fn socket(&self) -> SocketPath {
-        self.socket.clone().unwrap_or_else(SocketPath::production)
-    }
-
-    /// The per-frame read deadline.
+    /// The wait for the next frame on a connection that is not subscribed.
     #[must_use]
     pub fn read_timeout(&self) -> Duration {
         Duration::from_millis(self.read_timeout_ms)
@@ -267,7 +254,6 @@ mod tests {
             "help",
             "log_level",
             "read_timeout_ms",
-            "socket",
             "version",
         ];
         if cfg!(debug_assertions) {
@@ -329,9 +315,35 @@ mod tests {
     #[test]
     fn defaults() {
         let cli = Cli::try_parse_from(["helper"]).unwrap();
-        assert_eq!(cli.socket(), SocketPath::production());
         assert_eq!(cli.allowed_uid, None);
         assert_eq!(cli.read_timeout(), Duration::from_secs(5));
+    }
+
+    /// T3 (task 030.02, AC 3): `--socket` is an unknown argument (exit 2) in every build, like a
+    /// test-defined flag; the debug and release lib runs (`cargo test --release -p helper --lib
+    /// cli::`) both assert it.
+    #[test]
+    fn socket_flag_is_unknown() {
+        let rows: [&[&str]; 3] = [
+            &["helper", "--socket", "/tmp/x"],
+            &["helper", "--socket=/tmp/x"],
+            &["helper", "--TestOnlyFlagXyz"],
+        ];
+        for argv in rows {
+            let err = Cli::try_parse_from(argv).unwrap_err();
+            assert_eq!(
+                err.kind(),
+                clap::error::ErrorKind::UnknownArgument,
+                "{argv:?}"
+            );
+            assert_eq!(err.exit_code(), 2, "{argv:?}");
+            let flag = argv[1].split('=').next().unwrap();
+            assert!(
+                err.to_string()
+                    .contains(&format!("unexpected argument '{flag}' found")),
+                "{argv:?}: {err}"
+            );
+        }
     }
 
     #[test]

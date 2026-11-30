@@ -1,7 +1,5 @@
 //! The Helper's peer checks: the uid policy and the code-signature policy (team id, requirement
-//! text, failure kinds).
-
-use std::time::Duration;
+//! text, the XPC Mach service name).
 
 use super::IpcError;
 
@@ -25,14 +23,6 @@ impl PeerPolicy {
         }
     }
 }
-
-/// The deadline of one peer signature check (task 030); a check still running then refuses the
-/// peer.
-pub const SIGNATURE_CHECK_TIMEOUT: Duration = Duration::from_secs(2);
-
-/// How many peer signature checks run at once; a peer still waiting for one at
-/// [`SIGNATURE_CHECK_TIMEOUT`] is refused.
-pub const SIGNATURE_CHECK_PERMITS: usize = 4;
 
 /// The signing identifiers a peer may carry (closed list): the Agent app and the `ocui` CLI.
 pub const ALLOWED_IDENTIFIERS: [&str; 2] = [
@@ -180,80 +170,6 @@ pub fn requirement(team: TeamId) -> String {
     )
 }
 
-/// Why a peer's signature check refused it (closed list). Each kind is logged by
-/// [`kind`](Self::kind); none carries a path or a pid.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum SignatureFailure {
-    /// The peer's audit token could not be read from the socket.
-    TokenUnavailable,
-    /// No code object for the token (the peer exited, or another lookup error).
-    NoGuest {
-        /// The Security framework status.
-        status: i32,
-    },
-    /// The peer's code is not signed (`errSecCSUnsigned`).
-    Unsigned,
-    /// The peer's code does not satisfy the requirement (`errSecCSReqFailed`): ad-hoc, another
-    /// team, or an identifier not in [`ALLOWED_IDENTIFIERS`].
-    RequirementNotMet,
-    /// Any other validity-check status.
-    Invalid {
-        /// The Security framework status.
-        status: i32,
-    },
-    /// The check did not finish within [`SIGNATURE_CHECK_TIMEOUT`].
-    Timeout,
-    /// The verifier failed without an answer (it panicked).
-    VerifierFailed,
-    /// The peer's audit token, re-read before a frame is handled or an event written, differs
-    /// from the token the check verified (another process last used the socket, or the peer
-    /// exec'd).
-    PeerChanged,
-}
-
-impl SignatureFailure {
-    /// The kind as logged.
-    #[must_use]
-    pub fn kind(self) -> &'static str {
-        match self {
-            Self::TokenUnavailable => "token_unavailable",
-            Self::NoGuest { .. } => "no_guest",
-            Self::Unsigned => "unsigned",
-            Self::RequirementNotMet => "requirement_not_met",
-            Self::Invalid { .. } => "invalid",
-            Self::Timeout => "timeout",
-            Self::VerifierFailed => "verifier_failed",
-            Self::PeerChanged => "peer_changed",
-        }
-    }
-
-    /// The Security framework status, for the kinds that carry one.
-    #[must_use]
-    pub fn status(self) -> Option<i32> {
-        match self {
-            Self::NoGuest { status } | Self::Invalid { status } => Some(status),
-            _ => None,
-        }
-    }
-}
-
-/// `errSecCSUnsigned`.
-pub const ERR_SEC_CS_UNSIGNED: i32 = -67062;
-/// `errSecCSReqFailed`.
-pub const ERR_SEC_CS_REQ_FAILED: i32 = -67050;
-
-/// Maps a failed `SecCodeCheckValidity` status to its kind: [`ERR_SEC_CS_UNSIGNED`] →
-/// `Unsigned`, [`ERR_SEC_CS_REQ_FAILED`] → `RequirementNotMet`, every other status → `Invalid`.
-#[must_use]
-pub fn classify_check_status(status: i32) -> SignatureFailure {
-    match status {
-        ERR_SEC_CS_UNSIGNED => SignatureFailure::Unsigned,
-        ERR_SEC_CS_REQ_FAILED => SignatureFailure::RequirementNotMet,
-        status => SignatureFailure::Invalid { status },
-    }
-}
-
 #[cfg(test)]
 mod tests {
     #![allow(
@@ -320,50 +236,6 @@ mod tests {
         );
     }
 
-    /// T11: the closed status table; every unknown status is `Invalid` with it.
-    #[test]
-    fn classify_check_status_table() {
-        assert_eq!(classify_check_status(-67062), SignatureFailure::Unsigned);
-        assert_eq!(
-            classify_check_status(-67050),
-            SignatureFailure::RequirementNotMet
-        );
-        for status in [0, -1, -67030, -67061, i32::MIN, i32::MAX] {
-            assert_eq!(
-                classify_check_status(status),
-                SignatureFailure::Invalid { status }
-            );
-            assert_eq!(classify_check_status(status).status(), Some(status));
-        }
-        let kinds = [
-            (
-                SignatureFailure::TokenUnavailable,
-                "token_unavailable",
-                None,
-            ),
-            (
-                SignatureFailure::NoGuest { status: -67065 },
-                "no_guest",
-                Some(-67065),
-            ),
-            (SignatureFailure::Unsigned, "unsigned", None),
-            (
-                SignatureFailure::RequirementNotMet,
-                "requirement_not_met",
-                None,
-            ),
-            (SignatureFailure::Invalid { status: 7 }, "invalid", Some(7)),
-            (SignatureFailure::Timeout, "timeout", None),
-            (SignatureFailure::VerifierFailed, "verifier_failed", None),
-            (SignatureFailure::PeerChanged, "peer_changed", None),
-        ];
-        for (failure, kind, status) in kinds {
-            assert_eq!(failure.kind(), kind);
-            assert_eq!(failure.status(), status);
-        }
-    }
-
-    /// T41: the Mach service name's alphabet and length, both sides.
     #[test]
     fn mach_service_name_table() {
         assert_eq!(MACH_SERVICE_NAME, format!("{}.helper", crate::BUNDLE_ID));
@@ -386,11 +258,5 @@ mod tests {
                 "{bad:?}"
             );
         }
-    }
-
-    #[test]
-    fn check_bounds_are_two_seconds_and_four_permits() {
-        assert_eq!(SIGNATURE_CHECK_TIMEOUT, Duration::from_secs(2));
-        assert_eq!(SIGNATURE_CHECK_PERMITS, 4);
     }
 }

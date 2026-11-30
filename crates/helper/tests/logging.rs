@@ -16,30 +16,20 @@ use std::process::{Command, Stdio};
 
 use common::{Helper, helper_bin, my_uid, wait_with_deadline};
 
-/// Starts a Helper with `HOME` and cwd set to `home`, `RUST_LOG` as given, plus `extra`; stops it
-/// with SIGTERM and returns its stderr.
+/// Starts a Helper job with `HOME` and its working directory set to `home`, `RUST_LOG` as given
+/// (else unset in the job's plist), plus `extra`; stops it with SIGTERM and returns its stderr.
 fn run_and_stop(home: &tempfile::TempDir, rust_log: Option<&str>, extra: &[&str]) -> String {
-    let sockets = tempfile::tempdir().unwrap();
-    let socket = sockets.path().join("h.sock");
     let uid = my_uid().to_string();
-    let mut cmd = Command::new(helper_bin());
-    cmd.current_dir(home.path())
-        .env("HOME", home.path())
-        .env_remove("RUST_LOG")
-        .arg("--socket")
-        .arg(&socket)
-        .arg("--allowed-uid")
-        .arg(&uid)
-        .args(extra)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+    let mut args = vec!["--allowed-uid", uid.as_str()];
+    args.extend_from_slice(extra);
+    let mut env: Vec<(&str, &OsStr)> = vec![("HOME", home.path().as_os_str())];
     if let Some(v) = rust_log {
-        cmd.env("RUST_LOG", v);
+        env.push(("RUST_LOG", OsStr::new(v)));
     }
-    let mut helper = Helper::from_command(sockets, socket, cmd);
+    let helper = Helper::start_opts(&args, &env, Some(home.path()));
     helper.stderr_with("event=\"listening\"");
     helper.signal(nix::sys::signal::Signal::SIGTERM);
-    assert_eq!(helper.wait().code(), Some(0));
+    assert_eq!(helper.wait_code(), Some(0));
     helper.stderr_with("event=\"stopped\"")
 }
 
@@ -67,10 +57,8 @@ fn helper_level_and_rust_log() {
 fn bad_log_level_exits_2_and_binds_nothing() {
     for bad in ["INFO", "verbose", ""] {
         let dir = tempfile::tempdir().unwrap();
-        let socket = dir.path().join("h.sock");
         let mut child = Command::new(helper_bin())
             .current_dir(dir.path())
-            .args([OsStr::new("--socket"), socket.as_os_str()])
             .args(["--log-level", bad])
             .stdout(Stdio::null())
             .stderr(Stdio::null())

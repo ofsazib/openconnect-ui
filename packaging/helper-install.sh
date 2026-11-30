@@ -13,7 +13,7 @@
 #   <prefix>/Library/PrivilegedHelperTools/<id>.vpnc-wrapper  packaging/vpnc-wrapper.sh (copy, task 025), root:wheel 0755
 #   <prefix>/Library/LaunchDaemons/<id>.helper.plist          the job, root:wheel 0644
 #   <prefix>/Library/Logs/<id>/helper.log                     the job's stdout and stderr (dir 0755)
-#   <prefix>/var/run/<id>/                                    the socket directory (the Helper makes it)
+#   <prefix>/var/run/<id>/                                    a 030-era socket directory: install and uninstall remove it (remove_sock_dir's closed list; task 030.02)
 #   <prefix>/Library/Application Support/<id>/killswitch.toml the kill switch's state file (task 032; the Helper writes it, dir 0700)
 # Uninstall, after the job is booted out (task 032): <prefix>/sbin/pfctl -a com.apple/250.<id> -F rules
 # (skipped with a warning when that pfctl is missing); <prefix>/sbin/pfctl -X <token> only when the
@@ -318,6 +318,9 @@ do_install() {
 	own_root_wheel "$LOG_DIR"
 
 	unload
+	# Task 030.02: the Helper has no socket; a 030-era install left /var/run/<id>/ (its old
+	# Helper is booted out above). A shape remove_sock_dir leaves is reported and install goes on.
+	remove_sock_dir
 
 	install_pinned "$STAGE/openconnect" "$OC_BIN"
 	install_pinned "$STAGE/vpnc-script" "$OC_SCRIPT"
@@ -372,8 +375,10 @@ remove_file() {
 	fi
 }
 
-# SOCK_DIR: a symlink is unlinked; a directory holding at most helper.sock (a socket, file or
-# symlink) loses that entry and is removed; anything else is left in place.
+# SOCK_DIR (a 030-era socket directory; install and uninstall): a symlink is unlinked; a
+# directory holding at most helper.sock (a socket, file or symlink) loses that entry and is
+# removed; anything else is left in place with a "left in place:" line (uninstall then exits 1,
+# install goes on).
 remove_sock_dir() {
 	local d=$SOCK_DIR sock=$SOCK_DIR/helper.sock entry
 	local -a entries

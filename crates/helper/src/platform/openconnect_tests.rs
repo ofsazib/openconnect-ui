@@ -4,7 +4,6 @@
 
 use std::fs;
 use std::os::unix::fs::{PermissionsExt, symlink};
-use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -259,7 +258,7 @@ fn fifo_and_socket_are_not_regular() {
     let short = tempfile::tempdir_in("/tmp").unwrap();
     fs::set_permissions(short.path(), fs::Permissions::from_mode(0o755)).unwrap();
     let sock = short.path().join("s");
-    let _l = UnixListener::bind(&sock).unwrap();
+    ocui_test_support::plant_socket_file(&sock);
     let pins = Pins {
         openconnect: &sock,
         vpnc_script: &f.script(),

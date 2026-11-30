@@ -1,10 +1,9 @@
 //! The OpenConnect UI Helper.
 //!
-//! Listens on its XPC Mach service `<bundle id>.helper` (task 030.01, ADR 0012), checks every
-//! message's sender UID (its audit token) and, in a team-id build, the peer's code signature
-//! (libxpc's code-signing requirement, task 030's requirement text); a dev build also listens on
-//! its Unix socket until task 030.02 (what it serves: [`server::transports`]). It answers the
-//! fixed command set of
+//! Listens only on its XPC Mach service `<bundle id>.helper` (task 030.01, ADR 0012; the Unix
+//! socket is gone since task 030.02), checks every message's sender UID (its audit token) and, in
+//! a team-id build, the peer's code signature (libxpc's code-signing requirement, task 030's
+//! requirement text; what it serves: [`server::xpc_plan`]). It answers the fixed command set of
 //! `ocui_core::ipc` (`Hello`, then `Ping`, `Connect`, `Disconnect`, `Status`, `Subscribe`,
 //! `ProbeFingerprint`, `Suspend`, `Kick`, `ProvideOtp`, `KillSwitchOff`). It spawns three
 //! programs: the pinned openconnect copy (with `--version` inside [`verify`], and for `Connect`
@@ -25,15 +24,10 @@ pub mod tunnel;
 pub use platform::openconnect::{Verified, VerifyError, verify};
 
 use std::io;
-use std::sync::Arc;
 
-use anyhow::{Context, Result, anyhow, bail};
-use ocui_core::ipc::{
-    BUILD_SIGNATURE_POLICY, PeerPolicy, SIGNATURE_CHECK_TIMEOUT, SignaturePolicy, SocketPath,
-    TeamId, Version,
-};
+use anyhow::{Result, anyhow, bail};
+use ocui_core::ipc::{BUILD_SIGNATURE_POLICY, PeerPolicy, SignaturePolicy, Version};
 use ocui_core::logging::{FileSpec, LogLevel, Sink};
-use server::signature::{PeerVerifier, SignatureCheck};
 
 /// The Helper's version, sent in `Pong`.
 ///
@@ -71,130 +65,47 @@ pub fn resolve_allowed_uid(
 }
 
 /// Starts the Helper from parsed flags: resolves the allowed UID first; then decides what it
-/// serves ([`server::transports`] over this build's [`BUILD_SIGNATURE_POLICY`] and the flags);
-/// when XPC is planned with a code requirement, tries it once on a throwaway connection
-/// (non-zero status → refused, before anything listens). A team-id build stops there: it creates
-/// no socket directory and binds no socket. A dev build then builds the socket's signature check
-/// (it logs `signature check disabled: dev build` once); then, on the default socket path only
-/// (no `--socket`), creates or checks its directory ([`server::socket_dir::ensure`]); then
-/// prepares, binds and chowns the socket; then, on the default path, checks the directory is
-/// unchanged. A refusal at any step leaves nothing bound.
+/// serves ([`server::xpc_plan`] over this build's [`BUILD_SIGNATURE_POLICY`] and the flags);
+/// when the plan has a code requirement, tries it once on a throwaway connection (non-zero status
+/// → refused, before anything listens); a dev build then logs `signature check disabled: dev
+/// build` once. It creates no directory and binds no socket (task 030.02).
 ///
 /// # Errors
-/// An unreadable console user, a refused allowed uid, a refused flag combination, a code
-/// requirement libxpc refuses, a refused socket directory, or a socket path the stale-socket rule
-/// refuses.
+/// An unreadable console user, a refused allowed uid, or a code requirement libxpc refuses.
 pub fn start(
     cli: &cli::Cli,
     console_uid: impl FnOnce() -> io::Result<u32>,
 ) -> Result<server::Bound> {
-    start_with(
-        cli,
-        console_uid,
-        platform::euid(),
-        &SocketPath::production(),
-        BUILD_SIGNATURE_POLICY,
-        platform::codesign::shared_verifier,
-    )
+    start_with(cli, console_uid, platform::euid(), BUILD_SIGNATURE_POLICY)
 }
 
-/// The signature check of `policy`: `DevBuild` → `Disabled`, after the one
-/// `signature check disabled: dev build` line; `Enforced(team)` → `make_verifier(team)` under
-/// [`SIGNATURE_CHECK_TIMEOUT`].
-///
-/// # Errors
-/// `cannot build the code requirement: …` when `make_verifier` fails.
-fn signature_check(
-    policy: SignaturePolicy,
-    make_verifier: impl FnOnce(TeamId) -> Result<Arc<dyn PeerVerifier>>,
-) -> Result<SignatureCheck> {
-    match policy {
-        SignaturePolicy::DevBuild => {
-            tracing::warn!(
-                event = "signature_check_disabled",
-                "signature check disabled: dev build"
-            );
-            Ok(SignatureCheck::Disabled)
-        }
-        SignaturePolicy::Enforced(team) => {
-            let verifier = make_verifier(team)
-                .map_err(|e| anyhow!("cannot build the code requirement: {e}"))?;
-            Ok(SignatureCheck::enforced(verifier, SIGNATURE_CHECK_TIMEOUT))
-        }
-    }
-}
-
-/// [`start`] with the effective uid, the default socket path, the signature policy and the
-/// verifier factory passed in (tests use a temp path, a stand-in euid, a test team and fakes).
+/// [`start`] with the effective uid and the signature policy passed in (tests use a stand-in
+/// euid and a test team).
 fn start_with(
     cli: &cli::Cli,
     console_uid: impl FnOnce() -> io::Result<u32>,
     euid: u32,
-    default_socket: &SocketPath,
     policy: SignaturePolicy,
-    make_verifier: impl FnOnce(TeamId) -> Result<Arc<dyn PeerVerifier>>,
 ) -> Result<server::Bound> {
     let allowed_uid = resolve_allowed_uid(cli.allowed_uid, console_uid)?;
     let version = helper_version()?;
-    let plan = server::transports(
-        policy,
-        cli.socket.as_ref(),
-        cli.test_mach_service(),
-        cli.test_peer_requirement(),
-    )?;
-    let (socket_plan, xpc) = match plan {
-        server::Transports::TeamId { xpc } => {
-            probe_requirement(&xpc.check)?;
-            let settings = server::Settings {
-                policy: PeerPolicy { allowed_uid },
-                signature: SignatureCheck::Disabled,
-                version,
-                read_timeout: cli.read_timeout(),
-            };
-            return Ok(server::Bound::xpc_only(xpc, settings).with_tunnel(
-                tunnel_config(cli, euid)
-                    .with_kill_switch(killswitch::spawn(&kill_switch_config(cli, euid))),
-            ));
-        }
-        server::Transports::Dev { socket, xpc } => {
-            if let Some(plan) = &xpc {
-                probe_requirement(&plan.check)?;
-            }
-            (socket, xpc)
-        }
-    };
-    let signature = signature_check(policy, make_verifier)?;
-    let bind = |socket: &SocketPath| {
-        server::listener::bind(
-            socket,
-            allowed_uid,
-            euid,
-            version,
-            cli.read_timeout(),
-            signature.clone(),
-        )
-        .map(|bound| {
-            bound.with_tunnel(
-                tunnel_config(cli, euid)
-                    .with_kill_switch(killswitch::spawn(&kill_switch_config(cli, euid))),
-            )
-        })
-        .with_context(|| format!("cannot listen on {socket}"))
-    };
-    if let server::SocketPlan::Given(socket) = &socket_plan {
-        return bind(socket).map(|b| b.with_xpc(xpc));
+    let plan = server::xpc_plan(policy, cli.test_mach_service(), cli.test_peer_requirement());
+    probe_requirement(&plan.check)?;
+    if policy == SignaturePolicy::DevBuild {
+        tracing::warn!(
+            event = "signature_check_disabled",
+            "signature check disabled: dev build"
+        );
     }
-    let dir = default_socket
-        .as_path()
-        .parent()
-        .ok_or_else(|| anyhow!("the socket path {default_socket} has no directory"))?;
-    let guard = server::socket_dir::ensure(dir, euid)?;
-    let bound = bind(default_socket)?;
-    if let Err(e) = guard.verify_unchanged(dir) {
-        bound.discard();
-        return Err(e.into());
-    }
-    Ok(bound.with_xpc(xpc))
+    let settings = server::Settings {
+        policy: PeerPolicy { allowed_uid },
+        version,
+        read_timeout: cli.read_timeout(),
+    };
+    Ok(server::Bound::new(plan, settings).with_tunnel(
+        tunnel_config(cli, euid)
+            .with_kill_switch(killswitch::spawn(&kill_switch_config(cli, euid))),
+    ))
 }
 
 /// D3: tries a `Requirement` check's text once on a throwaway connection, so a text libxpc
@@ -303,9 +214,8 @@ mod tests {
 
     use super::*;
     use clap::Parser;
-    use std::fs;
-    use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt, symlink};
-    use std::path::{Path, PathBuf};
+    use ocui_core::ipc::TeamId;
+    use std::path::PathBuf;
 
     fn me() -> u32 {
         nix::unistd::getuid().as_raw()
@@ -313,34 +223,8 @@ mod tests {
 
     const DEV: SignaturePolicy = SignaturePolicy::DevBuild;
 
-    /// The verifier factory of a dev build: never called.
-    fn no_verifier(_: TeamId) -> Result<Arc<dyn PeerVerifier>> {
-        panic!("a dev build builds no verifier")
-    }
-
-    fn cli_without_socket() -> cli::Cli {
+    fn cli_plain() -> cli::Cli {
         cli::Cli::try_parse_from(["helper", "--allowed-uid", &me().to_string()]).unwrap()
-    }
-
-    /// `<tmp>/ocui/helper.sock`: `<tmp>` stands in for `/var/run`.
-    fn managed(tmp: &tempfile::TempDir) -> (PathBuf, SocketPath) {
-        let dir = tmp.path().join("ocui");
-        let socket = dir.join("helper.sock").as_os_str().try_into().unwrap();
-        (dir, socket)
-    }
-
-    fn sockets_under(root: &Path) -> usize {
-        let mut n = 0;
-        for entry in fs::read_dir(root).unwrap() {
-            let entry = entry.unwrap();
-            let meta = fs::symlink_metadata(entry.path()).unwrap();
-            if meta.file_type().is_socket() {
-                n += 1;
-            } else if meta.is_dir() {
-                n += sockets_under(&entry.path());
-            }
-        }
-        n
     }
 
     /// T43 (task 032, D13): the kill switch is `Unavailable` for a non-root Helper without the
@@ -411,261 +295,45 @@ mod tests {
         );
     }
 
+    /// Task 030.02: a team-id start plans XPC on the production name with 030's requirement, a
+    /// dev start the uid check only; neither has another transport (`Bound` holds only its plan).
     #[test]
-    fn start_managed_creates_dir_and_serves() {
-        let tmp = tempfile::tempdir().unwrap();
-        let (dir, socket) = managed(&tmp);
-        let bound = start_with(
-            &cli_without_socket(),
-            || panic!("not read"),
-            me(),
-            &socket,
-            DEV,
-            no_verifier,
-        )
-        .unwrap();
-        let dir_meta = fs::symlink_metadata(&dir).unwrap();
-        assert!(dir_meta.is_dir());
-        assert_eq!(dir_meta.mode() & 0o7777, 0o755);
-        assert_eq!(dir_meta.uid(), me());
-        let meta = fs::symlink_metadata(socket.as_path()).unwrap();
-        assert!(meta.file_type().is_socket());
-        assert_eq!(meta.uid(), me());
-        assert_eq!(meta.mode() & 0o777, 0o600);
-        std::os::unix::net::UnixStream::connect(socket.as_path()).unwrap();
-        bound.discard();
-        assert!(!socket.as_path().exists(), "discard removes the socket");
-    }
-
-    #[test]
-    fn start_fixes_mode_of_own_dir() {
-        for mode in [0o700, 0o777, 0o1755] {
-            let tmp = tempfile::tempdir().unwrap();
-            let (dir, socket) = managed(&tmp);
-            fs::create_dir(&dir).unwrap();
-            fs::set_permissions(&dir, fs::Permissions::from_mode(mode)).unwrap();
-            let bound = start_with(
-                &cli_without_socket(),
-                || panic!("not read"),
-                me(),
-                &socket,
-                DEV,
-                no_verifier,
-            )
-            .unwrap();
-            assert_eq!(
-                fs::metadata(&dir).unwrap().mode() & 0o7777,
-                0o755,
-                "{mode:o}"
-            );
-            bound.discard();
-        }
-    }
-
-    /// Each refused directory shape: `Err` with its exact message, no socket anywhere under the
-    /// temp root, the shape unchanged.
-    #[test]
-    fn start_refuses_each_socket_dir_shape() {
-        type Plant = fn(&Path, &Path);
-        let other = me() + 1;
-        let tmp_before = Path::new("/tmp/helper.sock").exists();
-        let shapes: [(&str, Plant, u32, &str); 6] = [
-            (
-                "symlink to a dir",
-                |root, dir| {
-                    fs::create_dir(root.join("target")).unwrap();
-                    symlink(root.join("target"), dir).unwrap();
-                },
-                me(),
-                "is a symlink",
-            ),
-            (
-                "symlink to /tmp",
-                |_, dir| symlink("/tmp", dir).unwrap(),
-                me(),
-                "is a symlink",
-            ),
-            (
-                "regular file",
-                |_, dir| fs::write(dir, b"keep").unwrap(),
-                me(),
-                "is not a directory",
-            ),
-            (
-                "fifo",
-                |_, dir| {
-                    nix::unistd::mkfifo(dir, nix::sys::stat::Mode::from_bits_truncate(0o600))
-                        .unwrap();
-                },
-                me(),
-                "is not a directory",
-            ),
-            (
-                "dir owned by another uid",
-                |_, dir| {
-                    fs::create_dir(dir).unwrap();
-                    fs::set_permissions(dir, fs::Permissions::from_mode(0o700)).unwrap();
-                },
-                other,
-                "is owned by uid",
-            ),
-            (
-                "0777 dir owned by another uid",
-                |_, dir| {
-                    fs::create_dir(dir).unwrap();
-                    fs::set_permissions(dir, fs::Permissions::from_mode(0o777)).unwrap();
-                },
-                other,
-                "is owned by uid",
-            ),
-        ];
-        for (name, plant, euid, want) in shapes {
-            let tmp = tempfile::tempdir().unwrap();
-            let (dir, socket) = managed(&tmp);
-            plant(tmp.path(), &dir);
-            let before = fs::symlink_metadata(&dir).unwrap();
-            let err = start_with(
-                &cli_without_socket(),
-                || panic!("not read"),
-                euid,
-                &socket,
-                DEV,
-                no_verifier,
-            )
-            .unwrap_err();
-            let msg = err.to_string();
-            assert!(
-                msg.starts_with(&format!("socket directory {} {want}", dir.display())),
-                "{name}: {msg}"
-            );
-            if euid == other {
-                assert_eq!(
-                    msg,
-                    format!(
-                        "socket directory {} is owned by uid {}, not {other}",
-                        dir.display(),
-                        me()
-                    )
-                );
-            }
-            assert_eq!(sockets_under(tmp.path()), 0, "{name}: a socket was bound");
-            let after = fs::symlink_metadata(&dir).unwrap();
-            assert_eq!(
-                (after.mode(), after.ino(), after.uid(), after.gid()),
-                (before.mode(), before.ino(), before.uid(), before.gid()),
-                "{name}: the shape changed"
-            );
-        }
-        assert_eq!(
-            Path::new("/tmp/helper.sock").exists(),
-            tmp_before,
-            "nothing bound in /tmp"
-        );
-    }
-
-    #[test]
-    fn given_socket_leaves_parent_dir_alone() {
-        let tmp = tempfile::tempdir().unwrap();
-        fs::set_permissions(tmp.path(), fs::Permissions::from_mode(0o700)).unwrap();
-        let given = tmp.path().join("h.sock");
-        let unused = tempfile::tempdir().unwrap();
-        let (managed_dir, managed_socket) = managed(&unused);
-        let cli = cli::Cli::try_parse_from([
-            "helper",
-            "--socket",
-            given.to_str().unwrap(),
-            "--allowed-uid",
-            &me().to_string(),
-        ])
-        .unwrap();
-        let bound = start_with(
-            &cli,
-            || panic!("not read"),
-            me(),
-            &managed_socket,
-            DEV,
-            no_verifier,
-        )
-        .unwrap();
-        assert_eq!(fs::metadata(tmp.path()).unwrap().mode() & 0o7777, 0o700);
-        assert!(
-            !managed_dir.exists(),
-            "the default directory is not created"
-        );
-        bound.discard();
-    }
-
-    /// T12 (AC 4): a team-id start plans XPC on the production name, creates no socket
-    /// directory and binds nothing; with `--socket` it is refused and creates nothing.
-    #[test]
-    fn team_id_start_creates_no_socket_dir_and_binds_nothing() {
+    fn start_plans_xpc_for_each_policy() {
         let team = SignaturePolicy::Enforced(TeamId::parse("TESTTEAM01").unwrap());
-        let tmp = tempfile::tempdir().unwrap();
-        let (dir, socket) = managed(&tmp);
-        let bound = start_with(
-            &cli_without_socket(),
-            || panic!("not read"),
-            me(),
-            &socket,
-            team,
-            no_verifier,
-        )
-        .unwrap();
-        assert!(!bound.has_socket());
-        let xpc = bound.xpc().unwrap();
-        assert_eq!(xpc.name.as_str(), ocui_core::ipc::MACH_SERVICE_NAME);
+        let bound = start_with(&cli_plain(), || panic!("not read"), me(), team).unwrap();
+        assert_eq!(bound.xpc().name.as_str(), ocui_core::ipc::MACH_SERVICE_NAME);
         assert!(matches!(
-            xpc.check,
+            bound.xpc().check,
             server::xpc::XpcPeerCheck::Requirement(_)
         ));
-        assert!(!dir.exists(), "no socket directory");
-        assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), 0);
-        assert_eq!(sockets_under(tmp.path()), 0);
+        let bound = start_with(&cli_plain(), || panic!("not read"), me(), DEV).unwrap();
+        assert_eq!(bound.xpc().check, server::xpc::XpcPeerCheck::UidOnly);
     }
 
-    /// T12 (AC 4, TR2): `--socket` in a team-id build is refused before anything is created.
+    /// Task 030.02: a dev start logs `signature check disabled: dev build` once; a team-id start
+    /// does not.
     #[test]
-    fn team_id_start_with_socket_flag_is_refused() {
-        let team = SignaturePolicy::Enforced(TeamId::parse("TESTTEAM01").unwrap());
-        let tmp = tempfile::tempdir().unwrap();
-        let (_, socket) = managed(&tmp);
-        let given = tmp.path().join("given.sock");
-        let cli = cli::Cli::try_parse_from([
-            "helper",
-            "--socket",
-            given.to_str().unwrap(),
-            "--allowed-uid",
-            &me().to_string(),
-        ])
-        .unwrap();
-        let err = start_with(
-            &cli,
-            || panic!("not read"),
-            me(),
-            &socket,
-            team,
-            no_verifier,
-        )
-        .unwrap_err();
+    fn dev_start_logs_signature_disabled_once() {
+        let logs = ocui_test_support::capture_logs();
+        let _ = start_with(&cli_plain(), || panic!("not read"), me(), DEV).unwrap();
         assert_eq!(
-            err.to_string(),
-            "a team-id build serves only the XPC Mach service"
+            logs.text()
+                .matches("signature check disabled: dev build")
+                .count(),
+            1
         );
-        assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), 0);
+        let logs = ocui_test_support::capture_logs();
+        let team = SignaturePolicy::Enforced(TeamId::parse("TESTTEAM01").unwrap());
+        let _ = start_with(&cli_plain(), || panic!("not read"), me(), team).unwrap();
+        assert!(!logs.text().contains("signature check disabled"));
     }
 
-    /// T10 (D3, in-process): a dev build given an XPC listener and a requirement libxpc refuses
-    /// stops before anything is bound.
+    /// T10 (D3, in-process): a requirement libxpc refuses stops the start.
     #[cfg(debug_assertions)]
     #[test]
-    fn invalid_test_requirement_is_refused_before_bind() {
-        let tmp = tempfile::tempdir().unwrap();
-        let (_, socket) = managed(&tmp);
-        let given = tmp.path().join("given.sock");
+    fn invalid_test_requirement_is_refused_before_listening() {
         let cli = cli::Cli::try_parse_from([
             "helper",
-            "--socket",
-            given.to_str().unwrap(),
             "--test-mach-service",
             "dev.ofsazib.openconnect-ui.test.t10",
             "--test-peer-requirement",
@@ -674,13 +342,11 @@ mod tests {
             &me().to_string(),
         ])
         .unwrap();
-        let err =
-            start_with(&cli, || panic!("not read"), me(), &socket, DEV, no_verifier).unwrap_err();
+        let err = start_with(&cli, || panic!("not read"), me(), DEV).unwrap_err();
         assert_eq!(
             err.to_string(),
             "cannot use the code requirement: status 22"
         );
-        assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), 0);
     }
 
     #[test]
@@ -700,10 +366,7 @@ mod tests {
 
     #[test]
     fn resolve_allowed_uid_refuses_when_console_unreadable() {
-        let dir = tempfile::tempdir().unwrap();
-        let socket = dir.path().join("h.sock");
-        let cli =
-            cli::Cli::try_parse_from(["helper", "--socket", socket.to_str().unwrap()]).unwrap();
+        let cli = cli::Cli::try_parse_from(["helper"]).unwrap();
         let err = start(&cli, || {
             Err(io::Error::from(io::ErrorKind::PermissionDenied))
         })
@@ -712,7 +375,6 @@ mod tests {
             err.to_string(),
             "cannot read the console user (/dev/console): PermissionDenied; pass --allowed-uid"
         );
-        assert!(!socket.exists(), "nothing may be bound");
     }
 
     #[test]
