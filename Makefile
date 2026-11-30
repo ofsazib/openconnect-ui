@@ -159,7 +159,7 @@ release-adhoc: ## bundle, ad-hoc sign, precheck, DMG (-adhoc), check-release; no
 	@$(MAKE) -s bundle || { echo "release-adhoc: step bundle failed" >&2; exit 1; }
 	@bash packaging/release.sh adhoc "target/release/bundle/OpenConnect UI.app"
 
-helper-install: ## Build the Helper (release) as you, then, with sudo, copy Homebrew's openconnect (v9.x) and vpnc-script and packaging/vpnc-wrapper.sh to their pinned paths remove a 030-era socket directory, and install the Helper as a root LaunchDaemon (asks for your password; human-run, not part of check; packaging/helper-install.sh)
+helper-install: ## Build the Helper (release) as you, then, with sudo, copy Homebrew's openconnect (v9.x) and vpnc-script and packaging/vpnc-wrapper.sh to their pinned paths, remove a 030-era socket directory, and install the Helper as a root LaunchDaemon (asks for your password; human-run, not part of check; packaging/helper-install.sh)
 	@$(TOOLS) rust node
 	cargo build --release --locked -p helper
 	@id=$$(bash packaging/bundle-id.sh) && \
