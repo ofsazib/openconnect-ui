@@ -13,4 +13,4 @@ pr:
 | 2     | task-reviewer    | Opus   | normal          | FAIL                          | 101,336 | 27        | 4m 27s   |
 | 3     | task-implementer | Opus   | fix (full)      | green                         | 182,924 | 62        | 16m 24s  |
 | 3     | task-implementer | Sonnet | final-runs      | green                         | 25,882  | 7         | 2m 58s   |
-| 3     | task-reviewer    | Opus   | scoped          | FAIL                          | pending | pending   | pending  |
+| 3     | task-reviewer    | Opus   | scoped          | FAIL                          | 123,387 | 37        | 6m 42s   |
