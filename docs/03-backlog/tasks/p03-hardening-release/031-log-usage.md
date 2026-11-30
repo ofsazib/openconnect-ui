@@ -16,4 +16,4 @@ pr:
 | 1     | task-reviewer               | Opus   | normal          | FAIL                  | 245,632      | 68           | 11m 12s      |
 | 2     | task-implementer            | Opus   | fix             | failed (API error)    | not reported | not reported | not reported |
 | 2     | task-implementer            | Opus   | fix             | partial (KF-017 only) | 298,226      | 142          | 40m 44s      |
-| 2     | task-implementer            | Sonnet | final-runs      | green                 | pending      | pending      | pending      |
+| 2     | task-implementer            | Sonnet | final-runs      | green                 | 28,700       | 19           | 12m 33s      |
