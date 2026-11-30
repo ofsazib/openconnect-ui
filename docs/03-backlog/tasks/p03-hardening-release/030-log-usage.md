@@ -18,3 +18,4 @@ pr:
 | 3     | task-implementer | Opus   | fix (small)          | green   | 229,410 | 93        | 7m 12s   |
 | 3     | task-reviewer    | Opus   | scoped               | FAIL    | pending | pending   | pending  |
 | 4     | task-implementer | Opus   | fix (full)           | green   | 97,031  | 43        | 7m 58s   |
+| 4     | task-reviewer    | Opus   | normal               | FAIL    | pending | pending   | pending  |
