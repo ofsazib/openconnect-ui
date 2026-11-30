@@ -15,7 +15,7 @@ run: quick · mode: fix · size: full · reviews `023-log-rev-r1.md` (FAIL: F1, 
 | mutation M4: wake-grace check removed from `TrustWatch::on_reading` | 100: `wake_grace_keeps_verdict` fails | same (restored) |
 | mutation M5: `on_read_failed` with a verdict sets the baseline to "no name" | 100: `read_timeout_is_no_join` fails | same (restored) |
 | `node scripts/merge-recheck.mjs --pre-review` | 0 (`continue`) | c0523d8 |
-| `make security` | 2: only `gitleaks (commits)`, 3 `generic-api-key` findings in 16d8f7b, 1dbdc1a, bd573f6 (task 030's commits, none an ancestor of HEAD: `git merge-base --is-ancestor` → 1 each) = KF-008; semgrep, cargo audit, cargo deny, osv-scanner clean | c0523d8 |
+| `make security` | 2: only `gitleaks (commits)`, 3 `generic-api-key` findings in 16d8f7b, 1dbdc1a, bd573f6 (task 030's commits, none an ancestor of HEAD: `git merge-base --is-ancestor` → 1 each) = KF-015; semgrep, cargo audit, cargo deny, osv-scanner clean | c0523d8 |
 | `gitleaks git --no-banner --redact --exit-code 1 --log-opts="origin/dev..HEAD" .` (15 commits, no leaks) | 0 | c0523d8 |
 | `node scripts/claims-scan.mjs` | 0 (152 lines; r2 lines cleared under _Notes_) | c0523d8 |
 
@@ -57,6 +57,25 @@ Files edited: `crates/core/src/ui_model/mod.rs`, `crates/core/src/ui_model/trust
 | KL4 | unchanged; now true for an attempt's Tunnel too |
 | behaviour change | `UiModel::on_trusted_disconnect` now returns `Result<(ProfileId, ClickId), TrustedSkip>` (no `now`); with a stale reconnect view in `Disconnecting` it sends `Disconnect` like the item's own click with no view |
 | T41 wording | the status line shows the Tunnel while it is up, so "status trusted" is asserted after a drop (status `On trusted network — …`, 0 `Connect`) |
-| KF-008 | the gitleaks-commits failure now also lists bd573f6 (task 030, not an ancestor), same class |
+| KF-015 | the gitleaks-commits failure now also lists bd573f6 (task 030, not an ancestor), same class |
 | `.test-evidence.json` | none written (quick); the reviewer has the _Commands run_ rows |
 | PR | the diff adds `unsafe` (ADR 0010); flag it in the PR description |
+
+## Post-merge final runs
+
+Merge of `origin/dev` (task 032 kill switch, eded98d) at d4fecdf. Known-failure ids after the merge: gitleaks commits = KF-015, `totp_flow keychain_errors_open_dialog` = KF-008 (032's row).
+
+| conflict | resolution |
+| --- | --- |
+| `crates/core/src/settings_model/mod.rs` | both kept: 023's `filtered` helper (same five filters as dev's inline check in `update`) and 032's `on_close_requested` |
+| `crates/core/src/ui_model/mod.rs` fields / `new` | both kept: `trusted: Option<Ssid>` and `kill_switch: KillSwitchStatus` (init `None` / `Inactive`) |
+| `crates/core/src/ui_model/mod.rs` `trusted_row` / `view` | both kept: 023's `trusted_row`, 032's `head_items` (`Turn Off Kill Switch` item); `view` uses `head_items` and 023's `frozen_by().is_some()` (dev's inline freeze is the same five conditions) |
+
+| command | exit | SHA |
+| --- | --- | --- |
+| `make x CMD="cargo fmt --all --check && cargo clippy --workspace --all-targets --all-features -- -D warnings"` | 0 | d4fecdf (clean tree) |
+| `make x CMD="cargo nextest run --workspace --no-fail-fast -E 'test(/ui_model::/) \| test(/settings_model::/) \| test(/trust::/) \| test(/controller/) \| test(/platform::wifi/) \| binary(trusted_flow) \| binary(menu_flow) \| binary(launch_flow) \| binary(reconnect_flow) \| binary(settings_flow) \| binary(trust_flow) \| binary(otp_flow) \| binary(password_prompt_flow) \| binary(totp_flow)'"` (395 run, 394 pass) | 100: only `totp_flow keychain_errors_open_dialog` = KF-008 (load-sensitive) | d4fecdf (clean tree) |
+| `make x CMD="cargo nextest run -p agent --no-fail-fast -E 'binary(totp_flow)'"` (rerun once; 14 run, 14 pass) | 0 | d4fecdf |
+| `make security` | 2: only `gitleaks (commits)` on bd573f6, 16d8f7b, 1dbdc1a (task 030, not ancestors) = KF-015; other steps clean | d4fecdf |
+| `gitleaks git --no-banner --redact --exit-code 1 --log-opts="origin/dev..HEAD" .` (17 commits, no leaks) | 0 | d4fecdf |
+| `node scripts/claims-scan.mjs` | 0 (156 lines; the 4 new since r2 come from 032's merged text, no new 023 line) | d4fecdf |
