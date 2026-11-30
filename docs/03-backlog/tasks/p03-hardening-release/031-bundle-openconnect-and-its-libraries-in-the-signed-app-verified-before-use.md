@@ -28,7 +28,7 @@ Close the last user-to-root path (005 Known limit 1: the root Helper runs Homebr
 which loads user-writable libraries). The app carries its own openconnect, vpnc-script and every
 library openconnect loads; the Helper install copies them into a root-owned directory with a
 root-owned SHA-256 manifest, and the Helper runs openconnect only from that copy after checking
-ownership, modes and hashes. Once installed, the root Helper runs openconnect only from files of the root-owned copy that match its manifest, and that openconnect maps code only from the copy, `/usr/lib/` and `/System/Library/`: the bundle step overwrites the compiled-in paths that name code outside it (p11-kit's config and module paths, gnutls' `pkcs11.conf`, the default vpnc-script) with `/System/ocui-none`, accepts as system dependencies only `/usr/lib/` and `/System/Library/Frameworks/`, and refuses any other compiled-in string that names a user-writable root (Known limit 18) unless a `keep` row of `packaging/bundled-paths.txt` names it; the user-writable inputs left are data (Section 8 Known limits 8, 9, 15) and the install source (Known limit 14).
+ownership, modes and hashes. Once installed, the root Helper runs openconnect only from files of the root-owned copy that match its manifest, and that openconnect maps code only from the copy, `/usr/lib/` and `/System/Library/`: the bundle step overwrites the compiled-in paths that name code outside it (p11-kit's config and module paths, gnutls' `pkcs11.conf`, the default vpnc-script) with `/System/ocui-none`, accepts as system dependencies only `/usr/lib/` and `/System/Library/Frameworks/`, and refuses every other run holding a `/` in any section of a bundled Mach-O unless, as a whole, it is `/System/ocui-none` or under those two prefixes, or a `keep` row of `packaging/bundled-paths.txt` names it (Known limit 18); the user-writable inputs left are data (Section 8 Known limits 8, 9, 15) and the install source (Known limit 14).
 
 ## 2. Scope
 
@@ -40,7 +40,7 @@ ownership, modes and hashes. Once installed, the root Helper runs openconnect on
   rewritten files (arm64 needs a signature to run). The step also fails when a bundled Mach-O
   imports a runtime-loader (`dlopen` family, `NSAddImage`, `NSLinkModule`, CFBundle load) or
   exec-family (`exec*`, `posix_spawn*`, `system`, `popen`, `fork`, `vfork`) symbol outside
-  `packaging/bundled-imports.txt` (Known limits 7, 16). It overwrites each compiled-in path string matching a `patch` row of `packaging/bundled-paths.txt` with `/System/ocui-none` and fails when any other compiled-in path string of a bundled Mach-O is not a `keep` row of its file, except, when it holds no user-writable root, `/System/ocui-none` and paths under `/usr/lib/` or `/System/Library/Frameworks/` (rounds 2-3, human rulings; Known limit 18).
+  `packaging/bundled-imports.txt` (Known limits 7, 16). It overwrites each compiled-in path string matching a `patch` row of `packaging/bundled-paths.txt` with `/System/ocui-none` and fails when any other run holding a `/` in any section of a bundled Mach-O (split at bytes outside 0x20-0x7e) is not a `keep` row of its file and not, as a whole, `/System/ocui-none` or a path under `/usr/lib/` or `/System/Library/Frameworks/` (rounds 2-4, human rulings; Known limit 18).
 - An install step, `helper --install-openconnect <app>/Contents/Helpers/openconnect` (run as root
   by `make helper-install` now, and by 029's in-app installer later), reading the source through
   `O_NOFOLLOW` fds only (regular, one link, world-readable, the closed layout): copy
@@ -161,11 +161,11 @@ ownership, modes and hashes. Once installed, the root Helper runs openconnect on
       `sso-v2-browser-mode=external` makes the root openconnect spawn `/usr/bin/false` and the
       login fails; SSO runs through the Agent's `--authenticate` (020) instead. `ntlm.c`'s
       `/usr/bin/ntlm_auth` (absent on stock macOS, SIP-protected) is the one fixed exec target not named by a flag.
-  18. G9 reads every section of each bundled Mach-O that holds file bytes as single-byte text split at each non-printable byte, and refuses a run containing a user-writable root (`lib.sh WRITABLE_ROOTS`, any letter case, anywhere, code sections included) unless a `keep` row of its file names it. Not seen: a path built at run time (`getenv("HOME")` + a suffix, format strings such as `/dev/%s`), UTF-16 or UTF-32 (`wchar_t`) text, a root split by a non-printable byte, a user-writable location outside `WRITABLE_ROOTS`, and, outside code sections only, root-free paths of one component outside a cstring section (code sections: root-free paths are not read). A `keep` row lets its string pass anywhere in its file. T71 (loaded images, planted modules) is the runtime backstop on the build Mac.
+  18. G9 reads every section of each bundled Mach-O that holds file bytes, code included, as single-byte text split at each byte outside 0x20-0x7e; every run holding a `/` must be, as a whole, `/System/ocui-none` or a `system_path`, or a `keep` row of its file. Not seen: a path built at run time (`getenv("HOME")` + a suffix, printf formats such as `/dev/%s`, `%s/%s`), UTF-16 or UTF-32 (`wchar_t`) text, the bytes after a run that passes (`/tmp\x01evil` passes by libopenconnect's `/tmp` row), bytes outside sections (header and load commands, which `check_load_graph` reads; padding; `__LINKEDIT`), a relative path without a `/`. A `keep` row lets its string pass anywhere in its file. T71 (loaded images, planted modules) is the runtime backstop on the build Mac.
   19. The bundled `libp11-kit`, `libgnutls` and `openconnect` are no longer byte-identical to Homebrew's: the `patch` strings of `bundled-paths.txt` are overwritten (equivalent to building with those paths set to `/System/ocui-none`); `THIRD-PARTY.md` and ADR 0014 say so.
   20. `/usr/local` Homebrew (Intel) bottles are not probed; their strings may differ from the arm64 rows and then fail the step until rows are added.
   21. `system_path` allows only `/usr/lib/` and `/System/Library/Frameworks/`: a Homebrew dylib linking another system location fails the bundle step until the list grows (fails closed).
-  22. The `keep` rows for runs of table and instruction bytes (Fix Round 3 probe P5) belong to these bottle builds; another build may hold other such runs and fail the bundle step until rows are added (fails closed).
+  22. The `keep` rows of Fix Round 3 P5 and Fix Round 4 P6 / P7 (2776 rows) belong to these bottle builds; another build holds other runs and fails the bundle step until rows are added (fails closed); a new `P6` row must meet the P6 claim (T84).
 
 ## 8b. Hostile shapes
 
@@ -183,7 +183,7 @@ ownership, modes and hashes. Once installed, the root Helper runs openconnect on
     while user-owned;
   - a manifest entry with `..` or an absolute path;
   - `DYLD_*` in the Helper's environment (cleared by 006's `env_clear`);
-  - a compiled-in string of a bundled Mach-O holding a user-writable root without a `keep` row, a root-free path string outside `/System/ocui-none`, `/usr/lib/`, `/System/Library/Frameworks/` and its `keep` rows, a dependency outside the copy and those two prefixes, or a `patch` string left in place (T60b, T61, T72, T74, T82);
+  - a run holding a `/` in any section of a bundled Mach-O that is not a `keep` row of its file and not, as a whole, `/System/ocui-none`, a path under `/usr/lib/` or `/System/Library/Frameworks/` (volfs `/.vol/…` after a prefix, in a const array or in code included); a dependency outside the copy and those two prefixes; or a `patch` string left in place (T60b, T61, T72, T74, T82, T84);
   - `--install-openconnect` with any flag but `--test-install-root` (exit 2; T44, T44b).
 
 ## 9. Dependencies
