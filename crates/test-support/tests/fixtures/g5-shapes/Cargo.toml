@@ -1,0 +1,13 @@
+# G5 fixture (task 030.02 fix round 3, crates/test-support/tests/helper_imports.rs): Helper-like
+# binaries with a listening socket under a build-only cfg. Its own workspace, built by that test
+# in the release profile for aarch64-apple-darwin and x86_64-apple-darwin; never shipped.
+[package]
+name = "g5-shapes"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(coverage)"] }

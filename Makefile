@@ -30,7 +30,7 @@ if [ -n "$${HEAVY_LOCK_HELD:-}" ]; then $(1); else $(LOCK) $(2) -- $(1); fi
 endef
 
 .PHONY: help fmt fmt-check lint typecheck test test-related security security-db check preflight \
-	tools-up tools-down x dev host-tools build bundle perf sign notarize dmg release release-adhoc helper-install helper-uninstall it
+	tools-up tools-down x dev host-tools build bundle helper-imports perf sign notarize dmg release release-adhoc helper-install helper-uninstall it
 
 help: ## List targets
 	@awk 'BEGIN {FS = ":.*## "} /^[a-z][a-z-]*:.*## / {printf "  %-13s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -78,9 +78,9 @@ security-db: ## Fetch the RustSec advisory database and the osv-scanner data tha
 	@$(TOOLS) rust cargo-deny osv-scanner
 	@bash scripts/app-security.sh fetch
 
-check: ## Format check, clippy, cargo check, tests and security; must pass before every push
+check: ## Format check, clippy, cargo check, tests, security and helper-imports; must pass before every push
 	@if [ -z "$(PARALLEL_MAKE)" ]; then echo "GNU make $(GNU_MAKE_MIN)+ is needed for check: brew install make (macOS ships make 3.81)" >&2; exit 2; fi
-	@$(LOCK) check -- $(PARALLEL_MAKE) -j4 --output-sync=target fmt-check lint typecheck test security
+	@$(LOCK) check -- $(PARALLEL_MAKE) -j4 --output-sync=target fmt-check lint typecheck test security helper-imports
 
 preflight: ## Pre-push gate scoped to the diff
 	@echo "1/5 clean branch"
@@ -131,10 +131,15 @@ build: ## Release build of the workspace (cargo build --release --locked)
 	@$(TOOLS) rust
 	cargo build --release --locked --workspace
 
-bundle: ## Assemble the .app bundle (Info.plist with LSUIElement and LSMinimumSystemVersion 13.0, icons, embedded Helper) from release builds for aarch64-apple-darwin and x86_64-apple-darwin, joined with lipo into universal binaries; ad-hoc signed so it launches locally (not part of check)
+bundle: ## Assemble the .app bundle (Info.plist with LSUIElement and LSMinimumSystemVersion 13.0, icons, embedded Helper) from release builds for aarch64-apple-darwin and x86_64-apple-darwin, joined with lipo into universal binaries once both Helper slices pass scripts/helper-imports.sh --no-build (G5); ad-hoc signed so it launches locally (not part of check)
 	@$(TOOLS) rust
 	cargo build --release --locked --workspace --target aarch64-apple-darwin --target x86_64-apple-darwin
+	@bash scripts/helper-imports.sh --no-build
 	@bash packaging/bundle.sh
+
+helper-imports: ## G5 (task 030.02): release build of the Helper for aarch64-apple-darwin and x86_64-apple-darwin, then each slice against its closed import and library lists (scripts/helper-imports.sh; a check step)
+	@$(TOOLS) rust
+	@bash scripts/helper-imports.sh
 
 perf: ## Idle budget of the bundled Agent (no Tunnel, no window): 30 s settle, then 60 one-second ps samples; passes when peak RSS < 30 MB and mean CPU <= 0.5 %; human-run, needs a logged-in GUI session (not part of check)
 	@bash scripts/app-perf.sh --session-check

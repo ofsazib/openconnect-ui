@@ -14,8 +14,10 @@ doc-valid-idents = ["OpenConnect", "CoreWLAN", "CoreLocation", ".."]
 # Unix-socket types or calls one of these binding functions. `disallowed-types` catches imports
 # and type positions; `disallowed-methods` catches each call however its path is written. IP
 # (TCP, UDP) sockets, another crate's socket API and raw FFI are not linted here (task 030.02
-# Known limit 2); tests/binary_imports.rs (G5) refuses them in the built Helper binary, which may
-# import only a closed list of symbols (Known limit 11). The four `security-framework` entries are
+# Known limit 2); G5 refuses them in the built Helper binary, which may import only a closed list
+# of symbols: tests/binary_imports.rs on the binary of the test run, scripts/helper-imports.sh
+# (make check, make bundle) on the release build of both architectures (Known limit 11). The four
+# `security-framework` entries are
 # the root file's; the Helper no longer links that crate, so they carry `allow-invalid = true`.
 disallowed-types = [
     { path = "std::os::unix::net::UnixListener", reason = "task 030.02: the Helper serves only its XPC Mach service" },

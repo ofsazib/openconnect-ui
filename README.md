@@ -154,6 +154,9 @@ builds the Agent and the Helper for `aarch64-apple-darwin` and `x86_64-apple-dar
 `rust-toolchain.toml`; `.cargo/config.toml` sets `MACOSX_DEPLOYMENT_TARGET` to 13.0) and joins each pair
 with `lipo -create`. `packaging/check-bundle.sh` then checks the archs (`x86_64 arm64`) and `minos 13.0` of `Contents/MacOS/agent`, `Contents/MacOS/helper` and every other regular file in the bundle that `lipo` reads (symlinks are not followed). `make typecheck` (part of `make check`) also runs `cargo check` for
 `x86_64-apple-darwin`, so code that only compiles on arm64 fails the gate; tests run on the host only.
+`make helper-imports` (part of `make check`) builds the release Helper for both targets and checks each
+slice's imported symbols and linked libraries against a closed list (`crates/test-support/src/helper_imports.rs`, none of
+which opens a listening socket); `make bundle` runs the same check on the slices it built before joining them.
 
 ```sh
 make perf        # human-run, in a logged-in GUI session (not over SSH); not part of check
