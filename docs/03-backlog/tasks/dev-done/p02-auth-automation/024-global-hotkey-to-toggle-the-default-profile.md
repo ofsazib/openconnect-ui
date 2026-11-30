@@ -3,7 +3,7 @@ task: 024
 title: [Desktop] Global hotkey to toggle the Default Profile
 type: Story
 priority: P2
-status: In Review
+status: Merged to dev
 epic: MFA, SSO, launch at login, Trusted networks, split tunnel
 parent:
 depends_on: [023]
