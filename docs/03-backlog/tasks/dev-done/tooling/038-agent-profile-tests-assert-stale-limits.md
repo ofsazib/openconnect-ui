@@ -3,11 +3,14 @@ task: 038
 title: "[Bug] Agent Profile tests assert stale limits (2 MiB file cap, schema v5)"
 type: Bug
 priority: P3
-status: Ready
+status: Merged to dev
 epic: none — cross-cutting test defect found by the full gate
 parent:
 depends_on: []
-spec_refs: [docs/01-technical-specs/07-coding-standards/general.md, docs/01-technical-specs/07-coding-standards/app.md] # test checklist; crate boundaries
+spec_refs: [
+    docs/01-technical-specs/07-coding-standards/general.md,
+    docs/01-technical-specs/07-coding-standards/app.md,
+  ] # test checklist; crate boundaries
 adr_refs: []
 fr_refs: [] # test-only fix; no register row changes behaviour
 security_sensitive: false # test-only change; no guard, secret or outbound call changes
