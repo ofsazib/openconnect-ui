@@ -1746,3 +1746,306 @@ fn sign_signs_helper_and_cli_with_their_identifiers() {
     let tool = identifier(&app.join("Contents/Helpers/tool"));
     assert!(tool.starts_with("tool-"), "{tool}");
 }
+
+/// The entitlements `file` is signed with, as compact JSON (`{}` for none).
+fn entitlements(file: &Path) -> String {
+    let out = Command::new("/usr/bin/codesign")
+        .args(["-d", "--entitlements", "-", "--xml"])
+        .arg(file)
+        .output()
+        .unwrap();
+    if out.stdout.is_empty() {
+        return "{}".into();
+    }
+    let mut child = Command::new("plutil")
+        .args(["-convert", "json", "-o", "-", "-"])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    std::io::Write::write_all(child.stdin.as_mut().unwrap(), &out.stdout).unwrap();
+    text(&child.wait_with_output().unwrap().stdout)
+}
+
+const DLV: &str = r#"{"com.apple.security.cs.disable-library-validation":true}"#;
+
+/// T80 (task 031, AC2, D6): `sign.sh --adhoc` signs the bundled openconnect tree with the
+/// runtime, `bin/openconnect` alone with `packaging/openconnect.entitlements` (exactly
+/// disable-library-validation), the rest of the tree with none; the app verifies deep.
+#[test]
+fn sign_adhoc_bundled_openconnect() {
+    let dir = spaced_dir();
+    let app = fixture(dir.path());
+    let stubs = Stubs::new();
+    stubs.codesign();
+    ok(
+        &stubs
+            .script("packaging/sign.sh")
+            .args(["--adhoc", app.to_str().unwrap()])
+            .output()
+            .unwrap(),
+        "sign.sh --adhoc",
+    );
+    assert!(verifies(&app, true));
+    let tree = app.join("Contents/Helpers/openconnect");
+    assert_eq!(entitlements(&tree.join("bin/openconnect")), DLV);
+    for rel in ["etc/vpnc-script", "etc/vpnc-wrapper"] {
+        assert_eq!(entitlements(&tree.join(rel)), "{}", "{rel}");
+        let (_, info) = display(&tree.join(rel));
+        assert!(info.contains("(adhoc,runtime)"), "{rel}: {info}");
+    }
+    let calls = stubs.calls();
+    let line = calls
+        .iter()
+        .find(|l| l.contains("--sign") && l.ends_with("bin/openconnect"))
+        .unwrap();
+    assert!(
+        line.contains("packaging/openconnect.entitlements"),
+        "{line}"
+    );
+    assert!(line.contains("--options runtime"), "{line}");
+}
+
+/// Re-signs `file` ad-hoc with the runtime and `entitlements` (none when `None`), then the app
+/// (so its seal stays valid): a signed app whose bundled file carries other entitlements.
+fn resign_with(app: &Path, file: &Path, entitlements: Option<&Path>) {
+    let mut args = vec![
+        "--force",
+        "--options",
+        "runtime",
+        "--sign",
+        "-",
+        "--timestamp=none",
+    ];
+    if let Some(e) = entitlements {
+        args.extend(["--entitlements", e.to_str().unwrap()]);
+    }
+    args.push(file.to_str().unwrap());
+    sh("/usr/bin/codesign", &args);
+    let agent_ents = repo().join("packaging/agent.entitlements");
+    sh(
+        "/usr/bin/codesign",
+        &[
+            "--force",
+            "--options",
+            "runtime",
+            "--entitlements",
+            agent_ents.to_str().unwrap(),
+            "--sign",
+            "-",
+            "--timestamp=none",
+            app.to_str().unwrap(),
+        ],
+    );
+}
+
+/// Compiles `src` into `Contents/Helpers/openconnect/lib/<name>` (install name
+/// `@loader_path/<name>`, so the load graph passes) and adds its THIRD-PARTY.md row.
+fn add_lib(app: &Path, name: &str, src: &str) {
+    let c = app.parent().unwrap().join(format!("{name}.c"));
+    fs::write(&c, src).unwrap();
+    let out = app.join("Contents/Helpers/openconnect/lib").join(name);
+    sh(
+        "cc",
+        &[
+            "-dynamiclib",
+            "-install_name",
+            &format!("@loader_path/{name}"),
+            c.to_str().unwrap(),
+            "-o",
+            out.to_str().unwrap(),
+        ],
+    );
+    let p = app.join("Contents/Resources/THIRD-PARTY.md");
+    let t = fs::read_to_string(&p).unwrap() + &format!("| lib/{name} | x | 1 | MIT | s |\n");
+    fs::write(&p, t).unwrap();
+}
+
+/// T82 (task 031, §9b, D12): check-release item 15, one row per shape; the warnings (archs,
+/// minos) leave the exit at 0.
+#[test]
+#[allow(clippy::too_many_lines, reason = "one row per shape")]
+fn check_release_item_15() {
+    type Edit = fn(&Path);
+    let fails: Vec<(&str, Edit, Edit, &str)> = vec![
+        (
+            "bin/openconnect missing",
+            |app| {
+                fs::remove_file(app.join("Contents/Helpers/openconnect/bin/openconnect")).unwrap();
+            },
+            |_| {},
+            "check-release: 15 bundled openconnect: bin/openconnect is missing",
+        ),
+        (
+            "etc/vpnc-wrapper missing",
+            |app| {
+                fs::remove_file(app.join("Contents/Helpers/openconnect/etc/vpnc-wrapper")).unwrap();
+            },
+            |_| {},
+            "check-release: 15 bundled openconnect: etc/vpnc-wrapper is missing",
+        ),
+        (
+            "tree missing",
+            |app| fs::remove_dir_all(app.join("Contents/Helpers/openconnect")).unwrap(),
+            |_| {},
+            "check-release: 15 bundled openconnect: Contents/Helpers/openconnect is missing",
+        ),
+        (
+            "outside load path planted",
+            |app| {
+                let bin = app.join("Contents/Helpers/openconnect/bin/openconnect");
+                sh(
+                    "install_name_tool",
+                    &[
+                        "-change",
+                        "/usr/lib/libSystem.B.dylib",
+                        "/tmp/ocui-test-outside/libSystem.B.dylib",
+                        bin.to_str().unwrap(),
+                    ],
+                );
+            },
+            |_| {},
+            "loads /tmp/ocui-test-outside/libSystem.B.dylib (outside the bundle)",
+        ),
+        (
+            "THIRD-PARTY.md row removed",
+            |app| {
+                let p = app.join("Contents/Resources/THIRD-PARTY.md");
+                let t = fs::read_to_string(&p).unwrap();
+                let mut t: String = t
+                    .lines()
+                    .filter(|l| !l.starts_with("| etc/vpnc-script "))
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                t.push('\n');
+                fs::write(&p, t).unwrap();
+            },
+            |_| {},
+            "check-release: 15 bundled openconnect: THIRD-PARTY.md has no row for etc/vpnc-script",
+        ),
+        (
+            "THIRD-PARTY.md without the offer",
+            |app| {
+                let p = app.join("Contents/Resources/THIRD-PARTY.md");
+                let t = fs::read_to_string(&p)
+                    .unwrap()
+                    .replace("## Written offer", "## Offer");
+                fs::write(&p, t).unwrap();
+            },
+            |_| {},
+            "THIRD-PARTY.md has no written offer",
+        ),
+        (
+            "entitlement missing",
+            |_| {},
+            |app| {
+                resign_with(
+                    app,
+                    &app.join("Contents/Helpers/openconnect/bin/openconnect"),
+                    None,
+                );
+            },
+            "bin/openconnect entitlements are {}",
+        ),
+        (
+            "extra entitlement key",
+            |_| {},
+            |app| {
+                let e = app.parent().unwrap().join("extra.entitlements");
+                fs::write(
+                    &e,
+                    "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\"><dict><key>com.apple.security.cs.disable-library-validation</key><true/><key>com.apple.security.cs.allow-jit</key><true/></dict></plist>\n",
+                )
+                .unwrap();
+                resign_with(
+                    app,
+                    &app.join("Contents/Helpers/openconnect/bin/openconnect"),
+                    Some(&e),
+                );
+            },
+            "bin/openconnect entitlements are",
+        ),
+        (
+            // codesign keeps no entitlements on a dylib or a script (probed), so the shape is an
+            // executable Mach-O under a dylib's name: a construct defined here.
+            "entitlement on another bundled file",
+            |app| {
+                put(
+                    "Contents/Helpers/openconnect/lib/libexe.dylib",
+                    Macho::Universal13,
+                )(app);
+                let p = app.join("Contents/Resources/THIRD-PARTY.md");
+                let t =
+                    fs::read_to_string(&p).unwrap() + "| lib/libexe.dylib | x | 1 | MIT | s |\n";
+                fs::write(&p, t).unwrap();
+            },
+            |app| {
+                resign_with(
+                    app,
+                    &app.join("Contents/Helpers/openconnect/lib/libexe.dylib"),
+                    Some(&repo().join("packaging/openconnect.entitlements")),
+                );
+            },
+            "lib/libexe.dylib has entitlements",
+        ),
+        (
+            "unlisted exec import (a test-defined dylib importing _execve)",
+            |app| {
+                add_lib(
+                    app,
+                    "libex.dylib",
+                    "#include <unistd.h>\nint f(void) { char *a[] = {0}; return execve(\"/x\", a, a); }\n",
+                );
+            },
+            |_| {},
+            "lib/libex.dylib: imports _execve (not in bundled-imports.txt)",
+        ),
+    ];
+    for (name, before, after, message) in fails {
+        let dir = spaced_dir();
+        let app = signed_fixture(dir.path(), before);
+        after(&app);
+        let out = check_app_form("adhoc", &app, None, &[]);
+        assert_eq!(out.status.code(), Some(1), "{name}: {}", text(&out.stderr));
+        assert!(
+            text(&out.stderr).contains(message),
+            "{name}: {}",
+            text(&out.stderr)
+        );
+    }
+    // Warnings only: archs differ from the Agent's; a minos above 13.0.
+    let warns: Vec<(&str, Edit, &str)> = vec![
+        (
+            "arm64-only openconnect",
+            |app| {
+                put(
+                    "Contents/Helpers/openconnect/bin/openconnect",
+                    Macho::Arm64Only,
+                )(app);
+            },
+            "check-release: warning: bundled openconnect is arm64; the app is arm64 x86_64",
+        ),
+        (
+            "minos 14.0",
+            |app| {
+                put(
+                    "Contents/Helpers/openconnect/bin/openconnect",
+                    Macho::Universal14,
+                )(app);
+            },
+            "check-release: warning: bin/openconnect needs macOS 14.0; the app says 13.0",
+        ),
+    ];
+    for (name, before, warning) in warns {
+        let dir = spaced_dir();
+        let app = signed_fixture(dir.path(), before);
+        let out = check_app_form("adhoc", &app, None, &[]);
+        ok(&out, name);
+        assert!(
+            text(&out.stderr).contains(warning),
+            "{name}: {}",
+            text(&out.stderr)
+        );
+        assert_eq!(text(&out.stdout), "check-release: ok\n");
+    }
+}

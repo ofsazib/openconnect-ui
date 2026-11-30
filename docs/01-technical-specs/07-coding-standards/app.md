@@ -32,11 +32,11 @@ notarytool don't exist in a Linux container.
   crates/agent/              the menu-bar binary + lib: main.rs (event loop on the main thread), cli.rs, ui/ (tray, menus, windows),
                              platform/ (the only place with OS-specific code), runtime/ (tokio tasks, Helper client),
                              keys.rs (the toggle shortcut's key tables for winit, muda and global-hotkey; task 024)
-  crates/helper/             the Helper binary + lib: main.rs, cli.rs, server/ (listener, connection, signature), tunnel/ (the Tunnel actor), platform/ (incl. codesign: audit token and SecCode check, task 030)
+  crates/helper/             the Helper binary + lib: main.rs, cli.rs, server/ (listener, connection, signature), tunnel/ (the Tunnel actor), platform/ (incl. codesign: audit token and SecCode check, task 030; copy_check and copy_install: the openconnect copy, task 031)
   crates/test-support/       dev-only: capture_logs() for log assertions, the fake-openconnect binary and its FakeDir fixture (package ocui-test-support)
   crates/it/                 test-only, its own workspace (not built by make check): the make it ocserv client (package ocui-it)
   tests/it/                  make it fixtures: ocserv Dockerfile and conf, the fixture user, kill-openconnect.sh
-  packaging/                 bundle.sh, bundle-id.sh, app-meta.sh, check-bundle.sh, sign.sh, notarize.sh, dmg.sh, release.sh, check-release.sh, lib.sh, helper-install.sh, vpnc-wrapper.sh, entitlements, icon-1024.png
+  packaging/                 bundle.sh, bundle-id.sh, app-meta.sh, check-bundle.sh, sign.sh, notarize.sh, dmg.sh, release.sh, check-release.sh, lib.sh, helper-install.sh, vpnc-wrapper.sh, bundle-openconnect.sh, bundled-licences.txt, bundled-imports.txt, third-party-header.md, entitlements (incl. openconnect.entitlements), icon-1024.png
   scripts/                   check-tools.sh, check-workers.sh, check-x86.sh, app-test.sh, app-related.mjs, app-security.sh, app-perf.sh, it.sh,
                              tests/ (node --test) (plus the workflow scripts)
   tools.versions             pinned host-tool versions, read by the Makefile and scripts/check-tools.sh
@@ -122,13 +122,17 @@ binary, never the UI app:
   `--servercert` (`PROBE_PIN`) and its stdin closed unwritten, holds the Tunnel slot until it ends
   (20 s deadline from the spawn; a `Connect` or second probe meanwhile gets `Busy`; `Suspend`,
   `Kick` and `Disconnect` get `NotConnected`), then SIGKILLs its child if still unreaped.
-- The Helper runs openconnect only from the root-owned copies
-  `/Library/PrivilegedHelperTools/<bundle id>.{openconnect,vpnc-script,vpnc-wrapper}` (`make helper-install`
-  makes them; the vpnc-wrapper is `packaging/vpnc-wrapper.sh`, task 025), through the `helper::Verified` handle `helper::verify()` returns, with argv from
+- The Helper runs openconnect only from the root-owned copy
+  `/Library/PrivilegedHelperTools/<bundle id>/openconnect/` (`bin/openconnect`, `lib/*.dylib`,
+  `etc/vpnc-script`, `etc/vpnc-wrapper`, `manifest.sha256`; written by `helper --install-openconnect`,
+  task 031; the vpnc-wrapper is `packaging/vpnc-wrapper.sh`, task 025), through the `helper::Verified` handle `helper::verify()` returns, with argv from
   `ocui_core::openconnect::args::build`, whose `--script=` is always the vpnc-wrapper (it re-validates the
-  `OCUI_*` routes and DNS values and runs the pinned vpnc-script beside it). `verify()` passes a copy only when it is a regular file
-  and it and its parent directory are root-owned, have no group or world write bit and carry no
-  extended ACL entry.
+  `OCUI_*` routes and DNS values and runs the vpnc-script beside it) and `--external-browser=` always
+  `/usr/bin/false` (task 031). `verify()` passes the copy only after the copy check of task 031
+  (`platform/copy_check.rs`: every directory from `/` down root-owned without group/world write or
+  ACL entry; the manifest root:wheel 0644, one link, no ACL, well-formed; each listed file regular,
+  root:wheel, its exact mode, one link, no ACL, SHA-256 equal; no unlisted entry), bounded at 5 s
+  (`CopyCheckTimeout`), then `--version` with its own 5 s.
 - The Helper runs two other programs (task 032): `/usr/sbin/sysctl -n kern.bootsessionuuid`
   (fixed argv, empty environment; its output is used only when it is exactly one UUID) and
   `/sbin/pfctl`, with argv from `ocui_core::killswitch::PfCommand` (closed list of four shapes),
@@ -148,7 +152,7 @@ binary, never the UI app:
 
 ## Packaging and release
 
-`make bundle` builds a launchable `.app` (ad-hoc signed) from release builds for `aarch64-apple-darwin` and `x86_64-apple-darwin`, joined with `lipo -create` into universal binaries; the deployment target is macOS 13.0 (`.cargo/config.toml` `[env]`, Info.plist `LSMinimumSystemVersion`) and `check-bundle.sh` checks, for `Contents/MacOS/agent`, `Contents/MacOS/helper` and every other regular file in the bundle that `lipo` reads, that the archs are exactly `x86_64 arm64` and each slice has one `LC_BUILD_VERSION` with `minos 13.0`, and that `NSLocationUsageDescription` and `NSLocationWhenInUseUsageDescription` are the strings `OpenConnect UI reads the Wi-Fi network name to recognise your trusted networks.` (task 023); `make perf` (human-run, not in `check`) measures the bundled Agent's idle RSS and CPU; `make sign` (`packaging/sign.sh`) classifies every entry under the app (closed list: plain directories, symlinks, Mach-O files, `#!` scripts, data files without an execute bit; any other entry, a nested bundle or an executable of unknown kind is refused before anything is signed), signs each Mach-O and script alone with `--options runtime` (the Helper with `helper.entitlements`), refuses one left unsigned, then signs the app with `agent.entitlements`; `make notarize` submits the app or a DMG with `xcrun notarytool submit --wait --timeout 2h --output-format json`, continues only on status `Accepted` and staples the ticket. `make dmg` packs the app and an `Applications` link into `OpenConnect-UI-<version>.dmg` (`-adhoc` when the app's signature is ad-hoc); `make release` (human: `SIGN_IDENTITY` and `NOTARY_PROFILE`, checked before anything runs) is bundle → sign → precheck (`packaging/check-release.sh --app`: plist, archs, `minos`, build, every nested signature and runtime flag, before anything is uploaded) → notarize the app → dmg → sign the DMG → notarize the DMG → `packaging/check-release.sh`; `make release-adhoc` is the same chain with ad-hoc signatures and no notarization.
+`make bundle` builds a launchable `.app` (ad-hoc signed) from release builds for `aarch64-apple-darwin` and `x86_64-apple-darwin`, joined with `lipo -create` into universal binaries; the deployment target is macOS 13.0 (`.cargo/config.toml` `[env]`, Info.plist `LSMinimumSystemVersion`) and `check-bundle.sh` checks, for `Contents/MacOS/agent`, `Contents/MacOS/helper` and every other regular file in the bundle that `lipo` reads outside `Contents/Helpers/openconnect/` (task 031: single-arch, Homebrew's `minos`), that the archs are exactly `x86_64 arm64` and each slice has one `LC_BUILD_VERSION` with `minos 13.0`, and that `NSLocationUsageDescription` and `NSLocationWhenInUseUsageDescription` are the strings `OpenConnect UI reads the Wi-Fi network name to recognise your trusted networks.` (task 023); `make perf` (human-run, not in `check`) measures the bundled Agent's idle RSS and CPU; `make sign` (`packaging/sign.sh`) classifies every entry under the app (closed list: plain directories, symlinks, Mach-O files, `#!` scripts, data files without an execute bit; any other entry, a nested bundle or an executable of unknown kind is refused before anything is signed), signs each Mach-O and script alone with `--options runtime` (the Helper with `helper.entitlements`), refuses one left unsigned, then signs the app with `agent.entitlements`; `make bundle` runs `make bundle-openconnect` (task 031) first and copies its tree into `Contents/Helpers/openconnect/` and its notices into `Contents/Resources/THIRD-PARTY.md`; `sign.sh` signs `Contents/Helpers/openconnect/bin/openconnect` with `openconnect.entitlements`; `check-release.sh` item 15 checks the bundled tree; `make notarize` submits the app or a DMG with `xcrun notarytool submit --wait --timeout 2h --output-format json`, continues only on status `Accepted` and staples the ticket. `make dmg` packs the app and an `Applications` link into `OpenConnect-UI-<version>.dmg` (`-adhoc` when the app's signature is ad-hoc); `make release` (human: `SIGN_IDENTITY` and `NOTARY_PROFILE`, checked before anything runs) is bundle → sign → precheck (`packaging/check-release.sh --app`: plist, archs, `minos`, build, every nested signature and runtime flag, before anything is uploaded) → notarize the app → dmg → sign the DMG → notarize the DMG → `packaging/check-release.sh`; `make release-adhoc` is the same chain with ad-hoc signatures and no notarization.
 Bundle id, version and build number come from one place (`[workspace.metadata.app] bundle-id` in
 the root `Cargo.toml`, read by `core/build.rs` and `packaging/app-meta.sh`; the workspace version plus
 a build number, `BUILD_NUMBER`). `sign`, `notarize` and `release` need release credentials (a keychain profile, never a
@@ -158,13 +162,14 @@ password in the Makefile or env) and run only by a human or the release job; non
 ## Security
 
 - The hardened runtime stays on; each entitlement in `packaging/` has a comment saying why it is
-  needed; no `com.apple.security.cs.disable-library-validation` or `allow-unsigned-executable-memory`
-  without an ADR.
+  needed; no `com.apple.security.cs.disable-library-validation` (ADR 0015: the bundled openconnect binary only) or
+  `allow-unsigned-executable-memory` without an ADR.
 - Any external program the app or helper runs is found at a pinned absolute path, checked
   (owner, permissions, signature where it has one) before use, and run with `Command` and an
   argument list — never through a shell. The Agent runs one: the pinned openconnect copy with
-  `--authenticate` for SSO (task 020, `platform::sso::PinnedLauncher`), after the same file check
-  as the Helper (`ocui_core::openconnect::check_pinned_path`), with `PATH` as its only
+  `--authenticate` for SSO (task 020, `platform::sso::PinnedLauncher`), after 020's file check
+  (`ocui_core::openconnect::check_pinned_path` on the copy's `bin/openconnect` and `bin/`; the
+  Helper's manifest check is not run: the Agent runs it as the user), with `PATH` as its only
   environment variable, stdin and stderr null, its own process group; it is killed when its task
   ends, on `Cancel sign-in`, at the 5-minute deadline and on Quit (`Effect::Exit` and
   `Controller::shutdown` close its `KillCell`), not when the Agent itself is `SIGKILL`ed.
@@ -184,7 +189,7 @@ them by reading. Doctests run in `make test` but outside the coverage count (`ca
 --doctests` needs nightly). Test-only core builders: the `ocui-core` feature `test-builders`
 (`ProfileFields::with_auth_unchecked`, task 020) is enabled only in the Agent's
 `[dev-dependencies]`; release builds don't have it. Test-only hidden flags (closed list): `agent --self-test-quit`, `agent --perf-quit-after-secs <1..=3600>`
-(`make perf`: sends the existing Quit that many seconds after start), `agent --timeout-ms <50..=60000>`, `helper --read-timeout-ms <50..=60000>`, and in debug builds only `helper --test-openconnect-dir <absolute dir>` (verifies `<dir>/openconnect`, `<dir>/vpnc-script` and `<dir>/vpnc-wrapper` with the Helper's own euid as the required owner), `helper --test-killswitch-dir <absolute dir>` (task 032: pfctl `<dir>/pfctl`, sysctl `<dir>/sysctl`, state dir `<dir>/state`, the Helper's euid as owner, a 20 s kill-switch operation budget in place of 5 s) and `helper --test-version-deadline-secs <5..=120>` (needs `--test-openconnect-dir`; that verify's `--version` deadline in place of 5 s; tests use it to lengthen it), all three compiled out of release builds; each of the first four sets a deadline within that range (default 5000 ms; tests use them to shorten it) or triggers the existing Quit path, and the Agent cannot set the Helper's flags.
+(`make perf`: sends the existing Quit that many seconds after start), `agent --timeout-ms <50..=60000>`, `helper --read-timeout-ms <50..=60000>`, and in debug builds only `helper --test-openconnect-dir <absolute dir>` (checks `<dir>` as the copy root, task 031, with the Helper's own euid and egid as the required owner; the directories above `<dir>` are not checked), `helper --test-install-root <absolute dir>` (task 031; with `--install-openconnect`: installs under `<dir>` with the euid and egid as owner), `helper --test-killswitch-dir <absolute dir>` (task 032: pfctl `<dir>/pfctl`, sysctl `<dir>/sysctl`, state dir `<dir>/state`, the Helper's euid as owner, a 20 s kill-switch operation budget in place of 5 s) and `helper --test-version-deadline-secs <5..=120>` (needs `--test-openconnect-dir`; that verify's `--version` deadline in place of 5 s; tests use it to lengthen it), all four compiled out of release builds; each of the first four sets a deadline within that range (default 5000 ms; tests use them to shorten it) or triggers the existing Quit path, and the Agent cannot set the Helper's flags.
 The `perf-selftest` feature (not default; `make build` and `make bundle` pass no feature) adds one env var, `OCUI_PERF_SELFTEST_BUSY=1`, which starts a busy thread for the `make perf` self-test.
 Integration tests that start the Helper stop it with SIGTERM, so its coverage data is written.
 

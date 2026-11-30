@@ -421,3 +421,36 @@ fn bundle_script_location_text_matches_check() {
         assert_eq!(String::from_utf8(out.stdout).unwrap(), text, "{script}");
     }
 }
+
+/// T81 (task 031, §9b 017, G8): the universal / minos 13.0 rule skips exactly the subtree
+/// `Contents/Helpers/openconnect/`: an arm64-only minos 14 Mach-O there passes; the same file in
+/// another directory, or in a sibling whose name only starts the same, fails.
+#[test]
+fn check_bundle_exempts_openconnect_subtree_only() {
+    let dir = tempfile::tempdir().unwrap();
+    let ok = check(&bundle(
+        dir.path(),
+        |app| {
+            let f = app.join("Contents/Helpers/openconnect/lib/x.dylib");
+            fs::copy(packaging::macho(Macho::Arm64Only), &f).unwrap();
+            put(
+                "Contents/Helpers/openconnect/bin/openconnect",
+                Macho::Mixed13And14,
+            )(app);
+        },
+        true,
+    ));
+    assert_eq!(
+        ok.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&ok.stderr)
+    );
+    for rel in ["Contents/Helpers/tool", "Contents/Helpers/openconnectX/x"] {
+        let dir = tempfile::tempdir().unwrap();
+        let out = check(&bundle(dir.path(), put(rel, Macho::Arm64Only), true));
+        assert_eq!(out.status.code(), Some(1), "{rel}");
+        let err = String::from_utf8_lossy(&out.stderr).into_owned();
+        assert!(err.contains(&format!("{rel}: archs are")), "{rel}: {err}");
+    }
+}

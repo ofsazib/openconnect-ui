@@ -36,12 +36,19 @@ SSO); openconnect ⇄ gateway (TLS/DTLS); Agent ⇄ Keychain; Agent ⇄ `profile
 - SSO sign-in (task 020): the login URL the gateway chooses in its reply, which the Agent's
   `openconnect --authenticate --external-browser=/usr/bin/open` child hands to `/usr/bin/open`
   as the user (any URL `open` accepts, no click). Accepted risk below.
-- vpnc-wrapper (task 025): openconnect runs `/Library/PrivilegedHelperTools/<bundle id>.vpnc-wrapper`
+- vpnc-wrapper (task 025): openconnect runs `/Library/PrivilegedHelperTools/<bundle id>/openconnect/etc/vpnc-wrapper`
   as root for every Tunnel; of the app's variables it reads only `OCUI_ROUTING_MODE`,
   `OCUI_INCLUDE_<n>` and `OCUI_EXTRA_<n>` (a Profile's routes) and `OCUI_DNS_MODE`,
   `OCUI_DNS_<n>` and `OCUI_SEARCH_<n>` (its DNS servers and search domains, task 026), each
   validated in the Agent, at the Helper's decode and again in the wrapper, and runs only the
   pinned vpnc-script beside it.
+- openconnect copy install (task 031): `helper --install-openconnect` (root) reads the app's
+  `Contents/Helpers/openconnect` tree, which the user can write; it copies only world-readable,
+  single-link regular files of a closed layout through `O_NOFOLLOW` fds and trusts their bytes
+  (task 031 Known limit 14). The root openconnect also names `<brew>/share/locale` (not read in
+  the C locale), `<brew>/etc/gnutls/{cert.pem,config}` (data) and `<brew>/etc/pkcs11/…` (p11-kit
+  modules and `remote` commands, only for `pkcs11:` URLs the Helper never passes); its external
+  browser is always `/usr/bin/false` (`--external-browser=`, task 031 Known limit 17).
 - SSO sign-in (task 020): openconnect's `127.0.0.1:29786` listener for the browser's redirect,
   open to every local process and user while a sign-in runs. Accepted risk below.
 
@@ -54,7 +61,7 @@ SSO); openconnect ⇄ gateway (TLS/DTLS); Agent ⇄ Keychain; Agent ⇄ `profile
 | Repudiation | Connect/disconnect actions | Local Agent and Helper logs with timestamps and Profile ids (no audit-trail decision needed for a single-user app) |
 | Information disclosure | argv/env of openconnect, logs, crash output, IPC errors | Project rule _VPN credentials only in the Keychain_; secure-storage; no-pii-in-logs; no-secrets-in-code; redacted `Debug` tests |
 | Denial of service | Helper socket floods, reconnect storms | Frame size limit, one active Tunnel, Reconnect policy backoff with a give-up limit (FR-RECON-004) |
-| Elevation of privilege | Helper running as root | authz-deny-by-default; fixed command set; pinned and checked openconnect, vpnc-script and vpnc-wrapper paths (`--script=` is always the wrapper, ADR 0008); Profile routes validated in the Agent, the Helper and the wrapper (task 025); `Command` with an argument list, never a shell |
+| Elevation of privilege | Helper running as root | authz-deny-by-default; fixed command set; openconnect, its dylibs, vpnc-script and vpnc-wrapper run only from the root-owned copy checked against its root-owned SHA-256 manifest (task 031, ADR 0013; `--script=` is always the wrapper, ADR 0008); the copy step refuses bundled files importing a loader or exec call outside `packaging/bundled-imports.txt` (task 031); Profile routes validated in the Agent, the Helper and the wrapper (task 025); `Command` with an argument list, never a shell |
 
 ## Accepted risks
 
