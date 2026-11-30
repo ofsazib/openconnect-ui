@@ -1,8 +1,9 @@
 pr:
 
-| Round | Agent                 | Model | Mode                 | Result   | Tokens  | Tool uses | Duration |
-| ----- | --------------------- | ----- | -------------------- | -------- | ------- | --------- | -------- |
-| 1     | task-implementer      | Opus  | build (plan)         | plan     | 215,454 | 54        | 13m 34s  |
-| 1     | openconnect-ui-domain | Opus  | clarify              | answered | 50,646  | 6         | 59m 39s  |
-| 1     | task-implementer      | Opus  | build (plan refresh) | plan     | 154,135 | 53        | 5m 51s   |
-| 1     | task-reviewer         | Opus  | plan                 | FAIL     | 79,726  | 14        | 3m 34s   |
+| Round | Agent                 | Model | Mode                                                    | Result   | Tokens  | Tool uses | Duration |
+| ----- | --------------------- | ----- | ------------------------------------------------------- | -------- | ------- | --------- | -------- |
+| 1     | task-implementer      | Opus  | build (plan)                                            | plan     | 215,454 | 54        | 13m 34s  |
+| 1     | openconnect-ui-domain | Opus  | clarify                                                 | answered | 50,646  | 6         | 59m 39s  |
+| 1     | task-implementer      | Opus  | build (plan refresh)                                    | plan     | 154,135 | 53        | 5m 51s   |
+| 1     | task-reviewer         | Opus  | plan                                                    | FAIL     | 79,726  | 14        | 3m 34s   |
+| 1     | task-implementer      | Opus  | plan fix (resumed; figures cumulative with the refresh) | plan     | 206,185 | 76        | 14m 54s  |
