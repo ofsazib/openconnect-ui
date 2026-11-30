@@ -54,6 +54,7 @@ fn jobs(effects: Vec<SettingsEffect>) -> Vec<Job> {
             SettingsEffect::CloseWindow => panic!("unexpected CloseWindow"),
             SettingsEffect::ChooseFile => panic!("unexpected ChooseFile"),
             SettingsEffect::LoginItem(r) => panic!("unexpected login-item request {r:?}"),
+            SettingsEffect::History(r) => panic!("unexpected history request {r:?}"),
         })
         .collect()
 }

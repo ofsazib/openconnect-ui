@@ -11,13 +11,16 @@
 //! ([`settings_model`], Unix: it carries the store's errors), the password prompt's
 //! ([`password_prompt`], Unix), the one-time code dialog's ([`otp_prompt`], Unix), the Profile
 //! import parsers ([`import`]: `AnyConnect` XML and `openconnect` command lines; its file reader
-//! is Unix only) and the Server fingerprint trust flow ([`trust_model`]). It depends on no OS
+//! is Unix only), the Server fingerprint trust flow ([`trust_model`]), the traffic counters
+//! ([`traffic`]) and the session history ([`history`], Unix: it reads log dates). It depends on no OS
 //! crate and no async runtime, so its tests run on any Unix machine.
 
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
 
 pub mod credentials;
+#[cfg(unix)]
+pub mod history;
 pub mod import;
 pub mod ipc;
 #[cfg(unix)]
@@ -37,6 +40,7 @@ pub mod redact;
 #[cfg(unix)]
 pub mod settings_model;
 pub mod totp;
+pub mod traffic;
 pub mod trust_model;
 pub mod tunnel;
 pub mod ui_model;

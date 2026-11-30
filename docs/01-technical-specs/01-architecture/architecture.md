@@ -48,6 +48,10 @@ crates/helper   → core          (root LaunchDaemon)
 - `reconnect.toml` in the same directory — owned by the Agent; the Reconnect policy's
   cancelled-drop marker (a Profile id and a drop time); versioned serde; written atomically; no
   secrets.
+- `history.jsonl` in the same directory — owned by the Agent; past sessions (Profile id, start,
+  end, bytes in/out, end kind), one JSON object per line after a `{"version":1}` header; at most
+  200 sessions and 90 days; rewritten atomically; 0600; no secrets, no IP, server, username or
+  SSID (task 027).
 - Keychain generic-password items (service = bundle id): VPN password, TOTP secret, Session cookie
   — owned by the Agent; removed by "Forget password" or Profile deletion.
 - Logs in `~/Library/Logs/<bundle id>/` (Agent) and a root-owned log for the Helper; rolling, a few

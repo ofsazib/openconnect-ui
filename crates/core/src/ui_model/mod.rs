@@ -83,6 +83,12 @@
 //! gives [`Effect::CancelSignIn`] with the click id. The Profile items stay disabled (the click
 //! is pending), so a second click starts nothing.
 //!
+//! The traffic counter line (task 027). [`UiModel::set_traffic`] takes the session tracker's
+//! counter; while the link is `Up(Connected)` and that counter is `Some`, a disabled `Traffic`
+//! item ([`MenuId::Traffic`]) follows the status line with `↓ <in>  ↑ <out>`
+//! (`traffic::traffic_text`), or `—` before a reading or when the last one found no interface.
+//! [`View::same_structure`] treats a change of its label like a status change.
+//!
 //! The password prompt (task 012). [`Effect::AskPassword`] has exactly three sources:
 //!
 //! 1. the outcome `NoPassword` of the pending menu `Connect` of `p` → `AskPassword(p, NoPassword)`;
@@ -125,6 +131,8 @@ mod prompt_tests;
 mod reconnect_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod traffic_tests;
 
 use std::time::{Duration, Instant};
 
@@ -136,6 +144,7 @@ use crate::credentials::CredentialError;
 use crate::ipc::{ExitReason, TunnelState};
 use crate::profile::{Auth, Profile, ProfileId, ProfileName};
 use crate::reconnect::{GiveUpReason, ReconnectView};
+use crate::traffic::CounterLine;
 
 /// How long after start the tray item appears when the Helper has not answered yet.
 pub const TRAY_DEADLINE: Duration = Duration::from_secs(5);
@@ -379,6 +388,7 @@ pub struct UiModel {
     note: Option<(ProfileId, CredentialError)>,
     otp_seen: Option<ProfileId>,
     signing_in: Option<(ProfileId, ClickId)>,
+    traffic: Option<CounterLine>,
 }
 
 impl UiModel {
@@ -405,6 +415,7 @@ impl UiModel {
             note: None,
             otp_seen: None,
             signing_in: None,
+            traffic: None,
         };
         model.set_profiles(profiles, unreadable);
         model
@@ -523,6 +534,12 @@ impl UiModel {
         {
             self.signing_in = Some((p, click));
         }
+    }
+
+    /// The session tracker's counter (task 027): `None` without an open session. The `Traffic`
+    /// line is shown only while the link is `Up(Connected)` and this is `Some`.
+    pub const fn set_traffic(&mut self, traffic: Option<CounterLine>) {
+        self.traffic = traffic;
     }
 
     /// The Profile whose sign-in runs (task 020).
@@ -839,7 +856,7 @@ impl UiModel {
             MenuId::Quit if self.tunnel_up() => vec![Effect::AskQuit],
             MenuId::Quit => vec![Effect::Exit(0)],
             MenuId::Settings => vec![Effect::OpenSettings],
-            MenuId::Status | MenuId::Note | MenuId::NoProfiles => Vec::new(),
+            MenuId::Status | MenuId::Traffic | MenuId::Note | MenuId::NoProfiles => Vec::new(),
         }
     }
 
@@ -1115,6 +1132,9 @@ impl UiModel {
             AnimFrame::A
         };
         let mut items = vec![ItemSpec::item(MenuId::Status, status.clone(), false, false)];
+        if let (Link::Up(TunnelState::Connected { .. }), Some(line)) = (&self.link, self.traffic) {
+            items.push(ItemSpec::item(MenuId::Traffic, line.text(), false, false));
+        }
         if let Some((_, e)) = self.note {
             items.push(ItemSpec::item(
                 MenuId::Note,

@@ -179,9 +179,37 @@ pub fn home_var() -> Option<OsString> {
     std::env::var_os("HOME")
 }
 
+/// The Mac's time zone for the History table (task 027): the offset of `NSTimeZone`'s
+/// `localTimeZone` at each record's start.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct MacLocalZone;
+
+impl ocui_core::history::LocalZone for MacLocalZone {
+    #[allow(
+        clippy::cast_precision_loss,
+        reason = "Unix seconds up to 2^53 are exact in an f64"
+    )]
+    fn offset_secs(&self, unix: u64) -> i32 {
+        let date = objc2_foundation::NSDate::dateWithTimeIntervalSince1970(unix as f64);
+        let offset = objc2_foundation::NSTimeZone::localTimeZone().secondsFromGMTForDate(&date);
+        i32::try_from(offset).unwrap_or(0)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// T71: the offset is a whole number of quarter hours within ±14 h.
+    #[test]
+    fn local_zone_matches_offset() {
+        use ocui_core::history::LocalZone as _;
+        for t in [0, 1_700_000_000, 1_720_000_000] {
+            let o = MacLocalZone.offset_secs(t);
+            assert_eq!(o % 900, 0, "{o}");
+            assert!(o.abs() <= 14 * 3600, "{o}");
+        }
+    }
 
     #[test]
     fn app_support_from_home() {

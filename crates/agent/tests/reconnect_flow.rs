@@ -402,6 +402,36 @@ fn harness_launcher(
     suspend_wait: Duration,
     launcher: Arc<launcher::FakeLauncher>,
 ) -> Harness {
+    harness_custom(
+        fake,
+        profiles,
+        store,
+        marker_dir,
+        wall0,
+        monitors,
+        suspend_wait,
+        launcher,
+        agent::runtime::history_worker::HistoryDeps::none(),
+        Box::new(NoDesktop),
+    )
+}
+
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the harness's inputs, each a test knob"
+)]
+fn harness_custom(
+    fake: &FakeHelper,
+    profiles: Vec<Profile>,
+    store: Arc<dyn CredentialStore>,
+    marker_dir: Option<PathBuf>,
+    wall0: u64,
+    monitors: Vec<Box<dyn SystemMonitor>>,
+    suspend_wait: Duration,
+    launcher: Arc<launcher::FakeLauncher>,
+    history: agent::runtime::history_worker::HistoryDeps,
+    desktop: Box<dyn Desktop>,
+) -> Harness {
     let (tx, rx) = mpsc::channel();
     let clock = FakeClock::new(wall0);
     let notifier = notifier::RecordingNotifier::new(notifier::Mode::Grant);
@@ -412,7 +442,7 @@ fn harness_launcher(
         profiles_unreadable: false,
         store,
         profile_repo: Box::new(agent::runtime::settings_worker::UnavailableRepo),
-        desktop: Box::new(NoDesktop),
+        desktop,
         sink: Arc::new(ChanSink(Mutex::new(tx))),
         log_dir: None,
         now: clock.now(),
@@ -428,6 +458,7 @@ fn harness_launcher(
         totp_clock: std::sync::Arc::new(agent::runtime::totp::SystemTotpClock),
         launcher: launcher.clone(),
         sso_deadline: std::time::Duration::from_secs(300),
+        history,
     })
     .unwrap();
     Harness {
@@ -2427,4 +2458,605 @@ fn quit_during_sign_in_kills_the_child() {
     h.shutdown();
     assert_eq!(l.launches(), 0, "no child after Quit");
     assert!(fake.of_kind("Connect").is_empty());
+}
+
+// ---- Task 027: the connection history and the traffic counters through the controller ----
+
+/// An interface table the test sets; counts its calls; can hold each call on a gate.
+struct FakeTable {
+    entries: Mutex<Vec<ocui_core::traffic::IfEntry>>,
+    calls: AtomicUsize,
+    gate: Option<Arc<Gate>>,
+}
+
+impl FakeTable {
+    fn utun(rx: u32, tx: u32) -> Arc<Self> {
+        let t = Arc::new(Self {
+            entries: Mutex::new(Vec::new()),
+            calls: AtomicUsize::new(0),
+            gate: None,
+        });
+        t.set_utun(rx, tx);
+        t
+    }
+
+    fn gated(gate: Arc<Gate>) -> Arc<Self> {
+        let t = Self {
+            entries: Mutex::new(Vec::new()),
+            calls: AtomicUsize::new(0),
+            gate: Some(gate),
+        };
+        t.set_utun(1000, 2000);
+        Arc::new(t)
+    }
+
+    fn set_utun(&self, rx: u32, tx: u32) {
+        *self.entries.lock().unwrap() = vec![
+            ocui_core::traffic::IfEntry {
+                name: "en0".into(),
+                addrs: vec!["192.168.1.2".parse().unwrap()],
+                counters: Some(ocui_core::traffic::RawCounters { rx: 1, tx: 1 }),
+            },
+            ocui_core::traffic::IfEntry {
+                name: "utun3".into(),
+                addrs: vec!["10.0.0.1".parse().unwrap()],
+                counters: Some(ocui_core::traffic::RawCounters { rx, tx }),
+            },
+        ];
+    }
+
+    fn calls(&self) -> usize {
+        self.calls.load(Ordering::SeqCst)
+    }
+}
+
+impl ocui_core::traffic::InterfaceTable for FakeTable {
+    fn entries(&self) -> Result<Vec<ocui_core::traffic::IfEntry>, ocui_core::traffic::IfError> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        if let Some(g) = &self.gate {
+            g.pass();
+        }
+        Ok(self.entries.lock().unwrap().clone())
+    }
+}
+
+/// A desktop whose Quit question answers `choice`.
+struct QuitDesktop(QuitChoice);
+
+impl Desktop for QuitDesktop {
+    fn app_in_front(&self) -> bool {
+        true
+    }
+    fn mismatch_alert(&self, _name: &str) -> ocui_core::trust_model::MismatchChoice {
+        ocui_core::trust_model::MismatchChoice::Cancel
+    }
+    fn ask_quit(&self) -> QuitChoice {
+        self.0
+    }
+    fn open_folder(&self, _dir: &Path) -> bool {
+        true
+    }
+    fn choose_xml_file(&self) -> Option<std::path::PathBuf> {
+        None
+    }
+}
+
+/// A harness keeping its history in `dir`, reading `table`, answering the Quit question
+/// `quit`.
+fn history_harness(
+    fake: &FakeHelper,
+    profiles: Vec<Profile>,
+    dir: &Path,
+    table: Arc<FakeTable>,
+    quit: QuitChoice,
+) -> Harness {
+    let store = TestStore::with(&profiles[0], None);
+    for p in &profiles[1..] {
+        store.add(p);
+    }
+    harness_custom(
+        fake,
+        profiles,
+        Arc::new(store),
+        None,
+        W,
+        Vec::new(),
+        Duration::from_secs(10),
+        launcher::FakeLauncher::new(),
+        agent::runtime::history_worker::HistoryDeps {
+            table,
+            zone: Arc::new(ocui_core::history::Utc),
+            dir: Some(dir.to_owned()),
+        },
+        Box::new(QuitDesktop(quit)),
+    )
+}
+
+/// The records in `dir`'s history file.
+fn records(dir: &Path) -> Vec<ocui_core::history::SessionRecord> {
+    let bytes = std::fs::read(dir.join(ocui_core::history::HISTORY_FILE_NAME)).unwrap();
+    ocui_core::history::decode(&bytes).unwrap().records
+}
+
+fn ends(dir: &Path) -> Vec<(ProfileId, ocui_core::history::EndKind)> {
+    records(dir).iter().map(|r| (r.profile_id, r.end)).collect()
+}
+
+impl Harness {
+    fn pump_decision(&mut self) {
+        self.pump_until(|m| matches!(m, UiMsg::DropDecision { .. }));
+    }
+
+    fn traffic(&self) -> Option<String> {
+        self.ctl
+            .as_ref()
+            .unwrap()
+            .view(self.clock.now())
+            .item(ocui_core::ui_model::MenuId::Traffic)
+            .map(|(_, _, l)| l.to_owned())
+    }
+}
+
+/// Work connected (the first state), its first reading taken.
+fn history_connected(
+    dir: &Path,
+    table: Arc<FakeTable>,
+    quit: QuitChoice,
+    profiles: Vec<Profile>,
+) -> (FakeHelper, Harness) {
+    let fake = FakeHelper::start(Some(connected(P1)));
+    let mut h = history_harness(&fake, profiles, dir, table, quit);
+    h.pump_state();
+    h.pump_until(|m| matches!(m, UiMsg::Counters { .. }));
+    (fake, h)
+}
+
+/// T60 (AC3 through the app): each end kind writes exactly one record of that kind.
+#[test]
+fn each_end_kind_through_the_controller() {
+    use ocui_core::history::{EndKind, GiveUpKind};
+    // Disconnected: the user's Disconnect.
+    let dir = tempfile::tempdir().unwrap();
+    let (fake, mut h) = history_connected(
+        dir.path(),
+        FakeTable::utun(1, 1),
+        QuitChoice::Cancel,
+        vec![work()],
+    );
+    h.handle(UiMsg::Menu(pid(P1)));
+    publish(&fake, TunnelState::Disconnecting {});
+    publish(&fake, TunnelState::Idle {});
+    h.pump_until(|m| matches!(m, UiMsg::State(TunnelState::Idle {})));
+    h.shutdown();
+    assert_eq!(ends(dir.path()), [(id(P1), EndKind::Disconnected)]);
+
+    // Dropped: `Cancel reconnect` while waiting.
+    let dir = tempfile::tempdir().unwrap();
+    let (fake, mut h) = history_connected(
+        dir.path(),
+        FakeTable::utun(1, 1),
+        QuitChoice::Cancel,
+        vec![work()],
+    );
+    publish(&fake, exited(P1, net(), W, true));
+    h.pump_decision();
+    h.handle(UiMsg::Menu(pid(P1)));
+    h.pump_view(|v| v.is_none());
+    h.shutdown();
+    assert_eq!(ends(dir.path()), [(id(P1), EndKind::Dropped)]);
+
+    // Reconnected: the policy's attempt connects the same Profile.
+    let dir = tempfile::tempdir().unwrap();
+    let (fake, mut h) = history_connected(
+        dir.path(),
+        FakeTable::utun(1, 1),
+        QuitChoice::Cancel,
+        vec![work()],
+    );
+    publish(&fake, exited(P1, net(), W, true));
+    h.pump_decision();
+    h.clock.advance(Duration::from_secs(2));
+    fake.wait_for("Connect", 1);
+    publish(&fake, connecting(P1));
+    publish(&fake, connected(P1));
+    h.pump_view(|v| v.is_none());
+    h.shutdown();
+    assert_eq!(
+        ends(dir.path()),
+        [(id(P1), EndKind::Reconnected), (id(P1), EndKind::AgentQuit)]
+    );
+
+    // GaveUp: a drop the policy gives up on at once.
+    let dir = tempfile::tempdir().unwrap();
+    let (fake, mut h) = history_connected(
+        dir.path(),
+        FakeTable::utun(1, 1),
+        QuitChoice::Cancel,
+        vec![work()],
+    );
+    publish(&fake, exited(P1, ExitReason::AuthFailed, W, true));
+    h.pump_decision();
+    h.shutdown();
+    assert_eq!(
+        ends(dir.path()),
+        [(
+            id(P1),
+            EndKind::GaveUp {
+                reason: GiveUpKind::AuthFailed
+            }
+        )]
+    );
+
+    // Suspended: a sleep's teardown.
+    let dir = tempfile::tempdir().unwrap();
+    let (fake, mut h) = history_connected(
+        dir.path(),
+        FakeTable::utun(1, 1),
+        QuitChoice::Cancel,
+        vec![work()],
+    );
+    publish(&fake, TunnelState::Disconnecting {});
+    publish(
+        &fake,
+        TunnelState::Suspended {
+            profile_id: id(P1),
+            at: W,
+        },
+    );
+    h.pump_until(|m| matches!(m, UiMsg::State(TunnelState::Suspended { .. })));
+    h.shutdown();
+    assert_eq!(ends(dir.path()), [(id(P1), EndKind::Suspended)]);
+
+    // AgentQuit: `Quit and Keep VPN Running` (`Effect::Exit`), then `shutdown`.
+    let dir = tempfile::tempdir().unwrap();
+    let (_fake, mut h) = history_connected(
+        dir.path(),
+        FakeTable::utun(1, 1),
+        QuitChoice::KeepRunning,
+        vec![work()],
+    );
+    assert_eq!(h.handle(UiMsg::Menu("quit".into())), Control::Exit(0));
+    h.shutdown();
+    assert_eq!(ends(dir.path()), [(id(P1), EndKind::AgentQuit)]);
+}
+
+/// T60b (D1 domain ruling through the app, F2): a user step while a drop is pending ends the
+/// dropped session `Dropped`, whatever order the driver's `Reconnect(None)` and the Helper's
+/// `Connected` arrive in.
+#[test]
+fn user_step_after_drop_ends_dropped() {
+    use ocui_core::history::EndKind;
+    // A Connect of another Profile while waiting; its `Connected` is handled before the
+    // driver's `Reconnect(None)`.
+    let dir = tempfile::tempdir().unwrap();
+    let (fake, mut h) = history_connected(
+        dir.path(),
+        FakeTable::utun(1, 1),
+        QuitChoice::Cancel,
+        vec![work(), home()],
+    );
+    publish(&fake, exited(P1, net(), W, true));
+    h.pump_decision();
+    h.handle(UiMsg::Menu(pid(P2)));
+    fake.wait_for("Connect", 1);
+    publish(&fake, connecting(P2));
+    publish(&fake, connected(P2));
+    let mut held = Vec::new();
+    loop {
+        let msg = h.rx.recv_timeout(WAIT).unwrap();
+        if matches!(msg, UiMsg::Reconnect(_)) {
+            held.push(msg);
+            continue;
+        }
+        let hit = matches!(msg, UiMsg::State(TunnelState::Connected { .. }));
+        h.handle(msg);
+        if hit {
+            break;
+        }
+    }
+    for msg in held {
+        h.handle(msg);
+    }
+    h.shutdown();
+    assert_eq!(
+        ends(dir.path()),
+        [(id(P1), EndKind::Dropped), (id(P2), EndKind::AgentQuit)]
+    );
+
+    // `Cancel reconnect`, then a Connect of the same Profile.
+    let dir = tempfile::tempdir().unwrap();
+    let (fake, mut h) = history_connected(
+        dir.path(),
+        FakeTable::utun(1, 1),
+        QuitChoice::Cancel,
+        vec![work()],
+    );
+    publish(&fake, exited(P1, net(), W, true));
+    h.pump_decision();
+    h.handle(UiMsg::Menu(pid(P1)));
+    h.pump_view(|v| v.is_none());
+    h.handle(UiMsg::Menu(pid(P1)));
+    fake.wait_for("Connect", 1);
+    publish(&fake, connecting(P1));
+    publish(&fake, connected(P1));
+    h.pump_until(|m| matches!(m, UiMsg::State(TunnelState::Connected { .. })));
+    h.shutdown();
+    assert_eq!(
+        ends(dir.path()),
+        [(id(P1), EndKind::Dropped), (id(P1), EndKind::AgentQuit)]
+    );
+
+    // Quit while waiting (no Tunnel: no Quit question).
+    let dir = tempfile::tempdir().unwrap();
+    let (fake, mut h) = history_connected(
+        dir.path(),
+        FakeTable::utun(1, 1),
+        QuitChoice::DisconnectAndQuit,
+        vec![work()],
+    );
+    publish(&fake, exited(P1, net(), W, true));
+    h.pump_decision();
+    assert_eq!(h.handle(UiMsg::Menu("quit".into())), Control::Exit(0));
+    h.shutdown();
+    assert_eq!(ends(dir.path()), [(id(P1), EndKind::Dropped)]);
+}
+
+/// T60c (F3 exit paths): `shutdown` alone writes the open session once; `Disconnect and Quit`
+/// whose teardown outlasts the quit is `Disconnected`; no session, no record.
+#[test]
+fn shutdown_without_exit_writes_agent_quit() {
+    use ocui_core::history::EndKind;
+    let dir = tempfile::tempdir().unwrap();
+    let (_fake, mut h) = history_connected(
+        dir.path(),
+        FakeTable::utun(1, 1),
+        QuitChoice::Cancel,
+        vec![work()],
+    );
+    h.shutdown();
+    assert_eq!(ends(dir.path()), [(id(P1), EndKind::AgentQuit)]);
+
+    let dir = tempfile::tempdir().unwrap();
+    let (fake, mut h) = history_connected(
+        dir.path(),
+        FakeTable::utun(1, 1),
+        QuitChoice::DisconnectAndQuit,
+        vec![work()],
+    );
+    assert_eq!(h.handle(UiMsg::Menu("quit".into())), Control::Continue);
+    publish(&fake, TunnelState::Disconnecting {});
+    h.pump_until(|m| matches!(m, UiMsg::State(TunnelState::Disconnecting {})));
+    h.shutdown();
+    assert_eq!(ends(dir.path()), [(id(P1), EndKind::Disconnected)]);
+
+    let dir = tempfile::tempdir().unwrap();
+    let fake = FakeHelper::start(Some(TunnelState::Idle {}));
+    let mut h = history_harness(
+        &fake,
+        vec![work()],
+        dir.path(),
+        FakeTable::utun(1, 1),
+        QuitChoice::Cancel,
+    );
+    h.pump_state();
+    h.shutdown();
+    assert_eq!(records(dir.path()), Vec::new());
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join(ocui_core::history::HISTORY_FILE_NAME)).unwrap(),
+        "{\"version\":1}\n",
+        "the start's prune created the file"
+    );
+}
+
+/// T61 (AC1 through the app): the counter line follows the readings; no match shows `—`.
+#[test]
+fn counter_line_through_the_controller() {
+    let dir = tempfile::tempdir().unwrap();
+    let table = FakeTable::utun(1000, 2000);
+    let (_fake, mut h) =
+        history_connected(dir.path(), table.clone(), QuitChoice::Cancel, vec![work()]);
+    // The first state since start: counted from the interface's start (reattach).
+    assert_eq!(h.traffic().as_deref(), Some("↓ 1.0 KB  ↑ 2.0 KB"));
+    table.set_utun(6000, 2000);
+    h.clock.advance(Duration::from_secs(4));
+    h.handle(UiMsg::Tick);
+    h.drain_quiet();
+    assert_eq!(table.calls(), 1, "not due before 5 s");
+    h.clock.advance(Duration::from_secs(1));
+    h.handle(UiMsg::Tick);
+    h.pump_until(|m| matches!(m, UiMsg::Counters { .. }));
+    assert_eq!(h.traffic().as_deref(), Some("↓ 6.0 KB  ↑ 2.0 KB"));
+    table.entries.lock().unwrap().truncate(1);
+    h.clock.advance(Duration::from_secs(5));
+    h.handle(UiMsg::Tick);
+    h.pump_until(|m| matches!(m, UiMsg::Counters { .. }));
+    assert_eq!(h.traffic().as_deref(), Some("—"));
+    h.shutdown();
+    let r = records(dir.path());
+    assert_eq!(
+        (r[0].bytes_in, r[0].bytes_out),
+        (6000, 2000),
+        "last totals kept"
+    );
+}
+
+/// T62 (AC1, §13 l.2 through the app): no counter read while not connected; one per 5 s while
+/// connected.
+#[test]
+fn no_reads_when_not_connected() {
+    let dir = tempfile::tempdir().unwrap();
+    let table = FakeTable::utun(1, 1);
+    let fake = FakeHelper::start(Some(TunnelState::Idle {}));
+    let mut h = history_harness(
+        &fake,
+        vec![work()],
+        dir.path(),
+        table.clone(),
+        QuitChoice::Cancel,
+    );
+    h.pump_state();
+    for state in [
+        connecting(P1),
+        TunnelState::AwaitingOtp { profile_id: id(P1) },
+        exited(P1, net(), W, false),
+        TunnelState::Suspended {
+            profile_id: id(P1),
+            at: W,
+        },
+        TunnelState::Idle {},
+    ] {
+        publish(&fake, state);
+        h.pump_state();
+        for _ in 0..12 {
+            h.clock.advance(Duration::from_secs(5));
+            h.handle(UiMsg::Tick);
+        }
+    }
+    h.drain_quiet();
+    assert_eq!(table.calls(), 0);
+    publish(&fake, connected(P1));
+    h.pump_state();
+    h.pump_until(|m| matches!(m, UiMsg::Counters { .. }));
+    for _ in 0..12 {
+        h.clock.advance(Duration::from_secs(5));
+        h.handle(UiMsg::Tick);
+        h.pump_until(|m| matches!(m, UiMsg::Counters { .. }));
+    }
+    assert_eq!(table.calls(), 13);
+    h.shutdown();
+}
+
+/// T63 (UI thread, §13 l.7): a stalled interface read never holds the main thread, and no
+/// second read is queued behind it.
+#[test]
+fn stalled_reader_keeps_the_ui_responsive() {
+    let dir = tempfile::tempdir().unwrap();
+    let gate = Arc::new(Gate::default());
+    let table = FakeTable::gated(gate.clone());
+    let fake = FakeHelper::start(Some(connected(P1)));
+    let mut h = history_harness(
+        &fake,
+        vec![work()],
+        dir.path(),
+        table.clone(),
+        QuitChoice::Cancel,
+    );
+    h.pump_state();
+    gate.wait_entered();
+    for _ in 0..5 {
+        let start = Instant::now();
+        h.clock.advance(Duration::from_secs(5));
+        h.handle(UiMsg::Tick);
+        h.handle(UiMsg::State(connected(P1)));
+        let _ = h.ctl.as_ref().unwrap().view(h.clock.now());
+        assert!(start.elapsed() < Duration::from_secs(1));
+    }
+    assert_eq!(h.traffic().as_deref(), Some("—"));
+    gate.open();
+    h.pump_until(|m| matches!(m, UiMsg::Counters { .. }));
+    assert_eq!(table.calls(), 1);
+    assert_eq!(h.traffic().as_deref(), Some("↓ 1.0 KB  ↑ 2.0 KB"));
+    h.shutdown();
+}
+
+/// T64 (driver): a drop of a connected Tunnel gets one `DropDecision` after the turn's view; an
+/// `Exited` while connecting gets none; a drop of an unknown Profile gets `None`.
+#[test]
+fn driver_sends_drop_decision() {
+    let p = work();
+    let fake = FakeHelper::start(Some(connected(P1)));
+    let mut h = harness(&fake, vec![p.clone()], Arc::new(TestStore::with(&p, None)));
+    h.pump_state();
+    publish(&fake, exited(P1, net(), W + 7, true));
+    let mut seen = Vec::new();
+    loop {
+        let msg = h.rx.recv_timeout(WAIT).unwrap();
+        let done = matches!(msg, UiMsg::DropDecision { .. });
+        seen.push(msg.clone());
+        h.handle(msg);
+        if done {
+            break;
+        }
+    }
+    let n = seen.len();
+    assert!(
+        matches!(
+            seen[n - 2],
+            UiMsg::Reconnect(Some(ReconnectView::Waiting { .. }))
+        ),
+        "{seen:?}"
+    );
+    assert!(matches!(
+        seen[n - 1],
+        UiMsg::DropDecision { profile_id, at, view: Some(ReconnectView::Waiting { .. }) }
+            if profile_id == id(P1) && at == W + 7
+    ));
+    // An `Exited` of a run that never connected: no decision.
+    h.handle(UiMsg::Menu(pid(P1)));
+    h.pump_view(|v| v.is_none());
+    publish(&fake, connecting(P1));
+    publish(&fake, exited(P1, net(), W + 9, false));
+    h.pump_exited();
+    let end = Instant::now() + QUIET;
+    while let Some(left) = end.checked_duration_since(Instant::now()) {
+        if let Ok(msg) = h.rx.recv_timeout(left) {
+            assert!(!matches!(msg, UiMsg::DropDecision { .. }), "{msg:?}");
+            h.handle(msg);
+        }
+    }
+    h.shutdown();
+
+    let fake = FakeHelper::start(Some(connected(UNKNOWN)));
+    let mut h = harness(&fake, vec![p.clone()], Arc::new(TestStore::with(&p, None)));
+    h.pump_state();
+    publish(&fake, exited(UNKNOWN, net(), W, true));
+    h.pump_until(|m| {
+        matches!(m, UiMsg::DropDecision { profile_id, view: None, .. } if *profile_id == id(UNKNOWN))
+    });
+    h.shutdown();
+}
+
+/// T65 (§9b 011): the History tab through the controller: load, then clear after the confirm.
+#[test]
+fn history_tab_through_the_controller() {
+    use ocui_core::settings_model::{HistoryMsg, SettingsMsg, SettingsTab};
+    let dir = tempfile::tempdir().unwrap();
+    let (fake, mut h) = history_connected(
+        dir.path(),
+        FakeTable::utun(1, 1),
+        QuitChoice::Cancel,
+        vec![work()],
+    );
+    publish(&fake, TunnelState::Idle {});
+    h.pump_until(|m| matches!(m, UiMsg::State(TunnelState::Idle {})));
+    h.handle(UiMsg::Menu("settings".into()));
+    h.handle(UiMsg::Settings(SettingsMsg::Tab(SettingsTab::History)));
+    h.pump_until(|m| matches!(m, UiMsg::HistoryDone(_)));
+    let rows = h
+        .ctl
+        .as_ref()
+        .unwrap()
+        .settings_view()
+        .unwrap()
+        .history
+        .rows;
+    assert_eq!(rows.len(), 1);
+    // This harness's Profile store is unavailable, so the window lists no Profile (names: T52).
+    assert_eq!(rows[0].profile, "deleted Profile");
+    assert_eq!(rows[0].end, "Disconnected");
+    h.handle(UiMsg::Settings(SettingsMsg::History(
+        HistoryMsg::ClearClicked,
+    )));
+    h.handle(UiMsg::Settings(SettingsMsg::History(
+        HistoryMsg::ConfirmClear,
+    )));
+    h.pump_until(|m| matches!(m, UiMsg::HistoryDone(_)));
+    let v = h.ctl.as_ref().unwrap().settings_view().unwrap().history;
+    assert_eq!(v.rows, Vec::new());
+    assert_eq!(v.note, Some("No sessions yet"));
+    h.shutdown();
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join(ocui_core::history::HISTORY_FILE_NAME)).unwrap(),
+        "{\"version\":1}\n"
+    );
 }

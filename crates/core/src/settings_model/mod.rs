@@ -8,10 +8,11 @@
 //!
 //! | state | messages that pass | every other message |
 //! | --- | --- | --- |
-//! | busy | `Worker`, `Active`, `CloseRequested`, `Answer(Cancel)`, `Answer(Discard)`, `SetOpenAtLogin(_)`, `OpenLoginItems`, `LoginItemDone(_)` | ignored |
-//! | read-only | `Select`, `CloseRequested`, `Answer(Cancel)`, `Answer(Discard)`, `Worker`, `Active`, `SetOpenAtLogin(_)`, `OpenLoginItems`, `LoginItemDone(_)`, `Import(Cancel)` | ignored |
-//! | a prompt is open | `Answer(_)`, `Worker`, `Active`, `LoginItemDone(_)` | ignored |
-//! | the import sheet is open | `Import(_)`, `Worker`, `Active`, `LoginItemDone(_)` | ignored |
+//! | busy | `Worker`, `Active`, `CloseRequested`, `Answer(Cancel)`, `Answer(Discard)`, `SetOpenAtLogin(_)`, `OpenLoginItems`, `LoginItemDone(_)`, `Tab(_)`, `History(_)` | ignored |
+//! | read-only | `Select`, `CloseRequested`, `Answer(Cancel)`, `Answer(Discard)`, `Worker`, `Active`, `SetOpenAtLogin(_)`, `OpenLoginItems`, `LoginItemDone(_)`, `Import(Cancel)`, `Tab(_)`, `History(_)` | ignored |
+//! | a prompt is open | `Answer(_)`, `Worker`, `Active`, `LoginItemDone(_)`, `History(Done(_))` | ignored |
+//! | the import sheet is open | `Import(_)`, `Worker`, `Active`, `LoginItemDone(_)`, `History(Done(_))` | ignored |
+//! | the History confirm is open (task 027) | `History(ConfirmClear)`, `History(CancelClear)`, `History(Done(_))`, `Worker`, `Active`, `LoginItemDone(_)` | ignored |
 //!
 //! When more than one state holds, a message must pass every one of them (the intersection).
 //!
@@ -28,18 +29,24 @@
 //! lives in its own [`PasswordBuffer`] under the same rule; a stored TOTP secret is never read
 //! back: the window learns only whether one is stored ([`TotpStatus`]).
 //!
+//! The History tab (task 027) is a [`HistoryTab`] (module `history`): `Tab(_)` and `History(_)`
+//! messages; its requests carry its own `WindowEpoch`.
+//!
 //! The General section (Open at login, task 021) is a [`LoginItemModel`]: it sends a login-item
 //! call only for a known, toggleable status with nothing in flight, keeps at most one queued
 //! intent, and applies only results that carry its own `WindowEpoch` and in-flight job.
 
 pub mod form;
 pub mod general;
+pub mod history;
 pub mod import;
 pub mod password_buffer;
 pub mod text;
 
 #[cfg(test)]
 mod dns_tests;
+#[cfg(test)]
+mod history_tests;
 #[cfg(test)]
 mod import_tests;
 #[cfg(test)]
@@ -67,6 +74,10 @@ pub use form::{
     Secret, Text, ValidForm, keychain_plan, sso_keychain_plan, validate,
 };
 pub use general::{GeneralView, LoginItemModel};
+pub use history::{
+    HistoryJob, HistoryMsg, HistoryOutcome, HistoryRequest, HistoryResult, HistoryRow, HistoryTab,
+    HistoryView, SettingsTab,
+};
 pub use import::{
     ImportEdit, ImportMsg, ImportRow, ImportSheet, ImportView, NotImportedRow, SheetStatus,
 };
@@ -447,6 +458,10 @@ pub enum SettingsMsg {
     OpenLoginItems,
     /// A login-item job's result.
     LoginItemDone(LoginItemResult),
+    /// A tab was selected (task 027).
+    Tab(SettingsTab),
+    /// A message of the History tab (task 027).
+    History(HistoryMsg),
 }
 
 /// What the caller does after a message (closed list).
@@ -461,6 +476,8 @@ pub enum SettingsEffect {
     ChooseFile,
     /// Send this request to the login-item worker (task 021).
     LoginItem(LoginItemRequest),
+    /// Send this request to the history worker (task 027).
+    History(HistoryRequest),
 }
 
 /// The selection.
@@ -590,6 +607,8 @@ pub struct SettingsView {
     pub add_dns_server: bool,
     /// `Add domain` under `Search domains` (task 026).
     pub add_search_domain: bool,
+    /// The tab bar and the History tab (task 027).
+    pub history: HistoryView,
 }
 
 impl SettingsView {
@@ -641,6 +660,7 @@ pub struct SettingsState {
     after_save: Option<After>,
     import: Option<ImportSheet>,
     login: LoginItemModel,
+    history: HistoryTab,
 }
 
 impl fmt::Debug for SettingsState {
@@ -690,7 +710,9 @@ const fn busy_passes(msg: &SettingsMsg) -> bool {
         | SettingsMsg::Answer(PromptChoice::Cancel | PromptChoice::Discard)
         | SettingsMsg::SetOpenAtLogin(_)
         | SettingsMsg::OpenLoginItems
-        | SettingsMsg::LoginItemDone(_) => true,
+        | SettingsMsg::LoginItemDone(_)
+        | SettingsMsg::Tab(_)
+        | SettingsMsg::History(_) => true,
         SettingsMsg::OpenImport
         | SettingsMsg::Import(_)
         | SettingsMsg::Select(_)
@@ -726,7 +748,9 @@ const fn read_only_passes(msg: &SettingsMsg) -> bool {
         | SettingsMsg::Import(ImportMsg::Cancel)
         | SettingsMsg::SetOpenAtLogin(_)
         | SettingsMsg::OpenLoginItems
-        | SettingsMsg::LoginItemDone(_) => true,
+        | SettingsMsg::LoginItemDone(_)
+        | SettingsMsg::Tab(_)
+        | SettingsMsg::History(_) => true,
         SettingsMsg::OpenImport
         | SettingsMsg::Import(
             ImportMsg::ChooseFile
@@ -763,8 +787,13 @@ const fn prompt_passes(msg: &SettingsMsg) -> bool {
         SettingsMsg::Answer(_)
         | SettingsMsg::Worker(_)
         | SettingsMsg::Active(_)
-        | SettingsMsg::LoginItemDone(_) => true,
-        SettingsMsg::OpenImport
+        | SettingsMsg::LoginItemDone(_)
+        | SettingsMsg::History(HistoryMsg::Done(_)) => true,
+        SettingsMsg::Tab(_)
+        | SettingsMsg::History(
+            HistoryMsg::ClearClicked | HistoryMsg::ConfirmClear | HistoryMsg::CancelClear,
+        )
+        | SettingsMsg::OpenImport
         | SettingsMsg::Import(_)
         | SettingsMsg::Select(_)
         | SettingsMsg::Add
@@ -796,8 +825,51 @@ const fn sheet_passes(msg: &SettingsMsg) -> bool {
         SettingsMsg::Import(_)
         | SettingsMsg::Worker(_)
         | SettingsMsg::Active(_)
+        | SettingsMsg::LoginItemDone(_)
+        | SettingsMsg::History(HistoryMsg::Done(_)) => true,
+        SettingsMsg::Tab(_)
+        | SettingsMsg::History(
+            HistoryMsg::ClearClicked | HistoryMsg::ConfirmClear | HistoryMsg::CancelClear,
+        )
+        | SettingsMsg::OpenImport
+        | SettingsMsg::SetOpenAtLogin(_)
+        | SettingsMsg::OpenLoginItems
+        | SettingsMsg::Select(_)
+        | SettingsMsg::Add
+        | SettingsMsg::Duplicate
+        | SettingsMsg::DeleteClicked
+        | SettingsMsg::ForgetClicked
+        | SettingsMsg::RemoveTotpClicked
+        | SettingsMsg::ClearFingerprint
+        | SettingsMsg::SetRemember(_)
+        | SettingsMsg::SetProtocol(_)
+        | SettingsMsg::SetAuth(_)
+        | SettingsMsg::SetRoutingMode(_)
+        | SettingsMsg::AddNetwork(_)
+        | SettingsMsg::RemoveNetwork(..)
+        | SettingsMsg::SetDnsMode(_)
+        | SettingsMsg::AddDnsEntry(_)
+        | SettingsMsg::RemoveDnsEntry(..)
+        | SettingsMsg::Save
+        | SettingsMsg::Revert
+        | SettingsMsg::CloseRequested
+        | SettingsMsg::Answer(_) => false,
+    }
+}
+
+/// `true` when `msg` passes the History confirm's allow-list (task 027).
+const fn confirm_passes(msg: &SettingsMsg) -> bool {
+    match msg {
+        SettingsMsg::History(
+            HistoryMsg::ConfirmClear | HistoryMsg::CancelClear | HistoryMsg::Done(_),
+        )
+        | SettingsMsg::Worker(_)
+        | SettingsMsg::Active(_)
         | SettingsMsg::LoginItemDone(_) => true,
-        SettingsMsg::OpenImport
+        SettingsMsg::History(HistoryMsg::ClearClicked)
+        | SettingsMsg::Tab(_)
+        | SettingsMsg::OpenImport
+        | SettingsMsg::Import(_)
         | SettingsMsg::SetOpenAtLogin(_)
         | SettingsMsg::OpenLoginItems
         | SettingsMsg::Select(_)
@@ -846,6 +918,7 @@ impl SettingsState {
             after_save: None,
             import: None,
             login,
+            history: HistoryTab::new(),
         };
         state.set_list(profiles);
         (
@@ -1136,6 +1209,7 @@ impl SettingsState {
             || (self.read_only.is_some() && !read_only_passes(&msg))
             || (self.prompt.is_some() && !prompt_passes(&msg))
             || (self.import.is_some() && !sheet_passes(&msg))
+            || (self.history.confirm_open() && !confirm_passes(&msg))
         {
             return Vec::new();
         }
@@ -1229,7 +1303,18 @@ impl SettingsState {
                 Vec::new()
             }
             SettingsMsg::Import(msg) => self.on_import(msg),
+            m @ (SettingsMsg::Tab(_) | SettingsMsg::History(_)) => self.on_history(m),
         }
+    }
+
+    /// A tab or History message (task 027).
+    fn on_history(&mut self, msg: SettingsMsg) -> Vec<SettingsEffect> {
+        let req = match msg {
+            SettingsMsg::Tab(tab) => self.history.on_tab(tab),
+            SettingsMsg::History(m) => self.history.update(m),
+            _ => None,
+        };
+        req.map(SettingsEffect::History).into_iter().collect()
     }
 
     fn on_import(&mut self, msg: ImportMsg) -> Vec<SettingsEffect> {
@@ -1811,6 +1896,7 @@ impl SettingsState {
             dns_mode: self.form.fields.dns_mode,
             add_dns_server: self.add_dns_enabled(DnsList::Servers),
             add_search_domain: self.add_dns_enabled(DnsList::SearchDomains),
+            history: self.history.view(&self.profiles),
         }
     }
 }
