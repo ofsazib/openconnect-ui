@@ -83,8 +83,8 @@ network`, `Remove`; checkbox `Disconnect when I join a trusted network`; when Lo
   resume start no connect, and the status says so; a manual connect works (FR-AUTO-003).
 - Joining a listed SSID with a Tunnel up disconnects it only when `disconnect_on_trusted` is on
   (FR-AUTO-003).
-- Without Location authorization (denied, restricted, revoked) or with no SSID, nothing is treated
-  as trusted and the Settings note shows; the list is kept (FR-AUTO-003).
+- With no SSID nothing is treated as trusted; without Location authorization (denied, restricted,
+  revoked) nothing is treated as trusted and the Settings note shows; the list is kept (FR-AUTO-003).
 - SSIDs never appear in logs, errors or notifications other than the menu status line and Settings
   (`capture_logs()`) (FR-AUTO-003).
 - The bundle's Info.plist has the `NSLocationUsageDescription` and `NSLocationWhenInUseUsageDescription` text, and `packaging/agent.entitlements` has `com.apple.security.personal-information.location` = true (FR-AUTO-003).
@@ -98,6 +98,19 @@ network`, `Remove`; checkbox `Disconnect when I join a trusted network`; when Lo
   1. SSIDs can be spoofed: a network named like a trusted one stops auto-connect there (manual
      connect still works). The setting is a convenience, not a security control.
   2. Needs Location permission on macOS 14+.
+  3. The trust verdict survives sleep: a wake resume is decided on the pre-sleep verdict; the reading ≈2 s after wake applies from then on (moving between networks while asleep).
+  4. A Connect the policy already sent before a trusted verdict lands is not undone; the Tunnel is ended only when the join rule (023-log-plan.md D3, PF1) and `disconnect_on_trusted` say so.
+  5. The first reading after start is never a join: launching with a Tunnel up on a trusted network doesn't disconnect.
+  6. SSIDs match by exact bytes: no Unicode normalization (NFC ≠ NFD), case-sensitive.
+  7. After granting Location from `Add current network`, the user presses it again (the first read ran before the answer).
+  8. A stuck CoreWLAN read keeps a blocking-pool thread: the driver has at most one read in flight; each `Add current network` press while CoreWLAN is stuck holds one more until it returns.
+  9. The trusted Disconnect is skipped while the menu's `Disconnect` is disabled (click pending, Quit waiting, password prompt open).
+  10. Unverified constants: the Info.plist keys and the Location entitlement are checked by `check-bundle.sh` / plutil, but their effect only by §11 QA on a signed build; the CLAuthorizationStatus raw values 0–4 come from the SDK header.
+  11. A non-empty list with Location `NotDetermined` (permission reset with `tccutil`, or a build with another signature) trusts nothing and shows no note; `+` doesn't ask (the list isn't empty); `Add current network` asks.
+  12. The `String`s `trust::status_text` / `trust::row_text` return (menu status, Settings rows) are plain text; the Agent code that gets them logs neither (T17), but the type does not stop it.
+  13. A failed start read counts as untrusted: with Connect on launch on, on a trusted network, a CoreWLAN read that fails or takes over 2 s at start lets the launch connect run.
+  14. For 10 s after wake (`WAKE_GRACE`) a "no Wi-Fi name" read and a `NetEvent::Lost` keep the pre-sleep verdict; Wi-Fi really off after wake is seen at the read at the grace's end.
+  15. A failed read keeps the previous verdict: leaving a trusted network while reads fail keeps the hold until a read succeeds.
 
 ## 8b. Hostile shapes
 
