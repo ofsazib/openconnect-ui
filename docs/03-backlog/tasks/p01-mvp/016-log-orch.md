@@ -30,6 +30,7 @@ task: 016 · branch: task/016-ocserv-integration-test-target-make-it · security
 | 2026-11-30 10:57 | 2    | orchestrator                                               | `In Progress`                  |          |                         |         | round 3 (human's pick is the brief; closed by a scoped review of the class)                                                                                                                                          |
 | 2026-11-30 10:57 | 2    | orchestrator                                               | merge origin/dev               |          |                         | 7e1da26 | 95 commits (to df68315); Makefile/README/app.md list conflicts unioned; crates/it fails to compile (`ProfileInput` gained `auth`, `dns`, `routing`; its Cargo.lock needs new entries) → in the round-3 brief         |
 | 2026-11-30 11:11 | 2    | task-implementer (Opus, fix full, fresh, approach: change) | green                          | 13m 28s  | 016-log-imp-r3.md       | e0193f1 | G6 Docker-exact join + refuse unless ws before `\` and indented next line; sourced `it-user.env` checked, only the one COPY writes it; crates/it builds on dev (`ProfileInput` auth/routing/dns, lock regenerated)   |
+| 2026-11-30 11:15 | 4    | task-reviewer (Opus, scoped)                               | PASS (scoped)                  | pending  | 016-log-rev-r3.md       | 6e11b48 | closes the escalated G6 class (human option 1) + r2 N1 + post-merge fix → step 6                                                                                                                                     |
 
 ## Decisions
 
@@ -56,6 +57,7 @@ task: 016 · branch: task/016-ocserv-integration-test-target-make-it · security
 - 2026-11-30 10:57 — human decision on the r2 escalation: option 1. Round 3 runs that brief, then a scoped review of the G6 parser-differential class (plus r2 N1); the session was restarted after a login expiry, so the implementer and reviewer are fresh (Opus). `.run-level` rewritten `quick 016`.
 - 2026-11-30 10:57 — task doc §9b: `make help` now 23 targets (dev added `perf`).
 - 2026-11-30 11:11 — round 3 Doc fixes applied to the task doc: limit 19 reworded, §9b 020/025/026 row, Known limits 21–23.
+- 2026-11-30 11:15 — r3 scoped note (implementer listed real docker builds as not run): accept — the reviewer's 7 accepted-shape builds and r2's refused-shape builds cover it.
 
 ## Related logs
 
@@ -70,3 +72,4 @@ task: 016 · branch: task/016-ocserv-integration-test-target-make-it · security
 - [016-log-imp-r2.md](016-log-imp-r2.md)
 - [016-log-rev-r2.md](016-log-rev-r2.md)
 - [016-log-imp-r3.md](016-log-imp-r3.md)
+- [016-log-rev-r3.md](016-log-rev-r3.md)
