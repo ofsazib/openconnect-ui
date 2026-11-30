@@ -8,7 +8,8 @@
 # check-release item 15, except, when it contains no user-writable root (lib.sh WRITABLE_ROOTS),
 # /System/ocui-none and lib.sh system_path strings (under /usr/lib/ or /System/Library/Frameworks/).
 # Strings from openconnect 9.21, p11-kit 0.26.6 and gnutls 3.8.14 (031-log-plan.md, Fix Round 2,
-# probes R2-R4, R8; Fix Round 3, probe P5: runs of table bytes, each between non-printable bytes).
+# probes R2-R4, R8; Fix Round 3, probe P5: runs of table or instruction bytes, each between
+# non-printable bytes).
 openconnect	patch	<brew>/etc/vpnc/vpnc-script	default --script (a program); args::build always passes --script=paths::VPNC_WRAPPER
 openconnect	keep	/dev/null	device
 openconnect	keep	<brew>/Cellar/openconnect/<v>/share/locale	message catalogues (data), read only with a locale set; the Helper sets LC_ALL=C or none (Known limit 15)
@@ -47,7 +48,7 @@ libtomcrypt.1.dylib	keep	/dev/random	device
 libtomcrypt.1.dylib	keep	/dev/urandom	device
 libtommath.1.dylib	keep	/dev/urandom	device
 openconnect	keep	Can't open ~/.stokenrc file	a message printed when libstoken fails; libstoken reads $HOME/.stokenrc only with HOME set, which the Helper's openconnect env never has
-libgmp.10.dylib	keep	~/	table bytes in __TEXT,__const (P5), not a string
+libgmp.10.dylib	keep	~/	table bytes in __TEXT,__const and instruction bytes in __TEXT,__text (P5), not a string
 libgnutls.30.dylib	keep	~/	table bytes in __TEXT,__const (P5), not a string
 libgnutls.30.dylib	keep	~/t	table bytes in __TEXT,__const (P5), not a string
 libgnutls.30.dylib	keep	%%@%~/	table bytes in __TEXT,__const (P5), not a string
@@ -63,3 +64,5 @@ libtomcrypt.1.dylib	keep	/ 	binary bytes in __TEXT,__cstring (P5), not a path
 libtomcrypt.1.dylib	keep	l~/	table bytes in __TEXT,__const (P5), not a string
 libunistring.5.dylib	keep	~/	table bytes in __TEXT,__const (P5), not a string
 libunistring.5.dylib	keep	Y~/	table bytes in __TEXT,__const (P5), not a string
+libgnutls.30.dylib	keep	R~/	instruction bytes in __TEXT,__text (P5), not a string
+libhogweed.7.0.dylib	keep	~/	instruction bytes in __TEXT,__text (P5), not a string

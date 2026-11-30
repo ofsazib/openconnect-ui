@@ -471,9 +471,9 @@ writable_root() {
 		exit 1 }'
 }
 
-# macho_sections <thin Mach-O>: `<file offset> <size> <1 when S_CSTRING_LITERALS, else 0>` per
-# section that holds file bytes: code sections (flags & 0x80000400) and zerofill types (1, 12,
-# 18) are skipped.
+# macho_sections <thin Mach-O>: `<file offset> <size> <kind>` per section that holds file bytes
+# (zerofill types 1, 12, 18 are skipped); kind 2 = code (flags & 0x80000400), 1 =
+# S_CSTRING_LITERALS, 0 = any other.
 macho_sections() {
 	local o z fl t
 	otool -l "$1" 2>/dev/null | awk '
@@ -483,19 +483,21 @@ macho_sections() {
 		s && $1 == "offset" { o = $2 }
 		s && $1 == "flags" { print o, z, $2; s = 0 }' |
 		while read -r o z fl; do
-			if (((fl & 0x80000400) != 0)); then continue; fi
 			t=$((fl & 0xff))
 			case $t in 1 | 12 | 18) continue ;; esac
 			if ((z <= 0 || o <= 0)); then continue; fi
-			if ((t == 2)); then echo "$o $((z)) 1"; else echo "$o $((z)) 0"; fi
+			if (((fl & 0x80000400) != 0)); then
+				echo "$o $((z)) 2"
+			elif ((t == 2)); then echo "$o $((z)) 1"; else echo "$o $((z)) 0"; fi
 		done
 }
 
 # path_strings <thin Mach-O>: `<file offset><TAB><string>` per path string: each section of
 # macho_sections split at every byte outside printable ASCII (0x20-0x7e), so each run is printable;
 # a non-empty run that (a) starts with `/` or `~/` in a cstring section, (b) is
-# `~?(/[A-Za-z0-9._+-]+){2,}/?` in any section, (c) contains PATHS_BREW, or (d) contains a
-# WRITABLE_ROOTS entry in any letter case, anywhere, in any section.
+# `~?(/[A-Za-z0-9._+-]+){2,}/?` in a non-code section, (c) contains PATHS_BREW, or (d) contains a
+# WRITABLE_ROOTS entry in any letter case, anywhere; (c) and (d) apply to every section, code
+# included.
 path_strings() {
 	local f=$1 o z c
 	while read -r o z c; do
@@ -506,7 +508,7 @@ path_strings() {
 				$0 == "" { next }
 				{
 					hit = (cstr == 1 && $0 ~ /^(\/|~\/)/) ||
-						$0 ~ /^~?\/[A-Za-z0-9._+-]+(\/[A-Za-z0-9._+-]+)+\/?$/ ||
+						(cstr != 2 && $0 ~ /^~?\/[A-Za-z0-9._+-]+(\/[A-Za-z0-9._+-]+)+\/?$/) ||
 						(brew != "" && index($0, brew))
 					l = tolower($0)
 					for (i = 1; !hit && i <= n; i++) if (index(l, r[i])) hit = 1

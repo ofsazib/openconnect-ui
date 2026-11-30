@@ -1590,6 +1590,17 @@ fn bundled_paths_rows_and_tokens() {
             "libx.dylib\tkeep\t/System/Library/Frameworks/X.framework/X\twhy\n",
             None,
         ),
+        // A code section is read for writable roots (rule d), not for rule (b) paths.
+        (
+            "__attribute__((section(\"__TEXT,__text\"))) const char p[] = \"/Users/Shared/evil\";\n",
+            "",
+            Some(format!("compiled-in path /Users/Shared/evil {nf}")),
+        ),
+        (
+            "__attribute__((section(\"__TEXT,__text\"))) const char p[] = \"/ocui-test/a/b\";\n",
+            "",
+            None,
+        ),
         // The default arm: a test-defined root-holding string, no row / a keep row.
         (
             "const char *p = \"ocui-test-defined /private/ocui\";\n",
