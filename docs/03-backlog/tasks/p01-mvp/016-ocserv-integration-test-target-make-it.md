@@ -3,7 +3,7 @@ task: 016
 title: [Desktop] ocserv integration test target (make it)
 type: Task
 priority: P1
-status: Blocked
+status: In Progress
 epic: MVP: menu bar, Profiles, Keychain, connect and auto-reconnect
 parent:
 depends_on: [013, 014]
@@ -160,7 +160,7 @@ openconnect path>` (SIGKILL: SIGTERM would log the session off; a step `make it`
 ## 9b. Interactions with merged work
 
 - 000.01's Makefile: adds `it` to the target list; `check` and its heavy-run lock unchanged; `make
-help` lists 22 targets (21 before; no automated count test exists).
+help` lists 23 targets (22 before, with dev's `perf`; no automated count test exists).
 - 000.01's gitleaks allow-list: one path added for `tests/it/`.
 - `deny.toml`: `crates/it` is a separate workspace (root `exclude`); `make security` scans its
   `Cargo.lock`, so its dependencies still pass `make security`.

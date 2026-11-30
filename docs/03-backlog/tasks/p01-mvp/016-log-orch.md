@@ -26,6 +26,9 @@ task: 016 · branch: task/016-ocserv-integration-test-target-make-it · security
 | 2026-11-27 01:17 | 2    | task-implementer (Opus, fix full, fresh, approach: change) | green                          | 18m 05s  | 016-log-imp-r2.md       | 6d4cc5a | G5 closed list + `LC_ALL=C`; G6 refuses gaps/EOF/trailing-ws/non-ASCII in continuations, CMD single word; `sudo -k` in cleanup; extra G6 NBSP bypass and CR crash found and closed                                   |
 | 2026-11-27 01:25 | 4    | task-reviewer (Opus, normal)                               | FAIL                           | 7m 53s   | 016-log-rev-r2.md       |         | F1 G6 bypass, same class as r1-sec F1: continuation join adds a space, Docker glues (`.\` + `/tmp/it-user.env` ran as a program); r1 F1, r1-sec F1, N1 fixed; N1 sourced `it-user.env` unchecked                     |
 | 2026-11-27 01:25 | 5    | orchestrator                                               | `Blocked`                      |          |                         |         | class survived `approach: change` → escalated to the human                                                                                                                                                           |
+| 2026-11-30 10:57 | 5    | human                                                      | option 1                       |          |                         |         | G6 default branch refuses every continuation whose join could differ from Docker's, plus the r2 N1 sourced-file rule                                                                                                 |
+| 2026-11-30 10:57 | 2    | orchestrator                                               | `In Progress`                  |          |                         |         | round 3 (human's pick is the brief; closed by a scoped review of the class)                                                                                                                                          |
+| 2026-11-30 10:57 | 2    | orchestrator                                               | merge origin/dev               |          |                         | 7e1da26 | 95 commits (to df68315); Makefile/README/app.md list conflicts unioned; crates/it fails to compile (`ProfileInput` gained `auth`, `dns`, `routing`; its Cargo.lock needs new entries) → in the round-3 brief         |
 
 ## Decisions
 
@@ -49,6 +52,8 @@ task: 016 · branch: task/016-ocserv-integration-test-target-make-it · security
 - 2026-11-27 01:17 — round 2 approach picks (implementer): G5 closed list of 65 named bytes + `LC_ALL=C`; G6 closed list (gap/EOF/trailing-whitespace/non-printable refused, CMD single-word). Doc fixes row applied: task doc Known limit 8 `sudo -k` sentence.
 - 2026-11-27 01:25 — r2 F1 is the same class (G6 parser differential) as r1-sec F1, which round 2 fixed with `approach: change` → STOP, `Blocked`, escalate with two options: (1) G6's default branch refuses every continuation whose join could differ from Docker's (no whitespace before `\`, or a next line without leading whitespace) plus the r2 N1 sourced-file rule; (2) narrow G6's claim and write the class as a stated limit. Recommended (1): the shipped Dockerfile already uses ` \` + indented next lines, so it refuses nothing the task ships.
 - 2026-11-27 01:25 — `.run-level` deleted (task handed back).
+- 2026-11-30 10:57 — human decision on the r2 escalation: option 1. Round 3 runs that brief, then a scoped review of the G6 parser-differential class (plus r2 N1); the session was restarted after a login expiry, so the implementer and reviewer are fresh (Opus). `.run-level` rewritten `quick 016`.
+- 2026-11-30 10:57 — task doc §9b: `make help` now 23 targets (dev added `perf`).
 
 ## Related logs
 
