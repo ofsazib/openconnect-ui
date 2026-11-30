@@ -28,6 +28,7 @@ task: 031 · branch: task/031-bundle-openconnect-and-its-libraries-in-the-signed
 - 2026-11-30 19:05 — human rescoped 031 (PR #44): take dev's task doc, discard the signature plan, re-plan from the new doc. The earlier pending human decisions (minos option, gnutls licence allow-list) and the SSO-launcher follow-up belonged to the signature plan; the new plan must raise again any that still apply
 - 2026-11-30 19:05 — fresh implementer for the re-plan: the previous one holds the discarded design and passed 150k tokens (214k); a fresh plan reviewer too
 - 2026-11-30 19:05 — plan review trigger (rescoped doc): estimate 5 ≥ 3; also a selection rule (system vs non-system load paths) and a concurrency case (§13: two Connect checks racing)
+- 2026-11-30 20:26 — re-plan implementer duration reported: 80m 54s (timeline row says pending); implementer context 221k > 150k → the build after plan review is a resume per step 2, but a fresh Opus implementer will be used if a full fix round follows
 
 ## Related logs
 
