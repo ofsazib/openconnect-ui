@@ -566,7 +566,7 @@ fn disconnect_on_join() {
     }
 }
 
-/// T36 flow: a join with no Tunnel logs `no_tunnel`; with a click pending, `not_enabled`.
+/// T36 flow: a join with no Tunnel logs `no_tunnel`; with a click pending, `click_pending`.
 #[test]
 fn disconnect_skip_reasons() {
     let logs = ocui_test_support::capture_logs();
@@ -607,7 +607,7 @@ fn disconnect_skip_reasons() {
     h.wifi_changed();
     h.pump_trust(true);
     assert!(
-        logs.text().contains("reason=\"not_enabled\""),
+        logs.text().contains("reason=\"click_pending\""),
         "{}",
         logs.text()
     );
@@ -615,10 +615,12 @@ fn disconnect_skip_reasons() {
     h.shutdown();
 }
 
-/// T41 (F1): after a wake, a "no Wi-Fi name" read within the grace keeps the verdict: no
-/// Disconnect.
+/// T41 (F1, r2 F2): after a wake, a "no Wi-Fi name" read within the grace keeps the verdict:
+/// no untrusted report, no Disconnect; the verdict is still trusted (a drop then shows the
+/// trusted status and starts no reconnect).
 #[test]
 fn wake_grace_keeps_verdict() {
+    let logs = ocui_test_support::capture_logs();
     let fake = FakeHelper::start(Some(connected()));
     let wifi = authorized_home();
     let mut h = harness(
@@ -639,6 +641,14 @@ fn wake_grace_keeps_verdict() {
     h.drain_quiet();
     assert!(fake.of_kind("Disconnect").is_empty());
     assert!(wifi.calls() >= 3, "{}", wifi.calls());
+    assert!(logs.text().contains("wifi_read_ignored"), "{}", logs.text());
+    assert!(!logs.text().contains("trusted=false"), "{}", logs.text());
+    fake.publish(&Reply::StateChanged { state: dropped(W) });
+    h.pump_state(&dropped(W));
+    h.clock.advance(Duration::from_secs(5));
+    h.drain_quiet();
+    assert_eq!(h.status(), STATUS);
+    assert_eq!(connects(&fake), 0);
     h.shutdown();
 }
 
@@ -806,4 +816,161 @@ fn trust_debounce() {
     h.drain_quiet();
     assert_eq!(wifi.calls(), start + 1);
     h.shutdown();
+}
+
+/// The path sample of a network up on `en0`.
+fn path_up() -> PathSample {
+    PathSample::from_globals(Some(("en0", Some("192.168.1.1"))), None)
+}
+
+/// T16 (r2 F2): with a Tunnel up on the trusted network, `NetEvent::Lost` (no OS read) then
+/// `Back` on the same network is a join: with `disconnect_on_trusted` on the fake Helper gets
+/// one `Disconnect`; off, no `Disconnect` and no `Connect`. Only the network monitor moves.
+#[test]
+fn lost_back_join() {
+    for flag in [true, false] {
+        let fake = FakeHelper::start(Some(connected()));
+        let wifi = authorized_home();
+        let mut h = harness(
+            fake.path(),
+            trusted(&[HOME], flag, false),
+            wifi.clone(),
+            store(),
+        );
+        h.pump_state(&connected());
+        h.monitor.emit(SystemEvent::Path(path_up()));
+        h.drain_quiet();
+        h.clock.advance(Duration::from_secs(3));
+        h.drain_quiet();
+        // Lost: no read; the verdict goes to "no Wi-Fi name".
+        let reads = wifi.calls();
+        wifi.set(LocationAuth::Authorized, None);
+        h.monitor
+            .emit(SystemEvent::Path(PathSample::from_globals(None, None)));
+        h.drain_quiet();
+        h.clock.advance(Duration::from_secs(3));
+        h.pump_trust(false);
+        h.drain_quiet();
+        assert_eq!(wifi.calls(), reads, "Lost reads nothing");
+        // Back on the trusted network: a read first, then the join.
+        wifi.set(LocationAuth::Authorized, Some(HOME));
+        h.monitor.emit(SystemEvent::Path(path_up()));
+        h.drain_quiet();
+        h.clock.advance(Duration::from_secs(3));
+        h.pump_trust(true);
+        h.drain_quiet();
+        assert_eq!(wifi.calls(), reads + 1, "Back reads once");
+        let want = usize::from(flag);
+        assert_eq!(fake.of_kind("Disconnect").len(), want, "flag {flag}");
+        assert_eq!(connects(&fake), 0, "flag {flag}");
+        h.shutdown();
+    }
+}
+
+/// T16 (r2 F2): A → a read that times out → A is no join: the failed read keeps the verdict
+/// and the baseline, so `disconnect_on_trusted` sends no `Disconnect`.
+#[test]
+fn read_timeout_is_no_join() {
+    let logs = ocui_test_support::capture_logs();
+    let fake = FakeHelper::start(Some(connected()));
+    let wifi = authorized_home();
+    let mut h = harness_timeout(
+        fake.path(),
+        trusted(&[HOME], true, false),
+        wifi.clone(),
+        store(),
+        Duration::from_millis(200),
+    );
+    h.pump_state(&connected());
+    h.drain_quiet();
+    wifi.set_gate(false);
+    h.wifi_changed();
+    h.drain_quiet();
+    assert!(logs.text().contains("kind=\"timeout\""), "{}", logs.text());
+    // The stuck read ends; the next event reads A again.
+    wifi.set_gate(true);
+    h.drain_quiet();
+    let reads = wifi.calls();
+    h.wifi_changed();
+    h.drain_quiet();
+    assert_eq!(wifi.calls(), reads + 1);
+    assert!(fake.of_kind("Disconnect").is_empty());
+    assert!(
+        !logs.text().contains("trusted_disconnect"),
+        "{}",
+        logs.text()
+    );
+    h.shutdown();
+}
+
+/// The Tunnel states a reconnect attempt's `Connect` can lead to before the join.
+fn attempt_states() -> [TunnelState; 3] {
+    [
+        TunnelState::Connecting { profile_id: id() },
+        TunnelState::AwaitingOtp { profile_id: id() },
+        connected(),
+    ]
+}
+
+/// T36 flow (r2 F1, the review's probe): a reconnect attempt sent its `Connect`; the Tunnel is
+/// `Connecting` / `AwaitingOtp` / `Connected`; joining a trusted network with
+/// `disconnect_on_trusted` on ends it (one `Disconnect`, `trusted_disconnect` logged, no skip
+/// line); with the flag off no `Disconnect` is sent (Known limit 4). No second `Connect`.
+#[test]
+fn join_during_reconnect_attempt() {
+    for flag in [true, false] {
+        for state in attempt_states() {
+            let logs = ocui_test_support::capture_logs();
+            let fake = FakeHelper::start(Some(connected()));
+            let wifi = FakeWifi::new(LocationAuth::Authorized, Some("Cafe"));
+            let mut h = harness(
+                fake.path(),
+                trusted(&[HOME], flag, false),
+                wifi.clone(),
+                store(),
+            );
+            h.pump_state(&connected());
+            h.drain_quiet();
+            fake.script(fake_helper::Script::Reply(Reply::Connecting {
+                profile_id: id(),
+            }));
+            fake.publish(&Reply::StateChanged { state: dropped(W) });
+            h.pump_state(&dropped(W));
+            h.drain_quiet();
+            for _ in 0..30 {
+                if connects(&fake) > 0 {
+                    break;
+                }
+                h.clock.advance(Duration::from_secs(2));
+                h.drain_quiet();
+            }
+            assert_eq!(connects(&fake), 1, "the attempt's Connect");
+            fake.publish(&Reply::StateChanged {
+                state: state.clone(),
+            });
+            h.pump_state(&state);
+            h.drain_quiet();
+            wifi.set(LocationAuth::Authorized, Some(HOME));
+            h.wifi_changed();
+            h.pump_trust(true);
+            h.drain_quiet();
+            let text = logs.text();
+            if flag {
+                assert_eq!(fake.of_kind("Disconnect").len(), 1, "{state:?}");
+                assert!(
+                    text.contains("event=\"trusted_disconnect\""),
+                    "{state:?} {text}"
+                );
+                assert!(
+                    !text.contains("trusted_disconnect_skipped"),
+                    "{state:?} {text}"
+                );
+            } else {
+                assert!(fake.of_kind("Disconnect").is_empty(), "{state:?}");
+            }
+            assert_eq!(connects(&fake), 1, "no second Connect {state:?}");
+            assert!(!text.contains(HOME), "{text}");
+            h.shutdown();
+        }
+    }
 }

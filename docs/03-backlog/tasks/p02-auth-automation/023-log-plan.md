@@ -207,7 +207,7 @@ N/A — no outbound network call or job; the only outbound command is 009's exis
 9. (new) The trusted Disconnect is skipped while the menu's `Disconnect` is disabled (click pending, Quit waiting, password prompt open).
 10. (new) Unverified constants: the Info.plist keys (D9) and the entitlement (D10) are checked by `check-bundle.sh` / plutil, but their effect only by §11 QA on a signed build; the CLAuthorizationStatus raw values 0–4 come from the SDK header.
 11. (new) A non-empty list with Location `NotDetermined` (permission reset with `tccutil`, or a build with another signature) trusts nothing and shows no note; `+` doesn't ask (the list isn't empty); `Add current network` asks.
-12. (new, F3) The `String`s `trust::status_text` / `trust::row_text` return (menu status, Settings rows) are plain text; the Agent code that gets them logs neither (T17), but the type does not stop it.
+12. (new, F3; r2 sec N3) The `String`s `trust::status_text` / `trust::row_text` return (menu status, Settings rows) and the file text `settings::encode` returns (public; its only caller is `SettingsStore::save`) are plain text; the Agent code that gets them logs neither (T17), but the type does not stop it.
 13. (new, F4) A failed start read counts as untrusted: with Connect on launch on, on a trusted network, a CoreWLAN read that fails or takes over 2 s at start lets the launch connect run.
 14. (new, F1) For 10 s after wake (`WAKE_GRACE`) a "no Wi-Fi name" read and a `NetEvent::Lost` keep the pre-sleep verdict; Wi-Fi really off after wake is seen at the read at the grace's end.
 15. (new, F1) A failed read keeps the previous verdict: leaving a trusted network while reads fail keeps the hold until a read succeeds.
@@ -482,3 +482,90 @@ KL12–KL15 are in _Known limits_ above and in DF13.
 | 7 Doc fixes           | pass (r1 fix)                 | DF2, DF11 (a–j, line-checked with `grep -n` at e91f344) and DF14 now carry exact text (PF6); task-doc sites §2, AC7, §9b, §13 and DF8/DF9 applied by the orchestrator (b3ed992); `grep -n "NSLocationUsageDescription\|Info.plist key" docs/03-backlog/tasks/p02-auth-automation/023-*.md` → no stale one-key site left in the task doc; `grep -rn "on_policy\|as_str()" crates/core/src/launch.rs` → the launch docs row (DF11 e)                     |
 | 8 Outbound order      | N/A — no outbound call or job | the only command is 009's existing `Disconnect`                                                                                                                                                                                                                                                                                                                                                                                                        |
 | 9 Stale text          | pass                          | D10 reads "Plan review r1: accepted."; D2/D3/G4/G6 and the rewritten T-rows point to the Plan fix; no "open decision"                                                                                                                                                                                                                                                                                                                                  |
+
+## Fix Round 2
+
+Inputs: `023-log-rev-r1.md` (FAIL: F1, F2), `023-log-rev-r1-sec.md` (PASS; N3, N4). Orchestrator: F1 fixed, not documented; F2 built as the plan claims; N3 and N4 applied.
+
+### FR2-1 — F1: the trusted Disconnect ends a Tunnel a reconnect attempt started
+
+Rule broken: the trusted Disconnect was gated on the active Profile's menu item, whose meaning changes with the Reconnect policy's view (`Cancel reconnect <name>`). While trusted the policy is `Idle` (clamp, T12), so a view that names the active Profile at a join is always the stale view of the attempt that started the Tunnel (the driver sends `TrustedNetwork` before the turn's `Reconnect`).
+
+Change (safe by construction; one rule shared with the view):
+
+| file | change |
+| --- | --- |
+| `crates/core/src/ui_model/mod.rs` | new `pub enum TrustedSkip { NoTunnel, LinkDown, QuitWaiting, ClickPending, PromptOpen, TrustBusy }` with `kind()` (`no_tunnel`, `link_down`, `quit_waiting`, `click_pending`, `prompt_open`, `trust_busy`); new `pub const fn frozen_by(&self) -> Option<TrustedSkip>` (closed order: link `Starting`/`Down`, Quit waits, click pending, prompt open, trust flow open); `view()` disables the Profile items and `Disconnect` by `frozen_by().is_some()` (was the same five conditions inline) |
+| same | `on_trusted_disconnect(&mut self) -> Result<(ProfileId, ClickId), TrustedSkip>`: no active Tunnel → `Err(NoTunnel)`; `frozen_by()` → `Err(reason)`; else records `Pending::Disconnect(a)`, clears the user attempt and the save note (what the item's click does) and returns `(a, click)`. The reconnect view is not read. |
+| `crates/agent/src/ui/controller.rs` | `on_trusted`: `Ok((p, click))` → `trusted_disconnect` log + `Effect::Disconnect(p, click)` (the menu's Disconnect path: keeper `UserDisconnect`, cookie delete, `Disconnect`); `Err(skip)` → `trusted_disconnect_skipped reason=skip.kind()`. The old `not_enabled` tag is gone. |
+
+The default branch refuses: `on_trusted_disconnect` returns `Ok` only after both refusals pass; `frozen_by` has an `else { None }` only after the five named conditions, and every `TrustedSkip` variant is matched in `kind()` with no `_`.
+
+Sibling table (the review's class: "trusted Disconnect gated on a menu item whose meaning changes with the Reconnect policy view"), now parametrized tests:
+
+| shape (Tunnel state × reconnect view) | before | after | test |
+| --- | --- | --- | --- |
+| Connecting / AwaitingOtp / Connected × none | `Disconnect` | `Disconnect` | T36 `disconnect_with_reconnect_view`, `disconnect_parity` |
+| Connecting / AwaitingOtp / Connected × Waiting / Offline / Attempting (own Profile) | none | `Disconnect`, pending `Disconnect(p)` → `Stopping(p)` on its `DisconnectDone`; a second join → `ClickPending` | T36 `disconnect_with_reconnect_view` |
+| Disconnecting × any view | none with a view | `Disconnect` (as the item's click with no view) | T36 `disconnect_parity` |
+| Idle / Exited / Suspended × any view | none | `NoTunnel` | T36 `disconnect_skip_reasons` |
+| unknown Profile Connecting × its own Attempting (`Disconnect` item) | none | `Disconnect` | T36 `disconnect_with_reconnect_view` |
+| Connected × another Profile's Attempting (item disabled) | none | `Disconnect` | T36 `disconnect_with_reconnect_view` |
+| each busy shape (click pending, prompt open, Quit waiting, trust flow) × every view | none | its own `TrustedSkip`, pending unchanged | T36 `disconnect_skip_reasons` |
+| Starting / Down | none | `NoTunnel` (`frozen_by` = `LinkDown`) | T36 `disconnect_skip_reasons` |
+| flow: attempt `Connect` sent → Connecting / AwaitingOtp / Connected → join HOME, flag on | 0 `Disconnect` (Connecting) | 1 `Disconnect`, `trusted_disconnect`, no skip line, 1 `Connect` | `trusted_flow::join_during_reconnect_attempt` |
+| same, flag off | 0 | 0 `Disconnect` (KL4) | same |
+
+Other Disconnect sources checked (`grep -n "Effect::Disconnect\|on_quit_answer\|CancelOtp" crates/core/src/ui_model/mod.rs`): Quit (`on_quit_answer`) and OTP cancel do not read the reconnect view; the menu click's `Cancel reconnect` is the item's meaning for a user click (kept). Connect-direction paths that read the view (`on_launch_connect`, `begin_prompt_connect`, the trust flow's `TrustEffect::Connect`) gate on it on purpose (no Connect while the policy runs) and are not in the class.
+
+### FR2-2 — F2: the T16 / T41 flow rows built as claimed
+
+| row | test (`crates/agent/tests/trusted_flow.rs`) | red / green |
+| --- | --- | --- |
+| T16 Lost → Back | `lost_back_join` (flag on / off) | Connected on HOME, `Path(up)` settles; `Path(from_globals(None, None))` → after 3 s an untrusted report and no Wi-Fi read; `Path(up)` on HOME → one read, trusted report; flag on: 1 `Disconnect`, 0 `Connect`; off: 0 / 0. Red: `NetEvent::Lost => None` or `Back => None` in the driver fails it (mutation run) |
+| T16 A → timeout → A | `read_timeout_is_no_join` | flag on, read gated → `kind="timeout"`; gate open, next event reads HOME (one more call) → 0 `Disconnect`, no `trusted_disconnect` line. Red: `on_read_failed` resetting the baseline to "no name" fails it |
+| T41 status trusted | `wake_grace_keeps_verdict` (extended) | after the grace sequence: `wifi_read_ignored` logged, no `trusted=false`; then a drop → status `On trusted network — PlantedHomeNet-7f3a`, 0 `Connect`. Red: removing the grace check in `on_reading` fails it. (The status line shows the Tunnel while it is up, so the trusted status is asserted after the drop.) |
+
+### FR2-3 — security notes
+
+| note | change |
+| --- | --- |
+| N4 | `// SAFETY:` line on each `unsafe impl` inside `define_class!` in `crates/agent/src/platform/wifi.rs` (two `NSObjectProtocol`, `CWEventDelegate`, `CLLocationManagerDelegate`: selector and signature named) |
+| N3 | KL12 above names `settings::encode` |
+
+### Test Table (fix round 2 rows)
+
+| source | test | status |
+| --- | --- | --- |
+| F1 sibling table (core) | `ui_model::trusted_tests::{disconnect_parity, disconnect_with_reconnect_view, disconnect_skip_reasons}` | pass (r2) |
+| F1 probe (needs permanent test) | `trusted_flow::join_during_reconnect_attempt` | pass (r2) |
+| F1 skip log reason | `trusted_flow::disconnect_skip_reasons` (`click_pending`), `ui_model::trusted_tests::disconnect_skip_reasons` (tags) | pass (r2) |
+| F2 T16 Lost → Back (needs permanent test) | `trusted_flow::lost_back_join` | pass (r2) |
+| F2 T16 A → timeout → A | `trusted_flow::read_timeout_is_no_join` | pass (r2) |
+| F2 T41 status trusted | `trusted_flow::wake_grace_keeps_verdict` | pass (r2) |
+| N4 | N/A — comments only; build + clippy | pass (r2) |
+
+### Doc fixes (round 2)
+
+| file:line | old | new |
+| --- | --- | --- |
+| `docs/03-backlog/tasks/p02-auth-automation/023-trusted-networks-by-wi-fi-name.md:107` (KL9; orchestrator applies) | "9. The trusted Disconnect is skipped while the menu's `Disconnect` is disabled (click pending, Quit waiting, password prompt open)." | "9. The trusted Disconnect is skipped while a click is pending, a Quit waits, or the password prompt or the trust flow is open (logged `trusted_disconnect_skipped` with that reason); a Tunnel a reconnect attempt started is ended like any other." |
+| same `:110` (KL12; orchestrator applies) | "12. The `String`s `trust::status_text` / `trust::row_text` return (menu status, Settings rows) are plain text; the Agent code that gets them logs neither (T17), but the type does not stop it." | "12. The `String`s `trust::status_text` / `trust::row_text` return (menu status, Settings rows) and the file text `settings::encode` returns (public; its only caller is `SettingsStore::save`) are plain text; the Agent code that gets them logs neither (T17), but the type does not stop it." |
+| `crates/core/src/ui_model/mod.rs` module docs, `on_trusted_disconnect` docs | "the click of the menu item that disconnects the active Tunnel …: its `Disconnect`, or no effect" | the menu's `Disconnect` of the active Tunnel whatever the Reconnect policy's view, or a `TrustedSkip` reason (done in code) |
+| `crates/agent/src/ui/controller.rs` module docs | "`reason` `no_tunnel` / `not_enabled`" | "`reason` = the `TrustedSkip` kind (six tags)" (done in code) |
+
+KL4 still holds as written (the Tunnel is ended when the join rule and the flag say so) and is now true for an attempt's Tunnel; no change.
+
+### Self-review (round 2)
+
+| item | result | evidence |
+| --- | --- | --- |
+| 1 Guards and refusals | pass | `on_trusted_disconnect`: two refusals, closed `TrustedSkip`; tests per variant |
+| 2 Kinds | pass | `TrustedSkip` 6 variants, `kind()` exhaustive; view kinds none / Waiting / Offline / Attempting (Suspended / GaveUp never name a reconnecting Profile: `reconnecting()` maps them to none) |
+| 3 Locks | N/A — no lock | |
+| 4 Tests | pass | table above; mutations M1–M5 fail the new tests |
+| 5 Known limits | pass | KL9, KL12 rewritten (Doc fixes); no new limit |
+| 6 Siblings | pass | `grep -n "self.on_click(\|reconnecting()\|self.reconnect\b" crates/core/src/ui_model/mod.rs`, `grep -rn "model.on_click(\|on_launch_connect(\|begin_prompt_connect(" crates/agent/src`: Connect-direction only; Disconnect sources Quit / OTP cancel do not read the view |
+| 7 Doc fixes | pass | `grep -rn -i "trusted disconnect\|trusted_disconnect\|not_enabled" docs crates`: task doc KL9, controller and ui_model docs, flow test; all rows above |
+| 8 Outbound order | N/A — the only command is the existing `Disconnect` | |
+| 9 Stale text | pass | `not_enabled` removed from code and tests |

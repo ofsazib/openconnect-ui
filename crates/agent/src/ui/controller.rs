@@ -92,8 +92,10 @@
 //! Task 023: each `UiMsg::TrustedNetwork` report sets the menu's trusted network
 //! (`UiModel::set_trusted`), goes to the [`LaunchRule`] (`on_trust`), gives the open Settings
 //! window the Location authorization and, when it says `disconnect`, runs
-//! `UiModel::on_trusted_disconnect` (the menu's `Disconnect`), logged `trusted_disconnect` with
-//! the Profile id, or `trusted_disconnect_skipped` with `reason` `no_tunnel` / `not_enabled`.
+//! `UiModel::on_trusted_disconnect` (the menu's `Disconnect` of the active Tunnel, whatever the
+//! Reconnect policy's view), logged `trusted_disconnect` with the Profile id, or
+//! `trusted_disconnect_skipped` with `reason` = the `TrustedSkip` kind (`no_tunnel`,
+//! `link_down`, `quit_waiting`, `click_pending`, `prompt_open`, `trust_busy`).
 //! Each `AppSettingsDone` whose trusted list or `disconnect_on_trusted` changed goes to the
 //! driver as `TrustSettings`. The Settings effects `RequestLocation` and `OpenPrivacySettings`
 //! call [`LocationAccess`] on the main thread; `ReadCurrentSsid` runs `WifiInfo::read` on the
@@ -595,22 +597,15 @@ impl Controller {
             None => Vec::new(),
         };
         if report.disconnect {
-            let fx = self.model.on_trusted_disconnect(now);
-            let ended = fx.iter().find_map(|e| match e {
-                Effect::Disconnect(p, _) => Some(*p),
-                _ => None,
-            });
-            if let Some(p) = ended {
-                tracing::info!(event = "trusted_disconnect", profile_id = %p);
-            } else {
-                let reason = if self.model.active_profile().is_some() {
-                    "not_enabled"
-                } else {
-                    "no_tunnel"
-                };
-                tracing::info!(event = "trusted_disconnect_skipped", reason);
+            match self.model.on_trusted_disconnect() {
+                Ok((p, click)) => {
+                    tracing::info!(event = "trusted_disconnect", profile_id = %p);
+                    effects.push(Effect::Disconnect(p, click));
+                }
+                Err(skip) => {
+                    tracing::info!(event = "trusted_disconnect_skipped", reason = skip.kind());
+                }
             }
-            effects.extend(fx);
         }
         effects
     }

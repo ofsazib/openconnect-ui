@@ -96,8 +96,11 @@ define_class!(
     #[ivars = Ivars]
     struct WifiDelegate;
 
+    // SAFETY: `NSObjectProtocol` adds no method here; `NSObject` already implements it.
     unsafe impl NSObjectProtocol for WifiDelegate {}
 
+    // SAFETY: the one method's selector and signature match `CWEventDelegate`'s
+    // `- (void)ssidDidChangeForWiFiInterfaceWithName:(NSString *)interfaceName`.
     unsafe impl CWEventDelegate for WifiDelegate {
         #[unsafe(method(ssidDidChangeForWiFiInterfaceWithName:))]
         fn ssid_did_change(&self, _name: &NSString) {
@@ -113,8 +116,11 @@ define_class!(
     #[ivars = Ivars]
     struct LocationDelegate;
 
+    // SAFETY: `NSObjectProtocol` adds no method here; `NSObject` already implements it.
     unsafe impl NSObjectProtocol for LocationDelegate {}
 
+    // SAFETY: the one method's selector and signature match `CLLocationManagerDelegate`'s
+    // `- (void)locationManagerDidChangeAuthorization:(CLLocationManager *)manager`.
     unsafe impl CLLocationManagerDelegate for LocationDelegate {
         #[unsafe(method(locationManagerDidChangeAuthorization:))]
         fn did_change_authorization(&self, _manager: &CLLocationManager) {

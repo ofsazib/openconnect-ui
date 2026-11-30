@@ -86,8 +86,9 @@
 //! only while the link is `Up` with `Idle`, `Exited` or `Suspended`, the Reconnect policy's view
 //! is none or `GaveUp`, and the item is enabled (no click pending, no Quit wait, no password
 //! prompt open); in every other case it returns no effect. [`UiModel::on_trusted_disconnect`]
-//! (task 023) is the click of the menu item that disconnects the active Tunnel (`Disconnect
-//! <name>`, or `Disconnect` for an unknown Profile): its `Disconnect`, or no effect.
+//! (task 023) is the menu's `Disconnect` of the active Tunnel, taken whatever the Reconnect
+//! policy's view (a Tunnel a reconnect attempt started is ended too), or a [`TrustedSkip`]
+//! reason: no active Tunnel, or the reason the Profile items are disabled.
 //!
 //! The SSO sign-in (task 020). [`UiModel::on_sign_in_started`] marks the pending `Connect(p)`
 //! of that click id as signing in (any other click id, or no pending `Connect`, changes
@@ -321,6 +322,40 @@ fn is_fresh(what: Pending, state: &TunnelState) -> bool {
     }
 }
 
+/// Why the trusted Disconnect (task 023) did nothing, or why the Profile items are disabled
+/// ([`UiModel::frozen_by`]): a closed list, logged by its [`TrustedSkip::kind`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TrustedSkip {
+    /// No Tunnel is connecting, connected or disconnecting.
+    NoTunnel,
+    /// The link to the Helper is `Starting` or `Down`.
+    LinkDown,
+    /// `Disconnect and Quit` waits for its Disconnect.
+    QuitWaiting,
+    /// A menu click is in flight.
+    ClickPending,
+    /// The password prompt is open (task 012).
+    PromptOpen,
+    /// The trust flow is open (task 013).
+    TrustBusy,
+}
+
+impl TrustedSkip {
+    /// The log tag: `no_tunnel`, `link_down`, `quit_waiting`, `click_pending`, `prompt_open`,
+    /// `trust_busy`.
+    #[must_use]
+    pub const fn kind(self) -> &'static str {
+        match self {
+            Self::NoTunnel => "no_tunnel",
+            Self::LinkDown => "link_down",
+            Self::QuitWaiting => "quit_waiting",
+            Self::ClickPending => "click_pending",
+            Self::PromptOpen => "prompt_open",
+            Self::TrustBusy => "trust_busy",
+        }
+    }
+}
+
 /// What the caller does after a message (closed list).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Effect {
@@ -455,23 +490,47 @@ impl UiModel {
         self.trusted = trusted;
     }
 
-    /// The trusted Disconnect (task 023): the click of the menu item that disconnects the
-    /// active Tunnel — its Profile's `Disconnect <name>` item, or the `Disconnect` item for an
-    /// unknown Profile — when that click gives `Disconnect`; no effect otherwise (no active
-    /// Tunnel, the item disabled, or the item reads `Cancel reconnect`).
-    pub fn on_trusted_disconnect(&mut self, now: Instant) -> Vec<Effect> {
-        let Some(a) = self.active_profile() else {
-            return Vec::new();
-        };
-        let item = if self.name(a).is_some() {
-            MenuId::Profile(a)
-        } else {
-            MenuId::Disconnect
-        };
-        if self.reconnecting().is_some_and(|(r, _)| r == a) {
-            return Vec::new();
+    /// The trusted Disconnect (task 023): the menu's `Disconnect` of the active Tunnel
+    /// (`Connecting`, `AwaitingOtp`, `Connected` or `Disconnecting`), recorded as a pending
+    /// click like the item's own click; the caller sends `Effect::Disconnect` with the returned
+    /// id. The Reconnect policy's view is not checked: while trusted the policy is `Idle`, so a
+    /// view that names the active Profile is the stale view of the attempt that started this
+    /// Tunnel, and that Tunnel is ended too. Refused, by this closed order, with
+    /// [`TrustedSkip`]: no active Tunnel → `NoTunnel`; else the first reason
+    /// [`UiModel::frozen_by`] gives (the same rule that disables the Profile items).
+    ///
+    /// # Errors
+    ///
+    /// The [`TrustedSkip`] reason when nothing is disconnected.
+    pub fn on_trusted_disconnect(&mut self) -> Result<(ProfileId, ClickId), TrustedSkip> {
+        let a = self.active_profile().ok_or(TrustedSkip::NoTunnel)?;
+        if let Some(why) = self.frozen_by() {
+            return Err(why);
         }
-        self.on_click(item, now)
+        let click = self.start_click(Pending::Disconnect(a));
+        self.attempt = None;
+        self.note = None;
+        Ok((a, click))
+    }
+
+    /// Why the Profile items and `Disconnect` are disabled, by this closed order: the link is
+    /// `Starting` or `Down`, a Quit waits, a click is pending, the password prompt is open, the
+    /// trust flow is open; `None` when none holds. [`UiModel::view`] disables by it.
+    #[must_use]
+    pub const fn frozen_by(&self) -> Option<TrustedSkip> {
+        if matches!(self.link, Link::Starting | Link::Down) {
+            Some(TrustedSkip::LinkDown)
+        } else if self.quitting.is_some() {
+            Some(TrustedSkip::QuitWaiting)
+        } else if self.pending.is_some() {
+            Some(TrustedSkip::ClickPending)
+        } else if self.prompt_open.is_some() {
+            Some(TrustedSkip::PromptOpen)
+        } else if self.trust_busy {
+            Some(TrustedSkip::TrustBusy)
+        } else {
+            None
+        }
     }
 
     /// Sets the Default Profile the items mark with `★` (task 022).
@@ -1233,11 +1292,7 @@ impl UiModel {
         }
         items.push(ItemSpec::Separator);
         let active = self.active();
-        let frozen = matches!(self.link, Link::Starting | Link::Down)
-            || self.pending.is_some()
-            || self.quitting.is_some()
-            || self.trust_busy
-            || self.prompt_open.is_some();
+        let frozen = self.frozen_by().is_some();
         if self.profiles.is_empty() {
             let label = if self.unreadable {
                 PROFILES_UNREADABLE
