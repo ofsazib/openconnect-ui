@@ -22,8 +22,9 @@ created: 2026-11-25
 
 Close the gap every earlier Helper task left open ("UID-only until P3"): in release builds, the
 Helper serves a connection only if the process its audit token names at accept is our own signed
-Agent or CLI, checked on every connection before anything is read, and handles each frame only
-while that token is unchanged (Known limit 10 names what this does not cover).
+Agent or CLI, checked on every connection before anything is read; after that check it cannot tell
+which client-side process sends or reads a frame (Known limit 10), which follow-up 030.01 must fix
+before any release with a team id.
 
 ## 2. Scope
 
@@ -122,22 +123,29 @@ while that token is unchanged (Known limit 10 names what this does not cover).
      `sockopt::LocalPeerPid`, caught in imports and type positions only, not a fully qualified
      value use); a pid or path lookup through another crate's API is not linted (a new
      dependency is reviewed); raw FFI needs `unsafe`, which the Helper forbids.
-  10. The peer's audit token names the socket's last user, looked up by pid when the Helper
-      reads it, not the process that connected or wrote the bytes. The Helper reads it at
-      accept, before the wait for a check permit (T41), and again before each frame it handles
-      and each event it writes; another token → `PeerRejected`, the connection closes (T42,
-      T45–T47). Still open: (a) a peer that execs an allowed binary after connecting but before
-      the accept-time read is checked as that binary, and the frames it queued before the exec
-      are served (review r1: 4/60 under load, 0/40 on an idle host); (b) a frame another holder
-      of the socket writes is refused only if that holder is still the socket's last user when
-      the Helper reads the token after the frame: the checked process using the socket in
-      between hides it; (c) a holder that only reads can read what the Helper writes after its
-      last token read (a reply to the checked process's frame, or the one event that read let
-      through); (d) a dev build reads no token. Follow-up task 030.01 (the Helper speaks first,
-      with a nonce, after the check and refuses bytes sent before it; ADR) closes (a) and must
-      land before the first release with a team id; (b) and (c) need the checked process (by
-      then the allowed binary) to use the socket in step with the holder, and 030.01 does not
-      change them.
+  10. After the accept-time check the Helper cannot tell which process on the client side sends
+      or reads a frame: the audit token names the socket's last user, looked up by pid when the
+      Helper reads it, not the process that connected, wrote the bytes or reads the replies. The
+      Helper reads it at accept, before the wait for a check permit (T41), and again before each
+      frame it handles and before each subscriber write (all through one function,
+      `subscriber::Writer::write`); another token → `PeerRejected`, the connection closes (T42,
+      T45–T47). That catches only a holder of the socket that uses a write/send-family or recv-
+      family call on it. Still open: (a) a peer that execs an allowed binary after connecting
+      but before the accept-time read is checked as that binary, and the frames it queued before
+      the exec are served (a queued `Subscribe` then streams every event, Session cookies
+      included, to any holder of the socket) (review r1: 4/60 under load, 0/40 on an idle host);
+      (b) a holder that writes with `sendfile(2)` never becomes the socket's last user, so its
+      frames pass every re-read at any time after the check, with nothing done by the checked
+      process (T48); a frame another holder writes with `write`/`send` is also missed when the
+      checked process uses the socket between that frame and the Helper's token read; (c) a
+      holder that only reads, waiting with `select`/`poll` (which do not make it the socket's
+      last user), reads everything the Helper wrote since its last use of the socket in one
+      read, every reply and event (Session cookies included) up to the first token read after
+      that read (T49); (d) a dev build reads no token. (b) and (c) need a socket whose accept-
+      time check passed: (a), Known limit 3, or a checked process that shares its socket.
+      Follow-up task 030.01 (a redesign: the peer's identity is not taken from the socket's last
+      user; the Helper speaks first with a nonce; the `sendfile` writer and the `select`/`poll`
+      reader shapes are in its scope; ADR) must land before any release with a team id.
 
 ## 8b. Hostile shapes
 
