@@ -473,18 +473,18 @@ Mode fix, size full, approach change. Inputs: `031-log-rev-r3.md` (F1; F2 wordin
 
 | source | test | status |
 | - | - | - |
-| r3 F1 (needs permanent test, review probe) | T74 `c_rows`: cstring `module: /.vol/16777233/130372979`, `__TEXT,__const` `x=/.vol/1/2`, `__TEXT,__text` `/.vol/1/2` → each exit 1 `compiled-in path <run> is not in bundled-paths.txt`; T72 rows (bundle step) for the cstring and const shapes → exit 1, no `--out`; T82 row (check-release) const `x=/.vol/1/2` → exit 1 | planned |
-| default branch | T74 rows: `/ocui-test-defined-r4/x`, `a/ocui-test-defined-r4` (relative word, `/` mid-run), `x=/ocui-test-defined-r4` → exit 1 | planned |
-| sealed exemption is whole-run | T74 rows: `/usr/lib/libz.1.dylib`, `/System/ocui-none` → 0; `module: /usr/lib/libz.1.dylib`, `/System/ocui-none/x`, `/USR/LIB/libz.1.dylib` → 1 | planned |
-| any section, any case | T74 rows: `__TEXT,__text` `/ocui-test/a/b` → now 1 (was 0, round 3); `/TMP/x`, `/.NOFOLLOW/x`, `/.resolve/1/2` → 1; T72 row `/ocui1` in a const array → now 1 (was 0, KL18 round 3) | planned |
-| non-printable split | T74 row `\x01/.vol/1/2` (const) → 1 naming `/.vol/1/2` | planned |
-| rows file | T84 `bundled_paths_rows_are_justified`: every row has 4 fields, a closed kind, a non-empty reason; every `P6` row's string meets the P6 claim on this Mac | planned |
-| shipped tree still passes | T83 `make release-adhoc` → `check-release: ok`; T71 rerun | planned |
-| round-2/3 rows | T72, T74, T82, T60b, T61 unchanged rows | planned |
+| r3 F1 (needs permanent test, review probe) | T74 `c_rows`: cstring `module: /.vol/16777233/130372979`, `__TEXT,__const` `x=/.vol/1/2`, `__TEXT,__text` `/.vol/1/2` → each exit 1 `compiled-in path <run> is not in bundled-paths.txt`; T72 rows (bundle step) for the cstring and const shapes → exit 1, no `--out`; T82 row (check-release) const `x=/.vol/1/2` → exit 1 | pass (d19ac6d, 031-log-imp-r4.md) |
+| default branch | T74 rows: `/ocui-test-defined-r4/x`, `a/ocui-test-defined-r4` (relative word, `/` mid-run), `x=/ocui-test-defined-r4` → exit 1 | pass (d19ac6d, 031-log-imp-r4.md) |
+| sealed exemption is whole-run | T74 rows: `/usr/lib/libz.1.dylib`, `/System/ocui-none` → 0; `module: /usr/lib/libz.1.dylib`, `/System/ocui-none/x`, `/USR/LIB/libz.1.dylib` → 1 | pass (d19ac6d, 031-log-imp-r4.md) |
+| any section, any case | T74 rows: `__TEXT,__text` `/ocui-test/a/b` → now 1 (was 0, round 3); `/TMP/x`, `/.NOFOLLOW/x`, `/.resolve/1/2` → 1; T72 row `/ocui1` in a const array → now 1 (was 0, KL18 round 3) | pass (d19ac6d, 031-log-imp-r4.md) |
+| non-printable split | T74 row `\x01/.vol/1/2` (const) → 1 naming `/.vol/1/2` | pass (d19ac6d, 031-log-imp-r4.md) |
+| rows file | T84 `bundled_paths_rows_are_justified`: every row has 4 fields, a closed kind, a non-empty reason; every `P6` row's string meets the P6 claim on this Mac | pass (d19ac6d, 031-log-imp-r4.md) |
+| shipped tree still passes | T83 `make release-adhoc` → `check-release: ok`; T71 rerun | pass (d19ac6d, 031-log-imp-r4.md) |
+| round-2/3 rows | T72, T74, T82, T60b, T61 unchanged rows | pass (d19ac6d, 031-log-imp-r4.md) |
 
 ### Known limits (round 4)
 
-- KL18 (replaced): G9 reads every section of each bundled Mach-O that holds file bytes as single-byte text split at each byte outside 0x20-0x7e; every run holding a `/` must be `/System/ocui-none`, a `system_path` or a `keep` row of its file. Not seen: a path built at run time (`getenv("HOME")` + a suffix, printf formats such as `/dev/%s`, `%s/%s`), UTF-16 or UTF-32 (`wchar_t`) text, a path split by a non-printable byte (only its first printable run is seen), bytes outside sections (header and load commands, which `check_load_graph` reads, padding, `__LINKEDIT`), relative paths without a `/`. A `keep` row lets its string pass anywhere in its file.
+- KL18 (replaced): G9 reads every section of each bundled Mach-O that holds file bytes as single-byte text split at each byte outside 0x20-0x7e; every run holding a `/` must be `/System/ocui-none`, a `system_path` or a `keep` row of its file. Not seen: a path built at run time (`getenv("HOME")` + a suffix, printf formats such as `/dev/%s`, `%s/%s`), UTF-16 or UTF-32 (`wchar_t`) text, bytes outside sections (header and load commands, which `check_load_graph` reads, padding, `__LINKEDIT`), relative paths without a `/`. A run that passes (a `keep` row or the sealed exemption) is not checked for the bytes after it (`/tmp\x01evil` passes by libopenconnect's `/tmp` row; probe in 031-log-imp-r4.md). A `keep` row lets its string pass anywhere in its file.
 - KL22 (replaced): the `keep` rows of P6 / P7 are tied to these bottles' builds; another build holds other runs and fails the bundle step until rows are added (fails closed). P6 rows are re-proposed from the failure output and must meet the P6 claim (T84).
 - KL21 unchanged.
 
