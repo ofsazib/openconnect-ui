@@ -1,4 +1,4 @@
-pr:
+pr: https://github.com/ofsazib/openconnect-ui/pull/48
 
 | Round | Agent            | Model | Mode        | Result                         | Tokens  | Tool uses | Duration |
 | ----- | ---------------- | ----- | ----------- | ------------------------------ | ------- | --------- | -------- |
