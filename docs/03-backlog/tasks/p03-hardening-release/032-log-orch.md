@@ -38,6 +38,7 @@ task: 032 · branch: task/032-kill-switch-that-blocks-traffic-outside-the-tunnel
 | 2026-11-30 16:09 | 2    | orchestrator                                 | pre-review: continue; status In Progress, round 4             |          |                           |         |                                                                                                                                                                                                                                                                            |
 | 2026-11-30 16:27 | 2    | task-implementer (Opus, fix, fresh)          | green                                                         | 16m      | 032-log-imp-r4.md         | 04adf6e | approach change: safe by construction — test-support `budget` module is the one source of test bounds (const assert vs nextest per-test limit), scripts warmed before timed calls; helper TEST_BUDGET 30→20 s; KF-013, KF-014 added (tunnel_e2e, subscribe_e2e under load) |
 | 2026-11-30 16:27 | 4    | orchestrator                                 | pre-review: continue; reviewer spawned                        |          |                           |         | round 4 full: fresh normal reviewer                                                                                                                                                                                                                                        |
+| 2026-11-30 16:36 | 4    | task-reviewer (Opus, normal)                 | PASS                                                          | 9m       | 032-log-rev-r4.md         |         | r3 F1 fixed, class closed (const assert, warmed scripts); 208/208 under load ×3; KF-013/014 attribution holds                                                                                                                                                              |
 
 ## Decisions
 
@@ -76,6 +77,11 @@ task: 032 · branch: task/032-kill-switch-that-blocks-traffic-outside-the-tunnel
 - 2026-11-30 16:08 — note (r3) `make security` exit 1 from gitleaks' commit scan of task/030 commits 16d8f7b, 1dbdc1a (not in HEAD or origin/dev; the scan walks every ref of the shared repo); this branch scanned alone is clean: defer → needs a task (030's commits or the scan's ref scope)
 - 2026-11-30 16:08 — note (r3) T30 uninstall now installs once, bootout-before-flush asserted once: accept — the order is still asserted
 - 2026-11-30 16:27 — round 4 approach: change pick = safe by construction (one shared test-bound module with a compile-time assert, every fresh fake script warmed); reviewer prompt names it
+- 2026-11-30 16:36 — note (r4) TEST_WAIT bounds each wait, not a test's total (nextest 120 s kill is the backstop): accept — stated limit, longest kill-switch test 15.4 s under load 59
+- 2026-11-30 16:36 — note (r4) READY_WAIT 110 s covers every harness Helper start: accept — safety net only
+- 2026-11-30 16:36 — note (r4) KF-013/KF-014 task-006 harness waits (move onto `budget` or warm FakeDir's openconnect): defer → needs a task
+- 2026-11-30 16:36 — note (r4) gitleaks commit scan red on task/030 refs (bd573f6, 16d8f7b, 1dbdc1a): defer → needs a task (same as r3 note)
+- 2026-11-30 16:36 — notes needing a task at hand-off: KF-007–KF-014 tracking, gitleaks/030 scan scope, 029 doc row (Remove Helper sends KillSwitchOff first), 023 doc (trusted-network Disconnect clears the kill switch)
 
 ## Related logs
 
