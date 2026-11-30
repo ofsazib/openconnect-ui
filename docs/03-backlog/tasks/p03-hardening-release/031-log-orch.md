@@ -15,6 +15,7 @@ task: 031 · branch: task/031-bundle-openconnect-and-its-libraries-in-the-signed
 | 2026-11-30 19:05 | 2    | task-reviewer (Opus, plan, resumed)     | stopped                   |          |                        |         | plan re-check (031-log-rev-r1-plan2.md) stopped unfinished; superseded by the rescope                                                                                                                               |
 | 2026-11-30 19:05 | 1    | orchestrator                            | merge origin/dev, rescope |          |                        | b59e22b | PR #44 (spec A2, ADR 0013) rewrote the 031 doc: root-owned copy + SHA-256 manifest, `CopyInvalid`; dev's doc taken (status kept `In Progress`); old plan renamed 031-log-plan-discarded-signature.md                |
 | 2026-11-30 19:05 | 2    | orchestrator                            | plan review: yes          |          |                        |         | rescoped doc: estimate 5 ≥ 3                                                                                                                                                                                        |
+| 2026-11-30 20:26 | 2    | task-implementer (Opus, build, fresh)   | plan                      | pending  | 031-log-plan.md        | c380704 | re-plan from rescoped doc; P1–P10 host probes; D1–D13; ADR 0014 (LGPL) + 0015 (disable-library-validation); human decisions H1–H6; Doc fixes rows for task doc and 029 doc                                          |
 
 ## Decisions
 
