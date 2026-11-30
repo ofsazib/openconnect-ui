@@ -1,18 +1,19 @@
 pr:
 
-| Round | Agent                       | Model | Mode            | Result                | Tokens       | Tool uses    | Duration     |
-| ----- | --------------------------- | ----- | --------------- | --------------------- | ------------ | ------------ | ------------ |
-| 1     | task-implementer            | Opus  | build           | plan                  | 181,633      | 41           | 12m 21s      |
-| 1     | task-reviewer               | Opus  | plan            | FAIL                  | 82,005       | 14           | 4m 28s       |
-| 1     | task-implementer            | Opus  | build           | plan                  | 214,362      | 16           | 2m 47s       |
-| 1     | task-implementer            | Opus  | build (re-plan) | plan                  | 220,959      | 62           | 80m 54s      |
-| 1     | task-reviewer               | Opus  | plan            | FAIL                  | 96,207       | 17           | 5m 39s       |
-| 1     | task-implementer            | Opus  | build (re-plan) | plan                  | 257,536      | 13           | 3m 07s       |
-| 1     | task-reviewer               | Opus  | plan            | PASS                  | 129,857      | 28           | 11m 06s      |
-| 1     | task-implementer            | Opus  | build           | blocked               | 274,093      | 8            | 1m 42s       |
-| 1     | task-implementer            | Opus  | build           | green                 | 544,225      | 230          | 62m 54s      |
-| 1     | general-purpose (doc fixes) | Opus  | docs            | done                  | 99,961       | 32           | 2m 35s       |
-| 1     | task-reviewer               | Opus  | security        | FAIL                  | 123,886      | 42           | 6m 09s       |
-| 1     | task-reviewer               | Opus  | normal          | FAIL                  | 245,632      | 68           | 11m 12s      |
-| 2     | task-implementer            | Opus  | fix             | failed (API error)    | not reported | not reported | not reported |
-| 2     | task-implementer            | Opus  | fix             | partial (KF-017 only) | 298,226      | 142          | 40m 44s      |
+| Round | Agent                       | Model  | Mode            | Result                | Tokens       | Tool uses    | Duration     |
+| ----- | --------------------------- | ------ | --------------- | --------------------- | ------------ | ------------ | ------------ |
+| 1     | task-implementer            | Opus   | build           | plan                  | 181,633      | 41           | 12m 21s      |
+| 1     | task-reviewer               | Opus   | plan            | FAIL                  | 82,005       | 14           | 4m 28s       |
+| 1     | task-implementer            | Opus   | build           | plan                  | 214,362      | 16           | 2m 47s       |
+| 1     | task-implementer            | Opus   | build (re-plan) | plan                  | 220,959      | 62           | 80m 54s      |
+| 1     | task-reviewer               | Opus   | plan            | FAIL                  | 96,207       | 17           | 5m 39s       |
+| 1     | task-implementer            | Opus   | build (re-plan) | plan                  | 257,536      | 13           | 3m 07s       |
+| 1     | task-reviewer               | Opus   | plan            | PASS                  | 129,857      | 28           | 11m 06s      |
+| 1     | task-implementer            | Opus   | build           | blocked               | 274,093      | 8            | 1m 42s       |
+| 1     | task-implementer            | Opus   | build           | green                 | 544,225      | 230          | 62m 54s      |
+| 1     | general-purpose (doc fixes) | Opus   | docs            | done                  | 99,961       | 32           | 2m 35s       |
+| 1     | task-reviewer               | Opus   | security        | FAIL                  | 123,886      | 42           | 6m 09s       |
+| 1     | task-reviewer               | Opus   | normal          | FAIL                  | 245,632      | 68           | 11m 12s      |
+| 2     | task-implementer            | Opus   | fix             | failed (API error)    | not reported | not reported | not reported |
+| 2     | task-implementer            | Opus   | fix             | partial (KF-017 only) | 298,226      | 142          | 40m 44s      |
+| 2     | task-implementer            | Sonnet | final-runs      | green                 | pending      | pending      | pending      |
