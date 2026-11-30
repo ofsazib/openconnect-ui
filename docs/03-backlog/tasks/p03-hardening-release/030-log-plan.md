@@ -91,7 +91,7 @@ Helper needs no `unsafe` (its `forbid(unsafe_code)` stays).
 
 ## Test Table
 
-All `planned`. Helper unit tests: in-process via a temp `UnixListener` in a tempdir (all rows) driving
+Status after build round 1: every row T1–T29 and T37–T40 `pass` at 1dbdc1a (round log _Commands run_); T30–T35 `N/A` as written; T19's observed kinds: exited before accept → `TokenUnavailable`, exited after the token read → `NoGuest`. Helper unit tests: in-process via a temp `UnixListener` in a tempdir (all rows) driving
 `connection::handle` with a stub Tunnel (`TunnelConfig::new(Arc::new(|| Err(..)), FAST)`).
 "Refused before read" = the client wrote a valid `Hello` + `Ping` before the verifier returned
 (the fake is gated on a channel the test releases after writing), and the only reply is
