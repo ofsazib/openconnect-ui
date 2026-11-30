@@ -4,12 +4,13 @@ task: 030 · branch: task/030-code-signature-check-of-every-helper-peer-release-
 
 ## Timeline
 
-| When             | Step | Agent (model, mode)                   | Result                    | Duration | Log                    | Commit  | Note                                                                                                                          |
-| ---------------- | ---- | ------------------------------------- | ------------------------- | -------- | ---------------------- | ------- | ----------------------------------------------------------------------------------------------------------------------------- |
-| 2026-11-30 14:49 | 0    | orchestrator                          | pre-flight PASS           |          |                        |         | doc Ready on origin/dev; 028 Merged to dev; no 030 PR                                                                         |
-| 2026-11-30 14:49 | 1    | orchestrator                          | branch cut, `In Progress` |          |                        |         | parallel worktree task-030                                                                                                    |
-| 2026-11-30 14:58 | 2    | task-implementer (Opus, build, fresh) | plan                      | 8m 37s   | 030-log-plan.md        | e049772 | plan review: yes; D1–D9; notes: Known limits 3–6 for the task doc                                                             |
-| 2026-11-30 15:05 | 2    | task-reviewer (Opus, plan)            | plan review: FAIL         | 5m 20s   | 030-log-rev-r1-plan.md |         | F1 blocking-pool bound; F2 pid/path API ban list; F3 limits 7–8; F4 missing rows; F5–F6 [wording] applied by the orchestrator |
+| When             | Step | Agent (model, mode)                     | Result                    | Duration | Log                    | Commit  | Note                                                                                                                                          |
+| ---------------- | ---- | --------------------------------------- | ------------------------- | -------- | ---------------------- | ------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
+| 2026-11-30 14:49 | 0    | orchestrator                            | pre-flight PASS           |          |                        |         | doc Ready on origin/dev; 028 Merged to dev; no 030 PR                                                                                         |
+| 2026-11-30 14:49 | 1    | orchestrator                            | branch cut, `In Progress` |          |                        |         | parallel worktree task-030                                                                                                                    |
+| 2026-11-30 14:58 | 2    | task-implementer (Opus, build, fresh)   | plan                      | 8m 37s   | 030-log-plan.md        | e049772 | plan review: yes; D1–D9; notes: Known limits 3–6 for the task doc                                                                             |
+| 2026-11-30 15:05 | 2    | task-reviewer (Opus, plan)              | plan review: FAIL         | 5m 20s   | 030-log-rev-r1-plan.md |         | F1 blocking-pool bound; F2 pid/path API ban list; F3 limits 7–8; F4 missing rows; F5–F6 [wording] applied by the orchestrator                 |
+| 2026-11-30 15:08 | 2    | task-implementer (Opus, build, resumed) | plan                      | 17m 46s  | 030-log-plan.md        | cd96cac | plan fix F1 semaphore (4 permits), F2 six-API ban, F3 limits 7–8, F4 T37–T40; task doc §8 limit 4 = 4 and limit 9 applied by the orchestrator |
 
 ## Decisions
 
