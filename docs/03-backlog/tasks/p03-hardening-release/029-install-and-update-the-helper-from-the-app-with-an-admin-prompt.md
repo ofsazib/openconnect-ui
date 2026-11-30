@@ -3,7 +3,7 @@ task: 029
 title: "[Desktop] Install and update the Helper from the app with an admin prompt"
 type: Story
 priority: P3
-status: In Progress
+status: Changes Requested
 epic: Kill switch, import, signed and notarized releases
 parent:
 depends_on: [030, 031, 030.01]
@@ -51,7 +51,8 @@ prompt. Settings can also remove the Helper.
 - Remove: Settings → "Remove Helper…" runs the bundled uninstall script the same way (bootout,
   delete plist, Helper, openconnect copy).
 - Menus: first-run / missing state shows "Install the Helper to connect" and "Install Helper…";
-  outdated shows "Update Helper…"; Connect items are disabled until the Helper is ok.
+  outdated shows "Update Helper…"; Connect items are disabled while the Helper is missing or outdated, or while an
+  install, update or removal runs.
 - README: first launch, the admin prompt, and how to remove the Helper by hand (`sudo` commands).
 
 ## 3. Out of Scope
@@ -162,7 +163,10 @@ prompt. Settings can also remove the Helper.
 - 002's `packaging/helper-install.sh`: becomes the bundled script; `make helper-install` calls the
   same script (one install path).
 - 009 tray menu and 011 Settings: new items and Helper row; existing menu tests updated.
-- 032 kill switch: "Remove Helper…" first sends `KillSwitchOff` (noted at 032's hand-off).
+- 032 kill switch: "Remove Helper…" leaves the kill switch alone until the removal runs; the
+  uninstall script releases it after bootout (`release_kill_switch`), so a cancelled, refused or
+  failed Remove changes nothing (AC 6). Supersedes the "first sends `KillSwitchOff`" note from
+  032's hand-off (029 round 1 security F1).
 - 023 trusted networks: no interaction beyond Connect being disabled while the Helper is missing.
 
 ## 10. Implementation Notes (optional)
