@@ -21,6 +21,8 @@ task: 028 · branch: task/028-signed-and-notarized-release-dmg-make-release · s
 | 2026-11-30 13:20 | 2    | orchestrator                                | `In Progress`                  |          |                         |         | round 2 (small)                                                                                                                                                                     |
 | 2026-11-30 14:10 | 2    | task-implementer (Opus, fix small, resumed) | partial                        | 49m 13s  | 028-log-imp-r2.md       | 9dbc981 | test fix a475c3f (RC-C2 3 parallel runs, chain test split in 4); cannot show < 120s: host load 485–874 on 12 cores from processes outside the task; 49 leaked APFS images detached  |
 | 2026-11-30 14:10 | 3    | orchestrator                                | `Blocked`                      |          |                         |         | partial → escalated to the human (host load; nextest budget decision)                                                                                                               |
+| 2026-11-30 14:41 | 5    | human                                       | option 1                       |          |                         |         | host freed (file-dialog helpers quit); load 111 → 64                                                                                                                                |
+| 2026-11-30 14:41 | 3    | orchestrator                                | green, `In Progress`           | 0m 31s   |                         | 9dbc981 | the partial's own command: 5/5 pass under nextest (`check_release_release_mode` 30.9s, slowest chain test 25.6s) at load ~100                                                       |
 
 ## Decisions
 
@@ -40,3 +42,4 @@ task: 028 · branch: task/028-signed-and-notarized-release-dmg-make-release · s
 - 2026-11-30 13:20 — rev N1 (`release_chain_order_and_stops` 116s alone, near the limit) — in round 2 scope with F1.
 - 2026-11-30 13:20 — rev notes (26 vs 29 tests; AC5 QA-only; real release-adhoc not repeated) — accept: explained in the review log.
 - 2026-11-30 14:10 — round 2 implementer partial (host load ~780 at 2026-11-30 14:10, `uptime`): status Blocked, escalated. Options for the human: rerun on a quiet host; or a nextest test group / per-binary slow-timeout for `release_check` in `.config/nextest.toml`.
+- 2026-11-30 14:41 — human picked option 1 (free the host, rerun); orchestrator ran the implementer's stated nextest command once on a475c3f: 5 passed, 1 slow (30.9s, under the 120s limit) → round 2 treated as green; scoped re-review of F1 + rev N1.
