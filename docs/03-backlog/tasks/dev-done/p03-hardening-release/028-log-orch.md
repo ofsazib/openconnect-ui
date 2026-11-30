@@ -1,6 +1,6 @@
 # 028 — orchestration log
 
-task: 028 · branch: task/028-signed-and-notarized-release-dmg-make-release · security_sensitive: false · started: 2026-11-30 11:40 · pr:
+task: 028 · branch: task/028-signed-and-notarized-release-dmg-make-release · security_sensitive: false · started: 2026-11-30 11:40 · pr: https://github.com/ofsazib/openconnect-ui/pull/37
 
 ## Timeline
 
@@ -25,6 +25,8 @@ task: 028 · branch: task/028-signed-and-notarized-release-dmg-make-release · s
 | 2026-11-30 14:41 | 3    | orchestrator                                | green, `In Progress`              | 0m 31s   |                         | 9dbc981 | the partial's own command: 5/5 pass under nextest (`check_release_release_mode` 30.9s, slowest chain test 25.6s) at load ~100                                                       |
 | 2026-11-30 14:44 | 4    | task-reviewer (Opus, scoped, resumed)       | PASS (scoped)                     | 2m 36s   | 028-log-rev-r2.md       | 88a9e2a | closes small round 2: F1, N1 fixed, F2/F3 confirmed; 29/29 release_check + bundle_check, slowest 50.7s → step 6                                                                     |
 | 2026-11-30 14:44 | 6    | orchestrator                                | `In Review`, archived to dev-done |          |                         |         | PASS = r2 scoped (closes small round 2) at 88a9e2a                                                                                                                                  |
+| 2026-11-30 14:44 | 6    | orchestrator                                | PR opened                         |          |                         |         | https://github.com/ofsazib/openconnect-ui/pull/37                                                                                                                                   |
+| 2026-11-30 14:44 | 6b   | orchestrator                                | `Merged to dev`, auto-merge       |          |                         |         | `--pre-mr` merge-as-is; NFR-PKG-001 stays Planned (029 not merged)                                                                                                                  |
 
 ## Decisions
 
@@ -46,3 +48,4 @@ task: 028 · branch: task/028-signed-and-notarized-release-dmg-make-release · s
 - 2026-11-30 14:10 — round 2 implementer partial (host load ~780 at 2026-11-30 14:10, `uptime`): status Blocked, escalated. Options for the human: rerun on a quiet host; or a nextest test group / per-binary slow-timeout for `release_check` in `.config/nextest.toml`.
 - 2026-11-30 14:41 — human picked option 1 (free the host, rerun); orchestrator ran the implementer's stated nextest command once on a475c3f: 5 passed, 1 slow (30.9s, under the 120s limit) → round 2 treated as green; scoped re-review of F1 + rev N1.
 - 2026-11-30 14:44 — r2 note (disk-image/signing tests can pass 120s at host load ≥ 300) — accept: load sensitivity per AGENT-RULES _Known flakes_; 50.7s slowest at normal load; a nextest test group or per-binary timeout is the human's call if it recurs.
+- 2026-11-30 14:44 — register: NFR-PKG-001 lists 028, 029; 029 is not merged, so the row stays `Planned`.
