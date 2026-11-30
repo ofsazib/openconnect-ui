@@ -113,21 +113,23 @@ pub fn encode(record: &StateRecord) -> String {
     let raw = Raw {
         schema_version: SCHEMA_VERSION,
         active: true,
-        profile_id: record.profile_id.map(|p| p.to_string()).unwrap_or_default(),
-        host: record.host.as_ref().map(ArmHost::to_text).unwrap_or_default(),
-        gateways: record
-            .gateways
+        profile_id: record
+            .profile_id
+            .map_or_else(String::new, |p| p.to_string()),
+        host: record
+            .host
             .as_ref()
-            .map(|g| g.as_slice().iter().map(|g| g.addr().to_string()).collect())
-            .unwrap_or_default(),
+            .map_or_else(String::new, ArmHost::to_text),
+        gateways: record.gateways.as_ref().map_or_else(Vec::new, |g| {
+            g.as_slice().iter().map(|g| g.addr().to_string()).collect()
+        }),
         port: i64::from(record.port),
         allow_lan: record.allow_lan,
         token: record.token.get().to_string(),
         boot_id: record
             .boot_id
             .as_ref()
-            .map(|b| b.as_str().to_owned())
-            .unwrap_or_default(),
+            .map_or_else(String::new, |b| b.as_str().to_owned()),
     };
     toml::to_string(&raw).unwrap_or_default()
 }
@@ -186,6 +188,8 @@ pub fn decode(bytes: &[u8]) -> Result<StateRecord, Tampered> {
 mod tests {
     use std::net::IpAddr;
 
+    use std::fmt::Write as _;
+
     use proptest::prelude::*;
 
     use super::{BootId, StateRecord, Tampered, decode, encode};
@@ -201,8 +205,10 @@ mod tests {
             profile_id: Some(ProfileId::parse(PID).unwrap()),
             host: Some(ArmHost::Name("vpn.example.com".into())),
             gateways: Some(
-                GatewaySet::from_resolved(["203.0.113.7", "2001:db8::7"].map(|a| a.parse::<IpAddr>().unwrap()))
-                    .unwrap(),
+                GatewaySet::from_resolved(
+                    ["203.0.113.7", "2001:db8::7"].map(|a| a.parse::<IpAddr>().unwrap()),
+                )
+                .unwrap(),
             ),
             port: 443,
             allow_lan: true,
@@ -287,7 +293,10 @@ mod tests {
             keys.iter_mut().find(|(n, _)| n == k).unwrap().1 = (*v).to_owned();
         }
         keys.retain(|(k, _)| !drop.contains(k));
-        let mut out: String = keys.iter().map(|(k, v)| format!("{k} = {v}\n")).collect();
+        let mut out = keys.iter().fold(String::new(), |mut acc, (k, v)| {
+            let _ = writeln!(acc, "{k} = {v}");
+            acc
+        });
         out.push_str(extra);
         out
     }
@@ -297,14 +306,22 @@ mod tests {
     fn refused_shapes() {
         assert!(decode(file(&[], &[], "").as_bytes()).is_ok());
         let safe = file(
-            &[("profile_id", "\"\""), ("host", "\"\""), ("gateways", "[]"), ("port", "0")],
+            &[
+                ("profile_id", "\"\""),
+                ("host", "\"\""),
+                ("gateways", "[]"),
+                ("port", "0"),
+            ],
             &[],
             "",
         );
         assert!(decode(safe.as_bytes()).is_ok());
         let seventeen = format!(
             "[{}]",
-            (1..=17).map(|i| format!("\"10.0.0.{i}\"")).collect::<Vec<_>>().join(",")
+            (1..=17)
+                .map(|i| format!("\"10.0.0.{i}\""))
+                .collect::<Vec<_>>()
+                .join(",")
         );
         let mut rows: Vec<String> = vec![
             file(&[], &[], "x = 1\n"),
@@ -330,7 +347,12 @@ mod tests {
             file(&[("profile_id", "\"not-a-uuid\"")], &[], ""),
             file(&[("boot_id", "\"not-a-uuid\"")], &[], ""),
             file(
-                &[("profile_id", "\"\""), ("host", "\"\""), ("gateways", "[]"), ("port", "443")],
+                &[
+                    ("profile_id", "\"\""),
+                    ("host", "\"\""),
+                    ("gateways", "[]"),
+                    ("port", "443"),
+                ],
                 &[],
                 "",
             ),
@@ -340,7 +362,13 @@ mod tests {
                 "",
             ),
             file(
-                &[("profile_id", "\"\""), ("host", "\"\""), ("gateways", "[]"), ("port", "0"), ("allow_lan", "true")],
+                &[
+                    ("profile_id", "\"\""),
+                    ("host", "\"\""),
+                    ("gateways", "[]"),
+                    ("port", "0"),
+                    ("allow_lan", "true"),
+                ],
                 &[],
                 "",
             ),
@@ -348,8 +376,15 @@ mod tests {
             "a".repeat(4097),
         ];
         for k in [
-            "schema_version", "active", "profile_id", "host", "gateways", "port", "allow_lan",
-            "token", "boot_id",
+            "schema_version",
+            "active",
+            "profile_id",
+            "host",
+            "gateways",
+            "port",
+            "allow_lan",
+            "token",
+            "boot_id",
         ] {
             rows.push(file(&[], &[k], ""));
         }

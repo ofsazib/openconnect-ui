@@ -30,6 +30,12 @@
 //! | `Idle`/`Exited` with a last exit reason | `Error` | `Error: <reason text>` |
 //! | `Idle`/`Exited` otherwise | `Disconnected` | `Disconnected` |
 //!
+//! `Turn Off Kill Switch` ([`MenuId::KillSwitchOff`], task 032) follows the status line while
+//! the link is `Up` with a state other than `Connected` and the kill switch ([`UiModel::on_kill_switch`])
+//! is `Active` or `Degraded`; it is enabled unless a Quit waits; its click gives
+//! [`Effect::KillSwitchOff`], plus [`Effect::CancelReconnect`] while the Reconnect policy is
+//! `Waiting`, `Offline` or `Attempting`. `HelperDown` resets the kill switch to `Inactive`.
+//!
 //! A Profile is active only when its id equals the Tunnel state's id (`Connecting`,
 //! `AwaitingOtp`, `Connected`; for `Disconnecting`, which carries no id, the last active id); never by name.
 //! Profile items: all disabled while `Starting`, `Down`, a click is pending, a Quit waits, or the
@@ -147,9 +153,9 @@ pub use action::MenuId;
 pub use text::{HELPER_DOWN_TEXT, Notice, anchor, reason_text, save_note_text, uptime_text};
 pub use view::{AnimFrame, IconKind, ItemSpec, View};
 
-use crate::killswitch::KillSwitchStatus;
 use crate::credentials::CredentialError;
 use crate::ipc::{ExitReason, TunnelState};
+use crate::killswitch::KillSwitchStatus;
 use crate::profile::{Auth, Profile, ProfileId, ProfileName};
 use crate::reconnect::{GiveUpReason, ReconnectView};
 

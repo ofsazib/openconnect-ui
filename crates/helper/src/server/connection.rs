@@ -271,8 +271,16 @@ async fn send_event(
 }
 
 /// Writes one stream event within the read timeout and logs it; `false` when it was not written.
-async fn send_reply(stream: &mut UnixStream, reply: &Reply, settings: &Settings, peer_uid: u32) -> bool {
-    if matches!(timeout(settings.read_timeout, send(stream, reply)).await, Ok(true)) {
+async fn send_reply(
+    stream: &mut UnixStream,
+    reply: &Reply,
+    settings: &Settings,
+    peer_uid: u32,
+) -> bool {
+    if matches!(
+        timeout(settings.read_timeout, send(stream, reply)).await,
+        Ok(true)
+    ) {
         log_reply(peer_uid, reply);
         true
     } else {

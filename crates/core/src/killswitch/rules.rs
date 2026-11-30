@@ -6,8 +6,8 @@
 //! 1. `pass quick on lo0 all`
 //! 2. `pass quick on { utun0 … utun63 } all`
 //! 3. per gateway: TCP out to it on the Profile's port; UDP out to it on any port (DTLS)
-//! 4. DHCP (UDP 68 → 67 and 67 → 68); 4b. ICMPv6 router and neighbour solicitation and
-//!    advertisement at link scope; 4c. DHCPv6 (UDP 546 → 547 and 547 → 546)
+//! 4. DHCP (UDP 68 → 67 and 67 → 68); 4b. `ICMPv6` router and neighbour solicitation and
+//!    advertisement at link scope; 4c. `DHCPv6` (UDP 546 → 547 and 547 → 546)
 //! 5. with `allow_lan`: per local subnet `pass out … to <net>` and `pass in … from <net>`, then
 //!    multicast `224.0.0.0/4` and `ff02::/16` both ways
 //! 6. `block drop quick all`
@@ -23,7 +23,7 @@ use super::addr::{GatewaySet, LanNet};
 /// What the rules are built from.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RuleInput {
-    /// Block all but loopback, the Tunnel interfaces, DHCP, NDP and DHCPv6.
+    /// Block all but loopback, the Tunnel interfaces, DHCP, NDP and `DHCPv6`.
     Safe,
     /// The kill switch of one Profile.
     Armed {
@@ -78,19 +78,28 @@ pub fn build(input: &RuleInput) -> Rules {
                 out,
                 "pass out quick {f} proto tcp from any to {a} port {port} keep state"
             );
-            let _ = writeln!(out, "pass out quick {f} proto udp from any to {a} keep state");
+            let _ = writeln!(
+                out,
+                "pass out quick {f} proto udp from any to {a} keep state"
+            );
         }
     }
     out.push_str("pass quick inet proto udp from any port 68 to any port 67 keep state\n");
     out.push_str("pass quick inet proto udp from any port 67 to any port 68 keep state\n");
-    let _ = writeln!(out, "pass quick inet6 proto icmp6 from fe80::/10 to any {NDP_TYPES}");
+    let _ = writeln!(
+        out,
+        "pass quick inet6 proto icmp6 from fe80::/10 to any {NDP_TYPES}"
+    );
     let _ = writeln!(
         out,
         "pass quick inet6 proto icmp6 from any to {{ fe80::/10 ff02::/16 }} {NDP_TYPES}"
     );
     out.push_str("pass quick inet6 proto udp from any port 546 to any port 547 keep state\n");
     out.push_str("pass quick inet6 proto udp from any port 547 to any port 546 keep state\n");
-    if let RuleInput::Armed { lan: Some(nets), .. } = input {
+    if let RuleInput::Armed {
+        lan: Some(nets), ..
+    } = input
+    {
         for n in nets {
             let (a, p) = (n.addr(), n.prefix());
             let f = af(a);
@@ -149,9 +158,9 @@ pass in quick inet6 from any to ff02::/16 keep state\n";
         let utun = utun_line();
         let v4_443 = "pass out quick inet proto tcp from any to 203.0.113.7 port 443 keep state\n\
 pass out quick inet proto udp from any to 203.0.113.7 keep state\n";
-        let v4_8443 = "pass out quick inet proto tcp from any to 203.0.113.7 port 8443 keep state\n\
+        let alt_v4 = "pass out quick inet proto tcp from any to 203.0.113.7 port 8443 keep state\n\
 pass out quick inet proto udp from any to 203.0.113.7 keep state\n";
-        let v6_8443 = "pass out quick inet6 proto tcp from any to 2001:db8::7 port 8443 keep state\n\
+        let alt_v6 = "pass out quick inet6 proto tcp from any to 2001:db8::7 port 8443 keep state\n\
 pass out quick inet6 proto udp from any to 2001:db8::7 keep state\n";
         let lan_v4 = LanNet::from_iface(ip("192.168.1.37"), ip("255.255.255.0")).unwrap();
         let lan_v6 = LanNet::from_iface(ip("fd00::5"), ip("ffff:ffff:ffff:ffff::")).unwrap();
@@ -166,7 +175,7 @@ pass in quick inet6 from fd00::/64 to any keep state\n";
             ),
             (
                 armed(&["203.0.113.7", "2001:db8::7"], 8443, None),
-                format!("{HEAD}{utun}{v4_8443}{v6_8443}{DHCP_NDP}{BLOCK}"),
+                format!("{HEAD}{utun}{alt_v4}{alt_v6}{DHCP_NDP}{BLOCK}"),
             ),
             (
                 armed(&["203.0.113.7"], 443, Some(vec![lan_v4, lan_v6])),
@@ -193,7 +202,11 @@ pass in quick inet6 from fd00::/64 to any keep state\n";
     /// T1 / §8: every resolved address reaches the rules.
     #[test]
     fn three_resolved_addresses_all_reach_the_rules() {
-        let r = build(&armed(&["203.0.113.7", "203.0.113.8", "2001:db8::9"], 443, None));
+        let r = build(&armed(
+            &["203.0.113.7", "203.0.113.8", "2001:db8::9"],
+            443,
+            None,
+        ));
         for a in ["203.0.113.7", "203.0.113.8", "2001:db8::9"] {
             assert_eq!(r.as_str().matches(&format!(" to {a} ")).count(), 2, "{a}");
         }

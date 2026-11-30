@@ -209,7 +209,10 @@ mod tests {
         for key in ["kill_switch", "allow_lan"] {
             let mut missing = json.clone();
             missing.as_object_mut().unwrap().remove(key);
-            assert!(serde_json::from_value::<ProfileWire>(missing).is_err(), "{key} missing");
+            assert!(
+                serde_json::from_value::<ProfileWire>(missing).is_err(),
+                "{key} missing"
+            );
             for bad in [
                 serde_json::json!("true"),
                 serde_json::json!(1),
@@ -217,7 +220,10 @@ mod tests {
             ] {
                 let mut v = json.clone();
                 v[key] = bad.clone();
-                assert!(serde_json::from_value::<ProfileWire>(v).is_err(), "{key} = {bad}");
+                assert!(
+                    serde_json::from_value::<ProfileWire>(v).is_err(),
+                    "{key} = {bad}"
+                );
             }
         }
     }

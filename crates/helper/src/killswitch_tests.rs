@@ -75,7 +75,7 @@ async fn disarm_clears_only_an_active_switch() {
     let fake = FakePf::new();
     let h = spawn(&config(&fake));
     assert!(h.disarm().await.unwrap().is_ok());
-    assert!(pf_lines(&fake).is_empty());
+    assert_eq!(pf_lines(&fake), Vec::<String>::new());
     h.arm(req()).await.unwrap().unwrap();
     assert!(h.disarm().await.unwrap().is_ok());
     assert!(pf_lines(&fake).contains(&"pfctl -X 101".to_owned()));
@@ -87,7 +87,10 @@ async fn disarm_clears_only_an_active_switch() {
 async fn unavailable_config_runs_no_pfctl() {
     let h = spawn(&KillSwitchConfig::Unavailable);
     h.restore().await;
-    assert_eq!(h.arm(req()).await.unwrap(), Err(KillSwitchError::Unavailable));
+    assert_eq!(
+        h.arm(req()).await.unwrap(),
+        Err(KillSwitchError::Unavailable)
+    );
     assert_eq!(h.clear().await.unwrap(), Ok(()));
     assert_eq!(h.disarm().await.unwrap(), Ok(()));
     h.reload();

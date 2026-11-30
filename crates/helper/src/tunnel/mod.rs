@@ -343,6 +343,10 @@ fn now_unix_secs() -> u64 {
         .map_or(0, |d| d.as_secs())
 }
 
+#[allow(
+    clippy::too_many_lines,
+    reason = "one select loop over every event source of the actor (task 032 added the kill switch's)"
+)]
 async fn run(
     cfg: Arc<TunnelConfig>,
     mut rx: mpsc::Receiver<Envelope>,
@@ -450,7 +454,9 @@ async fn run(
 }
 
 /// The kill switch's next status; `None` once the worker is gone.
-async fn wait_kill_switch(rx: &mut Option<watch::Receiver<KillSwitchStatus>>) -> Option<KillSwitchStatus> {
+async fn wait_kill_switch(
+    rx: &mut Option<watch::Receiver<KillSwitchStatus>>,
+) -> Option<KillSwitchStatus> {
     match rx {
         Some(rx) => rx.changed().await.ok().map(|()| *rx.borrow_and_update()),
         None => std::future::pending().await,
@@ -693,6 +699,10 @@ impl Actor {
         }
     }
 
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one flat match: an arm per machine effect (closed list)"
+    )]
     fn apply(&mut self, effect: Effect) {
         match effect {
             Effect::Reply { ticket, reply } => {

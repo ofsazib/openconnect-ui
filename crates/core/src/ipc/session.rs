@@ -143,9 +143,10 @@ impl ServerSession {
                 Step::Tunnel(TunnelCommand::ProvideOtp { code }),
                 ServerState::Ready,
             ),
-            (ServerState::Ready, Ok(Request::KillSwitchOff {})) => {
-                (Step::Tunnel(TunnelCommand::KillSwitchOff), ServerState::Ready)
-            }
+            (ServerState::Ready, Ok(Request::KillSwitchOff {})) => (
+                Step::Tunnel(TunnelCommand::KillSwitchOff),
+                ServerState::Ready,
+            ),
             (ServerState::Ready, Ok(Request::Subscribe {})) => {
                 (Step::Subscribe, ServerState::Subscribed)
             }

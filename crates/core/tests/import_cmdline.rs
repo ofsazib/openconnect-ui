@@ -897,7 +897,7 @@ fn imported_profiles_have_kill_switch_off() {
         ocui_core::import::xml::parse_anyconnect(xml).unwrap(),
     ];
     for r in &reports {
-        assert!(!r.candidates().is_empty());
+        assert_ne!(r.candidates().len(), 0);
         for c in r.candidates() {
             assert!(!c.input().kill_switch);
             assert!(!c.input().allow_lan);

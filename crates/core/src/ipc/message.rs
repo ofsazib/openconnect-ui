@@ -1645,8 +1645,10 @@ mod tests {
         for extra in [
             format!(r#"{{"type":"Connecting","profile_id":"{ID}","x":1}}"#),
             r#"{"type":"Disconnected","how":"Clean","x":1}"#.to_owned(),
-            r#"{"type":"Status","state":{"kind":"Idle"},"kill_switch":"Inactive","x":1}"#.to_owned(),
-            r#"{"type":"Status","state":{"kind":"Idle","x":1},"kill_switch":"Inactive"}"#.to_owned(),
+            r#"{"type":"Status","state":{"kind":"Idle"},"kill_switch":"Inactive","x":1}"#
+                .to_owned(),
+            r#"{"type":"Status","state":{"kind":"Idle","x":1},"kill_switch":"Inactive"}"#
+                .to_owned(),
             r#"{"type":"Refused","error":"NotConnected","x":1}"#.to_owned(),
             r#"{"type":"Refused","error":{"OpenconnectUnavailable":{"reason":"Pin","x":1}}}"#
                 .to_owned(),
@@ -2223,36 +2225,57 @@ mod tests {
             r#"{"KillSwitchOff":{},"type":"KillSwitchOff"}"#.to_owned(),
             r#"{"type":"KillSwitchOff"} "#.to_owned() + "1",
         ] {
-            assert_eq!(decode_request(body.as_bytes()), Err(IpcError::Malformed), "{body}");
+            assert_eq!(
+                decode_request(body.as_bytes()),
+                Err(IpcError::Malformed),
+                "{body}"
+            );
         }
         assert_eq!(
             String::from_utf8_lossy(body(&encode(&Request::KillSwitchOff {}).unwrap())),
             r#"{"type":"KillSwitchOff"}"#
         );
         let cases: Vec<(Reply, String)> = vec![
-            (Reply::KillSwitchCleared {}, r#"{"type":"KillSwitchCleared"}"#.into()),
             (
-                Reply::KillSwitchChanged { kill_switch: K::Active },
+                Reply::KillSwitchCleared {},
+                r#"{"type":"KillSwitchCleared"}"#.into(),
+            ),
+            (
+                Reply::KillSwitchChanged {
+                    kill_switch: K::Active,
+                },
                 r#"{"type":"KillSwitchChanged","kill_switch":"Active"}"#.into(),
             ),
             (
-                Reply::KillSwitchChanged { kill_switch: K::Inactive },
+                Reply::KillSwitchChanged {
+                    kill_switch: K::Inactive,
+                },
                 r#"{"type":"KillSwitchChanged","kill_switch":"Inactive"}"#.into(),
             ),
             (
-                Reply::KillSwitchChanged { kill_switch: K::Degraded },
+                Reply::KillSwitchChanged {
+                    kill_switch: K::Degraded,
+                },
                 r#"{"type":"KillSwitchChanged","kill_switch":"Degraded"}"#.into(),
             ),
             (
-                Reply::Status { state: TunnelState::Idle {}, kill_switch: K::Active },
+                Reply::Status {
+                    state: TunnelState::Idle {},
+                    kill_switch: K::Active,
+                },
                 r#"{"type":"Status","state":{"kind":"Idle"},"kill_switch":"Active"}"#.into(),
             ),
             (
-                Reply::Status { state: TunnelState::Idle {}, kill_switch: K::Degraded },
+                Reply::Status {
+                    state: TunnelState::Idle {},
+                    kill_switch: K::Degraded,
+                },
                 r#"{"type":"Status","state":{"kind":"Idle"},"kill_switch":"Degraded"}"#.into(),
             ),
             (
-                Reply::Refused { error: TunnelError::KillSwitchFailed },
+                Reply::Refused {
+                    error: TunnelError::KillSwitchFailed,
+                },
                 r#"{"type":"Refused","error":"KillSwitchFailed"}"#.into(),
             ),
         ];
@@ -2270,7 +2293,11 @@ mod tests {
             r#"{"type":"Status","state":{"kind":"Idle"}}"#,
             r#"{"type":"Status","state":{"kind":"Idle"},"kill_switch":"Blocked"}"#,
         ] {
-            assert_eq!(decode_reply(bad.as_bytes()), Err(IpcError::Malformed), "{bad}");
+            assert_eq!(
+                decode_reply(bad.as_bytes()),
+                Err(IpcError::Malformed),
+                "{bad}"
+            );
         }
     }
 }

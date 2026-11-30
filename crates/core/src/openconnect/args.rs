@@ -542,11 +542,18 @@ mod tests {
         let v4: IpAddr = "203.0.113.7".parse().unwrap();
         let v6: IpAddr = "2001:db8::7".parse().unwrap();
         let with = build_with_resolve(&dns, AuthInput::Password, Some(v4));
-        let script = with.iter().position(|t| t.to_str().unwrap().starts_with("--script=")).unwrap();
+        let script = with
+            .iter()
+            .position(|t| t.to_str().unwrap().starts_with("--script="))
+            .unwrap();
         assert_eq!(with[script - 1], "--resolve=vpn.example.com:203.0.113.7");
         assert_eq!(with.len(), build(&dns, AuthInput::Password).len() + 1);
         let with6 = build_with_resolve(&dns, AuthInput::Cookie, Some(v6));
-        assert!(with6.iter().any(|t| t == "--resolve=vpn.example.com:2001:db8::7"));
+        assert!(
+            with6
+                .iter()
+                .any(|t| t == "--resolve=vpn.example.com:2001:db8::7")
+        );
         for ip_host in ["203.0.113.9", "[2001:db8::9]"] {
             let f = fields(ip_host);
             assert_eq!(

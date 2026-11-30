@@ -56,7 +56,7 @@ impl StateDir {
             Ok(m)
                 if m.file_type().is_dir()
                     && m.uid() == self.required_owner
-                    && m.mode() & 0o077 == 0 =>
+                    && matches!(m.mode() & 0o077, 0) =>
             {
                 Dir::Ok
             }

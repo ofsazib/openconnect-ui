@@ -558,7 +558,19 @@ fn arb_profile() -> impl Strategy<Value = ProfileInput> {
         arb_dns(),
     )
         .prop_map(
-            |((kill_switch, allow_lan), name, url, proto, user, group, timeout, fp, auth, routing, dns)| ProfileInput {
+            |(
+                (kill_switch, allow_lan),
+                name,
+                url,
+                proto,
+                user,
+                group,
+                timeout,
+                fp,
+                auth,
+                routing,
+                dns,
+            )| ProfileInput {
                 name,
                 server_url: url,
                 protocol: Some(proto.as_str().to_owned()),
@@ -1139,20 +1151,32 @@ fn v5_bool_key_rules() {
     let one = |extra: &str| decode(doc_v(5, &[table(ID1, "A", extra)]).as_bytes());
     let absent = one("").unwrap().remove(0);
     assert!(!absent.fields().kill_switch() && !absent.fields().allow_lan());
-    let on = one("kill_switch = true\nallow_lan = true\n").unwrap().remove(0);
+    let on = one("kill_switch = true\nallow_lan = true\n")
+        .unwrap()
+        .remove(0);
     assert!(on.fields().kill_switch() && on.fields().allow_lan());
     let only = one("kill_switch = true\n").unwrap().remove(0);
     assert!(only.fields().kill_switch() && !only.fields().allow_lan());
-    for (key, field) in [("kill_switch", Field::KillSwitch), ("allow_lan", Field::AllowLan)] {
+    for (key, field) in [
+        ("kill_switch", Field::KillSwitch),
+        ("allow_lan", Field::AllowLan),
+    ] {
         for bad in ["\"yes\"", "1", "\"true\"", "[]", "{}"] {
             assert_eq!(
-                err(&doc_v(5, &[table(ID1, "A", &format!("auth = \"password\"\n{key} = {bad}\n"))])),
+                err(&doc_v(
+                    5,
+                    &[table(
+                        ID1,
+                        "A",
+                        &format!("auth = \"password\"\n{key} = {bad}\n")
+                    )]
+                )),
                 LoadError::WrongType { line: 9, field },
                 "{key} = {bad}"
             );
         }
     }
-    let text = encode(&[on.clone()]).unwrap();
+    let text = encode(std::slice::from_ref(&on)).unwrap();
     assert!(text.contains("\nkill_switch = true\n"), "{text}");
     assert!(text.contains("\nallow_lan = true\n"), "{text}");
     assert_eq!(decode(text.as_bytes()).unwrap(), vec![on]);

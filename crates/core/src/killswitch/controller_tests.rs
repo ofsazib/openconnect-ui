@@ -8,11 +8,11 @@ use std::time::{Duration, Instant};
 use ocui_test_support::capture_logs;
 
 use super::{ArmRequest, Controller, KillSwitchError, PfOps, ResolveFailed, StateRead};
+use crate::killswitch::KillSwitchStatus;
 use crate::killswitch::addr::{ArmHost, GatewaySet};
 use crate::killswitch::pf::{PfCommand, PfError, PfOutput, Token};
 use crate::killswitch::rules::{RuleInput, Rules, build};
 use crate::killswitch::state::{BootId, StateRecord};
-use crate::killswitch::KillSwitchStatus;
 use crate::profile::ProfileId;
 
 const BOOT: &str = "0d4a3c4e-8b1f-4c2a-9e3d-5f6a7b8c9d0e";
@@ -108,7 +108,12 @@ impl Fake {
 }
 
 impl PfOps for Fake {
-    fn resolve(&mut self, _host: &str, _port: u16, _d: Instant) -> Result<Vec<IpAddr>, ResolveFailed> {
+    fn resolve(
+        &mut self,
+        _host: &str,
+        _port: u16,
+        _d: Instant,
+    ) -> Result<Vec<IpAddr>, ResolveFailed> {
         self.record(Call::Resolve);
         self.resolve.clone()
     }
@@ -118,12 +123,19 @@ impl PfOps for Fake {
         self.lan.clone()
     }
 
-    fn pf(&mut self, cmd: PfCommand, stdin: Option<&Rules>, _d: Instant) -> Result<PfOutput, PfError> {
+    fn pf(
+        &mut self,
+        cmd: PfCommand,
+        stdin: Option<&Rules>,
+        _d: Instant,
+    ) -> Result<PfOutput, PfError> {
         assert_eq!(stdin.is_some(), cmd.stdin(), "{cmd:?}");
         self.record(match cmd {
             PfCommand::Enable => Call::Enable,
             PfCommand::Release(t) => Call::Release(t.get()),
-            PfCommand::Load => Call::Load(stdin.map(|r| r.as_str().to_owned()).unwrap_or_default()),
+            PfCommand::Load => {
+                Call::Load(stdin.map_or_else(String::new, |r| r.as_str().to_owned()))
+            }
             PfCommand::Flush => Call::Flush,
         });
         if let Some((_, e)) = self.fail.iter().find(|(k, _)| *k == kind(cmd)) {
@@ -228,7 +240,13 @@ fn arm_order() {
     let mut c = Controller::new(Fake::new());
     let out = c.arm(&req("vpn.example.com")).unwrap();
     assert_eq!(out.resolve, Some(ip("203.0.113.7")));
-    let calls: Vec<Call> = c.ops().calls.iter().filter(|c| **c != Call::BootId).cloned().collect();
+    let calls: Vec<Call> = c
+        .ops()
+        .calls
+        .iter()
+        .filter(|c| **c != Call::BootId)
+        .cloned()
+        .collect();
     let rec = written(&c).unwrap();
     assert_eq!(rec.token.get(), 101);
     assert_eq!(rec.boot_id, BootId::parse(BOOT));
@@ -251,10 +269,14 @@ fn arm_with_an_ip_host_resolves_nothing_and_gets_no_resolve_flag() {
     let out = c.arm(&req("198.51.100.4")).unwrap();
     assert_eq!(out.resolve, None);
     assert!(!c.ops().calls.contains(&Call::Resolve));
-    assert!(c.ops().calls.contains(&Call::Load(rules_for(&["198.51.100.4"], 443, None))));
+    assert!(
+        c.ops()
+            .calls
+            .contains(&Call::Load(rules_for(&["198.51.100.4"], 443, None)))
+    );
     let mut c = Controller::new(Fake::new());
     assert_eq!(c.arm(&req("0.0.0.0")), Err(KillSwitchError::NoGateway));
-    assert!(c.ops().pf_calls().is_empty());
+    assert_eq!(c.ops().pf_calls(), Vec::<Call>::new());
 }
 
 /// T10b: each failing step rolls back only what this arm took.
@@ -263,13 +285,18 @@ fn arm_failure_each_step() {
     // resolve fails → no pf call
     let mut c = Controller::new(Fake::new());
     c.ops_mut().resolve = Err(ResolveFailed);
-    assert_eq!(c.arm(&req("vpn.example.com")), Err(KillSwitchError::Resolve));
-    assert!(c.ops().pf_calls().is_empty());
+    assert_eq!(
+        c.arm(&req("vpn.example.com")),
+        Err(KillSwitchError::Resolve)
+    );
+    assert_eq!(c.ops().pf_calls(), Vec::<Call>::new());
     assert_eq!(c.status(), KillSwitchStatus::Inactive);
 
     // -E exits 1 → no write
     let mut c = Controller::new(Fake::new());
-    c.ops_mut().fail.push((Kind::Enable, PfError::Exit(Some(1))));
+    c.ops_mut()
+        .fail
+        .push((Kind::Enable, PfError::Exit(Some(1))));
     assert_eq!(
         c.arm(&req("vpn.example.com")),
         Err(KillSwitchError::Pf(PfError::Exit(Some(1))))
@@ -320,15 +347,24 @@ fn arm_failure_each_step() {
     // deadline passed before the write (clock jumps after -E) → TimedOut, release
     let mut c = Controller::new(Fake::new());
     c.ops_mut().jump_after = Some(2);
-    assert_eq!(c.arm(&req("vpn.example.com")), Err(KillSwitchError::TimedOut));
+    assert_eq!(
+        c.arm(&req("vpn.example.com")),
+        Err(KillSwitchError::TimedOut)
+    );
     assert_eq!(c.ops().pf_calls(), [Call::Enable, Call::Release(101)]);
     assert!(written(&c).is_none());
 
     // deadline passed before the load → TimedOut, flush, release, delete
     let mut c = Controller::new(Fake::new());
     c.ops_mut().jump_after = Some(4);
-    assert_eq!(c.arm(&req("vpn.example.com")), Err(KillSwitchError::TimedOut));
-    assert_eq!(c.ops().pf_calls(), [Call::Enable, Call::Flush, Call::Release(101)]);
+    assert_eq!(
+        c.arm(&req("vpn.example.com")),
+        Err(KillSwitchError::TimedOut)
+    );
+    assert_eq!(
+        c.ops().pf_calls(),
+        [Call::Enable, Call::Flush, Call::Release(101)]
+    );
     assert!(written(&c).is_none());
 }
 
@@ -336,7 +372,10 @@ fn arm_failure_each_step() {
 fn every_failed_arm_leaves_status_inactive() {
     for setup in [
         |f: &mut Fake| f.resolve = Err(ResolveFailed),
-        |f: &mut Fake| f.fail.push((Kind::Enable, PfError::Spawn(io::ErrorKind::NotFound))),
+        |f: &mut Fake| {
+            f.fail
+                .push((Kind::Enable, PfError::Spawn(io::ErrorKind::NotFound)));
+        },
         |f: &mut Fake| f.write_fails = true,
         |f: &mut Fake| f.fail.push((Kind::Load, PfError::Exit(None))),
     ] {
@@ -366,7 +405,11 @@ fn arm_same_profile_reuses_addresses() {
     r.allow_lan = true;
     c.arm(&r).unwrap();
     let net = crate::killswitch::LanNet::from_iface(lan.0, lan.1).unwrap();
-    assert!(c.ops().calls.contains(&Call::Load(rules_for(&["203.0.113.7"], 443, Some(vec![net])))));
+    assert!(c.ops().calls.contains(&Call::Load(rules_for(
+        &["203.0.113.7"],
+        443,
+        Some(vec![net])
+    ))));
     assert!(!c.ops().calls.contains(&Call::Resolve));
     assert!(written(&c).unwrap().allow_lan);
     r.allow_lan = false;
@@ -448,7 +491,9 @@ fn clear_flushes_releases_deletes() {
 
     // release fails → still Inactive
     let mut c = armed();
-    c.ops_mut().fail.push((Kind::Release, PfError::Exit(Some(1))));
+    c.ops_mut()
+        .fail
+        .push((Kind::Release, PfError::Exit(Some(1))));
     c.clear().unwrap();
     assert_eq!(c.status(), KillSwitchStatus::Inactive);
     assert!(written(&c).is_none());
@@ -496,7 +541,13 @@ fn restore_each_state_read() {
     let rec = written(&c).unwrap();
     assert_eq!(rec.token.get(), 101);
     assert_eq!(rec.boot_id, BootId::parse(BOOT));
-    let calls: Vec<Call> = c.ops().calls.iter().filter(|c| **c != Call::BootId).cloned().collect();
+    let calls: Vec<Call> = c
+        .ops()
+        .calls
+        .iter()
+        .filter(|c| **c != Call::BootId)
+        .cloned()
+        .collect();
     assert_eq!(
         calls,
         [
@@ -516,7 +567,9 @@ fn restore_each_state_read() {
         (Some(BOOT), None),
     ] {
         let cap = capture_logs();
-        let c = restored(StateRead::Valid(file_record(7, file_boot)), |f| f.boot = current.clone());
+        let c = restored(StateRead::Valid(file_record(7, file_boot)), |f| {
+            f.boot = current.clone();
+        });
         assert!(!c.ops().calls.contains(&Call::Release(7)), "{file_boot:?}");
         assert_eq!(cap.text().matches("stale_token").count(), 1);
         assert_eq!(c.status(), KillSwitchStatus::Active);
@@ -529,17 +582,22 @@ fn restore_each_state_read() {
 
     // Tampered → safe rules, fresh token, safe record; file token never released
     let c = restored(StateRead::Tampered, |_| {});
+    assert_eq!(c.ops().pf_calls(), [Call::Enable, Call::Load(safe_rules())]);
     assert_eq!(
-        c.ops().pf_calls(),
-        [Call::Enable, Call::Load(safe_rules())]
+        written(&c).unwrap(),
+        StateRecord::safe(Token::for_tests(101), BootId::parse(BOOT))
     );
-    assert_eq!(written(&c).unwrap(), StateRecord::safe(Token::for_tests(101), BootId::parse(BOOT)));
     assert_eq!(c.status(), KillSwitchStatus::Active);
 
     // DirRefused → safe rules, no write
     let c = restored(StateRead::DirRefused, |_| {});
     assert_eq!(c.ops().pf_calls(), [Call::Enable, Call::Load(safe_rules())]);
-    assert!(!c.ops().calls.iter().any(|c| matches!(c, Call::WriteState(_))));
+    assert!(
+        !c.ops()
+            .calls
+            .iter()
+            .any(|c| matches!(c, Call::WriteState(_)))
+    );
     assert_eq!(c.status(), KillSwitchStatus::Active);
 }
 
@@ -548,11 +606,31 @@ fn restore_each_state_read() {
 fn restore_error_rows_report_degraded_and_reload_retries() {
     type Setup = fn(&mut Fake);
     let rows: [(&str, Setup, KillSwitchStatus); 5] = [
-        ("-E exit 1", |f| f.fail.push((Kind::Enable, PfError::Exit(Some(1)))), KillSwitchStatus::Degraded),
-        ("bad token", |f| f.bad_token = true, KillSwitchStatus::Degraded),
-        ("-E stall", |f| f.fail.push((Kind::Enable, PfError::TimedOut)), KillSwitchStatus::Degraded),
-        ("-f - exit 1", |f| f.fail.push((Kind::Load, PfError::Exit(Some(1)))), KillSwitchStatus::Degraded),
-        ("write error", |f| f.write_fails = true, KillSwitchStatus::Active),
+        (
+            "-E exit 1",
+            |f| f.fail.push((Kind::Enable, PfError::Exit(Some(1)))),
+            KillSwitchStatus::Degraded,
+        ),
+        (
+            "bad token",
+            |f| f.bad_token = true,
+            KillSwitchStatus::Degraded,
+        ),
+        (
+            "-E stall",
+            |f| f.fail.push((Kind::Enable, PfError::TimedOut)),
+            KillSwitchStatus::Degraded,
+        ),
+        (
+            "-f - exit 1",
+            |f| f.fail.push((Kind::Load, PfError::Exit(Some(1)))),
+            KillSwitchStatus::Degraded,
+        ),
+        (
+            "write error",
+            |f| f.write_fails = true,
+            KillSwitchStatus::Active,
+        ),
     ];
     for (name, setup, status) in rows {
         let file = file_record(7, Some(BOOT));
@@ -560,7 +638,10 @@ fn restore_error_rows_report_degraded_and_reload_retries() {
         assert_eq!(c.status(), status, "{name}");
         if name != "-f - exit 1" && name != "write error" {
             assert_eq!(written(&c), Some(file.clone()), "{name}: file unchanged");
-            assert!(!c.ops().calls.contains(&Call::Release(7)), "{name}: old token kept");
+            assert!(
+                !c.ops().calls.contains(&Call::Release(7)),
+                "{name}: old token kept"
+            );
         }
         // the failed step is retried by the next reload
         let f = c.ops_mut();
@@ -570,13 +651,16 @@ fn restore_error_rows_report_degraded_and_reload_retries() {
         f.calls.clear();
         c.reload().unwrap();
         assert_eq!(c.status(), KillSwitchStatus::Active, "{name}: retry");
-        assert!(c.ops().calls.iter().any(|c| matches!(c, Call::Load(_))), "{name}");
+        assert!(
+            c.ops().calls.iter().any(|c| matches!(c, Call::Load(_))),
+            "{name}"
+        );
         let rec = written(&c).unwrap();
         assert_ne!(rec.token.get(), 7, "{name}: new token written");
         // nothing left to retry
         c.ops_mut().calls.clear();
         c.reload().unwrap();
-        assert!(c.ops().calls.is_empty(), "{name}");
+        assert_eq!(c.ops().calls, Vec::<Call>::new(), "{name}");
         // KillSwitchOff releases what is held
         c.clear().unwrap();
         assert_eq!(c.status(), KillSwitchStatus::Inactive);
@@ -625,7 +709,10 @@ fn reload_recomputes_lan() {
     let net = crate::killswitch::LanNet::from_iface(ip("10.9.8.7"), ip("255.255.0.0")).unwrap();
     assert_eq!(
         c.ops().calls,
-        [Call::LanIfaces, Call::Load(rules_for(&["203.0.113.7"], 443, Some(vec![net])))]
+        [
+            Call::LanIfaces,
+            Call::Load(rules_for(&["203.0.113.7"], 443, Some(vec![net])))
+        ]
     );
     // a failed reload keeps the old rules: still Active
     c.ops_mut().fail.push((Kind::Load, PfError::Exit(Some(1))));
@@ -634,10 +721,10 @@ fn reload_recomputes_lan() {
 
     let mut c = armed();
     c.reload().unwrap();
-    assert!(c.ops().calls.is_empty());
+    assert_eq!(c.ops().calls, Vec::<Call>::new());
     let mut c = Controller::new(Fake::new());
     c.reload().unwrap();
-    assert!(c.ops().calls.is_empty());
+    assert_eq!(c.ops().calls, Vec::<Call>::new());
 }
 
 /// T10g: a refusal comes before the first pfctl run.
@@ -645,9 +732,17 @@ fn reload_recomputes_lan() {
 fn refusal_before_first_pf_call() {
     let mut c = Controller::new(Fake::new());
     c.ops_mut().resolve = Ok(vec![ip("0.0.0.0"), ip("::"), ip("224.0.0.1")]);
-    assert_eq!(c.arm(&req("vpn.example.com")), Err(KillSwitchError::NoGateway));
-    assert!(c.ops().pf_calls().is_empty());
-    assert!(!c.ops().calls.iter().any(|c| matches!(c, Call::WriteState(_))));
+    assert_eq!(
+        c.arm(&req("vpn.example.com")),
+        Err(KillSwitchError::NoGateway)
+    );
+    assert_eq!(c.ops().pf_calls(), Vec::<Call>::new());
+    assert!(
+        !c.ops()
+            .calls
+            .iter()
+            .any(|c| matches!(c, Call::WriteState(_)))
+    );
 }
 
 /// T10h: over every operation, only Enable, Release of its own tokens, Load and Flush run.
@@ -668,7 +763,12 @@ fn never_disables_pf() {
         }
     }
     let c = restored(StateRead::Tampered, |_| {});
-    assert!(!c.ops().pf_calls().iter().any(|c| matches!(c, Call::Release(_))));
+    assert!(
+        !c.ops()
+            .pf_calls()
+            .iter()
+            .any(|c| matches!(c, Call::Release(_)))
+    );
 }
 
 /// T5: the host text never reaches the rules or an argv.
@@ -682,7 +782,12 @@ fn host_text_never_reaches_rules_or_argv() {
             assert!(!text.contains("example"));
         }
     }
-    for c in [PfCommand::Enable, PfCommand::Load, PfCommand::Flush, PfCommand::Release(Token::for_tests(1))] {
+    for c in [
+        PfCommand::Enable,
+        PfCommand::Load,
+        PfCommand::Flush,
+        PfCommand::Release(Token::for_tests(1)),
+    ] {
         assert!(!c.argv().concat().contains("pass-all"));
     }
     for bad in ["a;b", "a b", "{x}", "pass all"] {
@@ -701,16 +806,27 @@ fn logs_hold_no_address_or_host() {
     let mut r = req("secret-host.example.com");
     r.allow_lan = true;
     c.arm(&r).unwrap();
-    c.ops_mut().fail.push((Kind::Release, PfError::Exit(Some(1))));
+    c.ops_mut()
+        .fail
+        .push((Kind::Release, PfError::Exit(Some(1))));
     c.clear().unwrap();
-    let _ = restored(StateRead::Valid(file_record(987_654, Some(OTHER_BOOT))), |_| {});
+    let _ = restored(
+        StateRead::Valid(file_record(987_654, Some(OTHER_BOOT))),
+        |_| {},
+    );
     let _ = restored(StateRead::Tampered, |_| {});
     let text = cap.text();
     assert!(text.contains("kill_switch_armed"), "{text}");
     assert!(text.contains("kill_switch_cleared"), "{text}");
     assert!(text.contains("kill_switch_restored"), "{text}");
     assert!(text.contains("kill_switch_state_refused"), "{text}");
-    for planted in ["secret-host", "203.0.113.7", "192.168.77", "987654", "4242421"] {
+    for planted in [
+        "secret-host",
+        "203.0.113.7",
+        "192.168.77",
+        "987654",
+        "4242421",
+    ] {
         assert!(!text.contains(planted), "{planted}: {text}");
     }
 }

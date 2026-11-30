@@ -320,10 +320,26 @@ mod tests {
         assert_eq!(set.as_slice().len(), 16);
         assert_eq!(set.first().addr(), ip("10.0.0.1"));
         assert_eq!(set.as_slice()[15].addr(), ip("10.0.0.16"));
-        assert_eq!(GatewaySet::from_resolved(many(17)).unwrap().as_slice().len(), 16);
-        assert_eq!(GatewaySet::from_resolved(many(16)).unwrap().as_slice().len(), 16);
-        assert_eq!(GatewaySet::from_resolved(many(1)).unwrap().as_slice().len(), 1);
-        let dup = GatewaySet::from_resolved([ip("10.0.0.1"), ip("10.0.0.2"), ip("10.0.0.1")]).unwrap();
+        assert_eq!(
+            GatewaySet::from_resolved(many(17))
+                .unwrap()
+                .as_slice()
+                .len(),
+            16
+        );
+        assert_eq!(
+            GatewaySet::from_resolved(many(16))
+                .unwrap()
+                .as_slice()
+                .len(),
+            16
+        );
+        assert_eq!(
+            GatewaySet::from_resolved(many(1)).unwrap().as_slice().len(),
+            1
+        );
+        let dup =
+            GatewaySet::from_resolved([ip("10.0.0.1"), ip("10.0.0.2"), ip("10.0.0.1")]).unwrap();
         assert_eq!(dup.as_slice().len(), 2);
         assert_eq!(
             GatewaySet::from_resolved([ip("0.0.0.0"), ip("::")]),
@@ -408,11 +424,26 @@ mod tests {
             ArmHost::parse("vpn.example.com"),
             Some(ArmHost::Name("vpn.example.com".into()))
         );
-        assert_eq!(ArmHost::parse("203.0.113.7"), Some(ArmHost::Ip(ip("203.0.113.7"))));
-        assert_eq!(ArmHost::parse("2001:db8::7"), Some(ArmHost::Ip(ip("2001:db8::7"))));
+        assert_eq!(
+            ArmHost::parse("203.0.113.7"),
+            Some(ArmHost::Ip(ip("203.0.113.7")))
+        );
+        assert_eq!(
+            ArmHost::parse("2001:db8::7"),
+            Some(ArmHost::Ip(ip("2001:db8::7")))
+        );
         for bad in [
-            "", "a;b", "a b", "{x}", "pass all", "VPN.example.com", "[2001:db8::7]", "-a.com",
-            "a..b", "1.2.3", "vpn.example.com:443",
+            "",
+            "a;b",
+            "a b",
+            "{x}",
+            "pass all",
+            "VPN.example.com",
+            "[2001:db8::7]",
+            "-a.com",
+            "a..b",
+            "1.2.3",
+            "vpn.example.com:443",
         ] {
             assert_eq!(ArmHost::parse(bad), None, "{bad}");
         }

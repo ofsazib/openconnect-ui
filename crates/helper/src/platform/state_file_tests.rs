@@ -68,8 +68,7 @@ fn refused_file_shapes() {
         }),
         ("a FIFO", |s| {
             fs::remove_file(file(s)).unwrap();
-            nix::unistd::mkfifo(&file(s), nix::sys::stat::Mode::from_bits_truncate(0o600))
-                .unwrap();
+            nix::unistd::mkfifo(&file(s), nix::sys::stat::Mode::from_bits_truncate(0o600)).unwrap();
         }),
         ("extra key", |s| {
             let text = format!("{}x = 1\n", encode(&record()));
@@ -137,7 +136,12 @@ fn write_path() {
     symlink(&target, file(&s)).unwrap();
     s.write(&record()).unwrap();
     assert_eq!(fs::read_to_string(&target).unwrap(), "keep");
-    assert!(!fs::symlink_metadata(file(&s)).unwrap().file_type().is_symlink());
+    assert!(
+        !fs::symlink_metadata(file(&s))
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
     assert_eq!(s.read(), StateRead::Valid(record()));
 
     s.delete().unwrap();

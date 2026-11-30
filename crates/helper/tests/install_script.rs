@@ -2034,7 +2034,9 @@ fn plant_state(env: &Env, token: &str, boot: Option<&str>) {
         "schema_version = 1\nactive = true\nprofile_id = \"\"\nhost = \"\"\ngateways = []\nport = 0\nallow_lan = false\n{token}\n"
     );
     if let Some(b) = boot {
-        text.push_str(&format!("boot_id = \"{b}\"\n"));
+        text.push_str("boot_id = \"");
+        text.push_str(b);
+        text.push_str("\"\n");
     }
     fs::write(ks_dir(env).join("killswitch.toml"), text).unwrap();
 }
@@ -2053,7 +2055,10 @@ fn uninstall_flushes_anchor_and_deletes_state() {
     plant_state(&env, "token = \"123\"", Some(BOOT));
     env.take_launchctl();
     let out = env.run(
-        &env.uninstall_args().iter().map(String::as_str).collect::<Vec<_>>(),
+        &env.uninstall_args()
+            .iter()
+            .map(String::as_str)
+            .collect::<Vec<_>>(),
         As::User,
         &[("STUB_BOOT", BOOT)],
     );
@@ -2063,7 +2068,10 @@ fn uninstall_flushes_anchor_and_deletes_state() {
     let flush = log.iter().position(|l| *l == flush_call()).unwrap();
     assert!(bootout < flush, "{log:?}");
     assert!(log.contains(&"pfctl -X 123".to_owned()), "{log:?}");
-    assert!(log.contains(&"sysctl -n kern.bootsessionuuid".to_owned()), "{log:?}");
+    assert!(
+        log.contains(&"sysctl -n kern.bootsessionuuid".to_owned()),
+        "{log:?}"
+    );
     assert!(!ks_dir(&env).exists());
 }
 
@@ -2072,28 +2080,38 @@ fn uninstall_flushes_anchor_and_deletes_state() {
 #[test]
 fn uninstall_releases_only_a_well_formed_token() {
     let rows: [(&str, Option<&str>, &str); 5] = [
-        ("token = \"123\"", Some("11111111-2222-4333-8444-555555555555"), BOOT),
+        (
+            "token = \"123\"",
+            Some("11111111-2222-4333-8444-555555555555"),
+            BOOT,
+        ),
         ("token = \"123\"", None, BOOT),
         ("token = \"1;2\"", Some(BOOT), BOOT),
         ("x = 1", Some(BOOT), BOOT),
         ("token = \"123\"\ntoken = \"456\"", Some(BOOT), BOOT),
     ];
+    let env = Env::new();
+    assert_exit(&env.install(As::User), 0);
+    plant_pf_stubs(&env);
     for (token, boot, current) in rows {
-        let env = Env::new();
-        assert_exit(&env.install(As::User), 0);
-        plant_pf_stubs(&env);
         plant_state(&env, token, boot);
         fs::write(ks_dir(&env).join("helper.toml"), "keep").unwrap();
         env.take_launchctl();
         let out = env.run(
-            &env.uninstall_args().iter().map(String::as_str).collect::<Vec<_>>(),
+            &env.uninstall_args()
+                .iter()
+                .map(String::as_str)
+                .collect::<Vec<_>>(),
             As::User,
             &[("STUB_BOOT", current)],
         );
         assert_exit(&out, 0);
         let log = env.take_launchctl();
         assert!(log.contains(&flush_call()), "{token}: {log:?}");
-        assert!(!log.iter().any(|l| l.starts_with("pfctl -X")), "{token}: {log:?}");
+        assert!(
+            !log.iter().any(|l| l.starts_with("pfctl -X")),
+            "{token}: {log:?}"
+        );
         assert!(stderr(&out).contains("stale_token"), "{token}");
         assert!(!ks_dir(&env).join("killswitch.toml").exists(), "{token}");
         assert_eq!(fs::read(ks_dir(&env).join("helper.toml")).unwrap(), b"keep");
@@ -2109,7 +2127,10 @@ fn uninstall_with_a_failed_bootout_runs_no_pfctl() {
     plant_state(&env, "token = \"123\"", Some(BOOT));
     env.take_launchctl();
     let out = env.run(
-        &env.uninstall_args().iter().map(String::as_str).collect::<Vec<_>>(),
+        &env.uninstall_args()
+            .iter()
+            .map(String::as_str)
+            .collect::<Vec<_>>(),
         As::User,
         &[("STUB_BOOT", BOOT), ("STUB_STICKY", "1")],
     );
@@ -2138,7 +2159,10 @@ fn uninstall_dry_run_prints_kill_switch_steps() {
     assert_exit(&out, 0);
     assert_eq!(env.snapshot(), before);
     let printed = stdout(&out);
-    assert!(printed.contains(&format!("-a com.apple/250.{ID} -F rules")), "{printed}");
+    assert!(
+        printed.contains(&format!("-a com.apple/250.{ID} -F rules")),
+        "{printed}"
+    );
     assert!(printed.contains("-X 123"), "{printed}");
     assert!(printed.contains("killswitch.toml"), "{printed}");
     assert!(!env.take_launchctl().iter().any(|l| l.starts_with("pfctl")));

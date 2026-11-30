@@ -158,7 +158,11 @@ async fn kill_switch_rules_and_state_before_spawn() {
     });
     let pf = &k.pf;
     tokio::task::block_in_place(|| pf.wait_for_line("stalled f"));
-    assert!(k.fake.spawned().is_empty(), "spawned before the load finished");
+    assert_eq!(
+        k.fake.spawned(),
+        Vec::<u32>::new(),
+        "spawned before the load finished"
+    );
     assert!(k.pf.state_file().exists(), "state written before the load");
     assert_eq!(k.pf_lines()[0], "pfctl -E");
     tokio::task::block_in_place(|| pf.open_gate("f"));
@@ -204,7 +208,7 @@ async fn arm_failure_spawns_nothing() {
             },
             "{key}"
         );
-        assert!(k.fake.spawned().is_empty(), "{key}");
+        assert_eq!(k.fake.spawned(), Vec::<u32>::new(), "{key}");
         assert!(!k.pf.state_file().exists(), "{key}");
         if key == "f" {
             assert_eq!(k.count("pfctl -X 101"), 1, "{key}");
@@ -226,7 +230,7 @@ async fn arm_failure_spawns_nothing() {
             error: TunnelError::KillSwitchFailed
         }
     );
-    assert!(k.fake.spawned().is_empty());
+    assert_eq!(k.fake.spawned(), Vec::<u32>::new());
     let pf = &k.pf;
     tokio::task::block_in_place(|| pf.open_gate("E"));
     k.finish().await;
@@ -245,7 +249,7 @@ async fn rules_kept_through_exit_reconnect_suspend_removed_on_disconnect() {
     );
     k.wait_state(|s| matches!(s, TunnelState::Exited { .. } | TunnelState::Idle {}))
         .await;
-    assert_eq!(k.count(&flush()), 1, "only the restore-less first flush? none expected");
+    assert_eq!(k.count(&flush()), 0, "no flush after Exited");
     assert!(k.pf.state_file().exists());
     // A reconnect: the same Profile reuses the gateways: no new -E, one more load.
     assert_eq!(
@@ -280,13 +284,15 @@ async fn rules_kept_through_exit_reconnect_suspend_removed_on_disconnect() {
 async fn suspend_keeps_the_rules() {
     let k = start(&[]);
     assert_eq!(
-        k.call(connect(profile("https://203.0.113.7", true, false))).await,
+        k.call(connect(profile("https://203.0.113.7", true, false)))
+            .await,
         Reply::Connecting { profile_id: id() }
     );
     k.spawned_ready().await;
     let before = k.pf_lines();
     let _ = k.call(TunnelCommand::Suspend).await;
-    k.wait_state(|s| matches!(s, TunnelState::Suspended { .. })).await;
+    k.wait_state(|s| matches!(s, TunnelState::Suspended { .. }))
+        .await;
     assert_eq!(k.pf_lines(), before);
     assert!(k.pf.state_file().exists());
     k.finish().await;
@@ -297,7 +303,8 @@ async fn suspend_keeps_the_rules() {
 async fn kick_reloads_lan_nets() {
     let k = start(&["exit=2"]);
     assert_eq!(
-        k.call(connect(profile("https://203.0.113.7", true, true))).await,
+        k.call(connect(profile("https://203.0.113.7", true, true)))
+            .await,
         Reply::Connecting { profile_id: id() }
     );
     k.kill_switch_is(KillSwitchStatus::Active).await;
@@ -385,7 +392,8 @@ async fn disconnect_in_every_phase_clears() {
             "suspended" => {
                 k.spawned_ready().await;
                 let _ = k.call(TunnelCommand::Suspend).await;
-                k.wait_state(|s| matches!(s, TunnelState::Suspended { .. })).await;
+                k.wait_state(|s| matches!(s, TunnelState::Suspended { .. }))
+                    .await;
             }
             _ => {
                 k.spawned_ready().await;

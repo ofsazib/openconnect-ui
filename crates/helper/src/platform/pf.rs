@@ -18,8 +18,8 @@ use std::time::{Duration, Instant};
 
 use ocui_core::killswitch::controller::ResolveFailed;
 use ocui_core::killswitch::{
-    BootId, MAX_STATE_BYTES, PfCommand, PfError, PfOps, PfOutput, Rules, SYSCTL_BOOT_ID,
-    StateRead, StateRecord,
+    BootId, MAX_STATE_BYTES, PfCommand, PfError, PfOps, PfOutput, Rules, SYSCTL_BOOT_ID, StateRead,
+    StateRecord,
 };
 
 use super::state_file::StateDir;

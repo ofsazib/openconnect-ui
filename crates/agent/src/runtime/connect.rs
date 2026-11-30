@@ -549,4 +549,43 @@ mod tests {
             "helper_busy"
         );
     }
+
+    /// T38 (task 032): `Refused { KillSwitchFailed }` → the `KillSwitchFailed` notice, an error
+    /// notice with its own text.
+    #[test]
+    fn kill_switch_failed_maps_to_its_notice() {
+        let o = outcome_of(&Ok(Reply::Refused {
+            error: TunnelError::KillSwitchFailed,
+        }));
+        assert_eq!(o, ConnectOutcome::Notice(Notice::KillSwitchFailed));
+        assert_eq!(outcome_kind(o), "kill_switch_failed");
+        assert!(Notice::KillSwitchFailed.is_error());
+        assert_eq!(
+            Notice::KillSwitchFailed.text(),
+            "Error: kill switch could not be set up"
+        );
+    }
+
+    /// T39 (task 032): the `Connect` frame carries the Profile's `kill_switch` and `allow_lan`.
+    #[test]
+    fn connect_frame_carries_kill_switch() {
+        for (ks, lan) in [(true, true), (true, false), (false, false)] {
+            let fields =
+                ocui_core::profile::ProfileFields::parse(&ocui_core::profile::ProfileInput {
+                    name: "Work".into(),
+                    server_url: "vpn.example.com".into(),
+                    username: "u".into(),
+                    kill_switch: ks,
+                    allow_lan: lan,
+                    ..ocui_core::profile::ProfileInput::default()
+                })
+                .unwrap();
+            let p =
+                ocui_core::profile::Profile::new(ocui_core::profile::ProfileId::new_v4(), fields);
+            let wire = ocui_core::ipc::ProfileWire::new(p);
+            let json = serde_json::to_value(&wire).unwrap();
+            assert_eq!(json["kill_switch"], serde_json::Value::Bool(ks));
+            assert_eq!(json["allow_lan"], serde_json::Value::Bool(lan));
+        }
+    }
 }

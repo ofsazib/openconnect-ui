@@ -75,11 +75,11 @@ use std::time::{Duration, Instant};
 
 use crate::credentials::SessionCookie;
 use crate::ipc::OtpLabel;
-use crate::killswitch::KillSwitchStatus;
 use crate::ipc::{
     ExitKind, ExitReason, ProbeFailure, Reply, SuspendHow, Teardown, TunnelError, TunnelState,
     UnavailableReason,
 };
+use crate::killswitch::KillSwitchStatus;
 use crate::openconnect::{AuthInput, PromptKind, Signal};
 use crate::profile::{Fingerprint, ProfileId};
 
@@ -1436,7 +1436,13 @@ mod tests {
     }
 
     fn status_reply(t: Ticket, state: TunnelState) -> Effect {
-        r(t, Reply::Status { state, kill_switch: crate::killswitch::KillSwitchStatus::Inactive  })
+        r(
+            t,
+            Reply::Status {
+                state,
+                kill_switch: crate::killswitch::KillSwitchStatus::Inactive,
+            },
+        )
     }
 
     fn connecting(t: Ticket) -> Effect {
@@ -2566,13 +2572,19 @@ mod tests {
     #[test]
     fn kill_switch_rows() {
         use crate::killswitch::KillSwitchStatus as K;
+        type Setup = fn(&mut Machine);
         // StartFinished(KillSwitchFailed) → Refused, Idle, publish.
         let mut m = Machine::new();
         m.handle(connect(T1));
         assert_eq!(
             m.handle(Input::StartFinished(StartResult::KillSwitchFailed)),
             vec![
-                r(T1, Reply::Refused { error: TunnelError::KillSwitchFailed }),
+                r(
+                    T1,
+                    Reply::Refused {
+                        error: TunnelError::KillSwitchFailed
+                    }
+                ),
                 Effect::Publish(TunnelState::Idle {}),
             ]
         );
@@ -2581,14 +2593,25 @@ mod tests {
         m.handle(connect(T1));
         m.handle(Input::Disconnect { ticket: T2 });
         let fx = m.handle(Input::StartFinished(StartResult::KillSwitchFailed));
-        assert!(fx.contains(&r(T1, Reply::Refused { error: TunnelError::KillSwitchFailed })));
+        assert!(fx.contains(&r(
+            T1,
+            Reply::Refused {
+                error: TunnelError::KillSwitchFailed
+            }
+        )));
         assert_eq!(m.status(), TunnelState::Idle {});
 
         // Status carries the kill switch; each change publishes once, a repeat nothing.
         let mut m = Machine::new();
         assert_eq!(
             m.handle(Input::Status { ticket: T1 }),
-            vec![r(T1, Reply::Status { state: TunnelState::Idle {}, kill_switch: K::Inactive })]
+            vec![r(
+                T1,
+                Reply::Status {
+                    state: TunnelState::Idle {},
+                    kill_switch: K::Inactive
+                }
+            )]
         );
         assert_eq!(m.handle(Input::KillSwitch(K::Inactive)), vec![]);
         assert_eq!(
@@ -2602,7 +2625,13 @@ mod tests {
         );
         assert_eq!(
             m.handle(Input::Status { ticket: T2 }),
-            vec![r(T2, Reply::Status { state: TunnelState::Idle {}, kill_switch: K::Degraded })]
+            vec![r(
+                T2,
+                Reply::Status {
+                    state: TunnelState::Idle {},
+                    kill_switch: K::Degraded
+                }
+            )]
         );
         assert_eq!(
             m.handle(Input::KillSwitch(K::Active)),
@@ -2610,7 +2639,6 @@ mod tests {
         );
 
         // KillSwitchOff in each phase → ClearKillSwitch, phase unchanged.
-        type Setup = fn(&mut Machine);
         let phases: [(&str, Setup); 5] = [
             ("idle", |_| {}),
             ("starting", |m| {
@@ -2629,7 +2657,10 @@ mod tests {
                 m.handle(connect(T1));
                 m.handle(started());
                 m.handle(Input::Suspend { ticket: T2 });
-                m.handle(Input::ChildExited { kind: ExitKind::Code(0), at: 9 });
+                m.handle(Input::ChildExited {
+                    kind: ExitKind::Code(0),
+                    at: 9,
+                });
             }),
         ];
         for (name, setup) in phases {

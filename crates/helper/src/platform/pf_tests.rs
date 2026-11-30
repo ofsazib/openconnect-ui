@@ -99,7 +99,10 @@ fn staller(dir: &Path, name: &str) -> PathBuf {
     script(
         dir,
         name,
-        &format!("echo $$ > '{d}/{name}.pid'\nread x < '{}'\n", fifo.display()),
+        &format!(
+            "echo $$ > '{d}/{name}.pid'\nread x < '{}'\n",
+            fifo.display()
+        ),
     )
 }
 

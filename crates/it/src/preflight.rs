@@ -83,7 +83,10 @@ mod tests {
 
     #[allow(clippy::unnecessary_wraps)] // the table's inputs are Results
     fn status(state: TunnelState) -> Result<Reply, ItError> {
-        Ok(Reply::Status { state, kill_switch: ocui_core::killswitch::KillSwitchStatus::Inactive })
+        Ok(Reply::Status {
+            state,
+            kill_switch: ocui_core::killswitch::KillSwitchStatus::Inactive,
+        })
     }
 
     #[test]

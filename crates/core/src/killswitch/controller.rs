@@ -14,7 +14,7 @@
 
 use std::io;
 use std::net::IpAddr;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use super::addr::{AddrRefusal, ArmHost, GatewaySet, lan_set};
 use super::pf::{PfCommand, PfError, PfOutput, Token};
@@ -46,8 +46,12 @@ pub trait PfOps {
     ///
     /// # Errors
     /// [`ResolveFailed`] on a resolver error or timeout.
-    fn resolve(&mut self, host: &str, port: u16, deadline: Instant)
-    -> Result<Vec<IpAddr>, ResolveFailed>;
+    fn resolve(
+        &mut self,
+        host: &str,
+        port: u16,
+        deadline: Instant,
+    ) -> Result<Vec<IpAddr>, ResolveFailed>;
     /// The (address, netmask) pairs of the up, non-loopback, non-tunnel interfaces.
     fn lan_ifaces(&mut self, deadline: Instant) -> Vec<(IpAddr, IpAddr)>;
     /// Runs pfctl with `cmd` (and `stdin` for [`PfCommand::Load`]), within `deadline`.
@@ -171,7 +175,13 @@ impl Target {
     }
 
     const fn allow_lan(&self) -> bool {
-        matches!(self, Self::Armed { allow_lan: true, .. })
+        matches!(
+            self,
+            Self::Armed {
+                allow_lan: true,
+                ..
+            }
+        )
     }
 }
 
@@ -203,6 +213,7 @@ pub struct Controller<O> {
     ops: O,
     active: Option<Active>,
     boot: Option<BootId>,
+    budget: Duration,
 }
 
 impl<O: PfOps> Controller<O> {
@@ -212,7 +223,16 @@ impl<O: PfOps> Controller<O> {
             ops,
             active: None,
             boot: None,
+            budget: KILLSWITCH_DEADLINE,
         }
+    }
+
+    /// This controller with an operation budget of `budget` in place of
+    /// [`KILLSWITCH_DEADLINE`] (the Helper's debug-only test directory lengthens it).
+    #[must_use]
+    pub const fn with_budget(mut self, budget: Duration) -> Self {
+        self.budget = budget;
+        self
     }
 
     /// The platform, for tests.
@@ -237,7 +257,7 @@ impl<O: PfOps> Controller<O> {
     }
 
     fn deadline(&self) -> Instant {
-        self.ops.now() + KILLSWITCH_DEADLINE
+        self.ops.now() + self.budget
     }
 
     fn check(&self, deadline: Instant) -> Result<(), KillSwitchError> {
@@ -264,7 +284,12 @@ impl<O: PfOps> Controller<O> {
         Token::from_enable_output(&out).map_err(|_| KillSwitchError::Pf(PfError::BadToken))
     }
 
-    fn run(&mut self, cmd: PfCommand, stdin: Option<&Rules>, deadline: Instant) -> Result<(), KillSwitchError> {
+    fn run(
+        &mut self,
+        cmd: PfCommand,
+        stdin: Option<&Rules>,
+        deadline: Instant,
+    ) -> Result<(), KillSwitchError> {
         self.check(deadline)?;
         self.ops
             .pf(cmd, stdin, deadline)
@@ -368,10 +393,7 @@ impl<O: PfOps> Controller<O> {
             .and_then(|a| (a.can_write && !a.written).then_some(a.own_token).flatten());
         if let Some(token) = write {
             let boot = self.current_boot(deadline);
-            let record = self
-                .active
-                .as_ref()
-                .map(|a| a.target.record(token, boot));
+            let record = self.active.as_ref().map(|a| a.target.record(token, boot));
             let ok = self.check(deadline).is_ok()
                 && record.is_some_and(|r| self.ops.write_state(&r).is_ok());
             if ok {
@@ -399,11 +421,15 @@ impl<O: PfOps> Controller<O> {
     /// Once this process holds its own token, an old state file's token is released when it
     /// was taken in this boot, and dropped with one `stale_token` line otherwise.
     fn settle_file_token(&mut self, deadline: Instant) {
-        let Some(a) = self.active.as_mut() else { return };
+        let Some(a) = self.active.as_mut() else {
+            return;
+        };
         if a.own_token.is_none() {
             return;
         }
-        let Some((token, boot)) = a.file_token.take() else { return };
+        let Some((token, boot)) = a.file_token.take() else {
+            return;
+        };
         let current = self.current_boot(deadline);
         if boot.is_some() && boot == current {
             self.release(token, deadline);
@@ -471,7 +497,12 @@ impl<O: PfOps> Controller<O> {
         result.map(|()| ArmOutcome { resolve })
     }
 
-    fn fresh_arm(&mut self, target: Target, rules: &Rules, deadline: Instant) -> Result<(), KillSwitchError> {
+    fn fresh_arm(
+        &mut self,
+        target: Target,
+        rules: &Rules,
+        deadline: Instant,
+    ) -> Result<(), KillSwitchError> {
         let token = self.enable(deadline)?;
         let boot = self.current_boot(deadline);
         if let Err(e) = self.check(deadline) {
@@ -504,7 +535,12 @@ impl<O: PfOps> Controller<O> {
         Ok(())
     }
 
-    fn rearm(&mut self, target: Target, rules: &Rules, deadline: Instant) -> Result<(), KillSwitchError> {
+    fn rearm(
+        &mut self,
+        target: Target,
+        rules: &Rules,
+        deadline: Instant,
+    ) -> Result<(), KillSwitchError> {
         if self.active.as_ref().is_some_and(|a| a.own_token.is_none()) {
             let token = self.enable(deadline)?;
             if let Some(a) = self.active.as_mut() {
@@ -586,9 +622,9 @@ impl<O: PfOps> Controller<O> {
     }
 }
 
-/// A short budget for a rollback after the operation's own deadline passed.
+/// A fresh budget for a rollback after the operation's own deadline passed.
 fn deadline_after<O: PfOps>(c: &Controller<O>) -> Instant {
-    c.ops.now() + KILLSWITCH_DEADLINE
+    c.ops.now() + c.budget
 }
 
 const fn refusal(_: AddrRefusal) -> KillSwitchError {

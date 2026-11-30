@@ -233,7 +233,10 @@ mod tests {
     }
 
     fn st(state: TunnelState) -> Reply {
-        Reply::Status { state, kill_switch: ocui_core::killswitch::KillSwitchStatus::Inactive }
+        Reply::Status {
+            state,
+            kill_switch: ocui_core::killswitch::KillSwitchStatus::Inactive,
+        }
     }
 
     async fn run(

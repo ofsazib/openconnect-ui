@@ -63,7 +63,11 @@ fn kill_switch_rows() {
             m.on_state(state, t, WALL);
             m.on_kill_switch(status);
             let v = m.view(t);
-            assert_eq!((v.icon, v.status.as_str()), (IconKind::Error, text), "{name} {status:?}");
+            assert_eq!(
+                (v.icon, v.status.as_str()),
+                (IconKind::Error, text),
+                "{name} {status:?}"
+            );
             assert_eq!(v.item(MenuId::KillSwitchOff), ITEM, "{name} {status:?}");
         }
     }
@@ -181,9 +185,15 @@ fn turn_off_click() {
     m.on_state(TunnelState::Idle {}, t, WALL);
     assert_eq!(m.on_click(MenuId::KillSwitchOff, t), []);
     m.on_kill_switch(K::Active);
-    assert_eq!(m.on_click(MenuId::KillSwitchOff, t), [Effect::KillSwitchOff]);
+    assert_eq!(
+        m.on_click(MenuId::KillSwitchOff, t),
+        [Effect::KillSwitchOff]
+    );
     m.on_kill_switch(K::Degraded);
-    assert_eq!(m.on_click(MenuId::KillSwitchOff, t), [Effect::KillSwitchOff]);
+    assert_eq!(
+        m.on_click(MenuId::KillSwitchOff, t),
+        [Effect::KillSwitchOff]
+    );
     for view in [
         ReconnectView::Waiting {
             profile_id: id(P1),
@@ -199,7 +209,7 @@ fn turn_off_click() {
             attempt: 1,
         },
     ] {
-        m.on_reconnect(Some(view.clone()));
+        m.on_reconnect(Some(view));
         assert_eq!(
             m.on_click(MenuId::KillSwitchOff, t),
             [Effect::KillSwitchOff, Effect::CancelReconnect(id(P1))],
@@ -224,8 +234,16 @@ fn turn_off_click() {
 #[test]
 fn menu_id_round_trip() {
     assert_eq!(MenuId::KillSwitchOff.to_string(), "kill_switch_off");
-    assert_eq!(MenuId::parse("kill_switch_off"), Some(MenuId::KillSwitchOff));
-    for bad in ["Kill_switch_off", "kill_switch_off ", "killswitchoff", "kill_switch"] {
+    assert_eq!(
+        MenuId::parse("kill_switch_off"),
+        Some(MenuId::KillSwitchOff)
+    );
+    for bad in [
+        "Kill_switch_off",
+        "kill_switch_off ",
+        "killswitchoff",
+        "kill_switch",
+    ] {
         assert_eq!(MenuId::parse(bad), None, "{bad}");
     }
 }

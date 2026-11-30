@@ -514,7 +514,8 @@ fn route_list(
 }
 
 /// The note under `Kill switch` (task 032).
-pub const KILL_SWITCH_NOTE: &str = "Blocks traffic outside the VPN from Connect until you disconnect.";
+pub const KILL_SWITCH_NOTE: &str =
+    "Blocks traffic outside the VPN from Connect until you disconnect.";
 /// The note under `Allow local network` (task 032).
 pub const ALLOW_LAN_NOTE: &str = "Lets this Mac reach devices on the local network while blocked.";
 
@@ -522,7 +523,10 @@ pub const ALLOW_LAN_NOTE: &str = "Lets this Mac reach devices on the local netwo
 fn kill_switch_section(ui: &mut Ui, view: &SettingsView, out: &mut Vec<SettingsMsg>) {
     let mut on = view.kill_switch;
     if ui
-        .add_enabled(view.kill_switch_enabled, egui::Checkbox::new(&mut on, "Kill switch"))
+        .add_enabled(
+            view.kill_switch_enabled,
+            egui::Checkbox::new(&mut on, "Kill switch"),
+        )
         .changed()
     {
         out.push(SettingsMsg::SetKillSwitch(on));
@@ -1334,14 +1338,22 @@ mod tests {
         let ks = h.get_by_label("Kill switch");
         assert_eq!(ks.accesskit_node().role(), Role::CheckBox);
         assert!(!ks.accesskit_node().is_disabled());
-        assert!(h.get_by_label("Allow local network").accesskit_node().is_disabled());
+        assert!(
+            h.get_by_label("Allow local network")
+                .accesskit_node()
+                .is_disabled()
+        );
         assert!(h.query_by_label(KILL_SWITCH_NOTE).is_some());
         assert!(h.query_by_label(ALLOW_LAN_NOTE).is_some());
         h.get_by_label("Kill switch").click();
         h.run();
         h.run();
         assert!(h.state().sent.contains(&SettingsMsg::SetKillSwitch(true)));
-        assert!(!h.get_by_label("Allow local network").accesskit_node().is_disabled());
+        assert!(
+            !h.get_by_label("Allow local network")
+                .accesskit_node()
+                .is_disabled()
+        );
         h.get_by_label("Allow local network").click();
         h.run();
         h.run();

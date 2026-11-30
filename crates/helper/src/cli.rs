@@ -54,7 +54,7 @@ pub struct Cli {
 
     /// Debug builds only (test-only, task 032): the kill switch runs `<dir>/pfctl` and
     /// `<dir>/sysctl` and keeps its state file in `<dir>/state`, with the Helper's own euid as
-    /// the required owner. Absent from release builds.
+    /// the required owner and a 30 s operation budget. Absent from release builds.
     #[cfg(debug_assertions)]
     #[arg(long, hide = true, value_parser = absolute_dir)]
     pub test_killswitch_dir: Option<std::path::PathBuf>,
@@ -65,7 +65,7 @@ pub struct Cli {
     pub log_level: LogLevel,
 }
 
-/// `--test-openconnect-dir`'s parser: an absolute path.
+/// `--test-openconnect-dir`'s and `--test-killswitch-dir`'s parser: an absolute path.
 #[cfg(debug_assertions)]
 fn absolute_dir(s: &str) -> Result<std::path::PathBuf, String> {
     let p = std::path::PathBuf::from(s);
@@ -103,8 +103,9 @@ mod tests {
     /// (exit 2) in a release build (`cargo test --release -p helper --lib cli::`).
     #[test]
     fn test_flags_exist_only_in_debug_builds() {
-        let rows: [&[&str]; 2] = [
+        let rows: [&[&str]; 3] = [
             &["helper", "--test-openconnect-dir", "/tmp/p"],
+            &["helper", "--test-killswitch-dir", "/tmp/k"],
             &[
                 "helper",
                 "--test-openconnect-dir",
@@ -164,6 +165,25 @@ mod tests {
             Cli::try_parse_from(["helper"])
                 .unwrap()
                 .test_openconnect_dir,
+            None
+        );
+    }
+
+    /// T44 (task 032): `--test-killswitch-dir` takes an absolute path only (debug builds).
+    #[cfg(debug_assertions)]
+    #[test]
+    fn test_killswitch_dir_is_absolute() {
+        let cli = Cli::try_parse_from(["helper", "--test-killswitch-dir", "/tmp/k"]).unwrap();
+        assert_eq!(
+            cli.test_killswitch_dir,
+            Some(std::path::PathBuf::from("/tmp/k"))
+        );
+        for bad in ["k", "./k", ""] {
+            let err = Cli::try_parse_from(["helper", "--test-killswitch-dir", bad]).unwrap_err();
+            assert_eq!(err.exit_code(), 2, "{bad}");
+        }
+        assert_eq!(
+            Cli::try_parse_from(["helper"]).unwrap().test_killswitch_dir,
             None
         );
     }

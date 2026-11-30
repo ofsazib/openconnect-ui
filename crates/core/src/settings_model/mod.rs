@@ -50,9 +50,9 @@ mod default_tests;
 #[cfg(test)]
 mod dns_tests;
 #[cfg(test)]
-mod kill_switch_tests;
-#[cfg(test)]
 mod import_tests;
+#[cfg(test)]
+mod kill_switch_tests;
 #[cfg(test)]
 mod login_tests;
 #[cfg(test)]

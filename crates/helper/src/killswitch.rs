@@ -10,7 +10,8 @@
 //!
 //! Configs (closed list): `Production` (`/sbin/pfctl`, `/usr/sbin/sysctl`, the state directory
 //! under `/Library/Application Support/<bundle id>/`, owner root), `Test` (debug builds:
-//! `<dir>/pfctl`, `<dir>/sysctl`, `<dir>/state`, owner the Helper's euid) and `Unavailable` (a
+//! `<dir>/pfctl`, `<dir>/sysctl`, `<dir>/state`, owner the Helper's euid, a 30 s operation
+//! budget) and `Unavailable` (a
 //! Helper not running as root without the test flag): there `Arm` fails with
 //! `KillSwitchError::Unavailable`, the other jobs do nothing and no program is run.
 
@@ -42,7 +43,19 @@ pub enum KillSwitchConfig {
     Unavailable,
 }
 
+/// The operation budget of the `Test` config: a loaded test host can take seconds to start each
+/// fake program; the deadline's own behaviour is tested on the core controller and the runners.
+pub const TEST_BUDGET: std::time::Duration = std::time::Duration::from_secs(30);
+
 impl KillSwitchConfig {
+    /// `KILLSWITCH_DEADLINE` (5 s), or [`TEST_BUDGET`] for `Test`.
+    const fn budget(&self) -> std::time::Duration {
+        match self {
+            Self::Test { .. } => TEST_BUDGET,
+            Self::Production | Self::Unavailable => ocui_core::killswitch::KILLSWITCH_DEADLINE,
+        }
+    }
+
     fn ops(&self) -> Option<PlatformOps> {
         match self {
             Self::Production => Some(PlatformOps::new(
@@ -144,9 +157,16 @@ pub fn spawn(config: &KillSwitchConfig) -> KillSwitchHandle {
     let (tx, rx) = std_mpsc::channel::<Job>();
     let (status_tx, status) = watch::channel(KillSwitchStatus::Inactive);
     let ops = config.ops();
+    let budget = config.budget();
     let spawned = thread::Builder::new()
         .name("ocui-killswitch".into())
-        .spawn(move || worker(ops.map(Controller::new), &rx, &status_tx));
+        .spawn(move || {
+            worker(
+                ops.map(|o| Controller::new(o).with_budget(budget)),
+                &rx,
+                &status_tx,
+            );
+        });
     if let Err(e) = spawned {
         tracing::error!(event = "killswitch_thread_failed", kind = ?e.kind());
     }

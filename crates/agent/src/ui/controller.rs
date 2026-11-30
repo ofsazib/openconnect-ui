@@ -560,10 +560,7 @@ impl Controller {
             ),
             UiMsg::Trust(msg) => self.trust_step(TrustInput::Msg(msg), now),
             UiMsg::Reconnect(view) => self.model.on_reconnect(view),
-            UiMsg::KillSwitch(status) => {
-                self.model.on_kill_switch(status);
-                Vec::new()
-            }
+            UiMsg::KillSwitch(status) => self.on_kill_switch(status),
             UiMsg::HelperDown => {
                 self.on_helper_down(now);
                 Vec::new()
@@ -1097,6 +1094,12 @@ impl Controller {
             self.trust_wish = WindowWish::Close;
         }
         self.trust_shown = has_view;
+    }
+
+    /// The stream's kill-switch status (task 032) reaches the menu model.
+    fn on_kill_switch(&mut self, status: ocui_core::killswitch::KillSwitchStatus) -> Vec<Effect> {
+        self.model.on_kill_switch(status);
+        Vec::new()
     }
 
     fn sync_active(&mut self) {

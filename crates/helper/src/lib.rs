@@ -239,6 +239,33 @@ mod tests {
         n
     }
 
+    /// T43 (task 032, D13): the kill switch is `Unavailable` for a non-root Helper without the
+    /// test flag, `Production` as root, `Test` with the flag.
+    #[test]
+    fn non_root_without_flag_has_no_kill_switch() {
+        let plain = cli::Cli::try_parse_from(["helper"]).unwrap();
+        assert_eq!(
+            kill_switch_config(&plain, 501),
+            killswitch::KillSwitchConfig::Unavailable
+        );
+        assert_eq!(
+            kill_switch_config(&plain, 0),
+            killswitch::KillSwitchConfig::Production
+        );
+        #[cfg(debug_assertions)]
+        {
+            let flagged =
+                cli::Cli::try_parse_from(["helper", "--test-killswitch-dir", "/tmp/k"]).unwrap();
+            assert_eq!(
+                kill_switch_config(&flagged, 501),
+                killswitch::KillSwitchConfig::Test {
+                    dir: PathBuf::from("/tmp/k"),
+                    owner: 501
+                }
+            );
+        }
+    }
+
     /// T5 (task 005.01): `--test-openconnect-dir`'s verify uses the 5 s production deadline unless
     /// `--test-version-deadline-secs` is given.
     #[cfg(debug_assertions)]

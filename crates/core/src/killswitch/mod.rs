@@ -88,7 +88,10 @@ mod tests {
             assert_eq!(serde_json::from_str::<KillSwitchStatus>(text).unwrap(), s);
         }
         for bad in ["\"Blocked\"", "\"degraded\"", "\"\"", "1", "null"] {
-            assert!(serde_json::from_str::<KillSwitchStatus>(bad).is_err(), "{bad}");
+            assert!(
+                serde_json::from_str::<KillSwitchStatus>(bad).is_err(),
+                "{bad}"
+            );
         }
     }
 }

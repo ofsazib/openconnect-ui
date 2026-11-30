@@ -431,12 +431,7 @@ fn decode_profile(
             continue;
         }
         if matches!(field, Field::KillSwitch | Field::AllowLan) {
-            let b = value.get_ref().as_bool().ok_or(wrong)?;
-            if field == Field::KillSwitch {
-                input.kill_switch = b;
-            } else {
-                input.allow_lan = b;
-            }
+            decode_flag(field, value.get_ref(), wrong, &mut input)?;
             continue;
         }
         if field == Field::ReconnectTimeoutSecs {
@@ -509,6 +504,23 @@ fn decode_profile(
     })?;
     let name_line = line_of(Field::Name).unwrap_or(table_line);
     Ok((Profile::new(id, fields), id_line, name_line))
+}
+
+/// Reads a v5 boolean key (`kill_switch` or `allow_lan`, task 032) into `input`; any other
+/// TOML type is `wrong`.
+fn decode_flag(
+    field: Field,
+    value: &DeValue<'_>,
+    wrong: LoadError,
+    input: &mut ProfileInput,
+) -> Result<(), LoadError> {
+    let b = value.as_bool().ok_or(wrong)?;
+    if field == Field::KillSwitch {
+        input.kill_switch = b;
+    } else {
+        input.allow_lan = b;
+    }
+    Ok(())
 }
 
 /// The line of each entry of one Profile's list keys (closed list): `routing.include`,

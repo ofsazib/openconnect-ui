@@ -58,7 +58,9 @@ impl ServerUrl {
                 None => (authority, None),
             }
         };
-        let port = port.and_then(|p| p.parse::<u16>().ok()).unwrap_or(DEFAULT_PORT);
+        let port = port
+            .and_then(|p| p.parse::<u16>().ok())
+            .unwrap_or(DEFAULT_PORT);
         let host = match host.parse::<IpAddr>() {
             Ok(ip) => ArmHost::Ip(ip),
             Err(_) => ArmHost::Name(host.to_owned()),
@@ -366,11 +368,31 @@ mod tests {
     fn endpoint_is_host_and_port() {
         use crate::killswitch::ArmHost;
         for (input, host, port) in [
-            ("vpn.example.com", ArmHost::Name("vpn.example.com".into()), 443),
-            ("HTTPS://VPN.Example.com:8443/a/b", ArmHost::Name("vpn.example.com".into()), 8443),
-            ("https://10.0.0.1/x", ArmHost::Ip("10.0.0.1".parse().unwrap()), 443),
-            ("https://[2001:db8::1]:444/p", ArmHost::Ip("2001:db8::1".parse().unwrap()), 444),
-            ("https://[2001:db8::1]", ArmHost::Ip("2001:db8::1".parse().unwrap()), 443),
+            (
+                "vpn.example.com",
+                ArmHost::Name("vpn.example.com".into()),
+                443,
+            ),
+            (
+                "HTTPS://VPN.Example.com:8443/a/b",
+                ArmHost::Name("vpn.example.com".into()),
+                8443,
+            ),
+            (
+                "https://10.0.0.1/x",
+                ArmHost::Ip("10.0.0.1".parse().unwrap()),
+                443,
+            ),
+            (
+                "https://[2001:db8::1]:444/p",
+                ArmHost::Ip("2001:db8::1".parse().unwrap()),
+                444,
+            ),
+            (
+                "https://[2001:db8::1]",
+                ArmHost::Ip("2001:db8::1".parse().unwrap()),
+                443,
+            ),
         ] {
             let url = ServerUrl::try_from(input).unwrap();
             assert_eq!(url.endpoint(), (host.clone(), port), "{input}");
