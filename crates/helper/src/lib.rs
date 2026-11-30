@@ -1,7 +1,10 @@
 //! The OpenConnect UI Helper.
 //!
-//! Listens on a Unix domain socket, checks each peer's UID and, in a team-id build, its code
-//! signature (task 030), and answers the fixed command set of
+//! Listens on its XPC Mach service `<bundle id>.helper` (task 030.01, ADR 0012), checks every
+//! message's sender UID (its audit token) and, in a team-id build, the peer's code signature
+//! (libxpc's code-signing requirement, task 030's requirement text); a dev build also listens on
+//! its Unix socket until task 030.02 (what it serves: [`server::transports`]). It answers the
+//! fixed command set of
 //! `ocui_core::ipc` (`Hello`, then `Ping`, `Connect`, `Disconnect`, `Status`, `Subscribe`,
 //! `ProbeFingerprint`, `Suspend`, `Kick`, `ProvideOtp`, `KillSwitchOff`). It spawns three
 //! programs: the pinned openconnect copy (with `--version` inside [`verify`], and for `Connect`
@@ -9,10 +12,14 @@
 //! `verify` passes), `/sbin/pfctl` with a `PfCommand` argv, and `/usr/sbin/sysctl -n
 //! kern.bootsessionuuid` (task 032, [`killswitch`]).
 
+#[forbid(unsafe_code)]
 pub mod cli;
+#[forbid(unsafe_code)]
 pub mod killswitch;
 mod platform;
+#[forbid(unsafe_code)]
 pub mod server;
+#[forbid(unsafe_code)]
 pub mod tunnel;
 
 pub use platform::openconnect::{Verified, VerifyError, verify};
@@ -22,7 +29,8 @@ use std::sync::Arc;
 
 use anyhow::{Context, Result, anyhow, bail};
 use ocui_core::ipc::{
-    BUILD_SIGNATURE_POLICY, SIGNATURE_CHECK_TIMEOUT, SignaturePolicy, SocketPath, TeamId, Version,
+    BUILD_SIGNATURE_POLICY, PeerPolicy, SIGNATURE_CHECK_TIMEOUT, SignaturePolicy, SocketPath,
+    TeamId, Version,
 };
 use ocui_core::logging::{FileSpec, LogLevel, Sink};
 use server::signature::{PeerVerifier, SignatureCheck};
@@ -62,16 +70,20 @@ pub fn resolve_allowed_uid(
     Ok(uid)
 }
 
-/// Starts the Helper from parsed flags: resolves the allowed UID first; then builds the signature
-/// check of this build's [`BUILD_SIGNATURE_POLICY`] (a dev build logs
-/// `signature check disabled: dev build` once); then, on the default
-/// socket path only (no `--socket`), creates or checks its directory
-/// ([`server::socket_dir::ensure`]); then prepares, binds and chowns the socket; then, on the
-/// default path, checks the directory is unchanged. A refusal at any step leaves nothing bound.
+/// Starts the Helper from parsed flags: resolves the allowed UID first; then decides what it
+/// serves ([`server::transports`] over this build's [`BUILD_SIGNATURE_POLICY`] and the flags);
+/// when XPC is planned with a code requirement, tries it once on a throwaway connection
+/// (non-zero status → refused, before anything listens). A team-id build stops there: it creates
+/// no socket directory and binds no socket. A dev build then builds the socket's signature check
+/// (it logs `signature check disabled: dev build` once); then, on the default socket path only
+/// (no `--socket`), creates or checks its directory ([`server::socket_dir::ensure`]); then
+/// prepares, binds and chowns the socket; then, on the default path, checks the directory is
+/// unchanged. A refusal at any step leaves nothing bound.
 ///
 /// # Errors
-/// An unreadable console user, a refused allowed uid, a code requirement the Security framework
-/// refuses, a refused socket directory, or a socket path the stale-socket rule refuses.
+/// An unreadable console user, a refused allowed uid, a refused flag combination, a code
+/// requirement libxpc refuses, a refused socket directory, or a socket path the stale-socket rule
+/// refuses.
 pub fn start(
     cli: &cli::Cli,
     console_uid: impl FnOnce() -> io::Result<u32>,
@@ -124,6 +136,33 @@ fn start_with(
 ) -> Result<server::Bound> {
     let allowed_uid = resolve_allowed_uid(cli.allowed_uid, console_uid)?;
     let version = helper_version()?;
+    let plan = server::transports(
+        policy,
+        cli.socket.as_ref(),
+        cli.test_mach_service(),
+        cli.test_peer_requirement(),
+    )?;
+    let (socket_plan, xpc) = match plan {
+        server::Transports::TeamId { xpc } => {
+            probe_requirement(&xpc.check)?;
+            let settings = server::Settings {
+                policy: PeerPolicy { allowed_uid },
+                signature: SignatureCheck::Disabled,
+                version,
+                read_timeout: cli.read_timeout(),
+            };
+            return Ok(server::Bound::xpc_only(xpc, settings).with_tunnel(
+                tunnel_config(cli, euid)
+                    .with_kill_switch(killswitch::spawn(&kill_switch_config(cli, euid))),
+            ));
+        }
+        server::Transports::Dev { socket, xpc } => {
+            if let Some(plan) = &xpc {
+                probe_requirement(&plan.check)?;
+            }
+            (socket, xpc)
+        }
+    };
     let signature = signature_check(policy, make_verifier)?;
     let bind = |socket: &SocketPath| {
         server::listener::bind(
@@ -142,8 +181,8 @@ fn start_with(
         })
         .with_context(|| format!("cannot listen on {socket}"))
     };
-    if let Some(socket) = &cli.socket {
-        return bind(socket);
+    if let server::SocketPlan::Given(socket) = &socket_plan {
+        return bind(socket).map(|b| b.with_xpc(xpc));
     }
     let dir = default_socket
         .as_path()
@@ -155,7 +194,20 @@ fn start_with(
         bound.discard();
         return Err(e.into());
     }
-    Ok(bound)
+    Ok(bound.with_xpc(xpc))
+}
+
+/// D3: tries a `Requirement` check's text once on a throwaway connection, so a text libxpc
+/// refuses stops the start (libxpc would otherwise serve the connection unchecked).
+///
+/// # Errors
+/// `cannot use the code requirement: status <rc>`.
+fn probe_requirement(check: &server::xpc::XpcPeerCheck) -> Result<()> {
+    if let server::xpc::XpcPeerCheck::Requirement(text) = check {
+        platform::xpc::check_requirement(text)
+            .map_err(|rc| anyhow!("cannot use the code requirement: status {rc}"))?;
+    }
+    Ok(())
 }
 
 /// The Tunnel config: the production pins, or in a debug build `--test-openconnect-dir`'s
@@ -541,6 +593,94 @@ mod tests {
             "the default directory is not created"
         );
         bound.discard();
+    }
+
+    /// T12 (AC 4): a team-id start plans XPC on the production name, creates no socket
+    /// directory and binds nothing; with `--socket` it is refused and creates nothing.
+    #[test]
+    fn team_id_start_creates_no_socket_dir_and_binds_nothing() {
+        let team = SignaturePolicy::Enforced(TeamId::parse("TESTTEAM01").unwrap());
+        let tmp = tempfile::tempdir().unwrap();
+        let (dir, socket) = managed(&tmp);
+        let bound = start_with(
+            &cli_without_socket(),
+            || panic!("not read"),
+            me(),
+            &socket,
+            team,
+            no_verifier,
+        )
+        .unwrap();
+        assert!(!bound.has_socket());
+        let xpc = bound.xpc().unwrap();
+        assert_eq!(xpc.name.as_str(), ocui_core::ipc::MACH_SERVICE_NAME);
+        assert!(matches!(
+            xpc.check,
+            server::xpc::XpcPeerCheck::Requirement(_)
+        ));
+        assert!(!dir.exists(), "no socket directory");
+        assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), 0);
+        assert_eq!(sockets_under(tmp.path()), 0);
+    }
+
+    /// T12 (AC 4, TR2): `--socket` in a team-id build is refused before anything is created.
+    #[test]
+    fn team_id_start_with_socket_flag_is_refused() {
+        let team = SignaturePolicy::Enforced(TeamId::parse("TESTTEAM01").unwrap());
+        let tmp = tempfile::tempdir().unwrap();
+        let (_, socket) = managed(&tmp);
+        let given = tmp.path().join("given.sock");
+        let cli = cli::Cli::try_parse_from([
+            "helper",
+            "--socket",
+            given.to_str().unwrap(),
+            "--allowed-uid",
+            &me().to_string(),
+        ])
+        .unwrap();
+        let err = start_with(
+            &cli,
+            || panic!("not read"),
+            me(),
+            &socket,
+            team,
+            no_verifier,
+        )
+        .unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "a team-id build serves only the XPC Mach service"
+        );
+        assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), 0);
+    }
+
+    /// T10 (D3, in-process): a dev build given an XPC listener and a requirement libxpc refuses
+    /// stops before anything is bound.
+    #[cfg(debug_assertions)]
+    #[test]
+    fn invalid_test_requirement_is_refused_before_bind() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (_, socket) = managed(&tmp);
+        let given = tmp.path().join("given.sock");
+        let cli = cli::Cli::try_parse_from([
+            "helper",
+            "--socket",
+            given.to_str().unwrap(),
+            "--test-mach-service",
+            "dev.ofsazib.openconnect-ui.test.t10",
+            "--test-peer-requirement",
+            "not ((( valid",
+            "--allowed-uid",
+            &me().to_string(),
+        ])
+        .unwrap();
+        let err =
+            start_with(&cli, || panic!("not read"), me(), &socket, DEV, no_verifier).unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "cannot use the code requirement: status 22"
+        );
+        assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), 0);
     }
 
     #[test]

@@ -31,6 +31,7 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
+use agent::runtime::link::HelperEndpoint;
 use agent::runtime::{UiMsg, UiSink};
 use agent::ui::controller::{Control, Controller, ControllerDeps, Desktop, wall_now};
 use fake_helper::{FakeHelper, Script};
@@ -39,8 +40,8 @@ use ocui_core::credentials::{
     CredentialError, CredentialStore, MemoryCredentialStore, Password, PasswordRule, SessionCookie,
 };
 use ocui_core::ipc::{
-    ExitReason, IpcError, Reply, Request, Secret, SocketPath, TunnelError, TunnelState,
-    UnavailableReason, decode_request,
+    ExitReason, IpcError, Reply, Request, Secret, TunnelError, TunnelState, UnavailableReason,
+    decode_request,
 };
 use ocui_core::profile::{Profile, ProfileFields, ProfileId, ProfileInput, Username};
 use ocui_core::redact::{ExposeSecret, SecretString};
@@ -258,8 +259,8 @@ struct Harness {
     notifier: RecordingNotifier,
 }
 
-fn socket_of(path: &Path) -> SocketPath {
-    path.to_str().unwrap().parse().unwrap()
+fn socket_of(path: &Path) -> HelperEndpoint {
+    HelperEndpoint::socket(path.to_str().unwrap().parse().unwrap())
 }
 
 fn harness(
@@ -283,7 +284,7 @@ fn harness_notified(
     let desktop = FakeDesktop::default();
     let t0 = Instant::now();
     let ctl = Controller::new(ControllerDeps {
-        socket: socket_of(socket),
+        helper: socket_of(socket),
         profiles,
         profiles_unreadable: false,
         store,

@@ -42,13 +42,14 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use agent::runtime::link::HelperEndpoint;
 use agent::runtime::{UiMsg, UiSink};
 use agent::ui::controller::{Control, Controller, ControllerDeps, Desktop, WindowWish, wall_now};
 use agent::ui::settings_view;
 use fake_helper::FakeHelper;
 use login_fake::FakeLoginItem;
 use ocui_core::credentials::CredentialError;
-use ocui_core::ipc::{Reply, SocketPath, TunnelState};
+use ocui_core::ipc::{Reply, TunnelState};
 use ocui_core::profile::ProfileId;
 use ocui_core::settings_model::{
     ImportEdit, ImportMsg, PasswordBuffer, PromptChoice, Secret, Selected, SettingsMsg, Text,
@@ -123,7 +124,7 @@ fn harness_with(seed: &[(&str, &str)], login: Arc<FakeLoginItem>) -> (H, Vec<Pro
     let (tx, rx) = mpsc::channel();
     let desktop = FakeDesktop::default();
     let ctl = Controller::new(ControllerDeps {
-        socket: fake.path().to_str().unwrap().parse::<SocketPath>().unwrap(),
+        helper: HelperEndpoint::socket(fake.path().to_str().unwrap().parse().unwrap()),
         profiles,
         profiles_unreadable: false,
         store: creds.clone(),

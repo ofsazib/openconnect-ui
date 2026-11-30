@@ -19,7 +19,7 @@ You never merge, never open a PR, and never push.
 |---|---|
 | Profile | One saved VPN endpoint: name, server URL, protocol, username, auth group, options. Stored in `profiles.toml`, never with secrets. |
 | Agent | The menu-bar app, running as the logged-in user; reads the Keychain, owns the Reconnect policy and the UI. |
-| Helper | The privileged LaunchDaemon (root); the only process that runs `openconnect`; accepts a fixed command set over its Unix socket. |
+| Helper | The privileged LaunchDaemon (root); the only process that runs `openconnect`; accepts a fixed command set over its XPC Mach service `<bundle id>.helper` (dev builds until task 030.02 also its Unix socket). |
 | Session cookie | The token from `openconnect --authenticate`, reused (`--cookie-on-stdin`) to reconnect without re-entering MFA until it expires. |
 | Tunnel | The live `openconnect` process and the network interface, routes and DNS it set up. |
 | Connection state | One of disconnected, connecting, connected, reconnecting, error; drives the menu-bar icon. |

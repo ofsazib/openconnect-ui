@@ -1,5 +1,7 @@
-//! `agent --ping-helper` against test-local servers built on `ocui_core::ipc` frames, and with no
-//! server at all.
+//! `agent --ping-helper`: the binary with no Helper at its (test) Mach service and with bad
+//! flags; and `ping_cli`, the code behind it, against test-local servers built on
+//! `ocui_core::ipc` frames (over the test-connector socket, task 030.01: the binary reaches only
+//! XPC).
 
 #![forbid(unsafe_code)]
 #![allow(
@@ -18,6 +20,7 @@ use std::process::{Command, Output};
 use std::sync::mpsc;
 use std::time::Duration;
 
+use agent::runtime::link::HelperEndpoint;
 use ocui_core::ipc::{
     IpcError, MAX_FRAME_LEN, PROTOCOL_VERSION, Reply, Request, Version, decode_request, encode,
 };
@@ -33,14 +36,26 @@ fn agent(args: &[&OsStr]) -> Output {
         .unwrap()
 }
 
-fn ping(socket: &Path, extra: &[&str]) -> Output {
-    let mut args = vec![
-        OsStr::new("--ping-helper"),
-        OsStr::new("--socket"),
-        socket.as_os_str(),
-    ];
-    args.extend(extra.iter().map(OsStr::new));
-    agent(&args)
+/// `ping_cli` (the code `--ping-helper` runs) over the socket at `socket`, with the deadline of
+/// `extra`'s `--timeout-ms` (else 5 s): (exit code, stdout, stderr).
+fn ping(socket: &Path, extra: &[&str]) -> (u8, Vec<u8>, String) {
+    let deadline = match extra {
+        ["--timeout-ms", ms] => Duration::from_millis(ms.parse().unwrap()),
+        _ => Duration::from_secs(5),
+    };
+    let helper = HelperEndpoint::socket(socket.to_str().unwrap().parse().unwrap());
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let code = agent::runtime::ping_cli(&helper, deadline, &mut out, &mut err);
+    (code, out, String::from_utf8(err).unwrap())
+}
+
+/// A Mach service name nothing registers.
+fn absent_service() -> String {
+    format!(
+        "{}.test.absent.{}",
+        ocui_core::BUNDLE_ID,
+        std::process::id()
+    )
 }
 
 fn read_request(s: &mut UnixStream) -> Request {
@@ -98,15 +113,30 @@ fn ping_against_a_conforming_server_prints_version_and_exits_0() {
             },
         );
     });
-    let out = ping(&socket, &[]);
+    let (code, out, err) = ping(&socket, &[]);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(String::from_utf8(out).unwrap(), "helper 9.8.7\n");
+    assert_eq!(err, "");
+}
+
+/// T38 (task 030.01): the binary with no Helper at its Mach service exits 1 naming the service.
+#[test]
+fn absent_service_exits_1_not_running() {
+    if !cfg!(debug_assertions) {
+        return; // --test-mach-service is debug-only
+    }
+    let name = absent_service();
+    let out = agent(&[
+        OsStr::new("--ping-helper"),
+        OsStr::new("--test-mach-service"),
+        OsStr::new(&name),
+    ]);
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(out.stdout, b"");
     assert_eq!(
-        out.status.code(),
-        Some(0),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
+        String::from_utf8(out.stderr).unwrap(),
+        format!("agent: cannot reach the Helper at {name}: the Helper is not running\n")
     );
-    assert_eq!(String::from_utf8(out.stdout).unwrap(), "helper 9.8.7\n");
-    assert_eq!(String::from_utf8(out.stderr).unwrap(), "");
 }
 
 #[test]
@@ -116,11 +146,11 @@ fn ping_without_helper_exits_1_naming_the_socket() {
     let dead = dir.path().join("dead.sock");
     drop(UnixListener::bind(&dead).unwrap());
     for socket in [absent, dead] {
-        let out = ping(&socket, &[]);
-        assert_eq!(out.status.code(), Some(1));
-        assert_eq!(out.stdout, b"");
+        let (code, out, err) = ping(&socket, &[]);
+        assert_eq!(code, 1);
+        assert_eq!(out, b"");
         assert_eq!(
-            String::from_utf8(out.stderr).unwrap(),
+            err,
             format!(
                 "agent: cannot reach the Helper at {}: the Helper is not running\n",
                 socket.display()
@@ -240,10 +270,9 @@ fn ping_refuses_bad_replies() {
     ];
     for (name, script, extra, reason) in cases {
         let (_dir, socket, _hold) = serve_once(script);
-        let out = ping(&socket, extra);
-        let err = String::from_utf8(out.stderr).unwrap();
-        assert_eq!(out.status.code(), Some(1), "{name}: {err}");
-        assert_eq!(out.stdout, b"", "{name}");
+        let (code, out, err) = ping(&socket, extra);
+        assert_eq!(code, 1, "{name}: {err}");
+        assert_eq!(out, b"", "{name}");
         assert_eq!(
             err,
             format!(
@@ -255,62 +284,51 @@ fn ping_refuses_bad_replies() {
     }
 }
 
+/// Bad flags exit 2 before anything connects: `--socket` is gone (task 030.01), and each value
+/// outside a flag's range.
 #[test]
 fn bad_flags_exit_2_without_connecting() {
     let dir = tempfile::tempdir().unwrap();
     let socket = dir.path().join("s.sock");
     let listener = UnixListener::bind(&socket).unwrap();
     listener.set_nonblocking(true).unwrap();
-    let too_long = format!("/{}", "a".repeat(103));
-    let non_utf8 = OsStr::from_bytes(b"/tmp/\xff.sock");
+    let non_utf8 = OsStr::from_bytes(b"a\xffb");
     let s = socket.as_os_str();
+    let name = absent_service();
+    let svc = OsStr::new(&name);
     let mut cases: Vec<Vec<&OsStr>> = vec![
+        vec![OsStr::new("--ping-helper"), OsStr::new("--socket"), s],
+        vec![OsStr::new("--socket"), s],
         vec![
             OsStr::new("--ping-helper"),
-            OsStr::new("--socket"),
-            OsStr::new("a.sock"),
-        ],
-        vec![
-            OsStr::new("--ping-helper"),
-            OsStr::new("--socket"),
-            OsStr::new(&too_long),
-        ],
-        vec![
-            OsStr::new("--ping-helper"),
-            OsStr::new("--socket"),
-            non_utf8,
-        ],
-        vec![
-            OsStr::new("--ping-helper"),
-            OsStr::new("--socket"),
-            s,
             OsStr::new("--timeout-ms"),
             OsStr::new("49"),
         ],
         vec![
             OsStr::new("--ping-helper"),
-            OsStr::new("--socket"),
-            s,
             OsStr::new("--timeout-ms"),
             OsStr::new("60001"),
         ],
-        vec![
-            OsStr::new("--ping-helper"),
-            OsStr::new("--socket"),
-            s,
-            OsStr::new("--TestOnlyFlagXyz"),
-        ],
-        vec![
-            OsStr::new("--ping-helper"),
-            OsStr::new("--socket"),
-            s,
-            OsStr::new("--self-test-quit"),
-        ],
+        vec![OsStr::new("--ping-helper"), OsStr::new("--TestOnlyFlagXyz")],
+        vec![OsStr::new("--ping-helper"), OsStr::new("--self-test-quit")],
     ];
-    // Task 009 Guard 6: a release build refuses `--socket` without `--ping-helper`; a debug build
-    // runs the menu-bar app on it (tray_quit.rs), so the row applies to release builds only.
-    if !cfg!(debug_assertions) {
-        cases.push(vec![OsStr::new("--socket"), s]);
+    if cfg!(debug_assertions) {
+        cases.push(vec![
+            OsStr::new("--ping-helper"),
+            OsStr::new("--test-mach-service"),
+            OsStr::new("a/b"),
+        ]);
+        cases.push(vec![
+            OsStr::new("--ping-helper"),
+            OsStr::new("--test-mach-service"),
+            non_utf8,
+        ]);
+    } else {
+        cases.push(vec![
+            OsStr::new("--ping-helper"),
+            OsStr::new("--test-mach-service"),
+            svc,
+        ]);
     }
     for args in cases {
         let out = agent(&args);

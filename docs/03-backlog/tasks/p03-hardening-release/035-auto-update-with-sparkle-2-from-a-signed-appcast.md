@@ -3,7 +3,7 @@ task: 035
 title: [Desktop] Auto-update with Sparkle 2 from a signed appcast
 type: Story
 priority: P3
-status: Ready
+status: Cancelled
 epic: Kill switch, import, signed and notarized releases
 parent:
 depends_on: [029, 034]
@@ -17,6 +17,9 @@ created: 2026-11-25
 ---
 
 # 035 — [Desktop] Auto-update with Sparkle 2 from a signed appcast
+
+Cancelled 2026-11-30 (spec amendment A2, ADR 0013): updates come through `brew upgrade` from the
+Homebrew tap (task 034); Sparkle on an ad-hoc signed app would hit Gatekeeper on every update.
 
 ## 1. Objective
 

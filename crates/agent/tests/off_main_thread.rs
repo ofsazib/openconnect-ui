@@ -1,4 +1,4 @@
-//! Task 009 T42 (AC10): in debug builds the Helper socket and the lazily opened Keychain store
+//! Task 009 T42 (AC10): in debug builds the Helper connection and the lazily opened Keychain store
 //! panic when called on the process's real main thread; task 011 T57 adds the Settings worker's
 //! Profile store calls and `has_password`; task 021 T28 adds the login-item adapter's `status`
 //! (the one call that changes nothing if the check were missing); task 033 T61 adds `add_many`
@@ -87,9 +87,9 @@ fn check() -> Result<(), String> {
 
     use agent::runtime::helper_client;
     use agent::runtime::lazy_store::LazyStore;
+    use agent::runtime::link::HelperEndpoint;
     use objc2::MainThreadMarker;
     use ocui_core::credentials::{CredentialStore, MemoryCredentialStore};
-    use ocui_core::ipc::SocketPath;
     use ocui_core::profile::{ProfileId, Username};
 
     if !cfg!(debug_assertions) {
@@ -103,13 +103,14 @@ fn check() -> Result<(), String> {
 
     // Case `socket`: the future runs on this (main) thread under a current-thread runtime.
     let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
-    let socket: SocketPath = dir
-        .path()
-        .join("none.sock")
-        .to_str()
-        .ok_or("path")?
-        .parse()
-        .map_err(|_| "socket path")?;
+    let socket = HelperEndpoint::socket(
+        dir.path()
+            .join("none.sock")
+            .to_str()
+            .ok_or("path")?
+            .parse()
+            .map_err(|_| "socket path")?,
+    );
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -118,7 +119,7 @@ fn check() -> Result<(), String> {
         let _ = rt.block_on(helper_client::ping(&socket, Duration::from_secs(5)));
     })
     .ok_or("socket: no panic on the main thread")?;
-    if !msg.contains("helper socket on the main thread") {
+    if !msg.contains("helper connection on the main thread") {
         return Err(format!("socket: wrong panic message {msg:?}"));
     }
 
@@ -215,7 +216,7 @@ impl agent::runtime::UiSink for Drop0 {
 #[cfg(target_os = "macos")]
 fn check_probe_and_pin(
     rt: &tokio::runtime::Runtime,
-    socket: &ocui_core::ipc::SocketPath,
+    socket: &agent::runtime::link::HelperEndpoint,
     id: ocui_core::profile::ProfileId,
 ) -> Result<(), String> {
     use agent::runtime::connect::{ClickResult, ResultKind};
@@ -260,7 +261,7 @@ fn check_probe_and_pin(
         ));
     })
     .ok_or("probe: no panic on the main thread")?;
-    if !msg.contains("helper socket on the main thread") {
+    if !msg.contains("helper connection on the main thread") {
         return Err(format!("probe: wrong panic message {msg:?}"));
     }
     let store_dir = tempfile::tempdir().map_err(|e| e.to_string())?;

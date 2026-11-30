@@ -33,6 +33,7 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use agent::runtime::link::HelperEndpoint;
 use agent::runtime::reconnect::Clock;
 use agent::runtime::settings_worker::{SettingsStoreRepo, UnavailableRepo};
 use agent::runtime::system::{MonitorError, MonitorGuard, SystemEvent, SystemMonitor, SystemSink};
@@ -42,9 +43,7 @@ use fake_helper::FakeHelper;
 use ocui_core::credentials::{
     CredentialError, CredentialStore, MemoryCredentialStore, Password, SessionCookie,
 };
-use ocui_core::ipc::{
-    ExitKind, ExitReason, Reply, Request, SocketPath, TunnelState, decode_request,
-};
+use ocui_core::ipc::{ExitKind, ExitReason, Reply, Request, TunnelState, decode_request};
 use ocui_core::netwatch::PathSample;
 use ocui_core::profile::{Profile, ProfileFields, ProfileId, ProfileInput};
 use ocui_core::reconnect::{Factor, RandomSource};
@@ -272,9 +271,9 @@ fn harness_timeout(
     let dir = tempfile::tempdir().unwrap();
     let mut settings_store = SettingsStore::open(dir.path());
     settings_store.save(app.clone()).unwrap();
-    let socket: SocketPath = socket.to_str().unwrap().parse().unwrap();
+    let helper = HelperEndpoint::socket(socket.to_str().unwrap().parse().unwrap());
     let ctl = Controller::new(ControllerDeps {
-        socket,
+        helper,
         profiles: vec![work()],
         profiles_unreadable: false,
         store,

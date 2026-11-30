@@ -28,7 +28,8 @@
 # macOS). A parent directory that already exists is left as it is; the Helper's verify() refuses
 # a pinned copy whose parent carries an ACL.
 # The job label is <id>.helper; its ProgramArguments are exactly the Helper path, --allowed-uid
-# and the installing user's uid (SUDO_UID under sudo; the caller's own uid when not root).
+# and the installing user's uid (SUDO_UID under sudo; the caller's own uid when not root); its
+# MachServices holds exactly <id>.helper → true, the Helper's XPC Mach service (task 030.01).
 #
 # openconnect source (install): `command -v openconnect` must print exactly
 # <prefix>/opt/homebrew/bin/openconnect or <prefix>/usr/local/bin/openconnect (no other PATH hit
@@ -337,6 +338,7 @@ do_install() {
 	run plutil -insert ProgramArguments -string "$BIN" -append "$new"
 	run plutil -insert ProgramArguments -string --allowed-uid -append "$new"
 	run plutil -insert ProgramArguments -string "$ALLOWED_UID" -append "$new"
+	run plutil -insert MachServices -json "{\"$LABEL\":true}" "$new"
 	run plutil -insert RunAtLoad -bool true "$new"
 	run plutil -insert KeepAlive -bool true "$new"
 	run plutil -insert StandardOutPath -string "$LOG" "$new"

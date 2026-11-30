@@ -11,11 +11,13 @@
 //! ([`MacInterfaceTable`], which allows unsafe — ADR 0009) and time-zone adapter
 //! ([`MacLocalZone`]; task 027), and its Wi-Fi and Location adapters ([`MacWifiInfo`],
 //! [`MacWifiMonitor`], [`MacLocationAccess`], which allow unsafe — ADR 0010; task 023), and its
-//! global hotkey adapter ([`MacHotkeys`], task 024, ADR 0011) with its key tables ([`keys`]).
+//! global hotkey adapter ([`MacHotkeys`], task 024, ADR 0011) with its key tables ([`keys`]), and
+//! its XPC client of the Helper's Mach service (`platform::xpc`, which allows unsafe — ADR 0012;
+//! task 030.01), reached only through [`runtime::link::HelperEndpoint`].
 //!
 //! The crate's lint level for `unsafe_code` is `deny` (its own lint table); every module below
 //! forbids it except `platform`, which forbids it in every submodule except `login_item`,
-//! `power`, `ifstats` (ADR 0009) and `wifi` (ADR 0010).
+//! `power`, `ifstats` (ADR 0009), `wifi` (ADR 0010) and `xpc` (ADR 0012).
 
 #[forbid(unsafe_code)]
 pub mod app_settings;

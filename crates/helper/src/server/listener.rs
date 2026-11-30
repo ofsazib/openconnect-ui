@@ -109,9 +109,12 @@ pub fn bind(
         return Err(e);
     }
     Ok(Bound {
-        listener,
-        path: path.clone(),
-        file_id,
+        socket: Some(super::SocketBound {
+            listener,
+            path: path.clone(),
+            file_id,
+        }),
+        xpc: None,
         settings: Settings {
             policy: PeerPolicy { allowed_uid },
             signature,

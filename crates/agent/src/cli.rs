@@ -5,7 +5,6 @@ use std::time::Duration;
 
 use clap::Parser;
 use clap::builder::{PossibleValuesParser, TypedValueParser};
-use ocui_core::ipc::SocketPath;
 use ocui_core::logging::{LOG_LEVEL_NAMES, LogLevel};
 
 /// Default deadline for `--ping-helper`, in milliseconds.
@@ -23,11 +22,13 @@ pub struct Cli {
     #[arg(long)]
     pub ping_helper: bool,
 
-    /// Helper socket path (absolute, at most 103 bytes) for --ping-helper, and in debug builds
-    /// for the menu-bar app too (release builds refuse it without --ping-helper); default
-    /// /var/run/<bundle id>/helper.sock.
-    #[arg(long)]
-    pub socket: Option<SocketPath>,
+    /// Debug builds only (test-only, task 030.01): reach the Helper on this Mach service name (1
+    /// to 128 characters of A-Z, a-z, 0-9, '.' and '-'; a per-user lookup) instead of the
+    /// installed Helper's `<bundle id>.helper` (a system-domain lookup). Absent from release
+    /// builds, so a release Agent talks only to the installed Helper.
+    #[cfg(debug_assertions)]
+    #[arg(long, hide = true)]
+    pub test_mach_service: Option<ocui_core::ipc::MachServiceName>,
 
     /// Deadline for --ping-helper in milliseconds, 50..=60000 (test-only: tests use it to shorten the deadline).
     #[arg(long, hide = true, requires = "ping_helper", default_value_t = DEFAULT_TIMEOUT_MS, value_parser = clap::value_parser!(u64).range(50..=60_000))]
@@ -53,30 +54,14 @@ fn log_level_parser() -> impl TypedValueParser<Value = LogLevel> {
     PossibleValuesParser::new(LOG_LEVEL_NAMES).try_map(|s| s.parse::<LogLevel>())
 }
 
-/// The `--socket` rule (task 009 Guard 6): in a release build (`release == true`), `--socket`
-/// without `--ping-helper` is refused with clap's `MissingRequiredArgument` error (exit 2), so a
-/// release menu-bar app sends the Keychain password only to the production socket. Every other
-/// combination passes. `main` calls it with `!cfg!(debug_assertions)` right after parsing,
-/// before anything connects.
-///
-/// # Errors
-/// The clap error above.
-pub fn check_socket_flag(cli: &Cli, release: bool) -> Result<(), clap::Error> {
-    if release && cli.socket.is_some() && !cli.ping_helper {
-        let mut cmd = <Cli as clap::CommandFactory>::command();
-        return Err(cmd.error(
-            clap::error::ErrorKind::MissingRequiredArgument,
-            "--socket requires --ping-helper in release builds",
-        ));
-    }
-    Ok(())
-}
-
 impl Cli {
-    /// The socket path: the flag, else the production path.
+    /// `--test-mach-service` (debug builds; always `None` in release builds).
     #[must_use]
-    pub fn socket(&self) -> SocketPath {
-        self.socket.clone().unwrap_or_else(SocketPath::production)
+    pub fn test_mach_service(&self) -> Option<&ocui_core::ipc::MachServiceName> {
+        #[cfg(debug_assertions)]
+        return self.test_mach_service.as_ref();
+        #[cfg(not(debug_assertions))]
+        None
     }
 
     /// The `--ping-helper` deadline.
@@ -100,15 +85,13 @@ mod tests {
     fn defaults_run_the_tray() {
         let cli = Cli::try_parse_from(["agent"]).unwrap();
         assert!(!cli.ping_helper && !cli.self_test_quit);
-        assert_eq!(cli.socket(), SocketPath::production());
+        assert_eq!(cli.test_mach_service(), None);
         assert_eq!(cli.timeout(), Duration::from_secs(5));
     }
 
     #[test]
     fn flag_combinations() {
-        let ok: [&[&str]; 5] = [
-            &["agent", "--socket", "/tmp/a.sock"],
-            &["agent", "--ping-helper", "--socket", "/tmp/a.sock"],
+        let ok: [&[&str]; 3] = [
             &["agent", "--ping-helper", "--timeout-ms", "50"],
             &["agent", "--ping-helper", "--timeout-ms", "60000"],
             &["agent", "--self-test-quit"],
@@ -116,9 +99,7 @@ mod tests {
         for args in ok {
             assert!(Cli::try_parse_from(args).is_ok(), "{args:?}");
         }
-        let bad: [&[&str]; 7] = [
-            &["agent", "--socket", "a.sock"],
-            &["agent", "--ping-helper", "--socket", "a.sock"],
+        let bad: [&[&str]; 5] = [
             &["agent", "--ping-helper", "--timeout-ms", "49"],
             &["agent", "--ping-helper", "--timeout-ms", "60001"],
             &["agent", "--ping-helper", "--self-test-quit"],
@@ -130,27 +111,44 @@ mod tests {
         }
     }
 
-    /// T44 (task 009 F9): the release `--socket` rule, both values of `release`, in the debug
-    /// suite.
+    /// T18 (AC 5, task 030.01): `--socket` is gone (exit 2) in every build, with or without
+    /// `--ping-helper`; task 009 Guard 6 now holds by construction.
     #[test]
-    fn socket_flag_check_by_build() {
-        let parse = |args: &[&str]| Cli::try_parse_from(args).unwrap();
-        let alone = parse(&["agent", "--socket", "/tmp/a.sock"]);
-        let err = check_socket_flag(&alone, true).unwrap_err();
-        assert_eq!(err.exit_code(), 2);
-        assert_eq!(err.kind(), clap::error::ErrorKind::MissingRequiredArgument);
-        assert!(check_socket_flag(&alone, false).is_ok());
-        let ping = parse(&["agent", "--ping-helper", "--socket", "/tmp/a.sock"]);
-        assert!(check_socket_flag(&ping, true).is_ok());
-        assert!(check_socket_flag(&ping, false).is_ok());
+    fn socket_flag_is_gone() {
         for args in [
-            &["agent"][..],
-            &["agent", "--self-test-quit"],
-            &["agent", "--ping-helper"],
+            &["agent", "--socket", "/tmp/a.sock"][..],
+            &["agent", "--ping-helper", "--socket", "/tmp/a.sock"],
         ] {
-            let cli = parse(args);
-            assert!(check_socket_flag(&cli, true).is_ok(), "{args:?}");
-            assert!(check_socket_flag(&cli, false).is_ok(), "{args:?}");
+            let err = Cli::try_parse_from(args).unwrap_err();
+            assert_eq!(err.exit_code(), 2, "{args:?}");
+            assert_eq!(
+                err.kind(),
+                clap::error::ErrorKind::UnknownArgument,
+                "{args:?}"
+            );
+        }
+    }
+
+    /// T18 (task 030.01): `--test-mach-service` parses in a debug build (both sides of its
+    /// bounds) and is an unknown flag (exit 2) in a release build
+    /// (`cargo test --release -p agent --lib cli::`).
+    #[test]
+    fn test_mach_service_only_in_debug() {
+        let parsed = Cli::try_parse_from(["agent", "--test-mach-service", "a.b-c"]);
+        assert_eq!(parsed.is_ok(), cfg!(debug_assertions));
+        if let Ok(cli) = parsed {
+            assert_eq!(cli.test_mach_service().unwrap().as_str(), "a.b-c");
+        } else if let Err(e) = parsed {
+            assert_eq!(e.exit_code(), 2);
+        }
+        let max = "a".repeat(128);
+        assert_eq!(
+            Cli::try_parse_from(["agent", "--test-mach-service", &max]).is_ok(),
+            cfg!(debug_assertions)
+        );
+        for bad in ["", "a/b", &"a".repeat(129)[..]] {
+            let err = Cli::try_parse_from(["agent", "--test-mach-service", bad]).unwrap_err();
+            assert_eq!(err.exit_code(), 2, "{bad:?}");
         }
     }
 

@@ -36,7 +36,8 @@ use std::io;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use ocui_core::ipc::{Secret, SocketPath};
+use crate::runtime::link::HelperEndpoint;
+use ocui_core::ipc::Secret;
 use ocui_core::openconnect::PinReason;
 use ocui_core::openconnect::sso::{AuthArgs, SignInEnd, SignInReader, authenticate_args};
 use ocui_core::profile::{ProfileId, SsoProfile};
@@ -187,8 +188,8 @@ pub trait Launcher: Send + Sync + 'static {
 /// What [`sso_task`] needs besides the Profile and its click.
 #[derive(Clone)]
 pub struct SignInDeps {
-    /// The Helper socket.
-    pub socket: SocketPath,
+    /// The Helper endpoint.
+    pub helper: HelperEndpoint,
     /// The launcher.
     pub launcher: Arc<dyn Launcher>,
     /// The cookie keeper.
@@ -348,7 +349,7 @@ async fn sign_in(
     });
     tracing::info!(event = "sso_ended", profile_id = %id, end = "cookie", dropped_lines = dropped);
     tracing::info!(event = "connect_sent", profile_id = %id);
-    let reply = helper_client::command_frame(&deps.socket, &frame).await;
+    let reply = helper_client::command_frame(&deps.helper, &frame).await;
     if let Err(e) = &reply {
         tracing::warn!(event = "connect_failed", profile_id = %id, error = e.kind());
     }

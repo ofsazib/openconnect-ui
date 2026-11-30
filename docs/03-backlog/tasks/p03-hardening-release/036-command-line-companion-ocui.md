@@ -6,7 +6,7 @@ priority: P3
 status: In Progress
 epic: Kill switch, import, signed and notarized releases
 parent:
-depends_on: [022, 030]
+depends_on: [022, 030, 030.01]
 spec_refs: [docs/00-requirements/01-interface-specs/openconnect-ui-requirements-v1.md, docs/01-technical-specs/01-architecture/openconnect-ui-technical-specification-v01.md] # spec §F19, §Architecture; tech §3 Contract; app.md _Privileged helper and IPC_, _External input_
 adr_refs: [0001]
 fr_refs: [FR-CLI-001]
