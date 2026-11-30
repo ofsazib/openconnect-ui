@@ -133,3 +133,19 @@
 |---|---|
 | `agent profiles::tests::menu_profiles_outcomes` | KF-005, accepted |
 | `ocui-core boundaries core_has_no_os_or_runtime_dependency` | KF-003, accepted |
+
+## Final runs 3
+
+| command | exit | SHA |
+| --- | --- | --- |
+| `make test` (nextest 1398 tests, 2 failed, workers 2, 08:56-09:06 UTC) | 100 | 623c854 |
+| `make security` | 0 | 623c854 |
+| `uptime` before / after | load 10.72 24.93 192.86 / 4.27 7.48 93.63 | 623c854 |
+
+| red | accepted | note |
+| --- | --- | --- |
+| `agent profiles::tests::menu_profiles_outcomes` | KF-005 | `(0,false)` vs `(0,true)` |
+| `ocui-core boundaries core_has_no_os_or_runtime_dependency` | KF-003 | quick-xml |
+| KF-006 helper vpnc_wrapper | did not fail | n/a |
+
+Not run: a second `make test` (run level quick guard blocked it); node script tests 321/321 pass in the first run.
