@@ -349,7 +349,9 @@ macho_commands() {
 }
 
 # Prefixes on the sealed system volume a bundled Mach-O may name as "system" (closed list, task 031
-# round 3): no firmlink, mount point or Data-volume directory is under either (/usr/share/firmlinks).
+# round 3): no firmlink (/usr/share/firmlinks) and no user-writable directory is under either; two kinds of
+# symlink lead off the system volume: /usr/lib/cron → /private/var/at (root and daemon owned) and some
+# /System/Library/Frameworks/*.framework → /System/Volumes/Preboot/Cryptexes/OS (sealed cryptex).
 SEALED_PREFIXES="/usr/lib/ /System/Library/Frameworks/"
 
 system_path() {

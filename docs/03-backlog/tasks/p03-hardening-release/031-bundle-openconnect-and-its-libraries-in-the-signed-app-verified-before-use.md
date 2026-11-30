@@ -3,7 +3,7 @@ task: 031
 title: "[Desktop] Bundle openconnect and its libraries in the app; the Helper runs only a root-owned copy checked against a hash manifest"
 type: Story
 priority: P3
-status: In Progress
+status: Blocked
 epic: Kill switch, import, signed and notarized releases
 parent:
 depends_on: [028, 030]
@@ -161,7 +161,7 @@ ownership, modes and hashes. Once installed, the root Helper runs openconnect on
       `sso-v2-browser-mode=external` makes the root openconnect spawn `/usr/bin/false` and the
       login fails; SSO runs through the Agent's `--authenticate` (020) instead. `ntlm.c`'s
       `/usr/bin/ntlm_auth` (absent on stock macOS, SIP-protected) is the one fixed exec target not named by a flag.
-  18. G9 reads every section of each bundled Mach-O that holds file bytes as single-byte text split at each non-printable byte, and refuses a run containing a user-writable root (`lib.sh WRITABLE_ROOTS`, any letter case, anywhere, code sections included) unless a `keep` row of its file names it. Not seen: a path built at run time (`getenv("HOME")` + a suffix, format strings such as `/dev/%s`), UTF-16 text, a root split by a non-printable byte, a user-writable location outside `WRITABLE_ROOTS`, and, outside code sections only, root-free paths of one component outside a cstring section (code sections: root-free paths are not read). A `keep` row lets its string pass anywhere in its file. T71 (loaded images, planted modules) is the runtime backstop on the build Mac.
+  18. G9 reads every section of each bundled Mach-O that holds file bytes as single-byte text split at each non-printable byte, and refuses a run containing a user-writable root (`lib.sh WRITABLE_ROOTS`, any letter case, anywhere, code sections included) unless a `keep` row of its file names it. Not seen: a path built at run time (`getenv("HOME")` + a suffix, format strings such as `/dev/%s`), UTF-16 or UTF-32 (`wchar_t`) text, a root split by a non-printable byte, a user-writable location outside `WRITABLE_ROOTS`, and, outside code sections only, root-free paths of one component outside a cstring section (code sections: root-free paths are not read). A `keep` row lets its string pass anywhere in its file. T71 (loaded images, planted modules) is the runtime backstop on the build Mac.
   19. The bundled `libp11-kit`, `libgnutls` and `openconnect` are no longer byte-identical to Homebrew's: the `patch` strings of `bundled-paths.txt` are overwritten (equivalent to building with those paths set to `/System/ocui-none`); `THIRD-PARTY.md` and ADR 0014 say so.
   20. `/usr/local` Homebrew (Intel) bottles are not probed; their strings may differ from the arm64 rows and then fail the step until rows are added.
   21. `system_path` allows only `/usr/lib/` and `/System/Library/Frameworks/`: a Homebrew dylib linking another system location fails the bundle step until the list grows (fails closed).
