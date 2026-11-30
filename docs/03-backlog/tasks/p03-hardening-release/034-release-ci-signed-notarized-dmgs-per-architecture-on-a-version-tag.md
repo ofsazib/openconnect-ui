@@ -6,7 +6,7 @@ priority: P3
 status: Ready
 epic: Kill switch, import, signed and notarized releases
 parent:
-depends_on: [031]
+depends_on: [031, 030.02]
 spec_refs: [docs/00-requirements/01-interface-specs/openconnect-ui-requirements-v1.md, docs/01-technical-specs/01-architecture/openconnect-ui-technical-specification-v01.md] # spec §F18 (signed + notarized DMG via CI), §Users and scope (Apple Silicon and Intel); tech §5 Infra; app.md _Packaging and release_
 adr_refs: []
 fr_refs: [FR-UPD-001, NFR-PLAT-001]

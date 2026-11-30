@@ -29,12 +29,12 @@ Two Rust binaries in one Cargo workspace, plus a shared crate:
   notifications, reconnect policy, network/sleep monitoring. No Dock icon
   (`LSUIElement` / accessory activation policy).
 - **`helper`** (root, LaunchDaemon): the only component that runs `openconnect`. Accepts
-  commands over a Unix domain socket, verifies the peer's UID/code signature, never touches the
-  Keychain. Installed once via `SMAppService` (or an admin-prompt installer in dev builds).
+  commands over an XPC Mach service, verifies the peer's UID/code signature on every message, never
+  touches the Keychain. _Amended (A1, 2026-11-30)._ Installed once via `SMAppService` (or an admin-prompt installer in dev builds).
 - **`core`** (lib): profile model, IPC protocol (serde, versioned), openconnect argument
   builder, log parser, reconnect state machine. All pure Rust, unit-tested on any OS.
 
-Secrets path: Keychain → agent → socket → helper → `openconnect` **stdin**
+Secrets path: Keychain → agent → XPC → helper → `openconnect` **stdin**
 (`--passwd-on-stdin` / `--cookie-on-stdin`). Secrets never appear in argv, env, logs or files.
 
 Candidate crates (to confirm in an ADR): `tray-icon` + `muda` (menu bar), `egui`/`eframe` or
@@ -88,7 +88,8 @@ SMAppService, UserNotifications), `system-configuration` (network change), `toki
 
 ## Non-functional
 
-- **Security:** helper socket `0600`/root-owned group, peer check on every connection;
+- **Security:** helper XPC Mach service, peer check (code signature in release builds, UID in
+  dev builds) on every message (_Amended (A1, 2026-11-30)_);
   helper only accepts the fixed command set (no arbitrary args/paths from the agent beyond
   validated profile fields); openconnect path pinned and verified.
 - **Reliability:** helper survives agent crashes; agent reattaches to a running session on
@@ -111,3 +112,9 @@ SMAppService, UserNotifications), `system-configuration` (network change), `toki
 Workspace with the three crates; agent shows a tray icon with a "Quit" item; helper starts,
 listens on its socket and answers `ping`; `core` has the IPC types with a round-trip test;
 `make check` runs fmt + clippy + tests on macOS.
+
+## Amendments to v1
+
+| Id | Date       | Change | Why | Sections |
+| -- | ---------- | ------ | --- | -------- |
+| A1 | 2026-11-30 | The Agent–Helper transport is an XPC Mach service (`<bundle id>.helper`); the Helper checks the peer's code signature (release) / UID (dev) on every message, not once per Unix-socket connection | A Unix socket cannot name the sender of a frame: a process sharing the socket passes the check (task 030 Known limit 10); ADR 0012 | §Architecture (`helper`, Secrets path), §Non-functional (Security) |
