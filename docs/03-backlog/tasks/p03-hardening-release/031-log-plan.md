@@ -441,3 +441,67 @@ Mode fix, size full, approach change. Inputs: `031-log-rev-r2.md` (F1, F2), huma
 3. `bundled-paths.txt`: P5 rows.
 4. `cli.rs`: `INSTALL_MODE_FLAGS`, `install_mode_conflict`, `try_parse_checked_from`, `parse_checked`; `main.rs`.
 5. Docs; T83, T71.
+
+## Fix Round 4
+
+Mode fix, size full, approach change. Inputs: `031-log-rev-r3.md` (F1; F2 wording applied in ed4f676), human ruling (2026-12-01, `031-log-orch.md`): option A, allow-list absolute paths; `WRITABLE_ROOTS` is not the rule; an unknown path is refused by default.
+
+### Probes (round 4, before writing; shipped tree `target/release/openconnect-bundle`, 14 Mach-Os)
+
+| # | probe | result |
+| - | - | - |
+| P6 | every run (each section holding file bytes, code included, split at each byte outside 0x20-0x7e) containing a `/` | 2772 distinct (file, run) pairs; 3 are `/System/ocui-none` or a `system_path`; 55 match a row of `bundled-paths.txt` at 6af881e; 2623 hold no shape below (P6 rows); 98 hold one (hand rows, P7) |
+| P6 claim (T84) | for a run: no printf conversion (`%[flags][width][.prec][len]conv`); no `$NAME/`, `${…}/`, `$(…)/`; no `~/`; for each `/`, the component after it is empty or not an entry of `/` (lstat), and the `[A-Za-z0-9._+-]` word before it is empty or not an entry of `/` | the Helper runs openconnect with cwd `/` (`platform/openconnect.rs:236`), so a relative word before a `/` resolves under `/` too; nothing but root (synthetic.conf, reboot) adds an entry to `/` (sealed system volume) |
+| P7 | the 98 runs P6 cannot clear, by shape | 64 printf formats (messages, protocol text, URLs; 5 build a path at run time: gnutls `%s/%s`, `%s/.gnutls`, openconnect `%s/%s`, `%s/csdXXXXXX`, stoken `%s/%s`); 5 `__FILE__` names (gnutls `../x509/common.h`, `../x86/aes-gcm-aead.h`, `system/{fastopen,ktls,threads}.c`); 2 gnutls messages naming `/dev/crypto`; 27 table / instruction runs with `./`, `/.`, `$<x>/` or a `%` (gmp, gnutls, hogweed, idn2, nettle, openconnect, tomcrypt, unistring) |
+| literal-row cost | rows to add for the shipped tree under option A | 2721 (2623 P6 + 98 P7); the file grows from 55 to 2776 rows |
+
+### Class and decision
+
+| finding | rule broken | class | fix kind |
+| - | - | - | - |
+| F1 | guard default refuses (`general.md` _Guards_) | a detector that presents a string to the row lookup only when it recognises a shape (a deny-list of roots) | **closed list plus stated limits** (human ruling A): every run of every section holding file bytes that contains a `/` is a path string (a `/` anywhere starts an absolute path); it passes only when the whole run is `/System/ocui-none` or a `system_path`, or the first row of its file that matches it is `keep`; anything else is refused (`check_paths` default arm). `WRITABLE_ROOTS`, `writable_root` and rules (a)-(d) are removed. The sealed exemption is whole-run only (narrower than "starts with": `module: /usr/lib/x` needs a row; P6: no shipped run needs it) |
+
+### Guards
+
+| guard | mechanism | invariant | threat line | closed allow-list | default branch |
+| - | - | - | - | - | - |
+| G9 detector + `check_paths` (changed) | parsed: section table (`otool -l`), section bytes split at non-printable bytes, `index(run, "/")`; whole-run comparison; exact row lookup | no run of a bundled Mach-O's sections holding a `/` stays unless it is `/System/ocui-none`, a `system_path`, or a `keep` row of its file | protects: every absolute path in single-byte text in any section, whatever precedes it (r3 F1 `/.vol`, `/.nofollow`, `/.resolve`, any root); not: KL18 | `NEUTRAL_PATH`, `SEALED_PREFIXES` (via `system_path`), `keep` rows | `check_paths` `*)` arm (`not in bundled-paths.txt`); T74 `/ocui-test-defined-r4/x` and `a/ocui-test-defined-r4` (no row) → 1 |
+| `system_path` (one definition) | awk function `SEALED_AWK`, used by `system_path` (load graph) and `path_classify` (G9) | one sealed rule for both checks | as round 3 | unchanged | `return 0` at the end of `sealed()` when no prefix matched (T74 `system_path` rows, unchanged) |
+| `path_classify` (new, replaces `path_kind`) | awk: rows of the file read once; exact template → table lookup; `<brew>` / `<v>` templates → in order | first matching row wins, as `path_kind` did | performance only (2776 rows × 2772 runs) | row kinds `patch`, `keep` | a run matching no row → `none` (refused by `check_paths`) |
+
+### Test Table (round 4 rows)
+
+| source | test | status |
+| - | - | - |
+| r3 F1 (needs permanent test, review probe) | T74 `c_rows`: cstring `module: /.vol/16777233/130372979`, `__TEXT,__const` `x=/.vol/1/2`, `__TEXT,__text` `/.vol/1/2` → each exit 1 `compiled-in path <run> is not in bundled-paths.txt`; T72 rows (bundle step) for the cstring and const shapes → exit 1, no `--out`; T82 row (check-release) const `x=/.vol/1/2` → exit 1 | planned |
+| default branch | T74 rows: `/ocui-test-defined-r4/x`, `a/ocui-test-defined-r4` (relative word, `/` mid-run), `x=/ocui-test-defined-r4` → exit 1 | planned |
+| sealed exemption is whole-run | T74 rows: `/usr/lib/libz.1.dylib`, `/System/ocui-none` → 0; `module: /usr/lib/libz.1.dylib`, `/System/ocui-none/x`, `/USR/LIB/libz.1.dylib` → 1 | planned |
+| any section, any case | T74 rows: `__TEXT,__text` `/ocui-test/a/b` → now 1 (was 0, round 3); `/TMP/x`, `/.NOFOLLOW/x`, `/.resolve/1/2` → 1; T72 row `/ocui1` in a const array → now 1 (was 0, KL18 round 3) | planned |
+| non-printable split | T74 row `\x01/.vol/1/2` (const) → 1 naming `/.vol/1/2` | planned |
+| rows file | T84 `bundled_paths_rows_are_justified`: every row has 4 fields, a closed kind, a non-empty reason; every `P6` row's string meets the P6 claim on this Mac | planned |
+| shipped tree still passes | T83 `make release-adhoc` → `check-release: ok`; T71 rerun | planned |
+| round-2/3 rows | T72, T74, T82, T60b, T61 unchanged rows | planned |
+
+### Known limits (round 4)
+
+- KL18 (replaced): G9 reads every section of each bundled Mach-O that holds file bytes as single-byte text split at each byte outside 0x20-0x7e; every run holding a `/` must be `/System/ocui-none`, a `system_path` or a `keep` row of its file. Not seen: a path built at run time (`getenv("HOME")` + a suffix, printf formats such as `/dev/%s`, `%s/%s`), UTF-16 or UTF-32 (`wchar_t`) text, a path split by a non-printable byte (only its first printable run is seen), bytes outside sections (header and load commands, which `check_load_graph` reads, padding, `__LINKEDIT`), relative paths without a `/`. A `keep` row lets its string pass anywhere in its file.
+- KL22 (replaced): the `keep` rows of P6 / P7 are tied to these bottles' builds; another build holds other runs and fails the bundle step until rows are added (fails closed). P6 rows are re-proposed from the failure output and must meet the P6 claim (T84).
+- KL21 unchanged.
+
+### Doc fixes (round 4)
+
+| file | old | new |
+| - | - | - |
+| `packaging/lib.sh` header, `path_strings`, `check_paths`, removed `WRITABLE_ROOTS` comment | writable-root rule (d), rules (a)-(c) | every run holding a `/`; whole-run sealed exemption; rows |
+| `packaging/bundle-openconnect.sh:39-41` | holding no user-writable root of lib.sh WRITABLE_ROOTS | every section run holding a `/`, whole-run exemption |
+| `packaging/check-release.sh:30-33` | same | same |
+| `packaging/bundled-paths.txt` header | WRITABLE_ROOTS rule | allow-list rule, P6 claim, P7 |
+| `threat-model.md:51-55`, `app.md:139-142` | WRITABLE_ROOTS | allow-list rule |
+| task doc §1, §2, §8 KL18/KL22, §8b (orchestrator) | exact old → new in the round log _Notes_ | |
+
+### Steps
+
+1. Tests first (red at 6af881e): T74 rows, T72 rows, T82 row, T84.
+2. `lib.sh`: `SEALED_AWK`; `system_path` through it; `macho_sections` without kinds; `path_strings` (`/` anywhere); `path_classify`; `patch_paths`, `check_paths` through it; remove `WRITABLE_ROOTS`, `writable_root`, `path_template_match`, `path_kind`; headers.
+3. `bundled-paths.txt`: header; P7 rows with reasons; P6 rows.
+4. Docs; T83, T71, `make security`.
