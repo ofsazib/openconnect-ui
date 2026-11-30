@@ -5,7 +5,9 @@
 //! Accepted file (closed grammar): exactly the two lines `IT_USER=it-user` and
 //! `IT_PASSWORD=<24 characters of A-Za-z0-9>`, in either order, each once; the Dockerfile's
 //! `RUN . /tmp/it-user.env && printf … $IT_PASSWORD …` line needs no quoting because of that
-//! charset. Errors carry the line number and the rule, never a value.
+//! charset. Errors carry the line number and the rule, never a value. G6
+//! (`scripts/lib/dockerfile-pins.mjs` `fixtureErrors`, run by `make test`) applies this rule
+//! to the file too, and also refuses a CR.
 
 use std::path::PathBuf;
 

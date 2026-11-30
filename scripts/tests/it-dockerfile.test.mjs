@@ -10,11 +10,17 @@ import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
-import { checkDockerfile } from '../lib/dockerfile-pins.mjs';
+import { checkBuildContext, checkDockerfile, fixtureErrors, logicalLines } from '../lib/dockerfile-pins.mjs';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const DIGEST = `sha256:${'ab'.repeat(32)}`;
 const FROM = `FROM debian@${DIGEST}`;
+const CONTEXT = join(ROOT, 'tests', 'it', 'ocserv');
+// A fixture file defined here (24 characters of A-Za-z0-9, built at run time; not the real one).
+const TEST_PASSWORD = 'Ab3'.repeat(8);
+const ENV = `IT_USER=it-user\nIT_PASSWORD=${TEST_PASSWORD}\n`;
+const FILES = { 'it-user.env': ENV };
+const check = (text, files = FILES) => checkDockerfile(text, files);
 
 // A minimal file that passes: each refused case swaps or adds one line.
 const BASE = [
@@ -27,18 +33,17 @@ const BASE = [
   'CMD ["ocserv", "--foreground", "-c", "/etc/ocserv/ocserv.conf"]',
 ];
 
-test('the real tests/it/ocserv/Dockerfile passes', () => {
-  const text = readFileSync(join(ROOT, 'tests', 'it', 'ocserv', 'Dockerfile'), 'utf8');
-  assert.deepEqual(checkDockerfile(text), []);
+test('the real tests/it/ocserv/Dockerfile and it-user.env pass', () => {
+  assert.deepEqual(checkBuildContext(CONTEXT), []);
 });
 
 test('the minimal passing file passes (the refused cases below differ in one line)', () => {
-  assert.deepEqual(checkDockerfile(BASE.join('\n')), []);
+  assert.deepEqual(check(BASE.join('\n')), []);
 });
 
 test('a continuation line, a comment and a blank line pass', () => {
   const text = [FROM, '# a comment', '', 'RUN apt-get update \\', '  && rm -rf /var/lib/apt/lists/*', 'EXPOSE 443/tcp'].join('\n');
-  assert.deepEqual(checkDockerfile(text), []);
+  assert.deepEqual(check(text), []);
 });
 
 // [name, line that replaces BASE[index] (or is appended when index is null), index]
@@ -92,7 +97,7 @@ for (const [name, line, index] of REFUSED) {
     const lines = [...BASE];
     if (index === null) lines.push(line);
     else lines[index] = line;
-    const errors = checkDockerfile(lines.join('\n'));
+    const errors = check(lines.join('\n'));
     assert.ok(errors.length > 0, `${name} passed`);
     const lineNo = index === null ? lines.length : index + 1;
     assert.ok(errors.some((e) => e.startsWith(`line ${lineNo}:`)), errors.join('\n'));
@@ -101,12 +106,12 @@ for (const [name, line, index] of REFUSED) {
 
 test('an ARG declared before FROM does not count as declared', () => {
   const text = ['ARG V=1', FROM, 'RUN apt-get install -y ocserv=${V}'].join('\n');
-  const errors = checkDockerfile(text);
+  const errors = check(text);
   assert.ok(errors.some((e) => e.startsWith('line 1:')), errors.join('\n'));
 });
 
 test('a file without FROM is refused', () => {
-  assert.ok(checkDockerfile('EXPOSE 443/tcp').some((e) => e.includes('FROM')));
+  assert.ok(check('EXPOSE 443/tcp').some((e) => e.includes('FROM')));
 });
 
 // ---- the one semgrep exemption (final runs fix): `# nosemgrep: <the missing-user rule>` passes only
@@ -117,7 +122,7 @@ const CMD_INDEX = 6;
 function withLines(edit) {
   const lines = [...BASE];
   edit(lines);
-  return checkDockerfile(lines.join('\n'));
+  return check(lines.join('\n'));
 }
 
 test('the missing-user exemption directly before CMD passes', () => {
@@ -188,7 +193,7 @@ test('semgrep: the real Dockerfile passes; without its exemption it fails on mis
 const PAYLOAD = 'CMD ["$(apt-get install -y file)"]';
 
 test("the reviewer's probe (a blank line inside a continuation) is refused", () => {
-  const errors = checkDockerfile([FROM, 'RUN rm -f /x \\', '', PAYLOAD].join('\n'));
+  const errors = check([FROM, 'RUN rm -f /x \\', '', PAYLOAD].join('\n'));
   assert.ok(errors.length > 0);
 });
 
@@ -213,19 +218,20 @@ for (const [head, headLine] of HEADS) {
   for (const [gap, gapLines] of GAPS) {
     test(`refused: ${gap} inside a ${head} continuation`, () => {
       const lines = [FROM, 'ARG OCSERV_VERSION=1', headLine, ...gapLines, PAYLOAD];
-      const errors = checkDockerfile(lines.join('\n'));
+      const errors = check(lines.join('\n'));
       assert.ok(errors.some((e) => e.startsWith('line 4:') && e.includes('continuation')), errors.join('\n'));
     });
   }
 }
 
 test('a file that ends inside a continuation is refused', () => {
-  const errors = checkDockerfile([FROM, 'RUN apt-get update \\'].join('\n'));
+  const errors = check([FROM, 'RUN apt-get update \\'].join('\n'));
   assert.ok(errors.some((e) => e.startsWith('line 2:') && e.includes('ends inside a continuation')), errors.join('\n'));
 });
 
-test('a line ending in \\\\ continues, as in Docker (the joined \\ is refused in the path)', () => {
-  const errors = checkDockerfile([FROM, 'RUN rm -f /x\\\\', '&& rm -rf /y'].join('\n'));
+test('a line ending in \\\\ continues, as in Docker, and is refused (no space before the final \\)', () => {
+  const errors = check([FROM, 'RUN rm -f /x\\\\', '  && rm -rf /y'].join('\n'));
+  assert.ok(errors.some((e) => e.startsWith('line 2:') && e.includes('directly before the continuation')), errors.join('\n'));
   assert.ok(errors.some((e) => e.startsWith('line 2:') && e.includes('rm path')), errors.join('\n'));
   assert.ok(!errors.some((e) => e.startsWith('line 3:')), errors.join('\n'));
 });
@@ -234,7 +240,7 @@ test('a line ending in \\\\ continues, as in Docker (the joined \\ is refused in
 test('spaces or a tab after the continuation \\ are refused', () => {
   for (const tail of [' ', '\t', ' \t ']) {
     for (const next of ['  && rm -rf /var/lib/apt/lists/*', 'ADD http://x.y/z /z']) {
-      const errors = checkDockerfile([FROM, `RUN openssl version \\${tail}`, next].join('\n'));
+      const errors = check([FROM, `RUN openssl version \\${tail}`, next].join('\n'));
       assert.ok(
         errors.some((e) => e.startsWith('line 2:') && e.includes('after the continuation')),
         `${JSON.stringify(tail)}: ${errors.join('\n')}`,
@@ -244,8 +250,8 @@ test('spaces or a tab after the continuation \\ are refused', () => {
 });
 
 test('the real Dockerfile with CRLF line ends passes', () => {
-  const text = readFileSync(join(ROOT, 'tests', 'it', 'ocserv', 'Dockerfile'), 'utf8').replaceAll('\n', '\r\n');
-  assert.deepEqual(checkDockerfile(text), []);
+  const text = readFileSync(join(CONTEXT, 'Dockerfile'), 'utf8').replaceAll('\n', '\r\n');
+  assert.deepEqual(check(text, { 'it-user.env': readFileSync(join(CONTEXT, 'it-user.env'), 'utf8') }), []);
 });
 
 // Only printable ASCII, a tab, and a CR directly before the LF: JavaScript's trim and Docker's
@@ -262,7 +268,7 @@ const BYTES = [
 
 for (const [name, lines, lineNo] of BYTES) {
   test(`refused character: ${name}`, () => {
-    const errors = checkDockerfile(lines.join('\n'));
+    const errors = check(lines.join('\n'));
     assert.ok(errors.some((e) => e.startsWith(`line ${lineNo}: character 0x`)), errors.join('\n'));
   });
 }
@@ -272,7 +278,137 @@ for (const cmd of ['CMD ["$(x)"]', 'CMD ["`x`"]', 'CMD ["a b"]', 'CMD ["a;b"]', 
   test(`refused: ${cmd}`, () => {
     const lines = [...BASE];
     lines[CMD_INDEX] = cmd;
-    const errors = checkDockerfile(lines.join('\n'));
+    const errors = check(lines.join('\n'));
     assert.ok(errors.some((e) => e.startsWith(`line ${CMD_INDEX + 1}:`)), errors.join('\n'));
   });
 }
+
+// ---- review r2 F1: the join is Docker's, and a continuation whose words depend on the join is
+// refused. Docker drops the final `\` and appends the next physical line unchanged, so `a\` + `b`
+// is one word `ab` to Docker. Shapes from the review log (the first was docker-proven to run
+// `./tmp/it-user.env` as a program) plus one defined here.
+const GLUED = [
+  ['the r2 probe (`.\\` + `/tmp/it-user.env`)', 'RUN chmod 755 /tmp/it-user.env && .\\', '/tmp/it-user.env', 'RUN chmod 755 /tmp/it-user.env && ./tmp/it-user.env'],
+  ['mkdir path', 'RUN mkdir -p /tmp/a\\', '/b', 'RUN mkdir -p /tmp/a/b'],
+  ['rm path', 'RUN rm -f /x\\', '/y', 'RUN rm -f /x/y'],
+  ['openssl option', 'RUN openssl version\\', '-a', 'RUN openssl version-a'],
+  ['ARG version', 'RUN apt-get install -y ocserv=${OCSERV_VERSION}\\', 'x=1', 'RUN apt-get install -y ocserv=${OCSERV_VERSION}x=1'],
+  ['apt-get flag', 'RUN apt-get install -y\\', 'o=1 ocserv=1', 'RUN apt-get install -yo=1 ocserv=1'],
+  ['a chmod mode (defined here)', 'RUN chmod 75\\', '5 /x', 'RUN chmod 755 /x'],
+];
+
+for (const [name, head, next, docker] of GLUED) {
+  test(`r2 F1: the join is Docker's: ${name}`, () => {
+    const { lines } = logicalLines([FROM, head, next].join('\n'));
+    assert.equal(lines[1].text, docker);
+  });
+  test(`r2 F1 refused: no space before \\ and none starting the next line: ${name}`, () => {
+    const errors = check([FROM, 'ARG OCSERV_VERSION=1', head, next].join('\n'));
+    assert.ok(errors.some((e) => e.startsWith('line 3:') && e.includes('directly before the continuation')), errors.join('\n'));
+    assert.ok(errors.some((e) => e.startsWith('line 4:') && e.includes('must start with a space or tab')), errors.join('\n'));
+  });
+  test(`r2 F1 refused: no space before \\ only: ${name}`, () => {
+    const errors = check([FROM, 'ARG OCSERV_VERSION=1', head, `  ${next}`].join('\n'));
+    assert.ok(errors.some((e) => e.startsWith('line 3:') && e.includes('directly before the continuation')), errors.join('\n'));
+  });
+  test(`r2 F1 refused: no leading whitespace on the next line only: ${name}`, () => {
+    const spaced = `${head.slice(0, -1)} \\`;
+    const errors = check([FROM, 'ARG OCSERV_VERSION=1', spaced, next].join('\n'));
+    assert.ok(errors.some((e) => e.startsWith('line 4:') && e.includes('must start with a space or tab')), errors.join('\n'));
+  });
+}
+
+// What passes: a space or tab before `\` and a space or tab starting the next line. The join
+// (Docker's) and a join that adds a space give the same words.
+const words = (t) => t.split(/[ \t]+/).filter(Boolean);
+for (const [before, lead] of [[' ', ' '], [' ', '\t'], ['\t', '    '], ['  ', '\t ']]) {
+  test(`a continuation with ${JSON.stringify(before)} before \\ and ${JSON.stringify(lead)} leading passes; both joins give the same words`, () => {
+    const head = `RUN apt-get update${before}\\`;
+    const next = `${lead}&& rm -rf /var/lib/apt/lists/*`;
+    assert.deepEqual(check([FROM, head, next].join('\n')), []);
+    const { lines } = logicalLines([FROM, head, next].join('\n'));
+    assert.equal(lines[1].text, `RUN apt-get update${before}${next}`);
+    assert.deepEqual(words(lines[1].text), words(`${head.slice(0, -1).trim()} ${next.trim()}`));
+  });
+}
+
+// ---- review r2 N1: the sourced it-user.env is checked by fixture::parse's rule, and only
+// `COPY it-user.env /tmp/it-user.env` writes that path (or a directory above it).
+const SOURCE_INDEX = 4;
+
+test('r2 N1: BASE without it-user.env given is refused on the sourcing RUN', () => {
+  const errors = check(BASE.join('\n'), {});
+  assert.ok(errors.some((e) => e.startsWith(`line ${SOURCE_INDEX + 1}:`) && e.includes('not given')), errors.join('\n'));
+});
+
+const BAD_ENV = [
+  ['a command line', `IT_USER=it-user\nIT_PASSWORD=${TEST_PASSWORD}\napt-get install -y file\n`, 3],
+  ['a command after an assignment', `IT_USER=it-user && touch /x\nIT_PASSWORD=${TEST_PASSWORD}\n`, 1],
+  ['an assignment with a command substitution', `IT_USER=$(id)\nIT_PASSWORD=${TEST_PASSWORD}\n`, 1],
+  ['another variable', `IT_USER=it-user\nIT_PASSWORD=${TEST_PASSWORD}\nPATH=/x\n`, 3],
+  ['a blank line', `IT_USER=it-user\n\nIT_PASSWORD=${TEST_PASSWORD}\n`, 2],
+  ['a comment', `# c\nIT_USER=it-user\nIT_PASSWORD=${TEST_PASSWORD}\n`, 1],
+  ['a CRLF line end', `IT_USER=it-user\r\nIT_PASSWORD=${TEST_PASSWORD}\n`, 1],
+  ['a short password', `IT_USER=it-user\nIT_PASSWORD=${TEST_PASSWORD.slice(1)}\n`, 2],
+  ['a password with a space', `IT_USER=it-user\nIT_PASSWORD=${TEST_PASSWORD.slice(1)} \n`, 2],
+  ['another user', `IT_USER=root\nIT_PASSWORD=${TEST_PASSWORD}\n`, 1],
+  ['a key twice', `IT_USER=it-user\nIT_USER=it-user\nIT_PASSWORD=${TEST_PASSWORD}\n`, 2],
+];
+
+for (const [name, env, envLine] of BAD_ENV) {
+  test(`r2 N1 refused: it-user.env with ${name}`, () => {
+    const envErrors = fixtureErrors(env);
+    assert.ok(envErrors.some((e) => e.startsWith(`it-user.env line ${envLine}:`)), envErrors.join('\n'));
+    assert.ok(envErrors.every((e) => !e.includes(TEST_PASSWORD.slice(1))), 'a refusal quotes the password');
+    const errors = check(BASE.join('\n'), { 'it-user.env': env });
+    assert.ok(errors.some((e) => e.startsWith(`line ${SOURCE_INDEX + 1}: sourced it-user.env line ${envLine}:`)), errors.join('\n'));
+  });
+}
+
+for (const [name, env, key] of [
+  ['no IT_PASSWORD', 'IT_USER=it-user\n', 'IT_PASSWORD'],
+  ['no IT_USER', `IT_PASSWORD=${TEST_PASSWORD}`, 'IT_USER'],
+  ['an empty file', '', 'IT_USER'],
+]) {
+  test(`r2 N1 refused: it-user.env with ${name}`, () => {
+    assert.ok(fixtureErrors(env).includes(`it-user.env: ${key} missing`), fixtureErrors(env).join('\n'));
+  });
+}
+
+test('r2 N1: the real it-user.env passes the fixture rule; either line order and no final LF pass', () => {
+  assert.deepEqual(fixtureErrors(readFileSync(join(CONTEXT, 'it-user.env'), 'utf8')), []);
+  assert.deepEqual(fixtureErrors(`IT_PASSWORD=${TEST_PASSWORD}\nIT_USER=it-user`), []);
+});
+
+// [name, edit of BASE, refused line (1-based in the edited file)]
+const ENV_WRITERS = [
+  ['another COPY source to the path', (l) => l.splice(3, 1, 'COPY other.sh /tmp/it-user.env'), 4],
+  ['a COPY to /tmp', (l) => l.splice(3, 0, 'COPY tmpdir /tmp'), 4],
+  ['a COPY to /tmp/', (l) => l.splice(3, 0, 'COPY tmpdir /tmp/'), 4],
+  ['a COPY to /', (l) => l.splice(3, 0, 'COPY tree /'), 4],
+  ['a COPY to //tmp/./it-user.env', (l) => l.splice(3, 0, 'COPY it-user.env //tmp/./it-user.env'), 4],
+  ['a COPY into /tmp/it-user.env/', (l) => l.splice(3, 0, 'COPY it-user.env /tmp/it-user.env/'), 4],
+  ['a RUN between the COPY and the sourcing', (l) => l.splice(4, 0, 'RUN mkdir -p /x'), 6],
+  ['the sourcing not first in its RUN', (l) => l.splice(4, 1, `RUN mkdir -p /x && ${l[4].slice(4)}`), 5],
+  ['a sourcing RUN without the COPY', (l) => l.splice(3, 1), 4],
+  ['a second sourcing RUN', (l) => l.push('RUN . /tmp/it-user.env'), 8],
+  ['openssl writing the path', (l) => l.splice(3, 0, 'RUN openssl rand -out /tmp/it-user.env 8'), 4],
+  ['openssl writing the path by a relative word', (l) => l.splice(3, 0, 'RUN openssl rand -out tmp/../tmp/it-user.env 8'), 4],
+  ['mkdir of the path', (l) => l.splice(3, 0, 'RUN mkdir -p /tmp/it-user.env'), 4],
+  ['chmod of the path', (l) => l.splice(5, 0, 'RUN chmod 755 /tmp/it-user.env'), 6],
+  ['a glob in chmod', (l) => l.splice(3, 0, 'RUN chmod 755 /tmp/it-user.e*'), 4],
+];
+
+for (const [name, edit, lineNo] of ENV_WRITERS) {
+  test(`r2 N1 refused: ${name}`, () => {
+    const errors = withLines(edit);
+    assert.ok(errors.some((e) => e.startsWith(`line ${lineNo}:`)), errors.join('\n'));
+  });
+}
+
+// The keyword split always matches: a logical line that starts with whitespace Docker's
+// left-trim does not remove (here a form feed, defined here) is refused as an instruction too.
+test('a line starting with a form feed is refused as an instruction, not a TypeError', () => {
+  const errors = check([FROM, '\u000cRUN apt-get update'].join('\n'));
+  assert.ok(errors.includes('line 2: instruction  refused'), errors.join('\n'));
+});

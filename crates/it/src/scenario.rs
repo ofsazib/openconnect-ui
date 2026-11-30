@@ -11,7 +11,9 @@ use std::time::Duration;
 
 use ocui_core::credentials::SessionCookie;
 use ocui_core::ipc::{ProfileWire, Reply, Request, Secret, SocketPath, TunnelState};
-use ocui_core::profile::{Fingerprint, Profile, ProfileFields, ProfileId, ProfileInput};
+use ocui_core::profile::{
+    DnsInput, Fingerprint, Profile, ProfileFields, ProfileId, ProfileInput, RoutingInput,
+};
 use tokio::io::AsyncWriteExt;
 use tokio::time::{Instant, sleep};
 
@@ -81,22 +83,33 @@ pub struct Ctx {
     pub cookie: Option<SessionCookie>,
 }
 
+/// The scenarios' Profile values for the container on `port`: password sign-in as the fixture
+/// user, `server` routing (the gateway's one pushed route, 10.217.66.0/24, no `extra`) and
+/// `server` DNS (openconnect's values untouched; the gateway pushes none), and `pin` when given.
+#[must_use]
+pub fn profile_input(port: u16, pin: Option<&Fingerprint>) -> ProfileInput {
+    ProfileInput {
+        name: "ocui-it".into(),
+        server_url: format!("https://127.0.0.1:{port}"),
+        protocol: None,
+        username: USER.into(),
+        auth_group: None,
+        reconnect_timeout_secs: None,
+        server_fingerprint: pin.map(|p| p.as_str().to_owned()),
+        auth: Some("password".into()),
+        routing: RoutingInput::default(),
+        dns: DnsInput::default(),
+    }
+}
+
 impl Ctx {
     /// A Profile for the container with this scenario's id, and `pin` when given.
     ///
     /// # Errors
     /// 001's refusal (not reached: every value is fixed).
     pub fn profile(&self, pin: Option<&Fingerprint>) -> Result<ProfileWire, String> {
-        let fields = ProfileFields::parse(&ProfileInput {
-            name: "ocui-it".into(),
-            server_url: format!("https://127.0.0.1:{}", self.env.port),
-            protocol: None,
-            username: USER.into(),
-            auth_group: None,
-            reconnect_timeout_secs: None,
-            server_fingerprint: pin.map(|p| p.as_str().to_owned()),
-        })
-        .map_err(|e| format!("profile: {e:?}"))?;
+        let fields = ProfileFields::parse(&profile_input(self.env.port, pin))
+            .map_err(|e| format!("profile: {e:?}"))?;
         Ok(ProfileWire::new(Profile::new(self.id, fields)))
     }
 
@@ -336,6 +349,21 @@ mod tests {
         assert!(!super::in_pool(IpAddr::V4(Ipv4Addr::new(10, 217, 67, 2))));
         assert!(!super::in_pool(IpAddr::V4(Ipv4Addr::new(192, 168, 1, 2))));
         assert!(!super::in_pool(IpAddr::V6(Ipv6Addr::LOCALHOST)));
+    }
+
+    #[test]
+    fn the_profile_is_password_server_routing_server_dns() {
+        let fields = ProfileFields::parse(&profile_input(8443, None)).unwrap();
+        assert_eq!(fields.auth(), ocui_core::profile::Auth::Password);
+        assert_eq!(
+            fields.routing().mode(),
+            ocui_core::profile::RoutingMode::Server
+        );
+        assert_eq!(fields.routing().include().len(), 0);
+        assert_eq!(fields.routing().extra().len(), 0);
+        assert_eq!(fields.dns().mode(), ocui_core::profile::DnsMode::Server);
+        assert_eq!(fields.dns().servers().len(), 0);
+        assert_eq!(fields.dns().search_domains().len(), 0);
     }
 
     #[test]

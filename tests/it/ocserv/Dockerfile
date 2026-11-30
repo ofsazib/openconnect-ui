@@ -1,7 +1,10 @@
 # The make it gateway (task 016): ocserv with password auth for the fixture user it-user, a
 # self-signed certificate made at build time, and only the 10.217.66.0/24 route (no default
 # route, no DNS). The base is pinned by its multi-arch index digest and the two packages by
-# version; scripts/tests/it-dockerfile.test.mjs checks both (plan G6) and refuses any other form.
+# version. scripts/lib/dockerfile-pins.mjs (plan G6, run by scripts/tests/it-dockerfile.test.mjs)
+# joins continued lines as Docker does and passes only the forms its header lists, for this
+# file and the it-user.env it sources; a line continued with \ needs a space before the \ and
+# a space or tab starting the next line.
 FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
 ARG OCSERV_VERSION=1.1.6-3
 ARG OPENSSL_VERSION=3.0.22-1~deb12u2
