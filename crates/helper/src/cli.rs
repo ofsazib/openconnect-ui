@@ -52,6 +52,13 @@ pub struct Cli {
     )]
     pub test_version_deadline_secs: Option<u64>,
 
+    /// Debug builds only (test-only, task 032): the kill switch runs `<dir>/pfctl` and
+    /// `<dir>/sysctl` and keeps its state file in `<dir>/state`, with the Helper's own euid as
+    /// the required owner. Absent from release builds.
+    #[cfg(debug_assertions)]
+    #[arg(long, hide = true, value_parser = absolute_dir)]
+    pub test_killswitch_dir: Option<std::path::PathBuf>,
+
     /// Lowest level written to the log: trace, debug, info, warn or error (default info; the
     /// `RUST_LOG` environment variable is ignored).
     #[arg(long, default_value = "info", value_parser = log_level_parser())]

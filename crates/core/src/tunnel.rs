@@ -400,6 +400,12 @@ impl Machine {
         self.ignored_signals
     }
 
+    /// The kill switch as last reported to the machine (task 032).
+    #[must_use]
+    pub const fn kill_switch(&self) -> KillSwitchStatus {
+        self.kill_switch
+    }
+
     /// What `Status` would report now (without the read-once effect of `Exited`).
     #[must_use]
     pub fn status(&self) -> TunnelState {

@@ -3,10 +3,13 @@
 
 use std::sync::Arc;
 
+use std::net::IpAddr;
+
 use ocui_core::ipc::{Secret, UnavailableReason};
+use ocui_core::killswitch::{ArmOutcome, KillSwitchError};
 use ocui_core::openconnect::{AuthInput, OutputMode, ProfileEnv, Signal, args};
 use ocui_core::profile::Profile;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 
 use super::TunnelConfig;
 use crate::platform::openconnect::VerifyError;
@@ -24,6 +27,32 @@ pub(crate) enum StartOutcome {
     SpawnFailed,
     /// The child runs but its stdin could not be written.
     StdinFailed(RunningChild, mpsc::Receiver<Signal>),
+    /// The kill switch's arm (or disarm) failed or ran past the arm wait; nothing was spawned
+    /// (task 032).
+    KillSwitchFailed,
+}
+
+/// The kill-switch reply a start waits for before `verify()` (task 032).
+#[derive(Debug)]
+pub(crate) enum KsWait {
+    /// An arm: its outcome gives openconnect's `--resolve` address.
+    Arm(oneshot::Receiver<Result<ArmOutcome, KillSwitchError>>),
+    /// A disarm.
+    Disarm(oneshot::Receiver<Result<(), KillSwitchError>>),
+}
+
+/// Waits at most `wait` for the kill-switch reply: `Ok(resolve address)` or `Err(())`.
+async fn kill_switch(ks: KsWait, wait: std::time::Duration) -> Result<Option<IpAddr>, ()> {
+    match ks {
+        KsWait::Arm(rx) => match tokio::time::timeout(wait, rx).await {
+            Ok(Ok(Ok(outcome))) => Ok(outcome.resolve),
+            _ => Err(()),
+        },
+        KsWait::Disarm(rx) => match tokio::time::timeout(wait, rx).await {
+            Ok(Ok(Ok(()))) => Ok(None),
+            _ => Err(()),
+        },
+    }
 }
 
 /// The kind of a `verify()` refusal (exhaustive: no default arm).
@@ -37,7 +66,9 @@ pub(crate) const fn reason_of(e: VerifyError) -> UnavailableReason {
     }
 }
 
-/// Runs `verify()` on a blocking thread, then spawns openconnect with 005's argv and writes the
+/// Waits for the kill-switch reply first (task 032: a failure or the arm wait passing →
+/// [`StartOutcome::KillSwitchFailed`], nothing spawned), then runs `verify()` on a blocking
+/// thread, then spawns openconnect with 005's argv and writes the
 /// secret to its stdin: a `Password` runs with `--passwd-on-stdin --printcookie` and its output in
 /// [`OutputMode::PrintCookie`] and keeps its stdin open for one answer (task 018), a `Cookie` with
 /// `--cookie-on-stdin` in [`OutputMode::Plain`], its stdin closed after the cookie. `secret` is
@@ -46,7 +77,11 @@ pub(crate) async fn start(
     cfg: Arc<TunnelConfig>,
     profile: Profile,
     secret: Secret,
+    ks: KsWait,
 ) -> StartOutcome {
+    let Ok(resolve) = kill_switch(ks, cfg.arm_wait).await else {
+        return StartOutcome::KillSwitchFailed;
+    };
     let auth = secret.auth();
     let verify = Arc::clone(&cfg.verify);
     let verified = match tokio::task::spawn_blocking(move || verify()).await {
@@ -54,7 +89,7 @@ pub(crate) async fn start(
         Ok(Err(e)) => return StartOutcome::Unavailable(reason_of(e)),
         Err(_) => return StartOutcome::SpawnFailed,
     };
-    let argv = args::build(profile.fields(), auth);
+    let argv = args::build_with_resolve(profile.fields(), auth, resolve);
     let env = ProfileEnv::of(profile.fields());
     let Ok(Spawned {
         child,
