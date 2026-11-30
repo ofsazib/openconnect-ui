@@ -70,8 +70,8 @@ Suspended | AgentQuit`). Written when a session ends (and on Agent quit for an o
 - The interface is matched by the assigned IP; no match → the line shows `—` (FR-STAT-001).
 - Each session end writes exactly one record with the fields in §2 and the right `end` kind
   (table test over 009/010/014 transitions) (FR-STAT-001).
-- The file keeps at most 200 records and none older than 90 days after pruning; a corrupt line is
-  skipped and counted; a missing file is created (FR-STAT-001).
+- The file keeps at most 200 records and none older than 90 days after pruning; a corrupt session line is
+  skipped and counted (a first line: Known limit 12); a missing file is created (FR-STAT-001).
 - The History tab lists records newest first; a deleted Profile shows `deleted Profile`;
   `Clear History` (after confirm) removes every record from the file (only its `{"version":1}` header line stays) (FR-STAT-001).
 - No record contains an IP, server, username or SSID (schema test with `deny_unknown_fields`)
@@ -97,7 +97,7 @@ Suspended | AgentQuit`). Written when a session ends (and on Agent quit for an o
   9. The open History tab does not refresh when a session ends; selecting `Profiles` and then `History` again reloads it.
   10. Durations use the monotonic clock, which doesn't advance while the Mac sleeps: a session that stays `Connected` across a sleep (its `Suspend` failed) shows a duration without the sleep time.
   11. A drop's record is written when the Reconnect policy decides (up to its 10-minute budget); the Agent quitting before that writes it as `Dropped`.
-  12. A `history.jsonl` whose first line is neither exactly `{"version":1}` nor a session record (another version, a header this Agent can't read, a corrupt first line), over 1 MiB, or not a regular file is neither read nor written (one `history_save_failed` warning / the tab shows `History could not be read`); `Clear History` replaces a file or symlink at the path.
+  12. A `history.jsonl` whose first line is neither the version 1 header `{"version":1}` nor a session record (another version, a header this Agent can't read, a corrupt first line), over 1 MiB, or not a regular file is neither read nor written (one `history_save_failed` warning / the tab shows `History could not be read`); `Clear History` replaces a file or symlink at the path.
   13. Two `utun` interfaces holding the assigned IP: the first in `getifaddrs` order is counted.
   14. When the user clicks Connect of the same Profile just as the policy's own immediate attempt (after `CookieRejected`) has already sent its `Connect` (the attempt's cancel flag is checked before the socket opens, not after), the Tunnel that comes up is the policy's but the dropped session is recorded `Dropped` (the user's step ended the run).
   15. When a lost update (`Lagged`) hides the end of a teardown the user did not start, the next state ends the session `Dropped` (a sleep's `Suspended` lost this way is recorded `Dropped`); a user Disconnect that failed before its teardown (Helper unreachable) leaves `user_disconnect` set, so a later end of that session other than `Idle` / `Suspended` is recorded `Disconnected`.
@@ -106,6 +106,7 @@ Suspended | AgentQuit`). Written when a session ends (and on Agent quit for an o
   18. `Tracker`, `Session` and `traffic::IfEntry` print the assigned IP in their `Debug` output; nothing logs them today, and a later task that logs them must redact it (security review r1 N1, accepted).
   19. A directory at `.history.jsonl.tmp` makes every save fail, `Clear History` included; only a process running as the same user can place it, which is outside the threat model (security review r1 N2, accepted).
   20. A version 1 `history.jsonl` left at a wider mode by someone else keeps that mode until the Agent next writes it; every file the Agent writes is 0600 (security review r1 N3, accepted).
+  21. A first line with a duplicate key, `{"version":2,"version":1}`, is read as version 1 (the JSON parser keeps the last key); no conforming writer produces it and only a same-user process could plant it, outside the threat model (review r2 N1, accepted).
 
 ## 8b. Hostile shapes
 

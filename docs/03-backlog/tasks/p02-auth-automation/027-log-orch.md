@@ -28,7 +28,8 @@ task: 027 · branch: task/027-live-traffic-counters-and-connection-history · se
 | 2026-11-30 15:14 | 4    | task-reviewer (Opus, security)                                    | FAIL                           | 4m       | 027-log-rev-r1-sec.md   | 2909763 | F1 version guard fails open: a non-canonical `{"version":…}` header is read and rewritten as v1 (needs permanent test)                                              |
 | 2026-11-30 15:14 | 5    | orchestrator                                                      | status Changes Requested       | —        | —                       | —       | round 2: full, approach: change                                                                                                                                     |
 | 2026-11-30 15:16 | 2    | orchestrator                                                      | status In Progress (round 2)   | —        | —                       | —       | pre-review: continue                                                                                                                                                |
-| 2026-11-30 15:35 | 3    | task-implementer (Opus, fix full, resumed)                        | green                          | 17m      | 027-log-imp-r2.md       | cc30249 | approach: closed list, default refuses (`UnknownHeader`); T43 16 rows, T45b 10 shapes through the worker; make test reds KF-003/005/006 only; make security 0       |
+| 2026-11-30 15:32 | 3    | task-implementer (Opus, fix full, resumed)                        | green                          | 17m      | 027-log-imp-r2.md       | cc30249 | approach: closed list, default refuses (`UnknownHeader`); T43 16 rows, T45b 10 shapes through the worker; make test reds KF-003/005/006 only; make security 0       |
+| 2026-11-30 15:35 | 4    | task-reviewer (Opus, normal)                                      | PASS                           | 3m       | 027-log-rev-r2.md       | 0dd2191 | sec F1 closed (closed list, T43/T45b); corrupt first line refusal consistent with §2/AC4                                                                            |
 
 ## Decisions
 
@@ -72,6 +73,10 @@ task: 027 · branch: task/027-live-traffic-counters-and-connection-history · se
 - 2026-11-30 15:35 — Known limit 12 replaced with the implementer's text (matches the code at b955e9a)
 - 2026-11-30 15:35 — the fix refuses a file whose first line is corrupt (was: skipped and rewritten); asked the reviewer to judge it against §2/AC4 "a corrupt line is skipped (counted), never fatal"
 - 2026-11-30 15:35 — (the 15:16 round-2 status row was written at 15:14)
+- 2026-11-30 15:35 — r2 note N1 (duplicate `version` key read as v1; guard) — accept: no conforming writer, same-user only; task doc Known limit 21
+- 2026-11-30 15:35 — r2 notes N2 (KL12 "exactly"), N3 (AC4 "corrupt session line") — optional wording applied as written
+- 2026-11-30 15:35 — r2 note N4 (the reviewer ran one temporary probe at run level quick, deleted, no tracked file touched) — accept: process slip, no effect on the verdict
+- 2026-11-30 15:35 — pass_sha 0dd2191; later commits are docs only (task doc wording, logs, status)
 
 ## Related logs
 
@@ -84,3 +89,4 @@ task: 027 · branch: task/027-live-traffic-counters-and-connection-history · se
 - [027-log-rev-r1-sec.md](027-log-rev-r1-sec.md)
 - [027-log-proc-r1.md](027-log-proc-r1.md)
 - [027-log-imp-r2.md](027-log-imp-r2.md)
+- [027-log-rev-r2.md](027-log-rev-r2.md)
