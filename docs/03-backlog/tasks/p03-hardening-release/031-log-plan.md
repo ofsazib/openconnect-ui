@@ -282,3 +282,90 @@ Plan review `031-log-rev-r1-plan-b.md` (normal findings; wording F5-T83, F6–F9
 6. packaging: `lib.sh` (`check_load_graph`, `check_loaders`), `bundle-openconnect.sh`, `bundled-licences.txt`, `bundled-imports.txt`, `third-party-header.md`, `openconnect.entitlements`, `bundle.sh`, `sign.sh`, `check-bundle.sh`, `check-release.sh`, `helper-install.sh`, `Makefile`; tests T60–T71 (`openconnect_bundle.rs`), T80–T82, T50–T54 (install_script.rs; delete the Homebrew-staging tests, list them in the impl log), T55.
 7. docs: ADR 0014, ADR 0015, Doc fixes rows 10–24.
 8. Final runs per run level quick: lint + types on touched files, `cargo nextest` filtered to the changed test files, T71 with `--run-ignored`, `make security`; claims scan; impl log.
+
+## Fix Round 2
+
+Mode fix, size full, approach change. Inputs: `031-log-rev-r1.md` (F1, F2 done in 0130be3), `031-log-rev-r1-sec.md` (F1), human ruling (2026-11-30, `031-log-orch.md`): neutralise p11-kit's compiled-in paths; close the class app-wide with a bundle-time closed list of compiled-in absolute paths.
+
+### Probes (round 2, this Mac, Homebrew openconnect 9.21, p11-kit 0.26.6, gnutls 3.8.14)
+
+| # | probe | result |
+| - | - | - |
+| R1 | sections of every bundled Mach-O (`otool -l`, `flags`) | only `__TEXT,__cstring` is `S_CSTRING_LITERALS`; `bin/openconnect`'s default vpnc-script `<brew>/etc/vpnc/vpnc-script` and libintl's locale dir sit in `__TEXT,__const` (char arrays), so a cstring-only scan misses them |
+| R2 | NUL / newline separated printable runs starting `/` or `~/` in every non-code, non-zerofill section | cstring: the closed set in the `bundled-paths.txt` rows below; other sections: junk (`/E`, `~~~`, `/7Yw`) plus the two real paths; no junk run has two `/`-separated `[A-Za-z0-9._+-]+` components |
+| R3 | libp11-kit `__cstring` | `<brew>/etc/pkcs11.conf`, `~/.config/pkcs11/pkcs11.conf`, `<brew>/etc/pkcs11/modules`, `<brew>/etc/modules`, `~/.config/pkcs11/modules`, `<brew>/Cellar/p11-kit/0.26.6/lib/pkcs11`, each its own NUL-terminated string, each once in the file |
+| R4 | libgnutls `/etc/gnutls/pkcs11.conf` | gnutls' legacy `gnutls_pkcs11_init` config: its `load=` lines name modules to load (code); `/etc` is root-only, still outside the closed list |
+| R5 | overwrite each R3/R4 string and the default vpnc-script in place with `/System/ocui-none` + NUL padding (same length), re-sign ad-hoc; `env -i PATH=/usr/bin:/bin DYLD_PRINT_LIBRARIES=1 openconnect --version` | before: loads `<brew>/Cellar/p11-kit/0.26.6/lib/pkcs11/p11-kit-trust.dylib` + `<brew>/Cellar/libtasn1/…`; after: 14 images under the tree, the rest `/usr/lib/` or `/System/`; `--version` prints `v9.21`, `Default vpnc-script … /System/ocui-none` |
+| R6 | planted `<brew>/etc/pkcs11/modules/zz-….module` naming a constructor-marker dylib | Homebrew's own `openconnect --version` writes the marker; the patched copy does not |
+| R7 | TLS to `/usr/bin/openssl s_server` (LibreSSL, `-accept <port>`), patched copy, probe argv then the right pin | wrong pin: `SSL negotiation with 127.0.0.1` + `None of the 1 fingerprint(s) … pin-sha256:<X>`; right pin: `Connected to HTTPS on 127.0.0.1 with ciphersuite (TLS1.3)…`; no image outside tree, `/usr/lib/`, `/System/` in either run |
+| R8 | openconnect 9.21 source `auth.c:1207` | `/var/tmp`, `/tmp`: CSD temp dir (`--csd-wrapper`, never emitted) |
+
+### Class and decision
+
+| finding | rule broken | class | fix kind |
+| - | - | - | - |
+| F1 (both reviews) | §1 / NFR-SEC-003: the root openconnect runs code only from the root-owned copy | a bundled Mach-O naming, as a compiled-in absolute path, a location outside the copy that a process running as the user can write (config naming code, a module dir, a default program) | **safe by construction** for the known members: the bundle step overwrites each such string with `/System/ocui-none` (on the sealed system volume: nobody, root included, can create it), so p11-kit reads no config and loads no module, gnutls reads no `pkcs11.conf`, the default vpnc-script names nothing; **closed list** for the class: every compiled-in path string of every bundled Mach-O must be a system path (`lib.sh system_path`: `/usr/lib/…`, `/System/…`) or a `keep` row of `packaging/bundled-paths.txt`, else the bundle step and check-release item 15 fail (default branch refuses) |
+
+D14 **Compiled-in paths (G9).** `packaging/bundled-paths.txt` rows `<file name>\t<kind>\t<template>\t<why>`; kind closed {`patch`, `keep`} (any other kind matches nothing); template tokens `<brew>` (= `/opt/homebrew`, `/usr/local`, or the bundle step's own Homebrew prefix) and at most one `<v>` (one component `[A-Za-z0-9][A-Za-z0-9._+-]*`). Path strings of a Mach-O (`lib.sh path_strings`, per slice; a universal file is thinned with `lipo -thin` first): every section of every segment except code (`flags & 0x80000400`) and zerofill (types 1, 12, 18), split at NUL and `\n`, printable ASCII only, and (a) in a `S_CSTRING_LITERALS` section: starts with `/` or `~/`; (b) elsewhere: matches `~?(/[A-Za-z0-9._+-]+){2,}/?`; (c) anywhere: contains `/opt/homebrew`, `/usr/local` or the bundle step's prefix. `patch_paths <file>` (bundle step, after `install_name_tool`, before `codesign`): each string matching a `patch` row of its file is overwritten in place with `NEUTRAL_PATH` (`/System/ocui-none`) and NUL padding (same length; the bytes at the offset are re-read and must equal the string; shorter than `NEUTRAL_PATH` or in a universal file → exit 1 naming it). `check_paths <tree>` (bundle step after signing, check-release item 15): each string is a `system_path`, or matches a `keep` row of its file; a `patch` row match → `<rel>: compiled-in path <s> is not neutralised`; no match → `<rel>: compiled-in path <s> is not in bundled-paths.txt`.
+
+### Guards
+
+| guard | mechanism | invariant | threat line | closed allow-list | default branch |
+| - | - | - | - | - | - |
+| G9 compiled-in paths (D14) | parsed: section table from `otool -l`, bytes of each section, `bundled-paths.txt` rows; by construction for `patch` rows (string overwritten) | no bundled Mach-O names a compiled-in path outside `/usr/lib/`, `/System/` and the justified `keep` rows | protects: a process running as the user getting code run as root through a config, module dir or default program a bundled library names (F1); not: paths built at run time, in UTF-16 (`__ustring`), single-component paths outside cstring sections, non-ASCII bytes (KL18: the runtime test T71 is the backstop) | `system_path`; `keep` rows | `check_paths`' `else` arm (`not in bundled-paths.txt`) → exit 1; T72 rows with test-defined `/ocui-test-defined/never/listed` |
+| G5 (changed text only) | — | — | p11-kit `_dlopen` / `_execvp` rows: config and module paths neutralised by G9, so no config names a module or `remote` command | — | unchanged |
+
+### `bundled-paths.txt` rows (from R2/R3/R4/R8)
+
+| file | kind | template | why |
+| - | - | - | - |
+| openconnect | patch | `<brew>/etc/vpnc/vpnc-script` | default `--script` (code); `args::build` always passes `--script=` |
+| openconnect | keep | `/dev/null`; `<brew>/Cellar/openconnect/<v>/share/locale` | device; message catalogues (data), LC_ALL=C / no LANG in the Helper (KL15) |
+| libgnutls.30.dylib | patch | `/etc/gnutls/pkcs11.conf` | legacy PKCS#11 config naming modules (code) |
+| libgnutls.30.dylib | keep | `<brew>/etc/gnutls/cert.pem`, `<brew>/etc/gnutls/config`, `<brew>/Cellar/gnutls/<v>/share/locale`, `/` | KL8, KL9, KL15; a separator |
+| libp11-kit.0.dylib | patch | the six R3 strings | p11-kit config files and module dirs (code) |
+| libp11-kit.0.dylib | keep | `/` | separator |
+| libopenconnect.5.dylib | keep | `/`, `/%d`, `/dev/null`, `/dev/%s`, `/dev/tun%d`, `/tmp`, `/var/tmp`, `/ssl-tunnel-connect.sslvpn`, `/global-protect</HostAddress></HostEntry>`, `<brew>/Cellar/openconnect/<v>/share/locale`, `/bin/sh`, `/usr/bin/open`, `/usr/bin/ntlm_auth` | separator / format; devices; CSD temp dir (R8, flag never emitted); URL path and XML text sent to the server; KL15; SIP-protected programs already ruled in `bundled-imports.txt` |
+| libidn2.0.dylib | keep | `/.libs/` | gnulib progname: compared with argv[0], never opened |
+| libintl.8.dylib | keep | `//TRANSLIT`, `<brew>/Cellar/gettext/<v>/share/locale` | iconv suffix; KL15 |
+| libunistring.5.dylib | keep | `//TRANSLIT` | iconv suffix |
+| libstoken.1.dylib, libtomcrypt.1.dylib | keep | `/dev/random`, `/dev/urandom` | devices |
+| libtommath.1.dylib | keep | `/dev/urandom` | device |
+
+### Test Table (round 2 rows)
+
+| source | test | status |
+| - | - | - |
+| F1 needs permanent test; ruling | T71 rewritten `real_homebrew_openconnect_loads_only_the_copy` (`#[ignore]`, needs Homebrew; no sandbox): bundle the host Homebrew, install with the debug Helper into a temp root, delete the tree; compile a constructor-marker dylib; plant `zz-ocui031-<pid>.module` naming it in `<brew>/etc/pkcs11/modules`, `<brew>/etc/modules`, `~/.config/pkcs11/modules` (dirs created only when missing; a guard removes what it planted or created; Homebrew's `p11-kit-trust.module` untouched); control: Homebrew's own `<brew>/bin/openconnect --version` writes the marker (red proof of the plant). Then under `DYLD_PRINT_LIBRARIES=1`, `env_clear` + the Helper's env: (1) copy `--version` → exit 0, `OpenConnect version v9.`; (2) probe argv for each protocol (anyconnect, nc, gp, pulse, f5, fortinet, array) against a local `/usr/bin/openssl s_server` → `SSL negotiation with 127.0.0.1` and the `pin-sha256:` line; (3) password argv with the server's own pin → `Connected to HTTPS on 127.0.0.1` (then killed); every run: each image path under the canonical copy dir, `/usr/lib/` or `/System/`, at least one image under the copy, marker absent | planned |
+| G9 default branch, §8b class | T72 `bundle_openconnect_compiled_in_paths` (fixture table, liba = gnutls file): cstring `/ocui-test-defined/never/listed` → 1 `not in bundled-paths.txt`; `__TEXT,__const` array `/opt/homebrew/etc/evil/x` → 1; `__DATA,__data` array `/opt/homebrew/var/evil/x` → 1; `~/.config/ocui-test/x` → 1; `PATH=/opt/homebrew/bin` (contains brew) → 1; `abc\n/ocui-test-defined/x/y` → 1; `/usr/lib/../../tmp/x` → 1; `/dev/urandom` in liba (keep row is another file's) → 1; `/opt/homebrew/etc/pkcs11/modules` in liba (patch row is p11-kit's) → 1; `/opt/homebrew/Cellar/openconnect/../share/locale` in libopenconnect (`<v>` = `..`) → 1; `/usr/lib/libz.1.dylib`, `/System/Library/x` → 0; `/opt/homebrew/Cellar/openconnect/9.21/share/locale` in libopenconnect (keep row) → 0, bytes unchanged; each refusal: `--out` absent | planned |
+| F1 fix (patch) | T73 `bundle_openconnect_neutralises_p11kit_paths`: fixture library named `libp11-kit.0.dylib` holding the six R3 strings (`/opt/homebrew/…`) → exit 0; the bundled file holds none of the six, `/System/ocui-none` 6 times; `codesign --verify` passes; `--version` runs from the tree; `/System/ocui-none` does not exist; same library built universal (arm64 + x86_64) → exit 1 `cannot patch a universal file` | planned |
+| G9 at release | T82 new rows: test-defined `lib/libpath.dylib` with `/ocui-test-outside/evil.module` → `lib/libpath.dylib: compiled-in path /ocui-test-outside/evil.module is not in bundled-paths.txt`; test-defined `lib/libp11-kit.0.dylib` with `/opt/homebrew/etc/pkcs11/modules` → `… is not neutralised` | planned |
+| AC2 | T83 `make release-adhoc` rerun → `check-release: ok` (G9 on the real tree) | planned |
+
+### Known limits (round 2)
+
+- KL5 / KL16 (task §8 items 7, 16) are replaced: p11-kit's config and module paths, gnutls' `pkcs11.conf` and the default vpnc-script are overwritten at bundle time (G9), proven by T71.
+- KL18 (new): G9 sees compiled-in strings only: a path built at run time (format strings such as `/dev/%s`), in UTF-16, single-component outside a cstring section, or with non-ASCII bytes is not checked; T71 (loaded images, planted module) is the runtime backstop on the build Mac.
+- KL19 (new): the bundled `libp11-kit`, `libgnutls` and `openconnect` are no longer byte-identical to Homebrew's: the `patch` strings of `bundled-paths.txt` are overwritten (equivalent to building with those paths set to `/System/ocui-none`); `THIRD-PARTY.md` and ADR 0014 say so.
+- KL20 (new): `/usr/local` Homebrew (Intel) bottles are not probed; their strings may differ from the arm64 rows and then fail the step until rows are added.
+
+### Doc fixes (round 2)
+
+| file | change |
+| - | - |
+| `packaging/bundled-imports.txt` p11-kit rows | target = config and module paths neutralised (bundled-paths.txt), so none is read |
+| `threat-model.md:48-50`, `:64` | p11-kit / pkcs11 claim → neutralised paths + G9 closed list |
+| `app.md:39` (packaging list), `:125` | add `bundled-paths.txt`; the copy runs only images from the copy, `/usr/lib`, `/System` (G9, T71) |
+| `README.md:85` | "runs only the installed copy" → names the compiled-in paths it still reads (data, KL8/9/15) |
+| ADR 0014 Decision, ADR 0015 Decision, `openconnect.entitlements` comment | not "unmodified"; patched strings; what pins the loaded libraries = manifest + G9 |
+| `third-party-header.md:3-7` | the files are modified: path strings overwritten |
+| `bundle-openconnect.sh`, `lib.sh`, `check-release.sh` headers | G9 |
+| task doc §1, §2 bullet, §8 KL7 / KL16, §11 QA (orchestrator) | exact old → new in the round log _Notes_ |
+
+### Steps
+
+1. `lib.sh`: `NEUTRAL_PATH`, `macho_sections`, `path_strings`, `path_template_match`, `path_row`, `patch_paths`, `check_paths`; `check_bundled_openconnect` runs `check_paths`.
+2. `bundle-openconnect.sh`: `PATHS_BREW=$BREW`; `patch_paths` per file before `codesign`; `check_paths` after `check_imports`.
+3. `bundled-paths.txt` (rows above).
+4. Tests T72, T73 (`openconnect_bundle.rs`), T71 rewritten, T82 rows (`release_check.rs`). Red first: T72/T73 fail before step 1.
+5. Docs per the table; T83.
