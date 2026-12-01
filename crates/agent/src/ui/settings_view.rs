@@ -50,6 +50,10 @@
 //! is checked) with the note [`ALLOW_LAN_NOTE`]; each checkbox's AccessKit label is its visible
 //! text.
 //!
+//! The Helper row (task 029, [`helper_row`]) is drawn above the tab bar on both tabs: the label
+//! `Helper: <status>`, then `Install…` or `Update…` and `Remove…` as the row view lists them
+//! (disabled while an op runs), then the failure note. Each button's AccessKit label is its text.
+//!
 //! The password and TOTP secret fields each edit a [`PasswordBuffer`] through [`SecretText`]
 //! (masked); after each frame their undo history is cleared, so egui keeps no earlier copy of the typed text in its memory
 //! (Known limit 3 of the task covers the transient input events).
@@ -1199,6 +1203,35 @@ pub fn draw(ui: &mut Ui, view: &SettingsView, form: FormEdit<'_>) -> Vec<Setting
         import_sheet(ui, sheet, edit, &mut out);
     }
     out
+}
+
+/// The Helper row (task 029, module docs); returns the op of a clicked button.
+pub fn helper_row(
+    ui: &mut Ui,
+    row: &ocui_core::helper_setup::HelperRowView,
+) -> Option<ocui_core::helper_setup::HelperOp> {
+    let mut clicked = None;
+    Panel::top("settings_helper").show(ui, |ui| {
+        ui.horizontal(|ui| {
+            ui.label(format!("Helper: {}", row.status));
+            if let Some((op, label)) = row.install
+                && ui.add_enabled(row.enabled, Button::new(label)).clicked()
+            {
+                clicked = Some(op);
+            }
+            if row.remove
+                && ui
+                    .add_enabled(row.enabled, Button::new("Remove…"))
+                    .clicked()
+            {
+                clicked = Some(ocui_core::helper_setup::HelperOp::Remove);
+            }
+        });
+        if let Some(note) = &row.note {
+            ui.label(RichText::new(note).color(ui.visuals().warn_fg_color));
+        }
+    });
+    clicked
 }
 
 #[cfg(test)]
@@ -2916,5 +2949,141 @@ mod tests {
             }
         });
         h.run();
+    }
+
+    /// Task 029 SV-helper-row-labels / SV-helper-row-states: the row's label and buttons per
+    /// health and running op, each button a labelled AccessKit button, Tab order Install /
+    /// Update then Remove, and a click returns its op.
+    #[test]
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one table of row states, then the running, note, click and Tab checks"
+    )]
+    fn helper_row_states_and_labels() {
+        use ocui_core::helper_setup::{HelperHealth as H, HelperOp, HelperSetup};
+        use ocui_core::ipc::Version;
+        const APP: Version = Version {
+            major: 0,
+            minor: 1,
+            patch: 0,
+        };
+        const OLD: Version = Version {
+            major: 0,
+            minor: 0,
+            patch: 9,
+        };
+        type Row = ocui_core::helper_setup::HelperRowView;
+        fn h(row: Row) -> Harness<'static, (Row, Vec<HelperOp>)> {
+            let mut h = Harness::new_ui_state(
+                |ui, s: &mut (Row, Vec<HelperOp>)| {
+                    if let Some(op) = helper_row(ui, &s.0) {
+                        s.1.push(op);
+                    }
+                },
+                (row, Vec::new()),
+            );
+            h.run();
+            h
+        }
+        let at = |health: H| {
+            let mut s = HelperSetup::new();
+            s.on_check(health);
+            s
+        };
+        let outdated = H::Outdated {
+            helper: Some(OLD),
+            app: APP,
+        };
+        let cases: [(HelperSetup, &str, &[&str]); 6] = [
+            (at(H::Checking), "Helper: Checking…", &[]),
+            (at(H::Missing), "Helper: Not installed", &["Install…"]),
+            (
+                at(outdated),
+                "Helper: Outdated (0.0.9, app 0.1.0)",
+                &["Update…", "Remove…"],
+            ),
+            (
+                at(H::Outdated {
+                    helper: None,
+                    app: APP,
+                }),
+                "Helper: Outdated (unknown, app 0.1.0)",
+                &["Update…", "Remove…"],
+            ),
+            (
+                at(H::Ok(APP)),
+                "Helper: Installed, version 0.1.0",
+                &["Remove…"],
+            ),
+            (
+                at(H::NotResponding),
+                "Helper: Not responding",
+                &["Install…", "Remove…"],
+            ),
+        ];
+        for (setup, label, buttons) in cases {
+            let harness = h(setup.row());
+            assert!(harness.query_by_label(label).is_some(), "{label}");
+            for b in ["Install…", "Update…", "Remove…"] {
+                let found = harness.query_by_label(b);
+                assert_eq!(found.is_some(), buttons.contains(&b), "{label}: {b}");
+                if let Some(n) = found {
+                    assert_eq!(n.accesskit_node().role(), Role::Button);
+                    assert!(!n.accesskit_node().is_disabled(), "{label}: {b}");
+                }
+            }
+        }
+        // Running: the op's text and disabled buttons; a click does nothing.
+        for (health, op, text) in [
+            (H::Missing, HelperOp::Install, "Helper: Installing…"),
+            (outdated, HelperOp::Update, "Helper: Updating…"),
+            (H::Ok(APP), HelperOp::Remove, "Helper: Removing…"),
+        ] {
+            let mut s = at(health);
+            s.request(op);
+            let mut harness = h(s.row());
+            assert!(harness.query_by_label(text).is_some(), "{text}");
+            for b in ["Install…", "Update…", "Remove…"] {
+                if let Some(n) = harness.query_by_label(b) {
+                    assert!(n.accesskit_node().is_disabled(), "{text}: {b}");
+                    n.click();
+                }
+            }
+            harness.run();
+            assert!(harness.state().1.is_empty(), "{text}");
+        }
+        // The failure note.
+        let mut s = at(H::Missing);
+        s.request(HelperOp::Install);
+        s.on_done(
+            HelperOp::Install,
+            ocui_core::helper_setup::InstallOutcome::Failed(ocui_core::helper_setup::FailCode(3)),
+        );
+        let harness = h(s.row());
+        assert!(
+            harness
+                .query_by_label("Helper install failed (exit 3)")
+                .is_some()
+        );
+        // Clicks return their op.
+        let mut harness = h(at(outdated).row());
+        harness.get_by_label("Update…").click();
+        harness.run();
+        harness.get_by_label("Remove…").click();
+        harness.run();
+        assert_eq!(harness.state().1, [HelperOp::Update, HelperOp::Remove]);
+        // Tab order: Update… then Remove….
+        let mut harness = h(at(outdated).row());
+        harness.get_by_label("Update…").focus();
+        harness.run();
+        harness.key_press(Key::Tab);
+        harness.run();
+        let focused = harness
+            .root()
+            .children_recursive()
+            .find(|n| n.accesskit_node().is_focused())
+            .and_then(|n| n.accesskit_node().label())
+            .unwrap_or_default();
+        assert_eq!(focused, "Remove…");
     }
 }

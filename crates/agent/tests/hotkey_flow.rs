@@ -252,6 +252,7 @@ fn harness_with(
         location: Box::new(location.clone()),
         history: agent::runtime::history_worker::HistoryDeps::none(),
         hotkeys: hotkeys.boxed(),
+        helper_setup: None,
     })
     .unwrap();
     Harness {

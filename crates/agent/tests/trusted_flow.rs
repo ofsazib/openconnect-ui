@@ -301,6 +301,7 @@ fn harness_timeout(
         location: Box::new(location.clone()),
         history: agent::runtime::history_worker::HistoryDeps::none(),
         hotkeys: hotkeys::FakeHotkeys::new().boxed(),
+        helper_setup: None,
     })
     .unwrap();
     Harness {

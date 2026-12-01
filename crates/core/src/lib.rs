@@ -15,14 +15,17 @@
 //! ([`settings`]: the Default Profile, Connect on launch and the Trusted networks; its store on
 //! Unix), the connect-on-launch rule ([`launch`]), the Trusted network rule ([`trust`]), the
 //! traffic counters ([`traffic`]), the session history ([`history`], Unix: it reads log
-//! dates) and the global hotkey's shortcut type, toggle rule and debounce ([`hotkey`]) and the `ocui` ⇄ Agent control protocol ([`control`], task 036). It depends on no OS
-//! crate and no async runtime, so its tests run on any Unix machine.
+//! dates), the global hotkey's shortcut type, toggle rule and debounce ([`hotkey`]), the
+//! Helper install model with its `osascript` argument builder ([`helper_setup`]) and the `ocui` ⇄
+//! Agent control protocol ([`control`], task 036). It depends on
+//! no OS crate and no async runtime, so its tests run on any Unix machine.
 
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
 
 pub mod control;
 pub mod credentials;
+pub mod helper_setup;
 #[cfg(unix)]
 pub mod history;
 pub mod hotkey;

@@ -475,6 +475,7 @@ fn harness_custom(
         location: wifi::no_location(),
         history,
         hotkeys: hotkeys::FakeHotkeys::new().boxed(),
+        helper_setup: None,
     })
     .unwrap();
     Harness {

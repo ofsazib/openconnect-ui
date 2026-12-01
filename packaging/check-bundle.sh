@@ -8,7 +8,11 @@
 #   string 13.0; NSLocationUsageDescription and NSLocationWhenInUseUsageDescription are each the string
 #   "OpenConnect UI reads the Wi-Fi network name to recognise your trusted networks." (task 023);
 #   Contents/MacOS/<CFBundleExecutable> is an executable file; Contents/MacOS/helper and
-#   Contents/MacOS/ocui (task 036) are executable files; codesign --verify passes; and for
+#   Contents/MacOS/ocui (task 036) are executable files;
+#   Contents/Resources/helper/{install.sh,uninstall.sh,helper-install.sh} (task 029) are each a
+#   regular file (not a symlink), mode 0755, byte-equal to its source
+#   (packaging/app-helper-install.sh, packaging/app-helper-uninstall.sh,
+#   packaging/helper-install.sh beside this script); codesign --verify passes; and for
 #   Contents/MacOS/agent, Contents/MacOS/helper, Contents/MacOS/ocui (each required) and every
 #   other regular file in the bundle that `lipo -archs` reads (a
 #   Mach-O), except the files under Contents/Helpers/openconnect/ (task 031: the bundled
@@ -62,6 +66,20 @@ fi
 if [ ! -f "$APP/Contents/MacOS/ocui" ] || [ ! -x "$APP/Contents/MacOS/ocui" ]; then
 	fail "Contents/MacOS/ocui is not an executable (the command-line tool)"
 fi
+
+# The Helper's install scripts (task 029): name in the app, source beside this script.
+SRC_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
+for pair in install.sh:app-helper-install.sh uninstall.sh:app-helper-uninstall.sh helper-install.sh:helper-install.sh; do
+	name=${pair%%:*} src=$SRC_DIR/${pair#*:}
+	f="$APP/Contents/Resources/helper/$name"
+	if [ -L "$f" ] || [ ! -f "$f" ]; then
+		fail "Contents/Resources/helper/$name is missing or not a regular file"
+	elif [ "$(stat -f %Lp "$f")" != 755 ]; then
+		fail "Contents/Resources/helper/$name is not mode 0755"
+	elif ! cmp -s "$f" "$src"; then
+		fail "Contents/Resources/helper/$name differs from packaging/${pair#*:}"
+	fi
+done
 
 # One line per load command of one slice: `<cmd>|<platform>|<minos>` (empty when the command has
 # no such key), read from vtool's `key value` lines, a block per `Load command N`.

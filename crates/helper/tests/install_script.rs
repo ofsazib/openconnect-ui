@@ -1781,3 +1781,441 @@ fn uninstall_dry_run_prints_kill_switch_steps() {
     assert!(printed.contains("killswitch.toml"), "{printed}");
     assert!(!env.take_launchctl().iter().any(|l| l.starts_with("pfctl")));
 }
+
+// ---- Task 029: `--allowed-uid`, app source paths, the bundled wrappers ----
+
+/// Runs the script with `args` + `extra` as `who`.
+fn run_with(env: &Env, mut args: Vec<String>, extra: &[&str], who: As<'_>) -> Output {
+    args.extend(extra.iter().map(|s| (*s).to_owned()));
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    env.run(&args, who, &[])
+}
+
+/// SC-allowed-uid-plist (AC 3): as root, `--allowed-uid` is the plist's uid, with no `SUDO_UID`
+/// and over a different `SUDO_UID`.
+#[test]
+fn allowed_uid_is_the_plist_uid_as_root() {
+    let uid = my_uid().to_string();
+    let env = Env::new();
+    let out = run_with(
+        &env,
+        env.install_args(),
+        &["--allowed-uid", &uid],
+        As::Root(None),
+    );
+    assert_exit(&out, 0);
+    assert_plist(&env, &uid);
+    let env = Env::new();
+    let out = run_with(
+        &env,
+        env.install_args(),
+        &["--allowed-uid", "501"],
+        As::Root(Some("7")),
+    );
+    assert_exit(&out, 0);
+    assert_plist(&env, "501");
+    // As the user, --allowed-uid equal to the caller's uid passes.
+    let env = Env::new();
+    assert_exit(
+        &run_with(&env, env.install_args(), &["--allowed-uid", &uid], As::User),
+        0,
+    );
+    assert_plist(&env, &uid);
+}
+
+/// Name, base args, extra args, who, expected stderr text.
+type UidCase<'a> = (&'a str, Vec<String>, &'a [&'a str], As<'a>, &'a str);
+
+/// SC-allowed-uid-refused (D6): each refused `--allowed-uid` exits 2 with nothing changed.
+#[test]
+fn allowed_uid_refused_shapes() {
+    let env = Env::new();
+    let other = (my_uid() + 1).to_string();
+    let cases: Vec<UidCase<'_>> = vec![
+        (
+            "zero",
+            env.install_args(),
+            &["--allowed-uid", "0"],
+            As::Root(None),
+            "invalid --allowed-uid",
+        ),
+        (
+            "max",
+            env.install_args(),
+            &["--allowed-uid", "4294967295"],
+            As::Root(None),
+            "invalid --allowed-uid",
+        ),
+        (
+            "non-numeric",
+            env.install_args(),
+            &["--allowed-uid", "12a"],
+            As::Root(None),
+            "invalid --allowed-uid",
+        ),
+        (
+            "empty",
+            env.install_args(),
+            &["--allowed-uid", ""],
+            As::Root(None),
+            "invalid --allowed-uid",
+        ),
+        (
+            "leading zero",
+            env.install_args(),
+            &["--allowed-uid", "0501"],
+            As::Root(None),
+            "invalid --allowed-uid",
+        ),
+        (
+            "missing value",
+            env.install_args(),
+            &["--allowed-uid"],
+            As::Root(None),
+            "missing value",
+        ),
+        (
+            "repeated",
+            env.install_args(),
+            &["--allowed-uid", "501", "--allowed-uid", "501"],
+            As::Root(None),
+            "repeated option: --allowed-uid",
+        ),
+        (
+            "on uninstall",
+            env.uninstall_args(),
+            &["--allowed-uid", "501"],
+            As::Root(None),
+            "unknown option for uninstall: --allowed-uid",
+        ),
+    ];
+    let before = env.snapshot();
+    let mut all = cases;
+    let other_args = env.install_args();
+    all.push((
+        "user, another uid",
+        other_args,
+        &[],
+        As::User,
+        "not your uid",
+    ));
+    for (name, args, extra, who, want) in all {
+        let extra: Vec<&str> = if name == "user, another uid" {
+            vec!["--allowed-uid", other.as_str()]
+        } else {
+            extra.to_vec()
+        };
+        let out = run_with(&env, args, &extra, who);
+        assert_eq!(out.status.code(), Some(2), "{name}: {}", stderr(&out));
+        assert!(stderr(&out).contains(want), "{name}: {}", stderr(&out));
+        assert_eq!(env.snapshot(), before, "{name}: the tree changed");
+        assert!(
+            env.take_launchctl().is_empty(),
+            "{name}: launchctl was called"
+        );
+    }
+}
+
+/// Copies the Env's Helper and openconnect tree under `dir` (an app-like path).
+fn sources_under(env: &Env, dir: &Path) -> (PathBuf, PathBuf) {
+    fs::create_dir_all(dir).unwrap();
+    let helper = dir.join("helper");
+    fs::copy(&env.helper, &helper).unwrap();
+    fs::set_permissions(&helper, fs::Permissions::from_mode(0o755)).unwrap();
+    let oc = dir.join("openconnect");
+    let st = Command::new("/bin/cp")
+        .arg("-Rp")
+        .arg(&env.bundle)
+        .arg(&oc)
+        .status()
+        .unwrap();
+    assert!(st.success());
+    (helper, oc)
+}
+
+/// SC-src-path-quoting (§8): app source paths with a space, quotes, `$(…)` and `\` install;
+/// a newline, `..`, a relative path and `/` are refused.
+#[test]
+fn app_source_paths_with_special_characters() {
+    for name in ["OpenConnect UI.app", "A B'\"$(touch pwned)\\x.app"] {
+        let env = Env::new();
+        let (helper, oc) = sources_under(&env, &env.tmp.path().join(name).join("Contents"));
+        let args: Vec<String> = [
+            "install",
+            "--bundle-id",
+            ID,
+            "--helper-bin",
+            helper.to_str().unwrap(),
+            "--openconnect-dir",
+            oc.to_str().unwrap(),
+            "--prefix",
+            env.prefix.to_str().unwrap(),
+        ]
+        .map(str::to_owned)
+        .to_vec();
+        let out = run_with(&env, args, &[], As::User);
+        assert_exit(&out, 0);
+        assert_eq!(fs::read(env.bin()).unwrap(), fs::read(&helper).unwrap());
+        assert!(env.oc_bin().is_file(), "{name}");
+        assert!(!env.tmp.path().join("pwned").exists());
+        assert!(!Path::new("pwned").exists());
+    }
+    let env = Env::new();
+    let before = env.snapshot();
+    let h = env.helper.to_str().unwrap().to_owned();
+    let o = env.bundle.to_str().unwrap().to_owned();
+    for (what, bin, dir) in [
+        ("newline in bin", format!("{h}\nx"), o.clone()),
+        ("tab in dir", h.clone(), format!("{o}\tx")),
+        ("dot-dot bin", format!("{h}/../helper"), o.clone()),
+        ("relative dir", h.clone(), "bundle".to_owned()),
+        ("root dir", h.clone(), "/".to_owned()),
+        ("trailing slash dir", h.clone(), format!("{o}/")),
+        ("901-byte dir", h.clone(), format!("/{}", "a".repeat(900))),
+    ] {
+        let args: Vec<String> = [
+            "install",
+            "--bundle-id",
+            ID,
+            "--helper-bin",
+            &bin,
+            "--openconnect-dir",
+            &dir,
+            "--prefix",
+            env.prefix.to_str().unwrap(),
+        ]
+        .map(str::to_owned)
+        .to_vec();
+        let out = run_with(&env, args, &[], As::User);
+        assert_eq!(out.status.code(), Some(2), "{what}: {}", stderr(&out));
+        assert!(
+            stderr(&out).contains("invalid --"),
+            "{what}: {}",
+            stderr(&out)
+        );
+        assert_eq!(env.snapshot(), before, "{what}");
+    }
+}
+
+/// SC-update-replaces (AC 4): a second install with another Helper and another openconnect
+/// tree replaces both; the job is booted out before and bootstrapped after.
+#[test]
+fn update_replaces_helper_and_copy() {
+    let env = Env::new();
+    assert_exit(&env.install(As::User), 0);
+    let old_bin = fs::read(env.bin()).unwrap();
+    // Helper B: the same program, signed again with another identifier (other bytes).
+    let st = Command::new("codesign")
+        .args([
+            "--force",
+            "--sign",
+            "-",
+            "--identifier",
+            "dev.test.helper-b",
+        ])
+        .arg(&env.helper)
+        .status()
+        .unwrap();
+    assert!(st.success());
+    assert_ne!(fs::read(&env.helper).unwrap(), old_bin);
+    // Tree B: another openconnect and another library.
+    write_exec(
+        &env.bundle.join("bin/openconnect"),
+        b"#!/bin/bash\nprintf 'OpenConnect version v9.22\\n'\n",
+    );
+    fs::remove_file(env.bundle.join("lib/liba.1.dylib")).unwrap();
+    fs::write(env.bundle.join("lib/libb.1.dylib"), b"libb").unwrap();
+    fs::set_permissions(
+        env.bundle.join("lib/libb.1.dylib"),
+        fs::Permissions::from_mode(0o644),
+    )
+    .unwrap();
+    env.take_launchctl();
+    assert_exit(&env.install(As::User), 0);
+    assert_eq!(fs::read(env.bin()).unwrap(), fs::read(&env.helper).unwrap());
+    assert_eq!(
+        fs::read(env.oc_bin()).unwrap(),
+        fs::read(env.bundle.join("bin/openconnect")).unwrap()
+    );
+    assert!(!env.copy().join("lib/liba.1.dylib").exists());
+    assert_eq!(
+        fs::read(env.copy().join("lib/libb.1.dylib")).unwrap(),
+        b"libb"
+    );
+    let manifest = fs::read_to_string(env.copy().join("manifest.sha256")).unwrap();
+    assert!(manifest.contains("lib/libb.1.dylib"), "{manifest}");
+    assert!(!manifest.contains("liba"), "{manifest}");
+    let calls = env.take_launchctl();
+    assert_eq!(calls[1], bootout_call());
+    assert_eq!(calls.last().unwrap(), &bootstrap_call(&env));
+}
+
+/// SC-uninstall-leaves-nothing (AC 5): after install + uninstall no plist, Helper, copy
+/// directory, socket directory or kill-switch state is left, and the job is not loaded.
+#[test]
+fn uninstall_leaves_nothing_behind() {
+    let env = Env::new();
+    let uid = my_uid().to_string();
+    assert_exit(
+        &run_with(&env, env.install_args(), &["--allowed-uid", &uid], As::User),
+        0,
+    );
+    fs::create_dir_all(env.sock_dir()).unwrap();
+    let ks = env.path(&format!("Library/Application Support/{ID}"));
+    fs::create_dir_all(&ks).unwrap();
+    fs::write(ks.join("killswitch.toml"), b"active = false\n").unwrap();
+    assert!(env.state().exists(), "the job is loaded");
+    assert_exit(&env.uninstall(), 0);
+    for p in [
+        env.plist(),
+        env.bin(),
+        env.oc_root(),
+        env.sock_dir(),
+        ks.clone(),
+    ] {
+        assert!(!p.exists(), "{} is left", p.display());
+    }
+    assert!(!env.state().exists(), "the job is still loaded");
+}
+
+/// A fake app holding the two wrappers and a recording `helper-install.sh`.
+struct FakeApp {
+    _tmp: TempDir,
+    app: PathBuf,
+    log: PathBuf,
+}
+
+const RECORDER: &str = "#!/bin/bash\nprintf '%s\\0' \"$@\" > \"$ARGS_LOG\"\n";
+
+impl FakeApp {
+    fn new(name: &str) -> FakeApp {
+        let tmp = tempfile::tempdir().unwrap();
+        let app = tmp.path().join(name);
+        let res = app.join("Contents/Resources/helper");
+        fs::create_dir_all(&res).unwrap();
+        write_exec(
+            &res.join("install.sh"),
+            &fs::read(repo().join("packaging/app-helper-install.sh")).unwrap(),
+        );
+        write_exec(
+            &res.join("uninstall.sh"),
+            &fs::read(repo().join("packaging/app-helper-uninstall.sh")).unwrap(),
+        );
+        write_exec(&res.join("helper-install.sh"), RECORDER.as_bytes());
+        let plist = app.join("Contents/Info.plist");
+        let ok = Command::new("plutil")
+            .args(["-create", "xml1"])
+            .arg(&plist)
+            .status()
+            .unwrap()
+            .success()
+            && Command::new("plutil")
+                .args(["-insert", "CFBundleIdentifier", "-string", ID])
+                .arg(&plist)
+                .status()
+                .unwrap()
+                .success();
+        assert!(ok);
+        let log = tmp.path().join("args.log");
+        FakeApp {
+            _tmp: tmp,
+            app,
+            log,
+        }
+    }
+
+    fn run(&self, script: &str, args: &[&str]) -> Output {
+        Command::new("/bin/bash")
+            .env_clear()
+            .env("ARGS_LOG", &self.log)
+            .arg(self.app.join("Contents/Resources/helper").join(script))
+            .args(args)
+            .output()
+            .unwrap()
+    }
+
+    fn recorded(&self) -> Option<Vec<String>> {
+        let bytes = fs::read(&self.log).ok()?;
+        let _ = fs::remove_file(&self.log);
+        Some(
+            bytes
+                .split(|b| *b == 0)
+                .filter(|s| !s.is_empty())
+                .map(|s| String::from_utf8(s.to_vec()).unwrap())
+                .collect(),
+        )
+    }
+}
+
+/// SC-wrapper-forwards-uid (AC 3) and SC-wrapper-uninstall-argv (AC 5): the wrappers pass
+/// exactly the bundle's values and the uid, for app names with special characters, under the
+/// macOS `/bin/bash` (3.2).
+#[test]
+fn wrappers_forward_exact_arguments() {
+    for name in ["OpenConnect UI.app", "A B'\"$(touch pwned)\\x.app"] {
+        let fake = FakeApp::new(name);
+        let real = fs::canonicalize(&fake.app).unwrap();
+        let app = real.to_str().unwrap();
+        let out = fake.run("install.sh", &["501"]);
+        assert_exit(&out, 0);
+        assert_eq!(
+            fake.recorded().unwrap(),
+            [
+                "install".to_owned(),
+                "--bundle-id".to_owned(),
+                ID.to_owned(),
+                "--helper-bin".to_owned(),
+                format!("{app}/Contents/MacOS/helper"),
+                "--openconnect-dir".to_owned(),
+                format!("{app}/Contents/Helpers/openconnect"),
+                "--allowed-uid".to_owned(),
+                "501".to_owned(),
+            ]
+        );
+        let out = fake.run("uninstall.sh", &[]);
+        assert_exit(&out, 0);
+        assert_eq!(
+            fake.recorded().unwrap(),
+            [
+                "uninstall".to_owned(),
+                "--bundle-id".to_owned(),
+                ID.to_owned()
+            ]
+        );
+        assert!(!real.parent().unwrap().join("pwned").exists());
+    }
+    let fake = FakeApp::new("X.app");
+    for (script, args) in [
+        ("install.sh", vec![]),
+        ("install.sh", vec!["501", "x"]),
+        ("uninstall.sh", vec!["x"]),
+    ] {
+        let out = fake.run(script, &args);
+        assert_exit(&out, 2);
+        assert_eq!(fake.recorded(), None, "{script} {args:?}");
+    }
+}
+
+/// The wrappers refuse to run outside `<app>/Contents/Resources/helper`.
+#[test]
+fn wrappers_refuse_outside_an_app() {
+    let tmp = tempfile::tempdir().unwrap();
+    for (src, name, args) in [
+        ("packaging/app-helper-install.sh", "install.sh", vec!["501"]),
+        ("packaging/app-helper-uninstall.sh", "uninstall.sh", vec![]),
+    ] {
+        let p = tmp.path().join(name);
+        write_exec(&p, &fs::read(repo().join(src)).unwrap());
+        let out = Command::new("/bin/bash")
+            .arg(&p)
+            .args(&args)
+            .output()
+            .unwrap();
+        assert_exit(&out, 2);
+        assert!(
+            stderr(&out).contains("not inside an app"),
+            "{}",
+            stderr(&out)
+        );
+    }
+}

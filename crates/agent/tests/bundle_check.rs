@@ -164,6 +164,57 @@ fn check_bundle_refuses_each_missing_item() {
     refuse_each(cases);
 }
 
+/// Task 029 BC-scripts-bundled: each bundled Helper script missing, a symlink, mode 0644 or
+/// changed → its message (a signed bundle, so only that item fails).
+#[test]
+fn check_bundle_refuses_each_bad_helper_script() {
+    let mut cases: Vec<Case> = Vec::new();
+    for (name, _) in packaging::HELPER_SCRIPTS {
+        let rel = format!("Contents/Resources/helper/{name}");
+        let missing: &'static str =
+            Box::leak(format!("{rel} is missing or not a regular file").into_boxed_str());
+        let mode: &'static str = Box::leak(format!("{rel} is not mode 0755").into_boxed_str());
+        let differs: &'static str = Box::leak(format!("{rel} differs from").into_boxed_str());
+        let (r1, r2, r3, r4) = (rel.clone(), rel.clone(), rel.clone(), rel.clone());
+        cases.push((
+            "script missing",
+            Box::new(move |app: &Path| fs::remove_file(app.join(&r1)).unwrap()),
+            true,
+            missing,
+        ));
+        cases.push((
+            "script is a symlink",
+            Box::new(move |app: &Path| {
+                let f = app.join(&r2);
+                fs::remove_file(&f).unwrap();
+                std::os::unix::fs::symlink("/bin/sh", &f).unwrap();
+            }),
+            true,
+            missing,
+        ));
+        cases.push((
+            "script mode 0644",
+            Box::new(move |app: &Path| {
+                fs::set_permissions(app.join(&r3), fs::Permissions::from_mode(0o644)).unwrap();
+            }),
+            true,
+            mode,
+        ));
+        cases.push((
+            "script changed",
+            Box::new(move |app: &Path| {
+                let f = app.join(&r4);
+                let mut body = fs::read(&f).unwrap();
+                body.extend_from_slice(b"\necho changed\n");
+                fs::write(&f, body).unwrap();
+            }),
+            true,
+            differs,
+        ));
+    }
+    refuse_each(cases);
+}
+
 /// Task 023 T26 (AC7): each Location key absent, with another text, or of another type is
 /// refused and named.
 #[test]

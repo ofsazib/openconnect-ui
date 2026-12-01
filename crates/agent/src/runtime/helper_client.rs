@@ -104,12 +104,16 @@ pub trait Sleeper: Send {
 }
 
 /// The production sleeper: `tokio::time::sleep` of the backoff scaled by `unit` per second,
-/// ended early (`false`) when `shutdown` turns `true` or its sender is gone.
+/// ended early (`false`) when `shutdown` turns `true` or its sender is gone, and ended early
+/// with `true` (the next attempt starts now) when `nudge` changes (task 029: after a Helper
+/// install).
 pub struct TokioSleeper {
     /// Set to `true` to stop the loop.
     pub shutdown: tokio::sync::watch::Receiver<bool>,
     /// The length of one backoff second (1 s in the app; tests shorten it).
     pub unit: Duration,
+    /// A change ends the current wait (task 029); `None`: no nudge.
+    pub nudge: Option<tokio::sync::watch::Receiver<u64>>,
 }
 
 impl Sleeper for TokioSleeper {
@@ -118,13 +122,26 @@ impl Sleeper for TokioSleeper {
             .unit
             .saturating_mul(u32::try_from(d.as_secs()).unwrap_or(u32::MAX));
         let shutdown = &mut self.shutdown;
+        let nudge = self.nudge.as_mut();
         async move {
             if *shutdown.borrow() {
                 return false;
             }
+            let nudged = async move {
+                match nudge {
+                    Some(n) => {
+                        // A sender gone never nudges: wait for the sleep instead.
+                        if n.changed().await.is_err() {
+                            std::future::pending::<()>().await;
+                        }
+                    }
+                    None => std::future::pending::<()>().await,
+                }
+            };
             tokio::select! {
                 () = tokio::time::sleep(wait) => !*shutdown.borrow(),
                 _ = shutdown.changed() => false,
+                () = nudged => !*shutdown.borrow(),
             }
         }
     }

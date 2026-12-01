@@ -4,6 +4,7 @@
 pub mod connect;
 pub mod control;
 pub mod cookies;
+pub mod helper_check;
 pub mod helper_client;
 pub mod history_file;
 pub mod history_worker;
@@ -154,6 +155,16 @@ pub enum UiMsg {
     Control(control::ControlTicket, ocui_core::control::ControlCommand),
     /// That control connection closed before its final reply (task 036).
     ControlGone(control::ControlTicket),
+    /// The Helper check (`Hello` + `Ping`) ended (task 029; sent by `helper_check::check_task`
+    /// only).
+    HelperChecked(Result<ocui_core::ipc::Version, ocui_core::helper_setup::CheckError>),
+    /// A Helper op ended (task 029; sent by `helper_check::install_task` only).
+    HelperOpDone(
+        ocui_core::helper_setup::HelperOp,
+        ocui_core::helper_setup::InstallOutcome,
+    ),
+    /// The Settings window's Helper row asked for this op (task 029).
+    HelperRequest(ocui_core::helper_setup::HelperOp),
 }
 
 /// Where workers send [`UiMsg`]s: the event-loop proxy in the app, a channel in tests.

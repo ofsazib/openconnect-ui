@@ -243,8 +243,28 @@ pub fn add_bundled_openconnect(app: &Path) {
     .unwrap();
 }
 
+/// The Helper's install scripts as `make bundle` copies them (task 029).
+pub const HELPER_SCRIPTS: [(&str, &str); 3] = [
+    ("install.sh", "packaging/app-helper-install.sh"),
+    ("uninstall.sh", "packaging/app-helper-uninstall.sh"),
+    ("helper-install.sh", "packaging/helper-install.sh"),
+];
+
+/// Copies [`HELPER_SCRIPTS`] into `<app>/Contents/Resources/helper/`, mode 0755.
+pub fn add_helper_scripts(app: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = app.join("Contents/Resources/helper");
+    fs::create_dir_all(&dir).unwrap();
+    for (name, src) in HELPER_SCRIPTS {
+        let dest = dir.join(name);
+        fs::copy(repo().join(src), &dest).unwrap();
+        fs::set_permissions(&dest, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+}
+
 /// Builds a complete bundle in `dir` (with the bundled openconnect of
-/// [`add_bundled_openconnect`]); `edit` changes it before the ad-hoc signature (when `sign`).
+/// [`add_bundled_openconnect`] and the scripts of
+/// [`add_helper_scripts`]); `edit` changes it before the ad-hoc signature (when `sign`).
 pub fn bundle(dir: &Path, edit: impl FnOnce(&Path), sign: bool) -> PathBuf {
     let app = dir.join("Test.app");
     let macos = app.join("Contents/MacOS");
@@ -256,6 +276,7 @@ pub fn bundle(dir: &Path, edit: impl FnOnce(&Path), sign: bool) -> PathBuf {
     // A file in the bundle that is not a Mach-O: lipo can't read it, so it is skipped.
     fs::create_dir_all(app.join("Contents/Resources")).unwrap();
     fs::write(app.join("Contents/Resources/notes.txt"), "not code\n").unwrap();
+    add_helper_scripts(&app);
     let plist = app.join("Contents/Info.plist");
     let p = plist.to_str().unwrap();
     sh("plutil", &["-create", "xml1", p]);

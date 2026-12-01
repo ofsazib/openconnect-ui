@@ -493,12 +493,20 @@ impl TrayApp {
             self.settings_window = None;
             return;
         };
+        let helper_row = controller.helper_row();
         let mut msgs = Vec::new();
+        let mut helper_op = None;
         window.frame(|ui| {
+            if let Some(row) = &helper_row {
+                helper_op = settings_view::helper_row(ui, row);
+            }
             if let Some(form) = controller.settings_form() {
                 msgs = settings_view::draw(ui, &view, form);
             }
         });
+        if let Some(op) = helper_op {
+            self.dispatch(event_loop, UiMsg::HelperRequest(op));
+        }
         for msg in msgs {
             self.dispatch(event_loop, UiMsg::Settings(msg));
         }
@@ -718,6 +726,16 @@ impl ApplicationHandler<UserEvent> for TrayApp {
     }
 }
 
+/// The Agent's own version (task 029: a Helper of another version is outdated).
+///
+/// # Errors
+/// When the crate version is not `major.minor.patch` (it is: the workspace version).
+pub fn agent_version() -> Result<ocui_core::ipc::Version> {
+    env!("CARGO_PKG_VERSION")
+        .parse()
+        .map_err(|_| anyhow::anyhow!("the agent version is not major.minor.patch"))
+}
+
 /// Runs the menu-bar app on the current (main) thread until Quit; returns the exit status.
 /// With `self_test_quit` it prints `tray-ready` once the item exists, then quits through the
 /// menu-event path.
@@ -780,6 +798,10 @@ pub fn run(opts: TrayOptions) -> Result<u8> {
             dir: opts.marker_dir,
         },
         hotkeys: Box::new(hotkeys),
+        helper_setup: Some(crate::ui::controller::HelperSetupDeps {
+            installer: Arc::new(crate::MacHelperInstaller::production()),
+            app_version: agent_version()?,
+        }),
     })?;
     // Task 036: the `ocui` control socket in the same data directory.
     let mut controller = controller;
