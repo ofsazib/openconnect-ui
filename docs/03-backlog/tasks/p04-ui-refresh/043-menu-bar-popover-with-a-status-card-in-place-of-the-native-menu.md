@@ -9,7 +9,7 @@ parent:
 depends_on: [042]
 spec_refs: [docs/00-requirements/01-interface-specs/openconnect-ui-requirements-v1.md, docs/01-technical-specs/07-coding-standards/app.md] # spec A3, §F1; app.md tray-icon, egui windows, platform module
 adr_refs: [0017]
-fr_refs: [NFR-UX-001, FR-MENU-002] # NFR-UX-001 menu part; FR-MENU-002 UI part (same content, new surface)
+fr_refs: [NFR-UX-001, FR-MENU-001, FR-MENU-002] # NFR-UX-001 menu part; FR-MENU-002 UI part (same content, new surface)
 security_sensitive: false # no guard, secret or IPC change; the popover sends the same UiCommand messages as the menu
 data_loss: false
 estimate: 5
@@ -30,9 +30,13 @@ has. It reuses task 042's theme module.
 - Status card: Connection state, Profile, uptime, assigned IP, and a connect/disconnect switch.
 - Profile rows with status dots and the default mark (★).
 - Kill switch status with Turn Off; View logs; Settings… (⌘,); Quit (⌘Q).
-- The tray icon itself is unchanged (FR-MENU-001).
+- The new app logo (concept C1, ring with tether; assets committed in `packaging/logo/`): the
+  bundle's `AppIcon.icns` and the menu-bar template icons for each Connection state (FR-MENU-001,
+  scope added 2026-12-01).
 
 ## 3. Out of Scope
+
+- Redrawing the logo itself: the assets in `packaging/logo/` are final.
 
 - New actions; live throughput in the popover (History already shows it).
 - NSPopover, an arrow pointer, vibrancy.
@@ -45,7 +49,9 @@ has. It reuses task 042's theme module.
 - Platform code: the tray icon's rect comes from `tray-icon`; placement is clamped to the screen
   holding the menu bar. Non-binding: the implementer may choose another shape that meets the ACs.
 - Threads: UI thread; actions send the existing `UiCommand` messages to the controller.
-- Stored data: none new.
+- Stored data: none new. Logo assets (`packaging/logo/`): `app-icon.svg` + `app-icon-1024.png`
+  (app icon source), `AppIcon.iconset/` + `AppIcon.icns`, `menubar-{disconnected,connecting,connected}.svg`
+  and `menubar/StatusBar-<state>Template{,@2x}.png` (black on transparent, template images).
 - Processes and IPC: none new; 036's control socket and 037's Activate unchanged.
 - OS states: sleep/wake and a display change close the popover; Activate from a second launch
   (037) opens it.
@@ -59,6 +65,13 @@ has. It reuses task 042's theme module.
   uptime), Settings…, View logs and Quit, now in the popover.
 
 ## 6. Acceptance Criteria
+
+- `packaging/bundle.sh` builds `Contents/Resources/AppIcon.icns` from the new logo
+  (`packaging/logo/app-icon-1024.png`, replacing `packaging/icon-1024.png`); `check-bundle.sh` still passes (FR-MENU-001).
+- The tray shows the C1 glyph for every `IconKind`: disconnected, connecting (both frames) and
+  connected from the supplied assets (or drawn to match them in `ui/icon.rs`); reconnecting
+  (dashed) and error (with a slash) derived from the same glyph in the same style. Each stays a
+  template image and the five stay distinct (FR-MENU-001).
 
 - A tray click opens the popover under the icon; a second click, Esc or a click elsewhere closes it (NFR-UX-001).
 - The status card shows Connection state, Profile, uptime and IP for each of disconnected,
@@ -109,6 +122,9 @@ has. It reuses task 042's theme module.
 - 5
 
 ## 13. Testing Requirements
+
+- [ ] Given each `IconKind` and frame, then the tray icon is the C1 glyph, a template (black + alpha only), and the five kinds are pairwise distinct.
+- [ ] Given a bundle build, then `AppIcon.icns` is produced from `packaging/logo/app-icon-1024.png` and `check-bundle.sh` passes.
 
 ### Desktop
 
