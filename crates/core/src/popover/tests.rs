@@ -1,0 +1,453 @@
+//! Task 043 T6–T10, T16, T18, T19, T28, T35: the popover's state table, keys, placement, item
+//! mapping and size.
+
+use std::time::{Duration, Instant};
+
+use super::*;
+use crate::hotkey::Shortcut;
+use crate::ipc::TunnelState;
+use crate::profile::{Auth, ProfileId, ProfileName};
+use crate::ui_model::{AnimFrame, Card, ProfileEntry, UiModel};
+
+const P1: &str = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1";
+const P2: &str = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2";
+
+fn id(s: &str) -> ProfileId {
+    ProfileId::parse(s).unwrap()
+}
+
+fn pid(n: usize) -> ProfileId {
+    id(&format!("aaaaaaaa-aaaa-4aaa-8aaa-{n:012}"))
+}
+
+fn entries(n: usize) -> Vec<ProfileEntry> {
+    (0..n)
+        .map(|i| ProfileEntry {
+            id: pid(i),
+            name: ProfileName::try_from(format!("P{i:02}").as_str()).unwrap(),
+            auth: Auth::Password,
+        })
+        .collect()
+}
+
+fn idle_model(n: usize) -> PopoverModel {
+    let t = Instant::now();
+    let mut m = UiModel::new(entries(n), false, t);
+    let _ = m.on_state(TunnelState::Idle {}, t, 0);
+    PopoverModel::of(&m.view(t))
+}
+
+const ALL_INPUTS: [PopoverInput; 8] = [
+    PopoverInput::TrayClick,
+    PopoverInput::Activate,
+    PopoverInput::Escape,
+    PopoverInput::FocusLost,
+    PopoverInput::Chosen,
+    PopoverInput::SleepWake,
+    PopoverInput::DisplayChanged,
+    PopoverInput::WindowFailed,
+];
+
+/// T6 (AC 3, §13 state pairs): every (state, input) pair against the module table.
+#[test]
+fn state_table_every_pair() {
+    let now = Instant::now();
+    let closed = PopoverState::default();
+    for input in ALL_INPUTS {
+        let mut s = closed;
+        let out = s.on(input, now);
+        let (want_state, want_out) = match input {
+            PopoverInput::TrayClick | PopoverInput::Activate => {
+                (PopoverState::Open, PopoverOutput::Open)
+            }
+            _ => (closed, PopoverOutput::Nothing),
+        };
+        assert_eq!((s, out), (want_state, want_out), "closed × {input:?}");
+
+        let mut s = PopoverState::Open;
+        let out = s.on(input, now);
+        let (want_state, want_out) = match input {
+            PopoverInput::Activate => (PopoverState::Open, PopoverOutput::Focus),
+            PopoverInput::FocusLost => (
+                PopoverState::Closed {
+                    focus_closed_at: Some(now),
+                },
+                PopoverOutput::Close,
+            ),
+            _ => (closed, PopoverOutput::Close),
+        };
+        assert_eq!((s, out), (want_state, want_out), "open × {input:?}");
+    }
+    assert!(PopoverState::Open.is_open());
+    assert!(!closed.is_open());
+}
+
+/// T7 (P1): a click within `REOPEN_GRACE` of a focus-loss close is the closing click; the
+/// next one opens; one at the boundary opens.
+#[test]
+fn click_right_after_focus_loss_close_stays_closed() {
+    let t = Instant::now();
+    let mut s = PopoverState::Open;
+    assert_eq!(s.on(PopoverInput::FocusLost, t), PopoverOutput::Close);
+    let just = t + Duration::from_millis(299);
+    assert_eq!(REOPEN_GRACE, Duration::from_millis(300));
+    assert_eq!(s.on(PopoverInput::TrayClick, just), PopoverOutput::Nothing);
+    assert_eq!(s, PopoverState::default());
+    assert_eq!(s.on(PopoverInput::TrayClick, just), PopoverOutput::Open);
+
+    let mut s = PopoverState::Open;
+    let _ = s.on(PopoverInput::FocusLost, t);
+    assert_eq!(
+        s.on(PopoverInput::TrayClick, t + REOPEN_GRACE),
+        PopoverOutput::Open
+    );
+    // Activate opens whatever the grace.
+    let mut s = PopoverState::Open;
+    let _ = s.on(PopoverInput::FocusLost, t);
+    assert_eq!(s.on(PopoverInput::Activate, t), PopoverOutput::Open);
+    // Esc closes without the grace.
+    let mut s = PopoverState::Open;
+    let _ = s.on(PopoverInput::Escape, t);
+    assert_eq!(s.on(PopoverInput::TrayClick, t), PopoverOutput::Open);
+}
+
+fn r(x: f64, y: f64, w: f64, h: f64) -> Rect {
+    Rect { x, y, w, h }
+}
+
+fn mon(x: f64, y: f64, w: f64, h: f64, scale: f64) -> Monitor {
+    Monitor {
+        rect: r(x, y, w, h),
+        scale,
+    }
+}
+
+/// T8 (AC 3): centred under the icon, 4 points below it.
+#[test]
+fn click_opens_under_the_icon() {
+    let p = place(
+        Some(r(1000.0, 0.0, 44.0, 48.0)),
+        320.0,
+        300.0,
+        &[mon(0.0, 0.0, 3024.0, 1964.0, 2.0)],
+    );
+    assert_eq!(
+        p,
+        Placement {
+            x: 351.0,
+            y: 28.0,
+            h: 300.0
+        }
+    );
+}
+
+fn assert_inside(p: Placement, w: f64, t: Rect, ctx: &str) {
+    assert!(p.x >= t.x + MARGIN - 1e-9, "{ctx}: x {p:?}");
+    assert!(p.x + w <= t.x + t.w - MARGIN + 1e-9, "{ctx}: right {p:?}");
+    assert!(p.y >= t.y - 1e-9, "{ctx}: y {p:?}");
+    assert!(
+        p.y + p.h <= t.y + t.h - MARGIN + 1e-9,
+        "{ctx}: bottom {p:?}"
+    );
+}
+
+/// T9 (AC 8, §8 multiple displays and auto-hidden menu bar): clamped on the monitor under the
+/// icon at each edge, across monitors and scales, and with no icon or no monitor.
+#[test]
+fn placement_clamped_at_each_edge() {
+    let main = mon(0.0, 0.0, 2880.0, 1800.0, 2.0); // 1440 × 900 points
+    let main_l = r(0.0, 0.0, 1440.0, 900.0);
+    let right_1x = mon(2880.0, 0.0, 1920.0, 1080.0, 1.0); // logical (2880.., 1920 × 1080)
+    let right_l = r(2880.0, 0.0, 1920.0, 1080.0);
+    let left_1x = mon(-1920.0, 0.0, 1920.0, 1080.0, 1.0);
+    let left_l = r(-1920.0, 0.0, 1920.0, 1080.0);
+    let w = 320.0;
+    let cases: [(&str, Rect, Vec<Monitor>, Rect); 6] = [
+        ("left edge", r(0.0, 0.0, 40.0, 48.0), vec![main], main_l),
+        ("right edge", r(2840.0, 0.0, 40.0, 48.0), vec![main], main_l),
+        (
+            "bottom edge",
+            r(1000.0, 3500.0, 40.0, 48.0),
+            vec![main],
+            main_l,
+        ),
+        (
+            "above the top (auto-hidden bar)",
+            r(1000.0, -60.0, 40.0, 48.0),
+            vec![main],
+            main_l,
+        ),
+        (
+            "second monitor, 1×, right of a 2× one",
+            r(4700.0, 0.0, 22.0, 24.0),
+            vec![main, right_1x],
+            right_l,
+        ),
+        (
+            "1× monitor left of a 2× one",
+            r(-1900.0, 0.0, 22.0, 24.0),
+            vec![left_1x, main],
+            left_l,
+        ),
+    ];
+    for (ctx, icon, monitors, target) in cases {
+        let p = place(Some(icon), w, 400.0, &monitors);
+        assert_inside(p, w, target, ctx);
+        assert!((p.h - 400.0).abs() < 1e-9, "{ctx}");
+    }
+    // Between two monitors (a gap): the nearest one.
+    let gap = [main, mon(3000.0, 0.0, 1000.0, 1000.0, 1.0)];
+    let p = place(Some(r(2980.0, 0.0, 20.0, 24.0)), w, 300.0, &gap);
+    assert_inside(p, w, r(3000.0, 0.0, 1000.0, 1000.0), "between");
+    // Taller than the monitor: the height shrinks to fit.
+    let p = place(Some(r(1000.0, 0.0, 40.0, 48.0)), w, 2000.0, &[main]);
+    assert!((p.h - (900.0 - 2.0 * MARGIN)).abs() < 1e-9, "{p:?}");
+    assert_inside(p, w, main_l, "tall");
+    // Wider than the monitor: its left margin.
+    let small = [mon(0.0, 0.0, 300.0, 600.0, 1.0)];
+    let p = place(Some(r(100.0, 0.0, 20.0, 24.0)), w, 200.0, &small);
+    assert!((p.x - MARGIN).abs() < 1e-9, "{p:?}");
+    // No icon rect (Activate before any click): top-right of the first monitor.
+    let p = place(None, w, 300.0, &[main, right_1x]);
+    assert!((p.x - (1440.0 - MARGIN - w)).abs() < 1e-9, "{p:?}");
+    assert!((p.y - MENU_BAR_H).abs() < 1e-9, "{p:?}");
+    // No monitor: unclamped under the icon (scale 1).
+    let p = place(Some(r(500.0, 0.0, 20.0, 24.0)), w, 300.0, &[]);
+    assert_eq!(
+        p,
+        Placement {
+            x: 350.0,
+            y: 28.0,
+            h: 300.0
+        }
+    );
+}
+
+/// T10 (AC 6, G4): all six key pairs.
+#[test]
+fn key_table_closed() {
+    use KeyCommand::{Choose, Close};
+    for (key, cmd, want) in [
+        (PopKey::Escape, false, Some(Close)),
+        (PopKey::Escape, true, Some(Close)),
+        (PopKey::Comma, true, Some(Choose(MenuId::Settings))),
+        (PopKey::Q, true, Some(Choose(MenuId::Quit))),
+        (PopKey::Comma, false, None),
+        (PopKey::Q, false, None),
+    ] {
+        assert_eq!(key_command(key, cmd), want, "{key:?} {cmd}");
+    }
+}
+
+fn it(id: MenuId, label: &str, enabled: bool, checked: bool) -> ItemSpec {
+    ItemSpec::item(id, label, enabled, checked)
+}
+
+/// A view holding one item of each `MenuId` (and a separator).
+fn every_item_view() -> View {
+    let s = Shortcut::parse("ctrl+alt+cmd+KeyV").unwrap();
+    View {
+        icon: IconKind::Connected,
+        frame: AnimFrame::A,
+        status: "Work · 10.0.0.2 · up 5m".to_owned(),
+        items: vec![
+            it(MenuId::Status, "Work · 10.0.0.2 · up 5m", false, false),
+            it(MenuId::HelperAction, "Update Helper…", true, false),
+            it(
+                MenuId::HelperNote,
+                "Helper install failed (exit 3)",
+                false,
+                false,
+            ),
+            it(MenuId::Traffic, "↓ 1 KB  ↑ 2 KB", false, false),
+            it(MenuId::Note, "Password not saved", false, false),
+            it(MenuId::HotkeyNote, "No default Profile", false, false),
+            it(MenuId::CancelSignIn, "Cancel sign-in", true, false),
+            it(MenuId::KillSwitchOff, "Turn Off Kill Switch", false, false),
+            ItemSpec::Separator,
+            it(
+                MenuId::NoProfiles,
+                "No Profiles — open Settings…",
+                false,
+                false,
+            ),
+            it(MenuId::Profile(id(P1)), "Disconnect ★ Work", true, true),
+            it(MenuId::Profile(id(P2)), "Home", false, false),
+            it(MenuId::Disconnect, "Disconnect", true, false),
+            ItemSpec::Separator,
+            it(MenuId::Settings, "Settings…", true, false),
+            it(MenuId::ViewLogs, "View logs", true, false),
+            it(MenuId::Quit, "Quit", true, false),
+        ],
+        hint: Some((MenuId::Profile(id(P1)), s)),
+        card: Card {
+            title: "Connected",
+            fields: Vec::new(),
+            switch: Switch {
+                on: true,
+                enabled: true,
+                target: Some(MenuId::Profile(id(P1))),
+            },
+            marked: Some((id(P1), Dot::Up)),
+        },
+        empty: Some(EmptyKind::NoProfiles),
+    }
+}
+
+fn row(id: MenuId, label: &str, enabled: bool, shortcut: Option<&str>) -> Row {
+    Row {
+        id,
+        label: label.to_owned(),
+        enabled,
+        shortcut: shortcut.map(str::to_owned),
+    }
+}
+
+/// T16 (AC 6, §13 item line), T18 core part: each item lands in its table place; `Traffic` and
+/// separators are dropped; the footer carries ⌘, and ⌘Q; the hint row carries the hotkey.
+#[test]
+fn item_mapping_closed_table() {
+    let v = every_item_view();
+    let m = PopoverModel::of(&v);
+    assert_eq!(m.title, "Connected");
+    assert_eq!(m.icon, IconKind::Connected);
+    assert_eq!(m.status, v.status);
+    assert_eq!(m.switch, v.card.switch);
+    assert_eq!(
+        m.actions,
+        [
+            row(MenuId::HelperAction, "Update Helper…", true, None),
+            row(MenuId::CancelSignIn, "Cancel sign-in", true, None),
+            row(MenuId::KillSwitchOff, "Turn Off Kill Switch", false, None),
+            row(MenuId::Settings, ADD_PROFILE, true, None),
+        ]
+    );
+    assert_eq!(
+        m.notes,
+        [
+            "Helper install failed (exit 3)",
+            "Password not saved",
+            "No default Profile"
+        ]
+    );
+    let hotkey = Shortcut::parse("ctrl+alt+cmd+KeyV").unwrap().label();
+    assert_eq!(
+        m.profiles,
+        [
+            ProfileRow {
+                row: row(
+                    MenuId::Profile(id(P1)),
+                    "Disconnect ★ Work",
+                    true,
+                    Some(&hotkey)
+                ),
+                dot: Dot::Up,
+            },
+            ProfileRow {
+                row: row(MenuId::Profile(id(P2)), "Home", false, None),
+                dot: Dot::Off,
+            },
+            ProfileRow {
+                row: row(MenuId::Disconnect, "Disconnect", true, None),
+                dot: Dot::Up,
+            },
+        ]
+    );
+    assert_eq!(
+        m.footer,
+        [
+            row(MenuId::Settings, "Settings…", true, Some("⌘,")),
+            row(MenuId::ViewLogs, "View logs", true, None),
+            row(MenuId::Quit, "Quit", true, Some("⌘Q")),
+        ]
+    );
+    let all_labels: Vec<&str> = m
+        .actions
+        .iter()
+        .chain(m.footer.iter())
+        .chain(m.profiles.iter().map(|p| &p.row))
+        .map(|r| r.label.as_str())
+        .chain(m.notes.iter().map(String::as_str))
+        .collect();
+    assert!(!all_labels.contains(&"↓ 1 KB  ↑ 2 KB"), "Traffic dropped");
+}
+
+/// T18 (§8 no Profiles): `Add Profile…` sends `Settings`; unreadable Profiles give a note.
+#[test]
+fn no_profiles_add_profile_row_opens_settings() {
+    let t = Instant::now();
+    let m = UiModel::new(Vec::new(), false, t);
+    let p = PopoverModel::of(&m.view(t));
+    assert_eq!(p.actions, [row(MenuId::Settings, ADD_PROFILE, true, None)]);
+    assert_eq!(p.profiles.len(), 0);
+    assert_eq!(p.notes.len(), 0);
+    let m = UiModel::new(Vec::new(), true, t);
+    let p = PopoverModel::of(&m.view(t));
+    assert_eq!(p.actions.len(), 0);
+    assert_eq!(p.notes, ["Profiles could not be read"]);
+}
+
+/// T19 (§8 more than 8 Profiles): the height stops growing at 8 Profile rows.
+#[test]
+fn height_caps_at_eight_profile_rows() {
+    let h7 = idle_model(7).height();
+    let h8 = idle_model(8).height();
+    let h12 = idle_model(12).height();
+    assert!(h7 < h8, "{h7} {h8}");
+    assert!((h8 - h12).abs() < f32::EPSILON, "{h8} {h12}");
+    assert!((h8 - h7 - ROW_H).abs() < 1e-3);
+    assert_eq!(idle_model(12).profiles.len(), 12);
+}
+
+/// T35: a clamped window shrinks only the list, never below one row; the `Disconnect` row
+/// counts as a Profile row.
+#[test]
+fn clamped_window_shrinks_only_the_list() {
+    let m = idle_model(12);
+    let full = 8.0 * ROW_H;
+    assert!((m.list_height(m.height()) - full).abs() < 1e-3);
+    assert!((m.list_height(m.height() + 50.0) - full).abs() < 1e-3);
+    assert!((m.list_height(m.height() - 40.0) - (full - 40.0)).abs() < 1e-3);
+    assert!((m.list_height(10.0) - ROW_H).abs() < 1e-3);
+    assert!(idle_model(0).list_height(10.0).abs() < f32::EPSILON);
+    let t = Instant::now();
+    let mut u = UiModel::new(entries(2), false, t);
+    let _ = u.on_state(
+        TunnelState::Connecting {
+            profile_id: id("bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb9"),
+        },
+        t,
+        0,
+    );
+    let p = PopoverModel::of(&u.view(t));
+    assert_eq!(p.profiles.len(), 3);
+    assert_eq!(p.profiles[2].row.id, MenuId::Disconnect);
+}
+
+/// T28 (§8 opened while connecting): the model follows the view, so the tray redraws on a
+/// state change.
+#[test]
+fn model_follows_view_changes() {
+    let t = Instant::now();
+    let mut u = UiModel::new(entries(1), false, t);
+    let _ = u.on_state(TunnelState::Connecting { profile_id: pid(0) }, t, 0);
+    let a = PopoverModel::of(&u.view(t));
+    let _ = u.on_state(
+        TunnelState::Connected {
+            profile_id: pid(0),
+            ip: "10.0.0.9".parse().unwrap(),
+            since: 0,
+        },
+        t,
+        0,
+    );
+    let b = PopoverModel::of(&u.view(t));
+    assert_ne!(a, b);
+    assert_eq!((a.title, b.title), ("Connecting", "Connected"));
+    assert_eq!(a.fields.len(), 0);
+    assert_eq!(b.fields.len(), 3);
+    assert_eq!(b.profiles[0].dot, Dot::Up);
+    assert_eq!(a.profiles[0].dot, Dot::Busy);
+    // The same view gives the same model (no redraw).
+    assert_eq!(b, PopoverModel::of(&u.view(t)));
+}

@@ -1,4 +1,4 @@
-//! The ids of the menu items, as `muda` sends them back.
+//! The ids of the menu items, as the popover sends them back (`UiMsg::Menu`).
 
 use std::fmt;
 

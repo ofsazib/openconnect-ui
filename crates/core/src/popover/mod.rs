@@ -1,0 +1,492 @@
+//! The menu-bar popover (task 043, ADR 0017): what it shows ([`PopoverModel`], built from the
+//! menu's [`View`]), its size ([`PopoverModel::height`], [`PopoverModel::list_height`]), when it
+//! opens and closes ([`PopoverState`]), its keys ([`key_command`]) and where it goes on screen
+//! ([`place`]). No egui, no winit, no OS call: the Agent's `ui/` draws it and feeds it events.
+//!
+//! Items, by this closed table over the menu's items (an exhaustive match on [`MenuId`]):
+//!
+//! | item | popover |
+//! | --- | --- |
+//! | separator | dropped |
+//! | `Status` | the card: title, status line, fields, switch |
+//! | `Traffic` | dropped (task 043 Out of Scope) |
+//! | `HelperAction`, `CancelSignIn`, `KillSwitchOff` | action row |
+//! | `HelperNote`, `Note`, `HotkeyNote` | note |
+//! | `NoProfiles` | [`EmptyKind::NoProfiles`]: action row `Add Profile…` sending `Settings`; [`EmptyKind::Unreadable`]: note |
+//! | `Profile(id)`, `Disconnect` | Profile row (dot from the card, the hotkey's label on the [`View::hint`] row) |
+//! | `Settings`, `ViewLogs`, `Quit` | footer (`⌘,` on `Settings…`, `⌘Q` on `Quit`) |
+//!
+//! Open and close, by this closed table ([`PopoverState::on`]):
+//!
+//! | state | input | next | output |
+//! | --- | --- | --- | --- |
+//! | closed by focus loss at `t` | `TrayClick` before `t + REOPEN_GRACE` | closed | `Nothing` |
+//! | closed | `TrayClick` otherwise, `Activate` | open | `Open` |
+//! | closed | `Escape`, `FocusLost`, `Chosen`, `SleepWake`, `DisplayChanged`, `WindowFailed` | closed | `Nothing` |
+//! | open | `TrayClick`, `Escape`, `Chosen`, `SleepWake`, `DisplayChanged`, `WindowFailed` | closed | `Close` |
+//! | open | `FocusLost` | closed by focus loss at `now` | `Close` |
+//! | open | `Activate` | open | `Focus` |
+
+use std::time::{Duration, Instant};
+
+use crate::ui_model::{CardField, Dot, EmptyKind, IconKind, ItemSpec, MenuId, Switch, View};
+
+#[cfg(test)]
+mod tests;
+
+/// How long after a focus-loss close a tray click is taken as the click that caused it
+/// (unverified against `AppKit`'s event order; task 043 Known limit).
+pub const REOPEN_GRACE: Duration = Duration::from_millis(300);
+/// How often the monitor list is compared while the popover is open (task 043 Known limit).
+pub const DISPLAY_POLL: Duration = Duration::from_millis(500);
+
+/// The popover's width, in points.
+pub const WIDTH: f32 = 320.0;
+/// The outer margin, in points.
+pub const PAD: f32 = 12.0;
+/// The card's height without fields, in points.
+pub const CARD_H: f32 = 64.0;
+/// One card field row, in points.
+pub const FIELD_H: f32 = 18.0;
+/// One row, in points.
+pub const ROW_H: f32 = 26.0;
+/// One note, in points.
+pub const NOTE_H: f32 = 20.0;
+/// The space between sections, in points.
+pub const GAP: f32 = 8.0;
+/// The Profile rows shown before the list scrolls.
+pub const MAX_PROFILE_ROWS: usize = 8;
+
+/// The empty state's row label.
+pub const ADD_PROFILE: &str = "Add Profile…";
+/// The `Settings…` row's shortcut label.
+pub const SETTINGS_SHORTCUT: &str = "⌘,";
+/// The `Quit` row's shortcut label.
+pub const QUIT_SHORTCUT: &str = "⌘Q";
+
+/// One clickable row.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Row {
+    /// The menu id its click sends.
+    pub id: MenuId,
+    /// Its label (the menu item's).
+    pub label: String,
+    /// Whether it can be clicked.
+    pub enabled: bool,
+    /// The shortcut label drawn on its right.
+    pub shortcut: Option<String>,
+}
+
+/// A Profile row: the row and its status dot.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProfileRow {
+    /// The row.
+    pub row: Row,
+    /// The dot.
+    pub dot: Dot,
+}
+
+/// Everything the popover draws. It holds the Profile names and the assigned IP: it is drawn,
+/// never logged.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PopoverModel {
+    /// The card's title.
+    pub title: &'static str,
+    /// The icon kind (the title's colour).
+    pub icon: IconKind,
+    /// The status line (today's wording).
+    pub status: String,
+    /// The card's fields.
+    pub fields: Vec<(CardField, String)>,
+    /// The card's switch.
+    pub switch: Switch,
+    /// The action rows, then the empty state's row.
+    pub actions: Vec<Row>,
+    /// The notes.
+    pub notes: Vec<String>,
+    /// The Profile rows and the `Disconnect` row.
+    pub profiles: Vec<ProfileRow>,
+    /// `Settings…`, `View logs`, `Quit`.
+    pub footer: Vec<Row>,
+}
+
+#[allow(
+    clippy::cast_precision_loss,
+    reason = "row counts are tiny (< 2^24), exact in an f32"
+)]
+const fn rows(n: usize) -> f32 {
+    n as f32
+}
+
+impl PopoverModel {
+    /// The popover of `view` (module table).
+    #[must_use]
+    pub fn of(view: &View) -> Self {
+        let mut actions = Vec::new();
+        let mut empty_row = None;
+        let mut notes = Vec::new();
+        let mut profiles = Vec::new();
+        let mut footer = Vec::new();
+        for item in &view.items {
+            let ItemSpec::Item {
+                id, label, enabled, ..
+            } = item
+            else {
+                continue;
+            };
+            let row = |shortcut: Option<&str>| Row {
+                id: *id,
+                label: label.clone(),
+                enabled: *enabled,
+                shortcut: shortcut.map(str::to_owned),
+            };
+            match id {
+                MenuId::Status | MenuId::Traffic => {}
+                MenuId::HelperAction | MenuId::CancelSignIn | MenuId::KillSwitchOff => {
+                    actions.push(row(None));
+                }
+                MenuId::HelperNote | MenuId::Note | MenuId::HotkeyNote => {
+                    notes.push(label.clone());
+                }
+                MenuId::NoProfiles => match view.empty {
+                    Some(EmptyKind::NoProfiles) => {
+                        let settings = view.item(MenuId::Settings).is_some_and(|(e, _, _)| e);
+                        empty_row = Some(Row {
+                            id: MenuId::Settings,
+                            label: ADD_PROFILE.to_owned(),
+                            enabled: settings,
+                            shortcut: None,
+                        });
+                    }
+                    Some(EmptyKind::Unreadable) | None => notes.push(label.clone()),
+                },
+                MenuId::Profile(p) => {
+                    let dot = view
+                        .card
+                        .marked
+                        .filter(|(m, _)| m == p)
+                        .map_or(Dot::Off, |(_, d)| d);
+                    let hint = view.hint.filter(|(h, _)| h == id).map(|(_, s)| s.label());
+                    profiles.push(ProfileRow {
+                        row: row(hint.as_deref()),
+                        dot,
+                    });
+                }
+                MenuId::Disconnect => profiles.push(ProfileRow {
+                    row: row(None),
+                    dot: view.card.marked.map_or(Dot::Off, |(_, d)| d),
+                }),
+                MenuId::Settings => footer.push(row(Some(SETTINGS_SHORTCUT))),
+                MenuId::ViewLogs => footer.push(row(None)),
+                MenuId::Quit => footer.push(row(Some(QUIT_SHORTCUT))),
+            }
+        }
+        actions.extend(empty_row);
+        Self {
+            title: view.card.title,
+            icon: view.icon,
+            status: view.status.clone(),
+            fields: view.card.fields.clone(),
+            switch: view.card.switch,
+            actions,
+            notes,
+            profiles,
+            footer,
+        }
+    }
+
+    /// The Profile list's height when nothing is clamped: at most [`MAX_PROFILE_ROWS`] rows.
+    fn full_list(&self) -> f32 {
+        rows(self.profiles.len().min(MAX_PROFILE_ROWS)) * ROW_H
+    }
+
+    /// The popover's height, in points: margins, the card and its fields, the action rows,
+    /// the notes, the Profile list (at most 8 rows), the three footer rows and the gaps.
+    #[must_use]
+    pub fn height(&self) -> f32 {
+        2.0 * PAD
+            + CARD_H
+            + rows(self.fields.len()) * FIELD_H
+            + rows(self.actions.len()) * ROW_H
+            + rows(self.notes.len()) * NOTE_H
+            + self.full_list()
+            + 3.0 * ROW_H
+            + 3.0 * GAP
+    }
+
+    /// The Profile list's height in a window `window_h` tall: the full list less what the
+    /// window lacks, at least one row; 0 with no Profile row.
+    #[must_use]
+    pub fn list_height(&self, window_h: f32) -> f32 {
+        if self.profiles.is_empty() {
+            return 0.0;
+        }
+        let lack = (self.height() - window_h).max(0.0);
+        (self.full_list() - lack).max(ROW_H)
+    }
+}
+
+/// What may open or close the popover (closed list).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PopoverInput {
+    /// A click on the menu-bar item.
+    TrayClick,
+    /// A second launch's `Activate { Menu }` or a reopen of the app (task 037).
+    Activate,
+    /// Esc in the popover.
+    Escape,
+    /// The popover window lost focus.
+    FocusLost,
+    /// A row was chosen (its click is sent after the close).
+    Chosen,
+    /// The Mac goes to sleep or woke.
+    SleepWake,
+    /// The monitor list or a scale factor changed.
+    DisplayChanged,
+    /// The popover window could not be made.
+    WindowFailed,
+}
+
+/// What the Agent does after an input (closed list).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PopoverOutput {
+    /// Make and show the popover window.
+    Open,
+    /// Drop the popover window.
+    Close,
+    /// Bring the open popover forward.
+    Focus,
+    /// Nothing.
+    Nothing,
+}
+
+/// Whether the popover is open (module table).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PopoverState {
+    /// Closed; `focus_closed_at` is the instant a focus loss closed it, until the next click.
+    Closed {
+        /// When a focus loss closed it.
+        focus_closed_at: Option<Instant>,
+    },
+    /// Open.
+    Open,
+}
+
+impl Default for PopoverState {
+    fn default() -> Self {
+        Self::Closed {
+            focus_closed_at: None,
+        }
+    }
+}
+
+impl PopoverState {
+    /// Applies `input` at `now` (module table) and returns what to do.
+    pub fn on(&mut self, input: PopoverInput, now: Instant) -> PopoverOutput {
+        use PopoverInput as I;
+        let (next, out) = match (*self, input) {
+            (Self::Closed { focus_closed_at }, I::TrayClick) => {
+                if focus_closed_at.is_some_and(|at| now < at + REOPEN_GRACE) {
+                    (Self::default(), PopoverOutput::Nothing)
+                } else {
+                    (Self::Open, PopoverOutput::Open)
+                }
+            }
+            (Self::Closed { .. }, I::Activate) => (Self::Open, PopoverOutput::Open),
+            (
+                s @ Self::Closed { .. },
+                I::Escape
+                | I::FocusLost
+                | I::Chosen
+                | I::SleepWake
+                | I::DisplayChanged
+                | I::WindowFailed,
+            ) => (s, PopoverOutput::Nothing),
+            (
+                Self::Open,
+                I::TrayClick
+                | I::Escape
+                | I::Chosen
+                | I::SleepWake
+                | I::DisplayChanged
+                | I::WindowFailed,
+            ) => (Self::default(), PopoverOutput::Close),
+            (Self::Open, I::FocusLost) => (
+                Self::Closed {
+                    focus_closed_at: Some(now),
+                },
+                PopoverOutput::Close,
+            ),
+            (Self::Open, I::Activate) => (Self::Open, PopoverOutput::Focus),
+        };
+        *self = next;
+        out
+    }
+
+    /// Whether it is open.
+    #[must_use]
+    pub const fn is_open(&self) -> bool {
+        matches!(self, Self::Open)
+    }
+}
+
+/// The keys the popover acts on itself (closed list); arrows, Tab, Space and Enter are egui's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PopKey {
+    /// Esc.
+    Escape,
+    /// `,`.
+    Comma,
+    /// `Q`.
+    Q,
+}
+
+/// What a key does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeyCommand {
+    /// Close the popover.
+    Close,
+    /// Choose this row.
+    Choose(MenuId),
+}
+
+/// The command of `key` with ⌘ held (`command`) or not: Esc → close; ⌘, → `Settings…`;
+/// ⌘Q → `Quit`; `,` and `Q` without ⌘ → nothing.
+#[must_use]
+pub const fn key_command(key: PopKey, command: bool) -> Option<KeyCommand> {
+    match (key, command) {
+        (PopKey::Escape, _) => Some(KeyCommand::Close),
+        (PopKey::Comma, true) => Some(KeyCommand::Choose(MenuId::Settings)),
+        (PopKey::Q, true) => Some(KeyCommand::Choose(MenuId::Quit)),
+        (PopKey::Comma | PopKey::Q, false) => None,
+    }
+}
+
+/// A rectangle (physical pixels or logical points, as each use says), top-left origin.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Rect {
+    /// Left.
+    pub x: f64,
+    /// Top.
+    pub y: f64,
+    /// Width.
+    pub w: f64,
+    /// Height.
+    pub h: f64,
+}
+
+impl Rect {
+    fn scaled(self, by: f64) -> Self {
+        Self {
+            x: self.x / by,
+            y: self.y / by,
+            w: self.w / by,
+            h: self.h / by,
+        }
+    }
+
+    fn holds(self, (px, py): (f64, f64)) -> bool {
+        (self.x..self.x + self.w).contains(&px) && (self.y..self.y + self.h).contains(&py)
+    }
+
+    fn distance(self, (px, py): (f64, f64)) -> f64 {
+        let dx = (self.x - px).max(px - (self.x + self.w)).max(0.0);
+        let dy = (self.y - py).max(py - (self.y + self.h)).max(0.0);
+        dx.hypot(dy)
+    }
+
+    fn centre(self) -> (f64, f64) {
+        (self.x + self.w / 2.0, self.y + self.h / 2.0)
+    }
+}
+
+/// A monitor as winit reports it: its rect in physical pixels and its scale factor.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Monitor {
+    /// Its rect, physical pixels.
+    pub rect: Rect,
+    /// Its scale factor (physical pixels per point).
+    pub scale: f64,
+}
+
+/// Where the popover goes: top-left corner and height, logical points.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Placement {
+    /// Left.
+    pub x: f64,
+    /// Top.
+    pub y: f64,
+    /// Height (the asked height, at most the monitor's height less two margins).
+    pub h: f64,
+}
+
+/// The space kept to the monitor's edges, in points.
+pub const MARGIN: f64 = 8.0;
+/// The menu bar's height used when the icon's rect is unknown, in points.
+pub const MENU_BAR_H: f64 = 24.0;
+/// The space between the icon and the popover, in points.
+pub const ICON_GAP: f64 = 4.0;
+
+/// Where a popover `width` × `height` points goes under the tray icon `icon` (physical pixels) on
+/// `monitors`:
+/// 1. each monitor's logical rect is its physical rect over its own scale;
+/// 2. the icon's logical rect is its physical rect over the scale of the first monitor holding
+///    the converted centre; none holds it → the monitor nearest to it (each checked with its own
+///    scale); no monitor → no clamp;
+/// 3. no icon rect → the first monitor's top-right corner, `MARGIN` in and `MENU_BAR_H` down;
+/// 4. centred under the icon, `ICON_GAP` below it, then clamped to the target monitor with
+///    `MARGIN` (to its left margin when wider than it), the height at most the monitor's less
+///    two margins.
+#[must_use]
+pub fn place(icon: Option<Rect>, width: f64, height: f64, monitors: &[Monitor]) -> Placement {
+    let logical: Vec<Rect> = monitors.iter().map(|m| m.rect.scaled(m.scale)).collect();
+    let (anchor_x, anchor_y, target) = match icon {
+        Some(icon) => {
+            let holding = monitors
+                .iter()
+                .zip(&logical)
+                .find(|(m, area)| area.holds(icon.scaled(m.scale).centre()));
+            let chosen = holding.or_else(|| {
+                monitors.iter().zip(&logical).min_by(|(ma, la), (mb, lb)| {
+                    let da = la.distance(icon.scaled(ma.scale).centre());
+                    let db = lb.distance(icon.scaled(mb.scale).centre());
+                    da.total_cmp(&db)
+                })
+            });
+            let scale = chosen.map_or(1.0, |(m, _)| m.scale);
+            let shown = icon.scaled(scale);
+            (
+                shown.x + shown.w / 2.0,
+                shown.y + shown.h + ICON_GAP,
+                chosen.map(|(_, area)| *area),
+            )
+        }
+        None => match logical.first() {
+            Some(area) => (
+                area.x + area.w - MARGIN - width / 2.0,
+                area.y + MENU_BAR_H,
+                Some(*area),
+            ),
+            None => (width / 2.0 + MARGIN, MENU_BAR_H, None),
+        },
+    };
+    let x = anchor_x - width / 2.0;
+    let Some(area) = target else {
+        return Placement {
+            x,
+            y: anchor_y,
+            h: height,
+        };
+    };
+    let h = height.min(area.h - 2.0 * MARGIN).max(0.0);
+    let left = area.x + MARGIN;
+    let right = area.x + area.w - width - MARGIN;
+    let x = if right < left {
+        left
+    } else {
+        x.clamp(left, right)
+    };
+    let bottom = area.y + area.h - h - MARGIN;
+    let y = anchor_y.clamp(area.y, bottom.max(area.y));
+    Placement { x, y, h }
+}
