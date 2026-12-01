@@ -20,7 +20,7 @@ use std::time::{Duration, Instant};
 
 use ocui_core::control::{ActivateTarget, CONTROL_SOCKET_NAME};
 use ocui_core::instance::{
-    Claim, ClaimPorts, LockProblem, LockTry, NOT_RESPONDING_TEXT, NoAnswer, claim,
+    Claim, ClaimPorts, Deadlines, LockProblem, LockTry, NOT_RESPONDING_TEXT, NoAnswer, claim,
 };
 
 use crate::platform::{InstanceLock, NotRespondingAlert};
@@ -75,11 +75,11 @@ impl ClaimPorts for RealPorts {
 }
 
 /// Takes the lock in `dir` (the Agent's data directory; `None` without a usable home) or hands
-/// `what` over to the Agent that holds it within `deadline` (module table).
+/// `what` over to the Agent that holds it within `deadlines` (module table).
 pub fn start(
     dir: Option<&Path>,
     what: ActivateTarget,
-    deadline: Duration,
+    deadlines: Deadlines,
     alert: &dyn NotRespondingAlert,
 ) -> Start {
     let mut ports = RealPorts {
@@ -88,7 +88,7 @@ pub fn start(
         started: Instant::now(),
         client: None,
     };
-    match claim(&mut ports, what, deadline) {
+    match claim(&mut ports, what, deadlines) {
         Claim::Primary(lock) => {
             tracing::info!(event = "instance_lock_taken");
             Start::Run(Some(lock))

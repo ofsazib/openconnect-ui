@@ -9,11 +9,14 @@
 //! | 1 | `lstat` of the path fails (missing, unreadable) or finds no socket | `Absent` |
 //! | 2 | `connect` → `ConnectionRefused` or `NotFound` | `Refused` |
 //! | 3 | `connect` → another error | `Io` |
-//! | 4 | the peer's uid is not `uid` (or can't be read) | `Peer` |
-//! | 5 | a write fails | `Closed` |
-//! | 6 | end of file before a whole reply | `Closed` |
-//! | 7 | a zero or oversize length, a body [`decode_reply`] refuses, a first reply other than `Hello { version: 1 }`, a second other than `Activated {}` | `BadReply` |
-//! | 8 | the budget passes ([`HandoverClient::activate`]) | `Timeout` |
+//! | 4 | the credential read fails with `ENOTCONN` (the peer already closed; task 037.01) | `Closed` |
+//! | 5 | the peer's uid is not `uid`, or can't be read for a reason other than `ENOTCONN` | `Peer` |
+//! | 6 | a write fails | `Closed` |
+//! | 7 | end of file before a whole reply | `Closed` |
+//! | 8 | a zero or oversize length, a body [`decode_reply`] refuses, a first reply other than `Hello { version: 1 }`, a second other than `Activated {}` | `BadReply` |
+//! | 9 | the budget passes ([`HandoverClient::activate`]) | `Timeout` |
+//!
+//! Rows 4–5 are [`check_peer`]; they return before any write.
 //!
 //! The only request this module builds after `Hello` is `Activate`: [`exchange`] takes an
 //! [`ActivateTarget`], not a request.
@@ -33,7 +36,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::UnixStream;
 
 /// One exchange with the Agent at `path`, whose socket must belong to `uid` (module table,
-/// rows 1–7).
+/// rows 1–8).
 ///
 /// # Errors
 /// The [`NoAnswer`] of the first failing row.
@@ -54,10 +57,7 @@ pub async fn exchange(path: &Path, uid: u32, what: ActivateTarget) -> Result<(),
         }
         Err(_) => return Err(NoAnswer::Io),
     };
-    match stream.peer_cred() {
-        Ok(c) if c.uid() == uid => {}
-        _ => return Err(NoAnswer::Peer),
-    }
+    check_peer(stream.peer_cred().map(|c| c.uid()), uid)?;
     send(
         &mut stream,
         &ControlRequest::Hello {
@@ -73,6 +73,25 @@ pub async fn exchange(path: &Path, uid: u32, what: ActivateTarget) -> Result<(),
     match read_reply(&mut stream).await? {
         ControlReply::Activated {} => Ok(()),
         _ => Err(NoAnswer::BadReply),
+    }
+}
+
+/// The peer check of one exchange (module table, rows 4–5): `cred` is the result of reading the
+/// connected peer's uid; only that uid equal to `uid` goes on.
+///
+/// # Errors
+/// The row's [`NoAnswer`].
+pub fn check_peer(cred: io::Result<u32>, uid: u32) -> Result<(), NoAnswer> {
+    match cred {
+        Ok(peer) if peer == uid => Ok(()),
+        Err(e)
+            if e.raw_os_error() == Some(libc::ENOTCONN)
+                || e.kind() == io::ErrorKind::NotConnected =>
+        {
+            Err(NoAnswer::Closed)
+        }
+        // Another uid, or any other read error.
+        Ok(_) | Err(_) => Err(NoAnswer::Peer),
     }
 }
 
@@ -118,7 +137,7 @@ impl HandoverClient {
         Ok(Self { runtime, path, uid })
     }
 
-    /// One [`exchange`] as a task on the runtime's worker, within `budget` (row 8: `Timeout`).
+    /// One [`exchange`] as a task on the runtime's worker, within `budget` (row 9: `Timeout`).
     ///
     /// # Errors
     /// The exchange's [`NoAnswer`], or `Timeout`; `Io` when the task fails.

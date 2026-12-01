@@ -44,7 +44,7 @@ fn main() -> ExitCode {
     let _instance = match agent::instance::start(
         agent::profiles::data_dir().as_deref(),
         cli.activate_target(),
-        ocui_core::instance::HANDOVER_DEADLINE,
+        ocui_core::instance::DEADLINES,
         &agent::MacAlert,
     ) {
         agent::instance::Start::Run(lock) => lock,
