@@ -13,9 +13,10 @@ task: 034 · branch: task/034-homebrew-release-ci-builds-ad-hoc-apps-publishes-a
 | 2026-12-01 23:18 | 2 | task-implementer (Opus, build, resumed) | plan | 2m | 034-log-plan.md | 74d5676 | plan fix F1–F3 + G6 note; F2 option (a) |
 | 2026-12-01 23:20 | 2 | task-reviewer (Opus, plan) | plan review: PASS (with edits) | 1m | 034-log-rev-r1-plan2.md | 74d5676 | F1–F5 fixed; W1–W4 wording applied |
 | 2026-12-01 23:58 | 3 | task-implementer (Opus, build, resumed) | green | 42m | 034-log-imp-r1.md | eb59203 | last code commit df4e0b1; CI-only rows stand-in tested |
-| 2026-12-02 00:10 | 4 | task-reviewer (Opus, normal) | FAIL | pending | 034-log-rev-r1.md | eb59203 | F1 G6 bypass: dirname via brew PATH before env -i; F2 G2 bypass: github token index/toJSON shapes |
+| 2026-12-02 00:10 | 4 | task-reviewer (Opus, normal) | FAIL | 11m | 034-log-rev-r1.md | eb59203 | F1 G6 bypass: dirname via brew PATH before env -i; F2 G2 bypass: github token index/toJSON shapes |
 | 2026-12-02 00:10 | 4 | task-reviewer (Opus, security) | FAIL | 9m | 034-log-rev-r1-sec.md | eb59203 | same F1, F2 |
 | 2026-12-02 00:10 | 5 | orchestrator | status Changes Requested | | | | round 2 full, approach: change |
+| 2026-12-02 00:10 | 2 | orchestrator | status In Progress (round 2) | | | | merge-recheck: continue |
 
 ## Decisions
 
