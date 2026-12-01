@@ -33,21 +33,22 @@
 //!    whose declared variants differ from serde's list. [`file_problems`] looks at the top-level
 //!    items of `control/mod.rs` and of its inline modules only, and matches names by their last
 //!    path segment without resolving them. It refuses a struct, enum or union whose `derive`
-//!    names `Serialize` or `Deserialize` and that is neither a [`TYPES`] row nor a
-//!    [`STRING_NEWTYPES`] entry (whose only serde attributes are `try_from = "String"` and
-//!    `into = "String"`), and an `impl` of a trait whose last path segment is `Serialize` or
-//!    `Deserialize`. Every other item kind passes it unread, so these shapes pass (T-SC7c, a
-//!    limit test): an impl of a `use … as` alias of a serde trait, an impl inside a `const _`
-//!    block or a `fn` body, a serde type defined by `macro_rules!`, and derives written by an
-//!    alias (`#[derive(Ser, De)]`).
+//!    names, in a `#[derive(…)]` attribute, `Serialize` or `Deserialize` and that is neither a
+//!    [`TYPES`] row nor a [`STRING_NEWTYPES`] entry (whose only serde attributes are
+//!    `try_from = "String"` and `into = "String"`), and an `impl` of a trait whose last path
+//!    segment is `Serialize` or `Deserialize`. Every other item kind passes it unread, so these
+//!    shapes, among others, pass (T-SC7c, a limit test): an impl of a `use … as` alias of a
+//!    serde trait, an impl inside a `const _` block or a `fn` body, a serde type defined by
+//!    `macro_rules!`, derives written by an alias (`#[derive(Ser, De)]`), a derive inside
+//!    `cfg_attr`, and an impl inside a `static`, a trait or impl body, or another macro's input.
 //! 4. The JSON of every sample has only keys in [`ALLOWED_KEYS`].
 //!
 //! Threat line: a new variant, field or nested type of a control message that carries a secret.
 //! Not covered (Known limit 14): values. A string or number a message holds (a `ControlName`,
 //! `ReasonText` or `HostText`, a `ProfileId`, an `IpAddr`, a version) is data, not a key, and is
 //! not checked; a type outside `control/mod.rs` that serializes as one without a named serde call
-//! (`ProfileId`, `IpAddr` today) is not parsed; the step-3 shapes that pass [`file_problems`]
-//! are not seen by it. A hidden impl the samples reach that writes a key does it through a
+//! (`ProfileId`, `IpAddr` today) is not parsed; every shape [`file_problems`] does not read
+//! passes it unseen (step 3 names examples). A hidden impl the samples reach that writes a key does it through a
 //! named serde call or `serialize_map`, which step 1 records by path, so step 2 refuses it
 //! (`unlisted type`); what escapes is a value written as a string by a type in `control/mod.rs`.
 //! The boundary at run time is strict parsing on both sides (serde with `deny_unknown_fields`,
@@ -1250,8 +1251,8 @@ fn samples_cover_every_variant_serde_lists() {
 }
 
 /// T-SC7 (review r2 F1): [`file_problems`] finds nothing in `control/mod.rs`: every top-level
-/// struct or enum there whose `derive` names a serde trait is a [`TYPES`] row or a
-/// [`STRING_NEWTYPES`] entry with only `try_from = "String"` / `into = "String"`, and no
+/// struct or enum there whose `#[derive(…)]` attribute names a serde trait is a [`TYPES`] row
+/// or a [`STRING_NEWTYPES`] entry with only `try_from = "String"` / `into = "String"`, and no
 /// top-level `impl` names a trait `Serialize` or `Deserialize`.
 #[test]
 fn control_module_derives_serde_only_on_listed_types() {
@@ -1300,10 +1301,11 @@ fn file_check_refuses_unlisted_serde_items() {
     );
 }
 
-/// T-SC7c (review r3 F1, Known limit 14; a limit test, not a guard): the shapes [`file_problems`]
-/// does not see pass it today. It does not resolve `use … as` aliases, walk `const` / `fn`
-/// bodies or expand `macro_rules!`, so each source below returns no problem. A change that
-/// makes the check see one of them turns this test red: move that row to T-SC7b then.
+/// T-SC7c (review r3 F1, r4 F1, Known limit 14; a limit test, not a guard): some shapes
+/// [`file_problems`] does not read pass it today. It does not resolve `use … as` aliases, walk
+/// `const` / `fn` bodies, expand `macro_rules!` or read `cfg_attr`, so each source below
+/// returns no problem. A change that makes the check see one of them turns this test red: move
+/// that row to T-SC7b then.
 #[test]
 fn file_check_limit_shapes_pass() {
     for (shape, src) in [
@@ -1328,6 +1330,11 @@ fn file_check_limit_shapes_pass() {
             "A6 derives by alias",
             "use serde::{Serialize as Ser, Deserialize as De}; #[derive(Ser, De)] \
              #[serde(into = \"String\")] struct Hidden(String);",
+        ),
+        (
+            "S1 derive inside `cfg_attr`",
+            "#[cfg_attr(all(), derive(serde::Serialize, serde::Deserialize))] \
+             struct Leak { cookie: String }",
         ),
     ] {
         let file = syn::parse_file(src).unwrap();

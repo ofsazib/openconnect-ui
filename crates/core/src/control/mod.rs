@@ -15,16 +15,19 @@
 //! (T-SC3); each table row derives both traits, carries only allow-listed serde attributes
 //! (`tag = "type"`, `deny_unknown_fields`) and declares exactly the variants serde lists (T-SC3).
 //! A source check of this file (T-SC7) refuses a top-level or inline-module struct, enum or
-//! union whose `derive` names `Serialize` or `Deserialize` (by last path segment) and that is
-//! neither a table row nor one of three `String` newtypes (`try_from`/`into = "String"` only),
-//! and an `impl` of a trait whose last path segment is `Serialize` or `Deserialize`. It does not
-//! resolve names or walk nested items, so these pass it (T-SC7c): an impl of a `use … as` alias
-//! of a serde trait, an impl inside a `const _` block or a `fn` body, a serde type defined by
-//! `macro_rules!`, and derives written by an alias. Not checked (Known limit 14): values (a
-//! name, reason text, host, id, address or version is data, not a key), the source of a type
-//! outside this file that serializes as a string or number (`ProfileId`, `IpAddr`), and the
-//! shapes above. The boundary at run time is strict parsing on both sides: serde with
-//! `deny_unknown_fields`, unknown messages refused, frames of at most 64 KiB.
+//! union whose `#[derive(…)]` attribute (path spelled `derive`) names `Serialize` or
+//! `Deserialize` (by last path segment) and that is neither a table row nor one of three
+//! `String` newtypes (`try_from`/`into = "String"` only), and an `impl` of a trait whose last
+//! path segment is `Serialize` or `Deserialize`. It reads nothing else (no name resolution, no
+//! nested items, no `cfg_attr`), so everything else passes it, for example (T-SC7c): an impl of
+//! a `use … as` alias of a serde trait, an impl inside a `const _` block or a `fn` body, a serde
+//! type defined by `macro_rules!`, derives written by an alias, a derive inside `cfg_attr`, and
+//! an impl inside a `static`, a trait or impl body, or another macro's input. Not checked (Known
+//! limit 14): values (a name, reason text, host, id, address or version is data, not a key), the
+//! source of a type outside this file that serializes as a string or number (`ProfileId`,
+//! `IpAddr`), and every shape that source check does not read. The boundary at run time is
+//! strict parsing on both sides: serde with `deny_unknown_fields`, unknown messages refused,
+//! frames of at most 64 KiB.
 
 pub mod install;
 pub mod session;

@@ -102,7 +102,8 @@ SSO); openconnect ⇄ gateway (TLS/DTLS); Agent ⇄ Keychain; Agent ⇄ `profile
   `deny_unknown_fields`, unknown fields and messages refused, `Hello` first and then one
   command. The schema test (G1-6, `ocui_core::control` `schema_tests`) checks message shape,
   not values, and its source check of `control/mod.rs` matches serde impls and derives by last
-  path segment without walking nested items, so an impl of a `use … as` alias, an impl in a
-  `const _` block or `fn` body, a `macro_rules!`-made serde type and aliased derives pass it
-  (task 036 Known limit 14). Accepted; owner: the project owner (decision at task 036's review
-  round 3).
+  path segment without walking nested items, and reads nothing else, so everything else passes
+  it, for example: an impl of a `use … as` alias, an impl in a `const _` block or `fn` body, a
+  `macro_rules!`-made serde type, aliased derives, a derive inside `cfg_attr`; an impl inside a
+  `static`, a trait or impl body, or another macro's input (task 036 Known limit 14).
+  Accepted; owner: the project owner (decision at task 036's review round 3).
