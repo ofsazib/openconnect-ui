@@ -5,3 +5,4 @@ pr:
 | 1     | task-implementer | Opus   | build      | lost    | n/a     | n/a       | n/a      |
 | 1     | task-implementer | Opus   | build      | partial | 185,105 | 88        | 30m 59s  |
 | 1     | task-implementer | Sonnet | final-runs | green   | 22,208  | 8         | 7m 22s   |
+| 1     | task-reviewer    | Opus   | normal     | FAIL    | 96,714  | 25        | 6m 08s   |
