@@ -13,5 +13,5 @@ pr: https://github.com/ofsazib/openconnect-ui/pull/59
 | 1         | task-reviewer    | Opus   | normal                            | FAIL                                  | 186,908   | 51        | 12m 27s  |
 | 2         | task-implementer | Opus   | fix (full, fresh)                 | green                                 | 201,569   | 80        | 31m 43s  |
 | 2         | task-reviewer    | Opus   | normal                            | PASS                                  | 84,803    | 31        | 4m 41s   |
-| Total     |                  |        |                                   | slowest: 2 task-implementer fix (32m) | 1,572,027 | 384       | 93m 27s  |
-| 2 (merge) | task-reviewer    | Opus   | merge                             | PASS (scoped)                         | pending   | pending   | pending  |
+| 2 (merge) | task-reviewer    | Opus   | merge                             | PASS (scoped)                         | 97,295    | 39        | 2m 39s   |
+| Total     |                  |        |                                   | slowest: 2 task-implementer fix (32m) | 1,669,322 | 423       | 96m 06s  |
