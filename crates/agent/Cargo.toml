@@ -78,6 +78,8 @@ ocui-core = { workspace = true, features = ["test-builders"] }
 egui_kittest.workspace = true
 ocui-test-support.workspace = true
 serde_json.workspace = true
+# test-util: paused time for the control accept loop's backoff tests (task 036.01).
+tokio = { workspace = true, features = ["test-util"] }
 # tests/build_config.rs: parses platform/macos.rs (task 024 T30) and runtime/link.rs (task 030.01
 # G7; `extra-traits` compares link.rs's methods with the pinned ones as syntax trees).
 syn = { workspace = true, features = ["extra-traits"] }
