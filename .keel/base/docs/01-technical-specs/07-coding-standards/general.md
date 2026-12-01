@@ -125,7 +125,8 @@ or `N/A — <reason>`. The reviewer FAILs a missing line or an `N/A` without a v
   are unchanged; a replay asserts the exact bytes and headers; a `404` asserts it matches the
   missing-resource response.
 - Every test is seen failing before the fix (red → green). A test that never failed may not test
-  anything.
+  anything. A `risk: low` task (`.claude/AGENT-RULES.md` → _Risk_) writes its feature tests
+  alongside the code instead; a bug fix's regression test is still seen failing first.
 
 ## Claims and guards
 

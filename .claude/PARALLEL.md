@@ -184,7 +184,8 @@ shell, because `git worktree remove` takes a path.
 - **Usage hold:** `scripts/worktree-env.sh` points each worktree's `.claude/state` at the main
   checkout's, so every session reads the usage that the interactive session's status line
   records (plan usage is per account), and one `hold-until.txt` there pauses them all. Where
-  symlinks don't work, each worktree keeps its own, and the script says so.
+  symlinks don't work, each worktree keeps its own, and the script says so. The run level is
+  not shared: each checkout has its own git-ignored `.run-level` at its root.
 - **Clean up.** Nothing is automatic: no component runs a Docker stack, so the hand-off removes
   nothing, and nothing removes a worktree, a session record or a git worktree entry on its own:
   not the hand-off, not _status_, not _next_. The hand-off ends with the _Clean-up reminder_

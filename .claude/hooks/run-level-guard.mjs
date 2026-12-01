@@ -5,9 +5,11 @@
 // and the testmon baseline publish or fetch. `test-baseline` is allowed: a refresh when the data
 // file exists, a build when it doesn't.
 // Scoped checks stay allowed: scoped `preflight`, test-related, e2e-related, x, lint, typecheck, ...
-// Any other content (no file, empty, "full", another word, a directory) → nothing is blocked.
-// The file is per checkout (git-ignored), never in .claude/state: that folder is shared by every
-// task worktree (scripts/worktree-env.sh), so one task's run level would leak into another's.
+// `make security` is never blocked: quick runs it too (AGENT-RULES.md → Run level).
+// No file (or "full", empty, a folder) → nothing is blocked. The file is per checkout: git-ignored
+// `.run-level` at the checkout root, never `.claude/state` (a task worktree's is a symlink to the
+// main checkout's, so parallel tasks would share one setting). The old run-level file under
+// .claude/state is ignored.
 //
 // Humans are not affected: this only runs on commands Claude Code executes.
 // Exit 2 blocks the command and shows stderr to the agent.
@@ -114,7 +116,7 @@ process.stdin.on("end", () => {
       process.stderr.write(
         `BLOCKED by .claude/hooks/run-level-guard.mjs: 'make ${hit}' is not allowed at run level quick.\n` +
           `Command: ${command}\n` +
-          "Quick runs only targeted tests, scoped preflight, test-related and e2e-related (AGENT-RULES.md → Run level). " +
+          "Quick runs only lint, type check, the changed files' tests and make security (AGENT-RULES.md → Run level). " +
           "Skip this command and continue: quick does not need it. Do not retry it or work around it, " +
           "and do not return blocked for it; list it under Not run as 'run level quick'.\n",
       );
