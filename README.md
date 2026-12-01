@@ -231,6 +231,26 @@ session, the Agent exiting or not quitting); make shows those as success, `Error
 recipe clears the test-only `PERF_SETTLE_SECS` / `PERF_WINDOW_SECS` settings, so `make perf` always
 measures 30 s + 60 s. Measure with no Tunnel up and the app not running (a second Agent hands over to it and exits: exit 2).
 
+## Troubleshooting
+
+### The menu-bar icon doesn't show
+
+On macOS 26, Control Center can keep this app's menu-bar icon hidden although the app is allowed
+in the menu bar (task 043.02 Known limit K5). The app still runs; to reach it:
+
+1. Open OpenConnect UI again (Finder, Spotlight or Launchpad). The running app opens its popover
+   at the top right of the main screen, below the menu bar.
+2. Check that System Settings › Menu Bar › _Allow in the Menu Bar_ is on for OpenConnect UI.
+3. Look for `tray_hidden_suspected` in the log folder
+   (`~/Library/Logs/dev.ofsazib.openconnect-ui/`, or `View logs` in the popover): the app logs it
+   once, 500 ms after the icon is made, when the icon's place lies outside every screen's menu
+   bar.
+4. If the line is there, macOS is keeping the icon hidden. Switching _Allow in the Menu Bar_ off and
+   on, restarting Control Center (`killall ControlCenter`) and launching from Finder were tried and
+   don't bring it back. Report it with that log line.
+
+A full menu bar on a Mac with a notch hides items behind the notch by design; that isn't this case.
+
 ## Make targets
 
 `make help` lists them: `help`, `fmt`, `lint`, `typecheck`, `test`, `test-related`, `security`,
