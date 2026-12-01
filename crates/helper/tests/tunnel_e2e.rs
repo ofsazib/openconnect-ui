@@ -938,9 +938,6 @@ fn hostile_copy_shapes_are_refused_through_the_helper() {
     }
 }
 
-/// T32 (task 031, §8b `DYLD_*`): a Helper started with `DYLD_INSERT_LIBRARIES`,
-/// `DYLD_LIBRARY_PATH` and `DYLD_FALLBACK_LIBRARY_PATH` in its environment passes none of them to
-/// openconnect (the Connect run's recorded environment).
 /// The TLS variables T5 (task 031.02) sets in the Helper's own environment: gnutls' and
 /// OpenSSL-style names, and two names defined here.
 const TLS_ENV: [(&str, &str); 8] = [
@@ -954,25 +951,24 @@ const TLS_ENV: [(&str, &str); 8] = [
     ("SSL_OCUI_T5", "1"),
 ];
 
-/// A Helper on its own socket whose environment holds [`TLS_ENV`].
+/// A Helper (launchd test job over XPC) verifying `fake`'s copy, with every pair of
+/// [`TLS_ENV`] in its job's `EnvironmentVariables`.
 fn helper_with_tls_env(fake: &FakeDir) -> Helper {
-    let dir = tempfile::tempdir().unwrap();
-    let socket = dir.path().join("h.sock");
+    let pins = fake.pins().to_str().unwrap().to_owned();
     let uid = common::my_uid().to_string();
-    let mut cmd = Command::new(common::helper_bin());
-    cmd.arg("--socket")
-        .arg(&socket)
-        .args(["--allowed-uid", &uid])
-        .arg("--test-openconnect-dir")
-        .arg(fake.pins())
-        .args([
-            "--test-version-deadline-secs",
-            common::NO_LOAD_DEADLINE_SECS,
-        ])
-        .envs(TLS_ENV)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    Helper::from_command(dir, socket, cmd)
+    let args = [
+        "--allowed-uid",
+        uid.as_str(),
+        "--test-openconnect-dir",
+        pins.as_str(),
+        "--test-version-deadline-secs",
+        common::NO_LOAD_DEADLINE_SECS,
+    ];
+    let env: Vec<(&str, &std::ffi::OsStr)> = TLS_ENV
+        .iter()
+        .map(|(k, v)| (*k, std::ffi::OsStr::new(*v)))
+        .collect();
+    Helper::start_opts(&args, &env, None)
 }
 
 /// The child's one `GNUTLS_*` entry is the copy's priority file and it has no `SSL*` entry.
@@ -1017,6 +1013,9 @@ fn tls_env_not_passed() {
     stop(helper, &fake);
 }
 
+/// T32 (task 031, §8b `DYLD_*`): a Helper started with `DYLD_INSERT_LIBRARIES`,
+/// `DYLD_LIBRARY_PATH` and `DYLD_FALLBACK_LIBRARY_PATH` in its environment passes none of them to
+/// openconnect (the Connect run's recorded environment).
 #[test]
 fn dyld_env_not_passed() {
     let fake = FakeDir::new(&[]);
