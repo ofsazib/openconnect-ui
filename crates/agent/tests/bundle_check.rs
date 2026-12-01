@@ -55,6 +55,7 @@ fn check_bundle_accepts_a_complete_bundle() {
 type Case = (&'static str, Box<dyn FnOnce(&Path)>, bool, &'static str);
 
 #[test]
+#[allow(clippy::too_many_lines, reason = "one case per checked item")]
 fn check_bundle_refuses_each_missing_item() {
     let cases: Vec<Case> = vec![
         (
@@ -127,6 +128,25 @@ fn check_bundle_refuses_each_missing_item() {
             }),
             false,
             "Contents/MacOS/helper is not an executable",
+        ),
+        // Task 036 T-B1: the command-line tool is required.
+        (
+            "no ocui",
+            Box::new(|app: &Path| fs::remove_file(app.join("Contents/MacOS/ocui")).unwrap()),
+            false,
+            "Contents/MacOS/ocui is not an executable",
+        ),
+        (
+            "ocui not executable",
+            Box::new(|app: &Path| {
+                fs::set_permissions(
+                    app.join("Contents/MacOS/ocui"),
+                    fs::Permissions::from_mode(0o644),
+                )
+                .unwrap();
+            }),
+            false,
+            "Contents/MacOS/ocui is not an executable",
         ),
         (
             "unsigned",

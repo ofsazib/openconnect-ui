@@ -1449,3 +1449,14 @@ mod sleep;
 
 #[path = "trusted_tests.rs"]
 mod trusted;
+
+/// Task 036 T-SB2 (sibling S2): the `Idle` an `ocui status` makes the Helper publish after the
+/// drop's `Exited` leaves the policy `Waiting` with the same attempt and deadline.
+#[test]
+fn idle_after_exited_keeps_waiting() {
+    let mut r = Run::new();
+    r.drop_net();
+    let before = r.waiting();
+    assert_eq!(r.state(&TunnelState::Idle {}), vec![]);
+    assert_eq!(r.waiting(), before);
+}

@@ -7,18 +7,20 @@
 #   CFBundleVersion non-empty; LSUIElement is the boolean true; LSMinimumSystemVersion is the
 #   string 13.0; NSLocationUsageDescription and NSLocationWhenInUseUsageDescription are each the string
 #   "OpenConnect UI reads the Wi-Fi network name to recognise your trusted networks." (task 023);
-#   Contents/MacOS/<CFBundleExecutable> is an executable file; Contents/MacOS/helper is
-#   an executable file; Contents/Resources/helper/{install.sh,uninstall.sh,helper-install.sh}
-#   (task 029) are each a regular file (not a symlink), mode 0755, byte-equal to its source
+#   Contents/MacOS/<CFBundleExecutable> is an executable file; Contents/MacOS/helper and
+#   Contents/MacOS/ocui (task 036) are executable files;
+#   Contents/Resources/helper/{install.sh,uninstall.sh,helper-install.sh} (task 029) are each a
+#   regular file (not a symlink), mode 0755, byte-equal to its source
 #   (packaging/app-helper-install.sh, packaging/app-helper-uninstall.sh,
-#   packaging/helper-install.sh beside this script); codesign --verify passes; and for Contents/MacOS/agent,
-#   Contents/MacOS/helper and every other regular file in the bundle that `lipo -archs` reads (a
+#   packaging/helper-install.sh beside this script); codesign --verify passes; and for
+#   Contents/MacOS/agent, Contents/MacOS/helper, Contents/MacOS/ocui (each required) and every
+#   other regular file in the bundle that `lipo -archs` reads (a
 #   Mach-O), except the files under Contents/Helpers/openconnect/ (task 031: the bundled
 #   openconnect is single-arch with Homebrew's minos; check-release.sh item 15 checks that tree):
 #   its archs are exactly x86_64 and arm64, and for each slice `vtool -show-build` lists
 #   exactly one LC_BUILD_VERSION, with platform MACOS and minos 13.0, and no LC_VERSION_MIN_*
-#   command. Another file lipo can't read is not a Mach-O and is skipped (Contents/MacOS/agent and
-#   helper fail instead); symlinks are not followed.
+#   command. Another file lipo can't read is not a Mach-O and is skipped (Contents/MacOS/agent,
+#   helper and ocui fail instead); symlinks are not followed.
 # Exit: 0 all pass; 1 any fails; 2 usage.
 set -uo pipefail
 
@@ -60,6 +62,9 @@ else
 fi
 if [ ! -f "$APP/Contents/MacOS/helper" ] || [ ! -x "$APP/Contents/MacOS/helper" ]; then
 	fail "Contents/MacOS/helper is not an executable (the embedded Helper)"
+fi
+if [ ! -f "$APP/Contents/MacOS/ocui" ] || [ ! -x "$APP/Contents/MacOS/ocui" ]; then
+	fail "Contents/MacOS/ocui is not an executable (the command-line tool)"
 fi
 
 # The Helper's install scripts (task 029): name in the app, source beside this script.
@@ -125,7 +130,7 @@ if [ -d "$APP" ]; then
 		rel=${file#"$APP"/}
 		case $rel in
 		Contents/Helpers/openconnect/*) continue ;;
-		Contents/MacOS/agent | Contents/MacOS/helper) required=1 ;;
+		Contents/MacOS/agent | Contents/MacOS/helper | Contents/MacOS/ocui) required=1 ;;
 		*) required=0 ;;
 		esac
 		check_macho "$file" "$rel" "$required"

@@ -43,8 +43,9 @@ pub use message::{KNOWN_REQUESTS, Reply, Request, Version, decode_reply, decode_
 pub use otp::{OtpCode, OtpLabel, OtpRule};
 pub use peer::{
     ALLOWED_IDENTIFIERS, BUILD_SIGNATURE_POLICY, MACH_SERVICE_NAME, MAX_MACH_SERVICE_NAME,
-    MachServiceName, MachServiceNameError, PeerPolicy, SignaturePolicy, TeamId, TeamIdError,
-    requirement,
+    MachServiceName, MachServiceNameError, PeerPolicy, SIGNATURE_CHECK_PERMITS,
+    SIGNATURE_CHECK_TIMEOUT, SignatureFailure, SignaturePolicy, TeamId, TeamIdError,
+    classify_check_status, cli_requirement, requirement,
 };
 pub use secret::{Secret, WirePassword};
 pub use session::{ClientSession, ClientStep, ServerSession, SessionFailure, Step, TunnelCommand};

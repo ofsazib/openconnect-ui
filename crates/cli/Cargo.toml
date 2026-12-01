@@ -1,0 +1,38 @@
+[package]
+name = "cli"
+description = "ocui: the OpenConnect UI command-line companion (status and disconnect from the Helper, connects through the running Agent)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# tests/helper_xpc_e2e.rs runs the helper binary as a launchd job (task 036 T-E1).
+[package.metadata.app]
+test-uses-bins = ["helper", "ocui-test-support"]
+
+[lib]
+name = "ocui_cli"
+
+[[bin]]
+name = "ocui"
+path = "src/main.rs"
+
+[dependencies]
+ocui-core.workspace = true
+# The Agent library's Helper link (runtime::link::HelperEndpoint over XPC, runtime::helper_client;
+# ADR 0014): ocui has no libxpc code of its own.
+agent = { path = "../agent" }
+clap.workspace = true
+# geteuid: the Agent's control socket must belong to ocui's own effective uid.
+nix.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+ocui-test-support.workspace = true
+tempfile.workspace = true
+
+[lints]
+workspace = true
