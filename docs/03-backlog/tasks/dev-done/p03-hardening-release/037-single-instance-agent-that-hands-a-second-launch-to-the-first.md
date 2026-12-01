@@ -93,7 +93,7 @@ responding` and exit 1.
   3. An Agent from before task 037 (no lock) still running during an update: the new Agent takes the lock, its control socket is refused (`LiveSocket`), and two Agents run until the old one quits.
   4. `make perf` while the app runs: the measured Agent hands over and exits; the script stops with exit 2 (`the agent exited during the measurement`). README tells to quit the app first.
   5. A first Agent whose Quit takes longer than 2 s (waiting for a Disconnect) when the second launch comes: the second shows the "not responding" alert and exits 1.
-  6. A second launch while the first Agent is still starting (lock taken, control socket not yet bound) for more than 2 s shows the not-responding alert and exits 1.
+  6. A second launch while the first Agent is still starting (lock taken, control socket not yet bound) for more than 10 s (task 037.01; 2 s before it) shows the not-responding alert and exits 1.
   7. A second launch while 036's 4 control clients are all connected for 2 s shows the not-responding alert and exits 1.
   8. In a team-id build the Agent's own identifier passes the control socket's signature check for every control command, not only `Activate` (scoping the Agent identity to `Activate` is deferred to a later hardening task).
   9. A LaunchServices reopen (double-click, `open -a`, Dock, Spotlight while the app runs) that arrives before the event loop has started (before `resumed`) is handled by AppKit's default handler (nothing shown); one after it opens the menu.
