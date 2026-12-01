@@ -46,6 +46,16 @@ pub const VPNC_WRAPPER: &str = concat!(
     "/openconnect/etc/vpnc-wrapper"
 );
 
+/// The gnutls system priority file in the copy (task 031.02): [`COPY_DIR`]`/etc/gnutls-config`,
+/// a copy of `packaging/gnutls-config`. The Helper sets openconnect's
+/// `GNUTLS_SYSTEM_PRIORITY_FILE` to this path, so gnutls reads its priorities from the root-owned
+/// copy and not from Homebrew's `etc/gnutls/config`.
+pub const GNUTLS_CONFIG: &str = concat!(
+    "/Library/PrivilegedHelperTools/",
+    env!("OCUI_BUNDLE_ID"),
+    "/openconnect/etc/gnutls-config"
+);
+
 /// The copy's manifest: [`COPY_DIR`]`/manifest.sha256`.
 pub const MANIFEST: &str = concat!(
     "/Library/PrivilegedHelperTools/",
@@ -67,11 +77,19 @@ mod tests {
         assert_eq!(VPNC_SCRIPT, format!("{root}/etc/vpnc-script"));
         assert_eq!(VPNC_WRAPPER, format!("{root}/etc/vpnc-wrapper"));
         assert_eq!(MANIFEST, format!("{root}/manifest.sha256"));
+        assert_eq!(GNUTLS_CONFIG, format!("{root}/etc/gnutls-config"));
         assert_eq!(format!("/{}", COPY_CHAIN.join("/")), COPY_DIR);
         // The wrapper's `${0%vpnc-wrapper}vpnc-script` names the vpnc-script beside it.
         let stem = VPNC_WRAPPER.strip_suffix("vpnc-wrapper").unwrap();
         assert_eq!(format!("{stem}vpnc-script"), VPNC_SCRIPT);
-        for p in [COPY_DIR, OPENCONNECT, VPNC_SCRIPT, VPNC_WRAPPER, MANIFEST] {
+        for p in [
+            COPY_DIR,
+            OPENCONNECT,
+            VPNC_SCRIPT,
+            VPNC_WRAPPER,
+            MANIFEST,
+            GNUTLS_CONFIG,
+        ] {
             assert!(p.starts_with(&format!(
                 "{PRIVILEGED_HELPER_TOOLS}/{BUNDLE_ID}/openconnect"
             )));

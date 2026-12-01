@@ -10,9 +10,9 @@
 
 mod common;
 
+use common::Conn;
 use std::fs;
 use std::os::unix::fs::{PermissionsExt, symlink};
-use std::os::unix::net::UnixStream;
 
 use common::{
     Helper, NO_LOAD_DEADLINE_SECS, PROFILE_ID, READY_WAIT, connect_with, frame, profile_json,
@@ -37,9 +37,9 @@ fn start(fake: &FakeDir, pf: &FakePf) -> Helper {
 /// A session whose reads wait [`budget::TEST_WAIT`]: longer than the Helper's `Test`-config arm
 /// wait plus the fake's `--version` deadline (the longest work before a reply here), so these
 /// tests fail on the order of events, not on a read timeout.
-fn session(h: &Helper) -> UnixStream {
-    let s = h.session();
-    s.set_read_timeout(Some(budget::TEST_WAIT)).unwrap();
+fn session(h: &Helper) -> Conn {
+    let mut s = h.session();
+    s.set_wait(budget::TEST_WAIT);
     s
 }
 
@@ -153,9 +153,9 @@ fn sigkill_keeps_rules_and_restart_reloads() {
         let fake = FakeDir::new(&[]);
         let pf = FakePf::new();
         plant(&pf, &encode(&record(7)));
-        let mut h = start(&fake, &pf);
+        let h = start(&fake, &pf);
         h.signal(sig);
-        let _ = h.wait();
+        let _ = h.wait_exit();
         assert!(!pf_lines(&pf).contains(&flush()), "{sig:?}");
         assert!(pf.state_file().exists(), "{sig:?}");
         let loads = pf_lines(&pf).iter().filter(|l| **l == load()).count();

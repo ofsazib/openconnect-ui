@@ -367,6 +367,7 @@ fn bundle_openconnect_rewrites_graph_inside() {
         tree(&root),
         [
             "bin/openconnect",
+            "etc/gnutls-config",
             "etc/vpnc-script",
             "etc/vpnc-wrapper",
             "lib/liba.1.dylib",
@@ -406,8 +407,20 @@ fn bundle_openconnect_rewrites_graph_inside() {
         fs::read(root.join("etc/vpnc-wrapper")).unwrap(),
         fs::read(repo().join("packaging/vpnc-wrapper.sh")).unwrap()
     );
+    // T10 (task 031.02): the priority file is packaging/gnutls-config, a regular 0644 file.
+    assert_eq!(
+        fs::read(root.join("etc/gnutls-config")).unwrap(),
+        fs::read(repo().join("packaging/gnutls-config")).unwrap()
+    );
+    assert!(
+        fs::symlink_metadata(root.join("etc/gnutls-config"))
+            .unwrap()
+            .file_type()
+            .is_file()
+    );
     for (rel, mode) in [
         ("bin/openconnect", 0o755),
+        ("etc/gnutls-config", 0o644),
         ("etc/vpnc-script", 0o755),
         ("lib/liba.1.dylib", 0o644),
     ] {
@@ -425,6 +438,70 @@ fn bundle_openconnect_rewrites_graph_inside() {
         .output()
         .unwrap();
     exit(&run, 0, "--version");
+}
+
+/// T10 (task 031.02): `packaging/gnutls-config` sets nothing (every line empty or a comment);
+/// a copy of the packaging directory whose `gnutls-config` is missing, a symlink, or holds a
+/// setting line fails the step, naming it, with `--out` absent.
+#[test]
+fn bundle_openconnect_gnutls_config_shapes() {
+    let committed = fs::read_to_string(repo().join("packaging/gnutls-config")).unwrap();
+    assert_ne!(committed, "");
+    for line in committed.lines() {
+        assert!(line.is_empty() || line.starts_with('#'), "{line}");
+    }
+    type Shape = fn(&Path);
+    let rows: [(&str, Shape, &str); 4] = [
+        (
+            "missing",
+            |f| fs::remove_file(f).unwrap(),
+            "gnutls-config missing or not a regular file",
+        ),
+        (
+            "a symlink",
+            |f| {
+                fs::remove_file(f).unwrap();
+                symlink("/etc/hosts", f).unwrap();
+            },
+            "gnutls-config missing or not a regular file",
+        ),
+        (
+            "a section line",
+            |f| fs::write(f, "# c\n[overrides]\n").unwrap(),
+            "gnutls-config holds a line that is neither empty nor a comment",
+        ),
+        (
+            "an indented setting",
+            |f| fs::write(f, " disabled-version = tls1.3\n").unwrap(),
+            "gnutls-config holds a line that is neither empty nor a comment",
+        ),
+    ];
+    for (name, shape, want) in rows {
+        let fx = Fx::new(&Opts::default());
+        let pk = fx.tmp.path().join("pk/packaging");
+        fs::create_dir_all(&pk).unwrap();
+        for e in fs::read_dir(repo().join("packaging")).unwrap() {
+            let e = e.unwrap();
+            if e.file_type().unwrap().is_file() {
+                fs::copy(e.path(), pk.join(e.file_name())).unwrap();
+            }
+        }
+        shape(&pk.join("gnutls-config"));
+        let out = Command::new("bash")
+            .arg(pk.join("bundle-openconnect.sh"))
+            .args(["--out", fx.out().to_str().unwrap()])
+            .args(["--notices", fx.notices().to_str().unwrap()])
+            .args(["--prefix", fx.p().to_str().unwrap()])
+            .output()
+            .unwrap();
+        exit(&out, 1, name);
+        assert!(
+            text(&out.stderr).contains(want),
+            "{name}: {}",
+            text(&out.stderr)
+        );
+        assert!(!fx.out().exists(), "{name}");
+    }
 }
 
 /// T61 (AC1): a planted path outside the bundle fails the step, naming it; `--out` is absent.
@@ -676,6 +753,7 @@ fn third_party_complete_and_licences_closed() {
         "| lib/libc.1.dylib | gmp | 6.3.0 | LGPL-3.0-or-later OR GPL-2.0-or-later |",
         "| etc/vpnc-script | vpnc-script | openconnect 9.21 formula resource | GPL-2.0-or-later | https://gitlab.com/openconnect/vpnc-scripts |",
         "| etc/vpnc-wrapper | openconnect-ui |",
+        "| etc/gnutls-config | openconnect-ui |",
     ] {
         assert!(notes.contains(row), "{row}: {notes}");
     }
@@ -686,7 +764,7 @@ fn third_party_complete_and_licences_closed() {
                 || l.starts_with("| bin/")
                 || l.starts_with("| etc/"))
             .count(),
-        7
+        8
     );
     type Info = [(&'static str, &'static str, &'static str); 4];
     let base: Info = [
@@ -1332,6 +1410,51 @@ const P11_PATHS: [&str; 6] = [
 ];
 
 const P11_SRC: &str = "const char *p11[] = {\"/opt/homebrew/etc/pkcs11.conf\", \"~/.config/pkcs11/pkcs11.conf\", \"/opt/homebrew/etc/pkcs11/modules\", \"/opt/homebrew/etc/modules\", \"~/.config/pkcs11/modules\", \"/opt/homebrew/Cellar/p11-kit/0.26.6/lib/pkcs11\"};\n";
+
+/// gnutls 3.8.14's compiled-in CA file and system priority file (task 031.02), written here.
+const GNUTLS_TLS_PATHS: [&str; 2] = [
+    "/opt/homebrew/etc/gnutls/cert.pem",
+    "/opt/homebrew/etc/gnutls/config",
+];
+
+const GNUTLS_TLS_SRC: &str = "const char *gtls[] = {\"/opt/homebrew/etc/gnutls/cert.pem\", \"/opt/homebrew/etc/gnutls/config\"};\n";
+
+/// T9 (task 031.02, G4, §8b shapes 1-2 at build time): in a library named `libgnutls.30.dylib`
+/// the CA file and priority file paths are overwritten with `/System/ocui-none` (NUL padded);
+/// the file still verifies and loads. Red: with the two rows `keep`, both strings stay.
+#[test]
+fn bundle_openconnect_neutralises_gnutls_tls_paths() {
+    let o = Opts {
+        ocx_name: "libgnutls.30.dylib",
+        ocx_extra: GNUTLS_TLS_SRC,
+        ..Opts::default()
+    };
+    let fx = Fx::new(&o);
+    let src = fs::read(
+        fx.cellar("openconnect", "9.21")
+            .join("lib/libgnutls.30.dylib"),
+    )
+    .unwrap();
+    for p in GNUTLS_TLS_PATHS {
+        assert_eq!(count(&src, p.as_bytes()), 1, "fixture holds {p}");
+    }
+    let out = fx.run();
+    exit(&out, 0, "bundle");
+    let lib = fx.out().join("lib/libgnutls.30.dylib");
+    let bytes = fs::read(&lib).unwrap();
+    for p in GNUTLS_TLS_PATHS {
+        assert_eq!(count(&bytes, p.as_bytes()), 0, "{p} left");
+    }
+    assert_eq!(count(&bytes, b"/System/ocui-none\0"), 2);
+    sh("codesign", &["--verify", "--strict", lib.to_str().unwrap()]);
+    let run = Command::new(fx.out().join("bin/openconnect"))
+        .arg("--version")
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .output()
+        .unwrap();
+    exit(&run, 0, "--version");
+}
 
 /// T73 (round 2, F1): the `patch` rows of a library named `libp11-kit.0.dylib` are overwritten
 /// with `/System/ocui-none` (NUL padded); the file still verifies and loads; a universal file
@@ -2388,6 +2511,7 @@ fn assert_only_copy_images(out: &str, copy: &str, name: &str) {
 #[test]
 #[ignore = "needs Homebrew openconnect; run with --run-ignored"]
 fn real_homebrew_openconnect_loads_only_the_copy() {
+    let _lock = real_homebrew_lock();
     // (protocol, a line its probe run prints): array asks its login form (an auth group) before
     // any TLS, so its run ends at that form; every other protocol reaches the server's TLS.
     const PROTOCOLS: [(&str, &str); 7] = [
@@ -2706,4 +2830,322 @@ fn install_cli_exit_codes() {
             text(&out.stderr)
         );
     }
+}
+
+/// Serialises the two real-Homebrew tests (T71, T14, task 031.02) across processes: T71 plants
+/// PKCS#11 modules under `<brew>` and fails when any Homebrew openconnect loads them, which T14's
+/// control runs do; held until the returned lock drops.
+fn real_homebrew_lock() -> nix::fcntl::Flock<fs::File> {
+    let f = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(Path::new(env!("CARGO_TARGET_TMPDIR")).join("ocui-real-homebrew-tests.lock"))
+        .unwrap();
+    nix::fcntl::Flock::lock(f, nix::fcntl::FlockArg::LockExclusive)
+        .map_err(|(_, e)| e)
+        .unwrap()
+}
+
+/// One entry of `<brew>/etc/gnutls` T14 moved aside (task 031.02): on drop, whatever the test
+/// left at `at` is removed and the original is renamed back. A SIGKILL of the test leaves the
+/// original at `<at>.ocui03102-<pid>`; `mv` it back by hand.
+struct Aside {
+    at: PathBuf,
+    saved: Option<PathBuf>,
+}
+
+impl Aside {
+    /// Moves `at` (when present) aside.
+    fn new(at: PathBuf) -> Self {
+        let saved = fs::symlink_metadata(&at).ok().map(|_| {
+            let to = PathBuf::from(format!("{}.ocui03102-{}", at.display(), std::process::id()));
+            fs::rename(&at, &to).unwrap();
+            to
+        });
+        Self { at, saved }
+    }
+
+    /// Moves `at` aside and writes `body` there.
+    fn plant(at: PathBuf, body: &[u8]) -> Self {
+        let a = Self::new(at);
+        fs::write(&a.at, body).unwrap();
+        a
+    }
+}
+
+impl Drop for Aside {
+    fn drop(&mut self) {
+        match fs::symlink_metadata(&self.at) {
+            Ok(m) if m.is_dir() => {
+                let _ = fs::remove_dir_all(&self.at);
+            }
+            Ok(_) => {
+                let _ = fs::remove_file(&self.at);
+            }
+            Err(_) => {}
+        }
+        if let Some(saved) = &self.saved {
+            let _ = fs::rename(saved, &self.at);
+        }
+    }
+}
+
+/// A gnutls system priority file that disables TLS 1.2 and 1.3: read, it fails a TLS1.3-only
+/// server with `Error in protocol version` (the plan's probe F-d).
+const WEAK_CONFIG: &str = "[overrides]\ndisabled-version = tls1.2\ndisabled-version = tls1.3\n";
+
+/// T14 (task 031.02, AC3, AC4, §8 bullet 1, §8b shapes 1, 2 and 5, Known limit 2; real
+/// Homebrew; run explicitly, no sandbox): the host's Homebrew openconnect, bundled and installed
+/// with the debug Helper, against a local TLS1.3-only server whose self-signed certificate
+/// (`subjectAltName=IP:127.0.0.1`) is planted as `<brew>/etc/gnutls/cert.pem`, with a
+/// TLS-disabling `<brew>/etc/gnutls/config` planted too (both restored on drop). Controls:
+/// Homebrew's own openconnect connects a pinless run through the planted CA and reads the
+/// planted config. The copy, with the Helper's argv shape (`--no-system-trust`) and env
+/// (`GNUTLS_SYSTEM_PRIORITY_FILE=<copy>/etc/gnutls-config`): a wrong pin is refused, the probe
+/// prints the server's pin, the right pin connects at TLS1.3 (password and cookie), a pinless run
+/// is refused; the Agent's SSO shape (no `--no-system-trust`, env `PATH` only) connects with the
+/// right pin and refuses a wrong one. With `<brew>/etc/gnutls` hidden: the pinned password run,
+/// the probe and `--version` work.
+#[test]
+#[ignore = "needs Homebrew openconnect and changes <brew>/etc/gnutls for its run; run with --run-ignored"]
+#[allow(
+    clippy::too_many_lines,
+    reason = "one end-to-end scenario, step by step"
+)]
+fn real_homebrew_tls_trust_only_from_the_copy() {
+    let _lock = real_homebrew_lock();
+    const WRONG_PIN: &str = "pin-sha256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
+    const UP: &str = "Connected to HTTPS on 127.0.0.1";
+    const MISMATCH: &str = "None of the 1 fingerprint(s) specified via --servercert";
+    let brew = ["/opt/homebrew", "/usr/local"]
+        .into_iter()
+        .map(PathBuf::from)
+        .find(|b| b.join("bin/openconnect").exists())
+        .expect("no Homebrew openconnect");
+    let tmp = tempfile::tempdir().unwrap();
+    let base = fs::canonicalize(tmp.path()).unwrap();
+    let out_dir = base.join("tree");
+    let out = Command::new("bash")
+        .arg(repo().join("packaging/bundle-openconnect.sh"))
+        .args(["--out", out_dir.to_str().unwrap()])
+        .args(["--notices", base.join("N.md").to_str().unwrap()])
+        .output()
+        .unwrap();
+    exit(&out, 0, "bundle");
+    let lib = fs::read(out_dir.join("lib/libgnutls.30.dylib")).unwrap();
+    for p in ["etc/gnutls/cert.pem", "etc/gnutls/config"] {
+        let s = format!("{}/{p}", brew.display());
+        assert_eq!(
+            count(&lib, s.as_bytes()),
+            0,
+            "{s} left in the bundled gnutls"
+        );
+    }
+    let bin = install(&out_dir, &base.join("root"));
+    fs::remove_dir_all(&out_dir).unwrap();
+    let copy = bin.parent().unwrap().parent().unwrap().to_path_buf();
+    let wrapper = copy.join("etc/vpnc-wrapper");
+    let priority = copy.join("etc/gnutls-config");
+    assert!(priority.is_file());
+
+    // The server: TLS 1.3 only, a self-signed certificate valid for 127.0.0.1.
+    let key = base.join("k.pem");
+    let cert = base.join("c.pem");
+    sh(
+        "/usr/bin/openssl",
+        &[
+            "req",
+            "-x509",
+            "-newkey",
+            "rsa:2048",
+            "-nodes",
+            "-keyout",
+            key.to_str().unwrap(),
+            "-out",
+            cert.to_str().unwrap(),
+            "-days",
+            "1",
+            "-subj",
+            "/CN=localhost",
+            "-addext",
+            "subjectAltName=IP:127.0.0.1",
+        ],
+    );
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let _server = Killed(
+        Command::new("/usr/bin/openssl")
+            .args(["s_server", "-tls1_3", "-accept", &port.to_string()])
+            .args([
+                "-cert",
+                cert.to_str().unwrap(),
+                "-key",
+                key.to_str().unwrap(),
+            ])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    let up = std::time::Instant::now();
+    while std::net::TcpStream::connect(("127.0.0.1", port)).is_err() {
+        assert!(up.elapsed().as_secs() < 10, "s_server did not start");
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    let url = format!("https://127.0.0.1:{port}");
+    let script = format!("--script={}", wrapper.display());
+    // The Helper's argv shape (args::build) and environment (apply_tunnel_env).
+    let helper_run = |prog: &Path, auth: &[&str], pin: Option<&str>, input: &[u8]| {
+        let mut c = Command::new(prog);
+        c.args(["--protocol=anyconnect", "--user=ocui-test"])
+            .args(auth);
+        if let Some(p) = pin {
+            c.arg(format!("--servercert={p}"));
+        }
+        c.args(["--no-system-trust", "--external-browser=/usr/bin/false"])
+            .arg(&script)
+            .args(["--", &url])
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
+            .env("STDBUF1", "L")
+            .env("LC_ALL", "C")
+            .env("GNUTLS_SYSTEM_PRIORITY_FILE", &priority);
+        run_until(&mut c, input, Some(UP))
+    };
+    let cookie = ["--cookie-on-stdin", "--non-inter"];
+    let password = ["--passwd-on-stdin", "--printcookie"];
+    let probe = ["--non-inter"];
+    // The Agent's SSO shape (sso::authenticate_args): no --no-system-trust, env PATH only.
+    let sso_run = |pin: &str| {
+        let mut c = Command::new(&bin);
+        c.args([
+            "--protocol=anyconnect".to_owned(),
+            "--authenticate".to_owned(),
+            "--external-browser=/usr/bin/false".to_owned(),
+            "--non-inter".to_owned(),
+            format!("--servercert={pin}"),
+            "--useragent=OpenConnect UI/test".to_owned(),
+            "--".to_owned(),
+            url.clone(),
+        ])
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin");
+        run_until(&mut c, b"", Some(UP))
+    };
+
+    // The server's pin, from the copy's probe (no plant yet).
+    let o = helper_run(&bin, &probe, Some(WRONG_PIN), b"");
+    let line = o
+        .lines()
+        .find(|l| l.contains("match server's certificate: pin-sha256:"))
+        .unwrap_or_else(|| panic!("no pin printed: {o}"));
+    let pin = line.rsplit(": ").next().unwrap().to_owned();
+
+    let gnutls = brew.join("etc/gnutls");
+    assert!(gnutls.is_dir(), "{} missing", gnutls.display());
+    let brew_oc = brew.join("bin/openconnect");
+    {
+        // Control c1: Homebrew's openconnect (unpatched, no --no-system-trust) loads its system
+        // trust file when no `--servercert` is given, so a pinless run connects through the
+        // planted CA.
+        let _ca = Aside::plant(gnutls.join("cert.pem"), &fs::read(&cert).unwrap());
+        let mut c = Command::new(&brew_oc);
+        c.args(["--protocol=anyconnect", "--user=ocui-test"])
+            .args(cookie)
+            .args(["--", &url])
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .env("LC_ALL", "C");
+        let o = run_until(&mut c, b"x\n", Some(UP));
+        assert!(
+            o.contains(UP),
+            "control c1: the planted CA is not read: {o}"
+        );
+
+        // Control c2: Homebrew's openconnect reads the planted config: the right pin fails.
+        let _conf = Aside::plant(gnutls.join("config"), WEAK_CONFIG.as_bytes());
+        let mut c = Command::new(&brew_oc);
+        c.args(["--protocol=anyconnect", "--user=ocui-test"])
+            .args(cookie)
+            .arg(format!("--servercert={pin}"))
+            .args(["--", &url])
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .env("LC_ALL", "C");
+        let o = run_until(&mut c, b"x\n", Some(UP));
+        assert!(
+            o.contains("Error in protocol version") && !o.contains(UP),
+            "control c2: the planted config is not read: {o}"
+        );
+
+        // (1) The copy refuses a wrong pin although the planted CA would validate the server.
+        for (name, auth, input) in [
+            ("cookie", &cookie[..], &b"x\n"[..]),
+            ("password", &password[..], b"ocui-test-not-a-secret\n"),
+        ] {
+            let o = helper_run(&bin, auth, Some(WRONG_PIN), input);
+            assert!(o.contains(MISMATCH) && !o.contains(UP), "(1) {name}: {o}");
+        }
+        // (2) The probe prints the server's pin.
+        let o = helper_run(&bin, &probe, Some(WRONG_PIN), b"");
+        assert!(
+            o.contains(&format!("match server's certificate: {pin}")),
+            "(2): {o}"
+        );
+        assert!(!o.contains(UP), "(2): {o}");
+        // (3) The right pin connects at TLS 1.3: the planted config is not read.
+        for (name, auth, input) in [
+            ("cookie", &cookie[..], &b"x\n"[..]),
+            ("password", &password[..], b"ocui-test-not-a-secret\n"),
+        ] {
+            let o = helper_run(&bin, auth, Some(&pin), input);
+            assert!(o.contains(UP) && o.contains("(TLS1.3)"), "(3) {name}: {o}");
+        }
+        // (4) A pinless run trusts no CA, the planted one included: refused (c1's red side).
+        let o = helper_run(&bin, &cookie, None, b"x\n");
+        assert!(
+            o.contains("signer not found") && !o.contains(UP),
+            "(4): {o}"
+        );
+        // (6) The SSO shape: the missing default trust file is not fatal; the pin decides.
+        let o = sso_run(&pin);
+        assert!(o.contains(UP), "(6) right pin: {o}");
+        assert!(!o.contains("Failed to open CA file"), "(6): {o}");
+        let o = sso_run(WRONG_PIN);
+        assert!(
+            o.contains(MISMATCH) && !o.contains(UP),
+            "(6) wrong pin: {o}"
+        );
+        // --version with both plants in place.
+        let v = Command::new(&bin)
+            .arg("--version")
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .output()
+            .unwrap();
+        exit(&v, 0, "--version with plants");
+    }
+
+    // (5) Homebrew's gnutls directory hidden.
+    let _hidden = Aside::new(gnutls.clone());
+    assert!(!gnutls.exists());
+    let o = helper_run(&bin, &password, Some(&pin), b"ocui-test-not-a-secret\n");
+    assert!(o.contains(UP), "(5a): {o}");
+    let o = helper_run(&bin, &probe, Some(WRONG_PIN), b"");
+    assert!(
+        o.contains(&format!("match server's certificate: {pin}")),
+        "(5b): {o}"
+    );
+    let v = Command::new(&bin)
+        .arg("--version")
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .output()
+        .unwrap();
+    exit(&v, 0, "(5c) --version");
 }

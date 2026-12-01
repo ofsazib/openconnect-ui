@@ -7,7 +7,8 @@
 //! envelope; a delivered frame is `try_send`-ed into a bounded channel
 //! ([`XPC_INBOUND_QUEUE`]) read by that connection's tokio task, [`serve_connection`]; a refused
 //! event, or a full channel, cancels the connection and drops its sender, so nothing after it is
-//! served. [`serve_connection`] runs the same [`ServerSession`] as the socket path.
+//! served. [`serve_connection`] runs the protocol's [`ServerSession`]. This is the Helper's only
+//! listener in every build (task 030.02).
 
 use std::ffi::CString;
 use std::sync::{Mutex, PoisonError};
@@ -22,7 +23,6 @@ use tokio::sync::mpsc::{self, error::TrySendError};
 use tokio::time::timeout;
 
 use super::Settings;
-use super::connection::{log_reply, recv_cookie};
 use crate::platform::xpc::{ListenOn, Listener, NewPeer, XpcConnection};
 use crate::tunnel::{CookieIssued, StreamEvent, Subscription, TunnelHandle};
 
@@ -212,7 +212,7 @@ pub async fn serve_connection<T: FrameTransport>(
     }
 }
 
-/// Serves a subscribed XPC connection, as the socket's `serve_subscriber` does: `StateChanged`
+/// Serves a subscribed XPC connection: `StateChanged`
 /// with the first state, `KillSwitchChanged` with the first kill-switch status when it is not
 /// `Inactive`, then each event in order and each queued `CookieIssued`. A subscriber more than
 /// `SUBSCRIBER_QUEUE` events behind gets `Error{Lagged}`. Any frame the peer sends goes through
@@ -311,6 +311,54 @@ fn send<T: FrameTransport>(link: &T, reply: &Reply) -> bool {
         return false;
     };
     link.send(&frame).is_ok()
+}
+
+/// The next queued Session cookie; never ready once the queue is gone (`None`).
+async fn recv_cookie(
+    cookies: &mut Option<tokio::sync::mpsc::Receiver<CookieIssued>>,
+) -> Option<CookieIssued> {
+    match cookies {
+        Some(rx) => rx.recv().await,
+        None => std::future::pending().await,
+    }
+}
+
+/// Logs one sent reply (ids and kinds only).
+fn log_reply(peer_uid: u32, reply: &Reply) {
+    match reply {
+        Reply::Hello { .. } => tracing::info!(event = "hello_accepted", peer_uid),
+        Reply::Pong { .. } => tracing::info!(event = "pong", peer_uid),
+        Reply::Connecting { profile_id } => {
+            tracing::info!(event = "connecting", peer_uid, profile_id = %profile_id);
+        }
+        Reply::Disconnected { how } => tracing::info!(event = "disconnected", peer_uid, how = ?how),
+        Reply::Status { state, kill_switch } => {
+            tracing::info!(event = "status", peer_uid, state = state.kind(), kill_switch = ?kill_switch);
+        }
+        Reply::KillSwitchCleared {} => tracing::info!(event = "kill_switch_cleared", peer_uid),
+        Reply::KillSwitchChanged { kill_switch } => {
+            tracing::debug!(event = "kill_switch_sent", peer_uid, kill_switch = ?kill_switch);
+        }
+        Reply::StateChanged { state } => {
+            tracing::debug!(event = "state_sent", peer_uid, state = state.kind());
+        }
+        Reply::Refused { error } => {
+            tracing::warn!(event = "tunnel_refused", peer_uid, error = ?error);
+        }
+        Reply::Error { code } => tracing::warn!(event = "refused", peer_uid, code = ?code),
+        Reply::OtpRequested { profile_id, .. } => {
+            tracing::debug!(event = "otp_request_sent", peer_uid, profile_id = %profile_id);
+        }
+        Reply::Suspended { how } => tracing::info!(event = "suspended", peer_uid, how = ?how),
+        Reply::Kicked {} => tracing::info!(event = "kicked", peer_uid),
+        Reply::CookieIssued { profile_id, .. } => {
+            tracing::debug!(event = "cookie_sent", peer_uid, profile_id = %profile_id);
+        }
+        Reply::Fingerprint { .. } => tracing::info!(event = "fingerprint_sent", peer_uid),
+        Reply::ProbeFailed { reason } => {
+            tracing::warn!(event = "probe_failed", peer_uid, reason = reason.kind());
+        }
+    }
 }
 
 #[cfg(test)]

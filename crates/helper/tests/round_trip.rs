@@ -1,4 +1,4 @@
-//! The Helper's happy paths over its real socket.
+//! The Helper's happy paths over its XPC Mach service (task 030.02: a launchd test job).
 
 #![allow(
     clippy::unwrap_used,
@@ -9,29 +9,18 @@
 
 mod common;
 
-use std::io::{Read, Write};
-use std::os::unix::net::UnixStream;
+use common::{Conn, Helper, helper_version, read_reply, send};
+use ocui_core::ipc::{ClientSession, ClientStep, PROTOCOL_VERSION, Reply, Request};
 
-use common::{Helper, helper_version, read_reply, send};
-use ocui_core::ipc::{
-    ClientSession, ClientStep, FrameLen, PROTOCOL_VERSION, Reply, Request, decode_reply, encode,
-};
-
-/// Drives `ClientSession` (the protocol logic the Agent's client uses) over a blocking stream.
-fn client_exchange(s: &mut UnixStream) -> ClientStep {
+/// Drives `ClientSession` (the protocol logic the Agent's client uses) over one XPC connection.
+fn client_exchange(s: &mut Conn) -> ClientStep {
     let [hello, ping] = ClientSession::opening();
     let mut session = ClientSession::new();
-    s.write_all(&encode(&hello).unwrap()).unwrap();
+    send(s, &hello);
     let mut ping = Some(ping);
     loop {
-        let mut header = [0u8; 4];
-        s.read_exact(&mut header).unwrap();
-        let mut body = FrameLen::from_header(header).unwrap().buffer();
-        s.read_exact(&mut body).unwrap();
-        match session.on_reply(decode_reply(&body).unwrap()) {
-            ClientStep::AwaitPong => s
-                .write_all(&encode(&ping.take().unwrap()).unwrap())
-                .unwrap(),
+        match session.on_reply(read_reply(s).unwrap()) {
+            ClientStep::AwaitPong => send(s, &ping.take().unwrap()),
             done => return done,
         }
     }
@@ -76,12 +65,14 @@ fn ready_session_answers_repeated_pings() {
 fn pipelined_hello_and_ping_are_served_in_order() {
     let helper = Helper::start(&[]);
     let mut s = helper.connect();
-    let mut both = encode(&Request::Hello {
-        protocol_version: PROTOCOL_VERSION,
-    })
-    .unwrap();
-    both.extend(encode(&Request::Ping {}).unwrap());
-    s.write_all(&both).unwrap();
+    // Both messages are written before any reply is read.
+    send(
+        &mut s,
+        &Request::Hello {
+            protocol_version: PROTOCOL_VERSION,
+        },
+    );
+    send(&mut s, &Request::Ping {});
     assert_eq!(
         read_reply(&mut s),
         Some(Reply::Hello {
@@ -138,26 +129,6 @@ fn two_overlapping_sessions_are_both_served() {
         read_reply(&mut a),
         Some(Reply::Pong {
             helper_version: helper_version()
-        })
-    );
-}
-
-#[test]
-fn header_split_across_writes_is_read() {
-    let helper = Helper::start(&[]);
-    let mut s = helper.connect();
-    let frame = encode(&Request::Hello {
-        protocol_version: PROTOCOL_VERSION,
-    })
-    .unwrap();
-    s.write_all(&frame[..2]).unwrap();
-    s.flush().unwrap();
-    std::thread::sleep(std::time::Duration::from_millis(50));
-    s.write_all(&frame[2..]).unwrap();
-    assert_eq!(
-        read_reply(&mut s),
-        Some(Reply::Hello {
-            protocol_version: PROTOCOL_VERSION
         })
     );
 }

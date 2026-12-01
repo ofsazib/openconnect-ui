@@ -11,8 +11,7 @@
 
 mod common;
 
-use std::io::{Read, Write};
-use std::os::unix::net::UnixStream;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::time::Duration;
@@ -62,46 +61,55 @@ fn requirement_for(identifier: &str) -> String {
     format!("identifier \"{identifier}\"")
 }
 
-/// `Hello` + `request` on the job's socket: the reply types.
-#[expect(
-    clippy::many_single_char_names,
-    reason = "s, h, b, f, v: one frame's parts"
-)]
-fn socket_session(socket: &Path, requests: &[String]) -> Vec<String> {
-    let mut s = UnixStream::connect(socket).unwrap();
-    s.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
-    let mut out = Vec::new();
-    let mut all = vec![r#"{"type":"Hello","protocol_version":2}"#.to_owned()];
-    all.extend(requests.iter().cloned());
-    for r in all {
-        let mut f = u32::try_from(r.len()).unwrap().to_be_bytes().to_vec();
-        f.extend_from_slice(r.as_bytes());
-        s.write_all(&f).unwrap();
-        let mut h = [0u8; 4];
-        s.read_exact(&mut h).unwrap();
-        let mut b = vec![0; u32::from_be_bytes(h) as usize];
-        s.read_exact(&mut b).unwrap();
-        let v: serde_json::Value = serde_json::from_slice(&b).unwrap();
-        out.push(format!("reply {}", v["type"].as_str().unwrap()));
-    }
-    out
-}
-
-/// T13 (AC 4, §13 AC 4): a dev build started by launchd serves XPC and its socket.
+/// T13 (030.01 AC 4) and T6b (task 030.02, §8b, G0): a dev build started by launchd serves XPC
+/// only: `Ping` is answered, the running Helper holds no Unix socket with a path name (`lsof`),
+/// and its job directory holds no socket file.
 #[test]
-fn dev_build_serves_socket_and_xpc() {
+fn dev_build_serves_only_xpc() {
+    use std::os::unix::fs::FileTypeExt;
     let j = job(&[]);
     assert!(j.job.wait_running(true, WAIT));
     let out = run(&xpc_probe_bin(), "ping", &j.service, &[]);
     assert!(out.status.success(), "{}{}", text(&out), j.job.stderr());
     assert!(text(&out).contains("reply Pong"));
-    let wait_socket = std::time::Instant::now() + WAIT;
-    while !j.socket.exists() && std::time::Instant::now() < wait_socket {
-        std::thread::sleep(Duration::from_millis(50));
+    let pid = j.job.pid().unwrap();
+    let lsof = Command::new("/usr/sbin/lsof")
+        .args(["-nP", "-a", "-p", &pid.to_string(), "-U", "-F", "n"])
+        .output()
+        .unwrap();
+    let names: Vec<String> = String::from_utf8_lossy(&lsof.stdout)
+        .lines()
+        .filter(|l| l.starts_with("n/"))
+        .map(str::to_owned)
+        .collect();
+    assert_eq!(names, Vec::<String>::new(), "a path-bound Unix socket");
+    for entry in std::fs::read_dir(j.job.dir()).unwrap() {
+        let ft = entry.unwrap().file_type().unwrap();
+        assert!(!ft.is_socket(), "a socket file in the job dir");
     }
-    assert_eq!(
-        socket_session(&j.socket, &[r#"{"type":"Ping"}"#.to_owned()]),
-        ["reply Hello", "reply Pong"]
+}
+
+/// T11b (task 030.02): the `pipe` probe refuses a stdin line that is not hex (exit 2) and sends
+/// nothing.
+#[test]
+fn probe_pipe_refuses_bad_hex() {
+    use std::io::Write as _;
+    let j = job(&[]);
+    assert!(j.job.wait_stderr("listening", WAIT), "{}", j.job.stderr());
+    let mut child = Command::new(xpc_probe_bin())
+        .args(["pipe", &j.service])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(b"zz\n").unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert_eq!(out.status.code(), Some(2));
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "error bad-hex\n");
+    assert!(
+        !j.job.stderr().contains("hello_accepted"),
+        "{}",
+        j.job.stderr()
     );
 }
 
@@ -393,7 +401,7 @@ fn assert_log_clean(log: &str) {
 }
 
 /// T34 (§9b 006 commands over XPC; AC 6 / F2): `Ping`, `Status`, `Connect` (fake openconnect)
-/// and `Disconnect` get the same replies over XPC as over the socket; over XPC each row below
+/// and `Disconnect` get their replies over XPC (task 030.02: the socket comparison is gone); each row below
 /// gets its reply, and afterwards the Helper's log (`--log-level debug`) holds none of
 /// [`NEVER_LOGGED`]: a served password `Connect`, a served Session-cookie `Connect`, a `Connect`
 /// with an unknown field (`Malformed`), an unknown command and a `Ping` with an extra field
@@ -476,7 +484,6 @@ fn commands_over_xpc() {
         "{log}"
     );
     assert_log_clean(&log);
-    assert_eq!(socket_session(&j.socket, &requests), xpc);
 }
 
 /// Subscribes over XPC (`xpc-probe listen`) to a job started with `extra`, sends `connect` once

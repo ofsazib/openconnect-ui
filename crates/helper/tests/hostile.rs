@@ -1,5 +1,7 @@
-//! Hostile peers (task §8, §8b): each gets exactly its `IpcError` (or a clean close), and the
-//! Helper keeps serving the next connection.
+//! Hostile peers (task §8, §8b): each gets exactly its `IpcError` (or the connection cancelled
+//! with no reply), and the Helper keeps serving the next connection. Task 030.02: over XPC each
+//! message is one whole `data` value; a header announcing more than `MAX_FRAME_LEN` is followed by
+//! one body byte, since a 4-byte value is `Malformed` by `split_frame`'s length rule.
 
 #![allow(
     clippy::unwrap_used,
@@ -10,7 +12,9 @@
 
 mod common;
 
-use common::{Helper, assert_eof, frame, helper_version, my_uid, read_reply, send, send_raw};
+use common::{
+    Helper, assert_eof, frame, helper_version, my_uid, read_reply, send, send_raw, send_stream,
+};
 use ocui_core::ipc::{IpcError, MAX_FRAME_LEN, PROTOCOL_VERSION, Reply, Request, encode};
 
 fn hello_frame() -> Vec<u8> {
@@ -25,6 +29,13 @@ fn connect_body() -> Vec<u8> {
     common::connect_body("pw").into_bytes()
 }
 
+/// A header announcing `len` bytes, then one body byte.
+fn over_header(len: u32) -> Vec<u8> {
+    let mut v = len.to_be_bytes().to_vec();
+    v.push(b'{');
+    v
+}
+
 fn hello_v(v: u32) -> Vec<u8> {
     frame(format!(r#"{{"type":"Hello","protocol_version":{v}}}"#).as_bytes())
 }
@@ -32,7 +43,7 @@ fn hello_v(v: u32) -> Vec<u8> {
 #[test]
 fn each_hostile_shape_gets_its_error_and_helper_keeps_serving() {
     let helper = Helper::start(&[]);
-    let max_plus_one = (MAX_FRAME_LEN + 1).to_be_bytes().to_vec();
+    let max_plus_one = over_header(MAX_FRAME_LEN + 1);
     let mut truncated = frame(br#"{"type":"Hello","protocol_version":1}"#);
     truncated.truncate(truncated.len() - 1);
     truncated.splice(
@@ -44,7 +55,7 @@ fn each_hostile_shape_gets_its_error_and_helper_keeps_serving() {
         ("length max+1", max_plus_one, IpcError::FrameTooLarge),
         (
             "length u32::MAX",
-            u32::MAX.to_be_bytes().to_vec(),
+            over_header(u32::MAX),
             IpcError::FrameTooLarge,
         ),
         (
@@ -152,7 +163,7 @@ fn hostile_shapes_after_a_valid_hello_get_their_error() {
         ),
         (
             "length max+1",
-            (MAX_FRAME_LEN + 1).to_be_bytes().to_vec(),
+            over_header(MAX_FRAME_LEN + 1),
             IpcError::FrameTooLarge,
         ),
     ];
@@ -239,22 +250,10 @@ fn frame_of_exactly_max_len_is_served() {
     );
 }
 
+/// A peer of another uid gets no reply over XPC: its message is dropped and the connection
+/// cancelled (030.01 D14); the refusal is logged with the uid check.
 #[test]
-fn other_uid_gets_peer_rejected_before_any_read() {
-    let other = (my_uid() + 1).to_string();
-    let helper = Helper::start_raw(&["--allowed-uid", &other]);
-    let mut s = helper.connect();
-    assert_eq!(
-        read_reply(&mut s),
-        Some(Reply::Error {
-            code: IpcError::PeerRejected
-        })
-    );
-    assert_eof(&mut s);
-}
-
-#[test]
-fn other_uid_with_valid_hello_still_rejected() {
+fn other_uid_is_dropped_without_a_reply() {
     let other = (my_uid() + 1).to_string();
     let helper = Helper::start_raw(&["--allowed-uid", &other]);
     let mut s = helper.connect();
@@ -265,49 +264,51 @@ fn other_uid_with_valid_hello_still_rejected() {
         },
     );
     send(&mut s, &Request::Ping {});
-    assert_eq!(
-        read_reply(&mut s),
-        Some(Reply::Error {
-            code: IpcError::PeerRejected
-        })
-    );
+    assert_eq!(read_reply(&mut s), None);
     assert_eof(&mut s);
-    helper.stderr_with("peer_rejected");
+    let log = helper.stderr_with("peer_rejected");
+    assert!(log.contains("check=\"uid\""), "{log}");
 }
 
+/// Task 030.02 (XPC): a peer silent after its `Hello` is cancelled after the read timeout while
+/// another client is served; a part of a frame is `Malformed`; an empty `data` value is refused
+/// by the envelope gate with no reply.
 #[test]
-fn silent_and_partial_clients_time_out_while_others_are_served() {
+fn silent_and_partial_frames_while_others_are_served() {
     let helper = Helper::start(&["--read-timeout-ms", "300"]);
+    let mut silent = helper.session();
+    helper.assert_serves();
+    assert_eq!(
+        read_reply(&mut silent),
+        None,
+        "silent: closed without a reply"
+    );
     let full = hello_frame();
-    let cases: Vec<(&str, Vec<u8>)> = vec![
-        ("nothing", vec![]),
-        ("2 header bytes", full[..2].to_vec()),
+    let cases: Vec<(&str, Vec<u8>, Option<Reply>)> = vec![
+        (
+            "2 header bytes",
+            full[..2].to_vec(),
+            Some(Reply::Error {
+                code: IpcError::Malformed,
+            }),
+        ),
         (
             "header + half body",
             full[..4 + (full.len() - 4) / 2].to_vec(),
+            Some(Reply::Error {
+                code: IpcError::Malformed,
+            }),
         ),
+        ("empty value", vec![], None),
     ];
-    for (name, bytes) in cases {
+    for (name, bytes, want) in cases {
         let mut hostile = helper.connect();
         send_raw(&mut hostile, &bytes);
-        // While the hostile connection is open, another client is served in full.
         helper.assert_serves();
-        assert_eq!(
-            read_reply(&mut hostile),
-            None,
-            "{name}: expected a close without a reply"
-        );
+        assert_eq!(read_reply(&mut hostile), want, "{name}");
+        assert_eof(&mut hostile);
     }
-}
-
-#[test]
-fn client_closing_mid_body_leaves_the_helper_serving() {
-    let helper = Helper::start(&[]);
-    let full = hello_frame();
-    let mut s = helper.connect();
-    send_raw(&mut s, &full[..6]);
-    drop(s);
-    helper.assert_serves();
+    helper.stderr_with("envelope_refused");
 }
 
 #[test]
@@ -333,7 +334,7 @@ fn helper_logs_carry_only_ids_and_codes() {
     );
 }
 
-fn subscribed(helper: &Helper) -> std::os::unix::net::UnixStream {
+fn subscribed(helper: &Helper) -> common::Conn {
     let mut s = helper.connect();
     send_raw(&mut s, &hello_frame());
     send(&mut s, &Request::Subscribe {});
@@ -375,7 +376,7 @@ fn subscribe_hostile_shapes() {
     ];
     for (name, bytes, code) in before {
         let mut s = helper.connect();
-        send_raw(&mut s, &bytes);
+        send_stream(&mut s, &bytes);
         let mut reply = read_reply(&mut s);
         if matches!(reply, Some(Reply::Hello { .. })) {
             reply = read_reply(&mut s);
@@ -383,7 +384,7 @@ fn subscribe_hostile_shapes() {
         assert_eq!(reply, err(code), "{name}");
         assert_eof(&mut s);
     }
-    let max_plus_one = (MAX_FRAME_LEN + 1).to_be_bytes().to_vec();
+    let max_plus_one = over_header(MAX_FRAME_LEN + 1);
     let after: Vec<(&str, Vec<u8>, IpcError)> = vec![
         (
             "Status",
@@ -426,23 +427,19 @@ fn subscribe_hostile_shapes() {
     helper.assert_serves();
 }
 
-/// T36: a peer of another UID gets `PeerRejected` before its `Subscribe` is read.
+/// T36 (task 030.02: XPC): a peer of another UID gets no reply to its `Subscribe`; the
+/// connection is cancelled.
 #[test]
-fn other_uid_subscribe_is_peer_rejected() {
+fn other_uid_subscribe_is_dropped() {
     let other = (my_uid() + 1).to_string();
     let helper = Helper::start_raw(&["--allowed-uid", &other]);
     let mut s = helper.connect();
-    send_raw(
+    send_stream(
         &mut s,
         &[hello_frame(), frame(br#"{"type":"Subscribe"}"#)].concat(),
     );
-    assert_eq!(
-        read_reply(&mut s),
-        Some(Reply::Error {
-            code: IpcError::PeerRejected
-        })
-    );
-    assert_eof(&mut s);
+    assert_eq!(read_reply(&mut s), None);
+    helper.stderr_with("peer_rejected");
 }
 
 /// T31, T40 (§13.7, §8b Guard 3): each refused cookie `Connect` shape gets `Malformed` (an oversize
@@ -486,9 +483,9 @@ fn cookie_connect_hostile_shapes() {
     let oversize = common::connect_with(&p, &serde_json::json!({ "Cookie": pad }));
     let mut s = helper.connect();
     // The header announces the whole body; the Helper refuses at the header, so only a prefix of
-    // the body is sent (a closed socket would refuse the rest).
+    // the body is sent (one 100-byte message: header and 96 body bytes).
     let over = frame(oversize.as_bytes());
-    send_raw(&mut s, &[hello_frame(), over[..100].to_vec()].concat());
+    send_stream(&mut s, &[hello_frame(), over[..100].to_vec()].concat());
     assert!(matches!(read_reply(&mut s), Some(Reply::Hello { .. })));
     assert_eq!(
         read_reply(&mut s),
@@ -497,7 +494,7 @@ fn cookie_connect_hostile_shapes() {
         })
     );
     let mut s = helper.connect();
-    send_raw(
+    send_stream(
         &mut s,
         &[hello_v(1), frame(common::cookie_body("v").as_bytes())].concat(),
     );
@@ -511,9 +508,9 @@ fn cookie_connect_hostile_shapes() {
     assert_eq!(fake.spawned(), Vec::<u32>::new());
 }
 
-/// T32: a cookie `Connect` from another UID gets `PeerRejected`; nothing is spawned.
+/// T32 (task 030.02: XPC): a cookie `Connect` from another UID gets no reply; nothing is spawned.
 #[test]
-fn other_uid_cookie_connect_is_peer_rejected() {
+fn other_uid_cookie_connect_is_dropped() {
     let fake = ocui_test_support::fake::FakeDir::new(&[]);
     let other = (my_uid() + 1).to_string();
     let pins = fake.pins();
@@ -524,17 +521,12 @@ fn other_uid_cookie_connect_is_peer_rejected() {
         pins.to_str().unwrap(),
     ]);
     let mut s = helper.connect();
-    send_raw(
+    send_stream(
         &mut s,
         &[hello_frame(), frame(common::cookie_body("v").as_bytes())].concat(),
     );
-    assert_eq!(
-        read_reply(&mut s),
-        Some(Reply::Error {
-            code: IpcError::PeerRejected
-        })
-    );
-    assert_eof(&mut s);
+    assert_eq!(read_reply(&mut s), None);
+    helper.stderr_with("peer_rejected");
     assert_eq!(fake.spawned(), Vec::<u32>::new());
 }
 
@@ -577,7 +569,7 @@ fn probe_hostile_shapes() {
     let pad = "a".repeat(usize::try_from(MAX_FRAME_LEN).unwrap());
     let over = frame(with("name", serde_json::json!(pad)).as_bytes());
     let mut s = helper.connect();
-    send_raw(&mut s, &[hello_frame(), over[..100].to_vec()].concat());
+    send_stream(&mut s, &[hello_frame(), over[..100].to_vec()].concat());
     assert!(matches!(read_reply(&mut s), Some(Reply::Hello { .. })));
     assert_eq!(
         read_reply(&mut s),
@@ -591,7 +583,7 @@ fn probe_hostile_shapes() {
         (Vec::new(), IpcError::OutOfOrder),
     ] {
         let mut s = helper.connect();
-        send_raw(
+        send_stream(
             &mut s,
             &[opening, frame(common::probe_with(&p).as_bytes())].concat(),
         );
@@ -602,9 +594,10 @@ fn probe_hostile_shapes() {
     assert_eq!(fake.spawned(), Vec::<u32>::new());
 }
 
-/// Task 013 T33: a `ProbeFingerprint` from another UID gets `PeerRejected`; nothing is spawned.
+/// Task 013 T33 (task 030.02: XPC): a `ProbeFingerprint` from another UID gets no reply; nothing
+/// is spawned.
 #[test]
-fn other_uid_probe_is_peer_rejected() {
+fn other_uid_probe_is_dropped() {
     let fake = ocui_test_support::fake::FakeDir::new(&[]);
     let other = (my_uid() + 1).to_string();
     let pins = fake.pins();
@@ -615,9 +608,7 @@ fn other_uid_probe_is_peer_rejected() {
         pins.to_str().unwrap(),
     ]);
     let mut s = helper.connect();
-    // The Helper may close before the whole write lands (it refuses before reading): a failed
-    // write is not the test's failure, the reply is.
-    let _ = std::io::Write::write_all(
+    send_stream(
         &mut s,
         &[
             hello_frame(),
@@ -625,13 +616,8 @@ fn other_uid_probe_is_peer_rejected() {
         ]
         .concat(),
     );
-    assert_eq!(
-        read_reply(&mut s),
-        Some(Reply::Error {
-            code: IpcError::PeerRejected
-        })
-    );
-    assert_eof(&mut s);
+    assert_eq!(read_reply(&mut s), None);
+    helper.stderr_with("peer_rejected");
     assert_eq!(fake.spawned(), Vec::<u32>::new());
 }
 
@@ -847,7 +833,7 @@ fn connect_with_bad_dns_is_malformed_and_spawns_nothing() {
 
 /// T27 (task 032, AC5, Helper command set): `KillSwitchOff` with an extra field → `Malformed`;
 /// before `Hello` → `OutOfOrder`; a frame of 64 KiB + 1 → `FrameTooLarge`; `Hello` v3 →
-/// `UnsupportedVersion`; another uid → `PeerRejected`. Each closes, and the fake pfctl ran
+/// `UnsupportedVersion`; another uid → no reply (XPC, task 030.02). Each closes, and the fake pfctl ran
 /// nothing.
 #[test]
 fn kill_switch_off_refusals() {
@@ -887,7 +873,7 @@ fn kill_switch_off_refusals() {
     let mut s = helper.connect();
     send_raw(&mut s, &hello_frame());
     assert!(read_reply(&mut s).is_some());
-    send_raw(&mut s, &(MAX_FRAME_LEN + 1).to_be_bytes());
+    send_raw(&mut s, &over_header(MAX_FRAME_LEN + 1));
     assert_eq!(
         read_reply(&mut s),
         Some(Reply::Error {
@@ -911,12 +897,9 @@ fn kill_switch_off_refusals() {
     let helper = Helper::start_raw(&["--allowed-uid", &other, "--test-killswitch-dir", &dir2]);
     let after_start = pf2.log();
     let mut s = helper.connect();
-    assert_eq!(
-        read_reply(&mut s),
-        Some(Reply::Error {
-            code: IpcError::PeerRejected
-        })
-    );
-    assert_eof(&mut s);
+    send_raw(&mut s, &hello_frame());
+    send(&mut s, &Request::KillSwitchOff {});
+    assert_eq!(read_reply(&mut s), None);
+    helper.stderr_with("peer_rejected");
     assert_eq!(pf2.log(), after_start);
 }

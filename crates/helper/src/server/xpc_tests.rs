@@ -24,7 +24,6 @@ use tokio::sync::mpsc;
 use super::*;
 use crate::platform::xpc::test_client::{Got, Shape, TestClient, debug_samples, view_of_string};
 use crate::platform::xpc::{ListenOn, Listener};
-use crate::server::signature::SignatureCheck;
 use crate::tunnel::{self, TeardownTimers, TunnelConfig, TunnelHandle};
 
 /// Upper bound for any single wait (a safety net, not a timing assumption).
@@ -214,7 +213,6 @@ fn test_tunnel() -> TunnelHandle {
 fn settings() -> Settings {
     Settings {
         policy: policy(),
-        signature: SignatureCheck::Disabled,
         version: crate::helper_version().unwrap(),
         read_timeout: Duration::from_secs(5),
     }
@@ -534,46 +532,23 @@ async fn other_uid_is_refused_in_process() {
     assert_ends_unserved(&c).await;
 }
 
-/// T31 (§13 concurrency, §8 two clients at once): two XPC clients and one socket client on one
+/// T31 (§13 concurrency, §8 two clients at once): two XPC clients on one
 /// Tunnel send at once; each gets only its own replies, and both XPC subscribers get each event.
+/// (Task 030.02: the socket client this test also ran is gone with the socket.)
 #[tokio::test(flavor = "multi_thread")]
-#[expect(
-    clippy::many_single_char_names,
-    reason = "a, b: the two XPC clients; the rest their halves"
-)]
 async fn two_clients_get_only_their_own_replies_and_both_get_events() {
-    use tokio::io::AsyncWriteExt;
-
     let tunnel = test_tunnel();
     let s = server_with(&XpcPeerCheck::UidOnly, policy(), tunnel.clone());
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("h.sock");
-    let socket = tokio::net::UnixListener::bind(&path).unwrap();
-    let t = tunnel.clone();
-    tokio::spawn(async move {
-        while let Ok((stream, _)) = socket.accept().await {
-            tokio::spawn(crate::server::connection::handle(
-                stream,
-                settings(),
-                t.clone(),
-            ));
-        }
-    });
     let a = client(&s);
     let b = client(&s);
     for c in [&a, &b] {
         c.send(&hello());
         assert!(matches!(next_reply(c).await, Reply::Hello { .. }));
     }
-    let mut sock = tokio::net::UnixStream::connect(&path).await.unwrap();
-    sock.write_all(&hello()).await.unwrap();
-    assert!(matches!(read_socket(&mut sock).await, Reply::Hello { .. }));
     let barrier = Arc::new(std::sync::Barrier::new(3));
     let (ba, bb) = (Arc::clone(&barrier), Arc::clone(&barrier));
     let (ca, cb) = (Arc::clone(&a), Arc::clone(&b));
-    let ping = frame(&Request::Ping {});
-    let status = frame(&Request::Status {});
-    let (p, st) = (ping.clone(), status.clone());
+    let (p, st) = (frame(&Request::Ping {}), frame(&Request::Status {}));
     let ta = std::thread::spawn(move || {
         ba.wait();
         ca.send(&p);
@@ -583,12 +558,10 @@ async fn two_clients_get_only_their_own_replies_and_both_get_events() {
         cb.send(&st);
     });
     barrier.wait();
-    sock.write_all(&status).await.unwrap();
     ta.join().unwrap();
     tb.join().unwrap();
     assert!(matches!(next_reply(&a).await, Reply::Pong { .. }));
     assert!(matches!(next_reply(&b).await, Reply::Status { .. }));
-    assert!(matches!(read_socket(&mut sock).await, Reply::Status { .. }));
     assert!(next(&a, Duration::from_millis(300)).await.is_none());
     assert!(next(&b, Duration::from_millis(300)).await.is_none());
     for c in [&a, &b] {
@@ -614,16 +587,7 @@ async fn two_clients_get_only_their_own_replies_and_both_get_events() {
     drop(s.tunnel);
 }
 
-async fn read_socket(sock: &mut tokio::net::UnixStream) -> Reply {
-    use tokio::io::AsyncReadExt;
-    let mut header = [0u8; 4];
-    sock.read_exact(&mut header).await.unwrap();
-    let mut body = vec![0; u32::from_be_bytes(header) as usize];
-    sock.read_exact(&mut body).await.unwrap();
-    decode_reply(&body).unwrap()
-}
-
-/// A valid `Connect` body with a password (as in `signature_tests`).
+/// A valid `Connect` body with a password.
 fn connect_body() -> String {
     let profile = serde_json::json!({
         "id": "3f2b8c1e-9a4d-4b6e-8f10-2a3b4c5d6e7f",
@@ -649,5 +613,76 @@ fn debug_prints_no_payload() {
     assert_eq!(conn, "XpcConnection(..) Listener(..)");
     for text in [object, conn] {
         assert!(!text.contains("PLANTED"), "{text}");
+    }
+}
+
+/// Records every frame `serve_xpc_subscriber` sends.
+#[derive(Default)]
+struct Recorder {
+    sent: Mutex<Vec<Vec<u8>>>,
+}
+
+impl FrameTransport for Recorder {
+    fn send(&self, frame: &[u8]) -> Result<(), LinkClosed> {
+        self.sent.lock().unwrap().push(frame.to_vec());
+        Ok(())
+    }
+
+    fn cancel(&self) {}
+}
+
+/// T10 (task 030.02, replaces the socket's slow-subscriber test): a subscription 64 events
+/// behind still gets all 64 and no error; 65 behind gets `StateChanged` (its first state), then
+/// `Error{Lagged}`, and the stream ends.
+#[tokio::test]
+async fn subscriber_lag_boundary() {
+    use crate::tunnel::{StreamEvent, Subscription};
+    use ocui_core::ipc::{SUBSCRIBER_QUEUE, ServerSession, TunnelState};
+    use ocui_core::killswitch::KillSwitchStatus;
+
+    for n in [SUBSCRIBER_QUEUE, SUBSCRIBER_QUEUE + 1] {
+        let (events_tx, events) = tokio::sync::broadcast::channel(SUBSCRIBER_QUEUE);
+        for _ in 0..n {
+            events_tx
+                .send(StreamEvent::State(TunnelState::Idle {}))
+                .unwrap();
+        }
+        drop(events_tx);
+        let (_cookies_tx, cookies) = mpsc::channel(1);
+        let (_inbound_tx, mut inbound) = mpsc::channel(1);
+        let subscription = Subscription {
+            first: TunnelState::Idle {},
+            first_kill_switch: KillSwitchStatus::Inactive,
+            events,
+            cookies,
+        };
+        let link = Recorder::default();
+        let session = ServerSession::new(crate::helper_version().unwrap());
+        serve_xpc_subscriber(&link, &mut inbound, session, subscription, me()).await;
+        let replies: Vec<Reply> = link
+            .sent
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|f| decode_reply(split_frame(f).unwrap()).unwrap())
+            .collect();
+        let state = Reply::StateChanged {
+            state: TunnelState::Idle {},
+        };
+        if n == SUBSCRIBER_QUEUE {
+            assert_eq!(replies.len(), n + 1, "n = {n}");
+            assert!(replies.iter().all(|r| *r == state), "n = {n}");
+        } else {
+            assert_eq!(
+                replies,
+                [
+                    state,
+                    Reply::Error {
+                        code: IpcError::Lagged
+                    }
+                ],
+                "n = {n}"
+            );
+        }
     }
 }

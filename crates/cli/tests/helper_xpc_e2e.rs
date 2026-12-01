@@ -46,12 +46,9 @@ fn status_and_disconnect_reach_the_real_helper_over_xpc() {
     let dir = tempfile::tempdir().unwrap();
     let service = unique_service(ocui_core::BUNDLE_ID);
     let uid = nix::unistd::geteuid().as_raw().to_string();
-    let socket = dir.path().join("h.sock");
     let args = [
         "--allowed-uid",
         uid.as_str(),
-        "--socket",
-        socket.to_str().unwrap(),
         "--test-mach-service",
         service.as_str(),
     ];

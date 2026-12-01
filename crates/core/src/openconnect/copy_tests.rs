@@ -11,6 +11,7 @@ const HF: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcd
 /// A well-formed manifest with `libs` (names, sorted by the caller) in `lib/`.
 fn text(libs: &[&str]) -> String {
     let mut lines = vec![format!("{HF}  bin/openconnect")];
+    lines.push(format!("{H0}  etc/gnutls-config"));
     lines.push(format!("{H0}  etc/vpnc-script"));
     lines.push(format!("{HA}  etc/vpnc-wrapper"));
     for l in libs {
@@ -32,6 +33,7 @@ fn well_formed_manifest_parses_and_renders_back() {
         rels,
         [
             "bin/openconnect",
+            "etc/gnutls-config",
             "etc/vpnc-script",
             "etc/vpnc-wrapper",
             "lib/libgnutls.30.dylib",
@@ -40,13 +42,16 @@ fn well_formed_manifest_parses_and_renders_back() {
     );
     assert_eq!(m.entries()[0].sha256[0], 0x01);
     assert_eq!(m.entries()[0].sha256[31], 0xef);
-    assert_eq!(m.entries()[2].sha256, [0xaa; 32]);
+    assert_eq!(m.entries()[3].sha256, [0xaa; 32]);
     assert_eq!(m.render(), t);
     assert_eq!(
         m.names_in("lib"),
         ["libgnutls.30.dylib", "libz+x_1-2.dylib"]
     );
-    assert_eq!(m.names_in("etc"), ["vpnc-script", "vpnc-wrapper"]);
+    assert_eq!(
+        m.names_in("etc"),
+        ["gnutls-config", "vpnc-script", "vpnc-wrapper"]
+    );
     assert_eq!(m.names_in("bin"), ["openconnect"]);
     // No lib/ entry at all is a valid copy too.
     assert!(Manifest::parse(text(&[]).as_bytes()).is_ok());
@@ -179,11 +184,13 @@ fn manifest_refusals() {
 /// T4: the caps, both sides.
 #[test]
 fn manifest_boundaries() {
-    // 256 lines pass (253 libs), 257 are refused.
+    // 257 lines pass (253 libs + 4 required paths), 258 are refused (task 031.02).
+    assert_eq!(MAX_MANIFEST_LINES, 257);
+    assert_eq!(MAX_LIBS, 253);
     let names: Vec<String> = (0..MAX_LIBS).map(|i| format!("l{i:04}.dylib")).collect();
     let refs: Vec<&str> = names.iter().map(String::as_str).collect();
     let max = text(&refs);
-    assert_eq!(max.lines().count(), 256);
+    assert_eq!(max.lines().count(), 257);
     assert!(Manifest::parse(max.as_bytes()).is_ok());
     let over = format!("{max}{H0}  lib/zzzz.dylib\n");
     assert_eq!(
@@ -202,7 +209,7 @@ fn manifest_boundaries() {
     assert_ne!(Manifest::parse(&at), Err(ManifestError::TooLarge));
     let more = vec![b'x'; MAX_MANIFEST + 1];
     assert_eq!(Manifest::parse(&more), Err(ManifestError::TooLarge));
-    // Manifest::new: 257 entries refused.
+    // Manifest::new: 258 entries refused.
     let mut entries = Manifest::parse(max.as_bytes()).unwrap().entries().to_vec();
     entries.push(ManifestEntry {
         path: CopyPath::parse("lib/zzzz.dylib").unwrap(),
@@ -224,6 +231,7 @@ fn manifest_new_sorts_and_checks() {
         e("lib/a.dylib"),
         e("bin/openconnect"),
         e("etc/vpnc-script"),
+        e("etc/gnutls-config"),
     ])
     .unwrap();
     assert_eq!(Manifest::parse(m.render().as_bytes()), Ok(m.clone()));
@@ -232,9 +240,20 @@ fn manifest_new_sorts_and_checks() {
         Manifest::new(vec![e("bin/openconnect"), e("etc/vpnc-script")]),
         Err(ManifestError::MissingRequired)
     );
+    // T6 (task 031.02, G3): the pre-031.02 three required paths are refused: the copy must list
+    // `etc/gnutls-config`.
     assert_eq!(
         Manifest::new(vec![
             e("bin/openconnect"),
+            e("etc/vpnc-script"),
+            e("etc/vpnc-wrapper"),
+        ]),
+        Err(ManifestError::MissingRequired)
+    );
+    assert_eq!(
+        Manifest::new(vec![
+            e("bin/openconnect"),
+            e("etc/gnutls-config"),
             e("etc/vpnc-script"),
             e("etc/vpnc-wrapper"),
             e("etc/vpnc-wrapper"),
@@ -302,6 +321,13 @@ fn file_rule_rows() {
     for path in [CopyPath::VpncScript, CopyPath::VpncWrapper] {
         assert_eq!(check_file_meta(&ok_bin, &path, ME), Ok(()));
     }
+    // Task 031.02: the priority file is data, exactly 0644; 0755 is refused.
+    let conf = CopyPath::GnutlsConfig;
+    assert_eq!(check_file_meta(&ok_lib, &conf, ME), Ok(()));
+    assert_eq!(
+        check_file_meta(&ok_bin, &conf, ME),
+        Err(CopyReason::FileMode)
+    );
     let with = |f: fn(&mut CopyMeta)| {
         let mut m = ok_bin;
         f(&mut m);
@@ -506,4 +532,41 @@ fn reason_labels_and_constants() {
     assert_eq!(MAX_MANIFEST, 64 * 1024);
     assert_eq!(MAX_LIBS, 253);
     assert_eq!(CopyPath::Openconnect.to_string(), "bin/openconnect");
+}
+
+/// T6 (task 031.02, G3): `etc/gnutls-config` is a required data path of mode 0644; the required
+/// list is exactly four paths; any other `etc/` name stays outside the closed list.
+#[test]
+fn gnutls_config_is_a_required_data_path() {
+    let p = CopyPath::parse("etc/gnutls-config").unwrap();
+    assert_eq!(p, CopyPath::GnutlsConfig);
+    assert_eq!(p.mode(), 0o644);
+    assert_eq!(p.dir(), "etc");
+    assert_eq!(p.rel(), "etc/gnutls-config");
+    assert_eq!(
+        CopyPath::REQUIRED,
+        [
+            CopyPath::Openconnect,
+            CopyPath::GnutlsConfig,
+            CopyPath::VpncScript,
+            CopyPath::VpncWrapper,
+        ]
+    );
+    for other in [
+        "etc/cert.pem",
+        "etc/gnutls",
+        "etc/config",
+        "etc/gnutls-config/x",
+    ] {
+        assert_eq!(
+            CopyPath::parse(other),
+            Err(ManifestError::BadPath),
+            "{other}"
+        );
+    }
+    let old = format!("{HF}  bin/openconnect\n{H0}  etc/vpnc-script\n{HA}  etc/vpnc-wrapper\n");
+    assert_eq!(
+        Manifest::parse(old.as_bytes()),
+        Err(ManifestError::MissingRequired)
+    );
 }

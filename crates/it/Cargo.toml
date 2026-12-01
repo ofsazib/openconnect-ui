@@ -7,7 +7,7 @@
 
 [package]
 name = "ocui-it"
-description = "Test-only: the make it ocserv integration test client (IPC v2 to the installed Helper)"
+description = "Test-only: the make it ocserv integration test client (IPC v2 over the installed Helper's XPC Mach service)"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.100"
@@ -22,6 +22,8 @@ name = "it-preflight"
 path = "src/bin/it-preflight.rs"
 
 [dependencies]
+# Task 030.02: the Agent library's HelperEndpoint / Link, the XPC client the Agent itself uses.
+agent = { path = "../agent" }
 ocui-core = { path = "../core" }
 # it-preflight's argv (as the Agent and the Helper parse theirs).
 clap = { version = "4.6.10", features = ["derive"] }
@@ -29,7 +31,7 @@ secrecy = "0.10.3"
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "net", "io-util", "time", "macros", "process", "fs"] }
 
 [dev-dependencies]
-# Test sockets and files in private, randomly named temp directories.
+# Test files in private, randomly named temp directories (tests/preflight_cli.rs).
 tempfile = "3.27.0"
 
 [lints.rust]

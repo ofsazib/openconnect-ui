@@ -13,8 +13,7 @@
 //!
 //! Transport (task 030.01, ADR 0012): each frame travels as an XPC dictionary `{data: <frame>}`
 //! ([`envelope`]) on the Helper's Mach service [`MACH_SERVICE_NAME`], checked per message by
-//! [`link::gate`]; a dev build's Helper also serves the same frames on its Unix socket until
-//! task 030.02.
+//! [`link::gate`]. The Helper has no other transport (task 030.02).
 //!
 //! The protocol logic is sans-IO ([`session`]): the Helper and the Agent drive the same state
 //! machines over either transport.

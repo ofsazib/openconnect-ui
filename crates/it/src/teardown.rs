@@ -243,10 +243,10 @@ mod tests {
         own: &[ProfileId],
         replies: Vec<Reply>,
     ) -> (Result<(), TeardownError>, Vec<&'static str>) {
-        let fake = crate::fake_helper::start(replies);
-        let mut conn = Conn::open(&fake.socket).await.unwrap();
+        let (link, seen) = crate::fake_helper::start(replies);
+        let mut conn = Conn::over(link).await.unwrap();
         let result = teardown(&mut conn, own).await;
-        let seen = fake.seen.lock().unwrap().clone();
+        let seen = seen.lock().unwrap().clone();
         (result, seen)
     }
 
@@ -374,8 +374,8 @@ mod tests {
 
     #[tokio::test]
     async fn the_fake_helper_refuses_provide_otp() {
-        let fake = crate::fake_helper::start(vec![]);
-        let mut conn = Conn::open(&fake.socket).await.unwrap();
+        let (link, seen) = crate::fake_helper::start(vec![]);
+        let mut conn = Conn::over(link).await.unwrap();
         let code = ocui_core::ipc::OtpCode::parse(ocui_core::redact::SecretString::from(
             "123456".to_owned(),
         ))
@@ -385,6 +385,6 @@ mod tests {
             r,
             Err(ItError::Protocol(ocui_core::ipc::IpcError::OutOfOrder))
         );
-        assert_eq!(*fake.seen.lock().unwrap(), ["ProvideOtp"]);
+        assert_eq!(*seen.lock().unwrap(), ["ProvideOtp"]);
     }
 }

@@ -134,10 +134,10 @@ ownership, modes and hashes. Once installed, the root Helper runs openconnect on
   6. A reinstall renames the old copy away and the new one in (two renames); a check in that
      window refuses with `CopyInvalid`.
   7. PKCS#11 config: the bundled `libp11-kit`'s compiled-in config and module paths (`<brew>/etc/pkcs11.conf`, `<brew>/etc/pkcs11/modules`, `<brew>/etc/modules`, `<brew>/Cellar/p11-kit/<v>/lib/pkcs11`, `~/.config/pkcs11/…`) and gnutls' `/etc/gnutls/pkcs11.conf` are overwritten at bundle time with `/System/ocui-none`, so the root openconnect reads no PKCS#11 config and loads no module; proven on the build Mac by T71 (planted modules, `DYLD_PRINT_LIBRARIES`). The copy step's loader-symbol list is closed; a loader API outside it passes.
-  8. gnutls reads its CA file from `<brew>/etc/gnutls/cert.pem` (user-writable; missing without
-     Homebrew gnutls): data, not code; follow-up task (H5).
-  9. gnutls reads `<brew>/etc/gnutls/config` (user-writable priority settings): data, not code;
-     follow-up task (H5).
+  8. Closed by task 031.02: the root openconnect trusts no CA (`--no-system-trust` in every argv,
+     no `--cafile`) and the bundle step overwrites gnutls' `<brew>/etc/gnutls/cert.pem`.
+  9. Closed by task 031.02: openconnect's `GNUTLS_SYSTEM_PRIORITY_FILE` names the copy's
+     `etc/gnutls-config` and the bundle step overwrites gnutls' `<brew>/etc/gnutls/config`.
   10. The Agent's SSO run uses the root-owned copy with 020's file check, no hash check (it runs
       as the user).
   11. An Agent and a Helper from different builds fail to decode `CopyInvalid` /

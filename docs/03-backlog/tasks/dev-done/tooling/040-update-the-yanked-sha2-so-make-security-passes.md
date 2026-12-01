@@ -3,7 +3,7 @@ task: 040
 title: "[Bug] Update the yanked sha2 0.11.2 so make security passes"
 type: Bug
 priority: P1
-status: Ready
+status: Merged to dev
 epic: none — cross-cutting dependency defect
 parent: 
 depends_on: []

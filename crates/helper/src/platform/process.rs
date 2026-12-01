@@ -4,7 +4,9 @@
 //! the environment [`apply_tunnel_env`] sets (exactly `PATH=`[`TUNNEL_PATH`], `STDBUF1=L`, which
 //! makes libc line-buffer openconnect's stdout so the `--printcookie` line arrives at once (task
 //! 008), `LC_ALL=C`, which keeps openconnect's messages in the C locale the parser matches
-//! (task 018), and the Profile's [`ProfileEnv`] variables, which the vpnc-wrapper reads:
+//! (task 018), `GNUTLS_SYSTEM_PRIORITY_FILE=`[`TUNNEL_PRIORITY`]'s copy path, so gnutls reads
+//! its priorities only from the root-owned copy (task 031.02), and the Profile's [`ProfileEnv`]
+//! variables, which the vpnc-wrapper reads:
 //! `OCUI_ROUTING_MODE`, `OCUI_INCLUDE_<n>`, `OCUI_EXTRA_<n>` (task 025), `OCUI_DNS_MODE`,
 //! `OCUI_DNS_<n>`, `OCUI_SEARCH_<n>` (task 026)), working
 //! directory `/`, its own process group, stdin/stdout/stderr
@@ -56,14 +58,23 @@ pub const TUNNEL_STDBUF: (&str, &str) = ("STDBUF1", "L");
 /// the prompt kinds match (task 018).
 pub const TUNNEL_LOCALE: (&str, &str) = ("LC_ALL", "C");
 
+/// openconnect's gnutls system priority file (task 031.02): `GNUTLS_SYSTEM_PRIORITY_FILE` =
+/// the copy's `etc/gnutls-config` ([`ocui_core::openconnect::paths::GNUTLS_CONFIG`]), so gnutls
+/// reads its priorities from the root-owned copy, not from Homebrew's `etc/gnutls/config`.
+pub const TUNNEL_PRIORITY: (&str, &str) = (
+    "GNUTLS_SYSTEM_PRIORITY_FILE",
+    ocui_core::openconnect::paths::GNUTLS_CONFIG,
+);
+
 /// Clears `cmd`'s environment and sets exactly `PATH=`[`TUNNEL_PATH`], [`TUNNEL_STDBUF`],
-/// [`TUNNEL_LOCALE`] (`LC_ALL=C`) and the pairs of `env` (the Profile's routing, task 025, and
+/// [`TUNNEL_LOCALE`] (`LC_ALL=C`), [`TUNNEL_PRIORITY`] (task 031.02) and the pairs of `env` (the Profile's routing, task 025, and
 /// DNS, task 026); the one place openconnect's environment is built.
 pub fn apply_tunnel_env<'c>(cmd: &'c mut Command, env: &ProfileEnv) -> &'c mut Command {
     cmd.env_clear()
         .env("PATH", TUNNEL_PATH)
         .env(TUNNEL_STDBUF.0, TUNNEL_STDBUF.1)
-        .env(TUNNEL_LOCALE.0, TUNNEL_LOCALE.1);
+        .env(TUNNEL_LOCALE.0, TUNNEL_LOCALE.1)
+        .env(TUNNEL_PRIORITY.0, TUNNEL_PRIORITY.1);
     for (name, value) in env.iter() {
         cmd.env(name, value);
     }
@@ -335,6 +346,65 @@ mod tests {
             })
             .unwrap(),
         )
+    }
+
+    /// The priority file pair (task 031.02), written here and not imported from `paths.rs`.
+    const PRIORITY: &str = "GNUTLS_SYSTEM_PRIORITY_FILE=/Library/PrivilegedHelperTools/dev.ofsazib.openconnect-ui/openconnect/etc/gnutls-config";
+
+    /// The child's environment lines, sorted, without the coverage runtime's own variables.
+    async fn env_lines(mut cmd: Command) -> Vec<String> {
+        let out = cmd.output().await.unwrap();
+        let mut lines: Vec<String> = String::from_utf8(out.stdout)
+            .unwrap()
+            .lines()
+            .filter(|l| {
+                !["__LLVM_PROFILE_RT_INIT_ONCE", "LLVM_PROFILE_FILE"]
+                    .contains(&l.split('=').next().unwrap_or(""))
+            })
+            .map(str::to_owned)
+            .collect();
+        lines.sort();
+        lines
+    }
+
+    /// T4 (task 031.02, AC2, §8b shape 3, G2): TLS variables set on the command before
+    /// `apply_tunnel_env` (gnutls' and OpenSSL-style names, and two names defined here) never
+    /// reach the child; its one `GNUTLS_*` variable is the copy's priority file and it has no
+    /// `SSL*` variable.
+    #[tokio::test]
+    async fn tunnel_env_drops_parent_tls_vars() {
+        let mut cmd = Command::new("/usr/bin/env");
+        for (k, v) in [
+            ("GNUTLS_SYSTEM_PRIORITY_FILE", "/tmp/ocui-evil.conf"),
+            ("GNUTLS_SYSTEM_PRIORITY_FAIL_ON_INVALID", "1"),
+            ("GNUTLS_DEBUG_LEVEL", "9"),
+            ("SSL_CERT_FILE", "/tmp/ocui-ca.pem"),
+            ("SSL_CERT_DIR", "/tmp"),
+            ("SSLKEYLOGFILE", "/tmp/ocui-keys"),
+            ("GNUTLS_OCUI_T4", "1"),
+            ("SSL_OCUI_T4", "1"),
+        ] {
+            cmd.env(k, v);
+        }
+        apply_tunnel_env(&mut cmd, &no_routing());
+        let lines = env_lines(cmd).await;
+        assert_eq!(
+            lines,
+            [
+                PRIORITY,
+                "LC_ALL=C",
+                "OCUI_DNS_MODE=server",
+                "OCUI_ROUTING_MODE=server",
+                "PATH=/usr/bin:/bin:/usr/sbin:/sbin",
+                "STDBUF1=L"
+            ]
+        );
+        assert_eq!(lines.iter().filter(|l| l.starts_with("GNUTLS_")).count(), 1);
+        assert!(lines.iter().all(|l| !l.starts_with("SSL")));
+        assert_eq!(
+            TUNNEL_PRIORITY.1,
+            ocui_core::openconnect::paths::GNUTLS_CONFIG
+        );
     }
 
     fn no_routing() -> ProfileEnv {
@@ -626,7 +696,8 @@ mod tests {
     }
 
     /// T93 (task 018, G1b): a locale set on the command before `apply_tunnel_env` does not reach
-    /// the child; it gets exactly `LC_ALL=C`, `PATH` and `STDBUF1=L`.
+    /// the child; it gets exactly `LC_ALL=C`, `PATH`, `STDBUF1=L` and (task 031.02) the copy's
+    /// `GNUTLS_SYSTEM_PRIORITY_FILE`.
     #[tokio::test]
     async fn tunnel_env_pins_c_locale_over_the_parent() {
         let mut cmd = Command::new("/usr/bin/env");
@@ -646,6 +717,7 @@ mod tests {
         assert_eq!(
             lines,
             [
+                PRIORITY,
                 "LC_ALL=C",
                 "OCUI_DNS_MODE=server",
                 "OCUI_ROUTING_MODE=server",
@@ -672,13 +744,14 @@ mod tests {
     }
 
     /// T15 (task 026, AC2, §13 each (routing, dns) combination, G3; task 025's T16): the
-    /// child's environment is exactly the three fixed variables plus the Profile's routing and
+    /// child's environment is exactly the four fixed variables plus the Profile's routing and
     /// DNS `OCUI_*`, for each of the 3 × 3 cases; variables set on the command before
     /// `apply_tunnel_env` (an `OCUI_SCRIPT`, an `OCUI_DNS_0`, an `INTERNAL_IP4_DNS`, a `PATH`)
     /// never reach it.
     #[tokio::test]
     async fn tunnel_env_is_fixed_plus_profile() {
         let fixed = [
+            PRIORITY,
             "LC_ALL=C",
             "PATH=/usr/bin:/bin:/usr/sbin:/sbin",
             "STDBUF1=L",

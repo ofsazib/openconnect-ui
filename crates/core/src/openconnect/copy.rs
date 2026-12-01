@@ -3,14 +3,14 @@
 //! `platform/copy_check.rs` opens and reads, this module decides.
 //!
 //! The copy (under [`super::paths::COPY_DIR`]) holds exactly `bin/openconnect`,
-//! `etc/vpnc-script`, `etc/vpnc-wrapper`, `lib/<name>.dylib` (0 to [`MAX_LIBS`] of them) and
-//! [`MANIFEST_NAME`].
+//! `etc/gnutls-config` (task 031.02), `etc/vpnc-script`, `etc/vpnc-wrapper`, `lib/<name>.dylib`
+//! (0 to [`MAX_LIBS`] of them) and [`MANIFEST_NAME`].
 //!
 //! Manifest format ([`Manifest::parse`], closed): one line per file, `<64 lowercase hex>`, two
 //! spaces, the relative path, `\n` (what `shasum -a 256 -c` reads); lines in strictly ascending
-//! byte order of the path; the three fixed paths each exactly once; no blank line, no CR; UTF-8;
+//! byte order of the path; the four fixed paths each exactly once; no blank line, no CR; UTF-8;
 //! at most [`MAX_MANIFEST_LINES`] lines and [`MAX_MANIFEST`] bytes. A path is one of the closed
-//! list [`CopyPath`]: the three fixed paths, or `lib/` + a [`LibName`]. Every other byte string is
+//! list [`CopyPath`]: the four fixed paths, or `lib/` + a [`LibName`]. Every other byte string is
 //! a [`ManifestError`].
 
 use std::fmt;
@@ -25,15 +25,15 @@ pub const COPY_CHECK_DEADLINE: Duration = Duration::from_secs(5);
 pub const MAX_STALLED_CHECKS: usize = 4;
 /// The manifest's size cap in bytes.
 pub const MAX_MANIFEST: usize = 64 * 1024;
-/// The manifest's line cap.
-pub const MAX_MANIFEST_LINES: usize = 256;
+/// The manifest's line cap: [`MAX_LIBS`] plus the four fixed paths.
+pub const MAX_MANIFEST_LINES: usize = 257;
 /// The size cap of one copied file in bytes.
 pub const MAX_COPY_FILE: u64 = 64 * 1024 * 1024;
 /// The longest [`LibName`] in bytes.
 pub const MAX_LIB_NAME: usize = 128;
-/// The most `lib/` entries a manifest can list: [`MAX_MANIFEST_LINES`] minus the three fixed
-/// paths.
-pub const MAX_LIBS: usize = MAX_MANIFEST_LINES - 3;
+/// The most `lib/` entries a manifest can list: [`MAX_MANIFEST_LINES`] minus the four fixed
+/// paths ([`CopyPath::REQUIRED`]).
+pub const MAX_LIBS: usize = MAX_MANIFEST_LINES - CopyPath::REQUIRED.len();
 /// The manifest's file name in the copy root.
 pub const MANIFEST_NAME: &str = "manifest.sha256";
 /// The copy root's entries (closed list), sorted.
@@ -42,7 +42,7 @@ pub const ROOT_ENTRIES: [&str; 4] = ["bin", "etc", "lib", MANIFEST_NAME];
 pub const DIR_MODE: u32 = 0o755;
 /// The mode of `bin/` and `etc/` files.
 pub const EXEC_MODE: u32 = 0o755;
-/// The mode of `lib/` files and of the manifest.
+/// The mode of `lib/` files, `etc/gnutls-config` and the manifest.
 pub const DATA_MODE: u32 = 0o644;
 
 /// Why a manifest was refused (closed list).
@@ -82,7 +82,7 @@ pub enum ManifestError {
     /// A path listed twice.
     #[error("manifest path listed twice")]
     Duplicate,
-    /// `bin/openconnect`, `etc/vpnc-script` or `etc/vpnc-wrapper` not listed.
+    /// `bin/openconnect`, `etc/gnutls-config`, `etc/vpnc-script` or `etc/vpnc-wrapper` not listed.
     #[error("manifest misses a required path")]
     MissingRequired,
 }
@@ -122,6 +122,9 @@ impl LibName {
 pub enum CopyPath {
     /// `bin/openconnect`.
     Openconnect,
+    /// `etc/gnutls-config` (task 031.02): the gnutls system priority file openconnect's
+    /// `GNUTLS_SYSTEM_PRIORITY_FILE` names.
+    GnutlsConfig,
     /// `etc/vpnc-script`.
     VpncScript,
     /// `etc/vpnc-wrapper` (task 025).
@@ -131,8 +134,13 @@ pub enum CopyPath {
 }
 
 impl CopyPath {
-    /// The three paths every copy holds.
-    pub const REQUIRED: [Self; 3] = [Self::Openconnect, Self::VpncScript, Self::VpncWrapper];
+    /// The four paths every copy holds, sorted.
+    pub const REQUIRED: [Self; 4] = [
+        Self::Openconnect,
+        Self::GnutlsConfig,
+        Self::VpncScript,
+        Self::VpncWrapper,
+    ];
 
     /// Parses a relative path by the closed list.
     ///
@@ -142,6 +150,7 @@ impl CopyPath {
     pub fn parse(s: &str) -> Result<Self, ManifestError> {
         match s {
             "bin/openconnect" => Ok(Self::Openconnect),
+            "etc/gnutls-config" => Ok(Self::GnutlsConfig),
             "etc/vpnc-script" => Ok(Self::VpncScript),
             "etc/vpnc-wrapper" => Ok(Self::VpncWrapper),
             _ => match s.strip_prefix("lib/") {
@@ -156,7 +165,7 @@ impl CopyPath {
     pub const fn dir(&self) -> &'static str {
         match self {
             Self::Openconnect => "bin",
-            Self::VpncScript | Self::VpncWrapper => "etc",
+            Self::GnutlsConfig | Self::VpncScript | Self::VpncWrapper => "etc",
             Self::Lib(_) => "lib",
         }
     }
@@ -166,6 +175,7 @@ impl CopyPath {
     pub fn name(&self) -> &str {
         match self {
             Self::Openconnect => "openconnect",
+            Self::GnutlsConfig => "gnutls-config",
             Self::VpncScript => "vpnc-script",
             Self::VpncWrapper => "vpnc-wrapper",
             Self::Lib(n) => n.as_str(),
@@ -178,13 +188,13 @@ impl CopyPath {
         format!("{}/{}", self.dir(), self.name())
     }
 
-    /// The exact mode the file must have: [`EXEC_MODE`] in `bin/` and `etc/`, [`DATA_MODE`] in
-    /// `lib/`.
+    /// The exact mode the file must have: [`EXEC_MODE`] for `bin/openconnect` and the two
+    /// `etc/` scripts, [`DATA_MODE`] for `etc/gnutls-config` and `lib/`.
     #[must_use]
     pub const fn mode(&self) -> u32 {
         match self {
             Self::Openconnect | Self::VpncScript | Self::VpncWrapper => EXEC_MODE,
-            Self::Lib(_) => DATA_MODE,
+            Self::GnutlsConfig | Self::Lib(_) => DATA_MODE,
         }
     }
 }

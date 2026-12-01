@@ -11,10 +11,11 @@
 #   <prefix>/Library/PrivilegedHelperTools/<id>/openconnect/  the openconnect copy and its manifest.sha256
 #                                                             (task 031), written by the installed Helper's
 #                                                             `--install-openconnect` (root:wheel; dirs and
-#                                                             bin/ etc/ files 0755, dylibs and manifest 0644)
+#                                                             bin/ and etc/ scripts 0755, etc/gnutls-config,
+#                                                             dylibs and manifest 0644)
 #   <prefix>/Library/LaunchDaemons/<id>.helper.plist          the job, root:wheel 0644
 #   <prefix>/Library/Logs/<id>/helper.log                     the job's stdout and stderr (dir 0755)
-#   <prefix>/var/run/<id>/                                    the socket directory (the Helper makes it)
+#   <prefix>/var/run/<id>/                                    a 030-era socket directory: install and uninstall remove it (remove_sock_dir's closed list; task 030.02)
 #   <prefix>/Library/Application Support/<id>/killswitch.toml the kill switch's state file (task 032; the Helper writes it, dir 0700)
 # Legacy (before task 031), removed by install and uninstall when they are files or symlinks:
 #   <prefix>/Library/PrivilegedHelperTools/<id>.openconnect, <id>.vpnc-script, <id>.vpnc-wrapper
@@ -351,6 +352,11 @@ do_install() {
 	own_root_wheel "$LOG_DIR"
 
 	unload
+	# Task 030.02: the Helper has no socket; a 030-era install left /var/run/<id>/ (its old
+	# Helper is booted out above). A shape remove_sock_dir leaves is reported and install goes on:
+	# LEFT is reset, so a left socket directory does not fail the pre-031 copy check below.
+	remove_sock_dir
+	LEFT=0
 
 	clear_tmp "$BIN.new"
 	run cp "$HELPER_BIN" "$BIN.new"
@@ -408,8 +414,10 @@ remove_file() {
 	fi
 }
 
-# SOCK_DIR: a symlink is unlinked; a directory holding at most helper.sock (a socket, file or
-# symlink) loses that entry and is removed; anything else is left in place.
+# SOCK_DIR (a 030-era socket directory; install and uninstall): a symlink is unlinked; a
+# directory holding at most helper.sock (a socket, file or symlink) loses that entry and is
+# removed; anything else is left in place with a "left in place:" line (uninstall then exits 1,
+# install goes on).
 remove_sock_dir() {
 	local d=$SOCK_DIR sock=$SOCK_DIR/helper.sock entry
 	local -a entries

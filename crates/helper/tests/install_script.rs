@@ -8,8 +8,8 @@
 //! `$STUB_EUID` when set (0 = "running as root"), else runs `/usr/bin/id`.
 //!
 //! Each `Env` plants a bundled openconnect tree at `<tmp>/bundle` (`bin/openconnect` printing
-//! `OpenConnect version v9.21`, `etc/vpnc-script`, `etc/vpnc-wrapper` = packaging/vpnc-wrapper.sh,
-//! `lib/liba.1.dylib`) for `--openconnect-dir` (task 031); the real debug Helper installs the
+//! `OpenConnect version v9.21`, `etc/gnutls-config` = packaging/gnutls-config (task 031.02),
+//! `etc/vpnc-script`, `etc/vpnc-wrapper` = packaging/vpnc-wrapper.sh, `lib/liba.1.dylib`) for `--openconnect-dir` (task 031); the real debug Helper installs the
 //! copy under the prefix with `--test-install-root`.
 
 #![allow(
@@ -22,7 +22,6 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::os::unix::fs::{FileTypeExt, PermissionsExt, symlink};
-use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
@@ -116,6 +115,16 @@ impl Env {
             &bundle.join("etc/vpnc-wrapper"),
             &fs::read(repo().join("packaging/vpnc-wrapper.sh")).unwrap(),
         );
+        fs::write(
+            bundle.join("etc/gnutls-config"),
+            fs::read(repo().join("packaging/gnutls-config")).unwrap(),
+        )
+        .unwrap();
+        fs::set_permissions(
+            bundle.join("etc/gnutls-config"),
+            fs::Permissions::from_mode(0o644),
+        )
+        .unwrap();
         fs::write(bundle.join("lib/liba.1.dylib"), b"liba").unwrap();
         fs::set_permissions(
             bundle.join("lib/liba.1.dylib"),
@@ -322,6 +331,8 @@ fn walk(root: &Path, dir: &Path, tree: &mut Tree) {
             walk(root, &path, tree);
         } else if ft.is_socket() {
             tree.insert(rel, ('s', mode, Vec::new()));
+        } else if ft.is_fifo() {
+            tree.insert(rel, ('p', mode, Vec::new()));
         } else {
             let bytes = fs::read(&path).unwrap();
             let bytes = String::from_utf8(bytes.clone())
@@ -363,7 +374,7 @@ fn bootstrap_call(env: &Env) -> String {
 }
 
 /// The installed tree: the three parents, the log dir, the binary, the openconnect and
-/// vpnc-script copies, the vpnc-wrapper (task 025) and the plist, nothing else (the planted fake Homebrew under `opt/` aside).
+/// vpnc-script copies, the vpnc-wrapper (task 025), the priority file (task 031.02) and the plist, nothing else (the planted fake Homebrew under `opt/` aside).
 fn assert_installed_tree(env: &Env) {
     let tree = env.snapshot();
     let keys: Vec<(&str, char, u32)> = tree
@@ -374,11 +385,12 @@ fn assert_installed_tree(env: &Env) {
     let bin = format!("Library/PrivilegedHelperTools/{ID}.helper");
     let root = format!("Library/PrivilegedHelperTools/{ID}");
     let c = |rel: &str| format!("{root}/openconnect{rel}");
-    let (copy, cbin, coc, cetc, cscript, cwrapper, clib, cliba, cman) = (
+    let (copy, cbin, coc, cetc, cconf, cscript, cwrapper, clib, cliba, cman) = (
         c(""),
         c("/bin"),
         c("/bin/openconnect"),
         c("/etc"),
+        c("/etc/gnutls-config"),
         c("/etc/vpnc-script"),
         c("/etc/vpnc-wrapper"),
         c("/lib"),
@@ -400,6 +412,7 @@ fn assert_installed_tree(env: &Env) {
         (cbin.as_str(), 'd', 0o755),
         (coc.as_str(), 'f', 0o755),
         (cetc.as_str(), 'd', 0o755),
+        (cconf.as_str(), 'f', 0o644),
         (cscript.as_str(), 'f', 0o755),
         (cwrapper.as_str(), 'f', 0o755),
         (clib.as_str(), 'd', 0o755),
@@ -415,6 +428,7 @@ fn assert_installed_tree(env: &Env) {
     );
     for rel in [
         "bin/openconnect",
+        "etc/gnutls-config",
         "etc/vpnc-script",
         "etc/vpnc-wrapper",
         "lib/liba.1.dylib",
@@ -426,7 +440,7 @@ fn assert_installed_tree(env: &Env) {
         );
     }
     let manifest = fs::read_to_string(env.copy().join("manifest.sha256")).unwrap();
-    assert_eq!(manifest.lines().count(), 4, "{manifest}");
+    assert_eq!(manifest.lines().count(), 5, "{manifest}");
 }
 
 fn assert_plist(env: &Env, uid: &str) {
@@ -617,13 +631,348 @@ fn plant_siblings(env: &Env) {
     fs::write(env.path(&format!("Library/Logs/{ID}/helper.log")), b"log").unwrap();
 }
 
-/// Binds a socket in a short temp dir (the prefix path is too long for `sun_path`) and moves it
-/// to `dest`.
+/// A stale socket file at `dest` (`ocui_test_support::plant_socket_file`: this crate refuses
+/// Unix-socket binding APIs, task 030.02).
 fn plant_socket(dest: &Path) {
-    let short = tempfile::tempdir_in("/tmp").unwrap();
-    let path = short.path().join("s");
-    drop(UnixListener::bind(&path).unwrap());
-    fs::rename(&path, dest).unwrap();
+    ocui_test_support::plant_socket_file(dest);
+}
+
+/// A 030-era socket directory: `var/run/<id>/` (0755) holding `helper.sock` of `kind`
+/// (`socket`, `file`, `symlink` to an outside file whose bytes the test checks, or `none`).
+fn plant_030_dir(env: &Env, kind: &str) -> Option<PathBuf> {
+    fs::create_dir_all(env.sock_dir()).unwrap();
+    fs::set_permissions(env.sock_dir(), fs::Permissions::from_mode(0o755)).unwrap();
+    let sock = env.sock_dir().join("helper.sock");
+    match kind {
+        "socket" => plant_socket(&sock),
+        "file" => fs::write(&sock, b"old").unwrap(),
+        "symlink" => {
+            let outside = env.tmp.path().join("outside-target");
+            fs::write(&outside, b"keep").unwrap();
+            symlink(&outside, &sock).unwrap();
+            return Some(outside);
+        }
+        _ => {}
+    }
+    None
+}
+
+/// T4a, T4b (task 030.02, AC 4, §8): install over a 030-era install removes `/var/run/<id>/`
+/// for each shape the rule removes (a stale socket, a file, a symlink, nothing inside); the
+/// installed tree is exactly the usual one; a symlink's target is untouched. T6a (§8b): the old
+/// socket path then gives `NotFound` (ENOENT), not `ConnectionRefused` (a stale socket).
+#[test]
+fn install_over_030_era_install_removes_socket_dir() {
+    for kind in ["socket", "file", "symlink", "none"] {
+        let env = Env::new();
+        assert_exit(&env.install(As::User), 0);
+        let outside = plant_030_dir(&env, kind);
+        // The prefix path is too long for `sun_path`: connect through a short link in /tmp to
+        // the socket directory (followed as a path component).
+        let short = tempfile::tempdir_in("/tmp").unwrap();
+        symlink(env.sock_dir(), short.path().join("d")).unwrap();
+        let sock = short.path().join("d/helper.sock");
+        if kind == "socket" {
+            let before = std::os::unix::net::UnixStream::connect(&sock).unwrap_err();
+            assert_eq!(before.kind(), std::io::ErrorKind::ConnectionRefused);
+        }
+        let out = env.install(As::User);
+        assert_exit(&out, 0);
+        assert!(
+            !stderr(&out).contains("left in place"),
+            "{kind}: {}",
+            stderr(&out)
+        );
+        assert!(
+            fs::symlink_metadata(env.sock_dir()).is_err(),
+            "{kind}: dir left"
+        );
+        // `var/run` stands in for the system's own /var/run (planted by this test): it is left
+        // empty, and removing it (fails when not empty) leaves the usual installed tree.
+        fs::remove_dir(env.path("var/run")).unwrap();
+        fs::remove_dir(env.path("var")).unwrap();
+        assert_installed_tree(&env);
+        let after = std::os::unix::net::UnixStream::connect(&sock).unwrap_err();
+        assert_eq!(after.kind(), std::io::ErrorKind::NotFound, "{kind}");
+        if let Some(target) = outside {
+            assert_eq!(fs::read(target).unwrap(), b"keep", "{kind}");
+        }
+    }
+}
+
+/// T4d (task 030.02, §8 upgrade with the old Helper running): a dry-run install over a loaded
+/// job and a 030-era directory prints the bootout, then the removal, then the first copy; it
+/// changes nothing.
+#[test]
+fn install_dry_run_boots_out_before_removing_the_socket_dir() {
+    let env = Env::new();
+    assert_exit(&env.install(As::User), 0);
+    plant_030_dir(&env, "socket");
+    let before = env.snapshot();
+    let mut args = env.install_args();
+    args.push("--dry-run".into());
+    let args_ref: Vec<&str> = args.iter().map(String::as_str).collect();
+    let out = env.run(&args_ref, As::User, &[]);
+    assert_exit(&out, 0);
+    assert_eq!(env.snapshot(), before);
+    let text = stdout(&out);
+    let at = |needle: &str| {
+        text.lines()
+            .position(|l| l.starts_with(needle))
+            .unwrap_or_else(|| panic!("{needle}: {text}"))
+    };
+    let bootout = at(&format!("+ launchctl bootout system/{}", label()));
+    let rm = at(&format!(
+        "+ rm -f {}",
+        env.sock_dir().join("helper.sock").display()
+    ));
+    let rmdir = at(&format!("+ rmdir {}", env.sock_dir().display()));
+    let cp = at("+ cp ");
+    assert!(bootout < rm && rm < rmdir && rmdir < cp, "{text}");
+}
+
+/// T4e (task 030.02, §8 directory already gone): install and uninstall with no socket directory
+/// both exit 0 and report nothing left.
+#[test]
+fn install_and_uninstall_without_a_socket_dir() {
+    let env = Env::new();
+    let out = env.install(As::User);
+    assert_exit(&out, 0);
+    assert!(!stderr(&out).contains("left in place"), "{}", stderr(&out));
+    let out = env.uninstall();
+    assert_exit(&out, 0);
+    assert!(!stderr(&out).contains("left in place"), "{}", stderr(&out));
+    assert!(fs::symlink_metadata(env.sock_dir()).is_err());
+}
+
+/// What G2's `remove_sock_dir` does with one shape at `var/run/<id>`.
+#[derive(Clone, Copy, Debug)]
+enum SockDirWant {
+    /// The path is gone afterwards; no `left in place` line.
+    Removed,
+    /// Left unchanged, with `left in place: … <reason>` on stderr.
+    Left(&'static str),
+}
+
+/// An outside directory holding `keep` (the target of a planted symlink).
+fn outside_dir(env: &Env) -> PathBuf {
+    let outside = env.tmp.path().join("outside");
+    fs::create_dir_all(&outside).unwrap();
+    fs::write(outside.join("keep"), b"keep").unwrap();
+    outside
+}
+
+fn mkfifo(path: &Path) {
+    let out = Command::new("/usr/bin/mkfifo").arg(path).output().unwrap();
+    assert!(out.status.success(), "{}", stderr(&out));
+}
+
+/// The socket directory (0755) with `helper.sock` absent.
+fn sock_dir_only(env: &Env) -> PathBuf {
+    fs::create_dir_all(env.sock_dir()).unwrap();
+    fs::set_permissions(env.sock_dir(), fs::Permissions::from_mode(0o755)).unwrap();
+    env.sock_dir().join("helper.sock")
+}
+
+/// One G2 row: name, how to plant it, what install and uninstall do with it.
+type SockDirShape = (&'static str, fn(&Env), SockDirWant);
+
+/// G2's closed list (task 030.02 F1): one row per shape, each `(name, plant, want)`. The
+/// unknown-construct row is a test-defined entry name (`zz-test-defined-entry`).
+const SOCK_DIR_SHAPES: &[SockDirShape] = &[
+    (
+        "absent",
+        |env| fs::create_dir_all(env.path("var/run")).unwrap(),
+        SockDirWant::Removed,
+    ),
+    (
+        "empty dir",
+        |env| {
+            sock_dir_only(env);
+        },
+        SockDirWant::Removed,
+    ),
+    (
+        "helper.sock socket",
+        |env| plant_socket(&sock_dir_only(env)),
+        SockDirWant::Removed,
+    ),
+    (
+        "helper.sock file",
+        |env| fs::write(sock_dir_only(env), b"old").unwrap(),
+        SockDirWant::Removed,
+    ),
+    (
+        "helper.sock symlink to an outside file",
+        |env| symlink(outside_dir(env).join("keep"), sock_dir_only(env)).unwrap(),
+        SockDirWant::Removed,
+    ),
+    (
+        "helper.sock symlink to an outside dir",
+        |env| symlink(outside_dir(env), sock_dir_only(env)).unwrap(),
+        SockDirWant::Removed,
+    ),
+    (
+        "helper.sock dangling symlink",
+        |env| symlink(env.tmp.path().join("missing"), sock_dir_only(env)).unwrap(),
+        SockDirWant::Removed,
+    ),
+    (
+        "path a symlink to an outside dir",
+        |env| {
+            fs::create_dir_all(env.path("var/run")).unwrap();
+            symlink(outside_dir(env), env.sock_dir()).unwrap();
+        },
+        SockDirWant::Removed,
+    ),
+    (
+        "path a dangling symlink",
+        |env| {
+            fs::create_dir_all(env.path("var/run")).unwrap();
+            symlink(env.tmp.path().join("missing"), env.sock_dir()).unwrap();
+        },
+        SockDirWant::Removed,
+    ),
+    (
+        "path a regular file",
+        |env| {
+            fs::create_dir_all(env.path("var/run")).unwrap();
+            fs::write(env.sock_dir(), b"keep").unwrap();
+        },
+        SockDirWant::Left("is not a directory"),
+    ),
+    (
+        "path a FIFO",
+        |env| {
+            fs::create_dir_all(env.path("var/run")).unwrap();
+            mkfifo(&env.sock_dir());
+        },
+        SockDirWant::Left("is not a directory"),
+    ),
+    (
+        "helper.sock a directory",
+        |env| {
+            let sock = sock_dir_only(env);
+            fs::create_dir(&sock).unwrap();
+            fs::write(sock.join("keep"), b"keep").unwrap();
+        },
+        SockDirWant::Left("is not a socket or file"),
+    ),
+    (
+        "helper.sock a FIFO",
+        |env| mkfifo(&sock_dir_only(env)),
+        SockDirWant::Left("is not a socket or file"),
+    ),
+    (
+        "only a dotfile",
+        |env| fs::write(sock_dir_only(env).with_file_name(".hidden"), b"keep").unwrap(),
+        SockDirWant::Left("holds more than helper.sock"),
+    ),
+    (
+        "helper.sock and a dotfile",
+        |env| {
+            let sock = sock_dir_only(env);
+            plant_socket(&sock);
+            fs::write(sock.with_file_name(".x"), b"keep").unwrap();
+        },
+        SockDirWant::Left("holds more than helper.sock"),
+    ),
+    (
+        "helper.sock and a test-defined entry",
+        |env| {
+            let sock = sock_dir_only(env);
+            fs::write(&sock, b"old").unwrap();
+            fs::write(sock.with_file_name("zz-test-defined-entry"), b"keep").unwrap();
+        },
+        SockDirWant::Left("holds more than helper.sock"),
+    ),
+    (
+        "an entry named with a newline",
+        |env| fs::write(sock_dir_only(env).with_file_name("a\nb"), b"keep").unwrap(),
+        SockDirWant::Left("holds more than helper.sock"),
+    ),
+    (
+        "a subdirectory",
+        |env| fs::create_dir(sock_dir_only(env).with_file_name("sub")).unwrap(),
+        SockDirWant::Left("holds more than helper.sock"),
+    ),
+];
+
+/// T4h (task 030.02, G2, review r1 F1): every row of [`SOCK_DIR_SHAPES`] over an installed
+/// Helper, for install and for uninstall. A removed shape: exit 0, no `left in place`, the path
+/// gone. A left shape: `left in place: <path> <reason>`, `var/run` unchanged; install exits 0
+/// and installs the Helper, uninstall exits 1 and still removes it. Either way an outside
+/// symlink target is unchanged.
+#[test]
+fn socket_dir_shapes_on_install_and_uninstall() {
+    // The 36 (row, op) runs, each in its own `Env`, on 4 worker threads: one by one they take
+    // over a minute, all at once they starve this file's timing tests (the 5 s `--version` limit).
+    let runs: Vec<_> = SOCK_DIR_SHAPES
+        .iter()
+        .flat_map(|&(name, plant, want)| {
+            ["install", "uninstall"].map(move |op| (name, plant, want, op))
+        })
+        .collect();
+    assert_eq!(runs.len(), 36);
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    std::thread::scope(|scope| {
+        for _ in 0..4 {
+            scope.spawn(|| {
+                while let Some(&(name, plant, want, op)) =
+                    runs.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
+                {
+                    check_sock_dir_shape(name, plant, want, op);
+                }
+            });
+        }
+    });
+}
+
+/// One row of [`socket_dir_shapes_on_install_and_uninstall`].
+fn check_sock_dir_shape(name: &str, plant: fn(&Env), want: SockDirWant, op: &str) {
+    let env = Env::new();
+    assert_exit(&env.install(As::User), 0);
+    plant(&env);
+    let run_before = snapshot(&env.path("var/run"));
+    let outside = env.tmp.path().join("outside");
+    let outside_before = outside.exists().then(|| snapshot(&outside));
+    let out = if op == "install" {
+        env.install(As::User)
+    } else {
+        env.uninstall()
+    };
+    let err = stderr(&out);
+    match want {
+        SockDirWant::Removed => {
+            assert_exit(&out, 0);
+            assert!(!err.contains("left in place"), "{name} {op}: {err}");
+            assert!(
+                fs::symlink_metadata(env.sock_dir()).is_err(),
+                "{name} {op}: path left"
+            );
+        }
+        SockDirWant::Left(reason) => {
+            assert_exit(&out, i32::from(op == "uninstall"));
+            let line = format!(
+                "helper-install: left in place: {}",
+                env.sock_dir().display()
+            );
+            assert!(
+                err.lines()
+                    .any(|l| l.starts_with(&line) && l.ends_with(reason)),
+                "{name} {op}: {err}"
+            );
+            assert_eq!(snapshot(&env.path("var/run")), run_before, "{name} {op}");
+        }
+    }
+    assert_eq!(
+        env.bin().exists() && env.plist().exists(),
+        op == "install",
+        "{name} {op}: Helper installed?"
+    );
+    if let Some(before) = outside_before {
+        assert_eq!(snapshot(&outside), before, "{name} {op}: outside changed");
+    }
 }
 
 #[test]
@@ -641,6 +990,7 @@ fn uninstall_removes_exactly_its_paths() {
         format!("Library/PrivilegedHelperTools/{ID}/openconnect/bin"),
         format!("Library/PrivilegedHelperTools/{ID}/openconnect/bin/openconnect"),
         format!("Library/PrivilegedHelperTools/{ID}/openconnect/etc"),
+        format!("Library/PrivilegedHelperTools/{ID}/openconnect/etc/gnutls-config"),
         format!("Library/PrivilegedHelperTools/{ID}/openconnect/etc/vpnc-script"),
         format!("Library/PrivilegedHelperTools/{ID}/openconnect/etc/vpnc-wrapper"),
         format!("Library/PrivilegedHelperTools/{ID}/openconnect/lib"),
@@ -677,24 +1027,6 @@ fn uninstall_with_nothing_installed_exits_0() {
 }
 
 #[test]
-fn uninstall_leaves_a_socket_dir_with_other_content() {
-    let env = Env::new();
-    assert_exit(&env.install(As::User), 0);
-    fs::create_dir_all(env.sock_dir()).unwrap();
-    fs::write(env.sock_dir().join("other"), b"keep").unwrap();
-    let out = env.uninstall();
-    assert_exit(&out, 1);
-    assert!(
-        stderr(&out).contains("holds more than helper.sock"),
-        "{}",
-        stderr(&out)
-    );
-    assert_eq!(fs::read(env.sock_dir().join("other")).unwrap(), b"keep");
-    assert!(!env.bin().exists());
-    assert!(!env.plist().exists());
-}
-
-#[test]
 fn uninstall_unlinks_a_symlink_at_bin_and_keeps_its_target() {
     let env = Env::new();
     assert_exit(&env.install(As::User), 0);
@@ -724,19 +1056,6 @@ fn uninstall_refuses_a_directory_at_bin() {
     assert!(stderr(&out).contains("is not a file"), "{}", stderr(&out));
     assert_eq!(fs::read(env.bin().join("keep")).unwrap(), b"keep");
     assert!(!env.plist().exists(), "the other paths are still removed");
-}
-
-#[test]
-fn uninstall_unlinks_symlinked_socket_dir() {
-    let env = Env::new();
-    let outside = env.tmp.path().join("outside");
-    fs::create_dir(&outside).unwrap();
-    fs::write(outside.join("keep"), b"keep").unwrap();
-    fs::create_dir_all(env.path("var/run")).unwrap();
-    symlink(&outside, env.sock_dir()).unwrap();
-    assert_exit(&env.uninstall(), 0);
-    assert!(fs::symlink_metadata(env.sock_dir()).is_err());
-    assert_eq!(fs::read(outside.join("keep")).unwrap(), b"keep");
 }
 
 #[test]
