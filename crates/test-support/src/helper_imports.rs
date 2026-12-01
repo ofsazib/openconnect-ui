@@ -22,9 +22,9 @@
 //! needs a kernel-entry instruction, refused in `__TEXT,__text` and `__TEXT,__stubs` (the
 //! disassembled [`CODE_SECTIONS`]); code in a `__TEXT` section off the list or in a segment off
 //! the list is refused by the section and segment lists. Not checked (task 030.02 Known limit
-//! 11): code assembled into a listed `__TEXT` data section (`__const`, `__cstring`,
-//! `__gcc_except_tab`, `__eh_frame`, `__unwind_info`) by `global_asm!` (needs `unsafe` to call),
-//! instruction bytes held as data and run (a constant jumped to, or memory made executable at run
+//! 11): code placed in a listed `__TEXT` data section (`__const`, `__cstring`,
+//! `__gcc_except_tab`, `__eh_frame`, `__unwind_info`) by `global_asm!`, an `asm!` section
+//! directive or a naked function's `#[link_section]` (each needs `unsafe`), instruction bytes held as data and run (a constant jumped to, or memory made executable at run
 //! time; both need `unsafe`), an `x86_64` instruction hidden from `otool`'s linear disassembly by
 //! overlapping bytes, a run-time `dlsym` lookup, programs the Helper spawns and sockets inside the
 //! linked system libraries.
@@ -360,8 +360,9 @@ pub const COVERAGE_SEGMENTS: &[&str] = &["__LLVM_COV"];
 pub const EXECUTABLE_SEGMENT: &str = "__TEXT";
 
 /// The sections the `__TEXT` segment may hold: a `__TEXT` section off the list (code placed with
-/// `#[link_section]`, for one) is refused. Only [`CODE_SECTIONS`] are disassembled: code
-/// assembled into one of the others by `global_asm!` is not checked (task 030.02 Known limit 11).
+/// `#[link_section]`, for one) is refused. Only [`CODE_SECTIONS`] are disassembled: code placed
+/// in one of the others by `global_asm!`, an `asm!` section directive or a naked function's
+/// `#[link_section]` (each needs `unsafe`) is not checked (task 030.02 Known limit 11).
 pub const TEXT_SECTIONS: &[&str] = &[
     "__const",
     "__cstring",

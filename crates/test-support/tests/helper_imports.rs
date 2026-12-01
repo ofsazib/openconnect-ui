@@ -259,47 +259,130 @@ fn kernel_entry_siblings_are_refused() {
     }
 }
 
-/// G5 stated limit (review r4 finding 1, Known limit 11): the raw-syscall listener (`socket`,
-/// `bind`, `listen` by `svc #0x80` / `syscall`) assembled by `global_asm!` into each listed
-/// `__TEXT` data section that links (`__const`, `__cstring`, `__gcc_except_tab`) and called from
-/// `main` passes G5 (exit 0, the `ok` line), since those sections are on `TEXT_SECTIONS` and
-/// only `CODE_SECTIONS` are disassembled. A stricter check turns this row red: a deliberate
-/// change, made with Known limit 11.
+/// The bytes of `(__TEXT,section)` in `file` (`otool -s`: `arm64` prints 32-bit little-endian
+/// words, `x86_64` single bytes) and the address of the first one.
+fn section_bytes(file: &Path, section: &str) -> (u64, Vec<u8>) {
+    let out = Command::new("/usr/bin/otool")
+        .args(["-s", "__TEXT", section])
+        .arg(file)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{section}");
+    let text = text_of(&out.stdout);
+    let mut lines = text.lines();
+    assert_eq!(lines.next(), Some(format!("{}:", file.display()).as_str()));
+    assert_eq!(
+        lines.next(),
+        Some(format!("Contents of (__TEXT,{section}) section").as_str())
+    );
+    let mut start = None;
+    let mut bytes = Vec::new();
+    for line in lines {
+        let (addr, dump) = line.split_once('\t').unwrap();
+        let addr = u64::from_str_radix(addr, 16).unwrap();
+        let base = *start.get_or_insert(addr);
+        assert_eq!(addr, base + bytes.len() as u64, "{section}: gap at {line}");
+        for token in dump.split_whitespace() {
+            match token.len() {
+                8 => bytes.extend(u32::from_str_radix(token, 16).unwrap().to_le_bytes()),
+                2 => bytes.push(u8::from_str_radix(token, 16).unwrap()),
+                _ => panic!("{section}: unparsed otool -s token {token:?}"),
+            }
+        }
+    }
+    (start.unwrap(), bytes)
+}
+
+/// How many kernel-entry instructions `code` holds: `arm64` `svc` words (any immediate) at
+/// 4-byte steps; `x86_64` `syscall` (`0f 05`) at any offset.
+fn kernel_entries(arch: &str, code: &[u8]) -> usize {
+    match arch {
+        "arm64" => code
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .filter(|w| u32::from_le_bytes(**w) & 0xffe0_001f == 0xd400_0001)
+            .count(),
+        "x86_64" => code.windows(2).filter(|w| *w == [0x0f, 0x05]).count(),
+        _ => panic!("architecture {arch} outside the list"),
+    }
+}
+
+/// The listener's length in bytes: `arm64` 7 instructions (`mov`, `svc` three times, `ret`);
+/// `x86_64` three times `xor eax, eax` (2), `mov al, n` (2), `bts eax, 25` (4), `syscall` (2),
+/// then `ret` (1).
+fn listener_len(arch: &str) -> usize {
+    match arch {
+        "arm64" => 28,
+        "x86_64" => 31,
+        _ => panic!("architecture {arch} outside the list"),
+    }
+}
+
+/// G5 stated limit (review r4 finding 1, review r5 findings 1 and 2, Known limit 11): the
+/// raw-syscall listener (`socket`, `bind`, `listen`: three kernel-entry instructions) placed in a
+/// listed `__TEXT` data section and called from `main` passes G5 (exit 0, the `ok` line), since
+/// those sections are on `TEXT_SECTIONS` and only `CODE_SECTIONS` are disassembled. Rows: by
+/// `global_asm!` into `__const`, `__cstring` and `__gcc_except_tab` (`data_section_asm`); by an
+/// `asm!` `.pushsection` directive into `__const` (`asm_section`); by a naked function's
+/// `#[link_section]` into `__const` (`naked_section`). Each row is checked to be real in both
+/// slices: the symbol sits in its section (`nm -m`) and the section's bytes at the symbol hold
+/// the three kernel-entry instructions (`otool -s`). A stricter check turns this row red: a
+/// deliberate change, made with Known limit 11.
 #[test]
-fn global_asm_in_a_listed_text_data_section_passes_stated_limit() {
+fn code_in_a_listed_text_data_section_passes_stated_limit() {
     let target = build_fixture();
     let dir = tempfile::tempdir().unwrap();
+    // (fixture binary, section, symbol)
     let rows = [
-        ("__const", "_g5_const"),
-        ("__cstring", "_g5_cstring"),
-        ("__gcc_except_tab", "_g5_except"),
+        ("data_section_asm", "__const", "_g5_const"),
+        ("data_section_asm", "__cstring", "_g5_cstring"),
+        ("data_section_asm", "__gcc_except_tab", "_g5_except"),
+        ("asm_section", "__const", "_g5_asm"),
+        ("naked_section", "__const", "_g5_naked"),
     ];
-    // The shape is real: each listener symbol sits in its data section in both slices.
-    for (triple, _) in TRIPLES {
-        let file = slice(&target, triple, "data_section_asm");
-        let nm = Command::new("/usr/bin/nm")
-            .arg("-m")
-            .arg(&file)
-            .output()
-            .unwrap();
-        assert!(nm.status.success(), "{triple}");
-        let nm = text_of(&nm.stdout);
-        for (section, symbol) in rows {
-            let want = format!("(__TEXT,{section}) external {symbol}");
-            assert!(
-                nm.lines().any(|l| l.ends_with(&want)),
-                "{triple}: {want} missing"
+    for (bin, section, symbol) in rows {
+        for (triple, arch) in TRIPLES {
+            let file = slice(&target, triple, bin);
+            let nm = Command::new("/usr/bin/nm")
+                .arg("-m")
+                .arg(&file)
+                .output()
+                .unwrap();
+            assert!(nm.status.success(), "{triple}");
+            let want = format!(" (__TEXT,{section}) external {symbol}");
+            let nm = text_of(&nm.stdout);
+            let line = nm
+                .lines()
+                .find(|l| l.ends_with(&want))
+                .unwrap_or_else(|| panic!("{bin} {triple}: {want} missing"));
+            let addr = u64::from_str_radix(line.split_once(' ').unwrap().0, 16).unwrap();
+            let (start, bytes) = section_bytes(&file, section);
+            let from = usize::try_from(addr - start).unwrap();
+            let code = &bytes[from..bytes.len().min(from + listener_len(arch))];
+            assert_eq!(
+                kernel_entries(arch, code),
+                3,
+                "{bin} {triple}: {symbol} in (__TEXT,{section}) holds {code:02x?}"
             );
         }
     }
-    let fat = universal(&target, "data_section_asm", dir.path());
-    let out = check(&[&fat]);
-    assert_eq!(out.status.code(), Some(0), "{}", text_of(&out.stderr));
-    assert_eq!(text_of(&out.stderr), "");
-    assert_eq!(
-        text_of(&out.stdout),
-        format!("helper-imports: ok {}\n", fat.display())
-    );
+    let bins: std::collections::BTreeSet<&str> = rows.iter().map(|(bin, _, _)| *bin).collect();
+    for bin in bins {
+        let fat = universal(&target, bin, dir.path());
+        let out = check(&[&fat]);
+        assert_eq!(
+            out.status.code(),
+            Some(0),
+            "{bin}: {}",
+            text_of(&out.stderr)
+        );
+        assert_eq!(text_of(&out.stderr), "", "{bin}");
+        assert_eq!(
+            text_of(&out.stdout),
+            format!("helper-imports: ok {}\n", fat.display())
+        );
+    }
 }
 
 /// An `otool -l` text of one slice: the header, then `Load command` blocks built from `body`.
