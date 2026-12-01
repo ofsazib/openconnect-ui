@@ -10,7 +10,7 @@ depends_on: [036]
 spec_refs: [docs/00-requirements/01-interface-specs/openconnect-ui-requirements-v1.md, docs/01-technical-specs/01-architecture/openconnect-ui-technical-specification-v01.md] # app.md _Menu-bar app_ (single instance); spec §Non-functional (Reliability)
 adr_refs: []
 fr_refs: [NFR-REL-002]
-security_sensitive: false # a lock file and one extra message on 036's already-guarded control socket; no secret, guard change or outbound call
+security_sensitive: true # plan D1: the second launch (the Agent binary) must pass 036's control-socket signature check, so that check widens from the CLI identifier to app-or-CLI (a guard change)
 data_loss: false
 estimate: 2
 created: 2026-11-25
