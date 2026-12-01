@@ -2585,13 +2585,14 @@ fn uninstall_wrapper_clears_the_environment() {
     assert_exit(&out, 0);
     assert_eq!(
         fake.recorded().unwrap(),
-        ["uninstall".to_owned(), "--bundle-id".to_owned(), ID.to_owned()]
+        [
+            "uninstall".to_owned(),
+            "--bundle-id".to_owned(),
+            ID.to_owned()
+        ]
     );
     let env = fake.side_log("env.log").unwrap();
-    let names: Vec<&str> = env
-        .lines()
-        .map(|l| l.split('=').next().unwrap())
-        .collect();
+    let names: Vec<&str> = env.lines().map(|l| l.split('=').next().unwrap()).collect();
     for n in &names {
         assert!(
             ["PATH", "PWD", "SHLVL", "_", "OLDPWD"].contains(n),
@@ -2599,7 +2600,8 @@ fn uninstall_wrapper_clears_the_environment() {
         );
     }
     assert!(
-        env.lines().any(|l| l == "PATH=/usr/bin:/bin:/usr/sbin:/sbin"),
+        env.lines()
+            .any(|l| l == "PATH=/usr/bin:/bin:/usr/sbin:/sbin"),
         "{env}"
     );
     assert_eq!(
