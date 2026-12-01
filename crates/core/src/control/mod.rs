@@ -29,6 +29,7 @@
 //! strict parsing on both sides: serde with `deny_unknown_fields`, unknown messages refused,
 //! frames of at most 64 KiB.
 
+pub mod accept;
 pub mod install;
 pub mod session;
 pub mod watch;
