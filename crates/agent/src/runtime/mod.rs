@@ -171,6 +171,18 @@ pub enum UiMsg {
     Activate(ocui_core::control::ActivateTarget),
     /// The Settings window reported this macOS appearance (task 042; `ThemeChanged`).
     Appearance(ocui_core::theme::Appearance),
+    /// The Mac goes to sleep or woke (task 043; sent by the system monitors' UI tap only):
+    /// the popover closes.
+    Power(PowerEvent),
+}
+
+/// A sleep or wake, as the UI hears it (closed list, task 043).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PowerEvent {
+    /// The Mac is about to sleep.
+    WillSleep,
+    /// The Mac woke.
+    DidWake,
 }
 
 /// Where workers send [`UiMsg`]s: the event-loop proxy in the app, a channel in tests.

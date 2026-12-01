@@ -8,7 +8,7 @@
 #   Contents/MacOS/helper   the Helper, embedded (not installed), universal (x86_64 arm64)
 #   Contents/MacOS/ocui     the command-line tool (task 036), universal, signed
 #                           `--identifier <bundle id>.cli`
-#   Contents/Resources/AppIcon.icns   from packaging/icon-1024.png (sips + iconutil)
+#   Contents/Resources/AppIcon.icns   from packaging/logo/app-icon-1024.png (packaging/app-icon.sh: sips + iconutil)
 #   Contents/Helpers/openconnect/     the bundled openconnect tree (task 031): a copy (ditto) of
 #                           target/release/openconnect-bundle, which make bundle-openconnect writes
 #                           just before; each file in it is ad-hoc signed again here. When that
@@ -49,15 +49,7 @@ for bin in agent helper ocui; do
 		"target/x86_64-apple-darwin/release/$bin" "target/aarch64-apple-darwin/release/$bin"
 done
 
-ICONSET="$REL/bundle/AppIcon.iconset"
-rm -rf -- "$ICONSET"
-mkdir -p "$ICONSET"
-for size in 16 32 128 256 512; do
-	sips -z "$size" "$size" packaging/icon-1024.png --out "$ICONSET/icon_${size}x${size}.png" >/dev/null
-	double=$((size * 2))
-	sips -z "$double" "$double" packaging/icon-1024.png --out "$ICONSET/icon_${size}x${size}@2x.png" >/dev/null
-done
-iconutil -c icns -o "$APP/Contents/Resources/AppIcon.icns" "$ICONSET"
+bash packaging/app-icon.sh "$APP/Contents/Resources/AppIcon.icns"
 
 PLIST="$APP/Contents/Info.plist"
 plutil -create xml1 "$PLIST"

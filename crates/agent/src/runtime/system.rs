@@ -8,11 +8,16 @@
 //! for `NSWorkspace` and CoreLocation, the `network-monitor` thread for the dynamic store,
 //! CoreWLAN's own queue for its events). `send` puts one
 //! message on the Reconnect policy driver's unbounded channel: it takes no lock that is held
-//! across a wait and does no I/O, so a notification handler returns at once.
+//! across a wait and does no I/O, so a notification handler returns at once. With a UI tap
+//! ([`SystemSink::with_ui`], task 043) `WillSleep` and `DidWake` are also sent to the main
+//! thread as `UiMsg::Power` (the popover closes on them); `Path` and `WifiChanged` are not.
+
+use std::sync::Arc;
 
 use ocui_core::netwatch::PathSample;
 
 use super::reconnect::{DriverMsg, DriverSender};
+use super::{PowerEvent, UiMsg, UiSink};
 
 /// What a monitor reports (closed list).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -40,27 +45,54 @@ impl SystemEvent {
     }
 }
 
-/// Where monitors send their events: the Reconnect policy driver.
-#[derive(Debug, Clone)]
-pub struct SystemSink(DriverSender);
+/// Where monitors send their events: the Reconnect policy driver, and with
+/// [`SystemSink::with_ui`] the sleep and wake events also to the UI as `UiMsg::Power`
+/// (task 043).
+#[derive(Clone)]
+pub struct SystemSink {
+    driver: DriverSender,
+    ui: Option<Arc<dyn UiSink>>,
+}
+
+impl std::fmt::Debug for SystemSink {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SystemSink")
+            .field("driver", &self.driver)
+            .field("ui", &self.ui.is_some())
+            .finish()
+    }
+}
 
 impl SystemSink {
     /// A sink that feeds the driver behind `driver`.
     #[must_use]
     pub const fn new(driver: DriverSender) -> Self {
-        Self(driver)
+        Self { driver, ui: None }
     }
 
-    /// Queues `event` for the driver; `false` when the driver is gone. Never waits.
+    /// The same sink, also sending `WillSleep` and `DidWake` to `ui` as `UiMsg::Power`.
+    #[must_use]
+    pub fn with_ui(self, ui: Arc<dyn UiSink>) -> Self {
+        Self {
+            ui: Some(ui),
+            ..self
+        }
+    }
+
+    /// Queues `event` for the driver (and, for sleep and wake, the UI tap); `false` when the
+    /// driver is gone. Never waits.
     #[must_use]
     pub fn send(&self, event: SystemEvent) -> bool {
-        let msg = match event {
-            SystemEvent::WillSleep => DriverMsg::WillSleep,
-            SystemEvent::DidWake => DriverMsg::DidWake,
-            SystemEvent::Path(sample) => DriverMsg::Path(sample),
-            SystemEvent::WifiChanged => DriverMsg::WifiChanged,
+        let (msg, power) = match event {
+            SystemEvent::WillSleep => (DriverMsg::WillSleep, Some(PowerEvent::WillSleep)),
+            SystemEvent::DidWake => (DriverMsg::DidWake, Some(PowerEvent::DidWake)),
+            SystemEvent::Path(sample) => (DriverMsg::Path(sample), None),
+            SystemEvent::WifiChanged => (DriverMsg::WifiChanged, None),
         };
-        self.0.send(msg).is_ok()
+        if let (Some(ui), Some(power)) = (&self.ui, power) {
+            let _ = ui.send(UiMsg::Power(power));
+        }
+        self.driver.send(msg).is_ok()
     }
 }
 
@@ -88,4 +120,47 @@ pub trait SystemMonitor {
 
     /// The monitor's name, for logs.
     fn name(&self) -> &'static str;
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Mutex;
+    use std::sync::mpsc;
+
+    use super::*;
+
+    struct Chan(Mutex<mpsc::Sender<UiMsg>>);
+
+    impl UiSink for Chan {
+        fn send(&self, msg: UiMsg) -> bool {
+            self.0.lock().is_ok_and(|tx| tx.send(msg).is_ok())
+        }
+    }
+
+    /// Task 043 T25: sleep and wake go to the driver and, with a tap, to the UI as `Power`;
+    /// `Path` and `WifiChanged` go to the driver only; without a tap nothing reaches the UI.
+    #[test]
+    fn sink_taps_sleep_and_wake_to_ui() {
+        let (dtx, mut drx) = tokio::sync::mpsc::unbounded_channel();
+        let (utx, urx) = mpsc::channel();
+        let sink = SystemSink::new(dtx.clone()).with_ui(Arc::new(Chan(Mutex::new(utx))));
+        assert!(sink.send(SystemEvent::WillSleep));
+        assert!(sink.send(SystemEvent::DidWake));
+        assert!(sink.send(SystemEvent::WifiChanged));
+        assert!(matches!(drx.try_recv(), Ok(DriverMsg::WillSleep)));
+        assert!(matches!(drx.try_recv(), Ok(DriverMsg::DidWake)));
+        assert!(matches!(drx.try_recv(), Ok(DriverMsg::WifiChanged)));
+        assert_eq!(
+            urx.try_recv().ok(),
+            Some(UiMsg::Power(PowerEvent::WillSleep))
+        );
+        assert_eq!(urx.try_recv().ok(), Some(UiMsg::Power(PowerEvent::DidWake)));
+        assert!(urx.try_recv().is_err(), "WifiChanged is not tapped");
+        assert!(format!("{sink:?}").contains("ui: true"));
+
+        let plain = SystemSink::new(dtx);
+        assert!(plain.send(SystemEvent::WillSleep));
+        assert!(matches!(drx.try_recv(), Ok(DriverMsg::WillSleep)));
+        assert!(format!("{plain:?}").contains("ui: false"));
+    }
 }

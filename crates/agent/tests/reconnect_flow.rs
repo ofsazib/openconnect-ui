@@ -1465,6 +1465,25 @@ fn will_sleep_with_connected_tunnel_sends_suspend() {
     h.shutdown();
 }
 
+/// Task 043 T25 (flow): the controller starts its monitors with the UI tap, so a sleep and a
+/// wake reach the main thread as `UiMsg::Power` (the popover closes on them) while the driver
+/// still takes the sleep (one `Suspend` with a Tunnel connected).
+#[test]
+fn sleep_and_wake_reach_the_ui_sink() {
+    let p = work();
+    let (fake, mut h, monitor) = sys_harness(
+        connected(P1),
+        Arc::new(TestStore::with(&p, None)),
+        Duration::from_secs(10),
+    );
+    monitor.emit(SystemEvent::WillSleep);
+    h.pump_until(|m| *m == UiMsg::Power(agent::runtime::PowerEvent::WillSleep));
+    fake.wait_for("Suspend", 1);
+    monitor.emit(SystemEvent::DidWake);
+    h.pump_until(|m| *m == UiMsg::Power(agent::runtime::PowerEvent::DidWake));
+    h.shutdown();
+}
+
 /// AC2 / Guard 2: after a `Suspend` and the `Suspended` state the cookie is still stored; a user
 /// Disconnect (menu) deletes it.
 #[test]

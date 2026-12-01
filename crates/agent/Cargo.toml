@@ -77,6 +77,8 @@ wgpu.workspace = true
 agent = { path = ".", features = ["test-connector"] }
 ocui-core = { workspace = true, features = ["test-builders"] }
 egui_kittest.workspace = true
+# Task 043: the icon tests decode the committed C1 menu-bar PNGs.
+png.workspace = true
 ocui-test-support.workspace = true
 serde_json.workspace = true
 # test-util: paused time for the control accept loop's backoff tests (task 036.01).

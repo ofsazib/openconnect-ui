@@ -1,6 +1,7 @@
 //! The toggle shortcut's key tables (task 024), OS-neutral: [`Key`] → the `keyboard-types`
-//! [`Code`] that muda's menu accelerator and `global-hotkey` take, and the recorder's input
-//! from a winit key event.
+//! [`Code`] that `global-hotkey` takes, and the recorder's input from a winit key event. The
+//! `keyboard-types` types come through tray-icon's re-export (`tray_icon::menu::accelerator`);
+//! no menu type is used (task 043).
 //!
 //! [`code_of`] and [`winit_code`] are exhaustive matches over [`Key`] (no wildcard arm), so a
 //! new key fails to compile until it is placed. [`record_input`] turns a physical key into a
@@ -9,8 +10,8 @@
 //! `Hyper`, `CapsLock`, `Fn`, `FnLock`) → `None` (the recorder keeps waiting); every other key
 //! → `Unsupported`.
 
-use ocui_core::hotkey::{Key, Modifiers, RecordInput, Shortcut};
-use tray_icon::menu::accelerator::{Accelerator, Code, Modifiers as AccelMods};
+use ocui_core::hotkey::{Key, Modifiers, RecordInput};
+use tray_icon::menu::accelerator::{Code, Modifiers as AccelMods};
 use winit::keyboard::{KeyCode, ModifiersState, PhysicalKey};
 
 /// The `keyboard-types` code of `key`.
@@ -112,12 +113,6 @@ pub fn accel_mods(mods: Modifiers) -> AccelMods {
         }
     }
     out
-}
-
-/// The menu accelerator that shows `shortcut` (task 024: the Default Profile's hint).
-#[must_use]
-pub fn accelerator_of(shortcut: Shortcut) -> Accelerator {
-    Accelerator::new(accel_mods(shortcut.mods()), code_of(shortcut.key()))
 }
 
 /// The winit code of `key`.
@@ -251,6 +246,7 @@ pub fn record_input(physical: PhysicalKey, state: ModifiersState) -> Option<Reco
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ocui_core::hotkey::Shortcut;
 
     /// T8 (G4): the winit table, the modifier keys and the refusing default.
     #[test]
@@ -333,24 +329,20 @@ mod tests {
         }
     }
 
-    /// T9: the `keyboard-types` table and the accelerator.
+    /// T9: the `keyboard-types` table and the modifiers (task 043: no menu accelerator).
     #[test]
-    fn code_and_accelerator() {
+    fn code_and_modifiers() {
         for k in Key::ALL {
             assert_eq!(code_of(k).to_string(), k.as_str());
         }
         let s = Shortcut::parse("ctrl+alt+cmd+KeyV").unwrap();
         assert_eq!(
-            accelerator_of(s),
-            Accelerator::new(
-                AccelMods::CONTROL | AccelMods::ALT | AccelMods::META,
-                Code::KeyV
-            )
+            accel_mods(s.mods()),
+            AccelMods::CONTROL | AccelMods::ALT | AccelMods::META
         );
+        assert_eq!(code_of(s.key()), Code::KeyV);
         let s = Shortcut::parse("shift+cmd+F5").unwrap();
-        assert_eq!(
-            accelerator_of(s),
-            Accelerator::new(AccelMods::SHIFT | AccelMods::META, Code::F5)
-        );
+        assert_eq!(accel_mods(s.mods()), AccelMods::SHIFT | AccelMods::META);
+        assert_eq!(code_of(s.key()), Code::F5);
     }
 }

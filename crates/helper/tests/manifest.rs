@@ -66,29 +66,69 @@ const SECURITY_FRAMEWORK_BANS: [&str; 4] = [
     "security_framework::os::macos::code_signing::SecStaticCode::from_path",
 ];
 
+/// Task 043's tray-menu fence (root file, closed list): the types.
+const TRAY_MENU_TYPES: [&str; 4] = [
+    "tray_icon::TrayIconAttributes",
+    "tray_icon::menu::Menu",
+    "tray_icon::menu::Submenu",
+    "tray_icon::menu::SubmenuBuilder",
+];
+
+/// Task 043's tray-menu fence (root file, closed list): the methods.
+const TRAY_MENU_METHODS: [&str; 15] = [
+    "tray_icon::TrayIcon::new",
+    "tray_icon::TrayIcon::set_menu",
+    "tray_icon::TrayIcon::show_menu",
+    "tray_icon::TrayIcon::with_id",
+    "tray_icon::TrayIconBuilder::with_menu",
+    "tray_icon::menu::ContextMenu::show_context_menu_for_nsview",
+    "tray_icon::menu::Menu::new",
+    "tray_icon::menu::Menu::with_id",
+    "tray_icon::menu::Menu::with_id_and_items",
+    "tray_icon::menu::Menu::with_items",
+    "tray_icon::menu::Submenu::new",
+    "tray_icon::menu::Submenu::with_id",
+    "tray_icon::menu::Submenu::with_id_and_items",
+    "tray_icon::menu::Submenu::with_items",
+    "tray_icon::menu::SubmenuBuilder::build",
+];
+
+/// `a` and `b` joined and sorted.
+fn sorted<'a>(a: &[&'a str], b: &[&'a str]) -> Vec<&'a str> {
+    let mut v: Vec<&str> = a.iter().chain(b).copied().collect();
+    v.sort_unstable();
+    v
+}
+
 /// T17 (task 030, kept by 030.02): the root clippy.toml refuses exactly the four
 /// `security-framework` pid and path lookups, each with a task 030 reason; the two socket-only
-/// entries are gone with the socket.
+/// entries are gone with the socket; task 043 adds the tray-menu fence (its 4 types and 15
+/// methods, each with a task 043 reason).
 #[test]
 fn root_clippy_bans_pid_and_path_lookups() {
     let doc = workspace_toml("clippy.toml");
     assert_eq!(
         ban_paths(&doc, "disallowed-methods"),
-        SECURITY_FRAMEWORK_BANS
+        sorted(&SECURITY_FRAMEWORK_BANS, &TRAY_MENU_METHODS)
     );
-    assert_eq!(ban_paths(&doc, "disallowed-types"), Vec::<String>::new());
-    for e in doc["disallowed-methods"].as_array().unwrap() {
-        assert!(
-            e["reason"].as_str().unwrap().starts_with("task 030: "),
-            "{e:?}"
-        );
-        assert!(e.get("allow-invalid").is_none(), "{e:?}");
+    assert_eq!(ban_paths(&doc, "disallowed-types"), TRAY_MENU_TYPES);
+    for key in ["disallowed-types", "disallowed-methods"] {
+        for e in doc[key].as_array().unwrap() {
+            let path = e["path"].as_str().unwrap();
+            let want = if path.starts_with("tray_icon::") {
+                "task 043: "
+            } else {
+                "task 030: "
+            };
+            assert!(e["reason"].as_str().unwrap().starts_with(want), "{e:?}");
+            assert!(e.get("allow-invalid").is_none(), "{e:?}");
+        }
     }
 }
 
 /// T1 (task 030.02, AC 1): `crates/helper/clippy.toml` holds every key of the root file with an
-/// equal value (except the two ban lists), every root method and type ban (the four root
-/// methods with `allow-invalid = true`: the Helper does not link `security-framework`), and
+/// equal value (except the two ban lists), every root method and type ban (with
+/// `allow-invalid = true`: the Helper links neither `security-framework` nor tray-icon), and
 /// exactly the Helper's 5 Unix-socket types and 11 binding functions, each with a task 030.02
 /// reason.
 #[test]
@@ -132,21 +172,20 @@ fn helper_clippy_toml_bans_unix_socket_binding() {
         "tokio::net::UnixListener::from_std",
         "tokio::net::UnixSocket::bind",
     ];
+    let types = sorted(&types, &TRAY_MENU_TYPES);
     assert_eq!(ban_paths(&helper, "disallowed-types"), types);
-    let mut methods: Vec<&str> = socket_methods
-        .iter()
-        .chain(SECURITY_FRAMEWORK_BANS.iter())
-        .copied()
-        .collect();
-    methods.sort_unstable();
+    let root_methods = sorted(&SECURITY_FRAMEWORK_BANS, &TRAY_MENU_METHODS);
+    let methods = sorted(&socket_methods, &root_methods);
     assert_eq!(ban_paths(&helper, "disallowed-methods"), methods);
     for key in ["disallowed-types", "disallowed-methods"] {
         for e in helper[key].as_array().unwrap() {
             let path = e["path"].as_str().unwrap();
             let reason = e["reason"].as_str().unwrap();
-            let root_entry = SECURITY_FRAMEWORK_BANS.contains(&path);
+            let tray = TRAY_MENU_TYPES.contains(&path) || TRAY_MENU_METHODS.contains(&path);
+            let root_entry = SECURITY_FRAMEWORK_BANS.contains(&path) || tray;
             if root_entry {
-                assert!(reason.starts_with("task 030: "), "{path}");
+                let want = if tray { "task 043: " } else { "task 030: " };
+                assert!(reason.starts_with(want), "{path}");
                 assert_eq!(
                     e.get("allow-invalid"),
                     Some(&toml::Value::Boolean(true)),
