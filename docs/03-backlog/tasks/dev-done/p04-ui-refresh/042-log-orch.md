@@ -22,6 +22,7 @@ task: 042 · branch: task/042-restyle-the-settings-window-with-a-sidebar-and-sys
 | 2026-12-01 14:13 | 4    | task-reviewer (Opus, security, fresh)        | PASS                                                                          | 3m 23s   | 042-log-rev-r1-sec.md   |         | no findings; 2 notes accepted                                                                                                               |
 | 2026-12-01 14:13 | 4    | task-reviewer (Opus, normal, fresh)          | FAIL (wording/process only)                                                   | 5m 42s   | 042-log-rev-r1.md       |         | F1 [wording] D6 table/AC 2 miss 2 test changes; F2 [process] no make security row; F3 [wording] stale test comments                         |
 | 2026-12-01 14:13 | 5    | orchestrator                                 | PASS with edits                                                               |          | 042-log-proc-r1.md      |         | F1, F3 applied; F2 row in proc log; pass_sha 192821c                                                                                        |
+| 2026-12-01 14:13 | 6    | orchestrator                                 | status In Review; archived to dev-done                                        |          |                         |         |                                                                                                                                             |
 
 ## Decisions
 
