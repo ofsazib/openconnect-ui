@@ -889,6 +889,7 @@ fn warm_up_binary() {
 
 /// Kills both children and returns their stdout and stderr, for a failure message.
 fn outputs_of(kids: &mut Kids) -> String {
+    use std::fmt::Write as _;
     let mut out = String::new();
     for (k, c) in kids.0.iter_mut().enumerate() {
         let _ = c.kill();
@@ -900,7 +901,7 @@ fn outputs_of(kids: &mut Kids) -> String {
         if let Some(mut p) = c.stderr.take() {
             let _ = p.read_to_string(&mut e);
         }
-        out.push_str(&format!("[child {k}] stdout: {o:?} stderr: {e:?}\n"));
+        let _ = writeln!(out, "[child {k}] stdout: {o:?} stderr: {e:?}");
     }
     out
 }
