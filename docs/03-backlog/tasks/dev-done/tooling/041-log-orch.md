@@ -20,6 +20,7 @@ task: 041 · branch: task/041-tunnel-tests-fail-under-host-load-since-the-copy-c
 | 2026-12-01 12:05 | 2    | task-implementer (Opus, fix small, resumed) | green                                                | pending  | 041-log-imp-r2.md  | 9db3d8b | F1 option (a): unchanged origin/dev a62f9e5, 3 loaded runs (load 46–65) 73/73; `each_failure_line_sets_the_exit_reason` 95–113 s of 120 s; N1 copy-check cause marked unconfirmed; Known limit 4 |
 | 2026-12-01 12:05 | 4    | orchestrator                                | `--pre-review` continue                              |          |                    | 9db3d8b | scoped review of F1                                                                                                                                                                              |
 | 2026-12-01 12:06 | 4    | task-reviewer (Opus, scoped, resumed)       | PASS (scoped)                                        | 50s      | 041-log-rev-r2.md  | 2091fd6 | closes the small round: F1 fixed (option a); F2/F3/F4 confirmed; no blocking findings                                                                                                            |
+| 2026-12-01 12:09 | 6    | orchestrator                                | `In Review`, archived to dev-done/tooling            |          |                    |         |                                                                                                                                                                                                  |
 
 ## Decisions
 
