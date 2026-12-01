@@ -634,7 +634,15 @@ fn min_macos_follows_the_bundled_openconnect() {
 #[test]
 fn release_arch_rules() {
     type Edit = Box<dyn FnOnce(&Path)>;
-    let rows: Vec<(&str, Option<&str>, Edit, Option<i32>, &str)> = vec![
+    /// Name, `RELEASE_ARCH` (None: unset), the edit, the exit, a stderr fragment.
+    type Row = (
+        &'static str,
+        Option<&'static str>,
+        Edit,
+        Option<i32>,
+        &'static str,
+    );
+    let rows: Vec<Row> = vec![
         (
             "arm64 app, RELEASE_ARCH=arm64",
             Some("arm64"),
@@ -697,7 +705,7 @@ fn release_arch_rules() {
     for (name, arch, edit, code, message) in rows {
         let dir = tempfile::tempdir().unwrap();
         let app = bundle(dir.path(), edit, true);
-        let env: Vec<(&str, &str)> = arch.map(|a| vec![("RELEASE_ARCH", a)]).unwrap_or_default();
+        let env: Vec<(&str, &str)> = arch.map_or_else(Vec::new, |a| vec![("RELEASE_ARCH", a)]);
         let out = check_env(&app, &env);
         let err = String::from_utf8_lossy(&out.stderr).into_owned();
         assert_eq!(out.status.code(), code, "{name}: {err}");

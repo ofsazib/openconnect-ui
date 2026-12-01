@@ -2212,7 +2212,7 @@ fn required_min_macos_rows() {
                 put(
                     "Contents/Helpers/openconnect/lib/old.dylib",
                     Macho::Universal12,
-                )(app)
+                )(app);
             },
             "13.0\n",
         ),
@@ -2222,7 +2222,7 @@ fn required_min_macos_rows() {
                 put(
                     "Contents/Helpers/openconnect/lib/new.dylib",
                     Macho::Universal14,
-                )(app)
+                )(app);
             },
             "14.0\n",
         ),
@@ -2410,8 +2410,8 @@ fn release_zip_refusals() {
 #[test]
 #[allow(clippy::too_many_lines, reason = "one row per shape")]
 fn check_zip_refusals() {
-    let zip_name = format!("OpenConnect-UI-{VERSION}-arm64.zip");
     type Make = Box<dyn FnOnce(&Path) -> PathBuf>;
+    let zip_name = format!("OpenConnect-UI-{VERSION}-arm64.zip");
     let rows: Vec<(&str, Make, String)> = vec![
         (
             "universal agent in an arm64 zip",
