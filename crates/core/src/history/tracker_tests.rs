@@ -838,3 +838,28 @@ fn user_connect_after_drop_is_dropped() {
     }
     assert!(h.writes.is_empty());
 }
+
+/// Task 036 T-SB3 (sibling S3): the `Idle` an `ocui status` makes the Helper publish after an
+/// `Exited` (its read-once `Status`) changes nothing: in `AwaitDecision` (after a drop) and in
+/// `None` (after a never-connected exit), once or twice, no record is written and the pending
+/// decision still writes its one record.
+#[test]
+fn idle_after_exited_changes_nothing() {
+    let h = after(|h| {
+        h.state_at(&exited(p(), WALL + 30, true), 30);
+        h.state_at(&TunnelState::Idle {}, 31);
+        h.state_at(&TunnelState::Idle {}, 32);
+        assert!(h.writes.is_empty(), "{:?}", h.ends());
+        h.decision(p(), WALL + 30, None);
+    });
+    assert_eq!(h.ends(), [EndKind::Dropped]);
+    assert_eq!(h.writes[0].ended_at, SINCE + 130);
+
+    let mut h = H::new();
+    h.state(&TunnelState::Connecting { profile_id: p() });
+    h.state(&exited(p(), WALL, false));
+    h.state(&TunnelState::Idle {});
+    h.state(&TunnelState::Idle {});
+    assert!(h.writes.is_empty());
+    assert_eq!(h.t.next_poll(), None);
+}

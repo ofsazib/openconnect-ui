@@ -11,7 +11,10 @@
 //! [`HelperEndpoint::open`] and [`HelperEndpoint::name`] dispatch only to that connector; a
 //! change here changes the pinned copy in the test too. [`HelperEndpoint::from_cli`] builds it
 //! on the Helper's Mach service (`XPC_CONNECTION_MACH_SERVICE_PRIVILEGED`, the system-domain
-//! `LaunchDaemon`) or, in debug builds, on `--test-mach-service` (a per-user lookup). The
+//! `LaunchDaemon`) or, in debug builds, on `--test-mach-service` (a per-user lookup);
+//! [`HelperEndpoint::production`] and [`HelperEndpoint::test_service`] are the same two
+//! endpoints for the `ocui` CLI (task 036; it calls the second only for its debug-only
+//! `--test-mach-service`). The
 //! `test-connector` feature (not default, named by no other feature, enabled only by the Agent's
 //! own `[dev-dependencies]` self-entry; `tests/build_config.rs` checks all three) adds the `Test`
 //! variant, [`HelperEndpoint::new`] and a socket connector for the tests' fake Helpers.
@@ -85,6 +88,27 @@ impl HelperEndpoint {
         };
         Self(Transport::Xpc(Arc::new(
             crate::platform::XpcConnector::new(service, privileged),
+        )))
+    }
+
+    /// The production endpoint, as [`HelperEndpoint::from_cli`] builds it without
+    /// `--test-mach-service`: XPC on the Helper's Mach service with a privileged lookup (the `ocui`
+    /// CLI's Helper link, task 036).
+    #[must_use]
+    pub fn production() -> Self {
+        let service = MachServiceName::production();
+        Self(Transport::Xpc(Arc::new(
+            crate::platform::XpcConnector::new(service, true),
+        )))
+    }
+
+    /// XPC on `service` with a per-user lookup, as [`HelperEndpoint::from_cli`] builds it with
+    /// `--test-mach-service`. Its one caller is `ocui`'s `--test-mach-service`, a flag debug builds
+    /// only have (task 036); it holds the libxpc connector like every shipped endpoint (G7).
+    #[must_use]
+    pub fn test_service(service: MachServiceName) -> Self {
+        Self(Transport::Xpc(Arc::new(
+            crate::platform::XpcConnector::new(service, false),
         )))
     }
 

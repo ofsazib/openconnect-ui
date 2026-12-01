@@ -46,7 +46,7 @@ pub use peer::{
     ALLOWED_IDENTIFIERS, BUILD_SIGNATURE_POLICY, MACH_SERVICE_NAME, MAX_MACH_SERVICE_NAME,
     MachServiceName, MachServiceNameError, PeerPolicy, SIGNATURE_CHECK_PERMITS,
     SIGNATURE_CHECK_TIMEOUT, SignatureFailure, SignaturePolicy, TeamId, TeamIdError,
-    classify_check_status, requirement,
+    classify_check_status, cli_requirement, requirement,
 };
 pub use secret::{Secret, WirePassword};
 pub use session::{ClientSession, ClientStep, ServerSession, SessionFailure, Step, TunnelCommand};

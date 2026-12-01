@@ -78,6 +78,27 @@ sudo rm -f /Library/LaunchDaemons/dev.ofsazib.openconnect-ui.helper.plist /Libra
 sudo rm -rf /Library/PrivilegedHelperTools/dev.ofsazib.openconnect-ui
 ```
 
+## Command-line tool (ocui)
+
+The app bundle carries `ocui` at `Contents/MacOS/ocui`. Settings → General → Command-line tool shows the
+install command with a Copy button; for an app in /Applications it is:
+
+    mkdir -p ~/.local/bin
+    ln -s "/Applications/OpenConnect UI.app/Contents/MacOS/ocui" ~/.local/bin/ocui
+
+Commands (each takes `--json`):
+
+- `ocui status` — the Tunnel state from the Helper (works without the app), the Profile name when the app runs, the IP and the uptime.
+- `ocui list` — the app's Profiles (name, server host, ★ for the Default Profile).
+- `ocui connect [<name>] [--timeout <5..600 s, default 60>]` — a connect through the app, of the named Profile (exact name, case ignored) or the Default Profile; password, code, SSO and server-key prompts appear in the app as usual. On a timeout `ocui` exits and the app's connect goes on.
+- `ocui disconnect` — the menu's Disconnect through the app (cancels a reconnect, deletes the Session cookie); without the app, the Helper's Disconnect.
+
+Exit codes: 0 ok (also `connect` when that Profile is already connected, `disconnect` with nothing to stop); 1 failed, with the reason; 2 usage; 3 the app is not running (`connect`, `list`); 4 the Helper is not running.
+
+`--json` prints one object on stdout. Success: `{"ok":true,…}` — `status`: `state`, `profile_id`, `profile`, `ip`, `uptime_secs`, `reason` (each key always present, `null` when unknown); `list`: `profiles` (`id`, `name`, `host`, `default`); `connect`: `profile_id`, `profile`, `ip`, `already_connected`; `disconnect`: `result` (`disconnected`, `not_connected`, `reconnect_cancelled`, `connect_cancelled`), `via` (`agent`, `helper`). Failure: `{"ok":false,"error":"<kind>","message":"…"}`.
+
+`ocui status` reads the Helper's state; an ended connection's reason is reported once, so with the app closed its next start sees no drop to reconnect.
+
 ## Install the Helper (development)
 
 The Helper runs as a root LaunchDaemon (job `dev.ofsazib.openconnect-ui.helper`). On a development
@@ -186,9 +207,9 @@ Helper then logs `signature check disabled: dev build` and checks the uid only).
 ## Supported Macs and the idle budget
 
 The app runs on macOS 13 or later, on Apple Silicon and Intel, from one universal bundle: `make bundle`
-builds the Agent and the Helper for `aarch64-apple-darwin` and `x86_64-apple-darwin` (both targets are in
+builds the Agent, the Helper and `ocui` for `aarch64-apple-darwin` and `x86_64-apple-darwin` (both targets are in
 `rust-toolchain.toml`; `.cargo/config.toml` sets `MACOSX_DEPLOYMENT_TARGET` to 13.0) and joins each pair
-with `lipo -create`. `packaging/check-bundle.sh` then checks the archs (`x86_64 arm64`) and `minos 13.0` of `Contents/MacOS/agent`, `Contents/MacOS/helper` and every other regular file in the bundle that `lipo` reads (symlinks are not followed). `make typecheck` (part of `make check`) also runs `cargo check` for
+with `lipo -create`. `packaging/check-bundle.sh` then checks the archs (`x86_64 arm64`) and `minos 13.0` of `Contents/MacOS/agent`, `Contents/MacOS/helper`, `Contents/MacOS/ocui` and every other regular file in the bundle that `lipo` reads (symlinks are not followed). `make typecheck` (part of `make check`) also runs `cargo check` for
 `x86_64-apple-darwin`, so code that only compiles on arm64 fails the gate; tests run on the host only.
 
 ```sh

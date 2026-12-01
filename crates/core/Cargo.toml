@@ -46,6 +46,8 @@ ocui-test-support.workspace = true
 proptest.workspace = true
 tempfile.workspace = true
 serde_json.workspace = true
+# control/schema_tests.rs (task 036 G1-6): parses control/mod.rs for its serde attribute allow-list.
+syn.workspace = true
 toml.workspace = true
 
 [lints]

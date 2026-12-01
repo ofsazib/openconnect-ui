@@ -271,6 +271,8 @@ pub fn bundle(dir: &Path, edit: impl FnOnce(&Path), sign: bool) -> PathBuf {
     fs::create_dir_all(&macos).unwrap();
     fs::copy(macho(Macho::Universal13), macos.join("agent")).unwrap();
     fs::copy(fixture_helper(), macos.join("helper")).unwrap();
+    // Task 036: the command-line tool.
+    fs::copy(macho(Macho::Universal13), macos.join("ocui")).unwrap();
     // A file in the bundle that is not a Mach-O: lipo can't read it, so it is skipped.
     fs::create_dir_all(app.join("Contents/Resources")).unwrap();
     fs::write(app.join("Contents/Resources/notes.txt"), "not code\n").unwrap();
@@ -321,6 +323,19 @@ pub fn bundle(dir: &Path, edit: impl FnOnce(&Path), sign: bool) -> PathBuf {
                 "-",
                 "--timestamp=none",
                 macos.join("helper").to_str().unwrap(),
+            ],
+        );
+        let cli = format!("{ID}.cli");
+        sh(
+            "codesign",
+            &[
+                "--force",
+                "--sign",
+                "-",
+                "--timestamp=none",
+                "--identifier",
+                &cli,
+                macos.join("ocui").to_str().unwrap(),
             ],
         );
         sh(

@@ -14,12 +14,12 @@ Architecture map: `architecture.md`. Threat model: `../05-security/threat-model.
 
 ## 2. Components
 
-One keel component, `app` (`.`, pack `rust-desktop`), holding three crates (see `architecture.md`):
-`core` (OS-neutral), `agent` (menu-bar app, user), `helper` (LaunchDaemon, root). ADR 0001.
+One keel component, `app` (`.`, pack `rust-desktop`), holding four shipped crates (see `architecture.md`):
+`core` (OS-neutral), `agent` (menu-bar app, user), `helper` (LaunchDaemon, root), `cli` (the `ocui` command-line companion, user; task 036). ADR 0001.
 
 ## 3. Contract
 
-No HTTP API. The only internal contract is the Agent ⇄ Helper IPC in `core::ipc`: length-prefixed
+No HTTP API. The internal contracts are the Agent ⇄ Helper IPC in `core::ipc` and the ocui ⇄ Agent control socket in `core::control` (task 036, same framing, its own versioned message set). The Agent ⇄ Helper IPC: length-prefixed
 serde frames, a protocol version in the first message, a fixed command set
 (e.g. `Ping`, `Connect`, `Disconnect`, `Status`, `Subscribe`), typed replies and events.
 

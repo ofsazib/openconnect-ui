@@ -180,6 +180,18 @@ pub fn requirement(team: TeamId) -> String {
     )
 }
 
+/// The code requirement a peer of the Agent's control socket must satisfy in a team-id build
+/// (task 036): an Apple-anchored certificate whose leaf OU is `team`, and the `ocui` CLI's
+/// identifier (`<bundle id>.cli`) only.
+#[must_use]
+pub fn cli_requirement(team: TeamId) -> String {
+    let [_, cli] = ALLOWED_IDENTIFIERS;
+    format!(
+        "anchor apple generic and certificate leaf[subject.OU] = \"{}\" and identifier \"{cli}\"",
+        team.as_str()
+    )
+}
+
 /// Why a peer's signature check refused it (closed list). Each kind is logged by
 /// [`kind`](Self::kind); none carries a path or a pid.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -392,5 +404,19 @@ mod tests {
     fn check_bounds_are_two_seconds_and_four_permits() {
         assert_eq!(SIGNATURE_CHECK_TIMEOUT, Duration::from_secs(2));
         assert_eq!(SIGNATURE_CHECK_PERMITS, 4);
+    }
+
+    /// Task 036 T-I2: the control socket's requirement names the team and the `.cli` identifier
+    /// only.
+    #[test]
+    fn cli_requirement_text() {
+        let team = TeamId::parse("ABCDE12345").unwrap();
+        assert_eq!(
+            cli_requirement(team),
+            format!(
+                "anchor apple generic and certificate leaf[subject.OU] = \"ABCDE12345\" and identifier \"{}.cli\"",
+                crate::BUNDLE_ID
+            )
+        );
     }
 }

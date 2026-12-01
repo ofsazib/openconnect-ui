@@ -84,19 +84,23 @@ fn perf_selftest_is_off_in_the_product() {
         default.is_none_or(|d| !d.iter().any(|f| f == "perf-selftest")),
         "{default:?}"
     );
-    // Task 030.01: the one `agent` dependency is the Agent's own dev-dependency self-entry that
-    // turns `test-connector` on (G7).
+    // Task 030.01: the `agent` dependencies are (closed list) the Agent's own dev-dependency
+    // self-entry that turns `test-connector` on (G7) and, task 036 (ADR 0014), the `cli`
+    // package's normal dependency with no feature named; any other dependent, kind or feature
+    // list is refused.
     for p in packages {
         for dep in p["dependencies"].as_array().unwrap() {
-            if dep["name"] == "agent" {
-                assert_eq!(p["name"], "agent", "{} depends on agent", p["name"]);
-                assert_eq!(dep["kind"], "dev", "{dep}");
-                assert_eq!(
-                    dep["features"],
-                    serde_json::json!(["test-connector"]),
-                    "{dep}"
-                );
+            if dep["name"] != "agent" {
+                continue;
             }
+            let allowed = match p["name"].as_str() {
+                Some("agent") => {
+                    dep["kind"] == "dev" && dep["features"] == serde_json::json!(["test-connector"])
+                }
+                Some("cli") => dep["kind"].is_null() && dep["features"] == serde_json::json!([]),
+                _ => false,
+            };
+            assert!(allowed, "{} depends on agent: {dep}", p["name"]);
         }
     }
 
@@ -648,6 +652,19 @@ impl HelperEndpoint {
         };
         Self(Transport::Xpc(Arc::new(
             crate::platform::XpcConnector::new(service, privileged),
+        )))
+    }
+
+    pub fn production() -> Self {
+        let service = MachServiceName::production();
+        Self(Transport::Xpc(Arc::new(
+            crate::platform::XpcConnector::new(service, true),
+        )))
+    }
+
+    pub fn test_service(service: MachServiceName) -> Self {
+        Self(Transport::Xpc(Arc::new(
+            crate::platform::XpcConnector::new(service, false),
         )))
     }
 

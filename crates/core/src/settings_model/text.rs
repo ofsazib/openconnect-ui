@@ -292,6 +292,12 @@ pub fn import_refused_text(e: &StoreError) -> String {
 pub const GENERAL: &str = "General";
 /// The login-item checkbox's label.
 pub const OPEN_AT_LOGIN: &str = "Open at login";
+/// The General section's command-line row label (task 036).
+pub const CLI_TOOL: &str = "Command-line tool";
+/// The `Command-line tool` row's button (task 036).
+pub const CLI_COPY: &str = "Copy";
+/// The `Command-line tool` row outside an app bundle (task 036).
+pub const CLI_TOOL_NOTE: &str = "Available when run from the app bundle";
 /// The note under the checkbox while approval is pending (`requiresApproval`). The task writes
 /// `System Settings → Login Items`; egui's bundled font has no U+2192, so the text uses `>`.
 pub const NEEDS_APPROVAL: &str = "Needs approval in System Settings > Login Items";
