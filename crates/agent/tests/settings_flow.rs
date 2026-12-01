@@ -282,7 +282,11 @@ fn add_fill_save_refreshes_menu() {
     assert_eq!(log[0], call("set", lab, Some("carol")));
     let sv = h.ctl().settings_view().unwrap();
     assert_eq!(sv.selected, Some(Selected::Existing(lab)));
-    assert_eq!(sv.password_hint, Some("••••••••"));
+    // Task 042: a stored password is the `In Keychain` row (no placeholder).
+    assert_eq!(
+        sv.password_row,
+        ocui_core::settings_model::SecretRow::InKeychain
+    );
     h.shutdown();
 }
 
@@ -808,4 +812,53 @@ fn open_login_items_calls_the_os() {
     h.settings(SettingsMsg::OpenLoginItems);
     h.shutdown();
     assert_eq!(login.names(), ["status", "open"]);
+}
+
+// ---- Task 042: the appearance ----
+
+/// AC 5 (controller): an appearance reaches the controller and changes what it reports; the
+/// same appearance again changes nothing.
+#[test]
+fn appearance_change_reaches_controller() {
+    use ocui_core::theme::Appearance;
+    let (mut h, _) = harness(&[("Work", "alice")]);
+    assert_eq!(h.ctl().appearance(), Appearance::Light);
+    assert_eq!(
+        h.handle(UiMsg::Appearance(Appearance::Dark)),
+        Control::Continue
+    );
+    assert_eq!(h.ctl().appearance(), Appearance::Dark);
+    assert!(
+        !h.ctl().on_appearance(Appearance::Dark),
+        "same again: no change"
+    );
+    assert!(h.ctl().on_appearance(Appearance::Light));
+    assert_eq!(h.ctl().take_window_wish(), WindowWish::None);
+    h.shutdown();
+}
+
+/// §13 line 3, §8: an appearance change while the import sheet or the unsaved-changes prompt
+/// is open leaves it open.
+#[test]
+fn appearance_change_keeps_sheet_prompt_confirm() {
+    use ocui_core::theme::Appearance;
+    let (mut h, _) = harness(&[("Work", "alice")]);
+    h.open();
+    // The import sheet.
+    h.settings(SettingsMsg::OpenImport);
+    assert!(h.ctl().settings_view().unwrap().sheet.is_some());
+    h.handle(UiMsg::Appearance(Appearance::Dark));
+    assert!(h.ctl().settings_view().unwrap().sheet.is_some());
+    import_msg(&mut h, ImportMsg::Cancel);
+    // The unsaved-changes prompt.
+    edit(h.ctl().settings_form().unwrap().name).push('x');
+    h.settings(SettingsMsg::CloseRequested);
+    assert!(h.ctl().settings_view().unwrap().prompt.is_some());
+    h.handle(UiMsg::Appearance(Appearance::Light));
+    assert!(h.ctl().settings_view().unwrap().prompt.is_some());
+    // The Clear History confirm can't open here (no data directory: `Clear History` stays
+    // disabled); the `Appearance` arm reads no Settings state, so it is the same path, and
+    // `settings_view::tests::sheet_rethemes_and_stays` draws the confirm through a change.
+    assert_eq!(h.ctl().appearance(), Appearance::Light);
+    h.shutdown();
 }

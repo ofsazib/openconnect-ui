@@ -51,6 +51,7 @@ use super::{otp_view, prompt_view, settings_view, trust_view};
 use crate::platform::egui_window::EguiWindow;
 use crate::runtime::helper_client::FIRST_EVENT_DEADLINE;
 use crate::runtime::{UiMsg, UiSink};
+use crate::ui::theme;
 use ocui_core::otp_prompt::OtpMsg;
 use ocui_core::password_prompt::PromptMsg;
 use ocui_core::settings_model::{HotkeyMsg, SettingsMsg};
@@ -148,7 +149,21 @@ struct TrayApp {
     reopen: Option<crate::platform::ReopenGuard>,
 }
 
-/// The Settings window's attributes: title, about 640×420, resizable, with a minimum size.
+/// The message a Settings window event makes for the controller, besides egui's own input
+/// (task 042): `ThemeChanged` → `UiMsg::Appearance`; every other event → none.
+#[must_use]
+pub fn settings_event_msg(event: &WindowEvent) -> Option<UiMsg> {
+    crate::platform::egui_window::appearance_change(event).map(UiMsg::Appearance)
+}
+
+/// Whether a message may change what the windows show, so the open windows are redrawn: every
+/// message except `Tick` (a tick changes nothing the window shows).
+#[must_use]
+pub fn redraws(msg: &UiMsg) -> bool {
+    msg != &UiMsg::Tick
+}
+
+/// The Settings window's attributes: title, about 780×520, resizable, with a minimum size.
 #[must_use]
 pub fn settings_window_attributes() -> winit::window::WindowAttributes {
     let [w, h] = settings_view::SIZE;
@@ -279,8 +294,7 @@ impl TrayApp {
         let Some(controller) = self.controller.as_mut() else {
             return;
         };
-        // A tick changes nothing the window shows; every other message may.
-        let redraw = msg != UiMsg::Tick;
+        let redraw = redraws(&msg);
         match controller.handle(msg, now, wall_now()) {
             Control::Exit(code) => self.finish(event_loop, code),
             Control::Continue => {
@@ -312,7 +326,12 @@ impl TrayApp {
                         settings_window_attributes(),
                         self.proxy.clone(),
                     ) {
-                        Ok(w) => self.settings_window = Some(w),
+                        Ok(w) => {
+                            // Task 042: the theme, and the appearance the window opens in.
+                            theme::install(w.egui_ctx());
+                            controller.on_appearance(w.appearance());
+                            self.settings_window = Some(w);
+                        }
                         Err(e) => {
                             tracing::error!(event = "settings_window_failed", reason = %e);
                         }
@@ -508,6 +527,9 @@ impl TrayApp {
         let helper_row = controller.helper_row();
         let mut msgs = Vec::new();
         let mut helper_op = None;
+        // Task 042: the last appearance received, before the frame starts (egui copies the
+        // style into the frame's root `Ui`).
+        let _ = theme::apply(window.egui_ctx(), controller.appearance());
         window.frame(|ui| {
             if let Some(row) = &helper_row {
                 helper_op = settings_view::helper_row(ui, row);
@@ -683,7 +705,13 @@ impl ApplicationHandler<UserEvent> for TrayApp {
                 }
             }
             WindowEvent::RedrawRequested => self.draw_settings(event_loop),
-            other => window.on_event(&other),
+            other => {
+                let msg = settings_event_msg(&other);
+                window.on_event(&other);
+                if let Some(msg) = msg {
+                    self.dispatch(event_loop, msg);
+                }
+            }
         }
     }
 
@@ -886,6 +914,26 @@ mod tests {
         assert!(quit_due(Some(now), now + ms));
     }
 
+    /// Task 042 (AC 5, F1): a Settings `ThemeChanged` becomes `UiMsg::Appearance`, which
+    /// redraws the open windows; other events make no message; a tick doesn't redraw.
+    #[test]
+    fn appearance_event_reaches_dispatch_and_redraws() {
+        use ocui_core::theme::Appearance;
+        use winit::window::Theme;
+        for (theme, appearance) in [
+            (Theme::Dark, Appearance::Dark),
+            (Theme::Light, Appearance::Light),
+        ] {
+            let msg = settings_event_msg(&WindowEvent::ThemeChanged(theme));
+            assert_eq!(msg, Some(UiMsg::Appearance(appearance)));
+            assert!(redraws(&UiMsg::Appearance(appearance)));
+        }
+        for other in [WindowEvent::Focused(true), WindowEvent::CloseRequested] {
+            assert_eq!(settings_event_msg(&other), None, "{other:?}");
+        }
+        assert!(!redraws(&UiMsg::Tick));
+    }
+
     /// Task 011 (r1 note N3): the Settings window's title, size and resizability.
     #[test]
     fn settings_window_attributes_match_the_task() {
@@ -895,13 +943,13 @@ mod tests {
         assert_eq!(
             a.inner_size,
             Some(winit::dpi::Size::Logical(winit::dpi::LogicalSize::new(
-                640.0, 420.0
+                780.0, 520.0
             )))
         );
         assert_eq!(
             a.min_inner_size,
             Some(winit::dpi::Size::Logical(winit::dpi::LogicalSize::new(
-                520.0, 320.0
+                640.0, 420.0
             )))
         );
     }

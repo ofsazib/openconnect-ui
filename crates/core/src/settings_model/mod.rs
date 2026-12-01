@@ -90,6 +90,8 @@ mod tests;
 mod totp_tests;
 #[cfg(test)]
 mod trusted_tests;
+#[cfg(test)]
+mod ui_refresh_tests;
 
 use std::fmt;
 
@@ -451,6 +453,12 @@ pub enum SettingsMsg {
     ClearFingerprint,
     /// `Remember password` changed.
     SetRemember(bool),
+    /// `Change` on a stored secret's `In Keychain` row (task 042): reveals the empty field;
+    /// acts only as [`SettingsView::change_password`] / [`SettingsView::change_totp`] say.
+    ChangeSecret(SecretKind),
+    /// `Cancel` under a revealed field (task 042): clears what was typed and shows
+    /// `In Keychain` again; ignored unless `Change` was clicked.
+    CancelChange(SecretKind),
     /// The protocol drop-down changed. A protocol other than `AnyConnect` also sets the
     /// Authentication choice back to `Password` (task 020).
     SetProtocol(crate::profile::Protocol),
@@ -472,9 +480,9 @@ pub enum SettingsMsg {
     /// `Remove` on a DNS list's row (task 026); an index past the list is ignored. A removal
     /// clears the inline errors (the rows after it move up).
     RemoveDnsEntry(DnsList, usize),
-    /// The `Kill switch` checkbox changed (task 032).
+    /// The `Kill switch` toggle changed (task 032).
     SetKillSwitch(bool),
-    /// The `Allow local network` checkbox changed (task 032); kept while the kill switch is off.
+    /// The `Allow local network` toggle changed (task 032); kept while the kill switch is off.
     SetAllowLan(bool),
     /// `Save` (or Return in the form).
     Save,
@@ -500,7 +508,7 @@ pub enum SettingsMsg {
     LoginItemDone(LoginItemResult),
     /// `Make Default` for the selected Profile (task 022).
     MakeDefault,
-    /// The Connect on launch checkbox was set (task 022).
+    /// The Connect on launch toggle was set (task 022).
     SetConnectOnLaunch(bool),
     /// The Settings worker reported the app settings (task 022).
     App(Box<AppSnapshot>),
@@ -593,6 +601,38 @@ pub struct AuthView {
     pub note: Option<&'static str>,
 }
 
+/// A stored secret (task 042, closed list).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SecretKind {
+    /// The VPN password.
+    Password,
+    /// The TOTP secret.
+    Totp,
+}
+
+/// How a secret's row is drawn (task 042, closed list).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SecretRow {
+    /// A secret is stored: `In Keychain` and `Change`; no field, nothing of the secret.
+    InKeychain,
+    /// The masked field; `cancel`: `Change` was clicked, so `Cancel` is drawn under it.
+    Field {
+        /// `Cancel` is drawn.
+        cancel: bool,
+    },
+}
+
+/// The Profile header (task 042). `Debug` leaves the name and the server out.
+#[derive(Clone, PartialEq, Eq)]
+pub struct HeaderView {
+    /// The name as typed.
+    pub name: String,
+    /// The server as typed.
+    pub server: String,
+    /// The protocol chosen.
+    pub protocol: Protocol,
+}
+
 /// What the window draws.
 #[derive(Clone, PartialEq, Eq)]
 #[allow(
@@ -645,14 +685,23 @@ pub struct SettingsView {
     pub note: Option<&'static str>,
     /// The open prompt.
     pub prompt: Option<PromptView>,
-    /// The password field's placeholder.
-    pub password_hint: Option<&'static str>,
+    /// The password row: `In Keychain` or the field (task 042; replaces the placeholder).
+    pub password_row: SecretRow,
+    /// The password's `Change` button is enabled (task 042).
+    pub change_password: bool,
     /// The TOTP secret field (task 019; off for an SSO form, task 020).
     pub totp: bool,
     /// `Remove TOTP` (task 019; off for an SSO form, task 020).
     pub remove_totp: bool,
-    /// The TOTP secret field's placeholder (`••••••` while one is stored).
-    pub totp_hint: Option<&'static str>,
+    /// The TOTP secret row: `In Keychain` or the field (task 042; replaces the placeholder).
+    pub totp_row: SecretRow,
+    /// The TOTP secret's `Change` button is enabled (task 042).
+    pub change_totp: bool,
+    /// The Profile header (task 042): the selected Profile's or draft's name, server and
+    /// protocol as typed; `None` with no selection.
+    pub header: Option<HeaderView>,
+    /// The empty state (task 042): no Profile and no selection.
+    pub empty: bool,
     /// `Import…`.
     pub import: bool,
     /// The tooltip of a disabled `Import…`.
@@ -692,7 +741,7 @@ pub struct SettingsView {
     /// `Allow local network` enabled: the fields are enabled and `Kill switch` is checked
     /// (task 032).
     pub allow_lan_enabled: bool,
-    /// The tab bar and the History tab (task 027).
+    /// The sidebar's section and the History section (tasks 027, 042).
     pub history: HistoryView,
     /// The General section's `Command-line tool` row (task 036): the `ln -s` command, or `None`
     /// outside an app bundle (the row then shows [`text::CLI_TOOL_NOTE`] and no `Copy`).
@@ -707,6 +756,14 @@ impl SettingsView {
             .iter()
             .find(|(f, _)| *f == field)
             .map(|(_, t)| *t)
+    }
+}
+
+impl fmt::Debug for HeaderView {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("HeaderView")
+            .field("protocol", &self.protocol)
+            .finish_non_exhaustive()
     }
 }
 
@@ -822,6 +879,8 @@ const fn busy_passes(msg: &SettingsMsg) -> bool {
         | SettingsMsg::RemoveTotpClicked
         | SettingsMsg::ClearFingerprint
         | SettingsMsg::SetRemember(_)
+        | SettingsMsg::ChangeSecret(_)
+        | SettingsMsg::CancelChange(_)
         | SettingsMsg::SetProtocol(_)
         | SettingsMsg::SetAuth(_)
         | SettingsMsg::SetRoutingMode(_)
@@ -875,6 +934,8 @@ const fn read_only_passes(msg: &SettingsMsg) -> bool {
         | SettingsMsg::RemoveTotpClicked
         | SettingsMsg::ClearFingerprint
         | SettingsMsg::SetRemember(_)
+        | SettingsMsg::ChangeSecret(_)
+        | SettingsMsg::CancelChange(_)
         | SettingsMsg::SetProtocol(_)
         | SettingsMsg::SetAuth(_)
         | SettingsMsg::SetRoutingMode(_)
@@ -923,6 +984,8 @@ const fn prompt_passes(msg: &SettingsMsg) -> bool {
         | SettingsMsg::RemoveTotpClicked
         | SettingsMsg::ClearFingerprint
         | SettingsMsg::SetRemember(_)
+        | SettingsMsg::ChangeSecret(_)
+        | SettingsMsg::CancelChange(_)
         | SettingsMsg::SetProtocol(_)
         | SettingsMsg::SetAuth(_)
         | SettingsMsg::SetRoutingMode(_)
@@ -974,6 +1037,8 @@ const fn sheet_passes(msg: &SettingsMsg) -> bool {
         | SettingsMsg::RemoveTotpClicked
         | SettingsMsg::ClearFingerprint
         | SettingsMsg::SetRemember(_)
+        | SettingsMsg::ChangeSecret(_)
+        | SettingsMsg::CancelChange(_)
         | SettingsMsg::SetProtocol(_)
         | SettingsMsg::SetAuth(_)
         | SettingsMsg::SetRoutingMode(_)
@@ -1025,6 +1090,8 @@ const fn ends_recording(msg: &SettingsMsg) -> bool {
         | SettingsMsg::RemoveTotpClicked
         | SettingsMsg::ClearFingerprint
         | SettingsMsg::SetRemember(_)
+        | SettingsMsg::ChangeSecret(_)
+        | SettingsMsg::CancelChange(_)
         | SettingsMsg::SetProtocol(_)
         | SettingsMsg::SetAuth(_)
         | SettingsMsg::SetRoutingMode(_)
@@ -1075,6 +1142,8 @@ const fn confirm_passes(msg: &SettingsMsg) -> bool {
         | SettingsMsg::RemoveTotpClicked
         | SettingsMsg::ClearFingerprint
         | SettingsMsg::SetRemember(_)
+        | SettingsMsg::ChangeSecret(_)
+        | SettingsMsg::CancelChange(_)
         | SettingsMsg::SetProtocol(_)
         | SettingsMsg::SetAuth(_)
         | SettingsMsg::SetRoutingMode(_)
@@ -1226,6 +1295,49 @@ impl SettingsState {
         self.password_rows() && self.form.remember
     }
 
+    /// Whether `Change` acts on `kind` (task 042; closed allow-list): the password while its
+    /// field would be editable (`password_enabled`) and a password is `Stored`; the TOTP secret
+    /// while the password rows are enabled and a TOTP secret is `Stored`. Every other state:
+    /// `false`.
+    fn can_change(&self, kind: SecretKind) -> bool {
+        match kind {
+            SecretKind::Password => {
+                self.password_enabled() && self.status == PasswordStatus::Stored
+            }
+            SecretKind::Totp => self.password_rows() && self.totp_status == TotpStatus::Stored,
+        }
+    }
+
+    /// `Change` / `Cancel` on a secret row (task 042): `Change` sets the flag while
+    /// [`Self::can_change`] allows it; `Cancel` clears what was typed and the flag while the
+    /// flag is set; every other message, and each of these outside its condition, does nothing.
+    fn on_secret_row(&mut self, msg: &SettingsMsg) {
+        match *msg {
+            SettingsMsg::ChangeSecret(kind) if self.can_change(kind) => match kind {
+                SecretKind::Password => self.form.change_password = true,
+                SecretKind::Totp => self.form.change_totp = true,
+            },
+            SettingsMsg::CancelChange(SecretKind::Password) if self.form.change_password => {
+                self.form.clear_password();
+            }
+            SettingsMsg::CancelChange(SecretKind::Totp) if self.form.change_totp => {
+                self.form.clear_totp();
+            }
+            _ => {}
+        }
+    }
+
+    /// The row a stored secret is drawn as (task 042).
+    const fn secret_row(stored: bool, changing: bool) -> SecretRow {
+        if changing {
+            SecretRow::Field { cancel: true }
+        } else if stored {
+            SecretRow::InKeychain
+        } else {
+            SecretRow::Field { cancel: false }
+        }
+    }
+
     /// `SetProtocol`: a protocol other than `AnyConnect` also sets the choice back to
     /// `Password` (task 020).
     fn set_protocol(&mut self, p: Protocol) {
@@ -1244,8 +1356,8 @@ impl SettingsState {
         {
             self.form.fields.auth = a;
             if a == Auth::Sso {
-                self.form.password.clear();
-                self.form.totp.clear();
+                self.form.clear_password();
+                self.form.clear_totp();
             }
         }
     }
@@ -1280,7 +1392,7 @@ impl SettingsState {
         Vec::new()
     }
 
-    /// The kill-switch checkboxes (task 032): `SetKillSwitch` and `SetAllowLan` while the fields
+    /// The kill-switch toggles (task 032): `SetKillSwitch` and `SetAllowLan` while the fields
     /// are enabled. Every other message does nothing.
     fn on_kill_switch(&mut self, msg: &SettingsMsg) {
         match *msg {
@@ -1484,9 +1596,13 @@ impl SettingsState {
                 if self.fields_enabled() {
                     self.form.remember = on;
                     if !on {
-                        self.form.password.clear();
+                        self.form.clear_password();
                     }
                 }
+                Vec::new()
+            }
+            m @ (SettingsMsg::ChangeSecret(_) | SettingsMsg::CancelChange(_)) => {
+                self.on_secret_row(&m);
                 Vec::new()
             }
             SettingsMsg::SetProtocol(p) => {
@@ -1629,8 +1745,8 @@ impl SettingsState {
         if let Some(mut s) = self.import.take() {
             s.clear();
         }
-        self.form.password.clear();
-        self.form.totp.clear();
+        self.form.clear_password();
+        self.form.clear_totp();
         Vec::new()
     }
 
@@ -1703,6 +1819,8 @@ impl SettingsState {
             remember: false,
             password: PasswordBuffer::new(),
             totp: PasswordBuffer::new(),
+            change_password: false,
+            change_totp: false,
         };
         self.baseline_remember = false;
         self.status = PasswordStatus::Unknown;
@@ -1724,6 +1842,8 @@ impl SettingsState {
             remember: false,
             password: PasswordBuffer::new(),
             totp: PasswordBuffer::new(),
+            change_password: false,
+            change_totp: false,
         };
         self.baseline_remember = false;
         self.status = PasswordStatus::NotStored;
@@ -1745,12 +1865,12 @@ impl SettingsState {
     fn revert(&mut self) {
         self.form.fields = self.baseline.clone();
         self.form.remember = self.baseline_remember;
-        self.form.password.clear();
-        self.form.totp.clear();
+        self.form.clear_password();
+        self.form.clear_totp();
         self.errors.clear();
     }
 
-    /// Sets the status and the checkbox from it (the plan's status → form table).
+    /// Sets the status and the `Remember password` toggle from it (the plan's status → form table).
     fn set_status(&mut self, status: PasswordStatus) {
         self.status = status;
         self.baseline_remember = status == PasswordStatus::Stored;
@@ -1996,7 +2116,7 @@ impl SettingsState {
             self.baseline_remember = status == PasswordStatus::Stored;
             if !self.baseline_remember {
                 self.form.remember = false;
-                self.form.password.clear();
+                self.form.clear_password();
             }
         }
         if let Err(e) = result {
@@ -2039,8 +2159,8 @@ impl SettingsState {
 
     fn on_save_refused(&mut self, e: &StoreError) {
         self.after_save = None;
-        self.form.password.clear();
-        self.form.totp.clear();
+        self.form.clear_password();
+        self.form.clear_totp();
         if let StoreError::Invalid(fe) = e {
             match FormField::of(fe.field) {
                 Some(f) => self.errors = vec![(f, text::field_text(f, fe.reason))],
@@ -2164,10 +2284,24 @@ impl SettingsState {
             banner: self.banner.clone(),
             note: (existing.is_some() && existing == self.active).then_some(text::ACTIVE_NOTE),
             prompt,
-            password_hint: (self.status == PasswordStatus::Stored).then_some(text::STORED_HINT),
+            password_row: Self::secret_row(
+                self.status == PasswordStatus::Stored,
+                self.form.change_password,
+            ),
+            change_password: self.can_change(SecretKind::Password),
             totp: self.password_rows(),
             remove_totp: self.remove_totp_enabled(),
-            totp_hint: (self.totp_status == TotpStatus::Stored).then_some(text::TOTP_STORED_HINT),
+            totp_row: Self::secret_row(
+                self.totp_status == TotpStatus::Stored,
+                self.form.change_totp,
+            ),
+            change_totp: self.can_change(SecretKind::Totp),
+            header: self.selected.map(|_| HeaderView {
+                name: self.form.fields.name.clone(),
+                server: self.form.fields.server.clone(),
+                protocol: self.form.fields.protocol,
+            }),
+            empty: self.profiles.is_empty() && self.selected.is_none(),
             import: editable && !at_cap,
             import_tooltip: at_cap.then_some(text::IMPORT_AT_CAP),
             sheet: self

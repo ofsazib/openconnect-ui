@@ -7,7 +7,7 @@
 //! | state | controls |
 //! | --- | --- |
 //! | no snapshot yet, `settings.toml` read-only, or a job of its own in flight | every control disabled |
-//! | Location `Denied` / `Restricted` / `Unknown` | the note and `Open Privacy Settings…`; rows greyed; the field, `+`, `Add current network` and `Remove` disabled; the checkbox enabled |
+//! | Location `Denied` / `Restricted` / `Unknown` | the note and `Open Privacy Settings…`; rows greyed; the field, `+`, `Add current network` and `Remove` disabled; the toggle enabled |
 //! | otherwise | all enabled; the field and `+` disabled at 50 rows (tooltip); `Remove` only with a selection |
 //!
 //! `RequestLocation` is made only by `Add` to an empty list and by `AddCurrent`, each while the
@@ -33,7 +33,7 @@ pub enum TrustedMsg {
     Select(usize),
     /// `Remove`.
     Remove,
-    /// The checkbox was set.
+    /// The toggle was set.
     SetDisconnect(bool),
     /// `Open Privacy Settings…`.
     OpenPrivacy,
@@ -90,9 +90,9 @@ pub struct TrustedView {
     pub add_current: bool,
     /// `Remove`.
     pub remove: bool,
-    /// The checkbox is checked.
+    /// The toggle is checked.
     pub checked: bool,
-    /// The checkbox can be clicked.
+    /// The toggle can be clicked.
     pub checkbox: bool,
     /// The Location note (with `Open Privacy Settings…`).
     pub note: Option<&'static str>,

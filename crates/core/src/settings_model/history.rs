@@ -1,11 +1,12 @@
-//! The Settings window's History tab (task 027): its state, messages, requests and view.
+//! The Settings window's History section (task 027; a tab until task 042): its state, messages,
+//! requests and view.
 //!
-//! The window has two tabs, `Profiles` and `History` ([`SettingsTab`]). Selecting `History`
-//! (from either tab) sends a `Load` request unless a request is in flight; `Clear History` opens
-//! the confirm (`Clear all <n> sessions? This can't be undone.`, or [`CONFIRM_UNREADABLE`] after a
-//! failed read), whose `Clear History` sends a
-//! `Clear` request. A result is applied only when it carries this window's [`WindowEpoch`] and
-//! the job in flight; any other result changes nothing.
+//! The window's sidebar has four sections, `Profiles`, `Trusted`, `History`, `General`
+//! ([`SettingsTab`], task 042). Selecting `History` (from any section) sends a `Load` request
+//! unless a request is in flight; `Clear History` opens the confirm (`Clear all <n> sessions?
+//! This can't be undone.`, or [`CONFIRM_UNREADABLE`] after a failed read), whose
+//! `Clear History` sends a `Clear` request. A result is applied only when it carries this
+//! window's [`WindowEpoch`] and the job in flight; any other result changes nothing.
 //!
 //! Rows are newest first (`history::newest_first`); the Profile column is the saved Profile's
 //! current name, or `deleted Profile` when no saved Profile has the id. Notes (closed):
@@ -28,14 +29,19 @@ pub const CONFIRM_UNREADABLE: &str = "Clear all sessions? This can't be undone."
 /// The Profile column of a record whose Profile no longer exists.
 pub const DELETED_PROFILE: &str = "deleted Profile";
 
-/// The window's tabs (closed list).
+/// The sidebar's sections (closed list; task 042 added `Trusted` and `General`; the name is
+/// kept from task 027's tab bar).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum SettingsTab {
-    /// The Profiles, the General section and the import sheet.
+    /// The Profile list, the editor and the import sheet.
     #[default]
     Profiles,
+    /// The Trusted networks.
+    Trusted,
     /// The connection history.
     History,
+    /// Open at login, Connect on launch, the shortcut and the Command-line tool row.
+    General,
 }
 
 /// A History tab job (closed list).

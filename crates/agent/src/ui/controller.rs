@@ -169,6 +169,7 @@ use ocui_core::settings_model::{
     SettingsEffect, SettingsMsg, SettingsState, SettingsView,
 };
 use ocui_core::settings_model::{CurrentSsid, CurrentSsidError};
+use ocui_core::theme::{Appearance, ThemeState};
 use ocui_core::trust::{LocationAccess, LocationAuth, SsidRead, TrustReport, WifiInfo};
 use ocui_core::trust_model::{
     MismatchChoice, PinResult, Route, TrustEffect, TrustInput, TrustModel, TrustView, route,
@@ -378,6 +379,8 @@ pub struct Controller {
     worker: Option<SettingsWorker>,
     login_worker: Option<LoginItemWorker>,
     window_wish: WindowWish,
+    /// The last macOS appearance received (task 042).
+    theme: ThemeState,
     menu_wish: WindowWish,
     last_active: Option<ProfileId>,
     app: AppSnapshot,
@@ -572,6 +575,7 @@ impl Controller {
             worker: Some(worker),
             login_worker: Some(login_worker),
             window_wish: WindowWish::None,
+            theme: ThemeState::default(),
             menu_wish: WindowWish::None,
             last_active: None,
             app: deps.app_settings,
@@ -942,6 +946,10 @@ impl Controller {
             }
             UiMsg::HotkeyPressed => self.on_hotkey(now),
             UiMsg::Activate(what) => self.on_activate(what, now),
+            UiMsg::Appearance(a) => {
+                self.on_appearance(a);
+                Vec::new()
+            }
             UiMsg::Control(ticket, command) => self.on_control(ticket, command, now),
             UiMsg::ControlGone(ticket) => {
                 self.watches.retain(|w| w.ticket != ticket);
@@ -1588,6 +1596,19 @@ impl Controller {
     #[must_use]
     pub const fn settings(&self) -> Option<&SettingsState> {
         self.settings.as_ref()
+    }
+
+    /// An appearance arrived (task 042): `true` when it differs from the last one (the theme
+    /// changes), `false` for the same again. It touches no window state, so an open sheet,
+    /// prompt or confirm stays.
+    pub fn on_appearance(&mut self, appearance: Appearance) -> bool {
+        self.theme.receive(appearance)
+    }
+
+    /// The last macOS appearance received (task 042; `Light` before any).
+    #[must_use]
+    pub const fn appearance(&self) -> Appearance {
+        self.theme.current()
     }
 
     /// What the tray should do with the window since the last call.

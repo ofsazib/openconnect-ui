@@ -169,6 +169,8 @@ pub enum UiMsg {
     /// A second launch's `Activate { what }` (task 037; sent by `control::serve`, the reopen
     /// handler and, with `--settings`, by `ui::tray::run` at start).
     Activate(ocui_core::control::ActivateTarget),
+    /// The Settings window reported this macOS appearance (task 042; `ThemeChanged`).
+    Appearance(ocui_core::theme::Appearance),
 }
 
 /// Where workers send [`UiMsg`]s: the event-loop proxy in the app, a channel in tests.
