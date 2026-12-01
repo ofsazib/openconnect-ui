@@ -8,6 +8,8 @@ task: 034 · branch: task/034-homebrew-release-ci-builds-ad-hoc-apps-publishes-a
 | ---------------- | ---- | ------------------- | ------------------ | -------- | --- | ------ | ----------------------- |
 | 2026-12-01 22:58 | 0    | orchestrator        | pre-flight pass    |          |     |        | deps merged, no open PR |
 | 2026-12-01 22:58 | 1    | orchestrator        | status In Progress |          |     |        | merge-recheck: continue |
+| 2026-12-01 23:10 | 2 | task-implementer (Opus, build, fresh) | plan | 12m | 034-log-plan.md | 649494a | probes P1–P4; D16 spec amendment flagged |
+| 2026-12-01 23:14 | 2 | task-reviewer (Opus, plan) | plan review: FAIL | 3m | 034-log-rev-r1-plan.md | 649494a | F1 spec amendment A4 (human), F2 re-run clobber, F3 .yaml lint; F4/F5 wording |
 
 ## Decisions
 
@@ -15,6 +17,10 @@ task: 034 · branch: task/034-homebrew-release-ci-builds-ad-hoc-apps-publishes-a
 - 2026-12-01 22:58 — risk: high — task doc front matter.
 - 2026-12-01 22:58 — plan review: yes — risk high (always); estimate 5 also fires the trigger.
 - 2026-12-01 22:58 — targeted security pass: yes, round 1 — risk high (always).
+- 2026-12-01 23:03 — developer setup done (coordinator session, developer-confirmed 2026-12-01): public tap ofsazib/homebrew-tap exists (default branch main, README only, no Casks/ yet); Actions secret TAP_TOKEN set in ofsazib/openconnect-ui (fine-grained, Contents read/write on the tap only). PR human section marks both done.
+- 2026-12-01 23:14 — plan review F4 (lines 41, §13 AC 6) and F5 applied as wording; F4 lines 99 and 195 wait for spec amendment A4. Prettier not run on the task doc or plan: it renumbers the doc's AC list (6 is listed last on purpose) and reflows the plan's tables.
+- 2026-12-01 23:14 — plan review notes (G6 env_delete; CI-only rows run on the first tag): accept, as the reviewer said; G6's note goes to the implementer with the fix.
+- 2026-12-01 23:14 — F1 needs a human decision (amendment A4 to the locked interface spec and tech spec): asked the developer before resuming the implementer.
 
 ## Related logs
 

@@ -248,7 +248,9 @@ script tests named beside them.
    are checked only when the first tag builds.
 4. `brew upgrade` runs the uninstall script (P3): the Helper is removed and the upgraded app asks
    for the administrator password on its next launch to install it again; a Tunnel up during
-   `brew upgrade` stops.
+   `brew upgrade` stops, and the kill switch's pf rules and state file are removed, so traffic is
+   not blocked until the upgraded app reinstalls the Helper and the user turns the kill switch on
+   again (or the Agent re-applies it on its next Connect).
 5. `install-test` runs after `publish` (it needs the real download URLs): a failure leaves a GitHub
    release with no cask update; `docs/release.md` says to delete that release and tag a fix.
 6. GitHub keeps one running and one pending run per concurrency group: a third tag pushed while

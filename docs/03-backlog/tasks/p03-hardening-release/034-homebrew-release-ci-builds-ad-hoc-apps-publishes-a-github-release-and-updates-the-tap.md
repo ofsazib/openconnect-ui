@@ -38,7 +38,8 @@ them to a GitHub release, and update the cask in `ofsazib/homebrew-tap`.
 - A tap job: in `ofsazib/homebrew-tap`, update `Casks/openconnect-ui.rb` (version, per-arch `url`
   and `sha256`) from a template in this repo (`packaging/homebrew/openconnect-ui.rb.in`) and push
   with a fine-grained token limited to that repository (secret `TAP_TOKEN`).
-- The cask: `depends_on macos: ">= :ventura"`; `app "OpenConnect UI.app"`; `postflight` runs
+- The cask: `depends_on macos:` the app's `LSMinimumSystemVersion` per architecture
+  (`render-cask.mjs` closed table, e.g. `:sonoma`); `app "OpenConnect UI.app"`; `postflight` runs
   `xattr -dr com.apple.quarantine` on the installed app; `uninstall` runs the app's bundled
   uninstall script (029) with `sudo: true`, `launchctl` and `quit` stanzas for the Agent; `zap`
   removes the user's settings, logs and Keychain items only on `brew uninstall --zap`.
@@ -176,7 +177,8 @@ them to a GitHub release, and update the cask in `ofsazib/homebrew-tap`.
 - [ ] AC 5: one test per refused tag shape (no `v`, non-semver, version mismatch) → nothing
       published.
 - [ ] AC 6 / 8b: workflow lint: no `pull_request*` triggers, `TAP_TOKEN` only in the tap job;
-      logs scanned for the token value in CI.
+      logs and artifacts scanned for GitHub token shapes (`github_pat_`, `ghp_`, `gho_`, `ghu_`,
+      `ghs_`, `ghr_`) in CI (the scan job has no access to the token's value).
 - [ ] AC 7: on the clean runner, after `brew uninstall --cask`: no Helper path, no pf rules, Agent not
       running, settings/logs present; after `--zap`: settings, logs and Keychain items gone.
 - [ ] AC 8: a fixture binary with a higher `minos` makes `check-release` fail in CI mode.
