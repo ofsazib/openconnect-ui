@@ -30,7 +30,11 @@
 //!    (`ocui_core::control::session`); a deadline passing → `ReadTimeout`; a zero length →
 //!    `Malformed`; a length above 64 KiB → `FrameTooLarge` (no body read); end of file → closed
 //!    with no reply;
-//! 5. the command goes to the main thread as [`UiMsg::Control`]; the controller's replies come
+//! 5. `Activate { what }` (task 037) goes to the main thread as [`UiMsg::Activate`] and is
+//!    answered `Activated {}` here, on the runtime, as soon as the sink took it (the main
+//!    thread may be inside a modal); when the sink is gone (the app is quitting) the connection
+//!    closes with no reply (`control_activate_dropped`). Every other command goes to the main
+//!    thread as [`UiMsg::Control`]; the controller's replies come
 //!    back through the [`Router`] and are written, each within the write deadline, until the
 //!    final one. A frame or end of file from the client before then ends the connection (a frame
 //!    gets `UnexpectedMessage`) and sends [`UiMsg::ControlGone`].
@@ -560,7 +564,29 @@ async fn connection(
             SessionStep::Command(c) => break c,
         }
     };
+    if let ControlCommand::Activate(what) = command {
+        return activate(stream, what, deadline, &sink).await;
+    }
     run_command(stream, command, deadline, &sink, &router).await;
+}
+
+/// `Activate { what }` (module docs, step 5): forwarded to the main thread, answered here.
+async fn activate(
+    mut stream: UnixStream,
+    what: ocui_core::control::ActivateTarget,
+    deadline: Duration,
+    sink: &Arc<dyn UiSink>,
+) {
+    tracing::info!(
+        event = "control_command",
+        command = "activate",
+        what = what.kind()
+    );
+    if sink.send(UiMsg::Activate(what)) {
+        write_reply(&mut stream, &ControlReply::Activated {}, deadline).await;
+    } else {
+        tracing::info!(event = "control_activate_dropped");
+    }
 }
 
 /// Hands `command` to the controller and writes its replies (module docs, step 5).
@@ -617,5 +643,6 @@ const fn command_kind(command: &ControlCommand) -> &'static str {
         ControlCommand::List => "list",
         ControlCommand::Connect(_) => "connect",
         ControlCommand::Disconnect => "disconnect",
+        ControlCommand::Activate(_) => "activate",
     }
 }

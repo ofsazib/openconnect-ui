@@ -22,7 +22,9 @@ use agent::runtime::control::{
     ServerConfig, Token, bind, serve,
 };
 use agent::runtime::{UiMsg, UiSink};
-use ocui_core::control::{ControlCommand, ControlError, ControlReply, HelperLink, decode_reply};
+use ocui_core::control::{
+    ActivateTarget, ControlCommand, ControlError, ControlReply, HelperLink, decode_reply,
+};
 use ocui_core::ipc::{PeerPolicy, SignatureFailure};
 
 const DEADLINE: Duration = Duration::from_millis(300);
@@ -648,4 +650,110 @@ fn logs_carry_no_name() {
     assert!(text.contains("control_command"), "{text}");
     assert!(text.contains("control_refused"), "{text}");
     assert!(!text.contains("MarkerName"), "{text}");
+}
+
+const ACTIVATE_MENU: &[u8] = br#"{"type":"Activate","what":"Menu"}"#;
+
+/// Task 037: `Activate` is forwarded as `UiMsg::Activate` and answered `Activated {}` by the
+/// server itself (the main thread is not drained here), then the connection closes; nothing goes
+/// through the controller's `Control` path.
+#[test]
+fn activate_is_answered_on_the_runtime() {
+    for (body, what) in [
+        (ACTIVATE_MENU, ActivateTarget::Menu),
+        (
+            &br#"{"type":"Activate","what":"Settings"}"#[..],
+            ActivateTarget::Settings,
+        ),
+    ] {
+        let s = served();
+        let mut c = connect(&s.path);
+        c.write_all(&frame(HELLO)).unwrap();
+        assert_eq!(reply(&mut c), Some(ControlReply::Hello { version: 1 }));
+        c.write_all(&frame(body)).unwrap();
+        assert_eq!(reply(&mut c), Some(ControlReply::Activated {}));
+        assert_eq!(reply(&mut c), None, "closed after Activated");
+        assert_eq!(s.rx.recv_timeout(WAIT).unwrap(), UiMsg::Activate(what));
+        no_message(&s.rx);
+    }
+}
+
+/// Task 037: when the main thread is gone (the app is quitting) the connection closes with no
+/// reply, logged `control_activate_dropped`.
+#[test]
+fn activate_while_quitting_closes_without_reply() {
+    let logs = ocui_test_support::capture_logs();
+    let Served {
+        path,
+        rx,
+        _dir: dir,
+        router,
+        _rt: rt,
+    } = served();
+    drop(rx);
+    let mut c = connect(&path);
+    c.write_all(&frame(HELLO)).unwrap();
+    assert_eq!(reply(&mut c), Some(ControlReply::Hello { version: 1 }));
+    c.write_all(&frame(ACTIVATE_MENU)).unwrap();
+    assert_eq!(reply(&mut c), None);
+    let end = std::time::Instant::now() + WAIT;
+    while !logs.text().contains("control_activate_dropped") && std::time::Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(
+        logs.text().contains("event=\"control_activate_dropped\""),
+        "{}",
+        logs.text()
+    );
+    drop((dir, router, rt));
+}
+
+/// Task 037 AC6: `Activate` from another uid is refused before anything is read.
+#[test]
+fn activate_from_another_uid_is_refused() {
+    let s = serve_with(euid() + 1, ControlSignature::Disabled, Arc::new(OsPeers));
+    let mut c = connect(&s.path);
+    c.write_all(&frame(HELLO)).unwrap();
+    c.write_all(&frame(ACTIVATE_MENU)).unwrap();
+    assert_eq!(reply(&mut c), error(ControlError::PeerRejected));
+    assert_eq!(reply(&mut c), None);
+    no_message(&s.rx);
+}
+
+/// Task 037 AC6: in a team-id build a peer whose signature fails is refused; nothing is
+/// forwarded.
+#[test]
+fn activate_with_a_failing_signature_is_refused() {
+    let s = serve_with(
+        euid(),
+        ControlSignature::Enforced(Arc::new(Verdict(Err(SignatureFailure::RequirementNotMet)))),
+        Arc::new(OsPeers),
+    );
+    let mut c = connect(&s.path);
+    c.write_all(&frame(HELLO)).unwrap();
+    c.write_all(&frame(ACTIVATE_MENU)).unwrap();
+    assert_eq!(reply(&mut c), error(ControlError::PeerRejected));
+    no_message(&s.rx);
+}
+
+/// Task 037 AC6: bad `Activate` shapes over the socket → `Malformed` (or `HelloRequired`
+/// before `Hello`), nothing forwarded.
+#[test]
+fn activate_bad_shapes_over_the_socket() {
+    let s = served();
+    for body in [
+        &br#"{"type":"Activate","what":"Menu","zz_test_field":1}"#[..],
+        br#"{"type":"Activate","what":"QuitXyz"}"#,
+        br#"{"type":"Activate"}"#,
+    ] {
+        assert_eq!(
+            refused_after(&s.path, true, &frame(body)),
+            error(ControlError::Malformed)
+        );
+    }
+    assert_eq!(
+        refused_after(&s.path, false, &frame(ACTIVATE_MENU)),
+        error(ControlError::HelloRequired)
+    );
+    no_message(&s.rx);
 }

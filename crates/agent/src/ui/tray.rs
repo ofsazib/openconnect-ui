@@ -98,6 +98,8 @@ pub struct TrayOptions {
     /// `make perf` (`--perf-quit-after-secs`): quit through the menu-event path this long after
     /// start.
     pub quit_after: Option<std::time::Duration>,
+    /// `--settings` (task 037): brought forward at start through `UiMsg::Activate`.
+    pub start_activation: Option<ocui_core::control::ActivateTarget>,
 }
 
 /// `true` when the `--perf-quit-after-secs` deadline is set and `now` has reached it.
@@ -143,6 +145,7 @@ struct TrayApp {
     otp_window: Option<(EguiWindow, String)>,
     otp_countdown: String,
     key_mods: ModifiersState,
+    reopen: Option<crate::platform::ReopenGuard>,
 }
 
 /// The Settings window's attributes: title, about 640×420, resizable, with a minimum size.
@@ -195,6 +198,12 @@ pub fn hotkey_forwarder(sink: Arc<dyn UiSink>) -> impl Fn() + Send + Sync + 'sta
     move || {
         let _ = sink.send(UiMsg::HotkeyPressed);
     }
+}
+
+/// The reopen handler's body (task 037): sends one `UiMsg::Activate(Menu)` to `sink` and
+/// returns; it runs on the main thread (`AppKit` delivers the Apple event there).
+pub fn reopen_forwarded(sink: &dyn UiSink) {
+    let _ = sink.send(UiMsg::Activate(ocui_core::control::ActivateTarget::Menu));
 }
 
 /// The menu of `view`, with the handles of its status and traffic items (their labels change in
@@ -258,6 +267,7 @@ impl TrayApp {
         self.otp_window = None;
         self.tray = None;
         self.shown = None;
+        self.reopen = None;
         if let Some(controller) = self.controller.take() {
             let _ = controller.shutdown();
         }
@@ -278,7 +288,9 @@ impl TrayApp {
                 if let Err(e) = self.render(now) {
                     tracing::error!(event = "tray_failed", error = %e);
                     self.finish(event_loop, 1);
+                    return;
                 }
+                self.apply_menu_wish();
             }
         }
     }
@@ -512,6 +524,17 @@ impl TrayApp {
         }
     }
 
+    /// Opens the tray menu when the controller asked (task 037) and the item exists; a wish made
+    /// before the item exists stays with the controller until then.
+    fn apply_menu_wish(&mut self) {
+        let (Some(tray), Some(controller)) = (&self.tray, self.controller.as_mut()) else {
+            return;
+        };
+        if controller.take_menu_wish() {
+            tray.show_menu();
+        }
+    }
+
     fn render(&mut self, now: Instant) -> Result<()> {
         let Some(controller) = &self.controller else {
             return Ok(());
@@ -574,7 +597,21 @@ impl TrayApp {
 }
 
 impl ApplicationHandler<UserEvent> for TrayApp {
-    fn resumed(&mut self, _event_loop: &ActiveEventLoop) {}
+    /// Task 037: once the loop runs (after `AppKit`'s `finishLaunching`), the reopen Apple
+    /// event handler is installed, so a reopen of the running app opens the menu.
+    fn resumed(&mut self, _event_loop: &ActiveEventLoop) {
+        if self.reopen.is_some() {
+            return;
+        }
+        if let Some(mtm) = objc2::MainThreadMarker::new() {
+            self.reopen = Some(crate::platform::install_reopen_handler(
+                mtm,
+                Arc::new(ProxySink(Mutex::new(self.proxy.clone()))),
+            ));
+        } else {
+            tracing::warn!(event = "reopen_handler_unavailable");
+        }
+    }
 
     /// The loop ends (task 027). At logout, restart or shutdown `AppKit` asks the app to quit;
     /// winit runs this from `applicationWillTerminate:`, after which `AppKit` ends the process.
@@ -820,7 +857,11 @@ pub fn run(opts: TrayOptions) -> Result<u8> {
         otp_window: None,
         otp_countdown: String::new(),
         key_mods: ModifiersState::empty(),
+        reopen: None,
     };
+    if let Some(what) = opts.start_activation {
+        let _ = app.proxy.send_event(UserEvent::Ui(UiMsg::Activate(what)));
+    }
     event_loop
         .run_app(&mut app)
         .context("the event loop failed")?;
@@ -920,5 +961,24 @@ mod tests {
         assert_eq!(muda_text("R&D"), "R&&D");
         assert_eq!(muda_text("a&&b"), "a&&&&b");
         assert_eq!(muda_text("Work"), "Work");
+    }
+    struct Chan(Mutex<std::sync::mpsc::Sender<UiMsg>>);
+
+    impl UiSink for Chan {
+        fn send(&self, msg: UiMsg) -> bool {
+            self.0.lock().unwrap().send(msg).is_ok()
+        }
+    }
+
+    /// Task 037 T-F1a: the reopen handler's body sends exactly one `Activate(Menu)`.
+    #[test]
+    fn reopen_forwards_activate_menu() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        reopen_forwarded(&Chan(Mutex::new(tx)));
+        assert_eq!(
+            rx.try_recv().unwrap(),
+            UiMsg::Activate(ocui_core::control::ActivateTarget::Menu)
+        );
+        assert!(rx.try_recv().is_err());
     }
 }

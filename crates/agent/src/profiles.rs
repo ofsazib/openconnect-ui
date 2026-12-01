@@ -37,7 +37,9 @@ pub fn profile_dir(app_support: &Path) -> PathBuf {
 }
 
 /// Makes `dir` a real directory with mode 0700: creates it when missing (its parent must exist),
-/// sets the mode when it differs.
+/// sets the mode when it differs. When another process creates it between the check and the
+/// create (`AlreadyExists`; two launches at once, task 037), the entry it made is checked like
+/// one that was there before.
 ///
 /// # Errors
 ///
@@ -45,18 +47,29 @@ pub fn profile_dir(app_support: &Path) -> PathBuf {
 pub fn ensure_private_dir(dir: &Path) -> io::Result<()> {
     match fs::symlink_metadata(dir) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
-            DirBuilder::new().mode(DIR_MODE).create(dir)?;
-            fs::set_permissions(dir, Permissions::from_mode(DIR_MODE))
-        }
-        Err(e) => Err(e),
-        Ok(meta) if meta.file_type().is_dir() => {
-            if meta.permissions().mode() & 0o7777 == DIR_MODE {
-                Ok(())
-            } else {
-                fs::set_permissions(dir, Permissions::from_mode(DIR_MODE))
+            match DirBuilder::new().mode(DIR_MODE).create(dir) {
+                Ok(()) => fs::set_permissions(dir, Permissions::from_mode(DIR_MODE)),
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                    existing_private_dir(dir, &fs::symlink_metadata(dir)?)
+                }
+                Err(e) => Err(e),
             }
         }
-        Ok(_) => Err(io::ErrorKind::NotADirectory.into()),
+        Err(e) => Err(e),
+        Ok(meta) => existing_private_dir(dir, &meta),
+    }
+}
+
+/// An existing entry at `dir` (its `lstat` is `meta`): a directory gets mode 0700; anything else
+/// (a symlink, a file, a socket) is `NotADirectory`.
+fn existing_private_dir(dir: &Path, meta: &fs::Metadata) -> io::Result<()> {
+    if !meta.file_type().is_dir() {
+        return Err(io::ErrorKind::NotADirectory.into());
+    }
+    if meta.permissions().mode() & 0o7777 == DIR_MODE {
+        Ok(())
+    } else {
+        fs::set_permissions(dir, Permissions::from_mode(DIR_MODE))
     }
 }
 
@@ -174,6 +187,58 @@ mod tests {
                 .kind(),
             io::ErrorKind::NotFound
         );
+    }
+
+    /// Task 037: many threads preparing one missing directory at the same moment all succeed
+    /// (the losers of the create see `AlreadyExists` and check the winner's directory), 20 times.
+    #[test]
+    fn ensure_private_dir_concurrent_create() {
+        for i in 0..20 {
+            let base = tempfile::tempdir().unwrap();
+            let dir = std::sync::Arc::new(base.path().join("data"));
+            let gate = std::sync::Arc::new(std::sync::Barrier::new(8));
+            let handles: Vec<_> = (0..8)
+                .map(|_| {
+                    let (dir, gate) = (dir.clone(), gate.clone());
+                    std::thread::spawn(move || {
+                        gate.wait();
+                        ensure_private_dir(&dir).map_err(|e| e.kind())
+                    })
+                })
+                .collect();
+            for h in handles {
+                assert_eq!(h.join().unwrap(), Ok(()), "iteration {i}");
+            }
+            assert_eq!(mode(&dir), 0o700, "iteration {i}");
+        }
+    }
+
+    /// The entry another process made between the check and the create is checked like any
+    /// existing one: a directory gets 0700, anything else is `NotADirectory`.
+    #[test]
+    fn existing_entry_after_a_lost_create() {
+        let base = tempfile::tempdir().unwrap();
+        let wide = base.path().join("wide");
+        fs::create_dir(&wide).unwrap();
+        fs::set_permissions(&wide, Permissions::from_mode(0o755)).unwrap();
+        existing_private_dir(&wide, &fs::symlink_metadata(&wide).unwrap()).unwrap();
+        assert_eq!(mode(&wide), 0o700);
+        let file = base.path().join("file");
+        fs::write(&file, "x").unwrap();
+        let link = base.path().join("link");
+        std::os::unix::fs::symlink(&wide, &link).unwrap();
+        let sock = base.path().join("sock");
+        let _l = std::os::unix::net::UnixListener::bind(&sock).unwrap();
+        for p in [&file, &link, &sock] {
+            assert_eq!(
+                existing_private_dir(p, &fs::symlink_metadata(p).unwrap())
+                    .unwrap_err()
+                    .kind(),
+                io::ErrorKind::NotADirectory,
+                "{}",
+                p.display()
+            );
+        }
     }
 
     #[test]

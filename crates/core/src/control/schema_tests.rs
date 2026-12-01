@@ -237,6 +237,7 @@ fn TYPES() -> Vec<Row> {
         enum_row::<HelperLink>(),
         enum_row::<CliRefusal>(),
         enum_row::<StopKind>(),
+        enum_row::<ActivateTarget>(),
         enum_row::<ControlError>(),
         struct_row::<ListedProfile>(),
     ]
@@ -1125,6 +1126,12 @@ fn all_requests() -> Vec<ControlRequest> {
             profile: Target::Default,
         },
         ControlRequest::Disconnect {},
+        ControlRequest::Activate {
+            what: ActivateTarget::Menu,
+        },
+        ControlRequest::Activate {
+            what: ActivateTarget::Settings,
+        },
     ]
 }
 
@@ -1161,6 +1168,7 @@ fn all_replies() -> Vec<ControlReply> {
         },
         ControlReply::HelperDown {},
         ControlReply::NotConnected {},
+        ControlReply::Activated {},
     ];
     for helper in [HelperLink::Down, HelperLink::Up] {
         v.push(ControlReply::Profiles {
@@ -1238,6 +1246,7 @@ fn samples_cover_every_variant_serde_lists() {
     assert_eq!(
         reached,
         BTreeSet::from([
+            type_name::<ActivateTarget>(),
             type_name::<CliRefusal>(),
             type_name::<ControlError>(),
             type_name::<ControlReply>(),
@@ -1360,7 +1369,11 @@ fn serde_variants_reads_the_derived_lists() {
         serde_variants::<Target>().unwrap(),
         BTreeSet::from(["Name", "Default"])
     );
-    assert_eq!(serde_variants::<ControlReply>().unwrap().len(), 11);
+    assert_eq!(serde_variants::<ControlReply>().unwrap().len(), 12);
+    assert_eq!(
+        serde_variants::<ActivateTarget>().unwrap(),
+        BTreeSet::from(["Menu", "Settings"])
+    );
     assert_eq!(serde_variants::<CliRefusal>().unwrap().len(), 7);
     assert_eq!(serde_variants::<ControlError>().unwrap().len(), 9);
     assert!(serde_variants::<ListedProfile>().is_err());

@@ -201,8 +201,8 @@ use crate::runtime::totp::{TotpClock, TotpJob, totp_task};
 use crate::runtime::{UiMsg, UiSink, spawn_traced};
 use ocui_core::control::watch::{WatchStep, connect_step, disconnect_step};
 use ocui_core::control::{
-    CliRefusal, ControlCommand, ControlName, ControlReply, HostText, ListedProfile, StopKind,
-    Target,
+    ActivateTarget, CliRefusal, ControlCommand, ControlName, ControlReply, HostText, ListedProfile,
+    StopKind, Target,
 };
 use ocui_core::password_prompt::PromptMsg;
 use ocui_core::ui_model::{CliConnect, CliDisconnect};
@@ -378,6 +378,7 @@ pub struct Controller {
     worker: Option<SettingsWorker>,
     login_worker: Option<LoginItemWorker>,
     window_wish: WindowWish,
+    menu_wish: WindowWish,
     last_active: Option<ProfileId>,
     app: AppSnapshot,
     launch: LaunchRule,
@@ -568,6 +569,7 @@ impl Controller {
             worker: Some(worker),
             login_worker: Some(login_worker),
             window_wish: WindowWish::None,
+            menu_wish: WindowWish::None,
             last_active: None,
             app: deps.app_settings,
             launch,
@@ -935,6 +937,7 @@ impl Controller {
                 Vec::new()
             }
             UiMsg::HotkeyPressed => self.on_hotkey(now),
+            UiMsg::Activate(what) => self.on_activate(what, now),
             UiMsg::Control(ticket, command) => self.on_control(ticket, command, now),
             UiMsg::ControlGone(ticket) => {
                 self.watches.retain(|w| w.ticket != ticket);
@@ -1047,7 +1050,26 @@ impl Controller {
             }
             ControlCommand::Connect(target) => self.cli_connect(ticket, &target, now),
             ControlCommand::Disconnect => self.cli_disconnect(ticket),
+            // The control server answers `Activate` itself (`UiMsg::Activate`); one that reaches
+            // the controller as a command is handled and answered the same way.
+            ControlCommand::Activate(what) => {
+                self.reply(ticket, ControlReply::Activated {});
+                self.on_activate(what, now)
+            }
         }
+    }
+
+    /// A second launch's `Activate { what }` (task 037): the menu model's table
+    /// (`UiModel::on_activate`), logged `activate` with its outcome.
+    fn on_activate(&mut self, what: ActivateTarget, now: Instant) -> Vec<Effect> {
+        let effects = self.model.on_activate(what, now);
+        let outcome = if effects.is_empty() {
+            "skipped"
+        } else {
+            "shown"
+        };
+        tracing::info!(event = "activate", what = what.kind(), outcome);
+        effects
     }
 
     fn list_reply(&self) -> ControlReply {
@@ -1557,6 +1579,15 @@ impl Controller {
         std::mem::replace(&mut self.window_wish, WindowWish::None)
     }
 
+    /// `true` once after an `Activate { Menu }` (task 037): the tray opens its menu. The tray
+    /// takes it only while its item exists, so a wish made before stays until then.
+    pub fn take_menu_wish(&mut self) -> bool {
+        matches!(
+            std::mem::replace(&mut self.menu_wish, WindowWish::None),
+            WindowWish::Show
+        )
+    }
+
     fn open_settings(&mut self) {
         if self.settings.is_none() {
             let active = self.model.active_profile();
@@ -1860,6 +1891,7 @@ impl Controller {
                     }
                 }
                 Effect::OpenSettings => self.open_settings(),
+                Effect::ShowMenu => self.menu_wish = WindowWish::Show,
                 Effect::HelperOp(op) => self.run_helper_op(op),
                 Effect::CheckHelper => self.check_helper(),
                 Effect::NudgeLink => {

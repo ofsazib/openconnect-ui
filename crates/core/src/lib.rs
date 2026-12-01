@@ -17,7 +17,8 @@
 //! traffic counters ([`traffic`]), the session history ([`history`], Unix: it reads log
 //! dates), the global hotkey's shortcut type, toggle rule and debounce ([`hotkey`]), the
 //! Helper install model with its `osascript` argument builder ([`helper_setup`]) and the `ocui` ⇄
-//! Agent control protocol ([`control`], task 036). It depends on
+//! Agent control protocol ([`control`], task 036), and the single-instance claim ([`instance`],
+//! task 037). It depends on
 //! no OS crate and no async runtime, so its tests run on any Unix machine.
 
 #![forbid(unsafe_code)]
@@ -30,6 +31,7 @@ pub mod helper_setup;
 pub mod history;
 pub mod hotkey;
 pub mod import;
+pub mod instance;
 pub mod ipc;
 pub mod killswitch;
 pub mod launch;

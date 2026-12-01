@@ -4,8 +4,8 @@
 //! Wire format: the Helper IPC's frames ([`crate::ipc::frame`]: a 4-byte big-endian length
 //! `1..=`[`MAX_FRAME_LEN`](crate::ipc::MAX_FRAME_LEN), then one JSON object tagged by `type`),
 //! with unknown fields refused. Requests (closed list, [`KNOWN_CONTROL_REQUESTS`]): `Hello`
-//! first, then exactly one of `List {}`, `Connect { profile }` and `Disconnect {}`
-//! ([`session::ControlSession`]). Replies: [`ControlReply`]; a protocol refusal is
+//! first, then exactly one of `List {}`, `Connect { profile }`, `Disconnect {}` and
+//! `Activate { what }` (task 037; answered `Activated {}`) ([`session::ControlSession`]). Replies: [`ControlReply`]; a protocol refusal is
 //! [`ControlReply::Error`], after which the Agent closes the connection.
 //!
 //! No message has a field of a secret type: the control socket carries Profile ids, names,
@@ -65,7 +65,8 @@ pub const MAX_HOST_CHARS: usize = 255;
 
 /// The `type` names of [`ControlRequest`] (closed list), used to tell an unknown message from a
 /// malformed one.
-pub const KNOWN_CONTROL_REQUESTS: [&str; 4] = ["Hello", "List", "Connect", "Disconnect"];
+pub const KNOWN_CONTROL_REQUESTS: [&str; 5] =
+    ["Hello", "List", "Connect", "Disconnect", "Activate"];
 
 /// A Profile name on the control socket: [`ProfileName`]'s rule (1–64 chars, no control
 /// character), checked when it is read.
@@ -225,7 +226,28 @@ pub enum Target {
     Default,
 }
 
-/// A message from `ocui` to the Agent. Decoded only through [`decode_request`].
+/// What an `Activate` brings forward in the running Agent (closed list; task 037).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ActivateTarget {
+    /// The tray menu opens.
+    Menu,
+    /// The Settings window opens or comes forward.
+    Settings,
+}
+
+impl ActivateTarget {
+    /// The kind, for logs.
+    #[must_use]
+    pub const fn kind(self) -> &'static str {
+        match self {
+            Self::Menu => "menu",
+            Self::Settings => "settings",
+        }
+    }
+}
+
+/// A message from `ocui` (or a second Agent launch) to the Agent. Decoded only through
+/// [`decode_request`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", deny_unknown_fields)]
 pub enum ControlRequest {
@@ -243,6 +265,11 @@ pub enum ControlRequest {
     },
     /// The menu's Disconnect.
     Disconnect {},
+    /// A second Agent launch hands over (task 037): bring `what` forward.
+    Activate {
+        /// What to bring forward.
+        what: ActivateTarget,
+    },
 }
 
 /// The command of a connection, after its `Hello` (closed list).
@@ -254,6 +281,8 @@ pub enum ControlCommand {
     Connect(Target),
     /// `Disconnect {}`.
     Disconnect,
+    /// `Activate { what }` (task 037).
+    Activate(ActivateTarget),
 }
 
 /// The Agent's link to the Helper, as `List` reports it (closed list).
@@ -405,6 +434,8 @@ pub enum ControlReply {
         /// What it stopped.
         what: StopKind,
     },
+    /// The answer to `Activate` (final; task 037).
+    Activated {},
     /// A protocol refusal (final); the connection closes.
     Error {
         /// Why.
@@ -436,6 +467,7 @@ impl ControlReply {
             Self::NotConnected {} => "not_connected",
             Self::Stopping { .. } => "stopping",
             Self::Disconnected { .. } => "disconnected",
+            Self::Activated {} => "activated",
             Self::Error { .. } => "error",
         }
     }

@@ -646,3 +646,29 @@ fn disconnect_outcomes() {
     );
     assert_eq!((p.code, p.stderr.as_str()), (1, "ocui: timed out\n"));
 }
+
+/// Task 037: `ocui` never sends `Activate`; an `Activated {}` reply to `list`, `connect` or
+/// `disconnect` is an unexpected reply (exit 1, `bad_reply`), and the Helper is not asked.
+#[test]
+fn activated_reply_is_unexpected() {
+    for command in [Command::List, connect(Some("work")), Command::Disconnect] {
+        let helper = FakeHelper::stopping(Ok(HelperStop::Disconnected));
+        let agent = FakeAgent::answering(Ok(ControlReply::Activated {}));
+        let p = exec(&command, &helper, &agent, &NEVER, false);
+        assert_eq!(
+            (p.code, p.stderr.as_str(), p.stdout.as_str()),
+            (1, "ocui: the app sent an unexpected reply\n", ""),
+            "{command:?}"
+        );
+        assert_eq!(helper.calls.load(Ordering::SeqCst), 0, "{command:?}");
+        let p = exec(&command, &helper, &agent, &NEVER, true);
+        let v: serde_json::Value = serde_json::from_str(&p.stdout).unwrap();
+        assert_eq!(v["error"], "bad_reply", "{command:?}: {}", p.stdout);
+        for seen in agent.seen.lock().unwrap().iter() {
+            assert!(
+                !matches!(seen, ControlRequest::Activate { .. }),
+                "{command:?} sent {seen:?}"
+            );
+        }
+    }
+}

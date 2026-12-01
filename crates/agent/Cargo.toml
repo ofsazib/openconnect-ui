@@ -54,11 +54,12 @@ objc2.workspace = true
 objc2-app-kit = { workspace = true, features = ["std", "NSAlert", "NSApplication", "NSButton", "NSControl", "NSOpenPanel", "NSPanel", "NSResponder", "NSSavePanel", "NSView", "NSWindow", "NSWorkspace"] }
 # NSNotification / NSOperation / block2: the sleep/wake observer (task 014); NSBundle: the
 # notification adapter's bundle check (task 015); NSTimeZone / NSDate: the History table's local
-# time (task 027).
-objc2-foundation = { workspace = true, features = ["std", "block2", "NSArray", "NSBundle", "NSDate", "NSError", "NSNotification", "NSOperation", "NSString", "NSTimeZone", "NSURL"] }
+# time (task 027); NSAppleEventManager: the reopen handler (task 037, ADR 0016).
+objc2-foundation = { workspace = true, features = ["std", "block2", "NSAppleEventManager", "NSArray", "NSBundle", "NSDate", "NSError", "NSNotification", "NSOperation", "NSString", "NSTimeZone", "NSURL"] }
 # SMAppService.mainApp (Open at login, task 021): unsafe calls allowed in platform/login_item.rs
-# (ADR 0006); the other modules that allow unsafe are platform/power.rs (ADR 0007) and
-# platform/ifstats.rs (ADR 0009) and platform/wifi.rs (ADR 0010).
+# (ADR 0006); the other modules that allow unsafe are platform/power.rs (ADR 0007),
+# platform/ifstats.rs (ADR 0009), platform/wifi.rs (ADR 0010), platform/xpc.rs (ADR 0012) and
+# platform/reopen.rs (ADR 0016).
 objc2-service-management = { workspace = true, features = ["std", "objc2", "objc2-foundation", "SMAppService"] }
 # platform::notifications (task 015): UNUserNotificationCenter, posting and authorization.
 objc2-user-notifications = { workspace = true, features = ["std", "block2", "UNUserNotificationCenter", "UNNotificationRequest", "UNNotificationContent", "UNNotificationSound", "UNNotificationTrigger"] }
@@ -105,9 +106,10 @@ harness = false
 # platform/login_item.rs allows it on the SMAppService calls, platform/power.rs on the
 # NSWorkspace observer calls (ADR 0007, task 014), platform/ifstats.rs on the getifaddrs calls
 # (ADR 0009, task 027), platform/wifi.rs on the CoreWLAN and CoreLocation calls and delegates
-# (ADR 0010, task 023) and platform/xpc.rs on the libxpc calls (ADR 0012, task 030.01); main.rs,
+# (ADR 0010, task 023), platform/xpc.rs on the libxpc calls (ADR 0012, task 030.01) and
+# platform/reopen.rs on the reopen Apple event handler (ADR 0016, task 037); main.rs,
 # the tests/*.rs roots and every module declared in lib.rs and
-# platform/mod.rs other than platform, login_item, power, ifstats, wifi and xpc forbid it
+# platform/mod.rs other than platform, login_item, power, ifstats, wifi, xpc and reopen forbid it
 # (items written in those two files' bodies get deny: Known limit 8 of task 021). Keep the
 # entries in step with the workspace table.
 [lints.rust]

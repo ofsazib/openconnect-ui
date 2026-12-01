@@ -424,6 +424,9 @@ pub enum Effect {
     AskQuit,
     /// Open the Settings window, or focus it when it is open (task 011).
     OpenSettings,
+    /// Open the tray menu, as a click on the menu-bar item does (task 037: a second launch's
+    /// `Activate { Menu }`).
+    ShowMenu,
     /// Leave with this exit status.
     Exit(u8),
     /// Log that `Disconnect and Quit` stopped waiting.

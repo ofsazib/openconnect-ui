@@ -95,7 +95,7 @@ SSO); openconnect ⇄ gateway (TLS/DTLS); Agent ⇄ Keychain; Agent ⇄ `profile
   the Session cookie openconnect gets for it goes only to its stdout pipe, read by the Agent.
   Accepted; owner: the project owner (decision at task 020's review).
 - Agent control socket (task 036): a process running as the same user (the peer euid must
-  equal the Agent's; in a team-id build also the `<bundle id>.cli` code signature) can list
+  equal the Agent's; in a team-id build also the `<bundle id>` or `<bundle id>.cli` code signature) can bring the menu or Settings forward (`Activate`, task 037), list
   Profiles and connect or disconnect one, as the menu can. No control message has a secret
   field: the socket carries Profile ids, names, server hosts, IP addresses and short status
   texts only. The boundary is strict parsing on both sides: frames of 1..=64 KiB, serde with

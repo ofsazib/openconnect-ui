@@ -2,6 +2,11 @@
 //! Helper's version, 1 when it can't be reached); 2 for bad flags (clap), before logging starts.
 //! Both reach the Helper through the one `HelperEndpoint` built here by `from_cli` (its XPC Mach
 //! service).
+//!
+//! A menu-bar launch first takes `agent.lock` in the data directory (task 037,
+//! `agent::instance::start`), before the Profiles, the tray, the control socket or any timer:
+//! when another Agent holds it, this launch hands over (`Activate`) and exits 0, or shows the
+//! not-responding alert and exits 1.
 
 #![forbid(unsafe_code)]
 
@@ -35,6 +40,16 @@ fn main() -> ExitCode {
         );
         return ExitCode::from(code);
     }
+    // Task 037: one Agent per user. Held until `main` returns (the OS drops it at process end).
+    let _instance = match agent::instance::start(
+        agent::profiles::data_dir().as_deref(),
+        cli.activate_target(),
+        ocui_core::instance::HANDOVER_DEADLINE,
+        &agent::MacAlert,
+    ) {
+        agent::instance::Start::Run(lock) => lock,
+        agent::instance::Start::Exit(code) => return ExitCode::from(code),
+    };
     // Start-up, before the event loop: the outcome is logged; the menu lists its Profiles.
     let opened = agent::profiles::open_at_startup();
     let (profiles, profiles_unreadable) = agent::profiles::menu_profiles(&opened);
@@ -59,6 +74,7 @@ fn main() -> ExitCode {
         marker_dir: agent::profiles::data_dir(),
         self_test_quit: cli.self_test_quit,
         quit_after: cli.quit_after(),
+        start_activation: cli.start_activation(),
     }) {
         Ok(code) => ExitCode::from(code),
         Err(e) => {

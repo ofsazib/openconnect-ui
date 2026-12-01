@@ -30,7 +30,7 @@ use std::time::Instant;
 
 use super::{ClickId, Effect, InFlight, Link, MenuId, Pending, UiModel};
 use crate::control::watch::{WatchInput, WatchLink};
-use crate::control::{CliRefusal, StopKind};
+use crate::control::{ActivateTarget, CliRefusal, StopKind};
 use crate::ipc::TunnelState;
 use crate::profile::ProfileId;
 use crate::reconnect::ReconnectView;
@@ -71,6 +71,19 @@ pub(super) fn connect_click_of(effects: &[Effect], p: ProfileId) -> Option<Click
 }
 
 impl UiModel {
+    /// A second launch's `Activate { what }` (task 037), by this closed table: a Quit waits →
+    /// nothing; `Settings` → the click of the Settings item (`[OpenSettings]` while it is
+    /// enabled); `Menu` → `[ShowMenu]`.
+    pub fn on_activate(&mut self, what: ActivateTarget, now: Instant) -> Vec<Effect> {
+        if self.quitting.is_some() {
+            return Vec::new();
+        }
+        match what {
+            ActivateTarget::Settings => self.on_click(MenuId::Settings, now),
+            ActivateTarget::Menu => vec![Effect::ShowMenu],
+        }
+    }
+
     /// The Reconnect policy's Profile while its view is `Waiting`, `Offline`, `Attempting` or
     /// `Suspended`.
     const fn reconnect_profile(&self) -> Option<ProfileId> {

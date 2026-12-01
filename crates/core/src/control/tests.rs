@@ -247,6 +247,78 @@ fn session_order_table() {
     );
 }
 
+/// Task 037 AC6 / G2: `Activate` decodes only as `{"type":"Activate","what":"Menu"|"Settings"}`;
+/// every other shape is `Malformed`, and `Activated` sent as a request is `UnknownMessage`.
+#[test]
+fn activate_shapes() {
+    for (body, what) in [
+        (r#"{"type":"Activate","what":"Menu"}"#, ActivateTarget::Menu),
+        (
+            r#"{"type":"Activate","what":"Settings"}"#,
+            ActivateTarget::Settings,
+        ),
+    ] {
+        let decoded = decode_request(body.as_bytes()).unwrap();
+        assert_eq!(decoded, ControlRequest::Activate { what }, "{body}");
+        assert_eq!(serde_json::to_string(&decoded).unwrap(), body);
+    }
+    for bad in [
+        r#"{"type":"Activate","what":"menu"}"#,
+        r#"{"type":"Activate","what":"QuitXyz"}"#,
+        r#"{"type":"Activate","what":1}"#,
+        r#"{"type":"Activate","what":null}"#,
+        r#"{"type":"Activate"}"#,
+        r#"{"type":"Activate","what":"Menu","zz_test_field":1}"#,
+        r#"{"type":"Activate","what":"Menu","what":"Settings"}"#,
+    ] {
+        assert_eq!(
+            decode_request(bad.as_bytes()),
+            Err(ControlError::Malformed),
+            "{bad}"
+        );
+    }
+    assert_eq!(
+        decode_request(br#"{"type":"Activated"}"#),
+        Err(ControlError::UnknownMessage)
+    );
+    let reply = ControlReply::Activated {};
+    assert!(reply.is_final());
+    assert_eq!(reply.kind(), "activated");
+    let text = serde_json::to_string(&reply).unwrap();
+    assert_eq!(text, r#"{"type":"Activated"}"#);
+    assert_eq!(decode_reply(text.as_bytes()).unwrap(), reply);
+    assert_eq!(
+        decode_reply(br#"{"type":"Activated","zz_test_field":1}"#),
+        Err(ControlError::Malformed)
+    );
+    assert_eq!(ActivateTarget::Menu.kind(), "menu");
+    assert_eq!(ActivateTarget::Settings.kind(), "settings");
+}
+
+/// Task 037 AC6: the session rows of `Activate`.
+#[test]
+fn session_activate_rows() {
+    let hello = br#"{"type":"Hello","version":1}"#;
+    let activate = br#"{"type":"Activate","what":"Menu"}"#;
+    let mut s = ControlSession::new();
+    assert_eq!(
+        s.on_frame(activate),
+        SessionStep::Refuse(ControlError::HelloRequired)
+    );
+    assert_eq!(s.phase(), Phase::Closed);
+    let mut s = ControlSession::new();
+    let _ = s.on_frame(hello);
+    assert_eq!(
+        s.on_frame(activate),
+        SessionStep::Command(ControlCommand::Activate(ActivateTarget::Menu))
+    );
+    assert_eq!(s.phase(), Phase::Done);
+    assert_eq!(
+        s.on_frame(br#"{"type":"Activate","what":"Settings"}"#),
+        SessionStep::Refuse(ControlError::UnexpectedMessage)
+    );
+}
+
 fn input(link: WatchLink) -> WatchInput {
     WatchInput {
         link,

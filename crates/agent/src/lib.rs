@@ -13,16 +13,20 @@
 //! [`MacWifiMonitor`], [`MacLocationAccess`], which allow unsafe — ADR 0010; task 023), and its
 //! global hotkey adapter ([`MacHotkeys`], task 024, ADR 0011) with its key tables ([`keys`]), and
 //! its XPC client of the Helper's Mach service (`platform::xpc`, which allows unsafe — ADR 0012;
-//! task 030.01), reached only through [`runtime::link::HelperEndpoint`].
+//! task 030.01), reached only through [`runtime::link::HelperEndpoint`], and its single-instance
+//! start ([`instance`], task 037) with the reopen Apple event handler (`platform::reopen`, which
+//! allows unsafe — ADR 0016).
 //!
 //! The crate's lint level for `unsafe_code` is `deny` (its own lint table); every module below
 //! forbids it except `platform`, which forbids it in every submodule except `login_item`,
-//! `power`, `ifstats` (ADR 0009), `wifi` (ADR 0010) and `xpc` (ADR 0012).
+//! `power`, `ifstats` (ADR 0009), `wifi` (ADR 0010), `reopen` (ADR 0016) and `xpc` (ADR 0012).
 
 #[forbid(unsafe_code)]
 pub mod app_settings;
 #[forbid(unsafe_code)]
 pub mod cli;
+#[forbid(unsafe_code)]
+pub mod instance;
 #[forbid(unsafe_code)]
 pub mod keys;
 #[cfg(feature = "perf-selftest")]
@@ -37,9 +41,9 @@ pub mod runtime;
 pub mod ui;
 
 pub use platform::{
-    KeychainOpenError, KeychainStore, MacHelperInstaller, MacHotkeys, MacInterfaceTable,
-    MacLocalZone, MacLocationAccess, MacLoginItem, MacNetworkMonitor, MacNotifier, MacPowerMonitor,
-    MacWifiInfo, MacWifiMonitor, PinnedLauncher,
+    InstanceLock, KeychainOpenError, KeychainStore, MacAlert, MacHelperInstaller, MacHotkeys,
+    MacInterfaceTable, MacLocalZone, MacLocationAccess, MacLoginItem, MacNetworkMonitor,
+    MacNotifier, MacPowerMonitor, MacWifiInfo, MacWifiMonitor, NotRespondingAlert, PinnedLauncher,
 };
 
 use std::ffi::OsString;
