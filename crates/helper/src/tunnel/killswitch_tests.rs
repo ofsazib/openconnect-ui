@@ -13,7 +13,7 @@ use ocui_test_support::fake_pf::FakePf;
 
 use super::{StreamEvent, TeardownTimers, TunnelConfig, TunnelHandle, spawn};
 use crate::killswitch::{self, KillSwitchConfig};
-use crate::platform::openconnect::verify_in_unhurried;
+use crate::platform::openconnect::{verify_in_unchecked, verify_in_unhurried};
 
 const ID: &str = "3f2b8c1e-9a4d-4b6e-8f10-2a3b4c5d6e7f";
 const FAST: TeardownTimers = TeardownTimers {
@@ -64,8 +64,8 @@ fn start_with(modes: &[&str], cfg: impl FnOnce(TunnelConfig) -> TunnelConfig) ->
         dir: pf.dir().to_owned(),
         owner: me(),
     });
-    let config = TunnelConfig::new(Arc::new(move || verify_in_unhurried(&pins, me())), FAST)
-        .with_kill_switch(ks);
+    let config =
+        TunnelConfig::new(Arc::new(move || verify_in_unchecked(&pins)), FAST).with_kill_switch(ks);
     let (tunnel, _actor) = spawn(cfg(config));
     K { fake, pf, tunnel }
 }
