@@ -43,7 +43,7 @@ Both steps were done by the developer on 2026-12-01; nothing is left to do:
 
 | Job | Runs on | Does |
 | --- | --- | --- |
-| `verify` | `macos-15` | Only in `ofsazib/openconnect-ui` (a fork's tag runs nothing). Lints every file in `.github/workflows/` (`scripts/release/workflow-lint.mjs`), then checks the tag (`scripts/release/tag-check.mjs`). |
+| `verify` | `macos-15` | Only in `ofsazib/openconnect-ui`: in a fork it is skipped, so every job after it is skipped too (only `scan` runs, which reads that fork's own run). Lints every file in `.github/workflows/` (`scripts/release/workflow-lint.mjs`), then checks the tag (`scripts/release/tag-check.mjs`). |
 | `build` | `macos-14` (Apple Silicon), `macos-15-intel` (Intel) | `brew install openconnect`, `make release-adhoc RELEASE_ARCH=<arch>`, then `packaging/release-zip.sh` and `packaging/check-zip.sh`: `OpenConnect-UI-X.Y.Z-<arch>.zip` and its SHA-256. A bundled file built for a newer macOS than the app's `LSMinimumSystemVersion` fails the build. |
 | `cask` | `macos-15` | Writes `SHA256SUMS` (each zip checked against its build's hash), renders the cask from `packaging/homebrew/openconnect-ui.rb.in` with each architecture's minimum macOS, runs `brew style` and `brew audit --cask --strict` on it. |
 | `publish` | `macos-15` | Creates the GitHub release with the two zips and `SHA256SUMS`, then downloads them again and checks every hash. The only job that can write to this repository. |
