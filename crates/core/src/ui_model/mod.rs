@@ -230,7 +230,8 @@ use crate::traffic::CounterLine;
 use crate::trust::Ssid;
 
 /// How long after start the tray item appears when the Helper has not answered yet (task
-/// 043.01: under 1 s from launch whatever the Helper does).
+/// 043.01: 800 ms, so a Helper that never answers still leaves the item due under 1 s after the
+/// controller starts).
 pub const TRAY_DEADLINE: Duration = Duration::from_millis(800);
 /// How long `Disconnect and Quit` waits for `Idle` or `Exited`.
 pub const QUIT_WAIT: Duration = Duration::from_secs(20);
