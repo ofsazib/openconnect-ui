@@ -4,6 +4,7 @@
 pub mod connect;
 pub mod control;
 pub mod cookies;
+pub mod handover;
 pub mod helper_check;
 pub mod helper_client;
 pub mod history_file;
@@ -165,6 +166,9 @@ pub enum UiMsg {
     ),
     /// The Settings window's Helper row asked for this op (task 029).
     HelperRequest(ocui_core::helper_setup::HelperOp),
+    /// A second launch's `Activate { what }` (task 037; sent by `control::serve`, the reopen
+    /// handler and, with `--settings`, by `ui::tray::run` at start).
+    Activate(ocui_core::control::ActivateTarget),
 }
 
 /// Where workers send [`UiMsg`]s: the event-loop proxy in the app, a channel in tests.

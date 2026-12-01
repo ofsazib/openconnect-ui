@@ -118,6 +118,23 @@ fn hostile_request_bodies_are_refused() {
             r#"{"type":"Connect","profile":"Other"}"#.into(),
             ControlError::Malformed,
         ),
+        // Review r1 F2 (036's `Target`): only `"Default"` and `{"Name": …}` decode.
+        (
+            r#"{"type":"Connect","profile":{"Default":null}}"#.into(),
+            ControlError::Malformed,
+        ),
+        (
+            r#"{"type":"Connect","profile":{"Default":{}}}"#.into(),
+            ControlError::Malformed,
+        ),
+        (
+            r#"{"type":"Connect","profile":{"Name":"Work","Default":null}}"#.into(),
+            ControlError::Malformed,
+        ),
+        (
+            r#"{"type":"Connect","profile":"Name"}"#.into(),
+            ControlError::Malformed,
+        ),
         (
             r#"{"type":"List","type":"List"}"#.into(),
             ControlError::Malformed,
@@ -243,6 +260,133 @@ fn session_order_table() {
     );
     assert_eq!(
         s.on_frame(hello),
+        SessionStep::Refuse(ControlError::UnexpectedMessage)
+    );
+}
+
+/// Task 037 AC6 / G2: `Activate` decodes only as `{"type":"Activate","what":"Menu"|"Settings"}`;
+/// every other shape is `Malformed`, and `Activated` sent as a request is `UnknownMessage`.
+#[test]
+fn activate_shapes() {
+    for (body, what) in [
+        (r#"{"type":"Activate","what":"Menu"}"#, ActivateTarget::Menu),
+        (
+            r#"{"type":"Activate","what":"Settings"}"#,
+            ActivateTarget::Settings,
+        ),
+    ] {
+        let decoded = decode_request(body.as_bytes()).unwrap();
+        assert_eq!(decoded, ControlRequest::Activate { what }, "{body}");
+        assert_eq!(serde_json::to_string(&decoded).unwrap(), body);
+    }
+    for bad in [
+        r#"{"type":"Activate","what":"menu"}"#,
+        r#"{"type":"Activate","what":"QuitXyz"}"#,
+        r#"{"type":"Activate","what":1}"#,
+        r#"{"type":"Activate","what":null}"#,
+        r#"{"type":"Activate"}"#,
+        r#"{"type":"Activate","what":"Menu","zz_test_field":1}"#,
+        r#"{"type":"Activate","what":"Menu","what":"Settings"}"#,
+        // Review r1 F2 / security F1: serde's map forms of a unit variant.
+        r#"{"type":"Activate","what":{"Menu":null}}"#,
+        r#"{"type":"Activate","what":{"Settings":null}}"#,
+        r#"{"type":"Activate","what":{"Menu":{}}}"#,
+        r#"{"type":"Activate","what":{"Settings":{}}}"#,
+        r#"{"type":"Activate","what":{"Menu":[]}}"#,
+        r#"{"type":"Activate","what":{"Menu":0}}"#,
+        r#"{"type":"Activate","what":{"Menu":null,"Settings":null}}"#,
+        r#"{"type":"Activate","what":{}}"#,
+        r#"{"type":"Activate","what":["Menu"]}"#,
+        r#"{"type":"Activate","what":"Menu "}"#,
+        r#"{"type":"Activate","what":"Menu "}"#,
+    ] {
+        assert_eq!(
+            decode_request(bad.as_bytes()),
+            Err(ControlError::Malformed),
+            "{bad}"
+        );
+    }
+    assert_eq!(
+        decode_request(br#"{"type":"Activated"}"#),
+        Err(ControlError::UnknownMessage)
+    );
+    let reply = ControlReply::Activated {};
+    assert!(reply.is_final());
+    assert_eq!(reply.kind(), "activated");
+    let text = serde_json::to_string(&reply).unwrap();
+    assert_eq!(text, r#"{"type":"Activated"}"#);
+    assert_eq!(decode_reply(text.as_bytes()).unwrap(), reply);
+    assert_eq!(
+        decode_reply(br#"{"type":"Activated","zz_test_field":1}"#),
+        Err(ControlError::Malformed)
+    );
+    assert_eq!(ActivateTarget::Menu.kind(), "menu");
+    assert_eq!(ActivateTarget::Settings.kind(), "settings");
+}
+
+/// Review r1 F2, G2 default branch with a type made here: `canonical` keeps a body only when
+/// the type writes it back as the same JSON. A one-key map of a unit variant, a left-out
+/// `Option` field and an integer where serde reads a string all decode with serde's derive and
+/// are refused; key order and escapes do not matter.
+#[test]
+fn canonical_refuses_every_other_encoding() {
+    #[derive(Debug, PartialEq, Serialize, Deserialize)]
+    enum Made {
+        Alpha,
+        Beta(u8),
+    }
+    #[derive(Debug, PartialEq, Serialize, Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Holder {
+        made: Made,
+        note: Option<u8>,
+    }
+    fn run(text: &str) -> Result<Holder, ControlError> {
+        let value: serde_json::Value = serde_json::from_str(text).unwrap();
+        canonical::<Holder>(text.as_bytes(), &value)
+    }
+    for (text, made) in [
+        (r#"{"made":"Alpha","note":null}"#, Made::Alpha),
+        (r#"{"note":null,"made":"Alpha"}"#, Made::Alpha),
+        (r#"{"made":"\u0041lpha","note":null}"#, Made::Alpha),
+        (r#"{"made":{"Beta":7},"note":null}"#, Made::Beta(7)),
+    ] {
+        assert_eq!(run(text), Ok(Holder { made, note: None }), "{text}");
+    }
+    for text in [
+        r#"{"made":{"Alpha":null},"note":null}"#,
+        r#"{"made":{"Alpha":{}},"note":null}"#,
+        r#"{"made":"Alpha"}"#,
+        r#"{"made":"Beta","note":null}"#,
+        r#"{"made":{"Beta":7},"note":null,"x":1}"#,
+    ] {
+        // The derive alone reads the first two as `Alpha` and the third with `note: None`.
+        assert_eq!(run(text), Err(ControlError::Malformed), "{text}");
+    }
+    assert!(serde_json::from_str::<Holder>(r#"{"made":{"Alpha":null},"note":null}"#).is_ok());
+    assert!(serde_json::from_str::<Holder>(r#"{"made":"Alpha"}"#).is_ok());
+}
+
+/// Task 037 AC6: the session rows of `Activate`.
+#[test]
+fn session_activate_rows() {
+    let hello = br#"{"type":"Hello","version":1}"#;
+    let activate = br#"{"type":"Activate","what":"Menu"}"#;
+    let mut s = ControlSession::new();
+    assert_eq!(
+        s.on_frame(activate),
+        SessionStep::Refuse(ControlError::HelloRequired)
+    );
+    assert_eq!(s.phase(), Phase::Closed);
+    let mut s = ControlSession::new();
+    let _ = s.on_frame(hello);
+    assert_eq!(
+        s.on_frame(activate),
+        SessionStep::Command(ControlCommand::Activate(ActivateTarget::Menu))
+    );
+    assert_eq!(s.phase(), Phase::Done);
+    assert_eq!(
+        s.on_frame(br#"{"type":"Activate","what":"Settings"}"#),
         SessionStep::Refuse(ControlError::UnexpectedMessage)
     );
 }

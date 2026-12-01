@@ -38,8 +38,8 @@ use agent::runtime::{UiMsg, UiSink};
 use agent::ui::controller::{Control, Controller, ControllerDeps, Desktop, WindowWish, wall_now};
 use fake_helper::{FakeHelper, Script};
 use ocui_core::control::{
-    CliRefusal, ControlCommand, ControlName, ControlReply, HelperLink, StopKind, Target,
-    decode_reply,
+    ActivateTarget, CliRefusal, ControlCommand, ControlName, ControlReply, HelperLink, StopKind,
+    Target, decode_reply,
 };
 use ocui_core::credentials::{CredentialStore, MemoryCredentialStore, Password, SessionCookie};
 use ocui_core::ipc::{ExitReason, OtpLabel, Reply, TunnelState, encode};
@@ -797,4 +797,70 @@ fn quit_removes_the_socket() {
     assert_eq!(h.handle(UiMsg::Menu("quit".to_owned())), Control::Exit(0));
     assert!(!data.join("agent.sock").exists());
     let _ = encode(&Reply::Kicked {});
+}
+
+/// Task 037 AC1: `Activate { Menu }` sets the menu wish once; no window wish.
+#[test]
+fn activate_menu_sets_the_menu_wish() {
+    let fake = FakeHelper::start(Some(TunnelState::Idle {}));
+    let mut h = harness(&fake, vec![work()], store_with_password(), None);
+    h.pump_state();
+    assert!(!h.ctl().take_menu_wish());
+    assert_eq!(
+        h.handle(UiMsg::Activate(ActivateTarget::Menu)),
+        Control::Continue
+    );
+    assert_eq!(h.ctl().take_window_wish(), WindowWish::None);
+    assert!(h.ctl().take_menu_wish());
+    assert!(!h.ctl().take_menu_wish(), "taken once");
+}
+
+/// Task 037 AC2: `Activate { Settings }` opens Settings, and again (already open) asks the tray
+/// to focus it; the menu wish stays unset.
+#[test]
+fn activate_settings_opens_or_focuses_settings() {
+    let fake = FakeHelper::start(Some(TunnelState::Idle {}));
+    let mut h = harness(&fake, vec![work()], store_with_password(), None);
+    h.pump_state();
+    h.handle(UiMsg::Activate(ActivateTarget::Settings));
+    assert_eq!(h.ctl().take_window_wish(), WindowWish::Show);
+    assert!(h.ctl().settings().is_some());
+    h.handle(UiMsg::Activate(ActivateTarget::Settings));
+    assert_eq!(h.ctl().take_window_wish(), WindowWish::Show);
+    assert!(!h.ctl().take_menu_wish());
+}
+
+/// Task 037: an `Activate` that reaches the controller as a control command is answered
+/// `Activated {}` and handled like `UiMsg::Activate`.
+#[test]
+fn activate_as_a_command_is_answered() {
+    let fake = FakeHelper::start(Some(TunnelState::Idle {}));
+    let mut h = harness(&fake, vec![work()], store_with_password(), None);
+    h.pump_state();
+    let t = h.cmd(1, ControlCommand::Activate(ActivateTarget::Menu));
+    assert_eq!(h.replies.of(t), [ControlReply::Activated {}]);
+    assert!(h.ctl().take_menu_wish());
+}
+
+/// Review r1 F1 sibling: an `Activate` that reaches the controller as a command after a Quit
+/// was chosen (here Quit and Keep VPN Running → exit) is refused `Quitting` and changes nothing.
+#[test]
+fn activate_as_a_command_after_quit_is_refused() {
+    let fake = FakeHelper::start(Some(connected(P1)));
+    let mut h = harness(&fake, vec![work()], store_with_password(), None);
+    h.pump_state();
+    assert_eq!(h.handle(UiMsg::Menu("quit".to_owned())), Control::Exit(0));
+    for what in [ActivateTarget::Menu, ActivateTarget::Settings] {
+        let t = h.cmd(7, ControlCommand::Activate(what));
+        assert_eq!(
+            h.replies.of(t).last(),
+            Some(&ControlReply::Refused {
+                refusal: CliRefusal::Quitting,
+                name: None
+            }),
+            "{what:?}"
+        );
+    }
+    assert!(!h.ctl().take_menu_wish());
+    assert!(h.ctl().settings().is_none(), "Settings not opened");
 }

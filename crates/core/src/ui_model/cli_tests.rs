@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use super::*;
 use crate::control::watch::WatchLink;
-use crate::control::{CliRefusal, StopKind};
+use crate::control::{ActivateTarget, CliRefusal, StopKind};
 use crate::ipc::ExitKind;
 
 const P1: &str = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1";
@@ -513,4 +513,25 @@ fn watch_input_links() {
     assert_eq!(m.default_profile(), Some(id(P2)));
     m.set_default(Some(id("bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb9")));
     assert_eq!(m.default_profile(), None);
+}
+
+/// Task 037: `on_activate`'s closed table: `Menu` → `[ShowMenu]`, `Settings` → `[OpenSettings]`
+/// (starting and connected), each → nothing while a Quit waits.
+#[test]
+fn on_activate_table() {
+    let (mut m, t0) = model();
+    assert_eq!(m.on_activate(ActivateTarget::Menu, t0), [Effect::ShowMenu]);
+    assert_eq!(
+        m.on_activate(ActivateTarget::Settings, t0),
+        [Effect::OpenSettings]
+    );
+    let (mut m, t0) = up(connected(P1));
+    assert_eq!(m.on_activate(ActivateTarget::Menu, t0), [Effect::ShowMenu]);
+    assert_eq!(
+        m.on_activate(ActivateTarget::Settings, t0),
+        [Effect::OpenSettings]
+    );
+    let _ = m.on_quit_answer(QuitChoice::DisconnectAndQuit, t0);
+    assert_eq!(m.on_activate(ActivateTarget::Menu, t0), []);
+    assert_eq!(m.on_activate(ActivateTarget::Settings, t0), []);
 }

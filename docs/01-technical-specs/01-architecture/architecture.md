@@ -64,6 +64,8 @@ crates/cli      → agent, core   (the ocui command-line companion, user process
 - `agent.sock` in the same directory — the Agent's control socket for `ocui` (task 036), mode
   0600; removed at quit when it is still the one the Agent bound, replaced at start by the
   stale-socket rule; no file content, no secrets cross it.
+- `agent.lock` in the same directory — empty, mode 0600; the Agent holds an exclusive flock on it
+  for its lifetime (task 037: one Agent per user); never written.
 - `killswitch.toml` in `/Library/Application Support/<bundle id>/` (dir 0700 root:wheel, shared
   with task 029) — owned by the Helper (root:wheel 0600); the active kill switch's Profile id,
   host, gateways, port, `allow_lan`, pf token and boot id (task 032); no secrets.

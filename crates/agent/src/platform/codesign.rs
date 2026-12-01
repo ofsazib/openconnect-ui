@@ -1,8 +1,9 @@
 //! The control socket's peer checks on macOS (task 036): the peer's audit token from the socket
 //! (`getsockopt(LOCAL_PEERTOKEN)`) and, in a team-id build, its code signature: `SecCode` from
 //! that token (`SecCodeCopyGuestWithAttributes` with the audit attribute only) checked with
-//! `SecCodeCheckValidity` against [`ocui_core::ipc::cli_requirement`] (the `ocui` CLI of that
-//! team).
+//! `SecCodeCheckValidity` against [`ocui_core::ipc::requirement`] (the Agent or the `ocui` CLI
+//! of that team: `identifier "<bundle id>"` or `identifier "<bundle id>.cli"`; the Agent's own
+//! identifier since task 037, for a second launch's `Activate`).
 
 use std::io;
 use std::os::fd::AsFd;
@@ -14,7 +15,7 @@ use nix::sys::socket::getsockopt;
 use nix::sys::socket::sockopt::LocalPeerToken;
 use ocui_core::ipc::{
     BUILD_SIGNATURE_POLICY, SignatureFailure, SignaturePolicy, TeamId, classify_check_status,
-    cli_requirement,
+    requirement,
 };
 use security_framework::os::macos::code_signing::{
     Flags, GuestAttributes, SecCode, SecRequirement,
@@ -37,7 +38,7 @@ fn parse(text: &str) -> Result<SecRequirement, SignatureFailure> {
         .map_err(|e| SignatureFailure::Invalid { status: e.code() })
 }
 
-/// The real verifier: the `ocui` requirement of one team.
+/// The real verifier: the Agent-or-`ocui` requirement of one team.
 struct SecCliVerifier {
     requirement: String,
 }
@@ -59,7 +60,7 @@ impl ControlVerifier for SecCliVerifier {
 }
 
 /// The check of a build with `policy`: `DevBuild` → [`ControlSignature::Disabled`];
-/// `Enforced(team)` → a verifier of that team's `ocui` requirement, or `None` when the
+/// `Enforced(team)` → a verifier of that team's Agent-or-`ocui` requirement, or `None` when the
 /// requirement does not parse (the control socket is then not served).
 #[must_use]
 pub fn control_signature_of(policy: SignaturePolicy) -> Option<ControlSignature> {
@@ -72,7 +73,7 @@ pub fn control_signature_of(policy: SignaturePolicy) -> Option<ControlSignature>
 }
 
 fn verifier(team: TeamId) -> Result<SecCliVerifier, SignatureFailure> {
-    let text = cli_requirement(team);
+    let text = requirement(team);
     parse(&text)?;
     Ok(SecCliVerifier { requirement: text })
 }
@@ -105,6 +106,23 @@ mod tests {
             control_signature_of(SignaturePolicy::DevBuild),
             Some(ControlSignature::Disabled)
         ));
+    }
+
+    /// Task 037 G3 (D1): the verifier checks `requirement(team)`: the team anchor and the
+    /// Agent's or the CLI's identifier, nothing else.
+    #[test]
+    fn control_verifier_uses_the_app_or_cli_requirement() {
+        let team = TeamId::parse("TESTTEAM01").unwrap();
+        let v = verifier(team).unwrap();
+        assert_eq!(v.requirement, requirement(team));
+        let [app, cli] = ocui_core::ipc::ALLOWED_IDENTIFIERS;
+        assert_eq!(
+            v.requirement,
+            format!(
+                "anchor apple generic and certificate leaf[subject.OU] = \"TESTTEAM01\" and (identifier \"{app}\" or identifier \"{cli}\")"
+            )
+        );
+        assert!(parse(&v.requirement).is_ok());
     }
 
     /// This process is not signed by the test team: its own token is refused.

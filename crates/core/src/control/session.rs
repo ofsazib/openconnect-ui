@@ -5,8 +5,8 @@
 //! | --- | --- | --- | --- |
 //! | `AwaitHello` | `Hello { version: 1 }` | `Reply(Hello { version: 1 })` | `AwaitCommand` |
 //! | `AwaitHello` | `Hello` of another version | `Refuse(UnsupportedVersion)` | `Closed` |
-//! | `AwaitHello` | `List` / `Connect` / `Disconnect` | `Refuse(HelloRequired)` | `Closed` |
-//! | `AwaitCommand` | `List` / `Connect` / `Disconnect` | `Command(_)` | `Done` |
+//! | `AwaitHello` | `List` / `Connect` / `Disconnect` / `Activate` | `Refuse(HelloRequired)` | `Closed` |
+//! | `AwaitCommand` | `List` / `Connect` / `Disconnect` / `Activate` | `Command(_)` | `Done` |
 //! | `AwaitCommand` | `Hello` | `Refuse(UnexpectedMessage)` | `Closed` |
 //! | `Done`, `Closed` | any frame | `Refuse(UnexpectedMessage)` | `Closed` |
 //! | any | a body [`decode_request`] refuses | `Refuse(that error)` | `Closed` |
@@ -95,6 +95,9 @@ impl ControlSession {
             }
             (Phase::AwaitCommand, ControlRequest::Disconnect {}) => {
                 self.command(ControlCommand::Disconnect)
+            }
+            (Phase::AwaitCommand, ControlRequest::Activate { what }) => {
+                self.command(ControlCommand::Activate(what))
             }
             (Phase::AwaitCommand | Phase::Done | Phase::Closed, _) => {
                 self.refuse(ControlError::UnexpectedMessage)

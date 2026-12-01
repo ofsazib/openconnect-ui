@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use clap::Parser;
 use clap::builder::{PossibleValuesParser, TypedValueParser};
+use ocui_core::control::ActivateTarget;
 use ocui_core::logging::{LOG_LEVEL_NAMES, LogLevel};
 
 /// Default deadline for `--ping-helper`, in milliseconds.
@@ -33,6 +34,11 @@ pub struct Cli {
     /// Deadline for --ping-helper in milliseconds, 50..=60000 (test-only: tests use it to shorten the deadline).
     #[arg(long, hide = true, requires = "ping_helper", default_value_t = DEFAULT_TIMEOUT_MS, value_parser = clap::value_parser!(u64).range(50..=60_000))]
     pub timeout_ms: u64,
+
+    /// Bring the Settings window forward: in the running Agent when one holds the lock (instead of
+    /// its menu), else in this one at start (task 037).
+    #[arg(long, conflicts_with = "ping_helper")]
+    pub settings: bool,
 
     /// Test-only: quit through the menu-event path as soon as the menu-bar item exists.
     #[arg(long, hide = true, conflicts_with = "ping_helper")]
@@ -70,6 +76,28 @@ impl Cli {
         Duration::from_millis(self.timeout_ms)
     }
 
+    /// What a hand-over to a running Agent brings forward: `Settings` with `--settings`, else
+    /// `Menu` (task 037).
+    #[must_use]
+    pub const fn activate_target(&self) -> ActivateTarget {
+        if self.settings {
+            ActivateTarget::Settings
+        } else {
+            ActivateTarget::Menu
+        }
+    }
+
+    /// What this Agent brings forward at start when it holds the lock: `Some(Settings)` with
+    /// `--settings`, else nothing (task 037).
+    #[must_use]
+    pub const fn start_activation(&self) -> Option<ActivateTarget> {
+        if self.settings {
+            Some(ActivateTarget::Settings)
+        } else {
+            None
+        }
+    }
+
     /// The `--perf-quit-after-secs` delay, when given.
     #[must_use]
     pub fn quit_after(&self) -> Option<Duration> {
@@ -91,10 +119,12 @@ mod tests {
 
     #[test]
     fn flag_combinations() {
-        let ok: [&[&str]; 3] = [
+        let ok: [&[&str]; 5] = [
             &["agent", "--ping-helper", "--timeout-ms", "50"],
             &["agent", "--ping-helper", "--timeout-ms", "60000"],
             &["agent", "--self-test-quit"],
+            &["agent", "--settings"],
+            &["agent", "--settings", "--self-test-quit"],
         ];
         for args in ok {
             assert!(Cli::try_parse_from(args).is_ok(), "{args:?}");
@@ -182,6 +212,30 @@ mod tests {
                 clap::error::ErrorKind::ArgumentConflict,
                 "{other}"
             );
+        }
+    }
+
+    /// Task 037 AC2: `--settings` picks the hand-over target and the start activation; it
+    /// conflicts with `--ping-helper`.
+    #[test]
+    fn activate_target_follows_settings() {
+        let cli = Cli::try_parse_from(["agent"]).unwrap();
+        assert_eq!(cli.activate_target(), ActivateTarget::Menu);
+        assert_eq!(cli.start_activation(), None);
+        let cli = Cli::try_parse_from(["agent", "--settings"]).unwrap();
+        assert_eq!(cli.activate_target(), ActivateTarget::Settings);
+        assert_eq!(cli.start_activation(), Some(ActivateTarget::Settings));
+        for args in [
+            &["agent", "--settings", "--ping-helper"][..],
+            &["agent", "--ping-helper", "--settings"],
+        ] {
+            let err = Cli::try_parse_from(args).unwrap_err();
+            assert_eq!(
+                err.kind(),
+                clap::error::ErrorKind::ArgumentConflict,
+                "{args:?}"
+            );
+            assert_eq!(err.exit_code(), 2);
         }
     }
 

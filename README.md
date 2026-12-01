@@ -46,6 +46,10 @@ empty or relative; a directory that exists but can't be written drops lines sile
 when it runs as root (dir `0755`, files `0644`), and to stderr otherwise. Each binary keeps its 7
 newest dated files, each capped at 10 MiB.
 
+The app runs once per user: launching it again (double-click, `open -n`) opens the running app's
+menu and exits; `agent --settings` brings its Settings window forward instead (or opens Settings
+at start when no Agent runs).
+
 ## Install the Helper from the app (first launch)
 
 The app (`OpenConnect UI.app`, from the Homebrew cask or `make bundle`) installs its own Helper.
@@ -225,7 +229,7 @@ when peak RSS is under 30 MB (30720 KiB) and mean CPU is at most 0.5 %; the Agen
 Quit. `scripts/app-perf.sh` exits 0 within the budget, 1 over it and 2 on a setup error (no GUI
 session, the Agent exiting or not quitting); make shows those as success, `Error 1` and `Error 2`. The
 recipe clears the test-only `PERF_SETTLE_SECS` / `PERF_WINDOW_SECS` settings, so `make perf` always
-measures 30 s + 60 s. Measure with no Tunnel up.
+measures 30 s + 60 s. Measure with no Tunnel up and the app not running (a second Agent hands over to it and exits: exit 2).
 
 ## Make targets
 

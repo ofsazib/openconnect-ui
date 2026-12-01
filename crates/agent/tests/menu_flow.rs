@@ -36,9 +36,11 @@ use agent::runtime::{UiMsg, UiSink};
 use agent::ui::controller::{Control, Controller, ControllerDeps, Desktop, wall_now};
 use fake_helper::{FakeHelper, Script};
 use notifier::{Mode, RecordingNotifier};
+use ocui_core::control::ActivateTarget;
 use ocui_core::credentials::{
     CredentialError, CredentialStore, MemoryCredentialStore, Password, PasswordRule, SessionCookie,
 };
+use ocui_core::instance::NoAnswer;
 use ocui_core::ipc::{
     ExitReason, IpcError, Reply, Request, Secret, TunnelError, TunnelState, UnavailableReason,
     decode_request,
@@ -704,6 +706,194 @@ fn quit_cases_exit_codes_and_frames() {
     h.shutdown();
     assert!(fake.of_kind("Disconnect").is_empty());
     assert!(cookie_left(&store));
+}
+
+/// A frame of `body` (4-byte big-endian length, then the body).
+fn control_frame(body: &[u8]) -> Vec<u8> {
+    let mut f = u32::try_from(body.len()).unwrap().to_be_bytes().to_vec();
+    f.extend_from_slice(body);
+    f
+}
+
+/// One reply body from `s`, or `None` at end of file.
+fn control_reply(s: &mut std::os::unix::net::UnixStream) -> Option<Vec<u8>> {
+    use std::io::Read;
+    let mut hdr = [0u8; 4];
+    s.read_exact(&mut hdr).ok()?;
+    let mut body = vec![0u8; u32::from_be_bytes(hdr) as usize];
+    s.read_exact(&mut body).ok()?;
+    Some(body)
+}
+
+/// A control connection that already said `Hello` (and read its answer).
+fn hello_client(path: &Path) -> std::os::unix::net::UnixStream {
+    use std::io::Write;
+    let mut s = std::os::unix::net::UnixStream::connect(path).unwrap();
+    s.set_read_timeout(Some(WAIT)).unwrap();
+    s.write_all(&control_frame(br#"{"type":"Hello","version":1}"#))
+        .unwrap();
+    assert_eq!(
+        control_reply(&mut s).as_deref(),
+        Some(&br#"{"type":"Hello","version":1}"#[..])
+    );
+    s
+}
+
+/// The second launch's real hand-over client against `data`'s socket.
+fn hand_over(data: &Path, what: ActivateTarget) -> Result<(), NoAnswer> {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    rt.block_on(agent::runtime::handover::exchange(
+        &data.join("agent.sock"),
+        nix::unistd::geteuid().as_raw(),
+        what,
+    ))
+}
+
+/// A short data directory (the socket path stays under 104 bytes).
+fn short_data_dir() -> (tempfile::TempDir, PathBuf) {
+    let tmp = tempfile::Builder::new()
+        .prefix("oc")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let data = tmp.path().join("data");
+    (tmp, data)
+}
+
+/// No `UiMsg::Activate` arrives within `QUIET`; every other message is handled.
+fn no_activate(h: &mut Harness) {
+    let end = Instant::now() + QUIET;
+    while let Some(left) = end.checked_duration_since(Instant::now()) {
+        match h.rx.recv_timeout(left) {
+            Ok(UiMsg::Activate(what)) => panic!("Activate({what:?}) was forwarded"),
+            Ok(msg) => {
+                h.handle(msg);
+            }
+            Err(_) => return,
+        }
+    }
+}
+
+/// Review r1 F1 (permanent form of the reviewer's probe): a second launch's hand-over while the
+/// first Agent waits on "Disconnect and Quit" is not acked: the connection closes with no
+/// reply (`Closed`), nothing reaches the main thread, so the second launch retries (and takes
+/// the lock once the first exits, or shows the alert after 2 s). For both targets.
+#[test]
+fn hand_over_during_the_quit_wait_is_not_acked() {
+    for what in [ActivateTarget::Menu, ActivateTarget::Settings] {
+        let logs = ocui_test_support::capture_logs();
+        let fake = FakeHelper::start(Some(connected(P1, "10.0.0.1")));
+        let mut h = harness(
+            fake.path(),
+            vec![work()],
+            Arc::new(TestStore::default()),
+            None,
+        );
+        h.desktop
+            .answers
+            .lock()
+            .unwrap()
+            .extend(&[QuitChoice::DisconnectAndQuit]);
+        h.pump_state();
+        let (_tmp, data) = short_data_dir();
+        h.ctl().start_control_socket(Some(&data));
+        assert_eq!(
+            hand_over(&data, what),
+            Ok(()),
+            "{what:?}: acked before the quit"
+        );
+        assert_eq!(
+            h.pump_until(|m| matches!(m, UiMsg::Activate(_))),
+            Control::Continue
+        );
+        assert_eq!(h.ctl().take_menu_wish(), what == ActivateTarget::Menu);
+        assert_eq!(h.handle(menu("quit")), Control::Continue);
+        fake.wait_for("Disconnect", 1);
+        assert_eq!(
+            hand_over(&data, what),
+            Err(NoAnswer::Closed),
+            "{what:?}: a quitting Agent must not ack the hand-over"
+        );
+        no_activate(&mut h);
+        assert!(!h.ctl().take_menu_wish(), "{what:?}");
+        fake.publish(&Reply::StateChanged {
+            state: TunnelState::Idle {},
+        });
+        assert_eq!(h.pump_state(), Control::Exit(0));
+        assert_eq!(
+            hand_over(&data, what),
+            Err(NoAnswer::Absent),
+            "{what:?}: the socket is gone at exit"
+        );
+        h.shutdown();
+        let text = logs.text();
+        assert!(
+            text.contains("event=\"control_activate_dropped\" reason=\"quitting\""),
+            "{text}"
+        );
+    }
+}
+
+/// Review r1 F1 sibling table: every way a Quit is chosen closes the hand-over before the exit,
+/// including a connection that said `Hello` before the Quit (the immediate-Quit window the
+/// reviewer measured: socket still served, `Activate` after the decision). Cancel keeps it
+/// open (control row).
+#[test]
+fn hand_over_closes_with_every_quit_choice() {
+    use std::io::Write;
+    // (tunnel at the start, the Quit answer, what the menu's Quit returns)
+    let rows: [(TunnelState, Option<QuitChoice>, Control); 4] = [
+        (TunnelState::Idle {}, None, Control::Exit(0)),
+        (
+            connected(P1, "10.0.0.1"),
+            Some(QuitChoice::KeepRunning),
+            Control::Exit(0),
+        ),
+        (
+            connected(P1, "10.0.0.1"),
+            Some(QuitChoice::DisconnectAndQuit),
+            Control::Continue,
+        ),
+        (
+            connected(P1, "10.0.0.1"),
+            Some(QuitChoice::Cancel),
+            Control::Continue,
+        ),
+    ];
+    for (initial, answer, control) in rows {
+        let fake = FakeHelper::start(Some(initial.clone()));
+        let mut h = harness(
+            fake.path(),
+            vec![work()],
+            Arc::new(TestStore::default()),
+            None,
+        );
+        h.desktop.answers.lock().unwrap().extend(answer);
+        h.pump_state();
+        let (_tmp, data) = short_data_dir();
+        h.ctl().start_control_socket(Some(&data));
+        let mut early = hello_client(&data.join("agent.sock"));
+        assert_eq!(h.handle(menu("quit")), control, "{answer:?}");
+        early
+            .write_all(&control_frame(br#"{"type":"Activate","what":"Menu"}"#))
+            .unwrap();
+        let got = control_reply(&mut early);
+        if answer == Some(QuitChoice::Cancel) {
+            assert_eq!(got.as_deref(), Some(&br#"{"type":"Activated"}"#[..]));
+            assert_eq!(
+                h.pump_until(|m| matches!(m, UiMsg::Activate(_))),
+                Control::Continue
+            );
+            assert!(h.ctl().take_menu_wish(), "Cancel: the menu opens");
+        } else {
+            assert_eq!(
+                got, None,
+                "{initial:?} {answer:?}: no reply once a Quit is chosen"
+            );
+            no_activate(&mut h);
+            assert!(!h.ctl().take_menu_wish());
+        }
+        h.shutdown();
+    }
 }
 
 /// T36: `View logs` opens the log directory; without one, nothing is opened.

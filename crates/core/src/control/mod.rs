@@ -3,9 +3,10 @@
 //!
 //! Wire format: the Helper IPC's frames ([`crate::ipc::frame`]: a 4-byte big-endian length
 //! `1..=`[`MAX_FRAME_LEN`](crate::ipc::MAX_FRAME_LEN), then one JSON object tagged by `type`),
-//! with unknown fields refused. Requests (closed list, [`KNOWN_CONTROL_REQUESTS`]): `Hello`
-//! first, then exactly one of `List {}`, `Connect { profile }` and `Disconnect {}`
-//! ([`session::ControlSession`]). Replies: [`ControlReply`]; a protocol refusal is
+//! with unknown fields refused and only the canonical form accepted (`canonical`: the exact
+//! JSON the decoded message encodes to). Requests (closed list, [`KNOWN_CONTROL_REQUESTS`]): `Hello`
+//! first, then exactly one of `List {}`, `Connect { profile }`, `Disconnect {}` and
+//! `Activate { what }` (task 037; answered `Activated {}`) ([`session::ControlSession`]). Replies: [`ControlReply`]; a protocol refusal is
 //! [`ControlReply::Error`], after which the Agent closes the connection.
 //!
 //! No message has a field of a secret type: the control socket carries Profile ids, names,
@@ -26,7 +27,8 @@
 //! limit 14): values (a name, reason text, host, id, address or version is data, not a key), the
 //! source of a type outside this file that serializes as a string or number (`ProfileId`,
 //! `IpAddr`), and every shape that source check does not read. The boundary at run time is
-//! strict parsing on both sides: serde with `deny_unknown_fields`, unknown messages refused,
+//! strict parsing on both sides: serde with `deny_unknown_fields`, the canonical form only
+//! (`canonical`), unknown messages refused,
 //! frames of at most 64 KiB.
 
 pub mod accept;
@@ -65,7 +67,8 @@ pub const MAX_HOST_CHARS: usize = 255;
 
 /// The `type` names of [`ControlRequest`] (closed list), used to tell an unknown message from a
 /// malformed one.
-pub const KNOWN_CONTROL_REQUESTS: [&str; 4] = ["Hello", "List", "Connect", "Disconnect"];
+pub const KNOWN_CONTROL_REQUESTS: [&str; 5] =
+    ["Hello", "List", "Connect", "Disconnect", "Activate"];
 
 /// A Profile name on the control socket: [`ProfileName`]'s rule (1–64 chars, no control
 /// character), checked when it is read.
@@ -225,7 +228,28 @@ pub enum Target {
     Default,
 }
 
-/// A message from `ocui` to the Agent. Decoded only through [`decode_request`].
+/// What an `Activate` brings forward in the running Agent (closed list; task 037).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ActivateTarget {
+    /// The tray menu opens.
+    Menu,
+    /// The Settings window opens or comes forward.
+    Settings,
+}
+
+impl ActivateTarget {
+    /// The kind, for logs.
+    #[must_use]
+    pub const fn kind(self) -> &'static str {
+        match self {
+            Self::Menu => "menu",
+            Self::Settings => "settings",
+        }
+    }
+}
+
+/// A message from `ocui` (or a second Agent launch) to the Agent. Decoded only through
+/// [`decode_request`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", deny_unknown_fields)]
 pub enum ControlRequest {
@@ -243,6 +267,11 @@ pub enum ControlRequest {
     },
     /// The menu's Disconnect.
     Disconnect {},
+    /// A second Agent launch hands over (task 037): bring `what` forward.
+    Activate {
+        /// What to bring forward.
+        what: ActivateTarget,
+    },
 }
 
 /// The command of a connection, after its `Hello` (closed list).
@@ -254,6 +283,8 @@ pub enum ControlCommand {
     Connect(Target),
     /// `Disconnect {}`.
     Disconnect,
+    /// `Activate { what }` (task 037).
+    Activate(ActivateTarget),
 }
 
 /// The Agent's link to the Helper, as `List` reports it (closed list).
@@ -405,6 +436,8 @@ pub enum ControlReply {
         /// What it stopped.
         what: StopKind,
     },
+    /// The answer to `Activate` (final; task 037).
+    Activated {},
     /// A protocol refusal (final); the connection closes.
     Error {
         /// Why.
@@ -436,6 +469,7 @@ impl ControlReply {
             Self::NotConnected {} => "not_connected",
             Self::Stopping { .. } => "stopping",
             Self::Disconnected { .. } => "disconnected",
+            Self::Activated {} => "activated",
             Self::Error { .. } => "error",
         }
     }
@@ -443,8 +477,9 @@ impl ControlReply {
 
 /// Decodes one request body: [`ControlError::UnknownMessage`] for a well-formed object whose
 /// `type` is not in [`KNOWN_CONTROL_REQUESTS`]; [`ControlError::Malformed`] for everything else
-/// that is not exactly one request (bad UTF-8 or JSON, no `type`, a missing, extra or bad field,
-/// a duplicate key).
+/// that is not exactly one request in its canonical form (`canonical`: bad UTF-8 or JSON, no
+/// `type`, a missing, extra or bad field, a duplicate key, or any other JSON that decodes but is
+/// not what the decoded request encodes to, such as `"what":{"Menu":null}` for `"what":"Menu"`).
 ///
 /// # Errors
 /// The two refusals above.
@@ -460,15 +495,39 @@ pub fn decode_request(body: &[u8]) -> Result<ControlRequest, ControlError> {
     if !KNOWN_CONTROL_REQUESTS.contains(&kind.as_str()) {
         return Err(ControlError::UnknownMessage);
     }
-    // The typed decode reads the bytes again, so a duplicate key (which `Value` would merge) is
-    // refused by serde's own field check.
-    serde_json::from_slice::<ControlRequest>(body).map_err(|_| ControlError::Malformed)
+    canonical(body, &value)
 }
 
-/// Decodes one reply body; anything that is not exactly one [`ControlReply`] is refused.
+/// Decodes one reply body; anything that is not exactly one [`ControlReply`] in its canonical
+/// form (`canonical`) is refused.
 ///
 /// # Errors
 /// [`ControlError::Malformed`].
 pub fn decode_reply(body: &[u8]) -> Result<ControlReply, ControlError> {
-    serde_json::from_slice::<ControlReply>(body).map_err(|_| ControlError::Malformed)
+    let value: serde_json::Value =
+        serde_json::from_slice(body).map_err(|_| ControlError::Malformed)?;
+    canonical(body, &value)
+}
+
+/// The control boundary's one decode step (task 037, review r1 F2): `body` decoded as `T`, kept
+/// only when `T`'s own `Serialize` writes it back as exactly `value` (the same body parsed as
+/// JSON; objects compared as maps, so key order is free). The frames accepted are therefore
+/// exactly the encodings of `T`'s values: serde's other accepted forms (a unit variant written
+/// as a one-key map `{"Menu":null}` or `{"Menu":{}}`, an `Option` field left out) are refused
+/// for every type a control message reaches, with no per-type list. The typed decode reads the
+/// bytes again, so a duplicate key (which `Value` would merge) is refused by serde's own field
+/// check.
+///
+/// # Errors
+/// [`ControlError::Malformed`]: the typed decode fails, or its encoding differs from `value`
+/// (the default branch: anything but equality refuses).
+pub(crate) fn canonical<T: Serialize + serde::de::DeserializeOwned>(
+    body: &[u8],
+    value: &serde_json::Value,
+) -> Result<T, ControlError> {
+    let decoded = serde_json::from_slice::<T>(body).map_err(|_| ControlError::Malformed)?;
+    match serde_json::to_value(&decoded) {
+        Ok(encoded) if encoded == *value => Ok(decoded),
+        _ => Err(ControlError::Malformed),
+    }
 }

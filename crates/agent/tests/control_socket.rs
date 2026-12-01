@@ -18,11 +18,13 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use agent::runtime::control::{
-    BindRefusal, ControlReplies, ControlSignature, ControlVerifier, OsPeers, PeerSource, Router,
-    ServerConfig, Token, bind, serve,
+    ActivateGate, BindRefusal, ControlReplies, ControlSignature, ControlVerifier, Forwarded,
+    OsPeers, PeerSource, Router, ServerConfig, Token, bind, serve,
 };
 use agent::runtime::{UiMsg, UiSink};
-use ocui_core::control::{ControlCommand, ControlError, ControlReply, HelperLink, decode_reply};
+use ocui_core::control::{
+    ActivateTarget, ControlCommand, ControlError, ControlReply, HelperLink, decode_reply,
+};
 use ocui_core::ipc::{PeerPolicy, SignatureFailure};
 
 const DEADLINE: Duration = Duration::from_millis(300);
@@ -46,6 +48,7 @@ struct Served {
     path: PathBuf,
     rx: Receiver<UiMsg>,
     router: Arc<Router>,
+    gate: Arc<ActivateGate>,
     _rt: tokio::runtime::Runtime,
 }
 
@@ -55,6 +58,7 @@ fn serve_with(policy_uid: u32, signature: ControlSignature, peers: Arc<dyn PeerS
     let (listener, socket) = bind(&data).unwrap();
     let (tx, rx) = mpsc::channel();
     let router = Arc::new(Router::new());
+    let gate = Arc::new(ActivateGate::new());
     let rt = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()
@@ -67,6 +71,7 @@ fn serve_with(policy_uid: u32, signature: ControlSignature, peers: Arc<dyn PeerS
         signature,
         peers,
         deadline: DEADLINE,
+        activate: Arc::clone(&gate),
     };
     agent::runtime::spawn_traced(
         rt.handle(),
@@ -82,6 +87,7 @@ fn serve_with(policy_uid: u32, signature: ControlSignature, peers: Arc<dyn PeerS
         _dir: dir,
         rx,
         router,
+        gate,
         _rt: rt,
     }
 }
@@ -648,4 +654,207 @@ fn logs_carry_no_name() {
     assert!(text.contains("control_command"), "{text}");
     assert!(text.contains("control_refused"), "{text}");
     assert!(!text.contains("MarkerName"), "{text}");
+}
+
+const ACTIVATE_MENU: &[u8] = br#"{"type":"Activate","what":"Menu"}"#;
+
+/// Task 037: `Activate` is forwarded as `UiMsg::Activate` and answered `Activated {}` by the
+/// server itself (the main thread is not drained here), then the connection closes; nothing goes
+/// through the controller's `Control` path.
+#[test]
+fn activate_is_answered_on_the_runtime() {
+    for (body, what) in [
+        (ACTIVATE_MENU, ActivateTarget::Menu),
+        (
+            &br#"{"type":"Activate","what":"Settings"}"#[..],
+            ActivateTarget::Settings,
+        ),
+    ] {
+        let s = served();
+        let mut c = connect(&s.path);
+        c.write_all(&frame(HELLO)).unwrap();
+        assert_eq!(reply(&mut c), Some(ControlReply::Hello { version: 1 }));
+        c.write_all(&frame(body)).unwrap();
+        assert_eq!(reply(&mut c), Some(ControlReply::Activated {}));
+        assert_eq!(reply(&mut c), None, "closed after Activated");
+        assert_eq!(s.rx.recv_timeout(WAIT).unwrap(), UiMsg::Activate(what));
+        no_message(&s.rx);
+    }
+}
+
+/// Task 037: when the main thread is gone (the app is quitting) the connection closes with no
+/// reply, logged `control_activate_dropped reason="sink_gone"`.
+#[test]
+fn activate_while_quitting_closes_without_reply() {
+    let logs = ocui_test_support::capture_logs();
+    let Served {
+        path,
+        rx,
+        _dir: dir,
+        router,
+        gate: _gate,
+        _rt: rt,
+    } = served();
+    drop(rx);
+    let mut c = connect(&path);
+    c.write_all(&frame(HELLO)).unwrap();
+    assert_eq!(reply(&mut c), Some(ControlReply::Hello { version: 1 }));
+    c.write_all(&frame(ACTIVATE_MENU)).unwrap();
+    assert_eq!(reply(&mut c), None);
+    let end = std::time::Instant::now() + WAIT;
+    while !logs.text().contains("control_activate_dropped") && std::time::Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(
+        logs.text()
+            .contains("event=\"control_activate_dropped\" reason=\"sink_gone\""),
+        "{}",
+        logs.text()
+    );
+    drop((dir, router, rt));
+}
+
+/// Review r1 F1: once the gate is closed (a Quit was chosen) `Activate` gets no reply and
+/// nothing is forwarded, logged `control_activate_dropped reason="quitting"`, for both targets
+/// and for a connection that said `Hello` before the close (the immediate-Quit window); other
+/// commands still reach the controller.
+#[test]
+fn activate_after_the_gate_closes_gets_no_reply() {
+    let logs = ocui_test_support::capture_logs();
+    let s = served();
+    let mut early = connect(&s.path);
+    early.write_all(&frame(HELLO)).unwrap();
+    assert_eq!(reply(&mut early), Some(ControlReply::Hello { version: 1 }));
+    s.gate.close();
+    early.write_all(&frame(ACTIVATE_MENU)).unwrap();
+    assert_eq!(reply(&mut early), None, "hello before the close");
+    for body in [
+        ACTIVATE_MENU,
+        &br#"{"type":"Activate","what":"Settings"}"#[..],
+    ] {
+        let mut c = connect(&s.path);
+        c.write_all(&frame(HELLO)).unwrap();
+        assert_eq!(reply(&mut c), Some(ControlReply::Hello { version: 1 }));
+        c.write_all(&frame(body)).unwrap();
+        assert_eq!(reply(&mut c), None);
+    }
+    no_message(&s.rx);
+    let mut c = connect(&s.path);
+    c.write_all(&frame(HELLO)).unwrap();
+    assert_eq!(reply(&mut c), Some(ControlReply::Hello { version: 1 }));
+    c.write_all(&frame(br#"{"type":"List"}"#)).unwrap();
+    assert!(matches!(
+        s.rx.recv_timeout(WAIT).unwrap(),
+        UiMsg::Control(_, ControlCommand::List)
+    ));
+    let text = logs.text();
+    assert_eq!(
+        text.matches("event=\"control_activate_dropped\" reason=\"quitting\"")
+            .count(),
+        3,
+        "{text}"
+    );
+}
+
+/// Review r1 F1: the gate's check and forward run under one lock: after `close` returns no
+/// `forward` calls its send, and a closed gate never opens again. Threads forwarding while the
+/// gate closes each get `Sent` (their send ran, so its message is queued before the close
+/// returned) or `Quitting` (their send never ran).
+#[test]
+fn activate_gate_forwards_only_while_open() {
+    let gate = ActivateGate::new();
+    assert!(!gate.is_closed());
+    assert_eq!(gate.forward(|| true), Forwarded::Sent);
+    assert_eq!(gate.forward(|| false), Forwarded::SinkGone);
+    gate.close();
+    assert!(gate.is_closed());
+    assert_eq!(
+        gate.forward(|| panic!("send must not run on a closed gate")),
+        Forwarded::Quitting
+    );
+    gate.close();
+    assert!(gate.is_closed(), "stays closed");
+    for _ in 0..50 {
+        let gate = Arc::new(ActivateGate::new());
+        let sent = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let workers: Vec<_> = (0..4)
+            .map(|_| {
+                let gate = Arc::clone(&gate);
+                let sent = Arc::clone(&sent);
+                std::thread::spawn(move || {
+                    (0..50)
+                        .map(|_| {
+                            gate.forward(|| {
+                                sent.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                                true
+                            })
+                        })
+                        .filter(|f| *f == Forwarded::Sent)
+                        .count()
+                })
+            })
+            .collect();
+        gate.close();
+        let at_close = sent.load(std::sync::atomic::Ordering::SeqCst);
+        let answered: usize = workers.into_iter().map(|w| w.join().unwrap()).sum();
+        assert_eq!(answered, at_close, "no send after close returned");
+        assert_eq!(sent.load(std::sync::atomic::Ordering::SeqCst), at_close);
+    }
+}
+
+/// Task 037 AC6: `Activate` from another uid is refused before anything is read.
+#[test]
+fn activate_from_another_uid_is_refused() {
+    let s = serve_with(euid() + 1, ControlSignature::Disabled, Arc::new(OsPeers));
+    let mut c = connect(&s.path);
+    c.write_all(&frame(HELLO)).unwrap();
+    c.write_all(&frame(ACTIVATE_MENU)).unwrap();
+    assert_eq!(reply(&mut c), error(ControlError::PeerRejected));
+    assert_eq!(reply(&mut c), None);
+    no_message(&s.rx);
+}
+
+/// Task 037 AC6: in a team-id build a peer whose signature fails is refused; nothing is
+/// forwarded.
+#[test]
+fn activate_with_a_failing_signature_is_refused() {
+    let s = serve_with(
+        euid(),
+        ControlSignature::Enforced(Arc::new(Verdict(Err(SignatureFailure::RequirementNotMet)))),
+        Arc::new(OsPeers),
+    );
+    let mut c = connect(&s.path);
+    c.write_all(&frame(HELLO)).unwrap();
+    c.write_all(&frame(ACTIVATE_MENU)).unwrap();
+    assert_eq!(reply(&mut c), error(ControlError::PeerRejected));
+    no_message(&s.rx);
+}
+
+/// Task 037 AC6: bad `Activate` shapes over the socket → `Malformed` (or `HelloRequired`
+/// before `Hello`), nothing forwarded.
+#[test]
+fn activate_bad_shapes_over_the_socket() {
+    let s = served();
+    for body in [
+        &br#"{"type":"Activate","what":"Menu","zz_test_field":1}"#[..],
+        br#"{"type":"Activate","what":"QuitXyz"}"#,
+        br#"{"type":"Activate"}"#,
+        // Review r1 F2 / security F1: serde's map forms of a unit variant, and 036's `Target`.
+        br#"{"type":"Activate","what":{"Menu":null}}"#,
+        br#"{"type":"Activate","what":{"Settings":null}}"#,
+        br#"{"type":"Activate","what":{"Menu":{}}}"#,
+        br#"{"type":"Activate","what":{"Settings":{}}}"#,
+        br#"{"type":"Connect","profile":{"Default":null}}"#,
+        br#"{"type":"Connect","profile":{"Default":{}}}"#,
+    ] {
+        assert_eq!(
+            refused_after(&s.path, true, &frame(body)),
+            error(ControlError::Malformed)
+        );
+    }
+    assert_eq!(
+        refused_after(&s.path, false, &frame(ACTIVATE_MENU)),
+        error(ControlError::HelloRequired)
+    );
+    no_message(&s.rx);
 }
