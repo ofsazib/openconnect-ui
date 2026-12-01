@@ -69,7 +69,7 @@ built here is reused by the menu-bar popover (task 043).
 
 - The sidebar lists exactly Profiles, Trusted, History, General; selecting one shows that section (NFR-UX-001).
 - Every control present today (fields, Clear History, Import…, Add/Remove Profile, Add/Remove
-  Trusted network, Copy for the CLI tool, Open Login Items, Open Privacy) is still present and works; the existing settings tests pass, with only the setup and expected-value changes listed in the plan's D6 table (section navigation, the In Keychain row, the new window size) (NFR-UX-001).
+  Trusted network, Copy for the CLI tool, Open Login Items, Open Privacy) is still present and works; the existing settings tests pass, with only the setup and expected-value changes listed in the plan's D6 table (section navigation, the In Keychain row, the new window size, the empty state with no Profile, the theme installed in the view-test harness) (NFR-UX-001).
 - Booleans render as toggle switches with their current labels.
 - A saved password or TOTP secret shows "In Keychain" and never a masked value of its length;
   Change reveals an empty SecretText field; Cancel returns to "In Keychain".

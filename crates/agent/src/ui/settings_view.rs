@@ -1944,8 +1944,8 @@ mod tests {
         assert!(h.query_by_label("Search domains, domain 1").is_none());
     }
 
-    /// T49: with a read-only store every control is disabled, except the tab bar (task 027: the
-    /// History tab only reads).
+    /// T49: with a read-only store every control is disabled, except the sidebar items (task 027:
+    /// the History section only reads; task 042: the sidebar).
     #[test]
     fn read_only_nodes_disabled() {
         let mut ui1 = opened(&[profile(P1, "Work")], P1, PasswordStatus::Stored);
@@ -2104,9 +2104,8 @@ mod tests {
             "{:?}",
             h.state().sent
         );
-        // Stored: the placeholder, an empty buffer, `Remove TOTP` sends its message. A tall
-        // harness: with 027's tab bar and 023's Trusted networks header above the editor,
-        // `Remove TOTP` is below the 420 px window's scrolled-to-top editor.
+        // Stored: `In Keychain`, no field, `Remove TOTP` sends its message (a tall harness, so
+        // `Remove TOTP` is on screen without scrolling the editor).
         let mut h = harness_sized(
             opened_totp(
                 &[profile(P1, "Work")],
@@ -3004,8 +3003,8 @@ mod tests {
         g.run();
     }
 
-    /// T32, AC5: Location denied → the note and `Open Privacy Settings…` show (closed section
-    /// too); rows are greyed; the button sends its message.
+    /// T32, AC5: Location denied → the note and `Open Privacy Settings…` show in the Trusted
+    /// section; rows are greyed; the button sends its message.
     #[test]
     fn trusted_note_and_greyed_rows() {
         use ocui_core::trust::LocationAuth;
@@ -3098,11 +3097,11 @@ mod tests {
         ui1
     }
 
-    /// T58 (AC5, §4c accessibility): the tab bar, the table's headers, the rows newest first, `Clear History` and its confirm.
+    /// T58 (AC5, §4c accessibility): the sidebar, the table's headers, the rows newest first, `Clear History` and its confirm.
     #[test]
     fn history_tab_draws_table() {
         use ocui_core::settings_model::{HistoryMsg, SettingsTab};
-        // The Profiles tab: the tab bar is there and `History` sends `Tab(History)`.
+        // The Profiles section: the sidebar is there and `History` sends `Tab(History)`.
         let mut h = harness(opened(
             &[profile(P1, "Work")],
             P1,
