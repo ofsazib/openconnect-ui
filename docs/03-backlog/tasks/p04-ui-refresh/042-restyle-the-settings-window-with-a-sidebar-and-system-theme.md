@@ -83,7 +83,7 @@ built here is reused by the menu-bar popover (task 043).
 - A very long Profile name or server: truncated, full text on hover.
 - No Profiles: the empty state.
 - Window at its minimum size: nothing overlaps.
-- Known limits: (1) no vibrancy or translucent material (egui draws flat); (2) only the Settings window is themed: the password prompt, OTP and trust windows keep egui's default visuals, unchanged by this task; (3) toggles are AccessKit CheckBox nodes (egui has no switch role), so VoiceOver reads "checkbox, checked/unchecked"; (4) with no Profiles, Duplicate and Delete are not drawn (both disabled today).
+- Known limits: (1) no vibrancy or translucent material (egui draws flat); (2) only the Settings window is themed: the password prompt, OTP and trust windows keep egui's default visuals, unchanged by this task; (3) toggles are AccessKit CheckBox nodes (egui has no switch role), so VoiceOver reads "checkbox, checked/unchecked"; (4) with no Profiles, Duplicate and Delete are not drawn (both disabled today); (5) the tray.rs lines that turn a Settings-window ThemeChanged into UiMsg::Appearance, call theme::apply before each frame and call theme::install when the window opens are glue checked by QA note 1; each side of them has a test.
 
 ## 8b. Hostile shapes
 
