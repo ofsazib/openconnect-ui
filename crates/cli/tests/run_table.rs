@@ -25,7 +25,7 @@ use ocui_core::control::{
     CliRefusal, ControlName, ControlReply, ControlRequest, HelperLink, HostText, ListedProfile,
     ReasonText, StopKind, Target,
 };
-use ocui_core::ipc::{ExitKind, ExitReason, TunnelState};
+use ocui_core::ipc::{ExitKind, ExitReason, IpcError, TunnelState};
 use ocui_core::profile::ProfileId;
 
 const P1: &str = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1";
@@ -268,39 +268,113 @@ fn status_json_every_state() {
     }
 }
 
-/// T-H4: Helper failures: `NotRunning` → exit 4 (also what `sudo ocui status` gets: Known
-/// limit 11); every other → exit 1.
+/// Each Helper failure (closed list, every `ClientError` shape) with its exit status, JSON kind
+/// and message.
+fn helper_failure_rows() -> [(ClientError, u8, &'static str, String); 7] {
+    let down = || "the Helper is not running".to_owned();
+    [
+        (ClientError::NotRunning, 4, "helper_not_running", down()),
+        (ClientError::Closed, 4, "helper_not_running", down()),
+        (
+            ClientError::TimedOut,
+            1,
+            "failed",
+            ClientError::TimedOut.to_string(),
+        ),
+        (
+            ClientError::BadReply,
+            1,
+            "failed",
+            ClientError::BadReply.to_string(),
+        ),
+        (
+            ClientError::Io(std::io::ErrorKind::ConnectionReset),
+            1,
+            "failed",
+            ClientError::Io(std::io::ErrorKind::ConnectionReset).to_string(),
+        ),
+        (
+            ClientError::Refused(IpcError::PeerRejected),
+            1,
+            "failed",
+            ClientError::Refused(IpcError::PeerRejected).to_string(),
+        ),
+        (
+            ClientError::Refused(IpcError::UnsupportedVersion),
+            1,
+            "failed",
+            ClientError::Refused(IpcError::UnsupportedVersion).to_string(),
+        ),
+    ]
+}
+
+/// Asserts `p` (text mode, or `--json` when `json`) is the failure `(code, kind, message)`.
+fn assert_failure(p: &Printed, json: bool, code: u8, kind: &str, message: &str, row: &str) {
+    assert_eq!(p.code, code, "{row}");
+    if json {
+        assert_eq!(p.stderr, "", "{row}");
+        let v: serde_json::Value = serde_json::from_str(&p.stdout).unwrap();
+        assert_eq!(
+            v,
+            serde_json::json!({"ok": false, "error": kind, "message": message}),
+            "{row}"
+        );
+    } else {
+        assert_eq!(p.stdout, "", "{row}");
+        assert_eq!(p.stderr, format!("ocui: {message}\n"), "{row}");
+    }
+}
+
+/// T-H4, task 036.02: Helper failures: `NotRunning` and `Closed` → exit 4 (`NotRunning` is also
+/// what `sudo ocui status` gets: Known limit 11); `Io`, `TimedOut`, `Refused`, `BadReply` → exit 1.
 #[test]
 fn status_helper_failures() {
     let agent = FakeAgent::answering(Ok(profiles(HelperLink::Up)));
-    let p = exec(
-        &Command::Status,
-        &FakeHelper::with(Err(ClientError::NotRunning)),
-        &agent,
-        &NEVER,
-        false,
-    );
-    assert_eq!(
-        (p.code, p.stderr.as_str()),
-        (4, "ocui: the Helper is not running\n")
-    );
-    for e in [
-        ClientError::TimedOut,
-        ClientError::Closed,
-        ClientError::BadReply,
-    ] {
-        let p = exec(
-            &Command::Status,
-            &FakeHelper::with(Err(e)),
-            &agent,
-            &NEVER,
-            true,
-        );
-        assert_eq!(p.code, 1, "{e:?}");
-        let v: serde_json::Value = serde_json::from_str(&p.stdout).unwrap();
-        assert_eq!(v["ok"], false);
-        assert_eq!(v["error"], "failed");
-        assert_eq!(p.stderr, "");
+    for (e, code, kind, message) in helper_failure_rows() {
+        for json in [false, true] {
+            let p = exec(
+                &Command::Status,
+                &FakeHelper::with(Err(e)),
+                &agent,
+                &NEVER,
+                json,
+            );
+            assert_failure(
+                &p,
+                json,
+                code,
+                kind,
+                &message,
+                &format!("{e:?} json={json}"),
+            );
+        }
+    }
+}
+
+/// Task 036.02: `disconnect` without the Agent falls back to the Helper; its failures map like
+/// `status`'s (`NotRunning` and `Closed` → exit 4, the rest → exit 1).
+#[test]
+fn disconnect_helper_fallback_failures() {
+    for (e, code, kind, message) in helper_failure_rows() {
+        for json in [false, true] {
+            let helper = FakeHelper::stopping(Err(e));
+            let p = exec(
+                &Command::Disconnect,
+                &helper,
+                &FakeAgent::answering(Err(AgentFailure::NotRunning)),
+                &NEVER,
+                json,
+            );
+            assert_eq!(helper.calls.load(Ordering::SeqCst), 1, "{e:?}");
+            assert_failure(
+                &p,
+                json,
+                code,
+                kind,
+                &message,
+                &format!("{e:?} json={json}"),
+            );
+        }
     }
 }
 
