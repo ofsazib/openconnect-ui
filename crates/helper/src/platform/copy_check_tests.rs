@@ -190,6 +190,7 @@ fn flipped_byte_refused() {
     for rel in [
         "bin/openconnect",
         "lib/x.dylib",
+        "etc/gnutls-config",
         "etc/vpnc-script",
         "etc/vpnc-wrapper",
     ] {
@@ -210,12 +211,14 @@ fn flipped_byte_refused() {
 #[test]
 fn unlisted_entry_refused() {
     type Plant = fn(&FakeDir);
-    let rows: [(&str, Plant); 6] = [
+    let rows: [(&str, Plant); 7] = [
         ("lib/extra.dylib", |f| {
             f.plant("lib/extra.dylib", b"x", 0o644);
         }),
         ("bin/extra", |f| f.plant("bin/extra", b"x", 0o755)),
         ("etc/extra", |f| f.plant("etc/extra", b"x", 0o755)),
+        // T7 (task 031.02): a CA file beside the priority file is not in the closed layout.
+        ("etc/cert.pem", |f| f.plant("etc/cert.pem", b"x", 0o644)),
         ("root extra", |f| f.plant("extra", b"x", 0o644)),
         ("lib/sub/", |f| {
             fs::create_dir(f.pins().join("lib/sub")).unwrap();
@@ -245,6 +248,7 @@ fn listed_file_missing_refused() {
     for rel in [
         "bin/openconnect",
         "lib/x.dylib",
+        "etc/gnutls-config",
         "etc/vpnc-script",
         "etc/vpnc-wrapper",
     ] {
@@ -252,6 +256,17 @@ fn listed_file_missing_refused() {
         fs::remove_file(f.pins().join(rel)).unwrap();
         assert_eq!(check(&f).map(|_| ()), Err(R::FileMissing), "{rel}");
     }
+    // T7 / P7 (task 031.02): a pre-031.02 copy (no `etc/gnutls-config`, manifest without it)
+    // is refused before anything runs.
+    let f = copy_with_lib();
+    fs::remove_file(f.pins().join("etc/gnutls-config")).unwrap();
+    f.rewrite_manifest();
+    assert_eq!(check(&f).map(|_| ()), Err(R::ManifestMalformed));
+    assert_eq!(
+        verify_in_unhurried(&f.pins(), me().uid).map(|_| ()),
+        Err(VerifyError::Copy(R::ManifestMalformed))
+    );
+    assert_eq!(f.version_runs(), 0);
     let f = copy_with_lib();
     fs::remove_file(f.manifest()).unwrap();
     assert_eq!(check(&f).map(|_| ()), Err(R::ManifestOpen));
@@ -328,6 +343,11 @@ fn mode_link_and_acl_shapes_refused() {
         (
             "lib 0755",
             |f| chmod(&f.pins().join("lib/x.dylib"), 0o755),
+            R::FileMode,
+        ),
+        (
+            "gnutls-config 0755 (T7, task 031.02)",
+            |f| chmod(&f.pins().join("etc/gnutls-config"), 0o755),
             R::FileMode,
         ),
         (

@@ -134,8 +134,9 @@ fn split_nul(bytes: &[u8]) -> Vec<OsString> {
 impl FakeDir {
     /// `<tmp>/copy/`: the layout of the root-owned openconnect copy (task 031), owned by the
     /// test user (files with the user's egid as group): `bin/openconnect` (the fake, 0755),
-    /// `etc/vpnc-script` and `etc/vpnc-wrapper` (task 025, 0755), an empty `lib/`, every
-    /// directory 0755, and `manifest.sha256` (0644) listing the three files with their SHA-256.
+    /// `etc/gnutls-config` (task 031.02, 0644), `etc/vpnc-script` and `etc/vpnc-wrapper` (task
+    /// 025, 0755), an empty `lib/`, every directory 0755, and `manifest.sha256` (0644) listing
+    /// the four files with their SHA-256.
     /// The modes go in `<tmp>/mode`.
     ///
     /// # Panics
@@ -152,6 +153,7 @@ impl FakeDir {
             }
             fs::copy(fake_bin(), dir.join("bin/openconnect"))?;
             Self::own(&dir.join("bin/openconnect"), 0o755);
+            fake.plant("etc/gnutls-config", b"# priority file\n", 0o644);
             fake.plant("etc/vpnc-script", b"#!/bin/sh\nexit 0\n", 0o755);
             fake.plant("etc/vpnc-wrapper", b"#!/bin/sh\nexit 0\n", 0o755);
             fake.rewrite_manifest();

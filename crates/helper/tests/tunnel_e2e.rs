@@ -195,6 +195,7 @@ fn valid_connect_over_xpc() {
     assert_eq!(
         r.env_without_coverage(),
         [
+            "GNUTLS_SYSTEM_PRIORITY_FILE=/Library/PrivilegedHelperTools/dev.ofsazib.openconnect-ui/openconnect/etc/gnutls-config",
             "LC_ALL=C",
             "OCUI_DNS_MODE=server",
             "OCUI_ROUTING_MODE=server",
@@ -210,6 +211,7 @@ fn valid_connect_over_xpc() {
             "--authgroup=Staff",
             "--passwd-on-stdin",
             "--printcookie",
+            "--no-system-trust",
             "--reconnect-timeout=60",
             "--external-browser=/usr/bin/false",
             "--script=/Library/PrivilegedHelperTools/dev.ofsazib.openconnect-ui/openconnect/etc/vpnc-wrapper",
@@ -223,7 +225,7 @@ fn valid_connect_over_xpc() {
 }
 
 /// T17 (task 025, AC3, AC4) and T16 (task 026, AC2, §9b 006's child-env test): for each of the
-/// 3 × 3 (routing, dns) combinations the child's environment is exactly the three fixed
+/// 3 × 3 (routing, dns) combinations the child's environment is exactly the four fixed
 /// variables plus the Profile's routing and DNS `OCUI_*` (IPv6 expanded), and `--script=` is the
 /// wrapper.
 #[test]
@@ -283,6 +285,7 @@ fn child_env_is_fixed_plus_profile() {
             let pid = fake.wait_for("ready");
             let r = fake.record(pid);
             let mut want: Vec<std::ffi::OsString> = [
+                "GNUTLS_SYSTEM_PRIORITY_FILE=/Library/PrivilegedHelperTools/dev.ofsazib.openconnect-ui/openconnect/etc/gnutls-config",
                 "LC_ALL=C",
                 "PATH=/usr/bin:/bin:/usr/sbin:/sbin",
                 "STDBUF1=L",
@@ -933,6 +936,81 @@ fn hostile_copy_shapes_are_refused_through_the_helper() {
         assert_eq!(fake.version_runs(), 0, "{name}");
         assert_eq!(fake.spawned(), Vec::<u32>::new(), "{name}");
     }
+}
+
+/// The TLS variables T5 (task 031.02) sets in the Helper's own environment: gnutls' and
+/// OpenSSL-style names, and two names defined here.
+const TLS_ENV: [(&str, &str); 8] = [
+    ("GNUTLS_SYSTEM_PRIORITY_FILE", "/tmp/ocui-evil.conf"),
+    ("GNUTLS_SYSTEM_PRIORITY_FAIL_ON_INVALID", "1"),
+    ("GNUTLS_DEBUG_LEVEL", "9"),
+    ("SSL_CERT_FILE", "/tmp/ocui-ca.pem"),
+    ("SSL_CERT_DIR", "/tmp"),
+    ("SSLKEYLOGFILE", "/tmp/ocui-keys"),
+    ("GNUTLS_OCUI_T5", "1"),
+    ("SSL_OCUI_T5", "1"),
+];
+
+/// A Helper (launchd test job over XPC) verifying `fake`'s copy, with every pair of
+/// [`TLS_ENV`] in its job's `EnvironmentVariables`.
+fn helper_with_tls_env(fake: &FakeDir) -> Helper {
+    let pins = fake.pins().to_str().unwrap().to_owned();
+    let uid = common::my_uid().to_string();
+    let args = [
+        "--allowed-uid",
+        uid.as_str(),
+        "--test-openconnect-dir",
+        pins.as_str(),
+        "--test-version-deadline-secs",
+        common::NO_LOAD_DEADLINE_SECS,
+    ];
+    let env: Vec<(&str, &std::ffi::OsStr)> = TLS_ENV
+        .iter()
+        .map(|(k, v)| (*k, std::ffi::OsStr::new(*v)))
+        .collect();
+    Helper::start_opts(&args, &env, None)
+}
+
+/// The child's one `GNUTLS_*` entry is the copy's priority file and it has no `SSL*` entry.
+fn assert_tls_env(env: &[std::ffi::OsString], what: &str) {
+    let env: Vec<String> = env
+        .iter()
+        .map(|e| e.to_string_lossy().into_owned())
+        .collect();
+    let gnutls: Vec<&String> = env.iter().filter(|e| e.starts_with("GNUTLS_")).collect();
+    assert_eq!(
+        gnutls,
+        [
+            "GNUTLS_SYSTEM_PRIORITY_FILE=/Library/PrivilegedHelperTools/dev.ofsazib.openconnect-ui/openconnect/etc/gnutls-config"
+        ],
+        "{what}"
+    );
+    assert!(env.iter().all(|e| !e.starts_with("SSL")), "{what}: {env:?}");
+}
+
+/// T5 (task 031.02, AC2, §8b shape 3, full app): the TLS variables of the Helper's own
+/// environment reach neither a `Connect`'s nor a `ProbeFingerprint`'s openconnect.
+#[test]
+fn tls_env_not_passed() {
+    let fake = FakeDir::new(&[]);
+    let helper = helper_with_tls_env(&fake);
+    let mut s = helper.session();
+    assert_eq!(call(&mut s, &connect_body(PW)), Some(connecting()));
+    let pid = fake.wait_for("ready");
+    assert_tls_env(&fake.record(pid).env, "connect");
+    stop(helper, &fake);
+
+    let fake = FakeDir::new(&["output", "exit=1"]);
+    fake.set_output(b"", mismatch_line().as_bytes());
+    let helper = helper_with_tls_env(&fake);
+    let mut s = helper.session();
+    assert_eq!(
+        call(&mut s, &common::probe_with(&profile_json())),
+        Some(fingerprint())
+    );
+    let pid = fake.spawned()[0];
+    assert_tls_env(&fake.record(pid).env, "probe");
+    stop(helper, &fake);
 }
 
 /// T32 (task 031, §8b `DYLD_*`): a Helper started with `DYLD_INSERT_LIBRARIES`,

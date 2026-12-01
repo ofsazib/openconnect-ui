@@ -1,10 +1,11 @@
 //! The host facts the scenarios assert, each read from a tool's output with a fixed argv: the
 //! utun interfaces (`ifconfig -l`), a route's gateway and interface (`route -n get <dest>`), and
-//! the container's own pin (`docker exec`). Also the two actions on the outside world:
-//! `docker restart` and the kill step.
+//! the container's own pin and certificate (`docker exec`). Also the actions on the outside
+//! world: `docker restart`, the kill step and (task 031.02) [`BrewGnutls`], which changes
+//! Homebrew's `etc/gnutls` for one scenario and restores it on drop.
 
 use std::collections::BTreeSet;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use ocui_core::openconnect::paths::OPENCONNECT;
 use ocui_core::profile::{Fingerprint, PIN_PREFIX};
@@ -116,6 +117,114 @@ pub async fn server_pin(container: &str) -> Result<Fingerprint, HostError> {
     let b64 = output("docker", &["exec", container, "sh", "-c", PIN_PIPELINE]).await?;
     Fingerprint::try_from(format!("{PIN_PREFIX}{}", b64.trim()).as_str())
         .map_err(|_| HostError("the container's pin does not parse".into()))
+}
+
+/// The most bytes [`server_cert`] accepts.
+const MAX_CERT: usize = 16 * 1024;
+
+/// The container's certificate (`/etc/ocserv/server-cert.pem`, PEM): exactly one
+/// `CERTIFICATE` block, at most 16 KiB (task 031.02: planted as a CA on the host).
+///
+/// # Errors
+/// [`HostError`] when docker fails or the output is not one certificate.
+pub async fn server_cert(container: &str) -> Result<String, HostError> {
+    let pem = output(
+        "docker",
+        &["exec", container, "cat", "/etc/ocserv/server-cert.pem"],
+    )
+    .await?;
+    let begins = pem.matches("-----BEGIN CERTIFICATE-----").count();
+    let ends = pem.matches("-----END CERTIFICATE-----").count();
+    if pem.len() > MAX_CERT || begins != 1 || ends != 1 || pem.matches("-----BEGIN").count() != 1 {
+        return Err(HostError(
+            "the container's certificate is not one PEM certificate".into(),
+        ));
+    }
+    Ok(pem)
+}
+
+/// Homebrew's `etc/gnutls` on this Mac (task 031.02): `<brew>` is the first of `/opt/homebrew`,
+/// `/usr/local` holding `bin/openconnect` (as the bundle step picks it). Each change moves the
+/// original aside as `<path>.ocui-it-<pid>`; drop removes what the scenario wrote and moves the
+/// originals back, in reverse order. A SIGKILL of the run leaves the `.ocui-it-<pid>` entries:
+/// move them back by hand.
+pub struct BrewGnutls {
+    dir: PathBuf,
+    moved: Vec<(PathBuf, Option<PathBuf>)>,
+}
+
+impl BrewGnutls {
+    /// Finds `<brew>/etc/gnutls`.
+    ///
+    /// # Errors
+    /// [`HostError`] when no Homebrew openconnect is installed or the directory is missing.
+    pub fn find() -> Result<Self, HostError> {
+        let brew = ["/opt/homebrew", "/usr/local"]
+            .into_iter()
+            .map(PathBuf::from)
+            .find(|b| b.join("bin/openconnect").exists())
+            .ok_or_else(|| HostError("no Homebrew openconnect".into()))?;
+        let dir = brew.join("etc/gnutls");
+        if !dir.is_dir() {
+            return Err(HostError(format!("{} is not a directory", dir.display())));
+        }
+        Ok(Self {
+            dir,
+            moved: Vec::new(),
+        })
+    }
+
+    fn aside(&mut self, at: PathBuf) -> Result<(), HostError> {
+        let saved = if std::fs::symlink_metadata(&at).is_ok() {
+            let to = PathBuf::from(format!("{}.ocui-it-{}", at.display(), std::process::id()));
+            std::fs::rename(&at, &to)
+                .map_err(|e| HostError(format!("move {} aside: {}", at.display(), e.kind())))?;
+            Some(to)
+        } else {
+            None
+        };
+        self.moved.push((at, saved));
+        Ok(())
+    }
+
+    /// Writes `body` as `<brew>/etc/gnutls/<name>` (`cert.pem` or `config`), the original moved
+    /// aside.
+    ///
+    /// # Errors
+    /// [`HostError`] when a file operation fails.
+    pub fn plant(&mut self, name: &str, body: &[u8]) -> Result<(), HostError> {
+        let at = self.dir.join(name);
+        self.aside(at.clone())?;
+        std::fs::write(&at, body)
+            .map_err(|e| HostError(format!("write {}: {}", at.display(), e.kind())))
+    }
+
+    /// Moves the whole `<brew>/etc/gnutls` directory aside.
+    ///
+    /// # Errors
+    /// [`HostError`] when the rename fails.
+    pub fn hide(&mut self) -> Result<(), HostError> {
+        self.aside(self.dir.clone())
+    }
+}
+
+impl Drop for BrewGnutls {
+    fn drop(&mut self) {
+        while let Some((at, saved)) = self.moved.pop() {
+            match std::fs::symlink_metadata(&at) {
+                Ok(m) if m.is_dir() => {
+                    let _ = std::fs::remove_dir_all(&at);
+                }
+                Ok(_) => {
+                    let _ = std::fs::remove_file(&at);
+                }
+                Err(_) => {}
+            }
+            if let Some(saved) = saved {
+                let _ = std::fs::rename(saved, &at);
+            }
+        }
+    }
 }
 
 /// Runs the kill step: `bash <kill> <pinned openconnect path>`; it must signal a process (exit 0).

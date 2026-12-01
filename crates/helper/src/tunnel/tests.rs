@@ -59,6 +59,9 @@ fn me() -> u32 {
     nix::unistd::getuid().as_raw()
 }
 
+/// The copy's priority file pair (task 031.02), written here and not imported.
+const PRIORITY: &str = "GNUTLS_SYSTEM_PRIORITY_FILE=/Library/PrivilegedHelperTools/dev.ofsazib.openconnect-ui/openconnect/etc/gnutls-config";
+
 fn profile() -> Profile {
     profile_for("alice")
 }
@@ -217,7 +220,8 @@ fn alive(pid: u32) -> bool {
     .is_ok()
 }
 
-/// T20, T57: exactly 005's argv, the verified program, the three env vars of `apply_tunnel_env`
+/// T20, T57: exactly 005's argv, the verified program, the four env vars of `apply_tunnel_env`
+/// (task 031.02: with the copy's `GNUTLS_SYSTEM_PRIORITY_FILE`)
 /// (besides the coverage runtime's `LLVM_PROFILE*` / `__LLVM_PROFILE*`), the password + `\n` on stdin.
 #[tokio::test]
 async fn valid_connect_spawns_pinned_binary_with_005_argv() {
@@ -232,6 +236,7 @@ async fn valid_connect_spawns_pinned_binary_with_005_argv() {
     assert_eq!(
         r.env_without_coverage(),
         vec![
+            OsString::from(PRIORITY),
             OsString::from("LC_ALL=C"),
             OsString::from("OCUI_DNS_MODE=server"),
             OsString::from("OCUI_ROUTING_MODE=server"),
@@ -1133,6 +1138,59 @@ fn cookie_line(v: &str) -> Vec<u8> {
     format!("{v}\n").into_bytes()
 }
 
+/// T2 (task 031.02, AC1, Idle/Connect): a password and a cookie `Connect` of a pinned Profile
+/// spawn openconnect with `--servercert=<the pin>` directly followed by `--no-system-trust`, and
+/// no `--cafile`.
+#[tokio::test]
+async fn pinned_connects_carry_the_pin_and_no_system_trust() {
+    const PIN: &str = "pin-sha256:47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU=";
+    let mut input = profile().fields().to_input();
+    input.server_fingerprint = Some(PIN.into());
+    let pinned = Profile::new(
+        ProfileId::parse(ID).unwrap(),
+        ProfileFields::parse(&input).unwrap(),
+    );
+    let h = start(&[], FAST);
+    let mut seen = Vec::new();
+    for secret in [
+        Secret::Password(WirePassword::parse(PW.into()).unwrap()),
+        Secret::Cookie(SessionCookie::from_bytes(COOKIE.as_bytes()).unwrap()),
+    ] {
+        let auth = secret.auth();
+        assert_eq!(
+            h.call(TunnelCommand::Connect {
+                profile: pinned.clone(),
+                secret,
+            })
+            .await,
+            Reply::Connecting { profile_id: id() }
+        );
+        let pid = h.wait_new("ready", &seen).await;
+        seen.push(pid);
+        let r = h.fake.record(pid);
+        assert_eq!(r.argv, args::build(pinned.fields(), auth));
+        let argv: Vec<String> = r
+            .argv
+            .iter()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        let at = argv
+            .iter()
+            .position(|t| *t == format!("--servercert={PIN}"))
+            .unwrap();
+        assert_eq!(argv[at + 1], "--no-system-trust", "{auth:?}");
+        assert_eq!(
+            argv.iter()
+                .filter(|t| t.starts_with("--servercert"))
+                .count(),
+            1
+        );
+        assert!(argv.iter().all(|t| !t.starts_with("--cafile")), "{auth:?}");
+        h.disconnect().await;
+    }
+    h.finish().await;
+}
+
 /// T02 (AC1, §13.1): a password run records `--passwd-on-stdin --printcookie` and the password;
 /// a cookie run records `--cookie-on-stdin` only and the cookie + `\n` on stdin.
 #[tokio::test]
@@ -1171,6 +1229,7 @@ async fn password_and_cookie_connects_record_their_argv() {
     assert_eq!(
         r.env_without_coverage(),
         vec![
+            OsString::from(PRIORITY),
             OsString::from("LC_ALL=C"),
             OsString::from("OCUI_DNS_MODE=server"),
             OsString::from("OCUI_ROUTING_MODE=server"),
@@ -1410,6 +1469,15 @@ async fn probe_spawns_with_dummy_pin_and_empty_stdin() {
         .map(|a| a.to_string_lossy().into_owned())
         .collect();
     assert!(argv.contains(&format!("--servercert={PROBE_PIN_STR}")));
+    // T3 (task 031.02, AC1, Idle/Probe): the probe trusts no CA: `--no-system-trust` right after
+    // the probe pin, no `--cafile`.
+    let at = argv
+        .iter()
+        .position(|t| *t == format!("--servercert={PROBE_PIN_STR}"))
+        .unwrap();
+    assert_eq!(argv[at + 1], "--no-system-trust");
+    assert_eq!(argv.iter().filter(|t| *t == "--no-system-trust").count(), 1);
+    assert!(argv.iter().all(|t| !t.starts_with("--cafile")));
     for flag in ["--passwd-on-stdin", "--cookie-on-stdin", "--printcookie"] {
         assert!(!argv.contains(&flag.to_owned()), "{flag}");
     }
@@ -1417,6 +1485,7 @@ async fn probe_spawns_with_dummy_pin_and_empty_stdin() {
     assert_eq!(
         r.env_without_coverage(),
         vec![
+            OsString::from(PRIORITY),
             OsString::from("LC_ALL=C"),
             OsString::from("OCUI_DNS_MODE=server"),
             OsString::from("OCUI_ROUTING_MODE=server"),

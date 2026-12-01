@@ -11,7 +11,8 @@
 #   <prefix>/Library/PrivilegedHelperTools/<id>/openconnect/  the openconnect copy and its manifest.sha256
 #                                                             (task 031), written by the installed Helper's
 #                                                             `--install-openconnect` (root:wheel; dirs and
-#                                                             bin/ etc/ files 0755, dylibs and manifest 0644)
+#                                                             bin/ and etc/ scripts 0755, etc/gnutls-config,
+#                                                             dylibs and manifest 0644)
 #   <prefix>/Library/LaunchDaemons/<id>.helper.plist          the job, root:wheel 0644
 #   <prefix>/Library/Logs/<id>/helper.log                     the job's stdout and stderr (dir 0755)
 #   <prefix>/var/run/<id>/                                    a 030-era socket directory: install and uninstall remove it (remove_sock_dir's closed list; task 030.02)

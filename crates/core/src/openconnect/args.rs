@@ -7,6 +7,7 @@
 //! --protocol=<p>  --user=<username>  [--authgroup=<g>]
 //! (--passwd-on-stdin --printcookie | --cookie-on-stdin --non-inter | --non-inter, for AuthInput::None)
 //! [--servercert=<the Profile's pin>] | --servercert=<PROBE_PIN> (AuthInput::None)
+//! --no-system-trust
 //! [--reconnect-timeout=<n>]  --external-browser=/usr/bin/false  --script=<pinned vpnc-wrapper>
 //! --  <server URL>
 //! ```
@@ -18,6 +19,10 @@
 //! print the Session cookie it got as the first line of its stdout. [`AuthInput::None`] (task 013, the
 //! fingerprint probe) emits no stdin flag and always `--servercert=`[`PROBE_PIN`], in place of the
 //! Profile's own pin, so that run never passes the TLS check and openconnect prints the server's pin.
+//! `--no-system-trust` is in every argv and `--cafile` in none (task 031.02): openconnect 9.21
+//! checks `--servercert` only when the CA check fails, so with no CA trusted the Profile's pin (or
+//! the probe's never-matching pin) decides every TLS session, and the probe prints the pin of
+//! every server, CA-signed or not.
 //! `--non-inter` is emitted for [`AuthInput::Cookie`] and [`AuthInput::None`] only: a password run
 //! answers one form field on stdin (task 018).
 //! `--script=` is the constant [`VPNC_WRAPPER`] and nothing else (task 025): the wrapper reads the
@@ -80,6 +85,7 @@ enum Flag {
     CookieOnStdin,
     NonInter,
     ServerCert,
+    NoSystemTrust,
     ReconnectTimeout,
     Resolve,
     ExternalBrowser,
@@ -97,6 +103,7 @@ impl Flag {
             Self::CookieOnStdin => "--cookie-on-stdin",
             Self::NonInter => "--non-inter",
             Self::ServerCert => "--servercert",
+            Self::NoSystemTrust => "--no-system-trust",
             Self::ReconnectTimeout => "--reconnect-timeout",
             Self::Resolve => "--resolve",
             Self::ExternalBrowser => "--external-browser",
@@ -158,6 +165,7 @@ pub fn build_with_resolve(
         }
         (AuthInput::Password | AuthInput::Cookie, None) => {}
     }
+    argv.push(bare(Flag::NoSystemTrust));
     if let Some(t) = profile.options().reconnect_timeout_secs {
         argv.push(valued(Flag::ReconnectTimeout, &t.secs().to_string()));
     }
@@ -196,12 +204,15 @@ mod tests {
         "--external-browser=",
         "--script=",
     ];
-    const BARE: [&str; 4] = [
+    const BARE: [&str; 5] = [
         "--passwd-on-stdin",
         "--printcookie",
         "--cookie-on-stdin",
         "--non-inter",
+        "--no-system-trust",
     ];
+    /// The trust flag (task 031.02), written here and not imported from `args.rs`.
+    const NO_TRUST: &str = "--no-system-trust";
 
     fn fields(
         protocol: Protocol,
@@ -327,6 +338,7 @@ mod tests {
                             } else if let Some(p) = pin {
                                 want.push(format!("--servercert={p}"));
                             }
+                            want.push(NO_TRUST.to_owned());
                             if let Some(t) = timeout {
                                 want.push(format!("--reconnect-timeout={t}"));
                             }
@@ -627,5 +639,65 @@ mod tests {
             build_with_resolve(&dns, AuthInput::Password, None),
             build(&dns, AuthInput::Password)
         );
+    }
+
+    /// T1 (task 031.02, AC1, G1): every argv, for every `AuthInput`, with and without a pin and
+    /// with and without `--resolve`, holds exactly one `--no-system-trust` (directly after the
+    /// `--servercert` slot) and no `--cafile`; `--servercert=` is the probe's pin for
+    /// `AuthInput::None`, the Profile's pin for a password or cookie run with one, and absent
+    /// for a pinless password or cookie run.
+    #[test]
+    fn no_system_trust_in_every_argv() {
+        let v4: IpAddr = "203.0.113.7".parse().unwrap();
+        let mut cases = 0;
+        for auth in AuthInput::ALL {
+            for pin in [None, Some(PIN)] {
+                let f = fields(
+                    Protocol::Anyconnect,
+                    "u",
+                    Some("g"),
+                    pin,
+                    Some(30),
+                    "vpn.example.com",
+                );
+                for argv in [build(&f, auth), build_with_resolve(&f, auth, Some(v4))] {
+                    let argv = strings(&argv);
+                    assert_eq!(
+                        argv.iter().filter(|t| *t == NO_TRUST).count(),
+                        1,
+                        "{auth:?}"
+                    );
+                    assert!(argv.iter().all(|t| !t.starts_with("--cafile")), "{auth:?}");
+                    let certs: Vec<&String> = argv
+                        .iter()
+                        .filter(|t| t.starts_with("--servercert"))
+                        .collect();
+                    let want: Vec<String> = match (auth, pin) {
+                        (AuthInput::None, _) => vec![format!("--servercert={DUMMY}")],
+                        (_, Some(p)) => vec![format!("--servercert={p}")],
+                        (_, None) => vec![],
+                    };
+                    assert_eq!(certs, want.iter().collect::<Vec<_>>(), "{auth:?} {pin:?}");
+                    let at = argv.iter().position(|t| t == NO_TRUST).unwrap();
+                    if let Some(c) = argv.iter().position(|t| t.starts_with("--servercert=")) {
+                        assert_eq!(at, c + 1, "{auth:?}");
+                    }
+                    assert_eq!(argv[at + 1], "--reconnect-timeout=30", "{auth:?}");
+                    cases += 1;
+                }
+            }
+        }
+        assert_eq!(cases, 12);
+    }
+
+    /// T1 (G1 default): a token the closed list does not hold, defined here, is refused by the
+    /// closed-list check, `--cafile` included.
+    #[test]
+    #[should_panic(expected = "token outside the closed list: --cafile=/tmp/ocui-t1")]
+    fn closed_list_refuses_a_cafile_token() {
+        let f = fields(Protocol::Anyconnect, "u", None, Some(PIN), None, "h");
+        let mut argv = strings(&build(&f, AuthInput::Password));
+        argv.insert(0, "--cafile=/tmp/ocui-t1".to_owned());
+        assert_closed_list(&argv, "https://h");
     }
 }
