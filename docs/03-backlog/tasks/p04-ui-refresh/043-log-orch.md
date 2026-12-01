@@ -4,22 +4,25 @@ task: 043 · branch: task/043-menu-bar-popover-with-a-status-card-in-place-of-th
 
 ## Timeline
 
-| When             | Step | Agent (model, mode)                         | Result                                | Duration | Log                     | Commit  | Note                                                                                                     |
-| ---------------- | ---- | ------------------------------------------- | ------------------------------------- | -------- | ----------------------- | ------- | -------------------------------------------------------------------------------------------------------- |
-| 2026-12-01 14:37 | 0    | orchestrator                                | pre-flight OK                         | —        | —                       | —       | 042 merged; no open PR; fresh start                                                                      |
-| 2026-12-01 14:37 | 1    | orchestrator                                | merged origin/dev, status In Progress | —        | —                       | —       | doc moved back from dev-done/ (git rename detection)                                                     |
-| 2026-12-01 14:48 | 2    | task-implementer (Opus, build, fresh)       | plan                                  | 10m      | 043-log-plan.md         | 28e18aa |                                                                                                          |
-| 2026-12-01 14:52 | 2    | task-reviewer (Opus, plan)                  | plan review: FAIL                     | 3m       | 043-log-rev-r1-plan.md  | 28e18aa | F1, F2 normal; F3, F4 wording applied by orchestrator                                                    |
-| 2026-12-01 15:06 | 2    | task-implementer (Opus, plan fix, resumed)  | plan                                  | 8m       | 043-log-plan.md         | ed1dd7a | F1, F2                                                                                                   |
-| 2026-12-01 15:06 | 2    | task-reviewer (Opus, plan, resumed)         | plan review: PASS (with edits)        | 1m       | 043-log-rev-r1-plan2.md | ed1dd7a | F1–F4 closed; F5 wording applied                                                                         |
-| 2026-12-01 15:07 | 2    | orchestrator                                | merged origin/dev                     | —        | —                       | 994fcea | pre-review said merge-dev (036.02 CLI paths, register); no doubled rows                                  |
-| 2026-12-01 15:30 | 3    | task-implementer (Opus, build, resumed)     | green                                 | 23m      | 043-log-imp-r1.md       | 3401213 | 4 deviations in impl log                                                                                 |
-| 2026-12-01 15:30 | 4    | orchestrator                                | pre-review: continue                  | —        | —                       | —       | normal + security reviewers spawned                                                                      |
-| 2026-12-01 15:36 | 4    | task-reviewer (Opus, security)              | PASS                                  | 3m       | 043-log-rev-r1-sec.md   | 3401213 | G3 fence: 13 probes, no bypass                                                                           |
-| 2026-12-01 15:36 | 4    | task-reviewer (Opus, normal)                | FAIL                                  | 6m       | 043-log-rev-r1.md       | 3401213 | F1 placement picks wrong display (mixed scale); F2 T17 skips sign-in/Helper rows; F3, F4 wording applied |
-| 2026-12-01 15:36 | 5    | orchestrator                                | status Changes Requested              | —        | —                       | —       | round 2, size small                                                                                      |
-| 2026-12-01 15:37 | 2    | orchestrator                                | merged origin/dev                     | —        | —                       | dcc985b | pre-review said merge-dev (keel tooling); merged just after the implementer resume (late, tooling only)  |
-| 2026-12-01 15:42 | 3    | task-implementer (Opus, fix small, resumed) | green                                 | 5m       | 043-log-imp-r2.md       | bf99346 | F1, F2 fixed                                                                                             |
+| When             | Step | Agent (model, mode)                          | Result                                | Duration | Log                     | Commit  | Note                                                                                                     |
+| ---------------- | ---- | -------------------------------------------- | ------------------------------------- | -------- | ----------------------- | ------- | -------------------------------------------------------------------------------------------------------- |
+| 2026-12-01 14:37 | 0    | orchestrator                                 | pre-flight OK                         | —        | —                       | —       | 042 merged; no open PR; fresh start                                                                      |
+| 2026-12-01 14:37 | 1    | orchestrator                                 | merged origin/dev, status In Progress | —        | —                       | —       | doc moved back from dev-done/ (git rename detection)                                                     |
+| 2026-12-01 14:48 | 2    | task-implementer (Opus, build, fresh)        | plan                                  | 10m      | 043-log-plan.md         | 28e18aa |                                                                                                          |
+| 2026-12-01 14:52 | 2    | task-reviewer (Opus, plan)                   | plan review: FAIL                     | 3m       | 043-log-rev-r1-plan.md  | 28e18aa | F1, F2 normal; F3, F4 wording applied by orchestrator                                                    |
+| 2026-12-01 15:06 | 2    | task-implementer (Opus, plan fix, resumed)   | plan                                  | 8m       | 043-log-plan.md         | ed1dd7a | F1, F2                                                                                                   |
+| 2026-12-01 15:06 | 2    | task-reviewer (Opus, plan, resumed)          | plan review: PASS (with edits)        | 1m       | 043-log-rev-r1-plan2.md | ed1dd7a | F1–F4 closed; F5 wording applied                                                                         |
+| 2026-12-01 15:07 | 2    | orchestrator                                 | merged origin/dev                     | —        | —                       | 994fcea | pre-review said merge-dev (036.02 CLI paths, register); no doubled rows                                  |
+| 2026-12-01 15:30 | 3    | task-implementer (Opus, build, resumed)      | green                                 | 23m      | 043-log-imp-r1.md       | 3401213 | 4 deviations in impl log                                                                                 |
+| 2026-12-01 15:30 | 4    | orchestrator                                 | pre-review: continue                  | —        | —                       | —       | normal + security reviewers spawned                                                                      |
+| 2026-12-01 15:36 | 4    | task-reviewer (Opus, security)               | PASS                                  | 3m       | 043-log-rev-r1-sec.md   | 3401213 | G3 fence: 13 probes, no bypass                                                                           |
+| 2026-12-01 15:36 | 4    | task-reviewer (Opus, normal)                 | FAIL                                  | 6m       | 043-log-rev-r1.md       | 3401213 | F1 placement picks wrong display (mixed scale); F2 T17 skips sign-in/Helper rows; F3, F4 wording applied |
+| 2026-12-01 15:36 | 5    | orchestrator                                 | status Changes Requested              | —        | —                       | —       | round 2, size small                                                                                      |
+| 2026-12-01 15:37 | 2    | orchestrator                                 | merged origin/dev                     | —        | —                       | dcc985b | pre-review said merge-dev (keel tooling); merged just after the implementer resume (late, tooling only)  |
+| 2026-12-01 15:42 | 3    | task-implementer (Opus, fix small, resumed)  | green                                 | 5m       | 043-log-imp-r2.md       | bf99346 | F1, F2 fixed                                                                                             |
+| 2026-12-01 15:44 | 4    | orchestrator                                 | merged origin/dev                     | —        | —                       | f9aa171 | 023.01 agent test support; no doubled rows                                                               |
+| 2026-12-01 15:45 | 4    | task-implementer (Sonnet, final-runs, fresh) | green                                 | 1m       | —                       | f9aa171 |                                                                                                          |
+| 2026-12-01 15:45 | 4    | task-reviewer (Opus, scoped, resumed)        | PASS (scoped)                         | 3m       | 043-log-rev-r2.md       | f9aa171 | closes small round 2: F1, F2 fixed; F3, F4 read as written                                               |
 
 ## Decisions
 
@@ -42,6 +45,9 @@ task: 043 · branch: task/043-menu-bar-popover-with-a-status-card-in-place-of-th
 - 2026-12-01 15:36 — security note "G3 cannot stop an NSMenu via objc2": accept — needs `unsafe`, allowed only in ADR-listed platform modules; plan Known limit 8 (convention guard, not a security guard).
 - 2026-12-01 15:42 — implementer's suggested Known limit (BAR_H 20–44 pt, unverified on a notch menu bar) added to the task doc §8.
 - 2026-12-01 15:42 — pre-review before the round-2 review said merge-dev (agent test support files, register): merge origin/dev, then Final runs (fresh Sonnet implementer, final-runs).
+- 2026-12-01 15:45 — scoped PASS closes the small round 2 → step 6 (pass_sha f9aa171).
+- 2026-12-01 15:45 — note "BAR_H bounds not verified on real hardware": accept — task doc §8 Known limit; probe K (37 pt notch) holds.
+- 2026-12-01 15:45 — usage Total: resumed agents report cumulative tokens and tool uses, so the Total sums each agent's last figure (tokens 459,383 + 95,736 + 84,309 + 217,541 + 16,618; tool uses 175 + 18 + 25 + 28 + 44 + 3, the implementer's round-2 resume reported a fresh count); slowest run from the timeline (round-1 build, 15:07→15:30).
 
 ## Related logs
 
@@ -53,3 +59,4 @@ task: 043 · branch: task/043-menu-bar-popover-with-a-status-card-in-place-of-th
 - [043-log-rev-r1.md](043-log-rev-r1.md)
 - [043-log-rev-r1-sec.md](043-log-rev-r1-sec.md)
 - [043-log-imp-r2.md](043-log-imp-r2.md)
+- [043-log-rev-r2.md](043-log-rev-r2.md)
