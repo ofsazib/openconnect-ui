@@ -4,6 +4,40 @@ A native macOS menu-bar app, written in Rust, that manages OpenConnect VPN conne
 walking skeleton: the menu-bar Agent (a tray item with "Quit"), the Helper (answers `Ping`, `Connect`, `Disconnect`, `Status`, `Subscribe`, `ProbeFingerprint`, `Suspend`, `Kick`, `ProvideOtp` and `KillSwitchOff` on its XPC Mach
 service and runs the root-owned openconnect copy, task 031) and the OS-neutral `core` crate with the Agent ⇄ Helper protocol.
 
+## Install with Homebrew
+
+```sh
+brew install --cask ofsazib/tap/openconnect-ui   # the full name also marks the cask trusted (Homebrew 7)
+brew upgrade --cask openconnect-ui               # a newer release
+brew uninstall --cask openconnect-ui             # the app and its Helper; your settings stay
+brew uninstall --zap --cask openconnect-ui       # also your settings, logs and Keychain items
+```
+
+The tap `ofsazib/homebrew-tap` holds one cask with an app per architecture (Apple Silicon, Intel),
+built by CI from a version tag (`docs/release.md`). The apps are ad-hoc signed, not notarized
+(ADR 0013), so macOS treats them as from an unidentified developer; the cask's `postflight_steps`
+removes the quarantine attribute, so the first launch shows no Gatekeeper prompt. The cask states
+the minimum macOS for each architecture: the app's own binaries run on macOS 13, but the bundled
+openconnect needs what its build runner had (expected macOS 14 on Apple Silicon and 15 on Intel;
+the first release build sets the actual values; spec A4).
+
+- **First launch:** the app asks for the administrator password to install its Helper (see _Install
+  the Helper from the app_ below).
+- **Upgrade:** `brew upgrade` quits the app and runs the uninstall below, so the Helper is removed
+  together with the kill switch's pf rules and state file; until the upgraded app reinstalls the
+  Helper (one administrator prompt at its next launch), traffic is not blocked outside the Tunnel and
+  a Tunnel that was up has stopped.
+- **Uninstall:** `brew uninstall --cask` quits the app, removes the Helper job, runs the app's
+  `Contents/Resources/helper/uninstall.sh` as root (the Helper, its LaunchDaemon plist, the
+  openconnect copy, the kill switch's pf anchor rules and state file) and removes the app. Settings
+  (`~/Library/Application Support/dev.ofsazib.openconnect-ui`), logs and Keychain items stay;
+  `--zap` moves the settings, caches, logs and preferences to the Trash and deletes the Keychain
+  items of the service `dev.ofsazib.openconnect-ui` (at most 500).
+- **By hand, without Homebrew:** download the zip for your Mac and `SHA256SUMS` from the GitHub
+  release, check it with `shasum -a 256 -c SHA256SUMS --ignore-missing`, unzip and move the app to
+  `/Applications`. macOS blocks its first launch: open System Settings → Privacy & Security and choose
+  **Open Anyway**.
+
 ## Host needs
 
 - macOS 13 or later (Apple Silicon or Intel) with the Xcode command-line tools (`xcode-select --install`):
@@ -176,7 +210,7 @@ fixture user lives in `tests/it/ocserv/it-user.env`, the one path gitleaks allow
 ## Bundle, sign, notarize, release
 
 ```sh
-make bundle      # target/release/bundle/OpenConnect UI.app: universal (arm64 + x86_64), macOS 13+, ad-hoc signed; checks its Info.plist, archs and minos
+make bundle      # target/release/bundle/OpenConnect UI.app: universal (arm64 + x86_64; RELEASE_ARCH=arm64 or x86_64 for one), ad-hoc signed; its minimum macOS is the bundled openconnect's (see Supported Macs); checks its Info.plist, archs and minos
 open "target/release/bundle/OpenConnect UI.app"
 make sign SIGN_IDENTITY="Developer ID Application: <name> (<team id>)"   # human or release job
 make notarize NOTARY_PROFILE=<keychain profile>                          # human or release job
@@ -212,10 +246,10 @@ Helper then logs `signature check disabled: dev build` and checks the uid only).
 
 ## Supported Macs and the idle budget
 
-The app runs on macOS 13 or later, on Apple Silicon and Intel, from one universal bundle: `make bundle`
+Releases are one app per architecture (Homebrew, above); the Rust binaries target macOS 13.0, and the app's minimum is the highest `minos` of the bundled openconnect: the cask states it per architecture (expected macOS 14 on Apple Silicon and 15 on Intel; the first release build sets the actual values; spec A4). For one universal bundle, `make bundle`
 builds the Agent, the Helper and `ocui` for `aarch64-apple-darwin` and `x86_64-apple-darwin` (both targets are in
 `rust-toolchain.toml`; `.cargo/config.toml` sets `MACOSX_DEPLOYMENT_TARGET` to 13.0) and joins each pair
-with `lipo -create`. `packaging/check-bundle.sh` then checks the archs (`x86_64 arm64`) and `minos 13.0` of `Contents/MacOS/agent`, `Contents/MacOS/helper`, `Contents/MacOS/ocui` and every other regular file in the bundle that `lipo` reads (symlinks are not followed). `make typecheck` (part of `make check`) also runs `cargo check` for
+with `lipo -create`. `packaging/check-bundle.sh` then checks the archs (`x86_64 arm64`, or the one `RELEASE_ARCH` names, the bundled openconnect included) and `minos 13.0` of `Contents/MacOS/agent`, `Contents/MacOS/helper`, `Contents/MacOS/ocui` and every other regular file in the bundle that `lipo` reads outside `Contents/Helpers/openconnect/` (symlinks are not followed), and that `LSMinimumSystemVersion` is the highest of 13.0 and the bundled openconnect's `minos`. `make typecheck` (part of `make check`) also runs `cargo check` for
 `x86_64-apple-darwin`, so code that only compiles on arm64 fails the gate; tests run on the host only.
 `make helper-imports` (part of `make check`) builds the release Helper for both targets and checks each
 slice's imported symbols, linked libraries, segments and `__TEXT` sections against closed lists

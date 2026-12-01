@@ -20,6 +20,7 @@ the docs are used day to day: [`docs/ai-development-guide.md`](ai-development-gu
 | `docs/03-backlog/process-metrics.md` | One row per finished task: rounds, usage and time |
 | `docs/03-backlog/lessons.md` | Rules learned from review findings; every agent reads it |
 | `docs/04-releases/` | Release notes, one file per promotion to `main` or production |
+| `docs/release.md` | The release procedure: version bump, `dev` → `main`, the `v<X.Y.Z>` tag, what the release workflow does (task 034) |
 | `docs/05-weekly-status/` | Weekly status and progress reports, one dated file each |
 | `docs/ai-development-guide.md` | The AI development guide: setup, skills and agents, everyday workflows |
 
