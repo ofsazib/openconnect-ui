@@ -11,3 +11,4 @@ pr:
 | 1     | task-implementer | Opus   | build (final-runs fix)            | green             | 212,236 | 12        | 4m 15s   |
 | 1     | task-reviewer    | Opus   | security                          | FAIL              | 127,787 | 40        | 8m 24s   |
 | 1     | task-reviewer    | Opus   | normal                            | FAIL              | 186,908 | 51        | 12m 27s  |
+| 2     | task-implementer | Opus   | fix (full, fresh)                 | green             | 201,569 | 80        | 31m 43s  |

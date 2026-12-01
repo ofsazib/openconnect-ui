@@ -99,10 +99,11 @@ responding` and exit 1.
   9. A LaunchServices reopen (double-click, `open -a`, Dock, Spotlight while the app runs) that arrives before the event loop has started (before `resumed`) is handled by AppKit's default handler (nothing shown); one after it opens the menu.
   10. That AppKit delivers a reopen event to the handler (the selector wiring in platform/reopen.rs) is checked by QA only (task §11); the automated tests cover the event codes and the forwarder.
   11. `agent.lock` is set to mode 0600 at start; if a same-uid process has replaced it with a hard link to another file, that file's mode changes too (it needs a writer in the 0700 data directory, which can already stop the Agent).
+  12. An `Activate` the first Agent acked before a Quit was chosen (the second launch came while the Quit question was open, or just before the Quit click) is followed by that Quit: the second launch has exited 0 and no Agent runs. A Quit chosen first makes every later hand-over retry (Known limit 5).
 
 ## 8b. Hostile shapes
 
-- `Activate` with a bad `what` ("menu", "QuitXyz", 1, null), a missing `what`, an extra field, a duplicate key → `Malformed`; `Activated` sent as a request → `UnknownMessage`; `Activate` before `Hello` → `HelloRequired`; a second frame → `UnexpectedMessage`.
+- `Activate` with a bad `what` ("menu", "QuitXyz", 1, null, a one-key map such as `{"Menu":null}` or `{"Menu":{}}`), a missing `what`, an extra field, a duplicate key → `Malformed` (every control frame is accepted only as the exact JSON its decoded message encodes to; 036's `"profile":{"Default":null}` too); `Activated` sent as a request → `UnknownMessage`; `Activate` before `Hello` → `HelloRequired`; a second frame → `UnexpectedMessage`.
 - `Activate` from another uid or (team-id build) a signature that is neither `<bundle id>` nor `<bundle id>.cli` → `PeerRejected`, nothing forwarded.
 - The second launch's client: a server of another uid, `Hello{2}`, an `Error` reply, a wrong reply, EOF, a 70 KiB frame → not handed over (alert, exit 1).
 - `agent.lock` or its directory a symlink, a directory, unwritable → runs without the lock, a warning with no path; the lock fd is close-on-exec.

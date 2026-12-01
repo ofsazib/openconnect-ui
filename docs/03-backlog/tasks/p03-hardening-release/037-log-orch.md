@@ -25,6 +25,7 @@ task: 037 · branch: task/037-single-instance-agent-that-hands-a-second-launch-t
 | 2026-12-01 11:33 | 4    | task-reviewer (Opus, normal, fresh)          | FAIL                                                       | 12m 27s  | 037-log-rev-r1.md       | 8bf7f2f | F1 hand-over to an Agent waiting on Disconnect-and-Quit → exit 0, nothing shown, then no Agent (contradicts KL5); F2 = sec F1                                                                |
 | 2026-12-01 11:33 | 5    | orchestrator                                 | status Changes Requested; round 2 = full, approach: change |          |                         |         |                                                                                                                                                                                              |
 | 2026-12-01 11:34 | 2    | orchestrator                                 | round 2: pre-review continue; status In Progress           |          |                         |         |                                                                                                                                                                                              |
+| 2026-12-01 12:06 | 3    | task-implementer (Opus, fix, fresh)          | green                                                      | 31m 43s  | 037-log-imp-r2.md       | e19a37b | approach change: `canonical` re-encode check backs both control decoders (class closed incl. 036 Target); ActivateGate closed on Quit                                                        |
 
 ## Decisions
 
@@ -48,10 +49,15 @@ task: 037 · branch: task/037-single-instance-agent-that-hands-a-second-launch-t
 - 2026-12-01 11:33 — normal note: `MacAlert` does not set the accessory activation policy — accept: `LSUIElement = true` in the bundle covers it.
 - 2026-12-01 11:33 — normal note: one sync `lstat` in `handover::exchange` (async) — accept: a single metadata call on a local path in a one-shot client that exits right after.
 - 2026-12-01 11:33 — normal note: §8b "a second frame → UnexpectedMessage" holds at the session layer only; over the socket the frame is never read — accept: nothing is forwarded twice either way.
+- 2026-12-01 12:06 — approach picked by the round-2 implementer: safe by construction via `ocui_core::control::canonical` (a frame is accepted only if it equals the re-encoding of its decoded value) instead of a per-enum string-only decoder (`Target` would need a hand-written impl that T-SC7 refuses). Next reviewer prompt names it.
+- 2026-12-01 12:06 — applied the implementer's task-doc text: §8b `Activate` bullet (one-key map shapes, canonical rule) and §8 Known limit 12 (a hand-over acked before Quit is chosen is followed by that Quit). Known limit 12 is a wait note → also goes in the PR's human-review section.
+- 2026-12-01 12:06 — implementer note: the Helper IPC decoder (`ocui_core::ipc::decode_request`, privileged side) may accept the same one-key map forms — defer: needs a task (Helper IPC canonical-form check); outside 037's protocol, a guard note, so named in the PR's human-review section.
+- 2026-12-01 12:06 — implementer note: `cargo nextest -p agent --lib` (`platform::sso::tests`) and `-p cli` (`helper_xpc_e2e`) fail when not run with `--workspace` (fake-openconnect / helper binary missing) — accept: a build-layout precondition of those tests, not in 037's touched list; `make check` runs them with the workspace.
 
 ## Related logs
 
 - [037-log-imp-r1.md](037-log-imp-r1.md)
+- [037-log-imp-r2.md](037-log-imp-r2.md)
 - [037-log-plan.md](037-log-plan.md)
 - [037-log-rev-r1-plan.md](037-log-rev-r1-plan.md)
 - [037-log-rev-r1-plan2.md](037-log-rev-r1-plan2.md)
