@@ -26,20 +26,20 @@ Test-only change; no production code path, timeout or module boundary changes.
 
 | source | test | status |
 | --- | --- | --- |
-| §2 measure under load | per-test durations of `tunnel::tests` under load ≥ 40 (impl log table) | planned |
-| AC 1, §13 line 1 | `make x CMD="cargo nextest run … -E 'package(helper) & test(/tunnel::tests::/)'"` 3 runs in a row at load ≥ 40, 72/72 | planned |
-| AC 1, §13 line 3 (concurrency) | `ten_concurrent_probes_one_runs` in those 3 runs, never retried | planned |
-| AC 1 (`each_failure_line_sets_the_exit_reason`) | same 3 runs; red: 120 s nextest timeout under load (KF-007); green: pass | planned |
-| AC 2, §13 line 2 | `copy_check_tests` (unchanged file) + `ocui-core copy_tests` green; `check_past_deadline_times_out` asserts 5 s and `CopyTimeout` | planned |
-| AC 2 (no production timeout) | `git diff origin/dev -- crates/core crates/helper/src/platform/openconnect.rs` shows no non-`cfg(test)` deadline change | planned |
-| design 1 | `verify_in_unchecked_skips_the_copy_check`: a FakeDir whose `bin/openconnect` mode is 0775 (copy check refuses: red with `verify_in_unhurried` = `Copy(FileMode)`) → `verify_in_unchecked` `Ok`, `version_runs() == 1`, paths = `CopyLayout::at(pins).paths()` | planned |
-| design 2 | `no_load_copy_check_is_the_budget`: `NO_LOAD_COPY_CHECK == budget::COPY_CHECK_RUN`, `> COPY_CHECK_DEADLINE`, `+ NO_LOAD_DEADLINE < budget::TEST_WAIT` | planned |
-| design 2 | `budget::tests::bounds` asserts `COPY_CHECK_RUN == 30 s` and the sum bound | planned |
-| design (`set_modes`) | `fake::tests::set_modes_rewrites_the_mode_file`: `<tmp>/mode` == `"b\nc"` after `set_modes(&["b","c"])` | planned |
-| design (`paths`) | `copy_check_tests` existing `check_fake(...) == Ok(paths)` row + new assert `CopyLayout::at(pins).paths() == check result` | planned |
-| §8 still over budget | impl log names the test and its measured time; no retry/skip | planned |
+| §2 measure under load | per-test durations of `tunnel::tests` under load ≥ 40 (impl log table) | pass for the fixed code (`041-log-imp-r1.md` → _Notes_); the unmodified code's copy-check time not measured: the instrumented run was denied by the session permission classifier (`041-log-imp-r1.md` → _Not run_) |
+| AC 1, §13 line 1 | `make x CMD="cargo nextest run … -E 'package(helper) & kind(lib) & test(/tunnel::/)'"` 3 runs in a row at load ≥ 40 (two looping `cargo build -j 16` of the workspace), 73/73 (72 + `waits_come_from_the_budget`) | pass |
+| AC 1, §13 line 3 (concurrency) | `ten_concurrent_probes_one_runs` in those 3 runs, never retried (2.8 s, 9.6 s, 1.4 s) | pass |
+| AC 1 (`each_failure_line_sets_the_exit_reason`) | same 3 runs; red: 120 s nextest timeout under load (KF-007; 37.6–49 s alone); green: 10.0 s, 3.5 s, 4.8 s | pass |
+| AC 2, §13 line 2 | `copy_check_tests` (unchanged file) + `ocui-core copy_tests` green; `check_past_deadline_times_out` asserts 5 s and `CopyTimeout` | pass |
+| AC 2 (no production timeout) | `git diff origin/dev...HEAD -- crates/core crates/helper/src/platform/openconnect.rs`: no `crates/core` change; `openconnect.rs` adds only `#[cfg(test)]` items | pass |
+| design 1 | `verify_in_unchecked_skips_the_copy_check`: a FakeDir whose `bin/openconnect` mode is 0775 (copy check refuses: red with `verify_in_unhurried` = `Copy(FileMode)`) → `verify_in_unchecked` `Ok`, `version_runs() == 1`, paths = `CopyLayout::at(pins).paths()` | pass |
+| design 2 | `no_load_copy_check_is_the_budget`: `NO_LOAD_COPY_CHECK == budget::COPY_CHECK_RUN`, `> COPY_CHECK_DEADLINE`, `+ NO_LOAD_DEADLINE < budget::TEST_WAIT` | pass |
+| design 2 | `budget::tests::bounds` asserts `COPY_CHECK_RUN == 30 s` and the sum bound | pass |
+| design (`set_modes`) | `fake_bin::set_modes_applies_to_the_next_run`: `<tmp>/mode` == `"output\nexit=0"` after `set_modes`, and the next run of the same fake prints (the run before did not) | pass |
+| design (`paths`) | `verify_in_unchecked_skips_the_copy_check` asserts the unchecked paths equal `CopyLayout::at(pins).paths()`; `check_copy` returns `layout.paths()` (one constructor), covered by the existing `copy_check_tests` path asserts | pass |
+| §8 still over budget | impl log names the test and its measured time; no retry/skip | pass |
 | §8b | N/A — not security_sensitive or data_loss | N/A — task doc |
-| §9b 031 / 032 / KF-007 | 031: copy check tests unchanged; 032: budget module extended; KF-007 row updated | planned |
+| §9b 031 / 032 / KF-007 | 031: copy check tests unchanged; 032: budget module extended; KF-007 row updated | pass |
 
 ## Threat & Probe Matrix
 
@@ -69,6 +69,7 @@ N/A — no outbound call or job.
 
 1. The Helper e2e tests (`crates/helper/tests/*.rs`) run a debug Helper whose `--test-openconnect-dir` verify keeps the 5 s copy check; a deadline flag for it is outside this task's scope (`tunnel::tests`).
 2. Tests on the unchecked config still run `FakeDir::new` (a copy and a hash) and a first exec per FakeDir; only `each_failure_line_sets_the_exit_reason` shares one FakeDir.
+3. Tests of the production 5 s deadlines keep them (Out of Scope) and stay load-sensitive: `platform::openconnect::tests::slow_version_times_out_and_is_killed` failed once at load 48 (5.06 s, its fake never wrote its pid before the 5 s `--version` deadline) and passed at load 16; KF-002 is the same file's wall-clock test.
 
 ## Doc fixes
 
@@ -76,6 +77,13 @@ N/A — no outbound call or job.
 | --- | --- | --- |
 | `crates/test-support/src/budget.rs:1` module doc | "The time bounds of the kill-switch tests (task 032)" | adds `COPY_CHECK_RUN` (task 041) to the list |
 | `docs/03-backlog/known-failures.md` KF-007 row | open row | deleted (the file's rule: "Delete the row in the change that fixes it") once the loaded runs pass |
+
+## Build deviations (round 1)
+
+| deviation | why | test |
+| --- | --- | --- |
+| `tunnel/tests.rs` waits: `FAKE_WAIT` (10 s literal) → `WAIT = budget::TEST_WAIT` (also in `otp_tests.rs`, `suspend_tests.rs`); probe deadlines of tests whose subject is not the deadline: `Duration::from_secs(10)` → `NO_LOAD_PROBE` (40 s, from the budget) | the first loaded run after the copy-check change failed `shutdown_during_probe` at 10.45 s: "the fake never wrote ready" (`wait_for`'s 10 s covered the `--version` run of a new executable) | `waits_come_from_the_budget`; 3 loaded runs |
+| `openconnect_tests.rs` `Fixture::verify` → `verify_in_unhurried` (real check, 30 s budget) | same class: a `--version`-rule test with the 5 s copy check on its path | `platform::openconnect::` tests |
 
 ## Step-by-Step Instructions
 
