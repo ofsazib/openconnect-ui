@@ -869,11 +869,48 @@ fn after_sigkill_the_next_launch_runs() {
     assert_eq!(count(&log_text(home.path()), "instance_lock_taken"), 2);
 }
 
+/// The first exec of a freshly linked `agent` can wait about 10 s in `_dyld_start` while macOS
+/// checks the new binary. One `agent --help` (it exits from clap before any start-up work) is
+/// run to its end first, within 120 s, so the timed launches below don't pay that wait.
+fn warm_up_binary() {
+    let mut c = Command::new(env!("CARGO_BIN_EXE_agent"))
+        .arg("--help")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let status = exit_within(&mut c, Duration::from_secs(120));
+    if status.is_none() {
+        let _ = c.kill();
+        let _ = c.wait();
+    }
+    assert_eq!(status.and_then(|s| s.code()), Some(0), "agent --help");
+}
+
+/// Kills both children and returns their stdout and stderr, for a failure message.
+fn outputs_of(kids: &mut Kids) -> String {
+    let mut out = String::new();
+    for (k, c) in kids.0.iter_mut().enumerate() {
+        let _ = c.kill();
+        let _ = c.wait();
+        let (mut o, mut e) = (String::new(), String::new());
+        if let Some(mut p) = c.stdout.take() {
+            let _ = p.read_to_string(&mut o);
+        }
+        if let Some(mut p) = c.stderr.take() {
+            let _ = p.read_to_string(&mut e);
+        }
+        out.push_str(&format!("[child {k}] stdout: {o:?} stderr: {e:?}\n"));
+    }
+    out
+}
+
 /// AC5 (b) / §13 line 5: two Agents started together, 20 times: exactly one exits (0, handed
 /// over, never "not responding") while the other runs and serves its socket. Each iteration
-/// waits at most 10 s; both children are killed on every exit path.
+/// waits at most 10 s (after [`warm_up_binary`]); both children are killed on every exit path.
 #[test]
 fn two_agents_launched_together_one_runs_20_times() {
+    warm_up_binary();
     for i in 0..20 {
         let home = agent_home();
         let args = ["--settings", "--perf-quit-after-secs", "60"];
@@ -886,11 +923,13 @@ fn two_agents_launched_together_one_runs_20_times() {
             if !done.is_empty() {
                 break done;
             }
-            assert!(
-                Instant::now() < end,
-                "iteration {i}: neither launch ended: {}",
-                log_text(home.path())
-            );
+            if Instant::now() >= end {
+                let outputs = outputs_of(&mut kids);
+                panic!(
+                    "iteration {i}: neither launch ended within {WAIT:?}\n{outputs}log: {}",
+                    log_text(home.path())
+                );
+            }
             std::thread::sleep(Duration::from_millis(20));
         };
         assert_eq!(exited.len(), 1, "iteration {i}: both ended");
