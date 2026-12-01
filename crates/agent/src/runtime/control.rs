@@ -10,8 +10,14 @@
 //! `(dev, ino)` is kept in the [`BoundSocket`], whose [`BoundSocket::remove_if_ours`] removes the
 //! path only while it still names that socket.
 //!
-//! [`serve`] accepts connections; each one, in this order (every refusal writes
-//! `Error { error }` within the write deadline and closes; nothing reaches the controller):
+//! [`serve`] accepts connections ([`serve_on`] over an [`Acceptor`]). An accept error pauses the
+//! loop by `ocui_core::control::accept`'s schedule (10 ms doubling to 1 s; the next accept only
+//! after the pause; a success resets it) and is logged as `control_accept_failed` with its errno
+//! (or its error kind when it has none) only when it is the first of that errno or kind since the
+//! last success, for at most 8 of them; the first success after errors logs
+//! `control_accept_recovered` with their count. Each accepted connection, in this order (every
+//! refusal writes `Error { error }` within the write deadline and closes; nothing reaches the
+//! controller):
 //!
 //! 1. at most [`MAX_CLIENTS`] (4) connections at once: one more → `TooManyClients`;
 //! 2. the peer's uid ([`PeerSource::uid`], `getpeereid`) before any read: an error or a uid other
@@ -41,6 +47,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
+use ocui_core::control::accept::{AcceptBackoff, AcceptErrorKey};
 use ocui_core::control::session::{ControlSession, SessionStep};
 use ocui_core::control::{
     CONTROL_SOCKET_NAME, ControlCommand, ControlError, ControlReply, MAX_SOCKET_PATH,
@@ -339,6 +346,19 @@ impl PeerSource for OsPeers {
     }
 }
 
+/// Where [`serve_on`] takes its connections from: the bound listener in the app, a scripted
+/// fake in tests.
+pub trait Acceptor: Send {
+    /// The next accepted connection, or the accept error.
+    fn next_stream(&mut self) -> impl Future<Output = io::Result<UnixStream>> + Send;
+}
+
+impl Acceptor for tokio::net::UnixListener {
+    async fn next_stream(&mut self) -> io::Result<UnixStream> {
+        self.accept().await.map(|(s, _)| s)
+    }
+}
+
 /// Serves `listener` until the runtime stops (module docs).
 pub async fn serve(
     listener: std::os::unix::net::UnixListener,
@@ -356,6 +376,16 @@ pub async fn serve(
             return;
         }
     };
+    serve_on(listener, config, sink, router).await;
+}
+
+/// Serves the connections `acceptor` yields until the runtime stops (module docs).
+pub async fn serve_on<A: Acceptor>(
+    mut acceptor: A,
+    config: ServerConfig,
+    sink: Arc<dyn UiSink>,
+    router: Arc<Router>,
+) {
     if matches!(config.signature, ControlSignature::Disabled) {
         tracing::info!(
             event = "control_signature_check_disabled",
@@ -364,14 +394,28 @@ pub async fn serve(
     }
     let config = Arc::new(config);
     let permits = Arc::new(Semaphore::new(MAX_CLIENTS));
+    let mut backoff = AcceptBackoff::new();
     loop {
-        let stream = match listener.accept().await {
-            Ok((s, _)) => s,
+        let stream = match acceptor.next_stream().await {
+            Ok(s) => s,
             Err(e) => {
-                tracing::warn!(event = "control_accept_failed", kind = ?e.kind());
+                let pause = backoff.on_error(&e);
+                match pause.log {
+                    Some(AcceptErrorKey::Os(errno)) => {
+                        tracing::warn!(event = "control_accept_failed", errno);
+                    }
+                    Some(AcceptErrorKey::Kind(kind)) => {
+                        tracing::warn!(event = "control_accept_failed", kind = ?kind);
+                    }
+                    None => {}
+                }
+                tokio::time::sleep(pause.delay).await;
                 continue;
             }
         };
+        if let Some(errors) = backoff.on_success() {
+            tracing::info!(event = "control_accept_recovered", errors);
+        }
         let config = Arc::clone(&config);
         let sink = Arc::clone(&sink);
         let router = Arc::clone(&router);
