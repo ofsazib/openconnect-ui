@@ -17,6 +17,7 @@ task: 034 · branch: task/034-homebrew-release-ci-builds-ad-hoc-apps-publishes-a
 | 2026-12-02 00:10 | 4 | task-reviewer (Opus, security) | FAIL | 9m | 034-log-rev-r1-sec.md | eb59203 | same F1, F2 |
 | 2026-12-02 00:10 | 5 | orchestrator | status Changes Requested | | | | round 2 full, approach: change |
 | 2026-12-02 00:10 | 2 | orchestrator | status In Progress (round 2) | | | | merge-recheck: continue |
+| 2026-12-02 00:29 | 3 | task-implementer (Opus, fix, fresh) | green | 18m | 034-log-imp-r2.md | ab72074 | G6 safe by construction (system PATH first, no lookup, bash -p); G2 closed expression grammar |
 
 ## Decisions
 
@@ -40,6 +41,8 @@ task: 034 · branch: task/034-homebrew-release-ci-builds-ad-hoc-apps-publishes-a
 - 2026-12-02 00:10 — note rev N2 (lint doesn't pin runs-on; duplicate YAML keys): defer — needs a task (hand-off); guard note → Known limit 17 and the PR human-review section.
 - 2026-12-02 00:10 — note rev N3 (Helper root log and Application Support dirs survive uninstall and --zap): accept, not on AC 7's list; flagged in the PR human-review section.
 - 2026-12-02 00:10 — note rev N4 (4 load timeouts, rerun green): accept.
+
+- 2026-12-02 00:29 — round 2 approach picks (implementer): G6 safe by construction (PATH set first, ${BASH_SOURCE%/*}, absolute paths, bash -p shebang; also its sibling app-helper-install.sh); G2 closed list + stated limits (tokenized expression grammar, default refuses; limits: plain text outside expressions and property names after matrix/needs/steps are unchecked).
 
 ## Related logs
 
