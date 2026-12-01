@@ -952,8 +952,9 @@ fn read_timeout_is_no_join() {
     wifi.set_gate(false);
     h.wifi_changed(&logs);
     wait_log(&logs, "kind=\"timeout\"", 1);
-    // The stuck read ends; the next event reads A again. (Its in-flight flag clears when the
-    // blocking task returns, which the test cannot see: the drain is the margin, Known limit 8.)
+    // The stuck read ends; the next event reads A again. Its in-flight flag clears when the
+    // blocking task returns, which the test does not observe: the drain is the margin (task
+    // 023.01 Known limit 8, 023.01-log-imp-r1.md Notes).
     wifi.set_gate(true);
     h.drain_quiet();
     let reads = wifi.calls();
@@ -983,8 +984,10 @@ fn attempt_states() -> [TunnelState; 3] {
 /// `Connecting` / `AwaitingOtp` / `Connected`; joining a trusted network with
 /// `disconnect_on_trusted` on ends it (one `Disconnect`, `trusted_disconnect` logged, no skip
 /// line); with the flag off no `Disconnect` is sent (task 023 Known limit 4). No second
-/// `Connect`. Each frame and `DisconnectDone` is waited for as an event, never a time window;
-/// `delayed` holds the fake Helper's replies (task 023.01: §13 (c), under load).
+/// `Connect`. Each frame a case expects, and its `DisconnectDone`, is waited for as an event;
+/// the checks for a frame that must not come (no `Disconnect` with the flag off, no second
+/// `Connect`) follow a 300 ms drain (task 023.01 Known limit 1). `delayed` holds the fake
+/// Helper's replies (task 023.01: §13 (c), under load).
 #[test]
 fn join_during_reconnect_attempt() {
     for flag in [true, false] {
