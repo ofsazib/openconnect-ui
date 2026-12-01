@@ -19,14 +19,22 @@ use std::process::{Command, Output};
 #[allow(dead_code, reason = "this binary uses a part of the fixtures")]
 mod packaging;
 
-use packaging::{ID, Macho, VERSION, bundle, put, repo, sh};
+use packaging::{ID, Macho, VERSION, bundle, put, repo, set_min_macos, sh, thin_all};
 
 fn check(app: &Path) -> Output {
-    Command::new("bash")
-        .arg(repo().join("packaging/check-bundle.sh"))
+    check_env(app, &[])
+}
+
+/// `check-bundle.sh <app>` with `env` set and `RELEASE_ARCH` removed unless `env` sets it.
+fn check_env(app: &Path, env: &[(&str, &str)]) -> Output {
+    let mut cmd = Command::new("bash");
+    cmd.arg(repo().join("packaging/check-bundle.sh"))
         .args([app.to_str().unwrap(), ID, VERSION])
-        .output()
-        .unwrap()
+        .env_remove("RELEASE_ARCH");
+    for (k, v) in env {
+        cmd.env(k, v);
+    }
+    cmd.output().unwrap()
 }
 
 fn plist_edit(args: &'static [&'static str]) -> impl FnOnce(&Path) {
@@ -294,7 +302,8 @@ fn refuse_each(cases: Vec<Case>) {
     }
 }
 
-/// Task 017 AC2: `LSMinimumSystemVersion` is the string `13.0`.
+/// Task 017 AC2, task 034 AC 8: `LSMinimumSystemVersion` is the string `13.0` for a bundled
+/// openconnect built for 13.0.
 #[test]
 fn check_bundle_refuses_a_wrong_minimum_system_version() {
     let cases: Vec<Case> = vec![
@@ -302,7 +311,7 @@ fn check_bundle_refuses_a_wrong_minimum_system_version() {
             "LSMinimumSystemVersion absent",
             Box::new(plist_edit(&["-remove", "LSMinimumSystemVersion"])),
             true,
-            "LSMinimumSystemVersion is not 13.0",
+            "LSMinimumSystemVersion is not the string 13.0 (the highest of 13.0 and the bundled openconnect's minos)",
         ),
         (
             "LSMinimumSystemVersion 14.0",
@@ -313,7 +322,7 @@ fn check_bundle_refuses_a_wrong_minimum_system_version() {
                 "14.0",
             ])),
             true,
-            "LSMinimumSystemVersion is not 13.0",
+            "LSMinimumSystemVersion is not the string 13.0 (the highest of 13.0 and the bundled openconnect's minos)",
         ),
         (
             "LSMinimumSystemVersion an integer",
@@ -324,7 +333,7 @@ fn check_bundle_refuses_a_wrong_minimum_system_version() {
                 "13",
             ])),
             true,
-            "LSMinimumSystemVersion is not 13.0",
+            "LSMinimumSystemVersion is not the string 13.0 (the highest of 13.0 and the bundled openconnect's minos)",
         ),
     ];
     refuse_each(cases);
@@ -508,6 +517,8 @@ fn check_bundle_exempts_openconnect_subtree_only() {
                 "Contents/Helpers/openconnect/bin/openconnect",
                 Macho::Mixed13And14,
             )(app);
+            // Task 034: the plist follows the bundled minos.
+            set_min_macos("14.0")(app);
         },
         true,
     ));
@@ -523,5 +534,192 @@ fn check_bundle_exempts_openconnect_subtree_only() {
         assert_eq!(out.status.code(), Some(1), "{rel}");
         let err = String::from_utf8_lossy(&out.stderr).into_owned();
         assert!(err.contains(&format!("{rel}: archs are")), "{rel}: {err}");
+    }
+}
+
+/// Task 034 AC 8 (both sides of the equality): `LSMinimumSystemVersion` must be exactly the
+/// highest of 13.0 and every minos under `Contents/Helpers/openconnect/`.
+#[test]
+fn min_macos_follows_the_bundled_openconnect() {
+    type Edit = fn(&Path);
+    let rows: Vec<(&str, Edit, Option<&str>)> = vec![
+        ("13.0 tree, plist 13.0", |_| {}, None),
+        (
+            "a 12.0 file in a 13.0 tree, plist 13.0 (never below 13.0)",
+            |app| {
+                put(
+                    "Contents/Helpers/openconnect/lib/old.dylib",
+                    Macho::Universal12,
+                )(app);
+                // codesign accepts only signed files under Contents/Helpers.
+                let f = app.join("Contents/Helpers/openconnect/lib/old.dylib");
+                sh(
+                    "codesign",
+                    &[
+                        "--force",
+                        "--sign",
+                        "-",
+                        "--timestamp=none",
+                        f.to_str().unwrap(),
+                    ],
+                );
+            },
+            None,
+        ),
+        (
+            "14.0 openconnect, plist 14.0",
+            |app| {
+                put(
+                    "Contents/Helpers/openconnect/bin/openconnect",
+                    Macho::Universal14,
+                )(app);
+                set_min_macos("14.0")(app);
+            },
+            None,
+        ),
+        (
+            "one 14.0 slice (mixed), plist 14.0",
+            |app| {
+                put(
+                    "Contents/Helpers/openconnect/bin/openconnect",
+                    Macho::Mixed13And14,
+                )(app);
+                set_min_macos("14.0")(app);
+            },
+            None,
+        ),
+        (
+            "14.0 openconnect, plist 13.0 (too low)",
+            |app| {
+                put(
+                    "Contents/Helpers/openconnect/bin/openconnect",
+                    Macho::Universal14,
+                )(app);
+            },
+            Some("LSMinimumSystemVersion is not the string 14.0"),
+        ),
+        (
+            "14.0 openconnect, plist 15.0 (too high)",
+            |app| {
+                put(
+                    "Contents/Helpers/openconnect/bin/openconnect",
+                    Macho::Universal14,
+                )(app);
+                set_min_macos("15.0")(app);
+            },
+            Some("LSMinimumSystemVersion is not the string 14.0"),
+        ),
+        (
+            "13.0 tree, plist 14.0 (too high)",
+            |app| set_min_macos("14.0")(app),
+            Some("LSMinimumSystemVersion is not the string 13.0"),
+        ),
+    ];
+    for (name, edit, want) in rows {
+        let dir = tempfile::tempdir().unwrap();
+        let out = check(&bundle(dir.path(), edit, true));
+        let err = String::from_utf8_lossy(&out.stderr).into_owned();
+        match want {
+            None => assert_eq!(out.status.code(), Some(0), "{name}: {err}"),
+            Some(m) => {
+                assert_eq!(out.status.code(), Some(1), "{name}: {err}");
+                assert!(err.contains(m), "{name}: {err}");
+            }
+        }
+    }
+}
+
+/// Task 034 AC 1, G4: with `RELEASE_ARCH` set every Mach-O, the bundled openconnect included,
+/// has exactly that arch; unset keeps the universal rule; a value outside the list exits 2.
+#[test]
+fn release_arch_rules() {
+    type Edit = Box<dyn FnOnce(&Path)>;
+    let rows: Vec<(&str, Option<&str>, Edit, Option<i32>, &str)> = vec![
+        (
+            "arm64 app, RELEASE_ARCH=arm64",
+            Some("arm64"),
+            Box::new(thin_all("arm64")),
+            Some(0),
+            "",
+        ),
+        (
+            "x86_64 app, RELEASE_ARCH=x86_64",
+            Some("x86_64"),
+            Box::new(thin_all("x86_64")),
+            Some(0),
+            "",
+        ),
+        (
+            "universal agent in an arm64 app",
+            Some("arm64"),
+            Box::new(|app: &Path| {
+                thin_all("arm64")(app);
+                put("Contents/MacOS/agent", Macho::Universal13)(app);
+            }),
+            Some(1),
+            "Contents/MacOS/agent: archs are 'x86_64 arm64', not arm64",
+        ),
+        (
+            "x86_64 openconnect in an arm64 app",
+            Some("arm64"),
+            Box::new(|app: &Path| {
+                thin_all("arm64")(app);
+                put(
+                    "Contents/Helpers/openconnect/bin/openconnect",
+                    Macho::X86Only,
+                )(app);
+            }),
+            Some(1),
+            "Contents/Helpers/openconnect/bin/openconnect: archs are 'x86_64', not arm64",
+        ),
+        (
+            "arm64 app, RELEASE_ARCH=x86_64",
+            Some("x86_64"),
+            Box::new(thin_all("arm64")),
+            Some(1),
+            "Contents/MacOS/helper: archs are 'arm64', not x86_64",
+        ),
+        (
+            "arm64 app, RELEASE_ARCH unset (universal rule)",
+            None,
+            Box::new(thin_all("arm64")),
+            Some(1),
+            "Contents/MacOS/agent: archs are 'arm64', not x86_64 arm64",
+        ),
+        (
+            "universal app, RELEASE_ARCH empty (universal rule)",
+            Some(""),
+            Box::new(|_: &Path| {}),
+            Some(0),
+            "",
+        ),
+    ];
+    for (name, arch, edit, code, message) in rows {
+        let dir = tempfile::tempdir().unwrap();
+        let app = bundle(dir.path(), edit, true);
+        let env: Vec<(&str, &str)> = arch.map(|a| vec![("RELEASE_ARCH", a)]).unwrap_or_default();
+        let out = check_env(&app, &env);
+        let err = String::from_utf8_lossy(&out.stderr).into_owned();
+        assert_eq!(out.status.code(), code, "{name}: {err}");
+        assert!(err.contains(message), "{name}: {err}");
+    }
+    // Values outside the closed list; `ocui-test-arch` is a construct defined here.
+    let dir = tempfile::tempdir().unwrap();
+    let app = bundle(dir.path(), thin_all("arm64"), true);
+    for bad in [
+        "aarch64",
+        "ARM64",
+        "x86-64",
+        "arm64 ",
+        "universal",
+        "ocui-test-arch",
+    ] {
+        let out = check_env(&app, &[("RELEASE_ARCH", bad)]);
+        assert_eq!(out.status.code(), Some(2), "{bad}");
+        assert_eq!(
+            String::from_utf8_lossy(&out.stderr),
+            format!("release_archs: RELEASE_ARCH={bad} is not arm64 or x86_64\n"),
+        );
+        assert!(out.stdout.is_empty(), "{bad}");
     }
 }

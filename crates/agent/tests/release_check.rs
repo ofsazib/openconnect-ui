@@ -23,7 +23,7 @@ mod packaging;
 
 use packaging::{
     ID, Macho, RELEASE_CODE_FILES, Stubs, VERSION, add_release_extras, bundle, display, hdiutil,
-    macho, mount, parallel, put, repo, sh, spaced_dir, verifies,
+    macho, mount, parallel, put, repo, set_min_macos, sh, spaced_dir, verifies,
 };
 
 /// make's own state variables: a child make started with them inherits the parent's flags.
@@ -1861,8 +1861,8 @@ fn add_lib(app: &Path, name: &str, src: &str) {
     fs::write(&p, t).unwrap();
 }
 
-/// T82 (task 031, §9b, D12): check-release item 15, one row per shape; the warnings (archs,
-/// minos) leave the exit at 0.
+/// T82 (task 031, §9b, D12): check-release item 15, one row per shape; the arch warning leaves
+/// the exit at 0. Task 034 AC 8: a bundled minos above `LSMinimumSystemVersion` fails.
 #[test]
 #[allow(clippy::too_many_lines, reason = "one row per shape")]
 fn check_release_item_15() {
@@ -2119,29 +2119,17 @@ fn check_release_item_15() {
             text(&out.stderr)
         );
     }
-    // Warnings only: archs differ from the Agent's; a minos above 13.0.
-    let warns: Vec<(&str, Edit, &str)> = vec![
-        (
-            "arm64-only openconnect",
-            |app| {
-                put(
-                    "Contents/Helpers/openconnect/bin/openconnect",
-                    Macho::Arm64Only,
-                )(app);
-            },
-            "check-release: warning: bundled openconnect is arm64; the app is arm64 x86_64",
-        ),
-        (
-            "minos 14.0",
-            |app| {
-                put(
-                    "Contents/Helpers/openconnect/bin/openconnect",
-                    Macho::Universal14,
-                )(app);
-            },
-            "check-release: warning: bin/openconnect needs macOS 14.0; the app says 13.0",
-        ),
-    ];
+    // Warning only: archs differ from the Agent's (a universal bundle).
+    let warns: Vec<(&str, Edit, &str)> = vec![(
+        "arm64-only openconnect",
+        |app| {
+            put(
+                "Contents/Helpers/openconnect/bin/openconnect",
+                Macho::Arm64Only,
+            )(app);
+        },
+        "check-release: warning: bundled openconnect is arm64; the app is arm64 x86_64",
+    )];
     for (name, before, warning) in warns {
         let dir = spaced_dir();
         let app = signed_fixture(dir.path(), before);
@@ -2153,5 +2141,383 @@ fn check_release_item_15() {
             text(&out.stderr)
         );
         assert_eq!(text(&out.stdout), "check-release: ok\n");
+    }
+}
+
+/// Task 034 AC 8, both sides: a 14.0 openconnect in an app whose plist says 13.0 fails item 15
+/// (it was a warning before task 034); with the plist at 14.0 the whole `--app` check passes.
+#[test]
+fn check_release_bundled_minos_against_the_plist() {
+    let dir = spaced_dir();
+    let app = signed_fixture(dir.path(), |app| {
+        put(
+            "Contents/Helpers/openconnect/bin/openconnect",
+            Macho::Universal14,
+        )(app);
+    });
+    let out = check_app_form("adhoc", &app, None, &[]);
+    assert_eq!(out.status.code(), Some(1), "{}", text(&out.stderr));
+    assert!(
+        text(&out.stderr).contains(
+            "check-release: 15 bundled openconnect: bin/openconnect needs macOS 14.0; the app says 13.0"
+        ),
+        "{}",
+        text(&out.stderr)
+    );
+    assert_eq!(text(&out.stdout), "");
+    let dir = spaced_dir();
+    let app = signed_fixture(dir.path(), |app| {
+        put(
+            "Contents/Helpers/openconnect/bin/openconnect",
+            Macho::Universal14,
+        )(app);
+        set_min_macos("14.0")(app);
+    });
+    let out = check_app_form("adhoc", &app, None, &[]);
+    ok(&out, "14.0 / 14.0");
+    assert!(
+        !text(&out.stderr).contains("needs macOS"),
+        "{}",
+        text(&out.stderr)
+    );
+}
+
+/// `bash -c '. packaging/lib.sh; required_min_macos <app>'` with `PATH` = `path_prefix` + the
+/// system's.
+fn required_min_macos(app: &Path, path_prefix: Option<&Path>) -> Output {
+    let path = match path_prefix {
+        Some(p) => format!("{}:/usr/bin:/bin:/usr/sbin:/sbin", p.display()),
+        None => "/usr/bin:/bin:/usr/sbin:/sbin".to_owned(),
+    };
+    Command::new("/bin/bash")
+        .arg("-c")
+        .arg(r#". "$1/packaging/lib.sh"; required_min_macos "$2""#)
+        .arg("bash")
+        .arg(repo())
+        .arg(app)
+        .env("PATH", path)
+        .output()
+        .unwrap()
+}
+
+/// Task 034 AC 8: lib.sh `required_min_macos`, one row per tree shape.
+#[test]
+fn required_min_macos_rows() {
+    type Edit = fn(&Path);
+    let rows: Vec<(&str, Edit, &str)> = vec![
+        ("a 13.0 tree", |_| {}, "13.0\n"),
+        (
+            "a 12.0 file (never below 13.0)",
+            |app| {
+                put(
+                    "Contents/Helpers/openconnect/lib/old.dylib",
+                    Macho::Universal12,
+                )(app)
+            },
+            "13.0\n",
+        ),
+        (
+            "one 14.0 file among 13.0 files",
+            |app| {
+                put(
+                    "Contents/Helpers/openconnect/lib/new.dylib",
+                    Macho::Universal14,
+                )(app)
+            },
+            "14.0\n",
+        ),
+        (
+            "one 14.0 slice",
+            |app| {
+                put(
+                    "Contents/Helpers/openconnect/bin/openconnect",
+                    Macho::Mixed13And14,
+                )(app);
+            },
+            "14.0\n",
+        ),
+        (
+            "no bundled openconnect",
+            |app| fs::remove_dir_all(app.join("Contents/Helpers/openconnect")).unwrap(),
+            "13.0\n",
+        ),
+    ];
+    for (name, edit, want) in rows {
+        let dir = spaced_dir();
+        let app = bundle(dir.path(), edit, false);
+        let out = required_min_macos(&app, None);
+        ok(&out, name);
+        assert_eq!(text(&out.stdout), want, "{name}");
+    }
+    // A minos vtool prints in another form (a stub vtool defined here): refused, exit 1.
+    let dir = spaced_dir();
+    let app = bundle(dir.path(), |_| {}, false);
+    let stubs = tempfile::tempdir().unwrap();
+    let vtool = stubs.path().join("vtool");
+    fs::write(&vtool, "#!/bin/sh\necho '    minos 14'\n").unwrap();
+    fs::set_permissions(&vtool, fs::Permissions::from_mode(0o755)).unwrap();
+    let out = required_min_macos(&app, Some(stubs.path()));
+    assert_eq!(out.status.code(), Some(1), "{}", text(&out.stderr));
+    assert!(
+        text(&out.stderr).contains("required_min_macos: ")
+            && text(&out.stderr).contains(" has minos '14'"),
+        "{}",
+        text(&out.stderr)
+    );
+    assert_eq!(text(&out.stdout), "");
+}
+
+/// A signed fixture app thinned to `arch` (task 034: one app per architecture), `edit`ed before
+/// the signature, renamed to `OpenConnect UI.app` (the name the cask installs) inside `dir`.
+fn arch_app(dir: &Path, arch: &'static str, edit: impl FnOnce(&Path)) -> PathBuf {
+    let app = bundle(
+        dir,
+        |app| {
+            packaging::thin_all(arch)(app);
+            edit(app);
+        },
+        true,
+    );
+    let named = dir.join("OpenConnect UI.app");
+    fs::rename(&app, &named).unwrap();
+    named
+}
+
+fn release_zip(app: &Path, out: &Path, arch: Option<&str>) -> Output {
+    let mut cmd = Command::new("/bin/bash");
+    cmd.arg(repo().join("packaging/release-zip.sh"))
+        .arg(app)
+        .arg(out)
+        .env_remove("RELEASE_ARCH");
+    if let Some(a) = arch {
+        cmd.env("RELEASE_ARCH", a);
+    }
+    cmd.output().unwrap()
+}
+
+fn check_zip(zip: &Path, arch: &str, version: &str) -> Output {
+    Command::new("/bin/bash")
+        .arg(repo().join("packaging/check-zip.sh"))
+        .arg(zip)
+        .args([arch, version])
+        .output()
+        .unwrap()
+}
+
+/// Zips `src` with `ditto -c -k` (`--keepParent` when `keep_parent`) to `zip`.
+fn ditto_zip(src: &Path, zip: &Path, keep_parent: bool) {
+    let mut args = vec!["-c", "-k"];
+    if keep_parent {
+        args.push("--keepParent");
+    }
+    args.extend([src.to_str().unwrap(), zip.to_str().unwrap()]);
+    sh("ditto", &args);
+}
+
+/// Task 034 AC 1: `release-zip.sh` packs each architecture's app; its `.sha256` is the zip's
+/// `shasum -a 256` line; `check-zip.sh` passes on it.
+#[test]
+fn check_zip_accepts_each_arch() {
+    for arch in ["arm64", "x86_64"] {
+        let dir = spaced_dir();
+        let app = arch_app(dir.path(), arch, |_| {});
+        let out_dir = dir.path().join("dist");
+        let out = release_zip(&app, &out_dir, Some(arch));
+        ok(&out, arch);
+        let name = format!("OpenConnect-UI-{VERSION}-{arch}.zip");
+        let zip = out_dir.join(&name);
+        assert_eq!(
+            text(&out.stdout),
+            format!("release-zip: {}\n", zip.display()),
+            "{arch}"
+        );
+        let sum = Command::new("shasum")
+            .args(["-a", "256", &name])
+            .current_dir(&out_dir)
+            .output()
+            .unwrap();
+        assert_eq!(
+            fs::read_to_string(out_dir.join(format!("{name}.sha256"))).unwrap(),
+            text(&sum.stdout),
+            "{arch}"
+        );
+        let out = check_zip(&zip, arch, VERSION);
+        ok(&out, arch);
+        assert_eq!(text(&out.stdout), "check-zip: ok\n");
+        // A second run replaces both files.
+        ok(&release_zip(&app, &out_dir, Some(arch)), arch);
+        assert_eq!(entries(&out_dir).len(), 2, "{arch}");
+    }
+}
+
+/// Task 034 AC 1, G4: `release-zip.sh` refuses each shape before writing anything.
+#[test]
+fn release_zip_refusals() {
+    let dir = spaced_dir();
+    let app = arch_app(dir.path(), "arm64", |_| {});
+    let out_dir = dir.path().join("dist");
+    let rows: Vec<(Option<&str>, i32, &str)> = vec![
+        (None, 2, "release-zip: RELEASE_ARCH= is not arm64 or x86_64"),
+        (
+            Some(""),
+            2,
+            "release-zip: RELEASE_ARCH= is not arm64 or x86_64",
+        ),
+        (
+            Some("aarch64"),
+            2,
+            "release-zip: RELEASE_ARCH=aarch64 is not arm64 or x86_64",
+        ),
+        // A construct defined here.
+        (Some("ocui-test-arch"), 2, "is not arm64 or x86_64"),
+        (
+            Some("x86_64"),
+            1,
+            "release-zip: Contents/MacOS/agent is 'arm64', not x86_64",
+        ),
+    ];
+    for (arch, code, message) in rows {
+        let out = release_zip(&app, &out_dir, arch);
+        assert_eq!(
+            out.status.code(),
+            Some(code),
+            "{arch:?}: {}",
+            text(&out.stderr)
+        );
+        assert!(
+            text(&out.stderr).contains(message),
+            "{arch:?}: {}",
+            text(&out.stderr)
+        );
+        assert!(!out_dir.exists(), "{arch:?}: wrote {}", out_dir.display());
+    }
+    // Wrong app name.
+    let other = dir.path().join("Other.app");
+    fs::rename(&app, &other).unwrap();
+    let out = release_zip(&other, &out_dir, Some("arm64"));
+    assert_eq!(out.status.code(), Some(2));
+    assert!(text(&out.stderr).contains("must be named 'OpenConnect UI.app'"));
+    fs::rename(&other, &app).unwrap();
+    // Changed after signing.
+    fs::write(app.join("Contents/Resources/notes.txt"), "changed\n").unwrap();
+    let out = release_zip(&app, &out_dir, Some("arm64"));
+    assert_eq!(out.status.code(), Some(1));
+    assert!(text(&out.stderr).contains("is not signed or its signature is not valid"));
+    assert!(!out_dir.exists());
+}
+
+/// Task 034 AC 1: `check-zip.sh` fails on each planted shape, naming it.
+#[test]
+#[allow(clippy::too_many_lines, reason = "one row per shape")]
+fn check_zip_refusals() {
+    let zip_name = format!("OpenConnect-UI-{VERSION}-arm64.zip");
+    type Make = Box<dyn FnOnce(&Path) -> PathBuf>;
+    let rows: Vec<(&str, Make, String)> = vec![
+        (
+            "universal agent in an arm64 zip",
+            Box::new(|dir: &Path| {
+                let app = arch_app(dir, "arm64", |app| {
+                    put("Contents/MacOS/agent", Macho::Universal13)(app);
+                });
+                let zip = dir.join(format!("OpenConnect-UI-{VERSION}-arm64.zip"));
+                ditto_zip(&app, &zip, true);
+                zip
+            }),
+            "check-zip: Contents/MacOS/agent: archs are 'x86_64 arm64', not arm64".to_owned(),
+        ),
+        (
+            "x86_64 openconnect in an arm64 zip",
+            Box::new(|dir: &Path| {
+                let app = arch_app(dir, "arm64", |app| {
+                    put("Contents/Helpers/openconnect/bin/openconnect", Macho::X86Only)(app);
+                });
+                let zip = dir.join(format!("OpenConnect-UI-{VERSION}-arm64.zip"));
+                ditto_zip(&app, &zip, true);
+                zip
+            }),
+            "check-zip: Contents/Helpers/openconnect/bin/openconnect: archs are 'x86_64', not arm64"
+                .to_owned(),
+        ),
+        (
+            "a file changed after signing",
+            Box::new(|dir: &Path| {
+                let app = arch_app(dir, "arm64", |_| {});
+                fs::write(app.join("Contents/Resources/notes.txt"), "changed\n").unwrap();
+                let zip = dir.join(format!("OpenConnect-UI-{VERSION}-arm64.zip"));
+                ditto_zip(&app, &zip, true);
+                zip
+            }),
+            "check-zip: codesign --verify --strict --deep failed on the app".to_owned(),
+        ),
+        (
+            "two top-level entries",
+            Box::new(|dir: &Path| {
+                let stage = dir.join("stage");
+                fs::create_dir(&stage).unwrap();
+                let app = arch_app(&stage, "arm64", |_| {});
+                assert!(app.exists());
+                fs::write(stage.join("extra.txt"), "x\n").unwrap();
+                let zip = dir.join(format!("OpenConnect-UI-{VERSION}-arm64.zip"));
+                ditto_zip(&stage, &zip, false);
+                zip
+            }),
+            "check-zip: the zip's top level is not exactly the directory 'OpenConnect UI.app'"
+                .to_owned(),
+        ),
+        (
+            "a zip that is not a zip",
+            Box::new(|dir: &Path| {
+                let zip = dir.join(format!("OpenConnect-UI-{VERSION}-arm64.zip"));
+                fs::write(&zip, "not a zip\n").unwrap();
+                zip
+            }),
+            "check-zip: the zip does not extract".to_owned(),
+        ),
+        (
+            "wrong zip name",
+            Box::new(|dir: &Path| {
+                let app = arch_app(dir, "arm64", |_| {});
+                let zip = dir.join(format!("OpenConnect-UI-{VERSION}-x86_64.zip"));
+                ditto_zip(&app, &zip, true);
+                zip
+            }),
+            format!("check-zip: the zip is not named {zip_name}"),
+        ),
+    ];
+    for (name, make, message) in rows {
+        let dir = spaced_dir();
+        let zip = make(dir.path());
+        let out = check_zip(&zip, "arm64", VERSION);
+        assert_eq!(out.status.code(), Some(1), "{name}: {}", text(&out.stderr));
+        assert!(
+            text(&out.stderr).contains(&message),
+            "{name}: {}",
+            text(&out.stderr)
+        );
+        assert_eq!(text(&out.stdout), "", "{name}");
+    }
+    // Version mismatch: the zip named for 9.9.9 holds a VERSION app.
+    let dir = spaced_dir();
+    let app = arch_app(dir.path(), "arm64", |_| {});
+    let zip = dir.path().join("OpenConnect-UI-9.9.9-arm64.zip");
+    ditto_zip(&app, &zip, true);
+    let out = check_zip(&zip, "arm64", "9.9.9");
+    assert_eq!(out.status.code(), Some(1));
+    assert!(
+        text(&out.stderr).contains(&format!(
+            "CFBundleShortVersionString is '{VERSION}', not 9.9.9"
+        )),
+        "{}",
+        text(&out.stderr)
+    );
+    // Usage: an arch outside the list, a wrong argument count.
+    for args in [vec!["aarch64", VERSION], vec!["arm64"]] {
+        let out = Command::new("/bin/bash")
+            .arg(repo().join("packaging/check-zip.sh"))
+            .arg(&zip)
+            .args(&args)
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(2), "{args:?}");
     }
 }
