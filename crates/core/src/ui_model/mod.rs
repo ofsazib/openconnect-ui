@@ -39,6 +39,16 @@
 //! [`Effect::KillSwitchOff`], plus [`Effect::CancelReconnect`] while the Reconnect policy is
 //! `Waiting`, `Offline` or `Attempting`. `HelperDown` resets the kill switch to `Inactive`.
 //!
+//! The popover's status card (task 043, [`View::card`]): `title` by the icon kind
+//! ([`card_title`]); `fields` = Profile, IP and uptime, the three parts of the `Connected` row's
+//! status line, only on that row with a listed Profile; `marked` = the active Profile (`Up`
+//! while `Connected`, `Busy` while `Connecting`, `AwaitingOtp` or `Disconnecting`), else the
+//! Reconnect policy's Profile while `Waiting`, `Offline` or `Attempting` (`Busy`). The switch,
+//! first matching row: a checked Profile item (on, that item); the `Disconnect` item (on); the
+//! reconnecting Profile's `Cancel reconnect` item (on); `Cancel sign-in` (on); the listed
+//! Default Profile's item (off); otherwise off with no target and disabled. Its `enabled` is
+//! its item's, and a flip is that item's click.
+//!
 //! A Profile is active only when its id equals the Tunnel state's id (`Connecting`,
 //! `AwaitingOtp`, `Connected`; for `Disconnecting`, which carries no id, the last active id); never by name.
 //!
@@ -174,6 +184,8 @@ pub mod text;
 pub mod view;
 
 #[cfg(test)]
+mod card_tests;
+#[cfg(test)]
 mod cli_tests;
 #[cfg(test)]
 mod default_tests;
@@ -201,7 +213,9 @@ pub use cli::{CliConnect, CliDisconnect};
 pub use text::{
     HELPER_DOWN_TEXT, INSTALL_HELPER_TEXT, Notice, anchor, reason_text, save_note_text, uptime_text,
 };
-pub use view::{AnimFrame, IconKind, ItemSpec, View};
+pub use view::{
+    AnimFrame, Card, CardField, Dot, EmptyKind, IconKind, ItemSpec, Switch, View, card_title,
+};
 
 use crate::credentials::CredentialError;
 use crate::helper_setup::{
@@ -424,7 +438,7 @@ pub enum Effect {
     AskQuit,
     /// Open the Settings window, or focus it when it is open (task 011).
     OpenSettings,
-    /// Open the tray menu, as a click on the menu-bar item does (task 037: a second launch's
+    /// Open the popover, as a click on the menu-bar item does (task 037: a second launch's
     /// `Activate { Menu }`).
     ShowMenu,
     /// Leave with this exit status.
@@ -1423,16 +1437,11 @@ impl UiModel {
                     |n| format!("Connecting to {n}…"),
                 ),
             ),
-            TunnelState::Connected { profile_id, ip, .. } => {
-                let status = match self.name(*profile_id) {
-                    None => "Connected (unknown Profile)".to_owned(),
-                    Some(n) => {
-                        let up = self.anchor.map_or(Duration::ZERO, |(_, _, at)| {
-                            now.saturating_duration_since(at)
-                        });
-                        format!("{n} · {ip} · {}", uptime_text(up))
-                    }
-                };
+            TunnelState::Connected { .. } => {
+                let status = self.connected_fields(now).map_or_else(
+                    || "Connected (unknown Profile)".to_owned(),
+                    |fields| join_fields(&fields),
+                );
                 (IconKind::Connected, status)
             }
             TunnelState::AwaitingOtp { profile_id } => (
@@ -1466,6 +1475,100 @@ impl UiModel {
                     (IconKind::Disconnected, "Disconnected".to_owned())
                 }
             }
+        }
+    }
+
+    /// The three parts of the `Connected` status line (`<name> · <ip> · up 1h 23m`) while the
+    /// link is `Up(Connected)` of a listed Profile; `None` otherwise (task 043: the card's
+    /// fields, built by the same code as the status line).
+    fn connected_fields(&self, now: Instant) -> Option<Vec<(CardField, String)>> {
+        let Link::Up(TunnelState::Connected { profile_id, ip, .. }) = &self.link else {
+            return None;
+        };
+        let name = self.name(*profile_id)?;
+        let up = self.anchor.map_or(Duration::ZERO, |(_, _, at)| {
+            now.saturating_duration_since(at)
+        });
+        Some(vec![
+            (CardField::Profile, name.to_owned()),
+            (CardField::Ip, ip.to_string()),
+            (CardField::Uptime, uptime_text(up)),
+        ])
+    }
+
+    /// The popover's status card over the finished `items` (task 043): the title of `icon`,
+    /// the connected fields, the switch (first matching row of the module's table) and the
+    /// marked Profile.
+    fn card(&self, icon: IconKind, now: Instant, items: &[ItemSpec]) -> Card {
+        let fields = if icon == IconKind::Connected {
+            self.connected_fields(now).unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        let enabled_of = |id: MenuId| {
+            items.iter().find_map(|i| match i {
+                ItemSpec::Item {
+                    id: item_id,
+                    enabled,
+                    checked,
+                    ..
+                } if *item_id == id => Some((*enabled, *checked)),
+                _ => None,
+            })
+        };
+        let checked = items.iter().find_map(|i| match i {
+            ItemSpec::Item {
+                id: id @ MenuId::Profile(_),
+                enabled,
+                checked: true,
+                ..
+            } => Some((*id, *enabled)),
+            _ => None,
+        });
+        let reconnecting = self
+            .reconnecting()
+            .map(|(r, _)| MenuId::Profile(r))
+            .and_then(|id| enabled_of(id).map(|(e, _)| (id, e)));
+        let on = |(target, enabled): (MenuId, bool)| Switch {
+            on: true,
+            enabled,
+            target: Some(target),
+        };
+        let switch = if let Some(hit) = checked {
+            on(hit)
+        } else if let Some((e, _)) = enabled_of(MenuId::Disconnect) {
+            on((MenuId::Disconnect, e))
+        } else if let Some(hit) = reconnecting {
+            on(hit)
+        } else if let Some((e, _)) = enabled_of(MenuId::CancelSignIn) {
+            on((MenuId::CancelSignIn, e))
+        } else if let Some((id, (e, _))) = self
+            .resolved_default()
+            .map(MenuId::Profile)
+            .and_then(|id| enabled_of(id).map(|x| (id, x)))
+        {
+            Switch {
+                on: false,
+                enabled: e,
+                target: Some(id),
+            }
+        } else {
+            Switch {
+                on: false,
+                enabled: false,
+                target: None,
+            }
+        };
+        let marked = match (self.active(), self.state()) {
+            (Some(a), Some(TunnelState::Connected { .. })) if self.busy() => Some((a, Dot::Up)),
+            (Some(a), Some(_)) if self.busy() => Some((a, Dot::Busy)),
+            _ => self.reconnecting().map(|(r, _)| (r, Dot::Busy)),
+        };
+        Card {
+            title: card_title(icon),
+            fields,
+            switch,
+            marked,
         }
     }
 
@@ -1558,6 +1661,11 @@ impl UiModel {
             };
             items.push(ItemSpec::item(MenuId::NoProfiles, label, false, false));
         }
+        let empty = self.profiles.is_empty().then_some(if self.unreadable {
+            EmptyKind::Unreadable
+        } else {
+            EmptyKind::NoProfiles
+        });
         let reconnecting = self.reconnecting();
         let cancel_frozen = self.pending.is_some() || self.quitting.is_some();
         for p in &self.profiles {
@@ -1611,12 +1719,15 @@ impl UiModel {
             .resolved_default()
             .zip(self.hotkey)
             .map(|(d, s)| (MenuId::Profile(d), s));
+        let card = self.card(icon, now, &items);
         View {
             icon,
             frame,
             status,
             items,
             hint,
+            card,
+            empty,
         }
     }
 }
@@ -1628,6 +1739,15 @@ const fn effect_of(e: SetupEffect) -> Effect {
         SetupEffect::Check => Effect::CheckHelper,
         SetupEffect::Nudge => Effect::NudgeLink,
     }
+}
+
+/// The card's fields joined as the `Connected` status line.
+fn join_fields(fields: &[(CardField, String)]) -> String {
+    fields
+        .iter()
+        .map(|(_, v)| v.as_str())
+        .collect::<Vec<_>>()
+        .join(" · ")
 }
 
 /// The give-up row of the status table: the `Error` icon and

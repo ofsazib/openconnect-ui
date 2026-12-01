@@ -47,13 +47,13 @@ when it runs as root (dir `0755`, files `0644`), and to stderr otherwise. Each b
 newest dated files, each capped at 10 MiB.
 
 The app runs once per user: launching it again (double-click, `open -n`) opens the running app's
-menu and exits; `agent --settings` brings its Settings window forward instead (or opens Settings
+menu-bar popover and exits; `agent --settings` brings its Settings window forward instead (or opens Settings
 at start when no Agent runs).
 
 ## Install the Helper from the app (first launch)
 
 The app (`OpenConnect UI.app`, from the Homebrew cask or `make bundle`) installs its own Helper.
-On first launch, while no Helper is installed, the menu reads `Install the Helper to connect` and
+On first launch, while no Helper is installed, the menu-bar popover reads `Install the Helper to connect` and
 offers `Install Helper…`; the Profile items that connect are disabled while no Helper is
 installed, while the installed one's version differs from the app's, and while an install, update
 or removal runs. `Install Helper…` shows the macOS administrator prompt ("OpenConnect UI
@@ -64,7 +64,7 @@ offers it in that dialog) and runs the app's
 the plist with `--allowed-uid <your uid>`) and starts the job. The install copies these files out of
 the app, so it works from a DMG-mounted or translocated app too. A Helper of another version
 shows `Update Helper…` (the same install; a running Tunnel drops). Cancelling the prompt changes
-nothing; a failed install shows `Helper install failed (exit <n>)` in the menu.
+nothing; a failed install shows `Helper install failed (exit <n>)` in the menu-bar popover.
 Settings → `Helper:` shows the status (`Installed, version x`, `Not installed`,
 `Outdated (x, app y)`, `Not responding`, `Checking…`) with `Install…`, `Update…` and `Remove…`;
 `Remove…` runs `Contents/Resources/helper/uninstall.sh` through the same prompt; once the job is
@@ -94,7 +94,7 @@ Commands (each takes `--json`):
 - `ocui status` — the Tunnel state from the Helper (works without the app), the Profile name when the app runs, the IP and the uptime.
 - `ocui list` — the app's Profiles (name, server host, ★ for the Default Profile).
 - `ocui connect [<name>] [--timeout <5..600 s, default 60>]` — a connect through the app, of the named Profile (exact name, case ignored) or the Default Profile; password, code, SSO and server-key prompts appear in the app as usual. On a timeout `ocui` exits and the app's connect goes on.
-- `ocui disconnect` — the menu's Disconnect through the app (cancels a reconnect, deletes the Session cookie); without the app, the Helper's Disconnect.
+- `ocui disconnect` — the popover's Disconnect through the app (cancels a reconnect, deletes the Session cookie); without the app, the Helper's Disconnect.
 
 Exit codes: 0 ok (also `connect` when that Profile is already connected, `disconnect` with nothing to stop); 1 failed, with the reason; 2 usage; 3 the app is not running (`connect`, `list`); 4 the Helper is not running.
 

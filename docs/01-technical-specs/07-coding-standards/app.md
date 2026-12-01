@@ -6,8 +6,9 @@ library or pattern needs an ADR in `docs/01-technical-specs/01-architecture/deci
 
 ## Stack
 
-A native desktop app in one Cargo workspace, macOS first: `tray-icon` + `muda` for the
-menu-bar item and its menus, `egui` for windows (`egui-winit` + `egui-wgpu` on the Agent's
+A native desktop app in one Cargo workspace, macOS first: `tray-icon` for the menu-bar item
+(its `muda` dependency is not used for menus since task 043: a tray click opens the egui
+popover, ADR 0017), `egui` for windows (`egui-winit` + `egui-wgpu` on the Agent's
 own winit loop, ADR 0005; `eframe` owns its loop, so the Agent doesn't use it) (Slint is the
 alternative when the windows need a declarative UI or a designer workflow; a webview UI such as Tauri is a different
 stack and needs its own pack), the `objc2` crates (`objc2-app-kit`, `objc2-foundation`, …) for
@@ -27,23 +28,23 @@ notarytool don't exist in a Linux container.
   rust-toolchain.toml        pinned stable toolchain, with the aarch64-apple-darwin and x86_64-apple-darwin targets
   .cargo/config.toml         MACOSX_DEPLOYMENT_TARGET = 13.0 (forced) for every build
   deny.toml                  licence allow-list, bans, advisory and source policy
-  crates/core/               OS-neutral library: domain types, state machines (incl. the menu, Settings, password prompt and OTP dialog view models, the TOTP auto-answer state and the Helper install model `helper_setup`), config, IPC messages, parsers, the TOTP code generator, the traffic counters, the session history, the global hotkey's shortcut type, toggle rule and debounce, the single-instance claim loop (instance, task 037) and the window theme's appearance and palettes (theme, task 042)
+  crates/core/               OS-neutral library: domain types, state machines (incl. the menu and its popover model `popover`, task 043, Settings, password prompt and OTP dialog view models, the TOTP auto-answer state and the Helper install model `helper_setup`), config, IPC messages, parsers, the TOTP code generator, the traffic counters, the session history, the global hotkey's shortcut type, toggle rule and debounce, the single-instance claim loop (instance, task 037) and the window theme's appearance and palettes (theme, task 042)
                              (package `ocui-core`, imported as `ocui_core`: a crate named `core` would shadow Rust's own)
-  crates/agent/              the menu-bar binary + lib: main.rs (event loop on the main thread), cli.rs, ui/ (tray, menus, windows; theme.rs: the Settings window's egui theme, toggle and icon font, task 042), assets/ (icons.ttf and its notice, task 042),
+  crates/agent/              the menu-bar binary + lib: main.rs (event loop on the main thread), cli.rs, ui/ (tray, the popover window (popover_view.rs, task 043), windows; theme.rs: the egui theme of the Settings window and the popover, toggle and icon font, task 042), assets/ (icons.ttf and its notice, task 042),
                              instance.rs (start: the lock or the hand-over, task 037), platform/ (the only place with OS-specific code; codesign.rs: control-socket peer audit token and SecCode check, task 036; instance.rs: the agent.lock flock and the not-responding alert, task 037; reopen.rs: the kAEReopenApplication handler, ADR 0016, task 037), runtime/ (tokio tasks, Helper client over link.rs's HelperEndpoint, control.rs: the Agent control socket server, task 036; handover.rs: the second launch's Activate client, task 037),
-                             keys.rs (the toggle shortcut's key tables for winit, muda and global-hotkey; task 024)
+                             keys.rs (the toggle shortcut's key tables for winit and global-hotkey; task 024)
   crates/helper/             the Helper binary + lib: main.rs, cli.rs, server/ (xpc: listener and connections), tunnel/ (the Tunnel actor), platform/ (incl. xpc.rs: libxpc, the Helper's only unsafe, task 030.01; copy_check and copy_install: the openconnect copy, task 031)
   crates/cli/                 the ocui command-line companion (package cli, task 036): args.rs (clap), run.rs, helper.rs (Status and Disconnect over the agent library's HelperEndpoint), app_link.rs (the Agent control-socket client), output.rs
   crates/test-support/       dev-only: capture_logs() for log assertions, the fake-openconnect binary and its FakeDir fixture (package ocui-test-support)
   crates/it/                 test-only, its own workspace (not built by make check): the make it ocserv client (package ocui-it)
   tests/it/                  make it fixtures: ocserv Dockerfile and conf, the fixture user, kill-openconnect.sh
-  packaging/                 bundle.sh, bundle-id.sh, app-meta.sh, check-bundle.sh, sign.sh, notarize.sh, dmg.sh, release.sh, check-release.sh, lib.sh, helper-install.sh, app-helper-install.sh, app-helper-uninstall.sh, vpnc-wrapper.sh, bundle-openconnect.sh, bundled-licences.txt, bundled-imports.txt, bundled-paths.txt, third-party-header.md, entitlements (incl. openconnect.entitlements), icon-1024.png
+  packaging/                 bundle.sh, bundle-id.sh, app-meta.sh, check-bundle.sh, sign.sh, notarize.sh, dmg.sh, release.sh, check-release.sh, lib.sh, helper-install.sh, app-helper-install.sh, app-helper-uninstall.sh, vpnc-wrapper.sh, bundle-openconnect.sh, bundled-licences.txt, bundled-imports.txt, bundled-paths.txt, third-party-header.md, entitlements (incl. openconnect.entitlements), app-icon.sh, logo/ (the C1 app icon and menu-bar artwork, task 043)
   scripts/                   check-tools.sh, check-workers.sh, check-x86.sh, app-test.sh, app-related.mjs, app-security.sh, app-perf.sh, it.sh,
                              tests/ (node --test) (plus the workflow scripts)
   tools.versions             pinned host-tool versions, read by the Makefile and scripts/check-tools.sh
   .config/nextest.toml       nextest profile (JUnit output)
   bacon.toml                 the make dev job
-  clippy.toml                test code may unwrap/expect/panic; doc idents; task 030's security-framework pid and path bans
+  clippy.toml                test code may unwrap/expect/panic; doc idents; task 030's security-framework pid and path bans; task 043's tray-menu fence (the muda `Menu`, `Submenu`, `SubmenuBuilder` and tray-icon `TrayIconAttributes` types and the methods that attach or build a menu; crates/helper/clippy.toml copies it)
   crates/helper/clippy.toml  the root file's keys plus the Unix-socket binding bans (task 030.02)
   .cargo/audit.toml, osv-scanner.toml   the scanners' advisory exceptions (closed lists, each with its reason;
                                         each excepted crate is in deny.toml [bans] deny: in the macOS graph it fails make security)
@@ -73,7 +74,7 @@ another member's binary).
   gated with `#[cfg(target_os = "macos")]` in `platform/` only, with a compile-time stub or error
   for other targets, so `cargo check` on another OS still explains what is missing.
 - **Main thread.** On macOS the event loop runs on the main thread, and AppKit objects, the tray
-  icon and its menus are created and touched only there — the tray icon after the loop has
+  icon and the popover window are created and touched only there — the tray icon after the loop has
   started (with winit, at `StartCause::Init` at the earliest). Code that needs the main thread
   takes `objc2::MainThreadMarker` (or runs through the event-loop proxy), never assumes it.
 - **Never block the UI thread.** I/O, IPC, subprocesses, Keychain prompts and anything that can
@@ -84,7 +85,7 @@ another member's binary).
   from one state value updated by messages; the tray and windows render from it. Transitions are
   tested on the state model, not by driving the UI.
 - **Menu-bar app.** `LSUIElement = true` in Info.plist (no Dock icon) or the accessory
-  activation policy; a single instance (task 037: an exclusive non-blocking flock on agent.lock in the data directory, taken before start-up; a second launch sends Activate to the first over the control socket and exits 0, or shows "OpenConnect UI is already running but not responding" and exits 1 when no Activated comes within 2 s of its first attempt that reaches the first Agent's socket, or within 10 s while the socket stays absent or refuses connections (the first Agent still starting; task 037.01); a LaunchServices reopen of the running app (double-click, open -a) opens its menu through a kAEReopenApplication handler);
+  activation policy; a single instance (task 037: an exclusive non-blocking flock on agent.lock in the data directory, taken before start-up; a second launch sends Activate to the first over the control socket and exits 0, or shows "OpenConnect UI is already running but not responding" and exits 1 when no Activated comes within 2 s of its first attempt that reaches the first Agent's socket, or within 10 s while the socket stays absent or refuses connections (the first Agent still starting; task 037.01); a LaunchServices reopen of the running app (double-click, open -a) opens its popover through a kAEReopenApplication handler);
   "Quit" always present and exits cleanly (stops workers, closes its Helper connection, restores what
   the app changed).
 - **Config and data** in the platform's directories (`~/Library/Application Support/<bundle id>/`,

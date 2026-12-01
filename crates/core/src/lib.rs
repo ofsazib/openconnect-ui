@@ -18,7 +18,8 @@
 //! dates), the global hotkey's shortcut type, toggle rule and debounce ([`hotkey`]), the
 //! Helper install model with its `osascript` argument builder ([`helper_setup`]) and the `ocui` ⇄
 //! Agent control protocol ([`control`], task 036), the single-instance claim ([`instance`],
-//! task 037) and the window theme's appearance and palettes ([`theme`], task 042). It depends on
+//! task 037), the window theme's appearance and palettes ([`theme`], task 042) and the
+//! menu-bar popover's item model, state table and placement ([`popover`], task 043). It depends on
 //! no OS crate and no async runtime, so its tests run on any Unix machine.
 
 #![forbid(unsafe_code)]
@@ -46,6 +47,7 @@ pub mod otp_auto;
 pub mod otp_prompt;
 #[cfg(unix)]
 pub mod password_prompt;
+pub mod popover;
 pub mod profile;
 pub mod reconnect;
 pub mod redact;

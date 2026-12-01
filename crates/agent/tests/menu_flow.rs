@@ -1855,3 +1855,102 @@ fn turn_off_sends_kill_switch_off_off_the_ui_thread() {
     fake.release_replies();
     h.shutdown();
 }
+
+/// The popover of the controller's current view (task 043).
+fn popover(h: &mut Harness) -> ocui_core::popover::PopoverModel {
+    ocui_core::popover::PopoverModel::of(&h.ctl().view(Instant::now()))
+}
+
+/// The row of `popover` with `label`, as the `UiMsg` its click sends.
+fn row_msg(p: &ocui_core::popover::PopoverModel, label: &str) -> UiMsg {
+    let row = p
+        .actions
+        .iter()
+        .chain(p.profiles.iter().map(|r| &r.row))
+        .chain(p.footer.iter())
+        .find(|r| r.label == label)
+        .unwrap_or_else(|| panic!("no row {label}: {p:?}"));
+    assert!(row.enabled, "{label} disabled");
+    UiMsg::Menu(row.id.to_string())
+}
+
+/// Task 043 T17 (AC 6): each popover row sends the click today's menu item sends: the active
+/// Profile's row disconnects, `Turn Off Kill Switch` turns it off, `View logs` opens the log
+/// folder, `Settings…` opens Settings, `Quit` asks the Quit question; the switch's target is
+/// the active Profile's row.
+#[test]
+fn popover_rows_send_their_menu_click() {
+    use agent::ui::controller::WindowWish;
+    use ocui_core::killswitch::KillSwitchStatus;
+    // Connected: the Profile row and the switch disconnect; footer rows.
+    let fake = FakeHelper::start(Some(connected(P1, "10.0.0.1")));
+    let p = work();
+    let log_dir = ocui_core::logging::agent_log_dir(Path::new("/Users/x"));
+    let mut h = harness(
+        fake.path(),
+        vec![p.clone()],
+        Arc::new(TestStore::with_password(&p, PW)),
+        Some(log_dir.clone()),
+    );
+    h.desktop
+        .answers
+        .lock()
+        .unwrap()
+        .extend([QuitChoice::Cancel]);
+    h.pump_state();
+    let m = popover(&mut h);
+    assert_eq!(
+        m.switch.target.map(|t| t.to_string()),
+        Some(pid(P1)),
+        "the switch clicks the active Profile's row"
+    );
+    assert_eq!(h.handle(row_msg(&m, "View logs")), Control::Continue);
+    assert_eq!(*h.desktop.opened.lock().unwrap(), [log_dir]);
+    assert_eq!(h.handle(row_msg(&m, "Settings…")), Control::Continue);
+    assert_eq!(h.ctl().take_window_wish(), WindowWish::Show);
+    assert_eq!(h.handle(row_msg(&m, "Quit")), Control::Continue);
+    assert_eq!(*h.desktop.asked.lock().unwrap(), 1);
+    assert_eq!(h.handle(row_msg(&m, "Disconnect Work")), Control::Continue);
+    fake.wait_for("Disconnect", 1);
+    h.shutdown();
+
+    // Idle with the kill switch on: `Turn Off Kill Switch`.
+    let fake = FakeHelper::start(Some(TunnelState::Idle {}));
+    let mut h = harness(
+        fake.path(),
+        vec![p.clone()],
+        Arc::new(TestStore::with_password(&p, PW)),
+        None,
+    );
+    h.pump_state();
+    fake.wait_subscribers(1);
+    fake.publish(&Reply::KillSwitchChanged {
+        kill_switch: KillSwitchStatus::Active,
+    });
+    h.pump_until(|m| matches!(m, UiMsg::KillSwitch(_)));
+    let m = popover(&mut h);
+    assert_eq!(m.status, "Kill switch on — internet blocked");
+    assert_eq!(
+        h.handle(row_msg(&m, "Turn Off Kill Switch")),
+        Control::Continue
+    );
+    fake.wait_for("KillSwitchOff", 1);
+    // The Profile row connects.
+    let m = popover(&mut h);
+    assert_eq!(h.handle(row_msg(&m, "Work")), Control::Continue);
+    fake.wait_for("Connect", 1);
+    h.shutdown();
+}
+
+/// Task 043 T18 (§8 no Profiles): the empty state's `Add Profile…` row opens Settings.
+#[test]
+fn add_profile_row_opens_settings() {
+    use agent::ui::controller::WindowWish;
+    let fake = FakeHelper::start(Some(TunnelState::Idle {}));
+    let mut h = harness(fake.path(), vec![], Arc::new(TestStore::default()), None);
+    h.pump_state();
+    let m = popover(&mut h);
+    assert_eq!(h.handle(row_msg(&m, "Add Profile…")), Control::Continue);
+    assert_eq!(h.ctl().take_window_wish(), WindowWish::Show);
+    h.shutdown();
+}

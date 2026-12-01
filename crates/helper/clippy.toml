@@ -20,7 +20,13 @@ doc-valid-idents = ["OpenConnect", "CoreWLAN", "CoreLocation", ".."]
 # (make check, make bundle) on the release build of both architectures (Known limit 11). The four
 # `security-framework` entries are
 # the root file's; the Helper no longer links that crate, so they carry `allow-invalid = true`.
+# The task 043 tray-menu entries are the root file's too, with `allow-invalid = true` (the Helper
+# does not link tray-icon).
 disallowed-types = [
+    { path = "tray_icon::TrayIconAttributes", reason = "task 043: the tray item has no menu; a click opens the egui popover (ADR 0017)", allow-invalid = true },
+    { path = "tray_icon::menu::Menu", reason = "task 043: the tray item has no menu; a click opens the egui popover (ADR 0017)", allow-invalid = true },
+    { path = "tray_icon::menu::Submenu", reason = "task 043: the tray item has no menu; a click opens the egui popover (ADR 0017)", allow-invalid = true },
+    { path = "tray_icon::menu::SubmenuBuilder", reason = "task 043: the tray item has no menu; a click opens the egui popover (ADR 0017)", allow-invalid = true },
     { path = "std::os::unix::net::UnixListener", reason = "task 030.02: the Helper serves only its XPC Mach service" },
     { path = "tokio::net::UnixListener", reason = "task 030.02: the Helper serves only its XPC Mach service" },
     { path = "std::os::unix::net::UnixDatagram", reason = "task 030.02: the Helper serves only its XPC Mach service" },
@@ -43,4 +49,19 @@ disallowed-methods = [
     { path = "tokio::net::UnixSocket::bind", reason = "task 030.02: the Helper serves only its XPC Mach service" },
     { path = "nix::sys::socket::bind", reason = "task 030.02: the Helper serves only its XPC Mach service" },
     { path = "nix::sys::socket::listen", reason = "task 030.02: the Helper serves only its XPC Mach service" },
+    { path = "tray_icon::TrayIcon::new", reason = "task 043: the tray item has no menu; a click opens the egui popover (ADR 0017)", allow-invalid = true },
+    { path = "tray_icon::TrayIcon::set_menu", reason = "task 043: the tray item has no menu; a click opens the egui popover (ADR 0017)", allow-invalid = true },
+    { path = "tray_icon::TrayIcon::show_menu", reason = "task 043: the tray item has no menu; a click opens the egui popover (ADR 0017)", allow-invalid = true },
+    { path = "tray_icon::TrayIcon::with_id", reason = "task 043: the tray item has no menu; a click opens the egui popover (ADR 0017)", allow-invalid = true },
+    { path = "tray_icon::TrayIconBuilder::with_menu", reason = "task 043: the tray item has no menu; a click opens the egui popover (ADR 0017)", allow-invalid = true },
+    { path = "tray_icon::menu::ContextMenu::show_context_menu_for_nsview", reason = "task 043: the tray item has no menu; a click opens the egui popover (ADR 0017)", allow-invalid = true },
+    { path = "tray_icon::menu::Menu::new", reason = "task 043: the tray item has no menu; a click opens the egui popover (ADR 0017)", allow-invalid = true },
+    { path = "tray_icon::menu::Menu::with_id", reason = "task 043: the tray item has no menu; a click opens the egui popover (ADR 0017)", allow-invalid = true },
+    { path = "tray_icon::menu::Menu::with_id_and_items", reason = "task 043: the tray item has no menu; a click opens the egui popover (ADR 0017)", allow-invalid = true },
+    { path = "tray_icon::menu::Menu::with_items", reason = "task 043: the tray item has no menu; a click opens the egui popover (ADR 0017)", allow-invalid = true },
+    { path = "tray_icon::menu::Submenu::new", reason = "task 043: the tray item has no menu; a click opens the egui popover (ADR 0017)", allow-invalid = true },
+    { path = "tray_icon::menu::Submenu::with_id", reason = "task 043: the tray item has no menu; a click opens the egui popover (ADR 0017)", allow-invalid = true },
+    { path = "tray_icon::menu::Submenu::with_id_and_items", reason = "task 043: the tray item has no menu; a click opens the egui popover (ADR 0017)", allow-invalid = true },
+    { path = "tray_icon::menu::Submenu::with_items", reason = "task 043: the tray item has no menu; a click opens the egui popover (ADR 0017)", allow-invalid = true },
+    { path = "tray_icon::menu::SubmenuBuilder::build", reason = "task 043: the tray item has no menu; a click opens the egui popover (ADR 0017)", allow-invalid = true },
 ]

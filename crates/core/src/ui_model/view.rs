@@ -1,20 +1,23 @@
-//! What the tray renders: the icon kind and frame, and the menu items in order.
+//! What the tray renders: the icon kind and frame, the menu items in order, and the popover's
+//! status card (task 043).
 
 use super::MenuId;
 use crate::hotkey::Shortcut;
+use crate::profile::ProfileId;
 
 /// The menu-bar icon (closed list, FR-MENU-001).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum IconKind {
-    /// An outline ring.
+    /// The C1 glyph: open ring with a hollow centre.
     Disconnected,
-    /// An outline ring alternating with a dot ring every 500 ms.
+    /// Dashed ring and a centre dot; the dashes step every 500 ms.
     Connecting,
-    /// A filled ring.
+    /// Solid ring, tether and dots.
     Connected,
-    /// A dashed ring: the Reconnect policy is waiting or attempting (task 010).
+    /// The connected glyph with a dashed ring: the Reconnect policy is waiting or attempting
+    /// (task 010).
     Reconnecting,
-    /// A ring with a slash.
+    /// The disconnected glyph with a slash.
     Error,
 }
 
@@ -73,6 +76,80 @@ pub struct View {
     /// The item that shows the toggle shortcut as its key-equivalent hint, and the shortcut
     /// (task 024; display only).
     pub hint: Option<(MenuId, Shortcut)>,
+    /// The popover's status card (task 043).
+    pub card: Card,
+    /// Why the Profile list is empty: `Some` exactly when the `NoProfiles` item is in `items`
+    /// (task 043).
+    pub empty: Option<EmptyKind>,
+}
+
+/// Why the Profile list is empty (closed list, task 043).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EmptyKind {
+    /// No Profile is stored: the popover offers `Add Profile…`.
+    NoProfiles,
+    /// The Profiles could not be read.
+    Unreadable,
+}
+
+/// One labelled value of the status card (closed list, task 043).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CardField {
+    /// The connected Profile's name.
+    Profile,
+    /// The assigned IP.
+    Ip,
+    /// The uptime text (`up 1h 23m`).
+    Uptime,
+}
+
+/// The status dot of a Profile row (closed list, task 043).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Dot {
+    /// Not connecting, connected or reconnecting.
+    Off,
+    /// Connecting, waiting for a code, disconnecting or reconnecting.
+    Busy,
+    /// Connected.
+    Up,
+}
+
+/// The card's connect/disconnect switch (task 043): a second way to click the item `target`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Switch {
+    /// Whether it shows on (a Tunnel, a reconnect or a sign-in runs).
+    pub on: bool,
+    /// Whether it can be flipped: the `enabled` of `target`'s item, `false` without a target.
+    pub enabled: bool,
+    /// The item a flip clicks.
+    pub target: Option<MenuId>,
+}
+
+/// The popover's status card (task 043). `fields` holds the Profile name and the assigned IP:
+/// a `Card` is rendered, never logged.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Card {
+    /// The Connection state's word, one per [`IconKind`] ([`card_title`]).
+    pub title: &'static str,
+    /// `[Profile, Ip, Uptime]` while connected to a listed Profile (joined with ` · ` they are
+    /// the status line); empty otherwise.
+    pub fields: Vec<(CardField, String)>,
+    /// The connect/disconnect switch.
+    pub switch: Switch,
+    /// The Profile whose row shows a dot other than [`Dot::Off`], with that dot.
+    pub marked: Option<(ProfileId, Dot)>,
+}
+
+/// The card's title for `icon` (closed table, task 043).
+#[must_use]
+pub const fn card_title(icon: IconKind) -> &'static str {
+    match icon {
+        IconKind::Disconnected => "Disconnected",
+        IconKind::Connecting => "Connecting",
+        IconKind::Connected => "Connected",
+        IconKind::Reconnecting => "Reconnecting",
+        IconKind::Error => "Error",
+    }
 }
 
 impl View {
@@ -90,8 +167,9 @@ impl View {
         })
     }
 
-    /// Everything but the status and traffic texts (task 027), for telling a label-only change
-    /// from a structural one; a change of [`View::hint`] is structural (task 024).
+    /// Everything but the status and traffic texts (task 027) and the card (task 043), for
+    /// telling a label-only change from a structural one; a change of [`View::hint`] is
+    /// structural (task 024).
     #[must_use]
     pub fn same_structure(&self, other: &Self) -> bool {
         self.hint == other.hint
