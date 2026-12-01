@@ -14,6 +14,7 @@ task: 037 · branch: task/037-single-instance-agent-that-hands-a-second-launch-t
 | 2026-12-01 09:33 | 2    | task-reviewer (Opus, plan)              | plan review: FAIL                                   | 2m 36s   | 037-log-rev-r1-plan.md  |         | F1 reopen Apple event; F2 socket not bound in 2 s / clients full; F3 no-tray process test; F4–F5 wording applied |
 | 2026-12-01 09:36 | 2    | task-implementer (Opus, build, resumed) | plan                                                | pending  | 037-log-plan.md         | 971b7e0 | plan fix F1–F3 + note 1; ADR 0016 proposed (platform/reopen.rs unsafe)                                           |
 | 2026-12-01 09:39 | 2    | task-reviewer (Opus, plan, resumed)     | plan review: PASS (with edits)                      | 1m 49s   | 037-log-rev-r1-plan2.md |         | F1–F5 fixed; F6–F8 wording applied (ADR 0016 format, T-F1c → QA + KL11, DF3/DF15/DF16 applied to task doc)       |
+| 2026-12-01 09:39 | 2    | orchestrator                            | pre-review: continue                                |          |                         |         | warning: stale branch (75 commits behind origin/dev; 030.02 paths); implementer resumed to build                 |
 
 ## Decisions
 
