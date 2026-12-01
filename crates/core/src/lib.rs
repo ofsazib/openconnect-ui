@@ -19,7 +19,8 @@
 //! Helper install model with its `osascript` argument builder ([`helper_setup`]) and the `ocui` ⇄
 //! Agent control protocol ([`control`], task 036), the single-instance claim ([`instance`],
 //! task 037), the window theme's appearance and palettes ([`theme`], task 042) and the
-//! menu-bar popover's item model, state table and placement ([`popover`], task 043). It depends on
+//! menu-bar popover's item model, state table and placement ([`popover`], task 043) and the
+//! menu-bar item's autosave name and one-shot place check ([`status_item`], task 043.02). It depends on
 //! no OS crate and no async runtime, so its tests run on any Unix machine.
 
 #![forbid(unsafe_code)]
@@ -54,6 +55,7 @@ pub mod redact;
 pub mod settings;
 #[cfg(unix)]
 pub mod settings_model;
+pub mod status_item;
 pub mod theme;
 pub mod totp;
 pub mod traffic;

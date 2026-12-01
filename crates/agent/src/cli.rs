@@ -54,6 +54,12 @@ pub struct Cli {
     #[arg(long, hide = true, conflicts_with_all = ["ping_helper", "perf_quit_after_secs"])]
     pub self_test_popover: bool,
 
+    /// Test-only (task 043.02): once the menu-bar item exists, print `tray-ready`; at its one
+    /// place check (500 ms after it is made) print `tray-place on-bar=<yes|no|unknown>` (its rect
+    /// in a menu-bar band, outside every band, no rect), then quit through the menu-event path.
+    #[arg(long, hide = true, conflicts_with_all = ["ping_helper", "perf_quit_after_secs", "self_test_quit", "self_test_popover"])]
+    pub self_test_tray_place: bool,
+
     /// Test-only, `test-connector` builds only (task 043.01): the menu-bar item's build returns
     /// an error, so the Agent logs `tray_failed` and exits 1. Absent from `make build` and
     /// `make bundle` builds.
@@ -238,6 +244,33 @@ mod tests {
                 clap::error::ErrorKind::ArgumentConflict,
                 "{other}"
             );
+        }
+    }
+
+    /// Task 043.02 D6: `--self-test-tray-place` parses (off by default) and conflicts with
+    /// `--ping-helper`, `--perf-quit-after-secs`, `--self-test-quit` and `--self-test-popover`.
+    #[test]
+    fn self_test_tray_place_values() {
+        assert!(!Cli::try_parse_from(["agent"]).unwrap().self_test_tray_place);
+        assert!(
+            Cli::try_parse_from(["agent", "--self-test-tray-place"])
+                .unwrap()
+                .self_test_tray_place
+        );
+        for other in [
+            &["--ping-helper"][..],
+            &["--perf-quit-after-secs", "5"],
+            &["--self-test-quit"],
+            &["--self-test-popover"],
+        ] {
+            let args = [&["agent", "--self-test-tray-place"][..], other].concat();
+            let err = Cli::try_parse_from(&args).unwrap_err();
+            assert_eq!(
+                err.kind(),
+                clap::error::ErrorKind::ArgumentConflict,
+                "{args:?}"
+            );
+            assert_eq!(err.exit_code(), 2);
         }
     }
 

@@ -62,6 +62,14 @@ pub fn primary_visible_area() -> Option<Rect> {
     })
 }
 
+/// The menu-bar item's autosave name as `AppKit` holds it (`NSStatusItem.autosaveName`, task
+/// 043.02 AC 1); `None` off the main thread or when `tray-icon` has no status item.
+#[must_use]
+pub fn status_item_autosave_name(tray: &tray_icon::TrayIcon) -> Option<String> {
+    MainThreadMarker::new()?;
+    Some(tray.ns_status_item()?.autosaveName().to_string())
+}
+
 /// The `AppKit` side of the menu: the Quit question (`NSAlert`) and opening a folder in Finder
 /// (`NSWorkspace`). Built only with a `MainThreadMarker`, so only on the main thread.
 pub struct MacDesktop {
