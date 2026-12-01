@@ -811,7 +811,9 @@ fn starting_view_and_tray_deadline() {
     );
     assert!(profile_items(&v).iter().all(|r| !r.1 && !r.2));
     assert_fixed_tail(&v);
-    assert!(!m.tray_due(t0 + Duration::from_millis(4_999)));
+    // Task 043.01 D2: 800 ms, so the item exists under 1 s from launch with a silent Helper.
+    assert_eq!(TRAY_DEADLINE, Duration::from_millis(800));
+    assert!(!m.tray_due(t0 + Duration::from_millis(799)));
     assert!(m.tray_due(t0 + TRAY_DEADLINE));
     assert_eq!(m.next_deadline(t0), Some(t0 + TRAY_DEADLINE));
     assert_eq!(m.next_deadline(t0 + TRAY_DEADLINE), None);

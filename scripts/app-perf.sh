@@ -3,6 +3,12 @@
 # window), waits PERF_SETTLE_SECS (default 30; no sample is taken then), then samples
 # `ps -o rss=,%cpu=` once a second PERF_WINDOW_SECS times (default 60), prints a report and lets
 # the Agent quit through Quit (`--perf-quit-after-secs`, settle + window + 5).
+# Whether the Agent is still running comes only from `wait` on it, with a timer (`/bin/sleep`, then
+# USR1) ending each wait: the settle, and the second after each sample. An exit seen there, or seen
+# later but before Quit is due (`SECONDS - launch < quit-after - 1`, or a lost status 127), is
+# "the agent exited during the measurement" (exit 2), whether or not bash has reaped the Agent yet.
+# Known limit: the early check reads SECONDS when `wait` returns, so an exit at the window's last
+# instant reads as Quit if the script itself then runs 4 s or more late.
 #
 # usage: bash scripts/app-perf.sh --session-check
 #        bash scripts/app-perf.sh <agent binary> [agent args...]
@@ -10,7 +16,7 @@
 # PERF_SETTLE_SECS / PERF_WINDOW_SECS: whole numbers 1..600, for tests; `make perf` clears both.
 # A logged-in GUI session is needed: `launchctl managername` must print exactly `Aqua`.
 # Exit: 0 within the budget; 1 over it; 2 usage or setup error (no GUI session, a bad setting,
-# the agent missing, exiting during the measurement, not quitting, quitting with a non-zero
+# the agent missing, exiting before Quit was due, not quitting, quitting with a non-zero
 # status, or ps output other than one line of two numbers).
 set -uo pipefail
 
@@ -51,20 +57,47 @@ quit_after=$((settle + window + 5))
 "$agent" "$@" --perf-quit-after-secs "$quit_after" >/dev/null &
 pid=$!
 launched=$SECONDS
-done_waiting=0
+exited=0 timer=""
 cleanup() {
-	if [ "$done_waiting" -eq 0 ] && kill -0 "$pid" 2>/dev/null; then
-		kill -TERM "$pid" 2>/dev/null
-	fi
+	[ -z "$timer" ] || kill -TERM "$timer" 2>/dev/null
+	[ "$exited" -eq 1 ] || kill -TERM "$pid" 2>/dev/null
 }
 trap cleanup EXIT
 trap 'exit 2' INT TERM
+usr1=$((128 + $(kill -l USR1)))
+tick=0
+trap 'tick=1' USR1
 
-sleep "$settle"
+# Waits up to $1 seconds for the Agent. Returns 0 when it exited (status in $status), 1 when the
+# timer ended the wait. Only `wait` decides: it reaps a zombie Agent and gives back the saved status
+# of one bash already reaped; "running" needs both the timer's USR1 and wait's 128 + USR1.
+wait_agent() {
+	local rc
+	tick=0
+	(
+		trap 'kill "$s" 2>/dev/null; exit 0' TERM
+		/bin/sleep "$1" &
+		s=$!
+		wait "$s" && kill -USR1 $$
+	) </dev/null >/dev/null 2>&1 &
+	timer=$!
+	wait "$pid"
+	rc=$?
+	kill -TERM "$timer" 2>/dev/null
+	wait "$timer" 2>/dev/null
+	timer=""
+	if [ "$tick" -eq 1 ] && [ "$rc" -eq "$usr1" ]; then
+		return 1
+	fi
+	status=$rc
+	exited=1
+	return 0
+}
+
+! wait_agent "$settle" || die "the agent exited during the measurement"
 
 peak=0 rss_sum=0 cpu_sum=0 cpu_max=0
 for ((i = 0; i < window; i++)); do
-	kill -0 "$pid" 2>/dev/null || die "the agent exited during the measurement"
 	line=$(LC_ALL=C ps -o rss=,%cpu= -p "$pid" 2>/dev/null)
 	# The output as $(...) keeps it (trailing newlines and NUL bytes dropped by bash) may hold only
 	# the characters 0-9, '.' and ' '; any other character (a second line, a tab, a CR, a sign) is
@@ -85,7 +118,7 @@ for ((i = 0; i < window; i++)); do
 	[ "$cpu" -le "$cpu_max" ] || cpu_max=$cpu
 	rss_sum=$((rss_sum + rss))
 	cpu_sum=$((cpu_sum + cpu))
-	sleep 1
+	! wait_agent 1 || die "the agent exited during the measurement"
 done
 
 mb() { awk -v k="$1" 'BEGIN { printf "%.1f", k / 1024 }'; }
@@ -103,18 +136,18 @@ case ${#over[@]} in
 esac
 
 deadline=$((launched + quit_after + 30))
-while kill -0 "$pid" 2>/dev/null; do
-	if [ "$SECONDS" -ge "$deadline" ]; then
-		kill -TERM "$pid" 2>/dev/null
-		wait "$pid" 2>/dev/null
-		done_waiting=1
-		die "the agent did not quit through Quit"
-	fi
-	sleep 1
-done
-wait "$pid"
-status=$?
-done_waiting=1
+remaining=$((deadline - SECONDS))
+if [ "$remaining" -le 0 ] || ! wait_agent "$remaining"; then
+	kill -TERM "$pid" 2>/dev/null
+	wait "$pid" 2>/dev/null
+	exited=1
+	die "the agent did not quit through Quit"
+fi
+# Quit cannot come before quit_after seconds; SECONDS counts whole seconds, so a real Quit reads at
+# least quit_after - 1. An earlier exit, or a status bash lost (127), happened in the measurement.
+if [ "$status" -eq 127 ] || [ $((SECONDS - launched)) -lt $((quit_after - 1)) ]; then
+	die "the agent exited during the measurement"
+fi
 [ "$status" -eq 0 ] || die "the agent exited with status $status"
 [ ${#over[@]} -eq 0 ] || exit 1
 exit 0

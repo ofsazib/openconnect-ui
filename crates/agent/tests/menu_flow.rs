@@ -1123,10 +1123,12 @@ fn unknown_profile_disconnect_works() {
     );
 }
 
-/// T46 (controller part): a Helper that acks and stays silent → the tray is due at +5 s with the
-/// `Starting…` view, and Quit exits 0.
+/// T46 (controller part): a Helper that acks and stays silent → the tray is due at
+/// `TRAY_DEADLINE` (800 ms since task 043.01) with the `Starting…` view, not 1 ms before, and
+/// Quit exits 0.
 #[test]
-fn silent_helper_tray_appears_at_5s_and_quit_exits() {
+fn silent_helper_tray_appears_at_the_deadline_and_quit_exits() {
+    use ocui_core::ui_model::TRAY_DEADLINE;
     let fake = FakeHelper::start(None);
     let mut h = harness(
         fake.path(),
@@ -1136,13 +1138,14 @@ fn silent_helper_tray_appears_at_5s_and_quit_exits() {
     );
     fake.wait_subscribers(1);
     let t0 = h.t0;
-    assert!(!h.ctl().tray_due(t0 + Duration::from_millis(4_999)));
-    assert!(h.ctl().tray_due(t0 + Duration::from_secs(5)));
-    let v = h.ctl().view(t0 + Duration::from_secs(5));
+    let due = t0 + TRAY_DEADLINE;
+    assert_eq!(TRAY_DEADLINE, Duration::from_millis(800));
+    assert!(!h.ctl().tray_due(t0 + Duration::from_millis(799)));
+    assert!(h.ctl().tray_due(due));
+    let v = h.ctl().view(due);
     assert_eq!(v.status, "Starting…");
     assert_eq!(
-        h.ctl()
-            .handle(menu("quit"), t0 + Duration::from_secs(5), wall_now()),
+        h.ctl().handle(menu("quit"), due, wall_now()),
         Control::Exit(0)
     );
     h.shutdown();
