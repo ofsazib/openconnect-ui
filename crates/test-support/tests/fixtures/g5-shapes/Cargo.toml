@@ -1,0 +1,17 @@
+# G5 fixture (task 030.02 fix rounds 3 to 6, crates/test-support/tests/helper_imports.rs):
+# Helper-like binaries with a listening socket under a build-only cfg, or made of raw system calls
+# by inline assembly (in __TEXT,__text, a __TEXT section or a segment of its own; and, the stated
+# limit of Known limit 11, in listed __TEXT data sections by global_asm!, an asm! section
+# directive or a naked function's #[link_section]). Its own
+# workspace, built by that test in the release profile for aarch64-apple-darwin and
+# x86_64-apple-darwin; never shipped.
+[package]
+name = "g5-shapes"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(coverage)"] }

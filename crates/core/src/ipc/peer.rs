@@ -1,5 +1,6 @@
-//! The Helper's peer checks: the uid policy and the code-signature policy (team id, requirement
-//! text, failure kinds).
+//! Peer checks: the Helper's uid policy and code-signature policy (team id, requirement text, the
+//! XPC Mach service name), and the signature-check bounds, requirement and failure kinds the
+//! Agent's control socket uses (task 036).
 
 use std::time::Duration;
 

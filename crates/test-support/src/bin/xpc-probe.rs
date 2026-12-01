@@ -22,6 +22,11 @@
 //!   else `child none`; the parent prints its own replies for `secs` seconds, then
 //!   `child status <wait status>`.
 //! - `exec-done`: prints `exec-done`, exit 0.
+//! - `pipe <service>` (task 030.02, the Helper tests' client): each stdin line is one message,
+//!   its `data` bytes in hex (`0-9a-fA-F`, even length; an empty line sends an empty `data`);
+//!   any other line prints `error bad-hex` and exits 2; stdin's end exits 0 (the connection ends
+//!   with the process). Each reply dictionary with a `data` value prints `frame <hex>`, one
+//!   without prints `reply Malformed`, each error event `event <kind>`.
 //!
 //! The only `unsafe` in `ocui-test-support` (its lint level is `deny`; ADR 0012 lists this
 //! dev-only probe); each block makes one libxpc / libdispatch / libc call.
@@ -80,6 +85,9 @@ macro_rules! global {
 
 /// What the handler saw (closed list).
 enum Got {
+    /// A reply dictionary's whole `data` value.
+    Frame(Vec<u8>),
+    /// A reply dictionary without a `data` value.
     Reply(String),
     Event(&'static str),
 }
@@ -139,7 +147,7 @@ fn connect(service: &str) -> Conn {
                     } else {
                         std::slice::from_raw_parts(ptr, len)
                     };
-                    Got::Reply(describe(bytes.get(4..).unwrap_or_default()))
+                    Got::Frame(bytes.to_vec())
                 }
             } else {
                 Got::Event("other")
@@ -168,13 +176,18 @@ fn connect(service: &str) -> Conn {
 }
 
 impl Conn {
-    #[allow(unsafe_code, reason = "dev-only probe: libxpc send (ADR 0012)")]
     fn send_json(&self, json: &str) {
         let mut frame = u32::try_from(json.len())
             .unwrap_or(0)
             .to_be_bytes()
             .to_vec();
         frame.extend_from_slice(json.as_bytes());
+        self.send_frame(&frame);
+    }
+
+    /// Sends `frame` as one message's `data` value.
+    #[allow(unsafe_code, reason = "dev-only probe: libxpc send (ADR 0012)")]
+    fn send_frame(&self, frame: &[u8]) {
         // SAFETY: a new dictionary (+1) filled with a copy of `frame`, sent, released.
         // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
         unsafe {
@@ -205,6 +218,7 @@ impl Conn {
     fn next(&self, wait: Duration) -> Option<String> {
         let got = self.rx.lock().ok()?.recv_timeout(wait).ok()?;
         let line = match got {
+            Got::Frame(bytes) => format!("reply {}", describe(bytes.get(4..).unwrap_or_default())),
             Got::Reply(t) => format!("reply {t}"),
             Got::Event(e) => format!("event {e}"),
         };
@@ -362,6 +376,65 @@ fn fork_listen(service: &str, secs: u64) -> i32 {
     0
 }
 
+/// `text` as bytes: an even number of hex digits (either case); `None` for anything else.
+fn from_hex(text: &str) -> Option<Vec<u8>> {
+    let digits = text.as_bytes();
+    if !digits.len().is_multiple_of(2) {
+        return None;
+    }
+    digits
+        .chunks(2)
+        .map(|pair| {
+            let hi = char::from(pair[0]).to_digit(16)?;
+            let lo = char::from(pair[1]).to_digit(16)?;
+            u8::try_from(hi * 16 + lo).ok()
+        })
+        .collect()
+}
+
+/// `bytes` as lower-case hex.
+fn to_hex(bytes: &[u8]) -> String {
+    use std::fmt::Write as _;
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for b in bytes {
+        let _ = write!(out, "{b:02x}");
+    }
+    out
+}
+
+/// The `pipe` mode (see the module docs).
+fn pipe(service: &str) -> i32 {
+    let c = connect(service);
+    let rx = match c.rx.lock() {
+        Ok(mut guard) => std::mem::replace(&mut *guard, mpsc::channel().1),
+        Err(_) => return 1,
+    };
+    std::thread::spawn(move || {
+        while let Ok(got) = rx.recv() {
+            let line = match got {
+                Got::Frame(bytes) => format!("frame {}", to_hex(&bytes)),
+                Got::Reply(t) => format!("reply {t}"),
+                Got::Event(e) => format!("event {e}"),
+            };
+            println!("{line}");
+            let _ = std::io::stdout().flush();
+        }
+    });
+    let mut line = String::new();
+    loop {
+        line.clear();
+        match std::io::stdin().read_line(&mut line) {
+            Ok(0) | Err(_) => return 0,
+            Ok(_) => {}
+        }
+        let Some(bytes) = from_hex(line.trim_end_matches(['\n', '\r'])) else {
+            println!("error bad-hex");
+            return 2;
+        };
+        c.send_frame(&bytes);
+    }
+}
+
 fn main() {
     // The probe's mode and service from its own argv (a test client), not a security decision.
     // nosemgrep: rust.lang.security.args.args
@@ -378,6 +451,7 @@ fn main() {
             send_then_exec(s, n.parse().unwrap_or(1), program, rest)
         }
         [m, s] if m == "fork-send" => fork_send(s),
+        [m, s] if m == "pipe" => pipe(s),
         [m, s, secs] if m == "fork-listen" => fork_listen(s, secs.parse().unwrap_or(1)),
         _ => {
             eprintln!("usage: xpc-probe <mode> <service> [args…] (see the source)");
@@ -385,4 +459,26 @@ fn main() {
         }
     };
     exit(code);
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(
+        clippy::unwrap_used,
+        reason = "test code: a failed unwrap is a failed test"
+    )]
+
+    use super::{from_hex, to_hex};
+
+    /// T11 (task 030.02): the pipe mode's hex codec, refused shapes included.
+    #[test]
+    fn hex_codec_table() {
+        assert_eq!(from_hex(""), Some(vec![]));
+        assert_eq!(from_hex("0aFf"), Some(vec![0x0a, 0xff]));
+        for bad in ["0", "zz", "0g", " 00", "00 ", "+1"] {
+            assert_eq!(from_hex(bad), None, "{bad:?}");
+        }
+        let all: Vec<u8> = (0..=255).collect();
+        assert_eq!(from_hex(&to_hex(&all)).unwrap(), all);
+    }
 }

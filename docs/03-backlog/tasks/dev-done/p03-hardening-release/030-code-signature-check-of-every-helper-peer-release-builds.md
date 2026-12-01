@@ -98,14 +98,14 @@ before any release with a team id.
   2. A process running as the allowed user that injects into the signed Agent (if the hardened
      runtime allowed it) would pass; the hardened runtime (028) without the
      `get-task-allow`/library-validation exceptions blocks that.
-  3. The audit token carries the pid version, so a token read before the peer's pid is reused
+  3. Closed by 030.01 / 030.02: The audit token carries the pid version, so a token read before the peer's pid is reused
      names no code afterwards (`NoGuest`), and a token re-read after a reuse differs from the
      checked one (`PeerChanged`, Fix Round 2). The token itself is looked up by pid when the
      Helper reads it (`LOCAL_PEERTOKEN` names the socket's last user): if the connecting process
      exits while another process keeps the socket and its pid is reused by an allowed binary
      before the accept-time read, that binary is checked (the window of Known limit 10 a); no
      deterministic test (needs a pid wrap).
-  4. At most 4 (`SIGNATURE_CHECK_PERMITS`) signature checks hold blocking threads; while 4 are hung, every further peer (the
+  4. Closed by 030.02: At most 4 (`SIGNATURE_CHECK_PERMITS`) signature checks hold blocking threads; while 4 are hung, every further peer (the
      Agent included) is refused at 2 s until one returns.
   5. A team-id build refuses unsigned/ad-hoc peers: the `make it` client (016 Known limit 14) and a
      debug Agent against a `make helper-install` Helper built with a team id. Keep `team-id` empty
@@ -118,12 +118,12 @@ before any release with a team id.
      certificate type or the hardened-runtime flag: a binary the team signs with an allowed
      identifier under an Apple Development certificate, or an older signed release, passes; Known
      limit 2 holds for `make release` artifacts only.
-  9. The no-pid lint (`clippy.toml`) covers six named APIs (`GuestAttributes::set_pid`,
+  9. Closed by 030.02 (the four security-framework bans stay in the root clippy.toml (Agent), the two socket bans are removed): The no-pid lint (`clippy.toml`) covers six named APIs (`GuestAttributes::set_pid`,
      `GuestAttributes::set_other`, `tokio` `UCred::pid`, `SecStaticCode::from_path`, `SecCode::path`,
      `sockopt::LocalPeerPid`, caught in imports and type positions only, not a fully qualified
      value use); a pid or path lookup through another crate's API is not linted (a new
      dependency is reviewed); raw FFI needs `unsafe`, which the Helper forbids.
-  10. After the accept-time check the Helper cannot tell which process on the client side sends
+  10. Closed by 030.01 / 030.02: After the accept-time check the Helper cannot tell which process on the client side sends
       or reads a frame: the audit token names the socket's last user, looked up by pid when the
       Helper reads it, not the process that connected, wrote the bytes or reads the replies. The
       Helper reads it at accept, before the wait for a check permit (T41), and again before it
@@ -149,7 +149,7 @@ before any release with a team id.
       socket's last user; the Helper speaks first with a nonce; the `sendfile` writer and the
       `select`/`poll` reader shapes are in its scope; ADR) must land before any release with a
       team id.
-  11. The construction removes every handle to the subscribed socket from `serve_subscriber`
+  11. Closed by 030.02: The construction removes every handle to the subscribed socket from `serve_subscriber`
       except `Reader` (reads only) and `Writer` (re-checked write). Its compile-time check fails
       the build if either type gains one of the named traits (`AsRef`, `AsMut`, `Borrow`,
       `BorrowMut` or `Into` of the tokio or std `UnixStream`, `OwnedReadHalf`, `OwnedWriteHalf`

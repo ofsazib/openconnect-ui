@@ -4,13 +4,16 @@
 //! or personal value never appears. [`fake`] sets up the `fake-openconnect` binary the Helper's
 //! Tunnel tests run, [`fake_pf`] the kill switch's fake pfctl and sysctl, and [`budget`] the
 //! kill-switch tests' time bounds and their fake-script writer (task 032), and [`launchd`] the
-//! XPC tests' launchd jobs and [`xpc_probe_bin`] their test client (task 030.01).
+//! XPC tests' launchd jobs and [`xpc_probe_bin`] their test client (task 030.01), and
+//! [`helper_imports`] the Helper binary's closed import, library, segment and section lists and
+//! its kernel-entry instruction check (G5, task 030.02).
 
 #![forbid(unsafe_code)]
 
 pub mod budget;
 pub mod fake;
 pub mod fake_pf;
+pub mod helper_imports;
 pub mod launchd;
 
 /// The built `xpc-probe` in the cargo profile directory that holds the running test binary (the
@@ -36,6 +39,27 @@ pub fn xpc_probe_bin() -> std::path::PathBuf {
                 panic!("xpc-probe not built: run the tests with --workspace")
             }
         })
+}
+
+/// Plants a stale Unix socket file at `path` (task 030.02): binds a std `UnixListener` in a fresh
+/// temp dir under `/tmp` (`path` may be too long for `sun_path`), drops it, then renames the file
+/// to `path`. Nothing listens on it: a connect gets `ConnectionRefused`. The Helper's crate refuses
+/// Unix-socket binding APIs (`crates/helper/clippy.toml`), so its tests plant socket files here.
+///
+/// # Panics
+/// When the temp dir, the bind or the rename fails (a failed test setup).
+pub fn plant_socket_file(path: &std::path::Path) {
+    #[allow(
+        clippy::panic,
+        reason = "test support: a failed setup is a failed test"
+    )]
+    fn fail(what: &str, e: &std::io::Error) -> ! {
+        panic!("plant_socket_file: {what}: {e}")
+    }
+    let short = tempfile::tempdir_in("/tmp").unwrap_or_else(|e| fail("temp dir", &e));
+    let bound = short.path().join("s");
+    drop(std::os::unix::net::UnixListener::bind(&bound).unwrap_or_else(|e| fail("bind", &e)));
+    std::fs::rename(&bound, path).unwrap_or_else(|e| fail("rename", &e));
 }
 
 use std::io;

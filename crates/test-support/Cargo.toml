@@ -1,6 +1,6 @@
 [package]
 name = "ocui-test-support"
-description = "Test-only helpers for OpenConnect UI: capture_logs() for log assertions, shared test tables, test launchd jobs, and the fake-openconnect and xpc-probe binaries the Helper tests run"
+description = "Test-only helpers for OpenConnect UI: capture_logs() for log assertions, shared test tables, test launchd jobs, and the fake-openconnect and xpc-probe binaries the Helper tests run, and the helper-imports check"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -18,6 +18,13 @@ path = "src/bin/fake-openconnect.rs"
 [[bin]]
 name = "xpc-probe"
 path = "src/bin/xpc-probe.rs"
+
+# Task 030.02 (G5): checks each slice of the release Helper against its closed import, library,
+# segment and section lists and for kernel-entry instructions in __TEXT,__text and __TEXT,__stubs
+# (scripts/helper-imports.sh runs it in make check and make bundle).
+[[bin]]
+name = "helper-imports"
+path = "src/bin/helper-imports.rs"
 
 [dependencies]
 # FakeDir: the copy's group (getegid) and its manifest's SHA-256 (task 031).

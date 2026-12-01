@@ -10,11 +10,11 @@
 
 mod common;
 
-use std::os::unix::net::UnixStream;
 use std::time::{Duration, Instant};
 
 use common::{
-    Helper, PROFILE_ID, WAIT, assert_eof, connect_body, frame, my_uid, read_reply, send, send_raw,
+    Conn, Helper, PROFILE_ID, WAIT, assert_eof, connect_body, frame, my_uid, read_reply, send,
+    send_raw, send_stream,
 };
 use ocui_core::ipc::{
     IpcError, MAX_FRAME_LEN, PROTOCOL_VERSION, Reply, Request, TunnelError, TunnelState, encode,
@@ -33,7 +33,7 @@ fn otp_body(code: &str) -> String {
     format!(r#"{{"type":"ProvideOtp","code":"{code}"}}"#)
 }
 
-fn call(s: &mut UnixStream, body: &str) -> Option<Reply> {
+fn call(s: &mut Conn, body: &str) -> Option<Reply> {
     send_raw(s, &frame(body.as_bytes()));
     read_reply(s)
 }
@@ -46,12 +46,13 @@ fn alive(pid: u32) -> bool {
     .is_ok()
 }
 
-fn stop(mut helper: Helper, fake: &FakeDir) {
+fn stop(helper: Helper, fake: &FakeDir) {
     helper.signal(nix::sys::signal::Signal::SIGTERM);
-    assert_eq!(helper.wait().code(), Some(0));
+    assert_eq!(helper.wait_code(), Some(0));
     for pid in fake.spawned() {
         assert!(!alive(pid), "child {pid} outlived its test");
     }
+    drop(helper);
 }
 
 fn wait_has(fake: &FakeDir, pid: u32, name: &str) {
@@ -171,7 +172,9 @@ fn provide_otp_hostile_frames() {
     }
     // Oversize.
     let mut s = helper.session();
-    send_raw(&mut s, &(MAX_FRAME_LEN + 1).to_be_bytes());
+    let mut over = (MAX_FRAME_LEN + 1).to_be_bytes().to_vec();
+    over.push(b'{');
+    send_raw(&mut s, &over);
     assert_eq!(
         read_reply(&mut s),
         Some(Reply::Error {
@@ -209,7 +212,7 @@ fn provide_otp_hostile_frames() {
     assert_eq!(fake.spawned(), Vec::<u32>::new());
     stop(helper, &fake);
 
-    // Another UID: refused before anything is read.
+    // Another UID: no reply over XPC (task 030.02), nothing spawned.
     let fake = FakeDir::new(&[]);
     let other = (my_uid() + 1).to_string();
     let pins = fake.pins();
@@ -224,16 +227,11 @@ fn provide_otp_hostile_frames() {
         protocol_version: PROTOCOL_VERSION,
     })
     .unwrap();
-    send_raw(
+    send_stream(
         &mut s,
         &[hello, frame(otp_body("123456").as_bytes())].concat(),
     );
-    assert_eq!(
-        read_reply(&mut s),
-        Some(Reply::Error {
-            code: IpcError::PeerRejected
-        })
-    );
-    assert_eof(&mut s);
+    assert_eq!(read_reply(&mut s), None);
+    helper.stderr_with("peer_rejected");
     assert_eq!(fake.spawned(), Vec::<u32>::new());
 }

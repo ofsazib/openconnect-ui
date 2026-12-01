@@ -1,5 +1,7 @@
 //! The real Helper with a fake openconnect (debug-build `--test-openconnect-dir`): task 006
 //! T41–T51, T54; task 014 `Suspend` / `Kick` (end of the file). Every refusal is checked with "nothing spawned" from the fake's records.
+//! Task 030.02: over XPC (a launchd test job, `xpc-probe pipe` clients); a value over the
+//! envelope's 65 540 bytes is dropped with no reply, and another uid's message gets no reply.
 
 #![allow(
     clippy::unwrap_used,
@@ -10,19 +12,17 @@
 
 mod common;
 
-use std::io::{Read, Write};
 use std::os::unix::fs::PermissionsExt;
-use std::process::{Command, Stdio};
 use std::sync::{Arc, Barrier, mpsc};
 use std::time::Duration;
 
 use common::{
     Helper, PROFILE_ID, WAIT, assert_eof, connect_body, connect_with, cookie_body, frame, my_uid,
-    profile_json, read_reply, send, send_raw,
+    profile_json, read_reply, send, send_raw, send_stream,
 };
 use ocui_core::ipc::{
     IpcError, MAX_FRAME_LEN, PROTOCOL_VERSION, Reply, Request, Teardown, TunnelError, TunnelState,
-    UnavailableReason, decode_reply, encode,
+    UnavailableReason, encode,
 };
 use ocui_core::profile::ProfileId;
 use ocui_test_support::fake::FakeDir;
@@ -38,12 +38,12 @@ fn connecting() -> Reply {
     Reply::Connecting { profile_id: id() }
 }
 
-fn call(s: &mut std::os::unix::net::UnixStream, body: &str) -> Option<Reply> {
+fn call(s: &mut common::Conn, body: &str) -> Option<Reply> {
     send_raw(s, &frame(body.as_bytes()));
     read_reply(s)
 }
 
-fn status(s: &mut std::os::unix::net::UnixStream) -> TunnelState {
+fn status(s: &mut common::Conn) -> TunnelState {
     match call(s, r#"{"type":"Status"}"#) {
         Some(Reply::Status { state, .. }) => state,
         other => panic!("not a status: {other:?}"),
@@ -60,12 +60,13 @@ fn alive(pid: u32) -> bool {
 
 /// Ends a test that spawned a child: SIGTERM to the Helper (which tears its Tunnel down), exit 0,
 /// and no child this test spawned is still alive, so none outlives it.
-fn stop(mut helper: Helper, fake: &FakeDir) {
+fn stop(helper: Helper, fake: &FakeDir) {
     helper.signal(nix::sys::signal::Signal::SIGTERM);
-    assert_eq!(helper.wait().code(), Some(0));
+    assert_eq!(helper.wait_code(), Some(0));
     for pid in fake.spawned() {
         assert!(!alive(pid), "child {pid} outlived its test");
     }
+    drop(helper);
 }
 
 /// The §8b Guard 1 shapes (the same names as `ocui-core`'s T04 list) as raw bodies.
@@ -183,7 +184,7 @@ fn each_refused_connect_shape_is_malformed_and_spawns_nothing() {
 
 /// T42.
 #[test]
-fn valid_connect_through_the_socket() {
+fn valid_connect_over_xpc() {
     let fake = FakeDir::new(&[]);
     let helper = Helper::start_with_pins(&fake.pins(), &[]);
     let mut s = helper.session();
@@ -321,9 +322,9 @@ fn slow_version_within_test_deadline_connects() {
     let fake = FakeDir::new(&["version-slow"]);
     let helper = Helper::start_with_pins(&fake.pins(), &[]);
     let mut s = helper.session();
-    s.set_read_timeout(Some(Duration::from_secs(90))).unwrap();
+    s.set_wait(Duration::from_secs(90));
     assert_eq!(call(&mut s, &connect_body(PW)), Some(connecting()));
-    s.set_read_timeout(Some(WAIT)).unwrap();
+    s.set_wait(WAIT);
     let _ = fake.wait_for("ready");
     assert_eq!(fake.version_runs(), 1);
     assert_eq!(fake.spawned().len(), 1);
@@ -410,16 +411,7 @@ fn disconnect_while_connect_pending() {
     stop(helper, &fake);
 }
 
-/// Reads one reply frame from any reader.
-fn read_frame(r: &mut impl Read) -> Reply {
-    let mut header = [0u8; 4];
-    r.read_exact(&mut header).unwrap();
-    let mut body = vec![0u8; usize::try_from(u32::from_be_bytes(header)).unwrap()];
-    r.read_exact(&mut body).unwrap();
-    decode_reply(&body).unwrap()
-}
-
-/// T45 (a): the client closing its socket leaves the Tunnel running; a new client sees it.
+/// T45 (a): the client closing its connection leaves the Tunnel running; a new client sees it.
 #[test]
 fn client_close_leaves_tunnel_running() {
     let fake = FakeDir::new(&[]);
@@ -437,42 +429,21 @@ fn client_close_leaves_tunnel_running() {
     stop(helper, &fake);
 }
 
-/// T45 (b): a client process killed with SIGKILL right after `Connecting` leaves the child running.
+/// T45 (b): a client process killed with SIGKILL right after `Connecting` leaves the child running
+/// (the client is an `xpc-probe pipe` process).
 #[test]
 fn killed_client_after_connecting_leaves_tunnel_running() {
     let fake = FakeDir::new(&[]);
     let helper = Helper::start_with_pins(&fake.pins(), &[]);
-    let mut nc = Command::new("/usr/bin/nc")
-        .arg("-U")
-        .arg(&helper.socket)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    let mut input = nc.stdin.take().unwrap();
-    let mut output = nc.stdout.take().unwrap();
-    input
-        .write_all(
-            &encode(&Request::Hello {
-                protocol_version: PROTOCOL_VERSION,
-            })
-            .unwrap(),
-        )
-        .unwrap();
-    input
-        .write_all(&frame(connect_body(PW).as_bytes()))
-        .unwrap();
-    input.flush().unwrap();
-    assert_eq!(
-        read_frame(&mut output),
-        Reply::Hello {
-            protocol_version: PROTOCOL_VERSION
-        }
-    );
-    assert_eq!(read_frame(&mut output), connecting());
-    nc.kill().unwrap();
-    let _ = nc.wait();
+    let mut client = helper.session();
+    send_raw(&mut client, &frame(connect_body(PW).as_bytes()));
+    assert_eq!(read_reply(&mut client), Some(connecting()));
+    nix::sys::signal::kill(
+        nix::unistd::Pid::from_raw(i32::try_from(client.pid()).unwrap()),
+        nix::sys::signal::Signal::SIGKILL,
+    )
+    .unwrap();
+    drop(client);
     let pid = fake.wait_for("ready");
     assert!(alive(pid));
     assert_eq!(fake.record(pid).signals, "");
@@ -492,16 +463,14 @@ fn sigterm_tears_down_before_exit_0() {
         nix::sys::signal::Signal::SIGINT,
     ] {
         let fake = FakeDir::new(&["slow-int"]);
-        let mut helper = Helper::start_with_pins(&fake.pins(), &["--log-level", "trace"]);
+        let helper = Helper::start_with_pins(&fake.pins(), &["--log-level", "trace"]);
         let mut s = helper.session();
         assert_eq!(call(&mut s, &connect_body(PW)), Some(connecting()));
         let pid = fake.wait_for("ready");
         helper.signal(sig);
-        let status = helper.wait();
-        assert_eq!(status.code(), Some(0), "{sig}");
+        assert_eq!(helper.wait_code(), Some(0), "{sig}");
         assert!(!alive(pid), "{sig}: the fake outlived the Helper");
         assert_eq!(fake.record(pid).signals, "INT\n", "{sig}");
-        assert!(!helper.socket.exists(), "{sig}");
         let log = helper.stderr_with("stopped");
         assert!(log.contains("tunnel_started"), "{log}");
         assert!(log.contains("teardown_signal"), "{log}");
@@ -510,7 +479,8 @@ fn sigterm_tears_down_before_exit_0() {
     }
 }
 
-/// T48: a `Connect` frame of exactly 64 KiB is served; one byte more is refused.
+/// T48: a `Connect` frame of exactly 64 KiB is served; one byte more (a 65 541-byte `data` value,
+/// over the envelope's limit) is dropped with no reply and nothing run (task 030.02).
 #[test]
 fn connect_frame_at_64k_is_accepted() {
     let fake = FakeDir::new(&[]);
@@ -536,14 +506,9 @@ fn connect_frame_at_64k_is_accepted() {
     body.resize(max, b' ');
     over.resize(max + 1, b' ');
     let mut s = helper.session();
-    // The Helper refuses on the length prefix and closes, so the body write may break.
-    let _ = s.write_all(&frame(&over));
-    assert_eq!(
-        read_reply(&mut s),
-        Some(Reply::Error {
-            code: IpcError::FrameTooLarge
-        })
-    );
+    send_raw(&mut s, &frame(&over));
+    assert_eq!(read_reply(&mut s), None);
+    helper.stderr_with("kind=\"oversize\"");
     assert_eq!(fake.version_runs(), 0);
     let mut s = helper.session();
     send_raw(&mut s, &frame(&body));
@@ -553,7 +518,8 @@ fn connect_frame_at_64k_is_accepted() {
     stop(helper, &fake);
 }
 
-/// T49: a peer of another uid is refused for each new command, before anything is read.
+/// T49: a peer of another uid gets no reply for each new command (XPC drops its messages, task
+/// 030.02); nothing runs.
 #[test]
 fn wrong_peer_sends_nothing_for_each_new_command() {
     let fake = FakeDir::new(&[]);
@@ -578,15 +544,10 @@ fn wrong_peer_sends_nothing_for_each_new_command() {
         })
         .unwrap();
         bytes.extend(frame(body.as_bytes()));
-        let _ = s.write_all(&bytes);
-        assert_eq!(
-            read_reply(&mut s),
-            Some(Reply::Error {
-                code: IpcError::PeerRejected
-            })
-        );
-        assert_eof(&mut s);
+        send_stream(&mut s, &bytes);
+        assert_eq!(read_reply(&mut s), None, "{body}");
     }
+    helper.stderr_with("peer_rejected");
     assert_eq!(fake.version_runs(), 0);
     assert_eq!(fake.spawned(), Vec::<u32>::new());
 }
@@ -627,7 +588,7 @@ fn v1_client_cannot_connect() {
     let mut s = helper.connect();
     let mut bytes = frame(br#"{"type":"Hello","protocol_version":1}"#);
     bytes.extend(frame(connect_body(PW).as_bytes()));
-    send_raw(&mut s, &bytes);
+    send_stream(&mut s, &bytes);
     assert_eq!(
         read_reply(&mut s),
         Some(Reply::Error {
@@ -641,7 +602,7 @@ fn v1_client_cannot_connect() {
 
 /// T54: `OpenconnectUnavailable` keeps the connection open.
 #[test]
-fn unavailable_through_the_socket_keeps_connection() {
+fn unavailable_over_xpc_keeps_connection() {
     let fake = FakeDir::new(&[]);
     std::fs::set_permissions(fake.openconnect(), std::fs::Permissions::from_mode(0o775)).unwrap();
     let helper = Helper::start_with_pins(&fake.pins(), &[]);
@@ -675,7 +636,7 @@ fn fingerprint() -> Reply {
     }
 }
 
-/// Task 013 T34 (AC1 end to end): `ProbeFingerprint` over the socket → `Fingerprint`; the
+/// Task 013 T34 (AC1 end to end): `ProbeFingerprint` over XPC → `Fingerprint`; the
 /// Helper's log names the reply but never holds the pin.
 #[test]
 fn probe_through_the_binary() {
@@ -695,7 +656,7 @@ fn probe_through_the_binary() {
     assert_eq!(fake.spawned().len(), 1);
 }
 
-/// Task 013 T29, socket level (plan review note N1): ten probes on ten real connections, released
+/// Task 013 T29, connection level (plan review note N1): ten probes on ten real connections, released
 /// by one barrier while the first probe holds the slot → nine `Busy`, then one `Fingerprint`, one
 /// spawn.
 #[test]
@@ -740,7 +701,7 @@ fn ten_probes_on_ten_connections() {
     assert_eq!(fake.spawned().len(), 1);
 }
 
-// ---- Task 014: `Suspend` and `Kick` through the socket (`014-log-plan.md`) ----
+// ---- Task 014: `Suspend` and `Kick` over XPC (`014-log-plan.md`) ----
 
 const UP: &[u8] = b"Configured as 10.0.0.1, with SSL connected and DTLS in progress\n";
 
@@ -765,9 +726,9 @@ fn connected_helper(modes: &[&str]) -> (FakeDir, Helper, u32) {
     (fake, helper, pid)
 }
 
-/// AC1 through the socket: SIGHUP, `Suspended { Hangup }`, `Status` keeps `Suspended`.
+/// AC1 over XPC: SIGHUP, `Suspended { Hangup }`, `Status` keeps `Suspended`.
 #[test]
-fn suspend_through_the_socket_hangs_up() {
+fn suspend_over_xpc_hangs_up() {
     let (fake, helper, pid) = connected_helper(&["hup"]);
     let mut s = helper.session();
     assert_eq!(
@@ -783,9 +744,9 @@ fn suspend_through_the_socket_hangs_up() {
     stop(helper, &fake);
 }
 
-/// AC4 through the socket: `Kick` → `Kicked` and the fake's SIGUSR2.
+/// AC4 over XPC: `Kick` → `Kicked` and the fake's SIGUSR2.
 #[test]
-fn kick_through_the_socket_signals_the_child() {
+fn kick_over_xpc_signals_the_child() {
     let (fake, helper, pid) = connected_helper(&["usr2"]);
     let mut s = helper.session();
     assert_eq!(call(&mut s, r#"{"type":"Kick"}"#), Some(Reply::Kicked {}));
@@ -915,7 +876,7 @@ fn unknown_version_then_new_commands_start_nothing() {
         let mut s = helper.connect();
         let mut bytes = frame(br#"{"type":"Hello","protocol_version":1}"#);
         bytes.extend(frame(body.as_bytes()));
-        send_raw(&mut s, &bytes);
+        send_stream(&mut s, &bytes);
         assert_eq!(
             read_reply(&mut s),
             Some(Reply::Error {
@@ -931,7 +892,7 @@ fn unknown_version_then_new_commands_start_nothing() {
 /// file replaced by a symlink (to identical bytes) or a listed file missing gets
 /// `Refused{OpenconnectUnavailable{CopyInvalid}}`; nothing is spawned and `--version` never runs.
 #[test]
-fn hostile_copy_shapes_are_refused_through_the_socket() {
+fn hostile_copy_shapes_are_refused_through_the_helper() {
     type Plant = fn(&FakeDir);
     let rows: [(&str, Plant); 5] = [
         ("flipped byte in bin/openconnect", |f| {
@@ -980,25 +941,26 @@ fn hostile_copy_shapes_are_refused_through_the_socket() {
 #[test]
 fn dyld_env_not_passed() {
     let fake = FakeDir::new(&[]);
-    let dir = tempfile::tempdir().unwrap();
-    let socket = dir.path().join("h.sock");
+    let pins = fake.pins().to_str().unwrap().to_owned();
     let uid = common::my_uid().to_string();
-    let mut cmd = Command::new(common::helper_bin());
-    cmd.arg("--socket")
-        .arg(&socket)
-        .args(["--allowed-uid", &uid])
-        .arg("--test-openconnect-dir")
-        .arg(fake.pins())
-        .args([
-            "--test-version-deadline-secs",
-            common::NO_LOAD_DEADLINE_SECS,
-        ])
-        .env("DYLD_INSERT_LIBRARIES", "/usr/lib/libz.1.dylib")
-        .env("DYLD_LIBRARY_PATH", "/nonexistent-ocui-test")
-        .env("DYLD_FALLBACK_LIBRARY_PATH", "/nonexistent-ocui-test")
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    let helper = Helper::from_command(dir, socket, cmd);
+    let args = [
+        "--allowed-uid",
+        uid.as_str(),
+        "--test-openconnect-dir",
+        pins.as_str(),
+        "--test-version-deadline-secs",
+        common::NO_LOAD_DEADLINE_SECS,
+    ];
+    let env: [(&str, &std::ffi::OsStr); 3] = [
+        ("DYLD_INSERT_LIBRARIES", "/usr/lib/libz.1.dylib".as_ref()),
+        ("DYLD_LIBRARY_PATH", "/nonexistent-ocui-test".as_ref()),
+        (
+            "DYLD_FALLBACK_LIBRARY_PATH",
+            "/nonexistent-ocui-test".as_ref(),
+        ),
+    ];
+    // The variables reach the Helper through its launchd job's EnvironmentVariables.
+    let helper = Helper::start_opts(&args, &env, None);
     let mut s = helper.session();
     assert_eq!(call(&mut s, &connect_body(PW)), Some(connecting()));
     let pid = fake.wait_for("ready");

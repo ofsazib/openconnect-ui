@@ -1,20 +1,24 @@
-//! Starts the real `helper` binary on a socket in a temp dir and talks raw frames to it.
+//! Starts the real `helper` binary as a test launchd job on a unique Mach service (task 030.02:
+//! the Helper serves only XPC) and talks frames to it through `xpc-probe pipe` (one probe
+//! process per connection, `ocui_test_support::xpc_probe_bin`).
 
 #![allow(
     dead_code,
     reason = "each test file uses a different part of this module"
 )]
 
+use std::ffi::OsStr;
 use std::io::{BufRead, BufReader, Read, Write};
-use std::os::unix::net::UnixStream;
-use std::path::{Path, PathBuf};
-use std::process::{Child, Command, ExitStatus, Stdio};
+use std::path::Path;
+use std::process::{Child, ChildStdin, Command, ExitStatus, Stdio};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use ocui_core::ipc::{PROTOCOL_VERSION, Reply, Request, Version, decode_reply, encode};
-use tempfile::TempDir;
+use ocui_core::ipc::{
+    PROTOCOL_VERSION, Reply, Request, Version, decode_reply, encode, split_frame,
+};
+use ocui_test_support::launchd::{JobExit, JobOptions, LaunchdJob, unique_service};
 
 pub mod xpc;
 
@@ -45,14 +49,12 @@ pub fn helper_version() -> Version {
 }
 
 pub struct Helper {
-    pub child: Child,
-    pub dir: TempDir,
-    pub socket: PathBuf,
-    stderr: Arc<Mutex<Vec<u8>>>,
+    pub job: LaunchdJob,
+    pub service: String,
 }
 
 impl Helper {
-    /// Starts a Helper on `<tmp>/h.sock` allowing this test's UID, plus `extra` flags.
+    /// Starts a Helper allowing this test's UID, plus `extra` flags.
     pub fn start(extra: &[&str]) -> Helper {
         let uid = my_uid().to_string();
         let mut args = vec!["--allowed-uid", uid.as_str()];
@@ -60,73 +62,44 @@ impl Helper {
         Helper::start_raw(&args)
     }
 
-    /// Starts a Helper with exactly `args` (plus `--socket`), waiting for `ready`.
+    /// Starts a Helper with exactly `args` (plus `--test-mach-service`), waiting for `ready`.
     pub fn start_raw(args: &[&str]) -> Helper {
-        let dir = tempfile::tempdir().unwrap();
-        let socket = dir.path().join("h.sock");
-        Helper::start_at(dir, socket, args)
+        Helper::start_opts(args, &[], None)
     }
 
-    pub fn start_at(dir: TempDir, socket: PathBuf, args: &[&str]) -> Helper {
-        let mut cmd = Command::new(helper_bin());
-        cmd.arg("--socket")
-            .arg(&socket)
-            .args(args)
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        Helper::from_command(dir, socket, cmd)
-    }
-
-    /// Spawns `cmd` (a helper command with piped stdout and stderr, listening on `socket`),
-    /// waiting for `ready`.
-    pub fn from_command(dir: TempDir, socket: PathBuf, mut cmd: Command) -> Helper {
-        let mut child = cmd.spawn().unwrap();
-        let stderr = Arc::new(Mutex::new(Vec::new()));
-        let _ = drain(child.stderr.take().unwrap(), Arc::clone(&stderr));
-        let stdout = child.stdout.take().unwrap();
-        let (tx, rx) = mpsc::channel();
-        std::thread::spawn(move || {
-            let mut line = String::new();
-            let _ = BufReader::new(stdout).read_line(&mut line);
-            let _ = tx.send(line);
-        });
-        let line = rx.recv_timeout(READY_WAIT).unwrap_or_default();
-        let helper = Helper {
-            child,
-            dir,
-            socket,
-            stderr,
-        };
-        assert_eq!(
-            line,
-            "ready\n",
+    /// [`Helper::start_raw`] with extra environment variables and a working directory.
+    pub fn start_opts(args: &[&str], env: &[(&str, &OsStr)], cwd: Option<&Path>) -> Helper {
+        let service = unique_service(ocui_core::BUNDLE_ID);
+        let mut all: Vec<&str> = args.to_vec();
+        all.extend(["--test-mach-service", service.as_str()]);
+        let job = LaunchdJob::start_with(
+            ocui_core::BUNDLE_ID,
+            Path::new(helper_bin()),
+            &all,
+            &service,
+            &JobOptions {
+                run_at_load: true,
+                env,
+                cwd,
+            },
+        );
+        let helper = Helper { job, service };
+        assert!(
+            helper.job.wait_stdout("ready\n", READY_WAIT),
             "helper did not start; stderr: {}",
             helper.stderr()
         );
         helper
     }
 
-    pub fn connect(&self) -> UnixStream {
-        let stream = UnixStream::connect(&self.socket).unwrap();
-        stream.set_read_timeout(Some(WAIT)).unwrap();
-        stream
+    /// A new connection (one `xpc-probe pipe` process); nothing is sent yet.
+    pub fn connect(&self) -> Conn {
+        Conn::open(&self.service)
     }
 
     /// A full Hello + Ping on a fresh connection gets the ack and `Pong` with the Helper version.
     pub fn assert_serves(&self) {
-        let mut s = self.connect();
-        send(
-            &mut s,
-            &Request::Hello {
-                protocol_version: PROTOCOL_VERSION,
-            },
-        );
-        assert_eq!(
-            read_reply(&mut s),
-            Some(Reply::Hello {
-                protocol_version: PROTOCOL_VERSION
-            })
-        );
+        let mut s = self.session();
         send(&mut s, &Request::Ping {});
         assert_eq!(
             read_reply(&mut s),
@@ -137,11 +110,10 @@ impl Helper {
     }
 
     pub fn stderr(&self) -> String {
-        String::from_utf8_lossy(&self.stderr.lock().unwrap()).into_owned()
+        self.job.stderr()
     }
 
-    /// The Helper's stderr once it holds `needle` (log lines reach stderr through the log
-    /// writer thread, after the reply that follows them); fails after [`WAIT`].
+    /// The Helper's stderr once it holds `needle`; fails after [`WAIT`].
     pub fn stderr_with(&self, needle: &str) -> String {
         let end = Instant::now() + WAIT;
         loop {
@@ -154,34 +126,167 @@ impl Helper {
         }
     }
 
+    /// The running Helper's pid.
+    pub fn pid(&self) -> u32 {
+        self.job
+            .pid()
+            .unwrap_or_else(|| panic!("the Helper is not running: {}", self.stderr()))
+    }
+
     pub fn signal(&self, sig: nix::sys::signal::Signal) {
-        let pid = nix::unistd::Pid::from_raw(i32::try_from(self.child.id()).unwrap());
+        let pid = nix::unistd::Pid::from_raw(i32::try_from(self.pid()).unwrap());
         nix::sys::signal::kill(pid, sig).unwrap();
     }
 
-    pub fn wait(&mut self) -> ExitStatus {
-        wait_with_deadline(&mut self.child)
+    /// How the Helper ended, once it stopped (fails after [`WAIT`]).
+    pub fn wait_exit(&self) -> JobExit {
+        self.job
+            .wait_exit(WAIT)
+            .unwrap_or_else(|| panic!("helper did not exit within {WAIT:?}"))
+    }
+
+    /// The Helper's exit code once it stopped; `None` when a signal ended it.
+    pub fn wait_code(&self) -> Option<i32> {
+        if let JobExit::Code(c) = self.wait_exit() {
+            Some(c)
+        } else {
+            None
+        }
+    }
+
+    /// Kills the Helper and starts it again (`launchctl kickstart -k`), waiting for its `ready`.
+    pub fn restart(&self) {
+        let before = self.job.stdout().matches("ready\n").count();
+        self.job.kickstart_kill();
+        let end = Instant::now() + READY_WAIT;
+        while self.job.stdout().matches("ready\n").count() <= before {
+            assert!(
+                Instant::now() < end,
+                "no ready after restart: {}",
+                self.stderr()
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
     }
 }
 
-impl Drop for Helper {
-    /// SIGTERM first (a clean exit, which also writes coverage data), SIGKILL if it is still up.
-    fn drop(&mut self) {
-        if matches!(self.child.try_wait(), Ok(None)) {
-            if let Ok(pid) = i32::try_from(self.child.id()) {
-                let _ = nix::sys::signal::kill(
-                    nix::unistd::Pid::from_raw(pid),
-                    nix::sys::signal::Signal::SIGTERM,
-                );
+/// One XPC connection to a Helper: an `xpc-probe pipe` child. Lines it prints are read by a
+/// thread into a channel.
+pub struct Conn {
+    child: Child,
+    stdin: Option<ChildStdin>,
+    lines: mpsc::Receiver<String>,
+    wait: Duration,
+    ended: bool,
+}
+
+impl Conn {
+    /// Starts a probe on `service`.
+    pub fn open(service: &str) -> Conn {
+        let mut child = Command::new(ocui_test_support::xpc_probe_bin())
+            .args(["pipe", service])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let stdin = child.stdin.take();
+        let stdout = child.stdout.take().unwrap();
+        let (tx, lines) = mpsc::channel();
+        std::thread::spawn(move || {
+            for line in BufReader::new(stdout).lines() {
+                let Ok(line) = line else { return };
+                if tx.send(line).is_err() {
+                    return;
+                }
             }
-            let end = Instant::now() + WAIT;
-            while matches!(self.child.try_wait(), Ok(None)) && Instant::now() < end {
-                std::thread::sleep(Duration::from_millis(10));
+        });
+        Conn {
+            child,
+            stdin,
+            lines,
+            wait: WAIT,
+            ended: false,
+        }
+    }
+
+    /// The wait of each later read (default [`WAIT`]).
+    pub fn set_wait(&mut self, wait: Duration) {
+        self.wait = wait;
+    }
+
+    /// The probe's pid (to kill the client process).
+    pub fn pid(&self) -> u32 {
+        self.child.id()
+    }
+
+    /// Sends `bytes` as one message's whole `data` value.
+    pub fn send_raw(&mut self, bytes: &[u8]) {
+        use std::fmt::Write as _;
+        let mut line = String::with_capacity(bytes.len() * 2 + 1);
+        for b in bytes {
+            let _ = write!(line, "{b:02x}");
+        }
+        line.push('\n');
+        if let Some(stdin) = self.stdin.as_mut() {
+            let _ = stdin.write_all(line.as_bytes());
+            let _ = stdin.flush();
+        }
+    }
+
+    /// The next line within the wait; `None` when the probe ended; a panic past the wait.
+    fn next_line(&mut self) -> Option<String> {
+        match self.lines.recv_timeout(self.wait) {
+            Ok(line) => Some(line),
+            Err(mpsc::RecvTimeoutError::Disconnected) => None,
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                panic!("no reply or event within {:?}", self.wait)
             }
         }
+    }
+
+    /// The next reply's whole frame, or `None` when the connection ended (an `event` line or
+    /// the probe's end).
+    pub fn read_frame(&mut self) -> Option<Vec<u8>> {
+        if self.ended {
+            return None;
+        }
+        let Some(line) = self.next_line() else {
+            self.ended = true;
+            return None;
+        };
+        if let Some(hex) = line.strip_prefix("frame ") {
+            Some(from_hex(hex))
+        } else if line.starts_with("event ") {
+            self.ended = true;
+            None
+        } else {
+            panic!("unexpected probe line: {line}")
+        }
+    }
+
+    /// Whether a line arrives within `wait` (it is consumed).
+    pub fn quiet_for(&mut self, wait: Duration) -> bool {
+        matches!(
+            self.lines.recv_timeout(wait),
+            Err(mpsc::RecvTimeoutError::Timeout)
+        )
+    }
+}
+
+impl Drop for Conn {
+    fn drop(&mut self) {
+        drop(self.stdin.take());
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
+}
+
+fn from_hex(hex: &str) -> Vec<u8> {
+    (0..hex.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap())
+        .collect()
 }
 
 fn drain(
@@ -208,21 +313,6 @@ pub fn wait_with_deadline(child: &mut Child) -> ExitStatus {
         assert!(Instant::now() < end, "process did not exit within {WAIT:?}");
         std::thread::sleep(Duration::from_millis(10));
     }
-}
-
-/// Serialises [`with_umask`]: the umask is process-wide.
-static UMASK: Mutex<()> = Mutex::new(());
-
-/// Runs `f` with the process umask set to `mask` (a child spawned in `f` inherits it), then
-/// restores the previous umask.
-pub fn with_umask<T>(mask: nix::sys::stat::Mode, f: impl FnOnce() -> T) -> T {
-    let _guard = UMASK
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let old = nix::sys::stat::umask(mask);
-    let out = f();
-    nix::sys::stat::umask(old);
-    out
 }
 
 /// Runs the helper binary with `args` to completion (for start-up refusals). A Helper still
@@ -259,40 +349,43 @@ pub fn frame(body: &[u8]) -> Vec<u8> {
     out
 }
 
-pub fn send(s: &mut UnixStream, request: &Request) {
-    s.write_all(&encode(request).unwrap()).unwrap();
+pub fn send(s: &mut Conn, request: &Request) {
+    s.send_raw(&encode(request).unwrap());
 }
 
-pub fn send_raw(s: &mut UnixStream, bytes: &[u8]) {
-    s.write_all(bytes).unwrap();
+pub fn send_raw(s: &mut Conn, bytes: &[u8]) {
+    s.send_raw(bytes);
 }
 
-/// The next reply, or `None` at EOF.
-pub fn read_reply(s: &mut UnixStream) -> Option<Reply> {
-    let mut header = [0u8; 4];
-    match s.read_exact(&mut header) {
-        Ok(()) => {}
-        Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => return None,
-        Err(e) => panic!("read failed: {e}"),
+/// Sends `bytes`, a socket-era byte stream of frames, as XPC messages: each whole frame (4-byte
+/// length, then that many bytes) as its own message, and a last piece that is not a whole frame
+/// (a header announcing more than is left, or fewer than 4 bytes) as one message.
+pub fn send_stream(s: &mut Conn, bytes: &[u8]) {
+    let mut rest = bytes;
+    while rest.len() >= 4 {
+        let len =
+            usize::try_from(u32::from_be_bytes([rest[0], rest[1], rest[2], rest[3]])).unwrap();
+        if len == 0 || rest.len() - 4 < len {
+            break;
+        }
+        s.send_raw(&rest[..4 + len]);
+        rest = &rest[4 + len..];
     }
-    let mut body = vec![0u8; usize::try_from(u32::from_be_bytes(header)).unwrap()];
-    s.read_exact(&mut body).unwrap();
-    Some(decode_reply(&body).unwrap())
+    if !rest.is_empty() {
+        s.send_raw(rest);
+    }
 }
 
-/// Asserts the connection is at EOF (the Helper closed it) without more bytes.
-pub fn assert_eof(s: &mut UnixStream) {
-    let mut rest = Vec::new();
-    match s.read_to_end(&mut rest) {
-        Ok(_) => assert!(
-            rest.is_empty(),
-            "extra bytes after the last reply: {rest:?}"
-        ),
-        Err(e) => assert_eq!(
-            e.kind(),
-            std::io::ErrorKind::ConnectionReset,
-            "expected EOF: {e}"
-        ),
+/// The next reply, or `None` when the connection ended without one.
+pub fn read_reply(s: &mut Conn) -> Option<Reply> {
+    let frame = s.read_frame()?;
+    Some(decode_reply(split_frame(&frame).unwrap()).unwrap())
+}
+
+/// Asserts the connection ended (the Helper cancelled it) without another reply.
+pub fn assert_eof(s: &mut Conn) {
+    if let Some(frame) = s.read_frame() {
+        panic!("a reply after the last one: {frame:?}");
     }
 }
 
@@ -359,7 +452,7 @@ impl Helper {
     }
 
     /// A connection that has sent `Hello` and read its ack.
-    pub fn session(&self) -> UnixStream {
+    pub fn session(&self) -> Conn {
         let mut s = self.connect();
         send(
             &mut s,

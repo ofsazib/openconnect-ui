@@ -1,6 +1,6 @@
 //! `helper` binary: exit 0 after a clean shutdown (SIGINT/SIGTERM), 1 when it refuses to start,
 //! 2 for bad flags (clap), before logging starts. With `--install-openconnect` (task 031) it
-//! installs the openconnect copy and exits (0 / 1 / 2) before any log or socket setup.
+//! installs the openconnect copy and exits (0 / 1 / 2) before any log or XPC setup.
 
 #![forbid(unsafe_code)]
 

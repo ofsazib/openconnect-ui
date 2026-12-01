@@ -81,7 +81,9 @@ run() {
 	cargo audit --db "$ADVISORY" --no-fetch --deny warnings --file crates/it/Cargo.lock || failed+=("cargo audit (crates/it)")
 	cargo deny --locked --offline check || failed+=("cargo deny")
 	cargo deny --manifest-path crates/it/Cargo.toml --locked --offline check || failed+=("cargo deny (crates/it)")
-	osv-scanner scan source --lockfile Cargo.lock --lockfile crates/it/Cargo.lock --offline-vulnerabilities || failed+=("osv-scanner")
+	# One config for both lock files (task 030.02): crates/it links the Agent library, so its lock
+	# holds the same Linux-only crates the root osv-scanner.toml ignores.
+	osv-scanner scan source --config osv-scanner.toml --lockfile Cargo.lock --lockfile crates/it/Cargo.lock --offline-vulnerabilities || failed+=("osv-scanner")
 	semgrep scan --metrics=off --disable-version-check --error --quiet \
 		--config "$SEMGREP_DIR/owasp-top-ten.yml" --config "$SEMGREP_DIR/rust.yml" . || failed+=("semgrep")
 	if [ ${#failed[@]} -gt 0 ]; then

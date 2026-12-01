@@ -1,11 +1,10 @@
-//! The Helper socket's path, checked before any `bind` or `connect`.
+//! A Unix socket path for the Agent's dev-only test fakes (`test-connector`), checked before any
+//! `bind` or `connect`; the Helper has no socket (task 030.02).
 
 use std::ffi::OsStr;
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
-
-use crate::BUNDLE_ID;
 
 /// The longest socket path accepted, in bytes: macOS `sun_path` holds 104 bytes including the
 /// terminating NUL.
@@ -30,12 +29,6 @@ pub enum SocketPathError {
 pub struct SocketPath(PathBuf);
 
 impl SocketPath {
-    /// The production path, `/var/run/<bundle id>/helper.sock`.
-    #[must_use]
-    pub fn production() -> Self {
-        SocketPath(PathBuf::from(format!("/var/run/{BUNDLE_ID}/helper.sock")))
-    }
-
     /// The path.
     #[must_use]
     pub fn as_path(&self) -> &Path {
@@ -106,15 +99,5 @@ mod tests {
         for (input, want) in cases {
             assert_eq!(parse(input), Err(want), "{input:?}");
         }
-    }
-
-    #[test]
-    fn production_path_derives_from_the_bundle_id() {
-        let path = SocketPath::production();
-        assert_eq!(
-            path.to_string(),
-            "/var/run/dev.ofsazib.openconnect-ui/helper.sock"
-        );
-        assert_eq!(SocketPath::try_from(path.as_path().as_os_str()), Ok(path));
     }
 }
