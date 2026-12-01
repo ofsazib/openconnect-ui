@@ -165,10 +165,36 @@ pub fn verify() -> Result<Verified, VerifyError> {
 #[cfg(test)]
 pub(crate) const NO_LOAD_DEADLINE: Duration = Duration::from_secs(60);
 
-/// [`verify_in`] with [`NO_LOAD_DEADLINE`]. Tests only.
+/// The copy-check deadline of [`verify_in_unhurried`]: `ocui_test_support::budget::COPY_CHECK_RUN`
+/// (30 s), for tests whose result is meant to come from the copy, not from the clock (task 041).
+/// The 5 s [`COPY_CHECK_DEADLINE`] has its own tests (`check_past_deadline_times_out`).
+#[cfg(test)]
+pub(crate) const NO_LOAD_COPY_CHECK: Duration = ocui_test_support::budget::COPY_CHECK_RUN;
+
+/// [`verify_in`]'s copy check and `--version` run with [`NO_LOAD_COPY_CHECK`] and
+/// [`NO_LOAD_DEADLINE`] in place of the 5 s deadlines: for tests whose subject is the copy check.
+/// Tests only.
 #[cfg(test)]
 pub(crate) fn verify_in_unhurried(dir: &Path, owner: u32) -> Result<Verified, VerifyError> {
-    verify_in(dir, owner, NO_LOAD_DEADLINE)
+    let expect = Expect {
+        uid: owner,
+        gid: nix::unistd::getegid().as_raw(),
+    };
+    let layout = CopyLayout::at(dir);
+    verify_with(
+        move || check_bounded(RealFs, layout, expect, NO_LOAD_COPY_CHECK, &STALLED),
+        NO_LOAD_DEADLINE,
+    )
+}
+
+/// The copy root `dir`'s paths ([`CopyLayout::paths`]) with no copy check, then `--version` with
+/// [`NO_LOAD_DEADLINE`]: for tests whose subject is not the copy check, so the copy check's
+/// files reads and hashing are not on their path (task 041). Tests only: the unit-test target is
+/// the only build that compiles it.
+#[cfg(test)]
+pub(crate) fn verify_in_unchecked(dir: &Path) -> Result<Verified, VerifyError> {
+    let layout = CopyLayout::at(dir);
+    verify_with(move || Ok(layout.paths()), NO_LOAD_DEADLINE)
 }
 
 /// [`verify`] for the copy root `dir` (its directories above are not checked), with `owner` as

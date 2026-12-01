@@ -71,9 +71,9 @@ impl Fixture {
         self.write_fake(&format!("/bin/cat '{}'", self.data().display()));
     }
 
-    /// Verifies with [`NO_LOAD_DEADLINE`] in place of the 5 s one.
+    /// Verifies with [`NO_LOAD_COPY_CHECK`] and [`NO_LOAD_DEADLINE`] in place of the 5 s ones.
     fn verify(&self) -> Result<Verified, VerifyError> {
-        verify_in(&self.fake.pins(), me(), NO_LOAD_DEADLINE)
+        verify_in_unhurried(&self.fake.pins(), me())
     }
 
     /// Verifies with the production [`VERSION_DEADLINE`]; for the timeout tests.
@@ -381,4 +381,43 @@ fn version_child_gets_a_cleared_environment() {
         }
     }
     assert_eq!(path.as_deref(), Some("/usr/bin:/bin"), "{text}");
+}
+
+/// Task 041: `verify_in_unchecked` returns the layout's paths without the copy check (a mode the
+/// check refuses passes it), still runs `--version` once, and still refuses a failing
+/// `--version`.
+#[test]
+fn verify_in_unchecked_skips_the_copy_check() {
+    let fake = FakeDir::new(&["exit=0"]);
+    fs::set_permissions(fake.openconnect(), fs::Permissions::from_mode(0o775)).unwrap();
+    assert_eq!(
+        refused(verify_in_unhurried(&fake.pins(), me())),
+        Err(VerifyError::Copy(CopyReason::FileMode))
+    );
+    assert_eq!(fake.version_runs(), 0);
+    let v = verify_in_unchecked(&fake.pins()).unwrap();
+    let want = crate::platform::copy_check::CopyLayout::at(&fake.pins()).paths();
+    assert_eq!(v.openconnect(), want.openconnect);
+    assert_eq!(v.openconnect(), fake.openconnect());
+    assert_eq!(v.vpnc_script(), want.vpnc_script);
+    assert_eq!(v.vpnc_wrapper(), want.vpnc_wrapper);
+    assert_eq!(fake.version_runs(), 1);
+    let f = Fixture::new();
+    f.write_fake("exit 3");
+    assert_eq!(
+        refused(verify_in_unchecked(&f.fake.pins())),
+        Err(VerifyError::VersionExit)
+    );
+}
+
+/// Task 041: the tests' copy-check deadline is the shared budget's, longer than the 5 s
+/// production one, and a copy check plus a `--version` run fit in one test wait.
+#[test]
+fn no_load_copy_check_is_the_budget() {
+    use ocui_test_support::budget;
+    assert_eq!(NO_LOAD_COPY_CHECK, budget::COPY_CHECK_RUN);
+    assert_eq!(NO_LOAD_COPY_CHECK, Duration::from_secs(30));
+    assert!(NO_LOAD_COPY_CHECK > COPY_CHECK_DEADLINE);
+    assert_eq!(COPY_CHECK_DEADLINE, Duration::from_secs(5));
+    assert!(NO_LOAD_COPY_CHECK + NO_LOAD_DEADLINE < budget::TEST_WAIT);
 }

@@ -319,7 +319,7 @@ mod tests {
     use ocui_test_support::fake::{FAKE_WAIT, FakeDir};
 
     use super::*;
-    use crate::platform::openconnect::verify_in_unhurried;
+    use crate::platform::openconnect::verify_in_unchecked;
     use ocui_core::profile::{DnsInput, ProfileFields, ProfileInput, RoutingInput};
 
     /// The env of a Profile with `routing` and `dns`.
@@ -341,10 +341,6 @@ mod tests {
         env_of(RoutingInput::default(), DnsInput::default())
     }
 
-    fn me() -> u32 {
-        nix::unistd::getuid().as_raw()
-    }
-
     async fn ready(fake: &FakeDir, pid: u32) {
         let end = Instant::now() + FAKE_WAIT;
         while !fake.has(pid, "ready") {
@@ -357,7 +353,7 @@ mod tests {
     #[tokio::test]
     async fn reaped_child_gets_no_signal() {
         let sentinel_dir = FakeDir::new(&["ignore-int-term", "ignore-hup", "usr2"]);
-        let sentinel_v = verify_in_unhurried(&sentinel_dir.pins(), me()).unwrap();
+        let sentinel_v = verify_in_unchecked(&sentinel_dir.pins()).unwrap();
         let Spawned {
             child: mut sentinel,
             stdin,
@@ -368,7 +364,7 @@ mod tests {
         ready(&sentinel_dir, sentinel_pid).await;
 
         let fake = FakeDir::new(&["exit=0"]);
-        let v = verify_in_unhurried(&fake.pins(), me()).unwrap();
+        let v = verify_in_unchecked(&fake.pins()).unwrap();
         let Spawned {
             mut child, stdin, ..
         } = spawn(&v, vec![], &no_routing(), OutputMode::Plain).unwrap();
@@ -418,7 +414,7 @@ mod tests {
     #[tokio::test]
     async fn write_to_an_exited_child_fails() {
         let fake = FakeDir::new(&["exit-early"]);
-        let v = verify_in_unhurried(&fake.pins(), me()).unwrap();
+        let v = verify_in_unchecked(&fake.pins()).unwrap();
         let Spawned {
             mut child,
             mut stdin,
@@ -435,7 +431,7 @@ mod tests {
     #[tokio::test]
     async fn write_secret_cookie_arm() {
         let fake = FakeDir::new(&[]);
-        let v = verify_in_unhurried(&fake.pins(), me()).unwrap();
+        let v = verify_in_unchecked(&fake.pins()).unwrap();
         let Spawned {
             mut child,
             mut stdin,

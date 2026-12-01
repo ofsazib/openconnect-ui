@@ -19,16 +19,35 @@ use ocui_core::ipc::{
 };
 use ocui_core::openconnect::{AuthInput, TRUST_HINT, args};
 use ocui_core::profile::{Fingerprint, Profile, ProfileFields, ProfileId, ProfileInput};
+use ocui_test_support::budget;
 use ocui_test_support::capture_logs;
-use ocui_test_support::fake::{FAKE_WAIT, FakeDir};
+use ocui_test_support::fake::FakeDir;
 use tokio::sync::broadcast::error::{RecvError, TryRecvError};
 
 use super::{StreamEvent, Subscription, TeardownTimers, TunnelConfig, TunnelHandle, spawn};
-use crate::platform::openconnect::verify_in_unhurried;
+use crate::platform::openconnect::{verify_in_unchecked, verify_in_unhurried};
 use crate::platform::process::TUNNEL_PATH;
 
 const PW: &str = "PLANTED-pw-006 x";
 const ID: &str = "3f2b8c1e-9a4d-4b6e-8f10-2a3b4c5d6e7f";
+
+/// The bound of each wait on the fake or the actor in these tests and their `otp_tests` and
+/// `suspend` submodules (task 041): `budget::TEST_WAIT` (110 s). A wait that starts with a
+/// `Connect` or probe covers its `--version` run (at most `budget::VERSION_RUN`, 60 s) and the
+/// fake's start; the bound still ends before nextest's per-test budget. A safety net, not a
+/// timing assumption.
+const WAIT: Duration = budget::TEST_WAIT;
+
+/// The probe deadline of the tests whose subject is not the deadline (task 041): 40 s, what is
+/// left of [`WAIT`] after a `--version` run, less 10 s; `probe_deadline_both_sides` keeps its
+/// own short deadline.
+const NO_LOAD_PROBE: Duration =
+    Duration::from_secs(budget::TEST_WAIT.as_secs() - budget::VERSION_RUN.as_secs() - 10);
+
+const _: () = assert!(
+    budget::VERSION_RUN.as_secs() + NO_LOAD_PROBE.as_secs() < WAIT.as_secs(),
+    "a --version run plus a probe must end within one wait"
+);
 
 const FAST: TeardownTimers = TeardownTimers {
     sighup_wait: Duration::from_millis(300),
@@ -89,7 +108,17 @@ struct H {
     tunnel: TunnelHandle,
 }
 
+/// The config of a test whose subject is not the copy check: `verify_in_unchecked` (the copy's
+/// paths with no copy check, then `--version`), so the copy check's reads, hashing and deadline
+/// are not on the test's path (task 041).
 fn config_for(fake: &FakeDir, timers: TeardownTimers) -> TunnelConfig {
+    let pins = fake.pins();
+    TunnelConfig::new(Arc::new(move || verify_in_unchecked(&pins)), timers)
+}
+
+/// The config of a test whose subject is a copy-check refusal: the real copy check with the
+/// tests' budget deadline (`verify_in_unhurried`, task 041).
+fn config_checked_for(fake: &FakeDir, timers: TeardownTimers) -> TunnelConfig {
     let pins = fake.pins();
     TunnelConfig::new(Arc::new(move || verify_in_unhurried(&pins, me())), timers)
 }
@@ -126,7 +155,7 @@ impl H {
 
     /// Waits (without blocking the runtime) for the one spawned run to write `name`.
     async fn wait_for(&self, name: &str) -> u32 {
-        let end = Instant::now() + FAKE_WAIT;
+        let end = Instant::now() + WAIT;
         loop {
             if let Some(&pid) = self.fake.spawned().last()
                 && self.fake.has(pid, name)
@@ -149,7 +178,7 @@ impl H {
 
     /// Waits for a run other than those in `seen` to write `name`.
     async fn wait_new(&self, name: &str, seen: &[u32]) -> u32 {
-        let end = Instant::now() + FAKE_WAIT;
+        let end = Instant::now() + WAIT;
         loop {
             if let Some(pid) = self
                 .fake
@@ -465,11 +494,11 @@ fn norm(state: TunnelState) -> TunnelState {
     }
 }
 
-/// The next published state (bounded by `FAKE_WAIT`).
+/// The next published state (bounded by `WAIT`).
 async fn next(events: &mut tokio::sync::broadcast::Receiver<StreamEvent>) -> TunnelState {
-    match tokio::time::timeout(FAKE_WAIT, events.recv())
+    match tokio::time::timeout(WAIT, events.recv())
         .await
-        .expect("no event within FAKE_WAIT")
+        .expect("no event within WAIT")
         .unwrap()
     {
         StreamEvent::State(state) => state,
@@ -500,7 +529,9 @@ async fn unexpected_exit_is_reported_once() {
 /// T30: `verify()` refuses → `OpenconnectUnavailable { Pin }`, nothing ran.
 #[tokio::test]
 async fn verify_failure_is_unavailable_and_spawns_nothing() {
-    let h = start(&[], FAST);
+    let fake = FakeDir::new(&[]);
+    let (tunnel, _actor) = spawn(config_checked_for(&fake, FAST));
+    let h = H { fake, tunnel };
     fs::set_permissions(h.fake.openconnect(), fs::Permissions::from_mode(0o775)).unwrap();
     assert_eq!(
         h.connect().await,
@@ -522,7 +553,7 @@ async fn stdin_write_failure_is_spawn_failed_then_exited() {
     let fake = FakeDir::new(&["exit-early"]);
     let mut cfg = config_for(&fake, FAST);
     cfg.before_stdin = Some(Arc::new(|pid: u32| {
-        let end = Instant::now() + FAKE_WAIT;
+        let end = Instant::now() + WAIT;
         loop {
             let out = std::process::Command::new("/bin/ps")
                 .args(["-o", "stat=", "-p", &pid.to_string()])
@@ -546,7 +577,7 @@ async fn stdin_write_failure_is_spawn_failed_then_exited() {
             error: TunnelError::SpawnFailed
         }
     );
-    let end = Instant::now() + FAKE_WAIT;
+    let end = Instant::now() + WAIT;
     let state = loop {
         let s = h.status().await;
         if !matches!(s, TunnelState::Connecting { .. }) {
@@ -592,7 +623,7 @@ async fn spawn_failure_is_spawn_failed_and_idle() {
     let h = start(&["version-gate"], FAST);
     let connect = h.tunnel.call(connect_cmd(PW));
     let remove = async {
-        let end = Instant::now() + FAKE_WAIT;
+        let end = Instant::now() + WAIT;
         while h.fake.version_runs() == 0 {
             assert!(Instant::now() < end, "--version never ran");
             tokio::time::sleep(Duration::from_millis(10)).await;
@@ -692,7 +723,9 @@ async fn subscriber_sees_scripted_sequence() {
 }
 
 /// T23: each failure shape on stderr, then the exit, gives its reason (10 runs each: the drains
-/// are read before the exit is fed).
+/// are read before the exit is fed). One fake copy serves all 70 runs (task 041: a fresh copy
+/// per run, each a new executable's first run, took 43-49 s alone, KF-007); each run is a run not
+/// seen before, and its `Exited` is consumed through `Status` before the next `Connect`.
 #[tokio::test]
 async fn each_failure_line_sets_the_exit_reason() {
     let short = format!("{}=", &PIN[..PIN.len() - 2]);
@@ -729,15 +762,25 @@ async fn each_failure_line_sets_the_exit_reason() {
             exited(ExitKind::Code(1)),
         ),
     ];
+    let h = start(&[], FAST);
     for (stderr, exit, want) in rows {
+        h.fake.set_modes(&["output", exit]);
+        h.fake.set_output(b"", stderr.as_bytes());
         for run in 0..10 {
-            let h = start(&["output", exit], FAST);
-            h.fake.set_output(b"", stderr.as_bytes());
-            h.running().await;
+            let seen = h.fake.spawned();
+            assert_eq!(h.connect().await, Reply::Connecting { profile_id: id() });
+            h.wait_new("ready", &seen).await;
             assert_eq!(norm(wait_exited(&h).await), want, "{stderr:?} run {run}");
-            h.finish().await;
+            assert_eq!(norm(h.status().await), want, "{stderr:?} run {run}");
+            assert_eq!(
+                h.status().await,
+                TunnelState::Idle {},
+                "{stderr:?} run {run}"
+            );
         }
     }
+    assert_eq!(h.fake.spawned().len(), 70);
+    h.finish().await;
 }
 
 /// T24: a process holding the child's pipes open delays the exit report by the drain grace only.
@@ -789,7 +832,7 @@ async fn lagging_receiver_boundary() {
         assert_eq!(idle.first, TunnelState::Connecting { profile_id: id() });
         h.fake.open_output_gate();
         let last = format!("10.0.{}.{}", n / 256, n % 256);
-        let end = Instant::now() + FAKE_WAIT;
+        let end = Instant::now() + WAIT;
         loop {
             if let TunnelState::Connected { ip, .. } = h.status().await
                 && ip.to_string() == last
@@ -1049,7 +1092,7 @@ async fn disconnect_during_drain_grace_is_clean() {
     let (tunnel, _actor) = spawn(cfg);
     let h = H { fake, tunnel };
     let pid = h.running().await;
-    let end = Instant::now() + FAKE_WAIT;
+    let end = Instant::now() + WAIT;
     while !logs.text().contains("tunnel_exited") {
         assert!(Instant::now() < end, "never reaped");
         tokio::time::sleep(Duration::from_millis(10)).await;
@@ -1072,7 +1115,7 @@ async fn disconnect_during_drain_grace_is_clean() {
 
 /// Waits (without blocking the runtime) until `cond` holds.
 async fn until(what: &str, mut cond: impl FnMut() -> bool) {
-    let end = Instant::now() + FAKE_WAIT;
+    let end = Instant::now() + WAIT;
     while !cond() {
         assert!(Instant::now() < end, "never: {what}");
         tokio::time::sleep(Duration::from_millis(10)).await;
@@ -1080,7 +1123,7 @@ async fn until(what: &str, mut cond: impl FnMut() -> bool) {
 }
 
 async fn next_cookie(sub: &mut Subscription) -> super::CookieIssued {
-    tokio::time::timeout(FAKE_WAIT, sub.cookies.recv())
+    tokio::time::timeout(WAIT, sub.cookies.recv())
         .await
         .expect("no cookie in time")
         .expect("cookie queue closed")
@@ -1161,7 +1204,7 @@ async fn cookie_fans_out_then_helper_holds_none() {
     }
     assert_eq!(ocui_core::credentials::live_cookies(), 0);
     assert_eq!(h.tunnel.cookies_undelivered(), 0);
-    let end = Instant::now() + FAKE_WAIT;
+    let end = Instant::now() + WAIT;
     loop {
         if let TunnelState::Connected { ip, .. } = h.status().await {
             assert_eq!(ip.to_string(), "10.0.0.1");
@@ -1350,7 +1393,7 @@ fn start_probe(modes: &[&str], deadline: Duration) -> H {
 #[tokio::test]
 async fn probe_spawns_with_dummy_pin_and_empty_stdin() {
     let logs = capture_logs();
-    let h = start_probe(&["output", "exit=1"], Duration::from_secs(10));
+    let h = start_probe(&["output", "exit=1"], NO_LOAD_PROBE);
     h.fake.set_output(
         b"POST https://vpn.example.com/\n",
         mismatch_line(SERVER_PIN).as_bytes(),
@@ -1411,7 +1454,7 @@ async fn probe_mismatch_wins_over_untrusted_and_failure_rows() {
         ),
     ];
     for (stderr, want) in rows {
-        let h = start_probe(&["output", "exit=1"], Duration::from_secs(10));
+        let h = start_probe(&["output", "exit=1"], NO_LOAD_PROBE);
         h.fake.set_output(b"", stderr.as_bytes());
         assert_eq!(h.call(probe_cmd()).await, want, "{stderr:?}");
         h.finish().await;
@@ -1439,7 +1482,7 @@ async fn probe_deadline_both_sides() {
     assert!(!alive(pid), "the probe child outlived its deadline");
     h.finish().await;
     // Printed at once, never exiting: the pin, well before a long deadline; the child is killed.
-    let h = start_probe(&["output"], Duration::from_secs(10));
+    let h = start_probe(&["output"], NO_LOAD_PROBE);
     h.fake.set_output(b"", mismatch_line(SERVER_PIN).as_bytes());
     assert_eq!(h.call(probe_cmd()).await, fingerprint(SERVER_PIN));
     let [pid] = h.fake.spawned()[..] else {
@@ -1454,7 +1497,7 @@ async fn probe_deadline_both_sides() {
 async fn probe_verify_refused_spawns_nothing() {
     let fake = FakeDir::new(&[]);
     fs::set_permissions(fake.openconnect(), fs::Permissions::from_mode(0o777)).unwrap();
-    let (tunnel, _actor) = spawn(config_for(&fake, FAST));
+    let (tunnel, _actor) = spawn(config_checked_for(&fake, FAST));
     let h = H { fake, tunnel };
     assert_eq!(
         h.call(probe_cmd()).await,
@@ -1488,7 +1531,7 @@ async fn probe_while_running_is_already_connected() {
 /// probes are `Busy`; one spawn. Then ten at once from a barrier: exactly one runs.
 #[tokio::test]
 async fn ten_concurrent_probes_one_runs() {
-    let h = start_probe(&["output-gate", "exit=1"], Duration::from_secs(10));
+    let h = start_probe(&["output-gate", "exit=1"], NO_LOAD_PROBE);
     h.fake.set_output(b"", mismatch_line(SERVER_PIN).as_bytes());
     let first = {
         let t = h.tunnel.clone();
@@ -1515,7 +1558,7 @@ async fn ten_concurrent_probes_one_runs() {
     h.finish().await;
 
     // Ten released together: every call is answered or holds the slot before the gate opens.
-    let h = start_probe(&["output-gate", "exit=1"], Duration::from_secs(10));
+    let h = start_probe(&["output-gate", "exit=1"], NO_LOAD_PROBE);
     h.fake.set_output(b"", mismatch_line(SERVER_PIN).as_bytes());
     let barrier = Arc::new(tokio::sync::Barrier::new(10));
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
@@ -1561,7 +1604,7 @@ async fn futures_join(handles: Vec<tokio::task::JoinHandle<Reply>>) -> Vec<Reply
 /// probe; after it the slot is free.
 #[tokio::test]
 async fn connect_disconnect_status_during_probe() {
-    let h = start_probe(&["output-gate", "exit=1"], Duration::from_secs(10));
+    let h = start_probe(&["output-gate", "exit=1"], NO_LOAD_PROBE);
     h.fake.set_output(b"", mismatch_line(SERVER_PIN).as_bytes());
     let first = {
         let t = h.tunnel.clone();
@@ -1594,7 +1637,7 @@ async fn connect_disconnect_status_during_probe() {
 /// T31: the Helper stopping during a probe → `ProbeFailed { Shutdown }`, the child reaped.
 #[tokio::test]
 async fn shutdown_during_probe() {
-    let h = start_probe(&[], Duration::from_secs(10));
+    let h = start_probe(&[], NO_LOAD_PROBE);
     let first = {
         let t = h.tunnel.clone();
         tokio::spawn(async move { t.call(probe_cmd()).await.unwrap() })
@@ -1634,6 +1677,18 @@ async fn banner_spoof_after_tls_line_is_ignored() {
         h.finish().await;
     }
 }
+/// Task 041: the waits and the probe deadline of these tests come from the shared budget: the
+/// wait is `TEST_WAIT` (110 s), the probe deadline 40 s, and a `--version` run plus a probe end
+/// within one wait, which ends within nextest's per-test budget.
+#[test]
+fn waits_come_from_the_budget() {
+    assert_eq!(WAIT, budget::TEST_WAIT);
+    assert_eq!(WAIT, Duration::from_secs(110));
+    assert_eq!(NO_LOAD_PROBE, Duration::from_secs(40));
+    assert!(budget::VERSION_RUN + NO_LOAD_PROBE < WAIT);
+    assert!(WAIT < budget::PER_TEST);
+}
+
 #[path = "otp_tests.rs"]
 mod otp_tests;
 #[path = "suspend_tests.rs"]
