@@ -1,8 +1,10 @@
 //! G5 (task 030.02) on the Helper binary of this test run, and the closed lists' own rows. The
 //! lists and the per-slice check live in `ocui_test_support::helper_imports` (one copy):
-//! [`file_violations`] reads `lipo -archs`, then `nm -u -j -arch` and `otool -L -arch` of each
-//! slice, and refuses any import or library off the lists, any architecture other than `arm64`
-//! and `x86_64`, any line the parser does not recognise and a failing tool.
+//! [`file_violations`] reads `lipo -archs`, then `nm -u -j -arch`, `otool -L -arch`, `otool -l
+//! -arch` and the disassembly of `__TEXT,__text` and `__TEXT,__stubs` of each slice, and refuses
+//! any import, library, segment or `__TEXT` section off the lists, a kernel-entry instruction, any
+//! architecture other than `arm64` and `x86_64`, any line the parser does not recognise and a
+//! failing tool (rows in `crates/test-support/tests/helper_imports.rs`).
 //!
 //! Checked here: the host-architecture `helper` that cargo builds for this test run (debug, or
 //! coverage-instrumented under `make test`, which allows the coverage runtime's imports). The
@@ -11,8 +13,8 @@
 //! its rows are in `crates/test-support/tests/helper_imports.rs`. Not checked (task 030.02 Known
 //! limit 11): programs the Helper spawns, a symbol looked up at run time through the listed
 //! `dlsym` (std's weak-symbol lookups; a call from Helper code needs `unsafe`, which the Helper
-//! refuses outside `platform/xpc.rs`), and sockets the linked system libraries open inside their
-//! own code. `socketpair` is listed (an unnamed connected pair, used by std and tokio); it cannot
+//! refuses outside `platform/xpc.rs`), instruction bytes held as data and run (needs `unsafe`
+//! too), and sockets the linked system libraries open inside their own code. `socketpair` is listed (an unnamed connected pair, used by std and tokio); it cannot
 //! listen without `listen`.
 
 #![allow(

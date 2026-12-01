@@ -7,8 +7,9 @@
 #                                                    then the check
 #        bash scripts/helper-imports.sh --no-build   the check only (make bundle built the slices)
 # The check: crates/test-support's `helper-imports` on target/aarch64-apple-darwin/release/helper
-# and target/x86_64-apple-darwin/release/helper; every slice must pass the closed lists of
-# crates/test-support/src/helper_imports.rs for a shipped build.
+# and target/x86_64-apple-darwin/release/helper; every slice must pass the closed import, library,
+# segment and section lists of crates/test-support/src/helper_imports.rs for a shipped build and
+# hold no kernel-entry instruction (svc, syscall, ...) in its code sections.
 # Exit: 0 both pass; 1 a violation, a missing slice or a failed build; 2 usage (before cargo runs).
 set -uo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.." || exit 1

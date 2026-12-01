@@ -5,7 +5,8 @@
 //! Tunnel tests run, [`fake_pf`] the kill switch's fake pfctl and sysctl, and [`budget`] the
 //! kill-switch tests' time bounds and their fake-script writer (task 032), and [`launchd`] the
 //! XPC tests' launchd jobs and [`xpc_probe_bin`] their test client (task 030.01), and
-//! [`helper_imports`] the Helper binary's closed import lists (G5, task 030.02).
+//! [`helper_imports`] the Helper binary's closed import, library, segment and section lists and
+//! its kernel-entry instruction check (G5, task 030.02).
 
 #![forbid(unsafe_code)]
 

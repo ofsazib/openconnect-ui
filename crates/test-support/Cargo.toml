@@ -19,8 +19,9 @@ path = "src/bin/fake-openconnect.rs"
 name = "xpc-probe"
 path = "src/bin/xpc-probe.rs"
 
-# Task 030.02 (G5): checks each slice of the release Helper against its closed import lists
-# (scripts/helper-imports.sh runs it in make check and make bundle).
+# Task 030.02 (G5): checks each slice of the release Helper against its closed import, library,
+# segment and section lists and for kernel-entry instructions (scripts/helper-imports.sh runs it
+# in make check and make bundle).
 [[bin]]
 name = "helper-imports"
 path = "src/bin/helper-imports.rs"

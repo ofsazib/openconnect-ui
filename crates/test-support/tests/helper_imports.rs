@@ -10,8 +10,14 @@
     reason = "test code: a failed unwrap is a failed test"
 )]
 
+use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
+
+use ocui_test_support::helper_imports::{
+    ARM64_KERNEL_ENTRY, Build, Segments, X86_64_INT_VECTORS, X86_64_KERNEL_ENTRY,
+    instruction_violations, is_kernel_entry, segment_violations,
+};
 
 const TRIPLES: [(&str, &str); 2] = [
     ("aarch64-apple-darwin", "arm64"),
@@ -87,7 +93,7 @@ fn check(files: &[&Path]) -> Output {
         .unwrap()
 }
 
-fn text(bytes: &[u8]) -> String {
+fn text_of(bytes: &[u8]) -> String {
     String::from_utf8_lossy(bytes).into_owned()
 }
 
@@ -116,7 +122,7 @@ fn build_only_listeners_are_refused_in_each_slice() {
         ];
         for (files, per_arch) in inputs {
             let out = check(&files);
-            let err = text(&out.stderr);
+            let err = text_of(&out.stderr);
             assert_eq!(out.status.code(), Some(1), "{bin}: {err}");
             for ((_, arch), file) in TRIPLES.iter().zip(per_arch) {
                 let prefix = format!("helper-imports: {}: {arch}: ", file.display());
@@ -139,6 +145,464 @@ fn build_only_listeners_are_refused_in_each_slice() {
     }
 }
 
+/// G5 kernel-entry rows (review r3 finding 1): the reviewer's raw-syscall listener (`socket`,
+/// `bind`, `listen` by inline `svc #0x80` / `syscall`, no import) is refused in each slice, on the
+/// universal file and on the two per-triple slices.
+#[test]
+fn raw_syscall_listener_is_refused_in_each_slice() {
+    let target = build_fixture();
+    let dir = tempfile::tempdir().unwrap();
+    let fat = universal(&target, "asm_listener", dir.path());
+    let thin = TRIPLES.map(|(triple, _)| slice(&target, triple, "asm_listener"));
+    let wants = [("arm64", "svc #0x80"), ("x86_64", "syscall")];
+    for (files, per_arch) in [
+        (vec![fat.as_path()], [fat.as_path(), fat.as_path()]),
+        (
+            vec![thin[0].as_path(), thin[1].as_path()],
+            [thin[0].as_path(), thin[1].as_path()],
+        ),
+    ] {
+        let out = check(&files);
+        let err = text_of(&out.stderr);
+        assert_eq!(out.status.code(), Some(1), "{err}");
+        for ((arch, insn), file) in wants.iter().zip(per_arch) {
+            let prefix = format!(
+                "helper-imports: {}: {arch}: kernel-entry instruction {insn:?} in (__TEXT,__text) at 0x",
+                file.display()
+            );
+            assert_eq!(
+                err.lines().filter(|l| l.starts_with(&prefix)).count(),
+                3,
+                "{prefix}: {err}"
+            );
+        }
+    }
+}
+
+/// G5 kernel-entry sibling rows (review r3 finding 1): the other kernel-entry forms in
+/// `__TEXT,__text` (`arm64` `svc` with other immediates, `hvc`, `smc`; `x86_64` `sysenter`, `int`
+/// 0x80–0x82), a raw system call in `global_asm!`, the raw-syscall listener in a `__TEXT`
+/// section of its own (which `otool -tv` does not show) and in a segment of its own: each refused
+/// in the slices that hold it.
+#[test]
+fn kernel_entry_siblings_are_refused() {
+    let target = build_fixture();
+    let dir = tempfile::tempdir().unwrap();
+    let text = |insn: &str| format!("kernel-entry instruction {insn:?} in (__TEXT,__text) at 0x");
+    let rows: &[(&str, &[(&str, String)])] = &[
+        (
+            "kernel_entry_forms",
+            &[
+                ("arm64", text("svc #0")),
+                ("arm64", text("svc #0xffff")),
+                ("arm64", text("hvc #0")),
+                ("arm64", text("smc #0")),
+                ("x86_64", text("sysenter")),
+                ("x86_64", text("int $0x80")),
+                ("x86_64", text("int $0x81")),
+                ("x86_64", text("int $0x82")),
+            ],
+        ),
+        (
+            "global_asm",
+            &[("arm64", text("svc #0x80")), ("x86_64", text("syscall"))],
+        ),
+        (
+            "custom_section",
+            &[
+                (
+                    "arm64",
+                    "section (__TEXT,__g5text) outside the list".to_owned(),
+                ),
+                (
+                    "x86_64",
+                    "section (__TEXT,__g5text) outside the list".to_owned(),
+                ),
+            ],
+        ),
+        (
+            "custom_segment",
+            &[
+                ("arm64", "segment __G5X outside the list".to_owned()),
+                ("x86_64", "segment __G5X outside the list".to_owned()),
+            ],
+        ),
+    ];
+    for (bin, wants) in rows {
+        let fat = universal(&target, bin, dir.path());
+        let out = check(&[&fat]);
+        let err = text_of(&out.stderr);
+        assert_eq!(out.status.code(), Some(1), "{bin}: {err}");
+        for (arch, want) in *wants {
+            let line = format!("helper-imports: {}: {arch}: {want}", fat.display());
+            assert!(
+                err.lines().any(|l| l.starts_with(&line)),
+                "{bin}: {line} missing: {err}"
+            );
+        }
+        assert_eq!(err.lines().count(), wants.len(), "{bin}: {err}");
+    }
+    // `otool -tv` (the `__TEXT,__text` section only) does not show the custom section's
+    // `svc` / `syscall`: the section list is what refuses it.
+    for (triple, insn) in [
+        ("aarch64-apple-darwin", "\tsvc\t"),
+        ("x86_64-apple-darwin", "\tsyscall"),
+    ] {
+        let file = slice(&target, triple, "custom_section");
+        let tv = Command::new("/usr/bin/otool")
+            .arg("-tv")
+            .arg(&file)
+            .output()
+            .unwrap();
+        assert!(tv.status.success());
+        assert!(!text_of(&tv.stdout).contains(insn), "{triple}");
+    }
+}
+
+/// An `otool -l` text of one slice: the header, then `Load command` blocks built from `body`.
+fn otool_l(body: &str) -> String {
+    format!("/zz/helper:\n{body}")
+}
+
+/// A segment block (`LC_SEGMENT_64` unless `cmd` says otherwise) with `sections` after it.
+fn seg(n: u32, cmd: &str, name: &str, prot: &str, sections: &[(&str, &str)]) -> String {
+    let mut s = format!(
+        "Load command {n}\n      cmd {cmd}\n  cmdsize 72\n  segname {name}\n   vmaddr 0x0\n   vmsize 0x0\n  fileoff 0\n filesize 0\n  maxprot {prot}\n initprot {prot}\n   nsects {}\n    flags 0x0\n",
+        sections.len()
+    );
+    for (sect, segname) in sections {
+        let _ = write!(
+            s,
+            "Section\n  sectname {sect}\n   segname {segname}\n      addr 0x0\n      size 0x0\n    offset 0\n     align 2^2 (4)\n    reloff 0\n    nreloc 0\n     flags 0x80000400\n reserved1 0\n reserved2 0\n"
+        );
+    }
+    s
+}
+
+/// The segments of a passing slice: `__TEXT` (r-x) with `__text` and `__stubs`, `__DATA` (rw-),
+/// and a non-segment command whose lines are not read.
+fn good_body() -> String {
+    [
+        seg(0, "LC_SEGMENT_64", "__PAGEZERO", "0x00000000", &[]),
+        seg(
+            1,
+            "LC_SEGMENT_64",
+            "__TEXT",
+            "0x00000005",
+            &[("__text", "__TEXT"), ("__stubs", "__TEXT")],
+        ),
+        seg(2, "LC_SEGMENT_64", "__DATA", "0x00000003", &[("__data", "__DATA")]),
+        "Load command 3\n          cmd LC_LOAD_DYLIB\n      cmdsize 48\n         name /usr/lib/libSystem.B.dylib (offset 24)\n   time stamp 2 Thu Jan  1 06:00:02 1970\n".to_owned(),
+    ]
+    .concat()
+}
+
+/// A `__TEXT` segment (r-x) holding `__text` and `sects`.
+fn text_with(sects: &[(&str, &str)]) -> String {
+    let mut all = vec![("__text", "__TEXT")];
+    all.extend_from_slice(sects);
+    seg(1, "LC_SEGMENT_64", "__TEXT", "0x00000005", &all)
+}
+
+/// `segment_table`'s off-list rows: (body, build, the one violation line).
+fn segment_rows() -> Vec<(String, Build, &'static str)> {
+    vec![
+        (
+            [
+                text_with(&[]),
+                seg(2, "LC_SEGMENT_64", "__ZZ_TEST_DEFINED", "0x00000003", &[]),
+            ]
+            .concat(),
+            Build::TestRun,
+            "segment __ZZ_TEST_DEFINED outside the list",
+        ),
+        (
+            [
+                text_with(&[]),
+                seg(2, "LC_SEGMENT_64", "__LLVM_COV", "0x00000003", &[]),
+            ]
+            .concat(),
+            Build::Shipped,
+            "segment __LLVM_COV outside the list",
+        ),
+        (
+            text_with(&[("__zz_test_defined", "__TEXT")]),
+            Build::TestRun,
+            "section (__TEXT,__zz_test_defined) outside the list",
+        ),
+        (
+            text_with(&[("__init_offsets", "__TEXT")]),
+            Build::Shipped,
+            "section (__TEXT,__init_offsets) outside the list",
+        ),
+        (
+            [
+                text_with(&[]),
+                seg(2, "LC_SEGMENT_64", "__DATA", "0x00000007", &[]),
+            ]
+            .concat(),
+            Build::Shipped,
+            "segment __DATA is executable (maxprot 0x7, initprot 0x7)",
+        ),
+        (
+            [
+                text_with(&[]),
+                seg(2, "LC_SEGMENT_64", "__DATA", "0x00000004", &[]),
+            ]
+            .concat(),
+            Build::Shipped,
+            "segment __DATA is executable (maxprot 0x4, initprot 0x4)",
+        ),
+        (
+            [
+                text_with(&[]),
+                seg(2, "LC_SEGMENT", "__TEXT", "0x00000005", &[]),
+            ]
+            .concat(),
+            Build::Shipped,
+            "load command LC_SEGMENT outside the list",
+        ),
+    ]
+}
+
+/// `segment_table`'s malformed rows: (body, build, the one violation line).
+fn malformed_segment_rows() -> Vec<(String, Build, &'static str)> {
+    vec![
+        (
+            seg(
+                1,
+                "LC_SEGMENT_64",
+                "__TEXT",
+                "0x00000005",
+                &[("__stubs", "__TEXT")],
+            ),
+            Build::Shipped,
+            "no (__TEXT,__text) section",
+        ),
+        (
+            text_with(&[("__zz", "__DATA")]),
+            Build::Shipped,
+            "section (__DATA,__zz) outside its segment",
+        ),
+        (
+            text_with(&[]).replace("   nsects 1\n", "   nsects 2\n"),
+            Build::Shipped,
+            "segment __TEXT: 1 sections where nsects is 2",
+        ),
+        (
+            text_with(&[]).replace("  maxprot 0x00000005\n", "  maxprot rwx\n"),
+            Build::Shipped,
+            "segment block Some(\"__TEXT\") without segname, maxprot, initprot or nsects",
+        ),
+        (
+            text_with(&[("__stubs", "__TEXT")]).replace("  sectname __stubs\n", ""),
+            Build::Shipped,
+            "section block without sectname or segname",
+        ),
+        (
+            [
+                text_with(&[]),
+                seg(2, "LC_SEGMENT_64", "__DATA", "0x00000003", &[])
+                    .replace("      cmd LC_SEGMENT_64\n", ""),
+            ]
+            .concat(),
+            Build::Shipped,
+            "load command without cmd",
+        ),
+        (
+            text_with(&[]).replace("    reloff 0\n", "    zz_test_defined 0\n"),
+            Build::Shipped,
+            "unparsed otool -l line \"    zz_test_defined 0\"",
+        ),
+        (
+            text_with(&[]).replace("    reloff 0\n", "    reloff\n"),
+            Build::Shipped,
+            "unparsed otool -l line \"    reloff\"",
+        ),
+        (
+            ["stray line\n".to_owned(), text_with(&[])].concat(),
+            Build::Shipped,
+            "unparsed otool -l line \"stray line\"",
+        ),
+        (
+            text_with(&[]).replace("Load command 1\n", "Load command x\n"),
+            Build::Shipped,
+            "unparsed otool -l line \"Load command x\"",
+        ),
+        (
+            [
+                "Load command 0\n      cmd LC_UUID\nSection\n".to_owned(),
+                text_with(&[]),
+            ]
+            .concat(),
+            Build::Shipped,
+            "unparsed otool -l line \"Section\"",
+        ),
+    ]
+}
+
+/// G5 segment and section lists (`segment_violations`, review r3 finding 1): what passes, and
+/// the default branch on test-defined names and on each malformed shape.
+#[test]
+fn segment_table() {
+    let good = segment_violations(&otool_l(&good_body()), Build::Shipped);
+    assert_eq!(
+        good,
+        Segments {
+            violations: vec![],
+            code_sections: vec!["__text".to_owned(), "__stubs".to_owned()],
+        }
+    );
+    for (body, build, want) in segment_rows().into_iter().chain(malformed_segment_rows()) {
+        let got = segment_violations(&otool_l(&body), build);
+        assert_eq!(got.violations, vec![want.to_owned()], "{want}\n{body}");
+    }
+    for header in ["", "  /zz/helper:", "/zz/helper"] {
+        let got = segment_violations(&format!("{header}\n{}", good_body()), Build::Shipped);
+        assert_eq!(
+            got.violations,
+            vec![format!("unparsed otool -l header {:?}", Some(header))]
+        );
+    }
+    assert_eq!(
+        segment_violations("", Build::Shipped).violations,
+        vec![
+            "unparsed otool -l header None".to_owned(),
+            "no (__TEXT,__text) section".to_owned()
+        ]
+    );
+}
+
+/// G5 kernel-entry words (`is_kernel_entry`): every listed word refused on its architecture,
+/// with operands and after a prefix; the other architecture's words, other `int` vectors and
+/// ordinary instructions pass; any architecture off the list (test-defined) refuses all.
+#[test]
+fn kernel_entry_table() {
+    for w in ARM64_KERNEL_ENTRY {
+        for insn in [w.to_string(), format!("{w}\t#0x80"), format!("{w}\t#0x0")] {
+            assert!(is_kernel_entry("arm64", &insn), "{insn}");
+        }
+        assert!(!is_kernel_entry("x86_64", w), "{w}");
+    }
+    for w in X86_64_KERNEL_ENTRY {
+        for insn in [w.to_string(), format!("rep {w}"), format!("data16\t{w}")] {
+            assert!(is_kernel_entry("x86_64", &insn), "{insn}");
+        }
+        assert!(!is_kernel_entry("arm64", w), "{w}");
+    }
+    for v in X86_64_INT_VECTORS {
+        assert!(is_kernel_entry("x86_64", &format!("int\t{v}")), "{v}");
+    }
+    for (arch, insn) in [
+        ("x86_64", "int\t$0xff"),
+        ("x86_64", "int\t$0x3"),
+        ("x86_64", "int3"),
+        ("x86_64", "ud2"),
+        ("x86_64", "callq\t0x100207380"),
+        ("x86_64", ".byte 0xff #bad opcode"),
+        ("arm64", "brk\t#0x1"),
+        ("arm64", "adrp\tx16, 185 ; 0x100284000"),
+        ("arm64", "svcx"),
+    ] {
+        assert!(!is_kernel_entry(arch, insn), "{arch} {insn}");
+    }
+    for arch in ["arm64e", "i386", "", "zz_test_defined_arch"] {
+        assert!(is_kernel_entry(arch, "nop"), "{arch}");
+    }
+}
+
+/// G5 disassembly parser (`instruction_violations`): a passing section; each kernel-entry line
+/// named with its section and address; every malformed header or line and an empty section
+/// refused.
+#[test]
+fn instruction_table() {
+    let head = "/zz/helper:\n(__TEXT,__text) section\n";
+    let ok = "_main:\n0000000100000900\tstp\tx26, x25, [sp, #-0x50]!\n0000000100000904\tret\n";
+    assert_eq!(
+        instruction_violations(&format!("{head}{ok}"), "__text", "arm64"),
+        Vec::<String>::new()
+    );
+    assert_eq!(
+        instruction_violations(
+            "/zz/helper:\nContents of (__TEXT,__stubs) section\n0000000100207570\tjmpq\t*0x86aa2(%rip)\n",
+            "__stubs",
+            "x86_64"
+        ),
+        Vec::<String>::new()
+    );
+    let rows: &[(&str, &str, &str, &str)] = &[
+        (
+            "arm64",
+            "__text",
+            "/zz/helper:\n(__TEXT,__text) section\n00000001000008f8\tsvc\t#0x80\n",
+            "kernel-entry instruction \"svc #0x80\" in (__TEXT,__text) at 0x00000001000008f8",
+        ),
+        (
+            "x86_64",
+            "__stubs",
+            "/zz/helper:\nContents of (__TEXT,__stubs) section\n00000001000008ca\tsyscall\n",
+            "kernel-entry instruction \"syscall\" in (__TEXT,__stubs) at 0x00000001000008ca",
+        ),
+        (
+            "arm64",
+            "__text",
+            "/zz/helper:\n(__TEXT,__text) section\n0000000100000900\tret\n0000000100000904 svc #0x80\n",
+            "unparsed otool -v -s line \"0000000100000904 svc #0x80\"",
+        ),
+        (
+            "arm64",
+            "__text",
+            "/zz/helper:\n(__TEXT,__text) section\n0000000100000900\tret\n00000100000904\tsvc\t#0x80\n",
+            "unparsed otool -v -s line \"00000100000904\\tsvc\\t#0x80\"",
+        ),
+        (
+            "arm64",
+            "__text",
+            "/zz/helper:\n(__TEXT,__text) section\n0000000100000900\tret\nzz\tlabel:\n",
+            "unparsed otool -v -s line \"zz\\tlabel:\"",
+        ),
+        (
+            "arm64",
+            "__text",
+            "/zz/helper:\n(__TEXT,__text) section\n0000000100000900\tret\n0000000100000904\t \n",
+            "unparsed otool -v -s line \"0000000100000904\\t \"",
+        ),
+        (
+            "arm64",
+            "__text",
+            "/zz/helper:\n(__TEXT,__text) section\n_main:\n",
+            "no instruction in (__TEXT,__text)",
+        ),
+        (
+            "arm64",
+            "__text",
+            "/zz/helper:\n(__TEXT,__stubs) section\n0000000100000900\tret\n",
+            "unparsed otool -v -s header Some(\"(__TEXT,__stubs) section\")",
+        ),
+        (
+            "arm64",
+            "__text",
+            "/zz/helper\n(__TEXT,__text) section\n0000000100000900\tret\n",
+            "unparsed otool -v -s header Some(\"/zz/helper\")",
+        ),
+    ];
+    for (arch, section, text, want) in rows {
+        assert_eq!(
+            instruction_violations(text, section, arch),
+            vec![(*want).to_owned()],
+            "{text}"
+        );
+    }
+    assert_eq!(
+        instruction_violations("", "__text", "arm64"),
+        vec![
+            "unparsed otool -v -s header None".to_owned(),
+            "unparsed otool -v -s header None".to_owned(),
+            "no instruction in (__TEXT,__text)".to_owned(),
+        ]
+    );
+}
+
 /// G5's command line and its default branch: usage exits 2; a passing file prints its ok line; a
 /// slice without the Helper's identity import, a file `lipo` cannot read and a slice of an
 /// architecture off the list (arm64e, and a CPU type defined here) each exit 1 with their line.
@@ -151,7 +615,7 @@ fn helper_imports_cli_rows() {
             .unwrap();
         assert_eq!(out.status.code(), Some(2), "{args:?}");
         assert_eq!(
-            text(&out.stderr),
+            text_of(&out.stderr),
             "usage: helper-imports <helper binary>...\n"
         );
     }
@@ -160,9 +624,9 @@ fn helper_imports_cli_rows() {
     let dir = tempfile::tempdir().unwrap();
     let clean = universal(&target, "clean", dir.path());
     let out = check(&[&clean]);
-    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    assert_eq!(out.status.code(), Some(0), "{}", text_of(&out.stderr));
     assert_eq!(
-        text(&out.stdout),
+        text_of(&out.stdout),
         format!("helper-imports: ok {}\n", clean.display())
     );
 
@@ -202,10 +666,10 @@ fn helper_imports_cli_rows() {
     for (file, wants) in rows {
         // With the passing file first: its ok line, the failing file's lines, exit 1.
         let out = check(&[&clean, file]);
-        let err = text(&out.stderr);
+        let err = text_of(&out.stderr);
         assert_eq!(out.status.code(), Some(1), "{}: {err}", file.display());
         assert_eq!(
-            text(&out.stdout),
+            text_of(&out.stdout),
             format!("helper-imports: ok {}\n", clean.display())
         );
         let prefix = format!("helper-imports: {}: ", file.display());
@@ -232,8 +696,8 @@ fn make_n(target: &str) -> String {
         make.env_remove(var);
     }
     let out = make.output().unwrap();
-    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
-    text(&out.stdout)
+    assert_eq!(out.status.code(), Some(0), "{}", text_of(&out.stderr));
+    text_of(&out.stdout)
 }
 
 /// G5's wiring: `make helper-imports` runs the script (build and check); `make check` lists the
@@ -280,7 +744,7 @@ fn helper_imports_script_usage() {
             .unwrap();
         assert_eq!(out.status.code(), Some(2), "{args:?}");
         assert_eq!(
-            text(&out.stderr),
+            text_of(&out.stderr),
             "usage: bash scripts/helper-imports.sh [--no-build]\n",
             "{args:?}"
         );

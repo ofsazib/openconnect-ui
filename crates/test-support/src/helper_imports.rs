@@ -1,22 +1,35 @@
-//! G5 (task 030.02): the Helper binary's closed import and library lists, checked per
-//! architecture slice of a Mach-O file.
+//! G5 (task 030.02): the Helper binary's closed import, library, segment and section lists and
+//! its kernel-entry instruction check, run per architecture slice of a Mach-O file.
 //!
-//! [`file_violations`] reads `/usr/bin/lipo -archs`, then for each slice `/usr/bin/nm -u -j -arch`
-//! and `/usr/bin/otool -L -arch`, and returns one line per violation. Passes, per slice (closed
-//! lists): an `arm64` slice imports only [`IMPORTS`]; an `x86_64` slice only [`IMPORTS`] and
-//! [`X86_64_IMPORTS`]; [`Build::TestRun`] (the coverage-instrumented binary of `make test`) also
-//! [`COVERAGE_RUNTIME_IMPORTS`]; every slice links only [`LIBRARIES`] and imports
-//! [`HELPER_IDENTITY`]. Refused (the default branch): any other import or library, a slice of any
-//! other architecture, any `nm` or `otool` line the parser does not recognise, a tool that fails
-//! or prints nothing, and a file `lipo` cannot read. A listening socket of any API (std, tokio,
-//! nix, another crate, C code) needs libSystem's `socket` and `bind` or `listen`, or a framework
-//! listener (Network, `CFSocket`, launchd socket activation); none of these is listed.
+//! [`file_violations`] reads `/usr/bin/lipo -archs`, then for each slice `/usr/bin/nm -u -j -arch`,
+//! `/usr/bin/otool -L -arch`, `/usr/bin/otool -l -arch` and, per [`CODE_SECTIONS`] entry the slice
+//! holds, `/usr/bin/otool -v -s __TEXT <section> -arch`, and returns one line per violation.
+//! Passes, per slice (closed lists): an `arm64` slice imports only [`IMPORTS`]; an `x86_64` slice
+//! only [`IMPORTS`] and [`X86_64_IMPORTS`]; [`Build::TestRun`] (the coverage-instrumented binary
+//! of `make test`) also [`COVERAGE_RUNTIME_IMPORTS`]; every slice links only [`LIBRARIES`],
+//! imports [`HELPER_IDENTITY`], holds only [`SEGMENTS`] ([`Build::TestRun`] also
+//! [`COVERAGE_SEGMENTS`]) of which only [`EXECUTABLE_SEGMENT`] is executable, holds only
+//! [`TEXT_SECTIONS`] in `__TEXT` ([`Build::TestRun`] also [`COVERAGE_TEXT_SECTIONS`]), and holds
+//! no kernel-entry instruction ([`is_kernel_entry`]: `arm64` `svc`, `hvc`, `smc`; `x86_64`
+//! `syscall`, `sysenter`, `int $0x80`-`$0x82`) in its disassembled [`CODE_SECTIONS`]. Refused
+//! (the default branch): any other import, library, segment or `__TEXT` section, a slice of any
+//! other architecture, any `nm`, `otool -L`, `otool -l` or disassembly line the parser does not
+//! recognise, a tool that fails or prints nothing, and a file `lipo` cannot read.
+//!
+//! A listening socket made through libSystem or a framework (std, tokio, nix, another crate, C
+//! code) needs libSystem's `socket` and `bind` or `listen`, or a framework listener (Network,
+//! `CFSocket`, launchd socket activation); none of these is listed. One made of raw system calls
+//! needs a kernel-entry instruction, refused in both code sections a slice may hold (code in any
+//! other `__TEXT` section or segment is refused by the section and segment lists). Not checked
+//! (task 030.02 Known limit 11): instruction bytes held as data and run (a constant jumped to, or
+//! memory made executable at run time; both need `unsafe`), an `x86_64` instruction hidden from
+//! `otool`'s linear disassembly by overlapping bytes, a run-time `dlsym` lookup, programs the
+//! Helper spawns and sockets inside the linked system libraries.
 //!
 //! Callers: `crates/helper/tests/binary_imports.rs` (the binary of the test run), and the
 //! `helper-imports` binary of this crate, which `scripts/helper-imports.sh` runs on the release
 //! Helper of both architectures in `make check` (`make helper-imports`) and in `make bundle`
-//! before `packaging/bundle.sh` joins them (task 030.02 Known limit 11 names what it does not
-//! check).
+//! before `packaging/bundle.sh` joins them.
 
 use std::path::Path;
 use std::process::Command;
@@ -328,6 +341,52 @@ pub const NEVER_ALLOWED: &[&str] = &[
     "CFSocketSetAddress",
 ];
 
+/// The segments a Helper slice may hold (`otool -l`): any other segment is refused.
+pub const SEGMENTS: &[&str] = &[
+    "__DATA",
+    "__DATA_CONST",
+    "__LINKEDIT",
+    "__PAGEZERO",
+    "__TEXT",
+];
+
+/// The segment the coverage runtime adds under `make test`; allowed only for [`Build::TestRun`].
+pub const COVERAGE_SEGMENTS: &[&str] = &["__LLVM_COV"];
+
+/// The only segment that may be executable (`VM_PROT_EXECUTE` in its `maxprot` or `initprot`).
+pub const EXECUTABLE_SEGMENT: &str = "__TEXT";
+
+/// The sections the `__TEXT` segment may hold: any other `__TEXT` section (code placed with
+/// `#[link_section]`, for one) is refused.
+pub const TEXT_SECTIONS: &[&str] = &[
+    "__const",
+    "__cstring",
+    "__eh_frame",
+    "__gcc_except_tab",
+    "__stubs",
+    "__text",
+    "__unwind_info",
+];
+
+/// The `__TEXT` section the coverage runtime adds; allowed only for [`Build::TestRun`].
+pub const COVERAGE_TEXT_SECTIONS: &[&str] = &["__init_offsets"];
+
+/// The `__TEXT` sections that hold instructions, each disassembled
+/// (`otool -v -s __TEXT <section>`) and scanned for a kernel-entry instruction; `__text` must be
+/// present.
+pub const CODE_SECTIONS: &[&str] = &["__stubs", "__text"];
+
+/// The arm64 instructions that enter the kernel (or a hypervisor or monitor) from user code: a
+/// slice holding one, with any operand, is refused.
+pub const ARM64_KERNEL_ENTRY: &[&str] = &["hvc", "smc", "svc"];
+
+/// The `x86_64` instructions that enter the kernel from user code: a slice holding one is refused.
+pub const X86_64_KERNEL_ENTRY: &[&str] = &["syscall", "sysenter"];
+
+/// The `int` vectors XNU serves as system calls on x86 (Unix, Mach, machine-dependent): `int`
+/// with one of these is refused; other vectors raise an exception, not a system call.
+pub const X86_64_INT_VECTORS: &[&str] = &["$0x80", "$0x81", "$0x82"];
+
 /// The extra imports a slice of `arch` (as `lipo -archs` prints it) may hold: `arm64` none,
 /// `x86_64` [`X86_64_IMPORTS`]; `None` for every other architecture (refused).
 #[must_use]
@@ -374,6 +433,261 @@ pub fn violations(nm: &str, otool: &str, arch_extra: &[&str], build: Build) -> V
             Some(name) => out.push(format!("library {name} outside the allow-list")),
             None => out.push(format!("unparsed otool line {line:?}")),
         }
+    }
+    out
+}
+
+/// What [`segment_violations`] reads from one slice's `otool -l` output.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Segments {
+    /// One line per violation.
+    pub violations: Vec<String>,
+    /// The [`CODE_SECTIONS`] the slice holds, in `otool -l` order.
+    pub code_sections: Vec<String>,
+}
+
+/// A `Load command` block's `cmd`, or a `Section` block, being read.
+#[derive(Default)]
+struct Block {
+    cmd: Option<String>,
+    section: bool,
+    segname: Option<String>,
+    sectname: Option<String>,
+    maxprot: Option<u32>,
+    initprot: Option<u32>,
+    nsects: Option<usize>,
+}
+
+/// The `Load command` and `Section` blocks of `otool -l` lines (after the header); each
+/// unparsed line pushes its violation onto `violations`.
+fn parse_blocks<'a>(
+    lines: impl Iterator<Item = &'a str>,
+    violations: &mut Vec<String>,
+) -> Vec<Block> {
+    let mut blocks: Vec<Block> = Vec::new();
+    for line in lines {
+        let trimmed = line.trim();
+        if let Some(n) = trimmed.strip_prefix("Load command ") {
+            if n.parse::<u32>().is_err() {
+                violations.push(format!("unparsed otool -l line {line:?}"));
+            }
+            blocks.push(Block::default());
+            continue;
+        }
+        let Some(block) = blocks.last_mut() else {
+            violations.push(format!("unparsed otool -l line {line:?}"));
+            continue;
+        };
+        if trimmed == "Section" {
+            if block.cmd.as_deref() == Some("LC_SEGMENT_64") || block.section {
+                blocks.push(Block {
+                    section: true,
+                    ..Block::default()
+                });
+            } else {
+                violations.push(format!("unparsed otool -l line {line:?}"));
+            }
+            continue;
+        }
+        let in_segment = block.section || block.cmd.as_deref() == Some("LC_SEGMENT_64");
+        if block.cmd.is_some() && !in_segment {
+            continue; // another load command's lines
+        }
+        let Some((key, value)) = trimmed.split_once(' ') else {
+            violations.push(format!("unparsed otool -l line {line:?}"));
+            continue;
+        };
+        let value = value.trim();
+        let hex = |v: &str| {
+            v.strip_prefix("0x")
+                .and_then(|h| u32::from_str_radix(h, 16).ok())
+        };
+        match (block.section, key) {
+            (false, "cmd") if block.cmd.is_none() => block.cmd = Some(value.to_owned()),
+            (_, "segname") => block.segname = Some(value.to_owned()),
+            (true, "sectname") => block.sectname = Some(value.to_owned()),
+            (false, "maxprot") => block.maxprot = hex(value),
+            (false, "initprot") => block.initprot = hex(value),
+            (false, "nsects") => block.nsects = value.parse().ok(),
+            (false, "cmdsize" | "vmaddr" | "vmsize" | "fileoff" | "filesize" | "flags")
+            | (
+                true,
+                "addr" | "size" | "offset" | "align" | "reloff" | "nreloc" | "flags" | "reserved1"
+                | "reserved2" | "reserved3",
+            ) => {}
+            _ => violations.push(format!("unparsed otool -l line {line:?}")),
+        }
+    }
+
+    blocks
+}
+
+/// One slice's `otool -l` output checked against the closed segment and section lists for
+/// `build`: every `LC_SEGMENT_64` segment is in [`SEGMENTS`] (and [`COVERAGE_SEGMENTS`] for
+/// [`Build::TestRun`]), only [`EXECUTABLE_SEGMENT`] is executable, every `__TEXT` section is in
+/// [`TEXT_SECTIONS`] (and [`COVERAGE_TEXT_SECTIONS`] for [`Build::TestRun`]) and `__text` is
+/// present. Refused too: an `LC_SEGMENT` (32-bit) or other `LC_SEGMENT*` command, a segment or
+/// section block missing a field or with an unparsed value, a section count other than
+/// `nsects`, and a header line the parser does not recognise. Lines of other load commands are
+/// not read (they map no memory).
+#[must_use]
+pub fn segment_violations(otool_l: &str, build: Build) -> Segments {
+    let mut out = Segments::default();
+    let mut lines = otool_l.lines();
+    match lines.next() {
+        Some(header) if header.ends_with(':') && !header.starts_with(char::is_whitespace) => {}
+        other => out
+            .violations
+            .push(format!("unparsed otool -l header {other:?}")),
+    }
+    let test_run = build == Build::TestRun;
+    let blocks = parse_blocks(lines, &mut out.violations);
+    // The segment being read: (name, its `nsects` when parsed, sections seen).
+    let mut segment: Option<(String, Option<usize>, usize)> = None;
+    let close = |segment: &mut Option<(String, Option<usize>, usize)>, out: &mut Segments| {
+        if let Some((name, Some(want), seen)) = segment.take()
+            && want != seen
+        {
+            out.violations.push(format!(
+                "segment {name}: {seen} sections where nsects is {want}"
+            ));
+        }
+    };
+    for block in &blocks {
+        if block.section {
+            let Some((name, _, seen)) = &mut segment else {
+                out.violations
+                    .push("section block outside a segment".to_owned());
+                continue;
+            };
+            *seen += 1;
+            let (Some(sect), Some(seg)) = (&block.sectname, &block.segname) else {
+                out.violations
+                    .push("section block without sectname or segname".to_owned());
+                continue;
+            };
+            if seg != name {
+                out.violations
+                    .push(format!("section ({seg},{sect}) outside its segment"));
+                continue;
+            }
+            if seg == EXECUTABLE_SEGMENT {
+                if !(TEXT_SECTIONS.contains(&sect.as_str())
+                    || (test_run && COVERAGE_TEXT_SECTIONS.contains(&sect.as_str())))
+                {
+                    out.violations
+                        .push(format!("section ({seg},{sect}) outside the list"));
+                }
+                if CODE_SECTIONS.contains(&sect.as_str()) {
+                    out.code_sections.push(sect.clone());
+                }
+            }
+            continue;
+        }
+        close(&mut segment, &mut out);
+        match block.cmd.as_deref() {
+            Some("LC_SEGMENT_64") => {}
+            Some(cmd) if cmd.starts_with("LC_SEGMENT") => {
+                out.violations
+                    .push(format!("load command {cmd} outside the list"));
+                continue;
+            }
+            Some(_) => continue,
+            None => {
+                out.violations.push("load command without cmd".to_owned());
+                continue;
+            }
+        }
+        segment = Some((block.segname.clone().unwrap_or_default(), block.nsects, 0));
+        let (Some(name), Some(maxprot), Some(initprot), Some(_)) =
+            (&block.segname, block.maxprot, block.initprot, block.nsects)
+        else {
+            out.violations.push(format!(
+                "segment block {:?} without segname, maxprot, initprot or nsects",
+                block.segname
+            ));
+            continue;
+        };
+        if !(SEGMENTS.contains(&name.as_str())
+            || (test_run && COVERAGE_SEGMENTS.contains(&name.as_str())))
+        {
+            out.violations
+                .push(format!("segment {name} outside the list"));
+        }
+        if name != EXECUTABLE_SEGMENT && (maxprot | initprot) & 0x4 != 0 {
+            out.violations.push(format!(
+                "segment {name} is executable (maxprot {maxprot:#x}, initprot {initprot:#x})"
+            ));
+        }
+    }
+    close(&mut segment, &mut out);
+    if !out.code_sections.iter().any(|s| s == "__text") {
+        out.violations.push("no (__TEXT,__text) section".to_owned());
+    }
+    out
+}
+
+/// Whether the instruction text `insn` (mnemonic and operands, as `otool` prints them) enters
+/// the kernel on `arch`: any whitespace- or comma-separated word in [`ARM64_KERNEL_ENTRY`]
+/// (`arm64`) or [`X86_64_KERNEL_ENTRY`] (`x86_64`, so a prefixed form is caught), or on `x86_64` the
+/// word `int` followed by one of [`X86_64_INT_VECTORS`]. Every other architecture: `true`.
+#[must_use]
+pub fn is_kernel_entry(arch: &str, insn: &str) -> bool {
+    let words: Vec<&str> = insn
+        .split(|c: char| c.is_whitespace() || c == ',')
+        .filter(|w| !w.is_empty())
+        .collect();
+    match arch {
+        "arm64" => words.iter().any(|w| ARM64_KERNEL_ENTRY.contains(w)),
+        "x86_64" => {
+            words.iter().any(|w| X86_64_KERNEL_ENTRY.contains(w))
+                || words
+                    .windows(2)
+                    .any(|p| p[0] == "int" && X86_64_INT_VECTORS.contains(&p[1]))
+        }
+        _ => true,
+    }
+}
+
+/// One line per violation in one slice's disassembly of `(__TEXT,<section>)`
+/// (`otool -v -s __TEXT <section> -arch <arch>`): each kernel-entry instruction
+/// ([`is_kernel_entry`]), a header the parser does not recognise, any line that is neither a
+/// symbol label (ends in `:`, no tab) nor an instruction (16 hex digits, a tab, the
+/// instruction), and a section with no instruction.
+#[must_use]
+pub fn instruction_violations(disassembly: &str, section: &str, arch: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut lines = disassembly.lines();
+    match lines.next() {
+        Some(header) if header.ends_with(':') && !header.starts_with(char::is_whitespace) => {}
+        other => out.push(format!("unparsed otool -v -s header {other:?}")),
+    }
+    let title = format!("(__TEXT,{section}) section");
+    match lines.next() {
+        Some(t) if t == title || t.strip_prefix("Contents of ") == Some(title.as_str()) => {}
+        other => out.push(format!("unparsed otool -v -s header {other:?}")),
+    }
+    let mut instructions = 0usize;
+    for line in lines {
+        let insn = line
+            .split_once('\t')
+            .filter(|(addr, _)| addr.len() == 16 && addr.bytes().all(|b| b.is_ascii_hexdigit()));
+        match insn {
+            Some((addr, insn)) if !insn.trim().is_empty() => {
+                instructions += 1;
+                if is_kernel_entry(arch, insn) {
+                    let shown = insn.split_whitespace().collect::<Vec<_>>().join(" ");
+                    out.push(format!(
+                        "kernel-entry instruction {shown:?} in (__TEXT,{section}) at 0x{addr}"
+                    ));
+                }
+            }
+            _ if line.ends_with(':') && !line.contains('\t') && !line.trim().is_empty() => {}
+            _ => out.push(format!("unparsed otool -v -s line {line:?}")),
+        }
+    }
+    if instructions == 0 {
+        out.push(format!("no instruction in (__TEXT,{section})"));
     }
     out
 }
@@ -439,6 +753,28 @@ pub fn file_violations(path: &Path, build: Build) -> Vec<String> {
                 .into_iter()
                 .map(|l| format!("{arch}: {l}")),
         );
+        let segments = match run("/usr/bin/otool", &["-l", "-arch", arch], path) {
+            Ok(text) => segment_violations(&text, build),
+            Err(line) => {
+                out.push(format!("{arch}: {line}"));
+                continue;
+            }
+        };
+        out.extend(segments.violations.iter().map(|l| format!("{arch}: {l}")));
+        for section in &segments.code_sections {
+            match run(
+                "/usr/bin/otool",
+                &["-v", "-s", "__TEXT", section, "-arch", arch],
+                path,
+            ) {
+                Ok(text) => out.extend(
+                    instruction_violations(&text, section, arch)
+                        .into_iter()
+                        .map(|l| format!("{arch}: {l}")),
+                ),
+                Err(line) => out.push(format!("{arch}: {line}")),
+            }
+        }
     }
     out
 }

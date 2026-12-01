@@ -1,5 +1,6 @@
 //! `helper-imports <helper binary>...` (G5, task 030.02): checks every architecture slice of each
-//! file against the Helper's closed import and library lists for a shipped build
+//! file against the Helper's closed import, library, segment and section lists and for
+//! kernel-entry instructions, for a shipped build
 //! ([`ocui_test_support::helper_imports::file_violations`] with `Build::Shipped`).
 //!
 //! Exit 0: every slice of every file passes (one `helper-imports: ok <file>` line per file on
