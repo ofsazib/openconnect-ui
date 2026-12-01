@@ -1,6 +1,6 @@
 # 036 — orchestration log
 
-task: 036 · branch: task/036-command-line-companion-ocui · security_sensitive: true · started: 2026-11-30 18:36 · pr:
+task: 036 · branch: task/036-command-line-companion-ocui · security_sensitive: true · started: 2026-11-30 18:36 · pr: https://github.com/ofsazib/openconnect-ui/pull/53
 
 ## Timeline
 
@@ -41,6 +41,8 @@ task: 036 · branch: task/036-command-line-companion-ocui · security_sensitive:
 | 2026-12-01 08:34 | 3    | task-implementer (Opus, fix full, fresh)                   | green                                                                                          |          | 036-log-imp-r5.md       | 2e93c76 | reviewer text applied doc-only; S1 added to T-SC7c; one more complete-list line fixed (schema_tests threat line); make security only KF-019                                       |
 | 2026-12-01 08:38 | 4    | task-reviewer (Opus, scoped, fresh)                        | PASS (with edits)                                                                              | 3m 05s   | 036-log-rev-r5.md       | 5105a54 | one `wording` finding: two lines still said "whose `derive` names"; applied by the orchestrator                                                                                   |
 | 2026-12-01 08:38 | 6    | orchestrator                                               | status In Review; archived to dev-done/p03-hardening-release                                   |          |                         |         |                                                                                                                                                                                   |
+| 2026-12-01 08:39 | 6    | orchestrator                                               | PR opened                                                                                      |          |                         |         | https://github.com/ofsazib/openconnect-ui/pull/53                                                                                                                                 |
+| 2026-12-01 08:39 | 6b   | orchestrator                                               | pre-mr: merge-as-is; status Merged to dev; auto-merged                                         |          |                         |         | FR-CLI-001 stays Planned (036.01 not merged)                                                                                                                                      |
 
 ## Decisions
 
@@ -76,6 +78,7 @@ task: 036 · branch: task/036-command-line-companion-ocui · security_sensitive:
 - 2026-12-01 08:30 — human pick for r4 F1: apply the reviewer's exact old → new text (control/mod.rs:17-24, schema_tests.rs:36/:39 and T-SC7 docstring, KL14, threat-model.md:104-107, plan :95/:197), doc-only; optional S1 row in T-SC7c; closed by a scoped review. KL14 applied by the orchestrator. Round 5 = MAX_ROUNDS. Implementer fresh (Opus, fix, size full: guard class).
 - 2026-12-01 08:38 — round 5 PASS with edits (ORCHESTRATION _Round size_): the only finding is `wording` with exact text; applied it to schema_tests.rs (`file_problems` docstring, reflowed to the 100-column comment width) and the plan G1-6 row; fmt check, claims list and Prettier green → PASS, pass_sha = reviewed HEAD 5105a54 plus this wording commit. This scoped PASS closes the class per the human decisions (r2, r3, r4) and counts as the task's PASS for step 6.
 - 2026-12-01 08:38 — r5 notes: plan :536 / :615-617 round 3–4 history → accept, superseded; KL14 and threat model don't say "path spelled derive" → accept, "only by its last path segment … reads nothing else" keeps them true; schema_tests.rs:51 at 113 columns → accept, comment width, no tool enforces it.
+- 2026-12-01 08:39 — notes needing a task: the control socket's accept loop retries errors with no backoff (r1 normal / sec N2); `perf_setup_errors` load flake (build round 1). Deferred to 037: the stale-socket rule on a full backlog (sec N4).
 
 ## Related logs
 
