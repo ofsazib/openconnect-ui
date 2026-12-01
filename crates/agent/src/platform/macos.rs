@@ -46,17 +46,10 @@ fn primary_screen_frames() -> Option<(NSRect, NSRect)> {
     Some((screen.frame(), screen.visibleFrame()))
 }
 
-/// The primary screen's menu bar bottom, in points from the screen's top: `frame` top less
-/// `visibleFrame` top (task 043.01); `None` off the main thread or with no screen.
-#[must_use]
-pub fn menu_bar_bottom() -> Option<f64> {
-    let (frame, visible) = primary_screen_frames()?;
-    Some((frame.origin.y + frame.size.height) - (visible.origin.y + visible.size.height))
-}
-
 /// The primary screen's visible area (`visibleFrame`: the screen less the menu bar and the
-/// Dock) as a rect in points with a top-left origin, the frame winit uses (task 043.01, the
-/// popover self-test's check); `None` off the main thread or with no screen.
+/// Dock) as a rect in points with a top-left origin, the frame winit uses (task 043.01: the
+/// popover's clamp and the popover self-test's check); `None` off the main thread or with no
+/// screen.
 #[must_use]
 pub fn primary_visible_area() -> Option<Rect> {
     let (frame, visible) = primary_screen_frames()?;

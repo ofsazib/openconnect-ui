@@ -1140,7 +1140,7 @@ fn silent_helper_tray_appears_at_the_deadline_and_quit_exits() {
     let t0 = h.t0;
     let due = t0 + TRAY_DEADLINE;
     assert_eq!(TRAY_DEADLINE, Duration::from_millis(800));
-    assert!(!h.ctl().tray_due(due - Duration::from_millis(1)));
+    assert!(!h.ctl().tray_due(t0 + Duration::from_millis(799)));
     assert!(h.ctl().tray_due(due));
     let v = h.ctl().view(due);
     assert_eq!(v.status, "Starting…");

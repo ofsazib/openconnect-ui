@@ -577,48 +577,82 @@ fn mixed_scale_layouts_place_on_the_icon_display() {
 }
 
 /// Task 043.01 D3 (AC 2): on the primary screen the popover's top stays below the menu bar
-/// (both sides of the boundary), its bottom inside the screen; other screens are unchanged.
+/// (both sides of the boundary), its bottom inside the visible area; other screens are unchanged.
 #[test]
-fn below_menu_bar_clamps_on_the_primary_screen() {
+fn inside_visible_area_top_and_other_screens() {
     let primary = r(0.0, 0.0, 1512.0, 982.0);
+    let visible = r(0.0, 37.0, 1512.0, 945.0); // bar 37, Dock hidden
     let at = |y: f64, h: f64| Placement { x: 1184.0, y, h };
     // bar 37 → the lowest top is 37 + ICON_GAP = 41.
     for (y, want) in [(26.0, 41.0), (40.9, 41.0), (41.0, 41.0), (60.0, 60.0)] {
         assert_eq!(
-            below_menu_bar(at(y, 242.0), primary, 37.0),
+            inside_visible_area(at(y, 242.0), 320.0, primary, visible),
             at(want, 242.0),
             "y {y}"
         );
     }
-    // The height is cut so the bottom stays MARGIN inside the screen.
-    let tall = below_menu_bar(at(26.0, 2000.0), primary, 37.0);
+    // The height is cut so the bottom stays MARGIN inside the visible area.
+    let tall = inside_visible_area(at(26.0, 2000.0), 320.0, primary, visible);
     assert_eq!(tall, at(41.0, 982.0 - MARGIN - 41.0));
     // A placement whose left edge is off the primary screen, or a non-primary area: unchanged.
+    let off = Placement {
+        x: 1600.0,
+        y: 26.0,
+        h: 242.0,
+    };
     for (what, area, p) in [
-        (
-            "right of primary",
-            primary,
-            Placement {
-                x: 1600.0,
-                y: 26.0,
-                h: 242.0,
-            },
-        ),
-        (
-            "area right",
-            r(1512.0, 0.0, 1920.0, 1080.0),
-            Placement {
-                x: 1600.0,
-                y: 26.0,
-                h: 242.0,
-            },
-        ),
+        ("right of primary", primary, off),
+        ("area right", r(1512.0, 0.0, 1920.0, 1080.0), off),
         (
             "area above",
             r(0.0, -1080.0, 1920.0, 1080.0),
             at(-1000.0, 242.0),
         ),
     ] {
-        assert_eq!(below_menu_bar(p, area, 37.0), p, "{what}");
+        assert_eq!(inside_visible_area(p, 320.0, area, visible), p, "{what}");
+    }
+}
+
+/// Task 043.01 review r1 F2 (AC 2): with the Dock left, right or at the bottom, the item parked
+/// (K1), shown or without a rect, and a short or tall popover, the placed popover lies inside the
+/// primary screen's visible area with `MARGIN` (top: `ICON_GAP` under the bar).
+#[test]
+fn popover_inside_the_visible_area_with_the_dock_on_any_edge() {
+    let mon = [mon(0.0, 0.0, 3024.0, 1964.0, 2.0)];
+    let primary = r(0.0, 0.0, 1512.0, 982.0);
+    let docks = [
+        ("Dock left", r(70.0, 37.0, 1442.0, 945.0)),
+        ("Dock right", r(0.0, 37.0, 1442.0, 945.0)),
+        ("Dock bottom", r(0.0, 37.0, 1512.0, 875.0)),
+    ];
+    let icons = [
+        ("parked", Some(r(2948.0, 0.0, 76.0, 44.0))),
+        ("shown", Some(r(1838.0, 0.0, 76.0, 66.0))),
+        ("no rect", None),
+    ];
+    for (dock, v) in docks {
+        for (icon, rect) in icons {
+            for h in [242.0, 900.0] {
+                let ctx = format!("{dock}, {icon}, h {h}");
+                let p = inside_visible_area(place(rect, 320.0, h, &mon), 320.0, primary, v);
+                assert!(p.x >= v.x + MARGIN - 1e-9, "{ctx}: left {p:?}");
+                assert!(
+                    p.x + 320.0 <= v.x + v.w - MARGIN + 1e-9,
+                    "{ctx}: right {p:?}"
+                );
+                assert!(p.y >= v.y + ICON_GAP - 1e-9, "{ctx}: top {p:?}");
+                assert!(
+                    p.y + p.h <= v.y + v.h - MARGIN + 1e-9,
+                    "{ctx}: bottom {p:?}"
+                );
+                assert!(p.h > 0.0, "{ctx}: height {p:?}");
+                if h < 300.0 {
+                    assert!(
+                        (p.h - h).abs() < 1e-9,
+                        "{ctx}: a short popover keeps its height"
+                    );
+                }
+            }
+        }
     }
 }

@@ -40,7 +40,7 @@ use crate::runtime::link::HelperEndpoint;
 use anyhow::{Context, Result};
 use ocui_core::popover::{
     DISPLAY_POLL, MENU_BAR_H, Monitor, Placement, PopoverInput, PopoverModel, PopoverOutput,
-    PopoverState, Rect, WIDTH, below_menu_bar, place,
+    PopoverState, Rect, WIDTH, inside_visible_area, place,
 };
 use ocui_core::profile::Profile;
 use ocui_core::ui_model::{MenuId, View};
@@ -268,9 +268,10 @@ pub const fn popover_event_input(event: &WindowEvent, had_focus: bool) -> Option
     }
 }
 
-/// `p` kept below the primary screen's menu bar ([`below_menu_bar`], task 043.01): the primary
-/// monitor's logical rect from winit, the bar's bottom from `AppKit` (else `MENU_BAR_H`).
-fn keep_below_bar(event_loop: &ActiveEventLoop, p: Placement) -> Placement {
+/// `p` kept inside the primary screen's visible area ([`inside_visible_area`], task 043.01):
+/// the primary monitor's logical rect from winit, the visible area (less the menu bar and the
+/// Dock) from `AppKit`, else the monitor less a `MENU_BAR_H` bar.
+fn keep_inside_visible(event_loop: &ActiveEventLoop, p: Placement) -> Placement {
     let Some(m) = event_loop.primary_monitor() else {
         return p;
     };
@@ -281,11 +282,13 @@ fn keep_below_bar(event_loop: &ActiveEventLoop, p: Placement) -> Placement {
         w: f64::from(size.width) / scale,
         h: f64::from(size.height) / scale,
     };
-    below_menu_bar(
-        p,
-        area,
-        crate::platform::menu_bar_bottom().unwrap_or(MENU_BAR_H),
-    )
+    let visible = crate::platform::primary_visible_area().unwrap_or(Rect {
+        x: area.x,
+        y: area.y + MENU_BAR_H,
+        w: area.w,
+        h: area.h - MENU_BAR_H,
+    });
+    inside_visible_area(p, f64::from(WIDTH), area, visible)
 }
 
 /// The monitors as the popover's placement takes them.
@@ -767,7 +770,7 @@ impl TrayApp {
                 };
                 let model = PopoverModel::of(&controller.view(Instant::now()));
                 let monitors = monitors_of(event_loop.available_monitors());
-                let p = keep_below_bar(
+                let p = keep_inside_visible(
                     event_loop,
                     place(
                         self.last_icon_rect,
@@ -815,7 +818,7 @@ impl TrayApp {
         }
         if (shown.height() - model.height()).abs() > f32::EPSILON {
             let monitors = monitors_of(event_loop.available_monitors());
-            let p = keep_below_bar(
+            let p = keep_inside_visible(
                 event_loop,
                 place(
                     self.last_icon_rect,
