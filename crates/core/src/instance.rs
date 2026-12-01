@@ -120,8 +120,9 @@ impl NoAnswer {
     }
 
     /// Whether the attempt never reached a socket that accepts (closed list: `Absent`,
-    /// `Refused`): the first Agent is still starting, or quit and removed its socket. Every
-    /// other kind reached the socket, so the answer deadline applies.
+    /// `Refused`): the first Agent is still starting, quit and removed its socket, or stopped
+    /// accepting with its listen backlog full. Every other kind reached the socket, so the answer
+    /// deadline applies.
     #[must_use]
     pub const fn is_starting(self) -> bool {
         match self {
