@@ -1,6 +1,6 @@
 # 042 — orchestration log
 
-task: 042 · branch: task/042-restyle-the-settings-window-with-a-sidebar-and-system-theme · security_sensitive: false · started: 2026-12-01 12:53 · pr:
+task: 042 · branch: task/042-restyle-the-settings-window-with-a-sidebar-and-system-theme · security_sensitive: false · started: 2026-12-01 12:53 · pr: https://github.com/ofsazib/openconnect-ui/pull/62
 
 ## Timeline
 
@@ -23,6 +23,8 @@ task: 042 · branch: task/042-restyle-the-settings-window-with-a-sidebar-and-sys
 | 2026-12-01 14:13 | 4    | task-reviewer (Opus, normal, fresh)          | FAIL (wording/process only)                                                   | 5m 42s   | 042-log-rev-r1.md       |         | F1 [wording] D6 table/AC 2 miss 2 test changes; F2 [process] no make security row; F3 [wording] stale test comments                         |
 | 2026-12-01 14:13 | 5    | orchestrator                                 | PASS with edits                                                               |          | 042-log-proc-r1.md      |         | F1, F3 applied; F2 row in proc log; pass_sha 192821c                                                                                        |
 | 2026-12-01 14:13 | 6    | orchestrator                                 | status In Review; archived to dev-done                                        |          |                         |         |                                                                                                                                             |
+| 2026-12-01 14:14 | 6    | orchestrator                                 | PR opened                                                                     |          |                         |         | https://github.com/ofsazib/openconnect-ui/pull/62                                                                                           |
+| 2026-12-01 14:14 | 6b   | orchestrator                                 | pre-mr: merge-as-is; status Merged to dev; auto-merged                        |          |                         |         | register NFR-UX-001 stays Planned (043 open)                                                                                                |
 
 ## Decisions
 
