@@ -3,7 +3,7 @@ task: 043
 title: "[Desktop] Menu-bar popover with a status card in place of the native menu"
 type: Story
 priority: P3
-status: In Review
+status: Merged to dev
 epic: UI refresh
 parent:
 depends_on: [042]

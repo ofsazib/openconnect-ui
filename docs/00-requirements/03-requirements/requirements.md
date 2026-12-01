@@ -115,7 +115,7 @@ item n of its _Features_ list.
 | NFR-PKG-001  | `.app` bundle with the embedded Helper and its LaunchDaemon plist; ad-hoc signing, no Developer ID or notarization (amendment A2)                                                                                                | §Non-functional       | p03-hardening-release | 028, 029                      | Implemented |
 | NFR-TEST-001 | Gate: `cargo fmt`, `cargo clippy -D warnings`, `cargo test`, `cargo deny`, run natively on macOS; `core` stays platform-neutral so most logic is tested off macOS                                                                | §Build and test       | p00-foundation        | 000.01, 000.01.01             | Implemented |
 | NFR-TEST-002 | Integration test against a local `ocserv` (Docker) for connect, reconnect and Session cookie reuse, as a separate `make` target outside `check`                                                                                  | §Build and test       | p01-mvp               | 016                           | Implemented |
-| NFR-UX-001   | Modern macOS look: Settings with sidebar and grouped rows, live light/dark theme, menu-bar popover with a status card; every action, shortcut and accessibility label kept | spec A3 | p04-ui-refresh | 042, 043 | Planned |
+| NFR-UX-001   | Modern macOS look: Settings with sidebar and grouped rows, live light/dark theme, menu-bar popover with a status card; every action, shortcut and accessibility label kept | spec A3 | p04-ui-refresh | 042, 043 | Implemented |
 
 ## Foundation
 
