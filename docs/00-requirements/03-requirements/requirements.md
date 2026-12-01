@@ -108,7 +108,7 @@ item n of its _Features_ list.
 | NFR-ARCH-001 | Two binaries plus a shared crate: `agent` (user, menu bar, no Dock icon), `helper` (root LaunchDaemon, the only thing that runs openconnect, never touches the Keychain), `core` (OS-neutral lib) | §Architecture         | p01-mvp               | 002, 029          | Implemented |
 | NFR-SEC-001  | Secrets flow Keychain → Agent → XPC → Helper → openconnect stdin (`--passwd-on-stdin` / `--cookie-on-stdin`); never in argv, env, logs or files                                                | §Architecture         | p01-mvp               | 006, 008          | Implemented |
 | NFR-SEC-002  | Helper listens on the XPC Mach service `<bundle id>.helper` (amendment A1); peer code signature (release builds) and UID checked on every message | §Non-functional       | p01-mvp               | 002, 029, 030, 030.01, 030.02 | Planned     |
-| NFR-SEC-003  | Helper accepts only its fixed command set with validated Profile fields (no arbitrary args or paths); openconnect and its libraries run only from a root-owned copy checked against a root-owned SHA-256 manifest (amendment A2) | §Non-functional       | p01-mvp               | 005, 006, 031     | Implemented |
+| NFR-SEC-003  | Helper accepts only its fixed command set with validated Profile fields (no arbitrary args or paths); openconnect and its libraries run only from a root-owned copy checked against a root-owned SHA-256 manifest (amendment A2) | §Non-functional       | p01-mvp               | 005, 006, 031, 031.01, 031.02 | Implemented |
 | NFR-REL-001  | Helper survives Agent crashes; Agent reattaches to a running Tunnel on restart                                                                                                                    | §Non-functional       | p01-mvp               | 006, 009          | Implemented |
 | NFR-REL-002  | Only one Agent runs per user; a second launch hands over to the first                                                                                                                             | app.md _Menu-bar app_ | p03-hardening-release | 037               | Planned     |
 | NFR-PERF-001 | Idle Agent under 30 MB RSS and ~0 % CPU                                                                                                                                                           | §Non-functional       | p01-mvp               | 017               | Planned     |
@@ -163,7 +163,7 @@ item n of its _Features_ list.
 | FR-NET-003 | Kill switch: pf rules block non-Tunnel traffic while "connected" is the desired state | §F16 | p03-hardening-release | 032      | Implemented |
 | FR-IMP-001 | Import Profiles from AnyConnect XML and from openconnect command lines                | §F17 | p03-hardening-release | 033      | Implemented |
 | FR-UPD-001 | Ad-hoc signed app per architecture published by CI to a GitHub release and the Homebrew tap (cask); updates via `brew upgrade` (amendment A2) | §F18 | p03-hardening-release | 034 | Planned     |
-| FR-CLI-001 | CLI companion (`ocui connect work`) talking to the same Helper                        | §F19 | p03-hardening-release | 036      | Planned     |
+| FR-CLI-001 | CLI companion (`ocui connect work`) talking to the same Helper                        | §F19 | p03-hardening-release | 036, 036.01 | Planned     |
 
 ## Spec gaps and conflicts found while building this register
 
