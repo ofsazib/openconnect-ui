@@ -1,0 +1,353 @@
+# 034 — development plan
+
+run: quick · risk: high · security_sensitive: true · round 1 · mode: build · plan review: yes
+
+Scope checked against the task doc (§2, ACs 1–9, §8, §8b, §9b, §13), ADR 0013, `app.md` _Packaging and
+release_, `general.md`, `lessons.md`, the coordinator's message of 2026-12-01 (tap repo and
+`TAP_TOKEN` already exist; the tap has no `Casks/` yet). Lessons applied: _lint-claimed-green_
+(final `make lint` after the last test edit). The other two lessons (window placement, menu-bar
+launch) don't apply (no UI).
+
+## 0. Findings from planning probes (they shape the design)
+
+| # | Probe | Result | Consequence |
+| --- | --- | --- | --- |
+| P1 | `formulae.brew.sh/api/formula/<f>.json` bottle tags for openconnect and its 12 runtime deps (2026-12-01) | Only Apple Silicon bottles for Sonoma and later; `gnutls`, `p11-kit`, `libunistring`, `gettext` have no `arm64_sonoma`; **no formula in the tree has an x86_64 macOS bottle newer than `sonoma`, and `gnutls`, `gmp`, `p11-kit`, `libunistring`, `gettext` have none at all** | On `macos-14` (arm64) Homebrew builds 4 formulae from source; on `macos-15-intel` it builds most of the tree from source. Every bundled binary's `minos` is then the runner's macOS (14.0 / 15.0). The minimum is above 13 on both architectures (§2's "if above 13" branch fires) |
+| P2 | Homebrew `system_command.rb` (7.0.16): how `uninstall script: { sudo: true }` runs | `/usr/bin/sudo -E -- <script>`: root inherits brew's environment, `PATH` included (with `<brew>/bin`, user-writable) | The bundled `uninstall.sh` must not resolve programs through the inherited `PATH`: it re-execs `helper-install.sh` under `env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin` (G6) |
+| P3 | Homebrew `abstract_uninstall.rb`: which `uninstall` directives run on `brew upgrade` | All but `signal` (`UPGRADE_REINSTALL_SKIP_DIRECTIVES = [:signal]`) | `brew upgrade` runs `quit`, `launchctl` and the uninstall script: the Helper is removed and the upgraded app's first launch installs it again (one admin prompt, 029's flow). Known limit 4 |
+| P4 | `/usr/bin/ruby -ryaml` on this Mac (macOS 26.5) | Ruby 2.6.10, Psych parses YAML; an unquoted `on:` key parses as the boolean `true` (YAML 1.1) | The workflow lint reads parsed YAML through `/usr/bin/ruby` (Psych `safe_load`, no aliases) and gets JSON; the workflow writes `"on":` quoted. An unquoted `on` reaches the lint as key `true`, which is not in its allow-list → refused |
+
+## Architecture & Design
+
+No Rust code changes; no thread, IPC message or state machine is added. Everything is CI, packaging
+shell and Node scripts (zero dependencies, Node ≥ 20, like `scripts/*.mjs`).
+
+### Release workflow `.github/workflows/release.yml`
+
+Trigger: `push` of tags `v*` only. Top-level `permissions: {}`, `concurrency: { group: release-${{ github.ref }}, cancel-in-progress: false }`. All jobs on macOS runners (one host assumption: system `/usr/bin/ruby`, `node`, `shasum`, `ditto`, `gh`).
+
+| Job | runs-on | needs | permissions | secrets / tokens | What it does |
+| --- | --- | --- | --- | --- | --- |
+| `verify` | `macos-15` | — | `contents: read` | none | `if: github.repository == 'ofsazib/openconnect-ui'` (forks don't run). Checkout (`fetch-depth: 0`); `node scripts/release/workflow-lint.mjs` on every `.github/workflows/*.yml` (G2); `node scripts/release/tag-check.mjs --ref "$GITHUB_REF" --main origin/main` (G1) → output `version` |
+| `build` (matrix `arm64` → `macos-14`, `x86_64` → `macos-15-intel`) | as left | `verify` | `contents: read` | none | Checkout the tag; `brew install openconnect`; `rustup toolchain install` (rust-toolchain.toml); `make release-adhoc RELEASE_ARCH=<arch> BUILD_NUMBER=<run_number>`; `bash packaging/release-zip.sh <app>` → `OpenConnect-UI-<v>-<arch>.zip` + `.sha256`; `bash packaging/check-zip.sh <zip> <arch> <v>` (AC 1); output `min_macos` (the app's `LSMinimumSystemVersion`); upload artifact `zip-<arch>` |
+| `cask` | `macos-15` | `verify`, `build` | `contents: read` | none | Download both zip artifacts; `node scripts/release/assets.mjs sums <dir>` (recompute each SHA-256, compare to the build's `.sha256`, write `SHA256SUMS`); `node scripts/release/render-cask.mjs` → `openconnect-ui.rb` (G3); local tap `ofsazib/tap` (`brew tap-new --no-git`), `brew style` + `brew audit --cask --strict` on it (AC 3); upload artifacts `release-assets` (2 zips + `SHA256SUMS`) and `cask` |
+| `publish` | `macos-15` | `verify`, `build`, `cask` | `contents: write` | `GH_TOKEN: ${{ github.token }}` | `bash scripts/release/publish.sh <tag> <dir>`: create the release, or update it on a re-run (§8); then `node scripts/release/assets.mjs verify` on a fresh `gh release download` (AC 2) |
+| `install-test` (matrix the two runners of `build`) | as `build` | `publish`, `cask` | `contents: read` | none | `bash scripts/release/install-test.sh <cask file>`: AC 4 and AC 7 on a clean runner through a local tap named `ofsazib/tap` holding the rendered cask (real release URLs), before the real tap changes |
+| `tap` | `macos-15` | `verify`, `cask`, `install-test` | `contents: read` | `TAP_TOKEN` (only here, only as `actions/checkout`'s `with.token` of `ofsazib/homebrew-tap`) | `concurrency: { group: homebrew-tap, cancel-in-progress: false }`. Checkout this repo (`fetch-depth: 0`, tags) and the tap (`path: tap`); `node scripts/release/tag-check.mjs newest --ref "$GITHUB_REF"` (refuses an older tag than the newest `v<semver>` tag: no cask downgrade); `bash scripts/release/tap-push.sh tap <cask> <version>` |
+| `scan` | `macos-15` | all six above | `actions: read` | `GH_TOKEN: ${{ github.token }}` | `if: always()`. Downloads every other job's log (`gh api …/actions/runs/<id>/jobs`, `…/jobs/<id>/logs`) and every artifact of the run (`gh run download`) into a fresh dir; `node scripts/release/scan-logs.mjs <dir>` fails on any GitHub token shape (`github_pat_`, `ghp_`, `gho_`, `ghu_`, `ghs_`, `ghr_` + ≥ 20 of `[A-Za-z0-9_]`) (AC 6) |
+
+"Publishing nothing" (AC 5) holds by construction: only `publish` (release) and `tap` (cask) write
+outside the run; both `needs` `verify` and (transitively) both `build` legs and carry no `if`, so a
+failed or skipped dependency skips them (GitHub's default `success()`); no step anywhere has
+`continue-on-error` or `if` (G2 refuses them).
+
+Third-party actions: `actions/checkout`, `actions/upload-artifact`, `actions/download-artifact`,
+each pinned to a 40-hex commit SHA (G2). Release creation uses the runner's `gh` CLI, not an action.
+No `run:` string contains `${{` (no expression injection; every value reaches a script through
+`env:`).
+
+### Per-architecture app (`RELEASE_ARCH`)
+
+- Makefile: `RELEASE_ARCH ?=` and `export RELEASE_ARCH`. `make bundle` still builds both targets
+  and runs `helper-imports.sh --no-build` on both Helper slices (G5 unchanged).
+- `packaging/lib.sh` gains `release_archs` (G4): reads `RELEASE_ARCH`: unset or empty → prints
+  `arm64 x86_64` (today's universal bundle); `arm64` → `arm64`; `x86_64` → `x86_64`; any other
+  value → `release_archs: RELEASE_ARCH=<v> is not arm64 or x86_64` on stderr, exit 2.
+- `bundle.sh`: universal → `lipo -create` as today; one arch → `cp` of
+  `target/<triple>/release/<bin>` (`arm64` → `aarch64-apple-darwin`, `x86_64` →
+  `x86_64-apple-darwin`; the triple table is a `case` whose `*)` exits 2).
+- `check-bundle.sh` (sources `lib.sh`): Rust binaries' archs must equal `release_archs` exactly;
+  with `RELEASE_ARCH` set, every Mach-O **including** `Contents/Helpers/openconnect/` must be
+  exactly that arch (AC 1: "names its architecture only"); the minos rule for the Rust binaries
+  stays `13.0`.
+
+### Minimum macOS (AC 8)
+
+- `lib.sh` gains `required_min_macos <app>`: the highest of `13.0` and every `minos` (`minos_of`)
+  of every regular file under `<app>/Contents/Helpers/openconnect/`; a `minos` not of the form
+  `<digits>.<digits>` → exit 1 (`required_min_macos: <rel> has minos '<m>'`).
+- `bundle.sh` writes `LSMinimumSystemVersion` = `required_min_macos` (no longer the constant
+  `13.0`); `check-bundle.sh` refuses `LSMinimumSystemVersion` ≠ `required_min_macos`
+  (`LSMinimumSystemVersion is '<x>', not <y> (the highest minos of the bundled openconnect)`).
+- `check-release.sh` item 15: "a bundled file's minos above `LSMinimumSystemVersion`" becomes a
+  **failure** in every mode (was a warning); "bundled openconnect archs differ from the Agent's"
+  stays a warning for the universal bundle and is a failure with `RELEASE_ARCH` set (through
+  check-bundle's arch rule). So the CI build fails on a mismatch; the doc's "error in CI" is met by
+  "error everywhere" (Doc fixes row D1), which keeps one code path and needs no CI flag.
+- `render-cask.mjs` maps each arch's minimum through a closed table (`13.0` → `:ventura`, `14.0` →
+  `:sonoma`, `15.0` → `:sequoia`, `26.0` → `:tahoe`); anything else → exit 2. Equal minimums →
+  one top-level `depends_on macos: :<name>`; different → `on_arm do depends_on macos: … end` /
+  `on_intel do … end` (Cask Cookbook's per-arch form). The published cask's minimum therefore
+  equals each app's `LSMinimumSystemVersion` by construction (the value comes from the build's
+  `min_macos` output, read from the app's plist with `plutil`).
+
+### Cask template `packaging/homebrew/openconnect-ui.rb.in`
+
+Placeholders (closed list): `@VERSION@`, `@SHA256_ARM64@`, `@SHA256_X86_64@`, `@BUNDLE_ID@`,
+`@DEPENDS_ON@`. Content: `arch arm: "arm64", intel: "x86_64"`; `version`; `sha256 arm:, intel:`;
+`url "https://github.com/ofsazib/openconnect-ui/releases/download/v#{version}/OpenConnect-UI-#{version}-#{arch}.zip"`;
+`name`, `desc`, `homepage`; `livecheck` (`:github_latest`); depends_on block; `app "OpenConnect UI.app"`;
+`postflight` → `system_command "/usr/bin/xattr", args: ["-dr", "com.apple.quarantine", "#{appdir}/OpenConnect UI.app"]`;
+`uninstall launchctl: "@BUNDLE_ID@.helper", quit: "@BUNDLE_ID@", script: { executable: "#{appdir}/OpenConnect UI.app/Contents/Resources/helper/uninstall.sh", sudo: true }`;
+`zap trash: [~/Library/Application Support/@BUNDLE_ID@, ~/Library/Logs/@BUNDLE_ID@, ~/Library/Preferences/@BUNDLE_ID@.plist, ~/Library/Caches/@BUNDLE_ID@, ~/Library/HTTPStorages/@BUNDLE_ID@, ~/Library/Saved Application State/@BUNDLE_ID@.savedState]`
+and `script: { executable: "/bin/sh", args: ["-c", "<fixed loop: up to 500 × /usr/bin/security delete-generic-password -s @BUNDLE_ID@ until it fails>"] }` (Keychain items, service = bundle id).
+
+### Release procedure tooling
+
+- `scripts/lib/semver.mjs`: `parseVersion(s)` → `{major, minor, patch}` only for
+  `(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})` (no `v`, no pre-release, no
+  build, ≤ 9 digits per part), else `null`; `compare(a, b)`.
+- `scripts/bump-version.sh X.Y.Z` → `exec node scripts/release/bump-version.mjs "$@"`: exactly one
+  argument; `parseVersion` (else exit 2 `not a version X.Y.Z`); current version from
+  `cargo metadata --no-deps --format-version 1` of the workspace found by
+  `cargo locate-project --workspace` from the cwd (the agent package's version); new ≤ current →
+  exit 1 `X.Y.Z is not greater than <current>`; rewrites the single `version = "<current>"` line of
+  the `[workspace.package]` table of the root `Cargo.toml` (refuses with exit 1 when that table
+  does not hold exactly one such line); `cargo update --workspace --offline`; then re-reads
+  `cargo metadata --locked` and fails unless every workspace member inheriting the version reports
+  X.Y.Z (the parsed check that the text edit did what it says).
+- `CHANGELOG.md` (new): heading and the entry format the release task adds to.
+- `docs/release.md` (new): §2's four steps, the developer's one-time setup (done 2026-12-01: tap
+  repo, `TAP_TOKEN`), what each job does, re-running a tag, what to do when `install-test` fails
+  after `publish` (Known limit 5), the minimum-macOS rule. Linked from the README.
+
+### Hardening of 029's bundled `uninstall.sh` (G6)
+
+`packaging/app-helper-uninstall.sh`: `exec /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin /bin/bash "$HERE/helper-install.sh" uninstall --bundle-id "$ID"`. The admin-prompt path (029) already runs with `PATH` only; behaviour there is unchanged.
+
+## Guards
+
+| Guard | Mechanism | Invariant | Threat line (protects / doesn't) | Closed allow-list (what passes) | Default branch → refusal |
+| --- | --- | --- | --- | --- | --- |
+| G1 tag check (`tag-check.mjs`) | parsed: `parseVersion` on the ref's name; `cargo metadata` JSON; `git merge-base --is-ancestor`; `git rev-parse <tag>^{commit}` = `HEAD` | A release is built only for a `v<X.Y.Z>` tag whose version equals the workspace version and whose commit is on `origin/main` | Protects: a mistyped tag, a tag on a branch commit, a version drift. Doesn't: a tag the developer pushes on a wrong-but-merged commit (out of scope per §8b) | ref `refs/tags/v` + a `parseVersion` match; version == cargo's; commit ancestor of `origin/main` | each failing condition → exit 1 with its line (`not a release tag`, `tag v1.2.4 ≠ workspace 1.2.3`, `commit <sha> is not on origin/main`); any other `--ref` shape (`refs/heads/…`, missing) → exit 2 |
+| G2 workflow lint (`workflow-lint.mjs`) | parsed: YAML → JSON through `/usr/bin/ruby` Psych `safe_load` (aliases refused), then exact-structure checks in Node | `release.yml` can only run on a `v*` tag push in this repo, only `publish` can write to the repo, only `tap` sees `TAP_TOKEN`, nothing publishes after a failure | Protects: PR / fork / dispatch triggers, a secret in another job, `continue-on-error` or `if` that publishes after a failure, unpinned actions, `${{ }}` in `run:`. Doesn't: a malicious change merged to `main` and tagged by the developer; GitHub-side settings | top-level keys {`name`, `on`, `permissions`, `concurrency`, `jobs`}; `on` deep-equals `{push: {tags: ["v*"]}}`; `permissions` = `{}`; jobs = exactly the 7 names with the `needs` sets, `permissions` maps and `if` values of the table above; job keys ⊆ {`name`, `runs-on`, `needs`, `permissions`, `timeout-minutes`, `strategy`, `outputs`, `steps`, `concurrency`, `if`, `env`}; step keys ⊆ {`name`, `id`, `uses`, `with`, `run`, `env`, `shell`, `working-directory`}; `uses` ∈ {actions/checkout, actions/upload-artifact, actions/download-artifact} `@<40 hex>`; a string holding `secrets` or `github.token` (any case) is allowed only as the exact values at the exact paths: `${{ secrets.TAP_TOKEN }}` at `jobs.tap.steps[<checkout of ofsazib/homebrew-tap>].with.token`, `${{ github.token }}` at `jobs.{publish,scan}.env.GH_TOKEN` (and `steps[*].env.GH_TOKEN` there); no `run` holds `${{`; every other workflow file holds no `secrets` / `github.token` string and no `write` permission | anything not matched → one line `workflow-lint: <file>: <json path>: <what>` and exit 1 (unknown key, unknown job, unknown action, a key `true` from an unquoted `on`, an alias); unreadable / non-mapping YAML → exit 1 |
+| G3 cask render (`render-cask.mjs`) | parsed inputs: `parseVersion`; `^[0-9a-f]{64}$` per sha; minimum through the closed table; bundle id from `cargo metadata` checked `^[a-z0-9]+(\.[a-z0-9-]+)+$` | The cask holds only validated values; every placeholder of the template is known and filled | Protects: a malformed value producing a broken or injected Ruby string. Doesn't: a wrong but well-formed hash (caught by AC 2's verify and brew's download check) | the 5 placeholders; versions/shas/minimums of the forms above | unknown flag, missing flag, bad value, unknown minimum, a template placeholder outside the 5 or one left unfilled → exit 2 naming it |
+| G4 `release_archs` (lib.sh) | by construction: a `case` over `RELEASE_ARCH` | Only universal, `arm64` or `x86_64` bundles exist | Protects: a typo (`aarch64`, `x86-64`, `ARM64`) silently building universal | ``, `arm64`, `x86_64` | `*)` → exit 2 `RELEASE_ARCH=<v> is not arm64 or x86_64` |
+| G5 asset set (`assets.mjs verify`) | parsed: directory listing + `SHA256SUMS` lines parsed as `<64 hex>␠␠<name>` | The release holds exactly the two zips and `SHA256SUMS`, and every hash matches | Protects: a missing, extra or altered asset. Doesn't: an asset replaced between verify and a user's download (brew's sha256 check covers that) | names exactly {`OpenConnect-UI-<v>-arm64.zip`, `OpenConnect-UI-<v>-x86_64.zip`, `SHA256SUMS`}; `SHA256SUMS` exactly those 2 lines, sorted | any other name, line or hash → exit 1 naming it |
+| G6 bundled `uninstall.sh` environment | by construction: `env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin` before `helper-install.sh` | The root uninstall resolves `launchctl`, `pfctl`, `rm`… only in the system directories | Protects: brew's `sudo -E` handing a user-writable `PATH` (and any other variable) to root (P2). Doesn't: a modified app bundle (029 Known limit 1) | the one `PATH` value | the environment is replaced, so nothing else passes (test: a planted `launchctl` first on the caller's `PATH` and a planted variable are not seen) |
+| G7 tap newest check (`tag-check.mjs newest`) | parsed: `git tag -l 'v*'` → `parseVersion` each (non-matching tags ignored), `compare` | The cask never moves to an older version | Protects: re-running an old tag's workflow downgrading users. Doesn't: two tags pushed so close that the older one's tap job runs last *and* the newer tag is missing from its checkout (tags are fetched at the job's start: Known limit 6) | the tag's version ≥ every parsed `v*` tag | lower → exit 1 `v0.1.9 is older than v0.2.0: the cask is not changed` |
+
+## Test Table
+
+Status `planned` for every row (build not started; `plan review: yes`). CI-only rows run in the
+release workflow on the developer's first tag (agents never push tags); their local proof is the
+script tests named beside them.
+
+| source | test | red → green assertion | status |
+| --- | --- | --- | --- |
+| AC 1 | `crates/agent/tests/release_check.rs::check_zip_*` (new): `release-zip.sh` + `check-zip.sh` on a signed fixture app per arch (fixtures `Macho::Arm64Only` / `Macho::X86Only` everywhere) | zip named `OpenConnect-UI-<VERSION>-arm64.zip`, `.sha256` = `shasum -a 256` of it; `check-zip.sh` exit 0, prints `check-zip: ok`; refused rows (one per shape, exit 1 + exact line): a universal agent in an `arm64` zip (`Contents/MacOS/agent: archs are 'x86_64 arm64', not arm64`), an x86_64 openconnect in an `arm64` zip, a file changed after signing (`codesign --verify --strict --deep failed`), two top-level entries, version mismatch, `RELEASE_ARCH=aarch64` (exit 2) | planned |
+| AC 1 (CI) | `release.yml` `build` step `check-zip.sh` on the real zip | CI step exit 0 on both runners | planned (CI on first tag) |
+| AC 1, G4 | `crates/agent/tests/bundle_check.rs::release_arch_*` (new) | `RELEASE_ARCH=arm64`: an all-arm64 fixture passes; universal agent → `archs are 'x86_64 arm64', not arm64`; x86_64 openconnect → fails; `RELEASE_ARCH` unset: universal passes, arm64-only agent fails (today's rule); `RELEASE_ARCH` ∈ {`aarch64`, `ARM64`, `x86-64`, `arm64 `, a test-defined `ocui-test-arch`} → exit 2 with the G4 line | planned |
+| AC 2 | `scripts/tests/release-assets.test.mjs` | `sums`: two zips + matching `.sha256` → `SHA256SUMS` byte-exact (2 lines, sorted, two spaces); a `.sha256` that differs → exit 1 naming the zip; `verify`: good dir exit 0; extra file, missing zip, missing `SHA256SUMS`, a flipped byte in a zip, a third line, a malformed line, a test-defined name `OpenConnect-UI-<v>-ocui.zip` → each exit 1 with its line | planned |
+| AC 2 (CI) | `publish` job's `assets.mjs verify` on a fresh `gh release download` | exit 0 | planned (CI on first tag) |
+| AC 3 | `scripts/tests/release-cask.test.mjs` | the rendered cask equals a golden string (equal minimums) and a second golden (14.0 / 15.0 → `on_arm` / `on_intel`); every G3 refusal (bad version `1.2`, `v1.2.3`, sha of 63 chars, upper-case hex, minimum `14.2`, `27.0`, unknown flag, missing flag, a template with a test-defined `@OCUI_TEST@` placeholder, a template missing `@VERSION@`) → exit 2 naming it | planned |
+| AC 3 (CI) | `cask` job `brew style` + `brew audit --cask --strict` on the rendered cask in local tap `ofsazib/tap` | exit 0 | planned (CI on first tag) |
+| AC 4 | `scripts/release/install-test.sh` steps 1–3 (install from local tap `ofsazib/tap`; app in `/Applications`; `find "$APP" -xattrname com.apple.quarantine` prints nothing; Helper installed by the bundled `install.sh` under `sudo`; then `brew uninstall --cask` → app and Helper gone) | each assertion prints `install-test: <check>: ok`, else exits 1 naming it | planned (CI on first tag; needs `sudo` and `/Applications`, not run on the dev Mac) |
+| AC 5 tag shapes | `scripts/tests/release-tag.test.mjs` (a temp git repo with a fixture workspace `Cargo.toml` at version 1.2.3, branches `main` and `side`) | exit 0 + `version=1.2.3` for `refs/tags/v1.2.3` on `main`; exit 1 with its line for `refs/tags/1.2.3` (no `v`), `v1.2`, `v1.2.3-rc1`, `v01.2.3`, `v1.2.3+b`, `v1.2.4` (mismatch), `v1.2.3` on `side` (not on main), an annotated tag on `side`; exit 2 for `refs/heads/main` and a missing `--ref` | planned |
+| AC 5 nothing published | `scripts/tests/release-workflow.test.mjs::real_workflow_passes` + per-shape refusals | the real `release.yml` passes G2, whose allow-list fixes `publish` / `tap` `needs` ⊇ {`verify`, `build`} transitively, no `if` on them, no `continue-on-error`; refusals: `if: always()` on `publish`, `continue-on-error: true` on a `build` step, `publish` without `build` in `needs`, `tap` without `install-test` | planned |
+| AC 6 / §8b triggers | `release-workflow.test.mjs` refusal table (each a copy of the real file with one edit) | exit 1 and the exact `<json path>` for: `pull_request`, `pull_request_target`, `workflow_dispatch`, `workflow_run`, `schedule`, `push.branches`, `tags: ["*"]`, an unquoted `on:` (key `true`), a YAML alias/anchor | planned |
+| AC 6 / §8b token | same file | exit 1 for: `${{ secrets.TAP_TOKEN }}` in `build` env; `${{ secrets['TAP_TOKEN'] }}` in `cask`; `${{ toJSON(secrets) }}` in `scan`; `TAP_TOKEN` in `tap` job-level `env` (wrong path); `secrets: inherit` / job-level `uses`; `secrets` in `check.yml`; `permissions: write-all`; `contents: write` on `tap`; top-level `permissions` not `{}`; an action pinned by tag (`@v4`); an action outside the list (test-defined `ocui-test/evil@<sha>`); `${{ github.ref_name }}` inside a `run:` | planned |
+| AC 6 logs | `scripts/tests/release-scan.test.mjs` | a fixture dir with `***` masked lines → exit 0; a planted `github_pat_` + 82 chars in a nested log → exit 1 naming file and line number (not the value); the same in a file inside a sub-dir artifact; `ghs_…`; 19 chars after the prefix → exit 0 (boundary); the value is never printed (stdout/stderr don't contain it) | planned |
+| AC 6 (CI) | `scan` job on the run's logs and artifacts | exit 0 | planned (CI on first tag) |
+| AC 7 | `install-test.sh` steps 4–9: before uninstall plant pf rules in `com.apple/250.<id>`, `killswitch.toml`, settings file, log file, Keychain item (`security add-generic-password -s <id> -a ci-probe`); launch the Agent; `brew uninstall --cask` → no Helper path (closed list: Helper binary, plist, copy dir, kill-switch state file), `launchctl print system/<id>.helper` fails, anchor rules empty, no Agent process; settings, log and Keychain item present; reinstall, `brew uninstall --zap --cask` → those three gone | each check prints `ok`, else exit 1 naming it | planned (CI on first tag) |
+| AC 7, G6 | `crates/helper/tests/install_script.rs::uninstall_wrapper_clears_the_environment` (new) + `wrappers_forward_exact_arguments` (recorder moved from `$ARGS_LOG` to a file beside it, since `env -i` drops the variable) | the recorded environment of `helper-install.sh` is exactly `PATH=/usr/bin:/bin:/usr/sbin:/sbin` (plus bash's own `PWD`, `SHLVL`, `_`): a planted `launchctl` first on the caller's `PATH` is not run, a planted `OCUI_TEST_VAR` and `BASH_ENV` are absent; argv unchanged | planned |
+| AC 8 | `release_check.rs::check_release_item_15` (changed): the `minos 14.0` row moves from _warns_ to _fails_ | an app with `LSMinimumSystemVersion 13.0` and a `Universal14` `bin/openconnect` → exit 1, `check-release: 15 bundled openconnect: bin/openconnect needs macOS 14.0; the app says 13.0`; same app with `LSMinimumSystemVersion 14.0` → exit 0; boundary: a `Universal13` openconnect with plist `13.0` → exit 0 | planned |
+| AC 8 | `bundle_check.rs::min_macos_*` (new) and `release_check.rs::required_min_macos_*` (new, `bash -c '. packaging/lib.sh; required_min_macos <app>'`) | prints `13.0` for a 13.0 tree and for a tree with a `Universal12` file; `14.0` for one 14.0 file among 13.0 files; `14.0` for `Mixed13And14`; exit 1 for a test-defined minos `14` (no dot, written with `vtool -set-build-version`); check-bundle refuses plist `13.0` with a 14.0 tree and plist `15.0` with a 14.0 tree (equality, both sides) | planned |
+| AC 8 (cask side) | `release-cask.test.mjs` golden strings | `14.0`/`14.0` → top-level `depends_on macos: :sonoma`; `14.0`/`15.0` → `on_arm … :sonoma` / `on_intel … :sequoia` | planned |
+| AC 9 | `scripts/tests/release-bump.test.mjs` (fixture workspace in a temp dir: root `Cargo.toml` with `[workspace.package] version = "0.1.0"`, one member `version.workspace = true`, `Cargo.lock`) | `0.1.1` → exit 0, `cargo metadata` reports 0.1.1, `Cargo.lock` member entry `version = "0.1.1"`, only `Cargo.toml` and `Cargo.lock` changed; refused, files byte-unchanged: `1.2` / `v1.2.3` / `1.2.3-x` / `01.2.3` / no argument / two arguments (exit 2), `0.1.0` (equal) and `0.0.9` (lower) (exit 1); a test-defined manifest with two `version =` lines in `[workspace.package]` → exit 1 | planned |
+| AC 9 | `docs/release.md` exists, linked from README | reviewer reading (docs) | planned |
+| §8 re-run | `scripts/tests/release-publish.test.mjs` (stub `gh` on `PATH`, records argv) | release absent → `gh release create v1.2.3 <3 files> --title v1.2.3 --notes-file …` once; present → `gh release upload v1.2.3 <3 files> --clobber` and no `create`; `gh` failing → exit 1, nothing after it called | planned |
+| §8 re-run (cask) / first release | `scripts/tests/release-tap.test.mjs` (bare repo as the tap, `main` with only `README.md`) | first run: creates `Casks/openconnect-ui.rb`, one commit `openconnect-ui 1.2.3`, pushed; second identical run → `tap-push: unchanged`, exit 0, remote `main` unchanged | planned |
+| §8 conflict | `release-tap.test.mjs` | remote moved (another file) before push → one rebase, push ok, remote has both commits; a `pre-receive` hook that always rejects → exactly 2 push attempts (hook counter), exit 1; upstream edited `Casks/openconnect-ui.rb` differently → rebase conflict → `git rebase --abort`, exit 1, remote unchanged | planned |
+| §13 concurrency | `release-tap.test.mjs::overlapping_pushes` + G2 structure | two `tap-push.sh` runs against one bare repo truly overlap: run A's push is held in a `pre-receive` hook until a marker file appears; run B pushes and completes and the test then writes the marker; A's ref update fails (stale old value), A rebases once and pushes; the remote ends with both commits, linear. G2 requires `jobs.tap.concurrency` = `{group: homebrew-tap, cancel-in-progress: false}` (refusal row: `cancel-in-progress: true`) | planned |
+| §13 not on main | `release-tag.test.mjs` row `v1.2.3` on `side` | exit 1 `is not on origin/main` | planned |
+| G7 | `release-tag.test.mjs` `newest` rows | tags `v0.2.0`, `v0.1.9`, `vbad` present: `newest --ref refs/tags/v0.2.0` exit 0; `v0.1.9` → exit 1 with the G7 line; equal re-run of the newest → exit 0 | planned |
+| §8b / §13 hostile | covered by the AC 5 / AC 6 rows above | — | planned |
+| §13 (state, event) | — | N/A — no state machine | N/A — no state machine (task doc §13) |
+| §13 secret-holding types | — | N/A — no secret type in code; the token lives only in Actions | N/A — none in code (task doc §13) |
+| §9b 028 release-adhoc | existing `release_check.rs` / `bundle_check.rs` suites for the changed files, run unchanged except the rows above | green | planned |
+| §9b 031 bundle-openconnect | unchanged script; CI `build` exercises it on both runners | — | planned (CI on first tag) |
+| §9b 029 uninstall script | AC 7 / G6 rows | — | planned |
+| Invariant: No secrets in code | `make security` (gitleaks) | exit 0 | planned |
+| Invariant: Validate at the boundary | G1, G3, G4, G5 rows (each input parsed, unknown refused) | — | planned |
+| Invariant: Helper command set | N/A — no Helper command changes | — | N/A — no Helper command or message added |
+| Claims | `node scripts/claims-scan.mjs`, each line cleared in the impl log | — | planned |
+
+## Threat & Probe Matrix
+
+| # | Probe (test first) | Expected |
+| --- | --- | --- |
+| T1 | A pull request (or a fork) changes `release.yml` to add `pull_request` | G2 in `verify` of that change's own run never runs (no trigger); the repo tests refuse it; the developer reviews `dev → main` |
+| T2 | A forked repo pushes a `v*` tag | `verify` has `if: github.repository == 'ofsazib/openconnect-ui'`: skipped, so every job after it is skipped; no secret exists in a fork |
+| T3 | Expression injection via a tag name (`v1.2.3$(id)`) | the tag fails `parseVersion` in G1 (exit 1) before any build; no `run:` holds `${{` (G2), the ref reaches scripts only through `env` |
+| T4 | `TAP_TOKEN` reaching `build` (runs Homebrew formulae and `cargo` build scripts: third-party code) | G2 allows the secret at one path in `tap` only |
+| T5 | Token in a log or artifact | GitHub masks it; `scan` checks every finished job's log and every artifact for token shapes (AC 6) |
+| T6 | Root `uninstall.sh` running a planted `launchctl` through brew's `sudo -E` `PATH` | G6 `env -i`; test plants one |
+| T7 | Re-run of an old tag's workflow | release assets replaced (`--clobber`), cask not downgraded (G7) |
+| T8 | Two tags pushed close together | `tap` jobs serialised by `homebrew-tap` concurrency; a push race resolved by one rebase (overlap test) |
+| T9 | Build of one arch fails | `cask`, `publish`, `install-test`, `tap` skipped (needs); nothing published |
+| T10 | A bundled file built for a newer macOS than the plist says | check-bundle (plist ≠ computed) and item 15 fail the build |
+| T11 | Install test fails after the release is published | `tap` skipped: users don't get the cask; the GitHub release stays (Known limit 5; `docs/release.md` says how to remove it) |
+| T12 | First release: tap has no `Casks/` | `tap-push.sh` creates `Casks/` (test row) |
+
+### State matrix (security_sensitive): event × job → what runs
+
+| Event | verify | build | cask | publish | install-test | tap | scan |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `v1.2.3` tag on `main`, version 1.2.3, repo `ofsazib/openconnect-ui` | runs | runs | runs | writes release | runs | writes cask (if newest) | runs |
+| same, a build leg fails | ok | fails | skipped | skipped | skipped | skipped | runs (always) |
+| bad tag shape / version mismatch / off-main commit | fails | skipped | skipped | skipped | skipped | skipped | runs |
+| tag in a fork | skipped (`if`) | skipped | skipped | skipped | skipped | skipped | runs, reads only that fork's run |
+| pull request, branch push, dispatch, schedule | no run (no trigger; G2) | — | — | — | — | — | — |
+| older tag re-run (`v0.1.9` after `v0.2.0`) | runs | runs | runs | updates its own release | runs | fails G7, cask unchanged | runs |
+
+## Siblings
+
+| sibling | same effect | covered? | test row or known limit |
+| --- | --- | --- | --- |
+| `.github/workflows/check.yml` | a workflow with a token | yes: G2 lints every workflow file (no `secrets` / `github.token` strings, no `write`) | AC 6 row (`secrets` in `check.yml`) |
+| `make release` (Developer ID path) | builds and checks a release | yes: it uses the same `check-bundle.sh` / item 15, so the minos rule and `RELEASE_ARCH` apply; not used by CI (ADR 0013) | AC 8 rows run in both modes where the stubs allow (`check_release_release_mode` unchanged) |
+| `make bundle` / `make perf` (local universal build) | writes `LSMinimumSystemVersion` | yes: same `required_min_macos`; on the dev Mac (macOS 26 bottles) the local bundle now says 26.0 | Known limit 3; Doc fixes D4 |
+| 029 Settings → Helper → Remove… | runs the same `uninstall.sh` as root | yes: G6 applies; its environment was already `PATH` only | G6 row |
+| `make helper-uninstall` | runs `helper-install.sh uninstall` directly under `sudo` (developer only) | not changed (not on the cask path; `sudo`'s own `env_reset` applies without `-E`) | none needed |
+| 029.01 `installed-by.toml` | a Helper-side file `uninstall.sh` should remove | not merged (no such file in `dev`): nothing to remove yet | Known limit 7 |
+| GitHub release assets made by hand | the release for a tag | `publish` uses `--clobber` on its 3 names; any other asset makes `verify` fail | AC 2 extra-file row |
+
+## Outbound order
+
+1. Every value is parsed before the first external write: tag and version (G1, `verify`); zips
+   checked (AC 1) and hashed (`build`); `SHA256SUMS` recomputed and compared, cask rendered (G3)
+   and audited (`cask`) — all before `publish`, the first job with write access.
+2. `publish` writes the release; then `install-test`; only then `tap` (the second and last
+   external write).
+3. Provider errors and outcomes:
+
+| Call | Error | Outcome | Row |
+| --- | --- | --- | --- |
+| `gh release view` | not found | create path | §8 re-run row |
+| `gh release create` / `upload` | any non-zero | job fails, `install-test` and `tap` skipped; a re-run is idempotent | §8 re-run row (`gh` failing) |
+| `gh release download` (verify) | missing / extra asset | job fails (G5) | AC 2 rows |
+| `git push` (tap) | non-fast-forward | one `pull --rebase`, one more push, else exit 1 | §8 conflict rows |
+| `git push` (tap) | rejected by the server (hook, auth) | same path: 2 attempts, exit 1 | §8 conflict row (always-reject) |
+| `git pull --rebase` | conflict on the cask | `rebase --abort`, exit 1, remote unchanged | §8 conflict row |
+| job logs / artifacts API (`scan`) | API error | `scan` fails (a check that can't run is not a pass) | release-scan row (missing dir → exit 2) |
+
+4. No job waits or requeues; each job has `timeout-minutes` (verify 15, build 120, cask 30, publish
+   15, install-test 45, tap 15, scan 15).
+
+## Known limits
+
+1. Runner labels `macos-14` (arm64, oldest Apple Silicon) and `macos-15-intel` (the only Intel
+   image) are unverified constants for December 2026: GitHub retires images; a retired label fails
+   the `build` job (nothing published). Fix: change the label in `release.yml`.
+2. Homebrew has no x86_64 bottles for most of openconnect's tree (P1): the Intel build compiles
+   them from source (slow; may break when Homebrew stops building on Intel). The Intel release
+   lasts as long as Homebrew builds there.
+3. The minimum macOS comes from the runner (P1): expected Apple Silicon 14.0 (Sonoma), Intel 15.0
+   (Sequoia), not 13. The local universal `make bundle` on the dev Mac says 26.0. The exact values
+   are checked only when the first tag builds.
+4. `brew upgrade` runs the uninstall script (P3): the Helper is removed and the upgraded app asks
+   for the administrator password on its next launch to install it again; a Tunnel up during
+   `brew upgrade` stops.
+5. `install-test` runs after `publish` (it needs the real download URLs): a failure leaves a GitHub
+   release with no cask update; `docs/release.md` says to delete that release and tag a fix.
+6. GitHub keeps one running and one pending run per concurrency group: a third tag pushed while
+   two are queued cancels the pending one (re-run it). G7 reads the tags fetched at the `tap`
+   job's start.
+7. 029.01's `installed-by.toml` is not merged; the uninstall removes it once 029.01 adds it to
+   `helper-install.sh uninstall`.
+8. The `quit` stanza needs the Agent to handle the AppleScript quit event; checked only by
+   `install-test` (AC 7 "no running Agent").
+9. `brew audit --cask --strict` audits that apply only to some taps (signing, notarization) are
+   checked only in CI; a failure there stops the release before `publish`.
+10. The workflow lint needs `/usr/bin/ruby` (Psych); present on macOS 26 and the runners, but Apple
+    may remove it: the lint then exits 1 (refuses), it never passes without parsing.
+11. `scan` cannot read its own log (still running); it has no token.
+12. Homebrew `zap trash:` moves the listed paths to the Trash; the Keychain loop deletes at most
+    500 items.
+
+## Doc fixes
+
+Applied in the build commits, except rows marked _orchestrator_ (task doc, spec) or _human_.
+
+| file:line | old | new |
+| --- | --- | --- |
+| D1 `docs/03-backlog/tasks/p03-hardening-release/034-…md` §2 (_orchestrator_) | "`check-release` treats that warning as an **error** in CI" | "`check-release` treats a bundled `minos` above `LSMinimumSystemVersion` as an error in every mode (and `bundle.sh` sets the plist to the highest bundled `minos`)" |
+| D2 same doc §8 _Known limits_ (_orchestrator_) | 3 items | add Known limits 1–12 above (4–12 as new items) |
+| D3 same doc §2 last bullet (_orchestrator_) | "Creating the `ofsazib/homebrew-tap` repository and the `TAP_TOKEN` secret are the developer's steps, listed in the PR's human section." | "The developer created the `ofsazib/homebrew-tap` repository and the `TAP_TOKEN` secret on 2026-12-01; the PR's human section records them as done." |
+| D4 `docs/01-technical-specs/07-coding-standards/app.md:181` | "the deployment target is macOS 13.0 (`.cargo/config.toml` `[env]`, Info.plist `LSMinimumSystemVersion`) and `check-bundle.sh` checks … that the archs are exactly `x86_64 arm64` and each slice has one `LC_BUILD_VERSION` with `minos 13.0`" | "the Rust binaries' deployment target is macOS 13.0 (`.cargo/config.toml` `[env]`); `LSMinimumSystemVersion` is the highest of 13.0 and every `minos` under `Contents/Helpers/openconnect/` (`lib.sh required_min_macos`, task 034); `RELEASE_ARCH=arm64|x86_64` builds a one-architecture app; `check-bundle.sh` checks … that the archs are exactly `release_archs` (`x86_64 arm64` when `RELEASE_ARCH` is unset) and each Rust slice has one `LC_BUILD_VERSION` with `minos 13.0`, and that `LSMinimumSystemVersion` equals `required_min_macos`" + a sentence on the release workflow and `docs/release.md` |
+| D5 `app.md:181` (same paragraph) | "`check-release.sh` item 15 checks the bundled tree" | "… checks the bundled tree; a bundled `minos` above `LSMinimumSystemVersion` fails it (task 034)" |
+| D6 `app.md` _Layout_ `packaging/` and `scripts/` lines | lists | add `homebrew/openconnect-ui.rb.in`, `release-zip.sh`, `check-zip.sh`; `scripts/release/`, `scripts/bump-version.sh` |
+| D7 `README.md:179` | "universal (arm64 + x86_64), macOS 13+, ad-hoc signed" | "universal (arm64 + x86_64; `RELEASE_ARCH=arm64` or `x86_64` for one), ad-hoc signed; its minimum macOS is the bundled openconnect's (see _Supported Macs_)" |
+| D8 `README.md:215` | "The app runs on macOS 13 or later, on Apple Silicon and Intel, from one universal bundle:" | "Releases are one app per architecture (Homebrew, below); the Rust binaries target macOS 13.0, and the app's minimum is the highest `minos` of the bundled openconnect: for the Homebrew release, macOS 14 on Apple Silicon and macOS 15 on Intel (the cask states it per architecture). `make bundle` builds one universal bundle:" |
+| D9 `README.md` new section _Install with Homebrew_ (after _Host needs_) | — | install, upgrade (Known limit 4), uninstall, `--zap`, first-launch Helper prompt, manual zip + "Open Anyway", unidentified developer, link to `docs/release.md` |
+| D10 `packaging/bundle.sh` header | "Info.plist … " (no minimum) / `plutil -insert LSMinimumSystemVersion -string 13.0` | header names `required_min_macos` and `RELEASE_ARCH` |
+| D11 `packaging/check-bundle.sh` header | "LSMinimumSystemVersion is the string 13.0" / "its archs are exactly x86_64 and arm64" / "except the files under Contents/Helpers/openconnect/" | "LSMinimumSystemVersion is the string `required_min_macos`" / "exactly `release_archs`" / "except, when `RELEASE_ARCH` is unset, the files under …" |
+| D12 `packaging/check-release.sh:41` and `packaging/lib.sh:283-285` | "Warnings, not failures: archs differ from the Agent's; a minos above LSMinimumSystemVersion." | "A minos above LSMinimumSystemVersion fails (task 034). Warning, not failure: archs differ from the Agent's (a universal bundle; with RELEASE_ARCH set check-bundle.sh fails it)." |
+| D13 `Makefile` `bundle:` help | "Info.plist with LSUIElement and LSMinimumSystemVersion 13.0 … joined with lipo into universal binaries" | "… LSMinimumSystemVersion = the bundled openconnect's highest minos (at least 13.0) … universal, or one arch with RELEASE_ARCH=arm64\|x86_64" |
+| D14 `packaging/app-helper-uninstall.sh` header | "execs the bundled helper-install.sh beside it with `uninstall --bundle-id <id>`" | "… under `env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin` (task 034: Homebrew runs it with `sudo -E`)" |
+| D15 `docs/00-requirements/03-requirements/requirements.md:106` + _Change log_ (register change path) | "Runs on macOS 13+, Apple Silicon and Intel" | "Runs on macOS 14+ (Apple Silicon) and 15+ (Intel) — the bundled openconnect's minimum (task 034); single user on their own Mac" + change-log row `2026-12-01 \| NFR-PLAT-001 \| Changed: minimum macOS follows the bundled openconnect's minos (14 Apple Silicon, 15 Intel) \| task 034 §2 (developer decision 2026-12-01) \| 034` |
+| D16 `docs/00-requirements/01-interface-specs/openconnect-ui-requirements-v1.md:9`, `docs/01-technical-specs/01-architecture/openconnect-ui-technical-specification-v01.md:44` (_human_: locked spec) | "macOS 13+" | needs a spec amendment (the spec wins over the register row D15); flagged to the orchestrator, not edited |
+| D17 `crates/agent/src/platform/{macos.rs:35,100,125,163, instance.rs:88, login_item.rs:26}` comments "the app supports macOS 13" | — | none: the Rust binaries still target 13.0 and the comments explain an API-availability `allow`; left as is (recorded so the reviewer sees it was checked) |
+
+## Step-by-Step Instructions
+
+Checkpoint commit after each green slice (`chore(checkpoint): <rows> (task 034)`).
+
+1. **Semver lib + bump (AC 9).** `scripts/lib/semver.mjs`; `scripts/release/bump-version.mjs`;
+   `scripts/bump-version.sh` (0755, `exec node …`); test `scripts/tests/release-bump.test.mjs`
+   (red first). `CHANGELOG.md`.
+2. **Tag check (AC 5, G1, G7).** `scripts/release/tag-check.mjs` (`check` default, `newest`
+   subcommand; `--ref`, `--main`, `--manifest-dir` only for the workspace location, default cwd);
+   test `release-tag.test.mjs` with temp repos.
+3. **lib.sh + check-bundle + bundle + check-release (AC 1, AC 8, G4).** `release_archs`,
+   `required_min_macos` in `lib.sh`; `check-bundle.sh` sources `lib.sh`; `bundle.sh` thin copy +
+   computed plist minimum; item 15 minos → `fail`; Makefile `RELEASE_ARCH`. Tests:
+   `bundle_check.rs` new rows, `release_check.rs` item 15 change + `required_min_macos` rows.
+   Fixture support (`support/packaging.rs`): `bundle()` takes the plist minimum and the
+   Mach-O kind for agent/helper/ocui/openconnect (an `Arch` parameter), fixture helper compiled
+   per arch.
+4. **Zip (AC 1).** `packaging/release-zip.sh <app>` (RELEASE_ARCH required; arch = agent's
+   `lipo -archs` must equal it; `ditto -c -k --keepParent`; `.sha256` = `shasum -a 256` line;
+   output dir `target/release/dist/`; prints `release-zip: <zip>`); `packaging/check-zip.sh <zip>
+   <arch> <version>`; tests in `release_check.rs`.
+5. **Assets + publish (AC 2, §8).** `scripts/release/assets.mjs` (`sums`, `verify`);
+   `scripts/release/publish.sh <tag> <dir>`; tests `release-assets.test.mjs`,
+   `release-publish.test.mjs` (stub `gh`).
+6. **Cask (AC 3, AC 8, G3).** `packaging/homebrew/openconnect-ui.rb.in`;
+   `scripts/release/render-cask.mjs --version --sha-arm64 --sha-x86_64 --min-arm64 --min-x86_64
+   --template --out`; test `release-cask.test.mjs` (goldens). Local hand check: `brew style` on a
+   rendered sample in a scratch local tap (logged in _Commands run_; not a gate).
+7. **Tap push (§8, §13 concurrency, first release).** `scripts/release/tap-push.sh <tap dir>
+   <cask file> <version>`; test `release-tap.test.mjs` (bare repos, hooks, overlap).
+8. **Log scan (AC 6).** `scripts/release/scan-logs.mjs <dir>`; test `release-scan.test.mjs`.
+9. **Uninstall env (G6).** `packaging/app-helper-uninstall.sh`; tests in
+   `crates/helper/tests/install_script.rs`.
+10. **Install test script (AC 4, AC 7).** `scripts/release/install-test.sh <cask file>` (CI only;
+    `bash -n` + shellcheck-free style; refuses to run unless `CI=true` and `GITHUB_ACTIONS=true`,
+    exit 2, so it never touches a developer's `/Applications`); unit row: that refusal.
+11. **Workflow + lint (AC 5, AC 6, §8b).** `.github/workflows/release.yml`;
+    `scripts/release/workflow-lint.mjs`; test `release-workflow.test.mjs` (real file passes; one
+    edited copy per refused shape; a construct defined in the test — job `ocui-test-job`, action
+    `ocui-test/evil` — refused).
+12. **Docs.** `docs/release.md`, README (D7–D9), `app.md` (D4–D6), headers (D10–D14), register
+    (D15).
+13. **Final runs (quick).** `make tools-up`; one `make x CMD="cargo fmt --all --check && cargo
+    clippy -p agent -p helper --all-targets --all-features --locked -- -D warnings && cargo nextest
+    run -p agent --test bundle_check --test release_check -p helper --test install_script && node
+    --test scripts/tests/release-*.test.mjs"` on a clean tree at the last code commit; `make
+    security`; `node scripts/claims-scan.mjs`; `node scripts/merge-recheck.mjs --pre-review` first.
+
+## Self-review
+
+| item | result | evidence |
+| --- | --- | --- |
+| 1 Guards and refusals | pass | G1–G7 each have invariant, threat line, closed allow-list, default-branch refusal with exit code and text; §8b's four refused shapes map to G2 (triggers, token), G1 (semver, version) |
+| 2 Kinds | pass | closed lists: `RELEASE_ARCH` {``, arm64, x86_64}; minimum table {13.0, 14.0, 15.0, 26.0}; asset names (3); workflow top keys, job names (7), job keys, step keys, actions (3); token shapes (6 prefixes); unlisted → refused. Searched `grep -n 'minos\|LSMinimum' packaging/*.sh` (bundle.sh:59, check-bundle.sh:49-50, lib.sh:270-336) — every reader of the minimum is a D-row |
+| 3 Locks | N/A — no lock; the only serialisation is the `homebrew-tap` concurrency group and git's ref update (tested by the overlap row) |
+| 4 Tests | pass | every AC (1–9), §8 (re-run, conflict), §8b, §9b (028, 029, 031), §13 line (incl. concurrency, not-on-main, N/A lines) has a row; CI-only rows named as such with their local script tests |
+| 5 Known limits | pass | 12 limits; each unverified constant (runner labels, bottle availability, Homebrew audit set, `/usr/bin/ruby`) listed; D2 copies them to §8 |
+| 6 Siblings | pass | `grep -rn 'uninstall.sh' crates packaging` (029 Settings path, FakeApp tests), `grep -rn 'LSMinimumSystemVersion' packaging crates/agent/tests` (bundle.sh, check-bundle.sh, lib.sh, packaging.rs fixture), `ls .github/workflows` (check.yml) → each a Siblings row |
+| 7 Doc fixes | pass | `grep -rn 'macOS 13' docs/00-requirements docs/01-technical-specs README.md packaging crates/*/src` (8 hits → D4, D7, D8, D15, D16, D17), `grep -n 'Warnings, not failures' packaging` (D12), `grep -n 'developer.s steps' 034 doc` (D3), `grep -n 'LSMinimumSystemVersion 13.0' Makefile` (D13) |
+| 8 Outbound order | pass | all parsing and rendering in `verify` / `build` / `cask` before `publish`; error table with rows; no waits |
+| 9 Stale text | pass | no open decision; round 1; JS/bash/Rust test idioms only where those files live |
