@@ -8,5 +8,7 @@ The orchestrator adds and updates rows when a task passes review (`.claude/ORCHE
 _Lessons_). You can edit, merge or delete rows by hand at any time. Git merges this file by
 keeping both sides' lines (`.gitattributes`), so parallel tasks don't conflict on it.
 
-| Rule | Class | Seen in |
-| --- | --- | --- |
+| Rule                                                                                                                                                         | Class                  | Seen in |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------- | ------- |
+| Run `make lint` on the final tree after the last test edit; clippy flags `Instant - Duration` in tests too (use `checked_sub` or add to an earlier instant). | lint-claimed-green     | 043.01  |
+| Clamp a window placed on screen against the visible frame on all four edges (menu bar, Dock on any side), not only the top; table-test each Dock edge.       | window-placement-clamp | 043.01  |

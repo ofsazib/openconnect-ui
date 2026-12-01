@@ -73,6 +73,8 @@ fn main() -> ExitCode {
         log_dir: home.as_deref().map(logging::agent_log_dir),
         marker_dir: agent::profiles::data_dir(),
         self_test_quit: cli.self_test_quit,
+        self_test_popover: cli.self_test_popover,
+        test_tray_fail: cli.test_tray_fail(),
         quit_after: cli.quit_after(),
         start_activation: cli.start_activation(),
     }) {

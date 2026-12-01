@@ -507,3 +507,29 @@ pub fn place(icon: Option<Rect>, width: f64, height: f64, monitors: &[Monitor]) 
     let y = anchor_y.clamp(area.y, bottom.max(area.y));
     Placement { x, y, h }
 }
+
+/// Keeps a placement `width` points wide inside the primary screen's visible area (task
+/// 043.01). `primary` is the primary (menu-bar) screen's logical rect, `visible` its visible area
+/// (the screen less the menu bar and the Dock, points, top-left origin). When `primary`'s origin
+/// is `(0, 0)` and the popover's left edge lies on it: the top moves down to at least
+/// `visible`'s top + `ICON_GAP`; the left edge is clamped to `visible` with `MARGIN` on both
+/// sides (to its left margin when wider than it); the height is cut so the bottom stays `MARGIN`
+/// inside `visible`. Every other placement is returned unchanged.
+#[must_use]
+pub fn inside_visible_area(p: Placement, width: f64, primary: Rect, visible: Rect) -> Placement {
+    let on_primary =
+        primary.x == 0.0 && primary.y == 0.0 && (primary.x..primary.x + primary.w).contains(&p.x);
+    if !on_primary {
+        return p;
+    }
+    let left = visible.x + MARGIN;
+    let right = visible.x + visible.w - width - MARGIN;
+    let x = if right < left {
+        left
+    } else {
+        p.x.clamp(left, right)
+    };
+    let y = p.y.max(visible.y + ICON_GAP);
+    let h = p.h.min(visible.y + visible.h - MARGIN - y).max(0.0);
+    Placement { x, y, h }
+}
