@@ -9,6 +9,10 @@
 //! event, or a full channel, cancels the connection and drops its sender, so nothing after it is
 //! served. [`serve_connection`] runs the protocol's [`ServerSession`]. This is the Helper's only
 //! listener in every build (task 030.02).
+//!
+//! An accepted `Hello` (sent after the gate's peer checks) bumps the self-check's
+//! [`PeerSeen`](crate::self_check::PeerSeen) count, and the connection counts as open until its
+//! task ends (task 029.01); the count can only reset the self-removal timer.
 
 use std::ffi::CString;
 use std::sync::{Mutex, PoisonError};
@@ -162,6 +166,8 @@ pub async fn serve_connection<T: FrameTransport>(
 ) {
     let peer_uid = settings.policy.allowed_uid;
     let mut session = ServerSession::new(settings.version);
+    // Task 029.01: counted open from its accepted `Hello` until this task ends.
+    let mut seen: Option<crate::self_check::OpenPeer> = None;
     loop {
         let frame = match timeout(settings.read_timeout, inbound.recv()).await {
             Err(_) => {
@@ -208,6 +214,9 @@ pub async fn serve_connection<T: FrameTransport>(
         if !send(&link, &reply) || close {
             link.cancel();
             return;
+        }
+        if matches!(reply, Reply::Hello { .. }) && seen.is_none() {
+            seen = Some(settings.peers.hello_accepted());
         }
     }
 }

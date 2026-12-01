@@ -32,7 +32,9 @@
 //!   `Open Login Items…` button (approval pending only) and the inline error (task 021), the
 //!   `Connect on launch` toggle, its `Connects <name> when the app starts` note and its inline
 //!   error (task 022) and the `Toggle VPN shortcut` recorder, its `Clear` and its message (task
-//!   024); a second group with the `Command-line tool` row (task 036).
+//!   024); a second group with the `Command-line tool` row (task 036); a third group with
+//!   `Uninstall OpenConnect UI…` (task 029.01; drawn by [`draw_window`] only when the Helper
+//!   install is set up, disabled while a Helper op runs).
 //!
 //! The modals are drawn in every section: the unsaved-changes and confirm prompts, the import
 //! sheet, and the `Clear History` confirm (the question and the buttons `Clear History` and
@@ -1305,9 +1307,29 @@ fn import_sheet(ui: &mut Ui, sheet: &ImportView, edit: ImportEdit<'_>, out: &mut
 }
 
 /// Draws the window into `ui` and returns the messages of this frame, in the order the user's
-/// input made them.
+/// input made them (no `Uninstall OpenConnect UI…` group: [`draw_window`] with `None`).
 pub fn draw(ui: &mut Ui, view: &SettingsView, form: FormEdit<'_>) -> Vec<SettingsMsg> {
+    draw_window(ui, view, form, None).0
+}
+
+/// The General section's third group (task 029.01): the `Uninstall OpenConnect UI…` button,
+/// enabled when `enabled` (no Helper op runs); `true` when it was clicked.
+pub fn uninstall_group(ui: &mut Ui, enabled: bool) -> bool {
+    ui.add_enabled(enabled, Button::new(ocui_core::uninstall::text::ACTION))
+        .clicked()
+}
+
+/// [`draw`], plus the General section's third group when `uninstall` is `Some(enabled)` (the
+/// Helper install is set up; task 029.01); the second value is `true` when its button was
+/// clicked this frame.
+pub fn draw_window(
+    ui: &mut Ui,
+    view: &SettingsView,
+    form: FormEdit<'_>,
+    uninstall: Option<bool>,
+) -> (Vec<SettingsMsg>, bool) {
     let mut form = form;
+    let mut uninstall_clicked = false;
     let sheet_edit = form.import.take();
     let mut out = Vec::new();
     let tab = view.history.tab;
@@ -1331,6 +1353,10 @@ pub fn draw(ui: &mut Ui, view: &SettingsView, form: FormEdit<'_>) -> Vec<Setting
             });
             ui.add_space(METRICS.row_spacing);
             theme::group(ui, |ui| cli_tool(ui, view.cli_command.as_deref()));
+            if let Some(enabled) = uninstall {
+                ui.add_space(METRICS.row_spacing);
+                theme::group(ui, |ui| uninstall_clicked = uninstall_group(ui, enabled));
+            }
         }),
     }
     // The modals are drawn in every section (task 042).
@@ -1339,7 +1365,7 @@ pub fn draw(ui: &mut Ui, view: &SettingsView, form: FormEdit<'_>) -> Vec<Setting
     if let (Some(sheet), Some(edit)) = (&view.sheet, sheet_edit) {
         import_sheet(ui, sheet, edit, &mut out);
     }
-    out
+    (out, uninstall_clicked)
 }
 
 /// A section's pane: the central panel with a vertical scroll area.
@@ -2863,6 +2889,44 @@ mod tests {
         h.get_by_label("Open at login").click();
         h.run();
         assert!(h.state().sent.is_empty(), "disabled");
+    }
+
+    /// Task 029.01 SV `general_has_the_uninstall_button` (§4c): the General section's third
+    /// group is `Uninstall OpenConnect UI…`, enabled per the flag, its click reported; with
+    /// `None` (no Helper install) there is no button.
+    #[test]
+    fn general_has_the_uninstall_button() {
+        type S = (Ui1, Option<bool>, usize);
+        fn h(uninstall: Option<bool>) -> Harness<'static, S> {
+            let mut h = Harness::builder()
+                .with_size(egui::vec2(SIZE[0], SIZE[1]))
+                .with_context_setup(theme::install)
+                .build_ui_state(
+                    |ui, s: &mut S| {
+                        let view = s.0.state.view();
+                        let (_, clicked) = draw_window(ui, &view, s.0.state.edit(), s.1);
+                        s.2 += usize::from(clicked);
+                    },
+                    (with_login(Ok(LoginItemStatus::NotRegistered)), uninstall, 0),
+                );
+            h.run();
+            h
+        }
+        const ACTION: &str = "Uninstall OpenConnect UI…";
+        let mut on = h(Some(true));
+        let b = on.get_by_label(ACTION);
+        assert_eq!(b.accesskit_node().role(), Role::Button);
+        assert!(!b.accesskit_node().is_disabled());
+        on.get_by_label(ACTION).click();
+        on.run();
+        assert_eq!(on.state().2, 1);
+        let mut off = h(Some(false));
+        assert!(off.get_by_label(ACTION).accesskit_node().is_disabled());
+        off.get_by_label(ACTION).click();
+        off.run();
+        assert_eq!(off.state().2, 0);
+        let none = h(None);
+        assert!(none.query_by_label(ACTION).is_none());
     }
 
     /// Task 036 T-V2: the `Command-line tool` row shows the command and `Copy` puts it on the

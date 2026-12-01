@@ -501,6 +501,9 @@ mod tests {
         fn delete_all_for_profile(&self, i: ProfileId) -> Result<usize, CredentialError> {
             self.inner.delete_all_for_profile(i)
         }
+        fn delete_all_items(&self) -> Result<usize, CredentialError> {
+            self.inner.delete_all_items()
+        }
         fn get_cookie(&self, i: ProfileId) -> Result<SessionCookie, CredentialError> {
             self.note();
             self.inner.get_cookie(i)
@@ -563,6 +566,9 @@ mod tests {
             Err(self.0)
         }
         fn delete_all_for_profile(&self, _: ProfileId) -> Result<usize, CredentialError> {
+            Err(self.0)
+        }
+        fn delete_all_items(&self) -> Result<usize, CredentialError> {
             Err(self.0)
         }
         fn get_cookie(&self, _: ProfileId) -> Result<SessionCookie, CredentialError> {

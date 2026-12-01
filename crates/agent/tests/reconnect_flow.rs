@@ -265,6 +265,9 @@ impl CredentialStore for TestStore {
     fn delete_all_for_profile(&self, i: ProfileId) -> Result<usize, CredentialError> {
         self.inner.delete_all_for_profile(i)
     }
+    fn delete_all_items(&self) -> Result<usize, CredentialError> {
+        self.inner.delete_all_items()
+    }
     fn get_cookie(&self, i: ProfileId) -> Result<SessionCookie, CredentialError> {
         if let Some(g) = &self.cookie_gate {
             g.pass();

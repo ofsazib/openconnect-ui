@@ -119,6 +119,43 @@ fn delete_removes_only_that_item() {
     assert_eq!(kc.items(KEYCHAIN_SERVICE).len(), 1);
 }
 
+/// Task 029.01 KS `delete_all_items_removes_only_our_service` (§13.2, G4): every item of the
+/// app's service goes (passwords and Session cookies of two Profiles, a TOTP secret, an item with an account
+/// of no Profile shape); another service's item stays.
+#[test]
+fn delete_all_items_removes_only_our_service() {
+    let kc = Throwaway::new();
+    let store = kc.store();
+    let (a, b) = (id(), id());
+    kc.add_raw("test.other.service", &format!("{a}:alice"), b"other");
+    kc.add_raw(KEYCHAIN_SERVICE, "not-a-profile-account", b"x");
+    on_worker(|| {
+        store.set(a, &user("alice"), &pw("a1")).unwrap();
+        store.set(b, &user("bob"), &pw("b1")).unwrap();
+        store.set_cookie(a, &ck("a-cookie")).unwrap();
+        store.set_cookie(b, &ck("b-cookie")).unwrap();
+        store
+            .set_totp(
+                a,
+                &ocui_core::totp::parse_input("JBSWY3DPEHPK3PXP").unwrap(),
+            )
+            .unwrap();
+        assert_eq!(store.delete_all_items(), Ok(6));
+        assert_eq!(store.has_totp(a), Ok(false));
+        assert_eq!(read(&store, a, "alice"), Err(CredentialError::NotFound));
+        assert_eq!(read(&store, b, "bob"), Err(CredentialError::NotFound));
+        assert_eq!(store.get_cookie(a), Err(CredentialError::NotFound));
+        assert_eq!(store.get_cookie(b), Err(CredentialError::NotFound));
+        assert_eq!(store.delete_all_items(), Ok(0));
+    });
+    assert_eq!(kc.items(KEYCHAIN_SERVICE).len(), 0);
+    assert_eq!(
+        kc.data("test.other.service", &format!("{a}:alice"))
+            .unwrap(),
+        b"other"
+    );
+}
+
 #[test]
 fn delete_all_for_profile_removes_only_that_profile() {
     let kc = Throwaway::new();

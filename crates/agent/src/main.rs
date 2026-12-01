@@ -7,6 +7,9 @@
 //! `agent::instance::start`), before the Profiles, the tray, the control socket or any timer:
 //! when another Agent holds it, this launch hands over (`Activate`) and exits 0, or shows the
 //! not-responding alert and exits 1.
+//!
+//! Task 029.01: when the event loop ends after a confirmed uninstall whose script succeeded, its
+//! steps (`agent::uninstall::finish_after_quit`) run here, after every worker has ended.
 
 #![forbid(unsafe_code)]
 
@@ -79,7 +82,13 @@ fn main() -> ExitCode {
         quit_after: cli.quit_after(),
         start_activation: cli.start_activation(),
     }) {
-        Ok(code) => ExitCode::from(code),
+        Ok(end) => {
+            // Task 029.01: a confirmed uninstall's steps, after the loop and every worker ended.
+            if let Some(plan) = end.uninstall {
+                let _ = agent::uninstall::finish_after_quit(plan);
+            }
+            ExitCode::from(end.code)
+        }
         Err(e) => {
             eprintln!("agent: {e:#}");
             ExitCode::from(1)
