@@ -3,7 +3,7 @@ task: 042
 title: "[Desktop] Restyle the Settings window with a sidebar and system theme"
 type: Story
 priority: P3
-status: Ready
+status: In Progress
 epic: UI refresh
 parent:
 depends_on: [037]
