@@ -625,6 +625,7 @@ Review: `036-log-rev-r3.md` finding 1 (`file_problems` default passes what it do
 | -------------- | ------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------- | ------ |
 | r3 F1 (limit)  | T-SC7c `file_check_limit_shapes_pass`                  | each of A1, A2, A3, A5, A6 → `file_problems("m", items, &[], &["Name"]) == []` (pins the Known limit 14 shapes; red if the check starts seeing one) | pass   |
 | merge 6dcbb5a  | `agent --test control_flow` (14 tests)                 | compiles with `helper_setup: None`; all 14 pass                                                                                             | pass   |
+| merge 6dcbb5a  | `ocui-core --test boundaries` (KF-003, KF-018)         | 5 of 5 pass on the merged HEAD (task 039 allow-lists)                                                                                       | pass   |
 
 ### Known limits
 
