@@ -2,7 +2,8 @@
 name: check
 # Disabled for now: runs only when started by hand (Actions tab → check → Run workflow).
 # To re-enable on every PR and push, replace `workflow_dispatch:` with the commented lines.
-on:
+# "on" is quoted: YAML 1.1 reads a bare on as true (task 034 workflow lint).
+"on":
   workflow_dispatch:
   # pull_request:
   # push:
