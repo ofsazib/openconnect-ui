@@ -1807,9 +1807,8 @@ fn bundled_paths_rows_and_tokens() {
 }
 
 /// The first part of the P6 claim (`packaging/bundled-paths.txt` header) that `s` breaks, or
-/// `None`: no printf conversion; no `$NAME/`, `${…}/` or `$(…)/`; no `~/`; for each `/`, neither
-/// the component after it nor the `[A-Za-z0-9._+-]` word before it names an entry of `/` (the
-/// Helper runs openconnect with cwd `/`, so a relative word resolves there too).
+/// `None`: no printf conversion; no `$NAME/`, `${…}/` or `$(…)/`; no `~/`; every non-empty
+/// suffix of `s` passes [`p6_suffix_fails`] (the Helper runs openconnect with cwd `/`).
 fn p6_claim_fails(s: &str) -> Option<String> {
     let b = s.as_bytes();
     for i in 0..b.len() {
@@ -1848,30 +1847,102 @@ fn p6_claim_fails(s: &str) -> Option<String> {
                 return Some(format!("variable before / at {i}"));
             }
         }
-        if b[i] != b'/' {
-            continue;
-        }
-        if i > 0 && b[i - 1] == b'~' {
+        if b[i] == b'/' && i > 0 && b[i - 1] == b'~' {
             return Some(format!("~/ at {}", i - 1));
         }
-        let after = s[i + 1..].split('/').next().unwrap_or("");
-        let word_start = s[..i]
-            .rfind(|c: char| !(c.is_ascii_alphanumeric() || "._+-".contains(c)))
-            .map_or(0, |k| k + 1);
-        let before = &s[word_start..i];
-        for c in [after, before] {
-            if !c.is_empty() && Path::new("/").join(c).symlink_metadata().is_ok() {
-                return Some(format!("/{c} exists"));
+    }
+    p6_suffix_fails(s)
+}
+
+/// The first non-empty suffix of `s` that, walked from `/` (`""` and `.` skipped, `..` up
+/// but never above `/`), reaches a component directly under `/` that [`root_entry_absent`] does
+/// not clear, or `None`. Components below depth 0 are not looked up: their parent is absent
+/// from `/`, and only root adds entries to `/`.
+fn p6_suffix_fails(s: &str) -> Option<String> {
+    for (k, _) in s.char_indices() {
+        let suffix = &s[k..];
+        let mut depth = 0usize;
+        for c in suffix.split('/') {
+            match c {
+                "" | "." => {}
+                ".." => depth = depth.saturating_sub(1),
+                _ => {
+                    if depth == 0 {
+                        let r = Path::new("/").join(c).symlink_metadata().map(|_| ());
+                        let why = match &r {
+                            Ok(()) => "is an entry of /".to_owned(),
+                            Err(e) => format!("lstat: {e}"),
+                        };
+                        if !root_entry_absent(r) {
+                            return Some(format!("suffix at {k} ({suffix:?}): /{c} {why}"));
+                        }
+                    }
+                    depth += 1;
+                }
             }
         }
     }
     None
 }
 
-/// T84 (round 4, G9 rows): every row of `packaging/bundled-paths.txt` has four TAB-separated
-/// fields, a kind of the closed list (`patch`, `keep`), a file name and a reason; every row whose
-/// reason starts `P6 ` is a `keep` row whose string meets the P6 claim on this Mac
-/// ([`p6_claim_fails`]), which is itself checked on test-defined strings first.
+/// Closed allow-list of `lstat("/<c>")` outcomes that mean "absent": `NotFound`
+/// (ENOENT) and `InvalidFilename` (ENAMETOOLONG). Every other outcome (`Ok`, EACCES, any other
+/// error) is `false`, so the row is refused.
+fn root_entry_absent(r: std::io::Result<()>) -> bool {
+    use std::io::ErrorKind;
+    match r {
+        Err(e) => matches!(e.kind(), ErrorKind::NotFound | ErrorKind::InvalidFilename),
+        Ok(()) => false,
+    }
+}
+
+/// One message per line of `list` that breaks T84's row rules: not four TAB-separated
+/// fields, a kind outside (`patch`, `keep`), an empty file name, string or reason, or a `P6 `
+/// reason on a non-`keep` row, a string holding `<brew>` or `<v>` (`path_classify` matches a
+/// `P6` row literally), or a string [`p6_claim_fails`] refuses.
+fn p6_rows_fail(list: &str) -> Vec<String> {
+    let mut bad = Vec::new();
+    for (n, line) in list.lines().enumerate() {
+        if line.starts_with('#') {
+            continue;
+        }
+        let n = n + 1;
+        let f: Vec<&str> = line.split('\t').collect();
+        if f.len() != 4 {
+            bad.push(format!("line {n}: {} fields: {line}", f.len()));
+            continue;
+        }
+        if !matches!(f[1], "patch" | "keep") {
+            bad.push(format!("line {n}: kind {:?}", f[1]));
+        }
+        if f[0].is_empty() || f[2].is_empty() {
+            bad.push(format!("line {n}: empty file name or string"));
+        }
+        if f[3].trim().is_empty() {
+            bad.push(format!("line {n}: no reason"));
+        }
+        if f[3].starts_with("P6 ") {
+            if f[1] != "keep" {
+                bad.push(format!("line {n}: P6 row of kind {:?}", f[1]));
+            }
+            if f[2].contains("<brew>") || f[2].contains("<v>") {
+                bad.push(format!(
+                    "line {n}: P6 row holds a template token: {:?}",
+                    f[2]
+                ));
+            }
+            if let Some(why) = p6_claim_fails(f[2]) {
+                bad.push(format!("line {n}: {:?} fails the P6 claim: {why}", f[2]));
+            }
+        }
+    }
+    bad
+}
+
+/// T84 (round 4, G9 rows; 031.01): [`p6_rows_fail`] finds nothing in
+/// `packaging/bundled-paths.txt` (four TAB-separated fields, kind `patch` or `keep`, a file name
+/// and a reason; every `P6 ` row a `keep` row meeting the P6 claim on this Mac, [`p6_claim_fails`],
+/// itself checked on test-defined strings first) and there is at least one `P6` row.
 #[test]
 fn bundled_paths_rows_are_justified() {
     for (s, ok) in [
@@ -1882,9 +1953,11 @@ fn bundled_paths_rows_are_justified() {
         ("/tmp/x", false),
         ("/TMP/x", false),
         ("x=/.vol/1/2", false),
-        ("/.", false),
-        ("./", false),
-        ("../x", false),
+        // 031.01: `/.` and `./` normalise to `/`; `../ocui-r5` to `/ocui-r5` (absent).
+        ("/.", true),
+        ("./", true),
+        ("../ocui-r5", true),
+        ("../tmp", false),
         ("tmp/ocui-r4", false),
         ("~/ocui-r4", false),
         ("%s/ocui-r4", false),
@@ -1901,30 +1974,167 @@ fn bundled_paths_rows_are_justified() {
             p6_claim_fails(s)
         );
     }
-    let list = fs::read_to_string(repo().join("packaging/bundled-paths.txt")).unwrap();
-    let mut p6 = 0;
-    for (n, line) in list.lines().enumerate() {
-        if line.starts_with('#') {
-            continue;
-        }
-        let f: Vec<&str> = line.split('\t').collect();
-        assert_eq!(f.len(), 4, "line {}: {line}", n + 1);
-        assert!(matches!(f[1], "patch" | "keep"), "line {}: {line}", n + 1);
-        assert!(
-            !f[0].is_empty() && !f[2].is_empty(),
-            "line {}: {line}",
-            n + 1
+    for (list, want) in [
+        ("libx.dylib\tkeep\t/ocui-r5\tP6 t\n", 0),
+        ("libx.dylib\tpatch\t/ocui-r5\tP6 t\n", 1),
+        ("libx.dylib\tkeep\t/ocui-r5\n", 1),
+        ("libx.dylib\tallow\t/ocui-r5\tt\n", 1),
+        ("\tkeep\t/ocui-r5\tt\n", 1),
+        ("libx.dylib\tkeep\t/ocui-r5\t \n", 1),
+        ("# libx.dylib\tkeep\txtmp/evil\tP6 t\n", 0),
+        // 031.01 round 2 (sec F1): a `P6` row holds no template token; literal `<` / `>` bytes pass.
+        ("libx.dylib\tkeep\t<v>/evil\tP6 t\n", 1),
+        ("libx.dylib\tkeep\t<brew>/lib/evil\tP6 t\n", 1),
+        ("libx.dylib\tkeep\tx<v>/y\tP6 t\n", 1),
+        ("libx.dylib\tkeep\t<brew>/x\tP6 t\n", 1),
+        ("libx.dylib\tkeep\t<v>/Shared/q\tP6 t\n", 1),
+        ("libx.dylib\tkeep\t;<=>?/ocui-r6\tP6 t\n", 0),
+        ("libx.dylib\tkeep\t<V>/ocui-r6\tP6 t\n", 0),
+    ] {
+        assert_eq!(
+            p6_rows_fail(list).len(),
+            want,
+            "{list:?}: {:?}",
+            p6_rows_fail(list)
         );
-        assert!(!f[3].trim().is_empty(), "line {}: no reason", n + 1);
-        if f[3].starts_with("P6 ") {
-            assert_eq!(f[1], "keep", "line {}", n + 1);
-            if let Some(why) = p6_claim_fails(f[2]) {
-                panic!("line {}: {:?} fails the P6 claim: {why}", n + 1, f[2]);
-            }
-            p6 += 1;
-        }
     }
+    let list = fs::read_to_string(repo().join("packaging/bundled-paths.txt")).unwrap();
+    let bad = p6_rows_fail(&list);
+    assert!(bad.is_empty(), "{bad:#?}");
+    let p6 = list
+        .lines()
+        .filter(|l| !l.starts_with('#'))
+        .filter(|l| l.split('\t').nth(3).is_some_and(|r| r.starts_with("P6 ")))
+        .count();
     assert!(p6 > 0, "no P6 rows");
+}
+
+/// T4 (031.01 round 2, sec F1): `path_classify` matches a `P6` row literally, so a `P6` row
+/// holding `<v>` or `<brew>` never admits the run its expansion would name (`check_paths` exit 1);
+/// the same row with a non-`P6` reason still expands (exit 0), and a `P6` row matches its own
+/// literal string (exit 0).
+#[test]
+fn p6_rows_match_literally() {
+    let nf = "is not in bundled-paths.txt";
+    for (template, run) in [
+        ("<v>/evil", "tmp/evil"),
+        ("<brew>/lib/evil", "/opt/homebrew/lib/evil"),
+        ("x<v>/y", "xtmp/y"),
+        ("<brew>/x", "/usr/local/x"),
+        ("<v>/Shared/q", "Users/Shared/q"),
+    ] {
+        for (why, code) in [("P6 t", 1), ("t", 0)] {
+            let name = format!("{template} ({why}) vs {run}");
+            let dir = tempfile::tempdir().unwrap();
+            let list = format!("libx.dylib\tkeep\t{template}\t{why}\n");
+            let out = lib_sh(dir.path(), &[run], &list, "check_paths tree list.txt");
+            exit(&out, code, &name);
+            if code == 1 {
+                assert!(
+                    text(&out.stdout).contains(&format!("compiled-in path {run} {nf}")),
+                    "{name}: {}",
+                    text(&out.stdout)
+                );
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let list = format!("libx.dylib\tkeep\t{template}\tP6 t\n");
+        let out = lib_sh(dir.path(), &[template], &list, "check_paths tree list.txt");
+        exit(&out, 0, &format!("{template} literal"));
+    }
+}
+
+/// T1 (031.01, §8b): each hostile shape, whose suffix reaches an existing entry of `/`, fails
+/// the bundle step without a row (`check_paths` exit 1) and fails T84 with a `P6` row
+/// ([`p6_rows_fail`]); [`p6_claim_fails`] names the entry.
+#[test]
+fn p6_suffix_shapes_refused() {
+    for (s, entry) in [
+        ("xtmp/evil", "/tmp"),
+        ("-tmp/x", "/tmp"),
+        ("a..tmp/x", "/tmp"),
+        ("./tmp/x", "/tmp"),
+        ("ocuiUsers/Shared/x", "/Users"),
+        ("ocui.vol/1/2", "/.vol"),
+    ] {
+        let why = p6_claim_fails(s).unwrap_or_else(|| panic!("{s}: passes the P6 claim"));
+        assert!(why.contains(&format!("{entry} ")), "{s}: {why}");
+        let bad = p6_rows_fail(&format!("libx.dylib\tkeep\t{s}\tP6 t\n"));
+        assert_eq!(bad.len(), 1, "{s}: {bad:?}");
+        assert!(bad[0].starts_with("line 1: "), "{s}: {bad:?}");
+        let dir = tempfile::tempdir().unwrap();
+        let out = lib_sh(dir.path(), &[s], "", "check_paths tree list.txt");
+        exit(&out, 1, s);
+        assert!(
+            text(&out.stdout)
+                .contains(&format!("compiled-in path {s} is not in bundled-paths.txt")),
+            "{s}: {}",
+            text(&out.stdout)
+        );
+    }
+}
+
+/// T2 (031.01, §8): [`p6_suffix_fails`] normalises `.` and `..` (never above `/`), ignores the
+/// empty suffix, walks suffixes with no `/`, and refuses entries of `/` reached through symlinks,
+/// case folding and hidden names; a component over `NAME_MAX` passes on the kernel's ENAMETOOLONG.
+#[test]
+fn p6_suffix_normalisation() {
+    let long = format!("{}/ocui-r5", "x".repeat(300));
+    for (s, ok) in [
+        ("../../tmp/x", false),
+        ("../../ocui-r5/x", true),
+        ("..", true),
+        ("ocui-r5/../tmp", false),
+        ("ocui-r5/../../ocui-r6", true),
+        ("/ocui-r5/xtmp", false),
+        ("/ocui-r5/tmp", false),
+        ("/ocui-r5/./tmp", false),
+        ("/ocui-r5/../tmp", false),
+        ("", true),
+        ("/", true),
+        ("/.", true),
+        ("./", true),
+        ("a.", true),
+        ("xTMP/x", false),
+        ("xetc/x", false),
+        ("x.file", false),
+        (long.as_str(), true),
+    ] {
+        assert_eq!(
+            p6_suffix_fails(s).is_none(),
+            ok,
+            "{s}: {:?}",
+            p6_suffix_fails(s)
+        );
+    }
+}
+
+/// T3 (031.01, guard default): [`root_entry_absent`] clears only `NotFound` and
+/// `InvalidFilename`; `Ok`, EACCES and a test-defined error are refused.
+#[test]
+fn root_entry_absent_closed_list() {
+    use nix::errno::Errno;
+    use std::io;
+    for (r, want) in [
+        (Err(io::ErrorKind::NotFound.into()), true),
+        (
+            Err(io::Error::from_raw_os_error(Errno::ENOENT as i32)),
+            true,
+        ),
+        (
+            Err(io::Error::from_raw_os_error(Errno::ENAMETOOLONG as i32)),
+            true,
+        ),
+        (Ok(()), false),
+        (
+            Err(io::Error::from_raw_os_error(Errno::EACCES as i32)),
+            false,
+        ),
+        (Err(io::Error::other("ocui-test-defined")), false),
+    ] {
+        let name = format!("{r:?}");
+        assert_eq!(root_entry_absent(r), want, "{name}");
+    }
 }
 
 /// Installs `tree` with the debug Helper into `<root>/Library/PrivilegedHelperTools/<id>/openconnect`

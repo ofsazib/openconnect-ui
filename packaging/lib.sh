@@ -527,7 +527,8 @@ file_path_strings() {
 #   patch / keep  the kind of the first row of <list> (packaging/bundled-paths.txt:
 #           `<file name><TAB><kind><TAB><template><TAB><why>`, `#` lines skipped) for <file name>
 #           whose template matches the whole string; a row of a kind other than patch or keep
-#           matches nothing. A template matches when it equals the string with `<brew>` replaced by
+#           matches nothing; a row whose <why> starts `P6 ` is matched literally (its template is
+#           the string itself, `<brew>` and `<v>` included). A template matches when it equals the string with `<brew>` replaced by
 #           /opt/homebrew, /usr/local or PATHS_BREW and its first `<v>` (if any) by one component
 #           [A-Za-z0-9][A-Za-z0-9._+-]*;
 #   none    anything else.
@@ -559,7 +560,7 @@ path_classify() {
 				split(line, c, "\t")
 				if (c[1] != name || (c[2] != "patch" && c[2] != "keep")) continue
 				n++
-				if (index(c[3], "<brew>") || index(c[3], "<v>")) { tk[++nt] = c[2]; tt[nt] = c[3]; ti[nt] = n }
+				if (substr(c[4], 1, 3) != "P6 " && (index(c[3], "<brew>") || index(c[3], "<v>"))) { tk[++nt] = c[2]; tt[nt] = c[3]; ti[nt] = n }
 				else if (!(c[3] in ek)) { ek[c[3]] = c[2]; ei[c[3]] = n }
 			}
 			close(list)
