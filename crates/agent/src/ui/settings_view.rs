@@ -8,27 +8,41 @@
 //! text; `+` is labelled `Add Profile`). Return in a text field of the editor sends `Save`; in a
 //! prompt, Return answers its default button and Escape answers `Cancel`.
 //!
-//! The window has two tabs (task 027), drawn first as a tab bar of two selectable labels,
-//! `Profiles` and `History`. On `Profiles` the General section is drawn first, above the banner
-//! and the Profile list: the Open at login checkbox, its status note, the Open Login Items…
-//! button (approval pending only) and the inline error (task 021); then the Connect on launch
-//! checkbox, its `Connects <name> when the app starts` note and its inline error (task 022); then
-//! the `Toggle VPN shortcut` recorder, its `Clear` and its message (task 024). The
-//! Default Profile's list row has a `★` label before it, with the AccessKit label `default`; the
-//! editor's `Make Default` button follows `Save` / `Revert`.
+//! The window has a sidebar (task 042; tabs in task 027) on its left: four selectable buttons
+//! in [`text::SECTIONS`] order, `Profiles`, `Trusted`, `History`, `General`, each an icon and
+//! its name, with the name as AccessKit label; arrow keys move focus between them and Tab goes
+//! on to the section. The section beside it (closed list):
 //!
-//! The History tab (task 027): `Clear History`, the note, and a grid with the header row
-//! [`HISTORY_HEADERS`] and one row per session, newest first, in a vertical scroll area. The
-//! confirm is a modal with the question and the buttons `Clear History` and `Cancel`; Return and
-//! Escape answer `Cancel`.
+//! - `Profiles`: the banner; the Profile list (`+`, `Duplicate`, `Delete`, `Import…`, the rows,
+//!   each truncated with its full name on hover; the Default Profile's row has a `★` label with
+//!   the AccessKit label `default`) or, with no Profile and no selection, the empty state
+//!   ([`text::EMPTY_STATE`], `+` and `Import…`); then the editor: the Profile header (name,
+//!   protocol, server; each truncated with the full text on hover) and inset groups of rows
+//!   (connection fields, the password rows, Routing, DNS, kill switch), then `Save`, `Revert`,
+//!   `Make Default` and the note.
+//! - `Trusted` (task 023): `Trusted networks` and one group: the rows (AccessKit
+//!   `Trusted network <n>`), the `Network name` field with `+` (labelled `Add trusted network`;
+//!   its inline error is the field's AccessKit description), `Add current network`, `Remove`
+//!   (labelled `Remove trusted network`) and the `Disconnect when I join a trusted network`
+//!   toggle; under it, while the view has a note, `Needs Location access to see Wi-Fi names`
+//!   with `Open Privacy Settings…`. Greyed rows are drawn disabled.
+//! - `History` (task 027): `Clear History`, the note, and a grid with the header row
+//!   [`HISTORY_HEADERS`] and one row per session, newest first, in a vertical scroll area.
+//! - `General`: one group with the `Open at login` toggle, its status note, the
+//!   `Open Login Items…` button (approval pending only) and the inline error (task 021), the
+//!   `Connect on launch` toggle, its `Connects <name> when the app starts` note and its inline
+//!   error (task 022) and the `Toggle VPN shortcut` recorder, its `Clear` and its message (task
+//!   024); a second group with the `Command-line tool` row (task 036).
 //!
-//! The Trusted networks section (task 023) follows the General section, under a collapsing
-//! header (closed at first) labelled `Trusted networks`: the rows (AccessKit
-//! `Trusted network <n>`), the `Network name` field with `+` (labelled `Add trusted network`; its
-//! inline error is the field's AccessKit description), `Add current network`, `Remove` (labelled
-//! `Remove trusted network`) and the `Disconnect when I join a trusted network` checkbox.
-//! `Needs Location access to see Wi-Fi names` with `Open Privacy Settings…` are drawn under the
-//! header whenever the view has a note, open or closed; greyed rows are drawn disabled.
+//! The modals are drawn in every section: the unsaved-changes and confirm prompts, the import
+//! sheet, and the `Clear History` confirm (the question and the buttons `Clear History` and
+//! `Cancel`; Return and Escape answer `Cancel`).
+//!
+//! The window's booleans are toggles ([`Toggle`], closed list): `Open at login`,
+//! `Connect on launch`, `Disconnect when I join a trusted network`, `Remember password`,
+//! `Kill switch` and `Allow local network`; each is an AccessKit check box labelled with its
+//! visible text, whose toggled state is its value. The import preview's per-row boxes stay
+//! check boxes.
 //!
 //! The Routing section (task 025) follows the password rows: a radio group (`Routing: Use the
 //! server's routes` / `Routing: Only these networks`), the `Only these networks` list (drawn only
@@ -45,38 +59,46 @@
 //! domains`) and the help text [`text::DNS_HELP`]. A row's inline error is also its AccessKit
 //! description.
 //!
-//! The kill-switch section (task 032) follows DNS: the `Kill switch` checkbox with the note
-//! [`KILL_SWITCH_NOTE`] and the `Allow local network` checkbox (enabled only while `Kill switch`
-//! is checked) with the note [`ALLOW_LAN_NOTE`]; each checkbox's AccessKit label is its visible
-//! text.
+//! The kill-switch section (task 032) follows DNS: the `Kill switch` toggle with the note
+//! [`KILL_SWITCH_NOTE`] and the `Allow local network` toggle (enabled only while `Kill switch`
+//! is on) with the note [`ALLOW_LAN_NOTE`].
 //!
-//! The Helper row (task 029, [`helper_row`]) is drawn above the tab bar on both tabs: the label
+//! The Helper row (task 029, [`helper_row`]) is drawn above the sidebar and the section, in
+//! every section: the label
 //! `Helper: <status>`, then `Install…` or `Update…` and `Remove…` as the row view lists them
 //! (disabled while an op runs), then the failure note. Each button's AccessKit label is its text.
 //!
-//! The password and TOTP secret fields each edit a [`PasswordBuffer`] through [`SecretText`]
-//! (masked); after each frame their undo history is cleared, so egui keeps no earlier copy of the typed text in its memory
-//! (Known limit 3 of the task covers the transient input events).
+//! The password and TOTP secret rows (task 042): while one is stored and `Change` was not
+//! clicked, the row is its label, `In Keychain` and `Change` (AccessKit `Change password` /
+//! `Change TOTP secret`), with no field and nothing of the secret; otherwise the masked field,
+//! with `Cancel` (AccessKit `Cancel password change` / `Cancel TOTP secret change`) under it
+//! after `Change`. Each field edits a [`PasswordBuffer`] through [`SecretText`]; after each
+//! frame its undo history is cleared, so egui keeps no earlier copy of the typed text in its
+//! memory (Known limit 3 of the task covers the transient input events).
 
 use egui::{Button, Id, Key, Modal, Panel, Response, RichText, ScrollArea, TextEdit, Ui};
 use ocui_core::profile::{Auth, DnsMode, Protocol, RoutingMode};
 use ocui_core::settings_model::{
-    DnsList, FormEdit, FormField, GeneralView, HistoryMsg, HistoryView, HotkeyMsg, HotkeyView,
-    ImportEdit, ImportMsg, ImportView, LaunchView, PromptChoice, RouteList, Secret, SettingsMsg,
-    SettingsTab, SettingsView, Text, TrustedMsg, TrustedView, text,
+    DnsList, FormEdit, FormField, GeneralView, HeaderView, HistoryMsg, HistoryView, HotkeyMsg,
+    HotkeyView, ImportEdit, ImportMsg, ImportView, LaunchView, PromptChoice, RouteList, Secret,
+    SecretKind, SecretRow, SettingsMsg, SettingsTab, SettingsView, Text, TrustedMsg, TrustedView,
+    text,
 };
+use ocui_core::theme::METRICS;
+
+use super::theme::{self, Icon, Toggle};
 
 /// The window title.
 pub const TITLE: &str = "OpenConnect UI Settings";
 /// The window's inner size at open, in points.
-pub const SIZE: [f32; 2] = [640.0, 420.0];
+pub const SIZE: [f32; 2] = [780.0, 520.0];
 /// The smallest inner size, in points.
-pub const MIN_SIZE: [f32; 2] = [520.0, 320.0];
+pub const MIN_SIZE: [f32; 2] = [640.0, 420.0];
 /// The suffix of the active Profile's row. The task writes `● connected`; egui's bundled font
 /// has no U+25CF, so the row uses U+2022 (the font has it: egui masks passwords with it).
 pub const ACTIVE_MARK: &str = "• connected";
 /// The width of the Profile list, in points.
-pub const LIST_WIDTH: f32 = 180.0;
+pub const LIST_WIDTH: f32 = METRICS.list_width;
 
 /// The id of the password field (its undo history is cleared each frame).
 #[must_use]
@@ -212,18 +234,27 @@ fn tooltip(r: Response, text: Option<&'static str>) -> Response {
     }
 }
 
-/// The tab bar (task 027).
-fn tabs(ui: &mut Ui, tab: SettingsTab, out: &mut Vec<SettingsMsg>) {
-    ui.horizontal(|ui| {
-        for (t, label) in [
-            (SettingsTab::Profiles, "Profiles"),
-            (SettingsTab::History, "History"),
-        ] {
-            if ui.selectable_label(tab == t, label).clicked() && tab != t {
-                out.push(SettingsMsg::Tab(t));
-            }
+/// The sidebar (task 042): one item per section in [`text::SECTIONS`] order, each an icon and
+/// its name, AccessKit label the name only; a click on another section sends `Tab`.
+fn sidebar(ui: &mut Ui, tab: SettingsTab, out: &mut Vec<SettingsMsg>) {
+    ui.add_space(METRICS.group_margin);
+    for (t, label) in text::SECTIONS {
+        let glyph = match t {
+            SettingsTab::Profiles => Icon::Profiles,
+            SettingsTab::Trusted => Icon::Trusted,
+            SettingsTab::History => Icon::History,
+            SettingsTab::General => Icon::General,
+        };
+        let r = ui.add(
+            Button::selectable(tab == t, (theme::icon(glyph), label))
+                .min_size(egui::vec2(ui.available_width(), 0.0)),
+        );
+        ui.ctx()
+            .accesskit_node_builder(r.id, |b| b.set_label(label));
+        if r.clicked() && tab != t {
+            out.push(SettingsMsg::Tab(t));
         }
-    });
+    }
 }
 
 /// The History tab (task 027): `Clear History`, the note and the table.
@@ -282,8 +313,9 @@ fn clear_confirm(ui: &mut Ui, h: &HistoryView, out: &mut Vec<SettingsMsg>) {
     }
 }
 
-/// The General section: `Open at login`, its note, `Open Login Items…` and the inline error
-/// (the `Command-line tool` row follows it, [`cli_tool`]).
+/// The General section's first group: `Open at login`, its note, `Open Login Items…` and the
+/// inline error, `Connect on launch`, its note and error, and the shortcut recorder (the
+/// `Command-line tool` row is its second group, [`cli_tool`]).
 fn general(
     ui: &mut Ui,
     g: &GeneralView,
@@ -291,10 +323,9 @@ fn general(
     hotkey: &HotkeyView,
     out: &mut Vec<SettingsMsg>,
 ) {
-    ui.heading(text::GENERAL);
     let mut on = g.checked;
     if ui
-        .add_enabled(g.enabled, egui::Checkbox::new(&mut on, text::OPEN_AT_LOGIN))
+        .add_enabled(g.enabled, Toggle::new(&mut on, text::OPEN_AT_LOGIN))
         .changed()
     {
         out.push(SettingsMsg::SetOpenAtLogin(on));
@@ -312,7 +343,7 @@ fn general(
     if ui
         .add_enabled(
             launch.enabled,
-            egui::Checkbox::new(&mut on, text::CONNECT_ON_LAUNCH),
+            Toggle::new(&mut on, text::CONNECT_ON_LAUNCH),
         )
         .changed()
     {
@@ -382,13 +413,10 @@ fn recorder(ui: &mut Ui, view: &HotkeyView, out: &mut Vec<SettingsMsg>) {
     }
 }
 
-/// The Trusted networks section (task 023; module docs).
+/// The Trusted section (tasks 023, 042; module docs).
 fn trusted(ui: &mut Ui, view: &TrustedView, out: &mut Vec<SettingsMsg>) {
-    egui::CollapsingHeader::new(text::TRUSTED_NETWORKS)
-        .id_salt("settings_trusted")
-        .default_open(false)
-        .show(ui, |ui| trusted_body(ui, view, out));
-    // The note shows with the section closed too.
+    ui.strong(text::TRUSTED_NETWORKS);
+    theme::group(ui, |ui| trusted_body(ui, view, out));
     if let Some(note) = view.note {
         ui.horizontal(|ui| {
             ui.label(note);
@@ -399,7 +427,7 @@ fn trusted(ui: &mut Ui, view: &TrustedView, out: &mut Vec<SettingsMsg>) {
     }
 }
 
-/// The section's controls (rows, name field, buttons, checkbox).
+/// The section's controls (rows, name field, buttons, toggle).
 fn trusted_body(ui: &mut Ui, view: &TrustedView, out: &mut Vec<SettingsMsg>) {
     for (i, row) in view.rows.iter().enumerate() {
         let r = ui.add_enabled(
@@ -459,7 +487,7 @@ fn trusted_body(ui: &mut Ui, view: &TrustedView, out: &mut Vec<SettingsMsg>) {
     if ui
         .add_enabled(
             view.checkbox,
-            egui::Checkbox::new(&mut on, text::DISCONNECT_ON_TRUSTED),
+            Toggle::new(&mut on, text::DISCONNECT_ON_TRUSTED),
         )
         .changed()
     {
@@ -542,12 +570,45 @@ fn list_pane(ui: &mut Ui, view: &SettingsView, out: &mut Vec<SettingsMsg>) {
                         .truncate()
                         .min_size(egui::vec2(ui.available_width(), 0.0)),
                 );
+                let r = r.on_hover_text(&row.name);
                 if r.clicked() {
                     out.push(SettingsMsg::Select(row.id));
                 }
             });
         }
     });
+}
+
+/// The empty state (task 042): no Profile yet; `+` and `Import…` (Duplicate and Delete, both
+/// disabled without a Profile, are not drawn).
+fn empty_state(ui: &mut Ui, view: &SettingsView, out: &mut Vec<SettingsMsg>) {
+    ui.vertical_centered(|ui| {
+        ui.add_space(ui.available_height() / 3.0);
+        ui.label(RichText::new(text::EMPTY_STATE).heading());
+        let add = ui.add_enabled(view.add, Button::new("+"));
+        ui.ctx()
+            .accesskit_node_builder(add.id, |b| b.set_label("Add Profile"));
+        if tooltip(add, view.add_tooltip).clicked() {
+            out.push(SettingsMsg::Add);
+        }
+        let import = ui.add_enabled(view.import, Button::new("Import…"));
+        if tooltip(import, view.import_tooltip).clicked() {
+            out.push(SettingsMsg::OpenImport);
+        }
+    });
+}
+
+/// The Profile header (task 042): the name, then the protocol and the server; each truncated
+/// to the pane with the full text on hover.
+fn header(ui: &mut Ui, h: &HeaderView) {
+    ui.add(egui::Label::new(RichText::new(&h.name).heading()).truncate())
+        .on_hover_text(&h.name);
+    ui.horizontal(|ui| {
+        ui.label(RichText::new(protocol_label(h.protocol)).weak());
+        ui.add(egui::Label::new(RichText::new(&h.server).weak()).truncate())
+            .on_hover_text(&h.server);
+    });
+    ui.add_space(METRICS.row_spacing);
 }
 
 #[allow(
@@ -579,61 +640,73 @@ fn editor(ui: &mut Ui, view: &SettingsView, form: FormEdit<'_>, out: &mut Vec<Se
         dns_servers,
         search_domains,
     } = form;
-    let mut submit = text_row(ui, view, "Name", FormField::Name, name);
-    submit |= text_row(ui, view, "Server", FormField::Server, server);
-    ui.horizontal(|ui| {
-        let l = ui.label("Protocol");
-        let mut chosen = protocol;
-        let r = ui
-            .add_enabled_ui(view.fields, |ui| {
-                egui::ComboBox::from_id_salt("settings_protocol")
-                    .selected_text(protocol_label(chosen))
-                    .show_ui(ui, |ui| {
-                        for p in Protocol::ALL {
-                            ui.selectable_value(&mut chosen, p, protocol_label(p));
-                        }
-                    })
-                    .response
-            })
-            .inner
-            .labelled_by(l.id);
-        let _ = r;
-        if chosen != protocol {
-            out.push(SettingsMsg::SetProtocol(chosen));
-        }
-    });
-    auth_row(ui, view, auth, out);
-    submit |= text_row(ui, view, "Username", FormField::Username, username);
-    submit |= text_row(ui, view, "Auth group", FormField::AuthGroup, auth_group);
-    submit |= text_row(
-        ui,
-        view,
-        "Reconnect timeout (seconds)",
-        FormField::ReconnectTimeout,
-        reconnect_timeout,
-    );
-    ui.horizontal(|ui| {
-        let l = ui.label("Server fingerprint");
-        let shown = fingerprint.unwrap_or("None");
-        ui.label(shown).labelled_by(l.id);
-        if ui
-            .add_enabled(view.clear_fingerprint, Button::new("Clear"))
-            .clicked()
-        {
-            out.push(SettingsMsg::ClearFingerprint);
-        }
-    });
-    ui.separator();
-    if view.password_rows {
-        password_rows(ui, view, remember, password, totp, &mut submit, out);
-        ui.separator();
+    if let Some(h) = &view.header {
+        header(ui, h);
     }
-    submit |= routing_section(ui, view, routing_mode, include, extra, out);
-    ui.separator();
-    submit |= dns_section(ui, view, dns_mode, dns_servers, search_domains, out);
-    ui.separator();
-    kill_switch_section(ui, view, out);
-    ui.separator();
+    let mut submit = false;
+    theme::group(ui, |ui| {
+        submit |= text_row(ui, view, "Name", FormField::Name, name);
+        submit |= text_row(ui, view, "Server", FormField::Server, server);
+        ui.horizontal(|ui| {
+            let l = ui.label("Protocol");
+            let mut chosen = protocol;
+            let r = ui
+                .add_enabled_ui(view.fields, |ui| {
+                    egui::ComboBox::from_id_salt("settings_protocol")
+                        .selected_text(protocol_label(chosen))
+                        .show_ui(ui, |ui| {
+                            for p in Protocol::ALL {
+                                ui.selectable_value(&mut chosen, p, protocol_label(p));
+                            }
+                        })
+                        .response
+                })
+                .inner
+                .labelled_by(l.id);
+            let _ = r;
+            if chosen != protocol {
+                out.push(SettingsMsg::SetProtocol(chosen));
+            }
+        });
+        auth_row(ui, view, auth, out);
+        submit |= text_row(ui, view, "Username", FormField::Username, username);
+        submit |= text_row(ui, view, "Auth group", FormField::AuthGroup, auth_group);
+        submit |= text_row(
+            ui,
+            view,
+            "Reconnect timeout (seconds)",
+            FormField::ReconnectTimeout,
+            reconnect_timeout,
+        );
+        ui.horizontal(|ui| {
+            let l = ui.label("Server fingerprint");
+            let shown = fingerprint.unwrap_or("None");
+            ui.label(shown).labelled_by(l.id);
+            if ui
+                .add_enabled(view.clear_fingerprint, Button::new("Clear"))
+                .clicked()
+            {
+                out.push(SettingsMsg::ClearFingerprint);
+            }
+        });
+    });
+    if view.password_rows {
+        ui.add_space(METRICS.row_spacing);
+        theme::group(ui, |ui| {
+            password_rows(ui, view, remember, password, totp, &mut submit, out);
+        });
+    }
+    ui.add_space(METRICS.row_spacing);
+    submit |= theme::group(ui, |ui| {
+        routing_section(ui, view, routing_mode, include, extra, out)
+    });
+    ui.add_space(METRICS.row_spacing);
+    submit |= theme::group(ui, |ui| {
+        dns_section(ui, view, dns_mode, dns_servers, search_domains, out)
+    });
+    ui.add_space(METRICS.row_spacing);
+    theme::group(ui, |ui| kill_switch_section(ui, view, out));
+    ui.add_space(METRICS.row_spacing);
     ui.horizontal(|ui| {
         if ui.add_enabled(view.save, Button::new("Save")).clicked() {
             out.push(SettingsMsg::Save);
@@ -681,7 +754,7 @@ fn routing_section(
     out: &mut Vec<SettingsMsg>,
 ) -> bool {
     ui.label(RichText::new("Routing").strong());
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         for (choice, label) in ROUTING_CHOICES {
             let r = ui.add_enabled(view.fields, egui::RadioButton::new(mode == choice, label));
             // The accessible label names the group: `Routing: <choice>`.
@@ -770,7 +843,7 @@ fn kill_switch_section(ui: &mut Ui, view: &SettingsView, out: &mut Vec<SettingsM
     if ui
         .add_enabled(
             view.kill_switch_enabled,
-            egui::Checkbox::new(&mut on, "Kill switch"),
+            Toggle::new(&mut on, "Kill switch"),
         )
         .changed()
     {
@@ -781,7 +854,7 @@ fn kill_switch_section(ui: &mut Ui, view: &SettingsView, out: &mut Vec<SettingsM
     if ui
         .add_enabled(
             view.allow_lan_enabled,
-            egui::Checkbox::new(&mut lan, "Allow local network"),
+            Toggle::new(&mut lan, "Allow local network"),
         )
         .changed()
     {
@@ -815,7 +888,7 @@ fn dns_section(
     out: &mut Vec<SettingsMsg>,
 ) -> bool {
     ui.label(RichText::new("DNS").strong());
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         for (choice, label) in DNS_CHOICES {
             let r = ui.add_enabled(view.fields, egui::RadioButton::new(mode == choice, label));
             // The accessible label names the group: `DNS: <choice>`.
@@ -904,7 +977,7 @@ fn dns_list(
 /// The Authentication choice (task 020): a labelled group of two radio buttons; `Single sign-on
 /// (browser)` is enabled only while the view says so, with the AnyConnect-only note otherwise.
 fn auth_row(ui: &mut Ui, view: &SettingsView, auth: Auth, out: &mut Vec<SettingsMsg>) {
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         ui.label("Authentication");
         for (choice, text, enabled) in [
             (Auth::Password, "Password", view.fields),
@@ -930,8 +1003,8 @@ fn auth_row(ui: &mut Ui, view: &SettingsView, auth: Auth, out: &mut Vec<Settings
     }
 }
 
-/// `Remember password`, the password field, `Forget password`, the TOTP secret field and
-/// `Remove TOTP` (all hidden for SSO, task 020).
+/// `Remember password`, the password row, `Forget password`, the TOTP secret row and
+/// `Remove TOTP` (all hidden for SSO, task 020; the rows per [`secret_row`], task 042).
 #[allow(
     clippy::too_many_arguments,
     reason = "the editor's secret rows share its submit flag and message list"
@@ -949,48 +1022,110 @@ fn password_rows(
     if ui
         .add_enabled(
             view.remember,
-            egui::Checkbox::new(&mut remember, "Remember password"),
+            Toggle::new(&mut remember, "Remember password"),
         )
         .changed()
     {
         out.push(SettingsMsg::SetRemember(remember));
     }
-    let pw = ui
-        .horizontal(|ui| {
-            let l = ui.label("Password");
-            password_field(
-                ui,
-                password_id(),
-                view.password_hint.unwrap_or(""),
-                password,
-            )
-            .labelled_by(l.id)
-        })
-        .inner;
-    clear_undo(ui, password_id());
+    secret_row(
+        ui,
+        SecretUi {
+            row: view.password_row,
+            label: "Password",
+            id: password_id(),
+            change: view.change_password,
+            kind: SecretKind::Password,
+        },
+        password,
+        submit,
+        out,
+    );
     error_line(ui, view, FormField::Password);
-    *submit |= submitted(ui, &pw);
     if ui
         .add_enabled(view.forget, Button::new("Forget password"))
         .clicked()
     {
         out.push(SettingsMsg::ForgetClicked);
     }
-    let totp = ui
-        .horizontal(|ui| {
-            let l = ui.label("TOTP secret");
-            password_field(ui, totp_id(), view.totp_hint.unwrap_or(""), totp).labelled_by(l.id)
-        })
-        .inner;
-    clear_undo(ui, totp_id());
+    secret_row(
+        ui,
+        SecretUi {
+            row: view.totp_row,
+            label: "TOTP secret",
+            id: totp_id(),
+            change: view.change_totp,
+            kind: SecretKind::Totp,
+        },
+        totp,
+        submit,
+        out,
+    );
     error_line(ui, view, FormField::Totp);
-    *submit |= submitted(ui, &totp);
     if ui
         .add_enabled(view.remove_totp, Button::new("Remove TOTP"))
         .clicked()
     {
         out.push(SettingsMsg::RemoveTotpClicked);
     }
+}
+
+/// One secret row's fixed parts (task 042).
+#[derive(Clone, Copy)]
+struct SecretUi {
+    row: SecretRow,
+    label: &'static str,
+    id: Id,
+    change: bool,
+    kind: SecretKind,
+}
+
+/// A secret's row (task 042): `In Keychain` with `Change` while one is stored (no field,
+/// nothing of the secret), else the masked field, with `Cancel` under it after `Change`.
+fn secret_row(
+    ui: &mut Ui,
+    s: SecretUi,
+    secret: Secret<'_>,
+    submit: &mut bool,
+    out: &mut Vec<SettingsMsg>,
+) {
+    let (change_label, cancel_label) = match s.kind {
+        SecretKind::Password => (text::CHANGE_PASSWORD, text::CANCEL_PASSWORD),
+        SecretKind::Totp => (text::CHANGE_TOTP, text::CANCEL_TOTP),
+    };
+    match s.row {
+        SecretRow::InKeychain => {
+            ui.horizontal(|ui| {
+                ui.label(s.label);
+                ui.label(theme::icon(Icon::Keychain));
+                ui.label(text::IN_KEYCHAIN);
+                let change = ui.add_enabled(s.change, Button::new(text::CHANGE));
+                ui.ctx()
+                    .accesskit_node_builder(change.id, |b| b.set_label(change_label));
+                if change.clicked() {
+                    out.push(SettingsMsg::ChangeSecret(s.kind));
+                }
+            });
+        }
+        SecretRow::Field { cancel } => {
+            let field = ui
+                .horizontal(|ui| {
+                    let l = ui.label(s.label);
+                    password_field(ui, s.id, "", secret).labelled_by(l.id)
+                })
+                .inner;
+            *submit |= submitted(ui, &field);
+            if cancel {
+                let b = ui.button(text::CANCEL);
+                ui.ctx()
+                    .accesskit_node_builder(b.id, |n| n.set_label(cancel_label));
+                if b.clicked() {
+                    out.push(SettingsMsg::CancelChange(s.kind));
+                }
+            }
+        }
+    }
+    clear_undo(ui, s.id);
 }
 
 fn prompt(ui: &mut Ui, view: &SettingsView, out: &mut Vec<SettingsMsg>) {
@@ -1175,34 +1310,63 @@ pub fn draw(ui: &mut Ui, view: &SettingsView, form: FormEdit<'_>) -> Vec<Setting
     let mut form = form;
     let sheet_edit = form.import.take();
     let mut out = Vec::new();
-    Panel::top("settings_tabs").show(ui, |ui| tabs(ui, view.history.tab, &mut out));
-    if view.history.tab == SettingsTab::History {
-        egui::CentralPanel::default().show(ui, |ui| history(ui, &view.history, &mut out));
-        clear_confirm(ui, &view.history, &mut out);
-        return out;
+    let tab = view.history.tab;
+    let sidebar_fill = theme::color(theme::current(ui).sidebar_bg);
+    Panel::left("settings_sidebar")
+        .resizable(false)
+        .exact_size(METRICS.sidebar_width)
+        .frame(egui::Frame::side_top_panel(ui.style()).fill(sidebar_fill))
+        .show(ui, |ui| sidebar(ui, tab, &mut out));
+    match tab {
+        SettingsTab::Profiles => profiles(ui, view, form, &mut out),
+        SettingsTab::Trusted => {
+            section(ui, |ui| trusted(ui, &view.trusted, &mut out));
+        }
+        SettingsTab::History => {
+            egui::CentralPanel::default().show(ui, |ui| history(ui, &view.history, &mut out));
+        }
+        SettingsTab::General => section(ui, |ui| {
+            theme::group(ui, |ui| {
+                general(ui, &view.general, &view.launch, &view.hotkey, &mut out);
+            });
+            ui.add_space(METRICS.row_spacing);
+            theme::group(ui, |ui| cli_tool(ui, view.cli_command.as_deref()));
+        }),
     }
-    Panel::top("settings_general").show(ui, |ui| {
-        general(ui, &view.general, &view.launch, &view.hotkey, &mut out);
-        cli_tool(ui, view.cli_command.as_deref());
+    // The modals are drawn in every section (task 042).
+    prompt(ui, view, &mut out);
+    clear_confirm(ui, &view.history, &mut out);
+    if let (Some(sheet), Some(edit)) = (&view.sheet, sheet_edit) {
+        import_sheet(ui, sheet, edit, &mut out);
+    }
+    out
+}
+
+/// A section's pane: the central panel with a vertical scroll area.
+fn section(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
+    egui::CentralPanel::default().show(ui, |ui| {
+        ScrollArea::vertical().show(ui, add);
     });
-    Panel::top("settings_trusted").show(ui, |ui| trusted(ui, &view.trusted, &mut out));
+}
+
+/// The Profiles section: the banner, the list (or the empty state) and the editor.
+fn profiles(ui: &mut Ui, view: &SettingsView, form: FormEdit<'_>, out: &mut Vec<SettingsMsg>) {
     if let Some(banner) = &view.banner {
         Panel::top("settings_banner").show(ui, |ui| {
             ui.label(RichText::new(banner).color(ui.visuals().warn_fg_color));
         });
     }
+    if view.empty {
+        egui::CentralPanel::default().show(ui, |ui| empty_state(ui, view, out));
+        return;
+    }
     Panel::left("settings_list")
         .resizable(false)
         .exact_size(LIST_WIDTH)
-        .show(ui, |ui| list_pane(ui, view, &mut out));
+        .show(ui, |ui| list_pane(ui, view, out));
     egui::CentralPanel::default().show(ui, |ui| {
-        ScrollArea::vertical().show(ui, |ui| editor(ui, view, form, &mut out));
+        ScrollArea::vertical().show(ui, |ui| editor(ui, view, form, out));
     });
-    prompt(ui, view, &mut out);
-    if let (Some(sheet), Some(edit)) = (&view.sheet, sheet_edit) {
-        import_sheet(ui, sheet, edit, &mut out);
-    }
-    out
 }
 
 /// The Helper row (task 029, module docs); returns the op of a clicked button.
@@ -1347,29 +1511,33 @@ mod tests {
     }
 
     fn harness_sized(ui1: Ui1, size: egui::Vec2) -> Harness<'static, Ui1> {
-        let mut h = Harness::builder().with_size(size).build_ui_state(
-            |ui, s: &mut Ui1| {
-                let view = s.state.view();
-                for m in draw(ui, &view, s.state.edit()) {
-                    s.sent.push(m.clone());
-                    let fx = s.state.update(m);
-                    assert!(fx.iter().all(|e| matches!(
-                        e,
-                        SettingsEffect::Run(_)
-                            | SettingsEffect::CloseWindow
-                            | SettingsEffect::ChooseFile
-                            | SettingsEffect::LoginItem(_)
-                            | SettingsEffect::History(_)
-                            | SettingsEffect::App(_)
-                            | SettingsEffect::RequestLocation
-                            | SettingsEffect::ReadCurrentSsid
-                            | SettingsEffect::OpenPrivacySettings
-                            | SettingsEffect::TryHotkey(_)
-                    )));
-                }
-            },
-            ui1,
-        );
+        // Task 042: the theme, as `tray` installs it on the window's context.
+        let mut h = Harness::builder()
+            .with_size(size)
+            .with_context_setup(theme::install)
+            .build_ui_state(
+                |ui, s: &mut Ui1| {
+                    let view = s.state.view();
+                    for m in draw(ui, &view, s.state.edit()) {
+                        s.sent.push(m.clone());
+                        let fx = s.state.update(m);
+                        assert!(fx.iter().all(|e| matches!(
+                            e,
+                            SettingsEffect::Run(_)
+                                | SettingsEffect::CloseWindow
+                                | SettingsEffect::ChooseFile
+                                | SettingsEffect::LoginItem(_)
+                                | SettingsEffect::History(_)
+                                | SettingsEffect::App(_)
+                                | SettingsEffect::RequestLocation
+                                | SettingsEffect::ReadCurrentSsid
+                                | SettingsEffect::OpenPrivacySettings
+                                | SettingsEffect::TryHotkey(_)
+                        )));
+                    }
+                },
+                ui1,
+            );
         h.run();
         h
     }
@@ -1392,6 +1560,13 @@ mod tests {
             TotpStatus::Stored,
         );
         let _ = ui1.state.update(SettingsMsg::SetRemember(true));
+        // Task 042: the stored secrets' fields are drawn after `Change`.
+        let _ = ui1
+            .state
+            .update(SettingsMsg::ChangeSecret(SecretKind::Password));
+        let _ = ui1
+            .state
+            .update(SettingsMsg::ChangeSecret(SecretKind::Totp));
         let h = harness(ui1);
         let mut seen = 0;
         for node in h.root().children_recursive() {
@@ -1421,10 +1596,13 @@ mod tests {
             "Remove TOTP",
             "Save",
             "Revert",
-            "Open at login",
         ] {
             assert!(h.query_by_label(label).is_some(), "{label}");
         }
+        // Task 042: `Open at login` is in the General section.
+        let mut general = opened(&[profile(P1, "Work")], P1, PasswordStatus::NotStored);
+        let _ = general.state.update(SettingsMsg::Tab(SettingsTab::General));
+        assert!(harness(general).query_by_label("Open at login").is_some());
         // Task 019: the TOTP field is a password input (masked).
         assert_eq!(
             h.get_by_label("TOTP secret").accesskit_node().role(),
@@ -1440,7 +1618,11 @@ mod tests {
     fn authentication_choice_is_labelled() {
         use ocui_core::profile::Protocol;
         let list = [profile(P1, "Work")];
-        let ui1 = opened_totp(&list, P1, PasswordStatus::Stored, TotpStatus::Stored);
+        let mut ui1 = opened_totp(&list, P1, PasswordStatus::Stored, TotpStatus::Stored);
+        // Task 042: the `TOTP secret` field is drawn after `Change`.
+        let _ = ui1
+            .state
+            .update(SettingsMsg::ChangeSecret(SecretKind::Totp));
         let mut h = harness(ui1);
         let pw = h.get_by_label("Authentication: Password");
         assert_eq!(pw.accesskit_node().role(), Role::RadioButton);
@@ -1485,9 +1667,9 @@ mod tests {
             .unwrap_or_default()
     }
 
-    /// T48: Tab from Name visits the editor's controls in visual order.
-    #[test]
-    fn tab_order() {
+    /// The Work Profile with a pin, Stored password and TOTP, a dirty name (Save and Revert
+    /// enabled), after `changes`; then the labels Tab focuses `n` times from `Name`.
+    fn order_from_name(changes: &[SettingsMsg], n: usize) -> Vec<String> {
         let list = [ProfileFields::parse(&ProfileInput {
             name: "Work".into(),
             server_url: "vpn.example.com".into(),
@@ -1501,19 +1683,36 @@ mod tests {
         .unwrap()];
         // Task 019: a stored TOTP, so `Remove TOTP` is enabled and in the order.
         let mut ui1 = opened_totp(&list, P1, PasswordStatus::Stored, TotpStatus::Stored);
+        for m in changes {
+            let _ = ui1.state.update(m.clone());
+        }
         edit_name(&mut ui1.state).push('x'); // dirty: Save and Revert enabled
         let mut h = harness(ui1);
         h.get_by_label("Name").focus();
         h.run();
         assert_eq!(focused_label(&h), "Name");
         let mut order = Vec::new();
-        // Task 026: the two DNS radio buttons follow Routing; task 032: `Kill switch` follows
-        // DNS (`Allow local network` is disabled while it is off, so not in the order).
-        for _ in 0..21 {
+        for _ in 0..n {
             h.key_press(Key::Tab);
             h.run();
             order.push(focused_label(&h));
         }
+        order
+    }
+
+    /// T48: Tab from Name visits the editor's controls in visual order (task 042: after
+    /// `Change` on both stored secrets, each field is followed by its `Cancel`).
+    #[test]
+    fn tab_order() {
+        // Task 026: the two DNS radio buttons follow Routing; task 032: `Kill switch` follows
+        // DNS (`Allow local network` is disabled while it is off, so not in the order).
+        let order = order_from_name(
+            &[
+                SettingsMsg::ChangeSecret(SecretKind::Password),
+                SettingsMsg::ChangeSecret(SecretKind::Totp),
+            ],
+            23,
+        );
         assert_eq!(
             order,
             [
@@ -1527,8 +1726,10 @@ mod tests {
                 "Clear",
                 "Remember password",
                 "Password",
+                "Cancel password change",
                 "Forget password",
                 "TOTP secret",
+                "Cancel TOTP secret change",
                 "Remove TOTP",
                 "Routing: Use the server's routes",
                 "Routing: Only these networks",
@@ -1540,6 +1741,25 @@ mod tests {
                 "Revert"
             ]
         );
+    }
+
+    /// Task 042 (AC 6): with both secrets `In Keychain`, Tab reaches each `Change` in place
+    /// of its field.
+    #[test]
+    fn tab_order_in_keychain() {
+        let order = order_from_name(&[], 21);
+        assert_eq!(
+            &order[8..13],
+            [
+                "Remember password",
+                "Change password",
+                "Forget password",
+                "Change TOTP secret",
+                "Remove TOTP",
+            ]
+        );
+        assert_eq!(order.len(), 21);
+        assert_eq!(order[20], "Revert");
     }
 
     /// T32 (task 025, §4c accessibility): the Routing section's controls are labelled; an
@@ -1724,8 +1944,8 @@ mod tests {
         assert!(h.query_by_label("Search domains, domain 1").is_none());
     }
 
-    /// T49: with a read-only store every control is disabled, except the tab bar (task 027: the
-    /// History tab only reads).
+    /// T49: with a read-only store every control is disabled, except the sidebar items (task 027:
+    /// the History section only reads; task 042: the sidebar).
     #[test]
     fn read_only_nodes_disabled() {
         let mut ui1 = opened(&[profile(P1, "Work")], P1, PasswordStatus::Stored);
@@ -1738,7 +1958,10 @@ mod tests {
         let mut seen = 0;
         for node in h.root().children_recursive() {
             let n = node.accesskit_node();
-            let tab = matches!(n.label().as_deref(), Some("Profiles" | "History"));
+            let tab = matches!(
+                n.label().as_deref(),
+                Some("Profiles" | "Trusted" | "History" | "General")
+            );
             if ROLES.contains(&n.role()) && !tab {
                 seen += 1;
                 assert!(n.is_disabled(), "{:?} {:?}", n.role(), n.label());
@@ -1747,7 +1970,11 @@ mod tests {
                 assert!(!n.is_disabled(), "{:?}", n.label());
             }
         }
-        assert!(seen >= 3, "{seen}");
+        // Task 042 (D4): no Profile left, so the empty state's `+` and `Import…` are the
+        // controls (Duplicate and Delete are not drawn there).
+        assert!(seen >= 2, "{seen}");
+        assert!(h.get_by_label("Add Profile").accesskit_node().is_disabled());
+        assert!(h.get_by_label("Import…").accesskit_node().is_disabled());
         assert!(
             h.query_by_label_contains("Profiles are read-only")
                 .is_some()
@@ -1816,15 +2043,35 @@ mod tests {
         let undoer = state.undoer();
         assert!(!undoer.is_in_flux());
         assert!(!undoer.has_undo(&(egui::text::CCursorRange::default(), String::new())));
-        // Stored: the hint, and an empty buffer.
+        // Stored (task 042): `In Keychain`, no password field and nothing masked.
         let h = harness(opened(&[profile(P1, "Work")], P1, PasswordStatus::Stored));
-        let n = h.get_by_label("Password");
-        assert_eq!(n.accesskit_node().value().unwrap_or_default(), "");
-        assert_eq!(n.accesskit_node().placeholder(), Some("••••••••"));
+        assert_in_keychain(&h, "Password");
+    }
+
+    /// The row `label` is `In Keychain`: the text is drawn, no password input is labelled
+    /// `label`, and no node's label, value or placeholder holds a bullet (task 042).
+    fn assert_in_keychain(h: &Harness<'_, Ui1>, label: &str) {
+        assert!(
+            h.query_all_by_label(text::IN_KEYCHAIN).next().is_some(),
+            "{label}"
+        );
+        for node in h.root().children_recursive() {
+            let n = node.accesskit_node();
+            assert!(
+                !(n.role() == Role::PasswordInput && n.label().as_deref() == Some(label)),
+                "{label} field drawn"
+            );
+            for t in [n.label(), n.value(), n.placeholder().map(str::to_owned)]
+                .into_iter()
+                .flatten()
+            {
+                assert!(!t.contains('•'), "{t}");
+            }
+        }
     }
 
     /// Task 019 T47: the typed TOTP secret is masked in the AccessKit tree, egui keeps no undo
-    /// copy, Return sends Save, and a stored secret shows only the `••••••` placeholder.
+    /// copy, Return sends Save, and a stored secret shows `In Keychain` (task 042).
     #[test]
     fn totp_masked_undo_cleared() {
         const KEY: &str = "PLANTEDKEYQQQQQQ";
@@ -1857,9 +2104,8 @@ mod tests {
             "{:?}",
             h.state().sent
         );
-        // Stored: the placeholder, an empty buffer, `Remove TOTP` sends its message. A tall
-        // harness: with 027's tab bar and 023's Trusted networks header above the editor,
-        // `Remove TOTP` is below the 420 px window's scrolled-to-top editor.
+        // Stored: `In Keychain`, no field, `Remove TOTP` sends its message (a tall harness, so
+        // `Remove TOTP` is on screen without scrolling the editor).
         let mut h = harness_sized(
             opened_totp(
                 &[profile(P1, "Work")],
@@ -1869,9 +2115,8 @@ mod tests {
             ),
             egui::vec2(SIZE[0], 1400.0),
         );
-        let n = h.get_by_label("TOTP secret");
-        assert_eq!(n.accesskit_node().value().unwrap_or_default(), "");
-        assert_eq!(n.accesskit_node().placeholder(), Some("••••••"));
+        // Task 042: `In Keychain`, no TOTP field and nothing masked.
+        assert_in_keychain(&h, "TOTP secret");
         h.get_by_label("Remove TOTP").click();
         h.run();
         assert_eq!(h.state().sent, [SettingsMsg::RemoveTotpClicked]);
@@ -1893,6 +2138,24 @@ mod tests {
     }
 
     /// Task 033: the import sheet's fixed texts.
+    /// Draws `texts` after `theme::install`, once in each appearance (task 042, F2): the
+    /// harness panics on a missing glyph, so the default fonts survive `install`.
+    fn glyphs_after_install(texts: &[String]) {
+        use ocui_core::theme::Appearance;
+        let texts = texts.to_vec();
+        let mut h = Harness::builder()
+            .with_context_setup(theme::install)
+            .build_ui(move |ui| {
+                for t in &texts {
+                    ui.label(t);
+                }
+            });
+        for a in [Appearance::Light, Appearance::Dark] {
+            let _ = theme::apply(&h.ctx, a);
+            h.run();
+        }
+    }
+
     fn import_texts() -> Vec<String> {
         use ocui_core::import::{ImportError as E, Why};
         use ocui_core::settings_model::text;
@@ -2040,7 +2303,14 @@ mod tests {
                 text::ACTIVE_NOTE,
                 text::AT_CAP,
                 text::DISCONNECT_FIRST,
-                text::STORED_HINT,
+                text::IN_KEYCHAIN,
+                text::CHANGE,
+                text::CANCEL,
+                text::CHANGE_PASSWORD,
+                text::CHANGE_TOTP,
+                text::CANCEL_PASSWORD,
+                text::CANCEL_TOTP,
+                text::EMPTY_STATE,
                 ACTIVE_MARK,
                 TITLE,
                 "Delete \"x\"? Its saved password is removed too.",
@@ -2054,12 +2324,7 @@ mod tests {
         );
         texts.extend(Protocol::ALL.map(|p| protocol_label(p).to_owned()));
         texts.extend(import_texts());
-        let mut h = Harness::new_ui(|ui| {
-            for t in &texts {
-                ui.label(t);
-            }
-        });
-        h.run();
+        glyphs_after_install(&texts);
     }
 
     /// T17 (task 021): every fixed text of the General section has glyphs in egui's bundled
@@ -2085,12 +2350,7 @@ mod tests {
             texts.push(text::login_item_error_text(e));
         }
         texts.push(text::unknown_status_text(UnknownStatus(9)));
-        let mut h = Harness::new_ui(|ui| {
-            for t in &texts {
-                ui.label(t);
-            }
-        });
-        h.run();
+        glyphs_after_install(&texts);
     }
 
     /// Task 024 T27: the recorder is labelled, reads the stored shortcut in words, is a
@@ -2102,9 +2362,9 @@ mod tests {
             CLEAR, CLEAR_LABEL, EMPTY_TEXT, LABEL, RECORDING_TEXT,
         };
         let s = Shortcut::parse("ctrl+alt+cmd+KeyV").unwrap();
-        let mut h = harness(with_app(
+        let mut h = harness(general(with_app(
             ocui_core::settings::AppSettings::default().with_hotkey(Some(s)),
-        ));
+        )));
         h.run();
         let node = h.get_by_label(LABEL);
         let ak = node.accesskit_node();
@@ -2124,7 +2384,9 @@ mod tests {
                 .contains(&SettingsMsg::Hotkey(HotkeyMsg::Record))
         );
         assert_eq!(h.state().state.view().hotkey.field, RECORDING_TEXT);
-        let h = harness(with_app(ocui_core::settings::AppSettings::default()));
+        let h = harness(general(with_app(
+            ocui_core::settings::AppSettings::default(),
+        )));
         assert_eq!(h.state().state.view().hotkey.field, EMPTY_TEXT);
         assert_eq!(h.get_by_label(LABEL).accesskit_node().value(), None);
         let mut texts: Vec<String> = [LABEL, CLEAR, CLEAR_LABEL, EMPTY_TEXT, RECORDING_TEXT]
@@ -2165,14 +2427,18 @@ mod tests {
         ui1
     }
 
+    /// `ui1` with the General section selected (task 042).
+    fn general(mut ui1: Ui1) -> Ui1 {
+        let _ = ui1.state.update(SettingsMsg::Tab(SettingsTab::General));
+        ui1
+    }
+
     /// T28 (task 022, §4c): the default row's `★` is labelled `default`; `Make Default` and
     /// `Connect on launch` are labelled; the new texts have glyphs.
     #[test]
     fn star_label_default_and_controls_labelled() {
-        let h = harness(with_app(ocui_core::settings::AppSettings::new(
-            id(P2),
-            true,
-        )));
+        let app = || ocui_core::settings::AppSettings::new(id(P2), true);
+        let h = harness(with_app(app()));
         let stars: Vec<_> = h
             .root()
             .children_recursive()
@@ -2180,6 +2446,8 @@ mod tests {
             .collect();
         assert_eq!(stars.len(), 1);
         assert!(h.query_by_label(text::MAKE_DEFAULT).is_some());
+        // Task 042: `Connect on launch` is in the General section.
+        let h = harness(general(with_app(app())));
         assert!(h.query_by_label(text::CONNECT_ON_LAUNCH).is_some());
         assert!(
             h.query_by_label_contains("Connects Home when the app starts")
@@ -2205,12 +2473,16 @@ mod tests {
         // 026) is on screen without scrolling (clicks land).
         let tall = egui::vec2(SIZE[0], 1400.0);
         // No Default Profile: the checkbox is disabled, Make Default (Work) enabled.
-        let mut h = harness_sized(with_app(ocui_core::settings::AppSettings::default()), tall);
+        // Task 042: `Connect on launch` is in the General section, `Make Default` in Profiles.
+        let h = harness(general(with_app(
+            ocui_core::settings::AppSettings::default(),
+        )));
         assert!(
             h.get_by_label(text::CONNECT_ON_LAUNCH)
                 .accesskit_node()
                 .is_disabled()
         );
+        let mut h = harness_sized(with_app(ocui_core::settings::AppSettings::default()), tall);
         assert!(
             !h.get_by_label(text::MAKE_DEFAULT)
                 .accesskit_node()
@@ -2220,8 +2492,8 @@ mod tests {
         h.run();
         assert!(h.state().sent.contains(&SettingsMsg::MakeDefault));
 
-        // Work is the default: its Make Default is disabled; the checkbox enabled.
-        let mut h = harness_sized(
+        // Work is the default: its Make Default is disabled; the toggle enabled (in General).
+        let h = harness_sized(
             with_app(ocui_core::settings::AppSettings::new(id(P1), false)),
             tall,
         );
@@ -2230,6 +2502,10 @@ mod tests {
                 .accesskit_node()
                 .is_disabled()
         );
+        let mut h = harness(general(with_app(ocui_core::settings::AppSettings::new(
+            id(P1),
+            false,
+        ))));
         assert!(
             !h.get_by_label(text::CONNECT_ON_LAUNCH)
                 .accesskit_node()
@@ -2319,6 +2595,10 @@ mod tests {
         let mut delete_prompt = remember_on();
         let _ = delete_prompt.state.update(SettingsMsg::DeleteClicked);
         let mut forget_prompt = opened(&list(), P1, PasswordStatus::Stored);
+        // Task 042: the stored password's field is drawn after `Change`.
+        let _ = forget_prompt
+            .state
+            .update(SettingsMsg::ChangeSecret(SecretKind::Password));
         let _ = forget_prompt.state.update(SettingsMsg::ForgetClicked);
         let mut unsaved_prompt = remember_on();
         *edit_name(&mut unsaved_prompt.state) = "Work 2".into();
@@ -2454,15 +2734,13 @@ mod tests {
         assert_eq!(
             boxes,
             [
-                "Open at login",
-                "Connect on launch",
                 "Remember password",
                 "Kill switch",
                 "Allow local network",
                 "Alpha",
                 "Gamma"
             ],
-            "the window's five (General two, editor three: task 032 adds the kill-switch two), then one per row"
+            "the editor's three (task 032 adds the kill-switch two; task 042 moved General's two to its section), then one per row"
         );
         assert!(
             h.query_by_label_contains("server_url: scheme is not https")
@@ -2521,7 +2799,8 @@ mod tests {
                 status,
             }));
         assert!(fx.is_empty());
-        ui1
+        // Task 042: the General section.
+        general(ui1)
     }
 
     fn checkbox(h: &Harness<'_, Ui1>) -> (bool, bool) {
@@ -2644,9 +2923,12 @@ mod tests {
         ui1
     }
 
+    /// Selects the Trusted section with its sidebar item (task 042; the collapsing header
+    /// before).
     fn open_trusted(h: &mut Harness<'_, Ui1>) {
-        h.get_by_label(text::TRUSTED_NETWORKS).click();
+        h.get_by_label("Trusted").click();
         h.run();
+        h.state_mut().sent.clear();
     }
 
     /// T32 (task 023, §4c): the section's controls are labelled, the field's error is its
@@ -2721,8 +3003,8 @@ mod tests {
         g.run();
     }
 
-    /// T32, AC5: Location denied → the note and `Open Privacy Settings…` show (closed section
-    /// too); rows are greyed; the button sends its message.
+    /// T32, AC5: Location denied → the note and `Open Privacy Settings…` show in the Trusted
+    /// section; rows are greyed; the button sends its message.
     #[test]
     fn trusted_note_and_greyed_rows() {
         use ocui_core::trust::LocationAuth;
@@ -2732,8 +3014,9 @@ mod tests {
             LocationAuth::Unknown,
         ] {
             let mut h = harness_sized(with_trusted(&["Home"], auth), egui::vec2(SIZE[0], 1400.0));
-            assert!(h.query_by_label(text::LOCATION_NOTE).is_some(), "{auth:?}");
+            // Task 042: the note shows in the Trusted section (no closed header any more).
             open_trusted(&mut h);
+            assert!(h.query_by_label(text::LOCATION_NOTE).is_some(), "{auth:?}");
             let row = h.get_by_label("Trusted network 1");
             assert!(row.accesskit_node().is_disabled());
             for label in [text::ADD_TRUSTED, text::ADD_CURRENT, text::REMOVE_TRUSTED] {
@@ -2755,7 +3038,8 @@ mod tests {
             );
         }
         for auth in [LocationAuth::NotDetermined, LocationAuth::Authorized] {
-            let h = harness(with_trusted(&["Home"], auth));
+            let mut h = harness(with_trusted(&["Home"], auth));
+            open_trusted(&mut h);
             assert!(h.query_by_label(text::LOCATION_NOTE).is_none(), "{auth:?}");
         }
     }
@@ -2813,11 +3097,11 @@ mod tests {
         ui1
     }
 
-    /// T58 (AC5, §4c accessibility): the tab bar, the table's headers, the rows newest first, `Clear History` and its confirm.
+    /// T58 (AC5, §4c accessibility): the sidebar, the table's headers, the rows newest first, `Clear History` and its confirm.
     #[test]
     fn history_tab_draws_table() {
         use ocui_core::settings_model::{HistoryMsg, SettingsTab};
-        // The Profiles tab: the tab bar is there and `History` sends `Tab(History)`.
+        // The Profiles section: the sidebar is there and `History` sends `Tab(History)`.
         let mut h = harness(opened(
             &[profile(P1, "Work")],
             P1,
@@ -2929,7 +3213,9 @@ mod tests {
                 CLEAR_HISTORY,
                 "Cancel",
                 "Profiles",
+                "Trusted",
                 "History",
+                "General",
                 NO_SESSIONS,
                 UNREADABLE,
                 DELETED_PROFILE,
@@ -2943,12 +3229,7 @@ mod tests {
             .map(|s| (*s).to_owned())
             .collect();
         texts.push("12.4 MB 999 B 1h 23m 59s 1970-01-01 00:00".to_owned());
-        let mut h = Harness::new_ui(|ui| {
-            for t in &texts {
-                ui.label(t);
-            }
-        });
-        h.run();
+        glyphs_after_install(&texts);
     }
 
     /// Task 029 SV-helper-row-labels / SV-helper-row-states: the row's label and buttons per
@@ -3085,5 +3366,510 @@ mod tests {
             .and_then(|n| n.accesskit_node().label())
             .unwrap_or_default();
         assert_eq!(focused, "Remove…");
+    }
+
+    // ---- Task 042: the sidebar, toggles, `In Keychain`, header, empty state, layout. ----
+
+    const TALL: egui::Vec2 = egui::vec2(SIZE[0], 1400.0);
+
+    /// A window over Work and Home with one Trusted network, `auth`, the login item
+    /// `RequiresApproval` (so `Open Login Items…` is drawn), a CLI command and Home as the
+    /// Default Profile, on `tab`.
+    fn full(tab: SettingsTab, auth: ocui_core::trust::LocationAuth) -> Ui1 {
+        let mut ui1 = with_trusted(&["Home"], auth);
+        let read = ui1.login_read;
+        let _ = ui1
+            .state
+            .update(SettingsMsg::LoginItemDone(LoginItemResult {
+                epoch: read.epoch,
+                job: LoginItemJob::Read,
+                call: Ok(()),
+                status: Ok(LoginItemStatus::RequiresApproval),
+            }));
+        ui1.state.set_cli_command(Some("ln -s a b".to_owned()));
+        let _ = ui1.state.update(SettingsMsg::Tab(tab));
+        ui1
+    }
+
+    fn label_of(n: &egui_kittest::Node<'_>) -> String {
+        n.accesskit_node().label().unwrap_or_default()
+    }
+
+    /// AC 1, §13 line 1: the sidebar lists exactly the four sections in order; each click
+    /// selects its section, which shows its own controls and none of the others'.
+    #[test]
+    fn sidebar_lists_four_sections() {
+        use ocui_core::trust::LocationAuth;
+        let markers = [
+            (SettingsTab::Profiles, "Add Profile"),
+            (SettingsTab::Trusted, "Network name"),
+            (SettingsTab::History, CLEAR_HISTORY),
+            (SettingsTab::General, "Open at login"),
+        ];
+        let mut h = harness_sized(full(SettingsTab::Profiles, LocationAuth::Authorized), TALL);
+        let items: Vec<String> = h
+            .root()
+            .children_recursive()
+            .filter(|n| {
+                n.accesskit_node().role() == Role::Button
+                    && n.rect().max.x <= METRICS.sidebar_width + 1.0
+            })
+            .map(|n| label_of(&n))
+            .collect();
+        assert_eq!(items, ["Profiles", "Trusted", "History", "General"]);
+        for (tab, marker) in [markers[1], markers[2], markers[3], markers[0]] {
+            let label = text::SECTIONS
+                .iter()
+                .find(|(t, _)| *t == tab)
+                .map(|(_, l)| *l)
+                .unwrap();
+            h.state_mut().sent.clear();
+            h.get_by_label(label).click();
+            h.run();
+            assert_eq!(h.state().sent, [SettingsMsg::Tab(tab)], "{label}");
+            assert_eq!(h.state().state.view().history.tab, tab);
+            for (other, m) in markers {
+                assert_eq!(
+                    h.query_all_by_label(m).next().is_some(),
+                    other == tab,
+                    "{label}: {m}"
+                );
+            }
+            let _ = marker;
+        }
+    }
+
+    /// §4c keyboard: arrows move between the sidebar items, Space selects one, Tab goes on to
+    /// the section, and the sidebar precedes the section in Tab order.
+    #[test]
+    fn sidebar_keyboard_reach() {
+        use ocui_core::trust::LocationAuth;
+        let mut h = harness_sized(full(SettingsTab::Profiles, LocationAuth::Authorized), TALL);
+        h.get_by_label("Profiles").focus();
+        h.run();
+        for want in ["Trusted", "History", "General"] {
+            h.key_press(Key::ArrowDown);
+            h.run();
+            assert_eq!(focused_label(&h), want);
+        }
+        h.key_press(Key::Space);
+        h.run();
+        assert_eq!(h.state().sent, [SettingsMsg::Tab(SettingsTab::General)]);
+        h.key_press(Key::Tab);
+        h.run();
+        assert_eq!(focused_label(&h), "Open at login");
+        let mut h = harness_sized(full(SettingsTab::Profiles, LocationAuth::Authorized), TALL);
+        h.get_by_label("Add Profile").focus();
+        h.run();
+        h.key_press_modifiers(egui::Modifiers::SHIFT, Key::Tab);
+        h.run();
+        assert_eq!(focused_label(&h), "General");
+    }
+
+    /// AC 2: every control the task names is in its section and in no other.
+    #[test]
+    fn controls_per_section() {
+        use ocui_core::trust::LocationAuth;
+        let table: [(SettingsTab, &[&str]); 4] = [
+            (
+                SettingsTab::Profiles,
+                &[
+                    "Name",
+                    "Server",
+                    "Protocol",
+                    "Username",
+                    "Auth group",
+                    "Reconnect timeout (seconds)",
+                    "Clear",
+                    "Save",
+                    "Revert",
+                    text::MAKE_DEFAULT,
+                    "Add Profile",
+                    "Duplicate",
+                    "Delete",
+                    "Import…",
+                ],
+            ),
+            (
+                SettingsTab::Trusted,
+                &[
+                    text::NETWORK_NAME,
+                    text::ADD_TRUSTED,
+                    text::ADD_CURRENT,
+                    text::REMOVE_TRUSTED,
+                    text::DISCONNECT_ON_TRUSTED,
+                ],
+            ),
+            (SettingsTab::History, &[CLEAR_HISTORY]),
+            (
+                SettingsTab::General,
+                &[
+                    text::OPEN_AT_LOGIN,
+                    text::OPEN_LOGIN_ITEMS,
+                    text::CONNECT_ON_LAUNCH,
+                    ocui_core::settings_model::hotkey::LABEL,
+                    text::CLI_COPY,
+                ],
+            ),
+        ];
+        for (tab, own) in table {
+            let h = harness_sized(full(tab, LocationAuth::Authorized), TALL);
+            for (other, labels) in table {
+                for l in labels {
+                    assert_eq!(
+                        h.query_all_by_label(l).next().is_some(),
+                        other == tab,
+                        "{tab:?}: {l}"
+                    );
+                }
+            }
+            let _ = own;
+        }
+        let h = harness_sized(full(SettingsTab::Trusted, LocationAuth::Denied), TALL);
+        assert!(h.query_by_label(text::OPEN_PRIVACY).is_some());
+        let h = harness_sized(full(SettingsTab::Profiles, LocationAuth::Denied), TALL);
+        assert!(h.query_by_label(text::OPEN_PRIVACY).is_none());
+    }
+
+    /// AC 3, §13 line 4: each of the six booleans is a toggle (an AccessKit check box with its
+    /// label and state); a click and Space send its message; a disabled one sends nothing.
+    #[test]
+    fn toggles_flip_settings() {
+        use ocui_core::trust::LocationAuth;
+        type Make = fn() -> Ui1;
+        let table: [(&str, Make, SettingsMsg); 6] = [
+            (
+                text::OPEN_AT_LOGIN,
+                || with_login(Ok(LoginItemStatus::NotRegistered)),
+                SettingsMsg::SetOpenAtLogin(true),
+            ),
+            (
+                text::CONNECT_ON_LAUNCH,
+                || {
+                    general(with_app(ocui_core::settings::AppSettings::new(
+                        id(P1),
+                        false,
+                    )))
+                },
+                SettingsMsg::SetConnectOnLaunch(true),
+            ),
+            (
+                text::DISCONNECT_ON_TRUSTED,
+                || {
+                    let mut u = with_trusted(&["Home"], LocationAuth::Authorized);
+                    let _ = u.state.update(SettingsMsg::Tab(SettingsTab::Trusted));
+                    u
+                },
+                SettingsMsg::Trusted(TrustedMsg::SetDisconnect(true)),
+            ),
+            (
+                "Remember password",
+                || opened(&[profile(P1, "Work")], P1, PasswordStatus::NotStored),
+                SettingsMsg::SetRemember(true),
+            ),
+            (
+                "Kill switch",
+                || opened(&[profile(P1, "Work")], P1, PasswordStatus::NotStored),
+                SettingsMsg::SetKillSwitch(true),
+            ),
+            (
+                "Allow local network",
+                || {
+                    let mut u = opened(&[profile(P1, "Work")], P1, PasswordStatus::NotStored);
+                    let _ = u.state.update(SettingsMsg::SetKillSwitch(true));
+                    u
+                },
+                SettingsMsg::SetAllowLan(true),
+            ),
+        ];
+        for (label, make, msg) in table {
+            let mut h = harness_sized(make(), TALL);
+            let n = h.get_by_label(label);
+            assert_eq!(n.accesskit_node().role(), Role::CheckBox, "{label}");
+            assert_eq!(
+                n.accesskit_node().toggled(),
+                Some(egui::accesskit::Toggled::False),
+                "{label}"
+            );
+            n.click();
+            h.run();
+            assert!(
+                h.state().sent.contains(&msg),
+                "{label}: {:?}",
+                h.state().sent
+            );
+            let mut h = harness_sized(make(), TALL);
+            h.get_by_label(label).focus();
+            h.run();
+            h.key_press(Key::Space);
+            h.run();
+            assert!(h.state().sent.contains(&msg), "{label} (Space)");
+        }
+        // On side: `Kill switch` shown on.
+        let mut u = opened(&[profile(P1, "Work")], P1, PasswordStatus::NotStored);
+        let _ = u.state.update(SettingsMsg::SetKillSwitch(true));
+        let h = harness_sized(u, TALL);
+        assert_eq!(
+            h.get_by_label("Kill switch").accesskit_node().toggled(),
+            Some(egui::accesskit::Toggled::True)
+        );
+        // Disabled: `Allow local network` while the kill switch is off.
+        let mut h = harness_sized(
+            opened(&[profile(P1, "Work")], P1, PasswordStatus::NotStored),
+            TALL,
+        );
+        let n = h.get_by_label("Allow local network");
+        assert!(n.accesskit_node().is_disabled());
+        n.click();
+        h.run();
+        assert!(h.state().sent.is_empty(), "{:?}", h.state().sent);
+    }
+
+    /// AC 4, §13 line 5: a stored secret shows `In Keychain` and nothing of it; `Change` shows
+    /// the empty masked field; `Cancel` shows `In Keychain` again.
+    #[test]
+    fn in_keychain_change_cancel() {
+        for (kind, field, change, cancel) in [
+            (
+                SecretKind::Password,
+                "Password",
+                text::CHANGE_PASSWORD,
+                text::CANCEL_PASSWORD,
+            ),
+            (
+                SecretKind::Totp,
+                "TOTP secret",
+                text::CHANGE_TOTP,
+                text::CANCEL_TOTP,
+            ),
+        ] {
+            let ui1 = opened_totp(
+                &[profile(P1, "Work")],
+                P1,
+                PasswordStatus::Stored,
+                TotpStatus::Stored,
+            );
+            let mut h = harness_sized(ui1, TALL);
+            assert_in_keychain(&h, field);
+            h.get_by_label(change).click();
+            h.run();
+            assert_eq!(h.state().sent, [SettingsMsg::ChangeSecret(kind)]);
+            let n = h.get_by_label(field);
+            assert_eq!(n.accesskit_node().role(), Role::PasswordInput);
+            assert_eq!(n.accesskit_node().value().unwrap_or_default(), "");
+            h.get_by_label(cancel).click();
+            h.run();
+            assert_eq!(
+                h.state().sent,
+                [
+                    SettingsMsg::ChangeSecret(kind),
+                    SettingsMsg::CancelChange(kind)
+                ]
+            );
+            assert_in_keychain(&h, field);
+            assert!(h.query_by_label(cancel).is_none());
+        }
+    }
+
+    /// §13 line 6: no Profile: the empty state, `+` sends `Add`, `Import…` is there, Duplicate
+    /// and Delete are not drawn.
+    #[test]
+    fn empty_state_shows_add() {
+        let mut ui1 = opened(&[profile(P1, "Work")], P1, PasswordStatus::NotStored);
+        let _ = ui1.state.update(SettingsMsg::Worker(JobResult {
+            list: Vec::new(),
+            read_only: None,
+            outcome: Outcome::Loaded,
+        }));
+        assert!(ui1.state.view().empty);
+        let mut h = harness(ui1);
+        assert!(h.query_by_label(text::EMPTY_STATE).is_some());
+        assert!(h.query_by_label("Import…").is_some());
+        assert!(h.query_by_label("Duplicate").is_none());
+        assert!(h.query_by_label("Delete").is_none());
+        h.get_by_label("Add Profile").click();
+        h.run();
+        assert_eq!(h.state().sent, [SettingsMsg::Add]);
+        assert!(
+            h.query_by_label(text::EMPTY_STATE).is_none(),
+            "the draft's editor"
+        );
+    }
+
+    /// The nodes labelled `full` after hovering the first of them (the tooltip adds one).
+    fn hovered_count(h: &mut Harness<'_, Ui1>, full: &str) -> usize {
+        let before = h.query_all_by_label(full).count();
+        h.query_all_by_label(full)
+            .find(|n| n.accesskit_node().role() != Role::TextInput)
+            .unwrap()
+            .hover();
+        h.run();
+        let after = h.query_all_by_label(full).count();
+        assert!(after > before, "{full}: no tooltip ({before} → {after})");
+        after
+    }
+
+    /// §13 line 7, §8: a 200-char name and server typed through the fields are truncated in
+    /// the header with the full text on hover; a 64-char saved name in the list too.
+    #[test]
+    fn long_name_truncated_with_hover() {
+        let name = "W".repeat(200);
+        let server = format!("{}.example.com", "s".repeat(188));
+        assert_eq!(server.chars().count(), 200);
+        let mut h = harness(opened(
+            &[profile(P1, "Work")],
+            P1,
+            PasswordStatus::NotStored,
+        ));
+        set_value(&mut h, "Name", &name);
+        h.run();
+        set_value(&mut h, "Server", &server);
+        h.run();
+        assert_eq!(h.state().state.form().fields.name.chars().count(), 200);
+        let pane = SIZE[0] - METRICS.sidebar_width - LIST_WIDTH;
+        for full in [name.as_str(), server.as_str()] {
+            let n = h
+                .query_all_by_label(full)
+                .find(|n| n.accesskit_node().role() == Role::Label)
+                .unwrap();
+            assert!(n.rect().width() <= pane, "{full}: {:?}", n.rect());
+            hovered_count(&mut h, full);
+        }
+        let long = format!("{}Z", "W".repeat(63));
+        let mut h = harness(opened(&[profile(P1, &long)], P1, PasswordStatus::NotStored));
+        let row = h
+            .root()
+            .children_recursive()
+            .find(|n| {
+                n.accesskit_node().role() == Role::Button
+                    && n.accesskit_node()
+                        .label()
+                        .is_some_and(|l| l.contains("WWWW"))
+            })
+            .unwrap();
+        assert!(row.rect().width() <= LIST_WIDTH + 1.0);
+        row.hover();
+        h.run();
+        assert!(
+            h.query_all_by_label(&long)
+                .any(|n| n.accesskit_node().role() == Role::Label),
+            "no tooltip with the full name"
+        );
+    }
+
+    /// §8: at the minimum size no two controls overlap and none passes the window's width,
+    /// in every section.
+    #[test]
+    fn min_size_nothing_overlaps() {
+        use ocui_core::trust::LocationAuth;
+        let roles = [
+            Role::Button,
+            Role::TextInput,
+            Role::PasswordInput,
+            Role::CheckBox,
+            Role::ComboBox,
+            Role::RadioButton,
+        ];
+        for (tab, _) in text::SECTIONS {
+            let h = harness_sized(
+                full(tab, LocationAuth::Denied),
+                egui::vec2(MIN_SIZE[0], MIN_SIZE[1]),
+            );
+            let rects: Vec<(String, egui::Rect)> = h
+                .root()
+                .children_recursive()
+                .filter(|n| roles.contains(&n.accesskit_node().role()))
+                .map(|n| (label_of(&n), n.rect()))
+                .collect();
+            assert!(rects.len() >= 2, "{tab:?}");
+            for (i, (a, ra)) in rects.iter().enumerate() {
+                assert!(ra.max.x <= MIN_SIZE[0] + 0.5, "{tab:?}: {a} {ra:?}");
+                for (b, rb) in &rects[i + 1..] {
+                    let overlap = ra.shrink(0.5).intersect(rb.shrink(0.5));
+                    assert!(
+                        !overlap.is_positive(),
+                        "{tab:?}: {a} {ra:?} overlaps {b} {rb:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// D5: the unsaved-changes prompt is drawn from every section; the Clear History confirm
+    /// too.
+    #[test]
+    fn prompt_drawn_in_every_section() {
+        for tab in [
+            SettingsTab::Trusted,
+            SettingsTab::History,
+            SettingsTab::General,
+        ] {
+            let mut ui1 = opened(&[profile(P1, "Work")], P1, PasswordStatus::NotStored);
+            edit_name(&mut ui1.state).push('x');
+            let _ = ui1.state.update(SettingsMsg::Tab(tab));
+            let _ = ui1.state.update(SettingsMsg::CloseRequested);
+            let prompt = ui1.state.view().prompt.unwrap();
+            let h = harness(ui1);
+            assert!(h.query_by_label(&prompt.text).is_some(), "{tab:?}");
+            for (_, label) in &prompt.buttons {
+                assert!(
+                    h.query_all_by_label(label).next().is_some(),
+                    "{tab:?}: {label}"
+                );
+            }
+        }
+        let mut ui1 = on_history();
+        let _ = ui1
+            .state
+            .update(SettingsMsg::History(HistoryMsg::ClearClicked));
+        let question = ui1.state.view().history.confirm.unwrap();
+        let h = harness(ui1);
+        assert!(h.query_by_label(&question).is_some());
+    }
+
+    /// §13 line 3, §8: an appearance change while the import sheet, the unsaved-changes
+    /// prompt or the Clear History confirm is open re-themes it and it stays open.
+    #[test]
+    fn sheet_rethemes_and_stays() {
+        use ocui_core::theme::Appearance;
+        type Shown = fn(&SettingsView) -> Option<String>;
+        let mut prompt = opened(&[profile(P1, "Work")], P1, PasswordStatus::NotStored);
+        edit_name(&mut prompt.state).push('x');
+        let _ = prompt.state.update(SettingsMsg::CloseRequested);
+        let mut confirm = on_history();
+        let _ = confirm
+            .state
+            .update(SettingsMsg::History(HistoryMsg::ClearClicked));
+        let cases: [(&str, Ui1, Shown); 3] = [
+            ("sheet", with_sheet(), |_| {
+                Some("Import Profiles".to_owned())
+            }),
+            ("prompt", prompt, |v| {
+                v.prompt.as_ref().map(|p| p.text.clone())
+            }),
+            ("confirm", confirm, |v| v.history.confirm.clone()),
+        ];
+        for (name, ui1, shown) in cases {
+            let marker = shown(&ui1.state.view()).unwrap();
+            let mut h = harness(ui1);
+            assert!(h.query_by_label(&marker).is_some(), "{name}");
+            let _ = theme::apply(&h.ctx, Appearance::Light);
+            h.run();
+            for a in [Appearance::Dark, Appearance::Light] {
+                assert!(theme::apply(&h.ctx, a), "{name}");
+                h.run();
+                assert!(h.query_by_label(&marker).is_some(), "{name} {a:?}");
+                assert_eq!(
+                    shown(&h.state().state.view()),
+                    Some(marker.clone()),
+                    "{name}"
+                );
+                assert_eq!(
+                    h.ctx.global_style().visuals.dark_mode,
+                    a == Appearance::Dark,
+                    "{name}"
+                );
+            }
+        }
     }
 }

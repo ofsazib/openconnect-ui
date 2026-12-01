@@ -1,4 +1,4 @@
-//! The Settings window's General section (task 021): the `Open at login` checkbox over the
+//! The Settings window's General section (task 021): the `Open at login` toggle over the
 //! app's login item.
 //!
 //! [`LoginItemModel`] sends a register or unregister call only for a known, toggleable status
@@ -6,7 +6,7 @@
 //! runs is kept as one queued intent (the last click wins) and sent when that call's result
 //! comes, if it differs from the status read back. It applies only results that carry its own
 //! [`WindowEpoch`] and its in-flight job; every other result is ignored. After each result the
-//! checkbox shows the status macOS reported, not the click.
+//! toggle shows the status macOS reported, not the click.
 
 use crate::login_item::{
     LoginItemError, LoginItemJob, LoginItemRequest, LoginItemResult, LoginItemStatus,
@@ -44,9 +44,9 @@ impl Read {
 /// What the General section draws.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GeneralView {
-    /// The checkbox is checked.
+    /// The toggle is checked.
     pub checked: bool,
-    /// The checkbox can be clicked.
+    /// The toggle can be clicked.
     pub enabled: bool,
     /// The note under it.
     pub note: Option<&'static str>,
@@ -108,7 +108,7 @@ impl LoginItemModel {
         Some(self.request(job))
     }
 
-    /// The checkbox was set to `on`: the call to send, if any (see the module docs).
+    /// The toggle was set to `on`: the call to send, if any (see the module docs).
     pub fn on_set(&mut self, on: bool) -> Option<LoginItemRequest> {
         let status = self.read.toggleable()?;
         match self.in_flight {
