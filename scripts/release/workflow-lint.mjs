@@ -15,17 +15,19 @@
 // ACTIONS pinned to a 40-hex commit; no `run` holding `${{`.
 // Expressions (every file; plan G2, fix round 2): a string that is exactly one of TOKEN_SITES'
 // values at its path (release.yml only) passes unparsed. Every other `${{ … }}` in a string, and
-// the whole string of any `if` key, is tokenized and checked by checkExpression, whose grammar is a
-// closed list: string, number and true / false / null literals, the operators of OPERATORS, a name
-// followed by `(` from FUNCTIONS, any other leading name from CONTEXTS, a `.<name>` after it; after
-// `github` exactly `.<field>` with the field from GITHUB_FIELDS (`token` is not one). Anything
-// else is refused: index syntax (`[`), `*`, an unknown character, an unterminated `${{` or string,
-// an unknown function (toJSON included) or context (secrets, env, vars… included), a bare `github`.
-// Names compare case-insensitively, as GitHub's do. A key holding `${{` or named `secrets` (any
-// case) is refused. Limits: text outside `${{ }}` in a non-`if` string is not an expression and
-// is not checked; property names after `matrix`, `needs` and `steps` are not checked. Every other workflow file: those rules with no TOKEN_SITES; a top-level
-// `permissions` mapping; every value under any `permissions` key `read` or `none`; triggers only
-// from OTHER_TRIGGERS (so no pull_request_target, workflow_run, schedule…).
+// the value of any `if` key that holds no `${{` (as a whole), is tokenized and checked by
+// checkExpression, whose grammar is a closed list: string, number and true / false / null
+// literals, the operators of OPERATORS, a name followed by `(` from FUNCTIONS, any other leading
+// name from CONTEXTS, a `.<name>` after it; after `github` exactly `.<field>` with the field from
+// GITHUB_FIELDS (`token` is not one). Anything else is refused: index syntax (`[`), `*`, an
+// unknown character, an unterminated `${{` or string, an unknown function (toJSON included) or
+// context (secrets, env, vars… included), a bare `github`. Names compare case-insensitively, as
+// GitHub's do. A key holding `${{` or named `secrets` (any case) is refused. Limits: text outside
+// `${{ }}` in a non-`if` string is not an expression and is not checked; property names after
+// `matrix`, `needs` and `steps` are not checked.
+// Every other workflow file: those rules with no TOKEN_SITES; a top-level `permissions` mapping;
+// every value under any `permissions` key `read` or `none`; triggers only from OTHER_TRIGGERS (so
+// no pull_request_target, workflow_run, schedule…).
 // Prints `workflow-lint: <n> files ok`; else one `workflow-lint: <file>: <path>: <what>` line per
 // problem. Exit: 0 ok; 1 any problem (an unparsable file included); 2 usage.
 import { execFileSync } from 'node:child_process';
