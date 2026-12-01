@@ -84,7 +84,7 @@ another member's binary).
   from one state value updated by messages; the tray and windows render from it. Transitions are
   tested on the state model, not by driving the UI.
 - **Menu-bar app.** `LSUIElement = true` in Info.plist (no Dock icon) or the accessory
-  activation policy; a single instance (task 037: an exclusive non-blocking flock on agent.lock in the data directory, taken before start-up; a second launch sends Activate to the first over the control socket and exits 0, or shows "OpenConnect UI is already running but not responding" and exits 1 when no Activated comes within 2 s; a LaunchServices reopen of the running app (double-click, open -a) opens its menu through a kAEReopenApplication handler);
+  activation policy; a single instance (task 037: an exclusive non-blocking flock on agent.lock in the data directory, taken before start-up; a second launch sends Activate to the first over the control socket and exits 0, or shows "OpenConnect UI is already running but not responding" and exits 1 when no Activated comes within 2 s of its first attempt that reaches the first Agent's socket, or within 10 s while the socket stays absent or refuses connections (the first Agent still starting; task 037.01); a LaunchServices reopen of the running app (double-click, open -a) opens its menu through a kAEReopenApplication handler);
   "Quit" always present and exits cleanly (stops workers, closes its Helper connection, restores what
   the app changed).
 - **Config and data** in the platform's directories (`~/Library/Application Support/<bundle id>/`,

@@ -34,11 +34,27 @@ use agent::{InstanceLock, NotRespondingAlert};
 use ocui_core::control::{
     ActivateTarget, CONTROL_SOCKET_NAME, ControlError, ControlReply, decode_request,
 };
-use ocui_core::instance::{LOCK_FILE_NAME, LockProblem, LockTry, NOT_RESPONDING_TEXT, NoAnswer};
+use ocui_core::instance::{
+    DEADLINES, Deadlines, HANDOVER_DEADLINE, LOCK_FILE_NAME, LockProblem, LockTry,
+    NOT_RESPONDING_TEXT, NoAnswer, STARTING_DEADLINE,
+};
 use ocui_core::ipc::{PeerPolicy, encode};
 
 const WAIT: Duration = Duration::from_secs(10);
 const SHORT: Duration = Duration::from_millis(300);
+/// Both claim bounds `SHORT` (037's single deadline, for the tests that expect the alert).
+const SHORT_BOTH: Deadlines = Deadlines {
+    answer: SHORT,
+    starting: SHORT,
+};
+/// The product's answer deadline as both bounds.
+const D_BOTH: Deadlines = Deadlines {
+    answer: HANDOVER_DEADLINE,
+    starting: HANDOVER_DEADLINE,
+};
+/// Task 037.01 D3: one launch pair's wait — the loser hands over within `STARTING_DEADLINE`
+/// (10 s; the gate measured a 3.764 s lock-to-serving stall) plus 5 s for its exec and exit.
+const PAIR_WAIT: Duration = Duration::from_secs(STARTING_DEADLINE.as_secs() + 5);
 
 fn euid() -> u32 {
     nix::unistd::geteuid().as_raw()
@@ -92,7 +108,20 @@ fn holder() -> Holder {
     let LockTry::Acquired(lock) = InstanceLock::acquire(&dir) else {
         panic!("the holder takes the lock")
     };
-    let (listener, socket) = bind(&dir).unwrap();
+    let (rx, rt) = serve_on(&dir);
+    Holder {
+        dir,
+        _tmp: tmp,
+        _lock: lock,
+        rx,
+        _rt: rt,
+    }
+}
+
+/// Binds the control socket in `dir` and serves it as the Agent does (dev build: no signature
+/// check); `Activate` reaches the returned channel. Serves until the runtime drops.
+fn serve_on(dir: &Path) -> (Receiver<UiMsg>, tokio::runtime::Runtime) {
+    let (listener, socket) = bind(dir).unwrap();
     std::mem::forget(socket);
     let (tx, rx) = mpsc::channel();
     let rt = tokio::runtime::Builder::new_multi_thread()
@@ -117,13 +146,7 @@ fn holder() -> Holder {
             Arc::new(Router::new()),
         ),
     );
-    Holder {
-        dir,
-        _tmp: tmp,
-        _lock: lock,
-        rx,
-        _rt: rt,
-    }
+    (rx, rt)
 }
 
 fn dev_ino(path: &Path) -> (u64, u64) {
@@ -140,12 +163,7 @@ fn second_launch_hands_over_menu_and_exits_0() {
     let before = (dev_ino(&sock), dev_ino(&h.dir.join(LOCK_FILE_NAME)));
     let alert = FakeAlert::default();
     let logs = ocui_test_support::capture_logs();
-    let got = start(
-        Some(&h.dir),
-        ActivateTarget::Menu,
-        ocui_core::instance::HANDOVER_DEADLINE,
-        &alert,
-    );
+    let got = start(Some(&h.dir), ActivateTarget::Menu, DEADLINES, &alert);
     assert!(matches!(got, Start::Exit(0)), "{got:?}");
     assert_eq!(
         h.rx.recv_timeout(WAIT).unwrap(),
@@ -170,12 +188,7 @@ fn second_launch_hands_over_menu_and_exits_0() {
 fn settings_launch_hands_over_settings() {
     let h = holder();
     let alert = FakeAlert::default();
-    let got = start(
-        Some(&h.dir),
-        ActivateTarget::Settings,
-        ocui_core::instance::HANDOVER_DEADLINE,
-        &alert,
-    );
+    let got = start(Some(&h.dir), ActivateTarget::Settings, DEADLINES, &alert);
     assert!(matches!(got, Start::Exit(0)), "{got:?}");
     assert_eq!(
         h.rx.recv_timeout(WAIT).unwrap(),
@@ -231,7 +244,10 @@ fn hello_then_silent(mut s: StdStream) {
 
 /// AC3 / §13 line 3: the lock is held and the socket (a) is absent, (b) accepts and never
 /// writes, (c) is never accepted on (backlog only), (d) answers `Hello` and then nothing → the
-/// alert once with the exact text, exit 1, after the deadline and not much later.
+/// alert once with the exact text, exit 1, one `instance_not_responding` line. Task 037.01: the
+/// absent socket (the holder still starting) is waited for until the starting bound (3 × SHORT
+/// here; lower bound only, the upper one is pinned on the fake clock in `ocui_core::instance`);
+/// a reached socket alerts after the answer bound (SHORT) and not much later.
 #[test]
 fn unresponsive_holder_alerts_and_exits_1() {
     type Setup = fn(&Path) -> Option<StdListener>;
@@ -265,7 +281,11 @@ fn unresponsive_holder_alerts_and_exits_1() {
         let alert = FakeAlert::default();
         let logs = ocui_test_support::capture_logs();
         let t0 = Instant::now();
-        let got = start(Some(&dir), ActivateTarget::Menu, SHORT, &alert);
+        let deadlines = Deadlines {
+            answer: SHORT,
+            starting: SHORT * 3,
+        };
+        let got = start(Some(&dir), ActivateTarget::Menu, deadlines, &alert);
         let took = t0.elapsed();
         assert!(matches!(got, Start::Exit(1)), "{name}: {got:?}");
         assert_eq!(alert.shown(), [NOT_RESPONDING_TEXT], "{name}");
@@ -273,11 +293,16 @@ fn unresponsive_holder_alerts_and_exits_1() {
             NOT_RESPONDING_TEXT,
             "OpenConnect UI is already running but not responding"
         );
-        assert!(
-            took >= SHORT && took < SHORT + Duration::from_millis(500),
-            "{name}: {took:?}"
-        );
+        if last == "absent" {
+            assert!(took >= SHORT * 3, "{name}: {took:?}");
+        } else {
+            assert!(
+                took >= SHORT && took < SHORT + Duration::from_millis(500),
+                "{name}: {took:?}"
+            );
+        }
         let text = logs.text();
+        assert_eq!(count(&text, "instance_not_responding"), 1, "{name}: {text}");
         assert!(
             text.contains(&format!(
                 "event=\"instance_not_responding\" last=\"{last}\""
@@ -292,6 +317,9 @@ fn unresponsive_holder_alerts_and_exits_1() {
 /// the whole deadline (as 036's server does: the error is written before any read, then the
 /// connection closes) → the alert, exit 1. The last attempt's kind is `bad_reply` (the error
 /// frame was read) or `closed` (the server's close reset the connection first); nothing else.
+/// Task 037.01: an attempt the deadline cuts (`Timeout`) no longer replaces that kind; the
+/// deadline is the product's 2 s (the gate ran this test 0.94 s for 300 ms), with no upper
+/// bound on the wall time.
 #[test]
 fn busy_control_socket_until_deadline_alerts() {
     let (_tmp, dir, _lock) = locked_dir();
@@ -305,8 +333,11 @@ fn busy_control_socket_until_deadline_alerts() {
     });
     let alert = FakeAlert::default();
     let logs = ocui_test_support::capture_logs();
-    let got = start(Some(&dir), ActivateTarget::Menu, SHORT, &alert);
+    let t0 = Instant::now();
+    let got = start(Some(&dir), ActivateTarget::Menu, D_BOTH, &alert);
+    let took = t0.elapsed();
     assert!(matches!(got, Start::Exit(1)), "{got:?}");
+    assert!(took >= HANDOVER_DEADLINE, "{took:?}");
     assert_eq!(alert.shown(), [NOT_RESPONDING_TEXT]);
     let text = logs.text();
     assert_eq!(count(&text, "instance_not_responding"), 1, "{text}");
@@ -316,6 +347,48 @@ fn busy_control_socket_until_deadline_alerts() {
             .any(|k| text.contains(&format!("event=\"instance_not_responding\" last=\"{k}\""))),
         "{text}"
     );
+}
+
+/// Task 037.01 AC5 (real ports): the gate's race. The lock is held and the socket is bound and
+/// served only `HANDOVER_DEADLINE + 500 ms` later (the holder still starting; `sleep` waits at
+/// least that long, so the bind always comes after the answer deadline). The launch keeps
+/// waiting (socket absent) and hands over: exit 0, `Activate(Menu)`, no alert. Under 037's single
+/// 2 s deadline it gave up with the alert and exit 1.
+#[test]
+fn holder_bound_after_the_answer_deadline_hands_over() {
+    let (_tmp, dir, _lock) = locked_dir();
+    let late = HANDOVER_DEADLINE + Duration::from_millis(500);
+    let (tx, rx) = mpsc::channel();
+    let bind_dir = dir.clone();
+    let binder = std::thread::spawn(move || {
+        std::thread::sleep(late);
+        tx.send(serve_on(&bind_dir)).unwrap();
+    });
+    let alert = FakeAlert::default();
+    let logs = ocui_test_support::capture_logs();
+    let t0 = Instant::now();
+    let got = start(
+        Some(&dir),
+        ActivateTarget::Menu,
+        Deadlines {
+            answer: HANDOVER_DEADLINE,
+            starting: WAIT,
+        },
+        &alert,
+    );
+    let took = t0.elapsed();
+    binder.join().unwrap();
+    let (ui, _rt) = rx.recv().unwrap();
+    assert!(matches!(got, Start::Exit(0)), "{got:?}");
+    assert!(took >= late, "{took:?}");
+    assert_eq!(
+        ui.recv_timeout(WAIT).unwrap(),
+        UiMsg::Activate(ActivateTarget::Menu)
+    );
+    assert_eq!(alert.shown(), Vec::<String>::new());
+    let text = logs.text();
+    assert_eq!(count(&text, "handed_over"), 1, "{text}");
+    assert_eq!(count(&text, "instance_not_responding"), 0, "{text}");
 }
 
 /// G4: the client counts only `Hello { version: 1 }` then `Activated {}` as an answer (servers
@@ -586,7 +659,7 @@ fn unusable_lock_location_runs_without_lock() {
         );
         let alert = FakeAlert::default();
         let logs = ocui_test_support::capture_logs();
-        let got = start(Some(&dir), ActivateTarget::Menu, SHORT, &alert);
+        let got = start(Some(&dir), ActivateTarget::Menu, SHORT_BOTH, &alert);
         assert!(matches!(got, Start::Run(None)), "{name}: {got:?}");
         assert_eq!(alert.shown(), Vec::<String>::new(), "{name}");
         let text = logs.text();
@@ -602,7 +675,7 @@ fn unusable_lock_location_runs_without_lock() {
     // No usable home.
     let alert = FakeAlert::default();
     assert!(matches!(
-        start(None, ActivateTarget::Menu, SHORT, &alert),
+        start(None, ActivateTarget::Menu, SHORT_BOTH, &alert),
         Start::Run(None)
     ));
 }
@@ -909,7 +982,8 @@ fn outputs_of(kids: &mut Kids) -> String {
 
 /// AC5 (b) / §13 line 5: two Agents started together, 20 times: exactly one exits (0, handed
 /// over, never "not responding") while the other runs and serves its socket. Each iteration
-/// waits at most 10 s (after [`warm_up_binary`]); both children are killed on every exit path.
+/// waits at most `PAIR_WAIT` (15 s) (after [`warm_up_binary`]); both children are killed on
+/// every exit path.
 #[test]
 fn two_agents_launched_together_one_runs_20_times() {
     warm_up_binary();
@@ -917,7 +991,7 @@ fn two_agents_launched_together_one_runs_20_times() {
         let home = agent_home();
         let args = ["--settings", "--perf-quit-after-secs", "60"];
         let mut kids = Kids(vec![agent(home.path(), &args), agent(home.path(), &args)]);
-        let end = Instant::now() + WAIT;
+        let end = Instant::now() + PAIR_WAIT;
         let exited = loop {
             let done: Vec<usize> = (0..2)
                 .filter(|&k| kids.0[k].try_wait().unwrap().is_some())
@@ -928,7 +1002,7 @@ fn two_agents_launched_together_one_runs_20_times() {
             if Instant::now() >= end {
                 let outputs = outputs_of(&mut kids);
                 panic!(
-                    "iteration {i}: neither launch ended within {WAIT:?}\n{outputs}log: {}",
+                    "iteration {i}: neither launch ended within {PAIR_WAIT:?}\n{outputs}log: {}",
                     log_text(home.path())
                 );
             }
