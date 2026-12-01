@@ -2436,6 +2436,45 @@ fn cancel_sign_in_item_kills_the_child() {
     h.shutdown();
 }
 
+/// Task 043 T17 (AC 6, round 2 F2): while a sign-in runs, the popover's `Cancel sign-in` row
+/// and its switch (row 4: target `CancelSignIn`) each send the click that cancels it.
+#[test]
+fn popover_cancel_sign_in_row_and_switch_cancel() {
+    for via_switch in [false, true] {
+        let l = launcher::FakeLauncher::new();
+        let (fake, mut h, _store) = sso_idle(sso_work(true), l.clone());
+        h.handle(UiMsg::Menu(pid(P1)));
+        h.pump_until(|m| matches!(m, UiMsg::SignInStarted(_)));
+        let view = h.ctl.as_ref().unwrap().view(h.clock.now());
+        let popover = ocui_core::popover::PopoverModel::of(&view);
+        let row = popover
+            .actions
+            .iter()
+            .find(|r| r.label == "Cancel sign-in")
+            .expect("Cancel sign-in row");
+        assert!(row.enabled);
+        assert!(popover.switch.on && popover.switch.enabled);
+        assert_eq!(popover.switch.target, Some(row.id));
+        let id = if via_switch {
+            popover.switch.target.unwrap()
+        } else {
+            row.id
+        };
+        h.handle(UiMsg::Menu(id.to_string()));
+        h.pump_until(|m| {
+            matches!(
+                m,
+                UiMsg::ConnectOutcome(_, ocui_core::ui_model::ConnectOutcome::SignInCancelled)
+            )
+        });
+        assert!(l.kills(0).count() >= 1, "via_switch {via_switch}");
+        h.drain_quiet();
+        assert!(fake.of_kind("Connect").is_empty());
+        assert_eq!(h.status(), "Disconnected");
+        h.shutdown();
+    }
+}
+
 /// T37 (AC8): an `AuthFailed` exit after an SSO Connect opens no password prompt.
 #[test]
 fn password_prompt_never_opens_for_sso() {

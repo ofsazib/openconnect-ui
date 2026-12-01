@@ -426,13 +426,32 @@ pub const MARGIN: f64 = 8.0;
 pub const MENU_BAR_H: f64 = 24.0;
 /// The space between the icon and the popover, in points.
 pub const ICON_GAP: f64 = 4.0;
+/// The menu bar heights a tray item's logical height may have, in points (22 on a plain menu
+/// bar, up to about 37 beside a camera notch; unverified bounds, task 043 round 2): a reading of
+/// the item's physical height over a monitor's scale outside them is not that item's screen.
+pub const BAR_H: std::ops::RangeInclusive<f64> = 20.0..=44.0;
+
+/// How well monitor `m` (logical rect `area`) explains the icon's physical rect: lower is
+/// better, by this order: the converted centre lies on it, the converted height is a menu bar's
+/// ([`BAR_H`]), the distance of the converted top from its top edge (its menu bar band), then
+/// the distance of the converted centre from it.
+fn rank(icon: Rect, m: &Monitor, area: &Rect) -> (bool, bool, f64, f64) {
+    let shown = icon.scaled(m.scale);
+    (
+        !area.holds(shown.centre()),
+        !BAR_H.contains(&shown.h),
+        (shown.y - area.y).abs(),
+        area.distance(shown.centre()),
+    )
+}
 
 /// Where a popover `width` × `height` points goes under the tray icon `icon` (physical pixels) on
 /// `monitors`:
 /// 1. each monitor's logical rect is its physical rect over its own scale;
-/// 2. the icon's logical rect is its physical rect over the scale of the first monitor holding
-///    the converted centre; none holds it → the monitor nearest to it (each checked with its own
-///    scale); no monitor → no clamp;
+/// 2. the icon's logical rect is its physical rect over the scale of the monitor that explains
+///    it best, each read with its own scale, in this order: holds the converted centre, gives a
+///    menu bar's height ([`BAR_H`]), has its top edge nearest the converted top, is nearest the
+///    converted centre; the first in `monitors` on a tie; no monitor → no clamp;
 /// 3. no icon rect → the first monitor's top-right corner, `MARGIN` in and `MENU_BAR_H` down;
 /// 4. centred under the icon, `ICON_GAP` below it, then clamped to the target monitor with
 ///    `MARGIN` (to its left margin when wider than it), the height at most the monitor's less
@@ -442,16 +461,14 @@ pub fn place(icon: Option<Rect>, width: f64, height: f64, monitors: &[Monitor]) 
     let logical: Vec<Rect> = monitors.iter().map(|m| m.rect.scaled(m.scale)).collect();
     let (anchor_x, anchor_y, target) = match icon {
         Some(icon) => {
-            let holding = monitors
-                .iter()
-                .zip(&logical)
-                .find(|(m, area)| area.holds(icon.scaled(m.scale).centre()));
-            let chosen = holding.or_else(|| {
-                monitors.iter().zip(&logical).min_by(|(ma, la), (mb, lb)| {
-                    let da = la.distance(icon.scaled(ma.scale).centre());
-                    let db = lb.distance(icon.scaled(mb.scale).centre());
-                    da.total_cmp(&db)
-                })
+            // The first monitor of the best rank (task 043 round 2 F1: with mixed scales an
+            // icon can fall on several monitors, each read with its own scale).
+            let chosen = monitors.iter().zip(&logical).min_by(|(ma, la), (mb, lb)| {
+                let (a, b) = (rank(icon, ma, la), rank(icon, mb, lb));
+                a.0.cmp(&b.0)
+                    .then(a.1.cmp(&b.1))
+                    .then(a.2.total_cmp(&b.2))
+                    .then(a.3.total_cmp(&b.3))
             });
             let scale = chosen.map_or(1.0, |(m, _)| m.scale);
             let shown = icon.scaled(scale);

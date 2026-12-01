@@ -451,3 +451,126 @@ fn model_follows_view_changes() {
     // The same view gives the same model (no redraw).
     assert_eq!(b, PopoverModel::of(&u.view(t)));
 }
+
+/// Task 043 round 2 F1: with a 2× laptop and a 1× external display, the icon (tray-icon's rect:
+/// logical × its own screen's scale) is placed on its own display in every layout, whatever the
+/// monitor order (layouts A–G of the round 1 review; winit's monitor rects are logical × their
+/// own scale).
+#[test]
+fn mixed_scale_layouts_place_on_the_icon_display() {
+    // `rect` in logical points on a monitor of `scale`, as physical pixels.
+    let phys =
+        |x: f64, y: f64, w: f64, h: f64, scale: f64| r(x * scale, y * scale, w * scale, h * scale);
+    let screen = |x: f64, y: f64, w: f64, h: f64, scale: f64| Monitor {
+        rect: phys(x, y, w, h, scale),
+        scale,
+    };
+    let laptop = screen(0.0, 0.0, 1440.0, 900.0, 2.0);
+    let laptop_l = r(0.0, 0.0, 1440.0, 900.0);
+    let below = screen(0.0, 900.0, 1920.0, 1080.0, 1.0);
+    let right_small = screen(1440.0, 0.0, 1280.0, 1024.0, 1.0);
+    let right_wide = screen(1440.0, 0.0, 1920.0, 1080.0, 1.0);
+    let above = screen(0.0, -1080.0, 1920.0, 1080.0, 1.0);
+    let icon1 = |x: f64, y: f64| phys(x, y, 22.0, 24.0, 1.0);
+    let icon2 = |x: f64, y: f64| phys(x, y, 22.0, 24.0, 2.0);
+    let cases: Vec<(&str, Rect, Vec<Monitor>, Rect)> = vec![
+        (
+            "A below",
+            icon1(1800.0, 900.0),
+            vec![laptop, below],
+            r(0.0, 900.0, 1920.0, 1080.0),
+        ),
+        (
+            "B right 1280",
+            icon1(2600.0, 0.0),
+            vec![laptop, right_small],
+            r(1440.0, 0.0, 1280.0, 1024.0),
+        ),
+        (
+            "C right 1920",
+            icon1(3200.0, 0.0),
+            vec![laptop, right_wide],
+            r(1440.0, 0.0, 1920.0, 1080.0),
+        ),
+        (
+            "D above",
+            icon1(1800.0, -1080.0),
+            vec![laptop, above],
+            r(0.0, -1080.0, 1920.0, 1080.0),
+        ),
+        (
+            "E on the laptop",
+            icon2(1300.0, 0.0),
+            vec![laptop, right_wide],
+            laptop_l,
+        ),
+        (
+            "E on the laptop, external first",
+            icon2(1300.0, 0.0),
+            vec![right_wide, laptop],
+            laptop_l,
+        ),
+        (
+            "F A, external first",
+            icon1(1800.0, 900.0),
+            vec![below, laptop],
+            r(0.0, 900.0, 1920.0, 1080.0),
+        ),
+        (
+            "B, external first",
+            icon1(2600.0, 0.0),
+            vec![right_small, laptop],
+            r(1440.0, 0.0, 1280.0, 1024.0),
+        ),
+        (
+            "G 2× between two 1×",
+            icon2(3000.0, 0.0),
+            vec![
+                screen(0.0, 0.0, 1920.0, 1080.0, 1.0),
+                screen(1920.0, 0.0, 1440.0, 900.0, 2.0),
+                screen(3360.0, 0.0, 1920.0, 1080.0, 1.0),
+            ],
+            r(1920.0, 0.0, 1440.0, 900.0),
+        ),
+    ];
+    for (ctx, icon, monitors, target) in cases {
+        let p = place(Some(icon), 320.0, 300.0, &monitors);
+        assert_inside(p, 320.0, target, ctx);
+        // Directly under the icon: its bottom plus the gap (the band top is the display's top).
+        assert!(
+            (p.y - (target.y + 24.0 + ICON_GAP)).abs() < 1e-9,
+            "{ctx}: {p:?}"
+        );
+    }
+    // The review's probe, verbatim.
+    let laptop = Monitor {
+        rect: Rect {
+            x: 0.0,
+            y: 0.0,
+            w: 2880.0,
+            h: 1800.0,
+        },
+        scale: 2.0,
+    };
+    let below = Monitor {
+        rect: Rect {
+            x: 0.0,
+            y: 900.0,
+            w: 1920.0,
+            h: 1080.0,
+        },
+        scale: 1.0,
+    };
+    let p = place(
+        Some(Rect {
+            x: 1800.0,
+            y: 900.0,
+            w: 22.0,
+            h: 24.0,
+        }),
+        320.0,
+        300.0,
+        &[laptop, below],
+    );
+    assert!(p.y >= 900.0, "{p:?}");
+}

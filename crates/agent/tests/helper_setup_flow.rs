@@ -385,6 +385,38 @@ fn install_from_missing_to_connect() {
     drop(dir);
 }
 
+/// Task 043 T17 (AC 6, round 2 F2): with no Helper the popover's `Install Helper…` action row
+/// sends the click that runs the install once.
+#[test]
+fn popover_install_row_runs_install() {
+    let (dir, socket) = absent_socket();
+    let installer = RecordingInstaller::new(BUNDLE, InstallOutcome::Done);
+    let mut h = harness(&socket, installer, Duration::from_secs(60));
+    h.pump_until(|m| matches!(m, UiMsg::HelperDown));
+    h.pump_checked();
+    let view = h.ctl.as_ref().unwrap().view(Instant::now());
+    let popover = ocui_core::popover::PopoverModel::of(&view);
+    assert_eq!(popover.status, "Install the Helper to connect");
+    let row = popover
+        .actions
+        .iter()
+        .find(|r| r.label == "Install Helper…")
+        .expect("Install Helper… row");
+    assert!(row.enabled);
+    h.handle(UiMsg::Menu(row.id.to_string()));
+    h.pump_until(|m| matches!(m, UiMsg::HelperOpDone(..)));
+    assert_eq!(
+        h.installer.runs(),
+        [vec![
+            "/usr/bin/osascript".to_owned(),
+            "-e".to_owned(),
+            install_text()
+        ]]
+    );
+    h.shutdown();
+    drop(dir);
+}
+
 /// CF-remove-runs-uninstall (AC 5): Settings `Remove…` runs `uninstall.sh` with no uid and sends
 /// the Helper no `KillSwitchOff` (the uninstall script releases the kill switch after bootout;
 /// task 029 round 2, sec F1).
