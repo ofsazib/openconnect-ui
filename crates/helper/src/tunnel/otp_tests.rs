@@ -27,11 +27,11 @@ fn start_otp(extra: &[&str], prompts: &[&[u8]], otp_wait: Duration) -> H {
     H { fake, tunnel }
 }
 
-/// The next stream event (bounded by `FAKE_WAIT`).
+/// The next stream event (bounded by `WAIT`).
 async fn event(sub: &mut Subscription) -> StreamEvent {
-    tokio::time::timeout(FAKE_WAIT, sub.events.recv())
+    tokio::time::timeout(WAIT, sub.events.recv())
         .await
-        .expect("no event within FAKE_WAIT")
+        .expect("no event within WAIT")
         .unwrap()
 }
 
@@ -86,7 +86,7 @@ async fn requested(sub: &mut Subscription) -> String {
 }
 
 async fn wait_record(h: &H, pid: u32, name: &str) {
-    let end = Instant::now() + FAKE_WAIT;
+    let end = Instant::now() + WAIT;
     while !h.fake.has(pid, name) {
         assert!(Instant::now() < end, "the fake never wrote {name}");
         tokio::time::sleep(Duration::from_millis(10)).await;
@@ -362,7 +362,7 @@ async fn prompt_before_password_refused() {
     let mut cfg = config_for(&fake, FAST);
     cfg.before_stdin = Some(Arc::new(move |pid: u32| {
         let marker = records.join(pid.to_string()).join("prompted-1");
-        let end = Instant::now() + FAKE_WAIT;
+        let end = Instant::now() + WAIT;
         while !marker.exists() {
             assert!(Instant::now() < end, "never prompted");
             std::thread::sleep(Duration::from_millis(10));

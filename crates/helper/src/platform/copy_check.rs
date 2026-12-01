@@ -109,6 +109,18 @@ impl CopyLayout {
         }
         p
     }
+
+    /// The paths [`check_copy`] returns when the copy passes: `bin/openconnect`,
+    /// `etc/vpnc-script` and `etc/vpnc-wrapper` under the copy root. Reads nothing.
+    pub(crate) fn paths(&self) -> CopyPaths {
+        let root = self.root();
+        let at = |p: &CopyPath| root.join(p.rel());
+        CopyPaths {
+            openconnect: at(&CopyPath::Openconnect),
+            vpnc_script: at(&CopyPath::VpncScript),
+            vpnc_wrapper: at(&CopyPath::VpncWrapper),
+        }
+    }
 }
 
 /// The paths of a copy that passed the check.
@@ -185,13 +197,7 @@ pub(crate) fn check_copy<F: CopyFs>(
         };
         check_file(fs, dir, &entry.path, &entry.sha256, expect)?;
     }
-    let root_path = layout.root();
-    let at = |p: &CopyPath| root_path.join(p.rel());
-    Ok(CopyPaths {
-        openconnect: at(&CopyPath::Openconnect),
-        vpnc_script: at(&CopyPath::VpncScript),
-        vpnc_wrapper: at(&CopyPath::VpncWrapper),
-    })
+    Ok(layout.paths())
 }
 
 fn meta(r: io::Result<CopyMeta>, on_err: CopyReason) -> Result<CopyMeta, CopyReason> {

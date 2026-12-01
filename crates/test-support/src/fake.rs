@@ -157,7 +157,7 @@ impl FakeDir {
             fake.plant("etc/vpnc-script", b"#!/bin/sh\nexit 0\n", 0o755);
             fake.plant("etc/vpnc-wrapper", b"#!/bin/sh\nexit 0\n", 0o755);
             fake.rewrite_manifest();
-            fs::write(fake.root().join("mode"), modes.join("\n"))?;
+            fake.set_modes(modes);
             fs::create_dir(fake.root().join("records"))
         };
         setup().unwrap_or_else(|e| panic!("fake setup: {e}"));
@@ -261,6 +261,16 @@ impl FakeDir {
             text.push('\n');
         }
         self.plant("manifest.sha256", text.as_bytes(), 0o644);
+    }
+
+    /// Replaces the modes (`<tmp>/mode`, one per line); the fake reads them at each start, so a
+    /// run started after this call uses them (task 041: one `FakeDir` for many runs).
+    ///
+    /// # Panics
+    /// When the file can't be written.
+    pub fn set_modes(&self, modes: &[&str]) {
+        fs::write(self.root().join("mode"), modes.join("\n"))
+            .unwrap_or_else(|e| panic!("mode: {e}"));
     }
 
     /// Releases a `version-gate` fake.

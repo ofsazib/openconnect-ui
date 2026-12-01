@@ -206,3 +206,27 @@ fn plant_socket_file_makes_a_stale_socket() {
     let err = std::os::unix::net::UnixStream::connect(&path).unwrap_err();
     assert_eq!(err.kind(), std::io::ErrorKind::ConnectionRefused);
 }
+
+/// Task 041: `set_modes` rewrites `<tmp>/mode`, and the next run of the same fake uses the new
+/// modes (`output` prints; without it the fake prints nothing).
+#[test]
+fn set_modes_applies_to_the_next_run() {
+    use ocui_test_support::fake::FakeDir;
+    let fake = FakeDir::new(&["exit=0"]);
+    fake.set_output(b"to stdout\n", b"");
+    assert_eq!(
+        std::fs::read_to_string(fake.root().join("mode")).unwrap(),
+        "exit=0"
+    );
+    let (first, out, _) = run(&fake);
+    assert_eq!(out, b"");
+    assert!(!fake.has(first, "printed"));
+    fake.set_modes(&["output", "exit=0"]);
+    assert_eq!(
+        std::fs::read_to_string(fake.root().join("mode")).unwrap(),
+        "output\nexit=0"
+    );
+    let (second, out, _) = run(&fake);
+    assert_eq!(out, b"to stdout\n");
+    assert!(fake.has(second, "printed"));
+}

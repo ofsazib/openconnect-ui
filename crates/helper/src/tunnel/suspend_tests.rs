@@ -12,7 +12,7 @@ const UP: &[u8] = b"Configured as 10.0.0.1, with SSL connected and DTLS in progr
 async fn connected(h: &H) -> u32 {
     h.fake.set_output(UP, b"");
     let pid = h.running_cookie().await;
-    let end = Instant::now() + FAKE_WAIT;
+    let end = Instant::now() + WAIT;
     while !matches!(h.status().await, TunnelState::Connected { .. }) {
         assert!(Instant::now() < end, "never connected");
         tokio::time::sleep(Duration::from_millis(10)).await;
@@ -104,7 +104,7 @@ async fn kick_sends_sigusr2_once_per_interval() {
         "the loop ran past the window"
     );
     assert_eq!(busy, 100);
-    let end = Instant::now() + FAKE_WAIT;
+    let end = Instant::now() + WAIT;
     while h.fake.record(pid).signals != "USR2\n" {
         assert!(Instant::now() < end, "{:?}", h.fake.record(pid).signals);
         tokio::time::sleep(Duration::from_millis(10)).await;
@@ -125,7 +125,7 @@ async fn kick_after_reap_sends_nothing() {
     let (tunnel, _actor) = spawn(cfg);
     let h = H { fake, tunnel };
     let pid = h.running_cookie().await;
-    let end = Instant::now() + FAKE_WAIT;
+    let end = Instant::now() + WAIT;
     while !logs.text().contains("tunnel_exited") {
         assert!(Instant::now() < end, "never reaped");
         tokio::time::sleep(Duration::from_millis(10)).await;
@@ -156,7 +156,7 @@ async fn disconnect_joining_a_suspend_ends_idle() {
     let pid = connected(&h).await;
     let tunnel = h.tunnel.clone();
     let suspend = tokio::spawn(async move { tunnel.call(TunnelCommand::Suspend).await });
-    let end = Instant::now() + FAKE_WAIT;
+    let end = Instant::now() + WAIT;
     while h.fake.record(pid).signals != "HUP\n" {
         assert!(Instant::now() < end, "no HUP");
         tokio::time::sleep(Duration::from_millis(10)).await;

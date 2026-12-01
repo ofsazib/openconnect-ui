@@ -3,11 +3,14 @@ task: 041
 title: "[Bug] Tunnel tests fail under host load since the 5 s openconnect copy check"
 type: Bug
 priority: P2
-status: Ready
+status: Merged to dev
 epic: none — cross-cutting test defect
-parent: 
+parent:
 depends_on: []
-spec_refs: [docs/01-technical-specs/07-coding-standards/general.md, docs/01-technical-specs/07-coding-standards/app.md] # test checklist: concurrency tests are never flakes
+spec_refs: [
+    docs/01-technical-specs/07-coding-standards/general.md,
+    docs/01-technical-specs/07-coding-standards/app.md,
+  ] # test checklist: concurrency tests are never flakes
 adr_refs: []
 fr_refs: [] # test-only
 security_sensitive: false # test timing only; the 5 s check itself is unchanged
@@ -64,6 +67,11 @@ runs another full build (load > 40). Environment: `dev`, macOS host.
 ## 8. Edge Cases
 
 - A test that still exceeds its budget → the impl log names it with its measured time; it is not retried or skipped.
+
+### Known limits
+
+- `platform::openconnect::tests::slow_version_times_out_and_is_killed` (a race test on the production 5 s `--version` wait) failed once at load ~48 (5.06 s; its timed `--version` is the fake's first run). Out of this task's scope (production timeout unchanged); needs its own Bug task.
+- The per-test time spent inside the copy check was not instrumented (the instrumented runs were refused by the session permission classifier); the copy check as cause of 031 r3 N1's three load-58 failures is unconfirmed — unchanged `dev` passed 3 loaded runs (`041-log-imp-r2.md`). Plan Known limits 1–4.
 
 ## 8b. Hostile shapes
 
