@@ -4,15 +4,16 @@ task: 037 · branch: task/037-single-instance-agent-that-hands-a-second-launch-t
 
 ## Timeline
 
-| When             | Step | Agent (model, mode)                     | Result                                              | Duration | Log                    | Commit  | Note                                                                                                             |
-| ---------------- | ---- | --------------------------------------- | --------------------------------------------------- | -------- | ---------------------- | ------- | ---------------------------------------------------------------------------------------------------------------- |
-| 2026-12-01 09:19 | 0    | orchestrator                            | pre-flight OK (dep 036 Merged to dev; no PR/branch) |          |                        |         | worktree task-037                                                                                                |
-| 2026-12-01 09:19 | 1    | orchestrator                            | branch cut from origin/dev; status In Progress      |          |                        |         |                                                                                                                  |
-| 2026-12-01 09:19 | 2    | orchestrator                            | pre-review: continue (origin/dev not moved)         |          |                        |         |                                                                                                                  |
-| 2026-12-01 09:30 | 2    | task-implementer (Opus, build, fresh)   | plan                                                | 10m 00s  | 037-log-plan.md        | 3f57da1 | D1 guard change on 036 control socket                                                                            |
-| 2026-12-01 09:30 | 2    | orchestrator                            | security_sensitive set true                         |          |                        |         | plan D1                                                                                                          |
-| 2026-12-01 09:33 | 2    | task-reviewer (Opus, plan)              | plan review: FAIL                                   | 2m 36s   | 037-log-rev-r1-plan.md |         | F1 reopen Apple event; F2 socket not bound in 2 s / clients full; F3 no-tray process test; F4–F5 wording applied |
-| 2026-12-01 09:36 | 2    | task-implementer (Opus, build, resumed) | plan                                                | pending  | 037-log-plan.md        | 971b7e0 | plan fix F1–F3 + note 1; ADR 0016 proposed (platform/reopen.rs unsafe)                                           |
+| When             | Step | Agent (model, mode)                     | Result                                              | Duration | Log                     | Commit  | Note                                                                                                             |
+| ---------------- | ---- | --------------------------------------- | --------------------------------------------------- | -------- | ----------------------- | ------- | ---------------------------------------------------------------------------------------------------------------- |
+| 2026-12-01 09:19 | 0    | orchestrator                            | pre-flight OK (dep 036 Merged to dev; no PR/branch) |          |                         |         | worktree task-037                                                                                                |
+| 2026-12-01 09:19 | 1    | orchestrator                            | branch cut from origin/dev; status In Progress      |          |                         |         |                                                                                                                  |
+| 2026-12-01 09:19 | 2    | orchestrator                            | pre-review: continue (origin/dev not moved)         |          |                         |         |                                                                                                                  |
+| 2026-12-01 09:30 | 2    | task-implementer (Opus, build, fresh)   | plan                                                | 10m 00s  | 037-log-plan.md         | 3f57da1 | D1 guard change on 036 control socket                                                                            |
+| 2026-12-01 09:30 | 2    | orchestrator                            | security_sensitive set true                         |          |                         |         | plan D1                                                                                                          |
+| 2026-12-01 09:33 | 2    | task-reviewer (Opus, plan)              | plan review: FAIL                                   | 2m 36s   | 037-log-rev-r1-plan.md  |         | F1 reopen Apple event; F2 socket not bound in 2 s / clients full; F3 no-tray process test; F4–F5 wording applied |
+| 2026-12-01 09:36 | 2    | task-implementer (Opus, build, resumed) | plan                                                | pending  | 037-log-plan.md         | 971b7e0 | plan fix F1–F3 + note 1; ADR 0016 proposed (platform/reopen.rs unsafe)                                           |
+| 2026-12-01 09:39 | 2    | task-reviewer (Opus, plan, resumed)     | plan review: PASS (with edits)                      | 1m 49s   | 037-log-rev-r1-plan2.md |         | F1–F5 fixed; F6–F8 wording applied (ADR 0016 format, T-F1c → QA + KL11, DF3/DF15/DF16 applied to task doc)       |
 
 ## Decisions
 
@@ -24,9 +25,11 @@ task: 037 · branch: task/037-single-instance-agent-that-hands-a-second-launch-t
 - 2026-12-01 09:33 — plan review FAIL: applied wording F4 (task §8b hostile shapes, plan rows 9/85, DF19) and F5 (plan G4 threat line) as written; resume the implementer with `plan review: fix` for F1–F3.
 - 2026-12-01 09:33 — plan note 1 (claim loop: `Held` → failed hand-over → `Unavailable` → `Unlocked`) — it is a lock note, so not accepted silently: the implementer applies the reviewer's suggested fix (after any `Held`, treat `Unavailable` as held) in the plan fix.
 - 2026-12-01 09:33 — plan note 2 (D1 least privilege: Agent identity may send only `Activate`) — defer: needs a task (control-socket per-identity command scoping); a guard note, so it goes in task doc §8 Known limits and the PR's human-review section at hand-off.
+- 2026-12-01 09:39 — plan re-check: only wording findings (F6–F8) → PASS with edits; orchestrator applied them to the plan and the task doc (§2 reopen bullet and `--settings` first launch, §4c reopen clause and signature rule, §8 Known limits 2–10); plan note on reopen entry point without a permission check — accept: it reads nothing from the event and can only open the menu (written in §8b/KL via the hostile-shapes text). Note T-F2a may flake on slow start (KL6) — accept, noted for the reviewer.
 
 ## Related logs
 
 - [037-log-plan.md](037-log-plan.md)
 - [037-log-rev-r1-plan.md](037-log-rev-r1-plan.md)
+- [037-log-rev-r1-plan2.md](037-log-rev-r1-plan2.md)
 - [037-log-usage.md](037-log-usage.md)
