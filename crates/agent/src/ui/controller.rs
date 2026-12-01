@@ -27,6 +27,17 @@
 //! row) go to the model; `Effect::NudgeLink` ends the subscription's backoff wait. Quit does not
 //! wait for an op.
 //!
+//! Task 029.01 (in-app uninstall): `UiMsg::UninstallOpen` (Settings → General) opens the
+//! confirmation only while the install model allows `Uninstall` (no op runs); a
+//! `HelperRequest(Uninstall)` is ignored (the op starts only from the confirmation). Its `Cancel`
+//! closes it and changes nothing; its `Uninstall` closes it and runs `on_uninstall_confirm`: a
+//! `CancelReconnect` and the menu's `Disconnect` of an up Tunnel first, then the op, whose task
+//! waits for that Disconnect task before the administrator prompt (D3). Only `Done` ends in
+//! `Effect::FinishUninstall`: the plan is kept for [`Controller::take_finish_plan`] and the
+//! controller returns `Control::Exit(0)` (no Quit question); the tray takes the plan before
+//! [`Controller::shutdown`] and `main` runs its steps after it (D6). Every other outcome drops
+//! the plan.
+//!
 //! It runs on the main thread and never blocks: Keychain reads and Helper I/O are spawned on the
 //! runtime; their results come back as [`UiMsg`]s through the [`UiSink`]. The Quit question and
 //! the log folder go through [`Desktop`] (`AppKit` in the app, a fake in tests).

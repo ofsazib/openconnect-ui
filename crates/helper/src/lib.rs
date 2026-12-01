@@ -5,12 +5,18 @@
 //! a team-id build, the peer's code signature (libxpc's code-signing requirement, task 030's
 //! requirement text; what it serves: [`server::xpc_plan`]). It answers the fixed command set of
 //! `ocui_core::ipc` (`Hello`, then `Ping`, `Connect`, `Disconnect`, `Status`, `Subscribe`,
-//! `ProbeFingerprint`, `Suspend`, `Kick`, `ProvideOtp`, `KillSwitchOff`). It spawns three
+//! `ProbeFingerprint`, `Suspend`, `Kick`, `ProvideOtp`, `KillSwitchOff`). It spawns four
 //! programs: the root-owned openconnect copy (task 031: after its copy check, with `--version`
 //! inside [`verify`], and for `Connect`
 //! and `ProbeFingerprint` (task 013) with the argv of `ocui_core::openconnect::args`, after
-//! `verify` passes), `/sbin/pfctl` with a `PfCommand` argv, and `/usr/sbin/sysctl -n
-//! kern.bootsessionuuid` (task 032, [`killswitch`]).
+//! `verify` passes), `/sbin/pfctl` with a `PfCommand` argv, `/usr/sbin/sysctl -n
+//! kern.bootsessionuuid` (task 032, [`killswitch`]) and `/bin/launchctl bootout
+//! system/<bundle id>.helper` (task 029.01, the self-removal's last step).
+//!
+//! The self-check (task 029.01, [`self_check`]): as root (or under the debug-only
+//! `--test-self-check-root`) the Helper checks, after `ready`, whether the app it was installed
+//! from still exists, and removes itself once it has found no copy for 24 h; its own timer is
+//! the only trigger.
 //!
 //! `helper --install-openconnect <dir>` (task 031, [`install_openconnect`]) is a one-shot mode:
 //! it writes the root-owned openconnect copy and exits, before any XPC or log setup.

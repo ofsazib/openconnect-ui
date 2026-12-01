@@ -7,6 +7,9 @@
 //! `agent::instance::start`), before the Profiles, the tray, the control socket or any timer:
 //! when another Agent holds it, this launch hands over (`Activate`) and exits 0, or shows the
 //! not-responding alert and exits 1.
+//!
+//! Task 029.01: when the event loop ends after a confirmed uninstall whose script succeeded, its
+//! steps (`agent::uninstall::finish_after_quit`) run here, after every worker has ended.
 
 #![forbid(unsafe_code)]
 

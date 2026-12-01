@@ -1,6 +1,8 @@
 //! The in-app uninstall's post-quit steps (task 029.01, D6): run by `main` after the event loop
-//! has ended and [`crate::ui::controller::Controller::shutdown`] has finished every worker, so
-//! nothing of the app writes its data folder or the Keychain again after the steps.
+//! has ended and [`crate::ui::controller::Controller::shutdown`] has ended the writers of the data
+//! folder and the Keychain (the Settings, login-item and history workers, the cookie keeper, the
+//! control socket). The logger still runs: its lines go to the already open day file (a day
+//! rollover during the steps could recreate the Logs folder; task 029.01 Known limit 10).
 //!
 //! [`finish_after_quit`] runs [`ocui_core::uninstall::finish`] on one named thread
 //! (`ocui-uninstall`, joined: the Keychain calls must not run on the main thread) with the login

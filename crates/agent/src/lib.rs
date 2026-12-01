@@ -16,7 +16,8 @@
 //! its XPC client of the Helper's Mach service (`platform::xpc`, which allows unsafe — ADR 0012;
 //! task 030.01), reached only through [`runtime::link::HelperEndpoint`], and its single-instance
 //! start ([`instance`], task 037) with the reopen Apple event handler (`platform::reopen`, which
-//! allows unsafe — ADR 0016).
+//! allows unsafe — ADR 0016), and the in-app uninstall's post-quit steps ([`uninstall`], task
+//! 029.01).
 //!
 //! The crate's lint level for `unsafe_code` is `deny` (its own lint table); every module below
 //! forbids it except `platform`, which forbids it in every submodule except `login_item`,
