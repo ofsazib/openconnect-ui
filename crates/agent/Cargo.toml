@@ -50,8 +50,9 @@ nix = { workspace = true, features = ["socket"] }
 egui-wgpu.workspace = true
 egui-winit.workspace = true
 objc2.workspace = true
-# NSAlert (the Quit question) and NSWorkspace (View logs), task 009; NSOpenPanel (import file picker), task 033.
-objc2-app-kit = { workspace = true, features = ["std", "NSAlert", "NSApplication", "NSButton", "NSControl", "NSOpenPanel", "NSPanel", "NSResponder", "NSSavePanel", "NSScreen", "NSView", "NSWindow", "NSWorkspace"] }
+# NSAlert (the Quit question) and NSWorkspace (View logs), task 009; NSOpenPanel (import file picker), task 033;
+# NSStatusItem: the menu-bar item's autosave name, task 043.02.
+objc2-app-kit = { workspace = true, features = ["std", "NSAlert", "NSApplication", "NSButton", "NSControl", "NSOpenPanel", "NSPanel", "NSResponder", "NSSavePanel", "NSScreen", "NSStatusItem", "NSView", "NSWindow", "NSWorkspace"] }
 # NSNotification / NSOperation / block2: the sleep/wake observer (task 014); NSBundle: the
 # notification adapter's bundle check (task 015); NSTimeZone / NSDate: the History table's local
 # time (task 027); NSAppleEventManager: the reopen handler (task 037, ADR 0016).
