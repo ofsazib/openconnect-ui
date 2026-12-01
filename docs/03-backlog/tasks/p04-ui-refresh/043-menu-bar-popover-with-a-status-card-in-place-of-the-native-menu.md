@@ -100,6 +100,7 @@ has. It reuses task 042's theme module.
 - Known limit: while disconnected, the card switch connects the Default Profile only; with no Default Profile it is disabled (the Profile rows connect).
 - Known limit: the card's Profile / IP / Uptime fields are shown only while connected to a listed Profile; every other state shows today's status line, which names the Profile where today's does.
 - Known limit: the Traffic line is not in the popover (Out of Scope); History shows it.
+- Known limit: with displays of different scales the popover's display is chosen by the tray item's height read with each display's scale (`BAR_H` 20–44 points, unverified on a notch menu bar).
 
 ## 8b. Hostile shapes
 
