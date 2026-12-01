@@ -212,11 +212,7 @@ popover_view::draw(ui, &model))`, focus once after the first frame; then per act
 - **`keys.rs`**: `accelerator_of` and its test part are removed (no menu accelerator);
   `code_of` / `accel_mods` stay for `global-hotkey` (the `keyboard-types` types are imported
   through `tray_icon::menu::accelerator`, a re-export; no menu type is used).
-- **Lint fence** (`clippy.toml`, copied into `crates/helper/clippy.toml`):
-  `disallowed-types` `tray_icon::menu::Menu`, `tray_icon::menu::Submenu`;
-  `disallowed-methods` `tray_icon::TrayIconBuilder::with_menu`,
-  `tray_icon::TrayIcon::set_menu`, `tray_icon::TrayIcon::show_menu`,
-  `tray_icon::menu::ContextMenu::show_context_menu_for_nsview`.
+- **Lint fence** (`clippy.toml`, copied into `crates/helper/clippy.toml`), as G3: `disallowed-types` `tray_icon::menu::Menu`, `tray_icon::menu::Submenu`, `tray_icon::menu::builders::SubmenuBuilder`, `tray_icon::TrayIconAttributes`; `disallowed-methods` `tray_icon::TrayIconBuilder::with_menu`, `tray_icon::TrayIcon::{new, with_id, set_menu, show_menu}`, `tray_icon::menu::ContextMenu::show_context_menu_for_nsview`, `tray_icon::menu::Menu::{new, with_id, with_items, with_id_and_items}`, `tray_icon::menu::Submenu::{new, with_id, with_items, with_id_and_items}`, `tray_icon::menu::builders::SubmenuBuilder::build` (one entry per method).
 - **Packaging**: new `packaging/app-icon.sh <out.icns>` (the `sips` + `iconutil` step moved
   out of `bundle.sh`, source fixed to `packaging/logo/app-icon-1024.png`, work dir a
   `mktemp -d` removed on exit); `bundle.sh` calls it; `packaging/icon-1024.png` deleted.
