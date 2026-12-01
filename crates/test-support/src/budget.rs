@@ -12,7 +12,7 @@
 //!   deadline the Helper's tests give a real copy check whose 5 s deadline they don't exercise
 //!   (`NO_LOAD_COPY_CHECK`, task 041); the build fails unless
 //!   `COPY_CHECK_RUN + VERSION_RUN < TEST_WAIT`.
-//! - [`TEST_WAIT`] bounds each single wait in these tests (a reply, a log line, a state). The
+//! - [`TEST_WAIT`] bounds each single wait in these tests and in `tunnel::tests` (a reply, a log line, a state). The
 //!   longest work one wait covers is a kill-switch `Connect`: its arm, then the fake's
 //!   `--version`. The build fails unless `ARM_WAIT + VERSION_RUN < TEST_WAIT < PER_TEST`, so a
 //!   wait outlasts that work and still fails before nextest kills the test.
@@ -46,7 +46,7 @@ pub const ARM_WAIT: Duration = Duration::from_secs(PF_OPERATION.as_secs() * 2 + 
 /// The `--version` deadline the Helper's tests give a fake openconnect.
 pub const VERSION_RUN: Duration = Duration::from_secs(60);
 
-/// The bound of each single wait in the kill-switch tests: [`PER_TEST`] less 10 s.
+/// The bound of each single wait in the Helper's kill-switch and tunnel tests (`tunnel::tests` `WAIT`, task 041): [`PER_TEST`] less 10 s.
 pub const TEST_WAIT: Duration = Duration::from_secs(PER_TEST.as_secs() - 10);
 
 /// The copy-check deadline the Helper's tests give a real copy check whose deadline they don't

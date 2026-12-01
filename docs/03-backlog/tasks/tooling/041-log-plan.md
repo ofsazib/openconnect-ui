@@ -20,7 +20,7 @@ Test-only change; no production code path, timeout or module boundary changes.
 
 | guard | mechanism | invariant | threat line | allow-list |
 | --- | --- | --- | --- | --- |
-| `verify_in_unchecked` is not reachable from a Helper binary | by construction: `#[cfg(test)]` + `pub(crate)` (only the crate's unit-test target compiles it; no other crate can name it) | a release or debug Helper always runs the copy check before `--version` | protects against a test-only bypass shipping; does not protect a test that picks the wrong helper (review) | callers: `tunnel/tests.rs::config_for`, `tunnel/killswitch_tests.rs::start`, `platform/process.rs` tests (closed list) |
+| `verify_in_unchecked` is not reachable from a Helper binary | by construction: `#[cfg(test)]` + `pub(crate)` (only the crate's unit-test target compiles it; no other crate can name it) | a release or debug Helper always runs the copy check before `--version` | protects against a test-only bypass shipping; does not protect a test that picks the wrong helper (review) | callers: `tunnel/tests.rs::config_for`, `tunnel/killswitch_tests.rs::start_with`, `platform/process.rs` tests, `platform/openconnect_tests.rs::verify_in_unchecked_skips_the_copy_check` (closed list) |
 
 ## Test Table
 
