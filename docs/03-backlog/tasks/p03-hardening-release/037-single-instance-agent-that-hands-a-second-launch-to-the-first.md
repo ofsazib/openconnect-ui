@@ -3,7 +3,7 @@ task: 037
 title: [Desktop] Single-instance Agent that hands a second launch to the first
 type: Story
 priority: P3
-status: Changes Requested
+status: In Progress
 epic: Kill switch, import, signed and notarized releases
 parent:
 depends_on: [036]
