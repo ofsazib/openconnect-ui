@@ -8,6 +8,8 @@ task: 042 · branch: task/042-restyle-the-settings-window-with-a-sidebar-and-sys
 | ---- | ---- | ------------------- | ------ | -------- | --- | ------ | ---- |
 | 2026-12-01 12:53 | 0 | orchestrator | pre-flight OK (dep 037 Merged to dev; branch holds only the Ready doc; no PR) | | | | worktree task-042 |
 | 2026-12-01 12:53 | 1 | orchestrator | checked out task branch; status In Progress | | | | origin/dev not moved |
+| 2026-12-01 12:53 | 2 | orchestrator | pre-review: continue (origin/dev not moved) | | | | |
+| 2026-12-01 13:02 | 2 | task-implementer (Opus, build, fresh) | plan | 9m 20s | 042-log-plan.md | 01fefc6 | D1–D10 put to the plan reviewer; 3 doc fixes proposed |
 
 ## Decisions
 
