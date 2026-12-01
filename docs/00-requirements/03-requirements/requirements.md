@@ -115,6 +115,7 @@ item n of its _Features_ list.
 | NFR-PKG-001  | `.app` bundle with the embedded Helper and its LaunchDaemon plist; ad-hoc signing, no Developer ID or notarization (amendment A2)                                                                                                | §Non-functional       | p03-hardening-release | 028, 029                      | Implemented |
 | NFR-TEST-001 | Gate: `cargo fmt`, `cargo clippy -D warnings`, `cargo test`, `cargo deny`, run natively on macOS; `core` stays platform-neutral so most logic is tested off macOS                                                                | §Build and test       | p00-foundation        | 000.01, 000.01.01             | Implemented |
 | NFR-TEST-002 | Integration test against a local `ocserv` (Docker) for connect, reconnect and Session cookie reuse, as a separate `make` target outside `check`                                                                                  | §Build and test       | p01-mvp               | 016                           | Implemented |
+| NFR-UX-001   | Modern macOS look: Settings with sidebar and grouped rows, live light/dark theme, menu-bar popover with a status card; every action, shortcut and accessibility label kept | spec A3 | p04-ui-refresh | 042, 043 | Planned |
 
 ## Foundation
 
@@ -190,6 +191,7 @@ One line per requirement change (see _When a requirement changes_). Newest first
 
 | Date       | Rows                                 | Change                                                                                                                                                                                                          | Source                | Follow-up tasks               |
 | ---------- | ------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------- | ----------------------------- |
+| 2026-12-01 | NFR-UX-001 | Added: modern macOS look for Settings and the menu-bar popover | spec A3 | 042, 043 |
 | 2026-11-30 | FR-UPD-001, NFR-PKG-001, NFR-SEC-003 | Changed: ad-hoc signing and a Homebrew tap instead of Developer ID, notarization and Sparkle; Helper installed by the app with an admin prompt; openconnect trusted through a root-owned copy and hash manifest | spec A2, ADR 0013     | 029, 031, 034 (035 cancelled) |
 | 2026-11-30 | NFR-SEC-002, NFR-SEC-001             | Changed: Agent–Helper transport is an XPC Mach service with a per-message peer check (NFR-SEC-001 wording only)                                                                                                 | spec A1, ADR 0012     | 030.01, 030.02                |
 | 2026-11-25 | NFR-REL-002                          | Added: single-instance Agent (a rule from the coding standards, not yet in the spec; add it in the next spec version)                                                                                           | app.md _Menu-bar app_ | 037                           |
