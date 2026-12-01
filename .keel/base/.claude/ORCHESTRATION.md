@@ -59,9 +59,11 @@ task/<id>-<slug>  --PR-->  dev  --(developer tests)-->  PR  -->  main  --(QA)
   see _Who runs what_), probes the claims, checks the branch against the task doc, the test
   checklist, the invariants, the coding standards and (when flagged) security. Writes its review
   log and returns a verdict.
-- **Models:** every agent runs on **Opus**. The agent files set `model: opus` in their
-  frontmatter, and the orchestrator also passes `model: opus` on each `Agent` call; a human's
-  instruction for a run overrides this. The orchestrator session itself runs on Opus too: a
+- **Models:** every agent runs on **Opus**, except two closed cases on **Sonnet**: a _Final runs_
+  implementer (step 4), and every reviewer of a `risk: low` task (_Risk_, below; its implementer
+  stays on Opus). The agent files set `model: opus` in their frontmatter, and the orchestrator
+  passes the model on each `Agent` call (`model: opus`, or `model: sonnet` for those two); a
+  human's instruction for a run overrides this. The orchestrator session itself runs on Opus too: a
   parallel task is launched with `claude --bg --model opus` (`parallel-tasks` skill), and a
   single-session run is started by the human on Opus (`/model opus` first, since a machine's
   default model may be Sonnet).
@@ -88,8 +90,10 @@ orchestrator follows them too: a spawn prompt must never ask the implementer to 
 **Run level.** `quick` is the default for every task. It is `full` only when the human writes
 `full` in the launch message; never pick `full` yourself. On `quick`:
 
-1. Before the first spawn, write `quick <id>` to `.claude/state/run-level` in the checkout the
-   agents run in (the task's worktree, or the main checkout). The `run-level-guard` hook then
+1. Before the first spawn, write `quick <id>` to `.run-level` at the root of the checkout the
+   agents run in (the task's worktree, or the main checkout). It is git-ignored and per checkout:
+   never `.claude/state`, which every task worktree shares with the main checkout, so parallel
+   tasks would overwrite each other's level. The `run-level-guard` hook then
    blocks the full-suite targets for every agent in that checkout. It does
    not block `test-related`: at quick those are skipped by
    the agent rules in `AGENT-RULES.md` → _Run level_ only.
@@ -98,13 +102,35 @@ orchestrator follows them too: a spawn prompt must never ask the implementer to 
    under it. Log `run level: quick` in the orch log's _Decisions_. Agents follow `AGENT-RULES.md` →
    _Run level_.
 3. Merge re-check (step 6b): no `test-related`, no preflight. Run the lint and type check and the
-   test cases for the files the merged-in commits changed (the _Runs_ list in `AGENT-RULES.md`), and the
-   claims list; log "merge re-check: targeted tests, run level quick".
-4. When the task ends (merged, STOP or handed back), delete `.claude/state/run-level`, and tell
+   test cases for the files the merged-in commits changed (the _Runs_ list in `AGENT-RULES.md`),
+   `security` for each app the merged-in commits change (`make security`, exit 0), and the claims list; log
+   "merge re-check: targeted tests + security, run level quick".
+4. When the task ends (merged, STOP or handed back), delete `.run-level`, and tell
    the human: "run level quick: run `/run-full-gate` on `dev` soon".
 
 `full` writes no file (delete a stale one) and puts `run: full` in the prompts. With no task
 running there is no file, so a human's `/run-full-gate` is never blocked.
+
+**Risk.** Each task doc's front matter has `risk: low | normal | high`, set by `create-task` →
+_Risk_ from closed triggers. Read it at step 1 (no field, as in older docs → `normal`, the project's
+`process.default_risk`; any other value → `normal`, logged). Put `risk: <value>` in every implementer and reviewer spawn prompt, in
+the orch log's header line, and log `risk: <value>` in _Decisions_. `normal` is the loop as
+written; `low` and `high` change only these steps (a closed list; the agents' side is
+`AGENT-RULES.md` → _Risk_):
+
+| Step | `low` | `normal` | `high` |
+| --- | --- | --- | --- |
+| Plan review (step 2) | skipped: `plan review: skipped (risk low)` | its trigger | always |
+| Targeted security pass (step 4) | not spawned | its trigger | always, round 1 |
+| Reviewer model (every mode) | Sonnet | Opus | Opus |
+| Implementer model | Opus | Opus | Opus |
+| Plan and test depth | short plan; tests alongside the code; no unit tests for UI view code, scaffolding, config or docs | as written | every _Negative and concurrency_ line tested |
+
+Never lower `risk` yourself. When an agent's log says `risk: raise to <level> — <trigger>` (the
+work hit a trigger the doc missed), set the field to that level in the task doc, log it in
+_Decisions_, commit, and use the new level for every later spawn of the task; a step the old
+level skipped is not redone (a missed plan review stays skipped), but the next review runs at the
+new level, with the security pass when that level calls for one.
 
 **Keep spawns small.** A spawned agent gets its role file (its brief), the spawn prompt and
 `AGENT-RULES.md` (its _Read budget_ table says what else it reads). It never gets
@@ -134,6 +160,21 @@ in a launch message: a docs-only task never runs step 6b.
 - **Timestamps.** Every time written to a log (orch log _When_ and _Decisions_, `started:`) comes
   from `date +"%Y-%m-%d %H:%M"` (local time) run at that moment, never estimated or converted to
   UTC.
+
+## Checkpoints (an implementer that stopped)
+
+Implementers commit each green slice as `chore(checkpoint): <Test table sources> (task <id>)`
+(`AGENT-RULES.md` → _Checkpoints_), so a stopped one costs only its current slice.
+
+- **Still alive** (this session spawned it and can message it) → continue it with `SendMessage`,
+  as always.
+- **Otherwise** spawn a fresh implementer with the same fields plus `resume:`: the hash of the
+  newest `chore(checkpoint)` commit after the plan commit
+  (`git log --format=%h -1 --grep='^chore(checkpoint)' origin/dev..HEAD`), or `plan`
+  when there is none. Leave uncommitted changes in place: the new implementer finishes and tests
+  them.
+- Log a timeline row `implementer resumed from <resume> (<why it stopped>)`.
+- A second stop at the same checkpoint → escalate with both stops' reasons, as for `blocked`.
 
 ## Round size (fix rounds)
 
@@ -188,7 +229,10 @@ no fix round. No implementer spawn and no re-review:
   one commit (`docs(task): apply round <n> process fixes (task <id>)`).
 - **Green → PASS.** When every edit fits, every command it ran is green and every claims line is
   cleared, the orchestrator adds a _Decisions_ row and treats the round as a PASS for step 6, with
-  the reviewed HEAD as `pass_sha`. **Red → a fix round:** a command that fails, or a claims line it
+  the reviewed HEAD as `pass_sha`. The review's timeline row gets _Result_ `PASS (wording applied)`
+  when every blocking finding was `wording`, `PASS (edits applied)` when any was `process` — never
+  `FAIL`, even though the reviewer's log says `verdict: FAIL`: nothing went back to the
+  implementer. **Red → a fix round:** a command that fails, or a claims line it
   can't clear, makes the round a FAIL handled by step 5 with that output as the finding: `small`, or `full`
   when the output is one `small` excludes (concurrency, locks, transactions, idempotency, a
   guard); at `round == MAX_ROUNDS` → `status: Blocked`, escalate.
@@ -259,18 +303,21 @@ question: <text>
 task-implementer
 task: <id>            round: <n>
 run: quick | full                                                  (Run level; quick unless the human said full)
+risk: low | normal | high                                          (task doc front matter; normal when missing)
 IMPORTANT (run: quick only): never run scoped or full preflight, any test baseline, or test-related for any app.
 mode: build | fix
 plan review: yes | no | passed <log> | fix <log>                   (build, round 1 only; step 2)
 size: small | full                                                 (fix only)
 review logs: <paths of the latest review log(s)>                 (fix only)
 approach: change                                                   (fix only, when step 5's change-the-approach rule fired)
+resume: <sha> | plan                                               (only when an earlier implementer stopped mid-step; _Checkpoints_)
 ```
 
 ```text
 task-reviewer
 task: <id>            branch: task/<id>-<slug>     round: <n>     base: origin/dev
 run: quick | full                                                  (Run level; quick unless the human said full)
+risk: low | normal | high                                          (task doc front matter; normal when missing)
 IMPORTANT (run: quick only): never run scoped or full preflight, any test baseline, or test-related for any app.
 mode: normal | scoped | security | merge | plan
 scope: <exact findings to re-check | the merge commit>            (scoped and merge only; plan: on the re-check)
@@ -319,7 +366,7 @@ by the orchestrator on the task branch, append-only. It is the index of the task
 ```markdown
 # <id> — orchestration log
 
-task: <id> · branch: task/<id>-<slug> · security_sensitive: true|false · started: <date> · pr: <PR link, added at step 6>
+task: <id> · branch: task/<id>-<slug> · security_sensitive: true|false · risk: low|normal|high · started: <date> · pr: <PR link, added at step 6>
 
 ## Timeline
 
@@ -338,9 +385,12 @@ task: <id> · branch: task/<id>-<slug> · security_sensitive: true|false · star
 
 - One timeline row per event: pre-flight result, each spawn and its result, each status change,
   each `origin/dev` merge, PR opened, hand-off.
+- A review closed by _PASS with edits_ is logged `PASS (wording applied)` or `PASS (edits
+  applied)`, not `FAIL`; only a review that sends work back to the implementer is a `FAIL` row.
 - **Plan review rows** (step 2), Step `2`: the implementer's stop is a row with
   _Result_ `plan` (its plan commit in _Commit_); the reviewer's is `task-reviewer (Opus, plan)`
-  with _Result_ `plan review: PASS` or `plan review: FAIL` (its log in _Log_); a task the trigger
+  with _Result_ `plan review: PASS`, `plan review: PASS (with edits)` (only `wording` / `process`
+  findings, applied) or `plan review: FAIL` (its log in _Log_); a task the trigger
   doesn't cover gets one `orchestrator` row with _Result_ `plan review: skipped (<reason>)`.
 - On resume, read this file first: its last timeline row says where to continue. After a plan
   review row: `plan` → spawn the plan reviewer; `plan review: PASS` → spawn the implementer with
@@ -395,7 +445,7 @@ a failed fetch, the Python the script needs missing) and rerun; never guess. Set
 - One implementer `mode: build` (round 1) or `fix`.
 
 - **Plan review (round 1 only).** Before the first implementer
-  spawn, check the trigger, a closed list: `estimate` ≥ 3; or the task doc (Sections 2, 4a, 4b,
+  spawn: `risk: low` → skipped; `risk: high` → it holds; `risk: normal` → check the trigger, a closed list: `estimate` ≥ 3; or the task doc (Sections 2, 4a, 4b,
   6, 8, 8b) names a lock, a concurrency case (a race, overlapping requests or jobs), or a
   selection / classification rule (a rule that sorts inputs or paths into kinds).
   `security_sensitive` alone does not trigger it (those tasks get the security pass at code
@@ -453,6 +503,9 @@ a failed fetch, the Python the script needs missing) and rerun; never guess. Set
   branch) → `git merge origin/dev` (resolve inside the task's scope, else
   escalate), push, and run the _Final runs_ spawn as in step 4's _Stale check before the review_.
   Not an escalation.
+- No result (the implementer ended without a `result:` line, was killed or stopped by a limit
+  and can't be continued, or the session that spawned it is gone) → _Checkpoints_. Not an
+  escalation.
 - Any other `blocked` or `partial` → set `status: Blocked`, log it, commit + push, STOP, escalate.
   Never review a build whose checks didn't actually pass.
 
@@ -468,7 +521,8 @@ when it is still alive (see _Round size_). Every `normal` review is a fresh revi
   the merge) → resume the build implementer (`SendMessage`; fresh on Opus when it is gone) with
   the failing command and output to fix it, then read its result as in step 3.
 
-- **Targeted security pass (round 1).** When the task makes outbound calls (HTTP, webhooks, cloud APIs),
+- **Targeted security pass (round 1).** At `risk: high` always; at `risk: low` never (the main
+  reviewer's own security checks cover it). At `risk: normal`, when the task makes outbound calls (HTTP, webhooks, cloud APIs),
   stores a secret, or adds or changes a guard, spawn one more fresh reviewer with
   `mode: security` in the same message as the round-1 review (log `<id>-log-rev-r1-sec.md`). Its
   findings join the round's; the round PASSes only when both PASS. Later rounds re-check its
@@ -532,7 +586,7 @@ when it is still alive (see _Round size_). Every `normal` review is a fresh revi
 **6. OPEN THE PR** — only when the task has a PASS (a normal PASS, or the scoped PASS that
 closed a `small` fix round) at a `pass_sha` equal to the branch HEAD's tree.
 
-- Set `status: In Review`, commit + push on the task branch.
+- Set `status: In Review` and update `docs/03-backlog/lessons.md` (_Lessons_), commit + push on the task branch.
 - `gh pr create --head task/<id>-<slug> --base dev --title "<task title> (task <id>)" --body "<body>"`.
   For `security_sensitive: true`, the title is `[security_sensitive] <task title> (task <id>)`.
   If `gh` is missing or not authenticated, print the manual link instead:
@@ -604,7 +658,7 @@ with the brief sizes). For each `docs/03-backlog/known-failures.md` row whose tr
 draft one task (`create-task`, `Bug`, one per root cause, not per test) and put its id in the row.
 Report to the human: task id, branch, PR link, whether it
 was auto-merged (or why not), verdict, rounds, usage and time totals, the slowest agent run, the
-notes marked "needs a task", summary.
+notes marked "needs a task", the lessons rows added or updated, summary.
 Add the last timeline row. Stop. Do not approve or delete the branch.
 
 **Commit messages:** each subject names the task id(s) the diff actually touches (not the parent's id
@@ -634,6 +688,25 @@ rerun; never guess.
 No reuse across a merge: a merge of `origin/dev` changes paths outside the task's
 own log files, so `scripts/test-evidence.mjs` says `reuse: no` and every `scripted` re-check
 reruns the `test-related` lines it prints.
+
+## Lessons
+
+`docs/03-backlog/lessons.md` turns review findings into rules every later spawn reads (`AGENT-RULES.md` →
+_Code map and lessons_), so the same kind of mistake costs a fix round once, not in every task.
+At step 6, from this task's review logs:
+
+- **Which findings.** Each blocking finding a fix round fixed. Skip `[wording]` and `[process]`
+  findings, findings a human waived, and findings that give no general rule (a typo, one wrong
+  value).
+- **Known class** (a row with the finding's class, or a `[lesson]` finding) → add the task id to
+  its _Seen in_. A `[lesson]` finding means the rule did not stop it: make the rule plainer.
+- **New class** → add a row: _Rule_ is an instruction an implementer can follow before writing
+  code, at most 30 words, naming no file of this task ("Every list endpoint takes a page size
+  capped by the server", not "fix `orders.py:40`"); _Class_ is the finding's class; _Seen in_ is
+  the task id.
+- **At 30 rows**, before adding, delete the row seen in the fewest tasks (the oldest among ties).
+  Two rows for one class (parallel branches merged) → merge them into one.
+- No finding qualifies → leave the file alone.
 
 ## Usage log
 

@@ -125,6 +125,21 @@ merged tree. A conflict resolution that changed the task's behaviour is a findin
 `PASS (scoped)` or `FAIL`; its PASS covers the merged HEAD for step 6. The log lists what was not
 re-reviewed.
 
+## Bug tasks
+
+Trigger: the task doc's `type` is `Bug`. Check, each a finding when it fails:
+
+- The plan has a `repro:` line whose SHA is before the fix commit and whose exit is non-zero, and
+  a `root cause:` line naming a file and line.
+- The repro test asserts the expected value of the doc's steps (not only "no error") and its
+  assertion is unchanged since the `repro:` SHA (`git log -p -- <test file>`).
+- The fix changes the root cause line or its callers, not only the reported input's path: a
+  special case for that input is a FAIL of class `symptom fix`.
+- The repro test fails without the fix, when it is a unit test that needs no running services:
+  `git worktree add <tmp> origin/dev`, copy the test file in, run it there, then
+  `git worktree remove <tmp>`. Log the result. Skip it at `risk: low`, or for a test that needs
+  services, and say so in the log.
+
 ## Clarifications
 
 Trigger: ambiguity in the code, the requirements or `<id>-log-plan.md`.

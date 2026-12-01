@@ -18,7 +18,7 @@ tree as left; being behind `origin/dev` in paths
 the orchestrator's pre-review merge check let through is not a finding. Log: "full gate not run, by
 policy; scoped to the diff via test-related."
 
-**Your spawn prompt gives:** `task`, `branch`, `round`, `base` (`origin/dev`), `run` (_Run level_), `mode` (`normal` | `scoped` | `security` | `merge` | `plan`), `log` (your log path),
+**Your spawn prompt gives:** `task`, `branch`, `round`, `base` (`origin/dev`), `run` (_Run level_), `risk` (_Risk_), `mode` (`normal` | `scoped` | `security` | `merge` | `plan`), `log` (your log path),
 and `scope` for `scoped` / `merge` / `plan` re-check. Missing field → `verdict: FAIL`. First `git fetch origin`.
 
 **Modes.** `normal`: the task from scratch, ignoring earlier logs/verdicts, not just
