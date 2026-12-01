@@ -457,6 +457,7 @@ fn model_follows_view_changes() {
 /// monitor order (layouts A–G of the round 1 review; winit's monitor rects are logical × their
 /// own scale).
 #[test]
+#[allow(clippy::too_many_lines, reason = "one flat table of display layouts")]
 fn mixed_scale_layouts_place_on_the_icon_display() {
     // `rect` in logical points on a monitor of `scale`, as physical pixels.
     let phys =
