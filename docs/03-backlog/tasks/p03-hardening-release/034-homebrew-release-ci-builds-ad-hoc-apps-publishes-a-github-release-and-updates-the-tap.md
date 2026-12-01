@@ -97,7 +97,7 @@ them to a GitHub release, and update the cask in `ofsazib/homebrew-tap`.
 
 - FR-UPD-001 — full: CI publishes ad-hoc apps per architecture to a GitHub release and the tap;
   updates through `brew upgrade`.
-- NFR-PLAT-001 — release part: an Apple Silicon and an Intel app, macOS 13+.
+- NFR-PLAT-001 — release part: an Apple Silicon and an Intel app; minimum macOS = the bundled openconnect's highest minos (spec A4).
 
 ## 6. Acceptance Criteria
 
@@ -194,5 +194,5 @@ them to a GitHub release, and update the cask in `ofsazib/homebrew-tap`.
 
 - §F18 (amended A2): ad-hoc app per architecture via CI to a GitHub release and the Homebrew tap;
   updates through `brew upgrade`.
-- §Users and scope / NFR-PLAT-001: macOS 13+, Apple Silicon and Intel.
+- §Users and scope / NFR-PLAT-001 (amended A4): macOS 13+ for the app's binaries; the release's minimum follows the bundled openconnect; Apple Silicon and Intel.
 - ADR 0013: no Developer ID or notarization; own tap; cask removes quarantine.

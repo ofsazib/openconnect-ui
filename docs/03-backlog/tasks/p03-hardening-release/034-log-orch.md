@@ -21,6 +21,7 @@ task: 034 · branch: task/034-homebrew-release-ci-builds-ad-hoc-apps-publishes-a
 - 2026-12-01 23:14 — plan review F4 (lines 41, §13 AC 6) and F5 applied as wording; F4 lines 99 and 195 wait for spec amendment A4. Prettier not run on the task doc or plan: it renumbers the doc's AC list (6 is listed last on purpose) and reflows the plan's tables.
 - 2026-12-01 23:14 — plan review notes (G6 env_delete; CI-only rows run on the first tag): accept, as the reviewer said; G6's note goes to the implementer with the fix.
 - 2026-12-01 23:14 — F1 needs a human decision (amendment A4 to the locked interface spec and tech spec): asked the developer before resuming the implementer.
+- 2026-12-01 23:16 — developer approved amendment A4 (minimum macOS follows the bundled openconnect). Orchestrator applied it: interface spec §Users and scope line 9 + A4 row; tech spec §7 line 44 cites A4; task doc §5 and §14 (F4 lines 99, 195). Register row NFR-PLAT-001 (D15) is left to the implementer, citing spec A4.
 
 ## Related logs
 
