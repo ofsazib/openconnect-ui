@@ -7,7 +7,9 @@
 #                      data     no execute bit (user, group or other)
 #                      unknown  anything else: an executable that is neither of the first two
 # walk_bundle <app>  classifies every entry under <app> (find, not following symlinks) into
-#                    CODE_FILES (relative paths of macho and script files) and REFUSED (one
+#                    CODE_FILES (relative paths of macho and script files, and of data files
+#                    under Contents/Helpers/, where codesign accepts only signed files: the
+#                    bundled openconnect's etc/gnutls-config, task 031.02) and REFUSED (one
 #                    message per entry outside the closed list):
 #                      a directory named Contents, or below it with no `.` in its name or ending
 #                      in .lproj → walked; any other directory → refused (nested bundle or
@@ -100,7 +102,9 @@ walk_bundle() {
 		elif [ -f "$path" ]; then
 			case $(code_kind "$path") in
 			macho | script) CODE_FILES+=("$rel") ;;
-			data) ;;
+			data)
+				case $rel in Contents/Helpers/*) CODE_FILES+=("$rel") ;; esac
+				;;
 			*) REFUSED+=("$rel: executable of unknown kind (not a Mach-O or a #! script)") ;;
 			esac
 		else
@@ -273,7 +277,7 @@ version_above() {
 }
 
 # check_bundled_openconnect <app>: item 15 (task 031). Contents/Helpers/openconnect holds
-# bin/openconnect, etc/vpnc-script and etc/vpnc-wrapper; check_load_graph, check_imports and
+# bin/openconnect, etc/vpnc-script, etc/vpnc-wrapper and etc/gnutls-config (task 031.02); check_load_graph, check_imports and
 # check_paths pass on it; bin/openconnect's entitlements are exactly {com.apple.security.cs.disable-library-validation:
 # true} and no other file there has any; Contents/Resources/THIRD-PARTY.md has the `## Written
 # offer` heading and a row for each file of the tree. Warnings only (stderr, not failures): the
@@ -286,7 +290,7 @@ check_bundled_openconnect() {
 		fail "15 bundled openconnect: Contents/Helpers/openconnect is missing"
 		return
 	fi
-	for rel in bin/openconnect etc/vpnc-script etc/vpnc-wrapper; do
+	for rel in bin/openconnect etc/vpnc-script etc/vpnc-wrapper etc/gnutls-config; do
 		[ -f "$tree/$rel" ] && [ ! -L "$tree/$rel" ] || fail "15 bundled openconnect: $rel is missing"
 	done
 	if ! problems=$(check_load_graph "$tree"); then

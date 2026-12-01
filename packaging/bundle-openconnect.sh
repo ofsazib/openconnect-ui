@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # `make bundle-openconnect` (task 031): copies Homebrew's openconnect, every non-system dylib its
-# load commands name (recursively), its vpnc-script and packaging/vpnc-wrapper.sh into a self-contained tree, and writes the
+# load commands name (recursively), its vpnc-script, packaging/vpnc-wrapper.sh and
+# packaging/gnutls-config (task 031.02) into a self-contained tree, and writes the
 # third-party notices. Written for bash 3.2 and macOS tools; make runs it as the build user (it
 # needs no root; make helper-install runs it before sudo).
 #
@@ -30,11 +31,13 @@
 #
 # Output tree <out>: bin/openconnect (0755), lib/<name> (0644), etc/vpnc-script (<brew>/etc/vpnc/
 # vpnc-script, realpath a regular file under <brew>/; 0755), etc/vpnc-wrapper
-# (packaging/vpnc-wrapper.sh; 0755). install_name_tool rewrites each bundled dependency to
+# (packaging/vpnc-wrapper.sh; 0755), etc/gnutls-config (packaging/gnutls-config, a regular file
+# whose every line is empty or starts with `#`; 0644; task 031.02). install_name_tool rewrites each bundled dependency to
 # @loader_path/../lib/<n> (binary) or @loader_path/<n> (dylib), each dylib id to @loader_path/<n>,
 # and deletes every LC_RPATH; lib.sh patch_paths overwrites each compiled-in path string that
 # matches a `patch` row of packaging/bundled-paths.txt with /System/ocui-none (NUL padded: p11-kit's
-# config and module paths, gnutls' pkcs11.conf, openconnect's default vpnc-script); then each
+# config and module paths, gnutls' pkcs11.conf, CA file and priority file (task 031.02),
+# openconnect's default vpnc-script); then each
 # Mach-O is ad-hoc signed (arm64 needs a signature to run). The tree must then pass lib.sh
 # check_load_graph, check_imports (packaging/bundled-imports.txt) and check_paths (every run holding
 # a `/` in any section of a bundled Mach-O, split at bytes outside 0x20-0x7e, is as a whole
@@ -46,7 +49,8 @@
 # the formula's licence, stable version and source URL. The licence must equal the formula's row
 # in packaging/bundled-licences.txt (a missing row or another expression fails, naming both) and
 # <v> without a `_<revision>` suffix must equal the stable version. etc/vpnc-script and
-# etc/vpnc-wrapper take their rows (vpnc-script, openconnect-ui) from that file.
+# etc/vpnc-wrapper and etc/gnutls-config take their rows (vpnc-script, openconnect-ui,
+# openconnect-ui) from that file.
 #
 # Exit: 0 written or skipped; 1 refused or failed (<out> and <notices> removed); 2 usage.
 set -euo pipefail
@@ -282,6 +286,13 @@ WRAPPER_SRC="$PACKAGING_DIR/vpnc-wrapper.sh"
 [ -f "$WRAPPER_SRC" ] && [ ! -L "$WRAPPER_SRC" ] || die "vpnc-wrapper missing or not a regular file ($WRAPPER_SRC)"
 /bin/cp "$WRAPPER_SRC" "$OUT/etc/vpnc-wrapper"
 chmod 0755 "$OUT/etc/vpnc-wrapper"
+GNUTLS_CONFIG_SRC="$PACKAGING_DIR/gnutls-config"
+[ -f "$GNUTLS_CONFIG_SRC" ] && [ ! -L "$GNUTLS_CONFIG_SRC" ] || die "gnutls-config missing or not a regular file ($GNUTLS_CONFIG_SRC)"
+if LC_ALL=C grep -q -v -E '^(#.*)?$' "$GNUTLS_CONFIG_SRC"; then
+	die "gnutls-config holds a line that is neither empty nor a comment ($GNUTLS_CONFIG_SRC)"
+fi
+/bin/cp "$GNUTLS_CONFIG_SRC" "$OUT/etc/gnutls-config"
+chmod 0644 "$OUT/etc/gnutls-config"
 
 if ! problems=$(check_load_graph "$OUT"); then
 	printf '%s\n' "$problems" >&2
@@ -357,11 +368,12 @@ done
 	s=$(map_field openconnect-ui 3) || die "openconnect-ui has no source in packaging/bundled-licences.txt"
 	read -r _ app_version < <(bash "$PACKAGING_DIR/app-meta.sh")
 	printf '| %s | %s | %s | %s | %s |\n' etc/vpnc-wrapper openconnect-ui "$app_version" "$l" "$s"
+	printf '| %s | %s | %s | %s | %s |\n' etc/gnutls-config openconnect-ui "$app_version" "$l" "$s"
 } >"$WORK/notices"
 rows=$(grep -c '^| [be]' "$WORK/notices" || true)
 lib_rows=$(grep -c '^| lib/' "$WORK/notices" || true)
-[ "$lib_rows" -eq $((${#REALS[@]} - 1)) ] && [ "$rows" -eq 3 ] || die "THIRD-PARTY.md lacks a row for a bundled file"
+[ "$lib_rows" -eq $((${#REALS[@]} - 1)) ] && [ "$rows" -eq 4 ] || die "THIRD-PARTY.md lacks a row for a bundled file"
 mkdir -p "$(dirname "$NOTICES")"
 /bin/cp "$WORK/notices" "$NOTICES"
 DONE=1
-echo "bundle-openconnect: $OUT ($((${#REALS[@]} + 2)) files), notices $NOTICES"
+echo "bundle-openconnect: $OUT ($((${#REALS[@]} + 3)) files), notices $NOTICES"

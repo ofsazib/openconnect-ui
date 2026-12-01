@@ -212,15 +212,18 @@ int main(int argc, char **argv) {
 pub const LOCATION_TEXT: &str =
     "OpenConnect UI reads the Wi-Fi network name to recognise your trusted networks.";
 
-/// The bundled openconnect tree's files (task 031), relative to the app.
-pub const BUNDLED_OC: [&str; 3] = [
+/// The bundled openconnect tree's files (task 031; `etc/gnutls-config`, task 031.02), relative to
+/// the app; each is signed (codesign accepts only signed files under `Contents/Helpers/`).
+pub const BUNDLED_OC: [&str; 4] = [
     "Contents/Helpers/openconnect/bin/openconnect",
+    "Contents/Helpers/openconnect/etc/gnutls-config",
     "Contents/Helpers/openconnect/etc/vpnc-script",
     "Contents/Helpers/openconnect/etc/vpnc-wrapper",
 ];
 
 /// Puts a minimal bundled openconnect tree (task 031) in an (unsigned) app: `bin/openconnect` (a
-/// universal Mach-O loading only system libraries), the two `#!` scripts under `etc/`, an empty
+/// universal Mach-O loading only system libraries), the two `#!` scripts and the priority file
+/// `gnutls-config` (task 031.02, 0644) under `etc/`, an empty
 /// `lib/`, and `Contents/Resources/THIRD-PARTY.md` with the written offer and one row per file.
 pub fn add_bundled_openconnect(app: &Path) {
     let tree = app.join("Contents/Helpers/openconnect");
@@ -235,10 +238,13 @@ pub fn add_bundled_openconnect(app: &Path) {
         fs::write(&f, "#!/bin/sh\nexit 0\n").unwrap();
         fs::set_permissions(&f, fs::Permissions::from_mode(0o755)).unwrap();
     }
+    let conf = tree.join("etc/gnutls-config");
+    fs::write(&conf, "# priority file\n").unwrap();
+    fs::set_permissions(&conf, fs::Permissions::from_mode(0o644)).unwrap();
     fs::create_dir_all(app.join("Contents/Resources")).unwrap();
     fs::write(
         app.join("Contents/Resources/THIRD-PARTY.md"),
-        "# Third-party software\n\n## Written offer\n\nAsk.\n\n| File | Component | Version | Licence | Source |\n| --- | --- | --- | --- | --- |\n| bin/openconnect | openconnect | 9.21 | LGPL-2.1-only | https://example.invalid/oc |\n| etc/vpnc-script | vpnc-script | r | GPL-2.0-or-later | https://example.invalid/vs |\n| etc/vpnc-wrapper | openconnect-ui | 0 | MIT | https://example.invalid/ui |\n",
+        "# Third-party software\n\n## Written offer\n\nAsk.\n\n| File | Component | Version | Licence | Source |\n| --- | --- | --- | --- | --- |\n| bin/openconnect | openconnect | 9.21 | LGPL-2.1-only | https://example.invalid/oc |\n| etc/vpnc-script | vpnc-script | r | GPL-2.0-or-later | https://example.invalid/vs |\n| etc/vpnc-wrapper | openconnect-ui | 0 | MIT | https://example.invalid/ui |\n| etc/gnutls-config | openconnect-ui | 0 | MIT | https://example.invalid/ui |\n",
     )
     .unwrap();
 }
@@ -660,10 +666,11 @@ pub fn add_release_extras(app: &Path) {
 }
 
 /// The code files of the release fixture (relative to the app).
-pub const RELEASE_CODE_FILES: [&str; 9] = [
+pub const RELEASE_CODE_FILES: [&str; 10] = [
     "Contents/MacOS/agent",
     "Contents/MacOS/helper",
     "Contents/Helpers/openconnect/bin/openconnect",
+    "Contents/Helpers/openconnect/etc/gnutls-config",
     "Contents/Helpers/openconnect/etc/vpnc-script",
     "Contents/Helpers/openconnect/etc/vpnc-wrapper",
     "Contents/Helpers/tool",

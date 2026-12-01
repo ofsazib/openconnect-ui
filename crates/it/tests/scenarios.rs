@@ -1,4 +1,4 @@
-//! The eight `make it` scenarios (task 016 §2), against the installed Helper and the ocserv
+//! The ten `make it` scenarios (task 016 §2; task 031.02: the last two), against the installed Helper and the ocserv
 //! container `scripts/it.sh` started (`OCUI_IT_*`). Run one at a time (`--test-threads=1`);
 //! each is self-contained through `scenario::run` (Idle before, own Tunnel torn down after).
 
@@ -285,6 +285,69 @@ async fn suspend_and_kick() {
             if route_default().await? != before {
                 return Err("the default route changed after Kick".into());
             }
+            Ok(())
+        })
+        .await,
+    );
+}
+
+/// A gnutls system priority file that disables TLS 1.2 and 1.3: read, no session with ocserv
+/// comes up.
+const WEAK_CONFIG: &str = "[overrides]\ndisabled-version = tls1.2\ndisabled-version = tls1.3\n";
+
+/// T15 (task 031.02, AC3, §8b shapes 1-2, §11): with ocserv's certificate planted as Homebrew's
+/// CA file and a TLS-disabling Homebrew gnutls config, a pinned password connect still comes up
+/// (the config is not read; before 031.02 it failed) and a pinless cookie `Connect` exits
+/// without a Tunnel (the planted CA is not trusted; before 031.02 it connected). The plants are
+/// removed afterwards.
+#[tokio::test(flavor = "multi_thread")]
+async fn planted_brew_tls_files_change_nothing() {
+    check(
+        run(async |ctx| {
+            let pin = ctx.server_pin().await?;
+            let cert = host::server_cert(&ctx.env.container)
+                .await
+                .map_err(|e| e.0)?;
+            let mut brew = host::BrewGnutls::find().map_err(|e| e.0)?;
+            brew.plant("cert.pem", cert.as_bytes()).map_err(|e| e.0)?;
+            brew.plant("config", WEAK_CONFIG.as_bytes())
+                .map_err(|e| e.0)?;
+            ctx.connect_password(&pin).await?;
+            let cookie = ctx.take_cookie().await?;
+            expect(ctx, &Request::Disconnect {}, "Disconnect", |r| {
+                matches!(r, Reply::Disconnected { .. })
+            })
+            .await?;
+            ctx.connect(None, Secret::Cookie(cookie)).await?;
+            let id = ctx.id;
+            ctx.wait_state("Exited (pinless, planted CA)", |s| match s {
+                TunnelState::Exited { profile_id, .. } if *profile_id == id => Some(true),
+                TunnelState::Connected { profile_id, .. } if *profile_id == id => Some(false),
+                _ => None,
+            })
+            .await?;
+            drop(brew);
+            Ok(())
+        })
+        .await,
+    );
+}
+
+/// T16 (task 031.02, AC4): with Homebrew's `etc/gnutls` hidden, a fingerprint probe through the
+/// Helper returns the container's pin and a pinned password connect comes up; restored after.
+#[tokio::test(flavor = "multi_thread")]
+async fn brew_gnutls_hidden_still_connects() {
+    check(
+        run(async |ctx| {
+            let real = ctx.server_pin().await?;
+            let mut brew = host::BrewGnutls::find().map_err(|e| e.0)?;
+            brew.hide().map_err(|e| e.0)?;
+            let probed = ctx.ready().await?;
+            if probed != real {
+                return Err(format!("the probe returned {probed:?}, not {real:?}"));
+            }
+            ctx.connect_password(&real).await?;
+            drop(brew);
             Ok(())
         })
         .await,

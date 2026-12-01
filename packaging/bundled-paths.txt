@@ -39,8 +39,8 @@ libopenconnect.5.dylib	keep	/usr/bin/open	SIP-protected program: hpke.c default 
 libopenconnect.5.dylib	keep	/usr/bin/ntlm_auth	SIP-protected program: ntlm.c (human ruling 2026-11-30, bundled-imports.txt)
 libgnutls.30.dylib	patch	/etc/gnutls/pkcs11.conf	gnutls_pkcs11_init legacy config: its load= lines name PKCS#11 modules to load (code)
 libgnutls.30.dylib	keep	/	a separator, not a file path
-libgnutls.30.dylib	keep	<brew>/etc/gnutls/cert.pem	CA file (data, Known limit 8)
-libgnutls.30.dylib	keep	<brew>/etc/gnutls/config	priority settings (data, Known limit 9)
+libgnutls.30.dylib	patch	<brew>/etc/gnutls/cert.pem	gnutls default trust file (user-writable CA data); every root openconnect argv has --no-system-trust (task 031.02), the patch also empties it for runs without that flag
+libgnutls.30.dylib	patch	<brew>/etc/gnutls/config	gnutls system priority file (user-writable); the Helper sets GNUTLS_SYSTEM_PRIORITY_FILE to the copy's etc/gnutls-config (task 031.02), the patch removes the fallback
 libgnutls.30.dylib	keep	<brew>/Cellar/gnutls/<v>/share/locale	message catalogues (data, Known limit 15)
 libp11-kit.0.dylib	patch	<brew>/etc/pkcs11.conf	p11-kit system config (names modules and remote commands: code)
 libp11-kit.0.dylib	patch	~/.config/pkcs11/pkcs11.conf	p11-kit user config (names modules and remote commands: code)

@@ -520,7 +520,8 @@ async fn planted_code_and_label_not_logged() {
 /// The coverage runtime's own variables, by exact name (closed list; the review's note on T93).
 const COVERAGE_VARS: [&str; 2] = ["__LLVM_PROFILE_RT_INIT_ONCE", "LLVM_PROFILE_FILE"];
 
-/// T93 (G1b): openconnect's environment is exactly `PATH`, `STDBUF1=L` and `LC_ALL=C`; an
+/// T93 (G1b): openconnect's environment is exactly `PATH`, `STDBUF1=L`, `LC_ALL=C` and (task
+/// 031.02) the copy's `GNUTLS_SYSTEM_PRIORITY_FILE` with the Profile's `OCUI_*`; an
 /// unexpected variable still fails (no prefix match).
 #[tokio::test]
 async fn openconnect_env_pins_c_locale() {
@@ -540,6 +541,7 @@ async fn openconnect_env_pins_c_locale() {
     assert_eq!(
         env,
         [
+            "GNUTLS_SYSTEM_PRIORITY_FILE=/Library/PrivilegedHelperTools/dev.ofsazib.openconnect-ui/openconnect/etc/gnutls-config".to_owned(),
             "LC_ALL=C".to_owned(),
             "OCUI_DNS_MODE=server".to_owned(),
             "OCUI_ROUTING_MODE=server".to_owned(),
