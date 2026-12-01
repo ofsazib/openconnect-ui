@@ -507,3 +507,20 @@ pub fn place(icon: Option<Rect>, width: f64, height: f64, monitors: &[Monitor]) 
     let y = anchor_y.clamp(area.y, bottom.max(area.y));
     Placement { x, y, h }
 }
+
+/// Keeps a placement below the menu bar of the primary screen (task 043.01). `primary` is the
+/// primary (menu-bar) screen's logical rect, `bar_bottom` its menu bar's bottom edge in points
+/// from the screen's top. When `primary`'s origin is `(0, 0)` and the popover's left edge lies on
+/// it, the top moves down to at least `bar_bottom + ICON_GAP` and the height is cut so the bottom
+/// stays `MARGIN` inside the screen; every other placement is returned unchanged.
+#[must_use]
+pub fn below_menu_bar(p: Placement, primary: Rect, bar_bottom: f64) -> Placement {
+    let on_primary =
+        primary.x == 0.0 && primary.y == 0.0 && (primary.x..primary.x + primary.w).contains(&p.x);
+    if !on_primary {
+        return p;
+    }
+    let y = p.y.max(primary.y + bar_bottom + ICON_GAP);
+    let h = p.h.min(primary.y + primary.h - MARGIN - y).max(0.0);
+    Placement { x: p.x, y, h }
+}

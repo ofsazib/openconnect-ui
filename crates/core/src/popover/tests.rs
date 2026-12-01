@@ -575,3 +575,50 @@ fn mixed_scale_layouts_place_on_the_icon_display() {
     );
     assert!(p.y >= 900.0, "{p:?}");
 }
+
+/// Task 043.01 D3 (AC 2): on the primary screen the popover's top stays below the menu bar
+/// (both sides of the boundary), its bottom inside the screen; other screens are unchanged.
+#[test]
+fn below_menu_bar_clamps_on_the_primary_screen() {
+    let primary = r(0.0, 0.0, 1512.0, 982.0);
+    let at = |y: f64, h: f64| Placement { x: 1184.0, y, h };
+    // bar 37 → the lowest top is 37 + ICON_GAP = 41.
+    for (y, want) in [(26.0, 41.0), (40.9, 41.0), (41.0, 41.0), (60.0, 60.0)] {
+        assert_eq!(
+            below_menu_bar(at(y, 242.0), primary, 37.0),
+            at(want, 242.0),
+            "y {y}"
+        );
+    }
+    // The height is cut so the bottom stays MARGIN inside the screen.
+    let tall = below_menu_bar(at(26.0, 2000.0), primary, 37.0);
+    assert_eq!(tall, at(41.0, 982.0 - MARGIN - 41.0));
+    // A placement whose left edge is off the primary screen, or a non-primary area: unchanged.
+    for (what, area, p) in [
+        (
+            "right of primary",
+            primary,
+            Placement {
+                x: 1600.0,
+                y: 26.0,
+                h: 242.0,
+            },
+        ),
+        (
+            "area right",
+            r(1512.0, 0.0, 1920.0, 1080.0),
+            Placement {
+                x: 1600.0,
+                y: 26.0,
+                h: 242.0,
+            },
+        ),
+        (
+            "area above",
+            r(0.0, -1080.0, 1920.0, 1080.0),
+            at(-1000.0, 242.0),
+        ),
+    ] {
+        assert_eq!(below_menu_bar(p, area, 37.0), p, "{what}");
+    }
+}
