@@ -4,8 +4,8 @@
 
 | command | exit | SHA |
 | --- | --- | --- |
-| `make x CMD="cargo fmt --all --check && cargo clippy -p ocui-core -p agent --all-targets --all-features -- -D warnings && cargo nextest run -p ocui-core control:: && cargo nextest run -p agent --test control_flow"` | 0 (27 + 14 passed) | cd83db5 − uncommitted (pre-commit run) |
-| `node scripts/claims-scan.mjs` | 0 | cd83db5 + uncommitted |
+| `make x CMD="cargo fmt --all --check && cargo clippy -p ocui-core -p agent --all-targets --all-features -- -D warnings && cargo nextest run -p ocui-core control:: && cargo nextest run -p agent --test control_flow"` | 0 (27 + 14 passed) | b9ea605 + uncommitted |
+| `node scripts/claims-scan.mjs` | 0 | b9ea605 + uncommitted |
 | `node scripts/merge-recheck.mjs --pre-review` | 0 (`continue`; origin/dev 2 ahead, docs only) | cd83db5 |
 | `make x CMD="cargo clippy --workspace --all-targets --all-features -- -D warnings && cargo nextest run -p ocui-core --test boundaries && cargo nextest run -p ocui-core control:: && cargo nextest run -p agent --test control_flow"` | 0 (boundaries 5/5, control 27/27, control_flow 14/14) | cd83db5 |
 
