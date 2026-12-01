@@ -1898,7 +1898,8 @@ fn root_entry_absent(r: std::io::Result<()>) -> bool {
 
 /// One message per line of `list` that breaks T84's row rules: not four TAB-separated
 /// fields, a kind outside (`patch`, `keep`), an empty file name, string or reason, or a `P6 `
-/// reason on a non-`keep` row or a string [`p6_claim_fails`] refuses.
+/// reason on a non-`keep` row, a string holding `<brew>` or `<v>` (`path_classify` matches a
+/// `P6` row literally), or a string [`p6_claim_fails`] refuses.
 fn p6_rows_fail(list: &str) -> Vec<String> {
     let mut bad = Vec::new();
     for (n, line) in list.lines().enumerate() {
@@ -1923,6 +1924,12 @@ fn p6_rows_fail(list: &str) -> Vec<String> {
         if f[3].starts_with("P6 ") {
             if f[1] != "keep" {
                 bad.push(format!("line {n}: P6 row of kind {:?}", f[1]));
+            }
+            if f[2].contains("<brew>") || f[2].contains("<v>") {
+                bad.push(format!(
+                    "line {n}: P6 row holds a template token: {:?}",
+                    f[2]
+                ));
             }
             if let Some(why) = p6_claim_fails(f[2]) {
                 bad.push(format!("line {n}: {:?} fails the P6 claim: {why}", f[2]));
@@ -1975,6 +1982,14 @@ fn bundled_paths_rows_are_justified() {
         ("\tkeep\t/ocui-r5\tt\n", 1),
         ("libx.dylib\tkeep\t/ocui-r5\t \n", 1),
         ("# libx.dylib\tkeep\txtmp/evil\tP6 t\n", 0),
+        // 031.01 round 2 (sec F1): a `P6` row holds no template token; literal `<` / `>` bytes pass.
+        ("libx.dylib\tkeep\t<v>/evil\tP6 t\n", 1),
+        ("libx.dylib\tkeep\t<brew>/lib/evil\tP6 t\n", 1),
+        ("libx.dylib\tkeep\tx<v>/y\tP6 t\n", 1),
+        ("libx.dylib\tkeep\t<brew>/x\tP6 t\n", 1),
+        ("libx.dylib\tkeep\t<v>/Shared/q\tP6 t\n", 1),
+        ("libx.dylib\tkeep\t;<=>?/ocui-r6\tP6 t\n", 0),
+        ("libx.dylib\tkeep\t<V>/ocui-r6\tP6 t\n", 0),
     ] {
         assert_eq!(
             p6_rows_fail(list).len(),
@@ -1992,6 +2007,41 @@ fn bundled_paths_rows_are_justified() {
         .filter(|l| l.split('\t').nth(3).is_some_and(|r| r.starts_with("P6 ")))
         .count();
     assert!(p6 > 0, "no P6 rows");
+}
+
+/// T4 (031.01 round 2, sec F1): `path_classify` matches a `P6` row literally, so a `P6` row
+/// holding `<v>` or `<brew>` never admits the run its expansion would name (`check_paths` exit 1);
+/// the same row with a non-`P6` reason still expands (exit 0), and a `P6` row matches its own
+/// literal string (exit 0).
+#[test]
+fn p6_rows_match_literally() {
+    let nf = "is not in bundled-paths.txt";
+    for (template, run) in [
+        ("<v>/evil", "tmp/evil"),
+        ("<brew>/lib/evil", "/opt/homebrew/lib/evil"),
+        ("x<v>/y", "xtmp/y"),
+        ("<brew>/x", "/usr/local/x"),
+        ("<v>/Shared/q", "Users/Shared/q"),
+    ] {
+        for (why, code) in [("P6 t", 1), ("t", 0)] {
+            let name = format!("{template} ({why}) vs {run}");
+            let dir = tempfile::tempdir().unwrap();
+            let list = format!("libx.dylib\tkeep\t{template}\t{why}\n");
+            let out = lib_sh(dir.path(), &[run], &list, "check_paths tree list.txt");
+            exit(&out, code, &name);
+            if code == 1 {
+                assert!(
+                    text(&out.stdout).contains(&format!("compiled-in path {run} {nf}")),
+                    "{name}: {}",
+                    text(&out.stdout)
+                );
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let list = format!("libx.dylib\tkeep\t{template}\tP6 t\n");
+        let out = lib_sh(dir.path(), &[template], &list, "check_paths tree list.txt");
+        exit(&out, 0, &format!("{template} literal"));
+    }
 }
 
 /// T1 (031.01, §8b): each hostile shape, whose suffix reaches an existing entry of `/`, fails

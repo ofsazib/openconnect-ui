@@ -18,7 +18,9 @@
 # read from / (absolute, or relative to the Helper's cwd /) with `.` skipped and `..` going up but
 # never above /, has each component it reaches directly under / either absent (lstat: not found or
 # name too long) or none at all; any other lstat answer fails (only root can add an entry to / on
-# the sealed system volume). P7 rows are the runs P6 cannot clear, each with its reason.
+# the sealed system volume). P6 rows hold no template: the bundle step matches them literally, and
+# T84 refuses a P6 row holding `<brew>` or `<v>`. P7 rows are the runs P6 cannot clear, each with
+# its reason.
 openconnect	patch	<brew>/etc/vpnc/vpnc-script	default --script (a program); args::build always passes --script=paths::VPNC_WRAPPER
 openconnect	keep	/dev/null	device
 openconnect	keep	<brew>/Cellar/openconnect/<v>/share/locale	message catalogues (data), read only with a locale set; the Helper sets LC_ALL=C or none (Known limit 15)
