@@ -28,7 +28,7 @@ use std::time::{Duration, Instant};
 
 use agent::instance::{Start, start};
 use agent::runtime::control::{ControlSignature, OsPeers, Router, ServerConfig, bind, serve};
-use agent::runtime::handover::{HandoverClient, exchange};
+use agent::runtime::handover::{HandoverClient, check_peer, exchange};
 use agent::runtime::{UiMsg, UiSink};
 use agent::{InstanceLock, NotRespondingAlert};
 use ocui_core::control::{
@@ -389,6 +389,61 @@ fn holder_bound_after_the_answer_deadline_hands_over() {
     let text = logs.text();
     assert_eq!(count(&text, "handed_over"), 1, "{text}");
     assert_eq!(count(&text, "instance_not_responding"), 0, "{text}");
+}
+
+/// Task 037.01 N1 (§8b 1–3, §13 Guards row): the credential-read classifier over a table made
+/// here. Only the same uid goes on; another uid and every read error other than `ENOTCONN` are
+/// `Peer`; `ENOTCONN` (the peer already closed) is `Closed`.
+#[test]
+fn credential_read_classifier_table() {
+    let me = euid();
+    let errno = |n: i32| -> std::io::Result<u32> { Err(std::io::Error::from_raw_os_error(n)) };
+    let cases: [(&str, std::io::Result<u32>, Result<(), NoAnswer>); 7] = [
+        ("same uid", Ok(me), Ok(())),
+        ("other uid", Ok(me.wrapping_add(1)), Err(NoAnswer::Peer)),
+        ("ENOTCONN", errno(libc::ENOTCONN), Err(NoAnswer::Closed)),
+        (
+            "NotConnected kind",
+            Err(std::io::ErrorKind::NotConnected.into()),
+            Err(NoAnswer::Closed),
+        ),
+        ("EINVAL", errno(libc::EINVAL), Err(NoAnswer::Peer)),
+        ("EBADF", errno(libc::EBADF), Err(NoAnswer::Peer)),
+        ("ECONNRESET", errno(libc::ECONNRESET), Err(NoAnswer::Peer)),
+    ];
+    for (name, cred, want) in cases {
+        assert_eq!(check_peer(cred, me), want, "{name}");
+    }
+    if me != 0 {
+        assert_eq!(check_peer(Ok(me), 0), Err(NoAnswer::Peer), "expected uid 0");
+    }
+}
+
+/// Task 037.01 N1 on a real socket: the server accepts and drops the stream, then signals; only
+/// then the client reads the peer's uid → `ENOTCONN` → `Closed` (037's mapping gave `Peer`).
+/// Nothing is written: `exchange` returns on this error before its first write.
+#[test]
+fn peer_closed_before_the_credential_read_is_closed() {
+    let tmp = short_tempdir();
+    let path = tmp.path().join(CONTROL_SOCKET_NAME);
+    let listener = StdListener::bind(&path).unwrap();
+    let (tx, rx) = mpsc::channel();
+    let server = std::thread::spawn(move || {
+        let (s, _) = listener.accept().unwrap();
+        drop(s);
+        tx.send(()).unwrap();
+    });
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let got = rt.block_on(async {
+        let stream = tokio::net::UnixStream::connect(&path).await.unwrap();
+        rx.recv().unwrap();
+        check_peer(stream.peer_cred().map(|c| c.uid()), euid())
+    });
+    server.join().unwrap();
+    assert_eq!(got, Err(NoAnswer::Closed));
 }
 
 /// G4: the client counts only `Hello { version: 1 }` then `Activated {}` as an answer (servers

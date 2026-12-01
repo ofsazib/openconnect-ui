@@ -90,11 +90,13 @@ pub enum NoAnswer {
     Absent,
     /// Nobody accepts on the socket.
     Refused,
-    /// The socket's peer runs as another uid (or its uid can't be read).
+    /// The socket's peer runs as another uid, or its uid can't be read for a reason other than
+    /// `ENOTCONN` (that one is `Closed`).
     Peer,
     /// The deadline passed.
     Timeout,
-    /// The connection closed before `Activated`.
+    /// The connection closed before `Activated` (also: the peer's uid read failed with
+    /// `ENOTCONN`, the peer already closed).
     Closed,
     /// A reply other than `Hello { version: 1 }` then `Activated {}`.
     BadReply,
