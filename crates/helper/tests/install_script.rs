@@ -8,8 +8,8 @@
 //! `$STUB_EUID` when set (0 = "running as root"), else runs `/usr/bin/id`.
 //!
 //! Each `Env` plants a bundled openconnect tree at `<tmp>/bundle` (`bin/openconnect` printing
-//! `OpenConnect version v9.21`, `etc/vpnc-script`, `etc/vpnc-wrapper` = packaging/vpnc-wrapper.sh,
-//! `lib/liba.1.dylib`) for `--openconnect-dir` (task 031); the real debug Helper installs the
+//! `OpenConnect version v9.21`, `etc/gnutls-config` = packaging/gnutls-config (task 031.02),
+//! `etc/vpnc-script`, `etc/vpnc-wrapper` = packaging/vpnc-wrapper.sh, `lib/liba.1.dylib`) for `--openconnect-dir` (task 031); the real debug Helper installs the
 //! copy under the prefix with `--test-install-root`.
 
 #![allow(
@@ -115,6 +115,16 @@ impl Env {
             &bundle.join("etc/vpnc-wrapper"),
             &fs::read(repo().join("packaging/vpnc-wrapper.sh")).unwrap(),
         );
+        fs::write(
+            bundle.join("etc/gnutls-config"),
+            fs::read(repo().join("packaging/gnutls-config")).unwrap(),
+        )
+        .unwrap();
+        fs::set_permissions(
+            bundle.join("etc/gnutls-config"),
+            fs::Permissions::from_mode(0o644),
+        )
+        .unwrap();
         fs::write(bundle.join("lib/liba.1.dylib"), b"liba").unwrap();
         fs::set_permissions(
             bundle.join("lib/liba.1.dylib"),
@@ -364,7 +374,7 @@ fn bootstrap_call(env: &Env) -> String {
 }
 
 /// The installed tree: the three parents, the log dir, the binary, the openconnect and
-/// vpnc-script copies, the vpnc-wrapper (task 025) and the plist, nothing else (the planted fake Homebrew under `opt/` aside).
+/// vpnc-script copies, the vpnc-wrapper (task 025), the priority file (task 031.02) and the plist, nothing else (the planted fake Homebrew under `opt/` aside).
 fn assert_installed_tree(env: &Env) {
     let tree = env.snapshot();
     let keys: Vec<(&str, char, u32)> = tree
@@ -375,11 +385,12 @@ fn assert_installed_tree(env: &Env) {
     let bin = format!("Library/PrivilegedHelperTools/{ID}.helper");
     let root = format!("Library/PrivilegedHelperTools/{ID}");
     let c = |rel: &str| format!("{root}/openconnect{rel}");
-    let (copy, cbin, coc, cetc, cscript, cwrapper, clib, cliba, cman) = (
+    let (copy, cbin, coc, cetc, cconf, cscript, cwrapper, clib, cliba, cman) = (
         c(""),
         c("/bin"),
         c("/bin/openconnect"),
         c("/etc"),
+        c("/etc/gnutls-config"),
         c("/etc/vpnc-script"),
         c("/etc/vpnc-wrapper"),
         c("/lib"),
@@ -401,6 +412,7 @@ fn assert_installed_tree(env: &Env) {
         (cbin.as_str(), 'd', 0o755),
         (coc.as_str(), 'f', 0o755),
         (cetc.as_str(), 'd', 0o755),
+        (cconf.as_str(), 'f', 0o644),
         (cscript.as_str(), 'f', 0o755),
         (cwrapper.as_str(), 'f', 0o755),
         (clib.as_str(), 'd', 0o755),
@@ -416,6 +428,7 @@ fn assert_installed_tree(env: &Env) {
     );
     for rel in [
         "bin/openconnect",
+        "etc/gnutls-config",
         "etc/vpnc-script",
         "etc/vpnc-wrapper",
         "lib/liba.1.dylib",
@@ -427,7 +440,7 @@ fn assert_installed_tree(env: &Env) {
         );
     }
     let manifest = fs::read_to_string(env.copy().join("manifest.sha256")).unwrap();
-    assert_eq!(manifest.lines().count(), 4, "{manifest}");
+    assert_eq!(manifest.lines().count(), 5, "{manifest}");
 }
 
 fn assert_plist(env: &Env, uid: &str) {
@@ -977,6 +990,7 @@ fn uninstall_removes_exactly_its_paths() {
         format!("Library/PrivilegedHelperTools/{ID}/openconnect/bin"),
         format!("Library/PrivilegedHelperTools/{ID}/openconnect/bin/openconnect"),
         format!("Library/PrivilegedHelperTools/{ID}/openconnect/etc"),
+        format!("Library/PrivilegedHelperTools/{ID}/openconnect/etc/gnutls-config"),
         format!("Library/PrivilegedHelperTools/{ID}/openconnect/etc/vpnc-script"),
         format!("Library/PrivilegedHelperTools/{ID}/openconnect/etc/vpnc-wrapper"),
         format!("Library/PrivilegedHelperTools/{ID}/openconnect/lib"),

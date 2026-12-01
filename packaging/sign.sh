@@ -10,7 +10,9 @@
 # Steps: classify every entry under the app (packaging/lib.sh walk_bundle: plain directories,
 # symlinks, Mach-O files, #! scripts and data files without an execute bit pass; a nested bundle,
 # an executable of unknown kind, a special file or an entry outside Contents is refused, exit 1,
-# before anything is signed); sign each Mach-O and script except the main executable with
+# before anything is signed); sign each Mach-O and script, and each data file under
+# Contents/Helpers/ (codesign refuses an unsigned file there; task 031.02), except the main
+# executable with
 # `--force --options runtime` (Contents/MacOS/helper with packaging/helper.entitlements,
 # Contents/Helpers/openconnect/bin/openconnect with packaging/openconnect.entitlements (task 031,
 # ADR 0015), the others with none); Contents/MacOS/helper with `--identifier <bundle id>.helper` and Contents/MacOS/ocui

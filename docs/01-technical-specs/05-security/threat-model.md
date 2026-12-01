@@ -47,7 +47,8 @@ SSO); openconnect ⇄ gateway (TLS/DTLS); Agent ⇄ Keychain; Agent ⇄ `profile
   `Contents/Helpers/openconnect` tree, which the user can write; it copies only world-readable,
   single-link regular files of a closed layout through `O_NOFOLLOW` fds and trusts their bytes
   (task 031 Known limit 14). The bundle step overwrites the copy's compiled-in p11-kit config and
-  module paths, gnutls' `/etc/gnutls/pkcs11.conf` and openconnect's default vpnc-script path
+  module paths, gnutls' `/etc/gnutls/pkcs11.conf`, `<brew>/etc/gnutls/cert.pem` and
+  `<brew>/etc/gnutls/config` (task 031.02) and openconnect's default vpnc-script path
   with `/System/ocui-none` (a path that cannot exist), and fails on every other run holding a
   `/` in any section of a bundled Mach-O (split at bytes outside 0x20-0x7e) unless it is a `keep`
   row of `packaging/bundled-paths.txt` or, as a whole, `/System/ocui-none` or a path under the
@@ -56,8 +57,10 @@ SSO); openconnect ⇄ gateway (TLS/DTLS); Agent ⇄ Keychain; Agent ⇄ `profile
   UTF-32 (`wchar_t`) text and bytes holding no `/` that continue a passing run past a non-printable byte (`/tmp\x01evil`) are
   not seen, task 031 Known limit 18); so the root openconnect loads no PKCS#11 module and maps images only from the copy,
   `/usr/lib/` and `/System/Library/` (shown by `DYLD_PRINT_LIBRARIES` with planted modules, task
-  031 T71). It still reads `<brew>/share/locale` (not in the C locale) and
-  `<brew>/etc/gnutls/{cert.pem,config}` (data, task 031 Known limits 8, 9, 15); its external
+  031 T71). It still reads `<brew>/share/locale` (not in the C locale; task 031 Known limit 15);
+  it trusts no CA (`--no-system-trust`, no `--cafile`: the Server fingerprint pin decides every
+  TLS session) and reads its gnutls priorities only from the copy's `etc/gnutls-config`
+  (`GNUTLS_SYSTEM_PRIORITY_FILE`; task 031.02, T14); its external
   browser is always `/usr/bin/false` (`--external-browser=`, task 031 Known limit 17).
 - SSO sign-in (task 020): openconnect's `127.0.0.1:29786` listener for the browser's redirect,
   open to every local process and user while a sign-in runs. Accepted risk below.

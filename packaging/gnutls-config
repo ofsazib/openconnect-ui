@@ -1,0 +1,5 @@
+# OpenConnect UI (task 031.02): the gnutls system priority file of the root-owned openconnect copy
+# (etc/gnutls-config). The Helper sets openconnect's GNUTLS_SYSTEM_PRIORITY_FILE to this file, so
+# gnutls reads its priorities from the root-owned copy and never from Homebrew's
+# etc/gnutls/config. It holds no section and no setting: gnutls' compiled-in defaults apply.
+# Every line of this file is empty or a comment (packaging/bundle-openconnect.sh checks it).

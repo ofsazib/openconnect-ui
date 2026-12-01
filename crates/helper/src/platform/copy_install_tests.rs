@@ -43,6 +43,7 @@ impl T {
             b"#!/bin/sh\necho 'OpenConnect version v9.21'\n",
             0o755,
         );
+        t.put("etc/gnutls-config", b"# priority file\n", 0o644);
         t.put("etc/vpnc-script", b"#!/bin/sh\nexit 0\n", 0o755);
         t.put("etc/vpnc-wrapper", b"#!/bin/sh\nexit 0\n", 0o755);
         t.put("lib/liba.1.dylib", b"liba bytes", 0o644);
@@ -125,13 +126,14 @@ fn hex(b: &[u8]) -> String {
 #[test]
 fn install_writes_exact_tree() {
     let t = T::new();
-    assert_eq!(t.install().unwrap(), 5);
+    assert_eq!(t.install().unwrap(), 6);
     assert_eq!(
         t.tree(),
         [
             "bin",
             "bin/openconnect",
             "etc",
+            "etc/gnutls-config",
             "etc/vpnc-script",
             "etc/vpnc-wrapper",
             "lib",
@@ -148,6 +150,7 @@ fn install_writes_exact_tree() {
         (t.copy().join("etc"), 0o755),
         (t.copy().join("lib"), 0o755),
         (t.copy().join("bin/openconnect"), 0o755),
+        (t.copy().join("etc/gnutls-config"), 0o644),
         (t.copy().join("etc/vpnc-script"), 0o755),
         (t.copy().join("etc/vpnc-wrapper"), 0o755),
         (t.copy().join("lib/liba.1.dylib"), 0o644),
@@ -164,6 +167,7 @@ fn install_writes_exact_tree() {
     let mut want = String::new();
     for rel in [
         "bin/openconnect",
+        "etc/gnutls-config",
         "etc/vpnc-script",
         "etc/vpnc-wrapper",
         "lib/liba.1.dylib",
@@ -226,6 +230,15 @@ fn install_refuses_hostile_sources() {
         ("etc missing vpnc-wrapper", |t| {
             fs::remove_file(t.src().join("etc/vpnc-wrapper")).unwrap();
         }),
+        // T8 (task 031.02): the priority file is required; no CA file is accepted beside it.
+        ("etc missing gnutls-config", |t| {
+            fs::remove_file(t.src().join("etc/gnutls-config")).unwrap();
+        }),
+        ("etc/cert.pem", |t| t.put("etc/cert.pem", b"x", 0o644)),
+        ("gnutls-config a symlink", |t| {
+            fs::remove_file(t.src().join("etc/gnutls-config")).unwrap();
+            symlink("/etc/hosts", t.src().join("etc/gnutls-config")).unwrap();
+        }),
         ("test-defined share/", |t| {
             fs::create_dir(t.src().join("share")).unwrap();
         }),
@@ -278,7 +291,7 @@ fn install_lib_count_boundary() {
         t.put(&format!("lib/l{i:03}.dylib"), b"x", 0o644);
     }
     assert_eq!(fs::read_dir(t.src().join("lib")).unwrap().count(), MAX_LIBS);
-    assert_eq!(t.install().unwrap(), MAX_LIBS + 3);
+    assert_eq!(t.install().unwrap(), MAX_LIBS + 4);
     t.put("lib/zzz.dylib", b"x", 0o644);
     assert!(matches!(t.install(), Err(InstallError::SourceLayout(_))));
 }

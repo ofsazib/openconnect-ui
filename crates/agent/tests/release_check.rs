@@ -1885,6 +1885,15 @@ fn check_release_item_15() {
             "check-release: 15 bundled openconnect: etc/vpnc-wrapper is missing",
         ),
         (
+            "etc/gnutls-config missing (T11, task 031.02)",
+            |app| {
+                fs::remove_file(app.join("Contents/Helpers/openconnect/etc/gnutls-config"))
+                    .unwrap();
+            },
+            |_| {},
+            "check-release: 15 bundled openconnect: etc/gnutls-config is missing",
+        ),
+        (
             "tree missing",
             |app| fs::remove_dir_all(app.join("Contents/Helpers/openconnect")).unwrap(),
             |_| {},

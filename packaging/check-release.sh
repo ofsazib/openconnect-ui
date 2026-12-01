@@ -15,7 +15,8 @@
 #   6  packaging/check-bundle.sh on the app (Info.plist, archs, minos, codesign --verify)
 #   7  CFBundleVersion is <build>
 #   8  `codesign --verify --strict --deep` of the app
-#   9  packaging/lib.sh walk_bundle refuses nothing, and each Mach-O and #! script verifies alone,
+#   9  packaging/lib.sh walk_bundle refuses nothing, and each Mach-O, #! script and data file under
+#      Contents/Helpers/ (task 031.02) verifies alone,
 #      carries the hardened runtime flag (0x10000) and, in a release, is not ad-hoc and has a
 #      Developer ID Application authority and a timestamp
 #   10 release: `spctl --assess --type execute` accepts the app
@@ -26,7 +27,8 @@
 #   14 Helper team id: `Contents/MacOS/helper --version` is exactly `helper <version> (team-id <T>)`;
 #      release: `T` is 10 of A-Z0-9 and equals the app's TeamIdentifier; adhoc: `T` is `none`
 #   15 bundled openconnect (task 031, packaging/lib.sh check_bundled_openconnect):
-#      Contents/Helpers/openconnect has bin/openconnect, etc/vpnc-script, etc/vpnc-wrapper; its load
+#      Contents/Helpers/openconnect has bin/openconnect, etc/vpnc-script, etc/vpnc-wrapper,
+#      etc/gnutls-config (task 031.02); its load
 #      graph stays inside it; its loader / exec imports are in packaging/bundled-imports.txt;
 #      every run holding a `/` in any section of a bundled Mach-O (split at bytes outside
 #      0x20-0x7e) is a `keep` row of packaging/bundled-paths.txt or, as a whole, /System/ocui-none

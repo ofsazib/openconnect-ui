@@ -7,16 +7,16 @@
 //! descriptors: the source root and `bin/`, `etc/`, `lib/` open with
 //! `O_DIRECTORY | O_NOFOLLOW`, each file with `O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC`,
 //! and `fstat` on that descriptor decides. Passes only (closed list): the source root holds
-//! exactly `bin`, `etc`, `lib`; `bin/` exactly `openconnect`; `etc/` exactly `vpnc-script` and
-//! `vpnc-wrapper`; `lib/` 0 to 253 names of the manifest's `LibName` grammar; each file regular,
+//! exactly `bin`, `etc`, `lib`; `bin/` exactly `openconnect`; `etc/` exactly `gnutls-config`
+//! (task 031.02), `vpnc-script` and `vpnc-wrapper`; `lib/` 0 to 253 names of the manifest's `LibName` grammar; each file regular,
 //! one link, readable by everyone (`mode & 0o444 == 0o444`: only bytes any user could read are
 //! copied), at most 64 MiB. Anything else → exit 1 with the destination unchanged.
 //!
 //! The bytes are read from those descriptors into new files (`O_CREAT | O_EXCL | O_NOFOLLOW`,
 //! 0600) in a fresh stage directory `<bundle id>/openconnect.new` (0700), hashed while written;
 //! no extended attribute, file flag or ACL is carried (new files; inherited ACL entries cleared).
-//! Owner (root:wheel, or the test owner) and modes (0755 `bin/` and `etc/` files and every
-//! directory, 0644 `lib/` files and the manifest) are set last; the stage must then pass the
+//! Owner (root:wheel, or the test owner) and modes (0755 `bin/openconnect`, the two `etc/`
+//! scripts and every directory, 0644 `etc/gnutls-config`, `lib/` files and the manifest) are set last; the stage must then pass the
 //! Helper's own copy check before it replaces the copy.
 //!
 //! Destination states (closed list, read with `fstatat(AT_SYMLINK_NOFOLLOW)` before any write):
@@ -167,12 +167,13 @@ fn read_source(src: &Path) -> Result<Source, InstallError> {
     }
     if list(&etc)?
         != [
+            OsString::from("gnutls-config"),
             OsString::from("vpnc-script"),
             OsString::from("vpnc-wrapper"),
         ]
     {
         return Err(InstallError::SourceLayout(
-            "etc holds exactly vpnc-script, vpnc-wrapper".into(),
+            "etc holds exactly gnutls-config, vpnc-script, vpnc-wrapper".into(),
         ));
     }
     let lib_names = list(&lib)?;
@@ -183,6 +184,7 @@ fn read_source(src: &Path) -> Result<Source, InstallError> {
     }
     let mut paths = vec![
         (CopyPath::Openconnect, &bin),
+        (CopyPath::GnutlsConfig, &etc),
         (CopyPath::VpncScript, &etc),
         (CopyPath::VpncWrapper, &etc),
     ];

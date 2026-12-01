@@ -2,11 +2,11 @@
 
 OpenConnect UI ships its own copy of [OpenConnect](https://www.infradead.org/openconnect/) and the
 libraries it loads, in `Contents/Helpers/openconnect/` (`bin/openconnect`, `lib/*.dylib`,
-`etc/vpnc-script`, `etc/vpnc-wrapper`). They are taken from Homebrew's builds on the build
+`etc/vpnc-script`, `etc/vpnc-wrapper`, `etc/gnutls-config`). They are taken from Homebrew's builds on the build
 machine with three changes: each library's install name and load commands are rewritten to
 `@loader_path/…` (with `install_name_tool`); the compiled-in paths marked `patch` in
 `packaging/bundled-paths.txt` (p11-kit's configuration and module paths, gnutls' `pkcs11.conf`,
-openconnect's default vpnc-script) are overwritten in place with `/System/ocui-none`, a path that
+CA file and priority file, openconnect's default vpnc-script) are overwritten in place with `/System/ocui-none`, a path that
 does not exist, which has the effect of building with those paths set to it; and each file is
 re-signed. The table below lists every bundled file, its component, version and licence, and
 where its source code is.
