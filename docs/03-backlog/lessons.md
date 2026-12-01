@@ -12,3 +12,4 @@ keeping both sides' lines (`.gitattributes`), so parallel tasks don't conflict o
 | ------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------- | ------- |
 | Run `make lint` on the final tree after the last test edit; clippy flags `Instant - Duration` in tests too (use `checked_sub` or add to an earlier instant). | lint-claimed-green     | 043.01  |
 | Clamp a window placed on screen against the visible frame on all four edges (menu bar, Dock on any side), not only the top; table-test each Dock edge.       | window-placement-clamp | 043.01  |
+| macOS 26 files a menu-bar item under the launching process; test menu-bar UI with a Finder launch, never from an agent or IDE shell.                         | menubar-launch-attribution | 043.02.01 |
