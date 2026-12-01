@@ -1,8 +1,9 @@
 # Task 034: a `v<X.Y.Z>` tag on main builds one ad-hoc signed app per architecture, publishes a
 # GitHub release and updates the cask in ofsazib/homebrew-tap. The procedure: docs/release.md.
 # scripts/release/workflow-lint.mjs (run by `verify` and by the repo's tests) holds this file to
-# a closed structure: the trigger, every job's needs / permissions / if, which job sees which
-# token, pinned actions, and no `${{ }}` inside a `run:` (values reach scripts through `env:`).
+# a closed structure: the trigger, every job's needs / permissions / if, pinned actions, no `${{ }}`
+# inside a `run:` (values reach scripts through `env:`), and a parsed, closed expression grammar
+# under which `secrets.TAP_TOKEN` and `github.token` are named only at the lint's TOKEN_SITES.
 name: release
 "on":
   push:

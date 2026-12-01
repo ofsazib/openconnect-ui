@@ -65,12 +65,12 @@ const REFUSED = [
   ['an unquoted on (parses as true)', replaceOnce('"on":\n', 'on:\n'), 'release.yml: true: unknown top-level key'],
   ['a YAML anchor and alias', replaceOnce('permissions: {}\n', 'x-perm: &p {}\npermissions: *p\n'), 'release.yml: (top): does not parse'],
   // AC 6 / §8b: the token.
-  ['TAP_TOKEN in build env', replaceOnce('      RELEASE_ARCH: ${{ matrix.arch }}\n', '      RELEASE_ARCH: ${{ matrix.arch }}\n      T: ${{ secrets.TAP_TOKEN }}\n'), 'release.yml: jobs.build.env.T: a string naming a token'],
-  ["secrets['TAP_TOKEN'] in cask", replaceOnce('      VERSION: ${{ needs.verify.outputs.version }}\n    outputs:\n      bundle-id', "      VERSION: ${{ needs.verify.outputs.version }}\n      T: ${{ secrets['TAP_TOKEN'] }}\n    outputs:\n      bundle-id"), 'release.yml: jobs.cask.env.T: a string naming a token'],
-  ['toJSON(secrets) in scan', replaceOnce('      GH_REPO: ${{ github.repository }}\n    steps:\n      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0\n        with:\n          persist-credentials: false\n      - name: fetch', '      GH_REPO: ${{ github.repository }}\n      ALL: ${{ toJSON(secrets) }}\n    steps:\n      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0\n        with:\n          persist-credentials: false\n      - name: fetch'), 'release.yml: jobs.scan.env.ALL: a string naming a token'],
-  ['TAP_TOKEN in tap job-level env (wrong path)', replaceOnce('      REF: ${{ github.ref }}\n      VERSION', '      REF: ${{ github.ref }}\n      TAP_TOKEN: ${{ secrets.TAP_TOKEN }}\n      VERSION'), 'release.yml: jobs.tap.env.TAP_TOKEN: a string naming a token'],
-  ['TAP_TOKEN on the checkout of this repo', replaceOnce('          fetch-depth: 0\n          persist-credentials: false\n      - name: never move', '          fetch-depth: 0\n          persist-credentials: false\n          token: ${{ secrets.TAP_TOKEN }}\n      - name: never move'), 'release.yml: jobs.tap.steps[0].with.token: a string naming a token'],
-  ['github.token in build', replaceOnce('      BUILD_NUMBER: ${{ github.run_number }}\n', '      BUILD_NUMBER: ${{ github.run_number }}\n      GH_TOKEN: ${{ github.token }}\n'), 'release.yml: jobs.build.env.GH_TOKEN: a string naming a token'],
+  ['TAP_TOKEN in build env', replaceOnce('      RELEASE_ARCH: ${{ matrix.arch }}\n', '      RELEASE_ARCH: ${{ matrix.arch }}\n      T: ${{ secrets.TAP_TOKEN }}\n'), 'release.yml: jobs.build.env.T: expression refused'],
+  ["secrets['TAP_TOKEN'] in cask", replaceOnce('      VERSION: ${{ needs.verify.outputs.version }}\n    outputs:\n      bundle-id', "      VERSION: ${{ needs.verify.outputs.version }}\n      T: ${{ secrets['TAP_TOKEN'] }}\n    outputs:\n      bundle-id"), 'release.yml: jobs.cask.env.T: expression refused'],
+  ['toJSON(secrets) in scan', replaceOnce('      GH_REPO: ${{ github.repository }}\n    steps:\n      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0\n        with:\n          persist-credentials: false\n      - name: fetch', '      GH_REPO: ${{ github.repository }}\n      ALL: ${{ toJSON(secrets) }}\n    steps:\n      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0\n        with:\n          persist-credentials: false\n      - name: fetch'), 'release.yml: jobs.scan.env.ALL: expression refused'],
+  ['TAP_TOKEN in tap job-level env (wrong path)', replaceOnce('      REF: ${{ github.ref }}\n      VERSION', '      REF: ${{ github.ref }}\n      TAP_TOKEN: ${{ secrets.TAP_TOKEN }}\n      VERSION'), 'release.yml: jobs.tap.env.TAP_TOKEN: expression refused'],
+  ['TAP_TOKEN on the checkout of this repo', replaceOnce('          fetch-depth: 0\n          persist-credentials: false\n      - name: never move', '          fetch-depth: 0\n          persist-credentials: false\n          token: ${{ secrets.TAP_TOKEN }}\n      - name: never move'), 'release.yml: jobs.tap.steps[0].with.token: expression refused'],
+  ['github.token in build', replaceOnce('      BUILD_NUMBER: ${{ github.run_number }}\n', '      BUILD_NUMBER: ${{ github.run_number }}\n      GH_TOKEN: ${{ github.token }}\n'), 'release.yml: jobs.build.env.GH_TOKEN: expression refused'],
   ['secrets: inherit (job key)', replaceOnce('  verify:\n    if:', '  verify:\n    secrets: inherit\n    if:'), 'release.yml: jobs.verify.secrets: unknown job key'],
   ['a job-level uses (reusable workflow)', replaceOnce('  verify:\n    if:', '  verify:\n    uses: ofsazib/x/.github/workflows/y.yml@main\n    if:'), 'release.yml: jobs.verify.uses: unknown job key'],
   ['permissions: write-all', replaceOnce('permissions: {}\n', 'permissions: write-all\n'), 'release.yml: permissions: top-level permissions must be {}'],
@@ -105,7 +105,7 @@ for (const [name, edit, errPart] of REFUSED) {
 
 // Other workflow files.
 const OTHER = [
-  ['secrets in check.yml', (d) => writeFileSync(join(d, 'check.yml'), readFileSync(join(WORKFLOWS, 'check.yml'), 'utf8').replace('run: make check', 'run: make check\n        env:\n          T: ${{ secrets.TAP_TOKEN }}')), 'check.yml: jobs.app.steps[2].env.T: a string naming a token'],
+  ['secrets in check.yml', (d) => writeFileSync(join(d, 'check.yml'), readFileSync(join(WORKFLOWS, 'check.yml'), 'utf8').replace('run: make check', 'run: make check\n        env:\n          T: ${{ secrets.TAP_TOKEN }}')), 'check.yml: jobs.app.steps[2].env.T: expression refused'],
   ['a write permission in check.yml', (d) => writeFileSync(join(d, 'check.yml'), readFileSync(join(WORKFLOWS, 'check.yml'), 'utf8').replace('  contents: read', '  contents: write')), "check.yml: permissions.contents: permission 'write'"],
   ['check.yml without top-level permissions', (d) => writeFileSync(join(d, 'check.yml'), readFileSync(join(WORKFLOWS, 'check.yml'), 'utf8').replace('permissions:\n  contents: read\n', '')), 'check.yml: permissions: a top-level permissions mapping is required'],
   ['pull_request_target in check.yml', (d) => writeFileSync(join(d, 'check.yml'), readFileSync(join(WORKFLOWS, 'check.yml'), 'utf8').replace('  workflow_dispatch:\n', '  workflow_dispatch:\n  pull_request_target:\n')), 'check.yml: on.pull_request_target: trigger not allowed'],
@@ -130,7 +130,7 @@ test('evil.yaml also names its token string', () => {
     writeFileSync(join(d, 'evil.yaml'), '"on":\n  push:\npermissions:\n  contents: read\njobs:\n  x:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo\n        env:\n          T: ${{ secrets.TAP_TOKEN }}\n'),
   );
   assert.equal(r.code, 1);
-  assert.ok(r.err.includes('evil.yaml: jobs.x.steps[0].env.T: a string naming a token'), r.err);
+  assert.ok(r.err.includes('evil.yaml: jobs.x.steps[0].env.T: expression refused'), r.err);
 });
 
 test('usage: no argument → exit 2', () => {
@@ -140,3 +140,139 @@ test('usage: no argument → exit 2', () => {
 test('CHECKOUT pin used by the real workflow is the one the edits anchor on', () => {
   assert.ok(RELEASE.includes(CHECKOUT));
 });
+
+// Fix round 2 (review r1 F2, plan G2): expressions are parsed, never matched as text. Each shape is
+// inserted as a YAML double-quoted value (JSON.stringify) at a non-site path of release.yml (a
+// `build` job env, a `tap` step env, a `build` matrix row) and of check.yml (a step env).
+const CHECK = readFileSync(join(WORKFLOWS, 'check.yml'), 'utf8');
+const SITES = {
+  'release.yml build env': [
+    (v) => replaceOnce('      BUILD_NUMBER: ${{ github.run_number }}\n', `      BUILD_NUMBER: \${{ github.run_number }}\n      T: ${JSON.stringify(v)}\n`),
+    'release.yml: jobs.build.env.T: expression refused',
+  ],
+  'release.yml tap step env': [
+    (v) => replaceOnce('      - name: commit and push the cask\n', `      - name: commit and push the cask\n        env:\n          T: ${JSON.stringify(v)}\n`),
+    'release.yml: jobs.tap.steps[4].env.T: expression refused',
+  ],
+  'release.yml build matrix row': [
+    (v) => replaceOnce('          - arch: arm64\n            runner: macos-14\n', `          - arch: arm64\n            runner: macos-14\n            t: ${JSON.stringify(v)}\n`),
+    'release.yml: jobs.build.strategy.matrix.include[0].t: expression refused',
+  ],
+  'check.yml step env': [
+    (v) => (d) => {
+      assert.equal(CHECK.split('run: make check').length - 1, 1);
+      writeFileSync(join(d, 'check.yml'), CHECK.replace('run: make check', `run: make check\n        env:\n          T: ${JSON.stringify(v)}`));
+    },
+    'check.yml: jobs.app.steps[2].env.T: expression refused',
+  ],
+};
+
+// [shape, reason fragment]: refused at every site above.
+const REFUSED_EXPRESSIONS = [
+  ['${{ github.token }}', 'github.token is not allowed here'],
+  ['${{ github.TOKEN }}', 'github.TOKEN is not allowed here'],
+  ['${{github.token}}', 'github.token is not allowed here'],
+  ['${{ GitHub.Token }}', 'github.Token is not allowed here'],
+  ['${{ github . token }}', 'github.token is not allowed here'],
+  ['${{ (github).token }}', 'github must be read as github.<field>'],
+  ["${{ github['token'] }}", "'[' is not part of the allowed grammar"],
+  ['${{ github["token"] }}', "'[' is not part of the allowed grammar"],
+  ["${{ github[format('{0}{1}', 'tok', 'en')] }}", "'[' is not part of the allowed grammar"],
+  ['${{ github }}', 'github must be read as github.<field>'],
+  ['${{ toJSON(github) }}', 'function toJSON() is not allowed'],
+  ['${{ ToJson(github) }}', 'function ToJson() is not allowed'],
+  ['${{ fromJSON(toJSON(github)).token }}', 'function fromJSON() is not allowed'],
+  ["${{ format('{0}', github.token) }}", 'github.token is not allowed here'],
+  ['${{ github.event }}', 'github.event is not allowed here'],
+  ['${{ github.* }}', "'*' is not part of the allowed grammar"],
+  ['${{ secrets.TAP_TOKEN }}', 'context secrets is not allowed'],
+  ['${{ SeCrEtS.TAP_TOKEN }}', 'context SeCrEtS is not allowed'],
+  ["${{ secrets['TAP_TOKEN'] }}", "'[' is not part of the allowed grammar"],
+  ['${{ github .token }}', 'github.token is not allowed here'],
+  ['${{ github.token.x }}', 'github.token is not allowed here'],
+  ['${{ toJSON(secrets) }}', 'function toJSON() is not allowed'],
+  ['${{ env.GH_TOKEN }}', 'context env is not allowed'],
+  ['ref ${{ github.ref }} then ${{ github.token }}', 'github.token is not allowed here'],
+  ["${{ '}}' }}${{ github.token }}", 'github.token is not allowed here'],
+  ['${{ github.token', 'an unterminated ${{'],
+  ["${{ 'x }}", 'an unterminated ${{'],
+  // Default branches, each with a construct defined here.
+  ['${{ ocuiTestContext.x }}', 'context ocuiTestContext is not allowed'],
+  ['${{ ocuiTestFn(1) }}', 'function ocuiTestFn() is not allowed'],
+  ['${{ github.ocui_test_field }}', 'github.ocui_test_field is not allowed here'],
+  ['${{ 1 ~ 2 }}', "'~' is not part of the allowed grammar"],
+];
+for (const [site, [edit, line]] of Object.entries(SITES)) {
+  for (const [shape, reason] of REFUSED_EXPRESSIONS) {
+    test(`refused (${site}): ${shape}`, () => {
+      const r = lintCopy(edit(shape));
+      assert.equal(r.code, 1, r.err);
+      assert.ok(r.err.includes(`${line}: ${reason}`), r.err);
+      assert.equal(r.out, '');
+    });
+  }
+}
+
+// Allowed shapes (the other side of each rule): pass at every site.
+const ALLOWED_EXPRESSIONS = [
+  '${{ github.ref }}',
+  '${{ GITHUB.REF_NAME }}',
+  '${{ github.run_id }}-${{ github.sha }}',
+  "${{ format('{0}-{1}', github.repository, matrix.arch) }}",
+  "${{ contains(github.ref, 'refs/tags/') && !cancelled() }}",
+  "${{ 'github.token' }}",
+  "${{ 'it''s }}' }}",
+  'text naming github.token and secrets outside any expression',
+  '${{ needs.verify.outputs.version }}',
+  '${{ 1 == 0x1 }}',
+];
+for (const [site, [edit]] of Object.entries(SITES)) {
+  for (const shape of ALLOWED_EXPRESSIONS) {
+    test(`allowed (${site}): ${shape}`, () => {
+      const r = lintCopy(edit(shape));
+      assert.equal(r.code, 0, r.err);
+    });
+  }
+}
+
+// `if` values are whole expressions (no `${{ }}` needed) and are parsed the same way.
+const withCheckStepIf = (cond) => (d) =>
+  writeFileSync(join(d, 'check.yml'), CHECK.replace('        run: make check\n', `        run: make check\n        if: ${JSON.stringify(cond)}\n`));
+test('refused: a bare if reading the token in check.yml', () => {
+  const r = lintCopy(withCheckStepIf("contains(github.token, 'a')"));
+  assert.equal(r.code, 1);
+  assert.ok(r.err.includes('check.yml: jobs.app.steps[2].if: expression refused: github.token is not allowed here'), r.err);
+});
+test('refused: a bare if dumping github in check.yml', () => {
+  const r = lintCopy(withCheckStepIf("toJSON(github) != ''"));
+  assert.equal(r.code, 1);
+  assert.ok(r.err.includes('check.yml: jobs.app.steps[2].if: expression refused: function toJSON() is not allowed'), r.err);
+});
+test('allowed: a bare if on github.ref in check.yml', () => {
+  assert.equal(lintCopy(withCheckStepIf("github.ref == 'refs/heads/main'")).code, 0);
+});
+
+// Token sites stay exact: another value at the site's own path is parsed and refused.
+test('refused: github.TOKEN at the publish GH_TOKEN site', () => {
+  const r = lintCopy((d) => {
+    const from = '      GH_TOKEN: ${{ github.token }}\n      GH_REPO: ${{ github.repository }}\n      VERSION';
+    assert.equal(RELEASE.split(from).length - 1, 1);
+    writeFileSync(join(d, 'release.yml'), RELEASE.replace(from, from.replace('github.token', 'github.TOKEN')));
+  });
+  assert.equal(r.code, 1);
+  assert.ok(r.err.includes('release.yml: jobs.publish.env.GH_TOKEN: expression refused: github.TOKEN is not allowed here'), r.err);
+});
+
+// Keys: an expression in a key, or a `secrets` key (a reusable workflow's `secrets: inherit`).
+const KEYS = [
+  ['an expression key in check.yml', (d) => writeFileSync(join(d, 'check.yml'), CHECK.replace('run: make check', 'run: make check\n        env:\n          ${{ github.token }}: x')), 'check.yml: jobs.app.steps[2].env["${{ github.token }}"]: a key holding an expression or named secrets'],
+  ['secrets: inherit in check.yml', (d) => writeFileSync(join(d, 'check.yml'), CHECK.replace('  app:\n', '  app:\n    secrets: inherit\n')), 'check.yml: jobs.app.secrets: a key holding an expression or named secrets'],
+  ['SECRETS key in check.yml', (d) => writeFileSync(join(d, 'check.yml'), CHECK.replace('  app:\n', '  app:\n    SECRETS: inherit\n')), 'check.yml: jobs.app.SECRETS: a key holding an expression or named secrets'],
+];
+for (const [name, edit, errPart] of KEYS) {
+  test(`refused: ${name}`, () => {
+    const r = lintCopy(edit);
+    assert.equal(r.code, 1);
+    assert.ok(r.err.includes(errPart), r.err);
+  });
+}

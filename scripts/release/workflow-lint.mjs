@@ -12,11 +12,20 @@
 // permissions = {}; the concurrency group; exactly the jobs of JOBS with their needs, permissions,
 // `if` and concurrency; job keys in JOB_KEYS and step keys in STEP_KEYS (so no
 // `continue-on-error`, no step `if`, no job-level `uses` / `secrets`); every `uses` an action of
-// ACTIONS pinned to a 40-hex commit; no `run` holding `${{`. A string or key holding `secrets` or
-// `github.token` (any case) passes only as one of TOKEN_SITES. Every other workflow file: no such
-// string or key; a top-level `permissions` mapping; every value under any `permissions` key `read`
-// or `none`; triggers only from OTHER_TRIGGERS (so no pull_request_target, workflow_run,
-// schedule…).
+// ACTIONS pinned to a 40-hex commit; no `run` holding `${{`.
+// Expressions (every file; plan G2, fix round 2): a string that is exactly one of TOKEN_SITES'
+// values at its path (release.yml only) passes unparsed. Every other `${{ … }}` in a string, and
+// the whole string of any `if` key, is tokenized and checked by checkExpression, whose grammar is a
+// closed list: string, number and true / false / null literals, the operators of OPERATORS, a name
+// followed by `(` from FUNCTIONS, any other leading name from CONTEXTS, a `.<name>` after it; after
+// `github` exactly `.<field>` with the field from GITHUB_FIELDS (`token` is not one). Anything
+// else is refused: index syntax (`[`), `*`, an unknown character, an unterminated `${{` or string,
+// an unknown function (toJSON included) or context (secrets, env, vars… included), a bare `github`.
+// Names compare case-insensitively, as GitHub's do. A key holding `${{` or named `secrets` (any
+// case) is refused. Limits: text outside `${{ }}` in a non-`if` string is not an expression and
+// is not checked; property names after `matrix`, `needs` and `steps` are not checked. Every other workflow file: those rules with no TOKEN_SITES; a top-level
+// `permissions` mapping; every value under any `permissions` key `read` or `none`; triggers only
+// from OTHER_TRIGGERS (so no pull_request_target, workflow_run, schedule…).
 // Prints `workflow-lint: <n> files ok`; else one `workflow-lint: <file>: <path>: <what>` line per
 // problem. Exit: 0 ok; 1 any problem (an unparsable file included); 2 usage.
 import { execFileSync } from 'node:child_process';
@@ -52,7 +61,12 @@ const JOBS = {
 const JOB_KEYS = ['name', 'runs-on', 'needs', 'permissions', 'timeout-minutes', 'strategy', 'outputs', 'steps', 'concurrency', 'if', 'env'];
 const STEP_KEYS = ['name', 'id', 'uses', 'with', 'run', 'env', 'shell', 'working-directory'];
 const ACTIONS = ['actions/checkout', 'actions/upload-artifact', 'actions/download-artifact'];
-const TOKEN_WORD = /secrets|github\.token/i;
+/** Expression grammar (checkExpression): the closed lists. Names are compared lower-cased. */
+const CONTEXTS = ['github', 'matrix', 'needs', 'steps'];
+const GITHUB_FIELDS = ['ref', 'ref_name', 'repository', 'run_number', 'run_id', 'sha'];
+const FUNCTIONS = ['always', 'success', 'failure', 'cancelled', 'contains', 'startswith', 'endswith', 'format', 'join', 'hashfiles'];
+const LITERALS = ['true', 'false', 'null'];
+const OPERATORS = ['==', '!=', '<=', '>=', '&&', '||', '<', '>', '!', '.', '(', ')', ','];
 const OTHER_TRIGGERS = ['workflow_dispatch', 'pull_request', 'push'];
 
 /** Where a token may appear in release.yml: [path pattern, exact value, extra check of the step]. */
@@ -92,14 +106,105 @@ function stepAt(doc, path) {
   return m ? doc.jobs?.[m[1]]?.steps?.[Number(m[2])] : undefined;
 }
 
-function checkTokens(file, doc, release) {
+/** Tokens of one expression: {t: 'str' | 'num' | 'name' | 'op', v}; throws on anything else. */
+function tokenize(src) {
+  const out = [];
+  let i = 0;
+  while (i < src.length) {
+    const c = src[i];
+    if (c === ' ' || c === '\t' || c === '\n' || c === '\r') {
+      i++;
+      continue;
+    }
+    if (c === "'") {
+      let j = i + 1;
+      for (;;) {
+        if (j >= src.length) throw new Error('an unterminated string');
+        if (src[j] === "'" && src[j + 1] === "'") j += 2;
+        else if (src[j] === "'") break;
+        else j++;
+      }
+      out.push({ t: 'str', v: src.slice(i, j + 1) });
+      i = j + 1;
+      continue;
+    }
+    const rest = src.slice(i);
+    const num = /^(0x[0-9a-fA-F]+|[0-9]+(\.[0-9]+)?([eE][+-]?[0-9]+)?)/.exec(rest);
+    if (num) {
+      out.push({ t: 'num', v: num[0] });
+      i += num[0].length;
+      continue;
+    }
+    const name = /^[A-Za-z_][A-Za-z0-9_-]*/.exec(rest);
+    if (name) {
+      out.push({ t: 'name', v: name[0] });
+      i += name[0].length;
+      continue;
+    }
+    const op = OPERATORS.find((o) => rest.startsWith(o));
+    if (op === undefined) throw new Error(`'${c}' is not part of the allowed grammar`);
+    out.push({ t: 'op', v: op });
+    i += op.length;
+  }
+  return out;
+}
+
+/** Throws (with the reason) unless every name of the expression `src` is allowed. */
+function checkExpression(src) {
+  const toks = tokenize(src);
+  toks.forEach((tok, i) => {
+    if (tok.t !== 'name') return;
+    if (toks[i - 1]?.t === 'op' && toks[i - 1].v === '.') return; // a property name, checked by its owner
+    const name = tok.v.toLowerCase();
+    const next = toks[i + 1];
+    if (next?.t === 'op' && next.v === '(') {
+      if (!FUNCTIONS.includes(name)) throw new Error(`function ${tok.v}() is not allowed`);
+      return;
+    }
+    if (LITERALS.includes(name)) return;
+    if (!CONTEXTS.includes(name)) throw new Error(`context ${tok.v} is not allowed`);
+    if (name !== 'github') return;
+    const field = toks[i + 2];
+    if (!(next?.t === 'op' && next.v === '.' && field?.t === 'name')) throw new Error('github must be read as github.<field>');
+    if (!GITHUB_FIELDS.includes(field.v.toLowerCase())) throw new Error(`github.${field.v} is not allowed here`);
+  });
+}
+
+/** The `${{ … }}` bodies of a string, in order; throws on an unterminated one. */
+function expressionsOf(s) {
+  const out = [];
+  let i = s.indexOf('${{');
+  while (i !== -1) {
+    let j = i + 3;
+    let inStr = false;
+    for (;;) {
+      if (j >= s.length) throw new Error('an unterminated ${{');
+      if (s[j] === "'") inStr = !inStr;
+      else if (!inStr && s[j] === '}' && s[j + 1] === '}') break;
+      j++;
+    }
+    out.push(s.slice(i + 3, j));
+    i = s.indexOf('${{', j + 2);
+  }
+  return out;
+}
+
+function checkExpressions(file, doc, release) {
   walk(doc, '', (path, v, isKey) => {
-    if (!TOKEN_WORD.test(v)) return;
-    if (release && !isKey) {
+    if (isKey) {
+      if (v.includes('${{') || v.toLowerCase() === 'secrets') say(file, path, 'a key holding an expression or named secrets is not allowed');
+      return;
+    }
+    if (release) {
       const site = TOKEN_SITES.find((s) => s.path.test(path) && s.value === v);
       if (site && (!site.step || site.step(stepAt(doc, path)))) return;
     }
-    say(file, path, `a ${isKey ? 'key' : 'string'} naming a token is not allowed here`);
+    try {
+      const bodies = /(^|\.)if$/.test(path) && !v.includes('${{') ? [v] : expressionsOf(v);
+      for (const b of bodies) checkExpression(b);
+    } catch (e) {
+      say(file, path, `expression refused: ${e.message}`);
+    }
   });
 }
 
@@ -145,12 +250,12 @@ function checkRelease(file, doc) {
       if (typeof step.run === 'string' && step.run.includes('${{')) say(file, `${sp}.run`, 'an expression inside run (pass it through env)');
     });
   }
-  checkTokens(file, doc, true);
+  checkExpressions(file, doc, true);
 }
 
 function checkOther(file, doc) {
   if (!isMap(doc)) return say(file, '', 'not a mapping');
-  checkTokens(file, doc, false);
+  checkExpressions(file, doc, false);
   if (!isMap(doc.permissions)) say(file, 'permissions', 'a top-level permissions mapping is required');
   walk(doc, '', (path, v, isKey) => {
     if (!isKey && /(^|\.)permissions(\.|$|\[)/.test(path) && !['read', 'none'].includes(v)) {
