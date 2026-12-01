@@ -2840,7 +2840,7 @@ fn real_homebrew_lock() -> nix::fcntl::Flock<fs::File> {
         .create(true)
         .truncate(false)
         .write(true)
-        .open(std::env::temp_dir().join("ocui-real-homebrew-tests.lock"))
+        .open(Path::new(env!("CARGO_TARGET_TMPDIR")).join("ocui-real-homebrew-tests.lock"))
         .unwrap();
     nix::fcntl::Flock::lock(f, nix::fcntl::FlockArg::LockExclusive)
         .map_err(|(_, e)| e)
