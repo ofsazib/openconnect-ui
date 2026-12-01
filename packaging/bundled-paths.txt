@@ -14,10 +14,11 @@
 # probes R2-R4, R8; Fix Round 3 P5; Fix Round 4 P6, P7). A row whose reason is `P6 <sections>` is
 # a run of those sections that meets the P6 claim, which T84 checks on the build Mac
 # (crates/helper/tests/openconnect_bundle.rs, bundled_paths_rows_are_justified): no printf
-# conversion, no `$NAME/`, `${...}/` or `$(...)/`, no `~/`, and for each `/` neither the component
-# after it nor the [A-Za-z0-9._+-] word before it is an entry of / (the Helper runs openconnect with
-# cwd /, and only root can add an entry to / on the sealed system volume). P7 rows are the runs P6
-# cannot clear, each with its reason.
+# conversion, no `$NAME/`, `${...}/` or `$(...)/`, no `~/`, and every non-empty suffix of the run,
+# read from / (absolute, or relative to the Helper's cwd /) with `.` skipped and `..` going up but
+# never above /, has each component it reaches directly under / either absent (lstat: not found or
+# name too long) or none at all; any other lstat answer fails (only root can add an entry to / on
+# the sealed system volume). P7 rows are the runs P6 cannot clear, each with its reason.
 openconnect	patch	<brew>/etc/vpnc/vpnc-script	default --script (a program); args::build always passes --script=paths::VPNC_WRAPPER
 openconnect	keep	/dev/null	device
 openconnect	keep	<brew>/Cellar/openconnect/<v>/share/locale	message catalogues (data), read only with a locale set; the Helper sets LC_ALL=C or none (Known limit 15)
