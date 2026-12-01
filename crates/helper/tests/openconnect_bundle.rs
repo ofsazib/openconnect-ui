@@ -2511,6 +2511,7 @@ fn assert_only_copy_images(out: &str, copy: &str, name: &str) {
 #[test]
 #[ignore = "needs Homebrew openconnect; run with --run-ignored"]
 fn real_homebrew_openconnect_loads_only_the_copy() {
+    let _lock = real_homebrew_lock();
     // (protocol, a line its probe run prints): array asks its login form (an auth group) before
     // any TLS, so its run ends at that form; every other protocol reaches the server's TLS.
     const PROTOCOLS: [(&str, &str); 7] = [
@@ -2831,6 +2832,21 @@ fn install_cli_exit_codes() {
     }
 }
 
+/// Serialises the two real-Homebrew tests (T71, T14, task 031.02) across processes: T71 plants
+/// PKCS#11 modules under `<brew>` and fails when any Homebrew openconnect loads them, which T14's
+/// control runs do; held until the returned lock drops.
+fn real_homebrew_lock() -> nix::fcntl::Flock<fs::File> {
+    let f = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(std::env::temp_dir().join("ocui-real-homebrew-tests.lock"))
+        .unwrap();
+    nix::fcntl::Flock::lock(f, nix::fcntl::FlockArg::LockExclusive)
+        .map_err(|(_, e)| e)
+        .unwrap()
+}
+
 /// One entry of `<brew>/etc/gnutls` T14 moved aside (task 031.02): on drop, whatever the test
 /// left at `at` is removed and the original is renamed back. A SIGKILL of the test leaves the
 /// original at `<at>.ocui03102-<pid>`; `mv` it back by hand.
@@ -2898,6 +2914,7 @@ const WEAK_CONFIG: &str = "[overrides]\ndisabled-version = tls1.2\ndisabled-vers
     reason = "one end-to-end scenario, step by step"
 )]
 fn real_homebrew_tls_trust_only_from_the_copy() {
+    let _lock = real_homebrew_lock();
     const WRONG_PIN: &str = "pin-sha256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
     const UP: &str = "Connected to HTTPS on 127.0.0.1";
     const MISMATCH: &str = "None of the 1 fingerprint(s) specified via --servercert";
