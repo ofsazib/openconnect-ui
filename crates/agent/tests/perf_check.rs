@@ -48,6 +48,10 @@ fn text(bytes: &[u8]) -> String {
 
 /// A temp dir with fake `launchctl` (prints `session`) and `ps` (prints the lines of `ps-values`
 /// in turn, repeating the last; appends its argv and `LC_ALL` to `ps-calls`), plus a stub Agent.
+/// `awk` is a pass-through to `/usr/bin/awk`. If `term-on` holds `ps <n>`, the `n`-th `ps` call, or
+/// if it holds `report`, the first `awk` call (the script's report, after the window), first sends
+/// TERM to the measured pid and returns only once that pid is gone or a zombie (`term-agent`:
+/// `/bin/ps -o stat=`, 30 s bound).
 struct Fakes {
     dir: tempfile::TempDir,
 }
@@ -61,6 +65,17 @@ enum Stub {
     ExitNow,
     /// Ignores the flag and sleeps an hour.
     Hang,
+    /// Waits on a background `/bin/sleep 3600`; on TERM kills it and exits with this status.
+    ExitOnTerm(u8),
+}
+
+/// When the fakes send TERM to the measured pid (see `Fakes`).
+#[derive(Clone, Copy)]
+enum Term {
+    /// On this call of the fake `ps` (a sample of the window).
+    OnPs(u32),
+    /// On the script's first `awk` call: its report, after the window and before Quit is due.
+    OnReport,
 }
 
 impl Fakes {
@@ -69,18 +84,62 @@ impl Fakes {
         let d = dir.path();
         fake(d, "launchctl", &format!("printf '%s\\n' '{session}'"));
         fs::write(d.join("ps-values"), ps_values.join("\n") + "\n").unwrap();
+        // Sends TERM to the pid in $1, then waits (`/bin/ps`, 30 s bound) until it is gone or a
+        // zombie.
+        fake(
+            d,
+            "term-agent",
+            "kill -TERM \"$1\" 2>/dev/null\n\
+             for ((i = 0; i < 600; i++)); do\n\
+               st=$(/bin/ps -o stat= -p \"$1\" 2>/dev/null)\n\
+               case $st in ''|Z*) exit 0 ;; esac\n\
+               /bin/sleep 0.05\n\
+             done",
+        );
         fake(
             d,
             "ps",
             &format!(
                 "d='{}'\necho \"LC_ALL=${{LC_ALL:-}} $*\" >> \"$d/ps-calls\"\n\
                  n=$(( $(wc -l < \"$d/ps-calls\") ))\n\
+                 pid=; prev=\n\
+                 for a in \"$@\"; do [ \"$prev\" = -p ] && pid=$a; prev=$a; done\n\
+                 echo \"$pid\" > \"$d/agent-pid\"\n\
+                 if [ -f \"$d/term-on\" ] && [ \"$(cat \"$d/term-on\")\" = \"ps $n\" ]; then\n\
+                   \"$d/term-agent\" \"$pid\"\n\
+                 fi\n\
                  total=$(( $(wc -l < \"$d/ps-values\") ))\n\
                  [ \"$n\" -le \"$total\" ] || n=$total\n\
                  sed -n \"${{n}}p\" \"$d/ps-values\"",
                 d.display()
             ),
         );
+        fake(
+            d,
+            "awk",
+            &format!(
+                "d='{}'\n\
+                 if [ -f \"$d/term-on\" ] && [ \"$(cat \"$d/term-on\")\" = report ] && [ ! -f \"$d/termed\" ]; then\n\
+                   : > \"$d/termed\"\n\
+                   \"$d/term-agent\" \"$(cat \"$d/agent-pid\")\"\n\
+                 fi\n\
+                 exec /usr/bin/awk \"$@\"",
+                d.display()
+            ),
+        );
+        // macOS checks a new executable on its first run, which can take seconds under load: run
+        // each fake once now, so that cost doesn't land inside a measurement.
+        for (name, args) in [
+            ("launchctl", &[][..]),
+            ("ps", &[][..]),
+            ("awk", &["BEGIN {}"][..]),
+            ("term-agent", &[][..]),
+        ] {
+            Command::new(d.join(name)).args(args).output().unwrap();
+        }
+        for warm_up in ["ps-calls", "agent-pid"] {
+            fs::remove_file(d.join(warm_up)).unwrap();
+        }
         Self { dir }
     }
 
@@ -103,8 +162,20 @@ impl Fakes {
             ),
             Stub::ExitNow => "exit 0".to_owned(),
             Stub::Hang => "exec /bin/sleep 3600".to_owned(),
+            Stub::ExitOnTerm(code) => format!(
+                "trap 'kill \"$s\" 2>/dev/null; exit {code}' TERM; /bin/sleep 3600 & s=$!; wait \"$s\""
+            ),
         };
         fake(self.dir.path(), "stub-agent", &body)
+    }
+
+    /// Makes the fakes send TERM to the measured pid at `term`.
+    fn term_on(&self, term: Term) {
+        let word = match term {
+            Term::OnPs(call) => format!("ps {call}"),
+            Term::OnReport => "report".to_owned(),
+        };
+        fs::write(self.dir.path().join("term-on"), word + "\n").unwrap();
     }
 
     fn ps_calls(&self) -> Vec<String> {
@@ -407,6 +478,10 @@ fn perf_needs_a_gui_session() {
     assert_eq!(text(&out.stdout), "");
 }
 
+/// Usage and setup errors, and each way the stub Agent can end (closed list): exits at once
+/// (during the settle), on the first sample, on the last sample (status 0 and 3), after the window
+/// before Quit is due (status 0 and 3), hangs, quits with status 3 — run in parallel, each with its
+/// own fakes.
 #[test]
 fn perf_setup_errors() {
     let usage = Fakes::new("Aqua", &["100 0.0"]);
@@ -420,22 +495,139 @@ fn perf_setup_errors() {
     assert_eq!(out.status.code(), Some(2));
     assert!(text(&out.stderr).contains("is not an executable"));
 
-    let cases = vec![
-        (Stub::ExitNow, "the agent exited during the measurement"),
-        (Stub::Hang, "the agent did not quit through Quit"),
-        (Stub::QuitAfter(3), "the agent exited with status 3"),
-    ];
-    let results = parallel(cases, |(mode, message)| {
+    let cases = stub_end_cases();
+    let results = parallel(cases, |case| {
         let fakes = Fakes::new("Aqua", &["100 0.0"]);
-        let stub = fakes.stub(mode);
-        let out = fakes.run(&[stub.to_str().unwrap()], "3", "1");
-        (message, out)
+        let stub = fakes.stub(case.mode);
+        if let Some(term) = case.term {
+            fakes.term_on(term);
+        }
+        let started = Instant::now();
+        let out = fakes.run(&[stub.to_str().unwrap()], case.settle, case.window);
+        (case, out, started.elapsed(), fakes.ps_calls().len())
     });
-    for (message, out) in results {
-        let err = text(&out.stderr);
-        assert_eq!(out.status.code(), Some(2), "{message}: {err}");
-        assert!(err.contains(message), "{message}: {err}");
-    }
+    // Every case is checked and every miss reported, so one run shows all failing cases.
+    let misses: Vec<String> = results
+        .into_iter()
+        .enumerate()
+        .flat_map(|(i, (case, out, elapsed, ps_calls))| {
+            case_misses(i, &case, &out, elapsed, ps_calls)
+        })
+        .collect();
+    assert!(misses.is_empty(), "{}", misses.join("\n"));
+}
+
+/// The message of an Agent that exited before Quit was due.
+const EXITED: &str = "the agent exited during the measurement";
+
+/// The stub-Agent cases of `perf_setup_errors`, in the order its doc lists them.
+fn stub_end_cases() -> Vec<Case> {
+    // An Agent that exits before Quit is due: exit 2 with `EXITED`.
+    let exited = |mode, term, settle, window, ps_calls, no_report| Case {
+        mode,
+        term,
+        settle,
+        window,
+        message: EXITED,
+        ps_calls: Some(ps_calls),
+        max_secs: None,
+        no_report,
+    };
+    let quit_case = |mode, message| Case {
+        mode,
+        term: None,
+        settle: "3",
+        window: "1",
+        message,
+        ps_calls: None,
+        max_secs: None,
+        no_report: false,
+    };
+    vec![
+        // T1: exits at once, so during the settle: caught then, with no sample taken.
+        Case {
+            max_secs: Some(30),
+            ..exited(Stub::ExitNow, None, "30", "1", 0, true)
+        },
+        // T2: exits on the first of three samples.
+        exited(Stub::ExitOnTerm(0), Some(Term::OnPs(1)), "1", "3", 1, true),
+        // T3, T4: exits on the last sample, after the old script's last look, status 0 and 3.
+        exited(Stub::ExitOnTerm(0), Some(Term::OnPs(3)), "1", "3", 3, true),
+        exited(Stub::ExitOnTerm(3), Some(Term::OnPs(3)), "1", "3", 3, true),
+        // T5: ignores Quit; quits with status 3 on time.
+        quit_case(Stub::Hang, "the agent did not quit through Quit"),
+        quit_case(Stub::QuitAfter(3), "the agent exited with status 3"),
+        // T15, T16: exits after the window (on the report's first `awk`), before Quit is due,
+        // status 0 and 3.
+        exited(
+            Stub::ExitOnTerm(0),
+            Some(Term::OnReport),
+            "1",
+            "1",
+            1,
+            false,
+        ),
+        exited(
+            Stub::ExitOnTerm(3),
+            Some(Term::OnReport),
+            "1",
+            "1",
+            1,
+            false,
+        ),
+    ]
+}
+
+/// What case `i` got wrong, one line per failed check (empty when it passed).
+fn case_misses(
+    i: usize,
+    case: &Case,
+    out: &Output,
+    elapsed: Duration,
+    ps_calls: usize,
+) -> Vec<String> {
+    let message = case.message;
+    let err = text(&out.stderr);
+    let stdout = text(&out.stdout);
+    let report = stdout.contains("perf: PASS") || stdout.contains("perf: FAIL");
+    let checks = [
+        (out.status.code() == Some(2), "exit 2"),
+        (err.contains(message), "the message"),
+        (
+            message != EXITED || !err.contains("exited with status"),
+            "no \"exited with status\"",
+        ),
+        (case.ps_calls.is_none_or(|n| n == ps_calls), "ps calls"),
+        (
+            case.max_secs
+                .is_none_or(|secs| elapsed < Duration::from_secs(secs)),
+            "elapsed",
+        ),
+        (!case.no_report || !report, "no report"),
+    ];
+    checks
+        .into_iter()
+        .filter(|(ok, _)| !ok)
+        .map(|(_, what)| {
+            format!(
+                "case {i} ({message}): {what}: code {:?}, ps calls {ps_calls}, {elapsed:?}, stderr {err:?}, stdout {stdout:?}",
+                out.status.code()
+            )
+        })
+        .collect()
+}
+
+/// One `perf_setup_errors` case: the stub, when the fake `ps` TERMs it, the settings, and what
+/// the run must show.
+struct Case {
+    mode: Stub,
+    term: Option<Term>,
+    settle: &'static str,
+    window: &'static str,
+    message: &'static str,
+    ps_calls: Option<usize>,
+    max_secs: Option<u64>,
+    no_report: bool,
 }
 
 /// Runs the script on the real (test-build) Agent: temp `HOME`, a Mach service nothing serves.
