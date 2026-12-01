@@ -8,6 +8,8 @@
 | `node scripts/claims-scan.mjs` | 0 | b9ea605 + uncommitted |
 | `node scripts/merge-recheck.mjs --pre-review` | 0 (`continue`; origin/dev 2 ahead, docs only) | cd83db5 |
 | `make x CMD="cargo clippy --workspace --all-targets --all-features -- -D warnings && cargo nextest run -p ocui-core --test boundaries && cargo nextest run -p ocui-core control:: && cargo nextest run -p agent --test control_flow"` | 0 (boundaries 5/5, control 27/27, control_flow 14/14) | cd83db5 |
+| `make security` (clean tree) | 2: known (KF-019) — `cargo audit` and `cargo deny`, both `Cargo.lock` and `crates/it/Cargo.lock`: only yanked `sha2 0.11.2` (the 2 `error[yanked]` lines; audit's 2 `yanked` warnings); osv-scanner "No issues found", bans/licenses/sources ok | ba36394 (code tree = cd83db5) |
+| `gitleaks git . --log-opts="origin/dev..HEAD" --no-banner` | 0 (no leaks) | ba36394 |
 
 | files edited |
 | --- |
@@ -21,8 +23,7 @@
 
 | what | why |
 | --- | --- |
-| `make test` (final writing run, `.test-evidence.json`) | run level quick: blocked by `run-level-guard.mjs`; reviewer reruns |
-| `make security` | run level quick; KF-019 (yanked sha2) known red on dev, task 040 |
+| `make test` (final writing run) | run level quick: not on the quick Runs list |
 
 ## Class sweep
 
