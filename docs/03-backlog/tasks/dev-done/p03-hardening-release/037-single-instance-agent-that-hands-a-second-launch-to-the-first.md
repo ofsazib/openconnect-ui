@@ -3,7 +3,7 @@ task: 037
 title: [Desktop] Single-instance Agent that hands a second launch to the first
 type: Story
 priority: P3
-status: In Progress
+status: In Review
 epic: Kill switch, import, signed and notarized releases
 parent:
 depends_on: [036]
@@ -99,7 +99,7 @@ responding` and exit 1.
   9. A LaunchServices reopen (double-click, `open -a`, Dock, Spotlight while the app runs) that arrives before the event loop has started (before `resumed`) is handled by AppKit's default handler (nothing shown); one after it opens the menu.
   10. That AppKit delivers a reopen event to the handler (the selector wiring in platform/reopen.rs) is checked by QA only (task §11); the automated tests cover the event codes and the forwarder.
   11. `agent.lock` is set to mode 0600 at start; if a same-uid process has replaced it with a hard link to another file, that file's mode changes too (it needs a writer in the 0700 data directory, which can already stop the Agent).
-  12. An `Activate` the first Agent acked before a Quit was chosen (the second launch came while the Quit question was open, or just before the Quit click) is followed by that Quit: the second launch has exited 0 and no Agent runs. A Quit chosen first makes every later hand-over retry (Known limit 5).
+  12. An `Activate` the first Agent acked before a Quit was chosen (the second launch came while the Quit question was open, or just before the Quit click) is followed by that Quit: the second launch has exited 0 and no Agent runs. A Quit chosen first makes every later hand-over retry (Known limit 5). On the perf-deadline and tray-failure exit paths the gate closes in shutdown, just after the exit decision, so the same applies in that short window.
 
 ## 8b. Hostile shapes
 

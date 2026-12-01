@@ -26,6 +26,8 @@ task: 037 · branch: task/037-single-instance-agent-that-hands-a-second-launch-t
 | 2026-12-01 11:33 | 5    | orchestrator                                 | status Changes Requested; round 2 = full, approach: change |          |                         |         |                                                                                                                                                                                              |
 | 2026-12-01 11:34 | 2    | orchestrator                                 | round 2: pre-review continue; status In Progress           |          |                         |         |                                                                                                                                                                                              |
 | 2026-12-01 12:06 | 3    | task-implementer (Opus, fix, fresh)          | green                                                      | 31m 43s  | 037-log-imp-r2.md       | e19a37b | approach change: `canonical` re-encode check backs both control decoders (class closed incl. 036 Target); ActivateGate closed on Quit                                                        |
+| 2026-12-01 12:12 | 4    | task-reviewer (Opus, normal, fresh)          | PASS                                                       | 4m 41s   | 037-log-rev-r2.md       | 86a9bd8 | pass_sha 86a9bd8; r1 normal F1/F2 and sec F1 fixed; 3 notes accepted                                                                                                                         |
+| 2026-12-01 12:12 | 6    | orchestrator                                 | status In Review; archived to dev-done                     |          |                         |         |                                                                                                                                                                                              |
 
 ## Decisions
 
@@ -53,6 +55,10 @@ task: 037 · branch: task/037-single-instance-agent-that-hands-a-second-launch-t
 - 2026-12-01 12:06 — applied the implementer's task-doc text: §8b `Activate` bullet (one-key map shapes, canonical rule) and §8 Known limit 12 (a hand-over acked before Quit is chosen is followed by that Quit). Known limit 12 is a wait note → also goes in the PR's human-review section.
 - 2026-12-01 12:06 — implementer note: the Helper IPC decoder (`ocui_core::ipc::decode_request`, privileged side) may accept the same one-key map forms — defer: needs a task (Helper IPC canonical-form check); outside 037's protocol, a guard note, so named in the PR's human-review section.
 - 2026-12-01 12:06 — implementer note: `cargo nextest -p agent --lib` (`platform::sso::tests`) and `-p cli` (`helper_xpc_e2e`) fail when not run with `--workspace` (fake-openconnect / helper binary missing) — accept: a build-layout precondition of those tests, not in 037's touched list; `make check` runs them with the workspace.
+- 2026-12-01 12:12 — r2 note 1 ("exact JSON" means equal JSON values, not bytes) — accept: intended; `canonical`'s doc comment says objects compare as maps.
+- 2026-12-01 12:12 — r2 note 2 (gate closes in `shutdown` slightly after the exit decision on the perf-deadline and `tray_failed` paths) — accept: perf/test/error paths only, same outcome as Known limit 12; a wait note, so appended to task §8 Known limit 12 and the PR's human-review section.
+- 2026-12-01 12:12 — r2 note 3 (Known limit 12 follows from D2) — accept: stated in §8.
+- 2026-12-01 12:12 — round-1 usage: the first build implementer's interrupted run (lost in the stall) has no reported figures; not estimated.
 
 ## Related logs
 
@@ -63,4 +69,5 @@ task: 037 · branch: task/037-single-instance-agent-that-hands-a-second-launch-t
 - [037-log-rev-r1-plan2.md](037-log-rev-r1-plan2.md)
 - [037-log-rev-r1.md](037-log-rev-r1.md)
 - [037-log-rev-r1-sec.md](037-log-rev-r1-sec.md)
+- [037-log-rev-r2.md](037-log-rev-r2.md)
 - [037-log-usage.md](037-log-usage.md)
