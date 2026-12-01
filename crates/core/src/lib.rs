@@ -52,6 +52,7 @@ pub mod popover;
 pub mod profile;
 pub mod reconnect;
 pub mod redact;
+pub mod self_removal;
 pub mod settings;
 #[cfg(unix)]
 pub mod settings_model;
