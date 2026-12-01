@@ -1,5 +1,5 @@
 //! Review r3 finding 1, sibling row: a raw system call in module-level assembly
-//! (`global_asm!`), called behind a run-time branch.
+//! (`global_asm!`), called behind a branch the optimiser cannot drop.
 #[cfg(target_arch = "aarch64")]
 core::arch::global_asm!(
     ".globl _g5_raw",
@@ -24,8 +24,9 @@ unsafe extern "C" {
 
 fn main() {
     g5_shapes::link_identity();
-    if std::env::args_os().count() > 99 {
-        // SAFETY: never reached in the test; the shape is what counts.
+    if std::hint::black_box(false) {
+        // SAFETY: never reached (`black_box(false)`); the shape is what counts.
+        // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
         unsafe { g5_raw() }
     }
 }

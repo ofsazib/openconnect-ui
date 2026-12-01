@@ -35,6 +35,7 @@ pub fn listen() {
 pub unsafe fn raw_syscall(n: u64, a: u64, b: u64, c: u64) -> u64 {
     let ret: u64;
     // SAFETY: the caller's contract; the asm touches only the named registers.
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
     unsafe {
         core::arch::asm!(
             "svc #0x80",
@@ -57,6 +58,7 @@ pub unsafe fn raw_syscall(n: u64, a: u64, b: u64, c: u64) -> u64 {
 pub unsafe fn raw_syscall(n: u64, a: u64, b: u64, c: u64) -> u64 {
     let ret: u64;
     // SAFETY: the caller's contract; the asm touches only the named registers.
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
     unsafe {
         core::arch::asm!(
             "syscall",
@@ -80,6 +82,7 @@ pub unsafe fn raw_syscall(n: u64, a: u64, b: u64, c: u64) -> u64 {
 /// Opens, binds and listens on a socket when called.
 pub unsafe fn raw_listener() {
     // SAFETY: the caller's contract.
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
     unsafe {
         let fd = raw_syscall(97, 2, 1, 0);
         raw_syscall(104, fd, 0, 16);
