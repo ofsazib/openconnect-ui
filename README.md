@@ -190,7 +190,8 @@ with `lipo -create`. `packaging/check-bundle.sh` then checks the archs (`x86_64 
 `make helper-imports` (part of `make check`) builds the release Helper for both targets and checks each
 slice's imported symbols, linked libraries, segments and `__TEXT` sections against closed lists
 (`crates/test-support/src/helper_imports.rs`; no listed import opens a listening socket) and refuses a
-kernel-entry instruction (`svc`, `syscall`, ...) in its code; `make bundle` runs the same check on the slices it
+kernel-entry instruction (`svc`, `syscall`, ...) in `__TEXT,__text` and `__TEXT,__stubs` (not in its `__TEXT` data
+sections: task 030.02 Known limit 11); `make bundle` runs the same check on the slices it
 built before joining them.
 
 ```sh

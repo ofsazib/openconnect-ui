@@ -15,7 +15,8 @@ doc-valid-idents = ["OpenConnect", "CoreWLAN", "CoreLocation", ".."]
 # and type positions; `disallowed-methods` catches each call however its path is written. IP
 # (TCP, UDP) sockets, another crate's socket API and raw FFI are not linted here (task 030.02
 # Known limit 2); G5 refuses them in the built Helper binary, which may import only a closed list
-# of symbols and hold no kernel-entry instruction: tests/binary_imports.rs on the binary of the test run, scripts/helper-imports.sh
+# of symbols and hold no kernel-entry instruction in __TEXT,__text or __TEXT,__stubs:
+# tests/binary_imports.rs on the binary of the test run, scripts/helper-imports.sh
 # (make check, make bundle) on the release build of both architectures (Known limit 11). The four
 # `security-framework` entries are
 # the root file's; the Helper no longer links that crate, so they carry `allow-invalid = true`.

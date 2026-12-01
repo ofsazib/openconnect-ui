@@ -19,12 +19,15 @@
 //! A listening socket made through libSystem or a framework (std, tokio, nix, another crate, C
 //! code) needs libSystem's `socket` and `bind` or `listen`, or a framework listener (Network,
 //! `CFSocket`, launchd socket activation); none of these is listed. One made of raw system calls
-//! needs a kernel-entry instruction, refused in both code sections a slice may hold (code in any
-//! other `__TEXT` section or segment is refused by the section and segment lists). Not checked
-//! (task 030.02 Known limit 11): instruction bytes held as data and run (a constant jumped to, or
-//! memory made executable at run time; both need `unsafe`), an `x86_64` instruction hidden from
-//! `otool`'s linear disassembly by overlapping bytes, a run-time `dlsym` lookup, programs the
-//! Helper spawns and sockets inside the linked system libraries.
+//! needs a kernel-entry instruction, refused in `__TEXT,__text` and `__TEXT,__stubs` (the
+//! disassembled [`CODE_SECTIONS`]); code in a `__TEXT` section off the list or in a segment off
+//! the list is refused by the section and segment lists. Not checked (task 030.02 Known limit
+//! 11): code assembled into a listed `__TEXT` data section (`__const`, `__cstring`,
+//! `__gcc_except_tab`, `__eh_frame`, `__unwind_info`) by `global_asm!` (needs `unsafe` to call),
+//! instruction bytes held as data and run (a constant jumped to, or memory made executable at run
+//! time; both need `unsafe`), an `x86_64` instruction hidden from `otool`'s linear disassembly by
+//! overlapping bytes, a run-time `dlsym` lookup, programs the Helper spawns and sockets inside the
+//! linked system libraries.
 //!
 //! Callers: `crates/helper/tests/binary_imports.rs` (the binary of the test run), and the
 //! `helper-imports` binary of this crate, which `scripts/helper-imports.sh` runs on the release
@@ -356,8 +359,9 @@ pub const COVERAGE_SEGMENTS: &[&str] = &["__LLVM_COV"];
 /// The only segment that may be executable (`VM_PROT_EXECUTE` in its `maxprot` or `initprot`).
 pub const EXECUTABLE_SEGMENT: &str = "__TEXT";
 
-/// The sections the `__TEXT` segment may hold: any other `__TEXT` section (code placed with
-/// `#[link_section]`, for one) is refused.
+/// The sections the `__TEXT` segment may hold: a `__TEXT` section off the list (code placed with
+/// `#[link_section]`, for one) is refused. Only [`CODE_SECTIONS`] are disassembled: code
+/// assembled into one of the others by `global_asm!` is not checked (task 030.02 Known limit 11).
 pub const TEXT_SECTIONS: &[&str] = &[
     "__const",
     "__cstring",

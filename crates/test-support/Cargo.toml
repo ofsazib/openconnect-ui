@@ -20,8 +20,8 @@ name = "xpc-probe"
 path = "src/bin/xpc-probe.rs"
 
 # Task 030.02 (G5): checks each slice of the release Helper against its closed import, library,
-# segment and section lists and for kernel-entry instructions (scripts/helper-imports.sh runs it
-# in make check and make bundle).
+# segment and section lists and for kernel-entry instructions in __TEXT,__text and __TEXT,__stubs
+# (scripts/helper-imports.sh runs it in make check and make bundle).
 [[bin]]
 name = "helper-imports"
 path = "src/bin/helper-imports.rs"

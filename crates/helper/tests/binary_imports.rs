@@ -2,9 +2,9 @@
 //! lists and the per-slice check live in `ocui_test_support::helper_imports` (one copy):
 //! [`file_violations`] reads `lipo -archs`, then `nm -u -j -arch`, `otool -L -arch`, `otool -l
 //! -arch` and the disassembly of `__TEXT,__text` and `__TEXT,__stubs` of each slice, and refuses
-//! any import, library, segment or `__TEXT` section off the lists, a kernel-entry instruction, any
-//! architecture other than `arm64` and `x86_64`, any line the parser does not recognise and a
-//! failing tool (rows in `crates/test-support/tests/helper_imports.rs`).
+//! any import, library, segment or `__TEXT` section off the lists, a kernel-entry instruction in
+//! those two sections, any architecture other than `arm64` and `x86_64`, any line the parser does
+//! not recognise and a failing tool (rows in `crates/test-support/tests/helper_imports.rs`).
 //!
 //! Checked here: the host-architecture `helper` that cargo builds for this test run (debug, or
 //! coverage-instrumented under `make test`, which allows the coverage runtime's imports). The

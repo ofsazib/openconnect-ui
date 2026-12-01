@@ -141,7 +141,7 @@ bundle: ## Assemble the .app bundle (Info.plist with LSUIElement and LSMinimumSy
 bundle-openconnect: ## Copy Homebrew's openconnect, every non-system dylib it loads (rewritten to @loader_path), its vpnc-script and packaging/vpnc-wrapper.sh into target/release/openconnect-bundle and write target/release/THIRD-PARTY.md (task 031; skipped with a notice without Homebrew openconnect; packaging/bundle-openconnect.sh; not part of check)
 	@bash packaging/bundle-openconnect.sh --out target/release/openconnect-bundle --notices target/release/THIRD-PARTY.md
 
-helper-imports: ## G5 (task 030.02): release build of the Helper for aarch64-apple-darwin and x86_64-apple-darwin, then each slice against its closed import, library, segment and section lists and for kernel-entry instructions (scripts/helper-imports.sh; a check step)
+helper-imports: ## G5 (task 030.02): release build of the Helper for aarch64-apple-darwin and x86_64-apple-darwin, then each slice against its closed import, library, segment and section lists and for kernel-entry instructions in __TEXT,__text and __TEXT,__stubs (scripts/helper-imports.sh; a check step)
 	@$(TOOLS) rust
 	@bash scripts/helper-imports.sh
 

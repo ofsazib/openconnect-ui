@@ -259,6 +259,49 @@ fn kernel_entry_siblings_are_refused() {
     }
 }
 
+/// G5 stated limit (review r4 finding 1, Known limit 11): the raw-syscall listener (`socket`,
+/// `bind`, `listen` by `svc #0x80` / `syscall`) assembled by `global_asm!` into each listed
+/// `__TEXT` data section that links (`__const`, `__cstring`, `__gcc_except_tab`) and called from
+/// `main` passes G5 (exit 0, the `ok` line), since those sections are on `TEXT_SECTIONS` and
+/// only `CODE_SECTIONS` are disassembled. A stricter check turns this row red: a deliberate
+/// change, made with Known limit 11.
+#[test]
+fn global_asm_in_a_listed_text_data_section_passes_stated_limit() {
+    let target = build_fixture();
+    let dir = tempfile::tempdir().unwrap();
+    let rows = [
+        ("__const", "_g5_const"),
+        ("__cstring", "_g5_cstring"),
+        ("__gcc_except_tab", "_g5_except"),
+    ];
+    // The shape is real: each listener symbol sits in its data section in both slices.
+    for (triple, _) in TRIPLES {
+        let file = slice(&target, triple, "data_section_asm");
+        let nm = Command::new("/usr/bin/nm")
+            .arg("-m")
+            .arg(&file)
+            .output()
+            .unwrap();
+        assert!(nm.status.success(), "{triple}");
+        let nm = text_of(&nm.stdout);
+        for (section, symbol) in rows {
+            let want = format!("(__TEXT,{section}) external {symbol}");
+            assert!(
+                nm.lines().any(|l| l.ends_with(&want)),
+                "{triple}: {want} missing"
+            );
+        }
+    }
+    let fat = universal(&target, "data_section_asm", dir.path());
+    let out = check(&[&fat]);
+    assert_eq!(out.status.code(), Some(0), "{}", text_of(&out.stderr));
+    assert_eq!(text_of(&out.stderr), "");
+    assert_eq!(
+        text_of(&out.stdout),
+        format!("helper-imports: ok {}\n", fat.display())
+    );
+}
+
 /// An `otool -l` text of one slice: the header, then `Load command` blocks built from `body`.
 fn otool_l(body: &str) -> String {
     format!("/zz/helper:\n{body}")
