@@ -19,6 +19,7 @@ task: 041 · branch: task/041-tunnel-tests-fail-under-host-load-since-the-copy-c
 | 2026-12-01 11:52 | 5    | orchestrator                                | wording + process edits applied, `Changes Requested` |          | 041-log-proc-r1.md | 15111cd | F2, F3, F4 closed; round 2 `small` for F1                                                                                                                                                        |
 | 2026-12-01 12:05 | 2    | task-implementer (Opus, fix small, resumed) | green                                                | pending  | 041-log-imp-r2.md  | 9db3d8b | F1 option (a): unchanged origin/dev a62f9e5, 3 loaded runs (load 46–65) 73/73; `each_failure_line_sets_the_exit_reason` 95–113 s of 120 s; N1 copy-check cause marked unconfirmed; Known limit 4 |
 | 2026-12-01 12:05 | 4    | orchestrator                                | `--pre-review` continue                              |          |                    | 9db3d8b | scoped review of F1                                                                                                                                                                              |
+| 2026-12-01 12:06 | 4    | task-reviewer (Opus, scoped, resumed)       | PASS (scoped)                                        | 50s      | 041-log-rev-r2.md  | 2091fd6 | closes the small round: F1 fixed (option a); F2/F3/F4 confirmed; no blocking findings                                                                                                            |
 
 ## Decisions
 
@@ -33,6 +34,9 @@ task: 041 · branch: task/041-tunnel-tests-fail-under-host-load-since-the-copy-c
 - 2026-12-01 11:52 — note `check_copy` now returns `layout.paths()`: accept — same behaviour refactor, reviewer verified.
 - 2026-12-01 11:52 — note plan:15 "assertions are unchanged" (now a superset): accept — stronger test, no behaviour change.
 - 2026-12-01 11:52 — note typo `openconnect.rs:191` "files reads": accept — cosmetic; the round-2 implementer may fix it in passing.
+- 2026-12-01 12:06 — note `budget.rs:15`/`:49` doc lines past ~100 columns (from the wording replacement): accept — `cargo fmt --check` passes; re-wrap when the file is next touched.
+- 2026-12-01 12:06 — note `slow_version_times_out_and_is_killed` (carried from r1; a wait/race test): defer — needs a task (Bug); reason written in the task doc's Known limits.
+- 2026-12-01 12:06 — scoped PASS closes the small round 2 → step 6 (PR), pass_sha 2091fd6; later commits are task docs and logs only.
 
 ## Related logs
 
@@ -42,3 +46,4 @@ task: 041 · branch: task/041-tunnel-tests-fail-under-host-load-since-the-copy-c
 - [041-log-rev-r1.md](041-log-rev-r1.md)
 - [041-log-proc-r1.md](041-log-proc-r1.md)
 - [041-log-imp-r2.md](041-log-imp-r2.md)
+- [041-log-rev-r2.md](041-log-rev-r2.md)
