@@ -44,8 +44,9 @@ exacl.workspace = true
 global-hotkey.workspace = true
 # platform::ifstats: getifaddrs / if_data (task 027, ADR 0009).
 libc.workspace = true
-# platform::files: the cancelled-drop marker's open flags (O_NOFOLLOW, O_NONBLOCK; task 010 r2 F1).
-nix.workspace = true
+# platform::files: the cancelled-drop marker's open flags (O_NOFOLLOW, O_NONBLOCK; task 010 r2 F1);
+# platform::codesign: the control socket peer's audit token (LOCAL_PEERTOKEN, task 036).
+nix = { workspace = true, features = ["socket"] }
 egui-wgpu.workspace = true
 egui-winit.workspace = true
 objc2.workspace = true
@@ -77,6 +78,8 @@ ocui-core = { workspace = true, features = ["test-builders"] }
 egui_kittest.workspace = true
 ocui-test-support.workspace = true
 serde_json.workspace = true
+# test-util: paused time for the control accept loop's backoff tests (task 036.01).
+tokio = { workspace = true, features = ["test-util"] }
 # tests/build_config.rs: parses platform/macos.rs (task 024 T30) and runtime/link.rs (task 030.01
 # G7; `extra-traits` compares link.rs's methods with the pinned ones as syntax trees).
 syn = { workspace = true, features = ["extra-traits"] }

@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/core", "crates/agent", "crates/helper", "crates/test-support"]
+members = ["crates/core", "crates/agent", "crates/helper", "crates/cli", "crates/test-support"]
 # crates/it (the make it client, task 016) is its own workspace: no --workspace command here builds it.
 exclude = ["crates/it"]
 resolver = "3"

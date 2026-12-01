@@ -169,9 +169,12 @@
 //! Profile or `Disconnect` click or a Tunnel state other than `Connected` of its Profile.
 
 pub mod action;
+mod cli;
 pub mod text;
 pub mod view;
 
+#[cfg(test)]
+mod cli_tests;
 #[cfg(test)]
 mod default_tests;
 #[cfg(test)]
@@ -194,6 +197,7 @@ mod trusted_tests;
 use std::time::{Duration, Instant};
 
 pub use action::MenuId;
+pub use cli::{CliConnect, CliDisconnect};
 pub use text::{
     HELPER_DOWN_TEXT, INSTALL_HELPER_TEXT, Notice, anchor, reason_text, save_note_text, uptime_text,
 };
@@ -436,6 +440,9 @@ pub enum Effect {
     CancelSignIn(ClickId),
     /// `Turn Off Kill Switch` (task 032): send `KillSwitchOff` off the UI thread.
     KillSwitchOff,
+    /// An `ocui disconnect` (task 036): close the password prompt (as its `Cancel`), the code
+    /// dialog and the trust flow, storing and sending nothing.
+    CloseUserPrompts,
     /// Run this Helper op on a worker (task 029).
     HelperOp(HelperOp),
     /// Check the Helper again (task 029).

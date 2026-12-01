@@ -2,6 +2,7 @@
 //! the main thread ([`UiMsg`] through a [`UiSink`]).
 
 pub mod connect;
+pub mod control;
 pub mod cookies;
 pub mod helper_check;
 pub mod helper_client;
@@ -149,6 +150,11 @@ pub enum UiMsg {
     /// The toggle shortcut was pressed (task 024; sent by the hotkey handler on the main
     /// thread).
     HotkeyPressed,
+    /// An `ocui` command arrived on the control socket (task 036; sent by `control::serve`
+    /// only). `Debug` prints no Profile name (`ControlName`'s own `Debug` is redacted).
+    Control(control::ControlTicket, ocui_core::control::ControlCommand),
+    /// That control connection closed before its final reply (task 036).
+    ControlGone(control::ControlTicket),
     /// The Helper check (`Hello` + `Ping`) ended (task 029; sent by `helper_check::check_task`
     /// only).
     HelperChecked(Result<ocui_core::ipc::Version, ocui_core::helper_setup::CheckError>),

@@ -32,7 +32,8 @@ SSO); openconnect ⇄ gateway (TLS/DTLS); Agent ⇄ Keychain; Agent ⇄ `profile
 - The Wi-Fi SSID from CoreWLAN and the Location authorization (task 023).
 - Keychain items read by the Agent.
 - OS events: network change, sleep/wake, notifications actions.
-- URL scheme and CLI companion (if added later).
+- URL scheme (if added later).
+- The Agent control socket (task 036): the `ocui` command-line companion's requests to the Agent. Accepted risk below.
 - SSO sign-in (task 020): the login URL the gateway chooses in its reply, which the Agent's
   `openconnect --authenticate --external-browser=/usr/bin/open` child hands to `/usr/bin/open`
   as the user (any URL `open` accepts, no click). Accepted risk below.
@@ -96,3 +97,16 @@ SSO); openconnect ⇄ gateway (TLS/DTLS); Agent ⇄ Keychain; Agent ⇄ `profile
   of service). It cannot take the token: the browser's redirect carries it to openconnect, and
   the Session cookie openconnect gets for it goes only to its stdout pipe, read by the Agent.
   Accepted; owner: the project owner (decision at task 020's review).
+- Agent control socket (task 036): a process running as the same user (the peer euid must
+  equal the Agent's; in a team-id build also the `<bundle id>.cli` code signature) can list
+  Profiles and connect or disconnect one, as the menu can. No control message has a secret
+  field: the socket carries Profile ids, names, server hosts, IP addresses and short status
+  texts only. The boundary is strict parsing on both sides: frames of 1..=64 KiB, serde with
+  `deny_unknown_fields`, unknown fields and messages refused, `Hello` first and then one
+  command. The schema test (G1-6, `ocui_core::control` `schema_tests`) checks message shape,
+  not values, and its source check of `control/mod.rs` matches serde impls and derives by last
+  path segment without walking nested items, and reads nothing else, so everything else passes
+  it, for example: an impl of a `use … as` alias, an impl in a `const _` block or `fn` body, a
+  `macro_rules!`-made serde type, aliased derives, a derive inside `cfg_attr`; an impl inside a
+  `static`, a trait or impl body, or another macro's input (task 036 Known limit 14).
+  Accepted; owner: the project owner (decision at task 036's review round 3).

@@ -694,6 +694,9 @@ pub struct SettingsView {
     pub allow_lan_enabled: bool,
     /// The tab bar and the History tab (task 027).
     pub history: HistoryView,
+    /// The General section's `Command-line tool` row (task 036): the `ln -s` command, or `None`
+    /// outside an app bundle (the row then shows [`text::CLI_TOOL_NOTE`] and no `Copy`).
+    pub cli_command: Option<String>,
 }
 
 impl SettingsView {
@@ -749,6 +752,7 @@ pub struct SettingsState {
     trusted: TrustedSection,
     history: HistoryTab,
     hotkey: HotkeySection,
+    cli_command: Option<String>,
 }
 
 impl fmt::Debug for SettingsState {
@@ -1115,6 +1119,7 @@ impl SettingsState {
             trusted: TrustedSection::default(),
             history: HistoryTab::new(),
             hotkey: HotkeySection::default(),
+            cli_command: None,
         };
         state.set_list(profiles);
         (
@@ -2185,7 +2190,14 @@ impl SettingsState {
             kill_switch_enabled: self.fields_enabled(),
             allow_lan_enabled: self.fields_enabled() && self.form.fields.kill_switch,
             history: self.history.view(&self.profiles),
+            cli_command: self.cli_command.clone(),
         }
+    }
+
+    /// Sets the `Command-line tool` row's command (task 036; `control::install::ln_command` of
+    /// the Agent's executable).
+    pub fn set_cli_command(&mut self, command: Option<String>) {
+        self.cli_command = command;
     }
 }
 
