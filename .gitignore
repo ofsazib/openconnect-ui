@@ -1,11 +1,11 @@
 # Personal Claude Code settings (shared ones live in .claude/settings.json)
 .claude/settings.local.json
 
-# Workflow state (usage hold), local only. No trailing slash: in a task worktree it is
-# a symlink to the main checkout's (scripts/worktree-env.sh).
+# Workflow state (usage hold), local only. No trailing slash: in a task worktree it is a symlink
+# to the main checkout's (scripts/worktree-env.sh), so it is shared.
 .claude/state
 
-# The run level (ORCHESTRATION.md → Run level): one per checkout, so not in .claude/state
+# Run level (ORCHESTRATION.md → Run level): per checkout, never shared between parallel tasks
 /.run-level
 
 # Task worktrees made by the parallel-tasks skill (.claude/PARALLEL.md)
@@ -25,3 +25,7 @@
 /.test-evidence*
 *.profraw
 .DS_Store
+
+# Code map cache (scripts/codemap.mjs), per checkout, rebuilt on demand
+/.codemap.json
+/.codemap.json.*

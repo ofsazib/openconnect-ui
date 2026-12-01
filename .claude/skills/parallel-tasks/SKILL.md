@@ -1,6 +1,6 @@
 ---
 name: parallel-tasks
-description: Find which tasks can run in parallel now, start one or several tasks (each in its own git worktree and unattended background Claude Code session running the ORCHESTRATION.md loop), report their progress, and clean them up. Use when the user says "what can run in parallel", "next tasks", "which tasks can we run", "start 054", "execute 054 055 in parallel", "run tasks …", "task status", "how are the tasks doing", or "clean up 054".
+description: Find which tasks can run in parallel now, start one or several tasks (each in its own git worktree and unattended background Claude Code session running the ORCHESTRATION.md loop), report their progress, clean them up, and optionally keep a chain of them going. Use when the user says "what can run in parallel", "next tasks", "which tasks can we run", "start 054", "execute 054 055 in parallel", "run tasks …", "task status", "how are the tasks doing", "clean up 054", or "auto-chain 3".
 ---
 
 # Parallel tasks
@@ -43,7 +43,8 @@ main checkout only, never from a task worktree.
   below that reads, checks or removes a task's worktree first runs _Find the worktree_ and then
   uses only the `$wt` it sets. A folder it refuses (a symlink, a copy, a folder git doesn't list,
   one git lists twice) is reported, never acted on, even when forced.
-- **Only _clean up <id>_ removes anything**, and only when the user asks for it. _next_,
+- **Only _clean up <id>_ removes anything**, and only when the user asks for it (saying
+  _auto-chain_ asks for it for merged tasks, below). _next_,
   _status_ and _launch_ never remove a worktree, a session record (`claude rm`) or a git worktree
   entry. Nothing in this skill drops git worktree entries: it runs only
   `git worktree prune --dry-run`, to show the user what that command would drop.
@@ -276,7 +277,10 @@ step 2 says so). Suggest _next_, or _clean up_ if the user is done with it.
 
 Only when the user asks for it, for that one id. First run _Find the worktree_ for the id
 (it checks the id's form first). When it refuses, stop and report its line: nothing is checked
-or removed through that folder, even when forced. Then run the _Removal check_: when it refuses
+or removed through that folder, even when forced. Then delete the worktree's offline security
+databases (_Security cache_, below): a `.security-db/` folder is a git clone (the RustSec advisory
+database cargo deny and cargo audit read), so the _Removal check_ would always refuse it as a
+checkout inside the worktree. Then run the _Removal check_: when it refuses
 (the worktree is locked, or another worktree or checkout is inside it), stop and report its line,
 even when forced. Both run before anything else. Then refuse, removing nothing, when any of
 these holds, unless the user explicitly says to force it (discarding that work):
@@ -288,6 +292,27 @@ these holds, unless the user explicitly says to force it (discarding that work):
 - the session may still be running: the _session check_ (above) doesn't exit 0. That covers a
   live session and a state that can't be read. Say `claude stop <short id>` stops it (its
   `state` becomes `stopped`).
+
+### Security cache
+
+Run it with the `$wt` from _Find the worktree_, before the _Removal check_. It deletes only a
+folder named `.security-db` at most three levels below `$wt` that is a real folder (`find -type d`
+never follows or matches a symlink), whose physical path is inside `$wt`, and that git ignores in
+the worktree (a cache `make security-db` refetches, never work). Anything else is left alone, and
+the _Removal check_ then reports it.
+
+<!-- snippet: security-cache -->
+
+```bash
+find "$wt" -mindepth 1 -maxdepth 3 -type d -name .security-db -prune -print 2>/dev/null |
+  while IFS= read -r db; do
+    [ ! -L "$db" ] || continue
+    phys=$(cd "$db" && pwd -P) || continue
+    case "$phys/" in "$wt"/*) ;; *) continue ;; esac
+    git -C "$wt" check-ignore -q "${db#"$wt"/}" || { echo "${id:-?}: $db is not git-ignored, left alone"; continue; }
+    rm -rf -- "$db" && echo "${id:-?}: removed the security cache $db"
+  done
+```
 
 Then, in this order, with the `main` and `wt` that _Find the worktree_ set:
 
@@ -325,6 +350,23 @@ Then, in this order, with the `main` and `wt` that _Find the worktree_ set:
 Never delete the branch (`task/<id>-<slug>` stays, locally and on origin). The slot frees
 itself the next time `scripts/worktree-env.sh` runs.
 
+## "auto-chain 3" — keep up to N tasks running (optional)
+
+Only when the user asks for it, with a limit N (default 3). Run it under `/loop` (for example
+`/loop 20m auto-chain 3`) so it repeats while the user is away; each pass:
+
+1. _status_ (read only).
+2. For each task worktree whose doc on `origin/dev` says `Merged to dev` (or later) and whose
+   session check exits 0: _clean up <id>_ exactly as above, never forced. Any refusal keeps that
+   worktree and is reported; it still counts against N.
+3. _next_ with room = N minus the task worktrees left, then _start_ the suggested batch with the
+   same _Check_ and _Launch_ (never forced; a BLOCK just leaves that task out).
+4. Report one line per task cleaned up, started or kept, and stop the loop when nothing is
+   running and nothing is Ready.
+
+It never clears a `Blocked` task, never answers an escalation, and never cleans up a task that is
+only `In Review`: those wait for the user.
+
 ## What the guards protect against (closed list)
 
 They protect against accidents, not an attacker. Covered: for each of these, _clean up_ refuses
@@ -353,3 +395,8 @@ Not covered: a deliberate race that swaps folders between the last check (_remov
   (`hold-until.txt` there) pauses all of them.
 - The worktree is git-ignored (`.claude/worktrees/`), so the main checkout's `git status` stays
   clean while tasks run.
+- Each worktree has its own run level (`.run-level` at its root, git-ignored): one task ending
+  never changes another's.
+- **Keep the machine awake during unattended runs.** A sleeping host cuts off the sessions'
+  requests. On macOS run `caffeinate -dims` in a terminal for as long as the tasks run (Ctrl-C
+  ends it); elsewhere, the OS's own keep-awake setting.

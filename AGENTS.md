@@ -26,7 +26,7 @@ A change is done only when the gate of every component it touches passes.
 Tasks are Markdown docs under `docs/03-backlog/tasks/`; requirements live in `docs/00-requirements/03-requirements/requirements.md`. The full
 task loop (plan → test-first build → adversarial review → fix rounds → merge) runs in Claude Code
 (`.claude/ORCHESTRATION.md`). Another agent may implement a task doc, but follows the same rules:
-tests first, every acceptance criterion and test-table row covered, `make check` green, and a
+tests first (alongside the code for a `risk: low` task), every acceptance criterion and test-table row covered, `make check` green, and a
 PR reviewed before it reaches `dev`. The guard hooks only run inside Claude Code; for
 other agents the workflow run gate and branch protection are what enforce them.
 

@@ -6,6 +6,9 @@
 # Lists the worktrees git lists under <main checkout>/.claude/worktrees/task-<id>; any other
 # worktree is skipped. Run it from anywhere in the repository: bash scripts/task-status.sh
 set -euo pipefail
+if [ -n "${ZSH_VERSION:-}" ]; then
+	setopt nonomatch
+fi
 
 main=$(dirname "$(cd "$(git rev-parse --git-common-dir)" && pwd -P)")
 found=0
@@ -34,7 +37,7 @@ while IFS= read -r line; do
 		doc=$f
 		break
 	done
-	status=$( [ -n "$doc" ] && sed -n -E 's/^status: *([^#]*[^#[:space:]])?[[:space:]]*(#.*)?$/\1/p' "$doc" | head -n 1 || true)
+	task_status=$( [ -n "$doc" ] && sed -n -E 's/^status: *([^#]*[^#[:space:]])?[[:space:]]*(#.*)?$/\1/p' "$doc" | head -n 1 || true)
 	round=0
 	orch=
 	for f in "$wt"/docs/03-backlog/tasks/*/"$id"-log-* "$wt"/docs/03-backlog/tasks/dev-done/*/"$id"-log-*; do
@@ -48,7 +51,7 @@ while IFS= read -r line; do
 	if [ -n "$orch" ]; then
 		last=$(grep '^| 20' "$orch" | tail -n 1 | cut -c1-160 || true)
 	fi
-	echo "$id · $branch · ${status:-no doc} · r$round · ${last:-no orch log yet}"
+	echo "$id · $branch · ${task_status:-no doc} · r$round · ${last:-no orch log yet}"
 done < <(git worktree list --porcelain)
 
 [ "$found" = 1 ] || echo "no task worktrees"
