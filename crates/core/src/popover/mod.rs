@@ -422,7 +422,8 @@ pub struct Placement {
 
 /// The space kept to the monitor's edges, in points.
 pub const MARGIN: f64 = 8.0;
-/// The menu bar's height used when the icon's rect is unknown, in points.
+/// The menu bar's height used when the icon's rect is unknown or outside every menu-bar band, in
+/// points.
 pub const MENU_BAR_H: f64 = 24.0;
 /// The space between the icon and the popover, in points.
 pub const ICON_GAP: f64 = 4.0;
@@ -430,6 +431,35 @@ pub const ICON_GAP: f64 = 4.0;
 /// bar, up to about 37 beside a camera notch; unverified bounds, task 043 round 2): a reading of
 /// the item's physical height over a monitor's scale outside them is not that item's screen.
 pub const BAR_H: std::ops::RangeInclusive<f64> = 20.0..=44.0;
+
+/// The tolerance of the menu-bar band's edges, in points (unverified; task 043.02 Known limit K3).
+pub const BAND_TOL: f64 = 1.0;
+
+/// Whether the tray item's rect `icon` (physical pixels, as `TrayIcon::rect` gives it) lies in
+/// a menu-bar band (task 043.02 D3). `true` only when one monitor `m` of a finite scale above 0,
+/// with `icon` and `m`'s rect each read over `m`'s scale, has all six: a width above 0, a height
+/// above 0, the left edge at most [`BAND_TOL`] left of the monitor's, the right edge more than
+/// [`BAND_TOL`] left of the monitor's (an item flush with the right edge is macOS's parking
+/// spot, task 043.02 R3), the top at most [`BAND_TOL`] above the monitor's, the bottom at most
+/// the tallest bar ([`BAR_H`]'s end) plus [`BAND_TOL`] below the monitor's top. Everything else
+/// is `false`: no monitor, a NaN anywhere (every comparison with it is false), a rect below the
+/// band, flush right or off every monitor.
+#[must_use]
+pub fn in_menu_bar(icon: Rect, monitors: &[Monitor]) -> bool {
+    monitors.iter().any(|m| {
+        if !(m.scale.is_finite() && m.scale > 0.0) {
+            return false;
+        }
+        let area = m.rect.scaled(m.scale);
+        let shown = icon.scaled(m.scale);
+        shown.w > 0.0
+            && shown.h > 0.0
+            && shown.x >= area.x - BAND_TOL
+            && shown.x + shown.w < area.x + area.w - BAND_TOL
+            && shown.y >= area.y - BAND_TOL
+            && shown.y + shown.h <= area.y + *BAR_H.end() + BAND_TOL
+    })
+}
 
 /// How well monitor `m` (logical rect `area`) explains the icon's physical rect: lower is
 /// better, by this order: the converted centre lies on it, the converted height is a menu bar's
@@ -447,17 +477,20 @@ fn rank(icon: Rect, m: &Monitor, area: &Rect) -> (bool, bool, f64, f64) {
 
 /// Where a popover `width` × `height` points goes under the tray icon `icon` (physical pixels) on
 /// `monitors`:
+/// 0. an icon rect outside every monitor's menu-bar band ([`in_menu_bar`]) counts as no icon rect
+///    (task 043.02 D7: macOS's placeholder rect of an item it doesn't show);
 /// 1. each monitor's logical rect is its physical rect over its own scale;
 /// 2. the icon's logical rect is its physical rect over the scale of the monitor that explains
 ///    it best, each read with its own scale, in this order: holds the converted centre, gives a
 ///    menu bar's height ([`BAR_H`]), has its top edge nearest the converted top, is nearest the
 ///    converted centre; the first in `monitors` on a tie; no monitor → no clamp;
-/// 3. no icon rect → the first monitor's top-right corner, `MARGIN` in and `MENU_BAR_H` down;
+/// 3. no icon rect (or one outside every band) → the first monitor's top-right corner, `MARGIN` in and `MENU_BAR_H` down;
 /// 4. centred under the icon, `ICON_GAP` below it, then clamped to the target monitor with
 ///    `MARGIN` (to its left margin when wider than it), the height at most the monitor's less
 ///    two margins.
 #[must_use]
 pub fn place(icon: Option<Rect>, width: f64, height: f64, monitors: &[Monitor]) -> Placement {
+    let icon = icon.filter(|i| in_menu_bar(*i, monitors));
     let logical: Vec<Rect> = monitors.iter().map(|m| m.rect.scaled(m.scale)).collect();
     let (anchor_x, anchor_y, target) = match icon {
         Some(icon) => {
