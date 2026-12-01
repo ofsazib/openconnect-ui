@@ -65,13 +65,12 @@ them to a GitHub release, and update the cask in `ofsazib/homebrew-tap`.
   removes the app. Settings, logs and Keychain items stay; `brew uninstall --zap` removes them too.
 - **Minimum macOS of the bundled openconnect** (found 2026-12-01: a local `make release-adhoc` on
   macOS 26 warned that openconnect and 13 dylibs "need macOS 26.0; the app says 13.0"): each CI job
-  builds on the oldest available runner of its architecture, `check-release` treats that warning as
-  an **error** in CI, and the cask's `depends_on macos` and the app's `LSMinimumSystemVersion` are set
+  builds on the oldest available runner of its architecture, `check-release` treats a bundled `minos` above `LSMinimumSystemVersion` as an error in every mode (and `bundle.sh` sets the plist to the highest bundled `minos`), and the cask's `depends_on macos` and the app's `LSMinimumSystemVersion` are set
   to the highest `minos` the bundled binaries need (never lower than what they need). If that is
   above 13, NFR-PLAT-001's macOS 13 claim is updated through the register's change path in the same
   PR, and the README says which macOS the release needs.
-- Creating the `ofsazib/homebrew-tap` repository and the `TAP_TOKEN` secret are the developer's
-  steps, listed in the PR's human section.
+- The developer created the `ofsazib/homebrew-tap` repository and the `TAP_TOKEN` secret on
+  2026-12-01; the PR's human section records them as done.
 
 ## 3. Out of Scope
 
@@ -89,8 +88,9 @@ them to a GitHub release, and update the cask in `ofsazib/homebrew-tap`.
 - Stored data: GitHub release assets; the cask file in the tap; no secret in the repo, the cask or
   logs (`TAP_TOKEN` only as a masked Actions secret).
 - Processes and IPC: CI jobs only.
-- OS states: `brew upgrade` while the app runs → the cask's `quit` stanza stops it; the next launch
-  updates the Helper (029).
+- OS states: `brew upgrade` while the app runs → the cask's `quit` stanza stops it and the
+  uninstall script removes the Helper (with the kill switch's pf rules); the next launch installs
+  the Helper again through the administrator prompt (029; Known limit 7).
 - Accessibility: [N/A]
 
 ## 5. Functional Requirements
@@ -123,14 +123,48 @@ them to a GitHub release, and update the cask in `ofsazib/homebrew-tap`.
 
 ## 8. Edge Cases
 
-- Re-running a tag's workflow → the release is updated, not duplicated; the cask commit is
-  idempotent.
+- Re-running a tag's workflow → a release that already holds its two zips and `SHA256SUMS` is
+  refused (delete it to rebuild: a live cask pins those hashes); a release missing any of them is
+  completed; never duplicated; the cask commit is idempotent.
 - A tap push conflict → retry once after a rebase, then fail.
 - Known limits:
   1. Users approve nothing at install, because the cask removes the quarantine attribute; a user
      who downloads the zip by hand gets Gatekeeper's prompt (README explains "Open Anyway").
   2. The app is ad-hoc signed: macOS shows it as from an unidentified developer.
   3. 021's launch at login may not work for an ad-hoc app (checked in the local test).
+  4. Runner labels `macos-14` (arm64, oldest Apple Silicon) and `macos-15-intel` (the only Intel
+     image) are unverified constants for December 2026: GitHub retires images; a retired label fails
+     the `build` job (nothing published). Fix: change the label in `release.yml`.
+  5. Homebrew has no x86_64 bottles for most of openconnect's tree (task 034 plan P1): the Intel build compiles
+     them from source (slow; may break when Homebrew stops building on Intel). The Intel release
+     lasts as long as Homebrew builds there.
+  6. The minimum macOS comes from the runner (task 034 plan P1): expected Apple Silicon 14.0 (Sonoma), Intel 15.0
+     (Sequoia), not 13. The local universal `make bundle` on the dev Mac says 26.0. The exact values
+     are checked only when the first tag builds.
+  7. `brew upgrade` runs the uninstall script (task 034 plan P3): the Helper is removed and the upgraded app asks
+     for the administrator password on its next launch to install it again; a Tunnel up during
+     `brew upgrade` stops, and the kill switch's pf rules and state file are removed, so traffic is
+     not blocked until the upgraded app reinstalls the Helper and the user turns the kill switch on
+     again (or the Agent re-applies it on its next Connect).
+  8. `install-test` runs after `publish` (it needs the real download URLs): a failure leaves a GitHub
+     release with no cask update; `docs/release.md` says to delete that release and tag a fix.
+     Re-running a tag whose release holds all 3 assets fails at `publish` by design; to rebuild
+     the same version, delete the release first (`docs/release.md`). GitHub's "Re-run failed jobs"
+     after an `install-test` failure keeps the finished `publish` and does not hit that refusal.
+  9. GitHub keeps one running and one pending run per concurrency group: a third tag pushed while
+     two are queued cancels the pending one (re-run it). G7 reads the tags fetched at the `tap`
+     job's start.
+  10. 029.01's `installed-by.toml` is not merged; the uninstall removes it once 029.01 adds it to
+     `helper-install.sh uninstall`.
+  11. The `quit` stanza needs the Agent to handle the AppleScript quit event; checked only by
+     `install-test` (AC 7 "no running Agent").
+  12. `brew audit --cask --strict` audits that apply only to some taps (signing, notarization) are
+     checked only in CI; a failure there stops the release before `publish`.
+  13. The workflow lint needs `/usr/bin/ruby` (Psych); present on macOS 26 and the runners, but Apple
+      may remove it: the lint then exits 1 (refuses), it never passes without parsing.
+  14. `scan` cannot read its own log (still running); it has no token.
+  15. Homebrew `zap trash:` moves the listed paths to the Trash; the Keychain loop deletes at most
+      500 items.
 
 ## 8b. Hostile shapes
 
@@ -181,7 +215,7 @@ them to a GitHub release, and update the cask in `ofsazib/homebrew-tap`.
       `ghs_`, `ghr_`) in CI (the scan job has no access to the token's value).
 - [ ] AC 7: on the clean runner, after `brew uninstall --cask`: no Helper path, no pf rules, Agent not
       running, settings/logs present; after `--zap`: settings, logs and Keychain items gone.
-- [ ] AC 8: a fixture binary with a higher `minos` makes `check-release` fail in CI mode.
+- [ ] AC 8: a fixture binary with a higher `minos` makes `check-release` fail (in every mode, so in CI too).
 - [ ] AC 9: `bump-version.sh` tests: `1.2` / `v1.2.3` / `1.2.3-x` refused, a lower or equal version
       refused, `0.1.1` after `0.1.0` accepted and `Cargo.lock` updated.
 - [ ] Refused tag on a commit not reachable from `main` → nothing published.

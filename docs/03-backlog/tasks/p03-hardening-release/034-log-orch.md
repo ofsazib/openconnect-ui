@@ -10,6 +10,8 @@ task: 034 · branch: task/034-homebrew-release-ci-builds-ad-hoc-apps-publishes-a
 | 2026-12-01 22:58 | 1    | orchestrator        | status In Progress |          |     |        | merge-recheck: continue |
 | 2026-12-01 23:10 | 2 | task-implementer (Opus, build, fresh) | plan | 12m | 034-log-plan.md | 649494a | probes P1–P4; D16 spec amendment flagged |
 | 2026-12-01 23:14 | 2 | task-reviewer (Opus, plan) | plan review: FAIL | 3m | 034-log-rev-r1-plan.md | 649494a | F1 spec amendment A4 (human), F2 re-run clobber, F3 .yaml lint; F4/F5 wording |
+| 2026-12-01 23:18 | 2 | task-implementer (Opus, build, resumed) | plan | 2m | 034-log-plan.md | 74d5676 | plan fix F1–F3 + G6 note; F2 option (a) |
+| 2026-12-01 23:20 | 2 | task-reviewer (Opus, plan) | plan review: PASS (with edits) | 1m | 034-log-rev-r1-plan2.md | 74d5676 | F1–F5 fixed; W1–W4 wording applied |
 
 ## Decisions
 
@@ -22,6 +24,8 @@ task: 034 · branch: task/034-homebrew-release-ci-builds-ad-hoc-apps-publishes-a
 - 2026-12-01 23:14 — plan review notes (G6 env_delete; CI-only rows run on the first tag): accept, as the reviewer said; G6's note goes to the implementer with the fix.
 - 2026-12-01 23:14 — F1 needs a human decision (amendment A4 to the locked interface spec and tech spec): asked the developer before resuming the implementer.
 - 2026-12-01 23:16 — developer approved amendment A4 (minimum macOS follows the bundled openconnect). Orchestrator applied it: interface spec §Users and scope line 9 + A4 row; tech spec §7 line 44 cites A4; task doc §5 and §14 (F4 lines 99, 195). Register row NFR-PLAT-001 (D15) is left to the implementer, citing spec A4.
+- 2026-12-01 23:20 — plan re-check: every finding wording (W1–W4) → PASS with edits. Applied W2, W3 and the new D24/D25 rows to the plan; applied task doc Doc fixes D1, D2 (plan limits 1–12 → §8 limits 4–15), D3, D22, D24 (W1), D25 (W4).
+- 2026-12-01 23:20 — plan re-check note (hand-deleted asset under a live cask): accept — covered by the Siblings row and docs/release.md (D23), as the reviewer said.
 
 ## Related logs
 
