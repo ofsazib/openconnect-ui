@@ -3,13 +3,14 @@ task: 034
 title: "[Desktop] Homebrew release: CI builds ad-hoc apps per architecture, publishes a GitHub release and updates the tap"
 type: Story
 priority: P3
-status: Draft # set Ready by hand only after the developer's local ad-hoc test of the finished app
+status: Ready # developer's local ad-hoc test done 2026-12-01 (dev 891fe48: installs, connects, popover and menu-bar icon work)
 epic: Kill switch, import, signed and notarized releases
 parent:
 depends_on: [029, 030.02, 031, 036, 037, 031.02, 040]
 spec_refs: [docs/00-requirements/01-interface-specs/openconnect-ui-requirements-v1.md, docs/01-technical-specs/01-architecture/openconnect-ui-technical-specification-v01.md] # spec §F18 (amended A2), §Users and scope (Apple Silicon and Intel), §Non-functional (Packaging, amended A2); tech §5 Infra; app.md _Packaging and release_
 adr_refs: [0013]
 fr_refs: [FR-UPD-001, NFR-PLAT-001]
+risk: high
 security_sensitive: true # outbound publishing from CI with a token for the tap repository
 data_loss: false
 estimate: 5
@@ -18,9 +19,9 @@ created: 2026-11-25
 
 # 034 — [Desktop] Homebrew release: CI builds ad-hoc apps per architecture, publishes a GitHub release and updates the tap
 
-Rewritten 2026-11-30 (spec amendment A2, ADR 0013). **Start only after the developer has tested
-the finished app locally with `make release-adhoc`**: the doc stays `Draft` until then, so
-auto-chain does not start it.
+Rewritten 2026-11-30 (spec amendment A2, ADR 0013). The developer's local ad-hoc test passed on
+2026-12-01, so the doc is `Ready`. Scope updated 2026-12-01 with the developer's release flow
+(_Release procedure_ below), the uninstall rule and the minimum macOS of the bundled openconnect.
 
 ## 1. Objective
 
@@ -42,6 +43,32 @@ them to a GitHub release, and update the cask in `ofsazib/homebrew-tap`.
   uninstall script (029) with `sudo: true`, `launchctl` and `quit` stanzas for the Agent; `zap`
   removes the user's settings, logs and Keychain items only on `brew uninstall --zap`.
 - README: install, upgrade and uninstall with Homebrew; the first-launch Helper prompt (029).
+- **Release procedure** (decided by the developer 2026-12-01; written in `docs/release.md` and
+  linked from the README):
+  1. The developer asks the agent for "release X.Y.Z". The agent runs a small task on a
+     `task/release-X.Y.Z` branch cut from `dev` that bumps the workspace version (`Cargo.toml`
+     `[workspace.package] version` and `Cargo.lock`) and adds a `CHANGELOG.md` entry (merged PRs since
+     the last tag), PR → `dev`, auto-merged after the usual checks.
+  2. The agent opens the `dev` → `main` PR titled `Release vX.Y.Z`; the developer reviews and merges it
+     (humans merge `dev` → `main`).
+  3. After that merge the developer pushes the tag on `main` (agents never push tags):
+     `git fetch origin && git tag vX.Y.Z origin/main && git push origin vX.Y.Z`. The tag starts the
+     release workflow (the `v*` trigger above).
+  4. The workflow refuses a tag that isn't on `main`'s history or whose version doesn't match
+     `Cargo.toml` (AC 5).
+  - A helper `scripts/bump-version.sh X.Y.Z` (semver checked, updates `Cargo.toml` and `Cargo.lock`
+    through `cargo`, refuses a version not greater than the current one) for step 1.
+- **Uninstall** (decided 2026-12-01): `brew uninstall --cask openconnect-ui` quits the app, runs the
+  app's bundled `uninstall.sh` with `sudo: true` (removes the Helper, its LaunchDaemon, the openconnect
+  copy, the kill-switch pf anchor and state file, and 029.01's `installed-by.toml` if present) and
+  removes the app. Settings, logs and Keychain items stay; `brew uninstall --zap` removes them too.
+- **Minimum macOS of the bundled openconnect** (found 2026-12-01: a local `make release-adhoc` on
+  macOS 26 warned that openconnect and 13 dylibs "need macOS 26.0; the app says 13.0"): each CI job
+  builds on the oldest available runner of its architecture, `check-release` treats that warning as
+  an **error** in CI, and the cask's `depends_on macos` and the app's `LSMinimumSystemVersion` are set
+  to the highest `minos` the bundled binaries need (never lower than what they need). If that is
+  above 13, NFR-PLAT-001's macOS 13 claim is updated through the register's change path in the same
+  PR, and the README says which macOS the release needs.
 - Creating the `ofsazib/homebrew-tap` repository and the `TAP_TOKEN` secret are the developer's
   steps, listed in the PR's human section.
 
@@ -82,7 +109,14 @@ them to a GitHub release, and update the cask in `ofsazib/homebrew-tap`.
    `/Applications` with no quarantine attribute, and `brew uninstall --cask` removes it and the
    Helper. (FR-UPD-001)
 5. The workflow fails, publishing nothing, when the tag is not `v<semver>`, the tag does not match
-   the workspace version, or either build fails. (FR-UPD-001)
+   the workspace version, the tag's commit is not on `main`, or either build fails. (FR-UPD-001)
+7. `brew uninstall --cask` leaves no file of the Helper's (LaunchDaemon plist, Helper binary,
+   openconnect copy, pf anchor rules, kill-switch state) and no running Agent; settings, logs and
+   Keychain items remain; `brew uninstall --zap --cask` removes those too. (FR-UPD-001)
+8. In CI, a bundled binary whose `minos` is above the app's `LSMinimumSystemVersion` fails the
+   build; the published cask's `depends_on macos` equals the app's minimum. (NFR-PLAT-001)
+9. `docs/release.md` describes the release procedure; `scripts/bump-version.sh` refuses a
+   non-semver or non-increasing version (tests). (FR-UPD-001)
 6. `TAP_TOKEN` appears in no log or artifact; the workflow's permissions are `contents: write` for
    this repository only and the token is scoped to the tap. (FR-UPD-001)
 
@@ -143,6 +177,12 @@ them to a GitHub release, and update the cask in `ofsazib/homebrew-tap`.
       published.
 - [ ] AC 6 / 8b: workflow lint: no `pull_request*` triggers, `TAP_TOKEN` only in the tap job;
       logs scanned for the token value in CI.
+- [ ] AC 7: on the clean runner, after `brew uninstall --cask`: no Helper path, no pf rules, Agent not
+      running, settings/logs present; after `--zap`: settings, logs and Keychain items gone.
+- [ ] AC 8: a fixture binary with a higher `minos` makes `check-release` fail in CI mode.
+- [ ] AC 9: `bump-version.sh` tests: `1.2` / `v1.2.3` / `1.2.3-x` refused, a lower or equal version
+      refused, `0.1.1` after `0.1.0` accepted and `Cargo.lock` updated.
+- [ ] Refused tag on a commit not reachable from `main` → nothing published.
 - [ ] (state, event): N/A — no state machine.
 - [ ] Concurrency: two tags pushed close together → the `concurrency` group serialises tap
       updates.
