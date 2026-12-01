@@ -18,8 +18,8 @@ use tokio::task::JoinSet;
 
 use crate::platform::xpc::ListenOn;
 use crate::self_check::{
-    CHECK_DEADLINE, CHECK_EVERY, PeerSeen, RemovalEnd, SelfCheck, SelfCheckConfig, Timing,
-    production_job, remove_self, run_checks,
+    CHECK_DEADLINE, PeerSeen, RemovalEnd, SelfCheck, SelfCheckConfig, Timing, production_job,
+    remove_self, run_checks,
 };
 use crate::tunnel::{self, TunnelConfig};
 use ocui_core::self_removal::Refusal;
@@ -240,7 +240,7 @@ fn start_checks(
     }
     let timing = Timing {
         grace: config.grace(),
-        every: CHECK_EVERY,
+        every: config.every(),
         deadline: CHECK_DEADLINE,
     };
     let job = production_job(SelfCheck::new(config.clone(), Arc::clone(peers)));

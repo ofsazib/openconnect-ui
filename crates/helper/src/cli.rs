@@ -90,8 +90,8 @@ pub struct Cli {
 
     /// Debug builds only (test-only, task 029.01): the self-check's and self-removal's paths
     /// under `<dir>` (the same layout as `/`), the Helper's own euid as the required owner,
-    /// `<dir>/launchctl` as the bootout program and no start grace. It sets paths and the grace
-    /// only; it does not start a removal. Absent from release builds.
+    /// `<dir>/launchctl` as the bootout program, no start grace and a check every 500 ms. It
+    /// sets paths and timing only; it does not start a removal. Absent from release builds.
     #[cfg(debug_assertions)]
     #[arg(long, hide = true, value_parser = absolute_dir, conflicts_with = "install_openconnect")]
     pub test_self_check_root: Option<std::path::PathBuf>,

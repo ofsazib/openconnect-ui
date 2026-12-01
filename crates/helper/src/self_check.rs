@@ -38,13 +38,17 @@ use crate::platform::{installed_by, removal};
 /// The production bootout program.
 pub const LAUNCHCTL: &str = "/bin/launchctl";
 
+/// The check period under the `Test` config (debug builds): end-to-end tests see several checks.
+pub const TEST_CHECK_EVERY: Duration = Duration::from_millis(500);
+
 /// Where the self-check looks and as whom (closed list).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SelfCheckConfig {
     /// `/`, owner root, `/bin/launchctl` (after its pin check), the 120 s start grace.
     Production,
     /// Debug builds (`--test-self-check-root`): every path under `root`, `owner` as the
-    /// required owner, `<root>/launchctl`, no start grace.
+    /// required owner, `<root>/launchctl`, no start grace, a check every
+    /// [`TEST_CHECK_EVERY`].
     Test {
         /// The root standing in for `/`.
         root: PathBuf,
@@ -62,6 +66,15 @@ impl SelfCheckConfig {
         match self {
             Self::Test { .. } => Duration::ZERO,
             Self::Production | Self::Disabled(_) => START_GRACE,
+        }
+    }
+
+    /// The time between two checks: [`TEST_CHECK_EVERY`] under `Test`, else [`CHECK_EVERY`].
+    #[must_use]
+    pub const fn every(&self) -> Duration {
+        match self {
+            Self::Test { .. } => TEST_CHECK_EVERY,
+            Self::Production | Self::Disabled(_) => CHECK_EVERY,
         }
     }
 
@@ -257,7 +270,10 @@ impl SelfCheck {
             )
         };
         match decision {
-            Decision::Keep => Outcome::Kept,
+            Decision::Keep => {
+                tracing::debug!(event = "self_check_kept");
+                Outcome::Kept
+            }
             Decision::Wait => {
                 tracing::debug!(event = "self_check_waiting");
                 Outcome::Waiting

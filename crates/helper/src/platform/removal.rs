@@ -8,7 +8,7 @@
 //!   in place;
 //! - `Entry`: a real directory is removed with `remove_dir_all` (symlinks inside are unlinked,
 //!   not followed); anything else is unlinked;
-//! - `EmptyDir`: a real directory is removed only when empty (`rmdir`; not empty → left in
+//! - `EmptyDir`: a real directory is removed only when empty (`unlinkat` with `AT_REMOVEDIR`; not empty → left in
 //!   place); a symlink is unlinked; anything else is left in place.
 //!
 //! A target whose parent directory (`Library/PrivilegedHelperTools/<id>` or
@@ -81,10 +81,21 @@ fn remove_one(target: Target, path: &Path) -> io::Result<StepEnd> {
             gone_ok(std::fs::remove_file(path))
         }
         (TargetKind::Entry, true, _) => gone_ok(std::fs::remove_dir_all(path)),
-        (TargetKind::EmptyDir, true, _) => match std::fs::remove_dir(path) {
-            Err(e) if e.kind() == io::ErrorKind::DirectoryNotEmpty => Ok(StepEnd::LeftInPlace),
-            other => gone_ok(other),
-        },
+        // `unlinkat(AT_FDCWD, path, AT_REMOVEDIR)`: the G5 import list has `unlinkat`, not
+        // `rmdir`.
+        (TargetKind::EmptyDir, true, _) => {
+            match nix::unistd::unlinkat(
+                nix::fcntl::AT_FDCWD,
+                path,
+                nix::unistd::UnlinkatFlags::RemoveDir,
+            ) {
+                Err(nix::errno::Errno::ENOTEMPTY | nix::errno::Errno::EEXIST) => {
+                    Ok(StepEnd::LeftInPlace)
+                }
+                Err(e) => gone_ok(Err(io::Error::from(e))),
+                Ok(()) => Ok(StepEnd::Done),
+            }
+        }
     }
 }
 

@@ -574,6 +574,8 @@ async fn slow_check_times_out_and_skips() {
 fn config_grace_and_launchctl() {
     let t = config(Path::new("/r"));
     assert_eq!(t.grace(), Duration::ZERO);
+    assert_eq!(t.every(), Duration::from_millis(500));
+    assert_eq!(SelfCheckConfig::Production.every(), CHECK_EVERY);
     assert_eq!(t.launchctl(), Some(PathBuf::from("/r/launchctl")));
     assert_eq!(
         t.removal_paths(),

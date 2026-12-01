@@ -3,7 +3,7 @@
 # development Mac (run under sudo), or removes it. `make` builds the Helper first, as the invoking
 # user; this script never builds.
 #
-# usage: helper-install.sh install   --bundle-id <id> --helper-bin <absolute file> --openconnect-dir <absolute dir> [--allowed-uid <uid>] [--prefix <dir>] [--dry-run]
+# usage: helper-install.sh install   --bundle-id <id> --helper-bin <absolute file> --openconnect-dir <absolute dir> [--allowed-uid <uid>] [--app-path <absolute .app dir>] [--prefix <dir>] [--dry-run]
 #        helper-install.sh uninstall --bundle-id <id> [--prefix <dir>] [--dry-run]
 #
 # Paths (one function, paths(), of the validated --prefix and --bundle-id):
@@ -17,6 +17,9 @@
 #   <prefix>/Library/Logs/<id>/helper.log                     the job's stdout and stderr (dir 0755)
 #   <prefix>/var/run/<id>/                                    a 030-era socket directory: install and uninstall remove it (remove_sock_dir's closed list; task 030.02)
 #   <prefix>/Library/Application Support/<id>/killswitch.toml the kill switch's state file (task 032; the Helper writes it, dir 0700)
+#   <prefix>/Library/Application Support/<id>/installed-by.toml the installing app's path and id (task 029.01; root:wheel 0644;
+#                                                             only with --app-path; install without it removes a stale one;
+#                                                             uninstall removes it and its .new)
 # Legacy (before task 031), removed by install and uninstall when they are files or symlinks:
 #   <prefix>/Library/PrivilegedHelperTools/<id>.openconnect, <id>.vpnc-script, <id>.vpnc-wrapper
 # Uninstall, after the job is booted out (task 032): <prefix>/sbin/pfctl -a com.apple/250.<id> -F rules
@@ -59,9 +62,15 @@
 # empty, "." or ".." component; spaces, quotes, "$", "\" and parentheses pass (each value is only
 # ever expanded inside double quotes). --prefix keeps valid_abs_path.
 #
+# --app-path (install only, task 029.01): the installing app, recorded in installed-by.toml for
+# the Helper's self-check. It passes valid_src_path, its last component ends in ".app" after at
+# least one byte, no component is "AppTranslocation" (a translocated copy is not recorded), and it
+# is an existing directory, not a symlink. The record is written (TOML basic strings: "\" and
+# '"' escaped) after the old job is booted out and after the plist, before the bootstrap.
+#
 # Exit: 0 done; 2 refused input (checked before any change or launchctl call: unknown option or
 # subcommand, a repeated or missing option, a bad --bundle-id, --prefix, --helper-bin,
-# --openconnect-dir (relative, a symlink, missing, not a directory) or --allowed-uid (not
+# --openconnect-dir, --app-path (relative, a symlink, missing, not a directory) or --allowed-uid (not
 # 1..4294967294, with uninstall, or, run as a user other than root, not the caller's uid), a run
 # as root without --allowed-uid or a valid SUDO_UID (install), a run as another user without
 # --prefix or --dry-run; under --dry-run too);
@@ -148,6 +157,8 @@ OC_DIR=
 HAVE_OC=0
 ARG_UID=
 HAVE_UID=0
+APP_PATH=
+HAVE_APP=0
 DRY=0
 while [ $# -gt 0 ]; do
 	opt=$1
@@ -182,6 +193,14 @@ while [ $# -gt 0 ]; do
 		[ $HAVE_OC = 0 ] || refuse "repeated option: $opt"
 		OC_DIR=$2
 		HAVE_OC=1
+		shift 2
+		;;
+	--app-path)
+		[ "$CMD" = install ] || refuse "unknown option for $CMD: $opt"
+		[ $# -ge 2 ] || refuse "missing value for $opt"
+		[ $HAVE_APP = 0 ] || refuse "repeated option: $opt"
+		APP_PATH=$2
+		HAVE_APP=1
 		shift 2
 		;;
 	--allowed-uid)
@@ -219,6 +238,15 @@ if [ "$CMD" = install ]; then
 	valid_src_path "$OC_DIR" || refuse "invalid --openconnect-dir: $OC_DIR (absolute, no . or .. components, no control characters, at most 900 bytes)"
 	if [ -L "$OC_DIR" ] || [ ! -d "$OC_DIR" ]; then
 		refuse "invalid --openconnect-dir: $OC_DIR is not an existing directory (or is a symlink): run make bundle-openconnect (it needs Homebrew openconnect on this Mac)"
+	fi
+	if [ $HAVE_APP = 1 ]; then
+		valid_src_path "$APP_PATH" || refuse "invalid --app-path: $APP_PATH (absolute, no . or .. components, no control characters, at most 900 bytes)"
+		app_name=${APP_PATH##*/}
+		[[ $app_name == ?*.app ]] || refuse "invalid --app-path: $APP_PATH does not end in <name>.app"
+		case /$APP_PATH/ in */AppTranslocation/*) refuse "invalid --app-path: $APP_PATH is a translocated copy" ;; esac
+		if [ -L "$APP_PATH" ] || [ ! -d "$APP_PATH" ]; then
+			refuse "invalid --app-path: $APP_PATH is not an existing directory (or is a symlink)"
+		fi
 	fi
 fi
 
@@ -264,6 +292,7 @@ paths() {
 	LEGACY_WRAPPER=$HELPER_DIR/$BUNDLE_ID.vpnc-wrapper
 	KS_DIR="$PREFIX/Library/Application Support/$BUNDLE_ID"
 	KS_STATE=$KS_DIR/killswitch.toml
+	INSTALLED_BY=$KS_DIR/installed-by.toml
 	PFCTL=$PREFIX/sbin/pfctl
 	SYSCTL=$PREFIX/usr/sbin/sysctl
 }
@@ -398,8 +427,53 @@ do_install() {
 	own_root_wheel "$new"
 	replace "$new" "$PLIST"
 
+	if [ $HAVE_APP = 1 ]; then
+		write_installed_by
+	else
+		remove_file "$INSTALLED_BY"
+		remove_file "$INSTALLED_BY.new"
+		[ $LEFT = 0 ] || fail "$INSTALLED_BY is not a file; left in place"
+	fi
+
 	run launchctl bootstrap system "$PLIST" || fail "launchctl bootstrap failed; the files are installed, rerun to retry"
 	echo "helper-install: installed $LABEL (allowed uid $ALLOWED_UID)"
+}
+
+# A TOML basic string of $1: "\" and '"' escaped (control bytes are refused by valid_src_path).
+toml_string() {
+	local s=$1
+	s=${s//\\/\\\\}
+	s=${s//\"/\\\"}
+	printf '"%s"' "$s"
+}
+
+# installed-by.toml (task 029.01): the data dir (0700 root:wheel, created when missing), the
+# record through .new (chmod -N, 0644, root:wheel), then moved over the old one.
+write_installed_by() {
+	if [ -L "$KS_DIR" ] || { [ -e "$KS_DIR" ] && [ ! -d "$KS_DIR" ]; }; then
+		fail "$KS_DIR is not a directory (or is a symlink); nothing changed there"
+	fi
+	if [ ! -d "$KS_DIR" ]; then
+		ensure_dir "$(dirname "$KS_DIR")"
+		run mkdir "$KS_DIR"
+		run chmod -N "$KS_DIR"
+		run chmod 0700 "$KS_DIR"
+		own_root_wheel "$KS_DIR"
+	fi
+	local new=$INSTALLED_BY.new body
+	clear_tmp "$new"
+	body="app_path = $(toml_string "$APP_PATH")
+bundle_id = $(toml_string "$BUNDLE_ID")
+"
+	if [ $DRY = 1 ]; then
+		run write-file "$new"
+	else
+		(umask 077 && printf '%s' "$body" >"$new") || fail "cannot write $new"
+	fi
+	run chmod -N "$new"
+	run chmod 0644 "$new"
+	own_root_wheel "$new"
+	replace "$new" "$INSTALLED_BY"
 }
 
 # BIN, a legacy copy or PLIST: a file or symlink is unlinked (a symlink's target is untouched); anything else is
@@ -490,6 +564,9 @@ release_kill_switch() {
 		fi
 	fi
 	remove_file "$KS_STATE"
+	# Task 029.01: the self-removal record goes with the Helper.
+	remove_file "$INSTALLED_BY"
+	remove_file "$INSTALLED_BY.new"
 	if [ -d "$KS_DIR" ] && [ ! -L "$KS_DIR" ]; then
 		shopt -s nullglob dotglob
 		entries=("$KS_DIR"/*)
