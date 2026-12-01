@@ -43,7 +43,7 @@ use crate::runtime::link::HelperEndpoint;
 use anyhow::{Context, Result};
 use ocui_core::popover::{
     DISPLAY_POLL, MENU_BAR_H, Monitor, Placement, PopoverInput, PopoverModel, PopoverOutput,
-    PopoverState, Rect, WIDTH, centre, inside_visible_area, place,
+    PopoverState, Rect, WIDTH, inside_visible_area, place, window_at,
 };
 use ocui_core::profile::Profile;
 use ocui_core::status_item::{AUTOSAVE_NAME, HiddenCheck, ItemPlace, verdict};
@@ -439,20 +439,31 @@ pub fn redraws(msg: &UiMsg) -> bool {
     msg != &UiMsg::Tick
 }
 
-/// Where a window of `size` points opens (task 043.02 D9): centred on the visible area of the
-/// screen with the menu bar (winit's primary monitor, `AppKit`'s visible area), by
-/// [`centre`]; `None` without a primary monitor (macOS then picks the spot).
-fn centred(event_loop: &ActiveEventLoop, size: [f32; 2]) -> Option<LogicalPosition<f64>> {
-    let m = monitors_of(event_loop.primary_monitor().into_iter())
-        .into_iter()
-        .next()?;
-    let (x, y) = centre(
+/// Where a window of `size` points opens (task 043.02 D9, task 043.03): centred by
+/// [`window_at`] on the monitor holding the menu-bar icon's rect `icon` (the monitor the
+/// popover's [`place`] picks), else on the first monitor `available_monitors()` lists; the
+/// primary screen's visible area (`AppKit`) when that monitor is the primary one; `None` without
+/// monitors (macOS then picks the spot).
+fn centred(
+    event_loop: &ActiveEventLoop,
+    icon: Option<Rect>,
+    size: [f32; 2],
+) -> Option<LogicalPosition<f64>> {
+    let monitors = monitors_of(event_loop.available_monitors());
+    let (x, y) = window_at(
         f64::from(size[0]),
         f64::from(size[1]),
-        &m,
+        icon,
+        &monitors,
         crate::platform::primary_visible_area(),
-    );
+    )?;
     Some(LogicalPosition::new(x, y))
+}
+
+/// The menu-bar icon's rect a window opening now is centred by (task 043.03): the tray item's
+/// rect read now, else the last one read (the popover's), else `None`.
+fn window_icon(tray: Option<&TrayIcon>, last: Option<Rect>) -> Option<Rect> {
+    tray.and_then(icon_rect).or(last)
 }
 
 /// `attrs` at `at` when it is given (task 043.02 D9), else unchanged.
@@ -600,7 +611,11 @@ impl TrayApp {
                 None => {
                     match EguiWindow::open(
                         event_loop,
-                        settings_window_attributes(centred(event_loop, settings_view::SIZE)),
+                        settings_window_attributes(centred(
+                            event_loop,
+                            window_icon(self.tray.as_ref(), self.last_icon_rect),
+                            settings_view::SIZE,
+                        )),
                         self.proxy.clone(),
                     ) {
                         Ok(w) => {
@@ -639,7 +654,14 @@ impl TrayApp {
                 (None, Some(t)) => {
                     match EguiWindow::open(
                         event_loop,
-                        prompt_window_attributes(t, centred(event_loop, prompt_view::SIZE)),
+                        prompt_window_attributes(
+                            t,
+                            centred(
+                                event_loop,
+                                window_icon(self.tray.as_ref(), self.last_icon_rect),
+                                prompt_view::SIZE,
+                            ),
+                        ),
                         self.proxy.clone(),
                     ) {
                         Ok(w) => self.prompt_window = Some((w, t.clone())),
@@ -687,7 +709,14 @@ impl TrayApp {
                 (None, Some(t)) => {
                     match EguiWindow::open(
                         event_loop,
-                        otp_window_attributes(t, centred(event_loop, otp_view::SIZE)),
+                        otp_window_attributes(
+                            t,
+                            centred(
+                                event_loop,
+                                window_icon(self.tray.as_ref(), self.last_icon_rect),
+                                otp_view::SIZE,
+                            ),
+                        ),
                         self.proxy.clone(),
                     ) {
                         Ok(w) => self.otp_window = Some((w, t.clone())),
@@ -745,7 +774,14 @@ impl TrayApp {
                 self.trust_window = None;
                 match EguiWindow::open(
                     event_loop,
-                    trust_window_attributes(title, centred(event_loop, trust_view::SIZE)),
+                    trust_window_attributes(
+                        title,
+                        centred(
+                            event_loop,
+                            window_icon(self.tray.as_ref(), self.last_icon_rect),
+                            trust_view::SIZE,
+                        ),
+                    ),
                     self.proxy.clone(),
                 ) {
                     Ok(w) => self.trust_window = Some(w),
@@ -1473,6 +1509,20 @@ mod tests {
             assert_eq!(settings_event_msg(&other), None, "{other:?}");
         }
         assert!(!redraws(&UiMsg::Tick));
+    }
+
+    /// Task 043.03: without a tray item the windows are centred by the last icon rect read,
+    /// and by none when none was read.
+    #[test]
+    fn window_icon_falls_back_to_the_last_rect() {
+        let last = Rect {
+            x: 4500.0,
+            y: 0.0,
+            w: 30.0,
+            h: 24.0,
+        };
+        assert_eq!(window_icon(None, Some(last)), Some(last));
+        assert_eq!(window_icon(None, None), None);
     }
 
     /// The position the attribute tests pass (task 043.02 D9).

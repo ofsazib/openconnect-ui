@@ -882,3 +882,127 @@ fn centre_on_the_visible_area() {
     }
     let _ = centre(780.0, 520.0, &notch, Some(r(f64::NAN, 0.0, 1.0, 1.0)));
 }
+
+/// Task 043.03: the two-monitor layout of the window tests: the notch Mac (scale 2) at the
+/// origin and a 1920×1080 display (scale 1) to its right.
+fn notch_and_external() -> [Monitor; 2] {
+    [notch_mac(), mon(3024.0, 0.0, 1920.0, 1080.0, 1.0)]
+}
+
+/// The notch Mac's visible area under its 33 pt menu bar (task 043.03 §13).
+const NOTCH_VISIBLE: Rect = Rect {
+    x: 0.0,
+    y: 33.0,
+    w: 1512.0,
+    h: 949.0,
+};
+
+/// The window sizes of task 043.03: Settings, password and OTP prompts, Trusted network prompt.
+const WINDOW_SIZES: [(f64, f64); 3] = [(780.0, 520.0), (380.0, 200.0), (560.0, 280.0)];
+
+/// Task 043.03 AC 1, §13 L1–L2: each window's centre is the notch Mac's visible area's centre
+/// (±1 pt) and the window lies inside it, with the icon on its bar and with no icon rect.
+#[test]
+fn window_at_centres_on_the_icon_monitor() {
+    let monitors = notch_and_external();
+    for icon in [Some(r(1838.0, 0.0, 76.0, 66.0)), None] {
+        assert_eq!(target_monitor(icon, &monitors), Some(0), "{icon:?}");
+        for (w, h) in WINDOW_SIZES {
+            let (x, y) = window_at(w, h, icon, &monitors, Some(NOTCH_VISIBLE)).unwrap();
+            let ctx = format!("{icon:?} {w}×{h}: ({x}, {y})");
+            assert!((x + w / 2.0 - 756.0).abs() <= 1.0, "{ctx}");
+            assert!((y + h / 2.0 - 507.5).abs() <= 1.0, "{ctx}");
+            assert!(x >= 0.0 && x + w <= 1512.0, "{ctx}");
+            assert!(y >= 33.0 && y + h <= 982.0, "{ctx}");
+        }
+    }
+    assert_eq!(
+        window_at(780.0, 520.0, None, &monitors, Some(NOTCH_VISIBLE)),
+        Some((366.0, 247.5))
+    );
+}
+
+/// Task 043.03 AC 2, §13 L3, §8 mixed scales: the icon on the second monitor (scale 1 beside
+/// scale 2) opens the windows centred there (its rect less `MENU_BAR_H`; the primary screen's
+/// visible area is not used); the popover's `place` targets the same monitor; an icon rect off
+/// every band (parked flush right, NaN) or none falls back to the first monitor.
+#[test]
+fn window_at_follows_the_icon_monitor() {
+    let monitors = notch_and_external();
+    let on_b = r(4500.0, 0.0, 30.0, 24.0);
+    assert_eq!(target_monitor(Some(on_b), &monitors), Some(1));
+    // Area (3024, 24, 1920, 1056); its centre (3984, 552).
+    for (w, h) in WINDOW_SIZES {
+        let (x, y) = window_at(w, h, Some(on_b), &monitors, Some(NOTCH_VISIBLE)).unwrap();
+        let ctx = format!("{w}×{h}: ({x}, {y})");
+        assert!((x + w / 2.0 - 3984.0).abs() <= 1.0, "{ctx}");
+        assert!((y + h / 2.0 - 552.0).abs() <= 1.0, "{ctx}");
+        assert!(x >= 3024.0 && x + w <= 4944.0, "{ctx}");
+        assert!(y >= 24.0 && y + h <= 1080.0, "{ctx}");
+    }
+    assert_eq!(
+        window_at(780.0, 520.0, Some(on_b), &monitors, None),
+        Some((3594.0, 292.0))
+    );
+    // The popover goes to the same monitor.
+    let p = place(Some(on_b), 320.0, 242.0, &monitors);
+    assert!(p.x >= 3024.0 && p.x + 320.0 <= 4944.0, "{p:?}");
+    // Off every band, NaN or no rect: the first monitor.
+    for icon in [
+        Some(r(4914.0, 0.0, 30.0, 24.0)),
+        Some(r(f64::NAN, 0.0, 30.0, 24.0)),
+        Some(r(4500.0, 500.0, 30.0, 24.0)),
+        None,
+    ] {
+        assert_eq!(target_monitor(icon, &monitors), Some(0), "{icon:?}");
+        assert_eq!(
+            window_at(780.0, 520.0, icon, &monitors, Some(NOTCH_VISIBLE)),
+            Some((366.0, 247.5)),
+            "{icon:?}"
+        );
+    }
+    // The second monitor listed first: the first monitor is the fallback, not the origin one.
+    let swapped = [monitors[1], monitors[0]];
+    assert_eq!(target_monitor(None, &swapped), Some(0));
+    assert_eq!(
+        window_at(780.0, 520.0, None, &swapped, Some(NOTCH_VISIBLE)),
+        Some((3594.0, 292.0))
+    );
+}
+
+/// Task 043.03 AC 3, §13 L4, §8 (a monitor smaller than the window): a window larger than the
+/// target's visible area opens at the area's top-left, on either monitor.
+#[test]
+fn window_at_larger_than_the_monitor() {
+    let monitors = notch_and_external();
+    assert_eq!(
+        window_at(2000.0, 1200.0, None, &monitors, Some(NOTCH_VISIBLE)),
+        Some((0.0, 33.0))
+    );
+    assert_eq!(
+        window_at(
+            2000.0,
+            1200.0,
+            Some(r(4500.0, 0.0, 30.0, 24.0)),
+            &monitors,
+            Some(NOTCH_VISIBLE)
+        ),
+        Some((3024.0, MENU_BAR_H))
+    );
+}
+
+/// Task 043.03 §8, §13 L5: no monitors → no monitor and no position, with or without an icon
+/// rect or a visible area.
+#[test]
+fn window_at_without_monitors_is_none() {
+    for icon in [None, Some(r(1838.0, 0.0, 76.0, 66.0))] {
+        assert_eq!(target_monitor(icon, &[]), None, "{icon:?}");
+        for visible in [None, Some(NOTCH_VISIBLE)] {
+            assert_eq!(
+                window_at(780.0, 520.0, icon, &[], visible),
+                None,
+                "{icon:?}"
+            );
+        }
+    }
+}
