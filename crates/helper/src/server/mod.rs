@@ -127,7 +127,8 @@ impl Bound {
 /// Task 029.01: after `ready` the self-check's timer starts (`self_check::run_checks`); its
 /// removal decision stops the Helper the same way, then runs `self_check::remove_self`: done or
 /// stopped by a signal → `Ok` (exit 0); deferred (the kill switch could not be cleared) → an
-/// error (exit 1, every file left; launchd restarts the job and its next check retries).
+/// error (exit 1, every file left; launchd restarts the job and its next check retries); its
+/// file steps' task ended without a report → an error (exit 1, no bootout).
 ///
 /// # Errors
 /// When the runtime or the signal handlers can't be set up, the Mach service is not available
@@ -220,7 +221,9 @@ async fn serve(bound: Bound) -> Result<()> {
         .await
         {
             Ok(()) | Err(RemovalEnd::Aborted) => {}
-            Err(e @ RemovalEnd::Deferred(_)) => result = Err(anyhow!(e)),
+            Err(e @ (RemovalEnd::Deferred(_) | RemovalEnd::Incomplete)) => {
+                result = Err(anyhow!(e));
+            }
         }
     }
     tracing::info!(event = "stopped", "helper stopped");

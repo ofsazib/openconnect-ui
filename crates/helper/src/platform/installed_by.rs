@@ -84,6 +84,18 @@ fn read_owned(dir: &Path, dir_owner: u32, required_owner: u32) -> Result<Install
     decode(&bytes)
 }
 
+/// Deletes the record in `dir` (round 2, F1: a `Reset` that could not be written); a missing one
+/// is fine.
+///
+/// # Errors
+/// The unlink's error.
+pub(crate) fn drop_record(dir: &Path) -> io::Result<()> {
+    match fs::remove_file(dir.join(INSTALLED_BY)) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        other => other,
+    }
+}
+
 /// Writes `record` into `dir` through the temp file and a rename (module docs).
 ///
 /// # Errors

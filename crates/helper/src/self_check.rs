@@ -10,7 +10,8 @@
 //! of the app exists (`copy_found`: a directory at the recorded `app_path` by `lstat`, or a peer
 //! seen: a `Hello` accepted since the previous check or a connection still open, [`PeerSeen`])
 //! and applies `ocui_core::self_removal::decide`, writing `missing_since` for its `Start` and
-//! `Reset`. Only a `Remove` decision sends on the removal channel; the channel's sender exists
+//! `Reset`. A `Reset` whose write fails deletes the record (the check is then disabled), and the
+//! process keeps the found copy's time so an older `missing_since` never counts (round 2, F1). Only a `Remove` decision sends on the removal channel; the channel's sender exists
 //! only in `server::serve` and here, and no XPC command, flag or environment variable reaches
 //! it.
 //!
@@ -19,7 +20,9 @@
 //! wait, raced with SIGINT / SIGTERM; any result but `Ok` defers the removal with every file
 //! left), then the fixed file steps (`platform::removal`, each step skipped once the stop flag
 //! is set), then the `launchctl bootout` of its own job, not awaited. It logs
-//! `helper_self_removed` with the count left in place and whether the bootout was spawned.
+//! `helper_self_removed` with the count left in place and whether the bootout was spawned; a
+//! file-step task that ends without its report logs `self_removal_incomplete` instead, runs no
+//! bootout and ends the Helper with exit 1.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -172,8 +175,11 @@ pub enum Outcome {
     Remove,
     /// The check did not finish within [`CHECK_DEADLINE`].
     TimedOut,
-    /// The `missing_since` write failed (nothing changed on disk).
+    /// The `missing_since` write failed (and, for a `Reset`, dropping the record failed too).
     WriteFailed,
+    /// A `Reset` write failed and the record was deleted: the self-check is disabled until the
+    /// next install from the app (round 2, F1).
+    RecordDropped,
 }
 
 /// The self-check's state across checks.
@@ -284,16 +290,31 @@ impl SelfCheck {
             }
             Decision::Reset => match write(None) {
                 Ok(()) => {
+                    self.timer.record_written();
                     tracing::info!(event = "self_check_reset");
                     Outcome::Reset
                 }
                 Err(e) => {
                     tracing::warn!(event = "self_check_write_failed", kind = ?e.kind());
-                    Outcome::WriteFailed
+                    // Round 2 (F1): a stale `missing_since` must not outlive this process
+                    // either: the record is dropped (the self-check is then disabled,
+                    // `missing`); when that fails too, the timer's found-copy time keeps it
+                    // superseded for this process (Known limit 22).
+                    match installed_by::drop_record(&dir) {
+                        Ok(()) => {
+                            tracing::warn!(event = "self_check_record_dropped");
+                            Outcome::RecordDropped
+                        }
+                        Err(e) => {
+                            tracing::warn!(event = "self_check_drop_failed", kind = ?e.kind());
+                            Outcome::WriteFailed
+                        }
+                    }
                 }
             },
             Decision::Start(w) => match write(Some(w)) {
                 Ok(()) => {
+                    self.timer.record_written();
                     tracing::info!(event = "self_check_started");
                     Outcome::Started
                 }
@@ -375,6 +396,10 @@ pub enum RemovalEnd {
     /// A SIGINT or SIGTERM stopped it (whoever stopped the Helper finishes).
     #[error("self-removal aborted by a signal")]
     Aborted,
+    /// The file steps' task did not return a report (it panicked): no bootout; the Helper exits
+    /// 1 and launchd's restart decides again (round 2, security note 2).
+    #[error("self-removal incomplete: the file steps did not finish")]
+    Incomplete,
 }
 
 /// The removal (module docs). `signal` resolves on the first SIGINT / SIGTERM: during the
@@ -417,14 +442,34 @@ pub async fn remove_self(
             !flag.load(Ordering::SeqCst)
         })
     });
-    let report = tokio::select! {
+    let steps = tokio::select! {
         r = &mut files => r,
         () = &mut signal => {
             stop.store(true, Ordering::SeqCst);
             files.await
         }
-    }
-    .unwrap_or_default();
+    };
+    finish_removal(steps.map_err(|_| ()), launchctl)
+}
+
+/// The end of a removal after its file steps (round 2, security note 2): a step task that did
+/// not return a report (it panicked or was cancelled) → `self_removal_incomplete`, no bootout,
+/// [`RemovalEnd::Incomplete`]; a stopped one → [`RemovalEnd::Aborted`]; else the bootout and
+/// `helper_self_removed` with the counts.
+///
+/// # Errors
+/// [`RemovalEnd::Incomplete`], [`RemovalEnd::Aborted`].
+fn finish_removal(
+    steps: Result<removal::RemovalReport, ()>,
+    launchctl: Option<PathBuf>,
+) -> Result<(), RemovalEnd> {
+    let Ok(report) = steps else {
+        tracing::error!(
+            event = "self_removal_incomplete",
+            reason = "step_task_failed"
+        );
+        return Err(RemovalEnd::Incomplete);
+    };
     if report.stopped_at.is_some() {
         tracing::info!(event = "self_removal_aborted");
         return Err(RemovalEnd::Aborted);

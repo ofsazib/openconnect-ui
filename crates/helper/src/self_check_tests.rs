@@ -591,3 +591,121 @@ fn config_grace_and_launchctl() {
         Some(RemovalPaths::under(Path::new("/")))
     );
 }
+
+/// Makes every record write fail: a directory at `installed-by.toml.new`.
+fn block_writes(root: &Path) {
+    fs::create_dir(RemovalPaths::under(root).path(Target::InstalledByNew)).unwrap();
+}
+
+/// Round 2 F1 (reviewer's probe, needs permanent test): a copy found while the `Reset` write
+/// fails drops the record, so the next `NoCopy` (and every later one) never removes. Rows: a
+/// directory copy at +12 h and +23 h; a peer copy at +12 h; a copy at +2 h of a 2 h old window.
+#[test]
+fn failed_reset_write_never_removes() {
+    for row in 0..3 {
+        let (since, copies, gone): (u64, &[u64], u64) = match row {
+            0 => (W0, &[12 * H, 23 * H], 25 * H),
+            1 => (W0, &[12 * H], 25 * H),
+            _ => (W0 - 2 * H, &[0], 22 * H),
+        };
+        let (_tmp, root) = root_with(row != 1, &format!("missing_since = {since}\n"));
+        block_writes(&root);
+        let peers = Arc::new(PeerSeen::default());
+        let mut check = SelfCheck::new(config(&root), Arc::clone(&peers));
+        let mut outs = Vec::new();
+        for c in copies {
+            if row == 1 {
+                drop(peers.hello_accepted());
+            }
+            outs.push(at(&mut check, *c));
+        }
+        if row != 1 {
+            fs::remove_dir(app(&root)).unwrap();
+        }
+        outs.push(at(&mut check, gone));
+        outs.push(at(&mut check, gone + 48 * H));
+        assert!(!outs.contains(&Outcome::Remove), "row {row}: {outs:?}");
+        assert_eq!(outs[0], Outcome::RecordDropped, "row {row}");
+        assert!(
+            !RemovalPaths::under(&root)
+                .path(Target::InstalledBy)
+                .exists()
+        );
+        // S3: a restarted Helper finds no record: disabled, never Remove.
+        let mut restarted = SelfCheck::new(config(&root), Arc::default());
+        assert_eq!(
+            at(&mut restarted, gone + H),
+            Outcome::Disabled(Refusal::Missing)
+        );
+    }
+}
+
+/// Round 2 F1: when the record can be neither rewritten nor deleted (a read-only directory),
+/// the process keeps the found copy's time: the stale window never counts in this process.
+#[test]
+fn failed_reset_and_drop_keep_the_find_in_process() {
+    let (_tmp, root) = root_with(true, &format!("missing_since = {W0}\n"));
+    let data = RemovalPaths::under(&root).data_dir();
+    fs::set_permissions(&data, fs::Permissions::from_mode(0o500)).unwrap();
+    let mut check = SelfCheck::new(config(&root), Arc::default());
+    let a = at(&mut check, 12 * H);
+    let b = at(&mut check, 23 * H);
+    fs::set_permissions(&data, fs::Permissions::from_mode(0o700)).unwrap();
+    fs::remove_dir(app(&root)).unwrap();
+    fs::set_permissions(&data, fs::Permissions::from_mode(0o500)).unwrap();
+    let c = at(&mut check, 25 * H);
+    let d = at(&mut check, 73 * H);
+    fs::set_permissions(&data, fs::Permissions::from_mode(0o700)).unwrap();
+    assert_eq!([a, b, c, d], [Outcome::WriteFailed; 4]);
+    assert_eq!(stored(&root), Some(WallSecs(W0)));
+    // The next write that works starts a fresh window.
+    assert_eq!(at(&mut check, 74 * H), Outcome::Started);
+    assert_eq!(stored(&root), Some(WallSecs(W0 + 74 * H)));
+}
+
+/// Round 2 F1, S2: a failing `Start` write never makes progress.
+#[test]
+fn failed_start_write_never_progresses() {
+    let (_tmp, root) = root_with(false, "");
+    block_writes(&root);
+    let mut check = SelfCheck::new(config(&root), Arc::default());
+    let outs = [
+        at(&mut check, 0),
+        at(&mut check, 25 * H),
+        at(&mut check, 50 * H),
+    ];
+    assert_eq!(outs, [Outcome::WriteFailed; 3]);
+}
+
+/// Round 2 (security note 2): a file-step task that panicked is not a clean removal: no
+/// `helper_self_removed`, no bootout, `Incomplete`.
+#[tokio::test(flavor = "multi_thread")]
+async fn crashed_file_steps_are_not_success() {
+    let tmp = tempfile::tempdir().unwrap();
+    let launchctl = tmp.path().join("launchctl");
+    fs::write(
+        &launchctl,
+        "#!/bin/bash\nprintf '%s\\n' \"$*\" >> \"$0.log\"\n",
+    )
+    .unwrap();
+    fs::set_permissions(&launchctl, fs::Permissions::from_mode(0o755)).unwrap();
+    let crashed = tokio::task::spawn_blocking(|| -> crate::platform::removal::RemovalReport {
+        panic!("a file step panicked")
+    })
+    .await;
+    assert!(crashed.is_err());
+    let logs = capture_logs();
+    let r = finish_removal(crashed.map_err(|_| ()), Some(launchctl.clone()));
+    assert_eq!(r, Err(RemovalEnd::Incomplete));
+    let text = logs.text();
+    assert!(text.contains("event=\"self_removal_incomplete\""), "{text}");
+    assert!(!text.contains("helper_self_removed"), "{text}");
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(!tmp.path().join("launchctl.log").exists(), "no bootout");
+    // A clean report still ends Ok with the bootout.
+    let ok = finish_removal(
+        Ok(crate::platform::removal::RemovalReport::default()),
+        Some(launchctl),
+    );
+    assert_eq!(ok, Ok(()));
+}

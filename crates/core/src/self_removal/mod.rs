@@ -273,10 +273,22 @@ pub fn copy_found(recorded: &AppPath, is_dir: &dyn Fn(&Path) -> bool, peer_seen:
 }
 
 /// The process's own count of the missing time: the stored `missing_since` it was set for, the
-/// monotonic instant it was set at and the wall time credited then.
+/// monotonic instant it was set at and the wall time credited then; and the wall time of the
+/// last found copy whose record write is not confirmed yet (round 2, F1: a stored
+/// `missing_since` older than it is superseded, so a failed `Reset` write never lets the old
+/// window count).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Timer {
     anchor: Option<Anchor>,
+    copy_seen: Option<WallSecs>,
+}
+
+impl Timer {
+    /// The record write a [`Decision::Reset`] or [`Decision::Start`] asked for succeeded: the
+    /// stored value now reflects the last found copy.
+    pub const fn record_written(&mut self) {
+        self.copy_seen = None;
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -305,10 +317,11 @@ pub enum Decision {
 /// `now_mono` a monotonic clock (on macOS not counting sleep).
 ///
 /// - [`Found::Copy`] → [`Decision::Reset`] when `stored` is set, else [`Decision::Keep`]; the
-///   timer is cleared.
+///   timer is cleared and the copy's wall time kept until [`Timer::record_written`].
 /// - [`Found::Unknown`] → [`Decision::Keep`], the timer unchanged.
-/// - [`Found::NoCopy`] with no `stored`, or with `now_wall` before `stored` (the clock went
-///   back) → [`Decision::Start`]`(now_wall)`.
+/// - [`Found::NoCopy`] with no `stored`, with `now_wall` before `stored` (the clock went back),
+///   or with `stored` before a copy found since the last confirmed write (a failed `Reset`
+///   write) → [`Decision::Start`]`(now_wall)`.
 /// - [`Found::NoCopy`] otherwise: the elapsed time is the smaller of `now_wall − stored` and
 ///   the timer's credited wall time plus the monotonic time since its anchor (a timer first
 ///   anchored on this `stored` credits `now_wall − stored`, so a restarted Helper resumes);
@@ -324,6 +337,7 @@ pub fn decide(
         Found::Unknown => Decision::Keep,
         Found::Copy => {
             timer.anchor = None;
+            timer.copy_seen = Some(now_wall);
             if stored.is_some() {
                 Decision::Reset
             } else {
@@ -331,7 +345,8 @@ pub fn decide(
             }
         }
         Found::NoCopy => {
-            let Some(since) = stored.filter(|w0| now_wall >= *w0) else {
+            let unsuperseded = |w0: &WallSecs| timer.copy_seen.is_none_or(|c| *w0 >= c);
+            let Some(since) = stored.filter(|w0| now_wall >= *w0 && unsuperseded(w0)) else {
                 timer.anchor = Some(Anchor {
                     since: now_wall,
                     mono: now_mono,

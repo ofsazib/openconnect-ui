@@ -271,3 +271,18 @@ fn deferred_removal_exits_1_and_keeps_files() {
     assert!(h.stderr().contains("self_removal_deferred"));
     assert_eq!(root.snapshot(), before);
 }
+
+/// E2E `ready_before_any_check` (F2, D15; round 2 F2): `ready` comes first (the start waits
+/// for it), a `Ping` sent right after it answers, and the stderr line `listening` (logged with
+/// `ready`) precedes the first `self_check` line.
+#[test]
+fn ready_before_any_check() {
+    let root = Root::new(true, None);
+    let h = start(&root, &[]);
+    h.assert_serves();
+    wait_count(&h, "self_check_kept", 1);
+    let err = h.stderr();
+    let listening = err.find("listening").expect("listening logged");
+    let first_check = err.find("self_check").expect("a check logged");
+    assert!(listening < first_check, "{err}");
+}

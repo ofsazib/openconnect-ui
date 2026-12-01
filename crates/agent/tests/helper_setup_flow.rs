@@ -833,3 +833,39 @@ fn quit_closes_the_confirmation() {
     assert_eq!(h.ctl().take_finish_plan(), None);
     h.shutdown();
 }
+
+/// UF `finish_exit_releases_nothing_twice` (§9b 037, round 2 F2): the uninstall's
+/// `Control::Exit` removes the control socket this Agent bound; the later `shutdown` removes
+/// nothing more (a socket another Agent bound at that path meanwhile stays), and the plan is
+/// taken once.
+#[test]
+fn finish_exit_releases_nothing_twice() {
+    let (_dir, socket) = absent_socket();
+    let installer = RecordingInstaller::new(BUNDLE, InstallOutcome::Done);
+    let mut h = harness(&socket, installer, Duration::from_millis(1));
+    h.pump_checked();
+    let data = tempfile::tempdir_in("/tmp").unwrap();
+    std::fs::set_permissions(
+        data.path(),
+        std::os::unix::fs::PermissionsExt::from_mode(0o700),
+    )
+    .unwrap();
+    h.ctl().start_control_socket(Some(data.path()));
+    let sock = data.path().join(ocui_core::control::CONTROL_SOCKET_NAME);
+    assert!(sock.exists(), "bound");
+    open_confirm(&mut h);
+    h.handle(UiMsg::Uninstall(ConfirmMsg::Confirm));
+    let control = h.pump_until(|m| matches!(m, UiMsg::HelperOpDone(..)));
+    assert_eq!(control, Control::Exit(0));
+    assert!(!sock.exists(), "removed at the uninstall's Exit");
+    // Another Agent's socket at the same path after this one's Exit.
+    let other = std::os::unix::net::UnixListener::bind(&sock).unwrap();
+    assert_eq!(
+        h.ctl().take_finish_plan(),
+        Some(UninstallPlan { remove_data: false })
+    );
+    assert_eq!(h.ctl().take_finish_plan(), None);
+    h.shutdown();
+    assert!(sock.exists(), "shutdown removed nothing twice");
+    drop(other);
+}

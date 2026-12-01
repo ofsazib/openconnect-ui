@@ -486,3 +486,48 @@ fn removal_targets_are_the_fixed_list() {
     assert!(pos(Target::Plist) < pos(Target::HelperBinary));
     assert!(pos(Target::HelperBinary) < pos(Target::InstalledBy));
 }
+
+/// Round 2 F1 (class: the timer assumes a record write that failed): a copy found while the
+/// `Reset` write is not confirmed supersedes the stored `missing_since`: the next `NoCopy`
+/// starts a new window instead of judging the old one. Rows: a directory copy at +12 h and
+/// +23 h, a peer copy at +12 h (same `Found::Copy`), a copy at +2 h of a 2 h old window.
+#[test]
+fn unconfirmed_reset_supersedes_the_stored_window() {
+    // (copies found at these offsets, the NoCopy offset)
+    let rows: [(&[u64], u64); 3] = [
+        (&[12 * H, 23 * H], 25 * H),
+        (&[12 * H], 25 * H),
+        (&[2 * H], 24 * H),
+    ];
+    for (copies, gone) in rows {
+        let mut t = Timer::default();
+        for c in copies {
+            assert_eq!(at(&mut t, Some(W0), *c, Found::Copy), Decision::Reset);
+        }
+        // The Reset write failed: the record still holds W0.
+        assert_eq!(
+            at(&mut t, Some(W0), gone, Found::NoCopy),
+            Decision::Start(WallSecs(W0 + gone)),
+            "{copies:?} {gone}"
+        );
+        // Still unwritten (the Start write failed too): no progress, never Remove.
+        assert_eq!(
+            at(&mut t, Some(W0), gone + 48 * H, Found::NoCopy),
+            Decision::Start(WallSecs(W0 + gone + 48 * H))
+        );
+    }
+    // Once a write is confirmed, the new window counts normally.
+    let mut t = Timer::default();
+    assert_eq!(at(&mut t, Some(W0), 12 * H, Found::Copy), Decision::Reset);
+    t.record_written();
+    assert_eq!(
+        at(&mut t, None, 13 * H, Found::NoCopy),
+        Decision::Start(WallSecs(W0 + 13 * H))
+    );
+    t.record_written();
+    let w1 = W0 + 13 * H;
+    assert_eq!(
+        at(&mut t, Some(w1), 13 * H + 24 * H, Found::NoCopy),
+        Decision::Remove
+    );
+}
