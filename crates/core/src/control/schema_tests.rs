@@ -1013,10 +1013,10 @@ fn source_problems(table: &[Row], sources: &[(String, &'static str)]) -> Vec<Str
 }
 
 /// The source check of one parsed module file and its inline modules, over their top-level
-/// items only, names matched by last path segment: a struct, enum or union whose `derive` names
-/// `Serialize` or `Deserialize` must be a row of `table` or one of `newtypes` (checked as a
-/// string newtype), and an `impl` of a trait whose last segment is `Serialize` or `Deserialize`
-/// is refused. Every other item kind is skipped unread (Known limit 14; T-SC7c lists shapes that
+/// items only, names matched by last path segment: a struct, enum or union whose
+/// `#[derive(…)]` attribute (path spelled `derive`) names `Serialize` or `Deserialize` must be
+/// a row of `table` or one of `newtypes` (checked as a string newtype), and an `impl` of a trait
+/// whose last segment is `Serialize` or `Deserialize` is refused. Every other item kind is skipped unread (Known limit 14; T-SC7c lists shapes that
 /// pass).
 fn file_problems(
     module: &str,

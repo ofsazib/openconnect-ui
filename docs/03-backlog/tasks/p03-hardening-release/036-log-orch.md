@@ -39,6 +39,7 @@ task: 036 · branch: task/036-command-line-companion-ocui · security_sensitive:
 | 2026-12-01 08:30 | 5    | human                                                      | decision on r4 F1: apply the reviewer's text as round 5                                        |          | 036-log-rev-r4.md       |         |                                                                                                                                                                                   |
 | 2026-12-01 08:30 | 2    | orchestrator                                               | status In Progress; round 5; pre-review merge-dev → merged origin/dev (031.01), clean          |          |                         | 962e43b |                                                                                                                                                                                   |
 | 2026-12-01 08:34 | 3    | task-implementer (Opus, fix full, fresh)                   | green                                                                                          |          | 036-log-imp-r5.md       | 2e93c76 | reviewer text applied doc-only; S1 added to T-SC7c; one more complete-list line fixed (schema_tests threat line); make security only KF-019                                       |
+| 2026-12-01 08:38 | 4    | task-reviewer (Opus, scoped, fresh)                        | PASS (with edits)                                                                              | 3m 05s   | 036-log-rev-r5.md       | 5105a54 | one `wording` finding: two lines still said "whose `derive` names"; applied by the orchestrator                                                                                   |
 
 ## Decisions
 
@@ -72,6 +73,8 @@ task: 036 · branch: task/036-command-line-companion-ocui · security_sensitive:
 - 2026-12-01 07:13 — r4 notes: plan :597 round-3 self-review row → accept, history superseded by Fix Round 4; decode_reply reports an unknown reply type as Malformed → accept, still refused.
 - 2026-12-01 07:13 — `.run-level` deleted at hand-back.
 - 2026-12-01 08:30 — human pick for r4 F1: apply the reviewer's exact old → new text (control/mod.rs:17-24, schema_tests.rs:36/:39 and T-SC7 docstring, KL14, threat-model.md:104-107, plan :95/:197), doc-only; optional S1 row in T-SC7c; closed by a scoped review. KL14 applied by the orchestrator. Round 5 = MAX_ROUNDS. Implementer fresh (Opus, fix, size full: guard class).
+- 2026-12-01 08:38 — round 5 PASS with edits (ORCHESTRATION _Round size_): the only finding is `wording` with exact text; applied it to schema_tests.rs (`file_problems` docstring, reflowed to the 100-column comment width) and the plan G1-6 row; fmt check, claims list and Prettier green → PASS, pass_sha = reviewed HEAD 5105a54 plus this wording commit. This scoped PASS closes the class per the human decisions (r2, r3, r4) and counts as the task's PASS for step 6.
+- 2026-12-01 08:38 — r5 notes: plan :536 / :615-617 round 3–4 history → accept, superseded; KL14 and threat model don't say "path spelled derive" → accept, "only by its last path segment … reads nothing else" keeps them true; schema_tests.rs:51 at 113 columns → accept, comment width, no tool enforces it.
 
 ## Related logs
 
