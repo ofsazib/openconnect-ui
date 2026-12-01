@@ -53,3 +53,38 @@ run: quick
 | top-FAIL probes | (1) race of two launches → found the mkdir race, fixed; (2) pending menu wish before the tray exists → `render` (only call site, creates the tray) is followed by `apply_menu_wish` in `dispatch`; (3) `MacAlert` and real AppKit reopen delivery are not automated (main-thread UI) → fake alert in tests, QA rows |
 | for the orchestrator | pre-existing stale per-module `unsafe` lists in `platform/{wifi,power,ifstats,login_item}.rs` docs ("one of the four modules", no `xpc` since 030.01, now no `reopen`) — not changed (outside this task's lines) |
 | for the orchestrator | process tests in `single_instance.rs` need a logged-in GUI session (as `tray_quit.rs`); they passed here |
+
+## Fix note — after the dev merge (2f03706)
+
+### Commands run
+
+| command | exit | SHA |
+| --- | --- | --- |
+| two `agent --settings` launches by hand on a freshly linked binary; `sample` of one child | — (both stuck 10 s at `_dyld_start`, no log; same launches with the already-run binary: lock taken + `handed_over` in < 1 s) | 30791c0 |
+| `touch crates/agent/src/main.rs` (fresh link), `make x CMD="cargo nextest run -p agent --test single_instance two_agents"` | 0 (6.9 s) | 840f78b + uncommitted |
+| `node scripts/merge-recheck.mjs --pre-review` → `continue` | 0 | 840f78b |
+| `make x CMD="cargo fmt --all --check && cargo clippy --workspace --all-targets --all-features -- -D warnings && cargo check --workspace --all-targets --all-features"` | 0 | 6240286 |
+| `make x CMD="cargo nextest run -p ocui-core -p agent -p cli -E '<same filter as above>'"` (253 run, 253 passed) | 0 | 6240286 |
+| `make security` (all scanners passed) | 0 | 6240286 |
+
+| files edited |
+| --- |
+| `crates/agent/tests/single_instance.rs` (`warm_up_binary`, `outputs_of`, race test failure text) |
+
+### Not run
+
+| what | why |
+| --- | --- |
+| preflight, test-related | run level quick |
+
+### Class sweep
+
+| finding | class | siblings checked | fixed / tested |
+| --- | --- | --- | --- |
+| race test red after the merge: iteration 0 "neither launch ended", no log | first exec of a freshly linked `agent` waits ~10 s in `_dyld_start` (macOS checking the new binary; `sample` shows only `_dyld_start`); the merge rebuilt the binary, and the race test's 10 s window was the first exec | every `CARGO_BIN_EXE_agent` spawn with a short window in `single_instance.rs`: `running_holder` waits 30 s (absorbs it; B launches after the holder ran the binary); `after_sigkill` B 30 s; `second_launch_process…` / `ping_helper…` B launch after a holder already ran | `two_agents_launched_together_one_runs_20_times` runs `agent --help` to its end first (≤ 120 s, exit 0 asserted), then the 10 s per-iteration window; a timeout now prints both children's stdout/stderr and the log. Not a code change: no Agent start-up path changed in 030.02 for this |
+
+### Notes
+
+| item | detail |
+| --- | --- |
+| claim: "first exec … can wait about 10 s in `_dyld_start` while macOS checks the new binary" (test doc) | `sample` at 30791c0 (only `_dyld_start` frame), logs appear after 10 s; second run of the same binary < 1 s |
