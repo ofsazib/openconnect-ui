@@ -622,11 +622,20 @@ fn make_help_lists_perf_and_check_does_not_run_it() {
         .iter()
         .position(|w| *w == "--output-sync=target")
         .unwrap();
+    let steps = &words[at + 1..];
     assert_eq!(
-        words[at + 1..],
-        ["fmt-check", "lint", "typecheck", "test", "security"],
+        steps,
+        [
+            "fmt-check",
+            "lint",
+            "typecheck",
+            "test",
+            "security",
+            "helper-imports"
+        ],
         "{line}"
     );
+    assert!(!steps.contains(&"perf"), "{line}");
 }
 
 #[test]
