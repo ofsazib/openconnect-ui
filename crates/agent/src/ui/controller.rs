@@ -177,6 +177,7 @@ use ocui_core::trust_model::{
 use ocui_core::ui_model::{
     ClickId, ConnectOutcome, Effect, MenuId, ProfileEntry, QuitChoice, TrustedSkip, UiModel, View,
 };
+use ocui_core::uninstall::{ConfirmEffect, ConfirmModel, ConfirmMsg, ConfirmView, UninstallPlan};
 use tokio::runtime::Runtime;
 use tokio::sync::watch;
 
@@ -327,6 +328,9 @@ pub struct HelperSetupDeps {
     pub installer: Arc<dyn ocui_core::helper_setup::HelperInstaller>,
     /// The app's version: a Helper of another version is outdated.
     pub app_version: ocui_core::ipc::Version,
+    /// The app runs from a translocated copy (task 029.01, D18): the uninstall confirmation
+    /// shows its extra line.
+    pub translocated: bool,
 }
 
 /// The click outcome a probe's end stands for: a Server fingerprint to trust is `AwaitingTrust`.
@@ -421,6 +425,15 @@ pub struct Controller {
     helper_setup: Option<HelperSetupDeps>,
     check: CheckSlot,
     nudge_tx: watch::Sender<u64>,
+    /// The uninstall confirmation while it is open (task 029.01).
+    uninstall: Option<ConfirmModel>,
+    uninstall_wish: WindowWish,
+    /// The confirmed plan while its `HelperOp::Uninstall` runs.
+    uninstall_plan: Option<UninstallPlan>,
+    /// The plan of an uninstall whose script succeeded: taken by the tray before `shutdown`.
+    finish_plan: Option<UninstallPlan>,
+    /// The last spawned Disconnect task: an uninstall's op waits for it (D3).
+    last_disconnect: Option<tokio::task::JoinHandle<()>>,
 }
 
 /// The Helper check's slot (task 029): one runs at a time; `again` starts one more after it;
@@ -621,6 +634,11 @@ impl Controller {
             helper_setup: deps.helper_setup,
             check: CheckSlot::default(),
             nudge_tx,
+            uninstall: None,
+            uninstall_wish: WindowWish::None,
+            uninstall_plan: None,
+            finish_plan: None,
+            last_disconnect: None,
         };
         controller.check_helper();
         Ok(controller)
@@ -660,16 +678,101 @@ impl Controller {
         }
     }
 
-    /// Starts a Helper op on the runtime (task 029).
-    fn run_helper_op(&self, op: ocui_core::helper_setup::HelperOp) {
+    /// Starts a Helper op on the runtime (task 029). An `Uninstall` (task 029.01, D3) first
+    /// waits for the last spawned Disconnect task, so its `Disconnect {}` is sent before the
+    /// administrator prompt.
+    fn run_helper_op(&mut self, op: ocui_core::helper_setup::HelperOp) {
         let (Some(setup), Some(runtime)) = (&self.helper_setup, &self.runtime) else {
             return;
         };
         tracing::info!(event = "helper_op_started", op = op.kind());
-        spawn_traced(
-            runtime.handle(),
-            install_task(Arc::clone(&setup.installer), op, Arc::clone(&self.sink)),
-        );
+        let before = if op == ocui_core::helper_setup::HelperOp::Uninstall {
+            self.last_disconnect.take()
+        } else {
+            None
+        };
+        let task = install_task(Arc::clone(&setup.installer), op, Arc::clone(&self.sink));
+        spawn_traced(runtime.handle(), async move {
+            if let Some(before) = before {
+                let _ = before.await;
+            }
+            task.await;
+        });
+    }
+
+    /// `Uninstall OpenConnect UI…` (task 029.01): opens the confirmation (or keeps the open
+    /// one) only when the install is set up and the install model allows `Uninstall` now.
+    fn open_uninstall(&mut self) {
+        if self.helper_setup.is_none()
+            || !self
+                .model
+                .helper()
+                .allows(ocui_core::helper_setup::HelperOp::Uninstall)
+        {
+            return;
+        }
+        if self.uninstall.is_none() {
+            self.uninstall = Some(ConfirmModel::new());
+        }
+        self.uninstall_wish = WindowWish::Show;
+    }
+
+    /// A confirmation message (task 029.01): the toggle flips the box; `Cancel` closes the
+    /// window and changes nothing else; `Uninstall` closes it, then runs the model's
+    /// `on_uninstall_confirm` effects (a Disconnect of the active Tunnel first, then the op)
+    /// and keeps the plan while the op runs.
+    fn on_uninstall(&mut self, msg: ConfirmMsg) -> Vec<Effect> {
+        let Some(state) = self.uninstall.as_mut() else {
+            return Vec::new();
+        };
+        match state.update(msg) {
+            None => Vec::new(),
+            Some(ConfirmEffect::Close) => {
+                self.uninstall = None;
+                self.uninstall_wish = WindowWish::Close;
+                tracing::info!(event = "uninstall_cancelled");
+                Vec::new()
+            }
+            Some(ConfirmEffect::Run(plan)) => {
+                self.uninstall = None;
+                self.uninstall_wish = WindowWish::Close;
+                let effects = self.model.on_uninstall_confirm();
+                if effects.contains(&Effect::HelperOp(
+                    ocui_core::helper_setup::HelperOp::Uninstall,
+                )) {
+                    tracing::info!(
+                        event = "uninstall_confirmed",
+                        remove_data = plan.remove_data
+                    );
+                    self.uninstall_plan = Some(plan);
+                }
+                effects
+            }
+        }
+    }
+
+    /// The confirmation's view while it is open (task 029.01).
+    #[must_use]
+    pub fn uninstall_view(&self) -> Option<ConfirmView> {
+        let translocated = self.helper_setup.as_ref().is_some_and(|s| s.translocated);
+        self.uninstall.map(|m| m.view(translocated))
+    }
+
+    /// What the tray should do with the confirmation window since the last call (task 029.01).
+    pub const fn take_uninstall_wish(&mut self) -> WindowWish {
+        std::mem::replace(&mut self.uninstall_wish, WindowWish::None)
+    }
+
+    /// The confirmation window could not open (task 029.01): it is dropped, nothing runs.
+    pub fn uninstall_window_failed(&mut self) {
+        tracing::warn!(event = "uninstall_window_failed");
+        self.uninstall = None;
+    }
+
+    /// The plan of an uninstall whose script succeeded, once (task 029.01): the tray takes it
+    /// after `Control::Exit` and before [`Controller::shutdown`]; `main` runs its steps after.
+    pub const fn take_finish_plan(&mut self) -> Option<UninstallPlan> {
+        self.finish_plan.take()
     }
 
     /// The Settings window's Helper row (task 029), when the install is set up.
@@ -879,8 +982,26 @@ impl Controller {
                 self.on_helper_checked(result);
                 Vec::new()
             }
-            UiMsg::HelperOpDone(op, outcome) => self.model.on_helper_done(op, outcome),
+            UiMsg::HelperOpDone(op, outcome) => {
+                if op == ocui_core::helper_setup::HelperOp::Uninstall
+                    && outcome != ocui_core::helper_setup::InstallOutcome::Done
+                {
+                    self.uninstall_plan = None;
+                }
+                self.model.on_helper_done(op, outcome)
+            }
+            // Task 029.01: Settings' Uninstall goes through its confirmation, never straight
+            // to the op.
+            UiMsg::HelperRequest(ocui_core::helper_setup::HelperOp::Uninstall) => {
+                tracing::debug!(event = "uninstall_request_ignored");
+                Vec::new()
+            }
             UiMsg::HelperRequest(op) => self.model.on_helper_request(op),
+            UiMsg::UninstallOpen => {
+                self.open_uninstall();
+                Vec::new()
+            }
+            UiMsg::Uninstall(msg) => self.on_uninstall(msg),
             UiMsg::SignInStarted(click) => {
                 self.model.on_sign_in_started(click);
                 Vec::new()
@@ -1919,6 +2040,14 @@ impl Controller {
                 Effect::ShowMenu => self.menu_wish = WindowWish::Show,
                 Effect::HelperOp(op) => self.run_helper_op(op),
                 Effect::CheckHelper => self.check_helper(),
+                Effect::FinishUninstall => {
+                    // Task 029.01 (D6): the plan's steps run after the event loop and
+                    // `shutdown`; no Quit question (the Helper is gone).
+                    tracing::info!(event = "uninstall_quit");
+                    self.finish_plan = self.uninstall_plan.take();
+                    queue.clear();
+                    queue.push_back(Effect::Exit(0));
+                }
                 Effect::NudgeLink => {
                     self.nudge_tx.send_modify(|n| *n = n.wrapping_add(1));
                 }
@@ -1951,6 +2080,10 @@ impl Controller {
                     if self.prompt.profile().is_some() {
                         self.prompt.on_quit();
                         self.prompt_wish = WindowWish::Close;
+                    }
+                    // Task 029.01: Quit drops the uninstall confirmation (nothing runs).
+                    if self.uninstall.take().is_some() {
+                        self.uninstall_wish = WindowWish::Close;
                     }
                     // Task 036: the control socket this Agent bound goes.
                     self.remove_control_socket();
@@ -2244,7 +2377,7 @@ impl Controller {
     /// Queues the keeper's `UserDisconnect` and spawns the Disconnect task of click `click`;
     /// `false` when no task was spawned (no runtime), so the caller applies the click's
     /// `DisconnectDone` itself.
-    fn disconnect(&self, id: ocui_core::profile::ProfileId, click: ClickId) -> bool {
+    fn disconnect(&mut self, id: ocui_core::profile::ProfileId, click: ClickId) -> bool {
         tracing::info!(event = "disconnect_requested", profile_id = %id);
         if let Some(keeper) = &self.keeper_tx {
             let _ = keeper.send(KeeperMsg::UserDisconnect { profile_id: id });
@@ -2254,18 +2387,19 @@ impl Controller {
 
     /// Spawns the Disconnect task of click `click` (no keeper message); `false` when no task was
     /// spawned (no runtime).
-    fn spawn_disconnect(&self, id: ProfileId, click: ClickId) -> bool {
+    fn spawn_disconnect(&mut self, id: ProfileId, click: ClickId) -> bool {
         tracing::debug!(event = "disconnect_spawned", profile_id = %id);
         let Some(runtime) = &self.runtime else {
             return false;
         };
-        spawn_traced(
+        let handle = spawn_traced(
             runtime.handle(),
             disconnect_task(
                 self.helper.clone(),
                 ClickResult::new(Arc::clone(&self.sink), click, ResultKind::Disconnect),
             ),
         );
+        self.last_disconnect = Some(handle);
         true
     }
 

@@ -166,6 +166,10 @@ pub enum UiMsg {
     ),
     /// The Settings window's Helper row asked for this op (task 029).
     HelperRequest(ocui_core::helper_setup::HelperOp),
+    /// Settings → General → `Uninstall OpenConnect UI…` was clicked (task 029.01).
+    UninstallOpen,
+    /// The uninstall confirmation window sent this (task 029.01).
+    Uninstall(ocui_core::uninstall::ConfirmMsg),
     /// A second launch's `Activate { what }` (task 037; sent by `control::serve`, the reopen
     /// handler and, with `--settings`, by `ui::tray::run` at start).
     Activate(ocui_core::control::ActivateTarget),

@@ -40,6 +40,8 @@ pub mod profiles;
 pub mod runtime;
 #[forbid(unsafe_code)]
 pub mod ui;
+#[forbid(unsafe_code)]
+pub mod uninstall;
 
 pub use platform::{
     InstanceLock, KeychainOpenError, KeychainStore, MacAlert, MacHelperInstaller, MacHotkeys,

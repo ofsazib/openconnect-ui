@@ -1006,6 +1006,7 @@ fn prompt_connect_refused_while_helper_removal_runs() {
         Some(agent::ui::controller::HelperSetupDeps {
             installer: installer.clone(),
             app_version: env!("CARGO_PKG_VERSION").parse().unwrap(),
+            translocated: false,
         }),
     );
     if !h.handled.iter().any(|m| m.starts_with("HelperChecked")) {

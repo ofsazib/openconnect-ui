@@ -82,6 +82,13 @@ impl CredentialStore for MemoryCredentialStore {
         Ok(before - items.len())
     }
 
+    fn delete_all_items(&self) -> Result<usize, CredentialError> {
+        let mut items = self.items();
+        let n = items.len();
+        items.clear();
+        Ok(n)
+    }
+
     fn get_cookie(&self, id: ProfileId) -> Result<SessionCookie, CredentialError> {
         let account = AccountName::session_cookie(id);
         let items = self.items();

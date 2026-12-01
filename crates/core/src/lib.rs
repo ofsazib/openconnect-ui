@@ -20,7 +20,9 @@
 //! Agent control protocol ([`control`], task 036), the single-instance claim ([`instance`],
 //! task 037), the window theme's appearance and palettes ([`theme`], task 042) and the
 //! menu-bar popover's item model, state table and placement ([`popover`], task 043) and the
-//! menu-bar item's autosave name and one-shot place check ([`status_item`], task 043.02). It depends on
+//! menu-bar item's autosave name and one-shot place check ([`status_item`], task 043.02), the in-app
+//! uninstall's confirmation model and post-quit steps ([`uninstall`], task 029.01) and the
+//! Helper's self-removal record, decision and fixed paths ([`self_removal`], task 029.01). It depends on
 //! no OS crate and no async runtime, so its tests run on any Unix machine.
 
 #![forbid(unsafe_code)]
@@ -64,6 +66,7 @@ pub mod trust;
 pub mod trust_model;
 pub mod tunnel;
 pub mod ui_model;
+pub mod uninstall;
 
 /// The app's bundle id, read at build time from `[workspace.metadata.app] bundle-id` in the
 /// workspace `Cargo.toml` (the one place it is written).

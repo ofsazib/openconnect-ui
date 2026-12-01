@@ -178,6 +178,7 @@ fn harness(socket: &Path, installer: Arc<RecordingInstaller>, backoff_unit: Dura
         helper_setup: Some(HelperSetupDeps {
             installer: installer.clone(),
             app_version: app_version(),
+            translocated: false,
         }),
     })
     .unwrap();
@@ -589,4 +590,246 @@ fn failure_shows_the_code_only() {
     assert!(!text.contains("/Applications"), "{text}");
     assert!(!text.contains("/Users"), "{text}");
     drop(dir);
+}
+
+// ---- Task 029.01 UF-*: the in-app uninstall through the controller. ----
+
+use agent::ui::controller::WindowWish;
+use ocui_core::uninstall::{ConfirmMsg, UninstallPlan};
+
+fn connected() -> TunnelState {
+    TunnelState::Connected {
+        profile_id: id(),
+        ip: "10.0.0.2".parse().unwrap(),
+        since: wall_now(),
+    }
+}
+
+/// Opens the confirmation from Settings and checks the window wish.
+fn open_confirm(h: &mut H) {
+    h.handle(UiMsg::UninstallOpen);
+    assert_eq!(h.ctl().take_uninstall_wish(), WindowWish::Show);
+    assert!(h.ctl().uninstall_view().is_some());
+}
+
+/// UF `uninstall_confirmed_runs_the_script_then_quits_with_the_plan` (AC1, §13.1): Confirm
+/// runs `uninstall.sh` (no uid) through the admin prompt; `Done` quits with the plan.
+#[test]
+fn uninstall_confirmed_runs_the_script_then_quits_with_the_plan() {
+    for remove_data in [false, true] {
+        let fake = FakeHelper::start(Some(TunnelState::Idle {}));
+        let installer = RecordingInstaller::new(BUNDLE, InstallOutcome::Done);
+        let mut h = harness(fake.path(), installer, Duration::from_millis(1));
+        h.pump_checked();
+        open_confirm(&mut h);
+        if remove_data {
+            h.handle(UiMsg::Uninstall(ConfirmMsg::ToggleRemoveData));
+            assert!(h.ctl().uninstall_view().unwrap().remove_data);
+        }
+        assert_eq!(
+            h.handle(UiMsg::Uninstall(ConfirmMsg::Confirm)),
+            Control::Continue
+        );
+        assert_eq!(h.ctl().take_uninstall_wish(), WindowWish::Close);
+        assert!(h.ctl().uninstall_view().is_none());
+        let control = h.pump_until(|m| matches!(m, UiMsg::HelperOpDone(..)));
+        assert_eq!(control, Control::Exit(0));
+        let runs = h.installer.runs();
+        assert_eq!(runs.len(), 1);
+        assert!(
+            runs[0][2].starts_with(
+                "do shell script \"/bin/bash '/Applications/My App.app/Contents/Resources/helper/uninstall.sh'\" with prompt"
+            ),
+            "{}",
+            runs[0][2]
+        );
+        assert_eq!(
+            h.ctl().take_finish_plan(),
+            Some(UninstallPlan { remove_data })
+        );
+        // UF `finish_exit_releases_nothing_twice` (§9b 037): the plan is taken once.
+        assert_eq!(h.ctl().take_finish_plan(), None);
+        h.shutdown();
+    }
+}
+
+/// UF `uninstall_disconnects_a_running_tunnel_before_the_prompt` (AC1, D3): with a connected
+/// Tunnel, `Disconnect {}` reaches the Helper before the admin prompt runs; an idle Tunnel gets
+/// no Disconnect.
+#[test]
+fn uninstall_disconnects_a_running_tunnel_before_the_prompt() {
+    let fake = Arc::new(FakeHelper::start(Some(connected())));
+    let installer = RecordingInstaller::new(BUNDLE, InstallOutcome::Cancelled);
+    let seen: Arc<Mutex<Vec<usize>>> = Arc::default();
+    let (f, s) = (Arc::clone(&fake), Arc::clone(&seen));
+    installer.on_run(move || s.lock().unwrap().push(f.of_kind("Disconnect").len()));
+    let mut h = harness(fake.path(), installer, Duration::from_millis(1));
+    h.pump_checked_and_state();
+    open_confirm(&mut h);
+    h.handle(UiMsg::Uninstall(ConfirmMsg::Confirm));
+    h.pump_until(|m| matches!(m, UiMsg::HelperOpDone(..)));
+    assert_eq!(*seen.lock().unwrap(), [1], "Disconnect sent before the run");
+    h.shutdown();
+
+    let fake = Arc::new(FakeHelper::start(Some(TunnelState::Idle {})));
+    let installer = RecordingInstaller::new(BUNDLE, InstallOutcome::Cancelled);
+    let mut h = harness(fake.path(), installer, Duration::from_millis(1));
+    h.pump_checked_and_state();
+    open_confirm(&mut h);
+    h.handle(UiMsg::Uninstall(ConfirmMsg::Confirm));
+    h.pump_until(|m| matches!(m, UiMsg::HelperOpDone(..)));
+    h.drain_quiet();
+    assert_eq!(fake.of_kind("Disconnect").len(), 0);
+    h.shutdown();
+}
+
+/// UF `cancel_at_the_confirmation_removes_nothing` (AC2, §13.3).
+#[test]
+fn cancel_at_the_confirmation_removes_nothing() {
+    let fake = FakeHelper::start(Some(connected()));
+    let installer = RecordingInstaller::new(BUNDLE, InstallOutcome::Done);
+    let mut h = harness(fake.path(), installer, Duration::from_millis(1));
+    h.pump_checked_and_state();
+    open_confirm(&mut h);
+    h.handle(UiMsg::Uninstall(ConfirmMsg::ToggleRemoveData));
+    assert_eq!(
+        h.handle(UiMsg::Uninstall(ConfirmMsg::Cancel)),
+        Control::Continue
+    );
+    assert_eq!(h.ctl().take_uninstall_wish(), WindowWish::Close);
+    assert!(h.ctl().uninstall_view().is_none());
+    h.drain_quiet();
+    assert_eq!(h.installer.runs().len(), 0);
+    assert_eq!(fake.of_kind("Disconnect").len(), 0);
+    assert_eq!(h.ctl().take_finish_plan(), None);
+    assert!(h.ctl().helper_row().unwrap().uninstall_enabled);
+    // A message after the window closed does nothing.
+    h.handle(UiMsg::Uninstall(ConfirmMsg::Confirm));
+    h.drain_quiet();
+    assert_eq!(h.installer.runs().len(), 0);
+    h.shutdown();
+}
+
+/// UF `cancel_at_the_admin_prompt_keeps_the_app` (AC2, §13.3), UF `failed_script_…` (§13.4)
+/// and UF `login_item_untouched_unless_done` (D17): every outcome but `Done` keeps the app
+/// running with no plan; only `Failed` and `Refused` show a note.
+#[test]
+fn not_done_outcomes_keep_the_app_and_leave_no_plan() {
+    use ocui_core::helper_setup::Refusal;
+    let rows = [
+        (InstallOutcome::Cancelled, None),
+        (
+            InstallOutcome::Failed(FailCode(3)),
+            Some("Uninstall failed (exit 3)"),
+        ),
+        (
+            InstallOutcome::Refused(Refusal::NotBundled),
+            Some("Uninstall failed (exit -1)"),
+        ),
+    ];
+    for (outcome, note) in rows {
+        let (_dir, socket) = absent_socket();
+        let installer = RecordingInstaller::new(BUNDLE, outcome);
+        let mut h = harness(&socket, installer, Duration::from_millis(1));
+        h.pump_checked();
+        open_confirm(&mut h);
+        h.handle(UiMsg::Uninstall(ConfirmMsg::ToggleRemoveData));
+        h.handle(UiMsg::Uninstall(ConfirmMsg::Confirm));
+        let control = h.pump_until(|m| matches!(m, UiMsg::HelperOpDone(..)));
+        assert_eq!(control, Control::Continue, "{outcome:?}");
+        assert_eq!(h.ctl().take_finish_plan(), None, "{outcome:?}");
+        let row = h.ctl().helper_row().unwrap();
+        assert_eq!(row.note.as_deref(), note, "{outcome:?}");
+        assert!(row.uninstall_enabled, "{outcome:?}");
+        // The popover's note row carries the same text.
+        let item = h.item(MenuId::HelperNote).map(|(_, l)| l);
+        assert_eq!(item.as_deref(), note, "{outcome:?}");
+        h.shutdown();
+    }
+}
+
+/// UF `uninstall_running_disables_the_button_and_a_second_click` (§13.8) and UF
+/// `held_prompt_keeps_the_ui_responsive` (§4c UI thread): while the held prompt runs, `handle`
+/// returned, the row and the tray item show `Uninstalling…` disabled, a second open or confirm
+/// does nothing and the installer ran once.
+#[test]
+fn uninstall_running_disables_the_button_and_a_second_click() {
+    let (_dir, socket) = absent_socket();
+    let installer = RecordingInstaller::new(BUNDLE, InstallOutcome::Cancelled);
+    installer.hold();
+    let mut h = harness(&socket, Arc::clone(&installer), Duration::from_millis(1));
+    h.pump_checked();
+    open_confirm(&mut h);
+    h.handle(UiMsg::Uninstall(ConfirmMsg::Confirm));
+    assert_eq!(h.ctl().take_uninstall_wish(), WindowWish::Close);
+    installer.wait_runs(1);
+    let row = h.ctl().helper_row().unwrap();
+    assert!(!row.uninstall_enabled);
+    assert_eq!(row.status, "Uninstalling…");
+    assert_eq!(
+        h.item(MenuId::HelperAction),
+        Some((false, "Uninstalling…".to_owned()))
+    );
+    h.handle(UiMsg::UninstallOpen);
+    assert_eq!(h.ctl().take_uninstall_wish(), WindowWish::None);
+    assert!(h.ctl().uninstall_view().is_none());
+    h.handle(UiMsg::HelperRequest(HelperOp::Uninstall));
+    h.handle(UiMsg::HelperRequest(HelperOp::Remove));
+    installer.release();
+    h.pump_until(|m| matches!(m, UiMsg::HelperOpDone(..)));
+    h.drain_quiet();
+    assert_eq!(h.installer.runs().len(), 1);
+    h.shutdown();
+}
+
+/// Task 029.01: Settings can't start `Uninstall` without its confirmation, and a Remove that
+/// runs keeps the confirmation closed.
+#[test]
+fn uninstall_needs_its_confirmation() {
+    let (_dir, socket) = absent_socket();
+    let installer = RecordingInstaller::new(BUNDLE, InstallOutcome::Cancelled);
+    installer.hold();
+    let mut h = harness(&socket, Arc::clone(&installer), Duration::from_millis(1));
+    h.pump_checked();
+    h.handle(UiMsg::HelperRequest(HelperOp::Uninstall));
+    h.drain_quiet();
+    assert_eq!(h.installer.runs().len(), 0);
+    h.handle(menu(MenuId::HelperAction));
+    installer.wait_runs(1);
+    h.handle(UiMsg::UninstallOpen);
+    assert_eq!(h.ctl().take_uninstall_wish(), WindowWish::None);
+    installer.release();
+    h.pump_until(|m| matches!(m, UiMsg::HelperOpDone(..)));
+    h.shutdown();
+}
+
+/// UF `confirmation_window_failed_closes_it`.
+#[test]
+fn confirmation_window_failed_closes_it() {
+    let (_dir, socket) = absent_socket();
+    let installer = RecordingInstaller::new(BUNDLE, InstallOutcome::Done);
+    let mut h = harness(&socket, installer, Duration::from_millis(1));
+    h.pump_checked();
+    open_confirm(&mut h);
+    h.ctl().uninstall_window_failed();
+    assert!(h.ctl().uninstall_view().is_none());
+    h.handle(UiMsg::Uninstall(ConfirmMsg::Confirm));
+    h.drain_quiet();
+    assert_eq!(h.installer.runs().len(), 0);
+    h.shutdown();
+}
+
+/// UF: a Quit while the confirmation is open closes it and runs nothing.
+#[test]
+fn quit_closes_the_confirmation() {
+    let (_dir, socket) = absent_socket();
+    let installer = RecordingInstaller::new(BUNDLE, InstallOutcome::Done);
+    let mut h = harness(&socket, installer, Duration::from_millis(1));
+    h.pump_checked();
+    open_confirm(&mut h);
+    assert_eq!(h.handle(menu(MenuId::Quit)), Control::Exit(0));
+    assert_eq!(h.ctl().take_uninstall_wish(), WindowWish::Close);
+    assert!(h.ctl().uninstall_view().is_none());
+    assert_eq!(h.ctl().take_finish_plan(), None);
+    h.shutdown();
 }
