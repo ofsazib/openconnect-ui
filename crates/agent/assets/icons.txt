@@ -1,0 +1,22 @@
+icons.ttf (task 042)
+
+A subset of emoji-icon-font.ttf (https://github.com/jslegers/emoji-icon-font) as shipped in the
+epaint_default_fonts 0.37.0 crate (egui's own egui-icons.ttf is a subset of the same font),
+holding only the seven glyphs the Settings window and the popover draw (`ui::theme::Icon`):
+
+    U+1F464  Profiles
+    U+1F6E1  Trusted
+    U+1F553  History
+    U+2699   General
+    U+1F511  In Keychain
+    U+2605   Default Profile mark (task 043)
+    U+2318   Command key (task 043)
+
+Regenerate with (fontTools 4.60.2):
+
+    python3 -m fontTools.subset emoji-icon-font.ttf \
+        --unicodes=1F464,1F6E1,1F553,2699,1F511,2605,2318 \
+        --no-hinting --desubroutinize \
+        --output-file=icons.ttf
+
+The license is that of emoji-icon-font.ttf (MIT): see emoji-icon-font-mit-license.txt.

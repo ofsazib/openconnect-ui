@@ -40,6 +40,30 @@ developers don't take the same number.
 5. **Grill the idea (mandatory).** Invoke the `grilling` skill: one question at a time, each with
    a recommended answer, until you and the user share the same picture. Don't draft before this
    settles.
+6. **Grill the UI** (a task that adds or changes a window or menu). The task doc is the
+   only UI spec the implementer gets, and it is written in words: no mockup or picture is
+   needed. Ask, inside the same grilling, about whatever the spec and the
+   app's existing windows don't already settle, one question at a time, each with a
+   recommended answer taken from the nearest existing window and the standards. The answers
+   must settle this closed list (the _UI description_ in Section 4c):
+   1. **Entry and exit:** how the user gets there (menu item, button, link, shortcut) and where
+      each way out leads.
+   2. **Layout:** the regions from top to bottom (and left to right), and what each holds.
+   3. **Elements:** each control's type (button, text field, select, table, list, toggle…), its
+      exact label and placeholder, its default, its validation messages, and a list's columns
+      and default sort.
+   4. **Actions:** what each button or row click does, whether it asks for confirmation (and the
+      wording), the success and failure messages, and where the user lands after.
+   5. **States:** the wording of loading, empty (first run and no results), error and
+      read-only.
+   6. **Sizes:** a window's minimum size and what happens when it is resized.
+   7. **Content limits:** the longest realistic value of each text (truncated or wrapped), zero
+      items, and many items (paging or scrolling).
+   8. **Keyboard:** the tab order, the default and cancel keys, and the shortcuts.
+
+   Skip a question the spec or an existing window already answers, and name that source in
+   the description instead. Ask only what changes the build; never ask about pixels, fonts or
+   colours, which come from the theme's tokens.
 
 ### Phase 2 — Duplicate check
 
@@ -71,7 +95,41 @@ to disk before that. Drafting rules:
 - **`data_loss`:** `true` for destructive tooling or operations (deleting tenants, stacks, worktrees,
   rows in bulk, volumes). Its destructive paths are probed like security by the reviewer:
   Section 8b lists what must never be removed.
+- **`risk` (Risk rule).** It sets how deep the plan, the tests and the review go
+  (`ORCHESTRATION.md` → _Risk_, `AGENT-RULES.md` → _Risk_). Decide it after the sections it reads
+  are drafted, from these closed lists, and say which trigger applied:
+  - **`high`** when any holds: `security_sensitive: true`; `data_loss: true`; the task adds or changes a guard,
+    a credential or secret, or code that parses input from outside the app (files, network
+    responses, IPC messages, command-line arguments, pasted text); it changes a privileged helper, its IPC
+    or a keychain item.
+  - **`low`** only when every one holds: `estimate` is 1 or 2; no `high` trigger; Sections 8 and
+    8b name no guard, lock, concurrency case or migration; the change
+    is UI view code, scaffolding, config, docs, or core logic with no shared mutable state.
+  - **`normal`**: everything else.
+
+  The user may raise it, never lower it below what the rule gives. When unsure between two
+  levels, pick the higher.
 - **Tests — cover every case, positive and negative** (`docs/01-technical-specs/07-coding-standards/general.md` → test checklist). Section 13 is a dynamic checklist prepared according to task requirements. You do not need to keep a fixed checklist, but you must ensure that relevant validation, auth, and security cases aren't dropped. Write concrete Given/When/Then cases for the scenarios that apply to the task. Only a Spike may write `Testing skipped — <reason>`.
+  **Negative and concurrency lines (required).** Section 13 has a _Negative and concurrency_ block
+  with one Given/When/Then line for each of these that applies, or `N/A — <reason>` for the whole
+  group. A closed list:
+  1. **Refusals:** one test per refused shape for each guard in Section 8b, and one per refusal
+     an AC states (wrong role, invalid input, missing or foreign id, over a cap);
+  2. **State transitions:** each (state, event) pair the ACs mention, including "already
+     running" / "already pending" / "already done";
+  3. **Races:** a two-caller race for each piece of shared mutable state the task writes (a row,
+     a counter, a file, a cache, an in-memory map): both start, the outcome the AC names holds;
+  4. **Secrets:** a test that each type holding a secret (token, key, password) prints redacted
+     in its Debug / string form and in the logs;
+  5. **Error paths:** each error path named in the ACs or in Section 8 _Known limits_.
+
+  Reviewers keep asking for these as "needs a permanent test"; listing them here saves a plan round.
+
+  **Depth by `risk`.** `normal`: as above. `low`: Section 13 lists only the lines that cover an AC
+  (happy path first, then each refusal or error path an AC states); no boundary matrices; UI view
+  code, scaffolding, config and docs get one smoke or hand-check line instead of unit tests; the
+  _Negative and concurrency_ groups the Risk rule excludes are `N/A — risk low`. `high`: every
+  group of the block is filled, and `N/A` only for a group the task can't reach, with the reason.
 - **Bug (from QA):** id is a follow-up of the task that delivered the feature (see numbering),
   `parent:` set, and the doc includes steps to reproduce, expected vs actual, and the
   environment (`main`). If no single parent can be named, use a standalone id and leave
@@ -99,8 +157,16 @@ to disk before that. Drafting rules:
 - **Consistency pass.** Before acceptance, read Sections 10 and 11 against the ACs and the
   standards: QA notes, return values and contracts must match what the ACs say (a QA note that
   contradicts an AC becomes a false bug report later). Also:
+  - every refusal, state pair, race and error path in Sections 6, 8 and 8b has a Section 13 line
+    (the _Negative and concurrency_ block);
+  - each window or menu the task adds or changes has a _UI description_ that answers all
+    eight UI questions (or names the source that does); every element has its exact wording; and
+    every action with a visible outcome has an AC or a Section 13 line;
+  - `risk` matches the Risk rule against the final draft: no `high` trigger missed, and `low`
+    only when every `low` condition still holds;
   - code suggested in Sections 4c or 10 is marked "non-binding: the implementer may choose
     another shape that meets the ACs";
+  - every refusal, state pair, race and error path in Sections 6, 8 and 8b has a Section 13 line;
 - **Enforceable ACs.** ACs follow `general.md` → _Claims and guards_ → _Claims_: a closed list
   of what the mechanism covers, the mechanism and the layer it works at named, never "any form"
   or "every file" unless the mechanism holds it by construction. Ask "how will a reviewer break
@@ -199,6 +265,7 @@ fr_refs: [] # register rows delivered, e.g. [FR-<AREA>-002, FR-<AREA>-003]
 security_sensitive: false # true only for a new/changed guard, credentials or secrets, outbound calls, a privileged helper or its IPC, a keychain item
 data_loss: false # true for destructive tooling or operations
 estimate: <1 | 2 | 3 | 5 | 8 | 13>
+risk: normal # low | normal | high, from the Risk rule (Phase 3); sets plan, test and review depth
 created: <YYYY-MM-DD>
 ---
 
@@ -218,7 +285,18 @@ created: <YYYY-MM-DD>
 
 ## 4c. Technical Requirements — Desktop
 
-- Design reference: <the reference window or menu this follows; or "none; follows <nearest window>">
+- Design reference: <the reference window or menu this follows; or "none">
+- UI description: <in words, from the Phase 1 UI questions: in full when there is no reference,
+  else only what differs from it>
+  - Entry and exit: <menu item, shortcut or tray click that opens it; how it closes and where
+    focus goes>
+  - Layout: <the menu as a tree, or the window's regions top to bottom, and what each holds>
+  - Elements: <per control: type, exact label, default, validation messages>
+  - Actions: <per menu item or button: what happens, confirmation wording, success and failure
+    messages or notifications>
+  - Sizes: <minimum window size; what happens on resize>
+  - Content limits: <longest realistic values (truncate or wrap), zero items, many items>
+  - Keyboard: <tab order, default and cancel keys, shortcuts>
 - Menus / windows: <each menu item and window, its states (enabled, disabled, checked) and wording>
 - Platform code: <the OS APIs this needs, behind the platform module (`docs/01-technical-specs/07-coding-standards/app.md`); what the core crate or module gets instead (a trait, a message)>
 - Threads: <what runs on the UI / main thread, what runs on a worker or async runtime, and how results get back to the UI thread>
@@ -275,9 +353,27 @@ created: <YYYY-MM-DD>
 
 Prepare this checklist dynamically according to the task requirements. Ensure validation and security cases aren't dropped if applicable. Provide concrete Given/When/Then cases.
 
+### Negative and concurrency
+
+One Given/When/Then line per item that applies; `N/A — <reason>` for a group that doesn't. Depth
+follows `risk` (Phase 3 → _Tests_ → _Depth by `risk`_).
+
+- [ ] Refusals: <one per refused shape of each Section 8b guard, and per refusal an AC states>
+- [ ] State transitions: <each (state, event) pair the ACs mention, incl. "already running /
+      already pending">
+- [ ] Races: <two callers on each piece of shared mutable state; the outcome the AC names>
+- [ ] Secrets: <each secret-holding type is redacted in Debug / string form and logs>
+- [ ] Error paths: <each error path in the ACs or Section 8 Known limits>
+
 ### Desktop
 
 - [ ] <Custom checklist item based on requirements>
+- [ ] <Closed list (Phase 3 _Tests_), one Given/When/Then line per item that applies (or
+      N/A — reason): each Section 8b guard and AC refusal, one test per refused shape; each
+      (state, event) pair the ACs mention, including "already running / already pending";
+      shared mutable state or concurrent callers, two racing callers; each new secret-holding
+      type, a redacted Debug/log test; each error path in the ACs or Known limits, the stated
+      result holds>
 - [ ] <Desktop checklist, one line per item that applies (or N/A — reason): core logic tested
       without the OS (fakes behind the platform trait); each Section 4c menu / window state;
       UI thread never blocked (slow work on a worker, tested with a stalled fake); each OS state

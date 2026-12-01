@@ -1,0 +1,49 @@
+# The make it test client (task 016, ADR 0003). Its own workspace: the root workspace excludes
+# this folder, so the gate's --workspace commands never build it. scripts/it.sh builds, lints and
+# runs it with --locked --target-dir target/it; the security gate scans its Cargo.lock. Versions
+# and lints follow the root Cargo.toml's [workspace.dependencies] and [workspace.lints]; keep
+# them in step.
+[workspace]
+
+[package]
+name = "ocui-it"
+description = "Test-only: the make it ocserv integration test client (IPC v2 over the installed Helper's XPC Mach service)"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+license = "MIT"
+publish = false
+
+[lib]
+name = "ocui_it"
+
+[[bin]]
+name = "it-preflight"
+path = "src/bin/it-preflight.rs"
+
+[dependencies]
+# Task 030.02: the Agent library's HelperEndpoint / Link, the XPC client the Agent itself uses.
+agent = { path = "../agent" }
+ocui-core = { path = "../core" }
+# it-preflight's argv (as the Agent and the Helper parse theirs).
+clap = { version = "4.6.10", features = ["derive"] }
+secrecy = "0.10.3"
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "net", "io-util", "time", "macros", "process", "fs"] }
+
+[dev-dependencies]
+# Test files in private, randomly named temp directories (tests/preflight_cli.rs).
+tempfile = "3.27.0"
+
+[lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+todo = "deny"
+dbg_macro = "deny"
+print_stdout = "deny"
+undocumented_unsafe_blocks = "deny"

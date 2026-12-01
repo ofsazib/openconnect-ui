@@ -75,6 +75,29 @@ Trigger: `mode: fix` with `size: small`.
   change, or a concurrency/lock/transaction issue), stop and return
   `result: partial` with `reason: needs full round`.
 
+## Bug tasks
+
+Trigger: the task doc's `type` is `Bug`. A fix found by guessing costs rounds; this order finds
+the cause once.
+
+1. **Reproduce first.** Before changing any code, write the test that follows the doc's steps
+   to reproduce and asserts the expected value (so it fails on the reported wrong value, not on
+   any error). Run it and see it fail for the reported reason. Record it in the plan:
+   `repro: <test> | <command> | exit <n> | <SHA> | <the failing assertion's line>`. Its Test
+   table row has `source: repro`. Never commit it red (_Checkpoints_ commits green slices).
+2. **Can't reproduce** (it passes, or fails another way) → after checking the doc's environment
+   and data, return `result: blocked`, `reason: cannot reproduce`, with what you tried. Never
+   fix a bug you haven't seen.
+3. **Root cause before the fix.** Trace from the failing assertion back to the first wrong
+   value. Work one hypothesis at a time: state it, check it with a probe, a log line or a read
+   of the code, keep it or drop it. Write `root cause: <file:line> — <why it is wrong>` and the
+   dropped hypotheses in the plan's _Architecture & Design_. Three dropped hypotheses → return
+   `result: blocked`, `reason: root cause not found`, with all three.
+4. **Fix the cause, not the symptom:** no special case for the reported input. The class sweep
+   (step 6) checks every sibling of the cause.
+5. **The repro test goes green with its assertion unchanged.** At `risk: low` it and the class
+   sweep's tests are the task's only new tests.
+
 ## Clarifications
 
 Trigger: confusion, ambiguity, or a missing edge case during planning or implementation.

@@ -1,0 +1,8 @@
+[profile.default]
+fail-fast = false
+slow-timeout = { period = "30s", terminate-after = 4 }
+
+[profile.default.junit]
+# Written under the target dir's nextest/default/; scripts/app-test.sh copies it to
+# .test-evidence-raw.xml for scripts/write-test-evidence.mjs.
+path = "junit.xml"

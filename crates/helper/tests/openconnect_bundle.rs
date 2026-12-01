@@ -1,0 +1,3151 @@
+//! `packaging/bundle-openconnect.sh` (task 031: T60–T71) against a fake Homebrew built here with
+//! `cc` under a temp prefix (`<p>/opt/homebrew`: `Cellar/<formula>/<version>/…`, `opt/<formula>`
+//! links, `bin/openconnect`, `etc/vpnc/vpnc-script` and a stub `bin/brew` printing
+//! `<p>/brewinfo.json`), then the installed copy (`helper --install-openconnect
+//! --test-install-root`) run with Homebrew gone. The fixture's formulae carry real names
+//! (openconnect, gnutls, nettle, gmp) so the committed licence map applies.
+//!
+//! Load graph of the default fixture: `bin/openconnect` → `@rpath/libopenconnect.5.dylib` (rpath
+//! `@loader_path/../lib`, formula openconnect) → `<brew>/opt/gnutls/lib/liba.1.dylib` →
+//! `@rpath/libb.1.dylib` (rpath `<brew>/opt/nettle/lib`) → `@loader_path/../../../gmp/6.3.0/lib/libc.1.dylib`.
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    reason = "test code: a failed unwrap is a failed test"
+)]
+#![allow(
+    clippy::too_many_lines,
+    clippy::items_after_statements,
+    reason = "fixture builders and one-row-per-shape tables"
+)]
+
+use std::fs;
+use std::os::unix::fs::{PermissionsExt, symlink};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output, Stdio};
+
+use ocui_core::BUNDLE_ID as ID;
+
+fn repo() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+}
+
+fn text(b: &[u8]) -> String {
+    String::from_utf8_lossy(b).into_owned()
+}
+
+fn sh(cmd: &str, args: &[&str]) {
+    let out = Command::new(cmd).args(args).output().unwrap();
+    assert!(
+        out.status.success(),
+        "{cmd} {args:?}: {}",
+        text(&out.stderr)
+    );
+}
+
+/// Options of one fixture (defaults: the chain in the module docs).
+#[derive(Clone)]
+struct Opts {
+    /// The file name of the openconnect formula's library.
+    ocx_name: &'static str,
+    /// Extra C source of that library (to import a symbol).
+    ocx_extra: &'static str,
+    /// Extra C source of `liba` (gnutls).
+    a_extra: &'static str,
+    /// Marker string compiled into `liba`.
+    a_marker: &'static str,
+    /// gnutls's Cellar version.
+    a_version: &'static str,
+    /// Extra linker flags of the binary.
+    bin_flags: Vec<String>,
+}
+
+impl Default for Opts {
+    fn default() -> Self {
+        Self {
+            ocx_name: "libopenconnect.5.dylib",
+            ocx_extra: "",
+            a_extra: "",
+            a_marker: "liba-v1.0",
+            a_version: "3.8.14",
+            bin_flags: Vec::new(),
+        }
+    }
+}
+
+struct Fx {
+    tmp: tempfile::TempDir,
+}
+
+const OC_MAIN: &str = r#"#include <stdio.h>
+#include <string.h>
+int ocx(void);
+int main(int argc, char **argv) {
+    if (argc > 1 && strcmp(argv[1], "--version") == 0) {
+        printf("OpenConnect version v9.21\n");
+        return ocx() == 6 ? 0 : 3;
+    }
+    return 0;
+}
+"#;
+
+impl Fx {
+    fn new(o: &Opts) -> Self {
+        let fx = Self {
+            tmp: tempfile::tempdir().unwrap(),
+        };
+        fx.build(o);
+        fx
+    }
+
+    fn p(&self) -> PathBuf {
+        self.tmp.path().join("p")
+    }
+
+    fn brew(&self) -> PathBuf {
+        self.p().join("opt/homebrew")
+    }
+
+    fn cellar(&self, f: &str, v: &str) -> PathBuf {
+        self.brew().join("Cellar").join(f).join(v)
+    }
+
+    fn out(&self) -> PathBuf {
+        self.tmp.path().join("out")
+    }
+
+    fn notices(&self) -> PathBuf {
+        self.tmp.path().join("THIRD-PARTY.md")
+    }
+
+    fn src(&self, name: &str, body: &str) -> PathBuf {
+        let p = self.tmp.path().join(name);
+        fs::write(&p, body).unwrap();
+        p
+    }
+
+    fn cc(args: &[&str]) {
+        let mut all = vec![
+            "-Wl,-headerpad_max_install_names",
+            "-mmacosx-version-min=13.0",
+        ];
+        all.extend(args);
+        sh("cc", &all);
+    }
+
+    fn dylib(out: &Path, id: &str, src: &Path, link: &[&str]) {
+        fs::create_dir_all(out.parent().unwrap()).unwrap();
+        let mut args = vec![
+            "-dynamiclib",
+            "-install_name",
+            id,
+            src.to_str().unwrap(),
+            "-o",
+            out.to_str().unwrap(),
+        ];
+        args.extend(link);
+        Self::cc(&args);
+    }
+
+    fn opt(&self, f: &str, v: &str) {
+        let link = self.brew().join("opt").join(f);
+        let _ = fs::remove_file(&link);
+        fs::create_dir_all(link.parent().unwrap()).unwrap();
+        symlink(format!("../Cellar/{f}/{v}"), link).unwrap();
+    }
+
+    fn build(&self, o: &Opts) {
+        let brew = self.brew();
+        let b = brew.to_str().unwrap().to_owned();
+        // gmp: libc.1.dylib.
+        let c_out = self.cellar("gmp", "6.3.0").join("lib/libc.1.dylib");
+        let c_src = self.src("c.c", "int c(void) { return 1; }\n");
+        Self::dylib(
+            &c_out,
+            &format!("{b}/opt/gmp/lib/libc.1.dylib"),
+            &c_src,
+            &[],
+        );
+        self.opt("gmp", "6.3.0");
+        // nettle: libb.1.dylib (@rpath id), loads libc through @loader_path.
+        let b_out = self.cellar("nettle", "4.0").join("lib/libb.1.dylib");
+        let b_src = self.src("b.c", "int c(void); int b(void) { return c() + 1; }\n");
+        Self::dylib(
+            &b_out,
+            "@rpath/libb.1.dylib",
+            &b_src,
+            &[c_out.to_str().unwrap()],
+        );
+        sh(
+            "install_name_tool",
+            &[
+                "-change",
+                &format!("{b}/opt/gmp/lib/libc.1.dylib"),
+                "@loader_path/../../../gmp/6.3.0/lib/libc.1.dylib",
+                b_out.to_str().unwrap(),
+            ],
+        );
+        self.opt("nettle", "4.0");
+        // gnutls: liba.1.dylib, loads @rpath/libb with an absolute brew rpath.
+        let a_out = self.cellar("gnutls", o.a_version).join("lib/liba.1.dylib");
+        let a_src = self.src(
+            "a.c",
+            &format!(
+                "const char *marker = \"{}\";\nint b(void);\nint a(void) {{ return b() + 1; }}\n{}",
+                o.a_marker, o.a_extra
+            ),
+        );
+        let rpath = format!("-Wl,-rpath,{b}/opt/nettle/lib");
+        Self::dylib(
+            &a_out,
+            &format!("{b}/opt/gnutls/lib/liba.1.dylib"),
+            &a_src,
+            &[b_out.to_str().unwrap(), &rpath],
+        );
+        self.opt("gnutls", o.a_version);
+        // openconnect: its library (@rpath, rpath @loader_path/../lib) and the binary.
+        let oc_dir = self.cellar("openconnect", "9.21");
+        let x_out = oc_dir.join("lib").join(o.ocx_name);
+        let x_src = self.src(
+            "x.c",
+            &format!(
+                "int a(void);\nint ocx(void) {{ return a() + 3; }}\n{}",
+                o.ocx_extra
+            ),
+        );
+        Self::dylib(
+            &x_out,
+            &format!("@rpath/{}", o.ocx_name),
+            &x_src,
+            &[a_out.to_str().unwrap()],
+        );
+        self.opt("openconnect", "9.21");
+        let main = self.src("main.c", OC_MAIN);
+        let bin = oc_dir.join("bin/openconnect");
+        fs::create_dir_all(bin.parent().unwrap()).unwrap();
+        let mut args = vec![
+            main.to_str().unwrap().to_owned(),
+            x_out.to_str().unwrap().to_owned(),
+            "-Wl,-rpath,@loader_path/../lib".to_owned(),
+            "-o".to_owned(),
+            bin.to_str().unwrap().to_owned(),
+        ];
+        args.extend(o.bin_flags.iter().cloned());
+        let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+        Self::cc(&refs);
+        for f in [&c_out, &b_out, &a_out, &x_out, &bin] {
+            sh("codesign", &["--force", "--sign", "-", f.to_str().unwrap()]);
+        }
+        fs::create_dir_all(brew.join("bin")).unwrap();
+        symlink(
+            "../Cellar/openconnect/9.21/bin/openconnect",
+            brew.join("bin/openconnect"),
+        )
+        .unwrap();
+        fs::create_dir_all(brew.join("etc/vpnc")).unwrap();
+        fs::write(
+            brew.join("etc/vpnc/vpnc-script"),
+            "#!/bin/sh\n# vpnc-script\nexit 0\n",
+        )
+        .unwrap();
+        fs::set_permissions(
+            brew.join("etc/vpnc/vpnc-script"),
+            fs::Permissions::from_mode(0o755),
+        )
+        .unwrap();
+        let stub = format!(
+            "#!/bin/sh\n/bin/cat '{}'\n",
+            self.p().join("brewinfo.json").display()
+        );
+        fs::write(brew.join("bin/brew"), stub).unwrap();
+        fs::set_permissions(brew.join("bin/brew"), fs::Permissions::from_mode(0o755)).unwrap();
+        self.info(&[
+            ("openconnect", "LGPL-2.1-only", "9.21"),
+            ("gnutls", "LGPL-2.1-or-later AND GPL-3.0-only", o.a_version),
+            ("nettle", "GPL-2.0-or-later OR LGPL-3.0-or-later", "4.0"),
+            ("gmp", "LGPL-3.0-or-later OR GPL-2.0-or-later", "6.3.0"),
+        ]);
+    }
+
+    /// Writes the stub `brew info --json=v2` answer: (name, licence, stable version).
+    fn info(&self, formulae: &[(&str, &str, &str)]) {
+        let list: Vec<serde_json::Value> = formulae
+            .iter()
+            .map(|(n, l, v)| {
+                serde_json::json!({
+                    "name": n,
+                    "license": l,
+                    "versions": { "stable": v },
+                    "urls": { "stable": { "url": format!("https://example.invalid/{n}-{v}.tar.gz") } }
+                })
+            })
+            .collect();
+        fs::write(
+            self.p().join("brewinfo.json"),
+            serde_json::json!({ "formulae": list }).to_string(),
+        )
+        .unwrap();
+    }
+
+    fn run(&self) -> Output {
+        self.run_with_prefix(&self.p())
+    }
+
+    fn run_with_prefix(&self, prefix: &Path) -> Output {
+        Command::new("bash")
+            .arg(repo().join("packaging/bundle-openconnect.sh"))
+            .args(["--out", self.out().to_str().unwrap()])
+            .args(["--notices", self.notices().to_str().unwrap()])
+            .args(["--prefix", prefix.to_str().unwrap()])
+            .output()
+            .unwrap()
+    }
+}
+
+/// (cmd, value) per load command of every slice (`otool -arch all -l`, parsed per block).
+fn load_commands(file: &Path) -> Vec<(String, String)> {
+    let out = Command::new("otool")
+        .args(["-arch", "all", "-l"])
+        .arg(file)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", file.display());
+    let mut cmds = Vec::new();
+    let mut cur: Option<(String, String)> = None;
+    for line in text(&out.stdout).lines() {
+        let t = line.trim_start();
+        if t.starts_with("Load command ") {
+            if let Some(c) = cur.take() {
+                cmds.push(c);
+            }
+            cur = Some((String::new(), String::new()));
+        } else if let Some(c) = cur.as_mut() {
+            if let Some(v) = t.strip_prefix("cmd ") {
+                v.clone_into(&mut c.0);
+            } else if let Some(v) = t.strip_prefix("name ").or_else(|| t.strip_prefix("path ")) {
+                v.rsplit_once(" (offset")
+                    .map_or(v, |(p, _)| p)
+                    .clone_into(&mut c.1);
+            }
+        }
+    }
+    cmds.extend(cur);
+    cmds
+}
+
+fn exit(out: &Output, code: i32, name: &str) {
+    assert_eq!(
+        out.status.code(),
+        Some(code),
+        "{name}: {}{}",
+        text(&out.stdout),
+        text(&out.stderr)
+    );
+}
+
+fn tree(root: &Path) -> Vec<String> {
+    let mut v = Vec::new();
+    for d in ["bin", "etc", "lib"] {
+        for e in fs::read_dir(root.join(d)).unwrap() {
+            v.push(format!("{d}/{}", e.unwrap().file_name().to_string_lossy()));
+        }
+    }
+    v.sort();
+    v
+}
+
+/// T60 (AC1): the load graph is resolved and every path points inside the bundle.
+#[test]
+fn bundle_openconnect_rewrites_graph_inside() {
+    let fx = Fx::new(&Opts::default());
+    let out = fx.run();
+    exit(&out, 0, "bundle");
+    let root = fx.out();
+    assert_eq!(
+        tree(&root),
+        [
+            "bin/openconnect",
+            "etc/gnutls-config",
+            "etc/vpnc-script",
+            "etc/vpnc-wrapper",
+            "lib/liba.1.dylib",
+            "lib/libb.1.dylib",
+            "lib/libc.1.dylib",
+            "lib/libopenconnect.5.dylib",
+        ]
+    );
+    for rel in tree(&root).iter().filter(|r| !r.starts_with("etc/")) {
+        let f = root.join(rel);
+        let name = rel.rsplit('/').next().unwrap();
+        let mut ids = 0;
+        for (cmd, val) in load_commands(&f) {
+            match cmd.as_str() {
+                "LC_LOAD_DYLIB" => {
+                    let inside = val
+                        .strip_prefix(if rel.starts_with("bin/") {
+                            "@loader_path/../lib/"
+                        } else {
+                            "@loader_path/"
+                        })
+                        .is_some_and(|n| root.join("lib").join(n).is_file());
+                    assert!(val.starts_with("/usr/lib/") || inside, "{rel}: {val}");
+                }
+                "LC_ID_DYLIB" => {
+                    ids += 1;
+                    assert_eq!(val, format!("@loader_path/{name}"), "{rel}");
+                }
+                "LC_RPATH" => panic!("{rel}: LC_RPATH {val} left"),
+                _ => {}
+            }
+        }
+        assert_eq!(ids, usize::from(rel.starts_with("lib/")), "{rel}");
+        sh("codesign", &["--verify", "--strict", f.to_str().unwrap()]);
+    }
+    assert_eq!(
+        fs::read(root.join("etc/vpnc-wrapper")).unwrap(),
+        fs::read(repo().join("packaging/vpnc-wrapper.sh")).unwrap()
+    );
+    // T10 (task 031.02): the priority file is packaging/gnutls-config, a regular 0644 file.
+    assert_eq!(
+        fs::read(root.join("etc/gnutls-config")).unwrap(),
+        fs::read(repo().join("packaging/gnutls-config")).unwrap()
+    );
+    assert!(
+        fs::symlink_metadata(root.join("etc/gnutls-config"))
+            .unwrap()
+            .file_type()
+            .is_file()
+    );
+    for (rel, mode) in [
+        ("bin/openconnect", 0o755),
+        ("etc/gnutls-config", 0o644),
+        ("etc/vpnc-script", 0o755),
+        ("lib/liba.1.dylib", 0o644),
+    ] {
+        assert_eq!(
+            fs::metadata(root.join(rel)).unwrap().permissions().mode() & 0o7777,
+            mode,
+            "{rel}"
+        );
+    }
+    // It runs from the tree alone.
+    let run = Command::new(root.join("bin/openconnect"))
+        .arg("--version")
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .output()
+        .unwrap();
+    exit(&run, 0, "--version");
+}
+
+/// T10 (task 031.02): `packaging/gnutls-config` sets nothing (every line empty or a comment);
+/// a copy of the packaging directory whose `gnutls-config` is missing, a symlink, or holds a
+/// setting line fails the step, naming it, with `--out` absent.
+#[test]
+fn bundle_openconnect_gnutls_config_shapes() {
+    let committed = fs::read_to_string(repo().join("packaging/gnutls-config")).unwrap();
+    assert_ne!(committed, "");
+    for line in committed.lines() {
+        assert!(line.is_empty() || line.starts_with('#'), "{line}");
+    }
+    type Shape = fn(&Path);
+    let rows: [(&str, Shape, &str); 4] = [
+        (
+            "missing",
+            |f| fs::remove_file(f).unwrap(),
+            "gnutls-config missing or not a regular file",
+        ),
+        (
+            "a symlink",
+            |f| {
+                fs::remove_file(f).unwrap();
+                symlink("/etc/hosts", f).unwrap();
+            },
+            "gnutls-config missing or not a regular file",
+        ),
+        (
+            "a section line",
+            |f| fs::write(f, "# c\n[overrides]\n").unwrap(),
+            "gnutls-config holds a line that is neither empty nor a comment",
+        ),
+        (
+            "an indented setting",
+            |f| fs::write(f, " disabled-version = tls1.3\n").unwrap(),
+            "gnutls-config holds a line that is neither empty nor a comment",
+        ),
+    ];
+    for (name, shape, want) in rows {
+        let fx = Fx::new(&Opts::default());
+        let pk = fx.tmp.path().join("pk/packaging");
+        fs::create_dir_all(&pk).unwrap();
+        for e in fs::read_dir(repo().join("packaging")).unwrap() {
+            let e = e.unwrap();
+            if e.file_type().unwrap().is_file() {
+                fs::copy(e.path(), pk.join(e.file_name())).unwrap();
+            }
+        }
+        shape(&pk.join("gnutls-config"));
+        let out = Command::new("bash")
+            .arg(pk.join("bundle-openconnect.sh"))
+            .args(["--out", fx.out().to_str().unwrap()])
+            .args(["--notices", fx.notices().to_str().unwrap()])
+            .args(["--prefix", fx.p().to_str().unwrap()])
+            .output()
+            .unwrap();
+        exit(&out, 1, name);
+        assert!(
+            text(&out.stderr).contains(want),
+            "{name}: {}",
+            text(&out.stderr)
+        );
+        assert!(!fx.out().exists(), "{name}");
+    }
+}
+
+/// T61 (AC1): a planted path outside the bundle fails the step, naming it; `--out` is absent.
+#[test]
+fn bundle_openconnect_refuses_outside_paths() {
+    let liba = |fx: &Fx| {
+        fx.cellar("openconnect", "9.21")
+            .join("lib/libopenconnect.5.dylib")
+    };
+    type Plant = fn(&Fx, &Path) -> String;
+    let rows: Vec<(&str, Plant)> = vec![
+        ("dylib under /tmp", |fx, ocx| {
+            let evil = fx.tmp.path().join("evil/libevil.dylib");
+            fs::create_dir_all(evil.parent().unwrap()).unwrap();
+            fs::copy(fx.cellar("gmp", "6.3.0").join("lib/libc.1.dylib"), &evil).unwrap();
+            change(fx, ocx, evil.to_str().unwrap())
+        }),
+        ("usr/local while brew is opt/homebrew", |fx, ocx| {
+            let other = fx.p().join("usr/local/lib/x.dylib");
+            fs::create_dir_all(other.parent().unwrap()).unwrap();
+            fs::copy(fx.cellar("gmp", "6.3.0").join("lib/libc.1.dylib"), &other).unwrap();
+            change(fx, ocx, other.to_str().unwrap())
+        }),
+        ("/usr/lib/../../tmp", |fx, ocx| {
+            change(
+                fx,
+                ocx,
+                &format!("/usr/lib/../..{}/x.dylib", fx.tmp.path().display()),
+            )
+        }),
+        ("/usr/lib//x.dylib", |fx, ocx| {
+            change(fx, ocx, "/usr/lib//x.dylib")
+        }),
+        ("/System/./x", |fx, ocx| change(fx, ocx, "/System/./x")),
+        // Review round 2 F1: the Data volume and firmlinked dirs are not the sealed system volume.
+        (
+            "/System/Volumes/Data<tmp> (a real dylib there)",
+            |fx, ocx| {
+                let evil = fx.tmp.path().join("evil/libevil.dylib");
+                fs::create_dir_all(evil.parent().unwrap()).unwrap();
+                fs::copy(fx.cellar("gmp", "6.3.0").join("lib/libc.1.dylib"), &evil).unwrap();
+                let real = fs::canonicalize(&evil).unwrap();
+                change(fx, ocx, &format!("/System/Volumes/Data{}", real.display()))
+            },
+        ),
+        ("/System/Volumes/Data/Users/Shared", |fx, ocx| {
+            change(fx, ocx, "/System/Volumes/Data/Users/Shared/x.dylib")
+        }),
+        ("/System/Volumes/Data/opt/homebrew", |fx, ocx| {
+            change(fx, ocx, "/System/Volumes/Data/opt/homebrew/lib/x.dylib")
+        }),
+        ("/System/Library/Caches (firmlink)", |fx, ocx| {
+            change(fx, ocx, "/System/Library/Caches/x.dylib")
+        }),
+        ("/System outside Library/Frameworks", |fx, ocx| {
+            change(fx, ocx, "/System/ocui-test-defined/x.dylib")
+        }),
+    ];
+    for (name, plant) in rows {
+        let fx = Fx::new(&Opts::default());
+        let want = plant(&fx, &liba(&fx));
+        let out = fx.run();
+        exit(&out, 1, name);
+        assert!(
+            text(&out.stderr).contains(&want),
+            "{name}: {}",
+            text(&out.stderr)
+        );
+        assert!(!fx.out().exists(), "{name}: --out left");
+        assert!(!fx.notices().exists(), "{name}: notices left");
+    }
+    // An unlisted load command kind (LC_DYLD_ENVIRONMENT).
+    let fx = Fx::new(&Opts {
+        bin_flags: vec!["-Wl,-dyld_env,DYLD_LIBRARY_PATH=/tmp".into()],
+        ..Opts::default()
+    });
+    let out = fx.run();
+    exit(&out, 1, "dyld_env");
+    assert!(
+        text(&out.stderr).contains("load command LC_DYLD_ENVIRONMENT is not allowed"),
+        "{}",
+        text(&out.stderr)
+    );
+    assert!(!fx.out().exists());
+}
+
+/// Changes `file`'s dependency on liba to `to` (re-signed) and returns `to`.
+fn change(fx: &Fx, file: &Path, to: &str) -> String {
+    let from = format!("{}/opt/gnutls/lib/liba.1.dylib", fx.brew().display());
+    sh(
+        "install_name_tool",
+        &["-change", &from, to, file.to_str().unwrap()],
+    );
+    sh(
+        "codesign",
+        &["--force", "--sign", "-", file.to_str().unwrap()],
+    );
+    to.to_owned()
+}
+
+/// T60b (review round 2 F1, the reviewer's probe): `check_load_graph` refuses a bundled dylib
+/// whose `LC_LOAD_DYLIB` names a file on the Data volume through `/System/Volumes/Data/…`.
+#[test]
+fn check_load_graph_refuses_data_volume_dependency() {
+    let tmp = tempfile::tempdir().unwrap();
+    let w = fs::canonicalize(tmp.path()).unwrap();
+    let wd = w.display();
+    for d in ["tree/bin", "tree/lib", "dep"] {
+        fs::create_dir_all(w.join(d)).unwrap();
+    }
+    let src = |n: &str, body: &str| {
+        let p = w.join(n);
+        fs::write(&p, body).unwrap();
+        p.to_str().unwrap().to_owned()
+    };
+    let evil_id = format!("/System/Volumes/Data{wd}/dep/libevil.dylib");
+    let evil = w.join("dep/libevil.dylib");
+    Fx::dylib(
+        &evil,
+        &evil_id,
+        Path::new(&src("evil.c", "int evil(void) { return 1; }\n")),
+        &[],
+    );
+    let gmp = w.join("tree/lib/libgmp.10.dylib");
+    Fx::dylib(
+        &gmp,
+        "@loader_path/libgmp.10.dylib",
+        Path::new(&src(
+            "g.c",
+            "int evil(void); int g(void) { return evil(); }\n",
+        )),
+        &[evil.to_str().unwrap()],
+    );
+    let bin = w.join("tree/bin/openconnect");
+    Fx::cc(&[
+        &src("m.c", "int g(void); int main(void) { return g() - 1; }\n"),
+        gmp.to_str().unwrap(),
+        "-o",
+        bin.to_str().unwrap(),
+    ]);
+    sh(
+        "install_name_tool",
+        &[
+            "-change",
+            "@loader_path/libgmp.10.dylib",
+            "@loader_path/../lib/libgmp.10.dylib",
+            bin.to_str().unwrap(),
+        ],
+    );
+    let out = Command::new("bash")
+        .arg("-c")
+        .arg(format!(
+            ". '{}'; check_load_graph \"$1\"",
+            repo().join("packaging/lib.sh").display()
+        ))
+        .arg("_")
+        .arg(w.join("tree"))
+        .output()
+        .unwrap();
+    exit(&out, 1, "check_load_graph");
+    assert!(
+        text(&out.stdout).contains(&format!(
+            "lib/libgmp.10.dylib: loads {evil_id} (outside the bundle)"
+        )),
+        "{}",
+        text(&out.stdout)
+    );
+}
+
+/// T62 (§8 rpath): `@rpath` resolves through `@loader_path/../lib` and an absolute brew rpath
+/// (the default fixture, T60); no rpath hit fails with `missing rpath target`.
+#[test]
+fn bundle_openconnect_rpath_cases() {
+    let fx = Fx::new(&Opts::default());
+    fs::remove_file(fx.cellar("nettle", "4.0").join("lib/libb.1.dylib")).unwrap();
+    let out = fx.run();
+    exit(&out, 1, "no rpath hit");
+    assert!(
+        text(&out.stderr).contains("missing rpath target for @rpath/libb.1.dylib"),
+        "{}",
+        text(&out.stderr)
+    );
+    assert!(!fx.out().exists());
+}
+
+/// T63 (§2 skip): no Homebrew openconnect → the notice, exit 0, stale outputs removed.
+#[test]
+fn bundle_openconnect_skips_without_homebrew() {
+    let fx = Fx::new(&Opts::default());
+    fs::create_dir_all(fx.out().join("lib")).unwrap();
+    fs::write(fx.notices(), "stale").unwrap();
+    let empty = fx.tmp.path().join("empty");
+    fs::create_dir(&empty).unwrap();
+    let out = fx.run_with_prefix(&empty);
+    exit(&out, 0, "skip");
+    assert_eq!(
+        text(&out.stdout),
+        "bundle-openconnect: skipped: no Homebrew openconnect at /opt/homebrew or /usr/local\n"
+    );
+    assert!(!fx.out().exists());
+    assert!(!fx.notices().exists());
+}
+
+/// T64 (§8 upgrade): a second run after gnutls moved to a new Cellar version bundles the new
+/// bytes and the notices name the new version.
+#[test]
+fn bundle_openconnect_picks_up_upgrade() {
+    let fx = Fx::new(&Opts::default());
+    exit(&fx.run(), 0, "first");
+    let first = fs::read(fx.out().join("lib/liba.1.dylib")).unwrap();
+    assert!(first.windows(9).any(|w| w == b"liba-v1.0"));
+    // Upgrade: rebuild the chain with gnutls 3.8.15 and a new marker.
+    let up = Opts {
+        a_marker: "liba-v1.1",
+        a_version: "3.8.15",
+        ..Opts::default()
+    };
+    fs::remove_dir_all(fx.p()).unwrap();
+    fx.build(&up);
+    exit(&fx.run(), 0, "second");
+    let second = fs::read(fx.out().join("lib/liba.1.dylib")).unwrap();
+    assert!(second.windows(9).any(|w| w == b"liba-v1.1"));
+    let notes = fs::read_to_string(fx.notices()).unwrap();
+    assert!(
+        notes.contains(
+            "| lib/liba.1.dylib | gnutls | 3.8.15 | LGPL-2.1-or-later AND GPL-3.0-only |"
+        ),
+        "{notes}"
+    );
+}
+
+/// T65 (AC6): one row per bundled file, the written offer and the ADR link; a licence outside the
+/// map, a formula without a row, and an installed version other than brew's stable fail.
+#[test]
+fn third_party_complete_and_licences_closed() {
+    let fx = Fx::new(&Opts::default());
+    exit(&fx.run(), 0, "bundle");
+    let notes = fs::read_to_string(fx.notices()).unwrap();
+    assert!(notes.lines().any(|l| l == "## Written offer"), "{notes}");
+    assert!(
+        notes.contains("0014-ship-lgpl-openconnect-dynamically-linked.md"),
+        "{notes}"
+    );
+    for row in [
+        "| bin/openconnect | openconnect | 9.21 | LGPL-2.1-only | https://example.invalid/openconnect-9.21.tar.gz |",
+        "| lib/libopenconnect.5.dylib | openconnect | 9.21 | LGPL-2.1-only |",
+        "| lib/liba.1.dylib | gnutls | 3.8.14 | LGPL-2.1-or-later AND GPL-3.0-only |",
+        "| lib/libb.1.dylib | nettle | 4.0 | GPL-2.0-or-later OR LGPL-3.0-or-later |",
+        "| lib/libc.1.dylib | gmp | 6.3.0 | LGPL-3.0-or-later OR GPL-2.0-or-later |",
+        "| etc/vpnc-script | vpnc-script | openconnect 9.21 formula resource | GPL-2.0-or-later | https://gitlab.com/openconnect/vpnc-scripts |",
+        "| etc/vpnc-wrapper | openconnect-ui |",
+        "| etc/gnutls-config | openconnect-ui |",
+    ] {
+        assert!(notes.contains(row), "{row}: {notes}");
+    }
+    assert_eq!(
+        notes
+            .lines()
+            .filter(|l| l.starts_with("| lib/")
+                || l.starts_with("| bin/")
+                || l.starts_with("| etc/"))
+            .count(),
+        8
+    );
+    type Info = [(&'static str, &'static str, &'static str); 4];
+    let base: Info = [
+        ("openconnect", "LGPL-2.1-only", "9.21"),
+        ("gnutls", "LGPL-2.1-or-later AND GPL-3.0-only", "3.8.14"),
+        ("nettle", "GPL-2.0-or-later OR LGPL-3.0-or-later", "4.0"),
+        ("gmp", "LGPL-3.0-or-later OR GPL-2.0-or-later", "6.3.0"),
+    ];
+    let rows: Vec<(&str, Info, &str)> = vec![
+        (
+            "AGPL",
+            {
+                let mut i = base;
+                i[1].1 = "AGPL-3.0-only";
+                i
+            },
+            "formula gnutls: licence 'AGPL-3.0-only' differs from packaging/bundled-licences.txt",
+        ),
+        (
+            "expression differs",
+            {
+                let mut i = base;
+                i[3].1 = "LGPL-3.0-or-later";
+                i
+            },
+            "formula gmp: licence 'LGPL-3.0-or-later' differs",
+        ),
+        (
+            "stable differs",
+            {
+                let mut i = base;
+                i[2].2 = "4.1";
+                i
+            },
+            "formula nettle: installed 4.0 is not the stable 4.1",
+        ),
+    ];
+    for (name, info, want) in rows {
+        let fx = Fx::new(&Opts::default());
+        fx.info(&info);
+        let out = fx.run();
+        exit(&out, 1, name);
+        assert!(
+            text(&out.stderr).contains(want),
+            "{name}: {}",
+            text(&out.stderr)
+        );
+        assert!(!fx.notices().exists() && !fx.out().exists(), "{name}");
+    }
+    // A formula without a row: brew info lists none for it.
+    let fx = Fx::new(&Opts::default());
+    fx.info(&base[..3]);
+    let out = fx.run();
+    exit(&out, 1, "no formula");
+    assert!(
+        text(&out.stderr).contains("brew info has no formula gmp"),
+        "{}",
+        text(&out.stderr)
+    );
+    // A formula the map does not list: move gmp's Cellar to an unlisted name.
+    let fx = Fx::new(&Opts::default());
+    let cellar = fx.brew().join("Cellar");
+    fs::rename(cellar.join("gmp"), cellar.join("zzlib")).unwrap();
+    fx.info(&[base[0], base[1], base[2], ("zzlib", "MIT", "6.3.0")]);
+    // libb loads libc through @loader_path/../../../gmp/…: point it at zzlib.
+    let b = fx.cellar("nettle", "4.0").join("lib/libb.1.dylib");
+    sh(
+        "install_name_tool",
+        &[
+            "-change",
+            "@loader_path/../../../gmp/6.3.0/lib/libc.1.dylib",
+            "@loader_path/../../../zzlib/6.3.0/lib/libc.1.dylib",
+            b.to_str().unwrap(),
+        ],
+    );
+    sh("codesign", &["--force", "--sign", "-", b.to_str().unwrap()]);
+    let out = fx.run();
+    exit(&out, 1, "unlisted formula");
+    assert!(
+        text(&out.stderr)
+            .contains("formula zzlib (MIT) has no row in packaging/bundled-licences.txt"),
+        "{}",
+        text(&out.stderr)
+    );
+}
+
+/// T69 (AC6): the LGPL ADR and the library-validation ADR exist; app.md names 0015.
+#[test]
+fn lgpl_adr_present_and_linked() {
+    let dir = repo().join("docs/01-technical-specs/01-architecture/decisions");
+    assert!(
+        dir.join("0014-ship-lgpl-openconnect-dynamically-linked.md")
+            .is_file()
+    );
+    assert!(
+        dir.join("0015-disable-library-validation-for-bundled-openconnect.md")
+            .is_file()
+    );
+    let header = fs::read_to_string(repo().join("packaging/third-party-header.md")).unwrap();
+    assert!(header.contains("0014-ship-lgpl-openconnect-dynamically-linked.md"));
+    let app = fs::read_to_string(repo().join("docs/01-technical-specs/07-coding-standards/app.md"))
+        .unwrap();
+    assert!(app.contains("ADR 0015"), "app.md does not name ADR 0015");
+}
+
+/// T66 (D9, G5): a loader or exec import is refused unless its (file, symbol) pair is listed.
+#[test]
+fn bundle_openconnect_loader_imports() {
+    const DLOPEN: &str =
+        "#include <dlfcn.h>\nvoid *l(void) { return dlopen((const char *)0, 0); }\n";
+    const PREFLIGHT: &str =
+        "#include <dlfcn.h>\nint l(void) { return dlopen_preflight(\"/x\"); }\n";
+    const SPAWN: &str = "#include <spawn.h>\nint l(char **a) { pid_t p; return posix_spawn(&p, \"/x\", 0, 0, a, a); }\n";
+    const SYSTEM: &str = "#include <stdlib.h>\nint l(void) { return system(\"x\"); }\n";
+    const POPEN: &str = "#include <stdio.h>\nvoid *l(void) { return popen(\"x\", \"r\"); }\n";
+    const EXECL: &str =
+        "#include <unistd.h>\nint l(void) { return execl(\"/bin/sh\", \"sh\", (char *)0); }\n";
+    const EXECVE: &str = "#include <unistd.h>\nint l(char **a) { return execve(\"/x\", a, a); }\n";
+    let rows: Vec<(&str, Opts, Option<&str>)> = vec![
+        (
+            "_dlopen in liba",
+            Opts {
+                a_extra: DLOPEN,
+                ..Opts::default()
+            },
+            Some("lib/liba.1.dylib: imports _dlopen"),
+        ),
+        (
+            "_dlopen_preflight in liba",
+            Opts {
+                a_extra: PREFLIGHT,
+                ..Opts::default()
+            },
+            Some("imports _dlopen_preflight"),
+        ),
+        (
+            "_posix_spawn in liba",
+            Opts {
+                a_extra: SPAWN,
+                ..Opts::default()
+            },
+            Some("imports _posix_spawn"),
+        ),
+        (
+            "_system in liba",
+            Opts {
+                a_extra: SYSTEM,
+                ..Opts::default()
+            },
+            Some("imports _system"),
+        ),
+        (
+            "_popen in liba",
+            Opts {
+                a_extra: POPEN,
+                ..Opts::default()
+            },
+            Some("imports _popen"),
+        ),
+        (
+            "_dlopen in a file named libp11-kit.0.dylib",
+            Opts {
+                ocx_name: "libp11-kit.0.dylib",
+                ocx_extra: DLOPEN,
+                ..Opts::default()
+            },
+            None,
+        ),
+        (
+            "_execl in libopenconnect.5.dylib",
+            Opts {
+                ocx_extra: EXECL,
+                ..Opts::default()
+            },
+            None,
+        ),
+        (
+            "_execve in libopenconnect.5.dylib",
+            Opts {
+                ocx_extra: EXECVE,
+                ..Opts::default()
+            },
+            Some("lib/libopenconnect.5.dylib: imports _execve"),
+        ),
+        (
+            "_execl in libp11-kit.0.dylib",
+            Opts {
+                ocx_name: "libp11-kit.0.dylib",
+                ocx_extra: EXECL,
+                ..Opts::default()
+            },
+            Some("lib/libp11-kit.0.dylib: imports _execl"),
+        ),
+    ];
+    for (name, o, want) in rows {
+        let fx = Fx::new(&o);
+        let out = fx.run();
+        match want {
+            Some(w) => {
+                exit(&out, 1, name);
+                assert!(
+                    text(&out.stderr).contains(w),
+                    "{name}: {}",
+                    text(&out.stderr)
+                );
+                assert!(!fx.out().exists(), "{name}");
+            }
+            None => exit(&out, 0, name),
+        }
+    }
+}
+
+/// T67 (§2 names and counts): one basename for two realpaths, a framework binary, a `.so`, a
+/// 129-byte name fail; a 128-byte name passes.
+#[test]
+fn bundle_openconnect_name_rules() {
+    // Two realpaths with one basename: gmp's libc renamed to libb.1.dylib.
+    let fx = Fx::new(&Opts::default());
+    let gmp = fx.cellar("gmp", "6.3.0").join("lib");
+    fs::rename(gmp.join("libc.1.dylib"), gmp.join("libb.1.dylib")).unwrap();
+    let b = fx.cellar("nettle", "4.0").join("lib/libb.1.dylib");
+    sh(
+        "install_name_tool",
+        &[
+            "-change",
+            "@loader_path/../../../gmp/6.3.0/lib/libc.1.dylib",
+            "@loader_path/../../../gmp/6.3.0/lib/libb.1.dylib",
+            b.to_str().unwrap(),
+        ],
+    );
+    sh("codesign", &["--force", "--sign", "-", b.to_str().unwrap()]);
+    let out = fx.run();
+    exit(&out, 1, "duplicate basename");
+    assert!(
+        text(&out.stderr).contains("two libraries named libb.1.dylib"),
+        "{}",
+        text(&out.stderr)
+    );
+
+    let renamed = |name: &str| -> Output {
+        let fx = Fx::new(&Opts::default());
+        let to = fx.cellar("gmp", "6.3.0").join(name);
+        fs::create_dir_all(to.parent().unwrap()).unwrap();
+        fs::rename(fx.cellar("gmp", "6.3.0").join("lib/libc.1.dylib"), &to).unwrap();
+        let b = fx.cellar("nettle", "4.0").join("lib/libb.1.dylib");
+        let rel = format!("@loader_path/../../../gmp/6.3.0/{name}");
+        sh(
+            "install_name_tool",
+            &[
+                "-change",
+                "@loader_path/../../../gmp/6.3.0/lib/libc.1.dylib",
+                &rel,
+                b.to_str().unwrap(),
+            ],
+        );
+        sh("codesign", &["--force", "--sign", "-", b.to_str().unwrap()]);
+        let out = fx.run();
+        drop(fx);
+        out
+    };
+    for (name, file) in [
+        (
+            "framework binary",
+            "Foo.framework/Versions/A/Foo".to_owned(),
+        ),
+        (".so", "lib/libx.so".to_owned()),
+        ("129-byte name", format!("lib/{}.dylib", "n".repeat(123))),
+    ] {
+        let out = renamed(&file);
+        exit(&out, 1, name);
+        assert!(
+            text(&out.stderr).contains("is not a dylib name"),
+            "{name}: {}",
+            text(&out.stderr)
+        );
+    }
+    let n128 = format!("lib/{}.dylib", "n".repeat(122));
+    exit(&renamed(&n128), 0, "128-byte name");
+}
+
+/// T67 (count): 253 bundled dylibs pass, 254 fail. The binary links `n` generated dylibs of
+/// gmp besides the default chain's 4.
+#[test]
+fn bundle_openconnect_dylib_cap() {
+    for (extra, code) in [(249_usize, 0), (250, 1)] {
+        let fx = Fx::new(&Opts::default());
+        let b = fx.brew();
+        let base = fx.cellar("gmp", "6.3.0").join("lib/libc.1.dylib");
+        let mut libs = Vec::new();
+        for i in 0..extra {
+            let f = fx.cellar("gmp", "6.3.0").join(format!("lib/g{i:03}.dylib"));
+            fs::copy(&base, &f).unwrap();
+            sh(
+                "install_name_tool",
+                &[
+                    "-id",
+                    &format!("{}/opt/gmp/lib/g{i:03}.dylib", b.display()),
+                    f.to_str().unwrap(),
+                ],
+            );
+            libs.push(f.to_str().unwrap().to_owned());
+        }
+        let bin = fx.cellar("openconnect", "9.21").join("bin/openconnect");
+        let main = fx.tmp.path().join("main.c");
+        let x = fx
+            .cellar("openconnect", "9.21")
+            .join("lib/libopenconnect.5.dylib");
+        let mut args = vec![
+            "-Wl,-headerpad_max_install_names".to_owned(),
+            main.to_str().unwrap().to_owned(),
+            x.to_str().unwrap().to_owned(),
+            "-Wl,-rpath,@loader_path/../lib".to_owned(),
+            "-o".to_owned(),
+            bin.to_str().unwrap().to_owned(),
+        ];
+        args.extend(libs.iter().cloned());
+        let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+        sh("cc", &refs);
+        let out = fx.run();
+        exit(&out, code, &format!("{} dylibs", extra + 4));
+        if code == 1 {
+            assert!(
+                text(&out.stderr).contains("more than 253 dylibs"),
+                "{}",
+                text(&out.stderr)
+            );
+        } else {
+            assert_eq!(fs::read_dir(fx.out().join("lib")).unwrap().count(), 253);
+        }
+    }
+}
+
+/// T68: the vpnc-script missing, a symlink outside brew, or a directory fails the step.
+#[test]
+fn bundle_openconnect_vpnc_script_shapes() {
+    type Plant = fn(&Fx, &Path);
+    let rows: Vec<(&str, Plant, &str)> = vec![
+        (
+            "missing",
+            |_, s| fs::remove_file(s).unwrap(),
+            "vpnc-script missing",
+        ),
+        (
+            "a symlink outside brew",
+            |fx, s| {
+                let out = fx.tmp.path().join("outside-script");
+                fs::write(&out, "#!/bin/sh\n").unwrap();
+                fs::remove_file(s).unwrap();
+                symlink(&out, s).unwrap();
+            },
+            "vpnc-script resolves outside",
+        ),
+        (
+            "a directory",
+            |_, s| {
+                fs::remove_file(s).unwrap();
+                fs::create_dir(s).unwrap();
+            },
+            "vpnc-script is not a regular file",
+        ),
+    ];
+    for (name, plant, want) in rows {
+        let fx = Fx::new(&Opts::default());
+        plant(&fx, &fx.brew().join("etc/vpnc/vpnc-script"));
+        let out = fx.run();
+        exit(&out, 1, name);
+        assert!(
+            text(&out.stderr).contains(want),
+            "{name}: {}",
+            text(&out.stderr)
+        );
+        assert!(!fx.out().exists(), "{name}");
+    }
+}
+
+/// Occurrences of `needle` in `hay`.
+fn count(hay: &[u8], needle: &[u8]) -> usize {
+    hay.windows(needle.len()).filter(|w| *w == needle).count()
+}
+
+/// T72 (rounds 2-4, G9): a run holding a `/` in a bundled Mach-O fails the step unless it is, as a
+/// whole, /System/ocui-none or a system path, or a `keep` row of its own file in
+/// `packaging/bundled-paths.txt`; every section that holds file bytes is read (cstring,
+/// `__TEXT,__const`, `__DATA,__data`, code).
+#[test]
+fn bundle_openconnect_compiled_in_paths() {
+    let rows: Vec<(&str, Opts, Option<&str>)> = vec![
+        (
+            "test-defined path in liba's cstrings (default branch)",
+            Opts {
+                a_extra: "const char *p = \"/ocui-test-defined/never/listed\";\n",
+                ..Opts::default()
+            },
+            Some(
+                "lib/liba.1.dylib: compiled-in path /ocui-test-defined/never/listed is not in bundled-paths.txt",
+            ),
+        ),
+        (
+            "brew path in a __TEXT,__const array",
+            Opts {
+                a_extra: "const char p[] = \"/opt/homebrew/etc/evil/x\";\n",
+                ..Opts::default()
+            },
+            Some("compiled-in path /opt/homebrew/etc/evil/x is not in bundled-paths.txt"),
+        ),
+        (
+            "brew path in a __DATA,__data array",
+            Opts {
+                a_extra: "char p[] = \"/opt/homebrew/var/evil/x\";\n",
+                ..Opts::default()
+            },
+            Some("compiled-in path /opt/homebrew/var/evil/x is not in bundled-paths.txt"),
+        ),
+        (
+            "two-component path in a __TEXT,__const array (rule b)",
+            Opts {
+                a_extra: "const char p[] = \"/ocui-test-defined/const/x\";\n",
+                ..Opts::default()
+            },
+            Some("compiled-in path /ocui-test-defined/const/x is not in bundled-paths.txt"),
+        ),
+        (
+            "one-component path in cstrings (rule a)",
+            Opts {
+                a_extra: "const char *p = \"/ocui1\";\n",
+                ..Opts::default()
+            },
+            Some("compiled-in path /ocui1 is not in bundled-paths.txt"),
+        ),
+        (
+            "one-component run in a __TEXT,__const array (round 4: every run holding a /)",
+            Opts {
+                a_extra: "const char p[] = \"/ocui1\";\n",
+                ..Opts::default()
+            },
+            Some("lib/liba.1.dylib: compiled-in path /ocui1 is not in bundled-paths.txt"),
+        ),
+        (
+            "volfs path after a prefix in cstrings (review r3 F1)",
+            Opts {
+                a_extra: "const char *p = \"module: /.vol/16777233/130372979\";\n",
+                ..Opts::default()
+            },
+            Some(
+                "lib/liba.1.dylib: compiled-in path module: /.vol/16777233/130372979 is not in bundled-paths.txt",
+            ),
+        ),
+        (
+            "volfs path in a __TEXT,__const array (review r3 F1)",
+            Opts {
+                a_extra: "const char p[] = \"x=/.vol/1/2\";\n",
+                ..Opts::default()
+            },
+            Some("lib/liba.1.dylib: compiled-in path x=/.vol/1/2 is not in bundled-paths.txt"),
+        ),
+        (
+            "home path",
+            Opts {
+                a_extra: "const char *p = \"~/.config/ocui-test/x\";\n",
+                ..Opts::default()
+            },
+            Some("compiled-in path ~/.config/ocui-test/x is not in bundled-paths.txt"),
+        ),
+        (
+            "brew inside a longer string",
+            Opts {
+                a_extra: "const char *p = \"PATH=/opt/homebrew/bin\";\n",
+                ..Opts::default()
+            },
+            Some("compiled-in path PATH=/opt/homebrew/bin is not in bundled-paths.txt"),
+        ),
+        (
+            "path after a newline",
+            Opts {
+                a_extra: "const char *p = \"abc\\n/ocui-test-defined/x/y\";\n",
+                ..Opts::default()
+            },
+            Some("compiled-in path /ocui-test-defined/x/y is not in bundled-paths.txt"),
+        ),
+        (
+            "system prefix with ..",
+            Opts {
+                a_extra: "const char *p = \"/usr/lib/../../tmp/x\";\n",
+                ..Opts::default()
+            },
+            Some("compiled-in path /usr/lib/../../tmp/x is not in bundled-paths.txt"),
+        ),
+        (
+            "keep row of another file",
+            Opts {
+                a_extra: "const char *p = \"/dev/urandom\";\n",
+                ..Opts::default()
+            },
+            Some("lib/liba.1.dylib: compiled-in path /dev/urandom is not in bundled-paths.txt"),
+        ),
+        (
+            "patch row of another file",
+            Opts {
+                a_extra: "const char *p = \"/opt/homebrew/etc/pkcs11/modules\";\n",
+                ..Opts::default()
+            },
+            Some("compiled-in path /opt/homebrew/etc/pkcs11/modules is not in bundled-paths.txt"),
+        ),
+        (
+            "<v> that is ..",
+            Opts {
+                ocx_extra: "const char *l = \"/opt/homebrew/Cellar/openconnect/../share/locale\";\n",
+                ..Opts::default()
+            },
+            Some(
+                "lib/libopenconnect.5.dylib: compiled-in path /opt/homebrew/Cellar/openconnect/../share/locale is not in bundled-paths.txt",
+            ),
+        ),
+        (
+            "whole-run sealed system paths",
+            Opts {
+                a_extra: "const char *p = \"/usr/lib/libz.1.dylib\";\nconst char *q = \"/System/ocui-none\";\n",
+                ..Opts::default()
+            },
+            None,
+        ),
+        (
+            "/System/Library/x is no system_path: refused without a row",
+            Opts {
+                a_extra: "const char *q = \"/System/Library/x\";\n",
+                ..Opts::default()
+            },
+            Some("compiled-in path /System/Library/x is not in bundled-paths.txt"),
+        ),
+        (
+            "Data volume /private/tmp (review r2 F1)",
+            Opts {
+                a_extra: "const char *p = \"/System/Volumes/Data/private/tmp/x\";\n",
+                ..Opts::default()
+            },
+            Some(
+                "lib/liba.1.dylib: compiled-in path /System/Volumes/Data/private/tmp/x is not in bundled-paths.txt",
+            ),
+        ),
+        (
+            "Data volume /Users/Shared (review r2 F1)",
+            Opts {
+                a_extra: "const char *p = \"/System/Volumes/Data/Users/Shared/evil.module\";\n",
+                ..Opts::default()
+            },
+            Some(
+                "compiled-in path /System/Volumes/Data/Users/Shared/evil.module is not in bundled-paths.txt",
+            ),
+        ),
+        (
+            "Data volume p11-kit module dir (review r2 F1)",
+            Opts {
+                a_extra: "const char *p = \"/System/Volumes/Data/opt/homebrew/etc/pkcs11/modules\";\n",
+                ..Opts::default()
+            },
+            Some(
+                "compiled-in path /System/Volumes/Data/opt/homebrew/etc/pkcs11/modules is not in bundled-paths.txt",
+            ),
+        ),
+        (
+            "root after a prefix (review r2 F1)",
+            Opts {
+                a_extra: "const char *p = \"module: /tmp/x/evil.dylib\";\n",
+                ..Opts::default()
+            },
+            Some("compiled-in path module: /tmp/x/evil.dylib is not in bundled-paths.txt"),
+        ),
+        (
+            "file URL (review r2 F1)",
+            Opts {
+                a_extra: "const char *p = \"file:///Users/Shared/evil.dylib\";\n",
+                ..Opts::default()
+            },
+            Some("compiled-in path file:///Users/Shared/evil.dylib is not in bundled-paths.txt"),
+        ),
+        (
+            "const array with a space (review r2 F1)",
+            Opts {
+                a_extra: "const char p[] = \"/Library/Application Support/x/evil.dylib\";\n",
+                ..Opts::default()
+            },
+            Some(
+                "compiled-in path /Library/Application Support/x/evil.dylib is not in bundled-paths.txt",
+            ),
+        ),
+        (
+            "const array colon list (review r2 F1)",
+            Opts {
+                a_extra: "const char p[] = \"/Users/Shared/a:/Users/Shared/b\";\n",
+                ..Opts::default()
+            },
+            Some("compiled-in path /Users/Shared/a:/Users/Shared/b is not in bundled-paths.txt"),
+        ),
+        (
+            "keep row of its own file",
+            Opts {
+                ocx_extra: "const char *l = \"/opt/homebrew/Cellar/openconnect/9.21/share/locale\";\n",
+                ..Opts::default()
+            },
+            None,
+        ),
+    ];
+    for (name, o, want) in rows {
+        let fx = Fx::new(&o);
+        let out = fx.run();
+        match want {
+            Some(w) => {
+                exit(&out, 1, name);
+                assert!(
+                    text(&out.stderr).contains(w),
+                    "{name}: {}",
+                    text(&out.stderr)
+                );
+                assert!(!fx.out().exists(), "{name}");
+            }
+            None => exit(&out, 0, name),
+        }
+    }
+    // A keep row leaves the bytes as they are.
+    let fx = Fx::new(&Opts {
+        ocx_extra: "const char *l = \"/opt/homebrew/Cellar/openconnect/9.21/share/locale\";\n",
+        ..Opts::default()
+    });
+    exit(&fx.run(), 0, "keep");
+    let lib = fs::read(fx.out().join("lib/libopenconnect.5.dylib")).unwrap();
+    assert_eq!(
+        count(
+            &lib,
+            b"/opt/homebrew/Cellar/openconnect/9.21/share/locale\0"
+        ),
+        1
+    );
+}
+
+/// The six compiled-in config and module paths of p11-kit 0.26.6 (probe R3), written here.
+const P11_PATHS: [&str; 6] = [
+    "/opt/homebrew/etc/pkcs11.conf",
+    "~/.config/pkcs11/pkcs11.conf",
+    "/opt/homebrew/etc/pkcs11/modules",
+    "/opt/homebrew/etc/modules",
+    "~/.config/pkcs11/modules",
+    "/opt/homebrew/Cellar/p11-kit/0.26.6/lib/pkcs11",
+];
+
+const P11_SRC: &str = "const char *p11[] = {\"/opt/homebrew/etc/pkcs11.conf\", \"~/.config/pkcs11/pkcs11.conf\", \"/opt/homebrew/etc/pkcs11/modules\", \"/opt/homebrew/etc/modules\", \"~/.config/pkcs11/modules\", \"/opt/homebrew/Cellar/p11-kit/0.26.6/lib/pkcs11\"};\n";
+
+/// gnutls 3.8.14's compiled-in CA file and system priority file (task 031.02), written here.
+const GNUTLS_TLS_PATHS: [&str; 2] = [
+    "/opt/homebrew/etc/gnutls/cert.pem",
+    "/opt/homebrew/etc/gnutls/config",
+];
+
+const GNUTLS_TLS_SRC: &str = "const char *gtls[] = {\"/opt/homebrew/etc/gnutls/cert.pem\", \"/opt/homebrew/etc/gnutls/config\"};\n";
+
+/// T9 (task 031.02, G4, §8b shapes 1-2 at build time): in a library named `libgnutls.30.dylib`
+/// the CA file and priority file paths are overwritten with `/System/ocui-none` (NUL padded);
+/// the file still verifies and loads. Red: with the two rows `keep`, both strings stay.
+#[test]
+fn bundle_openconnect_neutralises_gnutls_tls_paths() {
+    let o = Opts {
+        ocx_name: "libgnutls.30.dylib",
+        ocx_extra: GNUTLS_TLS_SRC,
+        ..Opts::default()
+    };
+    let fx = Fx::new(&o);
+    let src = fs::read(
+        fx.cellar("openconnect", "9.21")
+            .join("lib/libgnutls.30.dylib"),
+    )
+    .unwrap();
+    for p in GNUTLS_TLS_PATHS {
+        assert_eq!(count(&src, p.as_bytes()), 1, "fixture holds {p}");
+    }
+    let out = fx.run();
+    exit(&out, 0, "bundle");
+    let lib = fx.out().join("lib/libgnutls.30.dylib");
+    let bytes = fs::read(&lib).unwrap();
+    for p in GNUTLS_TLS_PATHS {
+        assert_eq!(count(&bytes, p.as_bytes()), 0, "{p} left");
+    }
+    assert_eq!(count(&bytes, b"/System/ocui-none\0"), 2);
+    sh("codesign", &["--verify", "--strict", lib.to_str().unwrap()]);
+    let run = Command::new(fx.out().join("bin/openconnect"))
+        .arg("--version")
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .output()
+        .unwrap();
+    exit(&run, 0, "--version");
+}
+
+/// T73 (round 2, F1): the `patch` rows of a library named `libp11-kit.0.dylib` are overwritten
+/// with `/System/ocui-none` (NUL padded); the file still verifies and loads; a universal file
+/// holding a `patch` string fails the step.
+#[test]
+fn bundle_openconnect_neutralises_p11kit_paths() {
+    assert!(!Path::new("/System/ocui-none").exists());
+    let o = Opts {
+        ocx_name: "libp11-kit.0.dylib",
+        ocx_extra: P11_SRC,
+        ..Opts::default()
+    };
+    let fx = Fx::new(&o);
+    let src = fs::read(
+        fx.cellar("openconnect", "9.21")
+            .join("lib/libp11-kit.0.dylib"),
+    )
+    .unwrap();
+    for p in P11_PATHS {
+        assert_eq!(count(&src, p.as_bytes()), 1, "fixture holds {p}");
+    }
+    let out = fx.run();
+    exit(&out, 0, "bundle");
+    let lib = fx.out().join("lib/libp11-kit.0.dylib");
+    let bytes = fs::read(&lib).unwrap();
+    for p in P11_PATHS {
+        assert_eq!(count(&bytes, p.as_bytes()), 0, "{p} left");
+    }
+    assert_eq!(count(&bytes, b"/System/ocui-none\0"), 6);
+    sh("codesign", &["--verify", "--strict", lib.to_str().unwrap()]);
+    let run = Command::new(fx.out().join("bin/openconnect"))
+        .arg("--version")
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .output()
+        .unwrap();
+    exit(&run, 0, "--version");
+
+    // The same library built universal (arm64 + x86_64): refused.
+    let fx = Fx::new(&o);
+    let x_out = fx
+        .cellar("openconnect", "9.21")
+        .join("lib/libp11-kit.0.dylib");
+    let x86 = fx.tmp.path().join("x86.dylib");
+    sh(
+        "cc",
+        &[
+            "-arch",
+            "x86_64",
+            "-dynamiclib",
+            "-mmacosx-version-min=13.0",
+            "-Wl,-headerpad_max_install_names",
+            "-Wl,-undefined,dynamic_lookup",
+            "-install_name",
+            "@rpath/libp11-kit.0.dylib",
+            fx.tmp.path().join("x.c").to_str().unwrap(),
+            "-o",
+            x86.to_str().unwrap(),
+        ],
+    );
+    let fat = fx.tmp.path().join("fat.dylib");
+    sh(
+        "lipo",
+        &[
+            "-create",
+            x_out.to_str().unwrap(),
+            x86.to_str().unwrap(),
+            "-output",
+            fat.to_str().unwrap(),
+        ],
+    );
+    fs::copy(&fat, &x_out).unwrap();
+    sh(
+        "codesign",
+        &["--force", "--sign", "-", x_out.to_str().unwrap()],
+    );
+    let out = fx.run();
+    exit(&out, 1, "universal");
+    assert!(
+        text(&out.stderr).contains("lib/libp11-kit.0.dylib: cannot patch a universal file"),
+        "{}",
+        text(&out.stderr)
+    );
+    assert!(!fx.out().exists());
+}
+
+/// Builds `<tree>/lib/libx.dylib` holding `strings` (cstrings), writes `list` (a test-defined
+/// `bundled-paths.txt`) and runs `lib.sh <function> <args…>` with `PATHS_BREW=/ocui-brew`.
+fn lib_sh(dir: &Path, strings: &[&str], list: &str, call: &str) -> Output {
+    use std::fmt::Write as _;
+    let mut body = String::new();
+    for (i, s) in strings.iter().enumerate() {
+        writeln!(body, "const char *s{i} = \"{s}\";").unwrap();
+    }
+    lib_sh_c(dir, &body, list, call)
+}
+
+/// As [`lib_sh`], with `body` as the whole C source of `libx.dylib`.
+fn lib_sh_c(dir: &Path, body: &str, list: &str, call: &str) -> Output {
+    let tree = dir.join("tree");
+    fs::create_dir_all(tree.join("lib")).unwrap();
+    let c = dir.join("x.c");
+    fs::write(&c, body).unwrap();
+    sh(
+        "cc",
+        &[
+            "-dynamiclib",
+            c.to_str().unwrap(),
+            "-o",
+            tree.join("lib/libx.dylib").to_str().unwrap(),
+        ],
+    );
+    fs::write(dir.join("list.txt"), list).unwrap();
+    Command::new("bash")
+        .arg("-c")
+        .arg(format!(
+            ". '{}'; {call}",
+            repo().join("packaging/lib.sh").display()
+        ))
+        .current_dir(dir)
+        .env("PATHS_BREW", "/ocui-brew")
+        .output()
+        .unwrap()
+}
+
+/// T74 (round 2, G9 lib.sh): the row kinds and template tokens of `bundled-paths.txt`, with
+/// test-defined lists: a kind other than `patch` / `keep` matches nothing; `<brew>` stands for
+/// `/opt/homebrew`, `/usr/local` and `PATHS_BREW`; `<v>` is one component; `patch_paths` refuses a
+/// `patch` string shorter than /System/ocui-none and leaves a file without a match unchanged.
+#[test]
+fn bundled_paths_rows_and_tokens() {
+    // (strings, list rows, want: None = check_paths passes, Some(line) = that line, exit 1)
+    let rows: Vec<(&str, Vec<&str>, &str, Option<&str>)> = vec![
+        (
+            "unknown kind matches nothing",
+            vec!["/ocui-test/x/y"],
+            "libx.dylib\tallow\t/ocui-test/x/y\twhy\n",
+            Some("lib/libx.dylib: compiled-in path /ocui-test/x/y is not in bundled-paths.txt"),
+        ),
+        (
+            "keep row passes",
+            vec!["/ocui-test/x/y"],
+            "libx.dylib\tkeep\t/ocui-test/x/y\twhy\n",
+            None,
+        ),
+        (
+            "comment row is not a row",
+            vec!["/ocui-test/x/y"],
+            "# libx.dylib\tkeep\t/ocui-test/x/y\twhy\n",
+            Some("compiled-in path /ocui-test/x/y is not in bundled-paths.txt"),
+        ),
+        (
+            "<brew> = PATHS_BREW",
+            vec!["/ocui-brew/Cellar/f/1.0/share"],
+            "libx.dylib\tkeep\t<brew>/Cellar/f/<v>/share\twhy\n",
+            None,
+        ),
+        (
+            "<brew> = /usr/local",
+            vec!["/usr/local/etc/gnutls/cert.pem"],
+            "libx.dylib\tkeep\t<brew>/etc/gnutls/cert.pem\twhy\n",
+            None,
+        ),
+        (
+            "<brew> = /opt/homebrew",
+            vec!["/opt/homebrew/etc/gnutls/cert.pem"],
+            "libx.dylib\tkeep\t<brew>/etc/gnutls/cert.pem\twhy\n",
+            None,
+        ),
+        (
+            "<brew> is no other prefix",
+            vec!["/ocui-other/etc/gnutls/cert.pem"],
+            "libx.dylib\tkeep\t<brew>/etc/gnutls/cert.pem\twhy\n",
+            Some("compiled-in path /ocui-other/etc/gnutls/cert.pem is not in bundled-paths.txt"),
+        ),
+        (
+            "<v> of two components",
+            vec!["/ocui-brew/Cellar/f/1.0/x/share"],
+            "libx.dylib\tkeep\t<brew>/Cellar/f/<v>/share\twhy\n",
+            Some("compiled-in path /ocui-brew/Cellar/f/1.0/x/share is not in bundled-paths.txt"),
+        ),
+        (
+            "<v> empty",
+            vec!["/ocui-brew/Cellar/f//share"],
+            "libx.dylib\tkeep\t<brew>/Cellar/f/<v>/share\twhy\n",
+            Some("compiled-in path /ocui-brew/Cellar/f//share is not in bundled-paths.txt"),
+        ),
+        (
+            "row of another file",
+            vec!["/ocui-test/x/y"],
+            "liby.dylib\tkeep\t/ocui-test/x/y\twhy\n",
+            Some("compiled-in path /ocui-test/x/y is not in bundled-paths.txt"),
+        ),
+        (
+            "patch row left in place",
+            vec!["/ocui-test/config/dir"],
+            "libx.dylib\tpatch\t/ocui-test/config/dir\twhy\n",
+            Some("lib/libx.dylib: compiled-in path /ocui-test/config/dir is not neutralised"),
+        ),
+    ];
+    for (name, strings, list, want) in rows {
+        let dir = tempfile::tempdir().unwrap();
+        let out = lib_sh(dir.path(), &strings, list, "check_paths tree list.txt");
+        match want {
+            None => exit(&out, 0, name),
+            Some(w) => {
+                exit(&out, 1, name);
+                assert!(
+                    text(&out.stdout).contains(w),
+                    "{name}: {}",
+                    text(&out.stdout)
+                );
+            }
+        }
+    }
+    // Rounds 3-4 (review rounds 2-3 F1): a run holding a `/`, anywhere, in any section, passes
+    // only by a `keep` row of its file or as a whole-run /System/ocui-none or system_path.
+    // (C source, list, want)
+    let nf = "is not in bundled-paths.txt";
+    let c_rows: Vec<(&str, &str, Option<String>)> = vec![
+        (
+            "const char *p = \"module: /tmp/x/evil.dylib\";\n",
+            "",
+            Some(format!("compiled-in path module: /tmp/x/evil.dylib {nf}")),
+        ),
+        (
+            "const char *p = \"file:///Users/Shared/evil.dylib\";\n",
+            "",
+            Some(format!(
+                "compiled-in path file:///Users/Shared/evil.dylib {nf}"
+            )),
+        ),
+        (
+            "const char p[] = \"/Library/Application Support/x/evil.dylib\";\n",
+            "",
+            Some(format!(
+                "compiled-in path /Library/Application Support/x/evil.dylib {nf}"
+            )),
+        ),
+        (
+            "const char p[] = \"/Users/Shared/a:/Users/Shared/b\";\n",
+            "",
+            Some(format!(
+                "compiled-in path /Users/Shared/a:/Users/Shared/b {nf}"
+            )),
+        ),
+        // Letter case: the file system is case-insensitive.
+        (
+            "const char *p = \"x=/USERS/Shared/x\";\n",
+            "",
+            Some(format!("compiled-in path x=/USERS/Shared/x {nf}")),
+        ),
+        // A non-printable byte before the path splits the run; it is not skipped.
+        (
+            "const char p[] = \"\\x01/Users/Shared/x\";\n",
+            "",
+            Some(format!("compiled-in path /Users/Shared/x {nf}")),
+        ),
+        (
+            "const char *p = \"/System/Volumes/Data/private/tmp/x\";\n",
+            "",
+            Some(format!(
+                "compiled-in path /System/Volumes/Data/private/tmp/x {nf}"
+            )),
+        ),
+        // Round 4: a whole-run system_path passes without a row.
+        (
+            "const char *p = \"/System/Library/Frameworks/X.framework/X\";\n",
+            "",
+            None,
+        ),
+        (
+            "const char *p = \"/System/Library/Frameworks/X.framework/X\";\n",
+            "libx.dylib\tkeep\t/System/Library/Frameworks/X.framework/X\twhy\n",
+            None,
+        ),
+        // A code section is read like any other (round 4: every run holding a `/`).
+        (
+            "__attribute__((section(\"__TEXT,__text\"))) const char p[] = \"/Users/Shared/evil\";\n",
+            "",
+            Some(format!("compiled-in path /Users/Shared/evil {nf}")),
+        ),
+        (
+            "__attribute__((section(\"__TEXT,__text\"))) const char p[] = \"/ocui-test/a/b\";\n",
+            "",
+            Some(format!("compiled-in path /ocui-test/a/b {nf}")),
+        ),
+        // The default arm: a test-defined root-holding string, no row / a keep row.
+        (
+            "const char *p = \"ocui-test-defined /private/ocui\";\n",
+            "",
+            Some(format!(
+                "compiled-in path ocui-test-defined /private/ocui {nf}"
+            )),
+        ),
+        (
+            "const char *p = \"ocui-test-defined /private/ocui\";\n",
+            "libx.dylib\tkeep\tocui-test-defined /private/ocui\twhy\n",
+            None,
+        ),
+        (
+            "const char *p = \"/System/ocui-none\";\nconst char *q = \"/usr/lib/libz.1.dylib\";\n",
+            "",
+            None,
+        ),
+        (
+            "const char *p = \"/System/ocui-test-defined/x/y\";\n",
+            "",
+            Some(format!(
+                "compiled-in path /System/ocui-test-defined/x/y {nf}"
+            )),
+        ),
+    ];
+    for (c, list, want) in c_rows {
+        let dir = tempfile::tempdir().unwrap();
+        let out = lib_sh_c(dir.path(), c, list, "check_paths tree list.txt");
+        match want {
+            None => exit(&out, 0, c),
+            Some(w) => {
+                exit(&out, 1, c);
+                assert!(text(&out.stdout).contains(&w), "{c}: {}", text(&out.stdout));
+            }
+        }
+    }
+    // Round 4 (review round 3 F1, human ruling A): every run holding a `/`, in any section,
+    // passes only as a whole-run /System/ocui-none or system_path, or by a `keep` row of its
+    // file. The review's volfs shapes first, then the default arm with test-defined paths.
+    let tx = "__attribute__((section(\"__TEXT,__text\"))) ";
+    for (c, run) in [
+        (
+            "const char *p = \"module: /.vol/16777233/130372979\";\n".to_string(),
+            "module: /.vol/16777233/130372979",
+        ),
+        (
+            "const char p[] = \"x=/.vol/1/2\";\n".to_string(),
+            "x=/.vol/1/2",
+        ),
+        (
+            format!("{tx}const char p[] = \"/.vol/1/2\";\n"),
+            "/.vol/1/2",
+        ),
+        (
+            "const char p[] = \"\\x01/.vol/1/2\";\n".to_string(),
+            "/.vol/1/2",
+        ),
+        (
+            "const char *p = \"/ocui-test-defined-r4/x\";\n".to_string(),
+            "/ocui-test-defined-r4/x",
+        ),
+        (
+            "const char *p = \"a/ocui-test-defined-r4\";\n".to_string(),
+            "a/ocui-test-defined-r4",
+        ),
+        (
+            "const char p[] = \"x=/ocui-test-defined-r4\";\n".to_string(),
+            "x=/ocui-test-defined-r4",
+        ),
+        ("const char p[] = \"/ocui1\";\n".to_string(), "/ocui1"),
+        ("const char *p = \"/TMP/x\";\n".to_string(), "/TMP/x"),
+        (
+            "const char p[] = \"/.NOFOLLOW/x\";\n".to_string(),
+            "/.NOFOLLOW/x",
+        ),
+        (
+            format!("{tx}const char p[] = \"/.resolve/1/2\";\n"),
+            "/.resolve/1/2",
+        ),
+        (
+            "const char *p = \"module: /usr/lib/libz.1.dylib\";\n".to_string(),
+            "module: /usr/lib/libz.1.dylib",
+        ),
+        (
+            "const char *p = \"/System/ocui-none/x\";\n".to_string(),
+            "/System/ocui-none/x",
+        ),
+        (
+            "const char *p = \"/USR/LIB/libz.1.dylib\";\n".to_string(),
+            "/USR/LIB/libz.1.dylib",
+        ),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let out = lib_sh_c(dir.path(), &c, "", "check_paths tree list.txt");
+        exit(&out, 1, &c);
+        let w = format!("lib/libx.dylib: compiled-in path {run} {nf}");
+        assert!(text(&out.stdout).contains(&w), "{c}: {}", text(&out.stdout));
+    }
+    // system_path: the closed list of sealed-volume prefixes (/usr/lib/, /System/Library/
+    // Frameworks/), every component [A-Za-z0-9._+-]+ and not . or ..
+    for (p, ok) in [
+        ("/usr/lib/libz.1.dylib", true),
+        (
+            "/System/Library/Frameworks/Security.framework/Versions/A/Security",
+            true,
+        ),
+        ("/System/ocui-test-defined/x/y", false),
+        ("/System/Volumes/Data/x/y", false),
+        ("/System/Volumes/Data/usr/lib/x", false),
+        ("/system/library/frameworks/x", false),
+        ("/System/Library/Caches/x", false),
+        ("/System/Library/x", false),
+        ("/usr/lib/a:/tmp/b", false),
+        ("/usr/lib/a b", false),
+        ("/usr/lib/", false),
+        ("/usr/lib/x/", false),
+        ("/usr/lib//x", false),
+        ("/usr/lib/./x", false),
+        ("/usr/lib/../x", false),
+        ("/usr/libexec/cups/x", false),
+        ("/usr/local/lib/x", false),
+        ("usr/lib/x", false),
+    ] {
+        let out = Command::new("bash")
+            .arg("-c")
+            .arg(format!(
+                ". '{}'; system_path \"$1\"",
+                repo().join("packaging/lib.sh").display()
+            ))
+            .arg("_")
+            .arg(p)
+            .output()
+            .unwrap();
+        assert_eq!(out.status.success(), ok, "system_path {p}");
+    }
+    // patch_paths: a patch string shorter than /System/ocui-none (17 bytes) is refused.
+    let dir = tempfile::tempdir().unwrap();
+    let out = lib_sh(
+        dir.path(),
+        &["/ocui-short/x"],
+        "libx.dylib\tpatch\t/ocui-short/x\twhy\n",
+        "patch_paths tree/lib/libx.dylib lib/libx.dylib list.txt",
+    );
+    exit(&out, 1, "short");
+    assert!(
+        text(&out.stdout)
+            .contains("lib/libx.dylib: /ocui-short/x is shorter than /System/ocui-none"),
+        "{}",
+        text(&out.stdout)
+    );
+    // patch_paths: a patch row overwrites; no match leaves the bytes as they are.
+    let dir = tempfile::tempdir().unwrap();
+    let out = lib_sh(
+        dir.path(),
+        &["/ocui-test/config/dir/long", "/ocui-test/kept/x"],
+        "libx.dylib\tpatch\t/ocui-test/config/dir/long\twhy\nlibx.dylib\tkeep\t/ocui-test/kept/x\twhy\n",
+        "cp tree/lib/libx.dylib before && patch_paths tree/lib/libx.dylib lib/libx.dylib list.txt && check_paths tree list.txt",
+    );
+    exit(&out, 0, "patch then check");
+    let before = fs::read(dir.path().join("before")).unwrap();
+    let after = fs::read(dir.path().join("tree/lib/libx.dylib")).unwrap();
+    assert_eq!(before.len(), after.len());
+    assert_eq!(count(&after, b"/ocui-test/config/dir/long"), 0);
+    // 26 bytes become /System/ocui-none (17) + 9 NUL, then the string's own NUL.
+    let mut want = b"/System/ocui-none".to_vec();
+    want.extend([0u8; 10]);
+    assert_eq!(count(&after, &want), 1);
+    assert_eq!(count(&after, b"/ocui-test/kept/x\0"), 1);
+    let diff: Vec<usize> = (0..before.len())
+        .filter(|&i| before[i] != after[i])
+        .collect();
+    assert!(diff.len() <= "/ocui-test/config/dir/long".len(), "{diff:?}");
+    let dir = tempfile::tempdir().unwrap();
+    let out = lib_sh(
+        dir.path(),
+        &["/ocui-test/kept/x"],
+        "libx.dylib\tkeep\t/ocui-test/kept/x\twhy\n",
+        "cp tree/lib/libx.dylib before && patch_paths tree/lib/libx.dylib lib/libx.dylib list.txt",
+    );
+    exit(&out, 0, "no patch match");
+    assert_eq!(
+        fs::read(dir.path().join("before")).unwrap(),
+        fs::read(dir.path().join("tree/lib/libx.dylib")).unwrap()
+    );
+}
+
+/// The first part of the P6 claim (`packaging/bundled-paths.txt` header) that `s` breaks, or
+/// `None`: no printf conversion; no `$NAME/`, `${…}/` or `$(…)/`; no `~/`; every non-empty
+/// suffix of `s` passes [`p6_suffix_fails`] (the Helper runs openconnect with cwd `/`).
+fn p6_claim_fails(s: &str) -> Option<String> {
+    let b = s.as_bytes();
+    for i in 0..b.len() {
+        if b[i] == b'%' {
+            let mut j = i + 1;
+            while j < b.len() && b"-#0 +'0123456789.*".contains(&b[j]) {
+                j += 1;
+            }
+            while j < b.len() && b"hlLqjzt".contains(&b[j]) {
+                j += 1;
+            }
+            if j < b.len() && b"diouxXeEfFgGaAcspnCS@".contains(&b[j]) {
+                return Some(format!("printf conversion at {i}"));
+            }
+        }
+        if b[i] == b'$' {
+            let close = match b.get(i + 1) {
+                Some(b'{') => b[i + 1..]
+                    .iter()
+                    .position(|&c| c == b'}')
+                    .map(|k| i + 1 + k),
+                Some(b'(') => b[i + 1..]
+                    .iter()
+                    .position(|&c| c == b')')
+                    .map(|k| i + 1 + k),
+                Some(c) if c.is_ascii_alphabetic() || *c == b'_' => {
+                    let k = b[i + 1..]
+                        .iter()
+                        .position(|c| !(c.is_ascii_alphanumeric() || *c == b'_'))
+                        .unwrap_or(b.len() - i - 1);
+                    Some(i + k)
+                }
+                _ => None,
+            };
+            if close.is_some_and(|e| b.get(e + 1) == Some(&b'/')) {
+                return Some(format!("variable before / at {i}"));
+            }
+        }
+        if b[i] == b'/' && i > 0 && b[i - 1] == b'~' {
+            return Some(format!("~/ at {}", i - 1));
+        }
+    }
+    p6_suffix_fails(s)
+}
+
+/// The first non-empty suffix of `s` that, walked from `/` (`""` and `.` skipped, `..` up
+/// but never above `/`), reaches a component directly under `/` that [`root_entry_absent`] does
+/// not clear, or `None`. Components below depth 0 are not looked up: their parent is absent
+/// from `/`, and only root adds entries to `/`.
+fn p6_suffix_fails(s: &str) -> Option<String> {
+    for (k, _) in s.char_indices() {
+        let suffix = &s[k..];
+        let mut depth = 0usize;
+        for c in suffix.split('/') {
+            match c {
+                "" | "." => {}
+                ".." => depth = depth.saturating_sub(1),
+                _ => {
+                    if depth == 0 {
+                        let r = Path::new("/").join(c).symlink_metadata().map(|_| ());
+                        let why = match &r {
+                            Ok(()) => "is an entry of /".to_owned(),
+                            Err(e) => format!("lstat: {e}"),
+                        };
+                        if !root_entry_absent(r) {
+                            return Some(format!("suffix at {k} ({suffix:?}): /{c} {why}"));
+                        }
+                    }
+                    depth += 1;
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Closed allow-list of `lstat("/<c>")` outcomes that mean "absent": `NotFound`
+/// (ENOENT) and `InvalidFilename` (ENAMETOOLONG). Every other outcome (`Ok`, EACCES, any other
+/// error) is `false`, so the row is refused.
+fn root_entry_absent(r: std::io::Result<()>) -> bool {
+    use std::io::ErrorKind;
+    match r {
+        Err(e) => matches!(e.kind(), ErrorKind::NotFound | ErrorKind::InvalidFilename),
+        Ok(()) => false,
+    }
+}
+
+/// One message per line of `list` that breaks T84's row rules: not four TAB-separated
+/// fields, a kind outside (`patch`, `keep`), an empty file name, string or reason, or a `P6 `
+/// reason on a non-`keep` row, a string holding `<brew>` or `<v>` (`path_classify` matches a
+/// `P6` row literally), or a string [`p6_claim_fails`] refuses.
+fn p6_rows_fail(list: &str) -> Vec<String> {
+    let mut bad = Vec::new();
+    for (n, line) in list.lines().enumerate() {
+        if line.starts_with('#') {
+            continue;
+        }
+        let n = n + 1;
+        let f: Vec<&str> = line.split('\t').collect();
+        if f.len() != 4 {
+            bad.push(format!("line {n}: {} fields: {line}", f.len()));
+            continue;
+        }
+        if !matches!(f[1], "patch" | "keep") {
+            bad.push(format!("line {n}: kind {:?}", f[1]));
+        }
+        if f[0].is_empty() || f[2].is_empty() {
+            bad.push(format!("line {n}: empty file name or string"));
+        }
+        if f[3].trim().is_empty() {
+            bad.push(format!("line {n}: no reason"));
+        }
+        if f[3].starts_with("P6 ") {
+            if f[1] != "keep" {
+                bad.push(format!("line {n}: P6 row of kind {:?}", f[1]));
+            }
+            if f[2].contains("<brew>") || f[2].contains("<v>") {
+                bad.push(format!(
+                    "line {n}: P6 row holds a template token: {:?}",
+                    f[2]
+                ));
+            }
+            if let Some(why) = p6_claim_fails(f[2]) {
+                bad.push(format!("line {n}: {:?} fails the P6 claim: {why}", f[2]));
+            }
+        }
+    }
+    bad
+}
+
+/// T84 (round 4, G9 rows; 031.01): [`p6_rows_fail`] finds nothing in
+/// `packaging/bundled-paths.txt` (four TAB-separated fields, kind `patch` or `keep`, a file name
+/// and a reason; every `P6 ` row a `keep` row meeting the P6 claim on this Mac, [`p6_claim_fails`],
+/// itself checked on test-defined strings first) and there is at least one `P6` row.
+#[test]
+fn bundled_paths_rows_are_justified() {
+    for (s, ok) in [
+        ("/ocui-test-defined-r4/x", true),
+        ("/ocui-test-defined-r4/", true),
+        ("a$/b", true),
+        ("100%/ocui-r4", true),
+        ("/tmp/x", false),
+        ("/TMP/x", false),
+        ("x=/.vol/1/2", false),
+        // 031.01: `/.` and `./` normalise to `/`; `../ocui-r5` to `/ocui-r5` (absent).
+        ("/.", true),
+        ("./", true),
+        ("../ocui-r5", true),
+        ("../tmp", false),
+        ("tmp/ocui-r4", false),
+        ("~/ocui-r4", false),
+        ("%s/ocui-r4", false),
+        ("/ocui-r4/%d", false),
+        ("%-2.3ld", false),
+        ("$HOME/ocui-r4", false),
+        ("${H}/ocui-r4", false),
+        ("$(H)/ocui-r4", false),
+    ] {
+        assert_eq!(
+            p6_claim_fails(s).is_none(),
+            ok,
+            "{s}: {:?}",
+            p6_claim_fails(s)
+        );
+    }
+    for (list, want) in [
+        ("libx.dylib\tkeep\t/ocui-r5\tP6 t\n", 0),
+        ("libx.dylib\tpatch\t/ocui-r5\tP6 t\n", 1),
+        ("libx.dylib\tkeep\t/ocui-r5\n", 1),
+        ("libx.dylib\tallow\t/ocui-r5\tt\n", 1),
+        ("\tkeep\t/ocui-r5\tt\n", 1),
+        ("libx.dylib\tkeep\t/ocui-r5\t \n", 1),
+        ("# libx.dylib\tkeep\txtmp/evil\tP6 t\n", 0),
+        // 031.01 round 2 (sec F1): a `P6` row holds no template token; literal `<` / `>` bytes pass.
+        ("libx.dylib\tkeep\t<v>/evil\tP6 t\n", 1),
+        ("libx.dylib\tkeep\t<brew>/lib/evil\tP6 t\n", 1),
+        ("libx.dylib\tkeep\tx<v>/y\tP6 t\n", 1),
+        ("libx.dylib\tkeep\t<brew>/x\tP6 t\n", 1),
+        ("libx.dylib\tkeep\t<v>/Shared/q\tP6 t\n", 1),
+        ("libx.dylib\tkeep\t;<=>?/ocui-r6\tP6 t\n", 0),
+        ("libx.dylib\tkeep\t<V>/ocui-r6\tP6 t\n", 0),
+    ] {
+        assert_eq!(
+            p6_rows_fail(list).len(),
+            want,
+            "{list:?}: {:?}",
+            p6_rows_fail(list)
+        );
+    }
+    let list = fs::read_to_string(repo().join("packaging/bundled-paths.txt")).unwrap();
+    let bad = p6_rows_fail(&list);
+    assert!(bad.is_empty(), "{bad:#?}");
+    let p6 = list
+        .lines()
+        .filter(|l| !l.starts_with('#'))
+        .filter(|l| l.split('\t').nth(3).is_some_and(|r| r.starts_with("P6 ")))
+        .count();
+    assert!(p6 > 0, "no P6 rows");
+}
+
+/// T4 (031.01 round 2, sec F1): `path_classify` matches a `P6` row literally, so a `P6` row
+/// holding `<v>` or `<brew>` never admits the run its expansion would name (`check_paths` exit 1);
+/// the same row with a non-`P6` reason still expands (exit 0), and a `P6` row matches its own
+/// literal string (exit 0).
+#[test]
+fn p6_rows_match_literally() {
+    let nf = "is not in bundled-paths.txt";
+    for (template, run) in [
+        ("<v>/evil", "tmp/evil"),
+        ("<brew>/lib/evil", "/opt/homebrew/lib/evil"),
+        ("x<v>/y", "xtmp/y"),
+        ("<brew>/x", "/usr/local/x"),
+        ("<v>/Shared/q", "Users/Shared/q"),
+    ] {
+        for (why, code) in [("P6 t", 1), ("t", 0)] {
+            let name = format!("{template} ({why}) vs {run}");
+            let dir = tempfile::tempdir().unwrap();
+            let list = format!("libx.dylib\tkeep\t{template}\t{why}\n");
+            let out = lib_sh(dir.path(), &[run], &list, "check_paths tree list.txt");
+            exit(&out, code, &name);
+            if code == 1 {
+                assert!(
+                    text(&out.stdout).contains(&format!("compiled-in path {run} {nf}")),
+                    "{name}: {}",
+                    text(&out.stdout)
+                );
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let list = format!("libx.dylib\tkeep\t{template}\tP6 t\n");
+        let out = lib_sh(dir.path(), &[template], &list, "check_paths tree list.txt");
+        exit(&out, 0, &format!("{template} literal"));
+    }
+}
+
+/// T1 (031.01, §8b): each hostile shape, whose suffix reaches an existing entry of `/`, fails
+/// the bundle step without a row (`check_paths` exit 1) and fails T84 with a `P6` row
+/// ([`p6_rows_fail`]); [`p6_claim_fails`] names the entry.
+#[test]
+fn p6_suffix_shapes_refused() {
+    for (s, entry) in [
+        ("xtmp/evil", "/tmp"),
+        ("-tmp/x", "/tmp"),
+        ("a..tmp/x", "/tmp"),
+        ("./tmp/x", "/tmp"),
+        ("ocuiUsers/Shared/x", "/Users"),
+        ("ocui.vol/1/2", "/.vol"),
+    ] {
+        let why = p6_claim_fails(s).unwrap_or_else(|| panic!("{s}: passes the P6 claim"));
+        assert!(why.contains(&format!("{entry} ")), "{s}: {why}");
+        let bad = p6_rows_fail(&format!("libx.dylib\tkeep\t{s}\tP6 t\n"));
+        assert_eq!(bad.len(), 1, "{s}: {bad:?}");
+        assert!(bad[0].starts_with("line 1: "), "{s}: {bad:?}");
+        let dir = tempfile::tempdir().unwrap();
+        let out = lib_sh(dir.path(), &[s], "", "check_paths tree list.txt");
+        exit(&out, 1, s);
+        assert!(
+            text(&out.stdout)
+                .contains(&format!("compiled-in path {s} is not in bundled-paths.txt")),
+            "{s}: {}",
+            text(&out.stdout)
+        );
+    }
+}
+
+/// T2 (031.01, §8): [`p6_suffix_fails`] normalises `.` and `..` (never above `/`), ignores the
+/// empty suffix, walks suffixes with no `/`, and refuses entries of `/` reached through symlinks,
+/// case folding and hidden names; a component over `NAME_MAX` passes on the kernel's ENAMETOOLONG.
+#[test]
+fn p6_suffix_normalisation() {
+    let long = format!("{}/ocui-r5", "x".repeat(300));
+    for (s, ok) in [
+        ("../../tmp/x", false),
+        ("../../ocui-r5/x", true),
+        ("..", true),
+        ("ocui-r5/../tmp", false),
+        ("ocui-r5/../../ocui-r6", true),
+        ("/ocui-r5/xtmp", false),
+        ("/ocui-r5/tmp", false),
+        ("/ocui-r5/./tmp", false),
+        ("/ocui-r5/../tmp", false),
+        ("", true),
+        ("/", true),
+        ("/.", true),
+        ("./", true),
+        ("a.", true),
+        ("xTMP/x", false),
+        ("xetc/x", false),
+        ("x.file", false),
+        (long.as_str(), true),
+    ] {
+        assert_eq!(
+            p6_suffix_fails(s).is_none(),
+            ok,
+            "{s}: {:?}",
+            p6_suffix_fails(s)
+        );
+    }
+}
+
+/// T3 (031.01, guard default): [`root_entry_absent`] clears only `NotFound` and
+/// `InvalidFilename`; `Ok`, EACCES and a test-defined error are refused.
+#[test]
+fn root_entry_absent_closed_list() {
+    use nix::errno::Errno;
+    use std::io;
+    for (r, want) in [
+        (Err(io::ErrorKind::NotFound.into()), true),
+        (
+            Err(io::Error::from_raw_os_error(Errno::ENOENT as i32)),
+            true,
+        ),
+        (
+            Err(io::Error::from_raw_os_error(Errno::ENAMETOOLONG as i32)),
+            true,
+        ),
+        (Ok(()), false),
+        (
+            Err(io::Error::from_raw_os_error(Errno::EACCES as i32)),
+            false,
+        ),
+        (Err(io::Error::other("ocui-test-defined")), false),
+    ] {
+        let name = format!("{r:?}");
+        assert_eq!(root_entry_absent(r), want, "{name}");
+    }
+}
+
+/// Installs `tree` with the debug Helper into `<root>/Library/PrivilegedHelperTools/<id>/openconnect`
+/// (owner: the test user) and returns the installed `bin/openconnect`.
+fn install(tree: &Path, root: &Path) -> PathBuf {
+    fs::create_dir_all(root.join("Library/PrivilegedHelperTools")).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_helper"))
+        .args(["--install-openconnect", tree.to_str().unwrap()])
+        .args(["--test-install-root", root.to_str().unwrap()])
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .output()
+        .unwrap();
+    exit(&out, 0, "helper --install-openconnect");
+    assert!(
+        text(&out.stdout).starts_with("helper: openconnect copy installed ("),
+        "{}",
+        text(&out.stdout)
+    );
+    root.join(format!(
+        "Library/PrivilegedHelperTools/{ID}/openconnect/bin/openconnect"
+    ))
+}
+
+/// T70 (AC5, fixture): the installed copy runs `--version` with an empty environment plus PATH,
+/// its dylibs loading from the copy through `@loader_path`, with the fake Homebrew and the bundle
+/// tree deleted.
+#[test]
+fn installed_copy_runs_without_homebrew() {
+    let fx = Fx::new(&Opts::default());
+    exit(&fx.run(), 0, "bundle");
+    let root = fx.tmp.path().join("root");
+    let bin = install(&fx.out(), &root);
+    fs::remove_dir_all(fx.p()).unwrap();
+    fs::remove_dir_all(fx.out()).unwrap();
+    let out = Command::new(&bin)
+        .arg("--version")
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .output()
+        .unwrap();
+    exit(&out, 0, "--version");
+    assert_eq!(text(&out.stdout), "OpenConnect version v9.21\n");
+}
+
+/// T80 (run part, ADR 0015): with the hardened runtime, the ad-hoc `bin/openconnect` loads its
+/// ad-hoc dylibs only with `disable-library-validation`; without it dyld refuses them.
+#[test]
+fn runtime_signed_copy_needs_library_validation_off() {
+    let fx = Fx::new(&Opts::default());
+    exit(&fx.run(), 0, "bundle");
+    let root = fx.out();
+    for e in fs::read_dir(root.join("lib")).unwrap() {
+        let f = e.unwrap().path();
+        sh(
+            "codesign",
+            &[
+                "--force",
+                "--options",
+                "runtime",
+                "--sign",
+                "-",
+                f.to_str().unwrap(),
+            ],
+        );
+    }
+    let bin = root.join("bin/openconnect");
+    let run = || {
+        Command::new(&bin)
+            .arg("--version")
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .stderr(Stdio::null())
+            .output()
+            .unwrap()
+    };
+    sh(
+        "codesign",
+        &[
+            "--force",
+            "--options",
+            "runtime",
+            "--sign",
+            "-",
+            bin.to_str().unwrap(),
+        ],
+    );
+    assert_ne!(
+        run().status.code(),
+        Some(0),
+        "loaded without disable-library-validation"
+    );
+    let ents = repo().join("packaging/openconnect.entitlements");
+    sh(
+        "codesign",
+        &[
+            "--force",
+            "--options",
+            "runtime",
+            "--entitlements",
+            ents.to_str().unwrap(),
+            "--sign",
+            "-",
+            bin.to_str().unwrap(),
+        ],
+    );
+    exit(&run(), 0, "with disable-library-validation");
+}
+
+/// What T71 planted or created outside its temp dir; removed on drop (files first, then the
+/// directories it created, deepest first). Homebrew's own files are never touched.
+#[derive(Default)]
+struct Planted {
+    files: Vec<PathBuf>,
+    dirs: Vec<PathBuf>,
+}
+
+impl Planted {
+    /// Writes `<dir>/zz-ocui031-<pid>.module` with `body`, creating `dir` (and each missing
+    /// parent) when absent.
+    fn module(&mut self, dir: &Path, body: &str) {
+        let mut missing = Vec::new();
+        let mut d = dir.to_path_buf();
+        while !d.exists() {
+            missing.push(d.clone());
+            d = d.parent().unwrap().to_path_buf();
+        }
+        for m in missing.iter().rev() {
+            fs::create_dir(m).unwrap();
+            self.dirs.push(m.clone());
+        }
+        let f = dir.join(format!("zz-ocui031-{}.module", std::process::id()));
+        assert!(!f.exists(), "{} exists", f.display());
+        fs::write(&f, body).unwrap();
+        self.files.push(f);
+    }
+}
+
+impl Drop for Planted {
+    fn drop(&mut self) {
+        for f in &self.files {
+            let _ = fs::remove_file(f);
+        }
+        for d in self.dirs.iter().rev() {
+            let _ = fs::remove_dir(d);
+        }
+    }
+}
+
+/// A child killed on drop (the local TLS server).
+struct Killed(std::process::Child);
+
+impl Drop for Killed {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// Runs `cmd` with `input` on its stdin (then closed) until it exits, or until its stdout +
+/// stderr contain `stop` (then SIGKILL); fails after 30 s. Returns stdout + stderr.
+fn run_until(cmd: &mut Command, input: &[u8], stop: Option<&str>) -> String {
+    use std::io::{Read, Write};
+    use std::sync::{Arc, Mutex};
+    let mut child = cmd
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    {
+        let mut stdin = child.stdin.take().unwrap();
+        let _ = stdin.write_all(input);
+    }
+    let buf = Arc::new(Mutex::new(Vec::<u8>::new()));
+    let mut readers = Vec::new();
+    let outs: Vec<Box<dyn Read + Send>> = vec![
+        Box::new(child.stdout.take().unwrap()),
+        Box::new(child.stderr.take().unwrap()),
+    ];
+    for mut r in outs {
+        let b = Arc::clone(&buf);
+        readers.push(std::thread::spawn(move || {
+            let mut chunk = [0u8; 4096];
+            while let Ok(n) = r.read(&mut chunk) {
+                if n == 0 {
+                    break;
+                }
+                b.lock().unwrap().extend_from_slice(&chunk[..n]);
+            }
+        }));
+    }
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    loop {
+        if child.try_wait().unwrap().is_some() {
+            break;
+        }
+        if stop.is_some_and(|s| text(&buf.lock().unwrap()).contains(s)) {
+            let _ = child.kill();
+            let _ = child.wait();
+            break;
+        }
+        if std::time::Instant::now() > deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("no exit after 30 s: {}", text(&buf.lock().unwrap()));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    for r in readers {
+        r.join().unwrap();
+    }
+    text(&buf.lock().unwrap())
+}
+
+/// The image paths of a `DYLD_PRINT_LIBRARIES=1` run: lines `dyld[<pid>]: <<uuid>> <path>`.
+fn images(out: &str) -> Vec<String> {
+    out.lines()
+        .filter_map(|l| {
+            let rest = l.strip_prefix("dyld[")?;
+            let (_, rest) = rest.split_once("]: <")?;
+            let (_, path) = rest.split_once("> ")?;
+            path.starts_with('/').then(|| path.to_owned())
+        })
+        .collect()
+}
+
+/// Every image of `out` is under `copy` (canonical, with a trailing `/`), `/usr/lib/` or
+/// `/System/Library/` (so never `/System/Volumes/…`), and at least one is under `copy`.
+fn assert_only_copy_images(out: &str, copy: &str, name: &str) {
+    let imgs = images(out);
+    assert!(
+        imgs.iter().any(|i| i.starts_with(copy)),
+        "{name}: no image under {copy}: {out}"
+    );
+    for i in &imgs {
+        assert!(
+            i.starts_with(copy) || i.starts_with("/usr/lib/") || i.starts_with("/System/Library/"),
+            "{name}: loaded {i}"
+        );
+    }
+}
+
+/// T71 (AC5 and review round 1 F1, real Homebrew; run explicitly, no sandbox): the host's
+/// Homebrew openconnect, bundled, installed with the debug Helper and its tree deleted, loads
+/// only images under the installed copy, `/usr/lib/` or `/System/Library/`, and never a PKCS#11 module
+/// planted in p11-kit's Homebrew and home module directories (while Homebrew's own openconnect
+/// does load it), for `--version` (the Helper's environment), the probe argv of every protocol
+/// against a local TLS server (array stops at its login form, before TLS), and a password and a
+/// cookie argv pinned to that server's key until the TLS session is up.
+#[test]
+#[ignore = "needs Homebrew openconnect; run with --run-ignored"]
+fn real_homebrew_openconnect_loads_only_the_copy() {
+    let _lock = real_homebrew_lock();
+    // (protocol, a line its probe run prints): array asks its login form (an auth group) before
+    // any TLS, so its run ends at that form; every other protocol reaches the server's TLS.
+    const PROTOCOLS: [(&str, &str); 7] = [
+        ("anyconnect", "SSL negotiation with 127.0.0.1"),
+        ("nc", "SSL negotiation with 127.0.0.1"),
+        ("gp", "SSL negotiation with 127.0.0.1"),
+        ("pulse", "SSL negotiation with 127.0.0.1"),
+        ("f5", "SSL negotiation with 127.0.0.1"),
+        ("fortinet", "SSL negotiation with 127.0.0.1"),
+        ("array", "User input required in non-interactive mode"),
+    ];
+    const PROBE_PIN: &str = "pin-sha256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
+    let brew = ["/opt/homebrew", "/usr/local"]
+        .into_iter()
+        .map(PathBuf::from)
+        .find(|b| b.join("bin/openconnect").exists())
+        .expect("no Homebrew openconnect");
+    let tmp = tempfile::tempdir().unwrap();
+    let base = fs::canonicalize(tmp.path()).unwrap();
+    let out_dir = base.join("tree");
+    let out = Command::new("bash")
+        .arg(repo().join("packaging/bundle-openconnect.sh"))
+        .args(["--out", out_dir.to_str().unwrap()])
+        .args(["--notices", base.join("N.md").to_str().unwrap()])
+        .output()
+        .unwrap();
+    exit(&out, 0, "bundle");
+    let root = base.join("root");
+    let bin = install(&out_dir, &root);
+    fs::remove_dir_all(&out_dir).unwrap();
+    let copy = format!("{}/", bin.parent().unwrap().parent().unwrap().display());
+    let wrapper = format!("{copy}etc/vpnc-wrapper");
+
+    // The marker module and its plants.
+    let marker = base.join("MARKER");
+    let c = base.join("marker.c");
+    fs::write(
+        &c,
+        format!(
+            "#include <stdio.h>\n__attribute__((constructor)) static void m(void) {{ FILE *f = fopen(\"{}\", \"a\"); if (f) {{ fputs(\"loaded\\n\", f); fclose(f); }} }}\n",
+            marker.display()
+        ),
+    )
+    .unwrap();
+    let dylib = base.join("marker.dylib");
+    sh(
+        "cc",
+        &[
+            "-dynamiclib",
+            c.to_str().unwrap(),
+            "-o",
+            dylib.to_str().unwrap(),
+        ],
+    );
+    let body = format!("module: {}\n", dylib.display());
+    let home = PathBuf::from(std::env::var_os("HOME").unwrap());
+    let mut planted = Planted::default();
+    for d in [
+        brew.join("etc/pkcs11/modules"),
+        brew.join("etc/modules"),
+        home.join(".config/pkcs11/modules"),
+    ] {
+        planted.module(&d, &body);
+    }
+    let trust = brew.join("etc/pkcs11/modules/p11-kit-trust.module");
+    let trust_before = fs::read(&trust).ok();
+
+    // Control: Homebrew's own openconnect loads the planted module.
+    let control = Command::new(brew.join("bin/openconnect"))
+        .arg("--version")
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .output()
+        .unwrap();
+    exit(&control, 0, "control --version");
+    assert!(
+        marker.exists(),
+        "the plant is not loaded by Homebrew's openconnect"
+    );
+    fs::remove_file(&marker).unwrap();
+
+    // (1) --version with the Helper's environment.
+    let v = run_until(
+        Command::new(&bin)
+            .arg("--version")
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .env("DYLD_PRINT_LIBRARIES", "1"),
+        b"",
+        None,
+    );
+    assert!(v.contains("OpenConnect version v9."), "{v}");
+    assert_only_copy_images(&v, &copy, "--version");
+    assert!(!marker.exists(), "--version loaded the planted module");
+
+    // A local TLS server (LibreSSL s_server; stdin held open so it keeps serving).
+    let key = base.join("k.pem");
+    let cert = base.join("c.pem");
+    sh(
+        "/usr/bin/openssl",
+        &[
+            "req",
+            "-x509",
+            "-newkey",
+            "rsa:2048",
+            "-nodes",
+            "-keyout",
+            key.to_str().unwrap(),
+            "-out",
+            cert.to_str().unwrap(),
+            "-days",
+            "1",
+            "-subj",
+            "/CN=localhost",
+        ],
+    );
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let _server = Killed(
+        Command::new("/usr/bin/openssl")
+            .args(["s_server", "-accept", &port.to_string()])
+            .args([
+                "-cert",
+                cert.to_str().unwrap(),
+                "-key",
+                key.to_str().unwrap(),
+            ])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    let up = std::time::Instant::now();
+    while std::net::TcpStream::connect(("127.0.0.1", port)).is_err() {
+        assert!(up.elapsed().as_secs() < 10, "s_server did not start");
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    let url = format!("https://127.0.0.1:{port}");
+    let tunnel = |c: &mut Command| {
+        c.env_clear()
+            .env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
+            .env("STDBUF1", "L")
+            .env("LC_ALL", "C")
+            .env("DYLD_PRINT_LIBRARIES", "1");
+    };
+
+    // (2) The probe argv, every protocol.
+    let mut pin = String::new();
+    for (p, line) in PROTOCOLS {
+        let mut c = Command::new(&bin);
+        c.args([
+            format!("--protocol={p}"),
+            "--user=ocui-test".to_owned(),
+            "--non-inter".to_owned(),
+            format!("--servercert={PROBE_PIN}"),
+            "--external-browser=/usr/bin/false".to_owned(),
+            format!("--script={wrapper}"),
+            "--".to_owned(),
+            url.clone(),
+        ]);
+        tunnel(&mut c);
+        let o = run_until(&mut c, b"", None);
+        assert!(o.contains(line), "{p}: {o}");
+        assert_only_copy_images(&o, &copy, p);
+        assert!(!marker.exists(), "{p} loaded the planted module");
+        if let Some(l) = o
+            .lines()
+            .find(|l| l.contains("match server's certificate: pin-sha256:"))
+        {
+            pin = l.rsplit(": ").next().unwrap().to_owned();
+        }
+    }
+    assert!(pin.starts_with("pin-sha256:"), "no server pin printed");
+
+    // (3) A password argv pinned to the server: the TLS session comes up.
+    let mut c = Command::new(&bin);
+    c.args([
+        "--protocol=anyconnect".to_owned(),
+        "--user=ocui-test".to_owned(),
+        "--passwd-on-stdin".to_owned(),
+        "--printcookie".to_owned(),
+        format!("--servercert={pin}"),
+        "--external-browser=/usr/bin/false".to_owned(),
+        format!("--script={wrapper}"),
+        "--".to_owned(),
+        url.clone(),
+    ]);
+    tunnel(&mut c);
+    let o = run_until(
+        &mut c,
+        b"ocui-test-not-a-secret\n",
+        Some("Connected to HTTPS on 127.0.0.1"),
+    );
+    assert!(o.contains("Connected to HTTPS on 127.0.0.1"), "{o}");
+    assert_only_copy_images(&o, &copy, "password, pinned");
+    assert!(!marker.exists(), "the pinned run loaded the planted module");
+
+    // (4) A cookie argv pinned to the server: the TLS session comes up.
+    let mut c = Command::new(&bin);
+    c.args([
+        "--protocol=anyconnect".to_owned(),
+        "--user=ocui-test".to_owned(),
+        "--cookie-on-stdin".to_owned(),
+        "--non-inter".to_owned(),
+        format!("--servercert={pin}"),
+        "--external-browser=/usr/bin/false".to_owned(),
+        format!("--script={wrapper}"),
+        "--".to_owned(),
+        url,
+    ]);
+    tunnel(&mut c);
+    let o = run_until(
+        &mut c,
+        b"webvpn=ocui-test-not-a-secret\n",
+        Some("Connected to HTTPS on 127.0.0.1"),
+    );
+    assert!(o.contains("Connected to HTTPS on 127.0.0.1"), "{o}");
+    assert_only_copy_images(&o, &copy, "cookie, pinned");
+    assert!(!marker.exists(), "the cookie run loaded the planted module");
+
+    assert_eq!(
+        fs::read(&trust).ok(),
+        trust_before,
+        "p11-kit-trust.module changed"
+    );
+    drop(planted);
+    for d in [
+        brew.join("etc/pkcs11/modules"),
+        brew.join("etc/modules"),
+        home.join(".config/pkcs11/modules"),
+    ] {
+        assert!(
+            !d.join(format!("zz-ocui031-{}.module", std::process::id()))
+                .exists(),
+            "plant left in {}",
+            d.display()
+        );
+    }
+}
+
+/// T44 (task 031): `--install-openconnect` without root and without `--test-install-root` exits
+/// 2 with `must run as root`, writing nothing; a refused source exits 1 naming the reason; a
+/// relative path or a daemon flag beside it exits 2 (clap).
+#[test]
+fn install_cli_exit_codes() {
+    if nix::unistd::geteuid().is_root() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let run = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_helper"))
+            .args(args)
+            .env_clear()
+            .output()
+            .unwrap()
+    };
+    let out = run(&["--install-openconnect", tmp.path().to_str().unwrap()]);
+    exit(&out, 2, "not root");
+    assert_eq!(
+        text(&out.stderr),
+        "helper: --install-openconnect must run as root\n"
+    );
+    let root = tmp.path().join("root");
+    fs::create_dir_all(root.join("Library/PrivilegedHelperTools")).unwrap();
+    let empty = tmp.path().join("empty");
+    fs::create_dir(&empty).unwrap();
+    let out = run(&[
+        "--install-openconnect",
+        empty.to_str().unwrap(),
+        "--test-install-root",
+        root.to_str().unwrap(),
+    ]);
+    exit(&out, 1, "empty source");
+    assert!(
+        text(&out.stderr).starts_with("helper: source layout refused"),
+        "{}",
+        text(&out.stderr)
+    );
+    assert_eq!(
+        fs::read_dir(root.join("Library/PrivilegedHelperTools"))
+            .unwrap()
+            .count(),
+        0,
+        "nothing written: the source is checked first"
+    );
+    exit(&run(&["--install-openconnect", "rel"]), 2, "relative");
+    exit(
+        &run(&["--install-openconnect", "/x", "--allowed-uid", "501"]),
+        2,
+        "daemon flag",
+    );
+    // Review round 2 F2: every flag but --test-install-root is refused beside the install flag
+    // (closed list); without the refusal these rows reach the empty-source check (exit 1).
+    for extra in [
+        &["--test-mach-service", "a.b"][..],
+        &["--test-peer-requirement", "identifier \"x\""],
+        &["--test-version-deadline-secs", "5"],
+        &["--log-level", "info"],
+    ] {
+        let mut argv = vec![
+            "--install-openconnect",
+            empty.to_str().unwrap(),
+            "--test-install-root",
+            root.to_str().unwrap(),
+        ];
+        argv.extend(extra);
+        let out = run(&argv);
+        exit(&out, 2, extra[0]);
+        assert!(
+            text(&out.stderr).contains("cannot be used with"),
+            "{extra:?}: {}",
+            text(&out.stderr)
+        );
+    }
+}
+
+/// Serialises the two real-Homebrew tests (T71, T14, task 031.02) across processes: T71 plants
+/// PKCS#11 modules under `<brew>` and fails when any Homebrew openconnect loads them, which T14's
+/// control runs do; held until the returned lock drops.
+fn real_homebrew_lock() -> nix::fcntl::Flock<fs::File> {
+    let f = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(Path::new(env!("CARGO_TARGET_TMPDIR")).join("ocui-real-homebrew-tests.lock"))
+        .unwrap();
+    nix::fcntl::Flock::lock(f, nix::fcntl::FlockArg::LockExclusive)
+        .map_err(|(_, e)| e)
+        .unwrap()
+}
+
+/// One entry of `<brew>/etc/gnutls` T14 moved aside (task 031.02): on drop, whatever the test
+/// left at `at` is removed and the original is renamed back. A SIGKILL of the test leaves the
+/// original at `<at>.ocui03102-<pid>`; `mv` it back by hand.
+struct Aside {
+    at: PathBuf,
+    saved: Option<PathBuf>,
+}
+
+impl Aside {
+    /// Moves `at` (when present) aside.
+    fn new(at: PathBuf) -> Self {
+        let saved = fs::symlink_metadata(&at).ok().map(|_| {
+            let to = PathBuf::from(format!("{}.ocui03102-{}", at.display(), std::process::id()));
+            fs::rename(&at, &to).unwrap();
+            to
+        });
+        Self { at, saved }
+    }
+
+    /// Moves `at` aside and writes `body` there.
+    fn plant(at: PathBuf, body: &[u8]) -> Self {
+        let a = Self::new(at);
+        fs::write(&a.at, body).unwrap();
+        a
+    }
+}
+
+impl Drop for Aside {
+    fn drop(&mut self) {
+        match fs::symlink_metadata(&self.at) {
+            Ok(m) if m.is_dir() => {
+                let _ = fs::remove_dir_all(&self.at);
+            }
+            Ok(_) => {
+                let _ = fs::remove_file(&self.at);
+            }
+            Err(_) => {}
+        }
+        if let Some(saved) = &self.saved {
+            let _ = fs::rename(saved, &self.at);
+        }
+    }
+}
+
+/// A gnutls system priority file that disables TLS 1.2 and 1.3: read, it fails a TLS1.3-only
+/// server with `Error in protocol version` (the plan's probe F-d).
+const WEAK_CONFIG: &str = "[overrides]\ndisabled-version = tls1.2\ndisabled-version = tls1.3\n";
+
+/// T14 (task 031.02, AC3, AC4, §8 bullet 1, §8b shapes 1, 2 and 5, Known limit 2; real
+/// Homebrew; run explicitly, no sandbox): the host's Homebrew openconnect, bundled and installed
+/// with the debug Helper, against a local TLS1.3-only server whose self-signed certificate
+/// (`subjectAltName=IP:127.0.0.1`) is planted as `<brew>/etc/gnutls/cert.pem`, with a
+/// TLS-disabling `<brew>/etc/gnutls/config` planted too (both restored on drop). Controls:
+/// Homebrew's own openconnect connects a pinless run through the planted CA and reads the
+/// planted config. The copy, with the Helper's argv shape (`--no-system-trust`) and env
+/// (`GNUTLS_SYSTEM_PRIORITY_FILE=<copy>/etc/gnutls-config`): a wrong pin is refused, the probe
+/// prints the server's pin, the right pin connects at TLS1.3 (password and cookie), a pinless run
+/// is refused; the Agent's SSO shape (no `--no-system-trust`, env `PATH` only) connects with the
+/// right pin and refuses a wrong one. With `<brew>/etc/gnutls` hidden: the pinned password run,
+/// the probe and `--version` work.
+#[test]
+#[ignore = "needs Homebrew openconnect and changes <brew>/etc/gnutls for its run; run with --run-ignored"]
+#[allow(
+    clippy::too_many_lines,
+    reason = "one end-to-end scenario, step by step"
+)]
+fn real_homebrew_tls_trust_only_from_the_copy() {
+    let _lock = real_homebrew_lock();
+    const WRONG_PIN: &str = "pin-sha256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
+    const UP: &str = "Connected to HTTPS on 127.0.0.1";
+    const MISMATCH: &str = "None of the 1 fingerprint(s) specified via --servercert";
+    let brew = ["/opt/homebrew", "/usr/local"]
+        .into_iter()
+        .map(PathBuf::from)
+        .find(|b| b.join("bin/openconnect").exists())
+        .expect("no Homebrew openconnect");
+    let tmp = tempfile::tempdir().unwrap();
+    let base = fs::canonicalize(tmp.path()).unwrap();
+    let out_dir = base.join("tree");
+    let out = Command::new("bash")
+        .arg(repo().join("packaging/bundle-openconnect.sh"))
+        .args(["--out", out_dir.to_str().unwrap()])
+        .args(["--notices", base.join("N.md").to_str().unwrap()])
+        .output()
+        .unwrap();
+    exit(&out, 0, "bundle");
+    let lib = fs::read(out_dir.join("lib/libgnutls.30.dylib")).unwrap();
+    for p in ["etc/gnutls/cert.pem", "etc/gnutls/config"] {
+        let s = format!("{}/{p}", brew.display());
+        assert_eq!(
+            count(&lib, s.as_bytes()),
+            0,
+            "{s} left in the bundled gnutls"
+        );
+    }
+    let bin = install(&out_dir, &base.join("root"));
+    fs::remove_dir_all(&out_dir).unwrap();
+    let copy = bin.parent().unwrap().parent().unwrap().to_path_buf();
+    let wrapper = copy.join("etc/vpnc-wrapper");
+    let priority = copy.join("etc/gnutls-config");
+    assert!(priority.is_file());
+
+    // The server: TLS 1.3 only, a self-signed certificate valid for 127.0.0.1.
+    let key = base.join("k.pem");
+    let cert = base.join("c.pem");
+    sh(
+        "/usr/bin/openssl",
+        &[
+            "req",
+            "-x509",
+            "-newkey",
+            "rsa:2048",
+            "-nodes",
+            "-keyout",
+            key.to_str().unwrap(),
+            "-out",
+            cert.to_str().unwrap(),
+            "-days",
+            "1",
+            "-subj",
+            "/CN=localhost",
+            "-addext",
+            "subjectAltName=IP:127.0.0.1",
+        ],
+    );
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let _server = Killed(
+        Command::new("/usr/bin/openssl")
+            .args(["s_server", "-tls1_3", "-accept", &port.to_string()])
+            .args([
+                "-cert",
+                cert.to_str().unwrap(),
+                "-key",
+                key.to_str().unwrap(),
+            ])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    let up = std::time::Instant::now();
+    while std::net::TcpStream::connect(("127.0.0.1", port)).is_err() {
+        assert!(up.elapsed().as_secs() < 10, "s_server did not start");
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    let url = format!("https://127.0.0.1:{port}");
+    let script = format!("--script={}", wrapper.display());
+    // The Helper's argv shape (args::build) and environment (apply_tunnel_env).
+    let helper_run = |prog: &Path, auth: &[&str], pin: Option<&str>, input: &[u8]| {
+        let mut c = Command::new(prog);
+        c.args(["--protocol=anyconnect", "--user=ocui-test"])
+            .args(auth);
+        if let Some(p) = pin {
+            c.arg(format!("--servercert={p}"));
+        }
+        c.args(["--no-system-trust", "--external-browser=/usr/bin/false"])
+            .arg(&script)
+            .args(["--", &url])
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
+            .env("STDBUF1", "L")
+            .env("LC_ALL", "C")
+            .env("GNUTLS_SYSTEM_PRIORITY_FILE", &priority);
+        run_until(&mut c, input, Some(UP))
+    };
+    let cookie = ["--cookie-on-stdin", "--non-inter"];
+    let password = ["--passwd-on-stdin", "--printcookie"];
+    let probe = ["--non-inter"];
+    // The Agent's SSO shape (sso::authenticate_args): no --no-system-trust, env PATH only.
+    let sso_run = |pin: &str| {
+        let mut c = Command::new(&bin);
+        c.args([
+            "--protocol=anyconnect".to_owned(),
+            "--authenticate".to_owned(),
+            "--external-browser=/usr/bin/false".to_owned(),
+            "--non-inter".to_owned(),
+            format!("--servercert={pin}"),
+            "--useragent=OpenConnect UI/test".to_owned(),
+            "--".to_owned(),
+            url.clone(),
+        ])
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin");
+        run_until(&mut c, b"", Some(UP))
+    };
+
+    // The server's pin, from the copy's probe (no plant yet).
+    let o = helper_run(&bin, &probe, Some(WRONG_PIN), b"");
+    let line = o
+        .lines()
+        .find(|l| l.contains("match server's certificate: pin-sha256:"))
+        .unwrap_or_else(|| panic!("no pin printed: {o}"));
+    let pin = line.rsplit(": ").next().unwrap().to_owned();
+
+    let gnutls = brew.join("etc/gnutls");
+    assert!(gnutls.is_dir(), "{} missing", gnutls.display());
+    let brew_oc = brew.join("bin/openconnect");
+    {
+        // Control c1: Homebrew's openconnect (unpatched, no --no-system-trust) loads its system
+        // trust file when no `--servercert` is given, so a pinless run connects through the
+        // planted CA.
+        let _ca = Aside::plant(gnutls.join("cert.pem"), &fs::read(&cert).unwrap());
+        let mut c = Command::new(&brew_oc);
+        c.args(["--protocol=anyconnect", "--user=ocui-test"])
+            .args(cookie)
+            .args(["--", &url])
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .env("LC_ALL", "C");
+        let o = run_until(&mut c, b"x\n", Some(UP));
+        assert!(
+            o.contains(UP),
+            "control c1: the planted CA is not read: {o}"
+        );
+
+        // Control c2: Homebrew's openconnect reads the planted config: the right pin fails.
+        let _conf = Aside::plant(gnutls.join("config"), WEAK_CONFIG.as_bytes());
+        let mut c = Command::new(&brew_oc);
+        c.args(["--protocol=anyconnect", "--user=ocui-test"])
+            .args(cookie)
+            .arg(format!("--servercert={pin}"))
+            .args(["--", &url])
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .env("LC_ALL", "C");
+        let o = run_until(&mut c, b"x\n", Some(UP));
+        assert!(
+            o.contains("Error in protocol version") && !o.contains(UP),
+            "control c2: the planted config is not read: {o}"
+        );
+
+        // (1) The copy refuses a wrong pin although the planted CA would validate the server.
+        for (name, auth, input) in [
+            ("cookie", &cookie[..], &b"x\n"[..]),
+            ("password", &password[..], b"ocui-test-not-a-secret\n"),
+        ] {
+            let o = helper_run(&bin, auth, Some(WRONG_PIN), input);
+            assert!(o.contains(MISMATCH) && !o.contains(UP), "(1) {name}: {o}");
+        }
+        // (2) The probe prints the server's pin.
+        let o = helper_run(&bin, &probe, Some(WRONG_PIN), b"");
+        assert!(
+            o.contains(&format!("match server's certificate: {pin}")),
+            "(2): {o}"
+        );
+        assert!(!o.contains(UP), "(2): {o}");
+        // (3) The right pin connects at TLS 1.3: the planted config is not read.
+        for (name, auth, input) in [
+            ("cookie", &cookie[..], &b"x\n"[..]),
+            ("password", &password[..], b"ocui-test-not-a-secret\n"),
+        ] {
+            let o = helper_run(&bin, auth, Some(&pin), input);
+            assert!(o.contains(UP) && o.contains("(TLS1.3)"), "(3) {name}: {o}");
+        }
+        // (4) A pinless run trusts no CA, the planted one included: refused (c1's red side).
+        let o = helper_run(&bin, &cookie, None, b"x\n");
+        assert!(
+            o.contains("signer not found") && !o.contains(UP),
+            "(4): {o}"
+        );
+        // (6) The SSO shape: the missing default trust file is not fatal; the pin decides.
+        let o = sso_run(&pin);
+        assert!(o.contains(UP), "(6) right pin: {o}");
+        assert!(!o.contains("Failed to open CA file"), "(6): {o}");
+        let o = sso_run(WRONG_PIN);
+        assert!(
+            o.contains(MISMATCH) && !o.contains(UP),
+            "(6) wrong pin: {o}"
+        );
+        // --version with both plants in place.
+        let v = Command::new(&bin)
+            .arg("--version")
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .output()
+            .unwrap();
+        exit(&v, 0, "--version with plants");
+    }
+
+    // (5) Homebrew's gnutls directory hidden.
+    let _hidden = Aside::new(gnutls.clone());
+    assert!(!gnutls.exists());
+    let o = helper_run(&bin, &password, Some(&pin), b"ocui-test-not-a-secret\n");
+    assert!(o.contains(UP), "(5a): {o}");
+    let o = helper_run(&bin, &probe, Some(WRONG_PIN), b"");
+    assert!(
+        o.contains(&format!("match server's certificate: {pin}")),
+        "(5b): {o}"
+    );
+    let v = Command::new(&bin)
+        .arg("--version")
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .output()
+        .unwrap();
+    exit(&v, 0, "(5c) --version");
+}

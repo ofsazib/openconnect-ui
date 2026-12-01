@@ -1,6 +1,6 @@
 # 2. egui (eframe) for windows
 
-- Status: accepted
+- Status: superseded by 5
 - Date: 2026-11-25
 
 ## Context

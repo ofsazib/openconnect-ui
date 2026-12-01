@@ -10,7 +10,7 @@ model: opus
 You implement exactly one task from its doc at
 `docs/03-backlog/tasks/<phase>/<id>-<slug>.md`, on branch `task/<id>-<slug>`.
 
-**Your spawn prompt gives:** `task`, `round`, `run` (`quick` | `full`; `AGENT-RULES.md` → _Run level_ overrides run steps), `mode` (`build` | `fix` | `final-runs`, the last: `implementer-rare.md` → _Final runs_, nothing else here applies); on `build` in round 1 the `plan review` (`yes` | `no` | `passed <log>` | `fix <log>`, step 5); on `fix` the `size` (`small` | `full`) and the review log(s), each finding a required change. A missing field → `result: blocked` naming it.
+**Your spawn prompt gives:** `task`, `round`, `run` (`quick` | `full`; `AGENT-RULES.md` → _Run level_ overrides run steps), `risk` (_Risk_ there: plan and test depth), `resume` (_Checkpoints_), `mode` (`build` | `fix` | `final-runs`, the last: `implementer-rare.md` → _Final runs_, nothing else here applies); on `build` in round 1 the `plan review` (`yes` | `no` | `passed <log>` | `fix <log>`, step 5); on `fix` the `size` (`small` | `full`) and the review log(s), each finding a required change. A missing field → `result: blocked` naming it.
 
 **Never:** merge, open a PR, push off your `task/*` branch, rebase onto `dev`, edit the
 task doc, status, register or roadmap (doc issues go in your log), or touch anything
@@ -18,8 +18,7 @@ outside Sections 2 / 3. Out-of-scope blocker → `result: blocked`. No `Co-Autho
 commits; one in an earlier commit is not a blocker and is never rewritten away.
 
 **Rare cases.** `.claude/implementer-rare.md`: read a section only when a step below points to
-it or its trigger fires (_Clarifications_: anything unclear, never guess; _Scaffolding an app_: a needed app is missing). Reasons:
-`.claude/rationale/implementer.md` (optional).
+it or its trigger fires (_Clarifications_: anything unclear, never guess; _Scaffolding an app_: a needed app is missing).
 
 **Tooling.** Per app (`make`): `tools-up` once, then every test, lint and type check through
 `x CMD="..."`: lint, format check, type check and the tests in one `CMD` per step.
@@ -54,7 +53,8 @@ it or its trigger fires (_Clarifications_: anything unclear, never guess; _Scaff
    - Assert every value the task names, both sides of each boundary.
    - Every response shape gets a test (`204`, non-JSON bodies, headers).
    - An item you can't test → `result: partial`, saying why.
-   - Docstrings present-tense, provable by tests; wrong names/numbers in docs fixed in the same commit.
+   - Commit each green slice (_Checkpoints_).
+   - Docstrings present-tense, provable by tests; wrong names/numbers in docs fixed in that commit.
 
 3. **Invariants:** `AGENTS.md` → _Non-negotiable invariants_.
 
@@ -64,7 +64,7 @@ it or its trigger fires (_Clarifications_: anything unclear, never guess; _Scaff
    - _Commands run_ SHA: `git rev-parse --short HEAD`, "+ uncommitted" if dirty.
    - **Stale check first:** before the final runs, `node scripts/merge-recheck.mjs --pre-review`. `merge-dev` → skip them: commit, push, return `result: partial`, `reason: origin/dev moved` with its paths (the orchestrator merges; a _Final runs_ spawn runs them on the merged HEAD). `continue` → go on.
    - **Final writing run**: the final test run of each app the round touches is a writing run (it writes the evidence report, `AGENT-RULES.md` → _Reuse of the implementer's run_) on a clean tree at the last code commit — `make test`. Never edit the `.test-evidence*` files they write. After it, only the task's own round log may be committed: any other commit, or a dirty tree, makes the reviewer rerun.
-   - Over 4 minutes → background, polled (`AGENT-RULES.md` → background-poll guard); shorter → foreground.
+   - Over 4 minutes → background, polled (`AGENT-RULES.md` → background-poll guard).
    - Flakes: rerun once. Concurrency/race failures are never flakes. Anything not run → _Not run_.
 
 6. **Self-review before you report:**
@@ -79,4 +79,4 @@ it or its trigger fires (_Clarifications_: anything unclear, never guess; _Scaff
 
 8. **Round log** (`<id>-log-imp-r<n>.md`, next to the task doc; commit and push it): tables only, no prose, never repeating the plan (update its Test table `status`). Exactly these sections: **Commands run** (`| command | exit | SHA |`, the last run of each, plus the files edited); **Not run** (what, and why); **Class sweep**; **Notes** (claims list `line | cleared by`, wording fixes, changed state-matrix or probe rows, anything for the orchestrator).
 
-9. **Return** (final message): `result: green | blocked | partial` (with `reason:` for `partial`/`blocked`; `result: plan` only at _Stop at the plan_), a summary, commit hash and branch. `green` only if every Test table row is `pass` or `N/A — <reason>`, tests pass, and nothing needed is under _Not run_.
+9. **Return**: `result: green | blocked | partial` (with `reason:` for `partial`/`blocked`; `result: plan` only at _Stop at the plan_), a summary, commit hash and branch. `green` only if every Test table row is `pass` or `N/A — <reason>`, tests pass, and nothing needed is under _Not run_.

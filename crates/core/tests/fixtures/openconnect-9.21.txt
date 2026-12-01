@@ -1,0 +1,38 @@
+# openconnect v9.21 output lines (message strings from main.c, cstp.c, gnutls.c, openssl.c, http.c of
+# tag v9.21; values filled in with example data). Format: <stream>TAB<expect>TAB<line>, where
+# stream is out (stdout) or err (stderr), expect is - (no signal), Hint (the --servercert hint line),
+# TlsPassed (the TLS-passed line that sets the task 013 latch: no signal, not counted),
+# Connected=<ip>, CertUntrusted=<pin>, CertMismatch=<pin>, AuthFailed or CookieRejected. Each
+# stream's rows are fed in file order to that stream's parser. Lines starting with # are comments.
+out	-	POST https://vpn.example.com/
+out	-	Connected to 192.0.2.10:443
+out	-	SSL negotiation with vpn.example.com
+out	-	Server certificate verify failed: signer not found
+err	-	
+err	-	Certificate from VPN server "vpn.example.com" failed verification.
+err	-	Reason: signer not found
+err	Hint	To trust this server in future, perhaps add this to your command line:
+err	CertUntrusted=pin-sha256:47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU=	    --servercert pin-sha256:47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU=
+err	CertMismatch=pin-sha256:47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU=	None of the 1 fingerprint(s) specified via --servercert match server's certificate: pin-sha256:47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU=
+err	-	Could not check server's certificate against pin-sha256:47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU=
+out	TlsPassed	Connected to HTTPS on vpn.example.com with ciphersuite (TLS1.3)-(ECDHE-SECP256R1)-(RSA-PSS-RSAE-SHA256)-(AES-256-GCM)
+out	-	XML POST enabled
+out	-	Please enter your username and password.
+err	AuthFailed	Login failed.
+err	AuthFailed	Failed to complete authentication
+out	-	Got CONNECT response: HTTP/1.1 200 CONNECTED
+out	-	CSTP connected. DPD 90, Keepalive 32400
+out	Connected=10.0.0.5	Configured as 10.0.0.5, with SSL connected and DTLS in progress
+out	Connected=10.0.0.5	Configured as 10.0.0.5 + 2001:db8::5/64, with SSL connected and DTLS in progress
+out	Connected=2001:db8::5	Configured as 2001:db8::5/64, with SSL + LZ4 connected and DTLS + LZS established
+out	-	Session authentication will expire at Wed, 26 Nov 2026 12:00:00 UTC
+out	-	Established DTLS connection (using GnuTLS). Ciphersuite (DTLS1.2)-(ECDHE-RSA)-(AES-256-GCM).
+out	-	SSL connection failure: The TLS connection was non-properly terminated.
+out	-	GET https://vpn.example.com/
+err	CookieRejected	Cookie was rejected by server; exiting.
+err	-	Session terminated by server; exiting.
+out	-	User cancelled (SIGINT); exiting.
+out	-	Unknown DTLS protocol version
+err	-	SSL certificate authentication failed
+# The older (openconnect 8.x) shape, absent from 9.21, still matched:
+out	Connected=192.168.1.10	Connected as 192.168.1.10, using SSL

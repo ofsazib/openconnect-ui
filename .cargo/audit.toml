@@ -1,0 +1,16 @@
+# cargo audit reads the whole Cargo.lock, including dependencies only the Linux targets build.
+# Each ignored advisory below (closed list) is only in the Linux dependency tree. The fallback is
+# `cargo deny check` over the macOS graph (deny.toml: targets = the two macOS triples): its
+# [bans] deny list names each ignored advisory's crate, so that crate in a macOS build fails
+# `make security`; its [advisories] report vulnerability, unmaintained and unsound advisories
+# over the whole macOS graph, transitive crates included (unmaintained and unsound = "all",
+# ignore = []). scripts/tests/app-security.test.mjs checks both for each ignored crate.
+[advisories]
+ignore = [
+    "RUSTSEC-2024-0429", # glib (unsound VariantStrIter): tray-icon/muda → gtk, Linux only
+    "RUSTSEC-2024-0370", # proc-macro-error (unmaintained): gtk build macros, Linux only
+    "RUSTSEC-2026-0192", # ttf-parser (unmaintained): winit → sctk-adwaita → ab_glyph, Linux only
+    "RUSTSEC-2026-0370", # zvariant (unmaintained): accesskit_winit → accesskit_unix → zbus (AT-SPI), Linux only
+    "RUSTSEC-2026-0371", # zbus_names (unmaintained): accesskit_winit → accesskit_unix → zbus (AT-SPI), Linux only
+    "RUSTSEC-2026-0372", # zvariant_derive (unmaintained): accesskit_winit → accesskit_unix → zbus (AT-SPI), Linux only
+]

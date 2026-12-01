@@ -6,7 +6,7 @@ Architecture map: `architecture.md`. Threat model: `../05-security/threat-model.
 ## 1. Stack
 
 - Rust stable (pinned in `rust-toolchain.toml`), one Cargo workspace.
-- Menu bar: `tray-icon` + `muda`. Windows: `eframe`/`egui` (ADR 0002).
+- Menu bar: `tray-icon` with an egui popover window (ADR 0017). Windows: `egui` with `egui-winit` + `egui-wgpu` on the Agent's winit loop (ADR 0005).
 - macOS interop: `objc2` family (AppKit, Foundation, ServiceManagement, UserNotifications),
   `security-framework` (Keychain), `system-configuration` (network change).
 - Async: `tokio`. Config/IPC: `serde` + `toml`. Logs: `tracing` with a rolling file appender.
@@ -14,18 +14,18 @@ Architecture map: `architecture.md`. Threat model: `../05-security/threat-model.
 
 ## 2. Components
 
-One keel component, `app` (`.`, pack `rust-desktop`), holding three crates (see `architecture.md`):
-`core` (OS-neutral), `agent` (menu-bar app, user), `helper` (LaunchDaemon, root). ADR 0001.
+One keel component, `app` (`.`, pack `rust-desktop`), holding four shipped crates (see `architecture.md`):
+`core` (OS-neutral), `agent` (menu-bar app, user), `helper` (LaunchDaemon, root), `cli` (the `ocui` command-line companion, user; task 036). ADR 0001.
 
 ## 3. Contract
 
-No HTTP API. The only internal contract is the Agent ⇄ Helper IPC in `core::ipc`: length-prefixed
+No HTTP API. The internal contracts are the Agent ⇄ Helper IPC in `core::ipc` and the ocui ⇄ Agent control socket in `core::control` (task 036, same framing, its own versioned message set). The Agent ⇄ Helper IPC: length-prefixed
 serde frames, a protocol version in the first message, a fixed command set
 (e.g. `Ping`, `Connect`, `Disconnect`, `Status`, `Subscribe`), typed replies and events.
 
 ## 4. Data
 
-`profiles.toml` (Application Support), Keychain items, local logs. No database. Details in
+`profiles.toml`, the Reconnect policy's `reconnect.toml`, the app settings' `settings.toml` and the session history `history.jsonl` (Application Support), Keychain items, local logs. No database. Details in
 `architecture.md` → _Data_.
 
 ## 5. Infra and environments
@@ -48,8 +48,10 @@ Full text in `AGENTS.md`.
 
 ## 8. Testing
 
-- `make check`: fmt, clippy `-D warnings`, `cargo check`, nextest + doctests under `cargo llvm-cov`
+- `make check`: fmt, clippy `-D warnings`, `cargo check` (host and `x86_64-apple-darwin`), nextest + doctests under `cargo llvm-cov`
   (80 % lines, `platform/` and `main.rs` excluded), security (gitleaks, cargo audit, cargo deny,
   osv-scanner, semgrep). Host toolchain, no Docker.
+- `make perf` (human-run, not in `check`): idle budget of the bundled Agent (peak RSS < 30 MB,
+  mean CPU ≤ 0.5 % over 60 s after a 30 s settle).
 - `make it` (separate, not in `check`): starts `ocserv` in Docker and drives the Helper against it
   for connect, reconnect and Session cookie reuse; needs Docker and root. ADR 0003.

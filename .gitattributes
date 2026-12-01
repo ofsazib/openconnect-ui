@@ -1,0 +1,3 @@
+# Lessons rows are added by parallel task branches: a merge keeps both sides' lines
+# (.claude/ORCHESTRATION.md → Lessons).
+/docs/03-backlog/lessons.md merge=union

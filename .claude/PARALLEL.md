@@ -70,6 +70,7 @@ when they refuse.
 
   **Known limits.** A runner flag inside `make x CMD="…"` is not
   checked: only the rule text covers it.
+
 - **Heavy-run lock.** `scripts/heavy-lock.sh run --app <component> <label> -- <command…>` lets one
   heavy run per component go at a time: it takes `<git common dir>/openconnect-ui-heavy-<component>.lock`
   (an atomic directory create through node's `mkdirSync`, never the system `mkdir`, which uutils
@@ -94,28 +95,29 @@ when they refuse.
   removed (remove the lock by hand). The worker split above is unchanged; the lock adds
   serialisation on top.
 
-  **Known limits.** Work started outside those targets (a hand-run test command, `make check`)
-  doesn't take the lock. A holder killed with SIGKILL leaves its command running while the next
+  **Known limits.** Work started outside those targets (a hand-run test command) doesn't
+  take the lock. A holder killed with SIGKILL leaves its command running while the next
   waiter reclaims the lock. Another clone of the repo on the same host has its own locks. The lock
   is not reentrant: a locked command that runs another locked target of the same component waits
   for its own lock until the deadline (unless memory frees up), then exits 75. The free % is a
   system-wide snapshot per pass: two runs that both read free memory both run.
+
 - One task per worktree. Git refuses to check out a `task/*` branch in a second worktree, so two
   sessions can't run the same task.
 
 ## Substitutions inside a worktree
 
-| ORCHESTRATION.md says | In a worktree, do this instead |
-| --- | --- |
-| Step 0: `git checkout dev && git pull --ff-only` | `git fetch origin`; working tree clean. Read files "on dev" with `git show origin/dev:<path>`. The `depends_on` and open-PR checks are unchanged. |
-| Step 1: `git checkout -b task/<id>-<slug> dev` | `git checkout -b task/<id>-<slug> origin/dev`. The detached HEAD the worktree starts on is only a starting point: all work, commits and pushes are on `task/*`. |
-| Step 1: `git checkout task/<id>-<slug>` (the doc's own branch) | The same command: when there is no local branch, git creates it from `origin/task/<id>-<slug>`. If git says the branch is checked out in another worktree, that task is already running there: stop. |
-| Resume: continue on `origin/task/<id>-*` | `git checkout task/<id>-<slug>` as above, then continue from the orch log. |
-| Step 6b, on success: `git checkout dev && git pull --ff-only`, confirm the doc on `dev` reads `Merged to dev` | `git fetch origin`, then confirm with `git show origin/dev:docs/03-backlog/tasks/dev-done/<phase>/<id>-<slug>.md`. |
-| Step 7: add one row to `docs/03-backlog/process-metrics.md` | Add the row in step 6b's `Merged to dev` commit on the task branch, before `gh pr merge`: a worktree has no `dev` to commit on afterwards. If the merge is skipped, add it in step 7 on the task branch as usual. `.gitattributes` merges this file with `union`, so rows added by parallel tasks don't conflict on `git merge origin/dev`. |
-| Step 7: `make tools-down` | Nothing to take down: no component runs a Docker stack. Skip it; the worktree, its build output and its files stay until the user's _clean up_. |
-| Step 7: report to the human | The same report. When the PR was submitted (auto-merged, auto-merge refused, or left in review), it ends with the block in _Clean-up reminder_ (below): "Task <id> PR opened (<link>) — when you're done with it, clean up its worktree: say `clean up <id>`", then the exact commands that step runs. With no PR (stopped Blocked or at MAX_ROUNDS before step 6) there is no reminder line; the main session's _status_ still lists the worktree. |
-| _After the PR_ (ORCHESTRATION-RARE.md), merged by a human: `git checkout dev`, set `Merged to dev`, commit | Don't do it in the worktree. Make that status update from the main checkout. |
+| ORCHESTRATION.md says                                                                                         | In a worktree, do this instead                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| ------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Step 0: `git checkout dev && git pull --ff-only`                                                              | `git fetch origin`; working tree clean. Read files "on dev" with `git show origin/dev:<path>`. The `depends_on` and open-PR checks are unchanged.                                                                                                                                                                                                                                                                                                   |
+| Step 1: `git checkout -b task/<id>-<slug> dev`                                                                | `git checkout -b task/<id>-<slug> origin/dev`. The detached HEAD the worktree starts on is only a starting point: all work, commits and pushes are on `task/*`.                                                                                                                                                                                                                                                                                     |
+| Step 1: `git checkout task/<id>-<slug>` (the doc's own branch)                                                | The same command: when there is no local branch, git creates it from `origin/task/<id>-<slug>`. If git says the branch is checked out in another worktree, that task is already running there: stop.                                                                                                                                                                                                                                                |
+| Resume: continue on `origin/task/<id>-*`                                                                      | `git checkout task/<id>-<slug>` as above, then continue from the orch log.                                                                                                                                                                                                                                                                                                                                                                          |
+| Step 6b, on success: `git checkout dev && git pull --ff-only`, confirm the doc on `dev` reads `Merged to dev` | `git fetch origin`, then confirm with `git show origin/dev:docs/03-backlog/tasks/dev-done/<phase>/<id>-<slug>.md`.                                                                                                                                                                                                                                                                                                                                  |
+| Step 7: add one row to `docs/03-backlog/process-metrics.md`                                                   | Add the row in step 6b's `Merged to dev` commit on the task branch, before `gh pr merge`: a worktree has no `dev` to commit on afterwards. If the merge is skipped, add it in step 7 on the task branch as usual. `.gitattributes` merges this file with `union`, so rows added by parallel tasks don't conflict on `git merge origin/dev`.                                                                                                         |
+| Step 7: `make tools-down`                                                                                     | Nothing to take down: no component runs a Docker stack. Skip it; the worktree, its build output and its files stay until the user's _clean up_.                                                                                                                                                                                                                                                                                                     |
+| Step 7: report to the human                                                                                   | The same report. When the PR was submitted (auto-merged, auto-merge refused, or left in review), it ends with the block in _Clean-up reminder_ (below): "Task <id> PR opened (<link>) — when you're done with it, clean up its worktree: say `clean up <id>`", then the exact commands that step runs. With no PR (stopped Blocked or at MAX_ROUNDS before step 6) there is no reminder line; the main session's _status_ still lists the worktree. |
+| _After the PR_ (ORCHESTRATION-RARE.md), merged by a human: `git checkout dev`, set `Merged to dev`, commit    | Don't do it in the worktree. Make that status update from the main checkout.                                                                                                                                                                                                                                                                                                                                                                        |
 
 Everything else (agents, rounds, reviews, auto-merge, `tools-up`, `test-related`, guardrails)
 runs unchanged. `make` targets build inside the worktree and read its `.worktree.local` for the
@@ -182,7 +184,8 @@ shell, because `git worktree remove` takes a path.
 - **Usage hold:** `scripts/worktree-env.sh` points each worktree's `.claude/state` at the main
   checkout's, so every session reads the usage that the interactive session's status line
   records (plan usage is per account), and one `hold-until.txt` there pauses them all. Where
-  symlinks don't work, each worktree keeps its own, and the script says so.
+  symlinks don't work, each worktree keeps its own, and the script says so. The run level is
+  not shared: each checkout has its own git-ignored `.run-level` at its root.
 - **Clean up.** Nothing is automatic: no component runs a Docker stack, so the hand-off removes
   nothing, and nothing removes a worktree, a session record or a git worktree entry on its own:
   not the hand-off, not _status_, not _next_. The hand-off ends with the _Clean-up reminder_

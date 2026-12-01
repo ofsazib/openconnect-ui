@@ -1,0 +1,7 @@
+# Only [env] MACOSX_DEPLOYMENT_TARGET: crates/agent/tests/build_config.rs refuses any other key
+# (rustflags included, task 030.02).
+# Every rustc, linker and build-script (cc) run of this workspace targets macOS 13.0, for both
+# aarch64-apple-darwin and x86_64-apple-darwin (NFR-PLAT-001). `force` keeps a value set in the
+# caller's environment from overriding it; packaging/check-bundle.sh checks the result (minos 13.0).
+[env]
+MACOSX_DEPLOYMENT_TARGET = { value = "13.0", force = true }

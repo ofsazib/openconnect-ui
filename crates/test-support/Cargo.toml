@@ -1,0 +1,62 @@
+[package]
+name = "ocui-test-support"
+description = "Test-only helpers for OpenConnect UI: capture_logs() for log assertions, shared test tables, test launchd jobs, and the fake-openconnect and xpc-probe binaries the Helper tests run, and the helper-imports check"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+name = "ocui_test_support"
+
+[[bin]]
+name = "fake-openconnect"
+path = "src/bin/fake-openconnect.rs"
+
+# Task 030.01: the XPC test client the cross-process tests run (ad-hoc signed copies as peers).
+[[bin]]
+name = "xpc-probe"
+path = "src/bin/xpc-probe.rs"
+
+# Task 030.02 (G5): checks each slice of the release Helper against its closed import, library,
+# segment and section lists and for kernel-entry instructions in __TEXT,__text and __TEXT,__stubs
+# (scripts/helper-imports.sh runs it in make check and make bundle).
+[[bin]]
+name = "helper-imports"
+path = "src/bin/helper-imports.rs"
+
+[dependencies]
+# FakeDir: the copy's group (getegid) and its manifest's SHA-256 (task 031).
+nix.workspace = true
+sha2.workspace = true
+tempfile.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+# Apple-only: xpc-probe's libxpc handlers and barriers (task 030.01). Kept out of the untargeted
+# table above; crates/core/tests/boundaries.rs allows block2 only under this target.
+[target.'cfg(target_os = "macos")'.dependencies]
+block2.workspace = true
+
+[dev-dependencies]
+nix.workspace = true
+toml.workspace = true
+
+# A copy of [workspace.lints] with unsafe_code = "deny" instead of "forbid" (ADR 0012, task
+# 030.01): only the dev-only src/bin/xpc-probe.rs allows it (libxpc); src/lib.rs and
+# src/bin/fake-openconnect.rs forbid it. Keep the entries in step with the workspace table.
+[lints.rust]
+unsafe_code = "deny"
+missing_docs = "warn"
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+todo = "deny"
+dbg_macro = "deny"
+print_stdout = "deny"
+undocumented_unsafe_blocks = "deny"

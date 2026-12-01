@@ -41,7 +41,7 @@
   "custom_invariants": [
     {
       "title": "Helper command set",
-      "rule": "The privileged Helper accepts only its fixed, versioned command set over its Unix socket, checks the peer (uid, and code signature in release builds) on every connection, and never takes a path, program or free-form argument from the Agent; the openconnect binary path is pinned and checked before use.",
+      "rule": "The privileged Helper accepts only its fixed, versioned command set over its XPC Mach service only, checks the peer (uid, and code signature in release builds) on every message, and never takes a path, program or free-form argument from the Agent; the openconnect binary path is pinned and checked before use.",
       "review": "Each new or changed command has tests for a malformed frame, an oversize frame, an unknown version and a wrong peer, each refused with nothing started."
     },
     {

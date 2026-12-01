@@ -1,0 +1,1456 @@
+//! The menu-bar item. Runs on the main thread: the event loop starts first; the tray item is
+//! created the first time the controller says it is due (the Helper's first answer, or 5 s after
+//! start), then re-rendered from the controller's view after every message: an icon change
+//! replaces the icon; the tray item has no menu. A left or right mouse-down on it, an `Activate`
+//! (task 037) and the popover's own events drive `ocui_core::popover`'s state table; the popover
+//! window (task 043, ADR 0017) is made on open, redrawn when its `PopoverModel` changes and
+//! dropped on close; its rows send `UiMsg::Menu`. A sleep, a wake (`UiMsg::Power`) or a change of
+//! the monitor list closes it.
+//!
+//! The Settings window (task 011) is an egui window on this same loop: made when the controller
+//! asks for it (`Settings…`), focused when asked again, dropped when the controller closes it or
+//! the app quits; its window events are fed to egui and each frame's messages go back to the
+//! controller.
+//!
+//! The password prompt (task 012) is a second egui window on the same loop, in one slot (so at
+//! most one exists), made, focused and dropped the same way; its title follows the view.
+//!
+//! The one-time code dialog (task 018) is a third egui window in its own slot, handled like the
+//! password prompt; it is redrawn when its countdown text changes.
+//!
+//! The trust window (task 013) is another egui window (one instance), opened, focused and
+//! dropped by the controller's trust wish; its title is the view's (`Trust this server?` /
+//! `Server identity changed`), its close button sends `TrustMsg::CloseRequested`. Window and
+//! AccessKit events are routed to the window whose id they carry.
+//!
+//! The global hotkey (task 024): `run` installs the hotkey handler next to the menu event
+//! handler; its closure ([`hotkey_forwarder`]) only sends `UiMsg::HotkeyPressed` through the
+//! proxy. While the controller's Settings recorder records, the Settings window's
+//! `KeyboardInput` events are not passed to egui: each press (not a repeat) becomes
+//! `Hotkey(Key(_))` through `keys::record_input`, with the modifiers tracked from
+//! `ModifiersChanged`. The Default Profile's popover row shows the shortcut's label.
+
+use std::io::Write as _;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
+
+use crate::runtime::link::HelperEndpoint;
+use anyhow::{Context, Result};
+use ocui_core::popover::{
+    DISPLAY_POLL, Monitor, PopoverInput, PopoverModel, PopoverOutput, PopoverState, Rect, WIDTH,
+    place,
+};
+use ocui_core::profile::Profile;
+use ocui_core::ui_model::{MenuId, View};
+use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
+use winit::application::ApplicationHandler;
+use winit::dpi::{LogicalPosition, LogicalSize};
+use winit::event::{ElementState, WindowEvent};
+use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoopProxy};
+use winit::keyboard::ModifiersState;
+use winit::monitor::MonitorHandle;
+use winit::window::WindowId;
+
+use super::controller::{Control, Controller, ControllerDeps, WindowWish, wall_now};
+use super::icon::icon_rgba;
+use super::popover_view::{self, PopoverAction};
+use super::{otp_view, prompt_view, settings_view, trust_view};
+use crate::platform::egui_window::EguiWindow;
+use crate::runtime::helper_client::FIRST_EVENT_DEADLINE;
+use crate::runtime::{UiMsg, UiSink};
+use crate::ui::theme;
+use ocui_core::otp_prompt::OtpMsg;
+use ocui_core::password_prompt::PromptMsg;
+use ocui_core::settings_model::{HotkeyMsg, SettingsMsg};
+use ocui_core::trust_model::TrustMsg;
+
+/// Events forwarded into the event loop (closed list).
+#[derive(Debug)]
+pub enum UserEvent {
+    /// A menu item with this id was chosen (the self-test's and `--perf-quit-after-secs`'
+    /// Quit; popover rows dispatch `UiMsg::Menu` themselves).
+    Menu(String),
+    /// A left or right mouse-down on the menu-bar item, with the item's rect (physical pixels;
+    /// task 043).
+    TrayClick(Rect),
+    /// A worker's message.
+    Ui(UiMsg),
+    /// An AccessKit event of the Settings window (task 011), the password prompt (task 012) or
+    /// the trust window (task 013).
+    AccessKit(accesskit_winit::Event),
+}
+
+impl From<accesskit_winit::Event> for UserEvent {
+    fn from(e: accesskit_winit::Event) -> Self {
+        Self::AccessKit(e)
+    }
+}
+
+/// What [`run`] needs.
+pub struct TrayOptions {
+    /// The Helper endpoint.
+    pub helper: HelperEndpoint,
+    /// The Profiles read at start.
+    pub profiles: Vec<Profile>,
+    /// `true` when they could not be read.
+    pub profiles_unreadable: bool,
+    /// The Profile store for the Settings window's worker.
+    pub profile_repo: Box<dyn crate::runtime::settings_worker::ProfileRepo>,
+    /// The app settings read at start (task 022).
+    pub app_settings: ocui_core::settings_model::AppSnapshot,
+    /// The app settings store for the Settings window's worker (task 022).
+    pub settings_repo: Box<dyn crate::runtime::settings_worker::SettingsRepo>,
+    /// The log folder `View logs` opens.
+    pub log_dir: Option<PathBuf>,
+    /// The directory of the Reconnect policy's cancelled-drop marker (the Profile directory);
+    /// `None` without a usable home.
+    pub marker_dir: Option<PathBuf>,
+    /// Test-only: quit through the menu-event path once the item exists.
+    pub self_test_quit: bool,
+    /// `make perf` (`--perf-quit-after-secs`): quit through the menu-event path this long after
+    /// start.
+    pub quit_after: Option<std::time::Duration>,
+    /// `--settings` (task 037): brought forward at start through `UiMsg::Activate`.
+    pub start_activation: Option<ocui_core::control::ActivateTarget>,
+}
+
+/// `true` when the `--perf-quit-after-secs` deadline is set and `now` has reached it.
+#[must_use]
+pub fn quit_due(quit_at: Option<Instant>, now: Instant) -> bool {
+    quit_at.is_some_and(|at| now >= at)
+}
+
+/// The rect of a tray event that opens or closes the popover (task 043): a `Click` with the
+/// left or right button going down; every other event (button up, middle button, enter, move,
+/// leave, double-click) → `None`.
+#[must_use]
+pub fn tray_click_of(event: &TrayIconEvent) -> Option<Rect> {
+    match event {
+        TrayIconEvent::Click {
+            rect,
+            button: MouseButton::Left | MouseButton::Right,
+            button_state: MouseButtonState::Down,
+            ..
+        } => Some(Rect {
+            x: rect.position.x,
+            y: rect.position.y,
+            w: f64::from(rect.size.width),
+            h: f64::from(rect.size.height),
+        }),
+        _ => None,
+    }
+}
+
+/// Runs the popover's state table for a `UiMsg` (task 043): `Power(_)` → `SleepWake`; every
+/// other message gives no input and `Nothing`.
+pub fn popover_on_msg(state: &mut PopoverState, msg: &UiMsg, now: Instant) -> PopoverOutput {
+    match msg {
+        UiMsg::Power(_) => state.on(PopoverInput::SleepWake, now),
+        _ => PopoverOutput::Nothing,
+    }
+}
+
+/// Runs the popover's state table for the controller's menu wish (task 037's `Activate`):
+/// taken → `Activate`; not taken → `Nothing`.
+pub fn popover_on_wish(state: &mut PopoverState, taken: bool, now: Instant) -> PopoverOutput {
+    if taken {
+        state.on(PopoverInput::Activate, now)
+    } else {
+        PopoverOutput::Nothing
+    }
+}
+
+/// `DisplayChanged` when the monitor list differs from the one the popover was placed on
+/// (compared sorted by position, so a reordered list is the same): a monitor added, removed,
+/// moved, resized or rescaled.
+#[must_use]
+pub fn display_input(shown: &[Monitor], current: &[Monitor]) -> Option<PopoverInput> {
+    let sorted = |list: &[Monitor]| {
+        let mut v = list.to_vec();
+        v.sort_by(|a, b| {
+            a.rect
+                .x
+                .total_cmp(&b.rect.x)
+                .then(a.rect.y.total_cmp(&b.rect.y))
+        });
+        v
+    };
+    (sorted(shown) != sorted(current)).then_some(PopoverInput::DisplayChanged)
+}
+
+/// The popover input of one of its window's events: `Focused(false)` → `FocusLost`,
+/// `ScaleFactorChanged` → `DisplayChanged`; every other event → `None` (it goes to egui).
+#[must_use]
+pub const fn popover_event_input(event: &WindowEvent) -> Option<PopoverInput> {
+    match event {
+        WindowEvent::Focused(false) => Some(PopoverInput::FocusLost),
+        WindowEvent::ScaleFactorChanged { .. } => Some(PopoverInput::DisplayChanged),
+        _ => None,
+    }
+}
+
+/// The monitors as the popover's placement takes them.
+fn monitors_of(handles: impl Iterator<Item = MonitorHandle>) -> Vec<Monitor> {
+    handles
+        .map(|m| {
+            let (pos, size) = (m.position(), m.size());
+            Monitor {
+                rect: Rect {
+                    x: f64::from(pos.x),
+                    y: f64::from(pos.y),
+                    w: f64::from(size.width),
+                    h: f64::from(size.height),
+                },
+                scale: m.scale_factor(),
+            }
+        })
+        .collect()
+}
+
+/// The popover's attributes (task 043): titled `OpenConnect UI` for the screen reader, no title bar or
+/// border, not resizable, always on top, at `at` with `size`.
+#[must_use]
+pub fn popover_window_attributes(
+    at: LogicalPosition<f64>,
+    size: LogicalSize<f64>,
+) -> winit::window::WindowAttributes {
+    winit::window::WindowAttributes::default()
+        .with_title(popover_view::TITLE)
+        .with_decorations(false)
+        .with_resizable(false)
+        .with_window_level(winit::window::WindowLevel::AlwaysOnTop)
+        .with_position(at)
+        .with_inner_size(size)
+}
+
+struct ProxySink(Mutex<EventLoopProxy<UserEvent>>);
+
+impl UiSink for ProxySink {
+    fn send(&self, msg: UiMsg) -> bool {
+        self.0
+            .lock()
+            .is_ok_and(|p| p.send_event(UserEvent::Ui(msg)).is_ok())
+    }
+}
+
+struct Shown {
+    view: View,
+}
+
+/// The open popover window, the model it last drew, the monitors it was placed on and its
+/// height (task 043).
+struct PopoverWin {
+    window: EguiWindow,
+    shown: Option<PopoverModel>,
+    monitors: Vec<Monitor>,
+    height: f64,
+}
+
+struct TrayApp {
+    controller: Option<Controller>,
+    tray: Option<TrayIcon>,
+    shown: Option<Shown>,
+    proxy: EventLoopProxy<UserEvent>,
+    self_test_quit: bool,
+    quit_at: Option<Instant>,
+    exit_code: u8,
+    settings_window: Option<EguiWindow>,
+    prompt_window: Option<(EguiWindow, String)>,
+    trust_window: Option<EguiWindow>,
+    otp_window: Option<(EguiWindow, String)>,
+    otp_countdown: String,
+    key_mods: ModifiersState,
+    reopen: Option<crate::platform::ReopenGuard>,
+    popover: PopoverState,
+    popover_window: Option<PopoverWin>,
+    last_icon_rect: Option<Rect>,
+}
+
+/// The message a Settings window event makes for the controller, besides egui's own input
+/// (task 042): `ThemeChanged` → `UiMsg::Appearance`; every other event → none.
+#[must_use]
+pub fn settings_event_msg(event: &WindowEvent) -> Option<UiMsg> {
+    crate::platform::egui_window::appearance_change(event).map(UiMsg::Appearance)
+}
+
+/// Whether a message may change what the windows show, so the open windows are redrawn: every
+/// message except `Tick` (a tick changes nothing the window shows).
+#[must_use]
+pub fn redraws(msg: &UiMsg) -> bool {
+    msg != &UiMsg::Tick
+}
+
+/// The Settings window's attributes: title, about 780×520, resizable, with a minimum size.
+#[must_use]
+pub fn settings_window_attributes() -> winit::window::WindowAttributes {
+    let [w, h] = settings_view::SIZE;
+    let [mw, mh] = settings_view::MIN_SIZE;
+    winit::window::WindowAttributes::default()
+        .with_title(settings_view::TITLE)
+        .with_inner_size(winit::dpi::LogicalSize::new(f64::from(w), f64::from(h)))
+        .with_min_inner_size(winit::dpi::LogicalSize::new(f64::from(mw), f64::from(mh)))
+        .with_resizable(true)
+}
+
+/// The password prompt's attributes: `title`, 380×200, not resizable, always on top (task 012).
+#[must_use]
+pub fn prompt_window_attributes(title: &str) -> winit::window::WindowAttributes {
+    let [w, h] = prompt_view::SIZE;
+    winit::window::WindowAttributes::default()
+        .with_title(title)
+        .with_inner_size(winit::dpi::LogicalSize::new(f64::from(w), f64::from(h)))
+        .with_resizable(false)
+        .with_window_level(winit::window::WindowLevel::AlwaysOnTop)
+}
+
+/// The trust window's attributes: the view's title, about 560×280, not resizable (task 013).
+#[must_use]
+pub fn trust_window_attributes(title: &str) -> winit::window::WindowAttributes {
+    let [w, h] = trust_view::SIZE;
+    winit::window::WindowAttributes::default()
+        .with_title(title)
+        .with_inner_size(winit::dpi::LogicalSize::new(f64::from(w), f64::from(h)))
+        .with_resizable(false)
+}
+
+/// The code dialog's attributes: `title`, 380×200, not resizable, always on top (task 018).
+#[must_use]
+pub fn otp_window_attributes(title: &str) -> winit::window::WindowAttributes {
+    let [w, h] = otp_view::SIZE;
+    winit::window::WindowAttributes::default()
+        .with_title(title)
+        .with_inner_size(winit::dpi::LogicalSize::new(f64::from(w), f64::from(h)))
+        .with_resizable(false)
+        .with_window_level(winit::window::WindowLevel::AlwaysOnTop)
+}
+
+/// The hotkey handler's closure (task 024): sends one `UiMsg::HotkeyPressed` to `sink` and
+/// returns; it runs on the main thread (Carbon's callback) and does nothing else.
+pub fn hotkey_forwarder(sink: Arc<dyn UiSink>) -> impl Fn() + Send + Sync + 'static {
+    move || {
+        let _ = sink.send(UiMsg::HotkeyPressed);
+    }
+}
+
+/// The reopen handler's body (task 037): sends one `UiMsg::Activate(Menu)` to `sink` and
+/// returns; it runs on the main thread (`AppKit` delivers the Apple event there).
+pub fn reopen_forwarded(sink: &dyn UiSink) {
+    let _ = sink.send(UiMsg::Activate(ocui_core::control::ActivateTarget::Menu));
+}
+
+fn icon_of(view: &View) -> Result<Icon> {
+    let (rgba, width, height) = icon_rgba(view.icon, view.frame);
+    Icon::from_rgba(rgba, width, height).context("cannot build the tray icon")
+}
+
+impl TrayApp {
+    fn finish(&mut self, event_loop: &ActiveEventLoop, code: u8) {
+        self.exit_code = code;
+        self.settings_window = None;
+        self.prompt_window = None;
+        self.trust_window = None;
+        self.otp_window = None;
+        self.popover_window = None;
+        self.tray = None;
+        self.shown = None;
+        self.reopen = None;
+        if let Some(controller) = self.controller.take() {
+            let _ = controller.shutdown();
+        }
+        event_loop.exit();
+    }
+
+    fn dispatch(&mut self, event_loop: &ActiveEventLoop, msg: UiMsg) {
+        let now = Instant::now();
+        let Some(controller) = self.controller.as_mut() else {
+            return;
+        };
+        let redraw = redraws(&msg);
+        match controller.handle(msg, now, wall_now()) {
+            Control::Exit(code) => self.finish(event_loop, code),
+            Control::Continue => {
+                self.apply_window_wish(event_loop, redraw);
+                if let Err(e) = self.render(now) {
+                    tracing::error!(event = "tray_failed", error = %e);
+                    self.finish(event_loop, 1);
+                    return;
+                }
+                self.apply_menu_wish(event_loop);
+                self.refresh_popover(event_loop);
+            }
+        }
+    }
+
+    /// Opens, focuses or drops the Settings window as the controller asked; with `redraw`, a
+    /// window still open is redrawn (the state may have changed).
+    fn apply_window_wish(&mut self, event_loop: &ActiveEventLoop, redraw: bool) {
+        let Some(controller) = self.controller.as_mut() else {
+            return;
+        };
+        match controller.take_window_wish() {
+            WindowWish::None => {}
+            WindowWish::Close => self.settings_window = None,
+            WindowWish::Show => match &self.settings_window {
+                Some(w) => w.focus(),
+                None => {
+                    match EguiWindow::open(
+                        event_loop,
+                        settings_window_attributes(),
+                        self.proxy.clone(),
+                    ) {
+                        Ok(w) => {
+                            // Task 042: the theme, and the appearance the window opens in.
+                            theme::install(w.egui_ctx());
+                            controller.on_appearance(w.appearance());
+                            self.settings_window = Some(w);
+                        }
+                        Err(e) => {
+                            tracing::error!(event = "settings_window_failed", reason = %e);
+                        }
+                    }
+                }
+            },
+        }
+        if redraw && let Some(w) = &self.settings_window {
+            w.request_redraw();
+        }
+        self.apply_prompt_wish(event_loop, redraw);
+        self.apply_trust_wish(event_loop, redraw);
+        self.apply_otp_wish(event_loop, redraw);
+    }
+
+    /// Opens, focuses or drops the password prompt's window as the controller asked; keeps its
+    /// title in step with the view; with `redraw`, an open window is redrawn.
+    fn apply_prompt_wish(&mut self, event_loop: &ActiveEventLoop, redraw: bool) {
+        let Some(controller) = self.controller.as_mut() else {
+            return;
+        };
+        let title = controller.prompt_view().map(|v| v.title);
+        match controller.take_prompt_wish() {
+            WindowWish::None => {}
+            WindowWish::Close => self.prompt_window = None,
+            WindowWish::Show => match (&self.prompt_window, &title) {
+                (Some((w, _)), _) => w.focus(),
+                (None, Some(t)) => {
+                    match EguiWindow::open(
+                        event_loop,
+                        prompt_window_attributes(t),
+                        self.proxy.clone(),
+                    ) {
+                        Ok(w) => self.prompt_window = Some((w, t.clone())),
+                        Err(e) => {
+                            tracing::error!(event = "password_prompt_window_failed", reason = %e);
+                            // No window to answer: close the prompt so the menu is usable again.
+                            controller.prompt_window_failed();
+                        }
+                    }
+                }
+                (None, None) => {}
+            },
+        }
+        if let (Some((w, shown)), Some(t)) = (&mut self.prompt_window, title)
+            && *shown != t
+        {
+            w.set_title(&t);
+            *shown = t;
+        }
+        if redraw && let Some((w, _)) = &self.prompt_window {
+            w.request_redraw();
+        }
+    }
+
+    /// Opens, focuses or drops the code dialog's window as the controller asked (task 018); keeps
+    /// its title in step with the view; with `redraw`, an open window is redrawn.
+    fn apply_otp_wish(&mut self, event_loop: &ActiveEventLoop, redraw: bool) {
+        let Some(controller) = self.controller.as_mut() else {
+            return;
+        };
+        let now = Instant::now();
+        let view = controller.otp_view(now);
+        // The countdown changes on a Tick too: redraw when its text changed.
+        let countdown = view
+            .as_ref()
+            .map_or_else(String::new, |v| v.countdown.clone());
+        let redraw = redraw || countdown != self.otp_countdown;
+        self.otp_countdown = countdown;
+        let title = view.map(|v| v.title);
+        match controller.take_otp_wish() {
+            WindowWish::None => {}
+            WindowWish::Close => self.otp_window = None,
+            WindowWish::Show => match (&self.otp_window, &title) {
+                (Some((w, _)), _) => w.focus(),
+                (None, Some(t)) => {
+                    match EguiWindow::open(event_loop, otp_window_attributes(t), self.proxy.clone())
+                    {
+                        Ok(w) => self.otp_window = Some((w, t.clone())),
+                        Err(e) => {
+                            tracing::error!(event = "otp_prompt_window_failed", reason = %e);
+                            // No window to answer: cancel the code, so nothing waits on it.
+                            controller.otp_window_failed(now);
+                        }
+                    }
+                }
+                (None, None) => {}
+            },
+        }
+        if let (Some((w, shown)), Some(t)) = (&mut self.otp_window, title)
+            && *shown != t
+        {
+            w.set_title(&t);
+            *shown = t;
+        }
+        if redraw && let Some((w, _)) = &self.otp_window {
+            w.request_redraw();
+        }
+    }
+
+    /// Draws one code dialog frame and sends its messages to the controller (task 018).
+    fn draw_otp(&mut self, event_loop: &ActiveEventLoop) {
+        let (Some((window, _)), Some(controller)) = (&mut self.otp_window, &mut self.controller)
+        else {
+            return;
+        };
+        let Some(view) = controller.otp_view(Instant::now()) else {
+            self.otp_window = None;
+            return;
+        };
+        let mut msgs = Vec::new();
+        window.frame(|ui| {
+            msgs = otp_view::draw(ui, &view, controller.otp_edit());
+        });
+        for msg in msgs {
+            self.dispatch(event_loop, UiMsg::Otp(msg));
+        }
+    }
+
+    /// Opens, focuses or drops the trust window as the controller asked (task 013).
+    fn apply_trust_wish(&mut self, event_loop: &ActiveEventLoop, redraw: bool) {
+        let Some(controller) = self.controller.as_mut() else {
+            return;
+        };
+        let title = controller.trust_view().map(|v| v.title());
+        match (controller.take_trust_wish(), title) {
+            (WindowWish::None, _) => {}
+            (WindowWish::Close, _) | (WindowWish::Show, None) => self.trust_window = None,
+            (WindowWish::Show, Some(title)) => {
+                // A new view (first use, or the replace view after the alert): a fresh window.
+                self.trust_window = None;
+                match EguiWindow::open(
+                    event_loop,
+                    trust_window_attributes(title),
+                    self.proxy.clone(),
+                ) {
+                    Ok(w) => self.trust_window = Some(w),
+                    Err(e) => tracing::error!(event = "trust_window_failed", reason = %e),
+                }
+            }
+        }
+        if redraw && let Some(w) = &self.trust_window {
+            w.request_redraw();
+        }
+    }
+
+    /// Draws one password prompt frame and sends its messages to the controller.
+    fn draw_prompt(&mut self, event_loop: &ActiveEventLoop) {
+        let (Some((window, _)), Some(controller)) = (&mut self.prompt_window, &mut self.controller)
+        else {
+            return;
+        };
+        let Some(view) = controller.prompt_view() else {
+            self.prompt_window = None;
+            return;
+        };
+        let mut msgs = Vec::new();
+        window.frame(|ui| {
+            msgs = prompt_view::draw(ui, &view, controller.prompt_edit());
+        });
+        for msg in msgs {
+            self.dispatch(event_loop, UiMsg::Prompt(msg));
+        }
+    }
+
+    /// Draws one trust window frame and sends its messages to the controller.
+    fn draw_trust(&mut self, event_loop: &ActiveEventLoop) {
+        let (Some(window), Some(controller)) = (&mut self.trust_window, &mut self.controller)
+        else {
+            return;
+        };
+        let Some(view) = controller.trust_view() else {
+            self.trust_window = None;
+            return;
+        };
+        let mut msgs = Vec::new();
+        window.frame(|ui| msgs = trust_view::draw(ui, &view));
+        for msg in msgs {
+            self.dispatch(event_loop, UiMsg::Trust(msg));
+        }
+    }
+
+    /// Draws one Settings frame and sends its messages to the controller.
+    fn draw_settings(&mut self, event_loop: &ActiveEventLoop) {
+        let (Some(window), Some(controller)) = (&mut self.settings_window, &mut self.controller)
+        else {
+            return;
+        };
+        let Some(view) = controller.settings_view() else {
+            self.settings_window = None;
+            return;
+        };
+        let helper_row = controller.helper_row();
+        let mut msgs = Vec::new();
+        let mut helper_op = None;
+        // Task 042: the last appearance received, before the frame starts (egui copies the
+        // style into the frame's root `Ui`).
+        let _ = theme::apply(window.egui_ctx(), controller.appearance());
+        window.frame(|ui| {
+            if let Some(row) = &helper_row {
+                helper_op = settings_view::helper_row(ui, row);
+            }
+            if let Some(form) = controller.settings_form() {
+                msgs = settings_view::draw(ui, &view, form);
+            }
+        });
+        if let Some(op) = helper_op {
+            self.dispatch(event_loop, UiMsg::HelperRequest(op));
+        }
+        for msg in msgs {
+            self.dispatch(event_loop, UiMsg::Settings(msg));
+        }
+    }
+
+    /// Opens the popover when the controller asked (task 037) and the item exists; a wish made
+    /// before the item exists stays with the controller until then. The icon's rect comes from
+    /// the tray item, else the last click's.
+    fn apply_menu_wish(&mut self, event_loop: &ActiveEventLoop) {
+        let (Some(tray), Some(controller)) = (&self.tray, self.controller.as_mut()) else {
+            return;
+        };
+        let taken = controller.take_menu_wish();
+        let rect = tray.rect().map(|r| Rect {
+            x: r.position.x,
+            y: r.position.y,
+            w: f64::from(r.size.width),
+            h: f64::from(r.size.height),
+        });
+        if rect.is_some() {
+            self.last_icon_rect = rect;
+        }
+        let out = popover_on_wish(&mut self.popover, taken, Instant::now());
+        self.apply_popover(event_loop, out);
+    }
+
+    /// Feeds `input` to the popover's state table and applies the output.
+    fn popover_input(&mut self, event_loop: &ActiveEventLoop, input: PopoverInput) {
+        let out = self.popover.on(input, Instant::now());
+        self.apply_popover(event_loop, out);
+    }
+
+    /// Applies a state-table output: open (place and make the window), close (drop it), focus.
+    fn apply_popover(&mut self, event_loop: &ActiveEventLoop, out: PopoverOutput) {
+        match out {
+            PopoverOutput::Nothing => {}
+            PopoverOutput::Close => self.popover_window = None,
+            PopoverOutput::Focus => {
+                if let Some(w) = &self.popover_window {
+                    w.window.focus();
+                }
+            }
+            PopoverOutput::Open => {
+                let Some(controller) = &self.controller else {
+                    return;
+                };
+                let model = PopoverModel::of(&controller.view(Instant::now()));
+                let monitors = monitors_of(event_loop.available_monitors());
+                let p = place(
+                    self.last_icon_rect,
+                    f64::from(WIDTH),
+                    f64::from(model.height()),
+                    &monitors,
+                );
+                let attrs = popover_window_attributes(
+                    LogicalPosition::new(p.x, p.y),
+                    LogicalSize::new(f64::from(WIDTH), p.h),
+                );
+                match EguiWindow::open(event_loop, attrs, self.proxy.clone()) {
+                    Ok(window) => {
+                        theme::install(window.egui_ctx());
+                        window.request_redraw();
+                        self.popover_window = Some(PopoverWin {
+                            window,
+                            shown: None,
+                            monitors,
+                            height: p.h,
+                        });
+                    }
+                    Err(e) => {
+                        tracing::error!(event = "popover_window_failed", reason = %e);
+                        self.popover_input(event_loop, PopoverInput::WindowFailed);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Re-places and redraws the open popover when its model changed (live card).
+    fn refresh_popover(&mut self, event_loop: &ActiveEventLoop) {
+        let (Some(win), Some(controller)) = (&mut self.popover_window, &self.controller) else {
+            return;
+        };
+        let model = PopoverModel::of(&controller.view(Instant::now()));
+        let Some(shown) = &win.shown else {
+            return;
+        };
+        if *shown == model {
+            return;
+        }
+        if (shown.height() - model.height()).abs() > f32::EPSILON {
+            let monitors = monitors_of(event_loop.available_monitors());
+            let p = place(
+                self.last_icon_rect,
+                f64::from(WIDTH),
+                f64::from(model.height()),
+                &monitors,
+            );
+            win.window
+                .set_outer_position(LogicalPosition::new(p.x, p.y));
+            win.window
+                .request_inner_size(LogicalSize::new(f64::from(WIDTH), p.h));
+            win.height = p.h;
+        }
+        win.window.request_redraw();
+    }
+
+    /// Draws one popover frame and acts on what the user did: a chosen row closes the popover,
+    /// then sends its click; a switch flip sends its click; Esc closes.
+    fn draw_popover(&mut self, event_loop: &ActiveEventLoop) {
+        let (Some(win), Some(controller)) = (&mut self.popover_window, &self.controller) else {
+            return;
+        };
+        let model = PopoverModel::of(&controller.view(Instant::now()));
+        let _ = theme::apply(win.window.egui_ctx(), controller.appearance());
+        #[allow(
+            clippy::cast_possible_truncation,
+            reason = "a window height in points fits an f32"
+        )]
+        let list_h = model.list_height(win.height as f32);
+        let mut actions = Vec::new();
+        win.window
+            .frame(|ui| actions = popover_view::draw(ui, &model, list_h));
+        win.shown = Some(model);
+        for action in actions {
+            match action {
+                PopoverAction::Choose(id) => {
+                    self.popover_input(event_loop, PopoverInput::Chosen);
+                    self.dispatch(event_loop, UiMsg::Menu(id.to_string()));
+                }
+                PopoverAction::Toggle(id) => {
+                    self.dispatch(event_loop, UiMsg::Menu(id.to_string()));
+                }
+                PopoverAction::Close => self.popover_input(event_loop, PopoverInput::Escape),
+            }
+        }
+    }
+
+    fn render(&mut self, now: Instant) -> Result<()> {
+        let Some(controller) = &self.controller else {
+            return Ok(());
+        };
+        if !controller.tray_due(now) {
+            return Ok(());
+        }
+        let view = controller.view(now);
+        let Some(tray) = &self.tray else {
+            let tray = TrayIconBuilder::new()
+                .with_icon_templated(icon_of(&view)?)
+                .with_tooltip("OpenConnect UI")
+                .build()
+                .context("cannot create the menu-bar item")?;
+            self.tray = Some(tray);
+            self.shown = Some(Shown { view });
+            if self.self_test_quit {
+                let mut out = std::io::stdout().lock();
+                let _ = writeln!(out, "tray-ready").and_then(|()| out.flush());
+                // Through the same path a click on "Quit" takes.
+                let _ = self
+                    .proxy
+                    .send_event(UserEvent::Menu(MenuId::Quit.to_string()));
+            }
+            return Ok(());
+        };
+        let Some(shown) = &mut self.shown else {
+            return Ok(());
+        };
+        if (shown.view.icon, shown.view.frame) != (view.icon, view.frame) {
+            tray.set_icon_templated(Some(icon_of(&view)?))
+                .context("cannot set the tray icon")?;
+        }
+        shown.view = view;
+        Ok(())
+    }
+}
+
+impl ApplicationHandler<UserEvent> for TrayApp {
+    /// Task 037: once the loop runs (after `AppKit`'s `finishLaunching`), the reopen Apple
+    /// event handler is installed, so a reopen of the running app opens the popover.
+    fn resumed(&mut self, _event_loop: &ActiveEventLoop) {
+        if self.reopen.is_some() {
+            return;
+        }
+        if let Some(mtm) = objc2::MainThreadMarker::new() {
+            self.reopen = Some(crate::platform::install_reopen_handler(
+                mtm,
+                Arc::new(ProxySink(Mutex::new(self.proxy.clone()))),
+            ));
+        } else {
+            tracing::warn!(event = "reopen_handler_unavailable");
+        }
+    }
+
+    /// The loop ends (task 027). At logout, restart or shutdown `AppKit` asks the app to quit;
+    /// winit runs this from `applicationWillTerminate:`, after which `AppKit` ends the process.
+    /// So the controller shuts down here when it is still there, writing the open session.
+    fn exiting(&mut self, event_loop: &ActiveEventLoop) {
+        if self.controller.is_some() {
+            tracing::info!(event = "app_terminating");
+            self.finish(event_loop, self.exit_code);
+        }
+    }
+
+    fn window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
+        if self
+            .popover_window
+            .as_ref()
+            .is_some_and(|w| w.window.id() == id)
+        {
+            match event {
+                WindowEvent::RedrawRequested => self.draw_popover(event_loop),
+                other => {
+                    let msg = settings_event_msg(&other);
+                    match popover_event_input(&other) {
+                        Some(input) => self.popover_input(event_loop, input),
+                        None => {
+                            if let Some(win) = &mut self.popover_window {
+                                win.window.on_event(&other);
+                            }
+                        }
+                    }
+                    if let Some(msg) = msg {
+                        self.dispatch(event_loop, msg);
+                    }
+                }
+            }
+            return;
+        }
+        if let Some((window, _)) = self.otp_window.as_mut().filter(|(w, _)| w.id() == id) {
+            match event {
+                WindowEvent::CloseRequested => {
+                    self.dispatch(event_loop, UiMsg::Otp(OtpMsg::CloseRequested));
+                }
+                WindowEvent::RedrawRequested => self.draw_otp(event_loop),
+                other => window.on_event(&other),
+            }
+            return;
+        }
+        if let Some((window, _)) = self.prompt_window.as_mut().filter(|(w, _)| w.id() == id) {
+            match event {
+                WindowEvent::CloseRequested => {
+                    self.dispatch(event_loop, UiMsg::Prompt(PromptMsg::CloseRequested));
+                }
+                WindowEvent::RedrawRequested => self.draw_prompt(event_loop),
+                other => window.on_event(&other),
+            }
+            return;
+        }
+        if let Some(window) = self.trust_window.as_mut().filter(|w| w.id() == id) {
+            match event {
+                WindowEvent::CloseRequested => {
+                    self.dispatch(event_loop, UiMsg::Trust(TrustMsg::CloseRequested));
+                }
+                WindowEvent::RedrawRequested => self.draw_trust(event_loop),
+                other => window.on_event(&other),
+            }
+            return;
+        }
+        let Some(window) = self.settings_window.as_mut().filter(|w| w.id() == id) else {
+            return;
+        };
+        let recording = self
+            .controller
+            .as_ref()
+            .is_some_and(Controller::hotkey_recording);
+        match event {
+            WindowEvent::CloseRequested => {
+                self.dispatch(event_loop, UiMsg::Settings(SettingsMsg::CloseRequested));
+            }
+            WindowEvent::ModifiersChanged(m) => {
+                self.key_mods = m.state();
+                window.on_event(&WindowEvent::ModifiersChanged(m));
+            }
+            // Task 024: while the recorder records, its key presses go to it, not to egui.
+            WindowEvent::KeyboardInput { event, .. } if recording => {
+                if event.state == ElementState::Pressed
+                    && !event.repeat
+                    && let Some(input) =
+                        crate::keys::record_input(event.physical_key, self.key_mods)
+                {
+                    self.dispatch(
+                        event_loop,
+                        UiMsg::Settings(SettingsMsg::Hotkey(HotkeyMsg::Key(input))),
+                    );
+                }
+            }
+            WindowEvent::RedrawRequested => self.draw_settings(event_loop),
+            other => {
+                let msg = settings_event_msg(&other);
+                window.on_event(&other);
+                if let Some(msg) = msg {
+                    self.dispatch(event_loop, msg);
+                }
+            }
+        }
+    }
+
+    fn user_event(&mut self, event_loop: &ActiveEventLoop, event: UserEvent) {
+        let msg = match event {
+            UserEvent::Menu(id) => UiMsg::Menu(id),
+            UserEvent::TrayClick(rect) => {
+                self.last_icon_rect = Some(rect);
+                self.popover_input(event_loop, PopoverInput::TrayClick);
+                return;
+            }
+            UserEvent::Ui(msg) => {
+                let out = popover_on_msg(&mut self.popover, &msg, Instant::now());
+                self.apply_popover(event_loop, out);
+                msg
+            }
+            UserEvent::AccessKit(e) => {
+                if let Some(w) = self
+                    .popover_window
+                    .as_mut()
+                    .filter(|w| w.window.id() == e.window_id)
+                {
+                    w.window.on_accesskit(&e.window_event);
+                } else if let Some(w) = self
+                    .settings_window
+                    .as_mut()
+                    .filter(|w| w.id() == e.window_id)
+                {
+                    w.on_accesskit(&e.window_event);
+                } else if let Some((w, _)) = self
+                    .prompt_window
+                    .as_mut()
+                    .filter(|(w, _)| w.id() == e.window_id)
+                {
+                    w.on_accesskit(&e.window_event);
+                } else if let Some(w) = self.trust_window.as_mut().filter(|w| w.id() == e.window_id)
+                {
+                    w.on_accesskit(&e.window_event);
+                } else if let Some((w, _)) = self
+                    .otp_window
+                    .as_mut()
+                    .filter(|(w, _)| w.id() == e.window_id)
+                {
+                    w.on_accesskit(&e.window_event);
+                }
+                return;
+            }
+        };
+        self.dispatch(event_loop, msg);
+    }
+
+    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        self.dispatch(event_loop, UiMsg::Tick);
+        let now = Instant::now();
+        if quit_due(self.quit_at, now) {
+            self.quit_at = None;
+            // Through the same path a click on "Quit" takes.
+            let _ = self
+                .proxy
+                .send_event(UserEvent::Menu(MenuId::Quit.to_string()));
+        }
+        let window_at = self.settings_window.as_ref().and_then(|w| {
+            w.poll_repaint(now);
+            w.repaint_at().filter(|at| *at > now)
+        });
+        let prompt_at = self.prompt_window.as_ref().and_then(|(w, _)| {
+            w.poll_repaint(now);
+            w.repaint_at().filter(|at| *at > now)
+        });
+        let trust_at = self.trust_window.as_ref().and_then(|w| {
+            w.poll_repaint(now);
+            w.repaint_at().filter(|at| *at > now)
+        });
+        let otp_at = self.otp_window.as_ref().and_then(|(w, _)| {
+            w.poll_repaint(now);
+            w.repaint_at().filter(|at| *at > now)
+        });
+        // Task 043: while the popover is open, the monitor list is compared every
+        // `DISPLAY_POLL`.
+        let display_change = self.popover_window.as_ref().and_then(|win| {
+            display_input(&win.monitors, &monitors_of(event_loop.available_monitors()))
+        });
+        if let Some(input) = display_change {
+            self.popover_input(event_loop, input);
+        }
+        let popover_at = self.popover_window.as_ref().and_then(|w| {
+            w.window.poll_repaint(now);
+            w.window.repaint_at().filter(|at| *at > now)
+        });
+        let display_at = self.popover_window.as_ref().map(|_| now + DISPLAY_POLL);
+        if let Some(controller) = &self.controller {
+            let next = [
+                controller.next_deadline(now),
+                window_at,
+                prompt_at,
+                trust_at,
+                otp_at,
+                popover_at,
+                display_at,
+                self.quit_at,
+            ]
+            .into_iter()
+            .flatten()
+            .min();
+            event_loop.set_control_flow(next.map_or(ControlFlow::Wait, ControlFlow::WaitUntil));
+        }
+    }
+}
+
+/// The Agent's own version (task 029: a Helper of another version is outdated).
+///
+/// # Errors
+/// When the crate version is not `major.minor.patch` (it is: the workspace version).
+pub fn agent_version() -> Result<ocui_core::ipc::Version> {
+    env!("CARGO_PKG_VERSION")
+        .parse()
+        .map_err(|_| anyhow::anyhow!("the agent version is not major.minor.patch"))
+}
+
+/// Runs the menu-bar app on the current (main) thread until Quit; returns the exit status.
+/// With `self_test_quit` it prints `tray-ready` once the item exists, then quits through the
+/// menu-event path.
+///
+/// # Errors
+/// When it is not on the main thread, or the event loop, runtime or keeper can't start.
+pub fn run(opts: TrayOptions) -> Result<u8> {
+    let event_loop = crate::platform::event_loop().context("cannot create the event loop")?;
+    let desktop = crate::platform::main_desktop().context("not on the main thread")?;
+    let proxy = event_loop.create_proxy();
+    // Task 043: a click on the item opens or closes the popover (the item has no menu).
+    let click_proxy = Mutex::new(proxy.clone());
+    TrayIconEvent::set_event_handler(Some(move |event: TrayIconEvent| {
+        if let (Some(rect), Ok(proxy)) = (tray_click_of(&event), click_proxy.lock()) {
+            let _ = proxy.send_event(UserEvent::TrayClick(rect));
+        }
+    }));
+    // Task 024: the toggle shortcut's presses, forwarded like menu events.
+    crate::platform::install_hotkey_handler(hotkey_forwarder(Arc::new(ProxySink(Mutex::new(
+        proxy.clone(),
+    )))));
+    let hotkeys = crate::platform::main_hotkeys().context("not on the main thread")?;
+    let store = Arc::new(crate::runtime::lazy_store::LazyStore::new(
+        crate::KeychainStore::login,
+    ));
+    let control_dir = opts.marker_dir.clone();
+    let controller = Controller::new(ControllerDeps {
+        helper: opts.helper,
+        profiles: opts.profiles,
+        profiles_unreadable: opts.profiles_unreadable,
+        store,
+        profile_repo: opts.profile_repo,
+        app_settings: opts.app_settings,
+        settings_repo: opts.settings_repo,
+        login_item: Arc::new(crate::MacLoginItem),
+        desktop: Box::new(desktop),
+        sink: Arc::new(ProxySink(Mutex::new(proxy.clone()))),
+        log_dir: opts.log_dir,
+        now: Instant::now(),
+        first_event_deadline: FIRST_EVENT_DEADLINE,
+        backoff_unit: std::time::Duration::from_secs(1),
+        clock: crate::runtime::reconnect::SystemClock,
+        random: Box::new(crate::runtime::reconnect::StdRandom::new()),
+        marker_dir: opts.marker_dir.clone(),
+        monitors: vec![
+            Box::new(crate::MacPowerMonitor),
+            Box::new(crate::MacNetworkMonitor),
+            Box::new(crate::MacWifiMonitor),
+        ],
+        suspend_wait: crate::runtime::reconnect::SUSPEND_WAIT,
+        notifier: Box::new(crate::MacNotifier::new()),
+        launcher: Arc::new(crate::PinnedLauncher::production()),
+        sso_deadline: ocui_core::openconnect::sso::SSO_DEADLINE,
+        totp_clock: Arc::new(crate::runtime::totp::SystemTotpClock),
+        wifi: Arc::new(crate::MacWifiInfo),
+        wifi_timeout: crate::runtime::reconnect::WIFI_READ_TIMEOUT,
+        location: Box::new(crate::MacLocationAccess::default()),
+        history: crate::runtime::history_worker::HistoryDeps {
+            table: Arc::new(crate::MacInterfaceTable),
+            zone: Arc::new(crate::MacLocalZone),
+            dir: opts.marker_dir,
+        },
+        hotkeys: Box::new(hotkeys),
+        helper_setup: Some(crate::ui::controller::HelperSetupDeps {
+            installer: Arc::new(crate::MacHelperInstaller::production()),
+            app_version: agent_version()?,
+        }),
+    })?;
+    // Task 036: the `ocui` control socket in the same data directory.
+    let mut controller = controller;
+    controller.start_control_socket(control_dir.as_deref());
+    let mut app = TrayApp {
+        controller: Some(controller),
+        tray: None,
+        shown: None,
+        proxy,
+        self_test_quit: opts.self_test_quit,
+        quit_at: opts.quit_after.map(|d| Instant::now() + d),
+        exit_code: 0,
+        settings_window: None,
+        prompt_window: None,
+        trust_window: None,
+        otp_window: None,
+        otp_countdown: String::new(),
+        key_mods: ModifiersState::empty(),
+        reopen: None,
+        popover: PopoverState::default(),
+        popover_window: None,
+        last_icon_rect: None,
+    };
+    if let Some(what) = opts.start_activation {
+        let _ = app.proxy.send_event(UserEvent::Ui(UiMsg::Activate(what)));
+    }
+    event_loop
+        .run_app(&mut app)
+        .context("the event loop failed")?;
+    if let Some(controller) = app.controller.take() {
+        let _ = controller.shutdown();
+    }
+    Ok(app.exit_code)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Task 017 D1: the `--perf-quit-after-secs` deadline fires at or after its instant only.
+    #[test]
+    fn quit_due_only_at_or_after_the_deadline() {
+        let now = Instant::now();
+        let ms = std::time::Duration::from_millis(1);
+        assert!(!quit_due(None, now));
+        assert!(!quit_due(Some(now + ms), now));
+        assert!(quit_due(Some(now), now));
+        assert!(quit_due(Some(now), now + ms));
+    }
+
+    /// Task 042 (AC 5, F1): a Settings `ThemeChanged` becomes `UiMsg::Appearance`, which
+    /// redraws the open windows; other events make no message; a tick doesn't redraw.
+    #[test]
+    fn appearance_event_reaches_dispatch_and_redraws() {
+        use ocui_core::theme::Appearance;
+        use winit::window::Theme;
+        for (theme, appearance) in [
+            (Theme::Dark, Appearance::Dark),
+            (Theme::Light, Appearance::Light),
+        ] {
+            let msg = settings_event_msg(&WindowEvent::ThemeChanged(theme));
+            assert_eq!(msg, Some(UiMsg::Appearance(appearance)));
+            assert!(redraws(&UiMsg::Appearance(appearance)));
+        }
+        for other in [WindowEvent::Focused(true), WindowEvent::CloseRequested] {
+            assert_eq!(settings_event_msg(&other), None, "{other:?}");
+        }
+        assert!(!redraws(&UiMsg::Tick));
+    }
+
+    /// Task 011 (r1 note N3): the Settings window's title, size and resizability.
+    #[test]
+    fn settings_window_attributes_match_the_task() {
+        let a = settings_window_attributes();
+        assert_eq!(a.title, "OpenConnect UI Settings");
+        assert!(a.resizable);
+        assert_eq!(
+            a.inner_size,
+            Some(winit::dpi::Size::Logical(winit::dpi::LogicalSize::new(
+                780.0, 520.0
+            )))
+        );
+        assert_eq!(
+            a.min_inner_size,
+            Some(winit::dpi::Size::Logical(winit::dpi::LogicalSize::new(
+                640.0, 420.0
+            )))
+        );
+    }
+
+    /// T31 (task 012 D12): the password prompt's title, size, fixed size and level.
+    #[test]
+    fn prompt_window_attributes_match_the_task() {
+        let a = prompt_window_attributes("Connect to Work");
+        assert_eq!(a.title, "Connect to Work");
+        assert!(!a.resizable);
+        assert_eq!(
+            a.inner_size,
+            Some(winit::dpi::Size::Logical(winit::dpi::LogicalSize::new(
+                380.0, 200.0
+            )))
+        );
+        assert_eq!(a.window_level, winit::window::WindowLevel::AlwaysOnTop);
+    }
+
+    /// Task 018: the code dialog's title, size, fixed size and level.
+    #[test]
+    fn otp_window_attributes_match_the_task() {
+        let a = otp_window_attributes("Code for Work");
+        assert_eq!(a.title, "Code for Work");
+        assert!(!a.resizable);
+        assert_eq!(
+            a.inner_size,
+            Some(winit::dpi::Size::Logical(winit::dpi::LogicalSize::new(
+                380.0, 200.0
+            )))
+        );
+        assert_eq!(a.window_level, winit::window::WindowLevel::AlwaysOnTop);
+    }
+
+    /// T26: the hotkey handler's closure sends exactly one `HotkeyPressed` and returns.
+    #[test]
+    fn hotkey_forwarder_sends_one_message() {
+        struct Chan(Mutex<std::sync::mpsc::Sender<UiMsg>>);
+        impl UiSink for Chan {
+            fn send(&self, msg: UiMsg) -> bool {
+                self.0.lock().is_ok_and(|tx| tx.send(msg).is_ok())
+            }
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        let f = hotkey_forwarder(Arc::new(Chan(Mutex::new(tx))));
+        f();
+        assert_eq!(rx.try_recv().ok(), Some(UiMsg::HotkeyPressed));
+        assert!(rx.try_recv().is_err());
+        // With the receiver gone it still returns (the app is quitting).
+        drop(rx);
+        f();
+    }
+
+    struct Chan(Mutex<std::sync::mpsc::Sender<UiMsg>>);
+
+    impl UiSink for Chan {
+        fn send(&self, msg: UiMsg) -> bool {
+            self.0.lock().unwrap().send(msg).is_ok()
+        }
+    }
+
+    fn tray_rect() -> tray_icon::Rect {
+        tray_icon::Rect {
+            size: tray_icon::dpi::PhysicalSize::new(44, 48),
+            position: tray_icon::dpi::PhysicalPosition::new(1000.0, 0.0),
+        }
+    }
+
+    fn click(button: MouseButton, button_state: MouseButtonState) -> TrayIconEvent {
+        TrayIconEvent::Click {
+            id: tray_icon::TrayIconId::new("t"),
+            position: tray_icon::dpi::PhysicalPosition::new(1010.0, 10.0),
+            rect: tray_rect(),
+            button,
+            button_state,
+        }
+    }
+
+    /// Task 043 T29: only a left or right mouse-down is a click, with the item's rect.
+    #[test]
+    fn only_left_or_right_down_is_a_click() {
+        let want = Some(Rect {
+            x: 1000.0,
+            y: 0.0,
+            w: 44.0,
+            h: 48.0,
+        });
+        for b in [MouseButton::Left, MouseButton::Right] {
+            assert_eq!(
+                tray_click_of(&click(b, MouseButtonState::Down)),
+                want,
+                "{b:?}"
+            );
+            assert_eq!(
+                tray_click_of(&click(b, MouseButtonState::Up)),
+                None,
+                "{b:?}"
+            );
+        }
+        assert_eq!(
+            tray_click_of(&click(MouseButton::Middle, MouseButtonState::Down)),
+            None
+        );
+        let id = || tray_icon::TrayIconId::new("t");
+        let position = tray_icon::dpi::PhysicalPosition::new(0.0, 0.0);
+        for other in [
+            TrayIconEvent::Enter {
+                id: id(),
+                position,
+                rect: tray_rect(),
+            },
+            TrayIconEvent::Move {
+                id: id(),
+                position,
+                rect: tray_rect(),
+            },
+            TrayIconEvent::Leave {
+                id: id(),
+                position,
+                rect: tray_rect(),
+            },
+            TrayIconEvent::DoubleClick {
+                id: id(),
+                position,
+                rect: tray_rect(),
+                button: MouseButton::Left,
+            },
+        ] {
+            assert_eq!(tray_click_of(&other), None, "{other:?}");
+        }
+    }
+
+    /// Task 043 T24 (AC 7): a taken menu wish (Activate) opens a closed popover and focuses an
+    /// open one; no wish changes nothing.
+    #[test]
+    fn menu_wish_feeds_activate() {
+        let now = Instant::now();
+        let mut s = PopoverState::default();
+        assert_eq!(popover_on_wish(&mut s, false, now), PopoverOutput::Nothing);
+        assert_eq!(s, PopoverState::default());
+        assert_eq!(popover_on_wish(&mut s, true, now), PopoverOutput::Open);
+        assert_eq!(s, PopoverState::Open);
+        assert_eq!(popover_on_wish(&mut s, false, now), PopoverOutput::Nothing);
+        assert_eq!(s, PopoverState::Open);
+        assert_eq!(popover_on_wish(&mut s, true, now), PopoverOutput::Focus);
+        assert_eq!(s, PopoverState::Open);
+    }
+
+    /// Task 043 T25 (tray part): a sleep or a wake closes an open popover; other messages
+    /// leave it; a closed popover stays closed.
+    #[test]
+    fn power_message_closes_open_popover() {
+        use crate::runtime::PowerEvent;
+        let now = Instant::now();
+        for p in [PowerEvent::WillSleep, PowerEvent::DidWake] {
+            let mut s = PopoverState::Open;
+            assert_eq!(
+                popover_on_msg(&mut s, &UiMsg::Power(p), now),
+                PopoverOutput::Close
+            );
+            assert_eq!(s, PopoverState::default());
+            assert_eq!(
+                popover_on_msg(&mut s, &UiMsg::Power(p), now),
+                PopoverOutput::Nothing
+            );
+        }
+        for other in [
+            UiMsg::Tick,
+            UiMsg::Menu("quit".into()),
+            UiMsg::State(ocui_core::ipc::TunnelState::Idle {}),
+            UiMsg::HotkeyPressed,
+        ] {
+            let mut s = PopoverState::Open;
+            assert_eq!(
+                popover_on_msg(&mut s, &other, now),
+                PopoverOutput::Nothing,
+                "{other:?}"
+            );
+            assert_eq!(s, PopoverState::Open);
+        }
+    }
+
+    fn mon(x: f64, w: f64, scale: f64) -> Monitor {
+        Monitor {
+            rect: Rect {
+                x,
+                y: 0.0,
+                w,
+                h: 1000.0,
+            },
+            scale,
+        }
+    }
+
+    /// Task 043 T26: the monitor list's changes (added, removed, moved, resized, rescaled) are a
+    /// display change; the same list, reordered or not, is none.
+    #[test]
+    fn monitor_list_change_is_display_changed() {
+        let a = mon(0.0, 2880.0, 2.0);
+        let b = mon(2880.0, 1920.0, 1.0);
+        let shown = [a, b];
+        assert_eq!(display_input(&shown, &[a, b]), None);
+        assert_eq!(display_input(&shown, &[b, a]), None, "reordered");
+        let changed = [
+            ("added", vec![a, b, mon(4800.0, 1000.0, 1.0)]),
+            ("removed", vec![a]),
+            ("moved", vec![a, mon(2900.0, 1920.0, 1.0)]),
+            ("resized", vec![a, mon(2880.0, 2560.0, 1.0)]),
+            ("rescaled", vec![a, mon(2880.0, 1920.0, 2.0)]),
+        ];
+        for (what, current) in changed {
+            assert_eq!(
+                display_input(&shown, &current),
+                Some(PopoverInput::DisplayChanged),
+                "{what}"
+            );
+        }
+    }
+
+    /// Task 043 T26 (window events): focus loss and a scale change map to their inputs; other
+    /// events go to egui.
+    #[test]
+    fn window_events_map_to_popover_inputs() {
+        assert_eq!(
+            popover_event_input(&WindowEvent::Focused(false)),
+            Some(PopoverInput::FocusLost)
+        );
+        for other in [
+            WindowEvent::Focused(true),
+            WindowEvent::Moved(winit::dpi::PhysicalPosition::new(1, 2)),
+            WindowEvent::RedrawRequested,
+            WindowEvent::CloseRequested,
+        ] {
+            assert_eq!(popover_event_input(&other), None, "{other:?}");
+        }
+        // `ScaleFactorChanged` carries a writer winit makes; its mapping is the match arm
+        // above, checked by the state table (open × DisplayChanged → Close) in core.
+    }
+
+    /// Task 043 T30: the popover window's attributes.
+    #[test]
+    fn popover_window_attributes_match_the_task() {
+        let a = popover_window_attributes(
+            LogicalPosition::new(351.0, 28.0),
+            LogicalSize::new(320.0, 300.0),
+        );
+        assert_eq!(a.title, "OpenConnect UI");
+        assert!(!a.decorations);
+        assert!(!a.resizable);
+        assert_eq!(a.window_level, winit::window::WindowLevel::AlwaysOnTop);
+        assert_eq!(
+            a.position,
+            Some(winit::dpi::Position::Logical(LogicalPosition::new(
+                351.0, 28.0
+            )))
+        );
+        assert_eq!(
+            a.inner_size,
+            Some(winit::dpi::Size::Logical(LogicalSize::new(320.0, 300.0)))
+        );
+    }
+
+    /// Task 037 T-F1a: the reopen handler's body sends exactly one `Activate(Menu)`.
+    #[test]
+    fn reopen_forwards_activate_menu() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        reopen_forwarded(&Chan(Mutex::new(tx)));
+        assert_eq!(
+            rx.try_recv().unwrap(),
+            UiMsg::Activate(ocui_core::control::ActivateTarget::Menu)
+        );
+        assert!(rx.try_recv().is_err());
+    }
+}

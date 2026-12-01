@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- A Cisco AnyConnect profile shaped like a real one (task 033 T01). -->
+<AnyConnectProfile xmlns="http://schemas.xmlsoap.org/encoding/" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:schemaLocation="http://schemas.xmlsoap.org/encoding/ AnyConnectProfile.xsd">
+  <ClientInitialization>
+    <UseStartBeforeLogon UserControllable="true">false</UseStartBeforeLogon>
+    <AutoReconnect UserControllable="false">true</AutoReconnect>
+  </ClientInitialization>
+  <ServerList>
+    <HostEntry>
+      <HostName>Head Office</HostName>
+      <HostAddress>vpn1.example.com</HostAddress>
+      <UserGroup>Staff</UserGroup>
+    </HostEntry>
+    <HostEntry>
+      <HostName>Branch</HostName>
+      <HostAddress>vpn2.example.com:8443</HostAddress>
+      <PrimaryProtocol>IPsec</PrimaryProtocol>
+    </HostEntry>
+    <HostEntry>
+      <HostName>vpn3.example.com</HostName>
+    </HostEntry>
+  </ServerList>
+</AnyConnectProfile>
