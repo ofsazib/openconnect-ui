@@ -10,7 +10,7 @@ run: quick · risk: high · mode: build · plan review: passed (`034-log-rev-r1-
 | `make tools-up` | 0 | cc36da9 |
 | `make x CMD="cargo fmt --all --check && cargo clippy -p agent -p helper --all-targets --all-features --locked -- -D warnings && cargo nextest run -p agent -p helper --all-features --locked -E 'binary(bundle_check) \| binary(release_check) \| binary(install_script)' && node --test scripts/tests/release-*.test.mjs scripts/tests/app-make.test.mjs"` | 100 (84 / 87 pass; 3 nextest 120 s timeouts under host load 38, listed below) | df4e0b1 |
 | `make x CMD="cargo nextest run -p agent -p helper --all-features --locked -E 'test(=check_release_refuses_a_release_helper_without_a_matching_team_id) \| test(=check_release_item_15) \| test(=socket_dir_shapes_on_install_and_uninstall)'"` (the rerun once of the three) | 0 (3 / 3 pass) | df4e0b1 |
-| `node --test scripts/tests/release-*.test.mjs` (139 tests) and `node --test scripts/tests/app-make.test.mjs` (34) | 0 | df4e0b1 (the nextest run above stopped before the node step; run on their own) |
+| `make x CMD="node --test scripts/tests/release-{assets,bump,cask,install-test,publish,scan,tag,tap,workflow}.test.mjs scripts/tests/app-make.test.mjs"` (run on its own: the nextest run above stopped before its node step) | 0 (204 / 204 pass) | d07a73b (code identical to df4e0b1; only logs and docs changed) |
 | `make security-db` (fresh worktree, the one network step) | 0 | df4e0b1 |
 | `make security` | 0 (`security: all scanners passed`) | df4e0b1 |
 | `node scripts/claims-scan.mjs` | 0 | 9453004 |
