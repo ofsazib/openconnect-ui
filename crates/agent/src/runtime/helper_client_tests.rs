@@ -718,3 +718,197 @@ async fn interrupted_subscription_resubscribes_and_restores_state() {
     );
     run.stop().await;
 }
+
+/// Task 036.02: one scripted connection for [`command`]: its events, whether the handler's
+/// channel ends after them, whether every send is refused (a cancelled connection), and what
+/// was sent on it.
+struct EndingLink {
+    events: Vec<ocui_core::ipc::LinkEvent>,
+    end: bool,
+    refuse_send: bool,
+    sent: Arc<Mutex<Vec<Vec<u8>>>>,
+}
+
+struct MaybeOut {
+    sent: Arc<Mutex<Vec<Vec<u8>>>>,
+    refuse: bool,
+}
+
+impl ocui_core::ipc::FrameTransport for MaybeOut {
+    fn send(&self, frame: &[u8]) -> Result<(), ocui_core::ipc::LinkClosed> {
+        if self.refuse {
+            return Err(ocui_core::ipc::LinkClosed);
+        }
+        self.sent.lock().unwrap().push(frame.to_vec());
+        Ok(())
+    }
+    fn cancel(&self) {}
+}
+
+/// Hands out its one [`EndingLink`]; then `NotRunning`.
+struct EndingConnector(Mutex<Option<EndingLink>>);
+
+impl super::super::link::Connector for EndingConnector {
+    fn open(&self) -> Result<super::super::link::Link, ClientError> {
+        let Some(link) = self.0.lock().unwrap().take() else {
+            return Err(ClientError::NotRunning);
+        };
+        let (tx, rx) = mpsc::channel(16);
+        for e in link.events {
+            tx.try_send(e).unwrap();
+        }
+        if !link.end {
+            // The sender stays open: the link ends only on its scripted event.
+            std::mem::forget(tx);
+        }
+        let out = MaybeOut {
+            sent: link.sent,
+            refuse: link.refuse_send,
+        };
+        Ok(super::super::link::Link::new(Box::new(out), rx))
+    }
+
+    fn name(&self) -> String {
+        "ending".to_owned()
+    }
+}
+
+/// One row of [`command_link_end_table`].
+struct EndRow {
+    row: &'static str,
+    events: Vec<ocui_core::ipc::LinkEvent>,
+    /// The handler's channel ends after `events`.
+    end: bool,
+    /// Every send is refused.
+    refuse_send: bool,
+    want: ClientError,
+    /// `Status` reached the Helper.
+    status_sent: bool,
+}
+
+/// Runs `r`'s `command(Status)` and checks its result and what was sent.
+async fn check_end_row(r: EndRow) {
+    let sent: Arc<Mutex<Vec<Vec<u8>>>> = Arc::default();
+    let connector = EndingConnector(Mutex::new(Some(EndingLink {
+        events: r.events,
+        end: r.end,
+        refuse_send: r.refuse_send,
+        sent: Arc::clone(&sent),
+    })));
+    let helper = HelperEndpoint::new(Arc::new(connector));
+    let got = tokio::time::timeout(WAIT, command(&helper, &Request::Status {}))
+        .await
+        .unwrap();
+    assert_eq!(got, Err(r.want), "{}", r.row);
+    let requests: Vec<Request> = sent
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|f| decode_request(&f[4..]).unwrap())
+        .collect();
+    let mut expected = Vec::new();
+    if !r.refuse_send {
+        expected.push(Request::Hello {
+            protocol_version: ocui_core::ipc::PROTOCOL_VERSION,
+        });
+    }
+    if r.status_sent {
+        expected.push(Request::Status {});
+    }
+    assert_eq!(requests, expected, "{}", r.row);
+}
+
+/// Task 036.02 (AC2, §8): how a one-shot `command` (the `ocui` CLI's exchange) ends when the
+/// Helper's connection ends, per XPC event shape and moment: before the ack (the Helper exited
+/// between lookup and send), after the ack (it exited after the request was sent, before the
+/// reply), a refused send, and the "another error" shapes. `ocui` maps `NotRunning` and
+/// `Closed` to exit 4, the rest to exit 1 (`crates/cli/tests/run_table.rs`).
+#[tokio::test]
+async fn command_link_end_table() {
+    use ocui_core::ipc::LinkEvent::{Interrupted, Invalid, PeerRejected};
+    let ack = || {
+        frame_event(&Reply::Hello {
+            protocol_version: ocui_core::ipc::PROTOCOL_VERSION,
+        })
+    };
+    let malformed = ocui_core::ipc::LinkEvent::Frame(ocui_core::redact::Zeroizing::new(
+        b"\0\0\0\x09not json!".to_vec(),
+    ));
+    let row = |row, events, end, refuse_send, want, status_sent| EndRow {
+        row,
+        events,
+        end,
+        refuse_send,
+        want,
+        status_sent,
+    };
+    let rows = [
+        row(
+            "interrupted before the ack",
+            vec![Interrupted],
+            false,
+            false,
+            ClientError::Closed,
+            false,
+        ),
+        row(
+            "invalid before the ack",
+            vec![Invalid],
+            false,
+            false,
+            ClientError::NotRunning,
+            false,
+        ),
+        row(
+            "interrupted after the ack",
+            vec![ack(), Interrupted],
+            false,
+            false,
+            ClientError::Closed,
+            true,
+        ),
+        row(
+            "invalid after the ack",
+            vec![ack(), Invalid],
+            false,
+            false,
+            ClientError::Closed,
+            true,
+        ),
+        row(
+            "channel ends after the ack",
+            vec![ack()],
+            true,
+            false,
+            ClientError::Closed,
+            true,
+        ),
+        row(
+            "send refused, channel ended",
+            vec![],
+            true,
+            true,
+            ClientError::Closed,
+            false,
+        ),
+        row(
+            "peer rejected",
+            vec![PeerRejected],
+            false,
+            false,
+            ClientError::Refused(IpcError::PeerRejected),
+            false,
+        ),
+        row(
+            "malformed reply after the ack",
+            vec![ack(), malformed],
+            false,
+            false,
+            ClientError::BadReply,
+            true,
+        ),
+    ];
+    for r in rows {
+        check_end_row(r).await;
+    }
+}

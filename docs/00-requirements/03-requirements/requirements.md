@@ -164,7 +164,7 @@ item n of its _Features_ list.
 | FR-NET-003 | Kill switch: pf rules block non-Tunnel traffic while "connected" is the desired state                                                         | §F16 | p03-hardening-release | 032         | Implemented |
 | FR-IMP-001 | Import Profiles from AnyConnect XML and from openconnect command lines                                                                        | §F17 | p03-hardening-release | 033         | Implemented |
 | FR-UPD-001 | Ad-hoc signed app per architecture published by CI to a GitHub release and the Homebrew tap (cask); updates via `brew upgrade` (amendment A2) | §F18 | p03-hardening-release | 034         | Planned     |
-| FR-CLI-001 | CLI companion (`ocui connect work`) talking to the same Helper                                                                                | §F19 | p03-hardening-release | 036, 036.01 | Implemented |
+| FR-CLI-001 | CLI companion (`ocui connect work`) talking to the same Helper                                                                                | §F19 | p03-hardening-release | 036, 036.01, 036.02 | Implemented |
 
 ## Spec gaps and conflicts found while building this register
 
