@@ -30,17 +30,28 @@
 //!    hand-written impl of either trait anywhere does not compile), an attribute outside
 //!    [`ITEM_ATTRS`] / [`VARIANT_ATTRS`] / [`FIELD_ATTRS`], a serde attribute outside the closed
 //!    allow-list ([`ENUM_SERDE`], [`STRUCT_SERDE`]; none on a variant or field), and an enum
-//!    whose declared variants differ from serde's list. [`file_problems`] refuses, in
-//!    `control/mod.rs` and its inline modules, a serde-deriving item that is neither a [`TYPES`]
-//!    row nor a [`STRING_NEWTYPES`] entry (whose only serde attributes are `try_from = "String"`
-//!    and `into = "String"`), and any hand-written `Serialize` or `Deserialize` impl.
+//!    whose declared variants differ from serde's list. [`file_problems`] looks at the top-level
+//!    items of `control/mod.rs` and of its inline modules only, and matches names by their last
+//!    path segment without resolving them. It refuses a struct, enum or union whose `derive`
+//!    names `Serialize` or `Deserialize` and that is neither a [`TYPES`] row nor a
+//!    [`STRING_NEWTYPES`] entry (whose only serde attributes are `try_from = "String"` and
+//!    `into = "String"`), and an `impl` of a trait whose last path segment is `Serialize` or
+//!    `Deserialize`. Every other item kind passes it unread, so these shapes pass (T-SC7c, a
+//!    limit test): an impl of a `use … as` alias of a serde trait, an impl inside a `const _`
+//!    block or a `fn` body, a serde type defined by `macro_rules!`, and derives written by an
+//!    alias (`#[derive(Ser, De)]`).
 //! 4. The JSON of every sample has only keys in [`ALLOWED_KEYS`].
 //!
 //! Threat line: a new variant, field or nested type of a control message that carries a secret.
 //! Not covered (Known limit 14): values. A string or number a message holds (a `ControlName`,
 //! `ReasonText` or `HostText`, a `ProfileId`, an `IpAddr`, a version) is data, not a key, and is
 //! not checked; a type outside `control/mod.rs` that serializes as one without a named serde call
-//! (`ProfileId`, `IpAddr` today) is not parsed. The row paths come from
+//! (`ProfileId`, `IpAddr` today) is not parsed; the step-3 shapes that pass [`file_problems`]
+//! are not seen by it. A hidden impl the samples reach that writes a key does it through a
+//! named serde call or `serialize_map`, which step 1 records by path, so step 2 refuses it
+//! (`unlisted type`); what escapes is a value written as a string by a type in `control/mod.rs`.
+//! The boundary at run time is strict parsing on both sides (serde with `deny_unknown_fields`,
+//! unknown fields and messages refused, frames of at most 64 KiB). The row paths come from
 //! `std::any::type_name`, whose format Rust does not promise to keep: a format that no longer
 //! names the module path leaves the rows unresolved in [`sources`], so the check fails.
 
@@ -1000,9 +1011,12 @@ fn source_problems(table: &[Row], sources: &[(String, &'static str)]) -> Vec<Str
     out
 }
 
-/// The closed-world check of one parsed module file and its inline modules: every item that
-/// derives `Serialize` or `Deserialize` is a row of `table` or one of `newtypes` (checked as a
-/// string newtype), and no `Serialize` / `Deserialize` impl is written by hand.
+/// The source check of one parsed module file and its inline modules, over their top-level
+/// items only, names matched by last path segment: a struct, enum or union whose `derive` names
+/// `Serialize` or `Deserialize` must be a row of `table` or one of `newtypes` (checked as a
+/// string newtype), and an `impl` of a trait whose last segment is `Serialize` or `Deserialize`
+/// is refused. Every other item kind is skipped unread (Known limit 14; T-SC7c lists shapes that
+/// pass).
 fn file_problems(
     module: &str,
     items: &[syn::Item],
@@ -1235,9 +1249,10 @@ fn samples_cover_every_variant_serde_lists() {
     );
 }
 
-/// T-SC7 (review r2 F1): in `control/mod.rs` every serde-deriving item is a [`TYPES`] row or a
-/// [`STRING_NEWTYPES`] entry with only `try_from = "String"` / `into = "String"`, and no serde impl
-/// is written by hand.
+/// T-SC7 (review r2 F1): [`file_problems`] finds nothing in `control/mod.rs`: every top-level
+/// struct or enum there whose `derive` names a serde trait is a [`TYPES`] row or a
+/// [`STRING_NEWTYPES`] entry with only `try_from = "String"` / `into = "String"`, and no
+/// top-level `impl` names a trait `Serialize` or `Deserialize`.
 #[test]
 fn control_module_derives_serde_only_on_listed_types() {
     let (module, text) = sources().remove(0);
@@ -1248,8 +1263,9 @@ fn control_module_derives_serde_only_on_listed_types() {
     );
 }
 
-/// T-SC7b: [`file_problems`] refuses an unlisted serde type, a bad string newtype and a
-/// hand-written impl, at the top level and in an inline module (constructs made in the test).
+/// T-SC7b: [`file_problems`] refuses an unlisted serde type, a bad string newtype and an impl
+/// of a trait named `Serialize` / `Deserialize`, at the top level and in an inline module
+/// (constructs made in the test).
 #[test]
 fn file_check_refuses_unlisted_serde_items() {
     let file = syn::parse_file(
@@ -1282,6 +1298,45 @@ fn file_check_refuses_unlisted_serde_items() {
             "m::inner::Nested: derives serde but is neither a table row nor a string newtype",
         ]
     );
+}
+
+/// T-SC7c (review r3 F1, Known limit 14; a limit test, not a guard): the shapes [`file_problems`]
+/// does not see pass it today. It does not resolve `use … as` aliases, walk `const` / `fn`
+/// bodies or expand `macro_rules!`, so each source below returns no problem. A change that
+/// makes the check see one of them turns this test red: move that row to T-SC7b then.
+#[test]
+fn file_check_limit_shapes_pass() {
+    for (shape, src) in [
+        (
+            "A1 impl of a `use … as` alias",
+            "use serde::Serialize as Ser; struct S(String); impl Ser for S {}",
+        ),
+        (
+            "A2 impl in a `const _` block",
+            "struct S(String); const _: () = { impl serde::Serialize for S {} };",
+        ),
+        (
+            "A3 impl in a `fn` body",
+            "struct S(String); fn f() { impl serde::Serialize for S {} }",
+        ),
+        (
+            "A5 serde type made by `macro_rules!`",
+            "macro_rules! m { () => { #[derive(Serialize, Deserialize)] \
+             pub enum Leak { A { cookie: String } } } } m!();",
+        ),
+        (
+            "A6 derives by alias",
+            "use serde::{Serialize as Ser, Deserialize as De}; #[derive(Ser, De)] \
+             #[serde(into = \"String\")] struct Hidden(String);",
+        ),
+    ] {
+        let file = syn::parse_file(src).unwrap();
+        assert_eq!(
+            file_problems("m", &file.items, &[], &["Name"]),
+            Vec::<String>::new(),
+            "{shape}"
+        );
+    }
 }
 
 /// T-SC4: serde's own variant lists, read through `unknown_variant`, for the internally tagged
