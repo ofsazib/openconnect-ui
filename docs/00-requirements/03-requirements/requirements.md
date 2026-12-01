@@ -151,7 +151,7 @@ item n of its _Features_ list.
 | FR-AUTH-002 | SAML/SSO login through `--external-browser` for gateways that need web login                  | §F10 | p02-auth-automation | 020      | Implemented |
 | FR-AUTO-001 | Launch at login (`SMAppService.mainApp`)                                                      | §F11 | p02-auth-automation | 021      | Implemented |
 | FR-AUTO-002 | Connect on launch, per Profile                                                                | §F11 | p02-auth-automation | 022      | Implemented |
-| FR-AUTO-003 | Trusted networks: no auto-connect (or disconnect) on listed SSIDs                             | §F12 | p02-auth-automation | 023      | Implemented |
+| FR-AUTO-003 | Trusted networks: no auto-connect (or disconnect) on listed SSIDs                             | §F12 | p02-auth-automation | 023, 023.01 | Implemented |
 | FR-AUTO-004 | Global hotkey toggles the default Profile                                                     | §F15 | p02-auth-automation | 022, 024 | Implemented |
 | FR-NET-001  | Per-Profile vpnc-script path (e.g. `vpn-slice`) and extra routes                              | §F13 | p02-auth-automation | 025      | Implemented |
 | FR-NET-002  | Per-Profile DNS override                                                                      | §F13 | p02-auth-automation | 026      | Implemented |
