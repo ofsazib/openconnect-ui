@@ -6,9 +6,10 @@ use std::path::{Path, PathBuf};
 use objc2::MainThreadMarker;
 use objc2_app_kit::{
     NSAlert, NSAlertFirstButtonReturn, NSAlertSecondButtonReturn, NSAlertStyle, NSApplication,
-    NSModalResponseOK, NSOpenPanel, NSWorkspace,
+    NSModalResponseOK, NSOpenPanel, NSScreen, NSWorkspace,
 };
-use objc2_foundation::{NSArray, NSString, NSURL};
+use objc2_foundation::{NSArray, NSRect, NSString, NSURL};
+use ocui_core::popover::Rect;
 use ocui_core::trust_model::MismatchChoice;
 use ocui_core::ui_model::QuitChoice;
 use winit::error::EventLoopError;
@@ -35,6 +36,37 @@ pub fn activate_app() {
         #[allow(deprecated)]
         NSApplication::sharedApplication(mtm).activateIgnoringOtherApps(true);
     }
+}
+
+/// The primary screen's (`NSScreen::screens` index 0, the one with the menu bar) `frame` and
+/// `visibleFrame`, in points; `None` off the main thread or with no screen.
+fn primary_screen_frames() -> Option<(NSRect, NSRect)> {
+    let mtm = MainThreadMarker::new()?;
+    let screen = NSScreen::screens(mtm).firstObject()?;
+    Some((screen.frame(), screen.visibleFrame()))
+}
+
+/// The primary screen's menu bar bottom, in points from the screen's top: `frame` top less
+/// `visibleFrame` top (task 043.01); `None` off the main thread or with no screen.
+#[must_use]
+pub fn menu_bar_bottom() -> Option<f64> {
+    let (frame, visible) = primary_screen_frames()?;
+    Some((frame.origin.y + frame.size.height) - (visible.origin.y + visible.size.height))
+}
+
+/// The primary screen's visible area (`visibleFrame`: the screen less the menu bar and the
+/// Dock) as a rect in points with a top-left origin, the frame winit uses (task 043.01, the
+/// popover self-test's check); `None` off the main thread or with no screen.
+#[must_use]
+pub fn primary_visible_area() -> Option<Rect> {
+    let (frame, visible) = primary_screen_frames()?;
+    let top = frame.origin.y + frame.size.height;
+    Some(Rect {
+        x: visible.origin.x,
+        y: top - (visible.origin.y + visible.size.height),
+        w: visible.size.width,
+        h: visible.size.height,
+    })
 }
 
 /// The `AppKit` side of the menu: the Quit question (`NSAlert`) and opening a folder in Finder

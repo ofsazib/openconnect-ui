@@ -6,3 +6,10 @@ slow-timeout = { period = "30s", terminate-after = 4 }
 # Written under the target dir's nextest/default/; scripts/app-test.sh copies it to
 # .test-evidence-raw.xml for scripts/write-test-evidence.mjs.
 path = "junit.xml"
+
+# Task 043.01: the real menu-bar loop tests time the launch (AC 1: under 1 s) and keep the
+# popover open through focus; other tests' processes and windows running beside them slow the
+# launch and take focus, so each runs alone (it takes every test thread).
+[[profile.default.overrides]]
+filter = "binary(tray_quit)"
+threads-required = "num-test-threads"

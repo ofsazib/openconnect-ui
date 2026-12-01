@@ -63,7 +63,7 @@ pub use login_item::MacLoginItem;
 #[cfg(target_os = "macos")]
 pub use macos::{
     HomeError, MacLocalZone, activate_app, app_support_dir, debug_assert_off_main, event_loop,
-    home_var, main_desktop,
+    home_var, main_desktop, menu_bar_bottom, primary_visible_area,
 };
 #[cfg(target_os = "macos")]
 pub use network::MacNetworkMonitor;

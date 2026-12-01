@@ -1,6 +1,7 @@
 //! The menu-bar item. Runs on the main thread: the event loop starts first; the tray item is
-//! created the first time the controller says it is due (the Helper's first answer, or 5 s after
-//! start), then re-rendered from the controller's view after every message: an icon change
+//! created the first time the controller says it is due (the Helper's first answer, or
+//! `TRAY_DEADLINE`, 800 ms, after start; logged `tray_created`; a failed build is logged
+//! `tray_failed` and ends the app with exit status 1), then re-rendered from the controller's view after every message: an icon change
 //! replaces the icon; the tray item has no menu. A left or right mouse-down on it, an `Activate`
 //! (task 037) and the popover's own events drive `ocui_core::popover`'s state table; the popover
 //! window (task 043, ADR 0017) is made on open, redrawn when its `PopoverModel` changes and
@@ -38,8 +39,8 @@ use std::time::Instant;
 use crate::runtime::link::HelperEndpoint;
 use anyhow::{Context, Result};
 use ocui_core::popover::{
-    DISPLAY_POLL, Monitor, PopoverInput, PopoverModel, PopoverOutput, PopoverState, Rect, WIDTH,
-    place,
+    DISPLAY_POLL, MENU_BAR_H, Monitor, Placement, PopoverInput, PopoverModel, PopoverOutput,
+    PopoverState, Rect, WIDTH, below_menu_bar, place,
 };
 use ocui_core::profile::Profile;
 use ocui_core::ui_model::{MenuId, View};
@@ -88,6 +89,10 @@ impl From<accesskit_winit::Event> for UserEvent {
 }
 
 /// What [`run`] needs.
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "each bool mirrors one independent command-line flag"
+)]
 pub struct TrayOptions {
     /// The Helper endpoint.
     pub helper: HelperEndpoint,
@@ -108,11 +113,81 @@ pub struct TrayOptions {
     pub marker_dir: Option<PathBuf>,
     /// Test-only: quit through the menu-event path once the item exists.
     pub self_test_quit: bool,
+    /// Test-only (`--self-test-popover`, task 043.01): once the item exists, open the popover by
+    /// `Activate`, report after [`POPOVER_HOLD`] whether it is still open, then quit.
+    pub self_test_popover: bool,
+    /// Test-only (`--test-tray-fail`, `test-connector` builds; task 043.01): the item's build
+    /// returns an error.
+    pub test_tray_fail: bool,
     /// `make perf` (`--perf-quit-after-secs`): quit through the menu-event path this long after
     /// start.
     pub quit_after: Option<std::time::Duration>,
     /// `--settings` (task 037): brought forward at start through `UiMsg::Activate`.
     pub start_activation: Option<ocui_core::control::ActivateTarget>,
+}
+
+/// How long after the item exists `--self-test-popover` checks the popover (two
+/// `DISPLAY_POLL`s, past the events winit sends when it makes the window).
+pub const POPOVER_HOLD: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// What [`ensure_item`] did (closed list).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Made {
+    /// The item isn't due yet; nothing was built.
+    NotDue,
+    /// The item was built now.
+    New,
+    /// The item already existed; nothing was built.
+    Existing,
+}
+
+/// Makes the menu-bar item once it is due (task 043.01): not due → `NotDue`, `slot` untouched;
+/// due and empty → `build()`, whose item fills `slot` (`New`) or whose error is returned with
+/// `slot` left empty; due and full → `Existing`, `build` not called.
+///
+/// # Errors
+/// `build`'s error.
+pub fn ensure_item<T>(
+    slot: &mut Option<T>,
+    due: bool,
+    build: impl FnOnce() -> Result<T>,
+) -> Result<Made> {
+    if !due {
+        return Ok(Made::NotDue);
+    }
+    if slot.is_some() {
+        return Ok(Made::Existing);
+    }
+    *slot = Some(build()?);
+    Ok(Made::New)
+}
+
+/// Logs a failed menu-bar item build or update as `tray_failed` with its error chain and
+/// returns the app's exit status for it, 1 (task 043.01: never a window-less app).
+pub fn tray_failed(e: &anyhow::Error) -> u8 {
+    tracing::error!(event = "tray_failed", error = %format!("{e:#}"));
+    1
+}
+
+/// Whether the controller's menu wish is taken now (task 037, 043.01): only once the item
+/// exists; before that `take` isn't called, so the wish stays with the controller.
+pub fn wish_to_apply(item_exists: bool, take: impl FnOnce() -> bool) -> bool {
+    item_exists && take()
+}
+
+/// The `visible-area` word of `--self-test-popover` (closed list): `yes` when the window's rect
+/// lies inside the primary screen's visible area (both in points), `no` when it doesn't,
+/// `unknown` when either is missing.
+#[must_use]
+pub fn visible_area_word(window: Option<Rect>, area: Option<Rect>) -> &'static str {
+    match (window, area) {
+        (Some(w), Some(a)) => {
+            let inside =
+                w.x >= a.x && w.y >= a.y && w.x + w.w <= a.x + a.w && w.y + w.h <= a.y + a.h;
+            if inside { "yes" } else { "no" }
+        }
+        _ => "unknown",
+    }
 }
 
 /// `true` when the `--perf-quit-after-secs` deadline is set and `now` has reached it.
@@ -179,15 +254,38 @@ pub fn display_input(shown: &[Monitor], current: &[Monitor]) -> Option<PopoverIn
     (sorted(shown) != sorted(current)).then_some(PopoverInput::DisplayChanged)
 }
 
-/// The popover input of one of its window's events: `Focused(false)` → `FocusLost`,
-/// `ScaleFactorChanged` → `DisplayChanged`; every other event → `None` (it goes to egui).
+/// The popover input of one of its window's events, given whether the window has had focus:
+/// `Focused(false)` after it had focus → `FocusLost`; every other event → `None` (it goes to
+/// egui). Two of those are events winit sends while it makes the window (task 043.01): a
+/// `Focused(false)` before any `Focused(true)`, and `ScaleFactorChanged` (mapping it closed
+/// every popover on a Retina display; a rescaled monitor is caught by the `DISPLAY_POLL` compare,
+/// [`display_input`]).
 #[must_use]
-pub const fn popover_event_input(event: &WindowEvent) -> Option<PopoverInput> {
+pub const fn popover_event_input(event: &WindowEvent, had_focus: bool) -> Option<PopoverInput> {
     match event {
-        WindowEvent::Focused(false) => Some(PopoverInput::FocusLost),
-        WindowEvent::ScaleFactorChanged { .. } => Some(PopoverInput::DisplayChanged),
+        WindowEvent::Focused(false) if had_focus => Some(PopoverInput::FocusLost),
         _ => None,
     }
+}
+
+/// `p` kept below the primary screen's menu bar ([`below_menu_bar`], task 043.01): the primary
+/// monitor's logical rect from winit, the bar's bottom from `AppKit` (else `MENU_BAR_H`).
+fn keep_below_bar(event_loop: &ActiveEventLoop, p: Placement) -> Placement {
+    let Some(m) = event_loop.primary_monitor() else {
+        return p;
+    };
+    let (pos, size, scale) = (m.position(), m.size(), m.scale_factor());
+    let area = Rect {
+        x: f64::from(pos.x) / scale,
+        y: f64::from(pos.y) / scale,
+        w: f64::from(size.width) / scale,
+        h: f64::from(size.height) / scale,
+    };
+    below_menu_bar(
+        p,
+        area,
+        crate::platform::menu_bar_bottom().unwrap_or(MENU_BAR_H),
+    )
 }
 
 /// The monitors as the popover's placement takes them.
@@ -238,13 +336,14 @@ struct Shown {
     view: View,
 }
 
-/// The open popover window, the model it last drew, the monitors it was placed on and its
-/// height (task 043).
+/// The open popover window, the model it last drew, the monitors it was placed on, its height
+/// (task 043) and whether it has had focus (task 043.01).
 struct PopoverWin {
     window: EguiWindow,
     shown: Option<PopoverModel>,
     monitors: Vec<Monitor>,
     height: f64,
+    had_focus: bool,
 }
 
 struct TrayApp {
@@ -253,6 +352,9 @@ struct TrayApp {
     shown: Option<Shown>,
     proxy: EventLoopProxy<UserEvent>,
     self_test_quit: bool,
+    self_test_popover: bool,
+    popover_check_at: Option<Instant>,
+    test_tray_fail: bool,
     quit_at: Option<Instant>,
     exit_code: u8,
     settings_window: Option<EguiWindow>,
@@ -372,8 +474,8 @@ impl TrayApp {
             Control::Continue => {
                 self.apply_window_wish(event_loop, redraw);
                 if let Err(e) = self.render(now) {
-                    tracing::error!(event = "tray_failed", error = %e);
-                    self.finish(event_loop, 1);
+                    let code = tray_failed(&e);
+                    self.finish(event_loop, code);
                     return;
                 }
                 self.apply_menu_wish(event_loop);
@@ -623,10 +725,13 @@ impl TrayApp {
     /// before the item exists stays with the controller until then. The icon's rect comes from
     /// the tray item, else the last click's.
     fn apply_menu_wish(&mut self, event_loop: &ActiveEventLoop) {
-        let (Some(tray), Some(controller)) = (&self.tray, self.controller.as_mut()) else {
+        let Some(controller) = self.controller.as_mut() else {
             return;
         };
-        let taken = controller.take_menu_wish();
+        let taken = wish_to_apply(self.tray.is_some(), || controller.take_menu_wish());
+        let Some(tray) = &self.tray else {
+            return;
+        };
         let rect = tray.rect().map(|r| Rect {
             x: r.position.x,
             y: r.position.y,
@@ -662,11 +767,14 @@ impl TrayApp {
                 };
                 let model = PopoverModel::of(&controller.view(Instant::now()));
                 let monitors = monitors_of(event_loop.available_monitors());
-                let p = place(
-                    self.last_icon_rect,
-                    f64::from(WIDTH),
-                    f64::from(model.height()),
-                    &monitors,
+                let p = keep_below_bar(
+                    event_loop,
+                    place(
+                        self.last_icon_rect,
+                        f64::from(WIDTH),
+                        f64::from(model.height()),
+                        &monitors,
+                    ),
                 );
                 let attrs = popover_window_attributes(
                     LogicalPosition::new(p.x, p.y),
@@ -681,6 +789,7 @@ impl TrayApp {
                             shown: None,
                             monitors,
                             height: p.h,
+                            had_focus: false,
                         });
                     }
                     Err(e) => {
@@ -706,11 +815,14 @@ impl TrayApp {
         }
         if (shown.height() - model.height()).abs() > f32::EPSILON {
             let monitors = monitors_of(event_loop.available_monitors());
-            let p = place(
-                self.last_icon_rect,
-                f64::from(WIDTH),
-                f64::from(model.height()),
-                &monitors,
+            let p = keep_below_bar(
+                event_loop,
+                place(
+                    self.last_icon_rect,
+                    f64::from(WIDTH),
+                    f64::from(model.height()),
+                    &monitors,
+                ),
             );
             win.window
                 .set_outer_position(LogicalPosition::new(p.x, p.y));
@@ -756,37 +868,86 @@ impl TrayApp {
         let Some(controller) = &self.controller else {
             return Ok(());
         };
-        if !controller.tray_due(now) {
-            return Ok(());
-        }
         let view = controller.view(now);
-        let Some(tray) = &self.tray else {
-            let tray = TrayIconBuilder::new()
+        let fail = self.test_tray_fail;
+        let made = ensure_item(&mut self.tray, controller.tray_due(now), || {
+            if fail {
+                anyhow::bail!("cannot create the menu-bar item: test failure");
+            }
+            TrayIconBuilder::new()
                 .with_icon_templated(icon_of(&view)?)
                 .with_tooltip("OpenConnect UI")
                 .build()
-                .context("cannot create the menu-bar item")?;
-            self.tray = Some(tray);
-            self.shown = Some(Shown { view });
-            if self.self_test_quit {
-                let mut out = std::io::stdout().lock();
-                let _ = writeln!(out, "tray-ready").and_then(|()| out.flush());
-                // Through the same path a click on "Quit" takes.
-                let _ = self
-                    .proxy
-                    .send_event(UserEvent::Menu(MenuId::Quit.to_string()));
+                .context("cannot create the menu-bar item")
+        })?;
+        match made {
+            Made::NotDue => Ok(()),
+            Made::New => {
+                tracing::info!(event = "tray_created");
+                self.shown = Some(Shown { view });
+                self.on_item_made(now);
+                Ok(())
             }
-            return Ok(());
-        };
-        let Some(shown) = &mut self.shown else {
-            return Ok(());
-        };
-        if (shown.view.icon, shown.view.frame) != (view.icon, view.frame) {
-            tray.set_icon_templated(Some(icon_of(&view)?))
-                .context("cannot set the tray icon")?;
+            Made::Existing => {
+                let (Some(tray), Some(shown)) = (&self.tray, &mut self.shown) else {
+                    return Ok(());
+                };
+                if (shown.view.icon, shown.view.frame) != (view.icon, view.frame) {
+                    tray.set_icon_templated(Some(icon_of(&view)?))
+                        .context("cannot set the tray icon")?;
+                }
+                shown.view = view;
+                Ok(())
+            }
         }
-        shown.view = view;
-        Ok(())
+    }
+
+    /// The self-tests' step once the item exists: print `tray-ready`; `--self-test-popover`
+    /// sends two `Activate { Menu }` (a second launch's message) and checks the popover
+    /// [`POPOVER_HOLD`] later; `--self-test-quit` quits now, through the same path a click on
+    /// "Quit" takes.
+    fn on_item_made(&mut self, now: Instant) {
+        if !self.self_test_quit && !self.self_test_popover {
+            return;
+        }
+        let mut out = std::io::stdout().lock();
+        let _ = writeln!(out, "tray-ready").and_then(|()| out.flush());
+        if self.self_test_popover {
+            for _ in 0..2 {
+                let _ = self.proxy.send_event(UserEvent::Ui(UiMsg::Activate(
+                    ocui_core::control::ActivateTarget::Menu,
+                )));
+            }
+            self.popover_check_at = Some(now + POPOVER_HOLD);
+        } else {
+            let _ = self
+                .proxy
+                .send_event(UserEvent::Menu(MenuId::Quit.to_string()));
+        }
+    }
+
+    /// `--self-test-popover`'s report at its deadline: one line, `popover-closed` or
+    /// `popover-open visible-area=<word>` ([`visible_area_word`]), then Quit.
+    fn popover_check(&mut self, now: Instant) {
+        if self.popover_check_at.is_none_or(|at| now < at) {
+            return;
+        }
+        self.popover_check_at = None;
+        let line = match &self.popover_window {
+            None => "popover-closed".to_string(),
+            Some(win) => format!(
+                "popover-open visible-area={}",
+                visible_area_word(
+                    win.window.outer_frame(),
+                    crate::platform::primary_visible_area()
+                )
+            ),
+        };
+        let mut out = std::io::stdout().lock();
+        let _ = writeln!(out, "{line}").and_then(|()| out.flush());
+        let _ = self
+            .proxy
+            .send_event(UserEvent::Menu(MenuId::Quit.to_string()));
     }
 }
 
@@ -827,7 +988,11 @@ impl ApplicationHandler<UserEvent> for TrayApp {
                 WindowEvent::RedrawRequested => self.draw_popover(event_loop),
                 other => {
                     let msg = settings_event_msg(&other);
-                    match popover_event_input(&other) {
+                    let had_focus = self.popover_window.as_mut().is_some_and(|w| {
+                        w.had_focus |= other == WindowEvent::Focused(true);
+                        w.had_focus
+                    });
+                    match popover_event_input(&other, had_focus) {
                         Some(input) => self.popover_input(event_loop, input),
                         None => {
                             if let Some(win) = &mut self.popover_window {
@@ -962,6 +1127,7 @@ impl ApplicationHandler<UserEvent> for TrayApp {
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         self.dispatch(event_loop, UiMsg::Tick);
         let now = Instant::now();
+        self.popover_check(now);
         if quit_due(self.quit_at, now) {
             self.quit_at = None;
             // Through the same path a click on "Quit" takes.
@@ -1008,6 +1174,7 @@ impl ApplicationHandler<UserEvent> for TrayApp {
                 popover_at,
                 display_at,
                 self.quit_at,
+                self.popover_check_at,
             ]
             .into_iter()
             .flatten()
@@ -1029,7 +1196,8 @@ pub fn agent_version() -> Result<ocui_core::ipc::Version> {
 
 /// Runs the menu-bar app on the current (main) thread until Quit; returns the exit status.
 /// With `self_test_quit` it prints `tray-ready` once the item exists, then quits through the
-/// menu-event path.
+/// menu-event path; with `self_test_popover` it prints `tray-ready`, opens the popover and
+/// reports it [`POPOVER_HOLD`] later, then quits the same way.
 ///
 /// # Errors
 /// When it is not on the main thread, or the event loop, runtime or keeper can't start.
@@ -1104,6 +1272,9 @@ pub fn run(opts: TrayOptions) -> Result<u8> {
         shown: None,
         proxy,
         self_test_quit: opts.self_test_quit,
+        self_test_popover: opts.self_test_popover,
+        popover_check_at: None,
+        test_tray_fail: opts.test_tray_fail,
         quit_at: opts.quit_after.map(|d| Instant::now() + d),
         exit_code: 0,
         settings_window: None,
@@ -1399,24 +1570,128 @@ mod tests {
         }
     }
 
-    /// Task 043 T26 (window events): focus loss and a scale change map to their inputs; other
-    /// events go to egui.
+    /// Task 043 T26, 043.01 D1/D7 (window events): `Focused(false)` is `FocusLost` only once
+    /// the window has had focus; every other listed event, with or without focus, goes to egui.
     #[test]
     fn window_events_map_to_popover_inputs() {
         assert_eq!(
-            popover_event_input(&WindowEvent::Focused(false)),
+            popover_event_input(&WindowEvent::Focused(false), true),
             Some(PopoverInput::FocusLost)
         );
-        for other in [
-            WindowEvent::Focused(true),
-            WindowEvent::Moved(winit::dpi::PhysicalPosition::new(1, 2)),
-            WindowEvent::RedrawRequested,
-            WindowEvent::CloseRequested,
-        ] {
-            assert_eq!(popover_event_input(&other), None, "{other:?}");
+        // The creation-time `Focused(false)` (before any `Focused(true)`) is not a focus loss.
+        assert_eq!(
+            popover_event_input(&WindowEvent::Focused(false), false),
+            None
+        );
+        for had_focus in [false, true] {
+            for other in [
+                WindowEvent::Focused(true),
+                WindowEvent::Moved(winit::dpi::PhysicalPosition::new(1, 2)),
+                WindowEvent::Resized(winit::dpi::PhysicalSize::new(640, 472)),
+                WindowEvent::RedrawRequested,
+                WindowEvent::CloseRequested,
+                WindowEvent::ThemeChanged(winit::window::Theme::Dark),
+                WindowEvent::Occluded(true),
+            ] {
+                assert_eq!(popover_event_input(&other, had_focus), None, "{other:?}");
+            }
         }
-        // `ScaleFactorChanged` carries a writer winit makes; its mapping is the match arm
-        // above, checked by the state table (open × DisplayChanged → Close) in core.
+        // `ScaleFactorChanged` can't be built outside winit (its `InnerSizeWriter` is
+        // crate-private); the match has no arm for it, and `tray_quit.rs`'s
+        // `agent_popover_stays_open_after_activate` shows the popover survives it.
+    }
+
+    /// Task 043.01 D4 (AC 4): the item is built once, only when due; a failed build leaves the
+    /// slot empty and returns the error.
+    #[test]
+    fn ensure_item_builds_once_when_due() {
+        use std::cell::Cell;
+        let calls = Cell::new(0);
+        let ok = || {
+            calls.set(calls.get() + 1);
+            Ok(7_u8)
+        };
+        let mut slot = None;
+        assert_eq!(ensure_item(&mut slot, false, ok).unwrap(), Made::NotDue);
+        assert_eq!((slot, calls.get()), (None, 0));
+        assert_eq!(ensure_item(&mut slot, true, ok).unwrap(), Made::New);
+        assert_eq!((slot, calls.get()), (Some(7), 1));
+        assert_eq!(ensure_item(&mut slot, true, ok).unwrap(), Made::Existing);
+        assert_eq!(ensure_item(&mut slot, false, ok).unwrap(), Made::NotDue);
+        assert_eq!((slot, calls.get()), (Some(7), 1));
+        let mut empty: Option<u8> = None;
+        let err = ensure_item(&mut empty, true, || anyhow::bail!("no item")).unwrap_err();
+        assert_eq!(err.to_string(), "no item");
+        assert_eq!(empty, None);
+    }
+
+    /// Task 043.01 AC 4: `tray_failed` logs the error chain as `tray_failed` and gives exit 1.
+    #[test]
+    fn tray_failed_logs_and_exits_1() {
+        let logs = ocui_test_support::capture_logs();
+        let e = anyhow::anyhow!("boom").context("cannot create the menu-bar item");
+        assert_eq!(tray_failed(&e), 1);
+        let text = logs.text();
+        assert!(text.contains("event=\"tray_failed\""), "{text}");
+        assert!(
+            text.contains("cannot create the menu-bar item: boom"),
+            "{text}"
+        );
+    }
+
+    /// Task 043.01 §13 L2, §8: a menu wish waits (isn't taken) until the item exists.
+    #[test]
+    fn wish_waits_for_the_item() {
+        let taken = std::cell::Cell::new(false);
+        assert!(!wish_to_apply(false, || {
+            taken.set(true);
+            true
+        }));
+        assert!(!taken.get(), "the wish stays with the controller");
+        assert!(wish_to_apply(true, || true));
+        assert!(!wish_to_apply(true, || false));
+    }
+
+    /// Task 043.01 D6 (F4): the self-test's `visible-area` word, every edge on both sides.
+    #[test]
+    fn visible_area_word_closed_list() {
+        let area = Rect {
+            x: 0.0,
+            y: 37.0,
+            w: 1512.0,
+            h: 945.0,
+        };
+        let win = |x: f64, y: f64| Rect {
+            x,
+            y,
+            w: 320.0,
+            h: 242.0,
+        };
+        assert_eq!(
+            visible_area_word(Some(win(1184.0, 41.0)), Some(area)),
+            "yes"
+        );
+        assert_eq!(
+            visible_area_word(Some(win(0.0, 37.0)), Some(area)),
+            "yes",
+            "top-left edge"
+        );
+        assert_eq!(
+            visible_area_word(Some(win(1192.0, 740.0)), Some(area)),
+            "yes",
+            "bottom-right edge"
+        );
+        for (what, w) in [
+            ("under the bar", win(1184.0, 26.0)),
+            ("left", win(-0.5, 41.0)),
+            ("right", win(1192.5, 41.0)),
+            ("below", win(1184.0, 740.5)),
+        ] {
+            assert_eq!(visible_area_word(Some(w), Some(area)), "no", "{what}");
+        }
+        assert_eq!(visible_area_word(None, Some(area)), "unknown");
+        assert_eq!(visible_area_word(Some(win(1184.0, 41.0)), None), "unknown");
+        assert_eq!(visible_area_word(None, None), "unknown");
     }
 
     /// Task 043 T30: the popover window's attributes.

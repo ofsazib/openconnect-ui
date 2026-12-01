@@ -815,6 +815,40 @@ fn activate_menu_sets_the_menu_wish() {
     assert!(!h.ctl().take_menu_wish(), "taken once");
 }
 
+/// Task 043.01 §13 L5: two `Activate { Menu }` before the item exists keep one wish, taken once;
+/// fed to the popover's state table the first opens it and a second (as if taken again) only
+/// focuses it, so there is one popover. Sequential on purpose: the winit main loop handles
+/// `Activate` and makes the item on one thread, one event at a time.
+#[test]
+fn two_activates_before_the_item_open_once() {
+    use agent::ui::tray::popover_on_wish;
+    use ocui_core::popover::{PopoverOutput, PopoverState};
+    let fake = FakeHelper::start(Some(TunnelState::Idle {}));
+    let mut h = harness(&fake, vec![work()], store_with_password(), None);
+    h.pump_state();
+    for _ in 0..2 {
+        h.handle(UiMsg::Activate(ActivateTarget::Menu));
+    }
+    let now = std::time::Instant::now();
+    let mut popover = PopoverState::default();
+    let first = h.ctl().take_menu_wish();
+    assert!(first);
+    assert_eq!(
+        popover_on_wish(&mut popover, first, now),
+        PopoverOutput::Open
+    );
+    let second = h.ctl().take_menu_wish();
+    assert!(!second, "one wish for both");
+    assert_eq!(
+        popover_on_wish(&mut popover, second, now),
+        PopoverOutput::Nothing
+    );
+    assert_eq!(
+        popover_on_wish(&mut popover, true, now),
+        PopoverOutput::Focus
+    );
+}
+
 /// Task 037 AC2: `Activate { Settings }` opens Settings, and again (already open) asks the tray
 /// to focus it; the menu wish stays unset.
 #[test]
