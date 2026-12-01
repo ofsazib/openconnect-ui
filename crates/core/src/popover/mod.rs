@@ -475,6 +475,64 @@ fn rank(icon: Rect, m: &Monitor, area: &Rect) -> (bool, bool, f64, f64) {
     )
 }
 
+/// The index in `monitors` of the first monitor of the best [`rank`] for the icon's physical
+/// rect `icon` (`logical[i]` is `monitors[i]`'s logical rect); `None` without monitors.
+fn best_ranked(icon: Rect, monitors: &[Monitor], logical: &[Rect]) -> Option<usize> {
+    // The first monitor of the best rank (task 043 round 2 F1: with mixed scales an icon can
+    // fall on several monitors, each read with its own scale).
+    monitors
+        .iter()
+        .zip(logical)
+        .enumerate()
+        .min_by(|(_, (ma, la)), (_, (mb, lb))| {
+            let (a, b) = (rank(icon, ma, la), rank(icon, mb, lb));
+            a.0.cmp(&b.0)
+                .then(a.1.cmp(&b.1))
+                .then(a.2.total_cmp(&b.2))
+                .then(a.3.total_cmp(&b.3))
+        })
+        .map(|(i, _)| i)
+}
+
+/// The index in `monitors` of the monitor [`place`] targets for the icon's physical rect
+/// `icon` (task 043.03): an icon rect in a menu-bar band ([`in_menu_bar`]) → the monitor that
+/// explains it best (the order [`place`] lists, the first on a tie); no icon rect, or one
+/// outside every band → the first monitor (index 0); no monitors → `None`.
+#[must_use]
+pub fn target_monitor(icon: Option<Rect>, monitors: &[Monitor]) -> Option<usize> {
+    match icon.filter(|i| in_menu_bar(*i, monitors)) {
+        Some(icon) => {
+            let logical: Vec<Rect> = monitors.iter().map(|m| m.rect.scaled(m.scale)).collect();
+            best_ranked(icon, monitors, &logical)
+        }
+        None => (!monitors.is_empty()).then_some(0),
+    }
+}
+
+/// Where a window of `w` × `h` points opens (task 043.03), top-left in logical points: centred
+/// by [`centre`] on the monitor [`target_monitor`] picks for `icon`. `visible` (the primary
+/// screen's visible area, points) is used only when that monitor's logical origin is `(0, 0)`
+/// (the primary screen in winit's frame); any other monitor's area is its logical rect less a
+/// [`MENU_BAR_H`] bar. `None` without monitors (macOS then picks the spot).
+#[must_use]
+pub fn window_at(
+    w: f64,
+    h: f64,
+    icon: Option<Rect>,
+    monitors: &[Monitor],
+    visible: Option<Rect>,
+) -> Option<(f64, f64)> {
+    let m = monitors.get(target_monitor(icon, monitors)?)?;
+    let scale = if m.scale.is_finite() && m.scale > 0.0 {
+        m.scale
+    } else {
+        1.0
+    };
+    let origin = m.rect.scaled(scale);
+    let on_primary = origin.x == 0.0 && origin.y == 0.0;
+    Some(centre(w, h, m, visible.filter(|_| on_primary)))
+}
+
 /// Where a popover `width` × `height` points goes under the tray icon `icon` (physical pixels) on
 /// `monitors`:
 /// 0. an icon rect outside every monitor's menu-bar band ([`in_menu_bar`]) counts as no icon rect
@@ -494,15 +552,7 @@ pub fn place(icon: Option<Rect>, width: f64, height: f64, monitors: &[Monitor]) 
     let logical: Vec<Rect> = monitors.iter().map(|m| m.rect.scaled(m.scale)).collect();
     let (anchor_x, anchor_y, target) = match icon {
         Some(icon) => {
-            // The first monitor of the best rank (task 043 round 2 F1: with mixed scales an
-            // icon can fall on several monitors, each read with its own scale).
-            let chosen = monitors.iter().zip(&logical).min_by(|(ma, la), (mb, lb)| {
-                let (a, b) = (rank(icon, ma, la), rank(icon, mb, lb));
-                a.0.cmp(&b.0)
-                    .then(a.1.cmp(&b.1))
-                    .then(a.2.total_cmp(&b.2))
-                    .then(a.3.total_cmp(&b.3))
-            });
+            let chosen = best_ranked(icon, monitors, &logical).map(|i| (&monitors[i], &logical[i]));
             let scale = chosen.map_or(1.0, |(m, _)| m.scale);
             let shown = icon.scaled(scale);
             (

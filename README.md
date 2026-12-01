@@ -29,6 +29,11 @@ cargo run -p agent             # the menu-bar app: a tray item with "Quit" (no D
 make dev                       # the same, restarted on every change (bacon)
 ```
 
+When you check the menu-bar icon, launch a local build from Finder
+(`target/release/bundle/OpenConnect UI.app` from `make bundle`), or with `open` from Terminal.app,
+never from an IDE's or a coding agent's shell: macOS 26 files the icon under the app that launched
+it and may keep it hidden (see _Troubleshooting_ › _The menu-bar icon doesn't show_).
+
 The Helper serves only its XPC Mach service `dev.ofsazib.openconnect-ui.helper`, which launchd offers to the job `make helper-install` registers (see _Install the Helper_ below); a Helper started by hand has no service and exits 1. The Agent reaches it only over XPC (debug builds' hidden `--test-mach-service` names another one for tests):
 
 ```sh
@@ -235,21 +240,50 @@ measures 30 s + 60 s. Measure with no Tunnel up and the app not running (a secon
 
 ### The menu-bar icon doesn't show
 
-On macOS 26, Control Center can keep this app's menu-bar icon hidden although the app is allowed
-in the menu bar (task 043.02 Known limit K5). The app still runs; to reach it:
+**Cause.** On macOS 26, Control Center files a menu-bar item under the _responsible process_: the
+app that launched it. When OpenConnect UI is started from another app's shell or by a tool (an
+IDE's or a coding agent's terminal, a script run by another app), macOS records the icon under
+that app (in `trackedApplications` of the `group.com.apple.controlcenter` preferences) and may not
+draw it. Opening the app from Finder, Spotlight or Launchpad isn't affected. The app keeps
+running: opening it again shows its popover at the top right of the main screen, below the menu
+bar.
 
-1. Open OpenConnect UI again (Finder, Spotlight or Launchpad). The running app opens its popover
-   at the top right of the main screen, below the menu bar.
-2. Check that System Settings › Menu Bar › _Allow in the Menu Bar_ is on for OpenConnect UI.
-3. Look for `tray_hidden_suspected` in the log folder
-   (`~/Library/Logs/dev.ofsazib.openconnect-ui/`, or `View logs` in the popover): the app logs it
-   once, 500 ms after the icon is made, when the icon's place lies outside every screen's menu
-   bar.
-4. If the line is there, macOS is keeping the icon hidden. Switching _Allow in the Menu Bar_ off and
-   on, restarting Control Center (`killall ControlCenter`) and launching from Finder were tried and
-   don't bring it back. Report it with that log line.
+To confirm, look for `tray_hidden_suspected` in the log folder
+(`~/Library/Logs/dev.ofsazib.openconnect-ui/`, or `View logs` in the popover): the app logs it
+once, 500 ms after the icon is made, when the icon's place lies outside every screen's menu bar.
 
-A full menu bar on a Mac with a notch hides items behind the notch by design; that isn't this case.
+**Fix.** Remove the app's records from Control Center, then launch it from Finder:
+
+1. Quit OpenConnect UI (`Quit` in the popover).
+2. Give Terminal Full Disk Access (System Settings › Privacy & Security › Full Disk Access).
+   Without it, reading the Control Center preferences is refused ("Operation not permitted").
+3. Back up the preferences, then make a copy to edit:
+
+   ```sh
+   defaults export group.com.apple.controlcenter ~/controlcenter-backup.plist
+   defaults export group.com.apple.controlcenter ~/controlcenter-edit.plist
+   plutil -convert xml1 ~/controlcenter-edit.plist
+   ```
+
+4. In `~/controlcenter-edit.plist`, under `trackedApplications`, delete every entry for
+   `dev.ofsazib.openconnect-ui`: the top-level ones and the ones nested under another app's
+   bundle id (such as a terminal, IDE or agent). Leave every other app's entries as they are.
+5. Write it back and restart Control Center:
+
+   ```sh
+   defaults import group.com.apple.controlcenter ~/controlcenter-edit.plist
+   killall ControlCenter
+   ```
+
+   If anything goes wrong, `defaults import group.com.apple.controlcenter ~/controlcenter-backup.plist`
+   puts the old preferences back.
+
+6. Remove Terminal's Full Disk Access again if you granted it only for this.
+7. Launch OpenConnect UI from Finder (or Spotlight or Launchpad). The icon shows in the menu bar.
+
+Known limit: `trackedApplications` is private to macOS; its layout may change in later macOS
+versions. A full menu bar on a Mac with a notch hides items behind the notch by design; that isn't
+this case.
 
 ## Make targets
 

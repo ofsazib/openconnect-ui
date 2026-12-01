@@ -115,7 +115,7 @@ item n of its _Features_ list.
 | NFR-PKG-001  | `.app` bundle with the embedded Helper and its LaunchDaemon plist; ad-hoc signing, no Developer ID or notarization (amendment A2)                                                                                                | §Non-functional       | p03-hardening-release | 028, 029, 029.01               | Planned     |
 | NFR-TEST-001 | Gate: `cargo fmt`, `cargo clippy -D warnings`, `cargo test`, `cargo deny`, run natively on macOS; `core` stays platform-neutral so most logic is tested off macOS                                                                | §Build and test       | p00-foundation        | 000.01, 000.01.01             | Implemented |
 | NFR-TEST-002 | Integration test against a local `ocserv` (Docker) for connect, reconnect and Session cookie reuse, as a separate `make` target outside `check`                                                                                  | §Build and test       | p01-mvp               | 016                           | Implemented |
-| NFR-UX-001   | Modern macOS look: Settings with sidebar and grouped rows, live light/dark theme, menu-bar popover with a status card; every action, shortcut and accessibility label kept | spec A3 | p04-ui-refresh | 042, 043, 043.01 | Implemented |
+| NFR-UX-001   | Modern macOS look: Settings with sidebar and grouped rows, live light/dark theme, menu-bar popover with a status card; every action, shortcut and accessibility label kept | spec A3 | p04-ui-refresh | 042, 043, 043.01, 043.03 | Implemented |
 
 ## Foundation
 
@@ -127,7 +127,7 @@ item n of its _Features_ list.
 
 | ID           | Requirement                                                                                                                                            | Spec             | Epic    | Tasks    | Status      |
 | ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------- | ------- | -------- | ----------- |
-| FR-MENU-001  | Menu-bar icon reflects the Connection state: disconnected, connecting, connected, reconnecting, error                                                  | §F1              | p01-mvp | 007, 009, 043, 043.01, 043.02 | Implemented |
+| FR-MENU-001  | Menu-bar icon reflects the Connection state: disconnected, connecting, connected, reconnecting, error                                                  | §F1              | p01-mvp | 007, 009, 043, 043.01, 043.02, 043.02.01 | Implemented |
 | FR-MENU-002  | Menu: connect/disconnect per Profile, status line (Profile, assigned IP, uptime), "Settings…", "View logs", "Quit"                                     | §F1              | p01-mvp | 009, 011, 043, 043.01 | Implemented |
 | FR-PROF-001  | Add, edit, delete and duplicate Profiles (name, server URL, protocol, username, auth group, options)                                                   | §F2, §Vocabulary | p01-mvp | 001, 011 | Implemented |
 | FR-PROF-002  | Profiles stored as TOML in `~/Library/Application Support/<app>/profiles.toml`, with no secrets in it                                                  | §F2              | p01-mvp | 001      | Implemented |
