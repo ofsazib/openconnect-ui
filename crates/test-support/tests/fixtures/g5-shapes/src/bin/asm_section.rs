@@ -5,10 +5,10 @@
 //! `TEXT_SECTIONS` and only `CODE_SECTIONS` are disassembled.
 
 #[inline(never)]
+#[allow(named_asm_labels, reason = "one call site, so one copy of the label")]
 fn listen() {
     // SAFETY: never reached (`black_box(false)` in `main`); the shape is what counts.
     // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
-    #[allow(named_asm_labels, reason = "one call site, so one copy of the label")]
     unsafe {
         #[cfg(target_arch = "aarch64")]
         core::arch::asm!(
