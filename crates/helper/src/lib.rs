@@ -21,6 +21,8 @@ pub mod cli;
 pub mod killswitch;
 mod platform;
 #[forbid(unsafe_code)]
+pub mod self_check;
+#[forbid(unsafe_code)]
 pub mod server;
 #[forbid(unsafe_code)]
 pub mod tunnel;
@@ -161,11 +163,32 @@ fn start_with(
         policy: PeerPolicy { allowed_uid },
         version,
         read_timeout: cli.read_timeout(),
+        peers: std::sync::Arc::default(),
     };
-    Ok(server::Bound::new(plan, settings).with_tunnel(
-        tunnel_config(cli, euid)
-            .with_kill_switch(killswitch::spawn(&kill_switch_config(cli, euid))),
-    ))
+    Ok(server::Bound::new(plan, settings)
+        .with_tunnel(
+            tunnel_config(cli, euid)
+                .with_kill_switch(killswitch::spawn(&kill_switch_config(cli, euid))),
+        )
+        .with_self_check(self_check_config(cli, euid)))
+}
+
+/// The self-check's config (task 029.01): in a debug build `--test-self-check-root`'s root with
+/// `euid` as the owner; else `Production` when `euid` is 0; else `Disabled(NotRoot)`.
+#[cfg_attr(
+    not(debug_assertions),
+    allow(unused_variables, reason = "cli is read only by the debug-build flag")
+)]
+fn self_check_config(cli: &cli::Cli, euid: u32) -> self_check::SelfCheckConfig {
+    #[cfg(debug_assertions)]
+    if let Some(root) = cli.test_self_check_root.clone() {
+        return self_check::SelfCheckConfig::Test { root, owner: euid };
+    }
+    if euid == 0 {
+        self_check::SelfCheckConfig::Production
+    } else {
+        self_check::SelfCheckConfig::Disabled(ocui_core::self_removal::Refusal::NotRoot)
+    }
 }
 
 /// D3: tries a `Requirement` check's text once on a throwaway connection, so a text libxpc
@@ -308,6 +331,31 @@ mod tests {
                 kill_switch_config(&flagged, 501),
                 killswitch::KillSwitchConfig::Test {
                     dir: PathBuf::from("/tmp/k"),
+                    owner: 501
+                }
+            );
+        }
+    }
+
+    /// Task 029.01 SC `non_root_without_the_flag_is_disabled` (AC5): no flag and not root →
+    /// `Disabled(NotRoot)`; root → `Production`; the debug flag → `Test` with the euid.
+    #[test]
+    fn self_check_config_per_euid_and_flag() {
+        use self_check::SelfCheckConfig;
+        let plain = cli::Cli::try_parse_from(["helper"]).unwrap();
+        assert_eq!(
+            self_check_config(&plain, 501),
+            SelfCheckConfig::Disabled(ocui_core::self_removal::Refusal::NotRoot)
+        );
+        assert_eq!(self_check_config(&plain, 0), SelfCheckConfig::Production);
+        #[cfg(debug_assertions)]
+        {
+            let flagged =
+                cli::Cli::try_parse_from(["helper", "--test-self-check-root", "/tmp/r"]).unwrap();
+            assert_eq!(
+                self_check_config(&flagged, 501),
+                SelfCheckConfig::Test {
+                    root: PathBuf::from("/tmp/r"),
                     owner: 501
                 }
             );

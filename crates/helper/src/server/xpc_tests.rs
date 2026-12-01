@@ -215,6 +215,7 @@ fn settings() -> Settings {
         policy: policy(),
         version: crate::helper_version().unwrap(),
         read_timeout: Duration::from_secs(5),
+        peers: std::sync::Arc::default(),
     }
 }
 
@@ -223,6 +224,16 @@ fn server(check: &XpcPeerCheck) -> Server {
 }
 
 fn server_with(check: &XpcPeerCheck, peer_policy: PeerPolicy, tunnel: TunnelHandle) -> Server {
+    server_seen(check, peer_policy, tunnel, Arc::default())
+}
+
+/// [`server_with`] whose connections count accepted `Hello`s in `seen` (task 029.01).
+fn server_seen(
+    check: &XpcPeerCheck,
+    peer_policy: PeerPolicy,
+    tunnel: TunnelHandle,
+    seen: Arc<crate::self_check::PeerSeen>,
+) -> Server {
     let (peers_tx, mut peers) = mpsc::channel(NEW_PEERS);
     let (errors_tx, _errors) = mpsc::channel(4);
     let listener = start_listener(
@@ -236,6 +247,7 @@ fn server_with(check: &XpcPeerCheck, peer_policy: PeerPolicy, tunnel: TunnelHand
     let count = Arc::clone(&served);
     let mut s = settings();
     s.policy = peer_policy;
+    s.peers = seen;
     let t = tunnel.clone();
     let task = tokio::spawn(async move {
         while let Some((conn, inbound)) = peers.recv().await {
@@ -684,5 +696,92 @@ async fn subscriber_lag_boundary() {
                 "n = {n}"
             );
         }
+    }
+}
+
+/// Polls `cond` for at most 10 s (the connection tasks run on other threads).
+async fn wait_for(what: &str, cond: impl Fn() -> bool) {
+    let end = std::time::Instant::now() + Duration::from_secs(10);
+    while !cond() {
+        assert!(std::time::Instant::now() < end, "{what}");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+/// Task 029.01 SC `accepted_hello_resets_the_timer` (XPC part, D14): an accepted `Hello`
+/// counts once and the connection counts open until it ends; a connection the uid check
+/// refuses, and a first frame that is not a `Hello`, count nothing.
+#[tokio::test(flavor = "multi_thread")]
+async fn accepted_hello_counts_the_peer_until_it_leaves() {
+    let seen = Arc::new(crate::self_check::PeerSeen::default());
+    let s = server_seen(
+        &XpcPeerCheck::UidOnly,
+        policy(),
+        test_tunnel(),
+        Arc::clone(&seen),
+    );
+    let c = client(&s);
+    c.send(&hello());
+    assert!(matches!(next_reply(&c).await, Reply::Hello { .. }));
+    c.send(&frame(&Request::Ping {}));
+    assert!(matches!(next_reply(&c).await, Reply::Pong { .. }));
+    assert_eq!(seen.hellos(), 1);
+    assert_eq!(seen.open(), 1);
+    drop(c);
+    wait_for("the connection's task ended", || seen.open() == 0).await;
+    assert_eq!(seen.hellos(), 1);
+
+    let seen = Arc::new(crate::self_check::PeerSeen::default());
+    let s = server_seen(
+        &XpcPeerCheck::UidOnly,
+        PeerPolicy {
+            allowed_uid: me() + 1,
+        },
+        test_tunnel(),
+        Arc::clone(&seen),
+    );
+    let c = client(&s);
+    c.send(&hello());
+    assert_ends_unserved(&c).await;
+    assert_eq!((seen.hellos(), seen.open()), (0, 0));
+
+    let seen = Arc::new(crate::self_check::PeerSeen::default());
+    let s = server_seen(
+        &XpcPeerCheck::UidOnly,
+        policy(),
+        test_tunnel(),
+        Arc::clone(&seen),
+    );
+    let c = client(&s);
+    c.send(&frame(&Request::Ping {}));
+    let _ = next(&c, Duration::from_secs(5)).await;
+    assert_eq!(seen.hellos(), 0);
+}
+
+/// Task 029.01 (AC4, §8b): removal-like command names are unknown commands: each gets
+/// `UnknownCommand` and closes the connection; none counts as a removal request.
+#[tokio::test(flavor = "multi_thread")]
+async fn removal_requests_are_unknown_commands() {
+    for name in [
+        "SelfRemove",
+        "Uninstall",
+        "Remove",
+        "RemoveHelper",
+        "Bootout",
+        "Zz02901Test",
+    ] {
+        let s = server(&XpcPeerCheck::UidOnly);
+        let c = client(&s);
+        c.send(&hello());
+        assert!(matches!(next_reply(&c).await, Reply::Hello { .. }));
+        c.send(&encode(&serde_json::json!({ "type": name })).unwrap());
+        assert_eq!(
+            next_reply(&c).await,
+            Reply::Error {
+                code: IpcError::UnknownCommand
+            },
+            "{name}"
+        );
+        assert_ends_unserved(&c).await;
     }
 }

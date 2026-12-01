@@ -88,6 +88,14 @@ pub struct Cli {
     #[arg(long, hide = true, value_parser = absolute_dir, conflicts_with = "install_openconnect")]
     pub test_killswitch_dir: Option<std::path::PathBuf>,
 
+    /// Debug builds only (test-only, task 029.01): the self-check's and self-removal's paths
+    /// under `<dir>` (the same layout as `/`), the Helper's own euid as the required owner,
+    /// `<dir>/launchctl` as the bootout program and no start grace. It sets paths and the grace
+    /// only; it does not start a removal. Absent from release builds.
+    #[cfg(debug_assertions)]
+    #[arg(long, hide = true, value_parser = absolute_dir, conflicts_with = "install_openconnect")]
+    pub test_self_check_root: Option<std::path::PathBuf>,
+
     /// Debug builds only (test-only, task 030.01): serve XPC on this Mach service name (1 to 128
     /// characters of A-Z, a-z, 0-9, '.' and '-') instead of `<bundle id>.helper`. Absent from
     /// release builds.
@@ -108,7 +116,8 @@ pub struct Cli {
     pub log_level: LogLevel,
 }
 
-/// `--test-openconnect-dir`'s and `--test-killswitch-dir`'s parser: an absolute path.
+/// `--test-openconnect-dir`'s, `--test-killswitch-dir`'s and `--test-self-check-root`'s parser:
+/// an absolute path.
 #[cfg(debug_assertions)]
 fn absolute_dir(s: &str) -> Result<std::path::PathBuf, String> {
     let p = std::path::PathBuf::from(s);
@@ -240,9 +249,10 @@ mod tests {
     /// (exit 2) in a release build (`cargo test --release -p helper --lib cli::`).
     #[test]
     fn test_flags_exist_only_in_debug_builds() {
-        let rows: [&[&str]; 6] = [
+        let rows: [&[&str]; 7] = [
             &["helper", "--test-openconnect-dir", "/tmp/p"],
             &["helper", "--test-killswitch-dir", "/tmp/k"],
+            &["helper", "--test-self-check-root", "/tmp/r"],
             &["helper", "--test-mach-service", "a.b"],
             &["helper", "--test-peer-requirement", "identifier \"x\""],
             &[
@@ -357,6 +367,7 @@ mod tests {
                 "test_mach_service",
                 "test_openconnect_dir",
                 "test_peer_requirement",
+                "test_self_check_root",
                 "test_version_deadline_secs",
             ]);
         }
@@ -586,6 +597,42 @@ mod tests {
                     .contains(&format!("unexpected argument '{flag}' found")),
                 "{argv:?}: {err}"
             );
+        }
+    }
+
+    /// Task 029.01 (AC4, §13.7): no flag starts a removal: each removal-like flag, and one
+    /// defined here, is an unknown argument (exit 2) in every build.
+    #[test]
+    fn removal_flags_are_unknown() {
+        for flag in [
+            "--self-remove",
+            "--uninstall",
+            "--remove",
+            "--bootout",
+            "--zz-029-01-test-only",
+        ] {
+            let err = Cli::try_parse_from(["helper", flag]).unwrap_err();
+            assert_eq!(
+                err.kind(),
+                clap::error::ErrorKind::UnknownArgument,
+                "{flag}"
+            );
+            assert_eq!(err.exit_code(), 2, "{flag}");
+        }
+    }
+
+    /// Task 029.01 (D12): `--test-self-check-root` takes an absolute path only (debug builds).
+    #[cfg(debug_assertions)]
+    #[test]
+    fn test_self_check_root_is_absolute() {
+        let cli = Cli::try_parse_from(["helper", "--test-self-check-root", "/tmp/r"]).unwrap();
+        assert_eq!(
+            cli.test_self_check_root,
+            Some(std::path::PathBuf::from("/tmp/r"))
+        );
+        for bad in ["r", "./r", ""] {
+            let err = Cli::try_parse_from(["helper", "--test-self-check-root", bad]).unwrap_err();
+            assert_eq!(err.exit_code(), 2, "{bad}");
         }
     }
 
