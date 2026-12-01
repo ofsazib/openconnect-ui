@@ -43,7 +43,7 @@ use crate::runtime::link::HelperEndpoint;
 use anyhow::{Context, Result};
 use ocui_core::popover::{
     DISPLAY_POLL, MENU_BAR_H, Monitor, Placement, PopoverInput, PopoverModel, PopoverOutput,
-    PopoverState, Rect, WIDTH, inside_visible_area, place,
+    PopoverState, Rect, WIDTH, centre, inside_visible_area, place,
 };
 use ocui_core::profile::Profile;
 use ocui_core::status_item::{AUTOSAVE_NAME, HiddenCheck, ItemPlace, verdict};
@@ -439,48 +439,94 @@ pub fn redraws(msg: &UiMsg) -> bool {
     msg != &UiMsg::Tick
 }
 
-/// The Settings window's attributes: title, about 780×520, resizable, with a minimum size.
+/// Where a window of `size` points opens (task 043.02 D9): centred on the visible area of the
+/// screen with the menu bar (winit's primary monitor, `AppKit`'s visible area), by
+/// [`centre`]; `None` without a primary monitor (macOS then picks the spot).
+fn centred(event_loop: &ActiveEventLoop, size: [f32; 2]) -> Option<LogicalPosition<f64>> {
+    let m = monitors_of(event_loop.primary_monitor().into_iter())
+        .into_iter()
+        .next()?;
+    let (x, y) = centre(
+        f64::from(size[0]),
+        f64::from(size[1]),
+        &m,
+        crate::platform::primary_visible_area(),
+    );
+    Some(LogicalPosition::new(x, y))
+}
+
+/// `attrs` at `at` when it is given (task 043.02 D9), else unchanged.
+fn at_position(
+    attrs: winit::window::WindowAttributes,
+    at: Option<LogicalPosition<f64>>,
+) -> winit::window::WindowAttributes {
+    match at {
+        Some(p) => attrs.with_position(p),
+        None => attrs,
+    }
+}
+
+/// The Settings window's attributes: title, about 780×520, resizable, with a minimum size, at
+/// `at` when given (task 043.02).
 #[must_use]
-pub fn settings_window_attributes() -> winit::window::WindowAttributes {
+pub fn settings_window_attributes(
+    at: Option<LogicalPosition<f64>>,
+) -> winit::window::WindowAttributes {
     let [w, h] = settings_view::SIZE;
     let [mw, mh] = settings_view::MIN_SIZE;
-    winit::window::WindowAttributes::default()
+    let attrs = winit::window::WindowAttributes::default()
         .with_title(settings_view::TITLE)
         .with_inner_size(winit::dpi::LogicalSize::new(f64::from(w), f64::from(h)))
         .with_min_inner_size(winit::dpi::LogicalSize::new(f64::from(mw), f64::from(mh)))
-        .with_resizable(true)
+        .with_resizable(true);
+    at_position(attrs, at)
 }
 
-/// The password prompt's attributes: `title`, 380×200, not resizable, always on top (task 012).
+/// The password prompt's attributes: `title`, 380×200, not resizable, always on top (task 012),
+/// at `at` when given (task 043.02).
 #[must_use]
-pub fn prompt_window_attributes(title: &str) -> winit::window::WindowAttributes {
+pub fn prompt_window_attributes(
+    title: &str,
+    at: Option<LogicalPosition<f64>>,
+) -> winit::window::WindowAttributes {
     let [w, h] = prompt_view::SIZE;
-    winit::window::WindowAttributes::default()
+    let attrs = winit::window::WindowAttributes::default()
         .with_title(title)
         .with_inner_size(winit::dpi::LogicalSize::new(f64::from(w), f64::from(h)))
         .with_resizable(false)
-        .with_window_level(winit::window::WindowLevel::AlwaysOnTop)
+        .with_window_level(winit::window::WindowLevel::AlwaysOnTop);
+    at_position(attrs, at)
 }
 
-/// The trust window's attributes: the view's title, about 560×280, not resizable (task 013).
+/// The trust window's attributes: the view's title, about 560×280, not resizable (task 013), at
+/// `at` when given (task 043.02).
 #[must_use]
-pub fn trust_window_attributes(title: &str) -> winit::window::WindowAttributes {
+pub fn trust_window_attributes(
+    title: &str,
+    at: Option<LogicalPosition<f64>>,
+) -> winit::window::WindowAttributes {
     let [w, h] = trust_view::SIZE;
-    winit::window::WindowAttributes::default()
+    let attrs = winit::window::WindowAttributes::default()
         .with_title(title)
         .with_inner_size(winit::dpi::LogicalSize::new(f64::from(w), f64::from(h)))
-        .with_resizable(false)
+        .with_resizable(false);
+    at_position(attrs, at)
 }
 
-/// The code dialog's attributes: `title`, 380×200, not resizable, always on top (task 018).
+/// The code dialog's attributes: `title`, 380×200, not resizable, always on top (task 018), at
+/// `at` when given (task 043.02).
 #[must_use]
-pub fn otp_window_attributes(title: &str) -> winit::window::WindowAttributes {
+pub fn otp_window_attributes(
+    title: &str,
+    at: Option<LogicalPosition<f64>>,
+) -> winit::window::WindowAttributes {
     let [w, h] = otp_view::SIZE;
-    winit::window::WindowAttributes::default()
+    let attrs = winit::window::WindowAttributes::default()
         .with_title(title)
         .with_inner_size(winit::dpi::LogicalSize::new(f64::from(w), f64::from(h)))
         .with_resizable(false)
-        .with_window_level(winit::window::WindowLevel::AlwaysOnTop)
+        .with_window_level(winit::window::WindowLevel::AlwaysOnTop);
+    at_position(attrs, at)
 }
 
 /// The hotkey handler's closure (task 024): sends one `UiMsg::HotkeyPressed` to `sink` and
@@ -554,7 +600,7 @@ impl TrayApp {
                 None => {
                     match EguiWindow::open(
                         event_loop,
-                        settings_window_attributes(),
+                        settings_window_attributes(centred(event_loop, settings_view::SIZE)),
                         self.proxy.clone(),
                     ) {
                         Ok(w) => {
@@ -593,7 +639,7 @@ impl TrayApp {
                 (None, Some(t)) => {
                     match EguiWindow::open(
                         event_loop,
-                        prompt_window_attributes(t),
+                        prompt_window_attributes(t, centred(event_loop, prompt_view::SIZE)),
                         self.proxy.clone(),
                     ) {
                         Ok(w) => self.prompt_window = Some((w, t.clone())),
@@ -639,8 +685,11 @@ impl TrayApp {
             WindowWish::Show => match (&self.otp_window, &title) {
                 (Some((w, _)), _) => w.focus(),
                 (None, Some(t)) => {
-                    match EguiWindow::open(event_loop, otp_window_attributes(t), self.proxy.clone())
-                    {
+                    match EguiWindow::open(
+                        event_loop,
+                        otp_window_attributes(t, centred(event_loop, otp_view::SIZE)),
+                        self.proxy.clone(),
+                    ) {
                         Ok(w) => self.otp_window = Some((w, t.clone())),
                         Err(e) => {
                             tracing::error!(event = "otp_prompt_window_failed", reason = %e);
@@ -696,7 +745,7 @@ impl TrayApp {
                 self.trust_window = None;
                 match EguiWindow::open(
                     event_loop,
-                    trust_window_attributes(title),
+                    trust_window_attributes(title, centred(event_loop, trust_view::SIZE)),
                     self.proxy.clone(),
                 ) {
                     Ok(w) => self.trust_window = Some(w),
@@ -1426,10 +1475,43 @@ mod tests {
         assert!(!redraws(&UiMsg::Tick));
     }
 
-    /// Task 011 (r1 note N3): the Settings window's title, size and resizability.
+    /// The position the attribute tests pass (task 043.02 D9).
+    fn centred_at() -> winit::dpi::Position {
+        winit::dpi::Position::Logical(LogicalPosition::new(366.0, 247.5))
+    }
+
+    /// Task 043.02 D9 (with task 013's title, size and fixed size): the trust window opens at
+    /// the given position.
+    #[test]
+    fn trust_window_attributes_match_the_task() {
+        let a = trust_window_attributes(
+            "Trust this server?",
+            Some(LogicalPosition::new(366.0, 247.5)),
+        );
+        assert_eq!(a.position, Some(centred_at()));
+        assert_eq!(
+            trust_window_attributes("Trust this server?", None).position,
+            None
+        );
+        assert_eq!(a.title, "Trust this server?");
+        assert!(!a.resizable);
+        let [w, h] = trust_view::SIZE;
+        assert_eq!(
+            a.inner_size,
+            Some(winit::dpi::Size::Logical(winit::dpi::LogicalSize::new(
+                f64::from(w),
+                f64::from(h)
+            )))
+        );
+    }
+
+    /// Task 011 (r1 note N3): the Settings window's title, size and resizability; task 043.02:
+    /// its position.
     #[test]
     fn settings_window_attributes_match_the_task() {
-        let a = settings_window_attributes();
+        let a = settings_window_attributes(Some(LogicalPosition::new(366.0, 247.5)));
+        assert_eq!(a.position, Some(centred_at()));
+        assert_eq!(settings_window_attributes(None).position, None);
         assert_eq!(a.title, "OpenConnect UI Settings");
         assert!(a.resizable);
         assert_eq!(
@@ -1446,10 +1528,17 @@ mod tests {
         );
     }
 
-    /// T31 (task 012 D12): the password prompt's title, size, fixed size and level.
+    /// T31 (task 012 D12): the password prompt's title, size, fixed size and level; task 043.02:
+    /// its position.
     #[test]
     fn prompt_window_attributes_match_the_task() {
-        let a = prompt_window_attributes("Connect to Work");
+        let a =
+            prompt_window_attributes("Connect to Work", Some(LogicalPosition::new(366.0, 247.5)));
+        assert_eq!(a.position, Some(centred_at()));
+        assert_eq!(
+            prompt_window_attributes("Connect to Work", None).position,
+            None
+        );
         assert_eq!(a.title, "Connect to Work");
         assert!(!a.resizable);
         assert_eq!(
@@ -1461,10 +1550,12 @@ mod tests {
         assert_eq!(a.window_level, winit::window::WindowLevel::AlwaysOnTop);
     }
 
-    /// Task 018: the code dialog's title, size, fixed size and level.
+    /// Task 018: the code dialog's title, size, fixed size and level; task 043.02: its position.
     #[test]
     fn otp_window_attributes_match_the_task() {
-        let a = otp_window_attributes("Code for Work");
+        let a = otp_window_attributes("Code for Work", Some(LogicalPosition::new(366.0, 247.5)));
+        assert_eq!(a.position, Some(centred_at()));
+        assert_eq!(otp_window_attributes("Code for Work", None).position, None);
         assert_eq!(a.title, "Code for Work");
         assert!(!a.resizable);
         assert_eq!(

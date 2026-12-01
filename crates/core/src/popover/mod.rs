@@ -1,7 +1,7 @@
 //! The menu-bar popover (task 043, ADR 0017): what it shows ([`PopoverModel`], built from the
 //! menu's [`View`]), its size ([`PopoverModel::height`], [`PopoverModel::list_height`]), when it
 //! opens and closes ([`PopoverState`]), its keys ([`key_command`]) and where it goes on screen
-//! ([`place`]). No egui, no winit, no OS call: the Agent's `ui/` draws it and feeds it events.
+//! ([`place`]) and where a normal window opens ([`centre`]). No egui, no winit, no OS call: the Agent's `ui/` draws it and feeds it events.
 //!
 //! Items, by this closed table over the menu's items (an exhaustive match on [`MenuId`]):
 //!
@@ -539,6 +539,39 @@ pub fn place(icon: Option<Rect>, width: f64, height: f64, monitors: &[Monitor]) 
     let bottom = area.y + area.h - h - MARGIN;
     let y = anchor_y.clamp(area.y, bottom.max(area.y));
     Placement { x, y, h }
+}
+
+/// The top-left, in logical points, that centres a `w` × `h` points window on `monitor`'s
+/// visible area (task 043.02 D8): `visible` (the menu-bar screen's visible area, points,
+/// top-left origin) when given, else `monitor`'s logical rect (its rect over its scale; a scale
+/// that isn't finite and above 0 is read as 1) less a [`MENU_BAR_H`] bar. The result is clamped
+/// to the area; when the window is larger than the area, its top-left is the area's top-left
+/// (task 043.02 Known limit K7).
+#[must_use]
+pub fn centre(w: f64, h: f64, monitor: &Monitor, visible: Option<Rect>) -> (f64, f64) {
+    let area = visible.unwrap_or_else(|| {
+        let scale = if monitor.scale.is_finite() && monitor.scale > 0.0 {
+            monitor.scale
+        } else {
+            1.0
+        };
+        let m = monitor.rect.scaled(scale);
+        Rect {
+            x: m.x,
+            y: m.y + MENU_BAR_H,
+            w: m.w,
+            h: m.h - MENU_BAR_H,
+        }
+    });
+    // `min` then `max` (not `clamp`, which panics on NaN or an empty range): the lower bound
+    // wins when the window is larger than the area.
+    let x = (area.x + (area.w - w) / 2.0)
+        .min(area.x + area.w - w)
+        .max(area.x);
+    let y = (area.y + (area.h - h) / 2.0)
+        .min(area.y + area.h - h)
+        .max(area.y);
+    (x, y)
 }
 
 /// Keeps a placement `width` points wide inside the primary screen's visible area (task

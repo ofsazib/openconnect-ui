@@ -830,3 +830,55 @@ fn off_band_icon_falls_back_to_top_right() {
         }
     );
 }
+
+/// Task 043.02 D8 (window centring AC): `centre` puts a window's centre on the visible area's
+/// centre, on the main notch screen (scale 2), an external display as main, a monitor without a
+/// visible area, and keeps a larger window's top-left on the area's top-left.
+#[test]
+fn centre_on_the_visible_area() {
+    let notch = notch_mac();
+    let notch_visible = r(0.0, 33.0, 1512.0, 949.0);
+    // Main notch screen, scale 2, with AppKit's visible area.
+    assert_eq!(
+        centre(780.0, 520.0, &notch, Some(notch_visible)),
+        (366.0, 247.5)
+    );
+    // Same monitor, no visible area: the monitor less a MENU_BAR_H bar.
+    assert_eq!(centre(780.0, 520.0, &notch, None), (366.0, 243.0));
+    // External display as main.
+    let external = mon(0.0, 0.0, 2560.0, 1440.0, 1.0);
+    assert_eq!(
+        centre(780.0, 520.0, &external, Some(r(0.0, 25.0, 2560.0, 1415.0))),
+        (890.0, 472.5)
+    );
+    // A monitor away from the origin, no visible area.
+    let right = mon(2880.0, 0.0, 1920.0, 1080.0, 1.0);
+    assert_eq!(centre(780.0, 520.0, &right, None), (3450.0, 292.0));
+    // Larger than the visible area: the area's top-left; only too wide: left edge, centred down.
+    assert_eq!(
+        centre(2000.0, 1200.0, &notch, Some(notch_visible)),
+        (0.0, 33.0)
+    );
+    assert_eq!(
+        centre(2000.0, 300.0, &notch, Some(notch_visible)),
+        (0.0, 357.5)
+    );
+    assert_eq!(
+        centre(1512.0, 949.0, &notch, Some(notch_visible)),
+        (0.0, 33.0)
+    );
+    // Every window that fits lies inside the area.
+    for w in [100.0, 380.0, 560.0, 780.0, 1511.0, 1512.0] {
+        for h in [100.0, 200.0, 280.0, 520.0, 948.0, 949.0] {
+            let (x, y) = centre(w, h, &notch, Some(notch_visible));
+            assert!(x >= 0.0 && x + w <= 1512.0, "{w}×{h}: x {x}");
+            assert!(y >= 33.0 && y + h <= 982.0, "{w}×{h}: y {y}");
+        }
+    }
+    // A bad scale reads as 1; a NaN visible area doesn't panic.
+    for scale in [0.0, f64::NAN] {
+        let m = mon(0.0, 0.0, 1512.0, 982.0, scale);
+        assert_eq!(centre(780.0, 520.0, &m, None), (366.0, 243.0), "{scale}");
+    }
+    let _ = centre(780.0, 520.0, &notch, Some(r(f64::NAN, 0.0, 1.0, 1.0)));
+}
