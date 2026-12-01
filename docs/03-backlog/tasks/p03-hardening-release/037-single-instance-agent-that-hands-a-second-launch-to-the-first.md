@@ -93,7 +93,11 @@ responding` and exit 1.
 
 ## 8b. Hostile shapes
 
-- [N/A — not security_sensitive or data_loss]. `Activate` rides 036's guarded control socket.
+- `Activate` with a bad `what` ("menu", "QuitXyz", 1, null), a missing `what`, an extra field, a duplicate key → `Malformed`; `Activated` sent as a request → `UnknownMessage`; `Activate` before `Hello` → `HelloRequired`; a second frame → `UnexpectedMessage`.
+- `Activate` from another uid or (team-id build) a signature that is neither `<bundle id>` nor `<bundle id>.cli` → `PeerRejected`, nothing forwarded.
+- The second launch's client: a server of another uid, `Hello{2}`, an `Error` reply, a wrong reply, EOF, a 70 KiB frame → not handed over (alert, exit 1).
+- `agent.lock` or its directory a symlink, a directory, unwritable → runs without the lock, a warning with no path; the lock fd is close-on-exec.
+- A same-uid process that holds `agent.lock` and answers the protocol makes a second launch exit 0 (not guarded: a same-uid process can already stop the Agent).
 
 ## 9. Dependencies
 
