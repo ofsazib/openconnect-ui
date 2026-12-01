@@ -339,6 +339,10 @@ fn change_messages_refused_by_filters() {
     }
     // A recording ends at Change.
     let mut s = stored();
+    s.update(SettingsMsg::App(Box::new(AppSnapshot::of(
+        crate::settings::AppSettings::default(),
+        None,
+    ))));
     s.update(SettingsMsg::Hotkey(HotkeyMsg::Record));
     assert!(s.hotkey_recording());
     s.update(SettingsMsg::ChangeSecret(SecretKind::Password));
