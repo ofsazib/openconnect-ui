@@ -14,6 +14,9 @@ task: 042 · branch: task/042-restyle-the-settings-window-with-a-sidebar-and-sys
 | 2026-12-01 13:11 | 2    | orchestrator                            | pre-review: continue                                                          |          |                         |         |                                                                                                                                             |
 | 2026-12-01 13:11 | 2    | task-implementer (Opus, build, resumed) | plan                                                                          | 8m 47s   | 042-log-plan.md         | 88a9aa6 | plan fix F1–F4; proposes §8 Known limit (5) (tray.rs glue)                                                                                  |
 | 2026-12-01 13:13 | 2    | task-reviewer (Opus, plan, resumed)     | plan review: PASS (with edits)                                                | 1m 16s   | 042-log-rev-r1-plan2.md |         | F1–F4 fixed; F7 wording (plan test row) and §8 Known limit (5) applied                                                                      |
+| 2026-12-01 14:05 | 2    | orchestrator                            | pre-review: continue                                                          |          |                         |         |                                                                                                                                             |
+| 2026-12-01 14:05 | 3    | task-implementer (Opus, build, resumed) | partial (origin/dev moved)                                                    | 53m 15s  | 042-log-imp-r1.md       | 776dd26 | all plan rows pass at 85338cf; final make test skipped; 3 more existing tests changed (impl log Notes)                                      |
+| 2026-12-01 14:05 | 3    | orchestrator                            | git merge origin/dev                                                          |          |                         | f2b5b00 | 037.01 paths; roadmap conflict (p03 row 037.01 + p04 row kept); register/process-metrics: no doubled rows                                   |
 
 ## Decisions
 
@@ -28,3 +31,4 @@ task: 042 · branch: task/042-restyle-the-settings-window-with-a-sidebar-and-sys
 - [042-log-plan.md](042-log-plan.md)
 - [042-log-rev-r1-plan.md](042-log-rev-r1-plan.md)
 - [042-log-rev-r1-plan2.md](042-log-rev-r1-plan2.md)
+- [042-log-imp-r1.md](042-log-imp-r1.md)
