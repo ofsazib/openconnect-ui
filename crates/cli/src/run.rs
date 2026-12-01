@@ -1,8 +1,9 @@
 //! `ocui`'s commands over its two ports and a clock (task 036), OS-neutral: [`run`] returns a
 //! [`Success`] or a [`CliError`], which [`crate::output`] prints.
 //!
-//! - `status`: Helper `Status` (its failure: `NotRunning` → exit 4, any other → exit 1), then
-//!   the Agent's `List` within 5 s for the Profile's name (any Agent failure: the id is shown).
+//! - `status`: Helper `Status` (its failure: `NotRunning` or `Closed` → exit 4, any other →
+//!   exit 1), then the Agent's `List` within 5 s for the Profile's name (any Agent failure: the
+//!   id is shown).
 //! - `list`: the Agent's `List` within 5 s; its Helper link `Down` → exit 4.
 //! - `connect`: the Agent's `Connect` within `--timeout`; the deadline passing → `timed out`
 //!   (the connection closes; the Agent's connect goes on).
@@ -154,11 +155,17 @@ fn agent_error(f: AgentFailure) -> CliError {
     }
 }
 
-/// A Helper failure's error: `NotRunning` → exit 4, any other → exit 1.
+/// A Helper failure's error (closed list): `NotRunning` (no Helper answered) and `Closed` (the
+/// connection ended with no reply; in `ocui`'s one-shot exchange only a Helper that exits or
+/// shuts down does that, so a live Helper ending it would also read as exit 4; task 036.02) →
+/// exit 4; `Io`, `TimedOut`, `Refused`, `BadReply` → exit 1.
 fn helper_error(e: ClientError) -> CliError {
     match e {
-        ClientError::NotRunning => CliError::helper_down(),
-        other => CliError::failed("failed", other.to_string()),
+        ClientError::NotRunning | ClientError::Closed => CliError::helper_down(),
+        ClientError::Io(_)
+        | ClientError::TimedOut
+        | ClientError::Refused(_)
+        | ClientError::BadReply => CliError::failed("failed", e.to_string()),
     }
 }
 
