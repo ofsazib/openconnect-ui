@@ -4,14 +4,20 @@ task: 043 · branch: task/043-menu-bar-popover-with-a-status-card-in-place-of-th
 
 ## Timeline
 
-| When             | Step | Agent (model, mode)                        | Result                                | Duration | Log                     | Commit  | Note                                                  |
-| ---------------- | ---- | ------------------------------------------ | ------------------------------------- | -------- | ----------------------- | ------- | ----------------------------------------------------- |
-| 2026-12-01 14:37 | 0    | orchestrator                               | pre-flight OK                         | —        | —                       | —       | 042 merged; no open PR; fresh start                   |
-| 2026-12-01 14:37 | 1    | orchestrator                               | merged origin/dev, status In Progress | —        | —                       | —       | doc moved back from dev-done/ (git rename detection)  |
-| 2026-12-01 14:48 | 2    | task-implementer (Opus, build, fresh)      | plan                                  | 10m      | 043-log-plan.md         | 28e18aa |                                                       |
-| 2026-12-01 14:52 | 2    | task-reviewer (Opus, plan)                 | plan review: FAIL                     | 3m       | 043-log-rev-r1-plan.md  | 28e18aa | F1, F2 normal; F3, F4 wording applied by orchestrator |
-| 2026-12-01 15:06 | 2    | task-implementer (Opus, plan fix, resumed) | plan                                  | 8m       | 043-log-plan.md         | ed1dd7a | F1, F2                                                |
-| 2026-12-01 15:06 | 2    | task-reviewer (Opus, plan, resumed)        | plan review: PASS (with edits)        | 1m       | 043-log-rev-r1-plan2.md | ed1dd7a | F1–F4 closed; F5 wording applied                      |
+| When             | Step | Agent (model, mode)                        | Result                                | Duration | Log                     | Commit  | Note                                                                                                     |
+| ---------------- | ---- | ------------------------------------------ | ------------------------------------- | -------- | ----------------------- | ------- | -------------------------------------------------------------------------------------------------------- |
+| 2026-12-01 14:37 | 0    | orchestrator                               | pre-flight OK                         | —        | —                       | —       | 042 merged; no open PR; fresh start                                                                      |
+| 2026-12-01 14:37 | 1    | orchestrator                               | merged origin/dev, status In Progress | —        | —                       | —       | doc moved back from dev-done/ (git rename detection)                                                     |
+| 2026-12-01 14:48 | 2    | task-implementer (Opus, build, fresh)      | plan                                  | 10m      | 043-log-plan.md         | 28e18aa |                                                                                                          |
+| 2026-12-01 14:52 | 2    | task-reviewer (Opus, plan)                 | plan review: FAIL                     | 3m       | 043-log-rev-r1-plan.md  | 28e18aa | F1, F2 normal; F3, F4 wording applied by orchestrator                                                    |
+| 2026-12-01 15:06 | 2    | task-implementer (Opus, plan fix, resumed) | plan                                  | 8m       | 043-log-plan.md         | ed1dd7a | F1, F2                                                                                                   |
+| 2026-12-01 15:06 | 2    | task-reviewer (Opus, plan, resumed)        | plan review: PASS (with edits)        | 1m       | 043-log-rev-r1-plan2.md | ed1dd7a | F1–F4 closed; F5 wording applied                                                                         |
+| 2026-12-01 15:07 | 2    | orchestrator                               | merged origin/dev                     | —        | —                       | 994fcea | pre-review said merge-dev (036.02 CLI paths, register); no doubled rows                                  |
+| 2026-12-01 15:30 | 3    | task-implementer (Opus, build, resumed)    | green                                 | 23m      | 043-log-imp-r1.md       | 3401213 | 4 deviations in impl log                                                                                 |
+| 2026-12-01 15:30 | 4    | orchestrator                               | pre-review: continue                  | —        | —                       | —       | normal + security reviewers spawned                                                                      |
+| 2026-12-01 15:36 | 4    | task-reviewer (Opus, security)             | PASS                                  | 3m       | 043-log-rev-r1-sec.md   | 3401213 | G3 fence: 13 probes, no bypass                                                                           |
+| 2026-12-01 15:36 | 4    | task-reviewer (Opus, normal)               | FAIL                                  | 6m       | 043-log-rev-r1.md       | 3401213 | F1 placement picks wrong display (mixed scale); F2 T17 skips sign-in/Helper rows; F3, F4 wording applied |
+| 2026-12-01 15:36 | 5    | orchestrator                               | status Changes Requested              | —        | —                       | —       | round 2, size small                                                                                      |
 
 ## Decisions
 
@@ -25,6 +31,13 @@ task: 043 · branch: task/043-menu-bar-popover-with-a-status-card-in-place-of-th
 - 2026-12-01 15:06 — plan re-check: only F5 (wording) → PASS with edits; applied the replacement Lint-fence bullet to the plan; resume implementer with `plan review: passed 043-log-rev-r1-plan2.md`.
 - 2026-12-01 15:06 — usage rows for resumed agents copy Claude Code's reported figures, which are cumulative for the agent.
 - 2026-12-01 15:06 — note "`Menu::default()` not in the method list": accept — the type ban catches it (names `Menu`).
+- 2026-12-01 15:30 — targeted security pass: spawned — the task adds a guard (the clippy menu lint fence, G3).
+- 2026-12-01 15:36 — round 1 FAIL: applied wording F3 (plan T26 row) and F4 (ADR 0017 lines 8 and 12, cli.rs `--settings` help, lib.rs module doc; lib.rs line rewrapped to 100 cols). Claims scan flags ADR 0017:8 — cleared by the reviewer's muda 0.21.2 source check (F4).
+- 2026-12-01 15:36 — round 2 size: small — 2 blocking findings (F1 placement selection, F2 test-only); no route, table, contract change; no concurrency, lock, transaction, idempotency or guard finding. Resume the implementer; scoped review by the same reviewer.
+- 2026-12-01 15:36 — note "general.md / architecture.md:5,12 still say tray-icon + muda": accept — keel-generated strings.
+- 2026-12-01 15:36 — note "apply_popover(Open) with no controller leaves Open with no window": accept — reachable only during shutdown.
+- 2026-12-01 15:36 — note "T27 red runs are manual": accept — fence lists pinned by manifest.rs; also plan Known limit 8.
+- 2026-12-01 15:36 — security note "G3 cannot stop an NSMenu via objc2": accept — needs `unsafe`, allowed only in ADR-listed platform modules; plan Known limit 8 (convention guard, not a security guard).
 
 ## Related logs
 
@@ -32,3 +45,6 @@ task: 043 · branch: task/043-menu-bar-popover-with-a-status-card-in-place-of-th
 - [043-log-plan.md](043-log-plan.md)
 - [043-log-rev-r1-plan.md](043-log-rev-r1-plan.md)
 - [043-log-rev-r1-plan2.md](043-log-rev-r1-plan2.md)
+- [043-log-imp-r1.md](043-log-imp-r1.md)
+- [043-log-rev-r1.md](043-log-rev-r1.md)
+- [043-log-rev-r1-sec.md](043-log-rev-r1-sec.md)

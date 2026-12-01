@@ -36,7 +36,7 @@ pub struct Cli {
     pub timeout_ms: u64,
 
     /// Bring the Settings window forward: in the running Agent when one holds the lock (instead of
-    /// its menu), else in this one at start (task 037).
+    /// its popover), else in this one at start (task 037).
     #[arg(long, conflicts_with = "ping_helper")]
     pub settings: bool,
 
