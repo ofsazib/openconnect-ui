@@ -6,9 +6,10 @@ run: quick · mode: build · plan: `042-log-plan.md` (Test table statuses update
 
 | command | exit | SHA |
 | --- | --- | --- |
-| `make x CMD="cargo fmt --all --check && cargo clippy --all-targets --all-features -p agent -p ocui-core -- -D warnings"` | 0 | 85338cf |
-| `make x CMD="cargo nextest run -p ocui-core -p agent --no-fail-fast -E 'package(ocui-core) \| (package(agent) & (kind(lib) \| binary(settings_flow) \| binary(trusted_flow) \| binary(history_worker))) - test(/platform::sso::tests/)'"` (1192 passed) | 0 | 85338cf |
-| `node scripts/merge-recheck.mjs --pre-review` | `merge-dev` | da7ca48 |
+| `make x CMD="cargo fmt --all --check && cargo clippy --all-targets --all-features -p agent -p ocui-core -- -D warnings"` | 0 | 4c48aac |
+| `make x CMD="cargo nextest run -p ocui-core -p agent --no-fail-fast -E 'package(ocui-core) \| (package(agent) & (kind(lib) \| binary(settings_flow) \| binary(trusted_flow) \| binary(history_worker))) - test(/platform::sso::tests/)'"` (1197 passed) | 0 | 4c48aac |
+| `node scripts/merge-recheck.mjs --pre-review` | continue | 4c48aac |
+| `make test` | not run (run level quick) | — |
 | `python3 -m fontTools.subset emoji-icon-font.ttf --unicodes=1F464,1F6E1,1F553,2699,1F511 --no-hinting --desubroutinize --output-file=crates/agent/assets/icons.ttf` (fontTools 4.60.2) | 0 | — |
 
 | files edited |
