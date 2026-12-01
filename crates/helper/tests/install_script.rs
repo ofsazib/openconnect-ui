@@ -2397,14 +2397,17 @@ fn uninstall_leaves_nothing_behind() {
     assert!(!env.state().exists(), "the job is still loaded");
 }
 
-/// A fake app holding the two wrappers and a recording `helper-install.sh`.
+/// A fake app holding the two wrappers and a recording `helper-install.sh`: it writes its argv
+/// (NUL-separated) to `args.log`, its environment (`env`) to `env.log` and where `launchctl`
+/// resolves (`command -v`) to `launchctl.log`, each beside itself (task 034: `uninstall.sh` clears
+/// the environment, so the log path can't come from a variable).
 struct FakeApp {
     _tmp: TempDir,
     app: PathBuf,
     log: PathBuf,
 }
 
-const RECORDER: &str = "#!/bin/bash\nprintf '%s\\0' \"$@\" > \"$ARGS_LOG\"\n";
+const RECORDER: &str = "#!/bin/bash\nd=$(dirname \"$0\")\nprintf '%s\\0' \"$@\" > \"$d/args.log\"\nenv > \"$d/env.log\"\ncommand -v launchctl > \"$d/launchctl.log\"\n";
 
 impl FakeApp {
     fn new(name: &str) -> FakeApp {
@@ -2435,7 +2438,7 @@ impl FakeApp {
                 .unwrap()
                 .success();
         assert!(ok);
-        let log = tmp.path().join("args.log");
+        let log = res.join("args.log");
         FakeApp {
             _tmp: tmp,
             app,
@@ -2444,13 +2447,28 @@ impl FakeApp {
     }
 
     fn run(&self, script: &str, args: &[&str]) -> Output {
-        Command::new("/bin/bash")
-            .env_clear()
-            .env("ARGS_LOG", &self.log)
-            .arg(self.app.join("Contents/Resources/helper").join(script))
+        self.run_env(script, args, &[])
+    }
+
+    /// Runs `script` under a cleared environment holding only `env`.
+    fn run_env(&self, script: &str, args: &[&str], env: &[(&str, &str)]) -> Output {
+        let mut cmd = Command::new("/bin/bash");
+        cmd.env_clear();
+        for (k, v) in env {
+            cmd.env(k, v);
+        }
+        cmd.arg(self.app.join("Contents/Resources/helper").join(script))
             .args(args)
             .output()
             .unwrap()
+    }
+
+    /// A log the recorder wrote beside itself, then removed.
+    fn side_log(&self, name: &str) -> Option<String> {
+        let p = self.app.join("Contents/Resources/helper").join(name);
+        let text = fs::read_to_string(&p).ok()?;
+        let _ = fs::remove_file(&p);
+        Some(text)
     }
 
     fn recorded(&self) -> Option<Vec<String>> {
@@ -2537,4 +2555,55 @@ fn wrappers_refuse_outside_an_app() {
             stderr(&out)
         );
     }
+}
+
+/// Task 034 G6 (plan P2): Homebrew runs the cask's `uninstall.sh` with `sudo -E`, so root gets the
+/// caller's environment. The wrapper starts `helper-install.sh` under `env -i` with only the
+/// system `PATH`: a planted `launchctl` first on the caller's `PATH` is not found and planted
+/// variables (one defined here, and `BASH_ENV`) don't reach it.
+#[test]
+fn uninstall_wrapper_clears_the_environment() {
+    let fake = FakeApp::new("OpenConnect UI.app");
+    let stubs = tempfile::tempdir().unwrap();
+    let planted = stubs.path().join("launchctl");
+    write_exec(&planted, b"#!/bin/sh\nexit 0\n");
+    let bash_env = stubs.path().join("bash_env.sh");
+    fs::write(&bash_env, "OCUI_TEST_FROM_BASH_ENV=1\n").unwrap();
+    let path = format!("{}:/usr/bin:/bin:/usr/sbin:/sbin", stubs.path().display());
+    // The outer bash sources BASH_ENV (a file that only sets a shell variable); the variable
+    // itself must not reach helper-install.sh.
+    let out = fake.run_env(
+        "uninstall.sh",
+        &[],
+        &[
+            ("PATH", &path),
+            ("OCUI_TEST_VAR", "1"),
+            ("BASH_ENV", bash_env.to_str().unwrap()),
+            ("HOME", "/tmp/ocui-test-home"),
+        ],
+    );
+    assert_exit(&out, 0);
+    assert_eq!(
+        fake.recorded().unwrap(),
+        ["uninstall".to_owned(), "--bundle-id".to_owned(), ID.to_owned()]
+    );
+    let env = fake.side_log("env.log").unwrap();
+    let names: Vec<&str> = env
+        .lines()
+        .map(|l| l.split('=').next().unwrap())
+        .collect();
+    for n in &names {
+        assert!(
+            ["PATH", "PWD", "SHLVL", "_", "OLDPWD"].contains(n),
+            "unexpected variable {n} in {env}"
+        );
+    }
+    assert!(
+        env.lines().any(|l| l == "PATH=/usr/bin:/bin:/usr/sbin:/sbin"),
+        "{env}"
+    );
+    assert_eq!(
+        fake.side_log("launchctl.log").unwrap().trim(),
+        "/bin/launchctl"
+    );
 }
