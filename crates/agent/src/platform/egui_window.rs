@@ -163,6 +163,16 @@ impl EguiWindow {
         self.window.focus_window();
     }
 
+    /// Moves the window's top-left corner to `at` (task 043: the popover's placement).
+    pub fn set_outer_position(&self, at: winit::dpi::LogicalPosition<f64>) {
+        self.window.set_outer_position(at);
+    }
+
+    /// Asks for a new inner size (task 043: the popover follows its content).
+    pub fn request_inner_size(&self, size: winit::dpi::LogicalSize<f64>) {
+        let _ = self.window.request_inner_size(size);
+    }
+
     /// Feeds a window event to egui; a resize reconfigures the surface. Asks for a redraw when
     /// egui wants one.
     pub fn on_event(&mut self, event: &WindowEvent) {

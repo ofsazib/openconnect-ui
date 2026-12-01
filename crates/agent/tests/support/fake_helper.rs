@@ -39,6 +39,9 @@ struct Shared {
     replies: Mutex<VecDeque<Script>>,
     hold: Mutex<bool>,
     hold_cv: Condvar,
+    /// Task 023.01: connections that found `hold` set (counted before they wait).
+    held: Mutex<usize>,
+    held_cv: Condvar,
     reply_hold: Mutex<bool>,
     reply_cv: Condvar,
     /// Task 029: the `Pong` version (`None`: the agent crate's version).
@@ -165,6 +168,19 @@ impl FakeHelper {
         self.shared.reply_cv.notify_all();
     }
 
+    /// Waits until `n` connections in all found [`FakeHelper::hold`] set (each counted once,
+    /// before it waits), 10 s at most (task 023.01).
+    #[allow(dead_code, reason = "used by trusted_flow only")]
+    pub fn wait_held(&self, n: usize) {
+        let end = Instant::now() + WAIT;
+        let mut held = self.shared.held.lock().unwrap();
+        while *held < n {
+            let left = end.saturating_duration_since(Instant::now());
+            assert!(!left.is_zero(), "no {n} held connection(s) within 10 s");
+            held = self.shared.held_cv.wait_timeout(held, left).unwrap().0;
+        }
+    }
+
     /// Lets held connections go on.
     pub fn release(&self) {
         *self.shared.hold.lock().unwrap() = false;
@@ -252,6 +268,10 @@ fn pong(shared: &Shared) -> Reply {
 fn serve(mut s: UnixStream, shared: &Shared) {
     {
         let mut held = shared.hold.lock().unwrap();
+        if *held {
+            *shared.held.lock().unwrap() += 1;
+            shared.held_cv.notify_all();
+        }
         while *held {
             held = shared.hold_cv.wait(held).unwrap();
         }

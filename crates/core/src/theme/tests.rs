@@ -54,6 +54,11 @@ fn palette_follows_appearance() {
         }
         let c = contrast(p.accent_text, p.accent);
         assert!(c >= 3.0, "accent text: {c}");
+        // Task 043: the status dots stand out from the popover's group background.
+        for dot in [p.ok, p.warn, p.error] {
+            let c = contrast(dot, p.group_bg);
+            assert!(c >= 2.0, "dot {dot:?}: {c}");
+        }
     }
     // Light backgrounds are lighter than dark ones.
     assert!(luminance(LIGHT.window_bg) > luminance(DARK.window_bg));

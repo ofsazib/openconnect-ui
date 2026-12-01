@@ -29,7 +29,7 @@ crates/core     ← no OS crates, #![forbid(unsafe_code)]
   login_item    the login-item port (`LoginItem`), SMAppService status and error kinds, the worker rules
   ports/        traits: Notifier (`ocui_core::notify::Notifier`, task 015), TunnelRunner, Clock (sleep/wake and network change: the Agent's `runtime::system::SystemMonitor`, task 014)
 crates/agent    → core          (user process, main-thread event loop; runs the pinned openconnect --authenticate as the user for SSO, task 020)
-  ui/           tray + muda menu, egui windows, rendered from one state value
+  ui/           tray + egui popover (ADR 0017), egui windows, rendered from one state value
   runtime/      tokio tasks: Helper client, Reconnect policy driver, event fan-in
   platform/     macOS adapters for the ports (security-framework, objc2 incl. ServiceManagement, SystemConfiguration)
 crates/helper   → core          (root LaunchDaemon)

@@ -1,5 +1,5 @@
-//! The Settings window's theme (task 042): egui visuals from `ocui_core::theme`'s palettes, the
-//! toggle switch, the inset row group and the icon font. egui only, no OS call; the platform
+//! The theme of the Settings window (task 042) and the popover (task 043): egui visuals from
+//! `ocui_core::theme`'s palettes, the toggle switch, the inset row group and the icon font. egui only, no OS call; the platform
 //! module reads the macOS appearance and the controller keeps the last one received.
 //!
 //! [`install`] runs once on a new window's context: it adds the icon font as its own family
@@ -17,7 +17,7 @@ use ocui_core::theme::{Appearance, METRICS, Palette, Rgb, palette};
 /// The icon font's family name.
 pub const ICON_FAMILY: &str = "ocui-icons";
 
-/// The icon font: a 5-glyph subset of `emoji-icon-font.ttf` (MIT; `assets/icons.txt`).
+/// The icon font: a 7-glyph subset of `emoji-icon-font.ttf` (MIT; `assets/icons.txt`).
 const ICON_FONT: &[u8] = include_bytes!("../../assets/icons.ttf");
 
 /// The icons the window draws (closed list), one code point each in the icon font.
@@ -33,16 +33,22 @@ pub enum Icon {
     General,
     /// A secret stored in the Keychain.
     Keychain,
+    /// The Default Profile's mark `★` (task 043: egui's text fonts have no such glyph).
+    Star,
+    /// The Command key `⌘` (task 043).
+    Command,
 }
 
 impl Icon {
     /// Every icon.
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 7] = [
         Self::Profiles,
         Self::Trusted,
         Self::History,
         Self::General,
         Self::Keychain,
+        Self::Star,
+        Self::Command,
     ];
 
     /// The icon's code point in the icon font.
@@ -54,6 +60,8 @@ impl Icon {
             Self::History => '\u{1F553}',
             Self::General => '\u{2699}',
             Self::Keychain => '\u{1F511}',
+            Self::Star => '\u{2605}',
+            Self::Command => '\u{2318}',
         }
     }
 }
@@ -304,6 +312,10 @@ mod tests {
         let body = egui::FontId::proportional(14.0);
         assert!(h.ctx.fonts_mut(|f| f.has_glyph(&body, 'A')));
         assert!(!h.ctx.fonts_mut(|f| f.has_glyph(&body, '\u{1F6E1}')));
+        // Task 043: ★ and ⌘ only through the icon family.
+        for c in ['\u{2605}', '\u{2318}'] {
+            assert!(!h.ctx.fonts_mut(|f| f.has_glyph(&body, c)), "{c}");
+        }
     }
 
     struct T {

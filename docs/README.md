@@ -18,6 +18,7 @@ the docs are used day to day: [`docs/ai-development-guide.md`](ai-development-gu
 | `docs/03-backlog/tasks/dev-done/<phase>/` | Done task docs and their logs, moved here when merged |
 | `docs/03-backlog/reviews/` | Standalone review reports (one file per review, from its `TEMPLATE.md`) |
 | `docs/03-backlog/process-metrics.md` | One row per finished task: rounds, usage and time |
+| `docs/03-backlog/lessons.md` | Rules learned from review findings; every agent reads it |
 | `docs/04-releases/` | Release notes, one file per promotion to `main` or production |
 | `docs/05-weekly-status/` | Weekly status and progress reports, one dated file each |
 | `docs/ai-development-guide.md` | The AI development guide: setup, skills and agents, everyday workflows |

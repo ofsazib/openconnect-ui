@@ -71,8 +71,10 @@ pub struct Palette {
     pub field_bg: Rgb,
     /// Error text.
     pub error: Rgb,
-    /// Warning text.
+    /// Warning text, and the busy status dot (task 043).
     pub warn: Rgb,
+    /// The connected status dot (task 043).
+    pub ok: Rgb,
 }
 
 /// The light palette.
@@ -89,6 +91,7 @@ pub const LIGHT: Palette = Palette {
     field_bg: Rgb(0xFF, 0xFF, 0xFF),
     error: Rgb(0xC4, 0x1E, 0x14),
     warn: Rgb(0x9A, 0x58, 0x00),
+    ok: Rgb(0x24, 0x8A, 0x3D),
 };
 
 /// The dark palette.
@@ -105,6 +108,7 @@ pub const DARK: Palette = Palette {
     field_bg: Rgb(0x1C, 0x1C, 0x1E),
     error: Rgb(0xFF, 0x6B, 0x60),
     warn: Rgb(0xFF, 0xD6, 0x0A),
+    ok: Rgb(0x30, 0xD1, 0x58),
 };
 
 /// The palette of `appearance`.

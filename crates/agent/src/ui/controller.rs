@@ -441,15 +441,17 @@ fn spawn_history(deps: HistoryDeps, sink: &Arc<dyn UiSink>) -> Result<HistoryWor
     Ok(history)
 }
 
-/// Starts each monitor with a sink to the driver; one that fails to start logs
-/// `system_monitor_failed` with its name and is left out.
+/// Starts each monitor with a sink to the driver that also taps sleep and wake to `ui`
+/// (task 043); one that fails to start logs `system_monitor_failed` with its name and is left
+/// out.
 fn start_monitors(
     monitors: Vec<Box<dyn SystemMonitor>>,
     driver_tx: &DriverSender,
+    ui: &Arc<dyn UiSink>,
 ) -> Vec<Box<dyn MonitorGuard>> {
     let mut guards = Vec::new();
     for monitor in monitors {
-        match monitor.start(SystemSink::new(driver_tx.clone())) {
+        match monitor.start(SystemSink::new(driver_tx.clone()).with_ui(Arc::clone(ui))) {
             Ok(guard) => guards.push(guard),
             Err(e) => tracing::warn!(
                 event = "system_monitor_failed",
@@ -550,7 +552,7 @@ impl Controller {
                 driver_tx.clone(),
             ),
         );
-        let monitors = start_monitors(deps.monitors, &driver_tx);
+        let monitors = start_monitors(deps.monitors, &driver_tx, &deps.sink);
         let entries = deps.profiles.iter().map(ProfileEntry::of).collect();
         let mut model = UiModel::new(entries, deps.profiles_unreadable, deps.now);
         model.set_default(deps.app_settings.settings.default_profile());
@@ -950,6 +952,8 @@ impl Controller {
                 self.on_appearance(a);
                 Vec::new()
             }
+            // Task 043: the tray closes the popover; the driver gets the event itself.
+            UiMsg::Power(_) => Vec::new(),
             UiMsg::Control(ticket, command) => self.on_control(ticket, command, now),
             UiMsg::ControlGone(ticket) => {
                 self.watches.retain(|w| w.ticket != ticket);
@@ -1616,7 +1620,7 @@ impl Controller {
         std::mem::replace(&mut self.window_wish, WindowWish::None)
     }
 
-    /// `true` once after an `Activate { Menu }` (task 037): the tray opens its menu. The tray
+    /// `true` once after an `Activate { Menu }` (task 037): the tray opens its popover. The tray
     /// takes it only while its item exists, so a wish made before stays until then.
     pub fn take_menu_wish(&mut self) -> bool {
         matches!(

@@ -21,7 +21,8 @@
 # - a component listing a `worktree-init` target: `make -s -C <path> worktree-init` once per run
 #   (e.g. fetch a test-selection cache when missing); a failure is only a warning.
 # - .claude/state: a symlink to the main checkout's, so run state (the usage hold) is shared.
-#   The run level is not in it: it is `.run-level` at each checkout's root (ORCHESTRATION.md).
+#   The run level is not in it: it is each checkout's own git-ignored `.run-level`, so one task
+#   ending never clears another's, and no write resolves outside the worktree.
 #
 # Names: the compose project is <slug>-<folder>-<6 hex> (<folder>-<6 hex> when the folder already
 # starts with <slug>-), <6 hex> being the start of the SHA-256 of the worktree's physical path. The

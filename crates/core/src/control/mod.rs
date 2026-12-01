@@ -231,7 +231,7 @@ pub enum Target {
 /// What an `Activate` brings forward in the running Agent (closed list; task 037).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ActivateTarget {
-    /// The tray menu opens.
+    /// The menu-bar popover opens.
     Menu,
     /// The Settings window opens or comes forward.
     Settings,

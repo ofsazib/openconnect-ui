@@ -1,10 +1,12 @@
 //! The menu-bar UI: the controller over `ocui_core::ui_model`, the template icons, the tray
-//! rendered from them, the Settings window's egui view (task 011), the password prompt's
-//! (task 012), the one-time code dialog's (task 018) and the Settings window's theme (task 042).
+//! rendered from them, the popover's egui view (task 043), the Settings window's egui view
+//! (task 011), the password prompt's (task 012), the one-time code dialog's (task 018) and the
+//! window theme (task 042).
 
 pub mod controller;
 pub mod icon;
 pub mod otp_view;
+pub mod popover_view;
 pub mod prompt_view;
 pub mod secret_text;
 pub mod settings_view;

@@ -38,6 +38,20 @@ impl FakeWifi {
         self.calls.load(Ordering::SeqCst)
     }
 
+    /// Waits until at least `n` reads started, 10 s at most (task 023.01).
+    #[allow(dead_code, reason = "used by trusted_flow only")]
+    pub fn wait_calls(&self, n: usize) {
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while self.calls() < n {
+            assert!(
+                std::time::Instant::now() < end,
+                "no {n} Wi-Fi read(s) within 10 s (got {})",
+                self.calls()
+            );
+            std::thread::yield_now();
+        }
+    }
+
     /// The thread names of the reads.
     pub fn threads(&self) -> Vec<String> {
         self.threads.lock().unwrap().clone()
