@@ -7,7 +7,10 @@ status: In Progress
 epic: UI refresh
 parent:
 depends_on: [042]
-spec_refs: [docs/00-requirements/01-interface-specs/openconnect-ui-requirements-v1.md, docs/01-technical-specs/07-coding-standards/app.md] # spec A3, §F1; app.md tray-icon, egui windows, platform module
+spec_refs: [
+    docs/00-requirements/01-interface-specs/openconnect-ui-requirements-v1.md,
+    docs/01-technical-specs/07-coding-standards/app.md,
+  ] # spec A3, §F1; app.md tray-icon, egui windows, platform module
 adr_refs: [0017]
 fr_refs: [NFR-UX-001, FR-MENU-001, FR-MENU-002] # NFR-UX-001 menu part; FR-MENU-002 UI part (same content, new surface)
 security_sensitive: false # no guard, secret or IPC change; the popover sends the same UiCommand messages as the menu
@@ -91,6 +94,12 @@ has. It reuses task 042's theme module.
 - More than 8 Profiles: the list scrolls within a max height.
 - Multiple displays; menu bar auto-hidden.
 - Known limits: no arrow pointer and no translucent material (ADR 0017).
+- Known limit: a tray click within 300 ms of a focus-loss close is taken as the closing click (`REOPEN_GRACE`); the constant is not verified against AppKit's event order (QA: the second click closes).
+- Known limit: a display change is found by polling the monitor list every 500 ms while the popover is open (plus `ScaleFactorChanged`), so the close can come up to 500 ms after the change.
+- Known limit: placement is clamped to the monitor's full bounds, not its visible frame, so the popover can overlap the Dock.
+- Known limit: while disconnected, the card switch connects the Default Profile only; with no Default Profile it is disabled (the Profile rows connect).
+- Known limit: the card's Profile / IP / Uptime fields are shown only while connected to a listed Profile; every other state shows today's status line, which names the Profile where today's does.
+- Known limit: the Traffic line is not in the popover (Out of Scope); History shows it.
 
 ## 8b. Hostile shapes
 
