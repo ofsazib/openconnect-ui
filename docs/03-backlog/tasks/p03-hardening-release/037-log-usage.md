@@ -8,4 +8,6 @@ pr:
 | 1     | task-reviewer    | Opus   | plan (re-check)                   | PASS (with edits) | 81,308  | 8         | 1m 49s   |
 | 1     | task-implementer | Opus   | build (fresh, resume after stall) | partial           | 200,412 | 70        | 11m 14s  |
 | 1     | task-implementer | Sonnet | final-runs                        | blocked           | 22,903  | 5         | 3m 44s   |
-| 1     | task-implementer | Opus   | build (final-runs fix)            | green             | pending | pending   | pending  |
+| 1     | task-implementer | Opus   | build (final-runs fix)            | green             | 212,236 | 12        | 4m 15s   |
+| 1     | task-reviewer    | Opus   | security                          | FAIL              | 127,787 | 40        | 8m 24s   |
+| 1     | task-reviewer    | Opus   | normal                            | FAIL              | 186,908 | 51        | 12m 27s  |

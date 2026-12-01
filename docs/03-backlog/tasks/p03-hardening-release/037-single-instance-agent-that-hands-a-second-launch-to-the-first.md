@@ -3,7 +3,7 @@ task: 037
 title: [Desktop] Single-instance Agent that hands a second launch to the first
 type: Story
 priority: P3
-status: In Progress
+status: Changes Requested
 epic: Kill switch, import, signed and notarized releases
 parent:
 depends_on: [036]
@@ -98,6 +98,7 @@ responding` and exit 1.
   8. In a team-id build the Agent's own identifier passes the control socket's signature check for every control command, not only `Activate` (scoping the Agent identity to `Activate` is deferred to a later hardening task).
   9. A LaunchServices reopen (double-click, `open -a`, Dock, Spotlight while the app runs) that arrives before the event loop has started (before `resumed`) is handled by AppKit's default handler (nothing shown); one after it opens the menu.
   10. That AppKit delivers a reopen event to the handler (the selector wiring in platform/reopen.rs) is checked by QA only (task §11); the automated tests cover the event codes and the forwarder.
+  11. `agent.lock` is set to mode 0600 at start; if a same-uid process has replaced it with a hard link to another file, that file's mode changes too (it needs a writer in the 0700 data directory, which can already stop the Agent).
 
 ## 8b. Hostile shapes
 
