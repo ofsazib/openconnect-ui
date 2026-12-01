@@ -6,3 +6,6 @@ pr:
 | 1 | task-reviewer | Opus | plan | FAIL | 73,651 | 15 | 2m 59s |
 | 1 | task-implementer | Opus | build (plan fix) | plan | 213,588 | 58 | 1m 42s |
 | 1 | task-reviewer | Opus | plan (re-check) | PASS (with edits) | 96,108 | 6 | 1m 13s |
+| 1 | task-implementer | Opus | build | green | 427,498 | 205 | 42m 21s |
+| 1 | task-reviewer | Opus | security | FAIL | 110,957 | 29 | 8m 58s |
+| 1 | task-reviewer | Opus | normal | FAIL | pending | pending | pending |

@@ -3,7 +3,7 @@ task: 034
 title: "[Desktop] Homebrew release: CI builds ad-hoc apps per architecture, publishes a GitHub release and updates the tap"
 type: Story
 priority: P3
-status: In Progress
+status: Changes Requested
 epic: Kill switch, import, signed and notarized releases
 parent:
 depends_on: [029, 030.02, 031, 036, 037, 031.02, 040]
@@ -165,6 +165,14 @@ them to a GitHub release, and update the cask in `ofsazib/homebrew-tap`.
   14. `scan` cannot read its own log (still running); it has no token.
   15. Homebrew `zap trash:` moves the listed paths to the Trash; the Keychain loop deletes at most
       500 items.
+  16. The workflow lint does not restrict which steps the `tap` job runs after its `TAP_TOKEN`
+      checkout: a reviewed change merged to `main` is outside §8b's threat line (round 1 security
+      review N1).
+  17. The workflow lint does not pin `runs-on` and its YAML parser keeps the last of two duplicate
+      keys: a self-hosted label on `build` and `tap` would share a machine with `TAP_TOKEN` (round 1
+      review N2; needs a follow-up hardening task).
+  18. `scan` does not decode base64 auth headers or open zips nested inside zip artifacts (round 1
+      security review N2).
 
 ## 8b. Hostile shapes
 

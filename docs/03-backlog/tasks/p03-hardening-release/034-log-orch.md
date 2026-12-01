@@ -12,6 +12,10 @@ task: 034 · branch: task/034-homebrew-release-ci-builds-ad-hoc-apps-publishes-a
 | 2026-12-01 23:14 | 2 | task-reviewer (Opus, plan) | plan review: FAIL | 3m | 034-log-rev-r1-plan.md | 649494a | F1 spec amendment A4 (human), F2 re-run clobber, F3 .yaml lint; F4/F5 wording |
 | 2026-12-01 23:18 | 2 | task-implementer (Opus, build, resumed) | plan | 2m | 034-log-plan.md | 74d5676 | plan fix F1–F3 + G6 note; F2 option (a) |
 | 2026-12-01 23:20 | 2 | task-reviewer (Opus, plan) | plan review: PASS (with edits) | 1m | 034-log-rev-r1-plan2.md | 74d5676 | F1–F5 fixed; W1–W4 wording applied |
+| 2026-12-01 23:58 | 3 | task-implementer (Opus, build, resumed) | green | 42m | 034-log-imp-r1.md | eb59203 | last code commit df4e0b1; CI-only rows stand-in tested |
+| 2026-12-02 00:10 | 4 | task-reviewer (Opus, normal) | FAIL | pending | 034-log-rev-r1.md | eb59203 | F1 G6 bypass: dirname via brew PATH before env -i; F2 G2 bypass: github token index/toJSON shapes |
+| 2026-12-02 00:10 | 4 | task-reviewer (Opus, security) | FAIL | 9m | 034-log-rev-r1-sec.md | eb59203 | same F1, F2 |
+| 2026-12-02 00:10 | 5 | orchestrator | status Changes Requested | | | | round 2 full, approach: change |
 
 ## Decisions
 
@@ -26,6 +30,15 @@ task: 034 · branch: task/034-homebrew-release-ci-builds-ad-hoc-apps-publishes-a
 - 2026-12-01 23:16 — developer approved amendment A4 (minimum macOS follows the bundled openconnect). Orchestrator applied it: interface spec §Users and scope line 9 + A4 row; tech spec §7 line 44 cites A4; task doc §5 and §14 (F4 lines 99, 195). Register row NFR-PLAT-001 (D15) is left to the implementer, citing spec A4.
 - 2026-12-01 23:20 — plan re-check: every finding wording (W1–W4) → PASS with edits. Applied W2, W3 and the new D24/D25 rows to the plan; applied task doc Doc fixes D1, D2 (plan limits 1–12 → §8 limits 4–15), D3, D22, D24 (W1), D25 (W4).
 - 2026-12-01 23:20 — plan re-check note (hand-deleted asset under a live cask): accept — covered by the Siblings row and docs/release.md (D23), as the reviewer said.
+
+- 2026-12-02 00:10 — round 1 verdict FAIL (normal + security agree: F1 G6 dirname bypass, F2 G2 github-token shapes). Round 2 size full: both findings are guards. approach: change: both are guard bypasses (step 5). Fresh implementer: previous one passed ~150k context (427k tokens).
+- 2026-12-02 00:10 — note sec N1 (lint doesn't restrict tap job steps after the TAP_TOKEN checkout): accept, outside §8b's threat line; guard note → task doc Known limit 16 and the PR human-review section.
+- 2026-12-02 00:10 — note sec N2 (scan skips base64 auth headers and nested zips): accept, documented; guard note → Known limit 18 and the PR human-review section.
+- 2026-12-02 00:10 — note sec N3 (CI Keychain placeholder in argv): accept, not a credential.
+- 2026-12-02 00:10 — note rev N1 (verify relies on rustup auto-install): accept, a failure publishes nothing.
+- 2026-12-02 00:10 — note rev N2 (lint doesn't pin runs-on; duplicate YAML keys): defer — needs a task (hand-off); guard note → Known limit 17 and the PR human-review section.
+- 2026-12-02 00:10 — note rev N3 (Helper root log and Application Support dirs survive uninstall and --zap): accept, not on AC 7's list; flagged in the PR human-review section.
+- 2026-12-02 00:10 — note rev N4 (4 load timeouts, rerun green): accept.
 
 ## Related logs
 
