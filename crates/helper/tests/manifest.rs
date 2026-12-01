@@ -44,37 +44,127 @@ fn team_id_is_empty_and_compiled_in() {
     );
 }
 
-/// T17 (AC3, G3): clippy refuses exactly the six pid and path lookups, each with a reason.
+/// The `path` of each entry of `key` (an array of tables) in `doc`, sorted; `[]` when absent.
+fn ban_paths(doc: &toml::Table, key: &str) -> Vec<String> {
+    let mut v: Vec<String> =
+        doc.get(key)
+            .and_then(toml::Value::as_array)
+            .map_or_else(Vec::new, |a| {
+                a.iter()
+                    .map(|e| e["path"].as_str().unwrap().to_owned())
+                    .collect()
+            });
+    v.sort();
+    v
+}
+
+/// The four `security-framework` pid and path bans of task 030 (root file).
+const SECURITY_FRAMEWORK_BANS: [&str; 4] = [
+    "security_framework::os::macos::code_signing::GuestAttributes::set_other",
+    "security_framework::os::macos::code_signing::GuestAttributes::set_pid",
+    "security_framework::os::macos::code_signing::SecCode::path",
+    "security_framework::os::macos::code_signing::SecStaticCode::from_path",
+];
+
+/// T17 (task 030, kept by 030.02): the root clippy.toml refuses exactly the four
+/// `security-framework` pid and path lookups, each with a task 030 reason; the two socket-only
+/// entries are gone with the socket.
 #[test]
-fn clippy_bans_pid_lookups() {
+fn root_clippy_bans_pid_and_path_lookups() {
     let doc = workspace_toml("clippy.toml");
-    let paths = |key: &str| -> Vec<String> {
-        let mut v: Vec<String> = doc[key]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|e| {
-                let reason = e["reason"].as_str().unwrap();
-                assert!(reason.starts_with("task 030: "), "{reason}");
-                assert!(e.get("allow-invalid").is_none(), "{e:?}");
-                e["path"].as_str().unwrap().to_owned()
-            })
-            .collect();
-        v.sort();
-        v
-    };
     assert_eq!(
-        paths("disallowed-methods"),
-        [
-            "security_framework::os::macos::code_signing::GuestAttributes::set_other",
-            "security_framework::os::macos::code_signing::GuestAttributes::set_pid",
-            "security_framework::os::macos::code_signing::SecCode::path",
-            "security_framework::os::macos::code_signing::SecStaticCode::from_path",
-            "tokio::net::unix::UCred::pid",
-        ]
+        ban_paths(&doc, "disallowed-methods"),
+        SECURITY_FRAMEWORK_BANS
     );
-    assert_eq!(
-        paths("disallowed-types"),
-        ["nix::sys::socket::sockopt::LocalPeerPid"]
-    );
+    assert_eq!(ban_paths(&doc, "disallowed-types"), Vec::<String>::new());
+    for e in doc["disallowed-methods"].as_array().unwrap() {
+        assert!(
+            e["reason"].as_str().unwrap().starts_with("task 030: "),
+            "{e:?}"
+        );
+        assert!(e.get("allow-invalid").is_none(), "{e:?}");
+    }
+}
+
+/// T1 (task 030.02, AC 1): `crates/helper/clippy.toml` holds every key of the root file with an
+/// equal value (except the two ban lists), every root method and type ban (the four root
+/// methods with `allow-invalid = true`: the Helper does not link `security-framework`), and
+/// exactly the Helper's 5 Unix-socket types and 11 binding functions, each with a task 030.02
+/// reason.
+#[test]
+fn helper_clippy_toml_bans_unix_socket_binding() {
+    let root = workspace_toml("clippy.toml");
+    let helper = workspace_toml("crates/helper/clippy.toml");
+    for (key, value) in &root {
+        if key == "disallowed-methods" || key == "disallowed-types" {
+            continue;
+        }
+        assert_eq!(
+            helper.get(key),
+            Some(value),
+            "{key} differs from the root file"
+        );
+    }
+    for key in helper.keys() {
+        let ban_list = key == "disallowed-methods" || key == "disallowed-types";
+        assert!(
+            ban_list || root.contains_key(key),
+            "{key}: a key the root file does not have"
+        );
+    }
+    let types = [
+        "std::os::unix::net::UnixDatagram",
+        "std::os::unix::net::UnixListener",
+        "tokio::net::UnixDatagram",
+        "tokio::net::UnixListener",
+        "tokio::net::UnixSocket",
+    ];
+    let socket_methods = [
+        "nix::sys::socket::bind",
+        "nix::sys::socket::listen",
+        "std::os::unix::net::UnixDatagram::bind",
+        "std::os::unix::net::UnixDatagram::bind_addr",
+        "std::os::unix::net::UnixListener::bind",
+        "std::os::unix::net::UnixListener::bind_addr",
+        "tokio::net::UnixDatagram::bind",
+        "tokio::net::UnixDatagram::from_std",
+        "tokio::net::UnixListener::bind",
+        "tokio::net::UnixListener::from_std",
+        "tokio::net::UnixSocket::bind",
+    ];
+    assert_eq!(ban_paths(&helper, "disallowed-types"), types);
+    let mut methods: Vec<&str> = socket_methods
+        .iter()
+        .chain(SECURITY_FRAMEWORK_BANS.iter())
+        .copied()
+        .collect();
+    methods.sort_unstable();
+    assert_eq!(ban_paths(&helper, "disallowed-methods"), methods);
+    for key in ["disallowed-types", "disallowed-methods"] {
+        for e in helper[key].as_array().unwrap() {
+            let path = e["path"].as_str().unwrap();
+            let reason = e["reason"].as_str().unwrap();
+            let root_entry = SECURITY_FRAMEWORK_BANS.contains(&path);
+            if root_entry {
+                assert!(reason.starts_with("task 030: "), "{path}");
+                assert_eq!(
+                    e.get("allow-invalid"),
+                    Some(&toml::Value::Boolean(true)),
+                    "{path}"
+                );
+            } else {
+                assert!(reason.starts_with("task 030.02: "), "{path}");
+                assert!(e.get("allow-invalid").is_none(), "{path}");
+            }
+        }
+    }
+    for path in ban_paths(&root, "disallowed-methods") {
+        assert!(methods.contains(&path.as_str()), "root ban {path} missing");
+    }
+    for path in ban_paths(&root, "disallowed-types") {
+        assert!(
+            types.contains(&path.as_str()),
+            "root type ban {path} missing"
+        );
+    }
 }

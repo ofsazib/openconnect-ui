@@ -417,7 +417,8 @@ test('run: all scanners pass; gitleaks git argv unchanged, gitleaks dir runs in 
 // ---------------------------------------------------------------------------------------------
 // Task 016: the make it client (crates/it) is its own workspace with its own Cargo.lock; `run`
 // scans that lock file too (plan R2), and the fixture password is allowed by gitleaks only at
-// tests/it/ocserv/it-user.env (plan G7, R8).
+// tests/it/ocserv/it-user.env (plan G7, R8). Task 030.02: osv-scanner reads the root
+// osv-scanner.toml for both lock files (`--config`).
 
 test('run: cargo audit, cargo deny and osv-scanner also scan crates/it/Cargo.lock', () => {
   const repo = tempRepo();
@@ -430,7 +431,7 @@ test('run: cargo audit, cargo deny and osv-scanner also scan crates/it/Cargo.loc
     'cargo audit --db .security-db/advisory-db --no-fetch --deny warnings --file crates/it/Cargo.lock',
     'cargo deny --locked --offline check',
     'cargo deny --manifest-path crates/it/Cargo.toml --locked --offline check',
-    'osv-scanner scan source --lockfile Cargo.lock --lockfile crates/it/Cargo.lock --offline-vulnerabilities',
+    'osv-scanner scan source --config osv-scanner.toml --lockfile Cargo.lock --lockfile crates/it/Cargo.lock --offline-vulnerabilities',
   ]);
 });
 

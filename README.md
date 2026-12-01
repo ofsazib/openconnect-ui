@@ -1,8 +1,8 @@
 # OpenConnect UI
 
 A native macOS menu-bar app, written in Rust, that manages OpenConnect VPN connections. This is the
-walking skeleton: the menu-bar Agent (a tray item with "Quit"), the Helper (answers `Ping`, `Connect`, `Disconnect`, `Status`, `Subscribe`, `ProbeFingerprint`, `Suspend`, `Kick`, `ProvideOtp` and `KillSwitchOff` on its Unix
-socket and runs the root-owned openconnect copy, task 031) and the OS-neutral `core` crate with the Agent ⇄ Helper protocol.
+walking skeleton: the menu-bar Agent (a tray item with "Quit"), the Helper (answers `Ping`, `Connect`, `Disconnect`, `Status`, `Subscribe`, `ProbeFingerprint`, `Suspend`, `Kick`, `ProvideOtp` and `KillSwitchOff` on its XPC Mach
+service and runs the root-owned openconnect copy, task 031) and the OS-neutral `core` crate with the Agent ⇄ Helper protocol.
 
 ## Host needs
 
@@ -29,10 +29,9 @@ cargo run -p agent             # the menu-bar app: a tray item with "Quit" (no D
 make dev                       # the same, restarted on every change (bacon)
 ```
 
-A dev Helper on a socket you choose (for `make it` and the socket tests until task 030.02). The Agent has no `--socket`: it reaches the Helper only over XPC, on the Mach service `dev.ofsazib.openconnect-ui.helper` that `make helper-install` registers (see _Install the Helper_ below; debug builds' hidden `--test-mach-service` names another one for tests):
+The Helper serves only its XPC Mach service `dev.ofsazib.openconnect-ui.helper`, which launchd offers to the job `make helper-install` registers (see _Install the Helper_ below); a Helper started by hand has no service and exits 1. The Agent reaches it only over XPC (debug builds' hidden `--test-mach-service` names another one for tests):
 
 ```sh
-cargo run -p helper -- --socket /tmp/ocui-test.sock     # prints "ready"; Ctrl-C removes the socket
 cargo run -p agent -- --ping-helper                      # the installed Helper over XPC
 # helper 0.1.0                                            exit 0; exit 1 "agent: cannot reach the Helper at dev.ofsazib.openconnect-ui.helper: …"
 ```
@@ -108,10 +107,8 @@ Mac, before Developer ID signing exists, install it by hand; both targets ask fo
 ```sh
 make helper-install     # builds the Helper (release) and bundles openconnect as you, then installs and starts it
 launchctl print system/dev.ofsazib.openconnect-ui.helper   # state = running
-ls -ld /var/run/dev.ofsazib.openconnect-ui                 # drwxr-xr-x root wheel
-ls -l /var/run/dev.ofsazib.openconnect-ui/                 # helper.sock, owned by you, srw-------
 cargo run -p agent -- --ping-helper                        # over XPC: the installed Helper
-make helper-uninstall   # boots the job out, removes the binary, the openconnect copy directory (and pre-031 copies), the plist and the socket directory
+make helper-uninstall   # boots the job out, removes the binary, the openconnect copy directory (and pre-031 copies), the plist and a socket directory left by a 030-era install
 ```
 
 `make helper-install` writes:
@@ -123,8 +120,9 @@ make helper-uninstall   # boots the job out, removes the binary, the openconnect
 | `/Library/LaunchDaemons/dev.ofsazib.openconnect-ui.helper.plist` (ProgramArguments: the Helper path, `--allowed-uid`, your uid; RunAtLoad, KeepAlive)                                                                                                                                    | root:wheel 0644                                                                          |
 | `/Library/Logs/dev.ofsazib.openconnect-ui/` (the Helper's stdout and stderr go to `helper.log` here)                                                                                                                                                                                     | root:wheel 0755                                                                          |
 
-The Helper creates `/var/run/dev.ofsazib.openconnect-ui/` (root:wheel 0755) at start and refuses to
-start when that path is a symlink, not a directory, or a directory owned by another user. Install
+The Helper serves only its XPC Mach service and binds no socket (task 030.02); install and uninstall
+remove a `/var/run/dev.ofsazib.openconnect-ui/` directory a 030-era install left (holding at most
+`helper.sock`) and report any other shape there with a `left in place:` line. Install
 removes every ACL entry (`chmod -N`) from the Helper, the plist and the log directory, and
 `--install-openconnect` writes the copy without any; before each run the Helper checks the copy
 against its manifest (owners, modes, ACLs, SHA-256 of each file, no unlisted entry) and refuses
@@ -192,15 +190,14 @@ development Mac does not have yet: they are QA steps. The ad-hoc DMG's app opens
 with right-click → Open.
 
 `[workspace.metadata.app] team-id` in `Cargo.toml` is the Developer ID team (10 characters, A-Z
-and 0-9). A Helper built with it set serves only its XPC Mach service (task 030.01): it creates no
-socket directory and binds no Unix socket (it refuses `--socket`, exit 1); libxpc checks every
+and 0-9). A Helper built with it set serves only its XPC Mach service (task 030.01): libxpc checks every
 message against the code requirement (signed by that team as the app, `<bundle id>`, or the
 `ocui` CLI, `<bundle id>.cli`) and the Helper checks each message's audit-token uid; a
 message that fails is dropped and the connection cancelled. The check names the sender of each
 message, so a process that sent before it exec'd an allowed binary and a forked holder of the
 connection are refused (task 030 Known limit 10 is closed for these builds). After updating to
 such a Helper, an older unsigned or ad-hoc signed Agent is refused. A dev build (empty team id)
-checks the uid only, on XPC and on its Unix socket, which it serves until task 030.02. A release needs it set (`check-release.sh` refuses a
+checks the uid only (XPC only, like every build since task 030.02). A release needs it set (`check-release.sh` refuses a
 Helper built without it); an ad-hoc build needs it empty. Keep it empty for development (the
 Helper then logs `signature check disabled: dev build` and checks the uid only).
 
@@ -211,6 +208,12 @@ builds the Agent, the Helper and `ocui` for `aarch64-apple-darwin` and `x86_64-a
 `rust-toolchain.toml`; `.cargo/config.toml` sets `MACOSX_DEPLOYMENT_TARGET` to 13.0) and joins each pair
 with `lipo -create`. `packaging/check-bundle.sh` then checks the archs (`x86_64 arm64`) and `minos 13.0` of `Contents/MacOS/agent`, `Contents/MacOS/helper`, `Contents/MacOS/ocui` and every other regular file in the bundle that `lipo` reads (symlinks are not followed). `make typecheck` (part of `make check`) also runs `cargo check` for
 `x86_64-apple-darwin`, so code that only compiles on arm64 fails the gate; tests run on the host only.
+`make helper-imports` (part of `make check`) builds the release Helper for both targets and checks each
+slice's imported symbols, linked libraries, segments and `__TEXT` sections against closed lists
+(`crates/test-support/src/helper_imports.rs`; no listed import opens a listening socket) and refuses a
+kernel-entry instruction (`svc`, `syscall`, ...) in `__TEXT,__text` and `__TEXT,__stubs` (not in its `__TEXT` data
+sections: task 030.02 Known limit 11); `make bundle` runs the same check on the slices it
+built before joining them.
 
 ```sh
 make perf        # human-run, in a logged-in GUI session (not over SSH); not part of check

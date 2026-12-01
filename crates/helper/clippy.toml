@@ -1,0 +1,46 @@
+# The Helper's clippy config (task 030.02). Clippy reads one clippy.toml per crate (the first one
+# up from the crate's directory), so this file copies every key of the root clippy.toml and adds
+# the Helper's own bans; tests/manifest.rs (T1) fails when the two drift.
+#
+# Copied from the root file:
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true
+allow-panic-in-tests = true
+allow-print-in-tests = true
+doc-valid-idents = ["OpenConnect", "CoreWLAN", "CoreLocation", ".."]
+#
+# The Helper serves only its XPC Mach service (task 030.02, AC 1; a deny list of named std, tokio
+# and nix Unix-socket APIs): no item in this crate (lib, binary, tests) names one of these
+# Unix-socket types or calls one of these binding functions. `disallowed-types` catches imports
+# and type positions; `disallowed-methods` catches each call however its path is written. IP
+# (TCP, UDP) sockets, another crate's socket API and raw FFI are not linted here (task 030.02
+# Known limit 2); G5 refuses them in the built Helper binary, which may import only a closed list
+# of symbols and hold no kernel-entry instruction in __TEXT,__text or __TEXT,__stubs:
+# tests/binary_imports.rs on the binary of the test run, scripts/helper-imports.sh
+# (make check, make bundle) on the release build of both architectures (Known limit 11). The four
+# `security-framework` entries are
+# the root file's; the Helper no longer links that crate, so they carry `allow-invalid = true`.
+disallowed-types = [
+    { path = "std::os::unix::net::UnixListener", reason = "task 030.02: the Helper serves only its XPC Mach service" },
+    { path = "tokio::net::UnixListener", reason = "task 030.02: the Helper serves only its XPC Mach service" },
+    { path = "std::os::unix::net::UnixDatagram", reason = "task 030.02: the Helper serves only its XPC Mach service" },
+    { path = "tokio::net::UnixDatagram", reason = "task 030.02: the Helper serves only its XPC Mach service" },
+    { path = "tokio::net::UnixSocket", reason = "task 030.02: the Helper serves only its XPC Mach service" },
+]
+disallowed-methods = [
+    { path = "security_framework::os::macos::code_signing::GuestAttributes::set_pid", reason = "task 030: look the peer up by audit token (set_audit_token), never by pid", allow-invalid = true },
+    { path = "security_framework::os::macos::code_signing::GuestAttributes::set_other", reason = "task 030: a free-form guest attribute can name a pid; use set_audit_token", allow-invalid = true },
+    { path = "security_framework::os::macos::code_signing::SecStaticCode::from_path", reason = "task 030: a path can be swapped after the check; check the running code by audit token", allow-invalid = true },
+    { path = "security_framework::os::macos::code_signing::SecCode::path", reason = "task 030: a path can be swapped after the check; check the running code by audit token", allow-invalid = true },
+    { path = "std::os::unix::net::UnixListener::bind", reason = "task 030.02: the Helper serves only its XPC Mach service" },
+    { path = "std::os::unix::net::UnixListener::bind_addr", reason = "task 030.02: the Helper serves only its XPC Mach service" },
+    { path = "std::os::unix::net::UnixDatagram::bind", reason = "task 030.02: the Helper serves only its XPC Mach service" },
+    { path = "std::os::unix::net::UnixDatagram::bind_addr", reason = "task 030.02: the Helper serves only its XPC Mach service" },
+    { path = "tokio::net::UnixListener::bind", reason = "task 030.02: the Helper serves only its XPC Mach service" },
+    { path = "tokio::net::UnixListener::from_std", reason = "task 030.02: the Helper serves only its XPC Mach service" },
+    { path = "tokio::net::UnixDatagram::bind", reason = "task 030.02: the Helper serves only its XPC Mach service" },
+    { path = "tokio::net::UnixDatagram::from_std", reason = "task 030.02: the Helper serves only its XPC Mach service" },
+    { path = "tokio::net::UnixSocket::bind", reason = "task 030.02: the Helper serves only its XPC Mach service" },
+    { path = "nix::sys::socket::bind", reason = "task 030.02: the Helper serves only its XPC Mach service" },
+    { path = "nix::sys::socket::listen", reason = "task 030.02: the Helper serves only its XPC Mach service" },
+]

@@ -57,22 +57,18 @@ fn uid() -> String {
 }
 
 /// The real Helper as a launchd job (run at load) and the Agent's endpoint to it.
-fn helper_job() -> (LaunchdJob, HelperEndpoint, tempfile::TempDir) {
-    let dir = tempfile::tempdir().unwrap();
-    let socket = dir.path().join("h.sock");
+fn helper_job() -> (LaunchdJob, HelperEndpoint) {
     let service = unique_service(ocui_core::BUNDLE_ID);
     let uid = uid();
     let args = [
         "--allowed-uid",
         uid.as_str(),
-        "--socket",
-        socket.to_str().unwrap(),
         "--test-mach-service",
         service.as_str(),
     ];
     let job = LaunchdJob::start(ocui_core::BUNDLE_ID, &helper_bin(), &args, &service, true);
     let cli = agent::cli::Cli::try_parse_from(["agent", "--test-mach-service", &service]).unwrap();
-    (job, HelperEndpoint::from_cli(&cli), dir)
+    (job, HelperEndpoint::from_cli(&cli))
 }
 
 async fn next(rx: &mut mpsc::UnboundedReceiver<UiMsg>) -> UiMsg {
@@ -90,7 +86,7 @@ async fn helper_restart_reconnects_and_matches_status() {
     if !cfg!(debug_assertions) {
         return;
     }
-    let (job, helper, _dir) = helper_job();
+    let (job, helper) = helper_job();
     let (tx, mut rx) = mpsc::unbounded_channel();
     let keeper = CookieKeeper::spawn(Arc::new(MemoryCredentialStore::new())).unwrap();
     let (stop, shutdown) = tokio::sync::watch::channel(false);
@@ -131,7 +127,7 @@ async fn command_during_restart_fails_cleanly_then_succeeds() {
     if !cfg!(debug_assertions) {
         return;
     }
-    let (job, helper, _dir) = helper_job();
+    let (job, helper) = helper_job();
     assert!(job.wait_running(true, WAIT));
     let h = helper.clone();
     let racing = tokio::spawn(async move { command(&h, &Request::Status {}).await });

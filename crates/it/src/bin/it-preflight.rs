@@ -17,9 +17,9 @@
 use std::io::{self, Write};
 use std::process::ExitCode;
 
-use ocui_core::ipc::{Reply, Request, SocketPath};
+use ocui_core::ipc::{Reply, Request};
 use ocui_core::profile::ProfileId;
-use ocui_it::client::Conn;
+use ocui_it::client::{Conn, helper_endpoint};
 use ocui_it::preflight::{Verdict, verdict};
 use ocui_it::teardown::{TeardownError, teardown};
 
@@ -35,8 +35,7 @@ fn usage() -> ExitCode {
 }
 
 async fn check() -> u8 {
-    let socket = SocketPath::production();
-    let mut conn = match Conn::open(&socket).await {
+    let mut conn = match Conn::open(&helper_endpoint()).await {
         Ok(c) => c,
         Err(e) => {
             say(&format!(
@@ -92,7 +91,7 @@ async fn disconnect_own(path: &str) -> u8 {
     if own.is_empty() {
         return 0;
     }
-    let mut conn = match Conn::open(&SocketPath::production()).await {
+    let mut conn = match Conn::open(&helper_endpoint()).await {
         Ok(c) => c,
         Err(e) => return TeardownError::Helper(e).exit_code(),
     };

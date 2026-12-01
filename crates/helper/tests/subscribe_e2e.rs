@@ -1,6 +1,8 @@
 //! `Subscribe` through the real Helper and a fake openconnect (task 007 T32–T35, T37, T38; task
 //! 008 T28). Task 007's tests that print `Configured as` on stdout run a cookie `Connect`, the run
-//! whose output uses 007's table; a password run (`--printcookie`) has progress on stderr.
+//! whose output uses 007's table; a password run (`--printcookie`) has progress on stderr. Task
+//! 030.02: over XPC (a launchd test job); the socket's per-write deadline tests (T34, T35, T43)
+//! are gone with the socket (`Lagged` keeps `server::xpc` T10 and the Tunnel's T25).
 
 #![allow(
     clippy::unwrap_used,
@@ -11,13 +13,11 @@
 
 mod common;
 
-use std::io::Read;
-use std::os::unix::net::UnixStream;
 use std::sync::{Arc, Barrier};
 use std::time::Instant;
 
 use common::{
-    Helper, PROFILE_ID, WAIT, assert_eof, connect_with, cookie_body, frame, profile_json,
+    Conn, Helper, PROFILE_ID, WAIT, assert_eof, connect_with, cookie_body, frame, profile_json,
     read_reply, send, send_raw,
 };
 use ocui_core::ipc::{
@@ -40,21 +40,21 @@ fn connecting() -> TunnelState {
 }
 
 /// A connection that sent `Hello` and `Subscribe`; its first reply is not read.
-fn subscribe_raw(helper: &Helper) -> UnixStream {
+fn subscribe_raw(helper: &Helper) -> Conn {
     let mut s = helper.session();
     send(&mut s, &Request::Subscribe {});
     s
 }
 
 /// A subscribed connection and its first state.
-fn subscribe(helper: &Helper) -> (UnixStream, TunnelState) {
+fn subscribe(helper: &Helper) -> (Conn, TunnelState) {
     let mut s = subscribe_raw(helper);
     let first = event(&mut s);
     (s, first)
 }
 
 /// The next `StateChanged` on `s`.
-fn event(s: &mut UnixStream) -> TunnelState {
+fn event(s: &mut Conn) -> TunnelState {
     match read_reply(s) {
         Some(Reply::StateChanged { state }) => state,
         other => panic!("not an event: {other:?}"),
@@ -87,46 +87,13 @@ fn alive(pid: u32) -> bool {
     .is_ok()
 }
 
-fn stop(mut helper: Helper, fake: &FakeDir) {
+fn stop(helper: Helper, fake: &FakeDir) {
     helper.signal(nix::sys::signal::Signal::SIGTERM);
-    assert_eq!(helper.wait().code(), Some(0));
+    assert_eq!(helper.wait_code(), Some(0));
     for pid in fake.spawned() {
         assert!(!alive(pid), "child {pid} outlived its test");
     }
-}
-
-fn many_lines(n: usize) -> Vec<u8> {
-    (1..=n)
-        .flat_map(|i| {
-            format!("Configured as 10.1.{}.{}, with SSL\n", i / 256, i % 256).into_bytes()
-        })
-        .collect()
-}
-
-/// Every byte up to EOF (a reset after the bytes counts as EOF).
-fn read_to_eof(s: &mut UnixStream) -> Vec<u8> {
-    let mut bytes = Vec::new();
-    let mut buf = [0u8; 8192];
-    loop {
-        match s.read(&mut buf) {
-            Ok(0) => return bytes,
-            Ok(n) => bytes.extend_from_slice(&buf[..n]),
-            Err(e) if e.kind() == std::io::ErrorKind::ConnectionReset => return bytes,
-            Err(e) => panic!("read failed: {e}"),
-        }
-    }
-}
-
-/// The whole frames in `bytes`, in order; a cut last frame is dropped.
-fn whole_frames(mut bytes: &[u8]) -> Vec<Reply> {
-    let mut replies = Vec::new();
-    while let Some((header, rest)) = bytes.split_first_chunk::<4>() {
-        let len = usize::try_from(u32::from_be_bytes(*header)).unwrap();
-        let Some(body) = rest.get(..len) else { break };
-        replies.push(decode_reply(body).unwrap());
-        bytes = &rest[len..];
-    }
-    replies
+    drop(helper);
 }
 
 fn ip_of(state: &TunnelState) -> String {
@@ -138,7 +105,7 @@ fn ip_of(state: &TunnelState) -> String {
 
 /// T32: the current state first, then every change in order; `Status` matches.
 #[test]
-fn scripted_sequence_over_the_socket() {
+fn scripted_sequence_over_xpc() {
     let fake = FakeDir::new(&["output-gate", "exit=2"]);
     fake.set_output(
         b"Configured as 10.0.0.1, with SSL connected and DTLS in progress\nConfigured as 10.0.0.2, with SSL connected and DTLS in progress\n",
@@ -237,138 +204,6 @@ fn five_concurrent_subscribers() {
     helper.stderr_with("too_many_subscribers");
 }
 
-/// T34: a subscriber that stops reading gets a prefix of the events, then `Lagged`; the others get
-/// every event and `Status` answers meanwhile.
-#[test]
-fn slow_subscriber_lags_others_get_everything() {
-    const N: usize = 1000;
-    let fake = FakeDir::new(&["output-gate", "output-paced"]);
-    fake.set_output(&many_lines(N), b"");
-    let helper = Helper::start_with_pins(&fake.pins(), &["--read-timeout-ms", "30000"]);
-    let (mut slow, first) = subscribe(&helper);
-    assert_eq!(first, TunnelState::Idle {});
-    let (mut reader, _) = subscribe(&helper);
-    connect(&helper, &cookie_body(COOKIE));
-    let _ = fake.wait_for("ready");
-    fake.open_output_gate();
-    assert_eq!(event(&mut reader), connecting());
-    let mut all = Vec::new();
-    for _ in 0..N {
-        all.push(ip_of(&event(&mut reader)));
-    }
-    let want: Vec<String> = (1..=N)
-        .map(|i| format!("10.1.{}.{}", i / 256, i % 256))
-        .collect();
-    assert_eq!(all, want);
-    assert_eq!(ip_of(&status(&helper)), want[N - 1]);
-    assert_eq!(event(&mut slow), connecting());
-    let mut prefix = Vec::new();
-    loop {
-        match read_reply(&mut slow) {
-            Some(Reply::StateChanged { state }) => prefix.push(ip_of(&state)),
-            Some(Reply::Error {
-                code: IpcError::Lagged,
-            }) => break,
-            other => panic!("unexpected {other:?}"),
-        }
-    }
-    assert_eof(&mut slow);
-    assert!(prefix.len() < N, "{}", prefix.len());
-    assert_eq!(prefix[..], want[..prefix.len()]);
-    stop(helper, &fake);
-}
-
-/// T35: subscribers that never read are closed after the write deadline, freeing their slots.
-#[test]
-fn never_reading_subscribers_are_closed_after_the_deadline() {
-    let fake = FakeDir::new(&["output-gate", "output-paced"]);
-    fake.set_output(&many_lines(1000), b"");
-    let helper = Helper::start_with_pins(&fake.pins(), &["--read-timeout-ms", "500"]);
-    // Each stuck stream reads its first event (so its slot is taken), then never reads again.
-    let stuck: Vec<UnixStream> = (0..MAX_SUBSCRIBERS).map(|_| subscribe(&helper).0).collect();
-    let mut fifth = subscribe_raw(&helper);
-    assert_eq!(
-        read_reply(&mut fifth),
-        Some(Reply::Error {
-            code: IpcError::TooManySubscribers
-        })
-    );
-    connect(&helper, &cookie_body(COOKIE));
-    let _ = fake.wait_for("ready");
-    fake.open_output_gate();
-    let end = Instant::now() + WAIT * 3;
-    loop {
-        let mut s = subscribe_raw(&helper);
-        if let Some(Reply::StateChanged { .. }) = read_reply(&mut s) {
-            break;
-        }
-        assert!(Instant::now() < end, "stuck subscribers were never closed");
-        std::thread::sleep(std::time::Duration::from_millis(50));
-    }
-    helper.stderr_with("subscriber_write_failed");
-    drop(stuck);
-    stop(helper, &fake);
-}
-
-/// T43 (r1 F1): with three subscribers that never read and one that does, the reader gets every
-/// event in order, `Status` answers on another connection meanwhile, and the stuck ones are
-/// closed (whatever they had buffered, then EOF).
-#[test]
-fn never_reading_subscribers_leave_the_reader_every_event() {
-    const N: usize = 1000;
-    let fake = FakeDir::new(&["output-gate", "output-paced"]);
-    fake.set_output(&many_lines(N), b"");
-    let helper = Helper::start_with_pins(&fake.pins(), &["--read-timeout-ms", "500"]);
-    // Each stuck stream reads its first event, then reads nothing until the end of the test.
-    let mut stuck: Vec<UnixStream> = (0..MAX_SUBSCRIBERS - 1)
-        .map(|_| subscribe(&helper).0)
-        .collect();
-    let (mut reader, first) = subscribe(&helper);
-    assert_eq!(first, TunnelState::Idle {});
-    connect(&helper, &cookie_body(COOKIE));
-    let _ = fake.wait_for("ready");
-    fake.open_output_gate();
-    assert_eq!(event(&mut reader), connecting());
-    let want: Vec<String> = (1..=N)
-        .map(|i| format!("10.1.{}.{}", i / 256, i % 256))
-        .collect();
-    let mut all = Vec::new();
-    for i in 0..N {
-        all.push(ip_of(&event(&mut reader)));
-        if i == N / 2 {
-            let mid = ip_of(&status(&helper));
-            assert!(want.contains(&mid), "{mid}");
-        }
-    }
-    assert_eq!(all, want);
-    assert_eq!(ip_of(&status(&helper)), want[N - 1]);
-    helper.stderr_with("subscriber_write_failed");
-    for s in &mut stuck {
-        // Read to EOF (a read that never ends fails at `WAIT`): the Helper closed the stream.
-        // Its last frame may be cut where the write deadline stopped it.
-        let replies = whole_frames(&read_to_eof(s));
-        assert_eq!(
-            replies.first(),
-            Some(&Reply::StateChanged {
-                state: connecting()
-            })
-        );
-        let mut prefix = Vec::new();
-        for (i, r) in replies.iter().enumerate().skip(1) {
-            match r {
-                Reply::StateChanged { state } => prefix.push(ip_of(state)),
-                Reply::Error {
-                    code: IpcError::Lagged,
-                } => assert_eq!(i, replies.len() - 1, "a frame after Lagged"),
-                other => panic!("unexpected {other:?}"),
-            }
-        }
-        assert!(prefix.len() < N, "{}", prefix.len());
-        assert_eq!(prefix[..], want[..prefix.len()]);
-    }
-    stop(helper, &fake);
-}
-
 /// T37: a new subscriber (an Agent restart) gets the current state first; a Helper restart closes
 /// the stream and the new Helper's first event is `Idle`.
 #[test]
@@ -391,7 +226,11 @@ fn resubscribe_after_agent_or_helper_restart() {
     while let Some(reply) = read_reply(&mut b) {
         assert!(matches!(reply, Reply::StateChanged { .. }), "{reply:?}");
     }
-    stop(helper, &fake);
+    assert_eq!(helper.wait_code(), Some(0));
+    for pid in fake.spawned() {
+        assert!(!alive(pid), "child {pid} outlived its test");
+    }
+    drop(helper);
     let again = Helper::start_with_pins(&fake.pins(), &[]);
     assert_eq!(subscribe(&again).1, TunnelState::Idle {});
 }
@@ -437,13 +276,11 @@ fn helper_stderr_has_no_line_ip_or_pin() {
     stop(helper, &fake);
 }
 
-/// One raw frame body, or `None` at EOF.
-fn raw_frame(s: &mut UnixStream) -> Option<Vec<u8>> {
-    let mut header = [0u8; 4];
-    s.read_exact(&mut header).ok()?;
-    let mut body = vec![0u8; usize::try_from(u32::from_be_bytes(header)).unwrap()];
-    s.read_exact(&mut body).unwrap();
-    Some(body)
+/// One raw frame body (the `data` value without its 4-byte length), or `None` when the
+/// connection ended.
+fn raw_frame(s: &mut Conn) -> Option<Vec<u8>> {
+    let frame = s.read_frame()?;
+    Some(frame[4..].to_vec())
 }
 
 /// T28 (AC6, §13.6): a byte dump of every frame on a subscribed and a command connection through
