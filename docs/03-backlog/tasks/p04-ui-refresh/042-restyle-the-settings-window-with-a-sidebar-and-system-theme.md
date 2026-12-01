@@ -7,7 +7,10 @@ status: In Progress
 epic: UI refresh
 parent:
 depends_on: [037]
-spec_refs: [docs/00-requirements/01-interface-specs/openconnect-ui-requirements-v1.md, docs/01-technical-specs/07-coding-standards/app.md] # spec A3, §F1; app.md egui windows and platform module
+spec_refs: [
+    docs/00-requirements/01-interface-specs/openconnect-ui-requirements-v1.md,
+    docs/01-technical-specs/07-coding-standards/app.md,
+  ] # spec A3, §F1; app.md egui windows and platform module
 adr_refs: []
 fr_refs: [NFR-UX-001] # Settings part; the menu part is task 043
 security_sensitive: false # UI over existing secret fields; SecretText stays the only input for secrets, no guard, secret store or IPC change
@@ -66,8 +69,7 @@ built here is reused by the menu-bar popover (task 043).
 
 - The sidebar lists exactly Profiles, Trusted, History, General; selecting one shows that section (NFR-UX-001).
 - Every control present today (fields, Clear History, Import…, Add/Remove Profile, Add/Remove
-  Trusted network, Copy for the CLI tool, Open Login Items, Open Privacy) is still present and
-  works; the existing settings tests pass (NFR-UX-001).
+  Trusted network, Copy for the CLI tool, Open Login Items, Open Privacy) is still present and works; the existing settings tests pass, with only the setup and expected-value changes listed in the plan's D6 table (section navigation, the In Keychain row, the new window size) (NFR-UX-001).
 - Booleans render as toggle switches with their current labels.
 - A saved password or TOTP secret shows "In Keychain" and never a masked value of its length;
   Change reveals an empty SecretText field; Cancel returns to "In Keychain".
@@ -81,7 +83,7 @@ built here is reused by the menu-bar popover (task 043).
 - A very long Profile name or server: truncated, full text on hover.
 - No Profiles: the empty state.
 - Window at its minimum size: nothing overlaps.
-- Known limits: no vibrancy or translucent material (egui draws flat).
+- Known limits: (1) no vibrancy or translucent material (egui draws flat); (2) only the Settings window is themed: the password prompt, OTP and trust windows keep egui's default visuals, unchanged by this task; (3) toggles are AccessKit CheckBox nodes (egui has no switch role), so VoiceOver reads "checkbox, checked/unchecked"; (4) with no Profiles, Duplicate and Delete are not drawn (both disabled today).
 
 ## 8b. Hostile shapes
 
@@ -127,7 +129,7 @@ built here is reused by the menu-bar popover (task 043).
 - [ ] Given each boolean setting, when its toggle is flipped, then the setting changes as before.
 - [ ] Given a saved secret, then "In Keychain" shows; Change → empty field; Cancel → "In Keychain".
 - [ ] Given no Profiles, then the empty state and + show.
-- [ ] Given a 200-character Profile name, then it is truncated and the hover shows it in full.
+- [ ] Given a 200-character Profile name typed in the editor (unsaved; saved names are capped at 64 characters) and a 200-character server, then the header truncates both and the hover shows each in full; given a 64-character saved name, then its list row is truncated and the hover shows it in full.
 - [ ] Error path: N/A — no new error path.
 - [ ] Concurrency: N/A — UI thread only.
 - [ ] Secrets: N/A — no new secret-holding type; SecretText unchanged.
