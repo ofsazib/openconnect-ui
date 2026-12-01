@@ -6,7 +6,7 @@ priority: P3
 status: Draft # set Ready by hand only after the developer's local ad-hoc test of the finished app
 epic: Kill switch, import, signed and notarized releases
 parent:
-depends_on: [029, 030.02, 031, 036, 037]
+depends_on: [029, 030.02, 031, 036, 037, 031.02, 040]
 spec_refs: [docs/00-requirements/01-interface-specs/openconnect-ui-requirements-v1.md, docs/01-technical-specs/01-architecture/openconnect-ui-technical-specification-v01.md] # spec §F18 (amended A2), §Users and scope (Apple Silicon and Intel), §Non-functional (Packaging, amended A2); tech §5 Infra; app.md _Packaging and release_
 adr_refs: [0013]
 fr_refs: [FR-UPD-001, NFR-PLAT-001]
