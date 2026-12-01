@@ -561,15 +561,17 @@ fn keychain_plan_table() {
 /// T08b (plan fix F1): the form each status starts with.
 #[test]
 fn initial_form_per_status() {
-    for (status, remember, hint, forget) in [
-        (PasswordStatus::Stored, true, Some("••••••••"), true),
-        (PasswordStatus::NotStored, false, None, false),
-        (PasswordStatus::Unknown, false, None, true),
+    // Task 042: a stored password is the `In Keychain` row (no placeholder of any length).
+    let field = SecretRow::Field { cancel: false };
+    for (status, remember, row, forget) in [
+        (PasswordStatus::Stored, true, SecretRow::InKeychain, true),
+        (PasswordStatus::NotStored, false, field, false),
+        (PasswordStatus::Unknown, false, field, true),
     ] {
         let s = opened(&work(), P1, status);
         let v = s.view();
         assert_eq!(s.form().remember, remember, "{status:?}");
-        assert_eq!(v.password_hint, hint, "{status:?}");
+        assert_eq!(v.password_row, row, "{status:?}");
         assert_eq!(v.forget, forget, "{status:?}");
         assert!(!s.is_dirty(), "{status:?}");
     }
@@ -577,7 +579,7 @@ fn initial_form_per_status() {
     s.update(SettingsMsg::Add);
     let v = s.view();
     assert!(!s.form().remember);
-    assert_eq!(v.password_hint, None);
+    assert_eq!(v.password_row, field);
     assert!(!v.forget);
 }
 

@@ -1,5 +1,5 @@
 //! The Settings window's Default Profile controls (task 022): `Make Default` in the editor, the
-//! `★` on the default row and the General section's `Connect on launch` checkbox.
+//! `★` on the default row and the General section's `Connect on launch` toggle.
 //!
 //! [`DefaultSection`] holds the last [`AppSnapshot`] the Settings worker reported. It sends an
 //! [`AppJob`] only while `settings.toml` is writable and no job of its own is in flight; a
@@ -145,9 +145,9 @@ impl AppSnapshot {
 /// What the General section draws for Connect on launch.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LaunchView {
-    /// The checkbox is checked.
+    /// The toggle is checked.
     pub checked: bool,
-    /// The checkbox can be clicked.
+    /// The toggle can be clicked.
     pub enabled: bool,
     /// `Connects <name> when the app starts`, while a Default Profile is set.
     pub text: Option<String>,
@@ -225,7 +225,7 @@ impl DefaultSection {
                 .is_some_and(|s| s.resolved(ids(profiles)).is_some())
     }
 
-    /// The checkbox set to `on`: the job, when the checkbox is enabled and `on` differs.
+    /// The toggle set to `on`: the job, when the toggle is enabled and `on` differs.
     pub fn on_set(&mut self, on: bool, profiles: &[Profile]) -> Option<AppJob> {
         if !self.launch_enabled(profiles) || self.writable()?.connect_on_launch() == on {
             return None;

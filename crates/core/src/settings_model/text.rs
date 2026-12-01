@@ -16,13 +16,32 @@ pub const ACTIVE_NOTE: &str = "Changes apply on next connect";
 pub const AT_CAP: &str = "At most 100 Profiles";
 /// The tooltip of `Delete` for the active Profile.
 pub const DISCONNECT_FIRST: &str = "Disconnect first";
-/// The password field's placeholder while a password is stored.
-pub const STORED_HINT: &str = "••••••••";
+/// A stored secret's row (task 042): no field and nothing of the secret is drawn.
+pub const IN_KEYCHAIN: &str = "In Keychain";
+/// The button that reveals a stored secret's empty field (task 042).
+pub const CHANGE: &str = "Change";
+/// The button under a revealed field that shows `In Keychain` again (task 042).
+pub const CANCEL: &str = "Cancel";
+/// The AccessKit label of the password's `Change` (task 042).
+pub const CHANGE_PASSWORD: &str = "Change password";
+/// The AccessKit label of the TOTP secret's `Change` (task 042).
+pub const CHANGE_TOTP: &str = "Change TOTP secret";
+/// The AccessKit label of the password's `Cancel` (task 042).
+pub const CANCEL_PASSWORD: &str = "Cancel password change";
+/// The AccessKit label of the TOTP secret's `Cancel` (task 042).
+pub const CANCEL_TOTP: &str = "Cancel TOTP secret change";
+/// The empty state's text: no Profile yet (task 042).
+pub const EMPTY_STATE: &str = "Add a Profile to get started";
+/// The sidebar's items in order (task 042; closed list, one per [`super::SettingsTab`]).
+pub const SECTIONS: [(super::SettingsTab, &str); 4] = [
+    (super::SettingsTab::Profiles, "Profiles"),
+    (super::SettingsTab::Trusted, "Trusted"),
+    (super::SettingsTab::History, "History"),
+    (super::SettingsTab::General, GENERAL),
+];
 /// The note of the disabled `Single sign-on (browser)` choice, and the inline text of an `sso`
 /// Profile with another protocol (task 020).
 pub const SSO_ANYCONNECT_ONLY: &str = "Single sign-on is supported for AnyConnect only";
-/// The TOTP secret field's placeholder while a TOTP secret is stored (task 019).
-pub const TOTP_STORED_HINT: &str = "••••••";
 /// The help text of the DNS section (task 026), shown in `Use these DNS servers` mode.
 pub const DNS_HELP: &str = "These servers answer every name while connected. An IPv6 server is \
 unreachable on an IPv4-only Tunnel. In a split tunnel, a server outside the Tunnel's networks is \
@@ -288,9 +307,9 @@ pub fn import_refused_text(e: &StoreError) -> String {
     }
 }
 
-/// The heading of the General section (task 021).
+/// The General section's name (task 021; the sidebar item since task 042).
 pub const GENERAL: &str = "General";
-/// The login-item checkbox's label.
+/// The login-item toggle's label.
 pub const OPEN_AT_LOGIN: &str = "Open at login";
 /// The General section's command-line row label (task 036).
 pub const CLI_TOOL: &str = "Command-line tool";
@@ -298,10 +317,10 @@ pub const CLI_TOOL: &str = "Command-line tool";
 pub const CLI_COPY: &str = "Copy";
 /// The `Command-line tool` row outside an app bundle (task 036).
 pub const CLI_TOOL_NOTE: &str = "Available when run from the app bundle";
-/// The note under the checkbox while approval is pending (`requiresApproval`). The task writes
+/// The note under the toggle while approval is pending (`requiresApproval`). The task writes
 /// `System Settings → Login Items`; egui's bundled font has no U+2192, so the text uses `>`.
 pub const NEEDS_APPROVAL: &str = "Needs approval in System Settings > Login Items";
-/// The note under the disabled checkbox when macOS can't find the app (`notFound`).
+/// The note under the disabled toggle when macOS can't find the app (`notFound`).
 pub const INSTALLED_ONLY: &str = "Available in the installed app only";
 /// The button that opens System Settings > Login Items.
 pub const OPEN_LOGIN_ITEMS: &str = "Open Login Items…";
@@ -331,7 +350,7 @@ pub fn unknown_status_text(u: UnknownStatus) -> String {
     format!("Open at login status not recognised (code {})", u.0)
 }
 
-/// The Connect on launch checkbox's label (task 022).
+/// The Connect on launch toggle's label (task 022).
 pub const CONNECT_ON_LAUNCH: &str = "Connect on launch";
 /// The editor's button that makes the selected Profile the Default Profile.
 pub const MAKE_DEFAULT: &str = "Make Default";
@@ -340,7 +359,7 @@ pub const DEFAULT_MARK: &str = "★";
 /// The mark's accessible label.
 pub const DEFAULT_LABEL: &str = "default";
 
-/// The note under the Connect on launch checkbox: `Connects <name> when the app starts`.
+/// The note under the Connect on launch toggle: `Connects <name> when the app starts`.
 #[must_use]
 pub fn connects_on_launch(name: &str) -> String {
     format!("Connects {name} when the app starts")
@@ -370,7 +389,7 @@ pub const ADD_CURRENT: &str = "Add current network";
 pub const REMOVE: &str = "Remove";
 /// `Remove`'s accessible label.
 pub const REMOVE_TRUSTED: &str = "Remove trusted network";
-/// The checkbox's label.
+/// The toggle's label.
 pub const DISCONNECT_ON_TRUSTED: &str = "Disconnect when I join a trusted network";
 /// The note while Location is denied, restricted or unknown.
 pub const LOCATION_NOTE: &str = "Needs Location access to see Wi-Fi names";

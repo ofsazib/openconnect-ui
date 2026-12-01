@@ -86,15 +86,17 @@ fn saved(totp: TotpSave) -> SettingsMsg {
 /// T16: the field, its hint and `Remove TOTP` by status and state.
 #[test]
 fn totp_view_flags() {
-    for (status, hint, remove) in [
-        (TotpStatus::Stored, Some("••••••"), true),
-        (TotpStatus::Unknown, None, true),
-        (TotpStatus::NotStored, None, false),
+    // Task 042: a stored TOTP secret is the `In Keychain` row (no placeholder).
+    let field = SecretRow::Field { cancel: false };
+    for (status, row, remove) in [
+        (TotpStatus::Stored, SecretRow::InKeychain, true),
+        (TotpStatus::Unknown, field, true),
+        (TotpStatus::NotStored, field, false),
     ] {
         let s = opened(status);
         let v = s.view();
         assert!(v.totp, "{status:?}");
-        assert_eq!(v.totp_hint, hint, "{status:?}");
+        assert_eq!(v.totp_row, row, "{status:?}");
         assert_eq!(v.remove_totp, remove, "{status:?}");
         assert!(matches!(s.form().totp.as_str(), ""));
     }
@@ -102,7 +104,7 @@ fn totp_view_flags() {
     let mut s = opened(TotpStatus::Stored);
     s.update(SettingsMsg::Add);
     let v = s.view();
-    assert!(v.totp && !v.remove_totp && v.totp_hint.is_none());
+    assert!(v.totp && !v.remove_totp && v.totp_row == field);
     // Busy (a job runs): field shown only, Remove off.
     let mut s = opened(TotpStatus::Stored);
     type_totp(&mut s, KEY);
@@ -266,7 +268,7 @@ fn totp_buffer_cleared() {
     type_totp(&mut s, KEY);
     s.update(SettingsMsg::Save);
     s.update(saved(ok));
-    assert_eq!(s.view().totp_hint, Some(text::TOTP_STORED_HINT));
+    assert_eq!(s.view().totp_row, SecretRow::InKeychain);
     assert!(s.view().remove_totp);
 }
 
@@ -303,7 +305,7 @@ fn remove_totp_prompt() {
         result: Ok(()),
         totp: TotpStatus::NotStored,
     }));
-    assert!(!s.view().remove_totp && s.view().totp_hint.is_none());
+    assert!(!s.view().remove_totp && s.view().totp_row == (SecretRow::Field { cancel: false }));
     assert!(s.view().banner.is_none());
     // A failure: banner, status from the outcome.
     let mut s = opened(TotpStatus::Stored);
@@ -441,7 +443,9 @@ fn totp_never_in_state_text() {
         texts.extend(v.banner.clone());
         texts.extend(v.errors.iter().map(|(_, t)| (*t).to_owned()));
         texts.extend(v.prompt.as_ref().map(|p| p.text.clone()));
-        texts.extend(v.totp_hint.map(str::to_owned));
+        if v.totp_row == SecretRow::InKeychain {
+            texts.push(text::IN_KEYCHAIN.to_owned());
+        }
         for t in texts {
             assert!(!t.contains("PLANTED"), "{t}");
         }

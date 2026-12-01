@@ -4,6 +4,11 @@
 //! no window, surface or device exists while no window is open. It knows nothing about what it
 //! draws: the caller passes the frame's UI.
 //!
+//! The macOS appearance (task 042): [`EguiWindow::appearance`] reads the window's
+//! `effectiveAppearance` through winit's `Window::theme`, and [`appearance_change`] maps
+//! winit's `ThemeChanged` (sent when winit's key-value observer of `effectiveAppearance`
+//! fires) to an [`Appearance`]; no `unsafe` and no `AppKit` call of its own.
+//!
 //! The adapter and device are requested with [`crate::ui::poll_ready_once`] (wgpu 30's native
 //! futures are ready on first poll); a pending one fails the open, so the main thread never
 //! waits on a future.
@@ -12,6 +17,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use egui::ViewportId;
+use ocui_core::theme::Appearance;
 use winit::event::WindowEvent;
 use winit::event_loop::{ActiveEventLoop, EventLoopProxy};
 use winit::window::{Window, WindowAttributes, WindowId};
@@ -126,6 +132,18 @@ impl EguiWindow {
     #[must_use]
     pub fn id(&self) -> WindowId {
         self.window.id()
+    }
+
+    /// The window's egui context (the theme is installed and applied on it, task 042).
+    #[must_use]
+    pub fn egui_ctx(&self) -> &egui::Context {
+        self.state.egui_ctx()
+    }
+
+    /// The window's macOS appearance now (`Window::theme`; `Light` when winit reports none).
+    #[must_use]
+    pub fn appearance(&self) -> Appearance {
+        self.window.theme().map_or(Appearance::Light, appearance_of)
     }
 
     /// Sets the window title (the password prompt's, when it is reused for another Profile).
@@ -279,5 +297,49 @@ impl EguiWindow {
         }
         textures.set.clear();
         textures.free.clear();
+    }
+}
+
+/// The appearance of a winit theme (closed: two variants each).
+const fn appearance_of(theme: winit::window::Theme) -> Appearance {
+    match theme {
+        winit::window::Theme::Light => Appearance::Light,
+        winit::window::Theme::Dark => Appearance::Dark,
+    }
+}
+
+/// The new appearance of a `ThemeChanged` event; `None` for every other event (task 042).
+#[must_use]
+pub const fn appearance_change(event: &WindowEvent) -> Option<Appearance> {
+    match event {
+        WindowEvent::ThemeChanged(theme) => Some(appearance_of(*theme)),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use winit::window::Theme;
+
+    use super::*;
+
+    /// AC 5 (platform message): `ThemeChanged` maps to its appearance; other events to none.
+    #[test]
+    fn appearance_change_maps_theme_events() {
+        assert_eq!(
+            appearance_change(&WindowEvent::ThemeChanged(Theme::Dark)),
+            Some(Appearance::Dark)
+        );
+        assert_eq!(
+            appearance_change(&WindowEvent::ThemeChanged(Theme::Light)),
+            Some(Appearance::Light)
+        );
+        for other in [
+            WindowEvent::Focused(true),
+            WindowEvent::CloseRequested,
+            WindowEvent::RedrawRequested,
+        ] {
+            assert_eq!(appearance_change(&other), None, "{other:?}");
+        }
     }
 }

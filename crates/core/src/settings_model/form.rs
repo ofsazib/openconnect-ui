@@ -232,8 +232,8 @@ impl fmt::Debug for Fields {
     }
 }
 
-/// The editor's buffers: the fields, the `Remember password` checkbox, the password typed and
-/// the TOTP secret typed (task 019).
+/// The editor's buffers: the fields, the `Remember password` toggle, the password typed, the
+/// TOTP secret typed (task 019) and the two `Change` flags (task 042).
 #[derive(Debug, Default)]
 pub struct FormBuffers {
     /// The fields.
@@ -244,6 +244,24 @@ pub struct FormBuffers {
     pub password: PasswordBuffer,
     /// The TOTP secret typed (empty when none).
     pub totp: PasswordBuffer,
+    /// `Change` was clicked on the stored password (task 042); cleared with the password typed.
+    pub(super) change_password: bool,
+    /// `Change` was clicked on the stored TOTP secret (task 042); cleared with the TOTP typed.
+    pub(super) change_totp: bool,
+}
+
+impl FormBuffers {
+    /// Clears the password typed and ends its `Change` (task 042).
+    pub fn clear_password(&mut self) {
+        self.password.clear();
+        self.change_password = false;
+    }
+
+    /// Clears the TOTP secret typed and ends its `Change` (task 042).
+    pub fn clear_totp(&mut self) {
+        self.totp.clear();
+        self.change_totp = false;
+    }
 }
 
 /// One text field as the renderer gets it (closed list): editable in place, or shown only.
@@ -279,7 +297,7 @@ pub enum Secret<'a> {
 /// writable store, no job running, no prompt open, a selection); the password is
 /// [`Secret::Edit`] only while `fields` and `Remember password` are both on; the TOTP secret is
 /// [`Secret::Edit`] only while `fields` is on. Every other input
-/// (protocol, checkbox, buttons) is a [`super::SettingsMsg`] that the state filters.
+/// (protocol, toggles, buttons) is a [`super::SettingsMsg`] that the state filters.
 #[derive(Debug)]
 pub struct FormEdit<'a> {
     /// Name.
@@ -334,6 +352,8 @@ impl<'a> FormEdit<'a> {
             remember,
             password: typed,
             totp,
+            change_password: _,
+            change_totp: _,
         } = form;
         let Fields {
             name,
