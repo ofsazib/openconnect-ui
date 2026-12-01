@@ -14,6 +14,8 @@
 mod fake_helper;
 #[path = "support/hotkeys.rs"]
 mod hotkeys;
+#[path = "support/installer_fake.rs"]
+mod installer_fake;
 #[path = "support/launcher.rs"]
 #[allow(
     dead_code,
@@ -123,6 +125,14 @@ const PIN: &str = "pin-sha256:47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU=";
 /// A controller over Work (alice) and Home (bob), both with a stored pin, the fake Helper
 /// starting at `initial`.
 fn harness(initial: TunnelState) -> H {
+    harness_with(initial, None)
+}
+
+/// [`harness`] with the Helper install set up (task 029).
+fn harness_with(
+    initial: TunnelState,
+    helper_setup: Option<agent::ui::controller::HelperSetupDeps>,
+) -> H {
     let fake = FakeHelper::start(Some(initial));
     let mut repo = TempRepo::new();
     let work = repo.seed_with("Work", "alice", "vpn.example.com", Some(PIN));
@@ -165,6 +175,7 @@ fn harness(initial: TunnelState) -> H {
         location: wifi::no_location(),
         history: agent::runtime::history_worker::HistoryDeps::none(),
         hotkeys: hotkeys::FakeHotkeys::new().boxed(),
+        helper_setup,
     })
     .unwrap();
     let mut h = H {
@@ -979,5 +990,42 @@ fn prompt_connect_refused_posts_one_notice() {
         h.notifier.titles(),
         ["Couldn't connect to Work: openconnect could not start"]
     );
+    h.shutdown();
+}
+
+/// Task 029 CF-prompt-submit-while-remove (plan fix F1): the prompt's `Connect` while a Helper
+/// removal runs sends no `Connect`; the prompt closes (start refused) and the removal runs once.
+#[test]
+fn prompt_connect_refused_while_helper_removal_runs() {
+    use ocui_core::helper_setup::{HelperOp, InstallOutcome};
+    let installer =
+        installer_fake::RecordingInstaller::new("/Applications/A.app", InstallOutcome::Done);
+    installer.hold();
+    let mut h = harness_with(
+        TunnelState::Idle {},
+        Some(agent::ui::controller::HelperSetupDeps {
+            installer: installer.clone(),
+            app_version: env!("CARGO_PKG_VERSION").parse().unwrap(),
+        }),
+    );
+    if !h.handled.iter().any(|m| m.starts_with("HelperChecked")) {
+        h.pump_until(|m| matches!(m, UiMsg::HelperChecked(_)));
+    }
+    h.open_by_click();
+    h.handle(UiMsg::HelperRequest(HelperOp::Remove));
+    installer.wait_runs(1);
+    h.type_pw(PW);
+    h.prompt(PromptMsg::Connect);
+    assert_eq!(h.view(), None, "the start was refused: the prompt closed");
+    let end = Instant::now() + Duration::from_millis(300);
+    while let Some(left) = end.checked_duration_since(Instant::now()) {
+        if let Ok(msg) = h.rx.recv_timeout(left) {
+            h.handle(msg);
+        }
+    }
+    assert_eq!(h.connects(), 0);
+    assert_eq!(installer.runs().len(), 1);
+    installer.release();
+    h.pump_until(|m| matches!(m, UiMsg::HelperOpDone(..)));
     h.shutdown();
 }

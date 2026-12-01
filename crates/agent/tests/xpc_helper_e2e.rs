@@ -97,6 +97,7 @@ async fn helper_restart_reconnects_and_matches_status() {
         TokioSleeper {
             shutdown,
             unit: Duration::from_millis(20),
+            nudge: None,
         },
         FIRST_EVENT_DEADLINE,
     ));

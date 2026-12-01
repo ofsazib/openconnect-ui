@@ -7,12 +7,16 @@ use crate::profile::ProfileId;
 const PROFILE_PREFIX: &str = "profile:";
 
 /// A menu item id (closed list). [`MenuId::parse`] reads exactly the strings [`fmt::Display`]
-/// writes: `status`, `traffic`, `note`, `hotkey_note`, `cancel_sign_in`, `kill_switch_off`, `no_profiles`,
+/// writes: `status`, `helper_action`, `helper_note`, `traffic`, `note`, `hotkey_note`, `cancel_sign_in`, `kill_switch_off`, `no_profiles`,
 /// `profile:<uuid>`, `disconnect`, `settings`, `view_logs`, `quit`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum MenuId {
     /// The status line (disabled).
     Status,
+    /// `Install Helper…` / `Update Helper…`, or the running op's text (disabled; task 029).
+    HelperAction,
+    /// The failed Helper op's note (disabled; task 029).
+    HelperNote,
     /// The traffic counter line under the status line (disabled; task 027).
     Traffic,
     /// The note under the status line (disabled; task 012).
@@ -44,6 +48,8 @@ impl MenuId {
     pub fn parse(s: &str) -> Option<Self> {
         match s {
             "status" => Some(Self::Status),
+            "helper_action" => Some(Self::HelperAction),
+            "helper_note" => Some(Self::HelperNote),
             "traffic" => Some(Self::Traffic),
             "note" => Some(Self::Note),
             "hotkey_note" => Some(Self::HotkeyNote),
@@ -67,6 +73,8 @@ impl fmt::Display for MenuId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Status => f.write_str("status"),
+            Self::HelperAction => f.write_str("helper_action"),
+            Self::HelperNote => f.write_str("helper_note"),
             Self::Traffic => f.write_str("traffic"),
             Self::Note => f.write_str("note"),
             Self::HotkeyNote => f.write_str("hotkey_note"),

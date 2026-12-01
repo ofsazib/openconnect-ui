@@ -41,6 +41,10 @@ struct Shared {
     hold_cv: Condvar,
     reply_hold: Mutex<bool>,
     reply_cv: Condvar,
+    /// Task 029: the `Pong` version (`None`: the agent crate's version).
+    version: Mutex<Option<ocui_core::ipc::Version>>,
+    /// Task 029: refuse every `Hello` with `UnsupportedVersion`.
+    refuse_hello: Mutex<bool>,
 }
 
 /// The fake Helper; it serves until the test process ends.
@@ -110,6 +114,18 @@ impl FakeHelper {
             }
         });
         shared
+    }
+
+    /// Task 029: answers `Ping` with `v` from now on.
+    #[allow(dead_code, reason = "used by the Helper install tests only")]
+    pub fn set_version(&self, v: ocui_core::ipc::Version) {
+        *self.shared.version.lock().unwrap() = Some(v);
+    }
+
+    /// Task 029: refuses every `Hello` with `UnsupportedVersion` from now on.
+    #[allow(dead_code, reason = "used by the Helper install tests only")]
+    pub fn refuse_hello(&self) {
+        *self.shared.refuse_hello.lock().unwrap() = true;
     }
 
     /// The socket path.
@@ -209,6 +225,30 @@ fn record(shared: &Shared, raw: Vec<u8>) -> Option<Request> {
     decoded
 }
 
+/// Task 029: refuses the `Hello` with `UnsupportedVersion` when set to; `true` when it did.
+fn refused_hello(s: &mut UnixStream, shared: &Shared) -> bool {
+    if !*shared.refuse_hello.lock().unwrap() {
+        return false;
+    }
+    let _ = s.write_all(
+        &encode(&Reply::Error {
+            code: ocui_core::ipc::IpcError::UnsupportedVersion,
+        })
+        .unwrap(),
+    );
+    true
+}
+
+/// Task 029: the `Pong` with the set version (default: the agent crate's).
+fn pong(shared: &Shared) -> Reply {
+    let v = shared
+        .version
+        .lock()
+        .unwrap()
+        .unwrap_or_else(|| env!("CARGO_PKG_VERSION").parse().unwrap());
+    Reply::Pong { helper_version: v }
+}
+
 fn serve(mut s: UnixStream, shared: &Shared) {
     {
         let mut held = shared.hold.lock().unwrap();
@@ -220,6 +260,9 @@ fn serve(mut s: UnixStream, shared: &Shared) {
         return;
     };
     record(shared, hello);
+    if refused_hello(&mut s, shared) {
+        return;
+    }
     let _ = s.write_all(
         &encode(&Reply::Hello {
             protocol_version: 2,
@@ -254,6 +297,8 @@ fn serve(mut s: UnixStream, shared: &Shared) {
                 .pop_front()
                 .unwrap_or(Script::Reply(default))
         }
+        // Task 029: the Helper check's `Ping`.
+        Some(Request::Ping {}) => Script::Reply(pong(shared)),
         // Task 013: no default pin; an unscripted probe gets `ProbeFailed { Network }`.
         Some(Request::ProbeFingerprint { .. }) => shared
             .replies

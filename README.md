@@ -46,6 +46,37 @@ empty or relative; a directory that exists but can't be written drops lines sile
 when it runs as root (dir `0755`, files `0644`), and to stderr otherwise. Each binary keeps its 7
 newest dated files, each capped at 10 MiB.
 
+## Install the Helper from the app (first launch)
+
+The app (`OpenConnect UI.app`, from the Homebrew cask or `make bundle`) installs its own Helper.
+On first launch, while no Helper is installed, the menu reads `Install the Helper to connect` and
+offers `Install Helper…`; the Profile items that connect are disabled while no Helper is
+installed, while the installed one's version differs from the app's, and while an install, update
+or removal runs. `Install Helper…` shows the macOS administrator prompt ("OpenConnect UI
+needs to install its Helper. Updating stops a VPN connection that is up."; Touch ID where macOS
+offers it in that dialog) and runs the app's
+`Contents/Resources/helper/install.sh <your uid>` as root, which installs the files listed below
+(the Helper from `Contents/MacOS/helper`, the openconnect copy from `Contents/Helpers/openconnect`,
+the plist with `--allowed-uid <your uid>`) and starts the job. The install copies these files out of
+the app, so it works from a DMG-mounted or translocated app too. A Helper of another version
+shows `Update Helper…` (the same install; a running Tunnel drops). Cancelling the prompt changes
+nothing; a failed install shows `Helper install failed (exit <n>)` in the menu.
+Settings → `Helper:` shows the status (`Installed, version x`, `Not installed`,
+`Outdated (x, app y)`, `Not responding`, `Checking…`) with `Install…`, `Update…` and `Remove…`;
+`Remove…` runs `Contents/Resources/helper/uninstall.sh` through the same prompt; once the job is
+stopped it flushes the kill switch's pf anchor and removes its state file (a cancelled Remove,
+or one that fails before the job is stopped, leaves the kill switch as it was).
+
+To remove the Helper by hand:
+
+```sh
+sudo launchctl bootout system/dev.ofsazib.openconnect-ui.helper
+sudo pfctl -a com.apple/250.dev.ofsazib.openconnect-ui -F rules     # the kill switch's pf anchor
+sudo rm -f "/Library/Application Support/dev.ofsazib.openconnect-ui/killswitch.toml"
+sudo rm -f /Library/LaunchDaemons/dev.ofsazib.openconnect-ui.helper.plist /Library/PrivilegedHelperTools/dev.ofsazib.openconnect-ui.helper
+sudo rm -rf /Library/PrivilegedHelperTools/dev.ofsazib.openconnect-ui
+```
+
 ## Install the Helper (development)
 
 The Helper runs as a root LaunchDaemon (job `dev.ofsazib.openconnect-ui.helper`). On a development
@@ -61,12 +92,12 @@ make helper-uninstall   # boots the job out, removes the binary, the openconnect
 
 `make helper-install` writes:
 
-| Path                                                                                                                                                                                                                                                    | Owner, mode     |
-| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------- |
-| `/Library/PrivilegedHelperTools/dev.ofsazib.openconnect-ui.helper`                                                                                                                                                                                      | root:wheel 0755 |
+| Path                                                                                                                                                                                                                                                                                     | Owner, mode                                                                              |
+| ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------- |
+| `/Library/PrivilegedHelperTools/dev.ofsazib.openconnect-ui.helper`                                                                                                                                                                                                                       | root:wheel 0755                                                                          |
 | `/Library/PrivilegedHelperTools/dev.ofsazib.openconnect-ui/openconnect/` (task 031: a copy of `target/release/openconnect-bundle` written by the installed Helper's `--install-openconnect`: `bin/openconnect`, `lib/*.dylib`, `etc/vpnc-script`, `etc/vpnc-wrapper`, `manifest.sha256`) | root:wheel; directories and `bin/`, `etc/` files 0755, dylibs and `manifest.sha256` 0644 |
-| `/Library/LaunchDaemons/dev.ofsazib.openconnect-ui.helper.plist` (ProgramArguments: the Helper path, `--allowed-uid`, your uid; RunAtLoad, KeepAlive)                                                                                                   | root:wheel 0644 |
-| `/Library/Logs/dev.ofsazib.openconnect-ui/` (the Helper's stdout and stderr go to `helper.log` here)                                                                                                                                                    | root:wheel 0755 |
+| `/Library/LaunchDaemons/dev.ofsazib.openconnect-ui.helper.plist` (ProgramArguments: the Helper path, `--allowed-uid`, your uid; RunAtLoad, KeepAlive)                                                                                                                                    | root:wheel 0644                                                                          |
+| `/Library/Logs/dev.ofsazib.openconnect-ui/` (the Helper's stdout and stderr go to `helper.log` here)                                                                                                                                                                                     | root:wheel 0755                                                                          |
 
 The Helper serves only its XPC Mach service and binds no socket (task 030.02); install and uninstall
 remove a `/var/run/dev.ofsazib.openconnect-ui/` directory a 030-era install left (holding at most

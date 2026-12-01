@@ -37,9 +37,9 @@ pub mod runtime;
 pub mod ui;
 
 pub use platform::{
-    KeychainOpenError, KeychainStore, MacHotkeys, MacInterfaceTable, MacLocalZone,
-    MacLocationAccess, MacLoginItem, MacNetworkMonitor, MacNotifier, MacPowerMonitor, MacWifiInfo,
-    MacWifiMonitor, PinnedLauncher,
+    KeychainOpenError, KeychainStore, MacHelperInstaller, MacHotkeys, MacInterfaceTable,
+    MacLocalZone, MacLocationAccess, MacLoginItem, MacNetworkMonitor, MacNotifier, MacPowerMonitor,
+    MacWifiInfo, MacWifiMonitor, PinnedLauncher,
 };
 
 use std::ffi::OsString;

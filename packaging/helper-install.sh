@@ -3,7 +3,7 @@
 # development Mac (run under sudo), or removes it. `make` builds the Helper first, as the invoking
 # user; this script never builds.
 #
-# usage: helper-install.sh install   --bundle-id <id> --helper-bin <absolute file> --openconnect-dir <absolute dir> [--prefix <dir>] [--dry-run]
+# usage: helper-install.sh install   --bundle-id <id> --helper-bin <absolute file> --openconnect-dir <absolute dir> [--allowed-uid <uid>] [--prefix <dir>] [--dry-run]
 #        helper-install.sh uninstall --bundle-id <id> [--prefix <dir>] [--dry-run]
 #
 # Paths (one function, paths(), of the validated --prefix and --bundle-id):
@@ -35,7 +35,10 @@
 # already exists is left as it is; the Helper's copy check refuses a copy whose directories carry
 # an ACL.
 # The job label is <id>.helper; its ProgramArguments are exactly the Helper path, --allowed-uid
-# and the installing user's uid (SUDO_UID under sudo; the caller's own uid when not root); its
+# and the installing user's uid: --allowed-uid <uid> when given (task 029: the app's bundled
+# install.sh runs this script as root through the administrator prompt, where SUDO_UID is not
+# set; as root it wins over SUDO_UID, as another user it must equal the caller's uid), else
+# SUDO_UID under sudo, else the caller's own uid when not root; its
 # MachServices holds exactly <id>.helper → true, the Helper's XPC Mach service (task 030.01).
 #
 # openconnect (install, task 031): --openconnect-dir is the bundled tree `make bundle-openconnect`
@@ -50,10 +53,17 @@
 # --dry-run       prints each changing command as "+ <command>" and runs none of them; the
 #                 read-only `launchctl print` still runs.
 #
+# --helper-bin and --openconnect-dir (task 029: the app's own paths, e.g. "OpenConnect UI.app")
+# pass valid_src_path: absolute, not "/", at most 900 bytes, no byte 0x00-0x1f or 0x7f, no
+# empty, "." or ".." component; spaces, quotes, "$", "\" and parentheses pass (each value is only
+# ever expanded inside double quotes). --prefix keeps valid_abs_path.
+#
 # Exit: 0 done; 2 refused input (checked before any change or launchctl call: unknown option or
-# subcommand, a repeated or missing option, a bad --bundle-id, --prefix, --helper-bin or
-# --openconnect-dir (relative, a symlink, missing, not a directory), a run as root without a valid
-# SUDO_UID (install), a run as another user without --prefix or --dry-run; under --dry-run too);
+# subcommand, a repeated or missing option, a bad --bundle-id, --prefix, --helper-bin,
+# --openconnect-dir (relative, a symlink, missing, not a directory) or --allowed-uid (not
+# 1..4294967294, with uninstall, or, run as a user other than root, not the caller's uid), a run
+# as root without --allowed-uid or a valid SUDO_UID (install), a run as another user without
+# --prefix or --dry-run; under --dry-run too);
 # 1 a failed step (a path in the way, `--install-openconnect` failing, bootout or bootstrap
 # failure, uninstall leaving a path).
 # chown runs only when the effective uid (`id -u`) is 0.
@@ -79,6 +89,23 @@ valid_abs_path() {
 	[[ $p != */ ]] || return 1
 	[ "${#p}" -le 900 ] || return 1
 	[[ $p =~ ^[A-Za-z0-9._/-]+$ ]] || return 1
+	local -a parts
+	IFS=/ read -r -a parts <<<"${p#/}"
+	for part in "${parts[@]}"; do
+		case $part in "" | . | ..) return 1 ;; esac
+	done
+	return 0
+}
+
+# A source path from the app (task 029): absolute, not "/", no trailing "/", every component
+# non-empty and not "." or "..", no byte 0x00-0x1f or 0x7f, at most 900 bytes.
+valid_src_path() {
+	local p=$1 part
+	[[ $p == /* ]] || return 1
+	[ "$p" != / ] || return 1
+	[[ $p != */ ]] || return 1
+	[ "$(LC_ALL=C && printf '%s' "${#p}")" -le 900 ] || return 1
+	! [[ $p =~ [[:cntrl:]] ]] || return 1
 	local -a parts
 	IFS=/ read -r -a parts <<<"${p#/}"
 	for part in "${parts[@]}"; do
@@ -118,6 +145,8 @@ HAVE_BIN=0
 HAVE_PREFIX=0
 OC_DIR=
 HAVE_OC=0
+ARG_UID=
+HAVE_UID=0
 DRY=0
 while [ $# -gt 0 ]; do
 	opt=$1
@@ -154,6 +183,14 @@ while [ $# -gt 0 ]; do
 		HAVE_OC=1
 		shift 2
 		;;
+	--allowed-uid)
+		[ "$CMD" = install ] || refuse "unknown option for $CMD: $opt"
+		[ $# -ge 2 ] || refuse "missing value for $opt"
+		[ $HAVE_UID = 0 ] || refuse "repeated option: $opt"
+		ARG_UID=$2
+		HAVE_UID=1
+		shift 2
+		;;
 	--dry-run)
 		[ $DRY = 0 ] || refuse "repeated option: $opt"
 		DRY=1
@@ -173,15 +210,19 @@ if [ $HAVE_PREFIX = 1 ]; then
 fi
 if [ "$CMD" = install ]; then
 	[ $HAVE_BIN = 1 ] || refuse "missing option: --helper-bin"
-	valid_abs_path "$HELPER_BIN" || refuse "invalid --helper-bin: $HELPER_BIN (absolute, no . or .. components, A-Z a-z 0-9 . _ -)"
+	valid_src_path "$HELPER_BIN" || refuse "invalid --helper-bin: $HELPER_BIN (absolute, no . or .. components, no control characters, at most 900 bytes)"
 	if [ -L "$HELPER_BIN" ] || [ ! -f "$HELPER_BIN" ] || [ ! -x "$HELPER_BIN" ]; then
 		refuse "invalid --helper-bin: $HELPER_BIN is not an executable regular file (or is a symlink)"
 	fi
 	[ $HAVE_OC = 1 ] || refuse "missing option: --openconnect-dir (make bundle-openconnect writes target/release/openconnect-bundle)"
-	valid_abs_path "$OC_DIR" || refuse "invalid --openconnect-dir: $OC_DIR (absolute, no . or .. components, A-Z a-z 0-9 . _ -)"
+	valid_src_path "$OC_DIR" || refuse "invalid --openconnect-dir: $OC_DIR (absolute, no . or .. components, no control characters, at most 900 bytes)"
 	if [ -L "$OC_DIR" ] || [ ! -d "$OC_DIR" ]; then
 		refuse "invalid --openconnect-dir: $OC_DIR is not an existing directory (or is a symlink): run make bundle-openconnect (it needs Homebrew openconnect on this Mac)"
 	fi
+fi
+
+if [ $HAVE_UID = 1 ]; then
+	valid_uid "$ARG_UID" || refuse "invalid --allowed-uid: $ARG_UID (1..4294967294)"
 fi
 
 EUID_NOW=$(id -u)
@@ -189,7 +230,9 @@ EUID_NOW=$(id -u)
 IS_ROOT=0
 [ "$EUID_NOW" != 0 ] || IS_ROOT=1
 if [ $IS_ROOT = 1 ]; then
-	if [ "$CMD" = install ]; then
+	if [ "$CMD" = install ] && [ $HAVE_UID = 1 ]; then
+		ALLOWED_UID=$ARG_UID
+	elif [ "$CMD" = install ]; then
 		[ -n "${SUDO_UID+set}" ] || refuse "run as root without SUDO_UID: cannot tell whose uid to allow (use sudo, or make helper-install)"
 		valid_uid "$SUDO_UID" || refuse "invalid SUDO_UID: $SUDO_UID (1..4294967294)"
 		ALLOWED_UID=$SUDO_UID
@@ -197,6 +240,9 @@ if [ $IS_ROOT = 1 ]; then
 else
 	if [ $HAVE_PREFIX = 0 ] && [ $DRY = 0 ]; then
 		refuse "run it with sudo (make helper-install / make helper-uninstall), or pass --prefix or --dry-run"
+	fi
+	if [ $HAVE_UID = 1 ] && [ "$ARG_UID" != "$EUID_NOW" ]; then
+		refuse "invalid --allowed-uid: $ARG_UID is not your uid ($EUID_NOW); only root may allow another user"
 	fi
 	ALLOWED_UID=$EUID_NOW
 fi
