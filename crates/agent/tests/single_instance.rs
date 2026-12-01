@@ -111,6 +111,7 @@ fn holder() -> Holder {
                 signature: ControlSignature::Disabled,
                 peers: Arc::new(OsPeers),
                 deadline: Duration::from_secs(5),
+                activate: Arc::new(agent::runtime::control::ActivateGate::new()),
             },
             Arc::new(ChanSink(Mutex::new(tx))),
             Arc::new(Router::new()),

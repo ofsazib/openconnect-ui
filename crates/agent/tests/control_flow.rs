@@ -841,3 +841,26 @@ fn activate_as_a_command_is_answered() {
     assert_eq!(h.replies.of(t), [ControlReply::Activated {}]);
     assert!(h.ctl().take_menu_wish());
 }
+
+/// Review r1 F1 sibling: an `Activate` that reaches the controller as a command after a Quit
+/// was chosen (here Quit and Keep VPN Running → exit) is refused `Quitting` and changes nothing.
+#[test]
+fn activate_as_a_command_after_quit_is_refused() {
+    let fake = FakeHelper::start(Some(connected(P1)));
+    let mut h = harness(&fake, vec![work()], store_with_password(), None);
+    h.pump_state();
+    assert_eq!(h.handle(UiMsg::Menu("quit".to_owned())), Control::Exit(0));
+    for what in [ActivateTarget::Menu, ActivateTarget::Settings] {
+        let t = h.cmd(7, ControlCommand::Activate(what));
+        assert_eq!(
+            h.replies.of(t).last(),
+            Some(&ControlReply::Refused {
+                refusal: CliRefusal::Quitting,
+                name: None
+            }),
+            "{what:?}"
+        );
+    }
+    assert!(!h.ctl().take_menu_wish());
+    assert!(h.ctl().settings().is_none(), "Settings not opened");
+}

@@ -410,6 +410,9 @@ pub struct Controller {
     debounce: Debounce,
     control_replies: Option<Arc<dyn ControlReplies>>,
     control_socket: Option<BoundSocket>,
+    /// Task 037 (review r1 F1): closed once a Quit is chosen, so the control server stops
+    /// answering `Activate`.
+    activate_gate: Arc<crate::runtime::control::ActivateGate>,
     watches: Vec<CliWatch>,
     cli_command: Option<String>,
     helper_setup: Option<HelperSetupDeps>,
@@ -600,6 +603,7 @@ impl Controller {
             debounce: Debounce::new(),
             control_replies: None,
             control_socket: None,
+            activate_gate: Arc::new(crate::runtime::control::ActivateGate::new()),
             watches: Vec::new(),
             // Display only (task 036): the path becomes the Settings row's `ln -s` text, and only
             // when every byte is in `ln_command`'s allow-list; nothing is opened, run or trusted.
@@ -994,6 +998,7 @@ impl Controller {
             signature,
             peers: Arc::new(crate::runtime::control::OsPeers),
             deadline: crate::runtime::control::FRAME_DEADLINE,
+            activate: Arc::clone(&self.activate_gate),
         };
         spawn_traced(
             runtime.handle(),
@@ -1051,8 +1056,19 @@ impl Controller {
             ControlCommand::Connect(target) => self.cli_connect(ticket, &target, now),
             ControlCommand::Disconnect => self.cli_disconnect(ticket),
             // The control server answers `Activate` itself (`UiMsg::Activate`); one that reaches
-            // the controller as a command is handled and answered the same way.
+            // the controller as a command is handled the same way: answered `Activated {}` while
+            // the gate is open, refused `Quitting` once a Quit was chosen (review r1 F1).
             ControlCommand::Activate(what) => {
+                if self.activate_gate.is_closed() {
+                    self.reply(
+                        ticket,
+                        ControlReply::Refused {
+                            refusal: CliRefusal::Quitting,
+                            name: None,
+                        },
+                    );
+                    return Vec::new();
+                }
                 self.reply(ticket, ControlReply::Activated {});
                 self.on_activate(what, now)
             }
@@ -1857,23 +1873,7 @@ impl Controller {
                     }
                 }
                 Effect::OpenLogs => self.open_logs(),
-                Effect::AskQuit => {
-                    let choice = self.desktop.ask_quit();
-                    // Leaving drops the code dialog (task 018) and the password prompt (and any
-                    // password it holds) at once.
-                    if choice != QuitChoice::Cancel {
-                        self.auto.on_quit();
-                    }
-                    if choice != QuitChoice::Cancel && self.otp.profile().is_some() {
-                        self.otp.on_quit();
-                        self.otp_wish = WindowWish::Close;
-                    }
-                    if choice != QuitChoice::Cancel && self.prompt.profile().is_some() {
-                        self.prompt.on_quit();
-                        self.prompt_wish = WindowWish::Close;
-                    }
-                    queue.extend(self.model.on_quit_answer(choice, now));
-                }
+                Effect::AskQuit => queue.extend(self.ask_quit(now)),
                 Effect::WarnQuitTimeout => tracing::warn!(event = "quit_wait_timeout"),
                 Effect::CancelReconnect(id) => {
                     tracing::info!(event = "reconnect_cancel_requested", profile_id = %id);
@@ -1898,6 +1898,8 @@ impl Controller {
                     self.nudge_tx.send_modify(|n| *n = n.wrapping_add(1));
                 }
                 Effect::Exit(code) => {
+                    // No `Activate` is answered from here on (review r1 F1).
+                    self.activate_gate.close();
                     // Quit kills a running sign-in's child first (task 020, plan fix F1).
                     self.close_sign_in();
                     // The open session's record (task 027); `shutdown` drains the worker.
@@ -1932,6 +1934,27 @@ impl Controller {
             }
         }
         Control::Continue
+    }
+
+    /// The Quit question (`Effect::AskQuit`) and the model's effects of its answer. Every answer
+    /// but Cancel quits (at once or after the Disconnect wait): the control server stops
+    /// answering `Activate` (review r1 F1), and the code dialog, the password prompt (and any
+    /// password it holds) and an automatic answer in flight are dropped at once.
+    fn ask_quit(&mut self, now: Instant) -> Vec<Effect> {
+        let choice = self.desktop.ask_quit();
+        if choice != QuitChoice::Cancel {
+            self.activate_gate.close();
+            self.auto.on_quit();
+            if self.otp.profile().is_some() {
+                self.otp.on_quit();
+                self.otp_wish = WindowWish::Close;
+            }
+            if self.prompt.profile().is_some() {
+                self.prompt.on_quit();
+                self.prompt_wish = WindowWish::Close;
+            }
+        }
+        self.model.on_quit_answer(choice, now)
     }
 
     /// The outcome of a user Connect click (task 015): only the click in the `connect_click`
@@ -2231,7 +2254,8 @@ impl Controller {
         }
     }
 
-    /// Stops the workers: stops the system monitors (task 014), ends the subscription, drops the
+    /// Stops the workers: closes the `Activate` gate and removes the control socket (tasks 036,
+    /// 037), stops the system monitors (task 014), ends the subscription, drops the
     /// Settings state and the password prompt (task 012), joins the Settings worker and then the
     /// login-item worker (their queued jobs run first), shuts the runtime down (its tasks are
     /// dropped, with their keeper senders), then drains and joins the cookie keeper, so every queued
@@ -2240,6 +2264,7 @@ impl Controller {
     /// Returns the keeper's state (`None` when its thread panicked). Task 024: the toggle
     /// shortcut is unregistered first.
     pub fn shutdown(mut self) -> Option<KeeperCore> {
+        self.activate_gate.close();
         self.remove_control_socket();
         self.close_sign_in();
         // The open session's record (task 027): nothing when `Effect::Exit` already wrote it.

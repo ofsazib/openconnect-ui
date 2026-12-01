@@ -118,6 +118,23 @@ fn hostile_request_bodies_are_refused() {
             r#"{"type":"Connect","profile":"Other"}"#.into(),
             ControlError::Malformed,
         ),
+        // Review r1 F2 (036's `Target`): only `"Default"` and `{"Name": …}` decode.
+        (
+            r#"{"type":"Connect","profile":{"Default":null}}"#.into(),
+            ControlError::Malformed,
+        ),
+        (
+            r#"{"type":"Connect","profile":{"Default":{}}}"#.into(),
+            ControlError::Malformed,
+        ),
+        (
+            r#"{"type":"Connect","profile":{"Name":"Work","Default":null}}"#.into(),
+            ControlError::Malformed,
+        ),
+        (
+            r#"{"type":"Connect","profile":"Name"}"#.into(),
+            ControlError::Malformed,
+        ),
         (
             r#"{"type":"List","type":"List"}"#.into(),
             ControlError::Malformed,
@@ -270,6 +287,18 @@ fn activate_shapes() {
         r#"{"type":"Activate"}"#,
         r#"{"type":"Activate","what":"Menu","zz_test_field":1}"#,
         r#"{"type":"Activate","what":"Menu","what":"Settings"}"#,
+        // Review r1 F2 / security F1: serde's map forms of a unit variant.
+        r#"{"type":"Activate","what":{"Menu":null}}"#,
+        r#"{"type":"Activate","what":{"Settings":null}}"#,
+        r#"{"type":"Activate","what":{"Menu":{}}}"#,
+        r#"{"type":"Activate","what":{"Settings":{}}}"#,
+        r#"{"type":"Activate","what":{"Menu":[]}}"#,
+        r#"{"type":"Activate","what":{"Menu":0}}"#,
+        r#"{"type":"Activate","what":{"Menu":null,"Settings":null}}"#,
+        r#"{"type":"Activate","what":{}}"#,
+        r#"{"type":"Activate","what":["Menu"]}"#,
+        r#"{"type":"Activate","what":"Menu "}"#,
+        r#"{"type":"Activate","what":"Menu "}"#,
     ] {
         assert_eq!(
             decode_request(bad.as_bytes()),
@@ -293,6 +322,49 @@ fn activate_shapes() {
     );
     assert_eq!(ActivateTarget::Menu.kind(), "menu");
     assert_eq!(ActivateTarget::Settings.kind(), "settings");
+}
+
+/// Review r1 F2, G2 default branch with a type made here: `canonical` keeps a body only when
+/// the type writes it back as the same JSON. A one-key map of a unit variant, a left-out
+/// `Option` field and an integer where serde reads a string all decode with serde's derive and
+/// are refused; key order and escapes do not matter.
+#[test]
+fn canonical_refuses_every_other_encoding() {
+    #[derive(Debug, PartialEq, Serialize, Deserialize)]
+    enum Made {
+        Alpha,
+        Beta(u8),
+    }
+    #[derive(Debug, PartialEq, Serialize, Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Holder {
+        made: Made,
+        note: Option<u8>,
+    }
+    fn run(text: &str) -> Result<Holder, ControlError> {
+        let value: serde_json::Value = serde_json::from_str(text).unwrap();
+        canonical::<Holder>(text.as_bytes(), &value)
+    }
+    for (text, made) in [
+        (r#"{"made":"Alpha","note":null}"#, Made::Alpha),
+        (r#"{"note":null,"made":"Alpha"}"#, Made::Alpha),
+        (r#"{"made":"\u0041lpha","note":null}"#, Made::Alpha),
+        (r#"{"made":{"Beta":7},"note":null}"#, Made::Beta(7)),
+    ] {
+        assert_eq!(run(text), Ok(Holder { made, note: None }), "{text}");
+    }
+    for text in [
+        r#"{"made":{"Alpha":null},"note":null}"#,
+        r#"{"made":{"Alpha":{}},"note":null}"#,
+        r#"{"made":"Alpha"}"#,
+        r#"{"made":"Beta","note":null}"#,
+        r#"{"made":{"Beta":7},"note":null,"x":1}"#,
+    ] {
+        // The derive alone reads the first two as `Alpha` and the third with `note: None`.
+        assert_eq!(run(text), Err(ControlError::Malformed), "{text}");
+    }
+    assert!(serde_json::from_str::<Holder>(r#"{"made":{"Alpha":null},"note":null}"#).is_ok());
+    assert!(serde_json::from_str::<Holder>(r#"{"made":"Alpha"}"#).is_ok());
 }
 
 /// Task 037 AC6: the session rows of `Activate`.

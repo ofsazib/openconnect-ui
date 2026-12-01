@@ -30,10 +30,13 @@
 //!    (`ocui_core::control::session`); a deadline passing → `ReadTimeout`; a zero length →
 //!    `Malformed`; a length above 64 KiB → `FrameTooLarge` (no body read); end of file → closed
 //!    with no reply;
-//! 5. `Activate { what }` (task 037) goes to the main thread as [`UiMsg::Activate`] and is
-//!    answered `Activated {}` here, on the runtime, as soon as the sink took it (the main
-//!    thread may be inside a modal); when the sink is gone (the app is quitting) the connection
-//!    closes with no reply (`control_activate_dropped`). Every other command goes to the main
+//! 5. `Activate { what }` (task 037) passes the [`ActivateGate`]: while it is open the command
+//!    goes to the main thread as [`UiMsg::Activate`] and is answered `Activated {}` here, on the
+//!    runtime, as soon as the sink took it (the main thread may be inside a modal). Once the
+//!    controller closed the gate (a Quit was chosen: the Disconnect-and-Quit wait or the exit),
+//!    or when the sink is gone, nothing is forwarded and the connection closes with no reply
+//!    (`control_activate_dropped reason=quitting|sink_gone`), so the second launch retries.
+//!    Every other command goes to the main
 //!    thread as [`UiMsg::Control`]; the controller's replies come
 //!    back through the [`Router`] and are written, each within the write deadline, until the
 //!    final one. A frame or end of file from the client before then ends the connection (a frame
@@ -324,6 +327,58 @@ pub enum ControlSignature {
     Enforced(Arc<dyn ControlVerifier>),
 }
 
+/// Whether `Activate` is still answered (task 037, review r1 F1): open from the start, closed
+/// by the controller once a Quit is chosen and never opened again. The check and the forward
+/// happen under one lock, and [`ActivateGate::close`] takes the same lock, so every `Activate`
+/// is either forwarded before the close or refused after it.
+#[derive(Debug, Default)]
+pub struct ActivateGate {
+    closed: Mutex<bool>,
+}
+
+/// What [`ActivateGate::forward`] did (closed list).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Forwarded {
+    /// The gate is open and the sink took the message: answer `Activated {}`.
+    Sent,
+    /// The gate is closed (a Quit was chosen): nothing was sent.
+    Quitting,
+    /// The gate is open but the sink is gone.
+    SinkGone,
+}
+
+impl ActivateGate {
+    /// An open gate.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Closes the gate for good.
+    pub fn close(&self) {
+        *self.closed.lock().unwrap_or_else(PoisonError::into_inner) = true;
+    }
+
+    /// `true` once [`ActivateGate::close`] ran.
+    #[must_use]
+    pub fn is_closed(&self) -> bool {
+        *self.closed.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Runs `send` (the sink's non-blocking send) only while the gate is open, under the gate's
+    /// lock.
+    pub fn forward(&self, send: impl FnOnce() -> bool) -> Forwarded {
+        let closed = self.closed.lock().unwrap_or_else(PoisonError::into_inner);
+        if *closed {
+            Forwarded::Quitting
+        } else if send() {
+            Forwarded::Sent
+        } else {
+            Forwarded::SinkGone
+        }
+    }
+}
+
 /// What [`serve`] needs.
 pub struct ServerConfig {
     /// The only uid allowed (the Agent's own).
@@ -335,6 +390,8 @@ pub struct ServerConfig {
     /// The deadline of each client frame and of each reply's write ([`FRAME_DEADLINE`] in the
     /// app; tests shorten it).
     pub deadline: Duration,
+    /// Whether `Activate` is answered (the controller's gate in the app; tests make their own).
+    pub activate: Arc<ActivateGate>,
 }
 
 /// The production [`PeerSource`]: `getpeereid` and `LOCAL_PEERTOKEN`.
@@ -565,7 +622,7 @@ async fn connection(
         }
     };
     if let ControlCommand::Activate(what) = command {
-        return activate(stream, what, deadline, &sink).await;
+        return activate(stream, what, deadline, &sink, &config.activate).await;
     }
     run_command(stream, command, deadline, &sink, &router).await;
 }
@@ -576,16 +633,23 @@ async fn activate(
     what: ocui_core::control::ActivateTarget,
     deadline: Duration,
     sink: &Arc<dyn UiSink>,
+    gate: &ActivateGate,
 ) {
     tracing::info!(
         event = "control_command",
         command = "activate",
         what = what.kind()
     );
-    if sink.send(UiMsg::Activate(what)) {
-        write_reply(&mut stream, &ControlReply::Activated {}, deadline).await;
-    } else {
-        tracing::info!(event = "control_activate_dropped");
+    match gate.forward(|| sink.send(UiMsg::Activate(what))) {
+        Forwarded::Sent => {
+            write_reply(&mut stream, &ControlReply::Activated {}, deadline).await;
+        }
+        Forwarded::Quitting => {
+            tracing::info!(event = "control_activate_dropped", reason = "quitting");
+        }
+        Forwarded::SinkGone => {
+            tracing::info!(event = "control_activate_dropped", reason = "sink_gone");
+        }
     }
 }
 

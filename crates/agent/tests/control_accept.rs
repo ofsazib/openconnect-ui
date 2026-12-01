@@ -126,6 +126,7 @@ async fn run(script: Vec<Step>) -> Vec<(Instant, Call)> {
         signature: ControlSignature::Disabled,
         peers: Arc::new(OsPeers),
         deadline: Duration::from_secs(5),
+        activate: Arc::new(agent::runtime::control::ActivateGate::new()),
     };
     let task = tokio::spawn(serve_on(
         acceptor,

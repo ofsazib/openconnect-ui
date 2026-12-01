@@ -287,3 +287,83 @@ When the app is already running, a double-click, `open -a`, the Dock or Spotligh
 ```
 
 T-F1c is N/A — QA (Known limit 11); DF3 gains `reopen.rs`; DF15/DF16 are applied to the task doc.
+
+## Fix Round 2
+
+Inputs: `037-log-rev-r1.md` (F1, F2), `037-log-rev-r1-sec.md` (F1 = normal F2). `size: full`, `approach: change`.
+
+### Approach (approach: change)
+
+| finding | general rule broken | choice | mechanism | default branch (refuses) |
+| --- | --- | --- | --- | --- |
+| normal F2 / sec F1 (G2 bypass) | a closed wire allow-list must not accept a second encoding of an allowed value | **safe by construction** at the one decode step of every control frame | `ocui_core::control::canonical<T>` (used by `decode_request` and `decode_reply`, the only two decoders of control frames): decode `T` from the bytes, re-encode it with `T`'s own `Serialize`, keep it only when the encoding equals the body parsed as a JSON `Value` (maps compared as maps). The accepted set is exactly `{ encode(v) }`: serde's other accepted forms (unit variant as `{"X":null}` / `{"X":{}}`, a left-out `Option` field) are refused for every type a control message reaches, 036's `Target` included, with no per-type list to keep in step | `match serde_json::to_value(&decoded) { Ok(encoded) if encoded == *value => Ok(decoded), _ => Err(Malformed) }`; tested with a type made in the test (`canonical_refuses_every_other_encoding`: `enum Made { Alpha, Beta(u8) }`, whose derive accepts the map form, refused) |
+| normal F1 (hand-over acked by a holder about to exit) | a hand-over is acked only by an Agent that is not quitting | **by construction**: a gate the server must pass to forward or ack | `runtime::control::ActivateGate` (`Mutex<bool>`): the server's `activate` calls `gate.forward(|| sink.send(..))`; check and send run under the lock, `close()` takes the same lock, so each `Activate` is forwarded before the close or refused after it. The controller closes it when a Quit is chosen: `ask_quit` for every answer but Cancel (DisconnectAndQuit → wait or exit; KeepRunning → exit), `Effect::Exit` (every exit, incl. Quit with no Tunnel), `shutdown` | `Forwarded::Quitting` → nothing forwarded, no reply, connection closed, `control_activate_dropped reason="quitting"`; the second launch gets `Closed` and retries (claim loop) |
+
+Why not the string-only decoder the orchestrator named as an example: `Target` (`"Default"` | `{"Name": …}`) can't be a string-only type without a hand-written `Deserialize` (refused by T-SC7's source check) or a wire change; `canonical` closes the class for every enum and struct of both directions in one function and leaves T-SC3's serde-attribute allow-list unchanged (no serde attribute added, so it stays in step).
+
+### Sibling table (class sweep → tests)
+
+| sibling | class | covered by |
+| --- | --- | --- |
+| `ActivateTarget` map forms `{"Menu":null}`, `{"Settings":null}`, `{"Menu":{}}`, `{"Settings":{}}` | unit variant map form | `control::tests::activate_shapes` (rows), socket `activate_bad_shapes_over_the_socket` |
+| `Target::Default` map forms `{"Default":null}`, `{"Default":{}}`; `{"Name":…,"Default":null}`; `"Name"` | same (036) | `hostile_request_bodies_are_refused` rows, socket rows |
+| `HelperLink`, `CliRefusal`, `StopKind`, `ControlError` inside replies; `type` tag values; every string leaf of every sample | same, reply direction (`ocui` and the hand-over client decode replies) | `schema_tests::only_the_canonical_form_decodes` (every string leaf of every T-SC3 sample → `{s:null}` and `{s:{}}`, and every `null` field left out → `Malformed`; every sample's canonical JSON decodes to itself) |
+| `Refused.name` left out (an `Option` the derive reads as `None`) | second encoding of a value | same sweep (`dropped_nulls`) and `canonical_refuses_every_other_encoding` |
+| Helper IPC (`ocui_core::ipc::decode_request`, hand-written seed decoder) | possibly the same class | not in this task's boundary (different protocol, privileged side); for the orchestrator (not probed) |
+| Activate during the Disconnect-and-Quit wait (Menu, Settings) | acked by a holder about to exit | `menu_flow::hand_over_during_the_quit_wait_is_not_acked` (the reviewer's probe: `exchange` → `Err(Closed)`, no `UiMsg::Activate`, no menu wish, then `Idle` → exit 0 → `Err(Absent)`) |
+| connection that said `Hello` before the Quit, `Activate` after it (immediate-Quit window: no Tunnel → exit; KeepRunning → exit; DisconnectAndQuit → wait); Cancel keeps it open | same | `menu_flow::hand_over_closes_with_every_quit_choice` (4 rows) |
+| gate closed: Menu, Settings, Hello-before-close; other commands still pass | same, server side | `control_socket::activate_after_the_gate_closes_gets_no_reply` |
+| gate check vs close race | same, ordering | `control_socket::activate_gate_forwards_only_while_open` (4 threads × 50 forwards × 50 runs: no send after `close` returns; `Sent` count = sends before close) |
+| `ControlCommand::Activate` reaching the controller after a Quit | same, controller path | `control_flow::activate_as_a_command_after_quit_is_refused` (`Refused{Quitting}`, no menu wish) |
+| sink gone (loop ended) | H2 as before | `activate_while_quitting_closes_without_reply` (now asserts `reason="sink_gone"`) |
+
+### New Test rows
+
+| source | test | red / green | status |
+| --- | --- | --- | --- |
+| normal F2 / sec F1 | `control::tests::activate_shapes` (+11 rows) | red: `{"Menu":null}` → `Ok(Activate Menu)`; green: `Malformed` | pass |
+| normal F2 (036 `Target`) | `control::tests::hostile_request_bodies_are_refused` (+4 rows) | red: `{"Default":null}` → `Ok(Connect Default)`; green: `Malformed` | pass |
+| G2 default branch, test-made type | `control::tests::canonical_refuses_every_other_encoding` | derive accepts `{"made":{"Alpha":null},…}` (asserted); `canonical` → `Malformed`; key order / escapes still decode | pass |
+| class sweep, both directions | `control::schema_tests::only_the_canonical_form_decodes` | every map form / dropped null → `Malformed` (> 100 shapes); every sample decodes | pass |
+| over the socket | `control_socket::activate_bad_shapes_over_the_socket` (+6 rows) | `Error{Malformed}`, nothing forwarded | pass |
+| normal F1 (probe) | `menu_flow::hand_over_during_the_quit_wait_is_not_acked` | red (gate close disabled): `Ok(())`; green: `Err(Closed)` | pass |
+| normal F1 siblings | `menu_flow::hand_over_closes_with_every_quit_choice` | red (gate close disabled): `Activated` reply after the Quit; green: EOF; Cancel row `Activated` | pass |
+| normal F1 server | `control_socket::activate_after_the_gate_closes_gets_no_reply`, `activate_gate_forwards_only_while_open` | no reply, `reason="quitting"` ×3, `List` still forwarded; no send after close | pass |
+| normal F1 controller path | `control_flow::activate_as_a_command_after_quit_is_refused` | `Refused{Quitting}` | pass |
+
+### Hand-over outcomes (H table delta)
+
+| # | holder state | second launch sees | outcome |
+| --- | --- | --- | --- |
+| H2 (changed) | a Quit chosen (Disconnect-and-Quit wait, or exiting), or sink gone | EOF after `Activate` → `Closed` (socket removed at exit → `Absent`) | retries; `Primary` when the lock frees within 2 s, else alert, exit 1 (Known limit 5) |
+| H8 (new) | an `Activate` acked before the Quit was chosen (e.g. during the Quit question, or just before the Quit click) | `Activated` | exit 0; the first Agent then quits as chosen (Known limit 12) |
+
+### Known limits (new)
+
+12. An `Activate` the first Agent acked before a Quit was chosen (the second launch came while the Quit question was open, or just before the Quit click) is followed by that Quit: the second launch has exited 0 and no Agent runs. A Quit chosen first makes every later hand-over retry (Known limit 5).
+
+### Doc fixes
+
+| file:line | old | new |
+| --- | --- | --- |
+| `docs/01-technical-specs/07-coding-standards/app.md:173` | `JSON tagged by \`type\`, \`deny_unknown_fields\`); messages` | `JSON tagged by \`type\`, \`deny_unknown_fields\`, and only the exact JSON the decoded message encodes to: task 037, so a unit value written as a one-key map such as \`{"Menu":null}\` is \`Malformed\`); messages` (applied) |
+| same line | `the runtime forwards it to the main thread and answers \`Activated {}\`)` | `…answers \`Activated {}\`; once a Quit is chosen it forwards nothing and closes with no reply, so the second launch retries)` (applied) |
+| `crates/core/src/control/mod.rs` module docs, `decode_request`, `decode_reply` | unknown fields refused / "exactly one request" | + canonical form (applied) |
+| `crates/agent/src/runtime/control.rs` module docs step 5 | answered as soon as the sink took it; sink gone → no reply | + the gate (applied) |
+| task doc §8 Known limits (orchestrator-owned) | — | add item 12 above (exact text); Known limit 5 unchanged (now true) |
+| task doc §8b line 105 (orchestrator-owned) | `` `Activate` with a bad `what` ("menu", "QuitXyz", 1, null), a missing `what`, an extra field, a duplicate key → `Malformed` `` | `` `Activate` with a bad `what` ("menu", "QuitXyz", 1, null, a one-key map such as `{"Menu":null}` or `{"Menu":{}}`), a missing `what`, an extra field, a duplicate key → `Malformed` (every control frame is accepted only as the exact JSON its decoded message encodes to; 036's `"profile":{"Default":null}` too) `` |
+| plan G2 row | mechanism "serde `deny_unknown_fields` + `decode_request`" | read with this section: mechanism `canonical` (allow-list = the encodings of the two values) |
+
+### Self-review (round 2)
+
+| item | result | evidence |
+| --- | --- | --- |
+| 1 Guards and refusals | pass | G2 now by construction (`canonical`), default branch `_ => Err(Malformed)`, test with a test-made type; G5 `ActivateGate` (new): threat line "a hand-over acked by an Agent that is quitting"; allow-list {gate open and sink took it → `Activated`}; default → no reply |
+| 2 Kinds | pass | `Forwarded` closed (Sent, Quitting, SinkGone); Quit choices closed (`QuitChoice`: Cancel keeps the gate open, the other two close it); `grep -n "QuitChoice::" crates/core/src/ui_model/mod.rs` → `on_quit_answer` has only these |
+| 3 Locks | pass | one new lock (the gate's `Mutex<bool>`), held only around a non-blocking `sink.send`; no other lock taken inside; no await under it |
+| 4 Tests | pass | table above; red checks run for F1 tests (gate close disabled → both menu_flow tests fail) |
+| 5 Known limits | pass | KL12 new (H8); KL5 now matches the code |
+| 6 Siblings | pass | `git grep -n "decode_request\|decode_reply" crates` → control decoders only these two (ipc's are another protocol, noted); `git grep -n "quitting = Some\|Effect::Exit" crates/core/src/ui_model` → the gate closes on every path into them (`ask_quit` non-Cancel, `Effect::Exit`, `shutdown`) |
+| 7 Doc fixes | pass | `git grep -n "Activated {}\|deny_unknown_fields" docs/01-technical-specs` → app.md:173 only; task doc rows given for the orchestrator |
+| 8 Outbound order | N/A — no outbound call | — |
+| 9 Stale text | pass | `control_activate_dropped` now carries `reason`; the old test updated |

@@ -1943,3 +1943,108 @@ fn null_fields_and_nested_fields_are_keyed() {
         assert!(keys.contains(k), "{k}");
     }
 }
+
+// ---- canonical form (task 037, review r1 F2 / security F1) ----
+
+/// Every copy of `v` with one string leaf `s` (an object value or an array element, at any
+/// depth) replaced by `{s: null}`, then by `{s: {}}`: serde's map forms of a unit variant.
+fn map_forms(v: &serde_json::Value) -> Vec<serde_json::Value> {
+    use serde_json::{Value, json};
+    let mut out = Vec::new();
+    match v {
+        Value::String(s) => {
+            out.push(json!({ s.as_str(): null }));
+            out.push(json!({ s.as_str(): {} }));
+        }
+        Value::Object(map) => {
+            for (k, child) in map {
+                for f in map_forms(child) {
+                    let mut copy = map.clone();
+                    copy.insert(k.clone(), f);
+                    out.push(Value::Object(copy));
+                }
+            }
+        }
+        Value::Array(items) => {
+            for (i, child) in items.iter().enumerate() {
+                for f in map_forms(child) {
+                    let mut copy = items.clone();
+                    copy[i] = f;
+                    out.push(Value::Array(copy));
+                }
+            }
+        }
+        Value::Null | Value::Bool(_) | Value::Number(_) => {}
+    }
+    out
+}
+
+/// Every copy of `v` with one `null` object field left out (an `Option` serde would read as
+/// `None`), at any depth.
+fn dropped_nulls(v: &serde_json::Value) -> Vec<serde_json::Value> {
+    use serde_json::Value;
+    let mut out = Vec::new();
+    match v {
+        Value::Object(map) => {
+            for (k, child) in map {
+                if child.is_null() {
+                    let mut copy = map.clone();
+                    copy.remove(k);
+                    out.push(Value::Object(copy));
+                }
+                for f in dropped_nulls(child) {
+                    let mut copy = map.clone();
+                    copy.insert(k.clone(), f);
+                    out.push(Value::Object(copy));
+                }
+            }
+        }
+        Value::Array(items) => {
+            for (i, child) in items.iter().enumerate() {
+                for f in dropped_nulls(child) {
+                    let mut copy = items.clone();
+                    copy[i] = f;
+                    out.push(Value::Array(copy));
+                }
+            }
+        }
+        Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => {}
+    }
+    out
+}
+
+/// T-CF1 (class sweep of review r1 F2): over every request and reply sample (T-SC3 makes them
+/// meet every variant of every enum a control message reaches, 036's `Target` included), the
+/// canonical JSON decodes to the sample, and every map form of every string leaf and every left-out
+/// `null` field is `Malformed`.
+#[test]
+fn only_the_canonical_form_decodes() {
+    let mut refused = 0;
+    for r in all_requests() {
+        let v = serde_json::to_value(&r).unwrap();
+        assert_eq!(decode_request(v.to_string().as_bytes()), Ok(r.clone()));
+        for bad in map_forms(&v).into_iter().chain(dropped_nulls(&v)) {
+            let text = bad.to_string();
+            assert_eq!(
+                decode_request(text.as_bytes()),
+                Err(ControlError::Malformed),
+                "{text}"
+            );
+            refused += 1;
+        }
+    }
+    for r in all_replies() {
+        let v = serde_json::to_value(&r).unwrap();
+        assert_eq!(decode_reply(v.to_string().as_bytes()), Ok(r.clone()));
+        for bad in map_forms(&v).into_iter().chain(dropped_nulls(&v)) {
+            let text = bad.to_string();
+            assert_eq!(
+                decode_reply(text.as_bytes()),
+                Err(ControlError::Malformed),
+                "{text}"
+            );
+            refused += 1;
+        }
+    }
+    assert!(refused > 100, "{refused}");
+}
