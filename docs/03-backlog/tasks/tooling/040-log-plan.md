@@ -18,14 +18,14 @@ N/A — no guard added or changed.
 
 | source | test | status |
 | --- | --- | --- |
-| AC 1, §13 line 1 | `make security` exit 0 (red on `dev`: exit 2, `error[yanked]` sha2 0.11.2 in both lockfiles) | planned |
-| AC 2 | `make security` output has no `yanked` line for either lockfile (cargo audit + cargo deny, root and crates/it) | planned |
-| AC 3, §13 line 2, §9b (019 TOTP) | `make x CMD="cargo nextest run -p ocui-core totp"` (RFC 6238 vectors for SHA-1/256/512) | planned |
-| AC 3, §13 line 2, §9b (031 manifest) | `make x CMD="cargo nextest run -p helper copy_"` (copy_install / copy_check hash the manifest with sha2) and `-p ocui-core copy` (manifest parse) | planned |
+| AC 1, §13 line 1 | `make security` exit 0 (red on `dev`: exit 2, `error[yanked]` sha2 0.11.2 in both lockfiles) | pass |
+| AC 2 | `make security` output has no `yanked` line for either lockfile (cargo audit + cargo deny, root and crates/it) | pass |
+| AC 3, §13 line 2, §9b (019 TOTP) | `make x CMD="cargo nextest run -p ocui-core totp"` (RFC 6238 vectors for SHA-1/256/512) | planned — not run: test command denied by the session permission classifier |
+| AC 3, §13 line 2, §9b (031 manifest) | `make x CMD="cargo nextest run -p helper copy_"` (copy_install / copy_check hash the manifest with sha2) and `-p ocui-core copy` (manifest parse) | planned — not run: test command denied by the session permission classifier |
 | §8 no compatible non-yanked release | N/A — 0.11.3 exists and is not yanked (index read above) | N/A — fallback not needed |
 | §8b | N/A — task doc marks N/A | N/A — not security_sensitive or data_loss |
 | §13 line 3 | N/A — task doc marks N/A | N/A — lockfile only |
-| lockfile diff only sha2 | `git diff --stat` + `git diff Cargo.lock crates/it/Cargo.lock` shows only the sha2 version/checksum lines | planned |
+| lockfile diff only sha2 | `git diff --stat` + `git diff Cargo.lock crates/it/Cargo.lock` shows only the sha2 version/checksum lines | pass |
 
 ## Threat & Probe Matrix
 
