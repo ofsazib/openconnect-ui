@@ -6,7 +6,7 @@ on their own, and day-to-day use never needs a terminal.
 
 ## Users and scope
 
-- Single user on their own Mac (Apple Silicon and Intel, macOS 13+).
+- Single user on their own Mac (Apple Silicon and Intel; macOS 13+ for the app's own binaries, and the release's minimum is that of its bundled openconnect, stated in the cask) _(Amended A4, 2026-12-01)_.
 - Wraps the installed `openconnect` binary; does not reimplement VPN protocols.
 - Supported protocols: everything openconnect supports (`anyconnect`, `gp`, `pulse`, `nc`,
   `f5`, `fortinet`, `array`). AnyConnect/ocserv is the primary target.
@@ -123,3 +123,4 @@ listens on its socket and answers `ping`; `core` has the IPC types with a round-
 | A1 | 2026-11-30 | The Agent–Helper transport is an XPC Mach service (`<bundle id>.helper`); the Helper checks the peer's code signature (release) / UID (dev) on every message, not once per Unix-socket connection | A Unix socket cannot name the sender of a frame: a process sharing the socket passes the check (task 030 Known limit 10); ADR 0012 | §Architecture (`helper`, Secrets path), §Non-functional (Security) |
 | A2 | 2026-11-30 | Distribution without an Apple Developer account: ad-hoc signed app per architecture via CI to a GitHub release and the Homebrew tap `ofsazib/tap` (cask), updates through `brew upgrade` (no Sparkle); the app installs and updates the Helper on first launch through the administrator prompt (no SMAppService); no Developer ID or notarization | No paid Apple Developer account; the official homebrew/cask requires signed and notarized apps; ADR 0013 | §Architecture (`helper`), §Features F18, §Non-functional (Packaging) |
 | A3 | 2026-12-01 | The Agent's windows and menu share one modern macOS style: a Settings window with sidebar navigation and grouped rows, a light/dark theme that follows the macOS appearance live, and a menu-bar popover with a status card in place of the native menu. Look only: no action, keyboard shortcut or accessibility label is lost | The default egui look and the plain native menu read as dated; a status card shows the Connection state at a glance | §F1, §Non-functional (usability) |
+| A4 | 2026-12-01 | Minimum macOS follows the bundled openconnect: the release app's minimum is the highest minos of its bundled openconnect tree (at least 13); the cask states it per architecture | Homebrew bottles of openconnect's dependencies exist only for macOS 14+ (Apple Silicon) and are built from source on the oldest Intel runner (task 034 P1); approved by the developer 2026-12-01 | §Users and scope |

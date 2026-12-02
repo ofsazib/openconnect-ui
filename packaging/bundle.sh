@@ -2,11 +2,13 @@
 # `make bundle`: assembles target/release/bundle/OpenConnect UI.app from the release builds in
 # target/aarch64-apple-darwin/release and target/x86_64-apple-darwin/release (make bundle builds
 # both; MACOSX_DEPLOYMENT_TARGET 13.0 comes from .cargo/config.toml), joins each binary's two
-# slices with `lipo -create`, ad-hoc signs the bundle so it launches locally, then runs
-# check-bundle.sh on it.
-#   Contents/MacOS/agent    the menu-bar app (CFBundleExecutable), universal (x86_64 arm64)
-#   Contents/MacOS/helper   the Helper, embedded (not installed), universal (x86_64 arm64)
-#   Contents/MacOS/ocui     the command-line tool (task 036), universal, signed
+# slices with `lipo -create` (RELEASE_ARCH unset or empty) or copies the one slice RELEASE_ARCH
+# names (`arm64` → aarch64-apple-darwin, `x86_64` → x86_64-apple-darwin; task 034: one app per
+# architecture; any other value exits 2, packaging/lib.sh release_archs), ad-hoc signs the bundle
+# so it launches locally, then runs check-bundle.sh on it.
+#   Contents/MacOS/agent    the menu-bar app (CFBundleExecutable), universal (x86_64 arm64) or RELEASE_ARCH
+#   Contents/MacOS/helper   the Helper, embedded (not installed), universal or RELEASE_ARCH
+#   Contents/MacOS/ocui     the command-line tool (task 036), universal or RELEASE_ARCH, signed
 #                           `--identifier <bundle id>.cli`
 #   Contents/Resources/AppIcon.icns   from packaging/logo/app-icon-1024.png (packaging/app-icon.sh: sips + iconutil)
 #   Contents/Helpers/openconnect/     the bundled openconnect tree (task 031): a copy (ditto) of
@@ -24,9 +26,22 @@
 #                           [workspace.metadata.app] bundle-id and the version from the workspace
 #                           (cargo metadata, read by packaging/app-meta.sh); CFBundleVersion is
 #                           BUILD_NUMBER (default 1); NSLocationUsageDescription and
-#                           NSLocationWhenInUseUsageDescription carry the Location text (task 023)
+#                           NSLocationWhenInUseUsageDescription carry the Location text (task 023);
+#                           LSMinimumSystemVersion is lib.sh required_min_macos of the assembled
+#                           app: the highest of 13.0 and every minos of the bundled openconnect
+#                           (task 034)
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
+PACKAGING_DIR=$(pwd -P)/packaging
+# shellcheck source=packaging/lib.sh
+. packaging/lib.sh
+ARCHS=$(release_archs) || exit 2
+case ${RELEASE_ARCH:-} in
+"") ONE_TRIPLE="" ;;
+arm64) ONE_TRIPLE=aarch64-apple-darwin ;;
+x86_64) ONE_TRIPLE=x86_64-apple-darwin ;;
+*) exit 2 ;;
+esac
 
 read -r BUNDLE_ID VERSION < <(bash packaging/app-meta.sh)
 [ -n "${VERSION:-}" ] || { echo "bundle: packaging/app-meta.sh printed no bundle id and version" >&2; exit 1; }
@@ -45,8 +60,12 @@ done
 rm -rf -- "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 for bin in agent helper ocui; do
-	lipo -create -output "$APP/Contents/MacOS/$bin" \
-		"target/x86_64-apple-darwin/release/$bin" "target/aarch64-apple-darwin/release/$bin"
+	if [ -n "$ONE_TRIPLE" ]; then
+		cp "target/$ONE_TRIPLE/release/$bin" "$APP/Contents/MacOS/$bin"
+	else
+		lipo -create -output "$APP/Contents/MacOS/$bin" \
+			"target/x86_64-apple-darwin/release/$bin" "target/aarch64-apple-darwin/release/$bin"
+	fi
 done
 
 bash packaging/app-icon.sh "$APP/Contents/Resources/AppIcon.icns"
@@ -62,7 +81,6 @@ plutil -insert CFBundleShortVersionString -string "$VERSION" "$PLIST"
 plutil -insert CFBundleVersion -string "$BUILD" "$PLIST"
 plutil -insert CFBundleIconFile -string AppIcon "$PLIST"
 plutil -insert CFBundleInfoDictionaryVersion -string 6.0 "$PLIST"
-plutil -insert LSMinimumSystemVersion -string 13.0 "$PLIST"
 plutil -insert LSUIElement -bool true "$PLIST"
 plutil -insert NSHighResolutionCapable -bool true "$PLIST"
 # Trusted networks (task 023): the Location prompt's text (macOS 14+ shows Wi-Fi names only to
@@ -80,6 +98,11 @@ if [ -d "$OC_TREE" ]; then
 else
 	echo "bundle: no $OC_TREE (make bundle-openconnect skipped): the app carries no openconnect" >&2
 fi
+
+# The minimum macOS (task 034): the bundled openconnect's highest minos, at least 13.0.
+MIN_MACOS=$(required_min_macos "$APP")
+plutil -insert LSMinimumSystemVersion -string "$MIN_MACOS" "$PLIST"
+echo "bundle: LSMinimumSystemVersion $MIN_MACOS (archs: $ARCHS)"
 
 # The Helper's install scripts (task 029).
 HELPER_RES="$APP/Contents/Resources/helper"

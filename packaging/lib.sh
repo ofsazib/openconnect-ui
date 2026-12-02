@@ -59,6 +59,16 @@
 #                     a `/` in the sections of the bundled Mach-Os against
 #                     packaging/bundled-paths.txt (task 031 rounds 2-4; each described above its
 #                     definition at the end of this file).
+# Release builds (task 034):
+# release_archs       prints the archs every app Mach-O must have, from RELEASE_ARCH (closed list):
+#                     unset or empty → `arm64 x86_64` (the universal bundle); `arm64` → `arm64`;
+#                     `x86_64` → `x86_64`; any other value → `release_archs: RELEASE_ARCH=<v> is
+#                     not arm64 or x86_64` on stderr, exit 2.
+# required_min_macos <app>  prints the app's minimum macOS: the highest of 13.0 and every `minos`
+#                     `vtool -show-build` lists for every slice of every regular file under
+#                     <app>/Contents/Helpers/openconnect/ (none there → 13.0); a `minos` not of the
+#                     form <digits>.<digits> → `required_min_macos: <rel> has minos '<m>'` on
+#                     stderr, exit 1.
 
 code_kind() {
 	local f=$1 mode
@@ -271,6 +281,34 @@ minos_of() {
 	vtool -show-build "$1" 2>/dev/null | awk '$1 == "minos" { print $2 }' | sort -t. -k1,1n -k2,2n | tail -n 1
 }
 
+release_archs() {
+	case ${RELEASE_ARCH:-} in
+	"") echo "arm64 x86_64" ;;
+	arm64) echo arm64 ;;
+	x86_64) echo x86_64 ;;
+	*)
+		echo "release_archs: RELEASE_ARCH=${RELEASE_ARCH} is not arm64 or x86_64" >&2
+		return 2
+		;;
+	esac
+}
+
+required_min_macos() {
+	local tree=$1/Contents/Helpers/openconnect min=13.0 f m
+	if [ -d "$tree" ] && [ ! -L "$tree" ]; then
+		while IFS= read -r -d '' f; do
+			while IFS= read -r m; do
+				if ! printf '%s\n' "$m" | grep -Eq '^[0-9]+\.[0-9]+$'; then
+					echo "required_min_macos: ${f#"$tree"/} has minos '$m'" >&2
+					return 1
+				fi
+				if version_above "$m" "$min"; then min=$m; fi
+			done < <(vtool -show-build "$f" 2>/dev/null | awk '$1 == "minos" { print $2 }')
+		done < <(find "$tree" -type f -print0)
+	fi
+	echo "$min"
+}
+
 # 1 when version $1 (major.minor) is above $2.
 version_above() {
 	awk -v a="$1" -v b="$2" 'BEGIN { split(a, x, "."); split(b, y, "."); exit !((x[1] + 0 > y[1] + 0) || (x[1] + 0 == y[1] + 0 && x[2] + 0 > y[2] + 0)) }'
@@ -280,9 +318,9 @@ version_above() {
 # bin/openconnect, etc/vpnc-script, etc/vpnc-wrapper and etc/gnutls-config (task 031.02); check_load_graph, check_imports and
 # check_paths pass on it; bin/openconnect's entitlements are exactly {com.apple.security.cs.disable-library-validation:
 # true} and no other file there has any; Contents/Resources/THIRD-PARTY.md has the `## Written
-# offer` heading and a row for each file of the tree. Warnings only (stderr, not failures): the
-# bundled openconnect's archs differ from the Agent's; a bundled file's minos is above the app's
-# LSMinimumSystemVersion.
+# offer` heading and a row for each file of the tree. A bundled file's minos above the app's
+# LSMinimumSystemVersion fails (task 034). Warning, not failure: the bundled openconnect's archs
+# differ from the Agent's (a universal bundle; with RELEASE_ARCH set check-bundle.sh fails it).
 check_bundled_openconnect() {
 	local app=$1 tree=$1/Contents/Helpers/openconnect notices=$1/Contents/Resources/THIRD-PARTY.md
 	local rel f problems ents want oc_archs app_archs min m
@@ -332,7 +370,7 @@ check_bundled_openconnect() {
 		m=$(minos_of "$f")
 		[ -n "$m" ] || continue
 		if version_above "$m" "$min"; then
-			echo "check-release: warning: ${f#"$tree"/} needs macOS $m; the app says $min" >&2
+			fail "15 bundled openconnect: ${f#"$tree"/} needs macOS $m; the app says $min"
 		fi
 	done < <(find "$tree" -type f -print0)
 }

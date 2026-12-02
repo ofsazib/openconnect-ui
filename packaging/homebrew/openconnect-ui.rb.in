@@ -1,0 +1,51 @@
+cask "openconnect-ui" do
+  arch arm: "arm64", intel: "x86_64"
+
+  version "@VERSION@"
+  sha256 arm:   "@SHA256_ARM64@",
+         intel: "@SHA256_X86_64@"
+
+@ARCH_DEPENDS_ON@
+
+  url "https://github.com/ofsazib/openconnect-ui/releases/download/v#{version}/OpenConnect-UI-#{version}-#{arch}.zip"
+  name "OpenConnect UI"
+  desc "Menu-bar app for OpenConnect VPN connections"
+  homepage "https://github.com/ofsazib/openconnect-ui"
+
+  livecheck do
+    url :url
+    strategy :github_latest
+  end
+
+@DEPENDS_ON@
+
+  app "OpenConnect UI.app"
+
+  postflight_steps do
+    run "/usr/bin/xattr", args: ["-dr", "com.apple.quarantine", "{{appdir}}/OpenConnect UI.app"]
+  end
+
+  uninstall launchctl: "@BUNDLE_ID@.helper",
+            quit:      "@BUNDLE_ID@",
+            script:    {
+              executable: "#{appdir}/OpenConnect UI.app/Contents/Resources/helper/uninstall.sh",
+              sudo:       true,
+            }
+
+  zap script: {
+        executable: "/bin/sh",
+        args:       [
+          "-c",
+          "i=0; while [ $i -lt 500 ] && /usr/bin/security delete-generic-password " \
+          "-s @BUNDLE_ID@ >/dev/null 2>&1; do i=$((i+1)); done",
+        ],
+      },
+      trash:  [
+        "~/Library/Application Support/@BUNDLE_ID@",
+        "~/Library/Caches/@BUNDLE_ID@",
+        "~/Library/HTTPStorages/@BUNDLE_ID@",
+        "~/Library/Logs/@BUNDLE_ID@",
+        "~/Library/Preferences/@BUNDLE_ID@.plist",
+        "~/Library/Saved Application State/@BUNDLE_ID@.savedState",
+      ]
+end

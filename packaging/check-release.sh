@@ -36,7 +36,9 @@
 #      fails, a `patch` row's string left in place included;
 #      bin/openconnect's entitlements are exactly disable-library-validation and no other file
 #      there has any; Contents/Resources/THIRD-PARTY.md has the written offer and a row per file.
-#      Warnings, not failures: archs differ from the Agent's; a minos above LSMinimumSystemVersion.
+#      A bundled file's minos above LSMinimumSystemVersion fails (task 034). Warning, not failure:
+#      archs differ from the Agent's (a universal bundle; with RELEASE_ARCH set check-bundle.sh
+#      fails it).
 # Exit: 0 all pass (prints `check-release: ok`); 1 any fails; 2 usage.
 set -uo pipefail
 PACKAGING_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)

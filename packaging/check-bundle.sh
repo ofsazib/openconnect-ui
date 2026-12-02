@@ -5,7 +5,8 @@
 # Items (closed list; every one is checked and each failure is named):
 #   Info.plist parses; CFBundleIdentifier = <bundle id>; CFBundleShortVersionString = <version>;
 #   CFBundleVersion non-empty; LSUIElement is the boolean true; LSMinimumSystemVersion is the
-#   string 13.0; NSLocationUsageDescription and NSLocationWhenInUseUsageDescription are each the string
+#   string packaging/lib.sh `required_min_macos` prints for the app (the highest of 13.0 and every
+#   minos of the bundled openconnect, task 034); NSLocationUsageDescription and NSLocationWhenInUseUsageDescription are each the string
 #   "OpenConnect UI reads the Wi-Fi network name to recognise your trusted networks." (task 023);
 #   Contents/MacOS/<CFBundleExecutable> is an executable file; Contents/MacOS/helper and
 #   Contents/MacOS/ocui (task 036) are executable files;
@@ -17,17 +18,25 @@
 #   other regular file in the bundle that `lipo -archs` reads (a
 #   Mach-O), except the files under Contents/Helpers/openconnect/ (task 031: the bundled
 #   openconnect is single-arch with Homebrew's minos; check-release.sh item 15 checks that tree):
-#   its archs are exactly x86_64 and arm64, and for each slice `vtool -show-build` lists
+#   its archs are exactly lib.sh `release_archs` (x86_64 and arm64 when RELEASE_ARCH is unset or
+#   empty; the one arch RELEASE_ARCH names, task 034), and for each slice `vtool -show-build` lists
 #   exactly one LC_BUILD_VERSION, with platform MACOS and minos 13.0, and no LC_VERSION_MIN_*
-#   command. Another file lipo can't read is not a Mach-O and is skipped (Contents/MacOS/agent,
+#   command. With RELEASE_ARCH set, each Mach-O under Contents/Helpers/openconnect/ must also have
+#   exactly that one arch (its minos is not checked here). Another file lipo can't read is not a Mach-O and is skipped (Contents/MacOS/agent,
 #   helper and ocui fail instead); symlinks are not followed.
-# Exit: 0 all pass; 1 any fails; 2 usage.
+# Exit: 0 all pass; 1 any fails; 2 usage or a RELEASE_ARCH outside lib.sh `release_archs`'s list.
 set -uo pipefail
+PACKAGING_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
+# shellcheck source=packaging/lib.sh
+. "$PACKAGING_DIR/lib.sh"
 
 [ $# -eq 3 ] || { echo "usage: bash packaging/check-bundle.sh <app> <bundle id> <version>" >&2; exit 2; }
 APP=$1 WANT_ID=$2 WANT_VERSION=$3
 PLIST="$APP/Contents/Info.plist"
 failed=0
+WANT_ARCHS=$(release_archs) || exit 2
+WANT_SORTED=$(printf '%s\n' $WANT_ARCHS | LC_ALL=C sort | tr '\n' ' ')
+if [ -z "${RELEASE_ARCH:-}" ]; then WANT_LABEL="x86_64 arm64"; else WANT_LABEL=$RELEASE_ARCH; fi
 
 fail() {
 	echo "check-bundle: $1" >&2
@@ -46,8 +55,10 @@ else
 	if [ "$(key_type LSUIElement)" != bool ] || [ "$(key LSUIElement)" != true ]; then
 		fail "LSUIElement is not the boolean true"
 	fi
-	if [ "$(key_type LSMinimumSystemVersion)" != string ] || [ "$(key LSMinimumSystemVersion)" != 13.0 ]; then
-		fail "LSMinimumSystemVersion is not 13.0"
+	if ! want_min=$(required_min_macos "$APP"); then
+		fail "LSMinimumSystemVersion: the bundled openconnect's minos can't be read (above)"
+	elif [ "$(key_type LSMinimumSystemVersion)" != string ] || [ "$(key LSMinimumSystemVersion)" != "$want_min" ]; then
+		fail "LSMinimumSystemVersion is not the string $want_min (the highest of 13.0 and the bundled openconnect's minos)"
 	fi
 	LOCATION_TEXT="OpenConnect UI reads the Wi-Fi network name to recognise your trusted networks."
 	for k in NSLocationUsageDescription NSLocationWhenInUseUsageDescription; do
@@ -92,19 +103,20 @@ build_commands() {
 		END { if (n) print cmd "|" platform "|" minos }'
 }
 
-# Checks one Mach-O: archs exactly {x86_64, arm64}; per slice exactly one load command of the
+# Checks one Mach-O: archs exactly WANT_ARCHS; unless `archs_only` is 1, per slice exactly one load command of the
 # LC_BUILD_VERSION / LC_VERSION_MIN_* kind, an LC_BUILD_VERSION with platform MACOS and minos 13.0.
 # A file lipo can't read is skipped, unless `required` (agent, helper) is 1: then it fails.
 check_macho() {
-	local file=$1 name=$2 required=$3 archs sorted arch builds versions cmd platform minos
+	local file=$1 name=$2 required=$3 archs_only=${4:-0} archs sorted arch builds versions cmd platform minos
 	if ! archs=$(lipo -archs "$file" 2>/dev/null); then
 		[ "$required" -eq 1 ] && fail "$name is not a Mach-O"
 		return 0
 	fi
 	sorted=$(printf '%s\n' $archs | LC_ALL=C sort | tr '\n' ' ')
-	if [ "$sorted" != "arm64 x86_64 " ]; then
-		fail "$name: archs are '$archs', not x86_64 arm64"
+	if [ "$sorted" != "$WANT_SORTED" ]; then
+		fail "$name: archs are '$archs', not $WANT_LABEL"
 	fi
+	[ "$archs_only" -eq 0 ] || return 0
 	for arch in $archs; do
 		builds=0 versions=0 platform="" minos=""
 		while IFS='|' read -r cmd p m; do
@@ -129,7 +141,10 @@ if [ -d "$APP" ]; then
 	while IFS= read -r -d '' file; do
 		rel=${file#"$APP"/}
 		case $rel in
-		Contents/Helpers/openconnect/*) continue ;;
+		Contents/Helpers/openconnect/*)
+			[ -n "${RELEASE_ARCH:-}" ] && check_macho "$file" "$rel" 0 1
+			continue
+			;;
 		Contents/MacOS/agent | Contents/MacOS/helper | Contents/MacOS/ocui) required=1 ;;
 		*) required=0 ;;
 		esac

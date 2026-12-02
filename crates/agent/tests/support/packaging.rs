@@ -693,3 +693,41 @@ pub const RELEASE_CODE_FILES: [&str; 10] = [
     "Contents/Helpers/wrap.sh",
     "Contents/Helpers/etc/script",
 ];
+
+/// The Mach-O files of [`bundle`]'s fixture (relative to the app) that a one-architecture release
+/// (task 034, `RELEASE_ARCH`) thins: the three Rust binaries and the bundled openconnect.
+pub const APP_MACHOS: [&str; 4] = [
+    "Contents/MacOS/agent",
+    "Contents/MacOS/helper",
+    "Contents/MacOS/ocui",
+    "Contents/Helpers/openconnect/bin/openconnect",
+];
+
+/// An edit that thins every file of [`APP_MACHOS`] to `arch` (`lipo -thin`), as `make bundle`
+/// with `RELEASE_ARCH=<arch>` lays the app out (task 034).
+pub fn thin_all(arch: &'static str) -> impl FnOnce(&Path) {
+    move |app: &Path| {
+        for rel in APP_MACHOS {
+            let f = app.join(rel);
+            let p = f.to_str().unwrap();
+            sh("lipo", &[p, "-thin", arch, "-output", p]);
+        }
+    }
+}
+
+/// An edit that sets `LSMinimumSystemVersion` to the string `min`.
+pub fn set_min_macos(min: &'static str) -> impl FnOnce(&Path) {
+    move |app: &Path| {
+        let plist = app.join("Contents/Info.plist");
+        sh(
+            "plutil",
+            &[
+                "-replace",
+                "LSMinimumSystemVersion",
+                "-string",
+                min,
+                plist.to_str().unwrap(),
+            ],
+        );
+    }
+}

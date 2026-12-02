@@ -41,7 +41,7 @@ Full text in `AGENTS.md`.
 
 ## 7. Non-functional
 
-- macOS 13+, Apple Silicon and Intel.
+- macOS 13+ for the app's own binaries, Apple Silicon and Intel; a release's minimum is the highest minos of its bundled openconnect, stated per architecture in the cask (interface spec A4, 2026-12-01).
 - Idle Agent < 30 MB RSS, ~0 % CPU.
 - Helper survives Agent crashes; Agent reattaches on restart.
 - No telemetry; everything stays on the Mac.

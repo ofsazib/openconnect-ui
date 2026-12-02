@@ -9,7 +9,7 @@ include tools.versions
 -include .worktree.local
 
 export PATH := $(HOME)/.cargo/bin:$(HOME)/.local/bin:$(PATH)
-export SIGN_IDENTITY NOTARY_PROFILE BUILD_NUMBER
+export SIGN_IDENTITY NOTARY_PROFILE BUILD_NUMBER RELEASE_ARCH
 
 HOST_CORES ?= $(shell getconf _NPROCESSORS_ONLN 2>/dev/null)
 PARALLEL_WORKTREE := $(if $(wildcard .worktree.local),1,0)
@@ -131,7 +131,7 @@ build: ## Release build of the workspace (cargo build --release --locked)
 	@$(TOOLS) rust
 	cargo build --release --locked --workspace
 
-bundle: ## Assemble the .app bundle (Info.plist with LSUIElement and LSMinimumSystemVersion 13.0, icons, embedded Helper, the bundled openconnect of make bundle-openconnect) from release builds for aarch64-apple-darwin and x86_64-apple-darwin, joined with lipo into universal binaries once both Helper slices pass scripts/helper-imports.sh --no-build (G5); ad-hoc signed so it launches locally (not part of check)
+bundle: ## Assemble the .app bundle (Info.plist with LSUIElement and LSMinimumSystemVersion = the bundled openconnect's highest minos, at least 13.0; icons, embedded Helper, the bundled openconnect of make bundle-openconnect) from release builds for aarch64-apple-darwin and x86_64-apple-darwin, joined with lipo into universal binaries (or only the RELEASE_ARCH=arm64|x86_64 slice, task 034) once both Helper slices pass scripts/helper-imports.sh --no-build (G5); ad-hoc signed so it launches locally (not part of check)
 	@$(TOOLS) rust
 	cargo build --release --locked --workspace --target aarch64-apple-darwin --target x86_64-apple-darwin
 	@bash scripts/helper-imports.sh --no-build
