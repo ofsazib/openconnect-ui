@@ -34,12 +34,12 @@ Bug, risk low, run quick. Files: `.config/nextest.toml`, `crates/test-support/sr
 | --- | --- | --- |
 | repro | the five tests alone (times above) | pass (5a3fde4) |
 | AC 1 / §13 line 1 (three full gates) | human: `/run-full-gate` × 3 | N/A — quick run never runs `check`; human-run (§11) |
-| AC 2 (global unchanged) | `per_test_matches_nextest_config` (30 s × 4 = 120 s) + `bounds` | planned |
-| AC 2 (per test, closed list) | `slow_overrides_are_the_five_bounded_ones`: real file → `Ok`, filter set == the five | planned |
-| AC 3 / §13 line 2 (hang still killed) | `slow_overrides_refuse_an_unbounded_or_unlisted_shape`: constructed docs — string `slow-timeout = "60s"`, no `terminate-after`, `terminate-after = 0`, period `"1m"`, an unlisted filter, a missing filter → each `Err` | planned |
-| AC 3 probe | `perf_needs_a_gui_session` made to hang (temporary edit, not committed) under the real override → nextest `TIMEOUT` at 300 s | planned |
+| AC 2 (global unchanged) | `per_test_matches_nextest_config` (30 s × 4 = 120 s) + `bounds` | pass (d3d6b04) |
+| AC 2 (per test, closed list) | `slow_overrides_are_the_five_bounded_ones`: real file → `Ok`, filter set == the five, each 60 s × 5 | pass (d3d6b04); red with `slow-timeout = "60s"` planted (panicked at budget.rs:320) |
+| AC 3 / §13 line 2 (hang still killed) | `slow_overrides_refuse_an_unbounded_or_unlisted_shape`: constructed docs — string `slow-timeout = "60s"`, no `terminate-after`, `terminate-after = 0` or a string, period `"1m"` / `"0s"` / missing, an extra key, an unlisted / widened / missing filter, `overrides` not an array → each `Err` | pass (d3d6b04) |
+| AC 3 probe | `perf_needs_a_gui_session` made to hang (temporary edit, not committed) under the real override → nextest `TIMEOUT` at 300 s | pass (d3d6b04 + uncommitted probe edit, reverted): SLOW at 60/120/180/240 s, `TIMEOUT [ 300.014s]` |
 | §8 shared CPU | budget 300 s ≈ 5× slowest alone (63 s) | N/A — not measurable in a quick run; Known limits |
-| §9b `binary(tray_quit)` kept | `slow_overrides_are_the_five_bounded_ones` ignores overrides without `slow-timeout`; diff keeps the entry | planned |
+| §9b `binary(tray_quit)` kept | `slow_overrides_are_the_five_bounded_ones` finds `binary(tray_quit)`, asserts no `slow-timeout`; `slow_overrides_refuse_…` `no_slow` row | pass (d3d6b04) |
 | §13 line 3 | — | N/A — risk low (doc) |
 
 ## Threat & Probe Matrix
