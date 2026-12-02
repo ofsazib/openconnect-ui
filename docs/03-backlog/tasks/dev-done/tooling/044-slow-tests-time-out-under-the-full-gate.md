@@ -3,7 +3,7 @@ task: 044
 title: "[Bug] Slow tests time out under the full gate"
 type: Bug
 priority: P3
-status: Merged to dev
+status: In Review
 epic: none — test tooling
 parent:
 depends_on: []
