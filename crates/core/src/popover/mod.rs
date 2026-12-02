@@ -1,7 +1,7 @@
 //! The menu-bar popover (task 043, ADR 0017): what it shows ([`PopoverModel`], built from the
 //! menu's [`View`]), its size ([`PopoverModel::height`], [`PopoverModel::list_height`]), when it
 //! opens and closes ([`PopoverState`]), its keys ([`key_command`]) and where it goes on screen
-//! ([`place`]). No egui, no winit, no OS call: the Agent's `ui/` draws it and feeds it events.
+//! ([`place`]) and where a normal window opens ([`centre`]). No egui, no winit, no OS call: the Agent's `ui/` draws it and feeds it events.
 //!
 //! Items, by this closed table over the menu's items (an exhaustive match on [`MenuId`]):
 //!
@@ -422,7 +422,8 @@ pub struct Placement {
 
 /// The space kept to the monitor's edges, in points.
 pub const MARGIN: f64 = 8.0;
-/// The menu bar's height used when the icon's rect is unknown, in points.
+/// The menu bar's height used when the icon's rect is unknown or outside every menu-bar band, in
+/// points.
 pub const MENU_BAR_H: f64 = 24.0;
 /// The space between the icon and the popover, in points.
 pub const ICON_GAP: f64 = 4.0;
@@ -430,6 +431,35 @@ pub const ICON_GAP: f64 = 4.0;
 /// bar, up to about 37 beside a camera notch; unverified bounds, task 043 round 2): a reading of
 /// the item's physical height over a monitor's scale outside them is not that item's screen.
 pub const BAR_H: std::ops::RangeInclusive<f64> = 20.0..=44.0;
+
+/// The tolerance of the menu-bar band's edges, in points (unverified; task 043.02 Known limit K3).
+pub const BAND_TOL: f64 = 1.0;
+
+/// Whether the tray item's rect `icon` (physical pixels, as `TrayIcon::rect` gives it) lies in
+/// a menu-bar band (task 043.02 D3). `true` only when one monitor `m` of a finite scale above 0,
+/// with `icon` and `m`'s rect each read over `m`'s scale, has all six: a width above 0, a height
+/// above 0, the left edge at most [`BAND_TOL`] left of the monitor's, the right edge more than
+/// [`BAND_TOL`] left of the monitor's (an item flush with the right edge is macOS's parking
+/// spot, task 043.02 R3), the top at most [`BAND_TOL`] above the monitor's, the bottom at most
+/// the tallest bar ([`BAR_H`]'s end) plus [`BAND_TOL`] below the monitor's top. Everything else
+/// is `false`: no monitor, a NaN anywhere (every comparison with it is false), a rect below the
+/// band, flush right or off every monitor.
+#[must_use]
+pub fn in_menu_bar(icon: Rect, monitors: &[Monitor]) -> bool {
+    monitors.iter().any(|m| {
+        if !(m.scale.is_finite() && m.scale > 0.0) {
+            return false;
+        }
+        let area = m.rect.scaled(m.scale);
+        let shown = icon.scaled(m.scale);
+        shown.w > 0.0
+            && shown.h > 0.0
+            && shown.x >= area.x - BAND_TOL
+            && shown.x + shown.w < area.x + area.w - BAND_TOL
+            && shown.y >= area.y - BAND_TOL
+            && shown.y + shown.h <= area.y + *BAR_H.end() + BAND_TOL
+    })
+}
 
 /// How well monitor `m` (logical rect `area`) explains the icon's physical rect: lower is
 /// better, by this order: the converted centre lies on it, the converted height is a menu bar's
@@ -445,31 +475,84 @@ fn rank(icon: Rect, m: &Monitor, area: &Rect) -> (bool, bool, f64, f64) {
     )
 }
 
+/// The index in `monitors` of the first monitor of the best [`rank`] for the icon's physical
+/// rect `icon` (`logical[i]` is `monitors[i]`'s logical rect); `None` without monitors.
+fn best_ranked(icon: Rect, monitors: &[Monitor], logical: &[Rect]) -> Option<usize> {
+    // The first monitor of the best rank (task 043 round 2 F1: with mixed scales an icon can
+    // fall on several monitors, each read with its own scale).
+    monitors
+        .iter()
+        .zip(logical)
+        .enumerate()
+        .min_by(|(_, (ma, la)), (_, (mb, lb))| {
+            let (a, b) = (rank(icon, ma, la), rank(icon, mb, lb));
+            a.0.cmp(&b.0)
+                .then(a.1.cmp(&b.1))
+                .then(a.2.total_cmp(&b.2))
+                .then(a.3.total_cmp(&b.3))
+        })
+        .map(|(i, _)| i)
+}
+
+/// The index in `monitors` of the monitor [`place`] targets for the icon's physical rect
+/// `icon` (task 043.03): an icon rect in a menu-bar band ([`in_menu_bar`]) → the monitor that
+/// explains it best (the order [`place`] lists, the first on a tie); no icon rect, or one
+/// outside every band → the first monitor (index 0); no monitors → `None`.
+#[must_use]
+pub fn target_monitor(icon: Option<Rect>, monitors: &[Monitor]) -> Option<usize> {
+    match icon.filter(|i| in_menu_bar(*i, monitors)) {
+        Some(icon) => {
+            let logical: Vec<Rect> = monitors.iter().map(|m| m.rect.scaled(m.scale)).collect();
+            best_ranked(icon, monitors, &logical)
+        }
+        None => (!monitors.is_empty()).then_some(0),
+    }
+}
+
+/// Where a window of `w` × `h` points opens (task 043.03), top-left in logical points: centred
+/// by [`centre`] on the monitor [`target_monitor`] picks for `icon`. `visible` (the primary
+/// screen's visible area, points) is used only when that monitor's logical origin is `(0, 0)`
+/// (the primary screen in winit's frame); any other monitor's area is its logical rect less a
+/// [`MENU_BAR_H`] bar. `None` without monitors (macOS then picks the spot).
+#[must_use]
+pub fn window_at(
+    w: f64,
+    h: f64,
+    icon: Option<Rect>,
+    monitors: &[Monitor],
+    visible: Option<Rect>,
+) -> Option<(f64, f64)> {
+    let m = monitors.get(target_monitor(icon, monitors)?)?;
+    let scale = if m.scale.is_finite() && m.scale > 0.0 {
+        m.scale
+    } else {
+        1.0
+    };
+    let origin = m.rect.scaled(scale);
+    let on_primary = origin.x == 0.0 && origin.y == 0.0;
+    Some(centre(w, h, m, visible.filter(|_| on_primary)))
+}
+
 /// Where a popover `width` × `height` points goes under the tray icon `icon` (physical pixels) on
 /// `monitors`:
+/// 0. an icon rect outside every monitor's menu-bar band ([`in_menu_bar`]) counts as no icon rect
+///    (task 043.02 D7: macOS's placeholder rect of an item it doesn't show);
 /// 1. each monitor's logical rect is its physical rect over its own scale;
 /// 2. the icon's logical rect is its physical rect over the scale of the monitor that explains
 ///    it best, each read with its own scale, in this order: holds the converted centre, gives a
 ///    menu bar's height ([`BAR_H`]), has its top edge nearest the converted top, is nearest the
 ///    converted centre; the first in `monitors` on a tie; no monitor → no clamp;
-/// 3. no icon rect → the first monitor's top-right corner, `MARGIN` in and `MENU_BAR_H` down;
+/// 3. no icon rect (or one outside every band) → the first monitor's top-right corner, `MARGIN` in and `MENU_BAR_H` down;
 /// 4. centred under the icon, `ICON_GAP` below it, then clamped to the target monitor with
 ///    `MARGIN` (to its left margin when wider than it), the height at most the monitor's less
 ///    two margins.
 #[must_use]
 pub fn place(icon: Option<Rect>, width: f64, height: f64, monitors: &[Monitor]) -> Placement {
+    let icon = icon.filter(|i| in_menu_bar(*i, monitors));
     let logical: Vec<Rect> = monitors.iter().map(|m| m.rect.scaled(m.scale)).collect();
     let (anchor_x, anchor_y, target) = match icon {
         Some(icon) => {
-            // The first monitor of the best rank (task 043 round 2 F1: with mixed scales an
-            // icon can fall on several monitors, each read with its own scale).
-            let chosen = monitors.iter().zip(&logical).min_by(|(ma, la), (mb, lb)| {
-                let (a, b) = (rank(icon, ma, la), rank(icon, mb, lb));
-                a.0.cmp(&b.0)
-                    .then(a.1.cmp(&b.1))
-                    .then(a.2.total_cmp(&b.2))
-                    .then(a.3.total_cmp(&b.3))
-            });
+            let chosen = best_ranked(icon, monitors, &logical).map(|i| (&monitors[i], &logical[i]));
             let scale = chosen.map_or(1.0, |(m, _)| m.scale);
             let shown = icon.scaled(scale);
             (
@@ -505,5 +588,64 @@ pub fn place(icon: Option<Rect>, width: f64, height: f64, monitors: &[Monitor]) 
     };
     let bottom = area.y + area.h - h - MARGIN;
     let y = anchor_y.clamp(area.y, bottom.max(area.y));
+    Placement { x, y, h }
+}
+
+/// The top-left, in logical points, that centres a `w` × `h` points window on `monitor`'s
+/// visible area (task 043.02 D8): `visible` (the menu-bar screen's visible area, points,
+/// top-left origin) when given, else `monitor`'s logical rect (its rect over its scale; a scale
+/// that isn't finite and above 0 is read as 1) less a [`MENU_BAR_H`] bar. The result is clamped
+/// to the area; when the window is larger than the area, its top-left is the area's top-left
+/// (task 043.02 Known limit K7).
+#[must_use]
+pub fn centre(w: f64, h: f64, monitor: &Monitor, visible: Option<Rect>) -> (f64, f64) {
+    let area = visible.unwrap_or_else(|| {
+        let scale = if monitor.scale.is_finite() && monitor.scale > 0.0 {
+            monitor.scale
+        } else {
+            1.0
+        };
+        let m = monitor.rect.scaled(scale);
+        Rect {
+            x: m.x,
+            y: m.y + MENU_BAR_H,
+            w: m.w,
+            h: m.h - MENU_BAR_H,
+        }
+    });
+    // `min` then `max` (not `clamp`, which panics on NaN or an empty range): the lower bound
+    // wins when the window is larger than the area.
+    let x = (area.x + (area.w - w) / 2.0)
+        .min(area.x + area.w - w)
+        .max(area.x);
+    let y = (area.y + (area.h - h) / 2.0)
+        .min(area.y + area.h - h)
+        .max(area.y);
+    (x, y)
+}
+
+/// Keeps a placement `width` points wide inside the primary screen's visible area (task
+/// 043.01). `primary` is the primary (menu-bar) screen's logical rect, `visible` its visible area
+/// (the screen less the menu bar and the Dock, points, top-left origin). When `primary`'s origin
+/// is `(0, 0)` and the popover's left edge lies on it: the top moves down to at least
+/// `visible`'s top + `ICON_GAP`; the left edge is clamped to `visible` with `MARGIN` on both
+/// sides (to its left margin when wider than it); the height is cut so the bottom stays `MARGIN`
+/// inside `visible`. Every other placement is returned unchanged.
+#[must_use]
+pub fn inside_visible_area(p: Placement, width: f64, primary: Rect, visible: Rect) -> Placement {
+    let on_primary =
+        primary.x == 0.0 && primary.y == 0.0 && (primary.x..primary.x + primary.w).contains(&p.x);
+    if !on_primary {
+        return p;
+    }
+    let left = visible.x + MARGIN;
+    let right = visible.x + visible.w - width - MARGIN;
+    let x = if right < left {
+        left
+    } else {
+        p.x.clamp(left, right)
+    };
+    let y = p.y.max(visible.y + ICON_GAP);
+    let h = p.h.min(visible.y + visible.h - MARGIN - y).max(0.0);
     Placement { x, y, h }
 }

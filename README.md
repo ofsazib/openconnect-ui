@@ -4,6 +4,45 @@ A native macOS menu-bar app, written in Rust, that manages OpenConnect VPN conne
 walking skeleton: the menu-bar Agent (a tray item with "Quit"), the Helper (answers `Ping`, `Connect`, `Disconnect`, `Status`, `Subscribe`, `ProbeFingerprint`, `Suspend`, `Kick`, `ProvideOtp` and `KillSwitchOff` on its XPC Mach
 service and runs the root-owned openconnect copy, task 031) and the OS-neutral `core` crate with the Agent ⇄ Helper protocol.
 
+## Install with Homebrew
+
+```sh
+brew install --cask ofsazib/tap/openconnect-ui   # the full name also marks the cask trusted (Homebrew 7)
+brew upgrade --cask openconnect-ui               # a newer release
+brew uninstall --cask openconnect-ui             # the app and its Helper; your settings stay
+brew uninstall --zap --cask openconnect-ui       # also your settings, logs and Keychain items
+```
+
+The tap `ofsazib/homebrew-tap` holds one cask with an app per architecture (Apple Silicon, Intel),
+built by CI from a version tag (`docs/release.md`). The apps are ad-hoc signed, not notarized
+(ADR 0013), so macOS treats them as from an unidentified developer; the cask's `postflight_steps`
+removes the quarantine attribute, so the first launch shows no Gatekeeper prompt. The cask states
+the minimum macOS for each architecture: the app's own binaries run on macOS 13, but the bundled
+openconnect needs what its build runner had (expected macOS 14 on Apple Silicon and 15 on Intel;
+the first release build sets the actual values; spec A4).
+
+- **First launch:** the app asks for the administrator password to install its Helper (see _Install
+  the Helper from the app_ below).
+- **Upgrade:** `brew upgrade` quits the app and runs the uninstall below, so the Helper is removed
+  together with the kill switch's pf rules and state file; until the upgraded app reinstalls the
+  Helper (one administrator prompt at its next launch), traffic is not blocked outside the Tunnel and
+  a Tunnel that was up has stopped.
+- **Uninstall:** `brew uninstall --cask` quits the app, removes the Helper job, runs the app's
+  `Contents/Resources/helper/uninstall.sh` as root (the Helper, its LaunchDaemon plist, the
+  openconnect copy, the kill switch's pf anchor rules and state file, and the installing app's
+  record `installed-by.toml`) and removes the app. Settings
+  (`~/Library/Application Support/dev.ofsazib.openconnect-ui`), logs and Keychain items stay;
+  `--zap` moves the settings, caches, logs and preferences to the Trash and deletes the Keychain
+  items of the service `dev.ofsazib.openconnect-ui` (at most 500). For an app installed with Homebrew, uninstall with
+  `brew uninstall --cask`: after Settings → `Uninstall OpenConnect UI…` or moving the app to the
+  Trash, Homebrew still lists the cask, and `brew uninstall` / `brew upgrade` stop with "uninstall
+  script … does not exist"; run `brew uninstall --force --cask openconnect-ui` (add `--zap` to also
+  remove settings, logs and Keychain items) to clear it.
+- **By hand, without Homebrew:** download the zip for your Mac and `SHA256SUMS` from the GitHub
+  release, check it with `shasum -a 256 -c SHA256SUMS --ignore-missing`, unzip and move the app to
+  `/Applications`. macOS blocks its first launch: open System Settings → Privacy & Security and choose
+  **Open Anyway**.
+
 ## Host needs
 
 - macOS 13 or later (Apple Silicon or Intel) with the Xcode command-line tools (`xcode-select --install`):
@@ -28,6 +67,11 @@ make build                     # release build of the workspace
 cargo run -p agent             # the menu-bar app: a tray item with "Quit" (no Dock icon)
 make dev                       # the same, restarted on every change (bacon)
 ```
+
+When you check the menu-bar icon, launch a local build from Finder
+(`target/release/bundle/OpenConnect UI.app` from `make bundle`), or with `open` from Terminal.app,
+never from an IDE's or a coding agent's shell: macOS 26 files the icon under the app that launched
+it and may keep it hidden (see _Troubleshooting_ › _The menu-bar icon doesn't show_).
 
 The Helper serves only its XPC Mach service `dev.ofsazib.openconnect-ui.helper`, which launchd offers to the job `make helper-install` registers (see _Install the Helper_ below); a Helper started by hand has no service and exits 1. The Agent reaches it only over XPC (debug builds' hidden `--test-mach-service` names another one for tests):
 
@@ -71,12 +115,40 @@ Settings → `Helper:` shows the status (`Installed, version x`, `Not installed`
 stopped it flushes the kill switch's pf anchor and removes its state file (a cancelled Remove,
 or one that fails before the job is stopped, leaves the kill switch as it was).
 
+## Uninstall
+
+Settings → General → `Uninstall OpenConnect UI…` (task 029.01) opens a confirmation listing what
+goes: the Helper and its files, the kill-switch rules and the app itself (moved to the Trash). A
+running VPN connection is disconnected first. The box `Also remove my settings, logs and saved
+passwords` (off by default) also removes the app's Keychain items and the folders
+`~/Library/Application Support/dev.ofsazib.openconnect-ui` and
+`~/Library/Logs/dev.ofsazib.openconnect-ui`. `Uninstall` runs `Contents/Resources/helper/uninstall.sh`
+through the same administrator prompt as `Remove…`; only after it succeeds does the app quit,
+remove those items when the box is ticked, take itself out of Open at login and move itself to the
+Trash. A cancelled prompt changes nothing (the VPN stays disconnected); a failed one shows
+`Uninstall failed (exit <n>)`. An `ocui` link you made (e.g. `~/.local/bin/ocui`) stays: remove it
+yourself. A copy running from a temporary (translocated) location is not moved: move it to the
+Trash yourself. Other files the app or macOS wrote stay (e.g.
+`~/Library/Preferences/dev.ofsazib.openconnect-ui.plist`).
+
+A Helper installed from the app records the app's path
+(`/Library/Application Support/dev.ofsazib.openconnect-ui/installed-by.toml`). It checks, 2 minutes
+after it starts and then every hour, whether a directory is at that path or the app has connected
+to it since the last check (or is still connected). Once neither has been true for 24 hours in a row,
+it removes itself: the kill-switch rules, the openconnect copy, the plist, the Helper and the
+record, then its job. This covers an app whose Trash was emptied, an external drive unplugged for
+24 hours, or an app moved or renamed and not opened for 24 hours (the next launch then offers
+`Install Helper…`; a lookup of moved apps is follow-up task 029.02). A Helper installed by
+`make helper-install`, from a translocated copy, or before this version has no record and never
+removes itself.
+
 To remove the Helper by hand:
 
 ```sh
 sudo launchctl bootout system/dev.ofsazib.openconnect-ui.helper
 sudo pfctl -a com.apple/250.dev.ofsazib.openconnect-ui -F rules     # the kill switch's pf anchor
 sudo rm -f "/Library/Application Support/dev.ofsazib.openconnect-ui/killswitch.toml"
+sudo rm -f "/Library/Application Support/dev.ofsazib.openconnect-ui/installed-by.toml"
 sudo rm -f /Library/LaunchDaemons/dev.ofsazib.openconnect-ui.helper.plist /Library/PrivilegedHelperTools/dev.ofsazib.openconnect-ui.helper
 sudo rm -rf /Library/PrivilegedHelperTools/dev.ofsazib.openconnect-ui
 ```
@@ -112,17 +184,18 @@ Mac, before Developer ID signing exists, install it by hand; both targets ask fo
 make helper-install     # builds the Helper (release) and bundles openconnect as you, then installs and starts it
 launchctl print system/dev.ofsazib.openconnect-ui.helper   # state = running
 cargo run -p agent -- --ping-helper                        # over XPC: the installed Helper
-make helper-uninstall   # boots the job out, removes the binary, the openconnect copy directory (and pre-031 copies), the plist and a socket directory left by a 030-era install
+make helper-uninstall   # boots the job out, removes the binary, the openconnect copy directory (and pre-031 copies), the plist, installed-by.toml and a socket directory left by a 030-era install
 ```
 
 `make helper-install` writes:
 
-| Path                                                                                                                                                                                                                                                                                     | Owner, mode                                                                              |
-| ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------- |
-| `/Library/PrivilegedHelperTools/dev.ofsazib.openconnect-ui.helper`                                                                                                                                                                                                                       | root:wheel 0755                                                                          |
+| Path                                                                                                                                                                                                                                                                                                                        | Owner, mode                                                                                                                        |
+| --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
+| `/Library/PrivilegedHelperTools/dev.ofsazib.openconnect-ui.helper`                                                                                                                                                                                                                                                          | root:wheel 0755                                                                                                                    |
 | `/Library/PrivilegedHelperTools/dev.ofsazib.openconnect-ui/openconnect/` (task 031: a copy of `target/release/openconnect-bundle` written by the installed Helper's `--install-openconnect`: `bin/openconnect`, `lib/*.dylib`, `etc/vpnc-script`, `etc/vpnc-wrapper`, `etc/gnutls-config` (task 031.02), `manifest.sha256`) | root:wheel; directories, `bin/openconnect` and the two `etc/` scripts 0755, `etc/gnutls-config`, dylibs and `manifest.sha256` 0644 |
-| `/Library/LaunchDaemons/dev.ofsazib.openconnect-ui.helper.plist` (ProgramArguments: the Helper path, `--allowed-uid`, your uid; RunAtLoad, KeepAlive)                                                                                                                                    | root:wheel 0644                                                                          |
-| `/Library/Logs/dev.ofsazib.openconnect-ui/` (the Helper's stdout and stderr go to `helper.log` here)                                                                                                                                                                                     | root:wheel 0755                                                                          |
+| `/Library/LaunchDaemons/dev.ofsazib.openconnect-ui.helper.plist` (ProgramArguments: the Helper path, `--allowed-uid`, your uid; RunAtLoad, KeepAlive)                                                                                                                                                                       | root:wheel 0644                                                                                                                    |
+| `/Library/Logs/dev.ofsazib.openconnect-ui/` (the Helper's stdout and stderr go to `helper.log` here)                                                                                                                                                                                                                        | root:wheel 0755                                                                                                                    |
+| `/Library/Application Support/dev.ofsazib.openconnect-ui/installed-by.toml` (task 029.01: the installing app's path and bundle id, written by an install from the app (`--app-path`); the Helper rewrites its `missing_since` only; `make helper-install` removes a stale one)                                              | root:wheel 0644, in a root:wheel 0700 directory                                                                                    |
 
 The Helper serves only its XPC Mach service and binds no socket (task 030.02); install and uninstall
 remove a `/var/run/dev.ofsazib.openconnect-ui/` directory a 030-era install left (holding at most
@@ -171,7 +244,7 @@ fixture user lives in `tests/it/ocserv/it-user.env`, the one path gitleaks allow
 ## Bundle, sign, notarize, release
 
 ```sh
-make bundle      # target/release/bundle/OpenConnect UI.app: universal (arm64 + x86_64), macOS 13+, ad-hoc signed; checks its Info.plist, archs and minos
+make bundle      # target/release/bundle/OpenConnect UI.app: universal (arm64 + x86_64; RELEASE_ARCH=arm64 or x86_64 for one), ad-hoc signed; its minimum macOS is the bundled openconnect's (see Supported Macs); checks its Info.plist, archs and minos
 open "target/release/bundle/OpenConnect UI.app"
 make sign SIGN_IDENTITY="Developer ID Application: <name> (<team id>)"   # human or release job
 make notarize NOTARY_PROFILE=<keychain profile>                          # human or release job
@@ -207,10 +280,10 @@ Helper then logs `signature check disabled: dev build` and checks the uid only).
 
 ## Supported Macs and the idle budget
 
-The app runs on macOS 13 or later, on Apple Silicon and Intel, from one universal bundle: `make bundle`
+Releases are one app per architecture (Homebrew, above); the Rust binaries target macOS 13.0, and the app's minimum is the highest `minos` of the bundled openconnect: the cask states it per architecture (expected macOS 14 on Apple Silicon and 15 on Intel; the first release build sets the actual values; spec A4). For one universal bundle, `make bundle`
 builds the Agent, the Helper and `ocui` for `aarch64-apple-darwin` and `x86_64-apple-darwin` (both targets are in
 `rust-toolchain.toml`; `.cargo/config.toml` sets `MACOSX_DEPLOYMENT_TARGET` to 13.0) and joins each pair
-with `lipo -create`. `packaging/check-bundle.sh` then checks the archs (`x86_64 arm64`) and `minos 13.0` of `Contents/MacOS/agent`, `Contents/MacOS/helper`, `Contents/MacOS/ocui` and every other regular file in the bundle that `lipo` reads (symlinks are not followed). `make typecheck` (part of `make check`) also runs `cargo check` for
+with `lipo -create`. `packaging/check-bundle.sh` then checks the archs (`x86_64 arm64`, or the one `RELEASE_ARCH` names, the bundled openconnect included) and `minos 13.0` of `Contents/MacOS/agent`, `Contents/MacOS/helper`, `Contents/MacOS/ocui` and every other regular file in the bundle that `lipo` reads outside `Contents/Helpers/openconnect/` (symlinks are not followed), and that `LSMinimumSystemVersion` is the highest of 13.0 and the bundled openconnect's `minos`. `make typecheck` (part of `make check`) also runs `cargo check` for
 `x86_64-apple-darwin`, so code that only compiles on arm64 fails the gate; tests run on the host only.
 `make helper-imports` (part of `make check`) builds the release Helper for both targets and checks each
 slice's imported symbols, linked libraries, segments and `__TEXT` sections against closed lists
@@ -230,6 +303,63 @@ Quit. `scripts/app-perf.sh` exits 0 within the budget, 1 over it and 2 on a setu
 session, the Agent exiting or not quitting); make shows those as success, `Error 1` and `Error 2`. The
 recipe clears the test-only `PERF_SETTLE_SECS` / `PERF_WINDOW_SECS` settings, so `make perf` always
 measures 30 s + 60 s. Measure with no Tunnel up and the app not running (a second Agent hands over to it and exits: exit 2).
+
+## Troubleshooting
+
+### The menu-bar icon doesn't show
+
+**Cause.** On macOS 26, Control Center files a menu-bar item under the _responsible process_: the
+app that launched it. When OpenConnect UI is started from another app's shell or by a tool (an
+IDE's or a coding agent's terminal, a script run by another app), macOS records the icon under
+that app (in `trackedApplications` of the `group.com.apple.controlcenter` preferences) and may not
+draw it. Opening the app from Finder, Spotlight or Launchpad isn't affected. The app keeps
+running: opening it again shows its popover at the top right of the main screen, below the menu
+bar.
+
+To confirm, look for `tray_hidden_suspected` in the log folder
+(`~/Library/Logs/dev.ofsazib.openconnect-ui/`, or `View logs` in the popover): the app logs it
+once, 500 ms after the icon is made, when the icon's place lies outside every screen's menu bar.
+
+**Fix.** Remove the app's records from Control Center, then launch it from Finder:
+
+1. Quit OpenConnect UI (`Quit` in the popover).
+2. Give Terminal Full Disk Access (System Settings › Privacy & Security › Full Disk Access).
+   Without it, reading the Control Center preferences is refused ("Operation not permitted").
+3. Back up the preferences, then make a copy to edit:
+
+   ```sh
+   defaults export group.com.apple.controlcenter ~/controlcenter-backup.plist
+   defaults export group.com.apple.controlcenter ~/controlcenter-edit.plist
+   plutil -convert xml1 ~/controlcenter-edit.plist
+   ```
+
+4. In `~/controlcenter-edit.plist`, under `trackedApplications`, delete every entry for
+   `dev.ofsazib.openconnect-ui`: the top-level ones and the ones nested under another app's
+   bundle id (such as a terminal, IDE or agent). Leave every other app's entries as they are.
+5. Write it back and restart Control Center:
+
+   ```sh
+   defaults import group.com.apple.controlcenter ~/controlcenter-edit.plist
+   killall ControlCenter
+   ```
+
+   If anything goes wrong, `defaults import group.com.apple.controlcenter ~/controlcenter-backup.plist`
+   puts the old preferences back.
+
+6. Remove Terminal's Full Disk Access again if you granted it only for this.
+7. Launch OpenConnect UI from Finder (or Spotlight or Launchpad). The icon shows in the menu bar.
+
+Known limit: `trackedApplications` is private to macOS; its layout may change in later macOS
+versions. A full menu bar on a Mac with a notch hides items behind the notch by design; that isn't
+this case.
+
+**Dev note: tests.** A test that launches the Agent makes macOS file the icon under the app that
+runs the test (its terminal, IDE or coding agent), so the automated tests in
+`crates/agent/tests/tray_quit.rs` accept `on-bar=yes` and `on-bar=no`. The check that the icon
+really lands on the menu bar, `agent_reports_tray_place_on_the_real_menu_bar`, is ignored by
+default. To run it, reset Control Center's records as above, open Terminal from Finder and run
+`cargo nextest run -p agent --all-features --test tray_quit --run-ignored only`. It still depends
+on Control Center's state: it fails again once macOS files the icon under another app.
 
 ## Make targets
 

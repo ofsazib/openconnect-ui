@@ -64,6 +64,9 @@ where
     fn delete_all_for_profile(&self, id: ProfileId) -> Result<usize, CredentialError> {
         self.store()?.delete_all_for_profile(id)
     }
+    fn delete_all_items(&self) -> Result<usize, CredentialError> {
+        self.store()?.delete_all_items()
+    }
     fn get_cookie(&self, id: ProfileId) -> Result<SessionCookie, CredentialError> {
         self.store()?.get_cookie(id)
     }

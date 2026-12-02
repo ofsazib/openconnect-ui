@@ -7,6 +7,8 @@ pub(crate) mod copy_check;
 pub(crate) mod copy_install;
 #[forbid(unsafe_code)]
 pub(crate) mod ifaces;
+#[forbid(unsafe_code)]
+pub(crate) mod installed_by;
 #[cfg(target_os = "macos")]
 #[forbid(unsafe_code)]
 mod macos;
@@ -16,6 +18,8 @@ pub mod openconnect;
 pub(crate) mod pf;
 #[forbid(unsafe_code)]
 pub mod process;
+#[forbid(unsafe_code)]
+pub(crate) mod removal;
 #[forbid(unsafe_code)]
 pub(crate) mod state_file;
 #[cfg(target_os = "macos")]

@@ -152,7 +152,9 @@ fn assert_inside(p: Placement, w: f64, t: Rect, ctx: &str) {
 }
 
 /// T9 (AC 8, §8 multiple displays and auto-hidden menu bar): clamped on the monitor under the
-/// icon at each edge, across monitors and scales, and with no icon or no monitor.
+/// icon at each edge, across monitors and scales, and with no icon or no monitor; a rect outside
+/// every menu-bar band (below it, above the top, flush right, between monitors) takes the
+/// top-right default (task 043.02 D7).
 #[test]
 fn placement_clamped_at_each_edge() {
     let main = mon(0.0, 0.0, 2880.0, 1800.0, 2.0); // 1440 × 900 points
@@ -164,6 +166,8 @@ fn placement_clamped_at_each_edge() {
     let w = 320.0;
     let cases: [(&str, Rect, Vec<Monitor>, Rect); 6] = [
         ("left edge", r(0.0, 0.0, 40.0, 48.0), vec![main], main_l),
+        // "right edge", "bottom edge" and "above the top" lie outside every band: they take the
+        // top-right default of `main` (task 043.02 D7), still inside it.
         ("right edge", r(2840.0, 0.0, 40.0, 48.0), vec![main], main_l),
         (
             "bottom edge",
@@ -195,10 +199,19 @@ fn placement_clamped_at_each_edge() {
         assert_inside(p, w, target, ctx);
         assert!((p.h - 400.0).abs() < 1e-9, "{ctx}");
     }
-    // Between two monitors (a gap): the nearest one.
+    // Between two monitors (a gap, on neither band): the first monitor's top-right default
+    // (task 043.02 D7).
     let gap = [main, mon(3000.0, 0.0, 1000.0, 1000.0, 1.0)];
     let p = place(Some(r(2980.0, 0.0, 20.0, 24.0)), w, 300.0, &gap);
-    assert_inside(p, w, r(3000.0, 0.0, 1000.0, 1000.0), "between");
+    assert_eq!(
+        p,
+        Placement {
+            x: 1440.0 - MARGIN - w,
+            y: MENU_BAR_H,
+            h: 300.0
+        },
+        "between"
+    );
     // Taller than the monitor: the height shrinks to fit.
     let p = place(Some(r(1000.0, 0.0, 40.0, 48.0)), w, 2000.0, &[main]);
     assert!((p.h - (900.0 - 2.0 * MARGIN)).abs() < 1e-9, "{p:?}");
@@ -211,13 +224,13 @@ fn placement_clamped_at_each_edge() {
     let p = place(None, w, 300.0, &[main, right_1x]);
     assert!((p.x - (1440.0 - MARGIN - w)).abs() < 1e-9, "{p:?}");
     assert!((p.y - MENU_BAR_H).abs() < 1e-9, "{p:?}");
-    // No monitor: unclamped under the icon (scale 1).
+    // No monitor: no band holds the icon, so the no-rect, no-monitor default (task 043.02 D7).
     let p = place(Some(r(500.0, 0.0, 20.0, 24.0)), w, 300.0, &[]);
     assert_eq!(
         p,
         Placement {
-            x: 350.0,
-            y: 28.0,
+            x: MARGIN,
+            y: MENU_BAR_H,
             h: 300.0
         }
     );
@@ -574,4 +587,422 @@ fn mixed_scale_layouts_place_on_the_icon_display() {
         &[laptop, below],
     );
     assert!(p.y >= 900.0, "{p:?}");
+}
+
+/// Task 043.01 D3 (AC 2): on the primary screen the popover's top stays below the menu bar
+/// (both sides of the boundary), its bottom inside the visible area; other screens are unchanged.
+#[test]
+fn inside_visible_area_top_and_other_screens() {
+    let primary = r(0.0, 0.0, 1512.0, 982.0);
+    let visible = r(0.0, 37.0, 1512.0, 945.0); // bar 37, Dock hidden
+    let at = |y: f64, h: f64| Placement { x: 1184.0, y, h };
+    // bar 37 → the lowest top is 37 + ICON_GAP = 41.
+    for (y, want) in [(26.0, 41.0), (40.9, 41.0), (41.0, 41.0), (60.0, 60.0)] {
+        assert_eq!(
+            inside_visible_area(at(y, 242.0), 320.0, primary, visible),
+            at(want, 242.0),
+            "y {y}"
+        );
+    }
+    // The height is cut so the bottom stays MARGIN inside the visible area.
+    let tall = inside_visible_area(at(26.0, 2000.0), 320.0, primary, visible);
+    assert_eq!(tall, at(41.0, 982.0 - MARGIN - 41.0));
+    // A placement whose left edge is off the primary screen, or a non-primary area: unchanged.
+    let off = Placement {
+        x: 1600.0,
+        y: 26.0,
+        h: 242.0,
+    };
+    for (what, area, p) in [
+        ("right of primary", primary, off),
+        ("area right", r(1512.0, 0.0, 1920.0, 1080.0), off),
+        (
+            "area above",
+            r(0.0, -1080.0, 1920.0, 1080.0),
+            at(-1000.0, 242.0),
+        ),
+    ] {
+        assert_eq!(inside_visible_area(p, 320.0, area, visible), p, "{what}");
+    }
+}
+
+/// Task 043.01 review r1 F2 (AC 2): with the Dock left, right or at the bottom, the item parked
+/// (K1), shown or without a rect, and a short or tall popover, the placed popover lies inside the
+/// primary screen's visible area with `MARGIN` (top: `ICON_GAP` under the bar).
+#[test]
+fn popover_inside_the_visible_area_with_the_dock_on_any_edge() {
+    let mon = [mon(0.0, 0.0, 3024.0, 1964.0, 2.0)];
+    let primary = r(0.0, 0.0, 1512.0, 982.0);
+    let docks = [
+        ("Dock left", r(70.0, 37.0, 1442.0, 945.0)),
+        ("Dock right", r(0.0, 37.0, 1442.0, 945.0)),
+        ("Dock bottom", r(0.0, 37.0, 1512.0, 875.0)),
+    ];
+    let icons = [
+        ("parked", Some(r(2948.0, 0.0, 76.0, 44.0))),
+        ("shown", Some(r(1838.0, 0.0, 76.0, 66.0))),
+        ("no rect", None),
+    ];
+    for (dock, v) in docks {
+        for (icon, rect) in icons {
+            for h in [242.0, 900.0] {
+                let ctx = format!("{dock}, {icon}, h {h}");
+                let p = inside_visible_area(place(rect, 320.0, h, &mon), 320.0, primary, v);
+                assert!(p.x >= v.x + MARGIN - 1e-9, "{ctx}: left {p:?}");
+                assert!(
+                    p.x + 320.0 <= v.x + v.w - MARGIN + 1e-9,
+                    "{ctx}: right {p:?}"
+                );
+                assert!(p.y >= v.y + ICON_GAP - 1e-9, "{ctx}: top {p:?}");
+                assert!(
+                    p.y + p.h <= v.y + v.h - MARGIN + 1e-9,
+                    "{ctx}: bottom {p:?}"
+                );
+                assert!(p.h > 0.0, "{ctx}: height {p:?}");
+                if h < 300.0 {
+                    assert!(
+                        (p.h - h).abs() < 1e-9,
+                        "{ctx}: a short popover keeps its height"
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// The developer's notch Mac: 3024 × 1964 pixels at 2× (1512 × 982 points).
+fn notch_mac() -> Monitor {
+    mon(0.0, 0.0, 3024.0, 1964.0, 2.0)
+}
+
+/// Task 043.02 D3 (AC 3, AC 5): the menu-bar band rule, both sides of each edge, every field
+/// NaN, bad scales, no monitor, and the display layouts of task 043.
+#[test]
+#[allow(clippy::too_many_lines, reason = "one flat table of rects")]
+fn in_menu_bar_table() {
+    let m = [notch_mac()];
+    // A rect given in points on the 2× monitor, as physical pixels.
+    let pt = |x: f64, y: f64, w: f64, h: f64| r(x * 2.0, y * 2.0, w * 2.0, h * 2.0);
+    let nan = f64::NAN;
+    let cases: Vec<(&str, Rect, bool)> = vec![
+        ("shown (R2)", r(1838.0, 0.0, 76.0, 66.0), true),
+        (
+            "parked below the bar (R4)",
+            r(0.0, 1964.0, 76.0, 44.0),
+            false,
+        ),
+        (
+            "parked below the bar (R1)",
+            r(0.0, 1932.0, 76.0, 44.0),
+            false,
+        ),
+        ("parked flush right (R3)", r(2948.0, 0.0, 76.0, 44.0), false),
+        (
+            "right edge 1512 - 1.01",
+            pt(1512.0 - 1.01 - 38.0, 0.0, 38.0, 22.0),
+            true,
+        ),
+        (
+            "right edge 1512 - 0.99",
+            pt(1512.0 - 0.99 - 38.0, 0.0, 38.0, 22.0),
+            false,
+        ),
+        ("left -1.0", pt(-1.0, 0.0, 38.0, 22.0), true),
+        ("left -1.01", pt(-1.01, 0.0, 38.0, 22.0), false),
+        ("top -1.0", pt(900.0, -1.0, 38.0, 22.0), true),
+        ("top -1.01", pt(900.0, -1.01, 38.0, 22.0), false),
+        ("bottom 45.0", pt(900.0, 7.0, 38.0, 38.0), true),
+        ("bottom 45.01", pt(900.0, 7.01, 38.0, 38.0), false),
+        ("w 0", r(1838.0, 0.0, 0.0, 66.0), false),
+        ("h 0", r(1838.0, 0.0, 76.0, 0.0), false),
+        ("w -1", r(1838.0, 0.0, -1.0, 66.0), false),
+        ("x NaN", r(nan, 0.0, 76.0, 66.0), false),
+        ("y NaN", r(1838.0, nan, 76.0, 66.0), false),
+        ("w NaN", r(1838.0, 0.0, nan, 66.0), false),
+        ("h NaN", r(1838.0, 0.0, 76.0, nan), false),
+        ("off every monitor", r(9000.0, 9000.0, 76.0, 44.0), false),
+    ];
+    for (ctx, icon, want) in cases {
+        assert_eq!(in_menu_bar(icon, &m), want, "{ctx}");
+    }
+    // No monitor, or a monitor of a bad scale.
+    let shown = r(1838.0, 0.0, 76.0, 66.0);
+    assert!(!in_menu_bar(shown, &[]), "no monitor");
+    for scale in [0.0, -1.0, nan, f64::INFINITY] {
+        let bad = [mon(0.0, 0.0, 3024.0, 1964.0, scale)];
+        assert!(!in_menu_bar(shown, &bad), "scale {scale}");
+    }
+    // A NaN monitor rect.
+    assert!(
+        !in_menu_bar(shown, &[mon(nan, 0.0, 3024.0, 1964.0, 2.0)]),
+        "monitor x NaN"
+    );
+    // §8 external display: a 2× laptop and a 1× external right of it (winit's rects: logical ×
+    // their own scale, as in `mixed_scale_layouts_place_on_the_icon_display`).
+    let laptop = mon(0.0, 0.0, 2880.0, 1800.0, 2.0);
+    let external = mon(1440.0, 0.0, 1920.0, 1080.0, 1.0);
+    let both = [laptop, external];
+    assert!(
+        in_menu_bar(r(3200.0, 0.0, 22.0, 24.0), &both),
+        "external top"
+    );
+    assert!(in_menu_bar(r(2600.0, 0.0, 44.0, 48.0), &both), "laptop top");
+    assert!(
+        !in_menu_bar(r(3200.0, 500.0, 22.0, 24.0), &both),
+        "external middle"
+    );
+    // Every icon of task 043's layouts A–G lies on a band.
+    let screen = |x: f64, y: f64, w: f64, h: f64, s: f64| mon(x * s, y * s, w * s, h * s, s);
+    let laptop = screen(0.0, 0.0, 1440.0, 900.0, 2.0);
+    let layouts: [(Rect, Vec<Monitor>); 5] = [
+        (
+            r(1800.0, 900.0, 22.0, 24.0),
+            vec![laptop, screen(0.0, 900.0, 1920.0, 1080.0, 1.0)],
+        ),
+        (
+            r(2600.0, 0.0, 22.0, 24.0),
+            vec![laptop, screen(1440.0, 0.0, 1280.0, 1024.0, 1.0)],
+        ),
+        (
+            r(1800.0, -1080.0, 22.0, 24.0),
+            vec![laptop, screen(0.0, -1080.0, 1920.0, 1080.0, 1.0)],
+        ),
+        (
+            r(2600.0, 0.0, 44.0, 48.0),
+            vec![screen(1440.0, 0.0, 1920.0, 1080.0, 1.0), laptop],
+        ),
+        (
+            r(6000.0, 0.0, 44.0, 48.0),
+            vec![
+                screen(0.0, 0.0, 1920.0, 1080.0, 1.0),
+                screen(1920.0, 0.0, 1440.0, 900.0, 2.0),
+                screen(3360.0, 0.0, 1920.0, 1080.0, 1.0),
+            ],
+        ),
+    ];
+    for (i, (icon, monitors)) in layouts.into_iter().enumerate() {
+        assert!(in_menu_bar(icon, &monitors), "layout {i}");
+    }
+}
+
+/// Task 043.02 D7 (AC 5, repro): an item rect outside every menu-bar band (parked below the bar,
+/// flush right, off every screen, of no height, NaN) opens the popover at the top-right default,
+/// below the menu bar; a rect on the bar keeps it under the icon.
+#[test]
+fn off_band_icon_falls_back_to_top_right() {
+    let m = [notch_mac()];
+    let primary = r(0.0, 0.0, 1512.0, 982.0);
+    let visible = r(0.0, 33.0, 1512.0, 949.0);
+    let top_right = Placement {
+        x: 1184.0,
+        y: 24.0,
+        h: 242.0,
+    };
+    for (ctx, icon) in [
+        ("R4 x 0, y 1964", r(0.0, 1964.0, 76.0, 44.0)),
+        ("R1 x 0, y 1932", r(0.0, 1932.0, 76.0, 44.0)),
+        ("R3 flush right", r(2948.0, 0.0, 76.0, 44.0)),
+        ("off every screen", r(9000.0, 9000.0, 76.0, 44.0)),
+        ("no height", r(1000.0, 0.0, 76.0, 0.0)),
+        ("x NaN", r(f64::NAN, 0.0, 76.0, 44.0)),
+    ] {
+        let p = place(Some(icon), 320.0, 242.0, &m);
+        assert_eq!(p, top_right, "{ctx}");
+        assert_eq!(p, place(None, 320.0, 242.0, &m), "{ctx}");
+        assert_eq!(
+            inside_visible_area(p, 320.0, primary, visible),
+            Placement {
+                x: 1184.0,
+                y: 37.0,
+                h: 242.0
+            },
+            "{ctx}"
+        );
+    }
+    // On the bar: under the icon (919 + 19 − 160; 33 + 4), as before.
+    let p = place(Some(r(1838.0, 0.0, 76.0, 66.0)), 320.0, 242.0, &m);
+    assert_eq!(
+        p,
+        Placement {
+            x: 778.0,
+            y: 37.0,
+            h: 242.0
+        }
+    );
+}
+
+/// Task 043.02 D8 (window centring AC): `centre` puts a window's centre on the visible area's
+/// centre, on the main notch screen (scale 2), an external display as main, a monitor without a
+/// visible area, and keeps a larger window's top-left on the area's top-left.
+#[test]
+fn centre_on_the_visible_area() {
+    let notch = notch_mac();
+    let notch_visible = r(0.0, 33.0, 1512.0, 949.0);
+    // Main notch screen, scale 2, with AppKit's visible area.
+    assert_eq!(
+        centre(780.0, 520.0, &notch, Some(notch_visible)),
+        (366.0, 247.5)
+    );
+    // Same monitor, no visible area: the monitor less a MENU_BAR_H bar.
+    assert_eq!(centre(780.0, 520.0, &notch, None), (366.0, 243.0));
+    // External display as main.
+    let external = mon(0.0, 0.0, 2560.0, 1440.0, 1.0);
+    assert_eq!(
+        centre(780.0, 520.0, &external, Some(r(0.0, 25.0, 2560.0, 1415.0))),
+        (890.0, 472.5)
+    );
+    // A monitor away from the origin, no visible area.
+    let right = mon(2880.0, 0.0, 1920.0, 1080.0, 1.0);
+    assert_eq!(centre(780.0, 520.0, &right, None), (3450.0, 292.0));
+    // Larger than the visible area: the area's top-left; only too wide: left edge, centred down.
+    assert_eq!(
+        centre(2000.0, 1200.0, &notch, Some(notch_visible)),
+        (0.0, 33.0)
+    );
+    assert_eq!(
+        centre(2000.0, 300.0, &notch, Some(notch_visible)),
+        (0.0, 357.5)
+    );
+    assert_eq!(
+        centre(1512.0, 949.0, &notch, Some(notch_visible)),
+        (0.0, 33.0)
+    );
+    // Every window that fits lies inside the area.
+    for w in [100.0, 380.0, 560.0, 780.0, 1511.0, 1512.0] {
+        for h in [100.0, 200.0, 280.0, 520.0, 948.0, 949.0] {
+            let (x, y) = centre(w, h, &notch, Some(notch_visible));
+            assert!(x >= 0.0 && x + w <= 1512.0, "{w}×{h}: x {x}");
+            assert!(y >= 33.0 && y + h <= 982.0, "{w}×{h}: y {y}");
+        }
+    }
+    // A bad scale reads as 1; a NaN visible area doesn't panic.
+    for scale in [0.0, f64::NAN] {
+        let m = mon(0.0, 0.0, 1512.0, 982.0, scale);
+        assert_eq!(centre(780.0, 520.0, &m, None), (366.0, 243.0), "{scale}");
+    }
+    let _ = centre(780.0, 520.0, &notch, Some(r(f64::NAN, 0.0, 1.0, 1.0)));
+}
+
+/// Task 043.03: the two-monitor layout of the window tests: the notch Mac (scale 2) at the
+/// origin and a 1920×1080 display (scale 1) to its right.
+fn notch_and_external() -> [Monitor; 2] {
+    [notch_mac(), mon(3024.0, 0.0, 1920.0, 1080.0, 1.0)]
+}
+
+/// The notch Mac's visible area under its 33 pt menu bar (task 043.03 §13).
+const NOTCH_VISIBLE: Rect = Rect {
+    x: 0.0,
+    y: 33.0,
+    w: 1512.0,
+    h: 949.0,
+};
+
+/// The window sizes of task 043.03: Settings, password and OTP prompts, Trusted network prompt.
+const WINDOW_SIZES: [(f64, f64); 3] = [(780.0, 520.0), (380.0, 200.0), (560.0, 280.0)];
+
+/// Task 043.03 AC 1, §13 L1–L2: each window's centre is the notch Mac's visible area's centre
+/// (±1 pt) and the window lies inside it, with the icon on its bar and with no icon rect.
+#[test]
+fn window_at_centres_on_the_icon_monitor() {
+    let monitors = notch_and_external();
+    for icon in [Some(r(1838.0, 0.0, 76.0, 66.0)), None] {
+        assert_eq!(target_monitor(icon, &monitors), Some(0), "{icon:?}");
+        for (w, h) in WINDOW_SIZES {
+            let (x, y) = window_at(w, h, icon, &monitors, Some(NOTCH_VISIBLE)).unwrap();
+            let ctx = format!("{icon:?} {w}×{h}: ({x}, {y})");
+            assert!((x + w / 2.0 - 756.0).abs() <= 1.0, "{ctx}");
+            assert!((y + h / 2.0 - 507.5).abs() <= 1.0, "{ctx}");
+            assert!(x >= 0.0 && x + w <= 1512.0, "{ctx}");
+            assert!(y >= 33.0 && y + h <= 982.0, "{ctx}");
+        }
+    }
+    assert_eq!(
+        window_at(780.0, 520.0, None, &monitors, Some(NOTCH_VISIBLE)),
+        Some((366.0, 247.5))
+    );
+}
+
+/// Task 043.03 AC 2, §13 L3, §8 mixed scales: the icon on the second monitor (scale 1 beside
+/// scale 2) opens the windows centred there (its rect less `MENU_BAR_H`; the primary screen's
+/// visible area is not used); the popover's `place` targets the same monitor; an icon rect off
+/// every band (parked flush right, NaN) or none falls back to the first monitor.
+#[test]
+fn window_at_follows_the_icon_monitor() {
+    let monitors = notch_and_external();
+    let on_b = r(4500.0, 0.0, 30.0, 24.0);
+    assert_eq!(target_monitor(Some(on_b), &monitors), Some(1));
+    // Area (3024, 24, 1920, 1056); its centre (3984, 552).
+    for (w, h) in WINDOW_SIZES {
+        let (x, y) = window_at(w, h, Some(on_b), &monitors, Some(NOTCH_VISIBLE)).unwrap();
+        let ctx = format!("{w}×{h}: ({x}, {y})");
+        assert!((x + w / 2.0 - 3984.0).abs() <= 1.0, "{ctx}");
+        assert!((y + h / 2.0 - 552.0).abs() <= 1.0, "{ctx}");
+        assert!(x >= 3024.0 && x + w <= 4944.0, "{ctx}");
+        assert!(y >= 24.0 && y + h <= 1080.0, "{ctx}");
+    }
+    assert_eq!(
+        window_at(780.0, 520.0, Some(on_b), &monitors, None),
+        Some((3594.0, 292.0))
+    );
+    // The popover goes to the same monitor.
+    let p = place(Some(on_b), 320.0, 242.0, &monitors);
+    assert!(p.x >= 3024.0 && p.x + 320.0 <= 4944.0, "{p:?}");
+    // Off every band, NaN or no rect: the first monitor.
+    for icon in [
+        Some(r(4914.0, 0.0, 30.0, 24.0)),
+        Some(r(f64::NAN, 0.0, 30.0, 24.0)),
+        Some(r(4500.0, 500.0, 30.0, 24.0)),
+        None,
+    ] {
+        assert_eq!(target_monitor(icon, &monitors), Some(0), "{icon:?}");
+        assert_eq!(
+            window_at(780.0, 520.0, icon, &monitors, Some(NOTCH_VISIBLE)),
+            Some((366.0, 247.5)),
+            "{icon:?}"
+        );
+    }
+    // The second monitor listed first: the first monitor is the fallback, not the origin one.
+    let swapped = [monitors[1], monitors[0]];
+    assert_eq!(target_monitor(None, &swapped), Some(0));
+    assert_eq!(
+        window_at(780.0, 520.0, None, &swapped, Some(NOTCH_VISIBLE)),
+        Some((3594.0, 292.0))
+    );
+}
+
+/// Task 043.03 AC 3, §13 L4, §8 (a monitor smaller than the window): a window larger than the
+/// target's visible area opens at the area's top-left, on either monitor.
+#[test]
+fn window_at_larger_than_the_monitor() {
+    let monitors = notch_and_external();
+    assert_eq!(
+        window_at(2000.0, 1200.0, None, &monitors, Some(NOTCH_VISIBLE)),
+        Some((0.0, 33.0))
+    );
+    assert_eq!(
+        window_at(
+            2000.0,
+            1200.0,
+            Some(r(4500.0, 0.0, 30.0, 24.0)),
+            &monitors,
+            Some(NOTCH_VISIBLE)
+        ),
+        Some((3024.0, MENU_BAR_H))
+    );
+}
+
+/// Task 043.03 §8, §13 L5: no monitors → no monitor and no position, with or without an icon
+/// rect or a visible area.
+#[test]
+fn window_at_without_monitors_is_none() {
+    for icon in [None, Some(r(1838.0, 0.0, 76.0, 66.0))] {
+        assert_eq!(target_monitor(icon, &[]), None, "{icon:?}");
+        for visible in [None, Some(NOTCH_VISIBLE)] {
+            assert_eq!(
+                window_at(780.0, 520.0, icon, &[], visible),
+                None,
+                "{icon:?}"
+            );
+        }
+    }
 }

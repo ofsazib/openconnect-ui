@@ -1,6 +1,10 @@
 //! The menu-bar item. Runs on the main thread: the event loop starts first; the tray item is
-//! created the first time the controller says it is due (the Helper's first answer, or 5 s after
-//! start), then re-rendered from the controller's view after every message: an icon change
+//! created the first time the controller says it is due (the Helper's first answer, or
+//! `TRAY_DEADLINE`, 800 ms, after start; logged `tray_created`; a failed build is logged
+//! `tray_failed` and ends the app with exit status 1; built with the fixed autosave name
+//! `ocui_core::status_item::AUTOSAVE_NAME` and logged `tray_created` with the name `AppKit`
+//! holds; 500 ms after it is made its rect is checked once and a rect outside every monitor's
+//! menu-bar band is logged `tray_hidden_suspected`, task 043.02), then re-rendered from the controller's view after every message: an icon change
 //! replaces the icon; the tray item has no menu. A left or right mouse-down on it, an `Activate`
 //! (task 037) and the popover's own events drive `ocui_core::popover`'s state table; the popover
 //! window (task 043, ADR 0017) is made on open, redrawn when its `PopoverModel` changes and
@@ -23,6 +27,11 @@
 //! `Server identity changed`), its close button sends `TrustMsg::CloseRequested`. Window and
 //! AccessKit events are routed to the window whose id they carry.
 //!
+//! The uninstall confirmation (task 029.01) is another egui window (one instance), opened,
+//! focused and dropped by the controller's uninstall wish; its close button sends
+//! `ConfirmMsg::Cancel`. When the uninstall script succeeded, [`run`] returns the plan in
+//! [`RunEnd`] (taken from the controller before its `shutdown`), and `main` runs its steps.
+//!
 //! The global hotkey (task 024): `run` installs the hotkey handler next to the menu event
 //! handler; its closure ([`hotkey_forwarder`]) only sends `UiMsg::HotkeyPressed` through the
 //! proxy. While the controller's Settings recorder records, the Settings window's
@@ -38,10 +47,11 @@ use std::time::Instant;
 use crate::runtime::link::HelperEndpoint;
 use anyhow::{Context, Result};
 use ocui_core::popover::{
-    DISPLAY_POLL, Monitor, PopoverInput, PopoverModel, PopoverOutput, PopoverState, Rect, WIDTH,
-    place,
+    DISPLAY_POLL, MENU_BAR_H, Monitor, Placement, PopoverInput, PopoverModel, PopoverOutput,
+    PopoverState, Rect, WIDTH, inside_visible_area, place, window_at,
 };
 use ocui_core::profile::Profile;
+use ocui_core::status_item::{AUTOSAVE_NAME, HiddenCheck, ItemPlace, verdict};
 use ocui_core::ui_model::{MenuId, View};
 use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 use winit::application::ApplicationHandler;
@@ -55,7 +65,7 @@ use winit::window::WindowId;
 use super::controller::{Control, Controller, ControllerDeps, WindowWish, wall_now};
 use super::icon::icon_rgba;
 use super::popover_view::{self, PopoverAction};
-use super::{otp_view, prompt_view, settings_view, trust_view};
+use super::{otp_view, prompt_view, settings_view, trust_view, uninstall_view};
 use crate::platform::egui_window::EguiWindow;
 use crate::runtime::helper_client::FIRST_EVENT_DEADLINE;
 use crate::runtime::{UiMsg, UiSink};
@@ -64,6 +74,7 @@ use ocui_core::otp_prompt::OtpMsg;
 use ocui_core::password_prompt::PromptMsg;
 use ocui_core::settings_model::{HotkeyMsg, SettingsMsg};
 use ocui_core::trust_model::TrustMsg;
+use ocui_core::uninstall::{ConfirmMsg, UninstallPlan};
 
 /// Events forwarded into the event loop (closed list).
 #[derive(Debug)]
@@ -88,6 +99,10 @@ impl From<accesskit_winit::Event> for UserEvent {
 }
 
 /// What [`run`] needs.
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "each bool mirrors one independent command-line flag"
+)]
 pub struct TrayOptions {
     /// The Helper endpoint.
     pub helper: HelperEndpoint,
@@ -108,11 +123,85 @@ pub struct TrayOptions {
     pub marker_dir: Option<PathBuf>,
     /// Test-only: quit through the menu-event path once the item exists.
     pub self_test_quit: bool,
+    /// Test-only (`--self-test-popover`, task 043.01): once the item exists, open the popover by
+    /// `Activate`, report after [`POPOVER_HOLD`] whether it is still open, then quit.
+    pub self_test_popover: bool,
+    /// Test-only (`--self-test-tray-place`, task 043.02): once the item exists print
+    /// `tray-ready`; at the item's place check print `tray-place on-bar=<yes|no|unknown>`, then
+    /// quit.
+    pub self_test_tray_place: bool,
+    /// Test-only (`--test-tray-fail`, `test-connector` builds; task 043.01): the item's build
+    /// returns an error.
+    pub test_tray_fail: bool,
     /// `make perf` (`--perf-quit-after-secs`): quit through the menu-event path this long after
     /// start.
     pub quit_after: Option<std::time::Duration>,
     /// `--settings` (task 037): brought forward at start through `UiMsg::Activate`.
     pub start_activation: Option<ocui_core::control::ActivateTarget>,
+}
+
+/// How long after the item exists `--self-test-popover` checks the popover (two
+/// `DISPLAY_POLL`s, past the events winit sends when it makes the window).
+pub const POPOVER_HOLD: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// What [`ensure_item`] did (closed list).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Made {
+    /// The item isn't due yet; nothing was built.
+    NotDue,
+    /// The item was built now.
+    New,
+    /// The item already existed; nothing was built.
+    Existing,
+}
+
+/// Makes the menu-bar item once it is due (task 043.01): not due → `NotDue`, `slot` untouched;
+/// due and empty → `build()`, whose item fills `slot` (`New`) or whose error is returned with
+/// `slot` left empty; due and full → `Existing`, `build` not called.
+///
+/// # Errors
+/// `build`'s error.
+pub fn ensure_item<T>(
+    slot: &mut Option<T>,
+    due: bool,
+    build: impl FnOnce() -> Result<T>,
+) -> Result<Made> {
+    if !due {
+        return Ok(Made::NotDue);
+    }
+    if slot.is_some() {
+        return Ok(Made::Existing);
+    }
+    *slot = Some(build()?);
+    Ok(Made::New)
+}
+
+/// Logs a failed menu-bar item build or update as `tray_failed` with its error chain and
+/// returns the app's exit status for it, 1 (task 043.01: never a window-less app).
+pub fn tray_failed(e: &anyhow::Error) -> u8 {
+    tracing::error!(event = "tray_failed", error = %format!("{e:#}"));
+    1
+}
+
+/// Whether the controller's menu wish is taken now (task 037, 043.01): only once the item
+/// exists; before that `take` isn't called, so the wish stays with the controller.
+pub fn wish_to_apply(item_exists: bool, take: impl FnOnce() -> bool) -> bool {
+    item_exists && take()
+}
+
+/// The `visible-area` word of `--self-test-popover` (closed list): `yes` when the window's rect
+/// lies inside the primary screen's visible area (both in points), `no` when it doesn't,
+/// `unknown` when either is missing.
+#[must_use]
+pub fn visible_area_word(window: Option<Rect>, area: Option<Rect>) -> &'static str {
+    match (window, area) {
+        (Some(w), Some(a)) => {
+            let inside =
+                w.x >= a.x && w.y >= a.y && w.x + w.w <= a.x + a.w && w.y + w.h <= a.y + a.h;
+            if inside { "yes" } else { "no" }
+        }
+        _ => "unknown",
+    }
 }
 
 /// `true` when the `--perf-quit-after-secs` deadline is set and `now` has reached it.
@@ -179,15 +268,80 @@ pub fn display_input(shown: &[Monitor], current: &[Monitor]) -> Option<PopoverIn
     (sorted(shown) != sorted(current)).then_some(PopoverInput::DisplayChanged)
 }
 
-/// The popover input of one of its window's events: `Focused(false)` → `FocusLost`,
-/// `ScaleFactorChanged` → `DisplayChanged`; every other event → `None` (it goes to egui).
+/// The popover input of one of its window's events, given whether the window has had focus:
+/// `Focused(false)` after it had focus → `FocusLost`; every other event → `None` (it goes to
+/// egui). Two of those are events winit sends while it makes the window (task 043.01): a
+/// `Focused(false)` before any `Focused(true)`, and `ScaleFactorChanged` (mapping it closed
+/// every popover on a Retina display; a rescaled monitor is caught by the `DISPLAY_POLL` compare,
+/// [`display_input`]).
 #[must_use]
-pub const fn popover_event_input(event: &WindowEvent) -> Option<PopoverInput> {
+pub const fn popover_event_input(event: &WindowEvent, had_focus: bool) -> Option<PopoverInput> {
     match event {
-        WindowEvent::Focused(false) => Some(PopoverInput::FocusLost),
-        WindowEvent::ScaleFactorChanged { .. } => Some(PopoverInput::DisplayChanged),
+        WindowEvent::Focused(false) if had_focus => Some(PopoverInput::FocusLost),
         _ => None,
     }
+}
+
+/// `p` kept inside the primary screen's visible area ([`inside_visible_area`], task 043.01):
+/// the primary monitor's logical rect from winit, the visible area (less the menu bar and the
+/// Dock) from `AppKit`, else the monitor less a `MENU_BAR_H` bar.
+fn keep_inside_visible(event_loop: &ActiveEventLoop, p: Placement) -> Placement {
+    let Some(m) = event_loop.primary_monitor() else {
+        return p;
+    };
+    let (pos, size, scale) = (m.position(), m.size(), m.scale_factor());
+    let area = Rect {
+        x: f64::from(pos.x) / scale,
+        y: f64::from(pos.y) / scale,
+        w: f64::from(size.width) / scale,
+        h: f64::from(size.height) / scale,
+    };
+    let visible = crate::platform::primary_visible_area().unwrap_or(Rect {
+        x: area.x,
+        y: area.y + MENU_BAR_H,
+        w: area.w,
+        h: area.h - MENU_BAR_H,
+    });
+    inside_visible_area(p, f64::from(WIDTH), area, visible)
+}
+
+/// The tray item's rect as `tray-icon` gives it (physical pixels, top-left origin).
+fn icon_rect(tray: &TrayIcon) -> Option<Rect> {
+    tray.rect().map(|r| Rect {
+        x: r.position.x,
+        y: r.position.y,
+        w: f64::from(r.size.width),
+        h: f64::from(r.size.height),
+    })
+}
+
+/// The item's one place check (task 043.02 AC 3): not due → `None`, `read` not called; due →
+/// `read` once (the item's rect and the monitors) and the [`verdict`]. `Hidden` logs one
+/// `tray_hidden_suspected` warning with the rect's `x`, `y`, `w`, `h` (pixels) and the
+/// monitor count; `Unknown` logs `tray_place_unknown`; `OnBar` logs nothing.
+pub fn hidden_check(
+    check: &mut HiddenCheck,
+    now: Instant,
+    read: impl FnOnce() -> (Option<Rect>, Vec<Monitor>),
+) -> Option<ItemPlace> {
+    if !check.due(now) {
+        return None;
+    }
+    let (rect, monitors) = read();
+    let place = verdict(rect, &monitors);
+    match (place, rect) {
+        (ItemPlace::Hidden, Some(r)) => tracing::warn!(
+            event = "tray_hidden_suspected",
+            x = %r.x,
+            y = %r.y,
+            w = %r.w,
+            h = %r.h,
+            monitors = monitors.len()
+        ),
+        (ItemPlace::Unknown, _) => tracing::info!(event = "tray_place_unknown"),
+        (ItemPlace::OnBar | ItemPlace::Hidden, _) => {}
+    }
+    Some(place)
 }
 
 /// The monitors as the popover's placement takes them.
@@ -238,27 +392,41 @@ struct Shown {
     view: View,
 }
 
-/// The open popover window, the model it last drew, the monitors it was placed on and its
-/// height (task 043).
+/// The open popover window, the model it last drew, the monitors it was placed on, its height
+/// (task 043) and whether it has had focus (task 043.01).
 struct PopoverWin {
     window: EguiWindow,
     shown: Option<PopoverModel>,
     monitors: Vec<Monitor>,
     height: f64,
+    had_focus: bool,
 }
 
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "each self-test bool mirrors one independent command-line flag"
+)]
 struct TrayApp {
     controller: Option<Controller>,
     tray: Option<TrayIcon>,
     shown: Option<Shown>,
     proxy: EventLoopProxy<UserEvent>,
     self_test_quit: bool,
+    self_test_popover: bool,
+    self_test_tray_place: bool,
+    hidden_check: HiddenCheck,
+    popover_check_at: Option<Instant>,
+    test_tray_fail: bool,
     quit_at: Option<Instant>,
     exit_code: u8,
     settings_window: Option<EguiWindow>,
     prompt_window: Option<(EguiWindow, String)>,
     trust_window: Option<EguiWindow>,
     otp_window: Option<(EguiWindow, String)>,
+    /// The uninstall confirmation (task 029.01).
+    uninstall_window: Option<EguiWindow>,
+    /// The confirmed uninstall's plan, taken from the controller before its `shutdown`.
+    finish_plan: Option<UninstallPlan>,
     otp_countdown: String,
     key_mods: ModifiersState,
     reopen: Option<crate::platform::ReopenGuard>,
@@ -281,48 +449,120 @@ pub fn redraws(msg: &UiMsg) -> bool {
     msg != &UiMsg::Tick
 }
 
-/// The Settings window's attributes: title, about 780×520, resizable, with a minimum size.
+/// Where a window of `size` points opens (task 043.02 D9, task 043.03): centred by
+/// [`window_at`] on the monitor holding the menu-bar icon's rect `icon` (the monitor the
+/// popover's [`place`] picks), else on the first monitor `available_monitors()` lists; the
+/// primary screen's visible area (`AppKit`) when that monitor is the primary one; `None` without
+/// monitors (macOS then picks the spot).
+fn centred(
+    event_loop: &ActiveEventLoop,
+    icon: Option<Rect>,
+    size: [f32; 2],
+) -> Option<LogicalPosition<f64>> {
+    let monitors = monitors_of(event_loop.available_monitors());
+    let (x, y) = window_at(
+        f64::from(size[0]),
+        f64::from(size[1]),
+        icon,
+        &monitors,
+        crate::platform::primary_visible_area(),
+    )?;
+    Some(LogicalPosition::new(x, y))
+}
+
+/// The menu-bar icon's rect a window opening now is centred by (task 043.03): the tray item's
+/// rect read now, else the last one read (the popover's), else `None`.
+fn window_icon(tray: Option<&TrayIcon>, last: Option<Rect>) -> Option<Rect> {
+    tray.and_then(icon_rect).or(last)
+}
+
+/// `attrs` at `at` when it is given (task 043.02 D9), else unchanged.
+fn at_position(
+    attrs: winit::window::WindowAttributes,
+    at: Option<LogicalPosition<f64>>,
+) -> winit::window::WindowAttributes {
+    match at {
+        Some(p) => attrs.with_position(p),
+        None => attrs,
+    }
+}
+
+/// The Settings window's attributes: title, about 780×520, resizable, with a minimum size, at
+/// `at` when given (task 043.02).
 #[must_use]
-pub fn settings_window_attributes() -> winit::window::WindowAttributes {
+pub fn settings_window_attributes(
+    at: Option<LogicalPosition<f64>>,
+) -> winit::window::WindowAttributes {
     let [w, h] = settings_view::SIZE;
     let [mw, mh] = settings_view::MIN_SIZE;
-    winit::window::WindowAttributes::default()
+    let attrs = winit::window::WindowAttributes::default()
         .with_title(settings_view::TITLE)
         .with_inner_size(winit::dpi::LogicalSize::new(f64::from(w), f64::from(h)))
         .with_min_inner_size(winit::dpi::LogicalSize::new(f64::from(mw), f64::from(mh)))
-        .with_resizable(true)
+        .with_resizable(true);
+    at_position(attrs, at)
 }
 
-/// The password prompt's attributes: `title`, 380×200, not resizable, always on top (task 012).
+/// The password prompt's attributes: `title`, 380×200, not resizable, always on top (task 012),
+/// at `at` when given (task 043.02).
 #[must_use]
-pub fn prompt_window_attributes(title: &str) -> winit::window::WindowAttributes {
+pub fn prompt_window_attributes(
+    title: &str,
+    at: Option<LogicalPosition<f64>>,
+) -> winit::window::WindowAttributes {
     let [w, h] = prompt_view::SIZE;
-    winit::window::WindowAttributes::default()
+    let attrs = winit::window::WindowAttributes::default()
         .with_title(title)
         .with_inner_size(winit::dpi::LogicalSize::new(f64::from(w), f64::from(h)))
         .with_resizable(false)
-        .with_window_level(winit::window::WindowLevel::AlwaysOnTop)
+        .with_window_level(winit::window::WindowLevel::AlwaysOnTop);
+    at_position(attrs, at)
 }
 
-/// The trust window's attributes: the view's title, about 560×280, not resizable (task 013).
+/// The trust window's attributes: the view's title, about 560×280, not resizable (task 013), at
+/// `at` when given (task 043.02).
 #[must_use]
-pub fn trust_window_attributes(title: &str) -> winit::window::WindowAttributes {
+pub fn trust_window_attributes(
+    title: &str,
+    at: Option<LogicalPosition<f64>>,
+) -> winit::window::WindowAttributes {
     let [w, h] = trust_view::SIZE;
-    winit::window::WindowAttributes::default()
+    let attrs = winit::window::WindowAttributes::default()
         .with_title(title)
         .with_inner_size(winit::dpi::LogicalSize::new(f64::from(w), f64::from(h)))
-        .with_resizable(false)
+        .with_resizable(false);
+    at_position(attrs, at)
 }
 
-/// The code dialog's attributes: `title`, 380×200, not resizable, always on top (task 018).
+/// The uninstall confirmation's attributes (task 029.01): its title, about 460×300, not
+/// resizable, always on top, at `at` when given.
 #[must_use]
-pub fn otp_window_attributes(title: &str) -> winit::window::WindowAttributes {
+pub fn uninstall_window_attributes(
+    at: Option<LogicalPosition<f64>>,
+) -> winit::window::WindowAttributes {
+    let [w, h] = uninstall_view::SIZE;
+    let attrs = winit::window::WindowAttributes::default()
+        .with_title(ocui_core::uninstall::text::TITLE)
+        .with_inner_size(winit::dpi::LogicalSize::new(f64::from(w), f64::from(h)))
+        .with_resizable(false)
+        .with_window_level(winit::window::WindowLevel::AlwaysOnTop);
+    at_position(attrs, at)
+}
+
+/// The code dialog's attributes: `title`, 380×200, not resizable, always on top (task 018), at
+/// `at` when given (task 043.02).
+#[must_use]
+pub fn otp_window_attributes(
+    title: &str,
+    at: Option<LogicalPosition<f64>>,
+) -> winit::window::WindowAttributes {
     let [w, h] = otp_view::SIZE;
-    winit::window::WindowAttributes::default()
+    let attrs = winit::window::WindowAttributes::default()
         .with_title(title)
         .with_inner_size(winit::dpi::LogicalSize::new(f64::from(w), f64::from(h)))
         .with_resizable(false)
-        .with_window_level(winit::window::WindowLevel::AlwaysOnTop)
+        .with_window_level(winit::window::WindowLevel::AlwaysOnTop);
+    at_position(attrs, at)
 }
 
 /// The hotkey handler's closure (task 024): sends one `UiMsg::HotkeyPressed` to `sink` and
@@ -351,11 +591,14 @@ impl TrayApp {
         self.prompt_window = None;
         self.trust_window = None;
         self.otp_window = None;
+        self.uninstall_window = None;
         self.popover_window = None;
         self.tray = None;
         self.shown = None;
         self.reopen = None;
-        if let Some(controller) = self.controller.take() {
+        if let Some(mut controller) = self.controller.take() {
+            // Task 029.01 (D6): the plan is taken before `shutdown`, its steps run after it.
+            self.finish_plan = self.finish_plan.or(controller.take_finish_plan());
             let _ = controller.shutdown();
         }
         event_loop.exit();
@@ -372,8 +615,8 @@ impl TrayApp {
             Control::Continue => {
                 self.apply_window_wish(event_loop, redraw);
                 if let Err(e) = self.render(now) {
-                    tracing::error!(event = "tray_failed", error = %e);
-                    self.finish(event_loop, 1);
+                    let code = tray_failed(&e);
+                    self.finish(event_loop, code);
                     return;
                 }
                 self.apply_menu_wish(event_loop);
@@ -396,7 +639,11 @@ impl TrayApp {
                 None => {
                     match EguiWindow::open(
                         event_loop,
-                        settings_window_attributes(),
+                        settings_window_attributes(centred(
+                            event_loop,
+                            window_icon(self.tray.as_ref(), self.last_icon_rect),
+                            settings_view::SIZE,
+                        )),
                         self.proxy.clone(),
                     ) {
                         Ok(w) => {
@@ -418,6 +665,89 @@ impl TrayApp {
         self.apply_prompt_wish(event_loop, redraw);
         self.apply_trust_wish(event_loop, redraw);
         self.apply_otp_wish(event_loop, redraw);
+        self.apply_uninstall_wish(event_loop, redraw);
+    }
+
+    /// Opens, focuses or drops the uninstall confirmation as the controller asked (task
+    /// 029.01); a window that fails to open drops the confirmation (nothing runs).
+    fn apply_uninstall_wish(&mut self, event_loop: &ActiveEventLoop, redraw: bool) {
+        let Some(controller) = self.controller.as_mut() else {
+            return;
+        };
+        match controller.take_uninstall_wish() {
+            WindowWish::None => {}
+            WindowWish::Close => self.uninstall_window = None,
+            WindowWish::Show => match &self.uninstall_window {
+                Some(w) => w.focus(),
+                None => match EguiWindow::open(
+                    event_loop,
+                    uninstall_window_attributes(centred(
+                        event_loop,
+                        window_icon(self.tray.as_ref(), self.last_icon_rect),
+                        uninstall_view::SIZE,
+                    )),
+                    self.proxy.clone(),
+                ) {
+                    Ok(w) => {
+                        theme::install(w.egui_ctx());
+                        self.uninstall_window = Some(w);
+                    }
+                    Err(e) => {
+                        tracing::error!(event = "uninstall_window_failed", reason = %e);
+                        controller.uninstall_window_failed();
+                    }
+                },
+            },
+        }
+        if redraw && let Some(w) = &self.uninstall_window {
+            w.request_redraw();
+        }
+    }
+
+    /// An event of the confirmation window (task 029.01): its close button is `Cancel`.
+    fn uninstall_window_event(&mut self, event_loop: &ActiveEventLoop, event: WindowEvent) {
+        match event {
+            WindowEvent::CloseRequested => {
+                self.dispatch(event_loop, UiMsg::Uninstall(ConfirmMsg::Cancel));
+            }
+            WindowEvent::RedrawRequested => self.draw_uninstall(event_loop),
+            other => {
+                if let Some(w) = &mut self.uninstall_window {
+                    w.on_event(&other);
+                }
+            }
+        }
+    }
+
+    /// The app's end after the loop: the controller still here is shut down (its uninstall
+    /// plan taken first, task 029.01).
+    fn end(mut self) -> RunEnd {
+        if let Some(mut controller) = self.controller.take() {
+            self.finish_plan = self.finish_plan.or(controller.take_finish_plan());
+            let _ = controller.shutdown();
+        }
+        RunEnd {
+            code: self.exit_code,
+            uninstall: self.finish_plan,
+        }
+    }
+
+    /// Draws one confirmation frame and sends its messages to the controller (task 029.01).
+    fn draw_uninstall(&mut self, event_loop: &ActiveEventLoop) {
+        let (Some(window), Some(controller)) = (&mut self.uninstall_window, &mut self.controller)
+        else {
+            return;
+        };
+        let Some(view) = controller.uninstall_view() else {
+            self.uninstall_window = None;
+            return;
+        };
+        let _ = theme::apply(window.egui_ctx(), controller.appearance());
+        let mut msgs = Vec::new();
+        window.frame(|ui| msgs = uninstall_view::draw(ui, &view));
+        for msg in msgs {
+            self.dispatch(event_loop, UiMsg::Uninstall(msg));
+        }
     }
 
     /// Opens, focuses or drops the password prompt's window as the controller asked; keeps its
@@ -435,7 +765,14 @@ impl TrayApp {
                 (None, Some(t)) => {
                     match EguiWindow::open(
                         event_loop,
-                        prompt_window_attributes(t),
+                        prompt_window_attributes(
+                            t,
+                            centred(
+                                event_loop,
+                                window_icon(self.tray.as_ref(), self.last_icon_rect),
+                                prompt_view::SIZE,
+                            ),
+                        ),
                         self.proxy.clone(),
                     ) {
                         Ok(w) => self.prompt_window = Some((w, t.clone())),
@@ -481,8 +818,18 @@ impl TrayApp {
             WindowWish::Show => match (&self.otp_window, &title) {
                 (Some((w, _)), _) => w.focus(),
                 (None, Some(t)) => {
-                    match EguiWindow::open(event_loop, otp_window_attributes(t), self.proxy.clone())
-                    {
+                    match EguiWindow::open(
+                        event_loop,
+                        otp_window_attributes(
+                            t,
+                            centred(
+                                event_loop,
+                                window_icon(self.tray.as_ref(), self.last_icon_rect),
+                                otp_view::SIZE,
+                            ),
+                        ),
+                        self.proxy.clone(),
+                    ) {
                         Ok(w) => self.otp_window = Some((w, t.clone())),
                         Err(e) => {
                             tracing::error!(event = "otp_prompt_window_failed", reason = %e);
@@ -538,7 +885,14 @@ impl TrayApp {
                 self.trust_window = None;
                 match EguiWindow::open(
                     event_loop,
-                    trust_window_attributes(title),
+                    trust_window_attributes(
+                        title,
+                        centred(
+                            event_loop,
+                            window_icon(self.tray.as_ref(), self.last_icon_rect),
+                            trust_view::SIZE,
+                        ),
+                    ),
                     self.proxy.clone(),
                 ) {
                     Ok(w) => self.trust_window = Some(w),
@@ -598,8 +952,10 @@ impl TrayApp {
             return;
         };
         let helper_row = controller.helper_row();
+        let uninstall = helper_row.as_ref().map(|r| r.uninstall_enabled);
         let mut msgs = Vec::new();
         let mut helper_op = None;
+        let mut uninstall_clicked = false;
         // Task 042: the last appearance received, before the frame starts (egui copies the
         // style into the frame's root `Ui`).
         let _ = theme::apply(window.egui_ctx(), controller.appearance());
@@ -608,11 +964,14 @@ impl TrayApp {
                 helper_op = settings_view::helper_row(ui, row);
             }
             if let Some(form) = controller.settings_form() {
-                msgs = settings_view::draw(ui, &view, form);
+                (msgs, uninstall_clicked) = settings_view::draw_window(ui, &view, form, uninstall);
             }
         });
         if let Some(op) = helper_op {
             self.dispatch(event_loop, UiMsg::HelperRequest(op));
+        }
+        if uninstall_clicked {
+            self.dispatch(event_loop, UiMsg::UninstallOpen);
         }
         for msg in msgs {
             self.dispatch(event_loop, UiMsg::Settings(msg));
@@ -623,16 +982,14 @@ impl TrayApp {
     /// before the item exists stays with the controller until then. The icon's rect comes from
     /// the tray item, else the last click's.
     fn apply_menu_wish(&mut self, event_loop: &ActiveEventLoop) {
-        let (Some(tray), Some(controller)) = (&self.tray, self.controller.as_mut()) else {
+        let Some(controller) = self.controller.as_mut() else {
             return;
         };
-        let taken = controller.take_menu_wish();
-        let rect = tray.rect().map(|r| Rect {
-            x: r.position.x,
-            y: r.position.y,
-            w: f64::from(r.size.width),
-            h: f64::from(r.size.height),
-        });
+        let taken = wish_to_apply(self.tray.is_some(), || controller.take_menu_wish());
+        let Some(tray) = &self.tray else {
+            return;
+        };
+        let rect = icon_rect(tray);
         if rect.is_some() {
             self.last_icon_rect = rect;
         }
@@ -662,11 +1019,14 @@ impl TrayApp {
                 };
                 let model = PopoverModel::of(&controller.view(Instant::now()));
                 let monitors = monitors_of(event_loop.available_monitors());
-                let p = place(
-                    self.last_icon_rect,
-                    f64::from(WIDTH),
-                    f64::from(model.height()),
-                    &monitors,
+                let p = keep_inside_visible(
+                    event_loop,
+                    place(
+                        self.last_icon_rect,
+                        f64::from(WIDTH),
+                        f64::from(model.height()),
+                        &monitors,
+                    ),
                 );
                 let attrs = popover_window_attributes(
                     LogicalPosition::new(p.x, p.y),
@@ -681,6 +1041,7 @@ impl TrayApp {
                             shown: None,
                             monitors,
                             height: p.h,
+                            had_focus: false,
                         });
                     }
                     Err(e) => {
@@ -706,11 +1067,14 @@ impl TrayApp {
         }
         if (shown.height() - model.height()).abs() > f32::EPSILON {
             let monitors = monitors_of(event_loop.available_monitors());
-            let p = place(
-                self.last_icon_rect,
-                f64::from(WIDTH),
-                f64::from(model.height()),
-                &monitors,
+            let p = keep_inside_visible(
+                event_loop,
+                place(
+                    self.last_icon_rect,
+                    f64::from(WIDTH),
+                    f64::from(model.height()),
+                    &monitors,
+                ),
             );
             win.window
                 .set_outer_position(LogicalPosition::new(p.x, p.y));
@@ -756,37 +1120,120 @@ impl TrayApp {
         let Some(controller) = &self.controller else {
             return Ok(());
         };
-        if !controller.tray_due(now) {
-            return Ok(());
-        }
         let view = controller.view(now);
-        let Some(tray) = &self.tray else {
-            let tray = TrayIconBuilder::new()
+        let fail = self.test_tray_fail;
+        let made = ensure_item(&mut self.tray, controller.tray_due(now), || {
+            if fail {
+                anyhow::bail!("cannot create the menu-bar item: test failure");
+            }
+            TrayIconBuilder::new()
                 .with_icon_templated(icon_of(&view)?)
                 .with_tooltip("OpenConnect UI")
+                .with_autosave_name(AUTOSAVE_NAME)
                 .build()
-                .context("cannot create the menu-bar item")?;
-            self.tray = Some(tray);
-            self.shown = Some(Shown { view });
-            if self.self_test_quit {
-                let mut out = std::io::stdout().lock();
-                let _ = writeln!(out, "tray-ready").and_then(|()| out.flush());
-                // Through the same path a click on "Quit" takes.
-                let _ = self
-                    .proxy
-                    .send_event(UserEvent::Menu(MenuId::Quit.to_string()));
+                .context("cannot create the menu-bar item")
+        })?;
+        match made {
+            Made::NotDue => Ok(()),
+            Made::New => {
+                let name = self
+                    .tray
+                    .as_ref()
+                    .and_then(crate::platform::status_item_autosave_name);
+                if let Some(name) = name {
+                    tracing::info!(event = "tray_created", autosave = %name);
+                } else {
+                    tracing::info!(event = "tray_created");
+                }
+                self.hidden_check.arm(now);
+                self.shown = Some(Shown { view });
+                self.on_item_made(now);
+                Ok(())
             }
-            return Ok(());
-        };
-        let Some(shown) = &mut self.shown else {
-            return Ok(());
-        };
-        if (shown.view.icon, shown.view.frame) != (view.icon, view.frame) {
-            tray.set_icon_templated(Some(icon_of(&view)?))
-                .context("cannot set the tray icon")?;
+            Made::Existing => {
+                let (Some(tray), Some(shown)) = (&self.tray, &mut self.shown) else {
+                    return Ok(());
+                };
+                if (shown.view.icon, shown.view.frame) != (view.icon, view.frame) {
+                    tray.set_icon_templated(Some(icon_of(&view)?))
+                        .context("cannot set the tray icon")?;
+                }
+                shown.view = view;
+                Ok(())
+            }
         }
-        shown.view = view;
-        Ok(())
+    }
+
+    /// The self-tests' step once the item exists: print `tray-ready`; `--self-test-popover`
+    /// sends two `Activate { Menu }` (a second launch's message) and checks the popover
+    /// [`POPOVER_HOLD`] later; `--self-test-tray-place` waits for the place check
+    /// ([`TrayApp::place_check`]); `--self-test-quit` quits now, through the same path a click on
+    /// "Quit" takes.
+    fn on_item_made(&mut self, now: Instant) {
+        if !self.self_test_quit && !self.self_test_popover && !self.self_test_tray_place {
+            return;
+        }
+        let mut out = std::io::stdout().lock();
+        let _ = writeln!(out, "tray-ready").and_then(|()| out.flush());
+        if self.self_test_tray_place {
+            return;
+        }
+        if self.self_test_popover {
+            for _ in 0..2 {
+                let _ = self.proxy.send_event(UserEvent::Ui(UiMsg::Activate(
+                    ocui_core::control::ActivateTarget::Menu,
+                )));
+            }
+            self.popover_check_at = Some(now + POPOVER_HOLD);
+        } else {
+            let _ = self
+                .proxy
+                .send_event(UserEvent::Menu(MenuId::Quit.to_string()));
+        }
+    }
+
+    /// The item's one place check ([`hidden_check`]) once it is due, on the item's rect and the
+    /// monitors read now; `--self-test-tray-place` prints its word, then quits through the
+    /// menu-event path.
+    fn place_check(&mut self, event_loop: &ActiveEventLoop, now: Instant) {
+        let tray = self.tray.as_ref();
+        let place = hidden_check(&mut self.hidden_check, now, || {
+            (
+                tray.and_then(icon_rect),
+                monitors_of(event_loop.available_monitors()),
+            )
+        });
+        if let (Some(place), true) = (place, self.self_test_tray_place) {
+            let mut out = std::io::stdout().lock();
+            let _ = writeln!(out, "tray-place on-bar={}", place.word()).and_then(|()| out.flush());
+            let _ = self
+                .proxy
+                .send_event(UserEvent::Menu(MenuId::Quit.to_string()));
+        }
+    }
+
+    /// `--self-test-popover`'s report at its deadline: one line, `popover-closed` or
+    /// `popover-open visible-area=<word>` ([`visible_area_word`]), then Quit.
+    fn popover_check(&mut self, now: Instant) {
+        if self.popover_check_at.is_none_or(|at| now < at) {
+            return;
+        }
+        self.popover_check_at = None;
+        let line = match &self.popover_window {
+            None => "popover-closed".to_string(),
+            Some(win) => format!(
+                "popover-open visible-area={}",
+                visible_area_word(
+                    win.window.outer_frame(),
+                    crate::platform::primary_visible_area()
+                )
+            ),
+        };
+        let mut out = std::io::stdout().lock();
+        let _ = writeln!(out, "{line}").and_then(|()| out.flush());
+        let _ = self
+            .proxy
+            .send_event(UserEvent::Menu(MenuId::Quit.to_string()));
     }
 }
 
@@ -827,7 +1274,11 @@ impl ApplicationHandler<UserEvent> for TrayApp {
                 WindowEvent::RedrawRequested => self.draw_popover(event_loop),
                 other => {
                     let msg = settings_event_msg(&other);
-                    match popover_event_input(&other) {
+                    let had_focus = self.popover_window.as_mut().is_some_and(|w| {
+                        w.had_focus |= other == WindowEvent::Focused(true);
+                        w.had_focus
+                    });
+                    match popover_event_input(&other, had_focus) {
                         Some(input) => self.popover_input(event_loop, input),
                         None => {
                             if let Some(win) = &mut self.popover_window {
@@ -860,6 +1311,10 @@ impl ApplicationHandler<UserEvent> for TrayApp {
                 WindowEvent::RedrawRequested => self.draw_prompt(event_loop),
                 other => window.on_event(&other),
             }
+            return;
+        }
+        if self.uninstall_window.as_ref().is_some_and(|w| w.id() == id) {
+            self.uninstall_window_event(event_loop, event);
             return;
         }
         if let Some(window) = self.trust_window.as_mut().filter(|w| w.id() == id) {
@@ -946,6 +1401,12 @@ impl ApplicationHandler<UserEvent> for TrayApp {
                 } else if let Some(w) = self.trust_window.as_mut().filter(|w| w.id() == e.window_id)
                 {
                     w.on_accesskit(&e.window_event);
+                } else if let Some(w) = self
+                    .uninstall_window
+                    .as_mut()
+                    .filter(|w| w.id() == e.window_id)
+                {
+                    w.on_accesskit(&e.window_event);
                 } else if let Some((w, _)) = self
                     .otp_window
                     .as_mut()
@@ -962,6 +1423,8 @@ impl ApplicationHandler<UserEvent> for TrayApp {
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         self.dispatch(event_loop, UiMsg::Tick);
         let now = Instant::now();
+        self.popover_check(now);
+        self.place_check(event_loop, now);
         if quit_due(self.quit_at, now) {
             self.quit_at = None;
             // Through the same path a click on "Quit" takes.
@@ -1008,6 +1471,8 @@ impl ApplicationHandler<UserEvent> for TrayApp {
                 popover_at,
                 display_at,
                 self.quit_at,
+                self.popover_check_at,
+                self.hidden_check.due_at(),
             ]
             .into_iter()
             .flatten()
@@ -1029,11 +1494,13 @@ pub fn agent_version() -> Result<ocui_core::ipc::Version> {
 
 /// Runs the menu-bar app on the current (main) thread until Quit; returns the exit status.
 /// With `self_test_quit` it prints `tray-ready` once the item exists, then quits through the
-/// menu-event path.
+/// menu-event path; with `self_test_popover` it prints `tray-ready`, opens the popover and
+/// reports it [`POPOVER_HOLD`] later, then quits the same way; with `self_test_tray_place` it
+/// prints `tray-ready`, then the item's place at its check, then quits the same way.
 ///
 /// # Errors
 /// When it is not on the main thread, or the event loop, runtime or keeper can't start.
-pub fn run(opts: TrayOptions) -> Result<u8> {
+pub fn run(opts: TrayOptions) -> Result<RunEnd> {
     let event_loop = crate::platform::event_loop().context("cannot create the event loop")?;
     let desktop = crate::platform::main_desktop().context("not on the main thread")?;
     let proxy = event_loop.create_proxy();
@@ -1093,6 +1560,7 @@ pub fn run(opts: TrayOptions) -> Result<u8> {
         helper_setup: Some(crate::ui::controller::HelperSetupDeps {
             installer: Arc::new(crate::MacHelperInstaller::production()),
             app_version: agent_version()?,
+            translocated: crate::platform::uninstall::running_app_translocated(),
         }),
     })?;
     // Task 036: the `ocui` control socket in the same data directory.
@@ -1104,12 +1572,19 @@ pub fn run(opts: TrayOptions) -> Result<u8> {
         shown: None,
         proxy,
         self_test_quit: opts.self_test_quit,
+        self_test_popover: opts.self_test_popover,
+        self_test_tray_place: opts.self_test_tray_place,
+        hidden_check: HiddenCheck::default(),
+        popover_check_at: None,
+        test_tray_fail: opts.test_tray_fail,
         quit_at: opts.quit_after.map(|d| Instant::now() + d),
         exit_code: 0,
         settings_window: None,
         prompt_window: None,
         trust_window: None,
         otp_window: None,
+        uninstall_window: None,
+        finish_plan: None,
         otp_countdown: String::new(),
         key_mods: ModifiersState::empty(),
         reopen: None,
@@ -1123,15 +1598,22 @@ pub fn run(opts: TrayOptions) -> Result<u8> {
     event_loop
         .run_app(&mut app)
         .context("the event loop failed")?;
-    if let Some(controller) = app.controller.take() {
-        let _ = controller.shutdown();
-    }
-    Ok(app.exit_code)
+    Ok(app.end())
+}
+
+/// How the menu-bar app ended (task 029.01).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RunEnd {
+    /// The exit status.
+    pub code: u8,
+    /// A confirmed uninstall whose script succeeded: `main` runs its post-quit steps.
+    pub uninstall: Option<UninstallPlan>,
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ocui_core::status_item::HIDDEN_CHECK_AFTER;
 
     /// Task 017 D1: the `--perf-quit-after-secs` deadline fires at or after its instant only.
     #[test]
@@ -1164,10 +1646,57 @@ mod tests {
         assert!(!redraws(&UiMsg::Tick));
     }
 
-    /// Task 011 (r1 note N3): the Settings window's title, size and resizability.
+    /// Task 043.03: without a tray item the windows are centred by the last icon rect read,
+    /// and by none when none was read.
+    #[test]
+    fn window_icon_falls_back_to_the_last_rect() {
+        let last = Rect {
+            x: 4500.0,
+            y: 0.0,
+            w: 30.0,
+            h: 24.0,
+        };
+        assert_eq!(window_icon(None, Some(last)), Some(last));
+        assert_eq!(window_icon(None, None), None);
+    }
+
+    /// The position the attribute tests pass (task 043.02 D9).
+    fn centred_at() -> winit::dpi::Position {
+        winit::dpi::Position::Logical(LogicalPosition::new(366.0, 247.5))
+    }
+
+    /// Task 043.02 D9 (with task 013's title, size and fixed size): the trust window opens at
+    /// the given position.
+    #[test]
+    fn trust_window_attributes_match_the_task() {
+        let a = trust_window_attributes(
+            "Trust this server?",
+            Some(LogicalPosition::new(366.0, 247.5)),
+        );
+        assert_eq!(a.position, Some(centred_at()));
+        assert_eq!(
+            trust_window_attributes("Trust this server?", None).position,
+            None
+        );
+        assert_eq!(a.title, "Trust this server?");
+        assert!(!a.resizable);
+        let [w, h] = trust_view::SIZE;
+        assert_eq!(
+            a.inner_size,
+            Some(winit::dpi::Size::Logical(winit::dpi::LogicalSize::new(
+                f64::from(w),
+                f64::from(h)
+            )))
+        );
+    }
+
+    /// Task 011 (r1 note N3): the Settings window's title, size and resizability; task 043.02:
+    /// its position.
     #[test]
     fn settings_window_attributes_match_the_task() {
-        let a = settings_window_attributes();
+        let a = settings_window_attributes(Some(LogicalPosition::new(366.0, 247.5)));
+        assert_eq!(a.position, Some(centred_at()));
+        assert_eq!(settings_window_attributes(None).position, None);
         assert_eq!(a.title, "OpenConnect UI Settings");
         assert!(a.resizable);
         assert_eq!(
@@ -1184,10 +1713,17 @@ mod tests {
         );
     }
 
-    /// T31 (task 012 D12): the password prompt's title, size, fixed size and level.
+    /// T31 (task 012 D12): the password prompt's title, size, fixed size and level; task 043.02:
+    /// its position.
     #[test]
     fn prompt_window_attributes_match_the_task() {
-        let a = prompt_window_attributes("Connect to Work");
+        let a =
+            prompt_window_attributes("Connect to Work", Some(LogicalPosition::new(366.0, 247.5)));
+        assert_eq!(a.position, Some(centred_at()));
+        assert_eq!(
+            prompt_window_attributes("Connect to Work", None).position,
+            None
+        );
         assert_eq!(a.title, "Connect to Work");
         assert!(!a.resizable);
         assert_eq!(
@@ -1199,10 +1735,12 @@ mod tests {
         assert_eq!(a.window_level, winit::window::WindowLevel::AlwaysOnTop);
     }
 
-    /// Task 018: the code dialog's title, size, fixed size and level.
+    /// Task 018: the code dialog's title, size, fixed size and level; task 043.02: its position.
     #[test]
     fn otp_window_attributes_match_the_task() {
-        let a = otp_window_attributes("Code for Work");
+        let a = otp_window_attributes("Code for Work", Some(LogicalPosition::new(366.0, 247.5)));
+        assert_eq!(a.position, Some(centred_at()));
+        assert_eq!(otp_window_attributes("Code for Work", None).position, None);
         assert_eq!(a.title, "Code for Work");
         assert!(!a.resizable);
         assert_eq!(
@@ -1399,24 +1937,128 @@ mod tests {
         }
     }
 
-    /// Task 043 T26 (window events): focus loss and a scale change map to their inputs; other
-    /// events go to egui.
+    /// Task 043 T26, 043.01 D1/D7 (window events): `Focused(false)` is `FocusLost` only once
+    /// the window has had focus; every other listed event, with or without focus, goes to egui.
     #[test]
     fn window_events_map_to_popover_inputs() {
         assert_eq!(
-            popover_event_input(&WindowEvent::Focused(false)),
+            popover_event_input(&WindowEvent::Focused(false), true),
             Some(PopoverInput::FocusLost)
         );
-        for other in [
-            WindowEvent::Focused(true),
-            WindowEvent::Moved(winit::dpi::PhysicalPosition::new(1, 2)),
-            WindowEvent::RedrawRequested,
-            WindowEvent::CloseRequested,
-        ] {
-            assert_eq!(popover_event_input(&other), None, "{other:?}");
+        // The creation-time `Focused(false)` (before any `Focused(true)`) is not a focus loss.
+        assert_eq!(
+            popover_event_input(&WindowEvent::Focused(false), false),
+            None
+        );
+        for had_focus in [false, true] {
+            for other in [
+                WindowEvent::Focused(true),
+                WindowEvent::Moved(winit::dpi::PhysicalPosition::new(1, 2)),
+                WindowEvent::Resized(winit::dpi::PhysicalSize::new(640, 472)),
+                WindowEvent::RedrawRequested,
+                WindowEvent::CloseRequested,
+                WindowEvent::ThemeChanged(winit::window::Theme::Dark),
+                WindowEvent::Occluded(true),
+            ] {
+                assert_eq!(popover_event_input(&other, had_focus), None, "{other:?}");
+            }
         }
-        // `ScaleFactorChanged` carries a writer winit makes; its mapping is the match arm
-        // above, checked by the state table (open × DisplayChanged → Close) in core.
+        // `ScaleFactorChanged` can't be built outside winit (its `InnerSizeWriter` is
+        // crate-private); the match has no arm for it, and `tray_quit.rs`'s
+        // `agent_popover_stays_open_after_activate` shows the popover survives it.
+    }
+
+    /// Task 043.01 D4 (AC 4): the item is built once, only when due; a failed build leaves the
+    /// slot empty and returns the error.
+    #[test]
+    fn ensure_item_builds_once_when_due() {
+        use std::cell::Cell;
+        let calls = Cell::new(0);
+        let ok = || {
+            calls.set(calls.get() + 1);
+            Ok(7_u8)
+        };
+        let mut slot = None;
+        assert_eq!(ensure_item(&mut slot, false, ok).unwrap(), Made::NotDue);
+        assert_eq!((slot, calls.get()), (None, 0));
+        assert_eq!(ensure_item(&mut slot, true, ok).unwrap(), Made::New);
+        assert_eq!((slot, calls.get()), (Some(7), 1));
+        assert_eq!(ensure_item(&mut slot, true, ok).unwrap(), Made::Existing);
+        assert_eq!(ensure_item(&mut slot, false, ok).unwrap(), Made::NotDue);
+        assert_eq!((slot, calls.get()), (Some(7), 1));
+        let mut empty: Option<u8> = None;
+        let err = ensure_item(&mut empty, true, || anyhow::bail!("no item")).unwrap_err();
+        assert_eq!(err.to_string(), "no item");
+        assert_eq!(empty, None);
+    }
+
+    /// Task 043.01 AC 4: `tray_failed` logs the error chain as `tray_failed` and gives exit 1.
+    #[test]
+    fn tray_failed_logs_and_exits_1() {
+        let logs = ocui_test_support::capture_logs();
+        let e = anyhow::anyhow!("boom").context("cannot create the menu-bar item");
+        assert_eq!(tray_failed(&e), 1);
+        let text = logs.text();
+        assert!(text.contains("event=\"tray_failed\""), "{text}");
+        assert!(
+            text.contains("cannot create the menu-bar item: boom"),
+            "{text}"
+        );
+    }
+
+    /// Task 043.01 §13 L2, §8: a menu wish waits (isn't taken) until the item exists.
+    #[test]
+    fn wish_waits_for_the_item() {
+        let taken = std::cell::Cell::new(false);
+        assert!(!wish_to_apply(false, || {
+            taken.set(true);
+            true
+        }));
+        assert!(!taken.get(), "the wish stays with the controller");
+        assert!(wish_to_apply(true, || true));
+        assert!(!wish_to_apply(true, || false));
+    }
+
+    /// Task 043.01 D6 (F4): the self-test's `visible-area` word, every edge on both sides.
+    #[test]
+    fn visible_area_word_closed_list() {
+        let area = Rect {
+            x: 0.0,
+            y: 37.0,
+            w: 1512.0,
+            h: 945.0,
+        };
+        let win = |x: f64, y: f64| Rect {
+            x,
+            y,
+            w: 320.0,
+            h: 242.0,
+        };
+        assert_eq!(
+            visible_area_word(Some(win(1184.0, 41.0)), Some(area)),
+            "yes"
+        );
+        assert_eq!(
+            visible_area_word(Some(win(0.0, 37.0)), Some(area)),
+            "yes",
+            "top-left edge"
+        );
+        assert_eq!(
+            visible_area_word(Some(win(1192.0, 740.0)), Some(area)),
+            "yes",
+            "bottom-right edge"
+        );
+        for (what, w) in [
+            ("under the bar", win(1184.0, 26.0)),
+            ("left", win(-0.5, 41.0)),
+            ("right", win(1192.5, 41.0)),
+            ("below", win(1184.0, 740.5)),
+        ] {
+            assert_eq!(visible_area_word(Some(w), Some(area)), "no", "{what}");
+        }
+        assert_eq!(visible_area_word(None, Some(area)), "unknown");
+        assert_eq!(visible_area_word(Some(win(1184.0, 41.0)), None), "unknown");
+        assert_eq!(visible_area_word(None, None), "unknown");
     }
 
     /// Task 043 T30: the popover window's attributes.
@@ -1452,5 +2094,114 @@ mod tests {
             UiMsg::Activate(ocui_core::control::ActivateTarget::Menu)
         );
         assert!(rx.try_recv().is_err());
+    }
+
+    /// The developer's notch Mac: 3024 × 1964 pixels at 2×.
+    fn notch_mac() -> Vec<Monitor> {
+        vec![Monitor {
+            rect: Rect {
+                x: 0.0,
+                y: 0.0,
+                w: 3024.0,
+                h: 1964.0,
+            },
+            scale: 2.0,
+        }]
+    }
+
+    /// The log lines (from the `event=` field on) that name `event`.
+    fn events(text: &str, event: &str) -> Vec<String> {
+        let key = format!("event=\"{event}\"");
+        text.lines()
+            .filter_map(|l| l.find(&key).map(|at| l[at..].to_owned()))
+            .collect()
+    }
+
+    /// Task 043.02 AC 3, §13 L2: an item rect off every menu-bar band 500 ms after the item is
+    /// made logs `tray_hidden_suspected` once, with pixels and a count only; the rect and the
+    /// monitors are read only when the check is due.
+    #[test]
+    fn hidden_item_logs_tray_hidden_suspected_once() {
+        use std::cell::Cell;
+        use std::time::Duration;
+        let logs = ocui_test_support::capture_logs();
+        let t0 = Instant::now();
+        let mut check = HiddenCheck::default();
+        check.arm(t0);
+        let reads = Cell::new(0);
+        let read = || {
+            reads.set(reads.get() + 1);
+            (
+                Some(Rect {
+                    x: 0.0,
+                    y: 1964.0,
+                    w: 76.0,
+                    h: 44.0,
+                }),
+                notch_mac(),
+            )
+        };
+        assert_eq!(
+            hidden_check(&mut check, t0 + Duration::from_millis(499), read),
+            None
+        );
+        assert_eq!(reads.get(), 0, "not read before the check is due");
+        assert_eq!(
+            hidden_check(&mut check, t0 + Duration::from_millis(500), read),
+            Some(ItemPlace::Hidden)
+        );
+        assert_eq!(reads.get(), 1);
+        for later in [Duration::from_millis(501), Duration::from_secs(10)] {
+            assert_eq!(hidden_check(&mut check, t0 + later, read), None);
+        }
+        assert_eq!(reads.get(), 1, "read once");
+        assert_eq!(
+            events(&logs.text(), "tray_hidden_suspected"),
+            ["event=\"tray_hidden_suspected\" x=0 y=1964 w=76 h=44 monitors=1"]
+        );
+    }
+
+    /// Task 043.02 AC 3: an item on the bar logs nothing.
+    #[test]
+    fn item_on_the_bar_logs_nothing() {
+        let logs = ocui_test_support::capture_logs();
+        let t0 = Instant::now();
+        let mut check = HiddenCheck::default();
+        check.arm(t0);
+        let shown = Rect {
+            x: 1838.0,
+            y: 0.0,
+            w: 76.0,
+            h: 66.0,
+        };
+        assert_eq!(
+            hidden_check(&mut check, t0 + HIDDEN_CHECK_AFTER, || (
+                Some(shown),
+                notch_mac()
+            )),
+            Some(ItemPlace::OnBar)
+        );
+        let text = logs.text();
+        assert!(events(&text, "tray_hidden_suspected").is_empty(), "{text}");
+        assert!(events(&text, "tray_place_unknown").is_empty(), "{text}");
+    }
+
+    /// Task 043.02 AC 3: no rect → `Unknown`, logged `tray_place_unknown`, never hidden.
+    #[test]
+    fn no_rect_is_unknown_and_logs_tray_place_unknown() {
+        let logs = ocui_test_support::capture_logs();
+        let t0 = Instant::now();
+        let mut check = HiddenCheck::default();
+        check.arm(t0);
+        assert_eq!(
+            hidden_check(&mut check, t0 + HIDDEN_CHECK_AFTER, || (None, notch_mac())),
+            Some(ItemPlace::Unknown)
+        );
+        let text = logs.text();
+        assert_eq!(
+            events(&text, "tray_place_unknown"),
+            ["event=\"tray_place_unknown\""]
+        );
+        assert!(events(&text, "tray_hidden_suspected").is_empty(), "{text}");
     }
 }

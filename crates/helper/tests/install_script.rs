@@ -2397,14 +2397,17 @@ fn uninstall_leaves_nothing_behind() {
     assert!(!env.state().exists(), "the job is still loaded");
 }
 
-/// A fake app holding the two wrappers and a recording `helper-install.sh`.
+/// A fake app holding the two wrappers and a recording `helper-install.sh`: it writes its argv
+/// (NUL-separated) to `args.log`, its environment (`env`) to `env.log` and where `launchctl`
+/// resolves (`command -v`) to `launchctl.log`, each beside itself (task 034: `uninstall.sh` clears
+/// the environment, so the log path can't come from a variable).
 struct FakeApp {
     _tmp: TempDir,
     app: PathBuf,
     log: PathBuf,
 }
 
-const RECORDER: &str = "#!/bin/bash\nprintf '%s\\0' \"$@\" > \"$ARGS_LOG\"\n";
+const RECORDER: &str = "#!/bin/bash\nd=$(dirname \"$0\")\nprintf '%s\\0' \"$@\" > \"$d/args.log\"\nenv > \"$d/env.log\"\ncommand -v launchctl > \"$d/launchctl.log\"\n";
 
 impl FakeApp {
     fn new(name: &str) -> FakeApp {
@@ -2435,7 +2438,7 @@ impl FakeApp {
                 .unwrap()
                 .success();
         assert!(ok);
-        let log = tmp.path().join("args.log");
+        let log = res.join("args.log");
         FakeApp {
             _tmp: tmp,
             app,
@@ -2444,13 +2447,28 @@ impl FakeApp {
     }
 
     fn run(&self, script: &str, args: &[&str]) -> Output {
-        Command::new("/bin/bash")
-            .env_clear()
-            .env("ARGS_LOG", &self.log)
-            .arg(self.app.join("Contents/Resources/helper").join(script))
+        self.run_env(script, args, &[])
+    }
+
+    /// Runs `script` under a cleared environment holding only `env`.
+    fn run_env(&self, script: &str, args: &[&str], env: &[(&str, &str)]) -> Output {
+        let mut cmd = Command::new("/bin/bash");
+        cmd.env_clear();
+        for (k, v) in env {
+            cmd.env(k, v);
+        }
+        cmd.arg(self.app.join("Contents/Resources/helper").join(script))
             .args(args)
             .output()
             .unwrap()
+    }
+
+    /// A log the recorder wrote beside itself, then removed.
+    fn side_log(&self, name: &str) -> Option<String> {
+        let p = self.app.join("Contents/Resources/helper").join(name);
+        let text = fs::read_to_string(&p).ok()?;
+        let _ = fs::remove_file(&p);
+        Some(text)
     }
 
     fn recorded(&self) -> Option<Vec<String>> {
@@ -2489,6 +2507,8 @@ fn wrappers_forward_exact_arguments() {
                 format!("{app}/Contents/Helpers/openconnect"),
                 "--allowed-uid".to_owned(),
                 "501".to_owned(),
+                "--app-path".to_owned(),
+                app.to_owned(),
             ]
         );
         let out = fake.run("uninstall.sh", &[]);
@@ -2537,4 +2557,425 @@ fn wrappers_refuse_outside_an_app() {
             stderr(&out)
         );
     }
+}
+
+/// Task 034 G6 (plan P2): Homebrew runs the cask's `uninstall.sh` with `sudo -E`, so root gets the
+/// caller's environment. The wrapper starts `helper-install.sh` under `env -i` with only the
+/// system `PATH`: a planted `launchctl` first on the caller's `PATH` is not found and planted
+/// variables (one defined here, and `BASH_ENV`) don't reach it.
+#[test]
+fn uninstall_wrapper_clears_the_environment() {
+    let fake = FakeApp::new("OpenConnect UI.app");
+    let stubs = tempfile::tempdir().unwrap();
+    let planted = stubs.path().join("launchctl");
+    write_exec(&planted, b"#!/bin/sh\nexit 0\n");
+    let bash_env = stubs.path().join("bash_env.sh");
+    fs::write(&bash_env, "OCUI_TEST_FROM_BASH_ENV=1\n").unwrap();
+    let path = format!("{}:/usr/bin:/bin:/usr/sbin:/sbin", stubs.path().display());
+    // The outer bash sources BASH_ENV (a file that only sets a shell variable); the variable
+    // itself must not reach helper-install.sh.
+    let out = fake.run_env(
+        "uninstall.sh",
+        &[],
+        &[
+            ("PATH", &path),
+            ("OCUI_TEST_VAR", "1"),
+            ("BASH_ENV", bash_env.to_str().unwrap()),
+            ("HOME", "/tmp/ocui-test-home"),
+        ],
+    );
+    assert_exit(&out, 0);
+    assert_eq!(
+        fake.recorded().unwrap(),
+        [
+            "uninstall".to_owned(),
+            "--bundle-id".to_owned(),
+            ID.to_owned()
+        ]
+    );
+    let env = fake.side_log("env.log").unwrap();
+    let names: Vec<&str> = env.lines().map(|l| l.split('=').next().unwrap()).collect();
+    for n in &names {
+        assert!(
+            ["PATH", "PWD", "SHLVL", "_", "OLDPWD"].contains(n),
+            "unexpected variable {n} in {env}"
+        );
+    }
+    assert!(
+        env.lines()
+            .any(|l| l == "PATH=/usr/bin:/bin:/usr/sbin:/sbin"),
+        "{env}"
+    );
+    assert_eq!(
+        fake.side_log("launchctl.log").unwrap().trim(),
+        "/bin/launchctl"
+    );
+}
+
+impl FakeApp {
+    /// Runs `script` as a program (its shebang applies, as under Homebrew's `sudo -E -- <script>`),
+    /// under a cleared environment holding only `env`.
+    fn exec_env(&self, script: &str, env: &[(&str, &str)]) -> Output {
+        let mut cmd = Command::new(self.app.join("Contents/Resources/helper").join(script));
+        cmd.env_clear();
+        for (k, v) in env {
+            cmd.env(k, v);
+        }
+        cmd.output().unwrap()
+    }
+
+    fn expected_argv(&self, script: &str) -> Vec<String> {
+        let real = fs::canonicalize(&self.app).unwrap();
+        let app = real.to_str().unwrap();
+        let mut v: Vec<String> = match script {
+            "install.sh" => vec!["install".into()],
+            _ => vec!["uninstall".into()],
+        };
+        v.extend(["--bundle-id".into(), ID.into()]);
+        if script == "install.sh" {
+            v.extend([
+                "--helper-bin".into(),
+                format!("{app}/Contents/MacOS/helper"),
+                "--openconnect-dir".into(),
+                format!("{app}/Contents/Helpers/openconnect"),
+                "--allowed-uid".into(),
+                "501".into(),
+                // Task 029.01: the wrapper records the app's path (not translocated here).
+                "--app-path".into(),
+                app.to_owned(),
+            ]);
+        }
+        v
+    }
+}
+
+const SYSTEM_DIRS: [&str; 4] = ["/usr/bin", "/bin", "/usr/sbin", "/sbin"];
+
+/// A directory holding, under every name found in the four system directories plus
+/// `ocui-test-tool` (a name defined here), a symlink to one stub that appends its own name to
+/// `<dir>/ran.log` and then runs the real program. Returns (dir, ran.log).
+fn plant_every_program() -> (TempDir, PathBuf) {
+    let dir = tempfile::tempdir().unwrap();
+    let ran = dir.path().join("ran.log");
+    let stub = dir.path().join(".stub");
+    write_exec(
+        &stub,
+        format!(
+            "#!/bin/sh\nn=${{0##*/}}\nprintf '%s\\n' \"$n\" >> '{}'\nfor d in {}; do [ -x \"$d/$n\" ] && exec \"$d/$n\" \"$@\"; done\nexit 127\n",
+            ran.display(),
+            SYSTEM_DIRS.join(" ")
+        )
+        .as_bytes(),
+    );
+    let mut names: Vec<String> = vec!["ocui-test-tool".into()];
+    for d in SYSTEM_DIRS {
+        for e in fs::read_dir(d).unwrap() {
+            names.push(e.unwrap().file_name().to_str().unwrap().to_owned());
+        }
+    }
+    names.sort();
+    names.dedup();
+    assert!(
+        names.iter().any(|n| n == "dirname") && names.len() > 100,
+        "{} names",
+        names.len()
+    );
+    for n in &names {
+        symlink(&stub, dir.path().join(n)).unwrap();
+    }
+    (dir, ran)
+}
+
+/// Task 034 fix round 2 (review r1 F1, plan G6): neither root wrapper runs a program found
+/// through the caller's `PATH`. Every name a lookup could resolve (each program of the four
+/// system directories, `dirname` among them, and a name defined here) is planted first on `PATH`;
+/// none runs, whether the wrapper is started as `/bin/bash <script>` (the Agent) or as a program
+/// (Homebrew, uninstall.sh only), from an absolute or a relative path.
+#[test]
+fn wrappers_run_no_program_from_the_callers_path() {
+    let (planted, ran) = plant_every_program();
+    let path = format!("{}:{}", planted.path().display(), SYSTEM_DIRS.join(":"));
+    let fake = FakeApp::new("OpenConnect UI.app");
+    for (script, args, as_program) in [
+        ("uninstall.sh", vec![], false),
+        ("uninstall.sh", vec![], true),
+        ("install.sh", vec!["501"], false),
+    ] {
+        let env = [("PATH", path.as_str()), ("HOME", "/tmp/ocui-test-home")];
+        let out = if as_program {
+            fake.exec_env(script, &env)
+        } else {
+            fake.run_env(script, &args, &env)
+        };
+        assert_exit(&out, 0);
+        assert_eq!(
+            fake.recorded().unwrap(),
+            fake.expected_argv(script),
+            "{script}"
+        );
+        assert!(
+            !ran.exists(),
+            "{script}: a planted program ran: {}",
+            fs::read_to_string(&ran).unwrap_or_default()
+        );
+        let env_log = fake.side_log("env.log").unwrap();
+        assert!(
+            env_log
+                .lines()
+                .any(|l| l == "PATH=/usr/bin:/bin:/usr/sbin:/sbin"),
+            "{script}: {env_log}"
+        );
+    }
+    // Relative paths: no slash (DIR=.), and a relative directory with a planted CDPATH that
+    // would send `cd` to another app.
+    let decoy = FakeApp::new("OpenConnect UI.app");
+    let helper_dir = fake.app.join("Contents/Resources/helper");
+    let decoy_root = decoy.app.parent().unwrap().to_str().unwrap().to_owned();
+    let rel = format!(
+        "{}/Contents/Resources/helper/uninstall.sh",
+        fake.app.file_name().unwrap().to_str().unwrap()
+    );
+    for (cwd, arg) in [
+        (helper_dir.as_path(), "uninstall.sh"),
+        (fake.app.parent().unwrap(), rel.as_str()),
+    ] {
+        let out = Command::new("/bin/bash")
+            .env_clear()
+            .env("PATH", &path)
+            .env("CDPATH", &decoy_root)
+            .current_dir(cwd)
+            .arg(arg)
+            .output()
+            .unwrap();
+        assert_exit(&out, 0);
+        assert_eq!(
+            fake.recorded().unwrap(),
+            fake.expected_argv("uninstall.sh"),
+            "{arg}"
+        );
+        assert_eq!(decoy.recorded(), None, "{arg}: CDPATH moved cd");
+        assert!(!ran.exists(), "{arg}: a planted program ran");
+    }
+}
+
+/// Task 034 fix round 2 (plan G6): run as a program, `uninstall.sh`'s `#!/bin/bash -p` makes
+/// bash ignore `BASH_ENV`, `SHELLOPTS` and an exported function (`cd`, a builtin the script uses);
+/// run as `/bin/bash <script>` the shebang does not apply and the same `BASH_ENV` is read (the
+/// stated limit: that path is the Agent's, whose environment is `PATH` only).
+#[test]
+fn uninstall_wrapper_as_a_program_ignores_shell_startup_variables() {
+    let fake = FakeApp::new("OpenConnect UI.app");
+    let tmp = tempfile::tempdir().unwrap();
+    let marker = tmp.path().join("marker");
+    let bash_env = tmp.path().join("bash_env.sh");
+    fs::write(
+        &bash_env,
+        format!("/usr/bin/touch '{}'\n", marker.display()),
+    )
+    .unwrap();
+    let func = format!(
+        "() {{ /usr/bin/touch '{}'; builtin cd \"$@\"; }}",
+        marker.display()
+    );
+    let env = [
+        ("PATH", "/usr/bin:/bin:/usr/sbin:/sbin"),
+        ("BASH_ENV", bash_env.to_str().unwrap()),
+        ("SHELLOPTS", "xtrace"),
+        ("BASH_FUNC_cd%%", func.as_str()),
+    ];
+    let out = fake.exec_env("uninstall.sh", &env);
+    assert_exit(&out, 0);
+    assert_eq!(fake.recorded().unwrap(), fake.expected_argv("uninstall.sh"));
+    assert!(!marker.exists(), "BASH_ENV or the cd function ran");
+    assert!(
+        !stderr(&out).lines().any(|l| l.starts_with('+')),
+        "xtrace from SHELLOPTS: {}",
+        stderr(&out)
+    );
+    let out = fake.run_env("uninstall.sh", &[], &env);
+    assert_exit(&out, 0);
+    assert!(
+        marker.exists(),
+        "the other side: /bin/bash <script> reads BASH_ENV"
+    );
+}
+
+// ---- Task 029.01 IS-*: the installing app's record `installed-by.toml`. ----
+
+impl Env {
+    fn data_dir(&self) -> PathBuf {
+        self.path(&format!("Library/Application Support/{ID}"))
+    }
+
+    fn record(&self) -> PathBuf {
+        self.data_dir().join("installed-by.toml")
+    }
+
+    /// An app directory `name` beside the prefix (not under it).
+    fn app(&self, name: &str) -> PathBuf {
+        let p = self.tmp.path().join("apps").join(name);
+        fs::create_dir_all(&p).unwrap();
+        p
+    }
+
+    fn install_with(&self, extra: &[&str]) -> Output {
+        let mut args = self.install_args();
+        args.extend(extra.iter().map(|s| (*s).to_owned()));
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        self.run(&args, As::User, &[])
+    }
+}
+
+/// IS `install_records_the_app_path` (D13, §9b): the record decodes (the Helper's own decoder)
+/// to the exact path, file 0644, directory 0700; quotes, backslashes, `$`, spaces and non-ASCII
+/// pass.
+#[test]
+fn install_records_the_app_path() {
+    for name in ["OpenConnect UI.app", "My \"VPN\" \\ $x é.app"] {
+        let env = Env::new();
+        let app = env.app(name);
+        let out = env.install_with(&["--app-path", app.to_str().unwrap()]);
+        assert_exit(&out, 0);
+        let rec = ocui_core::self_removal::decode(&fs::read(env.record()).unwrap()).unwrap();
+        assert_eq!(rec.app_path.as_path(), app, "{name}");
+        assert_eq!(rec.missing_since, None);
+        let mode = |p: &Path| fs::symlink_metadata(p).unwrap().permissions().mode() & 0o7777;
+        assert_eq!(mode(&env.record()), 0o644);
+        assert_eq!(mode(&env.data_dir()), 0o700);
+        assert!(!env.data_dir().join("installed-by.toml.new").exists());
+        // A second install replaces it.
+        assert_exit(&env.install_with(&["--app-path", app.to_str().unwrap()]), 0);
+        assert!(env.record().exists());
+    }
+}
+
+/// IS `app_path_refusals_exit_2_before_any_change` (D13, D18).
+#[test]
+fn app_path_refusals_exit_2_before_any_change() {
+    let env = Env::new();
+    let real = env.app("Real.app");
+    let link = env.tmp.path().join("apps/Link.app");
+    symlink(&real, &link).unwrap();
+    let not_app = env.app("NotAnApp");
+    let transl = env.app("AppTranslocation/U/d/X.app");
+    let file = env.tmp.path().join("apps/File.app");
+    fs::write(&file, "x").unwrap();
+    let before = env.snapshot();
+    let real_s = real.to_str().unwrap();
+    let rows: Vec<Vec<String>> = vec![
+        vec!["--app-path".into(), "apps/Real.app".into()],
+        vec!["--app-path".into(), link.to_str().unwrap().into()],
+        vec![
+            "--app-path".into(),
+            env.tmp
+                .path()
+                .join("apps/Missing.app")
+                .to_str()
+                .unwrap()
+                .into(),
+        ],
+        vec!["--app-path".into(), not_app.to_str().unwrap().into()],
+        vec!["--app-path".into(), transl.to_str().unwrap().into()],
+        vec!["--app-path".into(), file.to_str().unwrap().into()],
+        vec!["--app-path".into(), format!("{real_s}/../Real.app")],
+        vec!["--app-path".into(), "/a/.app".into()],
+        vec![
+            "--app-path".into(),
+            real_s.into(),
+            "--app-path".into(),
+            real_s.into(),
+        ],
+        vec!["--app-path".into()],
+    ];
+    for extra in rows {
+        let e: Vec<&str> = extra.iter().map(String::as_str).collect();
+        let out = env.install_with(&e);
+        assert_exit(&out, 2);
+        assert_eq!(env.snapshot(), before, "{extra:?}");
+        assert!(
+            env.take_launchctl().iter().all(|l| l.starts_with("print")),
+            "{extra:?}"
+        );
+    }
+    let mut args = env.uninstall_args();
+    args.extend(["--app-path".to_owned(), real_s.to_owned()]);
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    assert_exit(&env.run(&args, As::User, &[]), 2);
+    assert_eq!(env.snapshot(), before);
+}
+
+/// IS `install_without_app_path_removes_a_stale_record` (D13: dev installs never self-remove).
+#[test]
+fn install_without_app_path_removes_a_stale_record() {
+    let env = Env::new();
+    let app = env.app("A.app");
+    assert_exit(&env.install_with(&["--app-path", app.to_str().unwrap()]), 0);
+    fs::write(env.data_dir().join("installed-by.toml.new"), "x").unwrap();
+    assert!(env.record().exists());
+    assert_exit(&env.install(As::User), 0);
+    assert!(!env.record().exists());
+    assert!(!env.data_dir().join("installed-by.toml.new").exists());
+}
+
+/// IS `uninstall_after_app_install_removes_every_path` (AC1, §13.1, §9b 034): every target of
+/// the Helper's own removal list is gone after `uninstall`, and the job is booted out.
+#[test]
+fn uninstall_after_app_install_removes_every_path() {
+    let env = Env::new();
+    let app = env.app("OpenConnect UI.app");
+    assert_exit(&env.install_with(&["--app-path", app.to_str().unwrap()]), 0);
+    fs::write(env.data_dir().join("installed-by.toml.new"), "x").unwrap();
+    let _ = env.take_launchctl();
+    assert_exit(&env.uninstall(), 0);
+    for (t, p) in ocui_core::self_removal::RemovalPaths::under(&env.prefix).targets() {
+        assert!(
+            fs::symlink_metadata(&p).is_err(),
+            "{t:?} left: {}",
+            p.display()
+        );
+    }
+    assert!(
+        env.take_launchctl()
+            .contains(&format!("bootout system/{}", label()))
+    );
+    assert!(app.exists(), "the app itself is not the script's to remove");
+}
+
+/// IS `install_writes_the_record_after_the_old_job_is_gone` (F4): with the job loaded, a dry
+/// run prints the bootout before any write of the record, and the record before the bootstrap.
+#[test]
+fn install_writes_the_record_after_the_old_job_is_gone() {
+    let env = Env::new();
+    let app = env.app("A.app");
+    assert_exit(&env.install_with(&["--app-path", app.to_str().unwrap()]), 0);
+    assert!(env.state().exists(), "loaded");
+    let out = env.install_with(&["--app-path", app.to_str().unwrap(), "--dry-run"]);
+    assert_exit(&out, 0);
+    let text = stdout(&out);
+    let at = |needle: &str| {
+        text.lines()
+            .position(|l| l.starts_with(needle))
+            .unwrap_or_else(|| panic!("{needle}: {text}"))
+    };
+    let bootout = at(&format!("+ launchctl bootout system/{}", label()));
+    let write = at("+ write-file ");
+    let bootstrap = at("+ launchctl bootstrap ");
+    assert!(bootout < write && write < bootstrap, "{text}");
+    for (i, l) in text.lines().enumerate() {
+        if l.contains("installed-by.toml") {
+            assert!(i > bootout, "{l}: {text}");
+        }
+    }
+}
+
+/// IS `translocated_app_records_nothing` (D18): the bundled `install.sh` of a translocated copy
+/// passes no `--app-path`.
+#[test]
+fn translocated_app_records_nothing() {
+    let fake = FakeApp::new("AppTranslocation/U/d/X.app");
+    let out = fake.run("install.sh", &["501"]);
+    assert_exit(&out, 0);
+    let args = fake.recorded().unwrap();
+    assert!(!args.contains(&"--app-path".to_owned()), "{args:?}");
+    assert_eq!(args.last().map(String::as_str), Some("501"));
 }

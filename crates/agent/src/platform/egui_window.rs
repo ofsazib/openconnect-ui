@@ -163,6 +163,21 @@ impl EguiWindow {
         self.window.focus_window();
     }
 
+    /// The window's outer frame in points (its physical position and size over its own scale
+    /// factor; task 043.01, the popover self-test); `None` when winit can't read the position.
+    #[must_use]
+    pub fn outer_frame(&self) -> Option<ocui_core::popover::Rect> {
+        let pos = self.window.outer_position().ok()?;
+        let size = self.window.outer_size();
+        let scale = self.window.scale_factor();
+        Some(ocui_core::popover::Rect {
+            x: f64::from(pos.x) / scale,
+            y: f64::from(pos.y) / scale,
+            w: f64::from(size.width) / scale,
+            h: f64::from(size.height) / scale,
+        })
+    }
+
     /// Moves the window's top-left corner to `at` (task 043: the popover's placement).
     pub fn set_outer_position(&self, at: winit::dpi::LogicalPosition<f64>) {
         self.window.set_outer_position(at);

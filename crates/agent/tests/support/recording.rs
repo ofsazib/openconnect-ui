@@ -136,6 +136,10 @@ impl CredentialStore for Recording {
         self.enter("delete_all", call("delete_all", id, None))?;
         self.inner.delete_all_for_profile(id)
     }
+    fn delete_all_items(&self) -> Result<usize, CredentialError> {
+        self.enter("delete_all_items", "delete_all_items".to_owned())?;
+        self.inner.delete_all_items()
+    }
     fn get_cookie(&self, id: ProfileId) -> Result<SessionCookie, CredentialError> {
         self.enter("get_cookie", call("get_cookie", id, None))?;
         self.inner.get_cookie(id)

@@ -215,6 +215,33 @@ impl KeychainStore {
         }
         Ok(removed)
     }
+
+    /// Every item of the service in this keychain (task 029.01): one attribute search, then
+    /// each found account deleted by service and account (gone in between → not counted).
+    fn delete_every_inner(&self) -> Result<usize, Fail> {
+        let kc = self.keychain()?;
+        let mut q = query(&kc, None);
+        q.load_attributes(true).limit(Limit::All);
+        let found = match q.search() {
+            Ok(found) => found,
+            Err(e) if is_gone(e.code()) => return Ok(0),
+            Err(e) => return Err(Fail::os(e)),
+        };
+        let mut removed = 0;
+        for item in &found {
+            let Some(account) = account_of(item) else {
+                continue;
+            };
+            let mut one = query(&kc, None);
+            one.account(&account);
+            match one.delete() {
+                Ok(()) => removed += 1,
+                Err(e) if is_gone(e.code()) => {}
+                Err(e) => return Err(Fail::os(e)),
+            }
+        }
+        Ok(removed)
+    }
 }
 
 /// The most `SecItem` calls one `set` makes.
@@ -401,6 +428,27 @@ impl CredentialStore for KeychainStore {
         let _one = one_call_at_a_time();
         let r = self.delete_all_inner(id);
         log_call("delete_all", id, r.as_ref().map(|n| Some(*n)));
+        r.map_err(|f| f.error)
+    }
+
+    fn delete_all_items(&self) -> Result<usize, CredentialError> {
+        off_main_thread();
+        let _one = one_call_at_a_time();
+        let r = self.delete_every_inner();
+        match &r {
+            Ok(n) => tracing::debug!(
+                event = "keychain",
+                op = "delete_all_items",
+                outcome = "ok",
+                removed = *n
+            ),
+            Err(f) => tracing::debug!(
+                event = "keychain",
+                op = "delete_all_items",
+                outcome = outcome(f.error),
+                code = f.code
+            ),
+        }
         r.map_err(|f| f.error)
     }
 

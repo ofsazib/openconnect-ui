@@ -44,6 +44,9 @@ mod reopen;
 #[forbid(unsafe_code)]
 mod sso;
 #[cfg(target_os = "macos")]
+#[forbid(unsafe_code)]
+pub mod uninstall;
+#[cfg(target_os = "macos")]
 mod wifi;
 #[cfg(target_os = "macos")]
 mod xpc;
@@ -63,7 +66,7 @@ pub use login_item::MacLoginItem;
 #[cfg(target_os = "macos")]
 pub use macos::{
     HomeError, MacLocalZone, activate_app, app_support_dir, debug_assert_off_main, event_loop,
-    home_var, main_desktop,
+    home_var, main_desktop, primary_visible_area, status_item_autosave_name,
 };
 #[cfg(target_os = "macos")]
 pub use network::MacNetworkMonitor;
@@ -76,11 +79,13 @@ pub use reopen::{ReopenGuard, install as install_reopen_handler};
 #[cfg(target_os = "macos")]
 pub use sso::PinnedLauncher;
 #[cfg(target_os = "macos")]
+pub use uninstall::MacAppRemover;
+#[cfg(target_os = "macos")]
 pub use wifi::{MacLocationAccess, MacWifiInfo, MacWifiMonitor};
 #[cfg(target_os = "macos")]
 pub use xpc::XpcConnector;
 
 #[cfg(not(target_os = "macos"))]
 compile_error!(
-    "the agent's platform module has only a macOS adapter (event_loop, home_var, app_support_dir, files, debug_assert_off_main, activate_app, MacDesktop, KeychainStore, MacLoginItem, EguiWindow, MacPowerMonitor, MacNetworkMonitor, MacNotifier, PinnedLauncher, MacInterfaceTable, MacLocalZone, MacWifiInfo, MacWifiMonitor, MacLocationAccess, MacHotkeys, install_hotkey_handler, main_hotkeys, XpcConnector, MacHelperInstaller, control_signature, peer_audit_token, InstanceLock, MacAlert, install_reopen_handler); add one for this OS"
+    "the agent's platform module has only a macOS adapter (event_loop, home_var, app_support_dir, files, debug_assert_off_main, activate_app, MacDesktop, KeychainStore, MacLoginItem, EguiWindow, MacPowerMonitor, MacNetworkMonitor, MacNotifier, PinnedLauncher, MacInterfaceTable, MacLocalZone, MacWifiInfo, MacWifiMonitor, MacLocationAccess, MacHotkeys, install_hotkey_handler, main_hotkeys, XpcConnector, MacHelperInstaller, control_signature, peer_audit_token, InstanceLock, MacAlert, install_reopen_handler, status_item_autosave_name, MacAppRemover); add one for this OS"
 );

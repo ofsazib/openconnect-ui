@@ -11,7 +11,9 @@
 //! leaves the kill switch to the uninstall script, which flushes its pf anchor and releases its
 //! token only after the job is booted out (`helper-install.sh` `release_kill_switch`), so a
 //! Remove that ends `Cancelled`, `Refused` or `Failed` before the script ran leaves the kill
-//! switch as it was (task 029 round 2, sec F1). It logs the op, the outcome kind and,
+//! switch as it was (task 029 round 2, sec F1). An `Uninstall` (task 029.01) runs the same
+//! script; the controller sends the user `Disconnect` before it, not this task. It logs the op,
+//! the outcome kind and,
 //! for a failure, the code or the refusal kind; never `osascript`'s stderr.
 
 use std::sync::Arc;

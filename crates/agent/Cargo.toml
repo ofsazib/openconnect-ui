@@ -50,12 +50,13 @@ nix = { workspace = true, features = ["socket"] }
 egui-wgpu.workspace = true
 egui-winit.workspace = true
 objc2.workspace = true
-# NSAlert (the Quit question) and NSWorkspace (View logs), task 009; NSOpenPanel (import file picker), task 033.
-objc2-app-kit = { workspace = true, features = ["std", "NSAlert", "NSApplication", "NSButton", "NSControl", "NSOpenPanel", "NSPanel", "NSResponder", "NSSavePanel", "NSView", "NSWindow", "NSWorkspace"] }
+# NSAlert (the Quit question) and NSWorkspace (View logs), task 009; NSOpenPanel (import file picker), task 033;
+# NSStatusItem: the menu-bar item's autosave name, task 043.02.
+objc2-app-kit = { workspace = true, features = ["std", "NSAlert", "NSApplication", "NSButton", "NSControl", "NSOpenPanel", "NSPanel", "NSResponder", "NSSavePanel", "NSScreen", "NSStatusItem", "NSView", "NSWindow", "NSWorkspace"] }
 # NSNotification / NSOperation / block2: the sleep/wake observer (task 014); NSBundle: the
 # notification adapter's bundle check (task 015); NSTimeZone / NSDate: the History table's local
 # time (task 027); NSAppleEventManager: the reopen handler (task 037, ADR 0016).
-objc2-foundation = { workspace = true, features = ["std", "block2", "NSAppleEventManager", "NSArray", "NSBundle", "NSDate", "NSError", "NSNotification", "NSOperation", "NSString", "NSTimeZone", "NSURL"] }
+objc2-foundation = { workspace = true, features = ["std", "block2", "NSAppleEventManager", "NSArray", "NSBundle", "NSDate", "NSError", "NSFileManager", "NSGeometry", "NSNotification", "NSOperation", "NSString", "NSTimeZone", "NSURL"] }
 # SMAppService.mainApp (Open at login, task 021): unsafe calls allowed in platform/login_item.rs
 # (ADR 0006); the other modules that allow unsafe are platform/power.rs (ADR 0007),
 # platform/ifstats.rs (ADR 0009), platform/wifi.rs (ADR 0010), platform/xpc.rs (ADR 0012) and

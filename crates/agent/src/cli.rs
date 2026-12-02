@@ -12,6 +12,10 @@ use ocui_core::logging::{LOG_LEVEL_NAMES, LogLevel};
 pub const DEFAULT_TIMEOUT_MS: u64 = 5000;
 
 /// `agent` flags. With no flag it runs the menu-bar app.
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "each bool is one independent clap flag"
+)]
 #[derive(Debug, Clone, Parser)]
 #[command(
     name = "agent",
@@ -43,6 +47,25 @@ pub struct Cli {
     /// Test-only: quit through the menu-event path as soon as the menu-bar item exists.
     #[arg(long, hide = true, conflicts_with = "ping_helper")]
     pub self_test_quit: bool,
+
+    /// Test-only (task 043.01): once the menu-bar item exists, print `tray-ready`, open the
+    /// popover through two `Activate { Menu }` messages, then 1 s later print `popover-closed` or
+    /// `popover-open visible-area=<yes|no|unknown>` and quit through the menu-event path.
+    #[arg(long, hide = true, conflicts_with_all = ["ping_helper", "perf_quit_after_secs"])]
+    pub self_test_popover: bool,
+
+    /// Test-only (task 043.02): once the menu-bar item exists, print `tray-ready`; at its one
+    /// place check (500 ms after it is made) print `tray-place on-bar=<yes|no|unknown>` (its rect
+    /// in a menu-bar band, outside every band, no rect), then quit through the menu-event path.
+    #[arg(long, hide = true, conflicts_with_all = ["ping_helper", "perf_quit_after_secs", "self_test_quit", "self_test_popover"])]
+    pub self_test_tray_place: bool,
+
+    /// Test-only, `test-connector` builds only (task 043.01): the menu-bar item's build returns
+    /// an error, so the Agent logs `tray_failed` and exits 1. Absent from `make build` and
+    /// `make bundle` builds.
+    #[cfg(feature = "test-connector")]
+    #[arg(long, hide = true, conflicts_with = "ping_helper")]
+    pub test_tray_fail: bool,
 
     /// `make perf`: quit through the menu-event path (as a click on "Quit" does) this many
     /// seconds, 1..=3600, after start.
@@ -96,6 +119,15 @@ impl Cli {
         } else {
             None
         }
+    }
+
+    /// `--test-tray-fail` (`test-connector` builds; always `false` in other builds).
+    #[must_use]
+    pub const fn test_tray_fail(&self) -> bool {
+        #[cfg(feature = "test-connector")]
+        return self.test_tray_fail;
+        #[cfg(not(feature = "test-connector"))]
+        false
     }
 
     /// The `--perf-quit-after-secs` delay, when given.
@@ -213,6 +245,69 @@ mod tests {
                 "{other}"
             );
         }
+    }
+
+    /// Task 043.02 D6: `--self-test-tray-place` parses (off by default) and conflicts with
+    /// `--ping-helper`, `--perf-quit-after-secs`, `--self-test-quit` and `--self-test-popover`.
+    #[test]
+    fn self_test_tray_place_values() {
+        assert!(!Cli::try_parse_from(["agent"]).unwrap().self_test_tray_place);
+        assert!(
+            Cli::try_parse_from(["agent", "--self-test-tray-place"])
+                .unwrap()
+                .self_test_tray_place
+        );
+        for other in [
+            &["--ping-helper"][..],
+            &["--perf-quit-after-secs", "5"],
+            &["--self-test-quit"],
+            &["--self-test-popover"],
+        ] {
+            let args = [&["agent", "--self-test-tray-place"][..], other].concat();
+            let err = Cli::try_parse_from(&args).unwrap_err();
+            assert_eq!(
+                err.kind(),
+                clap::error::ErrorKind::ArgumentConflict,
+                "{args:?}"
+            );
+            assert_eq!(err.exit_code(), 2);
+        }
+    }
+
+    /// Task 043.01 D6: `--self-test-popover` parses (off by default) and conflicts with
+    /// `--ping-helper` and `--perf-quit-after-secs`.
+    #[test]
+    fn self_test_popover_values() {
+        assert!(!Cli::try_parse_from(["agent"]).unwrap().self_test_popover);
+        assert!(
+            Cli::try_parse_from(["agent", "--self-test-popover"])
+                .unwrap()
+                .self_test_popover
+        );
+        for other in [&["--ping-helper"][..], &["--perf-quit-after-secs", "5"]] {
+            let args = [&["agent", "--self-test-popover"][..], other].concat();
+            let err = Cli::try_parse_from(&args).unwrap_err();
+            assert_eq!(
+                err.kind(),
+                clap::error::ErrorKind::ArgumentConflict,
+                "{args:?}"
+            );
+            assert_eq!(err.exit_code(), 2);
+        }
+    }
+
+    /// Task 043.01 F3: `--test-tray-fail` exists only with the `test-connector` feature (on in
+    /// test builds), off by default, and conflicts with `--ping-helper`.
+    #[test]
+    fn test_tray_fail_only_with_test_connector() {
+        assert!(!Cli::try_parse_from(["agent"]).unwrap().test_tray_fail());
+        let parsed = Cli::try_parse_from(["agent", "--test-tray-fail"]);
+        assert_eq!(parsed.is_ok(), cfg!(feature = "test-connector"));
+        if let Ok(cli) = parsed {
+            assert!(cli.test_tray_fail());
+        }
+        let err = Cli::try_parse_from(["agent", "--test-tray-fail", "--ping-helper"]).unwrap_err();
+        assert_eq!(err.exit_code(), 2);
     }
 
     /// Task 037 AC2: `--settings` picks the hand-over target and the start activation; it
