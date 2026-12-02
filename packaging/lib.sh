@@ -56,7 +56,8 @@
 #                     pair is not a row of <allow-list> (packaging/bundled-imports.txt); returns 1
 #                     when there is any.
 # path_strings / file_path_strings / path_classify / patch_paths / check_paths  every run holding
-#                     a `/` in the sections of the bundled Mach-Os against
+#                     a `/` in the sections of the bundled Mach-Os (all but the listed code
+#                     sections, CODE_SECTIONS, task 034.01) against
 #                     packaging/bundled-paths.txt (task 031 rounds 2-4; each described above its
 #                     definition at the end of this file).
 # Release builds (task 034):
@@ -509,20 +510,32 @@ check_imports() {
 NEUTRAL_PATH=/System/ocui-none
 PATHS_BREW=${PATHS_BREW-}
 
+# The code sections the path scan does not read (closed list, task 034.01): `<segment>,<section>`.
+# The instruction bytes of the bundled bottles lie in these (034.01-log-plan.md R6s, R7, R8:
+# __TEXT,__text, and once __TEXT,__stubs); __TEXT,__stub_helper is the linker's third code section.
+CODE_SECTIONS="__TEXT,__text __TEXT,__stubs __TEXT,__stub_helper"
+
 # macho_sections <thin Mach-O>: `<file offset> <size>` per section that holds file bytes (every
-# section of every segment but the zerofill types 1, 12, 18 and those of size or offset 0).
+# section of every segment but the zerofill types 1, 12, 18, those of size or offset 0, and a
+# CODE_SECTIONS section whose flags have S_ATTR_PURE_INSTRUCTIONS (0x80000000) or
+# S_ATTR_SOME_INSTRUCTIONS (0x400), task 034.01: a section matching only one of the two is read).
 macho_sections() {
-	local o z fl t
+	local o z fl t name
 	otool -l "$1" 2>/dev/null | awk '
-		$1 == "Section" && NF == 1 { s = 1; next }
+		$1 == "Section" && NF == 1 { s = 1; sect = ""; seg = ""; next }
 		/^Load command/ { s = 0 }
+		s && $1 == "sectname" { sect = $2 }
+		s && $1 == "segname" { seg = $2 }
 		s && $1 == "size" { z = $2 }
 		s && $1 == "offset" { o = $2 }
-		s && $1 == "flags" { print o, z, $2; s = 0 }' |
-		while read -r o z fl; do
+		s && $1 == "flags" { print o, z, $2, seg "," sect; s = 0 }' |
+		while read -r o z fl name; do
 			t=$((fl & 0xff))
 			case $t in 1 | 12 | 18) continue ;; esac
 			if ((z <= 0 || o <= 0)); then continue; fi
+			if (((fl & 0x80000400) != 0)); then
+				case " $CODE_SECTIONS " in *" $name "*) continue ;; esac
+			fi
 			echo "$o $((z))"
 		done
 }
@@ -530,7 +543,7 @@ macho_sections() {
 # path_strings <thin Mach-O>: `<file offset><TAB><run>` per path string: each section of
 # macho_sections is split at every byte outside printable ASCII (0x20-0x7e), so each run is
 # printable; every run that contains a `/` (anywhere: a `/` starts an absolute path wherever it is)
-# is a path string. Code sections are read like the others.
+# is a path string. The listed code sections are not read (macho_sections, CODE_SECTIONS).
 path_strings() {
 	local f=$1 o z
 	while read -r o z; do
