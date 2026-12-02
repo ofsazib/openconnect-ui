@@ -32,8 +32,10 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-/// The time nextest gives one test (`.config/nextest.toml`: `slow-timeout` period 30 s ×
-/// `terminate-after` 4; `per_test_matches_nextest_config` parses the file).
+/// The time nextest gives one test without its own override (`.config/nextest.toml`:
+/// `slow-timeout` period 30 s × `terminate-after` 4; `per_test_matches_nextest_config` parses
+/// the file). The five tests in the file's `slow-timeout` overrides get 60 s × 5 (task 044);
+/// none of them uses these bounds.
 pub const PER_TEST: Duration = Duration::from_secs(120);
 
 /// One kill-switch operation's budget under the Helper's `Test` config.
@@ -243,5 +245,137 @@ mod tests {
         let secs: u64 = period.strip_suffix('s').unwrap().parse().unwrap();
         let times = u64::try_from(slow["terminate-after"].as_integer().unwrap()).unwrap();
         assert_eq!(Duration::from_secs(secs * times), PER_TEST);
+    }
+
+    /// The only filters a `slow-timeout` override in `.config/nextest.toml` may have (task 044):
+    /// the five script-driven tests that run past [`PER_TEST`] under `make check`.
+    const SLOW_OVERRIDE_FILTERS: [&str; 5] = [
+        "binary_id(agent::release_check) & test(=check_release_item_15)",
+        "binary_id(agent::release_check) & test(=check_release_refuses_a_release_helper_without_a_matching_team_id)",
+        "binary_id(helper::install_script) & test(=socket_dir_shapes_on_install_and_uninstall)",
+        "binary_id(helper::openconnect_bundle) & test(=bundle_openconnect_dylib_cap)",
+        "binary_id(agent::perf_check) & test(=perf_needs_a_gui_session)",
+    ];
+
+    /// The filters of the default profile's overrides that set a `slow-timeout`. Each such
+    /// override must have a filter in [`SLOW_OVERRIDE_FILTERS`] and a `slow-timeout` table of
+    /// exactly `period = "<n>s"` (n >= 1) and an integer `terminate-after` >= 1, so a hung test
+    /// is still killed. Any other shape (the string shorthand, which never kills; a missing or
+    /// zero `terminate-after`; another key; an unlisted or missing filter) is an `Err`.
+    /// Overrides without a `slow-timeout` (e.g. `binary(tray_quit)`) are skipped.
+    fn slow_overrides(doc: &toml::Table) -> Result<Vec<String>, String> {
+        let Some(list) = doc
+            .get("profile")
+            .and_then(|p| p.get("default"))
+            .and_then(|d| d.get("overrides"))
+        else {
+            return Ok(Vec::new());
+        };
+        let list = list.as_array().ok_or("overrides is not an array")?;
+        let mut filters = Vec::new();
+        for o in list {
+            let o = o.as_table().ok_or("an override is not a table")?;
+            let Some(slow) = o.get("slow-timeout") else {
+                continue;
+            };
+            let filter = o
+                .get("filter")
+                .and_then(toml::Value::as_str)
+                .ok_or("a slow-timeout override has no filter")?;
+            if !SLOW_OVERRIDE_FILTERS.contains(&filter) {
+                return Err(format!("unlisted slow-timeout override: {filter}"));
+            }
+            let slow = slow
+                .as_table()
+                .ok_or_else(|| format!("{filter}: slow-timeout is not a table"))?;
+            if slow.len() != 2 {
+                return Err(format!(
+                    "{filter}: slow-timeout keys are not period and terminate-after"
+                ));
+            }
+            let secs = slow
+                .get("period")
+                .and_then(toml::Value::as_str)
+                .and_then(|p| p.strip_suffix('s'))
+                .and_then(|n| n.parse::<u64>().ok())
+                .filter(|&n| n >= 1)
+                .ok_or_else(|| format!("{filter}: period is not <n>s"))?;
+            let times = slow
+                .get("terminate-after")
+                .and_then(toml::Value::as_integer)
+                .filter(|&n| n >= 1)
+                .ok_or_else(|| format!("{filter}: terminate-after is not an integer >= 1"))?;
+            let _ = (secs, times);
+            filters.push(filter.to_owned());
+        }
+        Ok(filters)
+    }
+
+    /// The workspace's slow-timeout overrides are exactly the five listed tests, each once, each
+    /// bounded at 60 s × 5.
+    #[test]
+    fn slow_overrides_are_the_five_bounded_ones() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.config/nextest.toml");
+        let doc: toml::Table = fs::read_to_string(&path).unwrap().parse().unwrap();
+        let mut got = slow_overrides(&doc).unwrap();
+        got.sort();
+        let mut want: Vec<String> = SLOW_OVERRIDE_FILTERS
+            .iter()
+            .map(|&f| f.to_owned())
+            .collect();
+        want.sort();
+        assert_eq!(got, want);
+        for o in doc["profile"]["default"]["overrides"].as_array().unwrap() {
+            if let Some(slow) = o.get("slow-timeout") {
+                assert_eq!(slow["period"].as_str(), Some("60s"));
+                assert_eq!(slow["terminate-after"].as_integer(), Some(5));
+            }
+        }
+        // The task 043.01 override is kept and has no slow-timeout.
+        let tray = doc["profile"]["default"]["overrides"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|o| o.get("filter").and_then(toml::Value::as_str) == Some("binary(tray_quit)"))
+            .unwrap();
+        assert!(tray.get("slow-timeout").is_none());
+    }
+
+    /// Every shape that would leave a hung test unkilled, or widen the overrides, is refused;
+    /// the bounded listed shape passes. Each doc is a construct defined here.
+    #[test]
+    fn slow_overrides_refuse_an_unbounded_or_unlisted_shape() {
+        let listed = SLOW_OVERRIDE_FILTERS[4];
+        let doc = |body: &str| -> toml::Table {
+            format!("[[profile.default.overrides]]\n{body}\n")
+                .parse()
+                .unwrap()
+        };
+        let ok = doc(&format!(
+            "filter = \"{listed}\"\nslow-timeout = {{ period = \"1s\", terminate-after = 1 }}"
+        ));
+        assert_eq!(slow_overrides(&ok), Ok(vec![listed.to_owned()]));
+        let none: toml::Table = "[profile.default]\nfail-fast = false\n".parse().unwrap();
+        assert_eq!(slow_overrides(&none), Ok(Vec::new()));
+        let no_slow = doc("filter = \"binary(x)\"\nthreads-required = 2");
+        assert_eq!(slow_overrides(&no_slow), Ok(Vec::new()));
+        let bad = [
+            ("string shorthand", format!("filter = \"{listed}\"\nslow-timeout = \"60s\"")),
+            ("no terminate-after", format!("filter = \"{listed}\"\nslow-timeout = {{ period = \"60s\" }}")),
+            ("terminate-after 0", format!("filter = \"{listed}\"\nslow-timeout = {{ period = \"60s\", terminate-after = 0 }}")),
+            ("terminate-after string", format!("filter = \"{listed}\"\nslow-timeout = {{ period = \"60s\", terminate-after = \"5\" }}")),
+            ("period 1m", format!("filter = \"{listed}\"\nslow-timeout = {{ period = \"1m\", terminate-after = 5 }}")),
+            ("period 0s", format!("filter = \"{listed}\"\nslow-timeout = {{ period = \"0s\", terminate-after = 5 }}")),
+            ("no period", format!("filter = \"{listed}\"\nslow-timeout = {{ terminate-after = 5 }}")),
+            ("extra key", format!("filter = \"{listed}\"\nslow-timeout = {{ period = \"60s\", terminate-after = 5, grace-period = \"1s\" }}")),
+            ("unlisted filter", "filter = \"test(=other)\"\nslow-timeout = { period = \"60s\", terminate-after = 5 }".to_owned()),
+            ("widened filter", "filter = \"binary_id(agent::release_check)\"\nslow-timeout = { period = \"60s\", terminate-after = 5 }".to_owned()),
+            ("no filter", "slow-timeout = { period = \"60s\", terminate-after = 5 }".to_owned()),
+        ];
+        for (what, body) in bad {
+            assert!(slow_overrides(&doc(&body)).is_err(), "{what} passed");
+        }
+        let not_array: toml::Table = "[profile.default]\noverrides = 1\n".parse().unwrap();
+        assert!(slow_overrides(&not_array).is_err());
     }
 }

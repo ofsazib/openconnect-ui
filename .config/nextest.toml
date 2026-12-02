@@ -13,3 +13,40 @@ path = "junit.xml"
 [[profile.default.overrides]]
 filter = "binary(tray_quit)"
 threads-required = "num-test-threads"
+
+# Task 044: five script-driven tests that pass alone in 14–63 s but run past the 120 s default
+# under `make check` (llvm-cov instrumented, every test thread busy). Each gets 60 s × 5 = 300 s,
+# a finite budget (a hung test is still killed); no other test's budget changes.
+# `ocui_test_support::budget`'s `slow_overrides` test checks these five are the only overrides
+# with a `slow-timeout`, each with a finite `terminate-after`.
+
+# check_release_item_15: one fixture .app edit (codesign, install_name_tool, cc) and one full
+# check-release.sh run per row; 46 s alone.
+[[profile.default.overrides]]
+filter = "binary_id(agent::release_check) & test(=check_release_item_15)"
+slow-timeout = { period = "60s", terminate-after = 5 }
+
+# check_release_refuses_a_release_helper_without_a_matching_team_id: one sign.sh run, then one
+# check-release.sh run per row; 30 s alone.
+[[profile.default.overrides]]
+filter = "binary_id(agent::release_check) & test(=check_release_refuses_a_release_helper_without_a_matching_team_id)"
+slow-timeout = { period = "60s", terminate-after = 5 }
+
+# socket_dir_shapes_on_install_and_uninstall: 36 install/uninstall script runs on 4 worker
+# threads of its own, so it reserves 4 test threads; 43 s alone.
+[[profile.default.overrides]]
+filter = "binary_id(helper::install_script) & test(=socket_dir_shapes_on_install_and_uninstall)"
+slow-timeout = { period = "60s", terminate-after = 5 }
+threads-required = 4
+
+# bundle_openconnect_dylib_cap: 499 install_name_tool runs, a cc link of 253 dylibs and two
+# bundle-openconnect.sh runs over 253 dylibs (T67 needs that count); 63 s alone.
+[[profile.default.overrides]]
+filter = "binary_id(helper::openconnect_bundle) & test(=bundle_openconnect_dylib_cap)"
+slow-timeout = { period = "60s", terminate-after = 5 }
+
+# perf_needs_a_gui_session: 14 app-perf.sh runs, each with new fake scripts (macOS scans each
+# new executable on its first run); 14 s alone.
+[[profile.default.overrides]]
+filter = "binary_id(agent::perf_check) & test(=perf_needs_a_gui_session)"
+slow-timeout = { period = "60s", terminate-after = 5 }
