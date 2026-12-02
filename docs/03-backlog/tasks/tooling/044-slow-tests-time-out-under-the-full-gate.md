@@ -27,13 +27,13 @@ Under `make check`, five tests that pass alone hit nextest's 120 s kill (`slow-t
 
 Tests (full gate on dev 9a14252, 2198 tests, 10 m 40 s; each passes alone in 18â€“63 s):
 
-| test | alone |
-| --- | --- |
-| `agent::release_check check_release_item_15` | 48 s |
-| `agent::release_check check_release_refuses_a_release_helper_without_a_matching_team_id` | 31 s |
-| `helper::install_script socket_dir_shapes_on_install_and_uninstall` | 42 s |
-| `helper::openconnect_bundle bundle_openconnect_dylib_cap` | 63 s |
-| `agent::perf_check perf_needs_a_gui_session` | 18 s |
+| test                                                                                     | alone |
+| ---------------------------------------------------------------------------------------- | ----- |
+| `agent::release_check check_release_item_15`                                             | 48 s  |
+| `agent::release_check check_release_refuses_a_release_helper_without_a_matching_team_id` | 31 s  |
+| `helper::install_script socket_dir_shapes_on_install_and_uninstall`                      | 42 s  |
+| `helper::openconnect_bundle bundle_openconnect_dylib_cap`                                | 63 s  |
+| `agent::perf_check perf_needs_a_gui_session`                                             | 18 s  |
 
 - Measure why each is slow (subprocess builds, `make`/`codesign`/`lipo` runs, sleeps) and cut the cost where it's cheap (shared fixtures built once, smaller inputs).
 - Give the ones that stay heavy their own nextest override: a longer `terminate-after` for exactly these tests and/or `threads-required` so they don't run beside the whole suite. No global timeout change.
@@ -60,7 +60,7 @@ Tests (full gate on dev 9a14252, 2198 tests, 10 m 40 s; each passes alone in 18â
 ## 8. Edge Cases
 
 - Gate run while task worktrees also run tests (shared CPU): the override must hold then too.
-- Known limits: a much slower machine may still need a larger budget.
+- Known limits: a much slower machine may still need a larger budget. The `slow_overrides` guard parses the period and `terminate-after` values and then drops them (`let _ = (secs, times);`); accepted at review r1 N1, as the check still fails closed on any bad shape.
 
 ## 8b. Hostile shapes
 
