@@ -7,17 +7,20 @@
 //! Requests (closed table, [`HelperSetup::request`]; every other pair, and any request while an
 //! op runs, returns `None`):
 //!
-//! | health | Install | Update | Remove |
-//! | --- | --- | --- | --- |
-//! | `Missing` | yes | — | — |
-//! | `NotResponding` | yes | — | yes |
-//! | `Outdated` | — | yes | yes |
-//! | `Ok` | — | — | yes |
-//! | `Checking` | — | — | — |
+//! | health | Install | Update | Remove | Uninstall |
+//! | --- | --- | --- | --- | --- |
+//! | `Missing` | yes | — | — | yes |
+//! | `NotResponding` | yes | — | yes | yes |
+//! | `Outdated` | — | yes | yes | yes |
+//! | `Ok` | — | — | yes | yes |
+//! | `Checking` | — | — | — | yes |
 //!
-//! An op's end ([`HelperSetup::on_done`], only for the op that runs): `Done` → `[Check, Nudge]`;
-//! `Cancelled` → nothing changes; `Failed(code)` → the failure note, `[Check]`; `Refused(_)` →
-//! the failure note with code `-1`.
+//! `Uninstall` (task 029.01: Settings → General → `Uninstall OpenConnect UI…`) runs the same
+//! `uninstall.sh` as `Remove`, then the app removes itself and quits.
+//!
+//! An op's end ([`HelperSetup::on_done`], only for the op that runs): `Done` → `[Check, Nudge]`
+//! (`Uninstall`: `[FinishUninstall]`); `Cancelled` → nothing changes; `Failed(code)` → the
+//! failure note, `[Check]`; `Refused(_)` → the failure note with code `-1`.
 
 pub mod applescript;
 pub mod osascript;
@@ -46,16 +49,18 @@ pub enum HelperOp {
     Update,
     /// Remove the Helper.
     Remove,
+    /// Remove the Helper, then the app (task 029.01).
+    Uninstall,
 }
 
 impl HelperOp {
     /// The bundled script the op runs: `Install` and `Update` → [`ScriptKind::Install`],
-    /// `Remove` → [`ScriptKind::Uninstall`].
+    /// `Remove` and `Uninstall` → [`ScriptKind::Uninstall`].
     #[must_use]
     pub const fn script(self) -> ScriptKind {
         match self {
             Self::Install | Self::Update => ScriptKind::Install,
-            Self::Remove => ScriptKind::Uninstall,
+            Self::Remove | Self::Uninstall => ScriptKind::Uninstall,
         }
     }
 
@@ -66,6 +71,7 @@ impl HelperOp {
             Self::Install => "Installing…",
             Self::Update => "Updating…",
             Self::Remove => "Removing…",
+            Self::Uninstall => "Uninstalling…",
         }
     }
 
@@ -76,6 +82,7 @@ impl HelperOp {
             Self::Install => "install",
             Self::Update => "update",
             Self::Remove => "remove",
+            Self::Uninstall => "uninstall",
         }
     }
 }
@@ -270,6 +277,9 @@ pub enum SetupEffect {
     Check,
     /// End the subscription's backoff wait early.
     Nudge,
+    /// The uninstall script succeeded: remove the app's data when asked, move it to the Trash
+    /// and quit (task 029.01).
+    FinishUninstall,
 }
 
 /// The Settings window's Helper row.
@@ -285,6 +295,8 @@ pub struct HelperRowView {
     pub enabled: bool,
     /// The failure note.
     pub note: Option<String>,
+    /// `Uninstall OpenConnect UI…` is enabled (no op runs; task 029.01).
+    pub uninstall_enabled: bool,
 }
 
 /// The install model: the health, the op that runs and the last failure.
@@ -370,6 +382,7 @@ impl HelperSetup {
                         | HelperHealth::Ok(_),
                     HelperOp::Remove
                 )
+                | (_, HelperOp::Uninstall)
         )
     }
 
@@ -391,6 +404,10 @@ impl HelperSetup {
         }
         self.running = None;
         match outcome {
+            InstallOutcome::Done if op == HelperOp::Uninstall => {
+                self.failure = None;
+                vec![SetupEffect::FinishUninstall]
+            }
             InstallOutcome::Done => {
                 self.failure = None;
                 vec![SetupEffect::Check, SetupEffect::Nudge]
@@ -407,13 +424,14 @@ impl HelperSetup {
         }
     }
 
-    /// The failure note: `Helper install failed (exit <n>)` (Install, Update) or
-    /// `Helper removal failed (exit <n>)` (Remove).
+    /// The failure note: `Helper install failed (exit <n>)` (Install, Update),
+    /// `Helper removal failed (exit <n>)` (Remove) or `Uninstall failed (exit <n>)` (Uninstall).
     #[must_use]
     pub fn failure_text(&self) -> Option<String> {
         self.failure.map(|(op, FailCode(n))| match op {
             HelperOp::Install | HelperOp::Update => format!("Helper install failed (exit {n})"),
             HelperOp::Remove => format!("Helper removal failed (exit {n})"),
+            HelperOp::Uninstall => format!("Uninstall failed (exit {n})"),
         })
     }
 
@@ -428,7 +446,7 @@ impl HelperSetup {
         match self.tray_op() {
             Some(HelperOp::Install) => Some(("Install Helper…", true)),
             Some(HelperOp::Update) => Some(("Update Helper…", true)),
-            Some(HelperOp::Remove) | None => None,
+            Some(HelperOp::Remove | HelperOp::Uninstall) | None => None,
         }
     }
 
@@ -456,6 +474,7 @@ impl HelperSetup {
             remove,
             enabled: self.running.is_none(),
             note: self.failure_text(),
+            uninstall_enabled: self.running.is_none(),
         }
     }
 }

@@ -468,6 +468,9 @@ pub enum Effect {
     CheckHelper,
     /// End the Helper subscription's backoff wait early (task 029).
     NudgeLink,
+    /// The uninstall script succeeded (task 029.01): quit, then remove the app's data when
+    /// asked, unregister the login item and move the app to the Trash.
+    FinishUninstall,
 }
 
 /// The answer to the Quit question (closed list).
@@ -1117,6 +1120,28 @@ impl UiModel {
         self.helper.request(op).into_iter().map(effect_of).collect()
     }
 
+    /// The uninstall confirmation's `Uninstall` (task 029.01, D3): nothing while a Quit waits
+    /// or the install model refuses `Uninstall` (an op runs); else `CancelReconnect` of a
+    /// Profile the Reconnect policy waits for or attempts, the menu's `Disconnect` of the active
+    /// Tunnel when one is connecting, waiting for a code or connected, then `HelperOp(Uninstall)`.
+    pub fn on_uninstall_confirm(&mut self) -> Vec<Effect> {
+        if self.quitting.is_some() || !self.helper.allows(HelperOp::Uninstall) {
+            return Vec::new();
+        }
+        let mut effects = Vec::new();
+        if let Some((p, _)) = self.reconnecting() {
+            effects.push(Effect::CancelReconnect(p));
+        }
+        if let Some(a) = self.active().filter(|_| self.tunnel_up()) {
+            let click = self.start_click(Pending::Disconnect(a));
+            self.attempt = None;
+            self.note = None;
+            effects.push(Effect::Disconnect(a, click));
+        }
+        effects.extend(self.on_helper_request(HelperOp::Uninstall));
+        effects
+    }
+
     /// A Helper op ended (task 029).
     pub fn on_helper_done(&mut self, op: HelperOp, outcome: InstallOutcome) -> Vec<Effect> {
         self.helper
@@ -1740,6 +1765,7 @@ const fn effect_of(e: SetupEffect) -> Effect {
         SetupEffect::Run(op) => Effect::HelperOp(op),
         SetupEffect::Check => Effect::CheckHelper,
         SetupEffect::Nudge => Effect::NudgeLink,
+        SetupEffect::FinishUninstall => Effect::FinishUninstall,
     }
 }
 

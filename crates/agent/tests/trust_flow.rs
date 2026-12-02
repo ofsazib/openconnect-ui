@@ -954,6 +954,7 @@ fn trust_accept_while_helper_missing_sends_no_connect() {
         Some(agent::ui::controller::HelperSetupDeps {
             installer,
             app_version: env!("CARGO_PKG_VERSION").parse().unwrap(),
+            translocated: false,
         }),
     );
     let work = ids[0];

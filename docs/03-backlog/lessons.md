@@ -15,3 +15,4 @@ keeping both sides' lines (`.gitattributes`), so parallel tasks don't conflict o
 | macOS 26 files a menu-bar item under the launching process; test menu-bar UI with a Finder launch, never from an agent or IDE shell.                         | menubar-launch-attribution | 043.02.01 |
 | A script that may run as root sets `PATH` to the system directories first and resolves no program (`dirname` included) through the inherited environment before that. | root-script-path-lookup | 034 |
 | A guard over config or expressions parses them against a closed grammar whose default refuses; never match secret or token names with a regex over text. | regex-guard-over-text | 034 |
+| When a write that makes a destructive guard more conservative (a timer reset) fails, keep that state in memory and refuse the destructive step until a write succeeds. | failed-reset-persistence | 029.01 |

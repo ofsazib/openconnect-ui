@@ -27,6 +27,11 @@
 //! `Server identity changed`), its close button sends `TrustMsg::CloseRequested`. Window and
 //! AccessKit events are routed to the window whose id they carry.
 //!
+//! The uninstall confirmation (task 029.01) is another egui window (one instance), opened,
+//! focused and dropped by the controller's uninstall wish; its close button sends
+//! `ConfirmMsg::Cancel`. When the uninstall script succeeded, [`run`] returns the plan in
+//! [`RunEnd`] (taken from the controller before its `shutdown`), and `main` runs its steps.
+//!
 //! The global hotkey (task 024): `run` installs the hotkey handler next to the menu event
 //! handler; its closure ([`hotkey_forwarder`]) only sends `UiMsg::HotkeyPressed` through the
 //! proxy. While the controller's Settings recorder records, the Settings window's
@@ -60,7 +65,7 @@ use winit::window::WindowId;
 use super::controller::{Control, Controller, ControllerDeps, WindowWish, wall_now};
 use super::icon::icon_rgba;
 use super::popover_view::{self, PopoverAction};
-use super::{otp_view, prompt_view, settings_view, trust_view};
+use super::{otp_view, prompt_view, settings_view, trust_view, uninstall_view};
 use crate::platform::egui_window::EguiWindow;
 use crate::runtime::helper_client::FIRST_EVENT_DEADLINE;
 use crate::runtime::{UiMsg, UiSink};
@@ -69,6 +74,7 @@ use ocui_core::otp_prompt::OtpMsg;
 use ocui_core::password_prompt::PromptMsg;
 use ocui_core::settings_model::{HotkeyMsg, SettingsMsg};
 use ocui_core::trust_model::TrustMsg;
+use ocui_core::uninstall::{ConfirmMsg, UninstallPlan};
 
 /// Events forwarded into the event loop (closed list).
 #[derive(Debug)]
@@ -417,6 +423,10 @@ struct TrayApp {
     prompt_window: Option<(EguiWindow, String)>,
     trust_window: Option<EguiWindow>,
     otp_window: Option<(EguiWindow, String)>,
+    /// The uninstall confirmation (task 029.01).
+    uninstall_window: Option<EguiWindow>,
+    /// The confirmed uninstall's plan, taken from the controller before its `shutdown`.
+    finish_plan: Option<UninstallPlan>,
     otp_countdown: String,
     key_mods: ModifiersState,
     reopen: Option<crate::platform::ReopenGuard>,
@@ -524,6 +534,21 @@ pub fn trust_window_attributes(
     at_position(attrs, at)
 }
 
+/// The uninstall confirmation's attributes (task 029.01): its title, about 460×300, not
+/// resizable, always on top, at `at` when given.
+#[must_use]
+pub fn uninstall_window_attributes(
+    at: Option<LogicalPosition<f64>>,
+) -> winit::window::WindowAttributes {
+    let [w, h] = uninstall_view::SIZE;
+    let attrs = winit::window::WindowAttributes::default()
+        .with_title(ocui_core::uninstall::text::TITLE)
+        .with_inner_size(winit::dpi::LogicalSize::new(f64::from(w), f64::from(h)))
+        .with_resizable(false)
+        .with_window_level(winit::window::WindowLevel::AlwaysOnTop);
+    at_position(attrs, at)
+}
+
 /// The code dialog's attributes: `title`, 380×200, not resizable, always on top (task 018), at
 /// `at` when given (task 043.02).
 #[must_use]
@@ -566,11 +591,14 @@ impl TrayApp {
         self.prompt_window = None;
         self.trust_window = None;
         self.otp_window = None;
+        self.uninstall_window = None;
         self.popover_window = None;
         self.tray = None;
         self.shown = None;
         self.reopen = None;
-        if let Some(controller) = self.controller.take() {
+        if let Some(mut controller) = self.controller.take() {
+            // Task 029.01 (D6): the plan is taken before `shutdown`, its steps run after it.
+            self.finish_plan = self.finish_plan.or(controller.take_finish_plan());
             let _ = controller.shutdown();
         }
         event_loop.exit();
@@ -637,6 +665,89 @@ impl TrayApp {
         self.apply_prompt_wish(event_loop, redraw);
         self.apply_trust_wish(event_loop, redraw);
         self.apply_otp_wish(event_loop, redraw);
+        self.apply_uninstall_wish(event_loop, redraw);
+    }
+
+    /// Opens, focuses or drops the uninstall confirmation as the controller asked (task
+    /// 029.01); a window that fails to open drops the confirmation (nothing runs).
+    fn apply_uninstall_wish(&mut self, event_loop: &ActiveEventLoop, redraw: bool) {
+        let Some(controller) = self.controller.as_mut() else {
+            return;
+        };
+        match controller.take_uninstall_wish() {
+            WindowWish::None => {}
+            WindowWish::Close => self.uninstall_window = None,
+            WindowWish::Show => match &self.uninstall_window {
+                Some(w) => w.focus(),
+                None => match EguiWindow::open(
+                    event_loop,
+                    uninstall_window_attributes(centred(
+                        event_loop,
+                        window_icon(self.tray.as_ref(), self.last_icon_rect),
+                        uninstall_view::SIZE,
+                    )),
+                    self.proxy.clone(),
+                ) {
+                    Ok(w) => {
+                        theme::install(w.egui_ctx());
+                        self.uninstall_window = Some(w);
+                    }
+                    Err(e) => {
+                        tracing::error!(event = "uninstall_window_failed", reason = %e);
+                        controller.uninstall_window_failed();
+                    }
+                },
+            },
+        }
+        if redraw && let Some(w) = &self.uninstall_window {
+            w.request_redraw();
+        }
+    }
+
+    /// An event of the confirmation window (task 029.01): its close button is `Cancel`.
+    fn uninstall_window_event(&mut self, event_loop: &ActiveEventLoop, event: WindowEvent) {
+        match event {
+            WindowEvent::CloseRequested => {
+                self.dispatch(event_loop, UiMsg::Uninstall(ConfirmMsg::Cancel));
+            }
+            WindowEvent::RedrawRequested => self.draw_uninstall(event_loop),
+            other => {
+                if let Some(w) = &mut self.uninstall_window {
+                    w.on_event(&other);
+                }
+            }
+        }
+    }
+
+    /// The app's end after the loop: the controller still here is shut down (its uninstall
+    /// plan taken first, task 029.01).
+    fn end(mut self) -> RunEnd {
+        if let Some(mut controller) = self.controller.take() {
+            self.finish_plan = self.finish_plan.or(controller.take_finish_plan());
+            let _ = controller.shutdown();
+        }
+        RunEnd {
+            code: self.exit_code,
+            uninstall: self.finish_plan,
+        }
+    }
+
+    /// Draws one confirmation frame and sends its messages to the controller (task 029.01).
+    fn draw_uninstall(&mut self, event_loop: &ActiveEventLoop) {
+        let (Some(window), Some(controller)) = (&mut self.uninstall_window, &mut self.controller)
+        else {
+            return;
+        };
+        let Some(view) = controller.uninstall_view() else {
+            self.uninstall_window = None;
+            return;
+        };
+        let _ = theme::apply(window.egui_ctx(), controller.appearance());
+        let mut msgs = Vec::new();
+        window.frame(|ui| msgs = uninstall_view::draw(ui, &view));
+        for msg in msgs {
+            self.dispatch(event_loop, UiMsg::Uninstall(msg));
+        }
     }
 
     /// Opens, focuses or drops the password prompt's window as the controller asked; keeps its
@@ -841,8 +952,10 @@ impl TrayApp {
             return;
         };
         let helper_row = controller.helper_row();
+        let uninstall = helper_row.as_ref().map(|r| r.uninstall_enabled);
         let mut msgs = Vec::new();
         let mut helper_op = None;
+        let mut uninstall_clicked = false;
         // Task 042: the last appearance received, before the frame starts (egui copies the
         // style into the frame's root `Ui`).
         let _ = theme::apply(window.egui_ctx(), controller.appearance());
@@ -851,11 +964,14 @@ impl TrayApp {
                 helper_op = settings_view::helper_row(ui, row);
             }
             if let Some(form) = controller.settings_form() {
-                msgs = settings_view::draw(ui, &view, form);
+                (msgs, uninstall_clicked) = settings_view::draw_window(ui, &view, form, uninstall);
             }
         });
         if let Some(op) = helper_op {
             self.dispatch(event_loop, UiMsg::HelperRequest(op));
+        }
+        if uninstall_clicked {
+            self.dispatch(event_loop, UiMsg::UninstallOpen);
         }
         for msg in msgs {
             self.dispatch(event_loop, UiMsg::Settings(msg));
@@ -1197,6 +1313,10 @@ impl ApplicationHandler<UserEvent> for TrayApp {
             }
             return;
         }
+        if self.uninstall_window.as_ref().is_some_and(|w| w.id() == id) {
+            self.uninstall_window_event(event_loop, event);
+            return;
+        }
         if let Some(window) = self.trust_window.as_mut().filter(|w| w.id() == id) {
             match event {
                 WindowEvent::CloseRequested => {
@@ -1279,6 +1399,12 @@ impl ApplicationHandler<UserEvent> for TrayApp {
                 {
                     w.on_accesskit(&e.window_event);
                 } else if let Some(w) = self.trust_window.as_mut().filter(|w| w.id() == e.window_id)
+                {
+                    w.on_accesskit(&e.window_event);
+                } else if let Some(w) = self
+                    .uninstall_window
+                    .as_mut()
+                    .filter(|w| w.id() == e.window_id)
                 {
                     w.on_accesskit(&e.window_event);
                 } else if let Some((w, _)) = self
@@ -1374,7 +1500,7 @@ pub fn agent_version() -> Result<ocui_core::ipc::Version> {
 ///
 /// # Errors
 /// When it is not on the main thread, or the event loop, runtime or keeper can't start.
-pub fn run(opts: TrayOptions) -> Result<u8> {
+pub fn run(opts: TrayOptions) -> Result<RunEnd> {
     let event_loop = crate::platform::event_loop().context("cannot create the event loop")?;
     let desktop = crate::platform::main_desktop().context("not on the main thread")?;
     let proxy = event_loop.create_proxy();
@@ -1434,6 +1560,7 @@ pub fn run(opts: TrayOptions) -> Result<u8> {
         helper_setup: Some(crate::ui::controller::HelperSetupDeps {
             installer: Arc::new(crate::MacHelperInstaller::production()),
             app_version: agent_version()?,
+            translocated: crate::platform::uninstall::running_app_translocated(),
         }),
     })?;
     // Task 036: the `ocui` control socket in the same data directory.
@@ -1456,6 +1583,8 @@ pub fn run(opts: TrayOptions) -> Result<u8> {
         prompt_window: None,
         trust_window: None,
         otp_window: None,
+        uninstall_window: None,
+        finish_plan: None,
         otp_countdown: String::new(),
         key_mods: ModifiersState::empty(),
         reopen: None,
@@ -1469,10 +1598,16 @@ pub fn run(opts: TrayOptions) -> Result<u8> {
     event_loop
         .run_app(&mut app)
         .context("the event loop failed")?;
-    if let Some(controller) = app.controller.take() {
-        let _ = controller.shutdown();
-    }
-    Ok(app.exit_code)
+    Ok(app.end())
+}
+
+/// How the menu-bar app ended (task 029.01).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RunEnd {
+    /// The exit status.
+    pub code: u8,
+    /// A confirmed uninstall whose script succeeded: `main` runs its post-quit steps.
+    pub uninstall: Option<UninstallPlan>,
 }
 
 #[cfg(test)]

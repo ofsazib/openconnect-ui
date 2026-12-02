@@ -335,3 +335,94 @@ fn helper_menu_ids_round_trip() {
     assert_eq!(MenuId::HelperNote.to_string(), "helper_note");
     assert_eq!(MenuId::parse("Helper_action"), None);
 }
+
+/// Task 029.01 D3: `Uninstall` disconnects a connecting, code-waiting or connected Tunnel first,
+/// then requests the op; an idle Tunnel gets only the op.
+#[test]
+fn uninstall_confirm_disconnects_first() {
+    let states = [
+        TunnelState::Connecting { profile_id: id(P1) },
+        TunnelState::AwaitingOtp { profile_id: id(P1) },
+    ];
+    for state in states {
+        let (mut m, t0) = model();
+        m.on_state(state.clone(), t0, WALL);
+        m.on_helper_check(H::Ok(APP));
+        let fx = m.on_uninstall_confirm();
+        assert!(
+            matches!(
+                fx.as_slice(),
+                [Effect::Disconnect(p, _), Effect::HelperOp(HelperOp::Uninstall)] if *p == id(P1)
+            ),
+            "{state:?}: {fx:?}"
+        );
+    }
+    let (mut m, _) = idle_with(H::Ok(APP));
+    assert_eq!(
+        m.on_uninstall_confirm(),
+        [Effect::HelperOp(HelperOp::Uninstall)]
+    );
+}
+
+/// Task 029.01 D3: a Profile the Reconnect policy waits for is cancelled first.
+#[test]
+fn uninstall_confirm_cancels_a_reconnect() {
+    let (mut m, t0) = idle_with(H::Missing);
+    m.on_reconnect(Some(crate::reconnect::ReconnectView::Waiting {
+        profile_id: id(P1),
+        attempt: 1,
+        until: t0 + Duration::from_secs(5),
+    }));
+    assert_eq!(
+        m.on_uninstall_confirm(),
+        [
+            Effect::CancelReconnect(id(P1)),
+            Effect::HelperOp(HelperOp::Uninstall)
+        ]
+    );
+}
+
+/// Task 029.01 §13.8 (UM): while Uninstall runs, the row's button is disabled, the tray item
+/// reads `Uninstalling…` (disabled) and a second request or confirm does nothing.
+#[test]
+fn uninstall_running_disables_the_button_and_a_second_click() {
+    let (mut m, t0) = idle_with(H::Ok(APP));
+    assert_eq!(
+        m.on_uninstall_confirm(),
+        [Effect::HelperOp(HelperOp::Uninstall)]
+    );
+    assert!(!m.helper_row().uninstall_enabled);
+    assert_eq!(m.helper().running(), Some(HelperOp::Uninstall));
+    let v = m.view(t0);
+    let (enabled, _, label) = v.item(MenuId::HelperAction).unwrap();
+    assert!(!enabled);
+    assert_eq!(label, "Uninstalling…");
+    assert_eq!(m.on_uninstall_confirm(), []);
+    assert_eq!(m.on_helper_request(HelperOp::Uninstall), []);
+    assert_eq!(m.on_helper_request(HelperOp::Remove), []);
+    // The op's Done → FinishUninstall; a Failed one → its note and a check.
+    assert_eq!(
+        m.on_helper_done(HelperOp::Uninstall, InstallOutcome::Done),
+        [Effect::FinishUninstall]
+    );
+    let (mut m, _) = idle_with(H::Ok(APP));
+    m.on_uninstall_confirm();
+    assert_eq!(
+        m.on_helper_done(HelperOp::Uninstall, InstallOutcome::Failed(FailCode(3))),
+        [Effect::CheckHelper]
+    );
+    assert_eq!(
+        m.helper_row().note.as_deref(),
+        Some("Uninstall failed (exit 3)")
+    );
+}
+
+/// Task 029.01: a waiting Quit refuses the confirm.
+#[test]
+fn uninstall_confirm_refused_while_quitting() {
+    let (mut m, t0) = model();
+    m.on_state(TunnelState::Connecting { profile_id: id(P1) }, t0, WALL);
+    m.on_helper_check(H::Ok(APP));
+    m.on_quit_answer(QuitChoice::DisconnectAndQuit, t0);
+    assert_eq!(m.on_uninstall_confirm(), []);
+}

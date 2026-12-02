@@ -386,3 +386,128 @@ fn run_op_refusals_never_run() {
     assert_eq!(runs.len(), 1);
     assert!(runs[0].as_slice()[2].contains("uninstall.sh'\""));
 }
+
+/// Task 029.01 HS `uninstall_allowed_table` (D1, D2): Uninstall is allowed in every health
+/// while nothing runs, and refused while any op runs.
+#[test]
+fn uninstall_allowed_table() {
+    for h in healths() {
+        let mut s = at(h);
+        assert!(s.allows(HelperOp::Uninstall), "{h:?}");
+        assert!(s.row().uninstall_enabled, "{h:?}");
+        assert_eq!(
+            s.request(HelperOp::Uninstall),
+            Some(SetupEffect::Run(HelperOp::Uninstall)),
+            "{h:?}"
+        );
+        assert_eq!(s.running(), Some(HelperOp::Uninstall));
+    }
+    for running in [
+        HelperOp::Install,
+        HelperOp::Update,
+        HelperOp::Remove,
+        HelperOp::Uninstall,
+    ] {
+        for h in healths() {
+            let mut s = at(h);
+            // Put `running` in the slot whatever the table says for `h`.
+            s.running = Some(running);
+            assert!(!s.allows(HelperOp::Uninstall));
+            assert_eq!(s.request(HelperOp::Uninstall), None);
+            assert!(!s.row().uninstall_enabled);
+            assert_eq!(s.running(), Some(running));
+        }
+    }
+    assert_eq!(HelperOp::Uninstall.running_text(), "Uninstalling…");
+    assert_eq!(HelperOp::Uninstall.kind(), "uninstall");
+    assert_eq!(HelperOp::Uninstall.script(), ScriptKind::Uninstall);
+    assert_eq!(HelperOp::Uninstall.to_string(), "uninstall");
+}
+
+/// Task 029.01 HS `uninstall_done_effects` (D1).
+#[test]
+fn uninstall_done_effects() {
+    let run = || {
+        let mut s = at(HelperHealth::Ok(APP));
+        assert!(s.request(HelperOp::Uninstall).is_some());
+        s
+    };
+    let mut s = run();
+    assert_eq!(
+        s.on_done(HelperOp::Uninstall, InstallOutcome::Done),
+        [SetupEffect::FinishUninstall]
+    );
+    assert_eq!(s.running(), None);
+    assert_eq!(s.failure_text(), None);
+    let mut s = run();
+    assert_eq!(
+        s.on_done(HelperOp::Uninstall, InstallOutcome::Cancelled),
+        []
+    );
+    assert_eq!(s.failure_text(), None);
+    let mut s = run();
+    assert_eq!(
+        s.on_done(HelperOp::Uninstall, InstallOutcome::Failed(FailCode(3))),
+        [SetupEffect::Check]
+    );
+    let mut s = run();
+    assert_eq!(
+        s.on_done(
+            HelperOp::Uninstall,
+            InstallOutcome::Refused(Refusal::NotBundled)
+        ),
+        []
+    );
+    // A stale Remove end while Uninstall runs changes nothing.
+    let mut s = run();
+    assert_eq!(s.on_done(HelperOp::Remove, InstallOutcome::Done), []);
+    assert_eq!(s.running(), Some(HelperOp::Uninstall));
+    // Remove's Done keeps its own effects.
+    let mut s = at(HelperHealth::Ok(APP));
+    assert!(s.request(HelperOp::Remove).is_some());
+    assert_eq!(
+        s.on_done(HelperOp::Remove, InstallOutcome::Done),
+        [SetupEffect::Check, SetupEffect::Nudge]
+    );
+}
+
+/// Task 029.01 HS `uninstall_failure_texts` (§13.4).
+#[test]
+fn uninstall_failure_texts() {
+    let mut s = at(HelperHealth::Ok(APP));
+    s.request(HelperOp::Uninstall);
+    s.on_done(HelperOp::Uninstall, InstallOutcome::Failed(FailCode(3)));
+    assert_eq!(
+        s.failure_text().as_deref(),
+        Some("Uninstall failed (exit 3)")
+    );
+    assert_eq!(s.row().note.as_deref(), Some("Uninstall failed (exit 3)"));
+    let mut s = at(HelperHealth::Ok(APP));
+    s.request(HelperOp::Uninstall);
+    s.on_done(
+        HelperOp::Uninstall,
+        InstallOutcome::Refused(Refusal::NotBundled),
+    );
+    assert_eq!(
+        s.failure_text().as_deref(),
+        Some("Uninstall failed (exit -1)")
+    );
+    let mut s = at(HelperHealth::Ok(APP));
+    s.request(HelperOp::Remove);
+    s.on_done(HelperOp::Remove, InstallOutcome::Failed(FailCode(3)));
+    assert_eq!(
+        s.failure_text().as_deref(),
+        Some("Helper removal failed (exit 3)")
+    );
+}
+
+/// Task 029.01 (§13.8): while Uninstall runs the tray item shows `Uninstalling…` disabled.
+#[test]
+fn uninstall_running_tray_action() {
+    let mut s = at(HelperHealth::Missing);
+    s.request(HelperOp::Uninstall);
+    assert_eq!(s.tray_action(), Some(("Uninstalling…", false)));
+    assert_eq!(s.row().status, "Uninstalling…");
+    assert!(!s.row().enabled);
+    assert!(s.blocks_connect());
+}

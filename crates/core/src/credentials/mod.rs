@@ -105,6 +105,15 @@ pub trait CredentialStore: Send + Sync {
     /// The store's error.
     fn delete_all_for_profile(&self, id: ProfileId) -> Result<usize, CredentialError>;
 
+    /// Removes every item of the store's service (each Profile's password, Session cookie and
+    /// TOTP secret; task 029.01: the app's uninstall with its box ticked) and returns how many
+    /// were removed (`0` when none). The trait has no default body: every store states it.
+    ///
+    /// # Errors
+    ///
+    /// The store's error.
+    fn delete_all_items(&self) -> Result<usize, CredentialError>;
+
     /// The Session cookie stored for `id`.
     ///
     /// # Errors
@@ -399,6 +408,9 @@ mod tests {
         fn delete_all_for_profile(&self, _: ProfileId) -> Result<usize, CredentialError> {
             Ok(0)
         }
+        fn delete_all_items(&self) -> Result<usize, CredentialError> {
+            Ok(0)
+        }
         fn get_cookie(&self, _: ProfileId) -> Result<SessionCookie, CredentialError> {
             self.0
                 .map(|v| SessionCookie::from_bytes(v.as_bytes()).unwrap())
@@ -471,6 +483,9 @@ mod tests {
             Ok(())
         }
         fn delete_all_for_profile(&self, _: ProfileId) -> Result<usize, CredentialError> {
+            Ok(0)
+        }
+        fn delete_all_items(&self) -> Result<usize, CredentialError> {
             Ok(0)
         }
         fn get_cookie(&self, _: ProfileId) -> Result<SessionCookie, CredentialError> {

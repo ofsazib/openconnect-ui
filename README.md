@@ -110,12 +110,40 @@ Settings → `Helper:` shows the status (`Installed, version x`, `Not installed`
 stopped it flushes the kill switch's pf anchor and removes its state file (a cancelled Remove,
 or one that fails before the job is stopped, leaves the kill switch as it was).
 
+## Uninstall
+
+Settings → General → `Uninstall OpenConnect UI…` (task 029.01) opens a confirmation listing what
+goes: the Helper and its files, the kill-switch rules and the app itself (moved to the Trash). A
+running VPN connection is disconnected first. The box `Also remove my settings, logs and saved
+passwords` (off by default) also removes the app's Keychain items and the folders
+`~/Library/Application Support/dev.ofsazib.openconnect-ui` and
+`~/Library/Logs/dev.ofsazib.openconnect-ui`. `Uninstall` runs `Contents/Resources/helper/uninstall.sh`
+through the same administrator prompt as `Remove…`; only after it succeeds does the app quit,
+remove those items when the box is ticked, take itself out of Open at login and move itself to the
+Trash. A cancelled prompt changes nothing (the VPN stays disconnected); a failed one shows
+`Uninstall failed (exit <n>)`. An `ocui` link you made (e.g. `~/.local/bin/ocui`) stays: remove it
+yourself. A copy running from a temporary (translocated) location is not moved: move it to the
+Trash yourself. Other files the app or macOS wrote stay (e.g.
+`~/Library/Preferences/dev.ofsazib.openconnect-ui.plist`).
+
+A Helper installed from the app records the app's path
+(`/Library/Application Support/dev.ofsazib.openconnect-ui/installed-by.toml`). It checks, 2 minutes
+after it starts and then every hour, whether a directory is at that path or the app has connected
+to it since the last check (or is still connected). Once neither has been true for 24 hours in a row,
+it removes itself: the kill-switch rules, the openconnect copy, the plist, the Helper and the
+record, then its job. This covers an app whose Trash was emptied, an external drive unplugged for
+24 hours, or an app moved or renamed and not opened for 24 hours (the next launch then offers
+`Install Helper…`; a lookup of moved apps is follow-up task 029.02). A Helper installed by
+`make helper-install`, from a translocated copy, or before this version has no record and never
+removes itself.
+
 To remove the Helper by hand:
 
 ```sh
 sudo launchctl bootout system/dev.ofsazib.openconnect-ui.helper
 sudo pfctl -a com.apple/250.dev.ofsazib.openconnect-ui -F rules     # the kill switch's pf anchor
 sudo rm -f "/Library/Application Support/dev.ofsazib.openconnect-ui/killswitch.toml"
+sudo rm -f "/Library/Application Support/dev.ofsazib.openconnect-ui/installed-by.toml"
 sudo rm -f /Library/LaunchDaemons/dev.ofsazib.openconnect-ui.helper.plist /Library/PrivilegedHelperTools/dev.ofsazib.openconnect-ui.helper
 sudo rm -rf /Library/PrivilegedHelperTools/dev.ofsazib.openconnect-ui
 ```
@@ -151,7 +179,7 @@ Mac, before Developer ID signing exists, install it by hand; both targets ask fo
 make helper-install     # builds the Helper (release) and bundles openconnect as you, then installs and starts it
 launchctl print system/dev.ofsazib.openconnect-ui.helper   # state = running
 cargo run -p agent -- --ping-helper                        # over XPC: the installed Helper
-make helper-uninstall   # boots the job out, removes the binary, the openconnect copy directory (and pre-031 copies), the plist and a socket directory left by a 030-era install
+make helper-uninstall   # boots the job out, removes the binary, the openconnect copy directory (and pre-031 copies), the plist, installed-by.toml and a socket directory left by a 030-era install
 ```
 
 `make helper-install` writes:
@@ -162,6 +190,7 @@ make helper-uninstall   # boots the job out, removes the binary, the openconnect
 | `/Library/PrivilegedHelperTools/dev.ofsazib.openconnect-ui/openconnect/` (task 031: a copy of `target/release/openconnect-bundle` written by the installed Helper's `--install-openconnect`: `bin/openconnect`, `lib/*.dylib`, `etc/vpnc-script`, `etc/vpnc-wrapper`, `etc/gnutls-config` (task 031.02), `manifest.sha256`) | root:wheel; directories, `bin/openconnect` and the two `etc/` scripts 0755, `etc/gnutls-config`, dylibs and `manifest.sha256` 0644 |
 | `/Library/LaunchDaemons/dev.ofsazib.openconnect-ui.helper.plist` (ProgramArguments: the Helper path, `--allowed-uid`, your uid; RunAtLoad, KeepAlive)                                                                                                                                    | root:wheel 0644                                                                          |
 | `/Library/Logs/dev.ofsazib.openconnect-ui/` (the Helper's stdout and stderr go to `helper.log` here)                                                                                                                                                                                     | root:wheel 0755                                                                          |
+| `/Library/Application Support/dev.ofsazib.openconnect-ui/installed-by.toml` (task 029.01: the installing app's path and bundle id, written by an install from the app (`--app-path`); the Helper rewrites its `missing_since` only; `make helper-install` removes a stale one)                                                      | root:wheel 0644, in a root:wheel 0700 directory                                          |
 
 The Helper serves only its XPC Mach service and binds no socket (task 030.02); install and uninstall
 remove a `/var/run/dev.ofsazib.openconnect-ui/` directory a 030-era install left (holding at most

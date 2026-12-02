@@ -2507,6 +2507,8 @@ fn wrappers_forward_exact_arguments() {
                 format!("{app}/Contents/Helpers/openconnect"),
                 "--allowed-uid".to_owned(),
                 "501".to_owned(),
+                "--app-path".to_owned(),
+                app.to_owned(),
             ]
         );
         let out = fake.run("uninstall.sh", &[]);
@@ -2638,6 +2640,9 @@ impl FakeApp {
                 format!("{app}/Contents/Helpers/openconnect"),
                 "--allowed-uid".into(),
                 "501".into(),
+                // Task 029.01: the wrapper records the app's path (not translocated here).
+                "--app-path".into(),
+                app.to_owned(),
             ]);
         }
         v
@@ -2793,4 +2798,183 @@ fn uninstall_wrapper_as_a_program_ignores_shell_startup_variables() {
         marker.exists(),
         "the other side: /bin/bash <script> reads BASH_ENV"
     );
+
+// ---- Task 029.01 IS-*: the installing app's record `installed-by.toml`. ----
+
+impl Env {
+    fn data_dir(&self) -> PathBuf {
+        self.path(&format!("Library/Application Support/{ID}"))
+    }
+
+    fn record(&self) -> PathBuf {
+        self.data_dir().join("installed-by.toml")
+    }
+
+    /// An app directory `name` beside the prefix (not under it).
+    fn app(&self, name: &str) -> PathBuf {
+        let p = self.tmp.path().join("apps").join(name);
+        fs::create_dir_all(&p).unwrap();
+        p
+    }
+
+    fn install_with(&self, extra: &[&str]) -> Output {
+        let mut args = self.install_args();
+        args.extend(extra.iter().map(|s| (*s).to_owned()));
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        self.run(&args, As::User, &[])
+    }
+}
+
+/// IS `install_records_the_app_path` (D13, §9b): the record decodes (the Helper's own decoder)
+/// to the exact path, file 0644, directory 0700; quotes, backslashes, `$`, spaces and non-ASCII
+/// pass.
+#[test]
+fn install_records_the_app_path() {
+    for name in ["OpenConnect UI.app", "My \"VPN\" \\ $x é.app"] {
+        let env = Env::new();
+        let app = env.app(name);
+        let out = env.install_with(&["--app-path", app.to_str().unwrap()]);
+        assert_exit(&out, 0);
+        let rec = ocui_core::self_removal::decode(&fs::read(env.record()).unwrap()).unwrap();
+        assert_eq!(rec.app_path.as_path(), app, "{name}");
+        assert_eq!(rec.missing_since, None);
+        let mode = |p: &Path| fs::symlink_metadata(p).unwrap().permissions().mode() & 0o7777;
+        assert_eq!(mode(&env.record()), 0o644);
+        assert_eq!(mode(&env.data_dir()), 0o700);
+        assert!(!env.data_dir().join("installed-by.toml.new").exists());
+        // A second install replaces it.
+        assert_exit(&env.install_with(&["--app-path", app.to_str().unwrap()]), 0);
+        assert!(env.record().exists());
+    }
+}
+
+/// IS `app_path_refusals_exit_2_before_any_change` (D13, D18).
+#[test]
+fn app_path_refusals_exit_2_before_any_change() {
+    let env = Env::new();
+    let real = env.app("Real.app");
+    let link = env.tmp.path().join("apps/Link.app");
+    symlink(&real, &link).unwrap();
+    let not_app = env.app("NotAnApp");
+    let transl = env.app("AppTranslocation/U/d/X.app");
+    let file = env.tmp.path().join("apps/File.app");
+    fs::write(&file, "x").unwrap();
+    let before = env.snapshot();
+    let real_s = real.to_str().unwrap();
+    let rows: Vec<Vec<String>> = vec![
+        vec!["--app-path".into(), "apps/Real.app".into()],
+        vec!["--app-path".into(), link.to_str().unwrap().into()],
+        vec![
+            "--app-path".into(),
+            env.tmp
+                .path()
+                .join("apps/Missing.app")
+                .to_str()
+                .unwrap()
+                .into(),
+        ],
+        vec!["--app-path".into(), not_app.to_str().unwrap().into()],
+        vec!["--app-path".into(), transl.to_str().unwrap().into()],
+        vec!["--app-path".into(), file.to_str().unwrap().into()],
+        vec!["--app-path".into(), format!("{real_s}/../Real.app")],
+        vec!["--app-path".into(), "/a/.app".into()],
+        vec![
+            "--app-path".into(),
+            real_s.into(),
+            "--app-path".into(),
+            real_s.into(),
+        ],
+        vec!["--app-path".into()],
+    ];
+    for extra in rows {
+        let e: Vec<&str> = extra.iter().map(String::as_str).collect();
+        let out = env.install_with(&e);
+        assert_exit(&out, 2);
+        assert_eq!(env.snapshot(), before, "{extra:?}");
+        assert!(
+            env.take_launchctl().iter().all(|l| l.starts_with("print")),
+            "{extra:?}"
+        );
+    }
+    let mut args = env.uninstall_args();
+    args.extend(["--app-path".to_owned(), real_s.to_owned()]);
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    assert_exit(&env.run(&args, As::User, &[]), 2);
+    assert_eq!(env.snapshot(), before);
+}
+
+/// IS `install_without_app_path_removes_a_stale_record` (D13: dev installs never self-remove).
+#[test]
+fn install_without_app_path_removes_a_stale_record() {
+    let env = Env::new();
+    let app = env.app("A.app");
+    assert_exit(&env.install_with(&["--app-path", app.to_str().unwrap()]), 0);
+    fs::write(env.data_dir().join("installed-by.toml.new"), "x").unwrap();
+    assert!(env.record().exists());
+    assert_exit(&env.install(As::User), 0);
+    assert!(!env.record().exists());
+    assert!(!env.data_dir().join("installed-by.toml.new").exists());
+}
+
+/// IS `uninstall_after_app_install_removes_every_path` (AC1, §13.1, §9b 034): every target of
+/// the Helper's own removal list is gone after `uninstall`, and the job is booted out.
+#[test]
+fn uninstall_after_app_install_removes_every_path() {
+    let env = Env::new();
+    let app = env.app("OpenConnect UI.app");
+    assert_exit(&env.install_with(&["--app-path", app.to_str().unwrap()]), 0);
+    fs::write(env.data_dir().join("installed-by.toml.new"), "x").unwrap();
+    let _ = env.take_launchctl();
+    assert_exit(&env.uninstall(), 0);
+    for (t, p) in ocui_core::self_removal::RemovalPaths::under(&env.prefix).targets() {
+        assert!(
+            fs::symlink_metadata(&p).is_err(),
+            "{t:?} left: {}",
+            p.display()
+        );
+    }
+    assert!(
+        env.take_launchctl()
+            .contains(&format!("bootout system/{}", label()))
+    );
+    assert!(app.exists(), "the app itself is not the script's to remove");
+}
+
+/// IS `install_writes_the_record_after_the_old_job_is_gone` (F4): with the job loaded, a dry
+/// run prints the bootout before any write of the record, and the record before the bootstrap.
+#[test]
+fn install_writes_the_record_after_the_old_job_is_gone() {
+    let env = Env::new();
+    let app = env.app("A.app");
+    assert_exit(&env.install_with(&["--app-path", app.to_str().unwrap()]), 0);
+    assert!(env.state().exists(), "loaded");
+    let out = env.install_with(&["--app-path", app.to_str().unwrap(), "--dry-run"]);
+    assert_exit(&out, 0);
+    let text = stdout(&out);
+    let at = |needle: &str| {
+        text.lines()
+            .position(|l| l.starts_with(needle))
+            .unwrap_or_else(|| panic!("{needle}: {text}"))
+    };
+    let bootout = at(&format!("+ launchctl bootout system/{}", label()));
+    let write = at("+ write-file ");
+    let bootstrap = at("+ launchctl bootstrap ");
+    assert!(bootout < write && write < bootstrap, "{text}");
+    for (i, l) in text.lines().enumerate() {
+        if l.contains("installed-by.toml") {
+            assert!(i > bootout, "{l}: {text}");
+        }
+    }
+}
+
+/// IS `translocated_app_records_nothing` (D18): the bundled `install.sh` of a translocated copy
+/// passes no `--app-path`.
+#[test]
+fn translocated_app_records_nothing() {
+    let fake = FakeApp::new("AppTranslocation/U/d/X.app");
+    let out = fake.run("install.sh", &["501"]);
+    assert_exit(&out, 0);
+    let args = fake.recorded().unwrap();
+    assert!(!args.contains(&"--app-path".to_owned()), "{args:?}");
+    assert_eq!(args.last().map(String::as_str), Some("501"));
 }
