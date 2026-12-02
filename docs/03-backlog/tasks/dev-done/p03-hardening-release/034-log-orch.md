@@ -26,6 +26,7 @@ task: 034 · branch: task/034-homebrew-release-ci-builds-ad-hoc-apps-publishes-a
 | 2026-12-02 07:41 | 6b | orchestrator | merge re-check verdict: review | | | a527c7b | task-changed files README, install_script.rs, requirements.md, app.md, lessons.md, app-helper-install.sh |
 | 2026-12-02 07:46 | 6b | task-reviewer (Opus, merge, resumed) | FAIL | 5m | 034-log-rev-r2-merge.md | a527c7b | F1 merge dropped a closing brace in install_script.rs (orchestrator's conflict resolution); F2/F3 wording applied |
 | 2026-12-02 07:46 | 5 | orchestrator | status Changes Requested | | | | round 3 small |
+| 2026-12-02 07:47 | 2 | orchestrator | status In Progress (round 3) | | | | merge-recheck: continue |
 
 ## Decisions
 
