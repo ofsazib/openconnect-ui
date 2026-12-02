@@ -16,3 +16,4 @@ keeping both sides' lines (`.gitattributes`), so parallel tasks don't conflict o
 | A script that may run as root sets `PATH` to the system directories first and resolves no program (`dirname` included) through the inherited environment before that. | root-script-path-lookup | 034 |
 | A guard over config or expressions parses them against a closed grammar whose default refuses; never match secret or token names with a regex over text. | regex-guard-over-text | 034 |
 | When a write that makes a destructive guard more conservative (a timer reset) fails, keep that state in memory and refuse the destructive step until a write succeeds. | failed-reset-persistence | 029.01 |
+| After resolving a merge conflict in code, run the fmt check and compile the touched files before committing the merge; a conflict block can drop a shared closing brace. | merge-conflict-unchecked | 034 |

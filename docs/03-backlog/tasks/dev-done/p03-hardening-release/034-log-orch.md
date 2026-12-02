@@ -27,6 +27,9 @@ task: 034 · branch: task/034-homebrew-release-ci-builds-ad-hoc-apps-publishes-a
 | 2026-12-02 07:46 | 6b | task-reviewer (Opus, merge, resumed) | FAIL | 5m | 034-log-rev-r2-merge.md | a527c7b | F1 merge dropped a closing brace in install_script.rs (orchestrator's conflict resolution); F2/F3 wording applied |
 | 2026-12-02 07:46 | 5 | orchestrator | status Changes Requested | | | | round 3 small |
 | 2026-12-02 07:47 | 2 | orchestrator | status In Progress (round 3) | | | | merge-recheck: continue |
+| 2026-12-02 07:50 | 3 | task-implementer (Opus, fix small, resumed) | green | 3m | 034-log-imp-r3.md | 63f7987 | brace restored; README table reformatted |
+| 2026-12-02 07:52 | 4 | task-reviewer (Opus, scoped, resumed) | PASS (scoped) | pending | 034-log-rev-r3.md | 63f7987 | closes small round 3; pass_sha 63f7987 |
+| 2026-12-02 07:52 | 6 | orchestrator | status In Review | | | | PR #74 already open |
 
 ## Decisions
 
@@ -61,9 +64,13 @@ task: 034 · branch: task/034-homebrew-release-ci-builds-ad-hoc-apps-publishes-a
 - 2026-12-02 07:46 — merge re-check FAIL → fix round 3 (step 6b). Size small: 1 blocking finding (F1, a missing brace from the orchestrator's conflict resolution; not concurrency or a guard). F2 (Known limit 10 resolved by 029.01) and F3 (README: brew uninstall --force after an in-app uninstall) applied as wording. Resume the round-2 implementer; close with a scoped review.
 - 2026-12-02 07:46 — note F3 follow-up (in-app Uninstall could detect a Homebrew install and point to brew uninstall): defer — needs a task (hand-off).
 
+- 2026-12-02 07:52 — round 3 scoped PASS closes the small round; counts as the task's PASS (pass_sha 63f7987).
+- 2026-12-02 07:52 — lessons: new row (merge-conflict-unchecked) from merge re-check F1.
+
 ## Related logs
 
 - [034-log-usage.md](034-log-usage.md)
 - [034-log-plan.md](034-log-plan.md), [034-log-rev-r1-plan.md](034-log-rev-r1-plan.md), [034-log-rev-r1-plan2.md](034-log-rev-r1-plan2.md)
 - [034-log-imp-r1.md](034-log-imp-r1.md), [034-log-rev-r1.md](034-log-rev-r1.md), [034-log-rev-r1-sec.md](034-log-rev-r1-sec.md)
 - [034-log-imp-r2.md](034-log-imp-r2.md), [034-log-rev-r2.md](034-log-rev-r2.md), [034-log-rev-r2-merge.md](034-log-rev-r2-merge.md)
+- [034-log-imp-r3.md](034-log-imp-r3.md), [034-log-rev-r3.md](034-log-rev-r3.md)
