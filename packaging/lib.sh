@@ -56,7 +56,8 @@
 #                     pair is not a row of <allow-list> (packaging/bundled-imports.txt); returns 1
 #                     when there is any.
 # path_strings / file_path_strings / path_classify / patch_paths / check_paths  every run holding
-#                     a `/` in the sections of the bundled Mach-Os against
+#                     a `/` in the sections of the bundled Mach-Os (all but the listed code
+#                     sections, CODE_SECTIONS, task 034.01) against
 #                     packaging/bundled-paths.txt (task 031 rounds 2-4; each described above its
 #                     definition at the end of this file).
 # Release builds (task 034):
@@ -509,28 +510,85 @@ check_imports() {
 NEUTRAL_PATH=/System/ocui-none
 PATHS_BREW=${PATHS_BREW-}
 
+# The code sections the path scan does not read (closed list, task 034.01): `<segment>,<section>`.
+# The instruction bytes of the bundled bottles lie in these (034.01-log-plan.md R6s, R7, R8:
+# __TEXT,__text, and once __TEXT,__stubs); __TEXT,__stub_helper is the linker's third code section.
+CODE_SECTIONS="__TEXT,__text __TEXT,__stubs __TEXT,__stub_helper"
+
 # macho_sections <thin Mach-O>: `<file offset> <size>` per section that holds file bytes (every
-# section of every segment but the zerofill types 1, 12, 18 and those of size or offset 0).
+# section of every segment but the zerofill types 1, 12, 18, those of size or offset 0, and a
+# CODE_SECTIONS section whose flags have S_ATTR_PURE_INSTRUCTIONS (0x80000000) or
+# S_ATTR_SOME_INSTRUCTIONS (0x400), task 034.01: a section matching only one of the two is read).
+# MACHO_SECTIONS_AWK reads the `otool -l` listing (task 034.01 round 2): each `Section` block must
+# be its nine lines `sectname`, `segname`, `addr`, `size`, `offset`, `align`, `reloff`, `nreloc`,
+# `flags` in that order, each with otool's exact key prefix; the section and segment names are the
+# whole rest of their lines (spaces, tabs and otool's `(does not match segment)` note included);
+# size and flags are hex, offset decimal. A section is on CODE_SECTIONS only when both names equal
+# an entry's two halves exactly. A block off that grammar (a name holding a newline, a missing or
+# reordered line, a malformed number, the listing ending inside a block), an otool failure, or a
+# section whose bytes lie past the end of the file → one line `0 <file size>`: the whole file is
+# read.
+MACHO_SECTIONS_AWK='
+	BEGIN {
+		n = split(code, cl, " ")
+		for (i = 1; i <= n; i++) {
+			k = index(cl[i], ",")
+			cs[i] = substr(cl[i], 1, k - 1)
+			cn[i] = substr(cl[i], k + 1)
+		}
+		split("  sectname |   segname |      addr |      size |    offset |     align |    reloff |    nreloc |     flags ", key, "|")
+	}
+	s == 0 && $0 == "Section" { s = 1; next }
+	s >= 1 {
+		p = key[s]
+		if (substr($0, 1, length(p)) != p) { bad = 1; exit 1 }
+		v = substr($0, length(p) + 1)
+		if (s == 1) sect = v
+		else if (s == 2) seg = v
+		else if (s == 4) { z = v; if (z !~ /^0x[0-9a-fA-F]+$/ || length(z) > 18) { bad = 1; exit 1 } }
+		else if (s == 5) { o = v; if (o !~ /^[0-9]+$/ || length(o) > 10) { bad = 1; exit 1 } }
+		else if (s == 9) { fl = v; if (fl !~ /^0x[0-9a-fA-F]+$/ || length(fl) > 10) { bad = 1; exit 1 } }
+		if (s < 9) { s++; next }
+		m = 0
+		for (i = 1; i <= n; i++) if (seg == cs[i] && sect == cn[i]) m = 1
+		out[++no] = o " " z " " fl " " m
+		s = 0
+	}
+	END {
+		if (bad || s) exit 1
+		for (i = 1; i <= no; i++) print out[i]
+	}'
 macho_sections() {
-	local o z fl t
-	otool -l "$1" 2>/dev/null | awk '
-		$1 == "Section" && NF == 1 { s = 1; next }
-		/^Load command/ { s = 0 }
-		s && $1 == "size" { z = $2 }
-		s && $1 == "offset" { o = $2 }
-		s && $1 == "flags" { print o, z, $2; s = 0 }' |
-		while read -r o z fl; do
-			t=$((fl & 0xff))
-			case $t in 1 | 12 | 18) continue ;; esac
-			if ((z <= 0 || o <= 0)); then continue; fi
-			echo "$o $((z))"
-		done
+	local f=$1 listing size o z fl m t
+	size=$(($(wc -c <"$f")))
+	if ! listing=$(
+		otool -l "$f" 2>/dev/null | LC_ALL=C awk -v code="$CODE_SECTIONS" "$MACHO_SECTIONS_AWK"
+		st=("${PIPESTATUS[@]}")
+		[ "${st[0]}" -eq 0 ] && [ "${st[1]}" -eq 0 ]
+	); then
+		echo "0 $size"
+		return 0
+	fi
+	local -a rows=()
+	while read -r o z fl m; do
+		[ -n "$o" ] || continue
+		t=$((fl & 0xff))
+		case $t in 1 | 12 | 18) continue ;; esac
+		if ((z < 0 || o + z > size)); then
+			echo "0 $size"
+			return 0
+		fi
+		if ((z == 0 || o == 0)); then continue; fi
+		if (((fl & 0x80000400) != 0)) && [ "$m" = 1 ]; then continue; fi
+		rows+=("$o $((z))")
+	done <<<"$listing"
+	[ "${#rows[@]}" -eq 0 ] || printf '%s\n' "${rows[@]}"
 }
 
 # path_strings <thin Mach-O>: `<file offset><TAB><run>` per path string: each section of
 # macho_sections is split at every byte outside printable ASCII (0x20-0x7e), so each run is
 # printable; every run that contains a `/` (anywhere: a `/` starts an absolute path wherever it is)
-# is a path string. Code sections are read like the others.
+# is a path string. The listed code sections are not read (macho_sections, CODE_SECTIONS).
 path_strings() {
 	local f=$1 o z
 	while read -r o z; do

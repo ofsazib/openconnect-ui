@@ -4,6 +4,8 @@
 # a closed structure: the trigger, every job's needs / permissions / if, pinned actions, no `${{ }}`
 # inside a `run:` (values reach scripts through `env:`), and a parsed, closed expression grammar
 # under which `secrets.TAP_TOKEN` and `github.token` are named only at the lint's TOKEN_SITES.
+# Runner images come from the lint's closed list RUNNERS (task 034.01): build and install-test use
+# the oldest image of each arch (the lowest bundled minos), every other job a listed image.
 name: release
 "on":
   push:
@@ -40,7 +42,7 @@ jobs:
       matrix:
         include:
           - arch: arm64
-            runner: macos-14
+            runner: macos-15
           - arch: x86_64
             runner: macos-15-intel
     runs-on: ${{ matrix.runner }}
@@ -55,8 +57,8 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
-      - name: Homebrew openconnect (bundled by make bundle-openconnect)
-        run: brew install openconnect
+      - name: Homebrew openconnect and its dependencies at Homebrew's stable version (bundled by make bundle-openconnect)
+        run: node scripts/release/brew-current.mjs openconnect
       - name: Rust toolchain (rust-toolchain.toml)
         run: rustup toolchain install
       - name: make release-adhoc (one architecture)
@@ -168,7 +170,7 @@ jobs:
     needs: [verify, cask, publish]
     strategy:
       matrix:
-        runner: [macos-14, macos-15-intel]
+        runner: [macos-15, macos-15-intel]
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
     permissions:
@@ -232,7 +234,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
-      - name: fetch every finished job's log and every artifact of this run
-        run: bash scripts/release/fetch-run-logs.sh scan-input
+      - name: fetch each job's log (listing jobs without one) and every artifact of this run
+        run: node scripts/release/fetch-run-logs.mjs scan-input
       - name: scan for GitHub token shapes (AC 6)
         run: node scripts/release/scan-logs.mjs scan-input

@@ -8,12 +8,14 @@
 # `libstoken.1.dylib, ` before it as a token assignment; task 031 plan, commit 847d4e6), and the
 # three EC test keys of gnutls' self-tests (public, from its source) that are `keep` rows of
 # packaging/bundled-paths.txt (runs of libgnutls' __TEXT,__const; task 031 round 4, commit 0884923),
-# each matched by its first 16 base64 characters.
+# each matched by its first 16 base64 characters, and the planted GitHub token shape
+# `ghs_ocuiTestTokenValue000000000000000000` of scripts/tests/release-brew.test.mjs (task 034.01,
+# commit d4397d9; that file now builds it at run time).
 [extend]
 useDefault = true
 
 [allowlist]
-description = "build output, fetched databases, the make it fixture user (task 016), the planted test passwords of tasks 030 and 030.01, a bundled library name and gnutls' self-test EC keys (task 031)"
+description = "build output, fetched databases, the make it fixture user (task 016), the planted test passwords of tasks 030 and 030.01, a bundled library name and gnutls' self-test EC keys (task 031), a planted token shape (task 034.01)"
 paths = ['''^target/''', '''^\.security-db/''', '''^tests/it/ocserv/it-user\.env$''']
 regexTarget = "secret"
-regexes = ['''^PLANTED-pw-030$''', '''^PLANTED-REVPW-9[1-7]$''', '''^libtomcrypt\.1\.dylib$''', '''^-{5}BEGIN EC PRIVATE KEY-{5}(MF8CAQEEGLjezFcb|MGgCAQEEHOKWJFdW|MIGkAgEBBDDevshD)[A-Za-z0-9+/=]+-{5}END EC PRIVATE KEY-{5}$''']
+regexes = ['''^PLANTED-pw-030$''', '''^PLANTED-REVPW-9[1-7]$''', '''^libtomcrypt\.1\.dylib$''', '''^ghs_ocuiTestTokenValue0{18}$''', '''^-{5}BEGIN EC PRIVATE KEY-{5}(MF8CAQEEGLjezFcb|MGgCAQEEHOKWJFdW|MIGkAgEBBDDevshD)[A-Za-z0-9+/=]+-{5}END EC PRIVATE KEY-{5}$''']
