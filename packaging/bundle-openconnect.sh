@@ -42,7 +42,8 @@
 # check_load_graph, check_imports (packaging/bundled-imports.txt) and check_paths (every run holding
 # a `/` in any section of a bundled Mach-O but its listed code sections (lib.sh CODE_SECTIONS), split
 # at bytes outside 0x20-0x7e, is as a whole
-# /System/ocui-none or a lib.sh system_path, or a `keep` row of packaging/bundled-paths.txt).
+# /System/ocui-none or a lib.sh system_path, a `keep` row of packaging/bundled-paths.txt, or plain
+# (lib.sh PLAIN_AWK, task 034.02)).
 #
 # Notices <notices>: packaging/third-party-header.md, then one table row per bundled file:
 # `| <file> | <component> | <version> | <licence> | <source> |`. A Homebrew file's component is

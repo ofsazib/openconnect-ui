@@ -155,7 +155,7 @@ binary, never the UI app:
   031.02) and the default vpnc-script with
   `/System/ocui-none` and fails on every other run holding a `/` in any section but the listed
   code sections (`lib.sh CODE_SECTIONS` with the instruction flags: code is not read, task
-  034.01; split at bytes outside 0x20-0x7e) that is not a `keep` row or, as a whole, `/System/ocui-none` or a path
+  034.01; split at bytes outside 0x20-0x7e) that is not a `keep` row, plain (`lib.sh PLAIN_AWK`, task 034.02) or, as a whole, `/System/ocui-none` or a path
   under the sealed-volume prefixes `/usr/lib/` and `/System/Library/Frameworks/` (`lib.sh
   system_path`, also the only system dependencies the load graph accepts); check-release item 15
   repeats the check.

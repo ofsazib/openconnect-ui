@@ -52,7 +52,9 @@ SSO); openconnect ⇄ gateway (TLS/DTLS); Agent ⇄ Keychain; Agent ⇄ `profile
   with `/System/ocui-none` (a path that cannot exist), and fails on every other run holding a
   `/` in any section of a bundled Mach-O but its listed code sections (task 034.01: code is not
   read; split at bytes outside 0x20-0x7e) unless it is a `keep`
-  row of `packaging/bundled-paths.txt` or, as a whole, `/System/ocui-none` or a path under the
+  row of `packaging/bundled-paths.txt`, plain (no Homebrew prefix, and no word that is an absolute
+  path of two or more names, that has a first name on `lib.sh ROOT_ENTRIES` (the entries of `/`),
+  or that has such a name just before a `/`, task 034.02) or, as a whole, `/System/ocui-none` or a path under the
   sealed-volume prefixes `/usr/lib/` and `/System/Library/Frameworks/`; a dependency outside the
   copy must be under those two prefixes (task 031 rounds 2-4; paths built at run time, UTF-16 or
   UTF-32 (`wchar_t`) text, bytes holding no `/` that continue a passing run past a non-printable byte (`/tmp\x01evil`) and bytes placed by hand in a listed code section are

@@ -3,10 +3,22 @@
 # <bundled file name>	<kind>	<template>	<why>
 # A path string is each run, holding a `/`, of a section that holds file bytes and is not a listed
 # code section (lib.sh CODE_SECTIONS with the instruction flags; task 034.01: code is not read),
-# split at every byte outside 0x20-0x7e. It passes only when the whole run is /System/ocui-none or
-# a lib.sh system_path (under /usr/lib/ or /System/Library/Frameworks/), or when the first row of
-# its file whose template matches it is a `keep` row; any other run fails the bundle step and
-# check-release item 15.
+# split at every byte outside 0x20-0x7e.
+# It passes only when the whole run is /System/ocui-none or a lib.sh system_path (under /usr/lib/
+# or /System/Library/Frameworks/), when the first row of its file whose template matches it is a
+# `keep` row, or when it is plain (lib.sh PLAIN_AWK, task 034.02): it holds none of /usr/local,
+# /opt/homebrew and the bundle step's Homebrew prefix (any letter case), and each of its words
+# (split at every byte outside [A-Za-z0-9._+@/-]) has no `/` whose preceding text ends with an
+# entry of / (lib.sh ROOT_ENTRIES, any letter case) and has no `/`, is `/` with no name, is one
+# name after `/` that is not such an entry, or is relative with a first name that is not one
+# (every bundled openconnect runs with cwd /); any other run, or a failure while classifying,
+# fails the bundle step and check-release item 15.
+# Known limits (task 034.02):
+#  K1 a path cut into words by a byte outside [A-Za-z0-9._+@/-] whose words are each plain is not reported unless it holds a Homebrew prefix (/My Dir/x).
+#  K2 an inner absolute suffix of two or more names whose first name is not an entry of / (abc/ocui/x/y) is plain.
+#  K4 ROOT_ENTRIES is the stock root of macOS 26.5.2, checked on every host the tests run on (developer Mac, the check workflow's macos-latest runner); a root entry only an unchecked macOS version (13.x, 14.x) or synthetic.conf (/nix, /sw) adds is not on it, so its one-name and relative forms are not reported.
+#  K5 ~/<name> with one name that is not a root entry is not reported (openconnect runs with no HOME).
+#  K6 a path split across two runs (a NUL or non-printable byte inside it) is not seen.
 # kind (closed): patch = the bundle step overwrites the string with /System/ocui-none (a path on the
 # sealed system volume that does not exist), so the file reads or runs nothing there; keep = the
 # string stays, for the reason given. <brew> = /opt/homebrew, /usr/local or the bundle step's
