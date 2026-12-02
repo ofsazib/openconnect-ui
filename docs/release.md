@@ -72,11 +72,17 @@ Both steps were done by the developer on 2026-12-01; nothing is left to do:
 
 ## Timings
 
-Per job, from the dry runs of task 034.04 (GitHub-hosted runners; minutes):
+Per job, from GitHub's job and step times (GitHub-hosted runners; minutes). Before: the v0.1.2
+tag run 46863736116. Cache miss: the dry run 46921152982 (task 034.04, its Intel build failed in
+`make bundle-openconnect`, after the timed steps). No cache-hit run yet: a miss saves the cache
+only when its build passes.
 
-| Job | Before 034.04 (v0.1.2 tag run) | Dry run, cache miss | Dry run, cache hit |
-| --- | --- | --- | --- |
-@TIMINGS@
+| Job / step | Before 034.04 | Dry run, cache miss |
+| --- | --- | --- |
+| `build` arm64, whole job | 9.8 | 6.7 |
+| `build` arm64, `make release-adhoc` (one target, cold Rust cache) | — | 5.2 |
+| `build` x86_64, Homebrew steps (key, restore, `brew-current.mjs`) | 40.6 | 46.1 |
+| `build` x86_64, `make release-adhoc` until `bundle-openconnect` | — | 7.4 |
 
 ## Minimum macOS
 
