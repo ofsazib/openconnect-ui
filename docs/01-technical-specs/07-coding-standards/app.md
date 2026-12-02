@@ -43,7 +43,7 @@ notarytool don't exist in a Linux container.
                              bump-version.sh, release/ (the release workflow's scripts, task 034; docs/release.md), lib/semver.mjs,
                              tests/ (node --test) (plus the workflow scripts)
   tools.versions             pinned host-tool versions, read by the Makefile and scripts/check-tools.sh
-  .config/nextest.toml       nextest profile (JUnit output)
+  .config/nextest.toml       nextest profile (JUnit output; overrides: tray_quit runs alone, five script-driven tests get 60 s × 5, task 044)
   bacon.toml                 the make dev job
   clippy.toml                test code may unwrap/expect/panic; doc idents; task 030's security-framework pid and path bans; task 043's tray-menu fence (the muda `Menu`, `Submenu`, `SubmenuBuilder` and tray-icon `TrayIconAttributes` types and the methods that attach or build a menu; crates/helper/clippy.toml copies it)
   crates/helper/clippy.toml  the root file's keys plus the Unix-socket binding bans (task 030.02)
