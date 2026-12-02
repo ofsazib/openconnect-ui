@@ -3,7 +3,7 @@ task: 034
 title: "[Desktop] Homebrew release: CI builds ad-hoc apps per architecture, publishes a GitHub release and updates the tap"
 type: Story
 priority: P3
-status: In Review
+status: Changes Requested
 epic: Kill switch, import, signed and notarized releases
 parent:
 depends_on: [029, 030.02, 031, 036, 037, 031.02, 040]
@@ -154,8 +154,8 @@ them to a GitHub release, and update the cask in `ofsazib/homebrew-tap`.
   9. GitHub keeps one running and one pending run per concurrency group: a third tag pushed while
      two are queued cancels the pending one (re-run it). G7 reads the tags fetched at the `tap`
      job's start.
-  10. 029.01's `installed-by.toml` is not merged; the uninstall removes it once 029.01 adds it to
-     `helper-install.sh uninstall`.
+  10. (Resolved by 029.01, merged: `helper-install.sh uninstall`, run by the cask's `uninstall.sh`,
+      removes `installed-by.toml`.)
   11. The `quit` stanza needs the Agent to handle the AppleScript quit event; checked only by
      `install-test` (AC 7 "no running Agent").
   12. `brew audit --cask --strict` audits that apply only to some taps (signing, notarization) are

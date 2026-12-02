@@ -29,10 +29,15 @@ the first release build sets the actual values; spec A4).
   a Tunnel that was up has stopped.
 - **Uninstall:** `brew uninstall --cask` quits the app, removes the Helper job, runs the app's
   `Contents/Resources/helper/uninstall.sh` as root (the Helper, its LaunchDaemon plist, the
-  openconnect copy, the kill switch's pf anchor rules and state file) and removes the app. Settings
+  openconnect copy, the kill switch's pf anchor rules and state file, and the installing app's
+  record `installed-by.toml`) and removes the app. Settings
   (`~/Library/Application Support/dev.ofsazib.openconnect-ui`), logs and Keychain items stay;
   `--zap` moves the settings, caches, logs and preferences to the Trash and deletes the Keychain
-  items of the service `dev.ofsazib.openconnect-ui` (at most 500).
+  items of the service `dev.ofsazib.openconnect-ui` (at most 500). For an app installed with Homebrew, uninstall with
+  `brew uninstall --cask`: after Settings → `Uninstall OpenConnect UI…` or moving the app to the
+  Trash, Homebrew still lists the cask, and `brew uninstall` / `brew upgrade` stop with "uninstall
+  script … does not exist"; run `brew uninstall --force --cask openconnect-ui` (add `--zap` to also
+  remove settings, logs and Keychain items) to clear it.
 - **By hand, without Homebrew:** download the zip for your Mac and `SHA256SUMS` from the GitHub
   release, check it with `shasum -a 256 -c SHA256SUMS --ignore-missing`, unzip and move the app to
   `/Applications`. macOS blocks its first launch: open System Settings → Privacy & Security and choose

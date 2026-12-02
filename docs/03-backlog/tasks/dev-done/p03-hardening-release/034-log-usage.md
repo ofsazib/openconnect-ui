@@ -1,4 +1,4 @@
-pr:
+pr: https://github.com/ofsazib/openconnect-ui/pull/74
 
 | Round | Agent | Model | Mode | Result | Tokens | Tool uses | Duration |
 | ----- | ----- | ----- | ---- | ------ | ------ | --------- | -------- |
@@ -11,3 +11,4 @@ pr:
 | 1 | task-reviewer | Opus | normal | FAIL | 166,283 | 56 | 11m 08s |
 | 2 | task-implementer | Opus | fix | green | 141,436 | 54 | 18m 16s |
 | 2 | task-reviewer | Opus | normal | PASS | 93,437 | 26 | 429m 17s |
+| 2 | task-reviewer | Opus | merge | FAIL | 134,899 | 54 | 5m 27s |

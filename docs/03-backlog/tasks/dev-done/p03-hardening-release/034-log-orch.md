@@ -1,6 +1,6 @@
 # 034 — orchestration log
 
-task: 034 · branch: task/034-homebrew-release-ci-builds-ad-hoc-apps-publishes-a-github-release-and-updates-the-tap · security_sensitive: true · risk: high · started: 2026-12-01 22:58 · pr:
+task: 034 · branch: task/034-homebrew-release-ci-builds-ad-hoc-apps-publishes-a-github-release-and-updates-the-tap · security_sensitive: true · risk: high · started: 2026-12-01 22:58 · pr: https://github.com/ofsazib/openconnect-ui/pull/74
 
 ## Timeline
 
@@ -20,6 +20,12 @@ task: 034 · branch: task/034-homebrew-release-ci-builds-ad-hoc-apps-publishes-a
 | 2026-12-02 00:29 | 3 | task-implementer (Opus, fix, fresh) | green | 18m | 034-log-imp-r2.md | ab72074 | G6 safe by construction (system PATH first, no lookup, bash -p); G2 closed expression grammar |
 | 2026-12-02 07:39 | 4 | task-reviewer (Opus, normal) | PASS | 429m | 034-log-rev-r2.md | 16b9c0b | F1, F2 closed by class; pass_sha 16b9c0b |
 | 2026-12-02 07:39 | 6 | orchestrator | status In Review, archived to dev-done | | | | |
+| 2026-12-02 07:41 | 6 | orchestrator | PR opened | | | c0947ec | https://github.com/ofsazib/openconnect-ui/pull/74 |
+| 2026-12-02 07:41 | 6b | orchestrator | merge-recheck --pre-mr: merge-dev | | | | conflicts in install_script.rs, app-helper-install.sh (029.01) |
+| 2026-12-02 07:41 | 6b | orchestrator | merged origin/dev, conflicts resolved | | | a527c7b | header comment kept both; tests kept both; expected_argv + --app-path |
+| 2026-12-02 07:41 | 6b | orchestrator | merge re-check verdict: review | | | a527c7b | task-changed files README, install_script.rs, requirements.md, app.md, lessons.md, app-helper-install.sh |
+| 2026-12-02 07:46 | 6b | task-reviewer (Opus, merge, resumed) | FAIL | 5m | 034-log-rev-r2-merge.md | a527c7b | F1 merge dropped a closing brace in install_script.rs (orchestrator's conflict resolution); F2/F3 wording applied |
+| 2026-12-02 07:46 | 5 | orchestrator | status Changes Requested | | | | round 3 small |
 
 ## Decisions
 
@@ -51,9 +57,12 @@ task: 034 · branch: task/034-homebrew-release-ci-builds-ad-hoc-apps-publishes-a
 - 2026-12-02 07:39 — note r2 N2 (2 agent test timeouts under host load, pass alone): accept.
 - 2026-12-02 07:39 — lessons: two new rows (root-script PATH lookup, regex guard over text) from r1 F1, F2.
 
+- 2026-12-02 07:46 — merge re-check FAIL → fix round 3 (step 6b). Size small: 1 blocking finding (F1, a missing brace from the orchestrator's conflict resolution; not concurrency or a guard). F2 (Known limit 10 resolved by 029.01) and F3 (README: brew uninstall --force after an in-app uninstall) applied as wording. Resume the round-2 implementer; close with a scoped review.
+- 2026-12-02 07:46 — note F3 follow-up (in-app Uninstall could detect a Homebrew install and point to brew uninstall): defer — needs a task (hand-off).
+
 ## Related logs
 
 - [034-log-usage.md](034-log-usage.md)
 - [034-log-plan.md](034-log-plan.md), [034-log-rev-r1-plan.md](034-log-rev-r1-plan.md), [034-log-rev-r1-plan2.md](034-log-rev-r1-plan2.md)
 - [034-log-imp-r1.md](034-log-imp-r1.md), [034-log-rev-r1.md](034-log-rev-r1.md), [034-log-rev-r1-sec.md](034-log-rev-r1-sec.md)
-- [034-log-imp-r2.md](034-log-imp-r2.md), [034-log-rev-r2.md](034-log-rev-r2.md)
+- [034-log-imp-r2.md](034-log-imp-r2.md), [034-log-rev-r2.md](034-log-rev-r2.md), [034-log-rev-r2-merge.md](034-log-rev-r2-merge.md)
