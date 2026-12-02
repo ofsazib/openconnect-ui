@@ -3815,7 +3815,7 @@ fn intel_v011_fixture_is_the_log() {
     ] {
         assert!(distinct.contains(s), "{s}");
     }
-    let table: String = (0x21u8..=0x7e).map(|b| format!(" {}", b as char)).collect();
+    let table: String = (0x21u8..=0x7e).flat_map(|b| [' ', b as char]).collect();
     assert!(
         distinct.iter().any(|r| r.contains(&table)),
         "the printable-ASCII table run"
@@ -3989,11 +3989,11 @@ fn bundle_openconnect_install_prefix_strings_refused() {
         "%s:/opt/homebrew/lib",
         "x=/USR/LOCAL/etc/x",
     ];
-    let cstrings: String = strings
-        .iter()
-        .enumerate()
-        .map(|(i, s)| format!("const char *p{i} = \"{s}\";\n"))
-        .collect();
+    let mut cstrings = String::new();
+    for (i, s) in strings.iter().enumerate() {
+        use std::fmt::Write as _;
+        writeln!(cstrings, "const char *p{i} = \"{s}\";").unwrap();
+    }
     let data = runs_array("ocui_d", "__DATA,__data", false, &strings);
     for (name, src) in [("cstrings", cstrings), ("__DATA,__data", data)] {
         let o = Opts {
