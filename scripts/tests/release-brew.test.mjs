@@ -151,6 +151,35 @@ for (const [name, args] of [
   });
 }
 
+// Task 034.04: --no-update (release.yml: brew-cache.mjs key ran the job's one brew update).
+test('N1: --no-update openconnect → the D1 calls without update, same result', () => {
+  const r = run({ args: ['--no-update', 'openconnect'], files: { 'outdated.json': outdated(['gnutls', 'libunistring', 'p11-kit']), 'info.json': info(IMAGE), 'info-after.json': info({}) } });
+  assert.equal(r.code, 0, r.err);
+  assert.deepEqual(r.calls, [
+    'install openconnect | NIDC= | NAU=1',
+    'deps --formula --installed openconnect | NIDC= | NAU=1',
+    `outdated --json=v2 --formula ${LIST} | NIDC= | NAU=1`,
+    'upgrade --formula gnutls libunistring p11-kit | NIDC=1 | NAU=1',
+    `info --json=v2 --formula ${LIST} | NIDC= | NAU=1`,
+  ]);
+  assert.equal(r.out, "brew-current: 14 formulae at Homebrew's stable version (3 upgraded)\n");
+});
+
+for (const [name, args] of [
+  ['--no-update alone', ['--no-update']],
+  ['--no-update twice', ['--no-update', '--no-update', 'openconnect']],
+  ['--no-update after the formula', ['openconnect', '--no-update']],
+  ['--update (not a flag)', ['--update', 'openconnect']],
+  ['--no-update with two formulae', ['--no-update', 'openconnect', 'gnutls']],
+]) {
+  test(`N2: ${name} → exit 2, no brew call`, () => {
+    const r = run({ args });
+    assert.equal(r.code, 2, r.err);
+    assert.equal(r.err, 'usage: node scripts/release/brew-current.mjs [--no-update] <formula>\n');
+    assert.deepEqual(r.calls, []);
+  });
+}
+
 test('D7: no token or secret reaches a brew argv, the output or the snapshot', () => {
   const r = run({
     files: { 'outdated.json': outdated(['gnutls']), 'info-after.json': info({}), 'info.json': info(IMAGE) },

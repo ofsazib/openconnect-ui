@@ -6,8 +6,10 @@
 // bottle of the stable version (gnutls, p11-kit and libunistring on the Intel runner), Homebrew
 // builds it from source.
 //
-// usage: node scripts/release/brew-current.mjs <formula>
-// Steps: `brew update`; then, with HOMEBREW_NO_AUTO_UPDATE=1: `brew install <formula>`;
+// usage: node scripts/release/brew-current.mjs [--no-update] <formula>
+// Steps: `brew update` (skipped with --no-update: release.yml's `brew-cache.mjs key` ran the job's
+// one `brew update`, so the formulae it hashed into the cache key are the ones installed here,
+// task 034.04); then, with HOMEBREW_NO_AUTO_UPDATE=1: `brew install <formula>`;
 // `brew deps --formula --installed <formula>` (each name must match FORMULA_NAME);
 // `brew outdated --json=v2 --formula <formula> <deps…>`; when it names any (each one asked for):
 // `brew upgrade --formula <those, sorted>` with HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK=1 (other
@@ -22,7 +24,7 @@
 // copied from that one `brew info` answer. Unset: no snapshot.
 // Prints `brew-current: <n> formulae at Homebrew's stable version (<m> upgraded)`.
 // Exit: 0 all at stable; 1 a brew command failed, an answer is malformed or a formula is not at
-// stable (each names it), or the snapshot cannot be removed or written; 2 usage (no formula, more than one, a name off FORMULA_NAME, or OCUI_BREW_SNAPSHOT set off its grammar or without an absolute existing RUNNER_TEMP).
+// stable (each names it), or the snapshot cannot be removed or written; 2 usage (no formula, more than one, an argument other than a leading --no-update, a name off FORMULA_NAME, or OCUI_BREW_SNAPSHOT set off its grammar or without an absolute existing RUNNER_TEMP).
 import { spawnSync } from 'node:child_process';
 import { renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
@@ -34,9 +36,11 @@ function fail(why) {
   process.exit(1);
 }
 
-const args = process.argv.slice(2);
+const argv = process.argv.slice(2);
+const noUpdate = argv[0] === '--no-update';
+const args = noUpdate ? argv.slice(1) : argv;
 if (args.length !== 1 || !FORMULA_NAME.test(args[0])) {
-  process.stderr.write('usage: node scripts/release/brew-current.mjs <formula>\n');
+  process.stderr.write('usage: node scripts/release/brew-current.mjs [--no-update] <formula>\n');
   process.exit(2);
 }
 const formula = args[0];
@@ -92,7 +96,7 @@ function json(text, what) {
 }
 
 const quiet = { HOMEBREW_NO_AUTO_UPDATE: '1' };
-brew(['update']);
+if (!noUpdate) brew(['update']);
 brew(['install', formula], quiet);
 const deps = brew(['deps', '--formula', '--installed', formula], quiet)
   .split('\n')
