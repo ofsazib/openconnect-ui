@@ -133,10 +133,8 @@ build: ## Release build of the workspace (cargo build --release --locked)
 
 bundle: ## Assemble the .app bundle (Info.plist with LSUIElement and LSMinimumSystemVersion = the bundled openconnect's highest minos, at least 13.0; icons, embedded Helper, the bundled openconnect of make bundle-openconnect) from release builds for the triples of packaging/lib.sh release_triples (aarch64-apple-darwin and x86_64-apple-darwin, joined with lipo into universal binaries; or, with RELEASE_ARCH=arm64|x86_64, only that architecture's triple and slice: CI builds one per job, tasks 034, 034.04) once the built Helper slices pass scripts/helper-imports.sh --no-build (G5); ad-hoc signed so it launches locally (not part of check)
 	@$(TOOLS) rust
-	@triples=$$(bash packaging/release-triples.sh) || exit 2; \
-		set --; for t in $$triples; do set -- "$$@" --target "$$t"; done; \
-		echo "cargo build --release --locked --workspace $$*"; \
-		cargo build --release --locked --workspace "$$@"
+	@bash packaging/release-triples.sh >/dev/null
+	cargo build --release --locked --workspace $$(for t in $$(bash packaging/release-triples.sh); do printf -- '--target %s ' "$$t"; done)
 	@bash scripts/helper-imports.sh --no-build
 	@$(MAKE) -s bundle-openconnect
 	@bash packaging/bundle.sh
