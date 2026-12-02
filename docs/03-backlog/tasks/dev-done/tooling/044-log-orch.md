@@ -11,6 +11,7 @@ task: 044 · branch: task/044-slow-tests-time-out-under-the-full-gate · securit
 | 2026-12-02 08:34 | 2    | orchestrator                          | plan review: skipped (risk low) |          |                   |         |                                                                                                   |
 | 2026-12-02 08:56 | 2    | task-implementer (Opus, build, fresh) | partial (AC 1 needs full gate)  | 21m      | 044-log-imp-r1.md | d3d6b04 | all scoped checks green                                                                           |
 | 2026-12-02 08:58 | 4    | task-reviewer (Sonnet, normal)        | PASS                            | 1m       | 044-log-rev-r1.md | 647ed7e | log transcribed by orchestrator (reviewer wrote none); 3 unlisted filters checked by orchestrator |
+| 2026-12-02 08:58 | 6    | orchestrator                          | status In Review                |          |                   |         | archived to dev-done/tooling                                                                      |
 
 ## Decisions
 
