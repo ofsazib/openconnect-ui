@@ -15,6 +15,8 @@ task: 044 · branch: task/044-slow-tests-time-out-under-the-full-gate · securit
 | 2026-12-02 08:58 | 6    | orchestrator                          | PR opened                                                                                                                              |          |                   |         | https://github.com/ofsazib/openconnect-ui/pull/76                                                 |
 | 2026-12-02 08:58 | 6b   | orchestrator                          | merge-recheck --pre-mr: merge-as-is; status Merged to dev                                                                              |          |                   |         | fr_refs empty, register unchanged                                                                 |
 | 2026-12-02 08:59 | 6b   | orchestrator                          | auto-merge refused (GitHub: Pull Request has merge conflicts; origin/dev moved after the pre-mr check) — human merge; status In Review |          |                   |         |                                                                                                   |
+| 2026-12-02 09:04 | 6b   | orchestrator                          | conflict resolved: merged origin/dev, process-metrics.md kept both rows (044 + 043.02.02) |          |                   | 81d6534 | developer standing decision 2026-12-02; no code change, no re-review |
+| 2026-12-02 09:04 | 6b   | orchestrator                          | status Merged to dev; PR #76 merged (gh pr merge --merge) |          |                   |         |  |
 
 ## Decisions
 
