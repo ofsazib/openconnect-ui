@@ -353,6 +353,14 @@ Known limit: `trackedApplications` is private to macOS; its layout may change in
 versions. A full menu bar on a Mac with a notch hides items behind the notch by design; that isn't
 this case.
 
+**Dev note: tests.** A test that launches the Agent makes macOS file the icon under the app that
+runs the test (its terminal, IDE or coding agent), so the automated tests in
+`crates/agent/tests/tray_quit.rs` accept `on-bar=yes` and `on-bar=no`. The check that the icon
+really lands on the menu bar, `agent_reports_tray_place_on_the_real_menu_bar`, is ignored by
+default. To run it, reset Control Center's records as above, open Terminal from Finder and run
+`cargo nextest run -p agent --all-features --test tray_quit --run-ignored only`. It still depends
+on Control Center's state: it fails again once macOS files the icon under another app.
+
 ## Make targets
 
 `make help` lists them: `help`, `fmt`, `lint`, `typecheck`, `test`, `test-related`, `security`,
