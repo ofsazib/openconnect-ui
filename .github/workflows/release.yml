@@ -57,8 +57,8 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
-      - name: Homebrew openconnect (bundled by make bundle-openconnect)
-        run: brew install openconnect
+      - name: Homebrew openconnect and its dependencies at Homebrew's stable version (bundled by make bundle-openconnect)
+        run: node scripts/release/brew-current.mjs openconnect
       - name: Rust toolchain (rust-toolchain.toml)
         run: rustup toolchain install
       - name: make release-adhoc (one architecture)
