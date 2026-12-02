@@ -234,7 +234,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
-      - name: fetch every finished job's log and every artifact of this run
-        run: bash scripts/release/fetch-run-logs.sh scan-input
+      - name: fetch each job's log (listing jobs without one) and every artifact of this run
+        run: node scripts/release/fetch-run-logs.mjs scan-input
       - name: scan for GitHub token shapes (AC 6)
         run: node scripts/release/scan-logs.mjs scan-input
