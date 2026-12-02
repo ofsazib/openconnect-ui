@@ -1147,8 +1147,9 @@ fn count(hay: &[u8], needle: &[u8]) -> usize {
 
 /// T72 (rounds 2-4, G9): a run holding a `/` in a bundled Mach-O fails the step unless it is, as a
 /// whole, /System/ocui-none or a system path, or a `keep` row of its own file in
-/// `packaging/bundled-paths.txt`; every section that holds file bytes is read (cstring,
-/// `__TEXT,__const`, `__DATA,__data`, code).
+/// `packaging/bundled-paths.txt`; every section that holds file bytes is read but the listed code
+/// sections (`lib.sh CODE_SECTIONS` with the instruction flags; task 034.01) (cstring,
+/// `__TEXT,__const`, `__DATA,__data`).
 #[test]
 fn bundle_openconnect_compiled_in_paths() {
     let rows: Vec<(&str, Opts, Option<&str>)> = vec![
@@ -1397,6 +1398,498 @@ fn bundle_openconnect_compiled_in_paths() {
         ),
         1
     );
+}
+
+/// The byte runs task 034.01 reported from the Intel build (`/t`, `5/L`, `Xh/`, `</L`, `t/H`), each
+/// between non-printable bytes, as a C array placed in section `sect`.
+fn reported_runs_in(sect: &str) -> String {
+    format!(
+        "__attribute__((section(\"{sect}\"))) const unsigned char junk[] = {{0x90, '/', 't', 0x90, '5', '/', 'L', 0x90, 'X', 'h', '/', 0x90, '<', '/', 'L', 0x90, 't', '/', 'H', 0x90}};\n"
+    )
+}
+
+/// B4 (task 034.01 AC3, repro): the reported runs in `__TEXT,__text` (a listed code section with
+/// the instruction flags) are not read, so the bundle step passes.
+#[test]
+fn bundle_openconnect_code_bytes_pass() {
+    let o = Opts {
+        a_extra: Box::leak(reported_runs_in("__TEXT,__text").into_boxed_str()),
+        ..Opts::default()
+    };
+    let fx = Fx::new(&o);
+    exit(&fx.run(), 0, "code bytes");
+    assert!(fx.out().join("lib/liba.1.dylib").exists());
+}
+
+/// B4b (task 034.01 AC3, other side): the same bytes in a data section still need a `keep` row.
+#[test]
+fn bundle_openconnect_data_bytes_refused() {
+    for sect in ["__TEXT,__const", "__DATA,__data"] {
+        let o = Opts {
+            a_extra: Box::leak(reported_runs_in(sect).into_boxed_str()),
+            ..Opts::default()
+        };
+        let fx = Fx::new(&o);
+        let out = fx.run();
+        exit(&out, 1, sect);
+        assert!(
+            text(&out.stderr)
+                .contains("lib/liba.1.dylib: compiled-in path /t is not in bundled-paths.txt"),
+            "{sect}: {}",
+            text(&out.stderr)
+        );
+        assert!(!fx.out().exists(), "{sect}");
+    }
+}
+
+/// B2 (task 034.01 AC2, §13, §8b G1 refused): real Homebrew paths not listed for the file fail the
+/// bundle step in a cstring, with a trailing slash, in a `__TEXT,__const` and a `__DATA,__data`
+/// array; nothing is written.
+#[test]
+fn bundle_openconnect_real_brew_paths_refused() {
+    for (src, run) in [
+        (
+            "const char *p = \"/usr/local/etc/gnutls/config\";\n",
+            "/usr/local/etc/gnutls/config",
+        ),
+        (
+            "const char *p = \"/opt/homebrew/lib/libocui-evil.dylib\";\n",
+            "/opt/homebrew/lib/libocui-evil.dylib",
+        ),
+        (
+            "const char *p = \"/usr/local/Cellar/ocui-evil/1.0/lib/x\";\n",
+            "/usr/local/Cellar/ocui-evil/1.0/lib/x",
+        ),
+        ("const char *p = \"/usr/local/etc/\";\n", "/usr/local/etc/"),
+        (
+            "const char *p = \"/opt/homebrew/lib/\";\n",
+            "/opt/homebrew/lib/",
+        ),
+        (
+            "const char p[] = \"/usr/local/etc/ocui/x\";\n",
+            "/usr/local/etc/ocui/x",
+        ),
+        (
+            "char p[] = \"/opt/homebrew/var/ocui/x\";\n",
+            "/opt/homebrew/var/ocui/x",
+        ),
+    ] {
+        let o = Opts {
+            a_extra: src,
+            ..Opts::default()
+        };
+        let fx = Fx::new(&o);
+        let out = fx.run();
+        exit(&out, 1, run);
+        let w = format!("lib/liba.1.dylib: compiled-in path {run} is not in bundled-paths.txt");
+        assert!(
+            text(&out.stderr).contains(&w),
+            "{run}: {}",
+            text(&out.stderr)
+        );
+        assert!(!fx.out().exists(), "{run}");
+    }
+}
+
+/// B3 (task 034.01 §13 "with a listed path → allowed"): in `libgnutls.30.dylib` the `keep` row
+/// `<brew>/Cellar/gnutls/<v>/share/locale` admits the `/usr/local` form unchanged, and the `patch`
+/// row `<brew>/etc/gnutls/config` admits `/usr/local/etc/gnutls/config` and overwrites it.
+#[test]
+fn bundle_openconnect_listed_usr_local_paths_allowed() {
+    let o = Opts {
+        ocx_name: "libgnutls.30.dylib",
+        ocx_extra: "const char *l = \"/usr/local/Cellar/gnutls/3.8.14/share/locale\";\nconst char *c = \"/usr/local/etc/gnutls/config\";\n",
+        ..Opts::default()
+    };
+    let fx = Fx::new(&o);
+    exit(&fx.run(), 0, "listed");
+    let bytes = fs::read(fx.out().join("lib/libgnutls.30.dylib")).unwrap();
+    assert_eq!(
+        count(&bytes, b"/usr/local/Cellar/gnutls/3.8.14/share/locale\0"),
+        1
+    );
+    assert_eq!(count(&bytes, b"/usr/local/etc/gnutls/config"), 0);
+    assert_eq!(count(&bytes, b"/System/ocui-none\0"), 1);
+}
+
+/// B8 (task 034.01, G1 default branch): a section the test defines (`__DATA,__ocui_q9`) is read,
+/// and a test-defined path in it is refused.
+#[test]
+fn bundle_openconnect_test_defined_section_refused() {
+    let o = Opts {
+        a_extra: "__attribute__((section(\"__DATA,__ocui_q9\"))) const char q9[] = \"/ocui-test-defined/q9\";\n",
+        ..Opts::default()
+    };
+    let fx = Fx::new(&o);
+    let out = fx.run();
+    exit(&out, 1, "q9");
+    assert!(
+        text(&out.stderr).contains(
+            "lib/liba.1.dylib: compiled-in path /ocui-test-defined/q9 is not in bundled-paths.txt"
+        ),
+        "{}",
+        text(&out.stderr)
+    );
+}
+
+/// B10 (task 034.01 F5, G1 section rule): a section is skipped only when its name is on
+/// `CODE_SECTIONS` and its flags have an instruction bit. Built dylibs: a test-defined
+/// `pure_instructions` section, `__TEXT,__const` declared `pure_instructions` and `__DATA,__ocui_q9`
+/// are read (the path in them refused); `__TEXT,__text` is not. With a stub `otool`: a listed name
+/// without the flags and an unlisted name with them are listed; `__TEXT,__stubs` and
+/// `__TEXT,__stub_helper` with the flags are skipped.
+#[test]
+fn macho_sections_skips_only_listed_code_sections() {
+    for sect in [
+        "__TEXT,__ocui_q9,regular,pure_instructions",
+        "__TEXT,__const,regular,pure_instructions",
+        "__DATA,__ocui_q9",
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let c = format!("__asm__(\".section {sect}\\n.asciz \\\"/tmp/ocui-q9\\\"\\n\");\n");
+        let out = lib_sh_c(dir.path(), &c, "", "check_paths tree list.txt");
+        exit(&out, 1, sect);
+        assert!(
+            text(&out.stdout).contains(
+                "lib/libx.dylib: compiled-in path /tmp/ocui-q9 is not in bundled-paths.txt"
+            ),
+            "{sect}: {}",
+            text(&out.stdout)
+        );
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let c = "__asm__(\".section __TEXT,__text,regular,pure_instructions\\n.asciz \\\"/tmp/ocui-q9\\\"\\n\");\n";
+    exit(
+        &lib_sh_c(dir.path(), c, "", "check_paths tree list.txt"),
+        0,
+        "__TEXT,__text",
+    );
+
+    // Stub otool: one section per (segment, section, offset, flags).
+    let rows = [
+        ("__TEXT", "__text", 1000, "0x00000000"),
+        ("__TEXT", "__ocui_q9", 2000, "0x80000400"),
+        ("__TEXT", "__stubs", 3000, "0x80000408"),
+        ("__TEXT", "__stub_helper", 4000, "0x80000400"),
+        ("__TEXT", "__text", 5000, "0x80000400"),
+        ("__DATA", "__ocui_q9", 6000, "0x00000400"),
+        ("__TEXT", "__cstring", 7000, "0x00000002"),
+    ];
+    let out = stub_macho_sections(&stub_listing(&rows), 0);
+    exit(&out, 0, "stub");
+    assert_eq!(text(&out.stdout), "1000 16\n2000 16\n6000 16\n7000 16\n");
+}
+
+/// The bytes of the file `x` the stub-otool rows run on (every stub offset + size lies inside).
+const STUB_FILE_SIZE: usize = 8192;
+
+/// An `otool -l` listing (otool's exact key prefixes) of one segment holding one section per
+/// (segment name, section name, offset, flags) row, each of size 0x10.
+fn stub_listing(rows: &[(&str, &str, u32, &str)]) -> String {
+    use std::fmt::Write as _;
+    let mut listing = String::from("x:\nLoad command 1\n      cmd LC_SEGMENT_64\n");
+    for (seg, sect, off, flags) in rows {
+        write!(
+            listing,
+            "Section\n  sectname {sect}\n   segname {seg}\n      addr 0x0\n      size 0x10\n    offset {off}\n     align 2^0 (1)\n    reloff 0\n    nreloc 0\n     flags {flags}\n reserved1 0\n reserved2 0\n"
+        )
+        .unwrap();
+    }
+    listing
+}
+
+/// `macho_sections x` in a temp directory holding `x` (`STUB_FILE_SIZE` bytes) with a stub `otool`
+/// that prints `listing` and exits `code`. A file `Q` there after the run means a section name
+/// ran as a command.
+fn stub_macho_sections(listing: &str, code: i32) -> Output {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("listing"), listing).unwrap();
+    fs::write(dir.path().join("x"), vec![0u8; STUB_FILE_SIZE]).unwrap();
+    let bin = dir.path().join("bin");
+    fs::create_dir(&bin).unwrap();
+    fs::write(
+        bin.join("otool"),
+        format!(
+            "#!/bin/sh\ncat '{}'\nexit {code}\n",
+            dir.path().join("listing").display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(bin.join("otool"), fs::Permissions::from_mode(0o755)).unwrap();
+    let out = Command::new("bash")
+        .arg("-c")
+        .arg(format!(
+            ". '{}'; macho_sections x",
+            repo().join("packaging/lib.sh").display()
+        ))
+        .current_dir(dir.path())
+        .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
+        .output()
+        .unwrap();
+    assert!(
+        !dir.path().join("Q").exists(),
+        "a section name ran as a command"
+    );
+    out
+}
+
+/// B13 (task 034.01 round 2, F1 of both reviews, stub otool): a section is on `CODE_SECTIONS` only
+/// when its whole segment name and whole section name equal an entry's two halves; any other
+/// name, with the instruction flags, is listed (read). Each row is one section at offset 2000
+/// with flags 0x80000400; a listed `__TEXT,__text` at 1000 is the control (skipped).
+#[test]
+fn macho_sections_compares_whole_names() {
+    let names = [
+        ("__TEXT", "__text x"),
+        ("__TEXT", "__stubs q"),
+        ("__TEXT", "__stubs zz"),
+        ("__TEXT", "__stub_helper z"),
+        ("__TEXT", "__text\tq"),
+        ("__TEXT", "__text "),
+        ("__TEXT", " __text"),
+        ("__TEXT", "__textx"),
+        ("__TEXT", "__TEXT,__text"),
+        ("__TEXT", "__text __TEXT,__stubs"),
+        ("__TEXT", ""),
+        ("__TEXT x", "__text"),
+        ("__TEXT\tx", "__stubs"),
+        ("__TEXT (does not match segment)", "__text"),
+        ("__TEXT x (does not match segment)", "__text"),
+        ("__DATA", "__text"),
+        ("__TEXT,__text", "__stubs"),
+        ("", "__text"),
+        ("__text", "__TEXT"),
+    ];
+    for (seg, sect) in names {
+        let rows = [
+            ("__TEXT", "__text", 1000, "0x80000400"),
+            (seg, sect, 2000, "0x80000400"),
+        ];
+        let out = stub_macho_sections(&stub_listing(&rows), 0);
+        exit(&out, 0, sect);
+        assert_eq!(text(&out.stdout), "2000 16\n", "({seg:?},{sect:?})");
+    }
+}
+
+/// B14 (task 034.01 round 2, F1 class: anything otool prints off its grammar is read): a listing
+/// whose section blocks do not parse, an otool failure, or a section past the end of the file
+/// gives the one line `0 <file size>` (the whole file is read). Section names holding a newline
+/// (the line after the name is then not otool's next key) and a name that would put an arithmetic
+/// expression in the flags field are among them; neither runs as a command (no file `Q`).
+#[test]
+fn macho_sections_reads_whole_file_off_grammar() {
+    let good = stub_listing(&[("__TEXT", "__text", 1000, "0x80000400")]);
+    let whole = format!("0 {STUB_FILE_SIZE}\n");
+    let cases: Vec<(&str, String, i32)> = vec![
+        (
+            "newline in sectname",
+            good.replace("  sectname __text\n", "  sectname __text\nx\n"),
+            0,
+        ),
+        (
+            "newline in segname",
+            good.replace("   segname __TEXT\n", "   segname __TEXT\n\n"),
+            0,
+        ),
+        (
+            "flags line injected by a name",
+            good.replace("  sectname __text\n", "  sectname \nflags x[$(:>Q)]\n"),
+            0,
+        ),
+        (
+            "offset not decimal",
+            good.replace("    offset 1000\n", "    offset x[$(:>Q)]\n"),
+            0,
+        ),
+        (
+            "flags not hex",
+            good.replace("     flags 0x80000400\n", "     flags x[$(:>Q)]\n"),
+            0,
+        ),
+        (
+            "size not hex",
+            good.replace("      size 0x10\n", "      size 16\n"),
+            0,
+        ),
+        (
+            "size over 64 bits",
+            good.replace("      size 0x10\n", "      size 0x10000000000000000\n"),
+            0,
+        ),
+        (
+            "missing offset line",
+            good.replace("    offset 1000\n", ""),
+            0,
+        ),
+        (
+            "segname before sectname",
+            good.replace(
+                "  sectname __text\n   segname __TEXT\n",
+                "   segname __TEXT\n  sectname __text\n",
+            ),
+            0,
+        ),
+        (
+            "key with other spacing",
+            good.replace("  sectname __text\n", " sectname __text\n"),
+            0,
+        ),
+        (
+            "listing ends inside a block",
+            good[..good.find("     align").unwrap()].to_owned(),
+            0,
+        ),
+        (
+            "section past the end of the file",
+            good.replace("    offset 1000\n", "    offset 8180\n"),
+            0,
+        ),
+        (
+            "size negative in 64-bit arithmetic",
+            good.replace("      size 0x10\n", "      size 0xffffffffffffffff\n"),
+            0,
+        ),
+        ("otool fails", good.clone(), 1),
+    ];
+    for (name, listing, code) in cases {
+        let out = stub_macho_sections(&listing, code);
+        exit(&out, 0, name);
+        assert_eq!(text(&out.stdout), whole, "{name}");
+    }
+    // Control: the unchanged listing skips its listed code section.
+    let out = stub_macho_sections(&good, 0);
+    assert_eq!(text(&out.stdout), "", "control");
+}
+
+/// Builds `tree/lib/libx.dylib` in `dir` from a section `__TEXT,__ocui_pat` (`pure_instructions`)
+/// holding `/tmp/ocui-sp`, then writes `sect` (and `seg`, when given) over that section's 16-byte
+/// name fields in the load commands (NUL padded).
+fn patched_dylib(dir: &Path, sect: &[u8], seg: Option<&[u8]>) {
+    let c = "__asm__(\".section __TEXT,__ocui_pat,regular,pure_instructions\\n.asciz \\\"/tmp/ocui-sp\\\"\\n\");\n";
+    exit(&lib_sh_c(dir, c, "", ":"), 0, "build");
+    let lib = dir.join("tree/lib/libx.dylib");
+    let mut b = fs::read(&lib).unwrap();
+    let mut field = [0u8; 16];
+    field[..10].copy_from_slice(b"__ocui_pat");
+    let at: Vec<usize> = (0..4096 - 16).filter(|&i| b[i..i + 16] == field).collect();
+    assert_eq!(at.len(), 1, "one __ocui_pat name field in the header");
+    let put = |b: &mut Vec<u8>, i: usize, v: &[u8]| {
+        assert!(v.len() <= 16);
+        b[i..i + 16].fill(0);
+        b[i..i + v.len()].copy_from_slice(v);
+    };
+    put(&mut b, at[0], sect);
+    if let Some(seg) = seg {
+        assert_eq!(&b[at[0] + 16..at[0] + 22], b"__TEXT");
+        put(&mut b, at[0] + 16, seg);
+    }
+    fs::write(&lib, b).unwrap();
+}
+
+/// One B15 header-patched row: (section name, segment name if changed, refused).
+type PatchRow = (&'static [u8], Option<&'static [u8]>, bool);
+
+/// B15 (task 034.01 round 2, F1 of both reviews, built dylibs): `check_paths` refuses the path in
+/// a section with the instruction flags whose name is not, as a whole, on `CODE_SECTIONS`, built by
+/// the compiler (a section attribute, `.section` asm) or written into the header. Rows reading the
+/// whole file (a name holding a newline, a name writing an arithmetic expression into the flags
+/// line) are refused too and run nothing. Control: a section renamed to exactly `__TEXT,__text` is
+/// skipped (exit 0), so the patching alone refuses nothing.
+#[test]
+fn check_paths_refuses_unlisted_code_section_names() {
+    let line = "lib/libx.dylib: compiled-in path /tmp/ocui-sp is not in bundled-paths.txt";
+    for sect in [
+        "__TEXT,__text x",
+        "__TEXT,__stubs q",
+        "__TEXT,__stubs x",
+        "__DATA,__text x",
+        "__TEXT,__textx",
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let c = format!(
+            "__asm__(\".section {sect},regular,pure_instructions\\n.asciz \\\"/tmp/ocui-sp\\\"\\n\");\nint f(void) {{ return 1; }}\n"
+        );
+        let out = lib_sh_c(dir.path(), &c, "", "check_paths tree list.txt");
+        exit(&out, 1, sect);
+        assert!(
+            text(&out.stdout).contains(line),
+            "{sect}: {}",
+            text(&out.stdout)
+        );
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let c = "__attribute__((section(\"__TEXT,__text x,regular,pure_instructions\"))) const char q[] = \"/usr/local/etc/gnutls/config\";\n";
+    let out = lib_sh_c(dir.path(), c, "", "check_paths tree list.txt");
+    exit(&out, 1, "attribute __text x");
+    assert!(
+        text(&out.stdout).contains(
+            "lib/libx.dylib: compiled-in path /usr/local/etc/gnutls/config is not in bundled-paths.txt"
+        ),
+        "{}",
+        text(&out.stdout)
+    );
+
+    let patched: [PatchRow; 10] = [
+        (b"__text\tq", None, true),
+        (b"__stubs zz", None, true),
+        (b"__stub_helper z", None, true),
+        (b"__text ", None, true),
+        (b"__text", Some(b"__TEXT x"), true),
+        (b"__stubs", Some(b"__TEXT\tx"), true),
+        (b"__text\nx", None, true),
+        (b"__text", Some(b"__TEXT\n"), true),
+        (b"\nflags x[$(:>Q)]", None, true),
+        (b"__text", None, false),
+    ];
+    for (sect, seg, refused) in patched {
+        let dir = tempfile::tempdir().unwrap();
+        patched_dylib(dir.path(), sect, seg);
+        let out = Command::new("bash")
+            .arg("-c")
+            .arg(format!(
+                ". '{}'; check_paths tree list.txt",
+                repo().join("packaging/lib.sh").display()
+            ))
+            .current_dir(dir.path())
+            .output()
+            .unwrap();
+        let name = format!(
+            "{:?},{:?}",
+            seg.map(String::from_utf8_lossy),
+            String::from_utf8_lossy(sect)
+        );
+        assert!(
+            !dir.path().join("Q").exists(),
+            "{name}: a name ran as a command"
+        );
+        if refused {
+            exit(&out, 1, &name);
+            assert!(
+                text(&out.stdout).contains(line),
+                "{name}: {}",
+                text(&out.stdout)
+            );
+        } else {
+            exit(&out, 0, &name);
+        }
+    }
+}
+
+/// B12 (task 034.01): no row of `bundled-paths.txt` covers instruction bytes only (those sections
+/// are not read, so such a row is dead).
+#[test]
+fn no_rows_for_instruction_sections_only() {
+    let list = fs::read_to_string(repo().join("packaging/bundled-paths.txt")).unwrap();
+    let dead: Vec<&str> = list
+        .lines()
+        .filter(|l| !l.starts_with('#'))
+        .filter(|l| {
+            l.split('\t').nth(3).is_some_and(|r| {
+                r == "P6 __TEXT,__text" || r.starts_with("instruction bytes in __TEXT,__text")
+            })
+        })
+        .collect();
+    assert!(dead.is_empty(), "{dead:#?}");
 }
 
 /// The six compiled-in config and module paths of p11-kit 0.26.6 (probe R3), written here.
@@ -1670,7 +2163,7 @@ fn bundled_paths_rows_and_tokens() {
             }
         }
     }
-    // Rounds 3-4 (review rounds 2-3 F1): a run holding a `/`, anywhere, in any section, passes
+    // Rounds 3-4 (review rounds 2-3 F1): a run holding a `/`, anywhere, in any scanned section (task 034.01: not the listed code sections), passes
     // only by a `keep` row of its file or as a whole-run /System/ocui-none or system_path.
     // (C source, list, want)
     let nf = "is not in bundled-paths.txt";
@@ -1731,14 +2224,26 @@ fn bundled_paths_rows_and_tokens() {
             "libx.dylib\tkeep\t/System/Library/Frameworks/X.framework/X\twhy\n",
             None,
         ),
-        // A code section is read like any other (round 4: every run holding a `/`).
+        // Task 034.01 (ruling (ii), Known limit 2): bytes in a listed code section
+        // (`__TEXT,__text` with the instruction flags) are not read; the same strings in a data
+        // section are still refused.
         (
             "__attribute__((section(\"__TEXT,__text\"))) const char p[] = \"/Users/Shared/evil\";\n",
+            "",
+            None,
+        ),
+        (
+            "__attribute__((section(\"__TEXT,__text\"))) const char p[] = \"/ocui-test/a/b\";\n",
+            "",
+            None,
+        ),
+        (
+            "const char p[] = \"/Users/Shared/evil\";\n",
             "",
             Some(format!("compiled-in path /Users/Shared/evil {nf}")),
         ),
         (
-            "__attribute__((section(\"__TEXT,__text\"))) const char p[] = \"/ocui-test/a/b\";\n",
+            "const char p[] = \"/ocui-test/a/b\";\n",
             "",
             Some(format!("compiled-in path /ocui-test/a/b {nf}")),
         ),
@@ -1779,7 +2284,7 @@ fn bundled_paths_rows_and_tokens() {
             }
         }
     }
-    // Round 4 (review round 3 F1, human ruling A): every run holding a `/`, in any section,
+    // Round 4 (review round 3 F1, human ruling A): every run holding a `/`, in any scanned section (task 034.01),
     // passes only as a whole-run /System/ocui-none or system_path, or by a `keep` row of its
     // file. The review's volfs shapes first, then the default arm with test-defined paths.
     let tx = "__attribute__((section(\"__TEXT,__text\"))) ";
@@ -1792,10 +2297,7 @@ fn bundled_paths_rows_and_tokens() {
             "const char p[] = \"x=/.vol/1/2\";\n".to_string(),
             "x=/.vol/1/2",
         ),
-        (
-            format!("{tx}const char p[] = \"/.vol/1/2\";\n"),
-            "/.vol/1/2",
-        ),
+        ("const char p[] = \"/.vol/1/2\";\n".to_string(), "/.vol/1/2"),
         (
             "const char p[] = \"\\x01/.vol/1/2\";\n".to_string(),
             "/.vol/1/2",
@@ -1819,7 +2321,7 @@ fn bundled_paths_rows_and_tokens() {
             "/.NOFOLLOW/x",
         ),
         (
-            format!("{tx}const char p[] = \"/.resolve/1/2\";\n"),
+            "const char p[] = \"/.resolve/1/2\";\n".to_string(),
             "/.resolve/1/2",
         ),
         (
@@ -1840,6 +2342,17 @@ fn bundled_paths_rows_and_tokens() {
         exit(&out, 1, &c);
         let w = format!("lib/libx.dylib: compiled-in path {run} {nf}");
         assert!(text(&out.stdout).contains(&w), "{c}: {}", text(&out.stdout));
+    }
+    // Task 034.01 (ruling (ii), Known limit 2): round 4's volfs shapes placed in `__TEXT,__text`
+    // (a listed code section with the instruction flags) are not read.
+    for run in ["/.vol/1/2", "/.resolve/1/2"] {
+        let dir = tempfile::tempdir().unwrap();
+        let c = format!("{tx}const char p[] = \"{run}\";\n");
+        exit(
+            &lib_sh_c(dir.path(), &c, "", "check_paths tree list.txt"),
+            0,
+            &c,
+        );
     }
     // system_path: the closed list of sealed-volume prefixes (/usr/lib/, /System/Library/
     // Frameworks/), every component [A-Za-z0-9._+-]+ and not . or ..

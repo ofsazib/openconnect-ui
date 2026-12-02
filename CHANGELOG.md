@@ -11,6 +11,10 @@ section for `X.Y.Z` with the pull requests merged into `dev` since the previous 
 
 The first tagged release adds the first section.
 
+## 0.1.1 — 2026-12-02
+
+- [security_sensitive] [Bug] Release workflow fails: retired arm64 runner, Intel openconnect path check, scan on cancelled jobs (task 034.01) (#79)
+
 ## 0.1.0 — 2026-12-02
 
 First release.

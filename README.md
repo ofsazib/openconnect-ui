@@ -18,8 +18,8 @@ built by CI from a version tag (`docs/release.md`). The apps are ad-hoc signed, 
 (ADR 0013), so macOS treats them as from an unidentified developer; the cask's `postflight_steps`
 removes the quarantine attribute, so the first launch shows no Gatekeeper prompt. The cask states
 the minimum macOS for each architecture: the app's own binaries run on macOS 13, but the bundled
-openconnect needs what its build runner had (expected macOS 14 on Apple Silicon and 15 on Intel;
-the first release build sets the actual values; spec A4).
+openconnect needs what its build runner had (expected macOS 15 on both;
+the release build sets the actual values; spec A4).
 
 - **First launch:** the app asks for the administrator password to install its Helper (see _Install
   the Helper from the app_ below).
@@ -280,7 +280,7 @@ Helper then logs `signature check disabled: dev build` and checks the uid only).
 
 ## Supported Macs and the idle budget
 
-Releases are one app per architecture (Homebrew, above); the Rust binaries target macOS 13.0, and the app's minimum is the highest `minos` of the bundled openconnect: the cask states it per architecture (expected macOS 14 on Apple Silicon and 15 on Intel; the first release build sets the actual values; spec A4). For one universal bundle, `make bundle`
+Releases are one app per architecture (Homebrew, above); the Rust binaries target macOS 13.0, and the app's minimum is the highest `minos` of the bundled openconnect: the cask states it per architecture (expected macOS 15 on both: the libraries the macos-15 runners have or build; the release build sets the actual values; spec A4). For one universal bundle, `make bundle`
 builds the Agent, the Helper and `ocui` for `aarch64-apple-darwin` and `x86_64-apple-darwin` (both targets are in
 `rust-toolchain.toml`; `.cargo/config.toml` sets `MACOSX_DEPLOYMENT_TARGET` to 13.0) and joins each pair
 with `lipo -create`. `packaging/check-bundle.sh` then checks the archs (`x86_64 arm64`, or the one `RELEASE_ARCH` names, the bundled openconnect included) and `minos 13.0` of `Contents/MacOS/agent`, `Contents/MacOS/helper`, `Contents/MacOS/ocui` and every other regular file in the bundle that `lipo` reads outside `Contents/Helpers/openconnect/` (symlinks are not followed), and that `LSMinimumSystemVersion` is the highest of 13.0 and the bundled openconnect's `minos`. `make typecheck` (part of `make check`) also runs `cargo check` for

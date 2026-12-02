@@ -40,7 +40,8 @@
 # openconnect's default vpnc-script); then each
 # Mach-O is ad-hoc signed (arm64 needs a signature to run). The tree must then pass lib.sh
 # check_load_graph, check_imports (packaging/bundled-imports.txt) and check_paths (every run holding
-# a `/` in any section of a bundled Mach-O, split at bytes outside 0x20-0x7e, is as a whole
+# a `/` in any section of a bundled Mach-O but its listed code sections (lib.sh CODE_SECTIONS), split
+# at bytes outside 0x20-0x7e, is as a whole
 # /System/ocui-none or a lib.sh system_path, or a `keep` row of packaging/bundled-paths.txt).
 #
 # Notices <notices>: packaging/third-party-header.md, then one table row per bundled file:

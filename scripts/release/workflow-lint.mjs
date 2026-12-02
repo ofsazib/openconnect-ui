@@ -25,6 +25,12 @@
 // GitHub's do. A key holding `${{` or named `secrets` (any case) is refused. Limits: text outside
 // `${{ }}` in a non-`if` string is not an expression and is not checked; property names after
 // `matrix`, `needs` and `steps` are not checked.
+// Runner images (release.yml only; task 034.01): RUNNERS is the closed list of GitHub-hosted macOS
+// images, oldest first per arch. `build` runs on `${{ matrix.runner }}` with exactly two include rows
+// {arch, runner} (arm64, x86_64), each runner the oldest RUNNERS image of its arch; `install-test` runs
+// on `${{ matrix.runner }}` over exactly the build rows' runners; every other job runs on a RUNNERS
+// name and has no strategy. Anything else (macos-latest, a name off the list, an array, another
+// expression, another matrix or strategy key) is refused.
 // Every other workflow file: those rules with no TOKEN_SITES; a top-level `permissions` mapping;
 // every value under any `permissions` key `read` or `none`; triggers only from OTHER_TRIGGERS (so
 // no pull_request_target, workflow_run, schedule…).
@@ -70,6 +76,14 @@ const FUNCTIONS = ['always', 'success', 'failure', 'cancelled', 'contains', 'sta
 const LITERALS = ['true', 'false', 'null'];
 const OPERATORS = ['==', '!=', '<=', '>=', '&&', '||', '<', '>', '!', '.', '(', ')', ','];
 const OTHER_TRIGGERS = ['workflow_dispatch', 'pull_request', 'push'];
+/** GitHub-hosted macOS images a release job may run on (closed list; actions/runner-images README), oldest first within each arch. */
+const RUNNERS = [
+  ['macos-15', 'arm64'],
+  ['macos-15-intel', 'x86_64'],
+  ['macos-26', 'arm64'],
+  ['macos-26-intel', 'x86_64'],
+];
+const MATRIX_RUNNER = '${{ matrix.runner }}';
 
 /** Where a token may appear in release.yml: [path pattern, exact value, extra check of the step]. */
 const TOKEN_SITES = [
@@ -252,7 +266,55 @@ function checkRelease(file, doc) {
       if (typeof step.run === 'string' && step.run.includes('${{')) say(file, `${sp}.run`, 'an expression inside run (pass it through env)');
     });
   }
+  checkRunners(file, doc.jobs);
   checkExpressions(file, doc, true);
+}
+
+const archOf = (image) => RUNNERS.find(([name]) => name === image)?.[1];
+const oldest = (arch) => RUNNERS.find(([, a]) => a === arch)[0];
+const sameKeys = (o, keys) => isMap(o) && isDeepStrictEqual(Object.keys(o).sort(), [...keys].sort());
+
+/** The runner rules of release.yml (header): every unmatched shape is a problem. */
+function checkRunners(file, jobs) {
+  let buildRunners = null;
+  const build = jobs.build;
+  if (isMap(build)) {
+    if (build['runs-on'] !== MATRIX_RUNNER) say(file, 'jobs.build.runs-on', `must be exactly ${MATRIX_RUNNER}`);
+    const rows = build.strategy?.matrix?.include;
+    if (!sameKeys(build.strategy, ['matrix']) || !sameKeys(build.strategy.matrix, ['include']) || !Array.isArray(rows) || rows.length !== 2 || !rows.every((r) => sameKeys(r, ['arch', 'runner']))) {
+      say(file, 'jobs.build.strategy', 'must be exactly matrix.include rows {arch, runner} for arm64 and x86_64');
+    } else if (!isDeepStrictEqual(rows.map((r) => r.arch).sort(), ['arm64', 'x86_64'])) {
+      say(file, 'jobs.build.strategy.matrix.include', 'must hold arch arm64 and arch x86_64 once each');
+    } else {
+      let ok = true;
+      rows.forEach((r, i) => {
+        const p = `jobs.build.strategy.matrix.include[${i}].runner`;
+        const arch = archOf(r.runner);
+        if (arch === undefined) say(file, p, `${r.runner} is not an image of RUNNERS`);
+        else if (arch !== r.arch) say(file, p, `${r.runner} runs ${arch}, not ${r.arch}`);
+        else if (r.runner !== oldest(r.arch)) say(file, p, `${r.runner} is not the oldest ${r.arch} image of RUNNERS (${oldest(r.arch)})`);
+        else return;
+        ok = false;
+      });
+      if (ok) buildRunners = rows.map((r) => r.runner).sort();
+    }
+  }
+  const it = jobs['install-test'];
+  if (isMap(it)) {
+    if (it['runs-on'] !== MATRIX_RUNNER) say(file, 'jobs.install-test.runs-on', `must be exactly ${MATRIX_RUNNER}`);
+    const list = it.strategy?.matrix?.runner;
+    const want = buildRunners ?? ['arm64', 'x86_64'].map(oldest).sort();
+    if (!sameKeys(it.strategy, ['matrix']) || !sameKeys(it.strategy.matrix, ['runner']) || !Array.isArray(list) || !isDeepStrictEqual([...list].sort(), want)) {
+      say(file, 'jobs.install-test.strategy.matrix.runner', `must be exactly the build runners [${want.join(', ')}]`);
+    }
+  }
+  for (const [name, job] of Object.entries(jobs)) {
+    if (name === 'build' || name === 'install-test' || !isMap(job)) continue;
+    const p = keyPath('jobs', name);
+    const r = job['runs-on'];
+    if (typeof r !== 'string' || archOf(r) === undefined) say(file, `${p}.runs-on`, `${typeof r === 'string' ? r : JSON.stringify(r)} is not an image of RUNNERS`);
+    if ('strategy' in job) say(file, `${p}.strategy`, 'not allowed');
+  }
 }
 
 function checkOther(file, doc) {

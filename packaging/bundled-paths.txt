@@ -1,7 +1,8 @@
 # Compiled-in path strings bundled Mach-Os may hold (task 031 rounds 2-4, G9), read by
 # packaging/lib.sh path_classify (patch_paths, check_paths): one row per string, TAB-separated:
 # <bundled file name>	<kind>	<template>	<why>
-# A path string is each run, holding a `/`, of a section that holds file bytes (code included),
+# A path string is each run, holding a `/`, of a section that holds file bytes and is not a listed
+# code section (lib.sh CODE_SECTIONS with the instruction flags; task 034.01: code is not read),
 # split at every byte outside 0x20-0x7e. It passes only when the whole run is /System/ocui-none or
 # a lib.sh system_path (under /usr/lib/ or /System/Library/Frameworks/), or when the first row of
 # its file whose template matches it is a `keep` row; any other run fails the bundle step and
@@ -11,7 +12,8 @@
 # string stays, for the reason given. <brew> = /opt/homebrew, /usr/local or the bundle step's
 # Homebrew prefix; <v> = one version component.
 # Strings from openconnect 9.21, p11-kit 0.26.6 and gnutls 3.8.14 (031-log-plan.md: Fix Round 2
-# probes R2-R4, R8; Fix Round 3 P5; Fix Round 4 P6, P7). A row whose reason is `P6 <sections>` is
+# probes R2-R4, R8; Fix Round 3 P5; Fix Round 4 P6, P7); rows of task 034.01 from the arm64_sequoia
+# and x86_64 builds the release runners use (034.01-log-plan.md R6, R7, Appendix A). A row whose reason is `P6 <sections>` is
 # a run of those sections that meets the P6 claim, which T84 checks on the build Mac
 # (crates/helper/tests/openconnect_bundle.rs, bundled_paths_rows_are_justified): no printf
 # conversion, no `$NAME/`, `${...}/` or `$(...)/`, no `~/`, and every non-empty suffix of the run,
@@ -75,8 +77,6 @@ libtomcrypt.1.dylib	keep	/ 	binary bytes in __TEXT,__cstring (P5), not a path
 libtomcrypt.1.dylib	keep	l~/	table bytes in __TEXT,__const (P5), not a string
 libunistring.5.dylib	keep	~/	table bytes in __TEXT,__const (P5), not a string
 libunistring.5.dylib	keep	Y~/	table bytes in __TEXT,__const (P5), not a string
-libgnutls.30.dylib	keep	R~/	instruction bytes in __TEXT,__text (P5), not a string
-libhogweed.7.0.dylib	keep	~/	instruction bytes in __TEXT,__text (P5), not a string
 libgmp.10.dylib	keep	 "#&')*./125689?@BCFGIJN	table bytes in __TEXT,__const (P7), not a string; read as a path from cwd / it names / or nothing
 libgmp.10.dylib	keep	!"#%&'(*+,./01345689:;=>?@ACDEFGIJKLMNPQRSTUWXYZ[\]^`abcdefghijlmnopqrstuvwxyz{|}~	table bytes in __TEXT,__const (P7), not a string; read as a path from cwd / it names / or nothing
 libgmp.10.dylib	keep	./	table bytes in __TEXT,__const (P7), not a string; read as a path from cwd / it names / or nothing
@@ -120,7 +120,6 @@ libopenconnect.5.dylib	keep	%s https://%s:%d/%s	printf format of URL, HTTP, XML 
 libopenconnect.5.dylib	keep	%s/%s	printf format that may build a path at run time (P7; Known limit 18)
 libopenconnect.5.dylib	keep	%s/csdXXXXXX	CSD temp file template (P7): --csd-wrapper only, which args::build never emits
 libopenconnect.5.dylib	keep	%s/prelogin.esp?tmp=tmp&clientVer=4100&clientos=%s	printf format of URL, HTTP, XML or user-agent text sent to the server (P7), not a file path
-libopenconnect.5.dylib	keep	/.	instruction bytes in __TEXT,__text (P7), not a string; read as a path from cwd / it names / or nothing
 libopenconnect.5.dylib	keep	</HostName><HostAddress>%s	printf format of URL, HTTP, XML or user-agent text sent to the server (P7), not a file path
 libopenconnect.5.dylib	keep	</HostName><HostAddress>%s/ssl-vpn</HostAddress></HostEntry>	printf format of URL, HTTP, XML or user-agent text sent to the server (P7), not a file path
 libopenconnect.5.dylib	keep	AVP 0x%x/0x%x:%s	printf format of a log or error message (P7), not a file path
@@ -170,17 +169,11 @@ libstoken.1.dylib	keep	%s </%s>	printf format of URL, HTTP, XML or user-agent te
 libstoken.1.dylib	keep	%s/%s	printf format that may build a path at run time (P7; Known limit 18)
 libtomcrypt.1.dylib	keep	./	table bytes in __TEXT,__const (P7), not a string; read as a path from cwd / it names / or nothing
 libtomcrypt.1.dylib	keep	P/.	table bytes in __TEXT,__const (P7), not a string; read as a path from cwd / it names / or nothing
-libtomcrypt.1.dylib	keep	il8/%@9	instruction bytes in __TEXT,__text (P7), not a string; read as a path from cwd / it names / or nothing
 libunistring.5.dylib	keep	..............................................................................................................................................................................................////...7667......................................................hhhhhhhhhhhhhhhhhhhhhh...........hhhhhhhhhhhhhhhhhhhhhddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd.dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd....ddddddddddddddddddddddddddddddddddddd...........dddddddddddddddd..dddd..........dd.ddddddd........dd..dd....dd..dd....ddd..d0.dddd................dddd.........d.............//.6666.dd..d....dd....77dd6.666R66................////////.666....d.d.....////////////............dd.ddd.d6dd.dd.d...............7..........//////.../..........dd./........//.................776666677666dddd6/666d67ddd66dd6dd666.d....dd7dddddd67767d66R7dd76666666/..66SSRR........................../..................................././....///.e...	table bytes in __TEXT,__const (P7), not a string; read as a path from cwd / it names / or nothing
 libunistring.5.dylib	keep	./	table and instruction bytes in __TEXT,__const, __TEXT,__text (P7), not a string; read as a path from cwd / it names / or nothing
 libunistring.5.dylib	keep	./L	table bytes in __TEXT,__const (P7), not a string; read as a path from cwd / it names / or nothing
 libunistring.5.dylib	keep	/.	table bytes in __TEXT,__const (P7), not a string; read as a path from cwd / it names / or nothing
-openconnect	keep	!,/	P6 __TEXT,__text
-openconnect	keep	!L/	P6 __TEXT,__text
-openconnect	keep	!h/	P6 __TEXT,__text
 openconnect	keep	/	P6 __DATA_CONST,__const __DATA_CONST,__got __TEXT,__text __TEXT,__unwind_info
-openconnect	keep	/@	P6 __TEXT,__text
-openconnect	keep	A/	P6 __TEXT,__text
 openconnect	keep	Copy TOS / TCLASS field into DTLS and ESP packets	P6 __TEXT,__cstring
 openconnect	keep	Disable password/SecurID authentication	P6 __TEXT,__cstring
 openconnect	keep	General failure in TOTP/HOTP support	P6 __TEXT,__cstring
@@ -188,7 +181,6 @@ openconnect	keep	Indicate path MTU to/from server	P6 __TEXT,__cstring
 openconnect	keep	Passphrase MCAPASS for MCACERT/MCAKEY	P6 __TEXT,__cstring
 openconnect	keep	SIGINT/SIGTERM	P6 __TEXT,__cstring
 openconnect	keep	Unrecoverable I/O error; exiting.	P6 __TEXT,__cstring
-openconnect	keep	h/	P6 __TEXT,__text
 openconnect	keep	https://www.infradead.org/openconnect/mail.html	P6 __TEXT,__cstring
 openconnect	keep	https://www.infradead.org/openconnect/vpnc-script.html	P6 __TEXT,__cstring
 libgmp.10.dylib	keep	 !!"#$%%&'())*+,--./012234567789:;<==>?@ABCCDEFGHIJKKLMNOPQRSTUVVWXYZ[\]^_`abcdefghijkllmnopqrstuwxyz{|}~	P6 __TEXT,__const
@@ -198,30 +190,20 @@ libgmp.10.dylib	keep	#/	P6 __TEXT,__const __TEXT,__text
 libgmp.10.dylib	keep	$%&'()*+,-./0123456789:;<=	P6 __TEXT,__const
 libgmp.10.dylib	keep	'[H/	P6 __TEXT,__const
 libgmp.10.dylib	keep	*K/	P6 __TEXT,__const
-libgmp.10.dylib	keep	*L/@	P6 __TEXT,__text
 libgmp.10.dylib	keep	+/Z	P6 __TEXT,__const
 libgmp.10.dylib	keep	-/RPA	P6 __TEXT,__const
 libgmp.10.dylib	keep	/	P6 __TEXT,__const __TEXT,__text __TEXT,__unwind_info
 libgmp.10.dylib	keep	/ 	P6 __TEXT,__const __TEXT,__text
 libgmp.10.dylib	keep	/"	P6 __TEXT,__const
-libgmp.10.dylib	keep	/#	P6 __TEXT,__text
 libgmp.10.dylib	keep	/# }P	P6 __TEXT,__const
 libgmp.10.dylib	keep	/(	P6 __TEXT,__const
 libgmp.10.dylib	keep	/+K	P6 __TEXT,__const
 libgmp.10.dylib	keep	/+o	P6 __TEXT,__const
-libgmp.10.dylib	keep	//	P6 __TEXT,__text
 libgmp.10.dylib	keep	/0;&	P6 __TEXT,__const
 libgmp.10.dylib	keep	/1	P6 __TEXT,__const
 libgmp.10.dylib	keep	/1[}	P6 __TEXT,__const
-libgmp.10.dylib	keep	/8	P6 __TEXT,__text
-libgmp.10.dylib	keep	/9	P6 __TEXT,__text
-libgmp.10.dylib	keep	/@	P6 __TEXT,__text
-libgmp.10.dylib	keep	/A	P6 __TEXT,__text
 libgmp.10.dylib	keep	/E	P6 __TEXT,__const __TEXT,__text
 libgmp.10.dylib	keep	/EhP	P6 __TEXT,__const
-libgmp.10.dylib	keep	/F	P6 __TEXT,__text
-libgmp.10.dylib	keep	/G	P6 __TEXT,__text
-libgmp.10.dylib	keep	/I	P6 __TEXT,__text
 libgmp.10.dylib	keep	/J	P6 __TEXT,__const
 libgmp.10.dylib	keep	/MHjg	P6 __TEXT,__const
 libgmp.10.dylib	keep	/T}	P6 __TEXT,__const
@@ -230,20 +212,13 @@ libgmp.10.dylib	keep	/_	P6 __TEXT,__const
 libgmp.10.dylib	keep	/`	P6 __TEXT,__const
 libgmp.10.dylib	keep	/c	P6 __TEXT,__const
 libgmp.10.dylib	keep	/eg	P6 __TEXT,__const
-libgmp.10.dylib	keep	/i.	P6 __TEXT,__text
-libgmp.10.dylib	keep	/in	P6 __TEXT,__text
-libgmp.10.dylib	keep	/k	P6 __TEXT,__text
 libgmp.10.dylib	keep	/m	P6 __TEXT,__const
 libgmp.10.dylib	keep	/o	P6 __TEXT,__const
 libgmp.10.dylib	keep	/t	P6 __TEXT,__const __TEXT,__text
 libgmp.10.dylib	keep	/y	P6 __TEXT,__const __TEXT,__text
-libgmp.10.dylib	keep	/y-	P6 __TEXT,__text
 libgmp.10.dylib	keep	/{	P6 __TEXT,__const
 libgmp.10.dylib	keep	/|	P6 __TEXT,__const
-libgmp.10.dylib	keep	/}	P6 __TEXT,__text
 libgmp.10.dylib	keep	/}4:	P6 __TEXT,__const
-libgmp.10.dylib	keep	1i/	P6 __TEXT,__text
-libgmp.10.dylib	keep	6Mi/8s	P6 __TEXT,__text
 libgmp.10.dylib	keep	9/	P6 __TEXT,__const __TEXT,__text
 libgmp.10.dylib	keep	:/`	P6 __TEXT,__const
 libgmp.10.dylib	keep	;/	P6 __TEXT,__const
@@ -251,7 +226,6 @@ libgmp.10.dylib	keep	</	P6 __TEXT,__const
 libgmp.10.dylib	keep	</{	P6 __TEXT,__const
 libgmp.10.dylib	keep	?M1/G	P6 __TEXT,__const
 libgmp.10.dylib	keep	@/	P6 __TEXT,__const
-libgmp.10.dylib	keep	B/	P6 __TEXT,__text
 libgmp.10.dylib	keep	C/	P6 __TEXT,__const
 libgmp.10.dylib	keep	D/	P6 __TEXT,__const
 libgmp.10.dylib	keep	D/mY	P6 __TEXT,__const
@@ -261,42 +235,31 @@ libgmp.10.dylib	keep	H/	P6 __TEXT,__const
 libgmp.10.dylib	keep	I/	P6 __TEXT,__const
 libgmp.10.dylib	keep	J/]	P6 __TEXT,__const
 libgmp.10.dylib	keep	K/	P6 __TEXT,__const
-libgmp.10.dylib	keep	L/	P6 __TEXT,__text
 libgmp.10.dylib	keep	N,/ 	P6 __TEXT,__const
-libgmp.10.dylib	keep	O/	P6 __TEXT,__text
 libgmp.10.dylib	keep	Oxv/	P6 __TEXT,__const
 libgmp.10.dylib	keep	P/	P6 __TEXT,__const
 libgmp.10.dylib	keep	P/+	P6 __TEXT,__const
 libgmp.10.dylib	keep	Q2/	P6 __TEXT,__const
-libgmp.10.dylib	keep	R/	P6 __TEXT,__text
-libgmp.10.dylib	keep	Rz/	P6 __TEXT,__text
 libgmp.10.dylib	keep	Si /c$	P6 __TEXT,__const
 libgmp.10.dylib	keep	T/	P6 __TEXT,__const __TEXT,__text
-libgmp.10.dylib	keep	T/xm	P6 __TEXT,__text
 libgmp.10.dylib	keep	W/	P6 __TEXT,__const
 libgmp.10.dylib	keep	X/	P6 __TEXT,__const
 libgmp.10.dylib	keep	Yl/	P6 __TEXT,__const
 libgmp.10.dylib	keep	Z/	P6 __TEXT,__const
 libgmp.10.dylib	keep	\/v	P6 __TEXT,__const
 libgmp.10.dylib	keep	^'/jM	P6 __TEXT,__const
-libgmp.10.dylib	keep	_/	P6 __TEXT,__text
-libgmp.10.dylib	keep	`/	P6 __TEXT,__text
 libgmp.10.dylib	keep	a/GP	P6 __TEXT,__const
 libgmp.10.dylib	keep	c^;a/o"Hb	P6 __TEXT,__const
-libgmp.10.dylib	keep	j/	P6 __TEXT,__text
 libgmp.10.dylib	keep	j/e	P6 __TEXT,__const
 libgmp.10.dylib	keep	k/	P6 __TEXT,__const
-libgmp.10.dylib	keep	kC/	P6 __TEXT,__text
 libgmp.10.dylib	keep	m/	P6 __TEXT,__const
 libgmp.10.dylib	keep	n/J	P6 __TEXT,__const
 libgmp.10.dylib	keep	nPQ3/?	P6 __TEXT,__const
-libgmp.10.dylib	keep	q/	P6 __TEXT,__text
 libgmp.10.dylib	keep	r/	P6 __TEXT,__const
 libgmp.10.dylib	keep	rI/"	P6 __TEXT,__const
 libgmp.10.dylib	keep	s*/	P6 __TEXT,__const
 libgmp.10.dylib	keep	s/!	P6 __TEXT,__const
 libgmp.10.dylib	keep	t/	P6 __TEXT,__const
-libgmp.10.dylib	keep	v/	P6 __TEXT,__text
 libgmp.10.dylib	keep	x/	P6 __TEXT,__const __TEXT,__text
 libgmp.10.dylib	keep	y/-	P6 __TEXT,__const
 libgmp.10.dylib	keep	y/Z	P6 __TEXT,__const
@@ -307,20 +270,10 @@ libgnutls.30.dylib	keep	 !"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNO	P6 __TE
 libgnutls.30.dylib	keep	 .o+=*BOX@%&#/^SE	P6 __TEXT,__cstring
 libgnutls.30.dylib	keep	 /	P6 __TEXT,__const __TEXT,__text
 libgnutls.30.dylib	keep	 Q/	P6 __TEXT,__const
-libgnutls.30.dylib	keep	! /	P6 __TEXT,__text
-libgnutls.30.dylib	keep	!$/	P6 __TEXT,__text
-libgnutls.30.dylib	keep	!,/	P6 __TEXT,__text
-libgnutls.30.dylib	keep	!/	P6 __TEXT,__text
 libgnutls.30.dylib	keep	!/,	P6 __TEXT,__cstring
-libgnutls.30.dylib	keep	!8/	P6 __TEXT,__text
-libgnutls.30.dylib	keep	!</	P6 __TEXT,__text
-libgnutls.30.dylib	keep	!d/	P6 __TEXT,__text
-libgnutls.30.dylib	keep	!p/	P6 __TEXT,__text
-libgnutls.30.dylib	keep	!t/	P6 __TEXT,__text
 libgnutls.30.dylib	keep	""/	P6 __TEXT,__const
 libgnutls.30.dylib	keep	"/	P6 __TEXT,__const __TEXT,__text
 libgnutls.30.dylib	keep	#'#)#/#3#5#E#Q#S#Y#c#k#	P6 __TEXT,__ustring
-libgnutls.30.dylib	keep	#/	P6 __TEXT,__text
 libgnutls.30.dylib	keep	#/V	P6 __TEXT,__const
 libgnutls.30.dylib	keep	#i0/v	P6 __TEXT,__const
 libgnutls.30.dylib	keep	$ U:/	P6 __TEXT,__const
@@ -330,19 +283,14 @@ libgnutls.30.dylib	keep	&/	P6 __DATA_CONST,__const __TEXT,__const
 libgnutls.30.dylib	keep	'^U/	P6 __TEXT,__const
 libgnutls.30.dylib	keep	'b/bb	P6 __TEXT,__const
 libgnutls.30.dylib	keep	(/	P6 __TEXT,__const __TEXT,__text
-libgnutls.30.dylib	keep	(/N	P6 __TEXT,__text
 libgnutls.30.dylib	keep	(4/a	P6 __TEXT,__const
-libgnutls.30.dylib	keep	))/	P6 __TEXT,__text
 libgnutls.30.dylib	keep	)/	P6 __DATA_CONST,__const __TEXT,__const
 libgnutls.30.dylib	keep	)/:|	P6 __TEXT,__const
-libgnutls.30.dylib	keep	)A/	P6 __TEXT,__text
 libgnutls.30.dylib	keep	)U[/t|	P6 __TEXT,__const
 libgnutls.30.dylib	keep	*%*/*O*U*_*e*k*m*s*	P6 __TEXT,__ustring
-libgnutls.30.dylib	keep	*/	P6 __TEXT,__text
 libgnutls.30.dylib	keep	*0/	P6 __TEXT,__const
 libgnutls.30.dylib	keep	*0/>	P6 __TEXT,__const
 libgnutls.30.dylib	keep	*M/	P6 __TEXT,__const
-libgnutls.30.dylib	keep	*_A/	P6 __TEXT,__text
 libgnutls.30.dylib	keep	+-!%8'1/	P6 __TEXT,__const
 libgnutls.30.dylib	keep	+/	P6 __TEXT,__const
 libgnutls.30.dylib	keep	+/2	P6 __TEXT,__const
@@ -387,9 +335,7 @@ libgnutls.30.dylib	keep	/5	P6 __TEXT,__const
 libgnutls.30.dylib	keep	/6	P6 __TEXT,__const __TEXT,__text
 libgnutls.30.dylib	keep	/6M	P6 __TEXT,__const
 libgnutls.30.dylib	keep	/6X	P6 __TEXT,__const
-libgnutls.30.dylib	keep	/6`	P6 __TEXT,__text
 libgnutls.30.dylib	keep	/6b	P6 __TEXT,__const
-libgnutls.30.dylib	keep	/7	P6 __TEXT,__text
 libgnutls.30.dylib	keep	/8S	P6 __TEXT,__const
 libgnutls.30.dylib	keep	/8j	P6 __TEXT,__const
 libgnutls.30.dylib	keep	/9	P6 __TEXT,__const
@@ -398,19 +344,14 @@ libgnutls.30.dylib	keep	/:U $	P6 __TEXT,__const
 libgnutls.30.dylib	keep	/;	P6 __TEXT,__const __TEXT,__text
 libgnutls.30.dylib	keep	/;^	P6 __TEXT,__const
 libgnutls.30.dylib	keep	/<	P6 __TEXT,__const
-libgnutls.30.dylib	keep	/<q	P6 __TEXT,__text
 libgnutls.30.dylib	keep	/=	P6 __TEXT,__const __TEXT,__text
 libgnutls.30.dylib	keep	/=I%	P6 __TEXT,__const
 libgnutls.30.dylib	keep	/>	P6 __TEXT,__const
 libgnutls.30.dylib	keep	/>P	P6 __TEXT,__const
 libgnutls.30.dylib	keep	/?	P6 __TEXT,__const
 libgnutls.30.dylib	keep	/?W	P6 __TEXT,__const
-libgnutls.30.dylib	keep	/@	P6 __TEXT,__text
-libgnutls.30.dylib	keep	/@9	P6 __TEXT,__text
 libgnutls.30.dylib	keep	/@`	P6 __TEXT,__const
 libgnutls.30.dylib	keep	/AU	P6 __TEXT,__const
-libgnutls.30.dylib	keep	/Am	P6 __TEXT,__text
-libgnutls.30.dylib	keep	/B	P6 __TEXT,__text
 libgnutls.30.dylib	keep	/B$0mN	P6 __TEXT,__const
 libgnutls.30.dylib	keep	/Bu	P6 __TEXT,__const
 libgnutls.30.dylib	keep	/C	P6 __TEXT,__const
@@ -441,7 +382,6 @@ libgnutls.30.dylib	keep	/V	P6 __TEXT,__const
 libgnutls.30.dylib	keep	/VE	P6 __TEXT,__const
 libgnutls.30.dylib	keep	/W[l	P6 __TEXT,__const
 libgnutls.30.dylib	keep	/X	P6 __TEXT,__const __TEXT,__text
-libgnutls.30.dylib	keep	/Xo	P6 __TEXT,__text
 libgnutls.30.dylib	keep	/Z	P6 __TEXT,__const
 libgnutls.30.dylib	keep	/[	P6 __TEXT,__const
 libgnutls.30.dylib	keep	/\	P6 __TEXT,__const __TEXT,__text
@@ -463,26 +403,18 @@ libgnutls.30.dylib	keep	/f{	P6 __TEXT,__const
 libgnutls.30.dylib	keep	/g	P6 __TEXT,__const
 libgnutls.30.dylib	keep	/h	P6 __TEXT,__const
 libgnutls.30.dylib	keep	/h0	P6 __TEXT,__const
-libgnutls.30.dylib	keep	/hu8	P6 __TEXT,__text
-libgnutls.30.dylib	keep	/j	P6 __TEXT,__text
 libgnutls.30.dylib	keep	/k	P6 __TEXT,__const __TEXT,__text
 libgnutls.30.dylib	keep	/k'	P6 __TEXT,__const
 libgnutls.30.dylib	keep	/l	P6 __TEXT,__const __TEXT,__text
 libgnutls.30.dylib	keep	/lj	P6 __TEXT,__const
-libgnutls.30.dylib	keep	/n	P6 __TEXT,__text
 libgnutls.30.dylib	keep	/o	P6 __TEXT,__const __TEXT,__text
-libgnutls.30.dylib	keep	/o)	P6 __TEXT,__text
 libgnutls.30.dylib	keep	/p	P6 __TEXT,__const __TEXT,__text
 libgnutls.30.dylib	keep	/pP	P6 __TEXT,__const
-libgnutls.30.dylib	keep	/q	P6 __TEXT,__text
 libgnutls.30.dylib	keep	/r	P6 __TEXT,__const __TEXT,__text
 libgnutls.30.dylib	keep	/r1	P6 __TEXT,__const
 libgnutls.30.dylib	keep	/r~	P6 __TEXT,__const
 libgnutls.30.dylib	keep	/s	P6 __TEXT,__const __TEXT,__text
-libgnutls.30.dylib	keep	/u	P6 __TEXT,__text
 libgnutls.30.dylib	keep	/veNv	P6 __TEXT,__const
-libgnutls.30.dylib	keep	/w	P6 __TEXT,__text
-libgnutls.30.dylib	keep	/x	P6 __TEXT,__text
 libgnutls.30.dylib	keep	/x^S	P6 __TEXT,__const
 libgnutls.30.dylib	keep	/y	P6 __DATA_CONST,__const
 libgnutls.30.dylib	keep	/z	P6 __TEXT,__const __TEXT,__text
@@ -496,13 +428,9 @@ libgnutls.30.dylib	keep	0/	P6 __TEXT,__const
 libgnutls.30.dylib	keep	0<7/,O	P6 __TEXT,__const
 libgnutls.30.dylib	keep	0NyIS09B4oKOqQYzVEJwqKY7H71BTl7QuzJ8Qtuh/DMZsVIt6xpvdeuAKpEOqz44	P6 __TEXT,__const
 libgnutls.30.dylib	keep	0h/	P6 __TEXT,__const
-libgnutls.30.dylib	keep	1 /	P6 __TEXT,__text
 libgnutls.30.dylib	keep	1/	P6 __TEXT,__const
 libgnutls.30.dylib	keep	1/?cz&!t	P6 __TEXT,__const
 libgnutls.30.dylib	keep	124Rw7kcFx+9JoB/Z+bUJDYpefUT91gBUhhEdEMx5fujhMzAbLpIRjFQq+75Qb7v	P6 __TEXT,__const
-libgnutls.30.dylib	keep	1@/	P6 __TEXT,__text
-libgnutls.30.dylib	keep	1A/	P6 __TEXT,__text
-libgnutls.30.dylib	keep	1`/	P6 __TEXT,__text
 libgnutls.30.dylib	keep	1r/	P6 __TEXT,__const
 libgnutls.30.dylib	keep	2/	P6 __DATA_CONST,__const
 libgnutls.30.dylib	keep	2/Ko	P6 __TEXT,__const
@@ -512,7 +440,6 @@ libgnutls.30.dylib	keep	3%3+3/353A3G3[3_3g3k3s3y3	P6 __TEXT,__ustring
 libgnutls.30.dylib	keep	3/	P6 __TEXT,__const
 libgnutls.30.dylib	keep	3/f	P6 __TEXT,__const
 libgnutls.30.dylib	keep	4/	P6 __TEXT,__const __TEXT,__text
-libgnutls.30.dylib	keep	4@/	P6 __TEXT,__text
 libgnutls.30.dylib	keep	5/	P6 __TEXT,__const __TEXT,__text
 libgnutls.30.dylib	keep	5J}/	P6 __TEXT,__const
 libgnutls.30.dylib	keep	6/	P6 __TEXT,__const
@@ -543,12 +470,9 @@ libgnutls.30.dylib	keep	?/	P6 __TEXT,__const __TEXT,__text
 libgnutls.30.dylib	keep	?/2	P6 __TEXT,__const
 libgnutls.30.dylib	keep	?/]	P6 __TEXT,__const
 libgnutls.30.dylib	keep	@"/	P6 __TEXT,__const
-libgnutls.30.dylib	keep	A/	P6 __TEXT,__text
 libgnutls.30.dylib	keep	B#B)B/BCBSBUB[BaBsB}B	P6 __TEXT,__ustring
 libgnutls.30.dylib	keep	B/	P6 __TEXT,__const __TEXT,__text
 libgnutls.30.dylib	keep	BD//	P6 __TEXT,__const
-libgnutls.30.dylib	keep	BX/	P6 __TEXT,__text
-libgnutls.30.dylib	keep	Bt/	P6 __TEXT,__text
 libgnutls.30.dylib	keep	C/	P6 __DATA_CONST,__const __TEXT,__const __TEXT,__text
 libgnutls.30.dylib	keep	C/vk	P6 __TEXT,__const
 libgnutls.30.dylib	keep	CA/B Domain Validated	P6 __TEXT,__cstring
@@ -558,9 +482,7 @@ libgnutls.30.dylib	keep	CA/B Organization Validated	P6 __TEXT,__cstring
 libgnutls.30.dylib	keep	CKA_WRAP/UNWRAP; 	P6 __TEXT,__cstring
 libgnutls.30.dylib	keep	CwWc/	P6 __TEXT,__const
 libgnutls.30.dylib	keep	D/	P6 __TEXT,__const __TEXT,__text
-libgnutls.30.dylib	keep	D7q/;M	P6 __TEXT,__text
 libgnutls.30.dylib	keep	D?/,	P6 __TEXT,__const
-libgnutls.30.dylib	keep	E/	P6 __TEXT,__text
 libgnutls.30.dylib	keep	E/F	P6 __TEXT,__const
 libgnutls.30.dylib	keep	EC/ECDSA	P6 __TEXT,__cstring
 libgnutls.30.dylib	keep	ETzhsvTa4+UjUF/7L5SsPJmyFiuzl3rHi2W7InNCXyrGQPjBmjoJTJq4SbiIMZtw	P6 __TEXT,__const
@@ -570,7 +492,6 @@ libgnutls.30.dylib	keep	F/	P6 __TEXT,__const
 libgnutls.30.dylib	keep	G#G)G/G5G9GKGMGQG]GoGqG}G	P6 __TEXT,__ustring
 libgnutls.30.dylib	keep	G/	P6 __DATA_CONST,__const __TEXT,__const
 libgnutls.30.dylib	keep	Gu&/	P6 __TEXT,__const
-libgnutls.30.dylib	keep	H/	P6 __TEXT,__text
 libgnutls.30.dylib	keep	H/#	P6 __TEXT,__const
 libgnutls.30.dylib	keep	I/	P6 __TEXT,__const __TEXT,__text
 libgnutls.30.dylib	keep	I/M	P6 __TEXT,__const
@@ -578,21 +499,13 @@ libgnutls.30.dylib	keep	I2F89zQ9//m/onvZMeFVnJf95LAX5qHr/FLARQFtOpgWzcGVxdvJdJlY
 libgnutls.30.dylib	keep	IOhjQDfcXUsztuyYsYA75ociEY8kyDZq/ixyr5++R1VjNf30Re8AbQlXOEGxEN5t	P6 __TEXT,__const
 libgnutls.30.dylib	keep	Internet-Drafts are draft documents valid for a maximum of six months and may be updated, replaced, or obsoleted by other documents at any time. It is inappropriate to use Internet-Drafts as reference material or to cite them other than as /	P6 __TEXT,__cstring
 libgnutls.30.dylib	keep	J/	P6 __TEXT,__const __TEXT,__text
-libgnutls.30.dylib	keep	J/-	P6 __TEXT,__text
 libgnutls.30.dylib	keep	J/3-	P6 __TEXT,__const
-libgnutls.30.dylib	keep	J/8t	P6 __TEXT,__text
-libgnutls.30.dylib	keep	J2T/o	P6 __TEXT,__text
 libgnutls.30.dylib	keep	J?/	P6 __TEXT,__const
-libgnutls.30.dylib	keep	JRT/o	P6 __TEXT,__text
 libgnutls.30.dylib	keep	Jot2IFMq5iuNraf889PC0WREvFCcIkSFY2Ac4WT7mCcBtfx/raGFXDUjcUrJ0HwZ	P6 __TEXT,__const
-libgnutls.30.dylib	keep	JpV/o	P6 __TEXT,__text
-libgnutls.30.dylib	keep	JpV/oJ	P6 __TEXT,__text
-libgnutls.30.dylib	keep	JrT/o	P6 __TEXT,__text
 libgnutls.30.dylib	keep	K/	P6 __TEXT,__const __TEXT,__text
 libgnutls.30.dylib	keep	K/GN	P6 __TEXT,__const
 libgnutls.30.dylib	keep	K/`	P6 __TEXT,__const
 libgnutls.30.dylib	keep	K37/N7N0FjhdQ5hRuD3GH1fcjv9AKdGHsH7RuaG+jHTRUjS1glr17SSQzh6xXnWj	P6 __TEXT,__const
-libgnutls.30.dylib	keep	L/	P6 __TEXT,__text
 libgnutls.30.dylib	keep	M'M)M/M3MAMQMYMeMkM	P6 __TEXT,__ustring
 libgnutls.30.dylib	keep	M/	P6 __TEXT,__const
 libgnutls.30.dylib	keep	M/I	P6 __TEXT,__const
@@ -613,35 +526,13 @@ libgnutls.30.dylib	keep	Pp/	P6 __TEXT,__const
 libgnutls.30.dylib	keep	Pp/!Y	P6 __TEXT,__const
 libgnutls.30.dylib	keep	PqyAZXo1j0vgHWwSd54k8mBLus7l8KT57VFce8+9nBPrOrqW4rDVXzs/go3S+kiI	P6 __TEXT,__const
 libgnutls.30.dylib	keep	Q/	P6 __TEXT,__const __TEXT,__text
-libgnutls.30.dylib	keep	R*/	P6 __TEXT,__text
-libgnutls.30.dylib	keep	R/	P6 __TEXT,__text
-libgnutls.30.dylib	keep	R/"	P6 __TEXT,__text
-libgnutls.30.dylib	keep	R/)	P6 __TEXT,__text
-libgnutls.30.dylib	keep	R/n	P6 __TEXT,__text
-libgnutls.30.dylib	keep	R:/	P6 __TEXT,__text
-libgnutls.30.dylib	keep	R>/	P6 __TEXT,__text
-libgnutls.30.dylib	keep	RD/	P6 __TEXT,__text
-libgnutls.30.dylib	keep	RG/	P6 __TEXT,__text
 libgnutls.30.dylib	keep	RSMDwR4fmcmel5Dp81P08U/WExy9rIM+9duxAVgrs4jwU6uHYCoRqvEBMIK4NJSI	P6 __TEXT,__const
-libgnutls.30.dylib	keep	R^/	P6 __TEXT,__text
-libgnutls.30.dylib	keep	R_/	P6 __TEXT,__text
-libgnutls.30.dylib	keep	Rb/	P6 __TEXT,__text
 libgnutls.30.dylib	keep	S/	P6 __TEXT,__cstring
-libgnutls.30.dylib	keep	S/H/	P6 __TEXT,__text
 libgnutls.30.dylib	keep	SHki\/)	P6 __TEXT,__const
 libgnutls.30.dylib	keep	SSYdJ3IiI/0GdkcGWXblWg9z7mrPaWEnT7OquEm/+vYtWd3GHDtyNM+jzsN4Xgjc	P6 __TEXT,__const
 libgnutls.30.dylib	keep	S^x/	P6 __TEXT,__const
-libgnutls.30.dylib	keep	T(/@	P6 __TEXT,__text
-libgnutls.30.dylib	keep	T+/	P6 __TEXT,__text
 libgnutls.30.dylib	keep	T/	P6 __DATA_CONST,__const __TEXT,__const __TEXT,__text
-libgnutls.30.dylib	keep	T/G	P6 __TEXT,__text
-libgnutls.30.dylib	keep	T/g	P6 __TEXT,__text
-libgnutls.30.dylib	keep	T/o	P6 __TEXT,__text
-libgnutls.30.dylib	keep	T/s	P6 __TEXT,__text
-libgnutls.30.dylib	keep	TH/	P6 __TEXT,__text
-libgnutls.30.dylib	keep	T_/	P6 __TEXT,__text
 libgnutls.30.dylib	keep	Ta/	P6 __TEXT,__const
-libgnutls.30.dylib	keep	Th/	P6 __TEXT,__text
 libgnutls.30.dylib	keep	The SRP/PSK username is missing or not known	P6 __TEXT,__cstring
 libgnutls.30.dylib	keep	U(>/X	P6 __TEXT,__const
 libgnutls.30.dylib	keep	U/	P6 __DATA_CONST,__const __TEXT,__const __TEXT,__text
@@ -662,7 +553,6 @@ libgnutls.30.dylib	keep	X/	P6 __TEXT,__const
 libgnutls.30.dylib	keep	X/><	P6 __TEXT,__const
 libgnutls.30.dylib	keep	X6/	P6 __TEXT,__const
 libgnutls.30.dylib	keep	Y!/pP	P6 __TEXT,__const
-libgnutls.30.dylib	keep	Y/	P6 __TEXT,__text
 libgnutls.30.dylib	keep	Z)Z/Z;ZMZ[ZgZwZ	P6 __TEXT,__ustring
 libgnutls.30.dylib	keep	Z/	P6 __TEXT,__const __TEXT,__text
 libgnutls.30.dylib	keep	[/	P6 __TEXT,__const
@@ -687,9 +577,7 @@ libgnutls.30.dylib	keep	b,/	P6 __TEXT,__const
 libgnutls.30.dylib	keep	bEjkHkjF9YCkR9/rspR8cLghRIXMjOpypuSbaRPeeWq0gP2UOxFL/d3iWH0ETr/L	P6 __TEXT,__const
 libgnutls.30.dylib	keep	bb/b'	P6 __TEXT,__const
 libgnutls.30.dylib	keep	bzyd1dECgYEA8FzGCxu7A6/ei9Dn0Fmi8Ns/QvEgbdlGw4v4MlXHjrGJYdOB0BwG	P6 __TEXT,__const
-libgnutls.30.dylib	keep	c /	P6 __TEXT,__text
 libgnutls.30.dylib	keep	c/cAcCcOc_cgcmcqcwc}c	P6 __TEXT,__ustring
-libgnutls.30.dylib	keep	cP/	P6 __TEXT,__text
 libgnutls.30.dylib	keep	d/	P6 __TEXT,__const
 libgnutls.30.dylib	keep	dXGSbQ0e1N/7o1wIO+fKUR1G/CbcXu+XFQ==	P6 __TEXT,__const
 libgnutls.30.dylib	keep	e!e/e9e?eKeMeSeWe_eqe}e	P6 __TEXT,__ustring
@@ -703,18 +591,14 @@ libgnutls.30.dylib	keep	fbiFvyXP+qXap6plMfrydnUD1mae/JSOWOYgdB7tFIehstLxVXx/cAnj
 libgnutls.30.dylib	keep	gf/	P6 __TEXT,__const
 libgnutls.30.dylib	keep	gid < sizeof(extfunc) / sizeof(extfunc[0])	P6 __TEXT,__cstring
 libgnutls.30.dylib	keep	h/	P6 __TEXT,__const __TEXT,__text
-libgnutls.30.dylib	keep	h/@	P6 __TEXT,__text
-libgnutls.30.dylib	keep	h/N	P6 __TEXT,__text
 libgnutls.30.dylib	keep	h/_\	P6 __TEXT,__const
 libgnutls.30.dylib	keep	hT/	P6 __TEXT,__const
 libgnutls.30.dylib	keep	h{/	P6 __TEXT,__const
 libgnutls.30.dylib	keep	i)i/iCiGiIiOieikiqi	P6 __TEXT,__ustring
-libgnutls.30.dylib	keep	i/	P6 __TEXT,__text
 libgnutls.30.dylib	keep	int/dsa-compute-k.c	P6 __TEXT,__cstring
 libgnutls.30.dylib	keep	int/ecdsa-compute-k.c	P6 __TEXT,__cstring
 libgnutls.30.dylib	keep	int/rsa-pad.c	P6 __TEXT,__cstring
 libgnutls.30.dylib	keep	int/rsa-validate.c	P6 __TEXT,__cstring
-libgnutls.30.dylib	keep	j/	P6 __TEXT,__text
 libgnutls.30.dylib	keep	j1xuq7ZOQhveNA/AOyzh574GIpgsuvPPLBQwsCQkscr7cFnCsyOPgYJrQW3De2+l	P6 __TEXT,__const
 libgnutls.30.dylib	keep	j8/	P6 __TEXT,__const
 libgnutls.30.dylib	keep	jG0M4UZm5P9STL09nZuWH0wfpr/eg+9+A6yOVfnADI13v+Ygk7k=	P6 __TEXT,__const
@@ -726,7 +610,6 @@ libgnutls.30.dylib	keep	l/c+	P6 __TEXT,__cstring
 libgnutls.30.dylib	keep	l2yS9aAl/cprT6U7yI3oU/blldCVNpMcFAFb+fO8DAKCAQBVMo8xptyvQOJeSvbO	P6 __TEXT,__const
 libgnutls.30.dylib	keep	lT/9	P6 __TEXT,__const
 libgnutls.30.dylib	keep	lh/8	P6 __TEXT,__const
-libgnutls.30.dylib	keep	m/	P6 __TEXT,__text
 libgnutls.30.dylib	keep	m/}j>	P6 __TEXT,__const
 libgnutls.30.dylib	keep	n/l/	P6 __TEXT,__const
 libgnutls.30.dylib	keep	o/	P6 __TEXT,__const
@@ -735,19 +618,12 @@ libgnutls.30.dylib	keep	oAfpcQR9tgTEnwyXfZBnrJVclHhkHKGeXvU05IgCzpKO76Z5R+By50T0
 libgnutls.30.dylib	keep	oK/2	P6 __TEXT,__const
 libgnutls.30.dylib	keep	p/	P6 __DATA_CONST,__const __TEXT,__const
 libgnutls.30.dylib	keep	p/V	P6 __TEXT,__const
-libgnutls.30.dylib	keep	q*/	P6 __TEXT,__text
-libgnutls.30.dylib	keep	q-/	P6 __TEXT,__text
-libgnutls.30.dylib	keep	q/	P6 __TEXT,__text
-libgnutls.30.dylib	keep	q/!	P6 __TEXT,__text
-libgnutls.30.dylib	keep	qj/	P6 __TEXT,__text
 libgnutls.30.dylib	keep	r%r/r;rCrUrgrqrwr	P6 __TEXT,__ustring
 libgnutls.30.dylib	keep	r/	P6 __TEXT,__const
 libgnutls.30.dylib	keep	s/	P6 __TEXT,__const
 libgnutls.30.dylib	keep	snpJ7ldiV+Eos1Z3FkbV/uQcw5CYCb/TciSukaWlI+G/xas9EOOFt4aELbc1yDe0	P6 __TEXT,__const
 libgnutls.30.dylib	keep	s}O/	P6 __TEXT,__const
 libgnutls.30.dylib	keep	t+Tvpq8K5L3prQs2KNSzyOUmedjb/ojH4T4qe/RL9EVjjeuIGHDNUT6F197yZ91y	P6 __TEXT,__const
-libgnutls.30.dylib	keep	t/	P6 __TEXT,__text
-libgnutls.30.dylib	keep	t`/	P6 __TEXT,__text
 libgnutls.30.dylib	keep	tb4/	P6 __TEXT,__const
 libgnutls.30.dylib	keep	tc/	P6 __TEXT,__const
 libgnutls.30.dylib	keep	tls13/anti_replay.c	P6 __TEXT,__cstring
@@ -763,16 +639,12 @@ libgnutls.30.dylib	keep	tls13/post_handshake.c	P6 __TEXT,__cstring
 libgnutls.30.dylib	keep	tls13/psk_ext_parser.c	P6 __TEXT,__cstring
 libgnutls.30.dylib	keep	tls13/session_ticket.c	P6 __TEXT,__cstring
 libgnutls.30.dylib	keep	u/	P6 __DATA_CONST,__const
-libgnutls.30.dylib	keep	v/	P6 __TEXT,__text
 libgnutls.30.dylib	keep	v/0i#	P6 __TEXT,__const
 libgnutls.30.dylib	keep	v_/	P6 __TEXT,__const
-libgnutls.30.dylib	keep	w/	P6 __TEXT,__text
 libgnutls.30.dylib	keep	wC/PgPV	P6 __TEXT,__const
 libgnutls.30.dylib	keep	work in progress./	P6 __TEXT,__cstring
 libgnutls.30.dylib	keep	x/V	P6 __TEXT,__const
-libgnutls.30.dylib	keep	y/	P6 __TEXT,__text
 libgnutls.30.dylib	keep	z/	P6 __DATA_CONST,__const __TEXT,__const __TEXT,__text
-libgnutls.30.dylib	keep	{/	P6 __TEXT,__text
 libgnutls.30.dylib	keep	{`C"k/	P6 __TEXT,__const
 libgnutls.30.dylib	keep	{f/	P6 __TEXT,__const
 libgnutls.30.dylib	keep	{j/	P6 __TEXT,__const
@@ -787,7 +659,6 @@ libhogweed.7.0.dylib	keep	!)/	P6 __TEXT,__const
 libhogweed.7.0.dylib	keep	!=/	P6 __TEXT,__const
 libhogweed.7.0.dylib	keep	"/Vd	P6 __TEXT,__const
 libhogweed.7.0.dylib	keep	";v/	P6 __TEXT,__const
-libhogweed.7.0.dylib	keep	#/	P6 __TEXT,__text
 libhogweed.7.0.dylib	keep	#@/	P6 __TEXT,__const
 libhogweed.7.0.dylib	keep	$,5/	P6 __TEXT,__const
 libhogweed.7.0.dylib	keep	% /E	P6 __TEXT,__const
@@ -824,7 +695,6 @@ libhogweed.7.0.dylib	keep	/'7	P6 __TEXT,__const
 libhogweed.7.0.dylib	keep	/(	P6 __TEXT,__const
 libhogweed.7.0.dylib	keep	/)	P6 __TEXT,__const
 libhogweed.7.0.dylib	keep	/)'	P6 __TEXT,__const
-libhogweed.7.0.dylib	keep	/*	P6 __TEXT,__text
 libhogweed.7.0.dylib	keep	/+	P6 __TEXT,__const
 libhogweed.7.0.dylib	keep	/,	P6 __TEXT,__const
 libhogweed.7.0.dylib	keep	/-	P6 __TEXT,__const
@@ -955,7 +825,6 @@ libhogweed.7.0.dylib	keep	K/	P6 __TEXT,__const __TEXT,__text
 libhogweed.7.0.dylib	keep	K/r	P6 __TEXT,__const
 libhogweed.7.0.dylib	keep	L/	P6 __TEXT,__const __TEXT,__text
 libhogweed.7.0.dylib	keep	L/u	P6 __TEXT,__const
-libhogweed.7.0.dylib	keep	M/	P6 __TEXT,__text
 libhogweed.7.0.dylib	keep	O/	P6 __TEXT,__const
 libhogweed.7.0.dylib	keep	PI/	P6 __TEXT,__const
 libhogweed.7.0.dylib	keep	Pj/	P6 __TEXT,__const
@@ -976,7 +845,6 @@ libhogweed.7.0.dylib	keep	Y/	P6 __TEXT,__const
 libhogweed.7.0.dylib	keep	Y/@	P6 __TEXT,__const
 libhogweed.7.0.dylib	keep	Z/8	P6 __TEXT,__const
 libhogweed.7.0.dylib	keep	Z/D	P6 __TEXT,__const
-libhogweed.7.0.dylib	keep	ZH/@	P6 __TEXT,__text
 libhogweed.7.0.dylib	keep	[/	P6 __TEXT,__const
 libhogweed.7.0.dylib	keep	\'e/d	P6 __TEXT,__const
 libhogweed.7.0.dylib	keep	\/	P6 __TEXT,__const
@@ -1027,7 +895,6 @@ libhogweed.7.0.dylib	keep	u/_	P6 __TEXT,__const
 libhogweed.7.0.dylib	keep	v/	P6 __TEXT,__const
 libhogweed.7.0.dylib	keep	v/0	P6 __TEXT,__const
 libhogweed.7.0.dylib	keep	v/>G	P6 __TEXT,__const
-libhogweed.7.0.dylib	keep	w/	P6 __TEXT,__text
 libhogweed.7.0.dylib	keep	wl+u]/L	P6 __TEXT,__const
 libhogweed.7.0.dylib	keep	x9/(	P6 __TEXT,__const
 libhogweed.7.0.dylib	keep	xw/w	P6 __TEXT,__const
@@ -1146,8 +1013,6 @@ libidn2.0.dylib	keep	R/	P6 __TEXT,__const __TEXT,__text
 libidn2.0.dylib	keep	R/1	P6 __TEXT,__const
 libidn2.0.dylib	keep	R/T	P6 __TEXT,__const
 libidn2.0.dylib	keep	R/v	P6 __TEXT,__const
-libidn2.0.dylib	keep	RIh/8	P6 __TEXT,__text
-libidn2.0.dylib	keep	TLh/8	P6 __TEXT,__text
 libidn2.0.dylib	keep	Z/	P6 __TEXT,__const
 libidn2.0.dylib	keep	Z/<	P6 __TEXT,__const
 libidn2.0.dylib	keep	Z/H	P6 __TEXT,__const
@@ -1175,34 +1040,13 @@ libidn2.0.dylib	keep	z/(	P6 __TEXT,__const
 libidn2.0.dylib	keep	z/I	P6 __TEXT,__const
 libidn2.0.dylib	keep	z/m	P6 __TEXT,__const
 libidn2.0.dylib	keep	}/	P6 __TEXT,__const
-libintl.8.dylib	keep	!/	P6 __TEXT,__text
-libintl.8.dylib	keep	%/	P6 __TEXT,__text
-libintl.8.dylib	keep	(*/}	P6 __TEXT,__text
-libintl.8.dylib	keep	(/@	P6 __TEXT,__text
 libintl.8.dylib	keep	-./01	P6 __TEXT,__const
 libintl.8.dylib	keep	/	P6 __DATA_CONST,__got __TEXT,__const __TEXT,__text
-libintl.8.dylib	keep	/6	P6 __TEXT,__text
 libintl.8.dylib	keep	/>P	P6 __TEXT,__const
-libintl.8.dylib	keep	/@	P6 __TEXT,__text
-libintl.8.dylib	keep	/C	P6 __TEXT,__text
-libintl.8.dylib	keep	/Yo	P6 __TEXT,__text
-libintl.8.dylib	keep	/_7	P6 __TEXT,__text
-libintl.8.dylib	keep	R/	P6 __TEXT,__text
-libintl.8.dylib	keep	T/	P6 __TEXT,__text
-libintl.8.dylib	keep	U/	P6 __TEXT,__text
-libintl.8.dylib	keep	W/	P6 __TEXT,__text
-libintl.8.dylib	keep	Z(/@	P6 __TEXT,__text
-libintl.8.dylib	keep	\/	P6 __TEXT,__text
-libintl.8.dylib	keep	r/	P6 __TEXT,__text
-libintl.8.dylib	keep	u/	P6 __TEXT,__text
-libintl.8.dylib	keep	z/	P6 __TEXT,__text
 libnettle.9.0.dylib	keep	 !"#$%&'()*+,-./0123	P6 __TEXT,__const
 libnettle.9.0.dylib	keep	 !"#$%&'()*+,-./012345	P6 __TEXT,__const
-libnettle.9.0.dylib	keep	 /	P6 __TEXT,__text
-libnettle.9.0.dylib	keep	 /!	P6 __TEXT,__text
 libnettle.9.0.dylib	keep	 /&7	P6 __TEXT,__const
 libnettle.9.0.dylib	keep	 /7	P6 __TEXT,__const
-libnettle.9.0.dylib	keep	 /B8	P6 __TEXT,__text
 libnettle.9.0.dylib	keep	 polynomial multiply long instructions (PMULL/PMULL2)	P6 __TEXT,__cstring
 libnettle.9.0.dylib	keep	!/4	P6 __TEXT,__const
 libnettle.9.0.dylib	keep	"&/	P6 __TEXT,__const
@@ -1210,26 +1054,17 @@ libnettle.9.0.dylib	keep	"/	P6 __TEXT,__const
 libnettle.9.0.dylib	keep	"//w	P6 __TEXT,__const
 libnettle.9.0.dylib	keep	$/T	P6 __TEXT,__const
 libnettle.9.0.dylib	keep	%?/?!	P6 __TEXT,__const
-libnettle.9.0.dylib	keep	&/	P6 __TEXT,__text
 libnettle.9.0.dylib	keep	&K/	P6 __TEXT,__const
 libnettle.9.0.dylib	keep	(/	P6 __TEXT,__const
 libnettle.9.0.dylib	keep	)/K	P6 __TEXT,__const
-libnettle.9.0.dylib	keep	*/	P6 __TEXT,__text
-libnettle.9.0.dylib	keep	*/$@9	P6 __TEXT,__text
-libnettle.9.0.dylib	keep	*/ip8p	P6 __TEXT,__text
 libnettle.9.0.dylib	keep	-/'6	P6 __TEXT,__const
-libnettle.9.0.dylib	keep	.0@9/4@908@91<@9	P6 __TEXT,__text
 libnettle.9.0.dylib	keep	/	P6 __DATA,__data __TEXT,__const __TEXT,__text __TEXT,__unwind_info
-libnettle.9.0.dylib	keep	/ @9	P6 __TEXT,__text
 libnettle.9.0.dylib	keep	/"F	P6 __TEXT,__const
-libnettle.9.0.dylib	keep	/$@9	P6 __TEXT,__text
 libnettle.9.0.dylib	keep	/&	P6 __TEXT,__const
 libnettle.9.0.dylib	keep	/'74	P6 __TEXT,__const
 libnettle.9.0.dylib	keep	/(	P6 __TEXT,__const
-libnettle.9.0.dylib	keep	/(@9	P6 __TEXT,__text
 libnettle.9.0.dylib	keep	/(b	P6 __TEXT,__const
 libnettle.9.0.dylib	keep	/*	P6 __TEXT,__const __TEXT,__text
-libnettle.9.0.dylib	keep	/*1	P6 __TEXT,__text
 libnettle.9.0.dylib	keep	/-"'	P6 __TEXT,__const
 libnettle.9.0.dylib	keep	//	P6 __TEXT,__const
 libnettle.9.0.dylib	keep	///	P6 __TEXT,__const
@@ -1239,22 +1074,15 @@ libnettle.9.0.dylib	keep	/8	P6 __TEXT,__const
 libnettle.9.0.dylib	keep	/;k	P6 __TEXT,__const
 libnettle.9.0.dylib	keep	/<P	P6 __TEXT,__const
 libnettle.9.0.dylib	keep	/=	P6 __TEXT,__const
-libnettle.9.0.dylib	keep	/>	P6 __TEXT,__text
 libnettle.9.0.dylib	keep	/?	P6 __TEXT,__const
-libnettle.9.0.dylib	keep	/@	P6 __TEXT,__text
 libnettle.9.0.dylib	keep	/C~A	P6 __TEXT,__const
 libnettle.9.0.dylib	keep	/D	P6 __TEXT,__const __TEXT,__text
 libnettle.9.0.dylib	keep	/I	P6 __TEXT,__const
 libnettle.9.0.dylib	keep	/K	P6 __TEXT,__const
 libnettle.9.0.dylib	keep	/KG	P6 __TEXT,__const
-libnettle.9.0.dylib	keep	/Q	P6 __TEXT,__text
 libnettle.9.0.dylib	keep	/R	P6 __TEXT,__const __TEXT,__text
-libnettle.9.0.dylib	keep	/U	P6 __TEXT,__text
-libnettle.9.0.dylib	keep	/V	P6 __TEXT,__text
 libnettle.9.0.dylib	keep	/V5	P6 __TEXT,__const
 libnettle.9.0.dylib	keep	/X	P6 __TEXT,__const
-libnettle.9.0.dylib	keep	/Xo	P6 __TEXT,__text
-libnettle.9.0.dylib	keep	/Yo	P6 __TEXT,__text
 libnettle.9.0.dylib	keep	/[<	P6 __TEXT,__const
 libnettle.9.0.dylib	keep	/]	P6 __TEXT,__const __TEXT,__text
 libnettle.9.0.dylib	keep	/_	P6 __TEXT,__const
@@ -1266,9 +1094,7 @@ libnettle.9.0.dylib	keep	/n[(	P6 __TEXT,__const
 libnettle.9.0.dylib	keep	/q^/	P6 __TEXT,__const
 libnettle.9.0.dylib	keep	/t	P6 __TEXT,__const
 libnettle.9.0.dylib	keep	/u	P6 __TEXT,__const
-libnettle.9.0.dylib	keep	/v	P6 __TEXT,__text
 libnettle.9.0.dylib	keep	/vM	P6 __TEXT,__const
-libnettle.9.0.dylib	keep	/{	P6 __TEXT,__text
 libnettle.9.0.dylib	keep	/}	P6 __TEXT,__const __TEXT,__text
 libnettle.9.0.dylib	keep	/~	P6 __TEXT,__const
 libnettle.9.0.dylib	keep	2/	P6 __TEXT,__const
@@ -1278,36 +1104,19 @@ libnettle.9.0.dylib	keep	6/	P6 __TEXT,__const
 libnettle.9.0.dylib	keep	7e/	P6 __TEXT,__const
 libnettle.9.0.dylib	keep	>/	P6 __TEXT,__const
 libnettle.9.0.dylib	keep	>^//q	P6 __TEXT,__const
-libnettle.9.0.dylib	keep	@/	P6 __TEXT,__text
-libnettle.9.0.dylib	keep	@9/	P6 __TEXT,__text
-libnettle.9.0.dylib	keep	@9/io8	P6 __TEXT,__text
-libnettle.9.0.dylib	keep	@9/io8p	P6 __TEXT,__text
-libnettle.9.0.dylib	keep	@@)/D@)	P6 __TEXT,__text
-libnettle.9.0.dylib	keep	A)/	P6 __TEXT,__text
 libnettle.9.0.dylib	keep	ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/	P6 __TEXT,__const
 libnettle.9.0.dylib	keep	B</[	P6 __TEXT,__const
-libnettle.9.0.dylib	keep	C/	P6 __TEXT,__text
 libnettle.9.0.dylib	keep	C/p	P6 __TEXT,__const
-libnettle.9.0.dylib	keep	D/	P6 __TEXT,__text
 libnettle.9.0.dylib	keep	D7q/;M	P6 __TEXT,__const
 libnettle.9.0.dylib	keep	E.Cvj/	P6 __TEXT,__const
 libnettle.9.0.dylib	keep	Es/#	P6 __TEXT,__const
 libnettle.9.0.dylib	keep	F[/	P6 __TEXT,__const
-libnettle.9.0.dylib	keep	J/	P6 __TEXT,__text
-libnettle.9.0.dylib	keep	J/AHJ	P6 __TEXT,__text
-libnettle.9.0.dylib	keep	J/DC)	P6 __TEXT,__text
-libnettle.9.0.dylib	keep	J/]	P6 __TEXT,__text
-libnettle.9.0.dylib	keep	K/	P6 __TEXT,__text
-libnettle.9.0.dylib	keep	K/=	P6 __TEXT,__text
 libnettle.9.0.dylib	keep	L/	P6 __TEXT,__unwind_info
 libnettle.9.0.dylib	keep	L~d/e	P6 __TEXT,__const
 libnettle.9.0.dylib	keep	N/	P6 __TEXT,__const
 libnettle.9.0.dylib	keep	O/	P6 __TEXT,__const
 libnettle.9.0.dylib	keep	P/	P6 __TEXT,__const
 libnettle.9.0.dylib	keep	Qjh/T	P6 __TEXT,__const
-libnettle.9.0.dylib	keep	R/	P6 __TEXT,__text
-libnettle.9.0.dylib	keep	S/(@9	P6 __TEXT,__text
-libnettle.9.0.dylib	keep	S/Yo	P6 __TEXT,__text
 libnettle.9.0.dylib	keep	T/	P6 __TEXT,__const __TEXT,__text
 libnettle.9.0.dylib	keep	VUrPmXD6q/nVSSp7pNDhCR9071IfIRe	P6 __TEXT,__const
 libnettle.9.0.dylib	keep	[O/	P6 __TEXT,__const
@@ -1320,76 +1129,32 @@ libnettle.9.0.dylib	keep	b/U6	P6 __TEXT,__const
 libnettle.9.0.dylib	keep	c/	P6 __TEXT,__const
 libnettle.9.0.dylib	keep	d/`	P6 __TEXT,__const
 libnettle.9.0.dylib	keep	f/9	P6 __TEXT,__const
-libnettle.9.0.dylib	keep	g/	P6 __TEXT,__text
 libnettle.9.0.dylib	keep	hprOBnaeloheSredDyrctbuo./ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz01234567890123456789abcdef	P6 __TEXT,__const
 libnettle.9.0.dylib	keep	i/	P6 __TEXT,__const
 libnettle.9.0.dylib	keep	key_size % 8 == 0 && key_size / 8 + 2 <= UINT8_MAX	P6 __TEXT,__cstring
 libnettle.9.0.dylib	keep	l/	P6 __TEXT,__const
 libnettle.9.0.dylib	keep	libnettle: enabling hardware accelerated AES encrypt/decrypt code.	P6 __TEXT,__cstring
-libnettle.9.0.dylib	keep	ma@9-im8ne@9Nin8oi@9/io8pm@9	P6 __TEXT,__text
 libnettle.9.0.dylib	keep	n6j/	P6 __TEXT,__const
-libnettle.9.0.dylib	keep	oY@9/io8p]@9	P6 __TEXT,__text
 libnettle.9.0.dylib	keep	p/'	P6 __TEXT,__const
 libnettle.9.0.dylib	keep	pE/	P6 __TEXT,__const
 libnettle.9.0.dylib	keep	q/b<I	P6 __TEXT,__const
 libnettle.9.0.dylib	keep	q^//	P6 __TEXT,__const
 libnettle.9.0.dylib	keep	t`/	P6 __TEXT,__const
-libnettle.9.0.dylib	keep	v)/	P6 __TEXT,__text
 libnettle.9.0.dylib	keep	w`/	P6 __TEXT,__const
 libnettle.9.0.dylib	keep	{/	P6 __TEXT,__const
 libnettle.9.0.dylib	keep	|[/	P6 __TEXT,__const
-libnettle.9.0.dylib	keep	})/	P6 __TEXT,__text
 libnettle.9.0.dylib	keep	}/	P6 __TEXT,__const
 libopenconnect.5.dylib	keep	        --useragent="Pulse-Secure/3.0.0"	P6 __TEXT,__cstring
 libopenconnect.5.dylib	keep	  </ServerList>	P6 __TEXT,__cstring
-libopenconnect.5.dylib	keep	 /	P6 __TEXT,__text
-libopenconnect.5.dylib	keep	 /@	P6 __TEXT,__text
 libopenconnect.5.dylib	keep	 HTTP/1.	P6 __TEXT,__cstring
 libopenconnect.5.dylib	keep	 HTTP/1.1	P6 __TEXT,__cstring
-libopenconnect.5.dylib	keep	! /	P6 __TEXT,__text
-libopenconnect.5.dylib	keep	!$/	P6 __TEXT,__text
-libopenconnect.5.dylib	keep	!/	P6 __TEXT,__text
-libopenconnect.5.dylib	keep	!/@	P6 __TEXT,__text
-libopenconnect.5.dylib	keep	!8/	P6 __TEXT,__text
-libopenconnect.5.dylib	keep	!@/	P6 __TEXT,__text
-libopenconnect.5.dylib	keep	!P/	P6 __TEXT,__text
-libopenconnect.5.dylib	keep	!\/	P6 __TEXT,__text
-libopenconnect.5.dylib	keep	%/	P6 __TEXT,__text
 libopenconnect.5.dylib	keep	%/7	P6 __TEXT,__const
-libopenconnect.5.dylib	keep	)a/	P6 __TEXT,__text
-libopenconnect.5.dylib	keep	*/	P6 __TEXT,__text
-libopenconnect.5.dylib	keep	/$	P6 __TEXT,__text
-libopenconnect.5.dylib	keep	/&	P6 __TEXT,__text
-libopenconnect.5.dylib	keep	/3	P6 __TEXT,__text
-libopenconnect.5.dylib	keep	/6	P6 __TEXT,__text
-libopenconnect.5.dylib	keep	/@	P6 __TEXT,__text
-libopenconnect.5.dylib	keep	/@89	P6 __TEXT,__text
-libopenconnect.5.dylib	keep	/A	P6 __TEXT,__text
-libopenconnect.5.dylib	keep	/B9	P6 __TEXT,__text
-libopenconnect.5.dylib	keep	/D	P6 __TEXT,__text
-libopenconnect.5.dylib	keep	/D)J	P6 __TEXT,__text
-libopenconnect.5.dylib	keep	/I	P6 __TEXT,__text
-libopenconnect.5.dylib	keep	/J	P6 __TEXT,__text
-libopenconnect.5.dylib	keep	/N	P6 __TEXT,__text
-libopenconnect.5.dylib	keep	/O	P6 __TEXT,__text
-libopenconnect.5.dylib	keep	/V	P6 __TEXT,__text
-libopenconnect.5.dylib	keep	/Y	P6 __TEXT,__text
-libopenconnect.5.dylib	keep	/n	P6 __TEXT,__text
-libopenconnect.5.dylib	keep	/o	P6 __TEXT,__text
-libopenconnect.5.dylib	keep	4 /	P6 __TEXT,__text
-libopenconnect.5.dylib	keep	5(/@9	P6 __TEXT,__text
-libopenconnect.5.dylib	keep	5/	P6 __TEXT,__text
-libopenconnect.5.dylib	keep	7/	P6 __TEXT,__text
-libopenconnect.5.dylib	keep	7/@	P6 __TEXT,__text
-libopenconnect.5.dylib	keep	9/E@8	P6 __TEXT,__text
 libopenconnect.5.dylib	keep	://	P6 __TEXT,__cstring
 libopenconnect.5.dylib	keep	::/0	P6 __TEXT,__cstring
 libopenconnect.5.dylib	keep	</	P6 __TEXT,__unwind_info
 libopenconnect.5.dylib	keep	</GPPortal>	P6 __TEXT,__cstring
 libopenconnect.5.dylib	keep	<4,$?7/'	P6 __TEXT,__const
 libopenconnect.5.dylib	keep	<html><title>Success</title><body>Success</body></html>	P6 __TEXT,__const
-libopenconnect.5.dylib	keep	@/	P6 __TEXT,__text
-libopenconnect.5.dylib	keep	@9/	P6 __TEXT,__text
 libopenconnect.5.dylib	keep	ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/	P6 __TEXT,__const
 libopenconnect.5.dylib	keep	Accept: */*	P6 __TEXT,__cstring
 libopenconnect.5.dylib	keep	CONNECT /CSCOSSLC/tunnel HTTP/1.1	P6 __TEXT,__cstring
@@ -1397,7 +1162,6 @@ libopenconnect.5.dylib	keep	Content-Type: text/html	P6 __TEXT,__const
 libopenconnect.5.dylib	keep	Established PC/SC context	P6 __TEXT,__cstring
 libopenconnect.5.dylib	keep	Expected 0000000000000000 as last 8 bytes of DPD/keepalive packet header, but got:	P6 __TEXT,__cstring
 libopenconnect.5.dylib	keep	Failed select() for TLS/DTLS	P6 __TEXT,__cstring
-libopenconnect.5.dylib	keep	G/	P6 __TEXT,__text
 libopenconnect.5.dylib	keep	GET /	P6 __TEXT,__cstring
 libopenconnect.5.dylib	keep	GET /api/sso/	P6 __TEXT,__cstring
 libopenconnect.5.dylib	keep	GET /remote/sslvpn-tunnel HTTP/1.1	P6 __TEXT,__cstring
@@ -1412,21 +1176,13 @@ libopenconnect.5.dylib	keep	HTTP/1.1 302 Found	P6 __TEXT,__const
 libopenconnect.5.dylib	keep	HTTP/1.1 401 	P6 __TEXT,__cstring
 libopenconnect.5.dylib	keep	HTTP/1.1 404 Not Found	P6 __TEXT,__const
 libopenconnect.5.dylib	keep	HTTP/1.1 503 	P6 __TEXT,__cstring
-libopenconnect.5.dylib	keep	J/	P6 __TEXT,__text
 libopenconnect.5.dylib	keep	Juniper/NC ESP tunnel over IPv6 should never happen.	P6 __TEXT,__cstring
 libopenconnect.5.dylib	keep	Mozilla/5.0 SV1	P6 __TEXT,__cstring
 libopenconnect.5.dylib	keep	No IP address received with Juniper rekey/reconnection.	P6 __TEXT,__cstring
 libopenconnect.5.dylib	keep	Only https:// permitted for server URL	P6 __TEXT,__cstring
 libopenconnect.5.dylib	keep	POST /dana/js?prot=1&svc=4 HTTP/1.1	P6 __TEXT,__cstring
 libopenconnect.5.dylib	keep	Pulse-Secure/	P6 __TEXT,__cstring
-libopenconnect.5.dylib	keep	Q/	P6 __TEXT,__text
-libopenconnect.5.dylib	keep	Q_!/k(	P6 __TEXT,__text
-libopenconnect.5.dylib	keep	R/	P6 __TEXT,__text
-libopenconnect.5.dylib	keep	R/#	P6 __TEXT,__text
-libopenconnect.5.dylib	keep	R/;	P6 __TEXT,__text
-libopenconnect.5.dylib	keep	R/S	P6 __TEXT,__text
 libopenconnect.5.dylib	keep	Received Van Jacobson TCP/IP compression from server	P6 __TEXT,__cstring
-libopenconnect.5.dylib	keep	Ri/	P6 __TEXT,__text
 libopenconnect.5.dylib	keep	SOCKS server requested username/password but we have none	P6 __TEXT,__cstring
 libopenconnect.5.dylib	keep	Send GPST DPD/keepalive request	P6 __TEXT,__cstring
 libopenconnect.5.dylib	keep	Server did not send <auth-ses tun-connect-without-reauth="0/1"/>. OpenConnect will	P6 __TEXT,__cstring
@@ -1437,22 +1193,17 @@ libopenconnect.5.dylib	keep	Server rejected/nak'ed LCP asyncmap option	P6 __TEXT
 libopenconnect.5.dylib	keep	Server rejected/nak'ed our IPv6 interface identifier	P6 __TEXT,__cstring
 libopenconnect.5.dylib	keep	Short IF-T/TLS packet when expecting configuration:	P6 __TEXT,__cstring
 libopenconnect.5.dylib	keep	Short write to IF-T/TLS	P6 __TEXT,__cstring
-libopenconnect.5.dylib	keep	T/	P6 __TEXT,__text
-libopenconnect.5.dylib	keep	TH/@9	P6 __TEXT,__text
 libopenconnect.5.dylib	keep	TLS/DTLS read cancelled	P6 __TEXT,__cstring
 libopenconnect.5.dylib	keep	TLS/DTLS socket closed uncleanly	P6 __TEXT,__cstring
 libopenconnect.5.dylib	keep	TLS/DTLS write cancelled	P6 __TEXT,__cstring
-libopenconnect.5.dylib	keep	U/	P6 __TEXT,__text
 libopenconnect.5.dylib	keep	Unauthenticated RFC1661/RFC1662 PPP over TLS, for testing	P6 __TEXT,__cstring
 libopenconnect.5.dylib	keep	Unexpected IF-T/TLS authentication challenge:	P6 __TEXT,__cstring
 libopenconnect.5.dylib	keep	Unexpected IF-T/TLS packet when expecting configuration: wrong vendor	P6 __TEXT,__cstring
 libopenconnect.5.dylib	keep	Unexpected response instead of IF-T/TLS auth success:	P6 __TEXT,__cstring
 libopenconnect.5.dylib	keep	Unexpected response to IF-T/TLS version negotiation:	P6 __TEXT,__cstring
 libopenconnect.5.dylib	keep	Upgrade: IF-T/TLS 1.0	P6 __TEXT,__cstring
-libopenconnect.5.dylib	keep	Z/	P6 __TEXT,__text
 libopenconnect.5.dylib	keep	application/x-www-form-urlencoded	P6 __TEXT,__cstring
 libopenconnect.5.dylib	keep	application/xml; charset=utf-8	P6 __TEXT,__cstring
-libopenconnect.5.dylib	keep	c/	P6 __TEXT,__text
 libopenconnect.5.dylib	keep	command not supported / protocol error	P6 __TEXT,__cstring
 libopenconnect.5.dylib	keep	dana-na/auth/logout.cgi	P6 __TEXT,__cstring
 libopenconnect.5.dylib	keep	data:text/html;base64,	P6 __TEXT,__cstring
@@ -1478,80 +1229,25 @@ libopenconnect.5.dylib	keep	ssl-vpn/logout.esp	P6 __TEXT,__cstring
 libopenconnect.5.dylib	keep	totp/	P6 __TEXT,__cstring
 libopenconnect.5.dylib	keep	vdesk/hangup.php3?hangup_error=1	P6 __TEXT,__cstring
 libopenconnect.5.dylib	keep	vdesk/vpn/index.php3?outform=xml&client_version=2.0	P6 __TEXT,__cstring
-libopenconnect.5.dylib	keep	y/	P6 __TEXT,__text
-libopenconnect.5.dylib	keep	{/	P6 __TEXT,__text
-libopenconnect.5.dylib	keep	}/	P6 __TEXT,__text
-libp11-kit.0.dylib	keep	 /	P6 __TEXT,__text
-libp11-kit.0.dylib	keep	!/	P6 __TEXT,__text
-libp11-kit.0.dylib	keep	!@/	P6 __TEXT,__text
 libp11-kit.0.dylib	keep	$/	P6 __DATA,__data
-libp11-kit.0.dylib	keep	%/	P6 __TEXT,__text
-libp11-kit.0.dylib	keep	&/	P6 __TEXT,__text
 libp11-kit.0.dylib	keep	(/	P6 __DATA,__data
-libp11-kit.0.dylib	keep	)/	P6 __TEXT,__text
-libp11-kit.0.dylib	keep	)A/	P6 __TEXT,__text
-libp11-kit.0.dylib	keep	)a/	P6 __TEXT,__text
 libp11-kit.0.dylib	keep	,/	P6 __DATA,__data
-libp11-kit.0.dylib	keep	-/	P6 __TEXT,__text
-libp11-kit.0.dylib	keep	/"	P6 __TEXT,__text
-libp11-kit.0.dylib	keep	/6	P6 __TEXT,__text
-libp11-kit.0.dylib	keep	/7	P6 __TEXT,__text
-libp11-kit.0.dylib	keep	/;	P6 __TEXT,__text
-libp11-kit.0.dylib	keep	/<	P6 __TEXT,__text
 libp11-kit.0.dylib	keep	/@	P6 __DATA_CONST,__const __TEXT,__text
-libp11-kit.0.dylib	keep	/@9	P6 __TEXT,__text
-libp11-kit.0.dylib	keep	/A	P6 __TEXT,__text
-libp11-kit.0.dylib	keep	/C	P6 __TEXT,__text
-libp11-kit.0.dylib	keep	/F	P6 __TEXT,__text
-libp11-kit.0.dylib	keep	/G	P6 __TEXT,__text
-libp11-kit.0.dylib	keep	/I	P6 __TEXT,__text
-libp11-kit.0.dylib	keep	/K	P6 __TEXT,__text
-libp11-kit.0.dylib	keep	/Q	P6 __TEXT,__text
-libp11-kit.0.dylib	keep	/T	P6 __TEXT,__text
 libp11-kit.0.dylib	keep	/p	P6 __DATA_CONST,__const __TEXT,__text
 libp11-kit.0.dylib	keep	/v	P6 __DATA_CONST,__const
-libp11-kit.0.dylib	keep	1/	P6 __TEXT,__text
 libp11-kit.0.dylib	keep	4/	P6 __DATA,__data
-libp11-kit.0.dylib	keep	7/	P6 __TEXT,__text
-libp11-kit.0.dylib	keep	8/	P6 __TEXT,__text
-libp11-kit.0.dylib	keep	9/	P6 __TEXT,__text
-libp11-kit.0.dylib	keep	=/	P6 __TEXT,__text
 libp11-kit.0.dylib	keep	@/	P6 __DATA,__data __DATA_CONST,__const
-libp11-kit.0.dylib	keep	A/	P6 __TEXT,__text
-libp11-kit.0.dylib	keep	B/	P6 __TEXT,__text
-libp11-kit.0.dylib	keep	E/	P6 __TEXT,__text
 libp11-kit.0.dylib	keep	H/	P6 __DATA,__data
-libp11-kit.0.dylib	keep	I/	P6 __TEXT,__text
-libp11-kit.0.dylib	keep	J/	P6 __TEXT,__text
-libp11-kit.0.dylib	keep	P/	P6 __TEXT,__text
-libp11-kit.0.dylib	keep	Q/	P6 __TEXT,__text
-libp11-kit.0.dylib	keep	R/	P6 __TEXT,__text
-libp11-kit.0.dylib	keep	T/	P6 __TEXT,__text
-libp11-kit.0.dylib	keep	U/	P6 __TEXT,__text
-libp11-kit.0.dylib	keep	Y/	P6 __TEXT,__text
 libp11-kit.0.dylib	keep	\/	P6 __TEXT,__unwind_info
-libp11-kit.0.dylib	keep	]/	P6 __TEXT,__text
 libp11-kit.0.dylib	keep	`/	P6 __DATA,__data __TEXT,__text
-libp11-kit.0.dylib	keep	a/	P6 __TEXT,__text
 libp11-kit.0.dylib	keep	abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-_/\	P6 __TEXT,__cstring
 libp11-kit.0.dylib	keep	buffer->size < SIZE_MAX / 2	P6 __TEXT,__cstring
 libp11-kit.0.dylib	keep	d/	P6 __TEXT,__unwind_info
-libp11-kit.0.dylib	keep	i/	P6 __TEXT,__text
-libp11-kit.0.dylib	keep	j/	P6 __TEXT,__text
-libp11-kit.0.dylib	keep	k!/	P6 __TEXT,__text
-libp11-kit.0.dylib	keep	k/	P6 __TEXT,__text
-libp11-kit.0.dylib	keep	m/	P6 __TEXT,__text
 libp11-kit.0.dylib	keep	p/	P6 __DATA,__data
-libp11-kit.0.dylib	keep	q/	P6 __TEXT,__text
-libp11-kit.0.dylib	keep	u/	P6 __TEXT,__text
 libp11-kit.0.dylib	keep	unix:path=/	P6 __TEXT,__cstring
 libp11-kit.0.dylib	keep	x/	P6 __DATA,__data
-libp11-kit.0.dylib	keep	y/	P6 __TEXT,__text
-libp11-kit.0.dylib	keep	}/	P6 __TEXT,__text
 libstoken.1.dylib	keep	)Security Dynamics Technologies ACE/Server0	P6 __TEXT,__const
 libstoken.1.dylib	keep	/	P6 __DATA_CONST,__got __TEXT,__const __TEXT,__text
-libstoken.1.dylib	keep	/@	P6 __TEXT,__text
-libstoken.1.dylib	keep	/E	P6 __TEXT,__text
 libstoken.1.dylib	keep	/j	P6 __TEXT,__const
 libstoken.1.dylib	keep	/z	P6 __DATA_CONST,__const
 libstoken.1.dylib	keep	2000/01/01	P6 __TEXT,__cstring
@@ -1559,7 +1255,6 @@ libstoken.1.dylib	keep	@/l	P6 __TEXT,__const
 libstoken.1.dylib	keep	Encrypted w/devid	P6 __TEXT,__cstring
 libstoken.1.dylib	keep	Encrypted w/password	P6 __TEXT,__cstring
 libstoken.1.dylib	keep	N/A	P6 __TEXT,__cstring
-libstoken.1.dylib	keep	R/	P6 __TEXT,__text
 libstoken.1.dylib	keep	S/f	P6 __TEXT,__const
 libstoken.1.dylib	keep	V/J$	P6 __TEXT,__const
 libstoken.1.dylib	keep	com.rsa.securid.iphone://ctf	P6 __TEXT,__cstring
@@ -1568,13 +1263,6 @@ libstoken.1.dylib	keep	http://127.0.0.1/securid/ctf	P6 __TEXT,__cstring
 libtasn1.6.dylib	keep	 !"#$%&'()*+,-./0	P6 __TEXT,__const
 libtasn1.6.dylib	keep	)*/13579;=?	P6 __TEXT,__const
 libtasn1.6.dylib	keep	/	P6 __DATA_CONST,__const __TEXT,__const __TEXT,__text
-libtasn1.6.dylib	keep	/@	P6 __TEXT,__text
-libtasn1.6.dylib	keep	/A9	P6 __TEXT,__text
-libtasn1.6.dylib	keep	R/	P6 __TEXT,__text
-libtasn1.6.dylib	keep	Ri/A9)	P6 __TEXT,__text
-libtasn1.6.dylib	keep	T/	P6 __TEXT,__text
-libtasn1.6.dylib	keep	j/F	P6 __TEXT,__text
-libtasn1.6.dylib	keep	kD/	P6 __TEXT,__text
 libtomcrypt.1.dylib	keep	   SHA-512/224	P6 __TEXT,__cstring
 libtomcrypt.1.dylib	keep	   SHA-512/256	P6 __TEXT,__cstring
 libtomcrypt.1.dylib	keep	 !"#$%&'()*+,-./012	P6 __TEXT,__const
@@ -1583,7 +1271,6 @@ libtomcrypt.1.dylib	keep	 !"#$%&'()*+,-./0123	P6 __TEXT,__const
 libtomcrypt.1.dylib	keep	 !"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\]^_`abcdefghijklmnopqrstuvwxyz{|}~	P6 __TEXT,__const
 libtomcrypt.1.dylib	keep	 !"#$%&'()*+,-./0123456789:;<=>?H	P6 __TEXT,__const
 libtomcrypt.1.dylib	keep	 !"#$%&'()*+,-./012Y	P6 __TEXT,__const
-libtomcrypt.1.dylib	keep	 /	P6 __TEXT,__text
 libtomcrypt.1.dylib	keep	!!4+)/'1%3-#	P6 __TEXT,__const
 libtomcrypt.1.dylib	keep	!/,	P6 __TEXT,__const
 libtomcrypt.1.dylib	keep	""/	P6 __TEXT,__const
@@ -1598,14 +1285,12 @@ libtomcrypt.1.dylib	keep	&/	P6 __TEXT,__const
 libtomcrypt.1.dylib	keep	&K/	P6 __TEXT,__const
 libtomcrypt.1.dylib	keep	'/lz	P6 __TEXT,__const
 libtomcrypt.1.dylib	keep	'2, /+0&7!4-)1#	P6 __TEXT,__const
-libtomcrypt.1.dylib	keep	(/@	P6 __TEXT,__text
 libtomcrypt.1.dylib	keep	*/	P6 __TEXT,__const __TEXT,__text
 libtomcrypt.1.dylib	keep	,/C	P6 __TEXT,__const
 libtomcrypt.1.dylib	keep	,/n	P6 __TEXT,__const
 libtomcrypt.1.dylib	keep	,/t	P6 __TEXT,__const
 libtomcrypt.1.dylib	keep	-/	P6 __TEXT,__const
 libtomcrypt.1.dylib	keep	/!	P6 __TEXT,__const __TEXT,__text
-libtomcrypt.1.dylib	keep	/"	P6 __TEXT,__text
 libtomcrypt.1.dylib	keep	/"F	P6 __TEXT,__const
 libtomcrypt.1.dylib	keep	/$	P6 __TEXT,__const __TEXT,__text
 libtomcrypt.1.dylib	keep	/$#	P6 __TEXT,__const
@@ -1616,10 +1301,6 @@ libtomcrypt.1.dylib	keep	/&	P6 __TEXT,__const __TEXT,__text
 libtomcrypt.1.dylib	keep	/(b	P6 __TEXT,__const
 libtomcrypt.1.dylib	keep	/)	P6 __TEXT,__const
 libtomcrypt.1.dylib	keep	/*	P6 __TEXT,__const __TEXT,__text
-libtomcrypt.1.dylib	keep	/*1Z	P6 __TEXT,__text
-libtomcrypt.1.dylib	keep	/*B	P6 __TEXT,__text
-libtomcrypt.1.dylib	keep	/*BX	P6 __TEXT,__text
-libtomcrypt.1.dylib	keep	/*JY	P6 __TEXT,__text
 libtomcrypt.1.dylib	keep	/,	P6 __TEXT,__const
 libtomcrypt.1.dylib	keep	/,#	P6 __TEXT,__const
 libtomcrypt.1.dylib	keep	/-	P6 __TEXT,__const
@@ -1633,8 +1314,6 @@ libtomcrypt.1.dylib	keep	//J^	P6 __TEXT,__const
 libtomcrypt.1.dylib	keep	//tB	P6 __TEXT,__const
 libtomcrypt.1.dylib	keep	/0	P6 __TEXT,__const
 libtomcrypt.1.dylib	keep	/2	P6 __TEXT,__const
-libtomcrypt.1.dylib	keep	/3	P6 __TEXT,__text
-libtomcrypt.1.dylib	keep	/4	P6 __TEXT,__text
 libtomcrypt.1.dylib	keep	/8	P6 __TEXT,__const
 libtomcrypt.1.dylib	keep	/8=	P6 __TEXT,__const
 libtomcrypt.1.dylib	keep	/9	P6 __TEXT,__const
@@ -1643,10 +1322,6 @@ libtomcrypt.1.dylib	keep	/<P	P6 __TEXT,__const
 libtomcrypt.1.dylib	keep	/>	P6 __TEXT,__const
 libtomcrypt.1.dylib	keep	/>p	P6 __TEXT,__const
 libtomcrypt.1.dylib	keep	/@	P6 __TEXT,__const __TEXT,__text
-libtomcrypt.1.dylib	keep	/@9	P6 __TEXT,__text
-libtomcrypt.1.dylib	keep	/@9)	P6 __TEXT,__text
-libtomcrypt.1.dylib	keep	/@9k	P6 __TEXT,__text
-libtomcrypt.1.dylib	keep	/A	P6 __TEXT,__text
 libtomcrypt.1.dylib	keep	/B	P6 __TEXT,__const
 libtomcrypt.1.dylib	keep	/C~A	P6 __TEXT,__const
 libtomcrypt.1.dylib	keep	/D	P6 __TEXT,__const
@@ -1655,22 +1330,15 @@ libtomcrypt.1.dylib	keep	/G	P6 __TEXT,__const
 libtomcrypt.1.dylib	keep	/G/Z~H~	P6 __TEXT,__const
 libtomcrypt.1.dylib	keep	/G@	P6 __DATA_CONST,__const
 libtomcrypt.1.dylib	keep	/I	P6 __TEXT,__const __TEXT,__text
-libtomcrypt.1.dylib	keep	/I))	P6 __TEXT,__text
 libtomcrypt.1.dylib	keep	/J^	P6 __TEXT,__const
 libtomcrypt.1.dylib	keep	/K	P6 __TEXT,__const
-libtomcrypt.1.dylib	keep	/K)a	P6 __TEXT,__text
 libtomcrypt.1.dylib	keep	/R	P6 __TEXT,__const __TEXT,__text
-libtomcrypt.1.dylib	keep	/S	P6 __TEXT,__text
-libtomcrypt.1.dylib	keep	/T	P6 __TEXT,__text
 libtomcrypt.1.dylib	keep	/TK>H	P6 __TEXT,__const
 libtomcrypt.1.dylib	keep	/V	P6 __TEXT,__const
 libtomcrypt.1.dylib	keep	/W	P6 __DATA_CONST,__const
 libtomcrypt.1.dylib	keep	/W!ar	P6 __TEXT,__const
 libtomcrypt.1.dylib	keep	/X	P6 __TEXT,__const
 libtomcrypt.1.dylib	keep	/X%3	P6 __TEXT,__const
-libtomcrypt.1.dylib	keep	/Y	P6 __TEXT,__text
-libtomcrypt.1.dylib	keep	/Ym	P6 __TEXT,__text
-libtomcrypt.1.dylib	keep	/Z	P6 __TEXT,__text
 libtomcrypt.1.dylib	keep	/[	P6 __DATA_CONST,__const __TEXT,__const __TEXT,__text
 libtomcrypt.1.dylib	keep	/[:	P6 __TEXT,__const
 libtomcrypt.1.dylib	keep	/[<	P6 __TEXT,__const
@@ -1681,20 +1349,10 @@ libtomcrypt.1.dylib	keep	/^q/	P6 __TEXT,__const
 libtomcrypt.1.dylib	keep	/__	P6 __TEXT,__const
 libtomcrypt.1.dylib	keep	/a	P6 __TEXT,__const
 libtomcrypt.1.dylib	keep	/a7Z	P6 __TEXT,__const
-libtomcrypt.1.dylib	keep	/b	P6 __TEXT,__text
 libtomcrypt.1.dylib	keep	/d	P6 __TEXT,__const
-libtomcrypt.1.dylib	keep	/e	P6 __TEXT,__text
 libtomcrypt.1.dylib	keep	/f	P6 __TEXT,__const
 libtomcrypt.1.dylib	keep	/g	P6 __TEXT,__const
 libtomcrypt.1.dylib	keep	/i	P6 __TEXT,__const
-libtomcrypt.1.dylib	keep	/im8	P6 __TEXT,__text
-libtomcrypt.1.dylib	keep	/in8	P6 __TEXT,__text
-libtomcrypt.1.dylib	keep	/io8	P6 __TEXT,__text
-libtomcrypt.1.dylib	keep	/io8@D@9	P6 __TEXT,__text
-libtomcrypt.1.dylib	keep	/io8P	P6 __TEXT,__text
-libtomcrypt.1.dylib	keep	/io8PhD9	P6 __TEXT,__text
-libtomcrypt.1.dylib	keep	/io8PhF9	P6 __TEXT,__text
-libtomcrypt.1.dylib	keep	/io8QLC9	P6 __TEXT,__text
 libtomcrypt.1.dylib	keep	/j	P6 __TEXT,__const
 libtomcrypt.1.dylib	keep	/kRi	P6 __TEXT,__const
 libtomcrypt.1.dylib	keep	/l	P6 __TEXT,__const
@@ -1710,46 +1368,31 @@ libtomcrypt.1.dylib	keep	/w	P6 __TEXT,__const
 libtomcrypt.1.dylib	keep	/x	P6 __TEXT,__const
 libtomcrypt.1.dylib	keep	/xEz]	P6 __TEXT,__const
 libtomcrypt.1.dylib	keep	/y	P6 __TEXT,__const
-libtomcrypt.1.dylib	keep	/yo	P6 __TEXT,__text
 libtomcrypt.1.dylib	keep	/|	P6 __TEXT,__const
 libtomcrypt.1.dylib	keep	/~	P6 __TEXT,__const
 libtomcrypt.1.dylib	keep	0/	P6 __TEXT,__const
 libtomcrypt.1.dylib	keep	0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz+/	P6 __TEXT,__cstring
-libtomcrypt.1.dylib	keep	1/	P6 __TEXT,__text
 libtomcrypt.1.dylib	keep	2/	P6 __TEXT,__const
 libtomcrypt.1.dylib	keep	2K/=j	P6 __TEXT,__const
 libtomcrypt.1.dylib	keep	3@/Y	P6 __TEXT,__const
 libtomcrypt.1.dylib	keep	3DU/	P6 __TEXT,__const
-libtomcrypt.1.dylib	keep	4(/@	P6 __TEXT,__text
 libtomcrypt.1.dylib	keep	4+/	P6 __TEXT,__const
 libtomcrypt.1.dylib	keep	4/	P6 __TEXT,__const
 libtomcrypt.1.dylib	keep	4/[	P6 __TEXT,__const
-libtomcrypt.1.dylib	keep	4H/@	P6 __TEXT,__text
-libtomcrypt.1.dylib	keep	5(/@	P6 __TEXT,__text
-libtomcrypt.1.dylib	keep	5H/@	P6 __TEXT,__text
-libtomcrypt.1.dylib	keep	5h/@	P6 __TEXT,__text
 libtomcrypt.1.dylib	keep	5k/2	P6 __TEXT,__const
 libtomcrypt.1.dylib	keep	6/*--	P6 __DATA_CONST,__const
 libtomcrypt.1.dylib	keep	7/	P6 __TEXT,__const
-libtomcrypt.1.dylib	keep	9/	P6 __TEXT,__text
-libtomcrypt.1.dylib	keep	9/,	P6 __TEXT,__text
-libtomcrypt.1.dylib	keep	9/0	P6 __TEXT,__text
-libtomcrypt.1.dylib	keep	9/4@9P	P6 __TEXT,__text
-libtomcrypt.1.dylib	keep	9/<	P6 __TEXT,__text
-libtomcrypt.1.dylib	keep	9c/	P6 __TEXT,__text
 libtomcrypt.1.dylib	keep	:[/	P6 __TEXT,__const
 libtomcrypt.1.dylib	keep	;/	P6 __TEXT,__const
 libtomcrypt.1.dylib	keep	>//^q	P6 __TEXT,__const
 libtomcrypt.1.dylib	keep	?/z	P6 __TEXT,__const
 libtomcrypt.1.dylib	keep	@/	P6 __TEXT,__const __TEXT,__eh_frame __TEXT,__text
-libtomcrypt.1.dylib	keep	@9/	P6 __TEXT,__text
 libtomcrypt.1.dylib	keep	ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/	P6 __TEXT,__cstring
 libtomcrypt.1.dylib	keep	An overflow of a value was detected/prevented.	P6 __TEXT,__cstring
 libtomcrypt.1.dylib	keep	B/	P6 __TEXT,__const
 libtomcrypt.1.dylib	keep	B/C{	P6 __TEXT,__const
 libtomcrypt.1.dylib	keep	B/c8*#	P6 __TEXT,__const
 libtomcrypt.1.dylib	keep	D7q/;M	P6 __TEXT,__const
-libtomcrypt.1.dylib	keep	D9/	P6 __TEXT,__text
 libtomcrypt.1.dylib	keep	D@D/lcO+hcK	P6 __TEXT,__const
 libtomcrypt.1.dylib	keep	DcO/lcK+hSK	P6 __TEXT,__const
 libtomcrypt.1.dylib	keep	E/7E	P6 __DATA_CONST,__const
@@ -1757,29 +1400,16 @@ libtomcrypt.1.dylib	keep	E/l	P6 __TEXT,__const
 libtomcrypt.1.dylib	keep	Es/#	P6 __TEXT,__const
 libtomcrypt.1.dylib	keep	F/	P6 __TEXT,__const
 libtomcrypt.1.dylib	keep	F//	P6 __TEXT,__const
-libtomcrypt.1.dylib	keep	F9/	P6 __TEXT,__text
 libtomcrypt.1.dylib	keep	G/	P6 __TEXT,__const
-libtomcrypt.1.dylib	keep	H/@	P6 __TEXT,__text
 libtomcrypt.1.dylib	keep	HCK/	P6 __TEXT,__const
 libtomcrypt.1.dylib	keep	I/	P6 __TEXT,__const
 libtomcrypt.1.dylib	keep	IW0}/	P6 __TEXT,__const
-libtomcrypt.1.dylib	keep	J/	P6 __TEXT,__text
-libtomcrypt.1.dylib	keep	J/,	P6 __TEXT,__text
-libtomcrypt.1.dylib	keep	J/1	P6 __TEXT,__text
-libtomcrypt.1.dylib	keep	J/<	P6 __TEXT,__text
-libtomcrypt.1.dylib	keep	J/>	P6 __TEXT,__text
-libtomcrypt.1.dylib	keep	J/A	P6 __TEXT,__text
-libtomcrypt.1.dylib	keep	J/`	P6 __TEXT,__text
 libtomcrypt.1.dylib	keep	K/	P6 __TEXT,__const __TEXT,__text
-libtomcrypt.1.dylib	keep	K/ 	P6 __TEXT,__text
-libtomcrypt.1.dylib	keep	K/,	P6 __TEXT,__text
-libtomcrypt.1.dylib	keep	K/4	P6 __TEXT,__text
 libtomcrypt.1.dylib	keep	L!/	P6 __DATA_CONST,__const
 libtomcrypt.1.dylib	keep	Lw@-/	P6 __TEXT,__const
 libtomcrypt.1.dylib	keep	M/	P6 __TEXT,__const
 libtomcrypt.1.dylib	keep	M/a	P6 __TEXT,__const
 libtomcrypt.1.dylib	keep	M^/	P6 __TEXT,__const
-libtomcrypt.1.dylib	keep	Mh/8	P6 __TEXT,__text
 libtomcrypt.1.dylib	keep	Ns/	P6 __TEXT,__const
 libtomcrypt.1.dylib	keep	O/	P6 __TEXT,__const
 libtomcrypt.1.dylib	keep	O/lc	P6 __TEXT,__const
@@ -1788,28 +1418,16 @@ libtomcrypt.1.dylib	keep	Q/	P6 __TEXT,__const
 libtomcrypt.1.dylib	keep	Q/;U	P6 __TEXT,__const
 libtomcrypt.1.dylib	keep	QYQQ%/	P6 __TEXT,__const
 libtomcrypt.1.dylib	keep	Qjh/T	P6 __TEXT,__const
-libtomcrypt.1.dylib	keep	R/	P6 __TEXT,__text
-libtomcrypt.1.dylib	keep	R/>	P6 __TEXT,__text
 libtomcrypt.1.dylib	keep	R/B	P6 __TEXT,__const
-libtomcrypt.1.dylib	keep	R/W	P6 __TEXT,__text
-libtomcrypt.1.dylib	keep	R/n	P6 __TEXT,__text
-libtomcrypt.1.dylib	keep	R/u	P6 __TEXT,__text
-libtomcrypt.1.dylib	keep	R/}	P6 __TEXT,__text
-libtomcrypt.1.dylib	keep	R/}@	P6 __TEXT,__text
-libtomcrypt.1.dylib	keep	RO/	P6 __TEXT,__text
 libtomcrypt.1.dylib	keep	RZ/1	P6 __DATA_CONST,__const
 libtomcrypt.1.dylib	keep	S/	P6 __TEXT,__const
-libtomcrypt.1.dylib	keep	S/Yo	P6 __TEXT,__text
 libtomcrypt.1.dylib	keep	St/T	P6 __TEXT,__const
 libtomcrypt.1.dylib	keep	T/	P6 __TEXT,__const __TEXT,__unwind_info
-libtomcrypt.1.dylib	keep	TH/@	P6 __TEXT,__text
 libtomcrypt.1.dylib	keep	TTTT////ttttSSSS	P6 __TEXT,__const
-libtomcrypt.1.dylib	keep	Th/@	P6 __TEXT,__text
 libtomcrypt.1.dylib	keep	U/?q	P6 __TEXT,__const
 libtomcrypt.1.dylib	keep	W/wU	P6 __TEXT,__const
 libtomcrypt.1.dylib	keep	W0/	P6 __TEXT,__const
 libtomcrypt.1.dylib	keep	X/	P6 __TEXT,__const
-libtomcrypt.1.dylib	keep	X8/	P6 __TEXT,__text
 libtomcrypt.1.dylib	keep	X`k/	P6 __TEXT,__const
 libtomcrypt.1.dylib	keep	Y/	P6 __TEXT,__const
 libtomcrypt.1.dylib	keep	Y\/	P6 __TEXT,__const
@@ -1826,11 +1444,8 @@ libtomcrypt.1.dylib	keep	]f/	P6 __TEXT,__const
 libtomcrypt.1.dylib	keep	^/	P6 __TEXT,__const
 libtomcrypt.1.dylib	keep	^/%	P6 __TEXT,__const
 libtomcrypt.1.dylib	keep	^q//	P6 __TEXT,__const
-libtomcrypt.1.dylib	keep	_8/	P6 __TEXT,__text
-libtomcrypt.1.dylib	keep	`/	P6 __TEXT,__text
 libtomcrypt.1.dylib	keep	`/[	P6 __TEXT,__const
 libtomcrypt.1.dylib	keep	a/	P6 __TEXT,__const
-libtomcrypt.1.dylib	keep	b/	P6 __TEXT,__text
 libtomcrypt.1.dylib	keep	cT/	P6 __DATA_CONST,__const
 libtomcrypt.1.dylib	keep	d/	P6 __TEXT,__const
 libtomcrypt.1.dylib	keep	d/`	P6 __TEXT,__const
@@ -1839,12 +1454,9 @@ libtomcrypt.1.dylib	keep	e/'	P6 __TEXT,__const
 libtomcrypt.1.dylib	keep	f/	P6 __TEXT,__const
 libtomcrypt.1.dylib	keep	f/9	P6 __TEXT,__const
 libtomcrypt.1.dylib	keep	fq/	P6 __TEXT,__const
-libtomcrypt.1.dylib	keep	h/@	P6 __TEXT,__text
 libtomcrypt.1.dylib	keep	i/	P6 __TEXT,__const
-libtomcrypt.1.dylib	keep	i/8	P6 __TEXT,__text
 libtomcrypt.1.dylib	keep	i/i<$0$g	P6 __TEXT,__const
 libtomcrypt.1.dylib	keep	ihe/	P6 __TEXT,__const
-libtomcrypt.1.dylib	keep	il8/	P6 __TEXT,__text
 libtomcrypt.1.dylib	keep	lcO/<1	P6 __TEXT,__const
 libtomcrypt.1.dylib	keep	m/	P6 __TEXT,__const
 libtomcrypt.1.dylib	keep	n/R[v	P6 __TEXT,__const
@@ -2197,12 +1809,7 @@ libtomcrypt.1.dylib	keep	|o/	P6 __TEXT,__const
 libtomcrypt.1.dylib	keep	}/	P6 __TEXT,__const
 libtommath.1.dylib	keep	$%&'()*+,-./0123456789:;<=	P6 __TEXT,__const
 libtommath.1.dylib	keep	/	P6 __TEXT,__const __TEXT,__text __TEXT,__unwind_info
-libtommath.1.dylib	keep	/"	P6 __TEXT,__text
-libtommath.1.dylib	keep	/@	P6 __TEXT,__text
-libtommath.1.dylib	keep	/A	P6 __TEXT,__text
-libtommath.1.dylib	keep	/L	P6 __TEXT,__text
 libtommath.1.dylib	keep	0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz+/	P6 __TEXT,__cstring
-libtommath.1.dylib	keep	5/	P6 __TEXT,__text
 libunistring.5.dylib	keep	 !"#$%&'()*+,-./0123456789:;<=>?@abcdefghijklmnopqrstuvwxyz[\]^_`abcdefghijklmnopqrstuvwxyz{|}~	P6 __TEXT,__const
 libunistring.5.dylib	keep	 "+/!	P6 __TEXT,__const
 libunistring.5.dylib	keep	 )T/!	P6 __TEXT,__const
@@ -2236,7 +1843,6 @@ libunistring.5.dylib	keep	&/i	P6 __TEXT,__const
 libunistring.5.dylib	keep	&:J/	P6 __TEXT,__const
 libunistring.5.dylib	keep	'/@	P6 __TEXT,__const
 libunistring.5.dylib	keep	'/b	P6 __TEXT,__const
-libunistring.5.dylib	keep	(*/}	P6 __TEXT,__text
 libunistring.5.dylib	keep	(/	P6 __TEXT,__const
 libunistring.5.dylib	keep	(:m/	P6 __TEXT,__const
 libunistring.5.dylib	keep	)/	P6 __TEXT,__const
@@ -2327,10 +1933,6 @@ libunistring.5.dylib	keep	/>P	P6 __TEXT,__const
 libunistring.5.dylib	keep	/?	P6 __TEXT,__const
 libunistring.5.dylib	keep	/?P	P6 __TEXT,__const
 libunistring.5.dylib	keep	/@	P6 __TEXT,__const __TEXT,__text
-libunistring.5.dylib	keep	/@9	P6 __TEXT,__text
-libunistring.5.dylib	keep	/@9_	P6 __TEXT,__text
-libunistring.5.dylib	keep	/@9j	P6 __TEXT,__text
-libunistring.5.dylib	keep	/@9k	P6 __TEXT,__text
 libunistring.5.dylib	keep	/A	P6 __TEXT,__const
 libunistring.5.dylib	keep	/Bf	P6 __TEXT,__const
 libunistring.5.dylib	keep	/C	P6 __TEXT,__const
@@ -2521,7 +2123,6 @@ libunistring.5.dylib	keep	7/9	P6 __TEXT,__const
 libunistring.5.dylib	keep	7777777777777777777777777777777h7777777777777777777777777777777777777777dddddddd7777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777////////////////////////////////////////////////////////////////777777777777777777777	P6 __TEXT,__const
 libunistring.5.dylib	keep	7777777777777777777777777777777hhh777777hh777777hh777777hh777hhh)+777++h///////hhhhhhhhhh\\\bdhh............h..........................h...................h..h...............hh..............hhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhh...........................................................................................................................hhhhh	P6 __TEXT,__const
 libunistring.5.dylib	keep	777hhhhhhhhh///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////hhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhh/777777777777777777777777777777777hhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhh7777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777hhhhhhhhhhhhh777777777777777777hhhhhhhhhhhhhh777777777777777777777777777777777777777777777777777hhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhh////h///////h//h77777777777777777777777777777777777777777hhhhhhhhh	P6 __TEXT,__const
-libunistring.5.dylib	keep	8(/	P6 __TEXT,__text
 libunistring.5.dylib	keep	8/	P6 __TEXT,__const
 libunistring.5.dylib	keep	8/-	P6 __TEXT,__const
 libunistring.5.dylib	keep	9/	P6 __TEXT,__const
@@ -2696,7 +2297,6 @@ libunistring.5.dylib	keep	Ss/	P6 __TEXT,__const
 libunistring.5.dylib	keep	Sw/	P6 __TEXT,__const
 libunistring.5.dylib	keep	S{/	P6 __TEXT,__const
 libunistring.5.dylib	keep	T/	P6 __TEXT,__const __TEXT,__text
-libunistring.5.dylib	keep	TqM/	P6 __TEXT,__text
 libunistring.5.dylib	keep	U/	P6 __TEXT,__const
 libunistring.5.dylib	keep	U/-	P6 __TEXT,__const
 libunistring.5.dylib	keep	U;B/	P6 __TEXT,__const
@@ -2798,3 +2398,71 @@ libunistring.5.dylib	keep	|S?/	P6 __TEXT,__const
 libunistring.5.dylib	keep	}/	P6 __TEXT,__const
 libunistring.5.dylib	keep	}SS/	P6 __TEXT,__const
 libunistring.5.dylib	keep	~Sk/	P6 __TEXT,__const
+libgmp.10.dylib	keep	l/	P6 __TEXT,__unwind_info
+libgnutls.30.dylib	keep	#%81/	P6 __TEXT,__const
+libgnutls.30.dylib	keep	-/!%'	P6 __TEXT,__const
+libgnutls.30.dylib	keep	/1#')	P6 __TEXT,__const
+libgnutls.30.dylib	keep	/B	P6 __DATA_CONST,__const
+libgnutls.30.dylib	keep	8/	P6 __TEXT,__unwind_info
+libgnutls.30.dylib	keep	?=)/+'57	P6 __TEXT,__const
+libgnutls.30.dylib	keep	g/	P6 __DATA_CONST,__const
+libhogweed.7.0.dylib	keep	 /Uq4Eh	P6 __TEXT,__const
+libhogweed.7.0.dylib	keep	$/	P6 __TEXT,__const
+libhogweed.7.0.dylib	keep	&/	P6 __TEXT,__const
+libhogweed.7.0.dylib	keep	+0/8	P6 __TEXT,__const
+libhogweed.7.0.dylib	keep	/#c	P6 __TEXT,__const
+libhogweed.7.0.dylib	keep	/8+	P6 __TEXT,__const
+libhogweed.7.0.dylib	keep	/;	P6 __TEXT,__const
+libhogweed.7.0.dylib	keep	/LBN	P6 __TEXT,__const
+libhogweed.7.0.dylib	keep	/\$A~	P6 __TEXT,__const
+libhogweed.7.0.dylib	keep	/^	P6 __TEXT,__const
+libhogweed.7.0.dylib	keep	/r1	P6 __TEXT,__const
+libhogweed.7.0.dylib	keep	/u	P6 __TEXT,__const
+libhogweed.7.0.dylib	keep	/um	P6 __TEXT,__const
+libhogweed.7.0.dylib	keep	/x	P6 __TEXT,__const
+libhogweed.7.0.dylib	keep	8UB/	P6 __TEXT,__const
+libhogweed.7.0.dylib	keep	:!%~/	table bytes in __TEXT,__const of the x86_64 bottle (task 034.01, P7: holds ~/), not a string; read as a path from cwd / it names nothing under an entry of /
+libhogweed.7.0.dylib	keep	?M&8 T0/	P6 __TEXT,__const
+libhogweed.7.0.dylib	keep	A/	P6 __TEXT,__const
+libhogweed.7.0.dylib	keep	KO/q	P6 __TEXT,__const
+libhogweed.7.0.dylib	keep	M/$	P6 __TEXT,__const
+libhogweed.7.0.dylib	keep	P/	P6 __DATA_CONST,__const
+libhogweed.7.0.dylib	keep	[/]pm(R	P6 __TEXT,__const
+libhogweed.7.0.dylib	keep	ad/	P6 __TEXT,__const
+libhogweed.7.0.dylib	keep	h/f	P6 __TEXT,__const
+libhogweed.7.0.dylib	keep	l,/	P6 __TEXT,__const
+libhogweed.7.0.dylib	keep	p/	P6 __DATA_CONST,__const
+libidn2.0.dylib	keep	 #&),/258;>ADG	P6 __TEXT,__const
+libidn2.0.dylib	keep	//TRANSLIT	P6 __TEXT,__cstring
+libidn2.0.dylib	keep	@/	P6 __TEXT,__unwind_info
+libidn2.0.dylib	keep	UTF-8//TRANSLIT	P6 __TEXT,__cstring
+libidn2.0.dylib	keep	p/	P6 __TEXT,__unwind_info
+libnettle.9.0.dylib	keep	./ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789	P6 __TEXT,__const
+libnettle.9.0.dylib	keep	v/	P6 __TEXT,__unwind_info
+libnettle.9.0.dylib	keep	x/	P6 __DATA,__data __TEXT,__unwind_info
+libopenconnect.5.dylib	keep	8/	P6 __DATA_CONST,__const
+libp11-kit.0.dylib	keep	 /	P6 __DATA,__data
+libp11-kit.0.dylib	keep	/t	P6 __DATA_CONST,__const
+libp11-kit.0.dylib	keep	/u	P6 __DATA_CONST,__const
+libp11-kit.0.dylib	keep	L/	P6 __DATA,__data
+libstoken.1.dylib	keep	/x	P6 __DATA_CONST,__const
+libstoken.1.dylib	keep	@/	P6 __TEXT,__unwind_info
+libtomcrypt.1.dylib	keep	/6	P6 __DATA,__la_symbol_ptr
+libtomcrypt.1.dylib	keep	/F|	P6 __TEXT,__unwind_info
+libtomcrypt.1.dylib	keep	/]	P6 __TEXT,__unwind_info
+libtomcrypt.1.dylib	keep	/z	P6 __TEXT,__unwind_info
+libtomcrypt.1.dylib	keep	6/	P6 __DATA_CONST,__const
+libtomcrypt.1.dylib	keep	</	P6 __DATA_CONST,__const __TEXT,__unwind_info
+libtomcrypt.1.dylib	keep	p/	P6 __TEXT,__eh_frame
+libtommath.1.dylib	keep	/K	P6 __TEXT,__eh_frame
+libtommath.1.dylib	keep	>/	P6 __TEXT,__unwind_info
+libtommath.1.dylib	keep	@$/	P6 __TEXT,__unwind_info
+libtommath.1.dylib	keep	O/#	P6 __TEXT,__unwind_info
+libgnutls.30.dylib	keep	./aes-gcm-aead.h	P6 __TEXT,__cstring (x86_64 build: __FILE__ of an x86 code path, task 034.01)
+libgnutls.30.dylib	keep	./aes-x86.h	P6 __TEXT,__cstring (x86_64 build: __FILE__ of an x86 code path, task 034.01)
+libgnutls.30.dylib	keep	./crypto-api.h	P6 __TEXT,__cstring (x86_64 build: __FILE__ of an x86 code path, task 034.01)
+libgnutls.30.dylib	keep	./extv.h	P6 __TEXT,__cstring (x86_64 build: __FILE__ of an x86 code path, task 034.01)
+libgnutls.30.dylib	keep	./handshake.h	P6 __TEXT,__cstring (x86_64 build: __FILE__ of an x86 code path, task 034.01)
+libgnutls.30.dylib	keep	./mbuffers.h	P6 __TEXT,__cstring (x86_64 build: __FILE__ of an x86 code path, task 034.01)
+libgnutls.30.dylib	keep	./name_val_array.h	P6 __TEXT,__cstring (x86_64 build: __FILE__ of an x86 code path, task 034.01)
+libgnutls.30.dylib	keep	./str_array.h	P6 __TEXT,__cstring (x86_64 build: __FILE__ of an x86 code path, task 034.01)
