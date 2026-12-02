@@ -2798,6 +2798,7 @@ fn uninstall_wrapper_as_a_program_ignores_shell_startup_variables() {
         marker.exists(),
         "the other side: /bin/bash <script> reads BASH_ENV"
     );
+}
 
 // ---- Task 029.01 IS-*: the installing app's record `installed-by.toml`. ----
 
