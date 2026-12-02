@@ -3,7 +3,7 @@ task: 034
 title: "[Desktop] Homebrew release: CI builds ad-hoc apps per architecture, publishes a GitHub release and updates the tap"
 type: Story
 priority: P3
-status: In Review
+status: Merged to dev
 epic: Kill switch, import, signed and notarized releases
 parent:
 depends_on: [029, 030.02, 031, 036, 037, 031.02, 040]

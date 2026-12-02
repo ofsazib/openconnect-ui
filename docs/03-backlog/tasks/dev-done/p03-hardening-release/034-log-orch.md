@@ -28,8 +28,9 @@ task: 034 · branch: task/034-homebrew-release-ci-builds-ad-hoc-apps-publishes-a
 | 2026-12-02 07:46 | 5 | orchestrator | status Changes Requested | | | | round 3 small |
 | 2026-12-02 07:47 | 2 | orchestrator | status In Progress (round 3) | | | | merge-recheck: continue |
 | 2026-12-02 07:50 | 3 | task-implementer (Opus, fix small, resumed) | green | 3m | 034-log-imp-r3.md | 63f7987 | brace restored; README table reformatted |
-| 2026-12-02 07:52 | 4 | task-reviewer (Opus, scoped, resumed) | PASS (scoped) | pending | 034-log-rev-r3.md | 63f7987 | closes small round 3; pass_sha 63f7987 |
+| 2026-12-02 07:52 | 4 | task-reviewer (Opus, scoped, resumed) | PASS (scoped) | 11m | 034-log-rev-r3.md | 63f7987 | closes small round 3; pass_sha 63f7987 |
 | 2026-12-02 07:52 | 6 | orchestrator | status In Review | | | | PR #74 already open |
+| 2026-12-02 08:10 | 6b | orchestrator | merge-recheck --pre-mr: merge-as-is; status Merged to dev, auto-merged | | | | register FR-UPD-001, NFR-PLAT-001 Implemented |
 
 ## Decisions
 
