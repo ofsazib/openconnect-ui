@@ -1461,7 +1461,10 @@ fn bundle_openconnect_real_brew_paths_refused() {
             "/usr/local/Cellar/ocui-evil/1.0/lib/x",
         ),
         ("const char *p = \"/usr/local/etc/\";\n", "/usr/local/etc/"),
-        ("const char *p = \"/opt/homebrew/lib/\";\n", "/opt/homebrew/lib/"),
+        (
+            "const char *p = \"/opt/homebrew/lib/\";\n",
+            "/opt/homebrew/lib/",
+        ),
         (
             "const char p[] = \"/usr/local/etc/ocui/x\";\n",
             "/usr/local/etc/ocui/x",
@@ -1479,7 +1482,11 @@ fn bundle_openconnect_real_brew_paths_refused() {
         let out = fx.run();
         exit(&out, 1, run);
         let w = format!("lib/liba.1.dylib: compiled-in path {run} is not in bundled-paths.txt");
-        assert!(text(&out.stderr).contains(&w), "{run}: {}", text(&out.stderr));
+        assert!(
+            text(&out.stderr).contains(&w),
+            "{run}: {}",
+            text(&out.stderr)
+        );
         assert!(!fx.out().exists(), "{run}");
     }
 }
@@ -1543,8 +1550,9 @@ fn macho_sections_skips_only_listed_code_sections() {
         let out = lib_sh_c(dir.path(), &c, "", "check_paths tree list.txt");
         exit(&out, 1, sect);
         assert!(
-            text(&out.stdout)
-                .contains("lib/libx.dylib: compiled-in path /tmp/ocui-q9 is not in bundled-paths.txt"),
+            text(&out.stdout).contains(
+                "lib/libx.dylib: compiled-in path /tmp/ocui-q9 is not in bundled-paths.txt"
+            ),
             "{sect}: {}",
             text(&out.stdout)
         );
@@ -1582,7 +1590,10 @@ fn macho_sections_skips_only_listed_code_sections() {
     fs::create_dir(&bin).unwrap();
     fs::write(
         bin.join("otool"),
-        format!("#!/bin/sh\ncat '{}'\n", dir.path().join("listing").display()),
+        format!(
+            "#!/bin/sh\ncat '{}'\n",
+            dir.path().join("listing").display()
+        ),
     )
     .unwrap();
     fs::set_permissions(bin.join("otool"), fs::Permissions::from_mode(0o755)).unwrap();
@@ -2021,10 +2032,7 @@ fn bundled_paths_rows_and_tokens() {
             "const char p[] = \"x=/.vol/1/2\";\n".to_string(),
             "x=/.vol/1/2",
         ),
-        (
-            "const char p[] = \"/.vol/1/2\";\n".to_string(),
-            "/.vol/1/2",
-        ),
+        ("const char p[] = \"/.vol/1/2\";\n".to_string(), "/.vol/1/2"),
         (
             "const char p[] = \"\\x01/.vol/1/2\";\n".to_string(),
             "/.vol/1/2",
