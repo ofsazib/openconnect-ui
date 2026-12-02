@@ -6,6 +6,7 @@
 # under which `secrets.TAP_TOKEN` and `github.token` are named only at the lint's TOKEN_SITES.
 # Runner images come from the lint's closed list RUNNERS (task 034.01): build and install-test use
 # the oldest image of each arch (the lowest bundled minos), every other job a listed image.
+# The build job's env OCUI_BREW_SNAPSHOT (a file name in RUNNER_TEMP) names the formula snapshot brew-current.mjs writes and make bundle-openconnect reads (task 034.03).
 name: release
 "on":
   push:
@@ -53,6 +54,7 @@ jobs:
       RELEASE_ARCH: ${{ matrix.arch }}
       VERSION: ${{ needs.verify.outputs.version }}
       BUILD_NUMBER: ${{ github.run_number }}
+      OCUI_BREW_SNAPSHOT: brew-snapshot.json
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:

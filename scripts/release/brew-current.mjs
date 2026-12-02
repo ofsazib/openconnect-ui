@@ -15,10 +15,17 @@
 // <formula> <deps…>`: for each, the newest installed version (compared part by part) without its `_<revision>` must equal
 // versions.stable. Every brew call is an argv array run without a shell; brew's answers are parsed
 // as JSON.
+// With OCUI_BREW_SNAPSHOT set (release.yml, task 034.03): before any brew call, checks it is a file
+// name (^[a-z0-9][a-z0-9-]*\.json$) and RUNNER_TEMP an absolute existing directory, and removes
+// $RUNNER_TEMP/$OCUI_BREW_SNAPSHOT; after the stable check passes, writes there (temp file, then
+// rename) {"formulae":[{name, license, versions:{stable}, urls:{stable:{url}}}…]} for each formula,
+// copied from that one `brew info` answer. Unset: no snapshot.
 // Prints `brew-current: <n> formulae at Homebrew's stable version (<m> upgraded)`.
 // Exit: 0 all at stable; 1 a brew command failed, an answer is malformed or a formula is not at
-// stable (each names it); 2 usage (no formula, more than one, or a name off FORMULA_NAME).
+// stable (each names it), or the snapshot cannot be removed or written; 2 usage (no formula, more than one, a name off FORMULA_NAME, or OCUI_BREW_SNAPSHOT set off its grammar or without an absolute existing RUNNER_TEMP).
 import { spawnSync } from 'node:child_process';
+import { renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { isAbsolute, join } from 'node:path';
 
 const FORMULA_NAME = /^[a-z0-9][a-z0-9@+._-]*$/;
 
@@ -33,6 +40,34 @@ if (args.length !== 1 || !FORMULA_NAME.test(args[0])) {
   process.exit(2);
 }
 const formula = args[0];
+
+/** `$RUNNER_TEMP/$OCUI_BREW_SNAPSHOT`, or null when the variable is unset; anything else exits 2. */
+function snapshotPath() {
+  const name = process.env.OCUI_BREW_SNAPSHOT;
+  if (name === undefined) return null;
+  const dir = process.env.RUNNER_TEMP;
+  let isDir = false;
+  try {
+    isDir = typeof dir === 'string' && isAbsolute(dir) && statSync(dir).isDirectory();
+  } catch {
+    isDir = false;
+  }
+  if (!/^[a-z0-9][a-z0-9-]*\.json$/.test(name) || !isDir) {
+    process.stderr.write("brew-current: OCUI_BREW_SNAPSHOT must be a file name of the job's temp dir (RUNNER_TEMP)\n");
+    process.exit(2);
+  }
+  return join(dir, name);
+}
+const snapshot = snapshotPath();
+if (snapshot !== null) {
+  // A snapshot of an earlier run never outlives a failed one; a directory or an entry that cannot
+  // be removed refuses (force only silences a missing entry).
+  try {
+    rmSync(snapshot, { force: true });
+  } catch {
+    fail('cannot write the snapshot');
+  }
+}
 
 /** stdout of `brew <argv>` (stderr passed through), or exit 1 naming the subcommand. */
 function brew(argv, env = {}) {
@@ -93,5 +128,23 @@ for (const n of names) {
   if (!isVersion(stable)) fail('brew info answered malformed JSON');
   const newest = installed.reduce((a, b) => (versionCompare(b, a) > 0 ? b : a));
   if (newest.replace(/_[0-9]+$/, '') !== stable) fail(`${n} installed ${newest}, Homebrew's stable is ${stable}`);
+}
+if (snapshot !== null) {
+  const formulae = names.map((n) => {
+    const f = info.find((x) => x?.name === n);
+    return { name: f.name, license: f.license, versions: { stable: f.versions.stable }, urls: { stable: { url: f.urls?.stable?.url } } };
+  });
+  const tmp = join(process.env.RUNNER_TEMP, `.${process.env.OCUI_BREW_SNAPSHOT}.${process.pid}.tmp`);
+  try {
+    writeFileSync(tmp, `${JSON.stringify({ formulae })}\n`, { flag: 'wx', mode: 0o644 });
+    renameSync(tmp, snapshot);
+  } catch {
+    try {
+      rmSync(tmp, { force: true });
+    } catch {
+      // the refusal below names the step
+    }
+    fail('cannot write the snapshot');
+  }
 }
 process.stdout.write(`brew-current: ${names.length} formulae at Homebrew's stable version (${upgrade.length} upgraded)\n`);
