@@ -3,7 +3,7 @@ task: 034
 title: "[Desktop] Homebrew release: CI builds ad-hoc apps per architecture, publishes a GitHub release and updates the tap"
 type: Story
 priority: P3
-status: In Progress
+status: In Review
 epic: Kill switch, import, signed and notarized releases
 parent:
 depends_on: [029, 030.02, 031, 036, 037, 031.02, 040]
@@ -173,6 +173,9 @@ them to a GitHub release, and update the cask in `ofsazib/homebrew-tap`.
       review N2; needs a follow-up hardening task).
   18. `scan` does not decode base64 auth headers or open zips nested inside zip artifacts (round 1
       security review N2).
+  19. The workflow lint treats any name after a `.` as a property, so `${{ 1.github.token }}` and
+      `${{ github.ref.token }}` pass it; neither reads the token (a property of a number or a string
+      is null) (round 2 review N1).
 
 ## 8b. Hostile shapes
 

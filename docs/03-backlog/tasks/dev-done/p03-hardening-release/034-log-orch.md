@@ -18,6 +18,8 @@ task: 034 · branch: task/034-homebrew-release-ci-builds-ad-hoc-apps-publishes-a
 | 2026-12-02 00:10 | 5 | orchestrator | status Changes Requested | | | | round 2 full, approach: change |
 | 2026-12-02 00:10 | 2 | orchestrator | status In Progress (round 2) | | | | merge-recheck: continue |
 | 2026-12-02 00:29 | 3 | task-implementer (Opus, fix, fresh) | green | 18m | 034-log-imp-r2.md | ab72074 | G6 safe by construction (system PATH first, no lookup, bash -p); G2 closed expression grammar |
+| 2026-12-02 07:39 | 4 | task-reviewer (Opus, normal) | PASS | 429m | 034-log-rev-r2.md | 16b9c0b | F1, F2 closed by class; pass_sha 16b9c0b |
+| 2026-12-02 07:39 | 6 | orchestrator | status In Review, archived to dev-done | | | | |
 
 ## Decisions
 
@@ -44,6 +46,14 @@ task: 034 · branch: task/034-homebrew-release-ci-builds-ad-hoc-apps-publishes-a
 
 - 2026-12-02 00:29 — round 2 approach picks (implementer): G6 safe by construction (PATH set first, ${BASH_SOURCE%/*}, absolute paths, bash -p shebang; also its sibling app-helper-install.sh); G2 closed list + stated limits (tokenized expression grammar, default refuses; limits: plain text outside expressions and property names after matrix/needs/steps are unchecked).
 
+- 2026-12-02 07:39 — round 2 verdict PASS (normal, fresh reviewer; re-checked the security pass's F1, F2).
+- 2026-12-02 07:39 — note r2 N1 (lint lets `1.github.token` / `github.ref.token` through; neither reads the token): accept; guard note → Known limit 19 and the PR human-review section.
+- 2026-12-02 07:39 — note r2 N2 (2 agent test timeouts under host load, pass alone): accept.
+- 2026-12-02 07:39 — lessons: two new rows (root-script PATH lookup, regex guard over text) from r1 F1, F2.
+
 ## Related logs
 
 - [034-log-usage.md](034-log-usage.md)
+- [034-log-plan.md](034-log-plan.md), [034-log-rev-r1-plan.md](034-log-rev-r1-plan.md), [034-log-rev-r1-plan2.md](034-log-rev-r1-plan2.md)
+- [034-log-imp-r1.md](034-log-imp-r1.md), [034-log-rev-r1.md](034-log-rev-r1.md), [034-log-rev-r1-sec.md](034-log-rev-r1-sec.md)
+- [034-log-imp-r2.md](034-log-imp-r2.md), [034-log-rev-r2.md](034-log-rev-r2.md)
