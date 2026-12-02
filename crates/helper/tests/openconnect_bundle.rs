@@ -1146,7 +1146,7 @@ fn count(hay: &[u8], needle: &[u8]) -> usize {
 }
 
 /// T72 (rounds 2-4, G9): a run holding a `/` in a bundled Mach-O fails the step unless it is, as a
-/// whole, /System/ocui-none or a system path, or a `keep` row of its own file in
+/// whole, /System/ocui-none or a system path, plain (task 034.02), or a `keep` row of its own file in
 /// `packaging/bundled-paths.txt`; every section that holds file bytes is read but the listed code
 /// sections (`lib.sh CODE_SECTIONS` with the instruction flags; task 034.01) (cstring,
 /// `__TEXT,__const`, `__DATA,__data`).
@@ -1188,20 +1188,36 @@ fn bundle_openconnect_compiled_in_paths() {
             Some("compiled-in path /ocui-test-defined/const/x is not in bundled-paths.txt"),
         ),
         (
-            "one-component path in cstrings (rule a)",
+            "one-component non-root path in cstrings is plain (task 034.02)",
             Opts {
                 a_extra: "const char *p = \"/ocui1\";\n",
                 ..Opts::default()
             },
-            Some("compiled-in path /ocui1 is not in bundled-paths.txt"),
+            None,
         ),
         (
-            "one-component run in a __TEXT,__const array (round 4: every run holding a /)",
+            "one-component non-root run in a __TEXT,__const array is plain (task 034.02)",
             Opts {
                 a_extra: "const char p[] = \"/ocui1\";\n",
                 ..Opts::default()
             },
-            Some("lib/liba.1.dylib: compiled-in path /ocui1 is not in bundled-paths.txt"),
+            None,
+        ),
+        (
+            "one-component root entry in cstrings (task 034.02)",
+            Opts {
+                a_extra: "const char *p = \"/Users\";\n",
+                ..Opts::default()
+            },
+            Some("lib/liba.1.dylib: compiled-in path /Users is not in bundled-paths.txt"),
+        ),
+        (
+            "one-component root entry, letter case folded (task 034.02)",
+            Opts {
+                a_extra: "const char p[] = \"/TMP\";\n",
+                ..Opts::default()
+            },
+            Some("lib/liba.1.dylib: compiled-in path /TMP is not in bundled-paths.txt"),
         ),
         (
             "volfs path after a prefix in cstrings (review r3 F1)",
@@ -1421,20 +1437,32 @@ fn bundle_openconnect_code_bytes_pass() {
     assert!(fx.out().join("lib/liba.1.dylib").exists());
 }
 
-/// B4b (task 034.01 AC3, other side): the same bytes in a data section still need a `keep` row.
+/// B4b (task 034.01 AC3, other side; task 034.02): the same bytes in a data section are plain
+/// (one name after `/` that is not an entry of `/`, or a relative word: the shape of 034.02's
+/// `/S`) and pass; a two-name path in the same sections still needs a `keep` row.
 #[test]
-fn bundle_openconnect_data_bytes_refused() {
+fn bundle_openconnect_data_bytes_plain_or_refused() {
     for sect in ["__TEXT,__const", "__DATA,__data"] {
         let o = Opts {
             a_extra: Box::leak(reported_runs_in(sect).into_boxed_str()),
             ..Opts::default()
         };
         let fx = Fx::new(&o);
+        exit(&fx.run(), 0, sect);
+        let konst = sect == "__TEXT,__const";
+        let o = Opts {
+            a_extra: Box::leak(
+                runs_array("ocui_b4b", sect, konst, &["/ocui-test-defined/b4b"]).into_boxed_str(),
+            ),
+            ..Opts::default()
+        };
+        let fx = Fx::new(&o);
         let out = fx.run();
         exit(&out, 1, sect);
         assert!(
-            text(&out.stderr)
-                .contains("lib/liba.1.dylib: compiled-in path /t is not in bundled-paths.txt"),
+            text(&out.stderr).contains(
+                "lib/liba.1.dylib: compiled-in path /ocui-test-defined/b4b is not in bundled-paths.txt"
+            ),
             "{sect}: {}",
             text(&out.stderr)
         );
@@ -2164,7 +2192,8 @@ fn bundled_paths_rows_and_tokens() {
         }
     }
     // Rounds 3-4 (review rounds 2-3 F1): a run holding a `/`, anywhere, in any scanned section (task 034.01: not the listed code sections), passes
-    // only by a `keep` row of its file or as a whole-run /System/ocui-none or system_path.
+    // only by a `keep` row of its file, as plain (task 034.02) or as a whole-run /System/ocui-none
+    // or system_path.
     // (C source, list, want)
     let nf = "is not in bundled-paths.txt";
     let c_rows: Vec<(&str, &str, Option<String>)> = vec![
@@ -2285,8 +2314,8 @@ fn bundled_paths_rows_and_tokens() {
         }
     }
     // Round 4 (review round 3 F1, human ruling A): every run holding a `/`, in any scanned section (task 034.01),
-    // passes only as a whole-run /System/ocui-none or system_path, or by a `keep` row of its
-    // file. The review's volfs shapes first, then the default arm with test-defined paths.
+    // passes only as a whole-run /System/ocui-none or system_path, plain (task 034.02), or by a
+    // `keep` row of its file. The review's volfs shapes first, then the default arm with test-defined paths.
     let tx = "__attribute__((section(\"__TEXT,__text\"))) ";
     for (c, run) in [
         (
@@ -2307,14 +2336,9 @@ fn bundled_paths_rows_and_tokens() {
             "/ocui-test-defined-r4/x",
         ),
         (
-            "const char *p = \"a/ocui-test-defined-r4\";\n".to_string(),
-            "a/ocui-test-defined-r4",
+            "const char *p = \"tmp/ocui-test-defined-r4\";\n".to_string(),
+            "tmp/ocui-test-defined-r4",
         ),
-        (
-            "const char p[] = \"x=/ocui-test-defined-r4\";\n".to_string(),
-            "x=/ocui-test-defined-r4",
-        ),
-        ("const char p[] = \"/ocui1\";\n".to_string(), "/ocui1"),
         ("const char *p = \"/TMP/x\";\n".to_string(), "/TMP/x"),
         (
             "const char p[] = \"/.NOFOLLOW/x\";\n".to_string(),
@@ -2342,6 +2366,20 @@ fn bundled_paths_rows_and_tokens() {
         exit(&out, 1, &c);
         let w = format!("lib/libx.dylib: compiled-in path {run} {nf}");
         assert!(text(&out.stdout).contains(&w), "{c}: {}", text(&out.stdout));
+    }
+    // Task 034.02 (AC2): a relative word whose first name is not an entry of `/` and a single
+    // name after `/` that is not one are plain (the shapes of the Intel build's `s/p`, `/JfB`).
+    for c in [
+        "const char *p = \"a/ocui-test-defined-r4\";\n",
+        "const char p[] = \"x=/ocui-test-defined-r4\";\n",
+        "const char p[] = \"/ocui1\";\n",
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        exit(
+            &lib_sh_c(dir.path(), c, "", "check_paths tree list.txt"),
+            0,
+            c,
+        );
     }
     // Task 034.01 (ruling (ii), Known limit 2): round 4's volfs shapes placed in `__TEXT,__text`
     // (a listed code section with the instruction flags) are not read.
@@ -3661,4 +3699,678 @@ fn real_homebrew_tls_trust_only_from_the_copy() {
         .output()
         .unwrap();
     exit(&v, 0, "(5c) --version");
+}
+
+// ---- Task 034.02: plain runs (lib.sh PLAIN_AWK) and the fail-closed path check ----
+
+/// The `(file, run)` lines of the failing v0.1.1 Intel release log (run 46828337405), in log order.
+fn intel_v011_runs() -> Vec<(String, String)> {
+    let raw = fs::read_to_string(repo().join("crates/helper/tests/fixtures/intel-v0.1.1-runs.txt"))
+        .unwrap();
+    raw.lines()
+        .map(|l| {
+            let (f, r) = l.split_once('\t').unwrap();
+            (f.to_owned(), r.to_owned())
+        })
+        .collect()
+}
+
+/// A C array of `runs`, each between `0x90` bytes, in section `sect` (`konst`: `const`).
+fn runs_array(name: &str, sect: &str, konst: bool, runs: &[&str]) -> String {
+    use std::fmt::Write as _;
+    let mut bytes = String::from("0x90");
+    for r in runs {
+        for b in r.bytes() {
+            write!(bytes, ",0x{b:02x}").unwrap();
+        }
+        bytes.push_str(",0x90");
+    }
+    let k = if konst { "const " } else { "" };
+    format!("__attribute__((used, section(\"{sect}\"))) {k}unsigned char {name}[] = {{{bytes}}};\n")
+}
+
+/// Runs `lib.sh` then `script` in `dir` with `stdin`; `PATHS_BREW` unset unless `env` sets it.
+fn lib_call(dir: &Path, script: &str, stdin: &str, env: &[(&str, &str)]) -> Output {
+    use std::io::Write as _;
+    let mut cmd = Command::new("bash");
+    cmd.arg("-c")
+        .arg(format!(
+            ". '{}'; {script}",
+            repo().join("packaging/lib.sh").display()
+        ))
+        .current_dir(dir)
+        .env_remove("PATHS_BREW")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    for (k, v) in env {
+        cmd.env(k, v);
+    }
+    let mut child = cmd.spawn().unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(stdin.as_bytes())
+        .unwrap();
+    child.wait_with_output().unwrap()
+}
+
+/// The kinds `path_classify` (empty list, file `libx.dylib`) gives `lines` (`<offset>\t<run>`).
+fn kinds_of(lines: &str, env: &[(&str, &str)]) -> Vec<String> {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("list.txt"), "").unwrap();
+    let out = lib_call(dir.path(), "path_classify list.txt libx.dylib", lines, env);
+    exit(&out, 0, "path_classify");
+    text(&out.stdout)
+        .lines()
+        .map(|l| l.split('\t').nth(1).unwrap().to_owned())
+        .collect()
+}
+
+/// N1 (task 034.02 repro, AC2, §13): every run the v0.1.1 Intel build reported, in a
+/// `__DATA,__data` and a `__TEXT,__const` array of `liba`, passes the bundle step.
+#[test]
+fn bundle_openconnect_intel_v011_runs_pass() {
+    let all = intel_v011_runs();
+    let runs: Vec<&str> = all.iter().map(|(_, r)| r.as_str()).collect();
+    let src = format!(
+        "{}{}",
+        runs_array("ocui_data", "__DATA,__data", false, &runs),
+        runs_array("ocui_const", "__TEXT,__const", true, &runs)
+    );
+    let o = Opts {
+        a_extra: Box::leak(src.into_boxed_str()),
+        ..Opts::default()
+    };
+    let fx = Fx::new(&o);
+    exit(&fx.run(), 0, "intel v0.1.1 runs");
+    assert!(fx.out().join("lib/liba.1.dylib").exists());
+}
+
+/// N1b (task 034.02 AC2): the fixture is the failing log's 548 lines (305 distinct runs) of three
+/// files, all printable, holding every string the task doc lists and the ASCII table run.
+#[test]
+fn intel_v011_fixture_is_the_log() {
+    let all = intel_v011_runs();
+    assert_eq!(all.len(), 548);
+    let distinct: std::collections::BTreeSet<&str> = all.iter().map(|(_, r)| r.as_str()).collect();
+    assert_eq!(distinct.len(), 305);
+    for (f, r) in &all {
+        assert!(
+            [
+                "lib/libunistring.5.dylib",
+                "lib/libp11-kit.0.dylib",
+                "lib/libgnutls.30.dylib"
+            ]
+            .contains(&f.as_str()),
+            "{f}"
+        );
+        assert!(r.bytes().all(|b| (0x20..=0x7e).contains(&b)), "{r}");
+        assert!(r.contains('/'), "{r}");
+    }
+    for s in [
+        "/S", "/'", "/:", "2/", ";/", "#/", "'/", "!:V/", "\"$Q/Q", "\"(S*S/S", "\"/&", "\"/VX@1V",
+        "#:B/", "%:./", "&/,", "'#/;",
+    ] {
+        assert!(distinct.contains(s), "{s}");
+    }
+    let table: String = (0x21u8..=0x7e).map(|b| format!(" {}", b as char)).collect();
+    assert!(
+        distinct.iter().any(|r| r.contains(&table)),
+        "the printable-ASCII table run"
+    );
+}
+
+/// N2 (task 034.02 AC1/AC2, unit): `path_classify` gives every fixture run the kind `plain`.
+#[test]
+fn path_classify_intel_v011_runs_plain() {
+    use std::fmt::Write as _;
+    let mut lines = String::new();
+    for (i, (_, r)) in intel_v011_runs().iter().enumerate() {
+        writeln!(lines, "{i}\t{r}").unwrap();
+    }
+    let kinds = kinds_of(&lines, &[]);
+    assert_eq!(kinds.len(), 548);
+    let bad: Vec<_> = kinds
+        .iter()
+        .zip(intel_v011_runs())
+        .filter(|(k, _)| k.as_str() != "plain")
+        .collect();
+    assert!(bad.is_empty(), "{bad:?}");
+}
+
+/// N3 (task 034.02 §13): the printable-ASCII table run alone, in `__TEXT,__const` and in
+/// `__DATA,__data`, passes the bundle step.
+#[test]
+fn bundle_openconnect_ascii_table_run_passes() {
+    let table: String = std::iter::once(' ')
+        .chain((0x21u8..=0x7e).flat_map(|b| [' ', b as char]))
+        .collect();
+    for (sect, konst) in [("__TEXT,__const", true), ("__DATA,__data", false)] {
+        let o = Opts {
+            a_extra: Box::leak(runs_array("ocui_t", sect, konst, &[&table]).into_boxed_str()),
+            ..Opts::default()
+        };
+        let fx = Fx::new(&o);
+        exit(&fx.run(), 0, sect);
+    }
+}
+
+/// N4 (task 034.02 AC1, AC5, §8): `path_candidate` (exit 0 = reported, 1 = plain) on both sides of
+/// each clause: install prefix, W1, W2, two names, W3, the tail rule T, the word class, home.
+#[test]
+fn path_candidate_rule_table() {
+    let reported = [
+        // Prefix (T reports these too).
+        "x/usr/local",
+        "x/opt/homebrew",
+        "x/USR/LOCAL",
+        "x/Opt/HomeBrew",
+        // W2 side: one name that is a root entry.
+        "/tmp",
+        "/TMP",
+        "/tmp/",
+        "//tmp",
+        "/Users",
+        "/.vol",
+        "/.VolumeIcon.icns",
+        "x=/var",
+        // Two names.
+        "/a/b",
+        "/./x",
+        "/../x",
+        "/ocui-test-defined-03402/x",
+        "x /a/b",
+        // W3 side: first name a root entry.
+        "tmp/evil",
+        "TMP/x",
+        "./tmp/x",
+        "../../usr/x",
+        "Users/Shared/q",
+        ".vol/1",
+        // T: a root-entry name just before a `/`.
+        "xtmp/evil",
+        "-tmp/x",
+        "..tmp/x",
+        "a..tmp/x",
+        "abc/tmp/x",
+        "ocuiUsers/Shared/x",
+        "ocui.vol/1/2",
+        "zvar/db/x",
+        "foo/usr/lib/x.dylib",
+        "zbin/",
+        // Class bytes keep a word whole.
+        "/a.b/c",
+        "/a_b/c",
+        "/a+b/c",
+        "/a@b/c",
+        "/a-b/c",
+        "/tmp:x",
+        "~/tmp",
+        "~/.config/ocui/x",
+    ];
+    let plain = [
+        "/",
+        "//",
+        "/S",
+        "/AA",
+        "/ocui1",
+        "/tmpx",
+        "/..",
+        "\"/VX@1V",
+        "a/b",
+        "s/p",
+        "a/ocui-test-defined-r4",
+        "%s/gnutls.conf",
+        "./",
+        "../",
+        "abc/ocui/x/y",
+        "tmpx/y",
+        "/a-b",
+        "/x:b/c",
+        "/x b/c",
+        "/x=b/c",
+        "/x~b/c",
+        "/x%b/c",
+        "/x$b/c",
+        "/x\"b/c",
+        "/x,b/c",
+        "/x\\b/c",
+        "/x*b/c",
+        "/x'b/c",
+        "~/W",
+        "~/.x",
+        "x/ocui-brew",
+    ];
+    let dir = tempfile::tempdir().unwrap();
+    for (set, code) in [(&reported[..], 0), (&plain[..], 1)] {
+        for s in set {
+            let out = lib_call(
+                dir.path(),
+                "path_candidate \"$OCUI_T\"",
+                "",
+                &[("OCUI_T", s)],
+            );
+            assert_eq!(out.status.code(), Some(code), "{s}: {}", text(&out.stderr));
+        }
+    }
+    // PATHS_BREW: only the prefix clause decides these.
+    for (s, brew, code) in [
+        ("x/ocui-brew", "/ocui-brew", 0),
+        ("x/ocui-bre", "/ocui-brew", 1),
+        ("x/OCUI-BREW/y", "/ocui-brew", 0),
+        ("x/ocui-b\\t", "/ocui-b\\t", 0),
+        ("x/ocui-b", "/ocui-b\\t", 1),
+    ] {
+        let out = lib_call(
+            dir.path(),
+            "path_candidate \"$OCUI_T\"",
+            "",
+            &[("OCUI_T", s), ("PATHS_BREW", brew)],
+        );
+        assert_eq!(out.status.code(), Some(code), "{s} with {brew}");
+    }
+}
+
+/// N5 (task 034.02 AC3, §8b 1-4, §13): install-prefix strings (whole, with a trailing `/`,
+/// embedded, after `file:`, case-folded) in `liba`'s cstrings and in a `__DATA,__data` array each
+/// fail the bundle step, naming every one; nothing is written.
+#[test]
+fn bundle_openconnect_install_prefix_strings_refused() {
+    let strings = [
+        "/usr/local/etc/gnutls/config",
+        "/opt/homebrew/lib/ossl-modules",
+        "/usr/local/Cellar/x/1/share",
+        "/usr/local/etc/gnutls/config/",
+        "/opt/homebrew/lib/ossl-modules/",
+        "/usr/local/Cellar/x/1/share/",
+        "file:/usr/local/etc/x",
+        "%s:/opt/homebrew/lib",
+        "x=/USR/LOCAL/etc/x",
+    ];
+    let cstrings: String = strings
+        .iter()
+        .enumerate()
+        .map(|(i, s)| format!("const char *p{i} = \"{s}\";\n"))
+        .collect();
+    let data = runs_array("ocui_d", "__DATA,__data", false, &strings);
+    for (name, src) in [("cstrings", cstrings), ("__DATA,__data", data)] {
+        let o = Opts {
+            a_extra: Box::leak(src.into_boxed_str()),
+            ..Opts::default()
+        };
+        let fx = Fx::new(&o);
+        let out = fx.run();
+        exit(&out, 1, name);
+        for s in strings {
+            let w = format!("lib/liba.1.dylib: compiled-in path {s} is not in bundled-paths.txt");
+            assert!(
+                text(&out.stderr).contains(&w),
+                "{name} {s}: {}",
+                text(&out.stderr)
+            );
+        }
+        assert!(!fx.out().exists(), "{name}");
+    }
+}
+
+/// N6a/N6b (task 034.02 AC3, §8b 5, §13): an unlisted absolute path fails the bundle step; a
+/// listed `keep` path of its own file passes.
+#[test]
+fn bundle_openconnect_unlisted_absolute_refused_listed_kept() {
+    let fx = Fx::new(&Opts {
+        a_extra: "const char *p = \"/var/foo/bar\";\n",
+        ..Opts::default()
+    });
+    let out = fx.run();
+    exit(&out, 1, "/var/foo/bar");
+    assert!(
+        text(&out.stderr).contains(
+            "lib/liba.1.dylib: compiled-in path /var/foo/bar is not in bundled-paths.txt"
+        ),
+        "{}",
+        text(&out.stderr)
+    );
+    let fx = Fx::new(&Opts {
+        ocx_extra: "const char *p = \"/dev/null\";\n",
+        ..Opts::default()
+    });
+    exit(&fx.run(), 0, "/dev/null keep row");
+}
+
+/// N6c (task 034.02 §8b 6): `/var/foo/bar` in a test-defined section is refused; the control in
+/// `__TEXT,__text` (a listed code section) is not read.
+#[test]
+fn check_paths_refuses_candidate_in_unlisted_section() {
+    let dir = tempfile::tempdir().unwrap();
+    let c = "__attribute__((used, section(\"__DATA,__ocui_q2\"))) const char q2[] = \"/var/foo/bar\";\n";
+    let out = lib_sh_c(dir.path(), c, "", "check_paths tree list.txt");
+    exit(&out, 1, "__DATA,__ocui_q2");
+    assert!(
+        text(&out.stdout)
+            .contains("lib/libx.dylib: compiled-in path /var/foo/bar is not in bundled-paths.txt"),
+        "{}",
+        text(&out.stdout)
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let c =
+        "__attribute__((used, section(\"__TEXT,__text\"))) const char q2[] = \"/var/foo/bar\";\n";
+    exit(
+        &lib_sh_c(dir.path(), c, "", "check_paths tree list.txt"),
+        0,
+        "__TEXT,__text",
+    );
+}
+
+/// N7 (task 034.02 AC5, §13, guard default): runs under test-defined roots are reported (kind
+/// `none`), never dropped; `/S` is `plain`.
+#[test]
+fn check_paths_reports_unclassified_candidate() {
+    let a = "/ocui-test-defined-03402/x";
+    let b = "ocui-test-defined-03402 /ocui-q/z";
+    let dir = tempfile::tempdir().unwrap();
+    let out = lib_sh(dir.path(), &[a, b], "", "check_paths tree list.txt");
+    exit(&out, 1, "unclassified");
+    for s in [a, b] {
+        assert!(
+            text(&out.stdout).contains(&format!(
+                "lib/libx.dylib: compiled-in path {s} is not in bundled-paths.txt"
+            )),
+            "{s}: {}",
+            text(&out.stdout)
+        );
+    }
+    assert_eq!(
+        kinds_of(&format!("1\t{a}\n2\t{b}\n3\t/S\n"), &[]),
+        ["none", "none", "plain"]
+    );
+}
+
+/// N8 (task 034.02, rows before `plain`): a `patch` row still patches and a left `patch` string
+/// is still `not neutralised`; a `keep` row of a plain run passes.
+#[test]
+fn plain_does_not_skip_patch_rows() {
+    let list =
+        "libx.dylib\tpatch\t/ocui-test/plain-dir/long-name\twhy\nlibx.dylib\tkeep\t/S\twhy\n";
+    let dir = tempfile::tempdir().unwrap();
+    let out = lib_sh(
+        dir.path(),
+        &["/ocui-test/plain-dir/long-name", "/S"],
+        list,
+        "patch_paths tree/lib/libx.dylib lib/libx.dylib list.txt && check_paths tree list.txt",
+    );
+    exit(&out, 0, "patched");
+    let after = fs::read(dir.path().join("tree/lib/libx.dylib")).unwrap();
+    assert_eq!(count(&after, b"/ocui-test/plain-dir/long-name"), 0);
+    assert_eq!(count(&after, b"/System/ocui-none\0"), 1);
+    let dir = tempfile::tempdir().unwrap();
+    let out = lib_sh(
+        dir.path(),
+        &["/ocui-test/plain-dir/long-name"],
+        list,
+        "check_paths tree list.txt",
+    );
+    exit(&out, 1, "left in place");
+    assert!(
+        text(&out.stdout).contains(
+            "lib/libx.dylib: compiled-in path /ocui-test/plain-dir/long-name is not neutralised"
+        ),
+        "{}",
+        text(&out.stdout)
+    );
+}
+
+/// N9 (task 034.02 Known limit K4): every entry of this host's `/` and every top-level name of
+/// `/usr/share/firmlinks` is on `lib.sh ROOT_ENTRIES` (letter case ignored). A host with an extra
+/// root entry (synthetic.conf: /nix, /sw) fails here until the name is added to `ROOT_ENTRIES`.
+#[test]
+fn root_entries_cover_this_hosts_root() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = lib_call(dir.path(), "printf %s \"$ROOT_ENTRIES\"", "", &[]);
+    exit(&out, 0, "ROOT_ENTRIES");
+    let roots: Vec<String> = text(&out.stdout)
+        .split(' ')
+        .map(str::to_lowercase)
+        .collect();
+    let mut names: Vec<String> = fs::read_dir("/")
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    if let Ok(firm) = fs::read_to_string("/usr/share/firmlinks") {
+        for l in firm.lines() {
+            if let Some(top) = l.split('\t').next().and_then(|p| p.split('/').nth(1)) {
+                names.push(top.to_owned());
+            }
+        }
+    }
+    for n in names {
+        assert!(
+            roots.contains(&n.to_lowercase()),
+            "/{n} is not on lib.sh ROOT_ENTRIES: add it"
+        );
+    }
+}
+
+/// Writes an executable `#!/bin/sh` stub `name` with `body` into `dir/bin`; returns a `PATH`
+/// that puts it first.
+fn stub_tool(dir: &Path, name: &str, body: &str) -> String {
+    let bin = dir.join("bin");
+    fs::create_dir_all(&bin).unwrap();
+    fs::write(bin.join(name), format!("#!/bin/sh\n{body}\n")).unwrap();
+    fs::set_permissions(bin.join(name), fs::Permissions::from_mode(0o755)).unwrap();
+    format!("{}:/usr/bin:/bin:/usr/sbin:/sbin", bin.display())
+}
+
+/// Runs `check_paths tree list.txt` in `dir` (built by [`lib_sh`]) with `pre` before it and
+/// `PATH` = `path` when given.
+fn check_with(dir: &Path, pre: &str, path: Option<&str>) -> Output {
+    let mut env = vec![];
+    if let Some(p) = path {
+        env.push(("PATH", p));
+    }
+    lib_call(dir, &format!("{pre}\ncheck_paths tree list.txt"), "", &env)
+}
+
+/// N11 (task 034.02 F2, guard default on a tool error): when `path_classify` (test-defined
+/// replacements) exits non-zero, prints nothing or prints fewer lines than runs, `check_paths`
+/// fails with `path check failed`; control: the real function passes plain runs.
+#[test]
+fn check_paths_fails_closed_on_classify_errors() {
+    let line = "lib/libx.dylib: path check failed";
+    for f in [
+        "path_classify() { cat >/dev/null; return 2; }",
+        "path_classify() { cat >/dev/null; }",
+        "path_classify() { head -n 1 | awk -F'\\t' '{print $1 \"\\tsealed\\t\" $2}'; }",
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        exit(
+            &lib_sh(dir.path(), &["/S", "2/", "/AA"], "", ":"),
+            0,
+            "build",
+        );
+        let out = check_with(dir.path(), f, None);
+        exit(&out, 1, f);
+        assert!(
+            text(&out.stdout).contains(line),
+            "{f}: {}",
+            text(&out.stdout)
+        );
+    }
+    let dir = tempfile::tempdir().unwrap();
+    exit(
+        &lib_sh(dir.path(), &["/S", "2/", "/AA"], "", ":"),
+        0,
+        "build",
+    );
+    exit(&check_with(dir.path(), ":", None), 0, "control");
+}
+
+/// N11b (task 034.02 F2, patch side): the same failures make `patch_paths` refuse with nothing
+/// written.
+#[test]
+fn patch_paths_fails_closed_on_classify_errors() {
+    let list = "libx.dylib\tpatch\t/ocui-test/plain-dir/long-name\twhy\n";
+    for f in [
+        "path_classify() { cat >/dev/null; return 2; }",
+        "path_classify() { cat >/dev/null; }",
+        "path_classify() { head -n 1 | awk -F'\\t' '{print $1 \"\\tpatch\\t\" $2}'; }",
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        exit(
+            &lib_sh(
+                dir.path(),
+                &["/ocui-test/plain-dir/long-name", "/S"],
+                list,
+                ":",
+            ),
+            0,
+            "build",
+        );
+        let lib = dir.path().join("tree/lib/libx.dylib");
+        let before = fs::read(&lib).unwrap();
+        let out = lib_call(
+            dir.path(),
+            &format!("{f}\npatch_paths tree/lib/libx.dylib lib/libx.dylib list.txt"),
+            "",
+            &[],
+        );
+        exit(&out, 1, f);
+        assert!(
+            text(&out.stdout).contains("lib/libx.dylib: path check failed"),
+            "{f}: {}",
+            text(&out.stdout)
+        );
+        assert_eq!(fs::read(&lib).unwrap(), before, "{f}");
+    }
+}
+
+/// N11c (task 034.02 F2): with `ROOT_ENTRIES` empty `path_classify` exits 2 before printing, and
+/// `check_paths` fails.
+#[test]
+fn empty_root_entries_fail_closed() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("list.txt"), "").unwrap();
+    let out = lib_call(
+        dir.path(),
+        "ROOT_ENTRIES=; path_classify list.txt libx.dylib",
+        "1\t/S\n",
+        &[],
+    );
+    exit(&out, 2, "path_classify");
+    assert_eq!(text(&out.stdout), "");
+    let dir = tempfile::tempdir().unwrap();
+    exit(&lib_sh(dir.path(), &["/S"], "", ":"), 0, "build");
+    let out = check_with(dir.path(), "ROOT_ENTRIES=", None);
+    exit(&out, 1, "check_paths");
+    assert!(text(&out.stdout).contains("lib/libx.dylib: path check failed"));
+}
+
+/// N11d/N11h (task 034.02 F2, R12): a line whose offset is `-` is kind `none`, before the row
+/// lookup (a `keep` row of its text admits nothing); an unthinnable slice (test-defined `lipo`)
+/// fails `check_paths`.
+#[test]
+fn unreadable_lines_are_never_admitted() {
+    for s in [
+        "<unreadable slice x86_64>",
+        "<unreadable section 4096>",
+        "<unreadable file>",
+    ] {
+        assert_eq!(kinds_of(&format!("-\t{s}\n"), &[]), ["none"], "{s}");
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(
+            dir.path().join("list.txt"),
+            format!("libx.dylib\tkeep\t{s}\twhy\n"),
+        )
+        .unwrap();
+        let out = lib_call(
+            dir.path(),
+            "path_classify list.txt libx.dylib",
+            &format!("-\t{s}\n"),
+            &[],
+        );
+        exit(&out, 0, s);
+        assert_eq!(
+            text(&out.stdout),
+            format!("-\tnone\t{s}\n"),
+            "{s} with a keep row"
+        );
+    }
+    let dir = tempfile::tempdir().unwrap();
+    exit(&lib_sh(dir.path(), &["/S"], "", ":"), 0, "build");
+    let path = stub_tool(
+        dir.path(),
+        "lipo",
+        "case \"$1\" in -archs) echo 'x86_64 arm64' ;; *) exit 1 ;; esac",
+    );
+    let out = check_with(dir.path(), ":", Some(&path));
+    exit(&out, 1, "unthinnable");
+    assert!(
+        text(&out.stdout).contains(
+            "lib/libx.dylib: compiled-in path <unreadable slice x86_64> is not in bundled-paths.txt"
+        ),
+        "{}",
+        text(&out.stdout)
+    );
+}
+
+/// N11e (task 034.02 F2): a section whose read pipeline fails (test-defined `tr` exiting 1)
+/// prints an `<unreadable section …>` line, which fails `check_paths`.
+#[test]
+fn failing_section_pipeline_fails_closed() {
+    let dir = tempfile::tempdir().unwrap();
+    exit(&lib_sh(dir.path(), &["/S"], "", ":"), 0, "build");
+    let path = stub_tool(dir.path(), "tr", "exit 1");
+    let out = check_with(dir.path(), ":", Some(&path));
+    exit(&out, 1, "tr");
+    assert!(
+        text(&out.stdout).contains("lib/libx.dylib: compiled-in path <unreadable section "),
+        "{}",
+        text(&out.stdout)
+    );
+}
+
+/// N11f (task 034.02 G1): an `otool` that fails or lists no section makes the whole file read,
+/// so a test-defined path in it is reported.
+#[test]
+fn failing_section_list_reads_whole_file() {
+    for body in ["exit 1", "echo 'x:'"] {
+        let dir = tempfile::tempdir().unwrap();
+        exit(
+            &lib_sh(dir.path(), &["/ocui-test-defined/g1"], "", ":"),
+            0,
+            "build",
+        );
+        let path = stub_tool(dir.path(), "otool", body);
+        let out = check_with(dir.path(), ":", Some(&path));
+        exit(&out, 1, body);
+        assert!(
+            text(&out.stdout).contains(
+                "lib/libx.dylib: compiled-in path /ocui-test-defined/g1 is not in bundled-paths.txt"
+            ),
+            "{body}: {}",
+            text(&out.stdout)
+        );
+    }
+    let out = stub_macho_sections("x:\n", 0);
+    exit(&out, 0, "no section");
+    assert_eq!(text(&out.stdout), format!("0 {STUB_FILE_SIZE}\n"));
+}
+
+/// N11g (task 034.02 G1): a `lipo` whose `-archs` fails makes `check_paths` fail on an
+/// `<unreadable file>` line.
+#[test]
+fn failing_archs_fail_closed() {
+    let dir = tempfile::tempdir().unwrap();
+    exit(&lib_sh(dir.path(), &["/S"], "", ":"), 0, "build");
+    let path = stub_tool(dir.path(), "lipo", "exit 1");
+    let out = check_with(dir.path(), ":", Some(&path));
+    exit(&out, 1, "lipo -archs");
+    assert!(
+        text(&out.stdout).contains(
+            "lib/libx.dylib: compiled-in path <unreadable file> is not in bundled-paths.txt"
+        ),
+        "{}",
+        text(&out.stdout)
+    );
 }

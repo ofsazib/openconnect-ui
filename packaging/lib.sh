@@ -55,11 +55,12 @@
 #                     LOADER_SYMBOLS or EXEC_SYMBOLS (closed lists) and whose (file name, symbol)
 #                     pair is not a row of <allow-list> (packaging/bundled-imports.txt); returns 1
 #                     when there is any.
-# path_strings / file_path_strings / path_classify / patch_paths / check_paths  every run holding
-#                     a `/` in the sections of the bundled Mach-Os (all but the listed code
-#                     sections, CODE_SECTIONS, task 034.01) against
-#                     packaging/bundled-paths.txt (task 031 rounds 2-4; each described above its
-#                     definition at the end of this file).
+# path_strings / file_path_strings / path_candidate / path_classify / patch_paths / check_paths
+#                     every run holding a `/` in the sections of the bundled Mach-Os (all but the
+#                     listed code sections, CODE_SECTIONS, task 034.01) against
+#                     packaging/bundled-paths.txt, a run that is plain (no install prefix and no
+#                     path word, PLAIN_AWK, task 034.02) passing; a classify failure fails (task 031
+#                     rounds 2-4; each described above its definition at the end of this file).
 # Release builds (task 034):
 # release_archs       prints the archs every app Mach-O must have, from RELEASE_ARCH (closed list):
 #                     unset or empty → `arm64 x86_64` (the universal bundle); `arm64` → `arm64`;
@@ -525,9 +526,9 @@ CODE_SECTIONS="__TEXT,__text __TEXT,__stubs __TEXT,__stub_helper"
 # whole rest of their lines (spaces, tabs and otool's `(does not match segment)` note included);
 # size and flags are hex, offset decimal. A section is on CODE_SECTIONS only when both names equal
 # an entry's two halves exactly. A block off that grammar (a name holding a newline, a missing or
-# reordered line, a malformed number, the listing ending inside a block), an otool failure, or a
-# section whose bytes lie past the end of the file → one line `0 <file size>`: the whole file is
-# read.
+# reordered line, a malformed number, the listing ending inside a block), an otool failure, a
+# listing with no `Section` block (task 034.02), or a section whose bytes lie past the end of the
+# file → one line `0 <file size>`: the whole file is read.
 MACHO_SECTIONS_AWK='
 	BEGIN {
 		n = split(code, cl, " ")
@@ -565,7 +566,7 @@ macho_sections() {
 		otool -l "$f" 2>/dev/null | LC_ALL=C awk -v code="$CODE_SECTIONS" "$MACHO_SECTIONS_AWK"
 		st=("${PIPESTATUS[@]}")
 		[ "${st[0]}" -eq 0 ] && [ "${st[1]}" -eq 0 ]
-	); then
+	) || [ -z "$listing" ]; then
 		echo "0 $size"
 		return 0
 	fi
@@ -588,23 +589,39 @@ macho_sections() {
 # path_strings <thin Mach-O>: `<file offset><TAB><run>` per path string: each section of
 # macho_sections is split at every byte outside printable ASCII (0x20-0x7e), so each run is
 # printable; every run that contains a `/` (anywhere: a `/` starts an absolute path wherever it is)
-# is a path string. The listed code sections are not read (macho_sections, CODE_SECTIONS).
+# is a path string. The listed code sections are not read (macho_sections, CODE_SECTIONS). A
+# section whose pipeline fails (any command but `tail` exiting non-zero; `tail` may also end on
+# SIGPIPE, status 141, once `head` has its bytes) prints `-<TAB><unreadable section <offset>>`
+# instead of its runs (task 034.02).
 path_strings() {
-	local f=$1 o z
+	local f=$1 o z out
 	while read -r o z; do
-		tail -c +$((o + 1)) "$f" | head -c "$z" | LC_ALL=C tr -c ' -~' '\n' |
-			LC_ALL=C awk -v base="$o" '
-				{ off = base + pos; pos += length($0) + 1 }
-				index($0, "/") { printf "%d\t%s\n", off, $0 }'
+		if ! out=$(
+			tail -c +$((o + 1)) "$f" | head -c "$z" | LC_ALL=C tr -c ' -~' '\n' |
+				LC_ALL=C awk -v base="$o" '
+					{ off = base + pos; pos += length($0) + 1 }
+					index($0, "/") { printf "%d\t%s\n", off, $0 }'
+			st=("${PIPESTATUS[@]}")
+			{ [ "${st[0]}" -eq 0 ] || [ "${st[0]}" -eq 141 ]; } && [ "${st[1]}" -eq 0 ] &&
+				[ "${st[2]}" -eq 0 ] && [ "${st[3]}" -eq 0 ]
+		); then
+			printf -- '-\t<unreadable section %s>\n' "$o"
+			continue
+		fi
+		[ -z "$out" ] || printf '%s\n' "$out"
 	done < <(macho_sections "$f")
 }
 
 # file_path_strings <Mach-O>: path_strings of each slice (a universal file's slices are thinned
 # into a temp directory first; the offsets are then the slice's). A slice lipo cannot thin
-# prints `-<TAB><unreadable slice <arch>>`, which no row allows.
+# prints `-<TAB><unreadable slice <arch>>`, and a file whose archs lipo cannot read prints
+# `-<TAB><unreadable file>` (task 034.02); path_classify gives every `-` line the kind none.
 file_path_strings() {
 	local f=$1 archs a tmp
-	archs=$(lipo -archs "$f" 2>/dev/null) || return 0
+	if ! archs=$(lipo -archs "$f" 2>/dev/null); then
+		printf -- '-\t<unreadable file>\n'
+		return 0
+	fi
 	case $archs in
 	*' '*)
 		tmp=$(/usr/bin/mktemp -d "${TMPDIR:-/tmp}/ocui-paths.XXXXXX")
@@ -621,8 +638,66 @@ file_path_strings() {
 	esac
 }
 
+# Entries of / on a stock macOS (closed list, task 034.02): `ls -a /` and the top-level names of
+# /usr/share/firmlinks on macOS 26.5.2, compared in lower case. Known limit: a root entry another
+# macOS version or synthetic.conf adds is not on it (test root_entries_cover_this_hosts_root checks
+# the root of every host the tests run on).
+ROOT_ENTRIES=".VolumeIcon.icns .file .nofollow .resolve .vol AppleInternal Applications Library System Users Volumes bin cores dev etc home opt pkg private sbin tmp usr var"
+# PLAIN_AWK (task 034.02): plain_init() reads ENVIRON OCUI_ROOTS (ROOT_ENTRIES) and OCUI_BREW
+# (PATHS_BREW) and returns the number of root names (0: the caller refuses). plain(s) is 1 when s
+# holds none of /usr/local, /opt/homebrew and PATHS_BREW (lower-cased, as substrings) and each word
+# of s (split at every byte outside [A-Za-z0-9._+@/-]) passes T (no `/` whose preceding text in the
+# word ends, lower-cased, with a ROOT_ENTRIES name) and is W0 (no `/`), W1 (`/` and no name), W2
+# (one name after `/`, not a ROOT_ENTRIES name) or W3 (relative, its first name past `.` / `..` not
+# one); 0 for anything else. Run with LC_ALL=C.
+PLAIN_AWK='
+function plain_init(   n, i, r) {
+	n = split(tolower(ENVIRON["OCUI_ROOTS"]), r, " ")
+	for (i = 1; i <= n; i++) root[r[i]] = 1
+	np = split("/usr/local /opt/homebrew", pre, " ")
+	if (ENVIRON["OCUI_BREW"] != "") pre[++np] = tolower(ENVIRON["OCUI_BREW"])
+	return n
+}
+function plain(s,   l, i, nw, w, j, m, k, seg, ne, first, x, before, r) {
+	l = tolower(s)
+	for (i = 1; i <= np; i++) if (index(l, pre[i]) > 0) return 0
+	nw = split(s, w, "[^A-Za-z0-9._+@/-]+")
+	for (i = 1; i <= nw; i++) {
+		if (index(w[i], "/") == 0) continue
+		m = length(w[i])
+		for (j = 1; j <= m; j++) {
+			if (substr(w[i], j, 1) != "/") continue
+			before = tolower(substr(w[i], 1, j - 1))
+			for (r in root)
+				if (length(before) >= length(r) && substr(before, length(before) - length(r) + 1) == r) return 0
+		}
+		k = split(w[i], seg, "/")
+		if (substr(w[i], 1, 1) == "/") {
+			ne = 0
+			first = ""
+			for (x = 1; x <= k; x++) if (seg[x] != "") { ne++; if (ne == 1) first = seg[x] }
+			if (ne == 0) continue
+			if (ne == 1 && !(tolower(first) in root)) continue
+			return 0
+		}
+		first = ""
+		for (x = 1; x <= k; x++) if (seg[x] != "" && seg[x] != "." && seg[x] != "..") { first = seg[x]; break }
+		if (first == "" || !(tolower(first) in root)) continue
+		return 0
+	}
+	return 1
+}'
+
+# path_candidate <string>: exit 0 when PLAIN_AWK's plain() refuses <string> (the check would report
+# it without a row), 1 when it is plain, 2 when ROOT_ENTRIES is empty.
+path_candidate() {
+	OCUI_P=$1 OCUI_BREW=$PATHS_BREW OCUI_ROOTS=$ROOT_ENTRIES LC_ALL=C awk "$PLAIN_AWK"'
+		BEGIN { if (plain_init() == 0) exit 2; exit plain(ENVIRON["OCUI_P"]) ? 1 : 0 }'
+}
+
 # path_classify <list> <file name>: reads `<offset><TAB><string>` lines (file_path_strings) and
 # prints `<offset><TAB><kind><TAB><string>` for each, <kind> being (closed list, first that holds):
+#   none    the offset is `-` (an unreadable file, slice or section; task 034.02);
 #   sealed  the whole string is NEUTRAL_PATH or a system_path (SEALED_AWK);
 #   patch / keep  the kind of the first row of <list> (packaging/bundled-paths.txt:
 #           `<file name><TAB><kind><TAB><template><TAB><why>`, `#` lines skipped) for <file name>
@@ -631,10 +706,12 @@ file_path_strings() {
 #           the string itself, `<brew>` and `<v>` included). A template matches when it equals the string with `<brew>` replaced by
 #           /opt/homebrew, /usr/local or PATHS_BREW and its first `<v>` (if any) by one component
 #           [A-Za-z0-9][A-Za-z0-9._+-]*;
-#   none    anything else.
+#   plain   PLAIN_AWK's plain(): no install prefix and every word passing T and one of W0-W3
+#           (task 034.02);
+#   none    anything else. With ROOT_ENTRIES empty it exits 2 before reading a line.
 path_classify() {
-	LC_ALL=C awk -F'\t' -v list="$1" -v name="$2" -v neutral="$NEUTRAL_PATH" \
-		-v brew="$PATHS_BREW" -v prefixes="$SEALED_PREFIXES" "$SEALED_AWK"'
+	OCUI_BREW=$PATHS_BREW OCUI_ROOTS=$ROOT_ENTRIES LC_ALL=C awk -F'\t' -v list="$1" -v name="$2" \
+		-v neutral="$NEUTRAL_PATH" -v prefixes="$SEALED_PREFIXES" "$SEALED_AWK$PLAIN_AWK"'
 		function lit(t, a, b,   out, k) {
 			out = ""
 			while ((k = index(t, a)) > 0) { out = out substr(t, 1, k - 1) b; t = substr(t, k + length(a)) }
@@ -655,6 +732,8 @@ path_classify() {
 			return 0
 		}
 		BEGIN {
+			if (plain_init() == 0) exit 2
+			brew = ENVIRON["OCUI_BREW"]
 			while ((getline line < list) > 0) {
 				if (line == "" || substr(line, 1, 1) == "#") continue
 				split(line, c, "\t")
@@ -667,6 +746,7 @@ path_classify() {
 		}
 		{
 			off = $1; s = substr($0, length($1) + 2)
+			if (off == "-") { print off "\tnone\t" s; next }
 			if (s == neutral || sealed(s)) { print off "\tsealed\t" s; next }
 			best = 0; kind = "none"
 			if (s in ek) { best = ei[s]; kind = ek[s] }
@@ -674,23 +754,46 @@ path_classify() {
 				if (best && ti[i] > best) break
 				if (tmatch(tt[i], s)) { kind = tk[i]; break }
 			}
+			if (kind == "none" && plain(s)) kind = "plain"
 			print off "\t" kind "\t" s
 		}'
+}
+
+# classified_paths <file> <list>: path_classify of file_path_strings <file> (task 034.02, fail
+# closed): prints the classified lines and returns 0 only when path_classify exits 0 and prints
+# exactly one line per run; returns 1 otherwise (nothing to trust).
+classified_paths() {
+	local f=$1 list=$2 runs out n m
+	runs=$(file_path_strings "$f")
+	if [ -z "$runs" ]; then n=0; else n=$(($(printf '%s\n' "$runs" | wc -l))); fi
+	if [ "$n" -eq 0 ]; then
+		out=$(path_classify "$list" "${f##*/}" </dev/null) || return 1
+	else
+		out=$(printf '%s\n' "$runs" | path_classify "$list" "${f##*/}") || return 1
+	fi
+	if [ -z "$out" ]; then m=0; else m=$(($(printf '%s\n' "$out" | wc -l))); fi
+	[ "$n" -eq "$m" ] || return 1
+	[ "$m" -eq 0 ] || printf '%s\n' "$out"
 }
 
 # patch_paths <file> <rel> <list>: overwrites in place each path string of <file> that
 # path_classify gives the kind `patch` with NEUTRAL_PATH and NUL bytes up to the string's length
 # (the bytes at the offset are re-read first and must equal the string). Prints one line per
-# problem and returns 1: a universal file holding such a string, a string shorter than
-# NEUTRAL_PATH, bytes that differ. Nothing is changed for a file without a match.
+# problem and returns 1: classified_paths failing (`<rel>: path check failed`, task 034.02; nothing
+# is changed), a universal file holding such a string, a string shorter than NEUTRAL_PATH, bytes
+# that differ. Nothing is changed for a file without a match.
 patch_paths() {
-	local f=$1 rel=$2 list=$3 name=${1##*/} off s kind got i
+	local f=$1 rel=$2 list=$3 off s kind got i classified
 	local -a offs=() strs=()
+	if ! classified=$(classified_paths "$f" "$list"); then
+		echo "$rel: path check failed"
+		return 1
+	fi
 	while IFS=$'\t' read -r off kind s; do
 		[ "$kind" = patch ] || continue
 		offs+=("$off")
 		strs+=("$s")
-	done < <(file_path_strings "$f" | path_classify "$list" "$name")
+	done <<<"$classified"
 	[ "${#offs[@]}" -gt 0 ] || return 0
 	case $(lipo -archs "$f" 2>/dev/null) in
 	*' '*)
@@ -722,23 +825,29 @@ patch_paths() {
 }
 
 # check_paths <tree> <list>: prints one line per path string of a bundled Mach-O (bin/openconnect,
-# lib/*) by its path_classify kind: sealed or keep → nothing; patch → `<rel>: compiled-in path <s>
-# is not neutralised`; any other kind → `<rel>: compiled-in path <s> is not in
-# bundled-paths.txt`. Returns 1 when it printed any.
+# lib/*) by its path_classify kind: sealed, keep or plain → nothing; patch → `<rel>: compiled-in
+# path <s> is not neutralised`; any other kind → `<rel>: compiled-in path <s> is not in
+# bundled-paths.txt`; classified_paths failing → `<rel>: path check failed` (task 034.02). Returns
+# 1 when it printed any.
 check_paths() {
-	local tree=$1 list=$2 f rel name off s kind bad=0
+	local tree=$1 list=$2 f rel off s kind bad=0 classified
 	for f in "$tree/bin/openconnect" "$tree"/lib/*; do
 		[ -f "$f" ] && [ ! -L "$f" ] || continue
 		rel=${f#"$tree"/}
-		name=${f##*/}
+		if ! classified=$(classified_paths "$f" "$list"); then
+			echo "$rel: path check failed"
+			bad=1
+			continue
+		fi
+		[ -n "$classified" ] || continue
 		while IFS=$'\t' read -r off kind s; do
 			case $kind in
-			sealed | keep) continue ;;
+			sealed | keep | plain) continue ;;
 			patch) echo "$rel: compiled-in path $s is not neutralised" ;;
 			*) echo "$rel: compiled-in path $s is not in bundled-paths.txt" ;;
 			esac
 			bad=1
-		done < <(file_path_strings "$f" | path_classify "$list" "$name")
+		done <<<"$classified"
 	done
 	return $bad
 }
