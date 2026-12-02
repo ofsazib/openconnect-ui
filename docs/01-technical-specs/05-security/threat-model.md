@@ -50,12 +50,13 @@ SSO); openconnect ⇄ gateway (TLS/DTLS); Agent ⇄ Keychain; Agent ⇄ `profile
   module paths, gnutls' `/etc/gnutls/pkcs11.conf`, `<brew>/etc/gnutls/cert.pem` and
   `<brew>/etc/gnutls/config` (task 031.02) and openconnect's default vpnc-script path
   with `/System/ocui-none` (a path that cannot exist), and fails on every other run holding a
-  `/` in any section of a bundled Mach-O (split at bytes outside 0x20-0x7e) unless it is a `keep`
+  `/` in any section of a bundled Mach-O but its listed code sections (task 034.01: code is not
+  read; split at bytes outside 0x20-0x7e) unless it is a `keep`
   row of `packaging/bundled-paths.txt` or, as a whole, `/System/ocui-none` or a path under the
   sealed-volume prefixes `/usr/lib/` and `/System/Library/Frameworks/`; a dependency outside the
   copy must be under those two prefixes (task 031 rounds 2-4; paths built at run time, UTF-16 or
-  UTF-32 (`wchar_t`) text and bytes holding no `/` that continue a passing run past a non-printable byte (`/tmp\x01evil`) are
-  not seen, task 031 Known limit 18); so the root openconnect loads no PKCS#11 module and maps images only from the copy,
+  UTF-32 (`wchar_t`) text, bytes holding no `/` that continue a passing run past a non-printable byte (`/tmp\x01evil`) and bytes placed by hand in a listed code section are
+  not seen, task 031 Known limit 18, task 034.01 Known limit 2); so the root openconnect loads no PKCS#11 module and maps images only from the copy,
   `/usr/lib/` and `/System/Library/` (shown by `DYLD_PRINT_LIBRARIES` with planted modules, task
   031 T71). It still reads `<brew>/share/locale` (not in the C locale; task 031 Known limit 15);
   it trusts no CA (`--no-system-trust`, no `--cafile`: the Server fingerprint pin decides every
@@ -74,7 +75,7 @@ SSO); openconnect ⇄ gateway (TLS/DTLS); Agent ⇄ Keychain; Agent ⇄ `profile
 | Repudiation | Connect/disconnect actions | Local Agent and Helper logs with timestamps and Profile ids (no audit-trail decision needed for a single-user app) |
 | Information disclosure | argv/env of openconnect, logs, crash output, IPC errors | Project rule _VPN credentials only in the Keychain_; secure-storage; no-pii-in-logs; no-secrets-in-code; redacted `Debug` tests |
 | Denial of service | Helper XPC floods, reconnect storms | Frame size limit, one active Tunnel, Reconnect policy backoff with a give-up limit (FR-RECON-004) |
-| Elevation of privilege | Helper running as root | authz-deny-by-default; fixed command set; openconnect, its dylibs, vpnc-script and vpnc-wrapper run only from the root-owned copy checked against its root-owned SHA-256 manifest (task 031, ADR 0013; `--script=` is always the wrapper, ADR 0008); the copy step refuses bundled files importing a loader or exec call outside `packaging/bundled-imports.txt` and neutralises or refuses every run holding a `/` in any section of a bundled Mach-O that is not a `keep` row of `packaging/bundled-paths.txt` or, as a whole, `/System/ocui-none` or under the sealed-volume prefixes `/usr/lib/`, `/System/Library/Frameworks/` (task 031 Known limit 18); Profile routes validated in the Agent, the Helper and the wrapper (task 025); `Command` with an argument list, never a shell |
+| Elevation of privilege | Helper running as root | authz-deny-by-default; fixed command set; openconnect, its dylibs, vpnc-script and vpnc-wrapper run only from the root-owned copy checked against its root-owned SHA-256 manifest (task 031, ADR 0013; `--script=` is always the wrapper, ADR 0008); the copy step refuses bundled files importing a loader or exec call outside `packaging/bundled-imports.txt` and neutralises or refuses every run holding a `/` in any section of a bundled Mach-O but its listed code sections (task 034.01: code is not read) that is not a `keep` row of `packaging/bundled-paths.txt` or, as a whole, `/System/ocui-none` or under the sealed-volume prefixes `/usr/lib/`, `/System/Library/Frameworks/` (task 031 Known limit 18); Profile routes validated in the Agent, the Helper and the wrapper (task 025); `Command` with an argument list, never a shell |
 
 ## Accepted risks
 

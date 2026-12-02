@@ -30,7 +30,7 @@
 #      Contents/Helpers/openconnect has bin/openconnect, etc/vpnc-script, etc/vpnc-wrapper,
 #      etc/gnutls-config (task 031.02); its load
 #      graph stays inside it; its loader / exec imports are in packaging/bundled-imports.txt;
-#      every run holding a `/` in any section of a bundled Mach-O (split at bytes outside
+#      every run holding a `/` in any scanned section of a bundled Mach-O (not the listed code sections, task 034.01; split at bytes outside
 #      0x20-0x7e) is a `keep` row of packaging/bundled-paths.txt or, as a whole, /System/ocui-none
 #      or a lib.sh system_path (under /usr/lib/ or /System/Library/Frameworks/); anything else
 #      fails, a `patch` row's string left in place included;
