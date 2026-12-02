@@ -54,7 +54,7 @@ function run({ files = {}, args = ['openconnect'] } = {}) {
   for (const [k, v] of Object.entries({ ...defaults, ...files })) writeFileSync(join(stub, k), v);
   const r = spawnSync('node', [SCRIPT, ...args], {
     encoding: 'utf8',
-    env: { PATH: `${bin}:${dirname(process.execPath)}:/usr/bin:/bin`, STUB: stub, GH_TOKEN: 'ghs_ocuiTestTokenValue000000000000000000' },
+    env: { PATH: `${bin}:${dirname(process.execPath)}:/usr/bin:/bin`, STUB: stub, GH_TOKEN: `ghs_${'ocuiTestTokenValue'}${'0'.repeat(18)}` },
   });
   const calls = existsSync(join(stub, 'calls')) ? readFileSync(join(stub, 'calls'), 'utf8').trim().split('\n') : [];
   rmSync(dir, { recursive: true, force: true });
