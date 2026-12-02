@@ -94,6 +94,51 @@ const REFUSED = [
   ['the run-level group cancelling', replaceOnce('  cancel-in-progress: false\njobs:', '  cancel-in-progress: true\njobs:'), 'release.yml: concurrency: must be'],
 ];
 
+// Task 034.01 (AC1, G2): runner images against the closed list RUNNERS.
+const ARM_ROW = '          - arch: arm64\n            runner: macos-15\n';
+const X86_ROW = '          - arch: x86_64\n            runner: macos-15-intel\n';
+const IT_RUNNERS = '        runner: [macos-15, macos-15-intel]\n';
+const IT_MSG = 'release.yml: jobs.install-test.strategy.matrix.runner: must be exactly the build runners [macos-15, macos-15-intel]';
+const STRATEGY_MSG = 'release.yml: jobs.build.strategy: must be exactly matrix.include rows {arch, runner} for arm64 and x86_64';
+REFUSED.push(
+  ['macos-14 in the build matrix', replaceOnce(ARM_ROW, ARM_ROW.replace('macos-15', 'macos-14')), 'release.yml: jobs.build.strategy.matrix.include[0].runner: macos-14 is not an image of RUNNERS'],
+  ['macos-14 in install-test', replaceOnce(IT_RUNNERS, '        runner: [macos-14, macos-15-intel]\n'), IT_MSG],
+  ['runs-on macos-14 on verify', replaceOnce("    if: github.repository == 'ofsazib/openconnect-ui'\n    runs-on: macos-15\n", "    if: github.repository == 'ofsazib/openconnect-ui'\n    runs-on: macos-14\n"), 'release.yml: jobs.verify.runs-on: macos-14 is not an image of RUNNERS'],
+  ['arm64 row on an Intel image', replaceOnce(ARM_ROW, ARM_ROW.replace('macos-15', 'macos-15-intel')), 'release.yml: jobs.build.strategy.matrix.include[0].runner: macos-15-intel runs x86_64, not arm64'],
+  ['arm64 row on a newer image', replaceOnce(ARM_ROW, ARM_ROW.replace('macos-15', 'macos-26')), 'release.yml: jobs.build.strategy.matrix.include[0].runner: macos-26 is not the oldest arm64 image of RUNNERS (macos-15)'],
+  ['x86_64 row on a newer image', replaceOnce(X86_ROW, X86_ROW.replace('macos-15-intel', 'macos-26-intel')), 'release.yml: jobs.build.strategy.matrix.include[1].runner: macos-26-intel is not the oldest x86_64 image of RUNNERS (macos-15-intel)'],
+  ['a third matrix row', replaceOnce(X86_ROW, `${X86_ROW}          - arch: arm64\n            runner: macos-26\n`), STRATEGY_MSG],
+  ['a matrix row key os', replaceOnce(ARM_ROW, `${ARM_ROW}            os: x\n`), STRATEGY_MSG],
+  ['fail-fast on build', replaceOnce('    strategy:\n      matrix:\n        include:\n', '    strategy:\n      fail-fast: false\n      matrix:\n        include:\n'), STRATEGY_MSG],
+  ['a runner key in the build matrix', replaceOnce('      matrix:\n        include:\n', '      matrix:\n        runner: [macos-15]\n        include:\n'), STRATEGY_MSG],
+  ['two arm64 rows', replaceOnce(X86_ROW, '          - arch: arm64\n            runner: macos-15\n'), 'release.yml: jobs.build.strategy.matrix.include: must hold arch arm64 and arch x86_64 once each'],
+  ['install-test without the Intel image', replaceOnce(IT_RUNNERS, '        runner: [macos-15]\n'), IT_MSG],
+  ['install-test with macos-26 added', replaceOnce(IT_RUNNERS, '        runner: [macos-15, macos-15-intel, macos-26]\n'), IT_MSG],
+  ['build runs-on matrix.arch', replaceOnce('    runs-on: ${{ matrix.runner }}\n    timeout-minutes: 120\n', '    runs-on: ${{ matrix.arch }}\n    timeout-minutes: 120\n'), 'release.yml: jobs.build.runs-on: must be exactly ${{ matrix.runner }}'],
+  ['install-test runs-on a literal', replaceOnce('    runs-on: ${{ matrix.runner }}\n    timeout-minutes: 45\n', '    runs-on: macos-15\n    timeout-minutes: 45\n'), 'release.yml: jobs.install-test.runs-on: must be exactly ${{ matrix.runner }}'],
+  ['cask runs-on an array', replaceOnce('  cask:\n    needs: [verify, build]\n    runs-on: macos-15\n', '  cask:\n    needs: [verify, build]\n    runs-on: [macos-15]\n'), 'release.yml: jobs.cask.runs-on: ["macos-15"] is not an image of RUNNERS'],
+  ['strategy on publish', replaceOnce('  publish:\n    needs: [verify, build, cask]\n', '  publish:\n    needs: [verify, build, cask]\n    strategy:\n      matrix:\n        x: [1]\n'), 'release.yml: jobs.publish.strategy: not allowed'],
+  // Default branch: images the test defines, and the moving label.
+  ['test-defined image on cask', replaceOnce('  cask:\n    needs: [verify, build]\n    runs-on: macos-15\n', '  cask:\n    needs: [verify, build]\n    runs-on: ocui-test-image-9\n'), 'release.yml: jobs.cask.runs-on: ocui-test-image-9 is not an image of RUNNERS'],
+  ['test-defined image in the x86_64 row', replaceOnce(X86_ROW, X86_ROW.replace('macos-15-intel', 'ocui-test-image-9')), 'release.yml: jobs.build.strategy.matrix.include[1].runner: ocui-test-image-9 is not an image of RUNNERS'],
+  ['macos-latest on scan', replaceOnce('    needs: [verify, build, cask, publish, install-test, tap]\n    runs-on: macos-15\n', '    needs: [verify, build, cask, publish, install-test, tap]\n    runs-on: macos-latest\n'), 'release.yml: jobs.scan.runs-on: macos-latest is not an image of RUNNERS'],
+);
+
+test('allowed: other jobs on any RUNNERS image (publish on macos-26, tap on macos-26-intel)', () => {
+  const r = lintCopy((d) => {
+    let t = RELEASE;
+    for (const [from, to] of [
+      ['    needs: [verify, build, cask]\n    runs-on: macos-15\n', '    needs: [verify, build, cask]\n    runs-on: macos-26\n'],
+      ['    needs: [verify, cask, install-test]\n    runs-on: macos-15\n', '    needs: [verify, cask, install-test]\n    runs-on: macos-26-intel\n'],
+    ]) {
+      assert.equal(t.split(from).length - 1, 1, from);
+      t = t.replace(from, to);
+    }
+    writeFileSync(join(d, 'release.yml'), t);
+  });
+  assert.equal(r.code, 0, r.err);
+});
+
 for (const [name, edit, errPart] of REFUSED) {
   test(`refused: ${name}`, () => {
     const r = lintCopy(edit);
@@ -154,9 +199,11 @@ const SITES = {
     (v) => replaceOnce('      - name: commit and push the cask\n', `      - name: commit and push the cask\n        env:\n          T: ${JSON.stringify(v)}\n`),
     'release.yml: jobs.tap.steps[4].env.T: expression refused',
   ],
-  'release.yml build matrix row': [
-    (v) => replaceOnce('          - arch: arm64\n            runner: macos-14\n', `          - arch: arm64\n            runner: macos-14\n            t: ${JSON.stringify(v)}\n`),
-    'release.yml: jobs.build.strategy.matrix.include[0].t: expression refused',
+  // Task 034.01: the build matrix's shape is closed (runner rules), so a build step name is the
+  // third release.yml site.
+  'release.yml build step name': [
+    (v) => replaceOnce('      - name: zip\n', `      - name: ${JSON.stringify(v)}\n`),
+    'release.yml: jobs.build.steps[4].name: expression refused',
   ],
   'check.yml step env': [
     (v) => (d) => {

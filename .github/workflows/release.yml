@@ -4,6 +4,8 @@
 # a closed structure: the trigger, every job's needs / permissions / if, pinned actions, no `${{ }}`
 # inside a `run:` (values reach scripts through `env:`), and a parsed, closed expression grammar
 # under which `secrets.TAP_TOKEN` and `github.token` are named only at the lint's TOKEN_SITES.
+# Runner images come from the lint's closed list RUNNERS (task 034.01): build and install-test use
+# the oldest image of each arch (the lowest bundled minos), every other job a listed image.
 name: release
 "on":
   push:
@@ -40,7 +42,7 @@ jobs:
       matrix:
         include:
           - arch: arm64
-            runner: macos-14
+            runner: macos-15
           - arch: x86_64
             runner: macos-15-intel
     runs-on: ${{ matrix.runner }}
@@ -168,7 +170,7 @@ jobs:
     needs: [verify, cask, publish]
     strategy:
       matrix:
-        runner: [macos-14, macos-15-intel]
+        runner: [macos-15, macos-15-intel]
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
     permissions:
