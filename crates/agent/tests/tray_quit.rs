@@ -126,10 +126,21 @@ fn tray_place_run(home: &Path) -> (std::process::ExitStatus, String, String) {
     )
 }
 
-/// Task 043.02 §8 (relaunch after a crash), §13 L3, D6: run 1 is killed with SIGKILL once the
-/// item exists (before its place check); run 2, in the same `HOME`, makes the item, finds it on
-/// the menu bar (the unbundled debug binary is shown) and quits 0; run 3, after that clean quit,
-/// does the same.
+/// The two outputs a `--self-test-tray-place` run may print where macOS decides whether the
+/// item is drawn: on the menu bar (`yes`) or hidden by Control Center (`no`, task 043.02.01).
+/// `unknown` and any other output fail.
+const TRAY_PLACE_OUTPUTS: [&str; 2] = [
+    "tray-ready\ntray-place on-bar=yes\n",
+    "tray-ready\ntray-place on-bar=no\n",
+];
+
+/// Task 043.02 §8 (relaunch after a crash), §13 L3, D6; task 043.02.02: run 1 is killed with
+/// SIGKILL once the item exists (before its place check); run 2, in the same `HOME`, makes the
+/// item, prints its place and quits 0; run 3, after that clean quit, does the same. Neither run
+/// logs `tray_failed`. The place is `yes` or `no`: macOS 26 Control Center files the item under
+/// the app that launched the agent (here the test runner's terminal, IDE or agent, task
+/// 043.02.01) and may not draw it, which the code doesn't control. The real on-bar check is
+/// `agent_reports_tray_place_on_the_real_menu_bar` (ignored by default).
 #[test]
 fn agent_reports_tray_place_on_bar_after_a_crash() {
     use std::os::unix::process::ExitStatusExt as _;
@@ -151,8 +162,23 @@ fn agent_reports_tray_place_on_bar_after_a_crash() {
     for run in ["relaunch after the crash", "relaunch after a clean quit"] {
         let (status, out, err) = tray_place_run(home.path());
         assert_eq!(status.code(), Some(0), "{run}: {err}");
-        assert_eq!(out, "tray-ready\ntray-place on-bar=yes\n", "{run}");
+        assert!(TRAY_PLACE_OUTPUTS.contains(&out.as_str()), "{run}: {out:?}");
     }
+    let log = agent_log(home.path());
+    assert!(!log.contains("event=\"tray_failed\""), "{log}");
+}
+
+/// Task 043.02.02, human-only: the item lands on the visible menu bar. It depends on macOS 26
+/// Control Center's record for the app that launched the test (task 043.02.01), so it runs only
+/// when opted in: `cargo nextest run -p agent --all-features --test tray_quit --run-ignored only`
+/// from a terminal launched from Finder, after the README's Troubleshooting reset.
+#[test]
+#[ignore = "needs the real menu bar; run from a Finder-launched terminal, see README"]
+fn agent_reports_tray_place_on_the_real_menu_bar() {
+    let home = tempfile::tempdir().unwrap();
+    let (status, out, err) = tray_place_run(home.path());
+    assert_eq!(status.code(), Some(0), "{err}");
+    assert_eq!(out, "tray-ready\ntray-place on-bar=yes\n");
 }
 
 /// Task 043.01 repro (AC 2, AC 3): the popover a second launch's `Activate` opens (sent twice:
