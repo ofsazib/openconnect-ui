@@ -1566,7 +1566,6 @@ fn macho_sections_skips_only_listed_code_sections() {
     );
 
     // Stub otool: one section per (segment, section, offset, flags).
-    let dir = tempfile::tempdir().unwrap();
     let rows = [
         ("__TEXT", "__text", 1000, "0x00000000"),
         ("__TEXT", "__ocui_q9", 2000, "0x80000400"),
@@ -1576,22 +1575,42 @@ fn macho_sections_skips_only_listed_code_sections() {
         ("__DATA", "__ocui_q9", 6000, "0x00000400"),
         ("__TEXT", "__cstring", 7000, "0x00000002"),
     ];
+    let out = stub_macho_sections(&stub_listing(&rows), 0);
+    exit(&out, 0, "stub");
+    assert_eq!(text(&out.stdout), "1000 16\n2000 16\n6000 16\n7000 16\n");
+}
+
+/// The bytes of the file `x` the stub-otool rows run on (every stub offset + size lies inside).
+const STUB_FILE_SIZE: usize = 8192;
+
+/// An `otool -l` listing (otool's exact key prefixes) of one segment holding one section per
+/// (segment name, section name, offset, flags) row, each of size 0x10.
+fn stub_listing(rows: &[(&str, &str, u32, &str)]) -> String {
+    use std::fmt::Write as _;
     let mut listing = String::from("x:\nLoad command 1\n      cmd LC_SEGMENT_64\n");
     for (seg, sect, off, flags) in rows {
-        use std::fmt::Write as _;
         write!(
             listing,
             "Section\n  sectname {sect}\n   segname {seg}\n      addr 0x0\n      size 0x10\n    offset {off}\n     align 2^0 (1)\n    reloff 0\n    nreloc 0\n     flags {flags}\n reserved1 0\n reserved2 0\n"
         )
         .unwrap();
     }
+    listing
+}
+
+/// `macho_sections x` in a temp directory holding `x` (`STUB_FILE_SIZE` bytes) with a stub `otool`
+/// that prints `listing` and exits `code`. A file `Q` there after the run means a section name
+/// ran as a command.
+fn stub_macho_sections(listing: &str, code: i32) -> Output {
+    let dir = tempfile::tempdir().unwrap();
     fs::write(dir.path().join("listing"), listing).unwrap();
+    fs::write(dir.path().join("x"), vec![0u8; STUB_FILE_SIZE]).unwrap();
     let bin = dir.path().join("bin");
     fs::create_dir(&bin).unwrap();
     fs::write(
         bin.join("otool"),
         format!(
-            "#!/bin/sh\ncat '{}'\n",
+            "#!/bin/sh\ncat '{}'\nexit {code}\n",
             dir.path().join("listing").display()
         ),
     )
@@ -1603,11 +1622,257 @@ fn macho_sections_skips_only_listed_code_sections() {
             ". '{}'; macho_sections x",
             repo().join("packaging/lib.sh").display()
         ))
+        .current_dir(dir.path())
         .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
         .output()
         .unwrap();
-    exit(&out, 0, "stub");
-    assert_eq!(text(&out.stdout), "1000 16\n2000 16\n6000 16\n7000 16\n");
+    assert!(
+        !dir.path().join("Q").exists(),
+        "a section name ran as a command"
+    );
+    out
+}
+
+/// B13 (task 034.01 round 2, F1 of both reviews, stub otool): a section is on `CODE_SECTIONS` only
+/// when its whole segment name and whole section name equal an entry's two halves; any other
+/// name, with the instruction flags, is listed (read). Each row is one section at offset 2000
+/// with flags 0x80000400; a listed `__TEXT,__text` at 1000 is the control (skipped).
+#[test]
+fn macho_sections_compares_whole_names() {
+    let names = [
+        ("__TEXT", "__text x"),
+        ("__TEXT", "__stubs q"),
+        ("__TEXT", "__stubs zz"),
+        ("__TEXT", "__stub_helper z"),
+        ("__TEXT", "__text\tq"),
+        ("__TEXT", "__text "),
+        ("__TEXT", " __text"),
+        ("__TEXT", "__textx"),
+        ("__TEXT", "__TEXT,__text"),
+        ("__TEXT", "__text __TEXT,__stubs"),
+        ("__TEXT", ""),
+        ("__TEXT x", "__text"),
+        ("__TEXT\tx", "__stubs"),
+        ("__TEXT (does not match segment)", "__text"),
+        ("__TEXT x (does not match segment)", "__text"),
+        ("__DATA", "__text"),
+        ("__TEXT,__text", "__stubs"),
+        ("", "__text"),
+        ("__text", "__TEXT"),
+    ];
+    for (seg, sect) in names {
+        let rows = [
+            ("__TEXT", "__text", 1000, "0x80000400"),
+            (seg, sect, 2000, "0x80000400"),
+        ];
+        let out = stub_macho_sections(&stub_listing(&rows), 0);
+        exit(&out, 0, sect);
+        assert_eq!(text(&out.stdout), "2000 16\n", "({seg:?},{sect:?})");
+    }
+}
+
+/// B14 (task 034.01 round 2, F1 class: anything otool prints off its grammar is read): a listing
+/// whose section blocks do not parse, an otool failure, or a section past the end of the file
+/// gives the one line `0 <file size>` (the whole file is read). Section names holding a newline
+/// (the line after the name is then not otool's next key) and a name that would put an arithmetic
+/// expression in the flags field are among them; neither runs as a command (no file `Q`).
+#[test]
+fn macho_sections_reads_whole_file_off_grammar() {
+    let good = stub_listing(&[("__TEXT", "__text", 1000, "0x80000400")]);
+    let whole = format!("0 {STUB_FILE_SIZE}\n");
+    let cases: Vec<(&str, String, i32)> = vec![
+        (
+            "newline in sectname",
+            good.replace("  sectname __text\n", "  sectname __text\nx\n"),
+            0,
+        ),
+        (
+            "newline in segname",
+            good.replace("   segname __TEXT\n", "   segname __TEXT\n\n"),
+            0,
+        ),
+        (
+            "flags line injected by a name",
+            good.replace("  sectname __text\n", "  sectname \nflags x[$(:>Q)]\n"),
+            0,
+        ),
+        (
+            "offset not decimal",
+            good.replace("    offset 1000\n", "    offset x[$(:>Q)]\n"),
+            0,
+        ),
+        (
+            "flags not hex",
+            good.replace("     flags 0x80000400\n", "     flags x[$(:>Q)]\n"),
+            0,
+        ),
+        (
+            "size not hex",
+            good.replace("      size 0x10\n", "      size 16\n"),
+            0,
+        ),
+        (
+            "size over 64 bits",
+            good.replace("      size 0x10\n", "      size 0x10000000000000000\n"),
+            0,
+        ),
+        (
+            "missing offset line",
+            good.replace("    offset 1000\n", ""),
+            0,
+        ),
+        (
+            "segname before sectname",
+            good.replace(
+                "  sectname __text\n   segname __TEXT\n",
+                "   segname __TEXT\n  sectname __text\n",
+            ),
+            0,
+        ),
+        (
+            "key with other spacing",
+            good.replace("  sectname __text\n", " sectname __text\n"),
+            0,
+        ),
+        (
+            "listing ends inside a block",
+            good[..good.find("     align").unwrap()].to_owned(),
+            0,
+        ),
+        (
+            "section past the end of the file",
+            good.replace("    offset 1000\n", "    offset 8180\n"),
+            0,
+        ),
+        (
+            "size negative in 64-bit arithmetic",
+            good.replace("      size 0x10\n", "      size 0xffffffffffffffff\n"),
+            0,
+        ),
+        ("otool fails", good.clone(), 1),
+    ];
+    for (name, listing, code) in cases {
+        let out = stub_macho_sections(&listing, code);
+        exit(&out, 0, name);
+        assert_eq!(text(&out.stdout), whole, "{name}");
+    }
+    // Control: the unchanged listing skips its listed code section.
+    let out = stub_macho_sections(&good, 0);
+    assert_eq!(text(&out.stdout), "", "control");
+}
+
+/// Builds `tree/lib/libx.dylib` in `dir` from a section `__TEXT,__ocui_pat` (`pure_instructions`)
+/// holding `/tmp/ocui-sp`, then writes `sect` (and `seg`, when given) over that section's 16-byte
+/// name fields in the load commands (NUL padded).
+fn patched_dylib(dir: &Path, sect: &[u8], seg: Option<&[u8]>) {
+    let c = "__asm__(\".section __TEXT,__ocui_pat,regular,pure_instructions\\n.asciz \\\"/tmp/ocui-sp\\\"\\n\");\n";
+    exit(&lib_sh_c(dir, c, "", ":"), 0, "build");
+    let lib = dir.join("tree/lib/libx.dylib");
+    let mut b = fs::read(&lib).unwrap();
+    let mut field = [0u8; 16];
+    field[..10].copy_from_slice(b"__ocui_pat");
+    let at: Vec<usize> = (0..4096 - 16).filter(|&i| b[i..i + 16] == field).collect();
+    assert_eq!(at.len(), 1, "one __ocui_pat name field in the header");
+    let put = |b: &mut Vec<u8>, i: usize, v: &[u8]| {
+        assert!(v.len() <= 16);
+        b[i..i + 16].fill(0);
+        b[i..i + v.len()].copy_from_slice(v);
+    };
+    put(&mut b, at[0], sect);
+    if let Some(seg) = seg {
+        assert_eq!(&b[at[0] + 16..at[0] + 22], b"__TEXT");
+        put(&mut b, at[0] + 16, seg);
+    }
+    fs::write(&lib, b).unwrap();
+}
+
+/// One B15 header-patched row: (section name, segment name if changed, refused).
+type PatchRow = (&'static [u8], Option<&'static [u8]>, bool);
+
+/// B15 (task 034.01 round 2, F1 of both reviews, built dylibs): `check_paths` refuses the path in
+/// a section with the instruction flags whose name is not, as a whole, on `CODE_SECTIONS`, built by
+/// the compiler (a section attribute, `.section` asm) or written into the header. Rows reading the
+/// whole file (a name holding a newline, a name writing an arithmetic expression into the flags
+/// line) are refused too and run nothing. Control: a section renamed to exactly `__TEXT,__text` is
+/// skipped (exit 0), so the patching alone refuses nothing.
+#[test]
+fn check_paths_refuses_unlisted_code_section_names() {
+    let line = "lib/libx.dylib: compiled-in path /tmp/ocui-sp is not in bundled-paths.txt";
+    for sect in [
+        "__TEXT,__text x",
+        "__TEXT,__stubs q",
+        "__TEXT,__stubs x",
+        "__DATA,__text x",
+        "__TEXT,__textx",
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let c = format!(
+            "__asm__(\".section {sect},regular,pure_instructions\\n.asciz \\\"/tmp/ocui-sp\\\"\\n\");\nint f(void) {{ return 1; }}\n"
+        );
+        let out = lib_sh_c(dir.path(), &c, "", "check_paths tree list.txt");
+        exit(&out, 1, sect);
+        assert!(
+            text(&out.stdout).contains(line),
+            "{sect}: {}",
+            text(&out.stdout)
+        );
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let c = "__attribute__((section(\"__TEXT,__text x,regular,pure_instructions\"))) const char q[] = \"/usr/local/etc/gnutls/config\";\n";
+    let out = lib_sh_c(dir.path(), c, "", "check_paths tree list.txt");
+    exit(&out, 1, "attribute __text x");
+    assert!(
+        text(&out.stdout).contains(
+            "lib/libx.dylib: compiled-in path /usr/local/etc/gnutls/config is not in bundled-paths.txt"
+        ),
+        "{}",
+        text(&out.stdout)
+    );
+
+    let patched: [PatchRow; 10] = [
+        (b"__text\tq", None, true),
+        (b"__stubs zz", None, true),
+        (b"__stub_helper z", None, true),
+        (b"__text ", None, true),
+        (b"__text", Some(b"__TEXT x"), true),
+        (b"__stubs", Some(b"__TEXT\tx"), true),
+        (b"__text\nx", None, true),
+        (b"__text", Some(b"__TEXT\n"), true),
+        (b"\nflags x[$(:>Q)]", None, true),
+        (b"__text", None, false),
+    ];
+    for (sect, seg, refused) in patched {
+        let dir = tempfile::tempdir().unwrap();
+        patched_dylib(dir.path(), sect, seg);
+        let out = Command::new("bash")
+            .arg("-c")
+            .arg(format!(
+                ". '{}'; check_paths tree list.txt",
+                repo().join("packaging/lib.sh").display()
+            ))
+            .current_dir(dir.path())
+            .output()
+            .unwrap();
+        let name = format!(
+            "{:?},{:?}",
+            seg.map(String::from_utf8_lossy),
+            String::from_utf8_lossy(sect)
+        );
+        assert!(
+            !dir.path().join("Q").exists(),
+            "{name}: a name ran as a command"
+        );
+        if refused {
+            exit(&out, 1, &name);
+            assert!(
+                text(&out.stdout).contains(line),
+                "{name}: {}",
+                text(&out.stdout)
+            );
+        } else {
+            exit(&out, 0, &name);
+        }
+    }
 }
 
 /// B12 (task 034.01): no row of `bundled-paths.txt` covers instruction bytes only (those sections
