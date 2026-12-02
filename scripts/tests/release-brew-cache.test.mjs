@@ -344,6 +344,7 @@ for (const [name, edit, rel] of [
   ['a symlinked formula dir', (s) => { rmSync(join(s, 'p11-kit'), { recursive: true }); symlinkSync('/tmp', join(s, 'p11-kit')); }, 'p11-kit'],
   ['a file at the top', (s) => writeFileSync(join(s, 'gmp'), 'x'), 'gmp'],
   ['a file in a formula dir', (s) => writeFileSync(join(s, 'gnutls', 'README'), 'x'), 'gnutls/README'],
+  ['an empty formula dir', (s) => rmSync(join(s, 'gnutls/3.8.14'), { recursive: true }), 'gnutls'],
   ['a keg without its receipt', (s) => rmSync(join(s, 'gnutls/3.8.14/INSTALL_RECEIPT.json')), 'gnutls/3.8.14'],
   ['a receipt that is a symlink', (s) => { rmSync(join(s, 'gnutls/3.8.14/INSTALL_RECEIPT.json')); symlinkSync('/etc/hosts', join(s, 'gnutls/3.8.14/INSTALL_RECEIPT.json')); }, 'gnutls/3.8.14'],
 ]) {
