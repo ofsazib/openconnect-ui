@@ -31,8 +31,9 @@
 #      etc/gnutls-config (task 031.02); its load
 #      graph stays inside it; its loader / exec imports are in packaging/bundled-imports.txt;
 #      every run holding a `/` in any scanned section of a bundled Mach-O (not the listed code sections, task 034.01; split at bytes outside
-#      0x20-0x7e) is a `keep` row of packaging/bundled-paths.txt or, as a whole, /System/ocui-none
-#      or a lib.sh system_path (under /usr/lib/ or /System/Library/Frameworks/); anything else
+#      0x20-0x7e) is a `keep` row of packaging/bundled-paths.txt, plain (lib.sh PLAIN_AWK, task
+#      034.02) or, as a whole, /System/ocui-none or a lib.sh system_path (under /usr/lib/ or
+#      /System/Library/Frameworks/); anything else
 #      fails, a `patch` row's string left in place included;
 #      bin/openconnect's entitlements are exactly disable-library-validation and no other file
 #      there has any; Contents/Resources/THIRD-PARTY.md has the written offer and a row per file.
