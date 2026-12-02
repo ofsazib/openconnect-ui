@@ -3900,6 +3900,23 @@ fn path_candidate_rule_table() {
         "zvar/db/x",
         "foo/usr/lib/x.dylib",
         "zbin/",
+        // T at the word's end (task 034.02 round 2, review F1): a word holding a `/` whose text
+        // ends with a root-entry name.
+        "abc/tmp",
+        "abc/TMP",
+        "x/Users",
+        "x/Volumes",
+        "foo/var",
+        "s/etc",
+        "lib/private",
+        "x/.vol",
+        "x//tmp",
+        "x/./tmp",
+        "x/../tmp",
+        "a/xtmp",
+        "a/b/tmp/",
+        "/abin",
+        "%s/tmp",
         // Class bytes keep a word whole.
         "/a.b/c",
         "/a_b/c",
@@ -3927,6 +3944,12 @@ fn path_candidate_rule_table() {
         "../",
         "abc/ocui/x/y",
         "tmpx/y",
+        // T at the word's end, other side: the word's last name is not a root entry, or the word
+        // holds no `/` (W0).
+        "abc/tmpx",
+        "x/Userz",
+        "a/tm",
+        "tmp",
         "/a-b",
         "/x:b/c",
         "/x b/c",
@@ -4297,7 +4320,7 @@ fn unreadable_lines_are_never_admitted() {
         );
     }
     let dir = tempfile::tempdir().unwrap();
-    exit(&lib_sh(dir.path(), &["/S"], "", ":"), 0, "build");
+    macho_shape(dir.path(), "const char *s = \"/S\";\n", "fat2");
     let path = stub_tool(
         dir.path(),
         "lipo",
@@ -4357,12 +4380,12 @@ fn failing_section_list_reads_whole_file() {
     assert_eq!(text(&out.stdout), format!("0 {STUB_FILE_SIZE}\n"));
 }
 
-/// N11g (task 034.02 G1): a `lipo` whose `-archs` fails makes `check_paths` fail on an
-/// `<unreadable file>` line.
+/// N11g (task 034.02 G1): a `lipo` whose `-archs` fails on a universal file makes `check_paths`
+/// fail on an `<unreadable file>` line.
 #[test]
 fn failing_archs_fail_closed() {
     let dir = tempfile::tempdir().unwrap();
-    exit(&lib_sh(dir.path(), &["/S"], "", ":"), 0, "build");
+    macho_shape(dir.path(), "const char *s = \"/S\";\n", "fat2");
     let path = stub_tool(dir.path(), "lipo", "exit 1");
     let out = check_with(dir.path(), ":", Some(&path));
     exit(&out, 1, "lipo -archs");
@@ -4373,4 +4396,344 @@ fn failing_archs_fail_closed() {
         "{}",
         text(&out.stdout)
     );
+}
+
+// ---- Task 034.02 round 2: T at the word's end; every slice of a universal file ----
+
+/// N12 (task 034.02 round 2, review F1): a word holding a `/` that ends with a root-entry name
+/// (`abc/tmp`: its suffix `tmp` / `/tmp` names `/tmp` from cwd `/`) fails `check_paths`, as a
+/// cstring and in a `__DATA,__data` array; control: `abc/tmpx` passes.
+#[test]
+fn check_paths_reports_root_entry_at_word_end() {
+    let shapes = ["abc/tmp", "x/Users", "x/../tmp", "lib/private", "a/xtmp"];
+    for (how, body) in [
+        (
+            "cstring",
+            shapes
+                .iter()
+                .enumerate()
+                .fold(String::new(), |mut acc, (i, s)| {
+                    use std::fmt::Write as _;
+                    writeln!(acc, "const char *s{i} = \"{s}\";").unwrap();
+                    acc
+                }),
+        ),
+        (
+            "__DATA,__data",
+            runs_array("ocui_d", "__DATA,__data", false, &shapes),
+        ),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let out = lib_sh_c(dir.path(), &body, "", "check_paths tree list.txt");
+        exit(&out, 1, how);
+        for s in shapes {
+            assert!(
+                text(&out.stdout).contains(&format!(
+                    "lib/libx.dylib: compiled-in path {s} is not in bundled-paths.txt"
+                )),
+                "{how} {s}: {}",
+                text(&out.stdout)
+            );
+        }
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let out = lib_sh(dir.path(), &["abc/tmpx"], "", "check_paths tree list.txt");
+    exit(&out, 0, "control abc/tmpx");
+}
+
+/// The C source of the round-2 security probe: one path in `__DATA,__data`, one cstring.
+const SLICE_SRC: &str = "__attribute__((used)) static char d1[] = \"\\x90/ocui-rev/zz-data-one\\x90\";\n\
+__attribute__((used)) static const char c1[] = \"/ocui-rev/zz-const-two\";\n\
+int f(void) { return 1; }\n";
+
+/// Builds `dir/tree/lib/libx.dylib` from `src` in the Mach-O shape `shape` (closed list: `thin`
+/// `x86_64`; `fat2` / `fat64-2` two slices, fat32 / fat64 header; `fat1-x86_64`, `fat1-arm64`
+/// (`lipo -remove` of the other slice); `fat1-create` (`lipo -create` of one input); `fat64-1`)
+/// and an empty `dir/list.txt`; asserts the file's magic and slice count are the shape's.
+fn macho_shape(dir: &Path, src: &str, shape: &str) {
+    fs::write(dir.join("x.c"), src).unwrap();
+    let p = |n: &str| dir.join(n).to_str().unwrap().to_owned();
+    for (arch, out) in [("x86_64", "x86.dylib"), ("arm64", "arm.dylib")] {
+        sh(
+            "cc",
+            &["-dynamiclib", "-arch", arch, &p("x.c"), "-o", &p(out)],
+        );
+    }
+    sh(
+        "lipo",
+        &[
+            "-create",
+            &p("x86.dylib"),
+            &p("arm.dylib"),
+            "-output",
+            &p("fat2"),
+        ],
+    );
+    let lib = dir.join("tree/lib");
+    fs::create_dir_all(&lib).unwrap();
+    let dst = lib.join("libx.dylib");
+    let dst_s = dst.to_str().unwrap();
+    let (magic, slices): ([u8; 4], Option<u32>) = match shape {
+        "thin" => {
+            fs::copy(dir.join("x86.dylib"), &dst).unwrap();
+            ([0xcf, 0xfa, 0xed, 0xfe], None)
+        }
+        "fat2" => {
+            fs::copy(dir.join("fat2"), &dst).unwrap();
+            ([0xca, 0xfe, 0xba, 0xbe], Some(2))
+        }
+        "fat64-2" => {
+            sh(
+                "lipo",
+                &[
+                    "-create",
+                    "-fat64",
+                    &p("x86.dylib"),
+                    &p("arm.dylib"),
+                    "-output",
+                    dst_s,
+                ],
+            );
+            ([0xca, 0xfe, 0xba, 0xbf], Some(2))
+        }
+        "fat1-x86_64" => {
+            sh("lipo", &[&p("fat2"), "-remove", "arm64", "-output", dst_s]);
+            ([0xca, 0xfe, 0xba, 0xbe], Some(1))
+        }
+        "fat1-arm64" => {
+            sh("lipo", &[&p("fat2"), "-remove", "x86_64", "-output", dst_s]);
+            ([0xca, 0xfe, 0xba, 0xbe], Some(1))
+        }
+        "fat1-create" => {
+            sh("lipo", &["-create", &p("x86.dylib"), "-output", dst_s]);
+            ([0xca, 0xfe, 0xba, 0xbe], Some(1))
+        }
+        "fat64-1" => {
+            sh(
+                "lipo",
+                &["-create", "-fat64", &p("x86.dylib"), "-output", dst_s],
+            );
+            ([0xca, 0xfe, 0xba, 0xbf], Some(1))
+        }
+        other => panic!("unknown shape {other}"),
+    };
+    let bytes = fs::read(&dst).unwrap();
+    assert_eq!(bytes[..4], magic, "{shape}: magic");
+    if let Some(n) = slices {
+        assert_eq!(
+            u32::from_be_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]),
+            n,
+            "{shape}: nfat_arch"
+        );
+    }
+    fs::write(dir.join("list.txt"), "").unwrap();
+}
+
+/// N13 (task 034.02 round 2, security F1): every Mach-O shape, one-slice universal files (fat32
+/// and fat64, made by `lipo -remove` or by `lipo -create` of one input) included, is read at
+/// the bytes otool describes: both test-defined paths are reported.
+#[test]
+fn check_paths_reads_every_slice_of_universal_files() {
+    for shape in [
+        "thin",
+        "fat2",
+        "fat64-2",
+        "fat1-x86_64",
+        "fat1-arm64",
+        "fat1-create",
+        "fat64-1",
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        macho_shape(dir.path(), SLICE_SRC, shape);
+        let out = check_with(dir.path(), ":", None);
+        exit(&out, 1, shape);
+        for s in ["/ocui-rev/zz-data-one", "/ocui-rev/zz-const-two"] {
+            assert!(
+                text(&out.stdout).contains(&format!(
+                    "lib/libx.dylib: compiled-in path {s} is not in bundled-paths.txt"
+                )),
+                "{shape} {s}: {}",
+                text(&out.stdout)
+            );
+        }
+    }
+}
+
+/// N13b (task 034.02 round 2, security F1 patch row): a `patch` row's string in a one-slice
+/// universal file is not patched (`cannot patch a universal file`, file unchanged) and stays
+/// reported as `not neutralised`.
+#[test]
+fn patch_row_in_one_slice_universal_file_refused() {
+    for shape in ["fat1-create", "fat64-1"] {
+        let dir = tempfile::tempdir().unwrap();
+        macho_shape(dir.path(), SLICE_SRC, shape);
+        fs::write(
+            dir.path().join("list.txt"),
+            "libx.dylib\tpatch\t/ocui-rev/zz-data-one\twhy\n\
+             libx.dylib\tkeep\t/ocui-rev/zz-const-two\twhy\n",
+        )
+        .unwrap();
+        let lib = dir.path().join("tree/lib/libx.dylib");
+        let before = fs::read(&lib).unwrap();
+        let out = lib_call(
+            dir.path(),
+            "patch_paths tree/lib/libx.dylib lib/libx.dylib list.txt",
+            "",
+            &[],
+        );
+        exit(&out, 1, shape);
+        assert_eq!(
+            text(&out.stdout),
+            "lib/libx.dylib: cannot patch a universal file\n",
+            "{shape}"
+        );
+        assert_eq!(fs::read(&lib).unwrap(), before, "{shape}: unchanged");
+        let out = check_with(dir.path(), ":", None);
+        exit(&out, 1, shape);
+        assert_eq!(
+            text(&out.stdout),
+            "lib/libx.dylib: compiled-in path /ocui-rev/zz-data-one is not neutralised\n",
+            "{shape}"
+        );
+    }
+}
+
+/// N13c (task 034.02 round 2, security F1 class: lipo describing other slices than the header
+/// holds): test-defined `lipo` stubs on a two-slice universal file. `-archs` naming fewer, more or
+/// repeated archs than `nfat_arch`, or nothing, → `<unreadable file>`; a `-thin` whose output is
+/// not a thin Mach-O (a copy of the universal file) → `<not a thin Mach-O>`. Control: the stub
+/// passing every call to the real lipo reports both paths.
+#[test]
+fn universal_slice_list_mismatch_fails_closed() {
+    let real = "exec /usr/bin/lipo \"$@\"";
+    let cases = [
+        ("echo x86_64", "<unreadable file>"),
+        ("echo 'x86_64 x86_64'", "<unreadable file>"),
+        ("echo 'x86_64 arm64 i386'", "<unreadable file>"),
+        ("echo", "<unreadable file>"),
+        ("echo 'cputype (7) cpusubtype (3)'", "<unreadable file>"),
+    ];
+    for (archs, line) in cases {
+        let dir = tempfile::tempdir().unwrap();
+        macho_shape(dir.path(), SLICE_SRC, "fat2");
+        let path = stub_tool(
+            dir.path(),
+            "lipo",
+            &format!("case \"$1\" in -archs) {archs} ;; *) {real} ;; esac"),
+        );
+        let out = check_with(dir.path(), ":", Some(&path));
+        exit(&out, 1, archs);
+        assert!(
+            text(&out.stdout).contains(&format!(
+                "lib/libx.dylib: compiled-in path {line} is not in bundled-paths.txt"
+            )),
+            "{archs}: {}",
+            text(&out.stdout)
+        );
+        assert!(
+            !text(&out.stdout).contains("/ocui-rev/"),
+            "{archs}: read anyway"
+        );
+    }
+    let dir = tempfile::tempdir().unwrap();
+    macho_shape(dir.path(), SLICE_SRC, "fat1-create");
+    let path = stub_tool(
+        dir.path(),
+        "lipo",
+        &format!("case \"$1\" in -thin) cp \"$5\" \"$4\" ;; *) {real} ;; esac"),
+    );
+    let out = check_with(dir.path(), ":", Some(&path));
+    exit(&out, 1, "-thin copies the fat file");
+    assert_eq!(
+        text(&out.stdout),
+        "lib/libx.dylib: compiled-in path <not a thin Mach-O> is not in bundled-paths.txt\n"
+    );
+    let dir = tempfile::tempdir().unwrap();
+    macho_shape(dir.path(), SLICE_SRC, "fat2");
+    let path = stub_tool(dir.path(), "lipo", real);
+    let out = check_with(dir.path(), ":", Some(&path));
+    exit(&out, 1, "control");
+    assert!(text(&out.stdout).contains("/ocui-rev/zz-data-one"));
+    assert!(text(&out.stdout).contains("/ocui-rev/zz-const-two"));
+}
+
+/// N13d (task 034.02 round 2, `macho_kind` default): a bundled file whose first four bytes are
+/// not one of the six listed magics is not read and fails with `<unreadable file>`: a text file, a
+/// static archive (`ar`), a three-byte file, an empty file, the byte-swapped fat magic and a
+/// test-defined magic one byte off the fat magic. `path_strings` on a universal file prints only
+/// `<not a thin Mach-O>`. `macho_kind` on each listed magic names its kind.
+#[test]
+fn macho_kind_default_refuses() {
+    let tail = b"\0\0\0\x01/ocui-test-defined/kind\0".as_slice();
+    let mut cases: Vec<(&str, Vec<u8>)> = vec![
+        ("text", b"/ocui-test-defined/kind\n".to_vec()),
+        ("three bytes", b"/a/".to_vec()),
+        ("empty", vec![]),
+        ("fat cigam", [&[0xbe, 0xba, 0xfe, 0xca][..], tail].concat()),
+        (
+            "test-defined magic",
+            [&[0xca, 0xfe, 0xba, 0xbd][..], tail].concat(),
+        ),
+    ];
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(
+        dir.path().join("a.c"),
+        "const char *s = \"/ocui-test-defined/kind\";\n",
+    )
+    .unwrap();
+    let p = |n: &str| dir.path().join(n).to_str().unwrap().to_owned();
+    sh("cc", &["-c", &p("a.c"), "-o", &p("a.o")]);
+    sh("ar", &["rcs", &p("liba.a"), &p("a.o")]);
+    cases.push(("ar archive", fs::read(dir.path().join("liba.a")).unwrap()));
+    for (name, bytes) in cases {
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir_all(dir.path().join("tree/lib")).unwrap();
+        fs::write(dir.path().join("tree/lib/libx.dylib"), &bytes).unwrap();
+        fs::write(dir.path().join("list.txt"), "").unwrap();
+        let out = check_with(dir.path(), ":", None);
+        exit(&out, 1, name);
+        assert_eq!(
+            text(&out.stdout),
+            "lib/libx.dylib: compiled-in path <unreadable file> is not in bundled-paths.txt\n",
+            "{name}"
+        );
+    }
+    let dir = tempfile::tempdir().unwrap();
+    macho_shape(dir.path(), SLICE_SRC, "fat1-create");
+    let out = lib_call(dir.path(), "path_strings tree/lib/libx.dylib", "", &[]);
+    exit(&out, 0, "path_strings fat");
+    assert_eq!(text(&out.stdout), "-\t<not a thin Mach-O>\n");
+    for (bytes, kind) in [
+        ([0xfe, 0xed, 0xfa, 0xce], "thin"),
+        ([0xfe, 0xed, 0xfa, 0xcf], "thin"),
+        ([0xce, 0xfa, 0xed, 0xfe], "thin"),
+        ([0xcf, 0xfa, 0xed, 0xfe], "thin"),
+        ([0xca, 0xfe, 0xba, 0xbe], "fat"),
+        ([0xca, 0xfe, 0xba, 0xbf], "fat"),
+        ([0xca, 0xfe, 0xba, 0xbd], "other"),
+        ([0xcf, 0xfa, 0xed, 0xff], "other"),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("f"), [&bytes[..], &[0u8; 28][..]].concat()).unwrap();
+        let out = lib_call(dir.path(), "macho_kind f", "", &[]);
+        assert_eq!(text(&out.stdout), format!("{kind}\n"), "{bytes:02x?}");
+    }
+}
+
+/// N13e (task 034.02 round 2, security F1 class: a section otool describes as holding bytes is
+/// read): a section of size above 0 at offset 0 that is not a zerofill type makes the whole file
+/// read; a zerofill section (types 1, 12, 18) at offset 0 is skipped (control).
+#[test]
+fn macho_sections_offset_zero_reads_whole_file() {
+    let whole = format!("0 {STUB_FILE_SIZE}\n");
+    for flags in ["0x00000000", "0x00000002", "0x00000400"] {
+        let out = stub_macho_sections(&stub_listing(&[("__DATA", "__data", 0, flags)]), 0);
+        exit(&out, 0, flags);
+        assert_eq!(text(&out.stdout), whole, "{flags}");
+    }
+    for flags in ["0x00000001", "0x0000000c", "0x00000012"] {
+        let out = stub_macho_sections(&stub_listing(&[("__DATA", "__bss", 0, flags)]), 0);
+        exit(&out, 0, flags);
+        assert_eq!(text(&out.stdout), "", "{flags}");
+    }
 }

@@ -3,13 +3,15 @@
 # <bundled file name>	<kind>	<template>	<why>
 # A path string is each run, holding a `/`, of a section that holds file bytes and is not a listed
 # code section (lib.sh CODE_SECTIONS with the instruction flags; task 034.01: code is not read),
-# split at every byte outside 0x20-0x7e.
+# split at every byte outside 0x20-0x7e; a universal file (lib.sh macho_kind: fat magic, any slice
+# count) is read slice by slice, and a file that is neither thin nor fat fails (task 034.02).
 # It passes only when the whole run is /System/ocui-none or a lib.sh system_path (under /usr/lib/
 # or /System/Library/Frameworks/), when the first row of its file whose template matches it is a
 # `keep` row, or when it is plain (lib.sh PLAIN_AWK, task 034.02): it holds none of /usr/local,
 # /opt/homebrew and the bundle step's Homebrew prefix (any letter case), and each of its words
 # (split at every byte outside [A-Za-z0-9._+@/-]) has no `/` whose preceding text ends with an
-# entry of / (lib.sh ROOT_ENTRIES, any letter case) and has no `/`, is `/` with no name, is one
+# entry of / (lib.sh ROOT_ENTRIES, any letter case), does not itself end with such an entry when it
+# holds a `/` (abc/tmp), and has no `/`, is `/` with no name, is one
 # name after `/` that is not such an entry, or is relative with a first name that is not one
 # (every bundled openconnect runs with cwd /); any other run, or a failure while classifying,
 # fails the bundle step and check-release item 15.

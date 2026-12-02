@@ -54,11 +54,12 @@ SSO); openconnect ⇄ gateway (TLS/DTLS); Agent ⇄ Keychain; Agent ⇄ `profile
   read; split at bytes outside 0x20-0x7e) unless it is a `keep`
   row of `packaging/bundled-paths.txt`, plain (no Homebrew prefix, and no word that is an absolute
   path of two or more names, that has a first name on `lib.sh ROOT_ENTRIES` (the entries of `/`),
-  or that has such a name just before a `/`, task 034.02) or, as a whole, `/System/ocui-none` or a path under the
+  or that has such a name just before a `/` or, holding a `/`, at its end, task 034.02) or, as a whole, `/System/ocui-none` or a path under the
   sealed-volume prefixes `/usr/lib/` and `/System/Library/Frameworks/`; a dependency outside the
   copy must be under those two prefixes (task 031 rounds 2-4; paths built at run time, UTF-16 or
   UTF-32 (`wchar_t`) text, bytes holding no `/` that continue a passing run past a non-printable byte (`/tmp\x01evil`) and bytes placed by hand in a listed code section are
-  not seen, task 031 Known limit 18, task 034.01 Known limit 2); so the root openconnect loads no PKCS#11 module and maps images only from the copy,
+  not seen, task 031 Known limit 18, task 034.01 Known limit 2, and the plain shapes of task
+  034.02 Known limits K1, K2, K4-K6 in the `packaging/bundled-paths.txt` header pass); so the root openconnect loads no PKCS#11 module and maps images only from the copy,
   `/usr/lib/` and `/System/Library/` (shown by `DYLD_PRINT_LIBRARIES` with planted modules, task
   031 T71). It still reads `<brew>/share/locale` (not in the C locale; task 031 Known limit 15);
   it trusts no CA (`--no-system-trust`, no `--cafile`: the Server fingerprint pin decides every

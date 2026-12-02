@@ -57,7 +57,8 @@
 #                     when there is any.
 # path_strings / file_path_strings / path_candidate / path_classify / patch_paths / check_paths
 #                     every run holding a `/` in the sections of the bundled Mach-Os (all but the
-#                     listed code sections, CODE_SECTIONS, task 034.01) against
+#                     listed code sections, CODE_SECTIONS, task 034.01; every slice of a universal
+#                     file, by its magic, macho_kind, task 034.02) against
 #                     packaging/bundled-paths.txt, a run that is plain (no install prefix and no
 #                     path word, PLAIN_AWK, task 034.02) passing; a classify failure fails (task 031
 #                     rounds 2-4; each described above its definition at the end of this file).
@@ -517,7 +518,7 @@ PATHS_BREW=${PATHS_BREW-}
 CODE_SECTIONS="__TEXT,__text __TEXT,__stubs __TEXT,__stub_helper"
 
 # macho_sections <thin Mach-O>: `<file offset> <size>` per section that holds file bytes (every
-# section of every segment but the zerofill types 1, 12, 18, those of size or offset 0, and a
+# section of every segment but the zerofill types 1, 12, 18, those of size 0, and a
 # CODE_SECTIONS section whose flags have S_ATTR_PURE_INSTRUCTIONS (0x80000000) or
 # S_ATTR_SOME_INSTRUCTIONS (0x400), task 034.01: a section matching only one of the two is read).
 # MACHO_SECTIONS_AWK reads the `otool -l` listing (task 034.01 round 2): each `Section` block must
@@ -527,8 +528,9 @@ CODE_SECTIONS="__TEXT,__text __TEXT,__stubs __TEXT,__stub_helper"
 # size and flags are hex, offset decimal. A section is on CODE_SECTIONS only when both names equal
 # an entry's two halves exactly. A block off that grammar (a name holding a newline, a missing or
 # reordered line, a malformed number, the listing ending inside a block), an otool failure, a
-# listing with no `Section` block (task 034.02), or a section whose bytes lie past the end of the
-# file → one line `0 <file size>`: the whole file is read.
+# listing with no `Section` block (task 034.02), a section of size above 0 at offset 0 that is not
+# a zerofill type (task 034.02 round 2), or a section whose bytes lie past the end of the file →
+# one line `0 <file size>`: the whole file is read.
 MACHO_SECTIONS_AWK='
 	BEGIN {
 		n = split(code, cl, " ")
@@ -579,7 +581,11 @@ macho_sections() {
 			echo "0 $size"
 			return 0
 		fi
-		if ((z == 0 || o == 0)); then continue; fi
+		if ((z == 0)); then continue; fi
+		if ((o == 0)); then
+			echo "0 $size"
+			return 0
+		fi
 		if (((fl & 0x80000400) != 0)) && [ "$m" = 1 ]; then continue; fi
 		rows+=("$o $((z))")
 	done <<<"$listing"
@@ -592,9 +598,15 @@ macho_sections() {
 # is a path string. The listed code sections are not read (macho_sections, CODE_SECTIONS). A
 # section whose pipeline fails (any command but `tail` exiting non-zero; `tail` may also end on
 # SIGPIPE, status 141, once `head` has its bytes) prints `-<TAB><unreadable section <offset>>`
-# instead of its runs (task 034.02).
+# instead of its runs (task 034.02). A file that is not a thin Mach-O (macho_kind) prints
+# `-<TAB><not a thin Mach-O>` and nothing else: its section offsets would not be file offsets
+# (task 034.02 round 2).
 path_strings() {
 	local f=$1 o z out
+	if [ "$(macho_kind "$f")" != thin ]; then
+		printf -- '-\t<not a thin Mach-O>\n'
+		return 0
+	fi
 	while read -r o z; do
 		if ! out=$(
 			tail -c +$((o + 1)) "$f" | head -c "$z" | LC_ALL=C tr -c ' -~' '\n' |
@@ -612,18 +624,45 @@ path_strings() {
 	done < <(macho_sections "$f")
 }
 
-# file_path_strings <Mach-O>: path_strings of each slice (a universal file's slices are thinned
-# into a temp directory first; the offsets are then the slice's). A slice lipo cannot thin
-# prints `-<TAB><unreadable slice <arch>>`, and a file whose archs lipo cannot read prints
-# `-<TAB><unreadable file>` (task 034.02); path_classify gives every `-` line the kind none.
+# macho_kind <file>: the file's first four bytes as one of (closed list, task 034.02 round 2):
+#   thin   a thin Mach-O (fe ed fa ce, fe ed fa cf, ce fa ed fe, cf fa ed fe): otool -l gives file
+#          offsets;
+#   fat    a universal file (ca fe ba be, ca fe ba bf: fat32, fat64), any slice count;
+#   other  anything else, an unreadable file and a file shorter than four bytes included.
+macho_kind() {
+	local m
+	m=$(od -An -tx1 -N4 "$1" 2>/dev/null)
+	case ${m//[[:space:]]/} in
+	feedface | feedfacf | cefaedfe | cffaedfe) echo thin ;;
+	cafebabe | cafebabf) echo fat ;;
+	*) echo other ;;
+	esac
+}
+
+# file_path_strings <Mach-O>: path_strings of the file's bytes as otool describes them, by
+# macho_kind (task 034.02 round 2): thin → path_strings of the file; fat → every slice is thinned
+# into a temp directory first, one-slice files included (the offsets are then the slice's); other
+# → `-<TAB><unreadable file>`. A fat file whose `lipo -archs` fails, or does not name exactly as
+# many distinct archs as the header's nfat_arch, prints `-<TAB><unreadable file>`; a slice lipo
+# cannot thin prints `-<TAB><unreadable slice <arch>>` (task 034.02); path_classify gives every `-`
+# line the kind none.
 file_path_strings() {
-	local f=$1 archs a tmp
-	if ! archs=$(lipo -archs "$f" 2>/dev/null); then
-		printf -- '-\t<unreadable file>\n'
-		return 0
-	fi
-	case $archs in
-	*' '*)
+	local f=$1 archs a tmp n counts
+	case $(macho_kind "$f") in
+	thin) path_strings "$f" ;;
+	fat)
+		n=$(od -An -tu1 -j4 -N4 "$f" 2>/dev/null |
+			awk 'NF == 4 { print (($1 * 256 + $2) * 256 + $3) * 256 + $4 }')
+		if ! archs=$(lipo -archs "$f" 2>/dev/null); then
+			printf -- '-\t<unreadable file>\n'
+			return 0
+		fi
+		counts=$(printf '%s\n' "$archs" |
+			awk '{ for (i = 1; i <= NF; i++) { t++; if (!seen[$i]++) u++ } } END { print t + 0, u + 0 }')
+		if [ -z "$n" ] || [ "$n" -eq 0 ] || [ "$counts" != "$n $n" ]; then
+			printf -- '-\t<unreadable file>\n'
+			return 0
+		fi
 		tmp=$(/usr/bin/mktemp -d "${TMPDIR:-/tmp}/ocui-paths.XXXXXX")
 		for a in $archs; do
 			if lipo -thin "$a" -output "$tmp/$a" "$f" 2>/dev/null; then
@@ -634,7 +673,7 @@ file_path_strings() {
 		done
 		rm -rf -- "$tmp"
 		;;
-	*) path_strings "$f" ;;
+	*) printf -- '-\t<unreadable file>\n' ;;
 	esac
 }
 
@@ -647,7 +686,8 @@ ROOT_ENTRIES=".VolumeIcon.icns .file .nofollow .resolve .vol AppleInternal Appli
 # (PATHS_BREW) and returns the number of root names (0: the caller refuses). plain(s) is 1 when s
 # holds none of /usr/local, /opt/homebrew and PATHS_BREW (lower-cased, as substrings) and each word
 # of s (split at every byte outside [A-Za-z0-9._+@/-]) passes T (no `/` whose preceding text in the
-# word ends, lower-cased, with a ROOT_ENTRIES name) and is W0 (no `/`), W1 (`/` and no name), W2
+# word ends, lower-cased, with a ROOT_ENTRIES name, and, for a word holding a `/`, the whole word
+# does not end with one either: `abc/tmp`, task 034.02 round 2) and is W0 (no `/`), W1 (`/` and no name), W2
 # (one name after `/`, not a ROOT_ENTRIES name) or W3 (relative, its first name past `.` / `..` not
 # one); 0 for anything else. Run with LC_ALL=C.
 PLAIN_AWK='
@@ -665,8 +705,8 @@ function plain(s,   l, i, nw, w, j, m, k, seg, ne, first, x, before, r) {
 	for (i = 1; i <= nw; i++) {
 		if (index(w[i], "/") == 0) continue
 		m = length(w[i])
-		for (j = 1; j <= m; j++) {
-			if (substr(w[i], j, 1) != "/") continue
+		for (j = 1; j <= m + 1; j++) {
+			if (j <= m && substr(w[i], j, 1) != "/") continue
 			before = tolower(substr(w[i], 1, j - 1))
 			for (r in root)
 				if (length(before) >= length(r) && substr(before, length(before) - length(r) + 1) == r) return 0
@@ -780,7 +820,8 @@ classified_paths() {
 # path_classify gives the kind `patch` with NEUTRAL_PATH and NUL bytes up to the string's length
 # (the bytes at the offset are re-read first and must equal the string). Prints one line per
 # problem and returns 1: classified_paths failing (`<rel>: path check failed`, task 034.02; nothing
-# is changed), a universal file holding such a string, a string shorter than NEUTRAL_PATH, bytes
+# is changed), a file holding such a string whose macho_kind is not thin (`cannot patch a
+# universal file` for fat, task 034.02 round 2), a string shorter than NEUTRAL_PATH, bytes
 # that differ. Nothing is changed for a file without a match.
 patch_paths() {
 	local f=$1 rel=$2 list=$3 off s kind got i classified
@@ -795,9 +836,14 @@ patch_paths() {
 		strs+=("$s")
 	done <<<"$classified"
 	[ "${#offs[@]}" -gt 0 ] || return 0
-	case $(lipo -archs "$f" 2>/dev/null) in
-	*' '*)
+	case $(macho_kind "$f") in
+	thin) ;;
+	fat)
 		echo "$rel: cannot patch a universal file"
+		return 1
+		;;
+	*)
+		echo "$rel: cannot patch a file that is not a thin Mach-O"
 		return 1
 		;;
 	esac
