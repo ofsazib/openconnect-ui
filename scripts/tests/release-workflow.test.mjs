@@ -33,6 +33,24 @@ function lintCopy(edit) {
   }
 }
 
+/** The text of job `name` in `text` (from its `  name:` line to the next job or the end). */
+function jobSection(text, name) {
+  const start = text.indexOf(`\n  ${name}:\n`);
+  assert.ok(start >= 0, `no job ${name}`);
+  const next = text.slice(start + 1).search(/\n {2}[a-z][a-z-]*:\n/);
+  return [start + 1, next < 0 ? text.length : start + 1 + next + 1];
+}
+
+/** An edit of release.yml replacing `from` (exactly once inside job `job`) with `to`. */
+function replaceInJob(job, from, to) {
+  return (dir) => {
+    const [a, b] = jobSection(RELEASE, job);
+    const sec = RELEASE.slice(a, b);
+    assert.equal(sec.split(from).length - 1, 1, `the edit's anchor must occur once in ${job}: ${from}`);
+    writeFileSync(join(dir, 'release.yml'), RELEASE.slice(0, a) + sec.replace(from, to) + RELEASE.slice(b));
+  };
+}
+
 /** An edit of release.yml replacing `from` (which must occur exactly once) with `to`. */
 function replaceOnce(from, to) {
   return (dir) => {
@@ -55,9 +73,12 @@ test('an unchanged copy passes', () => {
 // [name, edit, stderr line fragment]: each → exit 1.
 const REFUSED = [
   // AC 6 / §8b: triggers.
-  ['pull_request', replaceOnce('"on":\n  push:\n', '"on":\n  pull_request:\n  push:\n'), 'release.yml: on: the trigger must be exactly push of tags v*'],
+  ['pull_request', replaceOnce('"on":\n  push:\n', '"on":\n  pull_request:\n  push:\n'), 'release.yml: on: the trigger must be exactly push of tags v* and workflow_dispatch (no inputs)'],
   ['pull_request_target', replaceOnce('"on":\n  push:\n', '"on":\n  pull_request_target:\n  push:\n'), 'release.yml: on: the trigger'],
-  ['workflow_dispatch', replaceOnce('"on":\n  push:\n', '"on":\n  workflow_dispatch:\n  push:\n'), 'release.yml: on: the trigger'],
+  // Task 034.04: workflow_dispatch is required, without inputs.
+  ['workflow_dispatch removed', replaceOnce('  workflow_dispatch:\n', ''), 'release.yml: on: the trigger'],
+  ['workflow_dispatch with inputs', replaceOnce('  workflow_dispatch:\n', '  workflow_dispatch:\n    inputs:\n      ref:\n        type: string\n'), 'release.yml: on: the trigger'],
+  ['workflow_dispatch as {}', replaceOnce('  workflow_dispatch:\n', '  workflow_dispatch: {}\n'), 'release.yml: on: the trigger'],
   ['workflow_run', replaceOnce('"on":\n  push:\n', '"on":\n  workflow_run:\n    workflows: [check]\n  push:\n'), 'release.yml: on: the trigger'],
   ['schedule', replaceOnce('"on":\n  push:\n', '"on":\n  schedule:\n    - cron: "0 0 * * *"\n  push:\n'), 'release.yml: on: the trigger'],
   ['push.branches', replaceOnce('    tags: ["v*"]\n', '    tags: ["v*"]\n    branches: [main]\n'), 'release.yml: on: the trigger'],
@@ -66,7 +87,7 @@ const REFUSED = [
   ['a YAML anchor and alias', replaceOnce('permissions: {}\n', 'x-perm: &p {}\npermissions: *p\n'), 'release.yml: (top): does not parse'],
   // AC 6 / §8b: the token.
   ['TAP_TOKEN in build env', replaceOnce('      RELEASE_ARCH: ${{ matrix.arch }}\n', '      RELEASE_ARCH: ${{ matrix.arch }}\n      T: ${{ secrets.TAP_TOKEN }}\n'), 'release.yml: jobs.build.env.T: expression refused'],
-  ["secrets['TAP_TOKEN'] in cask", replaceOnce('      VERSION: ${{ needs.verify.outputs.version }}\n    outputs:\n      bundle-id', "      VERSION: ${{ needs.verify.outputs.version }}\n      T: ${{ secrets['TAP_TOKEN'] }}\n    outputs:\n      bundle-id"), 'release.yml: jobs.cask.env.T: expression refused'],
+  ["secrets['TAP_TOKEN'] in cask", replaceInJob('cask', '      VERSION: ${{ needs.verify.outputs.version }}\n    outputs:\n      bundle-id', "      VERSION: ${{ needs.verify.outputs.version }}\n      T: ${{ secrets['TAP_TOKEN'] }}\n    outputs:\n      bundle-id"), 'release.yml: jobs.cask.env.T: expression refused'],
   ['toJSON(secrets) in scan', replaceOnce('      GH_REPO: ${{ github.repository }}\n    steps:\n      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0\n        with:\n          persist-credentials: false\n      - name: fetch', '      GH_REPO: ${{ github.repository }}\n      ALL: ${{ toJSON(secrets) }}\n    steps:\n      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0\n        with:\n          persist-credentials: false\n      - name: fetch'), 'release.yml: jobs.scan.env.ALL: expression refused'],
   ['TAP_TOKEN in tap job-level env (wrong path)', replaceOnce('      REF: ${{ github.ref }}\n      VERSION', '      REF: ${{ github.ref }}\n      TAP_TOKEN: ${{ secrets.TAP_TOKEN }}\n      VERSION'), 'release.yml: jobs.tap.env.TAP_TOKEN: expression refused'],
   ['TAP_TOKEN on the checkout of this repo', replaceOnce('          fetch-depth: 0\n          persist-credentials: false\n      - name: never move', '          fetch-depth: 0\n          persist-credentials: false\n          token: ${{ secrets.TAP_TOKEN }}\n      - name: never move'), 'release.yml: jobs.tap.steps[0].with.token: expression refused'],
@@ -78,14 +99,14 @@ const REFUSED = [
   ['contents: write on tap', replaceOnce('    permissions:\n      contents: read\n    concurrency:\n      group: homebrew-tap', '    permissions:\n      contents: write\n    concurrency:\n      group: homebrew-tap'), 'release.yml: jobs.tap.permissions: must be exactly {"contents":"read"}'],
   ['an action pinned by tag', replaceOnce('      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0\n        with:\n          fetch-depth: 0\n          persist-credentials: false\n      - name: workflow lint', '      - uses: actions/checkout@v4\n        with:\n          fetch-depth: 0\n          persist-credentials: false\n      - name: workflow lint'), 'release.yml: jobs.verify.steps[0].uses: not an allowed action pinned to a commit'],
   ['an action outside the list (test-defined)', replaceOnce('      - name: workflow lint\n', `      - uses: ocui-test/evil@${'a'.repeat(40)}\n      - name: workflow lint\n`), 'release.yml: jobs.verify.steps[1].uses: not an allowed action pinned to a commit'],
-  ['an expression inside run', replaceOnce('        run: node scripts/release/brew-current.mjs openconnect\n', '        run: echo ${{ github.ref_name }} && node scripts/release/brew-current.mjs openconnect\n'), 'release.yml: jobs.build.steps[1].run: an expression inside run'],
+  ['an expression inside run', replaceOnce('        run: node scripts/release/brew-current.mjs --no-update openconnect\n', '        run: echo ${{ github.ref_name }} && node scripts/release/brew-current.mjs --no-update openconnect\n'), 'release.yml: jobs.build.steps[4].run: an expression inside run'],
   // AC 5: nothing published after a failure.
-  ['if: always() on publish', replaceOnce('  publish:\n    needs:', '  publish:\n    if: always()\n    needs:'), 'release.yml: jobs.publish.if: not allowed'],
-  ['continue-on-error on a build step', replaceOnce('        run: make release-adhoc\n', '        run: make release-adhoc\n        continue-on-error: true\n'), 'release.yml: jobs.build.steps[3].continue-on-error: unknown step key'],
+  ['if: always() on publish', replaceInJob('publish', `    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')\n`, '    if: always()\n'), "release.yml: jobs.publish.if: must be exactly github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')"],
+  ['continue-on-error on a build step', replaceOnce('        run: make release-adhoc\n', '        run: make release-adhoc\n        continue-on-error: true\n'), 'release.yml: jobs.build.steps[7].continue-on-error: unknown step key'],
   ['continue-on-error on a job', replaceOnce('  build:\n    needs: [verify]\n', '  build:\n    needs: [verify]\n    continue-on-error: true\n'), 'release.yml: jobs.build.continue-on-error: unknown job key'],
   ['a step if', replaceOnce('        run: bash scripts/release/publish.sh', "        if: success() || failure()\n        run: bash scripts/release/publish.sh"), 'release.yml: jobs.publish.steps[2].if: unknown step key'],
-  ['publish without build in needs', replaceOnce('  publish:\n    needs: [verify, build, cask]', '  publish:\n    needs: [verify, cask]'), 'release.yml: jobs.publish.needs: must be exactly [build, cask, verify]'],
-  ['tap without install-test in needs', replaceOnce('  tap:\n    needs: [verify, cask, install-test]', '  tap:\n    needs: [verify, cask]'), 'release.yml: jobs.tap.needs: must be exactly [cask, install-test, verify]'],
+  ['publish without build in needs', replaceInJob('publish', '    needs: [verify, build, cask]', '    needs: [verify, cask]'), 'release.yml: jobs.publish.needs: must be exactly [build, cask, verify]'],
+  ['tap without install-test in needs', replaceInJob('tap', '    needs: [verify, cask, install-test]', '    needs: [verify, cask]'), 'release.yml: jobs.tap.needs: must be exactly [cask, install-test, verify]'],
   ['verify without the repository if (forks)', replaceOnce("    if: github.repository == 'ofsazib/openconnect-ui'\n", ''), "release.yml: jobs.verify.if: must be exactly github.repository == 'ofsazib/openconnect-ui'"],
   ['a test-defined job', replaceOnce('  scan:\n', `  ocui-test-job:\n    runs-on: macos-15\n    steps:\n      - run: echo hi\n  scan:\n`), 'release.yml: jobs.ocui-test-job: unknown job'],
   // §13 concurrency.
@@ -98,11 +119,13 @@ const REFUSED = [
 const ARM_ROW = '          - arch: arm64\n            runner: macos-15\n';
 const X86_ROW = '          - arch: x86_64\n            runner: macos-15-intel\n';
 const IT_RUNNERS = '        runner: [macos-15, macos-15-intel]\n';
+/** An edit inside the install-test job. */
+const inIt = (from, to) => replaceInJob('install-test', from, to);
 const IT_MSG = 'release.yml: jobs.install-test.strategy.matrix.runner: must be exactly the build runners [macos-15, macos-15-intel]';
 const STRATEGY_MSG = 'release.yml: jobs.build.strategy: must be exactly matrix.include rows {arch, runner} for arm64 and x86_64';
 REFUSED.push(
   ['macos-14 in the build matrix', replaceOnce(ARM_ROW, ARM_ROW.replace('macos-15', 'macos-14')), 'release.yml: jobs.build.strategy.matrix.include[0].runner: macos-14 is not an image of RUNNERS'],
-  ['macos-14 in install-test', replaceOnce(IT_RUNNERS, '        runner: [macos-14, macos-15-intel]\n'), IT_MSG],
+  ['macos-14 in install-test', inIt(IT_RUNNERS, '        runner: [macos-14, macos-15-intel]\n'), IT_MSG],
   ['runs-on macos-14 on verify', replaceOnce("    if: github.repository == 'ofsazib/openconnect-ui'\n    runs-on: macos-15\n", "    if: github.repository == 'ofsazib/openconnect-ui'\n    runs-on: macos-14\n"), 'release.yml: jobs.verify.runs-on: macos-14 is not an image of RUNNERS'],
   ['arm64 row on an Intel image', replaceOnce(ARM_ROW, ARM_ROW.replace('macos-15', 'macos-15-intel')), 'release.yml: jobs.build.strategy.matrix.include[0].runner: macos-15-intel runs x86_64, not arm64'],
   ['arm64 row on a newer image', replaceOnce(ARM_ROW, ARM_ROW.replace('macos-15', 'macos-26')), 'release.yml: jobs.build.strategy.matrix.include[0].runner: macos-26 is not the oldest arm64 image of RUNNERS (macos-15)'],
@@ -112,16 +135,16 @@ REFUSED.push(
   ['fail-fast on build', replaceOnce('    strategy:\n      matrix:\n        include:\n', '    strategy:\n      fail-fast: false\n      matrix:\n        include:\n'), STRATEGY_MSG],
   ['a runner key in the build matrix', replaceOnce('      matrix:\n        include:\n', '      matrix:\n        runner: [macos-15]\n        include:\n'), STRATEGY_MSG],
   ['two arm64 rows', replaceOnce(X86_ROW, '          - arch: arm64\n            runner: macos-15\n'), 'release.yml: jobs.build.strategy.matrix.include: must hold arch arm64 and arch x86_64 once each'],
-  ['install-test without the Intel image', replaceOnce(IT_RUNNERS, '        runner: [macos-15]\n'), IT_MSG],
-  ['install-test with macos-26 added', replaceOnce(IT_RUNNERS, '        runner: [macos-15, macos-15-intel, macos-26]\n'), IT_MSG],
+  ['install-test without the Intel image', inIt(IT_RUNNERS, '        runner: [macos-15]\n'), IT_MSG],
+  ['install-test with macos-26 added', inIt(IT_RUNNERS, '        runner: [macos-15, macos-15-intel, macos-26]\n'), IT_MSG],
   ['build runs-on matrix.arch', replaceOnce('    runs-on: ${{ matrix.runner }}\n    timeout-minutes: 120\n', '    runs-on: ${{ matrix.arch }}\n    timeout-minutes: 120\n'), 'release.yml: jobs.build.runs-on: must be exactly ${{ matrix.runner }}'],
-  ['install-test runs-on a literal', replaceOnce('    runs-on: ${{ matrix.runner }}\n    timeout-minutes: 45\n', '    runs-on: macos-15\n    timeout-minutes: 45\n'), 'release.yml: jobs.install-test.runs-on: must be exactly ${{ matrix.runner }}'],
-  ['cask runs-on an array', replaceOnce('  cask:\n    needs: [verify, build]\n    runs-on: macos-15\n', '  cask:\n    needs: [verify, build]\n    runs-on: [macos-15]\n'), 'release.yml: jobs.cask.runs-on: ["macos-15"] is not an image of RUNNERS'],
-  ['strategy on publish', replaceOnce('  publish:\n    needs: [verify, build, cask]\n', '  publish:\n    needs: [verify, build, cask]\n    strategy:\n      matrix:\n        x: [1]\n'), 'release.yml: jobs.publish.strategy: not allowed'],
+  ['install-test runs-on a literal', inIt('    runs-on: ${{ matrix.runner }}\n    timeout-minutes: 45\n', '    runs-on: macos-15\n    timeout-minutes: 45\n'), 'release.yml: jobs.install-test.runs-on: must be exactly ${{ matrix.runner }}'],
+  ['cask runs-on an array', replaceInJob('cask', '    needs: [verify, build]\n    runs-on: macos-15\n', '    needs: [verify, build]\n    runs-on: [macos-15]\n'), 'release.yml: jobs.cask.runs-on: ["macos-15"] is not an image of RUNNERS'],
+  ['strategy on publish', replaceInJob('publish', '    needs: [verify, build, cask]\n', '    needs: [verify, build, cask]\n    strategy:\n      matrix:\n        x: [1]\n'), 'release.yml: jobs.publish.strategy: not allowed'],
   // Default branch: images the test defines, and the moving label.
-  ['test-defined image on cask', replaceOnce('  cask:\n    needs: [verify, build]\n    runs-on: macos-15\n', '  cask:\n    needs: [verify, build]\n    runs-on: ocui-test-image-9\n'), 'release.yml: jobs.cask.runs-on: ocui-test-image-9 is not an image of RUNNERS'],
+  ['test-defined image on cask', replaceInJob('cask', '    needs: [verify, build]\n    runs-on: macos-15\n', '    needs: [verify, build]\n    runs-on: ocui-test-image-9\n'), 'release.yml: jobs.cask.runs-on: ocui-test-image-9 is not an image of RUNNERS'],
   ['test-defined image in the x86_64 row', replaceOnce(X86_ROW, X86_ROW.replace('macos-15-intel', 'ocui-test-image-9')), 'release.yml: jobs.build.strategy.matrix.include[1].runner: ocui-test-image-9 is not an image of RUNNERS'],
-  ['macos-latest on scan', replaceOnce('    needs: [verify, build, cask, publish, install-test, tap]\n    runs-on: macos-15\n', '    needs: [verify, build, cask, publish, install-test, tap]\n    runs-on: macos-latest\n'), 'release.yml: jobs.scan.runs-on: macos-latest is not an image of RUNNERS'],
+  ['macos-latest on scan', replaceInJob('scan', '    runs-on: macos-15\n', '    runs-on: macos-latest\n'), 'release.yml: jobs.scan.runs-on: macos-latest is not an image of RUNNERS'],
 );
 
 test('allowed: other jobs on any RUNNERS image (publish on macos-26, tap on macos-26-intel)', () => {
@@ -203,7 +226,7 @@ const SITES = {
   // third release.yml site.
   'release.yml build step name': [
     (v) => replaceOnce('      - name: zip\n', `      - name: ${JSON.stringify(v)}\n`),
-    'release.yml: jobs.build.steps[4].name: expression refused',
+    'release.yml: jobs.build.steps[9].name: expression refused',
   ],
   'check.yml step env': [
     (v) => (d) => {
@@ -323,3 +346,132 @@ for (const [name, edit, errPart] of KEYS) {
     assert.ok(r.err.includes(errPart), r.err);
   });
 }
+
+// ---- Task 034.04: the dry run (Guard A) and the caches (Guard B) ----
+const PUSH_IF_LINE = "    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')\n";
+const DISPATCH_IF_LINE = "    if: github.event_name == 'workflow_dispatch'\n";
+const PUSH_IF_MSG = "must be exactly github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')";
+
+test('the real release.yml: dispatch reaches exactly verify, build, dry-cask, dry-install-test, scan (no reach problem)', () => {
+  const r = lint(WORKFLOWS);
+  assert.equal(r.code, 0, r.err);
+  assert.ok(!r.err.includes('reaches'));
+});
+
+// [name, edit, stderr fragments (each must appear)]: each → exit 1.
+const DRY = [
+  // §13: publish / cask / tap reachable from a dispatch, or an if without the tag ref.
+  ['publish if DISPATCH_IF', replaceInJob('publish', PUSH_IF_LINE, DISPATCH_IF_LINE), [`release.yml: jobs.publish.if: ${PUSH_IF_MSG}`, 'release.yml: jobs: push reaches [build, cask, scan, verify], not [build, cask, install-test, publish, scan, tap, verify]']],
+  ['cask and publish if DISPATCH_IF', (d) => {
+    let t = RELEASE;
+    for (const job of ['cask', 'publish']) {
+      const [a, b] = jobSection(t, job);
+      t = t.slice(0, a) + t.slice(a, b).replace(PUSH_IF_LINE, DISPATCH_IF_LINE) + t.slice(b);
+    }
+    writeFileSync(join(d, 'release.yml'), t);
+  }, ['release.yml: jobs.cask: workflow_dispatch reaches a tag-only job', 'release.yml: jobs.publish: workflow_dispatch reaches a tag-only job', 'release.yml: jobs.publish.permissions: workflow_dispatch reaches a job with a write permission', 'release.yml: jobs: workflow_dispatch reaches [build, cask, dry-cask, dry-install-test, publish, scan, verify]']],
+  ['publish if removed', replaceInJob('publish', PUSH_IF_LINE, ''), [`release.yml: jobs.publish.if: ${PUSH_IF_MSG}`]],
+  ['publish if github.event_name == push (no tag ref)', replaceInJob('publish', PUSH_IF_LINE, "    if: github.event_name == 'push'\n"), [`release.yml: jobs.publish.if: ${PUSH_IF_MSG}`, 'is not in IF_EVENTS']],
+  ['cask if removed', replaceInJob('cask', PUSH_IF_LINE, ''), [`release.yml: jobs.cask.if: ${PUSH_IF_MSG}`, 'release.yml: jobs.cask: workflow_dispatch reaches a tag-only job']],
+  ['tap if github.event_name == push (no tag ref)', replaceInJob('tap', PUSH_IF_LINE, "    if: github.event_name == 'push'\n"), [`release.yml: jobs.tap.if: ${PUSH_IF_MSG}`]],
+  ['tap if DISPATCH_IF', replaceInJob('tap', PUSH_IF_LINE, DISPATCH_IF_LINE), [`release.yml: jobs.tap.if: ${PUSH_IF_MSG}`]],
+  ['publish if wrapped in ${{ }}', replaceInJob('publish', PUSH_IF_LINE, "    if: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') }}\n"), [`release.yml: jobs.publish.if: ${PUSH_IF_MSG}`]],
+  ['publish if in other case', replaceInJob('publish', PUSH_IF_LINE, "    if: Github.Event_Name == 'push' && startsWith(github.ref, 'refs/tags/v')\n"), [`release.yml: jobs.publish.if: ${PUSH_IF_MSG}`]],
+  // Default branch: an if the lint does not know (defined here).
+  ["dry-cask if github.event_name != 'workflow_dispatch'", replaceInJob('dry-cask', DISPATCH_IF_LINE, "    if: github.event_name != 'workflow_dispatch'\n"), ["release.yml: jobs.dry-cask.if: \"github.event_name != 'workflow_dispatch'\" is not in IF_EVENTS"]],
+  ['dry-install-test if PUSH_IF', replaceInJob('dry-install-test', DISPATCH_IF_LINE, PUSH_IF_LINE), ['release.yml: jobs: workflow_dispatch reaches [build, dry-cask, scan, verify], not [build, dry-cask, dry-install-test, scan, verify]']],
+  ['tap needs only verify', replaceInJob('tap', '    needs: [verify, cask, install-test]\n', '    needs: [verify]\n'), ['release.yml: jobs.tap.needs: must be exactly [cask, install-test, verify]']],
+  // §13: TAP_TOKEN and contents: write only in tag-reachable jobs.
+  ['TAP_TOKEN in dry-cask env', replaceInJob('dry-cask', '    env:\n', '    env:\n      T: ${{ secrets.TAP_TOKEN }}\n'), ['release.yml: jobs.dry-cask.env.T: expression refused']],
+  ['TAP_TOKEN in a dry-install-test step with', replaceInJob('dry-install-test', '        with:\n          name: cask\n', '        with:\n          name: cask\n          token: ${{ secrets.TAP_TOKEN }}\n'), ['release.yml: jobs.dry-install-test.steps[1].with.token: expression refused']],
+  ['contents: write on dry-cask', replaceInJob('dry-cask', '    permissions:\n      contents: read\n', '    permissions:\n      contents: write\n'), ['release.yml: jobs.dry-cask.permissions: must be exactly {"contents":"read"}', 'release.yml: jobs.dry-cask.permissions: workflow_dispatch reaches a job with a write permission']],
+  ['github.token in dry-install-test', replaceInJob('dry-install-test', '    env:\n', '    env:\n      GH_TOKEN: ${{ github.token }}\n'), ['release.yml: jobs.dry-install-test.env.GH_TOKEN: expression refused']],
+  // Parity: dry-cask runs the cask job's steps.
+  ['dry-cask step differs from cask', replaceInJob('dry-cask', '      - name: render the cask\n', '      - name: render a cask\n'), ['release.yml: jobs.dry-cask.steps: must equal jobs.cask.steps']],
+  ['dry-cask without the audit', replaceInJob('dry-cask', '          brew audit --cask --strict ofsazib/tap/openconnect-ui\n', ''), ['release.yml: jobs.dry-cask.steps: must equal jobs.cask.steps']],
+  ['dry-cask on another image', replaceInJob('dry-cask', '    runs-on: macos-15\n', '    runs-on: macos-26\n'), ['release.yml: jobs.dry-cask.runs-on: must equal jobs.cask.runs-on']],
+  ['dry-cask without outputs', replaceInJob('dry-cask', '    outputs:\n      bundle-id: ${{ steps.render.outputs.bundle-id }}\n', ''), ['release.yml: jobs.dry-cask.outputs: must equal jobs.cask.outputs']],
+  ['dry-cask removed', (d) => { const [a, b] = jobSection(RELEASE, 'dry-cask'); writeFileSync(join(d, 'release.yml'), RELEASE.slice(0, a) + RELEASE.slice(b)); }, ['release.yml: jobs.dry-cask: missing job']],
+  // AC6: dry-install-test on both build runners.
+  ['dry-install-test without the Intel image', replaceInJob('dry-install-test', IT_RUNNERS, '        runner: [macos-15]\n'), ['release.yml: jobs.dry-install-test.strategy.matrix.runner: must be exactly the build runners [macos-15, macos-15-intel]']],
+  ['dry-install-test runs-on a literal', replaceInJob('dry-install-test', '    runs-on: ${{ matrix.runner }}\n', '    runs-on: macos-15\n'), ['release.yml: jobs.dry-install-test.runs-on: must be exactly ${{ matrix.runner }}']],
+  // Guard B: the cache steps' exact inputs, only in build.
+  ['restore-keys on the brew restore', replaceInJob('build', '          path: .ocui-brew-cache\n      - name: restore the cached kegs', '          path: .ocui-brew-cache\n          restore-keys: ocui-brew-\n      - name: restore the cached kegs'), ['release.yml: jobs.build.steps[2].with: must be exactly {"key":"${{ steps.brew-key.outputs.key }}","path":".ocui-brew-cache"}']],
+  ['the brew restore keyed by hashFiles', replaceInJob('build', '          key: ${{ steps.brew-key.outputs.key }}\n          path: .ocui-brew-cache\n      - name: restore', "          key: ${{ hashFiles('Cargo.lock') }}\n          path: .ocui-brew-cache\n      - name: restore"), ['release.yml: jobs.build.steps[2].with: must be exactly']],
+  ['the brew restore on another path', replaceInJob('build', '          path: .ocui-brew-cache\n      - name: restore the cached kegs', '          path: ~/Library/Caches\n      - name: restore the cached kegs'), ['release.yml: jobs.build.steps[2].with: must be exactly']],
+  ['lookup-only on the brew restore', replaceInJob('build', '          path: .ocui-brew-cache\n      - name: restore the cached kegs', '          path: .ocui-brew-cache\n          lookup-only: true\n      - name: restore the cached kegs'), ['release.yml: jobs.build.steps[2].with: must be exactly']],
+  ['the brew restore without its id', replaceInJob('build', '        id: brew-restore\n', ''), ['release.yml: jobs.build.steps[2].id: must be exactly brew-restore']],
+  ['the brew save with another key', replaceInJob('build', '# v6.1.0\n        with:\n          key: ${{ steps.brew-key.outputs.key }}\n          path: .ocui-brew-cache\n', '# v6.1.0\n        with:\n          key: ocui-brew-fixed\n          path: .ocui-brew-cache\n'), ['release.yml: jobs.build.steps[15].with: must be exactly {"key":']],
+  ['rust-cache save-if false added', replaceInJob('build', '          cache-bin: "false"\n', '          cache-bin: "false"\n          save-if: "false"\n'), ['release.yml: jobs.build.steps[6].with: must be exactly {"key":"${{ matrix.arch }}-${{ steps.brew-key.outputs.class }}","cache-bin":"false"}']],
+  ['rust-cache without the class in its key', replaceInJob('build', '          key: ${{ matrix.arch }}-${{ steps.brew-key.outputs.class }}\n', '          key: ${{ matrix.arch }}\n'), ['release.yml: jobs.build.steps[6].with: must be exactly']],
+  ['a cache save in dry-cask', replaceInJob('dry-cask', '    steps:\n', '    steps:\n      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9\n        with:\n          key: ${{ steps.brew-key.outputs.key }}\n          path: .ocui-brew-cache\n'), ['release.yml: jobs.dry-cask.steps[0].uses: actions/cache/save is allowed only in job build']],
+  ['a rust-cache in scan', replaceInJob('scan', '    steps:\n', `    steps:\n      - uses: Swatinem/rust-cache@${'d1527c8f67ef9af357290475d4af4b0fab8f12e0'}\n`), ['release.yml: jobs.scan.steps[0].uses: Swatinem/rust-cache is allowed only in job build']],
+  ['a second brew restore in build', replaceInJob('build', '      - name: restore the cached kegs', '      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9\n        id: brew-restore\n        with:\n          key: ${{ steps.brew-key.outputs.key }}\n          path: .ocui-brew-cache\n      - name: restore the cached kegs'), ['release.yml: jobs.build.steps[3].uses: actions/cache/restore appears more than once']],
+  ['actions/cache (restore and save) in build', replaceInJob('build', '      - name: restore the cached kegs', '      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9\n        with:\n          key: x\n          path: y\n      - name: restore the cached kegs'), ['release.yml: jobs.build.steps[3].uses: not an allowed action pinned to a commit']],
+  ['a cache action pinned by tag', replaceInJob('build', 'actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0', 'actions/cache/save@v6'), ['release.yml: jobs.build.steps[15].uses: not an allowed action pinned to a commit']],
+];
+for (const [name, edit, parts] of DRY) {
+  test(`refused (034.04): ${name}`, () => {
+    const r = lintCopy(edit);
+    assert.equal(r.code, 1, `${name}: ${r.err}`);
+    for (const part of parts) assert.ok(r.err.includes(part), `${name}: wants ${part}\n${r.err}`);
+    assert.equal(r.out, '');
+  });
+}
+
+// F1 (plan review r1): every other workflow file uses only OTHER_ACTIONS (actions/checkout) pinned
+// to a commit, and no job-level uses: no other workflow can write a cache the release build reads.
+const PIN = 'a'.repeat(40);
+const checkStep = (uses) => (d) => {
+  assert.equal(CHECK.split('      - name: install the pinned host tools\n').length - 1, 1);
+  writeFileSync(join(d, 'check.yml'), CHECK.replace('      - name: install the pinned host tools\n', `      - uses: ${uses}\n        with:\n          key: ocui-brew-s1-trusted-x\n          path: .ocui-brew-cache\n      - name: install the pinned host tools\n`));
+};
+const F1 = [
+  ['actions/cache/save in check.yml', checkStep(`actions/cache/save@${PIN}`), 'check.yml: jobs.app.steps[1].uses: not an allowed action pinned to a commit'],
+  ['actions/cache/restore in check.yml', checkStep(`actions/cache/restore@${PIN}`), 'check.yml: jobs.app.steps[1].uses: not an allowed action pinned to a commit'],
+  ['actions/cache in check.yml', checkStep(`actions/cache@${PIN}`), 'check.yml: jobs.app.steps[1].uses: not an allowed action pinned to a commit'],
+  ['Swatinem/rust-cache in check.yml', checkStep(`Swatinem/rust-cache@${PIN}`), 'check.yml: jobs.app.steps[1].uses: not an allowed action pinned to a commit'],
+  ['a test-defined action in check.yml', checkStep(`ocui-test/action@${PIN}`), 'check.yml: jobs.app.steps[1].uses: not an allowed action pinned to a commit'],
+  ['a local action in check.yml', checkStep('./ocui-test-local'), 'check.yml: jobs.app.steps[1].uses: not an allowed action pinned to a commit'],
+  ['a docker action in check.yml', checkStep('docker://alpine:3'), 'check.yml: jobs.app.steps[1].uses: not an allowed action pinned to a commit'],
+  ['checkout pinned by tag in check.yml', (d) => writeFileSync(join(d, 'check.yml'), CHECK.replace(`${CHECKOUT} # v4.4.0`, 'actions/checkout@v4')), 'check.yml: jobs.app.steps[0].uses: not an allowed action pinned to a commit'],
+  ['a job-level uses in check.yml', (d) => writeFileSync(join(d, 'check.yml'), CHECK.replace('  app:\n', '  app:\n    uses: ofsazib/x/.github/workflows/y.yml@main\n')), 'check.yml: jobs.app.uses: a job-level uses (reusable workflow) is not allowed'],
+  ['a new other.yml with a cache save', (d) => writeFileSync(join(d, 'other.yml'), `"on":\n  workflow_dispatch:\npermissions:\n  contents: read\njobs:\n  w:\n    runs-on: macos-15\n    steps:\n      - uses: actions/cache/save@${PIN}\n        with:\n          key: ocui-brew-s1-trusted-x\n          path: .ocui-brew-cache\n`), 'other.yml: jobs.w.steps[0].uses: not an allowed action pinned to a commit'],
+];
+for (const [name, edit, part] of F1) {
+  test(`refused (F1): ${name}`, () => {
+    const r = lintCopy(edit);
+    assert.equal(r.code, 1, `${name}: ${r.err}`);
+    assert.ok(r.err.includes(part), `${name}: ${r.err}`);
+  });
+}
+
+test('allowed (F1): a second pinned checkout step in check.yml', () => {
+  const r = lintCopy((d) => writeFileSync(join(d, 'check.yml'), CHECK.replace('      - name: install the pinned host tools\n', `      - uses: ${CHECKOUT}\n      - name: install the pinned host tools\n`)));
+  assert.equal(r.code, 0, r.err);
+});
+
+test('the build job runs key → restore → brew-cache restore → brew-current → make → check-targets → stage → save, all unconditional', () => {
+  const PARSE = 'require "yaml"; require "json"; print JSON.generate(YAML.safe_load(File.read(ARGV[0]), permitted_classes: [], permitted_symbols: [], aliases: false))';
+  const doc = JSON.parse(spawnSync('/usr/bin/ruby', ['-e', PARSE, join(WORKFLOWS, 'release.yml')], { encoding: 'utf8' }).stdout);
+  const steps = doc.jobs.build.steps.map((st) => st.run ?? st.uses.replace(/@.*/, ''));
+  const order = [
+    'node scripts/release/brew-cache.mjs key openconnect >> "$GITHUB_OUTPUT"',
+    'actions/cache/restore',
+    'node scripts/release/brew-cache.mjs restore',
+    'node scripts/release/brew-current.mjs --no-update openconnect',
+    'Swatinem/rust-cache',
+    'make release-adhoc',
+    'bash packaging/check-targets.sh',
+    'node scripts/release/brew-cache.mjs stage',
+    'actions/cache/save',
+  ].map((s) => steps.indexOf(s));
+  assert.ok(order.every((i, k) => i >= 0 && (k === 0 || i > order[k - 1])), steps.join('\n'));
+  assert.equal(order.at(-1), steps.length - 1, 'the cache save is the last step');
+  assert.ok(doc.jobs.build.steps.every((st) => !('if' in st)));
+  for (const i of [order[2], order[7]]) assert.deepEqual(doc.jobs.build.steps[i].env, { CACHE_HIT: '${{ steps.brew-restore.outputs.cache-hit }}' });
+  assert.equal(doc.jobs.verify.steps.at(-1).run, 'node scripts/release/tag-check.mjs verify --event "$EVENT" --ref "$REF" --main origin/main >> "$GITHUB_OUTPUT"');
+  assert.deepEqual(doc.jobs.verify.steps.at(-1).env, { EVENT: '${{ github.event_name }}', REF: '${{ github.ref }}' });
+  const it = doc.jobs['dry-install-test'].steps.map((st) => st.run).filter(Boolean);
+  assert.deepEqual(it, ['node scripts/release/local-cask.mjs cask/openconnect-ui.rb assets local-cask/openconnect-ui.rb', 'bash scripts/release/install-test.sh local-cask/openconnect-ui.rb "$BUNDLE_ID"']);
+});

@@ -325,7 +325,7 @@ test('S6: release.yml sets the snapshot name for the build job, brew-current run
   assert.match(build.env.OCUI_BREW_SNAPSHOT, /^[a-z0-9][a-z0-9-]*\.json$/);
   assert.equal(build.env.RUNNER_TEMP, undefined);
   const runs = build.steps.map((st) => st.run ?? '');
-  const bc = runs.indexOf('node scripts/release/brew-current.mjs openconnect');
+  const bc = runs.indexOf('node scripts/release/brew-current.mjs --no-update openconnect');
   const mk = runs.indexOf('make release-adhoc');
   assert.ok(bc >= 0 && mk > bc, runs.join('\n'));
   for (const st of build.steps) {
