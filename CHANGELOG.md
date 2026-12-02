@@ -11,6 +11,10 @@ section for `X.Y.Z` with the pull requests merged into `dev` since the previous 
 
 The first tagged release adds the first section.
 
+## 0.1.2 — 2026-12-02
+
+- [security_sensitive] [Bug] Intel release build: bundled-path scan flags data-table bytes as compiled-in paths (task 034.02) (#82)
+
 ## 0.1.1 — 2026-12-02
 
 - [security_sensitive] [Bug] Release workflow fails: retired arm64 runner, Intel openconnect path check, scan on cancelled jobs (task 034.01) (#79)

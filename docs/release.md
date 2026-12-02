@@ -87,9 +87,10 @@ Homebrew on the build runner and need that runner's macOS (spec A4): the app's
   remaining image of each architecture).
 - On the Intel runner Homebrew builds gnutls, p11-kit and libunistring (no Intel bottle of their
   stable version) from source (`scripts/release/brew-current.mjs`), so that build is slow and
-  lasts only while Homebrew still builds on Intel. A new build of a bundled library can hold byte
-  runs that `packaging/bundled-paths.txt` does not list yet: `make bundle-openconnect` then fails
-  naming them (nothing is published); add the rows and release a new patch version.
+  lasts only while Homebrew still builds on Intel. A new build of a bundled library can hold a
+  path string (a run with a Homebrew prefix or a path word, `lib.sh PLAIN_AWK`) that
+  `packaging/bundled-paths.txt` does not list yet: `make bundle-openconnect` then fails naming it
+  (nothing is published); add the row and release a new patch version.
 - `brew upgrade` removes the Helper (and the kill switch's pf rules); the upgraded app asks for the
   administrator password at its next launch to install it again.
 - A third tag pushed while two runs wait cancels the waiting one (GitHub keeps one running and one
