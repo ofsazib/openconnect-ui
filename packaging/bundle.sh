@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # `make bundle`: assembles target/release/bundle/OpenConnect UI.app from the release builds in
-# target/aarch64-apple-darwin/release and target/x86_64-apple-darwin/release (make bundle builds
-# both; MACOSX_DEPLOYMENT_TARGET 13.0 comes from .cargo/config.toml), joins each binary's two
+# target/<triple>/release for the triples of lib.sh release_triples (make bundle builds those: both,
+# or only RELEASE_ARCH's, task 034.04; MACOSX_DEPLOYMENT_TARGET 13.0 comes from .cargo/config.toml), joins each binary's two
 # slices with `lipo -create` (RELEASE_ARCH unset or empty) or copies the one slice RELEASE_ARCH
 # names (`arm64` → aarch64-apple-darwin, `x86_64` → x86_64-apple-darwin; task 034: one app per
 # architecture; any other value exits 2, packaging/lib.sh release_archs), ad-hoc signs the bundle
@@ -48,7 +48,7 @@ read -r BUNDLE_ID VERSION < <(bash packaging/app-meta.sh)
 BUILD=${BUILD_NUMBER:-1}
 REL=target/release
 APP="$REL/bundle/OpenConnect UI.app"
-TRIPLES=(x86_64-apple-darwin aarch64-apple-darwin)
+read -r -a TRIPLES < <(release_triples)
 
 for bin in agent helper ocui; do
 	for triple in "${TRIPLES[@]}"; do
