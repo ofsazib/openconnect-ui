@@ -1,6 +1,9 @@
 // Task 034.04 (D3, Guard B): scripts/release/brew-cache.mjs `key`, `restore` and `stage` against a
 // stub `brew` first on PATH (answers from files the test writes, records each argv and the
 // auto-update variable) and a fake Homebrew prefix (`<dir>/brew`: Cellar/, opt/) in a temp dir.
+// Task 034.04 (Guard 4 closure ruling, K6, S7): the script runs from a temp copy of scripts/ beside a
+// stub packaging/bundle-openconnect.sh (the bundle walk: `walk <argv>` to $STUB/calls, prints
+// $STUB/walk, empty by default as on a fresh runner; $STUB/walk-fail → exit 1).
 // Run: node --test 'scripts/tests/*.test.mjs' (scripts/app-test.sh runs it in `make test`).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -10,6 +13,7 @@ import { dirname, join } from 'node:path';
 import { arch } from 'node:os';
 import {
   chmodSync,
+  copyFileSync,
   existsSync,
   lstatSync,
   mkdirSync,
@@ -38,10 +42,16 @@ case $1 in
   update | unlink | link) exit 0 ;;
   --cellar) cat "$STUB/cellar" ;;
   --prefix) cat "$STUB/prefix" ;;
-  deps) cat "$STUB/deps" ;;
+  deps) if [ "$3" = --installed ]; then cat "$STUB/deps-installed"; else cat "$STUB/deps"; fi ;;
   info) cat "$STUB/info.json" ;;
   *) echo "stub: unexpected $*" >&2; exit 3 ;;
 esac
+`;
+
+const WALK_STUB = `#!/bin/bash
+printf 'walk %s\\n' "$*" >> "$STUB/calls"
+[ -e "$STUB/walk-fail" ] && { echo "bundle-openconnect: ocui-q9 refused" >&2; exit 1; }
+cat "$STUB/walk"
 `;
 
 /** [name, stable, revision, keg_only] of the default closure (openconnect first). */
@@ -73,7 +83,12 @@ function world() {
     rt: join(dir, 'rt'),
     ws: join(dir, 'ws'),
   };
-  for (const d of [w.stub, w.bin, w.prefix, join(w.prefix, 'Cellar'), join(w.prefix, 'opt'), w.rt, w.ws]) mkdirSync(d, { recursive: true });
+  w.repo = join(dir, 'repo');
+  for (const d of [w.stub, w.bin, w.prefix, join(w.prefix, 'Cellar'), join(w.prefix, 'opt'), w.rt, w.ws, join(w.repo, 'scripts/release'), join(w.repo, 'scripts/lib'), join(w.repo, 'packaging')]) mkdirSync(d, { recursive: true });
+  for (const f of ['release/brew-cache.mjs', 'release/brew-closure.mjs', 'lib/semver.mjs']) copyFileSync(join(ROOT, 'scripts', f), join(w.repo, 'scripts', f));
+  writeFileSync(join(w.repo, 'packaging/bundle-openconnect.sh'), WALK_STUB);
+  writeFileSync(join(w.stub, 'deps-installed'), '');
+  writeFileSync(join(w.stub, 'walk'), '');
   writeFileSync(join(w.bin, 'brew'), STUB);
   chmodSync(join(w.bin, 'brew'), 0o755);
   writeFileSync(join(w.stub, 'cellar'), `${join(w.prefix, 'Cellar')}\n`);
@@ -84,7 +99,7 @@ function world() {
     const e = { PATH: `${w.bin}:${dirname(process.execPath)}:/usr/bin:/bin`, STUB: w.stub, RUNNER_TEMP: w.rt, ...BASE_ENV, ...env };
     for (const [k, v] of Object.entries(e)) if (v === undefined) delete e[k];
     rmSync(join(w.stub, 'calls'), { force: true });
-    const r = spawnSync('node', [SCRIPT, ...args], { cwd: w.ws, encoding: 'utf8', env: e });
+    const r = spawnSync('node', [join(w.repo, 'scripts/release/brew-cache.mjs'), ...args], { cwd: w.ws, encoding: 'utf8', env: e });
     const calls = existsSync(join(w.stub, 'calls')) ? readFileSync(join(w.stub, 'calls'), 'utf8').trim().split('\n') : [];
     return { code: r.status, out: r.stdout, err: r.stderr, calls };
   };
@@ -147,6 +162,8 @@ test('K1: key → class and key on stdout, brew update first then the rest witho
       '--cellar | NAU=1',
       '--prefix | NAU=1',
       'deps --formula openconnect | NAU=1',
+      'deps --formula --installed openconnect | NAU=1',
+      'walk --formulae',
       `info --json=v2 --formula ${CLOSURE.map((x) => x[0]).join(' ')} | NAU=1`,
     ]);
     const plan = JSON.parse(readFileSync(join(w.rt, 'ocui-brew-plan.json'), 'utf8'));
@@ -493,4 +510,56 @@ test('S6: round trip: stage on a miss, then restore on a hit into an empty Cella
     assert.equal(r.out, `brew-cache: hit (${CLOSURE.length} kegs restored, ${CLOSURE.length} linked)\n`);
     assert.deepEqual(tree(join(w.prefix, 'Cellar')), built);
     assert.equal(realpathSync(join(w.prefix, 'opt', 'gnutls')), realpathSync(join(w.prefix, 'Cellar/gnutls/3.8.14')));
+  }));
+
+// ---- Task 034.04: the key's list is brew-current's closure; stage refuses a snapshot it does not cover. ----
+
+for (const [name, files] of [
+  ['only in the installed deps', { 'deps-installed': 'gmp\n' }],
+  ['only in the bundle walk', { walk: 'gmp\nopenconnect\n' }],
+  ['in all three sources', { deps: `${CLOSURE.slice(1).map((r) => r[0]).join('\n')}\ngmp\n`, 'deps-installed': 'gmp\n', walk: 'gmp\n' }],
+]) {
+  test(`K6: a formula ${name} → in the plan once and in the key`, () =>
+    within((w) => {
+      const base = w.keyOf(w.key());
+      for (const [f, v] of Object.entries(files)) writeFileSync(join(w.stub, f), v);
+      writeFileSync(join(w.stub, 'info.json'), infoOf([...CLOSURE, ['gmp', '6.3.0', 0, false]]));
+      const r = w.key();
+      assert.equal(r.code, 0, r.err);
+      assert.match(w.keyOf(r), KEY_RE);
+      assert.notEqual(w.keyOf(r), base);
+      const plan = JSON.parse(readFileSync(join(w.rt, 'ocui-brew-plan.json'), 'utf8'));
+      assert.equal(plan.formulae.filter((f) => f.name === 'gmp').length, 1);
+      assert.equal(plan.formulae.length, CLOSURE.length + 1);
+      const infoCall = r.calls.find((c) => c.startsWith('info '));
+      assert.equal(infoCall.split(' | ')[0].split(' ').filter((x) => x === 'gmp').length, 1, infoCall);
+    }));
+}
+
+for (const [name, files, line] of [
+  ['the walk failing', { 'walk-fail': '' }, 'brew-cache: the bundle walk failed'],
+  ['a walk name ../x', { walk: 'gnutls\n../x\n' }, "brew-cache: dependency name '../x' is not a formula name"],
+  ['an installed-deps name off grammar', { 'deps-installed': 'Ocui;q9\n' }, "brew-cache: dependency name 'Ocui;q9' is not a formula name"],
+]) {
+  test(`K6: ${name} → exit 1, no plan, no key`, () =>
+    within((w) => {
+      for (const [f, v] of Object.entries(files)) writeFileSync(join(w.stub, f), v);
+      const r = w.key();
+      assert.equal(r.code, 1, r.err);
+      assert.ok(r.err.includes(line), r.err);
+      assert.equal(r.out, '');
+      assert.ok(!existsSync(join(w.rt, 'ocui-brew-plan.json')));
+    }));
+}
+
+test('S7: miss with a snapshot formula outside the cache plan → exit 1 naming it, nothing staged', () =>
+  within((w) => {
+    assert.equal(w.key().code, 0);
+    const formulae = [...CLOSURE, ['ocui-test-formula', '1.0', 0, false]].map(([name, stable]) => ({ name, license: 'MIT', versions: { stable }, urls: { stable: { url: 'https://example.invalid/x.tgz' } } }));
+    writeFileSync(join(w.rt, SNAP), JSON.stringify({ formulae }));
+    for (const x of CLOSURE) keg(join(w.prefix, 'Cellar'), x[0], pkg(x));
+    const r = w.run(['stage'], { CACHE_HIT: '', OCUI_BREW_SNAPSHOT: SNAP });
+    assert.equal(r.code, 1, r.out);
+    assert.equal(r.err, 'brew-cache: snapshot ocui-test-formula is not in the cache plan\n');
+    assert.ok(!existsSync(join(w.ws, STAGE)));
   }));

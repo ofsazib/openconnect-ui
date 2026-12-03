@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // The release build's Homebrew step (task 034.01 Part D, §8b Guard 4): brings <formula> and every
-// formula of its installed dependency closure to Homebrew's stable version before
+// formula of its closure (brew-closure.mjs: declared deps ∪ installed deps ∪ the formulae the bundle
+// walk reaches, task 034.04) to Homebrew's stable version before
 // `make bundle-openconnect`, whose third-party notices take each formula's licence, version and
 // source URL from that stable version (packaging/bundle-openconnect.sh). Where the runner has no
 // bottle of the stable version (gnutls, p11-kit and libunistring on the Intel runner), Homebrew
@@ -9,13 +10,15 @@
 // usage: node scripts/release/brew-current.mjs [--no-update] <formula>
 // Steps: `brew update` (skipped with --no-update: release.yml's `brew-cache.mjs key` ran the job's
 // one `brew update`, so the formulae it hashed into the cache key are the ones installed here,
-// task 034.04); then, with HOMEBREW_NO_AUTO_UPDATE=1: `brew install <formula>`;
-// `brew deps --formula --installed <formula>` (each name must match FORMULA_NAME);
-// `brew outdated --json=v2 --formula <formula> <deps…>`; when it names any (each one asked for):
-// `brew upgrade --formula <those, sorted>` with HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK=1 (other
-// formulae of the runner that depend on them are not rebuilt); `brew info --json=v2 --formula
-// <formula> <deps…>`: for each, the newest installed version (compared part by part) without its `_<revision>` must equal
-// versions.stable. Every brew call is an argv array run without a shell; brew's answers are parsed
+// task 034.04); then, with HOMEBREW_NO_AUTO_UPDATE=1: `brew install <formula>`; the closure
+// (brew-closure.mjs: `brew deps --formula <formula>`, `brew deps --formula --installed <formula>`,
+// `bash packaging/bundle-openconnect.sh --formulae`; each name must match FORMULA_NAME, the walk must
+// exit 0 and name <formula>); `brew outdated --json=v2 --formula <closure…>`; when it names any (each
+// one asked for): `brew upgrade --formula <those, sorted>` with
+// HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK=1 (other formulae of the runner that depend on them are not
+// rebuilt), then the walk again, whose new names join the closure (it only grows); `brew info
+// --json=v2 --formula <closure…>`: for each, the newest installed version (compared part by part)
+// without its `_<revision>` must equal versions.stable. Every brew call is an argv array run without a shell; brew's answers are parsed
 // as JSON.
 // With OCUI_BREW_SNAPSHOT set (release.yml, task 034.03): before any brew call, checks it is a file
 // name (^[a-z0-9][a-z0-9-]*\.json$) and RUNNER_TEMP an absolute existing directory, and removes
@@ -23,13 +26,12 @@
 // rename) {"formulae":[{name, license, versions:{stable}, urls:{stable:{url}}}…]} for each formula,
 // copied from that one `brew info` answer. Unset: no snapshot.
 // Prints `brew-current: <n> formulae at Homebrew's stable version (<m> upgraded)`.
-// Exit: 0 all at stable; 1 a brew command failed, an answer is malformed or a formula is not at
-// stable (each names it), or the snapshot cannot be removed or written; 2 usage (no formula, more than one, an argument other than a leading --no-update, a name off FORMULA_NAME, or OCUI_BREW_SNAPSHOT set off its grammar or without an absolute existing RUNNER_TEMP).
+// Exit: 0 all at stable; 1 a brew command or the bundle walk failed, the walk does not reach
+// <formula>, an answer is malformed or a formula is not at stable (each names it), or the snapshot cannot be removed or written; 2 usage (no formula, more than one, an argument other than a leading --no-update, a name off FORMULA_NAME, or OCUI_BREW_SNAPSHOT set off its grammar or without an absolute existing RUNNER_TEMP).
 import { spawnSync } from 'node:child_process';
 import { renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
-
-const FORMULA_NAME = /^[a-z0-9][a-z0-9@+._-]*$/;
+import { FORMULA_NAME, closure, union, walkFormulae } from './brew-closure.mjs';
 
 function fail(why) {
   process.stderr.write(`brew-current: ${why}\n`);
@@ -98,16 +100,18 @@ function json(text, what) {
 const quiet = { HOMEBREW_NO_AUTO_UPDATE: '1' };
 if (!noUpdate) brew(['update']);
 brew(['install', formula], quiet);
-const deps = brew(['deps', '--formula', '--installed', formula], quiet)
-  .split('\n')
-  .filter((l) => l !== '');
-for (const d of deps) if (!FORMULA_NAME.test(d)) fail(`dependency name '${d}' is not a formula name`);
-const names = [formula, ...deps];
+const first = closure(formula, (argv) => brew(argv, quiet), fail);
+if (!first.walked.includes(formula)) fail(`the bundle walk does not reach ${formula}`);
+let names = first.names;
 
 const outdated = json(brew(['outdated', '--json=v2', '--formula', ...names], quiet), 'outdated').formulae.map((f) => f?.name);
 for (const n of outdated) if (!names.includes(n)) fail(`brew outdated named '${n}', not one of the asked formulae`);
 const upgrade = [...new Set(outdated)].sort();
-if (upgrade.length > 0) brew(['upgrade', '--formula', ...upgrade], { ...quiet, HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: '1' });
+if (upgrade.length > 0) {
+  brew(['upgrade', '--formula', ...upgrade], { ...quiet, HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: '1' });
+  // An upgraded keg may load a formula the first walk did not reach: it joins the list (checked below).
+  names = union(formula, [names, walkFormulae(fail)]);
+}
 
 const info = json(brew(['info', '--json=v2', '--formula', ...names], quiet), 'info').formulae;
 const isVersion = (v) => typeof v === 'string' && v !== '';

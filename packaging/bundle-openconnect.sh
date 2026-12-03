@@ -6,6 +6,14 @@
 # needs no root; make helper-install runs it before sudo).
 #
 # usage: bash packaging/bundle-openconnect.sh --out <dir> --notices <file> [--prefix <dir>]
+#        bash packaging/bundle-openconnect.sh --formulae [--prefix <dir>]
+#
+# --formulae (task 034.04, the Guard 4 closure for scripts/release/brew-closure.mjs): the same source
+# detection and load-graph walk as below, then prints the formula <f> of each walked file
+# (<brew>/Cellar/<f>/<v>/…), sorted and unique, one per line, and exits 0; it writes no tree and no
+# notices and does not read OCUI_BREW_SNAPSHOT. No Homebrew openconnect → nothing on stdout, exit 0.
+# Every walk refusal below → exit 1 (a non-system dylib outside <brew>/Cellar/<f>/<v>/ has no formula
+# to name).
 #
 # Source (closed list, first that exists): <prefix>/opt/homebrew/bin/openconnect, else
 # <prefix>/usr/local/bin/openconnect (PATH is not read); <brew> is the directory above its bin/.
@@ -67,13 +75,17 @@ PACKAGING_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 . "$PACKAGING_DIR/lib.sh"
 
 usage() {
-	echo "usage: bash packaging/bundle-openconnect.sh --out <dir> --notices <file> [--prefix <dir>]" >&2
+	echo "usage: bash packaging/bundle-openconnect.sh --out <dir> --notices <file> [--prefix <dir>] | --formulae [--prefix <dir>]" >&2
 	exit 2
 }
 
-OUT="" NOTICES="" PREFIX=""
+OUT="" NOTICES="" PREFIX="" FORMULAE_ONLY=0
 while [ $# -gt 0 ]; do
 	case $1 in
+	--formulae)
+		FORMULAE_ONLY=1
+		shift
+		;;
 	--out | --notices | --prefix)
 		[ $# -ge 2 ] && [ -n "$2" ] || usage
 		case $1 in
@@ -86,13 +98,17 @@ while [ $# -gt 0 ]; do
 	*) usage ;;
 	esac
 done
-[ -n "$OUT" ] && [ -n "$NOTICES" ] || usage
+if [ "$FORMULAE_ONLY" -eq 1 ]; then
+	[ -z "$OUT" ] && [ -z "$NOTICES" ] || usage
+else
+	[ -n "$OUT" ] && [ -n "$NOTICES" ] || usage
+fi
 
 DONE=0
 WORK=""
 cleanup() {
 	[ -z "$WORK" ] || rm -rf -- "$WORK"
-	if [ "$DONE" -eq 0 ]; then
+	if [ "$DONE" -eq 0 ] && [ "$FORMULAE_ONLY" -eq 0 ]; then
 		rm -rf -- "$OUT"
 		rm -f -- "$NOTICES"
 	fi
@@ -107,7 +123,7 @@ die() {
 # The release build's formula snapshot (task 034.03): the name is checked character by character
 # against a listed set (no locale-dependent range), so the path stays directly in RUNNER_TEMP.
 SNAP=""
-if [ -n "${OCUI_BREW_SNAPSHOT+x}" ]; then
+if [ "$FORMULAE_ONLY" -eq 0 ] && [ -n "${OCUI_BREW_SNAPSHOT+x}" ]; then
 	snap_name=$OCUI_BREW_SNAPSHOT
 	snap_stem=${snap_name%.json}
 	case $snap_stem in
@@ -133,6 +149,11 @@ for b in "$PREFIX/opt/homebrew" "$PREFIX/usr/local"; do
 		break
 	fi
 done
+if [ -z "$BREW" ] && [ "$FORMULAE_ONLY" -eq 1 ]; then
+	DONE=1
+	echo "bundle-openconnect: no Homebrew openconnect at /opt/homebrew or /usr/local: no formulae" >&2
+	exit 0
+fi
 if [ -z "$BREW" ]; then
 	rm -rf -- "$OUT"
 	rm -f -- "$NOTICES"
@@ -154,8 +175,10 @@ if [ -L "$OC_REAL" ] || [ ! -f "$OC_REAL" ] || [ ! -x "$OC_REAL" ]; then
 fi
 EXE_DIR=${OC_REAL%/*}
 
-rm -rf -- "$OUT"
-rm -f -- "$NOTICES"
+if [ "$FORMULAE_ONLY" -eq 0 ]; then
+	rm -rf -- "$OUT"
+	rm -f -- "$NOTICES"
+fi
 WORK=$(/usr/bin/mktemp -d "${TMPDIR:-/tmp}/ocui-bundle-oc.XXXXXX")
 
 # The files to bundle: parallel arrays of realpaths and names; index 0 is the binary.
@@ -265,6 +288,15 @@ while [ "$i" -lt "${#REALS[@]}" ]; do
 	walk_one "$i"
 	i=$((i + 1))
 done
+
+if [ "$FORMULAE_ONLY" -eq 1 ]; then
+	for r in "${REALS[@]}"; do
+		rest=${r#"$CELLAR"}
+		echo "${rest%%/*}"
+	done | LC_ALL=C sort -u
+	DONE=1
+	exit 0
+fi
 
 mkdir -p "$OUT/bin" "$OUT/lib" "$OUT/etc"
 out_path() {

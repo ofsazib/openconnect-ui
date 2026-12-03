@@ -11,8 +11,10 @@
 //   matches ^[a-z0-9]+$ and ImageVersion ^[0-9][0-9.]*$ (the runner image); GITHUB_REF is set;
 //   RUNNER_TEMP is an absolute existing directory (else exit 2). Then `brew update` (the job's only
 //   one) and, with HOMEBREW_NO_AUTO_UPDATE=1, `brew --cellar` (must be `<brew --prefix>/Cellar`),
-//   `brew --prefix`, `brew deps --formula <formula>`, `brew info --json=v2 --formula <formula>
-//   <deps…>`: each formula's versions.stable, revision (an integer >= 0) and keg_only (a boolean)
+//   `brew --prefix`, the closure brew-current.mjs checks (brew-closure.mjs: `brew deps --formula
+//   <formula>` ∪ `brew deps --formula --installed <formula>` ∪ the bundle walk's formulae; on a fresh
+//   runner openconnect is not installed yet, so the last two are empty), `brew info --json=v2
+//   --formula <closure…>`: each formula's versions.stable, revision (an integer >= 0) and keg_only (a boolean)
 //   give its keg name pkg_version (stable, plus `_<revision>` when the revision is above 0).
 //   Writes the plan $RUNNER_TEMP/ocui-brew-plan.json {cellar, prefix, formulae:[{name, pkg_version,
 //   keg_only}]} (temp file, then rename) and prints, for $GITHUB_OUTPUT:
@@ -35,9 +37,10 @@
 //   bundle-openconnect fail the build when the keg in use is not at the snapshot's stable version.
 // usage: node scripts/release/brew-cache.mjs stage        (env CACHE_HIT, OCUI_BREW_SNAPSHOT)
 //   Hit → `brew-cache: hit, nothing staged`. Miss: the 034.03 snapshot
-//   $RUNNER_TEMP/$OCUI_BREW_SNAPSHOT (name ^[a-z0-9][a-z0-9-]*\.json$, else exit 2) must hold, for
-//   every formula also in the plan, the plan's pkg_version without `_<revision>` as versions.stable
-//   (else exit 1 naming it: the key would not describe the content); .ocui-brew-cache must not
+//   $RUNNER_TEMP/$OCUI_BREW_SNAPSHOT (name ^[a-z0-9][a-z0-9-]*\.json$, else exit 2) must name only
+//   plan formulae (else exit 1 `snapshot <f> is not in the cache plan`: the key would not name a
+//   formula Guard 4 checked) and hold, for each, the plan's pkg_version without `_<revision>` as
+//   versions.stable (else exit 1 naming it: the key would not describe the content); .ocui-brew-cache must not
 //   exist; then every plan keg present in the Cellar is copied (ditto) into it. Prints
 //   `brew-cache: staged <n> kegs`.
 // Exit: 0 done; 1 a brew command failed, a brew answer, the plan or the snapshot is malformed, the
@@ -48,10 +51,10 @@ import { lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, st
 import { arch } from 'node:os';
 import { basename, isAbsolute, join } from 'node:path';
 import { format, parseVersion } from '../lib/semver.mjs';
+import { FORMULA_NAME, closure } from './brew-closure.mjs';
 
 /** Bump to discard every cache this script keyed. */
 const SALT = 's1';
-const FORMULA_NAME = /^[a-z0-9][a-z0-9@+._-]*$/;
 const VERSION_PART = /^[0-9A-Za-z][0-9A-Za-z._+-]*$/;
 const STAGE = '.ocui-brew-cache';
 const PLAN_NAME = 'ocui-brew-plan.json';
@@ -165,11 +168,7 @@ function key(formula) {
   const prefix = brew(['--prefix'], quiet).trim();
   if (!cleanAbs(prefix) || !isDir(prefix)) die(1, 'brew --prefix is not an absolute existing directory');
   if (cellar !== join(prefix, 'Cellar') || basename(cellar) !== 'Cellar' || !isDir(cellar)) die(1, 'brew --cellar is not <brew --prefix>/Cellar');
-  const deps = brew(['deps', '--formula', formula], quiet)
-    .split('\n')
-    .filter((l) => l !== '');
-  for (const d of deps) if (!FORMULA_NAME.test(d)) die(1, `dependency name '${d}' is not a formula name`);
-  const names = [...new Set([formula, ...deps])];
+  const { names } = closure(formula, (argv) => brew(argv, quiet), (why) => die(1, why));
   let info;
   try {
     info = JSON.parse(brew(['info', '--json=v2', '--formula', ...names], quiet)).formulae;
@@ -290,6 +289,8 @@ function stage() {
     return;
   }
   const snap = snapshotFormulae(rt);
+  const planned = new Set(plan.formulae.map((f) => f.name));
+  for (const s of snap) if (!planned.has(s?.name)) die(1, `snapshot ${s?.name} is not in the cache plan`);
   for (const f of plan.formulae) {
     const s = snap.find((x) => x?.name === f.name);
     if (!s) continue;
