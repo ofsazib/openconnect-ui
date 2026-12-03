@@ -39,7 +39,7 @@ const STUB = `#!/bin/bash
 printf '%s | NAU=%s\\n' "$*" "\${HOMEBREW_NO_AUTO_UPDATE:-}" >> "$STUB/calls"
 [ -e "$STUB/$1-fail" ] && { echo "Error: $1 failed" >&2; exit 1; }
 case $1 in
-  update | unlink | link) exit 0 ;;
+  update | unlink | link | postinstall) exit 0 ;;
   --cellar) cat "$STUB/cellar" ;;
   --prefix) cat "$STUB/prefix" ;;
   deps) if [ "$3" = --installed ]; then cat "$STUB/deps-installed"; else cat "$STUB/deps"; fi ;;
@@ -341,6 +341,10 @@ test('R2: hit → missing kegs copied, a present keg left as is, opt links set, 
       'link --overwrite gnutls | NAU=1',
       'link --overwrite libtomcrypt | NAU=1',
       'link --overwrite p11-kit | NAU=1',
+      'postinstall gnutls | NAU=1',
+      'postinstall libtomcrypt | NAU=1',
+      'postinstall openssl@3 | NAU=1',
+      'postinstall p11-kit | NAU=1',
     ]);
     assert.equal(readFileSync(join(w.prefix, 'Cellar/gnutls/3.8.14/lib/f.dylib'), 'utf8'), 'cached-gnutls');
     assert.equal(readFileSync(join(w.prefix, 'Cellar/gnutls/3.8.13_2/lib/f.dylib'), 'utf8'), 'image');
@@ -562,4 +566,33 @@ test('S7: miss with a snapshot formula outside the cache plan → exit 1 naming 
     assert.equal(r.code, 1, r.out);
     assert.equal(r.err, 'brew-cache: snapshot ocui-test-formula is not in the cache plan\n');
     assert.ok(!existsSync(join(w.ws, STAGE)));
+  }));
+
+// Dry run 47053214661: a copied keg's .bottle/etc reaches <prefix>/etc only through brew postinstall.
+test('R7: hit → brew postinstall for each copied keg (sorted), none for a keg already in the Cellar', () =>
+  within((w) => {
+    planned(w, ['openconnect', 'gnutls', 'p11-kit']);
+    keg(join(w.prefix, 'Cellar'), 'gnutls', '3.8.14', 'image');
+    const r = w.run(['restore'], { CACHE_HIT: 'true' });
+    assert.equal(r.code, 0, r.err);
+    assert.deepEqual(r.calls.filter((c) => c.startsWith('postinstall')), ['postinstall openconnect | NAU=1', 'postinstall p11-kit | NAU=1']);
+    assert.equal(r.out, 'brew-cache: hit (2 kegs restored, 3 linked)\n');
+  }));
+
+test('R7: hit where brew postinstall fails → exit 1 naming it', () =>
+  within((w) => {
+    planned(w, ['openconnect']);
+    writeFileSync(join(w.stub, 'postinstall-fail'), '');
+    const r = w.run(['restore'], { CACHE_HIT: 'true' });
+    assert.equal(r.code, 1, r.out);
+    assert.ok(r.err.includes('brew-cache: brew postinstall failed'), r.err);
+    assert.equal(r.out, '');
+  }));
+
+test('R7: miss → no postinstall call', () =>
+  within((w) => {
+    planned(w);
+    const r = w.run(['restore'], { CACHE_HIT: 'false' });
+    assert.equal(r.code, 0, r.err);
+    assert.deepEqual(r.calls, []);
   }));

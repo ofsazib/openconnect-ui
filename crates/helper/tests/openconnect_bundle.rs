@@ -5217,7 +5217,7 @@ fn restore_from_cache(fx: &Fx, rt: &Path, af: &str, v: &str) {
     fs::write(
         bin.join("brew"),
         format!(
-            "#!/bin/sh\ncase $1 in\ninfo) echo '{info}' ;;\nlink) exit 0 ;;\n*) exit 3 ;;\nesac\n"
+            "#!/bin/sh\ncase $1 in\ninfo) echo '{info}' ;;\nlink | postinstall) exit 0 ;;\n*) exit 3 ;;\nesac\n"
         ),
     )
     .unwrap();

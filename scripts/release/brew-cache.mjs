@@ -33,7 +33,10 @@
 //   is left as it is. Then `brew info --json=v2 --formula <staged…>`; for each staged formula whose
 //   linked_keg is not its pkg_version: `brew unlink` (when one is linked), <prefix>/opt/<name> made
 //   a symlink to ../Cellar/<name>/<pkg_version> (temp link, then rename), and `brew link
-//   --overwrite` unless keg-only. A link left wrong is caught downstream: brew-current.mjs and make
+//   --overwrite` unless keg-only. Then `brew postinstall <name>` for each keg copied into the Cellar
+//   here (sorted): Homebrew keeps a poured bottle's etc/ and var/ files in the keg's .bottle/ and
+//   copies them to <prefix>/etc and <prefix>/var only at install time, so a copied keg (openconnect's
+//   etc/vpnc/vpnc-script) needs that step again (dry run 47053214661). A link left wrong is caught downstream: brew-current.mjs and make
 //   bundle-openconnect fail the build when the keg in use is not at the snapshot's stable version.
 // usage: node scripts/release/brew-cache.mjs stage        (env CACHE_HIT, OCUI_BREW_SNAPSHOT)
 //   Hit → `brew-cache: hit, nothing staged`. Miss: the 034.03 snapshot
@@ -226,14 +229,15 @@ function restore() {
     if (readdirSync(join(STAGE, name)).length !== 1) refuse(name);
     staged.push(f);
   }
-  let restored = 0;
+  const copied = [];
   for (const f of staged) {
     const kegDir = join(plan.cellar, f.name, f.pkg_version);
     if (lst(kegDir)) continue;
     mkdirSync(join(plan.cellar, f.name), { recursive: true });
     ditto(join(STAGE, f.name, f.pkg_version), kegDir);
-    restored++;
+    copied.push(f.name);
   }
+  const restored = copied.length;
   let linked = 0;
   if (staged.length > 0) {
     let info;
@@ -264,6 +268,7 @@ function restore() {
       linked++;
     }
   }
+  for (const name of [...copied].sort()) brew(['postinstall', name], quiet);
   process.stdout.write(`brew-cache: hit (${restored} kegs restored, ${linked} linked)\n`);
 }
 
