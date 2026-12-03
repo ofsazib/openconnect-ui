@@ -73,16 +73,21 @@ Both steps were done by the developer on 2026-12-01; nothing is left to do:
 ## Timings
 
 Per job, from GitHub's job and step times (GitHub-hosted runners; minutes). Before: the v0.1.2
-tag run 46863736116. Cache miss: the dry run 46921152982 (task 034.04, its Intel build failed in
-`make bundle-openconnect`, after the timed steps). No cache-hit run yet: a miss saves the cache
-only when its build passes.
+tag run 46863736116. Cache miss: the dry run 47056601040 (task 034.04; Intel builds gnutls, p11-kit
+and libunistring from source). Cache hit: the dry run 47081647263, one hour later (Intel restores
+the kegs; arm64 was a Homebrew miss that run, because a formula version changed between the two
+runs, so its row shows the warm Rust cache). Homebrew steps are the key, the cache restore, the keg
+restore and `brew-current.mjs`.
 
-| Job / step | Before 034.04 | Dry run, cache miss |
-| --- | --- | --- |
-| `build` arm64, whole job | 9.8 | 6.7 |
-| `build` arm64, `make release-adhoc` (one target, cold Rust cache) | — | 5.2 |
-| `build` x86_64, Homebrew steps (key, restore, `brew-current.mjs`) | 40.6 | 46.1 |
-| `build` x86_64, `make release-adhoc` until `bundle-openconnect` | — | 7.4 |
+| Job / step | Before 034.04 | Dry run, cache miss | Dry run, cache hit |
+| --- | --- | --- | --- |
+| `build` arm64, whole job | 9.8 | 2.2 (Homebrew hit, Rust warm) | 2.6 |
+| `build` arm64, `make release-adhoc` (one target) | — | 1.3 | 1.2 |
+| `build` x86_64, whole job | — | 73.0 | 8.8 |
+| `build` x86_64, Homebrew steps | 40.6 | 62.5 | 3.7 |
+| `build` x86_64, `make release-adhoc` (one target) | — | 8.6 | 3.7 |
+
+A Homebrew release of any formula of openconnect's closure changes the key: the next run is a miss.
 
 ## Minimum macOS
 
