@@ -4,7 +4,8 @@
 # keychain, so it refuses to run unless CI=true and GITHUB_ACTIONS=true (exit 2).
 #
 # usage: bash scripts/release/install-test.sh <cask file> <bundle id>
-# The cask file is the one the `cask` job rendered (real release URLs); it is put in a local tap
+# The cask file is the one the `cask` job rendered (real release URLs) or, in a dry run, its
+# scripts/release/local-cask.mjs copy (file:// URLs of the run's zips); it is put in a local tap
 # named ofsazib/tap (`brew tap-new --no-git`), so `brew install --cask ofsazib/tap/openconnect-ui`
 # runs before the real tap changes. Checks, in order (each prints `install-test: <check>: ok`; the
 # first failure prints `install-test: <check>: FAILED` and exits 1):

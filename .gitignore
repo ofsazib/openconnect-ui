@@ -29,3 +29,6 @@
 # Code map cache (scripts/codemap.mjs), per checkout, rebuilt on demand
 /.codemap.json
 /.codemap.json.*
+
+# Release build keg cache staging (task 034.04, scripts/release/brew-cache.mjs)
+/.ocui-brew-cache/

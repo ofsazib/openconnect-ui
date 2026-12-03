@@ -4,6 +4,9 @@
 //! `<p>/brewinfo.json`), then the installed copy (`helper --install-openconnect
 //! --test-install-root`) run with Homebrew gone. The fixture's formulae carry real names
 //! (openconnect, gnutls, nettle, gmp) so the committed licence map applies.
+//! `Opts.a_formula` (default gnutls) renames liba's formula (034.03: p11-kit). The snapshot tests
+//! (task 034.03) set `RUNNER_TEMP` and `OCUI_BREW_SNAPSHOT`; every other test runs with
+//! `OCUI_BREW_SNAPSHOT` removed (local mode, `brew info`).
 //!
 //! Load graph of the default fixture: `bin/openconnect` → `@rpath/libopenconnect.5.dylib` (rpath
 //! `@loader_path/../lib`, formula openconnect) → `<brew>/opt/gnutls/lib/liba.1.dylib` →
@@ -56,8 +59,10 @@ struct Opts {
     a_extra: &'static str,
     /// Marker string compiled into `liba`.
     a_marker: &'static str,
-    /// gnutls's Cellar version.
+    /// liba's Cellar version.
     a_version: &'static str,
+    /// liba's formula (`gnutls` or `p11-kit`: each has a row in the committed licence map).
+    a_formula: &'static str,
     /// Extra linker flags of the binary.
     bin_flags: Vec<String>,
 }
@@ -70,6 +75,7 @@ impl Default for Opts {
             a_extra: "",
             a_marker: "liba-v1.0",
             a_version: "3.8.14",
+            a_formula: "gnutls",
             bin_flags: Vec::new(),
         }
     }
@@ -188,8 +194,9 @@ impl Fx {
             ],
         );
         self.opt("nettle", "4.0");
-        // gnutls: liba.1.dylib, loads @rpath/libb with an absolute brew rpath.
-        let a_out = self.cellar("gnutls", o.a_version).join("lib/liba.1.dylib");
+        // gnutls (or o.a_formula): liba.1.dylib, loads @rpath/libb with an absolute brew rpath.
+        let af = o.a_formula;
+        let a_out = self.cellar(af, o.a_version).join("lib/liba.1.dylib");
         let a_src = self.src(
             "a.c",
             &format!(
@@ -200,11 +207,11 @@ impl Fx {
         let rpath = format!("-Wl,-rpath,{b}/opt/nettle/lib");
         Self::dylib(
             &a_out,
-            &format!("{b}/opt/gnutls/lib/liba.1.dylib"),
+            &format!("{b}/opt/{af}/lib/liba.1.dylib"),
             &a_src,
             &[b_out.to_str().unwrap(), &rpath],
         );
-        self.opt("gnutls", o.a_version);
+        self.opt(af, o.a_version);
         // openconnect: its library (@rpath, rpath @loader_path/../lib) and the binary.
         let oc_dir = self.cellar("openconnect", "9.21");
         let x_out = oc_dir.join("lib").join(o.ocx_name);
@@ -263,7 +270,7 @@ impl Fx {
         fs::set_permissions(brew.join("bin/brew"), fs::Permissions::from_mode(0o755)).unwrap();
         self.info(&[
             ("openconnect", "LGPL-2.1-only", "9.21"),
-            ("gnutls", "LGPL-2.1-or-later AND GPL-3.0-only", o.a_version),
+            (af, licence_of(af), o.a_version),
             ("nettle", "GPL-2.0-or-later OR LGPL-3.0-or-later", "4.0"),
             ("gmp", "LGPL-3.0-or-later OR GPL-2.0-or-later", "6.3.0"),
         ]);
@@ -271,20 +278,9 @@ impl Fx {
 
     /// Writes the stub `brew info --json=v2` answer: (name, licence, stable version).
     fn info(&self, formulae: &[(&str, &str, &str)]) {
-        let list: Vec<serde_json::Value> = formulae
-            .iter()
-            .map(|(n, l, v)| {
-                serde_json::json!({
-                    "name": n,
-                    "license": l,
-                    "versions": { "stable": v },
-                    "urls": { "stable": { "url": format!("https://example.invalid/{n}-{v}.tar.gz") } }
-                })
-            })
-            .collect();
         fs::write(
             self.p().join("brewinfo.json"),
-            serde_json::json!({ "formulae": list }).to_string(),
+            info_json(formulae, "").to_string(),
         )
         .unwrap();
     }
@@ -294,14 +290,58 @@ impl Fx {
     }
 
     fn run_with_prefix(&self, prefix: &Path) -> Output {
-        Command::new("bash")
-            .arg(repo().join("packaging/bundle-openconnect.sh"))
+        self.run_env(prefix, &[])
+    }
+
+    /// Runs the step with `OCUI_BREW_SNAPSHOT` removed, then each (name, value) set (`None`
+    /// removes it).
+    fn run_env(&self, prefix: &Path, env: &[(&str, Option<&str>)]) -> Output {
+        let mut c = Command::new("bash");
+        c.arg(repo().join("packaging/bundle-openconnect.sh"))
             .args(["--out", self.out().to_str().unwrap()])
             .args(["--notices", self.notices().to_str().unwrap()])
             .args(["--prefix", prefix.to_str().unwrap()])
-            .output()
-            .unwrap()
+            .env_remove("OCUI_BREW_SNAPSHOT");
+        for (k, v) in env {
+            match v {
+                Some(v) => c.env(k, v),
+                None => c.env_remove(k),
+            };
+        }
+        c.output().unwrap()
     }
+}
+
+/// The licence the committed map gives each fixture formula.
+fn licence_of(f: &str) -> &'static str {
+    match f {
+        "openconnect" => "LGPL-2.1-only",
+        "gnutls" => "LGPL-2.1-or-later AND GPL-3.0-only",
+        "nettle" => "GPL-2.0-or-later OR LGPL-3.0-or-later",
+        "gmp" => "LGPL-3.0-or-later OR GPL-2.0-or-later",
+        "p11-kit" => "BSD-3-Clause",
+        // Task 034.04: a formula without a row in packaging/bundled-licences.txt.
+        "ocui-test-formula" => "MIT",
+        other => panic!("no fixture licence for {other}"),
+    }
+}
+
+/// A `brew info --json=v2` document: (name, licence, stable version) each, installed at stable,
+/// source URL `https://example.invalid/<url_dir><name>-<stable>.tar.gz`.
+fn info_json(formulae: &[(&str, &str, &str)], url_dir: &str) -> serde_json::Value {
+    let list: Vec<serde_json::Value> = formulae
+        .iter()
+        .map(|(n, l, v)| {
+            serde_json::json!({
+                "name": n,
+                "license": l,
+                "versions": { "stable": v },
+                "installed": [{ "version": v }],
+                "urls": { "stable": { "url": format!("https://example.invalid/{url_dir}{n}-{v}.tar.gz") } }
+            })
+        })
+        .collect();
+    serde_json::json!({ "formulae": list })
 }
 
 /// (cmd, value) per load command of every slice (`otool -arch all -l`, parsed per block).
@@ -824,6 +864,17 @@ fn third_party_complete_and_licences_closed() {
         "{}",
         text(&out.stderr)
     );
+    // Malformed brew info JSON (local mode, task 034.03 AC2): no formula is found, the step fails.
+    let fx = Fx::new(&Opts::default());
+    fs::write(fx.p().join("brewinfo.json"), "nope").unwrap();
+    let out = fx.run();
+    exit(&out, 1, "malformed brew info");
+    assert!(
+        text(&out.stderr).contains("brew info has no formula openconnect"),
+        "{}",
+        text(&out.stderr)
+    );
+    assert!(!fx.notices().exists() && !fx.out().exists());
     // A formula the map does not list: move gmp's Cellar to an unlisted name.
     let fx = Fx::new(&Opts::default());
     let cellar = fx.brew().join("Cellar");
@@ -4735,5 +4786,636 @@ fn macho_sections_offset_zero_reads_whole_file() {
         let out = stub_macho_sections(&stub_listing(&[("__DATA", "__bss", 0, flags)]), 0);
         exit(&out, 0, flags);
         assert_eq!(text(&out.stdout), "", "{flags}");
+    }
+}
+
+// ---- Task 034.03: the release build's formula snapshot (OCUI_BREW_SNAPSHOT in RUNNER_TEMP). ----
+
+/// The snapshot's file name release.yml sets.
+const SNAP: &str = "brew-snapshot.json";
+
+/// The fixture with liba as formula p11-kit 0.26.5 (the v0.1.2 Intel failure's formula).
+fn p11_fx() -> Fx {
+    Fx::new(&Opts {
+        a_formula: "p11-kit",
+        a_version: "0.26.5",
+        ..Opts::default()
+    })
+}
+
+/// The fixture's four formulae, p11-kit at stable `p11`.
+fn p11_info(p11: &'static str) -> [(&'static str, &'static str, &'static str); 4] {
+    [
+        ("openconnect", licence_of("openconnect"), "9.21"),
+        ("p11-kit", licence_of("p11-kit"), p11),
+        ("nettle", licence_of("nettle"), "4.0"),
+        ("gmp", licence_of("gmp"), "6.3.0"),
+    ]
+}
+
+/// `<tmp>/runner-temp`, created: the job's temp dir.
+fn runner_temp(fx: &Fx) -> PathBuf {
+    let rt = fx.tmp.path().join("runner-temp");
+    fs::create_dir_all(&rt).unwrap();
+    rt
+}
+
+/// A stub `brew` in `<dir>/bin` for both steps: `info` answers `first` on its first call and
+/// `later` on every later one (counted in `<dir>/info-n`); `deps` names the fixture's closure;
+/// `outdated` names none; `update` / `install` succeed.
+fn counter_brew(dir: &Path, first: &serde_json::Value, later: &serde_json::Value) -> PathBuf {
+    let bin = dir.join("bin");
+    fs::create_dir_all(&bin).unwrap();
+    fs::write(dir.join("info-1.json"), first.to_string()).unwrap();
+    fs::write(dir.join("info-2.json"), later.to_string()).unwrap();
+    let d = dir.display();
+    let stub = format!(
+        "#!/bin/sh\nd='{d}'\ncase $1 in\nupdate | install) exit 0 ;;\ndeps) printf 'p11-kit\\nnettle\\ngmp\\n' ;;\noutdated) echo '{{\"formulae\":[],\"casks\":[]}}' ;;\ninfo)\n\tn=$(cat \"$d/info-n\" 2>/dev/null || echo 0)\n\tn=$((n + 1))\n\techo \"$n\" >\"$d/info-n\"\n\tif [ \"$n\" -eq 1 ]; then cat \"$d/info-1.json\"; else cat \"$d/info-2.json\"; fi ;;\n*) exit 3 ;;\nesac\n"
+    );
+    fs::write(bin.join("brew"), stub).unwrap();
+    fs::set_permissions(bin.join("brew"), fs::Permissions::from_mode(0o755)).unwrap();
+    bin
+}
+
+/// `node scripts/release/brew-current.mjs openconnect` with `<bin>` first on PATH and the
+/// snapshot variables set. A missing `node` (a host tool) fails the test. Task 034.04: it runs
+/// from a copy of `scripts/release` in `<tmp>/bc` whose `packaging/bundle-openconnect.sh` runs the
+/// real one with `--prefix <fx.p()>`, so its closure's bundle walk is the real walk of the fixture.
+fn brew_current(fx: &Fx, bin: &Path, rt: &Path) -> Output {
+    let bc = fx.tmp.path().join("bc");
+    fs::create_dir_all(bc.join("scripts/release")).unwrap();
+    fs::create_dir_all(bc.join("packaging")).unwrap();
+    for f in ["brew-current.mjs", "brew-closure.mjs"] {
+        fs::copy(
+            repo().join("scripts/release").join(f),
+            bc.join("scripts/release").join(f),
+        )
+        .unwrap();
+    }
+    fs::write(
+        bc.join("packaging/bundle-openconnect.sh"),
+        format!(
+            "exec /bin/bash '{}' \"$@\" --prefix '{}'\n",
+            repo().join("packaging/bundle-openconnect.sh").display(),
+            fx.p().display()
+        ),
+    )
+    .unwrap();
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+    Command::new("node")
+        .arg(bc.join("scripts/release/brew-current.mjs"))
+        .arg("openconnect")
+        .env("PATH", path)
+        .env("RUNNER_TEMP", rt)
+        .env("OCUI_BREW_SNAPSHOT", SNAP)
+        .output()
+        .expect("node (a host tool) runs brew-current.mjs")
+}
+
+/// Runs the bundle step in snapshot mode with `RUNNER_TEMP` = `rt`.
+fn run_snap(fx: &Fx, rt: &Path) -> Output {
+    fx.run_env(
+        &fx.p(),
+        &[
+            ("RUNNER_TEMP", Some(rt.to_str().unwrap())),
+            ("OCUI_BREW_SNAPSHOT", Some(SNAP)),
+        ],
+    )
+}
+
+/// Repro (task 034.03 AC1, §13 line 1, §8 line 1): Homebrew publishes p11-kit 0.26.6 between
+/// brew-current and the bundle step; the bundle step judges by brew-current's snapshot (0.26.5)
+/// and never runs `brew`. Control: local mode (no snapshot) reads `brew info` again and fails.
+#[test]
+fn release_snapshot_survives_brew_refresh() {
+    let fx = p11_fx();
+    let rt = runner_temp(&fx);
+    let stub = fx.tmp.path().join("stub");
+    let bin = counter_brew(
+        &stub,
+        &info_json(&p11_info("0.26.5"), ""),
+        &info_json(&p11_info("0.26.6"), ""),
+    );
+    fs::copy(bin.join("brew"), fx.brew().join("bin/brew")).unwrap();
+    let bc = brew_current(&fx, &bin, &rt);
+    exit(&bc, 0, "brew-current");
+    let out = run_snap(&fx, &rt);
+    exit(&out, 0, "bundle with the snapshot");
+    let notes = fs::read_to_string(fx.notices()).unwrap();
+    assert!(
+        notes.contains("| lib/liba.1.dylib | p11-kit | 0.26.5 | BSD-3-Clause | https://example.invalid/p11-kit-0.26.5.tar.gz |"),
+        "{notes}"
+    );
+    assert_eq!(
+        fs::read_to_string(stub.join("info-n")).unwrap().trim(),
+        "1",
+        "the bundle step ran brew info"
+    );
+    // Control: local mode asks brew info again, now answering 0.26.6.
+    let out = fx.run();
+    exit(&out, 1, "local mode");
+    assert!(
+        text(&out.stderr).contains(
+            "bundle-openconnect: formula p11-kit: installed 0.26.5 is not the stable 0.26.6"
+        ),
+        "{}",
+        text(&out.stderr)
+    );
+}
+
+/// Task 034.03 AC2, §13 line 2, §8b: snapshot stable 0.26.6, installed 0.26.5 → refused.
+#[test]
+fn snapshot_stable_differs_refused() {
+    let fx = p11_fx();
+    let rt = runner_temp(&fx);
+    fs::write(
+        rt.join(SNAP),
+        info_json(&p11_info("0.26.6"), "").to_string(),
+    )
+    .unwrap();
+    let out = run_snap(&fx, &rt);
+    exit(&out, 1, "differs");
+    assert!(
+        text(&out.stderr).contains("formula p11-kit: installed 0.26.5 is not the stable 0.26.6"),
+        "{}",
+        text(&out.stderr)
+    );
+    assert!(!fx.notices().exists() && !fx.out().exists());
+}
+
+/// Task 034.03 AC3, §13 line 5: every Homebrew row of the notices carries the snapshot's version,
+/// licence and source URL, none the URL `brew info` would give.
+#[test]
+fn snapshot_feeds_notices() {
+    let fx = p11_fx();
+    let rt = runner_temp(&fx);
+    fs::write(
+        rt.join(SNAP),
+        info_json(&p11_info("0.26.5"), "snap/").to_string(),
+    )
+    .unwrap();
+    let out = run_snap(&fx, &rt);
+    exit(&out, 0, "notices");
+    let notes = fs::read_to_string(fx.notices()).unwrap();
+    for row in [
+        "| bin/openconnect | openconnect | 9.21 | LGPL-2.1-only | https://example.invalid/snap/openconnect-9.21.tar.gz |",
+        "| lib/libopenconnect.5.dylib | openconnect | 9.21 | LGPL-2.1-only | https://example.invalid/snap/openconnect-9.21.tar.gz |",
+        "| lib/liba.1.dylib | p11-kit | 0.26.5 | BSD-3-Clause | https://example.invalid/snap/p11-kit-0.26.5.tar.gz |",
+        "| lib/libb.1.dylib | nettle | 4.0 | GPL-2.0-or-later OR LGPL-3.0-or-later | https://example.invalid/snap/nettle-4.0.tar.gz |",
+        "| lib/libc.1.dylib | gmp | 6.3.0 | LGPL-3.0-or-later OR GPL-2.0-or-later | https://example.invalid/snap/gmp-6.3.0.tar.gz |",
+    ] {
+        assert!(notes.contains(row), "{row}: {notes}");
+    }
+    for f in [
+        "openconnect-9.21",
+        "p11-kit-0.26.5",
+        "nettle-4.0",
+        "gmp-6.3.0",
+    ] {
+        assert!(
+            !notes.contains(&format!("https://example.invalid/{f}.tar.gz")),
+            "{f}: {notes}"
+        );
+    }
+}
+
+/// How a refusal row sets up `RUNNER_TEMP` and the snapshot.
+enum Shape {
+    /// The snapshot file holds these bytes.
+    Bytes(String),
+    /// No snapshot file (brew-current failed or was skipped).
+    Missing,
+    /// A symlink at the snapshot path to a valid snapshot outside `RUNNER_TEMP`.
+    Symlink,
+    /// A directory at the snapshot path.
+    Dir,
+    /// `OCUI_BREW_SNAPSHOT` set to this value; a valid snapshot sits at `RUNNER_TEMP/brew-snapshot.json`
+    /// and at its parent.
+    Name(&'static str),
+    /// `RUNNER_TEMP` set to this value (`None`: unset; `Some("<absent>")`: an absent absolute dir).
+    RunnerTemp(Option<&'static str>),
+}
+
+/// The p11-kit snapshot (stable 0.26.5) with one change to p11-kit's entry.
+fn snap_without(pointer: &str) -> String {
+    let mut v = info_json(&p11_info("0.26.5"), "");
+    let (parent, key) = pointer.rsplit_once('/').unwrap();
+    v.pointer_mut(&format!("/formulae/1{parent}"))
+        .unwrap()
+        .as_object_mut()
+        .unwrap()
+        .remove(key)
+        .unwrap();
+    v.to_string()
+}
+
+/// Task 034.03 AC2, §13 lines 3-4, §8b, Guards 4 / G4a / G4b: every refused snapshot shape exits
+/// 1 naming it, removes stale outputs and never runs `brew`.
+#[test]
+fn snapshot_shapes_refused() {
+    let fx = p11_fx();
+    let rt = runner_temp(&fx);
+    let called = fx.p().join("brew-called");
+    fs::write(
+        fx.brew().join("bin/brew"),
+        format!("#!/bin/sh\n: >'{}'\nexit 1\n", called.display()),
+    )
+    .unwrap();
+    let valid = info_json(&p11_info("0.26.5"), "").to_string();
+    let snap = rt.join(SNAP);
+    let path = snap.display().to_string();
+    let missing = format!("brew snapshot {path} is missing, a symlink or not a regular file");
+    let malformed = format!("brew snapshot {path} is malformed or empty");
+    let name_msg =
+        |v: &str| format!("OCUI_BREW_SNAPSHOT '{v}' is not a file name in the job's temp dir");
+    let mut agpl = info_json(&p11_info("0.26.5"), "");
+    agpl["formulae"][1]["license"] = serde_json::json!("AGPL-3.0-only");
+    let rows: Vec<(&str, Shape, String)> = vec![
+        (
+            "gmp missing",
+            Shape::Bytes(info_json(&p11_info("0.26.5")[..3], "").to_string()),
+            "the brew snapshot has no formula gmp".into(),
+        ),
+        ("not JSON", Shape::Bytes("nope".into()), malformed.clone()),
+        ("empty file", Shape::Bytes(String::new()), malformed.clone()),
+        (
+            "formulae an object",
+            Shape::Bytes(r#"{"formulae":{}}"#.into()),
+            malformed.clone(),
+        ),
+        (
+            "formulae empty",
+            Shape::Bytes(r#"{"formulae":[]}"#.into()),
+            malformed.clone(),
+        ),
+        (
+            "top-level list",
+            Shape::Bytes("[]".into()),
+            malformed.clone(),
+        ),
+        (
+            "no licence",
+            Shape::Bytes(snap_without("/license")),
+            "formula p11-kit has no licence in the brew snapshot".into(),
+        ),
+        (
+            "no stable",
+            Shape::Bytes(snap_without("/versions/stable")),
+            "formula p11-kit has no stable version in the brew snapshot".into(),
+        ),
+        (
+            "no URL",
+            Shape::Bytes(snap_without("/urls/stable/url")),
+            "formula p11-kit has no source URL in the brew snapshot".into(),
+        ),
+        (
+            "licence AGPL",
+            Shape::Bytes(agpl.to_string()),
+            "formula p11-kit: licence 'AGPL-3.0-only' differs from packaging/bundled-licences.txt"
+                .into(),
+        ),
+        ("no file", Shape::Missing, missing.clone()),
+        ("symlink", Shape::Symlink, missing.clone()),
+        ("directory", Shape::Dir, missing.clone()),
+        (
+            "parent dir",
+            Shape::Name("../brew-snapshot.json"),
+            name_msg("../brew-snapshot.json"),
+        ),
+        (
+            "absolute",
+            Shape::Name("/tmp/ocui-q9.json"),
+            name_msg("/tmp/ocui-q9.json"),
+        ),
+        ("subdir", Shape::Name("a/b.json"), name_msg("a/b.json")),
+        (
+            "not .json",
+            Shape::Name("ocui-q9.txt"),
+            name_msg("ocui-q9.txt"),
+        ),
+        (
+            "upper case",
+            Shape::Name("Ocui.json"),
+            name_msg("Ocui.json"),
+        ),
+        ("bare .json", Shape::Name(".json"), name_msg(".json")),
+        ("empty", Shape::Name(""), name_msg("")),
+        (
+            "leading dash",
+            Shape::Name("-q9.json"),
+            name_msg("-q9.json"),
+        ),
+        (
+            "non-ASCII",
+            Shape::Name("brew-snäpshot.json"),
+            name_msg("brew-snäpshot.json"),
+        ),
+        (
+            "trailing newline",
+            Shape::Name("brew-snapshot.json\n"),
+            name_msg("brew-snapshot.json\n"),
+        ),
+        (
+            "RUNNER_TEMP unset",
+            Shape::RunnerTemp(None),
+            "RUNNER_TEMP '' is not an absolute directory".into(),
+        ),
+        (
+            "RUNNER_TEMP relative",
+            Shape::RunnerTemp(Some("ocui-rel")),
+            "RUNNER_TEMP 'ocui-rel' is not an absolute directory".into(),
+        ),
+        (
+            "RUNNER_TEMP absent",
+            Shape::RunnerTemp(Some("<absent>")),
+            "is not an absolute directory".into(),
+        ),
+    ];
+    let outside = fx.tmp.path().join("outside.json");
+    fs::write(&outside, &valid).unwrap();
+    let absent = fx.tmp.path().join("absent").display().to_string();
+    for (name, shape, want) in rows {
+        let _ = fs::remove_file(&snap);
+        let _ = fs::remove_dir_all(&snap);
+        let _ = fs::remove_file(&called);
+        fs::create_dir_all(fx.out().join("lib")).unwrap();
+        fs::write(fx.notices(), "stale").unwrap();
+        let rts = rt.to_str().unwrap();
+        let mut var = Some(SNAP);
+        let mut temp = Some(rts);
+        match &shape {
+            Shape::Bytes(b) => fs::write(&snap, b).unwrap(),
+            Shape::Missing => {}
+            Shape::Symlink => symlink(&outside, &snap).unwrap(),
+            Shape::Dir => fs::create_dir(&snap).unwrap(),
+            Shape::Name(v) => {
+                fs::write(&snap, &valid).unwrap();
+                fs::write(fx.tmp.path().join(SNAP), &valid).unwrap();
+                var = Some(v);
+            }
+            Shape::RunnerTemp(v) => {
+                fs::write(&snap, &valid).unwrap();
+                temp = match v {
+                    Some("<absent>") => Some(absent.as_str()),
+                    other => *other,
+                };
+            }
+        }
+        let out = fx.run_env(
+            &fx.p(),
+            &[("RUNNER_TEMP", temp), ("OCUI_BREW_SNAPSHOT", var)],
+        );
+        exit(&out, 1, name);
+        assert!(
+            text(&out.stderr).contains(&want),
+            "{name}: {}",
+            text(&out.stderr)
+        );
+        assert!(
+            !fx.notices().exists() && !fx.out().exists(),
+            "{name}: stale outputs left"
+        );
+        assert!(!called.exists(), "{name}: brew ran");
+    }
+}
+
+// ---- Task 034.04 (§8b Guard B, §13 line 3): a keg restored from the release build's cache runs
+// every guard an uncached build runs. ----
+
+/// What a restore row changes from the default fixture.
+struct Restored {
+    name: &'static str,
+    opts: Opts,
+    /// gnutls' stable version in the snapshot.
+    stable: &'static str,
+    exit: i32,
+    /// A stderr fragment (failing rows).
+    err: &'static str,
+}
+
+/// Moves liba's keg (formula `af` at `v`) into `<tmp>/ws/.ocui-brew-cache/<af>/<v>` (with an
+/// `INSTALL_RECEIPT.json`, as Homebrew writes), removes its opt link, then runs
+/// `node scripts/release/brew-cache.mjs restore` (a cache hit) with a stub `brew` that reports it
+/// unlinked: the keg is copied back by the restore step and linked again.
+fn restore_from_cache(fx: &Fx, rt: &Path, af: &str, v: &str) {
+    let ws = fx.tmp.path().join("ws");
+    let staged = ws.join(".ocui-brew-cache").join(af).join(v);
+    fs::create_dir_all(staged.parent().unwrap()).unwrap();
+    fs::rename(fx.cellar(af, v), &staged).unwrap();
+    fs::remove_dir(fx.brew().join("Cellar").join(af)).unwrap();
+    fs::write(staged.join("INSTALL_RECEIPT.json"), "{}\n").unwrap();
+    fs::remove_file(fx.brew().join("opt").join(af)).unwrap();
+    let plan = serde_json::json!({
+        "cellar": fx.brew().join("Cellar"),
+        "prefix": fx.brew(),
+        "formulae": [{ "name": af, "pkg_version": v, "keg_only": false }],
+    });
+    fs::write(rt.join("ocui-brew-plan.json"), plan.to_string()).unwrap();
+    let bin = fx.tmp.path().join("cache-stub");
+    fs::create_dir_all(&bin).unwrap();
+    let info = format!("{{\"formulae\":[{{\"name\":\"{af}\",\"linked_keg\":null}}]}}");
+    fs::write(
+        bin.join("brew"),
+        format!(
+            "#!/bin/sh\ncase $1 in\ninfo) echo '{info}' ;;\nlink | postinstall) exit 0 ;;\n*) exit 3 ;;\nesac\n"
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(bin.join("brew"), fs::Permissions::from_mode(0o755)).unwrap();
+    let out = Command::new("node")
+        .arg(repo().join("scripts/release/brew-cache.mjs"))
+        .arg("restore")
+        .current_dir(&ws)
+        .env(
+            "PATH",
+            format!("{}:{}", bin.display(), std::env::var("PATH").unwrap()),
+        )
+        .env("CI", "true")
+        .env("GITHUB_ACTIONS", "true")
+        .env("RUNNER_TEMP", rt)
+        .env("CACHE_HIT", "true")
+        .output()
+        .expect("node (a host tool) runs brew-cache.mjs");
+    exit(&out, 0, "brew-cache restore");
+    assert_eq!(
+        text(&out.stdout),
+        "brew-cache: hit (1 kegs restored, 1 linked)\n"
+    );
+    assert!(fx.cellar(af, v).join("lib/liba.1.dylib").is_file());
+    assert_eq!(
+        fs::read_link(fx.brew().join("opt").join(af)).unwrap(),
+        PathBuf::from(format!("../Cellar/{af}/{v}"))
+    );
+}
+
+#[test]
+fn restored_keg_runs_every_guard() {
+    let rows = [
+        Restored {
+            name: "ok",
+            opts: Opts::default(),
+            stable: "3.8.14",
+            exit: 0,
+            err: "",
+        },
+        Restored {
+            name: "Guard 4: restored keg 3.8.14, snapshot stable 3.8.15",
+            opts: Opts::default(),
+            stable: "3.8.15",
+            exit: 1,
+            err: "bundle-openconnect: formula gnutls: installed 3.8.14 is not the stable 3.8.15",
+        },
+        Restored {
+            name: "path scan: a restored dylib naming /usr/local/etc/x",
+            opts: Opts {
+                a_extra: "const char *p = \"/usr/local/etc/x\";\n",
+                ..Opts::default()
+            },
+            stable: "3.8.14",
+            exit: 1,
+            err: "lib/liba.1.dylib: compiled-in path /usr/local/etc/x is not in bundled-paths.txt",
+        },
+        Restored {
+            name: "notices: a restored keg of a formula without a licence row",
+            opts: Opts {
+                a_formula: "ocui-test-formula",
+                ..Opts::default()
+            },
+            stable: "3.8.14",
+            exit: 1,
+            err: "formula ocui-test-formula (MIT) has no row in packaging/bundled-licences.txt",
+        },
+    ];
+    for row in rows {
+        let af = row.opts.a_formula;
+        let snapshot = info_json(
+            &[
+                ("openconnect", licence_of("openconnect"), "9.21"),
+                (af, licence_of(af), row.stable),
+                ("nettle", licence_of("nettle"), "4.0"),
+                ("gmp", licence_of("gmp"), "6.3.0"),
+            ],
+            "",
+        );
+        let mut seen = Vec::new();
+        for restored in [false, true] {
+            let fx = Fx::new(&row.opts);
+            let rt = runner_temp(&fx);
+            fs::write(rt.join(SNAP), snapshot.to_string()).unwrap();
+            if restored {
+                restore_from_cache(&fx, &rt, af, row.opts.a_version);
+            }
+            let out = run_snap(&fx, &rt);
+            let label = format!(
+                "{} ({})",
+                row.name,
+                if restored { "restored" } else { "fresh" }
+            );
+            exit(&out, row.exit, &label);
+            let err = text(&out.stderr).replace(fx.tmp.path().to_str().unwrap(), "<tmp>");
+            assert!(err.contains(row.err), "{label}: {err}");
+            if row.exit != 0 {
+                assert!(!fx.out().exists() && !fx.notices().exists(), "{label}");
+            }
+            seen.push((out.status.code(), err));
+        }
+        assert_eq!(seen[0], seen[1], "{}: fresh and restored differ", row.name);
+    }
+}
+
+/// Runs `bundle-openconnect.sh --formulae` (task 034.04, Guard 4 closure ruling) with `args`
+/// after it and `OCUI_BREW_SNAPSHOT` set to each `snapshot` value (`None` removes it).
+fn run_formulae(args: &[&str], snapshot: Option<&str>) -> Output {
+    let mut c = Command::new("bash");
+    c.arg(repo().join("packaging/bundle-openconnect.sh"))
+        .arg("--formulae")
+        .args(args);
+    match snapshot {
+        Some(v) => c.env("OCUI_BREW_SNAPSHOT", v),
+        None => c.env_remove("OCUI_BREW_SNAPSHOT"),
+    };
+    c.output().unwrap()
+}
+
+/// Guard 4 closure ruling: `--formulae` prints the formula of every file the bundle walk reaches
+/// (p11-kit when a loaded dylib is p11-kit's), writes nothing, and fails closed (exit 1, nothing on
+/// stdout) on every walk refusal, i.e. a loaded dylib whose formula cannot be determined.
+#[test]
+fn bundle_openconnect_formulae_mode() {
+    for (af, want) in [
+        ("gnutls", "gmp\ngnutls\nnettle\nopenconnect\n"),
+        ("p11-kit", "gmp\nnettle\nopenconnect\np11-kit\n"),
+    ] {
+        let fx = Fx::new(&Opts {
+            a_formula: af,
+            ..Opts::default()
+        });
+        let p = fx.p();
+        let ps = p.to_str().unwrap();
+        // A snapshot name off its grammar is not read in this mode (it would refuse the bundle).
+        for snap in [None, Some("../ocui-q9 bad")] {
+            let out = run_formulae(&["--prefix", ps], snap);
+            exit(&out, 0, af);
+            assert_eq!(text(&out.stdout), want, "{af} {snap:?}");
+            assert!(
+                !fx.out().exists() && !fx.notices().exists(),
+                "{af}: wrote output"
+            );
+        }
+    }
+
+    // Each walk refusal: exit 1, nothing on stdout, the refusal named on stderr.
+    type Plant = fn(&Fx) -> String;
+    let rows: Vec<(&str, Plant)> = vec![
+        ("dylib under /tmp (no formula)", |fx| {
+            let evil = fx.tmp.path().join("evil/libevil.dylib");
+            fs::create_dir_all(evil.parent().unwrap()).unwrap();
+            fs::copy(fx.cellar("gmp", "6.3.0").join("lib/libc.1.dylib"), &evil).unwrap();
+            let ocx = fx
+                .cellar("openconnect", "9.21")
+                .join("lib/libopenconnect.5.dylib");
+            change(fx, &ocx, evil.to_str().unwrap())
+        }),
+        ("a brew path outside the Cellar", |fx| {
+            let other = fx.brew().join("lib/libloose.dylib");
+            fs::create_dir_all(other.parent().unwrap()).unwrap();
+            fs::copy(fx.cellar("gmp", "6.3.0").join("lib/libc.1.dylib"), &other).unwrap();
+            let ocx = fx
+                .cellar("openconnect", "9.21")
+                .join("lib/libopenconnect.5.dylib");
+            change(fx, &ocx, other.to_str().unwrap());
+            format!("{} does not resolve into", other.display())
+        }),
+        ("missing rpath target", |fx| {
+            fs::remove_file(fx.cellar("nettle", "4.0").join("lib/libb.1.dylib")).unwrap();
+            "missing rpath target for @rpath/libb.1.dylib".to_owned()
+        }),
+    ];
+    for (name, plant) in rows {
+        let fx = Fx::new(&Opts::default());
+        let want = plant(&fx);
+        let out = run_formulae(&["--prefix", fx.p().to_str().unwrap()], None);
+        exit(&out, 1, name);
+        assert_eq!(text(&out.stdout), "", "{name}");
+        assert!(
+            text(&out.stderr).contains(&want),
+            "{name}: {}",
+            text(&out.stderr)
+        );
+    }
+
+    // No Homebrew openconnect under the prefix: nothing to walk, exit 0, empty stdout.
+    let empty = tempfile::tempdir().unwrap();
+    let out = run_formulae(&["--prefix", empty.path().to_str().unwrap()], None);
+    exit(&out, 0, "no openconnect");
+    assert_eq!(text(&out.stdout), "");
+
+    // The mode is exclusive with the bundle's outputs.
+    for extra in [
+        &["--out", "x"][..],
+        &["--notices", "x"][..],
+        &["ocui-test-arg"][..],
+    ] {
+        exit(&run_formulae(extra, None), 2, &format!("{extra:?}"));
     }
 }

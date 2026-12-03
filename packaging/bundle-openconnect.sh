@@ -6,6 +6,14 @@
 # needs no root; make helper-install runs it before sudo).
 #
 # usage: bash packaging/bundle-openconnect.sh --out <dir> --notices <file> [--prefix <dir>]
+#        bash packaging/bundle-openconnect.sh --formulae [--prefix <dir>]
+#
+# --formulae (task 034.04, the Guard 4 closure for scripts/release/brew-closure.mjs): the same source
+# detection and load-graph walk as below, then prints the formula <f> of each walked file
+# (<brew>/Cellar/<f>/<v>/…), sorted and unique, one per line, and exits 0; it writes no tree and no
+# notices and does not read OCUI_BREW_SNAPSHOT. No Homebrew openconnect → nothing on stdout, exit 0.
+# Every walk refusal below → exit 1 (a non-system dylib outside <brew>/Cellar/<f>/<v>/ has no formula
+# to name).
 #
 # Source (closed list, first that exists): <prefix>/opt/homebrew/bin/openconnect, else
 # <prefix>/usr/local/bin/openconnect (PATH is not read); <brew> is the directory above its bin/.
@@ -47,12 +55,18 @@
 #
 # Notices <notices>: packaging/third-party-header.md, then one table row per bundled file:
 # `| <file> | <component> | <version> | <licence> | <source> |`. A Homebrew file's component is
-# its formula <f> and its version the Cellar directory <v>; `<brew>/bin/brew info --json=v2` gives
+# its formula <f> and its version the Cellar directory <v>; `<brew>/bin/brew info --json=v2` (or, with OCUI_BREW_SNAPSHOT set, the snapshot below) gives
 # the formula's licence, stable version and source URL. The licence must equal the formula's row
 # in packaging/bundled-licences.txt (a missing row or another expression fails, naming both) and
 # <v> without a `_<revision>` suffix must equal the stable version. etc/vpnc-script and
 # etc/vpnc-wrapper and etc/gnutls-config take their rows (vpnc-script, openconnect-ui,
 # openconnect-ui) from that file.
+#
+# Snapshot (release builds, task 034.03): with OCUI_BREW_SNAPSHOT set, checked first, before the
+# Homebrew detection: the name must match ^[a-z0-9][a-z0-9-]*\.json$, RUNNER_TEMP must be an
+# absolute directory, and $RUNNER_TEMP/$OCUI_BREW_SNAPSHOT a regular, non-symlink, non-empty file
+# from which plutil reads formulae.0.name (else exit 1); it is then the only source of licence,
+# stable version and source URL, and `brew` is not run. Unset: `brew info` as above.
 #
 # Exit: 0 written or skipped; 1 refused or failed (<out> and <notices> removed); 2 usage.
 set -euo pipefail
@@ -61,13 +75,17 @@ PACKAGING_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 . "$PACKAGING_DIR/lib.sh"
 
 usage() {
-	echo "usage: bash packaging/bundle-openconnect.sh --out <dir> --notices <file> [--prefix <dir>]" >&2
+	echo "usage: bash packaging/bundle-openconnect.sh --out <dir> --notices <file> [--prefix <dir>] | --formulae [--prefix <dir>]" >&2
 	exit 2
 }
 
-OUT="" NOTICES="" PREFIX=""
+OUT="" NOTICES="" PREFIX="" FORMULAE_ONLY=0
 while [ $# -gt 0 ]; do
 	case $1 in
+	--formulae)
+		FORMULAE_ONLY=1
+		shift
+		;;
 	--out | --notices | --prefix)
 		[ $# -ge 2 ] && [ -n "$2" ] || usage
 		case $1 in
@@ -80,13 +98,17 @@ while [ $# -gt 0 ]; do
 	*) usage ;;
 	esac
 done
-[ -n "$OUT" ] && [ -n "$NOTICES" ] || usage
+if [ "$FORMULAE_ONLY" -eq 1 ]; then
+	[ -z "$OUT" ] && [ -z "$NOTICES" ] || usage
+else
+	[ -n "$OUT" ] && [ -n "$NOTICES" ] || usage
+fi
 
 DONE=0
 WORK=""
 cleanup() {
 	[ -z "$WORK" ] || rm -rf -- "$WORK"
-	if [ "$DONE" -eq 0 ]; then
+	if [ "$DONE" -eq 0 ] && [ "$FORMULAE_ONLY" -eq 0 ]; then
 		rm -rf -- "$OUT"
 		rm -f -- "$NOTICES"
 	fi
@@ -98,6 +120,28 @@ die() {
 	exit 1
 }
 
+# The release build's formula snapshot (task 034.03): the name is checked character by character
+# against a listed set (no locale-dependent range), so the path stays directly in RUNNER_TEMP.
+SNAP=""
+if [ "$FORMULAE_ONLY" -eq 0 ] && [ -n "${OCUI_BREW_SNAPSHOT+x}" ]; then
+	snap_name=$OCUI_BREW_SNAPSHOT
+	snap_stem=${snap_name%.json}
+	case $snap_stem in
+	"$snap_name" | "" | [!abcdefghijklmnopqrstuvwxyz0123456789]* | *[!abcdefghijklmnopqrstuvwxyz0123456789-]*)
+		die "OCUI_BREW_SNAPSHOT '$snap_name' is not a file name in the job's temp dir"
+		;;
+	esac
+	case ${RUNNER_TEMP-} in
+	/*) [ -d "$RUNNER_TEMP" ] || die "RUNNER_TEMP '$RUNNER_TEMP' is not an absolute directory" ;;
+	*) die "RUNNER_TEMP '${RUNNER_TEMP-}' is not an absolute directory" ;;
+	esac
+	SNAP="$RUNNER_TEMP/$snap_name"
+	[ -f "$SNAP" ] && [ ! -L "$SNAP" ] ||
+		die "brew snapshot $SNAP is missing, a symlink or not a regular file (run scripts/release/brew-current.mjs first)"
+	[ -s "$SNAP" ] && plutil -extract formulae.0.name raw -o - "$SNAP" >/dev/null 2>&1 ||
+		die "brew snapshot $SNAP is malformed or empty"
+fi
+
 BREW=""
 for b in "$PREFIX/opt/homebrew" "$PREFIX/usr/local"; do
 	if [ -e "$b/bin/openconnect" ] || [ -L "$b/bin/openconnect" ]; then
@@ -105,6 +149,11 @@ for b in "$PREFIX/opt/homebrew" "$PREFIX/usr/local"; do
 		break
 	fi
 done
+if [ -z "$BREW" ] && [ "$FORMULAE_ONLY" -eq 1 ]; then
+	DONE=1
+	echo "bundle-openconnect: no Homebrew openconnect at /opt/homebrew or /usr/local: no formulae" >&2
+	exit 0
+fi
 if [ -z "$BREW" ]; then
 	rm -rf -- "$OUT"
 	rm -f -- "$NOTICES"
@@ -126,8 +175,10 @@ if [ -L "$OC_REAL" ] || [ ! -f "$OC_REAL" ] || [ ! -x "$OC_REAL" ]; then
 fi
 EXE_DIR=${OC_REAL%/*}
 
-rm -rf -- "$OUT"
-rm -f -- "$NOTICES"
+if [ "$FORMULAE_ONLY" -eq 0 ]; then
+	rm -rf -- "$OUT"
+	rm -f -- "$NOTICES"
+fi
 WORK=$(/usr/bin/mktemp -d "${TMPDIR:-/tmp}/ocui-bundle-oc.XXXXXX")
 
 # The files to bundle: parallel arrays of realpaths and names; index 0 is the binary.
@@ -238,6 +289,15 @@ while [ "$i" -lt "${#REALS[@]}" ]; do
 	i=$((i + 1))
 done
 
+if [ "$FORMULAE_ONLY" -eq 1 ]; then
+	for r in "${REALS[@]}"; do
+		rest=${r#"$CELLAR"}
+		echo "${rest%%/*}"
+	done | LC_ALL=C sort -u
+	DONE=1
+	exit 0
+fi
+
 mkdir -p "$OUT/bin" "$OUT/lib" "$OUT/etc"
 out_path() {
 	if [ "$1" -eq 0 ]; then echo "$OUT/bin/openconnect"; else echo "$OUT/lib/${NAMES[$1]}"; fi
@@ -328,9 +388,15 @@ for r in "${REALS[@]}"; do
 	f=$(formula_of "$r")
 	case " ${FORMULAE[*]-} " in *" $f "*) ;; *) FORMULAE+=("$f") ;; esac
 done
-[ -x "$BREW/bin/brew" ] || die "$BREW/bin/brew is missing: cannot read the formulae's licences"
-INFO="$WORK/info.json"
-"$BREW/bin/brew" info --json=v2 "${FORMULAE[@]}" >"$INFO" 2>/dev/null || die "brew info failed"
+if [ -n "$SNAP" ]; then
+	INFO=$SNAP
+	SRC="the brew snapshot"
+else
+	[ -x "$BREW/bin/brew" ] || die "$BREW/bin/brew is missing: cannot read the formulae's licences"
+	INFO="$WORK/info.json"
+	"$BREW/bin/brew" info --json=v2 "${FORMULAE[@]}" >"$INFO" 2>/dev/null || die "brew info failed"
+	SRC="brew info"
+fi
 json() { plutil -extract "$1" raw -o - "$INFO" 2>/dev/null; }
 ROWS="$WORK/rows"
 : >"$ROWS"
@@ -343,10 +409,10 @@ for f in "${FORMULAE[@]}"; do
 		fi
 		k=$((k + 1))
 	done
-	[ -n "$found" ] || die "brew info has no formula $f"
-	licence=$(json "formulae.$found.license") || die "formula $f has no licence in brew info"
-	stable=$(json "formulae.$found.versions.stable") || die "formula $f has no stable version in brew info"
-	url=$(json "formulae.$found.urls.stable.url") || die "formula $f has no source URL in brew info"
+	[ -n "$found" ] || die "$SRC has no formula $f"
+	licence=$(json "formulae.$found.license") || die "formula $f has no licence in $SRC"
+	stable=$(json "formulae.$found.versions.stable") || die "formula $f has no stable version in $SRC"
+	url=$(json "formulae.$found.urls.stable.url") || die "formula $f has no source URL in $SRC"
 	want=$(map_field "$f" 2) || die "formula $f ($licence) has no row in packaging/bundled-licences.txt"
 	[ "$want" = "$licence" ] || die "formula $f: licence '$licence' differs from packaging/bundled-licences.txt ('$want')"
 	printf '%s\t%s\t%s\t%s\n' "$f" "$stable" "$licence" "$url" >>"$ROWS"

@@ -11,6 +11,13 @@
 // usage: node scripts/release/tag-check.mjs newest --ref <refs/tags/…>
 //   Passes (prints `newest: <tag>`) when the tag's version is not lower than that of any tag
 //   `git tag -l 'v*'` lists whose name parses (others are ignored); else exit 1.
+// usage: node scripts/release/tag-check.mjs verify --event <event> --ref <ref> --main <ref>
+//   The release workflow's verify step (task 034.04), by --event (closed list):
+//   - push: exactly the first form above (--ref must be a tag ref);
+//   - workflow_dispatch (the dry run, which publishes nothing): only that every workspace member
+//     has one and the same version, an X.Y.Z of scripts/lib/semver.mjs (else exit 1); --ref may be
+//     any non-empty ref and is not checked against the version or main; prints `version=X.Y.Z`;
+//   - any other event → exit 2 `--event '<e>' is not push or workflow_dispatch`.
 // Exit 2: wrong arguments (a missing, repeated or unknown flag; a --ref not under refs/tags/).
 import { execFileSync } from 'node:child_process';
 import { compare, format, parseVersion } from '../lib/semver.mjs';
@@ -22,7 +29,8 @@ function die(code, message) {
 
 const USAGE =
   'usage: node scripts/release/tag-check.mjs --ref <refs/tags/vX.Y.Z> --main <ref>\n' +
-  '       node scripts/release/tag-check.mjs newest --ref <refs/tags/vX.Y.Z>';
+  '       node scripts/release/tag-check.mjs newest --ref <refs/tags/vX.Y.Z>\n' +
+  '       node scripts/release/tag-check.mjs verify --event <push|workflow_dispatch> --ref <ref> --main <ref>';
 
 function parseArgs(argv, allowed) {
   const out = {};
@@ -70,30 +78,50 @@ if (argv[0] === 'newest') {
   process.exit(0);
 }
 
+/** The one version every workspace member has (exit 1 when they differ). */
+function workspaceVersion() {
+  const meta = JSON.parse(run('cargo', ['metadata', '--no-deps', '--format-version', '1', '--offline']));
+  const members = new Set(meta.workspace_members);
+  const versions = [...new Set(meta.packages.filter((p) => members.has(p.id)).map((p) => p.version))].sort();
+  if (versions.length !== 1) {
+    die(1, `tag-check: the workspace members have more than one version: ${versions.join(', ')}`);
+  }
+  return versions[0];
+}
+
+/** The tag check of the first usage form; prints `version=X.Y.Z` and exits 0, or exits 1/2. */
+function tagCheck(ref, main) {
+  const name = tagName(ref);
+  const version = releaseVersion(name);
+  const ws = workspaceVersion();
+  if (ws !== format(version)) die(1, `tag-check: tag ${name} does not match the workspace version ${ws}`);
+  let commit;
+  try {
+    commit = run('git', ['rev-parse', '--verify', `${ref}^{commit}`]);
+  } catch {
+    die(1, `tag-check: ${ref} does not name a commit`);
+  }
+  if (commit !== run('git', ['rev-parse', 'HEAD'])) die(1, "tag-check: HEAD is not the tag's commit");
+  try {
+    execFileSync('git', ['merge-base', '--is-ancestor', commit, main], { stdio: 'ignore' });
+  } catch {
+    die(1, `tag-check: commit ${commit} is not on ${main}`);
+  }
+  process.stdout.write(`version=${format(version)}\n`);
+  process.exit(0);
+}
+
+if (argv[0] === 'verify') {
+  const { '--event': event, '--ref': ref, '--main': main } = parseArgs(argv.slice(1), ['--event', '--ref', '--main']);
+  if (event === 'push') tagCheck(ref, main);
+  if (event !== 'workflow_dispatch') die(2, `tag-check: --event '${event}' is not push or workflow_dispatch`);
+  if (ref === '') die(2, USAGE);
+  const ws = workspaceVersion();
+  const v = parseVersion(ws);
+  if (!v || format(v) !== ws) die(1, `tag-check: the workspace version '${ws}' is not X.Y.Z`);
+  process.stdout.write(`version=${ws}\n`);
+  process.exit(0);
+}
+
 const { '--ref': ref, '--main': main } = parseArgs(argv, ['--ref', '--main']);
-const name = tagName(ref);
-const version = releaseVersion(name);
-
-const meta = JSON.parse(run('cargo', ['metadata', '--no-deps', '--format-version', '1', '--offline']));
-const members = new Set(meta.workspace_members);
-const versions = [...new Set(meta.packages.filter((p) => members.has(p.id)).map((p) => p.version))].sort();
-if (versions.length !== 1) {
-  die(1, `tag-check: the workspace members have more than one version: ${versions.join(', ')}`);
-}
-if (versions[0] !== format(version)) {
-  die(1, `tag-check: tag ${name} does not match the workspace version ${versions[0]}`);
-}
-
-let commit;
-try {
-  commit = run('git', ['rev-parse', '--verify', `${ref}^{commit}`]);
-} catch {
-  die(1, `tag-check: ${ref} does not name a commit`);
-}
-if (commit !== run('git', ['rev-parse', 'HEAD'])) die(1, "tag-check: HEAD is not the tag's commit");
-try {
-  execFileSync('git', ['merge-base', '--is-ancestor', commit, main], { stdio: 'ignore' });
-} catch {
-  die(1, `tag-check: commit ${commit} is not on ${main}`);
-}
-process.stdout.write(`version=${format(version)}\n`);
+tagCheck(ref, main);

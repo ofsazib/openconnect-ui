@@ -67,6 +67,10 @@
 #                     unset or empty → `arm64 x86_64` (the universal bundle); `arm64` → `arm64`;
 #                     `x86_64` → `x86_64`; any other value → `release_archs: RELEASE_ARCH=<v> is
 #                     not arm64 or x86_64` on stderr, exit 2.
+# release_triples     prints the Rust targets a release build compiles, from release_archs (task
+#                     034.04; same closed list and refusal): unset or empty → `aarch64-apple-darwin
+#                     x86_64-apple-darwin`; `arm64` → `aarch64-apple-darwin`; `x86_64` →
+#                     `x86_64-apple-darwin` (make bundle, helper-imports.sh --no-build, bundle.sh).
 # required_min_macos <app>  prints the app's minimum macOS: the highest of 13.0 and every `minos`
 #                     `vtool -show-build` lists for every slice of every regular file under
 #                     <app>/Contents/Helpers/openconnect/ (none there → 13.0); a `minos` not of the
@@ -294,6 +298,19 @@ release_archs() {
 		return 2
 		;;
 	esac
+}
+
+release_triples() {
+	local archs a out=""
+	archs=$(release_archs) || return 2
+	for a in $archs; do
+		case $a in
+		arm64) out="$out aarch64-apple-darwin" ;;
+		x86_64) out="$out x86_64-apple-darwin" ;;
+		*) return 2 ;;
+		esac
+	done
+	echo "${out# }"
 }
 
 required_min_macos() {
