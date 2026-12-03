@@ -18,8 +18,9 @@ const SCRIPT = join(ROOT, 'scripts/release/brew-current.mjs');
 
 // The stub: `<argv> | NIDC=<HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK> | NAU=<HOMEBREW_NO_AUTO_UPDATE>`
 // to $STUB/calls; `<word>-fail` makes that subcommand exit 1; `deps` → $STUB/deps (with
-// --installed: $STUB/deps-installed when it exists); `outdated` →
-// $STUB/outdated.json; `upgrade` marks $STUB/upgraded; `info` → $STUB/info-after.json once
+// --installed: $STUB/deps-installed when it exists); `outdated` answers like Homebrew does when a
+// named formula is outdated: JSON naming gnutls and exit 1 (034.04 ruling: never called);
+// `upgrade` marks $STUB/upgraded; `info` → $STUB/info-after.json once
 // upgraded (when it exists), else $STUB/info.json; from its second call on, $STUB/info-second.json
 // when that exists.
 const STUB = `#!/bin/bash
@@ -28,7 +29,7 @@ printf '%s | NIDC=%s | NAU=%s\\n' "$*" "\${HOMEBREW_NO_INSTALLED_DEPENDENTS_CHEC
 case $1 in
   update | install) exit 0 ;;
   deps) if [ "$2" = --installed ] || [ "$3" = --installed ]; then [ -e "$STUB/deps-installed" ] && cat "$STUB/deps-installed" || cat "$STUB/deps"; else cat "$STUB/deps"; fi ;;
-  outdated) cat "$STUB/outdated.json" ;;
+  outdated) echo '{"formulae":[{"name":"gnutls"}],"casks":[]}'; exit 1 ;;
   upgrade) : > "$STUB/upgraded" ;;
   info) if [ -e "$STUB/info-seen" ] && [ -e "$STUB/info-second.json" ]; then cat "$STUB/info-second.json"; elif [ -e "$STUB/upgraded" ] && [ -e "$STUB/info-after.json" ]; then cat "$STUB/info-after.json"; else cat "$STUB/info.json"; fi; : > "$STUB/info-seen" ;;
   *) echo "stub: unexpected $*" >&2; exit 3 ;;
@@ -55,7 +56,6 @@ const info = (installed) =>
   });
 /** The default walk: the bundled formulae (sorted, as bundle-openconnect.sh --formulae prints them). */
 const WALKED = ['gettext', 'gmp', 'gnutls', 'libidn2', 'libtasn1', 'libtomcrypt', 'libtommath', 'libunistring', 'nettle', 'openconnect', 'p11-kit', 'stoken'];
-const outdated = (names) => JSON.stringify({ formulae: names.map((name) => ({ name, installed_versions: [IMAGE[name] ?? '0'], current_version: STABLE[name] })), casks: [] });
 
 /**
  * Runs brew-current. `snapshot`: OCUI_BREW_SNAPSHOT (unset when undefined); `runnerTemp`: RUNNER_TEMP
@@ -75,7 +75,7 @@ function run({ files = {}, args = ['openconnect'], snapshot, runnerTemp, before,
   writeFileSync(join(repo, 'packaging', 'bundle-openconnect.sh'), WALK_STUB);
   writeFileSync(join(bin, 'brew'), STUB);
   chmodSync(join(bin, 'brew'), 0o755);
-  const defaults = { deps: `${DEPS.join('\n')}\n`, walk: `${WALKED.join('\n')}\n`, 'outdated.json': outdated([]), 'info.json': info({}) };
+  const defaults = { deps: `${DEPS.join('\n')}\n`, walk: `${WALKED.join('\n')}\n`, 'info.json': info({}) };
   for (const [k, v] of Object.entries({ ...defaults, ...files })) writeFileSync(join(stub, k), v);
   const rt = join(dir, 'rt');
   mkdirSync(rt);
@@ -99,7 +99,7 @@ function run({ files = {}, args = ['openconnect'], snapshot, runnerTemp, before,
 const LIST = `openconnect ${DEPS.join(' ')}`;
 
 test('D1: the Intel image state: the three outdated formulae are upgraded, then all are at stable', () => {
-  const r = run({ files: { 'outdated.json': outdated(['gnutls', 'libunistring', 'p11-kit']), 'info.json': info(IMAGE), 'info-after.json': info({}) } });
+  const r = run({ files: { 'info.json': info(IMAGE), 'info-after.json': info({}) } });
   assert.equal(r.code, 0, r.err);
   assert.deepEqual(r.calls, [
     'update | NIDC= | NAU=',
@@ -107,7 +107,7 @@ test('D1: the Intel image state: the three outdated formulae are upgraded, then 
     'deps --formula openconnect | NIDC= | NAU=1',
     'deps --formula --installed openconnect | NIDC= | NAU=1',
     'walk --formulae',
-    `outdated --json=v2 --formula ${LIST} | NIDC= | NAU=1`,
+    `info --json=v2 --formula ${LIST} | NIDC= | NAU=1`,
     'upgrade --formula gnutls libunistring p11-kit | NIDC=1 | NAU=1',
     'walk --formulae',
     `info --json=v2 --formula ${LIST} | NIDC= | NAU=1`,
@@ -115,23 +115,24 @@ test('D1: the Intel image state: the three outdated formulae are upgraded, then 
   assert.equal(r.out, "brew-current: 14 formulae at Homebrew's stable version (3 upgraded)\n");
 });
 
-test('D2: nothing outdated → no upgrade call', () => {
+test('D2: every formula installed at stable → no upgrade call, brew info asked once', () => {
   const r = run();
   assert.equal(r.code, 0, r.err);
   assert.ok(!r.calls.some((c) => c.startsWith('upgrade')), r.calls.join('\n'));
+  assert.equal(r.calls.filter((c) => c.startsWith('info ')).length, 1, r.calls.join('\n'));
   assert.equal(r.out, "brew-current: 14 formulae at Homebrew's stable version (0 upgraded)\n");
 });
 
-for (const word of ['update', 'install', 'deps', 'outdated', 'upgrade', 'info']) {
+for (const word of ['update', 'install', 'deps', 'upgrade', 'info']) {
   test(`D3: brew ${word} failing → exit 1 naming it`, () => {
-    const r = run({ files: { [`${word}-fail`]: '', 'outdated.json': outdated(['gnutls']) } });
+    const r = run({ files: { [`${word}-fail`]: '', 'info.json': info(IMAGE) } });
     assert.equal(r.code, 1, r.out);
     assert.ok(r.err.includes(`brew-current: brew ${word} failed`), r.err);
   });
 }
 
 test('D4: still below stable after the upgrade → exit 1 naming the formula and both versions', () => {
-  const r = run({ files: { 'outdated.json': outdated(['gnutls']), 'info.json': info(IMAGE) } });
+  const r = run({ files: { 'info.json': info(IMAGE) } });
   assert.equal(r.code, 1, r.out);
   assert.ok(r.err.includes("brew-current: gnutls installed 3.8.13_2, Homebrew's stable is 3.8.14"), r.err);
 });
@@ -148,8 +149,9 @@ test('D4: the _<revision> suffix is dropped (4.0_1 vs 4.0 passes); the newest in
 for (const [name, files, line] of [
   ['a dependency ../evil', { deps: 'gmp\n../evil\n' }, "brew-current: dependency name '../evil' is not a formula name"],
   ['a test-defined name with a space', { deps: 'gmp\nocui q9\n' }, "brew-current: dependency name 'ocui q9' is not a formula name"],
-  ['malformed outdated JSON', { 'outdated.json': 'nope' }, 'brew-current: brew outdated answered malformed JSON'],
-  ['an outdated name outside the closure', { 'outdated.json': outdated(['ocui-q9']) }, "brew-current: brew outdated named 'ocui-q9', not one of the asked formulae"],
+  ['info not JSON', { 'info.json': 'nope' }, 'brew-current: brew info answered malformed JSON'],
+  ['a formula without a stable version', { 'info.json': JSON.stringify({ formulae: JSON.parse(info({})).formulae.map((f) => (f.name === 'gnutls' ? { ...f, versions: {} } : f)) }) }, 'brew-current: brew info answered malformed JSON'],
+  ['a formula with no installed version', { 'info.json': JSON.stringify({ formulae: JSON.parse(info({})).formulae.map((f) => (f.name === 'gnutls' ? { ...f, installed: [] } : f)) }) }, 'brew-current: brew info has no installed gnutls'],
   ['malformed info JSON', { 'info.json': '{"formulae":{}}' }, 'brew-current: brew info answered malformed JSON'],
   ['a formula missing from info', { 'info.json': JSON.stringify({ formulae: JSON.parse(info({})).formulae.filter((f) => f.name !== 'gnutls'), casks: [] }) }, 'brew-current: brew info has no installed gnutls'],
 ]) {
@@ -174,14 +176,14 @@ for (const [name, args] of [
 
 // Task 034.04: --no-update (release.yml: brew-cache.mjs key ran the job's one brew update).
 test('N1: --no-update openconnect → the D1 calls without update, same result', () => {
-  const r = run({ args: ['--no-update', 'openconnect'], files: { 'outdated.json': outdated(['gnutls', 'libunistring', 'p11-kit']), 'info.json': info(IMAGE), 'info-after.json': info({}) } });
+  const r = run({ args: ['--no-update', 'openconnect'], files: { 'info.json': info(IMAGE), 'info-after.json': info({}) } });
   assert.equal(r.code, 0, r.err);
   assert.deepEqual(r.calls, [
     'install openconnect | NIDC= | NAU=1',
     'deps --formula openconnect | NIDC= | NAU=1',
     'deps --formula --installed openconnect | NIDC= | NAU=1',
     'walk --formulae',
-    `outdated --json=v2 --formula ${LIST} | NIDC= | NAU=1`,
+    `info --json=v2 --formula ${LIST} | NIDC= | NAU=1`,
     'upgrade --formula gnutls libunistring p11-kit | NIDC=1 | NAU=1',
     'walk --formulae',
     `info --json=v2 --formula ${LIST} | NIDC= | NAU=1`,
@@ -206,7 +208,7 @@ for (const [name, args] of [
 
 test('D7: no token or secret reaches a brew argv, the output or the snapshot', () => {
   const r = run({
-    files: { 'outdated.json': outdated(['gnutls']), 'info-after.json': info({}), 'info.json': info(IMAGE) },
+    files: { 'info-after.json': info({}), 'info.json': info(IMAGE) },
     snapshot: SNAP,
     after: (rt) => readFileSync(join(rt, SNAP), 'utf8'),
   });
@@ -236,7 +238,7 @@ const infoFull = (installed, stableOf = STABLE) =>
 test('S1: the Intel state with the snapshot set → the checked info answer, 14 entries in order, no temp file left', () => {
   const after = infoFull({});
   const r = run({
-    files: { 'outdated.json': outdated(['gnutls', 'libunistring', 'p11-kit']), 'info.json': infoFull(IMAGE), 'info-after.json': after },
+    files: { 'info.json': infoFull(IMAGE), 'info-after.json': after },
     snapshot: SNAP,
     after: (rt) => ({ doc: JSON.parse(readFileSync(join(rt, SNAP), 'utf8')), files: readdirSync(rt), kind: lstatSync(join(rt, SNAP)).isFile() }),
   });
@@ -261,7 +263,7 @@ test('S2: brew info is asked once; the snapshot holds that answer, not a later o
 
 test('S3: a stale snapshot, then brew-current failing (below stable) → exit 1 and no snapshot', () => {
   const r = run({
-    files: { 'outdated.json': outdated(['gnutls']), 'info.json': info(IMAGE) },
+    files: { 'info.json': info(IMAGE) },
     snapshot: SNAP,
     before: (rt) => writeFileSync(join(rt, SNAP), '{"formulae":[{"name":"openconnect"}]}'),
     after: (rt) => readdirSync(rt),
@@ -368,7 +370,6 @@ test('U1: p11-kit absent from both brew deps answers but reached by the walk →
     files: {
       deps: without(DEPS, 'p11-kit'),
       'deps-installed': without(DEPS, 'p11-kit'),
-      'outdated.json': outdated(['gnutls', 'libunistring', 'p11-kit']),
       'info.json': infoFull(IMAGE),
       'info-after.json': after,
     },
@@ -376,11 +377,10 @@ test('U1: p11-kit absent from both brew deps answers but reached by the walk →
     after: (rt) => JSON.parse(readFileSync(join(rt, SNAP), 'utf8')),
   });
   assert.equal(r.code, 0, r.err);
-  const outdatedCall = r.calls.find((c) => c.startsWith('outdated '));
-  const infoCall = r.calls.find((c) => c.startsWith('info '));
-  assert.ok(outdatedCall.split(' | ')[0].split(' ').includes('p11-kit'), outdatedCall);
+  const infoCalls = r.calls.filter((c) => c.startsWith('info '));
+  assert.equal(infoCalls.length, 2, r.calls.join('\n'));
+  for (const c of infoCalls) assert.ok(c.split(' | ')[0].split(' ').includes('p11-kit'), c);
   assert.ok(r.calls.includes('upgrade --formula gnutls libunistring p11-kit | NIDC=1 | NAU=1'), r.calls.join('\n'));
-  assert.ok(infoCall.split(' | ')[0].split(' ').includes('p11-kit'), infoCall);
   assert.deepEqual(
     r.seen.formulae.find((f) => f.name === 'p11-kit'),
     { name: 'p11-kit', license: 'ocui-lic-p11-kit', versions: { stable: '0.26.6' }, urls: { stable: { url: 'https://example.invalid/p11-kit-0.26.6.tar.gz' } } },
@@ -393,7 +393,6 @@ test('U1: the same p11-kit still 0.26.5 after the upgrade → Guard 4 refuses it
     files: {
       deps: without(DEPS, 'p11-kit'),
       'deps-installed': without(DEPS, 'p11-kit'),
-      'outdated.json': outdated(['p11-kit']),
       'info.json': info({ 'p11-kit': '0.26.5' }),
     },
     snapshot: SNAP,
@@ -406,8 +405,8 @@ test('U1: the same p11-kit still 0.26.5 after the upgrade → Guard 4 refuses it
 
 // U2: a test-defined formula in each source shape; it is never dropped and never doubled.
 const Q9 = 'ocui-q9';
-const infoQ9 = (withQ9 = true) => {
-  const doc = JSON.parse(infoFull({}));
+const infoQ9 = (withQ9 = true, installed = {}) => {
+  const doc = JSON.parse(infoFull(installed));
   if (withQ9) doc.formulae.push({ name: Q9, versions: { stable: '1.0' }, installed: [{ version: '1.0' }], license: 'ocui-lic-q9', urls: { stable: { url: 'https://example.invalid/q9.tar.gz' } } });
   return JSON.stringify(doc);
 };
@@ -417,17 +416,16 @@ for (const [name, files] of [
   ['only in the installed deps', { 'deps-installed': plus(DEPS) }],
   ['only in the walk', { walk: plus(WALKED) }],
   ['in all three', { deps: plus(DEPS), 'deps-installed': plus(DEPS), walk: plus(WALKED) }],
-  ['only in the walk after the upgrade', { 'outdated.json': outdated(['gnutls']), 'walk-after': plus(WALKED) }],
+  ['only in the walk after the upgrade', { 'info.json': infoQ9(false, { gnutls: '3.8.13_2' }), 'info-after.json': infoQ9(), 'walk-after': plus(WALKED) }],
 ]) {
   test(`U2: ${Q9} ${name} → asked once of brew info, snapshotted once, counted`, () => {
     const r = run({ files: { 'info.json': infoQ9(), ...files }, snapshot: SNAP, after: (rt) => JSON.parse(readFileSync(join(rt, SNAP), 'utf8')) });
     assert.equal(r.code, 0, r.err);
     const words = (c) => c.split(' | ')[0].split(' ');
-    const infoCall = r.calls.find((c) => c.startsWith('info '));
-    assert.equal(words(infoCall).filter((w) => w === Q9).length, 1, infoCall);
-    const outdatedCall = r.calls.find((c) => c.startsWith('outdated '));
+    const infoCalls = r.calls.filter((c) => c.startsWith('info '));
     const inFirst = name !== 'only in the walk after the upgrade';
-    assert.equal(words(outdatedCall).filter((w) => w === Q9).length, inFirst ? 1 : 0, outdatedCall);
+    assert.equal(words(infoCalls[0]).filter((w) => w === Q9).length, inFirst ? 1 : 0, infoCalls[0]);
+    assert.equal(words(infoCalls.at(-1)).filter((w) => w === Q9).length, 1, infoCalls.at(-1));
     assert.equal(r.seen.formulae.filter((f) => f.name === Q9).length, 1);
     assert.equal(r.seen.formulae.length, 15);
     for (const n of ['openconnect', ...DEPS]) assert.ok(r.seen.formulae.some((f) => f.name === n), n);
@@ -437,7 +435,7 @@ for (const [name, files] of [
 
 for (const [name, files] of [
   ['only in the walk', { walk: plus(WALKED) }],
-  ['only in the walk after the upgrade', { 'outdated.json': outdated(['gnutls']), 'walk-after': plus(WALKED) }],
+  ['only in the walk after the upgrade', { 'info.json': infoQ9(false, { gnutls: '3.8.13_2' }), 'info-after.json': infoQ9(false), 'walk-after': plus(WALKED) }],
 ]) {
   test(`U2: ${Q9} ${name} but not installed → exit 1 naming it, no snapshot`, () => {
     const r = run({ files: { 'info.json': infoQ9(false), ...files }, snapshot: SNAP, after: (rt) => readdirSync(rt) });
@@ -456,18 +454,18 @@ for (const [name, files, line] of [
   ['a walk name with a space', { walk: `${WALKED.join('\n')}\nocui q9\n` }, "brew-current: dependency name 'ocui q9' is not a formula name"],
   ['an installed-deps name off grammar', { 'deps-installed': 'gmp\nOcui;q9\n' }, "brew-current: dependency name 'Ocui;q9' is not a formula name"],
 ]) {
-  test(`U3: ${name} → exit 1, no outdated call, no snapshot`, () => {
+  test(`U3: ${name} → exit 1, no info call, no snapshot`, () => {
     const r = run({ files, snapshot: SNAP, after: (rt) => readdirSync(rt) });
     assert.equal(r.code, 1, r.out);
     assert.ok(r.err.includes(line), r.err);
-    assert.ok(!r.calls.some((c) => c.startsWith('outdated ')), r.calls.join('\n'));
+    assert.ok(!r.calls.some((c) => c.startsWith('info ')), r.calls.join('\n'));
     assert.deepEqual(r.seen, []);
   });
 }
 
-test('U3: the walk after the upgrade failing → exit 1, no info call, no snapshot', () => {
+test('U3: the walk after the upgrade failing → exit 1, no second info call, no snapshot', () => {
   const r = run({
-    files: { 'outdated.json': outdated(['gnutls']) },
+    files: { 'info.json': info(IMAGE) },
     snapshot: SNAP,
     before: (_rt, dir) => {
       // The stub fails once the upgrade marker exists: only the second walk.
@@ -479,7 +477,7 @@ test('U3: the walk after the upgrade failing → exit 1, no info call, no snapsh
   assert.equal(r.code, 1, r.out);
   assert.ok(r.err.includes('brew-current: the bundle walk failed'), r.err);
   assert.equal(r.calls.filter((c) => c.startsWith('walk ')).length, 2, r.calls.join('\n'));
-  assert.ok(!r.calls.some((c) => c.startsWith('info ')), r.calls.join('\n'));
+  assert.equal(r.calls.filter((c) => c.startsWith('info ')).length, 1, r.calls.join('\n'));
   assert.deepEqual(r.seen, []);
 });
 
@@ -488,4 +486,62 @@ test('U4: the walk is one call of packaging/bundle-openconnect.sh --formulae bes
   const r = run();
   assert.equal(r.code, 0, r.err);
   assert.deepEqual(r.calls.filter((c) => c.startsWith('walk ')), ['walk --formulae']);
+});
+
+// ---- Task 034.04 brew outdated ruling: the upgrade set comes from brew info, never brew outdated. ----
+
+test('O1: brew outdated exits 1 on this runner (as Homebrew does when one is outdated) → never called, the run passes', () => {
+  const r = run({ files: { 'info.json': info(IMAGE), 'info-after.json': info({}) } });
+  assert.equal(r.code, 0, r.err);
+  assert.ok(!r.calls.some((c) => c.startsWith('outdated')), r.calls.join('\n'));
+});
+
+// O2: the upgrade set, one row per installed-vs-stable shape (stable 3.8.14 for gnutls).
+for (const [name, gnutls, upgraded] of [
+  ['installed below stable', '3.8.13_2', true],
+  ['installed at stable', '3.8.14', false],
+  ['installed at stable with a revision suffix _1', '3.8.14_1', false],
+  ['installed at stable with a revision suffix _12', '3.8.14_12', false],
+  ['installed above stable (differs)', '3.8.15', true],
+]) {
+  test(`O2: gnutls ${name} → ${upgraded ? 'upgraded alone' : 'no upgrade'}`, () => {
+    const r = run({ files: { 'info.json': info({ gnutls }), 'info-after.json': info({}) } });
+    assert.equal(r.code, 0, r.err);
+    const ups = r.calls.filter((c) => c.startsWith('upgrade '));
+    assert.deepEqual(ups, upgraded ? ['upgrade --formula gnutls | NIDC=1 | NAU=1'] : []);
+    assert.equal(r.calls.filter((c) => c.startsWith('info ')).length, upgraded ? 2 : 1);
+    assert.equal(r.out, `brew-current: 14 formulae at Homebrew's stable version (${upgraded ? 1 : 0} upgraded)\n`);
+  });
+}
+
+test('O3: brew info exiting 1 after the upgrade → exit 1, no snapshot', () => {
+  const r = run({
+    files: { 'info.json': info(IMAGE) },
+    snapshot: SNAP,
+    before: (_rt, dir) => {
+      // The stub's info fails once the upgrade marker exists: only the second info call.
+      const p = join(dir, 'bin/brew');
+      writeFileSync(p, readFileSync(p, 'utf8').replace('[ -e "$STUB/$1-fail" ]', '{ [ -e "$STUB/$1-fail" ] || { [ "$1" = info ] && [ -e "$STUB/upgraded" ]; }; }'));
+    },
+    after: (rt) => readdirSync(rt),
+  });
+  assert.equal(r.code, 1, r.out);
+  assert.ok(r.err.includes('brew-current: brew info failed'), r.err);
+  assert.equal(r.calls.filter((c) => c.startsWith('info ')).length, 2, r.calls.join('\n'));
+  assert.deepEqual(r.seen, []);
+});
+
+test('O4: brew upgrade exiting 1 → exit 1, no second info call, no snapshot', () => {
+  const r = run({ files: { 'info.json': info(IMAGE), 'upgrade-fail': '' }, snapshot: SNAP, after: (rt) => readdirSync(rt) });
+  assert.equal(r.code, 1, r.out);
+  assert.ok(r.err.includes('brew-current: brew upgrade failed'), r.err);
+  assert.equal(r.calls.filter((c) => c.startsWith('info ')).length, 1, r.calls.join('\n'));
+  assert.deepEqual(r.seen, []);
+});
+
+test('O5: the snapshot holds the brew info answer taken after the upgrade', () => {
+  const after = infoFull({});
+  const r = run({ files: { 'info.json': infoFull(IMAGE, { ...STABLE, gnutls: '3.8.14' }), 'info-after.json': after }, snapshot: SNAP, after: (rt) => JSON.parse(readFileSync(join(rt, SNAP), 'utf8')) });
+  assert.equal(r.code, 0, r.err);
+  assert.deepEqual(r.seen, { formulae: entries(after) });
 });

@@ -13,18 +13,22 @@
 // task 034.04); then, with HOMEBREW_NO_AUTO_UPDATE=1: `brew install <formula>`; the closure
 // (brew-closure.mjs: `brew deps --formula <formula>`, `brew deps --formula --installed <formula>`,
 // `bash packaging/bundle-openconnect.sh --formulae`; each name must match FORMULA_NAME, the walk must
-// exit 0 and name <formula>); `brew outdated --json=v2 --formula <closure…>`; when it names any (each
-// one asked for): `brew upgrade --formula <those, sorted>` with
-// HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK=1 (other formulae of the runner that depend on them are not
-// rebuilt), then the walk again, whose new names join the closure (it only grows); `brew info
-// --json=v2 --formula <closure…>`: for each, the newest installed version (compared part by part)
-// without its `_<revision>` must equal versions.stable. Every brew call is an argv array run without a shell; brew's answers are parsed
-// as JSON.
+// exit 0 and name <formula>); `brew info --json=v2 --formula <closure…>`: each formula must be in the
+// answer with an installed version and a versions.stable; the formulae whose newest installed version
+// (compared part by part) without its `_<revision>` differs from versions.stable are upgraded with
+// `brew upgrade --formula <those, sorted>` and HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK=1 (other
+// formulae of the runner that depend on them are not rebuilt); `brew outdated` is not called (it
+// exits 1 when a named formula is outdated, task 034.04 ruling). After an upgrade: the walk again,
+// whose new names join the closure (it only grows), and `brew info` again over the closure. The
+// last `brew info` answer is the one checked: for each formula the newest installed version without
+// its `_<revision>` must equal versions.stable. Every brew call is an argv array run without a shell
+// and fails the step on a non-zero exit (warnings on stderr, such as Homebrew's Tier 3 notice on
+// Intel, are passed through); brew's answers are parsed as JSON.
 // With OCUI_BREW_SNAPSHOT set (release.yml, task 034.03): before any brew call, checks it is a file
 // name (^[a-z0-9][a-z0-9-]*\.json$) and RUNNER_TEMP an absolute existing directory, and removes
 // $RUNNER_TEMP/$OCUI_BREW_SNAPSHOT; after the stable check passes, writes there (temp file, then
 // rename) {"formulae":[{name, license, versions:{stable}, urls:{stable:{url}}}…]} for each formula,
-// copied from that one `brew info` answer. Unset: no snapshot.
+// copied from that last `brew info` answer. Unset: no snapshot.
 // Prints `brew-current: <n> formulae at Homebrew's stable version (<m> upgraded)`.
 // Exit: 0 all at stable; 1 a brew command or the bundle walk failed, the walk does not reach
 // <formula>, an answer is malformed or a formula is not at stable (each names it), or the snapshot cannot be removed or written; 2 usage (no formula, more than one, an argument other than a leading --no-update, a name off FORMULA_NAME, or OCUI_BREW_SNAPSHOT set off its grammar or without an absolute existing RUNNER_TEMP).
@@ -104,16 +108,6 @@ const first = closure(formula, (argv) => brew(argv, quiet), fail);
 if (!first.walked.includes(formula)) fail(`the bundle walk does not reach ${formula}`);
 let names = first.names;
 
-const outdated = json(brew(['outdated', '--json=v2', '--formula', ...names], quiet), 'outdated').formulae.map((f) => f?.name);
-for (const n of outdated) if (!names.includes(n)) fail(`brew outdated named '${n}', not one of the asked formulae`);
-const upgrade = [...new Set(outdated)].sort();
-if (upgrade.length > 0) {
-  brew(['upgrade', '--formula', ...upgrade], { ...quiet, HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: '1' });
-  // An upgraded keg may load a formula the first walk did not reach: it joins the list (checked below).
-  names = union(formula, [names, walkFormulae(fail)]);
-}
-
-const info = json(brew(['info', '--json=v2', '--formula', ...names], quiet), 'info').formulae;
 const isVersion = (v) => typeof v === 'string' && v !== '';
 /** Compares two Homebrew versions part by part (digit runs numerically, other parts as text). */
 function versionCompare(a, b) {
@@ -128,15 +122,31 @@ function versionCompare(a, b) {
   }
   return 0;
 }
-for (const n of names) {
-  const f = info.find((x) => x?.name === n);
-  const installed = Array.isArray(f?.installed) ? f.installed.map((i) => i?.version).filter(isVersion) : [];
-  if (!f || installed.length === 0) fail(`brew info has no installed ${n}`);
-  const stable = f.versions?.stable;
-  if (!isVersion(stable)) fail('brew info answered malformed JSON');
-  const newest = installed.reduce((a, b) => (versionCompare(b, a) > 0 ? b : a));
-  if (newest.replace(/_[0-9]+$/, '') !== stable) fail(`${n} installed ${newest}, Homebrew's stable is ${stable}`);
+/** `brew info` over `list`: per formula {newest installed version, stable}; exit 1 when one lacks either. */
+function versionsOf(list) {
+  const info = json(brew(['info', '--json=v2', '--formula', ...list], quiet), 'info').formulae;
+  const rows = list.map((n) => {
+    const f = info.find((x) => x?.name === n);
+    const installed = Array.isArray(f?.installed) ? f.installed.map((i) => i?.version).filter(isVersion) : [];
+    if (!f || installed.length === 0) fail(`brew info has no installed ${n}`);
+    const stable = f.versions?.stable;
+    if (!isVersion(stable)) fail('brew info answered malformed JSON');
+    const newest = installed.reduce((a, b) => (versionCompare(b, a) > 0 ? b : a));
+    return { name: n, newest, stable, atStable: newest.replace(/_[0-9]+$/, '') === stable };
+  });
+  return { info, rows };
 }
+
+let checked = versionsOf(names);
+const upgrade = checked.rows.filter((r) => !r.atStable).map((r) => r.name).sort();
+if (upgrade.length > 0) {
+  brew(['upgrade', '--formula', ...upgrade], { ...quiet, HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: '1' });
+  // An upgraded keg may load a formula the first walk did not reach: it joins the list.
+  names = union(formula, [names, walkFormulae(fail)]);
+  checked = versionsOf(names);
+}
+const info = checked.info;
+for (const r of checked.rows) if (!r.atStable) fail(`${r.name} installed ${r.newest}, Homebrew's stable is ${r.stable}`);
 if (snapshot !== null) {
   const formulae = names.map((n) => {
     const f = info.find((x) => x?.name === n);
