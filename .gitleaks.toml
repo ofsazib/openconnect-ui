@@ -52,3 +52,15 @@ description = "the stoken lock-row template lines of scripts/tests/release-brew-
 targetRules = ["generic-api-key"]
 regexTarget = "line"
 regexes = ['''\A\n?stoken\\t0\.93\\t(arm64|x86_64)\\t(bottle:(arm64_)?(sequoia|sonoma)|source)\\t\$\{(s\('stoken', '(arm64_)?(sequoia|sonoma)'\)|sha\('e'\))\}\z''']
+
+# Task 034.05 round 2: commit 0f8fa17d added one plan line quoting the arm64 `stoken` lock row with
+# its TAB characters (034.05-log-plan.md, Fix Round 2), which generic-api-key flags; the line was
+# reworded in the next commit. This list ignores generic-api-key findings only, only in that one
+# commit and only on that one line (condition AND: commit and line must both match).
+[[allowlists]]
+description = "one plan line quoting a stoken lock row in commit 0f8fa17d, generic-api-key only (task 034.05 round 2)"
+targetRules = ["generic-api-key"]
+condition = "AND"
+commits = ["0f8fa17d92dbc8d5f7ddb20cd19f0e037c96ca2a"]
+regexTarget = "line"
+regexes = ['''\A\n?Probe for the `stoken`-only formula column: the lock without the 034\.05 lists → one finding, generic-api-key, line `stoken\t0\.93\tarm64\tbottle:arm64_sequoia\t…` \(gitleaks 8\.30\.1\); no other row is flagged\.\z''']

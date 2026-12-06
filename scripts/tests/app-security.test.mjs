@@ -543,3 +543,37 @@ test('034.05: the allow-lists name no path, target generic-api-key only and matc
     assert.ok(l.includes("regexes = ['''\\A\\n?stoken\\") && l.includes("\\z''']"), l);
   }
 });
+
+// Task 034.05 round 2: the commit-scoped list for one plan line of commit 0f8fa17d. Structure: one
+// commit, generic-api-key only, condition AND, one anchored line. Behaviour (the repo's list with
+// the commit id replaced by the test commit's): that line is ignored in that commit only, and a
+// generic-api-key finding on another line of the same commit is still found.
+const PLAN_COMMIT = '0f8fa17d92dbc8d5f7ddb20cd19f0e037c96ca2a';
+test('034.05 r2: the plan-line list names one commit, generic-api-key only, condition AND, one whole line', () => {
+  const toml = readFileSync(join(ROOT, '.gitleaks.toml'), 'utf8');
+  const lists = toml.split('[[allowlists]]').slice(1).filter((l) => l.includes('(task 034.05 round 2)"'));
+  assert.equal(lists.length, 1);
+  const [l] = lists;
+  assert.deepEqual(l.match(/^targetRules\s*=.*$/gm), ['targetRules = ["generic-api-key"]']);
+  assert.deepEqual(l.match(/^condition\s*=.*$/gm), ['condition = "AND"']);
+  assert.deepEqual(l.match(/^commits\s*=.*$/gm), [`commits = ["${PLAN_COMMIT}"]`]);
+  assert.ok(!/^paths\s*=/m.test(l), l);
+  assert.match(l, /^regexes = \['''\\A\\n\?Probe for the [^\n]*\\z'''\]$/m);
+});
+
+test('034.05 r2: the plan-line list ignores that line in its commit only; another generic-api-key line of the commit is found', { skip: needGitleaks }, () => {
+  const repo = tempRepo();
+  const line = 'Probe for the `stoken`-only formula column: the lock without the 034.05 lists → one finding, generic-api-key, line `stoken\t0.93\tarm64\tbottle:arm64_sequoia\t…` (gitleaks 8.30.1); no other row is flagged.\n';
+  plant(repo, 'plan.md', { track: true, content: line });
+  plant(repo, 'other.txt', { track: true, content: `apitoken\t0.93\tarm64\tbottle:arm64_sequoia\t${'e'.repeat(64)}\n` });
+  git(repo, ['-c', 'user.email=t@example.invalid', '-c', 'user.name=t', 'commit', '-q', '-m', 'plan']);
+  const sha = git(repo, ['rev-parse', 'HEAD']).trim();
+  const cfg = readFileSync(join(ROOT, '.gitleaks.toml'), 'utf8');
+  const leaks = (config) => {
+    writeFileSync(join(repo, '.gitleaks.toml'), config);
+    const r = spawnSync('gitleaks', ['git', '--no-banner', '--redact', '--verbose', '--exit-code', '1', '.'], { cwd: repo, env: scanEnv(), encoding: 'utf8' });
+    return [...`${r.stdout}${r.stderr}`.matchAll(/^File:\s+(\S+)$/gm)].map((m) => m[1]).sort();
+  };
+  assert.deepEqual(leaks(cfg.replace(PLAN_COMMIT, sha)), ['other.txt']);
+  assert.deepEqual(leaks(cfg), ['other.txt', 'plan.md']);
+});
