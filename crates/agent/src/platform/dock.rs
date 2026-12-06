@@ -116,12 +116,13 @@ impl DockHandler {
 
 /// The `'why?'` parameter's enum code of a quit event, when it has one.
 fn quit_reason(event: &AnyObject) -> Option<u32> {
+    type Desc = Option<Retained<AnyObject>>;
+    let key = QUIT_REASON_KEY;
     // SAFETY: `paramDescriptorForKeyword:` takes an `AEKeyword` (`UInt32`) and returns an
     // autoreleased `NSAppleEventDescriptor` or nil; `event` is the descriptor the manager passed.
     // Reviewed per ADR 0018; the SAFETY comment above holds.
     // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
-    let desc: Option<Retained<AnyObject>> =
-        unsafe { msg_send![event, paramDescriptorForKeyword: QUIT_REASON_KEY] };
+    let desc: Desc = unsafe { msg_send![event, paramDescriptorForKeyword: key] };
     let desc = desc?;
     // SAFETY: `enumCodeValue` returns the descriptor's `OSType` (`UInt32`); `desc` is alive.
     // Reviewed per ADR 0018; the SAFETY comment above holds.
@@ -176,9 +177,12 @@ fn add_method(cls: &AnyClass, name: Sel, imp: Imp, types: &CString) {
     // SAFETY: `cls` is a registered class (the delegate's); `imp` has the C signature of the
     // selector (`self`, `_cmd`, the sender) and `types` is its encoding.
     // Reviewed per ADR 0018; the SAFETY comment above holds.
+    let types = types.as_ptr();
+    let cls_mut = cls_ptr.cast_mut();
+    // SAFETY: as above.
+    // Reviewed per ADR 0018; the SAFETY comment above holds.
     // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
-    let added =
-        unsafe { objc2::ffi::class_addMethod(cls_ptr.cast_mut(), name, imp, types.as_ptr()) };
+    let added = unsafe { objc2::ffi::class_addMethod(cls_mut, name, imp, types) };
     if !added.as_bool() {
         tracing::warn!(
             event = "dock_method_exists",
