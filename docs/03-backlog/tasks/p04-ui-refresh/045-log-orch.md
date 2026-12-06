@@ -17,6 +17,8 @@ task: 045 · branch: task/045-visual-refresh-of-settings-window-and-popover · s
 | 2026-12-06 20:20 | 3    | orchestrator                                     | merged origin/dev                     | —        | —                       | e431d45a | roadmap conflict (p03/p04 rows): dev's rows kept + 045; union files checked, no doubled rows                                                                             |
 | 2026-12-06 21:36 | 4    | task-implementer (Sonnet, final-runs)            | partial                               | 1h 16m   | —                       | 19db0bf1 | fmt, clippy, security green; `make test` (not allowed at quick) ended Error 100, cause not captured; changed-file tests only partly run                                  |
 | 2026-12-06 21:58 | 4    | task-implementer (Opus, final-runs fix, resumed) | green                                 | 1h 39m   | 045-log-imp-r1.md       | 24f6b675 | settings_flow contexts lacked theme::install; changed-file tests + security green; dev-origin perf_selftest_is_off_in_the_product fails on GNU Make 3.81 (not this task) |
+| 2026-12-06 22:26 | 4    | task-reviewer (Opus, normal)                     | FAIL                                  | pending  | 045-log-rev-r1.md       | e304b738 | F1 Quit tooltip ⌘ has no glyph in Proportional (needs permanent test); F2 Test table rows a–f not proven                                                                 |
+| 2026-12-06 22:26 | 5    | orchestrator                                     | status Changes Requested              | —        | —                       | —        | round 2, size small                                                                                                                                                      |
 
 ## Decisions
 
@@ -33,6 +35,12 @@ task: 045 · branch: task/045-visual-refresh-of-settings-window-and-popover · s
 - 2026-12-06 21:36 — final runs not green: treated as `blocked` (a run failed after the merge) → resume the build implementer (alive) to run every changed file's tests (quick list) on the merged HEAD, find and fix the failure behind Error 100
 - 2026-12-06 21:58 — usage rows for resumed agents carry the cumulative figures Claude Code reports for that agent
 - 2026-12-06 21:58 — dev-origin failure `agent::build_config perf_selftest_is_off_in_the_product` (task 034.04, GNU Make 3.81 leaves `$(for …)` unexpanded in `make -n bundle`): outside this task's diff; reported at hand-off as needs a task
+- 2026-12-06 22:26 — round 2 size: small — 2 blocking findings; F1 is a one-line view fix plus a test, F2 is test-only (probes p01, p07, p08 pass); no route, table, contract, concurrency, lock or guard → resume the same implementer, then a scoped review by the same reviewer
+- 2026-12-06 22:26 — F2(e): test it (split the window-id match of `dialog_theme_event` into a pure function and table-test it) rather than a Known limit — cheap and closes the AC5 row
+- 2026-12-06 22:26 — N1 accept: card switch says Disconnect while a sign-in/reconnect runs, action is Cancel — matches 043's switch semantics (on = active), look only; not a guard/lock/wait/secret
+- 2026-12-06 22:26 — N2 accept: search lowercases instead of full case-folding — filter only, no command; Profile names are mostly ASCII
+- 2026-12-06 22:26 — N3 accept: contrast test skips disabled (faded) text — WCAG 1.4.3 exempts inactive components
+- 2026-12-06 22:26 — N4 defer: dev-origin `perf_selftest_is_off_in_the_product` failure — needs a task (hand-off)
 
 ## Related logs
 
@@ -41,3 +49,4 @@ task: 045 · branch: task/045-visual-refresh-of-settings-window-and-popover · s
 - [045-log-rev-r1-plan.md](045-log-rev-r1-plan.md)
 - [045-log-rev-r1-plan2.md](045-log-rev-r1-plan2.md)
 - [045-log-imp-r1.md](045-log-imp-r1.md)
+- [045-log-rev-r1.md](045-log-rev-r1.md)
