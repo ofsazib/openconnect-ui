@@ -1747,6 +1747,14 @@ impl Controller {
         self.theme.current()
     }
 
+    /// Whether the Dock icon shows while an Agent window is open (task 046): the stored
+    /// `show_in_dock` of the last app-settings snapshot (on before the first, and while
+    /// `settings.toml` is unreadable).
+    #[must_use]
+    pub const fn show_in_dock(&self) -> bool {
+        self.app.settings.show_in_dock()
+    }
+
     /// What the tray should do with the window since the last call.
     pub const fn take_window_wish(&mut self) -> WindowWish {
         std::mem::replace(&mut self.window_wish, WindowWish::None)
@@ -1801,6 +1809,8 @@ impl Controller {
                     self.settings = None;
                     self.window_wish = WindowWish::Close;
                 }
+                // Task 046: after a save or a duplicate, the open window comes forward.
+                SettingsEffect::FocusWindow => self.window_wish = WindowWish::Show,
                 SettingsEffect::ChooseFile => {
                     let chosen = self.desktop.choose_xml_file();
                     self.settings_update(SettingsMsg::Import(ImportMsg::FileChosen(chosen)));

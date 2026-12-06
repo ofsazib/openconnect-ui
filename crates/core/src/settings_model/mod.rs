@@ -8,8 +8,8 @@
 //!
 //! | state | messages that pass | every other message |
 //! | --- | --- | --- |
-//! | busy | `Worker`, `Active`, `CloseRequested`, `Answer(Cancel)`, `Answer(Discard)`, `SetOpenAtLogin(_)`, `OpenLoginItems`, `LoginItemDone(_)`, `SetConnectOnLaunch(_)`, `App(_)`, `Tab(_)`, `History(_)`, `Trusted(_)`, `Location(_)`, `CurrentSsid(_)`, `Hotkey(_)` | ignored |
-//! | read-only | `Select`, `CloseRequested`, `Answer(Cancel)`, `Answer(Discard)`, `Worker`, `Active`, `SetOpenAtLogin(_)`, `OpenLoginItems`, `LoginItemDone(_)`, `Import(Cancel)`, `SetConnectOnLaunch(_)`, `App(_)`, `Tab(_)`, `History(_)`, `Trusted(_)`, `Location(_)`, `CurrentSsid(_)`, `Hotkey(_)` | ignored |
+//! | busy | `Worker`, `Active`, `CloseRequested`, `Answer(Cancel)`, `Answer(Discard)`, `SetOpenAtLogin(_)`, `OpenLoginItems`, `LoginItemDone(_)`, `SetConnectOnLaunch(_)`, `SetShowInDock(_)`, `App(_)`, `Tab(_)`, `History(_)`, `Trusted(_)`, `Location(_)`, `CurrentSsid(_)`, `Hotkey(_)` | ignored |
+//! | read-only | `Select`, `CloseRequested`, `Answer(Cancel)`, `Answer(Discard)`, `Worker`, `Active`, `SetOpenAtLogin(_)`, `OpenLoginItems`, `LoginItemDone(_)`, `Import(Cancel)`, `SetConnectOnLaunch(_)`, `SetShowInDock(_)`, `App(_)`, `Tab(_)`, `History(_)`, `Trusted(_)`, `Location(_)`, `CurrentSsid(_)`, `Hotkey(_)` | ignored |
 //! | a prompt is open | `Answer(_)`, `Worker`, `Active`, `LoginItemDone(_)`, `App(_)`, `History(Done(_))`, `Location(_)`, `CurrentSsid(_)`, `Hotkey(Status(_))` | ignored |
 //! | the import sheet is open | `Import(_)`, `Worker`, `Active`, `LoginItemDone(_)`, `App(_)`, `History(Done(_))`, `Location(_)`, `CurrentSsid(_)`, `Hotkey(Status(_))` | ignored |
 //! | the History confirm is open (task 027) | `History(ConfirmClear)`, `History(CancelClear)`, `History(Done(_))`, `Worker`, `Active`, `LoginItemDone(_)`, `App(_)`, `Location(_)`, `CurrentSsid(_)`, `Hotkey(Status(_))` | ignored |
@@ -49,6 +49,14 @@
 //! `MakeDefault` also needs the editor to be editable with a saved Profile selected that is not
 //! already the Default Profile.
 //!
+//! The `Show in Dock while a window is open` toggle (task 046) is a [`DockSection`]:
+//! `SetShowInDock` becomes an [`SettingsEffect::App`] job only while `settings.toml` is writable,
+//! no job of its own is in flight and the value differs; it passes the filters like
+//! `SetConnectOnLaunch`. After a `Saved` or `Duplicated` result whose effects don't close the
+//! window, the window shows the Profiles tab, reveals the saved Profile in the list
+//! ([`SettingsView::reveal`]) while it is still selected, and asks for
+//! [`SettingsEffect::FocusWindow`] first.
+//!
 //! The Trusted networks section (task 023) is a [`TrustedSection`]: `Add`, `AddCurrent`,
 //! `Remove` and `SetDisconnect` become [`SettingsEffect::App`] jobs only while `settings.toml` is
 //! writable and no job of its own is in flight; `RequestLocation` is made only by `Add` to an
@@ -58,6 +66,7 @@
 //! filters (they touch no Profile); only `Location(_)` and `CurrentSsid(_)` pass while a prompt or
 //! the import sheet is open.
 
+pub mod dock;
 pub mod form;
 pub mod general;
 pub mod history;
@@ -72,6 +81,8 @@ pub mod trusted;
 mod default_tests;
 #[cfg(test)]
 mod dns_tests;
+#[cfg(test)]
+mod dock_tests;
 #[cfg(test)]
 mod history_tests;
 #[cfg(test)]
@@ -104,6 +115,7 @@ use crate::profile::{
 };
 use crate::totp::TotpSecret;
 
+pub use dock::{DockSection, DockView};
 pub use form::{
     DnsList, FormBuffers, FormEdit, FormField, KeychainPlan, PlanInput, PlanKind, RouteList,
     Secret, Text, ValidForm, keychain_plan, sso_keychain_plan, validate,
@@ -510,6 +522,8 @@ pub enum SettingsMsg {
     MakeDefault,
     /// The Connect on launch toggle was set (task 022).
     SetConnectOnLaunch(bool),
+    /// The Show in Dock toggle was set (task 046).
+    SetShowInDock(bool),
     /// The Settings worker reported the app settings (task 022).
     App(Box<AppSnapshot>),
     /// A message of the Trusted networks section (task 023).
@@ -533,6 +547,9 @@ pub enum SettingsEffect {
     Run(Box<Job>),
     /// Close the window (drop the state).
     CloseWindow,
+    /// Bring the window to the front and focus it (task 046: after a Profile is saved or
+    /// duplicated).
+    FocusWindow,
     /// Show the import file picker on the main thread; its answer comes back as
     /// `Import(FileChosen(_))`.
     ChooseFile,
@@ -714,6 +731,11 @@ pub struct SettingsView {
     pub make_default: bool,
     /// The General section's Connect on launch (task 022).
     pub launch: LaunchView,
+    /// The General section's Show in Dock (task 046).
+    pub dock: DockView,
+    /// The saved Profile the list scrolls into view once per number (task 046: after a save or
+    /// a duplicate); `None` before the first.
+    pub reveal: Option<(ProfileId, u64)>,
     /// The Trusted networks section (task 023).
     pub trusted: TrustedView,
     /// The `Toggle VPN shortcut` recorder (task 024).
@@ -806,6 +828,8 @@ pub struct SettingsState {
     import: Option<ImportSheet>,
     login: LoginItemModel,
     defaults: DefaultSection,
+    dock: DockSection,
+    reveal: Option<(ProfileId, u64)>,
     trusted: TrustedSection,
     history: HistoryTab,
     hotkey: HotkeySection,
@@ -861,6 +885,7 @@ const fn busy_passes(msg: &SettingsMsg) -> bool {
         | SettingsMsg::OpenLoginItems
         | SettingsMsg::LoginItemDone(_)
         | SettingsMsg::SetConnectOnLaunch(_)
+        | SettingsMsg::SetShowInDock(_)
         | SettingsMsg::App(_)
         | SettingsMsg::Trusted(_)
         | SettingsMsg::Location(_)
@@ -910,6 +935,7 @@ const fn read_only_passes(msg: &SettingsMsg) -> bool {
         | SettingsMsg::OpenLoginItems
         | SettingsMsg::LoginItemDone(_)
         | SettingsMsg::SetConnectOnLaunch(_)
+        | SettingsMsg::SetShowInDock(_)
         | SettingsMsg::App(_)
         | SettingsMsg::Trusted(_)
         | SettingsMsg::Location(_)
@@ -974,6 +1000,7 @@ const fn prompt_passes(msg: &SettingsMsg) -> bool {
         | SettingsMsg::OpenImport
         | SettingsMsg::MakeDefault
         | SettingsMsg::SetConnectOnLaunch(_)
+        | SettingsMsg::SetShowInDock(_)
         | SettingsMsg::Trusted(_)
         | SettingsMsg::Import(_)
         | SettingsMsg::Select(_)
@@ -1022,6 +1049,7 @@ const fn sheet_passes(msg: &SettingsMsg) -> bool {
         )
         | SettingsMsg::MakeDefault
         | SettingsMsg::SetConnectOnLaunch(_)
+        | SettingsMsg::SetShowInDock(_)
         | SettingsMsg::Trusted(_)
         | SettingsMsg::History(
             HistoryMsg::ClearClicked | HistoryMsg::ConfirmClear | HistoryMsg::CancelClear,
@@ -1078,6 +1106,7 @@ const fn ends_recording(msg: &SettingsMsg) -> bool {
         | SettingsMsg::Trusted(_)
         | SettingsMsg::MakeDefault
         | SettingsMsg::SetConnectOnLaunch(_)
+        | SettingsMsg::SetShowInDock(_)
         | SettingsMsg::OpenImport
         | SettingsMsg::Import(_)
         | SettingsMsg::SetOpenAtLogin(_)
@@ -1128,6 +1157,7 @@ const fn confirm_passes(msg: &SettingsMsg) -> bool {
         )
         | SettingsMsg::MakeDefault
         | SettingsMsg::SetConnectOnLaunch(_)
+        | SettingsMsg::SetShowInDock(_)
         | SettingsMsg::Trusted(_)
         | SettingsMsg::Tab(_)
         | SettingsMsg::OpenImport
@@ -1185,6 +1215,8 @@ impl SettingsState {
             import: None,
             login,
             defaults: DefaultSection::default(),
+            dock: DockSection::default(),
+            reveal: None,
             trusted: TrustedSection::default(),
             history: HistoryTab::new(),
             hotkey: HotkeySection::default(),
@@ -1647,6 +1679,7 @@ impl SettingsState {
             SettingsMsg::MakeDefault | SettingsMsg::SetConnectOnLaunch(_) | SettingsMsg::App(_) => {
                 self.on_defaults(msg)
             }
+            SettingsMsg::SetShowInDock(on) => app_effect(self.dock.on_set(on)),
             SettingsMsg::OpenImport => {
                 if self.editable() && self.profiles.len() < MAX_PROFILES {
                     self.import = Some(ImportSheet::new());
@@ -1705,6 +1738,7 @@ impl SettingsState {
             SettingsMsg::App(snapshot) => {
                 self.hotkey.on_snapshot((*snapshot).clone());
                 self.trusted.on_snapshot((*snapshot).clone());
+                self.dock.on_snapshot((*snapshot).clone());
                 self.defaults.on_snapshot(*snapshot);
                 Vec::new()
             }
@@ -2038,7 +2072,10 @@ impl SettingsState {
             } => effects = self.on_saved(id, status, keychain, totp),
             Outcome::SaveRefused(e) => self.on_save_refused(&e),
             Outcome::Pinned { id, pin } => self.on_pinned(id, &pin),
-            Outcome::Duplicated(id) => effects = self.select(id),
+            Outcome::Duplicated(id) => {
+                let fx = self.select(id);
+                effects = self.after_kept(id, fx);
+            }
             Outcome::DuplicateRefused(e) | Outcome::DeleteRefused(e) => {
                 if self.read_only.is_none() {
                     self.banner =
@@ -2152,9 +2189,34 @@ impl SettingsState {
         if let Some(banner) = saved_banner(keychain, totp.failed) {
             self.banner = Some(banner);
         }
-        self.after_save
+        let effects = self
+            .after_save
             .take()
-            .map_or_else(Vec::new, |after| self.then(after))
+            .map_or_else(Vec::new, |after| self.then(after));
+        self.after_kept(id, effects)
+    }
+
+    /// After a Profile `id` was saved or duplicated (task 046), unless `effects` close the
+    /// window: the Profiles tab is shown, `id` is revealed in the list while it is still the
+    /// selection, and `FocusWindow` comes first.
+    fn after_kept(
+        &mut self,
+        id: ProfileId,
+        mut effects: Vec<SettingsEffect>,
+    ) -> Vec<SettingsEffect> {
+        if effects
+            .iter()
+            .any(|e| matches!(e, SettingsEffect::CloseWindow))
+        {
+            return effects;
+        }
+        let _ = self.history.on_tab(SettingsTab::Profiles);
+        if self.selected_id() == Some(id) {
+            let n = self.reveal.map_or(1, |(_, n)| n.wrapping_add(1));
+            self.reveal = Some((id, n));
+        }
+        effects.insert(0, SettingsEffect::FocusWindow);
+        effects
     }
 
     fn on_save_refused(&mut self, e: &StoreError) {
@@ -2311,6 +2373,8 @@ impl SettingsState {
             general: self.login.view(),
             make_default: editable && self.defaults.can_make_default(existing, &self.profiles),
             launch: self.defaults.view(&self.profiles),
+            dock: self.dock.view(),
+            reveal: self.reveal,
             trusted: self.trusted.view(),
             hotkey: self.hotkey.view(),
             routing_mode: self.form.fields.routing_mode,

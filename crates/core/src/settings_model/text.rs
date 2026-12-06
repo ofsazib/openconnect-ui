@@ -352,6 +352,10 @@ pub fn unknown_status_text(u: UnknownStatus) -> String {
 
 /// The Connect on launch toggle's label (task 022).
 pub const CONNECT_ON_LAUNCH: &str = "Connect on launch";
+/// The Show in Dock toggle's label (task 046).
+pub const SHOW_IN_DOCK: &str = "Show in Dock while a window is open";
+/// The note under the Show in Dock toggle (task 046).
+pub const DOCK_NOTE: &str = "Closing this window keeps OpenConnect UI running in the menu bar.";
 /// The editor's button that makes the selected Profile the Default Profile.
 pub const MAKE_DEFAULT: &str = "Make Default";
 /// The Default Profile's mark on its list row.
