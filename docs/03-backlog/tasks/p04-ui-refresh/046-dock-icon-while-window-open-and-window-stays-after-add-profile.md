@@ -8,7 +8,7 @@ epic: UI refresh
 parent:
 depends_on: [042, 043]
 spec_refs: [A6, A3, §F1, §F2]
-adr_refs: [0017]
+adr_refs: [0016, 0017, 0018]
 fr_refs: [FR-MENU-003]
 risk: medium
 security_sensitive: false # window and activation-policy behaviour only; no guard, secret, IPC or outbound change
@@ -25,7 +25,7 @@ After adding a Profile the Settings window disappears and can only be reached ag
 
 ## 2. Scope
 
-- Activation policy: `Regular` (Dock icon, app menu, ⌘-Tab) while at least one Agent window (Settings, prompts) is open; `Accessory` again when the last one closes. `LSUIElement` stays true in Info.plist (launch has no Dock icon; menu-bar first).
+- Activation policy: `Regular` (Dock icon, ⌘-Tab; the menu bar shows the app name without menu items, 046-log-plan.md Known limit 2) while at least one Agent window (Settings, prompts) is open; `Accessory` again when the last one closes. `LSUIElement` stays true in Info.plist (launch has no Dock icon; menu-bar first).
 - Closing a window (red button, ⌘W) never quits; `applicationShouldTerminateAfterLastWindowClosed` → false; ⌘Q while a window is focused quits only through the existing Quit path (same as popover Quit, confirmation rules unchanged).
 - Dock icon click (reopen) while Regular brings the Settings window to front; Dock menu shows "Open OpenConnect UI" and Quit.
 - Add profile: after saving a new Profile the Settings window stays open and in front, the Profiles section shows the new Profile selected and scrolled into view; same after Edit/Duplicate.
@@ -41,10 +41,10 @@ After adding a Profile the Settings window disappears and can only be reached ag
 - Menus / windows: Dock menu items "Open OpenConnect UI", "Quit OpenConnect UI"; General switch "Show in Dock while a window is open".
 - Platform code: `NSApplication.setActivationPolicy` and reopen / dock-menu delegate handling behind the platform module (objc2), exposed to core as a port (e.g. `DockPresence::set(bool)`), with a fake for tests.
 - Threads: policy changes on the main thread only; window open/close events drive a pure core state (open window count → desired policy).
-- Stored data: `show_in_dock` bool in settings.toml (default true; missing key = true; migration none needed).
+- Stored data: `show_in_dock` bool in settings.toml (default true; missing key = true; schema_version 4; v1–v3 files read as v4 with show_in_dock = true, in memory, written as v4 at the next save).
 - Processes and IPC: none.
 - OS states: login/launch at login (starts Accessory, no window); second instance launch (brings the existing window, existing behaviour); app killed with window open (next launch Accessory); sleep/wake unchanged.
-- Accessibility: Dock menu items labelled; the switch has role switch + state.
+- Accessibility: Dock menu items labelled; the switch is the window's Toggle: an AccessKit check box labelled with its text, toggled state = on (like the General section's other toggles).
 
 ## 5. Functional Requirements
 
