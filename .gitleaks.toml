@@ -29,7 +29,7 @@ regexes = ['''^PLANTED-pw-030$''', '''^PLANTED-REVPW-9[1-7]$''', '''^libtomcrypt
 # `stoken` as a token keyword and the row's next field (a bottle tag such as `arm64_sequoia`) as its
 # value. The two lists below ignore findings of one rule only, generic-api-key (`targetRules`): a
 # finding of any other gitleaks rule on these lines is reported. This list ignores a generic-api-key
-# finding only when its whole line is a `stoken` row of the lock's grammar
+# finding only when its whole line has the shape of a `stoken` lock row (looser than the lock's grammar: the bottle tag is not tied to the arch and the version may hold `..`)
 # (scripts/lib/brew-lock.mjs: `stoken`, a version starting with a digit, arch, source, a 64-hex
 # sha256; \A and \z anchor the line, `\n?` admits the newline gitleaks git puts before a line of a
 # commit's diff). It names no path: gitleaks 8.30 `dir` skips a whole file when an allow-list's
