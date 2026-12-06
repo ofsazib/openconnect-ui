@@ -354,6 +354,8 @@ fn stalled_store_and_keychain_keep_frames() {
     let (mut h, _) = harness(&[("Work", "alice")]);
     h.open();
     let ctx = egui::Context::default();
+    // Task 045: the window's theme (fonts and text styles), as `tray` installs it.
+    agent::ui::theme::install(&ctx);
     for (stall_repo, label) in [(true, "store"), (false, "keychain")] {
         let gate = Gate::closed();
         if stall_repo {
@@ -620,6 +622,8 @@ fn stalled_worker_keeps_sheet_responsive() {
     assert!(start.elapsed() < Duration::from_secs(1));
     assert!(sheet_view(&mut h).reading);
     let ctx = egui::Context::default();
+    // Task 045: the window's theme (fonts and text styles), as `tray` installs it.
+    agent::ui::theme::install(&ctx);
     for _ in 0..5 {
         assert!(frame(&ctx, &mut h) < Duration::from_secs(1));
     }
