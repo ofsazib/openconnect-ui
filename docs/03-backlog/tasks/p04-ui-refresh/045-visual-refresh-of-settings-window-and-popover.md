@@ -1,0 +1,110 @@
+---
+task: 045
+title: "[Desktop] Visual refresh of the Settings window and menu-bar popover (larger type, modern dark-first theme)"
+type: Story
+priority: P2
+status: Ready
+epic: UI refresh
+parent:
+depends_on: [042, 043]
+spec_refs: [A3, A5, §F1, §Non-functional (usability)]
+adr_refs: [0017]
+fr_refs: [NFR-UX-002]
+risk: medium
+security_sensitive: false # look only: no guard, secret handling, IPC or outbound call changes
+data_loss: false
+estimate: 5
+created: 2026-12-06
+---
+
+# 045 — [Desktop] Visual refresh of the Settings window and menu-bar popover
+
+## 1. Objective
+
+The app works but reads as dated and its text is too small. Restyle the Settings window (main window) and the menu-bar popover to the approved redesign canvas (https://claude.ai/artifact/8YGHD7xvzwtUsrzKq6pBFt: artboards "Main window — Profiles", "Main window — General", "Menu-bar popover"): larger type, a modern dark-first palette that still follows the macOS appearance, cards and status dots. Look only.
+
+## 2. Scope
+
+- A theme module (tokens: colours for dark and light, type scale, radii, spacing) used by every egui window and the popover; dark values from the canvas, light values derived (same roles, contrast ≥4.5:1 for text).
+- Type: body ≥15 pt, secondary 13 pt, section labels 12 pt caps, titles 22–24 pt; Inter-like system UI face (bundled font only if its licence allows and it is added to THIRD-PARTY.md, else the system font), monospace for hosts, timers, IPs and Server fingerprints.
+- Settings window: sidebar (app mark + version, sections Profiles / Trusted networks / History / General with counts, live connection card at the bottom); Profiles section as three columns: sidebar, Profile list (search, status-dot rows, "Add profile" button pinned at the list's bottom), detail pane (title, state line, summary cards: uptime, Reconnect policy; grouped rows: Server, protocol, username, Password / TOTP "In Keychain", Server fingerprint; Edit and Connect/Disconnect buttons).
+- General section: grouped rows with switches (Open at login, Connect on launch, and the 046 Dock row once it exists), shortcut and CLI rows, Uninstall… button.
+- Popover: status card (state, Profile, IP, uptime, Connect/Disconnect), PROFILES list with status dots, Kill switch switch row, footer with "Open OpenConnect UI" and an icon Quit button.
+- Other windows (prompts, Trusted networks, History) take the same tokens and type scale.
+
+## 3. Out of Scope
+
+- Traffic counters (received/sent) shown on the canvas: not built (no data source); leave the card out.
+- Window life-cycle, Dock icon and Add-profile behaviour (task 046); Open at login fix (021.01); any new action.
+
+## 4c. Technical Requirements — Desktop
+
+- Design reference: the canvas above; spacing, radii and colours as drawn; it is the visual target, egui-native widgets where they exist.
+- Menus / windows: every existing control keeps its action, enabled/disabled rule, keyboard shortcut and accessibility label (A3); new controls are restyled existing ones.
+- Platform code: none new; theme applied in the egui layer; popover window chrome per 043.
+- Threads: unchanged; theme switch on appearance change runs on the UI thread (042's live theme).
+- Stored data: none.
+- Processes and IPC: none.
+- OS states: macOS appearance change while a window is open → repaint with the other token set (as 042).
+- Accessibility: contrast ≥4.5:1 for all text in both themes (≥3:1 for 24 pt+); every switch exposes role switch + state; icon-only buttons (Quit) have labels; keyboard reach unchanged.
+
+## 5. Functional Requirements
+
+- NFR-UX-002 — full: the visual refresh (A5) on every Agent window and the popover.
+
+## 6. Acceptance Criteria
+
+- (NFR-UX-002) All text uses the theme's type scale; no text below 12 pt; body text 15 pt (unit test over the theme tokens; snapshot tests of the Profiles, General and popover views).
+- (NFR-UX-002) Dark and light token sets exist; every text/background pair used passes 4.5:1 (or 3:1 at ≥24 pt), checked by a unit test that computes contrast from the tokens.
+- (NFR-UX-002) The Settings window shows the sidebar, Profile list with status dots and pinned Add profile, and the detail pane with summary cards and "In Keychain" for stored secrets; no secret value is ever rendered (test: a Profile with a stored password renders "In Keychain", not the value).
+- (NFR-UX-002) The popover shows the status card, Profile rows with status dots, the Kill switch row and the footer; each control triggers the same command as before (existing tests stay green, plus one per moved control).
+- (NFR-UX-002) Switching macOS appearance repaints with the other token set without reopening the window.
+- (NFR-UX-002) Every pre-existing action, shortcut and accessibility label is still present (test enumerating them against 042/043's lists).
+
+## 8. Edge Cases
+
+- Long Profile names / hosts: truncate with ellipsis, full value in tooltip and accessibility label.
+- No Profiles: list shows an empty state with the Add profile button.
+- Connection state reconnecting / error: status dot and card use distinct colours that also differ in lightness.
+- Small screens: window minimum size keeps all three columns usable; below it the detail pane scrolls.
+- Known limits: font fallback to the system face if a bundled font is not licensable.
+
+## 8b. Hostile shapes
+
+- N/A — not security_sensitive or data_loss (look only; secrets rule covered by the "In Keychain" AC test).
+
+## 9. Dependencies
+
+- 042 (Settings sidebar, live theme), 043 (popover).
+
+## 9b. Interactions with merged work
+
+- 042's theme and settings_model views, 043/043.0x popover placement and closing, 043.03 window centring, 021 General rows, 029.01 Uninstall row, 046 (adds the Dock row; whichever lands second adds it in the new style).
+
+## 10. Implementation Notes (optional)
+
+- Non-binding: keep tokens in one `theme` module with a `Palette` per appearance; the implementer may choose another shape that meets the ACs.
+
+## 11. QA Notes
+
+- Compare each window with the canvas in dark and light appearance; check text size readability; hover/focus states; long names; reconnecting and error states.
+
+## 12. Story Points / Estimate
+
+- 5
+
+## 13. Testing Requirements
+
+### Desktop
+
+- [ ] Theme tokens: type scale minimums; contrast of every used pair in both palettes.
+- [ ] Snapshot/render tests: Profiles, General, popover in dark and light.
+- [ ] Stored password and TOTP render "In Keychain"; no secret text in the view model (Debug of view model has no secret).
+- [ ] Every action/shortcut/accessibility label from 042/043 still present.
+- [ ] Appearance change → palette switch without reopen.
+- [ ] Empty Profile list; long names truncate with full tooltip; reconnecting/error colours.
+- [ ] State pairs / races / IPC: N/A — look only; the UI thread is never blocked (no new work).
+
+## 14. Spec Reference Summaries (Pre-fetched)
+
+- A3: one modern macOS style for windows and menu, sidebar, grouped rows, live light/dark, popover with status card; look only. A5: visual refresh — larger type, dark-first palette following appearance, cards, status dots, "In Keychain", monospace technical values; design canvas is the reference. ADR 0017: menu-bar popover instead of the muda menu.
