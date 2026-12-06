@@ -192,6 +192,8 @@ for (const [name, d, arch, want] of [
   ['uses_from_macos since sonoma → skipped', f({ uses_from_macos: ['libxml2'], uses_from_macos_bounds: [{ since: 'sonoma' }] }), 'arm64', []],
   ['uses_from_macos since sequoia → skipped (the target has it)', f({ uses_from_macos: ['libxml2'], uses_from_macos_bounds: [{ since: 'sequoia' }] }), 'arm64', []],
   ['uses_from_macos build object → skipped', f({ uses_from_macos: [{ m4: 'build' }], uses_from_macos_bounds: [{}] }), 'arm64', []],
+  ['uses_from_macos test object → skipped (r2)', f({ uses_from_macos: [{ m4: 'test' }] }), 'arm64', []],
+  ['uses_from_macos [build, test] object → skipped (r2)', f({ uses_from_macos: [{ m4: ['build', 'test'] }] }), 'arm64', []],
   ['variations of the target replace dependencies (arm64)', f({ dependencies: ['a'], variations: { arm64_sequoia: { dependencies: ['v'] } } }), 'arm64', ['v']],
   ['variations of arm64 do not touch x86_64', f({ dependencies: ['a'], variations: { arm64_sequoia: { dependencies: ['v'] } } }), 'x86_64', ['a']],
   ['variations of an unknown tag ignored', f({ dependencies: ['a'], variations: { ocui_q9: { dependencies: ['v'], ocui_dependencies: ['z'] } } }), 'arm64', ['a']],
@@ -208,6 +210,18 @@ for (const [name, d, frag] of [
   ['bounds since ocui_q9', f({ uses_from_macos: ['libxml2'], uses_from_macos_bounds: [{ since: 'ocui_q9' }] }), 'is not {since: <macOS>}'],
   ['bounds with another key', f({ uses_from_macos: ['libxml2'], uses_from_macos_bounds: [{ until: 'sonoma' }] }), 'is not {since: <macOS>}'],
   ['a dependency name Bad_Name', f({ dependencies: ['Bad_Name'] }), "dependency name 'Bad_Name' is not a formula name"],
+  // Round 2 (class of review F1): an object entry is skipped only as a build/test use (closed list).
+  ...[
+    ['a runtime tag', { m4: 'runtime' }],
+    ['the string "Build"', { m4: 'Build' }],
+    ['an empty tag list', { m4: [] }],
+    ['build plus an unknown tag', { m4: ['build', 'ocui_q9'] }],
+    ['a nested tag list', { m4: [['build']] }],
+    ['a tag true', { m4: true }],
+    ['two names', { m4: 'build', zlib: 'build' }],
+    ['no name', {}],
+    ['a name Bad_Name', { Bad_Name: 'build' }],
+  ].map(([n, u]) => [`uses_from_macos object entry with ${n}`, f({ uses_from_macos: [u] }), 'is not {<name>: build|test}']),
 ]) {
   test(`U4: refused: ${name}`, () => assert.throws(() => runtimeDeps(d, 'arm64'), (e) => e.message.includes(frag) || assert.fail(e.message)));
 }

@@ -454,18 +454,22 @@ test('the make it fixture passes only at tests/it/ocserv/it-user.env', { skip: n
 });
 
 // ---------------------------------------------------------------------------------------------
-// Task 034.05: the .gitleaks.toml allow-list for packaging/brew-lock.txt passes only whole lock
-// rows (generic-api-key reads the formula `stoken` as a keyword). A secret placed anywhere else in
-// that file, or a lock row whose fields leave the lock's grammar, is still found, in the working
-// tree scan (`worktree`) and in the commit scan (`gitleaks git`, whose line target starts with a
-// newline). The planted token is joined at runtime.
+// Task 034.05: the .gitleaks.toml allow-lists for packaging/brew-lock.txt ignore generic-api-key
+// findings only (generic-api-key reads the formula `stoken` as a keyword), and only on whole
+// `stoken` lock rows. A finding of any other rule on such a row (a key in the version or formula
+// column, in the lock or in another file), a generic-api-key finding on another formula's row, a
+// secret placed anywhere else in that file, or a lock row whose fields leave the lock's grammar is
+// still found, in the working tree scan (`worktree`) and in the commit scan (`gitleaks git`, whose
+// line target starts with a newline). The planted tokens are joined at runtime.
 const LOCK = readFileSync(join(ROOT, 'packaging', 'brew-lock.txt'), 'utf8');
 const GH = KEY; // rule aws-access-token
+const STRIPE = 'sk_' + 'live_' + 'q7Rz2VxWbLpMn3K8tYc4HdJf'; // rule stripe-access-token
 const STOKEN_ROW = LOCK.split('\n').find((l) => l.startsWith('stoken\t') && l.includes('\tarm64\t'));
+const STOKEN_X86 = LOCK.split('\n').find((l) => l.startsWith('stoken\t') && l.includes('\tx86_64\t'));
 
-function lockScan(content) {
+function lockScan(content, rel = 'packaging/brew-lock.txt') {
   const repo = tempRepo();
-  plant(repo, 'packaging/brew-lock.txt', { track: true, content });
+  plant(repo, rel, { track: true, content });
   const tree = scan(repo);
   git(repo, ['-c', 'user.email=t@example.invalid', '-c', 'user.name=t', 'commit', '-q', '-m', 'lock']);
   const r = spawnSync('gitleaks', ['git', '--no-banner', '--redact', '--verbose', '--exit-code', '1', '.'], { cwd: repo, env: scanEnv(), encoding: 'utf8' });
@@ -495,13 +499,38 @@ for (const [name, edit] of [
   });
 }
 
+// Round 2 (security review F1): the allow-lists are scoped to generic-api-key (`targetRules`) and
+// to `stoken` rows. Each row: [name, file, content, the rule expected in both scans]. Every
+// content is a whole line of lock-row shape, so only the rule scope or the `stoken` formula column
+// decides; the versions keep the lock grammar (parseLock accepts an AKIA… version).
+const SHA = 'e'.repeat(64);
+for (const [name, rel, content, rule] of [
+  ['an AWS key in the version column of the arm64 stoken row', 'packaging/brew-lock.txt', LOCK.replace(STOKEN_ROW, STOKEN_ROW.replace('\t0.93\t', `\t${GH}\t`)), 'aws-access-token'],
+  ['an AWS key in the version column of the x86_64 stoken row', 'packaging/brew-lock.txt', LOCK.replace(STOKEN_X86, STOKEN_X86.replace('\t0.93\t', `\t${GH}\t`)), 'aws-access-token'],
+  ['an AWS key in the version column of a stoken row, bottle:all, in cfg.toml', 'cfg.toml', `stoken\t${GH}\tarm64\tbottle:all\t${SHA}\n`, 'aws-access-token'],
+  ['an AWS key in the version column of a stoken row, bottle:sonoma, in crates/x/src/main.rs', 'crates/x/src/main.rs', `stoken\t${GH}\tx86_64\tbottle:sonoma\t${SHA}\n`, 'aws-access-token'],
+  ['an AWS key in the version column of another formula row', 'packaging/brew-lock.txt', `${LOCK}gmp\t${GH}\tarm64\tsource\t${SHA}\n`, 'aws-access-token'],
+  ['a Stripe key in the formula column', 'packaging/brew-lock.txt', `${LOCK}${STRIPE}\t0.93\tarm64\tsource\t${SHA}\n`, 'stripe-access-token'],
+  ['a Stripe key in the formula column, in cfg.toml', 'cfg.toml', `${STRIPE}\t0.93\tarm64\tbottle:all\t${SHA}\n`, 'stripe-access-token'],
+  ['a generic-api-key finding on a row of another formula (apitoken)', 'packaging/brew-lock.txt', `${LOCK}apitoken\t0.93\tarm64\tbottle:arm64_sequoia\t${SHA}\n`, 'generic-api-key'],
+  ['a generic-api-key finding on a stoken row whose version starts with a letter', 'packaging/brew-lock.txt', `${LOCK}stoken\tv0.93\tarm64\tbottle:arm64_sequoia\t${SHA}\n`, 'generic-api-key'],
+]) {
+  test(`034.05 r2: ${name} → ${rule} found by both scans`, { skip: needGitleaks }, () => {
+    const { tree, commits } = lockScan(content, rel);
+    for (const r of [tree, commits]) {
+      assert.equal(r.code, 1, r.out);
+      assert.match(r.out, new RegExp(`RuleID:\\s+${rule}\\s`), r.out);
+    }
+  });
+}
+
 test('034.05: no file is skipped: a key in scripts/tests/release-brew-lock.test.mjs is found', { skip: needGitleaks }, () => {
   const repo = tempRepo();
   plant(repo, 'scripts/tests/release-brew-lock.test.mjs', { track: true });
   assertFails(scan(repo), 'scripts/tests/release-brew-lock.test.mjs');
 });
 
-test('034.05: the allow-list names no path and matches whole lines only', () => {
+test('034.05: the allow-lists name no path, target generic-api-key only and match whole stoken lines only', () => {
   const toml = readFileSync(join(ROOT, '.gitleaks.toml'), 'utf8');
   const lists = toml.split('[[allowlists]]').slice(1);
   const lock = lists.filter((l) => /^description = "[^"]*\(task 034\.05\)"$/m.test(l));
@@ -509,6 +538,8 @@ test('034.05: the allow-list names no path and matches whole lines only', () => 
   for (const l of lock) {
     assert.ok(!/^paths\s*=/m.test(l), l);
     assert.match(l, /^regexTarget = "line"$/m);
-    assert.ok(l.includes("regexes = ['''\\A\\n?") && l.includes("\\z''']"), l);
+    const targets = l.match(/^targetRules\s*=.*$/gm);
+    assert.deepEqual(targets, ['targetRules = ["generic-api-key"]'], l);
+    assert.ok(l.includes("regexes = ['''\\A\\n?stoken\\") && l.includes("\\z''']"), l);
   }
 });

@@ -25,25 +25,30 @@ description = "the planted test passwords of tasks 030 and 030.01, a bundled lib
 regexTarget = "secret"
 regexes = ['''^PLANTED-pw-030$''', '''^PLANTED-REVPW-9[1-7]$''', '''^libtomcrypt\.1\.dylib$''', '''^ghs_ocuiTestTokenValue0{18}$''', '''^-{5}BEGIN EC PRIVATE KEY-{5}(MF8CAQEEGLjezFcb|MGgCAQEEHOKWJFdW|MIGkAgEBBDDevshD)[A-Za-z0-9+/=]+-{5}END EC PRIVATE KEY-{5}$''']
 
-# Task 034.05: rows of packaging/brew-lock.txt. generic-api-key reads the formula name `stoken` as a
-# token keyword and the row's next field (a bottle tag such as `arm64_sequoia`) as its value. This
-# allow-list ignores a finding only when its whole line is a lock row of the lock's grammar
-# (scripts/lib/brew-lock.mjs: formula, version, arch, source, a 64-hex sha256; \A and \z anchor the
-# line, `\n?` admits the newline gitleaks git puts before a line of a commit's diff). It names no
-# path: gitleaks 8.30 `dir` skips a whole file when an allow-list's `paths` matches it, even with
-# condition = "AND" (seen in task 034.05), which would hide every other line of the file; the line
-# shape is the limit instead (a line of that exact shape in another file is ignored too). Every other
-# line of the lock (a comment, a malformed row, a sixth field) is scanned:
-# scripts/tests/app-security.test.mjs plants a key in each and expects a finding.
+# Task 034.05: the `stoken` rows of packaging/brew-lock.txt. generic-api-key reads the formula name
+# `stoken` as a token keyword and the row's next field (a bottle tag such as `arm64_sequoia`) as its
+# value. The two lists below ignore findings of one rule only, generic-api-key (`targetRules`): a
+# finding of any other gitleaks rule on these lines is reported. This list ignores a generic-api-key
+# finding only when its whole line is a `stoken` row of the lock's grammar
+# (scripts/lib/brew-lock.mjs: `stoken`, a version starting with a digit, arch, source, a 64-hex
+# sha256; \A and \z anchor the line, `\n?` admits the newline gitleaks git puts before a line of a
+# commit's diff). It names no path: gitleaks 8.30 `dir` skips a whole file when an allow-list's
+# `paths` matches it, even with condition = "AND" (seen in task 034.05), which would hide every
+# other line of the file. Limit: a generic-api-key finding on a line of that exact shape in any file
+# is ignored. Every other line of the lock (a comment, another formula's row, a malformed row, a
+# sixth field) is scanned by every rule: scripts/tests/app-security.test.mjs plants keys there and
+# in the version column and expects a finding.
 [[allowlists]]
-description = "whole lock rows of packaging/brew-lock.txt (task 034.05)"
+description = "the stoken rows of packaging/brew-lock.txt, generic-api-key only (task 034.05)"
+targetRules = ["generic-api-key"]
 regexTarget = "line"
-regexes = ['''\A\n?[a-z0-9][a-z0-9@+._-]{0,63}\t[0-9A-Za-z][0-9A-Za-z.+-]{0,63}\t(arm64|x86_64)\t(source|bottle:all|bottle:(arm64_)?(tahoe|sequoia|sonoma|ventura|monterey|big_sur))\t[0-9a-f]{64}\z''']
+regexes = ['''\A\n?stoken\t[0-9][0-9A-Za-z.+-]{0,63}\t(arm64|x86_64)\t(source|bottle:all|bottle:(arm64_)?(tahoe|sequoia|sonoma|ventura|monterey|big_sur))\t[0-9a-f]{64}\z''']
 
 # Task 034.05: the same `stoken` rows written as template lines in scripts/tests/release-brew-lock.test.mjs
-# (commit 4202a34; `\t` there is the two characters backslash and t), each line matched whole; no
-# path, for the reason above.
+# (commit 4202a34; `\t` there is the two characters backslash and t), each line matched whole,
+# generic-api-key only; no path, for the reason above.
 [[allowlists]]
-description = "the stoken lock-row template lines of scripts/tests/release-brew-lock.test.mjs (task 034.05)"
+description = "the stoken lock-row template lines of scripts/tests/release-brew-lock.test.mjs, generic-api-key only (task 034.05)"
+targetRules = ["generic-api-key"]
 regexTarget = "line"
 regexes = ['''\A\n?stoken\\t0\.93\\t(arm64|x86_64)\\t(bottle:(arm64_)?(sequoia|sonoma)|source)\\t\$\{(s\('stoken', '(arm64_)?(sequoia|sonoma)'\)|sha\('e'\))\}\z''']

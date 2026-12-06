@@ -33,7 +33,8 @@
 //   name P = stable (+ `_<revision>` above 0). Keg states (closed list, first match):
 //     (a) <cellar>/<f>/<P> a directory whose INSTALL_RECEIPT.json is a regular JSON file with
 //         source.path a formula file of <tap> (`<tap>/Formula/…/<f>.rb`), loaded_from_api and
-//         loaded_from_internal_api not true, source.tap_git_head absent, null or core, and
+//         loaded_from_internal_api each absent, null or false (API_FLAG_OK; any other value, a
+//         string or number included, is not (a)), source.tap_git_head absent, null or core, and
 //         poured_from_bottle = (row source ≠ source) → kept;
 //     (b) <cellar>/<f>/<P> a directory, any other receipt → `brew uninstall --ignore-dependencies
 //         --force <f>`, then installed;
@@ -187,10 +188,16 @@ function pinnedKeg(f, row) {
   return f.revision > 0 ? `${stable}_${f.revision}` : stable;
 }
 
+/** The receipt fields that mark a keg loaded from Homebrew's API (closed list). */
+const API_FLAGS = ['loaded_from_api', 'loaded_from_internal_api'];
+/** The only values of an API flag that state (a) accepts: absent, null or false; anything else refuses. */
+const API_FLAG_OK = (r, k) => !Object.hasOwn(r, k) || r[k] === null || r[k] === false;
+
 /**
  * null when the keg's receipt is state (a) for `row`, else the reason. State (a): a regular JSON
  * file whose source.path is a formula file of the pinned checkout (`<tap>/Formula/…/<f>.rb`, no
- * `..`), loaded_from_api and loaded_from_internal_api not true, source.tap_git_head absent, null or
+ * `..`), loaded_from_api and loaded_from_internal_api each absent, null or false (API_FLAG_OK:
+ * any other value, `"true"`, 1 or {} included, is refused), source.tap_git_head absent, null or
  * the lock's core (Homebrew 7 leaves it null on a pour: dry run 47630721092), and
  * poured_from_bottle equal to (row source ≠ source).
  */
@@ -207,7 +214,7 @@ function receiptProblem(kegDir, row, core, tap) {
   if (r === null || typeof r !== 'object') return `${row.formula}: its install receipt is not JSON`;
   const path = r.source?.path;
   const inTap = typeof path === 'string' && path.startsWith(`${tap}/Formula/`) && path.endsWith(`/${row.formula}.rb`) && !path.split('/').includes('..');
-  if (!inTap || r.loaded_from_api === true || r.loaded_from_internal_api === true) {
+  if (!inTap || !API_FLAGS.every((k) => API_FLAG_OK(r, k))) {
     return `${row.formula}: installed from ${typeof path === 'string' ? path : 'no formula file'}, not the pinned homebrew/core checkout`;
   }
   const head = r.source?.tap_git_head;

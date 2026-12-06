@@ -410,6 +410,51 @@ for (const [name, setup, msg] of [
     }));
 }
 
+// ---- Round 2 (review F1): the receipt's API flags, a closed list of accepted values ----
+// State (a) and G4.6 accept loaded_from_api / loaded_from_internal_api only absent, null or false
+// (brew-install.mjs API_FLAG_OK). Every other value, a construct defined here, is state (b) before
+// the install and a G4.6 refusal after it.
+/** A gmp receipt of the pinned checkout with `flags` merged in (an `undefined` flag is left out). */
+const flagReceipt = (flags) =>
+  JSON.stringify({ poured_from_bottle: true, source: { path: '__TAP__/Formula/g/gmp.rb', tap_git_head: null }, ...flags });
+const REFUSED_FLAG_VALUES = [['the string "true"', 'true'], ['the string "false"', 'false'], ['1', 1], ['0', 0], ['{}', {}], ['[]', []], ['""', ''], ['true', true]];
+const ACCEPTED_FLAG_VALUES = [['absent', undefined], ['null', null], ['false', false]];
+
+for (const k of ['loaded_from_api', 'loaded_from_internal_api']) {
+  for (const [label, v] of REFUSED_FLAG_VALUES) {
+    test(`B4 (b) r2: the gmp keg receipt with ${k} ${label} → uninstall --force and install, then pass`, () =>
+      within((w) => {
+        w.keg('gmp', '6.3.0', flagReceipt({ [k]: v }));
+        const r = w.run();
+        assert.equal(r.code, 0, r.err);
+        const i = r.calls.indexOf(`uninstall --ignore-dependencies --force gmp | ${PIN}`);
+        const j = r.calls.indexOf(`install --formula gmp | ${PIN}`);
+        assert.ok(i >= 0 && j > i, r.calls.join('\n'));
+      }));
+    test(`G5 r2: the installed gmp receipt with ${k} ${label} → exit 1, no snapshot`, () =>
+      within((w) => {
+        w.dropKeg('gmp');
+        w.write('rcpt-gmp', flagReceipt({ [k]: v }));
+        const r = w.run();
+        assert.equal(r.code, 1, r.out);
+        assert.equal(r.err, `brew-install: gmp: installed from ${w.tap}/Formula/g/gmp.rb, not the pinned homebrew/core checkout\n`);
+        assert.equal(r.snap, null);
+      }));
+  }
+}
+
+for (const [la, a] of ACCEPTED_FLAG_VALUES) {
+  for (const [li, b] of ACCEPTED_FLAG_VALUES) {
+    test(`B4 (a) r2: the gmp keg receipt with loaded_from_api ${la}, loaded_from_internal_api ${li} → kept, no (un)install call`, () =>
+      within((w) => {
+        w.keg('gmp', '6.3.0', flagReceipt({ loaded_from_api: a, loaded_from_internal_api: b }));
+        const r = w.run();
+        assert.equal(r.code, 0, r.err);
+        assert.ok(!r.calls.some((c) => /^(un)?install/.test(c)), r.calls.join('\n'));
+      }));
+  }
+}
+
 test('G6: homebrew/core at another commit before the install → exit 1, no install or uninstall call', () =>
   within((w) => {
     w.dropKeg('gmp');

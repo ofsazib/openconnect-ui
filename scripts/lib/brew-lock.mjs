@@ -193,6 +193,8 @@ export function chooseArtifact(doc, arch) {
 const DEP_INCLUDED = ['dependencies', 'recommended_dependencies', 'no_linkage_dependencies'];
 const DEP_SKIPPED = ['build_dependencies', 'test_dependencies', 'optional_dependencies'];
 const DEP_KNOWN = [...DEP_INCLUDED, ...DEP_SKIPPED, 'head_dependencies'];
+/** The uses_from_macos tags of an object entry that make it a non-runtime use (closed list). */
+const USE_SKIPPED = ['build', 'test'];
 const isStrings = (v) => Array.isArray(v) && v.every((x) => typeof x === 'string');
 
 function checkDepKeys(obj, where) {
@@ -218,7 +220,16 @@ export function runtimeDeps(doc, arch) {
   const bounds = field('uses_from_macos_bounds') ?? [];
   if (!Array.isArray(uses) || !Array.isArray(bounds)) throw new Error(`${doc.name}: uses_from_macos is not a list`);
   uses.forEach((u, i) => {
-    if (u !== null && typeof u === 'object' && !Array.isArray(u)) return; // a build or test use
+    if (u !== null && typeof u === 'object' && !Array.isArray(u)) {
+      // A build or test use: {<name>: <tag> or [<tag>…]}, each tag in USE_SKIPPED (closed list);
+      // any other shape or tag is refused, never read as "not runtime".
+      const ks = Object.keys(u);
+      const tags = ks.length === 1 ? [u[ks[0]]].flat() : [];
+      if (ks.length !== 1 || !isName(ks[0]) || tags.length === 0 || !tags.every((t) => USE_SKIPPED.includes(t))) {
+        throw new Error(`${doc.name}: uses_from_macos entry ${JSON.stringify(u)} is not {<name>: build|test}`);
+      }
+      return;
+    }
     if (typeof u !== 'string') throw new Error(`${doc.name}: uses_from_macos entry is not a name`);
     const b = bounds[i];
     if (b === undefined || b === null) return;
