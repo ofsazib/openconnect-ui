@@ -1273,7 +1273,7 @@ impl TrayApp {
         let dialogs = [
             self.prompt_window.as_ref().map(|(w, _)| w.id()),
             self.otp_window.as_ref().map(|(w, _)| w.id()),
-            self.trust_window.as_ref().map(|w| w.id()),
+            self.trust_window.as_ref().map(EguiWindow::id),
         ];
         if let Some(msg) = dialog_theme_msg(id, dialogs, event) {
             self.dispatch(event_loop, msg);
