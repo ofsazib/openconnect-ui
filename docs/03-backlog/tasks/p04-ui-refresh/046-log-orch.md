@@ -17,6 +17,7 @@ task: 046 · branch: task/046-dock-icon-while-window-open-and-window-stays-after
 | 2026-12-06 15:49 | 4    | task-reviewer (Opus, normal)                 | FAIL                                                               | 7m       | 046-log-rev-r1.md      | 4163617 | F1 G1 quit reason read as parameter only (attribute shape → User); no test on a real NSAppleEventDescriptor                                                                                                          |
 | 2026-12-06 15:49 | 5    | orchestrator                                 | status Changes Requested                                           | —        | —                      |         | round 2                                                                                                                                                                                                              |
 | 2026-12-06 15:49 | 2    | orchestrator                                 | status In Progress (round 2); merge-recheck --pre-review: continue | —        | —                      |         |                                                                                                                                                                                                                      |
+| 2026-12-06 15:54 | 2    | task-implementer (Opus, fix, fresh)          | green                                                              | 4m       | 046-log-imp-r2.md      | a86f539 | F1: attribute then parameter, typeType/typeEnumerated only; T42 on real descriptors; task doc §11 QA logout row added (plan Doc fixes row 24)                                                                        |
 
 ## Decisions
 
@@ -44,4 +45,5 @@ task: 046 · branch: task/046-dock-icon-while-window-open-and-window-stays-after
 - [046-log-rev-r1-plan.md](046-log-rev-r1-plan.md)
 - [046-log-imp-r1.md](046-log-imp-r1.md)
 - [046-log-rev-r1.md](046-log-rev-r1.md)
+- [046-log-imp-r2.md](046-log-imp-r2.md)
 - [046-log-usage.md](046-log-usage.md)

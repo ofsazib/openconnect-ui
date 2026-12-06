@@ -87,6 +87,7 @@ After adding a Profile the Settings window disappears and can only be reached ag
 
 - Open Settings → Dock icon appears; close → it goes, menu bar still works, Tunnel still up; add a Profile → window stays with it selected; Dock click reopens; Show in Dock off → no Dock icon ever.
 - Bug context: steps — add a Profile in Settings; expected — window stays with the Profile; actual — window disappears, reachable only from the menu bar; environment — v0.1.3 (brew).
+- Log out (or restart) with a Tunnel up → no Quit question, the Agent ends (review r1 F1).
 
 ## 12. Story Points / Estimate
 
