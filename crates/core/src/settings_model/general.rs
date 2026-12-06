@@ -3,9 +3,10 @@
 //!
 //! [`LoginItemModel`] sends a register call only for (`NotRegistered` or `NotFound`) in
 //! [`AppLocation::Applications`], an unregister call only for `Enabled` or `RequiresApproval`, each
-//! with nothing in flight; a click while a call runs is kept as one queued intent (the last click
-//! wins) and sent when that call's result comes, if the same rule allows it for the status read
-//! back. `on_show` re-reads the status when nothing is in flight. It applies only results that
+//! with nothing in flight. A click while a register or unregister runs, or while a re-read runs
+//! with the switch enabled, is kept as one queued intent (the last click wins) and sent when that
+//! call's result comes, if the same rule allows it for the status read back; while it waits the
+//! switch shows the click. `on_show` re-reads the status when nothing is in flight. It applies only results that
 //! carry its own [`WindowEpoch`] and its in-flight job; every other result is ignored. After each
 //! result the toggle shows the status macOS reported, not the click; a register whose read-back is
 //! `NotRegistered` / `NotFound`, or an unregister whose read-back is `Enabled` /
@@ -153,7 +154,20 @@ impl LoginItemModel {
                 self.wanted = Some(on);
                 None
             }
+            Some(LoginItemJob::Read) if self.toggleable() => {
+                self.wanted = Some(on);
+                None
+            }
             Some(LoginItemJob::Read | LoginItemJob::OpenLoginItems) => None,
+        }
+    }
+
+    /// Whether the known status lets the switch be clicked (the view's `enabled` with nothing in
+    /// flight); `false` while `Reading` or `Unknown`.
+    const fn toggleable(&self) -> bool {
+        match self.read {
+            Read::Known(s, location) => job_for(s, location, !s.is_on()).is_some(),
+            Read::Reading | Read::Unknown(_) => false,
         }
     }
 
@@ -230,7 +244,7 @@ impl LoginItemModel {
             },
             Read::Known(s, location) => GeneralView {
                 checked: s.is_on(),
-                enabled: job_for(s, location, !s.is_on()).is_some(),
+                enabled: self.toggleable(),
                 note: match (s, location) {
                     (LoginItemStatus::RequiresApproval, _) => Some(text::NEEDS_APPROVAL),
                     (_, AppLocation::Elsewhere) => Some(text::MOVE_TO_APPLICATIONS),
@@ -260,7 +274,11 @@ impl LoginItemModel {
                 error: None,
                 ..base
             },
-            Some(LoginItemJob::Read | LoginItemJob::OpenLoginItems) | None => base,
+            Some(LoginItemJob::Read) => GeneralView {
+                checked: self.wanted.unwrap_or(base.checked),
+                ..base
+            },
+            Some(LoginItemJob::OpenLoginItems) | None => base,
         }
     }
 }
