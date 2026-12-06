@@ -902,6 +902,10 @@ mod tests {
     /// `dot_off` for the others), the Kill switch row while the kill switch is active (and none
     /// without it), and the footer (`Settings…`, `View logs`, `Quit` with no visible text).
     #[test]
+    #[allow(
+        clippy::many_single_char_names,
+        reason = "test code: the palette, model, harness, time and texts"
+    )]
     fn card_rows_killswitch_footer() {
         let p = dark();
         let m = connected_work();

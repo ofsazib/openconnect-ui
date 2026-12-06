@@ -1,5 +1,10 @@
 //! Task 045: the Settings window's live card (state line, uptime, Connect/Disconnect button).
 
+#![allow(
+    clippy::many_single_char_names,
+    reason = "test code: short names for the model, the time and the button"
+)]
+
 use std::time::Instant;
 
 use super::live::{ConnectButton, LiveCard};

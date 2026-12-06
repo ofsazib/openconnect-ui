@@ -1737,11 +1737,7 @@ impl SettingsState {
                 Vec::new()
             }
             SettingsMsg::Import(msg) => self.on_import(msg),
-            SettingsMsg::Tab(tab) => self.on_tab(tab),
-            SettingsMsg::Search(q) => {
-                self.search = q.chars().take(SEARCH_MAX).collect();
-                Vec::new()
-            }
+            m @ (SettingsMsg::Tab(_) | SettingsMsg::Search(_)) => self.on_tab_or_search(m),
             m @ SettingsMsg::History(_) => self.on_history(m),
             m @ (SettingsMsg::Trusted(_)
             | SettingsMsg::Location(_)
@@ -1777,6 +1773,19 @@ impl SettingsState {
             _ => None,
         };
         req.map(SettingsEffect::History).into_iter().collect()
+    }
+
+    /// `Tab` ([`Self::on_tab`]) or `Search` (task 045: kept to its first [`SEARCH_MAX`]
+    /// characters, no effect); any other message does nothing.
+    fn on_tab_or_search(&mut self, msg: SettingsMsg) -> Vec<SettingsEffect> {
+        match msg {
+            SettingsMsg::Tab(tab) => self.on_tab(tab),
+            SettingsMsg::Search(q) => {
+                self.search = q.chars().take(SEARCH_MAX).collect();
+                Vec::new()
+            }
+            _ => Vec::new(),
+        }
     }
 
     /// A tab was selected: the History tab's load (task 027) and, for `General`, the login

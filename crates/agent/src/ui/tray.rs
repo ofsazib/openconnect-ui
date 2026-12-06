@@ -1244,6 +1244,26 @@ impl TrayApp {
         }
     }
 
+    /// Task 045: an appearance change (`ThemeChanged`) in the password prompt, the code dialog
+    /// or the trust window becomes `UiMsg::Appearance`, as in the Settings window and the
+    /// popover (which send their own); other events and other windows: nothing.
+    fn dialog_theme_event(
+        &mut self,
+        event_loop: &ActiveEventLoop,
+        id: WindowId,
+        event: &WindowEvent,
+    ) {
+        let dialog = self
+            .prompt_window
+            .as_ref()
+            .is_some_and(|(w, _)| w.id() == id)
+            || self.otp_window.as_ref().is_some_and(|(w, _)| w.id() == id)
+            || self.trust_window.as_ref().is_some_and(|w| w.id() == id);
+        if dialog && let Some(msg) = settings_event_msg(event) {
+            self.dispatch(event_loop, msg);
+        }
+    }
+
     /// Redraws the open Settings window when its live card changed (task 045: the uptime step,
     /// a state change), as the popover does with its model.
     fn refresh_settings(&mut self) {
@@ -1507,20 +1527,14 @@ impl ApplicationHandler<UserEvent> for TrayApp {
         if self.window_key_command(event_loop, id, &event) {
             return;
         }
+        self.dialog_theme_event(event_loop, id, &event);
         if let Some((window, _)) = self.otp_window.as_mut().filter(|(w, _)| w.id() == id) {
             match event {
                 WindowEvent::CloseRequested => {
                     self.dispatch(event_loop, UiMsg::Otp(OtpMsg::CloseRequested));
                 }
                 WindowEvent::RedrawRequested => self.draw_otp(event_loop),
-                other => {
-                    // Task 045: an appearance change here re-themes like the Settings window's.
-                    let msg = settings_event_msg(&other);
-                    window.on_event(&other);
-                    if let Some(msg) = msg {
-                        self.dispatch(event_loop, msg);
-                    }
-                }
+                other => window.on_event(&other),
             }
             return;
         }
@@ -1530,14 +1544,7 @@ impl ApplicationHandler<UserEvent> for TrayApp {
                     self.dispatch(event_loop, UiMsg::Prompt(PromptMsg::CloseRequested));
                 }
                 WindowEvent::RedrawRequested => self.draw_prompt(event_loop),
-                other => {
-                    // Task 045: an appearance change here re-themes like the Settings window's.
-                    let msg = settings_event_msg(&other);
-                    window.on_event(&other);
-                    if let Some(msg) = msg {
-                        self.dispatch(event_loop, msg);
-                    }
-                }
+                other => window.on_event(&other),
             }
             return;
         }
@@ -1551,14 +1558,7 @@ impl ApplicationHandler<UserEvent> for TrayApp {
                     self.dispatch(event_loop, UiMsg::Trust(TrustMsg::CloseRequested));
                 }
                 WindowEvent::RedrawRequested => self.draw_trust(event_loop),
-                other => {
-                    // Task 045: an appearance change here re-themes like the Settings window's.
-                    let msg = settings_event_msg(&other);
-                    window.on_event(&other);
-                    if let Some(msg) = msg {
-                        self.dispatch(event_loop, msg);
-                    }
-                }
+                other => window.on_event(&other),
             }
             return;
         }
@@ -1885,6 +1885,45 @@ mod tests {
             assert_eq!(settings_event_msg(&other), None, "{other:?}");
         }
         assert!(!redraws(&UiMsg::Tick));
+    }
+
+    /// Task 045: the Settings window redraws when its live card changed (the uptime step, a
+    /// state change) and not for the same card again; before the first draw it does.
+    #[test]
+    fn settings_live_card_change_redraws() {
+        use ocui_core::ipc::TunnelState;
+        use ocui_core::profile::{Auth, ProfileId, ProfileName};
+        use ocui_core::ui_model::{ProfileEntry, UiModel};
+        let t = Instant::now();
+        let id = ProfileId::parse("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1").unwrap();
+        let entries = vec![ProfileEntry {
+            id,
+            name: ProfileName::try_from("Work").unwrap(),
+            auth: Auth::Password,
+        }];
+        let mut m = UiModel::new(entries, false, t);
+        let _ = m.on_state(TunnelState::Idle {}, t, 0);
+        let idle = LiveCard::of(&m.view(t));
+        assert!(settings_live_changed(None, &idle));
+        assert!(!settings_live_changed(Some(&idle), &idle.clone()));
+        let _ = m.on_state(
+            TunnelState::Connected {
+                profile_id: id,
+                ip: "10.0.0.7".parse().unwrap(),
+                since: 0,
+            },
+            t,
+            0,
+        );
+        let up = LiveCard::of(&m.view(t));
+        assert!(settings_live_changed(Some(&idle), &up));
+        // One uptime step later (60 s): the card changed.
+        let later = LiveCard::of(&m.view(t + std::time::Duration::from_secs(60)));
+        assert!(settings_live_changed(Some(&up), &later));
+        assert!(!settings_live_changed(
+            Some(&up),
+            &LiveCard::of(&m.view(t + std::time::Duration::from_secs(30)))
+        ));
     }
 
     /// Task 043.03: without a tray item the windows are centred by the last icon rect read,

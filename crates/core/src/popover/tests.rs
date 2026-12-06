@@ -1034,7 +1034,7 @@ fn height_parts_task_045() {
         0,
     );
     let up = PopoverModel::of(&m.view(t));
-    assert!(!up.fields.is_empty());
+    assert_ne!(up.fields.len(), 0);
     let want = base
         + FIELDS_H
         + rows(up.actions.len()) * ROW_H

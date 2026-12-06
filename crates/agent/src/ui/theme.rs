@@ -4,7 +4,7 @@
 //! appearance and the controller keeps the last one received.
 //!
 //! [`install`] runs once on a new window's context: it sets the fonts (Inter Regular first in
-//! the proportional chain, Inter SemiBold as the [`STRONG_FAMILY`] family, the icon font as its
+//! the proportional chain, Inter Semibold as the [`STRONG_FAMILY`] family, the icon font as its
 //! own family outside the text chains, egui's default fonts after them), and edits the light
 //! and dark styles in place: colours, radii, spacing and the text styles of
 //! `ocui_core::theme::TYPE` (egui `Small` 13, `Body` and `Button` 15, `Heading` 22, `Monospace`
@@ -22,18 +22,18 @@ use ocui_core::theme::{Appearance, METRICS, Palette, Rgb, TYPE, palette};
 
 /// The icon font's family name.
 pub const ICON_FAMILY: &str = "ocui-icons";
-/// The semibold text family (task 045): Inter SemiBold, then the proportional chain.
+/// The semibold text family (task 045): Inter Semibold, then the proportional chain.
 pub const STRONG_FAMILY: &str = "ocui-strong";
 
 /// The icon font: a 7-glyph subset of `emoji-icon-font.ttf` (MIT; `assets/icons.txt`).
 const ICON_FONT: &[u8] = include_bytes!("../../assets/icons.ttf");
 /// Inter Regular, subset (OFL-1.1; `assets/inter.txt`, ADR 0019).
 const INTER_REGULAR: &[u8] = include_bytes!("../../assets/inter-regular.ttf");
-/// Inter SemiBold, subset (OFL-1.1; `assets/inter.txt`, ADR 0019).
+/// Inter Semibold, subset (OFL-1.1; `assets/inter.txt`, ADR 0019).
 const INTER_SEMIBOLD: &[u8] = include_bytes!("../../assets/inter-semibold.ttf");
 /// The font-data key of Inter Regular.
 pub const INTER_REGULAR_KEY: &str = "inter-regular";
-/// The font-data key of Inter SemiBold.
+/// The font-data key of Inter Semibold.
 pub const INTER_SEMIBOLD_KEY: &str = "inter-semibold";
 
 /// The icons the windows draw (closed list), one code point each in the icon font.
@@ -387,7 +387,6 @@ pub fn status_dot(ui: &mut Ui, c: Color32, diameter: f32) -> Response {
 }
 
 /// The primary button: the accent fill and the accent text.
-#[must_use]
 pub fn primary_button(ui: &Ui, text: &str) -> Button<'static> {
     let p = current(ui);
     Button::new(strong(text).color(color(p.accent_text)))
@@ -397,7 +396,6 @@ pub fn primary_button(ui: &Ui, text: &str) -> Button<'static> {
 }
 
 /// The destructive button: the danger fill and text.
-#[must_use]
 pub fn danger_button(ui: &Ui, text: &str) -> Button<'static> {
     let p = current(ui);
     Button::new(strong(text).color(color(p.danger_text)))
@@ -407,7 +405,6 @@ pub fn danger_button(ui: &Ui, text: &str) -> Button<'static> {
 }
 
 /// The destructive outline button: no fill, the danger border and text.
-#[must_use]
 pub fn danger_outline_button(ui: &Ui, text: &str) -> Button<'static> {
     let p = current(ui);
     Button::new(RichText::new(text).color(color(p.danger_text)))
@@ -417,7 +414,6 @@ pub fn danger_outline_button(ui: &Ui, text: &str) -> Button<'static> {
 }
 
 /// A secondary button: the button fill, the field border and the text colour.
-#[must_use]
 pub fn secondary_button(ui: &Ui, text: &str) -> Button<'static> {
     let p = current(ui);
     Button::new(RichText::new(text).color(color(p.text)))

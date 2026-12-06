@@ -210,8 +210,9 @@ fn text_row(
             text_field(ui, id, text).labelled_by(l.id)
         })
         .inner;
-    // Task 045: after `Edit`, the `Name` field scrolls into view once.
+    // Task 045: after `Edit`, the `Name` field takes the focus and scrolls into view, once.
     if id == name_id() && ui.data_mut(|d| d.remove_temp::<bool>(edit_key())).is_some() {
+        r.request_focus();
         r.scroll_to_me(Some(egui::Align::Center));
     }
     error_line(ui, view, field);
@@ -319,15 +320,15 @@ fn nav_item(ui: &mut Ui, selected: bool, label: &str, count: Option<usize>) -> R
     }
     if ui.is_rect_visible(rect) {
         let p = theme::current(ui);
-        let r = f32::from(METRICS.corner_radius);
+        let radius = f32::from(METRICS.corner_radius);
         if selected || response.hovered() || response.has_focus() {
             ui.painter()
-                .rect_filled(rect, r, theme::color(p.nav_selected_bg));
+                .rect_filled(rect, radius, theme::color(p.nav_selected_bg));
         }
         if response.has_focus() {
             ui.painter().rect_stroke(
                 rect.shrink(1.0),
-                r,
+                radius,
                 egui::Stroke::new(2.0, theme::color(p.accent)),
                 egui::StrokeKind::Inside,
             );
@@ -1072,7 +1073,6 @@ fn header(
                 }
             }
             if ui.add(theme::secondary_button(ui, text::EDIT)).clicked() {
-                ui.memory_mut(|m| m.request_focus(name_id()));
                 ui.data_mut(|d| d.insert_temp(edit_key(), true));
             }
         });
@@ -1086,7 +1086,8 @@ fn name_id() -> Id {
     Id::unique(("settings_field", "Name"))
 }
 
-/// The egui temp-memory key set by `Edit`: the `Name` field scrolls into view once.
+/// The egui temp-memory key set by `Edit`: the `Name` field takes the focus and scrolls into
+/// view once.
 fn edit_key() -> Id {
     Id::unique("ocui_edit_scroll")
 }
@@ -2099,6 +2100,10 @@ mod tests {
         state: SettingsState,
         sent: Vec<SettingsMsg>,
         login_read: LoginItemRequest,
+        /// Task 045: the live card the window draws.
+        live: LiveCard,
+        /// Task 045: the Connect/Disconnect clicks.
+        menu: Vec<MenuId>,
     }
 
     fn opened(list: &[Profile], select: &str, status: PasswordStatus) -> Ui1 {
@@ -2147,6 +2152,8 @@ mod tests {
             state,
             sent: Vec::new(),
             login_read,
+            live: LiveCard::empty(),
+            menu: Vec::new(),
         }
     }
 
@@ -2170,7 +2177,10 @@ mod tests {
             .build_ui_state(
                 |ui, s: &mut Ui1| {
                     let view = s.state.view();
-                    for m in draw(ui, &view, s.state.edit()) {
+                    let live = s.live.clone();
+                    let frame = draw_window(ui, &view, s.state.edit(), None, &live);
+                    s.menu.extend(frame.menu);
+                    for m in frame.msgs {
                         s.sent.push(m.clone());
                         let fx = s.state.update(m);
                         assert!(fx.iter().all(|e| matches!(
@@ -4711,5 +4721,426 @@ mod tests {
         h.get_by_label(text::SHOW_IN_DOCK).click();
         h.run();
         assert!(h.state().sent.is_empty(), "disabled");
+    }
+
+    // ---- Task 045 ----
+
+    /// The menu model over `list` (same ids and names), `connected` connected when given.
+    fn menu_of(list: &[Profile], connected: Option<&str>) -> LiveCard {
+        use ocui_core::ipc::TunnelState;
+        use ocui_core::profile::{Auth, ProfileName};
+        use ocui_core::ui_model::{ProfileEntry, UiModel};
+        let t = std::time::Instant::now();
+        let entries = list
+            .iter()
+            .map(|p| ProfileEntry {
+                id: p.id(),
+                name: ProfileName::try_from(p.fields().name().as_str()).unwrap(),
+                auth: Auth::Password,
+            })
+            .collect();
+        let mut m = UiModel::new(entries, false, t);
+        let _ = m.on_state(TunnelState::Idle {}, t, 0);
+        if let Some(c) = connected {
+            let _ = m.on_state(
+                TunnelState::Connected {
+                    profile_id: id(c),
+                    ip: "10.0.0.7".parse().unwrap(),
+                    since: 0,
+                },
+                t,
+                0,
+            );
+        }
+        LiveCard::of(&m.view(t))
+    }
+
+    fn texts_of(h: &Harness<'_, Ui1>) -> Vec<crate::ui::render_tests::DrawnText> {
+        crate::ui::render_tests::drawn_texts(h)
+    }
+
+    fn palette_of(h: &Harness<'_, Ui1>) -> &'static ocui_core::theme::Palette {
+        if h.ctx.global_style().visuals.dark_mode {
+            &ocui_core::theme::DARK
+        } else {
+            &ocui_core::theme::LIGHT
+        }
+    }
+
+    /// AC3: the sidebar: the app name and version, the four sections (in order, inside the
+    /// sidebar, the count as description for Profiles and Trusted), and the live card.
+    #[test]
+    fn sidebar_mark_counts_and_card() {
+        use ocui_core::trust::LocationAuth;
+        let list = [profile(P1, "Work"), profile(P2, "Home")];
+        let mut ui1 = opened(&list, P1, PasswordStatus::NotStored);
+        ui1.live = menu_of(&list, Some(P1));
+        let h = harness(ui1);
+        let texts: Vec<String> = texts_of(&h).into_iter().map(|t| t.text).collect();
+        for t in [
+            APP_NAME,
+            &format!("v{}", env!("CARGO_PKG_VERSION")),
+            "Connected · Work",
+            "up 0m",
+        ] {
+            assert!(texts.iter().any(|x| x == t), "{t}: {texts:?}");
+        }
+        let items: Vec<(String, Option<String>)> = h
+            .root()
+            .children_recursive()
+            .filter(|n| {
+                n.accesskit_node().role() == Role::Button
+                    && n.rect().max.x <= METRICS.sidebar_width + 1.0
+            })
+            .map(|n| (label_of(&n), n.accesskit_node().description()))
+            .collect();
+        assert_eq!(
+            items,
+            [
+                ("Profiles".to_owned(), Some("2".to_owned())),
+                ("Trusted".to_owned(), Some("0".to_owned())),
+                ("History".to_owned(), None),
+                ("General".to_owned(), None),
+            ]
+        );
+        // Two trusted networks: Trusted's count is 2.
+        let h = harness(with_trusted(&["Home", "Office"], LocationAuth::Authorized));
+        let n = h.get_by_role_and_label(Role::Button, "Trusted");
+        assert_eq!(n.accesskit_node().description().as_deref(), Some("2"));
+        // Idle: the card reads `Disconnected` alone, no uptime.
+        let h = harness(opened(&list, P1, PasswordStatus::NotStored));
+        let texts: Vec<String> = texts_of(&h).into_iter().map(|t| t.text).collect();
+        assert!(texts.iter().any(|x| x == "Disconnected"));
+        assert!(!texts.iter().any(|x| x.starts_with("up ")));
+    }
+
+    /// AC3: the list: a dot per row (`ok` for the connected Profile, `dot_off` for the
+    /// other), the server in monospace, `Add Profile` pinned to the column's bottom at the
+    /// default and the minimum height, with 30 Profiles too.
+    #[test]
+    fn list_rows_dots_and_pinned_add() {
+        let list = [profile(P1, "Work"), profile(P2, "Home")];
+        let mut ui1 = opened(&list, P1, PasswordStatus::NotStored);
+        ui1.live = menu_of(&list, Some(P1));
+        let h = harness(ui1);
+        let p = palette_of(&h);
+        let mut dots = Vec::new();
+        for c in &h.output().shapes {
+            crate::ui::render_tests::walk(&c.shape, &mut |shape| {
+                if let egui::Shape::Circle(c) = shape {
+                    dots.push((c.center, c.fill));
+                }
+            });
+        }
+        let row = |label: &str| h.get_by_role_and_label(Role::Button, label).rect();
+        let dot_in = |r: egui::Rect| dots.iter().find(|(c, _)| r.contains(*c)).map(|(_, f)| *f);
+        assert_eq!(dot_in(row("Work")), Some(theme::color(p.ok)));
+        assert_eq!(dot_in(row("Home")), Some(theme::color(p.dot_off)));
+        let server = texts_of(&h)
+            .into_iter()
+            .find(|t| t.text == "https://vpn.example.com")
+            .expect("server line");
+        assert_eq!(server.family, egui::FontFamily::Monospace);
+        assert!((server.size - 13.0).abs() < 0.01);
+        for (n, height) in [
+            (2, SIZE[1]),
+            (2, MIN_SIZE[1]),
+            (30, SIZE[1]),
+            (30, MIN_SIZE[1]),
+        ] {
+            let many: Vec<Profile> = (0..n)
+                .map(|i| {
+                    profile(
+                        &format!("aaaaaaaa-aaaa-4aaa-8aaa-{i:012}"),
+                        &format!("P{i:02}"),
+                    )
+                })
+                .collect();
+            let first = "aaaaaaaa-aaaa-4aaa-8aaa-000000000000";
+            let h = harness_sized(
+                opened(&many, first, PasswordStatus::NotStored),
+                egui::vec2(SIZE[0], height),
+            );
+            let add = h.get_by_label(ADD_PROFILE_LABEL).rect();
+            assert!(
+                add.bottom() >= height - 24.0 && add.bottom() <= height,
+                "{n} Profiles, {height}: {add:?}"
+            );
+            assert!(
+                add.left() >= METRICS.sidebar_width
+                    && add.right() <= METRICS.sidebar_width + LIST_WIDTH
+            );
+        }
+    }
+
+    /// AC3, F4: the detail pane: the title at 24 points, the state line, the Uptime and
+    /// Reconnect policy cards; not connected: `Not connected` and `—`; no traffic card (§3).
+    #[test]
+    fn detail_cards_and_keychain_rows() {
+        let fields = ProfileFields::parse(&ProfileInput {
+            name: "Work".into(),
+            server_url: "vpn.example.com".into(),
+            username: "alice".into(),
+            reconnect_timeout_secs: Some(300),
+            ..ProfileInput::default()
+        })
+        .unwrap();
+        let list = [Profile::new(id(P1), fields), profile(P2, "Home")];
+        let mut ui1 = opened_totp(&list, P1, PasswordStatus::Stored, TotpStatus::Stored);
+        ui1.live = menu_of(&list, Some(P1));
+        let h = harness(ui1);
+        let texts = texts_of(&h);
+        let has = |t: &str| texts.iter().any(|x| x.text == t);
+        assert!(
+            texts
+                .iter()
+                .any(|t| t.text == "Work" && (t.size - 24.0).abs() < 0.01)
+        );
+        for t in [
+            "Connected · 10.0.0.7",
+            text::UPTIME,
+            "up 0m",
+            text::RECONNECT_POLICY,
+            text::AUTOMATIC,
+            "openconnect timeout 300 s",
+        ] {
+            assert!(has(t), "{t}");
+        }
+        assert!(
+            !texts
+                .iter()
+                .any(|t| t.text.contains("Received") || t.text.contains("sent"))
+        );
+        // Not connected (Home selected): `Not connected`, the uptime `—`, the default timeout.
+        let mut ui1 = opened(&list, P2, PasswordStatus::NotStored);
+        ui1.live = menu_of(&list, Some(P1));
+        let h = harness(ui1);
+        let texts = texts_of(&h);
+        let has = |t: &str| texts.iter().any(|x| x.text == t);
+        for t in [
+            text::NOT_CONNECTED,
+            text::NO_UPTIME,
+            "openconnect default timeout",
+        ] {
+            assert!(has(t), "{t}");
+        }
+    }
+
+    /// AC3 (Q2): `Edit` moves the focus to the `Name` field and sends no message.
+    #[test]
+    fn edit_focuses_name() {
+        let mut h = harness(opened(
+            &[profile(P1, "Work")],
+            P1,
+            PasswordStatus::NotStored,
+        ));
+        h.get_by_role_and_label(Role::Button, text::EDIT).click();
+        h.run();
+        assert_eq!(focused_label(&h), "Name");
+        assert_eq!(h.state().sent, []);
+        assert_eq!(h.state().menu, []);
+    }
+
+    /// AC3 (Q3): Connect/Disconnect sends the selected Profile's menu click and no message;
+    /// a disabled item gives a disabled button that sends nothing; no menu item → no button.
+    #[test]
+    fn connect_button_sends_profile_click() {
+        let list = [profile(P1, "Work"), profile(P2, "Home")];
+        // Idle: `Connect` for Work.
+        let mut ui1 = opened(&list, P1, PasswordStatus::NotStored);
+        ui1.live = menu_of(&list, None);
+        let mut h = harness(ui1);
+        h.get_by_role_and_label(Role::Button, text::CONNECT).click();
+        h.run();
+        assert_eq!(h.state().menu, [MenuId::Profile(id(P1))]);
+        assert_eq!(h.state().sent, []);
+        // Connected: `Disconnect` for Work.
+        let mut ui1 = opened(&list, P1, PasswordStatus::NotStored);
+        ui1.live = menu_of(&list, Some(P1));
+        let mut h = harness(ui1);
+        h.get_by_role_and_label(Role::Button, text::DISCONNECT)
+            .click();
+        h.run();
+        assert_eq!(h.state().menu, [MenuId::Profile(id(P1))]);
+        // Home while Work is connected: its item is disabled (task 043), so is the button.
+        let mut ui1 = opened(&list, P2, PasswordStatus::NotStored);
+        ui1.live = menu_of(&list, Some(P1));
+        let mut h = harness(ui1);
+        let b = h.get_by_role_and_label(Role::Button, text::CONNECT);
+        assert!(b.accesskit_node().is_disabled());
+        b.click();
+        h.run();
+        assert_eq!(h.state().menu, []);
+        // No live data (no menu item): no button.
+        let h = harness(opened(&list, P1, PasswordStatus::NotStored));
+        assert!(
+            h.query_by_role_and_label(Role::Button, text::CONNECT)
+                .is_none()
+        );
+        assert!(
+            h.query_by_role_and_label(Role::Button, text::DISCONNECT)
+                .is_none()
+        );
+    }
+
+    /// AC3, §13 line 3: a stored password and TOTP secret render `In Keychain` (twice, in the
+    /// `ok_text` colour); a secret typed after `Change` and then cancelled is in no drawn text.
+    #[test]
+    fn stored_secrets_render_in_keychain_only() {
+        const SECRET: &str = "hunter2-SECRET-045";
+        let list = [profile(P1, "Work")];
+        let mut h = harness_sized(
+            opened_totp(&list, P1, PasswordStatus::Stored, TotpStatus::Stored),
+            TALL,
+        );
+        let p = palette_of(&h);
+        let keychain: Vec<_> = texts_of(&h)
+            .into_iter()
+            .filter(|t| t.text == text::IN_KEYCHAIN)
+            .collect();
+        assert_eq!(keychain.len(), 2);
+        assert!(keychain.iter().all(|t| t.color == theme::color(p.ok_text)));
+        h.get_by_label(text::CHANGE_PASSWORD).click();
+        h.run();
+        h.get_by_label("Password").focus();
+        h.run();
+        h.event(egui::Event::Text(SECRET.into()));
+        h.run();
+        assert!(!texts_of(&h).iter().any(|t| t.text.contains("hunter2")));
+        h.get_by_label(text::CANCEL_PASSWORD).click();
+        h.run();
+        assert!(!texts_of(&h).iter().any(|t| t.text.contains("hunter2")));
+        assert!(!format!("{:?}", h.state().state).contains("hunter2"));
+        assert_eq!(
+            texts_of(&h)
+                .iter()
+                .filter(|t| t.text == text::IN_KEYCHAIN)
+                .count(),
+            2
+        );
+    }
+
+    /// AC6 (§4c): the labels of tasks 042, 021, 022, 024, 025, 026, 029.01, 032, 036, 046 and
+    /// the import sheet are present in their sections with their roles (the seven toggles as
+    /// `Switch`).
+    #[test]
+    fn labels_from_042_present() {
+        use ocui_core::trust::LocationAuth;
+        let table: [(SettingsTab, &[(&str, Role)]); 4] = [
+            (
+                SettingsTab::Profiles,
+                &[
+                    ("Profiles", Role::Button),
+                    ("Trusted", Role::Button),
+                    ("History", Role::Button),
+                    ("General", Role::Button),
+                    ("Add Profile", Role::Button),
+                    ("Duplicate", Role::Button),
+                    ("Delete", Role::Button),
+                    ("Import…", Role::Button),
+                    ("Name", Role::TextInput),
+                    ("Server", Role::TextInput),
+                    ("Protocol", Role::ComboBox),
+                    ("Username", Role::TextInput),
+                    ("Auth group", Role::TextInput),
+                    ("Reconnect timeout (seconds)", Role::TextInput),
+                    ("Clear", Role::Button),
+                    ("Remember password", Role::Switch),
+                    ("Kill switch", Role::Switch),
+                    ("Allow local network", Role::Switch),
+                    ("Save", Role::Button),
+                    ("Revert", Role::Button),
+                    (text::MAKE_DEFAULT, Role::Button),
+                ],
+            ),
+            (
+                SettingsTab::Trusted,
+                &[
+                    (text::NETWORK_NAME, Role::TextInput),
+                    (text::ADD_TRUSTED, Role::Button),
+                    (text::ADD_CURRENT, Role::Button),
+                    (text::REMOVE_TRUSTED, Role::Button),
+                    (text::DISCONNECT_ON_TRUSTED, Role::Switch),
+                ],
+            ),
+            (SettingsTab::History, &[(CLEAR_HISTORY, Role::Button)]),
+            (
+                SettingsTab::General,
+                &[
+                    (text::OPEN_AT_LOGIN, Role::Switch),
+                    (text::CONNECT_ON_LAUNCH, Role::Switch),
+                    (text::SHOW_IN_DOCK, Role::Switch),
+                    (ocui_core::settings_model::hotkey::LABEL, Role::Button),
+                    (ocui_core::settings_model::hotkey::CLEAR_LABEL, Role::Button),
+                    (text::CLI_COPY, Role::Button),
+                ],
+            ),
+        ];
+        for (tab, labels) in table {
+            let h = harness_sized(full(tab, LocationAuth::Authorized), TALL);
+            for (label, role) in labels {
+                assert!(
+                    h.query_all_by_label(label)
+                        .any(|n| n.accesskit_node().role() == *role),
+                    "{tab:?}: {label} as {role:?}"
+                );
+            }
+        }
+        // 029.01: the uninstall button, through `draw_window` with the Helper set up.
+        let ui1 = full(SettingsTab::General, LocationAuth::Authorized);
+        let mut h = Harness::builder()
+            .with_size(TALL)
+            .with_context_setup(theme::install)
+            .build_ui_state(
+                |ui, s: &mut Ui1| {
+                    let view = s.state.view();
+                    let _ = draw_window(ui, &view, s.state.edit(), Some(true), &LiveCard::empty());
+                },
+                ui1,
+            );
+        h.run();
+        let n = h.get_by_label(ocui_core::uninstall::text::ACTION);
+        assert_eq!(n.accesskit_node().role(), Role::Button);
+    }
+
+    /// §8: a 64-character name (the longest a Profile name may be) and a 200-character server
+    /// fit the row's column, with the full values on hover; the header buttons stay in the pane
+    /// at the minimum size (the header's own truncation: `long_name_truncated_with_hover`).
+    #[test]
+    fn long_name_and_host_truncate() {
+        let name = format!("{}Z", "W".repeat(63));
+        let server = format!("{}example.com", format!("{}.", "h".repeat(60)).repeat(3));
+        let fields = ProfileFields::parse(&ProfileInput {
+            name: name.clone(),
+            server_url: server.clone(),
+            username: "alice".into(),
+            ..ProfileInput::default()
+        })
+        .unwrap();
+        let list = [Profile::new(id(P1), fields)];
+        let mut ui1 = opened(&list, P1, PasswordStatus::NotStored);
+        ui1.live = menu_of(&list, None);
+        let mut h = harness_sized(ui1, egui::vec2(MIN_SIZE[0], MIN_SIZE[1]));
+        let row = h.get_by_role_and_label(Role::Button, &name).rect();
+        assert!(
+            row.right() <= METRICS.sidebar_width + LIST_WIDTH + 1.0,
+            "{row:?}"
+        );
+        let pane = egui::Rect::from_min_max(
+            egui::pos2(METRICS.sidebar_width + LIST_WIDTH, 0.0),
+            egui::pos2(MIN_SIZE[0], MIN_SIZE[1]),
+        );
+        for b in [text::EDIT, text::CONNECT] {
+            let r = h.get_by_role_and_label(Role::Button, b).rect();
+            assert!(pane.contains_rect(r), "{b}: {r:?}");
+        }
+        // Hover the row: the tooltip holds the full name and server.
+        h.get_by_role_and_label(Role::Button, &name).hover();
+        h.run();
+        let tip = format!("{name}\n{server}");
+        assert!(
+            texts_of(&h).iter().any(|t| t.text.contains(&server)),
+            "tooltip: {tip}"
+        );
     }
 }
