@@ -116,7 +116,7 @@ item n of its _Features_ list.
 | NFR-TEST-001 | Gate: `cargo fmt`, `cargo clippy -D warnings`, `cargo test`, `cargo deny`, run natively on macOS; `core` stays platform-neutral so most logic is tested off macOS                                                                | §Build and test       | p00-foundation        | 000.01, 000.01.01             | Implemented |
 | NFR-TEST-002 | Integration test against a local `ocserv` (Docker) for connect, reconnect and Session cookie reuse, as a separate `make` target outside `check`                                                                                  | §Build and test       | p01-mvp               | 016                           | Implemented |
 | NFR-UX-001   | Modern macOS look: Settings with sidebar and grouped rows, live light/dark theme, menu-bar popover with a status card; every action, shortcut and accessibility label kept | spec A3 | p04-ui-refresh | 042, 043, 043.01, 043.03 | Implemented |
-| NFR-UX-002   | Visual refresh (A5): body text ≥15 pt, titles 22–24 pt, dark-first palette following the macOS appearance live, summary cards, status-dot Profile rows, "In Keychain" credentials, monospace hosts/timers/fingerprints | spec A5 | p04-ui-refresh | 045 | Planned |
+| NFR-UX-002   | Visual refresh (A5): body text ≥15 pt, titles 22–24 pt, dark-first palette following the macOS appearance live, summary cards, status-dot Profile rows, "In Keychain" credentials, monospace hosts/timers/fingerprints | spec A5 | p04-ui-refresh | 045 | Implemented |
 
 ## Foundation
 
