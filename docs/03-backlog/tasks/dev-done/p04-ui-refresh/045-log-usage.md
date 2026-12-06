@@ -12,3 +12,4 @@ PR: (added at step 6)
 | 1     | task-implementer      | Opus   | final-runs fix (resumed) | green             | 490,361 | 237       | 3h 32m 23s |
 | 1     | task-reviewer         | Opus   | normal                   | FAIL              | 237,727 | 74        | 27m 44s    |
 | 2     | task-implementer      | Opus   | fix small (resumed)      | green             | 532,191 | 274       | 4h 11m 50s |
+| 2     | task-reviewer         | Opus   | scoped (resumed)         | PASS (scoped)     | 253,523 | 78        | 9m 48s     |
