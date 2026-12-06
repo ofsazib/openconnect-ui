@@ -26,10 +26,10 @@ The app works but reads as dated and its text is too small. Restyle the Settings
 ## 2. Scope
 
 - A theme module (tokens: colours for dark and light, type scale, radii, spacing) used by every egui window and the popover; dark values from the canvas, light values derived (same roles, contrast ≥4.5:1 for text).
-- Type: body ≥15 pt, secondary 13 pt, section labels 12 pt caps, titles 22–24 pt; Inter-like system UI face (bundled font only if its licence allows and it is added to THIRD-PARTY.md, else the system font), monospace for hosts, timers, IPs and Server fingerprints.
-- Settings window: sidebar (app mark + version, sections Profiles / Trusted networks / History / General with counts, live connection card at the bottom); Profiles section as three columns: sidebar, Profile list (search, status-dot rows, "Add profile" button pinned at the list's bottom), detail pane (title, state line, summary cards: uptime, Reconnect policy; grouped rows: Server, protocol, username, Password / TOTP "In Keychain", Server fingerprint; Edit and Connect/Disconnect buttons).
-- General section: grouped rows with switches (Open at login, Connect on launch, and the 046 Dock row once it exists), shortcut and CLI rows, Uninstall… button.
-- Popover: status card (state, Profile, IP, uptime, Connect/Disconnect), PROFILES list with status dots, Kill switch switch row, footer with "Open OpenConnect UI" and an icon Quit button.
+- Type: body ≥15 pt, secondary 13 pt, section labels 12 pt caps, titles 22–24 pt; Inter-like system UI face (Inter, OFL-1.1, bundled as a subset with its notice and licence in THIRD-PARTY.md (ADR 0019); if it can't be bundled, egui's default face (ADR 0004)), monospace for hosts, timers, IPs and Server fingerprints.
+- Settings window: sidebar (app mark + version, sections Profiles / Trusted / History / General with counts, live connection card at the bottom); Profiles section as three columns: sidebar, Profile list (search, status-dot rows, "Add Profile" button pinned at the list's bottom), detail pane (title, state line, summary cards: uptime, Reconnect policy; grouped rows: Server, protocol, username, Password / TOTP "In Keychain", Server fingerprint; Edit (moves focus to the editor's Name field) and Connect/Disconnect (the selected Profile's menu-item click) buttons).
+- General section: grouped rows with switches (Open at login, Show in Dock (046), Connect on launch), shortcut and CLI rows, Uninstall OpenConnect UI… button.
+- Popover: status card (state, Profile, IP, uptime, Connect/Disconnect), PROFILES list with status dots, Kill switch row while the kill switch is active (its Turn Off Kill Switch button), footer with Settings…, View logs and an icon Quit button.
 - Other windows (prompts, Trusted networks, History) take the same tokens and type scale.
 
 ## 3. Out of Scope
@@ -54,9 +54,9 @@ The app works but reads as dated and its text is too small. Restyle the Settings
 
 ## 6. Acceptance Criteria
 
-- (NFR-UX-002) All text uses the theme's type scale; no text below 12 pt; body text 15 pt (unit test over the theme tokens; snapshot tests of the Profiles, General and popover views).
+- (NFR-UX-002) All text uses the theme's type scale; no text below 12 pt; body text 15 pt (unit test over the theme tokens; structural render tests (size and colour of every text shape) of the Profiles, General and popover views, dark and light).
 - (NFR-UX-002) Dark and light token sets exist; every text/background pair used passes 4.5:1 (or 3:1 at ≥24 pt), checked by a unit test that computes contrast from the tokens.
-- (NFR-UX-002) The Settings window shows the sidebar, Profile list with status dots and pinned Add profile, and the detail pane with summary cards and "In Keychain" for stored secrets; no secret value is ever rendered (test: a Profile with a stored password renders "In Keychain", not the value).
+- (NFR-UX-002) The Settings window shows the sidebar, Profile list with status dots and pinned Add Profile, and the detail pane with summary cards and "In Keychain" for stored secrets; no secret value is ever rendered (test: a Profile with a stored password renders "In Keychain", not the value).
 - (NFR-UX-002) The popover shows the status card, Profile rows with status dots, the Kill switch row and the footer; each control triggers the same command as before (existing tests stay green, plus one per moved control).
 - (NFR-UX-002) Switching macOS appearance repaints with the other token set without reopening the window.
 - (NFR-UX-002) Every pre-existing action, shortcut and accessibility label is still present (test enumerating them against 042/043's lists).
@@ -98,7 +98,7 @@ The app works but reads as dated and its text is too small. Restyle the Settings
 ### Desktop
 
 - [ ] Theme tokens: type scale minimums; contrast of every used pair in both palettes.
-- [ ] Snapshot/render tests: Profiles, General, popover in dark and light.
+- [ ] Structural render tests (no PNG snapshots): Profiles, General, popover in dark and light.
 - [ ] Stored password and TOTP render "In Keychain"; no secret text in the view model (Debug of view model has no secret).
 - [ ] Every action/shortcut/accessibility label from 042/043 still present.
 - [ ] Appearance change → palette switch without reopen.
