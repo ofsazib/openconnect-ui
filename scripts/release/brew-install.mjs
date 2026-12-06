@@ -5,12 +5,17 @@
 // Zero dependencies; Node >= 20. Both subcommands refuse unless CI=true and GITHUB_ACTIONS=true
 // (exit 2): they change the runner's Homebrew. Every brew call is an argv array (no shell) with
 // PINNED_ENV (HOMEBREW_NO_AUTO_UPDATE, HOMEBREW_NO_INSTALL_FROM_API, HOMEBREW_NO_INSTALL_CLEANUP,
-// HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK = 1); the brew subcommands this script runs are the closed
-// list --repository, --prefix, --cellar, info, deps (through brew-closure.mjs), uninstall, install.
+// HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK = 1), except `tap`'s first call; the brew subcommands this
+// script runs are the closed list update (tap only), --repository, --prefix, --cellar, info, deps
+// (through brew-closure.mjs), uninstall, install.
 // git: argv arrays, GIT_TERMINAL_PROMPT=0.
 //
 // usage: node scripts/release/brew-install.mjs tap
-//   The lock (exit 1 on a refusal, before any other call); <tap> = $(brew --repository)/Library/
+//   The lock (exit 1 on a refusal, before any other call); then `brew update` with
+//   HOMEBREW_NO_AUTO_UPDATE=1 and without HOMEBREW_NO_INSTALL_FROM_API (API mode: it updates
+//   Homebrew itself, so it can read the pinned commit's formulae, and touches no homebrew/core
+//   checkout: the runner has none yet; dry run 47630472718 failed on the image's older Homebrew);
+//   <tap> = $(brew --repository)/Library/
 //   Taps/homebrew/homebrew-core (the repository an absolute existing directory; <tap> absent →
 //   created, present → a directory, not a symlink; else exit 1). Without <tap>/.git: `git init -q`,
 //   `git remote add origin <URL>`; with it: `git remote set-url origin <URL>` when `git remote`
@@ -63,9 +68,9 @@ function die(code, why) {
 }
 
 /** stdout of `brew <argv>` with PINNED_ENV (stderr passed through), or exit 1 naming the call. */
-function brew(argv, why = `brew ${argv[0]} failed`) {
+function brew(argv, why = `brew ${argv[0]} failed`, env = { ...process.env, ...PINNED_ENV }) {
   const r = spawnSync('brew', argv, {
-    env: { ...process.env, ...PINNED_ENV },
+    env,
     encoding: 'utf8',
     maxBuffer: 64 * 1024 * 1024,
     stdio: ['ignore', 'pipe', 'inherit'],
@@ -122,6 +127,9 @@ function tapHead(tap, core) {
 
 function tap() {
   const lock = loadLock();
+  const apiEnv = { ...process.env, HOMEBREW_NO_AUTO_UPDATE: '1' };
+  delete apiEnv.HOMEBREW_NO_INSTALL_FROM_API;
+  brew(['update'], 'brew update failed', apiEnv);
   const t = tapDir();
   const st = lst(t);
   if (st === null) mkdirSync(t, { recursive: true });
