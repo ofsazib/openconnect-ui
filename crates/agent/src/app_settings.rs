@@ -16,7 +16,8 @@ use crate::profiles::{OpenError, ensure_private_dir, profile_dir};
 use crate::runtime::settings_worker::{SettingsRepo, SettingsStoreRepo, UnavailableSettingsRepo};
 
 /// Logs the outcome: `app_settings_loaded` with the Default Profile id, `connect_on_launch`,
-/// `trusted_count`, `disconnect_on_trusted` and `hotkey_set` (never a Wi-Fi name), or
+/// `trusted_count`, `disconnect_on_trusted`, `hotkey_set` and `show_in_dock` (never a Wi-Fi
+/// name), or
 /// `app_settings_load_failed` / `app_settings_open_failed` with the error's text (no value, no
 /// path).
 pub fn log_outcome(result: &Result<SettingsStore, OpenError>) {
@@ -28,7 +29,8 @@ pub fn log_outcome(result: &Result<SettingsStore, OpenError>) {
                 connect_on_launch = store.get().connect_on_launch(),
                 trusted_count = store.get().trusted().len(),
                 disconnect_on_trusted = store.get().disconnect_on_trusted(),
-                hotkey_set = store.get().hotkey().is_some()
+                hotkey_set = store.get().hotkey().is_some(),
+                show_in_dock = store.get().show_in_dock()
             ),
             Some(e) => tracing::error!(event = "app_settings_load_failed", error = %e),
         },

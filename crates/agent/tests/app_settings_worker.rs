@@ -1,4 +1,4 @@
-//! Task 022 T18–T20, T19b, T27 and task 024 T7, T29: the Settings worker's app-settings rules ([`AppCore`]) against a
+//! Task 022 T18–T20, T19b, T27, task 024 T7, T29 and task 046 T17–T19: the Settings worker's app-settings rules ([`AppCore`]) against a
 //! real `ProfileStore` and a real `settings.toml` in temp dirs, and the worker thread.
 
 #![forbid(unsafe_code)]
@@ -166,7 +166,7 @@ fn delete_default_clears_both() {
     assert_eq!(snap, AppSnapshot::of(AppSettings::default(), None));
     assert_eq!(
         fs::read_to_string(s.dir.path().join(FILE_NAME)).unwrap(),
-        "schema_version = 3\nconnect_on_launch = false\ntrusted_ssids = []\ndisconnect_on_trusted = false\n"
+        "schema_version = 4\nconnect_on_launch = false\ntrusted_ssids = []\ndisconnect_on_trusted = false\nshow_in_dock = true\n"
     );
 }
 
@@ -494,7 +494,7 @@ fn set_hotkey_job() {
         text.contains("toggle_hotkey = \"ctrl+alt+cmd+KeyV\"\n"),
         "{text}"
     );
-    assert!(text.starts_with("schema_version = 3\n"));
+    assert!(text.starts_with("schema_version = 4\n"));
     assert_eq!(s.app.run(set_hotkey(None), &list).error, None);
     let text = fs::read_to_string(s.dir.path().join(FILE_NAME)).unwrap();
     assert!(!text.contains("toggle_hotkey"), "{text}");
@@ -545,4 +545,97 @@ fn every_app_job_keeps_hotkey() {
     assert_eq!(snap.settings.default_profile(), None);
     assert_eq!(snap.settings.hotkey(), Some(hk(stored)));
     assert_eq!(file_settings(s.dir.path()).hotkey(), Some(hk(stored)));
+}
+
+fn set_dock(on: bool) -> AppJob {
+    AppJob::SetShowInDock {
+        seq: AppSeq::next(),
+        on,
+    }
+}
+
+/// Task 046 T17 (AC6): a wrong-typed `show_in_dock` refuses the file; the start-up snapshot uses
+/// the default (on) and the error is logged with the key and no value.
+#[test]
+fn show_in_dock_wrong_type_uses_default_and_logs_no_value() {
+    let logs = ocui_test_support::capture_logs();
+    let dir = tempfile::tempdir().unwrap();
+    let text = "schema_version = 4\nshow_in_dock = \"Alice's Mac\"\n";
+    fs::write(dir.path().join(FILE_NAME), text).unwrap();
+    let opened = Ok(SettingsStore::open(dir.path()));
+    agent::app_settings::log_outcome(&opened);
+    let snap = agent::app_settings::start_snapshot(&opened);
+    assert_eq!(
+        snap.read_only,
+        Some(SettingsLoadError::WrongType {
+            key: ocui_core::settings::SettingsKey::ShowInDock
+        })
+    );
+    assert!(snap.settings.show_in_dock());
+    let logged = logs.text();
+    assert!(logged.contains("app_settings_load_failed"), "{logged}");
+    assert!(logged.contains("show_in_dock"), "{logged}");
+    assert!(!logged.contains("Alice"), "{logged}");
+    assert_eq!(bytes(dir.path()), text.as_bytes());
+}
+
+/// Task 046 T18: `SetShowInDock` writes the flag and answers its job; the loaded line carries
+/// it; a read-only file refuses it with its bytes unchanged.
+#[test]
+fn set_show_in_dock_writes() {
+    let mut s = setup();
+    let list = s.repo.list();
+    let job = set_dock(false);
+    let snap = s.app.run(job.clone(), &list);
+    assert_eq!(snap.error, None);
+    assert_eq!(snap.answered, Some(job.seq()));
+    assert!(!snap.settings.show_in_dock());
+    let text = fs::read_to_string(s.dir.path().join(FILE_NAME)).unwrap();
+    assert!(text.contains("show_in_dock = false\n"), "{text}");
+    assert!(!file_settings(s.dir.path()).show_in_dock());
+    let logs = ocui_test_support::capture_logs();
+    agent::app_settings::log_outcome(&Ok(SettingsStore::open(s.dir.path())));
+    assert!(
+        logs.text().contains("show_in_dock=false"),
+        "{}",
+        logs.text()
+    );
+
+    let ro = "schema_version = 1\nzz_test_key = 1\n";
+    let mut s = setup_with(Some(ro));
+    let list = s.repo.list();
+    let snap = s.app.run(set_dock(false), &list);
+    assert_eq!(snap.error, Some(AppJobError::ReadOnly));
+    assert_eq!(bytes(s.dir.path()), ro.as_bytes());
+}
+
+/// Task 046 T19 (§9b 021): every other app job and the dangling-default clean-up keep a stored
+/// `show_in_dock = false`.
+#[test]
+fn other_jobs_keep_show_in_dock() {
+    let mut s = setup();
+    let list = s.repo.list();
+    s.app.run(set_dock(false), &list);
+    let jobs = [
+        set_default(s.work).1,
+        set_on(true).1,
+        set_on(false).1,
+        add("Home"),
+        remove("Home"),
+        AppJob::SetDisconnectOnTrusted {
+            seq: AppSeq::next(),
+            on: true,
+        },
+        set_hotkey(Some("ctrl+alt+cmd+KeyV")),
+    ];
+    for job in jobs {
+        assert_eq!(s.app.run(job.clone(), &list).error, None, "{job:?}");
+        assert!(!file_settings(s.dir.path()).show_in_dock(), "{job:?}");
+    }
+    let (mut core, creds) = (WorkerCore::new(), Recording::new());
+    let r = core.run(Job::Delete(s.work), &mut s.repo, creds.as_ref());
+    let snap = s.app.after_job(&r).unwrap();
+    assert_eq!(snap.settings.default_profile(), None);
+    assert!(!snap.settings.show_in_dock());
+    assert!(!file_settings(s.dir.path()).show_in_dock());
 }

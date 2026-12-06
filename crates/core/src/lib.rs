@@ -17,7 +17,7 @@
 //! traffic counters ([`traffic`]), the session history ([`history`], Unix: it reads log
 //! dates), the global hotkey's shortcut type, toggle rule and debounce ([`hotkey`]), the
 //! Helper install model with its `osascript` argument builder ([`helper_setup`]) and the `ocui` ⇄
-//! Agent control protocol ([`control`], task 036), the single-instance claim ([`instance`],
+//! Agent control protocol ([`control`], task 036), the Dock presence rule ([`dock`], task 046), the single-instance claim ([`instance`],
 //! task 037), the window theme's appearance and palettes ([`theme`], task 042) and the
 //! menu-bar popover's item model, state table and placement ([`popover`], task 043) and the
 //! menu-bar item's autosave name and one-shot place check ([`status_item`], task 043.02), the in-app
@@ -30,6 +30,7 @@
 
 pub mod control;
 pub mod credentials;
+pub mod dock;
 pub mod helper_setup;
 #[cfg(unix)]
 pub mod history;

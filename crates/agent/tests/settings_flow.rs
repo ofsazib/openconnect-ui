@@ -862,3 +862,114 @@ fn appearance_change_keeps_sheet_prompt_confirm() {
     assert_eq!(h.ctl().appearance(), Appearance::Light);
     h.shutdown();
 }
+
+/// Task 046 T30 (AC4): `+` → fill → Save: the window stays open (a `Show` wish brings it
+/// forward), the new Profile is the selection and the Profiles tab is shown.
+#[test]
+fn add_save_keeps_window_and_selects() {
+    let (mut h, _) = harness(&[("Work", "alice")]);
+    h.open();
+    h.settings(SettingsMsg::Add);
+    {
+        let f = h.ctl().settings_form().unwrap();
+        *edit(f.name) = "Lab".into();
+        *edit(f.server) = "lab.example.com".into();
+        *edit(f.username) = "carol".into();
+    }
+    assert_eq!(h.ctl().take_window_wish(), WindowWish::None);
+    h.settings(SettingsMsg::Save);
+    h.pump_until(|m| matches!(m, UiMsg::SettingsDone(_)));
+    assert_eq!(h.ctl().take_window_wish(), WindowWish::Show);
+    assert!(h.ctl().settings().is_some(), "the window state is kept");
+    let sv = h.ctl().settings_view().unwrap();
+    let lab = sv
+        .rows
+        .iter()
+        .find(|r| r.name == "Lab")
+        .expect("the list shows the new Profile")
+        .id;
+    assert_eq!(sv.selected, Some(Selected::Existing(lab)));
+    assert_eq!(
+        sv.history.tab,
+        ocui_core::settings_model::SettingsTab::Profiles
+    );
+    assert_eq!(sv.reveal, Some((lab, 1)));
+    h.shutdown();
+}
+
+/// Task 046 T31 (AC5): a Save refused by validation keeps the window and the form with its
+/// error; no window wish, the selection stays the draft.
+#[test]
+fn refused_save_keeps_window() {
+    let (mut h, _) = harness(&[("Work", "alice")]);
+    h.open();
+    h.settings(SettingsMsg::Add);
+    *edit(h.ctl().settings_form().unwrap().name) = "Lab".into();
+    assert_eq!(h.settings(SettingsMsg::Save), Control::Continue);
+    assert_eq!(h.ctl().take_window_wish(), WindowWish::None);
+    let sv = h.ctl().settings_view().unwrap();
+    assert_eq!(sv.selected, Some(Selected::New));
+    assert!(!sv.errors.is_empty(), "{:?}", sv.errors);
+    assert_eq!(sv.reveal, None);
+    assert_eq!(h.probe.take_log(), Vec::<String>::new(), "nothing written");
+    h.shutdown();
+}
+
+/// Task 046 T33 (§8 toggle applies at once): `show_in_dock()` is on at start and follows each
+/// app-settings snapshot.
+#[test]
+fn show_in_dock_follows_snapshot() {
+    use ocui_core::settings::AppSettings;
+    use ocui_core::settings_model::AppSnapshot;
+    let (mut h, _) = harness(&[("Work", "alice")]);
+    assert!(h.ctl().show_in_dock());
+    for on in [false, true] {
+        let snap = AppSnapshot::of(AppSettings::default().with_show_in_dock(on), None);
+        h.handle(UiMsg::AppSettingsDone(Box::new(snap)));
+        assert_eq!(h.ctl().show_in_dock(), on);
+    }
+    h.shutdown();
+}
+
+/// Task 021.01 AC5: an item removed in System Settings shows off when the open window is shown
+/// again (`Settings…` while it is open).
+#[test]
+fn reopen_rereads_login_item() {
+    let login = FakeLoginItem::new(1);
+    let (mut h, _) = harness_with(&[("Work", "alice")], login.clone());
+    h.open();
+    h.wait_general(|g| g.checked);
+    login.set_raw(0);
+    h.open();
+    h.wait_general(|g| !g.checked);
+    assert!(h.general().enabled);
+    assert_eq!(login.names(), ["status", "status"]);
+    h.shutdown();
+}
+
+/// Task 021.01 AC3: while approval is pending, `Open Login Items…` reaches the login item.
+#[test]
+fn approval_button_opens_login_items() {
+    let login = FakeLoginItem::new(2);
+    let (mut h, _) = harness_with(&[("Work", "alice")], login.clone());
+    h.open();
+    h.wait_general(|g| g.open_login_items);
+    h.settings(SettingsMsg::OpenLoginItems);
+    h.shutdown();
+    assert_eq!(login.names(), ["status", "open"]);
+}
+
+/// Task 021.01 repro through the controller: `notFound` in /Applications registers.
+#[test]
+fn not_found_in_applications_registers_through_controller() {
+    let login = FakeLoginItem::new(3);
+    let (mut h, _) = harness_with(&[("Work", "alice")], login.clone());
+    h.open();
+    h.wait_general(|g| g.enabled);
+    assert!(!h.general().checked);
+    h.settings(SettingsMsg::SetOpenAtLogin(true));
+    h.login_done();
+    assert!(h.general().checked);
+    assert_eq!(login.names(), ["status", "register", "status"]);
+    h.shutdown();
+}

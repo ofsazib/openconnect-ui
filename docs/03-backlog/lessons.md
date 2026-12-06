@@ -20,3 +20,5 @@ keeping both sides' lines (`.gitattributes`), so parallel tasks don't conflict o
 | A guard's allow-list match compares the input's whole field for exact equality after a strict parse; a partial, prefix or unparsable value takes the refusing default.   | lossy-parse-guard-match    | 034.01    |
 | A path-shape guard tests a refused name at every position in a word, its end included, not only before each separator; table-test word-final shapes (`abc/tmp`).         | suffix-at-word-end         | 034.02    |
 | A scanner picks a file's layout from its magic by a closed list and refuses any other; never infer the layout from a derived count (slice count).                        | layout-from-magic          | 034.02    |
+| A new background read that runs while a control stays enabled must queue or disable clicks made during it; table-test a click in flight for every trigger of the read.   | click-lost-during-reread   | 021.01    |
+| A handler reading a field of an OS event reads every slot and type the OS may use, and tests on real OS-built objects, not only the pure classifier.                     | os-event-field-shape       | 046       |

@@ -1,12 +1,13 @@
 //! The app settings (task 022): `settings.toml` next to `profiles.toml`, holding the Default
-//! Profile, Connect on launch, (task 023) the Trusted networks and (task 024) the toggle shortcut.
+//! Profile, Connect on launch, (task 023) the Trusted networks, (task 024) the toggle shortcut and
+//! (task 046) Show in Dock.
 //!
 //! [`AppSettings`] holds either no Default Profile, or one [`DefaultChoice`] (a Profile id and
 //! the `connect_on_launch` flag), so "connect on launch without a Default Profile" can't be
 //! held; plus the trusted Wi-Fi names ([`TrustedList`]), `disconnect_on_trusted` and (task 024)
-//! the toggle shortcut ([`Shortcut`], `toggle_hotkey`). The codec ([`codec`]) reads and writes
-//! the file (`schema_version = 3`, the five keys after it; v1 and v2 files are migrated in
-//! memory); the store ([`SettingsStore`], Unix) keeps it in a directory the
+//! the toggle shortcut ([`Shortcut`], `toggle_hotkey`) and (task 046) `show_in_dock`. The codec
+//! ([`codec`]) reads and writes the file (`schema_version = 4`, the six keys after it,
+//! `show_in_dock` included (task 046); v1, v2 and v3 files are migrated in memory); the store ([`SettingsStore`], Unix) keeps it in a directory the
 //! caller passes in, saved by temp file + fsync + rename. No field holds a secret.
 //! `trusted_ssids` holds personal data (Wi-Fi names): it is stored only in this file (mode
 //! 0600) and never logged (`Ssid` has no `Display`; its `Debug` redacts).
@@ -29,10 +30,21 @@ pub const FILE_NAME: &str = "settings.toml";
 pub const TEMP_FILE_NAME: &str = ".settings.toml.tmp";
 /// The largest file read, in bytes (64 KiB); a larger file is refused before parsing.
 pub const MAX_FILE_BYTES: u64 = 65_536;
-/// The `schema_version` this build writes (it also reads 1 [`V1_KEYS`] and 2 [`V2_KEYS`]).
-pub const SCHEMA_VERSION: i64 = 3;
+/// The `schema_version` this build writes (it also reads 1 [`V1_KEYS`], 2 [`V2_KEYS`] and 3
+/// [`V3_KEYS`]).
+pub const SCHEMA_VERSION: i64 = 4;
 /// The keys of the file (closed list).
-pub const SETTINGS_KEYS: [SettingsKey; 6] = [
+pub const SETTINGS_KEYS: [SettingsKey; 7] = [
+    SettingsKey::SchemaVersion,
+    SettingsKey::DefaultProfile,
+    SettingsKey::ConnectOnLaunch,
+    SettingsKey::TrustedSsids,
+    SettingsKey::DisconnectOnTrusted,
+    SettingsKey::ToggleHotkey,
+    SettingsKey::ShowInDock,
+];
+/// The keys a version 3 file may hold (closed list).
+pub const V3_KEYS: [SettingsKey; 6] = [
     SettingsKey::SchemaVersion,
     SettingsKey::DefaultProfile,
     SettingsKey::ConnectOnLaunch,
@@ -77,17 +89,31 @@ impl DefaultChoice {
 }
 
 /// The app settings (see the module docs). `Default`: no Default Profile, no trusted network,
-/// `disconnect_on_trusted` off, no toggle shortcut.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+/// `disconnect_on_trusted` off, no toggle shortcut, `show_in_dock` on.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AppSettings {
     default: Option<DefaultChoice>,
     trusted: TrustedList,
     disconnect_on_trusted: bool,
     hotkey: Option<Shortcut>,
+    show_in_dock: bool,
+}
+
+impl Default for AppSettings {
+    fn default() -> Self {
+        Self {
+            default: None,
+            trusted: TrustedList::default(),
+            disconnect_on_trusted: false,
+            hotkey: None,
+            show_in_dock: true,
+        }
+    }
 }
 
 impl AppSettings {
-    /// Settings with `profile` as the Default Profile and `connect_on_launch`.
+    /// Settings with `profile` as the Default Profile and `connect_on_launch`; the other fields
+    /// at their defaults.
     #[must_use]
     pub fn new(profile: ProfileId, connect_on_launch: bool) -> Self {
         Self {
@@ -95,9 +121,7 @@ impl AppSettings {
                 profile,
                 connect_on_launch,
             }),
-            trusted: TrustedList::default(),
-            disconnect_on_trusted: false,
-            hotkey: None,
+            ..Self::default()
         }
     }
 
@@ -199,6 +223,21 @@ impl AppSettings {
         Self { hotkey, ..self }
     }
 
+    /// Whether the Dock icon shows while an Agent window is open (task 046).
+    #[must_use]
+    pub const fn show_in_dock(&self) -> bool {
+        self.show_in_dock
+    }
+
+    /// These settings with `show_in_dock = on` (task 046).
+    #[must_use]
+    pub fn with_show_in_dock(self, on: bool) -> Self {
+        Self {
+            show_in_dock: on,
+            ..self
+        }
+    }
+
     /// The Default Profile when `listed` holds its id; `None` when unset or when the id names
     /// no listed Profile (a dangling id is read as unset).
     #[must_use]
@@ -266,6 +305,30 @@ mod tests {
         }
         assert_eq!(AppSettings::default().hotkey(), None);
         assert_eq!(s.with_hotkey(None).hotkey(), None);
+    }
+
+    /// Task 046 T16: `show_in_dock` is on by default and every builder keeps it.
+    #[test]
+    fn show_in_dock_defaults_and_builders() {
+        use crate::hotkey::{Key, Modifiers};
+        use crate::trust::{Ssid, TrustedList};
+        assert!(AppSettings::default().show_in_dock());
+        assert!(AppSettings::new(id(1), true).show_in_dock());
+        let s = AppSettings::new(id(1), true).with_show_in_dock(false);
+        assert!(!s.show_in_dock());
+        let hk = Shortcut::new(Modifiers::new(true, true, false, true), Key::KeyV).unwrap();
+        let list = TrustedList::new(vec![Ssid::parse("Home").unwrap()]).unwrap();
+        for t in [
+            s.clone().with_default(id(2)),
+            s.clone().with_connect_on_launch(false),
+            s.clone().without_default(),
+            s.clone().with_trusted(list),
+            s.clone().with_disconnect_on_trusted(true),
+            s.clone().with_hotkey(Some(hk)),
+        ] {
+            assert!(!t.show_in_dock(), "{t:?}");
+        }
+        assert!(s.with_show_in_dock(true).show_in_dock());
     }
 
     #[test]

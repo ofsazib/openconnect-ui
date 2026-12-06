@@ -31,7 +31,9 @@
 //! - `General`: one group with the `Open at login` toggle, its status note, the
 //!   `Open Login Items…` button (approval pending only) and the inline error (task 021), the
 //!   `Connect on launch` toggle, its `Connects <name> when the app starts` note and its inline
-//!   error (task 022) and the `Toggle VPN shortcut` recorder, its `Clear` and its message (task
+//!   error (task 022), the `Show in Dock while a window is open` toggle, its inline error and
+//!   the note `Closing this window keeps OpenConnect UI running in the menu bar.` (task 046) and
+//!   the `Toggle VPN shortcut` recorder, its `Clear` and its message (task
 //!   024); a second group with the `Command-line tool` row (task 036); a third group with
 //!   `Uninstall OpenConnect UI…` (task 029.01; drawn by [`draw_window`] only when the Helper
 //!   install is set up, disabled while a Helper op runs).
@@ -41,7 +43,7 @@
 //! `Cancel`; Return and Escape answer `Cancel`).
 //!
 //! The window's booleans are toggles ([`Toggle`], closed list): `Open at login`,
-//! `Connect on launch`, `Disconnect when I join a trusted network`, `Remember password`,
+//! `Connect on launch`, `Show in Dock while a window is open`, `Disconnect when I join a trusted network`, `Remember password`,
 //! `Kill switch` and `Allow local network`; each is an AccessKit check box labelled with its
 //! visible text, whose toggled state is its value. The import preview's per-row boxes stay
 //! check boxes.
@@ -79,12 +81,13 @@
 //! memory (Known limit 3 of the task covers the transient input events).
 
 use egui::{Button, Id, Key, Modal, Panel, Response, RichText, ScrollArea, TextEdit, Ui};
+use ocui_core::profile::ProfileId;
 use ocui_core::profile::{Auth, DnsMode, Protocol, RoutingMode};
 use ocui_core::settings_model::{
-    DnsList, FormEdit, FormField, GeneralView, HeaderView, HistoryMsg, HistoryView, HotkeyMsg,
-    HotkeyView, ImportEdit, ImportMsg, ImportView, LaunchView, PromptChoice, RouteList, Secret,
-    SecretKind, SecretRow, SettingsMsg, SettingsTab, SettingsView, Text, TrustedMsg, TrustedView,
-    text,
+    DnsList, DockView, FormEdit, FormField, GeneralView, HeaderView, HistoryMsg, HistoryView,
+    HotkeyMsg, HotkeyView, ImportEdit, ImportMsg, ImportView, LaunchView, PromptChoice, RouteList,
+    Secret, SecretKind, SecretRow, SettingsMsg, SettingsTab, SettingsView, Text, TrustedMsg,
+    TrustedView, text,
 };
 use ocui_core::theme::METRICS;
 
@@ -318,13 +321,9 @@ fn clear_confirm(ui: &mut Ui, h: &HistoryView, out: &mut Vec<SettingsMsg>) {
 /// The General section's first group: `Open at login`, its note, `Open Login Items…` and the
 /// inline error, `Connect on launch`, its note and error, and the shortcut recorder (the
 /// `Command-line tool` row is its second group, [`cli_tool`]).
-fn general(
-    ui: &mut Ui,
-    g: &GeneralView,
-    launch: &LaunchView,
-    hotkey: &HotkeyView,
-    out: &mut Vec<SettingsMsg>,
-) {
+fn general(ui: &mut Ui, view: &SettingsView, out: &mut Vec<SettingsMsg>) {
+    let (g, launch, hotkey): (&GeneralView, &LaunchView, &HotkeyView) =
+        (&view.general, &view.launch, &view.hotkey);
     let mut on = g.checked;
     if ui
         .add_enabled(g.enabled, Toggle::new(&mut on, text::OPEN_AT_LOGIN))
@@ -357,7 +356,35 @@ fn general(
     if let Some(error) = &launch.error {
         ui.label(RichText::new(error).color(ui.visuals().error_fg_color));
     }
+    dock_toggle(ui, &view.dock, out);
     recorder(ui, hotkey, out);
+}
+
+/// The `Show in Dock while a window is open` toggle (task 046), its inline error and its note.
+fn dock_toggle(ui: &mut Ui, dock: &DockView, out: &mut Vec<SettingsMsg>) {
+    let mut on = dock.checked;
+    if ui
+        .add_enabled(dock.enabled, Toggle::new(&mut on, text::SHOW_IN_DOCK))
+        .changed()
+    {
+        out.push(SettingsMsg::SetShowInDock(on));
+    }
+    if let Some(error) = &dock.error {
+        ui.label(RichText::new(error).color(ui.visuals().error_fg_color));
+    }
+    ui.label(text::DOCK_NOTE);
+}
+
+/// Whether the list scrolls `row` into view this frame (task 046): `reveal` names `row` with a
+/// number other than `last`, the number the list last scrolled for.
+#[must_use]
+pub fn reveal_due(last: Option<u64>, reveal: Option<(ProfileId, u64)>, row: ProfileId) -> bool {
+    reveal.is_some_and(|(id, n)| id == row && last != Some(n))
+}
+
+/// The egui temp-memory key of the last reveal number the Profile list scrolled for.
+fn reveal_key() -> Id {
+    Id::unique("ocui_profile_reveal")
 }
 
 /// The `Command-line tool` row (task 036): the label, the `ln -s` command (selectable text) and
@@ -573,6 +600,13 @@ fn list_pane(ui: &mut Ui, view: &SettingsView, out: &mut Vec<SettingsMsg>) {
                         .min_size(egui::vec2(ui.available_width(), 0.0)),
                 );
                 let r = r.on_hover_text(&row.name);
+                let last = ui.data(|d| d.get_temp::<u64>(reveal_key()));
+                if reveal_due(last, view.reveal, row.id)
+                    && let Some((_, n)) = view.reveal
+                {
+                    r.scroll_to_me(Some(egui::Align::Center));
+                    ui.data_mut(|d| d.insert_temp(reveal_key(), n));
+                }
                 if r.clicked() {
                     out.push(SettingsMsg::Select(row.id));
                 }
@@ -1349,7 +1383,7 @@ pub fn draw_window(
         }
         SettingsTab::General => section(ui, |ui| {
             theme::group(ui, |ui| {
-                general(ui, &view.general, &view.launch, &view.hotkey, &mut out);
+                general(ui, view, &mut out);
             });
             ui.add_space(METRICS.row_spacing);
             theme::group(ui, |ui| cli_tool(ui, view.cli_command.as_deref()));
@@ -1551,6 +1585,7 @@ mod tests {
                             e,
                             SettingsEffect::Run(_)
                                 | SettingsEffect::CloseWindow
+                                | SettingsEffect::FocusWindow
                                 | SettingsEffect::ChooseFile
                                 | SettingsEffect::LoginItem(_)
                                 | SettingsEffect::History(_)
@@ -2812,8 +2847,16 @@ mod tests {
             Some(&SettingsMsg::Import(ImportMsg::Import))
         );
     }
-    /// The window after the login item's first read answered `status`.
+    /// The window after the login item's first read answered `status` (app in /Applications).
     fn with_login(status: Result<LoginItemStatus, UnknownStatus>) -> Ui1 {
+        with_login_at(status, ocui_core::login_item::AppLocation::Applications)
+    }
+
+    /// The window after the login item's first read answered `status` at `location`.
+    fn with_login_at(
+        status: Result<LoginItemStatus, UnknownStatus>,
+        location: ocui_core::login_item::AppLocation,
+    ) -> Ui1 {
         let mut ui1 = opened(&[profile(P1, "Work")], P1, PasswordStatus::NotStored);
         let read = ui1.login_read;
         let fx = ui1
@@ -2823,6 +2866,7 @@ mod tests {
                 job: LoginItemJob::Read,
                 call: Ok(()),
                 status,
+                location,
             }));
         assert!(fx.is_empty());
         // Task 042: the General section.
@@ -2852,13 +2896,34 @@ mod tests {
         let b = h.get_by_label("Open Login Items…");
         assert_eq!(b.accesskit_node().role(), Role::Button);
 
-        let h = harness(with_login(Ok(LoginItemStatus::NotFound)));
+        let h = harness(with_login_at(
+            Ok(LoginItemStatus::NotFound),
+            ocui_core::login_item::AppLocation::NotBundled,
+        ));
         assert_eq!(checkbox(&h), (false, true));
         assert!(
             h.query_by_label("Available in the installed app only")
                 .is_some()
         );
         assert!(h.query_by_label("Open Login Items…").is_none());
+
+        // Task 021.01: `notFound` in /Applications is enabled with no note; elsewhere the row
+        // says to move the app.
+        let h = harness(with_login(Ok(LoginItemStatus::NotFound)));
+        assert_eq!(checkbox(&h), (false, false));
+        assert!(
+            h.query_by_label("Available in the installed app only")
+                .is_none()
+        );
+        let h = harness(with_login_at(
+            Ok(LoginItemStatus::NotFound),
+            ocui_core::login_item::AppLocation::Elsewhere,
+        ));
+        assert_eq!(checkbox(&h), (false, true));
+        assert!(
+            h.query_by_label("Move OpenConnect UI to Applications to open it at login")
+                .is_some()
+        );
 
         let h = harness(with_login(Ok(LoginItemStatus::Enabled)));
         assert_eq!(checkbox(&h), (true, false));
@@ -2885,10 +2950,19 @@ mod tests {
         h.run();
         assert_eq!(h.state().sent, [SettingsMsg::OpenLoginItems]);
 
-        let mut h = harness(with_login(Ok(LoginItemStatus::NotFound)));
+        let mut h = harness(with_login_at(
+            Ok(LoginItemStatus::NotFound),
+            ocui_core::login_item::AppLocation::Elsewhere,
+        ));
         h.get_by_label("Open at login").click();
         h.run();
         assert!(h.state().sent.is_empty(), "disabled");
+
+        // Task 021.01: `notFound` in /Applications sends the click.
+        let mut h = harness(with_login(Ok(LoginItemStatus::NotFound)));
+        h.get_by_label("Open at login").click();
+        h.run();
+        assert_eq!(h.state().sent, [SettingsMsg::SetOpenAtLogin(true)]);
     }
 
     /// Task 029.01 SV `general_has_the_uninstall_button` (§4c): the General section's third
@@ -3449,6 +3523,7 @@ mod tests {
                 job: LoginItemJob::Read,
                 call: Ok(()),
                 status: Ok(LoginItemStatus::RequiresApproval),
+                location: ocui_core::login_item::AppLocation::Applications,
             }));
         ui1.state.set_cli_command(Some("ln -s a b".to_owned()));
         let _ = ui1.state.update(SettingsMsg::Tab(tab));
@@ -3935,5 +4010,95 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// Task 046 T27: the list scrolls a row into view once per reveal number.
+    #[test]
+    fn reveal_due_table() {
+        let (a, b) = (id(P1), id(P2));
+        for (last, reveal, row, want) in [
+            (None, Some((a, 1)), a, true),
+            (Some(1), Some((a, 1)), a, false),
+            (Some(1), Some((a, 2)), a, true),
+            (None, Some((a, 1)), b, false),
+            (None, None, a, false),
+            (Some(1), None, a, false),
+        ] {
+            assert_eq!(
+                reveal_due(last, reveal, row),
+                want,
+                "{last:?} {reveal:?} {row}"
+            );
+        }
+    }
+
+    /// Task 046 T28 (AC4 scrolled into view): after a duplicate of a long list, the copy (the
+    /// last row) lies inside the list's visible area; before it, it did not.
+    #[test]
+    fn saved_row_scrolled_into_view() {
+        let ids: Vec<String> = (0..40)
+            .map(|n| format!("aaaaaaaa-aaaa-4aaa-8aaa-{n:012x}"))
+            .collect();
+        let mut list: Vec<Profile> = ids[..39]
+            .iter()
+            .enumerate()
+            .map(|(n, i)| profile(i, &format!("Profile {n:02}")))
+            .collect();
+        let ui1 = opened(&list, &ids[0], PasswordStatus::NotStored);
+        let mut h = harness(ui1);
+        let visible = |h: &Harness<'_, Ui1>, label: &str| {
+            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(SIZE[0], SIZE[1]));
+            h.query_all_by_label(label)
+                .filter(|n| n.accesskit_node().role() == Role::Button)
+                .any(|n| screen.contains_rect(n.rect()))
+        };
+        assert!(
+            !visible(&h, "Profile 38"),
+            "the last row starts out of view"
+        );
+        list.push(profile(&ids[39], "Zz copy"));
+        let _ = h
+            .state_mut()
+            .state
+            .update(worker(&list, Outcome::Duplicated(id(&ids[39]))));
+        assert_eq!(h.state().state.view().reveal, Some((id(&ids[39]), 1)));
+        h.run();
+        assert!(visible(&h, "Zz copy"), "the revealed row is in view");
+    }
+
+    /// Task 046 T29 (§4c): the General section's `Show in Dock while a window is open` toggle:
+    /// a labelled check box with its toggled state, its click sends the new value, disabled
+    /// without a writable snapshot; the note under it.
+    #[test]
+    fn show_in_dock_toggle() {
+        let node = |h: &Harness<'_, Ui1>| {
+            let n = h.get_by_label(text::SHOW_IN_DOCK);
+            let n = n.accesskit_node();
+            assert_eq!(n.role(), Role::CheckBox);
+            (
+                n.toggled() == Some(egui::accesskit::Toggled::True),
+                n.is_disabled(),
+            )
+        };
+        for on in [true, false] {
+            let mut h = harness(general(with_app(
+                ocui_core::settings::AppSettings::default().with_show_in_dock(on),
+            )));
+            assert_eq!(node(&h), (on, false), "{on}");
+            assert!(h.query_by_label(text::DOCK_NOTE).is_some());
+            h.get_by_label(text::SHOW_IN_DOCK).click();
+            h.run();
+            assert_eq!(h.state().sent, [SettingsMsg::SetShowInDock(!on)], "{on}");
+        }
+        // No snapshot yet: checked (the default), disabled, a click sends nothing.
+        let mut h = harness(general(opened(
+            &[profile(P1, "Work")],
+            P1,
+            PasswordStatus::NotStored,
+        )));
+        assert_eq!(node(&h), (true, true));
+        h.get_by_label(text::SHOW_IN_DOCK).click();
+        h.run();
+        assert!(h.state().sent.is_empty(), "disabled");
     }
 }

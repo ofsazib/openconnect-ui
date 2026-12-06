@@ -45,13 +45,16 @@ fn result(list: Vec<Profile>, outcome: Outcome) -> SettingsMsg {
     })
 }
 
-/// The jobs of `effects` (panics on `CloseWindow`).
+/// The jobs of `effects` (panics on `CloseWindow`; `FocusWindow` is left out: task 046's
+/// `dock_tests` assert it).
 fn jobs(effects: Vec<SettingsEffect>) -> Vec<Job> {
     effects
         .into_iter()
+        .filter(|e| !matches!(e, SettingsEffect::FocusWindow))
         .map(|e| match e {
             SettingsEffect::Run(j) => *j,
             SettingsEffect::CloseWindow => panic!("unexpected CloseWindow"),
+            SettingsEffect::FocusWindow => unreachable!("filtered out"),
             SettingsEffect::ChooseFile => panic!("unexpected ChooseFile"),
             SettingsEffect::LoginItem(r) => panic!("unexpected login-item request {r:?}"),
             SettingsEffect::History(r) => panic!("unexpected history request {r:?}"),
