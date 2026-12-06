@@ -3,7 +3,7 @@ task: 046
 title: "[Desktop] Dock icon while a window is open, closing keeps the app running, window stays after Add profile"
 type: Story
 priority: P2
-status: In Progress
+status: Changes Requested
 epic: UI refresh
 parent:
 depends_on: [042, 043]
@@ -65,6 +65,7 @@ After adding a Profile the Settings window disappears and can only be reached ag
 - Toggling Show in Dock with a window open: applies immediately.
 - Rapid open/close: the policy follows the final window count (no flicker loop).
 - Known limits: macOS may keep the Dock icon briefly animating after the policy switch; cosmetic.
+- Known limits: once the Agent's exit drops the Dock guard, a `'quit'` Apple event that arrives during the exit has no handler (AppKit's default applies); the process is already ending (review r1 note).
 
 ## 8b. Hostile shapes
 

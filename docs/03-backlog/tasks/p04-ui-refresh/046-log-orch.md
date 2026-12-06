@@ -14,6 +14,8 @@ task: 046 · branch: task/046-dock-icon-while-window-open-and-window-stays-after
 | 2026-12-06 15:15 | 2    | task-implementer (Opus, build, resumed)      | partial → green (see Decisions)                                   | 4m       | 046-log-imp-r1.md      | 884dc73 | crates/it lock refreshed (0.1.1→0.1.3); semgrep nosemgrep lines fixed; only gitleaks (commits) red, from another branch                                                                                              |
 | 2026-12-06 15:41 | 4    | orchestrator                                 | merge-recheck --pre-review: merge-dev; origin/dev merged (021.01) | —        | —                      | 9d65be0 | conflicts: settings_flow.rs (both sides' tests kept), settings_model/mod.rs filter-table doc (`Shown` + `SetShowInDock(_)`); union files checked, no doubled row; fmt-check + clippy --workspace --all-targets clean |
 | 2026-12-06 15:41 | 4    | task-implementer (Sonnet, final-runs, fresh) | partial → accepted (see Decisions)                                | 25m      | —                      | 9d65be0 | make test exit 100: 8 failures, none in a path 046 or the merge touches                                                                                                                                              |
+| 2026-12-06 15:49 | 4    | task-reviewer (Opus, normal)                 | FAIL                                                              | pending  | 046-log-rev-r1.md      | 4163617 | F1 G1 quit reason read as parameter only (attribute shape → User); no test on a real NSAppleEventDescriptor                                                                                                          |
+| 2026-12-06 15:49 | 5    | orchestrator                                 | status Changes Requested                                          | —        | —                      |         | round 2                                                                                                                                                                                                              |
 
 ## Decisions
 
@@ -26,10 +28,19 @@ task: 046 · branch: task/046-dock-icon-while-window-open-and-window-stays-after
 - 2026-12-06 15:15 — implementer `partial` read as green: `make security`'s only red check is `gitleaks (commits)`, whose two findings (99aad107, 4202a34d, `generic-api-key` on Homebrew bottle tokens) sit only on `origin/task/034.05-lock-bundled-homebrew-versions`; `gitleaks git` scans every ref, and the worktrees share one repo. Orchestrator check: `gitleaks git --log-opts=HEAD .` → no leaks (1593 commits), `--log-opts=origin/dev..HEAD` → no leaks. Every other security check is green. Not a defect of 046; flagged for 034.05 in the hand-off.
 - 2026-12-06 15:15 — `crates/it/Cargo.lock` was stale on origin/dev since release 0.1.3 (agent/ocui-core 0.1.1); the refresh rides this branch.
 - 2026-12-06 15:41 — final runs `partial` accepted, reviewer spawned: the 8 `make test` failures are all in crates/helper or agent perf/build_config tests; the task diff touches no `crates/helper` file. 3 are KF-006 (vpnc_wrapper timeouts); 2 (`agent_e2e`, `round_trip`) expect helper `0.1.0`, the Helper installed on this host, against the tree's 0.1.3 (host state since release 0.1.3); `perf_idle_debug_agent_cpu_within_budget` (61 MB / 1.0% CPU under parallel worktree load), `perf_selftest_is_off_in_the_product` (release cross-build) and `bundle_openconnect_compiled_in_paths` are host-dependent. Left for `/run-full-gate` on dev; listed in the hand-off as "needs a task" if they reproduce there.
+- 2026-12-06 15:49 — round 2 size: full — F1 is about a guard (G1, the quit-reason classification), which `small` excludes. Not a guard bypass (the wrong shape fails toward the Quit question) and no earlier same-class finding, so no `approach: change`.
+- 2026-12-06 15:49 — round 2 implementer: fresh Opus (`mode: fix`) — the round-1 implementer's context passed 150k tokens (~400k).
+- 2026-12-06 15:49 — r1 note T33 injects AppSettingsDone instead of SetShowInDock: accept — the reviewer's end-to-end probe ran the full path green.
+- 2026-12-06 15:49 — r1 note T22–T26 in dock_tests.rs, not tests.rs: accept — same assertions.
+- 2026-12-06 15:49 — r1 note ⌘W/⌘Q do nothing on non-Latin layouts: defer — needs a task (hand-off).
+- 2026-12-06 15:49 — r1 note the Dock menu shows AppKit's Quit next to "Quit OpenConnect UI": accept — both reach the Quit path; cosmetic.
+- 2026-12-06 15:49 — r1 note no `'quit'` handler after `finish` drops DockGuard: accept — the process is already exiting. A note on a guard, so it goes in the task doc's Known limits.
+- 2026-12-06 15:49 — r1 note FR-MENU-003 still Planned: accept — set at merge (step 6b).
 
 ## Related logs
 
 - [046-log-plan.md](046-log-plan.md)
 - [046-log-rev-r1-plan.md](046-log-rev-r1-plan.md)
 - [046-log-imp-r1.md](046-log-imp-r1.md)
+- [046-log-rev-r1.md](046-log-rev-r1.md)
 - [046-log-usage.md](046-log-usage.md)
