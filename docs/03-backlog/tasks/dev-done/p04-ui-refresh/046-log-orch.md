@@ -18,6 +18,8 @@ task: 046 · branch: task/046-dock-icon-while-window-open-and-window-stays-after
 | 2026-12-06 15:49 | 5    | orchestrator                                 | status Changes Requested                                           | —        | —                      |         | round 2                                                                                                                                                                                                              |
 | 2026-12-06 15:49 | 2    | orchestrator                                 | status In Progress (round 2); merge-recheck --pre-review: continue | —        | —                      |         |                                                                                                                                                                                                                      |
 | 2026-12-06 15:54 | 2    | task-implementer (Opus, fix, fresh)          | green                                                              | 4m       | 046-log-imp-r2.md      | a86f539 | F1: attribute then parameter, typeType/typeEnumerated only; T42 on real descriptors; task doc §11 QA logout row added (plan Doc fixes row 24)                                                                        |
+| 2026-12-06 15:58 | 4    | task-reviewer (Opus, normal)                 | PASS                                                               | 4m       | 046-log-rev-r2.md      | 057005d | pass_sha 057005d; no findings                                                                                                                                                                                        |
+| 2026-12-06 15:58 | 6    | orchestrator                                 | status In Review, lessons, archived                                | —        | —                      |         |                                                                                                                                                                                                                      |
 
 ## Decisions
 
@@ -38,6 +40,9 @@ task: 046 · branch: task/046-dock-icon-while-window-open-and-window-stays-after
 - 2026-12-06 15:49 — r1 note the Dock menu shows AppKit's Quit next to "Quit OpenConnect UI": accept — both reach the Quit path; cosmetic.
 - 2026-12-06 15:49 — r1 note no `'quit'` handler after `finish` drops DockGuard: accept — the process is already exiting. A note on a guard, so it goes in the task doc's Known limits.
 - 2026-12-06 15:49 — r1 note FR-MENU-003 still Planned: accept — set at merge (step 6b).
+- 2026-12-06 15:58 — r2 note other descriptor types read as a user Quit: accept — the safe side; QA logout row checks the real event. A note on a guard → task doc Known limits.
+- 2026-12-06 15:58 — r2 note forged system reason: accept — plan Known limit 11, no regression; a note on a guard → task doc Known limits.
+- 2026-12-06 15:58 — lessons: new class `os-event-field-shape` from r1 F1.
 
 ## Related logs
 
@@ -46,4 +51,5 @@ task: 046 · branch: task/046-dock-icon-while-window-open-and-window-stays-after
 - [046-log-imp-r1.md](046-log-imp-r1.md)
 - [046-log-rev-r1.md](046-log-rev-r1.md)
 - [046-log-imp-r2.md](046-log-imp-r2.md)
+- [046-log-rev-r2.md](046-log-rev-r2.md)
 - [046-log-usage.md](046-log-usage.md)

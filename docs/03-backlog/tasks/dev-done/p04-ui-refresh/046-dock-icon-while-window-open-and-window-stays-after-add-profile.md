@@ -3,7 +3,7 @@ task: 046
 title: "[Desktop] Dock icon while a window is open, closing keeps the app running, window stays after Add profile"
 type: Story
 priority: P2
-status: In Progress
+status: In Review
 epic: UI refresh
 parent:
 depends_on: [042, 043]
@@ -66,6 +66,8 @@ After adding a Profile the Settings window disappears and can only be reached ag
 - Rapid open/close: the policy follows the final window count (no flicker loop).
 - Known limits: macOS may keep the Dock icon briefly animating after the policy switch; cosmetic.
 - Known limits: once the Agent's exit drops the Dock guard, a `'quit'` Apple event that arrives during the exit has no handler (AppKit's default applies); the process is already ending (review r1 note).
+- Known limits: the quit reason is read only as typeType or typeEnumerated (attribute, then parameter); any other descriptor type is treated as a user Quit, so a logout would show the Quit question (QA logout row checks the real one) (review r2 note).
+- Known limits: a local process can send a `'quit'` Apple event with a system reason and end the Agent without the Quit question, as every `'quit'` did before this task; the reason is classified, the sender is not authenticated (plan Known limit 11, review r2 note).
 
 ## 8b. Hostile shapes
 
