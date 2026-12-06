@@ -246,6 +246,9 @@ impl ocui_core::login_item::LoginItem for NoLoginItem {
         Ok(())
     }
     fn open_login_items(&self) {}
+    fn location(&self) -> ocui_core::login_item::AppLocation {
+        ocui_core::login_item::AppLocation::NotBundled
+    }
 }
 
 struct ChanSink(Mutex<Sender<UiMsg>>);

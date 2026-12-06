@@ -683,6 +683,7 @@ fn sheet_passes_login_results_only() {
         job: LoginItemJob::Read,
         call: Ok(()),
         status: Ok(LoginItemStatus::Enabled),
+        location: crate::login_item::AppLocation::Applications,
     }));
     assert!(fx.is_empty());
     let g = s.view().general;

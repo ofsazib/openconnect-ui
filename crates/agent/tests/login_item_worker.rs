@@ -20,7 +20,8 @@ use agent::runtime::login_item_worker::{LOGIN_ITEM_THREAD, LoginItemWorker};
 use agent::runtime::{UiMsg, UiSink};
 use login_fake::FakeLoginItem;
 use ocui_core::login_item::{
-    LoginItemError, LoginItemJob, LoginItemRequest, LoginItemResult, LoginItemStatus, WindowEpoch,
+    AppLocation, LoginItemError, LoginItemJob, LoginItemRequest, LoginItemResult, LoginItemStatus,
+    WindowEpoch,
 };
 
 const WAIT: Duration = Duration::from_secs(10);
@@ -129,7 +130,8 @@ fn calls_are_serialized() {
     assert_eq!(fake.max_running(), 1);
 }
 
-/// T32: the log line carries the job, the status tag and the error code only.
+/// T32 (task 021.01 AC4): the log line carries the job, the status tag, the location tag and
+/// the error code only.
 #[test]
 fn log_line_carries_job_and_codes_only() {
     let logs = ocui_test_support::capture_logs();
@@ -141,16 +143,31 @@ fn log_line_carries_job_and_codes_only() {
     assert!(w.send(req(e, LoginItemJob::Register)));
     let failed = result(&rx);
     assert_eq!(failed.call, Err(LoginItemError::LaunchDeniedByUser));
+    assert_eq!(failed.location, AppLocation::Applications);
     result(&rx);
+    fake.set_location(AppLocation::Elsewhere);
+    assert!(w.send(req(e, LoginItemJob::Read)));
+    assert_eq!(result(&rx).location, AppLocation::Elsewhere);
     assert!(w.finish());
     let text = logs.text();
     assert!(
-        text.contains("event=\"login_item\" job=\"register\" status=\"not_registered\" error=11"),
+        text.contains(
+            "event=\"login_item\" job=\"register\" status=\"not_registered\" location=\"applications\" error=11"
+        ),
         "{text}"
     );
     assert!(
-        text.contains("event=\"login_item\" job=\"register\" status=\"enabled\""),
+        text.contains(
+            "event=\"login_item\" job=\"register\" status=\"enabled\" location=\"applications\""
+        ),
+        "{text}"
+    );
+    assert!(
+        text.contains(
+            "event=\"login_item\" job=\"read\" status=\"enabled\" location=\"elsewhere\""
+        ),
         "{text}"
     );
     assert!(!text.contains('/'), "{text}");
+    assert!(!text.contains("Users"), "{text}");
 }

@@ -4,10 +4,12 @@
 //! the OS-neutral parts: the closed list of statuses ([`LoginItemStatus::from_raw`]: raw values
 //! 0..=3, anything else is [`UnknownStatus`]), the closed list of errors
 //! ([`LoginItemError::from_code`]: codes 3, 6, 11 and 12 by name, anything else
-//! [`LoginItemError::Other`]), and the worker's rules ([`run`]): every register or unregister call
-//! is followed by a status read, so the caller always gets the status macOS reports.
+//! [`LoginItemError::Other`]), the closed list of app locations ([`AppLocation::classify`]), and
+//! the worker's rules ([`run`]): every register or unregister call is followed by a status read
+//! and a location read, so the caller always gets the status macOS reports.
 
 use std::fmt;
+use std::path::{Component, Path};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 /// The status of the app's login item (closed list: `SMAppService.Status`).
@@ -19,7 +21,8 @@ pub enum LoginItemStatus {
     NotRegistered,
     /// Registered, waiting for the user's approval in System Settings (`requiresApproval`, raw 2).
     RequiresApproval,
-    /// macOS can't find the app's service, e.g. an unbundled dev run (`notFound`, raw 3).
+    /// macOS can't find the app's service (`notFound`, raw 3): an unbundled dev run, or an
+    /// installed app never registered (seen on v0.1.3 in /Applications).
     NotFound,
 }
 
@@ -60,6 +63,67 @@ impl LoginItemStatus {
             Self::NotRegistered => "not_registered",
             Self::RequiresApproval => "requires_approval",
             Self::NotFound => "not_found",
+        }
+    }
+}
+
+/// Where the running app sits (closed list), from its executable's path
+/// ([`AppLocation::classify`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AppLocation {
+    /// `<X>.app/Contents/MacOS/<exe>` with the bundle directly in `/Applications` or
+    /// `$HOME/Applications`.
+    Applications,
+    /// A bundle anywhere else (Downloads, a translocated copy, a sub-folder of /Applications), or a
+    /// path that is relative, holds a `..` component, or could not be read.
+    Elsewhere,
+    /// Not run from an `.app` bundle (an unbundled dev run).
+    NotBundled,
+}
+
+impl AppLocation {
+    /// The location of the executable at `exe`, with `home` the user's home directory:
+    /// 1. `exe` relative, or any component after the root other than a plain name (a `..`;
+    ///    `Path::components` drops an inner `.`) → `Elsewhere`;
+    /// 2. `exe`'s parent not named `MacOS`, its parent not named `Contents`, or the next parent's
+    ///    extension not exactly `app` (case-sensitive) → `NotBundled`;
+    /// 3. the bundle's parent equal to `/Applications`, or to `home` + `Applications` when `home`
+    ///    is given (whole-path equality) → `Applications`; any other parent → `Elsewhere`.
+    #[must_use]
+    pub fn classify(exe: &Path, home: Option<&Path>) -> Self {
+        let mut components = exe.components();
+        if components.next() != Some(Component::RootDir)
+            || !components.all(|c| matches!(c, Component::Normal(_)))
+        {
+            return Self::Elsewhere;
+        }
+        let named =
+            |p: Option<&Path>, name: &str| p.and_then(Path::file_name).is_some_and(|n| n == name);
+        let macos = exe.parent();
+        let contents = macos.and_then(Path::parent);
+        let bundle = contents.and_then(Path::parent);
+        let is_app = bundle.and_then(Path::extension).is_some_and(|e| e == "app");
+        if !named(macos, "MacOS") || !named(contents, "Contents") || !is_app {
+            return Self::NotBundled;
+        }
+        let Some(dir) = bundle.and_then(Path::parent) else {
+            return Self::NotBundled;
+        };
+        let in_home = home.is_some_and(|h| dir == h.join("Applications"));
+        if dir == Path::new("/Applications") || in_home {
+            Self::Applications
+        } else {
+            Self::Elsewhere
+        }
+    }
+
+    /// The log tag (closed list).
+    #[must_use]
+    pub const fn tag(self) -> &'static str {
+        match self {
+            Self::Applications => "applications",
+            Self::Elsewhere => "elsewhere",
+            Self::NotBundled => "not_bundled",
         }
     }
 }
@@ -123,6 +187,8 @@ pub trait LoginItem: Send + Sync {
     fn unregister(&self) -> Result<(), LoginItemError>;
     /// Opens System Settings > Login Items.
     fn open_login_items(&self);
+    /// Where the running app sits.
+    fn location(&self) -> AppLocation;
 }
 
 /// A login-item job (closed list).
@@ -186,6 +252,8 @@ pub struct LoginItemResult {
     pub call: Result<(), LoginItemError>,
     /// The status read after the call.
     pub status: Result<LoginItemStatus, UnknownStatus>,
+    /// The app's location, read after the status.
+    pub location: AppLocation,
 }
 
 impl fmt::Debug for LoginItemResult {
@@ -194,6 +262,7 @@ impl fmt::Debug for LoginItemResult {
             .field("job", &self.job)
             .field("call", &self.call)
             .field("status", &self.status)
+            .field("location", &self.location.tag())
             .finish_non_exhaustive()
     }
 }
@@ -201,7 +270,7 @@ impl fmt::Debug for LoginItemResult {
 /// Runs `req` against `item`: `Read` reads the status; `Register` registers (an
 /// `AlreadyRegistered` error counts as done), then reads; `Unregister` unregisters (a
 /// `JobNotFound` error counts as done), then reads; `OpenLoginItems` opens System Settings and
-/// returns `None`.
+/// returns `None`. After the status it reads the location.
 pub fn run(item: &dyn LoginItem, req: LoginItemRequest) -> Option<LoginItemResult> {
     let call = match req.job {
         LoginItemJob::Read => Ok(()),
@@ -218,11 +287,13 @@ pub fn run(item: &dyn LoginItem, req: LoginItemRequest) -> Option<LoginItemResul
             return None;
         }
     };
+    let status = LoginItemStatus::from_raw(item.status());
     Some(LoginItemResult {
         epoch: req.epoch,
         job: req.job,
         call,
-        status: LoginItemStatus::from_raw(item.status()),
+        status,
+        location: item.location(),
     })
 }
 
@@ -269,6 +340,10 @@ mod tests {
         }
         fn open_login_items(&self) {
             self.calls.lock().unwrap().push("open");
+        }
+        fn location(&self) -> AppLocation {
+            self.calls.lock().unwrap().push("location");
+            AppLocation::Elsewhere
         }
     }
 
@@ -344,62 +419,68 @@ mod tests {
             &'static [&'static str],
         );
         let rows: [Row; 10] = [
-            (J::Read, Ok(()), Ok(()), Some(Ok(())), &["status"]),
+            (
+                J::Read,
+                Ok(()),
+                Ok(()),
+                Some(Ok(())),
+                &["status", "location"],
+            ),
             (
                 J::Register,
                 Ok(()),
                 Ok(()),
                 Some(Ok(())),
-                &["register", "status"],
+                &["register", "status", "location"],
             ),
             (
                 J::Register,
                 Err(E::AlreadyRegistered),
                 Ok(()),
                 Some(Ok(())),
-                &["register", "status"],
+                &["register", "status", "location"],
             ),
             (
                 J::Register,
                 Err(E::JobNotFound),
                 Ok(()),
                 Some(Err(E::JobNotFound)),
-                &["register", "status"],
+                &["register", "status", "location"],
             ),
             (
                 J::Register,
                 Err(E::Other(5)),
                 Ok(()),
                 Some(Err(E::Other(5))),
-                &["register", "status"],
+                &["register", "status", "location"],
             ),
             (
                 J::Unregister,
                 Ok(()),
                 Ok(()),
                 Some(Ok(())),
-                &["unregister", "status"],
+                &["unregister", "status", "location"],
             ),
             (
                 J::Unregister,
                 Ok(()),
                 Err(E::JobNotFound),
                 Some(Ok(())),
-                &["unregister", "status"],
+                &["unregister", "status", "location"],
             ),
             (
                 J::Unregister,
                 Ok(()),
                 Err(E::AlreadyRegistered),
                 Some(Err(E::AlreadyRegistered)),
-                &["unregister", "status"],
+                &["unregister", "status", "location"],
             ),
             (
                 J::Unregister,
                 Ok(()),
                 Err(E::LaunchDeniedByUser),
                 Some(Err(E::LaunchDeniedByUser)),
-                &["unregister", "status"],
+                &["unregister", "status", "location"],
             ),
             (J::OpenLoginItems, Ok(()), Ok(()), None, &["open"]),
         ];
@@ -418,6 +499,7 @@ mod tests {
                 assert_eq!(r.epoch, epoch);
                 assert_eq!(r.job, job);
                 assert_eq!(r.status, Ok(LoginItemStatus::Enabled));
+                assert_eq!(r.location, AppLocation::Elsewhere);
             }
             assert_eq!(fake.calls(), calls, "{job:?}");
         }
@@ -436,6 +518,150 @@ mod tests {
         )
         .unwrap();
         assert_eq!(r.status, Err(UnknownStatus(9)));
+    }
+
+    /// Task 021.01: the location table over bundle shapes and parents (exact whole-path match).
+    #[test]
+    fn classify_table() {
+        use AppLocation as L;
+        let home = Some(Path::new("/Users/u"));
+        let rows: [(&str, Option<&Path>, L); 16] = [
+            (
+                "/Applications/OpenConnect UI.app/Contents/MacOS/agent",
+                home,
+                L::Applications,
+            ),
+            (
+                "/Applications/OpenConnect UI.app/Contents/MacOS/agent",
+                None,
+                L::Applications,
+            ),
+            (
+                "/Users/u/Applications/X.app/Contents/MacOS/agent",
+                home,
+                L::Applications,
+            ),
+            (
+                "/Users/u/Applications/X.app/Contents/MacOS/agent",
+                None,
+                L::Elsewhere,
+            ),
+            (
+                "/Users/v/Applications/X.app/Contents/MacOS/agent",
+                home,
+                L::Elsewhere,
+            ),
+            (
+                "/Users/u/Downloads/X.app/Contents/MacOS/agent",
+                home,
+                L::Elsewhere,
+            ),
+            (
+                "/private/var/folders/ab/T/AppTranslocation/0A1B/d/X.app/Contents/MacOS/agent",
+                home,
+                L::Elsewhere,
+            ),
+            (
+                "/Applications/Sub/X.app/Contents/MacOS/agent",
+                home,
+                L::Elsewhere,
+            ),
+            (
+                "/applications/X.app/Contents/MacOS/agent",
+                home,
+                L::Elsewhere,
+            ),
+            (
+                "/Applications/../tmp/X.app/Contents/MacOS/agent",
+                home,
+                L::Elsewhere,
+            ),
+            // `Path::components` drops an inner `.`: the same directory as /Applications.
+            (
+                "/Applications/./X.app/Contents/MacOS/agent",
+                home,
+                L::Applications,
+            ),
+            (
+                "Applications/X.app/Contents/MacOS/agent",
+                home,
+                L::Elsewhere,
+            ),
+            ("/Users/u/target/debug/agent", home, L::NotBundled),
+            (
+                "/Applications/X.app/Contents/Resources/agent",
+                home,
+                L::NotBundled,
+            ),
+            (
+                "/Applications/X.appx/Contents/MacOS/agent",
+                home,
+                L::NotBundled,
+            ),
+            ("/Applications/X.app/MacOS/agent", home, L::NotBundled),
+        ];
+        for (exe, home, want) in rows {
+            assert_eq!(
+                AppLocation::classify(Path::new(exe), home),
+                want,
+                "{exe} {home:?}"
+            );
+        }
+        for exe in [
+            "/",
+            "/agent",
+            "/Contents/MacOS/agent",
+            "/X.app/Contents/MacOS/agent",
+        ] {
+            assert_ne!(
+                AppLocation::classify(Path::new(exe), home),
+                L::Applications,
+                "{exe}"
+            );
+        }
+    }
+
+    /// The bundle's extension matches exactly: `.APP`, `.app.bak` and a bare `.app` are not
+    /// bundles.
+    #[test]
+    fn classify_extension_exact() {
+        for exe in [
+            "/Applications/X.APP/Contents/MacOS/agent",
+            "/Applications/X.app.bak/Contents/MacOS/agent",
+            "/Applications/.app/Contents/MacOS/agent",
+            "/Applications/X.App/Contents/MacOS/agent",
+        ] {
+            assert_eq!(
+                AppLocation::classify(Path::new(exe), None),
+                AppLocation::NotBundled,
+                "{exe}"
+            );
+        }
+    }
+
+    /// The location tags (closed list).
+    #[test]
+    fn location_tags() {
+        assert_eq!(AppLocation::Applications.tag(), "applications");
+        assert_eq!(AppLocation::Elsewhere.tag(), "elsewhere");
+        assert_eq!(AppLocation::NotBundled.tag(), "not_bundled");
+    }
+
+    /// The result's `Debug` carries the location tag, never a path.
+    #[test]
+    fn result_debug_has_location_tag() {
+        let fake = Fake::new(1);
+        let r = run(
+            &fake,
+            LoginItemRequest {
+                epoch: WindowEpoch::next(),
+                job: LoginItemJob::Read,
+            },
+        )
+        .unwrap();
+        let text = format!("{r:?}");
+        assert!(text.contains("location: \"elsewhere\""), "{text}");
+        assert!(!text.contains('/'), "{text}");
     }
 
     /// Each epoch differs from every earlier one.

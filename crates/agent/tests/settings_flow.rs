@@ -930,3 +930,46 @@ fn show_in_dock_follows_snapshot() {
     }
     h.shutdown();
 }
+
+/// Task 021.01 AC5: an item removed in System Settings shows off when the open window is shown
+/// again (`Settings…` while it is open).
+#[test]
+fn reopen_rereads_login_item() {
+    let login = FakeLoginItem::new(1);
+    let (mut h, _) = harness_with(&[("Work", "alice")], login.clone());
+    h.open();
+    h.wait_general(|g| g.checked);
+    login.set_raw(0);
+    h.open();
+    h.wait_general(|g| !g.checked);
+    assert!(h.general().enabled);
+    assert_eq!(login.names(), ["status", "status"]);
+    h.shutdown();
+}
+
+/// Task 021.01 AC3: while approval is pending, `Open Login Items…` reaches the login item.
+#[test]
+fn approval_button_opens_login_items() {
+    let login = FakeLoginItem::new(2);
+    let (mut h, _) = harness_with(&[("Work", "alice")], login.clone());
+    h.open();
+    h.wait_general(|g| g.open_login_items);
+    h.settings(SettingsMsg::OpenLoginItems);
+    h.shutdown();
+    assert_eq!(login.names(), ["status", "open"]);
+}
+
+/// Task 021.01 repro through the controller: `notFound` in /Applications registers.
+#[test]
+fn not_found_in_applications_registers_through_controller() {
+    let login = FakeLoginItem::new(3);
+    let (mut h, _) = harness_with(&[("Work", "alice")], login.clone());
+    h.open();
+    h.wait_general(|g| g.enabled);
+    assert!(!h.general().checked);
+    h.settings(SettingsMsg::SetOpenAtLogin(true));
+    h.login_done();
+    assert!(h.general().checked);
+    assert_eq!(login.names(), ["status", "register", "status"]);
+    h.shutdown();
+}
