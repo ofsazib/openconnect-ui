@@ -1,9 +1,9 @@
 // Task 034.04 (D3, Guard B): scripts/release/brew-cache.mjs `key`, `restore` and `stage` against a
 // stub `brew` first on PATH (answers from files the test writes, records each argv and the
 // auto-update variable) and a fake Homebrew prefix (`<dir>/brew`: Cellar/, opt/) in a temp dir.
-// Task 034.04 (Guard 4 closure ruling, K6, S7): the script runs from a temp copy of scripts/ beside a
-// stub packaging/bundle-openconnect.sh (the bundle walk: `walk <argv>` to $STUB/calls, prints
-// $STUB/walk, empty by default as on a fresh runner; $STUB/walk-fail → exit 1).
+// Task 034.05 (D7): `key` reads the lock (scripts/lib/brew-lock.mjs) from the temp repo copy's
+// packaging/brew-lock.txt; the key ends with the lock's sha256; no brew update, no closure (the
+// bundle-walk stub stays to prove it is not called); every brew call carries PINNED_ENV.
 // Run: node --test 'scripts/tests/*.test.mjs' (scripts/app-test.sh runs it in `make test`).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -28,6 +28,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
+import { formatLock, lockHash } from '../lib/brew-lock.mjs';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const SCRIPT = join(ROOT, 'scripts/release/brew-cache.mjs');
@@ -36,7 +37,7 @@ const OTHER = HOST === 'arm64' ? 'x86_64' : 'arm64';
 const SNAP = 'brew-snapshot.json';
 
 const STUB = `#!/bin/bash
-printf '%s | NAU=%s\\n' "$*" "\${HOMEBREW_NO_AUTO_UPDATE:-}" >> "$STUB/calls"
+printf '%s | NIAPI=%s | NAU=%s\\n' "$*" "\${HOMEBREW_NO_INSTALL_FROM_API:-}" "\${HOMEBREW_NO_AUTO_UPDATE:-}" >> "$STUB/calls"
 [ -e "$STUB/$1-fail" ] && { echo "Error: $1 failed" >&2; exit 1; }
 case $1 in
   update | unlink | link | postinstall) exit 0 ;;
@@ -69,6 +70,10 @@ const infoOf = (rows, linked = {}) =>
     casks: [],
   });
 const pkg = ([, stable, revision]) => (revision > 0 ? `${stable}_${revision}` : stable);
+const SORTED = [...CLOSURE].sort((a, b) => (a[0] < b[0] ? -1 : 1));
+/** The lock of `rows` ([name, stable, …]) for both arches, source rows, core `core`. */
+const lockOf = (rows = CLOSURE, core = 'c'.repeat(40)) =>
+  formatLock({ core, rows: rows.flatMap(([formula, version]) => ['arm64', 'x86_64'].map((arch) => ({ formula, version, arch, source: 'source', sha256: 'e'.repeat(64) }))) });
 
 const BASE_ENV = { CI: 'true', GITHUB_ACTIONS: 'true', RELEASE_ARCH: HOST, ImageOS: 'macos15', ImageVersion: '20251124.0145', GITHUB_REF: 'refs/heads/dev' };
 
@@ -85,7 +90,9 @@ function world() {
   };
   w.repo = join(dir, 'repo');
   for (const d of [w.stub, w.bin, w.prefix, join(w.prefix, 'Cellar'), join(w.prefix, 'opt'), w.rt, w.ws, join(w.repo, 'scripts/release'), join(w.repo, 'scripts/lib'), join(w.repo, 'packaging')]) mkdirSync(d, { recursive: true });
-  for (const f of ['release/brew-cache.mjs', 'release/brew-closure.mjs', 'lib/semver.mjs']) copyFileSync(join(ROOT, 'scripts', f), join(w.repo, 'scripts', f));
+  for (const f of ['release/brew-cache.mjs', 'release/brew-closure.mjs', 'lib/semver.mjs', 'lib/brew-lock.mjs']) copyFileSync(join(ROOT, 'scripts', f), join(w.repo, 'scripts', f));
+  w.lockPath = join(w.repo, 'packaging/brew-lock.txt');
+  writeFileSync(w.lockPath, lockOf());
   writeFileSync(join(w.repo, 'packaging/bundle-openconnect.sh'), WALK_STUB);
   writeFileSync(join(w.stub, 'deps-installed'), '');
   writeFileSync(join(w.stub, 'walk'), '');
@@ -103,7 +110,7 @@ function world() {
     const calls = existsSync(join(w.stub, 'calls')) ? readFileSync(join(w.stub, 'calls'), 'utf8').trim().split('\n') : [];
     return { code: r.status, out: r.stdout, err: r.stderr, calls };
   };
-  w.key = (env) => w.run(['key', 'openconnect'], env);
+  w.key = (env) => w.run(['key'], env);
   w.keyOf = (r) => /^key=(.*)$/m.exec(r.out)?.[1];
   w.done = () => rmSync(dir, { recursive: true, force: true });
   return w;
@@ -146,57 +153,45 @@ function tree(root) {
   return out;
 }
 
-const KEY_RE = /^ocui-brew-s1-(trusted|untrusted)-[a-z0-9]+-[0-9][0-9.]*-(arm64|x86_64)-[0-9a-f]{64}$/;
+const KEY_RE = /^ocui-brew-s2-(trusted|untrusted)-[a-z0-9]+-[0-9][0-9.]*-(arm64|x86_64)-[0-9a-f]{64}$/;
 
 // ---- key ----
 
-test('K1: key → class and key on stdout, brew update first then the rest without auto-update, plan written', () =>
+test('K1: key → class and key on stdout (the lock\'s sha256 last); no update, no closure; every call pinned; plan written in lock order', () =>
   within((w) => {
     const r = w.key();
     assert.equal(r.code, 0, r.err);
-    assert.match(r.out, /^class=trusted\nkey=ocui-brew-s1-trusted-macos15-20251124\.0145-/);
+    assert.match(r.out, /^class=trusted\nkey=ocui-brew-s2-trusted-macos15-20251124\.0145-/);
     assert.match(w.keyOf(r), KEY_RE);
-    assert.ok(w.keyOf(r).includes(`-${HOST}-`));
-    assert.deepEqual(r.calls, [
-      'update | NAU=',
-      '--cellar | NAU=1',
-      '--prefix | NAU=1',
-      'deps --formula openconnect | NAU=1',
-      'deps --formula --installed openconnect | NAU=1',
-      'walk --formulae',
-      `info --json=v2 --formula ${CLOSURE.map((x) => x[0]).join(' ')} | NAU=1`,
-    ]);
+    assert.equal(w.keyOf(r), `ocui-brew-s2-trusted-macos15-20251124.0145-${HOST}-${lockHash(lockOf())}`);
+    assert.deepEqual(r.calls, ['--cellar | NIAPI=1 | NAU=1', '--prefix | NIAPI=1 | NAU=1', `info --json=v2 --formula ${SORTED.map((x) => x[0]).join(' ')} | NIAPI=1 | NAU=1`]);
     const plan = JSON.parse(readFileSync(join(w.rt, 'ocui-brew-plan.json'), 'utf8'));
     assert.equal(plan.cellar, join(w.prefix, 'Cellar'));
     assert.equal(plan.prefix, w.prefix);
     assert.deepEqual(
       plan.formulae,
-      CLOSURE.map((x) => ({ name: x[0], pkg_version: pkg(x), keg_only: x[3] })),
+      SORTED.map((x) => ({ name: x[0], pkg_version: pkg(x), keg_only: x[3] })),
     );
     assert.equal(readdirSync(w.rt).sort().join(','), 'ocui-brew-plan.json');
   }));
 
-test('K2: the key changes with each component and not with the order of the formulae', () =>
+test('K2: the key changes with the lock bytes, the image and the class; not with brew\'s order', () =>
   within((w) => {
     const base = w.keyOf(w.key());
-    const variants = {
-      'a formula version': () => writeFileSync(join(w.stub, 'info.json'), infoOf(CLOSURE.map((x) => (x[0] === 'gnutls' ? ['gnutls', '3.8.15', 0, false] : x)))),
-      'a revision': () => writeFileSync(join(w.stub, 'info.json'), infoOf(CLOSURE.map((x) => (x[0] === 'gnutls' ? ['gnutls', '3.8.14', 1, false] : x)))),
-      'an added formula': () => {
-        writeFileSync(join(w.stub, 'deps'), `${CLOSURE.slice(1).map((r) => r[0]).join('\n')}\ngmp\n`);
-        writeFileSync(join(w.stub, 'info.json'), infoOf([...CLOSURE, ['gmp', '6.3.0', 0, false]]));
-      },
-    };
     const keys = new Set([base]);
-    for (const [name, edit] of Object.entries(variants)) {
-      const saved = [readFileSync(join(w.stub, 'deps'), 'utf8'), readFileSync(join(w.stub, 'info.json'), 'utf8')];
-      edit();
-      const k = w.keyOf(w.key());
-      assert.match(k, KEY_RE, name);
-      assert.ok(!keys.has(k), `${name}: key unchanged`);
-      keys.add(k);
-      writeFileSync(join(w.stub, 'deps'), saved[0]);
-      writeFileSync(join(w.stub, 'info.json'), saved[1]);
+    for (const [name, text, info] of [
+      ['another core commit', lockOf(CLOSURE, 'd'.repeat(40)), null],
+      ['a version', lockOf(CLOSURE.map((x) => (x[0] === 'gnutls' ? ['gnutls', '3.8.15', 0, false] : x))), infoOf(CLOSURE.map((x) => (x[0] === 'gnutls' ? ['gnutls', '3.8.15', 0, false] : x)))],
+      ['an added row', lockOf([...CLOSURE, ['gmp', '6.3.0', 0, false]]), infoOf([...CLOSURE, ['gmp', '6.3.0', 0, false]])],
+    ]) {
+      writeFileSync(w.lockPath, text);
+      if (info) writeFileSync(join(w.stub, 'info.json'), info);
+      const r = w.key();
+      assert.equal(r.code, 0, `${name}: ${r.err}`);
+      assert.ok(!keys.has(w.keyOf(r)), `${name}: key unchanged`);
+      keys.add(w.keyOf(r));
+      writeFileSync(w.lockPath, lockOf());
+      writeFileSync(join(w.stub, 'info.json'), infoOf(CLOSURE));
     }
     for (const [name, env] of [
       ['ImageOS', { ImageOS: 'macos26' }],
@@ -207,17 +202,30 @@ test('K2: the key changes with each component and not with the order of the form
       assert.ok(!keys.has(k), `${name}: key unchanged`);
       keys.add(k);
     }
-    // Same formulae, other order in deps and info → same key.
-    writeFileSync(join(w.stub, 'deps'), `${CLOSURE.slice(1).map((r) => r[0]).reverse().join('\n')}\n`);
     writeFileSync(join(w.stub, 'info.json'), infoOf([...CLOSURE].reverse()));
     assert.equal(w.keyOf(w.key()), base);
   }));
 
-test('K2b: the arch segment is RELEASE_ARCH; the salt is the script constant', () => {
+test('K2b: the arch segment is RELEASE_ARCH; the salt is the script constant s2', () => {
   const src = readFileSync(SCRIPT, 'utf8');
-  assert.match(src, /^const SALT = 's1';$/m);
+  assert.match(src, /^const SALT = 's2';$/m);
   within((w) => assert.ok(w.keyOf(w.key()).includes(`-${HOST}-`)));
 });
+
+// §13.8 (AC6): one commit (one lock) → the main run's key equals the tag run's key.
+test('K3: the same lock under refs/heads/main and refs/tags/v0.1.4 → identical keys; a task branch → another; a one-byte lock change → another', () =>
+  within((w) => {
+    const main = w.key({ GITHUB_REF: 'refs/heads/main' });
+    const tag = w.key({ GITHUB_REF: 'refs/tags/v0.1.4' });
+    assert.equal(main.code, 0, main.err);
+    assert.equal(tag.code, 0, tag.err);
+    assert.equal(main.out, tag.out);
+    assert.equal(w.keyOf(main), w.keyOf(tag));
+    assert.notEqual(w.keyOf(w.key({ GITHUB_REF: 'refs/heads/task/x' })), w.keyOf(main));
+    writeFileSync(w.lockPath, readFileSync(w.lockPath, 'utf8').replace('do not edit by hand', 'do not edit by hanD'));
+    assert.notEqual(w.keyOf(w.key({ GITHUB_REF: 'refs/heads/main' })), w.keyOf(main));
+    for (const r of [main, tag]) assert.ok(!r.calls.some((c) => /^(update|deps)\b|^walk/.test(c)), r.calls.join('\n'));
+  }));
 
 // Ref classes (closed list of trusted refs; everything else untrusted; unset → exit 2).
 for (const [ref, cls] of [
@@ -241,7 +249,7 @@ for (const [ref, cls] of [
       const r = w.key({ GITHUB_REF: ref });
       assert.equal(r.code, 0, r.err);
       assert.ok(r.out.startsWith(`class=${cls}\n`), r.out);
-      assert.ok(w.keyOf(r).startsWith(`ocui-brew-s1-${cls}-`), w.keyOf(r));
+      assert.ok(w.keyOf(r).startsWith(`ocui-brew-s2-${cls}-`), w.keyOf(r));
     }));
 }
 
@@ -257,8 +265,8 @@ for (const [name, env, args, line] of [
   ['not in CI', { CI: undefined }, null, 'brew-cache: runs only in GitHub Actions (CI=true, GITHUB_ACTIONS=true)'],
   ['not in GitHub Actions', { GITHUB_ACTIONS: 'false' }, null, 'brew-cache: runs only in GitHub Actions (CI=true, GITHUB_ACTIONS=true)'],
   ['RUNNER_TEMP relative', { RUNNER_TEMP: 'rt' }, null, 'brew-cache: RUNNER_TEMP must be an absolute existing directory'],
-  ['two formulae', {}, ['key', 'openconnect', 'gnutls'], 'usage:'],
-  ['a formula off the grammar', {}, ['key', 'Openconnect;rm'], 'usage:'],
+  ['key with a formula (034.04 form)', {}, ['key', 'openconnect'], 'usage:'],
+  ['key with two arguments', {}, ['key', 'openconnect', 'gnutls'], 'usage:'],
   ['no subcommand', {}, [], 'usage:'],
   ['a test-defined subcommand', {}, ['ocui-test-cmd'], 'usage:'],
 ]) {
@@ -275,7 +283,13 @@ for (const [name, env, args, line] of [
 
 // Brew answers off their grammar → exit 1 naming it; no plan, no key.
 for (const [name, edit, line] of [
-  ['a dependency ../x', (w) => writeFileSync(join(w.stub, 'deps'), 'gnutls\n../x\n'), "brew-cache: dependency name '../x' is not a formula name"],
+  ['K4: the pinned tap\'s gnutls 3.8.15 ≠ the lock 3.8.14', (w) => writeFileSync(join(w.stub, 'info.json'), infoOf(CLOSURE.map((x) => (x[0] === 'gnutls' ? ['gnutls', '3.8.15', 0, false] : x)))), 'brew-cache: gnutls: homebrew/core has 3.8.15, the lock 3.8.14 (run brew-install.mjs tap first)'],
+  ['L2: the lock a symlink', (w) => {
+    writeFileSync(join(w.dir, 'elsewhere'), lockOf());
+    rmSync(w.lockPath);
+    symlinkSync(join(w.dir, 'elsewhere'), w.lockPath);
+  }, 'brew-cache: packaging/brew-lock.txt is not a regular file'],
+  ['L1: a malformed lock', (w) => writeFileSync(w.lockPath, lockOf().replace(/\tsource\t/, '\tbinary\t')), "brew-cache: packaging/brew-lock.txt line 5: source 'binary'"],
   ['a revision -1', (w) => writeFileSync(join(w.stub, 'info.json'), infoOf(CLOSURE.map((x) => (x[0] === 'gnutls' ? ['gnutls', '3.8.14', -1, false] : x)))), 'brew-cache: brew info answered malformed JSON for gnutls'],
   ['a version 1/2', (w) => writeFileSync(join(w.stub, 'info.json'), infoOf(CLOSURE.map((x) => (x[0] === 'gnutls' ? ['gnutls', '1/2', 0, false] : x)))), 'brew-cache: brew info answered malformed JSON for gnutls'],
   ['a version ..', (w) => writeFileSync(join(w.stub, 'info.json'), infoOf(CLOSURE.map((x) => (x[0] === 'gnutls' ? ['gnutls', '..', 0, false] : x)))), 'brew-cache: brew info answered malformed JSON for gnutls'],
@@ -285,8 +299,7 @@ for (const [name, edit, line] of [
   ['a relative cellar', (w) => writeFileSync(join(w.stub, 'cellar'), 'Cellar\n'), 'brew-cache: brew --cellar is not <brew --prefix>/Cellar'],
   ['a cellar outside the prefix', (w) => writeFileSync(join(w.stub, 'cellar'), `${w.rt}\n`), 'brew-cache: brew --cellar is not <brew --prefix>/Cellar'],
   ['a prefix with ..', (w) => writeFileSync(join(w.stub, 'prefix'), `${w.prefix}/../brew\n`), 'brew-cache: brew --prefix is not an absolute existing directory'],
-  ['brew update failing', (w) => writeFileSync(join(w.stub, 'update-fail'), ''), 'brew-cache: brew update failed'],
-  ['brew deps failing', (w) => writeFileSync(join(w.stub, 'deps-fail'), ''), 'brew-cache: brew deps failed'],
+  ['brew info failing', (w) => writeFileSync(join(w.stub, 'info-fail'), ''), 'brew-cache: brew info failed'],
 ]) {
   test(`K5: ${name} → exit 1, no plan`, () =>
     within((w) => {
@@ -336,15 +349,15 @@ test('R2: hit → missing kegs copied, a present keg left as is, opt links set, 
     assert.equal(r.code, 0, r.err);
     assert.equal(r.out, 'brew-cache: hit (4 kegs restored, 4 linked)\n');
     assert.deepEqual(r.calls, [
-      'info --json=v2 --formula gnutls libtomcrypt libunistring openssl@3 p11-kit | NAU=1',
-      'unlink gnutls | NAU=1',
-      'link --overwrite gnutls | NAU=1',
-      'link --overwrite libtomcrypt | NAU=1',
-      'link --overwrite p11-kit | NAU=1',
-      'postinstall gnutls | NAU=1',
-      'postinstall libtomcrypt | NAU=1',
-      'postinstall openssl@3 | NAU=1',
-      'postinstall p11-kit | NAU=1',
+      'info --json=v2 --formula gnutls libtomcrypt libunistring openssl@3 p11-kit | NIAPI=1 | NAU=1',
+      'unlink gnutls | NIAPI=1 | NAU=1',
+      'link --overwrite gnutls | NIAPI=1 | NAU=1',
+      'link --overwrite libtomcrypt | NIAPI=1 | NAU=1',
+      'link --overwrite p11-kit | NIAPI=1 | NAU=1',
+      'postinstall gnutls | NIAPI=1 | NAU=1',
+      'postinstall libtomcrypt | NIAPI=1 | NAU=1',
+      'postinstall openssl@3 | NIAPI=1 | NAU=1',
+      'postinstall p11-kit | NIAPI=1 | NAU=1',
     ]);
     assert.equal(readFileSync(join(w.prefix, 'Cellar/gnutls/3.8.14/lib/f.dylib'), 'utf8'), 'cached-gnutls');
     assert.equal(readFileSync(join(w.prefix, 'Cellar/gnutls/3.8.13_2/lib/f.dylib'), 'utf8'), 'image');
@@ -354,6 +367,29 @@ test('R2: hit → missing kegs copied, a present keg left as is, opt links set, 
       assert.equal(readlinkSync(join(w.prefix, 'opt', n)), `../Cellar/${n}/${v}`, n);
     }
     assert.ok(readdirSync(join(w.prefix, 'opt')).every((n) => !n.startsWith('.')));
+  }));
+
+// Task 034.05 (dry run 47641917107): a runner-image keg at the planned version whose receipt differs
+// from the cached one is replaced by the cached keg (brew-install.mjs would reinstall it, from source
+// on Intel); one with the same receipt bytes is left as it is.
+test('R8: hit → a present keg with another receipt replaced by the cached keg (and postinstalled); the same receipt left', () =>
+  within((w) => {
+    planned(w);
+    const image = keg(join(w.prefix, 'Cellar'), 'libunistring', '1.5', 'image-libunistring');
+    writeFileSync(join(image, 'INSTALL_RECEIPT.json'), '{"source":{"path":"/api/internal/packages.json"}}\n');
+    writeFileSync(join(image, 'lib', 'image-only'), 'x');
+    const same = keg(join(w.prefix, 'Cellar'), 'p11-kit', '0.26.6', 'image-p11');
+    const ino = statSync(join(same, 'lib', 'f.dylib')).ino;
+    const r = w.run(['restore'], { CACHE_HIT: 'true' });
+    assert.equal(r.code, 0, r.err);
+    assert.equal(readFileSync(join(image, 'lib', 'f.dylib'), 'utf8'), 'cached-libunistring');
+    assert.equal(readFileSync(join(image, 'INSTALL_RECEIPT.json'), 'utf8'), '{}\n');
+    assert.ok(!existsSync(join(image, 'lib', 'image-only')));
+    assert.equal(readFileSync(join(same, 'lib', 'f.dylib'), 'utf8'), 'image-p11');
+    assert.equal(statSync(join(same, 'lib', 'f.dylib')).ino, ino);
+    const post = r.calls.filter((c) => c.startsWith('postinstall')).map((c) => c.split(' ')[1]);
+    assert.ok(post.includes('libunistring') && !post.includes('p11-kit'), post.join(','));
+    assert.equal(r.out, 'brew-cache: hit (4 kegs restored, 5 linked)\n');
   }));
 
 // Guard B: the staging dir holds only planned kegs (closed); anything else → exit 1, Cellar and
@@ -516,45 +552,19 @@ test('S6: round trip: stage on a miss, then restore on a hit into an empty Cella
     assert.equal(realpathSync(join(w.prefix, 'opt', 'gnutls')), realpathSync(join(w.prefix, 'Cellar/gnutls/3.8.14')));
   }));
 
-// ---- Task 034.04: the key's list is brew-current's closure; stage refuses a snapshot it does not cover. ----
+// ---- Task 034.05: the key's list is the lock's rows; the closure is Guard 4's (brew-install.mjs). ----
 
-for (const [name, files] of [
-  ['only in the installed deps', { 'deps-installed': 'gmp\n' }],
-  ['only in the bundle walk', { walk: 'gmp\nopenconnect\n' }],
-  ['in all three sources', { deps: `${CLOSURE.slice(1).map((r) => r[0]).join('\n')}\ngmp\n`, 'deps-installed': 'gmp\n', walk: 'gmp\n' }],
-]) {
-  test(`K6: a formula ${name} → in the plan once and in the key`, () =>
-    within((w) => {
-      const base = w.keyOf(w.key());
-      for (const [f, v] of Object.entries(files)) writeFileSync(join(w.stub, f), v);
-      writeFileSync(join(w.stub, 'info.json'), infoOf([...CLOSURE, ['gmp', '6.3.0', 0, false]]));
-      const r = w.key();
-      assert.equal(r.code, 0, r.err);
-      assert.match(w.keyOf(r), KEY_RE);
-      assert.notEqual(w.keyOf(r), base);
-      const plan = JSON.parse(readFileSync(join(w.rt, 'ocui-brew-plan.json'), 'utf8'));
-      assert.equal(plan.formulae.filter((f) => f.name === 'gmp').length, 1);
-      assert.equal(plan.formulae.length, CLOSURE.length + 1);
-      const infoCall = r.calls.find((c) => c.startsWith('info '));
-      assert.equal(infoCall.split(' | ')[0].split(' ').filter((x) => x === 'gmp').length, 1, infoCall);
-    }));
-}
-
-for (const [name, files, line] of [
-  ['the walk failing', { 'walk-fail': '' }, 'brew-cache: the bundle walk failed'],
-  ['a walk name ../x', { walk: 'gnutls\n../x\n' }, "brew-cache: dependency name '../x' is not a formula name"],
-  ['an installed-deps name off grammar', { 'deps-installed': 'Ocui;q9\n' }, "brew-cache: dependency name 'Ocui;q9' is not a formula name"],
-]) {
-  test(`K6: ${name} → exit 1, no plan, no key`, () =>
-    within((w) => {
-      for (const [f, v] of Object.entries(files)) writeFileSync(join(w.stub, f), v);
-      const r = w.key();
-      assert.equal(r.code, 1, r.err);
-      assert.ok(r.err.includes(line), r.err);
-      assert.equal(r.out, '');
-      assert.ok(!existsSync(join(w.rt, 'ocui-brew-plan.json')));
-    }));
-}
+test('K6: deps and walk answers do not change the plan or the key (the lock does)', () =>
+  within((w) => {
+    const base = w.keyOf(w.key());
+    writeFileSync(join(w.stub, 'deps'), 'gmp\n');
+    writeFileSync(join(w.stub, 'walk'), 'gmp\nopenconnect\n');
+    writeFileSync(join(w.stub, 'walk-fail'), '');
+    const r = w.key();
+    assert.equal(r.code, 0, r.err);
+    assert.equal(w.keyOf(r), base);
+    assert.equal(JSON.parse(readFileSync(join(w.rt, 'ocui-brew-plan.json'), 'utf8')).formulae.length, CLOSURE.length);
+  }));
 
 test('S7: miss with a snapshot formula outside the cache plan → exit 1 naming it, nothing staged', () =>
   within((w) => {
@@ -575,7 +585,7 @@ test('R7: hit → brew postinstall for each copied keg (sorted), none for a keg 
     keg(join(w.prefix, 'Cellar'), 'gnutls', '3.8.14', 'image');
     const r = w.run(['restore'], { CACHE_HIT: 'true' });
     assert.equal(r.code, 0, r.err);
-    assert.deepEqual(r.calls.filter((c) => c.startsWith('postinstall')), ['postinstall openconnect | NAU=1', 'postinstall p11-kit | NAU=1']);
+    assert.deepEqual(r.calls.filter((c) => c.startsWith('postinstall')), ['postinstall openconnect | NIAPI=1 | NAU=1', 'postinstall p11-kit | NIAPI=1 | NAU=1']);
     assert.equal(r.out, 'brew-cache: hit (2 kegs restored, 3 linked)\n');
   }));
 

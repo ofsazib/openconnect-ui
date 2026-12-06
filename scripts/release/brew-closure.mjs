@@ -1,6 +1,6 @@
 // The formula list of the release build's Homebrew steps (task 034.04, Guard 4 closure ruling),
-// shared by brew-current.mjs (upgrade, stable check, snapshot) and brew-cache.mjs key (the cache
-// key). Zero dependencies; Node >= 20.
+// used by brew-install.mjs install (Guard 4: the closure must equal the lock's rows, task 034.05).
+// Zero dependencies; Node >= 20.
 //
 // closure(formula, brew, fail) is the union of three sources, in this order, each name kept at its
 // first occurrence and none dropped:
