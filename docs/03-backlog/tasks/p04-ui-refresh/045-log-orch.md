@@ -4,12 +4,13 @@ task: 045 · branch: task/045-visual-refresh-of-settings-window-and-popover · s
 
 ## Timeline
 
-| When             | Step | Agent (model, mode)                   | Result                                | Duration | Log                    | Commit   | Note                                                                                                                             |
-| ---------------- | ---- | ------------------------------------- | ------------------------------------- | -------- | ---------------------- | -------- | -------------------------------------------------------------------------------------------------------------------------------- |
-| 2026-12-06 18:25 | 0    | orchestrator                          | pre-flight OK                         | —        | —                      | —        | deps 042, 043 Merged to dev; no open PR; fresh start                                                                             |
-| 2026-12-06 18:25 | 1    | orchestrator                          | merged origin/dev; status In Progress | —        | —                      | 6355236d | conflicts in roadmap, spec amendments (A5/A6), register: both sides' rows kept                                                   |
-| 2026-12-06 18:37 | 2    | task-implementer (Opus, build, fresh) | plan                                  | 11m      | 045-log-plan.md        | c879eb8b | 9 clarifications with defaults; plan review next                                                                                 |
-| 2026-12-06 18:41 | 2    | task-reviewer (Opus, plan)            | plan review: FAIL                     | 4m       | 045-log-rev-r1-plan.md | —        | F1 AC6 label list, F4 known limits/state line, F5 OFL text; F2/F3 wording applied (F3 §8 row left for the re-plan); Q4 to domain |
+| When             | Step | Agent (model, mode)                   | Result                                | Duration | Log                    | Commit   | Note                                                                                                                               |
+| ---------------- | ---- | ------------------------------------- | ------------------------------------- | -------- | ---------------------- | -------- | ---------------------------------------------------------------------------------------------------------------------------------- |
+| 2026-12-06 18:25 | 0    | orchestrator                          | pre-flight OK                         | —        | —                      | —        | deps 042, 043 Merged to dev; no open PR; fresh start                                                                               |
+| 2026-12-06 18:25 | 1    | orchestrator                          | merged origin/dev; status In Progress | —        | —                      | 6355236d | conflicts in roadmap, spec amendments (A5/A6), register: both sides' rows kept                                                     |
+| 2026-12-06 18:37 | 2    | task-implementer (Opus, build, fresh) | plan                                  | 11m      | 045-log-plan.md        | c879eb8b | 9 clarifications with defaults; plan review next                                                                                   |
+| 2026-12-06 18:41 | 2    | task-reviewer (Opus, plan)            | plan review: FAIL                     | 4m       | 045-log-rev-r1-plan.md | —        | F1 AC6 label list, F4 known limits/state line, F5 OFL text; F2/F3 wording applied (F3 §8 row left for the re-plan); Q4 to domain   |
+| 2026-12-06 18:42 | 2    | openconnect-ui-domain (Opus, clarify) | answered                              | 1m       | —                      | —        | Q4: option (b) — card keeps AccessKit Switch labelled with the state title, toggled = on, description = visible Connect/Disconnect |
 
 ## Decisions
 
@@ -19,6 +20,8 @@ task: 045 · branch: task/045-visual-refresh-of-settings-window-and-popover · s
 - 2026-12-06 18:25 — plan review: yes — trigger `estimate` ≥ 3 (estimate 5)
 - 2026-12-06 18:25 — targeted security pass: not spawned — risk normal and no outbound call, stored secret or guard change (look only)
 - 2026-12-06 18:41 — plan review FAIL: applied F2 and F3 wording (all rows but §8 Known limits, which needs the re-planned limits text); claims list unchanged (69 lines, all pre-existing); Q4 sent to openconnect-ui-domain
+- 2026-12-06 18:42 — Q4 ruling (domain): the popover card control stays an AccessKit Switch, label = state title (Connected/Disconnected, unchanged from 043 T20), toggled = switch.on, description = visible Connect/Disconnect; AC6 not reworded; one §8 Known limit added by the re-plan — spec A3/A5 'no accessibility label is lost' wins over the canvas
+- 2026-12-06 18:42 — plan fix: resume the same implementer (alive) with plan review: fix 045-log-rev-r1-plan.md (normal: F1, F4, F5) plus the Q4 ruling
 
 ## Related logs
 
