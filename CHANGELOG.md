@@ -11,6 +11,13 @@ section for `X.Y.Z` with the pull requests merged into `dev` since the previous 
 
 The first tagged release adds the first section.
 
+## 0.1.4 — 2026-12-06
+
+- [Desktop] Visual refresh of the Settings window and menu-bar popover (larger type, modern dark-first theme) (task 045) (#92)
+- [security_sensitive] [Desktop] Lock bundled Homebrew formula versions, with a weekly drift check (task 034.05) (#91)
+- [Desktop] Dock icon while a window is open, closing keeps the app running, window stays after Add profile (task 046) (#90)
+- [Bug] Open at login is not registered for the Homebrew release build (task 021.01) (#89)
+
 ## 0.1.3 — 2026-12-03
 
 - [security_sensitive] [Desktop] Release dry run before tagging, and faster release builds (task 034.04) (#86)
