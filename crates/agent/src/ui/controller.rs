@@ -1080,6 +1080,9 @@ impl Controller {
             }
             UiMsg::HotkeyPressed => self.on_hotkey(now),
             UiMsg::Activate(what) => self.on_activate(what, now),
+            // Task 046: the tray maps a reopen to its target first; one that reaches the
+            // controller (no Dock state) opens the popover, the reopen of task 037.
+            UiMsg::Reopen => self.on_activate(ocui_core::control::ActivateTarget::Menu, now),
             UiMsg::Appearance(a) => {
                 self.on_appearance(a);
                 Vec::new()

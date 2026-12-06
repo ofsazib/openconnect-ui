@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use objc2::MainThreadMarker;
 use objc2_app_kit::{
     NSAlert, NSAlertFirstButtonReturn, NSAlertSecondButtonReturn, NSAlertStyle, NSApplication,
-    NSModalResponseOK, NSOpenPanel, NSScreen, NSWorkspace,
+    NSApplicationActivationPolicy, NSModalResponseOK, NSOpenPanel, NSScreen, NSWorkspace,
 };
 use objc2_foundation::{NSArray, NSRect, NSString, NSURL};
 use ocui_core::popover::Rect;
@@ -179,12 +179,40 @@ impl Desktop for MacDesktop {
     }
 }
 
+/// The activation policy adapter (task 046, `ocui_core::dock::DockPresence`): built only with
+/// a `MainThreadMarker`, so it is not `Send` and every call runs on the main thread.
+#[derive(Debug, Clone, Copy)]
+pub struct MacDockPresence {
+    mtm: MainThreadMarker,
+}
+
+impl MacDockPresence {
+    /// The adapter for the main thread `mtm` proves.
+    #[must_use]
+    pub const fn new(mtm: MainThreadMarker) -> Self {
+        Self { mtm }
+    }
+}
+
+impl ocui_core::dock::DockPresence for MacDockPresence {
+    /// `NSApplication setActivationPolicy:` with `Regular` or `Accessory`; its answer.
+    fn set(&self, policy: ocui_core::dock::Policy) -> bool {
+        let p = match policy {
+            ocui_core::dock::Policy::Regular => NSApplicationActivationPolicy::Regular,
+            ocui_core::dock::Policy::Accessory => NSApplicationActivationPolicy::Accessory,
+        };
+        NSApplication::sharedApplication(self.mtm).setActivationPolicy(p)
+    }
+}
+
 /// The main-thread event loop, with the accessory activation policy (no Dock icon when run
 /// outside the bundle; the bundle's `LSUIElement` does the same inside it) and no default app
 /// menu (task 024): winit's default menu has the key equivalents ⌘Q, ⌘H and ⌥⌘H, which `AppKit`
 /// runs before a window sees the key, so the shortcut recorder could not see them and ⌘Q would
-/// quit without the Quit question. The Agent shows no menu bar (accessory app), so this menu is
-/// shown nowhere. The builder is one chain (`tests/build_config.rs` checks it with `syn`).
+/// quit without the Quit question. This menu is shown nowhere: while no Agent window is open
+/// the Agent is an accessory app; while one is, it is regular (task 046) and its menu bar shows
+/// the app name with no menu. The builder is one chain (`tests/build_config.rs` checks it with
+/// `syn`).
 pub fn event_loop() -> Result<EventLoop<UserEvent>, EventLoopError> {
     EventLoop::with_user_event()
         .with_activation_policy(ActivationPolicy::Accessory)
@@ -258,6 +286,19 @@ mod tests {
             assert_eq!(o % 900, 0, "{o}");
             assert!(o.abs() <= 14 * 3600, "{o}");
         }
+    }
+
+    /// Task 046 T38 (§13 main thread): `MacDockPresence` is not `Send` (it holds the main-thread
+    /// marker). The call below names one `some_item` only while the type is not `Send`; a `Send`
+    /// type matches both impls and the test stops compiling.
+    #[test]
+    fn dock_presence_is_not_send() {
+        trait AmbiguousIfSend<A> {
+            fn some_item() {}
+        }
+        impl<T: ?Sized> AmbiguousIfSend<()> for T {}
+        impl<T: ?Sized + Send> AmbiguousIfSend<u8> for T {}
+        <MacDockPresence as AmbiguousIfSend<_>>::some_item();
     }
 
     #[test]
