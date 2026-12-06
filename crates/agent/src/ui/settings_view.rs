@@ -5,38 +5,51 @@
 //! interactive, no AccessKit `SetValue`). Every other input becomes a [`SettingsMsg`].
 //!
 //! Every control has an AccessKit label (its visible label, through `labelled_by`, or its button
-//! text; `+` is labelled `Add Profile`). Return in a text field of the editor sends `Save`; in a
-//! prompt, Return answers its default button and Escape answers `Cancel`.
+//! text; the add button is labelled `Add Profile`). Return in a text field of the editor sends
+//! `Save`; in a prompt, Return answers its default button and Escape answers `Cancel`.
 //!
-//! The window has a sidebar (task 042; tabs in task 027) on its left: four selectable buttons
-//! in [`text::SECTIONS`] order, `Profiles`, `Trusted`, `History`, `General`, each an icon and
-//! its name, with the name as AccessKit label; arrow keys move focus between them and Tab goes
-//! on to the section. The section beside it (closed list):
+//! Layout (task 045, the redesign canvas): the sidebar (task 042; tabs in task 027), 240 points,
+//! on the left: the app mark, `OpenConnect UI` and the version; four buttons in
+//! [`text::SECTIONS`] order, `Profiles`, `Trusted`, `History`, `General`, each its name (the
+//! AccessKit label) and, for `Profiles` and `Trusted`, a count (the AccessKit description);
+//! arrow keys move focus between them and Tab goes on to the section; at the bottom the live
+//! connection card ([`LiveCard`]: a dot, `<state> · <Profile>`, the uptime). The section beside
+//! it (closed list):
 //!
-//! - `Profiles`: the banner; the Profile list (`+`, `Duplicate`, `Delete`, `Import…`, the rows,
-//!   each truncated with its full name on hover; the Default Profile's row has a `★` label with
-//!   the AccessKit label `default`) or, with no Profile and no selection, the empty state
-//!   ([`text::EMPTY_STATE`], `+` and `Import…`); then the editor: the Profile header (name,
-//!   protocol, server; each truncated with the full text on hover) and inset groups of rows
-//!   (connection fields, the password rows, Routing, DNS, kill switch), then `Save`, `Revert`,
-//!   `Make Default` and the note.
-//! - `Trusted` (task 023): `Trusted networks` and one group: the rows (AccessKit
+//! - `Profiles`: the banner; the Profile list, 340 points (`Profiles` and `<n> profiles`, the
+//!   `Search profiles` field ([`SettingsMsg::Search`]), the rows: each a status dot, the name,
+//!   the server in monospace and, for the connected Profile, the state as a badge, truncated to
+//!   the column with the full name and server on hover; the Default Profile's row has a `★`
+//!   label with the AccessKit label `default`; then, pinned to the column's bottom,
+//!   `Duplicate`, `Delete`, `Import…` and `Add Profile`, which comes first in Tab order) or,
+//!   with no Profile and no selection, the empty state ([`text::EMPTY_STATE`], `Add Profile`
+//!   and `Import…`); then the detail pane: the header (the name at 24 points, the state line
+//!   ([`LiveCard::state_line`]), the protocol and the server; each truncated with the full text
+//!   on hover), `Edit` (moves focus to the `Name` field) and the Connect/Disconnect button
+//!   ([`LiveCard::connect_button`]: the selected Profile's menu-item click, returned in
+//!   [`SettingsFrame::menu`]); the Uptime and Reconnect policy cards; the editor as grouped
+//!   rows (connection fields, the password rows with `In Keychain`, then Routing, DNS and kill
+//!   switch under their capital captions), then `Save`, `Revert`, `Make Default` and the note.
+//! - `Trusted` (task 023): the title `Trusted networks` and one group: the rows (AccessKit
 //!   `Trusted network <n>`), the `Network name` field with `+` (labelled `Add trusted network`;
 //!   its inline error is the field's AccessKit description), `Add current network`, `Remove`
 //!   (labelled `Remove trusted network`) and the `Disconnect when I join a trusted network`
 //!   toggle; under it, while the view has a note, `Needs Location access to see Wi-Fi names`
 //!   with `Open Privacy Settings…`. Greyed rows are drawn disabled.
-//! - `History` (task 027): `Clear History`, the note, and a grid with the header row
-//!   [`HISTORY_HEADERS`] and one row per session, newest first, in a vertical scroll area.
-//! - `General`: one group with the `Open at login` toggle, its status note, the
+//! - `History` (task 027): the title, `Clear History`, the note, and a group with a grid: the
+//!   header row [`HISTORY_HEADERS`] and one row per session, newest first, in a vertical scroll
+//!   area.
+//! - `General`: the title; the STARTUP group: the `Open at login` toggle, its status note, the
 //!   `Open Login Items…` button (approval pending only) and the inline error (task 021), the
+//!   `Show in Dock while a window is open` toggle and its inline error (task 046), the
 //!   `Connect on launch` toggle, its `Connects <name> when the app starts` note and its inline
-//!   error (task 022), the `Show in Dock while a window is open` toggle, its inline error and
-//!   the note `Closing this window keeps OpenConnect UI running in the menu bar.` (task 046) and
-//!   the `Toggle VPN shortcut` recorder, its `Clear` and its message (task
-//!   024); a second group with the `Command-line tool` row (task 036); a third group with
-//!   `Uninstall OpenConnect UI…` (task 029.01; drawn by [`draw_window`] only when the Helper
-//!   install is set up, disabled while a Helper op runs).
+//!   error (task 022), each toggle with its hint ([`text::LOGIN_HINT`], [`text::DOCK_HINT`],
+//!   [`text::LAUNCH_HINT`]); the SHORTCUT AND TOOLS group: the `Toggle VPN shortcut` recorder
+//!   with its hint ([`text::SHORTCUT_HINT`]), its `Clear` and its message (task 024), and the
+//!   `Command-line tool` row (task 036); then a line with the note `Closing this window keeps
+//!   OpenConnect UI running in the menu bar.` (task 046) and `Uninstall OpenConnect UI…`
+//!   (task 029.01; drawn by [`draw_window`] only when the Helper install is set up, disabled
+//!   while a Helper op runs).
 //!
 //! The modals are drawn in every section: the unsaved-changes and confirm prompts, the import
 //! sheet, and the `Clear History` confirm (the question and the buttons `Clear History` and
@@ -44,9 +57,9 @@
 //!
 //! The window's booleans are toggles ([`Toggle`], closed list): `Open at login`,
 //! `Connect on launch`, `Show in Dock while a window is open`, `Disconnect when I join a trusted network`, `Remember password`,
-//! `Kill switch` and `Allow local network`; each is an AccessKit check box labelled with its
-//! visible text, whose toggled state is its value. The import preview's per-row boxes stay
-//! check boxes.
+//! `Kill switch` and `Allow local network`; each is an AccessKit switch (`Role::Switch`)
+//! labelled with its visible text, whose toggled state is its value. The import preview's
+//! per-row boxes stay check boxes.
 //!
 //! The Routing section (task 025) follows the password rows: a radio group (`Routing: Use the
 //! server's routes` / `Routing: Only these networks`), the `Only these networks` list (drawn only
@@ -111,8 +124,8 @@ pub const TITLE: &str = "OpenConnect UI Settings";
 pub const SIZE: [f32; 2] = [1120.0, 720.0];
 /// The smallest inner size, in points.
 pub const MIN_SIZE: [f32; 2] = [940.0, 560.0];
-/// The suffix of the active Profile's row. The task writes `● connected`; egui's bundled font
-/// has no U+25CF, so the row uses U+2022 (the font has it: egui masks passwords with it).
+/// The suffix of the active Profile's row's AccessKit label (task 045: the visible mark is the
+/// status dot and the badge). The task writes `● connected`; the row uses U+2022.
 pub const ACTIVE_MARK: &str = "• connected";
 /// The width of the Profile list, in points.
 pub const LIST_WIDTH: f32 = METRICS.list_width;
