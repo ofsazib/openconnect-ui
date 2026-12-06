@@ -1,4 +1,4 @@
-// Task 034.05 (ADR 0018): the lock library scripts/lib/brew-lock.mjs (parseLock, formatLock,
+// Task 034.05 (ADR 0019): the lock library scripts/lib/brew-lock.mjs (parseLock, formatLock,
 // readLock, chooseArtifact, runtimeDeps, computeLock, fetchDoc) and the CLI
 // scripts/release/brew-lock.mjs (--update, --drift) against Homebrew API documents the test writes
 // (--api <dir>) and a local HTTP server (fetchDoc). The CLI runs from a temp copy of scripts/ with
@@ -47,7 +47,7 @@ test('L1: a valid lock parses; formatLock round-trips and sorts', () => {
   const text = formatLock({ core: CORE, rows: [...l.rows].reverse() });
   assert.deepEqual(parseLock(text), l);
   assert.equal(formatLock(parseLock(text)), text);
-  assert.ok(text.startsWith('# Bundled Homebrew formulae, locked (task 034.05, ADR 0018).'));
+  assert.ok(text.startsWith('# Bundled Homebrew formulae, locked (task 034.05, ADR 0019).'));
 });
 
 test('L1: boundaries that pass: a 64-char name and version, 506 rows, a lone #, no comment', () => {
@@ -254,7 +254,7 @@ const API = () => ({
   'ca-certificates': apiDoc('ca-certificates', { stable: '2026-12-03', tags: ['all'] }),
 });
 const s = (name, t) => sha(String((name.length + t.length) % 10));
-const EXPECTED = `# Bundled Homebrew formulae, locked (task 034.05, ADR 0018). Written by
+const EXPECTED = `# Bundled Homebrew formulae, locked (task 034.05, ADR 0019). Written by
 # \`node scripts/release/brew-lock.mjs --update\`; do not edit by hand. Bump: docs/release.md.
 # Columns: formula, version (no revision), arch, source (bottle:<tag> or source), sha256.
 core\t${CORE}

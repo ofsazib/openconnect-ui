@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// The release build's Homebrew step (task 034.05, ADR 0018; replaces 034.01's brew-current.mjs):
+// The release build's Homebrew step (task 034.05, ADR 0019; replaces 034.01's brew-current.mjs):
 // installs exactly the versions of packaging/brew-lock.txt (scripts/lib/brew-lock.mjs) from the
 // homebrew-core commit the lock names, then Guard 4 (§8b, revised): installed == lock.
 // Zero dependencies; Node >= 20. Both subcommands refuse unless CI=true and GITHUB_ACTIONS=true

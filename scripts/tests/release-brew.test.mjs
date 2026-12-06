@@ -1,4 +1,4 @@
-// Task 034.05 (ADR 0018, §8b Guard 4 revised): scripts/release/brew-install.mjs (`tap`, `install`)
+// Task 034.05 (ADR 0019, §8b Guard 4 revised): scripts/release/brew-install.mjs (`tap`, `install`)
 // against stub `brew`, `git` and `sw_vers` first on PATH and a fake Homebrew prefix (Cellar/, opt/)
 // in a temp dir. The script runs from a temp copy of scripts/ with its own packaging/brew-lock.txt
 // and a stub packaging/bundle-openconnect.sh (the bundle walk, the closure's third source).

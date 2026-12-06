@@ -1,4 +1,4 @@
-// The bundled Homebrew formula lock (task 034.05, ADR 0018): the one reader and writer of
+// The bundled Homebrew formula lock (task 034.05, ADR 0019): the one reader and writer of
 // packaging/brew-lock.txt, shared by scripts/release/brew-lock.mjs (--update, --drift),
 // scripts/release/brew-install.mjs (tap, install: Guard 4) and scripts/release/brew-cache.mjs (key).
 // Zero dependencies; Node >= 20.
@@ -47,7 +47,7 @@ export const MAX_LOCK_BYTES = 65536;
 export const MAX_ROWS = 506;
 export const LOCK_PATH = join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'packaging', 'brew-lock.txt');
 export const HEADER = [
-  '# Bundled Homebrew formulae, locked (task 034.05, ADR 0018). Written by',
+  '# Bundled Homebrew formulae, locked (task 034.05, ADR 0019). Written by',
   '# `node scripts/release/brew-lock.mjs --update`; do not edit by hand. Bump: docs/release.md.',
   '# Columns: formula, version (no revision), arch, source (bottle:<tag> or source), sha256.',
 ];

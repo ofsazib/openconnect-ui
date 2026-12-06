@@ -63,7 +63,7 @@ Both steps were done by the developer on 2026-12-01; nothing is left to do:
 
 ## Bumping the bundled Homebrew formulae
 
-Release builds install exactly the versions of `packaging/brew-lock.txt` (task 034.05, ADR 0018):
+Release builds install exactly the versions of `packaging/brew-lock.txt` (task 034.05, ADR 0019):
 one homebrew-core commit and, per formula of openconnect's closure and architecture, the version,
 the bottle or source the build runner uses and its sha256. Release builds never pick a newer
 version by themselves. To bump:

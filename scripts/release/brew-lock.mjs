@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// The bundled Homebrew formula lock, written and compared (task 034.05, ADR 0018; the grammar and the
+// The bundled Homebrew formula lock, written and compared (task 034.05, ADR 0019; the grammar and the
 // rules: scripts/lib/brew-lock.mjs). Zero dependencies; Node >= 20.
 //
 // usage: node scripts/release/brew-lock.mjs --update [--api <dir>]

@@ -1,4 +1,4 @@
-# 18. Bundled Homebrew formulae locked to a homebrew-core commit
+# 19. Bundled Homebrew formulae locked to a homebrew-core commit
 
 - Status: accepted
 - Date: 2026-12-06

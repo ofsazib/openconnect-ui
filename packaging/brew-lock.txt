@@ -1,4 +1,4 @@
-# Bundled Homebrew formulae, locked (task 034.05, ADR 0018). Written by
+# Bundled Homebrew formulae, locked (task 034.05, ADR 0019). Written by
 # `node scripts/release/brew-lock.mjs --update`; do not edit by hand. Bump: docs/release.md.
 # Columns: formula, version (no revision), arch, source (bottle:<tag> or source), sha256.
 core	520c499942ab12449b06073ae7926e83c7dc4c91
