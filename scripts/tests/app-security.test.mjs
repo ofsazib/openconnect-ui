@@ -524,6 +524,46 @@ for (const [name, rel, content, rule] of [
   });
 }
 
+const LIMIT_ROW = `stoken\t0.93\tarm64\tbottle:arm64_sequoia\t${'0123456789abcdef'.repeat(4)}`;
+// Round 3 (review r2 F1): the round-1 sec F1 sibling table, one test per row, both scans. Each
+// row: [name, lock content, the rule expected, or null for "no finding" (the stated limit:
+// a generic-api-key-only value in the sha256 column of a whole stoken row is ignored)].
+for (const [name, content, rule] of [
+  ['an AWS key in the formula column', `${LOCK}${GH}\t0.93\tarm64\tsource\t${SHA}\n`, 'aws-access-token'],
+  ['a stoken row followed by a space and an AWS key', LOCK.replace(STOKEN_ROW, `${STOKEN_ROW} ${GH}`), 'aws-access-token'],
+  ['a CRLF stoken row', LOCK.replace(STOKEN_ROW, `${STOKEN_ROW}\r`), 'generic-api-key'],
+  ['a stoken row with arch arm65', LOCK.replace(STOKEN_ROW, STOKEN_ROW.replace('\tarm64\t', '\tarm65\t')), 'generic-api-key'],
+  ['a 64-hex value in the sha256 column of a stoken row (stated limit)', `${LOCK}${LIMIT_ROW}\n`, null],
+]) {
+  test(`034.05 r3 sibling: ${name} → ${rule ?? 'no finding (stated limit)'} in both scans`, { skip: needGitleaks }, () => {
+    const { tree, commits } = lockScan(content);
+    for (const r of [tree, commits]) {
+      if (rule === null) {
+        assert.equal(r.code, 0, r.out);
+        assert.ok(r.out.includes('no leaks found'), r.out);
+      } else {
+        assert.equal(r.code, 1, r.out);
+        assert.match(r.out, new RegExp(`RuleID:\\s+${rule}\\s`), r.out);
+      }
+    }
+  });
+}
+
+// The limit row is ignored because of the 034.05 lists: without them (the config cut before
+// them), generic-api-key reports it.
+test('034.05 r3 sibling: the stated-limit row is found by generic-api-key without the 034.05 lists', { skip: needGitleaks }, () => {
+  const dir = tempDir('ocui-limit-');
+  const toml = readFileSync(join(ROOT, '.gitleaks.toml'), 'utf8');
+  const cut = toml.indexOf('# Task 034.05: the `stoken` rows');
+  assert.ok(cut > 0);
+  writeFileSync(join(dir, 'plain.toml'), toml.slice(0, cut));
+  mkdirSync(join(dir, 'scan'));
+  writeFileSync(join(dir, 'scan', 'brew-lock.txt'), `${LIMIT_ROW}\n`);
+  const r = spawnSync('gitleaks', ['dir', '--no-banner', '--redact', '--verbose', '--exit-code', '1', '-c', join(dir, 'plain.toml'), join(dir, 'scan')], { env: scanEnv(), encoding: 'utf8' });
+  assert.equal(r.status, 1, `${r.stdout}${r.stderr}`);
+  assert.match(`${r.stdout}${r.stderr}`, /RuleID:\s+generic-api-key\s/);
+});
+
 test('034.05: no file is skipped: a key in scripts/tests/release-brew-lock.test.mjs is found', { skip: needGitleaks }, () => {
   const repo = tempRepo();
   plant(repo, 'scripts/tests/release-brew-lock.test.mjs', { track: true });

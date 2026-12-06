@@ -455,6 +455,29 @@ for (const [la, a] of ACCEPTED_FLAG_VALUES) {
   }
 }
 
+// ---- Round 3 (review r2 F1): the round-1 rev F1 sibling table, one test per row ----
+// kept = state (a): no (un)install call; not kept = state (b): uninstall --force then install.
+for (const [label, raw, wantKept] of [
+  ['tap_git_head the uppercase of core', () => JSON.stringify({ poured_from_bottle: true, source: { path: '__TAP__/Formula/g/gmp.rb', tap_git_head: CORE.toUpperCase() } }), false],
+  ['the receipt a JSON array', () => '[{"poured_from_bottle":true}]', false],
+  ['poured_from_bottle the string "true"', () => JSON.stringify({ poured_from_bottle: 'true', source: { path: '__TAP__/Formula/g/gmp.rb', tap_git_head: null } }), false],
+  ['source.path <tap>/Aliases/gmp.rb', () => JSON.stringify({ poured_from_bottle: true, source: { path: '__TAP__/Aliases/gmp.rb', tap_git_head: null } }), false],
+  ['source.path <tap>/Formula/./g/gmp.rb (inside the pinned checkout)', () => JSON.stringify({ poured_from_bottle: true, source: { path: '__TAP__/Formula/./g/gmp.rb', tap_git_head: null } }), true],
+]) {
+  test(`B4 r3 sibling: the gmp keg receipt with ${label} → ${wantKept ? 'kept (a)' : 'reinstalled (b)'}`, () =>
+    within((w) => {
+      w.keg('gmp', '6.3.0', raw());
+      const r = w.run();
+      assert.equal(r.code, 0, r.err);
+      assert.equal(!r.calls.some((c) => /^(un)?install/.test(c)), wantKept, r.calls.join('\n'));
+      if (!wantKept) {
+        const i = r.calls.indexOf(`uninstall --ignore-dependencies --force gmp | ${PIN}`);
+        const j = r.calls.indexOf(`install --formula gmp | ${PIN}`);
+        assert.ok(i >= 0 && j > i, r.calls.join('\n'));
+      }
+    }));
+}
+
 test('G6: homebrew/core at another commit before the install → exit 1, no install or uninstall call', () =>
   within((w) => {
     w.dropKeg('gmp');
