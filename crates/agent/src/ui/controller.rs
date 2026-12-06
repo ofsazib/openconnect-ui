@@ -1080,6 +1080,9 @@ impl Controller {
             }
             UiMsg::HotkeyPressed => self.on_hotkey(now),
             UiMsg::Activate(what) => self.on_activate(what, now),
+            // Task 046: the tray maps a reopen to its target first; one that reaches the
+            // controller (no Dock state) opens the popover, the reopen of task 037.
+            UiMsg::Reopen => self.on_activate(ocui_core::control::ActivateTarget::Menu, now),
             UiMsg::Appearance(a) => {
                 self.on_appearance(a);
                 Vec::new()
@@ -1747,6 +1750,14 @@ impl Controller {
         self.theme.current()
     }
 
+    /// Whether the Dock icon shows while an Agent window is open (task 046): the stored
+    /// `show_in_dock` of the last app-settings snapshot (on before the first, and while
+    /// `settings.toml` is unreadable).
+    #[must_use]
+    pub const fn show_in_dock(&self) -> bool {
+        self.app.settings.show_in_dock()
+    }
+
     /// What the tray should do with the window since the last call.
     pub const fn take_window_wish(&mut self) -> WindowWish {
         std::mem::replace(&mut self.window_wish, WindowWish::None)
@@ -1804,6 +1815,8 @@ impl Controller {
                     self.settings = None;
                     self.window_wish = WindowWish::Close;
                 }
+                // Task 046: after a save or a duplicate, the open window comes forward.
+                SettingsEffect::FocusWindow => self.window_wish = WindowWish::Show,
                 SettingsEffect::ChooseFile => {
                     let chosen = self.desktop.choose_xml_file();
                     self.settings_update(SettingsMsg::Import(ImportMsg::FileChosen(chosen)));

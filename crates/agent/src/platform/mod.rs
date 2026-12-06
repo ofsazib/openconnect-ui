@@ -1,10 +1,12 @@
 //! The Agent's OS calls. Only this module touches the OS directly. Every submodule forbids
 //! `unsafe` except `login_item` (ADR 0006), `power` (ADR 0007), `ifstats` (ADR 0009), `wifi`
-//! (ADR 0010), `reopen` (ADR 0016) and `xpc` (ADR 0012).
+//! (ADR 0010), `reopen` (ADR 0016), `dock` (ADR 0018) and `xpc` (ADR 0012).
 
 #[cfg(target_os = "macos")]
 #[forbid(unsafe_code)]
 mod codesign;
+#[cfg(target_os = "macos")]
+mod dock;
 #[cfg(target_os = "macos")]
 #[forbid(unsafe_code)]
 pub mod egui_window;
@@ -52,6 +54,8 @@ mod wifi;
 mod xpc;
 #[cfg(target_os = "macos")]
 pub use codesign::{control_signature, peer_audit_token};
+#[cfg(target_os = "macos")]
+pub use dock::{DockGuard, install as install_dock};
 pub use helper_install::MacHelperInstaller;
 #[cfg(target_os = "macos")]
 pub use hotkey::{MacHotkeys, install_handler as install_hotkey_handler, main_hotkeys};
@@ -65,8 +69,8 @@ pub use keychain::{KeychainOpenError, KeychainStore};
 pub use login_item::MacLoginItem;
 #[cfg(target_os = "macos")]
 pub use macos::{
-    HomeError, MacLocalZone, activate_app, app_support_dir, debug_assert_off_main, event_loop,
-    home_var, main_desktop, primary_visible_area, status_item_autosave_name,
+    HomeError, MacDockPresence, MacLocalZone, activate_app, app_support_dir, debug_assert_off_main,
+    event_loop, home_var, main_desktop, primary_visible_area, status_item_autosave_name,
 };
 #[cfg(target_os = "macos")]
 pub use network::MacNetworkMonitor;
@@ -87,5 +91,5 @@ pub use xpc::XpcConnector;
 
 #[cfg(not(target_os = "macos"))]
 compile_error!(
-    "the agent's platform module has only a macOS adapter (event_loop, home_var, app_support_dir, files, debug_assert_off_main, activate_app, MacDesktop, KeychainStore, MacLoginItem, EguiWindow, MacPowerMonitor, MacNetworkMonitor, MacNotifier, PinnedLauncher, MacInterfaceTable, MacLocalZone, MacWifiInfo, MacWifiMonitor, MacLocationAccess, MacHotkeys, install_hotkey_handler, main_hotkeys, XpcConnector, MacHelperInstaller, control_signature, peer_audit_token, InstanceLock, MacAlert, install_reopen_handler, status_item_autosave_name, MacAppRemover); add one for this OS"
+    "the agent's platform module has only a macOS adapter (event_loop, home_var, app_support_dir, files, debug_assert_off_main, activate_app, MacDesktop, KeychainStore, MacLoginItem, EguiWindow, MacPowerMonitor, MacNetworkMonitor, MacNotifier, PinnedLauncher, MacInterfaceTable, MacLocalZone, MacWifiInfo, MacWifiMonitor, MacLocationAccess, MacHotkeys, install_hotkey_handler, main_hotkeys, XpcConnector, MacHelperInstaller, control_signature, peer_audit_token, InstanceLock, MacAlert, install_reopen_handler, status_item_autosave_name, MacAppRemover, MacDockPresence, install_dock); add one for this OS"
 );

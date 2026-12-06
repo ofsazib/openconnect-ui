@@ -1963,3 +1963,103 @@ fn add_profile_row_opens_settings() {
     assert_eq!(h.ctl().take_window_wish(), WindowWish::Show);
     h.shutdown();
 }
+
+/// Task 046 T32 (AC2, §13-2): closing the last window (Settings) with a Tunnel up keeps the
+/// Agent running, sends no Disconnect and leaves the menu as it was; `Settings…` opens again.
+#[test]
+fn closing_last_window_keeps_agent_and_tunnel() {
+    use agent::ui::controller::WindowWish;
+    use ocui_core::settings_model::SettingsMsg;
+    let fake = FakeHelper::start(Some(connected(P1, "10.0.0.1")));
+    let mut h = harness(
+        fake.path(),
+        vec![work()],
+        Arc::new(TestStore::default()),
+        None,
+    );
+    h.pump_state();
+    assert_eq!(h.handle(menu("settings")), Control::Continue);
+    assert_eq!(h.ctl().take_window_wish(), WindowWish::Show);
+    // The window's `Load` result (this harness's repo is unavailable) comes first.
+    h.drain_quiet();
+    let before = (h.status(), h.ctl().view(Instant::now()).items.len());
+    assert!(
+        before.0.starts_with("Connected") || before.0.starts_with("Work"),
+        "{}",
+        before.0
+    );
+    assert_eq!(
+        h.handle(UiMsg::Settings(SettingsMsg::CloseRequested)),
+        Control::Continue
+    );
+    assert_eq!(h.ctl().take_window_wish(), WindowWish::Close);
+    assert!(h.ctl().settings().is_none());
+    h.drain_quiet();
+    assert!(fake.of_kind("Disconnect").is_empty());
+    assert_eq!(*h.desktop.asked.lock().unwrap(), 0, "no Quit question");
+    assert_eq!(
+        (h.status(), h.ctl().view(Instant::now()).items.len()),
+        before
+    );
+    assert_eq!(h.handle(menu("settings")), Control::Continue);
+    assert_eq!(h.ctl().take_window_wish(), WindowWish::Show);
+    h.shutdown();
+    assert!(fake.of_kind("Disconnect").is_empty());
+}
+
+/// Task 046 T39: the Quit a window's ⌘Q (and the Dock menu's Quit) dispatches is the popover's:
+/// with a Tunnel up it asks once.
+#[test]
+fn window_quit_asks_while_connected() {
+    let fake = FakeHelper::start(Some(connected(P1, "10.0.0.1")));
+    let mut h = harness(
+        fake.path(),
+        vec![work()],
+        Arc::new(TestStore::default()),
+        None,
+    );
+    h.desktop
+        .answers
+        .lock()
+        .unwrap()
+        .push_back(QuitChoice::Cancel);
+    h.pump_state();
+    assert_eq!(
+        h.handle(UiMsg::Menu(ocui_core::ui_model::MenuId::Quit.to_string())),
+        Control::Continue
+    );
+    assert_eq!(*h.desktop.asked.lock().unwrap(), 1);
+    h.shutdown();
+    assert!(fake.of_kind("Disconnect").is_empty());
+}
+
+/// Task 046 T40 (P3): a second Quit while the first waits on its Disconnect asks nothing more
+/// and sends no second Disconnect.
+#[test]
+fn second_quit_while_quitting_does_nothing() {
+    let fake = FakeHelper::start(Some(connected(P1, "10.0.0.1")));
+    let mut h = harness(
+        fake.path(),
+        vec![work()],
+        Arc::new(TestStore::default()),
+        None,
+    );
+    h.desktop
+        .answers
+        .lock()
+        .unwrap()
+        .push_back(QuitChoice::DisconnectAndQuit);
+    h.pump_state();
+    assert_eq!(h.handle(menu("quit")), Control::Continue);
+    fake.wait_for("Disconnect", 1);
+    assert_eq!(h.handle(menu("quit")), Control::Continue);
+    assert_eq!(*h.desktop.asked.lock().unwrap(), 1);
+    h.drain_quiet();
+    assert_eq!(fake.of_kind("Disconnect").len(), 1);
+    fake.publish(&Reply::StateChanged {
+        state: TunnelState::Idle {},
+    });
+    assert_eq!(h.pump_state(), Control::Exit(0));
+    h.shutdown();
+    assert_eq!(fake.of_kind("Disconnect").len(), 1);
+}

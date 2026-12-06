@@ -1,6 +1,6 @@
 # 16. `unsafe` for the reopen Apple event
 
-- Status: accepted
+- Status: superseded by 18 (the reopen target only; the handler and its unsafe stay)
 - Date: 2026-12-01
 
 ## Context

@@ -1,4 +1,5 @@
-//! Task 022 T1, T4, T5, T7, T8, task 023 T6, T7 and task 024 T4–T6: the `settings.toml` codec.
+//! Task 022 T1, T4, T5, T7, T8, task 023 T6, T7, task 024 T4–T6 and task 046 T12–T15: the
+//! `settings.toml` codec.
 
 use proptest::prelude::*;
 
@@ -12,37 +13,41 @@ fn id() -> ProfileId {
     ProfileId::parse(ID).unwrap()
 }
 
-const TAIL: &str = "trusted_ssids = []\ndisconnect_on_trusted = false\n";
+const TAIL: &str = "trusted_ssids = []\ndisconnect_on_trusted = false\nshow_in_dock = true\n";
 
 fn list(names: &[&str]) -> TrustedList {
     TrustedList::new(names.iter().map(|n| Ssid::parse(n).unwrap()).collect()).unwrap()
 }
 
-/// T1 (task 024: written as v3): every shape round-trips, with the exact text.
+/// T1 (task 024: written as v3; task 046: as v4): every shape round-trips, with the exact text.
 #[test]
 fn round_trip_every_shape() {
     for (settings, text) in [
         (
             AppSettings::default(),
-            format!("schema_version = 3\nconnect_on_launch = false\n{TAIL}"),
+            format!("schema_version = 4\nconnect_on_launch = false\n{TAIL}"),
         ),
         (
             AppSettings::new(id(), false),
             format!(
-                "schema_version = 3\ndefault_profile = \"{ID}\"\nconnect_on_launch = false\n{TAIL}"
+                "schema_version = 4\ndefault_profile = \"{ID}\"\nconnect_on_launch = false\n{TAIL}"
             ),
         ),
         (
             AppSettings::new(id(), true),
             format!(
-                "schema_version = 3\ndefault_profile = \"{ID}\"\nconnect_on_launch = true\n{TAIL}"
+                "schema_version = 4\ndefault_profile = \"{ID}\"\nconnect_on_launch = true\n{TAIL}"
             ),
         ),
         (
             AppSettings::default()
                 .with_trusted(list(&["Home", "Café \"5G\""]))
                 .with_disconnect_on_trusted(true),
-            "schema_version = 3\nconnect_on_launch = false\ntrusted_ssids = [\"Home\", 'Café \"5G\"']\ndisconnect_on_trusted = true\n".to_owned(),
+            "schema_version = 4\nconnect_on_launch = false\ntrusted_ssids = [\"Home\", 'Café \"5G\"']\ndisconnect_on_trusted = true\nshow_in_dock = true\n".to_owned(),
+        ),
+        (
+            AppSettings::default().with_show_in_dock(false),
+            "schema_version = 4\nconnect_on_launch = false\ntrusted_ssids = []\ndisconnect_on_trusted = false\nshow_in_dock = false\n".to_owned(),
         ),
     ] {
         assert_eq!(encode(&settings), text);
@@ -53,10 +58,16 @@ fn round_trip_every_shape() {
 proptest! {
     /// T1: encode → decode is the identity.
     #[test]
-    fn encode_decode_round_trip(bytes in any::<[u8; 16]>(), set in any::<bool>(), on in any::<bool>()) {
+    fn encode_decode_round_trip(
+        bytes in any::<[u8; 16]>(),
+        set in any::<bool>(),
+        on in any::<bool>(),
+        dock in any::<bool>(),
+    ) {
         let uuid = uuid::Builder::from_random_bytes(bytes).into_uuid();
         let pid = ProfileId::parse(&uuid.hyphenated().to_string()).unwrap();
         let s = if set { AppSettings::new(pid, on) } else { AppSettings::default() };
+        let s = s.with_show_in_dock(dock);
         prop_assert_eq!(decode(encode(&s).as_bytes()), Ok(s));
     }
 
@@ -102,7 +113,7 @@ fn v1_migrates_to_v3() {
     let v2 = encode(&s);
     assert_eq!(
         v2,
-        format!("schema_version = 3\ndefault_profile = \"{ID}\"\nconnect_on_launch = true\n{TAIL}")
+        format!("schema_version = 4\ndefault_profile = \"{ID}\"\nconnect_on_launch = true\n{TAIL}")
     );
     assert_eq!(decode(v2.as_bytes()), Ok(s));
     assert_eq!(decode(b"schema_version = 1\n"), Ok(AppSettings::default()));
@@ -249,10 +260,11 @@ fn bad_types_are_refused() {
     }
 }
 
-/// T5 (task 023: and 2; task 024: and 3): only `schema_version` 1, 2 and 3 are read.
+/// T5 (task 023: and 2; task 024: and 3; task 046: and 4): only `schema_version` 1 to 4 are
+/// read.
 #[test]
 fn other_schema_versions_are_refused() {
-    for v in ["0", "4", "-1", "99999999999999999999"] {
+    for v in ["0", "5", "-1", "99999999999999999999"] {
         let text = format!("schema_version = {v}\nconnect_on_launch = false\n");
         assert_eq!(
             decode(text.as_bytes()),
@@ -320,7 +332,7 @@ fn unknown_key_is_refused() {
             key: Some("zz_test_key".to_owned())
         })
     );
-    assert_eq!(SETTINGS_KEYS.len(), 6);
+    assert_eq!(SETTINGS_KEYS.len(), 7);
 }
 
 /// A file with no keys is the defaults.
@@ -342,7 +354,7 @@ fn on_without_default_reads_off() {
     assert_eq!(s, AppSettings::default());
     assert_eq!(
         encode(&s),
-        format!("schema_version = 3\nconnect_on_launch = false\n{TAIL}")
+        format!("schema_version = 4\nconnect_on_launch = false\n{TAIL}")
     );
 }
 
@@ -377,7 +389,7 @@ fn v2_migrates_to_v3() {
     assert_eq!(s.trusted(), &list(&["Home"]));
     assert!(s.disconnect_on_trusted());
     let v3 = encode(&s);
-    assert!(v3.starts_with("schema_version = 3\n"), "{v3}");
+    assert!(v3.starts_with("schema_version = 4\n"), "{v3}");
     assert!(!v3.contains("toggle_hotkey"));
     assert_eq!(decode(v3.as_bytes()), Ok(s));
 }
@@ -452,4 +464,77 @@ fn hotkey_round_trip() {
         }
     }
     assert!(n > 1000);
+}
+
+/// Task 046 T12 (AC6): a missing `show_in_dock` reads as on, in every version.
+#[test]
+fn show_in_dock_missing_is_true() {
+    for text in [
+        "",
+        "# comment only\n",
+        "schema_version = 1\n",
+        "schema_version = 2\ndisconnect_on_trusted = true\n",
+        "schema_version = 3\ntoggle_hotkey = \"ctrl+alt+cmd+KeyV\"\n",
+        "schema_version = 4\nconnect_on_launch = false\n",
+    ] {
+        assert!(decode(text.as_bytes()).unwrap().show_in_dock(), "{text}");
+    }
+    assert!(
+        !decode(b"schema_version = 4\nshow_in_dock = false\n")
+            .unwrap()
+            .show_in_dock()
+    );
+    assert!(
+        decode(b"schema_version = 4\nshow_in_dock = true\n")
+            .unwrap()
+            .show_in_dock()
+    );
+}
+
+/// Task 046 T13 (AC6): a `show_in_dock` of another TOML type is refused; the error quotes no
+/// value.
+#[test]
+fn show_in_dock_wrong_type_refused() {
+    for value in [
+        "\"PLANTED-yes\"",
+        "1",
+        "[]",
+        "{ a = 1 }",
+        "1.0",
+        "1979-05-27",
+    ] {
+        let text = format!("schema_version = 4\nshow_in_dock = {value}\n");
+        let err = decode(text.as_bytes()).unwrap_err();
+        assert_eq!(
+            err,
+            SettingsLoadError::WrongType {
+                key: SettingsKey::ShowInDock
+            },
+            "{value}"
+        );
+        assert!(!err.to_string().contains("PLANTED"), "{err}");
+        assert_eq!(
+            err.to_string(),
+            "settings.toml: field `show_in_dock`: wrong type"
+        );
+    }
+}
+
+/// Task 046 T14 (G3): `show_in_dock` in a version 1, 2 or 3 file is a later version's key.
+#[test]
+fn show_in_dock_in_older_file_refused() {
+    for v in 1..=3 {
+        let text = format!("schema_version = {v}\nshow_in_dock = true\n");
+        assert_eq!(
+            decode(text.as_bytes()),
+            Err(SettingsLoadError::UnknownKey {
+                key: Some("show_in_dock".to_owned())
+            }),
+            "v{v}"
+        );
+    }
+    assert_eq!(
+        decode(b"schema_version = 5\nshow_in_dock = true\n"),
+        Err(SettingsLoadError::UnsupportedSchemaVersion)
+    );
 }

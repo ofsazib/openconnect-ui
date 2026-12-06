@@ -68,7 +68,7 @@ make host-tools
 
 ```sh
 make build                     # release build of the workspace
-cargo run -p agent             # the menu-bar app: a tray item with "Quit" (no Dock icon)
+cargo run -p agent             # the menu-bar app: a tray item with "Quit" (a Dock icon only while a window is open)
 make dev                       # the same, restarted on every change (bacon)
 ```
 
