@@ -4,14 +4,15 @@ task: 045 · branch: task/045-visual-refresh-of-settings-window-and-popover · s
 
 ## Timeline
 
-| When             | Step | Agent (model, mode)                        | Result                                | Duration | Log                    | Commit   | Note                                                                                                                               |
-| ---------------- | ---- | ------------------------------------------ | ------------------------------------- | -------- | ---------------------- | -------- | ---------------------------------------------------------------------------------------------------------------------------------- |
-| 2026-12-06 18:25 | 0    | orchestrator                               | pre-flight OK                         | —        | —                      | —        | deps 042, 043 Merged to dev; no open PR; fresh start                                                                               |
-| 2026-12-06 18:25 | 1    | orchestrator                               | merged origin/dev; status In Progress | —        | —                      | 6355236d | conflicts in roadmap, spec amendments (A5/A6), register: both sides' rows kept                                                     |
-| 2026-12-06 18:37 | 2    | task-implementer (Opus, build, fresh)      | plan                                  | 11m      | 045-log-plan.md        | c879eb8b | 9 clarifications with defaults; plan review next                                                                                   |
-| 2026-12-06 18:41 | 2    | task-reviewer (Opus, plan)                 | plan review: FAIL                     | 4m       | 045-log-rev-r1-plan.md | —        | F1 AC6 label list, F4 known limits/state line, F5 OFL text; F2/F3 wording applied (F3 §8 row left for the re-plan); Q4 to domain   |
-| 2026-12-06 18:42 | 2    | openconnect-ui-domain (Opus, clarify)      | answered                              | 1m       | —                      | —        | Q4: option (b) — card keeps AccessKit Switch labelled with the state title, toggled = on, description = visible Connect/Disconnect |
-| 2026-12-06 18:45 | 2    | task-implementer (Opus, plan fix, resumed) | plan                                  | 20m      | 045-log-plan.md        | 08635753 | F1, F4, F5 and Q4 ruling in the plan; §8 Known limits pasted into the task doc                                                     |
+| When             | Step | Agent (model, mode)                        | Result                                | Duration | Log                     | Commit   | Note                                                                                                                               |
+| ---------------- | ---- | ------------------------------------------ | ------------------------------------- | -------- | ----------------------- | -------- | ---------------------------------------------------------------------------------------------------------------------------------- |
+| 2026-12-06 18:25 | 0    | orchestrator                               | pre-flight OK                         | —        | —                       | —        | deps 042, 043 Merged to dev; no open PR; fresh start                                                                               |
+| 2026-12-06 18:25 | 1    | orchestrator                               | merged origin/dev; status In Progress | —        | —                       | 6355236d | conflicts in roadmap, spec amendments (A5/A6), register: both sides' rows kept                                                     |
+| 2026-12-06 18:37 | 2    | task-implementer (Opus, build, fresh)      | plan                                  | 11m      | 045-log-plan.md         | c879eb8b | 9 clarifications with defaults; plan review next                                                                                   |
+| 2026-12-06 18:41 | 2    | task-reviewer (Opus, plan)                 | plan review: FAIL                     | 4m       | 045-log-rev-r1-plan.md  | —        | F1 AC6 label list, F4 known limits/state line, F5 OFL text; F2/F3 wording applied (F3 §8 row left for the re-plan); Q4 to domain   |
+| 2026-12-06 18:42 | 2    | openconnect-ui-domain (Opus, clarify)      | answered                              | 1m       | —                       | —        | Q4: option (b) — card keeps AccessKit Switch labelled with the state title, toggled = on, description = visible Connect/Disconnect |
+| 2026-12-06 18:45 | 2    | task-implementer (Opus, plan fix, resumed) | plan                                  | 20m      | 045-log-plan.md         | 08635753 | F1, F4, F5 and Q4 ruling in the plan; §8 Known limits pasted into the task doc                                                     |
+| 2026-12-06 18:48 | 2    | task-reviewer (Opus, plan, resumed)        | plan review: PASS (with edits)        | 2m       | 045-log-rev-r1-plan2.md | —        | F1–F5 fixed; F3b, F6, F7 wording applied                                                                                           |
 
 ## Decisions
 
@@ -23,9 +24,12 @@ task: 045 · branch: task/045-visual-refresh-of-settings-window-and-popover · s
 - 2026-12-06 18:41 — plan review FAIL: applied F2 and F3 wording (all rows but §8 Known limits, which needs the re-planned limits text); claims list unchanged (69 lines, all pre-existing); Q4 sent to openconnect-ui-domain
 - 2026-12-06 18:42 — Q4 ruling (domain): the popover card control stays an AccessKit Switch, label = state title (Connected/Disconnected, unchanged from 043 T20), toggled = switch.on, description = visible Connect/Disconnect; AC6 not reworded; one §8 Known limit added by the re-plan — spec A3/A5 'no accessibility label is lost' wins over the canvas
 - 2026-12-06 18:42 — plan fix: resume the same implementer (alive) with plan review: fix 045-log-rev-r1-plan.md (normal: F1, F4, F5) plus the Q4 ruling
+- 2026-12-06 18:48 — plan re-check: only wording findings (F3b, F6, F7) → PASS with edits; applied word for word; claims list 80 → 83: the three new lines (plan :250, :276, task doc §8 (3)) quote the rejected canvas hint `Works from any app` in backticks as a named deviation, no claim — cleared
+- 2026-12-06 18:48 — non-blocking notes: accept state line keyed on the marked Dot (closed list; add AwaitingOtp and Disconnecting rows to its test table when built — passed to the implementer); accept Q1 'licence travels in the file' wording (harmless, full text in THIRD-PARTY)
 
 ## Related logs
 
 - [045-log-usage.md](045-log-usage.md)
 - [045-log-plan.md](045-log-plan.md)
 - [045-log-rev-r1-plan.md](045-log-rev-r1-plan.md)
+- [045-log-rev-r1-plan2.md](045-log-rev-r1-plan2.md)
