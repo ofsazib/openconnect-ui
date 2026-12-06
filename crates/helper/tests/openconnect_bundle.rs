@@ -320,6 +320,8 @@ fn licence_of(f: &str) -> &'static str {
         "nettle" => "GPL-2.0-or-later OR LGPL-3.0-or-later",
         "gmp" => "LGPL-3.0-or-later OR GPL-2.0-or-later",
         "p11-kit" => "BSD-3-Clause",
+        // Task 034.04: a formula without a row in packaging/bundled-licences.txt.
+        "ocui-test-formula" => "MIT",
         other => panic!("no fixture licence for {other}"),
     }
 }
@@ -4836,11 +4838,32 @@ fn counter_brew(dir: &Path, first: &serde_json::Value, later: &serde_json::Value
 }
 
 /// `node scripts/release/brew-current.mjs openconnect` with `<bin>` first on PATH and the
-/// snapshot variables set. A missing `node` (a host tool) fails the test.
-fn brew_current(bin: &Path, rt: &Path) -> Output {
+/// snapshot variables set. A missing `node` (a host tool) fails the test. Task 034.04: it runs
+/// from a copy of `scripts/release` in `<tmp>/bc` whose `packaging/bundle-openconnect.sh` runs the
+/// real one with `--prefix <fx.p()>`, so its closure's bundle walk is the real walk of the fixture.
+fn brew_current(fx: &Fx, bin: &Path, rt: &Path) -> Output {
+    let bc = fx.tmp.path().join("bc");
+    fs::create_dir_all(bc.join("scripts/release")).unwrap();
+    fs::create_dir_all(bc.join("packaging")).unwrap();
+    for f in ["brew-current.mjs", "brew-closure.mjs"] {
+        fs::copy(
+            repo().join("scripts/release").join(f),
+            bc.join("scripts/release").join(f),
+        )
+        .unwrap();
+    }
+    fs::write(
+        bc.join("packaging/bundle-openconnect.sh"),
+        format!(
+            "exec /bin/bash '{}' \"$@\" --prefix '{}'\n",
+            repo().join("packaging/bundle-openconnect.sh").display(),
+            fx.p().display()
+        ),
+    )
+    .unwrap();
     let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
     Command::new("node")
-        .arg(repo().join("scripts/release/brew-current.mjs"))
+        .arg(bc.join("scripts/release/brew-current.mjs"))
         .arg("openconnect")
         .env("PATH", path)
         .env("RUNNER_TEMP", rt)
@@ -4874,7 +4897,7 @@ fn release_snapshot_survives_brew_refresh() {
         &info_json(&p11_info("0.26.6"), ""),
     );
     fs::copy(bin.join("brew"), fx.brew().join("bin/brew")).unwrap();
-    let bc = brew_current(&bin, &rt);
+    let bc = brew_current(&fx, &bin, &rt);
     exit(&bc, 0, "brew-current");
     let out = run_snap(&fx, &rt);
     exit(&out, 0, "bundle with the snapshot");
@@ -5153,5 +5176,246 @@ fn snapshot_shapes_refused() {
             "{name}: stale outputs left"
         );
         assert!(!called.exists(), "{name}: brew ran");
+    }
+}
+
+// ---- Task 034.04 (§8b Guard B, §13 line 3): a keg restored from the release build's cache runs
+// every guard an uncached build runs. ----
+
+/// What a restore row changes from the default fixture.
+struct Restored {
+    name: &'static str,
+    opts: Opts,
+    /// gnutls' stable version in the snapshot.
+    stable: &'static str,
+    exit: i32,
+    /// A stderr fragment (failing rows).
+    err: &'static str,
+}
+
+/// Moves liba's keg (formula `af` at `v`) into `<tmp>/ws/.ocui-brew-cache/<af>/<v>` (with an
+/// `INSTALL_RECEIPT.json`, as Homebrew writes), removes its opt link, then runs
+/// `node scripts/release/brew-cache.mjs restore` (a cache hit) with a stub `brew` that reports it
+/// unlinked: the keg is copied back by the restore step and linked again.
+fn restore_from_cache(fx: &Fx, rt: &Path, af: &str, v: &str) {
+    let ws = fx.tmp.path().join("ws");
+    let staged = ws.join(".ocui-brew-cache").join(af).join(v);
+    fs::create_dir_all(staged.parent().unwrap()).unwrap();
+    fs::rename(fx.cellar(af, v), &staged).unwrap();
+    fs::remove_dir(fx.brew().join("Cellar").join(af)).unwrap();
+    fs::write(staged.join("INSTALL_RECEIPT.json"), "{}\n").unwrap();
+    fs::remove_file(fx.brew().join("opt").join(af)).unwrap();
+    let plan = serde_json::json!({
+        "cellar": fx.brew().join("Cellar"),
+        "prefix": fx.brew(),
+        "formulae": [{ "name": af, "pkg_version": v, "keg_only": false }],
+    });
+    fs::write(rt.join("ocui-brew-plan.json"), plan.to_string()).unwrap();
+    let bin = fx.tmp.path().join("cache-stub");
+    fs::create_dir_all(&bin).unwrap();
+    let info = format!("{{\"formulae\":[{{\"name\":\"{af}\",\"linked_keg\":null}}]}}");
+    fs::write(
+        bin.join("brew"),
+        format!(
+            "#!/bin/sh\ncase $1 in\ninfo) echo '{info}' ;;\nlink | postinstall) exit 0 ;;\n*) exit 3 ;;\nesac\n"
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(bin.join("brew"), fs::Permissions::from_mode(0o755)).unwrap();
+    let out = Command::new("node")
+        .arg(repo().join("scripts/release/brew-cache.mjs"))
+        .arg("restore")
+        .current_dir(&ws)
+        .env(
+            "PATH",
+            format!("{}:{}", bin.display(), std::env::var("PATH").unwrap()),
+        )
+        .env("CI", "true")
+        .env("GITHUB_ACTIONS", "true")
+        .env("RUNNER_TEMP", rt)
+        .env("CACHE_HIT", "true")
+        .output()
+        .expect("node (a host tool) runs brew-cache.mjs");
+    exit(&out, 0, "brew-cache restore");
+    assert_eq!(
+        text(&out.stdout),
+        "brew-cache: hit (1 kegs restored, 1 linked)\n"
+    );
+    assert!(fx.cellar(af, v).join("lib/liba.1.dylib").is_file());
+    assert_eq!(
+        fs::read_link(fx.brew().join("opt").join(af)).unwrap(),
+        PathBuf::from(format!("../Cellar/{af}/{v}"))
+    );
+}
+
+#[test]
+fn restored_keg_runs_every_guard() {
+    let rows = [
+        Restored {
+            name: "ok",
+            opts: Opts::default(),
+            stable: "3.8.14",
+            exit: 0,
+            err: "",
+        },
+        Restored {
+            name: "Guard 4: restored keg 3.8.14, snapshot stable 3.8.15",
+            opts: Opts::default(),
+            stable: "3.8.15",
+            exit: 1,
+            err: "bundle-openconnect: formula gnutls: installed 3.8.14 is not the stable 3.8.15",
+        },
+        Restored {
+            name: "path scan: a restored dylib naming /usr/local/etc/x",
+            opts: Opts {
+                a_extra: "const char *p = \"/usr/local/etc/x\";\n",
+                ..Opts::default()
+            },
+            stable: "3.8.14",
+            exit: 1,
+            err: "lib/liba.1.dylib: compiled-in path /usr/local/etc/x is not in bundled-paths.txt",
+        },
+        Restored {
+            name: "notices: a restored keg of a formula without a licence row",
+            opts: Opts {
+                a_formula: "ocui-test-formula",
+                ..Opts::default()
+            },
+            stable: "3.8.14",
+            exit: 1,
+            err: "formula ocui-test-formula (MIT) has no row in packaging/bundled-licences.txt",
+        },
+    ];
+    for row in rows {
+        let af = row.opts.a_formula;
+        let snapshot = info_json(
+            &[
+                ("openconnect", licence_of("openconnect"), "9.21"),
+                (af, licence_of(af), row.stable),
+                ("nettle", licence_of("nettle"), "4.0"),
+                ("gmp", licence_of("gmp"), "6.3.0"),
+            ],
+            "",
+        );
+        let mut seen = Vec::new();
+        for restored in [false, true] {
+            let fx = Fx::new(&row.opts);
+            let rt = runner_temp(&fx);
+            fs::write(rt.join(SNAP), snapshot.to_string()).unwrap();
+            if restored {
+                restore_from_cache(&fx, &rt, af, row.opts.a_version);
+            }
+            let out = run_snap(&fx, &rt);
+            let label = format!(
+                "{} ({})",
+                row.name,
+                if restored { "restored" } else { "fresh" }
+            );
+            exit(&out, row.exit, &label);
+            let err = text(&out.stderr).replace(fx.tmp.path().to_str().unwrap(), "<tmp>");
+            assert!(err.contains(row.err), "{label}: {err}");
+            if row.exit != 0 {
+                assert!(!fx.out().exists() && !fx.notices().exists(), "{label}");
+            }
+            seen.push((out.status.code(), err));
+        }
+        assert_eq!(seen[0], seen[1], "{}: fresh and restored differ", row.name);
+    }
+}
+
+/// Runs `bundle-openconnect.sh --formulae` (task 034.04, Guard 4 closure ruling) with `args`
+/// after it and `OCUI_BREW_SNAPSHOT` set to each `snapshot` value (`None` removes it).
+fn run_formulae(args: &[&str], snapshot: Option<&str>) -> Output {
+    let mut c = Command::new("bash");
+    c.arg(repo().join("packaging/bundle-openconnect.sh"))
+        .arg("--formulae")
+        .args(args);
+    match snapshot {
+        Some(v) => c.env("OCUI_BREW_SNAPSHOT", v),
+        None => c.env_remove("OCUI_BREW_SNAPSHOT"),
+    };
+    c.output().unwrap()
+}
+
+/// Guard 4 closure ruling: `--formulae` prints the formula of every file the bundle walk reaches
+/// (p11-kit when a loaded dylib is p11-kit's), writes nothing, and fails closed (exit 1, nothing on
+/// stdout) on every walk refusal, i.e. a loaded dylib whose formula cannot be determined.
+#[test]
+fn bundle_openconnect_formulae_mode() {
+    for (af, want) in [
+        ("gnutls", "gmp\ngnutls\nnettle\nopenconnect\n"),
+        ("p11-kit", "gmp\nnettle\nopenconnect\np11-kit\n"),
+    ] {
+        let fx = Fx::new(&Opts {
+            a_formula: af,
+            ..Opts::default()
+        });
+        let p = fx.p();
+        let ps = p.to_str().unwrap();
+        // A snapshot name off its grammar is not read in this mode (it would refuse the bundle).
+        for snap in [None, Some("../ocui-q9 bad")] {
+            let out = run_formulae(&["--prefix", ps], snap);
+            exit(&out, 0, af);
+            assert_eq!(text(&out.stdout), want, "{af} {snap:?}");
+            assert!(
+                !fx.out().exists() && !fx.notices().exists(),
+                "{af}: wrote output"
+            );
+        }
+    }
+
+    // Each walk refusal: exit 1, nothing on stdout, the refusal named on stderr.
+    type Plant = fn(&Fx) -> String;
+    let rows: Vec<(&str, Plant)> = vec![
+        ("dylib under /tmp (no formula)", |fx| {
+            let evil = fx.tmp.path().join("evil/libevil.dylib");
+            fs::create_dir_all(evil.parent().unwrap()).unwrap();
+            fs::copy(fx.cellar("gmp", "6.3.0").join("lib/libc.1.dylib"), &evil).unwrap();
+            let ocx = fx
+                .cellar("openconnect", "9.21")
+                .join("lib/libopenconnect.5.dylib");
+            change(fx, &ocx, evil.to_str().unwrap())
+        }),
+        ("a brew path outside the Cellar", |fx| {
+            let other = fx.brew().join("lib/libloose.dylib");
+            fs::create_dir_all(other.parent().unwrap()).unwrap();
+            fs::copy(fx.cellar("gmp", "6.3.0").join("lib/libc.1.dylib"), &other).unwrap();
+            let ocx = fx
+                .cellar("openconnect", "9.21")
+                .join("lib/libopenconnect.5.dylib");
+            change(fx, &ocx, other.to_str().unwrap());
+            format!("{} does not resolve into", other.display())
+        }),
+        ("missing rpath target", |fx| {
+            fs::remove_file(fx.cellar("nettle", "4.0").join("lib/libb.1.dylib")).unwrap();
+            "missing rpath target for @rpath/libb.1.dylib".to_owned()
+        }),
+    ];
+    for (name, plant) in rows {
+        let fx = Fx::new(&Opts::default());
+        let want = plant(&fx);
+        let out = run_formulae(&["--prefix", fx.p().to_str().unwrap()], None);
+        exit(&out, 1, name);
+        assert_eq!(text(&out.stdout), "", "{name}");
+        assert!(
+            text(&out.stderr).contains(&want),
+            "{name}: {}",
+            text(&out.stderr)
+        );
+    }
+
+    // No Homebrew openconnect under the prefix: nothing to walk, exit 0, empty stdout.
+    let empty = tempfile::tempdir().unwrap();
+    let out = run_formulae(&["--prefix", empty.path().to_str().unwrap()], None);
+    exit(&out, 0, "no openconnect");
+    assert_eq!(text(&out.stdout), "");
+
+    // The mode is exclusive with the bundle's outputs.
+    for extra in [
+        &["--out", "x"][..],
+        &["--notices", "x"][..],
+        &["ocui-test-arg"][..],
+    ] {
+        exit(&run_formulae(extra, None), 2, &format!("{extra:?}"));
     }
 }

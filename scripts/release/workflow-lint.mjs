@@ -8,11 +8,22 @@
 // runs both), each parsed; any other entry (another extension, a subdirectory, a symlink, a fifo)
 // → `workflow-lint: <name>: not a known workflow file`.
 // release.yml must match RELEASE exactly: top-level keys {name, on, permissions, concurrency,
-// jobs}; `on` = {push: {tags: ["v*"]}} (an unquoted `on` parses as the key `true` and is refused);
-// permissions = {}; the concurrency group; exactly the jobs of JOBS with their needs, permissions,
-// `if` and concurrency; job keys in JOB_KEYS and step keys in STEP_KEYS (so no
-// `continue-on-error`, no step `if`, no job-level `uses` / `secrets`); every `uses` an action of
-// ACTIONS pinned to a 40-hex commit; no `run` holding `${{`.
+// jobs}; `on` = {push: {tags: ["v*"]}, workflow_dispatch: null} (no inputs, no other trigger; an
+// unquoted `on` parses as the key `true` and is refused); permissions = {}; the concurrency group;
+// exactly the jobs of JOBS with their needs, permissions, `if` and concurrency; job keys in
+// JOB_KEYS and step keys in STEP_KEYS (so no `continue-on-error`, no step `if`, no job-level
+// `uses` / `secrets`); every `uses` an action of ACTIONS pinned to a 40-hex commit; no `run`
+// holding `${{`.
+// Reachability (task 034.04, §8b Guard A): each job's `if` must be a key of IF_EVENTS (the events
+// it lets the job run on; any other `if` is refused); per trigger of ON, the jobs it reaches (the
+// `if` allows the event and, unless the `if` is always(), every job of `needs` is reached) must be
+// exactly TRIGGER_JOBS[trigger]; no job of TAG_ONLY (cask, publish, tap), no job with a `write`
+// permission and no job holding a TOKEN_SITES `secrets.TAP_TOKEN` site is reached by
+// workflow_dispatch. `dry-cask` must equal `cask` in steps, env, outputs, runs-on and
+// timeout-minutes (the dry run audits the cask the tag run would publish).
+// Cache steps (Guard B): the actions of CACHE_STEPS appear only in job `build`, each once, with
+// exactly CACHE_STEPS' `with` (and `id`): the brew keg cache has no restore-keys, so only the
+// exact key brew-cache.mjs computed can hit.
 // Expressions (every file; plan G2, fix round 2): a string that is exactly one of TOKEN_SITES'
 // values at its path (release.yml only) passes unparsed. Every other `${{ … }}` in a string, and
 // the value of any `if` key that holds no `${{` (as a whole), is tokenized and checked by
@@ -27,13 +38,15 @@
 // `matrix`, `needs` and `steps` are not checked.
 // Runner images (release.yml only; task 034.01): RUNNERS is the closed list of GitHub-hosted macOS
 // images, oldest first per arch. `build` runs on `${{ matrix.runner }}` with exactly two include rows
-// {arch, runner} (arm64, x86_64), each runner the oldest RUNNERS image of its arch; `install-test` runs
-// on `${{ matrix.runner }}` over exactly the build rows' runners; every other job runs on a RUNNERS
-// name and has no strategy. Anything else (macos-latest, a name off the list, an array, another
+// {arch, runner} (arm64, x86_64), each runner the oldest RUNNERS image of its arch; `install-test`
+// and `dry-install-test` run on `${{ matrix.runner }}` over exactly the build rows' runners; every
+// other job runs on a RUNNERS name and has no strategy. Anything else (macos-latest, a name off the list, an array, another
 // expression, another matrix or strategy key) is refused.
 // Every other workflow file: those rules with no TOKEN_SITES; a top-level `permissions` mapping;
 // every value under any `permissions` key `read` or `none`; triggers only from OTHER_TRIGGERS (so
-// no pull_request_target, workflow_run, schedule…).
+// no pull_request_target, workflow_run, schedule…); every step `uses` an action of OTHER_ACTIONS
+// (actions/checkout) pinned to a 40-hex commit and no job-level `uses`, so no workflow but
+// release.yml's `build` job can write a cache the release build restores (task 034.04).
 // Prints `workflow-lint: <n> files ok`; else one `workflow-lint: <file>: <path>: <what>` line per
 // problem. Exit: 0 ok; 1 any problem (an unparsable file included); 2 usage.
 import { execFileSync } from 'node:child_process';
@@ -47,31 +60,62 @@ const PARSE =
   'print JSON.generate(YAML.safe_load(File.read(ARGV[0]), permitted_classes: [], permitted_symbols: [], aliases: false))';
 
 const TOP_KEYS = ['name', 'on', 'permissions', 'concurrency', 'jobs'];
-const ON = { push: { tags: ['v*'] } };
+const ON = { push: { tags: ['v*'] }, workflow_dispatch: null };
 const CONCURRENCY = { group: 'release-${{ github.ref }}', 'cancel-in-progress': false };
+const VERIFY_IF = "github.repository == 'ofsazib/openconnect-ui'";
+const PUSH_IF = "github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')";
+const DISPATCH_IF = "github.event_name == 'workflow_dispatch'";
 const JOBS = {
-  verify: { needs: [], permissions: { contents: 'read' }, if: "github.repository == 'ofsazib/openconnect-ui'" },
+  verify: { needs: [], permissions: { contents: 'read' }, if: VERIFY_IF },
   build: { needs: ['verify'], permissions: { contents: 'read' } },
-  cask: { needs: ['build', 'verify'], permissions: { contents: 'read' } },
-  publish: { needs: ['build', 'cask', 'verify'], permissions: { contents: 'write' } },
-  'install-test': { needs: ['cask', 'publish', 'verify'], permissions: { contents: 'read' } },
+  cask: { needs: ['build', 'verify'], permissions: { contents: 'read' }, if: PUSH_IF },
+  publish: { needs: ['build', 'cask', 'verify'], permissions: { contents: 'write' }, if: PUSH_IF },
+  'install-test': { needs: ['cask', 'publish', 'verify'], permissions: { contents: 'read' }, if: PUSH_IF },
   tap: {
     needs: ['cask', 'install-test', 'verify'],
     permissions: { contents: 'read' },
+    if: PUSH_IF,
     concurrency: { group: 'homebrew-tap', 'cancel-in-progress': false },
   },
+  'dry-cask': { needs: ['build', 'verify'], permissions: { contents: 'read' }, if: DISPATCH_IF },
+  'dry-install-test': { needs: ['build', 'dry-cask', 'verify'], permissions: { contents: 'read' }, if: DISPATCH_IF },
   scan: {
-    needs: ['build', 'cask', 'install-test', 'publish', 'tap', 'verify'],
+    needs: ['build', 'cask', 'dry-cask', 'dry-install-test', 'install-test', 'publish', 'tap', 'verify'],
     permissions: { actions: 'read', contents: 'read' },
     if: 'always()',
   },
 };
+/** The events each allowed job `if` lets a job run on (closed: any other `if` is refused). */
+const IF_EVENTS = new Map([
+  [undefined, ['push', 'workflow_dispatch']],
+  [VERIFY_IF, ['push', 'workflow_dispatch']],
+  [PUSH_IF, ['push']],
+  [DISPATCH_IF, ['workflow_dispatch']],
+  ['always()', ['push', 'workflow_dispatch']],
+]);
+/** The jobs each trigger reaches (sorted), and the jobs only a tag push may reach. */
+const TRIGGER_JOBS = {
+  push: ['build', 'cask', 'install-test', 'publish', 'scan', 'tap', 'verify'],
+  workflow_dispatch: ['build', 'dry-cask', 'dry-install-test', 'scan', 'verify'],
+};
+const TAG_ONLY = ['cask', 'publish', 'tap'];
+/** Keys of `dry-cask` that must equal `cask`'s. */
+const DRY_CASK_SAME = ['steps', 'env', 'outputs', 'runs-on', 'timeout-minutes'];
+/** The cache actions: only in job `build`, each once, with exactly this `with` (and `id`). */
+const CACHE_STEPS = {
+  'actions/cache/restore': { id: 'brew-restore', with: { key: '${{ steps.brew-key.outputs.key }}', path: '.ocui-brew-cache' } },
+  'actions/cache/save': { id: undefined, with: { key: '${{ steps.brew-key.outputs.key }}', path: '.ocui-brew-cache' } },
+  'Swatinem/rust-cache': { id: undefined, with: { key: '${{ matrix.arch }}-${{ steps.brew-key.outputs.class }}', 'cache-bin': 'false' } },
+};
+const MATRIX_JOBS = ['build', 'install-test', 'dry-install-test'];
 const JOB_KEYS = ['name', 'runs-on', 'needs', 'permissions', 'timeout-minutes', 'strategy', 'outputs', 'steps', 'concurrency', 'if', 'env'];
 const STEP_KEYS = ['name', 'id', 'uses', 'with', 'run', 'env', 'shell', 'working-directory'];
-const ACTIONS = ['actions/checkout', 'actions/upload-artifact', 'actions/download-artifact'];
+const ACTIONS = ['actions/checkout', 'actions/upload-artifact', 'actions/download-artifact', ...Object.keys(CACHE_STEPS)];
+/** The actions a workflow file other than release.yml may use (closed list). */
+const OTHER_ACTIONS = ['actions/checkout'];
 /** Expression grammar (checkExpression): the closed lists. Names are compared lower-cased. */
 const CONTEXTS = ['github', 'matrix', 'needs', 'steps'];
-const GITHUB_FIELDS = ['ref', 'ref_name', 'repository', 'run_number', 'run_id', 'sha'];
+const GITHUB_FIELDS = ['ref', 'ref_name', 'repository', 'run_number', 'run_id', 'sha', 'event_name'];
 const FUNCTIONS = ['always', 'success', 'failure', 'cancelled', 'contains', 'startswith', 'endswith', 'format', 'join', 'hashfiles'];
 const LITERALS = ['true', 'false', 'null'];
 const OPERATORS = ['==', '!=', '<=', '>=', '&&', '||', '<', '>', '!', '.', '(', ')', ','];
@@ -229,7 +273,7 @@ const needsOf = (n) => (n === undefined ? [] : Array.isArray(n) ? n : [n]);
 function checkRelease(file, doc) {
   if (!isMap(doc)) return say(file, '', 'not a mapping');
   for (const k of Object.keys(doc)) if (!TOP_KEYS.includes(k)) say(file, keyPath('', k), 'unknown top-level key');
-  if (!isDeepStrictEqual(doc.on, ON)) say(file, 'on', 'the trigger must be exactly push of tags v*');
+  if (!isDeepStrictEqual(doc.on, ON)) say(file, 'on', 'the trigger must be exactly push of tags v* and workflow_dispatch (no inputs)');
   if (!isDeepStrictEqual(doc.permissions, {})) say(file, 'permissions', 'top-level permissions must be {}');
   if (!isDeepStrictEqual(doc.concurrency, CONCURRENCY)) say(file, 'concurrency', 'must be release-${{ github.ref }}, not cancelling');
   if (!isMap(doc.jobs)) return say(file, 'jobs', 'missing');
@@ -267,7 +311,68 @@ function checkRelease(file, doc) {
     });
   }
   checkRunners(file, doc.jobs);
+  checkReach(file, doc.jobs);
+  checkCacheSteps(file, doc.jobs);
+  const cask = doc.jobs.cask;
+  const dry = doc.jobs['dry-cask'];
+  if (isMap(cask) && isMap(dry)) {
+    for (const k of DRY_CASK_SAME) if (!isDeepStrictEqual(dry[k], cask[k])) say(file, `jobs.dry-cask.${k}`, `must equal jobs.cask.${k}`);
+  }
   checkExpressions(file, doc, true);
+}
+
+/** Guard A: the jobs each trigger reaches, from each job's `if` (IF_EVENTS) and `needs`. */
+function checkReach(file, jobs) {
+  const names = Object.keys(jobs).filter((n) => isMap(jobs[n]));
+  for (const n of names) {
+    if (!IF_EVENTS.has(jobs[n].if)) say(file, keyPath(keyPath('jobs', n), 'if'), `${JSON.stringify(jobs[n].if)} is not in IF_EVENTS`);
+  }
+  const tapTokenJobs = names.filter((n) =>
+    (jobs[n].steps ?? []).some((st) => isMap(st) && isMap(st.with) && st.with.token === '${{ secrets.TAP_TOKEN }}'),
+  );
+  for (const event of Object.keys(ON)) {
+    const reached = new Set();
+    for (let changed = true; changed; ) {
+      changed = false;
+      for (const n of names) {
+        if (reached.has(n)) continue;
+        const events = IF_EVENTS.get(jobs[n].if) ?? [];
+        if (!events.includes(event)) continue;
+        if (jobs[n].if !== 'always()' && !needsOf(jobs[n].needs).every((x) => reached.has(x))) continue;
+        reached.add(n);
+        changed = true;
+      }
+    }
+    const got = [...reached].sort();
+    if (!isDeepStrictEqual(got, TRIGGER_JOBS[event])) say(file, 'jobs', `${event} reaches [${got.join(', ')}], not [${TRIGGER_JOBS[event].join(', ')}]`);
+    if (event !== 'workflow_dispatch') continue;
+    for (const n of got) {
+      const p = keyPath('jobs', n);
+      if (TAG_ONLY.includes(n)) say(file, p, 'workflow_dispatch reaches a tag-only job');
+      if (Object.values(isMap(jobs[n].permissions) ? jobs[n].permissions : {}).includes('write')) say(file, `${p}.permissions`, 'workflow_dispatch reaches a job with a write permission');
+      if (tapTokenJobs.includes(n)) say(file, p, 'workflow_dispatch reaches the TAP_TOKEN job');
+    }
+  }
+}
+
+/** Guard B: cache actions only in build, each once, with exactly CACHE_STEPS' inputs. */
+function checkCacheSteps(file, jobs) {
+  for (const [name, job] of Object.entries(jobs)) {
+    if (!isMap(job) || !Array.isArray(job.steps)) continue;
+    const seen = new Set();
+    job.steps.forEach((step, i) => {
+      const m = isMap(step) && typeof step.uses === 'string' ? /^([^@]+)@/.exec(step.uses) : null;
+      const action = m?.[1];
+      if (!action || !Object.hasOwn(CACHE_STEPS, action)) return;
+      const sp = `${keyPath('jobs', name)}.steps[${i}]`;
+      if (name !== 'build') return say(file, `${sp}.uses`, `${action} is allowed only in job build`);
+      if (seen.has(action)) say(file, `${sp}.uses`, `${action} appears more than once`);
+      seen.add(action);
+      const spec = CACHE_STEPS[action];
+      if (!isDeepStrictEqual(step.with, spec.with)) say(file, `${sp}.with`, `must be exactly ${JSON.stringify(spec.with)}`);
+      if (step.id !== spec.id) say(file, `${sp}.id`, spec.id ? `must be exactly ${spec.id}` : 'not allowed');
+    });
+  }
 }
 
 const archOf = (image) => RUNNERS.find(([name]) => name === image)?.[1];
@@ -299,17 +404,18 @@ function checkRunners(file, jobs) {
       if (ok) buildRunners = rows.map((r) => r.runner).sort();
     }
   }
-  const it = jobs['install-test'];
-  if (isMap(it)) {
-    if (it['runs-on'] !== MATRIX_RUNNER) say(file, 'jobs.install-test.runs-on', `must be exactly ${MATRIX_RUNNER}`);
+  for (const name of ['install-test', 'dry-install-test']) {
+    const it = jobs[name];
+    if (!isMap(it)) continue;
+    if (it['runs-on'] !== MATRIX_RUNNER) say(file, `jobs.${name}.runs-on`, `must be exactly ${MATRIX_RUNNER}`);
     const list = it.strategy?.matrix?.runner;
     const want = buildRunners ?? ['arm64', 'x86_64'].map(oldest).sort();
     if (!sameKeys(it.strategy, ['matrix']) || !sameKeys(it.strategy.matrix, ['runner']) || !Array.isArray(list) || !isDeepStrictEqual([...list].sort(), want)) {
-      say(file, 'jobs.install-test.strategy.matrix.runner', `must be exactly the build runners [${want.join(', ')}]`);
+      say(file, `jobs.${name}.strategy.matrix.runner`, `must be exactly the build runners [${want.join(', ')}]`);
     }
   }
   for (const [name, job] of Object.entries(jobs)) {
-    if (name === 'build' || name === 'install-test' || !isMap(job)) continue;
+    if (MATRIX_JOBS.includes(name) || !isMap(job)) continue;
     const p = keyPath('jobs', name);
     const r = job['runs-on'];
     if (typeof r !== 'string' || archOf(r) === undefined) say(file, `${p}.runs-on`, `${typeof r === 'string' ? r : JSON.stringify(r)} is not an image of RUNNERS`);
@@ -331,6 +437,16 @@ function checkOther(file, doc) {
   if (triggers.length === 0) say(file, 'on', 'no trigger');
   for (const t of triggers) if (!OTHER_TRIGGERS.includes(t)) say(file, keyPath('on', String(t)), 'trigger not allowed');
   for (const k of Object.keys(doc)) if (!TOP_KEYS.includes(k)) say(file, keyPath('', k), 'unknown top-level key');
+  for (const [name, job] of Object.entries(isMap(doc.jobs) ? doc.jobs : {})) {
+    if (!isMap(job)) continue;
+    const p = keyPath('jobs', name);
+    if ('uses' in job) say(file, `${p}.uses`, 'a job-level uses (reusable workflow) is not allowed');
+    (Array.isArray(job.steps) ? job.steps : []).forEach((step, i) => {
+      if (!isMap(step) || !('uses' in step)) return;
+      const m = typeof step.uses === 'string' ? /^([^@]+)@([0-9a-f]{40})$/.exec(step.uses) : null;
+      if (!m || !OTHER_ACTIONS.includes(m[1])) say(file, `${p}.steps[${i}].uses`, 'not an allowed action pinned to a commit');
+    });
+  }
 }
 
 const args = process.argv.slice(2);

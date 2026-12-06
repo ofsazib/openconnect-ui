@@ -181,3 +181,89 @@ test('newest: v0.10.0 is newer than v0.9.0 (numeric, not text, order)', () =>
     assert.equal(check(dir, ['newest', '--ref', 'refs/tags/v0.10.0']).code, 0);
     assert.equal(check(dir, ['newest', '--ref', 'refs/tags/v0.9.0']).code, 1);
   }));
+
+// Task 034.04 (D2): `verify --event <push|workflow_dispatch>`. push runs the tag check above;
+// workflow_dispatch (the dry run) only the workspace version; any other event exits 2.
+const verify = (dir, event, ref) => check(dir, ['verify', '--event', event, '--ref', ref, '--main', 'main']);
+
+test('verify --event push: the tag check (pass on main, refused off main, refused on a branch ref)', () =>
+  withRepo((dir) => {
+    git(dir, 'tag', 'v1.2.3', 'main');
+    let r = verify(dir, 'push', 'refs/tags/v1.2.3');
+    assert.equal(r.code, 0, r.err);
+    assert.equal(r.out, 'version=1.2.3\n');
+    r = verify(dir, 'push', 'refs/heads/main');
+    assert.equal(r.code, 2);
+    assert.equal(r.err, "tag-check: --ref 'refs/heads/main' is not a tag ref\n");
+    git(dir, 'checkout', '-q', 'side');
+    git(dir, 'tag', 'v1.2.4', 'side');
+    r = verify(dir, 'push', 'refs/tags/v1.2.4');
+    assert.equal(r.code, 1);
+    assert.equal(r.out, '');
+    assert.ok(r.err.includes('tag-check: tag v1.2.4 does not match the workspace version 1.2.3'), r.err);
+  }));
+
+test('verify --event workflow_dispatch: version only, on a branch, off main, and equal to an existing release', () =>
+  withRepo((dir) => {
+    git(dir, 'tag', 'v1.2.3', 'main');
+    for (const [where, ref] of [
+      ['main', 'refs/heads/main'],
+      ['side', 'refs/heads/side'],
+      ['side', 'refs/heads/task/034.04-x'],
+      ['main', 'refs/tags/v1.2.3'],
+      ['side', 'refs/tags/v9.9.9'],
+    ]) {
+      git(dir, 'checkout', '-q', where);
+      const r = verify(dir, 'workflow_dispatch', ref);
+      assert.equal(r.code, 0, `${ref}: ${r.err}`);
+      assert.equal(r.out, 'version=1.2.3\n');
+      assert.equal(r.err, '');
+    }
+  }));
+
+test('verify --event workflow_dispatch: members disagreeing on the version → exit 1', () =>
+  withRepo((dir) => {
+    writeFileSync(join(dir, 'm/Cargo.toml'), '[package]\nname = "m"\nversion = "1.2.3"\nedition = "2024"\n');
+    mkdirSync(join(dir, 'n/src'), { recursive: true });
+    writeFileSync(join(dir, 'n/Cargo.toml'), '[package]\nname = "n"\nversion = "1.2.4"\nedition = "2024"\n');
+    writeFileSync(join(dir, 'n/src/lib.rs'), '');
+    writeFileSync(join(dir, 'Cargo.toml'), '[workspace]\nmembers = ["m", "n"]\nresolver = "3"\n');
+    const r = verify(dir, 'workflow_dispatch', 'refs/heads/dev');
+    assert.equal(r.code, 1);
+    assert.equal(r.out, '');
+    assert.equal(r.err, 'tag-check: the workspace members have more than one version: 1.2.3, 1.2.4\n');
+  }));
+
+test('verify --event workflow_dispatch: a workspace version that is not X.Y.Z → exit 1', () =>
+  withRepo((dir) => {
+    const r = verify(dir, 'workflow_dispatch', 'refs/heads/dev');
+    assert.equal(r.code, 1);
+    assert.equal(r.err, "tag-check: the workspace version '1.2.3-rc1' is not X.Y.Z\n");
+  }, '1.2.3-rc1'));
+
+// The event list is closed: every other event (test-defined included) → exit 2, nothing printed.
+for (const event of ['pull_request', 'pull_request_target', 'schedule', '', 'PUSH', 'ocui-test-event']) {
+  test(`verify --event '${event}' → exit 2`, () =>
+    withRepo((dir) => {
+      git(dir, 'tag', 'v1.2.3', 'main');
+      const r = verify(dir, event, 'refs/tags/v1.2.3');
+      assert.equal(r.code, 2, r.err);
+      assert.equal(r.out, '');
+      assert.equal(r.err, `tag-check: --event '${event}' is not push or workflow_dispatch\n`);
+    }));
+}
+
+for (const args of [
+  ['verify'],
+  ['verify', '--event', 'push', '--ref', 'refs/tags/v1.2.3'],
+  ['verify', '--event', 'workflow_dispatch', '--main', 'main'],
+  ['verify', '--event', 'push', '--ref', 'refs/tags/v1.2.3', '--main', 'main', '--x', 'y'],
+  ['verify', '--event', 'workflow_dispatch', '--ref', '', '--main', 'main'],
+]) {
+  test(`verify usage ${JSON.stringify(args)} → exit 2`, () =>
+    withRepo((dir) => {
+      const r = check(dir, args);
+      assert.equal(r.code, 2, r.err);
+      assert.equal(r.out, '');
+    }));
+}
