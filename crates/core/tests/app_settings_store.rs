@@ -100,10 +100,11 @@ fn bad_type_read_only_file_unchanged() {
     }
 }
 
-/// T5: an unknown `schema_version` → read-only, the file unchanged.
+/// T5 (task 046: 4 is read, 5 is not): an unknown `schema_version` → read-only, the file
+/// unchanged.
 #[test]
 fn unknown_schema_version_read_only() {
-    for v in ["0", "4", "99999999999999999999"] {
+    for v in ["0", "5", "99999999999999999999"] {
         let dir = tempfile::tempdir().unwrap();
         assert_read_only(
             dir.path(),
