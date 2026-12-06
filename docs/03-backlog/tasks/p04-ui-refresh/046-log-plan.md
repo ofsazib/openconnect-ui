@@ -204,3 +204,43 @@ N/A — no outbound call or job; the settings write is the existing local `setti
 | 7 Doc fixes           | pass   | Searches: `git grep -n -i -E "no dock\|dock icon\|accessory\|LSUIElement\|kAEReopen\|opens its popover"`, `git grep -n -E "schema_version = 3\|version 3\|as v3"`, `grep -n "SetConnectOnLaunch" settings_model/mod.rs`, `grep -n "allows unsafe\|except .login_item" crates/agent/src`. Hits → rows 1–22; the interface spec v1:29-30 "No Dock icon" is superseded by its own A6 change row (no edit). |
 | 8 Outbound order      | N/A    | No outbound call or job.                                                                                                                                                                                                                                                                                                                                                                                |
 | 9 Stale text          | pass   | No open decision (rows 15–17 ruled in plan review r1); no other round numbers; Rust idioms only; no contract (project has none).                                                                                                                                                                                                                                                                        |
+
+## Fix Round 2
+
+Review log: `046-log-rev-r1.md`. One finding (F1, needs permanent test).
+
+### Class-level fix planning
+
+| finding | rule broken | class | fix |
+| --- | --- | --- | --- |
+| F1 `quit_reason` reads `'why?'` only as a parameter; no test on a real descriptor | Validate at the boundary (a message from another local process is external input; each new local IPC message has a validation test) | boundary parse of a local-process message, untested at the OS type | `quit_reason` reads the `'why?'` attribute first, then the parameter; `reason_code` accepts only a `typeType` (`typeCodeValue`) or `typeEnumerated` (`enumCodeValue`) descriptor; its `_ => None` default branch refuses every other descriptor type (closed list, `general.md` → _Guards_ rule 5) |
+
+Siblings of the class (Apple events / local-process messages parsed in the Agent): `git grep -n "paramDescriptorForKeyword\|attributeDescriptorForKeyword\|descriptorType\|enumCodeValue\|typeCodeValue" crates` → only `platform/dock.rs`. `platform/reopen.rs` registers `kAEReopenApplication` and reads no field of the event (nothing to parse). The control socket and Helper XPC messages are typed codecs with their own validation tests (not this task).
+
+### Test table (fix round 2)
+
+| source | test | status |
+| --- | --- | --- |
+| F1 parameter, `typeType`, reason `rlgo`/`shut`/`rest`/`quia` → System | T42 `platform::dock::tests::quit_reason_on_real_descriptors` (real `NSAppleEventDescriptor` built with `appleEventWithEventClass:eventID:targetDescriptor:returnID:transactionID:`; asserts `quit_reason == Some(code)` and `quit_kind == System`) | pass |
+| F1 parameter, `typeEnumerated`, same four reasons → System | T42 | pass |
+| F1 attribute, `typeType`, same four reasons → System (red before the fix: `None`) | T42 | pass |
+| F1 attribute, `typeEnumerated`, same four reasons → System | T42 | pass |
+| F1 no reason → `None`, User | T42 | pass |
+| non-system code `logo`, test-defined `zzzz`, both slots, both types → `Some(code)`, User | T42 | pass |
+| default branch: `typeSInt32` and text descriptors holding `rlgo`, both slots → `None`, User | T42 | pass |
+| both slots: attribute `rlgo` + parameter `zzzz` → `rlgo` (attribute wins); text attribute + parameter `shut` → `shut` (refused attribute falls back) | T42 | pass |
+| F1 QA: logout (and restart) with a Tunnel up → no Quit question, the Agent ends | Q5 human QA (task doc §11 row, via Doc fixes) | planned (human QA) |
+
+### Doc fixes (fix round 2)
+
+| # | file | change |
+| --- | --- | --- |
+| 23 | `crates/agent/src/platform/dock.rs` module docs | "the `'why?'` parameter's enum code" → the code read from the attribute, else the parameter, only from a `typeType` or `typeEnumerated` descriptor (done in the fix commit) |
+| 24 | task doc §11 (orchestrator owns it) | add QA row Q5: logout with a Tunnel up → no Quit question |
+
+ADR 0018:12 and `app.md:89` say "the `'why?'` reason" without naming parameter or attribute; they stay true.
+
+### Steps
+
+1. `crates/agent/src/platform/dock.rs`: T42 first (red against the parameter-only read: `[(Attribute, TypeCode('rlgo'))]` → `None`), then `quit_reason` (attribute, then parameter) and `reason_code` (closed list on `descriptorType`).
+2. Runs (quick): fmt, clippy `-p agent`, `cargo nextest run -p agent --lib -E 'test(platform::dock)'`, `make security`, `node scripts/claims-scan.mjs`.
