@@ -8,18 +8,19 @@
 // runs both), each parsed; any other entry (another extension, a subdirectory, a symlink, a fifo)
 // → `workflow-lint: <name>: not a known workflow file`.
 // release.yml must match RELEASE exactly: top-level keys {name, on, permissions, concurrency,
-// jobs}; `on` = {push: {tags: ["v*"]}, workflow_dispatch: null} (no inputs, no other trigger; an
+// jobs}; `on` = {push: {tags: ["v*"], branches: ["main"]}, workflow_dispatch: null} (no inputs, no other trigger or filter; an
 // unquoted `on` parses as the key `true` and is refused); permissions = {}; the concurrency group;
 // exactly the jobs of JOBS with their needs, permissions, `if` and concurrency; job keys in
 // JOB_KEYS and step keys in STEP_KEYS (so no `continue-on-error`, no step `if`, no job-level
 // `uses` / `secrets`); every `uses` an action of ACTIONS pinned to a 40-hex commit; no `run`
 // holding `${{`.
 // Reachability (task 034.04, §8b Guard A): each job's `if` must be a key of IF_EVENTS (the events
-// it lets the job run on; any other `if` is refused); per trigger of ON, the jobs it reaches (the
+// it lets the job run on; any other `if` is refused); per trigger class (push-tag: a push of a v* tag;
+// push-main: a push of main, task 034.05; workflow_dispatch), the jobs it reaches (the
 // `if` allows the event and, unless the `if` is always(), every job of `needs` is reached) must be
 // exactly TRIGGER_JOBS[trigger]; no job of TAG_ONLY (cask, publish, tap), no job with a `write`
 // permission and no job holding a TOKEN_SITES `secrets.TAP_TOKEN` site is reached by
-// workflow_dispatch. `dry-cask` must equal `cask` in steps, env, outputs, runs-on and
+// push-main or workflow_dispatch. `dry-cask` must equal `cask` in steps, env, outputs, runs-on and
 // timeout-minutes (the dry run audits the cask the tag run would publish).
 // Cache steps (Guard B): the actions of CACHE_STEPS appear only in job `build`, each once, with
 // exactly CACHE_STEPS' `with` (and `id`): the brew keg cache has no restore-keys, so only the
@@ -42,7 +43,10 @@
 // and `dry-install-test` run on `${{ matrix.runner }}` over exactly the build rows' runners; every
 // other job runs on a RUNNERS name and has no strategy. Anything else (macos-latest, a name off the list, an array, another
 // expression, another matrix or strategy key) is refused.
-// Every other workflow file: those rules with no TOKEN_SITES; a top-level `permissions` mapping;
+// brew-drift.yml (task 034.05) must deep-equal DRIFT (its one schedule and workflow_dispatch trigger,
+// contents: read at the top and on its one job drift, its two steps); the first differing path is
+// reported; the expression rules above still apply. Every other workflow file: those rules with no
+// TOKEN_SITES; a top-level `permissions` mapping;
 // every value under any `permissions` key `read` or `none`; triggers only from OTHER_TRIGGERS (so
 // no pull_request_target, workflow_run, schedule…); every step `uses` an action of OTHER_ACTIONS
 // (actions/checkout) pinned to a 40-hex commit and no job-level `uses`, so no workflow but
@@ -60,7 +64,7 @@ const PARSE =
   'print JSON.generate(YAML.safe_load(File.read(ARGV[0]), permitted_classes: [], permitted_symbols: [], aliases: false))';
 
 const TOP_KEYS = ['name', 'on', 'permissions', 'concurrency', 'jobs'];
-const ON = { push: { tags: ['v*'] }, workflow_dispatch: null };
+const ON = { push: { tags: ['v*'], branches: ['main'] }, workflow_dispatch: null };
 const CONCURRENCY = { group: 'release-${{ github.ref }}', 'cancel-in-progress': false };
 const VERIFY_IF = "github.repository == 'ofsazib/openconnect-ui'";
 const PUSH_IF = "github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')";
@@ -85,19 +89,24 @@ const JOBS = {
     if: 'always()',
   },
 };
-/** The events each allowed job `if` lets a job run on (closed: any other `if` is refused). */
+/** The trigger classes of ON (closed): a push of a v* tag, a push of main (task 034.05), a dispatch. */
+const CLASSES = ['push-tag', 'push-main', 'workflow_dispatch'];
+/** The trigger classes each allowed job `if` lets a job run on (closed: any other `if` is refused). */
 const IF_EVENTS = new Map([
-  [undefined, ['push', 'workflow_dispatch']],
-  [VERIFY_IF, ['push', 'workflow_dispatch']],
-  [PUSH_IF, ['push']],
+  [undefined, CLASSES],
+  [VERIFY_IF, CLASSES],
+  [PUSH_IF, ['push-tag']],
   [DISPATCH_IF, ['workflow_dispatch']],
-  ['always()', ['push', 'workflow_dispatch']],
+  ['always()', CLASSES],
 ]);
-/** The jobs each trigger reaches (sorted), and the jobs only a tag push may reach. */
+/** The jobs each trigger class reaches (sorted), and the jobs only a tag push may reach. */
 const TRIGGER_JOBS = {
-  push: ['build', 'cask', 'install-test', 'publish', 'scan', 'tap', 'verify'],
+  'push-tag': ['build', 'cask', 'install-test', 'publish', 'scan', 'tap', 'verify'],
+  'push-main': ['build', 'scan', 'verify'],
   workflow_dispatch: ['build', 'dry-cask', 'dry-install-test', 'scan', 'verify'],
 };
+/** The classes that must never reach a tag-only job, a write permission or the TAP_TOKEN job. */
+const NO_PUBLISH = ['push-main', 'workflow_dispatch'];
 const TAG_ONLY = ['cask', 'publish', 'tap'];
 /** Keys of `dry-cask` that must equal `cask`'s. */
 const DRY_CASK_SAME = ['steps', 'env', 'outputs', 'runs-on', 'timeout-minutes'];
@@ -128,6 +137,23 @@ const RUNNERS = [
   ['macos-26-intel', 'x86_64'],
 ];
 const MATRIX_RUNNER = '${{ matrix.runner }}';
+/** brew-drift.yml, parsed (task 034.05): the whole file must equal this object. */
+const DRIFT = {
+  name: 'brew-drift',
+  on: { schedule: [{ cron: '23 6 * * 1' }], workflow_dispatch: null },
+  permissions: { contents: 'read' },
+  jobs: {
+    drift: {
+      'runs-on': 'ubuntu-24.04',
+      'timeout-minutes': 10,
+      permissions: { contents: 'read' },
+      steps: [
+        { uses: 'actions/checkout@11d5960a326750d5838078e36cf38b85af677262', with: { 'persist-credentials': false } },
+        { name: "compare the lock with Homebrew's stable versions", run: 'node scripts/release/brew-lock.mjs --drift' },
+      ],
+    },
+  },
+};
 
 /** Where a token may appear in release.yml: [path pattern, exact value, extra check of the step]. */
 const TOKEN_SITES = [
@@ -273,7 +299,7 @@ const needsOf = (n) => (n === undefined ? [] : Array.isArray(n) ? n : [n]);
 function checkRelease(file, doc) {
   if (!isMap(doc)) return say(file, '', 'not a mapping');
   for (const k of Object.keys(doc)) if (!TOP_KEYS.includes(k)) say(file, keyPath('', k), 'unknown top-level key');
-  if (!isDeepStrictEqual(doc.on, ON)) say(file, 'on', 'the trigger must be exactly push of tags v* and workflow_dispatch (no inputs)');
+  if (!isDeepStrictEqual(doc.on, ON)) say(file, 'on', 'the trigger must be exactly push of tags v* and of branch main, and workflow_dispatch (no inputs)');
   if (!isDeepStrictEqual(doc.permissions, {})) say(file, 'permissions', 'top-level permissions must be {}');
   if (!isDeepStrictEqual(doc.concurrency, CONCURRENCY)) say(file, 'concurrency', 'must be release-${{ github.ref }}, not cancelling');
   if (!isMap(doc.jobs)) return say(file, 'jobs', 'missing');
@@ -330,7 +356,7 @@ function checkReach(file, jobs) {
   const tapTokenJobs = names.filter((n) =>
     (jobs[n].steps ?? []).some((st) => isMap(st) && isMap(st.with) && st.with.token === '${{ secrets.TAP_TOKEN }}'),
   );
-  for (const event of Object.keys(ON)) {
+  for (const event of CLASSES) {
     const reached = new Set();
     for (let changed = true; changed; ) {
       changed = false;
@@ -345,12 +371,12 @@ function checkReach(file, jobs) {
     }
     const got = [...reached].sort();
     if (!isDeepStrictEqual(got, TRIGGER_JOBS[event])) say(file, 'jobs', `${event} reaches [${got.join(', ')}], not [${TRIGGER_JOBS[event].join(', ')}]`);
-    if (event !== 'workflow_dispatch') continue;
+    if (!NO_PUBLISH.includes(event)) continue;
     for (const n of got) {
       const p = keyPath('jobs', n);
-      if (TAG_ONLY.includes(n)) say(file, p, 'workflow_dispatch reaches a tag-only job');
-      if (Object.values(isMap(jobs[n].permissions) ? jobs[n].permissions : {}).includes('write')) say(file, `${p}.permissions`, 'workflow_dispatch reaches a job with a write permission');
-      if (tapTokenJobs.includes(n)) say(file, p, 'workflow_dispatch reaches the TAP_TOKEN job');
+      if (TAG_ONLY.includes(n)) say(file, p, `${event} reaches a tag-only job`);
+      if (Object.values(isMap(jobs[n].permissions) ? jobs[n].permissions : {}).includes('write')) say(file, `${p}.permissions`, `${event} reaches a job with a write permission`);
+      if (tapTokenJobs.includes(n)) say(file, p, `${event} reaches the TAP_TOKEN job`);
     }
   }
 }
@@ -423,6 +449,35 @@ function checkRunners(file, jobs) {
   }
 }
 
+/** The first path at which `got` differs from `want` (null when equal). */
+function firstDiff(got, want, path) {
+  if (isMap(want)) {
+    if (!isMap(got)) return path || '(top)';
+    for (const k of new Set([...Object.keys(want), ...Object.keys(got)])) {
+      if (!Object.hasOwn(want, k) || !Object.hasOwn(got, k)) return keyPath(path, k);
+      const d = firstDiff(got[k], want[k], keyPath(path, k));
+      if (d) return d;
+    }
+    return null;
+  }
+  if (Array.isArray(want)) {
+    if (!Array.isArray(got)) return path;
+    for (let i = 0; i < Math.max(got.length, want.length); i++) {
+      if (i >= got.length || i >= want.length) return `${path}[${i}]`;
+      const d = firstDiff(got[i], want[i], `${path}[${i}]`);
+      if (d) return d;
+    }
+    return null;
+  }
+  return isDeepStrictEqual(got, want) ? null : path;
+}
+
+function checkDrift(file, doc) {
+  checkExpressions(file, doc, false);
+  const d = firstDiff(doc, DRIFT, '');
+  if (d) say(file, d === '(top)' ? '' : d, 'brew-drift.yml must equal the lint\'s DRIFT (one weekly schedule and workflow_dispatch, contents: read, one job drift running brew-lock.mjs --drift)');
+}
+
 function checkOther(file, doc) {
   if (!isMap(doc)) return say(file, '', 'not a mapping');
   checkExpressions(file, doc, false);
@@ -478,6 +533,7 @@ for (const name of names) {
   }
   parsed++;
   if (name === 'release.yml') checkRelease(name, doc);
+  else if (name === 'brew-drift.yml') checkDrift(name, doc);
   else checkOther(name, doc);
 }
 if (!names.includes('release.yml')) problems.push('workflow-lint: release.yml is missing');

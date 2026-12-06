@@ -1,0 +1,23 @@
+# Task 034.05 (ADR 0018): weekly, and on dispatch, compares packaging/brew-lock.txt with Homebrew's
+# stable versions (scripts/release/brew-lock.mjs --drift) and fails naming each formula Homebrew has
+# a newer stable of (TLS stack marked). Read-only: no secret, no write permission, no other job;
+# scripts/release/workflow-lint.mjs requires this file to equal its DRIFT object.
+name: brew-drift
+"on":
+  schedule:
+    - cron: "23 6 * * 1"
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  drift:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: compare the lock with Homebrew's stable versions
+        run: node scripts/release/brew-lock.mjs --drift

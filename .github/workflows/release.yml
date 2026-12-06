@@ -1,5 +1,7 @@
 # Task 034: a `v<X.Y.Z>` tag on main builds one ad-hoc signed app per architecture, publishes a
 # GitHub release and updates the cask in ofsazib/homebrew-tap. The procedure: docs/release.md.
+# Task 034.05: a push to main runs verify, build and scan only (PUSH_IF keeps cask, publish,
+# install-test and tap on v* tags): it fills main's keg and Rust caches, which the tag run reads.
 # Task 034.04: `gh workflow run release.yml --ref <ref>` (workflow_dispatch, no inputs) is the dry
 # run: verify (the workspace version only), build, dry-cask (the steps of cask) and dry-install-test
 # (the run's own zips through scripts/release/local-cask.mjs), and scan; cask, publish,
@@ -12,15 +14,17 @@
 # Runner images come from the lint's closed list RUNNERS (task 034.01): build, install-test and
 # dry-install-test use the oldest image of each arch (the lowest bundled minos), every other job a
 # listed image.
-# The build job's env OCUI_BREW_SNAPSHOT (a file name in RUNNER_TEMP) names the formula snapshot brew-current.mjs writes and make bundle-openconnect reads (task 034.03).
-# The build job caches openconnect's Homebrew kegs (scripts/release/brew-cache.mjs: exact key of
-# salt, ref class, runner image, arch and formula versions; restored before brew-current.mjs, saved
-# after every build check) and the Rust dependencies (Swatinem/rust-cache, keyed by arch and ref
+# The build job's env OCUI_BREW_SNAPSHOT (a file name in RUNNER_TEMP) names the formula snapshot brew-install.mjs writes (the lock's versions, task 034.05) and make bundle-openconnect reads (task 034.03).
+# The build job pins homebrew/core to packaging/brew-lock.txt's commit (brew-install.mjs tap), caches
+# openconnect's Homebrew kegs (scripts/release/brew-cache.mjs: exact key of salt, ref class, runner
+# image, arch and the lock's sha256; restored before brew-install.mjs install, saved after every build
+# check) and the Rust dependencies (Swatinem/rust-cache, keyed by arch and ref
 # class), and compiles only its own architecture (RELEASE_ARCH, packaging/check-targets.sh).
 name: release
 "on":
   push:
     tags: ["v*"]
+    branches: ["main"]
   workflow_dispatch:
 permissions: {}
 concurrency:
@@ -67,13 +71,17 @@ jobs:
       VERSION: ${{ needs.verify.outputs.version }}
       BUILD_NUMBER: ${{ github.run_number }}
       OCUI_BREW_SNAPSHOT: brew-snapshot.json
+      HOMEBREW_NO_AUTO_UPDATE: "1"
+      HOMEBREW_NO_INSTALL_FROM_API: "1"
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
-      - name: Homebrew cache key (brew update, openconnect's formula versions)
+      - name: homebrew/core at the lock's commit (packaging/brew-lock.txt)
+        run: node scripts/release/brew-install.mjs tap
+      - name: Homebrew cache key (the lock's sha256)
         id: brew-key
-        run: node scripts/release/brew-cache.mjs key openconnect >> "$GITHUB_OUTPUT"
+        run: node scripts/release/brew-cache.mjs key >> "$GITHUB_OUTPUT"
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         id: brew-restore
         with:
@@ -83,8 +91,8 @@ jobs:
         env:
           CACHE_HIT: ${{ steps.brew-restore.outputs.cache-hit }}
         run: node scripts/release/brew-cache.mjs restore
-      - name: Homebrew openconnect and its dependencies at Homebrew's stable version (bundled by make bundle-openconnect)
-        run: node scripts/release/brew-current.mjs --no-update openconnect
+      - name: Homebrew openconnect and its dependencies at the lock's versions, Guard 4 (bundled by make bundle-openconnect)
+        run: node scripts/release/brew-install.mjs install openconnect
       - name: Rust toolchain (rust-toolchain.toml)
         run: rustup toolchain install
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3

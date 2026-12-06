@@ -186,15 +186,12 @@ test('newest: v0.10.0 is newer than v0.9.0 (numeric, not text, order)', () =>
 // workflow_dispatch (the dry run) only the workspace version; any other event exits 2.
 const verify = (dir, event, ref) => check(dir, ['verify', '--event', event, '--ref', ref, '--main', 'main']);
 
-test('verify --event push: the tag check (pass on main, refused off main, refused on a branch ref)', () =>
+test('verify --event push: the tag check (pass on main, refused off main)', () =>
   withRepo((dir) => {
     git(dir, 'tag', 'v1.2.3', 'main');
     let r = verify(dir, 'push', 'refs/tags/v1.2.3');
     assert.equal(r.code, 0, r.err);
     assert.equal(r.out, 'version=1.2.3\n');
-    r = verify(dir, 'push', 'refs/heads/main');
-    assert.equal(r.code, 2);
-    assert.equal(r.err, "tag-check: --ref 'refs/heads/main' is not a tag ref\n");
     git(dir, 'checkout', '-q', 'side');
     git(dir, 'tag', 'v1.2.4', 'side');
     r = verify(dir, 'push', 'refs/tags/v1.2.4');
@@ -202,6 +199,36 @@ test('verify --event push: the tag check (pass on main, refused off main, refuse
     assert.equal(r.out, '');
     assert.ok(r.err.includes('tag-check: tag v1.2.4 does not match the workspace version 1.2.3'), r.err);
   }));
+
+// Task 034.05 (T1): a push of main is the main cache run (version only, as the dry run); a push of
+// any other branch ref exits 2 naming it.
+test('T1: verify --event push --ref refs/heads/main → the workspace version only', () =>
+  withRepo((dir) => {
+    for (const where of ['main', 'side']) {
+      git(dir, 'checkout', '-q', where);
+      const r = verify(dir, 'push', 'refs/heads/main');
+      assert.equal(r.code, 0, r.err);
+      assert.equal(r.out, 'version=1.2.3\n');
+      assert.equal(r.err, '');
+    }
+  }));
+
+for (const ref of ['refs/heads/dev', 'refs/heads/mainx', 'refs/heads/main/x', 'refs/heads/task/034.05-x', 'refs/pull/1/merge', 'main', 'ocui-q9']) {
+  test(`T1: verify --event push --ref ${ref} → exit 2 naming it`, () =>
+    withRepo((dir) => {
+      const r = verify(dir, 'push', ref);
+      assert.equal(r.code, 2, r.err);
+      assert.equal(r.out, '');
+      assert.equal(r.err, `tag-check: a push of ${ref} is not a v* tag or main\n`);
+    }));
+}
+
+test('T1: a push of main with a workspace version that is not X.Y.Z → exit 1', () =>
+  withRepo((dir) => {
+    const r = verify(dir, 'push', 'refs/heads/main');
+    assert.equal(r.code, 1);
+    assert.equal(r.err, "tag-check: the workspace version '1.2.3-rc1' is not X.Y.Z\n");
+  }, '1.2.3-rc1'));
 
 test('verify --event workflow_dispatch: version only, on a branch, off main, and equal to an existing release', () =>
   withRepo((dir) => {
