@@ -4,8 +4,9 @@
 //! for it.
 //!
 //! [`install`] registers one `NSAppleEventManager` handler for that event class and id only; its
-//! method calls [`crate::ui::tray::reopen_forwarded`], which sends `UiMsg::Activate(Menu)` and
-//! returns. Dropping the [`ReopenGuard`] removes the handler. Every other Apple event keeps
+//! method calls [`crate::ui::tray::reopen_forwarded`], which sends `UiMsg::Reopen` and returns
+//! (the tray turns it into `Activate(Menu)`, or `Activate(Settings)` while the Dock icon shows;
+//! task 046). Dropping the [`ReopenGuard`] removes the handler. Every other Apple event keeps
 //! `AppKit`'s handling.
 //!
 //! One of the modules of the Agent that allow `unsafe` (ADR 0016; the others are `login_item`,
