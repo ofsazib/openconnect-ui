@@ -54,3 +54,22 @@ run: quick · risk: normal · plan review: passed (`045-log-rev-r1-plan2.md`)
 | red seen | theme tests red before the token change (contrast, lightness); render contrast red on disabled/listed pairs before the fade detection; popover/settings tests red on role `CheckBox` before `Switch`; the four `*_fits_at_body_size` tests and `settings_live_card_change_redraws` passed at first run (guards, not seen red) |
 | claims list | 84 lines, all in task docs/logs and spec A5 (`docs/03-backlog/…`, `openconnect-ui-requirements-v1.md:127`); no code, docstring or ADR line listed. Cleared by: plan rows (reviewed in plan review); A5 is the spec, not this diff |
 | disabled text | render contrast exempts faded text (vertex alpha < 255: a disabled control, WCAG 1.4.3) and the icon family (closed list, `assert_scale_and_contrast`) |
+
+## Final runs fix (merged HEAD)
+
+| command | exit | SHA |
+| --- | --- | --- |
+| `make x CMD="cargo nextest run -p agent --no-fail-fast --lib --test build_config --test settings_flow --test menu_flow --test launch_flow --test trust_flow --test trusted_flow --test otp_flow --test password_prompt_flow --test hotkey_flow --test helper_setup_flow --test tray_quit --test settings_worker --test app_settings_worker --test single_instance --test control_flow"` | 100 (7 failed, 529 passed) | 40e50127 |
+| `make x CMD="cargo nextest run -p agent --test reconnect_flow --test otp_flow --test password_prompt_flow"` | 0 (91) | 40e50127 |
+| `make x CMD="cargo fmt --all --check && cargo clippy -p ocui-core -p agent --all-targets --all-features -- -D warnings && cargo nextest run -p ocui-core theme:: settings_model:: popover:: ui_model:: && cargo nextest run -p agent --lib ui:: && cargo nextest run -p agent --test build_config bundled_fonts_have_notices && cargo nextest run -p agent --test settings_flow --test menu_flow --test launch_flow --test trusted_flow --test hotkey_flow --test control_flow --test reconnect_flow"` (283 + 120 + 1 + 194) | 0 | 24f6b675 (clean tree) |
+| `make security` | 0 | 24f6b675 |
+
+| failing test | cause | outcome |
+| --- | --- | --- |
+| `agent::settings_flow stalled_store_and_keychain_keep_frames`, `stalled_worker_keeps_sheet_responsive` | this task: their bare `egui::Context` had no theme, so the named text style `ocui-subtitle` was missing (egui panics) | fixed in `crates/agent/tests/settings_flow.rs` (24f6b675): the context runs `theme::install`, as `tray` does for every window |
+| `agent::build_config perf_selftest_is_off_in_the_product` | from dev (task 034.04): `make -n bundle` with GNU Make 3.81 prints the cargo line's `$(for t in …)` unexpanded, so the `--target` words aren't there; the Makefile and that test's code are the same as origin/dev's (this task only adds `bundled_fonts_have_notices` in the file) | not fixed (outside this task's diff) |
+| `agent platform::sso::tests::{closed_cell_spawns_nothing, dropping_the_child_or_closing_the_cell_kills_it, fake_records_exact_argv_env_and_user, refused_binary_shapes_start_nothing}` | the run's setup: `fake-openconnect missing … run the tests with --workspace` (the fake binary is built only by a workspace run); `platform/sso` isn't in this task's diff | not a regression; not run with `--workspace` (quick) |
+
+| not run | why |
+| --- | --- |
+| `bash packaging/bundle-openconnect.sh` | it copies Homebrew's openconnect (9.21 is installed here); the coordinator allowed it only without Homebrew openconnect |
