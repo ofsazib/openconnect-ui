@@ -1153,7 +1153,7 @@ mod tests {
     }
 
     /// Task 045 r2 F1 (class: a text with `★`/`⌘` laid out outside `text_galley`): each
-    /// shape that draws one of those glyphs draws, under egui_kittest's missing-glyph panic, and
+    /// shape that draws one of those glyphs draws, under `egui_kittest`'s missing-glyph panic, and
     /// takes the glyph from the icon family; the Quit tooltip reads `Quit ⌘Q`.
     #[test]
     fn app_glyphs_come_from_icon_family() {
