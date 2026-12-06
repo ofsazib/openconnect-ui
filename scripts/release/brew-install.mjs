@@ -32,7 +32,9 @@
 //   --formula <L>`: each versions.stable = its row version, revision an integer >= 0; the pinned keg
 //   name P = stable (+ `_<revision>` above 0). Keg states (closed list, first match):
 //     (a) <cellar>/<f>/<P> a directory whose INSTALL_RECEIPT.json is a regular JSON file with
-//         source.tap_git_head = core and poured_from_bottle = (row source ≠ source) → kept;
+//         source.path a formula file of <tap> (`<tap>/Formula/…/<f>.rb`), loaded_from_api and
+//         loaded_from_internal_api not true, source.tap_git_head absent, null or core, and
+//         poured_from_bottle = (row source ≠ source) → kept;
 //     (b) <cellar>/<f>/<P> a directory, any other receipt → `brew uninstall --ignore-dependencies
 //         --force <f>`, then installed;
 //     (c) no <P> keg, <cellar>/<f> holds another entry → the same uninstall, then installed;
@@ -185,8 +187,14 @@ function pinnedKeg(f, row) {
   return f.revision > 0 ? `${stable}_${f.revision}` : stable;
 }
 
-/** null when the keg's receipt is state (a) for `row`, else the reason. */
-function receiptProblem(kegDir, row, core) {
+/**
+ * null when the keg's receipt is state (a) for `row`, else the reason. State (a): a regular JSON
+ * file whose source.path is a formula file of the pinned checkout (`<tap>/Formula/…/<f>.rb`, no
+ * `..`), loaded_from_api and loaded_from_internal_api not true, source.tap_git_head absent, null or
+ * the lock's core (Homebrew 7 leaves it null on a pour: dry run 47630721092), and
+ * poured_from_bottle equal to (row source ≠ source).
+ */
+function receiptProblem(kegDir, row, core, tap) {
   const p = join(kegDir, 'INSTALL_RECEIPT.json');
   const st = lst(p);
   if (!st || !st.isFile()) return `${row.formula}: ${p} is not a regular file`;
@@ -196,8 +204,14 @@ function receiptProblem(kegDir, row, core) {
   } catch {
     return `${row.formula}: its install receipt is not JSON`;
   }
-  const head = r?.source?.tap_git_head;
-  if (head !== core) return `${row.formula}: installed from ${head ?? 'no commit'}, not the lock's core ${core}`;
+  if (r === null || typeof r !== 'object') return `${row.formula}: its install receipt is not JSON`;
+  const path = r.source?.path;
+  const inTap = typeof path === 'string' && path.startsWith(`${tap}/Formula/`) && path.endsWith(`/${row.formula}.rb`) && !path.split('/').includes('..');
+  if (!inTap || r.loaded_from_api === true || r.loaded_from_internal_api === true) {
+    return `${row.formula}: installed from ${typeof path === 'string' ? path : 'no formula file'}, not the pinned homebrew/core checkout`;
+  }
+  const head = r.source?.tap_git_head;
+  if (head !== undefined && head !== null && head !== core) return `${row.formula}: installed from ${head}, not the lock's core ${core}`;
   const bottle = row.source !== 'source';
   if (r.poured_from_bottle !== bottle) return `${row.formula}: poured_from_bottle ${r.poured_from_bottle}, the lock says ${row.source}`;
   return null;
@@ -242,7 +256,7 @@ function install(formula) {
     const dir = join(cellar, n, keg.get(n));
     const kst = lst(dir);
     if (kst && kst.isDirectory()) {
-      if (receiptProblem(dir, rowOf.get(n), lock.core) === null) continue; // (a)
+      if (receiptProblem(dir, rowOf.get(n), lock.core, t) === null) continue; // (a)
       brew(['uninstall', '--ignore-dependencies', '--force', n], `brew uninstall ${n} failed`); // (b)
     } else if (lst(join(cellar, n)) && readdirSync(join(cellar, n)).length > 0) {
       brew(['uninstall', '--ignore-dependencies', '--force', n], `brew uninstall ${n} failed`); // (c)
@@ -287,7 +301,7 @@ function install(formula) {
       const k = opt === null ? 'nothing' : opt.split('/').pop();
       die(1, `${f} installed ${k}, the pinned keg is ${p} (lock ${row.version})`);
     }
-    const why = receiptProblem(dir, row, lock.core);
+    const why = receiptProblem(dir, row, lock.core, t);
     if (why !== null) die(1, why);
   }
 
