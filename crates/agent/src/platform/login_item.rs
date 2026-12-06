@@ -1,13 +1,15 @@
 //! The login-item adapter (task 021): `SMAppService.mainApp` through `objc2-service-management`.
 //!
 //! One of the four modules of the workspace that allow `unsafe` (ADR 0006; the others are
-//! `power`, ADR 0007, `ifstats`, ADR 0009, and `wifi`, ADR 0010): its five methods each make
-//! one `ServiceManagement` call that the binding declares `unsafe fn`. Each call panics on the main
-//! thread in debug builds (`login item on the main thread`) before any OS call: they are XPC
-//! calls and may block.
+//! `power`, ADR 0007, `ifstats`, ADR 0009, and `wifi`, ADR 0010): its five `ServiceManagement`
+//! methods each make one call that the binding declares `unsafe fn`; `location` (task 021.01) is
+//! safe code. Each method panics on the main thread in debug builds (`login item on the main
+//! thread`) before any OS call: they are XPC calls or file-system reads and may block.
+
+use std::path::PathBuf;
 
 use objc2_service_management::SMAppService;
-use ocui_core::login_item::{LoginItem, LoginItemError};
+use ocui_core::login_item::{AppLocation, LoginItem, LoginItemError};
 
 /// The app's own login item (`SMAppService.mainApp`).
 #[derive(Debug, Default, Clone, Copy)]
@@ -82,11 +84,28 @@ impl LoginItem for MacLoginItem {
         // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
         unsafe { SMAppService::openSystemSettingsLoginItems() };
     }
+
+    /// [`AppLocation::classify`] over the canonical path of the running executable and `$HOME`;
+    /// `Elsewhere` (register refused) when the executable's path can't be read or canonicalized.
+    fn location(&self) -> AppLocation {
+        off_main();
+        let Ok(exe) = std::env::current_exe().and_then(std::fs::canonicalize) else {
+            return AppLocation::Elsewhere;
+        };
+        let home = super::macos::home_var().map(PathBuf::from);
+        AppLocation::classify(&exe, home.as_deref())
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Task 021.01: the test binary under `target/` is not an `.app` bundle.
+    #[test]
+    fn mac_location_of_test_binary() {
+        assert_eq!(MacLoginItem.location(), AppLocation::NotBundled);
+    }
 
     /// T29: off the main thread the real status is one of the four known raw values. Read only:
     /// no test registers or unregisters (that would change the developer's login items).

@@ -2812,8 +2812,16 @@ mod tests {
             Some(&SettingsMsg::Import(ImportMsg::Import))
         );
     }
-    /// The window after the login item's first read answered `status`.
+    /// The window after the login item's first read answered `status` (app in /Applications).
     fn with_login(status: Result<LoginItemStatus, UnknownStatus>) -> Ui1 {
+        with_login_at(status, ocui_core::login_item::AppLocation::Applications)
+    }
+
+    /// The window after the login item's first read answered `status` at `location`.
+    fn with_login_at(
+        status: Result<LoginItemStatus, UnknownStatus>,
+        location: ocui_core::login_item::AppLocation,
+    ) -> Ui1 {
         let mut ui1 = opened(&[profile(P1, "Work")], P1, PasswordStatus::NotStored);
         let read = ui1.login_read;
         let fx = ui1
@@ -2823,6 +2831,7 @@ mod tests {
                 job: LoginItemJob::Read,
                 call: Ok(()),
                 status,
+                location,
             }));
         assert!(fx.is_empty());
         // Task 042: the General section.
@@ -2852,13 +2861,34 @@ mod tests {
         let b = h.get_by_label("Open Login Items…");
         assert_eq!(b.accesskit_node().role(), Role::Button);
 
-        let h = harness(with_login(Ok(LoginItemStatus::NotFound)));
+        let h = harness(with_login_at(
+            Ok(LoginItemStatus::NotFound),
+            ocui_core::login_item::AppLocation::NotBundled,
+        ));
         assert_eq!(checkbox(&h), (false, true));
         assert!(
             h.query_by_label("Available in the installed app only")
                 .is_some()
         );
         assert!(h.query_by_label("Open Login Items…").is_none());
+
+        // Task 021.01: `notFound` in /Applications is enabled with no note; elsewhere the row
+        // says to move the app.
+        let h = harness(with_login(Ok(LoginItemStatus::NotFound)));
+        assert_eq!(checkbox(&h), (false, false));
+        assert!(
+            h.query_by_label("Available in the installed app only")
+                .is_none()
+        );
+        let h = harness(with_login_at(
+            Ok(LoginItemStatus::NotFound),
+            ocui_core::login_item::AppLocation::Elsewhere,
+        ));
+        assert_eq!(checkbox(&h), (false, true));
+        assert!(
+            h.query_by_label("Move OpenConnect UI to Applications to open it at login")
+                .is_some()
+        );
 
         let h = harness(with_login(Ok(LoginItemStatus::Enabled)));
         assert_eq!(checkbox(&h), (true, false));
@@ -2885,10 +2915,19 @@ mod tests {
         h.run();
         assert_eq!(h.state().sent, [SettingsMsg::OpenLoginItems]);
 
-        let mut h = harness(with_login(Ok(LoginItemStatus::NotFound)));
+        let mut h = harness(with_login_at(
+            Ok(LoginItemStatus::NotFound),
+            ocui_core::login_item::AppLocation::Elsewhere,
+        ));
         h.get_by_label("Open at login").click();
         h.run();
         assert!(h.state().sent.is_empty(), "disabled");
+
+        // Task 021.01: `notFound` in /Applications sends the click.
+        let mut h = harness(with_login(Ok(LoginItemStatus::NotFound)));
+        h.get_by_label("Open at login").click();
+        h.run();
+        assert_eq!(h.state().sent, [SettingsMsg::SetOpenAtLogin(true)]);
     }
 
     /// Task 029.01 SV `general_has_the_uninstall_button` (§4c): the General section's third
@@ -3449,6 +3488,7 @@ mod tests {
                 job: LoginItemJob::Read,
                 call: Ok(()),
                 status: Ok(LoginItemStatus::RequiresApproval),
+                location: ocui_core::login_item::AppLocation::Applications,
             }));
         ui1.state.set_cli_command(Some("ln -s a b".to_owned()));
         let _ = ui1.state.update(SettingsMsg::Tab(tab));

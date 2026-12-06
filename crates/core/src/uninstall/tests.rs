@@ -115,6 +115,9 @@ impl LoginItem for Login<'_> {
         self.fail.map_or(Ok(()), Err)
     }
     fn open_login_items(&self) {}
+    fn location(&self) -> crate::login_item::AppLocation {
+        crate::login_item::AppLocation::Applications
+    }
 }
 
 fn store(log: &Log) -> Store<'_> {
