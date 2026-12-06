@@ -14,8 +14,36 @@
 [extend]
 useDefault = true
 
-[allowlist]
-description = "build output, fetched databases, the make it fixture user (task 016), the planted test passwords of tasks 030 and 030.01, a bundled library name and gnutls' self-test EC keys (task 031), a planted token shape (task 034.01)"
+# The two lists below were one [allowlist] table until task 034.05 (gitleaks refuses the old table
+# beside [[allowlists]]); unchanged otherwise: a path match skips, a secret match is ignored.
+[[allowlists]]
+description = "build output, fetched databases, the integration-test fixture user (task 016)"
 paths = ['''^target/''', '''^\.security-db/''', '''^tests/it/ocserv/it-user\.env$''']
+
+[[allowlists]]
+description = "the planted test passwords of tasks 030 and 030.01, a bundled library name and gnutls' self-test EC keys (task 031), a planted token shape (task 034.01)"
 regexTarget = "secret"
 regexes = ['''^PLANTED-pw-030$''', '''^PLANTED-REVPW-9[1-7]$''', '''^libtomcrypt\.1\.dylib$''', '''^ghs_ocuiTestTokenValue0{18}$''', '''^-{5}BEGIN EC PRIVATE KEY-{5}(MF8CAQEEGLjezFcb|MGgCAQEEHOKWJFdW|MIGkAgEBBDDevshD)[A-Za-z0-9+/=]+-{5}END EC PRIVATE KEY-{5}$''']
+
+# Task 034.05: rows of packaging/brew-lock.txt. generic-api-key reads the formula name `stoken` as a
+# token keyword and the row's next field (a bottle tag such as `arm64_sequoia`) as its value. This
+# allow-list ignores a finding only when its whole line is a lock row of the lock's grammar
+# (scripts/lib/brew-lock.mjs: formula, version, arch, source, a 64-hex sha256; \A and \z anchor the
+# line, `\n?` admits the newline gitleaks git puts before a line of a commit's diff). It names no
+# path: gitleaks 8.30 `dir` skips a whole file when an allow-list's `paths` matches it, even with
+# condition = "AND" (seen in task 034.05), which would hide every other line of the file; the line
+# shape is the limit instead (a line of that exact shape in another file is ignored too). Every other
+# line of the lock (a comment, a malformed row, a sixth field) is scanned:
+# scripts/tests/app-security.test.mjs plants a key in each and expects a finding.
+[[allowlists]]
+description = "whole lock rows of packaging/brew-lock.txt (task 034.05)"
+regexTarget = "line"
+regexes = ['''\A\n?[a-z0-9][a-z0-9@+._-]{0,63}\t[0-9A-Za-z][0-9A-Za-z.+-]{0,63}\t(arm64|x86_64)\t(source|bottle:all|bottle:(arm64_)?(tahoe|sequoia|sonoma|ventura|monterey|big_sur))\t[0-9a-f]{64}\z''']
+
+# Task 034.05: the same `stoken` rows written as template lines in scripts/tests/release-brew-lock.test.mjs
+# (commit 4202a34; `\t` there is the two characters backslash and t), each line matched whole; no
+# path, for the reason above.
+[[allowlists]]
+description = "the stoken lock-row template lines of scripts/tests/release-brew-lock.test.mjs (task 034.05)"
+regexTarget = "line"
+regexes = ['''\A\n?stoken\\t0\.93\\t(arm64|x86_64)\\t(bottle:(arm64_)?(sequoia|sonoma)|source)\\t\$\{(s\('stoken', '(arm64_)?(sequoia|sonoma)'\)|sha\('e'\))\}\z''']

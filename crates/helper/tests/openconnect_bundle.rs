@@ -5,7 +5,8 @@
 //! --test-install-root`) run with Homebrew gone. The fixture's formulae carry real names
 //! (openconnect, gnutls, nettle, gmp) so the committed licence map applies.
 //! `Opts.a_formula` (default gnutls) renames liba's formula (034.03: p11-kit). The snapshot tests
-//! (task 034.03) set `RUNNER_TEMP` and `OCUI_BREW_SNAPSHOT`; every other test runs with
+//! (task 034.03; task 034.05: the snapshot `scripts/release/brew-install.mjs` writes from the lock)
+//! set `RUNNER_TEMP` and `OCUI_BREW_SNAPSHOT`; every other test runs with
 //! `OCUI_BREW_SNAPSHOT` removed (local mode, `brew info`).
 //!
 //! Load graph of the default fixture: `bin/openconnect` → `@rpath/libopenconnect.5.dylib` (rpath
@@ -4820,38 +4821,117 @@ fn runner_temp(fx: &Fx) -> PathBuf {
     rt
 }
 
-/// A stub `brew` in `<dir>/bin` for both steps: `info` answers `first` on its first call and
-/// `later` on every later one (counted in `<dir>/info-n`); `deps` names the fixture's closure;
-/// `outdated` names none; `update` / `install` succeed.
-fn counter_brew(dir: &Path, first: &serde_json::Value, later: &serde_json::Value) -> PathBuf {
-    let bin = dir.join("bin");
-    fs::create_dir_all(&bin).unwrap();
-    fs::write(dir.join("info-1.json"), first.to_string()).unwrap();
-    fs::write(dir.join("info-2.json"), later.to_string()).unwrap();
-    let d = dir.display();
-    let stub = format!(
-        "#!/bin/sh\nd='{d}'\ncase $1 in\nupdate | install) exit 0 ;;\ndeps) printf 'p11-kit\\nnettle\\ngmp\\n' ;;\noutdated) echo '{{\"formulae\":[],\"casks\":[]}}' ;;\ninfo)\n\tn=$(cat \"$d/info-n\" 2>/dev/null || echo 0)\n\tn=$((n + 1))\n\techo \"$n\" >\"$d/info-n\"\n\tif [ \"$n\" -eq 1 ]; then cat \"$d/info-1.json\"; else cat \"$d/info-2.json\"; fi ;;\n*) exit 3 ;;\nesac\n"
-    );
-    fs::write(bin.join("brew"), stub).unwrap();
-    fs::set_permissions(bin.join("brew"), fs::Permissions::from_mode(0o755)).unwrap();
-    bin
+/// The homebrew-core commit of the fixture lock (task 034.05).
+const CORE: &str = "cccccccccccccccccccccccccccccccccccccccc";
+
+/// The fixture's four formulae with their pinned (lock) versions and a source checksum each.
+const PINNED: [(&str, &str); 4] = [
+    ("gmp", "6.3.0"),
+    ("nettle", "4.0"),
+    ("openconnect", "9.21"),
+    ("p11-kit", "0.26.5"),
+];
+
+/// The 64-hex source checksum of a fixture formula.
+fn checksum(f: &str) -> String {
+    let c = char::from(b'a' + u8::try_from(f.len() % 6).unwrap());
+    std::iter::repeat_n(c, 64).collect()
 }
 
-/// `node scripts/release/brew-current.mjs openconnect` with `<bin>` first on PATH and the
-/// snapshot variables set. A missing `node` (a host tool) fails the test. Task 034.04: it runs
-/// from a copy of `scripts/release` in `<tmp>/bc` whose `packaging/bundle-openconnect.sh` runs the
-/// real one with `--prefix <fx.p()>`, so its closure's bundle walk is the real walk of the fixture.
-fn brew_current(fx: &Fx, bin: &Path, rt: &Path) -> Output {
-    let bc = fx.tmp.path().join("bc");
-    fs::create_dir_all(bc.join("scripts/release")).unwrap();
-    fs::create_dir_all(bc.join("packaging")).unwrap();
-    for f in ["brew-current.mjs", "brew-closure.mjs"] {
-        fs::copy(
-            repo().join("scripts/release").join(f),
-            bc.join("scripts/release").join(f),
+/// `brew info --json=v2` of the fixture formulae with p11-kit at `p11` (no bottles: source rows).
+fn pinned_info(p11: &str) -> serde_json::Value {
+    let list: Vec<serde_json::Value> = PINNED
+        .iter()
+        .map(|(n, v)| {
+            let v = if *n == "p11-kit" { p11 } else { v };
+            serde_json::json!({
+                "name": n,
+                "license": licence_of(n),
+                "versions": { "stable": v },
+                "revision": 0,
+                "keg_only": false,
+                "bottle": { "stable": { "files": {} } },
+                "urls": { "stable": {
+                    "url": format!("https://example.invalid/pinned/{n}-{v}.tar.gz"),
+                    "checksum": checksum(n),
+                } }
+            })
+        })
+        .collect();
+    serde_json::json!({ "formulae": list })
+}
+
+/// Stubs for `brew-install.mjs install` in `<dir>/bin`: `brew` (calls counted in `<dir>/calls`;
+/// `info` answers `<dir>/info-api.json` without HOMEBREW_NO_INSTALL_FROM_API, else
+/// `<dir>/info.json`), `git` (rev-parse → CORE) and `sw_vers` (15.6). Every fixture keg gets a
+/// receipt of the pinned checkout `<dir>/brew-repo/Library/Taps/homebrew/homebrew-core`.
+fn lock_stubs(fx: &Fx, dir: &Path) -> PathBuf {
+    let bin = dir.join("bin");
+    let brew_repo = dir.join("brew-repo");
+    let tap = brew_repo.join("Library/Taps/homebrew/homebrew-core");
+    fs::create_dir_all(&bin).unwrap();
+    fs::create_dir_all(&tap).unwrap();
+    fs::write(dir.join("info.json"), pinned_info("0.26.5").to_string()).unwrap();
+    fs::write(dir.join("info-api.json"), pinned_info("0.26.6").to_string()).unwrap();
+    let d = dir.display();
+    let brew = fx.brew();
+    let b = brew.display();
+    let r = brew_repo.display();
+    let stubs = [
+        (
+            "brew",
+            format!(
+                "#!/bin/sh\nd='{d}'\necho \"$*\" >>\"$d/calls\"\ncase $1 in\n--repository) echo '{r}' ;;\n--prefix) echo '{b}' ;;\n--cellar) echo '{b}/Cellar' ;;\ndeps) case $3 in --installed) ;; *) printf 'p11-kit\\nnettle\\ngmp\\n' ;; esac ;;\ninfo) if [ -n \"$HOMEBREW_NO_INSTALL_FROM_API\" ]; then cat \"$d/info.json\"; else cat \"$d/info-api.json\"; fi ;;\n*) exit 3 ;;\nesac\n"
+            ),
+        ),
+        (
+            "git",
+            format!("#!/bin/sh\ncase $3 in rev-parse) echo {CORE} ;; *) exit 3 ;; esac\n"),
+        ),
+        ("sw_vers", "#!/bin/sh\necho 15.6\n".to_owned()),
+    ];
+    for (name, body) in stubs {
+        fs::write(bin.join(name), body).unwrap();
+        fs::set_permissions(bin.join(name), fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    for (n, v) in PINNED {
+        let receipt = serde_json::json!({
+            "poured_from_bottle": false,
+            "loaded_from_api": false,
+            "source": { "path": format!("{}/Formula/{}/{n}.rb", tap.display(), &n[..1]), "tap_git_head": null }
+        });
+        fs::write(
+            fx.cellar(n, v).join("INSTALL_RECEIPT.json"),
+            receipt.to_string(),
         )
         .unwrap();
     }
+    bin
+}
+
+/// `node scripts/release/brew-install.mjs install openconnect` (task 034.05) with `<bin>` first on
+/// PATH and the snapshot variables set, from a copy of `scripts/` in `<tmp>/bc` whose
+/// `packaging/brew-lock.txt` locks the fixture and whose `packaging/bundle-openconnect.sh` runs the
+/// real one with `--prefix <fx.p()>` (the closure's bundle walk is the real walk of the fixture).
+fn brew_install(fx: &Fx, bin: &Path, rt: &Path) -> Output {
+    let bc = fx.tmp.path().join("bc");
+    for d in ["scripts/release", "scripts/lib", "packaging"] {
+        fs::create_dir_all(bc.join(d)).unwrap();
+    }
+    for f in [
+        "release/brew-install.mjs",
+        "release/brew-closure.mjs",
+        "lib/brew-lock.mjs",
+    ] {
+        fs::copy(repo().join("scripts").join(f), bc.join("scripts").join(f)).unwrap();
+    }
+    let mut lock = format!("core\t{CORE}\n");
+    for (n, v) in PINNED {
+        for arch in ["arm64", "x86_64"] {
+            lock.push_str(&format!("{n}\t{v}\t{arch}\tsource\t{}\n", checksum(n)));
+        }
+    }
+    fs::write(bc.join("packaging/brew-lock.txt"), lock).unwrap();
     fs::write(
         bc.join("packaging/bundle-openconnect.sh"),
         format!(
@@ -4862,14 +4942,22 @@ fn brew_current(fx: &Fx, bin: &Path, rt: &Path) -> Output {
     )
     .unwrap();
     let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+    let arch = if cfg!(target_arch = "aarch64") {
+        "arm64"
+    } else {
+        "x86_64"
+    };
     Command::new("node")
-        .arg(bc.join("scripts/release/brew-current.mjs"))
-        .arg("openconnect")
+        .arg(bc.join("scripts/release/brew-install.mjs"))
+        .args(["install", "openconnect"])
         .env("PATH", path)
+        .env("CI", "true")
+        .env("GITHUB_ACTIONS", "true")
+        .env("RELEASE_ARCH", arch)
         .env("RUNNER_TEMP", rt)
         .env("OCUI_BREW_SNAPSHOT", SNAP)
         .output()
-        .expect("node (a host tool) runs brew-current.mjs")
+        .expect("node (a host tool) runs brew-install.mjs")
 }
 
 /// Runs the bundle step in snapshot mode with `RUNNER_TEMP` = `rt`.
@@ -4883,35 +4971,43 @@ fn run_snap(fx: &Fx, rt: &Path) -> Output {
     )
 }
 
-/// Repro (task 034.03 AC1, §13 line 1, §8 line 1): Homebrew publishes p11-kit 0.26.6 between
-/// brew-current and the bundle step; the bundle step judges by brew-current's snapshot (0.26.5)
-/// and never runs `brew`. Control: local mode (no snapshot) reads `brew info` again and fails.
+/// Task 034.05 AC3, §13 line 9 (and 034.03 AC1): the lock pins p11-kit 0.26.5 while Homebrew's API
+/// says 0.26.6; brew-install writes the snapshot from the lock, and the real bundle step's notices
+/// name the locked version and the pinned formula's source URL for every Homebrew file, without
+/// running `brew`. Control: local mode (no snapshot) reads `brew info` (the API answer) and fails.
 #[test]
-fn release_snapshot_survives_brew_refresh() {
+fn release_lock_feeds_notices() {
     let fx = p11_fx();
     let rt = runner_temp(&fx);
     let stub = fx.tmp.path().join("stub");
-    let bin = counter_brew(
-        &stub,
-        &info_json(&p11_info("0.26.5"), ""),
-        &info_json(&p11_info("0.26.6"), ""),
-    );
+    let bin = lock_stubs(&fx, &stub);
     fs::copy(bin.join("brew"), fx.brew().join("bin/brew")).unwrap();
-    let bc = brew_current(&fx, &bin, &rt);
-    exit(&bc, 0, "brew-current");
+    let bi = brew_install(&fx, &bin, &rt);
+    exit(&bi, 0, "brew-install");
+    assert_eq!(
+        text(&bi.stdout),
+        "brew-install: 4 formulae at the lock (core cccccccccccc, 0 installed)\n"
+    );
+    let calls = fs::read_to_string(stub.join("calls")).unwrap();
     let out = run_snap(&fx, &rt);
     exit(&out, 0, "bundle with the snapshot");
-    let notes = fs::read_to_string(fx.notices()).unwrap();
-    assert!(
-        notes.contains("| lib/liba.1.dylib | p11-kit | 0.26.5 | BSD-3-Clause | https://example.invalid/p11-kit-0.26.5.tar.gz |"),
-        "{notes}"
-    );
     assert_eq!(
-        fs::read_to_string(stub.join("info-n")).unwrap().trim(),
-        "1",
-        "the bundle step ran brew info"
+        fs::read_to_string(stub.join("calls")).unwrap(),
+        calls,
+        "the bundle step ran brew"
     );
-    // Control: local mode asks brew info again, now answering 0.26.6.
+    let notes = fs::read_to_string(fx.notices()).unwrap();
+    for row in [
+        "| bin/openconnect | openconnect | 9.21 | LGPL-2.1-only | https://example.invalid/pinned/openconnect-9.21.tar.gz |",
+        "| lib/libopenconnect.5.dylib | openconnect | 9.21 | LGPL-2.1-only | https://example.invalid/pinned/openconnect-9.21.tar.gz |",
+        "| lib/liba.1.dylib | p11-kit | 0.26.5 | BSD-3-Clause | https://example.invalid/pinned/p11-kit-0.26.5.tar.gz |",
+        "| lib/libb.1.dylib | nettle | 4.0 | GPL-2.0-or-later OR LGPL-3.0-or-later | https://example.invalid/pinned/nettle-4.0.tar.gz |",
+        "| lib/libc.1.dylib | gmp | 6.3.0 | LGPL-3.0-or-later OR GPL-2.0-or-later | https://example.invalid/pinned/gmp-6.3.0.tar.gz |",
+    ] {
+        assert!(notes.contains(row), "{row}: {notes}");
+    }
+    assert!(!notes.contains("0.26.6"), "{notes}");
+    // Control: local mode asks brew info (here the API answer, 0.26.6) and refuses 0.26.5.
     let out = fx.run();
     exit(&out, 1, "local mode");
     assert!(
@@ -4983,7 +5079,7 @@ fn snapshot_feeds_notices() {
 enum Shape {
     /// The snapshot file holds these bytes.
     Bytes(String),
-    /// No snapshot file (brew-current failed or was skipped).
+    /// No snapshot file (brew-install failed or was skipped).
     Missing,
     /// A symlink at the snapshot path to a valid snapshot outside `RUNNER_TEMP`.
     Symlink,

@@ -452,3 +452,63 @@ test('the make it fixture passes only at tests/it/ocserv/it-user.env', { skip: n
     assert.ok(r.out.includes('leaks found: 1'), `${rel}: ${r.out}`);
   }
 });
+
+// ---------------------------------------------------------------------------------------------
+// Task 034.05: the .gitleaks.toml allow-list for packaging/brew-lock.txt passes only whole lock
+// rows (generic-api-key reads the formula `stoken` as a keyword). A secret placed anywhere else in
+// that file, or a lock row whose fields leave the lock's grammar, is still found, in the working
+// tree scan (`worktree`) and in the commit scan (`gitleaks git`, whose line target starts with a
+// newline). The planted token is joined at runtime.
+const LOCK = readFileSync(join(ROOT, 'packaging', 'brew-lock.txt'), 'utf8');
+const GH = KEY; // rule aws-access-token
+const STOKEN_ROW = LOCK.split('\n').find((l) => l.startsWith('stoken\t') && l.includes('\tarm64\t'));
+
+function lockScan(content) {
+  const repo = tempRepo();
+  plant(repo, 'packaging/brew-lock.txt', { track: true, content });
+  const tree = scan(repo);
+  git(repo, ['-c', 'user.email=t@example.invalid', '-c', 'user.name=t', 'commit', '-q', '-m', 'lock']);
+  const r = spawnSync('gitleaks', ['git', '--no-banner', '--redact', '--verbose', '--exit-code', '1', '.'], { cwd: repo, env: scanEnv(), encoding: 'utf8' });
+  return { tree, commits: { code: r.status, out: `${r.stdout}${r.stderr}` } };
+}
+
+test('034.05: the repo lock (a stoken row included) passes both scans', { skip: needGitleaks }, () => {
+  assert.ok(STOKEN_ROW, 'the lock has an arm64 stoken row');
+  const { tree, commits } = lockScan(LOCK);
+  assertPasses(tree);
+  assert.equal(commits.code, 0, commits.out);
+});
+
+for (const [name, edit] of [
+  ['a token on a comment line', (t) => t.replace('# Columns:', `# aws_key = "${GH}"\n# Columns:`)],
+  ['a token after a lock row on its own line', (t) => `${t}aws_key = "${GH}"\n`],
+  ['a token in the sha256 column of a stoken row', (t) => t.replace(STOKEN_ROW, STOKEN_ROW.replace(/[0-9a-f]{64}$/, GH))],
+  ['a token in the source column of a stoken row', (t) => t.replace(STOKEN_ROW, STOKEN_ROW.replace('bottle:arm64_sequoia', GH))],
+  ['a stoken row with a sixth field holding a token', (t) => t.replace(STOKEN_ROW, `${STOKEN_ROW}\t${GH}`)],
+]) {
+  test(`034.05: ${name} in packaging/brew-lock.txt → found by both scans`, { skip: needGitleaks }, () => {
+    const { tree, commits } = lockScan(edit(LOCK));
+    assert.equal(tree.code, 1, tree.out);
+    assert.ok(/leaks found: [1-9]/.test(tree.out), tree.out);
+    assert.equal(commits.code, 1, commits.out);
+    assert.ok(/leaks found: [1-9]/.test(commits.out), commits.out);
+  });
+}
+
+test('034.05: no file is skipped: a key in scripts/tests/release-brew-lock.test.mjs is found', { skip: needGitleaks }, () => {
+  const repo = tempRepo();
+  plant(repo, 'scripts/tests/release-brew-lock.test.mjs', { track: true });
+  assertFails(scan(repo), 'scripts/tests/release-brew-lock.test.mjs');
+});
+
+test('034.05: the allow-list names no path and matches whole lines only', () => {
+  const toml = readFileSync(join(ROOT, '.gitleaks.toml'), 'utf8');
+  const lists = toml.split('[[allowlists]]').slice(1);
+  const lock = lists.filter((l) => /^description = "[^"]*\(task 034\.05\)"$/m.test(l));
+  assert.equal(lock.length, 2);
+  for (const l of lock) {
+    assert.ok(!/^paths\s*=/m.test(l), l);
+    assert.match(l, /^regexTarget = "line"$/m);
+    assert.ok(l.includes("regexes = ['''\\A\\n?") && l.includes("\\z''']"), l);
+  }
+});
