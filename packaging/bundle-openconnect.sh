@@ -66,7 +66,8 @@
 # Homebrew detection: the name must match ^[a-z0-9][a-z0-9-]*\.json$, RUNNER_TEMP must be an
 # absolute directory, and $RUNNER_TEMP/$OCUI_BREW_SNAPSHOT a regular, non-symlink, non-empty file
 # from which plutil reads formulae.0.name (else exit 1); it is then the only source of licence,
-# stable version and source URL, and `brew` is not run. Unset: `brew info` as above.
+# version (task 034.05: the lock's version, written by scripts/release/brew-install.mjs) and source
+# URL, and `brew` is not run. Unset: `brew info` as above.
 #
 # Exit: 0 written or skipped; 1 refused or failed (<out> and <notices> removed); 2 usage.
 set -euo pipefail
@@ -137,7 +138,7 @@ if [ "$FORMULAE_ONLY" -eq 0 ] && [ -n "${OCUI_BREW_SNAPSHOT+x}" ]; then
 	esac
 	SNAP="$RUNNER_TEMP/$snap_name"
 	[ -f "$SNAP" ] && [ ! -L "$SNAP" ] ||
-		die "brew snapshot $SNAP is missing, a symlink or not a regular file (run scripts/release/brew-current.mjs first)"
+		die "brew snapshot $SNAP is missing, a symlink or not a regular file (run scripts/release/brew-install.mjs install first)"
 	[ -s "$SNAP" ] && plutil -extract formulae.0.name raw -o - "$SNAP" >/dev/null 2>&1 ||
 		die "brew snapshot $SNAP is malformed or empty"
 fi

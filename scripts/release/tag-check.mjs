@@ -13,7 +13,9 @@
 //   `git tag -l 'v*'` lists whose name parses (others are ignored); else exit 1.
 // usage: node scripts/release/tag-check.mjs verify --event <event> --ref <ref> --main <ref>
 //   The release workflow's verify step (task 034.04), by --event (closed list):
-//   - push: exactly the first form above (--ref must be a tag ref);
+//   - push: with a refs/tags/ ref exactly the first form above; with refs/heads/main the main cache
+//     run (task 034.05: the workspace version only, as workflow_dispatch); any other ref → exit 2
+//     `a push of <ref> is not a v* tag or main`;
 //   - workflow_dispatch (the dry run, which publishes nothing): only that every workspace member
 //     has one and the same version, an X.Y.Z of scripts/lib/semver.mjs (else exit 1); --ref may be
 //     any non-empty ref and is not checked against the version or main; prints `version=X.Y.Z`;
@@ -113,8 +115,9 @@ function tagCheck(ref, main) {
 
 if (argv[0] === 'verify') {
   const { '--event': event, '--ref': ref, '--main': main } = parseArgs(argv.slice(1), ['--event', '--ref', '--main']);
-  if (event === 'push') tagCheck(ref, main);
-  if (event !== 'workflow_dispatch') die(2, `tag-check: --event '${event}' is not push or workflow_dispatch`);
+  if (event === 'push' && ref.startsWith('refs/tags/')) tagCheck(ref, main);
+  if (event === 'push' && ref !== 'refs/heads/main') die(2, `tag-check: a push of ${ref} is not a v* tag or main`);
+  if (event !== 'workflow_dispatch' && event !== 'push') die(2, `tag-check: --event '${event}' is not push or workflow_dispatch`);
   if (ref === '') die(2, USAGE);
   const ws = workspaceVersion();
   const v = parseVersion(ws);
