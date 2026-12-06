@@ -23,6 +23,10 @@ the release build sets the actual values; spec A4).
 
 - **First launch:** the app asks for the administrator password to install its Helper (see _Install
   the Helper from the app_ below).
+- **Open at login:** turn it on in Settings → General once the app is in /Applications (Homebrew
+  installs it there) or ~/Applications; from any other folder the switch can't be turned on and the row says to move the app first. If
+  the row says _Needs approval_, allow OpenConnect UI under System Settings > General > Login Items
+  (the row's `Open Login Items…` button opens it).
 - **Upgrade:** `brew upgrade` quits the app and runs the uninstall below, so the Helper is removed
   together with the kill switch's pf rules and state file; until the upgraded app reinstalls the
   Helper (one administrator prompt at its next launch), traffic is not blocked outside the Tunnel and

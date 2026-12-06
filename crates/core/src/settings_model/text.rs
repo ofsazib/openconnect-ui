@@ -3,7 +3,7 @@
 
 use crate::credentials::{CredentialError, PasswordRule};
 use crate::import::{ImportError, Item, Why};
-use crate::login_item::{LoginItemError, UnknownStatus};
+use crate::login_item::{LoginItemError, LoginItemJob, LoginItemStatus, UnknownStatus};
 use crate::profile::{Reason, StoreError};
 use crate::totp::TotpInputError;
 
@@ -320,8 +320,11 @@ pub const CLI_TOOL_NOTE: &str = "Available when run from the app bundle";
 /// The note under the toggle while approval is pending (`requiresApproval`). The task writes
 /// `System Settings → Login Items`; egui's bundled font has no U+2192, so the text uses `>`.
 pub const NEEDS_APPROVAL: &str = "Needs approval in System Settings > Login Items";
-/// The note under the disabled toggle when macOS can't find the app (`notFound`).
+/// The note when the app is not run from an `.app` bundle (`AppLocation::NotBundled`).
 pub const INSTALLED_ONLY: &str = "Available in the installed app only";
+/// The note when the app's bundle is outside /Applications and ~/Applications
+/// (`AppLocation::Elsewhere`).
+pub const MOVE_TO_APPLICATIONS: &str = "Move OpenConnect UI to Applications to open it at login";
 /// The button that opens System Settings > Login Items.
 pub const OPEN_LOGIN_ITEMS: &str = "Open Login Items…";
 
@@ -340,6 +343,29 @@ pub fn login_item_error_text(e: LoginItemError) -> String {
         | LoginItemError::JobNotFound
         | LoginItemError::Other(_) => {
             format!("Open at login was not changed (error {})", e.code())
+        }
+    }
+}
+
+/// The inline text when a register / unregister call returned `Ok` but the status read back is
+/// unchanged (closed table over job × status).
+#[must_use]
+pub fn login_item_not_applied_text(job: LoginItemJob, status: LoginItemStatus) -> String {
+    let label = match status {
+        LoginItemStatus::Enabled => "enabled",
+        LoginItemStatus::NotRegistered => "not registered",
+        LoginItemStatus::RequiresApproval => "needs approval",
+        LoginItemStatus::NotFound => "not found",
+    };
+    match job {
+        LoginItemJob::Register => {
+            format!("macOS did not register OpenConnect UI (status: {label})")
+        }
+        LoginItemJob::Unregister => {
+            format!("macOS did not remove OpenConnect UI from Login Items (status: {label})")
+        }
+        LoginItemJob::Read | LoginItemJob::OpenLoginItems => {
+            format!("Open at login status did not change (status: {label})")
         }
     }
 }

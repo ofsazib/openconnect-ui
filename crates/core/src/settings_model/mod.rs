@@ -8,17 +8,17 @@
 //!
 //! | state | messages that pass | every other message |
 //! | --- | --- | --- |
-//! | busy | `Worker`, `Active`, `CloseRequested`, `Answer(Cancel)`, `Answer(Discard)`, `SetOpenAtLogin(_)`, `OpenLoginItems`, `LoginItemDone(_)`, `SetConnectOnLaunch(_)`, `App(_)`, `Tab(_)`, `History(_)`, `Trusted(_)`, `Location(_)`, `CurrentSsid(_)`, `Hotkey(_)` | ignored |
-//! | read-only | `Select`, `CloseRequested`, `Answer(Cancel)`, `Answer(Discard)`, `Worker`, `Active`, `SetOpenAtLogin(_)`, `OpenLoginItems`, `LoginItemDone(_)`, `Import(Cancel)`, `SetConnectOnLaunch(_)`, `App(_)`, `Tab(_)`, `History(_)`, `Trusted(_)`, `Location(_)`, `CurrentSsid(_)`, `Hotkey(_)` | ignored |
-//! | a prompt is open | `Answer(_)`, `Worker`, `Active`, `LoginItemDone(_)`, `App(_)`, `History(Done(_))`, `Location(_)`, `CurrentSsid(_)`, `Hotkey(Status(_))` | ignored |
-//! | the import sheet is open | `Import(_)`, `Worker`, `Active`, `LoginItemDone(_)`, `App(_)`, `History(Done(_))`, `Location(_)`, `CurrentSsid(_)`, `Hotkey(Status(_))` | ignored |
-//! | the History confirm is open (task 027) | `History(ConfirmClear)`, `History(CancelClear)`, `History(Done(_))`, `Worker`, `Active`, `LoginItemDone(_)`, `App(_)`, `Location(_)`, `CurrentSsid(_)`, `Hotkey(Status(_))` | ignored |
+//! | busy | `Worker`, `Active`, `CloseRequested`, `Answer(Cancel)`, `Answer(Discard)`, `SetOpenAtLogin(_)`, `OpenLoginItems`, `LoginItemDone(_)`, `Shown`, `SetConnectOnLaunch(_)`, `App(_)`, `Tab(_)`, `History(_)`, `Trusted(_)`, `Location(_)`, `CurrentSsid(_)`, `Hotkey(_)` | ignored |
+//! | read-only | `Select`, `CloseRequested`, `Answer(Cancel)`, `Answer(Discard)`, `Worker`, `Active`, `SetOpenAtLogin(_)`, `OpenLoginItems`, `LoginItemDone(_)`, `Shown`, `Import(Cancel)`, `SetConnectOnLaunch(_)`, `App(_)`, `Tab(_)`, `History(_)`, `Trusted(_)`, `Location(_)`, `CurrentSsid(_)`, `Hotkey(_)` | ignored |
+//! | a prompt is open | `Answer(_)`, `Worker`, `Active`, `LoginItemDone(_)`, `Shown`, `App(_)`, `History(Done(_))`, `Location(_)`, `CurrentSsid(_)`, `Hotkey(Status(_))` | ignored |
+//! | the import sheet is open | `Import(_)`, `Worker`, `Active`, `LoginItemDone(_)`, `Shown`, `App(_)`, `History(Done(_))`, `Location(_)`, `CurrentSsid(_)`, `Hotkey(Status(_))` | ignored |
+//! | the History confirm is open (task 027) | `History(ConfirmClear)`, `History(CancelClear)`, `History(Done(_))`, `Worker`, `Active`, `LoginItemDone(_)`, `Shown`, `App(_)`, `Location(_)`, `CurrentSsid(_)`, `Hotkey(Status(_))` | ignored |
 //!
 //! When more than one state holds, a message must pass every one of them (the intersection).
 //!
 //! The `Toggle VPN shortcut` recorder (task 024) is a [`HotkeySection`] (module `hotkey`): a
 //! message that passes the filters ends a running recording first, except the recorder's own
-//! `Key`, `Tried` and `Status` messages and `Worker`, `Active`, `App`, `LoginItemDone`,
+//! `Key`, `Tried` and `Status` messages and `Worker`, `Active`, `App`, `LoginItemDone`, `Shown`,
 //! `Location`, `CurrentSsid` and `History(Done)` (`ends_recording`, an exhaustive match). The
 //! recorder asks for a probe with [`SettingsEffect::TryHotkey`] and saves with
 //! `AppJob::SetHotkey`.
@@ -39,9 +39,11 @@
 //! The History tab (task 027) is a [`HistoryTab`] (module `history`): `Tab(_)` and `History(_)`
 //! messages; its requests carry its own `WindowEpoch`.
 //!
-//! The General section (Open at login, task 021) is a [`LoginItemModel`]: it sends a login-item
-//! call only for a known, toggleable status with nothing in flight, keeps at most one queued
-//! intent, and applies only results that carry its own `WindowEpoch` and in-flight job.
+//! The General section (Open at login, task 021) is a [`LoginItemModel`]: it sends a register or
+//! unregister call only for the (status, app location) pairs its module docs list, with nothing in
+//! flight, keeps at most one queued intent, and applies only results that carry its own
+//! `WindowEpoch` and in-flight job. `Shown` and `Tab(General)` re-read the status when nothing is
+//! in flight (task 021.01).
 //!
 //! The Default Profile controls (task 022) are a [`DefaultSection`]: `MakeDefault` and
 //! `SetConnectOnLaunch` become [`SettingsEffect::App`] jobs only while `settings.toml` is
@@ -506,6 +508,8 @@ pub enum SettingsMsg {
     OpenLoginItems,
     /// A login-item job's result.
     LoginItemDone(LoginItemResult),
+    /// The open window was shown again (task 021.01): re-read the login item's status.
+    Shown,
     /// `Make Default` for the selected Profile (task 022).
     MakeDefault,
     /// The Connect on launch toggle was set (task 022).
@@ -860,6 +864,7 @@ const fn busy_passes(msg: &SettingsMsg) -> bool {
         | SettingsMsg::SetOpenAtLogin(_)
         | SettingsMsg::OpenLoginItems
         | SettingsMsg::LoginItemDone(_)
+        | SettingsMsg::Shown
         | SettingsMsg::SetConnectOnLaunch(_)
         | SettingsMsg::App(_)
         | SettingsMsg::Trusted(_)
@@ -909,6 +914,7 @@ const fn read_only_passes(msg: &SettingsMsg) -> bool {
         | SettingsMsg::SetOpenAtLogin(_)
         | SettingsMsg::OpenLoginItems
         | SettingsMsg::LoginItemDone(_)
+        | SettingsMsg::Shown
         | SettingsMsg::SetConnectOnLaunch(_)
         | SettingsMsg::App(_)
         | SettingsMsg::Trusted(_)
@@ -959,6 +965,7 @@ const fn prompt_passes(msg: &SettingsMsg) -> bool {
         | SettingsMsg::Worker(_)
         | SettingsMsg::Active(_)
         | SettingsMsg::LoginItemDone(_)
+        | SettingsMsg::Shown
         | SettingsMsg::App(_)
         | SettingsMsg::History(HistoryMsg::Done(_))
         | SettingsMsg::Location(_)
@@ -1011,6 +1018,7 @@ const fn sheet_passes(msg: &SettingsMsg) -> bool {
         | SettingsMsg::Worker(_)
         | SettingsMsg::Active(_)
         | SettingsMsg::LoginItemDone(_)
+        | SettingsMsg::Shown
         | SettingsMsg::App(_)
         | SettingsMsg::History(HistoryMsg::Done(_))
         | SettingsMsg::Location(_)
@@ -1058,7 +1066,7 @@ const fn sheet_passes(msg: &SettingsMsg) -> bool {
 
 /// Whether `msg` ends a running recording of the `Toggle VPN shortcut` recorder (task 024):
 /// every message except the recorder's own key, probe and status messages and the messages no
-/// user input makes (`Worker`, `Active`, `App`, `LoginItemDone`, `Location`, `CurrentSsid`,
+/// user input makes (`Worker`, `Active`, `App`, `LoginItemDone`, `Shown`, `Location`, `CurrentSsid`,
 /// `History(Done)`).
 const fn ends_recording(msg: &SettingsMsg) -> bool {
     match msg {
@@ -1067,6 +1075,7 @@ const fn ends_recording(msg: &SettingsMsg) -> bool {
         | SettingsMsg::Active(_)
         | SettingsMsg::App(_)
         | SettingsMsg::LoginItemDone(_)
+        | SettingsMsg::Shown
         | SettingsMsg::Location(_)
         | SettingsMsg::CurrentSsid(_)
         | SettingsMsg::History(HistoryMsg::Done(_)) => false,
@@ -1118,6 +1127,7 @@ const fn confirm_passes(msg: &SettingsMsg) -> bool {
         | SettingsMsg::Worker(_)
         | SettingsMsg::Active(_)
         | SettingsMsg::LoginItemDone(_)
+        | SettingsMsg::Shown
         | SettingsMsg::App(_)
         | SettingsMsg::Location(_)
         | SettingsMsg::CurrentSsid(_)
@@ -1644,6 +1654,7 @@ impl SettingsState {
             SettingsMsg::SetOpenAtLogin(on) => login_effect(self.login.on_set(on)),
             SettingsMsg::OpenLoginItems => login_effect(self.login.on_open_login_items()),
             SettingsMsg::LoginItemDone(r) => login_effect(self.login.on_result(r)),
+            SettingsMsg::Shown => login_effect(self.login.on_show()),
             SettingsMsg::MakeDefault | SettingsMsg::SetConnectOnLaunch(_) | SettingsMsg::App(_) => {
                 self.on_defaults(msg)
             }
@@ -1655,7 +1666,8 @@ impl SettingsState {
                 Vec::new()
             }
             SettingsMsg::Import(msg) => self.on_import(msg),
-            m @ (SettingsMsg::Tab(_) | SettingsMsg::History(_)) => self.on_history(m),
+            SettingsMsg::Tab(tab) => self.on_tab(tab),
+            m @ SettingsMsg::History(_) => self.on_history(m),
             m @ (SettingsMsg::Trusted(_)
             | SettingsMsg::Location(_)
             | SettingsMsg::CurrentSsid(_)) => self.on_trusted(m),
@@ -1690,6 +1702,16 @@ impl SettingsState {
             _ => None,
         };
         req.map(SettingsEffect::History).into_iter().collect()
+    }
+
+    /// A tab was selected: the History tab's load (task 027) and, for `General`, the login
+    /// item's re-read (task 021.01).
+    fn on_tab(&mut self, tab: SettingsTab) -> Vec<SettingsEffect> {
+        let mut fx = self.on_history(SettingsMsg::Tab(tab));
+        if tab == SettingsTab::General {
+            fx.extend(login_effect(self.login.on_show()));
+        }
+        fx
     }
 
     /// The Default Profile messages (task 022); every other message → no effect.
