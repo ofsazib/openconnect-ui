@@ -1,12 +1,13 @@
 //! A fake login item (task 021): a settable raw status, queued register / unregister errors, an
 //! optional gate that holds register / unregister until opened, a call log with the calling
-//! thread's name, and the highest number of calls that ran at once. A successful register sets
+//! thread's name, the highest number of calls that ran at once, and a settable app location
+//! (default `Applications`; `location` calls are not logged). A successful register sets
 //! the raw status to 1 (enabled), a successful unregister to 0 (not registered), like macOS.
 
 use std::collections::VecDeque;
 use std::sync::{Arc, Condvar, Mutex};
 
-use ocui_core::login_item::{LoginItem, LoginItemError};
+use ocui_core::login_item::{AppLocation, LoginItem, LoginItemError};
 
 /// One call: its name and the thread it ran on.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -18,6 +19,7 @@ pub struct Call {
 #[derive(Default)]
 struct State {
     raw: isize,
+    location: Option<AppLocation>,
     register_errors: VecDeque<LoginItemError>,
     unregister_errors: VecDeque<LoginItemError>,
     calls: Vec<Call>,
@@ -51,6 +53,10 @@ impl FakeLoginItem {
     /// Sets the raw status (as System Settings would).
     pub fn set_raw(&self, raw: isize) {
         self.state.lock().unwrap().raw = raw;
+    }
+    /// Sets the app's location (default `Applications`).
+    pub fn set_location(&self, location: AppLocation) {
+        self.state.lock().unwrap().location = Some(location);
     }
     /// The next register fails with `e`.
     pub fn fail_register(&self, e: LoginItemError) {
@@ -142,5 +148,12 @@ impl LoginItem for FakeLoginItem {
     fn open_login_items(&self) {
         let s = self.enter("open", false);
         Self::leave(s);
+    }
+    fn location(&self) -> AppLocation {
+        self.state
+            .lock()
+            .unwrap()
+            .location
+            .unwrap_or(AppLocation::Applications)
     }
 }

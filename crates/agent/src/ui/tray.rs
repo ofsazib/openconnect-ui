@@ -38,6 +38,14 @@
 //! `KeyboardInput` events are not passed to egui: each press (not a repeat) becomes
 //! `Hotkey(Key(_))` through `keys::record_input`, with the modifiers tracked from
 //! `ModifiersChanged`. The Default Profile's popover row shows the shortcut's label.
+//!
+//! The Dock presence (task 046): after each loop iteration's `Tick`, the Dock driver
+//! (`ocui_core::dock::DockDriver` over the platform's activation-policy adapter) syncs with the
+//! five Agent windows open now (Settings, password prompt, code dialog, trust, uninstall; not
+//! the popover) and the controller's `show_in_dock`. A `UiMsg::Reopen` becomes
+//! [`reopen_msg`]'s `Activate`. In the five windows a pressed ⌘W sends that window's
+//! close-button message and ⌘Q the popover's Quit ([`key_command`], [`window_command_msg`]);
+//! while the recorder records, the Settings window's keys stay the recorder's.
 
 use std::io::Write as _;
 use std::path::PathBuf;
@@ -66,10 +74,13 @@ use super::controller::{Control, Controller, ControllerDeps, WindowWish, wall_no
 use super::icon::icon_rgba;
 use super::popover_view::{self, PopoverAction};
 use super::{otp_view, prompt_view, settings_view, trust_view, uninstall_view};
+use crate::keys::{WindowCommand, window_command};
 use crate::platform::egui_window::EguiWindow;
 use crate::runtime::helper_client::FIRST_EVENT_DEADLINE;
 use crate::runtime::{UiMsg, UiSink};
 use crate::ui::theme;
+use ocui_core::control::ActivateTarget;
+use ocui_core::dock::{DockDriver, DockMenuItem, DockPresence, DockWindow, OpenWindows, QuitKind};
 use ocui_core::otp_prompt::OtpMsg;
 use ocui_core::password_prompt::PromptMsg;
 use ocui_core::settings_model::{HotkeyMsg, SettingsMsg};
@@ -430,6 +441,10 @@ struct TrayApp {
     otp_countdown: String,
     key_mods: ModifiersState,
     reopen: Option<crate::platform::ReopenGuard>,
+    /// The Dock presence (task 046), built in `resumed` on the main thread.
+    dock: Option<DockDriver<crate::platform::MacDockPresence>>,
+    /// The Dock menu, the last-window answer and the quit handler (task 046).
+    dock_guard: Option<crate::platform::DockGuard>,
     popover: PopoverState,
     popover_window: Option<PopoverWin>,
     last_icon_rect: Option<Rect>,
@@ -573,10 +588,78 @@ pub fn hotkey_forwarder(sink: Arc<dyn UiSink>) -> impl Fn() + Send + Sync + 'sta
     }
 }
 
-/// The reopen handler's body (task 037): sends one `UiMsg::Activate(Menu)` to `sink` and
+/// The reopen handler's body (task 037, task 046): sends one `UiMsg::Reopen` to `sink` and
 /// returns; it runs on the main thread (`AppKit` delivers the Apple event there).
 pub fn reopen_forwarded(sink: &dyn UiSink) {
-    let _ = sink.send(UiMsg::Activate(ocui_core::control::ActivateTarget::Menu));
+    let _ = sink.send(UiMsg::Reopen);
+}
+
+/// What a `UiMsg::Reopen` becomes (task 046): `Activate` of the Dock driver's reopen target
+/// (Settings while `Regular`, the popover while `Accessory`); the popover without a driver.
+pub fn reopen_msg<P: DockPresence>(dock: Option<&DockDriver<P>>) -> UiMsg {
+    UiMsg::Activate(dock.map_or(ActivateTarget::Menu, DockDriver::reopen_target))
+}
+
+/// The message of a Dock menu item (task 046): `Open` → `Activate(Settings)`; `Quit` → the
+/// popover's Quit (`Menu("quit")`).
+#[must_use]
+pub fn dock_menu_msg(item: DockMenuItem) -> UiMsg {
+    match item {
+        DockMenuItem::Open => UiMsg::Activate(ActivateTarget::Settings),
+        DockMenuItem::Quit => UiMsg::Menu(MenuId::Quit.to_string()),
+    }
+}
+
+/// What a `kAEQuitApplication` event does (closed list, task 046).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum QuitAction {
+    /// Send this message to the main thread.
+    Send(UiMsg),
+    /// `NSApplication terminate:` (`AppKit`'s own handling).
+    Terminate,
+}
+
+/// A user quit → the popover's Quit (`Menu("quit")`); a system quit → `Terminate`.
+#[must_use]
+pub fn quit_event_action(kind: QuitKind) -> QuitAction {
+    match kind {
+        QuitKind::User => QuitAction::Send(UiMsg::Menu(MenuId::Quit.to_string())),
+        QuitKind::System => QuitAction::Terminate,
+    }
+}
+
+/// The message a window command makes in `window` (task 046): `Quit` → the popover's Quit;
+/// `Close` → that window's close-button message.
+#[must_use]
+pub fn window_command_msg(window: DockWindow, cmd: WindowCommand) -> UiMsg {
+    match (cmd, window) {
+        (WindowCommand::Quit, _) => UiMsg::Menu(MenuId::Quit.to_string()),
+        (WindowCommand::Close, DockWindow::Settings) => {
+            UiMsg::Settings(SettingsMsg::CloseRequested)
+        }
+        (WindowCommand::Close, DockWindow::PasswordPrompt) => {
+            UiMsg::Prompt(PromptMsg::CloseRequested)
+        }
+        (WindowCommand::Close, DockWindow::CodeDialog) => UiMsg::Otp(OtpMsg::CloseRequested),
+        (WindowCommand::Close, DockWindow::Trust) => UiMsg::Trust(TrustMsg::CloseRequested),
+        (WindowCommand::Close, DockWindow::Uninstall) => UiMsg::Uninstall(ConfirmMsg::Cancel),
+    }
+}
+
+/// The window command of a pressed, non-repeated key in an Agent window with `mods` held
+/// (task 046); the Settings window's keys go to the shortcut recorder while it records.
+#[must_use]
+pub fn key_command(
+    key: &winit::keyboard::Key,
+    pressed: bool,
+    repeat: bool,
+    mods: ModifiersState,
+    recording: bool,
+) -> Option<WindowCommand> {
+    if !pressed || repeat || recording {
+        return None;
+    }
+    window_command(key, mods)
 }
 
 fn icon_of(view: &View) -> Result<Icon> {
@@ -585,6 +668,83 @@ fn icon_of(view: &View) -> Result<Icon> {
 }
 
 impl TrayApp {
+    /// The open Agent windows (task 046; the popover is not one).
+    fn open_windows(&self) -> OpenWindows {
+        OpenWindows::of([
+            self.settings_window.is_some(),
+            self.prompt_window.is_some(),
+            self.otp_window.is_some(),
+            self.trust_window.is_some(),
+            self.uninstall_window.is_some(),
+        ])
+    }
+
+    /// The Agent window with id `id` and the command `event` gives in it (task 046); the
+    /// Settings window gives none while the recorder records.
+    fn command_of(
+        &self,
+        id: WindowId,
+        event: &WindowEvent,
+        recording: bool,
+    ) -> Option<(DockWindow, WindowCommand)> {
+        use winit::platform::modifier_supplement::KeyEventExtModifierSupplement as _;
+        let WindowEvent::KeyboardInput { event: key, .. } = event else {
+            return None;
+        };
+        let window = if self.settings_window.as_ref().is_some_and(|w| w.id() == id) {
+            DockWindow::Settings
+        } else if self
+            .prompt_window
+            .as_ref()
+            .is_some_and(|(w, _)| w.id() == id)
+        {
+            DockWindow::PasswordPrompt
+        } else if self.otp_window.as_ref().is_some_and(|(w, _)| w.id() == id) {
+            DockWindow::CodeDialog
+        } else if self.trust_window.as_ref().is_some_and(|w| w.id() == id) {
+            DockWindow::Trust
+        } else if self.uninstall_window.as_ref().is_some_and(|w| w.id() == id) {
+            DockWindow::Uninstall
+        } else {
+            return None;
+        };
+        let recording = recording && window == DockWindow::Settings;
+        let cmd = key_command(
+            &key.key_without_modifiers(),
+            key.state == ElementState::Pressed,
+            key.repeat,
+            self.key_mods,
+            recording,
+        )?;
+        Some((window, cmd))
+    }
+
+    /// Whether the Settings window's shortcut recorder records (task 024).
+    fn recording(&self) -> bool {
+        self.controller
+            .as_ref()
+            .is_some_and(Controller::hotkey_recording)
+    }
+
+    /// Keeps the modifiers of `event` and runs its window command, if it gives one (task 046);
+    /// `true` when it did.
+    fn window_key_command(
+        &mut self,
+        event_loop: &ActiveEventLoop,
+        id: WindowId,
+        event: &WindowEvent,
+    ) -> bool {
+        if let WindowEvent::ModifiersChanged(m) = event {
+            self.key_mods = m.state();
+        }
+        let recording = self.recording();
+        let Some((window, cmd)) = self.command_of(id, event, recording) else {
+            return false;
+        };
+        self.dispatch(event_loop, window_command_msg(window, cmd));
+        true
+    }
+
     fn finish(&mut self, event_loop: &ActiveEventLoop, code: u8) {
         self.exit_code = code;
         self.settings_window = None;
@@ -596,6 +756,7 @@ impl TrayApp {
         self.tray = None;
         self.shown = None;
         self.reopen = None;
+        self.dock_guard = None;
         if let Some(mut controller) = self.controller.take() {
             // Task 029.01 (D6): the plan is taken before `shutdown`, its steps run after it.
             self.finish_plan = self.finish_plan.or(controller.take_finish_plan());
@@ -1239,13 +1400,21 @@ impl TrayApp {
 
 impl ApplicationHandler<UserEvent> for TrayApp {
     /// Task 037: once the loop runs (after `AppKit`'s `finishLaunching`), the reopen Apple
-    /// event handler is installed, so a reopen of the running app opens the popover.
+    /// event handler is installed, so a reopen of the running app reaches the controller (task
+    /// 046: the popover, or the Settings window while the Dock icon shows). Task 046: with it,
+    /// the Dock driver, the Dock menu and the quit handler.
     fn resumed(&mut self, _event_loop: &ActiveEventLoop) {
         if self.reopen.is_some() {
             return;
         }
         if let Some(mtm) = objc2::MainThreadMarker::new() {
             self.reopen = Some(crate::platform::install_reopen_handler(
+                mtm,
+                Arc::new(ProxySink(Mutex::new(self.proxy.clone()))),
+            ));
+            // Task 046: the Dock presence, its menu and the quit handler.
+            self.dock = Some(DockDriver::new(crate::platform::MacDockPresence::new(mtm)));
+            self.dock_guard = Some(crate::platform::install_dock(
                 mtm,
                 Arc::new(ProxySink(Mutex::new(self.proxy.clone()))),
             ));
@@ -1293,6 +1462,9 @@ impl ApplicationHandler<UserEvent> for TrayApp {
             }
             return;
         }
+        if self.window_key_command(event_loop, id, &event) {
+            return;
+        }
         if let Some((window, _)) = self.otp_window.as_mut().filter(|(w, _)| w.id() == id) {
             match event {
                 WindowEvent::CloseRequested => {
@@ -1327,13 +1499,10 @@ impl ApplicationHandler<UserEvent> for TrayApp {
             }
             return;
         }
+        let recording = self.recording();
         let Some(window) = self.settings_window.as_mut().filter(|w| w.id() == id) else {
             return;
         };
-        let recording = self
-            .controller
-            .as_ref()
-            .is_some_and(Controller::hotkey_recording);
         match event {
             WindowEvent::CloseRequested => {
                 self.dispatch(event_loop, UiMsg::Settings(SettingsMsg::CloseRequested));
@@ -1374,6 +1543,7 @@ impl ApplicationHandler<UserEvent> for TrayApp {
                 self.popover_input(event_loop, PopoverInput::TrayClick);
                 return;
             }
+            UserEvent::Ui(UiMsg::Reopen) => reopen_msg(self.dock.as_ref()),
             UserEvent::Ui(msg) => {
                 let out = popover_on_msg(&mut self.popover, &msg, Instant::now());
                 self.apply_popover(event_loop, out);
@@ -1422,6 +1592,11 @@ impl ApplicationHandler<UserEvent> for TrayApp {
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         self.dispatch(event_loop, UiMsg::Tick);
+        // Task 046: once per loop iteration, the Dock presence follows the open windows.
+        let open = self.open_windows();
+        if let (Some(dock), Some(controller)) = (self.dock.as_mut(), self.controller.as_ref()) {
+            dock.sync(open, controller.show_in_dock());
+        }
         let now = Instant::now();
         self.popover_check(now);
         self.place_check(event_loop, now);
@@ -1588,6 +1763,8 @@ pub fn run(opts: TrayOptions) -> Result<RunEnd> {
         otp_countdown: String::new(),
         key_mods: ModifiersState::empty(),
         reopen: None,
+        dock: None,
+        dock_guard: None,
         popover: PopoverState::default(),
         popover_window: None,
         last_icon_rect: None,
@@ -2084,16 +2261,101 @@ mod tests {
         );
     }
 
-    /// Task 037 T-F1a: the reopen handler's body sends exactly one `Activate(Menu)`.
+    /// Task 037 T-F1a (task 046 T35): the reopen handler's body sends exactly one `Reopen`; it
+    /// becomes `Activate(Settings)` while the Dock driver is `Regular`, `Activate(Menu)` while
+    /// `Accessory` or without a driver.
     #[test]
-    fn reopen_forwards_activate_menu() {
+    fn reopen_forwards_reopen() {
+        use ocui_core::dock::Policy;
+        struct Yes;
+        impl DockPresence for Yes {
+            fn set(&self, _: Policy) -> bool {
+                true
+            }
+        }
         let (tx, rx) = std::sync::mpsc::channel();
         reopen_forwarded(&Chan(Mutex::new(tx)));
-        assert_eq!(
-            rx.try_recv().unwrap(),
-            UiMsg::Activate(ocui_core::control::ActivateTarget::Menu)
-        );
+        assert_eq!(rx.try_recv().unwrap(), UiMsg::Reopen);
         assert!(rx.try_recv().is_err());
+        let menu = UiMsg::Activate(ActivateTarget::Menu);
+        assert_eq!(reopen_msg::<Yes>(None), menu);
+        let mut d = DockDriver::new(Yes);
+        assert_eq!(reopen_msg(Some(&d)), menu);
+        d.sync(OpenWindows::of([true, false, false, false, false]), true);
+        assert_eq!(
+            reopen_msg(Some(&d)),
+            UiMsg::Activate(ActivateTarget::Settings)
+        );
+        d.sync(OpenWindows::of([false; 5]), true);
+        assert_eq!(reopen_msg(Some(&d)), menu);
+    }
+
+    /// Task 046 T34: the Dock menu items' messages.
+    #[test]
+    fn dock_menu_msgs() {
+        assert_eq!(
+            dock_menu_msg(DockMenuItem::Open),
+            UiMsg::Activate(ActivateTarget::Settings)
+        );
+        assert_eq!(
+            dock_menu_msg(DockMenuItem::Quit),
+            UiMsg::Menu("quit".into())
+        );
+    }
+
+    /// Task 046 T37 (G1): a user quit takes the popover's Quit path, a system quit terminates.
+    #[test]
+    fn quit_event_action_table() {
+        assert_eq!(
+            quit_event_action(QuitKind::User),
+            QuitAction::Send(UiMsg::Menu("quit".into()))
+        );
+        assert_eq!(quit_event_action(QuitKind::System), QuitAction::Terminate);
+    }
+
+    /// Task 046 T36: ⌘W closes each Agent window through its close-button message, ⌘Q quits
+    /// through the popover's Quit; the Settings window's keys go to the recorder while it
+    /// records; a released or repeated key gives nothing.
+    #[test]
+    fn window_commands_route() {
+        let q = winit::keyboard::Key::Character("q".into());
+        let w = winit::keyboard::Key::Character("w".into());
+        let cmd = ModifiersState::SUPER;
+        assert_eq!(
+            key_command(&q, true, false, cmd, false),
+            Some(WindowCommand::Quit)
+        );
+        assert_eq!(
+            key_command(&w, true, false, cmd, false),
+            Some(WindowCommand::Close)
+        );
+        assert_eq!(key_command(&q, true, false, cmd, true), None, "recording");
+        assert_eq!(key_command(&q, false, false, cmd, false), None, "released");
+        assert_eq!(key_command(&q, true, true, cmd, false), None, "repeat");
+        for (window, close) in [
+            (
+                DockWindow::Settings,
+                UiMsg::Settings(SettingsMsg::CloseRequested),
+            ),
+            (
+                DockWindow::PasswordPrompt,
+                UiMsg::Prompt(PromptMsg::CloseRequested),
+            ),
+            (DockWindow::CodeDialog, UiMsg::Otp(OtpMsg::CloseRequested)),
+            (DockWindow::Trust, UiMsg::Trust(TrustMsg::CloseRequested)),
+            (DockWindow::Uninstall, UiMsg::Uninstall(ConfirmMsg::Cancel)),
+        ] {
+            assert_eq!(
+                window_command_msg(window, WindowCommand::Close),
+                close,
+                "{window:?}"
+            );
+            assert_eq!(
+                window_command_msg(window, WindowCommand::Quit),
+                UiMsg::Menu("quit".into()),
+                "{window:?}"
+            );
+        }
     }
 
     /// The developer's notch Mac: 3024 × 1964 pixels at 2×.

@@ -91,6 +91,9 @@ mod tests {
             Err(LoginItemError::Other(5))
         }
         fn open_login_items(&self) {}
+        fn location(&self) -> ocui_core::login_item::AppLocation {
+            ocui_core::login_item::AppLocation::Applications
+        }
     }
 
     /// UF `finish_logs_no_secret_or_path` (§13.10): the `uninstall_finished` line carries each

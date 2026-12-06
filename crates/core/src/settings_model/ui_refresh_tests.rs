@@ -462,3 +462,66 @@ fn empty_state_only_without_profiles() {
     assert!(!s.view().empty, "a draft is being edited");
     assert!(!stored().view().empty);
 }
+
+/// Task 021.01 AC5: `Shown` passes every filter state (idle, busy, read-only, prompt, sheet,
+/// History confirm) and re-reads the login item once its first read has answered.
+#[test]
+fn shown_accepted_in_every_state() {
+    use crate::login_item::{AppLocation, LoginItemJob, LoginItemResult, LoginItemStatus};
+    type Setup = fn(&mut SettingsState);
+    let states: [(&str, Setup); 6] = [
+        ("idle", |_| {}),
+        ("busy", |s| {
+            s.update(SettingsMsg::Select(id(P1)));
+            assert!(s.is_busy());
+        }),
+        ("read-only", |s| {
+            s.update(SettingsMsg::Worker(JobResult {
+                list: work(),
+                read_only: Some(ReadOnlyCause::Unavailable),
+                outcome: Outcome::Loaded,
+            }));
+        }),
+        ("prompt", |s| {
+            s.update(SettingsMsg::DeleteClicked);
+            assert!(s.view().prompt.is_some());
+        }),
+        ("sheet", |s| {
+            s.update(SettingsMsg::OpenImport);
+            assert!(s.view().sheet.is_some());
+        }),
+        ("confirm", with_confirm),
+    ];
+    for (name, setup) in states {
+        let (mut s, fx) = SettingsState::new(work(), None);
+        let read = fx
+            .into_iter()
+            .find_map(|e| match e {
+                SettingsEffect::LoginItem(r) => Some(r),
+                _ => None,
+            })
+            .unwrap();
+        s.update(SettingsMsg::LoginItemDone(LoginItemResult {
+            epoch: read.epoch,
+            job: read.job,
+            call: Ok(()),
+            status: Ok(LoginItemStatus::Enabled),
+            location: AppLocation::Applications,
+        }));
+        s.update(result(Outcome::Loaded));
+        s.update(result(Outcome::Status {
+            id: id(P2),
+            status: PasswordStatus::NotStored,
+            totp: TotpStatus::NotStored,
+        }));
+        setup(&mut s);
+        let fx = s.update(SettingsMsg::Shown);
+        assert!(
+            matches!(
+                fx.as_slice(),
+                [SettingsEffect::LoginItem(r)] if r.job == LoginItemJob::Read && r.epoch == read.epoch
+            ),
+            "{name}: {fx:?}"
+        );
+    }
+}

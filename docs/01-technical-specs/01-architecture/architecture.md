@@ -16,7 +16,7 @@ keep it short and change it only with an ADR in `docs/01-technical-specs/01-arch
 ```text
 crates/core     ← no OS crates, #![forbid(unsafe_code)]
   profile/      Profile model, field types (incl. Server fingerprint), profiles.toml codec and store
-  settings/     settings.toml codec and store (Default Profile, Connect on launch, Trusted networks)
+  settings/     settings.toml codec and store (Default Profile, Connect on launch, Trusted networks, toggle shortcut, Show in Dock)
   trust         the Trusted network rule and the Wi-Fi / Location ports, pure
   launch        the connect-on-launch rule, pure
   logging/      level, log paths, daily rolling file writer, subscriber setup
@@ -55,7 +55,7 @@ crates/cli      → agent, core   (the ocui command-line companion, user process
   secrets.
 - `settings.toml` in the same directory — owned by the Agent; the app settings (the Default
   Profile id and Connect on launch, task 022; the trusted Wi-Fi names and `disconnect_on_trusted`,
-  task 023); versioned serde (v1 → v2 migration); written atomically, mode 0600; no secrets; the
+  task 023; the toggle shortcut, task 024; `show_in_dock`, task 046); versioned serde (schema_version 4, a migration per old version); written atomically, mode 0600; no secrets; the
   Wi-Fi names are personal data and are never logged.
 - `history.jsonl` in the same directory — owned by the Agent; past sessions (Profile id, start,
   end, bytes in/out, end kind), one JSON object per line after a `{"version":1}` header; at most
