@@ -10,6 +10,12 @@
 | `node scripts/merge-recheck.mjs --pre-review` | 0 (`continue`, origin/dev not moved) | c9e1ecf |
 | `node scripts/claims-scan.mjs` | 0 (56 lines; see Notes) | 1c2c727 |
 | `make security` | 2 (`.security-db/advisory-db/.git` missing) | 1c2c727 |
+| `make x CMD="cargo update --workspace --manifest-path crates/it/Cargo.toml"` (only `agent` and `ocui-core` 0.1.1 → 0.1.3, the workspace versions of release 0.1.3; origin/dev's lock is stale the same way) | 0 | 00039400 |
+| `make x CMD="cargo fetch --locked --manifest-path crates/it/Cargo.toml"`; root `cargo metadata --locked` | 0; 0 (root Cargo.lock needed no change) | 00039400 |
+| `make security-db` | 0 | 00039400 |
+| `make security` (1st) | 2: semgrep: 2 `unsafe` lines in `platform/dock.rs` not right after their `nosemgrep` note (fmt had wrapped them); gitleaks (commits): 2 findings | 00039400 |
+| `make x CMD="cargo fmt --all && cargo clippy -p agent --all-targets --all-features -- -D warnings && cargo nextest run -p agent --lib -E 'test(dock::)'"` after the fix | 0 (2/2 pass) | ca6fd310 (working tree) |
+| `make security` (2nd) | 2: semgrep `No issues found`; osv, cargo-deny, cargo-audit, gitleaks (working tree) clean; only `gitleaks (commits)` fails: commits `99aad107` (`packaging/brew-lock.txt:31`) and `4202a34d` (`scripts/tests/release-brew-lock.test.mjs:259`), `generic-api-key` on Homebrew bottle `stoken` lines; both only on `origin/task/034.05-lock-bundled-homebrew-versions` (`git merge-base --is-ancestor` → not in this branch's HEAD, not on origin/dev); `gitleaks git` scans every local ref | ca6fd310 |
 
 | files edited |
 | --- |
@@ -25,7 +31,7 @@
 | what | why |
 | --- | --- |
 | 1 `make test` (final writing run, evidence report) | run level quick (`run-level-guard` hook refused it) |
-| 2 `make security` | `.security-db` advisory DB missing locally (needs `make security-db`, network) |
+| 2 `make security` exit 0 | its only remaining failure is `gitleaks (commits)` on two commits of task 034.05's branch (not in this branch); out of this task's scope (no allow-list or history change made) |
 | 3 `agent platform::sso::tests::{closed_cell_spawns_nothing, dropping_the_child_or_closing_the_cell_kills_it, fake_records_exact_argv_env_and_user, refused_binary_shapes_start_nothing}` | they failed: `fake-openconnect missing … run the tests with --workspace` (a per-package run doesn't build the binary); module untouched by this task |
 | 4 `agent::build_config perf_selftest_is_off_in_the_product` | it failed: needs the release build of the workspace (`cargo build --release … --target …`); untouched by this task |
 | 5 Q1–Q4 human QA (Dock icon, Dock click, Dock menu, popover while Regular + ⌘W with the popover open, system Dock Quit) | AppKit behaviour; Finder launch only (lessons: menubar-launch-attribution) |
