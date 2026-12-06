@@ -142,7 +142,7 @@ REFUSED.push(
   ['two arm64 rows', replaceOnce(X86_ROW, '          - arch: arm64\n            runner: macos-15\n'), 'release.yml: jobs.build.strategy.matrix.include: must hold arch arm64 and arch x86_64 once each'],
   ['install-test without the Intel image', inIt(IT_RUNNERS, '        runner: [macos-15]\n'), IT_MSG],
   ['install-test with macos-26 added', inIt(IT_RUNNERS, '        runner: [macos-15, macos-15-intel, macos-26]\n'), IT_MSG],
-  ['build runs-on matrix.arch', replaceOnce('    runs-on: ${{ matrix.runner }}\n    timeout-minutes: 120\n', '    runs-on: ${{ matrix.arch }}\n    timeout-minutes: 120\n'), 'release.yml: jobs.build.runs-on: must be exactly ${{ matrix.runner }}'],
+  ['build runs-on matrix.arch', replaceOnce('    runs-on: ${{ matrix.runner }}\n    timeout-minutes: 180\n', '    runs-on: ${{ matrix.arch }}\n    timeout-minutes: 180\n'), 'release.yml: jobs.build.runs-on: must be exactly ${{ matrix.runner }}'],
   ['install-test runs-on a literal', inIt('    runs-on: ${{ matrix.runner }}\n    timeout-minutes: 45\n', '    runs-on: macos-15\n    timeout-minutes: 45\n'), 'release.yml: jobs.install-test.runs-on: must be exactly ${{ matrix.runner }}'],
   ['cask runs-on an array', replaceInJob('cask', '    needs: [verify, build]\n    runs-on: macos-15\n', '    needs: [verify, build]\n    runs-on: [macos-15]\n'), 'release.yml: jobs.cask.runs-on: ["macos-15"] is not an image of RUNNERS'],
   ['strategy on publish', replaceInJob('publish', '    needs: [verify, build, cask]\n', '    needs: [verify, build, cask]\n    strategy:\n      matrix:\n        x: [1]\n'), 'release.yml: jobs.publish.strategy: not allowed'],
