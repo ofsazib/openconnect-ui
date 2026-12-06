@@ -19,6 +19,7 @@ task: 045 · branch: task/045-visual-refresh-of-settings-window-and-popover · s
 | 2026-12-06 21:58 | 4    | task-implementer (Opus, final-runs fix, resumed) | green                                 | 1h 39m   | 045-log-imp-r1.md       | 24f6b675 | settings_flow contexts lacked theme::install; changed-file tests + security green; dev-origin perf_selftest_is_off_in_the_product fails on GNU Make 3.81 (not this task) |
 | 2026-12-06 22:26 | 4    | task-reviewer (Opus, normal)                     | FAIL                                  | pending  | 045-log-rev-r1.md       | e304b738 | F1 Quit tooltip ⌘ has no glyph in Proportional (needs permanent test); F2 Test table rows a–f not proven                                                                 |
 | 2026-12-06 22:26 | 5    | orchestrator                                     | status Changes Requested              | —        | —                       | —        | round 2, size small                                                                                                                                                      |
+| 2026-12-06 22:37 | 2    | task-implementer (Opus, fix small, resumed)      | green                                 | pending  | 045-log-imp-r2.md       | 51ad48af | F1 quit_tip via text_galley + glyph sibling test; F2 a–f tests/rows fixed                                                                                                |
 
 ## Decisions
 
@@ -50,3 +51,4 @@ task: 045 · branch: task/045-visual-refresh-of-settings-window-and-popover · s
 - [045-log-rev-r1-plan2.md](045-log-rev-r1-plan2.md)
 - [045-log-imp-r1.md](045-log-imp-r1.md)
 - [045-log-rev-r1.md](045-log-rev-r1.md)
+- [045-log-imp-r2.md](045-log-imp-r2.md)

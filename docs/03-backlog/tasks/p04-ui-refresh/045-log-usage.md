@@ -11,3 +11,4 @@ PR: (added at step 6)
 | 1     | task-implementer      | Sonnet | final-runs               | partial           | 26,054  | 21        | 1h 16m 04s |
 | 1     | task-implementer      | Opus   | final-runs fix (resumed) | green             | 490,361 | 237       | 3h 32m 23s |
 | 1     | task-reviewer         | Opus   | normal                   | FAIL              | 237,727 | 74        | 27m 44s    |
+| 2     | task-implementer      | Opus   | fix small (resumed)      | green             | pending | pending   | pending    |
