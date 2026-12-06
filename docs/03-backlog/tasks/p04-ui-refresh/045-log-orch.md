@@ -13,6 +13,8 @@ task: 045 · branch: task/045-visual-refresh-of-settings-window-and-popover · s
 | 2026-12-06 18:42 | 2    | openconnect-ui-domain (Opus, clarify)      | answered                              | 1m       | —                       | —        | Q4: option (b) — card keeps AccessKit Switch labelled with the state title, toggled = on, description = visible Connect/Disconnect |
 | 2026-12-06 18:45 | 2    | task-implementer (Opus, plan fix, resumed) | plan                                  | 20m      | 045-log-plan.md         | 08635753 | F1, F4, F5 and Q4 ruling in the plan; §8 Known limits pasted into the task doc                                                     |
 | 2026-12-06 18:48 | 2    | task-reviewer (Opus, plan, resumed)        | plan review: PASS (with edits)        | 2m       | 045-log-rev-r1-plan2.md | —        | F1–F5 fixed; F3b, F6, F7 wording applied                                                                                           |
+| 2026-12-06 20:20 | 3    | task-implementer (Opus, build, resumed)    | partial (origin/dev moved)            | 1h 54m   | 045-log-imp-r1.md       | 542aebaa | build done, scoped runs green; final runs skipped for the stale branch                                                             |
+| 2026-12-06 20:20 | 3    | orchestrator                               | merged origin/dev                     | —        | —                       | e431d45a | roadmap conflict (p03/p04 rows): dev's rows kept + 045; union files checked, no doubled rows                                       |
 
 ## Decisions
 
@@ -33,3 +35,4 @@ task: 045 · branch: task/045-visual-refresh-of-settings-window-and-popover · s
 - [045-log-plan.md](045-log-plan.md)
 - [045-log-rev-r1-plan.md](045-log-rev-r1-plan.md)
 - [045-log-rev-r1-plan2.md](045-log-rev-r1-plan2.md)
+- [045-log-imp-r1.md](045-log-imp-r1.md)

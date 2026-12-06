@@ -1,9 +1,10 @@
 PR: (added at step 6)
 
-| Round | Agent                 | Model | Mode                     | Result            | Tokens  | Tool uses | Duration |
-| ----- | --------------------- | ----- | ------------------------ | ----------------- | ------- | --------- | -------- |
-| 1     | task-implementer      | Opus  | build (plan)             | plan              | 189,065 | 66        | 11m 08s  |
-| 1     | task-reviewer         | Opus  | plan                     | FAIL              | 72,920  | 15        | 3m 51s   |
-| 1     | openconnect-ui-domain | Opus  | clarify                  | answered          | 34,884  | 13        | 1m 14s   |
-| 1     | task-implementer      | Opus  | plan fix (resumed)       | plan              | 215,965 | 81        | 19m 41s  |
-| 1     | task-reviewer         | Opus  | plan (re-check, resumed) | PASS (with edits) | 107,789 | 14        | 1m 52s   |
+| Round | Agent                 | Model | Mode                     | Result            | Tokens  | Tool uses | Duration   |
+| ----- | --------------------- | ----- | ------------------------ | ----------------- | ------- | --------- | ---------- |
+| 1     | task-implementer      | Opus  | build (plan)             | plan              | 189,065 | 66        | 11m 08s    |
+| 1     | task-reviewer         | Opus  | plan                     | FAIL              | 72,920  | 15        | 3m 51s     |
+| 1     | openconnect-ui-domain | Opus  | clarify                  | answered          | 34,884  | 13        | 1m 14s     |
+| 1     | task-implementer      | Opus  | plan fix (resumed)       | plan              | 215,965 | 81        | 19m 41s    |
+| 1     | task-reviewer         | Opus  | plan (re-check, resumed) | PASS (with edits) | 107,789 | 14        | 1m 52s     |
+| 1     | task-implementer      | Opus  | build (resumed)          | partial           | 475,140 | 218       | 1h 53m 39s |
