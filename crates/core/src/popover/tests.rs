@@ -1006,3 +1006,41 @@ fn window_at_without_monitors_is_none() {
         }
     }
 }
+
+/// Task 045: the height adds the card, the `PROFILES` caption only with Profile rows, the
+/// connected fields only while connected, and one footer line.
+#[test]
+fn height_parts_task_045() {
+    let base = 2.0 * PAD + CARD_H + FOOTER_H + 2.0 * GAP;
+    let empty = idle_model(0);
+    let want = base + rows(empty.actions.len()) * ROW_H + rows(empty.notes.len()) * NOTE_H;
+    assert!((empty.height() - want).abs() < 1e-3, "{}", empty.height());
+    let three = idle_model(3);
+    let want = base
+        + rows(three.actions.len()) * ROW_H
+        + rows(three.notes.len()) * NOTE_H
+        + LABEL_H
+        + 3.0 * ROW_H;
+    assert!((three.height() - want).abs() < 1e-3, "{}", three.height());
+    let t = Instant::now();
+    let mut m = UiModel::new(entries(3), false, t);
+    let _ = m.on_state(
+        TunnelState::Connected {
+            profile_id: pid(0),
+            ip: "10.0.0.2".parse().unwrap(),
+            since: 0,
+        },
+        t,
+        0,
+    );
+    let up = PopoverModel::of(&m.view(t));
+    assert_ne!(up.fields.len(), 0);
+    let want = base
+        + FIELDS_H
+        + rows(up.actions.len()) * ROW_H
+        + rows(up.notes.len()) * NOTE_H
+        + LABEL_H
+        + rows(up.profiles.len()) * ROW_H;
+    assert!((up.height() - want).abs() < 1e-3, "{}", up.height());
+    assert!((WIDTH - 380.0).abs() < f32::EPSILON);
+}

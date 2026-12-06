@@ -12,6 +12,9 @@
 //! keys, read as TOML), so no `rustflags` (`--cfg feature="test-connector"` among them) reaches a
 //! build through the repo's cargo config; the environment (`RUSTFLAGS` and its siblings),
 //! `cargo --config` and configs outside the repo are not checked (task 030.02 Known limit 10).
+//! Task 045 (ADR 0019): each font file in `crates/agent/assets/` has a row in the `## Fonts`
+//! table of `packaging/third-party-header.md` whose licence is one of a closed list, and the
+//! section holds that licence's text byte for byte.
 
 #![forbid(unsafe_code)]
 #![allow(
@@ -2074,4 +2077,109 @@ fn cargo_config_holds_no_rustflags() {
         let dir = member.unwrap().path().join(".cargo");
         assert!(!dir.exists(), "{}", dir.display());
     }
+}
+
+/// The licences a bundled font may carry (closed list, task 045) and the file of the text the
+/// `## Fonts` section must hold for each; any other licence is refused.
+const FONT_LICENCES: [(&str, &str); 2] = [
+    ("OFL-1.1", "Inter-OFL.txt"),
+    ("MIT", "emoji-icon-font-mit-license.txt"),
+];
+
+/// The `## Fonts` section of `header` (up to the next level-2 heading).
+fn fonts_section(header: &str) -> Option<String> {
+    let mut lines = header.lines().skip_while(|l| *l != "## Fonts");
+    lines.next()?;
+    let body: Vec<&str> = lines.take_while(|l| !l.starts_with("## ")).collect();
+    Some(body.join("\n") + "\n")
+}
+
+/// Checks each `*.ttf` in `assets` against the `## Fonts` section of `header` (module docs).
+fn check_font_notices(assets: &Path, header: &str) -> Result<(), String> {
+    let section = fonts_section(header).ok_or("no ## Fonts section")?;
+    let rows: Vec<Vec<String>> = section
+        .lines()
+        .filter(|l| l.starts_with("| ") && !l.starts_with("| ---") && !l.starts_with("| Font file"))
+        .map(|l| {
+            l.trim_matches('|')
+                .split(" | ")
+                .map(|c| c.trim().to_owned())
+                .collect()
+        })
+        .collect();
+    let mut fonts: Vec<String> = fs::read_dir(assets)
+        .map_err(|e| e.to_string())?
+        .filter_map(Result::ok)
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|n| Path::new(n).extension().is_some_and(|x| x == "ttf"))
+        .collect();
+    fonts.sort();
+    if fonts.is_empty() {
+        return Err("no font file".into());
+    }
+    for font in &fonts {
+        let row = rows
+            .iter()
+            .find(|r| r.first() == Some(font))
+            .ok_or(format!("{font}: no row"))?;
+        let licence = row.get(3).ok_or(format!("{font}: no licence cell"))?;
+        let (_, text_file) = FONT_LICENCES
+            .iter()
+            .find(|(l, _)| l == licence)
+            .ok_or(format!("{font}: licence {licence} is not allowed"))?;
+        let text = fs::read_to_string(assets.join(text_file)).map_err(|e| e.to_string())?;
+        if !section.contains(&text) {
+            return Err(format!("{font}: the section lacks the text of {text_file}"));
+        }
+    }
+    Ok(())
+}
+
+/// Task 045 (ADR 0019, F5): every bundled font has a notice row with an allowed licence and
+/// that licence's full text; an unknown font, a missing text and another licence are refused.
+#[test]
+fn bundled_fonts_have_notices() {
+    let assets = repo().join("crates/agent/assets");
+    let header = fs::read_to_string(repo().join("packaging/third-party-header.md")).unwrap();
+    assert_eq!(check_font_notices(&assets, &header), Ok(()));
+    for f in ["inter-regular.ttf", "inter-semibold.ttf", "icons.ttf"] {
+        assert!(assets.join(f).is_file(), "{f}");
+    }
+
+    let copy = tempfile::tempdir().unwrap();
+    for e in fs::read_dir(&assets).unwrap() {
+        let e = e.unwrap();
+        fs::copy(e.path(), copy.path().join(e.file_name())).unwrap();
+    }
+    assert_eq!(check_font_notices(copy.path(), &header), Ok(()));
+    // A font file the table doesn't name (defined here, unknown to the checker).
+    fs::write(copy.path().join("zz-test-font.ttf"), b"x").unwrap();
+    assert_eq!(
+        check_font_notices(copy.path(), &header),
+        Err("zz-test-font.ttf: no row".into())
+    );
+    fs::remove_file(copy.path().join("zz-test-font.ttf")).unwrap();
+    // The OFL text missing from the section.
+    let ofl = fs::read_to_string(assets.join("Inter-OFL.txt")).unwrap();
+    let stripped = header.replace(&ofl, "");
+    assert!(
+        check_font_notices(copy.path(), &stripped)
+            .unwrap_err()
+            .contains("lacks the text of Inter-OFL.txt")
+    );
+    // A licence outside the closed list.
+    let other = header.replace(
+        "| inter-regular.ttf | Inter Regular (subset) | 4.1 | OFL-1.1 |",
+        "| inter-regular.ttf | Inter Regular (subset) | 4.1 | GPL-3.0 |",
+    );
+    assert_ne!(other, header);
+    assert_eq!(
+        check_font_notices(copy.path(), &other),
+        Err("inter-regular.ttf: licence GPL-3.0 is not allowed".into())
+    );
+    // No section at all.
+    assert_eq!(
+        check_font_notices(copy.path(), "# x\n"),
+        Err("no ## Fonts section".into())
+    );
 }

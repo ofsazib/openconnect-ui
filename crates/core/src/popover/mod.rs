@@ -40,20 +40,29 @@ pub const REOPEN_GRACE: Duration = Duration::from_millis(300);
 /// How often the monitor list is compared while the popover is open (task 043 Known limit).
 pub const DISPLAY_POLL: Duration = Duration::from_millis(500);
 
-/// The popover's width, in points.
-pub const WIDTH: f32 = 320.0;
+/// The popover's width, in points (task 045: the redesign canvas).
+pub const WIDTH: f32 = 380.0;
 /// The outer margin, in points.
-pub const PAD: f32 = 12.0;
-/// The card's height without fields, in points.
-pub const CARD_H: f32 = 64.0;
-/// One card field row, in points.
-pub const FIELD_H: f32 = 18.0;
+pub const PAD: f32 = 14.0;
+/// The card without the connected fields: its padding, the state row, the status line and
+/// the Connect/Disconnect button, in points (task 045).
+pub const CARD_H: f32 = 142.0;
+/// What the connected fields (the Profile name and the IP line) add to the card, in points.
+pub const FIELDS_H: f32 = 26.0;
+/// The `PROFILES` caption above the Profile rows, in points (task 045).
+pub const LABEL_H: f32 = 28.0;
 /// One row, in points.
-pub const ROW_H: f32 = 26.0;
+pub const ROW_H: f32 = 48.0;
 /// One note, in points.
-pub const NOTE_H: f32 = 20.0;
+pub const NOTE_H: f32 = 22.0;
+/// The footer: its line, its padding and its 44-point buttons, in points (task 045).
+pub const FOOTER_H: f32 = 68.0;
 /// The space between sections, in points.
-pub const GAP: f32 = 8.0;
+pub const GAP: f32 = 10.0;
+/// The Kill switch row's second line (task 045): what the kill switch does.
+pub const KILL_SWITCH_HINT: &str = "Block traffic if the Tunnel drops";
+/// The Kill switch row's label (task 045).
+pub const KILL_SWITCH: &str = "Kill switch";
 /// The Profile rows shown before the list scrolls.
 pub const MAX_PROFILE_ROWS: usize = 8;
 
@@ -200,18 +209,29 @@ impl PopoverModel {
         rows(self.profiles.len().min(MAX_PROFILE_ROWS)) * ROW_H
     }
 
-    /// The popover's height, in points: margins, the card and its fields, the action rows,
-    /// the notes, the Profile list (at most 8 rows), the three footer rows and the gaps.
+    /// The popover's height, in points: margins, the card (with [`FIELDS_H`] when it has
+    /// connected fields), the action rows, the notes, the `PROFILES` caption and the Profile
+    /// list (at most 8 rows; neither without a Profile row), the footer and the two gaps.
     #[must_use]
     pub fn height(&self) -> f32 {
+        let fields = if self.fields.is_empty() {
+            0.0
+        } else {
+            FIELDS_H
+        };
+        let list = if self.profiles.is_empty() {
+            0.0
+        } else {
+            LABEL_H + self.full_list()
+        };
         2.0 * PAD
             + CARD_H
-            + rows(self.fields.len()) * FIELD_H
+            + fields
             + rows(self.actions.len()) * ROW_H
             + rows(self.notes.len()) * NOTE_H
-            + self.full_list()
-            + 3.0 * ROW_H
-            + 3.0 * GAP
+            + list
+            + FOOTER_H
+            + 2.0 * GAP
     }
 
     /// The Profile list's height in a window `window_h` tall: the full list less what the

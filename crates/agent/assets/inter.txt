@@ -1,0 +1,28 @@
+inter-regular.ttf, inter-semibold.ttf (task 045)
+
+Subsets of Inter 4.1 (https://github.com/rsms/inter, release v4.1), the text face of the
+Settings window, the popover and the prompts (ADR 0019). Source archive and files:
+
+    Inter-4.1.zip                   sha256 9883fdd4a49d4fb66bd8177ba6625ef9a64aa45899767dde3d36aa425756b11e
+    extras/ttf/Inter-Regular.ttf    sha256 40d692fce188e4471e2b3cba937be967878f631ad3ebbbdcd587687c7ebe0c82
+    extras/ttf/Inter-SemiBold.ttf   sha256 78a843fade9d4612a5567302fb595b56976eb5fcebf4fea5a5912d638bafcde3
+    LICENSE.txt                     sha256 262481e844521b326f5ecd053e59b98c8b2da78c8ee1bdbb6e8174305e54935a
+
+The release page publishes no checksum for the archive (checked 2026-12-06), so the values above
+are the ones this subset was made from.
+
+Kept code points: U+0020-007E, U+00A0-00FF, U+2010-2027, U+2030-205E, U+2190-2193. Regenerate
+with (fontTools 4.60.2):
+
+    python3 -m fontTools.subset Inter-Regular.ttf \
+        --unicodes=0020-007E,00A0-00FF,2010-2027,2030-205E,2190-2193 \
+        '--name-IDs=*' --no-hinting --output-file=inter-regular.ttf
+
+(the same for Inter-SemiBold.ttf → inter-semibold.ttf). `--name-IDs=*` keeps the font's name
+table, with its copyright, licence description and licence URL.
+
+Licence: SIL Open Font License 1.1, the text in Inter-OFL.txt (Inter's LICENSE.txt at v4.1,
+unchanged); also in Contents/Resources/THIRD-PARTY.md of the app (packaging/third-party-header.md).
+Reserved Font Name: the licence's copyright line, `Copyright (c) 2016 The Inter Project Authors
+(https://github.com/rsms/inter)`, declares none, so the subset (a Modified Version under the
+OFL) keeps the name Inter.

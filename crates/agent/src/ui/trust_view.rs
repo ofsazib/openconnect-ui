@@ -132,6 +132,8 @@ mod tests {
     fn harness(view: TrustView) -> Harness<'static, S> {
         let mut h = Harness::builder()
             .with_size(egui::vec2(SIZE[0], SIZE[1]))
+            // Task 045: the theme and type scale, as `tray` installs them.
+            .with_context_setup(crate::ui::theme::install)
             .build_ui_state(
                 |ui, s: &mut S| {
                     let msgs = draw(ui, &s.view);
@@ -391,5 +393,33 @@ mod tests {
         h.key_press(Key::Enter);
         h.run();
         assert_eq!(h.state().sent, vec![TrustMsg::Cancel]);
+    }
+
+    /// Task 045 (siblings): at the 15-point type scale every control of the trust window fits its
+    /// window ([`SIZE`]).
+    #[test]
+    fn trust_fits_at_body_size() {
+        let h = harness(first_use());
+        let window = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(SIZE[0], SIZE[1]));
+        let mut controls = 0;
+        for n in h.root().children_recursive() {
+            let role = n.accesskit_node().role();
+            if matches!(
+                role,
+                egui::accesskit::Role::Button
+                    | egui::accesskit::Role::TextInput
+                    | egui::accesskit::Role::PasswordInput
+                    | egui::accesskit::Role::CheckBox
+            ) {
+                controls += 1;
+                let r = n.rect();
+                assert!(
+                    window.expand(0.5).contains_rect(r),
+                    "{role:?} {:?} at {r:?}",
+                    n.accesskit_node().label()
+                );
+            }
+        }
+        assert!(controls > 0);
     }
 }
