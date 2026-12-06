@@ -4862,7 +4862,7 @@ fn pinned_info(p11: &str) -> serde_json::Value {
 }
 
 /// Stubs for `brew-install.mjs install` in `<dir>/bin`: `brew` (calls counted in `<dir>/calls`;
-/// `info` answers `<dir>/info-api.json` without HOMEBREW_NO_INSTALL_FROM_API, else
+/// `info` answers `<dir>/info-api.json` without `HOMEBREW_NO_INSTALL_FROM_API`, else
 /// `<dir>/info.json`), `git` (rev-parse → CORE) and `sw_vers` (15.6). Every fixture keg gets a
 /// receipt of the pinned checkout `<dir>/brew-repo/Library/Taps/homebrew/homebrew-core`.
 fn lock_stubs(fx: &Fx, dir: &Path) -> PathBuf {
@@ -4925,12 +4925,13 @@ fn brew_install(fx: &Fx, bin: &Path, rt: &Path) -> Output {
     ] {
         fs::copy(repo().join("scripts").join(f), bc.join("scripts").join(f)).unwrap();
     }
-    let mut lock = format!("core\t{CORE}\n");
-    for (n, v) in PINNED {
-        for arch in ["arm64", "x86_64"] {
-            lock.push_str(&format!("{n}\t{v}\t{arch}\tsource\t{}\n", checksum(n)));
-        }
-    }
+    let rows: Vec<String> = PINNED
+        .iter()
+        .flat_map(|(n, v)| {
+            ["arm64", "x86_64"].map(|arch| format!("{n}\t{v}\t{arch}\tsource\t{}\n", checksum(n)))
+        })
+        .collect();
+    let lock = format!("core\t{CORE}\n{}", rows.concat());
     fs::write(bc.join("packaging/brew-lock.txt"), lock).unwrap();
     fs::write(
         bc.join("packaging/bundle-openconnect.sh"),
