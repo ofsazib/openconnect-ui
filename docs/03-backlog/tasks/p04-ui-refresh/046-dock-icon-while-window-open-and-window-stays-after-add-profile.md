@@ -3,7 +3,7 @@ task: 046
 title: "[Desktop] Dock icon while a window is open, closing keeps the app running, window stays after Add profile"
 type: Story
 priority: P2
-status: Ready
+status: In Progress
 epic: UI refresh
 parent:
 depends_on: [042, 043]
