@@ -8,6 +8,7 @@ task: 046 · branch: task/046-dock-icon-while-window-open-and-window-stays-after
 | ---- | ---- | ------------------- | ------ | -------- | --- | ------ | ---- |
 | 2026-12-06 14:21 | 0 | orchestrator | pre-flight OK | — | — | 3e81ca6 | no PR; depends_on 042, 043 Merged to dev; branch up to date with origin/dev |
 | 2026-12-06 14:21 | 1 | orchestrator | status In Progress | — | — | | |
+| 2026-12-06 14:39 | 2 | task-implementer (Opus, build, fresh) | plan | pending | 046-log-plan.md | 51ecde9 | doc fixes 15–17, 21, 22 proposed for plan review |
 
 ## Decisions
 
@@ -18,3 +19,5 @@ task: 046 · branch: task/046-dock-icon-while-window-open-and-window-stays-after
 
 ## Related logs
 
+- [046-log-plan.md](046-log-plan.md)
+- [046-log-usage.md](046-log-usage.md)
