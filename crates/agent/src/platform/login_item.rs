@@ -89,6 +89,9 @@ impl LoginItem for MacLoginItem {
     /// `Elsewhere` (register refused) when the executable's path can't be read or canonicalized.
     fn location(&self) -> AppLocation {
         off_main();
+        // Not a trust decision (task 021.01): the path only picks the row's note and whether the
+        // row offers `register`; a forged path can at most offer a register macOS checks itself.
+        // nosemgrep: rust.lang.security.current-exe.current-exe
         let Ok(exe) = std::env::current_exe().and_then(std::fs::canonicalize) else {
             return AppLocation::Elsewhere;
         };
