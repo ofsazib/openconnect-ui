@@ -33,7 +33,9 @@
 //   a symlink) named its plan pkg_version, holding a regular INSTALL_RECEIPT.json; any other entry →
 //   `brew-cache: restored cache holds <entry>: not a planned keg`, exit 1, before anything is
 //   copied. Then each staged keg absent from the Cellar is copied there (ditto); a keg already there
-//   is left as it is. Then `brew info --json=v2 --formula <staged…>`; for each staged formula whose
+//   is left as it is when its INSTALL_RECEIPT.json has the staged receipt's bytes, else (task 034.05:
+//   a runner-image keg of the same version, which brew-install.mjs would reinstall, from source on
+//   Intel; dry run 47641917107) it is removed and the staged keg copied in its place. Then `brew info --json=v2 --formula <staged…>`; for each staged formula whose
 //   linked_keg is not its pkg_version: `brew unlink` (when one is linked), <prefix>/opt/<name> made
 //   a symlink to ../Cellar/<name>/<pkg_version> (temp link, then rename), and `brew link
 //   --overwrite` unless keg-only. Then `brew postinstall <name>` for each keg copied into the Cellar
@@ -213,6 +215,14 @@ function key() {
   process.stdout.write(`class=${cls}\nkey=${k}\n`);
 }
 
+/** True when both paths are regular files with the same bytes. */
+function sameReceipt(a, b) {
+  const sa = lst(a);
+  const sb = lst(b);
+  if (!sa?.isFile() || !sb?.isFile()) return false;
+  return readFileSync(a).equals(readFileSync(b));
+}
+
 function restore() {
   const hit = cacheHit();
   const plan = readPlan(runnerTemp());
@@ -241,7 +251,14 @@ function restore() {
   const copied = [];
   for (const f of staged) {
     const kegDir = join(plan.cellar, f.name, f.pkg_version);
-    if (lst(kegDir)) continue;
+    if (lst(kegDir)) {
+      if (sameReceipt(join(kegDir, 'INSTALL_RECEIPT.json'), join(STAGE, f.name, f.pkg_version, 'INSTALL_RECEIPT.json'))) continue;
+      try {
+        rmSync(kegDir, { recursive: true, force: true });
+      } catch {
+        die(1, `cannot replace ${kegDir}`);
+      }
+    }
     mkdirSync(join(plan.cellar, f.name), { recursive: true });
     ditto(join(STAGE, f.name, f.pkg_version), kegDir);
     copied.push(f.name);

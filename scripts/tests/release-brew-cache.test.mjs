@@ -369,6 +369,29 @@ test('R2: hit → missing kegs copied, a present keg left as is, opt links set, 
     assert.ok(readdirSync(join(w.prefix, 'opt')).every((n) => !n.startsWith('.')));
   }));
 
+// Task 034.05 (dry run 47641917107): a runner-image keg at the planned version whose receipt differs
+// from the cached one is replaced by the cached keg (brew-install.mjs would reinstall it, from source
+// on Intel); one with the same receipt bytes is left as it is.
+test('R8: hit → a present keg with another receipt replaced by the cached keg (and postinstalled); the same receipt left', () =>
+  within((w) => {
+    planned(w);
+    const image = keg(join(w.prefix, 'Cellar'), 'libunistring', '1.5', 'image-libunistring');
+    writeFileSync(join(image, 'INSTALL_RECEIPT.json'), '{"source":{"path":"/api/internal/packages.json"}}\n');
+    writeFileSync(join(image, 'lib', 'image-only'), 'x');
+    const same = keg(join(w.prefix, 'Cellar'), 'p11-kit', '0.26.6', 'image-p11');
+    const ino = statSync(join(same, 'lib', 'f.dylib')).ino;
+    const r = w.run(['restore'], { CACHE_HIT: 'true' });
+    assert.equal(r.code, 0, r.err);
+    assert.equal(readFileSync(join(image, 'lib', 'f.dylib'), 'utf8'), 'cached-libunistring');
+    assert.equal(readFileSync(join(image, 'INSTALL_RECEIPT.json'), 'utf8'), '{}\n');
+    assert.ok(!existsSync(join(image, 'lib', 'image-only')));
+    assert.equal(readFileSync(join(same, 'lib', 'f.dylib'), 'utf8'), 'image-p11');
+    assert.equal(statSync(join(same, 'lib', 'f.dylib')).ino, ino);
+    const post = r.calls.filter((c) => c.startsWith('postinstall')).map((c) => c.split(' ')[1]);
+    assert.ok(post.includes('libunistring') && !post.includes('p11-kit'), post.join(','));
+    assert.equal(r.out, 'brew-cache: hit (4 kegs restored, 5 linked)\n');
+  }));
+
 // Guard B: the staging dir holds only planned kegs (closed); anything else → exit 1, Cellar and
 // opt untouched, no brew call.
 for (const [name, edit, rel] of [
