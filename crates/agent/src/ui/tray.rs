@@ -38,6 +38,14 @@
 //! `KeyboardInput` events are not passed to egui: each press (not a repeat) becomes
 //! `Hotkey(Key(_))` through `keys::record_input`, with the modifiers tracked from
 //! `ModifiersChanged`. The Default Profile's popover row shows the shortcut's label.
+//!
+//! The Dock presence (task 046): after each loop iteration's `Tick`, the Dock driver
+//! (`ocui_core::dock::DockDriver` over the platform's activation-policy adapter) syncs with the
+//! five Agent windows open now (Settings, password prompt, code dialog, trust, uninstall; not
+//! the popover) and the controller's `show_in_dock`. A `UiMsg::Reopen` becomes
+//! [`reopen_msg`]'s `Activate`. In the five windows a pressed ⌘W sends that window's
+//! close-button message and ⌘Q the popover's Quit ([`key_command`], [`window_command_msg`]);
+//! while the recorder records, the Settings window's keys stay the recorder's.
 
 use std::io::Write as _;
 use std::path::PathBuf;
@@ -1392,8 +1400,9 @@ impl TrayApp {
 
 impl ApplicationHandler<UserEvent> for TrayApp {
     /// Task 037: once the loop runs (after `AppKit`'s `finishLaunching`), the reopen Apple
-    /// event handler is installed, so a reopen of the running app opens the popover. Task 046:
-    /// with it, the Dock driver, the Dock menu and the quit handler.
+    /// event handler is installed, so a reopen of the running app reaches the controller (task
+    /// 046: the popover, or the Settings window while the Dock icon shows). Task 046: with it,
+    /// the Dock driver, the Dock menu and the quit handler.
     fn resumed(&mut self, _event_loop: &ActiveEventLoop) {
         if self.reopen.is_some() {
             return;
