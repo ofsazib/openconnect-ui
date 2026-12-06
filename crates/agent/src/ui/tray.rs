@@ -460,6 +460,23 @@ pub fn settings_event_msg(event: &WindowEvent) -> Option<UiMsg> {
     crate::platform::egui_window::appearance_change(event).map(UiMsg::Appearance)
 }
 
+/// The message an event of window `id` makes for the dialogs' theme (task 045): `UiMsg::
+/// Appearance` for a `ThemeChanged` of the password prompt, the code dialog or the trust window
+/// (the open ones' ids in `dialogs`); `None` for another window (the Settings window and the
+/// popover send their own) or another event.
+#[must_use]
+pub fn dialog_theme_msg(
+    id: WindowId,
+    dialogs: [Option<WindowId>; 3],
+    event: &WindowEvent,
+) -> Option<UiMsg> {
+    if dialogs.contains(&Some(id)) {
+        settings_event_msg(event)
+    } else {
+        None
+    }
+}
+
 /// Whether the Settings window's live card changed since it was last drawn (task 045): `true`
 /// before the first draw and for any other card.
 #[must_use]
@@ -1253,13 +1270,12 @@ impl TrayApp {
         id: WindowId,
         event: &WindowEvent,
     ) {
-        let dialog = self
-            .prompt_window
-            .as_ref()
-            .is_some_and(|(w, _)| w.id() == id)
-            || self.otp_window.as_ref().is_some_and(|(w, _)| w.id() == id)
-            || self.trust_window.as_ref().is_some_and(|w| w.id() == id);
-        if dialog && let Some(msg) = settings_event_msg(event) {
+        let dialogs = [
+            self.prompt_window.as_ref().map(|(w, _)| w.id()),
+            self.otp_window.as_ref().map(|(w, _)| w.id()),
+            self.trust_window.as_ref().map(|w| w.id()),
+        ];
+        if let Some(msg) = dialog_theme_msg(id, dialogs, event) {
             self.dispatch(event_loop, msg);
         }
     }
@@ -1885,6 +1901,48 @@ mod tests {
             assert_eq!(settings_event_msg(&other), None, "{other:?}");
         }
         assert!(!redraws(&UiMsg::Tick));
+    }
+
+    /// Task 045 AC5 (r2 F2e): a `ThemeChanged` of the prompt, the code dialog or the trust
+    /// window becomes `UiMsg::Appearance`; another window (Settings, popover, a closed dialog's
+    /// old id, an unknown id defined here) or another event makes nothing.
+    #[test]
+    fn dialog_theme_msg_table() {
+        use ocui_core::theme::Appearance;
+        use winit::window::Theme;
+        let (prompt, otp, trust) = (WindowId::from(1), WindowId::from(2), WindowId::from(3));
+        let settings = WindowId::from(4);
+        let unknown = WindowId::from(99);
+        let open = [Some(prompt), Some(otp), Some(trust)];
+        let dark = WindowEvent::ThemeChanged(Theme::Dark);
+        let light = WindowEvent::ThemeChanged(Theme::Light);
+        for id in [prompt, otp, trust] {
+            assert_eq!(
+                dialog_theme_msg(id, open, &dark),
+                Some(UiMsg::Appearance(Appearance::Dark)),
+                "{id:?}"
+            );
+            assert_eq!(
+                dialog_theme_msg(id, open, &light),
+                Some(UiMsg::Appearance(Appearance::Light)),
+                "{id:?}"
+            );
+            for other in [WindowEvent::Focused(true), WindowEvent::CloseRequested] {
+                assert_eq!(dialog_theme_msg(id, open, &other), None, "{id:?} {other:?}");
+            }
+        }
+        for id in [settings, unknown] {
+            assert_eq!(dialog_theme_msg(id, open, &dark), None, "{id:?}");
+        }
+        // Only the code dialog is open: the prompt's old id makes nothing.
+        assert_eq!(
+            dialog_theme_msg(prompt, [None, Some(otp), None], &dark),
+            None
+        );
+        assert_eq!(
+            dialog_theme_msg(otp, [None, Some(otp), None], &dark),
+            Some(UiMsg::Appearance(Appearance::Dark))
+        );
     }
 
     /// Task 045: the Settings window redraws when its live card changed (the uptime step, a

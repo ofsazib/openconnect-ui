@@ -2418,6 +2418,21 @@ mod tests {
                 "Revert"
             ]
         );
+        // Task 045 (r2 F2c): the header's buttons come before `Name`: Shift+Tab from `Name`
+        // reaches `Edit`, then Connect (right-to-left layout).
+        let list = [profile(P1, "Work")];
+        let mut ui1 = opened(&list, P1, PasswordStatus::NotStored);
+        ui1.live = menu_of(&list, None);
+        let mut h = harness(ui1);
+        h.get_by_label("Name").focus();
+        h.run();
+        let mut back = Vec::new();
+        for _ in 0..2 {
+            h.key_press_modifiers(egui::Modifiers::SHIFT, Key::Tab);
+            h.run();
+            back.push(focused_label(&h));
+        }
+        assert_eq!(back, [text::EDIT, text::CONNECT]);
     }
 
     /// Task 042 (AC 6): with both secrets `In Keychain`, Tab reaches each `Change` in place
@@ -4530,7 +4545,7 @@ mod tests {
     }
 
     /// §8: at the minimum size no two controls overlap and none passes the window's width,
-    /// in every section.
+    /// in every section; the detail pane is ≥ 360 points wide and scrolls to its last button.
     #[test]
     fn min_size_nothing_overlaps() {
         use ocui_core::trust::LocationAuth;
@@ -4566,6 +4581,36 @@ mod tests {
                 }
             }
         }
+        // Task 045 (r2 F2d): at the minimum size the detail pane is at least 360 points wide
+        // and its last button (`Make Default`) comes into view by scrolling the pane.
+        let detail_left = METRICS.sidebar_width + LIST_WIDTH;
+        assert!(MIN_SIZE[0] - detail_left >= 360.0);
+        let mut h = harness_sized(
+            full(SettingsTab::Profiles, LocationAuth::Denied),
+            egui::vec2(MIN_SIZE[0], MIN_SIZE[1]),
+        );
+        let name = h.get_by_label("Name").rect();
+        assert!(name.left() >= detail_left, "{name:?}");
+        let last = h.get_by_label(text::MAKE_DEFAULT).rect();
+        assert!(last.top() >= MIN_SIZE[1], "already in view: {last:?}");
+        let over = egui::pos2(detail_left + 180.0, MIN_SIZE[1] / 2.0);
+        h.hover_at(over);
+        h.run();
+        for _ in 0..10 {
+            h.event(egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::vec2(0.0, -400.0),
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Unknown,
+                modifiers: egui::Modifiers::NONE,
+            });
+            h.run();
+        }
+        let last = h.get_by_label(text::MAKE_DEFAULT).rect();
+        assert!(
+            last.top() >= 0.0 && last.bottom() <= MIN_SIZE[1],
+            "not reached: {last:?}"
+        );
     }
 
     /// D5: the unsaved-changes prompt is drawn from every section; the Clear History confirm
@@ -5147,13 +5192,29 @@ mod tests {
             let r = h.get_by_role_and_label(Role::Button, b).rect();
             assert!(pane.contains_rect(r), "{b}: {r:?}");
         }
-        // Hover the row: the tooltip holds the full name and server.
+        // Elided to their widths: the row's name (15 pt) and server (13 pt), the title (24 pt).
+        let shown = format!("https://{server}");
+        let texts = texts_of(&h);
+        for (what, text, size) in [
+            ("row name", &name, 15.0),
+            ("title", &name, 24.0),
+            ("server", &shown, 13.0),
+        ] {
+            let t = texts
+                .iter()
+                .find(|t| t.text == *text && (t.size - size).abs() < 0.01)
+                .unwrap_or_else(|| panic!("{what} not drawn"));
+            assert!(t.elided, "{what} not elided");
+        }
+        // The tooltip `name\nserver`: absent before the hover, there after it.
+        let tip = format!("{name}\n{shown}");
+        assert!(!texts.iter().any(|t| t.text == tip), "tooltip before hover");
         h.get_by_role_and_label(Role::Button, &name).hover();
         h.run();
-        let tip = format!("{name}\n{server}");
+        h.run();
         assert!(
-            texts_of(&h).iter().any(|t| t.text.contains(&server)),
-            "tooltip: {tip}"
+            texts_of(&h).iter().any(|t| t.text == tip),
+            "tooltip after hover"
         );
     }
 }

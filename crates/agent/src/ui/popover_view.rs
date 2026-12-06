@@ -12,7 +12,9 @@
 //! with its own label) and the notes; the `PROFILES` caption and the Profile rows, each with a
 //! status dot (the connected row also shows the title as a badge, unless it shows the toggle
 //! shortcut), in a list that scrolls past 8 rows; the footer line: `Settings…` (⌘,),
-//! `View logs` and `Quit`, an icon button with the AccessKit label `Quit` and no visible text.
+//! `View logs` and `Quit`, an icon button with the AccessKit label `Quit`, no visible text and
+//! the tooltip `Quit ⌘Q`. Every text with `★` or `⌘` (the row labels, the shortcuts, the Quit
+//! tooltip) is laid out by `text_galley`, which takes those two glyphs from the icon family.
 //! Each row is one focusable button whose AccessKit label is the menu item's label. The first
 //! frame with nothing focused focuses the card switch when it is enabled, else the first
 //! enabled row; egui moves the focus with the arrow keys and Tab and clicks with Space and
@@ -422,9 +424,11 @@ fn footer(
             let grow = (ui.available_width() - fixed).max(80.0);
             for row in &m.footer {
                 let r = match row.id {
-                    MenuId::Quit => theme::power_button(ui, row.enabled, &row.label).on_hover_text(
-                        format!("{} {}", row.label, row.shortcut.clone().unwrap_or_default()),
-                    ),
+                    MenuId::Quit => {
+                        theme::power_button(ui, row.enabled, &row.label).on_hover_ui(|ui| {
+                            quit_tip(ui, row);
+                        })
+                    }
                     MenuId::Settings => footer_button(ui, row, grow),
                     _ => {
                         let w = text_galley(ui, &row.label, &body(ui), Color32::WHITE)
@@ -441,6 +445,17 @@ fn footer(
             }
         });
     });
+}
+
+/// The tooltip of the Quit button: its label and its shortcut (`Quit ⌘Q`), laid out by
+/// [`text_galley`] so `⌘` comes from the icon family (no text font has U+2318).
+fn quit_tip(ui: &mut Ui, row: &Row) {
+    let tip = match &row.shortcut {
+        Some(s) => format!("{} {s}", row.label),
+        None => row.label.clone(),
+    };
+    let g = text_galley(ui, &tip, &body(ui), color(current(ui).text));
+    ui.label(g);
 }
 
 /// The card switch (task 045 Q4 ruling, module docs): a full-width button; its response.
@@ -1017,7 +1032,8 @@ mod tests {
         );
     }
 
-    /// Task 045 AC6 (Q4 ruling): task 043 T20's labels are all there, each with its role, and
+    /// Task 045 AC6 (Q4 ruling; r2 F2b: `Cancel sign-in` and the Helper action): task 043
+    /// T20's labels are all there, each with its role, and
     /// the card switch keeps the state title as its name, its state as `toggled` and the
     /// visible text as its description; no node is labelled a bare `Connect` or `Disconnect`.
     #[test]
@@ -1069,6 +1085,31 @@ mod tests {
         assert!(sw.accesskit_node().is_disabled());
         no_bare(&h);
 
+        // A sign-in running (task 020): the `Cancel sign-in` row, a Button.
+        let (mut u, t) = ui_model(1);
+        let fx = u.on_click(MenuId::Profile(pid(0)), t);
+        let Some(ocui_core::ui_model::Effect::Connect(_, click)) = fx.first().copied() else {
+            panic!("{fx:?}")
+        };
+        u.on_sign_in_started(click);
+        let signing = of(&u, t);
+        let h = harness(signing.clone(), signing.height());
+        assert_eq!(
+            h.get_by_label("Cancel sign-in").accesskit_node().role(),
+            Role::Button
+        );
+        no_bare(&h);
+        // The Helper missing (task 029): the `Install Helper…` row, a Button.
+        let (mut u, t) = ui_model(1);
+        u.on_helper_down();
+        u.on_helper_check(ocui_core::helper_setup::HelperHealth::Missing);
+        let missing = of(&u, t);
+        let h = harness(missing.clone(), missing.height());
+        assert_eq!(
+            h.get_by_label("Install Helper…").accesskit_node().role(),
+            Role::Button
+        );
+        no_bare(&h);
         // Kill switch active: `Turn Off Kill Switch`.
         let (mut u, t) = ui_model(1);
         u.on_kill_switch(ocui_core::killswitch::KillSwitchStatus::Active);
@@ -1109,5 +1150,61 @@ mod tests {
         );
         assert_eq!(state_dot_color(p, IconKind::Error), color(p.error));
         assert_eq!(state_dot_color(p, IconKind::Reconnecting), color(p.warn));
+    }
+
+    /// Task 045 r2 F1 (class: a text with `★`/`⌘` laid out outside `text_galley`): each
+    /// shape that draws one of those glyphs draws, under egui_kittest's missing-glyph panic, and
+    /// takes the glyph from the icon family; the Quit tooltip reads `Quit ⌘Q`.
+    #[test]
+    fn app_glyphs_come_from_icon_family() {
+        let (mut u, t) = ui_model(2);
+        u.set_default(Some(pid(0)));
+        let idle = of(&u, t);
+        // (case, model, hovered label, the glyph the frame must draw)
+        let cases: [(&str, PopoverModel, Option<&str>, char); 5] = [
+            ("Quit tooltip", connected_work(), Some("Quit"), '\u{2318}'),
+            (
+                "Settings… shortcut",
+                connected_work(),
+                Some("Settings…"),
+                '\u{2318}',
+            ),
+            (
+                "hotkey hint on the active row",
+                connected_work(),
+                None,
+                '\u{2318}',
+            ),
+            ("★ in the active row", connected_work(), None, '\u{2605}'),
+            ("★ in the idle Default row", idle, Some("★ P00"), '\u{2605}'),
+        ];
+        let icons = egui::FontFamily::Name(ICON_FAMILY.into());
+        for (case, model, hover, glyph) in cases {
+            let mut h = harness(model.clone(), model.height());
+            if let Some(label) = hover {
+                h.get_by_label(label).hover();
+                h.run();
+                h.run();
+            }
+            let all = texts(&h);
+            let special: Vec<_> = all
+                .iter()
+                .filter(|(x, ..)| x.contains('\u{2318}') || x.contains('\u{2605}'))
+                .collect();
+            assert!(
+                special.iter().any(|(x, ..)| x.contains(glyph)),
+                "{case}: no {glyph} drawn"
+            );
+            for (x, family, ..) in &special {
+                assert_eq!(family, &icons, "{case}: {x:?} in {family:?}");
+            }
+            if case == "Quit tooltip" {
+                assert!(all.iter().any(|(x, ..)| x.contains("Quit")), "{case}");
+                assert!(
+                    all.iter().any(|(x, f, ..)| x == "\u{2318}" && *f == icons),
+                    "{case}: ⌘ of `Quit ⌘Q`"
+                );
+            }
+        }
     }
 }

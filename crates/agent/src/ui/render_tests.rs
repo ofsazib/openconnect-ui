@@ -49,6 +49,8 @@ pub struct DrawnText {
     pub color: Color32,
     /// The colour under the text's centre.
     pub bg: Color32,
+    /// The galley was elided (cut with `…` to its width).
+    pub elided: bool,
 }
 
 /// `top` (premultiplied) over the opaque `under`.
@@ -121,6 +123,7 @@ pub fn drawn_texts<S>(h: &Harness<'_, S>) -> Vec<DrawnText> {
                         family: sec.format.font_id.family.clone(),
                         color,
                         bg,
+                        elided: t.galley.elided,
                     });
                 }
             }
