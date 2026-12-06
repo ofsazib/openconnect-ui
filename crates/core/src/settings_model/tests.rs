@@ -1668,3 +1668,111 @@ fn switch_to_sso_forgets_password() {
         "a new Profile"
     );
 }
+
+/// Task 045 AC3: the search text filters the list by name or server, case-insensitive; an
+/// empty text keeps every row; at most `SEARCH_MAX` characters are kept; selection, form and
+/// prompt don't change.
+#[test]
+fn search_filters_rows() {
+    let list = vec![
+        profile(P1, "Work", "alice"),
+        Profile::new(
+            id(P2),
+            ProfileFields::parse(&ProfileInput {
+                name: "Home".into(),
+                server_url: "vpn.home.example".into(),
+                username: "bob".into(),
+                ..ProfileInput::default()
+            })
+            .unwrap(),
+        ),
+    ];
+    let mut s = opened(&list, P1, PasswordStatus::NotStored);
+    set_field(&mut s, FormField::Username, "dirty-user");
+    let before = (
+        s.view().selected,
+        s.form.fields.username.clone(),
+        s.view().prompt.is_some(),
+    );
+    let names = |s: &SettingsState| {
+        s.view()
+            .rows
+            .iter()
+            .map(|r| r.name.clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(names(&s), ["Home", "Work"]);
+    for (q, want) in [
+        ("wo", vec!["Work"]),
+        ("WORK", vec!["Work"]),
+        ("vpn.home", vec!["Home"]),
+        ("example", vec!["Home", "Work"]),
+        ("zzz", vec![]),
+        ("", vec!["Home", "Work"]),
+    ] {
+        assert!(s.update(SettingsMsg::Search(q.into())).is_empty(), "{q}");
+        assert_eq!(names(&s), want, "{q}");
+        assert_eq!(s.view().search, q);
+        assert_eq!(s.view().total, 2, "{q}");
+        assert_eq!(
+            (
+                s.view().selected,
+                s.form.fields.username.clone(),
+                s.view().prompt.is_some()
+            ),
+            before,
+            "{q}"
+        );
+    }
+    // The selected row hidden by the search stays selected.
+    s.update(SettingsMsg::Search("home".into()));
+    assert_eq!(s.view().selected, before.0);
+    // 64 characters kept, the 65th dropped.
+    let long = "a".repeat(SEARCH_MAX + 1);
+    s.update(SettingsMsg::Search(long));
+    assert_eq!(s.view().search.chars().count(), SEARCH_MAX);
+    // The rows carry the saved server.
+    s.update(SettingsMsg::Search(String::new()));
+    let servers: Vec<String> = s.view().rows.iter().map(|r| r.server.clone()).collect();
+    assert_eq!(
+        servers,
+        ["https://vpn.home.example", "https://vpn.example.com"]
+    );
+}
+
+/// Task 045: `Search` passes while busy and read-only, and is ignored while a prompt, the
+/// import sheet or the History confirm is open (closed filter tables).
+#[test]
+fn search_filter_rows() {
+    let search = SettingsMsg::Search("x".into());
+    assert!(busy_passes(&search));
+    assert!(read_only_passes(&search));
+    assert!(!prompt_passes(&search));
+    assert!(!sheet_passes(&search));
+    assert!(!confirm_passes(&search));
+    assert!(ends_recording(&search));
+}
+
+/// Task 045 §13 line 3: the selected Profile's reconnect timeout reaches the view (the
+/// Reconnect policy card) and nothing of a typed password does.
+#[test]
+fn reconnect_timeout_in_view_and_no_secret() {
+    let fields = ProfileFields::parse(&ProfileInput {
+        name: "Work".into(),
+        server_url: "vpn.example.com".into(),
+        username: "alice".into(),
+        reconnect_timeout_secs: Some(300),
+        ..ProfileInput::default()
+    })
+    .unwrap();
+    let mut s = opened(&[Profile::new(id(P1), fields)], P1, PasswordStatus::Stored);
+    assert_eq!(s.view().reconnect_timeout, Some(300));
+    assert_eq!(s.view().password_row, SecretRow::InKeychain);
+    s.update(SettingsMsg::ChangeSecret(SecretKind::Password));
+    type_password(&mut s, PW);
+    for t in [format!("{s:?}"), format!("{:?}", s.view())] {
+        assert!(!t.contains(PW), "{t}");
+    }
+    let s = opened(&work(), P1, PasswordStatus::Stored);
+    assert_eq!(s.view().reconnect_timeout, None);
+}

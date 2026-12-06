@@ -8,8 +8,8 @@
 //!
 //! | state | messages that pass | every other message |
 //! | --- | --- | --- |
-//! | busy | `Worker`, `Active`, `CloseRequested`, `Answer(Cancel)`, `Answer(Discard)`, `SetOpenAtLogin(_)`, `OpenLoginItems`, `LoginItemDone(_)`, `Shown`, `SetConnectOnLaunch(_)`, `SetShowInDock(_)`, `App(_)`, `Tab(_)`, `History(_)`, `Trusted(_)`, `Location(_)`, `CurrentSsid(_)`, `Hotkey(_)` | ignored |
-//! | read-only | `Select`, `CloseRequested`, `Answer(Cancel)`, `Answer(Discard)`, `Worker`, `Active`, `SetOpenAtLogin(_)`, `OpenLoginItems`, `LoginItemDone(_)`, `Shown`, `Import(Cancel)`, `SetConnectOnLaunch(_)`, `SetShowInDock(_)`, `App(_)`, `Tab(_)`, `History(_)`, `Trusted(_)`, `Location(_)`, `CurrentSsid(_)`, `Hotkey(_)` | ignored |
+//! | busy | `Worker`, `Active`, `CloseRequested`, `Answer(Cancel)`, `Answer(Discard)`, `SetOpenAtLogin(_)`, `OpenLoginItems`, `LoginItemDone(_)`, `Shown`, `SetConnectOnLaunch(_)`, `SetShowInDock(_)`, `App(_)`, `Tab(_)`, `Search(_)`, `History(_)`, `Trusted(_)`, `Location(_)`, `CurrentSsid(_)`, `Hotkey(_)` | ignored |
+//! | read-only | `Select`, `CloseRequested`, `Answer(Cancel)`, `Answer(Discard)`, `Worker`, `Active`, `SetOpenAtLogin(_)`, `OpenLoginItems`, `LoginItemDone(_)`, `Shown`, `Import(Cancel)`, `SetConnectOnLaunch(_)`, `SetShowInDock(_)`, `App(_)`, `Tab(_)`, `Search(_)`, `History(_)`, `Trusted(_)`, `Location(_)`, `CurrentSsid(_)`, `Hotkey(_)` | ignored |
 //! | a prompt is open | `Answer(_)`, `Worker`, `Active`, `LoginItemDone(_)`, `Shown`, `App(_)`, `History(Done(_))`, `Location(_)`, `CurrentSsid(_)`, `Hotkey(Status(_))` | ignored |
 //! | the import sheet is open | `Import(_)`, `Worker`, `Active`, `LoginItemDone(_)`, `Shown`, `App(_)`, `History(Done(_))`, `Location(_)`, `CurrentSsid(_)`, `Hotkey(Status(_))` | ignored |
 //! | the History confirm is open (task 027) | `History(ConfirmClear)`, `History(CancelClear)`, `History(Done(_))`, `Worker`, `Active`, `LoginItemDone(_)`, `Shown`, `App(_)`, `Location(_)`, `CurrentSsid(_)`, `Hotkey(Status(_))` | ignored |
@@ -75,6 +75,7 @@ pub mod history;
 pub mod hotkey;
 pub mod import;
 pub mod launch;
+pub mod live;
 pub mod password_buffer;
 pub mod text;
 pub mod trusted;
@@ -93,6 +94,8 @@ mod hotkey_tests;
 mod import_tests;
 #[cfg(test)]
 mod kill_switch_tests;
+#[cfg(test)]
+mod live_tests;
 #[cfg(test)]
 mod login_tests;
 #[cfg(test)]
@@ -538,6 +541,9 @@ pub enum SettingsMsg {
     CurrentSsid(CurrentSsid),
     /// A tab was selected (task 027).
     Tab(SettingsTab),
+    /// The Profile list's search text (task 045): kept to its first [`SEARCH_MAX`] characters;
+    /// it filters [`SettingsView::rows`] and changes no selection, form or prompt.
+    Search(String),
     /// A message of the History tab (task 027).
     History(HistoryMsg),
     /// A message of the `Toggle VPN shortcut` recorder (task 024).
@@ -584,6 +590,20 @@ pub enum Selected {
     New,
 }
 
+/// The most characters [`SettingsMsg::Search`] keeps (task 045).
+pub const SEARCH_MAX: usize = 64;
+
+/// Whether `row` matches the search text `query` (task 045): an empty query matches every row;
+/// otherwise the lowercased name or server contains the lowercased query.
+#[must_use]
+pub fn row_matches(row: &Row, query: &str) -> bool {
+    if query.is_empty() {
+        return true;
+    }
+    let q = query.to_lowercase();
+    row.name.to_lowercase().contains(&q) || row.server.to_lowercase().contains(&q)
+}
+
 /// One list row.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Row {
@@ -597,6 +617,8 @@ pub struct Row {
     pub selected: bool,
     /// Whether it is the Default Profile (`★`, task 022).
     pub default: bool,
+    /// The saved server, as stored (task 045: the list's second line).
+    pub server: String,
 }
 
 /// An open prompt as drawn.
@@ -772,6 +794,14 @@ pub struct SettingsView {
     /// The General section's `Command-line tool` row (task 036): the `ln -s` command, or `None`
     /// outside an app bundle (the row then shows [`text::CLI_TOOL_NOTE`] and no `Copy`).
     pub cli_command: Option<String>,
+    /// The Profile list's search text (task 045); [`SettingsView::rows`] holds only the rows
+    /// it matches ([`row_matches`]).
+    pub search: String,
+    /// The number of Profiles, matched or not (task 045).
+    pub total: usize,
+    /// The selected saved Profile's `reconnect_timeout_secs` (task 045: the Reconnect policy
+    /// card); `None` when unset, for a draft or with no selection.
+    pub reconnect_timeout: Option<u16>,
 }
 
 impl SettingsView {
@@ -838,6 +868,7 @@ pub struct SettingsState {
     history: HistoryTab,
     hotkey: HotkeySection,
     cli_command: Option<String>,
+    search: String,
 }
 
 impl fmt::Debug for SettingsState {
@@ -896,6 +927,7 @@ const fn busy_passes(msg: &SettingsMsg) -> bool {
         | SettingsMsg::Location(_)
         | SettingsMsg::CurrentSsid(_)
         | SettingsMsg::Tab(_)
+        | SettingsMsg::Search(_)
         | SettingsMsg::History(_)
         | SettingsMsg::Hotkey(_) => true,
         SettingsMsg::OpenImport
@@ -947,6 +979,7 @@ const fn read_only_passes(msg: &SettingsMsg) -> bool {
         | SettingsMsg::Location(_)
         | SettingsMsg::CurrentSsid(_)
         | SettingsMsg::Tab(_)
+        | SettingsMsg::Search(_)
         | SettingsMsg::History(_)
         | SettingsMsg::Hotkey(_) => true,
         SettingsMsg::OpenImport
@@ -998,6 +1031,7 @@ const fn prompt_passes(msg: &SettingsMsg) -> bool {
         | SettingsMsg::CurrentSsid(_)
         | SettingsMsg::Hotkey(HotkeyMsg::Status(_)) => true,
         SettingsMsg::Tab(_)
+        | SettingsMsg::Search(_)
         | SettingsMsg::Hotkey(
             HotkeyMsg::Record | HotkeyMsg::Key(_) | HotkeyMsg::Tried(..) | HotkeyMsg::Clear,
         )
@@ -1052,6 +1086,7 @@ const fn sheet_passes(msg: &SettingsMsg) -> bool {
         | SettingsMsg::CurrentSsid(_)
         | SettingsMsg::Hotkey(HotkeyMsg::Status(_)) => true,
         SettingsMsg::Tab(_)
+        | SettingsMsg::Search(_)
         | SettingsMsg::Hotkey(
             HotkeyMsg::Record | HotkeyMsg::Key(_) | HotkeyMsg::Tried(..) | HotkeyMsg::Clear,
         )
@@ -1112,6 +1147,7 @@ const fn ends_recording(msg: &SettingsMsg) -> bool {
             HistoryMsg::ClearClicked | HistoryMsg::ConfirmClear | HistoryMsg::CancelClear,
         )
         | SettingsMsg::Tab(_)
+        | SettingsMsg::Search(_)
         | SettingsMsg::Trusted(_)
         | SettingsMsg::MakeDefault
         | SettingsMsg::SetConnectOnLaunch(_)
@@ -1170,6 +1206,7 @@ const fn confirm_passes(msg: &SettingsMsg) -> bool {
         | SettingsMsg::SetShowInDock(_)
         | SettingsMsg::Trusted(_)
         | SettingsMsg::Tab(_)
+        | SettingsMsg::Search(_)
         | SettingsMsg::OpenImport
         | SettingsMsg::Import(_)
         | SettingsMsg::SetOpenAtLogin(_)
@@ -1231,6 +1268,7 @@ impl SettingsState {
             history: HistoryTab::new(),
             hotkey: HotkeySection::default(),
             cli_command: None,
+            search: String::new(),
         };
         state.set_list(profiles);
         (
@@ -1700,6 +1738,10 @@ impl SettingsState {
             }
             SettingsMsg::Import(msg) => self.on_import(msg),
             SettingsMsg::Tab(tab) => self.on_tab(tab),
+            SettingsMsg::Search(q) => {
+                self.search = q.chars().take(SEARCH_MAX).collect();
+                Vec::new()
+            }
             m @ SettingsMsg::History(_) => self.on_history(m),
             m @ (SettingsMsg::Trusted(_)
             | SettingsMsg::Location(_)
@@ -2266,7 +2308,9 @@ impl SettingsState {
                 active: self.active == Some(p.id()),
                 selected: existing == Some(p.id()),
                 default: default == Some(p.id()),
+                server: p.fields().server_url().as_str().to_owned(),
             })
+            .filter(|r| row_matches(r, &self.search))
             .collect()
     }
 
@@ -2411,6 +2455,12 @@ impl SettingsState {
             allow_lan_enabled: self.fields_enabled() && self.form.fields.kill_switch,
             history: self.history.view(&self.profiles),
             cli_command: self.cli_command.clone(),
+            search: self.search.clone(),
+            total: self.profiles.len(),
+            reconnect_timeout: existing
+                .and_then(|id| self.profile(id))
+                .and_then(|p| p.fields().options().reconnect_timeout_secs)
+                .map(crate::profile::ReconnectTimeout::secs),
         }
     }
 

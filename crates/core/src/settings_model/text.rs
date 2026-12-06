@@ -435,3 +435,63 @@ pub const ALLOW_LOCATION: &str = "Allow Location access to add the current netwo
 pub fn trusted_row_label(n: usize) -> String {
     format!("Trusted network {n}")
 }
+
+// Task 045: the restyled window's fixed texts.
+
+/// The detail pane's button that moves focus to the editor's `Name` field.
+pub const EDIT: &str = "Edit";
+/// The detail pane's button while the selected Profile is not connected.
+pub const CONNECT: &str = "Connect";
+/// The detail pane's button while the selected Profile is connected or connecting.
+pub const DISCONNECT: &str = "Disconnect";
+/// The detail pane's state line while the selected Profile is not connected.
+pub const NOT_CONNECTED: &str = "Not connected";
+/// The Uptime card's label.
+pub const UPTIME: &str = "Uptime";
+/// The Uptime card's value while the selected Profile is not connected.
+pub const NO_UPTIME: &str = "—";
+/// The Reconnect policy card's label.
+pub const RECONNECT_POLICY: &str = "Reconnect policy";
+/// The Reconnect policy card's value: the Agent always retries with backoff (spec §F5).
+pub const AUTOMATIC: &str = "Automatic";
+/// The Profile list's search field (placeholder and AccessKit label).
+pub const SEARCH_PROFILES: &str = "Search profiles";
+/// The Profile list while the search matches no row.
+pub const NO_MATCH: &str = "No Profiles match";
+/// The General section's first group's caption.
+pub const STARTUP: &str = "STARTUP";
+/// The General section's second group's caption.
+pub const SHORTCUT_AND_TOOLS: &str = "SHORTCUT AND TOOLS";
+/// The hint under `Open at login`.
+pub const LOGIN_HINT: &str = "Start OpenConnect UI in the menu bar when you log in";
+/// The hint under `Show in Dock while a window is open`.
+pub const DOCK_HINT: &str = "The Dock icon goes away when you close the window";
+/// The hint under `Connect on launch` (task 022's rule).
+pub const LAUNCH_HINT: &str = "Connects the Default Profile when the app starts";
+/// The hint under the `Toggle VPN shortcut` recorder (a Carbon global hotkey, task 024).
+pub const SHORTCUT_HINT: &str = "Also works when another app is in front";
+/// The editor's routing group caption.
+pub const ROUTING_CAPTION: &str = "ROUTING";
+/// The editor's DNS group caption.
+pub const DNS_CAPTION: &str = "DNS";
+/// The editor's kill-switch group caption.
+pub const KILL_SWITCH_CAPTION: &str = "KILL SWITCH";
+
+/// The Profile list's count line: `1 profile`, `<n> profiles`.
+#[must_use]
+pub fn profiles_count(n: usize) -> String {
+    if n == 1 {
+        "1 profile".to_owned()
+    } else {
+        format!("{n} profiles")
+    }
+}
+
+/// The Reconnect policy card's second line: the Profile's openconnect timeout.
+#[must_use]
+pub fn timeout_line(secs: Option<u16>) -> String {
+    match secs {
+        Some(s) => format!("openconnect timeout {s} s"),
+        None => "openconnect default timeout".to_owned(),
+    }
+}

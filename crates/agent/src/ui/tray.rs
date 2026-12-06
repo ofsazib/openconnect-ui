@@ -83,6 +83,7 @@ use ocui_core::control::ActivateTarget;
 use ocui_core::dock::{DockDriver, DockMenuItem, DockPresence, DockWindow, OpenWindows, QuitKind};
 use ocui_core::otp_prompt::OtpMsg;
 use ocui_core::password_prompt::PromptMsg;
+use ocui_core::settings_model::live::LiveCard;
 use ocui_core::settings_model::{HotkeyMsg, SettingsMsg};
 use ocui_core::trust_model::TrustMsg;
 use ocui_core::uninstall::{ConfirmMsg, UninstallPlan};
@@ -431,6 +432,8 @@ struct TrayApp {
     quit_at: Option<Instant>,
     exit_code: u8,
     settings_window: Option<EguiWindow>,
+    /// The live card the Settings window last drew (task 045): a different one redraws it.
+    settings_live: Option<LiveCard>,
     prompt_window: Option<(EguiWindow, String)>,
     trust_window: Option<EguiWindow>,
     otp_window: Option<(EguiWindow, String)>,
@@ -455,6 +458,13 @@ struct TrayApp {
 #[must_use]
 pub fn settings_event_msg(event: &WindowEvent) -> Option<UiMsg> {
     crate::platform::egui_window::appearance_change(event).map(UiMsg::Appearance)
+}
+
+/// Whether the Settings window's live card changed since it was last drawn (task 045): `true`
+/// before the first draw and for any other card.
+#[must_use]
+pub fn settings_live_changed(shown: Option<&LiveCard>, current: &LiveCard) -> bool {
+    shown != Some(current)
 }
 
 /// Whether a message may change what the windows show, so the open windows are redrawn: every
@@ -502,7 +512,7 @@ fn at_position(
     }
 }
 
-/// The Settings window's attributes: title, about 780×520, resizable, with a minimum size, at
+/// The Settings window's attributes: title, about 1120×720, resizable, with a minimum size, at
 /// `at` when given (task 043.02).
 #[must_use]
 pub fn settings_window_attributes(
@@ -782,6 +792,7 @@ impl TrayApp {
                 }
                 self.apply_menu_wish(event_loop);
                 self.refresh_popover(event_loop);
+                self.refresh_settings();
             }
         }
     }
@@ -936,7 +947,11 @@ impl TrayApp {
                         ),
                         self.proxy.clone(),
                     ) {
-                        Ok(w) => self.prompt_window = Some((w, t.clone())),
+                        Ok(w) => {
+                            // Task 045: the prompts take the theme too.
+                            theme::install(w.egui_ctx());
+                            self.prompt_window = Some((w, t.clone()));
+                        }
                         Err(e) => {
                             tracing::error!(event = "password_prompt_window_failed", reason = %e);
                             // No window to answer: close the prompt so the menu is usable again.
@@ -991,7 +1006,10 @@ impl TrayApp {
                         ),
                         self.proxy.clone(),
                     ) {
-                        Ok(w) => self.otp_window = Some((w, t.clone())),
+                        Ok(w) => {
+                            theme::install(w.egui_ctx());
+                            self.otp_window = Some((w, t.clone()));
+                        }
                         Err(e) => {
                             tracing::error!(event = "otp_prompt_window_failed", reason = %e);
                             // No window to answer: cancel the code, so nothing waits on it.
@@ -1024,6 +1042,7 @@ impl TrayApp {
             return;
         };
         let mut msgs = Vec::new();
+        let _ = theme::apply(window.egui_ctx(), controller.appearance());
         window.frame(|ui| {
             msgs = otp_view::draw(ui, &view, controller.otp_edit());
         });
@@ -1056,7 +1075,10 @@ impl TrayApp {
                     ),
                     self.proxy.clone(),
                 ) {
-                    Ok(w) => self.trust_window = Some(w),
+                    Ok(w) => {
+                        theme::install(w.egui_ctx());
+                        self.trust_window = Some(w);
+                    }
                     Err(e) => tracing::error!(event = "trust_window_failed", reason = %e),
                 }
             }
@@ -1077,6 +1099,7 @@ impl TrayApp {
             return;
         };
         let mut msgs = Vec::new();
+        let _ = theme::apply(window.egui_ctx(), controller.appearance());
         window.frame(|ui| {
             msgs = prompt_view::draw(ui, &view, controller.prompt_edit());
         });
@@ -1096,6 +1119,7 @@ impl TrayApp {
             return;
         };
         let mut msgs = Vec::new();
+        let _ = theme::apply(window.egui_ctx(), controller.appearance());
         window.frame(|ui| msgs = trust_view::draw(ui, &view));
         for msg in msgs {
             self.dispatch(event_loop, UiMsg::Trust(msg));
@@ -1114,9 +1138,10 @@ impl TrayApp {
         };
         let helper_row = controller.helper_row();
         let uninstall = helper_row.as_ref().map(|r| r.uninstall_enabled);
-        let mut msgs = Vec::new();
+        // Task 045: the live connection data, from the same view the popover draws.
+        let live = LiveCard::of(&controller.view(Instant::now()));
+        let mut frame = settings_view::SettingsFrame::default();
         let mut helper_op = None;
-        let mut uninstall_clicked = false;
         // Task 042: the last appearance received, before the frame starts (egui copies the
         // style into the frame's root `Ui`).
         let _ = theme::apply(window.egui_ctx(), controller.appearance());
@@ -1125,17 +1150,22 @@ impl TrayApp {
                 helper_op = settings_view::helper_row(ui, row);
             }
             if let Some(form) = controller.settings_form() {
-                (msgs, uninstall_clicked) = settings_view::draw_window(ui, &view, form, uninstall);
+                frame = settings_view::draw_window(ui, &view, form, uninstall, &live);
             }
         });
+        self.settings_live = Some(live);
         if let Some(op) = helper_op {
             self.dispatch(event_loop, UiMsg::HelperRequest(op));
         }
-        if uninstall_clicked {
+        if frame.uninstall {
             self.dispatch(event_loop, UiMsg::UninstallOpen);
         }
-        for msg in msgs {
+        for msg in frame.msgs {
             self.dispatch(event_loop, UiMsg::Settings(msg));
+        }
+        // Task 045: the detail pane's Connect/Disconnect, through the menu item's path.
+        if let Some(id) = frame.menu {
+            self.dispatch(event_loop, UiMsg::Menu(id.to_string()));
         }
     }
 
@@ -1211,6 +1241,18 @@ impl TrayApp {
                     }
                 }
             }
+        }
+    }
+
+    /// Redraws the open Settings window when its live card changed (task 045: the uptime step,
+    /// a state change), as the popover does with its model.
+    fn refresh_settings(&mut self) {
+        let (Some(window), Some(controller)) = (&self.settings_window, &self.controller) else {
+            return;
+        };
+        let live = LiveCard::of(&controller.view(Instant::now()));
+        if settings_live_changed(self.settings_live.as_ref(), &live) {
+            window.request_redraw();
         }
     }
 
@@ -1471,7 +1513,14 @@ impl ApplicationHandler<UserEvent> for TrayApp {
                     self.dispatch(event_loop, UiMsg::Otp(OtpMsg::CloseRequested));
                 }
                 WindowEvent::RedrawRequested => self.draw_otp(event_loop),
-                other => window.on_event(&other),
+                other => {
+                    // Task 045: an appearance change here re-themes like the Settings window's.
+                    let msg = settings_event_msg(&other);
+                    window.on_event(&other);
+                    if let Some(msg) = msg {
+                        self.dispatch(event_loop, msg);
+                    }
+                }
             }
             return;
         }
@@ -1481,7 +1530,14 @@ impl ApplicationHandler<UserEvent> for TrayApp {
                     self.dispatch(event_loop, UiMsg::Prompt(PromptMsg::CloseRequested));
                 }
                 WindowEvent::RedrawRequested => self.draw_prompt(event_loop),
-                other => window.on_event(&other),
+                other => {
+                    // Task 045: an appearance change here re-themes like the Settings window's.
+                    let msg = settings_event_msg(&other);
+                    window.on_event(&other);
+                    if let Some(msg) = msg {
+                        self.dispatch(event_loop, msg);
+                    }
+                }
             }
             return;
         }
@@ -1495,7 +1551,14 @@ impl ApplicationHandler<UserEvent> for TrayApp {
                     self.dispatch(event_loop, UiMsg::Trust(TrustMsg::CloseRequested));
                 }
                 WindowEvent::RedrawRequested => self.draw_trust(event_loop),
-                other => window.on_event(&other),
+                other => {
+                    // Task 045: an appearance change here re-themes like the Settings window's.
+                    let msg = settings_event_msg(&other);
+                    window.on_event(&other);
+                    if let Some(msg) = msg {
+                        self.dispatch(event_loop, msg);
+                    }
+                }
             }
             return;
         }
@@ -1755,6 +1818,7 @@ pub fn run(opts: TrayOptions) -> Result<RunEnd> {
         quit_at: opts.quit_after.map(|d| Instant::now() + d),
         exit_code: 0,
         settings_window: None,
+        settings_live: None,
         prompt_window: None,
         trust_window: None,
         otp_window: None,
@@ -1879,13 +1943,13 @@ mod tests {
         assert_eq!(
             a.inner_size,
             Some(winit::dpi::Size::Logical(winit::dpi::LogicalSize::new(
-                780.0, 520.0
+                1120.0, 720.0
             )))
         );
         assert_eq!(
             a.min_inner_size,
             Some(winit::dpi::Size::Logical(winit::dpi::LogicalSize::new(
-                640.0, 420.0
+                940.0, 560.0
             )))
         );
     }
