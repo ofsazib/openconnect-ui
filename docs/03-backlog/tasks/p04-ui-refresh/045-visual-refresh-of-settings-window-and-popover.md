@@ -3,7 +3,7 @@ task: 045
 title: "[Desktop] Visual refresh of the Settings window and menu-bar popover (larger type, modern dark-first theme)"
 type: Story
 priority: P2
-status: Ready
+status: In Progress
 epic: UI refresh
 parent:
 depends_on: [042, 043]
