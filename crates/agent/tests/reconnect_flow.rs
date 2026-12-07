@@ -3134,7 +3134,8 @@ fn history_tab_through_the_controller() {
     h.pump_until(|m| matches!(m, UiMsg::HistoryDone(_)));
     let v = h.ctl.as_ref().unwrap().settings_view().unwrap().history;
     assert_eq!(v.rows, Vec::new());
-    assert_eq!(v.note, Some("No sessions yet"));
+    assert_eq!(v.empty_row, Some("No connections yet."));
+    assert_eq!(v.note, None);
     h.shutdown();
     assert_eq!(
         std::fs::read_to_string(dir.path().join(ocui_core::history::HISTORY_FILE_NAME)).unwrap(),

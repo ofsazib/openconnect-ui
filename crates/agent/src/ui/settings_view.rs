@@ -16,36 +16,42 @@
 //! connection card ([`LiveCard`]: a dot, `<state> · <Profile>`, the uptime). The section beside
 //! it (closed list):
 //!
-//! - `Profiles`: the banner; the Profile list, 340 points (`Profiles` and `<n> profiles`, the
+//! - `Profiles`: the banner; the Profile list, 340 points, narrowing to 247 points before the
+//!   detail pane when the window is narrower than 1050 points ([`list_width`]) (`Profiles` and `<n> profiles`, the
 //!   `Search profiles` field ([`SettingsMsg::Search`]), the rows: each a status dot, the name,
 //!   the server in monospace and, for the connected Profile, the state as a badge, truncated to
 //!   the column with the full name and server on hover; the Default Profile's row has a `★`
 //!   label with the AccessKit label `default`; then, pinned to the column's bottom,
 //!   `Duplicate`, `Delete`, `Import…` and `Add Profile`, which comes first in Tab order) or,
 //!   with no Profile and no selection, the empty state ([`text::EMPTY_STATE`], `Add Profile`
-//!   and `Import…`); then the detail pane: the header (the name at 24 points, the state line
-//!   ([`LiveCard::state_line`]), the protocol and the server; each truncated with the full text
-//!   on hover), `Edit` (moves focus to the `Name` field) and the Connect/Disconnect button
+//!   and `Import…`); then the detail pane: the header (the name at 24 points with `Edit` and
+//!   the Connect/Disconnect button on its right, then, at the pane's full width, the state line
+//!   ([`LiveCard::state_line`]) and the protocol and the server; each truncated with the full
+//!   text on hover); `Edit` (moves focus to the `Name` field) and the Connect/Disconnect button
 //!   ([`LiveCard::connect_button`]: the selected Profile's menu-item click, returned in
-//!   [`SettingsFrame::menu`]); the Uptime and Reconnect policy cards; the editor as grouped
-//!   rows (connection fields, the password rows with `In Keychain`, then Routing, DNS and kill
+//!   [`SettingsFrame::menu`]); the Uptime and Reconnect policy cards (one height); the editor
+//!   as grouped rows on one label/value grid (`form_row`: labels right-aligned in one column)
+//!   (connection fields, the password rows with `In Keychain`, then Routing, DNS and kill
 //!   switch under their capital captions), then `Save`, `Revert`, `Make Default` and the note.
-//! - `Trusted` (task 023): the title `Trusted networks` and one group: the rows (AccessKit
-//!   `Trusted network <n>`), the `Network name` field with `+` (labelled `Add trusted network`;
+//! - `Trusted` (task 023): the title `Trusted networks` and one group: the rows (full-width
+//!   selectable rows, AccessKit `Trusted network <n>`, scrolling past six) or
+//!   [`text::NO_TRUSTED`], the `Network name` field with `Add` (labelled `Add trusted network`;
 //!   its inline error is the field's AccessKit description), `Add current network`, `Remove`
 //!   (labelled `Remove trusted network`) and the `Disconnect when I join a trusted network`
-//!   toggle; under it, while the view has a note, `Needs Location access to see Wi-Fi names`
-//!   with `Open Privacy Settings…`. Greyed rows are drawn disabled.
-//! - `History` (task 027): the title, `Clear History`, the note, and a group with a grid: the
+//!   toggle; then, while the view has a note, `Needs Location access to see Wi-Fi names` with
+//!   `Open Privacy Settings…` on one line. Greyed rows are drawn disabled.
+//! - `History` (task 027): the title, `Clear History`, the note, and a group with the table: the
 //!   header row [`HISTORY_HEADERS`] and one row per session, newest first, in a vertical scroll
-//!   area.
+//!   area, or [`text::NO_CONNECTIONS`]; the columns span the group ([`history_columns`]),
+//!   Duration, Received and Sent right-aligned.
 //! - `General`: the title; the STARTUP group: the `Open at login` toggle, its status note, the
 //!   `Open Login Items…` button (approval pending only) and the inline error (task 021), the
 //!   `Show in Dock while a window is open` toggle and its inline error (task 046), the
 //!   `Connect on launch` toggle, its `Connects <name> when the app starts` note and its inline
 //!   error (task 022), each toggle with its hint ([`text::LOGIN_HINT`], [`text::DOCK_HINT`],
 //!   [`text::LAUNCH_HINT`]); the SHORTCUT AND TOOLS group: the `Toggle VPN shortcut` recorder
-//!   with its hint ([`text::SHORTCUT_HINT`]), its `Clear` and its message (task 024), and the
+//!   with its hint ([`text::SHORTCUT_HINT`]; the field in monospace only for a stored shortcut,
+//!   [`recorder_mono`]), its `Clear` and its message (task 024), and the
 //!   `Command-line tool` row (task 036); then a line with the note `Closing this window keeps
 //!   OpenConnect UI running in the menu bar.` (task 046) and `Uninstall OpenConnect UI…`
 //!   (task 029.01; drawn by [`draw_window`] only when the Helper install is set up, disabled
@@ -115,8 +121,56 @@ pub const APP_NAME: &str = "OpenConnect UI";
 pub const ADD_PROFILE_TEXT: &str = "Add Profile";
 /// The AccessKit label of the add button (task 042).
 pub const ADD_PROFILE_LABEL: &str = "Add Profile";
-/// The width of an editor row's label column (task 045).
-const FIELD_LABEL_W: f32 = 150.0;
+/// The Profile form's labels (task 045.03, closed list), each in the form's label column
+/// (`form_row`); the column is as wide as the widest of them but [`text::RECONNECT_TIMEOUT`],
+/// which wraps to two lines when it is wider, within [`FORM_LABEL_MIN`]..=[`FORM_LABEL_MAX`],
+/// and narrower (down to [`FORM_LABEL_MIN`], the labels wrapping) where the value column would
+/// be under [`FORM_VALUE_MIN`].
+pub const FORM_LABELS: [&str; 11] = [
+    "Name",
+    "Server",
+    "Protocol",
+    "Authentication",
+    "Username",
+    "Auth group",
+    text::RECONNECT_TIMEOUT,
+    "Server fingerprint",
+    "Remember password",
+    "Password",
+    "TOTP secret",
+];
+/// The narrowest label column of the Profile form, in points (task 045.03).
+pub const FORM_LABEL_MIN: f32 = 110.0;
+/// The widest label column of the Profile form, in points (task 045.03).
+pub const FORM_LABEL_MAX: f32 = 152.0;
+/// The gap between the form's label column and its value column, in points.
+const FORM_GAP: f32 = 4.0;
+/// The narrowest value column of the Profile form, in points (task 045.03, AC3).
+pub const FORM_VALUE_MIN: f32 = 220.0;
+/// The least height of a form row, in points.
+const FORM_ROW_H: f32 = 32.0;
+/// The narrowest the Profile list gets, in points (task 045.03): its `Search profiles` field,
+/// the list less its 2 × 12 point margin and its frame (27 points in all), stays 220 points
+/// wide.
+pub const LIST_MIN: f32 = 247.0;
+/// The detail pane's width that [`list_width`] keeps before it narrows the pane, in points
+/// (task 045.03): the pane's 2 × 28 point margin, the group's 2 × 18 point padding and 2 × 1
+/// point stroke, the widest label column, the gap and [`FORM_VALUE_MIN`]. Below
+/// `sidebar + LIST_MIN + DETAIL_MIN` (957 points) the label column narrows instead.
+pub const DETAIL_MIN: f32 = 56.0 + 38.0 + FORM_LABEL_MAX + FORM_GAP + FORM_VALUE_MIN;
+/// A Trusted row's height, in points (task 045.03).
+pub const TRUSTED_ROW_H: f32 = 36.0;
+/// The gap between two Trusted rows, in points.
+const TRUSTED_ROW_GAP: f32 = 4.0;
+/// The height of the Trusted rows' scroll area: six rows, then the rows scroll (task 045.03).
+pub const TRUSTED_LIST_MAX_H: f32 = 6.0 * TRUSTED_ROW_H + 5.0 * TRUSTED_ROW_GAP;
+/// The gap between two History columns, in points (task 045.03).
+pub const HISTORY_GAP: f32 = 8.0;
+/// Each History column's share of the table's width, in [`HISTORY_HEADERS`] order; the
+/// Profile column has the largest (task 045.03). The shares add up to 1.
+const HISTORY_SHARES: [f32; 6] = [0.24, 0.235, 0.115, 0.125, 0.12, 0.165];
+/// A History row's height, in points.
+const HISTORY_ROW_H: f32 = 28.0;
 
 /// The window title.
 pub const TITLE: &str = "OpenConnect UI Settings";
@@ -127,8 +181,32 @@ pub const MIN_SIZE: [f32; 2] = [940.0, 560.0];
 /// The suffix of the active Profile's row's AccessKit label (task 045: the visible mark is the
 /// status dot and the badge). The task writes `● connected`; the row uses U+2022.
 pub const ACTIVE_MARK: &str = "• connected";
-/// The width of the Profile list, in points.
+/// The width of the Profile list, in points, when the window has room for it ([`list_width`]).
 pub const LIST_WIDTH: f32 = METRICS.list_width;
+
+/// The Profile list's width in a window `window_w` points wide (task 045.03): the window less
+/// the sidebar and [`DETAIL_MIN`], clamped to [`LIST_MIN`]..=[`LIST_WIDTH`], so the list
+/// narrows before the detail pane does.
+#[must_use]
+pub fn list_width(window_w: f32) -> f32 {
+    (window_w - METRICS.sidebar_width - DETAIL_MIN).clamp(LIST_MIN, LIST_WIDTH)
+}
+
+/// The History columns' widths in a table `w` points wide (task 045.03): `w` less the five
+/// [`HISTORY_GAP`]s, split by fixed shares, so the columns and gaps span the table and the
+/// Profile column is the widest.
+#[must_use]
+pub fn history_columns(w: f32) -> [f32; 6] {
+    let room = 5.0f32.mul_add(-HISTORY_GAP, w).max(0.0);
+    HISTORY_SHARES.map(|share| room * share)
+}
+
+/// The shortcut recorder's field is drawn in monospace only for a stored shortcut that is not
+/// being re-recorded (task 045.03); `Click to record` and `Type shortcut…` use the body face.
+#[must_use]
+pub const fn recorder_mono(view: &HotkeyView) -> bool {
+    view.accessible_value.is_some() && !view.recording
+}
 
 /// The id of the password field (its undo history is cleared each frame).
 #[must_use]
@@ -190,21 +268,132 @@ fn error_line(ui: &mut Ui, view: &SettingsView, field: FormField) {
 }
 
 /// A single-line text field over `text`: editable for [`Text::Edit`]; for [`Text::Show`] egui
-/// gets a copy of the `&str` (immutable buffer), disabled and not interactive.
-fn text_field(ui: &mut Ui, id: Id, text: Text<'_>) -> Response {
+/// gets a copy of the `&str` (immutable buffer), disabled and not interactive. With `fill` it
+/// takes the width left in its row (the Profile form's value column, task 045.03).
+fn text_field(ui: &mut Ui, id: Id, text: Text<'_>, fill: bool) -> Response {
+    let width = if fill {
+        f32::INFINITY
+    } else {
+        ui.spacing().text_edit_width
+    };
     match text {
-        Text::Edit(buffer) => ui.add(TextEdit::singleline(buffer).id(id)),
+        Text::Edit(buffer) => ui.add(TextEdit::singleline(buffer).id(id).desired_width(width)),
         Text::Show(shown) => {
             let mut shown = shown;
             ui.add_enabled(
                 false,
-                TextEdit::singleline(&mut shown).id(id).interactive(false),
+                TextEdit::singleline(&mut shown)
+                    .id(id)
+                    .desired_width(width)
+                    .interactive(false),
             )
         }
     }
 }
 
-/// A labelled single-line text field; `true` when Return left it (submit).
+/// The width of the widest [`FORM_LABELS`] entry but [`text::RECONNECT_TIMEOUT`], laid out on
+/// one line in the body face of `ui`'s fonts, clamped to
+/// [`FORM_LABEL_MIN`]..=[`FORM_LABEL_MAX`], then narrowed (not below [`FORM_LABEL_MIN`]) so
+/// that the value column of `ui`'s width is at least [`FORM_VALUE_MIN`] (task 045.03).
+fn form_label_width(ui: &Ui) -> f32 {
+    let room = (ui.available_width() - FORM_GAP - FORM_VALUE_MIN).max(FORM_LABEL_MIN);
+    FORM_LABELS
+        .iter()
+        .filter(|l| **l != text::RECONNECT_TIMEOUT)
+        .map(|l| {
+            egui::WidgetText::from(*l)
+                .into_galley(
+                    ui,
+                    Some(egui::TextWrapMode::Extend),
+                    f32::INFINITY,
+                    egui::TextStyle::Body,
+                )
+                .size()
+                .x
+        })
+        .fold(0.0, f32::max)
+        .ceil()
+        .clamp(FORM_LABEL_MIN, FORM_LABEL_MAX)
+        .min(room.floor())
+}
+
+/// One row of the Profile form (task 045.03): a label cell [`form_label_width`] wide with
+/// `label` right-aligned in it (wrapping, never truncated), then the value cell, the rest of
+/// the row, where `add` lays out its controls left to right (wrapping), centred vertically on
+/// the label. `add` gets the label's id (for `labelled_by`); a row without a label (an error
+/// line, a button under a field) has an empty label cell. Every row of the form's two groups
+/// goes through here, so their labels share one right edge and their values one left edge.
+fn form_row<R>(ui: &mut Ui, label: Option<&str>, add: impl FnOnce(&mut Ui, Option<Id>) -> R) -> R {
+    let w = form_label_width(ui);
+    let c = theme::color(theme::current(ui).secondary_text);
+    let top_left = ui.cursor().min;
+    let full_w = ui.available_width();
+    let label_h = label.map_or(0.0, |t| {
+        egui::WidgetText::from(RichText::new(t).color(c))
+            .into_galley(ui, Some(egui::TextWrapMode::Wrap), w, egui::TextStyle::Body)
+            .size()
+            .y
+    });
+    let h = label_h.max(FORM_ROW_H);
+    let label_rect = egui::Rect::from_min_size(top_left, egui::vec2(w, h));
+    let value_rect = egui::Rect::from_min_size(
+        egui::pos2(top_left.x + w + FORM_GAP, top_left.y),
+        egui::vec2((full_w - w - FORM_GAP).max(0.0), h),
+    );
+    let id = label.map(|t| {
+        ui.scope_builder(
+            egui::UiBuilder::new()
+                .max_rect(label_rect)
+                .layout(egui::Layout::right_to_left(egui::Align::Center)),
+            |ui| {
+                ui.add(egui::Label::new(RichText::new(t).color(c)).wrap())
+                    .id
+            },
+        )
+        .inner
+    });
+    let value = ui.scope_builder(
+        egui::UiBuilder::new()
+            .max_rect(value_rect)
+            .layout(egui::Layout::left_to_right(egui::Align::Center).with_main_wrap(true)),
+        |ui| add(ui, id),
+    );
+    ui.advance_cursor_after_rect(label_rect.union(value.response.rect));
+    value.inner
+}
+
+/// The inline error of `field` in the form's value column (task 045.03).
+fn form_error(ui: &mut Ui, view: &SettingsView, field: FormField) {
+    if let Some(text) = view.error(field) {
+        let c = ui.visuals().error_fg_color;
+        form_row(ui, None, |ui, _| ui.label(RichText::new(text).color(c)));
+    }
+}
+
+/// The width of a button showing `text` in the button face with `ui`'s padding.
+fn button_width(ui: &Ui, text: impl Into<egui::WidgetText>) -> f32 {
+    let g = text.into().into_galley(
+        ui,
+        Some(egui::TextWrapMode::Extend),
+        f32::INFINITY,
+        egui::TextStyle::Button,
+    );
+    2.0f32.mul_add(ui.spacing().button_padding.x, g.size().x)
+}
+
+/// A row `h` points high across the width left in `ui`, its items left to right and centred
+/// vertically in it (`ui.horizontal` centres them in its first item's height only).
+fn centred_row<R>(ui: &mut Ui, h: f32, add: impl FnOnce(&mut Ui) -> R) -> R {
+    ui.allocate_ui_with_layout(
+        egui::vec2(ui.available_width(), h),
+        egui::Layout::left_to_right(egui::Align::Center),
+        add,
+    )
+    .inner
+}
+
+/// A labelled single-line text field in the form grid ([`form_row`]); `true` when Return left
+/// it (submit).
 fn text_row(
     ui: &mut Ui,
     view: &SettingsView,
@@ -213,33 +402,32 @@ fn text_row(
     text: Text<'_>,
 ) -> bool {
     let id = Id::unique(("settings_field", label));
-    let r = ui
-        .horizontal(|ui| {
-            let c = theme::color(theme::current(ui).secondary_text);
-            let l = ui.add_sized(
-                egui::vec2(FIELD_LABEL_W, 28.0),
-                egui::Label::new(RichText::new(label).color(c)).truncate(),
-            );
-            text_field(ui, id, text).labelled_by(l.id)
-        })
-        .inner;
+    let r = form_row(ui, Some(label), |ui, l| {
+        let r = text_field(ui, id, text, true);
+        match l {
+            Some(l) => r.labelled_by(l),
+            None => r,
+        }
+    });
     // Task 045: after `Edit`, the `Name` field takes the focus and scrolls into view, once.
     if id == name_id() && ui.data_mut(|d| d.remove_temp::<bool>(edit_key())).is_some() {
         r.request_focus();
         r.scroll_to_me(Some(egui::Align::Center));
     }
-    error_line(ui, view, field);
+    form_error(ui, view, field);
     submitted(ui, &r)
 }
 
-/// A masked field over `secret` with egui id `id`, by the same rule as [`text_field`].
+/// A masked field over `secret` with egui id `id`, by the same rule as [`text_field`]; it takes
+/// the width left in its row (the form's value column, task 045.03).
 fn password_field(ui: &mut Ui, id: Id, hint: &str, secret: Secret<'_>) -> Response {
     match secret {
         Secret::Edit(buffer) => ui.add(
             TextEdit::singleline(&mut SecretText(buffer))
                 .password(true)
                 .id(id)
-                .hint_text(hint),
+                .hint_text(hint)
+                .desired_width(f32::INFINITY),
         ),
         Secret::Show(buffer) => {
             let mut shown = buffer.as_str();
@@ -249,6 +437,7 @@ fn password_field(ui: &mut Ui, id: Id, hint: &str, secret: Secret<'_>) -> Respon
                     .password(true)
                     .id(id)
                     .hint_text(hint)
+                    .desired_width(f32::INFINITY)
                     .interactive(false),
             )
         }
@@ -401,7 +590,10 @@ fn live_card(ui: &mut Ui, live: &LiveCard) {
     });
 }
 
-/// The History tab (task 027): the title, `Clear History`, the note and the table.
+/// The History tab (task 027): the title, `Clear History`, the note and the table (task
+/// 045.03: the columns span the group ([`history_columns`]), Duration, Received and Sent
+/// right-aligned; the rows scroll under the header; a loaded history with no record shows
+/// [`text::NO_CONNECTIONS`] under the header).
 fn history(ui: &mut Ui, h: &HistoryView, out: &mut Vec<SettingsMsg>) {
     section_title(ui, "History");
     if ui
@@ -410,33 +602,69 @@ fn history(ui: &mut Ui, h: &HistoryView, out: &mut Vec<SettingsMsg>) {
     {
         out.push(SettingsMsg::History(HistoryMsg::ClearClicked));
     }
+    let secondary = theme::color(theme::current(ui).secondary_text);
     if let Some(note) = h.note {
-        ui.label(RichText::new(note).color(theme::color(theme::current(ui).secondary_text)));
+        ui.label(RichText::new(note).color(secondary));
     }
     ui.add_space(METRICS.row_spacing);
     theme::group(ui, |ui| {
-        ScrollArea::vertical().show(ui, |ui| {
-            egui::Grid::new("settings_history")
-                .striped(false)
-                .spacing(egui::vec2(16.0, 8.0))
-                .show(ui, |ui| {
-                    headers(ui, &HISTORY_HEADERS);
-                    for row in &h.rows {
-                        for cell in [
+        let cols = history_columns(ui.available_width());
+        history_row(ui, &cols, HISTORY_HEADERS.map(theme::strong));
+        theme::row_separator(ui);
+        if let Some(empty) = h.empty_row {
+            ui.label(RichText::new(empty).color(secondary));
+        }
+        if h.rows.is_empty() {
+            return;
+        }
+        // `show_rows` sizes the rows with this spacing: none, so a row is `HISTORY_ROW_H`.
+        ui.spacing_mut().item_spacing.y = 0.0;
+        ScrollArea::vertical()
+            .id_salt("settings_history_rows")
+            .auto_shrink([false, true])
+            .show_rows(ui, HISTORY_ROW_H, h.rows.len(), |ui, range| {
+                for row in &h.rows[range] {
+                    history_row(
+                        ui,
+                        &cols,
+                        [
                             &row.profile,
                             &row.start,
                             &row.duration,
                             &row.bytes_in,
                             &row.bytes_out,
                             &row.end,
-                        ] {
-                            ui.label(cell);
-                        }
-                        ui.end_row();
-                    }
-                });
-        });
+                        ]
+                        .map(RichText::new),
+                    );
+                }
+            });
     });
+}
+
+/// One History row ([`HISTORY_ROW_H`] high) of six cells `cols` wide with [`HISTORY_GAP`]
+/// between them; Duration, Received and Sent right-aligned, every cell truncated to its
+/// column.
+fn history_row(ui: &mut Ui, cols: &[f32; 6], cells: [RichText; 6]) {
+    let (row, _) = ui.allocate_exact_size(
+        egui::vec2(ui.available_width(), HISTORY_ROW_H),
+        egui::Sense::hover(),
+    );
+    let mut x = row.left();
+    for (i, (cell, w)) in cells.into_iter().zip(cols).enumerate() {
+        let rect =
+            egui::Rect::from_min_size(egui::pos2(x, row.top()), egui::vec2(*w, row.height()));
+        let layout = if (2..=4).contains(&i) {
+            egui::Layout::right_to_left(egui::Align::Center)
+        } else {
+            egui::Layout::left_to_right(egui::Align::Center)
+        };
+        ui.scope_builder(egui::UiBuilder::new().max_rect(rect).layout(layout), |ui| {
+            ui.add(egui::Label::new(cell).truncate());
+        });
+        x += w + HISTORY_GAP;
+    }
+    ui.advance_cursor_after_rect(row);
 }
 
 /// A section's title (task 045): 24 points, semibold.
@@ -557,29 +785,34 @@ fn reveal_key() -> Id {
 }
 
 /// The `Command-line tool` row (task 036): the label, the `ln -s` command (selectable text,
-/// monospace) and `Copy`, which puts the command on the clipboard; without a command, the note
-/// and no button.
+/// monospace, truncated to the row less `Copy`, task 045.03) and `Copy`, which puts the
+/// command on the clipboard; without a command, the note and no button.
 fn cli_tool(ui: &mut Ui, command: Option<&str>) {
     use ocui_core::settings_model::text::{CLI_COPY, CLI_TOOL, CLI_TOOL_NOTE};
     let p = theme::current(ui);
     ui.label(CLI_TOOL);
     match command {
         Some(cmd) => {
-            ui.horizontal(|ui| {
-                ui.add(
-                    egui::Label::new(theme::mono(cmd).color(theme::color(p.secondary_text)))
-                        .selectable(true)
-                        .truncate(),
-                );
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let copy_w = button_width(ui, CLI_COPY);
+            split_row(
+                ui,
+                copy_w,
+                |ui| {
+                    ui.add(
+                        egui::Label::new(theme::mono(cmd).color(theme::color(p.secondary_text)))
+                            .selectable(true)
+                            .truncate(),
+                    );
+                },
+                |ui, ()| {
                     if ui
                         .add(theme::secondary_button(ui, CLI_COPY).min_size(egui::vec2(0.0, 36.0)))
                         .clicked()
                     {
                         ui.ctx().copy_text(cmd.to_owned());
                     }
-                });
-            });
+                },
+            );
         }
         None => {
             ui.label(
@@ -593,93 +826,150 @@ fn cli_tool(ui: &mut Ui, command: Option<&str>) {
 
 /// The `Toggle VPN shortcut` recorder (task 024): the label and its hint
 /// ([`text::SHORTCUT_HINT`], task 045), the field (a button: click to record; AccessKit label
-/// `Toggle VPN shortcut`, value the stored shortcut in words), `Clear` (AccessKit label `Clear
-/// shortcut`) and the message.
+/// `Toggle VPN shortcut`, value the stored shortcut in words; at least 120 points wide, in
+/// monospace only per [`recorder_mono`]), `Clear` (AccessKit label `Clear shortcut`) and the
+/// message; the field and `Clear` sit on the right of a [`split_row`].
 fn recorder(ui: &mut Ui, view: &HotkeyView, out: &mut Vec<SettingsMsg>) {
-    use ocui_core::settings_model::hotkey::{CLEAR, CLEAR_LABEL, LABEL};
+    use ocui_core::settings_model::hotkey::{CLEAR, LABEL};
     let p = theme::current(ui);
-    ui.horizontal(|ui| {
-        let l = ui
-            .vertical(|ui| {
-                ui.spacing_mut().item_spacing.y = 3.0;
-                let l = ui.label(LABEL);
-                ui.label(
-                    RichText::new(text::SHORTCUT_HINT)
-                        .small()
-                        .color(theme::color(p.secondary_text)),
-                );
-                l
-            })
-            .inner;
-        ui.add_space((ui.available_width() - 200.0).max(0.0));
-        let field = ui
-            .add_enabled(
-                view.record_enabled,
-                Button::selectable(view.recording, theme::mono(view.field.as_str()))
-                    .min_size(egui::vec2(0.0, 36.0)),
-            )
-            .labelled_by(l.id);
-        let value = view.accessible_value.clone();
-        ui.ctx().accesskit_node_builder(field.id, |b| {
-            b.set_label(LABEL);
-            if let Some(v) = value {
-                b.set_value(v);
-            }
-        });
-        if field.clicked() {
-            out.push(SettingsMsg::Hotkey(HotkeyMsg::Record));
-        }
-        let clear = ui.add_enabled(view.clear_enabled, theme::secondary_button(ui, CLEAR));
-        ui.ctx()
-            .accesskit_node_builder(clear.id, |b| b.set_label(CLEAR_LABEL));
-        if clear.clicked() {
-            out.push(SettingsMsg::Hotkey(HotkeyMsg::Clear));
-        }
-    });
+    // Task 045.03: monospace only for a stored shortcut (`recorder_mono`).
+    let face = if recorder_mono(view) {
+        theme::mono(view.field.as_str())
+    } else {
+        RichText::new(view.field.as_str())
+    };
+    let field_w = button_width(ui, face.clone()).max(RECORDER_MIN_W);
+    let right_w = field_w + ui.spacing().item_spacing.x + button_width(ui, CLEAR);
+    split_row(
+        ui,
+        right_w,
+        |ui| {
+            ui.spacing_mut().item_spacing.y = 3.0;
+            let l = ui.label(LABEL);
+            ui.label(
+                RichText::new(text::SHORTCUT_HINT)
+                    .small()
+                    .color(theme::color(p.secondary_text)),
+            );
+            l
+        },
+        |ui, l| recorder_buttons(ui, view, face, field_w, &l, out),
+    );
     if let Some(m) = &view.message {
         ui.label(RichText::new(m).color(ui.visuals().error_fg_color));
     }
 }
 
-/// The Trusted section (tasks 023, 042; module docs).
-fn trusted(ui: &mut Ui, view: &TrustedView, out: &mut Vec<SettingsMsg>) {
-    section_title(ui, text::TRUSTED_NETWORKS);
-    theme::group(ui, |ui| trusted_body(ui, view, out));
-    if let Some(note) = view.note {
-        ui.add_space(METRICS.row_spacing);
-        ui.horizontal(|ui| {
-            ui.label(RichText::new(note).color(theme::color(theme::current(ui).secondary_text)));
-            if ui
-                .add(theme::secondary_button(ui, text::OPEN_PRIVACY))
-                .clicked()
-            {
-                out.push(SettingsMsg::Trusted(TrustedMsg::OpenPrivacy));
-            }
-        });
+/// The recorder's least field width, in points (task 045.03).
+const RECORDER_MIN_W: f32 = 120.0;
+
+/// The recorder's field (`field_w` wide, labelled by `l`) and its `Clear`.
+fn recorder_buttons(
+    ui: &mut Ui,
+    view: &HotkeyView,
+    face: RichText,
+    field_w: f32,
+    l: &Response,
+    out: &mut Vec<SettingsMsg>,
+) {
+    use ocui_core::settings_model::hotkey::{CLEAR, CLEAR_LABEL, LABEL};
+    let field = ui
+        .add_enabled(
+            view.record_enabled,
+            Button::selectable(view.recording, face).min_size(egui::vec2(field_w, 36.0)),
+        )
+        .labelled_by(l.id);
+    let value = view.accessible_value.clone();
+    ui.ctx().accesskit_node_builder(field.id, |b| {
+        b.set_label(LABEL);
+        if let Some(v) = value {
+            b.set_value(v);
+        }
+    });
+    if field.clicked() {
+        out.push(SettingsMsg::Hotkey(HotkeyMsg::Record));
+    }
+    let clear = ui.add_enabled(view.clear_enabled, theme::secondary_button(ui, CLEAR));
+    ui.ctx()
+        .accesskit_node_builder(clear.id, |b| b.set_label(CLEAR_LABEL));
+    if clear.clicked() {
+        out.push(SettingsMsg::Hotkey(HotkeyMsg::Clear));
     }
 }
 
-/// The section's controls (rows, name field, buttons, toggle).
+/// A General row (task 045.03): `right` gets `right_w` points on the right and lays out its
+/// controls left to right, centred on the row; `left` gets the rest (less a gap) and wraps
+/// its text, so the controls stay inside the group. `right` gets what `left` returned.
+fn split_row<L>(
+    ui: &mut Ui,
+    right_w: f32,
+    left: impl FnOnce(&mut Ui) -> L,
+    right: impl FnOnce(&mut Ui, L),
+) {
+    let gap = 12.0;
+    let full_w = ui.available_width();
+    let top_left = ui.cursor().min;
+    let left_w = (full_w - right_w - gap).max(0.0);
+    let left_rect = egui::Rect::from_min_size(top_left, egui::vec2(left_w, 0.0));
+    let l = ui.scope_builder(
+        egui::UiBuilder::new()
+            .max_rect(left_rect)
+            .layout(egui::Layout::top_down(egui::Align::Min)),
+        left,
+    );
+    let h = l.response.rect.height().max(36.0);
+    let right_rect = egui::Rect::from_min_size(
+        egui::pos2(top_left.x + full_w - right_w, top_left.y),
+        egui::vec2(right_w, h),
+    );
+    let r = ui.scope_builder(
+        egui::UiBuilder::new()
+            .max_rect(right_rect)
+            .layout(egui::Layout::left_to_right(egui::Align::Center)),
+        |ui| right(ui, l.inner),
+    );
+    ui.advance_cursor_after_rect(l.response.rect.union(r.response.rect));
+}
+
+/// The Trusted section (tasks 023, 042, 045.03; module docs).
+fn trusted(ui: &mut Ui, view: &TrustedView, out: &mut Vec<SettingsMsg>) {
+    section_title(ui, text::TRUSTED_NETWORKS);
+    theme::group(ui, |ui| trusted_body(ui, view, out));
+}
+
+/// The group's controls: the rows (or [`text::NO_TRUSTED`]), the name field with `Add`,
+/// `Add current network` and `Remove`, the error, the toggle and, while the view has a note,
+/// the note with `Open Privacy Settings…` on one line.
 fn trusted_body(ui: &mut Ui, view: &TrustedView, out: &mut Vec<SettingsMsg>) {
-    for (i, row) in view.rows.iter().enumerate() {
-        let r = ui.add_enabled(
-            view.rows_enabled,
-            egui::Button::selectable(view.selected == Some(i), row.as_str()),
-        );
-        let label = text::trusted_row_label(i + 1);
-        ui.ctx()
-            .accesskit_node_builder(r.id, |b| b.set_label(label));
-        if r.clicked() {
-            out.push(SettingsMsg::Trusted(TrustedMsg::Select(i)));
-        }
+    let secondary = theme::color(theme::current(ui).secondary_text);
+    if view.rows.is_empty() {
+        ui.add(egui::Label::new(RichText::new(text::NO_TRUSTED).color(secondary)).wrap());
+    } else {
+        ScrollArea::vertical()
+            .id_salt("settings_trusted_rows")
+            .max_height(TRUSTED_LIST_MAX_H)
+            .auto_shrink([false, true])
+            .show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = TRUSTED_ROW_GAP;
+                for (i, row) in view.rows.iter().enumerate() {
+                    let r = trusted_row(ui, i, row, view.rows_enabled, view.selected == Some(i));
+                    if r.clicked() {
+                        out.push(SettingsMsg::Trusted(TrustedMsg::Select(i)));
+                    }
+                }
+            });
     }
-    ui.horizontal(|ui| {
+    centred_row(ui, METRICS.control_h, |ui| {
         let l = ui.label(text::NETWORK_NAME);
+        let add_w = button_width(ui, text::ADD);
+        let field_w = (ui.available_width() - add_w - ui.spacing().item_spacing.x).max(0.0);
         let mut input = view.input.clone();
         let field = ui
             .add_enabled(
                 view.add,
-                TextEdit::singleline(&mut input).id(Id::unique("settings_trusted_name")),
+                TextEdit::singleline(&mut input)
+                    .id(Id::unique("settings_trusted_name"))
+                    .desired_width(field_w),
             )
             .labelled_by(l.id);
         if let Some(e) = &view.error {
@@ -690,7 +980,7 @@ fn trusted_body(ui: &mut Ui, view: &TrustedView, out: &mut Vec<SettingsMsg>) {
         if field.changed() {
             out.push(SettingsMsg::Trusted(TrustedMsg::Edit(input)));
         }
-        let add = ui.add_enabled(view.add, Button::new("+"));
+        let add = ui.add_enabled(view.add, theme::secondary_button(ui, text::ADD));
         ui.ctx()
             .accesskit_node_builder(add.id, |b| b.set_label(text::ADD_TRUSTED));
         let add = tooltip(add, view.add_tooltip);
@@ -698,14 +988,17 @@ fn trusted_body(ui: &mut Ui, view: &TrustedView, out: &mut Vec<SettingsMsg>) {
             out.push(SettingsMsg::Trusted(TrustedMsg::Add));
         }
     });
-    ui.horizontal(|ui| {
+    centred_row(ui, METRICS.control_h, |ui| {
         if ui
-            .add_enabled(view.add_current, Button::new(text::ADD_CURRENT))
+            .add_enabled(
+                view.add_current,
+                theme::secondary_button(ui, text::ADD_CURRENT),
+            )
             .clicked()
         {
             out.push(SettingsMsg::Trusted(TrustedMsg::AddCurrent));
         }
-        let remove = ui.add_enabled(view.remove, Button::new(text::REMOVE));
+        let remove = ui.add_enabled(view.remove, theme::secondary_button(ui, text::REMOVE));
         ui.ctx()
             .accesskit_node_builder(remove.id, |b| b.set_label(text::REMOVE_TRUSTED));
         if remove.clicked() {
@@ -725,6 +1018,71 @@ fn trusted_body(ui: &mut Ui, view: &TrustedView, out: &mut Vec<SettingsMsg>) {
     {
         out.push(SettingsMsg::Trusted(TrustedMsg::SetDisconnect(on)));
     }
+    if let Some(note) = view.note {
+        theme::row_separator(ui);
+        centred_row(ui, METRICS.control_h, |ui| {
+            ui.label(RichText::new(note).color(secondary));
+            if ui
+                .add(theme::secondary_button(ui, text::OPEN_PRIVACY))
+                .clicked()
+            {
+                out.push(SettingsMsg::Trusted(TrustedMsg::OpenPrivacy));
+            }
+        });
+    }
+}
+
+/// One Trusted row (task 045.03): the group's width, [`TRUSTED_ROW_H`] high, the name
+/// truncated; the selected row painted like a selected Profile row, a hovered or focused one
+/// filled. Its AccessKit node is a `Button` labelled `Trusted network <n>`, `toggled` when
+/// selected; drawn disabled unless `enabled`.
+fn trusted_row(ui: &mut Ui, i: usize, name: &str, enabled: bool, selected: bool) -> Response {
+    ui.add_enabled_ui(enabled, |ui| {
+        let (rect, response) = ui.allocate_exact_size(
+            egui::vec2(ui.available_width(), TRUSTED_ROW_H),
+            egui::Sense::click(),
+        );
+        let on = ui.is_enabled();
+        let label = text::trusted_row_label(i + 1);
+        response.widget_info(|| {
+            egui::WidgetInfo::selected(egui::Role::Button, on, selected, label.clone())
+        });
+        if ui.is_rect_visible(rect) {
+            let p = theme::current(ui);
+            let radius = f32::from(METRICS.row_radius);
+            let painter = ui.painter();
+            if selected {
+                painter.rect(
+                    rect,
+                    radius,
+                    theme::color(p.row_selected_bg),
+                    egui::Stroke::new(1.0, theme::color(p.row_selected_border)),
+                    egui::StrokeKind::Inside,
+                );
+            } else if response.hovered() || response.has_focus() {
+                painter.rect_filled(rect, radius, theme::color(p.nav_selected_bg));
+            }
+            if response.has_focus() {
+                painter.rect_stroke(
+                    rect.shrink(1.0),
+                    radius,
+                    egui::Stroke::new(2.0, theme::color(p.accent)),
+                    egui::StrokeKind::Inside,
+                );
+            }
+            let ink = theme::color(p.text);
+            let g = egui::WidgetText::from(RichText::new(name).color(ink)).into_galley(
+                ui,
+                Some(egui::TextWrapMode::Truncate),
+                rect.width() - 24.0,
+                egui::TextStyle::Body,
+            );
+            let at = egui::pos2(rect.left() + 12.0, rect.center().y - g.size().y / 2.0);
+            painter.galley(at, g, ink);
+        }
+        response
+    })
+    .inner
 }
 
 /// The Default Profile's `★`, painted (egui's bundled font has no U+2605), one text line high,
@@ -827,25 +1185,49 @@ fn list_footer(ui: &mut Ui, view: &SettingsView, out: &mut Vec<SettingsMsg>) {
             out.push(SettingsMsg::Add);
         }
     });
+    // Task 045.03: the line and the three buttons in the footer's top part, above `Add
+    // Profile` (the scope above moved the cursor below it).
+    let top = egui::Rect::from_min_max(full.min, egui::pos2(full.right(), add_rect.top()));
+    ui.scope_builder(egui::UiBuilder::new().max_rect(top), |ui| {
+        footer_buttons(ui, view, out);
+    });
+    ui.allocate_rect(full, egui::Sense::hover());
+}
+
+/// The footer's line, then `Duplicate`, `Delete` and `Import…` on one row.
+fn footer_buttons(ui: &mut Ui, view: &SettingsView, out: &mut Vec<SettingsMsg>) {
     theme::row_separator(ui);
     ui.add_space(11.0);
     ui.horizontal(|ui| {
-        let small =
-            |ui: &Ui, t: &str| theme::secondary_button(ui, t).min_size(egui::vec2(0.0, 36.0));
-        let dup = ui.add_enabled(view.duplicate, small(ui, "Duplicate"));
+        // Task 045.03: the small face and padding, so the three fit a 247 point list; each
+        // gets its text's width plus an equal share of the room left.
+        let gap = 6.0;
+        ui.spacing_mut().item_spacing.x = gap;
+        ui.spacing_mut().button_padding.x = 8.0;
+        let texts = ["Duplicate", "Delete", "Import…"];
+        let natural = texts.map(|t| button_width(ui, RichText::new(t).small()));
+        let room = 2.0f32.mul_add(-gap, ui.available_width());
+        let share = ((room - natural.iter().sum::<f32>()) / 3.0).max(0.0);
+        let p = theme::current(ui);
+        let small = |i: usize| {
+            Button::new(RichText::new(texts[i]).small().color(theme::color(p.text)))
+                .fill(theme::color(p.button_bg))
+                .stroke(egui::Stroke::new(1.0, theme::color(p.field_border)))
+                .min_size(egui::vec2(natural[i] + share, 36.0))
+        };
+        let dup = ui.add_enabled(view.duplicate, small(0));
         if tooltip(dup, view.duplicate_tooltip).clicked() {
             out.push(SettingsMsg::Duplicate);
         }
-        let del = ui.add_enabled(view.delete, small(ui, "Delete"));
+        let del = ui.add_enabled(view.delete, small(1));
         if tooltip(del, view.delete_tooltip).clicked() {
             out.push(SettingsMsg::DeleteClicked);
         }
-        let import = ui.add_enabled(view.import, small(ui, "Import…"));
+        let import = ui.add_enabled(view.import, small(2));
         if tooltip(import, view.import_tooltip).clicked() {
             out.push(SettingsMsg::OpenImport);
         }
     });
-    ui.allocate_rect(full, egui::Sense::hover());
 }
 
 /// The search field (task 045): placeholder and AccessKit label `Search profiles`, at most
@@ -1022,10 +1404,11 @@ fn empty_state(ui: &mut Ui, view: &SettingsView, out: &mut Vec<SettingsMsg>) {
     });
 }
 
-/// The detail pane's header (tasks 042, 045): the name (24 points), then the state line
-/// ([`LiveCard::state_line`]), the protocol and the server, each truncated to the pane with
-/// the full text on hover; on the right `Edit` (moves focus to the `Name` field) and the
-/// Connect/Disconnect button ([`LiveCard::connect_button`]), whose click is returned.
+/// The detail pane's header (tasks 042, 045, 045.03): on one row the name (24 points,
+/// truncated) and, on the right, `Edit` (moves focus to the `Name` field) and the
+/// Connect/Disconnect button ([`LiveCard::connect_button`]), whose click is returned; under it,
+/// at the pane's full width, the state line ([`LiveCard::state_line`]) and the protocol and
+/// the server, each truncated with the full text on hover.
 fn header(
     ui: &mut Ui,
     h: &HeaderView,
@@ -1035,15 +1418,14 @@ fn header(
     let p = theme::current(ui);
     let button = live.connect_button(selected);
     let mut clicked = None;
-    ui.horizontal(|ui| {
+    centred_row(ui, METRICS.control_h, |ui| {
         let buttons_w = if button.is_some() { 230.0 } else { 90.0 };
         let text_w = (ui.available_width() - buttons_w).max(80.0);
         ui.allocate_ui_with_layout(
-            egui::vec2(text_w, 0.0),
-            egui::Layout::top_down(egui::Align::Min),
+            egui::vec2(text_w, METRICS.control_h),
+            egui::Layout::left_to_right(egui::Align::Center),
             |ui| {
                 ui.set_max_width(text_w);
-                ui.spacing_mut().item_spacing.y = 4.0;
                 ui.add(
                     egui::Label::new(
                         theme::sized(&h.name, TextSize::Display).color(theme::color(p.text)),
@@ -1051,30 +1433,10 @@ fn header(
                     .truncate(),
                 )
                 .on_hover_text(&h.name);
-                ui.add(
-                    egui::Label::new(
-                        theme::sized(live.state_line(selected), TextSize::Small)
-                            .color(theme::color(p.secondary_text)),
-                    )
-                    .truncate(),
-                );
-                ui.horizontal(|ui| {
-                    ui.label(
-                        RichText::new(protocol_label(h.protocol))
-                            .small()
-                            .color(theme::color(p.secondary_text)),
-                    );
-                    ui.add(
-                        egui::Label::new(
-                            theme::mono(&h.server).color(theme::color(p.secondary_text)),
-                        )
-                        .truncate(),
-                    )
-                    .on_hover_text(&h.server);
-                });
             },
         );
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
+        // `Align::Center`: each button's text is centred in its 40 point height.
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if let Some(b) = button {
                 let look = if b.label == text::DISCONNECT {
                     theme::danger_button(ui, b.label)
@@ -1088,6 +1450,28 @@ fn header(
             if ui.add(theme::secondary_button(ui, text::EDIT)).clicked() {
                 ui.data_mut(|d| d.insert_temp(edit_key(), true));
             }
+        });
+    });
+    ui.scope(|ui| {
+        ui.spacing_mut().item_spacing.y = 4.0;
+        ui.add(
+            egui::Label::new(
+                theme::sized(live.state_line(selected), TextSize::Small)
+                    .color(theme::color(p.secondary_text)),
+            )
+            .truncate(),
+        );
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new(protocol_label(h.protocol))
+                    .small()
+                    .color(theme::color(p.secondary_text)),
+            );
+            ui.add(
+                egui::Label::new(theme::mono(&h.server).color(theme::color(p.secondary_text)))
+                    .truncate(),
+            )
+            .on_hover_text(&h.server);
         });
     });
     ui.add_space(16.0);
@@ -1107,47 +1491,70 @@ fn edit_key() -> Id {
 
 /// The two summary cards (task 045): Uptime (the selected Profile's while connected, else
 /// [`text::NO_UPTIME`]) and Reconnect policy ([`text::AUTOMATIC`] and the Profile's
-/// openconnect timeout).
+/// openconnect timeout). Task 045.03: side by side, each half the width less a gap, laid out
+/// top-down and left-aligned (no justified caption), both as high: the Uptime card, which has
+/// no caption line, reserves the room the Reconnect policy caption takes at the same width.
 fn summary_cards(ui: &mut Ui, view: &SettingsView, selected: Option<ProfileId>, live: &LiveCard) {
     let p = theme::current(ui);
     let uptime = live.uptime(selected).unwrap_or(text::NO_UPTIME).to_owned();
-    ui.columns(2, |cols| {
-        let card = |ui: &mut Ui, label: &str, value: RichText, extra: Option<String>| {
-            theme::card(
-                ui,
-                p.group_bg,
-                p.separator,
-                egui::Margin::symmetric(16, 14),
-                |ui| {
-                    ui.spacing_mut().item_spacing.y = 6.0;
-                    ui.label(
-                        RichText::new(label)
-                            .small()
-                            .color(theme::color(p.secondary_text)),
-                    );
-                    ui.add(egui::Label::new(value).truncate());
-                    if let Some(e) = extra {
-                        ui.label(
-                            RichText::new(e)
-                                .small()
-                                .color(theme::color(p.secondary_text)),
-                        );
-                    }
-                },
-            );
-        };
-        card(
-            &mut cols[0],
+    let gap = 12.0;
+    let w = ((ui.available_width() - gap) / 2.0).max(0.0);
+    let caption = RichText::new(text::timeout_line(view.reconnect_timeout))
+        .small()
+        .color(theme::color(p.secondary_text));
+    let cards = [
+        (
             text::UPTIME,
             theme::sized(uptime, TextSize::MonoValue).color(theme::color(p.text)),
-            None,
-        );
-        card(
-            &mut cols[1],
+            false,
+        ),
+        (
             text::RECONNECT_POLICY,
             theme::sized(text::AUTOMATIC, TextSize::Value).color(theme::color(p.text)),
-            Some(text::timeout_line(view.reconnect_timeout)),
-        );
+            true,
+        ),
+    ];
+    ui.horizontal_top(|ui| {
+        ui.spacing_mut().item_spacing.x = gap;
+        for (label, value, has_caption) in cards {
+            ui.allocate_ui_with_layout(
+                egui::vec2(w, 0.0),
+                egui::Layout::top_down(egui::Align::Min),
+                |ui| {
+                    ui.set_width(w);
+                    theme::card(
+                        ui,
+                        p.group_bg,
+                        p.separator,
+                        egui::Margin::symmetric(16, 14),
+                        |ui| {
+                            ui.spacing_mut().item_spacing.y = 6.0;
+                            ui.label(
+                                RichText::new(label)
+                                    .small()
+                                    .color(theme::color(p.secondary_text)),
+                            );
+                            ui.add(egui::Label::new(value).truncate());
+                            if has_caption {
+                                ui.add(egui::Label::new(caption.clone()).wrap());
+                            } else {
+                                // Both cards are `w` wide, so the caption wraps the same here.
+                                let h = egui::WidgetText::from(caption.clone())
+                                    .into_galley(
+                                        ui,
+                                        Some(egui::TextWrapMode::Wrap),
+                                        ui.available_width(),
+                                        egui::TextStyle::Small,
+                                    )
+                                    .size()
+                                    .y;
+                                ui.add_space(h);
+                            }
+                        },
+                    );
+                },
+            );
+        }
     });
     ui.add_space(16.0);
 }
@@ -1200,12 +1607,13 @@ fn editor(
     theme::group(ui, |ui| {
         submit |= text_row(ui, view, "Name", FormField::Name, name);
         submit |= text_row(ui, view, "Server", FormField::Server, server);
-        ui.horizontal(|ui| {
-            let l = ui.label("Protocol");
+        form_row(ui, Some("Protocol"), |ui, l| {
             let mut chosen = protocol;
+            let w = ui.available_width();
             let r = ui
                 .add_enabled_ui(view.fields, |ui| {
                     egui::ComboBox::from_id_salt("settings_protocol")
+                        .width(w)
                         .selected_text(protocol_label(chosen))
                         .show_ui(ui, |ui| {
                             for p in Protocol::ALL {
@@ -1214,9 +1622,10 @@ fn editor(
                         })
                         .response
                 })
-                .inner
-                .labelled_by(l.id);
-            let _ = r;
+                .inner;
+            if let Some(l) = l {
+                let _ = r.labelled_by(l);
+            }
             if chosen != protocol {
                 out.push(SettingsMsg::SetProtocol(chosen));
             }
@@ -1227,14 +1636,27 @@ fn editor(
         submit |= text_row(
             ui,
             view,
-            "Reconnect timeout (seconds)",
+            text::RECONNECT_TIMEOUT,
             FormField::ReconnectTimeout,
             reconnect_timeout,
         );
-        ui.horizontal(|ui| {
-            let l = ui.label("Server fingerprint");
+        form_row(ui, Some("Server fingerprint"), |ui, l| {
             let shown = fingerprint.unwrap_or("None");
-            ui.label(shown).labelled_by(l.id);
+            // The value truncates so `Clear` stays in the value column, after it.
+            let room =
+                (ui.available_width() - button_width(ui, "Clear") - ui.spacing().item_spacing.x)
+                    .max(0.0);
+            ui.allocate_ui_with_layout(
+                egui::vec2(room, FORM_ROW_H),
+                egui::Layout::left_to_right(egui::Align::Center),
+                |ui| {
+                    ui.set_max_width(room);
+                    let r = ui.add(egui::Label::new(shown).truncate());
+                    if let Some(l) = l {
+                        let _ = r.labelled_by(l);
+                    }
+                },
+            );
             if ui
                 .add_enabled(view.clear_fingerprint, Button::new("Clear"))
                 .clicked()
@@ -1364,7 +1786,7 @@ fn route_list(
         let error = view.error(row_field(i));
         let r = ui
             .horizontal(|ui| {
-                let field = text_field(ui, Id::unique(("settings_route", title, i)), row);
+                let field = text_field(ui, Id::unique(("settings_route", title, i)), row, false);
                 let label = format!("{title}, network {n}");
                 ui.ctx().accesskit_node_builder(field.id, |b| {
                     b.set_label(label);
@@ -1507,7 +1929,7 @@ fn dns_list(
         let error = view.error(row_field(i));
         let r = ui
             .horizontal(|ui| {
-                let field = text_field(ui, Id::unique(("settings_dns", title, i)), row);
+                let field = text_field(ui, Id::unique(("settings_dns", title, i)), row, false);
                 let label = format!("{title}, {noun} {n}");
                 ui.ctx().accesskit_node_builder(field.id, |b| {
                     b.set_label(label);
@@ -1542,8 +1964,8 @@ fn dns_list(
 /// The Authentication choice (task 020): a labelled group of two radio buttons; `Single sign-on
 /// (browser)` is enabled only while the view says so, with the AnyConnect-only note otherwise.
 fn auth_row(ui: &mut Ui, view: &SettingsView, auth: Auth, out: &mut Vec<SettingsMsg>) {
-    ui.horizontal_wrapped(|ui| {
-        ui.label("Authentication");
+    // Task 045.03: the radios wrap as a group in the value column.
+    form_row(ui, Some("Authentication"), |ui, _| {
         for (choice, text, enabled) in [
             (Auth::Password, "Password", view.fields),
             (Auth::Sso, "Single sign-on (browser)", view.auth.sso_enabled),
@@ -1564,7 +1986,7 @@ fn auth_row(ui: &mut Ui, view: &SettingsView, auth: Auth, out: &mut Vec<Settings
         }
     });
     if let Some(note) = view.auth.note {
-        ui.label(note);
+        form_row(ui, None, |ui, _| ui.label(note));
     }
 }
 
@@ -1584,13 +2006,19 @@ fn password_rows(
     out: &mut Vec<SettingsMsg>,
 ) {
     let mut remember = remember;
-    if ui
-        .add_enabled(
+    // Task 045.03: the switch alone in the value column; the label is the grid's.
+    let changed = form_row(ui, Some("Remember password"), |ui, l| {
+        let r = ui.add_enabled(
             view.remember,
-            Toggle::new(&mut remember, "Remember password"),
-        )
-        .changed()
-    {
+            Toggle::bare(&mut remember, "Remember password"),
+        );
+        let r = match l {
+            Some(l) => r.labelled_by(l),
+            None => r,
+        };
+        r.changed()
+    });
+    if changed {
         out.push(SettingsMsg::SetRemember(remember));
     }
     secret_row(
@@ -1606,11 +2034,11 @@ fn password_rows(
         submit,
         out,
     );
-    error_line(ui, view, FormField::Password);
-    if ui
-        .add_enabled(view.forget, Button::new("Forget password"))
-        .clicked()
-    {
+    form_error(ui, view, FormField::Password);
+    if form_row(ui, None, |ui, _| {
+        ui.add_enabled(view.forget, Button::new("Forget password"))
+            .clicked()
+    }) {
         out.push(SettingsMsg::ForgetClicked);
     }
     secret_row(
@@ -1626,11 +2054,11 @@ fn password_rows(
         submit,
         out,
     );
-    error_line(ui, view, FormField::Totp);
-    if ui
-        .add_enabled(view.remove_totp, Button::new("Remove TOTP"))
-        .clicked()
-    {
+    form_error(ui, view, FormField::Totp);
+    if form_row(ui, None, |ui, _| {
+        ui.add_enabled(view.remove_totp, Button::new("Remove TOTP"))
+            .clicked()
+    }) {
         out.push(SettingsMsg::RemoveTotpClicked);
     }
 }
@@ -1660,12 +2088,8 @@ fn secret_row(
     };
     match s.row {
         SecretRow::InKeychain => {
-            ui.horizontal(|ui| {
+            form_row(ui, Some(s.label), |ui, _| {
                 let p = theme::current(ui);
-                ui.add_sized(
-                    egui::vec2(FIELD_LABEL_W, 28.0),
-                    egui::Label::new(RichText::new(s.label).color(theme::color(p.secondary_text))),
-                );
                 ui.label(theme::icon(Icon::Keychain).color(theme::color(p.ok_text)));
                 ui.label(RichText::new(text::IN_KEYCHAIN).color(theme::color(p.ok_text)));
                 let change = ui.add_enabled(s.change, Button::new(text::CHANGE));
@@ -1677,15 +2101,16 @@ fn secret_row(
             });
         }
         SecretRow::Field { cancel } => {
-            let field = ui
-                .horizontal(|ui| {
-                    let l = ui.label(s.label);
-                    password_field(ui, s.id, "", secret).labelled_by(l.id)
-                })
-                .inner;
+            let field = form_row(ui, Some(s.label), |ui, l| {
+                let r = password_field(ui, s.id, "", secret);
+                match l {
+                    Some(l) => r.labelled_by(l),
+                    None => r,
+                }
+            });
             *submit |= submitted(ui, &field);
             if cancel {
-                let b = ui.button(text::CANCEL);
+                let b = form_row(ui, None, |ui, _| ui.button(text::CANCEL));
                 ui.ctx()
                     .accesskit_node_builder(b.id, |n| n.set_label(cancel_label));
                 if b.clicked() {
@@ -1829,7 +2254,8 @@ fn import_sheet(ui: &mut Ui, sheet: &ImportView, edit: ImportEdit<'_>, out: &mut
         ui.separator();
         ui.horizontal(|ui| {
             let l = ui.label("Username for Profiles without one");
-            text_field(ui, Id::unique("settings_import_username"), username).labelled_by(l.id);
+            text_field(ui, Id::unique("settings_import_username"), username, false)
+                .labelled_by(l.id);
         });
         if let Some(e) = sheet.username_error {
             ui.label(RichText::new(e).color(ui.visuals().error_fg_color));
@@ -2016,9 +2442,11 @@ fn profiles(
     }
     let edge = theme::color(theme::current(ui).row_separator);
     let fill = theme::color(theme::current(ui).window_bg);
+    // Task 045.03: the list narrows first (`list_width`).
+    let list_w = list_width(ui.ctx().content_rect().width());
     Panel::left("settings_list")
         .resizable(false)
-        .exact_size(LIST_WIDTH)
+        .exact_size(list_w)
         .frame(
             egui::Frame::new()
                 .fill(fill)
@@ -2117,6 +2545,8 @@ mod tests {
         live: LiveCard,
         /// Task 045: the Connect/Disconnect clicks.
         menu: Vec<MenuId>,
+        /// Task 045.03: the effects of the messages the window sent.
+        effects: Vec<SettingsEffect>,
     }
 
     fn opened(list: &[Profile], select: &str, status: PasswordStatus) -> Ui1 {
@@ -2167,6 +2597,7 @@ mod tests {
             login_read,
             live: LiveCard::empty(),
             menu: Vec::new(),
+            effects: Vec::new(),
         }
     }
 
@@ -2184,9 +2615,35 @@ mod tests {
 
     fn harness_sized(ui1: Ui1, size: egui::Vec2) -> Harness<'static, Ui1> {
         // Task 042: the theme, as `tray` installs it on the window's context.
+        harness_setup(ui1, size, theme::install)
+    }
+
+    /// Task 045.03: the window at `size` in `appearance` (the theme installed, then applied).
+    fn harness_themed(
+        ui1: Ui1,
+        size: [f32; 2],
+        appearance: ocui_core::theme::Appearance,
+    ) -> Harness<'static, Ui1> {
+        let mut h = harness_setup(ui1, egui::vec2(size[0], size[1]), theme::install);
+        // The harness sets its own theme while building: the appearance goes on after it.
+        let _ = theme::apply(&h.ctx, appearance);
+        h.run();
+        assert_eq!(
+            h.ctx.global_style().visuals.dark_mode,
+            appearance == ocui_core::theme::Appearance::Dark,
+            "{appearance:?} applied"
+        );
+        h
+    }
+
+    fn harness_setup(
+        ui1: Ui1,
+        size: egui::Vec2,
+        setup: impl FnOnce(&egui::Context) + 'static,
+    ) -> Harness<'static, Ui1> {
         let mut h = Harness::builder()
             .with_size(size)
-            .with_context_setup(theme::install)
+            .with_context_setup(setup)
             .build_ui_state(
                 |ui, s: &mut Ui1| {
                     let view = s.state.view();
@@ -2210,6 +2667,7 @@ mod tests {
                                 | SettingsEffect::OpenPrivacySettings
                                 | SettingsEffect::TryHotkey(_)
                         )));
+                        s.effects.extend(fx);
                     }
                 },
                 ui1,
@@ -2264,7 +2722,7 @@ mod tests {
             "Protocol",
             "Username",
             "Auth group",
-            "Reconnect timeout (seconds)",
+            "Reconnect timeout (s)",
             "Clear",
             "Remember password",
             "Password",
@@ -2399,7 +2857,7 @@ mod tests {
                 "Authentication: Single sign-on (browser)",
                 "Username",
                 "Auth group",
-                "Reconnect timeout (seconds)",
+                "Reconnect timeout (s)",
                 "Clear",
                 "Remember password",
                 "Password",
@@ -3258,7 +3716,7 @@ mod tests {
         ("Server", |s| s.form().fields.server.clone()),
         ("Username", |s| s.form().fields.username.clone()),
         ("Auth group", |s| s.form().fields.auth_group.clone()),
-        ("Reconnect timeout (seconds)", |s| {
+        ("Reconnect timeout (s)", |s| {
             s.form().fields.reconnect_timeout.clone()
         }),
         ("Password", |s| s.form().password.as_str().to_owned()),
@@ -3743,7 +4201,7 @@ mod tests {
         h.run();
         h.get_by_label(text::ADD_TRUSTED).click();
         h.run();
-        // `+` with an empty name: the error is the field's description and a label.
+        // `Add` with an empty name: the error is the field's description and a label.
         let field = h.get_by_label(text::NETWORK_NAME);
         assert_eq!(
             field.accesskit_node().description(),
@@ -3990,9 +4448,7 @@ mod tests {
     /// panics on a missing glyph); `↓` / `↑` have none, so the headers are words.
     #[test]
     fn history_texts_have_glyphs() {
-        use ocui_core::settings_model::history::{
-            CONFIRM_UNREADABLE, DELETED_PROFILE, NO_SESSIONS, UNREADABLE,
-        };
+        use ocui_core::settings_model::history::{CONFIRM_UNREADABLE, DELETED_PROFILE, UNREADABLE};
         let mut texts: Vec<String> = HISTORY_HEADERS
             .iter()
             .chain(&[
@@ -4002,7 +4458,10 @@ mod tests {
                 "Trusted",
                 "History",
                 "General",
-                NO_SESSIONS,
+                text::NO_CONNECTIONS,
+                text::NO_TRUSTED,
+                text::ADD,
+                text::RECONNECT_TIMEOUT,
                 UNREADABLE,
                 DELETED_PROFILE,
                 CONFIRM_UNREADABLE,
@@ -4156,7 +4615,7 @@ mod tests {
 
     // ---- Task 042: the sidebar, toggles, `In Keychain`, header, empty state, layout. ----
 
-    const TALL: egui::Vec2 = egui::vec2(SIZE[0], 1400.0);
+    const TALL: egui::Vec2 = egui::vec2(SIZE[0], FORM_H);
 
     /// A window over Work and Home with one Trusted network, `auth`, the login item
     /// `RequiresApproval` (so `Open Login Items…` is drawn), a CLI command and Home as the
@@ -4266,7 +4725,7 @@ mod tests {
                     "Protocol",
                     "Username",
                     "Auth group",
-                    "Reconnect timeout (seconds)",
+                    "Reconnect timeout (s)",
                     "Clear",
                     "Save",
                     "Revert",
@@ -4544,59 +5003,96 @@ mod tests {
         );
     }
 
-    /// §8: at the minimum size no two controls overlap and none passes the window's width,
-    /// in every section; the detail pane is ≥ 360 points wide and scrolls to its last button.
-    #[test]
-    fn min_size_nothing_overlaps() {
-        use ocui_core::trust::LocationAuth;
-        let roles = [
-            Role::Button,
-            Role::TextInput,
-            Role::PasswordInput,
-            Role::CheckBox,
-            Role::Switch,
-            Role::ComboBox,
-            Role::RadioButton,
-        ];
-        for (tab, _) in text::SECTIONS {
-            let h = harness_sized(
-                full(tab, LocationAuth::Denied),
-                egui::vec2(MIN_SIZE[0], MIN_SIZE[1]),
-            );
-            let rects: Vec<(String, egui::Rect)> = h
-                .root()
-                .children_recursive()
-                .filter(|n| roles.contains(&n.accesskit_node().role()))
-                .map(|n| (label_of(&n), n.rect()))
-                .collect();
-            assert!(rects.len() >= 2, "{tab:?}");
-            for (i, (a, ra)) in rects.iter().enumerate() {
-                assert!(ra.max.x <= MIN_SIZE[0] + 0.5, "{tab:?}: {a} {ra:?}");
-                for (b, rb) in &rects[i + 1..] {
-                    let overlap = ra.shrink(0.5).intersect(rb.shrink(0.5));
-                    assert!(
-                        !overlap.is_positive(),
-                        "{tab:?}: {a} {ra:?} overlaps {b} {rb:?}"
-                    );
-                }
-            }
-        }
-        // Task 045 (r2 F2d): at the minimum size the detail pane is at least 360 points wide
-        // and its last button (`Make Default`) comes into view by scrolling the pane.
-        let detail_left = METRICS.sidebar_width + LIST_WIDTH;
-        assert!(MIN_SIZE[0] - detail_left >= 360.0);
-        let mut h = harness_sized(
-            full(SettingsTab::Profiles, LocationAuth::Denied),
-            egui::vec2(MIN_SIZE[0], MIN_SIZE[1]),
-        );
-        let name = h.get_by_label("Name").rect();
-        assert!(name.left() >= detail_left, "{name:?}");
-        let last = h.get_by_label(text::MAKE_DEFAULT).rect();
-        assert!(last.top() >= MIN_SIZE[1], "already in view: {last:?}");
-        let over = egui::pos2(detail_left + 180.0, MIN_SIZE[1] / 2.0);
-        h.hover_at(over);
+    /// The control roles of the geometry checks (task 045.03).
+    const CONTROL_ROLES: [Role; 7] = [
+        Role::Button,
+        Role::TextInput,
+        Role::PasswordInput,
+        Role::CheckBox,
+        Role::Switch,
+        Role::ComboBox,
+        Role::RadioButton,
+    ];
+    /// The window's two sizes (task 045.03).
+    const SIZES: [[f32; 2]; 2] = [SIZE, MIN_SIZE];
+    /// Both appearances (task 045.03).
+    const THEMES: [ocui_core::theme::Appearance; 2] = [
+        ocui_core::theme::Appearance::Light,
+        ocui_core::theme::Appearance::Dark,
+    ];
+
+    /// `ui1` on `tab`.
+    fn on_tab(mut ui1: Ui1, tab: SettingsTab) -> Ui1 {
+        let _ = ui1.state.update(SettingsMsg::Tab(tab));
+        ui1
+    }
+
+    /// The Trusted section with `n` networks `n00`, `n01`, … and Location authorized.
+    fn trusted_n(n: usize) -> Ui1 {
+        let names: Vec<String> = (0..n).map(|i| format!("n{i:02}")).collect();
+        let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+        on_tab(
+            with_trusted(&refs, ocui_core::trust::LocationAuth::Authorized),
+            SettingsTab::Trusted,
+        )
+    }
+
+    /// The History tab over Work with `n` sessions loaded: session `i` started at `i` minutes
+    /// and ended 30 s later, so the oldest starts at `1970-01-01 00:00` and is the last row.
+    fn history_n(n: u64) -> Ui1 {
+        use ocui_core::history::{EndKind, SessionRecord};
+        use ocui_core::settings_model::{HistoryOutcome, HistoryResult};
+        let mut ui1 = opened(&[profile(P1, "Work")], P1, PasswordStatus::NotStored);
+        let req = match ui1
+            .state
+            .update(SettingsMsg::Tab(SettingsTab::History))
+            .pop()
+        {
+            Some(SettingsEffect::History(r)) => r,
+            other => panic!("{other:?}"),
+        };
+        let records = (0..n)
+            .map(|i| {
+                (
+                    SessionRecord {
+                        profile_id: id(P1),
+                        started_at: i * 60,
+                        ended_at: i * 60 + 30,
+                        bytes_in: 12_400_000,
+                        bytes_out: 1_100_000,
+                        end: EndKind::Disconnected,
+                    },
+                    0,
+                )
+            })
+            .collect();
+        let _ = ui1
+            .state
+            .update(SettingsMsg::History(HistoryMsg::Done(HistoryResult {
+                epoch: req.epoch,
+                job: req.job,
+                outcome: HistoryOutcome::Loaded {
+                    records,
+                    skipped: 0,
+                },
+            })));
+        ui1
+    }
+
+    /// Every control node: its label, role and rect.
+    fn controls(h: &Harness<'_, Ui1>) -> Vec<(String, Role, egui::Rect)> {
+        h.root()
+            .children_recursive()
+            .filter(|n| CONTROL_ROLES.contains(&n.accesskit_node().role()))
+            .map(|n| (label_of(&n), n.accesskit_node().role(), n.rect()))
+            .collect()
+    }
+
+    /// Hovers `pos` and sends `n` wheel steps of 400 points down.
+    fn wheel_over(h: &mut Harness<'_, Ui1>, pos: egui::Pos2, n: usize) {
+        h.hover_at(pos);
         h.run();
-        for _ in 0..10 {
+        for _ in 0..n {
             h.event(egui::Event::MouseWheel {
                 unit: egui::MouseWheelUnit::Point,
                 delta: egui::vec2(0.0, -400.0),
@@ -4604,13 +5100,129 @@ mod tests {
                 source: egui::MouseWheelSource::Unknown,
                 modifiers: egui::Modifiers::NONE,
             });
-            h.run();
+            // A wheel step scrolls over a few frames (a long list takes more than `run`'s
+            // step limit to settle).
+            h.run_steps(16);
         }
-        let last = h.get_by_label(text::MAKE_DEFAULT).rect();
-        assert!(
-            last.top() >= 0.0 && last.bottom() <= MIN_SIZE[1],
-            "not reached: {last:?}"
-        );
+    }
+
+    /// A fixture of [`every_tab_fits_both_sizes`]: its tab, its name and its window.
+    type Fixture = (SettingsTab, &'static str, fn() -> Ui1);
+
+    /// Task 045.03 AC3, §13 Desktop "each tab × {`SIZE`, `MIN_SIZE`}" and "every `TextInput` ≥
+    /// 220 at `MIN_SIZE`" (extends task 042's `min_size_nothing_overlaps` to both sizes, both themes and
+    /// the bottom edge): every control rect is inside the window on all four edges and no two
+    /// overlap, except the closed scroll-exempt set (Known limit 5), which is not held to the
+    /// bottom edge: (a) on Profiles, a node in the detail pane's scroll area (left of it at
+    /// `sidebar + list_width(W)` or more); (b) a node labelled `Trusted network <n>` (the
+    /// Trusted rows' scroll area; a row hidden under it is also left out of the overlap check).
+    /// At `MIN_SIZE` every text field is at least 220 points wide; the list footer's buttons
+    /// stay in the list column.
+    #[test]
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one table of fixtures, then the four edges, the exempt set, overlaps and widths"
+    )]
+    fn every_tab_fits_both_sizes() {
+        use ocui_core::trust::LocationAuth;
+        let fixtures: [Fixture; 9] = [
+            (SettingsTab::Profiles, "full", || {
+                full(SettingsTab::Profiles, LocationAuth::Denied)
+            }),
+            (SettingsTab::Profiles, "password field", || {
+                opened(
+                    &[profile(P1, "Work"), profile(P2, "Home")],
+                    P1,
+                    PasswordStatus::NotStored,
+                )
+            }),
+            (SettingsTab::Trusted, "one network, denied", || {
+                full(SettingsTab::Trusted, LocationAuth::Denied)
+            }),
+            (SettingsTab::Trusted, "no network", || trusted_n(0)),
+            (SettingsTab::Trusted, "50 networks", || trusted_n(50)),
+            (SettingsTab::History, "loading", || {
+                full(SettingsTab::History, LocationAuth::Denied)
+            }),
+            (SettingsTab::History, "no record", || history_n(0)),
+            (SettingsTab::History, "500 records", || history_n(500)),
+            (SettingsTab::General, "full", || {
+                full(SettingsTab::General, LocationAuth::Denied)
+            }),
+        ];
+        let is_row = |l: &str| l.starts_with("Trusted network ");
+        for (tab, name, make) in fixtures {
+            for size in SIZES {
+                for appearance in THEMES {
+                    let ctx = format!("{tab:?} {name} {size:?} {appearance:?}");
+                    let (w, ht) = (size[0], size[1]);
+                    let h = harness_themed(make(), size, appearance);
+                    let detail_left = METRICS.sidebar_width + list_width(w);
+                    let nodes = controls(&h);
+                    assert!(nodes.len() >= 2, "{ctx}");
+                    let (mut in_a, mut in_b) = (0, 0);
+                    for (l, _, r) in &nodes {
+                        assert!(
+                            r.min.x >= -0.5 && r.max.x <= w + 0.5 && r.min.y >= -0.5,
+                            "{ctx}: {l} {r:?} outside the window"
+                        );
+                        let a = tab == SettingsTab::Profiles && r.min.x >= detail_left - 0.5;
+                        let b = is_row(l);
+                        in_a += usize::from(a);
+                        in_b += usize::from(b);
+                        if !(a || b) {
+                            assert!(r.max.y <= ht + 0.5, "{ctx}: {l} {r:?} below the window");
+                        }
+                    }
+                    // The exempt set is not empty where the scroll area is (and only there).
+                    assert_eq!(in_a > 0, tab == SettingsTab::Profiles, "{ctx}: set (a)");
+                    assert_eq!(
+                        in_b > 0,
+                        tab == SettingsTab::Trusted && name != "no network",
+                        "{ctx}: set (b)"
+                    );
+                    let first_row = nodes
+                        .iter()
+                        .filter(|(l, _, _)| is_row(l))
+                        .map(|(_, _, r)| r.top())
+                        .fold(f32::INFINITY, f32::min);
+                    let shown: Vec<&(String, Role, egui::Rect)> = nodes
+                        .iter()
+                        .filter(|(l, _, r)| {
+                            !(is_row(l) && r.top() >= first_row + TRUSTED_LIST_MAX_H - 0.5)
+                        })
+                        .collect();
+                    for (i, (a, _, ra)) in shown.iter().enumerate() {
+                        for (b, _, rb) in &shown[i + 1..] {
+                            let overlap = ra.shrink(0.5).intersect(rb.shrink(0.5));
+                            assert!(
+                                !overlap.is_positive(),
+                                "{ctx}: {a} {ra:?} overlaps {b} {rb:?}"
+                            );
+                        }
+                    }
+                    if size == MIN_SIZE {
+                        for (l, role, r) in &nodes {
+                            if matches!(role, Role::TextInput | Role::PasswordInput) {
+                                assert!(r.width() >= 219.5, "{ctx}: {l} is {} wide", r.width());
+                            }
+                        }
+                    }
+                    if tab == SettingsTab::Profiles {
+                        for b in ["Duplicate", "Delete", "Import…"] {
+                            let r = h.get_by_label(b).rect();
+                            assert!(
+                                r.left() >= METRICS.sidebar_width - 0.5
+                                    && r.right() <= detail_left + 0.5,
+                                "{ctx}: {b} {r:?} leaves the list column"
+                            );
+                        }
+                        let name = h.get_by_label("Name").rect();
+                        assert!(name.left() >= detail_left, "{ctx}: {name:?}");
+                    }
+                }
+            }
+        }
     }
 
     /// D5: the unsaved-changes prompt is drawn from every section; the Clear History confirm
@@ -5102,7 +5714,7 @@ mod tests {
                     ("Protocol", Role::ComboBox),
                     ("Username", Role::TextInput),
                     ("Auth group", Role::TextInput),
-                    ("Reconnect timeout (seconds)", Role::TextInput),
+                    ("Reconnect timeout (s)", Role::TextInput),
                     ("Clear", Role::Button),
                     ("Remember password", Role::Switch),
                     ("Kill switch", Role::Switch),
@@ -5165,6 +5777,8 @@ mod tests {
     /// §8: a 64-character name (the longest a Profile name may be) and a 200-character server
     /// fit the row's column, with the full values on hover; the header buttons stay in the pane
     /// at the minimum size (the header's own truncation: `long_name_truncated_with_hover`).
+    /// Task 045.03 (Scope header host, §4c content limits): at both sizes the header's host is
+    /// elided only at the pane's content edge (its right within one monospace character of it).
     #[test]
     fn long_name_and_host_truncate() {
         let name = format!("{}Z", "W".repeat(63));
@@ -5177,16 +5791,50 @@ mod tests {
         })
         .unwrap();
         let list = [Profile::new(id(P1), fields)];
+        let shown = format!("https://{server}");
+        for size in SIZES {
+            let mut ui1 = opened(&list, P1, PasswordStatus::NotStored);
+            ui1.live = menu_of(&list, None);
+            let h = harness_sized(ui1, egui::vec2(size[0], size[1]));
+            let host = texts_of(&h)
+                .into_iter()
+                .find(|t| {
+                    t.text == shown
+                        && t.family == egui::FontFamily::Monospace
+                        && t.rect.left() >= METRICS.sidebar_width + list_width(size[0])
+                })
+                .expect("header host drawn");
+            assert!(host.elided, "{size:?}: host not elided");
+            // The pane's content right: where the header's right-aligned buttons end (the
+            // window less the pane's 28 point margin and the scroll bar's room); elision
+            // leaves less than one 13 pt monospace character (≈ 8 points) before it.
+            let content_right = [text::EDIT, text::CONNECT]
+                .iter()
+                .filter_map(|b| h.query_by_role_and_label(Role::Button, b))
+                .map(|n| n.rect().right())
+                .fold(f32::NEG_INFINITY, f32::max);
+            assert!(
+                content_right > size[0] - 28.0 - 16.0 && content_right <= size[0] - 28.0 + 0.5,
+                "{size:?}: header buttons end at {content_right}"
+            );
+            assert!(
+                host.rect.right() >= content_right - 8.0
+                    && host.rect.right() <= content_right + 0.5,
+                "{size:?}: host ends at {} (pane content right {content_right})",
+                host.rect.right()
+            );
+        }
         let mut ui1 = opened(&list, P1, PasswordStatus::NotStored);
         ui1.live = menu_of(&list, None);
         let mut h = harness_sized(ui1, egui::vec2(MIN_SIZE[0], MIN_SIZE[1]));
+        let list_w = list_width(MIN_SIZE[0]);
         let row = h.get_by_role_and_label(Role::Button, &name).rect();
         assert!(
-            row.right() <= METRICS.sidebar_width + LIST_WIDTH + 1.0,
+            row.right() <= METRICS.sidebar_width + list_w + 1.0,
             "{row:?}"
         );
         let pane = egui::Rect::from_min_max(
-            egui::pos2(METRICS.sidebar_width + LIST_WIDTH, 0.0),
+            egui::pos2(METRICS.sidebar_width + list_w, 0.0),
             egui::pos2(MIN_SIZE[0], MIN_SIZE[1]),
         );
         for b in [text::EDIT, text::CONNECT] {
@@ -5194,7 +5842,6 @@ mod tests {
             assert!(pane.contains_rect(r), "{b}: {r:?}");
         }
         // Elided to their widths: the row's name (15 pt) and server (13 pt), the title (24 pt).
-        let shown = format!("https://{server}");
         let texts = texts_of(&h);
         for (what, text, size) in [
             ("row name", &name, 15.0),
@@ -5217,5 +5864,876 @@ mod tests {
             texts_of(&h).iter().any(|t| t.text == tip),
             "tooltip after hover"
         );
+    }
+
+    // ---- Task 045.03: layout fixes ----
+
+    /// A height that shows the whole Profile form (the window's height only scrolls the pane;
+    /// the widths are `SIZE` and `MIN_SIZE`).
+    const FORM_H: f32 = 1600.0;
+
+    /// The smallest filled rect of `fill` that contains the centre of the drawn text `text`.
+    fn card_rect(h: &Harness<'_, Ui1>, text: &str, fill: egui::Color32) -> egui::Rect {
+        let centre = texts_of(h)
+            .into_iter()
+            .find(|t| t.text == text)
+            .unwrap_or_else(|| panic!("{text} not drawn"))
+            .rect
+            .center();
+        crate::ui::render_tests::filled_rects(h)
+            .into_iter()
+            .filter(|(r, f)| *f == fill && r.contains(centre))
+            .map(|(r, _)| r)
+            .min_by(|a, b| a.area().total_cmp(&b.area()))
+            .unwrap_or_else(|| panic!("no card under {text}"))
+    }
+
+    /// The Profile form states of [`form_grid_aligned`] (closed list).
+    const FORM_STATES: [&str; 4] = ["password field", "in keychain", "read-only", "sso"];
+
+    fn form_state(name: &str) -> Ui1 {
+        let list = [profile(P1, "Work"), profile(P2, "Home")];
+        match name {
+            "password field" => opened(&list, P1, PasswordStatus::NotStored),
+            "in keychain" => opened_totp(&list, P1, PasswordStatus::Stored, TotpStatus::Stored),
+            "read-only" => {
+                let mut u = opened(&list, P1, PasswordStatus::NotStored);
+                let _ = u.state.update(SettingsMsg::Worker(JobResult {
+                    list: list.to_vec(),
+                    read_only: Some(ReadOnlyCause::Unavailable),
+                    outcome: Outcome::Loaded,
+                }));
+                u
+            }
+            "sso" => {
+                let mut u = opened(&list, P1, PasswordStatus::NotStored);
+                let _ = u.state.update(SettingsMsg::SetAuth(Auth::Sso));
+                u
+            }
+            other => panic!("{other}"),
+        }
+    }
+
+    /// Task 045.03 AC1, §13 Desktop "label right edges equal and value left edges equal", §8
+    /// light/dark, read-only and SSO: at both widths, both themes and the four states, the drawn
+    /// form labels share one right edge (±1) and the value controls one left edge (±1), every
+    /// value right of every label; SSO draws no `Remember password` / `Password` and every group
+    /// card in the pane holds a control (the two summary cards hold their captions).
+    #[test]
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one table of states, then the label edges, the value edges and the cards"
+    )]
+    fn form_grid_aligned() {
+        for name in FORM_STATES {
+            for size in SIZES {
+                for appearance in THEMES {
+                    let ctx = format!("{name} {size:?} {appearance:?}");
+                    let h = harness_themed(form_state(name), [size[0], FORM_H], appearance);
+                    let p = palette_of(&h);
+                    let detail_left = METRICS.sidebar_width + list_width(size[0]);
+                    let texts = texts_of(&h);
+                    let labels: Vec<&crate::ui::render_tests::DrawnText> = texts
+                        .iter()
+                        .filter(|t| {
+                            FORM_LABELS.contains(&t.text.as_str())
+                                && t.color == theme::color(p.secondary_text)
+                                && t.rect.left() >= detail_left
+                        })
+                        .collect();
+                    let mut shown: Vec<&str> = labels.iter().map(|t| t.text.as_str()).collect();
+                    shown.sort_unstable();
+                    let mut want: Vec<&str> = if name == "sso" {
+                        FORM_LABELS[..8].to_vec()
+                    } else {
+                        FORM_LABELS.to_vec()
+                    };
+                    want.sort_unstable();
+                    assert_eq!(shown, want, "{ctx}: labels drawn");
+                    let rights: Vec<f32> = labels.iter().map(|t| t.rect.right()).collect();
+                    let spread = |v: &[f32]| {
+                        v.iter().copied().fold(f32::MIN, f32::max)
+                            - v.iter().copied().fold(f32::MAX, f32::min)
+                    };
+                    assert!(spread(&rights) <= 1.0, "{ctx}: label rights {rights:?}");
+                    // The value controls.
+                    let mut lefts: Vec<(String, f32)> = Vec::new();
+                    for n in h.root().children_recursive() {
+                        let a = n.accesskit_node();
+                        let label = a.label().unwrap_or_default();
+                        let value = a.value().unwrap_or_default();
+                        let take = match a.role() {
+                            Role::TextInput | Role::PasswordInput => {
+                                FORM_LABELS.contains(&label.as_str())
+                            }
+                            Role::ComboBox => label == "Protocol",
+                            Role::RadioButton => label == "Authentication: Password",
+                            Role::Switch => label == "Remember password",
+                            Role::Label => value == "None",
+                            _ => false,
+                        };
+                        if take && n.rect().left() >= detail_left {
+                            lefts.push((label, n.rect().left()));
+                        }
+                    }
+                    if name == "in keychain" {
+                        // The two `In Keychain` rows: their first text right of the label.
+                        for secret in ["Password", "TOTP secret"] {
+                            let row = labels.iter().find(|t| t.text == secret).unwrap();
+                            let first = texts
+                                .iter()
+                                .filter(|t| {
+                                    (t.rect.center().y - row.rect.center().y).abs() <= 6.0
+                                        && t.rect.left() > row.rect.right()
+                                })
+                                .map(|t| t.rect.left())
+                                .fold(f32::MAX, f32::min);
+                            lefts.push((format!("{secret} In Keychain row"), first));
+                        }
+                    }
+                    // One value per drawn label.
+                    let want_values = shown.len();
+                    assert_eq!(lefts.len(), want_values, "{ctx}: values {lefts:?}");
+                    let xs: Vec<f32> = lefts.iter().map(|(_, x)| *x).collect();
+                    assert!(spread(&xs) <= 1.0, "{ctx}: value lefts {lefts:?}");
+                    let label_right = rights.iter().copied().fold(f32::MIN, f32::max);
+                    assert!(
+                        xs.iter().all(|x| *x > label_right),
+                        "{ctx}: a value left of a label"
+                    );
+                    if name == "sso" {
+                        assert!(h.query_by_label("Remember password").is_none(), "{ctx}");
+                        assert!(
+                            !h.root()
+                                .children_recursive()
+                                .any(|n| n.accesskit_node().role() == Role::PasswordInput),
+                            "{ctx}"
+                        );
+                    }
+                    // No group card without a control (the summary cards hold their captions).
+                    let nodes = controls(&h);
+                    let captions: Vec<egui::Pos2> = texts
+                        .iter()
+                        .filter(|t| t.text == text::UPTIME || t.text == text::RECONNECT_POLICY)
+                        .map(|t| t.rect.center())
+                        .collect();
+                    for (r, f) in crate::ui::render_tests::filled_rects(&h) {
+                        if f != theme::color(p.group_bg) || r.left() < detail_left {
+                            continue;
+                        }
+                        let holds = nodes.iter().any(|(_, _, n)| r.contains(n.center()))
+                            || captions.iter().any(|c| r.contains(*c));
+                        assert!(holds, "{ctx}: an empty card {r:?}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// Task 045.03 AC2: `Reconnect timeout (s)` is drawn in full (not elided) at both widths; no
+    /// form label is elided or ends in `...` / `…`; its field is labelled with it.
+    #[test]
+    fn reconnect_label_full() {
+        for size in SIZES {
+            let h = harness_sized(form_state("password field"), egui::vec2(size[0], FORM_H));
+            let texts = texts_of(&h);
+            let t = texts
+                .iter()
+                .find(|t| t.text == text::RECONNECT_TIMEOUT)
+                .unwrap_or_else(|| panic!("{size:?}: not drawn"));
+            assert!(!t.elided, "{size:?}: elided");
+            for t in texts.iter().filter(|t| {
+                FORM_LABELS
+                    .iter()
+                    .any(|l| t.text.starts_with(l.trim_end_matches(')')))
+            }) {
+                assert!(!t.elided, "{size:?}: {} elided", t.text);
+                assert!(
+                    !t.text.ends_with("...") && !t.text.ends_with('…'),
+                    "{size:?}: {}",
+                    t.text
+                );
+            }
+            assert!(
+                h.query_all_by_label(text::RECONNECT_TIMEOUT)
+                    .any(|n| n.accesskit_node().role() == Role::TextInput),
+                "{size:?}: field labelled"
+            );
+        }
+    }
+
+    /// Task 045.03 Scope "the list narrows first": the list is the window less the sidebar and
+    /// `DETAIL_MIN`, within `LIST_MIN..=LIST_WIDTH`, on both sides of each bound.
+    #[test]
+    fn list_width_table() {
+        let top = METRICS.sidebar_width + DETAIL_MIN + LIST_WIDTH;
+        let bottom = METRICS.sidebar_width + DETAIL_MIN + LIST_MIN;
+        assert!((top - 1050.0).abs() < f32::EPSILON, "{top}");
+        assert!((bottom - 957.0).abs() < f32::EPSILON, "{bottom}");
+        for (w, want) in [
+            (940.0, 247.0),
+            (1120.0, 340.0),
+            (top, 340.0),
+            (top - 1.0, 339.0),
+            (top + 1.0, 340.0),
+            (bottom, 247.0),
+            (bottom + 1.0, 248.0),
+            (bottom - 1.0, 247.0),
+            (800.0, 247.0),
+            (4000.0, 340.0),
+        ] {
+            assert!(
+                (list_width(w) - want).abs() < 0.001,
+                "{w}: {}",
+                list_width(w)
+            );
+        }
+        // At `MIN_SIZE` the pane is 17 points under `DETAIL_MIN`: the label column gives them
+        // up and stays at least `FORM_LABEL_MIN` wide.
+        let pane = MIN_SIZE[0] - METRICS.sidebar_width - list_width(MIN_SIZE[0]);
+        assert!((pane - (DETAIL_MIN - 17.0)).abs() < 0.001, "{pane}");
+        assert!(pane - 56.0 - 38.0 - FORM_GAP - FORM_VALUE_MIN >= FORM_LABEL_MIN);
+    }
+
+    /// Task 045.03 AC6 (pure): the six columns and five gaps span the table, the Profile
+    /// column is the widest and every column is wider than nothing.
+    #[test]
+    fn history_columns_table() {
+        for w in [300.0, 608.0, 644.0, 900.0, 1400.0] {
+            let c = history_columns(w);
+            let sum: f32 = c.iter().sum();
+            assert!(
+                (5.0f32.mul_add(HISTORY_GAP, sum) - w).abs() < 0.01,
+                "{w}: {c:?}"
+            );
+            assert!(c.iter().all(|x| *x > 0.0), "{w}: {c:?}");
+            assert!(
+                c[1..].iter().all(|x| c[0] >= *x),
+                "{w}: Profile not widest {c:?}"
+            );
+        }
+        assert!(history_columns(0.0).iter().all(|x| *x == 0.0));
+    }
+
+    /// Task 045.03 Scope "Click to record uses the body face" (pure): monospace only for a
+    /// stored shortcut that is not being re-recorded.
+    #[test]
+    fn recorder_mono_table() {
+        for (stored, recording, mono) in [
+            (false, false, false),
+            (false, true, false),
+            (true, false, true),
+            (true, true, false),
+        ] {
+            let v = HotkeyView {
+                field: String::new(),
+                accessible_value: stored.then(|| "Control V".to_owned()),
+                recording,
+                record_enabled: true,
+                clear_enabled: stored,
+                message: None,
+            };
+            assert_eq!(recorder_mono(&v), mono, "{stored} {recording}");
+        }
+    }
+
+    /// The Work (timeout 300 s) and Home Profiles.
+    fn work_300() -> [Profile; 2] {
+        let fields = ProfileFields::parse(&ProfileInput {
+            name: "Work".into(),
+            server_url: "vpn.example.com".into(),
+            username: "alice".into(),
+            reconnect_timeout_secs: Some(300),
+            ..ProfileInput::default()
+        })
+        .unwrap();
+        [Profile::new(id(P1), fields), profile(P2, "Home")]
+    }
+
+    /// Task 045.03 AC4, §13 "Uptime and Reconnect policy card heights equal; Edit galley
+    /// centred": at both sizes and themes, connected (Work, timeout 300) then not connected
+    /// (Home, default timeout: a longer caption) on one harness, the two cards' heights are
+    /// equal (±1) and `Edit`'s text is centred in its button (±1).
+    #[test]
+    fn summary_cards_equal_and_edit_centred() {
+        for size in SIZES {
+            for appearance in THEMES {
+                let list = work_300();
+                let mut ui1 = opened(&list, P2, PasswordStatus::NotStored);
+                ui1.live = menu_of(&list, Some(P2));
+                let mut h = harness_themed(ui1, size, appearance);
+                for step in ["connected", "not connected"] {
+                    if step == "not connected" {
+                        h.state_mut().live = menu_of(&list, None);
+                        h.run();
+                    }
+                    let ctx = format!("{size:?} {appearance:?} {step}");
+                    let fill = theme::color(palette_of(&h).group_bg);
+                    let a = card_rect(&h, text::UPTIME, fill);
+                    let b = card_rect(&h, text::RECONNECT_POLICY, fill);
+                    assert!(
+                        (a.height() - b.height()).abs() <= 1.0,
+                        "{ctx}: {a:?} vs {b:?}"
+                    );
+                    assert!((a.top() - b.top()).abs() <= 1.0, "{ctx}: one row");
+                    let edit = h.get_by_role_and_label(Role::Button, text::EDIT).rect();
+                    let g = texts_of(&h)
+                        .into_iter()
+                        .find(|t| t.text == text::EDIT)
+                        .unwrap()
+                        .rect;
+                    assert!(
+                        (g.center().y - edit.center().y).abs() <= 1.0,
+                        "{ctx}: Edit text {g:?} in {edit:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// Task 045.03 Scope "card captions wrap normally", NFR-UX-002: no drawn text in any tab is
+    /// justified (laid out with justified rows over more than one row), at both sizes.
+    #[test]
+    fn no_justified_text() {
+        use ocui_core::trust::LocationAuth;
+        for (tab, _) in text::SECTIONS {
+            for size in SIZES {
+                let h = harness_sized(
+                    full(tab, LocationAuth::Denied),
+                    egui::vec2(size[0], size[1]),
+                );
+                for t in texts_of(&h) {
+                    assert!(!t.justified, "{tab:?} {size:?}: {} justified", t.text);
+                }
+            }
+        }
+        // The Reconnect policy card's wrapped caption at the minimum width.
+        let list = work_300();
+        let h = harness_sized(
+            opened(&list, P2, PasswordStatus::NotStored),
+            egui::vec2(MIN_SIZE[0], MIN_SIZE[1]),
+        );
+        let t = texts_of(&h)
+            .into_iter()
+            .find(|t| t.text == "openconnect default timeout")
+            .expect("caption drawn");
+        assert!(!t.justified);
+    }
+
+    /// Task 045.03 Scope password row "uses the grid width", "the detail pane scrolls to its
+    /// last control": at both sizes with the password and TOTP fields drawn, the `Password`
+    /// field is as wide as `Name` (±1); `Make Default` starts below the window and comes into
+    /// view by wheel scrolling over the pane.
+    #[test]
+    fn detail_pane_scrolls_to_last() {
+        for size in SIZES {
+            let mut h = harness_sized(
+                opened(
+                    &[profile(P1, "Work"), profile(P2, "Home")],
+                    P1,
+                    PasswordStatus::NotStored,
+                ),
+                egui::vec2(size[0], size[1]),
+            );
+            let name = h.get_by_role_and_label(Role::TextInput, "Name").rect();
+            let password = h
+                .get_by_role_and_label(Role::PasswordInput, "Password")
+                .rect();
+            let totp = h
+                .get_by_role_and_label(Role::PasswordInput, "TOTP secret")
+                .rect();
+            for r in [password, totp] {
+                assert!(
+                    (r.width() - name.width()).abs() <= 1.0,
+                    "{size:?}: {r:?} vs {name:?}"
+                );
+                assert!((r.left() - name.left()).abs() <= 1.0, "{size:?}");
+            }
+            let last = h.get_by_label(text::MAKE_DEFAULT).rect();
+            assert!(last.top() >= size[1], "{size:?}: already in view: {last:?}");
+            let detail_left = METRICS.sidebar_width + list_width(size[0]);
+            wheel_over(&mut h, egui::pos2(detail_left + 180.0, size[1] / 2.0), 10);
+            let last = h.get_by_label(text::MAKE_DEFAULT).rect();
+            assert!(
+                last.top() >= 0.0 && last.bottom() <= size[1],
+                "{size:?}: not reached: {last:?}"
+            );
+        }
+    }
+
+    /// The Trusted section with `names` and Location `auth`.
+    fn trusted_tab(names: &[&str], auth: ocui_core::trust::LocationAuth) -> Ui1 {
+        on_tab(with_trusted(names, auth), SettingsTab::Trusted)
+    }
+
+    fn row_nodes(h: &Harness<'_, Ui1>) -> Vec<(String, egui::Rect, bool)> {
+        h.root()
+            .children_recursive()
+            .filter(|n| {
+                n.accesskit_node().role() == Role::Button
+                    && label_of(n).starts_with("Trusted network ")
+            })
+            .map(|n| {
+                (
+                    label_of(&n),
+                    n.rect(),
+                    n.accesskit_node().toggled() == Some(egui::accesskit::Toggled::True),
+                )
+            })
+            .collect()
+    }
+
+    fn has_label_text(h: &Harness<'_, Ui1>, t: &str) -> bool {
+        h.root().children_recursive().any(|n| {
+            n.accesskit_node().role() == Role::Label
+                && n.accesskit_node().value().as_deref() == Some(t)
+        })
+    }
+
+    /// Task 045.03 AC5, §13 Trusted "zero / two networks", §4c accessibility: zero networks
+    /// show the empty text and no row; two show exactly two full-width rows labelled
+    /// `Trusted network <n>`; a selected row is `toggled` and painted with the selected
+    /// fill; `Add` is drawn (not `+`) and keeps the label `Add trusted network`.
+    #[test]
+    fn trusted_empty_and_rows() {
+        use ocui_core::trust::LocationAuth;
+        let h = harness(trusted_tab(&[], LocationAuth::Authorized));
+        assert!(has_label_text(&h, text::NO_TRUSTED));
+        assert_eq!(row_nodes(&h).len(), 0);
+        assert!(h.query_by_label("Trusted network 1").is_none());
+        let mut h = harness(trusted_tab(&["Home", "Office"], LocationAuth::Authorized));
+        assert!(!has_label_text(&h, text::NO_TRUSTED));
+        let rows = row_nodes(&h);
+        let labels: Vec<&str> = rows.iter().map(|(l, _, _)| l.as_str()).collect();
+        assert_eq!(labels, ["Trusted network 1", "Trusted network 2"]);
+        let fill = theme::color(palette_of(&h).group_bg);
+        let card = card_rect(&h, "Home", fill);
+        // The group's inner width: the card less its 2 × 18 point padding and 1 point stroke.
+        let inner = 2.0f32.mul_add(-(METRICS.row_pad_x + 1.0), card.width());
+        for (l, r, _) in &rows {
+            assert!((r.width() - inner).abs() <= 1.0, "{l}: {r:?} in {card:?}");
+        }
+        h.get_by_label("Trusted network 2").click();
+        h.run();
+        let rows = row_nodes(&h);
+        assert_eq!(
+            rows.iter().map(|(_, _, s)| *s).collect::<Vec<_>>(),
+            [false, true]
+        );
+        let selected_bg = theme::color(palette_of(&h).row_selected_bg);
+        let second = rows[1].1;
+        assert!(
+            crate::ui::render_tests::filled_rects(&h)
+                .iter()
+                .any(|(r, f)| *f == selected_bg && r.contains(second.center())),
+            "no selected fill under row 2"
+        );
+        let texts: Vec<String> = texts_of(&h).into_iter().map(|t| t.text).collect();
+        assert!(texts.iter().any(|t| t == text::ADD));
+        assert!(!texts.iter().any(|t| t == "+"));
+        assert_eq!(
+            h.get_by_label(text::ADD_TRUSTED).accesskit_node().role(),
+            Role::Button
+        );
+    }
+
+    /// Task 045.03 AC5, §13 Refusals: with no row selected `Remove` is disabled and a click on it
+    /// sends nothing; after a row is selected it is enabled and sends `Remove`.
+    #[test]
+    fn trusted_remove_needs_selection() {
+        use ocui_core::trust::LocationAuth;
+        let mut h = harness(trusted_tab(&["Home", "Office"], LocationAuth::Authorized));
+        assert!(
+            h.get_by_label(text::REMOVE_TRUSTED)
+                .accesskit_node()
+                .is_disabled()
+        );
+        h.get_by_label(text::REMOVE_TRUSTED).click();
+        h.run();
+        assert_eq!(h.state().sent, []);
+        assert_eq!(row_nodes(&h).len(), 2);
+        h.get_by_label("Trusted network 1").click();
+        h.run();
+        assert!(
+            !h.get_by_label(text::REMOVE_TRUSTED)
+                .accesskit_node()
+                .is_disabled()
+        );
+        h.get_by_label(text::REMOVE_TRUSTED).click();
+        h.run();
+        assert_eq!(
+            h.state().sent,
+            [
+                SettingsMsg::Trusted(TrustedMsg::Select(0)),
+                SettingsMsg::Trusted(TrustedMsg::Remove),
+            ]
+        );
+    }
+
+    /// Task 045.03 §13 State transitions: Trusted with one network, `Remove` on the selected
+    /// row, then the worker's snapshot answering the job → the empty text, no row, `Remove`
+    /// disabled.
+    #[test]
+    fn trusted_remove_last_shows_empty() {
+        use ocui_core::settings_model::{AppJob, AppSnapshot};
+        use ocui_core::trust::{LocationAuth, TrustedList};
+        let mut h = harness(trusted_tab(&["Home"], LocationAuth::Authorized));
+        h.get_by_label("Trusted network 1").click();
+        h.run();
+        h.get_by_label(text::REMOVE_TRUSTED).click();
+        h.run();
+        let seq = h
+            .state()
+            .effects
+            .iter()
+            .find_map(|e| match e {
+                SettingsEffect::App(job @ AppJob::RemoveTrusted { .. }) => Some(job.seq()),
+                _ => None,
+            })
+            .expect("RemoveTrusted job");
+        let snapshot = AppSnapshot {
+            settings: ocui_core::settings::AppSettings::default()
+                .with_trusted(TrustedList::new(Vec::new()).unwrap()),
+            read_only: None,
+            answered: Some(seq),
+            error: None,
+        };
+        let _ = h
+            .state_mut()
+            .state
+            .update(SettingsMsg::App(Box::new(snapshot)));
+        h.run();
+        assert!(has_label_text(&h, text::NO_TRUSTED));
+        assert_eq!(row_nodes(&h).len(), 0);
+        assert!(
+            h.get_by_label(text::REMOVE_TRUSTED)
+                .accesskit_node()
+                .is_disabled()
+        );
+    }
+
+    /// Task 045.03 §4c keyboard (D3): arrow keys move focus between Trusted rows (focus alone
+    /// selects nothing) and Space selects the focused row.
+    #[test]
+    fn trusted_rows_arrow_keys() {
+        use ocui_core::trust::LocationAuth;
+        let mut h = harness(trusted_tab(&["A", "B", "C"], LocationAuth::Authorized));
+        h.get_by_label("Trusted network 1").focus();
+        h.run();
+        for (key, want) in [
+            (Key::ArrowDown, "Trusted network 2"),
+            (Key::ArrowDown, "Trusted network 3"),
+            (Key::ArrowUp, "Trusted network 2"),
+        ] {
+            h.key_press(key);
+            h.run();
+            assert_eq!(focused_label(&h), want);
+        }
+        assert!(h.state().sent.is_empty(), "focus alone selects nothing");
+        h.key_press(Key::Space);
+        h.run();
+        assert_eq!(
+            h.state().sent,
+            [SettingsMsg::Trusted(TrustedMsg::Select(1))]
+        );
+        h.state_mut().sent.clear();
+        h.key_press(Key::ArrowDown);
+        h.run();
+        h.key_press(Key::Enter);
+        h.run();
+        assert_eq!(
+            h.state().sent,
+            [SettingsMsg::Trusted(TrustedMsg::Select(2))]
+        );
+    }
+
+    /// Task 045.03 Scope Trusted note: with Location denied, the note and `Open Privacy
+    /// Settings…` sit on one line (centres ±1) inside the group card, at both sizes.
+    #[test]
+    fn trusted_note_on_one_baseline() {
+        use ocui_core::trust::LocationAuth;
+        for size in SIZES {
+            let h = harness_sized(
+                trusted_tab(&["Home"], LocationAuth::Denied),
+                egui::vec2(size[0], size[1]),
+            );
+            let note = texts_of(&h)
+                .into_iter()
+                .find(|t| t.text == text::LOCATION_NOTE)
+                .expect("note drawn")
+                .rect;
+            let button = h.get_by_label(text::OPEN_PRIVACY).rect();
+            assert!(
+                (note.center().y - button.center().y).abs() <= 1.0,
+                "{size:?}: {note:?} vs {button:?}"
+            );
+            let card = card_rect(&h, "Home", theme::color(palette_of(&h).group_bg));
+            assert!(
+                card.contains_rect(note) && card.contains_rect(button),
+                "{size:?}: {card:?}"
+            );
+        }
+    }
+
+    /// Task 045.03 §4c content limits "20+ trusted networks scroll in the card": with 20 and 50
+    /// (the cap) networks at `MIN_SIZE` the rows take at most `TRUSTED_LIST_MAX_H`, the
+    /// `Network name` field stays in view, and the last row comes into view only by wheel
+    /// scrolling over the rows.
+    #[test]
+    fn trusted_many_rows_scroll() {
+        for n in [20, 50] {
+            let mut h = harness_sized(trusted_n(n), egui::vec2(MIN_SIZE[0], MIN_SIZE[1]));
+            let rows = row_nodes(&h);
+            assert_eq!(rows.len(), n, "{n}");
+            let top = rows[0].1.top();
+            let field = h.get_by_label(text::NETWORK_NAME).rect();
+            assert!(field.bottom() <= MIN_SIZE[1], "{n}: field {field:?}");
+            assert!(
+                field.center().y - top
+                    <= TRUSTED_LIST_MAX_H + METRICS.row_spacing + METRICS.control_h / 2.0 + 1.0,
+                "{n}: rows take {}",
+                field.center().y - top
+            );
+            let last = rows[n - 1].1;
+            assert!(
+                last.top() >= top + TRUSTED_LIST_MAX_H,
+                "{n}: last row in view {last:?}"
+            );
+            wheel_over(&mut h, rows[0].1.center(), 10);
+            let last = row_nodes(&h)[n - 1].1;
+            assert!(
+                last.top() >= top - 0.5 && last.bottom() <= top + TRUSTED_LIST_MAX_H + 0.5,
+                "{n}: last row not reached {last:?}"
+            );
+        }
+    }
+
+    /// Task 045.03 AC6, §13 History "zero records → empty row text": a loaded history with no
+    /// record shows `No connections yet.` and a disabled, faded `Clear History`; with records,
+    /// no empty text and an enabled, opaque `Clear History`; `No sessions yet` is gone.
+    #[test]
+    fn history_empty_row() {
+        let clear_alpha = |h: &Harness<'_, Ui1>| {
+            texts_of(h)
+                .into_iter()
+                .find(|t| t.text == CLEAR_HISTORY)
+                .unwrap()
+                .color
+                .a()
+        };
+        let h = harness(history_n(0));
+        assert!(has_label_text(&h, text::NO_CONNECTIONS));
+        assert!(h.get_by_label(CLEAR_HISTORY).accesskit_node().is_disabled());
+        assert!(clear_alpha(&h) < 255);
+        assert!(!texts_of(&h).iter().any(|t| t.text == "No sessions yet"));
+        let h = harness(on_history());
+        assert!(!has_label_text(&h, text::NO_CONNECTIONS));
+        assert!(!h.get_by_label(CLEAR_HISTORY).accesskit_node().is_disabled());
+        assert_eq!(clear_alpha(&h), 255);
+    }
+
+    /// Task 045.03 §13 State transitions "History cleared → No connections yet.": three
+    /// records, `Clear History`, the confirm, then the worker's `Cleared` → the empty row and a
+    /// disabled `Clear History`.
+    #[test]
+    fn history_cleared_shows_empty() {
+        use ocui_core::settings_model::{HistoryJob, HistoryOutcome, HistoryResult};
+        let mut h = harness(on_history());
+        h.get_by_label(CLEAR_HISTORY).click();
+        h.run();
+        let confirm = h
+            .get_all_by_label(CLEAR_HISTORY)
+            .last()
+            .unwrap()
+            .accesskit_node()
+            .id();
+        h.get_by(|n| n.id() == confirm).click();
+        h.run();
+        let req = h
+            .state()
+            .effects
+            .iter()
+            .find_map(|e| match e {
+                SettingsEffect::History(r) if r.job == HistoryJob::Clear => Some(*r),
+                _ => None,
+            })
+            .expect("Clear request");
+        let _ = h
+            .state_mut()
+            .state
+            .update(SettingsMsg::History(HistoryMsg::Done(HistoryResult {
+                epoch: req.epoch,
+                job: req.job,
+                outcome: HistoryOutcome::Cleared,
+            })));
+        h.run();
+        assert!(has_label_text(&h, text::NO_CONNECTIONS));
+        assert!(h.get_by_label(CLEAR_HISTORY).accesskit_node().is_disabled());
+    }
+
+    /// Task 045.03 AC6 "columns span the card", §13 "header spans card width": at both sizes,
+    /// with zero and three records, `Profile` starts at the group's inner left, `Sent` (and the
+    /// `1.1 MB` cell) end at the fifth column's right (right-aligned), and `End` starts past
+    /// 60 % of the inner width.
+    #[test]
+    fn history_columns_span_card() {
+        for size in SIZES {
+            for (records, ui1) in [(0, history_n(0)), (3, on_history())] {
+                let ctx = format!("{size:?} {records} records");
+                let h = harness_sized(ui1, egui::vec2(size[0], size[1]));
+                let texts = texts_of(&h);
+                let at = |t: &str| {
+                    texts
+                        .iter()
+                        .find(|x| x.text == t)
+                        .unwrap_or_else(|| panic!("{ctx}: {t}"))
+                        .rect
+                };
+                let card = card_rect(&h, "Profile", theme::color(palette_of(&h).group_bg));
+                // The card less its 18 point padding and 1 point stroke on each side.
+                let inner_left = card.left() + METRICS.row_pad_x + 1.0;
+                let inner_w = 2.0f32.mul_add(-(METRICS.row_pad_x + 1.0), card.width());
+                let cols = history_columns(inner_w);
+                let sent_right = inner_left + cols[..5].iter().sum::<f32>() + 4.0 * HISTORY_GAP;
+                assert!((at("Profile").left() - inner_left).abs() <= 1.0, "{ctx}");
+                assert!(
+                    (at("Sent").right() - sent_right).abs() <= 1.0,
+                    "{ctx}: Sent {:?} vs {sent_right}",
+                    at("Sent")
+                );
+                assert!(
+                    at("End").left() >= 0.6f32.mul_add(inner_w, inner_left),
+                    "{ctx}: End"
+                );
+                if records == 3 {
+                    let cell = texts
+                        .iter()
+                        .find(|x| x.text == "1.1 MB")
+                        .expect("Sent cell")
+                        .rect;
+                    assert!(
+                        (cell.right() - sent_right).abs() <= 1.0,
+                        "{ctx}: cell {cell:?}"
+                    );
+                    // The Start date and the byte counts fit their columns at both widths.
+                    for t in ["1970-01-01 00:00", "12.4 MB", "1.1 MB"] {
+                        let cells: Vec<_> = texts.iter().filter(|x| x.text == t).collect();
+                        assert_eq!(cells.len(), 3, "{ctx}: {t}");
+                        assert!(cells.iter().all(|x| !x.elided), "{ctx}: {t} elided");
+                    }
+                }
+            }
+        }
+    }
+
+    /// Task 045.03 §4c content limits "500 history rows scroll": at `MIN_SIZE` with 500
+    /// sessions the header and `Clear History` are in view and the oldest row is not; after wheel
+    /// scrolling over the table the oldest row's start is in view.
+    #[test]
+    fn history_500_rows_scroll() {
+        let oldest = "1970-01-01 00:00";
+        let in_view = |r: egui::Rect| r.top() >= -0.5 && r.bottom() <= MIN_SIZE[1] + 0.5;
+        let mut h = harness_sized(history_n(500), egui::vec2(MIN_SIZE[0], MIN_SIZE[1]));
+        let header = texts_of(&h)
+            .into_iter()
+            .find(|t| t.text == "Profile")
+            .expect("header")
+            .rect;
+        assert!(in_view(header));
+        assert!(in_view(h.get_by_label(CLEAR_HISTORY).rect()));
+        assert!(
+            !texts_of(&h).iter().any(|t| t.text == oldest),
+            "oldest drawn first"
+        );
+        let pos = egui::pos2(
+            f32::midpoint(METRICS.sidebar_width, MIN_SIZE[0]),
+            header.bottom() + 60.0,
+        );
+        wheel_over(&mut h, pos, 40);
+        let row = texts_of(&h)
+            .into_iter()
+            .find(|t| t.text == oldest)
+            .expect("oldest not reached")
+            .rect;
+        assert!(in_view(row), "{row:?}");
+        let header = texts_of(&h)
+            .into_iter()
+            .find(|t| t.text == "Profile")
+            .expect("header after scrolling")
+            .rect;
+        assert!(in_view(header), "the header stays");
+    }
+
+    /// The General section with a stored `Ctrl+Opt+Shift+Cmd+V` and a long CLI command.
+    fn general_full() -> Ui1 {
+        use ocui_core::hotkey::Shortcut;
+        let s = Shortcut::parse("ctrl+alt+shift+cmd+KeyV").unwrap();
+        let mut ui1 = general(with_app(
+            ocui_core::settings::AppSettings::default().with_hotkey(Some(s)),
+        ));
+        ui1.state.set_cli_command(Some(
+            "ln -s '/Applications/OpenConnect UI.app/Contents/MacOS/ocui' /usr/local/bin/ocui"
+                .to_owned(),
+        ));
+        ui1
+    }
+
+    /// Task 045.03 AC7, §13 "General at `MIN_SIZE`: Clear and Copy inside": at both sizes and
+    /// themes the STARTUP and SHORTCUT AND TOOLS cards are as wide (±1) and `Clear shortcut`
+    /// and `Copy` are inside the window.
+    #[test]
+    fn general_cards_equal_and_buttons_inside() {
+        use ocui_core::settings_model::hotkey::{CLEAR_LABEL, LABEL};
+        for size in SIZES {
+            for appearance in THEMES {
+                let ctx = format!("{size:?} {appearance:?}");
+                let h = harness_themed(general_full(), size, appearance);
+                assert_eq!(h.state().state.view().hotkey.field, "Ctrl+Opt+Shift+Cmd+V");
+                let fill = theme::color(palette_of(&h).group_bg);
+                let a = card_rect(&h, text::OPEN_AT_LOGIN, fill);
+                let b = card_rect(&h, LABEL, fill);
+                assert!(
+                    (a.width() - b.width()).abs() <= 1.0,
+                    "{ctx}: {a:?} vs {b:?}"
+                );
+                let window =
+                    egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(size[0], size[1]));
+                for l in [CLEAR_LABEL, text::CLI_COPY] {
+                    let r = h.get_by_label(l).rect();
+                    assert!(window.contains_rect(r), "{ctx}: {l} {r:?}");
+                    assert!(
+                        b.contains_rect(r),
+                        "{ctx}: {l} {r:?} outside its card {b:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// Task 045.03 Scope "Click to record uses the body face": the field's text is in the body
+    /// face with no shortcut and while recording, in monospace for a stored shortcut.
+    #[test]
+    fn recorder_face() {
+        use ocui_core::settings_model::hotkey::{EMPTY_TEXT, LABEL, RECORDING_TEXT};
+        let family = |h: &Harness<'_, Ui1>, t: &str| {
+            texts_of(h)
+                .into_iter()
+                .find(|x| x.text == t)
+                .unwrap_or_else(|| panic!("{t} not drawn"))
+                .family
+        };
+        let h = harness(general(with_app(
+            ocui_core::settings::AppSettings::default(),
+        )));
+        assert_eq!(family(&h, EMPTY_TEXT), egui::FontFamily::Proportional);
+        let mut h = harness(general_full());
+        assert_eq!(
+            family(&h, "Ctrl+Opt+Shift+Cmd+V"),
+            egui::FontFamily::Monospace
+        );
+        h.get_by_label(LABEL).click();
+        h.run();
+        assert_eq!(h.state().state.view().hotkey.field, RECORDING_TEXT);
+        assert_eq!(family(&h, RECORDING_TEXT), egui::FontFamily::Proportional);
     }
 }

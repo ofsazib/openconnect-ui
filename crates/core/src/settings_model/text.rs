@@ -411,7 +411,7 @@ pub fn settings_not_saved(e: super::launch::AppJobError) -> String {
 pub const TRUSTED_NETWORKS: &str = "Trusted networks";
 /// The name field's label.
 pub const NETWORK_NAME: &str = "Network name";
-/// `+`'s accessible label.
+/// `Add`'s accessible label (Trusted).
 pub const ADD_TRUSTED: &str = "Add trusted network";
 /// The button that adds the current Wi-Fi network.
 pub const ADD_CURRENT: &str = "Add current network";
@@ -429,6 +429,16 @@ pub const OPEN_PRIVACY: &str = "Open Privacy Settings…";
 pub const NOT_ON_WIFI: &str = "Not connected to a Wi-Fi network";
 /// `Add current network` before Location is authorized.
 pub const ALLOW_LOCATION: &str = "Allow Location access to add the current network";
+
+/// The Trusted group's text while the list has no network (task 045.03).
+pub const NO_TRUSTED: &str =
+    "No trusted networks yet. Add one by name or with Add current network.";
+/// The button that adds the typed network name (task 045.03; it was `+`).
+pub const ADD: &str = "Add";
+/// The History table's empty row (task 045.03).
+pub const NO_CONNECTIONS: &str = "No connections yet.";
+/// The Profile form's label of the reconnect timeout field (task 045.03).
+pub const RECONNECT_TIMEOUT: &str = "Reconnect timeout (s)";
 
 /// A row's accessible label: `Trusted network <n>` (1-based).
 #[must_use]
