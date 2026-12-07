@@ -559,11 +559,12 @@ pub fn app_mark(ui: &mut Ui, side: f32) -> Response {
 /// A boolean as a toggle switch: one row, its label (and an optional hint line under it) on the
 /// left and the switch on the right. A click (or Space / Enter with focus) flips it and marks
 /// the response changed. Its AccessKit node is a `Switch` labelled with the visible label, whose
-/// `toggled` is the on/off state.
+/// `toggled` is the on/off state. [`Toggle::bare`] draws the switch alone (task 045.03).
 pub struct Toggle<'a> {
     on: &'a mut bool,
     label: &'a str,
     hint: Option<&'a str>,
+    bare: bool,
 }
 
 impl<'a> Toggle<'a> {
@@ -573,6 +574,19 @@ impl<'a> Toggle<'a> {
             on,
             label,
             hint: None,
+            bare: false,
+        }
+    }
+
+    /// A toggle over `on` that allocates and paints the switch only, with no label or hint
+    /// text; its AccessKit node is still a `Switch` labelled `label` (task 045.03: the Profile
+    /// form draws the label in its label column).
+    pub const fn bare(on: &'a mut bool, label: &'a str) -> Self {
+        Self {
+            on,
+            label,
+            hint: None,
+            bare: true,
         }
     }
 
@@ -586,6 +600,9 @@ impl<'a> Toggle<'a> {
 
 impl Widget for Toggle<'_> {
     fn ui(self, ui: &mut Ui) -> Response {
+        if self.bare {
+            return bare_switch(ui, self.on, self.label);
+        }
         let gap = ui.spacing().item_spacing.x * 2.0;
         let room = (ui.available_width() - METRICS.toggle_width - gap).max(0.0);
         let galley = WidgetText::from(self.label).into_galley(
@@ -635,41 +652,69 @@ impl Widget for Toggle<'_> {
                     color(p.secondary_text),
                 );
             }
-            let track = egui::Rect::from_min_size(
-                egui::pos2(
-                    rect.right() - METRICS.toggle_width,
-                    rect.center().y - METRICS.toggle_height / 2.0,
-                ),
-                egui::vec2(METRICS.toggle_width, METRICS.toggle_height),
-            );
-            let fill = if on {
-                color(p.accent)
-            } else {
-                color(p.toggle_off)
-            };
-            let r = METRICS.toggle_height / 2.0;
-            ui.painter().rect_filled(track, r, fill);
-            if response.has_focus() {
-                ui.painter().rect_stroke(
-                    track.expand(2.0),
-                    r + 2.0,
-                    Stroke::new(2.0, color(p.accent)),
-                    egui::StrokeKind::Outside,
-                );
-            }
-            let knob_x = if on {
-                track.right() - r
-            } else {
-                track.left() + r
-            };
-            ui.painter().circle_filled(
-                egui::pos2(knob_x, track.center().y),
-                METRICS.knob / 2.0,
-                color(p.knob),
-            );
+            paint_switch(ui, rect, on, response.has_focus());
         }
         response
     }
+}
+
+/// The switch alone ([`Toggle::bare`]): `toggle_width` × `toggle_height`, flipped by a click.
+fn bare_switch(ui: &mut Ui, on: &mut bool, label: &str) -> Response {
+    let (rect, mut response) = ui.allocate_exact_size(
+        egui::vec2(METRICS.toggle_width, METRICS.toggle_height),
+        Sense::click(),
+    );
+    if response.clicked() {
+        *on = !*on;
+        response.mark_changed();
+    }
+    let state = *on;
+    let enabled = ui.is_enabled();
+    let label = label.to_owned();
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(egui::Role::Switch, enabled, state, label.clone())
+    });
+    if ui.is_rect_visible(rect) {
+        paint_switch(ui, rect, state, response.has_focus());
+    }
+    response
+}
+
+/// Paints the track and knob of a switch at the right end of `rect`, centred vertically.
+fn paint_switch(ui: &Ui, rect: egui::Rect, on: bool, focused: bool) {
+    let p = current(ui);
+    let track = egui::Rect::from_min_size(
+        egui::pos2(
+            rect.right() - METRICS.toggle_width,
+            rect.center().y - METRICS.toggle_height / 2.0,
+        ),
+        egui::vec2(METRICS.toggle_width, METRICS.toggle_height),
+    );
+    let fill = if on {
+        color(p.accent)
+    } else {
+        color(p.toggle_off)
+    };
+    let r = METRICS.toggle_height / 2.0;
+    ui.painter().rect_filled(track, r, fill);
+    if focused {
+        ui.painter().rect_stroke(
+            track.expand(2.0),
+            r + 2.0,
+            Stroke::new(2.0, color(p.accent)),
+            egui::StrokeKind::Outside,
+        );
+    }
+    let knob_x = if on {
+        track.right() - r
+    } else {
+        track.left() + r
+    };
+    ui.painter().circle_filled(
+        egui::pos2(knob_x, track.center().y),
+        METRICS.knob / 2.0,
+        color(p.knob),
+    );
 }
 
 #[cfg(test)]
@@ -874,5 +919,51 @@ mod tests {
         assert_eq!((h.state().on, h.state().changed), (true, 0));
         assert!((METRICS.toggle_width - 46.0).abs() < f32::EPSILON);
         assert!((METRICS.toggle_height - 28.0).abs() < f32::EPSILON);
+    }
+
+    /// Task 045.03: `Toggle::bare` allocates the 46×28 switch only, paints no label text, and
+    /// its AccessKit node is still a `Switch` labelled with its label, exposing its state; a
+    /// click flips it; a disabled one doesn't.
+    #[test]
+    fn bare_toggle_is_the_switch_alone() {
+        for (on, enabled) in [(false, true), (true, true), (true, false)] {
+            let mut h = Harness::builder()
+                .with_size(egui::vec2(300.0, 60.0))
+                .with_context_setup(install)
+                .build_ui_state(
+                    |ui, t: &mut T| {
+                        let mut on = t.on;
+                        if ui
+                            .add_enabled(t.enabled, Toggle::bare(&mut on, "Remember password"))
+                            .changed()
+                        {
+                            t.on = on;
+                            t.changed += 1;
+                        }
+                    },
+                    T {
+                        on,
+                        enabled,
+                        changed: 0,
+                    },
+                );
+            h.run();
+            let n = h.get_by_label("Remember password");
+            assert_eq!(n.accesskit_node().role(), Role::Switch);
+            let want = if on { Toggled::True } else { Toggled::False };
+            assert_eq!(n.accesskit_node().toggled(), Some(want));
+            assert_eq!(n.accesskit_node().is_disabled(), !enabled);
+            assert!((n.rect().width() - METRICS.toggle_width).abs() < 0.5);
+            assert!((n.rect().height() - METRICS.toggle_height).abs() < 0.5);
+            assert!(
+                crate::ui::render_tests::drawn_texts(&h).is_empty(),
+                "a bare toggle paints no text"
+            );
+            n.click();
+            h.run();
+            let flipped = if enabled { !on } else { on };
+            assert_eq!(h.state().on, flipped, "{on} {enabled}");
+            assert_eq!(h.state().changed, u32::from(enabled));
+        }
     }
 }
