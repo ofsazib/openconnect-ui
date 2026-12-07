@@ -188,6 +188,30 @@ pub fn anchor(now: Instant, wall_now: u64, since: u64) -> Instant {
         .unwrap_or(now)
 }
 
+/// The start of the card's last-connected subtitle (task 045.01).
+pub const LAST_CONNECTED: &str = "Last connected";
+
+/// How long ago, coarse (task 045.01): under 60 s `just now`; under 60 min `<m> min ago`; from
+/// 60 min `<h> h ago` (whole units, rounded down).
+#[must_use]
+pub fn ago_text(elapsed: Duration) -> String {
+    let secs = elapsed.as_secs();
+    if secs < 60 {
+        "just now".to_owned()
+    } else if secs < 3600 {
+        format!("{} min ago", secs / 60)
+    } else {
+        format!("{} h ago", secs / 3600)
+    }
+}
+
+/// A Profile row's second line (task 045.01): `<host> · <username>`, where the host is
+/// [`crate::profile::ServerUrl::host`] (the authority: `host[:port]`).
+#[must_use]
+pub fn profile_line(a: &super::ProfileAddress) -> String {
+    format!("{} · {}", a.server.host(), a.username.as_str())
+}
+
 /// The status line while the kill switch blocks and the Tunnel is not up (task 032).
 pub const KILL_SWITCH_ON: &str = "Kill switch on — internet blocked";
 
@@ -215,5 +239,41 @@ mod tests {
         }
         let kinds: std::collections::HashSet<_> = Notice::ALL.iter().map(|n| n.kind()).collect();
         assert_eq!(kinds.len(), Notice::ALL.len());
+    }
+
+    /// Task 045.01 T4 (AC2, §8 Known limit): the three coarse bands, both sides of 60 s and of
+    /// 60 min.
+    #[test]
+    fn ago_text_boundaries() {
+        let s = Duration::from_secs;
+        for (d, want) in [
+            (s(0), "just now"),
+            (s(59), "just now"),
+            (s(60), "1 min ago"),
+            (s(5 * 60), "5 min ago"),
+            (s(59 * 60 + 59), "59 min ago"),
+            (s(3600), "1 h ago"),
+            (s(2 * 3600 + 59 * 60), "2 h ago"),
+            (s(30 * 3600), "30 h ago"),
+        ] {
+            assert_eq!(ago_text(d), want, "{d:?}");
+        }
+    }
+
+    /// Task 045.01: the second line is the URL's authority and the username; a port stays.
+    #[test]
+    fn profile_line_is_host_dot_user() {
+        use crate::profile::{ServerUrl, Username};
+        let line = |url: &str| {
+            profile_line(&super::super::ProfileAddress {
+                server: ServerUrl::try_from(url).unwrap(),
+                username: Username::try_from("alice").unwrap(),
+            })
+        };
+        assert_eq!(
+            line("https://vpn.example.com/group"),
+            "vpn.example.com · alice"
+        );
+        assert_eq!(line("vpn.example.com:8443"), "vpn.example.com:8443 · alice");
     }
 }

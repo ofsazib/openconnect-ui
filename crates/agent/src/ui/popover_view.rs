@@ -599,6 +599,7 @@ mod tests {
                 id: pid(i),
                 name: ProfileName::try_from(format!("P{i:02}").as_str()).unwrap(),
                 auth: Auth::Password,
+                address: None,
             })
             .collect();
         let mut m = UiModel::new(entries, false, t);

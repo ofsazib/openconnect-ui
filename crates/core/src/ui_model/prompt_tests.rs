@@ -21,6 +21,7 @@ fn entry(i: &str, name: &str) -> ProfileEntry {
         id: id(i),
         name: ProfileName::try_from(name).unwrap(),
         auth: crate::profile::Auth::Password,
+        address: None,
     }
 }
 
@@ -575,6 +576,7 @@ fn no_password_prompt_for_sso() {
         id: p,
         name: crate::profile::ProfileName::try_from("Work").unwrap(),
         auth: crate::profile::Auth::Sso,
+        address: None,
     };
     let mut m = UiModel::new(vec![sso], false, t);
     m.on_state(TunnelState::Idle {}, t, 0);
