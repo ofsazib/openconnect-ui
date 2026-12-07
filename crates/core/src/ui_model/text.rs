@@ -29,6 +29,18 @@ pub const fn reason_text(reason: &ExitReason) -> &'static str {
     }
 }
 
+/// The start of the card's reconnect line (task 045.02): `Reconnecting… attempt <n> · …`.
+pub const RECONNECTING_ATTEMPT: &str = "Reconnecting… attempt";
+
+/// The Failed card's action after an authentication rejection (task 045.02).
+pub const EDIT_PROFILE: &str = "Edit Profile…";
+/// The Failed card's action after a certificate mismatch or an untrusted certificate (task
+/// 045.02): a connect of the Profile.
+pub const REVIEW_FINGERPRINT: &str = "Review fingerprint…";
+/// The Failed card's action for every other reason, and for a Profile no longer listed
+/// (task 045.02).
+pub const TRY_AGAIN: &str = "Try again";
+
 /// The status line while the Helper can't be reached (the `Down` row of the status table).
 pub const HELPER_DOWN_TEXT: &str = "Helper not running";
 

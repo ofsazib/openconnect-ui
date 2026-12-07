@@ -58,7 +58,7 @@ use ocui_core::reconnect::marker::{self, MARKER_FILE_NAME};
 use ocui_core::reconnect::{CancelledDrop, Factor, RandomSource, ReconnectView};
 use ocui_core::redact::{ExposeSecret, SecretString};
 use ocui_core::settings_model::{JobResult, Outcome};
-use ocui_core::ui_model::{IconKind, QuitChoice};
+use ocui_core::ui_model::{IconKind, MenuId, QuitChoice};
 
 const P1: &str = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1";
 const P2: &str = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2";
@@ -720,7 +720,7 @@ fn cancel_and_user_actions_send_no_attempt() {
     h.clock.advance(Duration::from_secs(180));
     h.drain_quiet();
     assert_eq!(fake.of_kind("Connect").len(), 0);
-    assert_eq!(h.status(), "Error: openconnect exited");
+    assert_eq!(h.status(), "Disconnected");
     h.shutdown();
 
     let (p, q) = (work(), home());
@@ -764,7 +764,7 @@ fn cancel_during_gated_attempt_sends_nothing() {
     }
     h.drain_quiet();
     assert_eq!(fake.of_kind("Connect").len(), 0);
-    assert_eq!(h.status(), "Error: openconnect exited");
+    assert_eq!(h.status(), "Disconnected");
     h.shutdown();
 }
 
@@ -3141,4 +3141,152 @@ fn history_tab_through_the_controller() {
         std::fs::read_to_string(dir.path().join(ocui_core::history::HISTORY_FILE_NAME)).unwrap(),
         "{\"version\":1}\n"
     );
+}
+
+/// Task 045.02: the popover of the harness's current view.
+fn popover(h: &Harness) -> ocui_core::popover::PopoverModel {
+    ocui_core::popover::PopoverModel::of(&h.ctl.as_ref().unwrap().view(h.clock.now()))
+}
+
+/// Task 045.02 T13 (AC 2, §13 transitions, ruling Q3b): the card's `Cancel` stops the
+/// Reconnect policy; no attempt follows; the card is Disconnected with no action.
+#[test]
+fn popover_cancel_stops_reconnect() {
+    let p = work();
+    let (fake, mut h) = connected_then_drop(Arc::new(TestStore::with(&p, None)), vec![p]);
+    let pop = popover(&h);
+    assert_eq!(pop.switch_text, "Cancel");
+    let target = pop.switch.target.expect("switch target");
+    assert_eq!(target, MenuId::Profile(id(P1)));
+    h.handle(UiMsg::Menu(target.to_string()));
+    h.pump_view(|v| v.is_none());
+    h.clock.advance(Duration::from_secs(180));
+    h.drain_quiet();
+    assert_eq!(fake.of_kind("Connect").len(), 0);
+    assert_eq!(h.status(), "Disconnected");
+    let pop = popover(&h);
+    assert_eq!(pop.title, "Disconnected");
+    assert_eq!(pop.action, None);
+    h.shutdown();
+}
+
+/// Task 045.02 T14 (§8 Cancel twice): two clicks while waiting start nothing and disconnect
+/// nothing.
+#[test]
+fn popover_cancel_twice_single_stop() {
+    let p = work();
+    let (fake, mut h) = connected_then_drop(Arc::new(TestStore::with(&p, None)), vec![p]);
+    let target = popover(&h).switch.target.unwrap().to_string();
+    h.handle(UiMsg::Menu(target.clone()));
+    h.handle(UiMsg::Menu(target));
+    h.pump_view(|v| v.is_none());
+    h.clock.advance(Duration::from_secs(180));
+    h.drain_quiet();
+    assert_eq!(fake.of_kind("Connect").len(), 0);
+    assert_eq!(fake.of_kind("Disconnect").len(), 0);
+    assert_eq!(h.status(), "Disconnected");
+    h.shutdown();
+}
+
+/// Task 045.02 T15 (§13 races): Cancel and the reconnect deadline in the same tick, by order:
+/// A Cancel queued before the tick (the driver takes messages first) → no Connect; B the
+/// attempt's Tunnel already connecting → one Connect, then one Disconnect (a second click sends
+/// none); C the attempt held on the Keychain → no Connect.
+#[test]
+fn cancel_and_deadline_same_tick() {
+    for order in ['A', 'B', 'C'] {
+        let p = work();
+        let gate = Arc::new(Gate::default());
+        let store = Arc::new(TestStore {
+            cookie_gate: (order == 'C').then(|| gate.clone()),
+            ..TestStore::with(&p, None)
+        });
+        let (fake, mut h) = connected_then_drop(store.clone(), vec![p]);
+        let target = popover(&h).switch.target.unwrap().to_string();
+        match order {
+            'A' => {
+                h.handle(UiMsg::Menu(target));
+                h.clock.advance(Duration::from_secs(2));
+                h.pump_view(|v| v.is_none());
+            }
+            'B' => {
+                h.clock.advance(Duration::from_secs(2));
+                fake.wait_for("Connect", 1);
+                h.pump_view(|v| is_attempting(v, 1));
+                publish(&fake, connecting(P1));
+                h.pump_state();
+                h.handle(UiMsg::Menu(target.clone()));
+                h.handle(UiMsg::Menu(target));
+                fake.wait_for("Disconnect", 1);
+                h.pump_view(|v| v.is_none());
+                publish(&fake, TunnelState::Idle {});
+                h.pump_state();
+            }
+            _ => {
+                h.clock.advance(Duration::from_secs(2));
+                gate.wait_entered();
+                h.pump_view(|v| is_attempting(v, 1));
+                h.handle(UiMsg::Menu(target));
+                h.pump_view(|v| v.is_none());
+                gate.open();
+            }
+        }
+        h.clock.advance(Duration::from_secs(300));
+        h.drain_quiet();
+        let (connects, disconnects) = if order == 'B' { (1, 1) } else { (0, 0) };
+        assert_eq!(fake.of_kind("Connect").len(), connects, "{order}");
+        assert_eq!(fake.of_kind("Disconnect").len(), disconnects, "{order}");
+        assert_eq!(h.view, None, "{order}");
+        assert_eq!(h.status(), "Disconnected", "{order}");
+        h.shutdown();
+    }
+}
+
+/// Task 045.02 T18 (§13 transitions 3): `Try again` connects the same Profile.
+#[test]
+fn popover_try_again_connects_same_profile() {
+    let p = work();
+    let fake = FakeHelper::start(Some(exited(P1, net(), W - 5, false)));
+    let mut h = harness(&fake, vec![p.clone()], Arc::new(TestStore::with(&p, None)));
+    h.pump_state();
+    h.drain_quiet();
+    let pop = popover(&h);
+    let action = pop.action.expect("Failed card action");
+    assert_eq!(action.label, "Try again");
+    assert!(action.enabled && !action.closes);
+    h.handle(UiMsg::Menu(action.target.unwrap().to_string()));
+    let (who, _) = secret_of(&fake, 1);
+    assert_eq!(who, id(P1));
+    publish(&fake, connecting(P1));
+    h.pump_state();
+    assert_eq!(popover(&h).title, "Connecting");
+    h.shutdown();
+}
+
+/// Task 045.02 T20 (§13 secrets): an auth-rejected give-up card holds neither the password
+/// nor the Session cookie; its reason is the fixed text.
+#[test]
+fn auth_failure_card_has_no_secret() {
+    let p = work();
+    let (fake, mut h) = connected_then_drop(Arc::new(TestStore::with(&p, Some(CK1))), vec![p]);
+    h.clock.advance(Duration::from_secs(2));
+    fake.wait_for("Connect", 1);
+    h.pump_view(|v| is_attempting(v, 1));
+    publish(&fake, connecting(P1));
+    let at = h.clock.wall();
+    publish(&fake, exited(P1, ExitReason::AuthFailed, at, false));
+    h.pump_view(|v| matches!(v, Some(ReconnectView::GaveUp { .. })));
+    h.drain_quiet();
+    let pop = popover(&h);
+    assert_eq!(
+        pop.subtitle.as_deref(),
+        Some("Error: authentication failed — gave up after 1 attempt")
+    );
+    assert_eq!(
+        pop.action.as_ref().map(|a| a.label.as_str()),
+        Some("Edit Profile…")
+    );
+    let all = format!("{pop:?}");
+    assert!(!all.contains(PW) && !all.contains(CK1), "{all}");
+    h.shutdown();
 }

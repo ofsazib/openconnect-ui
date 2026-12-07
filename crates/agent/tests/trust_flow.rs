@@ -981,3 +981,43 @@ fn trust_accept_while_helper_missing_sends_no_connect() {
     assert!(logs.text().contains("trusted_connect"), "{}", logs.text());
     h.shutdown();
 }
+
+/// Task 045.02 T24 (AC 4, ruling Q1): after a dismissed mismatch alert the popover offers
+/// `Review fingerprint…`; it connects the Profile again, and that connect's certificate exit
+/// opens the existing alert a second time; nothing is stored until `Trust New Key`.
+#[test]
+fn review_fingerprint_reconnects_and_alerts() {
+    let (mut h, ids) = harness(&[("Work", "alice", Some(S))]);
+    let work = ids[0];
+    let t = wall_now();
+    h.click(work);
+    h.pump_until(|m| matches!(m, UiMsg::ConnectOutcome(..)));
+    h.state(TunnelState::Connecting { profile_id: work });
+    h.state(mismatch(work, P, t));
+    assert_eq!(h.desktop.alerts.lock().unwrap().len(), 1);
+    let pop = ocui_core::popover::PopoverModel::of(&h.ctl().view(Instant::now()));
+    let action = pop.action.expect("Failed card action");
+    assert_eq!(action.label, "Review fingerprint…");
+    assert!(action.enabled && !action.closes);
+    let target = action.target.unwrap();
+    assert_eq!(target, MenuId::Profile(work));
+    h.probe.take_log();
+    h.handle(UiMsg::Menu(target.to_string()));
+    h.pump_until(|m| matches!(m, UiMsg::ConnectOutcome(..)));
+    assert_eq!(h.fake.of_kind("Connect").len(), 2);
+    h.state(TunnelState::Connecting { profile_id: work });
+    h.desktop
+        .answers
+        .lock()
+        .unwrap()
+        .push_back(MismatchChoice::ShowDetails);
+    h.state(mismatch(work, P, t + 1));
+    assert_eq!(h.desktop.alerts.lock().unwrap().len(), 2);
+    assert!(matches!(
+        h.ctl().trust_view(),
+        Some(TrustView::Replace { .. })
+    ));
+    assert_eq!(h.probe.take_log(), Vec::<String>::new(), "no Pin job");
+    assert_eq!(h.stored_pin(work).as_deref(), Some(S));
+    h.shutdown();
+}

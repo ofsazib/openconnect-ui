@@ -5,10 +5,14 @@
 //! Layout, top to bottom: the card, tinted by the Connection state (`theme::card_tint`): a
 //! status dot, the title and the uptime. The card shows the title, then the subtitle
 //! (`Card::subtitle`; hidden with its gap when `None`) or the Connected fields; then
-//! the card switch, drawn as a full-width button whose visible text is `Disconnect` while the
-//! switch is on, else `Connect`, and whose AccessKit node is a `Switch` labelled with the title
-//! (`Connected`, `Disconnected`, …), `toggled` the switch's state, with the visible text as its
-//! description (task 045 Q4 ruling). Then the action rows (the `Turn Off Kill Switch` item is
+//! the card switch, drawn as a full-width button whose visible text is the model's `switch_text`
+//! (`Connect`, `Disconnect`, or `Cancel` while reconnecting; task 045.02), and whose AccessKit
+//! node is a `Switch` labelled with the title (`Connected`, `Disconnected`, …), `toggled` the
+//! switch's state, with the visible text as its description (task 045 Q4 ruling). Task 045.02:
+//! while connected with a counter reading, the line `↑ <sent>  ↓ <received>` (AccessKit label
+//! `Sent <x>, received <y>`) follows the IP field; a Failed card's subtitle wraps to its
+//! `subtitle_rows` (at most 3) with `…`, and its action button takes the switch's place, look,
+//! first-frame focus and Tab slot; a subtitle with a `subtitle_label` has that AccessKit label. Then the action rows (the `Turn Off Kill Switch` item is
 //! drawn as the Kill switch row: `Kill switch`, [`KILL_SWITCH_HINT`] and the item as a button
 //! with its own label) and the notes; the `PROFILES` caption and the Profile rows in a list
 //! that scrolls past 8 rows. Each Profile row shows its status dot, its name, a `Default` pill
@@ -39,11 +43,11 @@ use egui::{
 };
 use ocui_core::popover::{
     CARD_H, FIELDS_H, FOOTER_H, GAP, KILL_SWITCH, KILL_SWITCH_HINT, KeyCommand, LABEL_H, NOTE_H,
-    PAD, PopKey, PopoverModel, ProfileRow, ROW_H, Row, SUBTITLE_H, key_command,
+    PAD, PopKey, PopoverModel, ProfileRow, REASON_MAX_ROWS, REASON_ROW_H, ROW_H, Row, SUBTITLE_H,
+    TRAFFIC_H, key_command,
 };
-use ocui_core::settings_model::text::{CONNECT, DISCONNECT};
 use ocui_core::theme::{METRICS, Palette, TYPE, card_tint};
-use ocui_core::ui_model::{CardField, Dot, IconKind, MenuId};
+use ocui_core::ui_model::{CardAction, CardField, Dot, IconKind, MenuId};
 
 use super::theme::{self, ICON_FAMILY, Icon, TextSize, color, current};
 
@@ -161,6 +165,19 @@ fn text_galley(
     color: Color32,
     max_width: Option<f32>,
 ) -> Arc<Galley> {
+    text_galley_rows(ui.ctx(), text, font, color, max_width, 1)
+}
+
+/// [`text_galley`] wrapped to at most `max_rows` rows at `max_width`, the last elided with `…`
+/// (task 045.02: a Failed card's reason).
+fn text_galley_rows(
+    ctx: &egui::Context,
+    text: &str,
+    font: &FontId,
+    color: Color32,
+    max_width: Option<f32>,
+    max_rows: usize,
+) -> Arc<Galley> {
     let icons = FontId::new(font.size, FontFamily::Name(ICON_FAMILY.into()));
     let special = [Icon::Star.glyph(), Icon::Command.glyph()];
     let mut job = LayoutJob::default();
@@ -181,12 +198,12 @@ fn text_galley(
     if let Some(w) = max_width {
         job.wrap = TextWrapping {
             max_width: w.max(0.0),
-            max_rows: 1,
-            break_anywhere: true,
+            max_rows: max_rows.max(1),
+            break_anywhere: max_rows <= 1,
             overflow_character: Some('…'),
         };
     }
-    ui.fonts_mut(|f| f.layout_job(job))
+    ctx.fonts_mut(|f| f.layout_job(job))
 }
 
 /// The body font.
@@ -516,10 +533,8 @@ pub fn draw(ui: &mut Ui, m: &PopoverModel, list_h: f32) -> Vec<PopoverAction> {
             ui.spacing_mut().item_spacing.y = 0.0;
             let r = card(ui, m, kf);
             focus_first(&r);
-            if r.clicked()
-                && let Some(target) = m.switch.target
-            {
-                out.push(PopoverAction::Toggle(target));
+            if r.clicked() {
+                out.extend(card_click(m));
             }
             ui.add_space(GAP);
             for row in &m.actions {
@@ -591,6 +606,22 @@ pub fn draw(ui: &mut Ui, m: &PopoverModel, list_h: f32) -> Vec<PopoverAction> {
             footer(ui, m, &mut out, &mut focus_first, kf);
         });
     out
+}
+
+/// What a click on the card's control sends (task 045.02): the Failed card's action (`Choose`
+/// when it opens a window, else `Toggle`; nothing without a target), else the switch's
+/// `Toggle` of its target.
+fn card_click(m: &PopoverModel) -> Option<PopoverAction> {
+    match &m.action {
+        Some(a) => a.target.map(|target| {
+            if a.closes {
+                PopoverAction::Choose(target)
+            } else {
+                PopoverAction::Toggle(target)
+            }
+        }),
+        None => m.switch.target.map(PopoverAction::Toggle),
+    }
 }
 
 /// The height of the fade over the Profile list's bottom edge, in points (task 045.04).
@@ -711,7 +742,7 @@ fn card_switch(ui: &mut Ui, m: &PopoverModel, key_focus: bool) -> Response {
             Sense::click(),
         );
         let on = m.switch.on;
-        let visible = if on { DISCONNECT } else { CONNECT };
+        let visible = m.switch_text;
         let title = m.title.to_owned();
         let live = ui.is_enabled();
         response.widget_info(|| WidgetInfo::selected(Role::Switch, live, on, title.clone()));
@@ -748,9 +779,9 @@ fn card(ui: &mut Ui, m: &PopoverModel, key_focus: bool) -> Response {
         ui.spacing_mut().item_spacing.y = 0.0;
         let extra = match (m.fields.is_empty(), &m.subtitle) {
             (false, _) => FIELDS_H,
-            (true, Some(_)) => 0.0,
+            (true, Some(_)) => f32::from(m.subtitle_rows.max(1) - 1) * REASON_ROW_H,
             (true, None) => -SUBTITLE_H,
-        };
+        } + if m.traffic.is_some() { TRAFFIC_H } else { 0.0 };
         ui.set_min_height(CARD_H - 34.0 + extra);
         let secondary = color(p.secondary_text);
         let uptime = m
@@ -777,12 +808,34 @@ fn card(ui: &mut Ui, m: &PopoverModel, key_focus: bool) -> Response {
             if let Some(sub) = &m.subtitle {
                 ui.add_space(SUBTITLE_H - 20.0);
                 // Through `text_galley` (task 045.01 r2 F1): a Profile name in it may hold `★`
-                // or `⌘`; one row, elided with `…` at the card's width.
-                ui.allocate_ui(egui::vec2(ui.available_width(), 20.0), |ui| {
-                    ui.set_min_height(20.0);
-                    let font = egui::TextStyle::Small.resolve(ui.style());
-                    let g = text_galley(ui, sub, &font, secondary, Some(ui.available_width()));
-                    ui.add(egui::Label::new(g));
+                // or `⌘`; `subtitle_rows` rows (task 045.02), elided with `…` at the card's
+                // width.
+                // A Failed card's reason wraps to at most `REASON_MAX_ROWS` rows (task 045.02);
+                // the rows drawn are kept for `fit_subtitle_rows`.
+                let failed = m.action.is_some();
+                let max_rows = if failed {
+                    usize::from(REASON_MAX_ROWS)
+                } else {
+                    1
+                };
+                let font = egui::TextStyle::Small.resolve(ui.style());
+                let g = text_galley_rows(
+                    ui.ctx(),
+                    sub,
+                    &font,
+                    secondary,
+                    Some(ui.available_width()),
+                    max_rows,
+                );
+                let rows = u8::try_from(g.rows.len().clamp(1, max_rows)).unwrap_or(REASON_MAX_ROWS);
+                if failed {
+                    ui.data_mut(|d| d.insert_temp(egui::Id::unique(REASON_ROWS), rows));
+                }
+                let extra = f32::from(rows - 1) * REASON_ROW_H;
+                ui.allocate_ui(egui::vec2(ui.available_width(), 20.0 + extra), |ui| {
+                    ui.set_min_height(20.0 + extra);
+                    let label = m.subtitle_label.as_deref().unwrap_or(sub);
+                    labelled_galley(ui, g, secondary, label);
                 });
             }
         } else {
@@ -809,15 +862,97 @@ fn card(ui: &mut Ui, m: &PopoverModel, key_focus: bool) -> Response {
                     CardField::Uptime => {}
                 }
             }
+            // Task 045.02: the traffic line under the IP field.
+            if let Some((line, label)) = &m.traffic {
+                ui.allocate_ui(egui::vec2(ui.available_width(), TRAFFIC_H), |ui| {
+                    ui.set_min_height(TRAFFIC_H);
+                    let font = egui::TextStyle::Small.resolve(ui.style());
+                    let g = text_galley(ui, line, &font, secondary, Some(ui.available_width()));
+                    labelled_galley(ui, g, secondary, label);
+                });
+            }
         }
         ui.add_space(12.0);
-        card_switch(ui, m, key_focus)
+        match &m.action {
+            Some(a) => card_action(ui, a, key_focus),
+            None => card_switch(ui, m, key_focus),
+        }
     })
+}
+
+/// The context's temp-data key of the rows the last frame drew a Failed card's reason in (task
+/// 045.02).
+const REASON_ROWS: &str = "ocui-popover-reason-rows";
+
+/// The rows the last frame of `ctx` drew a Failed card's reason in (task 045.02): 1 to
+/// [`REASON_MAX_ROWS`]; 1 before any such frame.
+#[must_use]
+pub fn drawn_reason_rows(ctx: &egui::Context) -> u8 {
+    ctx.data(|d| d.get_temp::<u8>(egui::Id::unique(REASON_ROWS)))
+        .unwrap_or(1)
+        .clamp(1, REASON_MAX_ROWS)
+}
+
+/// Sets `m.subtitle_rows` (task 045.02): for a Failed card (an action and a subtitle, no
+/// fields) the rows the last frame of `ctx` drew its reason in ([`drawn_reason_rows`]); 1 for
+/// every other card. The tray runs it before reading [`PopoverModel::height`], and again after
+/// each frame: a change re-places the window.
+pub fn fit_subtitle_rows(ctx: &egui::Context, m: &mut PopoverModel) {
+    m.subtitle_rows = match (&m.action, &m.subtitle) {
+        (Some(_), Some(_)) if m.fields.is_empty() => drawn_reason_rows(ctx),
+        _ => 1,
+    };
+}
+
+/// Paints `g` in `color` and gives it an AccessKit `Label` node labelled `label` (task 045.02:
+/// the traffic line's `Sent …, received …`; the countdown's label without its seconds).
+fn labelled_galley(ui: &mut Ui, g: Arc<Galley>, color: Color32, label: &str) {
+    let (rect, response) = ui.allocate_exact_size(g.size(), Sense::hover());
+    let name = label.to_owned();
+    response.widget_info(|| WidgetInfo::labeled(Role::Label, true, name.clone()));
+    if ui.is_rect_visible(rect) {
+        ui.painter().galley(rect.min, g, color);
+    }
+}
+
+/// The Failed card's action button (task 045.02): the switch's place, size and look (accent
+/// fill while enabled), an AccessKit `Button` labelled with its label; its response.
+fn card_action(ui: &mut Ui, a: &CardAction, key_focus: bool) -> Response {
+    ui.add_enabled_ui(a.enabled, |ui| {
+        let (rect, response) = ui.allocate_exact_size(
+            egui::vec2(ui.available_width(), METRICS.big_button_h),
+            Sense::click(),
+        );
+        let live = ui.is_enabled();
+        let name = a.label.clone();
+        response.widget_info(|| WidgetInfo::labeled(Role::Button, live, name.clone()));
+        if ui.is_rect_visible(rect) {
+            let p = current(ui);
+            let (fill, ink) = if live {
+                (p.accent, p.accent_text)
+            } else {
+                (p.button_bg, p.secondary_text)
+            };
+            let r = f32::from(METRICS.corner_radius);
+            ui.painter().rect_filled(rect, r, color(fill));
+            if key_focus && response.has_focus() {
+                theme::focus_ring(ui.painter(), rect, r, p);
+            }
+            let font = FontId::new(body(ui).size, FontFamily::Name(theme::STRONG_FAMILY.into()));
+            let g = text_galley(ui, &a.label, &font, color(ink), None);
+            let at = rect.center() - g.size() / 2.0;
+            ui.painter().galley(at, g, color(ink));
+        }
+        response
+    })
+    .inner
 }
 
 #[cfg(test)]
 mod tests {
     use std::time::Instant;
+
+    use ocui_core::settings_model::text::{CONNECT, DISCONNECT};
 
     use egui_kittest::Harness;
     use egui_kittest::kittest::{NodeT as _, Queryable as _};
@@ -2239,5 +2374,261 @@ mod tests {
                 "{content} {view} {offset}"
             );
         }
+    }
+
+    /// Task 045.02: a model of P00..P01 after `setup`.
+    fn model_after(setup: impl FnOnce(&mut UiModel, Instant)) -> (UiModel, Instant) {
+        let (mut m, t) = ui_model(2);
+        setup(&mut m, t);
+        (m, t)
+    }
+
+    fn exited(p: ProfileId, reason: ocui_core::ipc::ExitReason, at: u64) -> TunnelState {
+        TunnelState::Exited {
+            profile_id: p,
+            reason,
+            at,
+            was_connected: true,
+        }
+    }
+
+    /// The galleys of the last frame whose text is `text`.
+    fn galleys_of<S>(h: &Harness<'_, S>, text: &str) -> Vec<Arc<Galley>> {
+        let mut out = Vec::new();
+        for clipped in &h.output().shapes {
+            super::super::render_tests::walk(&clipped.shape, &mut |shape| {
+                if let egui::Shape::Text(t) = shape
+                    && t.galley.job.text == text
+                {
+                    out.push(t.galley.clone());
+                }
+            });
+        }
+        out
+    }
+
+    /// Task 045.02 T21 (§4c reason ≤ 3 rows, then `…`): every reachable Failed subtitle wraps to
+    /// exactly the model's `subtitle_rows`, never elided; a longer text stops at 3 rows with `…`.
+    #[test]
+    fn reason_rows_fit() {
+        use ocui_core::ipc::{ExitKind, ExitReason};
+        use ocui_core::reconnect::GiveUpReason;
+        use ocui_core::ui_model::{INSTALL_HELPER_TEXT, reason_text};
+        let pin = ocui_core::profile::Fingerprint::try_from(
+            "pin-sha256:47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU=",
+        )
+        .unwrap();
+        let exits = [
+            ExitReason::AuthFailed,
+            ExitReason::CertUntrusted { pin: pin.clone() },
+            ExitReason::CertMismatch { pin },
+            ExitReason::CookieRejected,
+            ExitReason::UnexpectedPrompt,
+            ExitReason::OtpTimeout,
+            ExitReason::Exited {
+                code_or_signal: ExitKind::Code(1),
+            },
+        ];
+        let gave = [
+            GiveUpReason::TooManyFailures,
+            GiveUpReason::BudgetExceeded,
+            GiveUpReason::AuthFailed,
+            GiveUpReason::CertUntrusted,
+            GiveUpReason::CertMismatch,
+            GiveUpReason::NoPassword,
+            GiveUpReason::KeychainLocked,
+            GiveUpReason::KeychainDenied,
+            GiveUpReason::NoFingerprint,
+            GiveUpReason::OtpNeeded,
+            GiveUpReason::SignInNeeded,
+        ];
+        let mut texts: Vec<String> = exits
+            .iter()
+            .map(|r| format!("Error: {}", reason_text(r)))
+            .collect();
+        for r in gave {
+            texts.push(format!("Error: {} — gave up after 1 attempt", r.text()));
+            texts.push(format!("Error: {} — gave up after 8 attempts", r.text()));
+        }
+        texts.push(INSTALL_HELPER_TEXT.to_owned());
+        let (m, t) = model_after(|m, t| {
+            let _ = m.on_state(exited(pid(0), ExitReason::AuthFailed, 1), t, 0);
+        });
+        let base = of(&m, t);
+        assert!(base.action.is_some());
+        let mut two = 0;
+        for text in &texts {
+            let mut pm = base.clone();
+            pm.subtitle = Some(text.clone());
+            let h = harness(pm.clone(), pm.height());
+            let g = galleys_of(&h, text);
+            assert_eq!(g.len(), 1, "{text}");
+            assert!(!g[0].elided, "{text}");
+            assert!(g[0].rows.len() <= 3, "{text}");
+            // The rows drawn are the rows the model's height then counts.
+            fit_subtitle_rows(&h.ctx, &mut pm);
+            assert_eq!(usize::from(pm.subtitle_rows), g[0].rows.len(), "{text}");
+            two += usize::from(pm.subtitle_rows == 2);
+        }
+        assert!(two > 0, "some reasons wrap");
+        let long = "x".repeat(400);
+        let mut pm = base.clone();
+        pm.subtitle = Some(long.clone());
+        let h = harness(pm.clone(), pm.height());
+        let g = galleys_of(&h, &long);
+        assert_eq!(g[0].rows.len(), 3);
+        assert!(g[0].elided);
+        fit_subtitle_rows(&h.ctx, &mut pm);
+        assert_eq!(pm.subtitle_rows, 3);
+        let fonts = h;
+        // Every other card: 1 row.
+        let mut other = connected_work();
+        other.subtitle_rows = 3;
+        fit_subtitle_rows(&fonts.ctx, &mut other);
+        assert_eq!(other.subtitle_rows, 1);
+    }
+
+    /// Task 045.02 T26 (§4c a11y, glyphs): the traffic line's node is labelled `Sent …,
+    /// received …`; no node carries the arrows; a `★` name draws without a missing glyph.
+    #[test]
+    fn traffic_line_accesskit_and_glyphs() {
+        use ocui_core::traffic::{CounterLine, Totals};
+        let (mut m, t) = ui_model(2);
+        m.set_default(Some(pid(0)));
+        let _ = m.on_state(
+            TunnelState::Connected {
+                profile_id: pid(0),
+                ip: "10.0.0.2".parse().unwrap(),
+                since: 0,
+            },
+            t,
+            0,
+        );
+        m.set_traffic(Some(CounterLine::Totals(Totals {
+            bytes_in: 5_242_880,
+            bytes_out: 1536,
+        })));
+        let pm = of(&m, t);
+        let h = harness(pm.clone(), pm.height());
+        assert!(h.query_by_label("Sent 1.5 KB, received 5.0 MB").is_some());
+        assert!(!h.root().children_recursive().any(|n| {
+            n.accesskit_node()
+                .label()
+                .is_some_and(|l| l.starts_with('↑'))
+        }),);
+        assert_eq!(galleys_of(&h, "↑ 1.5 KB  ↓ 5.0 MB").len(), 1);
+    }
+
+    /// Task 045.02 T27 (§4c a11y countdown): the subtitle node keeps its label while the
+    /// seconds count down.
+    #[test]
+    fn countdown_label_stable() {
+        use ocui_core::reconnect::ReconnectView;
+        let (mut m, t) = ui_model(2);
+        let _ = m.on_state(
+            exited(
+                pid(0),
+                ocui_core::ipc::ExitReason::Exited {
+                    code_or_signal: ocui_core::ipc::ExitKind::Code(1),
+                },
+                1,
+            ),
+            t,
+            0,
+        );
+        m.on_reconnect(Some(ReconnectView::Waiting {
+            profile_id: pid(0),
+            attempt: 3,
+            until: t + std::time::Duration::from_secs(8),
+        }));
+        for d in [0, 1] {
+            let pm = of(&m, t + std::time::Duration::from_secs(d));
+            let h = harness(pm.clone(), pm.height());
+            assert!(h.query_by_label("Reconnecting… attempt 3").is_some(), "{d}");
+            assert!(
+                !h.root().children_recursive().any(|n| n
+                    .accesskit_node()
+                    .label()
+                    .is_some_and(|l| l.contains("next try in"))),
+                "{d}"
+            );
+            let want = format!("Reconnecting… attempt 3 · next try in {} s", 8 - d);
+            assert_eq!(galleys_of(&h, &want).len(), 1, "{d}");
+            // The switch reads `Cancel`.
+            assert_eq!(galleys_of(&h, "Cancel").len(), 1, "{d}");
+        }
+    }
+
+    /// Task 045.02 T28 (§4c keyboard): the action takes the switch's first-frame focus and Tab
+    /// slot; a disabled action leaves it to the first enabled row; clicks send the action.
+    #[test]
+    fn action_takes_switch_focus() {
+        use ocui_core::ipc::ExitReason;
+        // Edit Profile… (auth rejected).
+        let (m, t) = model_after(|m, t| {
+            let _ = m.on_state(exited(pid(0), ExitReason::AuthFailed, 1), t, 0);
+        });
+        let pm = of(&m, t);
+        let mut h = harness(pm.clone(), pm.height());
+        h.run();
+        assert_eq!(focused_label(&h), "Edit Profile…");
+        assert!(
+            !h.root()
+                .children_recursive()
+                .any(|n| n.accesskit_node().role() == egui::accesskit::Role::Switch)
+        );
+        h.key_press(Key::Tab);
+        h.run();
+        assert_eq!(focused_label(&h), "P00");
+        let mut h = harness(pm.clone(), pm.height());
+        h.get_by_label("Edit Profile…").click();
+        h.run();
+        assert_eq!(
+            h.state().sent,
+            [PopoverAction::Choose(MenuId::EditProfile(pid(0)))]
+        );
+        // Try again (another reason): a Toggle, the popover stays.
+        let (m, t) = model_after(|m, t| {
+            let _ = m.on_state(
+                exited(
+                    pid(0),
+                    ExitReason::Exited {
+                        code_or_signal: ocui_core::ipc::ExitKind::Code(1),
+                    },
+                    1,
+                ),
+                t,
+                0,
+            );
+        });
+        let pm = of(&m, t);
+        let mut h = harness(pm.clone(), pm.height());
+        h.get_by_label("Try again").click();
+        h.run();
+        assert_eq!(
+            h.state().sent,
+            [PopoverAction::Toggle(MenuId::Profile(pid(0)))]
+        );
+        // Profile deleted: `Try again` disabled; focus on the first enabled row.
+        let (mut m, t) = model_after(|m, t| {
+            let _ = m.on_state(exited(pid(0), ExitReason::AuthFailed, 1), t, 0);
+        });
+        m.set_profiles(
+            vec![ProfileEntry {
+                id: pid(1),
+                name: ProfileName::try_from("P01").unwrap(),
+                auth: Auth::Password,
+                address: None,
+            }],
+            false,
+        );
+        let pm = of(&m, t);
+        let mut h = harness(pm.clone(), pm.height());
+        h.run();
+        assert!(h.get_by_label("Try again").accesskit_node().is_disabled());
+        assert_eq!(focused_label(&h), "P01");
+        h.get_by_label("Try again").click();
+        h.run();
+        assert_eq!(h.state().sent, []);
     }
 }
