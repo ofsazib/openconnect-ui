@@ -715,12 +715,13 @@ fn card(ui: &mut Ui, m: &PopoverModel, key_focus: bool) -> Response {
         if m.fields.is_empty() {
             if let Some(sub) = &m.subtitle {
                 ui.add_space(SUBTITLE_H - 20.0);
+                // Through `text_galley` (task 045.01 r2 F1): a Profile name in it may hold `★`
+                // or `⌘`; one row, elided with `…` at the card's width.
                 ui.allocate_ui(egui::vec2(ui.available_width(), 20.0), |ui| {
                     ui.set_min_height(20.0);
-                    ui.add(
-                        egui::Label::new(egui::RichText::new(sub).small().color(secondary))
-                            .truncate(),
-                    );
+                    let font = egui::TextStyle::Small.resolve(ui.style());
+                    let g = text_galley(ui, sub, &font, secondary, Some(ui.available_width()));
+                    ui.add(egui::Label::new(g));
                 });
             }
         } else {
@@ -1874,5 +1875,130 @@ mod tests {
             assert_eq!(*c, color(p.secondary_text));
             assert!(r.contains_rect(*rect), "{rect:?} in {r:?}");
         }
+    }
+
+    /// Task 045.01 r2 F1 (class: a text holding a Profile name laid out outside `text_galley`):
+    /// the card subtitle, as `Last connected … · <name>` and as each status line that holds the
+    /// name, draws `★` and `⌘` under `egui_kittest`'s missing-glyph panic, from the icon family,
+    /// in one elided row inside the card; the subtitle keeps a `Label` AccessKit node.
+    #[test]
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one flat table of subtitle shapes and its checks"
+    )]
+    fn subtitle_name_glyphs_from_icon_family() {
+        type Setup = fn(&mut UiModel, Instant);
+        let shapes: [(&str, Setup, &str); 5] = [
+            (
+                "last connected",
+                |u, t| {
+                    let _ = u.on_state(
+                        TunnelState::Connected {
+                            profile_id: pid(0),
+                            ip: "10.0.0.2".parse().unwrap(),
+                            since: 0,
+                        },
+                        t,
+                        0,
+                    );
+                    let _ = u.on_state(TunnelState::Idle {}, t, 0);
+                },
+                "Last connected just now · {}",
+            ),
+            (
+                "connecting",
+                |u, t| drop(u.on_state(TunnelState::Connecting { profile_id: pid(0) }, t, 0)),
+                "Connecting to {}…",
+            ),
+            (
+                "awaiting otp",
+                |u, t| drop(u.on_state(TunnelState::AwaitingOtp { profile_id: pid(0) }, t, 0)),
+                "Waiting for code — {}",
+            ),
+            (
+                "suspended",
+                |u, t| {
+                    drop(u.on_state(
+                        TunnelState::Suspended {
+                            profile_id: pid(0),
+                            at: 0,
+                        },
+                        t,
+                        0,
+                    ));
+                },
+                "Paused for sleep — {}",
+            ),
+            (
+                "signing in",
+                |u, t| {
+                    let fx = u.on_click(MenuId::Profile(pid(0)), t);
+                    let Some(ocui_core::ui_model::Effect::Connect(_, click)) = fx.first().copied()
+                    else {
+                        panic!("{fx:?}")
+                    };
+                    u.on_sign_in_started(click);
+                },
+                "Signing in to {} in your browser…",
+            ),
+        ];
+        let icons = egui::FontFamily::Name(ICON_FAMILY.into());
+        for name in ["★ X", "a⌘b", &format!("★{}", "N".repeat(63))] {
+            for (case, setup, form) in shapes {
+                let (mut u, t) = ui_model(1);
+                u.set_profiles(
+                    vec![ProfileEntry {
+                        id: pid(0),
+                        name: ProfileName::try_from(name).unwrap(),
+                        auth: Auth::Password,
+                        address: None,
+                    }],
+                    false,
+                );
+                let _ = u.on_state(TunnelState::Idle {}, t, 0);
+                setup(&mut u, t);
+                let m = of(&u, t);
+                let want = form.replace("{}", name);
+                assert_eq!(m.subtitle.as_deref(), Some(want.as_str()), "{case} {name}");
+                let h = harness(m.clone(), m.height());
+                let all = shown(&h);
+                let sub = all.iter().find(|s| s.text == want).expect("subtitle drawn");
+                let card_right = WIDTH - PAD - 16.0;
+                assert!(
+                    sub.rect.right() <= card_right + 0.5,
+                    "{case} {name}: {:?}",
+                    sub.rect
+                );
+                assert_eq!(sub.elided, name.len() > 10, "{case} {name}");
+                let glyph = if name.contains('⌘') { "⌘" } else { "★" };
+                let fams: Vec<_> = texts(&h)
+                    .into_iter()
+                    .filter(|(x, ..)| x == glyph)
+                    .map(|(_, f, ..)| f)
+                    .collect();
+                assert!(
+                    !fams.is_empty() && fams.iter().all(|f| *f == icons),
+                    "{case} {name}"
+                );
+                assert!(
+                    h.query_all_by_role(Role::Label)
+                        .any(
+                            |n| n.accesskit_node().value().as_deref() == Some(want.as_str())
+                                || n.accesskit_node().label().as_deref() == Some(want.as_str())
+                        ),
+                    "{case} {name}: no Label node"
+                );
+            }
+        }
+        // The Trusted network line: the SSID text (it may hold `★`) is the subtitle.
+        let (mut u, t) = ui_model(1);
+        let _ = u.on_state(TunnelState::Idle {}, t, 0);
+        u.set_trusted(Some(ocui_core::trust::Ssid::parse("★ net").unwrap()));
+        let m = of(&u, t);
+        let sub = m.subtitle.clone().expect("trusted subtitle");
+        assert!(sub.contains("★ net"), "{sub}");
+        let h = harness(m.clone(), m.height());
+        assert!(shown(&h).iter().any(|s| s.text == sub));
+        assert!(texts(&h).iter().any(|(x, f, ..)| x == "★" && *f == icons));
     }
 }
