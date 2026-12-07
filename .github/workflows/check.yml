@@ -1,13 +1,17 @@
 # Seeded by keel: the same gates the task loop runs, so they hold outside Claude too.
 name: check
-# Disabled for now: runs only when started by hand (Actions tab → check → Run workflow).
-# To re-enable on every PR and push, replace `workflow_dispatch:` with the commented lines.
+# Runs on pull requests, pushes to dev and main, and by hand (Actions tab → check → Run workflow);
+# task 047 turned the triggers back on (they were hand-only since 1a877aaf).
+# Job coverage (task 047): the whole suite under cargo llvm-cov (scripts/app-test.sh --lcov, no
+# 80 % gate), uploaded to Codecov without a token; an upload failure never fails the job
+# (its fail_ci_if_error input is false). scripts/release/workflow-lint.mjs holds this job to its COVERAGE
+# constant (the one codecov/codecov-action step, pinned to a commit, contents: read).
 # "on" is quoted: YAML 1.1 reads a bare on as true (task 034 workflow lint).
 "on":
   workflow_dispatch:
-  # pull_request:
-  # push:
-  #   branches: [dev, main]
+  pull_request:
+  push:
+    branches: [dev, main]
 permissions:
   contents: read
 concurrency:
@@ -25,3 +29,22 @@ jobs:
         run: make host-tools
       - name: make check (includes security)
         run: make check
+  coverage:
+    runs-on: macos-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: install the pinned host tools (as in app)
+        run: make host-tools
+      - name: unit and integration tests under cargo llvm-cov (lcov; no 80 % gate)
+        run: bash scripts/app-test.sh --lcov lcov.info
+      - name: upload to Codecov (tokenless; never fails the job)
+        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        with:
+          files: lcov.info
+          disable_search: true
+          fail_ci_if_error: false

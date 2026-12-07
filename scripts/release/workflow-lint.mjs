@@ -50,7 +50,10 @@
 // every value under any `permissions` key `read` or `none`; triggers only from OTHER_TRIGGERS (so
 // no pull_request_target, workflow_run, schedule…); every step `uses` an action of OTHER_ACTIONS
 // (actions/checkout) pinned to a 40-hex commit and no job-level `uses`, so no workflow but
-// release.yml's `build` job can write a cache the release build restores (task 034.04).
+// release.yml's `build` job can write a cache the release build restores (task 034.04). The one
+// exception (task 047, G1): check.yml must have job `coverage`, and that job must deep-equal
+// COVERAGE (its one codecov/codecov-action step pinned to a commit, tokenless, contents: read,
+// fail_ci_if_error false; no needs, env or continue-on-error); the first differing path is reported.
 // Prints `workflow-lint: <n> files ok`; else one `workflow-lint: <file>: <path>: <what>` line per
 // problem. Exit: 0 ok; 1 any problem (an unparsable file included); 2 usage.
 import { execFileSync } from 'node:child_process';
@@ -153,6 +156,28 @@ const DRIFT = {
       ],
     },
   },
+};
+
+/**
+ * check.yml's job coverage, parsed (task 047, guard G1): the whole job must equal this object. It
+ * holds the one action outside release.yml other than actions/checkout: codecov/codecov-action
+ * pinned to the v7.1.1 commit, tokenless (no token, no use_oidc, no env), contents: read, and
+ * fail_ci_if_error false, so a failed upload never fails the job.
+ */
+const COVERAGE = {
+  'runs-on': 'macos-latest',
+  'timeout-minutes': 45,
+  permissions: { contents: 'read' },
+  steps: [
+    { uses: 'actions/checkout@11d5960a326750d5838078e36cf38b85af677262', with: { 'persist-credentials': false } },
+    { name: 'install the pinned host tools (as in app)', run: 'make host-tools' },
+    { name: 'unit and integration tests under cargo llvm-cov (lcov; no 80 % gate)', run: 'bash scripts/app-test.sh --lcov lcov.info' },
+    {
+      name: 'upload to Codecov (tokenless; never fails the job)',
+      uses: 'codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5',
+      with: { files: 'lcov.info', disable_search: true, fail_ci_if_error: false },
+    },
+  ],
 };
 
 /** Where a token may appear in release.yml: [path pattern, exact value, extra check of the step]. */
@@ -492,9 +517,17 @@ function checkOther(file, doc) {
   if (triggers.length === 0) say(file, 'on', 'no trigger');
   for (const t of triggers) if (!OTHER_TRIGGERS.includes(t)) say(file, keyPath('on', String(t)), 'trigger not allowed');
   for (const k of Object.keys(doc)) if (!TOP_KEYS.includes(k)) say(file, keyPath('', k), 'unknown top-level key');
-  for (const [name, job] of Object.entries(isMap(doc.jobs) ? doc.jobs : {})) {
-    if (!isMap(job)) continue;
+  const jobs = isMap(doc.jobs) ? doc.jobs : {};
+  if (file === 'check.yml' && !Object.hasOwn(jobs, 'coverage')) say(file, 'jobs.coverage', 'the coverage job is missing');
+  for (const [name, job] of Object.entries(jobs)) {
     const p = keyPath('jobs', name);
+    if (file === 'check.yml' && name === 'coverage') {
+      // G1 (task 047): the job equals COVERAGE exactly; its steps skip the OTHER_ACTIONS check below.
+      const d = firstDiff(job, COVERAGE, p);
+      if (d) say(file, d, "the coverage job must equal the lint's COVERAGE (codecov/codecov-action at its pinned commit, tokenless, contents: read, fail_ci_if_error false, no needs, env or continue-on-error)");
+      continue;
+    }
+    if (!isMap(job)) continue;
     if ('uses' in job) say(file, `${p}.uses`, 'a job-level uses (reusable workflow) is not allowed');
     (Array.isArray(job.steps) ? job.steps : []).forEach((step, i) => {
       if (!isMap(step) || !('uses' in step)) return;

@@ -541,3 +541,52 @@ for (const [name, edit, part] of W1) {
     if (!part.includes('expression refused')) assert.ok(r.err.includes(DRIFT_MSG), r.err);
   });
 }
+
+// Task 047 (plan G1): check.yml's job coverage must equal the lint's COVERAGE; codecov/codecov-action
+// is allowed nowhere else. Each edit is made inside the coverage job (or as named) of check.yml.
+const CODECOV = 'codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5';
+/** An edit of check.yml replacing `from` (exactly once in the whole file) with `to`. */
+const checkOnce = (from, to) => (d) => {
+  assert.equal(CHECK.split(from).length - 1, 1, `the edit's anchor must occur once in check.yml: ${from}`);
+  writeFileSync(join(d, 'check.yml'), CHECK.replace(from, to));
+};
+const COVERAGE_JOB = CHECK.slice(CHECK.indexOf('  coverage:\n'));
+const COVERAGE_REFUSED = [
+  ['fail_ci_if_error: true', checkOnce('fail_ci_if_error: false', 'fail_ci_if_error: true'), 'check.yml: jobs.coverage.steps[3].with.fail_ci_if_error: the coverage job must equal'],
+  ['a token', checkOnce('          disable_search: true\n', '          disable_search: true\n          token: x\n'), 'check.yml: jobs.coverage.steps[3].with.token: the coverage job must equal'],
+  ['use_oidc: true', checkOnce('          disable_search: true\n', '          disable_search: true\n          use_oidc: true\n'), 'check.yml: jobs.coverage.steps[3].with.use_oidc: the coverage job must equal'],
+  ['codecov pinned by a tag', checkOnce(`${CODECOV} # v7.1.1`, 'codecov/codecov-action@v7'), 'check.yml: jobs.coverage.steps[3].uses: the coverage job must equal'],
+  ['codecov pinned to another commit', checkOnce(CODECOV, `codecov/codecov-action@${'b'.repeat(40)}`), 'check.yml: jobs.coverage.steps[3].uses: the coverage job must equal'],
+  ['a test-defined action in place of codecov', checkOnce(`${CODECOV} # v7.1.1`, `ocui-test/action@${'a'.repeat(40)}`), 'check.yml: jobs.coverage.steps[3].uses: the coverage job must equal'],
+  ['contents: write', checkOnce('    permissions:\n      contents: read\n', '    permissions:\n      contents: write\n'), 'check.yml: jobs.coverage.permissions.contents: the coverage job must equal'],
+  ['id-token: write', checkOnce('    permissions:\n      contents: read\n', '    permissions:\n      contents: read\n      id-token: write\n'), 'check.yml: jobs.coverage.permissions.id-token: the coverage job must equal'],
+  ['needs: [app]', checkOnce('  coverage:\n    runs-on', '  coverage:\n    needs: [app]\n    runs-on'), 'check.yml: jobs.coverage.needs: the coverage job must equal'],
+  ['continue-on-error', checkOnce('  coverage:\n    runs-on', '  coverage:\n    continue-on-error: true\n    runs-on'), 'check.yml: jobs.coverage.continue-on-error: the coverage job must equal'],
+  ['a job env', checkOnce('  coverage:\n    runs-on', '  coverage:\n    env:\n      CODECOV_TOKEN: x\n    runs-on'), 'check.yml: jobs.coverage.env: the coverage job must equal'],
+  ['persist-credentials removed', checkOnce('        with:\n          persist-credentials: false\n', ''), 'check.yml: jobs.coverage.steps[0].with: the coverage job must equal'],
+  ['the coverage job removed', checkOnce(COVERAGE_JOB, ''), 'check.yml: jobs.coverage: the coverage job is missing'],
+  ['codecov copied into job app', checkOnce('      - name: make check (includes security)\n', `      - uses: ${CODECOV}\n      - name: make check (includes security)\n`), 'check.yml: jobs.app.steps[2].uses: not an allowed action pinned to a commit'],
+  ['codecov in another workflow', (d) => writeFileSync(join(d, 'other.yml'), `"on":\n  workflow_dispatch:\npermissions:\n  contents: read\njobs:\n  coverage:\n    runs-on: macos-15\n    steps:\n      - uses: ${CODECOV}\n`), 'other.yml: jobs.coverage.steps[0].uses: not an allowed action pinned to a commit'],
+  ['a top-level env in check.yml (N3)', checkOnce('permissions:\n  contents: read\nconcurrency:', 'env:\n  CODECOV_TOKEN: x\npermissions:\n  contents: read\nconcurrency:'), 'check.yml: env: unknown top-level key'],
+  ['a top-level defaults in check.yml (N3)', checkOnce('permissions:\n  contents: read\nconcurrency:', 'defaults:\n  run:\n    shell: sh\npermissions:\n  contents: read\nconcurrency:'), 'check.yml: defaults: unknown top-level key'],
+];
+for (const [name, edit, part] of COVERAGE_REFUSED) {
+  test(`refused (G1): ${name}`, () => {
+    const r = lintCopy(edit);
+    assert.equal(r.code, 1, `${name}: ${r.err}`);
+    assert.ok(r.err.includes(part), `${name}: ${r.err}`);
+  });
+}
+
+const CHECK_DOC = JSON.parse(spawnSync('/usr/bin/ruby', ['-e', 'require "yaml"; require "json"; print JSON.generate(YAML.safe_load(File.read(ARGV[0])))', join(WORKFLOWS, 'check.yml')], { encoding: 'utf8' }).stdout);
+
+test('check.yml triggers are workflow_dispatch, pull_request and push to dev and main', () => {
+  assert.deepEqual(CHECK_DOC.on, { workflow_dispatch: null, pull_request: null, push: { branches: ['dev', 'main'] } });
+});
+
+test('the app job neither needs nor is needed by coverage', () => {
+  assert.equal(CHECK_DOC.jobs.app.needs, undefined);
+  assert.equal(CHECK_DOC.jobs.coverage.needs, undefined);
+  assert.equal(CHECK_DOC.jobs.coverage.steps[3].with.fail_ci_if_error, false);
+  assert.equal(CHECK_DOC.jobs.coverage.steps[3].with.files, 'lcov.info');
+});
