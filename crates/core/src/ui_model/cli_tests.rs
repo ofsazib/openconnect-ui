@@ -20,6 +20,7 @@ fn entry(i: &str, name: &str) -> ProfileEntry {
         id: id(i),
         name: ProfileName::try_from(name).unwrap(),
         auth: Auth::Password,
+        address: None,
     }
 }
 

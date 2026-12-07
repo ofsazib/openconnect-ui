@@ -47,6 +47,7 @@ fn click() -> ClickId {
             id,
             name,
             auth: ocui_core::profile::Auth::Sso,
+            address: None,
         }],
         false,
         t,

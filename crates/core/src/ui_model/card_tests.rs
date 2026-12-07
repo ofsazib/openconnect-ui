@@ -20,6 +20,7 @@ fn entry(i: &str, name: &str) -> ProfileEntry {
         id: id(i),
         name: ProfileName::try_from(name).unwrap(),
         auth: Auth::Password,
+        address: None,
     }
 }
 
@@ -376,4 +377,202 @@ fn empty_kind_follows_the_placeholder() {
     assert_eq!(m.view(t).empty, Some(EmptyKind::Unreadable));
     let (m, t) = model();
     assert_eq!(m.view(t).empty, None);
+}
+
+/// Task 045.01 T1 (AC1, §13 State "fresh start"): a fresh Disconnected card has no subtitle; the
+/// status line stays `Disconnected` (the menu-bar item's text).
+#[test]
+fn fresh_disconnected_has_no_subtitle() {
+    let (mut m, t) = model();
+    let _ = m.on_state(TunnelState::Idle {}, t, WALL);
+    let v = m.view(t);
+    assert_eq!(v.card.title, "Disconnected");
+    assert_eq!(v.status, "Disconnected");
+    assert_eq!(v.card.subtitle, None);
+}
+
+/// Connected to `p`, then the user's Disconnect: the click, `Disconnecting`, `Idle`, all at `t`.
+fn user_disconnect(m: &mut UiModel, p: &str, t: Instant) {
+    let _ = m.on_state(connected(p, WALL), t, WALL);
+    let fx = m.on_click(MenuId::Profile(id(p)), t);
+    let Some(Effect::Disconnect(_, click)) = fx.first().copied() else {
+        panic!("{fx:?}")
+    };
+    m.on_disconnect_done(click);
+    let _ = m.on_state(TunnelState::Disconnecting {}, t, WALL);
+    let _ = m.on_state(TunnelState::Idle {}, t, WALL);
+}
+
+/// Task 045.01 T3 (AC2, §13 State "Connected → Disconnected by user").
+#[test]
+fn user_disconnect_sets_last_connected() {
+    let (mut m, t) = model();
+    user_disconnect(&mut m, P1, t);
+    let v = m.view(t);
+    assert_eq!(v.card.title, "Disconnected");
+    assert_eq!(
+        v.card.subtitle.as_deref(),
+        Some("Last connected just now · Work")
+    );
+    // Five minutes on.
+    let later = m.view(t + Duration::from_mins(5));
+    assert_eq!(
+        later.card.subtitle.as_deref(),
+        Some("Last connected 5 min ago · Work")
+    );
+}
+
+/// Task 045.01 T5 (§13 Error path, §8 "deleted since"): the record's Profile deleted → no
+/// subtitle; renamed (same id) → the new name.
+#[test]
+fn deleted_last_profile_hides_subtitle() {
+    let (mut m, t) = model();
+    user_disconnect(&mut m, P1, t);
+    m.set_profiles(vec![entry(P2, "Home")], false);
+    assert_eq!(m.view(t).card.subtitle, None);
+    m.set_profiles(vec![entry(P1, "Q00"), entry(P2, "Home")], false);
+    assert_eq!(
+        m.view(t).card.subtitle.as_deref(),
+        Some("Last connected just now · Q00")
+    );
+}
+
+/// Task 045.01 T18: the subtitle table. Connected → `None` (the fields); a status line other
+/// than the title → that line; the title repeated → the record, else `None`.
+#[test]
+fn subtitle_table() {
+    type Setup = fn(&mut UiModel, Instant);
+    let rows: [(&str, Setup, Option<&str>); 8] = [
+        ("starting", |_, _| {}, Some("Starting…")),
+        (
+            "connected",
+            |m, t| drop(m.on_state(connected(P1, WALL), t, WALL)),
+            None,
+        ),
+        (
+            "keychain locked",
+            |m, t| {
+                let _ = m.on_state(TunnelState::Idle {}, t, WALL);
+                m.set_notice(Notice::KeychainLocked);
+            },
+            Some("Keychain locked"),
+        ),
+        (
+            "trusted",
+            |m, t| {
+                let _ = m.on_state(TunnelState::Idle {}, t, WALL);
+                m.set_trusted(Some(crate::trust::Ssid::parse("Home").unwrap()));
+            },
+            None,
+        ),
+        (
+            "disconnecting",
+            |m, t| drop(m.on_state(TunnelState::Disconnecting {}, t, WALL)),
+            Some("Disconnecting…"),
+        ),
+        (
+            "error",
+            |m, t| drop(m.on_state(exited(P1), t, WALL)),
+            Some("Error: openconnect exited"),
+        ),
+        (
+            "idle, record",
+            |m, t| user_disconnect(m, P1, t),
+            Some("Last connected just now · Work"),
+        ),
+        (
+            "idle, no record",
+            |m, t| drop(m.on_state(TunnelState::Idle {}, t, WALL)),
+            None,
+        ),
+    ];
+    for (name, setup, want) in rows {
+        let (mut m, t) = model();
+        setup(&mut m, t);
+        let v = m.view(t);
+        if name == "trusted" {
+            // The Trusted network text differs from the title: it is the subtitle.
+            assert_ne!(v.status, v.card.title, "{name}");
+            assert_eq!(
+                v.card.subtitle.as_deref(),
+                Some(v.status.as_str()),
+                "{name}"
+            );
+            continue;
+        }
+        assert_eq!(v.card.subtitle.as_deref(), want, "{name}: {}", v.status);
+    }
+}
+
+/// Task 045.01 T19: the record is written when the state leaves `Connected` (to `Idle`,
+/// `Exited`, `Suspended`, `Disconnecting`), and only then; a later session replaces it; a
+/// Helper-link loss writes none (Known limit K2).
+#[test]
+fn last_connected_written_on_leaving_connected_only() {
+    let suspended = TunnelState::Suspended {
+        profile_id: id(P1),
+        at: 0,
+    };
+    for (name, next) in [
+        ("idle", TunnelState::Idle {}),
+        ("exited", exited(P1)),
+        ("suspended", suspended),
+        ("disconnecting", TunnelState::Disconnecting {}),
+    ] {
+        let (mut m, t) = model();
+        let _ = m.on_state(connected(P1, WALL), t, WALL);
+        let _ = m.on_state(next, t, WALL);
+        assert_eq!(m.last_connected, Some((id(P1), t)), "{name}");
+    }
+    let none: [(&str, TunnelState, TunnelState); 3] = [
+        (
+            "connecting → idle",
+            TunnelState::Connecting { profile_id: id(P1) },
+            TunnelState::Idle {},
+        ),
+        ("idle → idle", TunnelState::Idle {}, TunnelState::Idle {}),
+        (
+            "awaiting otp → exited",
+            TunnelState::AwaitingOtp { profile_id: id(P1) },
+            exited(P1),
+        ),
+    ];
+    for (name, a, b) in none {
+        let (mut m, t) = model();
+        let _ = m.on_state(a, t, WALL);
+        let _ = m.on_state(b, t, WALL);
+        assert_eq!(m.last_connected, None, "{name}");
+    }
+    // A later session replaces the record.
+    let (mut m, t) = model();
+    user_disconnect(&mut m, P1, t);
+    let t2 = t + Duration::from_secs(10);
+    user_disconnect(&mut m, P2, t2);
+    assert_eq!(m.last_connected, Some((id(P2), t2)));
+    // Connected → Helper down → Idle: no record.
+    let (mut m, t) = model();
+    let _ = m.on_state(connected(P1, WALL), t, WALL);
+    m.on_helper_down();
+    let _ = m.on_state(TunnelState::Idle {}, t, WALL);
+    assert_eq!(m.last_connected, None);
+    assert_eq!(m.view(t).card.subtitle, None);
+}
+
+/// Task 045.01 T20: while the record shows, the next deadline is its next minute under one
+/// hour, then its next hour; none while connected.
+#[test]
+fn last_connected_ticks_each_minute_then_hour() {
+    let s = Duration::from_secs;
+    let (mut m, t) = model();
+    user_disconnect(&mut m, P1, t);
+    // `t` is the record's instant (the uptime anchor of `connected(_, WALL)` is `t` too).
+    assert_eq!(m.next_deadline(t + s(10)), Some(t + s(60)));
+    assert_eq!(m.next_deadline(t + s(59 * 60 + 30)), Some(t + s(3600)));
+    assert_eq!(m.next_deadline(t + s(61 * 60)), Some(t + s(7200)));
+    // Connected (anchor `t + 10 s`): the uptime step, not the record's `t + 11 min`.
+    let _ = m.on_state(connected(P1, WALL), t + s(10), WALL);
+    assert_eq!(
+        m.next_deadline(t + s(10 * 60 + 55)),
+        Some(t + s(11 * 60 + 10))
+    );
 }
