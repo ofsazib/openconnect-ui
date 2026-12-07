@@ -197,6 +197,13 @@ fn forked_child_is_not_served() {
     assert!(t.contains("child start"), "{t}");
     assert!(t.contains("child none"), "{t}");
     assert!(!t.contains("child reply"), "{t}");
+    // The parent's `pong` line can land after the probe ends (task 047): wait for it, then give a
+    // second `pong` 500 ms to show.
+    assert!(
+        j.job.wait_stderr("event=\"pong\"", WAIT),
+        "{}",
+        j.job.stderr()
+    );
     std::thread::sleep(Duration::from_millis(500));
     assert_eq!(
         j.job.stderr().matches("event=\"pong\"").count(),
@@ -478,6 +485,14 @@ fn commands_over_xpc() {
         assert_eq!(lines, want, "{}", j.job.stderr());
         assert_eq!(out.status.success(), ok, "{lines:?}");
     }
+    // The Helper logs the refusal after it drops the oversize row's connection, so the probe can
+    // end first: wait for the line (task 047), then read the whole log.
+    assert!(
+        j.job
+            .wait_stderr("event=\"envelope_refused\" kind=\"oversize\"", WAIT),
+        "{}",
+        j.job.stderr()
+    );
     let log = j.job.stderr();
     assert!(
         log.contains("envelope_refused") && log.contains("kind=\"oversize\""),
