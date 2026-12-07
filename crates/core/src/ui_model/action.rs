@@ -5,10 +5,11 @@ use std::fmt;
 use crate::profile::ProfileId;
 
 const PROFILE_PREFIX: &str = "profile:";
+const EDIT_PREFIX: &str = "edit_profile:";
 
 /// A menu item id (closed list). [`MenuId::parse`] reads exactly the strings [`fmt::Display`]
 /// writes: `status`, `helper_action`, `helper_note`, `traffic`, `note`, `hotkey_note`, `cancel_sign_in`, `kill_switch_off`, `no_profiles`,
-/// `profile:<uuid>`, `disconnect`, `settings`, `view_logs`, `quit`.
+/// `profile:<uuid>`, `edit_profile:<uuid>` (task 045.02), `disconnect`, `settings`, `view_logs`, `quit`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum MenuId {
     /// The status line (disabled).
@@ -32,6 +33,9 @@ pub enum MenuId {
     NoProfiles,
     /// One Profile.
     Profile(ProfileId),
+    /// `Edit Profile…`, the Failed card's action after an authentication rejection: opens
+    /// Settings on that Profile (task 045.02).
+    EditProfile(ProfileId),
     /// `Disconnect`, shown while the active Profile id matches no Profile.
     Disconnect,
     /// `Settings…`: opens the Settings window (task 011).
@@ -61,9 +65,15 @@ impl MenuId {
             "view_logs" => Some(Self::ViewLogs),
             "quit" => Some(Self::Quit),
             _ => {
-                let id = ProfileId::parse(s.strip_prefix(PROFILE_PREFIX)?).ok()?;
+                let (rest, make): (&str, fn(ProfileId) -> Self) =
+                    if let Some(rest) = s.strip_prefix(EDIT_PREFIX) {
+                        (rest, Self::EditProfile)
+                    } else {
+                        (s.strip_prefix(PROFILE_PREFIX)?, Self::Profile)
+                    };
+                let id = make(ProfileId::parse(rest).ok()?);
                 // Only the canonical form the menu itself writes.
-                (Self::Profile(id).to_string() == s).then_some(Self::Profile(id))
+                (id.to_string() == s).then_some(id)
             }
         }
     }
@@ -82,6 +92,7 @@ impl fmt::Display for MenuId {
             Self::KillSwitchOff => f.write_str("kill_switch_off"),
             Self::NoProfiles => f.write_str("no_profiles"),
             Self::Profile(id) => write!(f, "{PROFILE_PREFIX}{id}"),
+            Self::EditProfile(id) => write!(f, "{EDIT_PREFIX}{id}"),
             Self::Disconnect => f.write_str("disconnect"),
             Self::Settings => f.write_str("settings"),
             Self::ViewLogs => f.write_str("view_logs"),

@@ -977,3 +977,77 @@ fn not_found_in_applications_registers_through_controller() {
     assert_eq!(login.names(), ["status", "register", "status"]);
     h.shutdown();
 }
+
+/// Task 045.02 T23 (AC 3, §8 Profile deleted, F6): the Failed card's `Edit Profile…` opens
+/// Settings on that Profile (closed, open on another, dirty); after the Profile is deleted the
+/// card offers a disabled `Try again` and Settings does not select it.
+#[test]
+fn edit_profile_opens_settings_on_profile() {
+    let (mut h, ids) = harness(&[("Work", "alice"), ("Home", "bob")]);
+    let (work, home) = (ids[0], ids[1]);
+    h.fake.publish(&Reply::StateChanged {
+        state: TunnelState::Exited {
+            profile_id: work,
+            reason: ocui_core::ipc::ExitReason::AuthFailed,
+            at: wall_now(),
+            was_connected: false,
+        },
+    });
+    h.pump_until(|m| matches!(m, UiMsg::State(TunnelState::Exited { .. })));
+    let pop = ocui_core::popover::PopoverModel::of(&h.ctl().view(Instant::now()));
+    let action = pop.action.expect("Failed card action");
+    assert_eq!(action.label, "Edit Profile…");
+    assert!(action.enabled && action.closes);
+    let target = action.target.unwrap();
+    assert_eq!(target, MenuId::EditProfile(work));
+    // Closed → opened on Work.
+    h.handle(UiMsg::Menu(target.to_string()));
+    assert_eq!(h.ctl().take_window_wish(), WindowWish::Show);
+    h.settle();
+    assert_eq!(
+        h.ctl().settings_view().unwrap().selected,
+        Some(Selected::Existing(work))
+    );
+    // Open on Home (clean) → Work.
+    h.settings(SettingsMsg::Select(home));
+    h.settle();
+    h.handle(UiMsg::Menu(target.to_string()));
+    h.settle();
+    assert_eq!(
+        h.ctl().settings_view().unwrap().selected,
+        Some(Selected::Existing(work))
+    );
+    // Dirty → the unsaved prompt, the selection kept.
+    h.settings(SettingsMsg::Select(home));
+    h.settle();
+    *edit(h.ctl().settings_form().unwrap().name) = "Typed".into();
+    h.handle(UiMsg::Menu(target.to_string()));
+    assert!(h.ctl().settings().unwrap().prompt().is_some());
+    assert_eq!(
+        h.ctl().settings_view().unwrap().selected,
+        Some(Selected::Existing(home))
+    );
+    h.settings(SettingsMsg::Answer(PromptChoice::Discard));
+    h.settle();
+    // Work deleted while Failed: `Try again`, disabled; Settings no longer lists or selects it.
+    h.settings(SettingsMsg::Select(work));
+    h.settle();
+    h.settings(SettingsMsg::DeleteClicked);
+    h.settings(SettingsMsg::Answer(PromptChoice::Confirm));
+    h.pump_until(|m| matches!(m, UiMsg::SettingsDone(_)));
+    let pop = ocui_core::popover::PopoverModel::of(&h.ctl().view(Instant::now()));
+    let action = pop.action.expect("Failed card action");
+    assert_eq!(action.label, "Try again");
+    assert!(!action.enabled);
+    assert_eq!(action.target, None);
+    assert_eq!(
+        h.handle(UiMsg::Menu(format!("edit_profile:{work}"))),
+        Control::Continue
+    );
+    h.handle(UiMsg::Menu("settings".into()));
+    h.settle();
+    let v = h.ctl().settings_view().unwrap();
+    assert!(!v.rows.iter().any(|r| r.id == work));
+    assert_ne!(v.selected, Some(Selected::Existing(work)));
+    h.shutdown();
+}

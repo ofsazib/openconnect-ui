@@ -7,7 +7,7 @@ use super::*;
 use crate::hotkey::Shortcut;
 use crate::ipc::TunnelState;
 use crate::profile::{Auth, ProfileId, ProfileName};
-use crate::ui_model::{AnimFrame, Card, ProfileEntry, ProfileInfo, UiModel};
+use crate::ui_model::{AnimFrame, Card, ProfileEntry, ProfileInfo, SwitchVerb, UiModel};
 
 const P1: &str = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1";
 const P2: &str = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2";
@@ -301,9 +301,13 @@ fn every_item_view() -> View {
                 on: true,
                 enabled: true,
                 target: Some(MenuId::Profile(id(P1))),
+                verb: SwitchVerb::Disconnect,
             },
             marked: Some((id(P1), Dot::Up)),
             subtitle: None,
+            traffic: None,
+            subtitle_label: None,
+            action: None,
         },
         empty: Some(EmptyKind::NoProfiles),
         profiles: vec![ProfileInfo {
@@ -1141,4 +1145,62 @@ fn height_without_subtitle() {
     let idle = PopoverModel::of(&m.view(t));
     assert_eq!(idle.subtitle, None);
     assert!((starting.height() - idle.height() - SUBTITLE_H).abs() < 1e-3);
+}
+
+/// Task 045.02 T8 (Q5): with the Helper missing, `Install Helper…` is the card's action and no
+/// action row; with it outdated, `Update Helper…` stays a row and the card has no action.
+#[test]
+fn helper_missing_action_moves_to_card() {
+    use crate::helper_setup::HelperHealth as H;
+    let t = Instant::now();
+    let mut m = UiModel::new(entries(1), false, t);
+    m.on_helper_down();
+    m.on_helper_check(H::Missing);
+    let pop = PopoverModel::of(&m.view(t));
+    let a = pop.action.clone().expect("action");
+    assert_eq!(a.label, "Install Helper…");
+    assert_eq!(a.target, Some(MenuId::HelperAction));
+    assert!(a.enabled && a.closes);
+    assert!(!pop.actions.iter().any(|r| r.id == MenuId::HelperAction));
+    let mut m = UiModel::new(entries(1), false, t);
+    let _ = m.on_state(TunnelState::Idle {}, t, 0);
+    m.on_helper_check(H::Outdated {
+        helper: None,
+        app: crate::ipc::Version {
+            major: 0,
+            minor: 1,
+            patch: 0,
+        },
+    });
+    let pop = PopoverModel::of(&m.view(t));
+    assert_eq!(pop.action, None);
+    assert!(
+        pop.actions
+            .iter()
+            .any(|r| r.id == MenuId::HelperAction && r.label == "Update Helper…")
+    );
+}
+
+/// Task 045.02 T29 (§4c sizes): the traffic line and each reason row add their height; the
+/// width is unchanged.
+#[test]
+fn height_with_traffic_and_reason_rows() {
+    let base = idle_model(1);
+    let mut with = base.clone();
+    with.traffic = Some(("↑".to_owned(), "Sent".to_owned()));
+    assert!((with.height() - base.height() - TRAFFIC_H).abs() < f32::EPSILON);
+    let mut one = base.clone();
+    one.subtitle = Some("x".to_owned());
+    one.subtitle_rows = 1;
+    for (rows, add) in [(2u8, REASON_ROW_H), (3, 2.0 * REASON_ROW_H)] {
+        let mut m = one.clone();
+        m.subtitle_rows = rows;
+        assert!((m.height() - one.height() - add).abs() < 1e-4, "{rows}");
+    }
+    assert_eq!(
+        idle_model(1).subtitle_rows,
+        1,
+        "the model's default; the view fits it"
+    );
+    assert!((WIDTH - 380.0).abs() < f32::EPSILON);
 }

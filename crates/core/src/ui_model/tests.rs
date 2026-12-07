@@ -1585,3 +1585,24 @@ fn cancel_sign_in_menu_id() {
         assert_eq!(MenuId::parse(bad), None, "{bad}");
     }
 }
+
+/// Task 045.02 T3 (Guard G1): `edit_profile:<uuid>` round trips; every other shape is refused.
+#[test]
+fn menu_id_edit_profile_round_trip() {
+    let m = MenuId::EditProfile(id(P1));
+    assert_eq!(m.to_string(), format!("edit_profile:{P1}"));
+    assert_eq!(MenuId::parse(&m.to_string()), Some(m));
+    let upper = format!("edit_profile:{}", P1.to_uppercase());
+    let trailing = format!("edit_profile:{P1} ");
+    // A construct defined here, which no parser arm knows.
+    let unknown = format!("open_window:{P1}");
+    for s in [
+        "edit_profile:",
+        "edit_profile:x",
+        upper.as_str(),
+        trailing.as_str(),
+        unknown.as_str(),
+    ] {
+        assert_eq!(MenuId::parse(s), None, "{s:?}");
+    }
+}

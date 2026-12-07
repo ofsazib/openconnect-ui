@@ -259,3 +259,37 @@ fn debug_has_no_address() {
     assert!(!format!("{e:?}").contains("10.8.0.5"));
     assert_eq!(POLL_STEP, std::time::Duration::from_secs(5));
 }
+
+/// Task 045.02 T1 (AC 1): the card's traffic line and its AccessKit label.
+#[test]
+fn card_traffic_text_ac() {
+    let t = Totals {
+        bytes_in: 5_242_880,
+        bytes_out: 1536,
+    };
+    assert_eq!(card_traffic_text(t), "↑ 1.5 KB  ↓ 5.0 MB");
+    assert_eq!(card_traffic_label(t), "Sent 1.5 KB, received 5.0 MB");
+}
+
+/// Task 045.02 T2 (§4c, up to TB): `format_bytes_binary` on both sides of each unit boundary.
+#[test]
+fn format_bytes_binary_table() {
+    const K: u64 = 1024;
+    let rows: [(u64, &str); 12] = [
+        (0, "0 B"),
+        (1023, "1023 B"),
+        (1024, "1.0 KB"),
+        (1075, "1.0 KB"),
+        (1076, "1.1 KB"),
+        (1_048_524, "1023.9 KB"),
+        (1_048_525, "1.0 MB"),
+        (K * K * K, "1.0 GB"),
+        (K * K * K * K, "1.0 TB"),
+        (K * K * K * K * K, "1024.0 TB"),
+        (u64::MAX, "16777216.0 TB"),
+        (1536, "1.5 KB"),
+    ];
+    for (n, text) in rows {
+        assert_eq!(format_bytes_binary(n), text, "{n}");
+    }
+}
