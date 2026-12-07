@@ -11,7 +11,8 @@
 // - the Rust crates: the closure of normal (non-dev, non-build) dependency edges from the shipped
 //   packages agent, helper, cli and ocui-core in `cargo metadata --format-version 1 --locked
 //   --offline --filter-platform <triple>` for aarch64-apple-darwin and x86_64-apple-darwin (the
-//   union), minus the workspace packages, sorted by name then version; source = the crate's
+//   union), minus the workspace packages, sorted by name then version (cargo metadata unifies
+//   features with the dev-dependencies, so the closure can hold a crate only test builds compile); source = the crate's
 //   `repository`, else https://crates.io/crates/<name>. The licence cell, closed list: `license`
 //   set → that expression; `license` null and `license_file` set → `see <license_file> in the
 //   crate`; both null → error.
@@ -88,7 +89,7 @@ export function render(metas, tsv) {
     '',
     '### Rust crates',
     '',
-    `${list.length} crates are compiled into the Agent, the Helper and \`ocui\` (normal dependencies of the packages ${SHIPPED.join(', ')} for ${TRIPLES.join(' and ')}).`,
+    `${list.length} crates: the normal dependencies of the packages ${SHIPPED.join(', ')} (the Agent, the Helper and \`ocui\`) for ${TRIPLES.join(' and ')}, as \`cargo metadata\` resolves them. Its resolve unifies features with the dev-dependencies, so a crate only the test builds compile can be listed too.`,
     '',
     '| Crate | Version | Licence | Source |',
     '| --- | --- | --- | --- |',
