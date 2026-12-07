@@ -7,8 +7,7 @@ workflow runs as a dry run on any branch (`gh workflow run release.yml --ref <br
 034.04): it builds both apps, renders and audits the cask and install-tests both zips, and
 publishes nothing. A push to `main` runs only `verify`, `build` and `scan` (task 034.05): it fills
 `main`'s keg and Rust caches for the tag run and publishes nothing. Users get it
-with `brew install --cask ofsazib/tap/openconnect-ui` and `brew upgrade` (README, _Install with
-Homebrew_).
+with `brew install --cask ofsazib/tap/openconnect-ui` and `brew upgrade` (README, _Install_).
 
 ## One-time setup (done)
 
