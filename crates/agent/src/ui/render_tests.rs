@@ -51,6 +51,11 @@ pub struct DrawnText {
     pub bg: Color32,
     /// The galley was elided (cut with `…` to its width).
     pub elided: bool,
+    /// The galley's rect at its paint position (task 045.03).
+    pub rect: egui::Rect,
+    /// The galley's layout job asks for justified rows and it has more than one row, so egui
+    /// stretched its rows to the wrap width (task 045.03).
+    pub justified: bool,
 }
 
 /// `top` (premultiplied) over the opaque `under`.
@@ -124,10 +129,28 @@ pub fn drawn_texts<S>(h: &Harness<'_, S>) -> Vec<DrawnText> {
                         color,
                         bg,
                         elided: t.galley.elided,
+                        rect,
+                        justified: t.galley.job.justify && t.galley.rows.len() > 1,
                     });
                 }
             }
             _ => {}
+        });
+    }
+    out
+}
+
+/// Every filled rectangle of the frame `h` drew last, in paint order, with its fill
+/// (task 045.03: a card is found by its fill).
+pub fn filled_rects<S>(h: &Harness<'_, S>) -> Vec<(egui::Rect, Color32)> {
+    let mut out = Vec::new();
+    for clipped in &h.output().shapes {
+        walk(&clipped.shape, &mut |shape| {
+            if let Shape::Rect(r) = shape
+                && r.fill.a() > 0
+            {
+                out.push((r.rect, r.fill));
+            }
         });
     }
     out

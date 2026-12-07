@@ -7,8 +7,8 @@
 //! | state | controls |
 //! | --- | --- |
 //! | no snapshot yet, `settings.toml` read-only, or a job of its own in flight | every control disabled |
-//! | Location `Denied` / `Restricted` / `Unknown` | the note and `Open Privacy Settings…`; rows greyed; the field, `+`, `Add current network` and `Remove` disabled; the toggle enabled |
-//! | otherwise | all enabled; the field and `+` disabled at 50 rows (tooltip); `Remove` only with a selection |
+//! | Location `Denied` / `Restricted` / `Unknown` | the note and `Open Privacy Settings…`; rows greyed; the field, `Add`, `Add current network` and `Remove` disabled; the toggle enabled |
+//! | otherwise | all enabled; the field and `Add` disabled at 50 rows (tooltip); `Remove` only with a selection |
 //!
 //! `RequestLocation` is made only by `Add` to an empty list and by `AddCurrent`, each while the
 //! authorization is `NotDetermined` or not yet known; `ReadCurrentSsid` only by `AddCurrent`;
@@ -25,7 +25,7 @@ use super::{SettingsEffect, text};
 pub enum TrustedMsg {
     /// The name field's text changed.
     Edit(String),
-    /// `+`.
+    /// `Add`.
     Add,
     /// `Add current network`.
     AddCurrent,
@@ -82,9 +82,9 @@ pub struct TrustedView {
     pub rows_enabled: bool,
     /// The name field's text.
     pub input: String,
-    /// The name field and `+` can be used.
+    /// The name field and `Add` can be used.
     pub add: bool,
-    /// The tooltip of a disabled `+` at 50 rows.
+    /// The tooltip of a disabled `Add` at 50 rows.
     pub add_tooltip: Option<&'static str>,
     /// `Add current network`.
     pub add_current: bool,
