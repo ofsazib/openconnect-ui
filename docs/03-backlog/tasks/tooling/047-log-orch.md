@@ -29,6 +29,8 @@ task: 047 · branch: task/047-open-source-readiness · security_sensitive: false
 | 2026-12-07 23:15 | 2    | orchestrator | implementer resumed from ca42a08e (previous implementer gone: transcript not found) | | | | fresh Opus implementer for KF-020/KF-021 + Step 6b |
 | 2026-12-08 00:28 | 2    | task-implementer (Opus, build, fresh, resume 5ba2bde0) | blocked (coverage lcov merge; origin/dev moved) | 71m | 047-log-imp-r1d.md | 1d854852 | KF-020 + KF-021 fixed (flags_of SIGPIPE, make -n bundle foreach, perf settle 30 s, library-validation probe gate); run 47879740155: app green, coverage 2374/2374 tests green then llvm-profdata merge failed on one corrupt .profraw |
 | 2026-12-08 00:28 | 3    | orchestrator | merged origin/dev d44fa93a (045.02) | | | b743f289 | known-failures.md: kept ours, deleted KF-017..KF-021 (fixed by 047, per the file's own rule; dev's duplicate KF-019 too); rows KF-001..016 identical to dev; clippy + render/screenshot tests green |
+| 2026-12-08 01:28 | 2    | task-implementer (Opus, build, resumed) | blocked (xpc_e2e race outside scope) | 59m | 047-log-imp-r1e.md | f6836c4f | coverage merge: Conn::drop waits for probe exit + `--failure-mode all` with coverage-merge-check.mjs (≤1 partial profile); screenshots unchanged after 045.02; run 47893025850: app green, coverage 2402/2403, `helper::xpc_e2e commands_over_xpc` failed (xpc_e2e.rs:482 reads Helper stderr before `envelope_refused` is written) |
+| 2026-12-08 01:28 | 3    | orchestrator | status Blocked |  |  |  | escalated: xpc_e2e race outside scope |
 
 ## Decisions
 
@@ -51,6 +53,7 @@ task: 047 · branch: task/047-open-source-readiness · security_sensitive: false
 - 2026-12-08 00:28 — coverage profile-merge failure: in scope, no human ruling needed — the coverage job, its codecov upload and `scripts/app-test.sh --lcov` are this task's own §2 deliverables (R5), and AC 5 needs them green. The implementer finds the root cause (e.g. a child process killed mid-write leaving a partial .profraw) and fixes it without hiding real failures; a one-run flake is not accepted as green without a cause.
 - 2026-12-08 00:28 — KF rows: the human said "close"; known-failures.md's own rule is "delete the row in the change that fixes it", so KF-017..KF-021 are deleted (not marked closed) at the merge. Their details stay in 047-log-imp-r1b/c/d.md.
 - 2026-12-08 00:28 — task doc §8: implementer's KF-021 Known-limits text added as given.
+- 2026-12-08 01:28 — verified run 47893025850 (headSha fa508701 = pushed HEAD): app success; coverage failed only on `helper::xpc_e2e commands_over_xpc` (2402/2403). 047 doesn't touch xpc_e2e.rs or crates/helper/src; its only common/ change is `Conn::drop`, which xpc_e2e doesn't use (it uses common::xpc::job). Pre-existing race exposed by the slower instrumented build → outside scope, escalate.
 
 ## Related logs
 
@@ -62,3 +65,4 @@ task: 047 · branch: task/047-open-source-readiness · security_sensitive: false
 - [047-log-imp-r1b.md](047-log-imp-r1b.md)
 - [047-log-imp-r1c.md](047-log-imp-r1c.md)
 - [047-log-imp-r1d.md](047-log-imp-r1d.md)
+- [047-log-imp-r1e.md](047-log-imp-r1e.md)
