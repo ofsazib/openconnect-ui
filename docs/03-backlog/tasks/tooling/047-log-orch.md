@@ -12,6 +12,8 @@ task: 047 · branch: task/047-open-source-readiness · security_sensitive: false
 | 2026-12-07 14:53 | 2    | task-reviewer (Opus, plan) | plan review: FAIL | 4m | 047-log-rev-r1-plan.md | | F1 CI run unproven, F2 host-tools, F3 link kinds, F4 section contents; F5/F6 wording applied |
 | 2026-12-07 14:54 | 2    | task-implementer (Opus, build, resumed) | plan | 2m | 047-log-plan.md | 7fffc17b | plan fix F1–F4, N1–N3 folded in |
 | 2026-12-07 14:56 | 2    | task-reviewer (Opus, plan, resumed) | plan review: PASS (with edits) | 1m | 047-log-rev-r1-plan2.md | | F1–F6 fixed; F7 wording applied to plan line 22 |
+| 2026-12-07 15:35 | 2    | task-implementer (Opus, build, resumed) | blocked | 39m | 047-log-imp-r1.md | aa1eaaf9 | F1 run 47788315557 red in app+coverage at make host-tools → security-db: stale crates/it/Cargo.lock (KF-017, pre-existing on dev); make security red on RUSTSEC-2026-0649 serde_json (KF-018, pre-existing) |
+| 2026-12-07 15:35 | 3    | orchestrator | status Blocked |  |  |  | escalated to human |
 
 ## Decisions
 
@@ -24,6 +26,7 @@ task: 047 · branch: task/047-open-source-readiness · security_sensitive: false
 - 2026-12-07 14:53 — R1 (turn on check.yml triggers, undoing human commit 1a877aaf): proceed — the human-accepted task doc AC 5 requires the coverage job on PRs and pushes; F1's green dispatched run on the task branch is the gate, and a red `app` job outside the task's scope escalates.
 - 2026-12-07 14:53 — plan notes N1–N3: accept as suggestions, passed to the implementer with the fix.
 - 2026-12-07 14:56 — plan re-check: only F7 [wording] → PASS with edits; replacement applied to 047-log-plan.md as written; implementer resumed with `plan review: passed 047-log-rev-r1-plan2.md`.
+- 2026-12-07 15:35 — implementer `blocked` on R1's stop rule: verified `origin/dev:crates/it/Cargo.lock` lists agent/ocui-core 0.1.3 (release bump ee2f81cd missed it) and run 47788315557 failed both jobs on 81e88c70. Outside the task's scope → status Blocked, no review, escalate. Everything else built and green per the implementer's final runs.
 
 ## Related logs
 
@@ -31,3 +34,4 @@ task: 047 · branch: task/047-open-source-readiness · security_sensitive: false
 - [047-log-plan.md](047-log-plan.md)
 - [047-log-rev-r1-plan.md](047-log-rev-r1-plan.md)
 - [047-log-rev-r1-plan2.md](047-log-rev-r1-plan2.md)
+- [047-log-imp-r1.md](047-log-imp-r1.md)
