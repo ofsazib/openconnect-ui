@@ -43,6 +43,12 @@ tests with coverage (80 % of lines), the Helper import check and `make security`
 cargo audit, cargo deny, osv-scanner, semgrep). It must pass before every push. Tests come first:
 every acceptance criterion and every line of the task doc's Section 13 gets a test.
 
+One test depends on how your Mac is set up: `runtime_signed_copy_needs_library_validation_off`
+checks that dyld refuses the bundled openconnect's dylibs without the
+`disable-library-validation` entitlement. It does that only where a small probe shows that dyld
+enforces library validation (a Mac with the default security settings). Where it doesn't, as on
+GitHub's macOS runners, it prints a note and checks only the entitled copy.
+
 Before you write code, read:
 
 - the non-negotiable invariants in [AGENTS.md](AGENTS.md) (deny by default, validate at the

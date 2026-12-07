@@ -16,8 +16,9 @@
 #                      unknown directory kind); a symlink → left to the app's seal; a regular
 #                      file → by code_kind (unknown → refused); anything else (fifo, socket,
 #                      device) → refused; any entry in the app root other than Contents → refused.
-# flags_of            reads `codesign -d --verbose=2` output on stdin and prints the CodeDirectory
-#                     flags (`0x…`); exit 1 when there is no such field.
+# flags_of            reads `codesign -d --verbose=2` output on stdin to its end and prints the
+#                     flags (`0x…`) of the first CodeDirectory line that has them; exit 1 when
+#                     there is no such field.
 # developer_id_authority <codesign -d output>  exit 0 when the first Authority= line is a
 #                     "Developer ID Application: " one.
 # developer_id_signed <codesign -d output>  developer_id_authority and a Timestamp= line.
@@ -148,9 +149,12 @@ hdiutil_run() {
 }
 
 flags_of() {
-	awk '$1 == "CodeDirectory" {
+	# Reads to the end of its input (no early `exit`): codesign writes its -d report line by line,
+	# so a reader that quit after the CodeDirectory line would kill it with SIGPIPE, and under
+	# pipefail the caller's pipeline would fail (KF-021, task 047).
+	awk '!found && $1 == "CodeDirectory" {
 		for (i = 2; i <= NF; i++) if ($i ~ /^flags=0x[0-9a-fA-F]+/) {
-			v = $i; sub(/^flags=/, "", v); sub(/\(.*$/, "", v); print v; found = 1; exit
+			v = $i; sub(/^flags=/, "", v); sub(/\(.*$/, "", v); print v; found = 1; break
 		}
 	}
 	END { exit found ? 0 : 1 }'

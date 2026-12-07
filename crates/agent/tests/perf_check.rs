@@ -688,9 +688,13 @@ fn perf_fails_on_the_busy_agent() {
 
 /// The control: the same debug Agent without the busy variable stays within the CPU budget (its
 /// RSS and the exit code are not asserted: a debug build's RSS is not the release budget).
+/// The settle is `make perf`'s default, 30 s (KF-021, task 047): `ps`'s `%cpu` is a decaying
+/// average, so after a 5 s settle it can still carry the debug Agent's start-up work (seen: 2.03 %
+/// on the GitHub macOS runner under the full suite's load; 1.07 % on a 12-core Mac alone, 0.00 %
+/// there after 15 s).
 #[test]
 fn perf_idle_debug_agent_cpu_within_budget() {
-    let out = run_real_agent(false, "5", "3");
+    let out = run_real_agent(false, "30", "3");
     let stdout = text(&out.stdout);
     assert!(
         matches!(out.status.code(), Some(0 | 1)),

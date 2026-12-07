@@ -31,7 +31,8 @@ fn client_session_gets_pong_with_helper_version() {
     let helper = Helper::start(&[]);
     let mut s = helper.connect();
     assert_eq!(client_exchange(&mut s), ClientStep::Done(helper_version()));
-    assert_eq!(helper_version().to_string(), "0.1.0");
+    // KF-020 (task 047): the Helper reports its own crate's version (workspace `version`).
+    assert_eq!(helper_version().to_string(), env!("CARGO_PKG_VERSION"));
 }
 
 #[test]
