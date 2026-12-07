@@ -8,4 +8,5 @@ pr:
 | 1     | task-reviewer    | Opus  | plan  | PASS (with edits) | 92,019 | 5 | 0m 58s |
 | 1     | task-implementer | Opus  | build | blocked | 320,952 | 119 | 39m 09s |
 | 1     | task-implementer | Opus  | build | partial | 55,468 | 23 | 3m 43s |
-| 1     | task-implementer | Opus  | build | no result | pending | pending | pending |
+| 1     | task-implementer | Opus  | build | no result | — | — | — |
+| 1     | task-implementer | Opus  | build | blocked | 78,795 | 36 | 39m 11s |
