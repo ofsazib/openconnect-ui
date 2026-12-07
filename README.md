@@ -59,8 +59,9 @@ manual install) are in the [user guide](docs/user-guide.md). What changed in eac
 
 ## Usage
 
-- Click the menu bar icon to open the popover: the Connection state, the Profile list with a
-  connect button for each, and Disconnect.
+- Click the menu bar icon to open the popover: the Connection state with its Connect or
+  Disconnect button, and the Profile list (click a row to connect it; the connected row shows
+  Disconnect).
 - Add and edit Profiles in Settings (Profiles tab): server, username, sign-in method, Reconnect
   policy, routes and DNS. Passwords and TOTP secrets go to the Keychain.
 - From a terminal, link `ocui` once (Settings → General → Command-line tool shows the command),
