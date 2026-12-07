@@ -132,6 +132,13 @@ license, contribution and conduct rules, a security policy, and issue/PR templat
   stale until rerun by hand; lychee and actionlint run once, not in make check; until private
   vulnerability reporting is on, the advisories link shows GitHub's "not enabled" page; tokenless
   Codecov uploads from dev/main and same-repo branches need Global Upload Token = Not required.
+- Known limits (scope change KF-021): on GitHub's macOS runners dyld does not enforce library
+  validation, so `runtime_signed_copy_needs_library_validation_off` checks only the entitled copy
+  there; its refusal half runs where a probe (a cc-built program and dylib) shows enforcement, as
+  on a Mac with default security settings. The idle-CPU test waits `make perf`'s 30 s settle (about
+  40 s per run). `make -n bundle` prints the targets of `RELEASE_ARCH` filtered to `arm64` /
+  `x86_64`; any other value prints both triples there, while a real `make bundle` refuses it before
+  cargo.
 
 ## 8b. Hostile shapes
 

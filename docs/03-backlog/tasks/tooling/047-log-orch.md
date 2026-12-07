@@ -27,6 +27,8 @@ task: 047 · branch: task/047-open-source-readiness · security_sensitive: false
 | 2026-12-07 18:38 | 3    | orchestrator | status Blocked |  |  |  | escalated: KF-020/KF-021 outside scope |
 | 2026-12-07 23:15 | 2    | orchestrator | status In Progress | | | | human: "Fix both inside 047" — KF-020 + KF-021 added to scope |
 | 2026-12-07 23:15 | 2    | orchestrator | implementer resumed from ca42a08e (previous implementer gone: transcript not found) | | | | fresh Opus implementer for KF-020/KF-021 + Step 6b |
+| 2026-12-08 00:28 | 2    | task-implementer (Opus, build, fresh, resume 5ba2bde0) | blocked (coverage lcov merge; origin/dev moved) | 71m | 047-log-imp-r1d.md | 1d854852 | KF-020 + KF-021 fixed (flags_of SIGPIPE, make -n bundle foreach, perf settle 30 s, library-validation probe gate); run 47879740155: app green, coverage 2374/2374 tests green then llvm-profdata merge failed on one corrupt .profraw |
+| 2026-12-08 00:28 | 3    | orchestrator | merged origin/dev d44fa93a (045.02) | | | b743f289 | known-failures.md: kept ours, deleted KF-017..KF-021 (fixed by 047, per the file's own rule; dev's duplicate KF-019 too); rows KF-001..016 identical to dev; clippy + render/screenshot tests green |
 
 ## Decisions
 
@@ -45,6 +47,10 @@ task: 047 · branch: task/047-open-source-readiness · security_sensitive: false
 - 2026-12-07 17:57 — scope change 2 (human answer to the KF-019 escalation, "Fix inside 047"): KF-019 (yanked pin-project-lite 0.2.18 → 0.2.19 in both locks) added to task doc §2. Final work goes to the same implementer: KF-019, screenshots re-render after 045.01/045.04 popover changes, demo-data test, popover text check, make security exit 0, Step 6b CI run.
 - 2026-12-07 18:38 — verified: run 47815655500 headSha 9aaa3cef = pushed HEAD at dispatch, both jobs failed at the test steps; `"0.1.0"` literals in crates/helper/tests/round_trip.rs:34 and agent_e2e.rs:54 are on origin/dev; the only diff in crates/helper, crates/agent/tests, Makefile, packaging is a comment-only edit in tray_quit.rs. Status Blocked, escalate.
 - 2026-12-07 23:15 — scope change 3 (human decision on the 18:38 escalation, "Fix both inside 047"): KF-020 (Helper tests use env!("CARGO_PKG_VERSION")) and KF-021 (fix each of the 4 macOS-runner failures; no weakened test; a real runner limitation is gated with a documented reason) added to task doc §2. Both KF rows are closed by 047 when the fix lands; the gate is still a green dispatched check.yml run (both jobs + Codecov step). Any new gate on a test is a guard-like change the reviewer checks against the task doc's Known limits.
+- 2026-12-08 00:28 — verified run 47879740155 (headSha f8b01918): app success; coverage failed only at the llvm-profdata merge after all tests passed.
+- 2026-12-08 00:28 — coverage profile-merge failure: in scope, no human ruling needed — the coverage job, its codecov upload and `scripts/app-test.sh --lcov` are this task's own §2 deliverables (R5), and AC 5 needs them green. The implementer finds the root cause (e.g. a child process killed mid-write leaving a partial .profraw) and fixes it without hiding real failures; a one-run flake is not accepted as green without a cause.
+- 2026-12-08 00:28 — KF rows: the human said "close"; known-failures.md's own rule is "delete the row in the change that fixes it", so KF-017..KF-021 are deleted (not marked closed) at the merge. Their details stay in 047-log-imp-r1b/c/d.md.
+- 2026-12-08 00:28 — task doc §8: implementer's KF-021 Known-limits text added as given.
 
 ## Related logs
 
@@ -55,3 +61,4 @@ task: 047 · branch: task/047-open-source-readiness · security_sensitive: false
 - [047-log-imp-r1.md](047-log-imp-r1.md)
 - [047-log-imp-r1b.md](047-log-imp-r1b.md)
 - [047-log-imp-r1c.md](047-log-imp-r1c.md)
+- [047-log-imp-r1d.md](047-log-imp-r1d.md)
