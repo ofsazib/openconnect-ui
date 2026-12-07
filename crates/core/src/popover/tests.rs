@@ -7,7 +7,7 @@ use super::*;
 use crate::hotkey::Shortcut;
 use crate::ipc::TunnelState;
 use crate::profile::{Auth, ProfileId, ProfileName};
-use crate::ui_model::{AnimFrame, Card, ProfileEntry, UiModel};
+use crate::ui_model::{AnimFrame, Card, ProfileEntry, ProfileInfo, UiModel};
 
 const P1: &str = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1";
 const P2: &str = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2";
@@ -26,6 +26,7 @@ fn entries(n: usize) -> Vec<ProfileEntry> {
             id: pid(i),
             name: ProfileName::try_from(format!("P{i:02}").as_str()).unwrap(),
             auth: Auth::Password,
+            address: None,
         })
         .collect()
 }
@@ -302,8 +303,16 @@ fn every_item_view() -> View {
                 target: Some(MenuId::Profile(id(P1))),
             },
             marked: Some((id(P1), Dot::Up)),
+            subtitle: None,
         },
         empty: Some(EmptyKind::NoProfiles),
+        profiles: vec![ProfileInfo {
+            id: id(P1),
+            shown: "Work".to_owned(),
+            trailing: Some("Disconnect"),
+            default: true,
+            line: Some("vpn.example.com · alice".to_owned()),
+        }],
     }
 }
 
@@ -355,14 +364,27 @@ fn item_mapping_closed_table() {
                     Some(&hotkey)
                 ),
                 dot: Dot::Up,
+                shown: "Work".to_owned(),
+                trailing: Some("Disconnect"),
+                default: true,
+                line: Some("vpn.example.com · alice".to_owned()),
             },
+            // No `View::profiles` entry: the label as shown, no pill, no second line.
             ProfileRow {
                 row: row(MenuId::Profile(id(P2)), "Home", false, None),
                 dot: Dot::Off,
+                shown: "Home".to_owned(),
+                trailing: None,
+                default: false,
+                line: None,
             },
             ProfileRow {
                 row: row(MenuId::Disconnect, "Disconnect", true, None),
                 dot: Dot::Up,
+                shown: "Disconnect".to_owned(),
+                trailing: None,
+                default: false,
+                line: None,
             },
         ]
     );
@@ -1008,14 +1030,23 @@ fn window_at_without_monitors_is_none() {
 }
 
 /// Task 045: the height adds the card, the `PROFILES` caption only with Profile rows, the
-/// connected fields only while connected, and one footer line.
+/// connected fields only while connected, and one footer line (task 045.01: the empty idle card
+/// has no subtitle, so it leaves out `SUBTITLE_H`; task 045.04: the idle card with Profiles and
+/// no Default Profile has the hint, so it keeps it).
 #[test]
 fn height_parts_task_045() {
     let base = 2.0 * PAD + CARD_H + FOOTER_H + 2.0 * GAP;
     let empty = idle_model(0);
-    let want = base + rows(empty.actions.len()) * ROW_H + rows(empty.notes.len()) * NOTE_H;
+    assert_eq!(empty.subtitle, None);
+    let want =
+        base - SUBTITLE_H + rows(empty.actions.len()) * ROW_H + rows(empty.notes.len()) * NOTE_H;
     assert!((empty.height() - want).abs() < 1e-3, "{}", empty.height());
+    // Task 045.04: three Profiles and no Default Profile: the hint is the subtitle.
     let three = idle_model(3);
+    assert_eq!(
+        three.subtitle.as_deref(),
+        Some(crate::ui_model::text::NO_DEFAULT_HINT)
+    );
     let want = base
         + rows(three.actions.len()) * ROW_H
         + rows(three.notes.len()) * NOTE_H
@@ -1043,4 +1074,71 @@ fn height_parts_task_045() {
         + rows(up.profiles.len()) * ROW_H;
     assert!((up.height() - want).abs() < 1e-3, "{}", up.height());
     assert!((WIDTH - 380.0).abs() < f32::EPSILON);
+}
+
+/// Task 045.01 T21: each Profile row carries its plain label, Default flag and second line from
+/// the view; a card with a subtitle keeps `SUBTITLE_H`, one without leaves it out.
+#[test]
+fn profile_rows_carry_shown_default_line() {
+    use crate::profile::{ServerUrl, Username};
+    let t = Instant::now();
+    let mut list = entries(2);
+    list[0].address = Some(crate::ui_model::ProfileAddress {
+        server: ServerUrl::try_from("https://vpn.example.com").unwrap(),
+        username: Username::try_from("alice").unwrap(),
+    });
+    let mut m = UiModel::new(list, false, t);
+    m.set_default(Some(pid(0)));
+    let _ = m.on_state(TunnelState::Idle {}, t, 0);
+    let p = PopoverModel::of(&m.view(t));
+    assert_eq!(p.profiles[0].row.label, "★ P00");
+    assert_eq!(p.profiles[0].shown, "P00");
+    assert!(p.profiles[0].default);
+    assert_eq!(
+        p.profiles[0].line.as_deref(),
+        Some("vpn.example.com · alice")
+    );
+    assert_eq!(p.profiles[1].shown, "P01");
+    assert!(!p.profiles[1].default);
+    assert_eq!(p.profiles[1].line, None);
+    assert_eq!(p.profiles[0].trailing, None);
+    assert_eq!(p.profiles[1].trailing, None);
+    // Connected to the Default Profile (task 045.04): `Disconnect ★ P00` shown as `P00` with
+    // the trailing `Disconnect`; the other row has none.
+    let _ = m.on_state(
+        TunnelState::Connected {
+            profile_id: pid(0),
+            ip: "10.0.0.2".parse().unwrap(),
+            since: 0,
+        },
+        t,
+        0,
+    );
+    let p = PopoverModel::of(&m.view(t));
+    assert_eq!(p.profiles[0].row.label, "Disconnect ★ P00");
+    assert_eq!(p.profiles[0].shown, "P00");
+    assert_eq!(p.profiles[0].trailing, Some("Disconnect"));
+    assert_eq!(p.profiles[1].shown, "P01");
+    assert_eq!(p.profiles[1].trailing, None);
+    // A name that itself holds `★ ` keeps it (not cut by a text replace).
+    let mut star = entries(1);
+    star[0].name = ProfileName::try_from("★ X").unwrap();
+    let m = UiModel::new(star, false, t);
+    let p = PopoverModel::of(&m.view(t));
+    assert_eq!(p.profiles[0].shown, "★ X");
+}
+
+/// Task 045.01 T21: the height leaves out `SUBTITLE_H` only when the card has neither fields
+/// nor a subtitle.
+#[test]
+fn height_without_subtitle() {
+    let t = Instant::now();
+    let mut m = UiModel::new(entries(1), false, t);
+    m.set_default(Some(pid(0)));
+    let starting = PopoverModel::of(&m.view(t));
+    assert_eq!(starting.subtitle.as_deref(), Some("Starting…"));
+    let _ = m.on_state(TunnelState::Idle {}, t, 0);
+    let idle = PopoverModel::of(&m.view(t));
+    assert_eq!(idle.subtitle, None);
+    assert!((starting.height() - idle.height() - SUBTITLE_H).abs() < 1e-3);
 }

@@ -240,6 +240,7 @@ fn check_probe_and_pin(
                 id,
                 name,
                 auth: ocui_core::profile::Auth::Password,
+                address: None,
             }],
             false,
             t,

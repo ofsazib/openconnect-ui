@@ -81,6 +81,27 @@ pub struct View {
     /// Why the Profile list is empty: `Some` exactly when the `NoProfiles` item is in `items`
     /// (task 043).
     pub empty: Option<EmptyKind>,
+    /// What each listed Profile's popover row shows besides its menu label, in item order
+    /// (task 045.01).
+    pub profiles: Vec<ProfileInfo>,
+}
+
+/// A listed Profile's popover row (task 045.01): its plain label, the Default flag and its
+/// second line. `line` holds the server host and the username: it is drawn, never logged.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProfileInfo {
+    /// The Profile.
+    pub id: ProfileId,
+    /// The row's visible text, written with the plain name (no `★`): `<name>` (the active row
+    /// too, task 045.04) or `Cancel reconnect <name>`.
+    pub shown: String,
+    /// The text drawn at the row's trailing edge: `Disconnect` on the active row, else `None`
+    /// (task 045.04).
+    pub trailing: Option<&'static str>,
+    /// Whether it is the Default Profile.
+    pub default: bool,
+    /// `<host> · <username>` (`text::profile_line`); `None` for an entry without an address.
+    pub line: Option<String>,
 }
 
 /// Why the Profile list is empty (closed list, task 043).
@@ -138,6 +159,13 @@ pub struct Card {
     pub switch: Switch,
     /// The Profile whose row shows a dot other than [`Dot::Off`], with that dot.
     pub marked: Option<(ProfileId, Dot)>,
+    /// The line under the title (task 045.01). `None` when `fields` is non-empty, or when the
+    /// status line equals the title and there is no last-connected record of a listed Profile;
+    /// `Last connected <ago> · <name>` when the status line equals the title and there is one;
+    /// otherwise the status line. Disconnected with the status line equal to the title, a
+    /// Profile listed and no switch target (no Default Profile), it is
+    /// [`text::NO_DEFAULT_HINT`](super::text::NO_DEFAULT_HINT) (task 045.04).
+    pub subtitle: Option<String>,
 }
 
 /// The card's title for `icon` (closed table, task 043).

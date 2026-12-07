@@ -1958,6 +1958,7 @@ mod tests {
             id,
             name: ProfileName::try_from("Work").unwrap(),
             auth: Auth::Password,
+            address: None,
         }];
         let mut m = UiModel::new(entries, false, t);
         let _ = m.on_state(TunnelState::Idle {}, t, 0);

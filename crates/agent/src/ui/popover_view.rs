@@ -1,38 +1,48 @@
-//! The menu-bar popover's egui view (task 043, ADR 0017; task 045: the redesign canvas): it
-//! draws an `ocui_core::popover::PopoverModel` and returns what the user did. egui only, no OS
-//! call; `ui::tray` owns the window and the open/close state.
+//! The menu-bar popover's egui view (task 043, ADR 0017; task 045: the redesign canvas; task
+//! 045.01: the polish): it draws an `ocui_core::popover::PopoverModel` and returns what the user
+//! did. egui only, no OS call; `ui::tray` owns the window and the open/close state.
 //!
 //! Layout, top to bottom: the card, tinted by the Connection state (`theme::card_tint`): a
-//! status dot, the title and the uptime; the Profile name and the IP, or the status line; then
+//! status dot, the title and the uptime. The card shows the title, then the subtitle
+//! (`Card::subtitle`; hidden with its gap when `None`) or the Connected fields; then
 //! the card switch, drawn as a full-width button whose visible text is `Disconnect` while the
 //! switch is on, else `Connect`, and whose AccessKit node is a `Switch` labelled with the title
 //! (`Connected`, `Disconnected`, …), `toggled` the switch's state, with the visible text as its
 //! description (task 045 Q4 ruling). Then the action rows (the `Turn Off Kill Switch` item is
 //! drawn as the Kill switch row: `Kill switch`, [`KILL_SWITCH_HINT`] and the item as a button
-//! with its own label) and the notes; the `PROFILES` caption and the Profile rows, each with a
-//! status dot (the connected row also shows the title as a badge, unless it shows the toggle
-//! shortcut), in a list that scrolls past 8 rows; the footer line: `Settings…` (⌘,),
-//! `View logs` and `Quit`, an icon button with the AccessKit label `Quit`, no visible text and
-//! the tooltip `Quit ⌘Q`. Every text with `★` or `⌘` (the row labels, the shortcuts, the Quit
+//! with its own label) and the notes; the `PROFILES` caption and the Profile rows in a list
+//! that scrolls past 8 rows. Each Profile row shows its status dot, its name, a `Default` pill
+//! on the Default Profile and a second line `host · user` in the monospace face, elided with
+//! `…`; the row's AccessKit label is the menu label (unchanged) and its description is
+//! `host · user`, plus `, default` on the Default Profile. The active row shows its name with
+//! no verb and the text `Disconnect` at its right edge, painted inside the one row button
+//! (task 045.04). The connected row shows the title as a badge only when it has no trailing
+//! text and no toggle shortcut. While the list's rows are taller than the list and it is not
+//! scrolled to its end, a [`LIST_FADE_H`]-point fade covers its bottom edge; its scroll bar is
+//! egui's floating one, shown while the pointer is over the list (task 045.04). The footer is `Settings…` (`⌘,`
+//! hint), `View logs` and `Quit` (power symbol and the text `Quit`, tooltip `Quit ⌘Q`), all
+//! `big_button_h` tall. Every text with `★` or `⌘` (the row texts, the shortcuts, the Quit
 //! tooltip) is laid out by `text_galley`, which takes those two glyphs from the icon family.
 //! Each row is one focusable button whose AccessKit label is the menu item's label. The first
 //! frame with nothing focused focuses the card switch when it is enabled, else the first
 //! enabled row; egui moves the focus with the arrow keys and Tab and clicks with Space and
-//! Enter. Keys read here, by `popover::key_command`: Esc, ⌘, and ⌘Q.
+//! Enter. The focus look (focus fill and one outside ring) is drawn only after Tab or an arrow
+//! key was pressed since the popover opened; the first-frame focus draws neither. Keys read
+//! here, by `popover::key_command`: Esc, ⌘, and ⌘Q.
 
 use std::sync::Arc;
 
-use egui::text::LayoutJob;
+use egui::text::{LayoutJob, TextWrapping};
 use egui::{
     Color32, FontFamily, FontId, Galley, Key, Modifiers, Response, Role, Sense, Stroke, TextFormat,
     Ui, WidgetInfo,
 };
 use ocui_core::popover::{
     CARD_H, FIELDS_H, FOOTER_H, GAP, KILL_SWITCH, KILL_SWITCH_HINT, KeyCommand, LABEL_H, NOTE_H,
-    PAD, PopKey, PopoverModel, ROW_H, Row, key_command,
+    PAD, PopKey, PopoverModel, ProfileRow, ROW_H, Row, SUBTITLE_H, key_command,
 };
 use ocui_core::settings_model::text::{CONNECT, DISCONNECT};
-use ocui_core::theme::{METRICS, Palette, card_tint};
+use ocui_core::theme::{METRICS, Palette, TYPE, card_tint};
 use ocui_core::ui_model::{CardField, Dot, IconKind, MenuId};
 
 use super::theme::{self, ICON_FAMILY, Icon, TextSize, color, current};
@@ -42,6 +52,19 @@ pub const TITLE: &str = "OpenConnect UI";
 
 /// The caption above the Profile rows (task 045).
 pub const PROFILES_CAPTION: &str = "PROFILES";
+
+/// The Default Profile's pill text (task 045.01).
+pub const DEFAULT_PILL: &str = "Default";
+
+/// The words added to the Default Profile row's AccessKit description (task 045.01).
+pub const DEFAULT_WORD: &str = "default";
+
+/// How far a row's fill (and so its focus ring) sits inside its allocation, in points (task
+/// 045.01): the ring, drawn outside the fill, stays inside the row.
+pub const ROW_INSET: f32 = theme::FOCUS_RING_W;
+
+/// The context's temp-data key of the keyboard-focus flag (task 045.01).
+const KEY_FOCUS: &str = "ocui-popover-key-focus";
 
 /// What the user did in one frame (closed list).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -103,10 +126,41 @@ fn keys(ui: &Ui) -> Option<KeyCommand> {
     })
 }
 
+/// Whether `key` moves the keyboard focus (closed list, task 045.01): Tab and the four arrows;
+/// every other key `false`.
+const fn moves_focus(key: Key) -> bool {
+    matches!(
+        key,
+        Key::Tab | Key::ArrowUp | Key::ArrowDown | Key::ArrowLeft | Key::ArrowRight
+    )
+}
+
+/// The keyboard-focus flag (task 045.01): `true` once a pressed [`moves_focus`] key arrived
+/// since this context was made. It lives in the context's temp data; `ui::tray` makes a new
+/// window, and so a new context, on each popover open, so each open starts at `false`.
+fn key_focus(ui: &Ui) -> bool {
+    let pressed = ui.input(|i| {
+        i.events
+            .iter()
+            .any(|e| matches!(e, egui::Event::Key { key, pressed: true, .. } if moves_focus(*key)))
+    });
+    ui.data_mut(|d| {
+        let flag = d.get_temp_mut_or_default::<bool>(egui::Id::unique(KEY_FOCUS));
+        *flag |= pressed;
+        *flag
+    })
+}
+
 /// `text` laid out in `font`, with `★` and `⌘` (closed list) taken from the icon family:
 /// egui's text fonts have neither glyph (task 042 keeps the icon family out of the text
-/// fallback chains).
-fn text_galley(ui: &Ui, text: &str, font: &FontId, color: Color32) -> Arc<Galley> {
+/// fallback chains). With `max_width`, one row elided with `…` at that width (task 045.01).
+fn text_galley(
+    ui: &Ui,
+    text: &str,
+    font: &FontId,
+    color: Color32,
+    max_width: Option<f32>,
+) -> Arc<Galley> {
     let icons = FontId::new(font.size, FontFamily::Name(ICON_FAMILY.into()));
     let special = [Icon::Star.glyph(), Icon::Command.glyph()];
     let mut job = LayoutJob::default();
@@ -124,6 +178,14 @@ fn text_galley(ui: &Ui, text: &str, font: &FontId, color: Color32) -> Arc<Galley
         }
     }
     job.append(&text[start..], 0.0, fmt(font.clone()));
+    if let Some(w) = max_width {
+        job.wrap = TextWrapping {
+            max_width: w.max(0.0),
+            max_rows: 1,
+            break_anywhere: true,
+            overflow_character: Some('…'),
+        };
+    }
     ui.fonts_mut(|f| f.layout_job(job))
 }
 
@@ -132,80 +194,257 @@ fn body(ui: &Ui) -> FontId {
     egui::TextStyle::Body.resolve(ui.style())
 }
 
-/// Paints the hover/focus look of a row-like control at `rect`.
-fn paint_focus(ui: &Ui, response: &Response, rect: egui::Rect, fill_always: bool) {
+/// Paints the look of a row-like control allocated at `rect` (task 045.01): the fill on
+/// `rect` less [`ROW_INSET`] while marked, hovered or keyboard-focused, and the focus ring
+/// around it while keyboard-focused (`key_focus`).
+fn paint_row_look(ui: &Ui, response: &Response, rect: egui::Rect, marked: bool, key_focus: bool) {
     let p = current(ui);
     let r = f32::from(METRICS.corner_radius);
-    if fill_always || response.hovered() || response.has_focus() {
-        ui.painter().rect_filled(rect, r, color(p.row_selected_bg));
+    let shown = rect.shrink(ROW_INSET);
+    let focus = key_focus && response.has_focus();
+    if marked || response.hovered() || focus {
+        ui.painter().rect_filled(shown, r, color(p.row_selected_bg));
     }
-    if response.has_focus() {
-        ui.painter().rect_stroke(
-            rect.shrink(1.0),
-            r,
-            Stroke::new(2.0, color(p.accent)),
-            egui::StrokeKind::Inside,
-        );
+    if focus {
+        theme::focus_ring(ui.painter(), shown, r, p);
     }
 }
 
-/// One row: a full-width button of height `ROW_H` with an optional dot on its left and an
-/// optional right text (the shortcut, else the badge) in `right_color`; disabled rows can't be
-/// focused or clicked.
-fn row_ui(
-    ui: &mut Ui,
-    row: &Row,
-    dot: Option<Color32>,
-    right: Option<(&str, Color32)>,
-    marked: bool,
-) -> Response {
+/// One action row: a full-width button of height `ROW_H` with its label; disabled rows can't
+/// be focused or clicked.
+fn row_ui(ui: &mut Ui, row: &Row, key_focus: bool) -> Response {
     ui.add_enabled_ui(row.enabled, |ui| {
         let (rect, response) =
             ui.allocate_exact_size(egui::vec2(ui.available_width(), ROW_H), Sense::click());
         let enabled = ui.is_enabled();
         let label = row.label.clone();
         response.widget_info(|| WidgetInfo::labeled(Role::Button, enabled, label.clone()));
+        if ui.is_rect_visible(rect) {
+            let p = current(ui);
+            paint_row_look(ui, &response, rect, false, key_focus);
+            let text_color = if enabled {
+                color(p.text)
+            } else {
+                color(p.secondary_text)
+            };
+            let label = text_galley(ui, &row.label, &body(ui), text_color, None);
+            let y = rect.center().y - label.size().y / 2.0;
+            let clip =
+                egui::Rect::from_min_max(rect.min, egui::pos2(rect.right() - 12.0, rect.max.y));
+            ui.painter()
+                .with_clip_rect(clip.intersect(ui.clip_rect()))
+                .galley(egui::pos2(rect.left() + 12.0, y), label, text_color);
+        }
+        response
+    })
+    .inner
+}
+
+/// The AccessKit description of a Profile row (task 045.01): its second line and `default` on
+/// the Default Profile, the present parts joined by `, `; `None` with neither.
+fn row_description(pr: &ProfileRow) -> Option<String> {
+    let parts: Vec<&str> = pr
+        .line
+        .as_deref()
+        .into_iter()
+        .chain(pr.default.then_some(DEFAULT_WORD))
+        .collect();
+    (!parts.is_empty()).then(|| parts.join(", "))
+}
+
+/// One Profile row (task 045.01): a full-width button of height `ROW_H`: the dot, the visible
+/// label `pr.shown`, the `Default` pill, the trailing text `pr.trailing` at the right edge in
+/// the error colour (a `TEXT_PAIRS` pair on the marked row's fill; task 045.04), the right text (the shortcut, else the badge) in its
+/// colour left of it, and the second line under the label; the AccessKit label is
+/// `pr.row.label`.
+fn profile_row_ui(
+    ui: &mut Ui,
+    pr: &ProfileRow,
+    dot: Color32,
+    right: Option<(&str, Color32)>,
+    marked: bool,
+    key_focus: bool,
+) -> Response {
+    let row = &pr.row;
+    ui.add_enabled_ui(row.enabled, |ui| {
+        let (rect, response) =
+            ui.allocate_exact_size(egui::vec2(ui.available_width(), ROW_H), Sense::click());
+        let enabled = ui.is_enabled();
+        let label = row.label.clone();
+        response.widget_info(|| WidgetInfo::labeled(Role::Button, enabled, label.clone()));
+        if let Some(d) = row_description(pr) {
+            ui.ctx()
+                .accesskit_node_builder(response.id, |b| b.set_description(d));
+        }
         // A focused row outside the list's visible part scrolls into it (arrow keys, Tab).
         if response.has_focus() && !ui.clip_rect().contains_rect(rect) {
             response.scroll_to_me(None);
         }
         if ui.is_rect_visible(rect) {
             let p = current(ui);
-            paint_focus(ui, &response, rect, marked);
-            let mut text_x = rect.left() + 12.0;
-            if let Some(c) = dot {
-                ui.painter().circle_filled(
-                    egui::pos2(rect.left() + 12.0 + 4.5, rect.center().y),
-                    4.5,
-                    c,
+            paint_row_look(ui, &response, rect, marked, key_focus);
+            ui.painter().circle_filled(
+                egui::pos2(rect.left() + 12.0 + 4.5, rect.center().y),
+                4.5,
+                dot,
+            );
+            let text_x = rect.left() + 12.0 + 21.0;
+            let (text_color, second) = if enabled {
+                (color(p.text), color(p.secondary_text))
+            } else {
+                (color(p.secondary_text), color(p.secondary_text))
+            };
+            let mut right_w = 0.0;
+            // Task 045.04: the trailing text (`Disconnect` on the active row) at the right
+            // edge, painted only: the row stays one button, one focus stop.
+            if let Some(s) = pr.trailing {
+                let ink = if enabled {
+                    color(p.error)
+                } else {
+                    color(p.secondary_text)
+                };
+                let g = text_galley(ui, s, &body(ui), ink, None);
+                let at = egui::pos2(
+                    rect.right() - 12.0 - g.size().x,
+                    rect.center().y - g.size().y / 2.0,
                 );
-                text_x += 21.0;
+                right_w = g.size().x + 12.0;
+                ui.painter().galley(at, g, ink);
             }
-            let text_color = if enabled {
+            if let Some((s, c)) = right {
+                let font = egui::TextStyle::Small.resolve(ui.style());
+                let hint = text_galley(ui, s, &font, c, None);
+                let at = egui::pos2(
+                    rect.right() - 12.0 - right_w - hint.size().x,
+                    rect.center().y - hint.size().y / 2.0,
+                );
+                right_w += hint.size().x + 12.0;
+                ui.painter().galley(at, hint, c);
+            }
+            let right_edge = rect.right() - 12.0 - right_w;
+            let name = text_galley(ui, &pr.shown, &body(ui), text_color, None);
+            let pill = pr.default.then(|| {
+                let font = FontId::new(TYPE.caption, FontFamily::Name(theme::STRONG_FAMILY.into()));
+                text_galley(ui, DEFAULT_PILL, &font, second, None)
+            });
+            let pill_w = pill.as_ref().map_or(0.0, |g| g.size().x + 12.0);
+            let line = pr.line.as_deref().map(|l| {
+                let font = egui::TextStyle::Monospace.resolve(ui.style());
+                text_galley(ui, l, &font, second, Some(right_edge - text_x))
+            });
+            let total_h = name.size().y + line.as_ref().map_or(0.0, |g| 2.0 + g.size().y);
+            let y0 = rect.center().y - total_h / 2.0;
+            let gap = if pill.is_some() { 6.0 } else { 0.0 };
+            let name_max = (right_edge - text_x - pill_w - gap).max(0.0);
+            let name_w = name.size().x.min(name_max);
+            let name_h = name.size().y;
+            let clip = egui::Rect::from_min_max(
+                egui::pos2(rect.left(), rect.top()),
+                egui::pos2(text_x + name_max, rect.bottom()),
+            );
+            ui.painter()
+                .with_clip_rect(clip.intersect(ui.clip_rect()))
+                .galley(egui::pos2(text_x, y0), name, text_color);
+            if let Some(g) = pill {
+                let size = egui::vec2(pill_w, g.size().y + 4.0);
+                let at = egui::pos2(text_x + name_w + gap, y0 + (name_h - size.y) / 2.0);
+                let pill_rect = egui::Rect::from_min_size(at, size);
+                ui.painter().rect_filled(pill_rect, 6.0, color(p.button_bg));
+                ui.painter()
+                    .galley(pill_rect.min + egui::vec2(6.0, 2.0), g, second);
+            }
+            if let Some(g) = line {
+                ui.painter()
+                    .galley(egui::pos2(text_x, y0 + name_h + 2.0), g, second);
+            }
+        }
+        response
+    })
+    .inner
+}
+
+/// The width of a [`pill_button`] showing `label` (and the power symbol with `power`): the
+/// label, 14 points on each side and the symbol's 22 points.
+fn pill_width(ui: &Ui, label: &str, power: bool) -> f32 {
+    let w = text_galley(ui, label, &body(ui), Color32::WHITE, None)
+        .size()
+        .x
+        + 28.0;
+    if power { w + 22.0 } else { w }
+}
+
+/// A button `width` × `height` points (task 045.01; the footer and the Kill switch row): the
+/// button fill and border, the power symbol and `label` centred, `hint` in the secondary text
+/// colour right-aligned at the 12-point inner padding (the label moves left to stay 8 points
+/// clear of it), and the one focus ring while keyboard-focused. Its AccessKit node is a
+/// `Button` labelled `label`.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "one drawing helper; each argument is a separate look choice"
+)]
+fn pill_button(
+    ui: &mut Ui,
+    label: &str,
+    enabled: bool,
+    size: egui::Vec2,
+    power: bool,
+    hint: Option<&str>,
+    key_focus: bool,
+) -> Response {
+    ui.add_enabled_ui(enabled, |ui| {
+        let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+        let on = ui.is_enabled();
+        let name = label.to_owned();
+        response.widget_info(|| WidgetInfo::labeled(Role::Button, on, name.clone()));
+        if ui.is_rect_visible(rect) {
+            let p = current(ui);
+            let r = f32::from(METRICS.corner_radius);
+            let focus = key_focus && response.has_focus();
+            let fill = if response.hovered() || focus {
+                p.nav_selected_bg
+            } else {
+                p.button_bg
+            };
+            ui.painter().rect(
+                rect,
+                r,
+                color(fill),
+                Stroke::new(1.0, color(p.field_border)),
+                egui::StrokeKind::Inside,
+            );
+            if focus {
+                theme::focus_ring(ui.painter(), rect, r, p);
+            }
+            let text_color = if on {
                 color(p.text)
             } else {
                 color(p.secondary_text)
             };
-            let mut right_w = 0.0;
-            if let Some((s, c)) = right {
+            let text = text_galley(ui, label, &body(ui), text_color, None);
+            let lead = if power { 22.0 } else { 0.0 };
+            let content = lead + text.size().x;
+            let mut left = rect.center().x - content / 2.0;
+            if let Some(s) = hint {
                 let font = egui::TextStyle::Small.resolve(ui.style());
-                let hint = text_galley(ui, s, &font, c);
-                right_w = hint.size().x + 12.0;
+                let h = text_galley(ui, s, &font, color(p.secondary_text), None);
                 let at = egui::pos2(
-                    rect.right() - 12.0 - hint.size().x,
-                    rect.center().y - hint.size().y / 2.0,
+                    rect.right() - 12.0 - h.size().x,
+                    rect.center().y - h.size().y / 2.0,
                 );
-                ui.painter().galley(at, hint, c);
+                left = left.min(at.x - 8.0 - content);
+                ui.painter().galley(at, h, color(p.secondary_text));
             }
-            let label = text_galley(ui, &row.label, &body(ui), text_color);
-            let y = rect.center().y - label.size().y / 2.0;
-            let clip = egui::Rect::from_min_max(
-                rect.min,
-                egui::pos2(rect.right() - 12.0 - right_w, rect.max.y),
-            );
+            let x = left.max(rect.left() + 8.0);
+            if power {
+                theme::paint_power(
+                    ui.painter(),
+                    egui::pos2(x + 8.0, rect.center().y),
+                    Stroke::new(2.0, text_color),
+                );
+            }
+            let y = rect.center().y - text.size().y / 2.0;
             ui.painter()
-                .with_clip_rect(clip.intersect(ui.clip_rect()))
-                .galley(egui::pos2(text_x, y), label, text_color);
+                .galley(egui::pos2(x + lead, y), text, text_color);
         }
         response
     })
@@ -214,7 +453,7 @@ fn row_ui(
 
 /// The Kill switch row (task 045): `Kill switch` and its hint on the left, `row` (today's
 /// `Turn Off Kill Switch` item) as a button with its own label on the right.
-fn kill_switch_row(ui: &mut Ui, row: &Row) -> Response {
+fn kill_switch_row(ui: &mut Ui, row: &Row, key_focus: bool) -> Response {
     let p = current(ui);
     ui.allocate_ui_with_layout(
         egui::vec2(ui.available_width(), ROW_H),
@@ -232,71 +471,21 @@ fn kill_switch_row(ui: &mut Ui, row: &Row) -> Response {
                 );
             });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.add_enabled(
+                ui.add_space(ROW_INSET);
+                let w = pill_width(ui, &row.label, false);
+                pill_button(
+                    ui,
+                    &row.label,
                     row.enabled,
-                    theme::secondary_button(ui, &row.label).min_size(egui::vec2(0.0, 36.0)),
+                    egui::vec2(w, 36.0),
+                    false,
+                    None,
+                    key_focus,
                 )
             })
             .inner
         },
     )
-    .inner
-}
-
-/// A footer button `width` points wide: `row`'s label centred, its shortcut on the right.
-fn footer_button(ui: &mut Ui, row: &Row, width: f32) -> Response {
-    ui.add_enabled_ui(row.enabled, |ui| {
-        let (rect, response) =
-            ui.allocate_exact_size(egui::vec2(width, METRICS.big_button_h), Sense::click());
-        let enabled = ui.is_enabled();
-        let label = row.label.clone();
-        response.widget_info(|| WidgetInfo::labeled(Role::Button, enabled, label.clone()));
-        if ui.is_rect_visible(rect) {
-            let p = current(ui);
-            let r = f32::from(METRICS.corner_radius);
-            let fill = if response.hovered() || response.has_focus() {
-                p.nav_selected_bg
-            } else {
-                p.button_bg
-            };
-            ui.painter().rect(
-                rect,
-                r,
-                color(fill),
-                Stroke::new(1.0, color(p.field_border)),
-                egui::StrokeKind::Inside,
-            );
-            if response.has_focus() {
-                ui.painter().rect_stroke(
-                    rect,
-                    r,
-                    Stroke::new(2.0, color(p.accent)),
-                    egui::StrokeKind::Inside,
-                );
-            }
-            let text_color = if enabled {
-                color(p.text)
-            } else {
-                color(p.secondary_text)
-            };
-            let label = text_galley(ui, &row.label, &body(ui), text_color);
-            let mut x = rect.center().x - label.size().x / 2.0;
-            if let Some(s) = &row.shortcut {
-                let font = egui::TextStyle::Small.resolve(ui.style());
-                let hint = text_galley(ui, s, &font, color(p.secondary_text));
-                let at = egui::pos2(
-                    rect.right() - 12.0 - hint.size().x,
-                    rect.center().y - hint.size().y / 2.0,
-                );
-                x = x.min(at.x - 8.0 - label.size().x);
-                ui.painter().galley(at, hint, color(p.secondary_text));
-            }
-            let y = rect.center().y - label.size().y / 2.0;
-            ui.painter()
-                .galley(egui::pos2(x.max(rect.left() + 8.0), y), label, text_color);
-        }
-        response
-    })
     .inner
 }
 
@@ -310,6 +499,7 @@ pub fn draw(ui: &mut Ui, m: &PopoverModel, list_h: f32) -> Vec<PopoverAction> {
             KeyCommand::Choose(id) => PopoverAction::Choose(id),
         });
     }
+    let kf = key_focus(ui);
     let mut want_focus = ui.memory(|mem| mem.focused().is_none());
     let mut focus_first = |r: &Response| {
         if want_focus && r.enabled() {
@@ -324,7 +514,7 @@ pub fn draw(ui: &mut Ui, m: &PopoverModel, list_h: f32) -> Vec<PopoverAction> {
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.spacing_mut().item_spacing.y = 0.0;
-            let r = card(ui, m);
+            let r = card(ui, m, kf);
             focus_first(&r);
             if r.clicked()
                 && let Some(target) = m.switch.target
@@ -334,9 +524,9 @@ pub fn draw(ui: &mut Ui, m: &PopoverModel, list_h: f32) -> Vec<PopoverAction> {
             ui.add_space(GAP);
             for row in &m.actions {
                 let r = if row.id == MenuId::KillSwitchOff {
-                    kill_switch_row(ui, row)
+                    kill_switch_row(ui, row, kf)
                 } else {
-                    row_ui(ui, row, None, None, false)
+                    row_ui(ui, row, kf)
                 };
                 focus_first(&r);
                 if r.clicked() {
@@ -364,7 +554,10 @@ pub fn draw(ui: &mut Ui, m: &PopoverModel, list_h: f32) -> Vec<PopoverAction> {
                         theme::section_label(ui, PROFILES_CAPTION);
                     },
                 );
-                egui::ScrollArea::vertical()
+                // Task 045.04: egui's floating scroll bar, shown while the pointer is over the
+                // list (pinned here, not left to the default style).
+                ui.spacing_mut().scroll = egui::style::ScrollStyle::floating();
+                let list = egui::ScrollArea::vertical()
                     .max_height(list_h)
                     .auto_shrink([false, true])
                     .animated(false)
@@ -373,32 +566,69 @@ pub fn draw(ui: &mut Ui, m: &PopoverModel, list_h: f32) -> Vec<PopoverAction> {
                         for pr in &m.profiles {
                             let p = current(ui);
                             let marked = pr.dot != Dot::Off;
-                            let badge = match (&pr.row.shortcut, pr.dot) {
-                                (Some(s), _) => Some((s.as_str(), color(p.secondary_text))),
-                                (None, Dot::Up) => Some((m.title, dot_color(p, pr.dot))),
-                                (None, Dot::Busy | Dot::Off) => None,
+                            // A row with a trailing text shows no badge (task 045.04).
+                            let badge = match (&pr.row.shortcut, pr.dot, pr.trailing) {
+                                (Some(s), _, _) => Some((s.as_str(), color(p.secondary_text))),
+                                (None, Dot::Up, None) => Some((m.title, dot_color(p, pr.dot))),
+                                (None, Dot::Up, Some(_)) | (None, Dot::Busy | Dot::Off, _) => None,
                             };
-                            let r = row_ui(ui, &pr.row, Some(dot_color(p, pr.dot)), badge, marked);
+                            let r = profile_row_ui(ui, pr, dot_color(p, pr.dot), badge, marked, kf);
                             focus_first(&r);
                             if r.clicked() {
                                 out.push(PopoverAction::Choose(pr.row.id));
                             }
                         }
                     });
+                if list_fades(
+                    list.content_size.y,
+                    list.inner_rect.height(),
+                    list.state.clamped_offset().y,
+                ) {
+                    paint_list_fade(ui, list.inner_rect, color(p.popover_bg));
+                }
             }
             ui.add_space(GAP);
-            footer(ui, m, &mut out, &mut focus_first);
+            footer(ui, m, &mut out, &mut focus_first, kf);
         });
     out
 }
 
-/// The footer line: a separator, then `Settings…` (the rest of the width), `View logs` and the
-/// Quit icon button, [`FOOTER_H`] tall in all.
+/// The height of the fade over the Profile list's bottom edge, in points (task 045.04).
+pub const LIST_FADE_H: f32 = 16.0;
+
+/// Whether the Profile list paints its bottom fade (task 045.04): its content (`content_h`) is
+/// taller than its viewport (`view_h`) and the viewport, scrolled down by `offset`, ends above
+/// the content's end; half a point of slack on each comparison.
+fn list_fades(content_h: f32, view_h: f32, offset: f32) -> bool {
+    content_h > view_h + 0.5 && offset + view_h < content_h - 0.5
+}
+
+/// Paints the Profile list's fade (task 045.04): a [`LIST_FADE_H`]-tall gradient mesh over the
+/// bottom edge of `list`, from transparent at its top to `bg` (the popover's background) at
+/// the list's bottom.
+fn paint_list_fade(ui: &Ui, list: egui::Rect, bg: Color32) {
+    let rect = egui::Rect::from_min_max(
+        egui::pos2(list.left(), list.bottom() - LIST_FADE_H),
+        list.max,
+    );
+    let mut mesh = egui::Mesh::default();
+    mesh.colored_vertex(rect.left_top(), Color32::TRANSPARENT);
+    mesh.colored_vertex(rect.right_top(), Color32::TRANSPARENT);
+    mesh.colored_vertex(rect.left_bottom(), bg);
+    mesh.colored_vertex(rect.right_bottom(), bg);
+    mesh.add_triangle(0, 1, 2);
+    mesh.add_triangle(1, 3, 2);
+    ui.painter().with_clip_rect(list).add(mesh);
+}
+
+/// The footer line: a separator, then `Settings…` (the rest of the width), `View logs` and
+/// `Quit` (power symbol and text), all `big_button_h` tall; [`FOOTER_H`] tall in all.
 fn footer(
     ui: &mut Ui,
     m: &PopoverModel,
     out: &mut Vec<PopoverAction>,
     focus_first: &mut impl FnMut(&Response),
+    kf: bool,
 ) {
     ui.allocate_ui(egui::vec2(ui.available_width(), FOOTER_H), |ui| {
         ui.set_min_height(FOOTER_H);
@@ -406,37 +636,50 @@ fn footer(
         ui.add_space(11.0);
         ui.horizontal(|ui| {
             let gap = ui.spacing().item_spacing.x;
+            let width = |ui: &Ui, r: &Row| pill_width(ui, &r.label, r.id == MenuId::Quit);
             let fixed: f32 = m
                 .footer
                 .iter()
                 .map(|r| match r.id {
-                    MenuId::Quit => METRICS.big_button_h + gap,
                     MenuId::Settings => gap,
-                    _ => {
-                        text_galley(ui, &r.label, &body(ui), Color32::WHITE)
-                            .size()
-                            .x
-                            + 28.0
-                            + gap
-                    }
+                    _ => width(ui, r) + gap,
                 })
-                .sum();
+                .sum::<f32>()
+                - gap;
             let grow = (ui.available_width() - fixed).max(80.0);
             for row in &m.footer {
+                let h = METRICS.big_button_h;
                 let r = match row.id {
-                    MenuId::Quit => {
-                        theme::power_button(ui, row.enabled, &row.label).on_hover_ui(|ui| {
-                            quit_tip(ui, row);
-                        })
-                    }
-                    MenuId::Settings => footer_button(ui, row, grow),
-                    _ => {
-                        let w = text_galley(ui, &row.label, &body(ui), Color32::WHITE)
-                            .size()
-                            .x
-                            + 28.0;
-                        footer_button(ui, row, w)
-                    }
+                    MenuId::Quit => pill_button(
+                        ui,
+                        &row.label,
+                        row.enabled,
+                        egui::vec2(width(ui, row), h),
+                        true,
+                        None,
+                        kf,
+                    )
+                    .on_hover_ui(|ui| {
+                        quit_tip(ui, row);
+                    }),
+                    MenuId::Settings => pill_button(
+                        ui,
+                        &row.label,
+                        row.enabled,
+                        egui::vec2(grow, h),
+                        false,
+                        row.shortcut.as_deref(),
+                        kf,
+                    ),
+                    _ => pill_button(
+                        ui,
+                        &row.label,
+                        row.enabled,
+                        egui::vec2(width(ui, row), h),
+                        false,
+                        None,
+                        kf,
+                    ),
                 };
                 focus_first(&r);
                 if r.clicked() {
@@ -454,12 +697,13 @@ fn quit_tip(ui: &mut Ui, row: &Row) {
         Some(s) => format!("{} {s}", row.label),
         None => row.label.clone(),
     };
-    let g = text_galley(ui, &tip, &body(ui), color(current(ui).text));
+    let g = text_galley(ui, &tip, &body(ui), color(current(ui).text), None);
     ui.label(g);
 }
 
-/// The card switch (task 045 Q4 ruling, module docs): a full-width button; its response.
-fn card_switch(ui: &mut Ui, m: &PopoverModel) -> Response {
+/// The card switch (task 045 Q4 ruling, module docs): a full-width button; its response. Its
+/// one focus ring shows only while keyboard-focused (task 045.01).
+fn card_switch(ui: &mut Ui, m: &PopoverModel, key_focus: bool) -> Response {
     let enabled = m.switch.enabled;
     ui.add_enabled_ui(enabled, |ui| {
         let (rect, response) = ui.allocate_exact_size(
@@ -482,16 +726,11 @@ fn card_switch(ui: &mut Ui, m: &PopoverModel) -> Response {
             };
             let r = f32::from(METRICS.corner_radius);
             ui.painter().rect_filled(rect, r, color(fill));
-            if response.has_focus() {
-                ui.painter().rect_stroke(
-                    rect.expand(2.0),
-                    r + 2.0,
-                    Stroke::new(2.0, color(p.accent)),
-                    egui::StrokeKind::Outside,
-                );
+            if key_focus && response.has_focus() {
+                theme::focus_ring(ui.painter(), rect, r, p);
             }
             let font = FontId::new(body(ui).size, FontFamily::Name(theme::STRONG_FAMILY.into()));
-            let g = text_galley(ui, visible, &font, color(ink));
+            let g = text_galley(ui, visible, &font, color(ink), None);
             let at = rect.center() - g.size() / 2.0;
             ui.painter().galley(at, g, color(ink));
         }
@@ -501,14 +740,18 @@ fn card_switch(ui: &mut Ui, m: &PopoverModel) -> Response {
 }
 
 /// The card (module docs); returns the card switch's response.
-fn card(ui: &mut Ui, m: &PopoverModel) -> Response {
+fn card(ui: &mut Ui, m: &PopoverModel, key_focus: bool) -> Response {
     let p = current(ui);
     let (fill, border) =
         card_tint(p, m.icon).map_or((p.group_bg, p.separator), |t| (t.bg, t.border));
     theme::card(ui, fill, border, egui::Margin::same(16), |ui| {
         ui.spacing_mut().item_spacing.y = 0.0;
-        let inner = CARD_H - 34.0 + if m.fields.is_empty() { 0.0 } else { FIELDS_H };
-        ui.set_min_height(inner);
+        let extra = match (m.fields.is_empty(), &m.subtitle) {
+            (false, _) => FIELDS_H,
+            (true, Some(_)) => 0.0,
+            (true, None) => -SUBTITLE_H,
+        };
+        ui.set_min_height(CARD_H - 34.0 + extra);
         let secondary = color(p.secondary_text);
         let uptime = m
             .fields
@@ -530,16 +773,20 @@ fn card(ui: &mut Ui, m: &PopoverModel) -> Response {
                 }
             },
         );
-        ui.add_space(10.0);
         if m.fields.is_empty() {
-            ui.allocate_ui(egui::vec2(ui.available_width(), 20.0), |ui| {
-                ui.set_min_height(20.0);
-                ui.add(
-                    egui::Label::new(egui::RichText::new(&m.status).small().color(secondary))
-                        .truncate(),
-                );
-            });
+            if let Some(sub) = &m.subtitle {
+                ui.add_space(SUBTITLE_H - 20.0);
+                // Through `text_galley` (task 045.01 r2 F1): a Profile name in it may hold `★`
+                // or `⌘`; one row, elided with `…` at the card's width.
+                ui.allocate_ui(egui::vec2(ui.available_width(), 20.0), |ui| {
+                    ui.set_min_height(20.0);
+                    let font = egui::TextStyle::Small.resolve(ui.style());
+                    let g = text_galley(ui, sub, &font, secondary, Some(ui.available_width()));
+                    ui.add(egui::Label::new(g));
+                });
+            }
         } else {
+            ui.add_space(10.0);
             for (f, value) in &m.fields {
                 match f {
                     CardField::Profile => {
@@ -564,7 +811,7 @@ fn card(ui: &mut Ui, m: &PopoverModel) -> Response {
             }
         }
         ui.add_space(12.0);
-        card_switch(ui, m)
+        card_switch(ui, m, key_focus)
     })
 }
 
@@ -577,8 +824,9 @@ mod tests {
     use ocui_core::hotkey::Shortcut;
     use ocui_core::ipc::TunnelState;
     use ocui_core::popover::WIDTH;
-    use ocui_core::profile::{Auth, ProfileId, ProfileName};
-    use ocui_core::ui_model::{ProfileEntry, UiModel};
+    use ocui_core::profile::{Auth, ProfileId, ProfileName, ServerUrl, Username};
+    use ocui_core::theme::Appearance;
+    use ocui_core::ui_model::{ProfileAddress, ProfileEntry, UiModel};
 
     use super::*;
 
@@ -599,6 +847,7 @@ mod tests {
                 id: pid(i),
                 name: ProfileName::try_from(format!("P{i:02}").as_str()).unwrap(),
                 auth: Auth::Password,
+                address: None,
             })
             .collect();
         let mut m = UiModel::new(entries, false, t);
@@ -955,13 +1204,14 @@ mod tests {
         ] {
             assert!(a.abs_diff(b) <= 2, "{off:?} vs {want:?}");
         }
-        // Quit: a button with no text inside.
+        // Quit: a button whose only text is `Quit` (task 045.01 AC4: icon and label).
         let quit = h.get_by_label("Quit");
         assert_eq!(quit.accesskit_node().role(), Role::Button);
         let q = quit.rect();
+        let inside: Vec<_> = all.iter().filter(|(_, _, _, r)| q.intersects(*r)).collect();
         assert!(
-            !all.iter().any(|(_, _, _, r)| q.intersects(*r)),
-            "text in Quit"
+            !inside.is_empty() && inside.iter().all(|(x, ..)| x == "Quit"),
+            "text in Quit: {inside:?}"
         );
         assert!(!has(KILL_SWITCH));
         // With the kill switch active: the row, its hint and the item's button.
@@ -1154,14 +1404,29 @@ mod tests {
 
     /// Task 045 r2 F1 (class: a text with `★`/`⌘` laid out outside `text_galley`): each
     /// shape that draws one of those glyphs draws, under `egui_kittest`'s missing-glyph panic, and
-    /// takes the glyph from the icon family; the Quit tooltip reads `Quit ⌘Q`.
+    /// takes the glyph from the icon family; the Quit tooltip reads `Quit ⌘Q`. Task 045.01: the
+    /// Default row draws a pill, not `★`, so the `★` cases are a Profile name with `★`, the
+    /// second line and the Default pill row (T17).
     #[test]
     fn app_glyphs_come_from_icon_family() {
-        let (mut u, t) = ui_model(2);
+        let (mut u, t) = addressed(2, |i| ("vpn.example.com".into(), format!("u{i}★")));
         u.set_default(Some(pid(0)));
         let idle = of(&u, t);
+        let (mut star, t) = ui_model(1);
+        star.set_profiles(
+            vec![ProfileEntry {
+                id: pid(0),
+                name: ProfileName::try_from("★ X").unwrap(),
+                auth: Auth::Password,
+                address: None,
+            }],
+            false,
+        );
+        let star = of(&star, t);
+        let (line, t) = addressed(1, |_| ("vpn.example.com".into(), "a★b⌘c".into()));
+        let line = of(&line, t);
         // (case, model, hovered label, the glyph the frame must draw)
-        let cases: [(&str, PopoverModel, Option<&str>, char); 5] = [
+        let cases: [(&str, PopoverModel, Option<&str>, char); 7] = [
             ("Quit tooltip", connected_work(), Some("Quit"), '\u{2318}'),
             (
                 "Settings… shortcut",
@@ -1175,8 +1440,10 @@ mod tests {
                 None,
                 '\u{2318}',
             ),
-            ("★ in the active row", connected_work(), None, '\u{2605}'),
-            ("★ in the idle Default row", idle, Some("★ P00"), '\u{2605}'),
+            ("★ in a Profile name", star, None, '\u{2605}'),
+            ("★ in the second line", line.clone(), None, '\u{2605}'),
+            ("⌘ in the second line", line, None, '\u{2318}'),
+            ("★ on the Default pill row", idle, Some("★ P00"), '\u{2605}'),
         ];
         let icons = egui::FontFamily::Name(ICON_FAMILY.into());
         for (case, model, hover, glyph) in cases {
@@ -1205,6 +1472,772 @@ mod tests {
                     "{case}: ⌘ of `Quit ⌘Q`"
                 );
             }
+        }
+    }
+
+    /// An idle model of `n` Profiles `P00…`, each with the host and user `f(i)` gives.
+    fn addressed(n: usize, f: impl Fn(usize) -> (String, String)) -> (UiModel, Instant) {
+        let t = Instant::now();
+        let entries = (0..n)
+            .map(|i| {
+                let (host, user) = f(i);
+                ProfileEntry {
+                    id: pid(i),
+                    name: ProfileName::try_from(format!("P{i:02}").as_str()).unwrap(),
+                    auth: Auth::Password,
+                    address: Some(ProfileAddress {
+                        server: ServerUrl::try_from(format!("https://{host}").as_str()).unwrap(),
+                        username: Username::try_from(user.as_str()).unwrap(),
+                    }),
+                }
+            })
+            .collect();
+        let mut m = UiModel::new(entries, false, t);
+        let _ = m.on_state(TunnelState::Idle {}, t, 0);
+        (m, t)
+    }
+
+    /// One drawn text shape: its whole text, its rect, whether it was elided, its clip rect.
+    struct Shown {
+        text: String,
+        rect: egui::Rect,
+        elided: bool,
+        clip: egui::Rect,
+    }
+
+    fn shown(h: &Harness<'_, State>) -> Vec<Shown> {
+        let mut out = Vec::new();
+        for c in &h.output().shapes {
+            crate::ui::render_tests::walk(&c.shape, &mut |shape| {
+                if let egui::Shape::Text(t) = shape {
+                    out.push(Shown {
+                        text: t.galley.job.text.clone(),
+                        rect: t.galley.rect.translate(t.pos.to_vec2()),
+                        elided: t.galley.elided,
+                        clip: c.clip_rect,
+                    });
+                }
+            });
+        }
+        out
+    }
+
+    /// The palette the harness `h` draws with.
+    fn palette_of<S>(h: &Harness<'_, S>) -> &'static Palette {
+        if h.ctx.global_style().visuals.dark_mode {
+            &ocui_core::theme::DARK
+        } else {
+            &ocui_core::theme::LIGHT
+        }
+    }
+
+    /// The stroked rectangles of the frame: (rect, stroke, kind).
+    fn strokes(h: &Harness<'_, State>) -> Vec<(egui::Rect, Stroke, egui::StrokeKind)> {
+        let mut out = Vec::new();
+        for c in &h.output().shapes {
+            crate::ui::render_tests::walk(&c.shape, &mut |shape| {
+                if let egui::Shape::Rect(r) = shape
+                    && r.stroke.width > 0.0
+                {
+                    out.push((r.rect, r.stroke, r.stroke_kind));
+                }
+            });
+        }
+        out
+    }
+
+    /// The focus rings painted in the frame (the `theme::focus_ring_stroke` strokes).
+    fn rings(h: &Harness<'_, State>) -> Vec<(egui::Rect, egui::StrokeKind)> {
+        let ring = theme::focus_ring_stroke(palette_of(h));
+        strokes(h)
+            .into_iter()
+            .filter(|(_, s, _)| *s == ring)
+            .map(|(r, _, k)| (r, k))
+            .collect()
+    }
+
+    /// The strokes in the accent colour at full alpha (task 045's old focus strokes).
+    fn accent_strokes(h: &Harness<'_, State>) -> usize {
+        let accent = color(palette_of(h).accent);
+        strokes(h)
+            .iter()
+            .filter(|(_, s, _)| s.color == accent)
+            .count()
+    }
+
+    /// A harness of `model` drawn in `appearance`.
+    fn themed(model: &PopoverModel, appearance: Appearance) -> Harness<'static, State> {
+        let mut h = harness(model.clone(), model.height());
+        let _ = theme::apply(&h.ctx, appearance);
+        h.run();
+        h
+    }
+
+    /// Task 045.01 T2 (AC1, §13 Desktop 1): fresh Disconnected with a Default Profile, the title
+    /// is drawn once and the card leaves out the subtitle line and its gap.
+    #[test]
+    fn disconnected_title_drawn_once() {
+        let (mut u, t) = ui_model(1);
+        u.set_default(Some(pid(0)));
+        let m = of(&u, t);
+        assert_eq!(m.subtitle, None);
+        let h = harness(m.clone(), m.height());
+        let all = shown(&h);
+        let titles: Vec<_> = all.iter().filter(|s| s.text == "Disconnected").collect();
+        assert_eq!(
+            titles.len(),
+            1,
+            "{:?}",
+            all.iter().map(|s| &s.text).collect::<Vec<_>>()
+        );
+        let switch = switch_node(&h, "Disconnected").rect();
+        let gap = switch.top() - titles[0].rect.bottom();
+        assert!(gap < SUBTITLE_H, "gap {gap}");
+        assert!(rect_of(&h, "Quit").bottom() <= m.height() + 0.5);
+    }
+
+    /// Task 045.01 T3 (AC2): after the user's Disconnect the card reads `Last connected just now
+    /// · P00` under the title.
+    #[test]
+    fn last_connected_subtitle_drawn() {
+        let (mut u, t) = ui_model(1);
+        u.set_default(Some(pid(0)));
+        let _ = u.on_state(
+            TunnelState::Connected {
+                profile_id: pid(0),
+                ip: "10.0.0.2".parse().unwrap(),
+                since: 0,
+            },
+            t,
+            0,
+        );
+        let fx = u.on_click(MenuId::Profile(pid(0)), t);
+        let Some(ocui_core::ui_model::Effect::Disconnect(_, click)) = fx.first().copied() else {
+            panic!("{fx:?}")
+        };
+        u.on_disconnect_done(click);
+        let _ = u.on_state(TunnelState::Idle {}, t, 0);
+        let m = of(&u, t);
+        let h = harness(m.clone(), m.height());
+        let all = shown(&h);
+        let title = all
+            .iter()
+            .find(|s| s.text == "Disconnected")
+            .expect("title");
+        let sub = all
+            .iter()
+            .find(|s| s.text == "Last connected just now · P00")
+            .expect("subtitle");
+        assert!(sub.rect.top() >= title.rect.bottom());
+        assert_eq!(all.iter().filter(|s| s.text == "Disconnected").count(), 1);
+    }
+
+    /// Task 045.01 T6 (AC3, §13 Desktop 2): no ring on the first frame; one after a key of the
+    /// closed list (Tab, the four arrows); none after a key outside it or a pointer hover.
+    #[test]
+    fn focus_ring_only_after_focus_key() {
+        let m = connected_work();
+        let mut h = harness(m.clone(), m.height());
+        h.run();
+        assert_eq!(focused_label(&h), "Connected");
+        assert_eq!(rings(&h).len(), 0);
+        assert_eq!(accent_strokes(&h), 0);
+        h.key_press(Key::Tab);
+        h.run();
+        assert_ne!(focused_label(&h), "Connected");
+        assert_eq!(rings(&h).len(), 1);
+        for key in [
+            Key::ArrowDown,
+            Key::ArrowUp,
+            Key::ArrowLeft,
+            Key::ArrowRight,
+        ] {
+            let mut h = harness(m.clone(), m.height());
+            h.key_press(key);
+            h.run();
+            assert_eq!(rings(&h).len(), 1, "{key:?}");
+            assert_eq!(accent_strokes(&h), 0, "{key:?}");
+        }
+        // Keys outside the list, and a hover, leave the flag.
+        let (u, t) = ui_model(1);
+        let off = of(&u, t);
+        let mut h = harness(off.clone(), off.height());
+        h.key_press(Key::A);
+        h.run();
+        assert_eq!(rings(&h).len(), 0, "A");
+        h.get_by_label("Settings…").hover();
+        h.run();
+        assert_eq!(rings(&h).len(), 0, "hover");
+        h.key_press(Key::Space);
+        h.run();
+        assert_eq!(rings(&h).len(), 0, "Space");
+    }
+
+    /// Task 045.01 T7 (AC3 "one outline, no inner gap"): on each control the ring is one stroke
+    /// outside the control's own rect (a row: its fill, the rect less `ROW_INSET`).
+    #[test]
+    fn focus_ring_is_one_outside_outline() {
+        let (mut u, t) = ui_model(1);
+        u.set_default(Some(pid(0)));
+        let _ = u.on_state(TunnelState::Idle {}, t, 0);
+        u.on_kill_switch(ocui_core::killswitch::KillSwitchStatus::Active);
+        let ks = of(&u, t);
+        let idle = of(&ui_model(1).0, t);
+        let cases: [(&PopoverModel, &str, f32); 5] = [
+            (&ks, "Turn Off Kill Switch", 0.0),
+            (&ks, "★ P00", ROW_INSET),
+            (&idle, "Settings…", 0.0),
+            (&idle, "View logs", 0.0),
+            (&idle, "Quit", 0.0),
+        ];
+        for (m, label, inset) in cases {
+            let mut h = harness(m.clone(), m.height());
+            h.key_press(Key::Tab);
+            h.run();
+            h.get_by_label(label).focus();
+            h.run();
+            assert_eq!(focused_label(&h), label);
+            let rings = rings(&h);
+            assert_eq!(rings.len(), 1, "{label}: {rings:?}");
+            let want = rect_of(&h, label).shrink(inset);
+            let (r, kind) = rings[0];
+            assert_eq!(kind, egui::StrokeKind::Outside, "{label}");
+            assert!(
+                (r.min - want.min).length() < 0.5 && (r.max - want.max).length() < 0.5,
+                "{label}: {r:?} vs {want:?}"
+            );
+            assert_eq!(accent_strokes(&h), 0, "{label}");
+        }
+        // The card switch (enabled with a Default Profile).
+        let mut h = harness(ks.clone(), ks.height());
+        h.key_press(Key::Tab);
+        h.run();
+        switch_node(&h, "Error").focus();
+        h.run();
+        let rings = rings(&h);
+        assert_eq!(rings.len(), 1);
+        let want = switch_node(&h, "Error").rect();
+        assert!(
+            (rings[0].0.min - want.min).length() < 0.5,
+            "{rings:?} {want:?}"
+        );
+    }
+
+    /// Task 045.01 T8 (Q4): the first-frame focus on a row draws no focus fill; the keyboard
+    /// focus on the same row draws the fill and the ring.
+    #[test]
+    #[allow(
+        clippy::many_single_char_names,
+        reason = "test code: the model, time, harness, palette and rects"
+    )]
+    fn first_frame_row_focus_has_no_focus_fill() {
+        let (u, t) = ui_model(1);
+        let m = of(&u, t);
+        assert!(!m.switch.enabled);
+        let mut h = harness(m.clone(), m.height());
+        h.run();
+        assert_eq!(focused_label(&h), "P00");
+        let p = palette_of(&h);
+        let row = rect_of(&h, "P00");
+        let fills = |h: &Harness<'_, State>| {
+            let mut out = Vec::new();
+            for c in &h.output().shapes {
+                crate::ui::render_tests::walk(&c.shape, &mut |shape| {
+                    if let egui::Shape::Rect(r) = shape
+                        && row.contains_rect(r.rect)
+                    {
+                        out.push(r.fill);
+                    }
+                });
+            }
+            out
+        };
+        assert!(!fills(&h).contains(&color(p.row_selected_bg)));
+        assert_eq!(rings(&h).len(), 0);
+        h.key_press(Key::Tab);
+        h.run();
+        h.key_press_modifiers(Modifiers::SHIFT, Key::Tab);
+        h.run();
+        assert_eq!(focused_label(&h), "P00");
+        assert!(fills(&h).contains(&color(p.row_selected_bg)));
+        assert_eq!(rings(&h).len(), 1);
+    }
+
+    /// Task 045.01 T9, T16 (AC4, §13 Desktop 3, §8 light theme): at 380 points, dark and light,
+    /// each footer text lies inside its button less 8 points and is not elided; `⌘,` ends 12
+    /// points inside `Settings…`; the three buttons are one line of equal height, side by side,
+    /// inside the margin.
+    #[test]
+    fn footer_labels_fit_at_380() {
+        let m = connected_work();
+        for a in [Appearance::Dark, Appearance::Light] {
+            let h = themed(&m, a);
+            let all = shown(&h);
+            let rects: Vec<egui::Rect> = ["Settings…", "View logs", "Quit"]
+                .iter()
+                .map(|l| rect_of(&h, l))
+                .collect();
+            for (label, b) in ["Settings…", "View logs", "Quit"].iter().zip(&rects) {
+                let inside: Vec<_> = all.iter().filter(|s| b.contains(s.rect.center())).collect();
+                assert!(inside.iter().any(|s| s.text == *label), "{a:?} {label}");
+                for s in &inside {
+                    assert!(
+                        b.shrink(8.0).contains_rect(s.rect),
+                        "{a:?} {label}: {:?}",
+                        s.rect
+                    );
+                    assert!(!s.elided, "{a:?} {label}");
+                }
+                assert!(
+                    (b.height() - METRICS.big_button_h).abs() < 0.5,
+                    "{a:?} {label}"
+                );
+                assert!((b.top() - rects[0].top()).abs() < 0.5, "{a:?} {label}");
+            }
+            let hint = all.iter().find(|s| s.text == "⌘,").expect("⌘,");
+            assert!((hint.rect.right() - (rects[0].right() - 12.0)).abs() < 0.5);
+            assert!(rects[0].right() <= rects[1].left() && rects[1].right() <= rects[2].left());
+            assert!(rects[2].right() <= WIDTH - PAD + 0.5, "{:?}", rects[2]);
+        }
+    }
+
+    /// Task 045.01 T11 (AC5, §13 Desktop 4, §8): a 253-char host and a 256-char user: the second
+    /// line is an elided galley within the row; the description holds the full text.
+    #[test]
+    #[allow(
+        clippy::many_single_char_names,
+        reason = "test code: the model, time, harness, palette and rects"
+    )]
+    fn long_host_row_truncates_label_keeps_full() {
+        let host = format!(
+            "{}.{}.{}.{}",
+            "a".repeat(63),
+            "b".repeat(63),
+            "c".repeat(63),
+            "d".repeat(61)
+        );
+        assert_eq!(host.len(), 253);
+        let user = "u".repeat(256);
+        let (u, t) = addressed(1, |_| (host.clone(), user.clone()));
+        let m = of(&u, t);
+        let h = harness(m.clone(), m.height());
+        let full = format!("{host} · {user}");
+        let row = h.get_by_label("P00");
+        assert_eq!(
+            row.accesskit_node().description().as_deref(),
+            Some(full.as_str())
+        );
+        let r = row.rect();
+        let all = shown(&h);
+        let line = all.iter().find(|s| s.text == full).expect("second line");
+        assert!(line.elided);
+        assert!(
+            line.rect.right() <= r.right() - 12.0 + 0.5,
+            "{:?} in {r:?}",
+            line.rect
+        );
+    }
+
+    /// Task 045.01 T12 (AC5, §13 Desktop 5): the Default row draws `Default`, no `★`; its label
+    /// is today's and its description ends with `, default`; the connected form draws `P00` and
+    /// the trailing `Disconnect` (task 045.04); with a 64-char name and the hotkey hint, the pill sits after the
+    /// clipped name and before the hint.
+    #[test]
+    #[allow(
+        clippy::many_single_char_names,
+        reason = "test code: the model, time, harness, palette and rects"
+    )]
+    fn default_row_shows_pill_and_description() {
+        let (mut u, t) = addressed(2, |i| (format!("vpn{i}.example.com"), format!("user{i}")));
+        u.set_default(Some(pid(0)));
+        let m = of(&u, t);
+        let h = harness(m.clone(), m.height());
+        let row = h.get_by_label("★ P00");
+        let r = row.rect();
+        let d = row.accesskit_node().description().unwrap_or_default();
+        assert_eq!(d, "vpn0.example.com · user0, default");
+        let other = h.get_by_label("P01").accesskit_node().description();
+        assert_eq!(other.as_deref(), Some("vpn1.example.com · user1"));
+        let all = shown(&h);
+        let in_row: Vec<_> = all.iter().filter(|s| r.contains(s.rect.center())).collect();
+        assert!(in_row.iter().any(|s| s.text == DEFAULT_PILL));
+        assert!(in_row.iter().any(|s| s.text == "P00"));
+        assert!(!in_row.iter().any(|s| s.text.contains('\u{2605}')));
+        // Connected to the Default Profile.
+        let _ = u.on_state(
+            TunnelState::Connected {
+                profile_id: pid(0),
+                ip: "10.0.0.2".parse().unwrap(),
+                since: 0,
+            },
+            t,
+            0,
+        );
+        let up = of(&u, t);
+        let h = harness(up.clone(), up.height());
+        let r = rect_of(&h, "Disconnect ★ P00");
+        let all = shown(&h);
+        let in_row: Vec<_> = all.iter().filter(|s| r.contains(s.rect.center())).collect();
+        assert!(in_row.iter().any(|s| s.text == "P00"));
+        assert!(in_row.iter().any(|s| s.text == DISCONNECT));
+        assert!(in_row.iter().any(|s| s.text == DEFAULT_PILL));
+        // A 64-char name, the Default pill and the hotkey hint.
+        let long = "N".repeat(64);
+        let (mut u, t) = addressed(1, |_| ("vpn.example.com".into(), "u".into()));
+        let mut list = vec![ProfileEntry {
+            id: pid(0),
+            name: ProfileName::try_from(long.as_str()).unwrap(),
+            auth: Auth::Password,
+            address: None,
+        }];
+        list[0].address = Some(ProfileAddress {
+            server: ServerUrl::try_from("vpn.example.com").unwrap(),
+            username: Username::try_from("u").unwrap(),
+        });
+        u.set_profiles(list, false);
+        u.set_default(Some(pid(0)));
+        let key = Shortcut::parse("ctrl+alt+cmd+KeyV").unwrap();
+        u.set_hotkey(Some(key));
+        let m = of(&u, t);
+        let h = harness(m.clone(), m.height());
+        let all = shown(&h);
+        let name = all.iter().find(|s| s.text == long).expect("name");
+        let pill = all.iter().find(|s| s.text == DEFAULT_PILL).expect("pill");
+        let hint = all.iter().find(|s| s.text == key.label()).expect("hint");
+        assert!(
+            name.clip.right() <= pill.rect.left() + 0.5,
+            "{:?} {:?}",
+            name.clip,
+            pill.rect
+        );
+        assert!(
+            pill.rect.right() + 6.0 <= hint.rect.left(),
+            "{:?} {:?}",
+            pill.rect,
+            hint.rect
+        );
+    }
+
+    /// Task 045.01 T13 (AC5): each row draws `host · user` in the monospace face, in the
+    /// secondary text colour, inside its row.
+    #[test]
+    #[allow(
+        clippy::many_single_char_names,
+        reason = "test code: the model, time, harness, palette and rects"
+    )]
+    fn profile_rows_show_host_and_user() {
+        let (u, t) = addressed(2, |i| (format!("vpn{i}.example.com"), format!("user{i}")));
+        let m = of(&u, t);
+        let h = harness(m.clone(), m.height());
+        let p = palette_of(&h);
+        let all = texts(&h);
+        for i in 0..2 {
+            let line = format!("vpn{i}.example.com · user{i}");
+            let r = rect_of(&h, &format!("P{i:02}"));
+            let (_, family, c, rect) = all.iter().find(|(x, ..)| *x == line).expect("line");
+            assert_eq!(*family, egui::FontFamily::Monospace);
+            assert_eq!(*c, color(p.secondary_text));
+            assert!(r.contains_rect(*rect), "{rect:?} in {r:?}");
+        }
+    }
+
+    /// Task 045.01 r2 F1 (class: a text holding a Profile name laid out outside `text_galley`):
+    /// the card subtitle, as `Last connected … · <name>` and as each status line that holds the
+    /// name, draws `★` and `⌘` under `egui_kittest`'s missing-glyph panic, from the icon family,
+    /// in one elided row inside the card; the subtitle keeps a `Label` AccessKit node.
+    #[test]
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one flat table of subtitle shapes and its checks"
+    )]
+    fn subtitle_name_glyphs_from_icon_family() {
+        type Setup = fn(&mut UiModel, Instant);
+        let shapes: [(&str, Setup, &str); 5] = [
+            (
+                "last connected",
+                |u, t| {
+                    let _ = u.on_state(
+                        TunnelState::Connected {
+                            profile_id: pid(0),
+                            ip: "10.0.0.2".parse().unwrap(),
+                            since: 0,
+                        },
+                        t,
+                        0,
+                    );
+                    let _ = u.on_state(TunnelState::Idle {}, t, 0);
+                },
+                "Last connected just now · {}",
+            ),
+            (
+                "connecting",
+                |u, t| drop(u.on_state(TunnelState::Connecting { profile_id: pid(0) }, t, 0)),
+                "Connecting to {}…",
+            ),
+            (
+                "awaiting otp",
+                |u, t| drop(u.on_state(TunnelState::AwaitingOtp { profile_id: pid(0) }, t, 0)),
+                "Waiting for code — {}",
+            ),
+            (
+                "suspended",
+                |u, t| {
+                    drop(u.on_state(
+                        TunnelState::Suspended {
+                            profile_id: pid(0),
+                            at: 0,
+                        },
+                        t,
+                        0,
+                    ));
+                },
+                "Paused for sleep — {}",
+            ),
+            (
+                "signing in",
+                |u, t| {
+                    let fx = u.on_click(MenuId::Profile(pid(0)), t);
+                    let Some(ocui_core::ui_model::Effect::Connect(_, click)) = fx.first().copied()
+                    else {
+                        panic!("{fx:?}")
+                    };
+                    u.on_sign_in_started(click);
+                },
+                "Signing in to {} in your browser…",
+            ),
+        ];
+        let icons = egui::FontFamily::Name(ICON_FAMILY.into());
+        for name in ["★ X", "a⌘b", &format!("★{}", "N".repeat(63))] {
+            for (case, setup, form) in shapes {
+                let (mut u, t) = ui_model(1);
+                u.set_profiles(
+                    vec![ProfileEntry {
+                        id: pid(0),
+                        name: ProfileName::try_from(name).unwrap(),
+                        auth: Auth::Password,
+                        address: None,
+                    }],
+                    false,
+                );
+                u.set_default(Some(pid(0)));
+                let _ = u.on_state(TunnelState::Idle {}, t, 0);
+                setup(&mut u, t);
+                let m = of(&u, t);
+                let want = form.replace("{}", name);
+                assert_eq!(m.subtitle.as_deref(), Some(want.as_str()), "{case} {name}");
+                let h = harness(m.clone(), m.height());
+                let all = shown(&h);
+                let sub = all.iter().find(|s| s.text == want).expect("subtitle drawn");
+                let card_right = WIDTH - PAD - 16.0;
+                assert!(
+                    sub.rect.right() <= card_right + 0.5,
+                    "{case} {name}: {:?}",
+                    sub.rect
+                );
+                assert_eq!(sub.elided, name.len() > 10, "{case} {name}");
+                let glyph = if name.contains('⌘') { "⌘" } else { "★" };
+                let fams: Vec<_> = texts(&h)
+                    .into_iter()
+                    .filter(|(x, ..)| x == glyph)
+                    .map(|(_, f, ..)| f)
+                    .collect();
+                assert!(
+                    !fams.is_empty() && fams.iter().all(|f| *f == icons),
+                    "{case} {name}"
+                );
+                assert!(
+                    h.query_all_by_role(Role::Label)
+                        .any(
+                            |n| n.accesskit_node().value().as_deref() == Some(want.as_str())
+                                || n.accesskit_node().label().as_deref() == Some(want.as_str())
+                        ),
+                    "{case} {name}: no Label node"
+                );
+            }
+        }
+        // The Trusted network line: the SSID text (it may hold `★`) is the subtitle.
+        let (mut u, t) = ui_model(1);
+        let _ = u.on_state(TunnelState::Idle {}, t, 0);
+        u.set_trusted(Some(ocui_core::trust::Ssid::parse("★ net").unwrap()));
+        let m = of(&u, t);
+        let sub = m.subtitle.clone().expect("trusted subtitle");
+        assert!(sub.contains("★ net"), "{sub}");
+        let h = harness(m.clone(), m.height());
+        assert!(shown(&h).iter().any(|s| s.text == sub));
+        assert!(texts(&h).iter().any(|(x, f, ..)| x == "★" && *f == icons));
+    }
+
+    /// The texts drawn inside `row`, left to right.
+    fn texts_in(h: &Harness<'_, State>, row: egui::Rect) -> Vec<Shown> {
+        let mut v: Vec<_> = shown(h)
+            .into_iter()
+            .filter(|s| row.contains(s.rect.center()))
+            .collect();
+        v.sort_by(|a, b| a.rect.left().total_cmp(&b.rect.left()));
+        v
+    }
+
+    /// Task 045.04 AC1, §13 Desktop 1, §8 (not-Default case): the active row's leftmost text is
+    /// the name and the text `Disconnect` sits at its right edge; no drawn text in the row starts
+    /// with `Disconnect `; the row keeps its label and is the one button in its rect (no node
+    /// labelled `Disconnect`); no badge. The connected Profile as the Default and not.
+    #[test]
+    fn active_row_shows_name_and_trailing_disconnect() {
+        let (mut not_default, t) = ui_model(2);
+        not_default.set_default(Some(pid(1)));
+        let _ = not_default.on_state(
+            TunnelState::Connected {
+                profile_id: pid(0),
+                ip: "10.0.0.2".parse().unwrap(),
+                since: 0,
+            },
+            t,
+            0,
+        );
+        for (case, m, label) in [
+            ("Default", connected_work(), "Disconnect ★ P00"),
+            ("not Default", of(&not_default, t), "Disconnect P00"),
+        ] {
+            let h = harness(m.clone(), m.height());
+            let node = h.get_by_label(label);
+            assert_eq!(node.accesskit_node().role(), Role::Button, "{case}");
+            let r = node.rect();
+            let in_row = texts_in(&h, r);
+            let first = in_row.first().expect("row text");
+            assert_eq!(first.text, "P00", "{case}: {:?}", texts_in(&h, r).len());
+            let trailing = in_row
+                .iter()
+                .find(|s| s.text == DISCONNECT)
+                .expect("trailing Disconnect");
+            assert!(trailing.rect.left() > first.rect.right(), "{case}");
+            assert!(trailing.rect.right() <= r.right(), "{case}");
+            assert!(
+                !in_row.iter().any(|s| s.text.starts_with("Disconnect ")),
+                "{case}"
+            );
+            assert!(!in_row.iter().any(|s| s.text == m.title), "{case}: badge");
+            assert!(h.query_by_label(DISCONNECT).is_none(), "{case}");
+            let buttons = h
+                .root()
+                .children_recursive()
+                .filter(|n| n.accesskit_node().role() == Role::Button && r.contains_rect(n.rect()))
+                .count();
+            assert_eq!(buttons, 1, "{case}");
+        }
+        // An idle row has no trailing text.
+        let (mut u, t) = ui_model(2);
+        u.set_default(Some(pid(0)));
+        let idle = of(&u, t);
+        let h = harness(idle.clone(), idle.height());
+        assert!(
+            !texts_in(&h, rect_of(&h, "P01"))
+                .iter()
+                .any(|s| s.text == DISCONNECT)
+        );
+    }
+
+    /// Task 045.04 AC2, §13 Desktop 2, §13 Refusals, §8: no Default Profile and Disconnected:
+    /// the card draws the hint and the switch is disabled; its click sends nothing. One Profile
+    /// set as Default: no hint.
+    #[test]
+    fn no_default_shows_hint() {
+        use ocui_core::ui_model::text::NO_DEFAULT_HINT;
+        let (u, t) = ui_model(2);
+        let m = of(&u, t);
+        let mut h = harness(m.clone(), m.height());
+        assert!(shown(&h).iter().any(|s| s.text == NO_DEFAULT_HINT));
+        let sw = switch_node(&h, "Disconnected");
+        assert!(sw.accesskit_node().is_disabled());
+        sw.click();
+        h.run();
+        assert_eq!(h.state().sent, []);
+        let (mut one, t) = ui_model(1);
+        one.set_default(Some(pid(0)));
+        let m = of(&one, t);
+        let h = harness(m.clone(), m.height());
+        assert!(!shown(&h).iter().any(|s| s.text == NO_DEFAULT_HINT));
+        assert!(
+            !switch_node(&h, "Disconnected")
+                .accesskit_node()
+                .is_disabled()
+        );
+    }
+
+    /// The fade meshes drawn: 4-vertex meshes whose top two vertices are transparent and whose
+    /// bottom two are `bg`, as (top, bottom) y.
+    fn fades(h: &Harness<'_, State>, bg: Color32) -> Vec<(f32, f32)> {
+        let mut out = Vec::new();
+        for c in &h.output().shapes {
+            crate::ui::render_tests::walk(&c.shape, &mut |shape| {
+                if let egui::Shape::Mesh(m) = shape
+                    && m.vertices.len() == 4
+                    && m.vertices[..2]
+                        .iter()
+                        .all(|v| v.color == Color32::TRANSPARENT)
+                    && m.vertices[2..].iter().all(|v| v.color == bg)
+                {
+                    out.push((m.vertices[0].pos.y, m.vertices[2].pos.y));
+                }
+            });
+        }
+        out
+    }
+
+    /// Task 045.04 AC3, §13 Desktop 3 (paint part): 12 Profiles at a 600-point window paint one
+    /// 16-point fade over the list's bottom edge (the bottom of the list's viewport, above the
+    /// footer); 2 Profiles paint none; scrolled to the last row, none.
+    #[test]
+    fn twelve_profiles_paint_bottom_fade() {
+        let (u, t) = ui_model(12);
+        let m = of(&u, t);
+        let mut h = harness(m.clone(), 600.0);
+        let bg = color(palette_of(&h).popover_bg);
+        let drawn = fades(&h, bg);
+        assert_eq!(drawn.len(), 1, "{drawn:?}");
+        let (top, bottom) = drawn[0];
+        assert!((bottom - top - LIST_FADE_H).abs() < 1e-3, "{drawn:?}");
+        let list_top = rect_of(&h, "P00").top();
+        let list_bottom = list_top + m.list_height(600.0);
+        assert!(
+            (bottom - list_bottom).abs() <= 1.0,
+            "{bottom} vs {list_bottom}"
+        );
+        assert!(bottom <= rect_of(&h, "Settings…").top(), "{bottom}");
+        // Scrolled to the end: no fade.
+        h.get_by_label("P00").focus();
+        h.run();
+        for _ in 0..11 {
+            h.key_press(Key::ArrowDown);
+            h.run();
+        }
+        h.run();
+        assert_eq!(focused_label(&h), "P11");
+        assert_eq!(fades(&h, bg), []);
+        // Two Profiles: no overflow, no fade.
+        let (u, t) = ui_model(2);
+        let m = of(&u, t);
+        let h = harness(m, 600.0);
+        assert_eq!(fades(&h, bg), []);
+    }
+
+    /// Task 045.04: `list_fades` on both sides of each boundary (half a point of slack).
+    #[test]
+    fn list_fade_boundaries() {
+        for (content, view, offset, want) in [
+            (100.0, 100.0, 0.0, false),
+            (100.4, 100.0, 0.0, false),
+            (100.6, 100.0, 0.0, true),
+            (200.0, 100.0, 0.0, true),
+            (200.0, 100.0, 99.0, true),
+            (200.0, 100.0, 99.6, false),
+            (200.0, 100.0, 100.0, false),
+            (50.0, 100.0, 0.0, false),
+        ] {
+            assert_eq!(
+                list_fades(content, view, offset),
+                want,
+                "{content} {view} {offset}"
+            );
         }
     }
 }
