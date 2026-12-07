@@ -1297,10 +1297,12 @@ impl TrayApp {
         let (Some(win), Some(controller)) = (&mut self.popover_window, &self.controller) else {
             return;
         };
-        let model = PopoverModel::of(&controller.view(Instant::now()));
+        let mut model = PopoverModel::of(&controller.view(Instant::now()));
         let Some(shown) = &win.shown else {
             return;
         };
+        // Task 045.02: a shown popover has had a frame, so its context has fonts.
+        popover_view::fit_subtitle_rows(win.window.egui_ctx(), &mut model);
         if *shown == model {
             return;
         }
@@ -1330,8 +1332,11 @@ impl TrayApp {
         let (Some(win), Some(controller)) = (&mut self.popover_window, &self.controller) else {
             return;
         };
-        let model = PopoverModel::of(&controller.view(Instant::now()));
+        let mut model = PopoverModel::of(&controller.view(Instant::now()));
         let _ = theme::apply(win.window.egui_ctx(), controller.appearance());
+        // Task 045.02: a Failed card's reason rows as the last frame drew them; after this
+        // frame, a change re-places the window (`refresh_popover`).
+        popover_view::fit_subtitle_rows(win.window.egui_ctx(), &mut model);
         #[allow(
             clippy::cast_possible_truncation,
             reason = "a window height in points fits an f32"
@@ -1340,6 +1345,9 @@ impl TrayApp {
         let mut actions = Vec::new();
         win.window
             .frame(|ui| actions = popover_view::draw(ui, &model, list_h));
+        let mut drawn = model.clone();
+        popover_view::fit_subtitle_rows(win.window.egui_ctx(), &mut drawn);
+        let refit = (drawn.height() - model.height()).abs() > f32::EPSILON;
         win.shown = Some(model);
         for action in actions {
             match action {
@@ -1352,6 +1360,9 @@ impl TrayApp {
                 }
                 PopoverAction::Close => self.popover_input(event_loop, PopoverInput::Escape),
             }
+        }
+        if refit {
+            self.refresh_popover(event_loop);
         }
     }
 

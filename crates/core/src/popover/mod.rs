@@ -65,9 +65,6 @@ pub const TRAFFIC_H: f32 = 20.0;
 pub const REASON_ROW_H: f32 = 18.0;
 /// The most rows a Failed card's reason wraps to before it is cut with `…` (task 045.02).
 pub const REASON_MAX_ROWS: u8 = 3;
-/// The characters one reason row holds at the card's width (task 045.02; checked for every
-/// Failed subtitle by the Agent's render test, Known limit: other texts are not).
-pub const REASON_CHARS_PER_ROW: usize = 44;
 /// The `PROFILES` caption above the Profile rows, in points (task 045).
 pub const LABEL_H: f32 = 28.0;
 /// One row, in points.
@@ -146,7 +143,8 @@ pub struct PopoverModel {
     pub traffic: Option<(String, String)>,
     /// The subtitle's AccessKit label when it differs from the subtitle (task 045.02).
     pub subtitle_label: Option<String>,
-    /// The rows the subtitle wraps to: 1, or for a Failed card [`reason_rows`] (task 045.02).
+    /// The rows the subtitle wraps to (task 045.02): 1 here; the Agent's view sets a Failed
+    /// card's from its text's layout (at most [`REASON_MAX_ROWS`]) before reading the height.
     pub subtitle_rows: u8,
     /// The Failed card's action button, drawn in the switch's place (task 045.02).
     pub action: Option<CardAction>,
@@ -247,10 +245,6 @@ impl PopoverModel {
             }
         }
         actions.extend(empty_row);
-        let subtitle_rows = match (&view.card.action, &view.card.subtitle) {
-            (Some(_), Some(sub)) => reason_rows(sub),
-            _ => 1,
-        };
         Self {
             title: view.card.title,
             icon: view.icon,
@@ -264,7 +258,7 @@ impl PopoverModel {
                 .traffic
                 .map(|t| (card_traffic_text(t), card_traffic_label(t))),
             subtitle_label: view.card.subtitle_label.clone(),
-            subtitle_rows,
+            subtitle_rows: 1,
             action: view.card.action.clone(),
             actions,
             notes,
@@ -321,14 +315,6 @@ impl PopoverModel {
         let lack = (self.height() - window_h).max(0.0);
         (self.full_list() - lack).max(ROW_H)
     }
-}
-
-/// The rows a Failed card's reason `text` wraps to (task 045.02): its characters over
-/// [`REASON_CHARS_PER_ROW`], rounded up, from 1 to [`REASON_MAX_ROWS`].
-#[must_use]
-pub fn reason_rows(text: &str) -> u8 {
-    let n = text.chars().count().div_ceil(REASON_CHARS_PER_ROW);
-    u8::try_from(n.clamp(1, usize::from(REASON_MAX_ROWS))).unwrap_or(REASON_MAX_ROWS)
 }
 
 /// What may open or close the popover (closed list).

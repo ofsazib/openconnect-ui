@@ -1197,10 +1197,10 @@ fn height_with_traffic_and_reason_rows() {
         m.subtitle_rows = rows;
         assert!((m.height() - one.height() - add).abs() < 1e-4, "{rows}");
     }
-    assert_eq!(reason_rows(""), 1);
-    assert_eq!(reason_rows(&"a".repeat(REASON_CHARS_PER_ROW)), 1);
-    assert_eq!(reason_rows(&"a".repeat(REASON_CHARS_PER_ROW + 1)), 2);
-    assert_eq!(reason_rows(&"a".repeat(2 * REASON_CHARS_PER_ROW + 1)), 3);
-    assert_eq!(reason_rows(&"a".repeat(400)), REASON_MAX_ROWS);
+    assert_eq!(
+        idle_model(1).subtitle_rows,
+        1,
+        "the model's default; the view fits it"
+    );
     assert!((WIDTH - 380.0).abs() < f32::EPSILON);
 }

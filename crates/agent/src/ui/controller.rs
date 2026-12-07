@@ -45,7 +45,8 @@
 //! It also owns the Settings window's state (task 011): `Settings…` creates it (or asks the tray
 //! to focus the open window and sends it `SettingsMsg::Shown`, task 021.01), its jobs go to the `settings-worker` thread, and each job's result
 //! refreshes the menu's Profiles before it reaches the window. Quit drops the state without a
-//! prompt. The import sheet's file picker (task 033, `SettingsEffect::ChooseFile`) runs through
+//! prompt. Task 045.02: `Effect::EditProfile(p)` opens (or shows) the Settings window and
+//! selects `p` through `SettingsMsg::Select`. The import sheet's file picker (task 033, `SettingsEffect::ChooseFile`) runs through
 //! [`Desktop::choose_xml_file`] on the main thread; its answer goes back to the window as
 //! `Import(FileChosen(_))`.
 //!
@@ -2064,6 +2065,11 @@ impl Controller {
                     }
                 }
                 Effect::OpenSettings => self.open_settings(),
+                Effect::EditProfile(p) => {
+                    // Task 045.02: the Failed card's `Edit Profile…`.
+                    self.open_settings();
+                    self.settings_update(SettingsMsg::Select(p));
+                }
                 Effect::ShowMenu => self.menu_wish = WindowWish::Show,
                 Effect::HelperOp(op) => self.run_helper_op(op),
                 Effect::CheckHelper => self.check_helper(),
