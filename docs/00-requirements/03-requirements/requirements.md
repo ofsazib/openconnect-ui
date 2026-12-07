@@ -116,7 +116,7 @@ item n of its _Features_ list.
 | NFR-TEST-001 | Gate: `cargo fmt`, `cargo clippy -D warnings`, `cargo test`, `cargo deny`, run natively on macOS; `core` stays platform-neutral so most logic is tested off macOS                                                                | §Build and test       | p00-foundation        | 000.01, 000.01.01             | Implemented |
 | NFR-TEST-002 | Integration test against a local `ocserv` (Docker) for connect, reconnect and Session cookie reuse, as a separate `make` target outside `check`                                                                                  | §Build and test       | p01-mvp               | 016                           | Implemented |
 | NFR-UX-001   | Modern macOS look: Settings with sidebar and grouped rows, live light/dark theme, menu-bar popover with a status card; every action, shortcut and accessibility label kept | spec A3 | p04-ui-refresh | 042, 043, 043.01, 043.03 | Implemented |
-| NFR-UX-002   | Visual refresh (A5): body text ≥15 pt, titles 22–24 pt, dark-first palette following the macOS appearance live, summary cards, status-dot Profile rows, "In Keychain" credentials, monospace hosts/timers/fingerprints | spec A5 | p04-ui-refresh | 045 | Implemented |
+| NFR-UX-002   | Visual refresh (A5): body text ≥15 pt, titles 22–24 pt, dark-first palette following the macOS appearance live, summary cards, status-dot Profile rows, "In Keychain" credentials, monospace hosts/timers/fingerprints | spec A5 | p04-ui-refresh | 045, 045.01, 045.02 | Implemented |
 
 ## Foundation
 
@@ -138,11 +138,11 @@ item n of its _Features_ list.
 | FR-CRED-003  | Password prompt dialog when none is stored or authentication fails                                                                                     | §F3              | p01-mvp | 012      | Implemented |
 | FR-CONN-001  | Connect and disconnect through the Helper, with clean teardown (SIGINT → wait → SIGTERM) so routes and DNS are restored                                | §F4              | p01-mvp | 006, 009 | Implemented |
 | FR-RECON-001 | Short drops handled by openconnect's own `--reconnect-timeout`                                                                                         | §F5              | p01-mvp | 005      | Implemented |
-| FR-RECON-002 | On unexpected Tunnel exit, retry with exponential backoff and jitter (e.g. 2 s → 60 s cap), reusing the Session cookie first, then full authentication | §F5              | p01-mvp | 008, 010 | Implemented |
+| FR-RECON-002 | On unexpected Tunnel exit, retry with exponential backoff and jitter (e.g. 2 s → 60 s cap), reusing the Session cookie first, then full authentication | §F5              | p01-mvp | 008, 010, 045.02 | Implemented |
 | FR-RECON-003 | Re-check on network change and on wake; disconnect cleanly before sleep                                                                                | §F5              | p01-mvp | 014      | Implemented |
-| FR-RECON-004 | Give up after N failures or on authentication rejection, and notify                                                                                    | §F5              | p01-mvp | 010, 015 | Implemented |
+| FR-RECON-004 | Give up after N failures or on authentication rejection, and notify                                                                                    | §F5              | p01-mvp | 010, 015, 045.02 | Implemented |
 | FR-CERT-001  | First connect shows the Server fingerprint, stores it in the Profile and passes `--servercert`; a mismatch warns loudly                                | §F6              | p01-mvp | 007, 013 | Implemented |
-| FR-NOTIF-001 | Notifications for connected, disconnected, reconnecting and failed (with reason)                                                                       | §F7              | p01-mvp | 015      | Implemented |
+| FR-NOTIF-001 | Notifications for connected, disconnected, reconnecting and failed (with reason)                                                                       | §F7              | p01-mvp | 015, 045.02 | Implemented |
 | FR-LOG-001   | Rolling log file with secrets redacted, `tracing` levels; "View logs" opens it                                                                         | §F8              | p01-mvp | 003, 009 | Implemented |
 
 ## MFA, SSO, launch at login, Trusted networks, split tunnel
@@ -157,7 +157,7 @@ item n of its _Features_ list.
 | FR-AUTO-004 | Global hotkey toggles the default Profile                                                     | §F15 | p02-auth-automation | 022, 024 | Implemented |
 | FR-NET-001  | Per-Profile vpnc-script path (e.g. `vpn-slice`) and extra routes                              | §F13 | p02-auth-automation | 025      | Implemented |
 | FR-NET-002  | Per-Profile DNS override                                                                      | §F13 | p02-auth-automation | 026      | Implemented |
-| FR-STAT-001 | Statistics: bytes in/out and connection history                                               | §F14 | p02-auth-automation | 027      | Implemented |
+| FR-STAT-001 | Statistics: bytes in/out and connection history                                               | §F14 | p02-auth-automation | 027, 045.02 | Implemented |
 
 ## Kill switch, import, signed and notarized releases
 
