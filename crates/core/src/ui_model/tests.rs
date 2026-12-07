@@ -22,6 +22,7 @@ fn entry(i: &str, name: &str) -> ProfileEntry {
         id: id(i),
         name: ProfileName::try_from(name).unwrap(),
         auth: crate::profile::Auth::Password,
+        address: None,
     }
 }
 
@@ -838,7 +839,8 @@ fn same_structure_ignores_status_only() {
     assert!(!a.same_structure(&m.view(t0)));
 }
 
-/// `ProfileEntry::of` takes the id and the name of a Profile.
+/// `ProfileEntry::of` takes the id, the name, the server and the username of a Profile (task
+/// 045.01 T22: its `Debug` holds neither the host nor the user).
 #[test]
 fn profile_entry_of_profile() {
     let fields = ProfileFields::parse(&ProfileInput {
@@ -849,7 +851,20 @@ fn profile_entry_of_profile() {
     })
     .unwrap();
     let p = Profile::new(id(P1), fields);
-    assert_eq!(ProfileEntry::of(&p), entry(P1, "Work"));
+    let e = ProfileEntry::of(&p);
+    let want = ProfileEntry {
+        address: Some(ProfileAddress {
+            server: crate::profile::ServerUrl::try_from("vpn.example.com").unwrap(),
+            username: crate::profile::Username::try_from("u").unwrap(),
+        }),
+        ..entry(P1, "Work")
+    };
+    assert_eq!(e, want);
+    let dbg = format!("{e:?}");
+    assert!(
+        !dbg.contains("vpn.example.com") && !dbg.contains("\"u\""),
+        "{dbg}"
+    );
 }
 
 /// Whose id a result in a T50–T52 row carries.
@@ -1453,6 +1468,7 @@ fn awaiting_trust_and_trust_busy() {
 fn sso_entry(i: &str, name: &str) -> ProfileEntry {
     ProfileEntry {
         auth: crate::profile::Auth::Sso,
+        address: None,
         ..entry(i, name)
     }
 }

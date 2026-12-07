@@ -117,8 +117,9 @@
 //! The Default Profile (task 022, [`UiModel::set_default`]): the item whose id equals it writes
 //! the name as `★ <name>` ([`text::DEFAULT_MARK`]) in each label form (`★ Work`,
 //! `Disconnect ★ Work`, `Cancel reconnect ★ Work`); an id that names no listed Profile marks
-//! nothing. The status line is unchanged. [`UiModel::on_launch_connect`] is the launch connect's
-//! way in: it is the click of the Profile's item (so it sets task 012's user attempt), taken
+//! nothing. The status line is unchanged. `View::profiles` carries, per listed Profile, its plain
+//! label (`shown`, no `★`), the Default flag and the `host · user` line (task 045.01).
+//! [`UiModel::on_launch_connect`] is the launch connect's way in: it is the click of the Profile's item (so it sets task 012's user attempt), taken
 //! only while the link is `Up` with `Idle`, `Exited` or `Suspended`, the Reconnect policy's view
 //! is none or `GaveUp`, and the item is enabled (no click pending, no Quit wait, no password
 //! prompt open); in every other case it returns no effect. [`UiModel::on_trusted_disconnect`]
@@ -214,7 +215,8 @@ pub use text::{
     HELPER_DOWN_TEXT, INSTALL_HELPER_TEXT, Notice, anchor, reason_text, save_note_text, uptime_text,
 };
 pub use view::{
-    AnimFrame, Card, CardField, Dot, EmptyKind, IconKind, ItemSpec, Switch, View, card_title,
+    AnimFrame, Card, CardField, Dot, EmptyKind, IconKind, ItemSpec, ProfileInfo, Switch, View,
+    card_title,
 };
 
 use crate::credentials::CredentialError;
@@ -224,7 +226,7 @@ use crate::helper_setup::{
 use crate::hotkey::{PolicyPhase, Shortcut, ToggleAction, ToggleInput, TunnelPhase, toggle};
 use crate::ipc::{ExitReason, TunnelState};
 use crate::killswitch::KillSwitchStatus;
-use crate::profile::{Auth, Profile, ProfileId, ProfileName};
+use crate::profile::{Auth, Profile, ProfileId, ProfileName, ServerUrl, Username};
 use crate::reconnect::{GiveUpReason, ReconnectView};
 use crate::traffic::CounterLine;
 use crate::trust::Ssid;
@@ -260,6 +262,19 @@ pub struct ProfileEntry {
     pub name: ProfileName,
     /// How it signs in (task 020).
     pub auth: Auth,
+    /// Its server and username, for the popover row's second line (task 045.01); `None` only
+    /// in test fixtures (`ProfileEntry::of` always fills it).
+    pub address: Option<ProfileAddress>,
+}
+
+/// A Profile's server and username as its popover row shows them (task 045.01). Both types
+/// print `<redacted>` in `Debug`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProfileAddress {
+    /// The server URL.
+    pub server: ServerUrl,
+    /// The username.
+    pub username: Username,
 }
 
 impl ProfileEntry {
@@ -270,6 +285,10 @@ impl ProfileEntry {
             id: profile.id(),
             name: profile.fields().name().clone(),
             auth: profile.fields().auth(),
+            address: Some(ProfileAddress {
+                server: profile.fields().server_url().clone(),
+                username: profile.fields().username().clone(),
+            }),
         }
     }
 }
@@ -535,6 +554,7 @@ pub struct UiModel {
     hotkey: Option<Shortcut>,
     hotkey_note: Option<Instant>,
     helper: HelperSetup,
+    last_connected: Option<(ProfileId, Instant)>,
 }
 
 impl UiModel {
@@ -568,6 +588,7 @@ impl UiModel {
             hotkey: None,
             hotkey_note: None,
             helper: HelperSetup::new(),
+            last_connected: None,
         };
         model.set_profiles(profiles, unreadable);
         model
@@ -1004,6 +1025,17 @@ impl UiModel {
     /// A Tunnel state from the `Subscribe` stream.
     pub fn on_state(&mut self, state: TunnelState, now: Instant, wall_now: u64) -> Vec<Effect> {
         let was_connecting = matches!(self.state(), Some(TunnelState::Connecting { .. }));
+        // The last-connected record (task 045.01): written when the state leaves `Connected`.
+        if let Some(TunnelState::Connected {
+            profile_id: was, ..
+        }) = self.state()
+        {
+            let still =
+                matches!(&state, TunnelState::Connected { profile_id, .. } if profile_id == was);
+            if !still {
+                self.last_connected = Some((*was, now));
+            }
+        }
         match &state {
             TunnelState::Connecting { profile_id } => {
                 self.last_active = Some(*profile_id);
@@ -1319,7 +1351,9 @@ impl UiModel {
 
     /// The next time the view or a deadline changes after `now`: the uptime step (while
     /// `Connected`), the animation step (while `Connecting`), the Quit deadline, the tray deadline
-    /// (while `Starting`), the reconnect countdown step and the hotkey note's end (task 024).
+    /// (while `Starting`), the reconnect countdown step, the hotkey note's end (task 024) and,
+    /// while `Idle` or `Exited` with a last-connected record, its next minute (under one hour
+    /// since the record) or hour (task 045.01).
     #[must_use]
     pub fn next_deadline(&self, now: Instant) -> Option<Instant> {
         let step = |start: Instant, unit: Duration| {
@@ -1348,7 +1382,20 @@ impl UiModel {
             _ => None,
         };
         let note = self.hotkey_note.filter(|t| *t > now);
-        [uptime, anim, self.quitting, tray, countdown, note]
+        // The last-connected subtitle's step (task 045.01): each minute under one hour, then
+        // each hour.
+        let ago = match (self.state(), self.last_connected) {
+            (Some(TunnelState::Idle {} | TunnelState::Exited { .. }), Some((_, at))) => {
+                let unit = if now.saturating_duration_since(at) < Duration::from_secs(3600) {
+                    Duration::from_secs(60)
+                } else {
+                    Duration::from_secs(3600)
+                };
+                Some(step(at, unit))
+            }
+            _ => None,
+        };
+        [uptime, anim, self.quitting, tray, countdown, note, ago]
             .into_iter()
             .flatten()
             .min()
@@ -1526,11 +1573,27 @@ impl UiModel {
     /// The popover's status card over the finished `items` (task 043): the title of `icon`,
     /// the connected fields, the switch (first matching row of the module's table) and the
     /// marked Profile.
-    fn card(&self, icon: IconKind, now: Instant, items: &[ItemSpec]) -> Card {
+    fn card(&self, icon: IconKind, status: &str, now: Instant, items: &[ItemSpec]) -> Card {
         let fields = if icon == IconKind::Connected {
             self.connected_fields(now).unwrap_or_default()
         } else {
             Vec::new()
+        };
+        let title = card_title(icon);
+        let subtitle = if !fields.is_empty() {
+            None
+        } else if status != title {
+            Some(status.to_owned())
+        } else {
+            self.last_connected.and_then(|(id, at)| {
+                self.name(id).map(|name| {
+                    format!(
+                        "{} {} · {name}",
+                        text::LAST_CONNECTED,
+                        text::ago_text(now.saturating_duration_since(at))
+                    )
+                })
+            })
         };
         let enabled_of = |id: MenuId| {
             items.iter().find_map(|i| match i {
@@ -1592,10 +1655,11 @@ impl UiModel {
             _ => self.reconnecting().map(|(r, _)| (r, Dot::Busy)),
         };
         Card {
-            title: card_title(icon),
+            title,
             fields,
             switch,
             marked,
+            subtitle,
         }
     }
 
@@ -1695,11 +1759,20 @@ impl UiModel {
         });
         let reconnecting = self.reconnecting();
         let cancel_frozen = self.pending.is_some() || self.quitting.is_some();
+        let mut profiles = Vec::new();
         for p in &self.profiles {
-            let shown = if self.default == Some(p.id) {
-                format!("{} {}", text::DEFAULT_MARK, p.name.as_str())
+            let default = self.default == Some(p.id);
+            let plain = p.name.as_str();
+            let shown = if default {
+                format!("{} {plain}", text::DEFAULT_MARK)
             } else {
-                p.name.as_str().to_owned()
+                plain.to_owned()
+            };
+            let info = |row: String| ProfileInfo {
+                id: p.id,
+                shown: row,
+                default,
+                line: p.address.as_ref().map(text::profile_line),
             };
             if reconnecting.is_some_and(|(r, _)| r == p.id) {
                 items.push(ItemSpec::item(
@@ -1708,14 +1781,16 @@ impl UiModel {
                     !cancel_frozen,
                     false,
                 ));
+                profiles.push(info(format!("Cancel reconnect {plain}")));
                 continue;
             }
             let is_active = active == Some(p.id) && self.busy();
-            let label = if is_active {
-                format!("Disconnect {shown}")
+            let (label, row) = if is_active {
+                (format!("Disconnect {shown}"), format!("Disconnect {plain}"))
             } else {
-                shown
+                (shown, plain.to_owned())
             };
+            profiles.push(info(row));
             let attempting = reconnecting.is_some_and(|(_, a)| a);
             let enabled = !frozen
                 && !attempting
@@ -1746,7 +1821,7 @@ impl UiModel {
             .resolved_default()
             .zip(self.hotkey)
             .map(|(d, s)| (MenuId::Profile(d), s));
-        let card = self.card(icon, now, &items);
+        let card = self.card(icon, &status, now, &items);
         View {
             icon,
             frame,
@@ -1755,6 +1830,7 @@ impl UiModel {
             hint,
             card,
             empty,
+            profiles,
         }
     }
 }
