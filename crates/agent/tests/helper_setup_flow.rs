@@ -389,8 +389,8 @@ fn install_from_missing_to_connect() {
     drop(dir);
 }
 
-/// Task 043 T17 (AC 6, round 2 F2): with no Helper the popover's `Install Helper…` action row
-/// sends the click that runs the install once.
+/// Task 043 T17 (AC 6, round 2 F2), task 045.02 T25: with no Helper the popover's `Install
+/// Helper…` (the card's action since task 045.02) sends the click that runs the install once.
 #[test]
 fn popover_install_row_runs_install() {
     let (dir, socket) = absent_socket();
@@ -401,13 +401,12 @@ fn popover_install_row_runs_install() {
     let view = h.ctl.as_ref().unwrap().view(Instant::now());
     let popover = ocui_core::popover::PopoverModel::of(&view);
     assert_eq!(popover.status, "Install the Helper to connect");
-    let row = popover
-        .actions
-        .iter()
-        .find(|r| r.label == "Install Helper…")
-        .expect("Install Helper… row");
-    assert!(row.enabled);
-    h.handle(UiMsg::Menu(row.id.to_string()));
+    // Task 045.02 T25 (ruling Q5): the action is the card's, in the switch's place; no row.
+    assert!(!popover.actions.iter().any(|r| r.label == "Install Helper…"));
+    let action = popover.action.expect("Install Helper… card action");
+    assert_eq!(action.label, "Install Helper…");
+    assert!(action.enabled && action.closes);
+    h.handle(UiMsg::Menu(action.target.unwrap().to_string()));
     h.pump_until(|m| matches!(m, UiMsg::HelperOpDone(..)));
     assert_eq!(
         h.installer.runs(),

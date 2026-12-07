@@ -214,6 +214,11 @@ fn switch_table_rows() {
         on,
         enabled,
         target,
+        verb: if on {
+            SwitchVerb::Disconnect
+        } else {
+            SwitchVerb::Connect
+        },
     };
     // Row 1: the active Profile's `Disconnect` item.
     let (mut m, t) = model();
@@ -244,7 +249,13 @@ fn switch_table_rows() {
         until: t + Duration::from_secs(9),
     }));
     let v = m.view(t);
-    assert_eq!(v.card.switch, sw(true, true, Some(MenuId::Profile(id(P2)))));
+    assert_eq!(
+        v.card.switch,
+        Switch {
+            verb: SwitchVerb::Cancel,
+            ..sw(true, true, Some(MenuId::Profile(id(P2))))
+        }
+    );
     assert_switch_copies_item(&v, "row 3");
     // Row 4: a sign-in runs → `Cancel sign-in` (a pending click disables the Profile items).
     let (mut m, t) = model();

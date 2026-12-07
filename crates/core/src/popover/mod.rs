@@ -8,9 +8,11 @@
 //! | item | popover |
 //! | --- | --- |
 //! | separator | dropped |
-//! | `Status` | the card: title, subtitle ([`Card::subtitle`]), fields, switch |
-//! | `Traffic` | dropped (task 043 Out of Scope) |
-//! | `HelperAction`, `CancelSignIn`, `KillSwitchOff` | action row |
+//! | `Status` | the card: title, subtitle ([`Card::subtitle`]), fields, traffic line ([`Card::traffic`]), then the action button ([`Card::action`], task 045.02) or the switch |
+//! | `Traffic` | dropped (the card draws [`Card::traffic`], task 045.02) |
+//! | `HelperAction` | action row, dropped while [`Card::action`] targets it (task 045.02) |
+//! | `CancelSignIn`, `KillSwitchOff` | action row |
+//! | `EditProfile(_)` | dropped (the card's action, task 045.02) |
 //! | `HelperNote`, `Note`, `HotkeyNote` | note |
 //! | `NoProfiles` | [`EmptyKind::NoProfiles`]: action row `Add Profile…` sending `Settings`; [`EmptyKind::Unreadable`]: note |
 //! | `Profile(id)`, `Disconnect` | Profile row (dot from the card, the hotkey's label on the [`View::hint`] row; its plain label, Default flag and second line from [`View::profiles`], task 045.01) |
@@ -29,9 +31,12 @@
 
 use std::time::{Duration, Instant};
 
+use crate::traffic::{card_traffic_label, card_traffic_text};
 #[cfg(doc)]
 use crate::ui_model::Card;
-use crate::ui_model::{CardField, Dot, EmptyKind, IconKind, ItemSpec, MenuId, Switch, View};
+use crate::ui_model::{
+    CardAction, CardField, Dot, EmptyKind, IconKind, ItemSpec, MenuId, Switch, View,
+};
 
 #[cfg(test)]
 mod tests;
@@ -54,6 +59,12 @@ pub const CARD_H: f32 = 142.0;
 pub const SUBTITLE_H: f32 = 30.0;
 /// What the connected fields (the Profile name and the IP line) add to the card, in points.
 pub const FIELDS_H: f32 = 26.0;
+/// The card's traffic line under the IP field, in points (task 045.02).
+pub const TRAFFIC_H: f32 = 20.0;
+/// Each row of a Failed card's reason after the first, in points (task 045.02).
+pub const REASON_ROW_H: f32 = 18.0;
+/// The most rows a Failed card's reason wraps to before it is cut with `…` (task 045.02).
+pub const REASON_MAX_ROWS: u8 = 3;
 /// The `PROFILES` caption above the Profile rows, in points (task 045).
 pub const LABEL_H: f32 = 28.0;
 /// One row, in points.
@@ -125,6 +136,18 @@ pub struct PopoverModel {
     pub fields: Vec<(CardField, String)>,
     /// The card's switch.
     pub switch: Switch,
+    /// The switch's visible text (`Connect`, `Disconnect` or `Cancel`; task 045.02).
+    pub switch_text: &'static str,
+    /// The traffic line and its AccessKit label (task 045.02): `Some` only while connected
+    /// with a counter reading.
+    pub traffic: Option<(String, String)>,
+    /// The subtitle's AccessKit label when it differs from the subtitle (task 045.02).
+    pub subtitle_label: Option<String>,
+    /// The rows the subtitle wraps to (task 045.02): 1 here; the Agent's view sets a Failed
+    /// card's from its text's layout (at most [`REASON_MAX_ROWS`]) before reading the height.
+    pub subtitle_rows: u8,
+    /// The Failed card's action button, drawn in the switch's place (task 045.02).
+    pub action: Option<CardAction>,
     /// The action rows, then the empty state's row.
     pub actions: Vec<Row>,
     /// The notes.
@@ -166,7 +189,13 @@ impl PopoverModel {
                 shortcut: shortcut.map(str::to_owned),
             };
             match id {
-                MenuId::Status | MenuId::Traffic => {}
+                MenuId::Status | MenuId::Traffic | MenuId::EditProfile(_) => {}
+                MenuId::HelperAction
+                    if view
+                        .card
+                        .action
+                        .as_ref()
+                        .is_some_and(|a| a.target == Some(MenuId::HelperAction)) => {}
                 MenuId::HelperAction | MenuId::CancelSignIn | MenuId::KillSwitchOff => {
                     actions.push(row(None));
                 }
@@ -223,6 +252,14 @@ impl PopoverModel {
             subtitle: view.card.subtitle.clone(),
             fields: view.card.fields.clone(),
             switch: view.card.switch,
+            switch_text: view.card.switch.verb.text(),
+            traffic: view
+                .card
+                .traffic
+                .map(|t| (card_traffic_text(t), card_traffic_label(t))),
+            subtitle_label: view.card.subtitle_label.clone(),
+            subtitle_rows: 1,
+            action: view.card.action.clone(),
             actions,
             notes,
             profiles,
@@ -236,15 +273,21 @@ impl PopoverModel {
     }
 
     /// The popover's height, in points: margins, the card (with [`FIELDS_H`] when it has
-    /// connected fields, without [`SUBTITLE_H`] when it has neither fields nor a subtitle), the
-    /// action rows, the notes, the `PROFILES` caption and the Profile
+    /// connected fields, without [`SUBTITLE_H`] when it has neither fields nor a subtitle, with
+    /// [`TRAFFIC_H`] with a traffic line and [`REASON_ROW_H`] per subtitle row after the first;
+    /// task 045.02), the action rows, the notes, the `PROFILES` caption and the Profile
     /// list (at most 8 rows; neither without a Profile row), the footer and the two gaps.
     #[must_use]
     pub fn height(&self) -> f32 {
         let fields = match (self.fields.is_empty(), &self.subtitle) {
             (false, _) => FIELDS_H,
-            (true, Some(_)) => 0.0,
+            (true, Some(_)) => rows(usize::from(self.subtitle_rows.max(1)) - 1) * REASON_ROW_H,
             (true, None) => -SUBTITLE_H,
+        };
+        let traffic = if self.traffic.is_some() {
+            TRAFFIC_H
+        } else {
+            0.0
         };
         let list = if self.profiles.is_empty() {
             0.0
@@ -254,6 +297,7 @@ impl PopoverModel {
         2.0 * PAD
             + CARD_H
             + fields
+            + traffic
             + rows(self.actions.len()) * ROW_H
             + rows(self.notes.len()) * NOTE_H
             + list
