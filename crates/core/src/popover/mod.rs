@@ -98,8 +98,11 @@ pub struct ProfileRow {
     pub row: Row,
     /// The dot.
     pub dot: Dot,
-    /// The visible label: the row's label written without `★`.
+    /// The visible label: the row's label written without `★`, and without the `Disconnect`
+    /// verb on the active row (task 045.04).
     pub shown: String,
+    /// The text drawn at the row's trailing edge (`ProfileInfo::trailing`, task 045.04).
+    pub trailing: Option<&'static str>,
     /// Whether it is the Default Profile (the `Default` pill).
     pub default: bool,
     /// The second line, `host · user`.
@@ -194,6 +197,7 @@ impl PopoverModel {
                         row: row(hint.as_deref()),
                         dot,
                         shown: info.map_or_else(|| label.clone(), |i| i.shown.clone()),
+                        trailing: info.and_then(|i| i.trailing),
                         default: info.is_some_and(|i| i.default),
                         line: info.and_then(|i| i.line.clone()),
                     });
@@ -202,6 +206,7 @@ impl PopoverModel {
                     row: row(None),
                     dot: view.card.marked.map_or(Dot::Off, |(_, d)| d),
                     shown: label.clone(),
+                    trailing: None,
                     default: false,
                     line: None,
                 }),
