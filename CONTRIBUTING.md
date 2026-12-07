@@ -56,7 +56,9 @@ Before you write code, read:
 ## Coverage in CI
 
 The `coverage` job of `.github/workflows/check.yml` runs the suite under cargo llvm-cov and
-uploads the lcov report to Codecov without a token; it never fails the build. The badge is a
+uploads the lcov report to Codecov without a token. A failed upload does not fail the job
+(`fail_ci_if_error: false`), and the job is separate from the `app` job that runs `make check`,
+which doesn't depend on it; a failing test still fails it. The badge is a
 lower bound of what is tested: `platform/` (the macOS adapters) and `main.rs` are left out of the
 count, as in `make check`; doctests are not counted; the privileged Helper end-to-end test
 (`make it`) and paths that need a real menu bar do not run in CI. Uploads from `dev`, `main` and

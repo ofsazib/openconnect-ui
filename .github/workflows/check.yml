@@ -3,7 +3,7 @@ name: check
 # Runs on pull requests, pushes to dev and main, and by hand (Actions tab → check → Run workflow);
 # task 047 turned the triggers back on (they were hand-only since 1a877aaf).
 # Job coverage (task 047): the whole suite under cargo llvm-cov (scripts/app-test.sh --lcov, no
-# 80 % gate), uploaded to Codecov without a token; an upload failure never fails the job
+# 80 % gate), uploaded to Codecov without a token; a failed upload does not fail the job
 # (its fail_ci_if_error input is false). scripts/release/workflow-lint.mjs holds this job to its COVERAGE
 # constant (the one codecov/codecov-action step, pinned to a commit, contents: read).
 # "on" is quoted: YAML 1.1 reads a bare on as true (task 034 workflow lint).
