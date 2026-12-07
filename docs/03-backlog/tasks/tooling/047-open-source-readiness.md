@@ -65,11 +65,11 @@ license, contribution and conduct rules, a security policy, and issue/PR templat
 - `CHANGELOG.md` kept; README links it.
 - **Scope change (2026-12-07 15:46, human decision "Fix inside 047"):** two pre-existing `dev` failures that
   keep the CI run (R1/F1) red are fixed in this task:
-  - KF-017 — regenerate `crates/it/Cargo.lock` so it matches the 0.1.4 workspace (`agent`,
+  - KF-018 — regenerate `crates/it/Cargo.lock` so it matches the 0.1.4 workspace (`agent`,
     `ocui-core` 0.1.3 → 0.1.4); no other version in that lock changes.
-  - KF-018 — bump `serde_json` to a version that clears RUSTSEC-2026-0649, in every lock file that
+  - KF-017 — bump `serde_json` to a version that clears RUSTSEC-2026-0649, in every lock file that
     has it; `make security` exits 0.
-  Both `known-failures.md` rows are closed with this task's id; acceptance: the dispatched
+  (ids as `origin/dev` numbers them, filed by 045.01.) Both `known-failures.md` rows are closed with this task's id; acceptance: the dispatched
   `check.yml` run on the task branch is green in `app` and `coverage`.
 
 ## 3. Out of Scope

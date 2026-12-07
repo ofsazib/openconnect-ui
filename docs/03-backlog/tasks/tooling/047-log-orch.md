@@ -15,6 +15,7 @@ task: 047 · branch: task/047-open-source-readiness · security_sensitive: false
 | 2026-12-07 15:35 | 2    | task-implementer (Opus, build, resumed) | blocked | 39m | 047-log-imp-r1.md | aa1eaaf9 | F1 run 47788315557 red in app+coverage at make host-tools → security-db: stale crates/it/Cargo.lock (KF-017, pre-existing on dev); make security red on RUSTSEC-2026-0649 serde_json (KF-018, pre-existing) |
 | 2026-12-07 15:35 | 3    | orchestrator | status Blocked |  |  |  | escalated to human |
 | 2026-12-07 15:46 | 2    | orchestrator | status In Progress | | | | human: "Fix inside 047" — KF-017 + KF-018 brought into scope |
+| 2026-12-07 15:48 | 2    | orchestrator | merged origin/dev (merge-recheck --pre-review: merge-dev) | | | 5c3a491a | conflicts resolved: render_tests.rs (popover_harness_of + 045.01 set_profiles/set_default; connected_menu() wrapper kept), known-failures.md (dev's KF-017/KF-018 kept, ours dropped: same two failures); clippy + render/screenshot tests green |
 
 ## Decisions
 
@@ -29,6 +30,7 @@ task: 047 · branch: task/047-open-source-readiness · security_sensitive: false
 - 2026-12-07 14:56 — plan re-check: only F7 [wording] → PASS with edits; replacement applied to 047-log-plan.md as written; implementer resumed with `plan review: passed 047-log-rev-r1-plan2.md`.
 - 2026-12-07 15:35 — implementer `blocked` on R1's stop rule: verified `origin/dev:crates/it/Cargo.lock` lists agent/ocui-core 0.1.3 (release bump ee2f81cd missed it) and run 47788315557 failed both jobs on 81e88c70. Outside the task's scope → status Blocked, no review, escalate. Everything else built and green per the implementer's final runs.
 - 2026-12-07 15:46 — scope change (human decision on the 15:35 escalation, "Fix inside 047"): KF-017 (regenerate crates/it/Cargo.lock for the 0.1.4 workspace) and KF-018 (bump serde_json past RUSTSEC-2026-0649) are now in Scope (task doc §2). Status back to In Progress; same round 1 implementer resumed in build mode; the F1 dispatched CI run reruns after the fix.
+- 2026-12-07 15:48 — known-failures ids: `origin/dev` (task 045.01) filed the same two failures with swapped ids — KF-017 = serde_json RUSTSEC-2026-0649, KF-018 = stale crates/it/Cargo.lock. Kept dev's rows and renumbered the task doc scope bullet to match; the human's decision covers both failures regardless of label.
 
 ## Related logs
 
