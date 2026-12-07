@@ -415,7 +415,7 @@ fn user_disconnect_sets_last_connected() {
         Some("Last connected just now · Work")
     );
     // Five minutes on.
-    let later = m.view(t + Duration::from_secs(5 * 60));
+    let later = m.view(t + Duration::from_mins(5));
     assert_eq!(
         later.card.subtitle.as_deref(),
         Some("Last connected 5 min ago · Work")

@@ -286,7 +286,10 @@ struct Pop {
 }
 
 fn popover_harness(appearance: Appearance) -> Harness<'static, Pop> {
-    let (m, t) = connected_menu();
+    let (mut m, t) = connected_menu();
+    // Task 045.01: the rows' second lines and the `Default` pill are in the frame.
+    m.set_profiles(profiles().iter().map(ProfileEntry::of).collect(), false);
+    m.set_default(Some(pid(0)));
     let model = PopoverModel::of(&m.view(t));
     let height = model.height();
     let mut h = Harness::builder()
@@ -410,4 +413,51 @@ fn appearance_switch_repaints_without_reopen() {
     h.run();
     assert!(colours(&h).contains(&theme::color(dark.text)));
     assert!(!colours(&h).contains(&theme::color(light.text)));
+}
+
+/// Task 045.01 (T15, plan review N2): the new popover texts, dark and light: the `Last
+/// connected` subtitle (13 pt), the `Default` pill (12 pt), the monospace second lines (13 pt),
+/// each at least 12 points and at its contrast on what is drawn under it.
+#[test]
+fn popover_045_01_texts_scale_and_contrast() {
+    let (mut m, t) = connected_menu();
+    m.set_profiles(profiles().iter().map(ProfileEntry::of).collect(), false);
+    m.set_default(Some(pid(0)));
+    let _ = m.on_state(TunnelState::Idle {}, t, 0);
+    let model = PopoverModel::of(&m.view(t));
+    assert_eq!(
+        model.subtitle.as_deref(),
+        Some("Last connected just now · Work")
+    );
+    for a in APPEARANCES {
+        let mut h = Harness::builder()
+            .with_size(egui::vec2(ocui_core::popover::WIDTH, model.height()))
+            .with_context_setup(theme::install)
+            .build_ui_state(
+                |ui, s: &mut Pop| {
+                    let h = s.model.list_height(s.model.height());
+                    let _ = popover_view::draw(ui, &s.model, h);
+                },
+                Pop {
+                    model: model.clone(),
+                },
+            );
+        let _ = theme::apply(&h.ctx, a);
+        h.run();
+        let texts = drawn_texts(&h);
+        let size_of = |s: &str| texts.iter().find(|t| t.text == s).map(|t| t.size);
+        assert_eq!(
+            size_of("Last connected just now · Work"),
+            Some(13.0),
+            "{a:?}"
+        );
+        assert_eq!(size_of(popover_view::DEFAULT_PILL), Some(12.0), "{a:?}");
+        let line = texts
+            .iter()
+            .find(|t| t.text == "vpn.example.com · alice")
+            .expect("second line");
+        assert_eq!(line.family, FontFamily::Monospace, "{a:?}");
+        assert!((line.size - 13.0).abs() < 0.01, "{a:?}");
+        assert_scale_and_contrast("popover 045.01", palette(a), &texts);
+    }
 }

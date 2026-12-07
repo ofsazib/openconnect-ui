@@ -492,55 +492,45 @@ pub fn dashed_button(ui: &mut Ui, enabled: bool, text: &str, label: &str) -> Res
     .inner
 }
 
-/// A square icon button with a painted power symbol and no visible text (the popover's
-/// Quit); its AccessKit node is a `Button` labelled `label`.
-pub fn power_button(ui: &mut Ui, enabled: bool, label: &str) -> Response {
-    ui.add_enabled_ui(enabled, |ui| {
-        let side = METRICS.big_button_h;
-        let (rect, response) = ui.allocate_exact_size(egui::Vec2::splat(side), Sense::click());
-        let label = label.to_owned();
-        let on = ui.is_enabled();
-        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, on, label.clone()));
-        if ui.is_rect_visible(rect) {
-            let p = current(ui);
-            let painter = ui.painter();
-            let fill = if response.hovered() || response.has_focus() {
-                p.nav_selected_bg
-            } else {
-                p.button_bg
-            };
-            painter.rect(
-                rect,
-                f32::from(METRICS.corner_radius),
-                color(fill),
-                Stroke::new(1.0, color(p.field_border)),
-                egui::StrokeKind::Inside,
-            );
-            if response.has_focus() {
-                painter.rect_stroke(
-                    rect,
-                    f32::from(METRICS.corner_radius),
-                    Stroke::new(2.0, color(p.accent)),
-                    egui::StrokeKind::Inside,
-                );
-            }
-            let c = rect.center();
-            let ink = Stroke::new(2.0, color(p.nav_text));
-            let radius = 7.0;
-            // The ring, open at the top, then the bar through the gap.
-            let points: Vec<egui::Pos2> = (0..=24)
-                .map(|i| {
-                    let a = (-60.0 + 300.0 * f32::from(u8::try_from(i).unwrap_or(0)) / 24.0 - 90.0)
-                        .to_radians();
-                    c + egui::vec2(a.cos() * radius, a.sin() * radius)
-                })
-                .collect();
-            painter.add(egui::Shape::line(points, ink));
-            painter.line_segment([c + egui::vec2(0.0, -9.0), c + egui::vec2(0.0, -1.0)], ink);
-        }
-        response
-    })
-    .inner
+/// The alpha of the focus ring's accent colour (task 045.01): a translucent halo, so the ring
+/// reads apart from an accent-filled control.
+pub const FOCUS_RING_ALPHA: f32 = 0.5;
+/// The focus ring's width, in points (task 045.01).
+pub const FOCUS_RING_W: f32 = 3.0;
+
+/// The focus ring's stroke in palette `p` (task 045.01).
+#[must_use]
+pub fn focus_ring_stroke(p: &Palette) -> Stroke {
+    Stroke::new(
+        FOCUS_RING_W,
+        color(p.accent).gamma_multiply(FOCUS_RING_ALPHA),
+    )
+}
+
+/// Paints the one focus ring of a control at `rect` with corner radius `radius` (task 045.01):
+/// [`focus_ring_stroke`] drawn outside `rect`, with no gap between the control and the ring.
+pub fn focus_ring(painter: &egui::Painter, rect: egui::Rect, radius: f32, p: &Palette) {
+    painter.rect_stroke(
+        rect,
+        radius,
+        focus_ring_stroke(p),
+        egui::StrokeKind::Outside,
+    );
+}
+
+/// Paints the power symbol (a ring open at the top and a bar through the gap), 16 points across,
+/// centred on `c`, in `ink` (the popover's Quit button).
+pub fn paint_power(painter: &egui::Painter, c: egui::Pos2, ink: Stroke) {
+    let radius = 7.0;
+    let points: Vec<egui::Pos2> = (0..=24)
+        .map(|i| {
+            let a = (-60.0 + 300.0 * f32::from(u8::try_from(i).unwrap_or(0)) / 24.0 - 90.0)
+                .to_radians();
+            c + egui::vec2(a.cos() * radius, a.sin() * radius)
+        })
+        .collect();
+    painter.add(egui::Shape::line(points, ink));
+    painter.line_segment([c + egui::vec2(0.0, -9.0), c + egui::vec2(0.0, -1.0)], ink);
 }
 
 /// The app mark: a rounded accent square with a painted shield, `side` points square.
