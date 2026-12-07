@@ -3,7 +3,7 @@ task: "047"
 title: "[Desktop] Open-source readiness: README, badges, license and community files"
 type: Task
 priority: P2
-status: Blocked
+status: In Progress
 epic: "none — open-source project hygiene"
 parent: ""
 depends_on: []
@@ -81,6 +81,9 @@ license, contribution and conduct rules, a security policy, and issue/PR templat
     `openconnect_bundle runtime_signed_copy_needs_library_validation_off`, and
     `release_check check_release_fails_on_each_planted_adhoc_defect` (dmg.sh). No test is weakened
     to pass; a real runner limitation is gated with a documented reason (Known limits).
+  - `helper::xpc_e2e commands_over_xpc` race (added 2026-12-08 01:37, human decision "Fix inside 047") — the
+    test reads the Helper's stderr before `envelope_refused` is written (`xpc_e2e.rs:482`); it waits
+    for the line before asserting (as `common::Helper::stderr_with` does), with the same assertion.
   (ids as `origin/dev` numbers them, filed by 045.01.) Both `known-failures.md` rows are closed with this task's id; acceptance: the dispatched
   `check.yml` run on the task branch is green in `app` and `coverage`.
 

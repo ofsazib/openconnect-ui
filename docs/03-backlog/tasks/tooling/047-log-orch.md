@@ -31,6 +31,7 @@ task: 047 · branch: task/047-open-source-readiness · security_sensitive: false
 | 2026-12-08 00:28 | 3    | orchestrator | merged origin/dev d44fa93a (045.02) | | | b743f289 | known-failures.md: kept ours, deleted KF-017..KF-021 (fixed by 047, per the file's own rule; dev's duplicate KF-019 too); rows KF-001..016 identical to dev; clippy + render/screenshot tests green |
 | 2026-12-08 01:28 | 2    | task-implementer (Opus, build, resumed) | blocked (xpc_e2e race outside scope) | 59m | 047-log-imp-r1e.md | f6836c4f | coverage merge: Conn::drop waits for probe exit + `--failure-mode all` with coverage-merge-check.mjs (≤1 partial profile); screenshots unchanged after 045.02; run 47893025850: app green, coverage 2402/2403, `helper::xpc_e2e commands_over_xpc` failed (xpc_e2e.rs:482 reads Helper stderr before `envelope_refused` is written) |
 | 2026-12-08 01:28 | 3    | orchestrator | status Blocked |  |  |  | escalated: xpc_e2e race outside scope |
+| 2026-12-08 01:37 | 2    | orchestrator | status In Progress | | | | human: "Fix inside 047" — xpc_e2e race added to scope |
 
 ## Decisions
 
@@ -54,6 +55,7 @@ task: 047 · branch: task/047-open-source-readiness · security_sensitive: false
 - 2026-12-08 00:28 — KF rows: the human said "close"; known-failures.md's own rule is "delete the row in the change that fixes it", so KF-017..KF-021 are deleted (not marked closed) at the merge. Their details stay in 047-log-imp-r1b/c/d.md.
 - 2026-12-08 00:28 — task doc §8: implementer's KF-021 Known-limits text added as given.
 - 2026-12-08 01:28 — verified run 47893025850 (headSha fa508701 = pushed HEAD): app success; coverage failed only on `helper::xpc_e2e commands_over_xpc` (2402/2403). 047 doesn't touch xpc_e2e.rs or crates/helper/src; its only common/ change is `Conn::drop`, which xpc_e2e doesn't use (it uses common::xpc::job). Pre-existing race exposed by the slower instrumented build → outside scope, escalate.
+- 2026-12-08 01:37 — scope change 4 (human answer, "Fix inside 047"): the xpc_e2e commands_over_xpc race added to task doc §2; the test waits for the log line, the assertion is unchanged.
 
 ## Related logs
 
