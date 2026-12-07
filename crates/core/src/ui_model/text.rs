@@ -191,6 +191,13 @@ pub fn anchor(now: Instant, wall_now: u64, since: u64) -> Instant {
 /// The start of the card's last-connected subtitle (task 045.01).
 pub const LAST_CONNECTED: &str = "Last connected";
 
+/// The card's subtitle while Disconnected with Profiles listed and no Default Profile, when the
+/// switch is disabled for want of a target (task 045.04).
+pub const NO_DEFAULT_HINT: &str = "Choose a Profile below, or set a Default in Settings.";
+
+/// The trailing text of the active Profile row in the popover (task 045.04).
+pub const ROW_DISCONNECT: &str = "Disconnect";
+
 /// How long ago, coarse (task 045.01): under 60 s `just now`; under 60 min `<m> min ago`; from
 /// 60 min `<h> h ago` (whole units, rounded down).
 #[must_use]
