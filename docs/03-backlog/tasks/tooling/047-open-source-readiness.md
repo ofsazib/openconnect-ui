@@ -164,7 +164,7 @@ license, contribution and conduct rules, a security policy, and issue/PR templat
 - [ ] Given the PR, When `lychee --offline README.md CONTRIBUTING.md docs/user-guide.md` runs,
       Then zero broken links.
 - [ ] Given `cargo metadata`, Then every workspace package has license MIT.
-- [ ] Given `actionlint`, Then the workflows pass.
+- [ ] Given a one-off `actionlint` run and `scripts/release/workflow-lint.mjs`, Then the workflows pass (R3).
 - [ ] `make check` green; existing README-reading tests pass.
 
 ## 14. Spec Reference Summaries (Pre-fetched)
