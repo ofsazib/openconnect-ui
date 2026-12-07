@@ -118,7 +118,8 @@
 //! the name as `★ <name>` ([`text::DEFAULT_MARK`]) in each label form (`★ Work`,
 //! `Disconnect ★ Work`, `Cancel reconnect ★ Work`); an id that names no listed Profile marks
 //! nothing. The status line is unchanged. `View::profiles` carries, per listed Profile, its plain
-//! label (`shown`, no `★`), the Default flag and the `host · user` line (task 045.01).
+//! label (`shown`, no `★`), the Default flag and the `host · user` line (task 045.01); the
+//! active row's `shown` is the plain name and its `trailing` is `Disconnect` (task 045.04).
 //! [`UiModel::on_launch_connect`] is the launch connect's way in: it is the click of the Profile's item (so it sets task 012's user attempt), taken
 //! only while the link is `Up` with `Idle`, `Exited` or `Suspended`, the Reconnect policy's view
 //! is none or `GaveUp`, and the item is enabled (no click pending, no Quit wait, no password
@@ -1580,6 +1581,7 @@ impl UiModel {
             Vec::new()
         };
         let title = card_title(icon);
+        // `subtitle` is finished below, once the switch is known (the no-Default hint).
         let subtitle = if !fields.is_empty() {
             None
         } else if status != title {
@@ -1648,6 +1650,17 @@ impl UiModel {
                 enabled: false,
                 target: None,
             }
+        };
+        // Task 045.04: Disconnected, no other status line, Profiles listed and no target for
+        // the switch (no Default Profile): the hint replaces the last-connected line.
+        let subtitle = if icon == IconKind::Disconnected
+            && status == title
+            && switch.target.is_none()
+            && !self.profiles.is_empty()
+        {
+            Some(text::NO_DEFAULT_HINT.to_owned())
+        } else {
+            subtitle
         };
         let marked = match (self.active(), self.state()) {
             (Some(a), Some(TunnelState::Connected { .. })) if self.busy() => Some((a, Dot::Up)),
@@ -1768,9 +1781,10 @@ impl UiModel {
             } else {
                 plain.to_owned()
             };
-            let info = |row: String| ProfileInfo {
+            let info = |row: String, trailing: Option<&'static str>| ProfileInfo {
                 id: p.id,
                 shown: row,
+                trailing,
                 default,
                 line: p.address.as_ref().map(text::profile_line),
             };
@@ -1781,16 +1795,16 @@ impl UiModel {
                     !cancel_frozen,
                     false,
                 ));
-                profiles.push(info(format!("Cancel reconnect {plain}")));
+                profiles.push(info(format!("Cancel reconnect {plain}"), None));
                 continue;
             }
             let is_active = active == Some(p.id) && self.busy();
-            let (label, row) = if is_active {
-                (format!("Disconnect {shown}"), format!("Disconnect {plain}"))
+            let (label, trailing) = if is_active {
+                (format!("Disconnect {shown}"), Some(text::ROW_DISCONNECT))
             } else {
-                (shown, plain.to_owned())
+                (shown, None)
             };
-            profiles.push(info(row));
+            profiles.push(info(plain.to_owned(), trailing));
             let attempting = reconnecting.is_some_and(|(_, a)| a);
             let enabled = !frozen
                 && !attempting

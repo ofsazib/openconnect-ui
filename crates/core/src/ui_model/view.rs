@@ -92,9 +92,12 @@ pub struct View {
 pub struct ProfileInfo {
     /// The Profile.
     pub id: ProfileId,
-    /// The item label written with the plain name (no `★`): `<name>`, `Disconnect <name>` or
-    /// `Cancel reconnect <name>`.
+    /// The row's visible text, written with the plain name (no `★`): `<name>` (the active row
+    /// too, task 045.04) or `Cancel reconnect <name>`.
     pub shown: String,
+    /// The text drawn at the row's trailing edge: `Disconnect` on the active row, else `None`
+    /// (task 045.04).
+    pub trailing: Option<&'static str>,
     /// Whether it is the Default Profile.
     pub default: bool,
     /// `<host> · <username>` (`text::profile_line`); `None` for an entry without an address.
@@ -159,7 +162,9 @@ pub struct Card {
     /// The line under the title (task 045.01). `None` when `fields` is non-empty, or when the
     /// status line equals the title and there is no last-connected record of a listed Profile;
     /// `Last connected <ago> · <name>` when the status line equals the title and there is one;
-    /// otherwise the status line.
+    /// otherwise the status line. Disconnected with the status line equal to the title, a
+    /// Profile listed and no switch target (no Default Profile), it is
+    /// [`text::NO_DEFAULT_HINT`](super::text::NO_DEFAULT_HINT) (task 045.04).
     pub subtitle: Option<String>,
 }
 
