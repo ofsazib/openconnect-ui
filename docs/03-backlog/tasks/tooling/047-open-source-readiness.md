@@ -3,7 +3,7 @@ task: "047"
 title: "[Desktop] Open-source readiness: README, badges, license and community files"
 type: Task
 priority: P2
-status: Blocked
+status: In Progress
 epic: "none — open-source project hygiene"
 parent: ""
 depends_on: []
@@ -63,6 +63,14 @@ license, contribution and conduct rules, a security policy, and issue/PR templat
 - `.github/ISSUE_TEMPLATE/bug_report.yml`, `feature_request.yml`, `config.yml` (security link);
   `.github/pull_request_template.md` (task id, test checklist, `make check` passed).
 - `CHANGELOG.md` kept; README links it.
+- **Scope change (2026-12-07 15:46, human decision "Fix inside 047"):** two pre-existing `dev` failures that
+  keep the CI run (R1/F1) red are fixed in this task:
+  - KF-017 — regenerate `crates/it/Cargo.lock` so it matches the 0.1.4 workspace (`agent`,
+    `ocui-core` 0.1.3 → 0.1.4); no other version in that lock changes.
+  - KF-018 — bump `serde_json` to a version that clears RUSTSEC-2026-0649, in every lock file that
+    has it; `make security` exits 0.
+  Both `known-failures.md` rows are closed with this task's id; acceptance: the dispatched
+  `check.yml` run on the task branch is green in `app` and `coverage`.
 
 ## 3. Out of Scope
 
