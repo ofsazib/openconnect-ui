@@ -3,7 +3,7 @@ task: "047"
 title: "[Desktop] Open-source readiness: README, badges, license and community files"
 type: Task
 priority: P2
-status: Blocked
+status: In Progress
 epic: "none — open-source project hygiene"
 parent: ""
 depends_on: []
@@ -71,6 +71,16 @@ license, contribution and conduct rules, a security policy, and issue/PR templat
     has it; `make security` exits 0.
   - KF-019 (added 2026-12-07 17:57, human decision "Fix inside 047") — bump the yanked `pin-project-lite`
     0.2.18 to 0.2.19 in `Cargo.lock` and `crates/it/Cargo.lock`; no other lock line changes.
+  - KF-020 (added 2026-12-07 23:15, human decision "Fix both inside 047") — the Helper tests
+    `round_trip client_session_gets_pong_with_helper_version` and
+    `agent_e2e agent_ping_helper_over_xpc_prints_version` compare against the crate's own version
+    (`env!("CARGO_PKG_VERSION")`), not the literal `0.1.0`.
+  - KF-021 (added 2026-12-07 23:15, same decision) — investigate and fix each GitHub macOS-runner failure of
+    `check.yml`: `build_config perf_selftest_is_off_in_the_product` (`make -n bundle`),
+    `perf_check perf_idle_debug_agent_cpu_within_budget`,
+    `openconnect_bundle runtime_signed_copy_needs_library_validation_off`, and
+    `release_check check_release_fails_on_each_planted_adhoc_defect` (dmg.sh). No test is weakened
+    to pass; a real runner limitation is gated with a documented reason (Known limits).
   (ids as `origin/dev` numbers them, filed by 045.01.) Both `known-failures.md` rows are closed with this task's id; acceptance: the dispatched
   `check.yml` run on the task branch is green in `app` and `coverage`.
 

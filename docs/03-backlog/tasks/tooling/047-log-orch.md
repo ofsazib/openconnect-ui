@@ -25,6 +25,7 @@ task: 047 · branch: task/047-open-source-readiness · security_sensitive: false
 | 2026-12-07 17:58 | 2    | orchestrator | implementer resumed from a0e278ad (previous implementer stopped with the session) | | | | human re-confirmed KF-019 "Fix inside 047"; status already In Progress |
 | 2026-12-07 18:38 | 2    | task-implementer (Opus, build, fresh, resume d9c0411d) | blocked | 39m | 047-log-imp-r1c.md | 1704f5df | KF-019 closed, screenshots re-rendered, make security exit 0; F1 run 47815655500 red: app (make check) and coverage (tests) on KF-020 (helper tests hard-code "0.1.0") and KF-021 (runner-only: perf, make -n bundle, signing tests); host-tools now green |
 | 2026-12-07 18:38 | 3    | orchestrator | status Blocked |  |  |  | escalated: KF-020/KF-021 outside scope |
+| 2026-12-07 23:15 | 2    | orchestrator | status In Progress | | | | human: "Fix both inside 047" — KF-020 + KF-021 added to scope |
 
 ## Decisions
 
@@ -42,6 +43,7 @@ task: 047 · branch: task/047-open-source-readiness · security_sensitive: false
 - 2026-12-07 15:48 — known-failures ids: `origin/dev` (task 045.01) filed the same two failures with swapped ids — KF-017 = serde_json RUSTSEC-2026-0649, KF-018 = stale crates/it/Cargo.lock. Kept dev's rows and renumbered the task doc scope bullet to match; the human's decision covers both failures regardless of label.
 - 2026-12-07 17:57 — scope change 2 (human answer to the KF-019 escalation, "Fix inside 047"): KF-019 (yanked pin-project-lite 0.2.18 → 0.2.19 in both locks) added to task doc §2. Final work goes to the same implementer: KF-019, screenshots re-render after 045.01/045.04 popover changes, demo-data test, popover text check, make security exit 0, Step 6b CI run.
 - 2026-12-07 18:38 — verified: run 47815655500 headSha 9aaa3cef = pushed HEAD at dispatch, both jobs failed at the test steps; `"0.1.0"` literals in crates/helper/tests/round_trip.rs:34 and agent_e2e.rs:54 are on origin/dev; the only diff in crates/helper, crates/agent/tests, Makefile, packaging is a comment-only edit in tray_quit.rs. Status Blocked, escalate.
+- 2026-12-07 23:15 — scope change 3 (human decision on the 18:38 escalation, "Fix both inside 047"): KF-020 (Helper tests use env!("CARGO_PKG_VERSION")) and KF-021 (fix each of the 4 macOS-runner failures; no weakened test; a real runner limitation is gated with a documented reason) added to task doc §2. Both KF rows are closed by 047 when the fix lands; the gate is still a green dispatched check.yml run (both jobs + Codecov step). Any new gate on a test is a guard-like change the reviewer checks against the task doc's Known limits.
 
 ## Related logs
 
