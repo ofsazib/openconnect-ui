@@ -379,11 +379,12 @@ fn empty_kind_follows_the_placeholder() {
     assert_eq!(m.view(t).empty, None);
 }
 
-/// Task 045.01 T1 (AC1, §13 State "fresh start"): a fresh Disconnected card has no subtitle; the
-/// status line stays `Disconnected` (the menu-bar item's text).
+/// Task 045.01 T1 (AC1, §13 State "fresh start"): a fresh Disconnected card with a Default
+/// Profile has no subtitle; the status line stays `Disconnected` (the menu-bar item's text).
 #[test]
 fn fresh_disconnected_has_no_subtitle() {
     let (mut m, t) = model();
+    m.set_default(Some(id(P1)));
     let _ = m.on_state(TunnelState::Idle {}, t, WALL);
     let v = m.view(t);
     assert_eq!(v.card.title, "Disconnected");
@@ -407,6 +408,7 @@ fn user_disconnect(m: &mut UiModel, p: &str, t: Instant) {
 #[test]
 fn user_disconnect_sets_last_connected() {
     let (mut m, t) = model();
+    m.set_default(Some(id(P1)));
     user_disconnect(&mut m, P1, t);
     let v = m.view(t);
     assert_eq!(v.card.title, "Disconnected");
@@ -427,6 +429,7 @@ fn user_disconnect_sets_last_connected() {
 #[test]
 fn deleted_last_profile_hides_subtitle() {
     let (mut m, t) = model();
+    m.set_default(Some(id(P2)));
     user_disconnect(&mut m, P1, t);
     m.set_profiles(vec![entry(P2, "Home")], false);
     assert_eq!(m.view(t).card.subtitle, None);
@@ -488,6 +491,7 @@ fn subtitle_table() {
     ];
     for (name, setup, want) in rows {
         let (mut m, t) = model();
+        m.set_default(Some(id(P1)));
         setup(&mut m, t);
         let v = m.view(t);
         if name == "trusted" {
@@ -551,6 +555,7 @@ fn last_connected_written_on_leaving_connected_only() {
     assert_eq!(m.last_connected, Some((id(P2), t2)));
     // Connected → Helper down → Idle: no record.
     let (mut m, t) = model();
+    m.set_default(Some(id(P1)));
     let _ = m.on_state(connected(P1, WALL), t, WALL);
     m.on_helper_down();
     let _ = m.on_state(TunnelState::Idle {}, t, WALL);
@@ -575,4 +580,72 @@ fn last_connected_ticks_each_minute_then_hour() {
         m.next_deadline(t + s(10 * 60 + 55)),
         Some(t + s(11 * 60 + 10))
     );
+}
+
+/// Task 045.04 AC2, §8: Disconnected with Profiles listed and no Default Profile, the subtitle
+/// is the hint and the switch stays disabled with no target; it replaces the last-connected
+/// line. A Default Profile (one Profile or two), a status line other than the title, a busy
+/// state and the empty list show no hint.
+#[test]
+fn no_default_hint_subtitle() {
+    // No Default, fresh Idle: the hint, the switch disabled.
+    let (mut m, t) = model();
+    let _ = m.on_state(TunnelState::Idle {}, t, WALL);
+    let v = m.view(t);
+    assert_eq!(v.status, "Disconnected");
+    assert_eq!(v.card.subtitle.as_deref(), Some(text::NO_DEFAULT_HINT));
+    assert_eq!(
+        text::NO_DEFAULT_HINT,
+        "Choose a Profile below, or set a Default in Settings."
+    );
+    assert!(!v.card.switch.enabled);
+    assert_eq!(v.card.switch.target, None);
+    // No Default after a user Disconnect: the hint wins over the last-connected line.
+    let (mut m, t) = model();
+    user_disconnect(&mut m, P1, t);
+    assert_eq!(
+        m.view(t).card.subtitle.as_deref(),
+        Some(text::NO_DEFAULT_HINT)
+    );
+    // A Default that names no listed Profile counts as none.
+    let (mut m, t) = model();
+    m.set_default(Some(id(UNKNOWN)));
+    let _ = m.on_state(TunnelState::Idle {}, t, WALL);
+    assert_eq!(
+        m.view(t).card.subtitle.as_deref(),
+        Some(text::NO_DEFAULT_HINT)
+    );
+    // One Profile set as Default: no hint, the switch enabled.
+    let t = Instant::now();
+    let mut one = UiModel::new(vec![entry(P1, "Work")], false, t);
+    one.set_default(Some(id(P1)));
+    let _ = one.on_state(TunnelState::Idle {}, t, WALL);
+    let v = one.view(t);
+    assert_eq!(v.card.subtitle, None);
+    assert!(v.card.switch.enabled);
+    // Two Profiles, one Default: no hint.
+    let (mut m, t) = model();
+    m.set_default(Some(id(P2)));
+    let _ = m.on_state(TunnelState::Idle {}, t, WALL);
+    assert_eq!(m.view(t).card.subtitle, None);
+    // No Default but another status line (Keychain locked, Error, Connected): that line or
+    // the fields, never the hint.
+    let (mut m, t) = model();
+    let _ = m.on_state(TunnelState::Idle {}, t, WALL);
+    m.set_notice(Notice::KeychainLocked);
+    assert_eq!(m.view(t).card.subtitle.as_deref(), Some("Keychain locked"));
+    let (mut m, t) = model();
+    let _ = m.on_state(exited(P1), t, WALL);
+    assert_ne!(
+        m.view(t).card.subtitle.as_deref(),
+        Some(text::NO_DEFAULT_HINT)
+    );
+    let (mut m, t) = model();
+    let _ = m.on_state(connected(P1, WALL), t, WALL);
+    assert_eq!(m.view(t).card.subtitle, None);
+    // No Profiles (the empty state's `Add Profile…` row): no hint.
+    let t = Instant::now();
+    let mut empty = UiModel::new(Vec::new(), false, t);
+    let _ = empty.on_state(TunnelState::Idle {}, t, WALL);
+    assert_eq!(empty.view(t).card.subtitle, None);
 }

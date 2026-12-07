@@ -14,8 +14,12 @@
 //! that scrolls past 8 rows. Each Profile row shows its status dot, its name, a `Default` pill
 //! on the Default Profile and a second line `host · user` in the monospace face, elided with
 //! `…`; the row's AccessKit label is the menu label (unchanged) and its description is
-//! `host · user`, plus `, default` on the Default Profile. The connected row also shows the
-//! title as a badge, unless it shows the toggle shortcut. The footer is `Settings…` (`⌘,`
+//! `host · user`, plus `, default` on the Default Profile. The active row shows its name with
+//! no verb and the text `Disconnect` at its right edge, painted inside the one row button
+//! (task 045.04). The connected row shows the title as a badge only when it has no trailing
+//! text and no toggle shortcut. While the list's rows are taller than the list and it is not
+//! scrolled to its end, a [`LIST_FADE_H`]-point fade covers its bottom edge; its scroll bar is
+//! egui's floating one, shown while the pointer is over the list (task 045.04). The footer is `Settings…` (`⌘,`
 //! hint), `View logs` and `Quit` (power symbol and the text `Quit`, tooltip `Quit ⌘Q`), all
 //! `big_button_h` tall. Every text with `★` or `⌘` (the row texts, the shortcuts, the Quit
 //! tooltip) is laid out by `text_galley`, which takes those two glyphs from the icon family.
@@ -249,8 +253,10 @@ fn row_description(pr: &ProfileRow) -> Option<String> {
 }
 
 /// One Profile row (task 045.01): a full-width button of height `ROW_H`: the dot, the visible
-/// label `pr.shown`, the `Default` pill, the right text (the shortcut, else the badge) in its
-/// colour, and the second line under the label; the AccessKit label is `pr.row.label`.
+/// label `pr.shown`, the `Default` pill, the trailing text `pr.trailing` at the right edge in
+/// the error colour (a `TEXT_PAIRS` pair on the marked row's fill; task 045.04), the right text (the shortcut, else the badge) in its
+/// colour left of it, and the second line under the label; the AccessKit label is
+/// `pr.row.label`.
 fn profile_row_ui(
     ui: &mut Ui,
     pr: &ProfileRow,
@@ -289,14 +295,30 @@ fn profile_row_ui(
                 (color(p.secondary_text), color(p.secondary_text))
             };
             let mut right_w = 0.0;
+            // Task 045.04: the trailing text (`Disconnect` on the active row) at the right
+            // edge, painted only: the row stays one button, one focus stop.
+            if let Some(s) = pr.trailing {
+                let ink = if enabled {
+                    color(p.error)
+                } else {
+                    color(p.secondary_text)
+                };
+                let g = text_galley(ui, s, &body(ui), ink, None);
+                let at = egui::pos2(
+                    rect.right() - 12.0 - g.size().x,
+                    rect.center().y - g.size().y / 2.0,
+                );
+                right_w = g.size().x + 12.0;
+                ui.painter().galley(at, g, ink);
+            }
             if let Some((s, c)) = right {
                 let font = egui::TextStyle::Small.resolve(ui.style());
                 let hint = text_galley(ui, s, &font, c, None);
-                right_w = hint.size().x + 12.0;
                 let at = egui::pos2(
-                    rect.right() - 12.0 - hint.size().x,
+                    rect.right() - 12.0 - right_w - hint.size().x,
                     rect.center().y - hint.size().y / 2.0,
                 );
+                right_w += hint.size().x + 12.0;
                 ui.painter().galley(at, hint, c);
             }
             let right_edge = rect.right() - 12.0 - right_w;
@@ -532,7 +554,10 @@ pub fn draw(ui: &mut Ui, m: &PopoverModel, list_h: f32) -> Vec<PopoverAction> {
                         theme::section_label(ui, PROFILES_CAPTION);
                     },
                 );
-                egui::ScrollArea::vertical()
+                // Task 045.04: egui's floating scroll bar, shown while the pointer is over the
+                // list (pinned here, not left to the default style).
+                ui.spacing_mut().scroll = egui::style::ScrollStyle::floating();
+                let list = egui::ScrollArea::vertical()
                     .max_height(list_h)
                     .auto_shrink([false, true])
                     .animated(false)
@@ -541,10 +566,11 @@ pub fn draw(ui: &mut Ui, m: &PopoverModel, list_h: f32) -> Vec<PopoverAction> {
                         for pr in &m.profiles {
                             let p = current(ui);
                             let marked = pr.dot != Dot::Off;
-                            let badge = match (&pr.row.shortcut, pr.dot) {
-                                (Some(s), _) => Some((s.as_str(), color(p.secondary_text))),
-                                (None, Dot::Up) => Some((m.title, dot_color(p, pr.dot))),
-                                (None, Dot::Busy | Dot::Off) => None,
+                            // A row with a trailing text shows no badge (task 045.04).
+                            let badge = match (&pr.row.shortcut, pr.dot, pr.trailing) {
+                                (Some(s), _, _) => Some((s.as_str(), color(p.secondary_text))),
+                                (None, Dot::Up, None) => Some((m.title, dot_color(p, pr.dot))),
+                                (None, Dot::Up, Some(_)) | (None, Dot::Busy | Dot::Off, _) => None,
                             };
                             let r = profile_row_ui(ui, pr, dot_color(p, pr.dot), badge, marked, kf);
                             focus_first(&r);
@@ -553,11 +579,46 @@ pub fn draw(ui: &mut Ui, m: &PopoverModel, list_h: f32) -> Vec<PopoverAction> {
                             }
                         }
                     });
+                if list_fades(
+                    list.content_size.y,
+                    list.inner_rect.height(),
+                    list.state.clamped_offset().y,
+                ) {
+                    paint_list_fade(ui, list.inner_rect, color(p.popover_bg));
+                }
             }
             ui.add_space(GAP);
             footer(ui, m, &mut out, &mut focus_first, kf);
         });
     out
+}
+
+/// The height of the fade over the Profile list's bottom edge, in points (task 045.04).
+pub const LIST_FADE_H: f32 = 16.0;
+
+/// Whether the Profile list paints its bottom fade (task 045.04): its content (`content_h`) is
+/// taller than its viewport (`view_h`) and the viewport, scrolled down by `offset`, ends above
+/// the content's end; half a point of slack on each comparison.
+fn list_fades(content_h: f32, view_h: f32, offset: f32) -> bool {
+    content_h > view_h + 0.5 && offset + view_h < content_h - 0.5
+}
+
+/// Paints the Profile list's fade (task 045.04): a [`LIST_FADE_H`]-tall gradient mesh over the
+/// bottom edge of `list`, from transparent at its top to `bg` (the popover's background) at
+/// the list's bottom.
+fn paint_list_fade(ui: &Ui, list: egui::Rect, bg: Color32) {
+    let rect = egui::Rect::from_min_max(
+        egui::pos2(list.left(), list.bottom() - LIST_FADE_H),
+        list.max,
+    );
+    let mut mesh = egui::Mesh::default();
+    mesh.colored_vertex(rect.left_top(), Color32::TRANSPARENT);
+    mesh.colored_vertex(rect.right_top(), Color32::TRANSPARENT);
+    mesh.colored_vertex(rect.left_bottom(), bg);
+    mesh.colored_vertex(rect.right_bottom(), bg);
+    mesh.add_triangle(0, 1, 2);
+    mesh.add_triangle(1, 3, 2);
+    ui.painter().with_clip_rect(list).add(mesh);
 }
 
 /// The footer line: a separator, then `Settings…` (the rest of the width), `View logs` and
@@ -1512,11 +1573,12 @@ mod tests {
         h
     }
 
-    /// Task 045.01 T2 (AC1, §13 Desktop 1): fresh Disconnected, the title is drawn once and the
-    /// card leaves out the subtitle line and its gap.
+    /// Task 045.01 T2 (AC1, §13 Desktop 1): fresh Disconnected with a Default Profile, the title
+    /// is drawn once and the card leaves out the subtitle line and its gap.
     #[test]
     fn disconnected_title_drawn_once() {
-        let (u, t) = ui_model(1);
+        let (mut u, t) = ui_model(1);
+        u.set_default(Some(pid(0)));
         let m = of(&u, t);
         assert_eq!(m.subtitle, None);
         let h = harness(m.clone(), m.height());
@@ -1539,6 +1601,7 @@ mod tests {
     #[test]
     fn last_connected_subtitle_drawn() {
         let (mut u, t) = ui_model(1);
+        u.set_default(Some(pid(0)));
         let _ = u.on_state(
             TunnelState::Connected {
                 profile_id: pid(0),
@@ -1776,8 +1839,8 @@ mod tests {
     }
 
     /// Task 045.01 T12 (AC5, §13 Desktop 5): the Default row draws `Default`, no `★`; its label
-    /// is today's and its description ends with `, default`; the connected form draws
-    /// `Disconnect P00`; with a 64-char name and the hotkey hint, the pill sits after the
+    /// is today's and its description ends with `, default`; the connected form draws `P00` and
+    /// the trailing `Disconnect` (task 045.04); with a 64-char name and the hotkey hint, the pill sits after the
     /// clipped name and before the hint.
     #[test]
     #[allow(
@@ -1815,7 +1878,8 @@ mod tests {
         let r = rect_of(&h, "Disconnect ★ P00");
         let all = shown(&h);
         let in_row: Vec<_> = all.iter().filter(|s| r.contains(s.rect.center())).collect();
-        assert!(in_row.iter().any(|s| s.text == "Disconnect P00"));
+        assert!(in_row.iter().any(|s| s.text == "P00"));
+        assert!(in_row.iter().any(|s| s.text == DISCONNECT));
         assert!(in_row.iter().any(|s| s.text == DEFAULT_PILL));
         // A 64-char name, the Default pill and the hotkey hint.
         let long = "N".repeat(64);
@@ -1955,6 +2019,7 @@ mod tests {
                     }],
                     false,
                 );
+                u.set_default(Some(pid(0)));
                 let _ = u.on_state(TunnelState::Idle {}, t, 0);
                 setup(&mut u, t);
                 let m = of(&u, t);
@@ -2000,5 +2065,179 @@ mod tests {
         let h = harness(m.clone(), m.height());
         assert!(shown(&h).iter().any(|s| s.text == sub));
         assert!(texts(&h).iter().any(|(x, f, ..)| x == "★" && *f == icons));
+    }
+
+    /// The texts drawn inside `row`, left to right.
+    fn texts_in(h: &Harness<'_, State>, row: egui::Rect) -> Vec<Shown> {
+        let mut v: Vec<_> = shown(h)
+            .into_iter()
+            .filter(|s| row.contains(s.rect.center()))
+            .collect();
+        v.sort_by(|a, b| a.rect.left().total_cmp(&b.rect.left()));
+        v
+    }
+
+    /// Task 045.04 AC1, §13 Desktop 1, §8 (not-Default case): the active row's leftmost text is
+    /// the name and the text `Disconnect` sits at its right edge; no drawn text in the row starts
+    /// with `Disconnect `; the row keeps its label and is the one button in its rect (no node
+    /// labelled `Disconnect`); no badge. The connected Profile as the Default and not.
+    #[test]
+    fn active_row_shows_name_and_trailing_disconnect() {
+        let (mut not_default, t) = ui_model(2);
+        not_default.set_default(Some(pid(1)));
+        let _ = not_default.on_state(
+            TunnelState::Connected {
+                profile_id: pid(0),
+                ip: "10.0.0.2".parse().unwrap(),
+                since: 0,
+            },
+            t,
+            0,
+        );
+        for (case, m, label) in [
+            ("Default", connected_work(), "Disconnect ★ P00"),
+            ("not Default", of(&not_default, t), "Disconnect P00"),
+        ] {
+            let h = harness(m.clone(), m.height());
+            let node = h.get_by_label(label);
+            assert_eq!(node.accesskit_node().role(), Role::Button, "{case}");
+            let r = node.rect();
+            let in_row = texts_in(&h, r);
+            let first = in_row.first().expect("row text");
+            assert_eq!(first.text, "P00", "{case}: {:?}", texts_in(&h, r).len());
+            let trailing = in_row
+                .iter()
+                .find(|s| s.text == DISCONNECT)
+                .expect("trailing Disconnect");
+            assert!(trailing.rect.left() > first.rect.right(), "{case}");
+            assert!(trailing.rect.right() <= r.right(), "{case}");
+            assert!(
+                !in_row.iter().any(|s| s.text.starts_with("Disconnect ")),
+                "{case}"
+            );
+            assert!(!in_row.iter().any(|s| s.text == m.title), "{case}: badge");
+            assert!(h.query_by_label(DISCONNECT).is_none(), "{case}");
+            let buttons = h
+                .root()
+                .children_recursive()
+                .filter(|n| n.accesskit_node().role() == Role::Button && r.contains_rect(n.rect()))
+                .count();
+            assert_eq!(buttons, 1, "{case}");
+        }
+        // An idle row has no trailing text.
+        let (mut u, t) = ui_model(2);
+        u.set_default(Some(pid(0)));
+        let idle = of(&u, t);
+        let h = harness(idle.clone(), idle.height());
+        assert!(
+            !texts_in(&h, rect_of(&h, "P01"))
+                .iter()
+                .any(|s| s.text == DISCONNECT)
+        );
+    }
+
+    /// Task 045.04 AC2, §13 Desktop 2, §13 Refusals, §8: no Default Profile and Disconnected:
+    /// the card draws the hint and the switch is disabled; its click sends nothing. One Profile
+    /// set as Default: no hint.
+    #[test]
+    fn no_default_shows_hint() {
+        use ocui_core::ui_model::text::NO_DEFAULT_HINT;
+        let (u, t) = ui_model(2);
+        let m = of(&u, t);
+        let mut h = harness(m.clone(), m.height());
+        assert!(shown(&h).iter().any(|s| s.text == NO_DEFAULT_HINT));
+        let sw = switch_node(&h, "Disconnected");
+        assert!(sw.accesskit_node().is_disabled());
+        sw.click();
+        h.run();
+        assert_eq!(h.state().sent, []);
+        let (mut one, t) = ui_model(1);
+        one.set_default(Some(pid(0)));
+        let m = of(&one, t);
+        let h = harness(m.clone(), m.height());
+        assert!(!shown(&h).iter().any(|s| s.text == NO_DEFAULT_HINT));
+        assert!(
+            !switch_node(&h, "Disconnected")
+                .accesskit_node()
+                .is_disabled()
+        );
+    }
+
+    /// The fade meshes drawn: 4-vertex meshes whose top two vertices are transparent and whose
+    /// bottom two are `bg`, as (top, bottom) y.
+    fn fades(h: &Harness<'_, State>, bg: Color32) -> Vec<(f32, f32)> {
+        let mut out = Vec::new();
+        for c in &h.output().shapes {
+            crate::ui::render_tests::walk(&c.shape, &mut |shape| {
+                if let egui::Shape::Mesh(m) = shape
+                    && m.vertices.len() == 4
+                    && m.vertices[..2]
+                        .iter()
+                        .all(|v| v.color == Color32::TRANSPARENT)
+                    && m.vertices[2..].iter().all(|v| v.color == bg)
+                {
+                    out.push((m.vertices[0].pos.y, m.vertices[2].pos.y));
+                }
+            });
+        }
+        out
+    }
+
+    /// Task 045.04 AC3, §13 Desktop 3 (paint part): 12 Profiles at a 600-point window paint one
+    /// 16-point fade over the list's bottom edge (the bottom of the list's viewport, above the
+    /// footer); 2 Profiles paint none; scrolled to the last row, none.
+    #[test]
+    fn twelve_profiles_paint_bottom_fade() {
+        let (u, t) = ui_model(12);
+        let m = of(&u, t);
+        let mut h = harness(m.clone(), 600.0);
+        let bg = color(palette_of(&h).popover_bg);
+        let drawn = fades(&h, bg);
+        assert_eq!(drawn.len(), 1, "{drawn:?}");
+        let (top, bottom) = drawn[0];
+        assert!((bottom - top - LIST_FADE_H).abs() < 1e-3, "{drawn:?}");
+        let list_top = rect_of(&h, "P00").top();
+        let list_bottom = list_top + m.list_height(600.0);
+        assert!(
+            (bottom - list_bottom).abs() <= 1.0,
+            "{bottom} vs {list_bottom}"
+        );
+        assert!(bottom <= rect_of(&h, "Settings…").top(), "{bottom}");
+        // Scrolled to the end: no fade.
+        h.get_by_label("P00").focus();
+        h.run();
+        for _ in 0..11 {
+            h.key_press(Key::ArrowDown);
+            h.run();
+        }
+        h.run();
+        assert_eq!(focused_label(&h), "P11");
+        assert_eq!(fades(&h, bg), []);
+        // Two Profiles: no overflow, no fade.
+        let (u, t) = ui_model(2);
+        let m = of(&u, t);
+        let h = harness(m, 600.0);
+        assert_eq!(fades(&h, bg), []);
+    }
+
+    /// Task 045.04: `list_fades` on both sides of each boundary (half a point of slack).
+    #[test]
+    fn list_fade_boundaries() {
+        for (content, view, offset, want) in [
+            (100.0, 100.0, 0.0, false),
+            (100.4, 100.0, 0.0, false),
+            (100.6, 100.0, 0.0, true),
+            (200.0, 100.0, 0.0, true),
+            (200.0, 100.0, 99.0, true),
+            (200.0, 100.0, 99.6, false),
+            (200.0, 100.0, 100.0, false),
+            (50.0, 100.0, 0.0, false),
+        ] {
+            assert_eq!(
+                list_fades(content, view, offset),
+                want,
+                "{content} {view} {offset}"
+            );
+        }
     }
 }
