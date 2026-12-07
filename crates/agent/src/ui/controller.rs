@@ -46,7 +46,8 @@
 //! to focus the open window and sends it `SettingsMsg::Shown`, task 021.01), its jobs go to the `settings-worker` thread, and each job's result
 //! refreshes the menu's Profiles before it reaches the window. Quit drops the state without a
 //! prompt. Task 045.02: `Effect::EditProfile(p)` opens (or shows) the Settings window and
-//! selects `p` through `SettingsMsg::Select`. The import sheet's file picker (task 033, `SettingsEffect::ChooseFile`) runs through
+//! selects `p` through `SettingsMsg::Select` as soon as the window is not busy (a busy window
+//! ignores `Select`); closing the window drops that selection. The import sheet's file picker (task 033, `SettingsEffect::ChooseFile`) runs through
 //! [`Desktop::choose_xml_file`] on the main thread; its answer goes back to the window as
 //! `Import(FileChosen(_))`.
 //!
@@ -404,6 +405,9 @@ pub struct Controller {
     trust: TrustModel,
     trust_wish: WindowWish,
     trust_shown: bool,
+    /// The Profile `Edit Profile…` asked Settings to select, until the window is not busy
+    /// (task 045.02: a busy window ignores `Select`).
+    edit_select: Option<ProfileId>,
     monitors: Vec<Box<dyn MonitorGuard>>,
     prompt: PromptState,
     prompt_wish: WindowWish,
@@ -610,6 +614,7 @@ impl Controller {
             trust: TrustModel::new(),
             trust_wish: WindowWish::None,
             trust_shown: false,
+            edit_select: None,
             monitors,
             prompt: PromptState::new(),
             prompt_wish: WindowWish::None,
@@ -1801,6 +1806,13 @@ impl Controller {
             let effects = state.update(msg);
             self.run_settings(effects);
         }
+        // Task 045.02: `Edit Profile…`'s selection, once the window takes a `Select`.
+        if let Some(p) = self.edit_select
+            && self.settings.as_ref().is_some_and(|s| !s.is_busy())
+        {
+            self.edit_select = None;
+            self.settings_update(SettingsMsg::Select(p));
+        }
     }
 
     fn run_settings(&mut self, effects: Vec<SettingsEffect>) {
@@ -1814,6 +1826,7 @@ impl Controller {
                 }
                 SettingsEffect::CloseWindow => {
                     self.settings = None;
+                    self.edit_select = None;
                     self.window_wish = WindowWish::Close;
                 }
                 // Task 046: after a save or a duplicate, the open window comes forward.
@@ -2066,9 +2079,12 @@ impl Controller {
                 }
                 Effect::OpenSettings => self.open_settings(),
                 Effect::EditProfile(p) => {
-                    // Task 045.02: the Failed card's `Edit Profile…`.
+                    // Task 045.02: the Failed card's `Edit Profile…`; a busy window (its Load
+                    // or a Keychain status read) takes the `Select` when its job is done.
+                    self.edit_select = Some(p);
+                    // Both of `open_settings`' paths run `settings_update`, which selects `p`
+                    // once the window is not busy.
                     self.open_settings();
-                    self.settings_update(SettingsMsg::Select(p));
                 }
                 Effect::ShowMenu => self.menu_wish = WindowWish::Show,
                 Effect::HelperOp(op) => self.run_helper_op(op),
