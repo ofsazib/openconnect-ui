@@ -11,7 +11,7 @@ task: 047 · branch: task/047-open-source-readiness · security_sensitive: false
 | 2026-12-07 14:47 | 2    | task-implementer (Opus, build, fresh) | plan | 8m | 047-log-plan.md | ca432c7c | rulings R1–R5 for plan review |
 | 2026-12-07 14:53 | 2    | task-reviewer (Opus, plan) | plan review: FAIL | 4m | 047-log-rev-r1-plan.md | | F1 CI run unproven, F2 host-tools, F3 link kinds, F4 section contents; F5/F6 wording applied |
 | 2026-12-07 14:54 | 2    | task-implementer (Opus, build, resumed) | plan | 2m | 047-log-plan.md | 7fffc17b | plan fix F1–F4, N1–N3 folded in |
-| 2026-12-07 14:56 | 2    | task-reviewer (Opus, plan, resumed) | plan review: PASS (with edits) | pending | 047-log-rev-r1-plan2.md | | F1–F6 fixed; F7 wording applied to plan line 22 |
+| 2026-12-07 14:56 | 2    | task-reviewer (Opus, plan, resumed) | plan review: PASS (with edits) | 1m | 047-log-rev-r1-plan2.md | | F1–F6 fixed; F7 wording applied to plan line 22 |
 
 ## Decisions
 
